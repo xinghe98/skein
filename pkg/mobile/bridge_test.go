@@ -602,3 +602,352 @@ func TestMobileBridgeRelayFallbackRPCAndSecurityGate(t *testing.T) {
 		t.Fatalf("expected structured {host, expected, actual} in errArgsJSON, got %+v", errArgs)
 	}
 }
+
+func TestMobileBridgeParsePairingPreviewJSON(t *testing.T) {
+	bridge := mobile.NewBridge(&captureListener{})
+	defer bridge.Close()
+
+	// 1. Valid dual-channel PairingBundle JSON (unexpired) does NOT mutate Pool.
+	futureExp := time.Now().UTC().Add(10 * time.Minute).Truncate(time.Millisecond)
+	validBundle := protocol.PairingBundle{
+		SchemaVersion:         protocol.SchemaVersion,
+		HostName:              "lab-gpu-01",
+		WSSURL:                "wss://100.84.12.9:49280/ws",
+		CertFingerprintSHA256: "sha256:8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4",
+		Relay: &protocol.RelayEndpoint{
+			RelayURL:            "wss://relay.skein.example.net/v1/route",
+			RouteID:             "rt_9f82b1c4d5e6a708192a3b4c",
+			HostPublicKeyX25519: "MC4CAQAwBQYDK2VuBCIEIJ8v4s1n7qZ0x2k9m3p5r7t9v1x3z5a7",
+		},
+		OneTimeCode: "SKN-9482-7310",
+		ExpiresAt:   futureExp,
+	}
+	validRaw, err := json.Marshal(validBundle)
+	if err != nil {
+		t.Fatalf("marshal validBundle: %v", err)
+	}
+	previewJSON, err := bridge.ParsePairingPreviewJSON(string(validRaw))
+	if err != nil {
+		t.Fatalf("ParsePairingPreviewJSON(valid): %v", err)
+	}
+
+	var preview map[string]any
+	if err := json.Unmarshal([]byte(previewJSON), &preview); err != nil {
+		t.Fatalf("unmarshal previewJSON: %v", err)
+	}
+	if preview["host_name"] != "lab-gpu-01" ||
+		preview["wss_url"] != "wss://100.84.12.9:49280/ws" ||
+		preview["cert_fingerprint_sha256"] != validBundle.CertFingerprintSHA256 ||
+		preview["has_direct_wss"] != true ||
+		preview["has_relay_fallback"] != true ||
+		preview["relay_url"] != "wss://relay.skein.example.net/v1/route" ||
+		preview["relay_route_id"] != "rt_9f82b1c4d5e6a708192a3b4c" ||
+		preview["one_time_code"] != "SKN-9482-7310" ||
+		preview["expired"] != false {
+		t.Fatalf("unexpected pairing preview payload: %+v", preview)
+	}
+	if gotExp, ok := preview["expires_at_unix_ms"].(float64); !ok || int64(gotExp) != futureExp.UnixMilli() {
+		t.Fatalf("expires_at_unix_ms = %v, want %d", preview["expires_at_unix_ms"], futureExp.UnixMilli())
+	}
+
+	hostsJSON, err := bridge.ListHostsJSON()
+	if err != nil || hostsJSON != "[]" {
+		t.Fatalf("ParsePairingPreviewJSON must not mutate Pool, got hosts=%q err=%v", hostsJSON, err)
+	}
+
+	// 2. Expired bundle sets expired == true.
+	pastExp := time.Now().UTC().Add(-5 * time.Minute).Truncate(time.Millisecond)
+	expiredBundle := validBundle
+	expiredBundle.ExpiresAt = pastExp
+	expiredRaw, _ := json.Marshal(expiredBundle)
+	expiredPreviewJSON, err := bridge.ParsePairingPreviewJSON(string(expiredRaw))
+	if err != nil {
+		t.Fatalf("ParsePairingPreviewJSON(expired): %v", err)
+	}
+	var expiredPreview struct {
+		Expired         bool  `json:"expired"`
+		ExpiresAtUnixMs int64 `json:"expires_at_unix_ms"`
+	}
+	if err := json.Unmarshal([]byte(expiredPreviewJSON), &expiredPreview); err != nil {
+		t.Fatalf("unmarshal expiredPreview: %v", err)
+	}
+	if !expiredPreview.Expired || expiredPreview.ExpiresAtUnixMs != pastExp.UnixMilli() {
+		t.Fatalf("expected expired=true and expires_at_unix_ms=%d, got %+v", pastExp.UnixMilli(), expiredPreview)
+	}
+
+	// 3. Bare short code SKN-1234-5678 returns ErrInvalidParams + short_code_only=true.
+	for _, codeInput := range []string{"SKN-1234-5678", "  skn-1234-5678  "} {
+		out, err := bridge.ParsePairingPreviewJSON(codeInput)
+		if out != "" {
+			t.Fatalf("expected empty preview on short code %q, got %q", codeInput, out)
+		}
+		var rpcErr *protocol.RPCError
+		if !errors.As(err, &rpcErr) || rpcErr == nil {
+			t.Fatalf("expected *protocol.RPCError for %q, got %T (%v)", codeInput, err, err)
+		}
+		if rpcErr.Code != protocol.CodeInvalidParams || rpcErr.ErrorCode != protocol.ErrInvalidParams {
+			t.Fatalf("unexpected RPCError code/error_code for %q: %+v", codeInput, rpcErr)
+		}
+		if shortOnly, _ := rpcErr.Args["short_code_only"].(bool); !shortOnly {
+			t.Fatalf("expected Args[short_code_only]=true for %q, got %+v", codeInput, rpcErr.Args)
+		}
+	}
+
+	// 4. Unsupported schema_version is rejected.
+	badSchema := validBundle
+	badSchema.SchemaVersion = "v99"
+	badSchemaRaw, _ := json.Marshal(badSchema)
+	if out, err := bridge.ParsePairingPreviewJSON(string(badSchemaRaw)); err == nil || out != "" {
+		t.Fatalf("expected error for bad schema_version, got out=%q err=%v", out, err)
+	}
+
+	// 5. Missing endpoints (neither wss_url nor relay) is rejected.
+	missingEndpoints := protocol.PairingBundle{
+		SchemaVersion: protocol.SchemaVersion,
+		HostName:      "lonely-host",
+		OneTimeCode:   "SKN-1111-2222",
+	}
+	missingRaw, _ := json.Marshal(missingEndpoints)
+	if out, err := bridge.ParsePairingPreviewJSON(string(missingRaw)); err == nil || out != "" {
+		t.Fatalf("expected error for missing endpoints, got out=%q err=%v", out, err)
+	}
+
+	// 6. Empty relay object without wss_url is also rejected as missing endpoints.
+	emptyRelayRaw := `{"schema_version":"v1","host_name":"lonely-host","relay":{}}`
+	if out, err := bridge.ParsePairingPreviewJSON(emptyRelayRaw); err == nil || out != "" {
+		t.Fatalf("expected error for empty relay endpoint, got out=%q err=%v", out, err)
+	}
+
+	// 7. Missing host_name is rejected.
+	missingHostRaw := `{"schema_version":"v1","host_name":"   ","wss_url":"wss://127.0.0.1:49280/ws"}`
+	if out, err := bridge.ParsePairingPreviewJSON(missingHostRaw); err == nil || out != "" {
+		t.Fatalf("expected error for missing host_name, got out=%q err=%v", out, err)
+	}
+
+	// 8. Single-channel WSS-only with zero expires_at sets has_direct_wss=true, has_relay_fallback=false, expires_at_unix_ms=0, expired=false.
+	wssOnlyRaw := `{"schema_version":"v1","host_name":"wss-only","wss_url":"wss://100.84.12.9:49280/ws","one_time_code":"SKN-0001-0002"}`
+	wssOnlyOut, err := bridge.ParsePairingPreviewJSON(wssOnlyRaw)
+	if err != nil {
+		t.Fatalf("ParsePairingPreviewJSON(wss-only): %v", err)
+	}
+	var wssOnlyPreview map[string]any
+	if err := json.Unmarshal([]byte(wssOnlyOut), &wssOnlyPreview); err != nil {
+		t.Fatalf("unmarshal wssOnlyOut: %v", err)
+	}
+	if wssOnlyPreview["has_direct_wss"] != true ||
+		wssOnlyPreview["has_relay_fallback"] != false ||
+		wssOnlyPreview["expired"] != false ||
+		wssOnlyPreview["expires_at_unix_ms"] != float64(0) {
+		t.Fatalf("unexpected wss-only preview: %+v", wssOnlyPreview)
+	}
+
+	// 9. Single-channel Relay-only sets has_direct_wss=false and has_relay_fallback=true.
+	relayOnlyRaw := `{"schema_version":"v1","host_name":"relay-only","relay":{"relay_url":"wss://relay.example.net/v1/route","route_id":"rt_only"}}`
+	relayOnlyOut, err := bridge.ParsePairingPreviewJSON(relayOnlyRaw)
+	if err != nil {
+		t.Fatalf("ParsePairingPreviewJSON(relay-only): %v", err)
+	}
+	var relayOnlyPreview map[string]any
+	if err := json.Unmarshal([]byte(relayOnlyOut), &relayOnlyPreview); err != nil {
+		t.Fatalf("unmarshal relayOnlyOut: %v", err)
+	}
+	if relayOnlyPreview["has_direct_wss"] != false ||
+		relayOnlyPreview["has_relay_fallback"] != true ||
+		relayOnlyPreview["relay_url"] != "wss://relay.example.net/v1/route" ||
+		relayOnlyPreview["relay_route_id"] != "rt_only" {
+		t.Fatalf("unexpected relay-only preview: %+v", relayOnlyPreview)
+	}
+}
+
+func TestMobileBridgeRemoveHostAndProjectsApprovalsJSON(t *testing.T) {
+	relayHub := relay.NewHub(16)
+	relaySrv := httptest.NewServer(relay.NewWSHandler(relayHub))
+	t.Cleanup(relaySrv.Close)
+	relayWSURL := "ws://" + strings.TrimPrefix(relaySrv.URL, "http://") + "/v1/route"
+
+	relayID, err := transport.GenerateX25519Identity()
+	if err != nil {
+		t.Fatalf("GenerateX25519Identity: %v", err)
+	}
+
+	var emptyMode atomic.Bool
+	serveHostStream := func(ctx context.Context, stream transport.Stream) {
+		for {
+			raw, err := stream.ReadFrame(ctx)
+			if err != nil {
+				return
+			}
+			var req protocol.Request
+			if err := json.Unmarshal(raw, &req); err != nil || req.ID == nil {
+				continue
+			}
+			var resp *protocol.Response
+			switch req.Method {
+			case protocol.MethodAuthHandshake:
+				resp, _ = protocol.NewResponse(*req.ID, protocol.AuthHandshakeResponse{
+					HostID:        "host-mobile-rpc",
+					HostName:      "mobile-rpc",
+					DaemonVersion: "0.1.0",
+					SchemaVersion: protocol.SchemaVersion,
+					CurrentSeq:    0,
+					ZeroTelemetry: true,
+				})
+			case protocol.MethodEventsSubscribe:
+				resp, _ = protocol.NewResponse(*req.ID, map[string]any{"ok": true})
+			case protocol.MethodProjectList:
+				if emptyMode.Load() {
+					resp, _ = protocol.NewResponse(*req.ID, nil)
+				} else {
+					resp, _ = protocol.NewResponse(*req.ID, []protocol.Project{{
+						ID:            "proj-1",
+						HostID:        "host-mobile-rpc",
+						Name:          "skein",
+						RootPath:      "/srv/skein",
+						DefaultBranch: "main",
+					}})
+				}
+			case protocol.MethodApprovalList:
+				if emptyMode.Load() {
+					resp, _ = protocol.NewResponse(*req.ID, nil)
+				} else {
+					var p struct {
+						SessionID string `json:"session_id"`
+					}
+					_ = json.Unmarshal(req.Params, &p)
+					if p.SessionID == "sess-empty" {
+						resp, _ = protocol.NewResponse(*req.ID, []protocol.ApprovalRequest{})
+					} else {
+						resp, _ = protocol.NewResponse(*req.ID, []protocol.ApprovalRequest{{
+							ApprovalID: "appr-1",
+							SessionID:  "sess-1",
+							Kind:       protocol.ApprovalCommand,
+							Command:    "go test ./...",
+							Options:    []protocol.ApprovalDecision{protocol.DecisionApproveOnce, protocol.DecisionDeny},
+						}})
+					}
+				}
+			default:
+				resp = protocol.NewErrorResponse(*req.ID, protocol.NewRPCError(protocol.CodeMethodNotFound, protocol.ErrMethodNotFound, req.Method, nil))
+			}
+			out, _ := json.Marshal(resp)
+			_ = stream.WriteFrame(ctx, out)
+		}
+	}
+
+	hostCtx, cancelHost := context.WithCancel(context.Background())
+	t.Cleanup(cancelHost)
+	go func() {
+		for hostCtx.Err() == nil {
+			stream, aErr := transport.AcceptRelayStream(hostCtx, relayWSURL, relayID.RouteID, relayID, nil)
+			if aErr != nil {
+				if hostCtx.Err() != nil {
+					return
+				}
+				time.Sleep(15 * time.Millisecond)
+				continue
+			}
+			serveHostStream(hostCtx, stream)
+			_ = stream.Close()
+		}
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for relayHub.ActiveRoutes() == 0 && time.Now().Before(deadline) {
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	bridge := mobile.NewBridge(&captureListener{})
+	defer bridge.Close()
+
+	host := protocol.HostInfo{
+		ID:                  "host-mobile-rpc",
+		Name:                "mobile-rpc",
+		Mode:                protocol.TransportRelay,
+		Address:             relayWSURL,
+		RelayURL:            relayWSURL,
+		RelayRouteID:        relayID.RouteID,
+		HostPublicKeyX25519: relayID.PublicKeyX25519,
+	}
+	hostBytes, _ := json.Marshal(host)
+	if err := bridge.AddLocalOrSSHHostJSON(string(hostBytes), "tok-123"); err != nil {
+		t.Fatalf("AddLocalOrSSHHostJSON: %v", err)
+	}
+	if err := bridge.ConnectHost(host.ID); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+
+	// Non-empty ListProjectsJSON & ListApprovalsJSON
+	projectsJSON, err := bridge.ListProjectsJSON(host.ID)
+	if err != nil {
+		t.Fatalf("ListProjectsJSON(non-empty): %v", err)
+	}
+	var projects []protocol.Project
+	if err := json.Unmarshal([]byte(projectsJSON), &projects); err != nil {
+		t.Fatalf("unmarshal projectsJSON: %v", err)
+	}
+	if len(projects) != 1 || projects[0].ID != "proj-1" || projects[0].Name != "skein" {
+		t.Fatalf("unexpected projects: %+v", projects)
+	}
+
+	approvalsJSON, err := bridge.ListApprovalsJSON(host.ID, "sess-1")
+	if err != nil {
+		t.Fatalf("ListApprovalsJSON(non-empty): %v", err)
+	}
+	var approvals []protocol.ApprovalRequest
+	if err := json.Unmarshal([]byte(approvalsJSON), &approvals); err != nil {
+		t.Fatalf("unmarshal approvalsJSON: %v", err)
+	}
+	if len(approvals) != 1 || approvals[0].ApprovalID != "appr-1" || approvals[0].Command != "go test ./..." {
+		t.Fatalf("unexpected approvals: %+v", approvals)
+	}
+
+	// Empty array serialization (`[]`, never `null`) for both explicit [] and null RPC responses.
+	emptySessionApprovals, err := bridge.ListApprovalsJSON(host.ID, "sess-empty")
+	if err != nil || emptySessionApprovals != "[]" {
+		t.Fatalf("ListApprovalsJSON(sess-empty) = %q, err=%v; want \"[]\"", emptySessionApprovals, err)
+	}
+
+	emptyMode.Store(true)
+	emptyProjects, err := bridge.ListProjectsJSON(host.ID)
+	if err != nil || emptyProjects != "[]" {
+		t.Fatalf("ListProjectsJSON(empty/null) = %q, err=%v; want \"[]\"", emptyProjects, err)
+	}
+	emptyApprovals, err := bridge.ListApprovalsJSON(host.ID, "")
+	if err != nil || emptyApprovals != "[]" {
+		t.Fatalf("ListApprovalsJSON(empty/null) = %q, err=%v; want \"[]\"", emptyApprovals, err)
+	}
+
+	// Verify host is present in ListHostsJSON and SnapshotJSON before RemoveHost.
+	hostsBefore, err := bridge.ListHostsJSON()
+	if err != nil || !strings.Contains(hostsBefore, host.ID) {
+		t.Fatalf("expected %s in ListHostsJSON before removal, got %s (err=%v)", host.ID, hostsBefore, err)
+	}
+	snapBefore, err := bridge.SnapshotJSON()
+	if err != nil || !strings.Contains(snapBefore, host.ID) {
+		t.Fatalf("expected %s in SnapshotJSON before removal, got %s (err=%v)", host.ID, snapBefore, err)
+	}
+
+	// RemoveHost removes registered host from ListHostsJSON and SnapshotJSON.
+	if err := bridge.RemoveHost(host.ID); err != nil {
+		t.Fatalf("RemoveHost: %v", err)
+	}
+	hostsAfter, err := bridge.ListHostsJSON()
+	if err != nil || hostsAfter != "[]" {
+		t.Fatalf("expected empty ListHostsJSON [] after RemoveHost, got %q (err=%v)", hostsAfter, err)
+	}
+	snapAfter, err := bridge.SnapshotJSON()
+	if err != nil {
+		t.Fatalf("SnapshotJSON after RemoveHost: %v", err)
+	}
+	var snap struct {
+		Hosts []json.RawMessage `json:"hosts"`
+	}
+	if err := json.Unmarshal([]byte(snapAfter), &snap); err != nil {
+		t.Fatalf("unmarshal snapAfter: %v", err)
+	}
+	if len(snap.Hosts) != 0 || strings.Contains(snapAfter, host.ID) {
+		t.Fatalf("expected removed host %s absent from SnapshotJSON, got %s", host.ID, snapAfter)
+	}
+	if _, err := bridge.HostStateJSON(host.ID); err == nil {
+		t.Fatalf("expected HostStateJSON error after RemoveHost")
+	}
+}

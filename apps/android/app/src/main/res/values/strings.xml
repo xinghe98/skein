@@ -1,0 +1,172 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">skein</string>
+
+    <!-- Navigation Tabs -->
+    <string name="nav_hosts">Hosts</string>
+    <string name="nav_sessions">Sessions</string>
+    <string name="nav_approvals">Approvals</string>
+    <string name="nav_settings">Settings</string>
+    <string name="nav_back">Back</string>
+
+    <!-- Zero Telemetry & Transport Pills -->
+    <string name="zero_telemetry_pill">0Tel</string>
+    <string name="zero_telemetry_full">0 Telemetry · E2EE Ready</string>
+    <string name="transport_wss">Direct WSS</string>
+    <string name="transport_relay">E2EE Relay</string>
+    <string name="transport_ssh">SSH</string>
+    <string name="transport_local">Local</string>
+
+    <!-- Connection Phases -->
+    <string name="phase_live">live</string>
+    <string name="phase_syncing_seq">syncing_seq</string>
+    <string name="phase_connecting_wss">connecting_wss</string>
+    <string name="phase_fallback_relay">fallback_relay</string>
+    <string name="phase_connecting_ssh">connecting_ssh</string>
+    <string name="phase_connecting_local">connecting_local</string>
+    <string name="phase_disconnected">disconnected</string>
+    <string name="sync_progress_label">Syncing %1$d / %2$d</string>
+
+    <!-- Hosts Screen -->
+    <string name="hosts_title">Remote Hosts</string>
+    <string name="hosts_pair_action">Pair Host</string>
+    <string name="hosts_empty_title">No hosts paired yet</string>
+    <string name="hosts_empty_body">Scan a PairingBundle QR code or paste pairing JSON from your desktop or server daemon to connect over pinned WSS or E2EE Relay.</string>
+    <string name="hosts_demo_preview">Try Demo Preview</string>
+    <string name="hosts_connect">Connect</string>
+    <string name="hosts_disconnect">Disconnect</string>
+    <string name="hosts_reconnect">Reconnect</string>
+    <string name="hosts_delete">Remove</string>
+    <string name="hosts_delete_cd">Remove host %1$s</string>
+    <string name="hosts_relay_ready">E2EE Relay fallback ready</string>
+    <string name="hosts_fingerprint_label">Pin %1$s</string>
+
+    <!-- Pairing Screen -->
+    <string name="pairing_title">Pair Remote Host</string>
+    <string name="pairing_tab_scan">Scan QR</string>
+    <string name="pairing_tab_paste">Paste JSON</string>
+    <string name="pairing_camera_title">Camera Permission Needed</string>
+    <string name="pairing_camera_body">Grant camera access to scan a PairingBundle QR code offline using ZXing. No frames leave your device.</string>
+    <string name="pairing_camera_grant">Allow Camera</string>
+    <string name="pairing_scan_hint">Align PairingBundle QR inside the frame</string>
+    <string name="pairing_torch_on">Torch On</string>
+    <string name="pairing_torch_off">Torch Off</string>
+    <string name="pairing_paste_label">PairingBundle JSON</string>
+    <string name="pairing_paste_placeholder">Paste PairingBundle JSON from skeind or desktop…</string>
+    <string name="pairing_short_code_hint">That looks like a one-time code (SKN-…). Paste the full PairingBundle JSON or scan the QR code.</string>
+    <string name="pairing_parse_error">Invalid PairingBundle JSON: %1$s</string>
+    <string name="pairing_channel_wss">Direct WSS</string>
+    <string name="pairing_channel_relay">E2EE Relay Fallback</string>
+    <string name="pairing_code_label">One-Time Code</string>
+    <string name="pairing_countdown_remaining">Expires in %1$s</string>
+    <string name="pairing_countdown_expired">Pairing code expired</string>
+    <string name="pairing_expired_badge">EXPIRED</string>
+    <string name="pairing_connect_button">Pair &amp; Connect</string>
+    <string name="pairing_connecting_button">Pairing…</string>
+    <string name="pairing_clear_button">Clear</string>
+
+    <!-- Sessions Screen -->
+    <string name="sessions_title">Sessions</string>
+    <string name="sessions_filter_all">All</string>
+    <string name="sessions_filter_needs_approval">Needs Approval</string>
+    <string name="sessions_filter_running">Running</string>
+    <string name="sessions_filter_idle">Idle</string>
+    <string name="sessions_empty">No sessions match this filter.</string>
+    <string name="sessions_active_tool">Tool: %1$s</string>
+    <string name="sessions_unread_approvals">%1$d pending</string>
+    <string name="status_idle">Idle</string>
+    <string name="status_running">Running</string>
+    <string name="status_waiting_approval">Needs Approval</string>
+    <string name="status_error">Error</string>
+    <string name="status_stopped">Stopped</string>
+
+    <!-- Thread Timeline Screen -->
+    <string name="timeline_empty">No messages in this thread yet.</string>
+    <string name="timeline_role_user">YOU</string>
+    <string name="timeline_role_assistant">AGENT</string>
+    <string name="timeline_role_system">SYSTEM</string>
+    <string name="timeline_steered_badge">Steer</string>
+    <string name="timeline_streaming_badge">Streaming</string>
+    <string name="timeline_thought_title">Thought · %1$s</string>
+    <string name="timeline_thought_running">Thinking…</string>
+    <string name="timeline_worklog_header">WorkLog (%1$d)</string>
+    <string name="timeline_tool_header">Tools (%1$d)</string>
+    <string name="timeline_tool_running">running</string>
+    <string name="timeline_tool_done">done</string>
+    <string name="timeline_tool_failed">failed</string>
+    <string name="timeline_session_error_title">Session Error</string>
+    <string name="timeline_optimistic_pending">Sending…</string>
+    <string name="timeline_optimistic_failed">! Not delivered · Tap to retry</string>
+    <string name="timeline_optimistic_dismiss">Dismiss</string>
+    <string name="timeline_pending_approval_title">Approval needed: %1$s</string>
+    <string name="timeline_composer_placeholder">Send prompt or attach context…</string>
+    <string name="timeline_composer_steer_placeholder">Steer active turn…</string>
+    <string name="timeline_action_send">Send</string>
+    <string name="timeline_action_steer">Steer</string>
+    <string name="timeline_action_stop">Stop</string>
+    <string name="timeline_capability_no_steer">Harness does not support mid-turn steering</string>
+
+    <!-- Approvals Screen -->
+    <string name="approvals_title">Approval Queue</string>
+    <string name="approvals_empty_title">All caught up</string>
+    <string name="approvals_empty_body">No pending command, file edit, network, or MCP approvals across paired hosts.</string>
+    <string name="approvals_syncing_lockout">Syncing missed events (%1$s)… approvals are temporarily locked to prevent stale decisions.</string>
+    <string name="approvals_approve_once">Approve</string>
+    <string name="approvals_approve_session">Always</string>
+    <string name="approvals_deny">Deny</string>
+    <string name="approvals_kind_command">Command</string>
+    <string name="approvals_kind_file_edit">File Edit</string>
+    <string name="approvals_kind_network">Network</string>
+    <string name="approvals_kind_mcp">External MCP</string>
+    <string name="approvals_cwd_label">cwd: %1$s</string>
+    <string name="approvals_file_label">file: %1$s</string>
+    <string name="approvals_reason_label">Reason: %1$s</string>
+
+    <!-- Security Blocking Dialog -->
+    <string name="security_modal_title">Security Alert: Peer Verification Failed</string>
+    <string name="security_modal_body_cert">Refused connection to %1$s. The TLS certificate SHA-256 fingerprint does not match your pinned record.</string>
+    <string name="security_modal_body_relay">Refused E2EE Relay connection to %1$s. The host X25519 identity proof failed verification.</string>
+    <string name="security_expected_label">Expected (Pinned)</string>
+    <string name="security_actual_label">Actual (Received)</string>
+    <string name="security_action_repin">Re-enter Pairing / Update Pin</string>
+    <string name="security_action_disconnect">Disconnect &amp; Close</string>
+
+    <!-- Settings Screen -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_language_section">Language</string>
+    <string name="settings_language_auto">Auto (System)</string>
+    <string name="settings_language_en">English (en-US)</string>
+    <string name="settings_language_zh">简体中文 (zh-CN)</string>
+    <string name="settings_theme_section">Theme</string>
+    <string name="settings_theme_t3_dark">T3 Dark</string>
+    <string name="settings_theme_t3_light">T3 Light</string>
+    <string name="settings_theme_everforest">Everforest</string>
+    <string name="settings_theme_gruvbox">Gruvbox</string>
+    <string name="settings_demo_section">Demo Preview Mode</string>
+    <string name="settings_demo_toggle">Enable Interactive Demo Data</string>
+    <string name="settings_demo_desc">Preview live streaming Markdown, Thought, WorkLog, E2EE Relay fallback, and security gates without a live daemon.</string>
+    <string name="settings_demo_trigger_security">Preview Security Alert</string>
+    <string name="settings_demo_trigger_sync">Preview Sync Lockout</string>
+    <string name="settings_demo_clear_sync">Finish Sync Catch-up</string>
+    <string name="settings_diagnostics_section">Protocol &amp; Privacy</string>
+    <string name="settings_schema_version">Protocol Schema: %1$s</string>
+    <string name="settings_bridge_mode_aar">Core Transport: Go Mobile AAR</string>
+    <string name="settings_bridge_mode_stub">Core Transport: Kotlin Stub (AAR optional)</string>
+    <string name="settings_privacy_note">Zero telemetry, zero WebView, offline ZXing QR scan, AndroidKeyStore AES-GCM token storage, and end-to-end encrypted Relay blind forwarding.</string>
+
+    <!-- Localized Error Messages -->
+    <string name="err_unauthorized">Authentication failed or token expired.</string>
+    <string name="err_pairing_expired">Pairing code has expired. Generate a new code and retry.</string>
+    <string name="err_pairing_invalid_code">Invalid pairing code (%1$s attempts remaining).</string>
+    <string name="err_cert_fingerprint_mismatch">Host %1$s TLS fingerprint mismatch (expected %2$s, got %3$s).</string>
+    <string name="err_relay_unreachable">E2EE Relay (%1$s) is unreachable.</string>
+    <string name="err_relay_route_not_found">E2EE Relay route %1$s is offline or not bound.</string>
+    <string name="err_relay_e2ee_auth_failed">E2EE Relay host key verification failed for %1$s (expected %2$s, got %3$s).</string>
+    <string name="err_session_not_found">Session %1$s was not found.</string>
+    <string name="err_session_busy">Session is busy. Wait for the turn to finish or steer if supported.</string>
+    <string name="err_capability_unsupported">This harness does not support the requested capability.</string>
+    <string name="err_approval_expired">Approval request has already expired.</string>
+    <string name="err_approval_not_found">Approval request was not found.</string>
+    <string name="err_antigravity_print_blocked">Policy guard: calling agy with -p or --print is forbidden.</string>
+    <string name="err_generic">Error (%1$s): %2$s</string>
+</resources>

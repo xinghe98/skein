@@ -160,6 +160,91 @@ func (b *Bridge) RegisterPairingJSON(pairingBundleJSON string) (string, error) {
 	return string(out), nil
 }
 
+type pairingPreview struct {
+	HostName              string `json:"host_name"`
+	WSSURL                string `json:"wss_url"`
+	CertFingerprintSHA256 string `json:"cert_fingerprint_sha256"`
+	HasDirectWSS          bool   `json:"has_direct_wss"`
+	HasRelayFallback      bool   `json:"has_relay_fallback"`
+	RelayURL              string `json:"relay_url"`
+	RelayRouteID          string `json:"relay_route_id"`
+	OneTimeCode           string `json:"one_time_code"`
+	ExpiresAtUnixMs       int64  `json:"expires_at_unix_ms"`
+	Expired               bool   `json:"expired"`
+}
+
+// ParsePairingPreviewJSON parses and validates a PairingBundle JSON payload offline
+// without mutating Pool state, returning a normalized JSON preview object.
+func (b *Bridge) ParsePairingPreviewJSON(pairingBundleJSON string) (string, error) {
+	trimmed := strings.TrimSpace(pairingBundleJSON)
+	if strings.HasPrefix(strings.ToUpper(trimmed), "SKN-") {
+		return "", protocol.NewRPCError(
+			protocol.CodeInvalidParams,
+			protocol.ErrInvalidParams,
+			"mobile: pairing bundle JSON required; bare short code cannot resolve host endpoint offline",
+			map[string]any{"short_code_only": true},
+		)
+	}
+
+	var bundle protocol.PairingBundle
+	if err := json.Unmarshal([]byte(trimmed), &bundle); err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(bundle.SchemaVersion) != protocol.SchemaVersion {
+		return "", protocol.NewRPCError(
+			protocol.CodeInvalidParams,
+			protocol.ErrInvalidParams,
+			"mobile: unsupported pairing schema_version",
+			map[string]any{"schema_version": bundle.SchemaVersion},
+		)
+	}
+
+	hostName := strings.TrimSpace(bundle.HostName)
+	wssURL := strings.TrimSpace(bundle.WSSURL)
+	if hostName == "" || (wssURL == "" && bundle.Relay == nil) {
+		return "", protocol.NewRPCError(
+			protocol.CodeInvalidParams,
+			protocol.ErrInvalidParams,
+			"mobile: pairing bundle requires wss_url or relay endpoint",
+			nil,
+		)
+	}
+
+	var relayURL, relayRouteID string
+	if bundle.Relay != nil {
+		relayURL = strings.TrimSpace(bundle.Relay.RelayURL)
+		relayRouteID = strings.TrimSpace(bundle.Relay.RouteID)
+	}
+	hasRelayFallback := bundle.Relay != nil && (relayURL != "" || relayRouteID != "")
+	if wssURL == "" && !hasRelayFallback {
+		return "", protocol.NewRPCError(
+			protocol.CodeInvalidParams,
+			protocol.ErrInvalidParams,
+			"mobile: pairing bundle requires wss_url or relay endpoint",
+			nil,
+		)
+	}
+
+	var expiresAtUnixMs int64
+	if !bundle.ExpiresAt.IsZero() {
+		expiresAtUnixMs = bundle.ExpiresAt.UnixMilli()
+	}
+
+	preview := pairingPreview{
+		HostName:              hostName,
+		WSSURL:                wssURL,
+		CertFingerprintSHA256: strings.TrimSpace(bundle.CertFingerprintSHA256),
+		HasDirectWSS:          wssURL != "",
+		HasRelayFallback:      hasRelayFallback,
+		RelayURL:              relayURL,
+		RelayRouteID:          relayRouteID,
+		OneTimeCode:           strings.TrimSpace(bundle.OneTimeCode),
+		ExpiresAtUnixMs:       expiresAtUnixMs,
+		Expired:               !bundle.ExpiresAt.IsZero() && time.Now().UTC().After(bundle.ExpiresAt),
+	}
+	return marshalJSONString(preview)
+}
+
 // PendingOneTimeCode returns the one-time pairing code retained from RegisterPairingJSON
 // for the given hostID so mobile clients can complete the subsequent auth.pair exchange.
 func (b *Bridge) PendingOneTimeCode(hostID string) string {
@@ -206,6 +291,11 @@ func (b *Bridge) DisconnectHost(hostID string) error {
 	return b.pool.DisconnectHost(hostID)
 }
 
+// RemoveHost disconnects and removes hostID from the bridge pool.
+func (b *Bridge) RemoveHost(hostID string) error {
+	return b.pool.RemoveHost(hostID)
+}
+
 // HostStateJSON returns the serialized client.HostState JSON for hostID.
 func (b *Bridge) HostStateJSON(hostID string) (string, error) {
 	st, ok := b.pool.HostState(hostID)
@@ -233,6 +323,20 @@ func (b *Bridge) ListHostsJSON() (string, error) {
 	return string(out), nil
 }
 
+// ListProjectsJSON returns a JSON array of protocol.Project records tracked on hostID.
+func (b *Bridge) ListProjectsJSON(hostID string) (string, error) {
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	list, err := b.pool.ListProjects(ctx, hostID)
+	if err != nil {
+		return "", err
+	}
+	if list == nil {
+		list = []protocol.Project{}
+	}
+	return marshalJSONString(list)
+}
+
 // ListSessionsJSON returns a JSON array of protocol.Session records on hostID.
 func (b *Bridge) ListSessionsJSON(hostID, projectID string) (string, error) {
 	ctx, cancel := b.rpcContext()
@@ -244,11 +348,7 @@ func (b *Bridge) ListSessionsJSON(hostID, projectID string) (string, error) {
 	if list == nil {
 		list = []protocol.Session{}
 	}
-	out, err := json.Marshal(list)
-	if err != nil {
-		return "", err
-	}
-	return string(out), nil
+	return marshalJSONString(list)
 }
 
 // GetSessionDigestJSON fetches the compact protocol.SessionDigest JSON for sessionID.
@@ -281,17 +381,28 @@ func (b *Bridge) SnapshotJSON() (string, error) {
 	return string(out), nil
 }
 
+// ListApprovalsJSON returns a JSON array of pending protocol.ApprovalRequest records
+// on hostID (optionally filtered by sessionID).
+func (b *Bridge) ListApprovalsJSON(hostID, sessionID string) (string, error) {
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	list, err := b.pool.ListApprovals(ctx, hostID, sessionID)
+	if err != nil {
+		return "", err
+	}
+	if list == nil {
+		list = []protocol.ApprovalRequest{}
+	}
+	return marshalJSONString(list)
+}
+
 // AllApprovalsJSON returns a JSON array of all pending ApprovalRequests sorted chronologically.
 func (b *Bridge) AllApprovalsJSON() (string, error) {
 	list := b.pool.Snapshot().AllApprovals()
 	if list == nil {
 		list = []protocol.ApprovalRequest{}
 	}
-	out, err := json.Marshal(list)
-	if err != nil {
-		return "", err
-	}
-	return string(out), nil
+	return marshalJSONString(list)
 }
 
 // StartTurn starts a user turn on sessionID with optimistic client_msg_id reconciliation.
@@ -381,6 +492,14 @@ func (b *Bridge) Close() error {
 
 func (b *Bridge) rpcContext() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(b.ctx, defaultMobileRPCTimeout)
+}
+
+func marshalJSONString(v any) (string, error) {
+	out, err := json.Marshal(v)
+	if err != nil {
+		return "", err
+	}
+	return string(out), nil
 }
 
 func (b *Bridge) handlePoolEvent(hostID string, env protocol.EventEnvelope) {

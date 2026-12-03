@@ -3,6 +3,7 @@ package vim_test
 import (
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -973,5 +974,209 @@ func TestWhichKeyReadingPastChordTimeoutInsertShortcutsAndAlwaysOffIME(t *testin
 	eng.ToggleSessionIME("sess-new")
 	if !eng.EffectiveIME("sess-new", "") {
 		t.Fatal("expected manual ToggleSessionIME to override defaultSessionIME=false")
+	}
+}
+
+func TestHookListenersAndRecursionLimit(t *testing.T) {
+	reg := vim.NewActionRegistry()
+	var order []string
+	reg.Register("hook.toml_step", "toml step", func(args map[string]string) error {
+		order = append(order, "toml:"+args["harness"])
+		return nil
+	})
+
+	eng := vim.NewEngine(reg)
+	eng.RegisterHook(vim.HookRule{
+		Event:    vim.HookTurnStarted,
+		Pipeline: []vim.ActionStep{{Action: "hook.toml_step"}},
+	})
+
+	// Replaceable ID + cloned meta isolation between listeners.
+	eng.AddHookListener("l1", func(ev vim.HookEvent, meta map[string]string) error {
+		order = append(order, "old-l1")
+		return nil
+	})
+	eng.AddHookListener("l1", func(ev vim.HookEvent, meta map[string]string) error {
+		order = append(order, "l1:"+string(ev)+":"+meta["harness"])
+		meta["harness"] = "mutated"
+		return nil
+	})
+	eng.AddHookListener("l2", func(ev vim.HookEvent, meta map[string]string) error {
+		order = append(order, "l2:"+meta["harness"])
+		return nil
+	})
+
+	if err := eng.EmitHook(vim.HookTurnStarted, map[string]string{"harness": "codex"}); err != nil {
+		t.Fatalf("EmitHook failed: %v", err)
+	}
+	want := []string{"toml:codex", "l1:TurnStarted:codex", "l2:codex"}
+	if !slices.Equal(order, want) {
+		t.Fatalf("hook listener order = %v, want %v", order, want)
+	}
+
+	// Error stops subsequent listeners.
+	boom := errors.New("listener boom")
+	var l3Called bool
+	eng.RemoveHookListener("l1")
+	eng.AddHookListener("err", func(ev vim.HookEvent, meta map[string]string) error {
+		return boom
+	})
+	eng.AddHookListener("l3", func(ev vim.HookEvent, meta map[string]string) error {
+		l3Called = true
+		return nil
+	})
+	if err := eng.EmitHook(vim.HookTurnStarted, nil); !errors.Is(err, boom) {
+		t.Fatalf("EmitHook error = %v, want %v", err, boom)
+	}
+	if l3Called {
+		t.Fatal("expected subsequent hook listener l3 not to run after error")
+	}
+
+	// ClearHookListeners + recursion depth limit = 8.
+	eng.ClearHookListeners()
+	var depthCount int
+	eng.AddHookListener("recurse", func(ev vim.HookEvent, meta map[string]string) error {
+		depthCount++
+		return eng.EmitHook(vim.HookModeChanged, meta)
+	})
+	err := eng.EmitHook(vim.HookModeChanged, nil)
+	if err == nil || !strings.Contains(err.Error(), "maximum hook recursion depth (8) exceeded") {
+		t.Fatalf("expected maxHookDepth=8 error, got %v", err)
+	}
+	if depthCount != 8 {
+		t.Fatalf("listener recursion count = %d, want 8", depthCount)
+	}
+}
+
+func TestRegistryUnregisterAndPluginBindingsTOMLIsolation(t *testing.T) {
+	reg := vim.NewActionRegistry()
+	var fired []string
+	for _, id := range []string{"toml.act", "plugin.act", "extra.act", vim.ActionNavDown} {
+		id := id
+		reg.Register(id, id, func(args map[string]string) error {
+			fired = append(fired, id)
+			return nil
+		})
+	}
+
+	if !reg.Has("extra.act") {
+		t.Fatal("expected extra.act registered")
+	}
+	reg.Unregister("extra.act")
+	if reg.Has("extra.act") {
+		t.Fatal("expected extra.act unregistered")
+	}
+	if err := reg.Execute("extra.act", nil); err == nil {
+		t.Fatal("expected Execute on unregistered action to return error")
+	}
+
+	eng := vim.NewEngine(reg)
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+
+	toml1 := []byte(`
+preset = "qwerty-hjkl"
+
+[[bind]]
+mode = "NORMAL"
+context = "global"
+keys = "<Leader>t"
+action = "toml.act"
+
+[[bind]]
+mode = "NORMAL"
+context = "global"
+keys = "<Leader>k"
+action = "toml.act"
+`)
+	if diags, err := eng.LoadTOMLNamed("keymap.toml", toml1, "hooks.toml", nil); err != nil || len(diags) != 0 {
+		t.Fatalf("LoadTOMLNamed toml1 failed: err=%v diags=%+v", err, diags)
+	}
+
+	// Set pending state and ensure SetPluginBindings clears it and layers plugin > custom > preset.
+	_, _ = eng.Dispatch(now, "3")
+	_, _ = eng.Dispatch(now, "<Space>")
+	if eng.PendingSeq() == "" || eng.PendingCount() != 3 {
+		t.Fatalf("expected pending state before SetPluginBindings, got seq=%q count=%d", eng.PendingSeq(), eng.PendingCount())
+	}
+
+	eng.SetPluginBindings([]vim.BindingRule{
+		{
+			Mode:     vim.ModeNormal,
+			Context:  vim.CtxGlobal,
+			Sequence: "<Leader>t",
+			ActionID: "plugin.act",
+		},
+		{
+			Mode:     vim.ModeNormal,
+			Context:  vim.CtxGlobal,
+			Sequence: "<Leader>p",
+			ActionID: "plugin.act",
+		},
+	})
+	if eng.PendingSeq() != "" || eng.PendingCount() != 0 {
+		t.Fatalf("expected SetPluginBindings to clear pending state, got seq=%q count=%d", eng.PendingSeq(), eng.PendingCount())
+	}
+
+	// <Leader>t resolves to plugin.act (overrides TOML), <Leader>k stays toml.act.
+	fired = nil
+	_, _ = eng.Dispatch(now, "<Space>")
+	if act, ok := eng.Dispatch(now, "t"); !ok || act != "plugin.act" {
+		t.Fatalf("<Leader>t = (%q, %v), want plugin.act", act, ok)
+	}
+	_, _ = eng.Dispatch(now, "<Space>")
+	if act, ok := eng.Dispatch(now, "k"); !ok || act != "toml.act" {
+		t.Fatalf("<Leader>k = (%q, %v), want toml.act", act, ok)
+	}
+
+	// Reloading valid keymap.toml updates customRules while preserving pluginRules on top.
+	toml2 := []byte(`
+preset = "qwerty-hjkl"
+
+[[bind]]
+mode = "NORMAL"
+context = "global"
+keys = "<Leader>t"
+action = "toml.act"
+
+[[bind]]
+mode = "NORMAL"
+context = "global"
+keys = "<Leader>m"
+action = "toml.act"
+`)
+	if diags, err := eng.LoadTOMLNamed("keymap.toml", toml2, "hooks.toml", nil); err != nil || len(diags) != 0 {
+		t.Fatalf("LoadTOMLNamed toml2 failed: err=%v diags=%+v", err, diags)
+	}
+	_, _ = eng.Dispatch(now, "<Space>")
+	if act, ok := eng.Dispatch(now, "t"); !ok || act != "plugin.act" {
+		t.Fatalf("after toml2 reload, <Leader>t = (%q, %v), want plugin.act preserved", act, ok)
+	}
+	_, _ = eng.Dispatch(now, "<Space>")
+	if act, ok := eng.Dispatch(now, "p"); !ok || act != "plugin.act" {
+		t.Fatalf("after toml2 reload, <Leader>p = (%q, %v), want plugin.act preserved", act, ok)
+	}
+	_, _ = eng.Dispatch(now, "<Space>")
+	if act, ok := eng.Dispatch(now, "m"); !ok || act != "toml.act" {
+		t.Fatalf("after toml2 reload, <Leader>m = (%q, %v), want toml.act", act, ok)
+	}
+
+	// Invalid keymap.toml preserves both customRules and pluginRules atomically.
+	if diags, err := eng.LoadTOMLNamed("keymap.toml", []byte(`preset = "bad"`), "hooks.toml", nil); err == nil || len(diags) == 0 {
+		t.Fatalf("expected invalid TOML to fail, got err=%v diags=%+v", err, diags)
+	}
+	_, _ = eng.Dispatch(now, "<Space>")
+	if act, ok := eng.Dispatch(now, "t"); !ok || act != "plugin.act" {
+		t.Fatalf("after failed reload, <Leader>t = (%q, %v), want plugin.act", act, ok)
+	}
+
+	// Clearing plugin bindings restores TOML customRules underneath!
+	eng.SetPluginBindings(nil)
+	_, _ = eng.Dispatch(now, "<Space>")
+	if act, ok := eng.Dispatch(now, "t"); !ok || act != "toml.act" {
+		t.Fatalf("after clearing pluginRules, <Leader>t = (%q, %v), want toml.act", act, ok)
+	}
+	_, _ = eng.Dispatch(now, "<Space>")
+	if _, ok := eng.Dispatch(now, "p"); ok {
+		t.Fatal("expected plugin-only <Leader>p unbound after SetPluginBindings(nil)")
 	}
 }

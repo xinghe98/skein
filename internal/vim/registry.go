@@ -51,6 +51,14 @@ func (r *ActionRegistry) Register(id, description string, handler ActionFunc) {
 	}
 }
 
+// Unregister removes id from the registry if present.
+func (r *ActionRegistry) Unregister(id string) {
+	if r == nil || r.actions == nil {
+		return
+	}
+	delete(r.actions, id)
+}
+
 // Has reports whether id is registered.
 func (r *ActionRegistry) Has(id string) bool {
 	_, ok := r.actions[id]
@@ -226,12 +234,15 @@ func newBindingTable() *bindingTable {
 	}
 }
 
-func buildBindingTable(preset Preset, leader string, custom []bindingRuleWithMeta) *bindingTable {
+func buildBindingTable(preset Preset, leader string, custom, plugin []bindingRuleWithMeta) *bindingTable {
 	t := newBindingTable()
 	for _, rule := range BuiltinPresetRules(preset) {
 		t.apply(rule, leader, sourceMeta{})
 	}
 	for _, item := range custom {
+		t.apply(item.rule, leader, item.meta)
+	}
+	for _, item := range plugin {
 		t.apply(item.rule, leader, item.meta)
 	}
 	return t
@@ -533,6 +544,7 @@ type Engine struct {
 	activeTable    *bindingTable
 	baseTable      *bindingTable
 	customRules    []bindingRuleWithMeta
+	pluginRules    []bindingRuleWithMeta
 	pendingSeq     string
 	pendingCount   int
 	pendingSince   time.Time
@@ -549,6 +561,7 @@ type Engine struct {
 	flashSources   []FlashSource
 	flashOnJump    func(FlashTarget)
 	hooks          []HookRule
+	hookListeners  []hookListenerEntry
 	hookDepth      int
 }
 
@@ -627,7 +640,7 @@ func (e *Engine) SetLeader(leader string) {
 	e.pendingCount = 0
 	e.pendingSince = time.Time{}
 	e.baseTable = buildBaseCanonicalTable(e.leader)
-	e.activeTable = buildBindingTable(e.preset, e.leader, e.customRules)
+	e.activeTable = buildBindingTable(e.preset, e.leader, e.customRules, e.pluginRules)
 }
 
 // MatchMode returns the active KeyEvent matching mode (MatchLogical or MatchPhysical).
@@ -647,11 +660,52 @@ func (e *Engine) SetMatchMode(m MatchMode) {
 // or unbind) onto the active binding table.
 func (e *Engine) BindRule(rule BindingRule) {
 	if e.activeTable == nil {
-		e.activeTable = buildBindingTable(e.preset, e.leader, nil)
+		e.activeTable = buildBindingTable(e.preset, e.leader, e.customRules, e.pluginRules)
 	}
 	item := bindingRuleWithMeta{rule: rule}
 	e.customRules = append(e.customRules, item)
 	e.activeTable.apply(rule, e.leader, sourceMeta{})
+}
+
+// SetPluginBindings replaces the plugin binding layer cleanly while preserving
+// customRules from keymap.toml (preset -> customRules -> pluginRules).
+func (e *Engine) SetPluginBindings(rules []BindingRule) {
+	if len(rules) == 0 {
+		e.pluginRules = nil
+	} else {
+		cloned := make([]bindingRuleWithMeta, len(rules))
+		for i, r := range rules {
+			ctx := r.Context
+			if ctx == "" {
+				ctx = CtxGlobal
+			}
+			cloned[i] = bindingRuleWithMeta{
+				rule: BindingRule{
+					Mode:        r.Mode,
+					Context:     ctx,
+					Sequence:    r.Sequence,
+					ActionID:    r.ActionID,
+					Args:        cloneStringMap(r.Args),
+					Pipeline:    clonePipeline(r.Pipeline),
+					RHS:         r.RHS,
+					Remap:       r.Remap,
+					Unbind:      r.Unbind,
+					Description: r.Description,
+				},
+			}
+		}
+		e.pluginRules = cloned
+	}
+	if e.leader == "" {
+		e.leader = defaultLeaderKey
+	}
+	if e.baseTable == nil {
+		e.baseTable = buildBaseCanonicalTable(e.leader)
+	}
+	e.pendingSeq = ""
+	e.pendingCount = 0
+	e.pendingSince = time.Time{}
+	e.activeTable = buildBindingTable(e.preset, e.leader, e.customRules, e.pluginRules)
 }
 
 // Unbind masks or deletes a binding for (mode, ctx, seq) and cleanly updates prefixes.
@@ -707,7 +761,7 @@ func (e *Engine) SetPreset(p Preset) {
 	if e.baseTable == nil {
 		e.baseTable = buildBaseCanonicalTable(e.leader)
 	}
-	e.activeTable = buildBindingTable(p, e.leader, e.customRules)
+	e.activeTable = buildBindingTable(p, e.leader, e.customRules, e.pluginRules)
 }
 
 // TogglePreset flips between qwerty-hjkl and colemak-neui.

@@ -348,7 +348,7 @@ func (e *Engine) LoadTOMLNamed(keymapFile string, keymapBytes []byte, hooksFile 
 	var candBaseTable *bindingTable
 	if len(diags) == 0 {
 		candBaseTable = buildBaseCanonicalTable(candLeader)
-		candActiveTable = buildBindingTable(candPreset, candLeader, candCustomRules)
+		candActiveTable = buildBindingTable(candPreset, candLeader, candCustomRules, e.pluginRules)
 		cycleDiags := detectRemapCycles(candActiveTable, keymapFile)
 		if len(cycleDiags) > 0 {
 			diags = append(diags, cycleDiags...)

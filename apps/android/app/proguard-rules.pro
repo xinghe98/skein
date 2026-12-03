@@ -1,0 +1,3 @@
+-keep class io.github.xinghe98.skein.core.** { *; }
+-keepattributes *Annotation*, Signature, InnerClasses, EnclosingMethod
+-keepclassmembers class io.github.xinghe98.skein.protocol.** { *; }

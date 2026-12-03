@@ -1366,6 +1366,11 @@ func openFileTestStoreWithFaultDB(t *testing.T) (*store.Store, *sql.DB) {
 	}
 	faultDB.SetMaxOpenConns(1)
 	faultDB.SetMaxIdleConns(1)
+	if _, pErr := faultDB.Exec("PRAGMA busy_timeout = 5000;"); pErr != nil {
+		_ = faultDB.Close()
+		_ = st.Close()
+		t.Fatalf("faultDB pragma busy_timeout: %v", pErr)
+	}
 
 	t.Cleanup(func() { _ = st.Close() })
 	t.Cleanup(func() { _ = faultDB.Close() })
@@ -2044,6 +2049,36 @@ func TestOrchestratorStartTurnAndSteerTurnRollbackOnLogFailure(t *testing.T) {
 	}
 }
 
+func waitForApprovalRequestedPersisted(t *testing.T, ctx context.Context, st *store.Store, q *daemon.ApprovalQueue, sessionID, approvalID string) {
+	t.Helper()
+	waitForCondition(t, 2*time.Second, approvalID+" persisted and pending", func() bool {
+		foundPending := false
+		for _, item := range q.ListPending(sessionID) {
+			if item.ApprovalID == approvalID {
+				foundPending = true
+				break
+			}
+		}
+		if !foundPending {
+			return false
+		}
+		rep, err := st.ReplayEvents(ctx, protocol.ReplayEventsParams{SessionID: sessionID})
+		if err != nil {
+			return false
+		}
+		for _, ev := range rep.Events {
+			if ev.Type != protocol.EventApprovalRequested {
+				continue
+			}
+			var req protocol.ApprovalRequest
+			if json.Unmarshal(ev.Payload, &req) == nil && req.ApprovalID == approvalID {
+				return true
+			}
+		}
+		return false
+	})
+}
+
 func TestApprovalResolveFailureRollsBackForRetryAndExpiry(t *testing.T) {
 	ctx := context.Background()
 	st, faultDB := openFileTestStoreWithFaultDB(t)
@@ -2090,10 +2125,7 @@ func TestApprovalResolveFailureRollsBackForRetryAndExpiry(t *testing.T) {
 		req1Ch <- reqResult{res: res, err: err}
 	}()
 
-	waitForCondition(t, 2*time.Second, "apr_retry listed pending", func() bool {
-		list := q.ListPending(sess.ID)
-		return len(list) == 1 && list[0].ApprovalID == "apr_retry"
-	})
+	waitForApprovalRequestedPersisted(t, ctx, st, q, sess.ID, "apr_retry")
 
 	installEventInsertFailTrigger(t, faultDB, "fail_approval_resolved", protocol.EventApprovalResolved)
 	if _, err := q.Resolve(ctx, protocol.RespondApprovalParams{
@@ -2164,14 +2196,7 @@ func TestApprovalResolveFailureRollsBackForRetryAndExpiry(t *testing.T) {
 		req2Ch <- rErr
 	}()
 
-	waitForCondition(t, 2*time.Second, "apr_expire_ctx listed pending", func() bool {
-		for _, item := range q.ListPending(sess.ID) {
-			if item.ApprovalID == "apr_expire_ctx" {
-				return true
-			}
-		}
-		return false
-	})
+	waitForApprovalRequestedPersisted(t, ctx, st, q, sess.ID, "apr_expire_ctx")
 
 	installEventInsertFailTrigger(t, faultDB, "fail_approval_resolved", protocol.EventApprovalResolved)
 	if _, err := q.Resolve(ctx, protocol.RespondApprovalParams{
@@ -2215,14 +2240,7 @@ func TestApprovalResolveFailureRollsBackForRetryAndExpiry(t *testing.T) {
 		req2bCh <- rErr
 	}()
 
-	waitForCondition(t, 2*time.Second, "apr_expire_cancel listed pending", func() bool {
-		for _, item := range q.ListPending(sess.ID) {
-			if item.ApprovalID == "apr_expire_cancel" {
-				return true
-			}
-		}
-		return false
-	})
+	waitForApprovalRequestedPersisted(t, ctx, st, q, sess.ID, "apr_expire_cancel")
 
 	installEventInsertFailTrigger(t, faultDB, "fail_approval_resolved", protocol.EventApprovalResolved)
 	if _, err := q.Resolve(ctx, protocol.RespondApprovalParams{
@@ -2258,14 +2276,7 @@ func TestApprovalResolveFailureRollsBackForRetryAndExpiry(t *testing.T) {
 		req3Ch <- rErr
 	}()
 
-	waitForCondition(t, 2*time.Second, "apr_expire_race listed pending", func() bool {
-		for _, item := range q.ListPending(sess.ID) {
-			if item.ApprovalID == "apr_expire_race" {
-				return true
-			}
-		}
-		return false
-	})
+	waitForApprovalRequestedPersisted(t, ctx, st, q, sess.ID, "apr_expire_race")
 
 	execSQL(t, faultDB, `CREATE TRIGGER fail_non_deny_approval BEFORE INSERT ON session_events
 WHEN NEW.event_type = 'approval.resolved'
@@ -2360,14 +2371,7 @@ END;`)
 		req4Ch <- rErr
 	}()
 
-	waitForCondition(t, 2*time.Second, "apr_win_race listed pending", func() bool {
-		for _, item := range q.ListPending(sess.ID) {
-			if item.ApprovalID == "apr_win_race" {
-				return true
-			}
-		}
-		return false
-	})
+	waitForApprovalRequestedPersisted(t, ctx, st, q, sess.ID, "apr_win_race")
 
 	enteredWinCh := make(chan struct{})
 	proceedWinCh := make(chan struct{})

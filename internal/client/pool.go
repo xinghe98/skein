@@ -716,6 +716,11 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 		p.failHostConnection(hostID, rpcConn, normalizeSecurityOrTransportError(host, err))
 		return err
 	}
+	if err := rpcConn.SyncNotifications(ctx); err != nil {
+		_ = rpcConn.Close()
+		p.failHostConnection(hostID, rpcConn, normalizeSecurityOrTransportError(host, err))
+		return err
+	}
 
 	// Step 5: Drain any pushed events buffered during catch-up, backfill any sequence gaps,
 	// reconcile unconfirmed pre-disconnect optimistic bubbles, and enter PhaseLive.

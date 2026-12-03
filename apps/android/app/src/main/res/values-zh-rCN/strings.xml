@@ -1,0 +1,172 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">skein</string>
+
+    <!-- 导航栏 -->
+    <string name="nav_hosts">主机</string>
+    <string name="nav_sessions">会话</string>
+    <string name="nav_approvals">审批</string>
+    <string name="nav_settings">设置</string>
+    <string name="nav_back">返回</string>
+
+    <!-- 零遥测与传输胶囊 -->
+    <string name="zero_telemetry_pill">零遥测</string>
+    <string name="zero_telemetry_full">零遥测 · 支持 E2EE</string>
+    <string name="transport_wss">直连 WSS</string>
+    <string name="transport_relay">E2EE 中继</string>
+    <string name="transport_ssh">SSH</string>
+    <string name="transport_local">本机</string>
+
+    <!-- 连接阶段 -->
+    <string name="phase_live">在线</string>
+    <string name="phase_syncing_seq">追帧中</string>
+    <string name="phase_connecting_wss">直连 WSS 中</string>
+    <string name="phase_fallback_relay">E2EE 中继回退</string>
+    <string name="phase_connecting_ssh">SSH 连接中</string>
+    <string name="phase_connecting_local">本机连接中</string>
+    <string name="phase_disconnected">未连接</string>
+    <string name="sync_progress_label">正在同步 %1$d / %2$d</string>
+
+    <!-- 主机页面 -->
+    <string name="hosts_title">远端主机</string>
+    <string name="hosts_pair_action">配对主机</string>
+    <string name="hosts_empty_title">暂无已配对主机</string>
+    <string name="hosts_empty_body">扫描桌面端或服务端生成的 PairingBundle 二维码，或粘贴配对 JSON，即可通过指纹钉扎 WSS 或 E2EE 中继安全连接。</string>
+    <string name="hosts_demo_preview">体验演示预览</string>
+    <string name="hosts_connect">连接</string>
+    <string name="hosts_disconnect">断开</string>
+    <string name="hosts_reconnect">重连</string>
+    <string name="hosts_delete">移除</string>
+    <string name="hosts_delete_cd">移除主机 %1$s</string>
+    <string name="hosts_relay_ready">已配置 E2EE 中继回退</string>
+    <string name="hosts_fingerprint_label">钉扎 %1$s</string>
+
+    <!-- 配对页面 -->
+    <string name="pairing_title">配对远端主机</string>
+    <string name="pairing_tab_scan">扫码配对</string>
+    <string name="pairing_tab_paste">粘贴 JSON</string>
+    <string name="pairing_camera_title">需要相机权限</string>
+    <string name="pairing_camera_body">授予相机权限以使用本地离线 ZXing 扫描 PairingBundle 二维码，图像帧绝不离开设备。</string>
+    <string name="pairing_camera_grant">授予相机权限</string>
+    <string name="pairing_scan_hint">请将 PairingBundle 二维码置于框内</string>
+    <string name="pairing_torch_on">打开补光灯</string>
+    <string name="pairing_torch_off">关闭补光灯</string>
+    <string name="pairing_paste_label">PairingBundle JSON</string>
+    <string name="pairing_paste_placeholder">粘贴来自 skeind 或桌面端的 PairingBundle JSON…</string>
+    <string name="pairing_short_code_hint">检测到一次性短码（SKN-…）。请粘贴完整的 PairingBundle JSON 或直接扫码配对。</string>
+    <string name="pairing_parse_error">PairingBundle JSON 无效：%1$s</string>
+    <string name="pairing_channel_wss">直连 WSS</string>
+    <string name="pairing_channel_relay">E2EE 中继回退</string>
+    <string name="pairing_code_label">一次性配对码</string>
+    <string name="pairing_countdown_remaining">剩余有效期 %1$s</string>
+    <string name="pairing_countdown_expired">配对码已过期</string>
+    <string name="pairing_expired_badge">已过期</string>
+    <string name="pairing_connect_button">配对并连接</string>
+    <string name="pairing_connecting_button">正在配对…</string>
+    <string name="pairing_clear_button">清空</string>
+
+    <!-- 会话列表页面 -->
+    <string name="sessions_title">会话</string>
+    <string name="sessions_filter_all">全部</string>
+    <string name="sessions_filter_needs_approval">待审批</string>
+    <string name="sessions_filter_running">运行中</string>
+    <string name="sessions_filter_idle">空闲</string>
+    <string name="sessions_empty">当前筛选条件下暂无会话。</string>
+    <string name="sessions_active_tool">工具: %1$s</string>
+    <string name="sessions_unread_approvals">%1$d 待审批</string>
+    <string name="status_idle">空闲</string>
+    <string name="status_running">运行中</string>
+    <string name="status_waiting_approval">待审批</string>
+    <string name="status_error">异常</string>
+    <string name="status_stopped">已停止</string>
+
+    <!-- 时间线页面 -->
+    <string name="timeline_empty">当前会话暂无消息。</string>
+    <string name="timeline_role_user">用户</string>
+    <string name="timeline_role_assistant">助手</string>
+    <string name="timeline_role_system">系统</string>
+    <string name="timeline_steered_badge">中途引导</string>
+    <string name="timeline_streaming_badge">输出中</string>
+    <string name="timeline_thought_title">思考 · %1$s</string>
+    <string name="timeline_thought_running">正在思考…</string>
+    <string name="timeline_worklog_header">工作日志 (%1$d)</string>
+    <string name="timeline_tool_header">工具调用 (%1$d)</string>
+    <string name="timeline_tool_running">执行中</string>
+    <string name="timeline_tool_done">已完成</string>
+    <string name="timeline_tool_failed">失败</string>
+    <string name="timeline_session_error_title">会话错误</string>
+    <string name="timeline_optimistic_pending">发送中…</string>
+    <string name="timeline_optimistic_failed">! 未送达 · 点击重发</string>
+    <string name="timeline_optimistic_dismiss">移除</string>
+    <string name="timeline_pending_approval_title">需要审批: %1$s</string>
+    <string name="timeline_composer_placeholder">发送指令或附加上下文…</string>
+    <string name="timeline_composer_steer_placeholder">向运行中的轮次发送引导…</string>
+    <string name="timeline_action_send">发送</string>
+    <string name="timeline_action_steer">引导</string>
+    <string name="timeline_action_stop">停止</string>
+    <string name="timeline_capability_no_steer">当前 Harness 不支持中途引导</string>
+
+    <!-- 全局审批页面 -->
+    <string name="approvals_title">审批队列</string>
+    <string name="approvals_empty_title">暂无待处理审批</string>
+    <string name="approvals_empty_body">已配对主机当前没有等待审批的命令、文件修改、网络访问或 MCP 调用。</string>
+    <string name="approvals_syncing_lockout">正在同步历史事件 (%1$s)…暂不允许审批以防过期误操作。</string>
+    <string name="approvals_approve_once">允许</string>
+    <string name="approvals_approve_session">本会话允许</string>
+    <string name="approvals_deny">拒绝</string>
+    <string name="approvals_kind_command">命令执行</string>
+    <string name="approvals_kind_file_edit">文件修改</string>
+    <string name="approvals_kind_network">网络访问</string>
+    <string name="approvals_kind_mcp">外部 MCP</string>
+    <string name="approvals_cwd_label">工作目录: %1$s</string>
+    <string name="approvals_file_label">文件: %1$s</string>
+    <string name="approvals_reason_label">原因: %1$s</string>
+
+    <!-- 高危安全阻断弹窗 -->
+    <string name="security_modal_title">高危安全阻断：远端指纹校验失败</string>
+    <string name="security_modal_body_cert">已阻断连接 %1$s。远端 TLS 证书 SHA-256 指纹与本地钉扎记录不一致。</string>
+    <string name="security_modal_body_relay">已阻断经由 E2EE 中继连接 %1$s。主机 X25519 身份密钥校验失败。</string>
+    <string name="security_expected_label">期望指纹（本地钉扎）</string>
+    <string name="security_actual_label">实际指纹（远端返回）</string>
+    <string name="security_action_repin">重新配对 / 更新指纹钉扎</string>
+    <string name="security_action_disconnect">断开并关闭</string>
+
+    <!-- 设置页面 -->
+    <string name="settings_title">设置</string>
+    <string name="settings_language_section">界面语言</string>
+    <string name="settings_language_auto">跟随系统 (Auto)</string>
+    <string name="settings_language_en">English (en-US)</string>
+    <string name="settings_language_zh">简体中文 (zh-CN)</string>
+    <string name="settings_theme_section">主题风格</string>
+    <string name="settings_theme_t3_dark">T3 Dark</string>
+    <string name="settings_theme_t3_light">T3 Light</string>
+    <string name="settings_theme_everforest">Everforest</string>
+    <string name="settings_theme_gruvbox">Gruvbox</string>
+    <string name="settings_demo_section">演示预览模式</string>
+    <string name="settings_demo_toggle">启用交互式演示数据</string>
+    <string name="settings_demo_desc">无需连接真实守护进程，即可预览流式 Markdown、Thought、WorkLog、E2EE 中继回退与安全阻断。</string>
+    <string name="settings_demo_trigger_security">预览安全阻断弹窗</string>
+    <string name="settings_demo_trigger_sync">预览同步锁定状态</string>
+    <string name="settings_demo_clear_sync">完成事件追帧</string>
+    <string name="settings_diagnostics_section">协议与隐私</string>
+    <string name="settings_schema_version">协议版本: %1$s</string>
+    <string name="settings_bridge_mode_aar">底层核心: Go Mobile AAR</string>
+    <string name="settings_bridge_mode_stub">底层核心: Kotlin 占位桩 (可随时放入 AAR)</string>
+    <string name="settings_privacy_note">零遥测、零 WebView、ZXing 离线扫码、AndroidKeyStore AES-GCM 密钥存储，以及端到端加密盲转发中继。</string>
+
+    <!-- 结构化错误码文案 -->
+    <string name="err_unauthorized">鉴权失败或令牌已失效。</string>
+    <string name="err_pairing_expired">配对码已过期，请重新生成配对码后再试。</string>
+    <string name="err_pairing_invalid_code">配对码无效（剩余尝试次数：%1$s）。</string>
+    <string name="err_cert_fingerprint_mismatch">主机 %1$s TLS 指纹不匹配（期望 %2$s，实际 %3$s）。</string>
+    <string name="err_relay_unreachable">无法连接端到端加密中继（%1$s）。</string>
+    <string name="err_relay_route_not_found">端到端加密中继路由 %1$s 未上线或未绑定。</string>
+    <string name="err_relay_e2ee_auth_failed">端到端中继主机 %1$s 密钥校验失败（期望 %2$s，实际 %3$s）。</string>
+    <string name="err_session_not_found">未找到会话 %1$s。</string>
+    <string name="err_session_busy">当前会话正在执行中，请等待完成或使用中途引导。</string>
+    <string name="err_capability_unsupported">当前 Harness 不支持该操作能力。</string>
+    <string name="err_approval_expired">该审批请求已过期。</string>
+    <string name="err_approval_not_found">未找到对应的审批请求。</string>
+    <string name="err_antigravity_print_blocked">合规守卫：严禁使用 -p 或 --print 调用 agy。</string>
+    <string name="err_generic">错误 (%1$s): %2$s</string>
+</resources>

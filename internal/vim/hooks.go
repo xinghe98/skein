@@ -53,6 +53,55 @@ type HookRule struct {
 	Pipeline []ActionStep `toml:"pipeline"`
 }
 
+// HookCallback handles a lifecycle HookEvent dispatched through Engine.EmitHook.
+type HookCallback func(event HookEvent, meta map[string]string) error
+
+type hookListenerEntry struct {
+	id string
+	fn HookCallback
+}
+
+// AddHookListener registers or replaces a programmatic hook listener keyed by id.
+// If fn is nil, any existing listener registered under id is removed.
+func (e *Engine) AddHookListener(id string, fn HookCallback) {
+	if fn == nil {
+		e.RemoveHookListener(id)
+		return
+	}
+	if id != "" {
+		for i := range e.hookListeners {
+			if e.hookListeners[i].id == id {
+				e.hookListeners[i].fn = fn
+				return
+			}
+		}
+	}
+	e.hookListeners = append(e.hookListeners, hookListenerEntry{
+		id: id,
+		fn: fn,
+	})
+}
+
+// RemoveHookListener removes any programmatic hook listener registered under id.
+func (e *Engine) RemoveHookListener(id string) {
+	if id == "" || len(e.hookListeners) == 0 {
+		return
+	}
+	n := 0
+	for _, entry := range e.hookListeners {
+		if entry.id != id {
+			e.hookListeners[n] = entry
+			n++
+		}
+	}
+	e.hookListeners = e.hookListeners[:n]
+}
+
+// ClearHookListeners removes all programmatic hook listeners from the Engine.
+func (e *Engine) ClearHookListeners() {
+	e.hookListeners = nil
+}
+
 // RegisterHook appends rule to the Engine's active lifecycle hooks.
 func (e *Engine) RegisterHook(rule HookRule) {
 	cloned := HookRule{
@@ -79,10 +128,11 @@ func (e *Engine) Hooks() []HookRule {
 	return out
 }
 
-// EmitHook dispatches event to all matching HookRules sequentially. If any step
-// in a matched hook's Pipeline returns an error, execution stops and returns it.
+// EmitHook dispatches event to all matching HookRules and programmatic hook
+// listeners sequentially. If any step or listener returns an error, execution
+// stops immediately and returns it.
 func (e *Engine) EmitHook(event HookEvent, meta map[string]string) error {
-	if len(e.hooks) == 0 {
+	if len(e.hooks) == 0 && len(e.hookListeners) == 0 {
 		return nil
 	}
 	if e.hookDepth >= maxHookDepth {
@@ -127,6 +177,19 @@ func (e *Engine) EmitHook(event HookEvent, meta map[string]string) error {
 		}
 		if err := e.ExecutePipeline(rule.Pipeline, baseArgs); err != nil {
 			return err
+		}
+	}
+
+	if len(e.hookListeners) > 0 {
+		listeners := make([]hookListenerEntry, len(e.hookListeners))
+		copy(listeners, e.hookListeners)
+		for _, listener := range listeners {
+			if listener.fn == nil {
+				continue
+			}
+			if err := listener.fn(event, cloneStringMap(baseArgs)); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

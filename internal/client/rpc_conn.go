@@ -26,6 +26,7 @@ type inboundRPCFrame struct {
 type queuedNotification struct {
 	method string
 	params json.RawMessage
+	fence  chan struct{}
 }
 
 // RPCConn multiplexes concurrent JSON-RPC 2.0 requests, responses, and server-pushed
@@ -286,6 +287,37 @@ func (c *RPCConn) enqueueNotification(method string, params json.RawMessage) {
 	c.notifyMu.Unlock()
 }
 
+// SyncNotifications waits until all notifications queued before this call have
+// been dispatched by the FIFO notification worker.
+func (c *RPCConn) SyncNotifications(ctx context.Context) error {
+	if c == nil || c.onNotify == nil {
+		return nil
+	}
+	done := make(chan struct{})
+	c.notifyMu.Lock()
+	if c.notifyStop {
+		c.notifyMu.Unlock()
+		select {
+		case <-c.notifyDone:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	c.notifyBuf = append(c.notifyBuf, queuedNotification{fence: done})
+	c.notifyCond.Signal()
+	c.notifyMu.Unlock()
+
+	select {
+	case <-done:
+		return nil
+	case <-c.notifyDone:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 func (c *RPCConn) notifyWorker() {
 	defer close(c.notifyDone)
 	for {
@@ -302,6 +334,10 @@ func (c *RPCConn) notifyWorker() {
 		c.notifyMu.Unlock()
 
 		for _, item := range batch {
+			if item.fence != nil {
+				close(item.fence)
+				continue
+			}
 			if c.onNotify != nil {
 				c.onNotify(item.method, item.params)
 			}

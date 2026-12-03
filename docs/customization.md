@@ -447,3 +447,103 @@ badge_warning = "#dbbc7f"
 badge_addition = "#a7c080"
 badge_deletion = "#f28b8d"
 ```
+
+---
+
+## 10. Lua Plugin Layer (`~/.skein/init.lua` & `plugins/*.lua`)
+
+Beyond declarative TOML files, `skein` embeds a pure-Go, zero-CGo `gopher-lua` runtime (`internal/plugin`) for programmable keymaps, custom actions, dynamic lifecycle hooks, and lightweight local state.
+
+### Directory Layout & Deterministic Load Order
+
+```text
+~/.skein/
+├── init.lua             # Optional entrypoint loaded first on startup / hot-reload
+└── plugins/
+    ├── 01_maps.lua      # Auto-loaded in lexicographical filename order after init.lua
+    ├── helpers.lua      # Loadable via require("helpers") (executed once & cached per VM)
+    └── sub/
+        └── mod.lua      # Subdirectory modules loadable via require("sub.mod")
+```
+
+- Missing `init.lua` or `plugins/` directories are completely valid: reloading an empty directory cleanly clears prior Lua actions, keymaps, and hooks without error.
+- **Binding Precedence**: `builtin preset` → `keymap.toml` → `Lua plugins`. Reloading `keymap.toml` preserves active Lua plugin bindings on top, and unloading/clearing Lua scripts restores underlying TOML and preset bindings intact.
+
+### `skein.*` API Reference
+
+#### 1. Keymaps (`skein.keymap`)
+
+- **`skein.keymap.set(modeOrModes, keys, target, opts)`**:
+  - `modeOrModes`: a single string or 1-based array of strings. Supports short aliases (`"n"` → `NORMAL`, `"i"` → `INSERT`, `"v"` → `VISUAL`, `"t"` → `TERMINAL`, `"c"` → `COMMAND`, `"o"` → `OP-PENDING`) and all 9 canonical mode names (`NORMAL`, `INSERT`, `VISUAL`, `OP-PENDING`, `COMMAND`, `PICKER`, `TERMINAL`, `DIFF-NOTE`, `OVERLAY`).
+  - `keys`: non-empty chord sequence (`"<Leader>pf"`, `"tt"`, `"<C-Space>"`, etc.).
+  - `target`:
+    - **Lua function**: `function(args) ... end` — synthesizes a `lua.keymap.<n>` action in `ActionRegistry` (`args` receives `count` plus any `opts.args`). Return `false, "reason"` or call `error(...)` to report failure.
+    - **String**: Action ID by default (e.g. `"picker.open"`), or key-to-key RHS macro when `opts.rhs == true` or `opts.remap ~= nil` (`remap = false` is `noremap` against the canonical `qwerty-hjkl` table; `remap = true` chains through active bindings).
+    - **Pipeline array**: `{{ action = "...", args = { ... } }, ...}`.
+  - `opts` (optional table): `context` (default `"global"`, validated against the 11 canonical contexts), `desc`, `args` (string/number/boolean map), `rhs` (boolean), `remap` (boolean).
+- **`skein.keymap.del(modeOrModes, keys, opts)`**:
+  - Unbinds `(mode, context, keys)` across one or more modes (`opts.context` defaults to `"global"`).
+
+```lua
+-- Lua callback keymap in the diff pane
+skein.keymap.set("n", "<Leader>rn", function(args)
+  skein.notify("info", "Reviewing with count=" .. (args.count or "1"))
+end, { context = "diff", desc = "Notify diff review" })
+
+-- Multi-mode noremap macro
+skein.keymap.set({ "n", "v" }, "H", "0", { remap = false, desc = "Line start" })
+
+-- Multi-step ActionRegistry pipeline
+skein.keymap.set("n", "<Leader>qr", {
+  { action = "diff.annotation_add" },
+  { action = "pane.focus_right" },
+}, { desc = "Annotate & focus diff" })
+```
+
+#### 2. Actions (`skein.action`)
+
+- **`skein.action.register(id, desc, fn)`**: Registers a named action into `vim.ActionRegistry` (searchable in Picker / `:command` and usable from TOML or Lua bindings).
+- **`skein.action.exec(id, argsTable)`**: Synchronously invokes any Go or Lua action by ID; returns `true` on success or `false, errMsg` on failure. Same-goroutine re-entrant loops (`Lua -> skein.action.exec -> Engine.SetMode -> ModeChanged -> Lua`) execute safely without deadlocking via a pure-Go goroutine-aware re-entrant lock.
+
+#### 3. Lifecycle Hooks (`skein.on` / `skein.autocmd`)
+
+- **`skein.on(event, [filter], fn)`** (aliased as **`skein.autocmd`**):
+  - Subscribes to the 6 canonical lifecycle events: `SessionCreated`, `TurnStarted`, `TurnCompleted`, `ApprovalRequested`, `DiffUpdated`, `ModeChanged`.
+  - Optional `filter`: `{ context = "...", mode = "...", harness = "..." }` (`""` or `"*"` acts as a wildcard; `mode` accepts both short aliases and canonical names).
+  - Callback receives `{ event, mode, context, harness, ...meta }`. Guarded by the shared `maxHookDepth = 8` recursion cap.
+
+```lua
+skein.on("ApprovalRequested", { context = "chat", harness = "codex" }, function(ev)
+  skein.notify("warn", "Approval requested for " .. ev.harness)
+end)
+```
+
+#### 4. State, Notifications, KV Store & Clock
+
+- **`skein.state`**:
+  - `skein.state.mode()`, `skein.state.context()`, `skein.state.preset()`, `skein.state.leader()`
+  - `skein.state.config()`: returns a read-only snapshot table `{ language, theme, preset, ime_mode, editor }`
+- **`skein.notify(level, msg)`** & **`skein.log(msg)`**: Forward user-visible notifications/logs (`"info"`, `"warn"`, `"error"`, etc.) to the host UI callback.
+- **`skein.kv.get(key)`** & **`skein.kv.set(key, value)`**: Safe VM-isolated KV store supporting `nil` (delete), booleans, numbers, strings, and non-cyclic tables; writes staged during reload roll back atomically if loading fails.
+- **`skein.clock()`**: Returns monotonic wall-anchored timestamp seconds (and elapsed monotonic seconds as a second return value) without exposing `os`.
+
+### Sandbox Boundaries & Execution Timeouts
+
+To keep plugins deterministic, fast, and free of host-escape or CGo hazards:
+
+- **Restricted VM**: Uses `gopher-lua` with `SkipOpenLibs: true`, opening **only** `base`, `table`, `string`, and `math` (`CallStackSize = 120`, `RegistrySize = 4096`).
+- **Blocked Libraries & Globals**: `os`, `io`, `package`, `debug`, `channel`, `coroutine`, `dofile`, `loadfile`, `load`, `loadstring`, and `module` are never loaded or are explicitly stripped (`nil`).
+- **Jailed `require(mod)`**: Resolves only `.lua` modules strictly inside `~/.skein/plugins/` using `filepath.Clean`, `filepath.Rel`, and `filepath.EvalSymlinks` verification—blocking `..` traversals, absolute/drive paths, circular loads, and symlinks escaping `plugins/`.
+- **Execution Timeouts**: Each script executes under a `1s` load timeout (`LoadTimeout`), and every runtime action or hook callback runs under a `250ms` timeout (`CallbackTimeout`) enforced via `LState.SetContext`.
+
+### Atomic Hot-Reload & Structured Diagnostics
+
+Every `Reload()` builds and runs a fresh candidate VM in isolation before touching live `vim.Engine` or `ActionRegistry` state:
+
+- **All-or-nothing commit**: Only when every script and registration succeeds does `skein` swap the active VM, update `ActionRegistry` and plugin keybindings, install the `"plugin.lua"` hook listener, close the old VM, and clear diagnostics.
+- **Full rollback on error**: Any failure leaves the previous working VM, bindings, actions, hooks, and staged KV values 100% intact and emits 1-based `config.Diagnostic` entries:
+  - `ERR_LUA_SYNTAX`: Lua parse/compilation error (`File`, `Line`, `Column`)
+  - `ERR_LUA_RUNTIME`: Uncaught runtime error or disallowed `require`
+  - `ERR_LUA_TIMEOUT`: Script or callback exceeded `LoadTimeout` / `CallbackTimeout`
+  - `ERR_LUA_INVALID_API`: Invalid mode, context, target, or event in `skein.keymap.*`, `skein.action.register`, or `skein.on`
+  - `ERR_LUA_IO`: Unreadable script path or symlink escaping `plugins/`
