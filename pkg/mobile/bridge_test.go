@@ -757,6 +757,42 @@ func TestMobileBridgeParsePairingPreviewJSON(t *testing.T) {
 		relayOnlyPreview["relay_route_id"] != "rt_only" {
 		t.Fatalf("unexpected relay-only preview: %+v", relayOnlyPreview)
 	}
+
+	// 10. Relay-only with only route_id or only relay_url must be rejected by both preview and register.
+	for _, partialRelayRaw := range []string{
+		`{"schema_version":"v1","host_name":"partial-route","relay":{"route_id":"rt_only"}}`,
+		`{"schema_version":"v1","host_name":"partial-url","relay":{"relay_url":"wss://relay.example.net/v1/route"}}`,
+	} {
+		out, err := bridge.ParsePairingPreviewJSON(partialRelayRaw)
+		if out != "" {
+			t.Fatalf("expected empty preview for partial relay %s, got %q", partialRelayRaw, out)
+		}
+		var rpcErr *protocol.RPCError
+		if !errors.As(err, &rpcErr) || rpcErr == nil || rpcErr.ErrorCode != protocol.ErrInvalidParams {
+			t.Fatalf("expected ErrInvalidParams for partial relay %s, got err=%v", partialRelayRaw, err)
+		}
+		if hostOut, rErr := bridge.RegisterPairingJSON(partialRelayRaw); rErr == nil || hostOut != "" {
+			t.Fatalf("expected RegisterPairingJSON error for partial relay %s, got out=%q err=%v", partialRelayRaw, hostOut, rErr)
+		}
+	}
+
+	// 11. WSS + partial relay (missing relay_url or route_id) allows WSS preview with has_relay_fallback=false.
+	for _, wssPartialRelayRaw := range []string{
+		`{"schema_version":"v1","host_name":"wss-partial-route","wss_url":"wss://100.84.12.9:49280/ws","relay":{"route_id":"rt_only"}}`,
+		`{"schema_version":"v1","host_name":"wss-partial-url","wss_url":"wss://100.84.12.9:49280/ws","relay":{"relay_url":"wss://relay.example.net/v1/route"}}`,
+	} {
+		out, err := bridge.ParsePairingPreviewJSON(wssPartialRelayRaw)
+		if err != nil {
+			t.Fatalf("ParsePairingPreviewJSON(wss + partial relay %s): %v", wssPartialRelayRaw, err)
+		}
+		var preview map[string]any
+		if err := json.Unmarshal([]byte(out), &preview); err != nil {
+			t.Fatalf("unmarshal wss+partial relay preview: %v", err)
+		}
+		if preview["has_direct_wss"] != true || preview["has_relay_fallback"] != false {
+			t.Fatalf("expected has_direct_wss=true, has_relay_fallback=false for %s, got %+v", wssPartialRelayRaw, preview)
+		}
+	}
 }
 
 func TestMobileBridgeRemoveHostAndProjectsApprovalsJSON(t *testing.T) {

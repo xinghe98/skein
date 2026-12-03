@@ -391,28 +391,36 @@ func (p *Pool) RegisterPairingBundle(bundle protocol.PairingBundle) (protocol.Ho
 	if bundle.SchemaVersion != protocol.SchemaVersion {
 		return protocol.HostInfo{}, errors.New("client: unsupported pairing schema_version")
 	}
-	if strings.TrimSpace(bundle.HostName) == "" || (strings.TrimSpace(bundle.WSSURL) == "" && bundle.Relay == nil) {
+	hostName := strings.TrimSpace(bundle.HostName)
+	wssURL := strings.TrimSpace(bundle.WSSURL)
+	var relayURL, relayRouteID string
+	if bundle.Relay != nil {
+		relayURL = strings.TrimSpace(bundle.Relay.RelayURL)
+		relayRouteID = strings.TrimSpace(bundle.Relay.RouteID)
+	}
+	hasRelay := bundle.Relay != nil && relayURL != "" && relayRouteID != ""
+	if hostName == "" || (wssURL == "" && !hasRelay) {
 		return protocol.HostInfo{}, errors.New("client: pairing bundle requires wss_url or relay endpoint")
 	}
 
 	mode := protocol.TransportWSS
-	addr := strings.TrimSpace(bundle.WSSURL)
-	if addr == "" && bundle.Relay != nil {
+	addr := wssURL
+	if addr == "" && hasRelay {
 		mode = protocol.TransportRelay
-		addr = strings.TrimSpace(bundle.Relay.RelayURL)
+		addr = relayURL
 	}
 
 	host := protocol.HostInfo{
-		ID:                    "host-" + strings.TrimSpace(bundle.HostName),
-		Name:                  strings.TrimSpace(bundle.HostName),
+		ID:                    "host-" + hostName,
+		Name:                  hostName,
 		Mode:                  mode,
 		Address:               addr,
 		CertFingerprintSHA256: strings.TrimSpace(bundle.CertFingerprintSHA256),
 		ZeroTelemetry:         true,
 	}
-	if bundle.Relay != nil {
-		host.RelayURL = strings.TrimSpace(bundle.Relay.RelayURL)
-		host.RelayRouteID = strings.TrimSpace(bundle.Relay.RouteID)
+	if hasRelay {
+		host.RelayURL = relayURL
+		host.RelayRouteID = relayRouteID
 		host.HostPublicKeyX25519 = strings.TrimSpace(bundle.Relay.HostPublicKeyX25519)
 	}
 

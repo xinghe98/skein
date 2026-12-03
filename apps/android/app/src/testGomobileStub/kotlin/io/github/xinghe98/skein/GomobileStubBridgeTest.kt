@@ -29,6 +29,16 @@ class GomobileStubBridgeTest {
 
             assertTrue(client.parsePairingPreview(bundleJson).isSuccess)
             assertTrue(client.parsePairingPreview("SKN-1234-5678").isFailure)
+            assertTrue(
+                client.parsePairingPreview(
+                    """{"schema_version":"v1","host_name":"partial-route","relay":{"route_id":"rt_only"}}""",
+                ).isFailure,
+            )
+            assertTrue(
+                client.parsePairingPreview(
+                    """{"schema_version":"v1","host_name":"partial-url","relay":{"relay_url":"wss://relay.example.net/v1/route"}}""",
+                ).isFailure,
+            )
 
             val host = client.registerAndConnectPairing(bundleJson).getOrThrow()
             assertEquals("stub-box", host.name)

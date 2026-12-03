@@ -303,7 +303,10 @@ public struct PairingPreview: Sendable, Equatable {
             return .invalidBundle("Unsupported schema_version: \(bundle.schemaVersion)")
         }
         let hasWSS = !(bundle.wssURL?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-        let hasRelay = bundle.relay != nil && !(bundle.relay?.relayURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        let hasRelay = bundle.relay.map {
+            !$0.relayURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+                !$0.routeID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        } ?? false
         guard !bundle.hostName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               hasWSS || hasRelay else {
             return .invalidBundle("PairingBundle requires host_name and wss_url or relay")

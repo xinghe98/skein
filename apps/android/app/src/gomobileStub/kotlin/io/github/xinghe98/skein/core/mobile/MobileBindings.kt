@@ -267,7 +267,7 @@ class Bridge internal constructor(
         val relayObj = obj["relay"] as? JsonObject
         val relayUrl = relayObj?.get("relay_url")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         val routeId = relayObj?.get("route_id")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-        val hasRelay = relayObj != null && (relayUrl.isNotEmpty() || routeId.isNotEmpty())
+        val hasRelay = relayObj != null && relayUrl.isNotEmpty() && routeId.isNotEmpty()
         if (hostName.isEmpty() || (wssUrl.isEmpty() && !hasRelay)) {
             throw IllegalArgumentException("mobile: pairing bundle requires wss_url or relay endpoint")
         }

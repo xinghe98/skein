@@ -201,22 +201,13 @@ func (b *Bridge) ParsePairingPreviewJSON(pairingBundleJSON string) (string, erro
 
 	hostName := strings.TrimSpace(bundle.HostName)
 	wssURL := strings.TrimSpace(bundle.WSSURL)
-	if hostName == "" || (wssURL == "" && bundle.Relay == nil) {
-		return "", protocol.NewRPCError(
-			protocol.CodeInvalidParams,
-			protocol.ErrInvalidParams,
-			"mobile: pairing bundle requires wss_url or relay endpoint",
-			nil,
-		)
-	}
-
 	var relayURL, relayRouteID string
 	if bundle.Relay != nil {
 		relayURL = strings.TrimSpace(bundle.Relay.RelayURL)
 		relayRouteID = strings.TrimSpace(bundle.Relay.RouteID)
 	}
-	hasRelayFallback := bundle.Relay != nil && (relayURL != "" || relayRouteID != "")
-	if wssURL == "" && !hasRelayFallback {
+	hasRelayFallback := bundle.Relay != nil && relayURL != "" && relayRouteID != ""
+	if hostName == "" || (wssURL == "" && !hasRelayFallback) {
 		return "", protocol.NewRPCError(
 			protocol.CodeInvalidParams,
 			protocol.ErrInvalidParams,
