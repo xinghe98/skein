@@ -51,5 +51,6 @@
   "errUnauthorized": "鉴权失败或令牌已失效。",
   "errCertFingerprintMismatch": "远端 TLS 证书指纹不匹配（期望 {expected}）。",
   "errSessionNotFound": "未找到会话 {sessionId}。",
+  "errRelayUnreachable": "无法连接端到端加密中继（{relayUrl}）。",
   "errAntigravityPrintBlocked": "合规守卫：严禁使用 -p/--print 调用 agy。"
 }

@@ -10,17 +10,18 @@ $targets = @(
 $outDir = Join-Path $PSScriptRoot "..\build\cross-check"
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 
-Write-Host "==> Auditing skeind dependency graph (must have 0 mygo dependencies)..." -ForegroundColor Cyan
+Write-Host "==> Auditing headless & mobile dependency graph (must have 0 mygo dependencies outside apps/desktop)..." -ForegroundColor Cyan
 $env:GOTOOLCHAIN = "auto"
-$skeindDeps = go list -deps ./cmd/skeind
+$headlessPkgs = @("./cmd/skeind", "./cmd/skein-relay", "./pkg/...", "./internal/...")
+$deps = go list -deps @headlessPkgs
 if ($LASTEXITCODE -ne 0) {
-    throw "go list -deps ./cmd/skeind failed"
+    throw "go list -deps failed"
 }
-$forbidden = $skeindDeps | Where-Object { $_ -match "github\.com/egoist/mygo" }
+$forbidden = $deps | Where-Object { $_ -match "github\.com/egoist/mygo" }
 if ($forbidden) {
-    throw "Architecture violation: cmd/skeind depends on mygo: $($forbidden -join ', ')"
+    throw "Architecture violation: non-desktop package depends on mygo: $($forbidden -join ', ')"
 }
-Write-Host "  [OK] cmd/skeind has zero mygo dependencies." -ForegroundColor Green
+Write-Host "  [OK] skeind, skein-relay, pkg/*, and internal/* have zero mygo dependencies." -ForegroundColor Green
 
 foreach ($t in $targets) {
     $goos = $t.GOOS
@@ -32,22 +33,29 @@ foreach ($t in $targets) {
     $env:GOARCH = $goarch
 
     $daemonOut = Join-Path $outDir "skeind-$goos-$goarch$ext"
+    $relayOut  = Join-Path $outDir "skein-relay-$goos-$goarch$ext"
     $guiOut    = Join-Path $outDir "skein-$goos-$goarch$ext"
 
-    Write-Host "==> Building CGO_ENABLED=0 $goos/$goarch (skeind + skein)..." -ForegroundColor Cyan
+    Write-Host "==> Building CGO_ENABLED=0 $goos/$goarch (skeind + skein-relay + apps/desktop)..." -ForegroundColor Cyan
     go build -trimpath -ldflags="-s -w" -o $daemonOut ./cmd/skeind
     if ($LASTEXITCODE -ne 0) {
         throw "Failed building cmd/skeind for $goos/$goarch"
     }
 
-    go build -trimpath -o $guiOut ./cmd/skein
+    go build -trimpath -ldflags="-s -w" -o $relayOut ./cmd/skein-relay
     if ($LASTEXITCODE -ne 0) {
-        throw "Failed building cmd/skein for $goos/$goarch"
+        throw "Failed building cmd/skein-relay for $goos/$goarch"
+    }
+
+    go build -trimpath -o $guiOut ./apps/desktop
+    if ($LASTEXITCODE -ne 0) {
+        throw "Failed building apps/desktop for $goos/$goarch"
     }
 
     $daemonMB = [math]::Round((Get-Item $daemonOut).Length / 1MB, 2)
+    $relayMB  = [math]::Round((Get-Item $relayOut).Length / 1MB, 2)
     $guiMB    = [math]::Round((Get-Item $guiOut).Length / 1MB, 2)
-    Write-Host "  [OK] $goos/$goarch -> skeind: ${daemonMB} MB, skein: ${guiMB} MB" -ForegroundColor Green
+    Write-Host "  [OK] $goos/$goarch -> skeind: ${daemonMB} MB, skein-relay: ${relayMB} MB, desktop: ${guiMB} MB" -ForegroundColor Green
 }
 
 Remove-Item Env:\GOOS -ErrorAction SilentlyContinue

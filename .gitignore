@@ -2,14 +2,22 @@
 /bin/
 /dist/
 /build/
+/apps/desktop/build/
 /skein
 /skein.exe
 /skeind
 /skeind.exe
+/skein-relay
+/skein-relay.exe
 *.exe
 *.dll
 *.so
 *.dylib
+*.aar
+*.apk
+*.aab
+*.ipa
+*.xcframework
 
 # Go test & coverage outputs
 *.test

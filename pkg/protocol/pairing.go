@@ -14,15 +14,25 @@ type DaemonEndpointFile struct {
 	StartedAt     time.Time `json:"started_at"`
 }
 
+// RelayEndpoint describes an optional zero-telemetry E2EE blind-relay path
+// bundled inside PairingBundle so mobile/desktop clients can traverse dual-NAT
+// cellular networks when direct WSS is unreachable.
+type RelayEndpoint struct {
+	RelayURL            string `json:"relay_url"`
+	RouteID             string `json:"route_id"`
+	HostPublicKeyX25519 string `json:"host_public_key_x25519"`
+}
+
 // PairingBundle is encoded into a short pairing string / QR code for self-hosted
-// Tailscale/WireGuard wss:// endpoints using Ed25519 self-signed certificates.
+// Tailscale/WireGuard wss:// endpoints and/or E2EE blind-forwarding Relay endpoints.
 type PairingBundle struct {
-	SchemaVersion         string    `json:"schema_version"`
-	HostName              string    `json:"host_name"`
-	WSSURL                string    `json:"wss_url"`
-	CertFingerprintSHA256 string    `json:"cert_fingerprint_sha256"` // "sha256:<64-hex>"
-	OneTimeCode           string    `json:"one_time_code"`
-	ExpiresAt             time.Time `json:"expires_at"`
+	SchemaVersion         string         `json:"schema_version"`
+	HostName              string         `json:"host_name"`
+	WSSURL                string         `json:"wss_url,omitempty"`
+	CertFingerprintSHA256 string         `json:"cert_fingerprint_sha256,omitempty"` // "sha256:<64-hex>"
+	Relay                 *RelayEndpoint `json:"relay,omitempty"`
+	OneTimeCode           string         `json:"one_time_code"`
+	ExpiresAt             time.Time      `json:"expires_at"`
 }
 
 // PairExchangeRequest exchanges a one-time pairing code for a persistent bearer token.

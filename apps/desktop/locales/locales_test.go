@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/xinghe98/skein/locales"
+	"github.com/xinghe98/skein/apps/desktop/locales"
 )
 
 func TestCatalogKeyParityAndNonEmpty(t *testing.T) {

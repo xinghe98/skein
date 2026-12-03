@@ -9,14 +9,24 @@ $env:GOOS = "linux"
 
 foreach ($arch in @("amd64", "arm64")) {
     $env:GOARCH = $arch
-    $outFile = Join-Path $outDir "skeind-linux-$arch"
+
+    $daemonFile = Join-Path $outDir "skeind-linux-$arch"
     Write-Host "==> Building static headless skeind for linux/$arch..." -ForegroundColor Cyan
-    go build -trimpath -ldflags="-s -w" -o $outFile ./cmd/skeind
+    go build -trimpath -ldflags="-s -w" -o $daemonFile ./cmd/skeind
     if ($LASTEXITCODE -ne 0) {
         throw "Failed building skeind for linux/$arch"
     }
-    $sizeMB = [math]::Round((Get-Item $outFile).Length / 1MB, 2)
-    Write-Host "  [OK] $outFile (${sizeMB} MB)" -ForegroundColor Green
+    $daemonMB = [math]::Round((Get-Item $daemonFile).Length / 1MB, 2)
+    Write-Host "  [OK] $daemonFile (${daemonMB} MB)" -ForegroundColor Green
+
+    $relayFile = Join-Path $outDir "skein-relay-linux-$arch"
+    Write-Host "==> Building static zero-telemetry skein-relay for linux/$arch..." -ForegroundColor Cyan
+    go build -trimpath -ldflags="-s -w" -o $relayFile ./cmd/skein-relay
+    if ($LASTEXITCODE -ne 0) {
+        throw "Failed building skein-relay for linux/$arch"
+    }
+    $relayMB = [math]::Round((Get-Item $relayFile).Length / 1MB, 2)
+    Write-Host "  [OK] $relayFile (${relayMB} MB)" -ForegroundColor Green
 }
 
 Remove-Item Env:\GOOS -ErrorAction SilentlyContinue

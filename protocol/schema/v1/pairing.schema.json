@@ -1,15 +1,17 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/xinghe98/skein/protocol/schema/v1/pairing.schema.json",
-  "title": "skein Zero-Telemetry Remote Pairing Bundle Schema (v1)",
+  "title": "skein Zero-Telemetry Remote Pairing Bundle Schema (v1, Direct WSS + Optional E2EE Relay)",
   "type": "object",
   "required": [
     "schema_version",
     "host_name",
-    "wss_url",
-    "cert_fingerprint_sha256",
     "one_time_code",
     "expires_at"
+  ],
+  "anyOf": [
+    { "required": ["wss_url", "cert_fingerprint_sha256"] },
+    { "required": ["relay"] }
   ],
   "additionalProperties": false,
   "properties": {
@@ -19,6 +21,16 @@
     "cert_fingerprint_sha256": {
       "type": "string",
       "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "relay": {
+      "type": "object",
+      "required": ["relay_url", "route_id", "host_public_key_x25519"],
+      "additionalProperties": false,
+      "properties": {
+        "relay_url": { "type": "string", "pattern": "^wss?://" },
+        "route_id": { "type": "string", "minLength": 16 },
+        "host_public_key_x25519": { "type": "string", "minLength": 40 }
+      }
     },
     "one_time_code": { "type": "string", "minLength": 6 },
     "expires_at": { "type": "string", "format": "date-time" }

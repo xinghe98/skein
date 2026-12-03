@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/xinghe98/skein/protocol/schema/v1/relay.schema.json",
+  "title": "skein Zero-Telemetry E2EE Blind-Relay Wire Envelope Schema (v1)",
+  "type": "object",
+  "required": ["schema_version", "type", "route_id"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": "v1" },
+    "type": {
+      "type": "string",
+      "enum": [
+        "relay.bind",
+        "relay.ready",
+        "relay.ciphertext",
+        "relay.ping",
+        "relay.pong",
+        "relay.peer_gone",
+        "relay.error"
+      ]
+    },
+    "route_id": { "type": "string", "minLength": 16 },
+    "role": {
+      "type": "string",
+      "enum": ["host", "client"]
+    },
+    "cipher_suite": { "type": "string" },
+    "ephemeral_pub_x25519": { "type": "string" },
+    "seq": { "type": "integer", "minimum": 0 },
+    "nonce": { "type": "string" },
+    "ciphertext": { "type": "string" },
+    "error": {
+      "$ref": "rpc.schema.json#/$defs/rpcError"
+    }
+  }
+}

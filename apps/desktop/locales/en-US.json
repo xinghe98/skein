@@ -161,5 +161,11 @@
       "sessionId": { "type": "String" }
     }
   },
+  "errRelayUnreachable": "E2EE Relay ({relayUrl}) is unreachable.",
+  "@errRelayUnreachable": {
+    "placeholders": {
+      "relayUrl": { "type": "String" }
+    }
+  },
   "errAntigravityPrintBlocked": "Policy guard: calling agy with -p/--print is strictly forbidden."
 }

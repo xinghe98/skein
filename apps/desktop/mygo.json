@@ -4,7 +4,7 @@
   "identifier": "io.github.xinghe98.skein",
   "version": "0.1.0",
   "license": "MIT",
-  "main": "./cmd/skein",
+  "main": ".",
   "out": "build",
   "i18n": {
     "dir": "locales",

@@ -26,6 +26,7 @@ const (
 	CodeCapabilityUnsupported = -32007
 	CodeApprovalExpired    = -32008
 	CodePolicyViolation    = -32009
+	CodeRelayError         = -32010
 )
 
 // ErrorCode is a stable, language-independent machine identifier mapped to
@@ -42,6 +43,9 @@ const (
 	ErrPairingExpired          ErrorCode = "ERR_PAIRING_EXPIRED"
 	ErrPairingInvalidCode      ErrorCode = "ERR_PAIRING_INVALID_CODE"
 	ErrCertFingerprintMismatch ErrorCode = "ERR_CERT_FINGERPRINT_MISMATCH"
+	ErrRelayUnreachable        ErrorCode = "ERR_RELAY_UNREACHABLE"
+	ErrRelayRouteNotFound      ErrorCode = "ERR_RELAY_ROUTE_NOT_FOUND"
+	ErrRelayE2EEAuthFailed     ErrorCode = "ERR_RELAY_E2EE_AUTH_FAILED"
 	ErrProjectNotFound         ErrorCode = "ERR_PROJECT_NOT_FOUND"
 	ErrWorktreeNotFound        ErrorCode = "ERR_WORKTREE_NOT_FOUND"
 	ErrWorktreeConflict        ErrorCode = "ERR_WORKTREE_CONFLICT"

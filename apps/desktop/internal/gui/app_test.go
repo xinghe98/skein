@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
-	"github.com/xinghe98/skein/internal/gui"
+	"github.com/xinghe98/skein/apps/desktop/internal/gui"
 	"github.com/xinghe98/skein/internal/vim"
 )
 

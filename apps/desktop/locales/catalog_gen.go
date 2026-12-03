@@ -568,6 +568,18 @@ func (msgs Messages) ErrSessionNotFound(sessionId string) string {
 	return Catalog.Format(msgs.locale, "errSessionNotFound", map[string]any{"sessionId": sessionId})
 }
 
+// ErrRelayUnreachable says "E2EE Relay ({relayUrl}) is unreachable."
+// in the language the app shows.
+func ErrRelayUnreachable(relayUrl string) string {
+	return In(i18n.Locale()).ErrRelayUnreachable(relayUrl)
+}
+
+// ErrRelayUnreachable says "E2EE Relay ({relayUrl}) is unreachable."
+// in the language of msgs.
+func (msgs Messages) ErrRelayUnreachable(relayUrl string) string {
+	return Catalog.Format(msgs.locale, "errRelayUnreachable", map[string]any{"relayUrl": relayUrl})
+}
+
 // ErrAntigravityPrintBlocked says "Policy guard: calling agy with -p/--print is strictly forbidden."
 // in the language the app shows.
 func ErrAntigravityPrintBlocked() string { return In(i18n.Locale()).ErrAntigravityPrintBlocked() }

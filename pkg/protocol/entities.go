@@ -9,7 +9,18 @@ const (
 	TransportLocal TransportMode = "local"
 	TransportSSH   TransportMode = "ssh"
 	TransportWSS   TransportMode = "wss"
+	TransportRelay TransportMode = "relay"
 )
+
+// Valid reports whether m is a supported TransportMode.
+func (m TransportMode) Valid() bool {
+	switch m {
+	case TransportLocal, TransportSSH, TransportWSS, TransportRelay:
+		return true
+	default:
+		return false
+	}
+}
 
 // HostInfo describes a local or remote skeind endpoint managed by the client.
 type HostInfo struct {
@@ -17,7 +28,10 @@ type HostInfo struct {
 	Name                  string        `json:"name"`
 	Mode                  TransportMode `json:"mode"`
 	Address               string        `json:"address"`
+	RelayURL              string        `json:"relay_url,omitempty"`
+	RelayRouteID          string        `json:"relay_route_id,omitempty"`
 	CertFingerprintSHA256 string        `json:"cert_fingerprint_sha256,omitempty"`
+	HostPublicKeyX25519   string        `json:"host_public_key_x25519,omitempty"`
 	Connected             bool          `json:"connected"`
 	DaemonVersion         string        `json:"daemon_version,omitempty"`
 	ZeroTelemetry         bool          `json:"zero_telemetry"`

@@ -159,7 +159,7 @@ func seedSmokeProjects() ([]*projectGroup, []protocol.DiffFileStat, []protocol.P
 		ID:           "sess-agy-acp",
 		ProjectID:    "proj-trainer",
 		ProjectName:  "trainer",
-		HostCapsule:  "lab·WSS",
+		HostCapsule:  "lab·Relay(E2EE)",
 		WorktreeName: "wt-eval",
 		BranchName:   "feat/acp-driver",
 		Title:        "Antigravity ACP stdio adapter",
@@ -203,7 +203,7 @@ func seedSmokeProjects() ([]*projectGroup, []protocol.DiffFileStat, []protocol.P
 		{
 			ID:          "proj-trainer",
 			Name:        "trainer",
-			HostCapsule: "lab·WSS",
+			HostCapsule: "lab·Relay(E2EE)",
 			Threads:     []*threadItem{agyThread},
 		},
 	}
