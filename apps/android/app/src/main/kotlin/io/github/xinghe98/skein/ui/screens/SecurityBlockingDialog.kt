@@ -1,40 +1,47 @@
 package io.github.xinghe98.skein.ui.screens
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.GppBad
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import io.github.xinghe98.skein.R
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.state.SecurityBlockingAlert
 import io.github.xinghe98.skein.state.SkeinThemeId
+import io.github.xinghe98.skein.ui.components.SkeinPill
+import io.github.xinghe98.skein.ui.components.formatFingerprintGrouped
+import io.github.xinghe98.skein.ui.components.skeinOutlinedButtonColors
+import io.github.xinghe98.skein.ui.components.skeinPrimaryButtonColors
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.SkeinThemeProvider
+import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
 
 @Composable
 fun SecurityBlockingDialog(
@@ -49,34 +56,53 @@ fun SecurityBlockingDialog(
         properties = DialogProperties(
             dismissOnBackPress = false,
             dismissOnClickOutside = false,
+            usePlatformDefaultWidth = false,
         ),
     ) {
         Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 24.dp),
+            shape = RoundedCornerShape(12.dp),
             color = colors.surface,
             border = BorderStroke(1.dp, colors.badgeDeletion),
         ) {
             Column(
-                modifier = Modifier.padding(18.dp),
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .imePadding()
+                    .padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalAlignment = Alignment.Top,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.GppBad,
                         contentDescription = null,
                         tint = colors.badgeDeletion,
-                        modifier = Modifier.size(24.dp),
+                        modifier = Modifier
+                            .padding(top = 2.dp)
+                            .size(24.dp),
                     )
-                    Text(
-                        text = stringResource(R.string.security_modal_title),
-                        color = colors.badgeDeletion,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.security_modal_title),
+                            color = colors.badgeDeletion,
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        if (alert.errorCode.isNotBlank()) {
+                            SkeinPill(
+                                label = alert.errorCode,
+                                accentColor = colors.badgeDeletion,
+                                monospace = true,
+                            )
+                        }
+                    }
                 }
 
                 Text(
@@ -86,8 +112,7 @@ fun SecurityBlockingDialog(
                         stringResource(R.string.security_modal_body_cert, alert.hostName)
                     },
                     color = colors.text,
-                    fontSize = 13.sp,
-                    lineHeight = 19.sp,
+                    style = MaterialTheme.typography.bodyMedium,
                 )
 
                 FingerprintComparisonBox(
@@ -105,30 +130,31 @@ fun SecurityBlockingDialog(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = onRepinPairing,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp),
                         shape = RoundedCornerShape(8.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.accent,
-                            contentColor = colors.accentText,
-                        ),
+                        colors = skeinPrimaryButtonColors(),
                     ) {
                         Text(
                             text = stringResource(R.string.security_action_repin),
-                            fontSize = 13.sp,
+                            style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                         )
                     }
 
                     OutlinedButton(
                         onClick = onDisconnectClose,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp),
                         shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(1.dp, colors.border),
+                        border = BorderStroke(1.dp, colors.borderControl),
+                        colors = skeinOutlinedButtonColors(contentColor = colors.text),
                     ) {
                         Text(
                             text = stringResource(R.string.security_action_disconnect),
-                            color = colors.text,
-                            fontSize = 13.sp,
+                            style = MaterialTheme.typography.titleSmall,
                         )
                     }
                 }
@@ -141,29 +167,33 @@ fun SecurityBlockingDialog(
 private fun FingerprintComparisonBox(
     label: String,
     value: String,
-    accent: androidx.compose.ui.graphics.Color,
+    accent: Color,
 ) {
     val colors = SkeinTheme.colors
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(colors.headerBg, RoundedCornerShape(8.dp))
-            .padding(10.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(8.dp),
+        color = colors.surfaceInset,
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.65f)),
     ) {
-        Text(
-            text = label,
-            color = accent,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Medium,
-        )
-        Text(
-            text = value.ifBlank { "-" },
-            color = colors.text,
-            fontFamily = FontFamily.Monospace,
-            fontSize = 11.sp,
-            lineHeight = 16.sp,
-        )
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = label,
+                color = accent,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            SelectionContainer {
+                Text(
+                    text = formatFingerprintGrouped(value),
+                    color = colors.text,
+                    style = SkeinTypographyTokens.monoSmall,
+                )
+            }
+        }
     }
 }
 

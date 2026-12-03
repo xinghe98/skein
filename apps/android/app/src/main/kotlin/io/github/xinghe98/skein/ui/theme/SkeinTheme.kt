@@ -21,9 +21,11 @@ data class SkeinColors(
     val background: Color,
     val surface: Color,
     val surfaceHover: Color,
+    val surfaceInset: Color,
     val headerBg: Color,
     val composerBg: Color,
-    val border: Color,
+    val borderSubtle: Color,
+    val borderControl: Color,
     val accent: Color,
     val accentText: Color,
     val text: Color,
@@ -35,16 +37,21 @@ data class SkeinColors(
     val statusInfo: Color,
     val statusRelay: Color,
     val statusSteer: Color,
-)
+) {
+    /** Alias for subtle decorative borders on cards and dividers. */
+    val border: Color get() = borderSubtle
+}
 
 private val T3DarkColors = SkeinColors(
     isDark = true,
     background = Color(0xFF0F1115),
     surface = Color(0xFF181B22),
     surfaceHover = Color(0xFF20242E),
+    surfaceInset = Color(0xFF0B0D11),
     headerBg = Color(0xFF12151C),
     composerBg = Color(0xFF171A23),
-    border = Color(0xFF272B36),
+    borderSubtle = Color(0xFF272B36),
+    borderControl = Color(0xFF5E6982),
     accent = Color(0xFF939DFF),
     accentText = Color(0xFF0B0D11),
     text = Color(0xFFE6E9EF),
@@ -63,9 +70,11 @@ private val T3LightColors = SkeinColors(
     background = Color(0xFFF8FAFC),
     surface = Color(0xFFFFFFFF),
     surfaceHover = Color(0xFFF1F5F9),
+    surfaceInset = Color(0xFFF1F5F9),
     headerBg = Color(0xFFFFFFFF),
     composerBg = Color(0xFFFFFFFF),
-    border = Color(0xFFCBD5E1),
+    borderSubtle = Color(0xFFCBD5E1),
+    borderControl = Color(0xFF64748B),
     accent = Color(0xFF4338CA),
     accentText = Color(0xFFFFFFFF),
     text = Color(0xFF0F172A),
@@ -75,7 +84,7 @@ private val T3LightColors = SkeinColors(
     badgeAddition = Color(0xFF166534),
     badgeDeletion = Color(0xFFB91C1C),
     statusInfo = Color(0xFF1D4ED8),
-    statusRelay = Color(0xFF0369A1),
+    statusRelay = Color(0xFF075985),
     statusSteer = Color(0xFF7E22CE),
 )
 
@@ -84,20 +93,22 @@ private val EverforestColors = SkeinColors(
     background = Color(0xFF272E33),
     surface = Color(0xFF2E383C),
     surfaceHover = Color(0xFF374145),
+    surfaceInset = Color(0xFF1E2326),
     headerBg = Color(0xFF232A2E),
     composerBg = Color(0xFF2E383C),
-    border = Color(0xFF414B50),
+    borderSubtle = Color(0xFF414B50),
+    borderControl = Color(0xFF78878B),
     accent = Color(0xFFB8D094),
     accentText = Color(0xFF0B0D11),
     text = Color(0xFFD8CCB2),
-    textMuted = Color(0xFFA5B3A9),
-    badgeSuccess = Color(0xFFA7C080),
+    textMuted = Color(0xFFB3C1B3),
+    badgeSuccess = Color(0xFFB2CA8B),
     badgeWarning = Color(0xFFDBBC7F),
-    badgeAddition = Color(0xFFA7C080),
-    badgeDeletion = Color(0xFFF59698),
-    statusInfo = Color(0xFF7FBBB3),
-    statusRelay = Color(0xFF83C092),
-    statusSteer = Color(0xFFD699B6),
+    badgeAddition = Color(0xFFB2CA8B),
+    badgeDeletion = Color(0xFFFFA5A7),
+    statusInfo = Color(0xFF8CC8C0),
+    statusRelay = Color(0xFF8DCDA0),
+    statusSteer = Color(0xFFE2AAC5),
 )
 
 private val GruvboxColors = SkeinColors(
@@ -105,9 +116,11 @@ private val GruvboxColors = SkeinColors(
     background = Color(0xFF1D2021),
     surface = Color(0xFF282828),
     surfaceHover = Color(0xFF32302F),
+    surfaceInset = Color(0xFF181A1B),
     headerBg = Color(0xFF202223),
     composerBg = Color(0xFF282828),
-    border = Color(0xFF3C3836),
+    borderSubtle = Color(0xFF3C3836),
+    borderControl = Color(0xFF7C7066),
     accent = Color(0xFFFABD2F),
     accentText = Color(0xFF0B0D11),
     text = Color(0xFFEBDBB2),
@@ -115,11 +128,32 @@ private val GruvboxColors = SkeinColors(
     badgeSuccess = Color(0xFFB8BB26),
     badgeWarning = Color(0xFFFABD2F),
     badgeAddition = Color(0xFFB8BB26),
-    badgeDeletion = Color(0xFFFF7466),
-    statusInfo = Color(0xFF83A598),
-    statusRelay = Color(0xFF83A598),
-    statusSteer = Color(0xFFD3869B),
+    badgeDeletion = Color(0xFFFF8274),
+    statusInfo = Color(0xFF96B8AB),
+    statusRelay = Color(0xFF8EC9B8),
+    statusSteer = Color(0xFFE098AC),
 )
+
+object SkeinTypographyTokens {
+    val monoSmall = TextStyle(
+        fontFamily = FontFamily.Monospace,
+        fontWeight = FontWeight.Medium,
+        fontSize = 11.sp,
+        lineHeight = 15.sp,
+    )
+    val monoMedium = TextStyle(
+        fontFamily = FontFamily.Monospace,
+        fontWeight = FontWeight.Normal,
+        fontSize = 12.sp,
+        lineHeight = 17.sp,
+    )
+    val monoLarge = TextStyle(
+        fontFamily = FontFamily.Monospace,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 15.sp,
+        lineHeight = 20.sp,
+    )
+}
 
 val LocalSkeinColors = staticCompositionLocalOf { T3DarkColors }
 
@@ -142,6 +176,12 @@ private val SkeinTypography = Typography(
         fontWeight = FontWeight.SemiBold,
         fontSize = 20.sp,
         lineHeight = 26.sp,
+    ),
+    titleLarge = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 18.sp,
+        lineHeight = 24.sp,
     ),
     titleMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
@@ -197,7 +237,8 @@ fun SkeinThemeProvider(
             onSurface = palette.text,
             surfaceVariant = palette.surfaceHover,
             onSurfaceVariant = palette.textMuted,
-            outline = palette.border,
+            outline = palette.borderControl,
+            outlineVariant = palette.borderSubtle,
             error = palette.badgeDeletion,
             onError = palette.accentText,
         )
@@ -211,7 +252,8 @@ fun SkeinThemeProvider(
             onSurface = palette.text,
             surfaceVariant = palette.surfaceHover,
             onSurfaceVariant = palette.textMuted,
-            outline = palette.border,
+            outline = palette.borderControl,
+            outlineVariant = palette.borderSubtle,
             error = palette.badgeDeletion,
             onError = palette.accentText,
         )

@@ -106,6 +106,7 @@ public struct SessionDigestListView: View {
         }
         .background(theme.background.ignoresSafeArea())
         .navigationTitle(L10n.string(.sessionsTitle, preference: lang))
+        .toolbarBackground(theme.headerBg, for: .navigationBar)
         .searchable(
             text: $searchText,
             prompt: Text(L10n.string(.sessionsSearchPrompt, preference: lang))
@@ -125,13 +126,21 @@ public struct SessionDigestListView: View {
                     } label: {
                         Text(filterLabel(filter))
                             .font(.caption.weight(.semibold))
+                            .lineLimit(1)
                             .foregroundStyle(isSelected ? theme.accentText : theme.textMuted)
                             .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .skeinPill(
-                                fill: isSelected ? theme.accent : theme.surface,
-                                stroke: isSelected ? theme.accent : theme.border
+                            .padding(.vertical, 8)
+                            .frame(minWidth: 52)
+                            .background(
+                                RoundedRectangle(cornerRadius: theme.cornerRadius, style: .continuous)
+                                    .fill(isSelected ? theme.accent : theme.surface)
                             )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: theme.cornerRadius, style: .continuous)
+                                    .stroke(isSelected ? theme.accent : theme.borderControl, lineWidth: theme.borderWidth)
+                            )
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
@@ -206,11 +215,14 @@ private struct SessionDigestRowCard: View {
             }
 
             if let summary = digest.summary, !summary.isEmpty {
-                Text(summary)
-                    .font(.caption)
-                    .foregroundStyle(theme.textMuted)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
+                let plainSummary = SkeinFormatting.stripMarkdownForPreview(summary)
+                if !plainSummary.isEmpty {
+                    Text(plainSummary)
+                        .font(.caption)
+                        .foregroundStyle(theme.textMuted)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                }
             }
 
             HStack(spacing: 8) {
@@ -220,16 +232,17 @@ private struct SessionDigestRowCard: View {
                             .font(.caption2)
                         Text(activeTool)
                             .font(SkeinTypography.monoCaption2.weight(.medium))
+                            .lineLimit(1)
                     }
-                    .foregroundStyle(theme.statusCommand)
+                    .foregroundStyle(theme.statusInfo)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .skeinPill(fill: theme.sidebarBg, stroke: theme.statusCommand.opacity(0.5))
+                    .skeinPill(fill: theme.surfaceInset, stroke: theme.statusInfo.opacity(0.35))
                 }
 
                 diffBadge
 
-                Spacer()
+                Spacer(minLength: 4)
 
                 if unreadApprovals > 0 {
                     HStack(spacing: 4) {
@@ -243,36 +256,38 @@ private struct SessionDigestRowCard: View {
                             )
                         )
                         .font(.caption2.weight(.semibold))
+                        .lineLimit(1)
                         .monospacedDigit()
                     }
                     .foregroundStyle(theme.badgeWarning)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .skeinPill(fill: theme.sidebarBg, stroke: theme.badgeWarning)
+                    .skeinPill(fill: theme.surfaceInset, stroke: theme.badgeWarning.opacity(0.45))
                 }
             }
         }
         .padding(14)
         .skeinCard(
             background: isSelected ? theme.surfaceHover : theme.surface,
-            border: isSelected ? theme.accent : theme.border
+            border: isSelected ? theme.accent : theme.borderSubtle
         )
     }
 
     private var statusBadge: some View {
         let color: Color = switch digest.status {
         case .idle: theme.textMuted
-        case .running: theme.statusInsert
+        case .running: theme.badgeSuccess
         case .waitingApproval: theme.badgeWarning
         case .error: theme.badgeDeletion
         case .stopped: theme.textMuted
         }
         return Text(L10n.sessionStatusLabel(digest.status, preference: preference))
             .font(.caption2.weight(.semibold))
+            .lineLimit(1)
             .foregroundStyle(color)
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
-            .skeinPill(fill: theme.sidebarBg, stroke: color.opacity(0.6))
+            .skeinPill(fill: theme.surfaceInset, stroke: color.opacity(0.35))
     }
 
     private var diffBadge: some View {
@@ -283,10 +298,11 @@ private struct SessionDigestRowCard: View {
                 .foregroundStyle(theme.badgeDeletion)
         }
         .font(SkeinTypography.monoCaption2.weight(.semibold))
+        .lineLimit(1)
         .monospacedDigit()
         .padding(.horizontal, 7)
         .padding(.vertical, 3)
-        .skeinPill(fill: theme.sidebarBg, stroke: theme.border)
+        .skeinPill(fill: theme.surfaceInset, stroke: theme.borderSubtle)
     }
 }
 

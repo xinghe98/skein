@@ -40,14 +40,14 @@
     "zeroTelemetryShort": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "0Tel" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "0Tel" } }
+        "en": { "stringUnit": { "state": "translated", "value": "No Telemetry" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "零遥测" } }
       }
     },
     "zeroTelemetryFull": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "0 Telemetry" } },
+        "en": { "stringUnit": { "state": "translated", "value": "No Telemetry" } },
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "零遥测" } }
       }
     },
@@ -187,49 +187,49 @@
     "hostPhaseLive": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "live" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Live" } },
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "在线" } }
       }
     },
     "hostPhaseSyncing": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "syncing_seq" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Syncing" } },
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "追帧中" } }
       }
     },
     "hostPhaseConnectingWSS": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "connecting_wss" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Connecting WSS" } },
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "直连 WSS 中" } }
       }
     },
     "hostPhaseFallbackRelay": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "fallback_relay" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Relay Fallback" } },
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "E2EE 中继回退" } }
       }
     },
     "hostPhaseConnectingSSH": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "connecting_ssh" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Connecting SSH" } },
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "SSH 连接中" } }
       }
     },
     "hostPhaseConnectingLocal": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "connecting_local" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Connecting Local" } },
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "本机连接中" } }
       }
     },
     "hostPhaseDisconnected": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "disconnected" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Disconnected" } },
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "未连接" } }
       }
     },
@@ -245,6 +245,13 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Last error:" } },
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "最近错误:" } }
+      }
+    },
+    "hostsRelayRouteLabel": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Route:" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "中继路由:" } }
       }
     },
     "pairModalTitle": {
@@ -266,6 +273,27 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Paste JSON" } },
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "粘贴 JSON" } }
+      }
+    },
+    "pairScanHint": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Align PairingBundle QR inside the frame" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请将 PairingBundle 二维码置于框内" } }
+      }
+    },
+    "pairTorchOn": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Torch On" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "打开补光灯" } }
+      }
+    },
+    "pairTorchOff": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Torch Off" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "关闭补光灯" } }
       }
     },
     "pairPasteClipboard": {
@@ -489,7 +517,7 @@
       "extractionState": "manual",
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "{count} pending" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "{count} 条待批" } }
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "{count} 待审批" } }
       }
     },
     "timelineSelectPrompt": {
@@ -497,6 +525,20 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Select a session to inspect its timeline." } },
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "请选择一个会话以查看时间线。" } }
+      }
+    },
+    "timelineEmptyTitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "No Activity Yet" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "暂无对话记录" } }
+      }
+    },
+    "timelineEmptyBody": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Send a prompt below to start a turn with this agent." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "在下方输入指令即可开始与当前 Agent 协作。" } }
       }
     },
     "timelineThoughtLabel": {
@@ -685,7 +727,7 @@
       "extractionState": "manual",
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Approvals" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "全局审批" } }
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "审批队列" } }
       }
     },
     "approvalsEmptyTitle": {
@@ -713,7 +755,7 @@
       "extractionState": "manual",
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Approve" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "允许一次" } }
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "允许" } }
       }
     },
     "approvalAlways": {
@@ -756,6 +798,13 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "External MCP" } },
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "外部 MCP" } }
+      }
+    },
+    "approvalDefaultShellLabel": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Command" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "命令" } }
       }
     },
     "approvalPendingStripTitle": {
@@ -859,7 +908,7 @@
     "settingsLanguageChinese": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Simplified Chinese (zh-CN)" } },
+        "en": { "stringUnit": { "state": "translated", "value": "简体中文 (zh-CN)" } },
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "简体中文 (zh-CN)" } }
       }
     },
@@ -915,7 +964,7 @@
     "settingsSimSyncLockout": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Simulate syncing_seq Lockout" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Simulate Sync Lockout" } },
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "模拟追帧同步锁定" } }
       }
     },

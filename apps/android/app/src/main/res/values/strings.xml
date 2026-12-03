@@ -9,22 +9,27 @@
     <string name="nav_settings">Settings</string>
     <string name="nav_back">Back</string>
 
+    <!-- Common Actions -->
+    <string name="common_dismiss">Dismiss</string>
+    <string name="common_copy">Copy</string>
+    <string name="common_copied">Copied</string>
+
     <!-- Zero Telemetry & Transport Pills -->
-    <string name="zero_telemetry_pill">0Tel</string>
-    <string name="zero_telemetry_full">0 Telemetry · E2EE Ready</string>
+    <string name="zero_telemetry_pill">No Telemetry</string>
+    <string name="zero_telemetry_full">No Telemetry · E2EE Ready</string>
     <string name="transport_wss">Direct WSS</string>
     <string name="transport_relay">E2EE Relay</string>
     <string name="transport_ssh">SSH</string>
     <string name="transport_local">Local</string>
 
     <!-- Connection Phases -->
-    <string name="phase_live">live</string>
-    <string name="phase_syncing_seq">syncing_seq</string>
-    <string name="phase_connecting_wss">connecting_wss</string>
-    <string name="phase_fallback_relay">fallback_relay</string>
-    <string name="phase_connecting_ssh">connecting_ssh</string>
-    <string name="phase_connecting_local">connecting_local</string>
-    <string name="phase_disconnected">disconnected</string>
+    <string name="phase_live">Live</string>
+    <string name="phase_syncing_seq">Syncing</string>
+    <string name="phase_connecting_wss">Connecting WSS</string>
+    <string name="phase_fallback_relay">Relay Fallback</string>
+    <string name="phase_connecting_ssh">Connecting SSH</string>
+    <string name="phase_connecting_local">Connecting Local</string>
+    <string name="phase_disconnected">Disconnected</string>
     <string name="sync_progress_label">Syncing %1$d / %2$d</string>
 
     <!-- Hosts Screen -->
@@ -48,10 +53,15 @@
     <string name="pairing_camera_title">Camera Permission Needed</string>
     <string name="pairing_camera_body">Grant camera access to scan a PairingBundle QR code offline using ZXing. No frames leave your device.</string>
     <string name="pairing_camera_grant">Allow Camera</string>
+    <string name="pairing_camera_unavailable_title">Camera Unavailable</string>
+    <string name="pairing_camera_unavailable_body">Could not initialize a rear camera on this device. Switch to Paste JSON to pair manually.</string>
+    <string name="pairing_switch_to_paste">Switch to Paste JSON</string>
     <string name="pairing_scan_hint">Align PairingBundle QR inside the frame</string>
     <string name="pairing_torch_on">Torch On</string>
     <string name="pairing_torch_off">Torch Off</string>
     <string name="pairing_paste_label">PairingBundle JSON</string>
+    <string name="pairing_paste_clipboard">Paste</string>
+    <string name="pairing_paste_guide">Paste a valid PairingBundle JSON above to inspect fingerprints and enable pairing.</string>
     <string name="pairing_paste_placeholder">Paste PairingBundle JSON from skeind or desktop…</string>
     <string name="pairing_short_code_hint">That looks like a one-time code (SKN-…). Paste the full PairingBundle JSON or scan the QR code.</string>
     <string name="pairing_parse_error">Invalid PairingBundle JSON: %1$s</string>
@@ -82,8 +92,8 @@
 
     <!-- Thread Timeline Screen -->
     <string name="timeline_empty">No messages in this thread yet.</string>
-    <string name="timeline_role_user">YOU</string>
-    <string name="timeline_role_assistant">AGENT</string>
+    <string name="timeline_role_user">USER</string>
+    <string name="timeline_role_assistant">ASSISTANT</string>
     <string name="timeline_role_system">SYSTEM</string>
     <string name="timeline_steered_badge">Steer</string>
     <string name="timeline_streaming_badge">Streaming</string>
@@ -107,7 +117,7 @@
     <string name="timeline_capability_no_steer">Harness does not support mid-turn steering</string>
 
     <!-- Approvals Screen -->
-    <string name="approvals_title">Approval Queue</string>
+    <string name="approvals_title">Approvals</string>
     <string name="approvals_empty_title">All caught up</string>
     <string name="approvals_empty_body">No pending command, file edit, network, or MCP approvals across paired hosts.</string>
     <string name="approvals_syncing_lockout">Syncing missed events (%1$s)… approvals are temporarily locked to prevent stale decisions.</string>
@@ -121,6 +131,7 @@
     <string name="approvals_cwd_label">cwd: %1$s</string>
     <string name="approvals_file_label">file: %1$s</string>
     <string name="approvals_reason_label">Reason: %1$s</string>
+    <string name="approvals_reason_exec_outside_sandbox">Outside sandbox execution</string>
 
     <!-- Security Blocking Dialog -->
     <string name="security_modal_title">Security Alert: Peer Verification Failed</string>
@@ -149,6 +160,10 @@
     <string name="settings_demo_trigger_sync">Preview Sync Lockout</string>
     <string name="settings_demo_clear_sync">Finish Sync Catch-up</string>
     <string name="settings_diagnostics_section">Protocol &amp; Privacy</string>
+    <string name="settings_protocol_label">Protocol Schema</string>
+    <string name="settings_transport_label">Core Transport</string>
+    <string name="settings_transport_aar_value">Go Mobile AAR</string>
+    <string name="settings_transport_stub_value">Kotlin Stub (AAR optional)</string>
     <string name="settings_schema_version">Protocol Schema: %1$s</string>
     <string name="settings_bridge_mode_aar">Core Transport: Go Mobile AAR</string>
     <string name="settings_bridge_mode_stub">Core Transport: Kotlin Stub (AAR optional)</string>

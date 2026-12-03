@@ -45,6 +45,7 @@ public struct HostListView: View {
         }
         .background(theme.background.ignoresSafeArea())
         .navigationTitle(L10n.string(.hostsTitle, preference: lang))
+        .toolbarBackground(theme.headerBg, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 zeroTelemetryBadge
@@ -54,10 +55,17 @@ public struct HostListView: View {
                     onOpenPairModal()
                 } label: {
                     Label(L10n.string(.hostsPairAction, preference: lang), systemImage: "qrcode.viewfinder")
+                        .font(.footnote.weight(.semibold))
+                        .lineLimit(1)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(theme.accent)
-                .foregroundStyle(theme.accentText)
+                .buttonStyle(
+                    SkeinPrimaryButtonStyle(
+                        fill: theme.accent,
+                        foreground: theme.accentText,
+                        minHeight: 36,
+                        horizontalPadding: 10
+                    )
+                )
             }
         }
         .refreshable {
@@ -70,16 +78,17 @@ public struct HostListView: View {
             Image(systemName: "lock.shield")
                 .font(.caption2.weight(.semibold))
             Text(L10n.string(.zeroTelemetryShort, preference: lang))
-                .font(SkeinTypography.monoCaption2.weight(.semibold))
+                .font(.caption2.weight(.semibold))
+                .lineLimit(1)
         }
         .foregroundStyle(theme.badgeSuccess)
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
-        .skeinPill(fill: theme.surface, stroke: theme.border)
+        .skeinPill(fill: theme.surfaceInset, stroke: theme.badgeSuccess.opacity(0.35))
     }
 
     private func errorBanner(_ message: String) -> some View {
-        HStack(alignment: .top, spacing: 10) {
+        HStack(alignment: .center, spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(theme.badgeWarning)
             Text(message)
@@ -92,10 +101,15 @@ public struct HostListView: View {
                 Image(systemName: "xmark")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(theme.textMuted)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(L10n.string(.commonDismiss, preference: lang))
         }
-        .padding(12)
+        .padding(.leading, 12)
+        .padding(.trailing, 2)
+        .padding(.vertical, 4)
         .skeinCard(background: theme.surface, border: theme.badgeWarning)
     }
 
@@ -116,12 +130,15 @@ public struct HostListView: View {
             } label: {
                 Label(L10n.string(.hostsEmptyButton, preference: lang), systemImage: "qrcode.viewfinder")
                     .font(.subheadline.weight(.semibold))
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(theme.accent)
-            .foregroundStyle(theme.accentText)
+            .buttonStyle(
+                SkeinPrimaryButtonStyle(
+                    fill: theme.accent,
+                    foreground: theme.accentText
+                )
+            )
             .padding(.top, 4)
         }
         .frame(maxWidth: .infinity)
@@ -154,42 +171,37 @@ private struct HostCardRow: View {
                     Text("v\(version)")
                         .font(SkeinTypography.monoCaption2)
                         .foregroundStyle(theme.textMuted)
+                        .lineLimit(1)
                 }
 
-                Spacer()
+                Spacer(minLength: 8)
 
-                if hostState.host.zeroTelemetry {
-                    Text(L10n.string(.zeroTelemetryShort, preference: preference))
-                        .font(SkeinTypography.monoCaption2.weight(.semibold))
-                        .foregroundStyle(theme.badgeSuccess)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .skeinPill(fill: theme.sidebarBg, stroke: theme.border)
-                }
+                phaseChip(hostState.phase)
             }
 
             HStack(spacing: 8) {
                 transportModeBadge(hostState.activeMode)
-                phaseChip(hostState.phase)
                 Spacer()
             }
 
-            Text(hostState.host.address)
-                .font(SkeinTypography.monoCaption)
-                .foregroundStyle(theme.textMuted)
-                .lineLimit(1)
-                .truncationMode(.middle)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(hostState.host.address)
+                    .font(SkeinTypography.monoCaption)
+                    .foregroundStyle(theme.textMuted)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
 
-            if let routeID = hostState.host.relayRouteID, !routeID.isEmpty {
-                HStack(spacing: 6) {
-                    Text("route:")
-                        .font(SkeinTypography.monoCaption2)
-                        .foregroundStyle(theme.textMuted)
-                    Text(routeID)
-                        .font(SkeinTypography.monoCaption2)
-                        .foregroundStyle(theme.text)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                if let routeID = hostState.host.relayRouteID, !routeID.isEmpty {
+                    HStack(spacing: 6) {
+                        Text(L10n.string(.hostsRelayRouteLabel, preference: preference))
+                            .font(SkeinTypography.monoCaption2)
+                            .foregroundStyle(theme.textMuted)
+                        Text(routeID)
+                            .font(SkeinTypography.monoCaption2)
+                            .foregroundStyle(theme.text)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
                 }
             }
 
@@ -209,7 +221,11 @@ private struct HostCardRow: View {
                 }
                 .padding(8)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .skeinCard(background: theme.sidebarBg, border: theme.badgeDeletion.opacity(0.6))
+                .skeinCard(
+                    background: theme.surfaceInset,
+                    border: theme.badgeDeletion.opacity(0.65),
+                    cornerRadius: theme.cornerRadius
+                )
             }
 
             HStack(spacing: 10) {
@@ -217,19 +233,28 @@ private struct HostCardRow: View {
                     Button(role: .none, action: onDisconnect) {
                         Text(L10n.string(.hostsDisconnect, preference: preference))
                             .font(.subheadline.weight(.medium))
+                            .lineLimit(1)
                     }
-                    .buttonStyle(.bordered)
-                    .tint(theme.textMuted)
+                    .buttonStyle(
+                        SkeinSecondaryButtonStyle(
+                            foreground: theme.text,
+                            borderColor: theme.borderControl
+                        )
+                    )
                 } else {
                     Button(action: onConnect) {
                         Text(hostState.lastError != nil
                             ? L10n.string(.hostsReconnect, preference: preference)
                             : L10n.string(.hostsConnect, preference: preference))
                             .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(theme.accent)
-                    .foregroundStyle(theme.accentText)
+                    .buttonStyle(
+                        SkeinPrimaryButtonStyle(
+                            fill: theme.accent,
+                            foreground: theme.accentText
+                        )
+                    )
                 }
 
                 Spacer()
@@ -238,8 +263,13 @@ private struct HostCardRow: View {
                     Image(systemName: "trash")
                         .font(.subheadline)
                 }
-                .buttonStyle(.bordered)
-                .tint(theme.badgeDeletion)
+                .buttonStyle(
+                    SkeinSecondaryButtonStyle(
+                        foreground: theme.badgeDeletion,
+                        borderColor: theme.badgeDeletion.opacity(0.7),
+                        horizontalPadding: 14
+                    )
+                )
                 .accessibilityLabel(L10n.string(.commonDelete, preference: preference))
             }
         }
@@ -285,38 +315,48 @@ private struct HostCardRow: View {
                 .tint(theme.badgeWarning)
         }
         .padding(10)
-        .skeinCard(background: theme.sidebarBg, border: theme.badgeWarning.opacity(0.65))
+        .skeinCard(
+            background: theme.surfaceInset,
+            border: theme.badgeWarning.opacity(0.65),
+            cornerRadius: theme.cornerRadius
+        )
     }
 
     private func transportModeBadge(_ mode: TransportMode) -> some View {
         let color: Color = switch mode {
-        case .wss: theme.statusCommand
-        case .relay: theme.statusVisual
-        case .ssh: theme.statusTerm
-        case .local: theme.statusInsert
+        case .wss: theme.statusInfo
+        case .relay: theme.statusRelay
+        case .ssh: theme.accent
+        case .local: theme.textMuted
         }
         return Text(L10n.transportLabel(mode, preference: preference))
             .font(SkeinTypography.monoCaption2.weight(.semibold))
+            .lineLimit(1)
             .foregroundStyle(color)
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
-            .skeinPill(fill: theme.sidebarBg, stroke: color.opacity(0.6))
+            .skeinPill(fill: theme.surfaceInset, stroke: color.opacity(0.35))
     }
 
     private func phaseChip(_ phase: ConnectionPhase) -> some View {
         Text(L10n.phaseLabel(phase, preference: preference))
             .font(SkeinTypography.monoCaption2.weight(.medium))
+            .lineLimit(1)
             .foregroundStyle(phaseDotColor)
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
-            .skeinPill(fill: theme.sidebarBg, stroke: theme.border)
+            .skeinPill(fill: theme.surfaceInset, stroke: theme.borderSubtle)
     }
 
     private var phaseDotColor: Color {
         switch hostState.phase {
         case .live:
             return theme.badgeSuccess
-        case .syncingSeq, .connectingWSS, .fallbackRelay, .connectingSSH, .connectingLocal:
+        case .connectingWSS:
+            return theme.statusInfo
+        case .fallbackRelay:
+            return theme.statusRelay
+        case .syncingSeq, .connectingSSH, .connectingLocal:
             return theme.badgeWarning
         case .disconnected:
             return hostState.lastError != nil ? theme.badgeDeletion : theme.textMuted

@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -17,25 +18,29 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.LockClock
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import io.github.xinghe98.skein.R
 import io.github.xinghe98.skein.bridge.DemoPreviewBridgeClient
 import io.github.xinghe98.skein.protocol.ApprovalRequest
@@ -44,8 +49,12 @@ import io.github.xinghe98.skein.protocol.Session
 import io.github.xinghe98.skein.state.SkeinThemeId
 import io.github.xinghe98.skein.ui.components.SkeinOutlinedCard
 import io.github.xinghe98.skein.ui.components.SkeinPill
+import io.github.xinghe98.skein.ui.components.SkeinTopBar
+import io.github.xinghe98.skein.ui.components.skeinOutlinedButtonColors
+import io.github.xinghe98.skein.ui.components.skeinPrimaryButtonColors
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.SkeinThemeProvider
+import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
 
 @Composable
 fun ApprovalsScreen(
@@ -55,6 +64,7 @@ fun ApprovalsScreen(
     syncProgressLabel: String,
     onRespond: (ApprovalRequest, String) -> Unit,
     modifier: Modifier = Modifier,
+    syncProgress: Float? = null,
 ) {
     val colors = SkeinTheme.colors
     val sessionTitles = sessions.associate { it.id to it.title }
@@ -64,32 +74,15 @@ fun ApprovalsScreen(
             .fillMaxSize()
             .background(colors.background),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(colors.headerBg)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = stringResource(R.string.approvals_title),
-                color = colors.text,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-            SkeinPill(
-                label = "${approvals.size}",
-                accentColor = if (approvals.isNotEmpty()) colors.badgeWarning else colors.badgeSuccess,
-                monospace = true,
-            )
-        }
-
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(1.dp)
-                .background(colors.border),
+        SkeinTopBar(
+            title = stringResource(R.string.approvals_title),
+            actions = {
+                SkeinPill(
+                    label = "${approvals.size}",
+                    accentColor = if (approvals.isNotEmpty()) colors.badgeWarning else colors.badgeSuccess,
+                    monospace = true,
+                )
+            },
         )
 
         if (isAnyHostSyncing) {
@@ -97,27 +90,50 @@ fun ApprovalsScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 10.dp),
-                shape = RoundedCornerShape(8.dp),
-                color = colors.badgeWarning.copy(alpha = 0.14f),
+                shape = RoundedCornerShape(10.dp),
+                color = lerp(colors.surfaceInset, colors.badgeWarning, 0.12f),
                 border = BorderStroke(1.dp, colors.badgeWarning),
             ) {
-                Row(
+                Column(
                     modifier = Modifier.padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.LockClock,
-                        contentDescription = null,
-                        tint = colors.badgeWarning,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Text(
-                        text = stringResource(R.string.approvals_syncing_lockout, syncProgressLabel),
-                        color = colors.badgeWarning,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.LockClock,
+                            contentDescription = null,
+                            tint = colors.badgeWarning,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = stringResource(R.string.approvals_syncing_lockout, syncProgressLabel),
+                            color = colors.badgeWarning,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    if (syncProgress != null) {
+                        LinearProgressIndicator(
+                            progress = { syncProgress },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp),
+                            color = colors.badgeWarning,
+                            trackColor = colors.borderSubtle,
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp),
+                            color = colors.badgeWarning,
+                            trackColor = colors.borderSubtle,
+                        )
+                    }
                 }
             }
         }
@@ -133,14 +149,12 @@ fun ApprovalsScreen(
                     Text(
                         text = stringResource(R.string.approvals_empty_title),
                         color = colors.text,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        style = MaterialTheme.typography.titleMedium,
                     )
                     Text(
                         text = stringResource(R.string.approvals_empty_body),
                         color = colors.textMuted,
-                        fontSize = 13.sp,
-                        lineHeight = 19.sp,
+                        style = MaterialTheme.typography.bodySmall,
                     )
                 }
             }
@@ -178,92 +192,119 @@ private fun ApprovalQueueCard(
         ProtocolConstants.APPROVAL_MCP -> stringResource(R.string.approvals_kind_mcp)
         else -> stringResource(R.string.approvals_kind_command)
     }
+    val reasonDisplay = when (approval.reasonCode.uppercase()) {
+        "EXEC_OUTSIDE_SANDBOX" -> stringResource(R.string.approvals_reason_exec_outside_sandbox)
+        else -> approval.reasonCode
+    }
 
     SkeinOutlinedCard(
         modifier = Modifier.fillMaxWidth(),
-        borderColor = if (lockedForSync) colors.border else colors.badgeWarning,
+        borderColor = if (lockedForSync) colors.borderSubtle else colors.badgeWarning.copy(alpha = 0.65f),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             SkeinPill(label = kindLabel, accentColor = colors.badgeWarning)
             Text(
                 text = sessionTitle,
                 color = colors.textMuted,
-                fontSize = 12.sp,
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.End,
+                modifier = Modifier.weight(1f),
             )
         }
 
         if (approval.command.isNotBlank()) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(6.dp),
-                color = colors.headerBg,
-                border = BorderStroke(1.dp, colors.border),
+                shape = RoundedCornerShape(8.dp),
+                color = colors.surfaceInset,
+                border = BorderStroke(1.dp, colors.borderSubtle),
             ) {
-                Text(
-                    text = approval.command,
-                    color = colors.text,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 12.sp,
-                    modifier = Modifier.padding(10.dp),
-                )
+                SelectionContainer {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(10.dp),
+                    ) {
+                        Text(
+                            text = approval.command,
+                            color = colors.text,
+                            style = SkeinTypographyTokens.monoMedium,
+                        )
+                    }
+                }
             }
         }
 
-        if (approval.cwd.isNotBlank()) {
-            Text(
-                text = stringResource(R.string.approvals_cwd_label, approval.cwd),
-                color = colors.textMuted,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 11.sp,
-            )
-        }
+        val hasMetadata = approval.cwd.isNotBlank() ||
+            approval.filePath.isNotBlank() ||
+            approval.reasonCode.isNotBlank()
+        if (hasMetadata) {
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                if (approval.cwd.isNotBlank()) {
+                    Text(
+                        text = stringResource(R.string.approvals_cwd_label, approval.cwd),
+                        color = colors.textMuted,
+                        style = SkeinTypographyTokens.monoSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
 
-        if (approval.filePath.isNotBlank()) {
-            Text(
-                text = stringResource(R.string.approvals_file_label, approval.filePath),
-                color = colors.textMuted,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 11.sp,
-            )
-        }
+                if (approval.filePath.isNotBlank()) {
+                    Text(
+                        text = stringResource(R.string.approvals_file_label, approval.filePath),
+                        color = colors.textMuted,
+                        style = SkeinTypographyTokens.monoSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
 
-        if (approval.reasonCode.isNotBlank()) {
-            Text(
-                text = stringResource(R.string.approvals_reason_label, approval.reasonCode),
-                color = colors.textMuted,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 11.sp,
-            )
+                if (approval.reasonCode.isNotBlank()) {
+                    Text(
+                        text = stringResource(R.string.approvals_reason_label, reasonDisplay),
+                        color = colors.textMuted,
+                        style = SkeinTypographyTokens.monoSmall,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
 
         if (approval.patch.isNotBlank()) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(6.dp),
-                color = colors.headerBg,
-                border = BorderStroke(1.dp, colors.border),
+                shape = RoundedCornerShape(8.dp),
+                color = colors.surfaceInset,
+                border = BorderStroke(1.dp, colors.borderSubtle),
             ) {
-                Column(
-                    modifier = Modifier
-                        .horizontalScroll(rememberScrollState())
-                        .padding(10.dp),
-                ) {
-                    approval.patch.lines().forEach { line ->
-                        val lineColor = when {
-                            line.startsWith("+") && !line.startsWith("+++") -> colors.badgeAddition
-                            line.startsWith("-") && !line.startsWith("---") -> colors.badgeDeletion
-                            else -> colors.text
+                SelectionContainer {
+                    Column(
+                        modifier = Modifier
+                            .horizontalScroll(rememberScrollState())
+                            .padding(10.dp),
+                    ) {
+                        approval.patch.lines().forEach { line ->
+                            val lineColor = when {
+                                line.startsWith("+") && !line.startsWith("+++") -> colors.badgeAddition
+                                line.startsWith("-") && !line.startsWith("---") -> colors.badgeDeletion
+                                line.startsWith("@@") -> colors.statusInfo
+                                else -> colors.text
+                            }
+                            Text(
+                                text = line.ifEmpty { " " },
+                                color = lineColor,
+                                style = SkeinTypographyTokens.monoSmall,
+                            )
                         }
-                        Text(
-                            text = line.ifEmpty { " " },
-                            color = lineColor,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 11.sp,
-                        )
                     }
                 }
             }
@@ -279,17 +320,23 @@ private fun ApprovalQueueCard(
                     onRespond(ProtocolConstants.DECISION_APPROVE_ONCE)
                 },
                 enabled = !lockedForSync,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .defaultMinSize(minHeight = 48.dp),
                 shape = RoundedCornerShape(8.dp),
-                colors = ButtonDefaults.buttonColors(
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                colors = skeinPrimaryButtonColors(
                     containerColor = colors.badgeSuccess,
                     contentColor = colors.accentText,
                 ),
             ) {
                 Text(
                     text = stringResource(R.string.approvals_approve_once),
-                    fontSize = 12.sp,
+                    style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
 
@@ -299,17 +346,23 @@ private fun ApprovalQueueCard(
                     onRespond(ProtocolConstants.DECISION_APPROVE_SESSION)
                 },
                 enabled = !lockedForSync,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .defaultMinSize(minHeight = 48.dp),
                 shape = RoundedCornerShape(8.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                 border = BorderStroke(
                     1.dp,
-                    if (lockedForSync) colors.border.copy(alpha = 0.4f) else colors.border,
+                    if (lockedForSync) colors.borderSubtle else colors.borderControl,
                 ),
+                colors = skeinOutlinedButtonColors(contentColor = colors.text),
             ) {
                 Text(
                     text = stringResource(R.string.approvals_approve_session),
-                    color = if (lockedForSync) colors.textMuted.copy(alpha = 0.5f) else colors.text,
-                    fontSize = 12.sp,
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
 
@@ -319,17 +372,23 @@ private fun ApprovalQueueCard(
                     onRespond(ProtocolConstants.DECISION_DENY)
                 },
                 enabled = !lockedForSync,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .defaultMinSize(minHeight = 48.dp),
                 shape = RoundedCornerShape(8.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                 border = BorderStroke(
                     1.dp,
-                    if (lockedForSync) colors.border.copy(alpha = 0.4f) else colors.badgeDeletion.copy(alpha = 0.6f),
+                    if (lockedForSync) colors.borderSubtle else colors.badgeDeletion.copy(alpha = 0.7f),
                 ),
+                colors = skeinOutlinedButtonColors(contentColor = colors.badgeDeletion),
             ) {
                 Text(
                     text = stringResource(R.string.approvals_deny),
-                    color = if (lockedForSync) colors.textMuted.copy(alpha = 0.5f) else colors.badgeDeletion,
-                    fontSize = 12.sp,
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -339,14 +398,15 @@ private fun ApprovalQueueCard(
 @Preview(showBackground = true)
 @Composable
 private fun ApprovalsScreenPreview() {
-    val demo = DemoPreviewBridgeClient()
-    val snap = demo.state.value.snapshot
+    val state = androidx.compose.runtime.remember { DemoPreviewBridgeClient().state }.collectAsState().value
+    val snap = state.snapshot
     SkeinThemeProvider(themeId = SkeinThemeId.GRUVBOX) {
         ApprovalsScreen(
             approvals = snap.allApprovals(),
             sessions = snap.sessions.values.toList(),
             isAnyHostSyncing = true,
             syncProgressLabel = "lab-gpu-01 84/112",
+            syncProgress = 0.75f,
             onRespond = { _, _ -> },
         )
     }

@@ -63,9 +63,13 @@ public enum L10nKey: String, CaseIterable, Sendable {
     case hostPhaseDisconnected
     case syncingBadge
     case hostLastErrorPrefix
+    case hostsRelayRouteLabel
     case pairModalTitle
     case pairModeScan
     case pairModePaste
+    case pairScanHint
+    case pairTorchOn
+    case pairTorchOff
     case pairPasteClipboard
     case pairInputPlaceholder
     case pairShortCodeHint
@@ -99,6 +103,8 @@ public enum L10nKey: String, CaseIterable, Sendable {
     case statusStopped
     case unreadApprovalsCount
     case timelineSelectPrompt
+    case timelineEmptyTitle
+    case timelineEmptyBody
     case timelineThoughtLabel
     case timelineThoughtStreaming
     case timelineWorkLogSection
@@ -136,6 +142,7 @@ public enum L10nKey: String, CaseIterable, Sendable {
     case approvalKindFileEdit
     case approvalKindNetwork
     case approvalKindMCP
+    case approvalDefaultShellLabel
     case approvalPendingStripTitle
     case approvalReviewAll
     case securityModalTitle
@@ -288,6 +295,15 @@ public enum L10n {
         case .fileEdit: return string(.approvalKindFileEdit, preference: preference)
         case .network: return string(.approvalKindNetwork, preference: preference)
         case .mcp: return string(.approvalKindMCP, preference: preference)
+        }
+    }
+
+    public static func workStatusLabel(_ status: String, preference: SkeinLanguagePreference) -> String {
+        switch status {
+        case "running": return string(.toolStatusRunning, preference: preference)
+        case "done": return string(.toolStatusDone, preference: preference)
+        case "failed": return string(.toolStatusFailed, preference: preference)
+        default: return string(.toolStatusPending, preference: preference)
         }
     }
 

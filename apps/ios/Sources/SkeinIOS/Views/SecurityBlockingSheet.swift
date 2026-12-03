@@ -73,21 +73,30 @@ public struct SecurityBlockingSheet: View {
                         Button(action: onRepin) {
                             Text(L10n.string(.securityActionRepin, preference: preference))
                                 .font(.subheadline.weight(.semibold))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
                                 .frame(maxWidth: .infinity)
-                                .padding(.vertical, 6)
                         }
-                        .buttonStyle(.borderedProminent)
-                        .tint(theme.accent)
-                        .foregroundStyle(theme.accentText)
+                        .buttonStyle(
+                            SkeinPrimaryButtonStyle(
+                                fill: theme.accent,
+                                foreground: theme.accentText
+                            )
+                        )
 
                         Button(role: .destructive, action: onDisconnect) {
                             Text(L10n.string(.securityActionDisconnect, preference: preference))
                                 .font(.subheadline.weight(.semibold))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
                                 .frame(maxWidth: .infinity)
-                                .padding(.vertical, 6)
                         }
-                        .buttonStyle(.bordered)
-                        .tint(theme.badgeDeletion)
+                        .buttonStyle(
+                            SkeinSecondaryButtonStyle(
+                                foreground: theme.badgeDeletion,
+                                borderColor: theme.badgeDeletion.opacity(0.7)
+                            )
+                        )
                     }
                     .padding(.top, 4)
                 }
@@ -95,6 +104,7 @@ public struct SecurityBlockingSheet: View {
             }
             .background(theme.background.ignoresSafeArea())
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(theme.headerBg, for: .navigationBar)
         }
         .interactiveDismissDisabled(true)
     }
@@ -104,14 +114,19 @@ public struct SecurityBlockingSheet: View {
             Text(label)
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(accent)
-            Text(value)
+            Text(SkeinFormatting.formatFingerprintGrouped(value))
                 .font(SkeinTypography.monoCaption)
                 .foregroundStyle(theme.text)
+                .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(12)
-        .skeinCard(background: theme.sidebarBg, border: accent.opacity(0.65))
+        .skeinCard(
+            background: theme.surfaceInset,
+            border: accent.opacity(0.65),
+            cornerRadius: theme.cornerRadius
+        )
     }
 }
 

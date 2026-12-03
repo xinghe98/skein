@@ -2,28 +2,49 @@ package io.github.xinghe98.skein.ui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.xinghe98.skein.R
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
+import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
+import kotlinx.coroutines.delay
 
 sealed class MarkdownBlock {
     data class Heading(val level: Int, val text: String) : MarkdownBlock()
@@ -31,6 +52,44 @@ sealed class MarkdownBlock {
     data class BulletItem(val marker: String, val text: String) : MarkdownBlock()
     data class CodeBlock(val language: String, val lines: List<String>) : MarkdownBlock()
 }
+
+/**
+ * Pure view-layer helper that strips raw Markdown syntax tokens so session digest previews
+ * read cleanly as plain prose without exposing `###`, `` ` ``, or `**`.
+ */
+fun stripMarkdownForPreview(raw: String): String {
+    if (raw.isBlank()) return ""
+    return raw
+        .replace("\r\n", "\n")
+        .replace(FENCE_REGEX, " ")
+        .lines()
+        .map { line ->
+            line.trim()
+                .replace(HEADING_PREFIX_REGEX, "")
+                .replace(LIST_PREFIX_REGEX, "")
+                .replace(BLOCKQUOTE_PREFIX_REGEX, "")
+        }
+        .filter { it.isNotBlank() }
+        .joinToString(" ")
+        .replace(LINK_REGEX, "$1")
+        .replace(INLINE_CODE_REGEX, "$1")
+        .replace(BOLD_ASTERISK_REGEX, "$1")
+        .replace(BOLD_UNDERSCORE_REGEX, "$1")
+        .replace(ITALIC_ASTERISK_REGEX, "$1")
+        .replace(WHITESPACE_REGEX, " ")
+        .trim()
+}
+
+private val FENCE_REGEX = Regex("```[A-Za-z0-9_+.-]*")
+private val HEADING_PREFIX_REGEX = Regex("^#{1,6}\\s+")
+private val LIST_PREFIX_REGEX = Regex("^(?:[-*+]|\\d+\\.)\\s+")
+private val BLOCKQUOTE_PREFIX_REGEX = Regex("^>+\\s*")
+private val LINK_REGEX = Regex("\\[([^\\]]+)]\\([^)]+\\)")
+private val INLINE_CODE_REGEX = Regex("`([^`]+)`")
+private val BOLD_ASTERISK_REGEX = Regex("\\*\\*(.+?)\\*\\*")
+private val BOLD_UNDERSCORE_REGEX = Regex("__(.+?)__")
+private val ITALIC_ASTERISK_REGEX = Regex("(?<!\\*)\\*([^*]+)\\*(?!\\*)")
+private val WHITESPACE_REGEX = Regex("\\s+")
 
 /**
  * Parses subset of Markdown used in agent responses (headings, bullet/ordered lists,
@@ -134,27 +193,32 @@ fun MarkdownText(
         blocks.forEach { block ->
             when (block) {
                 is MarkdownBlock.Heading -> {
-                    val fontSize = when (block.level) {
-                        1 -> 17.sp
-                        2 -> 15.sp
-                        else -> 14.sp
+                    val style = when (block.level) {
+                        1 -> MaterialTheme.typography.titleLarge
+                        2 -> MaterialTheme.typography.titleMedium
+                        else -> MaterialTheme.typography.titleSmall.copy(
+                            fontSize = 14.sp,
+                            lineHeight = 19.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
                     }
-                    Text(
-                        text = buildInlineMarkdownAnnotated(block.text, colors.text, colors.surfaceHover, colors.accent),
-                        color = colors.text,
-                        fontSize = fontSize,
-                        fontWeight = FontWeight.SemiBold,
-                        lineHeight = (fontSize.value + 5).sp,
-                    )
+                    SelectionContainer {
+                        Text(
+                            text = buildInlineMarkdownAnnotated(block.text, colors.text, colors.surfaceHover, colors.accent),
+                            color = colors.text,
+                            style = style,
+                        )
+                    }
                 }
 
                 is MarkdownBlock.Paragraph -> {
-                    Text(
-                        text = buildInlineMarkdownAnnotated(block.text, colors.text, colors.surfaceHover, colors.accent),
-                        color = colors.text,
-                        fontSize = 14.sp,
-                        lineHeight = 20.sp,
-                    )
+                    SelectionContainer {
+                        Text(
+                            text = buildInlineMarkdownAnnotated(block.text, colors.text, colors.surfaceHover, colors.accent),
+                            color = colors.text,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
                 }
 
                 is MarkdownBlock.BulletItem -> {
@@ -165,63 +229,105 @@ fun MarkdownText(
                         Text(
                             text = block.marker,
                             color = colors.accent,
-                            fontSize = 14.sp,
+                            style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.SemiBold,
                         )
-                        Text(
-                            text = buildInlineMarkdownAnnotated(block.text, colors.text, colors.surfaceHover, colors.accent),
-                            color = colors.text,
-                            fontSize = 14.sp,
-                            lineHeight = 20.sp,
-                            modifier = Modifier.weight(1f),
-                        )
+                        SelectionContainer(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = buildInlineMarkdownAnnotated(block.text, colors.text, colors.surfaceHover, colors.accent),
+                                color = colors.text,
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
                     }
                 }
 
                 is MarkdownBlock.CodeBlock -> {
+                    val clipboard = LocalClipboardManager.current
+                    var copied by remember(block) { mutableStateOf(false) }
+                    LaunchedEffect(copied) {
+                        if (copied) {
+                            delay(1500L)
+                            copied = false
+                        }
+                    }
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(8.dp),
-                        color = colors.headerBg,
-                        border = BorderStroke(1.dp, colors.border),
+                        color = colors.surfaceInset,
+                        border = BorderStroke(1.dp, colors.borderSubtle),
                     ) {
                         Column(modifier = Modifier.fillMaxWidth()) {
-                            if (block.language.isNotBlank()) {
-                                Text(
-                                    text = block.language,
-                                    color = colors.textMuted,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 10.sp,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .background(colors.surfaceHover)
-                                        .padding(horizontal = 10.dp, vertical = 4.dp),
-                                )
-                            }
-                            Column(
+                            Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState())
-                                    .padding(10.dp),
+                                    .background(colors.surfaceHover)
+                                    .padding(start = 10.dp, end = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                val isDiff = block.language.equals("diff", ignoreCase = true)
-                                block.lines.forEach { codeLine ->
-                                    val lineColor = when {
-                                        isDiff && codeLine.startsWith("+") && !codeLine.startsWith("+++") ->
-                                            colors.badgeAddition
-                                        isDiff && codeLine.startsWith("-") && !codeLine.startsWith("---") ->
-                                            colors.badgeDeletion
-                                        isDiff && codeLine.startsWith("@@") ->
-                                            colors.statusInfo
-                                        else -> colors.text
-                                    }
-                                    Text(
-                                        text = codeLine.ifEmpty { " " },
-                                        color = lineColor,
-                                        fontFamily = FontFamily.Monospace,
-                                        fontSize = 12.sp,
-                                        lineHeight = 17.sp,
+                                Text(
+                                    text = block.language.ifBlank { "code" },
+                                    color = colors.textMuted,
+                                    style = SkeinTypographyTokens.monoSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .defaultMinSize(minWidth = 48.dp, minHeight = 44.dp)
+                                        .clickable(role = Role.Button) {
+                                            clipboard.setText(AnnotatedString(block.lines.joinToString("\n")))
+                                            copied = true
+                                        }
+                                        .padding(horizontal = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                                        contentDescription = stringResource(
+                                            if (copied) R.string.common_copied else R.string.common_copy,
+                                        ),
+                                        tint = if (copied) colors.badgeSuccess else colors.accent,
+                                        modifier = Modifier.size(14.dp),
                                     )
+                                    Text(
+                                        text = stringResource(
+                                            if (copied) R.string.common_copied else R.string.common_copy,
+                                        ),
+                                        color = if (copied) colors.badgeSuccess else colors.accent,
+                                        style = SkeinTypographyTokens.monoSmall,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                            }
+                            SelectionContainer {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState())
+                                        .padding(10.dp),
+                                ) {
+                                    val isDiff = block.language.equals("diff", ignoreCase = true)
+                                    block.lines.forEach { codeLine ->
+                                        val lineColor = when {
+                                            isDiff && codeLine.startsWith("+") && !codeLine.startsWith("+++") ->
+                                                colors.badgeAddition
+                                            isDiff && codeLine.startsWith("-") && !codeLine.startsWith("---") ->
+                                                colors.badgeDeletion
+                                            isDiff && codeLine.startsWith("@@") ->
+                                                colors.statusInfo
+                                            else -> colors.text
+                                        }
+                                        Text(
+                                            text = codeLine.ifEmpty { " " },
+                                            color = lineColor,
+                                            style = SkeinTypographyTokens.monoMedium,
+                                        )
+                                    }
                                 }
                             }
                         }

@@ -66,6 +66,7 @@ public struct QRScannerView: View {
             .background(theme.background.ignoresSafeArea())
             .navigationTitle(L10n.string(.pairModalTitle, preference: lang))
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(theme.headerBg, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button(L10n.string(.commonClose, preference: lang)) {
@@ -82,6 +83,7 @@ public struct QRScannerView: View {
         VStack(spacing: 10) {
             QRScannerCameraContainer(
                 preference: lang,
+                isDemoMode: store.isDemoMode,
                 onQRCodeScanned: { payload in
                     if rawJSONInput != payload {
                         rawJSONInput = payload
@@ -96,11 +98,10 @@ public struct QRScannerView: View {
                     inputMode = .paste
                 }
             )
-            .frame(height: 240)
-            .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: theme.cardCornerRadius, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: theme.cornerRadius, style: .continuous)
-                    .stroke(theme.border, lineWidth: theme.borderWidth)
+                RoundedRectangle(cornerRadius: theme.cardCornerRadius, style: .continuous)
+                    .stroke(theme.borderSubtle, lineWidth: theme.borderWidth)
             )
         }
         #else
@@ -112,7 +113,7 @@ public struct QRScannerView: View {
                 rawJSONInput = Self.sampleBundleJSON
                 inputMode = .paste
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(SkeinSecondaryButtonStyle())
         }
         .padding(14)
         .skeinCard()
@@ -132,19 +133,31 @@ public struct QRScannerView: View {
                 } label: {
                     Label(L10n.string(.pairPasteClipboard, preference: lang), systemImage: "doc.on.clipboard")
                         .font(.caption.weight(.medium))
+                        .lineLimit(1)
                 }
-                .buttonStyle(.bordered)
-                .tint(theme.accent)
+                .buttonStyle(
+                    SkeinSecondaryButtonStyle(
+                        foreground: theme.accent,
+                        borderColor: theme.borderControl
+                    )
+                )
 
-                Button {
-                    rawJSONInput = Self.sampleBundleJSON
-                    pairErrorMessage = nil
-                } label: {
-                    Label(L10n.string(.pairLoadSampleBundle, preference: lang), systemImage: "sparkles")
-                        .font(.caption.weight(.medium))
+                if store.isDemoMode {
+                    Button {
+                        rawJSONInput = Self.sampleBundleJSON
+                        pairErrorMessage = nil
+                    } label: {
+                        Label(L10n.string(.pairLoadSampleBundle, preference: lang), systemImage: "sparkles")
+                            .font(.caption.weight(.medium))
+                            .lineLimit(1)
+                    }
+                    .buttonStyle(
+                        SkeinSecondaryButtonStyle(
+                            foreground: theme.text,
+                            borderColor: theme.borderControl
+                        )
+                    )
                 }
-                .buttonStyle(.bordered)
-                .tint(theme.textMuted)
 
                 Spacer()
             }
@@ -167,7 +180,11 @@ public struct QRScannerView: View {
                     .frame(minHeight: 140)
                     .padding(4)
             }
-            .skeinCard(background: theme.sidebarBg)
+            .skeinCard(
+                background: theme.surfaceInset,
+                border: theme.borderControl,
+                cornerRadius: theme.cornerRadius
+            )
         }
     }
 
@@ -242,13 +259,13 @@ public struct QRScannerView: View {
                     if preview.supportsDirectWSS {
                         channelChip(
                             title: L10n.string(.pairChannelDirectWSS, preference: lang),
-                            color: theme.statusCommand
+                            color: theme.statusInfo
                         )
                     }
                     if preview.supportsRelayFallback {
                         channelChip(
                             title: L10n.string(.pairChannelRelayFallback, preference: lang),
-                            color: theme.statusVisual
+                            color: theme.statusRelay
                         )
                     }
                 }
@@ -269,10 +286,10 @@ public struct QRScannerView: View {
                         Text(L10n.string(.pairFingerprintLabel, preference: lang))
                             .font(.caption2)
                             .foregroundStyle(theme.textMuted)
-                        Text(fp)
+                        Text(SkeinFormatting.formatFingerprintGrouped(fp))
                             .font(SkeinTypography.monoCaption2)
                             .foregroundStyle(theme.text)
-                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
                             .textSelection(.enabled)
                     }
                 }
@@ -303,20 +320,24 @@ public struct QRScannerView: View {
                         }
                     }
                 } label: {
-                    HStack {
+                    HStack(spacing: 8) {
                         if store.isWorking {
                             ProgressView()
                                 .controlSize(.small)
+                                .tint(theme.accentText)
                         }
                         Text(L10n.string(.pairAndConnectButton, preference: lang))
                             .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 6)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(theme.accent)
-                .foregroundStyle(theme.accentText)
+                .buttonStyle(
+                    SkeinPrimaryButtonStyle(
+                        fill: theme.accent,
+                        foreground: theme.accentText
+                    )
+                )
                 .disabled(expired || store.isWorking)
             }
             .padding(14)
@@ -330,11 +351,12 @@ public struct QRScannerView: View {
                 .font(.caption2)
             Text(title)
                 .font(.caption2.weight(.semibold))
+                .lineLimit(1)
         }
         .foregroundStyle(color)
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
-        .skeinPill(fill: theme.sidebarBg, stroke: color.opacity(0.6))
+        .skeinPill(fill: theme.surfaceInset, stroke: color.opacity(0.35))
     }
 
     public static var sampleBundleJSON: String {
@@ -361,17 +383,17 @@ public struct QRScannerView: View {
 private struct QRScannerCameraContainer: View {
     @Environment(\.skeinTheme) private var theme
     let preference: SkeinLanguagePreference
+    let isDemoMode: Bool
     let onQRCodeScanned: (String) -> Void
     let onSwitchToPaste: () -> Void
     let onLoadSample: () -> Void
 
     @State private var authStatus: AVAuthorizationStatus = AVCaptureDevice.authorizationStatus(for: .video)
     @State private var hasCameraDevice: Bool = AVCaptureDevice.default(for: .video) != nil
+    @State private var torchEnabled: Bool = false
 
     var body: some View {
-        ZStack {
-            theme.sidebarBg
-
+        Group {
             if !hasCameraDevice {
                 fallbackView(
                     title: L10n.string(.pairModeScan, preference: preference),
@@ -381,19 +403,18 @@ private struct QRScannerCameraContainer: View {
             } else {
                 switch authStatus {
                 case .authorized:
-                    QRCodeCameraViewRepresentable(onScanned: onQRCodeScanned)
-                        .overlay(alignment: .center) {
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .stroke(theme.accent, lineWidth: 2)
-                                .frame(width: 170, height: 170)
-                        }
+                    liveScannerView
 
                 case .notDetermined:
-                    ProgressView()
-                        .task {
-                            let granted = await AVCaptureDevice.requestAccess(for: .video)
-                            authStatus = granted ? .authorized : .denied
-                        }
+                    ZStack {
+                        theme.surfaceInset
+                        ProgressView()
+                            .task {
+                                let granted = await AVCaptureDevice.requestAccess(for: .video)
+                                authStatus = granted ? .authorized : .denied
+                            }
+                    }
+                    .frame(minHeight: 220)
 
                 case .denied, .restricted:
                     fallbackView(
@@ -413,8 +434,99 @@ private struct QRScannerCameraContainer: View {
         }
     }
 
+    private var liveScannerView: some View {
+        VStack(spacing: 0) {
+            ZStack {
+                QRCodeCameraViewRepresentable(onScanned: onQRCodeScanned)
+
+                GeometryReader { geo in
+                    let side = min(geo.size.width, geo.size.height) * 0.64
+                    let cutout = CGRect(
+                        x: (geo.size.width - side) / 2,
+                        y: (geo.size.height - side) / 2,
+                        width: side,
+                        height: side
+                    )
+                    ZStack {
+                        Path { path in
+                            path.addRect(CGRect(origin: .zero, size: geo.size))
+                            path.addRoundedRect(in: cutout, cornerSize: CGSize(width: 12, height: 12))
+                        }
+                        .fill(Color.black.opacity(0.55), style: FillStyle(eoFill: true))
+
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(Color.black.opacity(0.65), lineWidth: 5)
+                            .frame(width: side, height: side)
+
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(Color.white, lineWidth: 2.5)
+                            .frame(width: side, height: side)
+                    }
+                }
+                .allowsHitTesting(false)
+            }
+            .frame(height: 260)
+
+            Rectangle()
+                .fill(theme.borderSubtle)
+                .frame(height: theme.borderWidth)
+
+            HStack(spacing: 10) {
+                Image(systemName: "qrcode.viewfinder")
+                    .font(.caption)
+                    .foregroundStyle(theme.accent)
+                Text(L10n.string(.pairScanHint, preference: preference))
+                    .font(.caption)
+                    .foregroundStyle(theme.text)
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                Button {
+                    let next = !torchEnabled
+                    torchEnabled = next
+                    setTorchEnabled(next)
+                } label: {
+                    Label(
+                        L10n.string(torchEnabled ? .pairTorchOn : .pairTorchOff, preference: preference),
+                        systemImage: torchEnabled ? "flashlight.on.fill" : "flashlight.off.fill"
+                    )
+                    .font(.caption.weight(.medium))
+                    .lineLimit(1)
+                }
+                .buttonStyle(
+                    SkeinSecondaryButtonStyle(
+                        foreground: torchEnabled ? theme.badgeWarning : theme.text,
+                        borderColor: theme.borderControl,
+                        minHeight: 44,
+                        horizontalPadding: 10
+                    )
+                )
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(theme.headerBg)
+        }
+        .onDisappear {
+            if torchEnabled {
+                setTorchEnabled(false)
+                torchEnabled = false
+            }
+        }
+    }
+
+    private func setTorchEnabled(_ enabled: Bool) {
+        guard let device = AVCaptureDevice.default(for: .video), device.hasTorch else { return }
+        do {
+            try device.lockForConfiguration()
+            device.torchMode = enabled ? .on : .off
+            device.unlockForConfiguration()
+        } catch {
+            // Gracefully ignore hardware torch configuration failures
+        }
+    }
+
     private func fallbackView(title: String, bodyText: String, showSettings: Bool) -> some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 12) {
             Image(systemName: "camera.viewfinder")
                 .font(.title2)
                 .foregroundStyle(theme.accent)
@@ -425,29 +537,80 @@ private struct QRScannerCameraContainer: View {
                 .font(.caption)
                 .foregroundStyle(theme.textMuted)
                 .multilineTextAlignment(.center)
-                .padding(.horizontal, 16)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 8)
 
-            HStack(spacing: 10) {
+            VStack(spacing: 8) {
                 if showSettings {
-                    Button(L10n.string(.pairCameraOpenSettings, preference: preference)) {
+                    Button {
                         if let url = URL(string: UIApplication.openSettingsURLString) {
                             UIApplication.shared.open(url)
                         }
+                    } label: {
+                        Text(L10n.string(.pairCameraOpenSettings, preference: preference))
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(theme.accent)
-                    .foregroundStyle(theme.accentText)
+                    .buttonStyle(
+                        SkeinPrimaryButtonStyle(
+                            fill: theme.accent,
+                            foreground: theme.accentText
+                        )
+                    )
                 }
 
-                Button(L10n.string(.pairLoadSampleBundle, preference: preference), action: onLoadSample)
-                    .buttonStyle(.bordered)
+                if isDemoMode {
+                    HStack(spacing: 8) {
+                        Button(action: onLoadSample) {
+                            Text(L10n.string(.pairLoadSampleBundle, preference: preference))
+                                .font(.caption.weight(.medium))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(
+                            SkeinSecondaryButtonStyle(
+                                foreground: theme.text,
+                                borderColor: theme.borderControl,
+                                horizontalPadding: 8
+                            )
+                        )
 
-                Button(L10n.string(.pairModePaste, preference: preference), action: onSwitchToPaste)
-                    .buttonStyle(.bordered)
+                        Button(action: onSwitchToPaste) {
+                            Text(L10n.string(.pairModePaste, preference: preference))
+                                .font(.caption.weight(.medium))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(
+                            SkeinSecondaryButtonStyle(
+                                foreground: theme.accent,
+                                borderColor: theme.borderControl,
+                                horizontalPadding: 8
+                            )
+                        )
+                    }
+                } else {
+                    Button(action: onSwitchToPaste) {
+                        Text(L10n.string(.pairModePaste, preference: preference))
+                            .font(.subheadline.weight(.medium))
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(
+                        SkeinSecondaryButtonStyle(
+                            foreground: theme.accent,
+                            borderColor: theme.borderControl
+                        )
+                    )
+                }
             }
-            .font(.caption.weight(.medium))
         }
         .padding(16)
+        .frame(maxWidth: .infinity, minHeight: 220)
+        .background(theme.surfaceInset)
     }
 }
 

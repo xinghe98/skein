@@ -53,7 +53,25 @@ public struct ThreadTimelineView: View {
 
             ScrollViewReader { proxy in
                 ScrollView {
+                    let userMessages = timeline.messages.filter { $0.role == .user }
+                    let assistantAndSystemMessages = timeline.messages.filter { $0.role != .user }
+                    let isEmptyTimeline = timeline.messages.isEmpty
+                        && timeline.thoughts.isEmpty
+                        && timeline.workLog.isEmpty
+                        && timeline.toolCalls.isEmpty
+                        && timeline.optimistic.isEmpty
+                        && timeline.lastError == nil
+
                     LazyVStack(alignment: .leading, spacing: 12) {
+                        if isEmptyTimeline {
+                            emptyTimelineCard
+                        }
+
+                        ForEach(userMessages) { message in
+                            TimelineMessageCard(message: message, preference: lang)
+                                .id(message.id)
+                        }
+
                         if !timeline.thoughts.isEmpty {
                             ForEach(timeline.thoughts) { thought in
                                 ThoughtDisclosureCard(thought: thought, preference: lang)
@@ -63,7 +81,7 @@ public struct ThreadTimelineView: View {
                         if !timeline.workLog.isEmpty {
                             sectionLabel(L10n.string(.timelineWorkLogSection, preference: lang))
                             ForEach(timeline.workLog) { entry in
-                                WorkLogRowCard(entry: entry)
+                                WorkLogRowCard(entry: entry, preference: lang)
                             }
                         }
 
@@ -74,7 +92,7 @@ public struct ThreadTimelineView: View {
                             }
                         }
 
-                        ForEach(timeline.messages) { message in
+                        ForEach(assistantAndSystemMessages) { message in
                             TimelineMessageCard(message: message, preference: lang)
                                 .id(message.id)
                         }
@@ -144,6 +162,25 @@ public struct ThreadTimelineView: View {
         .background(theme.background.ignoresSafeArea())
         .navigationTitle(session?.title ?? sessionID)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(theme.headerBg, for: .navigationBar)
+    }
+
+    private var emptyTimelineCard: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "bubble.left.and.text.bubble.right")
+                .font(.system(size: 30))
+                .foregroundStyle(theme.accent)
+            Text(L10n.string(.timelineEmptyTitle, preference: lang))
+                .font(.headline)
+                .foregroundStyle(theme.text)
+            Text(L10n.string(.timelineEmptyBody, preference: lang))
+                .font(.subheadline)
+                .foregroundStyle(theme.textMuted)
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(24)
+        .skeinCard()
     }
 
     private func headerStrip(for session: Session) -> some View {
@@ -245,10 +282,12 @@ public struct MarkdownBlockView: View {
     private func proseView(_ text: String) -> some View {
         let lines = text.components(separatedBy: .newlines)
         VStack(alignment: .leading, spacing: 5) {
-            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+            ForEach(Array(lines.enumerated()), id: \.offset) { idx, line in
                 let trimmed = line.trimmingCharacters(in: .whitespaces)
                 if trimmed.isEmpty {
-                    EmptyView()
+                    if idx > 0 && idx < lines.count - 1 {
+                        Spacer().frame(height: 8)
+                    }
                 } else if trimmed.hasPrefix("### ") {
                     inlineMarkdownText(String(trimmed.dropFirst(4)))
                         .font(.subheadline.weight(.bold))
@@ -270,6 +309,16 @@ public struct MarkdownBlockView: View {
                             .font(.subheadline)
                             .foregroundStyle(theme.text)
                     }
+                } else if let ordered = parseOrderedListItem(trimmed) {
+                    HStack(alignment: .top, spacing: 6) {
+                        Text(ordered.marker)
+                            .font(.subheadline.weight(.semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(theme.accent)
+                        inlineMarkdownText(ordered.content)
+                            .font(.subheadline)
+                            .foregroundStyle(theme.text)
+                    }
                 } else {
                     inlineMarkdownText(line)
                         .font(.subheadline)
@@ -277,6 +326,16 @@ public struct MarkdownBlockView: View {
                 }
             }
         }
+    }
+
+    private func parseOrderedListItem(_ trimmed: String) -> (marker: String, content: String)? {
+        guard let dotIndex = trimmed.firstIndex(of: ".") else { return nil }
+        let digits = trimmed[..<dotIndex]
+        guard !digits.isEmpty, digits.allSatisfy(\.isNumber) else { return nil }
+        let afterDot = trimmed.index(after: dotIndex)
+        guard afterDot < trimmed.endIndex, trimmed[afterDot] == " " else { return nil }
+        let content = String(trimmed[trimmed.index(after: afterDot)...]).trimmingCharacters(in: .whitespaces)
+        return ("\(digits).", content)
     }
 
     private func inlineMarkdownText(_ content: String) -> Text {
@@ -290,7 +349,8 @@ public struct MarkdownBlockView: View {
     }
 
     private func fencedCodeBlock(language: String, code: String) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let isDiff = language.lowercased() == "diff"
+        return VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(language.isEmpty ? "code" : language)
                     .font(SkeinTypography.monoCaption2.weight(.semibold))
@@ -304,27 +364,43 @@ public struct MarkdownBlockView: View {
                     Label(L10n.string(.commonCopy, preference: preference), systemImage: "doc.on.doc")
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(theme.accent)
+                        .padding(.horizontal, 8)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
+            .padding(.leading, 10)
+            .padding(.trailing, 2)
             .background(theme.headerBg)
             .overlay(alignment: .bottom) {
                 Rectangle()
-                    .fill(theme.border)
+                    .fill(theme.borderSubtle)
                     .frame(height: theme.borderWidth)
             }
 
             ScrollView(.horizontal, showsIndicators: true) {
-                Text(code)
-                    .font(SkeinTypography.monoCaption)
-                    .foregroundStyle(theme.text)
+                if isDiff {
+                    VStack(alignment: .leading, spacing: 2) {
+                        let lines = code.components(separatedBy: .newlines)
+                        ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                            Text(line.isEmpty ? " " : line)
+                                .font(SkeinTypography.monoCaption)
+                                .foregroundStyle(SkeinFormatting.diffLineColor(for: line, theme: theme))
+                        }
+                    }
                     .textSelection(.enabled)
                     .padding(10)
+                } else {
+                    Text(code)
+                        .font(SkeinTypography.monoCaption)
+                        .foregroundStyle(theme.text)
+                        .textSelection(.enabled)
+                        .padding(10)
+                }
             }
         }
-        .skeinCard(background: theme.sidebarBg)
+        .skeinCard(background: theme.surfaceInset, cornerRadius: theme.cornerRadius)
     }
 
     private func parseSegments() -> [Segment] {
@@ -403,7 +479,7 @@ private struct ThoughtDisclosureCard: View {
             HStack(spacing: 6) {
                 Image(systemName: thought.completed ? "brain.head.profile" : "ellipsis.circle")
                     .font(.caption)
-                    .foregroundStyle(theme.statusVisual)
+                    .foregroundStyle(theme.statusSteer)
                 Text(titleText)
                     .font(.caption.weight(.semibold))
                     .monospacedDigit()
@@ -412,13 +488,14 @@ private struct ThoughtDisclosureCard: View {
         }
         .tint(theme.textMuted)
         .padding(12)
-        .skeinCard(background: theme.sidebarBg)
+        .skeinCard(background: theme.surfaceInset)
     }
 }
 
 private struct WorkLogRowCard: View {
     @Environment(\.skeinTheme) private var theme
     let entry: WorkLogEntry
+    let preference: SkeinLanguagePreference
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -429,7 +506,8 @@ private struct WorkLogRowCard: View {
                 Text(entry.title)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(theme.text)
-                Spacer()
+                    .lineLimit(2)
+                Spacer(minLength: 4)
                 if let adds = entry.additions, let dels = entry.deletions, (adds > 0 || dels > 0) {
                     HStack(spacing: 4) {
                         Text("+\(adds)").foregroundStyle(theme.badgeAddition)
@@ -438,8 +516,9 @@ private struct WorkLogRowCard: View {
                     .font(SkeinTypography.monoCaption2.weight(.semibold))
                     .monospacedDigit()
                 }
-                Text(entry.status)
+                Text(L10n.workStatusLabel(entry.status, preference: preference))
                     .font(SkeinTypography.monoCaption2)
+                    .lineLimit(1)
                     .foregroundStyle(statusColor)
             }
 
@@ -452,14 +531,14 @@ private struct WorkLogRowCard: View {
                                 .foregroundStyle(theme.textMuted)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 3)
-                                .skeinPill(fill: theme.surface, stroke: theme.border)
+                                .skeinPill(fill: theme.surface, stroke: theme.borderSubtle)
                         }
                     }
                 }
             }
         }
         .padding(10)
-        .skeinCard(background: theme.sidebarBg)
+        .skeinCard(background: theme.surfaceInset)
     }
 
     private var iconName: String {
@@ -476,6 +555,7 @@ private struct WorkLogRowCard: View {
         switch entry.status {
         case "done": return theme.badgeSuccess
         case "failed": return theme.badgeDeletion
+        case "running": return theme.statusInfo
         default: return theme.badgeWarning
         }
     }
@@ -492,23 +572,26 @@ private struct ToolCallRowCard: View {
             HStack(spacing: 8) {
                 Image(systemName: "wrench.and.screwdriver")
                     .font(.caption)
-                    .foregroundStyle(theme.statusCommand)
+                    .foregroundStyle(theme.statusInfo)
                 Text(toolCall.name)
                     .font(SkeinTypography.monoCaption.weight(.semibold))
                     .foregroundStyle(theme.text)
+                    .lineLimit(1)
 
                 Text(toolCall.kind)
                     .font(SkeinTypography.monoCaption2)
                     .foregroundStyle(theme.textMuted)
+                    .lineLimit(1)
 
-                Spacer()
+                Spacer(minLength: 4)
 
                 Text(localizedStatus)
                     .font(SkeinTypography.monoCaption2.weight(.semibold))
+                    .lineLimit(1)
                     .foregroundStyle(statusColor)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2)
-                    .skeinPill(fill: theme.surface, stroke: statusColor.opacity(0.6))
+                    .skeinPill(fill: theme.surface, stroke: statusColor.opacity(0.35))
             }
 
             if let locations = toolCall.locations, !locations.isEmpty {
@@ -520,7 +603,7 @@ private struct ToolCallRowCard: View {
                                 .foregroundStyle(theme.accent)
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 3)
-                                .skeinPill(fill: theme.surface, stroke: theme.border)
+                                .skeinPill(fill: theme.surface, stroke: theme.borderSubtle)
                                 .textSelection(.enabled)
                         }
                     }
@@ -546,23 +629,18 @@ private struct ToolCallRowCard: View {
             }
         }
         .padding(10)
-        .skeinCard(background: theme.sidebarBg)
+        .skeinCard(background: theme.surfaceInset)
     }
 
     private var localizedStatus: String {
-        switch toolCall.status {
-        case "running": return L10n.string(.toolStatusRunning, preference: preference)
-        case "done": return L10n.string(.toolStatusDone, preference: preference)
-        case "failed": return L10n.string(.toolStatusFailed, preference: preference)
-        default: return L10n.string(.toolStatusPending, preference: preference)
-        }
+        L10n.workStatusLabel(toolCall.status, preference: preference)
     }
 
     private var statusColor: Color {
         switch toolCall.status {
         case "done": return theme.badgeSuccess
         case "failed": return theme.badgeDeletion
-        case "running": return theme.statusCommand
+        case "running": return theme.statusInfo
         default: return theme.badgeWarning
         }
     }
@@ -583,10 +661,11 @@ private struct TimelineMessageCard: View {
                 if message.steered == true {
                     Text(L10n.string(.timelineSteeredBadge, preference: preference))
                         .font(.caption2.weight(.semibold))
-                        .foregroundStyle(theme.statusOverlay)
+                        .lineLimit(1)
+                        .foregroundStyle(theme.statusSteer)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
-                        .skeinPill(fill: theme.sidebarBg, stroke: theme.statusOverlay.opacity(0.6))
+                        .skeinPill(fill: theme.surfaceInset, stroke: theme.statusSteer.opacity(0.35))
                 }
 
                 if message.streaming == true {
@@ -595,8 +674,9 @@ private struct TimelineMessageCard: View {
                             .controlSize(.mini)
                         Text(L10n.string(.timelineStreamingBadge, preference: preference))
                             .font(.caption2.weight(.medium))
+                            .lineLimit(1)
                     }
-                    .foregroundStyle(theme.statusInsert)
+                    .foregroundStyle(theme.badgeSuccess)
                 }
 
                 Spacer()
@@ -619,7 +699,7 @@ private struct TimelineMessageCard: View {
                                 .foregroundStyle(theme.textMuted)
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 3)
-                                .skeinPill(fill: theme.sidebarBg, stroke: theme.border)
+                                .skeinPill(fill: theme.surfaceInset, stroke: theme.borderSubtle)
                         }
                     }
                 }
@@ -640,7 +720,7 @@ private struct TimelineMessageCard: View {
     private var roleColor: Color {
         switch message.role {
         case .user: return theme.accent
-        case .assistant: return theme.statusInsert
+        case .assistant: return theme.badgeSuccess
         case .system: return theme.textMuted
         }
     }
@@ -694,6 +774,8 @@ private struct OptimisticBubbleCard: View {
                         Text(L10n.string(.optimisticDeliveryFailed, preference: preference))
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(theme.badgeDeletion)
+                            .frame(minHeight: 44, alignment: .leading)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
 
@@ -702,9 +784,15 @@ private struct OptimisticBubbleCard: View {
                     Button(action: onDismiss) {
                         Text(L10n.string(.commonDismiss, preference: preference))
                             .font(.caption.weight(.medium))
-                            .foregroundStyle(theme.textMuted)
+                            .lineLimit(1)
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(
+                        SkeinSecondaryButtonStyle(
+                            foreground: theme.text,
+                            borderColor: theme.borderControl,
+                            minHeight: 44
+                        )
+                    )
                 }
             } else {
                 HStack(spacing: 6) {
@@ -750,9 +838,12 @@ private struct PinnedPendingApprovalStrip: View {
                     Text(L10n.string(.approvalReviewAll, preference: preference))
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(theme.accent)
+                        .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
+            .padding(.vertical, -8)
 
             Text(summaryText)
                 .font(SkeinTypography.monoCaption)
@@ -771,11 +862,18 @@ private struct PinnedPendingApprovalStrip: View {
                 } label: {
                     Text(L10n.string(.approvalApprove, preference: preference))
                         .font(.caption.weight(.semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(theme.badgeSuccess)
-                .foregroundStyle(theme.isDark ? Color(hex: "#0b0d11") : .white)
+                .buttonStyle(
+                    SkeinPrimaryButtonStyle(
+                        fill: theme.badgeSuccess,
+                        foreground: theme.accentText,
+                        minHeight: 44,
+                        horizontalPadding: 8
+                    )
+                )
                 .disabled(isSyncingLocked)
 
                 Button {
@@ -783,10 +881,18 @@ private struct PinnedPendingApprovalStrip: View {
                 } label: {
                     Text(L10n.string(.approvalAlways, preference: preference))
                         .font(.caption.weight(.semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.bordered)
-                .tint(theme.accent)
+                .buttonStyle(
+                    SkeinSecondaryButtonStyle(
+                        foreground: theme.text,
+                        borderColor: theme.borderControl,
+                        minHeight: 44,
+                        horizontalPadding: 8
+                    )
+                )
                 .disabled(isSyncingLocked)
 
                 Button(role: .destructive) {
@@ -794,10 +900,18 @@ private struct PinnedPendingApprovalStrip: View {
                 } label: {
                     Text(L10n.string(.approvalDeny, preference: preference))
                         .font(.caption.weight(.semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.bordered)
-                .tint(theme.badgeDeletion)
+                .buttonStyle(
+                    SkeinSecondaryButtonStyle(
+                        foreground: theme.badgeDeletion,
+                        borderColor: theme.badgeDeletion.opacity(0.7),
+                        minHeight: 44,
+                        horizontalPadding: 8
+                    )
+                )
                 .disabled(isSyncingLocked)
             }
         }
@@ -805,7 +919,7 @@ private struct PinnedPendingApprovalStrip: View {
         .background(theme.surface)
         .overlay(alignment: .top) {
             Rectangle()
-                .fill(theme.badgeWarning)
+                .fill(isSyncingLocked ? theme.borderSubtle : theme.badgeWarning)
                 .frame(height: theme.borderWidth)
         }
     }
@@ -850,17 +964,29 @@ private struct ChatComposerBar: View {
                     .font(.subheadline)
                     .foregroundStyle(theme.text)
                     .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .skeinCard(background: theme.sidebarBg)
+                    .padding(.vertical, 10)
+                    .frame(minHeight: 44)
+                    .skeinCard(
+                        background: theme.surfaceInset,
+                        border: theme.borderControl,
+                        cornerRadius: theme.cornerRadius
+                    )
                     .disabled(isInputDisabled)
 
                 if session.status == .running {
                     Button(action: onCancel) {
                         Text(L10n.string(.composerStop, preference: preference))
                             .font(.caption.weight(.semibold))
+                            .lineLimit(1)
                     }
-                    .buttonStyle(.bordered)
-                    .tint(theme.badgeDeletion)
+                    .buttonStyle(
+                        SkeinSecondaryButtonStyle(
+                            foreground: theme.badgeDeletion,
+                            borderColor: theme.badgeDeletion.opacity(0.75),
+                            minHeight: 44,
+                            horizontalPadding: 10
+                        )
+                    )
                     .disabled(!canCancel)
                     .help(canCancel ? "" : L10n.string(.capUnsupportedCancel, preference: preference))
                 }
@@ -870,10 +996,16 @@ private struct ChatComposerBar: View {
                         ? L10n.string(.composerSend, preference: preference)
                         : L10n.string(.composerSteer, preference: preference))
                         .font(.caption.weight(.semibold))
+                        .lineLimit(1)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(actionMode == .steerEnabled ? theme.statusOverlay : theme.accent)
-                .foregroundStyle(theme.accentText)
+                .buttonStyle(
+                    SkeinPrimaryButtonStyle(
+                        fill: actionMode == .steerEnabled ? theme.statusSteer : theme.accent,
+                        foreground: theme.accentText,
+                        minHeight: 44,
+                        horizontalPadding: 14
+                    )
+                )
                 .disabled(isInputDisabled || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
@@ -881,7 +1013,7 @@ private struct ChatComposerBar: View {
         .background(theme.composerBg)
         .overlay(alignment: .top) {
             Rectangle()
-                .fill(theme.border)
+                .fill(theme.borderSubtle)
                 .frame(height: theme.borderWidth)
         }
     }

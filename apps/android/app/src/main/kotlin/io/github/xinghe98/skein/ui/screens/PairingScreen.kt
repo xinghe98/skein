@@ -17,27 +17,35 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.CameraAlt
+import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.FlashlightOff
 import androidx.compose.material.icons.outlined.FlashlightOn
 import androidx.compose.material.icons.outlined.QrCodeScanner
+import androidx.compose.material.icons.outlined.VideocamOff
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -53,16 +61,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -79,8 +93,14 @@ import io.github.xinghe98.skein.state.PairingDraftState
 import io.github.xinghe98.skein.state.SkeinThemeId
 import io.github.xinghe98.skein.ui.components.SkeinOutlinedCard
 import io.github.xinghe98.skein.ui.components.SkeinPill
+import io.github.xinghe98.skein.ui.components.SkeinTopBar
+import io.github.xinghe98.skein.ui.components.formatFingerprintGrouped
+import io.github.xinghe98.skein.ui.components.skeinOutlinedButtonColors
+import io.github.xinghe98.skein.ui.components.skeinPrimaryButtonColors
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.SkeinThemeProvider
+import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
+import java.util.Locale
 import java.util.concurrent.Executors
 
 @Composable
@@ -95,6 +115,7 @@ fun PairingScreen(
 ) {
     val colors = SkeinTheme.colors
     val context = LocalContext.current
+    val clipboardManager = LocalClipboardManager.current
     var selectedTab by remember { mutableIntStateOf(0) } // 0 = Scan QR, 1 = Paste JSON
 
     var hasCameraPermission by remember {
@@ -114,34 +135,17 @@ fun PairingScreen(
             .fillMaxSize()
             .background(colors.background),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(colors.headerBg)
-                .padding(horizontal = 8.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            IconButton(onClick = onBack) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                    contentDescription = stringResource(R.string.nav_back),
-                    tint = colors.text,
-                )
-            }
-            Text(
-                text = stringResource(R.string.pairing_title),
-                color = colors.text,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-        }
-
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(1.dp)
-                .background(colors.border),
+        SkeinTopBar(
+            title = stringResource(R.string.pairing_title),
+            navigationIcon = {
+                IconButton(onClick = onBack) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                        contentDescription = stringResource(R.string.nav_back),
+                        tint = colors.text,
+                    )
+                }
+            },
         )
 
         Row(
@@ -168,6 +172,8 @@ fun PairingScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .imePadding()
                 .padding(horizontal = 16.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -186,43 +192,109 @@ fun PairingScreen(
                             Text(
                                 text = stringResource(R.string.pairing_camera_title),
                                 color = colors.text,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold,
+                                style = MaterialTheme.typography.titleMedium,
                             )
                         }
                         Text(
                             text = stringResource(R.string.pairing_camera_body),
                             color = colors.textMuted,
-                            fontSize = 13.sp,
-                            lineHeight = 19.sp,
+                            style = MaterialTheme.typography.bodySmall,
                         )
-                        Button(
-                            onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) },
-                            shape = RoundedCornerShape(8.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = colors.accent,
-                                contentColor = colors.accentText,
-                            ),
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text(text = stringResource(R.string.pairing_camera_grant))
+                            Button(
+                                onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = 48.dp),
+                                shape = RoundedCornerShape(8.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                colors = skeinPrimaryButtonColors(),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.pairing_camera_grant),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = { selectedTab = 1 },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = 48.dp),
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, colors.borderControl),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                colors = skeinOutlinedButtonColors(contentColor = colors.text),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.pairing_tab_paste),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
                 } else {
                     QrScannerViewport(
                         onQrDecoded = onQrScanned,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(304.dp),
+                        onSwitchToPaste = { selectedTab = 1 },
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
             } else {
                 SkeinOutlinedCard(modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        text = stringResource(R.string.pairing_paste_label),
-                        color = colors.text,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.pairing_paste_label),
+                            color = colors.text,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                val pasted = clipboardManager.getText()?.text.orEmpty()
+                                if (pasted.isNotBlank()) {
+                                    onInputChanged(pasted)
+                                }
+                            },
+                            modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 44.dp),
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, colors.borderControl),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            colors = skeinOutlinedButtonColors(contentColor = colors.accent),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.ContentPaste,
+                                contentDescription = null,
+                                tint = colors.accent,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Spacer(modifier = Modifier.size(5.dp))
+                            Text(
+                                text = stringResource(R.string.pairing_paste_clipboard),
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+
                     OutlinedTextField(
                         value = draft.rawInput,
                         onValueChange = onInputChanged,
@@ -233,22 +305,19 @@ fun PairingScreen(
                             Text(
                                 text = stringResource(R.string.pairing_paste_placeholder),
                                 color = colors.textMuted,
-                                fontSize = 12.sp,
+                                style = SkeinTypographyTokens.monoMedium,
                             )
                         },
-                        textStyle = TextStyle(
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 12.sp,
-                            color = colors.text,
-                        ),
+                        textStyle = SkeinTypographyTokens.monoMedium.copy(color = colors.text),
                         shape = RoundedCornerShape(8.dp),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = colors.accent,
-                            unfocusedBorderColor = colors.border,
-                            focusedContainerColor = colors.headerBg,
-                            unfocusedContainerColor = colors.headerBg,
+                            unfocusedBorderColor = colors.borderControl,
+                            focusedContainerColor = colors.surfaceInset,
+                            unfocusedContainerColor = colors.surfaceInset,
                         ),
                     )
+
                     if (draft.rawInput.isNotBlank()) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -256,16 +325,42 @@ fun PairingScreen(
                         ) {
                             OutlinedButton(
                                 onClick = onClear,
+                                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 44.dp),
                                 shape = RoundedCornerShape(8.dp),
-                                border = BorderStroke(1.dp, colors.border),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                border = BorderStroke(1.dp, colors.borderControl),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                colors = skeinOutlinedButtonColors(contentColor = colors.text),
                             ) {
                                 Text(
                                     text = stringResource(R.string.pairing_clear_button),
-                                    color = colors.text,
-                                    fontSize = 12.sp,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                    softWrap = false,
                                 )
                             }
+                        }
+                    }
+
+                    if (draft.previewBundle == null && draft.parseError == null) {
+                        Text(
+                            text = stringResource(R.string.pairing_paste_guide),
+                            color = colors.textMuted,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Button(
+                            onClick = onSubmitPair,
+                            enabled = false,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp),
+                            shape = RoundedCornerShape(8.dp),
+                            colors = skeinPrimaryButtonColors(),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.pairing_connect_button),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
                         }
                     }
                 }
@@ -280,7 +375,7 @@ fun PairingScreen(
                     Text(
                         text = errorSpec.resolve(context),
                         color = accent,
-                        fontSize = 13.sp,
+                        style = MaterialTheme.typography.bodySmall,
                     )
                 }
             }
@@ -310,20 +405,23 @@ private fun PairingModeChip(
     val colors = SkeinTheme.colors
     Surface(
         onClick = onClick,
-        modifier = modifier,
+        modifier = modifier.defaultMinSize(minHeight = 48.dp),
         shape = RoundedCornerShape(8.dp),
-        color = if (selected) colors.accent.copy(alpha = 0.16f) else colors.surface,
-        border = BorderStroke(1.dp, if (selected) colors.accent else colors.border),
+        color = if (selected) lerp(colors.surface, colors.accent, 0.14f) else colors.surface,
+        border = BorderStroke(1.dp, if (selected) colors.accent else colors.borderControl),
     ) {
         Box(
-            modifier = Modifier.padding(vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = label,
                 color = if (selected) colors.accent else colors.textMuted,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
@@ -332,6 +430,7 @@ private fun PairingModeChip(
 @Composable
 private fun QrScannerViewport(
     onQrDecoded: (String) -> Unit,
+    onSwitchToPaste: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = SkeinTheme.colors
@@ -339,6 +438,7 @@ private fun QrScannerViewport(
     val lifecycleOwner = LocalLifecycleOwner.current
     var torchEnabled by remember { mutableStateOf(false) }
     var boundCamera by remember { mutableStateOf<Camera?>(null) }
+    var cameraBindFailed by remember { mutableStateOf(false) }
     val previewView = remember {
         PreviewView(context).apply {
             scaleType = PreviewView.ScaleType.FILL_CENTER
@@ -353,8 +453,11 @@ private fun QrScannerViewport(
 
         providerFuture.addListener(
             {
-                runCatching {
+                val bindResult = runCatching {
                     val cameraProvider = providerFuture.get()
+                    if (!cameraProvider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)) {
+                        error("No rear camera available")
+                    }
                     val preview = CameraXPreview.Builder().build().also {
                         it.surfaceProvider = previewView.surfaceProvider
                     }
@@ -372,6 +475,9 @@ private fun QrScannerViewport(
                     )
                     boundCamera = cam
                 }
+                if (bindResult.isFailure) {
+                    cameraBindFailed = true
+                }
             },
             mainExecutor,
         )
@@ -382,11 +488,57 @@ private fun QrScannerViewport(
         }
     }
 
+    if (cameraBindFailed) {
+        SkeinOutlinedCard(modifier = modifier) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.VideocamOff,
+                    contentDescription = null,
+                    tint = colors.badgeWarning,
+                    modifier = Modifier.size(20.dp),
+                )
+                Text(
+                    text = stringResource(R.string.pairing_camera_unavailable_title),
+                    color = colors.text,
+                    style = MaterialTheme.typography.titleMedium,
+                )
+            }
+            Text(
+                text = stringResource(R.string.pairing_camera_unavailable_body),
+                color = colors.textMuted,
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Button(
+                onClick = onSwitchToPaste,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp),
+                shape = RoundedCornerShape(8.dp),
+                colors = skeinPrimaryButtonColors(),
+            ) {
+                Text(
+                    text = stringResource(R.string.pairing_switch_to_paste),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        return
+    }
+
     Surface(
-        modifier = modifier.clip(RoundedCornerShape(8.dp)),
-        shape = RoundedCornerShape(8.dp),
-        border = BorderStroke(1.dp, colors.border),
-        color = colors.headerBg,
+        modifier = modifier
+            .height(312.dp)
+            .clip(RoundedCornerShape(12.dp)),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, colors.borderSubtle),
+        color = colors.surfaceInset,
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             Box(
@@ -399,8 +551,7 @@ private fun QrScannerViewport(
                     modifier = Modifier.fillMaxSize(),
                 )
 
-                // Reticle overlay centered strictly inside camera viewport above footer bar
-                val reticleColor = colors.accent
+                // Dark vignette scrim with EvenOdd cutout + high-contrast protected corner reticle
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val boxSize = size.minDimension * 0.64f
                     val left = (size.width - boxSize) / 2f
@@ -408,20 +559,42 @@ private fun QrScannerViewport(
                     val right = left + boxSize
                     val bottom = top + boxSize
                     val corner = 24.dp.toPx()
-                    val stroke = 2.dp.toPx()
+                    val cutoutRadius = 12.dp.toPx()
 
-                    // Top-left
-                    drawLine(reticleColor, Offset(left, top), Offset(left + corner, top), stroke, StrokeCap.Round)
-                    drawLine(reticleColor, Offset(left, top), Offset(left, top + corner), stroke, StrokeCap.Round)
-                    // Top-right
-                    drawLine(reticleColor, Offset(right - corner, top), Offset(right, top), stroke, StrokeCap.Round)
-                    drawLine(reticleColor, Offset(right, top), Offset(right, top + corner), stroke, StrokeCap.Round)
-                    // Bottom-left
-                    drawLine(reticleColor, Offset(left, bottom - corner), Offset(left, bottom), stroke, StrokeCap.Round)
-                    drawLine(reticleColor, Offset(left, bottom), Offset(left + corner, bottom), stroke, StrokeCap.Round)
-                    // Bottom-right
-                    drawLine(reticleColor, Offset(right - corner, bottom), Offset(right, bottom), stroke, StrokeCap.Round)
-                    drawLine(reticleColor, Offset(right, bottom - corner), Offset(right, bottom), stroke, StrokeCap.Round)
+                    val scrimPath = Path().apply {
+                        fillType = PathFillType.EvenOdd
+                        addRect(Rect(0f, 0f, size.width, size.height))
+                        addRoundRect(
+                            RoundRect(
+                                rect = Rect(left, top, right, bottom),
+                                cornerRadius = CornerRadius(cutoutRadius, cutoutRadius),
+                            ),
+                        )
+                    }
+                    drawPath(scrimPath, color = Color.Black.copy(alpha = 0.55f))
+
+                    val haloStroke = 5.dp.toPx()
+                    val reticleStroke = 3.dp.toPx()
+                    val haloColor = Color.Black.copy(alpha = 0.65f)
+                    val reticleColor = Color.White
+
+                    fun drawCorners(color: Color, strokeWidth: Float) {
+                        // Top-left
+                        drawLine(color, Offset(left, top), Offset(left + corner, top), strokeWidth, StrokeCap.Round)
+                        drawLine(color, Offset(left, top), Offset(left, top + corner), strokeWidth, StrokeCap.Round)
+                        // Top-right
+                        drawLine(color, Offset(right - corner, top), Offset(right, top), strokeWidth, StrokeCap.Round)
+                        drawLine(color, Offset(right, top), Offset(right, top + corner), strokeWidth, StrokeCap.Round)
+                        // Bottom-left
+                        drawLine(color, Offset(left, bottom - corner), Offset(left, bottom), strokeWidth, StrokeCap.Round)
+                        drawLine(color, Offset(left, bottom), Offset(left + corner, bottom), strokeWidth, StrokeCap.Round)
+                        // Bottom-right
+                        drawLine(color, Offset(right - corner, bottom), Offset(right, bottom), strokeWidth, StrokeCap.Round)
+                        drawLine(color, Offset(right, bottom - corner), Offset(right, bottom), strokeWidth, StrokeCap.Round)
+                    }
+
+                    drawCorners(haloColor, haloStroke)
+                    drawCorners(reticleColor, reticleStroke)
                 }
             }
 
@@ -429,7 +602,7 @@ private fun QrScannerViewport(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(1.dp)
-                    .background(colors.border),
+                    .background(colors.borderSubtle),
             )
 
             Row(
@@ -438,7 +611,7 @@ private fun QrScannerViewport(
                     .background(colors.headerBg)
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -454,7 +627,9 @@ private fun QrScannerViewport(
                     Text(
                         text = stringResource(R.string.pairing_scan_hint),
                         color = colors.text,
-                        fontSize = 12.sp,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
 
@@ -464,9 +639,11 @@ private fun QrScannerViewport(
                         torchEnabled = next
                         boundCamera?.cameraControl?.enableTorch(next)
                     },
-                    shape = RoundedCornerShape(6.dp),
-                    border = BorderStroke(1.dp, colors.border),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 44.dp),
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, colors.borderControl),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    colors = skeinOutlinedButtonColors(contentColor = colors.text),
                 ) {
                     Icon(
                         imageVector = if (torchEnabled) Icons.Outlined.FlashlightOn else Icons.Outlined.FlashlightOff,
@@ -477,8 +654,10 @@ private fun QrScannerViewport(
                     Spacer(modifier = Modifier.size(4.dp))
                     Text(
                         text = stringResource(if (torchEnabled) R.string.pairing_torch_on else R.string.pairing_torch_off),
-                        color = colors.text,
-                        fontSize = 11.sp,
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -527,6 +706,7 @@ private class OfflineZxingQrAnalyzer(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PairingBundlePreviewCard(
     bundle: PairingBundle,
@@ -545,13 +725,15 @@ fun PairingBundlePreviewCard(
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
                 text = bundle.hostName,
                 color = colors.text,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.SemiBold,
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
             if (isExpired) {
                 SkeinPill(
@@ -562,7 +744,11 @@ fun PairingBundlePreviewCard(
             }
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
             if (bundle.hasDirectWss) {
                 SkeinPill(
                     label = stringResource(R.string.pairing_channel_wss),
@@ -577,57 +763,64 @@ fun PairingBundlePreviewCard(
             }
         }
 
-        if (bundle.wssUrl.isNotBlank()) {
-            Text(
-                text = bundle.wssUrl,
-                color = colors.textMuted,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 12.sp,
-            )
-        }
-        if (bundle.certFingerprintSha256.isNotBlank()) {
-            Text(
-                text = bundle.certFingerprintSha256,
-                color = colors.textMuted,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 11.sp,
-            )
+        if (bundle.wssUrl.isNotBlank() || bundle.certFingerprintSha256.isNotBlank()) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (bundle.wssUrl.isNotBlank()) {
+                    Text(
+                        text = bundle.wssUrl,
+                        color = colors.textMuted,
+                        style = SkeinTypographyTokens.monoMedium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (bundle.certFingerprintSha256.isNotBlank()) {
+                    SelectionContainer {
+                        Text(
+                            text = formatFingerprintGrouped(bundle.certFingerprintSha256),
+                            color = colors.textMuted,
+                            style = SkeinTypographyTokens.monoSmall,
+                        )
+                    }
+                }
+            }
         }
 
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = stringResource(R.string.pairing_code_label),
                     color = colors.textMuted,
-                    fontSize = 11.sp,
+                    style = MaterialTheme.typography.labelSmall,
                 )
-                Text(
-                    text = bundle.oneTimeCode,
-                    color = colors.accent,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 15.sp,
-                )
+                SelectionContainer {
+                    Text(
+                        text = bundle.oneTimeCode,
+                        color = colors.accent,
+                        style = SkeinTypographyTokens.monoLarge,
+                    )
+                }
             }
 
             if (bundle.expiresAt.isNotBlank()) {
                 val countdownText = if (isExpired) {
                     stringResource(R.string.pairing_countdown_expired)
                 } else {
-                    val mins = remainingSeconds / 60L
-                    val secs = remainingSeconds % 60L
-                    val formatted = if (mins > 0) "${mins}m ${secs}s" else "${secs}s"
+                    val mins = (remainingSeconds.coerceAtLeast(0L)) / 60L
+                    val secs = (remainingSeconds.coerceAtLeast(0L)) % 60L
+                    val formatted = String.format(Locale.US, "%02d:%02d", mins, secs)
                     stringResource(R.string.pairing_countdown_remaining, formatted)
                 }
                 Text(
                     text = countdownText,
                     color = if (isExpired) colors.badgeDeletion else colors.badgeWarning,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 12.sp,
+                    style = SkeinTypographyTokens.monoMedium,
+                    maxLines = 1,
+                    softWrap = false,
                 )
             }
         }
@@ -635,17 +828,17 @@ fun PairingBundlePreviewCard(
         Button(
             onClick = onSubmitPair,
             enabled = !isExpired && !isPairingInFlight,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 48.dp),
             shape = RoundedCornerShape(8.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = colors.accent,
-                contentColor = colors.accentText,
-            ),
+            colors = skeinPrimaryButtonColors(),
         ) {
             Text(
                 text = stringResource(
                     if (isPairingInFlight) R.string.pairing_connecting_button else R.string.pairing_connect_button,
                 ),
+                style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
             )
         }

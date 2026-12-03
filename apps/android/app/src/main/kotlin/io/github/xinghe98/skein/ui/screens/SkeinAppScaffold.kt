@@ -7,10 +7,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
@@ -22,6 +24,7 @@ import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
@@ -29,10 +32,13 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -85,9 +91,15 @@ fun SkeinAppScaffold(
         onCloseDetail()
     }
 
+    val syncingHost = uiState.syncingHosts.firstOrNull()
+    val syncProgress: Float? = syncingHost?.takeIf { it.syncTargetSeq > 0L }?.let {
+        (it.syncLocalSeq.toFloat() / it.syncTargetSeq.toFloat()).coerceIn(0f, 1f)
+    }
+
     Scaffold(
         modifier = modifier.fillMaxSize(),
         containerColor = colors.background,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         bottomBar = {
             if (uiState.detailRoute == null) {
                 Column {
@@ -95,7 +107,7 @@ fun SkeinAppScaffold(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(1.dp)
-                            .background(colors.border),
+                            .background(colors.borderSubtle),
                     )
                     NavigationBar(
                         containerColor = colors.headerBg,
@@ -112,14 +124,30 @@ fun SkeinAppScaffold(
                             selected = uiState.currentTab == MainTab.HOSTS,
                             onClick = { onSelectTab(MainTab.HOSTS) },
                             icon = { Icon(Icons.Outlined.Dns, contentDescription = null) },
-                            label = { Text(stringResource(R.string.nav_hosts), fontSize = 11.sp) },
+                            label = {
+                                Text(
+                                    text = stringResource(R.string.nav_hosts),
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
                             colors = navColors,
                         )
                         NavigationBarItem(
                             selected = uiState.currentTab == MainTab.SESSIONS,
                             onClick = { onSelectTab(MainTab.SESSIONS) },
                             icon = { Icon(Icons.Outlined.Forum, contentDescription = null) },
-                            label = { Text(stringResource(R.string.nav_sessions), fontSize = 11.sp) },
+                            label = {
+                                Text(
+                                    text = stringResource(R.string.nav_sessions),
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
                             colors = navColors,
                         )
                         NavigationBarItem(
@@ -141,14 +169,30 @@ fun SkeinAppScaffold(
                                     Icon(Icons.Outlined.CheckCircle, contentDescription = null)
                                 }
                             },
-                            label = { Text(stringResource(R.string.nav_approvals), fontSize = 11.sp) },
+                            label = {
+                                Text(
+                                    text = stringResource(R.string.nav_approvals),
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
                             colors = navColors,
                         )
                         NavigationBarItem(
                             selected = uiState.currentTab == MainTab.SETTINGS,
                             onClick = { onSelectTab(MainTab.SETTINGS) },
                             icon = { Icon(Icons.Outlined.Settings, contentDescription = null) },
-                            label = { Text(stringResource(R.string.nav_settings), fontSize = 11.sp) },
+                            label = {
+                                Text(
+                                    text = stringResource(R.string.nav_settings),
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
                             colors = navColors,
                         )
                     }
@@ -161,112 +205,113 @@ fun SkeinAppScaffold(
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                uiState.bannerMessage?.let { msgSpec ->
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                        shape = RoundedCornerShape(8.dp),
-                        color = colors.badgeDeletion.copy(alpha = 0.14f),
-                        border = BorderStroke(1.dp, colors.badgeDeletion),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(
-                                text = msgSpec.resolve(context),
-                                color = colors.text,
-                                fontSize = 12.sp,
-                                modifier = Modifier.weight(1f),
-                            )
-                            IconButton(onClick = onDismissBanner) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Close,
-                                    contentDescription = null,
-                                    tint = colors.textMuted,
-                                )
-                            }
-                        }
-                    }
+            when (val detail = uiState.detailRoute) {
+                is DetailRoute.QrPairing -> {
+                    PairingScreen(
+                        draft = uiState.pairingDraft,
+                        onBack = onCloseDetail,
+                        onInputChanged = onPairingInputChanged,
+                        onQrScanned = onQrScanned,
+                        onClear = onClearPairing,
+                        onSubmitPair = onSubmitPairing,
+                    )
                 }
 
-                Box(modifier = Modifier.weight(1f)) {
-                    when (val detail = uiState.detailRoute) {
-                        is DetailRoute.QrPairing -> {
-                            PairingScreen(
-                                draft = uiState.pairingDraft,
-                                onBack = onCloseDetail,
-                                onInputChanged = onPairingInputChanged,
-                                onQrScanned = onQrScanned,
-                                onClear = onClearPairing,
-                                onSubmitPair = onSubmitPairing,
+                is DetailRoute.ThreadTimeline -> {
+                    val session = uiState.sessions.firstOrNull { it.id == detail.sessionId }
+                    val timeline = uiState.timelines[detail.sessionId]
+                    val pending = uiState.approvals.filter { it.sessionId == detail.sessionId }
+                    ThreadTimelineScreen(
+                        session = session,
+                        timeline = timeline,
+                        pendingApprovals = pending,
+                        isHostSyncing = uiState.isHostSyncingForSession(detail.sessionId),
+                        syncProgressLabel = uiState.syncProgressLabelArg,
+                        syncProgress = syncProgress,
+                        hostLabel = session?.let { hostNames[it.hostId] ?: it.hostId }.orEmpty(),
+                        onBack = onCloseDetail,
+                        onSendOrSteer = { text -> onSendOrSteer(detail.sessionId, text) },
+                        onCancelTurn = { onCancelTurn(detail.sessionId) },
+                        onRetryOptimistic = onRetryOptimistic,
+                        onDismissOptimistic = onDismissOptimistic,
+                        onRespondApproval = onRespondApproval,
+                    )
+                }
+
+                null -> {
+                    when (uiState.currentTab) {
+                        MainTab.HOSTS -> HostsScreen(
+                            hosts = uiState.hosts,
+                            onOpenPairing = onOpenPairing,
+                            onConnectHost = onConnectHost,
+                            onDisconnectHost = onDisconnectHost,
+                            onRemoveHost = onRemoveHost,
+                            onEnableDemoPreview = { onToggleDemoMode(true) },
+                        )
+
+                        MainTab.SESSIONS -> SessionsScreen(
+                            sessions = uiState.filteredSessions,
+                            digests = uiState.digests,
+                            hosts = uiState.hosts,
+                            activeFilter = uiState.sessionFilter,
+                            onSelectFilter = onSelectSessionFilter,
+                            onOpenSession = onOpenThread,
+                        )
+
+                        MainTab.APPROVALS -> ApprovalsScreen(
+                            approvals = uiState.approvals,
+                            sessions = uiState.sessions,
+                            isAnyHostSyncing = uiState.isAnyHostSyncing,
+                            syncProgressLabel = uiState.syncProgressLabelArg,
+                            syncProgress = syncProgress,
+                            onRespond = onRespondApproval,
+                        )
+
+                        MainTab.SETTINGS -> SettingsScreen(
+                            language = uiState.language,
+                            theme = uiState.theme,
+                            demoMode = uiState.demoMode,
+                            isAnyHostSyncing = uiState.isAnyHostSyncing,
+                            schemaVersion = uiState.schemaVersion,
+                            onSelectLanguage = onSelectLanguage,
+                            onSelectTheme = onSelectTheme,
+                            onToggleDemoMode = onToggleDemoMode,
+                            onTriggerDemoSecurityAlert = onTriggerDemoSecurityAlert,
+                            onToggleDemoSyncLockout = onToggleDemoSyncLockout,
+                        )
+                    }
+                }
+            }
+
+            uiState.bannerMessage?.let { msgSpec ->
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(top = 64.dp, start = 12.dp, end = 12.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    color = lerp(colors.surface, colors.badgeDeletion, 0.14f),
+                    border = BorderStroke(1.dp, colors.badgeDeletion),
+                    shadowElevation = 4.dp,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = msgSpec.resolve(context),
+                            color = colors.text,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(onClick = onDismissBanner) {
+                            Icon(
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = stringResource(R.string.common_dismiss),
+                                tint = colors.textMuted,
                             )
-                        }
-
-                        is DetailRoute.ThreadTimeline -> {
-                            val session = uiState.sessions.firstOrNull { it.id == detail.sessionId }
-                            val timeline = uiState.timelines[detail.sessionId]
-                            val pending = uiState.approvals.filter { it.sessionId == detail.sessionId }
-                            ThreadTimelineScreen(
-                                session = session,
-                                timeline = timeline,
-                                pendingApprovals = pending,
-                                isHostSyncing = uiState.isHostSyncingForSession(detail.sessionId),
-                                syncProgressLabel = uiState.syncProgressLabelArg,
-                                hostLabel = session?.let { hostNames[it.hostId] ?: it.hostId }.orEmpty(),
-                                onBack = onCloseDetail,
-                                onSendOrSteer = { text -> onSendOrSteer(detail.sessionId, text) },
-                                onCancelTurn = { onCancelTurn(detail.sessionId) },
-                                onRetryOptimistic = onRetryOptimistic,
-                                onDismissOptimistic = onDismissOptimistic,
-                                onRespondApproval = onRespondApproval,
-                            )
-                        }
-
-                        null -> {
-                            when (uiState.currentTab) {
-                                MainTab.HOSTS -> HostsScreen(
-                                    hosts = uiState.hosts,
-                                    onOpenPairing = onOpenPairing,
-                                    onConnectHost = onConnectHost,
-                                    onDisconnectHost = onDisconnectHost,
-                                    onRemoveHost = onRemoveHost,
-                                    onEnableDemoPreview = { onToggleDemoMode(true) },
-                                )
-
-                                MainTab.SESSIONS -> SessionsScreen(
-                                    sessions = uiState.filteredSessions,
-                                    digests = uiState.digests,
-                                    hosts = uiState.hosts,
-                                    activeFilter = uiState.sessionFilter,
-                                    onSelectFilter = onSelectSessionFilter,
-                                    onOpenSession = onOpenThread,
-                                )
-
-                                MainTab.APPROVALS -> ApprovalsScreen(
-                                    approvals = uiState.approvals,
-                                    sessions = uiState.sessions,
-                                    isAnyHostSyncing = uiState.isAnyHostSyncing,
-                                    syncProgressLabel = uiState.syncProgressLabelArg,
-                                    onRespond = onRespondApproval,
-                                )
-
-                                MainTab.SETTINGS -> SettingsScreen(
-                                    language = uiState.language,
-                                    theme = uiState.theme,
-                                    demoMode = uiState.demoMode,
-                                    isAnyHostSyncing = uiState.isAnyHostSyncing,
-                                    schemaVersion = uiState.schemaVersion,
-                                    onSelectLanguage = onSelectLanguage,
-                                    onSelectTheme = onSelectTheme,
-                                    onToggleDemoMode = onToggleDemoMode,
-                                    onTriggerDemoSecurityAlert = onTriggerDemoSecurityAlert,
-                                    onToggleDemoSyncLockout = onToggleDemoSyncLockout,
-                                )
-                            }
                         }
                     }
                 }
@@ -286,8 +331,8 @@ fun SkeinAppScaffold(
 @Preview(showBackground = true)
 @Composable
 private fun SkeinAppScaffoldPreview() {
-    val demo = DemoPreviewBridgeClient()
-    val snap = demo.state.value.snapshot
+    val state = androidx.compose.runtime.remember { DemoPreviewBridgeClient().state }.collectAsState().value
+    val snap = state.snapshot
     SkeinThemeProvider(themeId = SkeinThemeId.T3_DARK) {
         SkeinAppScaffold(
             uiState = SkeinUiState(
@@ -296,7 +341,7 @@ private fun SkeinAppScaffoldPreview() {
                 projects = snap.projects,
                 sessions = snap.sessions.values.toList(),
                 timelines = snap.timelines,
-                digests = demo.state.value.digests,
+                digests = state.digests,
                 approvals = snap.allApprovals(),
                 demoMode = true,
             ),

@@ -9,6 +9,11 @@
     <string name="nav_settings">设置</string>
     <string name="nav_back">返回</string>
 
+    <!-- 通用操作 -->
+    <string name="common_dismiss">关闭</string>
+    <string name="common_copy">复制</string>
+    <string name="common_copied">已复制</string>
+
     <!-- 零遥测与传输胶囊 -->
     <string name="zero_telemetry_pill">零遥测</string>
     <string name="zero_telemetry_full">零遥测 · 支持 E2EE</string>
@@ -48,10 +53,15 @@
     <string name="pairing_camera_title">需要相机权限</string>
     <string name="pairing_camera_body">授予相机权限以使用本地离线 ZXing 扫描 PairingBundle 二维码，图像帧绝不离开设备。</string>
     <string name="pairing_camera_grant">授予相机权限</string>
+    <string name="pairing_camera_unavailable_title">相机不可用</string>
+    <string name="pairing_camera_unavailable_body">当前设备无法启动后置相机，请切换至粘贴 JSON 手动配对。</string>
+    <string name="pairing_switch_to_paste">切换至粘贴 JSON</string>
     <string name="pairing_scan_hint">请将 PairingBundle 二维码置于框内</string>
     <string name="pairing_torch_on">打开补光灯</string>
     <string name="pairing_torch_off">关闭补光灯</string>
     <string name="pairing_paste_label">PairingBundle JSON</string>
+    <string name="pairing_paste_clipboard">从剪贴板粘贴</string>
+    <string name="pairing_paste_guide">粘贴有效的 PairingBundle JSON 后，将自动解析指纹预览并启用连接按钮。</string>
     <string name="pairing_paste_placeholder">粘贴来自 skeind 或桌面端的 PairingBundle JSON…</string>
     <string name="pairing_short_code_hint">检测到一次性短码（SKN-…）。请粘贴完整的 PairingBundle JSON 或直接扫码配对。</string>
     <string name="pairing_parse_error">PairingBundle JSON 无效：%1$s</string>
@@ -121,6 +131,7 @@
     <string name="approvals_cwd_label">工作目录: %1$s</string>
     <string name="approvals_file_label">文件: %1$s</string>
     <string name="approvals_reason_label">原因: %1$s</string>
+    <string name="approvals_reason_exec_outside_sandbox">沙箱外命令执行</string>
 
     <!-- 高危安全阻断弹窗 -->
     <string name="security_modal_title">高危安全阻断：远端指纹校验失败</string>
@@ -144,11 +155,15 @@
     <string name="settings_theme_gruvbox">Gruvbox</string>
     <string name="settings_demo_section">演示预览模式</string>
     <string name="settings_demo_toggle">启用交互式演示数据</string>
-    <string name="settings_demo_desc">无需连接真实守护进程，即可预览流式 Markdown、Thought、WorkLog、E2EE 中继回退与安全阻断。</string>
+    <string name="settings_demo_desc">无需连接真实守护进程，即可预览流式 Markdown、思考、工作日志、E2EE 中继回退与安全阻断。</string>
     <string name="settings_demo_trigger_security">预览安全阻断弹窗</string>
     <string name="settings_demo_trigger_sync">预览同步锁定状态</string>
     <string name="settings_demo_clear_sync">完成事件追帧</string>
     <string name="settings_diagnostics_section">协议与隐私</string>
+    <string name="settings_protocol_label">协议版本</string>
+    <string name="settings_transport_label">底层核心</string>
+    <string name="settings_transport_aar_value">Go Mobile AAR</string>
+    <string name="settings_transport_stub_value">Kotlin 占位桩 (可随时放入 AAR)</string>
     <string name="settings_schema_version">协议版本: %1$s</string>
     <string name="settings_bridge_mode_aar">底层核心: Go Mobile AAR</string>
     <string name="settings_bridge_mode_stub">底层核心: Kotlin 占位桩 (可随时放入 AAR)</string>

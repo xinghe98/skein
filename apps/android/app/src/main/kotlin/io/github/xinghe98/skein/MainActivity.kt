@@ -7,7 +7,6 @@ import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.ui.graphics.toArgb
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.xinghe98.skein.ui.screens.SkeinAppScaffold
 import io.github.xinghe98.skein.ui.theme.SkeinThemeProvider
@@ -26,11 +25,11 @@ class MainActivity : AppCompatActivity() {
 
             LaunchedEffect(uiState.theme) {
                 val barStyle = if (palette.isDark) {
-                    SystemBarStyle.dark(palette.headerBg.toArgb())
+                    SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
                 } else {
                     SystemBarStyle.light(
-                        palette.headerBg.toArgb(),
-                        palette.headerBg.toArgb(),
+                        android.graphics.Color.TRANSPARENT,
+                        android.graphics.Color.TRANSPARENT,
                     )
                 }
                 enableEdgeToEdge(

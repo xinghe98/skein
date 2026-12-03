@@ -63,6 +63,7 @@ public struct SkeinRootView: View {
             QRScannerView(store: store)
                 .environment(\.skeinTheme, theme)
                 .preferredColorScheme(theme.isDark ? .dark : .light)
+                .tint(theme.accent)
         }
         .sheet(item: Bindable(store).activeSecurityAlert) { alert in
             SecurityBlockingSheet(
@@ -78,6 +79,7 @@ public struct SkeinRootView: View {
             )
             .environment(\.skeinTheme, theme)
             .preferredColorScheme(theme.isDark ? .dark : .light)
+            .tint(theme.accent)
             .interactiveDismissDisabled(true)
         }
     }
@@ -89,6 +91,8 @@ public struct SkeinRootView: View {
                     showingQRScanner = true
                 }
             }
+            .toolbarBackground(theme.headerBg, for: .tabBar)
+            .toolbarBackground(.visible, for: .tabBar)
             .tabItem {
                 Label(L10n.string(.navHosts, preference: lang), systemImage: "server.rack")
             }
@@ -110,6 +114,8 @@ public struct SkeinRootView: View {
                     )
                 }
             }
+            .toolbarBackground(theme.headerBg, for: .tabBar)
+            .toolbarBackground(.visible, for: .tabBar)
             .tabItem {
                 Label(L10n.string(.navSessions, preference: lang), systemImage: "bubble.left.and.bubble.right")
             }
@@ -118,6 +124,8 @@ public struct SkeinRootView: View {
             NavigationStack {
                 ApprovalSheet(store: store, focusApprovalID: focusedApprovalID)
             }
+            .toolbarBackground(theme.headerBg, for: .tabBar)
+            .toolbarBackground(.visible, for: .tabBar)
             .tabItem {
                 Label(L10n.string(.navApprovals, preference: lang), systemImage: "checkmark.shield")
             }
@@ -127,11 +135,15 @@ public struct SkeinRootView: View {
             NavigationStack {
                 SettingsView(store: store)
             }
+            .toolbarBackground(theme.headerBg, for: .tabBar)
+            .toolbarBackground(.visible, for: .tabBar)
             .tabItem {
                 Label(L10n.string(.navSettings, preference: lang), systemImage: "gearshape")
             }
             .tag(SkeinRootTab.settings)
         }
+        .toolbarBackground(theme.headerBg, for: .tabBar)
+        .toolbarBackground(.visible, for: .tabBar)
     }
 
     private var iPadSplitLayout: some View {
@@ -170,6 +182,7 @@ public struct SkeinRootView: View {
             .scrollContentBackground(.hidden)
             .background(theme.sidebarBg)
             .navigationTitle("skein")
+            .toolbarBackground(theme.headerBg, for: .navigationBar)
         } detail: {
             switch selectedTab {
             case .hosts:

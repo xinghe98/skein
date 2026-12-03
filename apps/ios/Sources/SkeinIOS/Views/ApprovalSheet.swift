@@ -61,6 +61,7 @@ public struct ApprovalSheet: View {
         }
         .background(theme.background.ignoresSafeArea())
         .navigationTitle(L10n.string(.approvalsTitle, preference: lang))
+        .toolbarBackground(theme.headerBg, for: .navigationBar)
         .refreshable {
             await store.refreshSnapshot()
         }
@@ -112,10 +113,11 @@ private struct ApprovalRequestCard: View {
             HStack(spacing: 8) {
                 Text(L10n.approvalKindLabel(approval.kind, preference: preference))
                     .font(.caption2.weight(.semibold))
-                    .foregroundStyle(theme.statusTerm)
+                    .lineLimit(1)
+                    .foregroundStyle(theme.badgeWarning)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .skeinPill(fill: theme.sidebarBg, stroke: theme.statusTerm.opacity(0.6))
+                    .skeinPill(fill: theme.surfaceInset, stroke: theme.badgeWarning.opacity(0.35))
 
                 if let reason = approval.reasonCode, !reason.isEmpty {
                     Text(reason)
@@ -124,12 +126,13 @@ private struct ApprovalRequestCard: View {
                         .lineLimit(1)
                 }
 
-                Spacer()
+                Spacer(minLength: 4)
 
                 if let hostState {
                     Text(hostState.host.name)
                         .font(SkeinTypography.monoCaption2)
                         .foregroundStyle(theme.textMuted)
+                        .lineLimit(1)
                 }
             }
 
@@ -137,6 +140,7 @@ private struct ApprovalRequestCard: View {
                 Text(session.title)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(theme.text)
+                    .lineLimit(2)
             }
 
             if isSyncingLocked {
@@ -151,20 +155,27 @@ private struct ApprovalRequestCard: View {
                 }
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .skeinCard(background: theme.sidebarBg, border: theme.badgeWarning)
+                .skeinCard(
+                    background: theme.surfaceInset,
+                    border: theme.badgeWarning,
+                    cornerRadius: theme.cornerRadius
+                )
             }
 
             if let command = approval.command, !command.isEmpty {
                 monospaceCodePreview(
-                    label: approval.cwd ?? "shell",
-                    content: command
+                    label: approval.cwd ?? L10n.string(.approvalDefaultShellLabel, preference: preference),
+                    content: command,
+                    isDiff: false
                 )
             }
 
             if let filePath = approval.filePath, !filePath.isEmpty {
+                let hasPatch = !(approval.patch?.isEmpty ?? true)
                 monospaceCodePreview(
                     label: filePath,
-                    content: approval.patch ?? filePath
+                    content: approval.patch ?? filePath,
+                    isDiff: hasPatch
                 )
             }
 
@@ -175,11 +186,18 @@ private struct ApprovalRequestCard: View {
                     } label: {
                         Text(L10n.string(.approvalApprove, preference: preference))
                             .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                             .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(theme.badgeSuccess)
-                    .foregroundStyle(theme.isDark ? Color(hex: "#0b0d11") : .white)
+                    .buttonStyle(
+                        SkeinPrimaryButtonStyle(
+                            fill: theme.badgeSuccess,
+                            foreground: theme.accentText,
+                            minHeight: 44,
+                            horizontalPadding: 8
+                        )
+                    )
                     .disabled(isSyncingLocked)
                 }
 
@@ -189,10 +207,18 @@ private struct ApprovalRequestCard: View {
                     } label: {
                         Text(L10n.string(.approvalAlways, preference: preference))
                             .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                             .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.bordered)
-                    .tint(theme.accent)
+                    .buttonStyle(
+                        SkeinSecondaryButtonStyle(
+                            foreground: theme.text,
+                            borderColor: theme.borderControl,
+                            minHeight: 44,
+                            horizontalPadding: 8
+                        )
+                    )
                     .disabled(isSyncingLocked)
                 }
 
@@ -202,19 +228,27 @@ private struct ApprovalRequestCard: View {
                     } label: {
                         Text(L10n.string(.approvalDeny, preference: preference))
                             .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                             .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.bordered)
-                    .tint(theme.badgeDeletion)
+                    .buttonStyle(
+                        SkeinSecondaryButtonStyle(
+                            foreground: theme.badgeDeletion,
+                            borderColor: theme.badgeDeletion.opacity(0.7),
+                            minHeight: 44,
+                            horizontalPadding: 8
+                        )
+                    )
                     .disabled(isSyncingLocked)
                 }
             }
         }
         .padding(14)
-        .skeinCard(border: isSyncingLocked ? theme.badgeWarning : theme.border)
+        .skeinCard(border: isSyncingLocked ? theme.borderSubtle : theme.badgeWarning.opacity(0.65))
     }
 
-    private func monospaceCodePreview(label: String, content: String) -> some View {
+    private func monospaceCodePreview(label: String, content: String, isDiff: Bool) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(label)
                 .font(SkeinTypography.monoCaption2)
@@ -223,15 +257,28 @@ private struct ApprovalRequestCard: View {
                 .truncationMode(.middle)
 
             ScrollView(.horizontal, showsIndicators: true) {
-                Text(content)
-                    .font(SkeinTypography.monoCaption)
-                    .foregroundStyle(theme.text)
+                if isDiff {
+                    VStack(alignment: .leading, spacing: 2) {
+                        let lines = content.components(separatedBy: .newlines)
+                        ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                            Text(line.isEmpty ? " " : line)
+                                .font(SkeinTypography.monoCaption)
+                                .foregroundStyle(SkeinFormatting.diffLineColor(for: line, theme: theme))
+                        }
+                    }
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    Text(content)
+                        .font(SkeinTypography.monoCaption)
+                        .foregroundStyle(theme.text)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
         }
         .padding(10)
-        .skeinCard(background: theme.sidebarBg)
+        .skeinCard(background: theme.surfaceInset, cornerRadius: theme.cornerRadius)
     }
 }
 

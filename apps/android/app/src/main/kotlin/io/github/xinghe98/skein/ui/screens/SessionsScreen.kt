@@ -8,26 +8,28 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import io.github.xinghe98.skein.R
 import io.github.xinghe98.skein.bridge.DemoPreviewBridgeClient
 import io.github.xinghe98.skein.protocol.HostState
@@ -39,8 +41,11 @@ import io.github.xinghe98.skein.state.SkeinThemeId
 import io.github.xinghe98.skein.ui.components.DiffStatsText
 import io.github.xinghe98.skein.ui.components.SkeinOutlinedCard
 import io.github.xinghe98.skein.ui.components.SkeinPill
+import io.github.xinghe98.skein.ui.components.SkeinTopBar
+import io.github.xinghe98.skein.ui.components.stripMarkdownForPreview
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.SkeinThemeProvider
+import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
 
 @Composable
 fun SessionsScreen(
@@ -60,40 +65,24 @@ fun SessionsScreen(
             .fillMaxSize()
             .background(colors.background),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(colors.headerBg)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = stringResource(R.string.sessions_title),
-                color = colors.text,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-            SkeinPill(
-                label = "${sessions.size}",
-                accentColor = colors.accent,
-                monospace = true,
-            )
-        }
-
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(1.dp)
-                .background(colors.border),
+        SkeinTopBar(
+            title = stringResource(R.string.sessions_title),
+            actions = {
+                SkeinPill(
+                    label = "${sessions.size}",
+                    accentColor = colors.accent,
+                    monospace = true,
+                )
+            },
         )
 
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .padding(horizontal = 16.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             SessionFilterChip(
                 label = stringResource(R.string.sessions_filter_all),
@@ -128,7 +117,7 @@ fun SessionsScreen(
                     Text(
                         text = stringResource(R.string.sessions_empty),
                         color = colors.textMuted,
-                        fontSize = 13.sp,
+                        style = MaterialTheme.typography.bodyMedium,
                     )
                 }
             }
@@ -160,17 +149,25 @@ private fun SessionFilterChip(
     val colors = SkeinTheme.colors
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(6.dp),
-        color = if (selected) colors.accent.copy(alpha = 0.16f) else colors.surface,
-        border = BorderStroke(1.dp, if (selected) colors.accent else colors.border),
+        modifier = Modifier.defaultMinSize(minWidth = 56.dp, minHeight = 44.dp),
+        shape = RoundedCornerShape(8.dp),
+        color = if (selected) lerp(colors.surface, colors.accent, 0.14f) else colors.surface,
+        border = BorderStroke(1.dp, if (selected) colors.accent else colors.borderControl),
     ) {
-        Text(
-            text = label,
-            color = if (selected) colors.accent else colors.textMuted,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-        )
+        Box(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = label,
+                color = if (selected) colors.accent else colors.textMuted,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
@@ -198,36 +195,38 @@ private fun SessionDigestCard(
 
     SkeinOutlinedCard(
         modifier = Modifier.fillMaxWidth(),
-        borderColor = if (session.unreadApprovals > 0) colors.badgeWarning else colors.border,
+        borderColor = if (session.unreadApprovals > 0) colors.badgeWarning.copy(alpha = 0.65f) else colors.borderSubtle,
         onClick = onClick,
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = session.title.ifBlank { session.id },
-                color = colors.text,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            SkeinPill(label = statusText, accentColor = statusColor)
-        }
+        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = session.title.ifBlank { session.id },
+                    color = colors.text,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                SkeinPill(label = statusText, accentColor = statusColor)
+            }
 
-        val metaParts = listOf(hostLabel, session.harness, session.worktreeId)
-            .filter { it.isNotBlank() }
-            .joinToString(" · ")
-        if (metaParts.isNotBlank()) {
-            Text(
-                text = metaParts,
-                color = colors.textMuted,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 11.sp,
-            )
+            val metaParts = listOf(hostLabel, session.harness, session.worktreeId)
+                .filter { it.isNotBlank() }
+                .joinToString(" · ")
+            if (metaParts.isNotBlank()) {
+                Text(
+                    text = metaParts,
+                    color = colors.textMuted,
+                    style = SkeinTypographyTokens.monoSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
 
         val activeTool = digest?.activeTool.orEmpty()
@@ -239,12 +238,13 @@ private fun SessionDigestCard(
             )
         }
 
-        val summary = digest?.summary.orEmpty()
+        val rawSummary = digest?.summary.orEmpty()
+        val summary = remember(rawSummary) { stripMarkdownForPreview(rawSummary) }
         if (summary.isNotBlank()) {
             Text(
                 text = summary,
                 color = colors.textMuted,
-                fontSize = 12.sp,
+                style = MaterialTheme.typography.bodySmall,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -253,11 +253,12 @@ private fun SessionDigestCard(
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             DiffStatsText(
                 additions = digest?.additions ?: session.additions,
                 deletions = digest?.deletions ?: session.deletions,
+                modifier = Modifier.weight(1f),
             )
             if (session.unreadApprovals > 0) {
                 SkeinPill(
@@ -273,12 +274,12 @@ private fun SessionDigestCard(
 @Preview(showBackground = true)
 @Composable
 private fun SessionsScreenPreview() {
-    val demo = DemoPreviewBridgeClient()
-    val snap = demo.state.value.snapshot
+    val state = remember { DemoPreviewBridgeClient().state }.collectAsState().value
+    val snap = state.snapshot
     SkeinThemeProvider(themeId = SkeinThemeId.EVERFOREST) {
         SessionsScreen(
             sessions = snap.sessions.values.toList(),
-            digests = demo.state.value.digests,
+            digests = state.digests,
             hosts = snap.hosts,
             activeFilter = SessionFilter.ALL,
             onSelectFilter = {},

@@ -5,9 +5,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -15,7 +18,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
@@ -24,24 +26,23 @@ import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import io.github.xinghe98.skein.R
 import io.github.xinghe98.skein.bridge.DemoPreviewBridgeClient
 import io.github.xinghe98.skein.i18n.SkeinErrorLocalizer
@@ -51,10 +52,14 @@ import io.github.xinghe98.skein.state.SkeinThemeId
 import io.github.xinghe98.skein.ui.components.ConnectionPhaseBadge
 import io.github.xinghe98.skein.ui.components.SkeinOutlinedCard
 import io.github.xinghe98.skein.ui.components.SkeinPill
+import io.github.xinghe98.skein.ui.components.SkeinTopBar
 import io.github.xinghe98.skein.ui.components.TransportPill
 import io.github.xinghe98.skein.ui.components.ZeroTelemetryPill
+import io.github.xinghe98.skein.ui.components.skeinOutlinedButtonColors
+import io.github.xinghe98.skein.ui.components.skeinPrimaryButtonColors
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.SkeinThemeProvider
+import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
 
 @Composable
 fun HostsScreen(
@@ -73,55 +78,33 @@ fun HostsScreen(
             .fillMaxSize()
             .background(colors.background),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(colors.headerBg)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = stringResource(R.string.hosts_title),
-                    color = colors.text,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                ZeroTelemetryPill()
-            }
-
-            Button(
-                onClick = onOpenPairing,
-                shape = RoundedCornerShape(8.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = colors.accent,
-                    contentColor = colors.accentText,
-                ),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Add,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                )
-                Spacer(modifier = Modifier.size(4.dp))
-                Text(
-                    text = stringResource(R.string.hosts_pair_action),
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-            }
-        }
-
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(1.dp)
-                .background(colors.border),
+        SkeinTopBar(
+            title = stringResource(R.string.hosts_title),
+            titleBadge = { ZeroTelemetryPill() },
+            actions = {
+                Button(
+                    onClick = onOpenPairing,
+                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 44.dp),
+                    shape = RoundedCornerShape(8.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    colors = skeinPrimaryButtonColors(),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Add,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.size(4.dp))
+                    Text(
+                        text = stringResource(R.string.hosts_pair_action),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            },
         )
 
         if (hosts.isEmpty()) {
@@ -135,14 +118,12 @@ fun HostsScreen(
                     Text(
                         text = stringResource(R.string.hosts_empty_title),
                         color = colors.text,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        style = MaterialTheme.typography.titleMedium,
                     )
                     Text(
                         text = stringResource(R.string.hosts_empty_body),
                         color = colors.textMuted,
-                        fontSize = 13.sp,
-                        lineHeight = 19.sp,
+                        style = MaterialTheme.typography.bodySmall,
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -150,22 +131,38 @@ fun HostsScreen(
                     ) {
                         Button(
                             onClick = onOpenPairing,
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp),
                             shape = RoundedCornerShape(8.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = colors.accent,
-                                contentColor = colors.accentText,
-                            ),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                            colors = skeinPrimaryButtonColors(),
                         ) {
-                            Text(text = stringResource(R.string.hosts_pair_action))
+                            Text(
+                                text = stringResource(R.string.hosts_pair_action),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                         OutlinedButton(
                             onClick = onEnableDemoPreview,
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp),
                             shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(1.dp, colors.border),
+                            border = BorderStroke(1.dp, colors.borderControl),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                            colors = skeinOutlinedButtonColors(contentColor = colors.text),
                         ) {
                             Text(
                                 text = stringResource(R.string.hosts_demo_preview),
-                                color = colors.text,
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
@@ -190,6 +187,7 @@ fun HostsScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun HostCard(
     hostState: HostState,
@@ -201,46 +199,28 @@ private fun HostCard(
     val context = LocalContext.current
     val host = hostState.host
     val isConnected = hostState.isLive || host.connected
-    val statusDotColor = when {
-        hostState.isSyncing -> colors.badgeWarning
-        isConnected -> colors.badgeSuccess
-        hostState.lastError != null -> colors.badgeDeletion
-        else -> colors.textMuted
-    }
 
     SkeinOutlinedCard(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            Text(
+                text = host.name.ifBlank { host.id },
+                color = colors.text,
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(9.dp)
-                        .clip(CircleShape)
-                        .background(statusDotColor),
-                )
-                Text(
-                    text = host.name.ifBlank { host.id },
-                    color = colors.text,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+            )
             ConnectionPhaseBadge(phase = hostState.phase)
         }
 
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             TransportPill(mode = hostState.effectiveMode)
             if (host.relayRouteId.isNotBlank() && hostState.effectiveMode != ProtocolConstants.TRANSPORT_RELAY) {
@@ -251,29 +231,33 @@ private fun HostCard(
             }
         }
 
-        if (host.address.isNotBlank()) {
-            Text(
-                text = host.address,
-                color = colors.textMuted,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+        if (host.address.isNotBlank() || host.certFingerprintSha256.isNotBlank()) {
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                if (host.address.isNotBlank()) {
+                    Text(
+                        text = host.address,
+                        color = colors.textMuted,
+                        style = SkeinTypographyTokens.monoMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
 
-        if (host.certFingerprintSha256.isNotBlank()) {
-            val shortFp = if (host.certFingerprintSha256.length > 26) {
-                host.certFingerprintSha256.take(22) + "..."
-            } else {
-                host.certFingerprintSha256
+                if (host.certFingerprintSha256.isNotBlank()) {
+                    val shortFp = if (host.certFingerprintSha256.length > 26) {
+                        host.certFingerprintSha256.take(22) + "..."
+                    } else {
+                        host.certFingerprintSha256
+                    }
+                    Text(
+                        text = stringResource(R.string.hosts_fingerprint_label, shortFp),
+                        color = colors.textMuted,
+                        style = SkeinTypographyTokens.monoSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
-            Text(
-                text = stringResource(R.string.hosts_fingerprint_label, shortFp),
-                color = colors.textMuted,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 11.sp,
-            )
         }
 
         if (hostState.isSyncing) {
@@ -290,8 +274,7 @@ private fun HostCard(
                         hostState.syncTargetSeq,
                     ),
                     color = colors.badgeWarning,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 11.sp,
+                    style = SkeinTypographyTokens.monoSmall,
                 )
                 if (hostState.syncTargetSeq > 0L) {
                     LinearProgressIndicator(
@@ -300,7 +283,7 @@ private fun HostCard(
                             .fillMaxWidth()
                             .height(4.dp),
                         color = colors.badgeWarning,
-                        trackColor = colors.border,
+                        trackColor = colors.borderSubtle,
                     )
                 } else {
                     LinearProgressIndicator(
@@ -308,7 +291,7 @@ private fun HostCard(
                             .fillMaxWidth()
                             .height(4.dp),
                         color = colors.badgeWarning,
-                        trackColor = colors.border,
+                        trackColor = colors.borderSubtle,
                     )
                 }
             }
@@ -318,7 +301,7 @@ private fun HostCard(
             Text(
                 text = SkeinErrorLocalizer.fromRpcError(rpcErr).resolve(context),
                 color = colors.badgeDeletion,
-                fontSize = 12.sp,
+                style = MaterialTheme.typography.bodySmall,
             )
         }
 
@@ -327,13 +310,18 @@ private fun HostCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 if (isConnected) {
                     OutlinedButton(
                         onClick = onDisconnect,
+                        modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
                         shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(1.dp, colors.border),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        border = BorderStroke(1.dp, colors.borderControl),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        colors = skeinOutlinedButtonColors(contentColor = colors.text),
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.LinkOff,
@@ -344,38 +332,41 @@ private fun HostCard(
                         Spacer(modifier = Modifier.size(5.dp))
                         Text(
                             text = stringResource(R.string.hosts_disconnect),
-                            color = colors.text,
-                            fontSize = 12.sp,
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    OutlinedButton(
+                    TextButton(
                         onClick = onConnect,
+                        modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
                         shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(1.dp, colors.border),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Refresh,
                             contentDescription = null,
-                            tint = colors.accent,
+                            tint = colors.textMuted,
                             modifier = Modifier.size(15.dp),
                         )
-                        Spacer(modifier = Modifier.size(5.dp))
+                        Spacer(modifier = Modifier.size(4.dp))
                         Text(
                             text = stringResource(R.string.hosts_reconnect),
-                            color = colors.accent,
-                            fontSize = 12.sp,
+                            color = colors.textMuted,
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 } else {
                     Button(
                         onClick = onConnect,
+                        modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
                         shape = RoundedCornerShape(8.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.accent,
-                            contentColor = colors.accentText,
-                        ),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                        colors = skeinPrimaryButtonColors(),
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Link,
@@ -385,7 +376,11 @@ private fun HostCard(
                         Spacer(modifier = Modifier.size(5.dp))
                         Text(
                             text = stringResource(R.string.hosts_connect),
-                            fontSize = 12.sp,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
@@ -395,7 +390,7 @@ private fun HostCard(
                 Icon(
                     imageVector = Icons.Outlined.DeleteOutline,
                     contentDescription = stringResource(R.string.hosts_delete_cd, host.name),
-                    tint = colors.textMuted,
+                    tint = colors.badgeDeletion.copy(alpha = 0.85f),
                     modifier = Modifier.size(20.dp),
                 )
             }
@@ -406,10 +401,10 @@ private fun HostCard(
 @Preview(showBackground = true)
 @Composable
 private fun HostsScreenPreview() {
-    val demo = DemoPreviewBridgeClient()
+    val state = androidx.compose.runtime.remember { DemoPreviewBridgeClient().state }.collectAsState().value
     SkeinThemeProvider(themeId = SkeinThemeId.T3_DARK) {
         HostsScreen(
-            hosts = demo.state.value.snapshot.hosts,
+            hosts = state.snapshot.hosts,
             onOpenPairing = {},
             onConnectHost = {},
             onDisconnectHost = {},
