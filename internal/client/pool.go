@@ -1,0 +1,1965 @@
+package client
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"runtime"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/xinghe98/skein/internal/transport"
+	"github.com/xinghe98/skein/internal/transport/pairmodel"
+	"github.com/xinghe98/skein/pkg/protocol"
+)
+
+const (
+	defaultClientName     = "skein-client"
+	defaultClientVersion  = "0.1.0"
+	defaultWSSDialTimeout = 4 * time.Second
+	replayPageLimit       = 500
+
+	// Remote pairing management RPC methods (aligned with internal/daemon/router.go).
+	MethodAuthPairInvite   = "auth.pair_invite"
+	MethodAuthPairedList   = "auth.paired_list"
+	MethodAuthPairedRevoke = "auth.paired_revoke"
+)
+
+// CreateWorktreeParams configures worktree creation via Pool.CreateWorktree.
+type CreateWorktreeParams struct {
+	ProjectID   string `json:"project_id"`
+	WorktreeDir string `json:"worktree_dir,omitempty"`
+	Name        string `json:"name,omitempty"`
+	Branch      string `json:"branch"`
+	BaseRef     string `json:"base_ref,omitempty"`
+	BaseBranch  string `json:"base_branch,omitempty"`
+	Path        string `json:"path,omitempty"`
+}
+
+// MergeWorktreeParams configures linear squash or rebase+ff merge via Pool.MergeWorktree.
+type MergeWorktreeParams struct {
+	ProjectID     string `json:"project_id,omitempty"`
+	WorktreeID    string `json:"worktree_id,omitempty"`
+	SourceBranch  string `json:"source_branch,omitempty"`
+	TargetBranch  string `json:"target_branch,omitempty"`
+	Strategy      string `json:"strategy"` // "squash" | "rebase_ff"
+	CommitMessage string `json:"commit_message,omitempty"`
+}
+
+// HostRegistration configures credentials and optional initial pairing / cursor state
+// when registering a host in Pool.
+type HostRegistration struct {
+	Host               protocol.HostInfo
+	Token              string
+	PendingOneTimeCode string
+	PairingExpiresAt   time.Time
+	InitialSeq         uint64
+}
+
+// PoolOptions customizes multi-host Pool dialers, identity metadata, and lifecycle hooks.
+type PoolOptions struct {
+	ClientName     string
+	ClientVersion  string
+	ClientPlatform string
+	HomeDir        string
+	LocalSpawnCmd  []string
+	AutoSpawnLocal bool
+	WSSDialTimeout time.Duration
+
+	LocalDialer transport.Dialer
+	SSHDialer   transport.Dialer
+	WSSDialer   transport.Dialer
+	RelayDialer transport.Dialer
+	SSHOptions  transport.SSHOptions
+
+	OnEvent       func(hostID string, env protocol.EventEnvelope)
+	OnPhaseChange func(state HostState)
+	OnTokenIssued func(hostID string, accessToken string)
+}
+
+type hostEntry struct {
+	state            HostState
+	token            string
+	pendingPairCode  string
+	pairingExpiresAt time.Time
+	localLastSeq     uint64
+	liveEpoch        uint64
+
+	conn         *RPCConn
+	catchingUp   bool
+	catchupQueue []protocol.EventEnvelope
+	ptys         map[string]*PTYConn
+}
+
+type wireStartTurnParams struct {
+	protocol.StartTurnParams
+	ClientMsgID string `json:"client_msg_id,omitempty"`
+}
+
+type wireSteerTurnParams struct {
+	protocol.SteerTurnParams
+	ClientMsgID string `json:"client_msg_id,omitempty"`
+}
+
+// Pool manages concurrent local, SSH, pinned WSS, and E2EE Relay connections across
+// multiple skeind hosts, maintaining a unified reactive StateSnapshot.
+type Pool struct {
+	opts PoolOptions
+
+	localDialer transport.Dialer
+	sshDialer   transport.Dialer
+	wssDialer   transport.Dialer
+	relayDialer transport.Dialer
+
+	mu        sync.RWMutex
+	hostOrder []string
+	hosts     map[string]*hostEntry
+	proj      *projectionStore
+
+	subMu       sync.RWMutex
+	nextSubID   atomic.Uint64
+	subscribers map[uint64]func()
+}
+
+// NewPool constructs a multi-host client Pool with all four zero-telemetry transport modes.
+func NewPool(opts PoolOptions) *Pool {
+	if strings.TrimSpace(opts.ClientName) == "" {
+		opts.ClientName = defaultClientName
+	}
+	if strings.TrimSpace(opts.ClientVersion) == "" {
+		opts.ClientVersion = defaultClientVersion
+	}
+	if strings.TrimSpace(opts.ClientPlatform) == "" {
+		opts.ClientPlatform = runtime.GOOS + "/" + runtime.GOARCH
+	}
+	if opts.WSSDialTimeout <= 0 {
+		opts.WSSDialTimeout = defaultWSSDialTimeout
+	}
+
+	localD := opts.LocalDialer
+	if localD == nil {
+		localD = transport.NewLocalDialer()
+	}
+	sshD := opts.SSHDialer
+	if sshD == nil {
+		sshD = transport.NewSSHDialer(opts.SSHOptions)
+	}
+	wssD := opts.WSSDialer
+	if wssD == nil {
+		wssD = transport.NewWSSDialer()
+	}
+	relayD := opts.RelayDialer
+	if relayD == nil {
+		relayD = transport.NewRelayDialer()
+	}
+
+	return &Pool{
+		opts:        opts,
+		localDialer: localD,
+		sshDialer:   sshD,
+		wssDialer:   wssD,
+		relayDialer: relayD,
+		hosts:       make(map[string]*hostEntry),
+		proj:        newProjectionStore(),
+		subscribers: make(map[uint64]func()),
+	}
+}
+
+// Subscribe registers fn to be invoked (outside internal locks) whenever projected
+// host, session, timeline, diff, plan, or approval state changes.
+func (p *Pool) Subscribe(fn func()) (unsubscribe func()) {
+	if fn == nil {
+		return func() {}
+	}
+	id := p.nextSubID.Add(1)
+	p.subMu.Lock()
+	p.subscribers[id] = fn
+	p.subMu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			p.subMu.Lock()
+			delete(p.subscribers, id)
+			p.subMu.Unlock()
+		})
+	}
+}
+
+func (p *Pool) notifySubscribers() {
+	p.subMu.RLock()
+	if len(p.subscribers) == 0 {
+		p.subMu.RUnlock()
+		return
+	}
+	fns := make([]func(), 0, len(p.subscribers))
+	for _, fn := range p.subscribers {
+		fns = append(fns, fn)
+	}
+	p.subMu.RUnlock()
+
+	for _, fn := range fns {
+		fn()
+	}
+}
+
+func (p *Pool) emitPhaseAndSubscribers(st HostState) {
+	if p.opts.OnPhaseChange != nil {
+		p.opts.OnPhaseChange(cloneHostState(st))
+	}
+	p.notifySubscribers()
+}
+
+// Snapshot returns a race-free, deep-copied StateSnapshot across all hosts & sessions.
+func (p *Pool) Snapshot() StateSnapshot {
+	p.mu.RLock()
+	hosts := p.collectHostStatesLocked()
+	snap := p.proj.snapshot(hosts)
+	p.mu.RUnlock()
+	return snap
+}
+
+// Hosts returns the ordered slice of HostState entries currently registered.
+func (p *Pool) Hosts() []HostState {
+	p.mu.RLock()
+	hosts := p.collectHostStatesLocked()
+	p.mu.RUnlock()
+	out := make([]HostState, len(hosts))
+	for i, hs := range hosts {
+		out[i] = cloneHostState(hs)
+	}
+	return out
+}
+
+// HostState returns the current HostState for hostID.
+func (p *Pool) HostState(hostID string) (HostState, bool) {
+	p.mu.RLock()
+	entry, ok := p.hosts[hostID]
+	var st HostState
+	if ok {
+		st = cloneHostState(entry.state)
+	}
+	p.mu.RUnlock()
+	return st, ok
+}
+
+// IsSyncing reports whether hostID is currently replaying missed events (`PhaseSyncingSeq`).
+// UI components MUST disable `[y]/[a]/[d]` approval actions while IsSyncing returns true (P1-6).
+func (p *Pool) IsSyncing(hostID string) bool {
+	p.mu.RLock()
+	entry, ok := p.hosts[hostID]
+	syncing := ok && entry.state.Phase == PhaseSyncingSeq
+	p.mu.RUnlock()
+	return syncing
+}
+
+// PendingOneTimeCode returns any unredeemed pairing code stored for hostID.
+func (p *Pool) PendingOneTimeCode(hostID string) string {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if entry, ok := p.hosts[hostID]; ok {
+		return entry.pendingPairCode
+	}
+	return ""
+}
+
+// PendingPairingExpiresAt returns the expiration timestamp for a pending pairing code on hostID.
+func (p *Pool) PendingPairingExpiresAt(hostID string) time.Time {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if entry, ok := p.hosts[hostID]; ok {
+		return entry.pairingExpiresAt
+	}
+	return time.Time{}
+}
+
+// AddHost registers or updates a host endpoint with a bearer token.
+func (p *Pool) AddHost(host protocol.HostInfo, token string) error {
+	return p.RegisterHost(HostRegistration{
+		Host:  host,
+		Token: token,
+	})
+}
+
+// RegisterHost registers or updates a host in the pool without dialing immediately.
+func (p *Pool) RegisterHost(reg HostRegistration) error {
+	host := reg.Host
+	host.ID = strings.TrimSpace(host.ID)
+	if host.ID == "" {
+		return protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "host id must not be empty", nil)
+	}
+	if !host.Mode.Valid() {
+		return protocol.NewRPCError(
+			protocol.CodeInvalidParams,
+			protocol.ErrInvalidParams,
+			fmt.Sprintf("unsupported transport mode %q", host.Mode),
+			map[string]any{"mode": string(host.Mode)},
+		)
+	}
+	if strings.TrimSpace(host.Name) == "" {
+		host.Name = host.ID
+	}
+
+	p.mu.Lock()
+	entry, exists := p.hosts[host.ID]
+	if !exists {
+		host.Connected = false
+		entry = &hostEntry{
+			state: HostState{
+				Host:          host,
+				ActiveMode:    host.Mode,
+				Phase:         PhaseDisconnected,
+				SyncLocalSeq:  reg.InitialSeq,
+				SyncTargetSeq: reg.InitialSeq,
+			},
+			token:            strings.TrimSpace(reg.Token),
+			pendingPairCode:  strings.TrimSpace(reg.PendingOneTimeCode),
+			pairingExpiresAt: reg.PairingExpiresAt,
+			localLastSeq:     reg.InitialSeq,
+			ptys:             make(map[string]*PTYConn),
+		}
+		p.hosts[host.ID] = entry
+		p.hostOrder = append(p.hostOrder, host.ID)
+	} else {
+		host.Connected = entry.state.Host.Connected
+		if host.DaemonVersion == "" {
+			host.DaemonVersion = entry.state.Host.DaemonVersion
+		}
+		entry.state.Host = host
+		if entry.conn == nil {
+			entry.state.ActiveMode = host.Mode
+		}
+		if strings.TrimSpace(reg.Token) != "" {
+			entry.token = strings.TrimSpace(reg.Token)
+		}
+		if strings.TrimSpace(reg.PendingOneTimeCode) != "" {
+			entry.pendingPairCode = strings.TrimSpace(reg.PendingOneTimeCode)
+			entry.pairingExpiresAt = reg.PairingExpiresAt
+		}
+		if reg.InitialSeq > entry.localLastSeq {
+			entry.localLastSeq = reg.InitialSeq
+			entry.state.SyncLocalSeq = reg.InitialSeq
+		}
+	}
+	st := cloneHostState(entry.state)
+	p.mu.Unlock()
+
+	p.notifySubscribers()
+	_ = st
+	return nil
+}
+
+// RegisterPairingBundle validates and registers a PairingBundle (supporting both direct WSS
+// and E2EE Relay fallback) along with its one-time code for exchange on ConnectHost.
+func (p *Pool) RegisterPairingBundle(bundle protocol.PairingBundle) (protocol.HostInfo, error) {
+	if bundle.SchemaVersion != protocol.SchemaVersion {
+		return protocol.HostInfo{}, errors.New("client: unsupported pairing schema_version")
+	}
+	if strings.TrimSpace(bundle.HostName) == "" || (strings.TrimSpace(bundle.WSSURL) == "" && bundle.Relay == nil) {
+		return protocol.HostInfo{}, errors.New("client: pairing bundle requires wss_url or relay endpoint")
+	}
+
+	mode := protocol.TransportWSS
+	addr := strings.TrimSpace(bundle.WSSURL)
+	if addr == "" && bundle.Relay != nil {
+		mode = protocol.TransportRelay
+		addr = strings.TrimSpace(bundle.Relay.RelayURL)
+	}
+
+	host := protocol.HostInfo{
+		ID:                    "host-" + strings.TrimSpace(bundle.HostName),
+		Name:                  strings.TrimSpace(bundle.HostName),
+		Mode:                  mode,
+		Address:               addr,
+		CertFingerprintSHA256: strings.TrimSpace(bundle.CertFingerprintSHA256),
+		ZeroTelemetry:         true,
+	}
+	if bundle.Relay != nil {
+		host.RelayURL = strings.TrimSpace(bundle.Relay.RelayURL)
+		host.RelayRouteID = strings.TrimSpace(bundle.Relay.RouteID)
+		host.HostPublicKeyX25519 = strings.TrimSpace(bundle.Relay.HostPublicKeyX25519)
+	}
+
+	if err := p.RegisterHost(HostRegistration{
+		Host:               host,
+		PendingOneTimeCode: bundle.OneTimeCode,
+		PairingExpiresAt:   bundle.ExpiresAt,
+	}); err != nil {
+		return protocol.HostInfo{}, err
+	}
+	return host, nil
+}
+
+// ConnectLocal discovers (or auto-spawns) the local loopback skeind, registers it as
+// "host-local", and completes handshake + event subscription.
+func (p *Pool) ConnectLocal(ctx context.Context, homeDir string, autoSpawn bool, spawnCmd []string) (HostState, error) {
+	if strings.TrimSpace(homeDir) == "" {
+		homeDir = p.opts.HomeDir
+	}
+	if len(spawnCmd) == 0 {
+		spawnCmd = p.opts.LocalSpawnCmd
+	}
+	ep, err := ensureLocalDaemonWithPolicy(ctx, homeDir, autoSpawn, spawnCmd)
+	if err != nil {
+		return HostState{}, err
+	}
+
+	addr := strings.TrimSpace(ep.WSURL)
+	if addr == "" {
+		addr = strings.TrimSpace(ep.ListenAddr)
+	}
+	host := protocol.HostInfo{
+		ID:            "host-local",
+		Name:          "local",
+		Mode:          protocol.TransportLocal,
+		Address:       addr,
+		DaemonVersion: ep.DaemonVersion,
+		ZeroTelemetry: true,
+	}
+	if err := p.RegisterHost(HostRegistration{
+		Host:  host,
+		Token: ep.Token,
+	}); err != nil {
+		return HostState{}, err
+	}
+	if err := p.ConnectHost(ctx, host.ID); err != nil {
+		st, _ := p.HostState(host.ID)
+		return st, err
+	}
+	st, _ := p.HostState(host.ID)
+	return st, nil
+}
+
+// ConnectHost establishes a transport connection to hostID, enforces TLS/E2EE security
+// gates on fallback, performs optional one-time pairing exchange, runs auth.handshake,
+// catches up missed events via paginated events.replay (`PhaseSyncingSeq`), and enters `PhaseLive`.
+func (p *Pool) ConnectHost(ctx context.Context, hostID string) error {
+	p.mu.Lock()
+	entry, ok := p.hosts[hostID]
+	if !ok {
+		p.mu.Unlock()
+		return protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrInvalidParams, "unknown host", map[string]any{"host_id": hostID})
+	}
+	prevConn := entry.conn
+	entry.conn = nil
+	entry.catchingUp = false
+	entry.catchupQueue = nil
+
+	host := entry.state.Host
+	token := entry.token
+	pendingCode := entry.pendingPairCode
+	localLastSeq := entry.localLastSeq
+
+	initialPhase := connectingPhaseForMode(host.Mode)
+	entry.state.ActiveMode = host.Mode
+	entry.state.Phase = initialPhase
+	entry.state.Host.Connected = false
+	entry.state.LastError = nil
+	initState := cloneHostState(entry.state)
+	p.mu.Unlock()
+
+	if prevConn != nil {
+		_ = prevConn.Close()
+	}
+
+	p.emitPhaseAndSubscribers(initState)
+
+	stream, activeMode, dialErr := p.dialWithSecurityGate(ctx, host, token)
+	if dialErr != nil {
+		rpcErr := normalizeSecurityOrTransportError(host, dialErr)
+		p.failHostConnection(hostID, nil, rpcErr)
+		return dialErr
+	}
+
+	var rpcConn *RPCConn
+	rpcConn = NewRPCConn(
+		stream,
+		func(method string, params json.RawMessage) {
+			p.handleNotification(hostID, rpcConn, method, params)
+		},
+		func(err error) {
+			p.handleUnexpectedDisconnect(hostID, rpcConn, err)
+		},
+	)
+
+	p.mu.Lock()
+	currentEntry, stillExists := p.hosts[hostID]
+	if !stillExists {
+		p.mu.Unlock()
+		_ = rpcConn.Close()
+		return errors.New("client: host removed during connect")
+	}
+	currentEntry.conn = rpcConn
+	currentEntry.state.ActiveMode = activeMode
+	currentEntry.catchingUp = true
+	currentEntry.catchupQueue = nil
+	p.mu.Unlock()
+
+	// Step 1: Exchange pending one-time pairing code via auth.pair if present.
+	if pendingCode != "" {
+		var pairResp protocol.PairExchangeResponse
+		err := rpcConn.Call(ctx, protocol.MethodAuthPair, protocol.PairExchangeRequest{
+			ClientName:            p.opts.ClientName,
+			ClientPlatform:        p.opts.ClientPlatform,
+			OneTimeCode:           pendingCode,
+			CertFingerprintSHA256: host.CertFingerprintSHA256,
+		}, &pairResp)
+		if err != nil {
+			_ = rpcConn.Close()
+			p.failHostConnection(hostID, rpcConn, normalizeSecurityOrTransportError(host, err))
+			return err
+		}
+
+		token = strings.TrimSpace(pairResp.AccessToken)
+		p.mu.Lock()
+		if e, ok := p.hosts[hostID]; ok {
+			e.token = token
+			e.pendingPairCode = ""
+			e.pairingExpiresAt = time.Time{}
+			if pairResp.DaemonVersion != "" {
+				e.state.Host.DaemonVersion = pairResp.DaemonVersion
+			}
+		}
+		p.mu.Unlock()
+
+		if p.opts.OnTokenIssued != nil && token != "" {
+			p.opts.OnTokenIssued(hostID, token)
+		}
+	}
+
+	// Step 2: Authenticate connection and discover server CurrentSeq via auth.handshake.
+	var hsResp protocol.AuthHandshakeResponse
+	if err := rpcConn.Call(ctx, protocol.MethodAuthHandshake, protocol.AuthHandshakeRequest{
+		Token:         token,
+		ClientName:    p.opts.ClientName,
+		ClientVersion: p.opts.ClientVersion,
+		SchemaVersion: protocol.SchemaVersion,
+		AfterSeq:      localLastSeq,
+	}, &hsResp); err != nil {
+		_ = rpcConn.Close()
+		p.failHostConnection(hostID, rpcConn, normalizeSecurityOrTransportError(host, err))
+		return err
+	}
+
+	p.mu.Lock()
+	if e, ok := p.hosts[hostID]; ok && e.conn == rpcConn {
+		if hsResp.DaemonVersion != "" {
+			e.state.Host.DaemonVersion = hsResp.DaemonVersion
+		}
+		e.state.Host.ZeroTelemetry = hsResp.ZeroTelemetry
+		e.state.Harnesses = hsResp.Harnesses
+		e.state.SyncLocalSeq = localLastSeq
+		e.state.SyncTargetSeq = hsResp.CurrentSeq
+	}
+	p.mu.Unlock()
+
+	// Step 3: Gapless paginated after_seq catch-up (`PhaseSyncingSeq`) when behind server cursor.
+	targetSeq := hsResp.CurrentSeq
+	if localLastSeq < targetSeq {
+		p.mu.Lock()
+		var syncState HostState
+		if e, ok := p.hosts[hostID]; ok && e.conn == rpcConn {
+			e.state.Phase = PhaseSyncingSeq
+			e.state.SyncLocalSeq = localLastSeq
+			e.state.SyncTargetSeq = targetSeq
+			syncState = cloneHostState(e.state)
+		}
+		p.mu.Unlock()
+		p.emitPhaseAndSubscribers(syncState)
+
+		for {
+			var page protocol.ReplayEventsResult
+			if err := rpcConn.Call(ctx, protocol.MethodEventsReplay, protocol.ReplayEventsParams{
+				AfterSeq: localLastSeq,
+				Limit:    replayPageLimit,
+			}, &page); err != nil {
+				_ = rpcConn.Close()
+				p.failHostConnection(hostID, rpcConn, normalizeSecurityOrTransportError(host, err))
+				return err
+			}
+
+			if page.CurrentSeq > targetSeq {
+				targetSeq = page.CurrentSeq
+			}
+
+			var delivered []protocol.EventEnvelope
+			var batchState HostState
+			p.mu.Lock()
+			e, ok := p.hosts[hostID]
+			if !ok || e.conn != rpcConn {
+				p.mu.Unlock()
+				_ = rpcConn.Close()
+				return errors.New("client: connection superseded during replay")
+			}
+			for _, ev := range page.Events {
+				if ev.Seq <= localLastSeq {
+					continue
+				}
+				p.proj.applyEvent(hostID, ev)
+				localLastSeq = ev.Seq
+				e.localLastSeq = localLastSeq
+				delivered = append(delivered, ev)
+			}
+			e.state.SyncLocalSeq = localLastSeq
+			if localLastSeq > targetSeq {
+				targetSeq = localLastSeq
+			}
+			e.state.SyncTargetSeq = targetSeq
+			batchState = cloneHostState(e.state)
+			p.mu.Unlock()
+
+			for _, ev := range delivered {
+				if p.opts.OnEvent != nil {
+					p.opts.OnEvent(hostID, ev)
+				}
+			}
+			p.emitPhaseAndSubscribers(batchState)
+
+			if !page.HasMore || len(page.Events) == 0 {
+				break
+			}
+		}
+	}
+
+	// Step 4: Subscribe to live events from localLastSeq onwards.
+	if err := rpcConn.Call(ctx, protocol.MethodEventsSubscribe, protocol.SubscribeEventsParams{
+		AfterSeq: localLastSeq,
+	}, nil); err != nil {
+		_ = rpcConn.Close()
+		p.failHostConnection(hostID, rpcConn, normalizeSecurityOrTransportError(host, err))
+		return err
+	}
+
+	// Step 5: Drain any pushed events buffered during catch-up, deduplicate seq <= localLastSeq,
+	// reconcile unconfirmed pre-disconnect optimistic bubbles, and enter PhaseLive.
+	var drained []protocol.EventEnvelope
+	var liveState HostState
+
+	p.mu.Lock()
+	e, ok := p.hosts[hostID]
+	if !ok || e.conn != rpcConn {
+		p.mu.Unlock()
+		_ = rpcConn.Close()
+		return errors.New("client: connection superseded before PhaseLive")
+	}
+
+	if len(e.catchupQueue) > 0 {
+		sort.Slice(e.catchupQueue, func(i, j int) bool {
+			return e.catchupQueue[i].Seq < e.catchupQueue[j].Seq
+		})
+		for _, ev := range e.catchupQueue {
+			if ev.Seq <= localLastSeq {
+				continue
+			}
+			p.proj.applyEvent(hostID, ev)
+			localLastSeq = ev.Seq
+			drained = append(drained, ev)
+		}
+		e.catchupQueue = nil
+	}
+
+	e.catchingUp = false
+	e.localLastSeq = localLastSeq
+	e.liveEpoch++
+	newEpoch := e.liveEpoch
+
+	// Any optimistic message submitted prior to this PhaseLive transition that was NOT
+	// reconciled during handshake + replay catch-up is marked DeliveryFailed = true.
+	p.proj.markUnconfirmedOptimisticFailed(hostID, newEpoch)
+
+	if localLastSeq > targetSeq {
+		targetSeq = localLastSeq
+	}
+	e.state.Phase = PhaseLive
+	e.state.Host.Connected = true
+	e.state.ActiveMode = activeMode
+	e.state.SyncLocalSeq = localLastSeq
+	e.state.SyncTargetSeq = targetSeq
+	e.state.LastError = nil
+	liveState = cloneHostState(e.state)
+	p.mu.Unlock()
+
+	for _, ev := range drained {
+		if p.opts.OnEvent != nil {
+			p.opts.OnEvent(hostID, ev)
+		}
+	}
+	p.emitPhaseAndSubscribers(liveState)
+	return nil
+}
+
+func (p *Pool) dialWithSecurityGate(
+	ctx context.Context,
+	host protocol.HostInfo,
+	token string,
+) (transport.Stream, protocol.TransportMode, error) {
+	var relayEndpoint *protocol.RelayEndpoint
+	if strings.TrimSpace(host.RelayURL) != "" && strings.TrimSpace(host.RelayRouteID) != "" {
+		relayEndpoint = &protocol.RelayEndpoint{
+			RelayURL:            strings.TrimSpace(host.RelayURL),
+			RouteID:             strings.TrimSpace(host.RelayRouteID),
+			HostPublicKeyX25519: strings.TrimSpace(host.HostPublicKeyX25519),
+		}
+	}
+
+	cfg := transport.EndpointConfig{
+		HostID:                host.ID,
+		PrimaryMode:           host.Mode,
+		Address:               host.Address,
+		Token:                 token,
+		CertFingerprintSHA256: host.CertFingerprintSHA256,
+		RelayFallback:         relayEndpoint,
+	}
+
+	switch host.Mode {
+	case protocol.TransportLocal:
+		stream, err := p.localDialer.Dial(ctx, cfg)
+		return stream, protocol.TransportLocal, err
+
+	case protocol.TransportSSH:
+		stream, err := p.sshDialer.Dial(ctx, cfg)
+		return stream, protocol.TransportSSH, err
+
+	case protocol.TransportRelay:
+		stream, err := p.relayDialer.Dial(ctx, cfg)
+		return stream, protocol.TransportRelay, err
+
+	case protocol.TransportWSS:
+		wssCtx := ctx
+		var cancelWSS context.CancelFunc
+		if relayEndpoint != nil {
+			wssCtx, cancelWSS = context.WithTimeout(ctx, p.opts.WSSDialTimeout)
+		}
+		stream, err := p.wssDialer.Dial(wssCtx, cfg)
+		if cancelWSS != nil {
+			cancelWSS()
+		}
+		if err == nil {
+			return stream, protocol.TransportWSS, nil
+		}
+
+		// CRITICAL SECURITY GATE (P1-5):
+		// Certificate fingerprint mismatch MUST NEVER fall back to E2EE Relay.
+		// Surface immediately so UI displays the High-Risk Fingerprint Mismatch Blocking Modal.
+		if isNonFallbackSecurityError(err) || relayEndpoint == nil || ctx.Err() != nil {
+			return nil, protocol.TransportWSS, err
+		}
+
+		// Direct WSS failed due to network/timeout/unreachable: transition to PhaseFallbackRelay.
+		var fallbackState HostState
+		p.mu.Lock()
+		if e, ok := p.hosts[host.ID]; ok {
+			e.state.ActiveMode = protocol.TransportRelay
+			e.state.Phase = PhaseFallbackRelay
+			e.state.Host.Connected = false
+			e.state.LastError = nil
+			fallbackState = cloneHostState(e.state)
+		}
+		p.mu.Unlock()
+		p.emitPhaseAndSubscribers(fallbackState)
+
+		relayCfg := cfg
+		relayCfg.PrimaryMode = protocol.TransportRelay
+		relayStream, relayErr := p.relayDialer.Dial(ctx, relayCfg)
+		return relayStream, protocol.TransportRelay, relayErr
+
+	default:
+		return nil, host.Mode, protocol.NewRPCError(
+			protocol.CodeInvalidParams,
+			protocol.ErrInvalidParams,
+			fmt.Sprintf("unsupported transport mode %q", host.Mode),
+			map[string]any{"mode": string(host.Mode)},
+		)
+	}
+}
+
+func isNonFallbackSecurityError(err error) bool {
+	var rpcErr *protocol.RPCError
+	if !errors.As(err, &rpcErr) || rpcErr == nil {
+		return false
+	}
+	switch rpcErr.ErrorCode {
+	case protocol.ErrCertFingerprintMismatch,
+		protocol.ErrRelayE2EEAuthFailed,
+		protocol.ErrUnauthorized,
+		protocol.ErrPairingExpired,
+		protocol.ErrPairingInvalidCode,
+		protocol.ErrAntigravityPrintBlocked:
+		return true
+	default:
+		return false
+	}
+}
+
+func normalizeSecurityOrTransportError(host protocol.HostInfo, err error) *protocol.RPCError {
+	if err == nil {
+		return nil
+	}
+	var rpcErr *protocol.RPCError
+	if errors.As(err, &rpcErr) && rpcErr != nil {
+		cp := cloneRPCError(rpcErr)
+		if cp.ErrorCode == protocol.ErrCertFingerprintMismatch || cp.ErrorCode == protocol.ErrRelayE2EEAuthFailed {
+			if cp.Args == nil {
+				cp.Args = make(map[string]any, 3)
+			}
+			hostLabel := host.Name
+			if hostLabel == "" {
+				hostLabel = host.Address
+			}
+			if hostLabel == "" {
+				hostLabel = host.ID
+			}
+			if v, ok := cp.Args["host"]; !ok || fmt.Sprint(v) == "" {
+				cp.Args["host"] = hostLabel
+			}
+			if _, ok := cp.Args["expected"]; !ok {
+				cp.Args["expected"] = ""
+			}
+			if _, ok := cp.Args["actual"]; !ok {
+				cp.Args["actual"] = ""
+			}
+		}
+		return cp
+	}
+	return protocol.NewRPCError(protocol.CodeInternalError, protocol.ErrInternal, err.Error(), nil)
+}
+
+func connectingPhaseForMode(mode protocol.TransportMode) ConnectionPhase {
+	switch mode {
+	case protocol.TransportLocal:
+		return PhaseConnectingLocal
+	case protocol.TransportSSH:
+		return PhaseConnectingSSH
+	case protocol.TransportWSS:
+		return PhaseConnectingWSS
+	case protocol.TransportRelay:
+		return PhaseFallbackRelay
+	default:
+		return PhaseDisconnected
+	}
+}
+
+func (p *Pool) failHostConnection(hostID string, expectedConn *RPCConn, rpcErr *protocol.RPCError) {
+	var st HostState
+	var updated bool
+
+	p.mu.Lock()
+	if e, ok := p.hosts[hostID]; ok {
+		if expectedConn == nil || e.conn == nil || e.conn == expectedConn {
+			e.conn = nil
+			e.catchingUp = false
+			e.catchupQueue = nil
+			e.state.Phase = PhaseDisconnected
+			e.state.Host.Connected = false
+			e.state.LastError = cloneRPCError(rpcErr)
+			st = cloneHostState(e.state)
+			updated = true
+		}
+	}
+	p.mu.Unlock()
+
+	if updated {
+		p.emitPhaseAndSubscribers(st)
+	}
+}
+
+func (p *Pool) handleUnexpectedDisconnect(hostID string, conn *RPCConn, err error) {
+	var rpcErr *protocol.RPCError
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrClosedPipe) {
+		p.mu.RLock()
+		var host protocol.HostInfo
+		if e, ok := p.hosts[hostID]; ok {
+			host = e.state.Host
+		}
+		p.mu.RUnlock()
+		rpcErr = normalizeSecurityOrTransportError(host, err)
+	}
+
+	var st HostState
+	var updated bool
+	var orphanPTYs []*PTYConn
+
+	p.mu.Lock()
+	if e, ok := p.hosts[hostID]; ok && e.conn == conn {
+		e.conn = nil
+		e.catchingUp = false
+		e.catchupQueue = nil
+		e.state.Phase = PhaseDisconnected
+		e.state.Host.Connected = false
+		e.state.LastError = rpcErr
+		st = cloneHostState(e.state)
+		updated = true
+		for _, pty := range e.ptys {
+			orphanPTYs = append(orphanPTYs, pty)
+		}
+		clear(e.ptys)
+	}
+	p.mu.Unlock()
+
+	for _, pty := range orphanPTYs {
+		pty.markEOF()
+	}
+	if updated {
+		p.emitPhaseAndSubscribers(st)
+	}
+}
+
+func (p *Pool) handleNotification(hostID string, conn *RPCConn, method string, params json.RawMessage) {
+	switch method {
+	case protocol.NotifyEvent:
+		events, err := decodePushedEvents(params)
+		if err != nil || len(events) == 0 {
+			return
+		}
+		var delivered []protocol.EventEnvelope
+		p.mu.Lock()
+		e, ok := p.hosts[hostID]
+		if !ok || e.conn != conn {
+			p.mu.Unlock()
+			return
+		}
+		if e.catchingUp {
+			e.catchupQueue = append(e.catchupQueue, events...)
+			p.mu.Unlock()
+			return
+		}
+		for _, ev := range events {
+			if ev.Seq <= e.localLastSeq {
+				continue
+			}
+			p.proj.applyEvent(hostID, ev)
+			e.localLastSeq = ev.Seq
+			e.state.SyncLocalSeq = ev.Seq
+			if ev.Seq > e.state.SyncTargetSeq {
+				e.state.SyncTargetSeq = ev.Seq
+			}
+			delivered = append(delivered, ev)
+		}
+		p.mu.Unlock()
+
+		if len(delivered) > 0 {
+			for _, ev := range delivered {
+				if p.opts.OnEvent != nil {
+					p.opts.OnEvent(hostID, ev)
+				}
+			}
+			p.notifySubscribers()
+		}
+
+	case protocol.NotifyPTYExit:
+		var exit PTYExitNotification
+		if err := json.Unmarshal(params, &exit); err != nil || exit.PTYID == "" {
+			return
+		}
+		p.mu.RLock()
+		var pty *PTYConn
+		if e, ok := p.hosts[hostID]; ok && e.conn == conn {
+			pty = e.ptys[exit.PTYID]
+		}
+		p.mu.RUnlock()
+		if pty != nil {
+			pty.handleExit(exit.ExitCode)
+		}
+
+	case "pty.output", "pty.data":
+		ptyID, data, ok := decodePTYRPCOutput(params)
+		if !ok {
+			return
+		}
+		p.mu.RLock()
+		var pty *PTYConn
+		if e, exists := p.hosts[hostID]; exists && e.conn == conn {
+			pty = e.ptys[ptyID]
+		}
+		p.mu.RUnlock()
+		if pty != nil {
+			pty.deliverOutput(data)
+		}
+
+	case protocol.NotifyHeartbeat:
+		// Heartbeat observed; transport stream remains healthy.
+	}
+}
+
+// DisconnectHost cleanly closes the active connection for hostID while retaining its
+// host registration and projected state.
+func (p *Pool) DisconnectHost(hostID string) error {
+	p.mu.Lock()
+	e, ok := p.hosts[hostID]
+	if !ok {
+		p.mu.Unlock()
+		return protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrInvalidParams, "unknown host", map[string]any{"host_id": hostID})
+	}
+	conn := e.conn
+	e.conn = nil
+	e.catchingUp = false
+	e.catchupQueue = nil
+	e.state.Phase = PhaseDisconnected
+	e.state.Host.Connected = false
+	st := cloneHostState(e.state)
+
+	ptys := make([]*PTYConn, 0, len(e.ptys))
+	for _, pty := range e.ptys {
+		ptys = append(ptys, pty)
+	}
+	clear(e.ptys)
+	p.mu.Unlock()
+
+	for _, pty := range ptys {
+		_ = pty.Close()
+	}
+	var err error
+	if conn != nil {
+		err = conn.Close()
+	}
+	p.emitPhaseAndSubscribers(st)
+	return err
+}
+
+// RemoveHost disconnects and removes hostID from the pool.
+func (p *Pool) RemoveHost(hostID string) error {
+	_ = p.DisconnectHost(hostID)
+	p.mu.Lock()
+	delete(p.hosts, hostID)
+	for i, id := range p.hostOrder {
+		if id == hostID {
+			p.hostOrder = append(p.hostOrder[:i], p.hostOrder[i+1:]...)
+			break
+		}
+	}
+	p.mu.Unlock()
+	p.notifySubscribers()
+	return nil
+}
+
+// Close shuts down all active host and PTY connections in the pool.
+func (p *Pool) Close() error {
+	p.mu.RLock()
+	ids := append([]string(nil), p.hostOrder...)
+	p.mu.RUnlock()
+
+	var errs []error
+	for _, id := range ids {
+		if err := p.DisconnectHost(id); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (p *Pool) activeConn(hostID string) (*RPCConn, error) {
+	p.mu.RLock()
+	e, ok := p.hosts[hostID]
+	var conn *RPCConn
+	if ok {
+		conn = e.conn
+	}
+	p.mu.RUnlock()
+
+	if !ok {
+		return nil, protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrInvalidParams, "unknown host", map[string]any{"host_id": hostID})
+	}
+	if conn == nil {
+		return nil, protocol.NewRPCError(protocol.CodeRelayError, protocol.ErrRelayUnreachable, "host is disconnected", map[string]any{"host_id": hostID})
+	}
+	return conn, nil
+}
+
+func (p *Pool) collectHostStatesLocked() []HostState {
+	out := make([]HostState, 0, len(p.hostOrder))
+	for _, id := range p.hostOrder {
+		if e, ok := p.hosts[id]; ok {
+			out = append(out, e.state)
+		}
+	}
+	return out
+}
+
+// -----------------------------------------------------------------------------
+// Typed JSON-RPC 2.0 Wrappers
+// -----------------------------------------------------------------------------
+
+// ListProjects fetches all projects tracked on hostID and updates projected state.
+func (p *Pool) ListProjects(ctx context.Context, hostID string) ([]protocol.Project, error) {
+	conn, err := p.activeConn(hostID)
+	if err != nil {
+		return nil, err
+	}
+	var raw json.RawMessage
+	if err := conn.Call(ctx, protocol.MethodProjectList, map[string]any{}, &raw); err != nil {
+		return nil, err
+	}
+	list, err := decodeSliceOrWrapped[protocol.Project](raw, "projects")
+	if err != nil {
+		return nil, err
+	}
+
+	p.mu.Lock()
+	for pid, existing := range p.proj.projects {
+		if existing.HostID == hostID {
+			delete(p.proj.projects, pid)
+		}
+	}
+	for i := range list {
+		if list[i].HostID == "" {
+			list[i].HostID = hostID
+		}
+		p.proj.projects[list[i].ID] = list[i]
+	}
+	p.mu.Unlock()
+	p.notifySubscribers()
+	return list, nil
+}
+
+// OpenProject opens or registers a repository root path on hostID.
+func (p *Pool) OpenProject(ctx context.Context, hostID, rootPath, name string) (protocol.Project, error) {
+	conn, err := p.activeConn(hostID)
+	if err != nil {
+		return protocol.Project{}, err
+	}
+	var raw json.RawMessage
+	params := map[string]any{
+		"root_path": rootPath,
+		"path":      rootPath,
+	}
+	if strings.TrimSpace(name) != "" {
+		params["name"] = strings.TrimSpace(name)
+	}
+	if err := conn.Call(ctx, protocol.MethodProjectOpen, params, &raw); err != nil {
+		return protocol.Project{}, err
+	}
+	var proj protocol.Project
+	if err := decodeSingleOrWrapped(raw, "project", &proj); err != nil {
+		return protocol.Project{}, err
+	}
+	if proj.HostID == "" {
+		proj.HostID = hostID
+	}
+	if proj.ID != "" {
+		p.mu.Lock()
+		p.proj.projects[proj.ID] = proj
+		p.mu.Unlock()
+		p.notifySubscribers()
+	}
+	return proj, nil
+}
+
+// RemoveProject removes projectID from hostID.
+func (p *Pool) RemoveProject(ctx context.Context, hostID, projectID string) error {
+	conn, err := p.activeConn(hostID)
+	if err != nil {
+		return err
+	}
+	if err := conn.Call(ctx, protocol.MethodProjectRemove, map[string]any{
+		"project_id": projectID,
+		"id":         projectID,
+	}, nil); err != nil {
+		return err
+	}
+	p.mu.Lock()
+	delete(p.proj.projects, projectID)
+	delete(p.proj.worktrees, projectID)
+	p.mu.Unlock()
+	p.notifySubscribers()
+	return nil
+}
+
+// ListWorktrees fetches Git worktrees belonging to projectID on hostID.
+func (p *Pool) ListWorktrees(ctx context.Context, hostID, projectID string) ([]protocol.WorktreeInfo, error) {
+	conn, err := p.activeConn(hostID)
+	if err != nil {
+		return nil, err
+	}
+	var raw json.RawMessage
+	if err := conn.Call(ctx, protocol.MethodWorktreeList, map[string]any{
+		"project_id": projectID,
+	}, &raw); err != nil {
+		return nil, err
+	}
+	list, err := decodeSliceOrWrapped[protocol.WorktreeInfo](raw, "worktrees")
+	if err != nil {
+		return nil, err
+	}
+
+	p.mu.Lock()
+	p.proj.worktrees[projectID] = list
+	p.mu.Unlock()
+	p.notifySubscribers()
+	return list, nil
+}
+
+// CreateWorktree creates a new isolated Git worktree on hostID.
+func (p *Pool) CreateWorktree(ctx context.Context, hostID string, params CreateWorktreeParams) (protocol.WorktreeInfo, error) {
+	conn, err := p.activeConn(hostID)
+	if err != nil {
+		return protocol.WorktreeInfo{}, err
+	}
+	if strings.TrimSpace(params.WorktreeDir) == "" && strings.TrimSpace(params.Path) != "" {
+		params.WorktreeDir = strings.TrimSpace(params.Path)
+	}
+	if strings.TrimSpace(params.BaseRef) == "" && strings.TrimSpace(params.BaseBranch) != "" {
+		params.BaseRef = strings.TrimSpace(params.BaseBranch)
+	}
+	var raw json.RawMessage
+	if err := conn.Call(ctx, protocol.MethodWorktreeCreate, params, &raw); err != nil {
+		return protocol.WorktreeInfo{}, err
+	}
+	var wt protocol.WorktreeInfo
+	if err := decodeSingleOrWrapped(raw, "worktree", &wt); err != nil {
+		return protocol.WorktreeInfo{}, err
+	}
+	if wt.ProjectID == "" {
+		wt.ProjectID = params.ProjectID
+	}
+	if wt.ProjectID != "" && wt.ID != "" {
+		p.mu.Lock()
+		list := p.proj.worktrees[wt.ProjectID]
+		replaced := false
+		for i := range list {
+			if list[i].ID == wt.ID {
+				list[i] = wt
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			list = append(list, wt)
+		}
+		p.proj.worktrees[wt.ProjectID] = list
+		p.mu.Unlock()
+		p.notifySubscribers()
+	}
+	return wt, nil
+}
+
+// DiffWorktree fetches the unified patch diff for worktreeID on hostID.
+func (p *Pool) DiffWorktree(ctx context.Context, hostID, worktreeID string) (protocol.DiffUpdatedPayload, error) {
+	conn, err := p.activeConn(hostID)
+	if err != nil {
+		return protocol.DiffUpdatedPayload{}, err
+	}
+	var diff protocol.DiffUpdatedPayload
+	if err := conn.Call(ctx, protocol.MethodWorktreeDiff, map[string]any{
+		"worktree_id": worktreeID,
+	}, &diff); err != nil {
+		return protocol.DiffUpdatedPayload{}, err
+	}
+	if diff.WorktreeID == "" {
+		diff.WorktreeID = worktreeID
+	}
+	p.mu.Lock()
+	p.proj.diffs[worktreeID] = diff
+	for sid, sess := range p.proj.sessions {
+		if sess.HostID == hostID && sess.WorktreeID == worktreeID {
+			p.proj.diffs[sid] = diff
+		}
+	}
+	p.mu.Unlock()
+	p.notifySubscribers()
+	return diff, nil
+}
+
+// ApplyHunk applies a unified patch hunk forward to worktreeID on hostID.
+func (p *Pool) ApplyHunk(ctx context.Context, hostID, worktreeID, patch string) error {
+	conn, err := p.activeConn(hostID)
+	if err != nil {
+		return err
+	}
+	return conn.Call(ctx, protocol.MethodWorktreeApplyHunk, map[string]any{
+		"worktree_id": worktreeID,
+		"patch":       patch,
+	}, nil)
+}
+
+// RevertHunk reverse-applies (reverts) a unified patch hunk on worktreeID.
+func (p *Pool) RevertHunk(ctx context.Context, hostID, worktreeID, patch string) error {
+	conn, err := p.activeConn(hostID)
+	if err != nil {
+		return err
+	}
+	return conn.Call(ctx, protocol.MethodWorktreeRevertHunk, map[string]any{
+		"worktree_id": worktreeID,
+		"patch":       patch,
+	}, nil)
+}
+
+// MergeWorktree performs a linear squash or rebase+fast-forward merge on hostID.
+func (p *Pool) MergeWorktree(ctx context.Context, hostID string, params MergeWorktreeParams) error {
+	conn, err := p.activeConn(hostID)
+	if err != nil {
+		return err
+	}
+	return conn.Call(ctx, protocol.MethodWorktreeMerge, params, nil)
+}
+
+// RemoveWorktree removes worktreeID (and optionally deletes its branch) on hostID.
+func (p *Pool) RemoveWorktree(ctx context.Context, hostID, projectID, worktreeID string, deleteBranch bool) error {
+	conn, err := p.activeConn(hostID)
+	if err != nil {
+		return err
+	}
+	if err := conn.Call(ctx, protocol.MethodWorktreeRemove, map[string]any{
+		"project_id":    projectID,
+		"worktree_id":   worktreeID,
+		"delete_branch": deleteBranch,
+	}, nil); err != nil {
+		return err
+	}
+	p.mu.Lock()
+	if list, ok := p.proj.worktrees[projectID]; ok {
+		for i := range list {
+			if list[i].ID == worktreeID {
+				p.proj.worktrees[projectID] = append(list[:i], list[i+1:]...)
+				break
+			}
+		}
+	}
+	delete(p.proj.diffs, worktreeID)
+	p.mu.Unlock()
+	p.notifySubscribers()
+	return nil
+}
+
+// ListSessions lists sessions on hostID (optionally scoped to projectID).
+func (p *Pool) ListSessions(ctx context.Context, hostID, projectID string, includeArchived bool) ([]protocol.Session, error) {
+	conn, err := p.activeConn(hostID)
+	if err != nil {
+		return nil, err
+	}
+	var raw json.RawMessage
+	if err := conn.Call(ctx, protocol.MethodSessionList, map[string]any{
+		"project_id":       projectID,
+		"include_archived": includeArchived,
+	}, &raw); err != nil {
+		return nil, err
+	}
+	list, err := decodeSliceOrWrapped[protocol.Session](raw, "sessions")
+	if err != nil {
+		return nil, err
+	}
+
+	p.mu.Lock()
+	for i := range list {
+		if list[i].HostID == "" {
+			list[i].HostID = hostID
+		}
+		p.proj.sessions[list[i].ID] = list[i]
+		p.proj.ensureTimeline(list[i].ID)
+	}
+	p.mu.Unlock()
+	p.notifySubscribers()
+	return list, nil
+}
+
+// CreateSession creates a new orchestrated agent session on hostID.
+func (p *Pool) CreateSession(ctx context.Context, hostID string, params protocol.CreateSessionParams) (protocol.Session, error) {
+	conn, err := p.activeConn(hostID)
+	if err != nil {
+		return protocol.Session{}, err
+	}
+	var raw json.RawMessage
+	if err := conn.Call(ctx, protocol.MethodSessionCreate, params, &raw); err != nil {
+		return protocol.Session{}, err
+	}
+	var sess protocol.Session
+	if err := decodeSingleOrWrapped(raw, "session", &sess); err != nil {
+		return protocol.Session{}, err
+	}
+	if sess.HostID == "" {
+		sess.HostID = hostID
+	}
+	if sess.ID != "" {
+		p.mu.Lock()
+		p.proj.sessions[sess.ID] = sess
+		p.proj.ensureTimeline(sess.ID)
+		p.mu.Unlock()
+		p.notifySubscribers()
+	}
+	return sess, nil
+}
+
+// GetSession retrieves a session record by sessionID on hostID.
+func (p *Pool) GetSession(ctx context.Context, hostID, sessionID string) (protocol.Session, error) {
+	conn, err := p.activeConn(hostID)
+	if err != nil {
+		return protocol.Session{}, err
+	}
+	var raw json.RawMessage
+	if err := conn.Call(ctx, protocol.MethodSessionGet, map[string]any{
+		"session_id": sessionID,
+		"id":         sessionID,
+	}, &raw); err != nil {
+		return protocol.Session{}, err
+	}
+	var sess protocol.Session
+	if err := decodeSingleOrWrapped(raw, "session", &sess); err != nil {
+		return protocol.Session{}, err
+	}
+	if sess.HostID == "" {
+		sess.HostID = hostID
+	}
+	if sess.ID != "" {
+		p.mu.Lock()
+		p.proj.sessions[sess.ID] = sess
+		p.proj.ensureTimeline(sess.ID)
+		p.mu.Unlock()
+		p.notifySubscribers()
+	}
+	return sess, nil
+}
+
+// GetSessionDigest fetches a compact SessionDigest for sidebar/mobile views.
+func (p *Pool) GetSessionDigest(ctx context.Context, hostID, sessionID string) (protocol.SessionDigest, error) {
+	conn, err := p.activeConn(hostID)
+	if err != nil {
+		return protocol.SessionDigest{}, err
+	}
+	var raw json.RawMessage
+	if err := conn.Call(ctx, protocol.MethodSessionDigest, map[string]any{
+		"session_id": sessionID,
+	}, &raw); err != nil {
+		return protocol.SessionDigest{}, err
+	}
+	var digest protocol.SessionDigest
+	if err := decodeSingleOrWrapped(raw, "digest", &digest); err != nil {
+		return protocol.SessionDigest{}, err
+	}
+	return digest, nil
+}
+
+// RenameSession updates a session's display title on hostID.
+func (p *Pool) RenameSession(ctx context.Context, hostID, sessionID, title string) (protocol.Session, error) {
+	conn, err := p.activeConn(hostID)
+	if err != nil {
+		return protocol.Session{}, err
+	}
+	var raw json.RawMessage
+	if err := conn.Call(ctx, protocol.MethodSessionRename, map[string]any{
+		"session_id": sessionID,
+		"title":      title,
+	}, &raw); err != nil {
+		return protocol.Session{}, err
+	}
+	var sess protocol.Session
+	_ = decodeSingleOrWrapped(raw, "session", &sess)
+
+	p.mu.Lock()
+	if sess.ID != "" {
+		if sess.HostID == "" {
+			sess.HostID = hostID
+		}
+		p.proj.sessions[sess.ID] = sess
+	} else if existing, ok := p.proj.sessions[sessionID]; ok {
+		existing.Title = title
+		p.proj.sessions[sessionID] = existing
+		sess = existing
+	}
+	p.mu.Unlock()
+	p.notifySubscribers()
+	return sess, nil
+}
+
+// ArchiveSession archives or unarchives sessionID on hostID.
+func (p *Pool) ArchiveSession(ctx context.Context, hostID, sessionID string, archived bool) error {
+	conn, err := p.activeConn(hostID)
+	if err != nil {
+		return err
+	}
+	if err := conn.Call(ctx, protocol.MethodSessionArchive, map[string]any{
+		"session_id": sessionID,
+		"archived":   archived,
+	}, nil); err != nil {
+		return err
+	}
+	if archived {
+		p.mu.Lock()
+		delete(p.proj.sessions, sessionID)
+		p.mu.Unlock()
+		p.notifySubscribers()
+	}
+	return nil
+}
+
+// ForkSession forks an existing session onto the same or a new worktree.
+func (p *Pool) ForkSession(ctx context.Context, hostID, sessionID, title, worktreeID string) (protocol.Session, error) {
+	conn, err := p.activeConn(hostID)
+	if err != nil {
+		return protocol.Session{}, err
+	}
+	params := map[string]any{
+		"session_id": sessionID,
+	}
+	if strings.TrimSpace(title) != "" {
+		params["title"] = strings.TrimSpace(title)
+	}
+	if strings.TrimSpace(worktreeID) != "" {
+		params["worktree_id"] = strings.TrimSpace(worktreeID)
+	}
+	var raw json.RawMessage
+	if err := conn.Call(ctx, protocol.MethodSessionFork, params, &raw); err != nil {
+		return protocol.Session{}, err
+	}
+	var sess protocol.Session
+	if err := decodeSingleOrWrapped(raw, "session", &sess); err != nil {
+		return protocol.Session{}, err
+	}
+	if sess.HostID == "" {
+		sess.HostID = hostID
+	}
+	if sess.ID != "" {
+		p.mu.Lock()
+		p.proj.sessions[sess.ID] = sess
+		p.proj.ensureTimeline(sess.ID)
+		p.mu.Unlock()
+		p.notifySubscribers()
+	}
+	return sess, nil
+}
+
+// SetSessionModel switches the active model for sessionID on hostID.
+func (p *Pool) SetSessionModel(ctx context.Context, hostID, sessionID, model string) error {
+	conn, err := p.activeConn(hostID)
+	if err != nil {
+		return err
+	}
+	if err := conn.Call(ctx, protocol.MethodSessionSetModel, map[string]any{
+		"session_id": sessionID,
+		"model":      model,
+	}, nil); err != nil {
+		return err
+	}
+	p.mu.Lock()
+	if s, ok := p.proj.sessions[sessionID]; ok {
+		s.Model = model
+		p.proj.sessions[sessionID] = s
+	}
+	p.mu.Unlock()
+	p.notifySubscribers()
+	return nil
+}
+
+// SetSessionAccessMode updates the autonomy AccessMode for sessionID on hostID.
+func (p *Pool) SetSessionAccessMode(ctx context.Context, hostID, sessionID string, mode protocol.AccessMode) error {
+	conn, err := p.activeConn(hostID)
+	if err != nil {
+		return err
+	}
+	if err := conn.Call(ctx, protocol.MethodSessionSetAccessMode, map[string]any{
+		"session_id":  sessionID,
+		"access_mode": mode,
+	}, nil); err != nil {
+		return err
+	}
+	p.mu.Lock()
+	if s, ok := p.proj.sessions[sessionID]; ok {
+		s.AccessMode = mode
+		p.proj.sessions[sessionID] = s
+	}
+	p.mu.Unlock()
+	p.notifySubscribers()
+	return nil
+}
+
+// StartTurn inserts an OptimisticMessage immediately into projected timeline state,
+// sends `turn.start` with `client_msg_id`, and returns the effective `clientMsgID`.
+func (p *Pool) StartTurn(
+	ctx context.Context,
+	hostID string,
+	params protocol.StartTurnParams,
+	clientMsgID string,
+) (string, error) {
+	if strings.TrimSpace(params.SessionID) == "" {
+		return "", protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "session_id must not be empty", nil)
+	}
+	msgID := strings.TrimSpace(clientMsgID)
+	if msgID == "" {
+		msgID = generateClientMsgID()
+	}
+
+	paramsCopy := params
+	p.mu.Lock()
+	e, ok := p.hosts[hostID]
+	if !ok {
+		p.mu.Unlock()
+		return "", protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrInvalidParams, "unknown host", map[string]any{"host_id": hostID})
+	}
+	conn := e.conn
+	epoch := e.liveEpoch
+	p.proj.putOptimistic(&optimisticRecord{
+		hostID:    hostID,
+		liveEpoch: epoch,
+		msg: OptimisticMessage{
+			ClientMsgID:    msgID,
+			SessionID:      params.SessionID,
+			Kind:           OptimisticKindTurnStart,
+			Text:           params.Prompt,
+			CreatedAt:      time.Now().UTC(),
+			DeliveryFailed: false,
+		},
+		startParams: &paramsCopy,
+	})
+	p.mu.Unlock()
+	p.notifySubscribers()
+
+	if conn == nil {
+		return msgID, protocol.NewRPCError(protocol.CodeRelayError, protocol.ErrRelayUnreachable, "host is disconnected", map[string]any{"host_id": hostID})
+	}
+
+	err := conn.Call(ctx, protocol.MethodTurnStart, wireStartTurnParams{
+		StartTurnParams: params,
+		ClientMsgID:     msgID,
+	}, nil)
+	if err != nil {
+		// Deterministic server-side RPCError marks DeliveryFailed immediately;
+		// transport drop / timeout leaves DeliveryFailed pending until after_seq catch-up confirms.
+		var rpcErr *protocol.RPCError
+		if errors.As(err, &rpcErr) && rpcErr != nil {
+			p.mu.Lock()
+			changed := p.proj.setOptimisticFailed(msgID, true)
+			p.mu.Unlock()
+			if changed {
+				p.notifySubscribers()
+			}
+		}
+		return msgID, err
+	}
+	return msgID, nil
+}
+
+// SteerTurn inserts an OptimisticMessage immediately into projected timeline state,
+// sends `turn.steer` with `client_msg_id`, and returns the effective `clientMsgID`.
+func (p *Pool) SteerTurn(
+	ctx context.Context,
+	hostID string,
+	params protocol.SteerTurnParams,
+	clientMsgID string,
+) (string, error) {
+	if strings.TrimSpace(params.SessionID) == "" {
+		return "", protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "session_id must not be empty", nil)
+	}
+	msgID := strings.TrimSpace(clientMsgID)
+	if msgID == "" {
+		msgID = generateClientMsgID()
+	}
+
+	paramsCopy := params
+	p.mu.Lock()
+	e, ok := p.hosts[hostID]
+	if !ok {
+		p.mu.Unlock()
+		return "", protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrInvalidParams, "unknown host", map[string]any{"host_id": hostID})
+	}
+	conn := e.conn
+	epoch := e.liveEpoch
+	p.proj.putOptimistic(&optimisticRecord{
+		hostID:    hostID,
+		liveEpoch: epoch,
+		msg: OptimisticMessage{
+			ClientMsgID:    msgID,
+			SessionID:      params.SessionID,
+			Kind:           OptimisticKindTurnSteer,
+			Text:           params.Instruction,
+			CreatedAt:      time.Now().UTC(),
+			DeliveryFailed: false,
+		},
+		steerParams: &paramsCopy,
+	})
+	p.mu.Unlock()
+	p.notifySubscribers()
+
+	if conn == nil {
+		return msgID, protocol.NewRPCError(protocol.CodeRelayError, protocol.ErrRelayUnreachable, "host is disconnected", map[string]any{"host_id": hostID})
+	}
+
+	err := conn.Call(ctx, protocol.MethodTurnSteer, wireSteerTurnParams{
+		SteerTurnParams: params,
+		ClientMsgID:     msgID,
+	}, nil)
+	if err != nil {
+		var rpcErr *protocol.RPCError
+		if errors.As(err, &rpcErr) && rpcErr != nil {
+			p.mu.Lock()
+			changed := p.proj.setOptimisticFailed(msgID, true)
+			p.mu.Unlock()
+			if changed {
+				p.notifySubscribers()
+			}
+		}
+		return msgID, err
+	}
+	return msgID, nil
+}
+
+// RetryOptimistic re-sends an unconfirmed or failed OptimisticMessage using its
+// original `client_msg_id` (`[! 未送达 · 点击重发]` — P1-6).
+func (p *Pool) RetryOptimistic(ctx context.Context, clientMsgID string) error {
+	id := strings.TrimSpace(clientMsgID)
+	p.mu.RLock()
+	rec, ok := p.proj.optimistic[id]
+	var hostID string
+	var startCopy *protocol.StartTurnParams
+	var steerCopy *protocol.SteerTurnParams
+	if ok && rec != nil {
+		hostID = rec.hostID
+		if rec.startParams != nil {
+			cp := *rec.startParams
+			startCopy = &cp
+		}
+		if rec.steerParams != nil {
+			cp := *rec.steerParams
+			steerCopy = &cp
+		}
+	}
+	p.mu.RUnlock()
+
+	if !ok {
+		return protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrInvalidParams, "optimistic message not found", map[string]any{"client_msg_id": id})
+	}
+	if startCopy != nil {
+		_, err := p.StartTurn(ctx, hostID, *startCopy, id)
+		return err
+	}
+	if steerCopy != nil {
+		_, err := p.SteerTurn(ctx, hostID, *steerCopy, id)
+		return err
+	}
+	return errors.New("client: optimistic record missing turn parameters")
+}
+
+// CancelTurn requests cancellation of an active turn on hostID.
+func (p *Pool) CancelTurn(ctx context.Context, hostID, sessionID, turnID string) error {
+	conn, err := p.activeConn(hostID)
+	if err != nil {
+		return err
+	}
+	return conn.Call(ctx, protocol.MethodTurnCancel, map[string]any{
+		"session_id": sessionID,
+		"turn_id":    turnID,
+	}, nil)
+}
+
+// SubmitAnnotations sends inline Diff review notes back into sessionID on hostID.
+func (p *Pool) SubmitAnnotations(ctx context.Context, hostID string, params protocol.SubmitAnnotationsParams) error {
+	conn, err := p.activeConn(hostID)
+	if err != nil {
+		return err
+	}
+	return conn.Call(ctx, protocol.MethodTurnSubmitAnnotations, params, nil)
+}
+
+// ListApprovals fetches pending ApprovalRequests on hostID (optionally filtered by sessionID)
+// and synchronizes them into projected Approvals.
+func (p *Pool) ListApprovals(ctx context.Context, hostID, sessionID string) ([]protocol.ApprovalRequest, error) {
+	conn, err := p.activeConn(hostID)
+	if err != nil {
+		return nil, err
+	}
+	var raw json.RawMessage
+	if err := conn.Call(ctx, protocol.MethodApprovalList, map[string]any{
+		"session_id": sessionID,
+	}, &raw); err != nil {
+		return nil, err
+	}
+	list, err := decodeSliceOrWrapped[protocol.ApprovalRequest](raw, "approvals")
+	if err != nil {
+		return nil, err
+	}
+
+	p.mu.Lock()
+	if sessionID != "" {
+		if len(list) == 0 {
+			delete(p.proj.approvals, sessionID)
+		} else {
+			p.proj.approvals[sessionID] = list
+		}
+	} else {
+		for _, req := range list {
+			if req.SessionID == "" {
+				continue
+			}
+			cur := p.proj.approvals[req.SessionID]
+			replaced := false
+			for i := range cur {
+				if cur[i].ApprovalID == req.ApprovalID {
+					cur[i] = req
+					replaced = true
+					break
+				}
+			}
+			if !replaced {
+				cur = append(cur, req)
+			}
+			p.proj.approvals[req.SessionID] = cur
+		}
+	}
+	p.mu.Unlock()
+	p.notifySubscribers()
+	return list, nil
+}
+
+// RespondApproval resolves a pending ApprovalRequest on hostID, enforcing the P1-6
+// sync gate so stale approvals cannot be clicked while PhaseSyncingSeq is active.
+func (p *Pool) RespondApproval(ctx context.Context, hostID string, params protocol.RespondApprovalParams) error {
+	if p.IsSyncing(hostID) {
+		return protocol.NewRPCError(
+			protocol.CodeConflict,
+			protocol.ErrSessionBusy,
+			"host is syncing missed events; approval response temporarily disabled",
+			map[string]any{"host_id": hostID},
+		)
+	}
+	conn, err := p.activeConn(hostID)
+	if err != nil {
+		return err
+	}
+	if err := conn.Call(ctx, protocol.MethodApprovalRespond, params, nil); err != nil {
+		return err
+	}
+	p.mu.Lock()
+	p.proj.removeApprovalByID(params.SessionID, params.ApprovalID)
+	p.mu.Unlock()
+	p.notifySubscribers()
+	return nil
+}
+
+// CreatePairInvite requests a new 5-minute PairingBundle (`SKN-XXXX-XXXX` + QR payload) from hostID.
+func (p *Pool) CreatePairInvite(ctx context.Context, hostID string) (protocol.PairingBundle, error) {
+	conn, err := p.activeConn(hostID)
+	if err != nil {
+		return protocol.PairingBundle{}, err
+	}
+	var raw json.RawMessage
+	if err := conn.Call(ctx, MethodAuthPairInvite, map[string]any{}, &raw); err != nil {
+		return protocol.PairingBundle{}, err
+	}
+	var bundle protocol.PairingBundle
+	if err := decodeSingleOrWrapped(raw, "bundle", &bundle); err != nil {
+		return protocol.PairingBundle{}, err
+	}
+	return bundle, nil
+}
+
+// ListPairedClients lists issued remote device tokens on hostID.
+func (p *Pool) ListPairedClients(ctx context.Context, hostID string) ([]pairmodel.PairedClient, error) {
+	conn, err := p.activeConn(hostID)
+	if err != nil {
+		return nil, err
+	}
+	var raw json.RawMessage
+	err = conn.Call(ctx, MethodAuthPairedList, map[string]any{}, &raw)
+	for _, fallback := range []string{"auth.pair_list", "auth.paired_clients"} {
+		if !isMethodNotFound(err) {
+			break
+		}
+		err = conn.Call(ctx, fallback, map[string]any{}, &raw)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return decodeSliceOrWrapped[pairmodel.PairedClient](raw, "clients")
+}
+
+// RevokePairedClient revokes a paired device credential by ID on hostID.
+func (p *Pool) RevokePairedClient(ctx context.Context, hostID, clientID string) error {
+	conn, err := p.activeConn(hostID)
+	if err != nil {
+		return err
+	}
+	params := map[string]any{
+		"id":        clientID,
+		"client_id": clientID,
+	}
+	err = conn.Call(ctx, MethodAuthPairedRevoke, params, nil)
+	for _, fallback := range []string{"auth.pair_revoke", "auth.revoke_client"} {
+		if !isMethodNotFound(err) {
+			break
+		}
+		err = conn.Call(ctx, fallback, params, nil)
+	}
+	return err
+}
+
+// OpenPTY opens an escape-hatch PTY session on hostID and returns a *PTYConn
+// implementing io.ReadWriteCloser + Resize(cols, rows uint16) error.
+func (p *Pool) OpenPTY(ctx context.Context, hostID string, params protocol.PTYOpenParams) (*PTYConn, error) {
+	p.mu.RLock()
+	e, ok := p.hosts[hostID]
+	var (
+		conn       *RPCConn
+		host       protocol.HostInfo
+		activeMode protocol.TransportMode
+		token      string
+	)
+	if ok {
+		conn = e.conn
+		host = e.state.Host
+		activeMode = e.state.ActiveMode
+		token = e.token
+	}
+	p.mu.RUnlock()
+
+	if !ok {
+		return nil, protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrInvalidParams, "unknown host", map[string]any{"host_id": hostID})
+	}
+	if conn == nil {
+		return nil, protocol.NewRPCError(protocol.CodeRelayError, protocol.ErrRelayUnreachable, "host is disconnected", map[string]any{"host_id": hostID})
+	}
+
+	var openRes protocol.PTYOpenResult
+	if err := conn.Call(ctx, protocol.MethodPTYOpen, params, &openRes); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(openRes.PTYID) == "" {
+		return nil, errors.New("client: pty.open returned empty pty_id")
+	}
+
+	var wsConn *websocket.Conn
+	if strings.TrimSpace(openRes.WSPath) != "" &&
+		(activeMode == protocol.TransportLocal || activeMode == protocol.TransportWSS) {
+		dialed, err := dialPTYWebSocket(ctx, host, activeMode, token, openRes.WSPath)
+		if err != nil {
+			return nil, err
+		}
+		wsConn = dialed
+	}
+
+	pty := newPTYConn(openRes.PTYID, conn, wsConn, func() {
+		p.mu.Lock()
+		if entry, exists := p.hosts[hostID]; exists {
+			delete(entry.ptys, openRes.PTYID)
+		}
+		p.mu.Unlock()
+	})
+
+	p.mu.Lock()
+	if entry, exists := p.hosts[hostID]; exists && entry.conn == conn {
+		entry.ptys[openRes.PTYID] = pty
+	}
+	p.mu.Unlock()
+
+	return pty, nil
+}
+
+func isMethodNotFound(err error) bool {
+	var rpcErr *protocol.RPCError
+	if !errors.As(err, &rpcErr) || rpcErr == nil {
+		return false
+	}
+	return rpcErr.Code == protocol.CodeMethodNotFound || rpcErr.ErrorCode == protocol.ErrMethodNotFound
+}
+
+func generateClientMsgID() string {
+	var b [12]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Sprintf("cmsg-%d", time.Now().UnixNano())
+	}
+	return "cmsg-" + hex.EncodeToString(b[:])
+}

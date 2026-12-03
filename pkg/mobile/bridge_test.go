@@ -1,26 +1,77 @@
 package mobile_test
 
 import (
+	"context"
+	"crypto/tls"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/xinghe98/skein/internal/relay"
+	"github.com/xinghe98/skein/internal/transport"
 	"github.com/xinghe98/skein/pkg/mobile"
 	"github.com/xinghe98/skein/pkg/protocol"
 )
 
-type captureListener struct {
-	lastHost string
-	lastMode string
+type phaseRecord struct {
+	HostID      string
+	Mode        string
+	Phase       string
+	Connected   bool
+	ErrCode     string
+	ErrArgsJSON string
 }
 
-func (l *captureListener) OnEventJSON(string, int64, string) {}
-func (l *captureListener) OnConnectionState(hostID, mode string, _ bool, _ string) {
+type captureListener struct {
+	mu          sync.Mutex
+	lastHost    string
+	lastMode    string
+	lastConn    bool
+	lastErrCode string
+	events      []string
+	phases      []phaseRecord
+}
+
+func (l *captureListener) OnEventJSON(_ string, _ int64, eventJSON string) {
+	l.mu.Lock()
+	l.events = append(l.events, eventJSON)
+	l.mu.Unlock()
+}
+
+func (l *captureListener) OnConnectionState(hostID, mode string, connected bool, errCode string) {
+	l.mu.Lock()
 	l.lastHost = hostID
 	l.lastMode = mode
+	l.lastConn = connected
+	l.lastErrCode = errCode
+	l.mu.Unlock()
+}
+
+func (l *captureListener) OnConnectionPhase(hostID, mode, phase string, connected bool, errCode, errArgsJSON string) {
+	l.mu.Lock()
+	l.phases = append(l.phases, phaseRecord{
+		HostID:      hostID,
+		Mode:        mode,
+		Phase:       phase,
+		Connected:   connected,
+		ErrCode:     errCode,
+		ErrArgsJSON: errArgsJSON,
+	})
+	l.mu.Unlock()
 }
 
 func TestMobileBridgePairingAndZeroMyGoDependency(t *testing.T) {
@@ -64,7 +115,428 @@ func TestMobileBridgePairingAndZeroMyGoDependency(t *testing.T) {
 	if exp := bridge.PendingPairingExpiresAtUnixMs(host.ID); exp <= 0 {
 		t.Fatalf("expected positive PendingPairingExpiresAtUnixMs, got %d", exp)
 	}
-	if listener.lastHost != host.ID || listener.lastMode != string(protocol.TransportWSS) {
-		t.Fatalf("unexpected listener callback state: %+v", listener)
+	listener.mu.Lock()
+	gotHost, gotMode := listener.lastHost, listener.lastMode
+	listener.mu.Unlock()
+	if gotHost != host.ID || gotMode != string(protocol.TransportWSS) {
+		t.Fatalf("unexpected listener callback state: host=%q mode=%q", gotHost, gotMode)
+	}
+}
+
+func TestMobileBridgeGomobileSignatureAudit(t *testing.T) {
+	fset := token.NewFileSet()
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatalf("ReadDir: %v", err)
+	}
+
+	var files []*ast.File
+	exportedStructs := map[string]bool{}
+	exportedIfaces := map[string]bool{}
+
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		f, parseErr := parser.ParseFile(fset, name, nil, 0)
+		if parseErr != nil {
+			t.Fatalf("ParseFile %s: %v", name, parseErr)
+		}
+		files = append(files, f)
+		for _, decl := range f.Decls {
+			gd, ok := decl.(*ast.GenDecl)
+			if !ok || gd.Tok != token.TYPE {
+				continue
+			}
+			for _, spec := range gd.Specs {
+				ts := spec.(*ast.TypeSpec)
+				if !ts.Name.IsExported() {
+					continue
+				}
+				switch st := ts.Type.(type) {
+				case *ast.StructType:
+					exportedStructs[ts.Name.Name] = true
+					if st.Fields != nil {
+						for _, field := range st.Fields.List {
+							for _, fn := range field.Names {
+								if fn.IsExported() {
+									t.Fatalf("gomobile audit: exported field %s.%s not allowed; use methods", ts.Name.Name, fn.Name)
+								}
+							}
+						}
+					}
+				case *ast.InterfaceType:
+					exportedIfaces[ts.Name.Name] = true
+				default:
+					t.Fatalf("gomobile audit: unsupported exported type %s (%T)", ts.Name.Name, ts.Type)
+				}
+			}
+		}
+	}
+
+	isGomobileType := func(expr ast.Expr) bool {
+		switch v := expr.(type) {
+		case *ast.Ident:
+			switch v.Name {
+			case "string", "int", "int64", "float64", "bool", "error":
+				return true
+			default:
+				return exportedIfaces[v.Name]
+			}
+		case *ast.ArrayType:
+			if v.Len != nil {
+				return false
+			}
+			elt, ok := v.Elt.(*ast.Ident)
+			return ok && elt.Name == "byte"
+		case *ast.StarExpr:
+			id, ok := v.X.(*ast.Ident)
+			return ok && exportedStructs[id.Name]
+		default:
+			return false
+		}
+	}
+
+	checkFuncType := func(label string, ft *ast.FuncType) {
+		if ft.TypeParams != nil && len(ft.TypeParams.List) > 0 {
+			t.Fatalf("gomobile audit: generics not allowed on %s", label)
+		}
+		if ft.Params != nil {
+			for _, p := range ft.Params.List {
+				if !isGomobileType(p.Type) {
+					t.Fatalf("gomobile audit: non-gomobile parameter type %T on %s", p.Type, label)
+				}
+			}
+		}
+		if ft.Results != nil {
+			if len(ft.Results.List) > 2 {
+				t.Fatalf("gomobile audit: >2 return values on %s", label)
+			}
+			for _, r := range ft.Results.List {
+				if !isGomobileType(r.Type) {
+					t.Fatalf("gomobile audit: non-gomobile return type %T on %s", r.Type, label)
+				}
+			}
+		}
+	}
+
+	for _, f := range files {
+		for _, decl := range f.Decls {
+			switch d := decl.(type) {
+			case *ast.GenDecl:
+				if d.Tok != token.TYPE {
+					continue
+				}
+				for _, spec := range d.Specs {
+					ts := spec.(*ast.TypeSpec)
+					if !ts.Name.IsExported() {
+						continue
+					}
+					if iface, ok := ts.Type.(*ast.InterfaceType); ok && iface.Methods != nil {
+						for _, m := range iface.Methods.List {
+							ft, ok := m.Type.(*ast.FuncType)
+							if !ok {
+								t.Fatalf("gomobile audit: embedded interface in %s", ts.Name.Name)
+							}
+							checkFuncType(ts.Name.Name+"."+m.Names[0].Name, ft)
+						}
+					}
+				}
+			case *ast.FuncDecl:
+				if !d.Name.IsExported() {
+					continue
+				}
+				if d.Recv != nil && len(d.Recv.List) > 0 {
+					star, ok := d.Recv.List[0].Type.(*ast.StarExpr)
+					if !ok {
+						continue
+					}
+					recvID, ok := star.X.(*ast.Ident)
+					if !ok || !recvID.IsExported() {
+						continue
+					}
+					checkFuncType(recvID.Name+"."+d.Name.Name, d.Type)
+				} else {
+					checkFuncType(d.Name.Name, d.Type)
+				}
+			}
+		}
+	}
+}
+
+func TestMobileBridgeRelayFallbackRPCAndSecurityGate(t *testing.T) {
+	// 1. Set up real E2EE blind-forwarding relay + PairingManager + mock JSON-RPC host.
+	relayHub := relay.NewHub(16)
+	relaySrv := httptest.NewServer(relay.NewWSHandler(relayHub))
+	t.Cleanup(relaySrv.Close)
+	relayWSURL := "ws://" + strings.TrimPrefix(relaySrv.URL, "http://") + "/v1/route"
+
+	relayID, err := transport.GenerateX25519Identity()
+	if err != nil {
+		t.Fatalf("GenerateX25519Identity: %v", err)
+	}
+	_, pinnedCertFP, err := transport.EnsureTLSIdentity(t.TempDir())
+	if err != nil {
+		t.Fatalf("EnsureTLSIdentity: %v", err)
+	}
+
+	closedLn, _ := net.Listen("tcp", "127.0.0.1:0")
+	unreachableWSS := fmt.Sprintf("wss://%s/ws", closedLn.Addr().String())
+	_ = closedLn.Close()
+
+	pm := transport.NewPairingManager(transport.PairingConfig{
+		HostID:                "host-mobile-box",
+		HostName:              "mobile-box",
+		WSSURL:                unreachableWSS,
+		CertFingerprintSHA256: pinnedCertFP,
+		Relay: &protocol.RelayEndpoint{
+			RelayURL:            relayWSURL,
+			RouteID:             relayID.RouteID,
+			HostPublicKeyX25519: relayID.PublicKeyX25519,
+		},
+		DaemonVersion: "0.1.0",
+	}, nil)
+
+	var approvedID atomic.Value
+	seedEv, _ := protocol.NewEventEnvelope(1, 1, "sess-m1", "", time.Now().UTC(), protocol.EventSessionCreated, protocol.Session{
+		ID:        "sess-m1",
+		ProjectID: "proj-m1",
+		HostID:    "host-mobile-box",
+		Title:     "Mobile Companion Session",
+		Harness:   protocol.HarnessAntigravity,
+		Status:    protocol.SessionIdle,
+	})
+
+	serveHostStream := func(ctx context.Context, stream transport.Stream) {
+		for {
+			raw, err := stream.ReadFrame(ctx)
+			if err != nil {
+				return
+			}
+			var req protocol.Request
+			if err := json.Unmarshal(raw, &req); err != nil || req.ID == nil {
+				continue
+			}
+			var resp *protocol.Response
+			switch req.Method {
+			case protocol.MethodAuthPair:
+				var p protocol.PairExchangeRequest
+				_ = json.Unmarshal(req.Params, &p)
+				res, pErr := pm.Exchange(ctx, p)
+				if pErr != nil {
+					var rpcErr *protocol.RPCError
+					errors.As(pErr, &rpcErr)
+					resp = protocol.NewErrorResponse(*req.ID, rpcErr)
+				} else {
+					resp, _ = protocol.NewResponse(*req.ID, res)
+				}
+			case protocol.MethodAuthHandshake:
+				resp, _ = protocol.NewResponse(*req.ID, protocol.AuthHandshakeResponse{
+					HostID:        "host-mobile-box",
+					HostName:      "mobile-box",
+					DaemonVersion: "0.1.0",
+					SchemaVersion: protocol.SchemaVersion,
+					CurrentSeq:    1,
+					ZeroTelemetry: true,
+				})
+			case protocol.MethodEventsReplay:
+				resp, _ = protocol.NewResponse(*req.ID, protocol.ReplayEventsResult{
+					Events:     []protocol.EventEnvelope{*seedEv},
+					CurrentSeq: 1,
+					HasMore:    false,
+				})
+			case protocol.MethodEventsSubscribe:
+				resp, _ = protocol.NewResponse(*req.ID, map[string]any{"ok": true})
+			case protocol.MethodSessionList:
+				resp, _ = protocol.NewResponse(*req.ID, []protocol.Session{{
+					ID:        "sess-m1",
+					ProjectID: "proj-m1",
+					Title:     "Mobile Companion Session",
+					Status:    protocol.SessionIdle,
+				}})
+			case protocol.MethodSessionDigest:
+				resp, _ = protocol.NewResponse(*req.ID, protocol.SessionDigest{
+					SessionID: "sess-m1",
+					LastSeq:   1,
+					Title:     "Mobile Companion Session",
+					Summary:   "All tests green",
+					Status:    protocol.SessionIdle,
+				})
+			case protocol.MethodTurnStart, protocol.MethodTurnSteer, protocol.MethodTurnCancel:
+				resp, _ = protocol.NewResponse(*req.ID, map[string]any{"ok": true})
+			case protocol.MethodApprovalRespond:
+				var p protocol.RespondApprovalParams
+				_ = json.Unmarshal(req.Params, &p)
+				approvedID.Store(p.ApprovalID)
+				resp, _ = protocol.NewResponse(*req.ID, map[string]any{"ok": true})
+			default:
+				resp = protocol.NewErrorResponse(*req.ID, protocol.NewRPCError(protocol.CodeMethodNotFound, protocol.ErrMethodNotFound, req.Method, nil))
+			}
+			out, _ := json.Marshal(resp)
+			_ = stream.WriteFrame(ctx, out)
+		}
+	}
+
+	hostCtx, cancelHost := context.WithCancel(context.Background())
+	t.Cleanup(cancelHost)
+	go func() {
+		for hostCtx.Err() == nil {
+			stream, aErr := transport.AcceptRelayStream(hostCtx, relayWSURL, relayID.RouteID, relayID, nil)
+			if aErr != nil {
+				if hostCtx.Err() != nil {
+					return
+				}
+				time.Sleep(15 * time.Millisecond)
+				continue
+			}
+			serveHostStream(hostCtx, stream)
+			_ = stream.Close()
+		}
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for relayHub.ActiveRoutes() == 0 && time.Now().Before(deadline) {
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	bundle, err := pm.CreateBundle(context.Background())
+	if err != nil {
+		t.Fatalf("CreateBundle: %v", err)
+	}
+	bundleBytes, _ := json.Marshal(bundle)
+
+	listener := &captureListener{}
+	bridge := mobile.NewBridge(listener)
+	bridge.SetPhaseListener(listener)
+	defer bridge.Close()
+
+	hostJSON, err := bridge.RegisterPairingJSON(string(bundleBytes))
+	if err != nil {
+		t.Fatalf("RegisterPairingJSON: %v", err)
+	}
+	var host protocol.HostInfo
+	_ = json.Unmarshal([]byte(hostJSON), &host)
+
+	if err := bridge.ConnectHost(host.ID); err != nil {
+		t.Fatalf("ConnectHost via Relay fallback: %v", err)
+	}
+
+	if got := bridge.PendingOneTimeCode(host.ID); got != "" {
+		t.Fatalf("expected PendingOneTimeCode cleared after ConnectHost, got %q", got)
+	}
+
+	sessionsJSON, err := bridge.ListSessionsJSON(host.ID, "proj-m1")
+	if err != nil || !strings.Contains(sessionsJSON, "sess-m1") {
+		t.Fatalf("ListSessionsJSON: %v, %s", err, sessionsJSON)
+	}
+	digestJSON, err := bridge.GetSessionDigestJSON(host.ID, "sess-m1")
+	if err != nil || !strings.Contains(digestJSON, "All tests green") {
+		t.Fatalf("GetSessionDigestJSON: %v, %s", err, digestJSON)
+	}
+	if err := bridge.StartTurn(host.ID, "sess-m1", "Run mobile check", "cmsg-m1"); err != nil {
+		t.Fatalf("StartTurn: %v", err)
+	}
+	if err := bridge.SteerTurn(host.ID, "sess-m1", "turn-1", "Keep concise", "cmsg-m2"); err != nil {
+		t.Fatalf("SteerTurn: %v", err)
+	}
+	if err := bridge.CancelTurn(host.ID, "sess-m1", "turn-1"); err != nil {
+		t.Fatalf("CancelTurn: %v", err)
+	}
+	if err := bridge.RespondApproval(host.ID, "sess-m1", "appr-99", string(protocol.DecisionApproveOnce), "approved on phone"); err != nil {
+		t.Fatalf("RespondApproval: %v", err)
+	}
+	if approvedID.Load() != "appr-99" {
+		t.Fatalf("expected appr-99 approved, got %v", approvedID.Load())
+	}
+
+	stateJSON, err := bridge.HostStateJSON(host.ID)
+	if err != nil || !strings.Contains(stateJSON, `"phase":"live"`) {
+		t.Fatalf("HostStateJSON: %v, %s", err, stateJSON)
+	}
+	if err := bridge.DisconnectHost(host.ID); err != nil {
+		t.Fatalf("DisconnectHost: %v", err)
+	}
+
+	listener.mu.Lock()
+	phases := append([]phaseRecord(nil), listener.phases...)
+	evCount := len(listener.events)
+	listener.mu.Unlock()
+
+	if evCount == 0 {
+		t.Fatalf("expected replayed event delivered to EventListener.OnEventJSON")
+	}
+
+	seen := map[string]bool{}
+	for _, rec := range phases {
+		seen[rec.Phase] = true
+	}
+	for _, want := range []string{"connecting_wss", "fallback_relay", "syncing_seq", "live", "disconnected"} {
+		if !seen[want] {
+			t.Fatalf("expected phase %q in PhaseEventListener callbacks, got %+v", want, phases)
+		}
+	}
+
+	// 2. Security gate verification through pkg/mobile.PhaseEventListener:
+	// WSS certificate fingerprint mismatch MUST NOT fall back to Relay and MUST surface
+	// structured {"host","expected","actual"} in errArgsJSON!
+	actualCert, actualFP, _ := transport.EnsureTLSIdentity(t.TempDir())
+	_, wrongExpectedFP, _ := transport.EnsureTLSIdentity(t.TempDir())
+
+	mitmSrv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	mitmSrv.TLS = &tls.Config{
+		MinVersion:   tls.VersionTLS13,
+		Certificates: []tls.Certificate{actualCert},
+	}
+	mitmSrv.StartTLS()
+	t.Cleanup(mitmSrv.Close)
+	mitmWSS := "wss://" + strings.TrimPrefix(mitmSrv.URL, "https://") + "/ws"
+
+	mitmHost := protocol.HostInfo{
+		ID:                    "host-mitm-mobile",
+		Name:                  "mitm-mobile",
+		Mode:                  protocol.TransportWSS,
+		Address:               mitmWSS,
+		CertFingerprintSHA256: wrongExpectedFP,
+		RelayURL:              relayWSURL,
+		RelayRouteID:          relayID.RouteID,
+		HostPublicKeyX25519:   relayID.PublicKeyX25519,
+	}
+	mitmHostBytes, _ := json.Marshal(mitmHost)
+	if err := bridge.AddLocalOrSSHHostJSON(string(mitmHostBytes), "tok"); err != nil {
+		t.Fatalf("AddLocalOrSSHHostJSON: %v", err)
+	}
+
+	if err := bridge.ConnectHost("host-mitm-mobile"); err == nil {
+		t.Fatalf("expected WSS cert mismatch error on mobile bridge")
+	}
+
+	listener.mu.Lock()
+	allPhases := append([]phaseRecord(nil), listener.phases...)
+	listener.mu.Unlock()
+
+	var mitmFailure *phaseRecord
+	for i := range allPhases {
+		p := allPhases[i]
+		if p.HostID == "host-mitm-mobile" {
+			if p.Phase == "fallback_relay" {
+				t.Fatalf("CRITICAL: mobile bridge fell back to relay on WSS cert mismatch!")
+			}
+			if p.Phase == "disconnected" && p.ErrCode == string(protocol.ErrCertFingerprintMismatch) {
+				cp := p
+				mitmFailure = &cp
+			}
+		}
+	}
+	if mitmFailure == nil {
+		t.Fatalf("expected disconnected phase with ERR_CERT_FINGERPRINT_MISMATCH, got %+v", allPhases)
+	}
+	var errArgs map[string]string
+	if err := json.Unmarshal([]byte(mitmFailure.ErrArgsJSON), &errArgs); err != nil {
+		t.Fatalf("unmarshal errArgsJSON %q: %v", mitmFailure.ErrArgsJSON, err)
+	}
+	if errArgs["expected"] != wrongExpectedFP || errArgs["actual"] != actualFP || errArgs["host"] == "" {
+		t.Fatalf("expected structured {host, expected, actual} in errArgsJSON, got %+v", errArgs)
 	}
 }

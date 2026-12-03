@@ -1,0 +1,965 @@
+package client
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/xinghe98/skein/pkg/protocol"
+)
+
+// ConnectionPhase describes fine-grained transport & event-catchup lifecycle phases
+// surfaced to desktop ChatHeader pills and mobile native UIs (P1-4, P1-5, P1-6).
+type ConnectionPhase string
+
+const (
+	PhaseDisconnected    ConnectionPhase = "disconnected"
+	PhaseConnectingLocal ConnectionPhase = "connecting_local"
+	PhaseConnectingSSH   ConnectionPhase = "connecting_ssh"
+	PhaseConnectingWSS   ConnectionPhase = "connecting_wss"
+	PhaseFallbackRelay   ConnectionPhase = "fallback_relay"
+	PhaseSyncingSeq      ConnectionPhase = "syncing_seq"
+	PhaseLive            ConnectionPhase = "live"
+)
+
+// Optimistic message kinds stored in SessionTimeline.Optimistic.
+const (
+	OptimisticKindTurnStart = "turn.start"
+	OptimisticKindTurnSteer = "turn.steer"
+)
+
+// HostState represents the projected connection, sync cursor, error, and capability
+// snapshot for a single registered skeind host.
+type HostState struct {
+	Host          protocol.HostInfo      `json:"host"`
+	ActiveMode    protocol.TransportMode `json:"active_mode"`
+	Phase         ConnectionPhase        `json:"phase"`
+	SyncLocalSeq  uint64                 `json:"sync_local_seq"`
+	SyncTargetSeq uint64                 `json:"sync_target_seq"`
+	LastError     *protocol.RPCError     `json:"last_error,omitempty"`
+	Harnesses     []protocol.HarnessInfo `json:"harnesses,omitempty"`
+}
+
+// OptimisticMessage represents a locally submitted prompt or mid-turn steer bubble
+// awaiting reconciliation against server-sequenced EventTurnStarted / EventTurnSteered
+// carrying the matching `client_msg_id` (P1-6).
+type OptimisticMessage struct {
+	ClientMsgID    string    `json:"client_msg_id"`
+	SessionID      string    `json:"session_id"`
+	Kind           string    `json:"kind"`
+	Text           string    `json:"text"`
+	CreatedAt      time.Time `json:"created_at"`
+	DeliveryFailed bool      `json:"delivery_failed"`
+}
+
+// TimelineMessage represents an ordered user, assistant, or system message in a session.
+type TimelineMessage struct {
+	ID          string                       `json:"id"`
+	Seq         uint64                       `json:"seq"`
+	TurnID      string                       `json:"turn_id,omitempty"`
+	Role        protocol.MessageRole         `json:"role"`
+	Content     string                       `json:"content"`
+	Attachments []protocol.ContextAttachment `json:"attachments,omitempty"`
+	Annotations []protocol.InlineAnnotation  `json:"annotations,omitempty"`
+	Steered     bool                         `json:"steered,omitempty"`
+	Streaming   bool                         `json:"streaming,omitempty"`
+	ClientMsgID string                       `json:"client_msg_id,omitempty"`
+	Timestamp   time.Time                    `json:"timestamp"`
+}
+
+// ThoughtBlock represents a collapsible reasoning block accumulated from EventThoughtDelta.
+type ThoughtBlock struct {
+	ThoughtID  string    `json:"thought_id"`
+	Seq        uint64    `json:"seq"`
+	TurnID     string    `json:"turn_id,omitempty"`
+	Content    string    `json:"content"`
+	DurationMs int64     `json:"duration_ms,omitempty"`
+	Completed  bool      `json:"completed"`
+	Timestamp  time.Time `json:"timestamp"`
+}
+
+// ToolCallState tracks a tool execution across EventToolCallStarted and EventToolCallUpdated.
+type ToolCallState struct {
+	ToolCallID string                  `json:"tool_call_id"`
+	Seq        uint64                  `json:"seq"`
+	TurnID     string                  `json:"turn_id,omitempty"`
+	Name       string                  `json:"name"`
+	Kind       string                  `json:"kind"`
+	Input      json.RawMessage         `json:"input,omitempty"`
+	Output     string                  `json:"output,omitempty"`
+	Locations  []protocol.FileLocation `json:"locations,omitempty"`
+	Additions  int                     `json:"additions,omitempty"`
+	Deletions  int                     `json:"deletions,omitempty"`
+	Status     string                  `json:"status"`
+	Timestamp  time.Time               `json:"timestamp"`
+}
+
+// TurnSummary records completion status and optional token usage for a turn.
+type TurnSummary struct {
+	TurnID     string               `json:"turn_id"`
+	StopReason string               `json:"stop_reason"`
+	DurationMs int64                `json:"duration_ms,omitempty"`
+	Usage      *protocol.TokenUsage `json:"usage,omitempty"`
+	Completed  bool                 `json:"completed"`
+}
+
+// SessionTimeline holds the projected transcript, thoughts, worklog, tool calls,
+// and unconfirmed optimistic bubbles for a session.
+type SessionTimeline struct {
+	SessionID  string                        `json:"session_id"`
+	Messages   []TimelineMessage             `json:"messages"`
+	Thoughts   []ThoughtBlock                `json:"thoughts"`
+	WorkLog    []protocol.WorkLogPayload     `json:"work_log"`
+	ToolCalls  []ToolCallState               `json:"tool_calls"`
+	Optimistic []OptimisticMessage           `json:"optimistic"`
+	Turns      map[string]TurnSummary        `json:"turns,omitempty"`
+	LastError  *protocol.SessionErrorPayload `json:"last_error,omitempty"`
+}
+
+// StateSnapshot is an immutable, deep-copied projection across all hosts & sessions,
+// safe for lock-free reads from 120fps render loops and mobile UI threads.
+type StateSnapshot struct {
+	Hosts     []HostState                            `json:"hosts"`
+	Projects  []protocol.Project                     `json:"projects"`
+	Worktrees map[string][]protocol.WorktreeInfo     `json:"worktrees"`
+	Sessions  map[string]protocol.Session            `json:"sessions"`
+	Timelines map[string]*SessionTimeline            `json:"timelines"`
+	Diffs     map[string]protocol.DiffUpdatedPayload `json:"diffs"`
+	Plans     map[string][]protocol.PlanStep         `json:"plans"`
+	Approvals map[string][]protocol.ApprovalRequest  `json:"approvals"`
+}
+
+// AllApprovals returns a flattened Global Approval Queue across all hosts and sessions
+// ordered chronologically by CreatedAt (with ApprovalID tie-breaker).
+func (s StateSnapshot) AllApprovals() []protocol.ApprovalRequest {
+	var all []protocol.ApprovalRequest
+	for _, list := range s.Approvals {
+		for _, req := range list {
+			all = append(all, cloneApprovalRequest(req))
+		}
+	}
+	sort.Slice(all, func(i, j int) bool {
+		if all[i].CreatedAt.Equal(all[j].CreatedAt) {
+			return all[i].ApprovalID < all[j].ApprovalID
+		}
+		return all[i].CreatedAt.Before(all[j].CreatedAt)
+	})
+	return all
+}
+
+// HostByID looks up a HostState inside StateSnapshot by hostID.
+func (s StateSnapshot) HostByID(hostID string) (HostState, bool) {
+	for _, hs := range s.Hosts {
+		if hs.Host.ID == hostID {
+			return cloneHostState(hs), true
+		}
+	}
+	return HostState{}, false
+}
+
+// DiffForWorktree looks up a DiffUpdatedPayload either directly under worktreeID
+// or on a session whose diff payload references worktreeID.
+func (s StateSnapshot) DiffForWorktree(worktreeID string) (protocol.DiffUpdatedPayload, bool) {
+	if d, ok := s.Diffs[worktreeID]; ok {
+		return cloneDiffPayload(d), true
+	}
+	for _, d := range s.Diffs {
+		if d.WorktreeID == worktreeID {
+			return cloneDiffPayload(d), true
+		}
+	}
+	return protocol.DiffUpdatedPayload{}, false
+}
+
+type optimisticRecord struct {
+	hostID      string
+	liveEpoch   uint64
+	msg         OptimisticMessage
+	startParams *protocol.StartTurnParams
+	steerParams *protocol.SteerTurnParams
+}
+
+type projectionStore struct {
+	projects   map[string]protocol.Project
+	worktrees  map[string][]protocol.WorktreeInfo
+	sessions   map[string]protocol.Session
+	timelines  map[string]*SessionTimeline
+	diffs      map[string]protocol.DiffUpdatedPayload
+	plans      map[string][]protocol.PlanStep
+	approvals  map[string][]protocol.ApprovalRequest
+	optimistic map[string]*optimisticRecord
+}
+
+func newProjectionStore() *projectionStore {
+	return &projectionStore{
+		projects:   make(map[string]protocol.Project),
+		worktrees:  make(map[string][]protocol.WorktreeInfo),
+		sessions:   make(map[string]protocol.Session),
+		timelines:  make(map[string]*SessionTimeline),
+		diffs:      make(map[string]protocol.DiffUpdatedPayload),
+		plans:      make(map[string][]protocol.PlanStep),
+		approvals:  make(map[string][]protocol.ApprovalRequest),
+		optimistic: make(map[string]*optimisticRecord),
+	}
+}
+
+func (ps *projectionStore) ensureTimeline(sessionID string) *SessionTimeline {
+	tl, ok := ps.timelines[sessionID]
+	if !ok {
+		tl = &SessionTimeline{
+			SessionID: sessionID,
+			Turns:     make(map[string]TurnSummary),
+		}
+		ps.timelines[sessionID] = tl
+	}
+	return tl
+}
+
+func (ps *projectionStore) putOptimistic(rec *optimisticRecord) {
+	ps.optimistic[rec.msg.ClientMsgID] = rec
+	tl := ps.ensureTimeline(rec.msg.SessionID)
+	for i := range tl.Optimistic {
+		if tl.Optimistic[i].ClientMsgID == rec.msg.ClientMsgID {
+			tl.Optimistic[i] = rec.msg
+			return
+		}
+	}
+	tl.Optimistic = append(tl.Optimistic, rec.msg)
+}
+
+func (ps *projectionStore) removeOptimistic(sessionID, clientMsgID string) bool {
+	if strings.TrimSpace(clientMsgID) == "" {
+		return false
+	}
+	rec, existed := ps.optimistic[clientMsgID]
+	delete(ps.optimistic, clientMsgID)
+
+	targetSession := sessionID
+	if targetSession == "" && rec != nil {
+		targetSession = rec.msg.SessionID
+	}
+	if tl, ok := ps.timelines[targetSession]; ok {
+		idx := slices.IndexFunc(tl.Optimistic, func(m OptimisticMessage) bool {
+			return m.ClientMsgID == clientMsgID
+		})
+		if idx >= 0 {
+			tl.Optimistic = slices.Delete(tl.Optimistic, idx, idx+1)
+			return true
+		}
+	}
+	// Also sweep other timelines if sessionID differed.
+	for _, tl := range ps.timelines {
+		idx := slices.IndexFunc(tl.Optimistic, func(m OptimisticMessage) bool {
+			return m.ClientMsgID == clientMsgID
+		})
+		if idx >= 0 {
+			tl.Optimistic = slices.Delete(tl.Optimistic, idx, idx+1)
+			return true
+		}
+	}
+	return existed
+}
+
+func (ps *projectionStore) setOptimisticFailed(clientMsgID string, failed bool) bool {
+	rec, ok := ps.optimistic[clientMsgID]
+	if !ok {
+		return false
+	}
+	if rec.msg.DeliveryFailed == failed {
+		return false
+	}
+	rec.msg.DeliveryFailed = failed
+	if tl, hasTL := ps.timelines[rec.msg.SessionID]; hasTL {
+		for i := range tl.Optimistic {
+			if tl.Optimistic[i].ClientMsgID == clientMsgID {
+				tl.Optimistic[i].DeliveryFailed = failed
+				break
+			}
+		}
+	}
+	return true
+}
+
+func (ps *projectionStore) markUnconfirmedOptimisticFailed(hostID string, newLiveEpoch uint64) bool {
+	changed := false
+	for id, rec := range ps.optimistic {
+		if rec.hostID != hostID {
+			continue
+		}
+		if rec.liveEpoch < newLiveEpoch && !rec.msg.DeliveryFailed {
+			if ps.setOptimisticFailed(id, true) {
+				changed = true
+			}
+		}
+	}
+	return changed
+}
+
+// applyEvent projects one of the 16 canonical protocol.EventType envelopes into ps.
+func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) {
+	sid := strings.TrimSpace(ev.SessionID)
+
+	switch ev.Type {
+	case protocol.EventSessionCreated, protocol.EventSessionUpdated:
+		var sess protocol.Session
+		if decodeSingleOrWrapped(ev.Payload, "session", &sess) == nil && sess.ID != "" {
+			if sess.HostID == "" {
+				sess.HostID = hostID
+			}
+			if ev.Seq > sess.LastSeq {
+				sess.LastSeq = ev.Seq
+			}
+			ps.sessions[sess.ID] = sess
+			ps.ensureTimeline(sess.ID)
+		}
+
+	case protocol.EventTurnStarted:
+		var p struct {
+			protocol.TurnStartedPayload
+			ClientMsgID string `json:"client_msg_id"`
+		}
+		if err := json.Unmarshal(ev.Payload, &p); err != nil {
+			return
+		}
+		turnID := p.TurnID
+		if turnID == "" {
+			turnID = ev.TurnID
+		}
+		if p.ClientMsgID != "" {
+			ps.removeOptimistic(sid, p.ClientMsgID)
+		}
+		if sid != "" {
+			tl := ps.ensureTimeline(sid)
+			msgID := fmt.Sprintf("turn-%s-%d", turnID, ev.Seq)
+			tl.Messages = append(tl.Messages, TimelineMessage{
+				ID:          msgID,
+				Seq:         ev.Seq,
+				TurnID:      turnID,
+				Role:        protocol.RoleUser,
+				Content:     p.Prompt,
+				Attachments: slices.Clone(p.Attachments),
+				ClientMsgID: p.ClientMsgID,
+				Timestamp:   ev.Timestamp,
+			})
+			ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, func(s *protocol.Session) {
+				s.Status = protocol.SessionRunning
+			})
+		}
+
+	case protocol.EventTurnSteered:
+		var p struct {
+			protocol.TurnSteeredPayload
+			ClientMsgID string `json:"client_msg_id"`
+		}
+		if err := json.Unmarshal(ev.Payload, &p); err != nil {
+			return
+		}
+		turnID := p.TurnID
+		if turnID == "" {
+			turnID = ev.TurnID
+		}
+		if p.ClientMsgID != "" {
+			ps.removeOptimistic(sid, p.ClientMsgID)
+		}
+		if sid != "" {
+			tl := ps.ensureTimeline(sid)
+			tl.Messages = append(tl.Messages, TimelineMessage{
+				ID:          fmt.Sprintf("steer-%s-%d", turnID, ev.Seq),
+				Seq:         ev.Seq,
+				TurnID:      turnID,
+				Role:        protocol.RoleUser,
+				Content:     p.Instruction,
+				Annotations: slices.Clone(p.Annotations),
+				Steered:     true,
+				ClientMsgID: p.ClientMsgID,
+				Timestamp:   ev.Timestamp,
+			})
+			ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, nil)
+		}
+
+	case protocol.EventTurnCompleted:
+		var p protocol.TurnCompletedPayload
+		if err := json.Unmarshal(ev.Payload, &p); err != nil {
+			return
+		}
+		turnID := p.TurnID
+		if turnID == "" {
+			turnID = ev.TurnID
+		}
+		if sid != "" {
+			tl := ps.ensureTimeline(sid)
+			for i := range tl.Messages {
+				if (turnID == "" || tl.Messages[i].TurnID == turnID) && tl.Messages[i].Streaming {
+					tl.Messages[i].Streaming = false
+				}
+			}
+			for i := range tl.Thoughts {
+				if (turnID == "" || tl.Thoughts[i].TurnID == turnID) && !tl.Thoughts[i].Completed {
+					tl.Thoughts[i].Completed = true
+				}
+			}
+			var usageCopy *protocol.TokenUsage
+			if p.Usage != nil {
+				u := *p.Usage
+				usageCopy = &u
+			}
+			if turnID != "" {
+				tl.Turns[turnID] = TurnSummary{
+					TurnID:     turnID,
+					StopReason: p.StopReason,
+					DurationMs: p.DurationMs,
+					Usage:      usageCopy,
+					Completed:  true,
+				}
+			}
+			ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, func(s *protocol.Session) {
+				if p.StopReason == "error" {
+					s.Status = protocol.SessionError
+				} else {
+					s.Status = protocol.SessionIdle
+				}
+			})
+		}
+
+	case protocol.EventMessageDelta:
+		var p protocol.MessageDeltaPayload
+		if err := json.Unmarshal(ev.Payload, &p); err != nil || sid == "" {
+			return
+		}
+		role := p.Role
+		if role == "" {
+			role = protocol.RoleAssistant
+		}
+		msgID := p.MessageID
+		if msgID == "" {
+			msgID = fmt.Sprintf("msg-%s", ev.TurnID)
+		}
+		tl := ps.ensureTimeline(sid)
+		idx := slices.IndexFunc(tl.Messages, func(m TimelineMessage) bool {
+			return m.ID == msgID
+		})
+		if idx >= 0 {
+			tl.Messages[idx].Content += p.Delta
+			tl.Messages[idx].Streaming = true
+		} else {
+			tl.Messages = append(tl.Messages, TimelineMessage{
+				ID:        msgID,
+				Seq:       ev.Seq,
+				TurnID:    ev.TurnID,
+				Role:      role,
+				Content:   p.Delta,
+				Streaming: true,
+				Timestamp: ev.Timestamp,
+			})
+		}
+		ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, nil)
+
+	case protocol.EventMessageCompleted:
+		var p protocol.MessageCompletedPayload
+		if err := json.Unmarshal(ev.Payload, &p); err != nil || sid == "" {
+			return
+		}
+		role := p.Role
+		if role == "" {
+			role = protocol.RoleAssistant
+		}
+		msgID := p.MessageID
+		if msgID == "" {
+			msgID = fmt.Sprintf("msg-%d", ev.Seq)
+		}
+		tl := ps.ensureTimeline(sid)
+		idx := slices.IndexFunc(tl.Messages, func(m TimelineMessage) bool {
+			return m.ID == msgID
+		})
+		if idx >= 0 {
+			if p.Content != "" {
+				tl.Messages[idx].Content = p.Content
+			}
+			tl.Messages[idx].Streaming = false
+		} else {
+			tl.Messages = append(tl.Messages, TimelineMessage{
+				ID:        msgID,
+				Seq:       ev.Seq,
+				TurnID:    ev.TurnID,
+				Role:      role,
+				Content:   p.Content,
+				Streaming: false,
+				Timestamp: ev.Timestamp,
+			})
+		}
+		ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, nil)
+
+	case protocol.EventThoughtDelta:
+		var p protocol.ThoughtDeltaPayload
+		if err := json.Unmarshal(ev.Payload, &p); err != nil || sid == "" {
+			return
+		}
+		thID := p.ThoughtID
+		if thID == "" {
+			thID = fmt.Sprintf("th-%s", ev.TurnID)
+		}
+		tl := ps.ensureTimeline(sid)
+		idx := slices.IndexFunc(tl.Thoughts, func(t ThoughtBlock) bool {
+			return t.ThoughtID == thID
+		})
+		if idx >= 0 {
+			tl.Thoughts[idx].Content += p.Delta
+			if p.DurationMs > 0 {
+				tl.Thoughts[idx].DurationMs = p.DurationMs
+			}
+			if p.Completed {
+				tl.Thoughts[idx].Completed = true
+			}
+		} else {
+			tl.Thoughts = append(tl.Thoughts, ThoughtBlock{
+				ThoughtID:  thID,
+				Seq:        ev.Seq,
+				TurnID:     ev.TurnID,
+				Content:    p.Delta,
+				DurationMs: p.DurationMs,
+				Completed:  p.Completed,
+				Timestamp:  ev.Timestamp,
+			})
+		}
+		ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, nil)
+
+	case protocol.EventWorkLogEntry:
+		var p protocol.WorkLogPayload
+		if err := json.Unmarshal(ev.Payload, &p); err != nil || sid == "" {
+			return
+		}
+		p.FilePaths = slices.Clone(p.FilePaths)
+		tl := ps.ensureTimeline(sid)
+		if p.EntryID != "" {
+			idx := slices.IndexFunc(tl.WorkLog, func(w protocol.WorkLogPayload) bool {
+				return w.EntryID == p.EntryID
+			})
+			if idx >= 0 {
+				tl.WorkLog[idx] = p
+				ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, nil)
+				return
+			}
+		}
+		tl.WorkLog = append(tl.WorkLog, p)
+		ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, nil)
+
+	case protocol.EventToolCallStarted:
+		var p protocol.ToolCallPayload
+		if err := json.Unmarshal(ev.Payload, &p); err != nil || sid == "" {
+			return
+		}
+		tl := ps.ensureTimeline(sid)
+		tc := ToolCallState{
+			ToolCallID: p.ToolCallID,
+			Seq:        ev.Seq,
+			TurnID:     ev.TurnID,
+			Name:       p.Name,
+			Kind:       p.Kind,
+			Input:      bytes.Clone(p.Input),
+			Locations:  slices.Clone(p.Locations),
+			Status:     p.Status,
+			Timestamp:  ev.Timestamp,
+		}
+		idx := slices.IndexFunc(tl.ToolCalls, func(existing ToolCallState) bool {
+			return p.ToolCallID != "" && existing.ToolCallID == p.ToolCallID
+		})
+		if idx >= 0 {
+			tl.ToolCalls[idx] = tc
+		} else {
+			tl.ToolCalls = append(tl.ToolCalls, tc)
+		}
+		ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, nil)
+
+	case protocol.EventToolCallUpdated:
+		var p protocol.ToolCallUpdatePayload
+		if err := json.Unmarshal(ev.Payload, &p); err != nil || sid == "" {
+			return
+		}
+		tl := ps.ensureTimeline(sid)
+		idx := slices.IndexFunc(tl.ToolCalls, func(existing ToolCallState) bool {
+			return p.ToolCallID != "" && existing.ToolCallID == p.ToolCallID
+		})
+		if idx >= 0 {
+			tl.ToolCalls[idx].Output += p.OutputDelta
+			if p.Status != "" {
+				tl.ToolCalls[idx].Status = p.Status
+			}
+			if len(p.Locations) > 0 {
+				tl.ToolCalls[idx].Locations = slices.Clone(p.Locations)
+			}
+			if p.Additions != 0 {
+				tl.ToolCalls[idx].Additions = p.Additions
+			}
+			if p.Deletions != 0 {
+				tl.ToolCalls[idx].Deletions = p.Deletions
+			}
+		} else {
+			tl.ToolCalls = append(tl.ToolCalls, ToolCallState{
+				ToolCallID: p.ToolCallID,
+				Seq:        ev.Seq,
+				TurnID:     ev.TurnID,
+				Output:     p.OutputDelta,
+				Locations:  slices.Clone(p.Locations),
+				Additions:  p.Additions,
+				Deletions:  p.Deletions,
+				Status:     p.Status,
+				Timestamp:  ev.Timestamp,
+			})
+		}
+		ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, nil)
+
+	case protocol.EventDiffUpdated:
+		var p protocol.DiffUpdatedPayload
+		if err := json.Unmarshal(ev.Payload, &p); err != nil {
+			return
+		}
+		p.Files = slices.Clone(p.Files)
+		key := sid
+		if key == "" {
+			key = p.WorktreeID
+		}
+		if key != "" {
+			ps.diffs[key] = p
+		}
+		if sid != "" {
+			ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, func(s *protocol.Session) {
+				s.Additions = p.TotalAdditions
+				s.Deletions = p.TotalDeletions
+			})
+		}
+
+	case protocol.EventPlanUpdated:
+		var p protocol.PlanUpdatedPayload
+		if err := json.Unmarshal(ev.Payload, &p); err != nil || sid == "" {
+			return
+		}
+		ps.plans[sid] = slices.Clone(p.Steps)
+		ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, nil)
+
+	case protocol.EventApprovalRequested:
+		var req protocol.ApprovalRequest
+		if err := json.Unmarshal(ev.Payload, &req); err != nil {
+			return
+		}
+		if req.SessionID == "" {
+			req.SessionID = sid
+		}
+		req.Options = slices.Clone(req.Options)
+		targetSid := req.SessionID
+		if targetSid == "" {
+			return
+		}
+		list := ps.approvals[targetSid]
+		idx := slices.IndexFunc(list, func(a protocol.ApprovalRequest) bool {
+			return a.ApprovalID == req.ApprovalID
+		})
+		if idx >= 0 {
+			list[idx] = req
+		} else {
+			list = append(list, req)
+		}
+		ps.approvals[targetSid] = list
+		ps.touchSession(targetSid, hostID, ev.Seq, ev.Timestamp, func(s *protocol.Session) {
+			s.Status = protocol.SessionWaitingApproval
+			s.UnreadApprovals = len(ps.approvals[targetSid])
+		})
+
+	case protocol.EventApprovalResolved:
+		var res protocol.ApprovalResolution
+		if err := json.Unmarshal(ev.Payload, &res); err != nil {
+			return
+		}
+		targetSid := res.SessionID
+		if targetSid == "" {
+			targetSid = sid
+		}
+		ps.removeApprovalByID(targetSid, res.ApprovalID)
+		if targetSid != "" {
+			ps.touchSession(targetSid, hostID, ev.Seq, ev.Timestamp, func(s *protocol.Session) {
+				remaining := len(ps.approvals[targetSid])
+				s.UnreadApprovals = remaining
+				if remaining == 0 && s.Status == protocol.SessionWaitingApproval {
+					s.Status = protocol.SessionRunning
+				}
+			})
+		}
+
+	case protocol.EventSessionError:
+		var p protocol.SessionErrorPayload
+		if err := json.Unmarshal(ev.Payload, &p); err != nil || sid == "" {
+			return
+		}
+		if p.Error.Args != nil {
+			p.Error.Args = maps.Clone(p.Error.Args)
+		}
+		tl := ps.ensureTimeline(sid)
+		cp := p
+		tl.LastError = &cp
+		ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, func(s *protocol.Session) {
+			if !p.Recoverable {
+				s.Status = protocol.SessionError
+			}
+		})
+	}
+}
+
+func (ps *projectionStore) removeApprovalByID(sessionID, approvalID string) {
+	if approvalID == "" {
+		return
+	}
+	if sessionID != "" {
+		if list, ok := ps.approvals[sessionID]; ok {
+			idx := slices.IndexFunc(list, func(a protocol.ApprovalRequest) bool {
+				return a.ApprovalID == approvalID
+			})
+			if idx >= 0 {
+				list = slices.Delete(list, idx, idx+1)
+				if len(list) == 0 {
+					delete(ps.approvals, sessionID)
+				} else {
+					ps.approvals[sessionID] = list
+				}
+				return
+			}
+		}
+	}
+	for sid, list := range ps.approvals {
+		idx := slices.IndexFunc(list, func(a protocol.ApprovalRequest) bool {
+			return a.ApprovalID == approvalID
+		})
+		if idx >= 0 {
+			list = slices.Delete(list, idx, idx+1)
+			if len(list) == 0 {
+				delete(ps.approvals, sid)
+			} else {
+				ps.approvals[sid] = list
+			}
+			return
+		}
+	}
+}
+
+func (ps *projectionStore) touchSession(
+	sessionID, hostID string,
+	seq uint64,
+	ts time.Time,
+	mutate func(*protocol.Session),
+) {
+	sess, ok := ps.sessions[sessionID]
+	if !ok {
+		sess = protocol.Session{
+			ID:        sessionID,
+			HostID:    hostID,
+			Status:    protocol.SessionIdle,
+			CreatedAt: ts,
+		}
+	}
+	if sess.HostID == "" {
+		sess.HostID = hostID
+	}
+	if seq > sess.LastSeq {
+		sess.LastSeq = seq
+	}
+	if !ts.IsZero() && ts.After(sess.UpdatedAt) {
+		sess.UpdatedAt = ts
+	}
+	if mutate != nil {
+		mutate(&sess)
+	}
+	ps.sessions[sessionID] = sess
+}
+
+func (ps *projectionStore) snapshot(hosts []HostState) StateSnapshot {
+	clonedHosts := make([]HostState, len(hosts))
+	for i, hs := range hosts {
+		clonedHosts[i] = cloneHostState(hs)
+	}
+
+	projects := make([]protocol.Project, 0, len(ps.projects))
+	for _, p := range ps.projects {
+		projects = append(projects, p)
+	}
+	sort.Slice(projects, func(i, j int) bool {
+		if projects[i].HostID != projects[j].HostID {
+			return projects[i].HostID < projects[j].HostID
+		}
+		return projects[i].ID < projects[j].ID
+	})
+
+	worktrees := make(map[string][]protocol.WorktreeInfo, len(ps.worktrees))
+	for pid, list := range ps.worktrees {
+		worktrees[pid] = slices.Clone(list)
+	}
+
+	sessions := make(map[string]protocol.Session, len(ps.sessions))
+	for sid, s := range ps.sessions {
+		sessions[sid] = s
+	}
+
+	timelines := make(map[string]*SessionTimeline, len(ps.timelines))
+	for sid, tl := range ps.timelines {
+		timelines[sid] = cloneTimeline(tl)
+	}
+
+	diffs := make(map[string]protocol.DiffUpdatedPayload, len(ps.diffs))
+	for k, d := range ps.diffs {
+		diffs[k] = cloneDiffPayload(d)
+	}
+
+	plans := make(map[string][]protocol.PlanStep, len(ps.plans))
+	for sid, steps := range ps.plans {
+		plans[sid] = slices.Clone(steps)
+	}
+
+	approvals := make(map[string][]protocol.ApprovalRequest, len(ps.approvals))
+	for sid, list := range ps.approvals {
+		cp := make([]protocol.ApprovalRequest, len(list))
+		for i, a := range list {
+			cp[i] = cloneApprovalRequest(a)
+		}
+		approvals[sid] = cp
+	}
+
+	return StateSnapshot{
+		Hosts:     clonedHosts,
+		Projects:  projects,
+		Worktrees: worktrees,
+		Sessions:  sessions,
+		Timelines: timelines,
+		Diffs:     diffs,
+		Plans:     plans,
+		Approvals: approvals,
+	}
+}
+
+func cloneRPCError(err *protocol.RPCError) *protocol.RPCError {
+	if err == nil {
+		return nil
+	}
+	cp := *err
+	if err.Args != nil {
+		cp.Args = maps.Clone(err.Args)
+	}
+	return &cp
+}
+
+func cloneHostState(hs HostState) HostState {
+	cp := hs
+	cp.LastError = cloneRPCError(hs.LastError)
+	if len(hs.Harnesses) > 0 {
+		cp.Harnesses = make([]protocol.HarnessInfo, len(hs.Harnesses))
+		for i, h := range hs.Harnesses {
+			hCopy := h
+			hCopy.Models = slices.Clone(h.Models)
+			cp.Harnesses[i] = hCopy
+		}
+	}
+	return cp
+}
+
+func cloneTimeline(tl *SessionTimeline) *SessionTimeline {
+	if tl == nil {
+		return nil
+	}
+	cp := &SessionTimeline{
+		SessionID:  tl.SessionID,
+		Messages:   make([]TimelineMessage, len(tl.Messages)),
+		Thoughts:   slices.Clone(tl.Thoughts),
+		WorkLog:    make([]protocol.WorkLogPayload, len(tl.WorkLog)),
+		ToolCalls:  make([]ToolCallState, len(tl.ToolCalls)),
+		Optimistic: slices.Clone(tl.Optimistic),
+	}
+	for i, m := range tl.Messages {
+		mCopy := m
+		mCopy.Attachments = slices.Clone(m.Attachments)
+		mCopy.Annotations = slices.Clone(m.Annotations)
+		cp.Messages[i] = mCopy
+	}
+	for i, w := range tl.WorkLog {
+		wCopy := w
+		wCopy.FilePaths = slices.Clone(w.FilePaths)
+		cp.WorkLog[i] = wCopy
+	}
+	for i, tc := range tl.ToolCalls {
+		tcCopy := tc
+		tcCopy.Input = bytes.Clone(tc.Input)
+		tcCopy.Locations = slices.Clone(tc.Locations)
+		cp.ToolCalls[i] = tcCopy
+	}
+	if len(tl.Turns) > 0 {
+		cp.Turns = make(map[string]TurnSummary, len(tl.Turns))
+		for k, v := range tl.Turns {
+			vCopy := v
+			if v.Usage != nil {
+				u := *v.Usage
+				vCopy.Usage = &u
+			}
+			cp.Turns[k] = vCopy
+		}
+	}
+	if tl.LastError != nil {
+		errCopy := *tl.LastError
+		if errCopy.Error.Args != nil {
+			errCopy.Error.Args = maps.Clone(errCopy.Error.Args)
+		}
+		cp.LastError = &errCopy
+	}
+	return cp
+}
+
+func cloneDiffPayload(d protocol.DiffUpdatedPayload) protocol.DiffUpdatedPayload {
+	cp := d
+	cp.Files = slices.Clone(d.Files)
+	return cp
+}
+
+func cloneApprovalRequest(a protocol.ApprovalRequest) protocol.ApprovalRequest {
+	cp := a
+	cp.Options = slices.Clone(a.Options)
+	return cp
+}
+
+func decodeSingleOrWrapped[T any](raw json.RawMessage, field string, out *T) error {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &obj); err == nil {
+		if inner, ok := obj[field]; ok && len(bytes.TrimSpace(inner)) > 0 {
+			return json.Unmarshal(inner, out)
+		}
+	}
+	return json.Unmarshal(trimmed, out)
+}
+
+func decodeSliceOrWrapped[T any](raw json.RawMessage, field string) ([]T, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil, nil
+	}
+	if trimmed[0] == '[' {
+		var list []T
+		if err := json.Unmarshal(trimmed, &list); err != nil {
+			return nil, err
+		}
+		return list, nil
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &obj); err != nil {
+		return nil, err
+	}
+	if inner, ok := obj[field]; ok {
+		var list []T
+		if err := json.Unmarshal(inner, &list); err != nil {
+			return nil, err
+		}
+		return list, nil
+	}
+	return nil, nil
+}

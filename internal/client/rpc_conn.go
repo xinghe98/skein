@@ -1,0 +1,343 @@
+package client
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"sync"
+	"sync/atomic"
+
+	"github.com/xinghe98/skein/internal/transport"
+	"github.com/xinghe98/skein/pkg/protocol"
+)
+
+type inboundRPCFrame struct {
+	JSONRPC string             `json:"jsonrpc"`
+	ID      protocol.ID        `json:"id"`
+	Method  string             `json:"method"`
+	Params  json.RawMessage    `json:"params"`
+	Result  json.RawMessage    `json:"result"`
+	Error   *protocol.RPCError `json:"error"`
+}
+
+type queuedNotification struct {
+	method string
+	params json.RawMessage
+}
+
+// RPCConn multiplexes concurrent JSON-RPC 2.0 requests, responses, and server-pushed
+// notifications (`events.push`, `pty.exit`, `daemon.heartbeat`) over a transport.Stream.
+type RPCConn struct {
+	stream transport.Stream
+
+	writeMu sync.Mutex
+	nextID  atomic.Int64
+
+	mu       sync.Mutex
+	pending  map[string]chan *protocol.Response
+	closed   chan struct{}
+	closeErr error
+
+	userClosed   atomic.Bool
+	closeOnce    sync.Once
+	onNotify     func(method string, params json.RawMessage)
+	onDisconnect func(err error)
+
+	notifyMu   sync.Mutex
+	notifyCond *sync.Cond
+	notifyBuf  []queuedNotification
+	notifyStop bool
+	notifyDone chan struct{}
+}
+
+// NewRPCConn wraps stream and starts background reader and FIFO notification workers.
+func NewRPCConn(
+	stream transport.Stream,
+	onNotify func(method string, params json.RawMessage),
+	onDisconnect func(err error),
+) *RPCConn {
+	c := &RPCConn{
+		stream:       stream,
+		pending:      make(map[string]chan *protocol.Response),
+		closed:       make(chan struct{}),
+		onNotify:     onNotify,
+		onDisconnect: onDisconnect,
+		notifyDone:   make(chan struct{}),
+	}
+	c.notifyCond = sync.NewCond(&c.notifyMu)
+
+	go c.notifyWorker()
+	go c.readLoop()
+	return c
+}
+
+// Mode returns the underlying transport.Stream mode.
+func (c *RPCConn) Mode() protocol.TransportMode {
+	return c.stream.Mode()
+}
+
+// Call sends a JSON-RPC 2.0 request and awaits the correlated response.
+// Server-returned JSON-RPC errors are returned as *protocol.RPCError.
+func (c *RPCConn) Call(ctx context.Context, method string, params any, result any) error {
+	id := protocol.StringID(fmt.Sprintf("req-%d", c.nextID.Add(1)))
+	req, err := protocol.NewRequest(id, method, params)
+	if err != nil {
+		return fmt.Errorf("client: marshal request %s: %w", method, err)
+	}
+	frame, err := json.Marshal(req)
+	if err != nil {
+		return fmt.Errorf("client: encode request %s: %w", method, err)
+	}
+
+	key := id.String()
+	respCh := make(chan *protocol.Response, 1)
+
+	c.mu.Lock()
+	select {
+	case <-c.closed:
+		closeErr := c.closeErr
+		c.mu.Unlock()
+		if closeErr != nil {
+			return closeErr
+		}
+		return io.ErrClosedPipe
+	default:
+	}
+	c.pending[key] = respCh
+	c.mu.Unlock()
+
+	if err := c.writeFrame(ctx, frame); err != nil {
+		c.mu.Lock()
+		delete(c.pending, key)
+		c.mu.Unlock()
+		return err
+	}
+
+	select {
+	case resp := <-respCh:
+		if resp == nil {
+			return c.connectionClosedError()
+		}
+		if resp.Error != nil {
+			return resp.Error
+		}
+		if result != nil && len(resp.Result) > 0 {
+			trimmed := bytes.TrimSpace(resp.Result)
+			if len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
+				if err := json.Unmarshal(trimmed, result); err != nil {
+					return fmt.Errorf("client: decode %s response: %w", method, err)
+				}
+			}
+		}
+		return nil
+
+	case <-c.closed:
+		return c.connectionClosedError()
+
+	case <-ctx.Done():
+		c.mu.Lock()
+		delete(c.pending, key)
+		c.mu.Unlock()
+		return ctx.Err()
+	}
+}
+
+// Notify sends a one-way JSON-RPC 2.0 notification without awaiting a response.
+func (c *RPCConn) Notify(ctx context.Context, method string, params any) error {
+	n, err := protocol.NewNotification(method, params)
+	if err != nil {
+		return fmt.Errorf("client: marshal notification %s: %w", method, err)
+	}
+	frame, err := json.Marshal(n)
+	if err != nil {
+		return fmt.Errorf("client: encode notification %s: %w", method, err)
+	}
+	return c.writeFrame(ctx, frame)
+}
+
+// Close shuts down the underlying stream and unblocks any in-flight RPC calls.
+func (c *RPCConn) Close() error {
+	c.userClosed.Store(true)
+	c.shutdown(io.ErrClosedPipe)
+	return c.stream.Close()
+}
+
+func (c *RPCConn) writeFrame(ctx context.Context, frame []byte) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	return c.stream.WriteFrame(ctx, frame)
+}
+
+func (c *RPCConn) connectionClosedError() error {
+	c.mu.Lock()
+	err := c.closeErr
+	c.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	return io.ErrClosedPipe
+}
+
+func (c *RPCConn) shutdown(reason error) {
+	c.closeOnce.Do(func() {
+		c.mu.Lock()
+		if reason != nil {
+			c.closeErr = reason
+		} else {
+			c.closeErr = io.EOF
+		}
+		close(c.closed)
+		for k, ch := range c.pending {
+			close(ch)
+			delete(c.pending, k)
+		}
+		c.mu.Unlock()
+
+		c.notifyMu.Lock()
+		c.notifyStop = true
+		c.notifyCond.Broadcast()
+		c.notifyMu.Unlock()
+
+		_ = c.stream.Close()
+	})
+}
+
+func (c *RPCConn) readLoop() {
+	readCtx, cancel := context.WithCancel(context.Background())
+	go func() {
+		<-c.closed
+		cancel()
+	}()
+
+	var terminalErr error
+	for {
+		raw, err := c.stream.ReadFrame(readCtx)
+		if err != nil {
+			terminalErr = err
+			break
+		}
+
+		var env inboundRPCFrame
+		if err := json.Unmarshal(raw, &env); err != nil {
+			continue
+		}
+
+		if env.Method == "" && !env.ID.IsZero() {
+			key := env.ID.String()
+			c.mu.Lock()
+			ch, ok := c.pending[key]
+			if ok {
+				delete(c.pending, key)
+			}
+			c.mu.Unlock()
+			if ok {
+				ch <- &protocol.Response{
+					JSONRPC: env.JSONRPC,
+					ID:      env.ID,
+					Result:  env.Result,
+					Error:   env.Error,
+				}
+			}
+			continue
+		}
+
+		if env.Method != "" {
+			if !env.ID.IsZero() {
+				// Reply cleanly if server ever issues a reverse JSON-RPC request.
+				errResp := protocol.NewErrorResponse(env.ID, protocol.NewRPCError(
+					protocol.CodeMethodNotFound,
+					protocol.ErrMethodNotFound,
+					fmt.Sprintf("unsupported client method %q", env.Method),
+					nil,
+				))
+				if respBytes, mErr := json.Marshal(errResp); mErr == nil {
+					_ = c.writeFrame(readCtx, respBytes)
+				}
+				continue
+			}
+			c.enqueueNotification(env.Method, bytes.Clone(env.Params))
+		}
+	}
+
+	c.shutdown(terminalErr)
+	// Wait for queued notifications received prior to disconnect to drain in order.
+	<-c.notifyDone
+
+	if !c.userClosed.Load() && c.onDisconnect != nil {
+		c.onDisconnect(terminalErr)
+	}
+}
+
+func (c *RPCConn) enqueueNotification(method string, params json.RawMessage) {
+	if c.onNotify == nil {
+		return
+	}
+	c.notifyMu.Lock()
+	if !c.notifyStop {
+		c.notifyBuf = append(c.notifyBuf, queuedNotification{
+			method: method,
+			params: params,
+		})
+		c.notifyCond.Signal()
+	}
+	c.notifyMu.Unlock()
+}
+
+func (c *RPCConn) notifyWorker() {
+	defer close(c.notifyDone)
+	for {
+		c.notifyMu.Lock()
+		for len(c.notifyBuf) == 0 && !c.notifyStop {
+			c.notifyCond.Wait()
+		}
+		if len(c.notifyBuf) == 0 && c.notifyStop {
+			c.notifyMu.Unlock()
+			return
+		}
+		batch := c.notifyBuf
+		c.notifyBuf = nil
+		c.notifyMu.Unlock()
+
+		for _, item := range batch {
+			if c.onNotify != nil {
+				c.onNotify(item.method, item.params)
+			}
+		}
+	}
+}
+
+func decodePushedEvents(raw json.RawMessage) ([]protocol.EventEnvelope, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil, nil
+	}
+	if trimmed[0] == '[' {
+		var list []protocol.EventEnvelope
+		if err := json.Unmarshal(trimmed, &list); err != nil {
+			return nil, err
+		}
+		return list, nil
+	}
+
+	var probe struct {
+		protocol.EventEnvelope
+		Event  *protocol.EventEnvelope  `json:"event"`
+		Events []protocol.EventEnvelope `json:"events"`
+	}
+	if err := json.Unmarshal(trimmed, &probe); err != nil {
+		return nil, err
+	}
+	if probe.EventEnvelope.Type != "" {
+		return []protocol.EventEnvelope{probe.EventEnvelope}, nil
+	}
+	if probe.Event != nil && probe.Event.Type != "" {
+		return []protocol.EventEnvelope{*probe.Event}, nil
+	}
+	if len(probe.Events) > 0 {
+		return probe.Events, nil
+	}
+	return nil, errors.New("client: unrecognized events.push payload")
+}
