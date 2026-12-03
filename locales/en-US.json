@@ -1,0 +1,165 @@
+{
+  "@@locale": "en-US",
+  "appTitle": "skein — Multi-Agent Control Plane",
+  "@appTitle": {
+    "description": "Main window title."
+  },
+  "sidebarSearchPlaceholder": "Search threads & files…",
+  "sidebarNewThread": "New thread",
+  "sidebarRemoteHosts": "{count, plural, =0 {Remote Hosts (0)} one {Remote Hosts (#)} other {Remote Hosts (#)}}",
+  "@sidebarRemoteHosts": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "sidebarZeroTelemetry": "0Tel",
+  "sidebarSettings": "Settings · ~/.skein",
+  "headerCommitSummary": "+{additions} -{deletions} Commit",
+  "@headerCommitSummary": {
+    "placeholders": {
+      "additions": { "type": "int" },
+      "deletions": { "type": "int" }
+    }
+  },
+  "headerOpenEditor": "nvim",
+  "headerToggleSidebar": "Toggle sidebar",
+  "headerToggleTerminal": "Toggle terminal drawer",
+  "headerToggleRightPanel": "Toggle review panel",
+  "headerThemeCycle": "Theme: {theme}",
+  "@headerThemeCycle": {
+    "placeholders": {
+      "theme": { "type": "String" }
+    }
+  },
+  "headerLocaleSwitch": "Lang: {locale}",
+  "@headerLocaleSwitch": {
+    "placeholders": {
+      "locale": { "type": "String" }
+    }
+  },
+  "headerPresetSwitch": "Preset: {preset}",
+  "@headerPresetSwitch": {
+    "placeholders": {
+      "preset": { "type": "String" }
+    }
+  },
+  "timelineThought": "Thought · {seconds}s",
+  "@timelineThought": {
+    "placeholders": {
+      "seconds": { "type": "String" }
+    }
+  },
+  "timelineEditedSummary": "Edited {files} (+{additions} -{deletions})",
+  "@timelineEditedSummary": {
+    "placeholders": {
+      "files": { "type": "String" },
+      "additions": { "type": "int" },
+      "deletions": { "type": "int" }
+    }
+  },
+  "timelineFilesChangedChip": "{count, plural, one {# file changed} other {# files changed}} +{additions} -{deletions} →",
+  "@timelineFilesChangedChip": {
+    "placeholders": {
+      "count": { "type": "int" },
+      "additions": { "type": "int" },
+      "deletions": { "type": "int" }
+    }
+  },
+  "timelineEmptyHint": "Start a thread or press {insertKey} to compose a prompt.",
+  "@timelineEmptyHint": {
+    "placeholders": {
+      "insertKey": { "type": "String" }
+    }
+  },
+  "approvalBannerTitle": "Approval needed: {command}",
+  "@approvalBannerTitle": {
+    "placeholders": {
+      "command": { "type": "String" }
+    }
+  },
+  "approvalApproveOnce": "Approve [y]",
+  "approvalApproveSession": "Always [a]",
+  "approvalDeny": "Deny [d]",
+  "composerPlaceholder": "Ask Agent, attach @files, or steer active turn… (Enter to send, Shift+Enter for newline)",
+  "composerPlaceholderNormal": "NORMAL mode ({preset}) — press {insertKey} to enter INSERT, {navKeys} to navigate",
+  "@composerPlaceholderNormal": {
+    "placeholders": {
+      "preset": { "type": "String" },
+      "insertKey": { "type": "String" },
+      "navKeys": { "type": "String" }
+    }
+  },
+  "composerSend": "Send",
+  "composerStop": "Stop",
+  "composerAccessAsk": "Ask",
+  "composerAccessAutoEdit": "Auto-Edit",
+  "composerAccessPlan": "Plan",
+  "branchToolbarContext": "{host} · {worktree} · {branch} · IME:{ime}",
+  "@branchToolbarContext": {
+    "placeholders": {
+      "host": { "type": "String" },
+      "worktree": { "type": "String" },
+      "branch": { "type": "String" },
+      "ime": { "type": "String" }
+    }
+  },
+  "imeOff": "OFF (Modal)",
+  "imeReady": "ON (Insert)",
+  "rightTabDiff": "Diff",
+  "rightTabFiles": "Files ({count})",
+  "@rightTabFiles": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "rightTabPlan": "Plan",
+  "rightClose": "Close panel",
+  "diffKeepHunk": "Keep",
+  "diffRevertHunk": "Revert",
+  "diffAddAnnotation": "Add inline note",
+  "diffAnnotationTitle": "Inline Note · L{line}",
+  "@diffAnnotationTitle": {
+    "placeholders": {
+      "line": { "type": "int" }
+    }
+  },
+  "diffAnnotationSend": "Send to Agent",
+  "diffAnnotationRemove": "Dismiss",
+  "terminalTitle": "Ghostty PTY Drawer",
+  "terminalSpawnShell": "Start Local Shell",
+  "terminalHint": "Press <Esc><Esc> or click outside to return to NORMAL mode",
+  "terminalUnavailable": "PTY not started yet ({reason})",
+  "@terminalUnavailable": {
+    "placeholders": {
+      "reason": { "type": "String" }
+    }
+  },
+  "statusBarLeft": "{mode} · preset: {preset} · ctx: {context}",
+  "@statusBarLeft": {
+    "placeholders": {
+      "mode": { "type": "String" },
+      "preset": { "type": "String" },
+      "context": { "type": "String" }
+    }
+  },
+  "statusBarRight": "0 Telemetry · Native GPU · {theme}",
+  "@statusBarRight": {
+    "placeholders": {
+      "theme": { "type": "String" }
+    }
+  },
+  "errUnauthorized": "Authentication failed or token expired.",
+  "errCertFingerprintMismatch": "Remote TLS certificate fingerprint mismatch (expected {expected}).",
+  "@errCertFingerprintMismatch": {
+    "placeholders": {
+      "expected": { "type": "String" }
+    }
+  },
+  "errSessionNotFound": "Session {sessionId} was not found.",
+  "@errSessionNotFound": {
+    "placeholders": {
+      "sessionId": { "type": "String" }
+    }
+  },
+  "errAntigravityPrintBlocked": "Policy guard: calling agy with -p/--print is strictly forbidden."
+}

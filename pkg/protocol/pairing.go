@@ -1,0 +1,63 @@
+package protocol
+
+import "time"
+
+// DaemonEndpointFile is persisted to ~/.skein/daemon.json with 0600 permissions
+// for zero-configuration local loopback discovery.
+type DaemonEndpointFile struct {
+	PID           int       `json:"pid"`
+	ListenAddr    string    `json:"listen_addr"`
+	WSURL         string    `json:"ws_url"`
+	Token         string    `json:"token"` // 256-bit hex/base64url secret
+	DaemonVersion string    `json:"daemon_version"`
+	SchemaVersion string    `json:"schema_version"`
+	StartedAt     time.Time `json:"started_at"`
+}
+
+// PairingBundle is encoded into a short pairing string / QR code for self-hosted
+// Tailscale/WireGuard wss:// endpoints using Ed25519 self-signed certificates.
+type PairingBundle struct {
+	SchemaVersion         string    `json:"schema_version"`
+	HostName              string    `json:"host_name"`
+	WSSURL                string    `json:"wss_url"`
+	CertFingerprintSHA256 string    `json:"cert_fingerprint_sha256"` // "sha256:<64-hex>"
+	OneTimeCode           string    `json:"one_time_code"`
+	ExpiresAt             time.Time `json:"expires_at"`
+}
+
+// PairExchangeRequest exchanges a one-time pairing code for a persistent bearer token.
+type PairExchangeRequest struct {
+	ClientName            string `json:"client_name"`
+	ClientPlatform        string `json:"client_platform"`
+	OneTimeCode           string `json:"one_time_code"`
+	CertFingerprintSHA256 string `json:"cert_fingerprint_sha256"`
+}
+
+// PairExchangeResponse returns the issued token and host metadata on successful pairing.
+type PairExchangeResponse struct {
+	HostID        string    `json:"host_id"`
+	HostName      string    `json:"host_name"`
+	AccessToken   string    `json:"access_token"`
+	DaemonVersion string    `json:"daemon_version"`
+	IssuedAt      time.Time `json:"issued_at"`
+}
+
+// AuthHandshakeRequest authenticates a WS/WSS connection immediately after upgrade.
+type AuthHandshakeRequest struct {
+	Token          string `json:"token"`
+	ClientName     string `json:"client_name"`
+	ClientVersion  string `json:"client_version"`
+	SchemaVersion  string `json:"schema_version"`
+	AfterSeq       uint64 `json:"after_seq,omitempty"`
+}
+
+// AuthHandshakeResponse confirms authentication and returns initial server capabilities.
+type AuthHandshakeResponse struct {
+	HostID        string        `json:"host_id"`
+	HostName      string        `json:"host_name"`
+	DaemonVersion string        `json:"daemon_version"`
+	SchemaVersion string        `json:"schema_version"`
+	CurrentSeq    uint64        `json:"current_seq"`
+	Harnesses     []HarnessInfo `json:"harnesses,omitempty"`
+	ZeroTelemetry bool          `json:"zero_telemetry"`
+}

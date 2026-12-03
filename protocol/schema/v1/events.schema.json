@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/xinghe98/skein/protocol/schema/v1/events.schema.json",
+  "title": "skein Canonical Event Envelope & Capabilities Schema (v1)",
+  "type": "object",
+  "required": ["seq", "session_seq", "session_id", "timestamp", "type", "payload"],
+  "additionalProperties": false,
+  "properties": {
+    "seq": { "type": "integer", "minimum": 1 },
+    "session_seq": { "type": "integer", "minimum": 1 },
+    "session_id": { "type": "string", "minLength": 1 },
+    "turn_id": { "type": "string" },
+    "timestamp": { "type": "string", "format": "date-time" },
+    "type": {
+      "type": "string",
+      "enum": [
+        "session.created",
+        "session.updated",
+        "turn.started",
+        "turn.steered",
+        "turn.completed",
+        "message.delta",
+        "message.completed",
+        "thought.delta",
+        "worklog.entry",
+        "tool.started",
+        "tool.updated",
+        "diff.updated",
+        "plan.updated",
+        "approval.requested",
+        "approval.resolved",
+        "session.error"
+      ]
+    },
+    "payload": { "type": "object" }
+  },
+  "$defs": {
+    "capabilities": {
+      "type": "object",
+      "required": [
+        "can_steer",
+        "can_fork",
+        "can_resume",
+        "supports_thinking",
+        "supports_approvals",
+        "supports_model_switch",
+        "supports_cancel"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "can_steer": { "type": "boolean" },
+        "can_fork": { "type": "boolean" },
+        "can_resume": { "type": "boolean" },
+        "supports_thinking": { "type": "boolean" },
+        "supports_approvals": { "type": "boolean" },
+        "supports_model_switch": { "type": "boolean" },
+        "supports_cancel": { "type": "boolean" }
+      }
+    }
+  }
+}

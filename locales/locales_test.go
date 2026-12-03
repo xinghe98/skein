@@ -1,0 +1,81 @@
+package locales_test
+
+import (
+	"encoding/json"
+	"os"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/xinghe98/skein/locales"
+)
+
+func TestCatalogKeyParityAndNonEmpty(t *testing.T) {
+	enKeys := readCatalogKeys(t, "en-US.json")
+	zhKeys := readCatalogKeys(t, "zh-CN.json")
+
+	for k, v := range enKeys {
+		if strings.TrimSpace(v) == "" {
+			t.Errorf("en-US.json key %q has empty message", k)
+		}
+		if _, ok := zhKeys[k]; !ok {
+			t.Errorf("zh-CN.json is missing key %q present in en-US.json", k)
+		}
+	}
+
+	var extra []string
+	for k, v := range zhKeys {
+		if strings.TrimSpace(v) == "" {
+			t.Errorf("zh-CN.json key %q has empty message", k)
+		}
+		if _, ok := enKeys[k]; !ok {
+			extra = append(extra, k)
+		}
+	}
+	if len(extra) > 0 {
+		sort.Strings(extra)
+		t.Errorf("zh-CN.json contains extra keys not in en-US.json: %v", extra)
+	}
+}
+
+func TestGeneratedCatalogSwitching(t *testing.T) {
+	en := locales.In("en-US")
+	zh := locales.In("zh-CN")
+
+	if got := en.SidebarZeroTelemetry(); got != "0Tel" {
+		t.Fatalf("en-US SidebarZeroTelemetry = %q, want %q", got, "0Tel")
+	}
+	if got := zh.SidebarZeroTelemetry(); got != "零遥测" {
+		t.Fatalf("zh-CN SidebarZeroTelemetry = %q, want %q", got, "零遥测")
+	}
+	if got := en.TimelineFilesChangedChip(2, 138, 7); !strings.Contains(got, "2 files changed") {
+		t.Fatalf("en-US plural formatting unexpected: %q", got)
+	}
+	if got := zh.TimelineFilesChangedChip(2, 138, 7); !strings.Contains(got, "2 个文件变更") {
+		t.Fatalf("zh-CN plural formatting unexpected: %q", got)
+	}
+}
+
+func readCatalogKeys(t *testing.T, filename string) map[string]string {
+	t.Helper()
+	raw, err := os.ReadFile(filename)
+	if err != nil {
+		t.Fatalf("read %s: %v", filename, err)
+	}
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("unmarshal %s: %v", filename, err)
+	}
+	out := make(map[string]string, len(doc))
+	for k, v := range doc {
+		if strings.HasPrefix(k, "@") {
+			continue
+		}
+		var msg string
+		if err := json.Unmarshal(v, &msg); err != nil {
+			t.Fatalf("%s key %q is not a string message: %v", filename, k, err)
+		}
+		out[k] = msg
+	}
+	return out
+}

@@ -1,0 +1,240 @@
+package protocol
+
+import (
+	"encoding/json"
+	"time"
+)
+
+// EventType identifies a canonical event emitted by skeind's event-sourced store.
+type EventType string
+
+const (
+	EventSessionCreated    EventType = "session.created"
+	EventSessionUpdated    EventType = "session.updated"
+	EventTurnStarted       EventType = "turn.started"
+	EventTurnSteered       EventType = "turn.steered"
+	EventTurnCompleted     EventType = "turn.completed"
+	EventMessageDelta      EventType = "message.delta"
+	EventMessageCompleted  EventType = "message.completed"
+	EventThoughtDelta      EventType = "thought.delta"
+	EventWorkLogEntry      EventType = "worklog.entry"
+	EventToolCallStarted   EventType = "tool.started"
+	EventToolCallUpdated   EventType = "tool.updated"
+	EventDiffUpdated       EventType = "diff.updated"
+	EventPlanUpdated       EventType = "plan.updated"
+	EventApprovalRequested EventType = "approval.requested"
+	EventApprovalResolved  EventType = "approval.resolved"
+	EventSessionError      EventType = "session.error"
+)
+
+// EventEnvelope wraps every persisted and streamed canonical event.
+// Seq is strictly monotonic across the daemon store to support gapless `after_seq` catch-up.
+type EventEnvelope struct {
+	Seq        uint64          `json:"seq"`
+	SessionSeq uint64          `json:"session_seq"`
+	SessionID  string          `json:"session_id"`
+	TurnID     string          `json:"turn_id,omitempty"`
+	Timestamp  time.Time       `json:"timestamp"`
+	Type       EventType       `json:"type"`
+	Payload    json.RawMessage `json:"payload"`
+}
+
+// NewEventEnvelope marshals payload into a canonical EventEnvelope.
+func NewEventEnvelope(seq, sessionSeq uint64, sessionID, turnID string, ts time.Time, typ EventType, payload any) (*EventEnvelope, error) {
+	raw, err := marshalOptional(payload)
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) == 0 {
+		raw = json.RawMessage("{}")
+	}
+	return &EventEnvelope{
+		Seq:        seq,
+		SessionSeq: sessionSeq,
+		SessionID:  sessionID,
+		TurnID:     turnID,
+		Timestamp:  ts.UTC(),
+		Type:       typ,
+		Payload:    raw,
+	}, nil
+}
+
+// MessageRole identifies the speaker in a timeline message.
+type MessageRole string
+
+const (
+	RoleUser      MessageRole = "user"
+	RoleAssistant MessageRole = "assistant"
+	RoleSystem    MessageRole = "system"
+)
+
+// TurnStartedPayload is carried by EventTurnStarted.
+type TurnStartedPayload struct {
+	TurnID      string              `json:"turn_id"`
+	Prompt      string              `json:"prompt"`
+	Attachments []ContextAttachment `json:"attachments,omitempty"`
+}
+
+// TurnSteeredPayload is carried by EventTurnSteered.
+type TurnSteeredPayload struct {
+	TurnID      string              `json:"turn_id"`
+	Instruction string              `json:"instruction"`
+	Annotations []InlineAnnotation  `json:"annotations,omitempty"`
+}
+
+// TokenUsage reports optional token metrics at turn completion.
+type TokenUsage struct {
+	InputTokens     int64 `json:"input_tokens"`
+	OutputTokens    int64 `json:"output_tokens"`
+	ReasoningTokens int64 `json:"reasoning_tokens,omitempty"`
+	CachedTokens    int64 `json:"cached_tokens,omitempty"`
+}
+
+// TurnCompletedPayload is carried by EventTurnCompleted.
+type TurnCompletedPayload struct {
+	TurnID     string      `json:"turn_id"`
+	StopReason string      `json:"stop_reason"` // "end_turn" | "cancelled" | "max_tokens" | "error"
+	DurationMs int64       `json:"duration_ms,omitempty"`
+	Usage      *TokenUsage `json:"usage,omitempty"`
+}
+
+// MessageDeltaPayload is carried by EventMessageDelta.
+type MessageDeltaPayload struct {
+	MessageID string      `json:"message_id"`
+	Role      MessageRole `json:"role"`
+	Delta     string      `json:"delta"`
+}
+
+// MessageCompletedPayload is carried by EventMessageCompleted.
+type MessageCompletedPayload struct {
+	MessageID string      `json:"message_id"`
+	Role      MessageRole `json:"role"`
+	Content   string      `json:"content"`
+}
+
+// ThoughtDeltaPayload is carried by EventThoughtDelta.
+type ThoughtDeltaPayload struct {
+	ThoughtID  string `json:"thought_id"`
+	Delta      string `json:"delta,omitempty"`
+	DurationMs int64  `json:"duration_ms,omitempty"`
+	Completed  bool   `json:"completed,omitempty"`
+}
+
+// WorkLogPayload represents a compact T3-style worklog item (edited files, search, command).
+type WorkLogPayload struct {
+	EntryID   string   `json:"entry_id"`
+	Kind      string   `json:"kind"` // "edit" | "read" | "search" | "command" | "subagent"
+	Title     string   `json:"title"`
+	Summary   string   `json:"summary,omitempty"`
+	FilePaths []string `json:"file_paths,omitempty"`
+	Additions int      `json:"additions,omitempty"`
+	Deletions int      `json:"deletions,omitempty"`
+	Status    string   `json:"status"` // "running" | "done" | "failed"
+}
+
+// FileLocation references a concrete file & optional line span touched by a tool.
+type FileLocation struct {
+	Path      string `json:"path"`
+	StartLine int    `json:"start_line,omitempty"`
+	EndLine   int    `json:"end_line,omitempty"`
+}
+
+// ToolCallPayload is carried by EventToolCallStarted.
+type ToolCallPayload struct {
+	ToolCallID string          `json:"tool_call_id"`
+	Name       string          `json:"name"`
+	Kind       string          `json:"kind"` // "read" | "edit" | "execute" | "search" | "mcp" | "other"
+	Input      json.RawMessage `json:"input,omitempty"`
+	Locations  []FileLocation  `json:"locations,omitempty"`
+	Status     string          `json:"status"` // "pending" | "running" | "done" | "failed"
+}
+
+// ToolCallUpdatePayload is carried by EventToolCallUpdated.
+type ToolCallUpdatePayload struct {
+	ToolCallID  string         `json:"tool_call_id"`
+	Status      string         `json:"status"`
+	OutputDelta string         `json:"output_delta,omitempty"`
+	Locations   []FileLocation `json:"locations,omitempty"`
+	Additions   int            `json:"additions,omitempty"`
+	Deletions   int            `json:"deletions,omitempty"`
+}
+
+// DiffFileStat summarizes line changes in a single file within a worktree patch.
+type DiffFileStat struct {
+	Path      string `json:"path"`
+	OldPath   string `json:"old_path,omitempty"`
+	Status    string `json:"status"` // "M" | "A" | "D" | "R"
+	Additions int    `json:"additions"`
+	Deletions int    `json:"deletions"`
+}
+
+// DiffUpdatedPayload carries unified patch text ready for MyGo editor.ParsePatch / SetPatchFiles.
+type DiffUpdatedPayload struct {
+	WorktreeID     string         `json:"worktree_id"`
+	Patch          string         `json:"patch"`
+	Files          []DiffFileStat `json:"files,omitempty"`
+	TotalAdditions int            `json:"total_additions"`
+	TotalDeletions int            `json:"total_deletions"`
+}
+
+// PlanStep represents a structured step in the right-panel Plan tab.
+type PlanStep struct {
+	ID     string `json:"id,omitempty"`
+	Title  string `json:"title"`
+	Status string `json:"status"` // "pending" | "in_progress" | "done" | "skipped" | "failed"
+}
+
+// PlanUpdatedPayload is carried by EventPlanUpdated.
+type PlanUpdatedPayload struct {
+	Steps []PlanStep `json:"steps"`
+}
+
+// ApprovalKind categorizes permission gates requested by a harness.
+type ApprovalKind string
+
+const (
+	ApprovalCommand     ApprovalKind = "command"
+	ApprovalFileEdit    ApprovalKind = "file_edit"
+	ApprovalNetwork     ApprovalKind = "network"
+	ApprovalExternalMCP ApprovalKind = "mcp"
+)
+
+// ApprovalDecision represents the user's response to an ApprovalRequest.
+type ApprovalDecision string
+
+const (
+	DecisionApproveOnce    ApprovalDecision = "approve_once"    // [y]
+	DecisionApproveSession ApprovalDecision = "approve_session" // [a]
+	DecisionDeny           ApprovalDecision = "deny"            // [d]
+)
+
+// ApprovalRequest is carried by EventApprovalRequested and surfaced in Global Approval Queue.
+type ApprovalRequest struct {
+	ApprovalID string             `json:"approval_id"`
+	SessionID  string             `json:"session_id"`
+	TurnID     string             `json:"turn_id,omitempty"`
+	ToolCallID string             `json:"tool_call_id,omitempty"`
+	Kind       ApprovalKind       `json:"kind"`
+	Command    string             `json:"command,omitempty"`
+	Cwd        string             `json:"cwd,omitempty"`
+	FilePath   string             `json:"file_path,omitempty"`
+	Patch      string             `json:"patch,omitempty"`
+	ReasonCode string             `json:"reason_code,omitempty"`
+	Options    []ApprovalDecision `json:"options"`
+	CreatedAt  time.Time          `json:"created_at"`
+}
+
+// ApprovalResolution is carried by EventApprovalResolved.
+type ApprovalResolution struct {
+	ApprovalID string           `json:"approval_id"`
+	SessionID  string           `json:"session_id"`
+	Decision   ApprovalDecision `json:"decision"`
+	Note       string           `json:"note,omitempty"`
+	ResolvedAt time.Time        `json:"resolved_at"`
+}
+
+// SessionErrorPayload is carried by EventSessionError.
+type SessionErrorPayload struct {
+	Error       RPCError `json:"error"`
+	Recoverable bool     `json:"recoverable"`
+}

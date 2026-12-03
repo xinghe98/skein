@@ -1,0 +1,30 @@
+# Compiled binaries & build outputs
+/bin/
+/dist/
+/build/
+/skein
+/skein.exe
+/skeind
+/skeind.exe
+*.exe
+*.dll
+*.so
+*.dylib
+
+# Go test & coverage outputs
+*.test
+*.out
+coverage.txt
+coverage.html
+
+# Local runtime state & credentials (never commit)
+daemon.json
+*.pem
+*.key
+.skein-dev/
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

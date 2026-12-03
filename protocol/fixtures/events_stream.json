@@ -1,0 +1,69 @@
+[
+  {
+    "seq": 101,
+    "session_seq": 1,
+    "session_id": "sess-ssh-pinning",
+    "turn_id": "turn-01",
+    "timestamp": "2026-12-03T03:45:00Z",
+    "type": "turn.started",
+    "payload": {
+      "turn_id": "turn-01",
+      "prompt": "Add Ed25519 SHA-256 fingerprint pinning and SSH keepalive",
+      "attachments": [
+        { "kind": "file", "path": "internal/transport/tls.go" },
+        { "kind": "file", "path": "internal/transport/ssh.go" }
+      ]
+    }
+  },
+  {
+    "seq": 102,
+    "session_seq": 2,
+    "session_id": "sess-ssh-pinning",
+    "turn_id": "turn-01",
+    "timestamp": "2026-12-03T03:45:01Z",
+    "type": "thought.delta",
+    "payload": {
+      "thought_id": "th-01",
+      "delta": "Inspecting TLS handshake VerifyConnection hook and SSH keepalive loop.",
+      "duration_ms": 1400,
+      "completed": true
+    }
+  },
+  {
+    "seq": 103,
+    "session_seq": 3,
+    "session_id": "sess-ssh-pinning",
+    "turn_id": "turn-01",
+    "timestamp": "2026-12-03T03:45:03Z",
+    "type": "worklog.entry",
+    "payload": {
+      "entry_id": "wl-01",
+      "kind": "edit",
+      "title": "Edited ssh.go & tls.go",
+      "file_paths": ["internal/transport/ssh.go", "internal/transport/tls.go"],
+      "additions": 138,
+      "deletions": 7,
+      "status": "done"
+    }
+  },
+  {
+    "seq": 104,
+    "session_seq": 4,
+    "session_id": "sess-ssh-pinning",
+    "turn_id": "turn-01",
+    "timestamp": "2026-12-03T03:45:04Z",
+    "type": "approval.requested",
+    "payload": {
+      "approval_id": "appr-01",
+      "session_id": "sess-ssh-pinning",
+      "turn_id": "turn-01",
+      "tool_call_id": "tc-test-01",
+      "kind": "command",
+      "command": "go test -race ./internal/transport/...",
+      "cwd": "/srv/worktrees/wt-auth",
+      "reason_code": "EXEC_OUTSIDE_SANDBOX",
+      "options": ["approve_once", "approve_session", "deny"],
+      "created_at": "2026-12-03T03:45:04Z"
+    }
+  }
+]

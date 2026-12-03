@@ -1,0 +1,8 @@
+{
+  "schema_version": "v1",
+  "host_name": "lab-gpu-01",
+  "wss_url": "wss://100.84.12.9:49280/ws",
+  "cert_fingerprint_sha256": "sha256:8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4",
+  "one_time_code": "SKN-9482-7310",
+  "expires_at": "2026-12-03T04:00:00Z"
+}

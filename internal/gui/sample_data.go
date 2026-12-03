@@ -1,0 +1,347 @@
+package gui
+
+import (
+	"github.com/egoist/mygo/ui/editor"
+	"github.com/xinghe98/skein/pkg/protocol"
+)
+
+type projectGroup struct {
+	ID          string
+	Name        string
+	HostCapsule string
+	Threads     []*threadItem
+}
+
+type threadItem struct {
+	ID              string
+	ProjectID       string
+	ProjectName     string
+	HostCapsule     string
+	WorktreeName    string
+	BranchName      string
+	Title           string
+	Age             string
+	Harness         protocol.HarnessKind
+	ModelLabel      string
+	AccessMode      protocol.AccessMode
+	Status          protocol.SessionStatus
+	Capabilities    protocol.Capabilities
+	Additions       int
+	Deletions       int
+	PendingApproval *protocol.ApprovalRequest
+	Messages        []*timelineMessage
+}
+
+type timelineMessage struct {
+	ID            int
+	Role          protocol.MessageRole
+	Attachments   []string
+	ThoughtSec    string
+	ThoughtText   string
+	ThoughtOpen   bool
+	WorkLogFiles  string
+	WorkLogAdd    int
+	WorkLogDel    int
+	Content       string
+	Done          bool
+	ShowFilesChip bool
+}
+
+type diffNote struct {
+	ID       int
+	FileIdx  int
+	Side     editor.DiffSide
+	Line     int
+	Text     string
+}
+
+func seedSmokeProjects() ([]*projectGroup, []protocol.DiffFileStat, []protocol.PlanStep) {
+	capsFull := protocol.Capabilities{
+		CanSteer:            true,
+		CanFork:             true,
+		CanResume:           true,
+		SupportsThinking:    true,
+		SupportsApprovals:   true,
+		SupportsModelSwitch: true,
+		SupportsCancel:      true,
+	}
+
+	sshThread := &threadItem{
+		ID:           "sess-ssh-pinning",
+		ProjectID:    "proj-api",
+		ProjectName:  "api-srv",
+		HostCapsule:  "devbox·SSH",
+		WorktreeName: "wt-auth",
+		BranchName:   "feat/wss",
+		Title:        "SSH keepalive & Ed25519 pinning",
+		Age:          "now",
+		Harness:      protocol.HarnessOMP,
+		ModelLabel:   "omp v19",
+		AccessMode:   protocol.AccessAsk,
+		Status:       protocol.SessionWaitingApproval,
+		Capabilities: capsFull,
+		Additions:    138,
+		Deletions:    7,
+		PendingApproval: &protocol.ApprovalRequest{
+			ApprovalID: "appr-01",
+			SessionID:  "sess-ssh-pinning",
+			Kind:       protocol.ApprovalCommand,
+			Command:    "go test -race ./internal/transport/...",
+			Options: []protocol.ApprovalDecision{
+				protocol.DecisionApproveOnce,
+				protocol.DecisionApproveSession,
+				protocol.DecisionDeny,
+			},
+		},
+		Messages: []*timelineMessage{
+			{
+				ID:          1,
+				Role:        protocol.RoleUser,
+				Attachments: []string{"@tls.go", "@ssh.go"},
+				Content:     "Add Ed25519 SHA-256 certificate fingerprint pinning and SSH keepalive loop with zero cloud relay.",
+				Done:        true,
+			},
+			{
+				ID:            2,
+				Role:          protocol.RoleAssistant,
+				ThoughtSec:    "1.4",
+				ThoughtText:   "Verifying SHA-256 SPKI digest inside tls.Config.VerifyConnection and scheduling 15s SSH keepalive requests before triggering after_seq catch-up.",
+				WorkLogFiles:  "ssh.go & tls.go",
+				WorkLogAdd:    138,
+				WorkLogDel:    7,
+				Done:          true,
+				ShowFilesChip: true,
+				Content: "Completed self-signed **Ed25519** fingerprint pinning and SSH tunnel keepalive:\n\n" +
+					"- Verified peer certificate `SHA-256` digest during TLS handshake (`0` cloud relays, `0` telemetry).\n" +
+					"- Added 15s SSH keepalive probes; 3 consecutive timeouts trigger automatic reconnect + `after_seq` cursor replay.\n\n" +
+					"```go\nfunc verifyPinnedCert(expected string) func(tls.ConnectionState) error {\n\treturn func(cs tls.ConnectionState) error {\n\t\tif len(cs.PeerCertificates) == 0 {\n\t\t\treturn errMissingPeerCert\n\t\t}\n\t\tsum := sha256.Sum256(cs.PeerCertificates[0].Raw)\n\t\tif \"sha256:\"+hex.EncodeToString(sum[:]) != expected {\n\t\t\treturn errFingerprintMismatch\n\t\t}\n\t\treturn nil\n\t}\n}\n```",
+			},
+		},
+	}
+
+	skeinSmoke := &threadItem{
+		ID:           "sess-mygo-smoke",
+		ProjectID:    "proj-skein",
+		ProjectName:  "skein",
+		HostCapsule:  "local",
+		WorktreeName: "main",
+		BranchName:   "main",
+		Title:        "MyGo D3D11 120Hz smoke check",
+		Age:          "8m",
+		Harness:      protocol.HarnessCodex,
+		ModelLabel:   "codex app-server",
+		AccessMode:   protocol.AccessAutoEdit,
+		Status:       protocol.SessionIdle,
+		Capabilities: capsFull,
+		Additions:    64,
+		Deletions:    0,
+		Messages: []*timelineMessage{
+			{
+				ID:      10,
+				Role:    protocol.RoleUser,
+				Content: "Verify Direct3D 11 native frame budget, bilingual i18n hot-switch, and Colemak-NEUI modal bindings.",
+				Done:    true,
+			},
+			{
+				ID:         11,
+				Role:       protocol.RoleAssistant,
+				ThoughtSec: "0.8",
+				Done:       true,
+				Content: "Native window initialized with `CGO_ENABLED=0`:\n\n" +
+					"1. **ActionRegistry** decouples all modal keys (`qwerty-hjkl` ↔ `colemak-neui`).\n" +
+					"2. **IME Guard** sets `InputMethod(false)` in `NORMAL` mode and enables IME in `INSERT` mode.\n" +
+					"3. **ICU Catalogs** switch `en-US` and `zh-CN` on every frame with zero allocation.",
+			},
+		},
+	}
+
+	agyThread := &threadItem{
+		ID:           "sess-agy-acp",
+		ProjectID:    "proj-trainer",
+		ProjectName:  "trainer",
+		HostCapsule:  "lab·WSS",
+		WorktreeName: "wt-eval",
+		BranchName:   "feat/acp-driver",
+		Title:        "Antigravity ACP stdio adapter",
+		Age:          "1h",
+		Harness:      protocol.HarnessAntigravity,
+		ModelLabel:   "agy acp",
+		AccessMode:   protocol.AccessPlan,
+		Status:       protocol.SessionIdle,
+		Capabilities: capsFull,
+		Additions:    42,
+		Deletions:    3,
+		Messages: []*timelineMessage{
+			{
+				ID:      20,
+				Role:    protocol.RoleUser,
+				Content: "Ensure Antigravity adapter strictly invokes `agy acp --stdio --disable-telemetry`.",
+				Done:    true,
+			},
+			{
+				ID:      21,
+				Role:    protocol.RoleAssistant,
+				Done:    true,
+				Content: "Confirmed: `adapter.ValidateAntigravityArgs` blocks `-p` / `--print` with `ERR_ANTIGRAVITY_PRINT_BLOCKED`.",
+			},
+		},
+	}
+
+	groups := []*projectGroup{
+		{
+			ID:          "proj-skein",
+			Name:        "skein",
+			HostCapsule: "local",
+			Threads:     []*threadItem{skeinSmoke},
+		},
+		{
+			ID:          "proj-api",
+			Name:        "api-srv",
+			HostCapsule: "devbox·SSH",
+			Threads:     []*threadItem{sshThread},
+		},
+		{
+			ID:          "proj-trainer",
+			Name:        "trainer",
+			HostCapsule: "lab·WSS",
+			Threads:     []*threadItem{agyThread},
+		},
+	}
+
+	files := []protocol.DiffFileStat{
+		{Path: "internal/transport/ssh.go", Status: "M", Additions: 92, Deletions: 4},
+		{Path: "internal/transport/tls.go", Status: "M", Additions: 46, Deletions: 3},
+	}
+
+	plan := []protocol.PlanStep{
+		{ID: "0.1", Title: "Initialize go.mod, mygo.json & bilingual locales", Status: "done"},
+		{ID: "0.2", Title: "Freeze pkg/protocol DTOs & Antigravity ACP guard", Status: "done"},
+		{ID: "0.3", Title: "Verify T3 Code native window & 120Hz frame stats", Status: "in_progress"},
+	}
+
+	return groups, files, plan
+}
+
+type sampleDiffSource struct {
+	Path string
+	Old  string
+	New  string
+}
+
+var sampleDiffSources = []sampleDiffSource{
+	{
+		Path: "internal/transport/ssh.go",
+		Old: `package transport
+
+import (
+	"context"
+	"net"
+
+	"golang.org/x/crypto/ssh"
+)
+
+type SSHConfig struct {
+	Addr               string
+	RemoteLoopbackAddr string
+	ClientConfig       *ssh.ClientConfig
+}
+
+func DialRemoteDaemon(ctx context.Context, cfg SSHConfig) (net.Conn, error) {
+	_ = ctx
+	client, err := ssh.Dial("tcp", cfg.Addr, cfg.ClientConfig)
+	if err != nil {
+		return nil, err
+	}
+	return client.Dial("tcp", cfg.RemoteLoopbackAddr)
+}
+`,
+		New: `package transport
+
+import (
+	"context"
+	"net"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+)
+
+type SSHConfig struct {
+	Addr               string
+	RemoteLoopbackAddr string
+	ClientConfig       *ssh.ClientConfig
+}
+
+func DialRemoteDaemon(ctx context.Context, cfg SSHConfig) (net.Conn, error) {
+	client, err := dialWithTimeout(ctx, "tcp", cfg.Addr, cfg.ClientConfig)
+	if err != nil {
+		return nil, err
+	}
+	go keepAliveLoop(ctx, client, 15*time.Second, 3)
+	return client.Dial("tcp", cfg.RemoteLoopbackAddr)
+}
+
+func keepAliveLoop(ctx context.Context, c *ssh.Client, interval time.Duration, maxMiss int) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	// Trigger after_seq catch-up once tunnel reconnects.
+	_ = c
+	_ = maxMiss
+}
+`,
+	},
+	{
+		Path: "internal/transport/tls.go",
+		Old: `package transport
+
+import "crypto/tls"
+
+func PinnedTLSConfig(expectedFingerprint string) *tls.Config {
+	_ = expectedFingerprint
+	return &tls.Config{
+		MinVersion:         tls.VersionTLS13,
+		InsecureSkipVerify: true,
+		VerifyConnection:   nil,
+	}
+}
+`,
+		New: `package transport
+
+import (
+	"crypto/sha256"
+	"crypto/tls"
+	"encoding/hex"
+)
+
+func PinnedTLSConfig(expectedFingerprint string) *tls.Config {
+	return &tls.Config{
+		MinVersion:         tls.VersionTLS13,
+		InsecureSkipVerify: true, // Verified strictly by SHA-256 fingerprint below
+		VerifyConnection: func(cs tls.ConnectionState) error {
+			if len(cs.PeerCertificates) == 0 {
+				return ErrNoPeerCertificate
+			}
+			sum := sha256.Sum256(cs.PeerCertificates[0].Raw)
+			if "sha256:"+hex.EncodeToString(sum[:]) != expectedFingerprint {
+				return ErrFingerprintMismatch
+			}
+			return nil
+		},
+	}
+}
+`,
+	},
+}
+
+var cannedStreamReplies = []string{
+	"Received! Streaming via **MyGo `ui/markdown`** on Direct3D 11:\n\n" +
+		"```go\n// Zero WebView, zero CGo, language-neutral RPC contract.\nresp, err := protocol.NewResponse(req.ID, handshake)\n```\n\n" +
+		"- Try toggling **`zh-CN` ↔ `en-US`** or **`qwerty-hjkl` ↔ `colemak-neui`** in the header.\n" +
+		"- Press `<Esc>` to enter `NORMAL` mode (`InputMethod(false)`) and navigate threads.",
+	"### Frame Budget & Isolation\n\n" +
+		"| Layer | Package | MyGo Dependency |\n" +
+		"| --- | --- | --- |\n" +
+		"| Protocol | `pkg/protocol` | None |\n" +
+		"| Daemon | `cmd/skeind` | **Forbidden** |\n" +
+		"| Modal Engine | `internal/vim` | None |\n" +
+		"| Thin Desktop | `internal/gui` | `ui`, `markdown`, `editor`, `terminal` |\n",
+}

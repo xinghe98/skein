@@ -1,0 +1,20 @@
+{
+  "name": "skein",
+  "slug": "skein",
+  "identifier": "io.github.xinghe98.skein",
+  "version": "0.1.0",
+  "license": "MIT",
+  "main": "./cmd/skein",
+  "out": "build",
+  "i18n": {
+    "dir": "locales",
+    "source": "en-US"
+  },
+  "macos": {
+    "minimumSystemVersion": "13.0"
+  },
+  "linux": {
+    "webview": false,
+    "categories": ["Development", "IDE"]
+  }
+}

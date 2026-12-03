@@ -1,0 +1,88 @@
+{
+  "request": {
+    "jsonrpc": "2.0",
+    "id": "req-handshake-1",
+    "method": "auth.handshake",
+    "params": {
+      "token": "f9e8d7c6b5a4938271605f4e3d2c1b0af9e8d7c6b5a4938271605f4e3d2c1b0a",
+      "client_name": "skein-desktop",
+      "client_version": "0.1.0",
+      "schema_version": "v1",
+      "after_seq": 42
+    }
+  },
+  "response": {
+    "jsonrpc": "2.0",
+    "id": "req-handshake-1",
+    "result": {
+      "host_id": "host-local",
+      "host_name": "workstation",
+      "daemon_version": "0.1.0",
+      "schema_version": "v1",
+      "current_seq": 48,
+      "zero_telemetry": true,
+      "harnesses": [
+        {
+          "kind": "opencode",
+          "display_name": "OpenCode",
+          "available": true,
+          "version": "0.3.12",
+          "capabilities": {
+            "can_steer": false,
+            "can_fork": true,
+            "can_resume": true,
+            "supports_thinking": true,
+            "supports_approvals": true,
+            "supports_model_switch": true,
+            "supports_cancel": true
+          }
+        },
+        {
+          "kind": "agy",
+          "display_name": "Antigravity",
+          "available": true,
+          "version": "2.0.0",
+          "capabilities": {
+            "can_steer": true,
+            "can_fork": false,
+            "can_resume": true,
+            "supports_thinking": true,
+            "supports_approvals": true,
+            "supports_model_switch": true,
+            "supports_cancel": true
+          }
+        },
+        {
+          "kind": "codex",
+          "display_name": "Codex CLI",
+          "available": true,
+          "version": "0.24.0",
+          "capabilities": {
+            "can_steer": true,
+            "can_fork": true,
+            "can_resume": true,
+            "supports_thinking": true,
+            "supports_approvals": true,
+            "supports_model_switch": true,
+            "supports_cancel": true
+          }
+        },
+        {
+          "kind": "omp",
+          "display_name": "Oh-My-Pi",
+          "available": true,
+          "version": "19.2.0",
+          "capabilities": {
+            "can_steer": true,
+            "can_fork": true,
+            "can_resume": true,
+            "supports_thinking": true,
+            "supports_approvals": true,
+            "supports_model_switch": true,
+            "supports_cancel": true
+          }
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,130 @@
+package protocol
+
+import "time"
+
+// TransportMode identifies how the client connects to a skeind host.
+type TransportMode string
+
+const (
+	TransportLocal TransportMode = "local"
+	TransportSSH   TransportMode = "ssh"
+	TransportWSS   TransportMode = "wss"
+)
+
+// HostInfo describes a local or remote skeind endpoint managed by the client.
+type HostInfo struct {
+	ID                    string        `json:"id"`
+	Name                  string        `json:"name"`
+	Mode                  TransportMode `json:"mode"`
+	Address               string        `json:"address"`
+	CertFingerprintSHA256 string        `json:"cert_fingerprint_sha256,omitempty"`
+	Connected             bool          `json:"connected"`
+	DaemonVersion         string        `json:"daemon_version,omitempty"`
+	ZeroTelemetry         bool          `json:"zero_telemetry"`
+}
+
+// Project represents a workspace/repository tracked on a skeind host.
+type Project struct {
+	ID            string    `json:"id"`
+	HostID        string    `json:"host_id"`
+	Name          string    `json:"name"`
+	RootPath      string    `json:"root_path"`
+	DefaultBranch string    `json:"default_branch"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
+}
+
+// WorktreeInfo represents a Git worktree managed for isolated parallel sessions.
+type WorktreeInfo struct {
+	ID           string    `json:"id"`
+	ProjectID    string    `json:"project_id"`
+	Name         string    `json:"name"`
+	Path         string    `json:"path"`
+	Branch       string    `json:"branch"`
+	BaseBranch   string    `json:"base_branch,omitempty"`
+	HeadCommit   string    `json:"head_commit,omitempty"`
+	Additions    int       `json:"additions"`
+	Deletions    int       `json:"deletions"`
+	ChangedFiles int       `json:"changed_files"`
+	IsMain       bool      `json:"is_main"`
+	Dirty        bool      `json:"dirty"`
+	UpdatedAt    time.Time `json:"updated_at"`
+}
+
+// SessionStatus represents the lifecycle state of an orchestrated thread/session.
+type SessionStatus string
+
+const (
+	SessionIdle            SessionStatus = "idle"
+	SessionRunning         SessionStatus = "running"
+	SessionWaitingApproval SessionStatus = "waiting_approval"
+	SessionError           SessionStatus = "error"
+	SessionStopped         SessionStatus = "stopped"
+)
+
+// AccessMode controls tool execution autonomy requested for a session.
+type AccessMode string
+
+const (
+	AccessAsk      AccessMode = "ask"
+	AccessAutoEdit AccessMode = "auto_edit"
+	AccessFullAuto AccessMode = "full_auto"
+	AccessPlan     AccessMode = "plan"
+)
+
+// Session represents an agent conversation thread bound to a project/worktree.
+type Session struct {
+	ID              string        `json:"id"`
+	ProjectID       string        `json:"project_id"`
+	WorktreeID      string        `json:"worktree_id"`
+	HostID          string        `json:"host_id"`
+	ParentSessionID string        `json:"parent_session_id,omitempty"`
+	Title           string        `json:"title"`
+	Harness         HarnessKind   `json:"harness"`
+	Model           string        `json:"model,omitempty"`
+	AccessMode      AccessMode    `json:"access_mode"`
+	Status          SessionStatus `json:"status"`
+	Capabilities    Capabilities  `json:"capabilities"`
+	LastSeq         uint64        `json:"last_seq"`
+	UnreadApprovals int           `json:"unread_approvals"`
+	Additions       int           `json:"additions"`
+	Deletions       int           `json:"deletions"`
+	CreatedAt       time.Time     `json:"created_at"`
+	UpdatedAt       time.Time     `json:"updated_at"`
+}
+
+// SessionDigest is a compact state snapshot used for sidebar badges, fast reconnect,
+// and Phase 2 mobile companion views without replaying full transcripts.
+type SessionDigest struct {
+	SessionID       string           `json:"session_id"`
+	LastSeq         uint64           `json:"last_seq"`
+	Status          SessionStatus    `json:"status"`
+	Title           string           `json:"title"`
+	Summary         string           `json:"summary,omitempty"`
+	ActiveTool      string           `json:"active_tool,omitempty"`
+	PendingApproval *ApprovalRequest `json:"pending_approval,omitempty"`
+	Additions       int              `json:"additions"`
+	Deletions       int              `json:"deletions"`
+	UpdatedAt       time.Time        `json:"updated_at"`
+}
+
+// ContextAttachment represents an @file, symbol, or diff snippet attached to a turn.
+type ContextAttachment struct {
+	Kind      string `json:"kind"` // "file" | "range" | "diff_annotation"
+	Path      string `json:"path,omitempty"`
+	StartLine int    `json:"start_line,omitempty"`
+	EndLine   int    `json:"end_line,omitempty"`
+	Content   string `json:"content,omitempty"`
+}
+
+// InlineAnnotation represents a user review note anchored to a Diff line/hunk
+// that can be sent back into the active agent session.
+type InlineAnnotation struct {
+	ID        string    `json:"id"`
+	FilePath  string    `json:"file_path"`
+	Side      string    `json:"side"` // "old" | "new"
+	Line      int       `json:"line"`
+	HunkIndex int       `json:"hunk_index,omitempty"`
+	Comment   string    `json:"comment"`
+	CreatedAt time.Time `json:"created_at"`
+}

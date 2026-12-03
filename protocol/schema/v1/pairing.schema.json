@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/xinghe98/skein/protocol/schema/v1/pairing.schema.json",
+  "title": "skein Zero-Telemetry Remote Pairing Bundle Schema (v1)",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "host_name",
+    "wss_url",
+    "cert_fingerprint_sha256",
+    "one_time_code",
+    "expires_at"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": "v1" },
+    "host_name": { "type": "string", "minLength": 1 },
+    "wss_url": { "type": "string", "pattern": "^wss://" },
+    "cert_fingerprint_sha256": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "one_time_code": { "type": "string", "minLength": 6 },
+    "expires_at": { "type": "string", "format": "date-time" }
+  }
+}

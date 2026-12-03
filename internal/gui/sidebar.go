@@ -1,0 +1,184 @@
+package gui
+
+import (
+	"fmt"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/xinghe98/skein/internal/vim"
+	"github.com/xinghe98/skein/pkg/protocol"
+)
+
+func (app *App) renderSidebar(c *ui.Context, spec ThemeSpec) {
+	t := c.Theme()
+	m := app.msgs()
+	reg := app.vim.Registry()
+
+	ui.Column(c.Key("sidebar")).
+		Fill().
+		Background(spec.SidebarBg).
+		BorderWidth(0, 1, 0, 0).
+		BorderColor(t.Border).
+		Children(func() {
+			// Top Brand + Collapse Bar (44px)
+			ui.Row(c).
+				Height(44).
+				FillWidth().
+				Padding(0, 12).
+				Gap(8).
+				AlignItems(ui.Center).
+				BorderWidth(0, 0, 1, 0).
+				BorderColor(t.Border).
+				Children(func() {
+					ui.Text(c, "sk").
+						FontSize(12).
+						Bold().
+						TextColor(t.AccentText).
+						Background(t.Accent).
+						Padding(3, 6).
+						Radius(6)
+					ui.Text(c, "skein").FontSize(14).Bold()
+					ui.Spacer(c)
+					if ui.Button(c.Key("btn-collapse-sidebar"), "◧").
+						Label(m.HeaderToggleSidebar()).
+						KeepFocus().
+						Padding(4, 8).
+						Clicked() {
+						_ = reg.Execute(vim.ActionToggleSidebar, nil)
+					}
+				})
+
+			// Search Threads & Files
+			ui.Box(c).FillWidth().Padding(10, 10, 6, 10).Children(func() {
+				search := ui.TextInput(c.Key("sidebar-search"), &app.sidebarQuery).
+					Bind(&app.searchHandle).
+					Placeholder(m.SidebarSearchPlaceholder()).
+					Label(m.SidebarSearchPlaceholder()).
+					FillWidth()
+				if search.Changed() {
+					app.rebuildFlatThreads()
+				}
+			})
+
+			// Scrollable Project -> Threads hierarchy
+			ui.Scroll(c).Grow(1).FillWidth().Padding(6, 8).Children(func() {
+				ui.Column(c).FillWidth().Gap(12).Children(func() {
+					for pIdx, pg := range app.projects {
+						pIdx, pg := pIdx, pg
+						app.renderProjectGroup(c, spec, pIdx, pg)
+					}
+				})
+			})
+
+			// Bottom Remote Hosts (Zero-Telemetry badge) & Settings
+			ui.Column(c).
+				FillWidth().
+				Padding(10, 12).
+				Gap(6).
+				BorderWidth(1, 0, 0, 0).
+				BorderColor(t.Border).
+				Children(func() {
+					ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+						ui.Text(c, "◎ "+m.SidebarRemoteHosts(2)).
+							FontSize(12).
+							TextColor(t.TextMuted).
+							Grow(1)
+						ui.Text(c, m.SidebarZeroTelemetry()).
+							FontSize(11).
+							Bold().
+							TextColor(spec.BadgeSuccess).
+							Background(spec.BadgeSuccess.Alpha(0.14)).
+							Padding(2, 6).
+							Radius(999)
+					})
+					ui.Text(c, "⚙ "+m.SidebarSettings()).
+						FontSize(12).
+						TextColor(t.TextMuted)
+				})
+		})
+}
+
+func (app *App) renderProjectGroup(c *ui.Context, spec ThemeSpec, projIdx int, pg *projectGroup) {
+	t := c.Theme()
+	m := app.msgs()
+	active := app.activeThread()
+
+	ui.Column(c.Key("proj-" + pg.ID)).FillWidth().Gap(3).Children(func() {
+		// Project Header + Host Capsule + New Thread (+)
+		ui.Row(c).FillWidth().Padding(2, 6).AlignItems(ui.Center).Gap(6).Children(func() {
+			ui.Text(c, "▾ "+pg.Name).FontSize(12).Bold().TextColor(t.TextMuted)
+			ui.Text(c, "["+pg.HostCapsule+"]").
+				FontSize(11).
+				TextColor(t.TextMuted).
+				Background(t.Surface).
+				Padding(1, 5).
+				Radius(4)
+			ui.Spacer(c)
+			if ui.Button(c.Key("new-thread-"+pg.ID), "+").
+				Label(m.SidebarNewThread()).
+				Padding(1, 6).
+				Clicked() {
+				app.createNewThread(projIdx)
+			}
+		})
+
+		// Threads inside Project
+		for _, th := range pg.Threads {
+			th := th
+			flatIdx := app.indexOfThread(th.ID)
+			if flatIdx < 0 {
+				continue
+			}
+			isSelected := active != nil && active.ID == th.ID
+			row := ui.Row(c.Key("thread-" + th.ID)).
+				FillWidth().
+				Padding(6, 8).
+				Gap(6).
+				Radius(6).
+				AlignItems(ui.Center).
+				Cursor(ui.CursorPointer)
+
+			if isSelected {
+				row.Background(t.SurfaceHover).Border(1, t.Border)
+			} else if row.Hovered() {
+				row.Background(t.Surface)
+			}
+			if row.Clicked() {
+				app.activeIdx = flatIdx
+			}
+
+			row.Children(func() {
+				dot, dotColor := threadStatusGlyph(spec, th)
+				ui.Text(c, dot).FontSize(12).Bold().TextColor(dotColor)
+				ui.Text(c, th.Title).
+					FontSize(13).
+					SingleLine().
+					Grow(1)
+				if th.Additions > 0 {
+					ui.Text(c, fmt.Sprintf("+%d", th.Additions)).
+						FontSize(11).
+						TextColor(spec.BadgeAddition)
+				}
+				ui.Text(c, th.Age).FontSize(11).TextColor(t.TextMuted)
+			})
+		}
+	})
+}
+
+func (app *App) indexOfThread(id string) int {
+	for i, th := range app.flatThreads {
+		if th.ID == id {
+			return i
+		}
+	}
+	return -1
+}
+
+func threadStatusGlyph(spec ThemeSpec, th *threadItem) (string, ui.Color) {
+	if th.PendingApproval != nil || th.Status == protocol.SessionWaitingApproval {
+		return "▸!", spec.BadgeWarning
+	}
+	if th.Status == protocol.SessionRunning {
+		return "●", spec.StatusInsert
+	}
+	return "○", spec.UI.TextMuted
+}
