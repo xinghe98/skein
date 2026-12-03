@@ -25,18 +25,22 @@ type EventListener interface {
 
 // Bridge is the stateful multi-host client controller instantiated by Android & iOS apps.
 type Bridge struct {
-	mu       sync.RWMutex
-	locale   string
-	listener EventListener
-	hosts    map[string]protocol.HostInfo
+	mu               sync.RWMutex
+	locale           string
+	listener         EventListener
+	hosts            map[string]protocol.HostInfo
+	pairingCodes     map[string]string
+	pairingExpiresMs map[string]int64
 }
 
 // NewBridge creates a new mobile client Bridge with the given EventListener.
 func NewBridge(listener EventListener) *Bridge {
 	return &Bridge{
-		locale:   "en-US",
-		listener: listener,
-		hosts:    make(map[string]protocol.HostInfo),
+		locale:           "en-US",
+		listener:         listener,
+		hosts:            make(map[string]protocol.HostInfo),
+		pairingCodes:     make(map[string]string),
+		pairingExpiresMs: make(map[string]int64),
 	}
 }
 
@@ -97,6 +101,12 @@ func (b *Bridge) RegisterPairingJSON(pairingBundleJSON string) (string, error) {
 
 	b.mu.Lock()
 	b.hosts[host.ID] = host
+	b.pairingCodes[host.ID] = bundle.OneTimeCode
+	if !bundle.ExpiresAt.IsZero() {
+		b.pairingExpiresMs[host.ID] = bundle.ExpiresAt.UnixMilli()
+	} else {
+		delete(b.pairingExpiresMs, host.ID)
+	}
 	listener := b.listener
 	b.mu.Unlock()
 
@@ -109,6 +119,22 @@ func (b *Bridge) RegisterPairingJSON(pairingBundleJSON string) (string, error) {
 		return "", err
 	}
 	return string(out), nil
+}
+
+// PendingOneTimeCode returns the one-time pairing code retained from RegisterPairingJSON
+// for the given hostID so mobile clients can complete the subsequent auth.pair exchange.
+func (b *Bridge) PendingOneTimeCode(hostID string) string {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.pairingCodes[hostID]
+}
+
+// PendingPairingExpiresAtUnixMs returns the UTC expiration timestamp in Unix milliseconds
+// for the pending pairing code of hostID, or 0 if unset.
+func (b *Bridge) PendingPairingExpiresAtUnixMs(hostID string) int64 {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.pairingExpiresMs[hostID]
 }
 
 // ListHostsJSON returns a JSON array of all registered HostInfo entries.
@@ -131,6 +157,8 @@ func (b *Bridge) ListHostsJSON() (string, error) {
 func (b *Bridge) Close() error {
 	b.mu.Lock()
 	clear(b.hosts)
+	clear(b.pairingCodes)
+	clear(b.pairingExpiresMs)
 	b.mu.Unlock()
 	return nil
 }

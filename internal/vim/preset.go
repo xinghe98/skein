@@ -18,12 +18,29 @@ func BuiltinPresetRules(p Preset) []BindingRule {
 		// Composer INSERT mode bindings (never hardcoded in UI widgets)
 		{Mode: ModeInsert, Context: CtxComposer, Sequence: "<Enter>", ActionID: ActionComposerSubmit},
 		{Mode: ModeInsert, Context: CtxComposer, Sequence: "<S-Enter>", ActionID: ActionComposerNewline},
+		{Mode: ModeInsert, Context: CtxComposer, Sequence: "<C-Space>", ActionID: ActionToggleIME},
+		{Mode: ModeInsert, Context: CtxGlobal, Sequence: "<C-Space>", ActionID: ActionToggleIME},
 		{Mode: ModeInsert, Context: CtxComposer, Sequence: "<Esc>", ActionID: ActionModeNormal},
 		{Mode: ModeInsert, Context: CtxGlobal, Sequence: "<Esc>", ActionID: ActionModeNormal},
 
-		// Terminal PTY escape chord (<Esc><Esc> -> NORMAL)
+		// Picker & Diff inline note modal exit bindings
+		{Mode: ModePicker, Context: CtxSidebar, Sequence: "<Esc>", ActionID: ActionModeNormal},
+		{Mode: ModePicker, Context: CtxGlobal, Sequence: "<Esc>", ActionID: ActionModeNormal},
+		{Mode: ModeDiffNote, Context: CtxDiff, Sequence: "<Esc>", ActionID: ActionModeNormal},
+		{Mode: ModeDiffNote, Context: CtxGlobal, Sequence: "<Esc>", ActionID: ActionModeNormal},
+
+		// Terminal PTY escape chords (<Esc><Esc> or <C-\><C-n> -> NORMAL)
 		{Mode: ModeTerminal, Context: CtxPTY, Sequence: "<Esc><Esc>", ActionID: ActionPTYLeave},
 		{Mode: ModeTerminal, Context: CtxGlobal, Sequence: "<Esc><Esc>", ActionID: ActionPTYLeave},
+		{Mode: ModeTerminal, Context: CtxPTY, Sequence: "<C-\\><C-n>", ActionID: ActionPTYLeave},
+		{Mode: ModeTerminal, Context: CtxGlobal, Sequence: "<C-\\><C-n>", ActionID: ActionPTYLeave},
+
+		// Timeline fold & Flash jump
+		{Mode: ModeNormal, Context: CtxTimeline, Sequence: "za", ActionID: ActionTimelineToggleFold},
+		{Mode: ModeNormal, Context: CtxChat, Sequence: "za", ActionID: ActionTimelineToggleFold},
+		{Mode: ModeNormal, Context: CtxTimeline, Sequence: "<Enter>", ActionID: ActionTimelineToggleFold},
+		{Mode: ModeNormal, Context: CtxChat, Sequence: "<Enter>", ActionID: ActionTimelineToggleFold},
+		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "s", ActionID: ActionFlashStart},
 
 		// Approval quick decisions in NORMAL mode
 		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "y", ActionID: ActionApprovalOnce},

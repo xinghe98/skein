@@ -2,6 +2,7 @@ package gui
 
 import (
 	"fmt"
+	"path"
 	"time"
 
 	"github.com/egoist/mygo/plugins/terminal"
@@ -27,14 +28,20 @@ func (app *App) renderRightPanel(c *ui.Context, spec ThemeSpec) {
 		BorderColor(t.Border).
 		Children(func() {
 			// Tab Header: [Diff] [Files(N)] [Plan] ... [✕]
+			tabBorderW := float32(1)
+			tabBorderCol := t.Border
+			if app.vim.Mode() == vim.ModeNormal && app.vim.Context() == vim.CtxDiff {
+				tabBorderW = 2
+				tabBorderCol = t.Accent
+			}
 			ui.Row(c).
 				Height(40).
 				FillWidth().
 				Padding(0, 10).
 				Gap(6).
 				AlignItems(ui.Center).
-				BorderWidth(0, 0, 1, 0).
-				BorderColor(t.Border).
+				BorderWidth(0, 0, tabBorderW, 0).
+				BorderColor(tabBorderCol).
 				Children(func() {
 					app.renderTabButton(c, rightTabDiff, m.RightTabDiff())
 					app.renderTabButton(c, rightTabFiles, m.RightTabFiles(len(app.diffFiles)))
@@ -74,10 +81,19 @@ func (app *App) renderDiffTab(c *ui.Context, spec ThemeSpec) {
 	t := c.Theme()
 	m := app.msgs()
 
+	if len(app.diffFiles) == 0 {
+		ui.Column(c).Fill().Center().Padding(20, 16).Children(func() {
+			ui.Text(c, m.DiffEmptyHint()).FontSize(12).TextColor(t.TextMuted)
+		})
+		return
+	}
+
 	ui.Column(c).Fill().Children(func() {
-		// Active file bar + quick Add Inline Note button
+		// Active file bar (basename-first for deep/CJK paths) + quick Add Inline Note button
 		if app.activeFileIdx < len(app.diffFiles) {
 			f := app.diffFiles[app.activeFileIdx]
+			base := path.Base(f.Path)
+			dir := path.Dir(f.Path)
 			ui.Row(c).
 				FillWidth().
 				Padding(6, 12).
@@ -87,14 +103,29 @@ func (app *App) renderDiffTab(c *ui.Context, spec ThemeSpec) {
 				BorderWidth(0, 0, 1, 0).
 				BorderColor(t.Border).
 				Children(func() {
-					ui.Text(c, f.Status+" "+f.Path).FontSize(12).Bold().Grow(1).SingleLine()
+					ui.Text(c, f.Status).FontSize(12).Bold().TextColor(t.Accent)
+					ui.Text(c, base).FontSize(12).Bold().SingleLine()
+					if dir != "." && dir != "" {
+						ui.Text(c, dir).
+							FontSize(11).
+							TextColor(t.TextMuted).
+							SingleLine().
+							TruncateMiddle().
+							Grow(1)
+					} else {
+						ui.Spacer(c)
+					}
 					ui.Text(c, fmt.Sprintf("+%d -%d", f.Additions, f.Deletions)).
 						FontSize(11).
 						TextColor(spec.BadgeAddition)
 					if ui.Button(c.Key("btn-add-diff-note"), "+ "+m.DiffAddAnnotation()).
 						Padding(3, 8).
 						Clicked() {
-						app.addInlineNote(editor.DiffNew, 2)
+						targetLine := 0
+						if hunks := app.diffState.Hunks(); len(hunks) > 0 {
+							targetLine = max(0, hunks[0].NewStart)
+						}
+						app.addInlineNote(editor.DiffNew, targetLine)
 					}
 				})
 		}
@@ -137,14 +168,44 @@ func (app *App) renderDiffNoteCard(c *ui.Context, noteID int) {
 					Padding(2, 8).
 					Clicked() {
 					app.sendAnnotationToAgent(*note)
+					app.returnToNormalFocus(vim.CtxDiff)
 				}
 				if ui.Button(c.Key(fmt.Sprintf("del-note-%d", noteID)), m.DiffAnnotationRemove()).
 					Padding(2, 8).
 					Clicked() {
 					app.removeInlineNote(noteID)
+					app.returnToNormalFocus(vim.CtxDiff)
 				}
 			})
-			ui.TextInput(c.Key(fmt.Sprintf("note-input-%d", noteID)), &note.Text).FillWidth()
+			h := app.noteHandles[noteID]
+			noteInput := ui.TextInput(c.Key(fmt.Sprintf("note-input-%d", noteID)), &note.Text).
+				Bind(&h).
+				Label(m.DiffAnnotationTitle(note.Line + 1)).
+				FillWidth().
+				OnTextKey(func(k ui.TextKey) bool {
+					if k.Key == ui.KeyEscape && k.Mods == 0 {
+						app.returnToNormalFocus(vim.CtxDiff)
+						return true
+					}
+					if k.Key == ui.KeyEnter && (k.Mods == 0 || k.Mods&ui.Cmd != 0) {
+						note.Text = k.Text()
+						app.sendAnnotationToAgent(*note)
+						app.returnToNormalFocus(vim.CtxDiff)
+						return true
+					}
+					return false
+				})
+			app.noteHandles[noteID] = h
+			if app.pendingFocusNoteID == noteID {
+				app.pendingFocusNoteID = 0
+				h.Focus(c)
+			}
+			noteFocused := h.Focused(c)
+			if noteInput.PressedInside() || (noteFocused && !app.noteWasFocused[noteID]) {
+				app.vim.SetMode(vim.ModeDiffNote)
+				app.vim.SetContext(vim.CtxDiff)
+			}
+			app.noteWasFocused[noteID] = noteFocused
 		})
 }
 
@@ -181,10 +242,19 @@ func (app *App) removeInlineNote(noteID int) {
 
 func (app *App) renderFilesTab(c *ui.Context, spec ThemeSpec) {
 	t := c.Theme()
+	m := app.msgs()
+	if len(app.diffFiles) == 0 {
+		ui.Column(c).Fill().Center().Padding(20, 16).Children(func() {
+			ui.Text(c, m.DiffEmptyHint()).FontSize(12).TextColor(t.TextMuted)
+		})
+		return
+	}
 	ui.Scroll(c).Fill().Padding(10, 12).Children(func() {
 		ui.Column(c).FillWidth().Gap(6).Children(func() {
 			for i, f := range app.diffFiles {
 				i, f := i, f
+				base := path.Base(f.Path)
+				dir := path.Dir(f.Path)
 				row := ui.Row(c.Key(fmt.Sprintf("diff-file-%d", i))).
 					Role(ui.RoleButton).
 					Label(f.Path).
@@ -204,13 +274,21 @@ func (app *App) renderFilesTab(c *ui.Context, spec ThemeSpec) {
 				if row.Clicked() {
 					app.selectDiffFile(i)
 					app.rightTab = rightTabDiff
-					if app.vim.Mode() == vim.ModeNormal {
-						app.modalRootHandle.Focus()
-					}
+					app.returnToNormalFocus(vim.CtxDiff)
 				}
 				row.Children(func() {
 					ui.Text(c, f.Status).FontSize(12).Bold().TextColor(t.Accent)
-					ui.Text(c, f.Path).FontSize(13).Grow(1).SingleLine()
+					ui.Text(c, base).FontSize(13).Bold().SingleLine()
+					if dir != "." && dir != "" {
+						ui.Text(c, dir).
+							FontSize(11).
+							TextColor(t.TextMuted).
+							SingleLine().
+							TruncateMiddle().
+							Grow(1)
+					} else {
+						ui.Spacer(c)
+					}
 					ui.Text(c, fmt.Sprintf("+%d", f.Additions)).FontSize(12).TextColor(spec.BadgeAddition)
 					ui.Text(c, fmt.Sprintf("-%d", f.Deletions)).FontSize(12).TextColor(spec.BadgeDeletion)
 				})
@@ -221,6 +299,13 @@ func (app *App) renderFilesTab(c *ui.Context, spec ThemeSpec) {
 
 func (app *App) renderPlanTab(c *ui.Context, spec ThemeSpec) {
 	t := c.Theme()
+	m := app.msgs()
+	if len(app.planSteps) == 0 {
+		ui.Column(c).Fill().Center().Padding(20, 16).Children(func() {
+			ui.Text(c, m.PlanEmptyHint()).FontSize(12).TextColor(t.TextMuted)
+		})
+		return
+	}
 	ui.Scroll(c).Fill().Padding(12, 14).Children(func() {
 		ui.Column(c).FillWidth().Gap(8).Children(func() {
 			for i, st := range app.planSteps {
@@ -233,6 +318,12 @@ func (app *App) renderPlanTab(c *ui.Context, spec ThemeSpec) {
 				case "in_progress":
 					glyph = "●"
 					col = t.Accent
+				case "failed":
+					glyph = "✕"
+					col = spec.BadgeDeletion
+				case "skipped":
+					glyph = "⊘"
+					col = t.TextMuted
 				}
 				ui.Row(c.Key(fmt.Sprintf("plan-step-%d", i))).
 					FillWidth().
@@ -244,7 +335,10 @@ func (app *App) renderPlanTab(c *ui.Context, spec ThemeSpec) {
 					AlignItems(ui.Center).
 					Children(func() {
 						ui.Text(c, glyph).Bold().TextColor(col)
-						ui.Text(c, st.Title).Grow(1)
+						title := ui.Text(c, st.Title).Grow(1)
+						if st.Status == "skipped" {
+							title.TextColor(t.TextMuted).Strikethrough()
+						}
 					})
 			}
 		})
@@ -298,7 +392,7 @@ func (app *App) renderTerminalDrawer(c *ui.Context, spec ThemeSpec) {
 					app.vim.SetContext(vim.CtxPTY)
 				}
 			} else {
-				reason := "on-demand"
+				reason := m.TerminalReasonOnDemand()
 				if app.termErr != "" {
 					reason = app.termErr
 				}
@@ -316,10 +410,16 @@ func (app *App) renderStatusBar(c *ui.Context, spec ThemeSpec) {
 
 	pillColor := spec.StatusNormal
 	switch mode {
-	case vim.ModeInsert:
+	case vim.ModeInsert, vim.ModeDiffNote:
 		pillColor = spec.StatusInsert
 	case vim.ModeTerminal:
 		pillColor = spec.StatusTerm
+	case vim.ModeVisual, vim.ModeOpPending:
+		pillColor = spec.StatusVisual
+	case vim.ModeCommand, vim.ModePicker:
+		pillColor = spec.StatusCommand
+	case vim.ModeOverlay:
+		pillColor = spec.StatusOverlay
 	}
 
 	ui.Row(c.Key("vim-status-bar")).
@@ -335,7 +435,7 @@ func (app *App) renderStatusBar(c *ui.Context, spec ThemeSpec) {
 			ui.Text(c, string(mode)).
 				FontSize(10).
 				Bold().
-				TextColor(ui.Hex("#ffffff")).
+				TextColor(spec.StatusPillText).
 				Background(pillColor).
 				Padding(1, 6).
 				Radius(3)

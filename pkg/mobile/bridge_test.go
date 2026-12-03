@@ -58,6 +58,12 @@ func TestMobileBridgePairingAndZeroMyGoDependency(t *testing.T) {
 	if host.Mode != protocol.TransportWSS || host.RelayRouteID == "" {
 		t.Fatalf("expected WSS primary + RelayRouteID populated, got %+v", host)
 	}
+	if got := bridge.PendingOneTimeCode(host.ID); got != "SKN-9482-7310" {
+		t.Fatalf("PendingOneTimeCode(%q) = %q, want %q", host.ID, got, "SKN-9482-7310")
+	}
+	if exp := bridge.PendingPairingExpiresAtUnixMs(host.ID); exp <= 0 {
+		t.Fatalf("expected positive PendingPairingExpiresAtUnixMs, got %d", exp)
+	}
 	if listener.lastHost != host.ID || listener.lastMode != string(protocol.TransportWSS) {
 		t.Fatalf("unexpected listener callback state: %+v", listener)
 	}

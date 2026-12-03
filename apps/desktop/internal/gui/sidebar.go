@@ -19,15 +19,21 @@ func (app *App) renderSidebar(c *ui.Context, spec ThemeSpec) {
 		BorderWidth(0, 1, 0, 0).
 		BorderColor(t.Border).
 		Children(func() {
-			// Top Brand + Collapse Bar (44px)
+			// Top Brand + Collapse Bar (44px) with active context indicator
+			headerBorderW := float32(1)
+			headerBorderCol := t.Border
+			if app.vim.Mode() == vim.ModeNormal && app.vim.Context() == vim.CtxSidebar {
+				headerBorderW = 2
+				headerBorderCol = t.Accent
+			}
 			ui.Row(c).
 				Height(44).
 				FillWidth().
 				Padding(0, 12).
 				Gap(8).
 				AlignItems(ui.Center).
-				BorderWidth(0, 0, 1, 0).
-				BorderColor(t.Border).
+				BorderWidth(0, 0, headerBorderW, 0).
+				BorderColor(headerBorderCol).
 				Children(func() {
 					ui.Text(c, "sk").
 						FontSize(12).
@@ -53,7 +59,20 @@ func (app *App) renderSidebar(c *ui.Context, spec ThemeSpec) {
 					Bind(&app.searchHandle).
 					Placeholder(m.SidebarSearchPlaceholder()).
 					Label(m.SidebarSearchPlaceholder()).
-					FillWidth()
+					FillWidth().
+					OnTextKey(func(k ui.TextKey) bool {
+						if (k.Key == ui.KeyEscape || k.Key == ui.KeyEnter) && k.Mods == 0 {
+							app.returnToNormalFocus(vim.CtxSidebar)
+							return true
+						}
+						return false
+					})
+				searchFocused := app.searchHandle.Focused(c)
+				if search.PressedInside() || (searchFocused && !app.searchWasFocused) {
+					app.vim.SetMode(vim.ModePicker)
+					app.vim.SetContext(vim.CtxSidebar)
+				}
+				app.searchWasFocused = searchFocused
 				if search.Changed() {
 					app.rebuildFlatThreads()
 				}
@@ -61,6 +80,14 @@ func (app *App) renderSidebar(c *ui.Context, spec ThemeSpec) {
 
 			// Scrollable Project -> Threads hierarchy
 			ui.Scroll(c).Grow(1).FillWidth().Padding(6, 8).Children(func() {
+				if len(app.flatThreads) == 0 {
+					ui.Column(c).FillWidth().Center().Padding(20, 8).Children(func() {
+						ui.Text(c, m.SidebarSearchEmpty(app.sidebarQuery)).
+							FontSize(12).
+							TextColor(t.TextMuted)
+					})
+					return
+				}
 				ui.Column(c).FillWidth().Gap(12).Children(func() {
 					for pIdx, pg := range app.projects {
 						pIdx, pg := pIdx, pg
@@ -78,7 +105,7 @@ func (app *App) renderSidebar(c *ui.Context, spec ThemeSpec) {
 				BorderColor(t.Border).
 				Children(func() {
 					ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-						ui.Text(c, "◎ "+m.SidebarRemoteHosts(2)).
+						ui.Text(c, "◎ "+m.SidebarRemoteHosts(app.remoteHostCount())).
 							FontSize(12).
 							TextColor(t.TextMuted).
 							Grow(1)
@@ -101,6 +128,19 @@ func (app *App) renderProjectGroup(c *ui.Context, spec ThemeSpec, projIdx int, p
 	t := c.Theme()
 	m := app.msgs()
 	active := app.activeThread()
+
+	if app.sidebarQuery != "" {
+		matched := false
+		for _, th := range pg.Threads {
+			if app.indexOfThread(th.ID) >= 0 {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return
+		}
+	}
 
 	ui.Column(c.Key("proj-" + pg.ID)).FillWidth().Gap(3).Children(func() {
 		// Project Header + Host Capsule + New Thread (+)
@@ -148,9 +188,10 @@ func (app *App) renderProjectGroup(c *ui.Context, spec ThemeSpec, projIdx int, p
 			}
 			if row.Clicked() {
 				app.activeIdx = flatIdx
-				if app.vim.Mode() == vim.ModeNormal {
-					app.modalRootHandle.Focus()
-				}
+				app.activeThreadID = th.ID
+				app.focusedMsgIdx = -1
+				app.vim.SetActiveTarget(th.ID)
+				app.returnToNormalFocus(vim.CtxSidebar)
 			}
 
 			row.Children(func() {
@@ -164,6 +205,11 @@ func (app *App) renderProjectGroup(c *ui.Context, spec ThemeSpec, projIdx int, p
 					ui.Text(c, fmt.Sprintf("+%d", th.Additions)).
 						FontSize(11).
 						TextColor(spec.BadgeAddition)
+				}
+				if th.Deletions > 0 {
+					ui.Text(c, fmt.Sprintf("-%d", th.Deletions)).
+						FontSize(11).
+						TextColor(spec.BadgeDeletion)
 				}
 				ui.Text(c, th.Age).FontSize(11).TextColor(t.TextMuted)
 			})
@@ -181,6 +227,9 @@ func (app *App) indexOfThread(id string) int {
 }
 
 func threadStatusGlyph(spec ThemeSpec, th *threadItem) (string, ui.Color) {
+	if th.Status == protocol.SessionError {
+		return "✕", spec.BadgeDeletion
+	}
 	if th.PendingApproval != nil || th.Status == protocol.SessionWaitingApproval {
 		return "▸!", spec.BadgeWarning
 	}

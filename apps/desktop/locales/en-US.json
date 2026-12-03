@@ -5,6 +5,12 @@
     "description": "Main window title."
   },
   "sidebarSearchPlaceholder": "Search threads & files…",
+  "sidebarSearchEmpty": "No threads matching \"{query}\".",
+  "@sidebarSearchEmpty": {
+    "placeholders": {
+      "query": { "type": "String" }
+    }
+  },
   "sidebarNewThread": "New thread",
   "sidebarRemoteHosts": "{count, plural, =0 {Remote Hosts (0)} one {Remote Hosts (#)} other {Remote Hosts (#)}}",
   "@sidebarRemoteHosts": {
@@ -41,6 +47,27 @@
   "@headerPresetSwitch": {
     "placeholders": {
       "preset": { "type": "String" }
+    }
+  },
+  "headerCompactMore": "Options",
+  "commitPopoverTitle": "Linear Merge ({branch} → main)",
+  "@commitPopoverTitle": {
+    "placeholders": {
+      "branch": { "type": "String" }
+    }
+  },
+  "commitStrategySquash": "Squash & Commit",
+  "commitStrategyRebaseFF": "Rebase & Fast-Forward",
+  "commitMessagePlaceholder": "Semantic commit title (e.g. feat(wss): add keepalive)",
+  "commitValidationEmpty": "Commit title is required for Squash & Commit.",
+  "commitValidationBareMerge": "Policy guard: bare 'Merge branch ...' commit titles are forbidden.",
+  "commitActionConfirm": "Linear Merge",
+  "commitActionCancel": "Cancel",
+  "commitAppliedMessage": "Linear merge `{strategy}` prepared: `{message}`.",
+  "@commitAppliedMessage": {
+    "placeholders": {
+      "strategy": { "type": "String" },
+      "message": { "type": "String" }
     }
   },
   "timelineThought": "Thought · {seconds}s",
@@ -80,6 +107,13 @@
   "approvalApproveOnce": "Approve [y]",
   "approvalApproveSession": "Always [a]",
   "approvalDeny": "Deny [d]",
+  "approvalResolvedMessage": "Approval `{decision}` applied for `{command}`.",
+  "@approvalResolvedMessage": {
+    "placeholders": {
+      "decision": { "type": "String" },
+      "command": { "type": "String" }
+    }
+  },
   "composerPlaceholder": "Ask Agent, attach @files, or steer active turn… (Enter to send, Shift+Enter for newline)",
   "composerPlaceholderNormal": "NORMAL mode ({preset}) — press {insertKey} to enter INSERT, {navKeys} to navigate",
   "@composerPlaceholderNormal": {
@@ -105,6 +139,9 @@
   },
   "imeOff": "OFF (Modal)",
   "imeReady": "ON (Insert)",
+  "imeCapsuleOn": "IME: ON",
+  "imeCapsuleOff": "IME: EN",
+  "imeCapsuleGuard": "IME: ASCII (@/)",
   "rightTabDiff": "Diff",
   "rightTabFiles": "Files ({count})",
   "@rightTabFiles": {
@@ -117,6 +154,14 @@
   "diffKeepHunk": "Keep",
   "diffRevertHunk": "Revert",
   "diffAddAnnotation": "Add inline note",
+  "diffEmptyHint": "No file changes in this worktree yet.",
+  "planEmptyHint": "No plan steps reported for this thread.",
+  "diffDefaultNoteTemplate": "Review check on line {line}",
+  "@diffDefaultNoteTemplate": {
+    "placeholders": {
+      "line": { "type": "int" }
+    }
+  },
   "diffAnnotationTitle": "Inline Note · L{line}",
   "@diffAnnotationTitle": {
     "placeholders": {
@@ -127,7 +172,8 @@
   "diffAnnotationRemove": "Dismiss",
   "terminalTitle": "Ghostty PTY Drawer",
   "terminalSpawnShell": "Start Local Shell",
-  "terminalHint": "Press <Esc><Esc> or click outside to return to NORMAL mode",
+  "terminalHint": "Press <Esc><Esc> or <C-\\><C-n> or click outside to return to NORMAL mode",
+  "terminalReasonOnDemand": "on-demand",
   "terminalUnavailable": "PTY not started yet ({reason})",
   "@terminalUnavailable": {
     "placeholders": {
@@ -149,10 +195,25 @@
     }
   },
   "errUnauthorized": "Authentication failed or token expired.",
+  "errPairingExpired": "Pairing code has expired. Generate a new code and retry.",
+  "errPairingInvalidCode": "Invalid pairing code ({attemptsLeft} attempts remaining).",
+  "@errPairingInvalidCode": {
+    "placeholders": {
+      "attemptsLeft": { "type": "int" }
+    }
+  },
   "errCertFingerprintMismatch": "Remote TLS certificate fingerprint mismatch (expected {expected}).",
   "@errCertFingerprintMismatch": {
     "placeholders": {
       "expected": { "type": "String" }
+    }
+  },
+  "errCertFingerprintMismatchDetail": "Host {host} TLS fingerprint mismatch (expected {expected}, got {actual}).",
+  "@errCertFingerprintMismatchDetail": {
+    "placeholders": {
+      "host": { "type": "String" },
+      "expected": { "type": "String" },
+      "actual": { "type": "String" }
     }
   },
   "errSessionNotFound": "Session {sessionId} was not found.",
@@ -165,6 +226,32 @@
   "@errRelayUnreachable": {
     "placeholders": {
       "relayUrl": { "type": "String" }
+    }
+  },
+  "errRelayRouteNotFound": "E2EE Relay route {routeId} is offline or not bound.",
+  "@errRelayRouteNotFound": {
+    "placeholders": {
+      "routeId": { "type": "String" }
+    }
+  },
+  "errRelayE2EEAuthFailed": "E2EE Relay host key verification failed for {host} (expected {expected}, got {actual}).",
+  "@errRelayE2EEAuthFailed": {
+    "placeholders": {
+      "host": { "type": "String" },
+      "expected": { "type": "String" },
+      "actual": { "type": "String" }
+    }
+  },
+  "errWorktreeConflict": "Linear merge conflict on {branch}; target branch cleanly rolled back.",
+  "@errWorktreeConflict": {
+    "placeholders": {
+      "branch": { "type": "String" }
+    }
+  },
+  "errWorktreeDirty": "Worktree {path} has uncommitted changes.",
+  "@errWorktreeDirty": {
+    "placeholders": {
+      "path": { "type": "String" }
     }
   },
   "errAntigravityPrintBlocked": "Policy guard: calling agy with -p/--print is strictly forbidden."

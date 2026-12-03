@@ -58,6 +58,16 @@ func (msgs Messages) SidebarSearchPlaceholder() string {
 	return Catalog.Format(msgs.locale, "sidebarSearchPlaceholder", nil)
 }
 
+// SidebarSearchEmpty says "No threads matching \"{query}\"."
+// in the language the app shows.
+func SidebarSearchEmpty(query string) string { return In(i18n.Locale()).SidebarSearchEmpty(query) }
+
+// SidebarSearchEmpty says "No threads matching \"{query}\"."
+// in the language of msgs.
+func (msgs Messages) SidebarSearchEmpty(query string) string {
+	return Catalog.Format(msgs.locale, "sidebarSearchEmpty", map[string]any{"query": query})
+}
+
 // SidebarNewThread says "New thread"
 // in the language the app shows.
 func SidebarNewThread() string { return In(i18n.Locale()).SidebarNewThread() }
@@ -180,6 +190,108 @@ func (msgs Messages) HeaderPresetSwitch(preset string) string {
 	return Catalog.Format(msgs.locale, "headerPresetSwitch", map[string]any{"preset": preset})
 }
 
+// HeaderCompactMore says "Options"
+// in the language the app shows.
+func HeaderCompactMore() string { return In(i18n.Locale()).HeaderCompactMore() }
+
+// HeaderCompactMore says "Options"
+// in the language of msgs.
+func (msgs Messages) HeaderCompactMore() string {
+	return Catalog.Format(msgs.locale, "headerCompactMore", nil)
+}
+
+// CommitPopoverTitle says "Linear Merge ({branch} → main)"
+// in the language the app shows.
+func CommitPopoverTitle(branch string) string { return In(i18n.Locale()).CommitPopoverTitle(branch) }
+
+// CommitPopoverTitle says "Linear Merge ({branch} → main)"
+// in the language of msgs.
+func (msgs Messages) CommitPopoverTitle(branch string) string {
+	return Catalog.Format(msgs.locale, "commitPopoverTitle", map[string]any{"branch": branch})
+}
+
+// CommitStrategySquash says "Squash & Commit"
+// in the language the app shows.
+func CommitStrategySquash() string { return In(i18n.Locale()).CommitStrategySquash() }
+
+// CommitStrategySquash says "Squash & Commit"
+// in the language of msgs.
+func (msgs Messages) CommitStrategySquash() string {
+	return Catalog.Format(msgs.locale, "commitStrategySquash", nil)
+}
+
+// CommitStrategyRebaseFF says "Rebase & Fast-Forward"
+// in the language the app shows.
+func CommitStrategyRebaseFF() string { return In(i18n.Locale()).CommitStrategyRebaseFF() }
+
+// CommitStrategyRebaseFF says "Rebase & Fast-Forward"
+// in the language of msgs.
+func (msgs Messages) CommitStrategyRebaseFF() string {
+	return Catalog.Format(msgs.locale, "commitStrategyRebaseFF", nil)
+}
+
+// CommitMessagePlaceholder says "Semantic commit title (e.g. feat(wss): add keepalive)"
+// in the language the app shows.
+func CommitMessagePlaceholder() string { return In(i18n.Locale()).CommitMessagePlaceholder() }
+
+// CommitMessagePlaceholder says "Semantic commit title (e.g. feat(wss): add keepalive)"
+// in the language of msgs.
+func (msgs Messages) CommitMessagePlaceholder() string {
+	return Catalog.Format(msgs.locale, "commitMessagePlaceholder", nil)
+}
+
+// CommitValidationEmpty says "Commit title is required for Squash & Commit."
+// in the language the app shows.
+func CommitValidationEmpty() string { return In(i18n.Locale()).CommitValidationEmpty() }
+
+// CommitValidationEmpty says "Commit title is required for Squash & Commit."
+// in the language of msgs.
+func (msgs Messages) CommitValidationEmpty() string {
+	return Catalog.Format(msgs.locale, "commitValidationEmpty", nil)
+}
+
+// CommitValidationBareMerge says "Policy guard: bare 'Merge branch ...' commit titles are forbidden."
+// in the language the app shows.
+func CommitValidationBareMerge() string { return In(i18n.Locale()).CommitValidationBareMerge() }
+
+// CommitValidationBareMerge says "Policy guard: bare 'Merge branch ...' commit titles are forbidden."
+// in the language of msgs.
+func (msgs Messages) CommitValidationBareMerge() string {
+	return Catalog.Format(msgs.locale, "commitValidationBareMerge", nil)
+}
+
+// CommitActionConfirm says "Linear Merge"
+// in the language the app shows.
+func CommitActionConfirm() string { return In(i18n.Locale()).CommitActionConfirm() }
+
+// CommitActionConfirm says "Linear Merge"
+// in the language of msgs.
+func (msgs Messages) CommitActionConfirm() string {
+	return Catalog.Format(msgs.locale, "commitActionConfirm", nil)
+}
+
+// CommitActionCancel says "Cancel"
+// in the language the app shows.
+func CommitActionCancel() string { return In(i18n.Locale()).CommitActionCancel() }
+
+// CommitActionCancel says "Cancel"
+// in the language of msgs.
+func (msgs Messages) CommitActionCancel() string {
+	return Catalog.Format(msgs.locale, "commitActionCancel", nil)
+}
+
+// CommitAppliedMessage says "Linear merge `{strategy}` prepared: `{message}`."
+// in the language the app shows.
+func CommitAppliedMessage(strategy string, message string) string {
+	return In(i18n.Locale()).CommitAppliedMessage(strategy, message)
+}
+
+// CommitAppliedMessage says "Linear merge `{strategy}` prepared: `{message}`."
+// in the language of msgs.
+func (msgs Messages) CommitAppliedMessage(strategy string, message string) string {
+	return Catalog.Format(msgs.locale, "commitAppliedMessage", map[string]any{"strategy": strategy, "message": message})
+}
+
 // TimelineThought says "Thought · {seconds}s"
 // in the language the app shows.
 func TimelineThought(seconds string) string { return In(i18n.Locale()).TimelineThought(seconds) }
@@ -266,6 +378,18 @@ func ApprovalDeny() string { return In(i18n.Locale()).ApprovalDeny() }
 // in the language of msgs.
 func (msgs Messages) ApprovalDeny() string {
 	return Catalog.Format(msgs.locale, "approvalDeny", nil)
+}
+
+// ApprovalResolvedMessage says "Approval `{decision}` applied for `{command}`."
+// in the language the app shows.
+func ApprovalResolvedMessage(decision string, command string) string {
+	return In(i18n.Locale()).ApprovalResolvedMessage(decision, command)
+}
+
+// ApprovalResolvedMessage says "Approval `{decision}` applied for `{command}`."
+// in the language of msgs.
+func (msgs Messages) ApprovalResolvedMessage(decision string, command string) string {
+	return Catalog.Format(msgs.locale, "approvalResolvedMessage", map[string]any{"decision": decision, "command": command})
 }
 
 // ComposerPlaceholder says "Ask Agent, attach @files, or steer active turn… (Enter to send, Shift+Enter for newline)"
@@ -372,6 +496,36 @@ func (msgs Messages) ImeReady() string {
 	return Catalog.Format(msgs.locale, "imeReady", nil)
 }
 
+// ImeCapsuleOn says "IME: ON"
+// in the language the app shows.
+func ImeCapsuleOn() string { return In(i18n.Locale()).ImeCapsuleOn() }
+
+// ImeCapsuleOn says "IME: ON"
+// in the language of msgs.
+func (msgs Messages) ImeCapsuleOn() string {
+	return Catalog.Format(msgs.locale, "imeCapsuleOn", nil)
+}
+
+// ImeCapsuleOff says "IME: EN"
+// in the language the app shows.
+func ImeCapsuleOff() string { return In(i18n.Locale()).ImeCapsuleOff() }
+
+// ImeCapsuleOff says "IME: EN"
+// in the language of msgs.
+func (msgs Messages) ImeCapsuleOff() string {
+	return Catalog.Format(msgs.locale, "imeCapsuleOff", nil)
+}
+
+// ImeCapsuleGuard says "IME: ASCII (@/)"
+// in the language the app shows.
+func ImeCapsuleGuard() string { return In(i18n.Locale()).ImeCapsuleGuard() }
+
+// ImeCapsuleGuard says "IME: ASCII (@/)"
+// in the language of msgs.
+func (msgs Messages) ImeCapsuleGuard() string {
+	return Catalog.Format(msgs.locale, "imeCapsuleGuard", nil)
+}
+
 // RightTabDiff says "Diff"
 // in the language the app shows.
 func RightTabDiff() string { return In(i18n.Locale()).RightTabDiff() }
@@ -442,6 +596,36 @@ func (msgs Messages) DiffAddAnnotation() string {
 	return Catalog.Format(msgs.locale, "diffAddAnnotation", nil)
 }
 
+// DiffEmptyHint says "No file changes in this worktree yet."
+// in the language the app shows.
+func DiffEmptyHint() string { return In(i18n.Locale()).DiffEmptyHint() }
+
+// DiffEmptyHint says "No file changes in this worktree yet."
+// in the language of msgs.
+func (msgs Messages) DiffEmptyHint() string {
+	return Catalog.Format(msgs.locale, "diffEmptyHint", nil)
+}
+
+// PlanEmptyHint says "No plan steps reported for this thread."
+// in the language the app shows.
+func PlanEmptyHint() string { return In(i18n.Locale()).PlanEmptyHint() }
+
+// PlanEmptyHint says "No plan steps reported for this thread."
+// in the language of msgs.
+func (msgs Messages) PlanEmptyHint() string {
+	return Catalog.Format(msgs.locale, "planEmptyHint", nil)
+}
+
+// DiffDefaultNoteTemplate says "Review check on line {line}"
+// in the language the app shows.
+func DiffDefaultNoteTemplate(line int) string { return In(i18n.Locale()).DiffDefaultNoteTemplate(line) }
+
+// DiffDefaultNoteTemplate says "Review check on line {line}"
+// in the language of msgs.
+func (msgs Messages) DiffDefaultNoteTemplate(line int) string {
+	return Catalog.Format(msgs.locale, "diffDefaultNoteTemplate", map[string]any{"line": line})
+}
+
 // DiffAnnotationTitle says "Inline Note · L{line}"
 // in the language the app shows.
 func DiffAnnotationTitle(line int) string { return In(i18n.Locale()).DiffAnnotationTitle(line) }
@@ -492,14 +676,24 @@ func (msgs Messages) TerminalSpawnShell() string {
 	return Catalog.Format(msgs.locale, "terminalSpawnShell", nil)
 }
 
-// TerminalHint says "Press <Esc><Esc> or click outside to return to NORMAL mode"
+// TerminalHint says "Press <Esc><Esc> or <C-\\><C-n> or click outside to return to NORMAL mode"
 // in the language the app shows.
 func TerminalHint() string { return In(i18n.Locale()).TerminalHint() }
 
-// TerminalHint says "Press <Esc><Esc> or click outside to return to NORMAL mode"
+// TerminalHint says "Press <Esc><Esc> or <C-\\><C-n> or click outside to return to NORMAL mode"
 // in the language of msgs.
 func (msgs Messages) TerminalHint() string {
 	return Catalog.Format(msgs.locale, "terminalHint", nil)
+}
+
+// TerminalReasonOnDemand says "on-demand"
+// in the language the app shows.
+func TerminalReasonOnDemand() string { return In(i18n.Locale()).TerminalReasonOnDemand() }
+
+// TerminalReasonOnDemand says "on-demand"
+// in the language of msgs.
+func (msgs Messages) TerminalReasonOnDemand() string {
+	return Catalog.Format(msgs.locale, "terminalReasonOnDemand", nil)
 }
 
 // TerminalUnavailable says "PTY not started yet ({reason})"
@@ -544,6 +738,28 @@ func (msgs Messages) ErrUnauthorized() string {
 	return Catalog.Format(msgs.locale, "errUnauthorized", nil)
 }
 
+// ErrPairingExpired says "Pairing code has expired. Generate a new code and retry."
+// in the language the app shows.
+func ErrPairingExpired() string { return In(i18n.Locale()).ErrPairingExpired() }
+
+// ErrPairingExpired says "Pairing code has expired. Generate a new code and retry."
+// in the language of msgs.
+func (msgs Messages) ErrPairingExpired() string {
+	return Catalog.Format(msgs.locale, "errPairingExpired", nil)
+}
+
+// ErrPairingInvalidCode says "Invalid pairing code ({attemptsLeft} attempts remaining)."
+// in the language the app shows.
+func ErrPairingInvalidCode(attemptsLeft int) string {
+	return In(i18n.Locale()).ErrPairingInvalidCode(attemptsLeft)
+}
+
+// ErrPairingInvalidCode says "Invalid pairing code ({attemptsLeft} attempts remaining)."
+// in the language of msgs.
+func (msgs Messages) ErrPairingInvalidCode(attemptsLeft int) string {
+	return Catalog.Format(msgs.locale, "errPairingInvalidCode", map[string]any{"attemptsLeft": attemptsLeft})
+}
+
 // ErrCertFingerprintMismatch says "Remote TLS certificate fingerprint mismatch (expected {expected})."
 // in the language the app shows.
 func ErrCertFingerprintMismatch(expected string) string {
@@ -554,6 +770,18 @@ func ErrCertFingerprintMismatch(expected string) string {
 // in the language of msgs.
 func (msgs Messages) ErrCertFingerprintMismatch(expected string) string {
 	return Catalog.Format(msgs.locale, "errCertFingerprintMismatch", map[string]any{"expected": expected})
+}
+
+// ErrCertFingerprintMismatchDetail says "Host {host} TLS fingerprint mismatch (expected {expected}, got {actual})."
+// in the language the app shows.
+func ErrCertFingerprintMismatchDetail(host string, expected string, actual string) string {
+	return In(i18n.Locale()).ErrCertFingerprintMismatchDetail(host, expected, actual)
+}
+
+// ErrCertFingerprintMismatchDetail says "Host {host} TLS fingerprint mismatch (expected {expected}, got {actual})."
+// in the language of msgs.
+func (msgs Messages) ErrCertFingerprintMismatchDetail(host string, expected string, actual string) string {
+	return Catalog.Format(msgs.locale, "errCertFingerprintMismatchDetail", map[string]any{"host": host, "expected": expected, "actual": actual})
 }
 
 // ErrSessionNotFound says "Session {sessionId} was not found."
@@ -578,6 +806,50 @@ func ErrRelayUnreachable(relayUrl string) string {
 // in the language of msgs.
 func (msgs Messages) ErrRelayUnreachable(relayUrl string) string {
 	return Catalog.Format(msgs.locale, "errRelayUnreachable", map[string]any{"relayUrl": relayUrl})
+}
+
+// ErrRelayRouteNotFound says "E2EE Relay route {routeId} is offline or not bound."
+// in the language the app shows.
+func ErrRelayRouteNotFound(routeId string) string {
+	return In(i18n.Locale()).ErrRelayRouteNotFound(routeId)
+}
+
+// ErrRelayRouteNotFound says "E2EE Relay route {routeId} is offline or not bound."
+// in the language of msgs.
+func (msgs Messages) ErrRelayRouteNotFound(routeId string) string {
+	return Catalog.Format(msgs.locale, "errRelayRouteNotFound", map[string]any{"routeId": routeId})
+}
+
+// ErrRelayE2EEAuthFailed says "E2EE Relay host key verification failed for {host} (expected {expected}, got {actual})."
+// in the language the app shows.
+func ErrRelayE2EEAuthFailed(host string, expected string, actual string) string {
+	return In(i18n.Locale()).ErrRelayE2EEAuthFailed(host, expected, actual)
+}
+
+// ErrRelayE2EEAuthFailed says "E2EE Relay host key verification failed for {host} (expected {expected}, got {actual})."
+// in the language of msgs.
+func (msgs Messages) ErrRelayE2EEAuthFailed(host string, expected string, actual string) string {
+	return Catalog.Format(msgs.locale, "errRelayE2EEAuthFailed", map[string]any{"host": host, "expected": expected, "actual": actual})
+}
+
+// ErrWorktreeConflict says "Linear merge conflict on {branch}; target branch cleanly rolled back."
+// in the language the app shows.
+func ErrWorktreeConflict(branch string) string { return In(i18n.Locale()).ErrWorktreeConflict(branch) }
+
+// ErrWorktreeConflict says "Linear merge conflict on {branch}; target branch cleanly rolled back."
+// in the language of msgs.
+func (msgs Messages) ErrWorktreeConflict(branch string) string {
+	return Catalog.Format(msgs.locale, "errWorktreeConflict", map[string]any{"branch": branch})
+}
+
+// ErrWorktreeDirty says "Worktree {path} has uncommitted changes."
+// in the language the app shows.
+func ErrWorktreeDirty(path string) string { return In(i18n.Locale()).ErrWorktreeDirty(path) }
+
+// ErrWorktreeDirty says "Worktree {path} has uncommitted changes."
+// in the language of msgs.
+func (msgs Messages) ErrWorktreeDirty(path string) string {
+	return Catalog.Format(msgs.locale, "errWorktreeDirty", map[string]any{"path": path})
 }
 
 // ErrAntigravityPrintBlocked says "Policy guard: calling agy with -p/--print is strictly forbidden."

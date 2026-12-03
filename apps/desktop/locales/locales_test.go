@@ -54,6 +54,12 @@ func TestGeneratedCatalogSwitching(t *testing.T) {
 	if got := zh.TimelineFilesChangedChip(2, 138, 7); !strings.Contains(got, "2 个文件变更") {
 		t.Fatalf("zh-CN plural formatting unexpected: %q", got)
 	}
+	if got := zh.ErrWorktreeConflict("feat/wss"); !strings.Contains(got, "feat/wss") {
+		t.Fatalf("zh-CN ErrWorktreeConflict unexpected: %q", got)
+	}
+	if got := en.ImeCapsuleGuard(); !strings.Contains(got, "ASCII") {
+		t.Fatalf("en-US ImeCapsuleGuard unexpected: %q", got)
+	}
 }
 
 func readCatalogKeys(t *testing.T, filename string) map[string]string {

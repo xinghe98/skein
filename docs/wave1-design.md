@@ -124,6 +124,7 @@ type Diagnostic struct {
     File    string
     Line    int
     Column  int
+    Code    string
     Message string
 }
 
@@ -141,6 +142,10 @@ func (m *Manager) Reload() (*Snapshot, []Diagnostic, error)
 func WriteDaemonEndpoint(homeDir string, ep protocol.DaemonEndpointFile) error
 func ReadDaemonEndpoint(homeDir string) (protocol.DaemonEndpointFile, error)
 ```
+
+- **配置热重载诊断与 UI 告警条契约（P1-3）**：
+  - `internal/config` 与 `internal/vim` 统一使用同一诊断模型 `Diagnostic{File, Line, Column, Code, Message}`；当 `config.toml`、`keymap.toml` 或 `hooks.toml` 热重载校验失败时，保留上一份有效配置快照，并通过回调/状态投影向 UI 通知全部诊断条目。
+  - 前端在 `ChatHeader` 正下方渲染非模态琥珀色诊断告警条（`⚠ <file>:<line>:<col> <message> — 已保留上一份有效配置`），提供 **`[在 $EDITOR +<line> 中打开]`** 与 **`[✕ 忽略]`** 两个动作，禁止静默吞错。
 
 ---
 
@@ -288,6 +293,7 @@ func (s *Store) ListSessions(ctx context.Context, projectID string, includeArchi
 func (s *Store) GetSessionDigest(ctx context.Context, sessionID string) (protocol.SessionDigest, error)
 
 // 原子事件追加（同一事务内分配全局 seq + session_seq 并同步更新 sessions 摘要列）
+// 注意：payload 内若携带可选 `client_msg_id` 字段须原样持久化于 `payload_json`，供客户端 `after_seq` 追帧时做乐观更新幂等去重
 func (s *Store) AppendEvent(ctx context.Context, sessionID, turnID string, typ protocol.EventType, payload any) (protocol.EventEnvelope, error)
 func (s *Store) ReplayEvents(ctx context.Context, params protocol.ReplayEventsParams) (protocol.ReplayEventsResult, error)
 
@@ -297,6 +303,10 @@ func (s *Store) ListMemories(ctx context.Context, projectID, scope string) ([]Me
 func (s *Store) RecordPairedToken(ctx context.Context, id, clientName, platform, tokenSHA256Hex string) error
 func (s *Store) VerifyPairedToken(ctx context.Context, rawToken string) (bool, error)
 ```
+
+- **断线 `after_seq` 追帧期间的 UI 同步指示与乐观去重契约（P1-6）**：
+  - 当客户端重连且 `localLastSeq < handshake.CurrentSeq` 正在分页拉取 `events.replay` 时，`ChatHeader` 主机胶囊进入脉冲同步态（如 `[devbox·SSH ↻ 同步中 1200/1260]`），同时**临时禁用 `PendingApproval` 审批横幅的 `[y]/[a]/[d]` 按钮**并提示正在同步最新状态，防止对已过期审批误点击触发 `ERR_APPROVAL_EXPIRED`，直到 `HasMore == false` 追平当帧立即解锁。
+  - 弱网下 `turn.start` / `turn.steer` 的本地乐观气泡携带 `client_msg_id`；后端 `AppendEvent` 原样透传该字段至 `payload_json`，客户端追帧回放命中同一 `client_msg_id` 时将乐观气泡平滑替换为服务端 `seq` 正式消息；若追平后仍未确认则提示 `[! 未送达 · 点击重发]`。
 
 ---
 
@@ -312,8 +322,12 @@ func (s *Store) VerifyPairedToken(ctx context.Context, rawToken string) (bool, e
    - 连接成功后通过 `sshClient.Dial("tcp", remoteLoopbackAddr)` 转发至远端 `skeind` 的 `127.0.0.1` 回环端口，并启动后台 `keepAliveLoop(ctx, 15*time.Second, maxMiss=3)`。
 3. **通道 3 — `wss`（`internal/transport/wss.go` + `pairing.go`）**：
    - 自动生成自签 **Ed25519** 证书（有效期 10 年，计算 `sha256:<hex(sha256(cert.Raw))>` 指纹）。
-   - 客户端 `tls.Config` 固定 `MinVersion: tls.VersionTLS13`，在 `VerifyConnection` 钩子中严格比对配对钉扎的 `sha256:` 指纹（不匹配立即中断并返回 `protocol.ErrCertFingerprintMismatch`）。
-   - `PairingManager` 生成一次性配对码 `SKN-XXXX-XXXX`（TTL 5 分钟，连续输错 5 次立即作废重签），调用 `auth.pair` 兑换持久化 256-bit Bearer Token（服务端仅存 SHA-256 哈希于 `paired_clients`）。
+   - 客户端 `tls.Config` 固定 `MinVersion: tls.VersionTLS13`，在 `VerifyConnection` 钩子中严格比对配对钉扎的 `sha256:` 指纹（不匹配立即中断并返回 `protocol.ErrCertFingerprintMismatch`，其 `RPCError.Args` 必须携带 `{"host": hostName, "expected": pinnedHex, "actual": actualHex}`）。
+   - `PairingManager` 暴露 `CreateBundle(ctx)`（对应桌面端配对请求 `auth.pair_invite`）、`ListPairedClients(ctx)` 与 `RevokePairedClient(ctx, id)`：生成一次性配对码 `SKN-XXXX-XXXX`（TTL 5 分钟，连续输错 5 次立即作废重签），调用 `auth.pair` 兑换持久化 256-bit Bearer Token（服务端仅存 SHA-256 哈希于 `paired_clients`）。
+   - **桌面与移动端配对及指纹异常契约（P1-4 & P1-5）**：
+     - 桌面端配对弹窗需展示双模 QR 码、`SKN-XXXX-XXXX` 短码、**5:00 实时倒计时进度条**（失效后自动置灰并提示 `[重新生成配对码]`），以及包含通道标识（`✓ Direct WSS` / `✓ E2EE Relay Fallback`）。
+     - `pkg/mobile.Bridge` 必须在 `RegisterPairingJSON` 时持久化保存 `bundle.OneTimeCode` 与 `bundle.ExpiresAt`（暴露 `PendingOneTimeCode(hostID)` 与 `PendingPairingExpiresAtUnixMs(hostID)`）以完成后续 `auth.pair` 令牌兑换；移动端连接状态回调需向 Kotlin/Swift 传递细粒度相位（`connecting_wss` | `fallback_relay` | `syncing_seq` | `live` | `disconnected`）与结构化错误参数 `errArgsJSON`。
+     - 当出现 `ErrCertFingerprintMismatch` 或 `ErrRelayE2EEAuthFailed` 时，`RPCError.Args` 统一返回 `{"host", "expected", "actual"}`；前端**严禁提供一键“忽略风险继续连接”**，必须弹出高危安全阻断模态框，以 4 字符分组等宽字体对比展示 `expected` 与 `actual` 指纹，仅提供 **`[重新输入配对码 / 扫码更新主机钉扎]`** 安全恢复路径。
 4. **通道 4 — `relay`（`internal/transport/relay_e2ee.go` + `internal/relay/ws_server.go`）**：
    - **安全目标**：穿透双端 NAT / 5G 蜂窝网；中继服务器 `skein-relay` 仅做基于 `RouteID` 的内存盲转发，**无私钥、无明文、无账号、无遥测**。
    - **密码学套件（`X25519-ChaCha20Poly1305`，零额外依赖）**：
@@ -339,7 +353,7 @@ sequenceDiagram
     Relay->>Host: 盲转发原样密文帧（不解密、不落盘）
 ```
 
-   - **重放与反射防护**：两个方向独立维护严格递增 `uint64` `seq`（写入 12 字节 Nonce 的低 8 字节，高 4 字节固定方向标识 `0x01`/`0x02`），并将 `route_id || sender_role || seq` 作为 AEAD `AdditionalData`；接收端拒绝任何 `seq <= lastRecvSeq` 的重放或乱序帧，篡改或密钥不匹配立即返回 `protocol.ErrRelayE2EEAuthFailed`。
+   - **重放与反射防护**：两个方向独立维护严格递增 `uint64` `seq`（写入 12 字节 Nonce 的低 8 字节，高 4 字节固定方向标识 `0x01`/`0x02`），并将 `route_id || sender_role || seq` 作为 AEAD `AdditionalData`；接收端拒绝任何 `seq <= lastRecvSeq` 的重放或乱序帧，篡改或 `HostStaticPub` 校验失败立即返回携带 `{"host", "expected", "actual"}` 的 `protocol.ErrRelayE2EEAuthFailed`。
 
 ---
 
@@ -348,8 +362,14 @@ sequenceDiagram
 ### 4.1 跨平台 Git 执行守卫
 
 - 所有 `git` 子进程统一注入环境变量：`LC_ALL=C`、`GIT_TERMINAL_PROMPT=0`，并附带 `-c core.quotepath=false`（防止中文路径被转义为 `\346\265...` 八进制序列，保证 `editor.ParsePatch` 解析到的文件名与真实 UTF-8 路径完全一致）。
-- Patch 路径分隔符统一归一化为正斜杠 `/`；Windows 下删除深层目录遇到 `MAX_PATH (260)` 报错时，自动回退使用 `\\?\` 扩展长路径清理残留目录。
-- **合并历史红线落地**：`MergeLinear` 仅提供 `MergeSquash`（`git merge --squash <branch>` + 必填语义化提交标题校验，拒绝形如 `Merge branch ...` 的默认标题）与 `MergeRebaseFF`（`git rebase <target>` + `git merge --ff-only`）两种线性策略，物理阻断裸 Merge Commit。
+- Patch 路径分隔符统一归一化为正斜杠 `/`；前端在右侧 `Diff` 顶栏与 `Files` 列表展示深层中文路径时采用**文件名主次分离渲染**（`path.Base` 粗体优先完整展示，`path.Dir` 弱化次级展示），避免长路径右侧截断遮挡真实文件名。
+- **双阶段安全清理与 Windows 长路径/句柄占用处理（P1-7）**：
+  - `worktree.Manager.Remove` 执行清理前先触发会话/PTY 回收回调，优雅关闭绑定在该 `worktreePath` 下的空闲会话与 Ghostty PTY 句柄；
+  - Windows 下删除深层目录遇到 `MAX_PATH (260)` 报错时，自动回退使用 `\\?\` 扩展长路径清理残留目录；若仍遇到外部进程导致的 `ERROR_SHARING_VIOLATION` 句柄锁，返回结构化错误并在 `RPCError.Args` 中携带 `{"locked_path": path}`，供前端展示 `[关闭关联终端并重试]` / `[仅解绑会话保留目录]`。
+- **合并历史红线与原子回滚/冲突恢复契约（P0-4）**：
+  - `MergeLinear` 仅提供 `MergeSquash`（`git merge --squash <branch>` + 必填语义化提交标题校验，拒绝为空或以 `Merge branch` 开头的默认标题）与 `MergeRebaseFF`（`git rebase <target>` + `git merge --ff-only`）两种线性策略，物理阻断裸 Merge Commit。
+  - **原子失败回滚保证**：一旦 `MergeLinear` 在执行 `git merge --squash`、`git commit` 或 `git rebase` 过程中发生非零退出或冲突，**必须在返回错误前自动执行 `git merge --abort` / `git reset --merge` / `git rebase --abort`**，确保目标主分支（`main`）绝不处于半合并脏状态。
+  - **结构化冲突返回与前端合入浮层**：冲突或工作区未干净时返回 `*protocol.RPCError`（`protocol.ErrWorktreeConflict` / `protocol.ErrWorktreeDirty`），其 `Args` 必须携带 `strategy`、`source_branch`、`target_branch`、`conflicted_files`（`[]string`）与 `reason`；前端 `ChatHeader` 的 `[+N -N Commit ▾]` 按钮展开**线性合入浮层（Linear Merge Popover）**，支持选择 `Squash & Commit` / `Rebase & Fast-Forward`、实时校验语义化 Commit Message，并在 `ERR_WORKTREE_CONFLICT` 时渲染冲突文件清单及 **`[交由当前 Agent 在 Worktree 内解决冲突]`** / **`[在 $EDITOR 中打开]`** 一键恢复卡片。
 
 ### 4.2 核心 Go 接口（`internal/worktree/manager.go`）
 
@@ -421,11 +441,17 @@ Step 1D 在 `internal/vim` 原地演进升级，**必须完整保留** Wave 0 �
    - `KeyEvent` 支持携带 `LogicalKey` 与 `PhysicalKey`（USB HID / ANSI 键位），用户在系统层已开 AHK/OS Colemak 时可切 `match_mode = "physical"` 或保持默认 `"logical"`，避免双重重映射。
 4. **自动派生 `which-key` 提示树（`internal/vim/whichkey.go`）**：
    - 当存在未完成的多键前缀（如 `<Space>`、`g`、`t`、`[`、`]`）且停留超过 `WhichKeyDelay`（默认 `250ms`），`Engine.PendingHints()` 按键名字典序返回当前 `(Mode, Context)` 下所有可达的下一跳候选 `[]KeyHint{Key, Label, IsGroup}`。
-5. **纯算法 `Flash` 跳转标签生成器（`internal/vim/flash.go`）**：
+5. **纯算法 `Flash` 跳转标签生成器与零遮挡视觉规范（`internal/vim/flash.go` — P1-1）**：
+   - 新增 `ActionFlashStart = "nav.flash"`（默认绑定 `s`），进入 `ModeOverlay`（子状态 `flash`）并在 `Engine` 暴露 `FlashQuery() string` 与 `FlashTargets() []FlashTarget{SourceID string, ByteOffset int, MatchLen int, Label string}`。
    - 输入可见文本块切片 `[]FlashSource{ID string, Text string}` 与搜索词 `query`，大小写智能匹配（`smartcase`）产出命中点列表，并从主行键池（`qwerty` 用 `asdfghjklqwertyuiopzxcvbnm`，`colemak-neui` 优先 `arstdhneioqwfpgjluyzxcvbkm`）分配无冲突标签——**自动剔除在原文匹配位置紧跟出现的下一个字符**（与 `folke/flash.nvim` 一致，确保继续输入搜索词与按标签跳转永不冲突）。
-6. **会话级记忆输入法状态机（`internal/vim/ime.go`）**：
-   - `IMEMemory` 按 `targetID`（如 `sessionID` 或 `"composer"` / `"picker"`）记录上次离开 `INSERT` 时的输入法开关偏好：在 `NORMAL` 下强制返回 `false`，再次进入同一会话 `INSERT` 时恢复记忆值。
-7. **声明式 `keymap.toml` / `hooks.toml` 加载与热重载回退（`internal/vim/toml_config.go`）**：
+   - **视觉对比度与零遮挡规范**：Flash 激活时将所有未命中文本块降噪至透明度 `0.38`，仅保持命中词 `1.0` 原亮高亮；高对比度标签胶囊（`FlashLabelBg` + `FlashLabelFg` + 1px 描边）**锚定于命中词末尾紧邻的下一个字符位置**，避免遮挡命中词本身。
+6. **会话级记忆输入法状态机与 ASCII Guard（`internal/vim/ime.go` — P1-2）**：
+   - `IMEMemory` 按 `targetID`（如 `sessionID` 或 `"composer"` / `"picker"`）持久化记录每个会话的输入法开关偏好；新增 `ActionToggleIME = "composer.toggle_ime"`（默认 `INSERT` 下 `<C-Space>`，亦可点击 `ChatComposer` 右下角 `[中 IME]` / `[EN 直通]` 高辨识度状态胶囊显式切换）。
+   - 暴露 `Engine.EffectiveIME(targetID, currentTokenPrefix string) bool`：在 `NORMAL` / `VISUAL` / `OP-PENDING` 下强制返回 `false`；在 `INSERT` 下恢复该 `targetID` 记忆值，但当光标位于未闭合的词首 `@`（文件引用）或 `/`（斜杠命令）token 内时**临时返回 `false`（ASCII Guard）**，避免输入 `@ssh.go` 或 `/plan` 时触发中文拼音候选框，token 闭合（遇到空白或换行）后无缝恢复会话记忆。
+7. **终端透传、输入框模态同步与上下文焦点视觉规范（P0-1 ~ P0-3）**：
+   - **`ModeTerminal` `<Esc>` 超时透传**：在 `TERMINAL` 模式下，第一下 `<Esc>` 仅开启 `250ms` 前缀等待窗口；若超时未按第二下 `<Esc>` 则向 PTY 子进程补发 `0x1b`（单次 `ESC`），连按 `<Esc><Esc>` 或 `<C-\><C-n>` 立即触发 `ActionPTYLeave` 返回 `NORMAL`；点击 PTY 外部面板统一调用 `returnToNormalFocus(ctx)` 退出终端/输入框模态并恢复根键盘焦点。
+   - **输入框双向模态同步与上下文分发**：搜索框（`ModePicker`）、Diff 行内批注（`ModeDiffNote`）、内联重命名（`ModeInsert`）与 Vim 引擎双向绑定并支持 `<Esc>` 退回 `NORMAL`；`nav.down` / `nav.up` 等导航动作严格按当前 `Context`（`CtxSidebar` / `CtxTimeline` / `CtxDiff`）分发到对应列表或视图，且在 `NORMAL` 模式下为当前活跃面板 Header 绘制 `1.5px` 强调色底边作为焦点视觉指示。
+8. **声明式 `keymap.toml` / `hooks.toml` 加载与热重载回退（`internal/vim/toml_config.go` — P1-3）**：
 
 ```toml
 # ~/.skein/keymap.toml 示例
@@ -467,7 +493,7 @@ pipeline = [
 ]
 ```
 
-   - `Engine.LoadTOML(keymapBytes, hooksBytes []byte) ([]Diagnostic, error)`：若存在未知模态、未知语法、循环 `remap` 或 TOML 解析错误，返回带精确行号的 `[]Diagnostic`，**保持引擎当前生效的键位与钩子快照原封不动**。
+   - `Engine.LoadTOML(keymapBytes, hooksBytes []byte) ([]Diagnostic, error)`：统一使用 `Diagnostic{File, Line, Column, Code, Message}`（与 `internal/config` 对齐），并在 `Engine` 暴露 `Diagnostics() []Diagnostic` 与 `OnDiagnostics(func([]Diagnostic))` 订阅回调；若存在未知模态、未知语法、循环 `remap` 或 TOML 解析错误，**保持引擎当前生效的键位与钩子快照原封不动**，同时由桌面端在 `ChatHeader` 下方渲染非模态热重载告警条（含一键 `$EDITOR +<line>` 定位按钮）。
 
 ---
 

@@ -78,8 +78,12 @@ const (
 
 	ActionPTYLeave = "pty.leave"
 
-	ActionCycleTheme   = "app.cycle_theme"
-	ActionToggleLocale = "app.toggle_locale"
-	ActionTogglePreset = "app.toggle_preset"
-	ActionNewThread    = "thread.new"
+	ActionCycleTheme          = "app.cycle_theme"
+	ActionToggleLocale        = "app.toggle_locale"
+	ActionTogglePreset        = "app.toggle_preset"
+	ActionNewThread           = "thread.new"
+	ActionToggleIME           = "composer.toggle_ime"
+	ActionFlashStart          = "nav.flash"
+	ActionTimelineToggleFold  = "timeline.toggle_fold"
+	ActionToggleCommitPopover = "worktree.toggle_commit_popover"
 )
