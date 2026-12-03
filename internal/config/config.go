@@ -1,0 +1,531 @@
+// Package config manages ~/.skein/ directory layout, config.toml hot-reload
+// with atomic fallback on validation failure, and 0600 credential files.
+package config
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+
+	"github.com/BurntSushi/toml"
+	"github.com/xinghe98/skein/pkg/protocol"
+)
+
+const (
+	ConfigFileName         = "config.toml"
+	DaemonEndpointFileName = "daemon.json"
+
+	DiagCodeTOMLSyntax  = "ERR_CONFIG_TOML_SYNTAX"
+	DiagCodeTOMLDecode  = "ERR_CONFIG_TOML_DECODE"
+	DiagCodeInvalidEnum = "ERR_CONFIG_INVALID_ENUM"
+	DiagCodeInvalidDim  = "ERR_CONFIG_INVALID_DIMENSION"
+	DiagCodeIO          = "ERR_CONFIG_IO"
+)
+
+// Diagnostic describes a syntax or semantic configuration issue with 1-based
+// source coordinates so thin clients can offer "[Open in $EDITOR +<line>]".
+type Diagnostic struct {
+	File    string `json:"file"`
+	Line    int    `json:"line"`
+	Column  int    `json:"column"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// AppConfig mirrors ~/.skein/config.toml.
+type AppConfig struct {
+	Language  string                   `toml:"language" json:"language"`
+	Theme     string                   `toml:"theme" json:"theme"`
+	Preset    string                   `toml:"preset" json:"preset"`
+	IMEMode   string                   `toml:"ime_mode" json:"ime_mode"`
+	Editor    string                   `toml:"editor" json:"editor"`
+	Layout    LayoutConfig             `toml:"layout" json:"layout"`
+	Daemon    DaemonConfig             `toml:"daemon" json:"daemon"`
+	Harnesses map[string]HarnessConfig `toml:"harnesses" json:"harnesses,omitempty"`
+}
+
+// LayoutConfig configures panel dimensions and chrome visibility.
+type LayoutConfig struct {
+	SidebarWidth    float64 `toml:"sidebar_width" json:"sidebar_width"`
+	RightPanelWidth float64 `toml:"right_panel_width" json:"right_panel_width"`
+	TerminalHeight  float64 `toml:"terminal_height" json:"terminal_height"`
+	Statusbar       string  `toml:"statusbar" json:"statusbar"`
+	ShowTabline     bool    `toml:"show_tabline" json:"show_tabline"`
+}
+
+// DaemonConfig configures local loopback, optional direct WSS, and E2EE Relay.
+type DaemonConfig struct {
+	LoopbackListen string `toml:"loopback_listen" json:"loopback_listen"`
+	WSSListen      string `toml:"wss_listen" json:"wss_listen"`
+	RelayURL       string `toml:"relay_url" json:"relay_url"`
+	RelayAutoBind  bool   `toml:"relay_auto_bind" json:"relay_auto_bind"`
+}
+
+// HarnessConfig holds per-harness binary path overrides.
+// Note: Antigravity arguments are locked by internal/adapter to `acp --stdio --disable-telemetry`.
+type HarnessConfig struct {
+	Binary string `toml:"binary" json:"binary"`
+}
+
+// DefaultConfig returns the baseline AppConfig used when ~/.skein/config.toml
+// is absent or omits optional fields.
+func DefaultConfig() AppConfig {
+	return AppConfig{
+		Language: "auto",
+		Theme:    "T3 Dark",
+		Preset:   "qwerty-hjkl",
+		IMEMode:  "remember",
+		Editor:   "nvim",
+		Layout: LayoutConfig{
+			SidebarWidth:    248.0,
+			RightPanelWidth: 440.0,
+			TerminalHeight:  210.0,
+			Statusbar:       "minimal",
+			ShowTabline:     false,
+		},
+		Daemon: DaemonConfig{
+			LoopbackListen: "127.0.0.1:0",
+			WSSListen:      "",
+			RelayURL:       "",
+			RelayAutoBind:  false,
+		},
+		Harnesses: map[string]HarnessConfig{},
+	}
+}
+
+// Snapshot is an immutable point-in-time configuration state swapped atomically by Manager.
+type Snapshot struct {
+	HomeDir string
+	Config  AppConfig
+}
+
+// Manager holds the active configuration Snapshot behind an atomic pointer.
+// Failed Reload attempts preserve the last known-good Snapshot.
+type Manager struct {
+	homeDir string
+	current atomic.Pointer[Snapshot]
+
+	mu     sync.RWMutex
+	onDiag func([]Diagnostic)
+}
+
+// ResolveHomeDir resolves the skein state/config directory ($SKEIN_HOME if non-empty,
+// else ~/.skein) and ensures it exists with 0700 permissions.
+func ResolveHomeDir() (string, error) {
+	if envHome := strings.TrimSpace(os.Getenv("SKEIN_HOME")); envHome != "" {
+		clean := filepath.Clean(envHome)
+		if err := ensureSecureDir(clean); err != nil {
+			return "", fmt.Errorf("config: ensure SKEIN_HOME %q: %w", clean, err)
+		}
+		return clean, nil
+	}
+	userHome, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("config: resolve user home: %w", err)
+	}
+	dir := filepath.Join(userHome, ".skein")
+	if err := ensureSecureDir(dir); err != nil {
+		return "", fmt.Errorf("config: ensure home dir %q: %w", dir, err)
+	}
+	return dir, nil
+}
+
+// NewManager initializes a Manager rooted at homeDir (resolving default homeDir when empty),
+// seeds a valid default Snapshot, and performs the initial load of config.toml.
+func NewManager(homeDir string) (*Manager, []Diagnostic, error) {
+	var err error
+	if strings.TrimSpace(homeDir) == "" {
+		homeDir, err = ResolveHomeDir()
+		if err != nil {
+			return nil, nil, err
+		}
+	} else {
+		homeDir = filepath.Clean(homeDir)
+		if err := ensureSecureDir(homeDir); err != nil {
+			return nil, nil, fmt.Errorf("config: ensure home dir %q: %w", homeDir, err)
+		}
+	}
+
+	m := &Manager{homeDir: homeDir}
+	m.current.Store(&Snapshot{
+		HomeDir: homeDir,
+		Config:  DefaultConfig(),
+	})
+
+	_, diags, reloadErr := m.Reload()
+	if reloadErr != nil {
+		return m, diags, reloadErr
+	}
+	return m, diags, nil
+}
+
+// OnDiagnostics registers an optional callback invoked whenever Reload completes.
+func (m *Manager) OnDiagnostics(fn func([]Diagnostic)) {
+	m.mu.Lock()
+	m.onDiag = fn
+	m.mu.Unlock()
+}
+
+// Current returns the active valid configuration Snapshot without locking.
+func (m *Manager) Current() *Snapshot {
+	return m.current.Load()
+}
+
+// Reload parses and validates <homeDir>/config.toml.
+// If parsing or semantic validation fails, the previous valid Snapshot is retained
+// atomically and returned alongside structured diagnostics and a non-nil error.
+func (m *Manager) Reload() (*Snapshot, []Diagnostic, error) {
+	cfgPath := filepath.Join(m.homeDir, ConfigFileName)
+	data, err := os.ReadFile(cfgPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			snap := &Snapshot{
+				HomeDir: m.homeDir,
+				Config:  DefaultConfig(),
+			}
+			m.current.Store(snap)
+			m.emitDiagnostics(nil)
+			return snap, nil, nil
+		}
+		diags := []Diagnostic{{
+			File:    cfgPath,
+			Line:    1,
+			Column:  1,
+			Code:    DiagCodeIO,
+			Message: err.Error(),
+		}}
+		m.emitDiagnostics(diags)
+		return m.Current(), diags, fmt.Errorf("config: read %s: %w", cfgPath, err)
+	}
+
+	raw := string(data)
+	cfg := DefaultConfig()
+	if _, decErr := toml.Decode(raw, &cfg); decErr != nil {
+		diag := buildTOMLDiagnostic(cfgPath, raw, decErr)
+		diags := []Diagnostic{diag}
+		m.emitDiagnostics(diags)
+		return m.Current(), diags, fmt.Errorf("config: parse %s:%d:%d: %w", cfgPath, diag.Line, diag.Column, decErr)
+	}
+
+	if cfg.Harnesses == nil {
+		cfg.Harnesses = map[string]HarnessConfig{}
+	}
+
+	diags := validateAppConfig(cfgPath, raw, cfg)
+	if len(diags) > 0 {
+		m.emitDiagnostics(diags)
+		first := diags[0]
+		return m.Current(), diags, fmt.Errorf("config: validation failed at %s:%d:%d (%s): %s",
+			first.File, first.Line, first.Column, first.Code, first.Message)
+	}
+
+	snap := &Snapshot{
+		HomeDir: m.homeDir,
+		Config:  cfg,
+	}
+	m.current.Store(snap)
+	m.emitDiagnostics(nil)
+	return snap, nil, nil
+}
+
+func (m *Manager) emitDiagnostics(diags []Diagnostic) {
+	m.mu.RLock()
+	fn := m.onDiag
+	m.mu.RUnlock()
+	if fn == nil {
+		return
+	}
+	if len(diags) == 0 {
+		fn(nil)
+		return
+	}
+	copied := make([]Diagnostic, len(diags))
+	copy(copied, diags)
+	fn(copied)
+}
+
+func buildTOMLDiagnostic(file, raw string, err error) Diagnostic {
+	var parseErr toml.ParseError
+	if errors.As(err, &parseErr) {
+		line := parseErr.Position.Line
+		if line <= 0 {
+			line = parseErr.Line
+		}
+		if line <= 0 {
+			line = 1
+		}
+		col := parseErr.Position.Col
+		if col <= 0 {
+			col = 1
+		}
+		msg := strings.TrimSpace(parseErr.Message)
+		if msg == "" {
+			msg = parseErr.Error()
+		}
+		return Diagnostic{
+			File:    file,
+			Line:    line,
+			Column:  col,
+			Code:    DiagCodeTOMLSyntax,
+			Message: msg,
+		}
+	}
+	line, col := 1, 1
+	// Attempt to locate key mentioned in type-mismatch errors (e.g. "toml: line X (last key \"layout.sidebar_width\"): ...").
+	errText := err.Error()
+	if idx := strings.Index(errText, "line "); idx >= 0 {
+		var parsedLine int
+		_, _ = fmt.Sscanf(errText[idx:], "line %d", &parsedLine)
+		if parsedLine > 0 {
+			line = parsedLine
+		}
+	}
+	_ = raw
+	return Diagnostic{
+		File:    file,
+		Line:    line,
+		Column:  col,
+		Code:    DiagCodeTOMLDecode,
+		Message: errText,
+	}
+}
+
+func validateAppConfig(file, raw string, cfg AppConfig) []Diagnostic {
+	var diags []Diagnostic
+
+	switch cfg.Language {
+	case "auto", "zh-CN", "en-US":
+	default:
+		line, col := findKeyLineCol(raw, "", "language")
+		diags = append(diags, Diagnostic{
+			File:    file,
+			Line:    line,
+			Column:  col,
+			Code:    DiagCodeInvalidEnum,
+			Message: fmt.Sprintf("invalid language %q (allowed: auto, zh-CN, en-US)", cfg.Language),
+		})
+	}
+
+	switch cfg.Preset {
+	case "qwerty-hjkl", "colemak-neui":
+	default:
+		line, col := findKeyLineCol(raw, "", "preset")
+		diags = append(diags, Diagnostic{
+			File:    file,
+			Line:    line,
+			Column:  col,
+			Code:    DiagCodeInvalidEnum,
+			Message: fmt.Sprintf("invalid preset %q (allowed: qwerty-hjkl, colemak-neui)", cfg.Preset),
+		})
+	}
+
+	switch cfg.IMEMode {
+	case "remember", "off_on_normal":
+	default:
+		line, col := findKeyLineCol(raw, "", "ime_mode")
+		diags = append(diags, Diagnostic{
+			File:    file,
+			Line:    line,
+			Column:  col,
+			Code:    DiagCodeInvalidEnum,
+			Message: fmt.Sprintf("invalid ime_mode %q (allowed: remember, off_on_normal)", cfg.IMEMode),
+		})
+	}
+
+	switch cfg.Layout.Statusbar {
+	case "minimal", "lualine", "hidden":
+	default:
+		line, col := findKeyLineCol(raw, "layout", "statusbar")
+		diags = append(diags, Diagnostic{
+			File:    file,
+			Line:    line,
+			Column:  col,
+			Code:    DiagCodeInvalidEnum,
+			Message: fmt.Sprintf("invalid layout.statusbar %q (allowed: minimal, lualine, hidden)", cfg.Layout.Statusbar),
+		})
+	}
+
+	if cfg.Layout.SidebarWidth <= 0 {
+		line, col := findKeyLineCol(raw, "layout", "sidebar_width")
+		diags = append(diags, Diagnostic{
+			File:    file,
+			Line:    line,
+			Column:  col,
+			Code:    DiagCodeInvalidDim,
+			Message: fmt.Sprintf("layout.sidebar_width must be > 0, got %v", cfg.Layout.SidebarWidth),
+		})
+	}
+	if cfg.Layout.RightPanelWidth <= 0 {
+		line, col := findKeyLineCol(raw, "layout", "right_panel_width")
+		diags = append(diags, Diagnostic{
+			File:    file,
+			Line:    line,
+			Column:  col,
+			Code:    DiagCodeInvalidDim,
+			Message: fmt.Sprintf("layout.right_panel_width must be > 0, got %v", cfg.Layout.RightPanelWidth),
+		})
+	}
+	if cfg.Layout.TerminalHeight <= 0 {
+		line, col := findKeyLineCol(raw, "layout", "terminal_height")
+		diags = append(diags, Diagnostic{
+			File:    file,
+			Line:    line,
+			Column:  col,
+			Code:    DiagCodeInvalidDim,
+			Message: fmt.Sprintf("layout.terminal_height must be > 0, got %v", cfg.Layout.TerminalHeight),
+		})
+	}
+
+	return diags
+}
+
+// findKeyLineCol locates the 1-based line and value column for a TOML key within [section].
+func findKeyLineCol(raw, section, key string) (int, int) {
+	lines := strings.Split(raw, "\n")
+	currentSection := ""
+	for idx, origLine := range lines {
+		lineNo := idx + 1
+		trimmed := strings.TrimSpace(stripTOMLComment(origLine))
+		if trimmed == "" {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
+			sec := strings.TrimSpace(strings.Trim(trimmed, "[]"))
+			currentSection = sec
+			continue
+		}
+		if currentSection != section {
+			continue
+		}
+		eqIdx := strings.IndexByte(origLine, '=')
+		if eqIdx < 0 {
+			continue
+		}
+		lhs := strings.TrimSpace(origLine[:eqIdx])
+		if strings.Trim(lhs, `"'`) != key {
+			continue
+		}
+		rhs := origLine[eqIdx+1:]
+		leadingSpaces := len(rhs) - len(strings.TrimLeft(rhs, " \t"))
+		col := eqIdx + 1 + leadingSpaces + 1
+		if col < 1 {
+			col = 1
+		}
+		return lineNo, col
+	}
+	return 1, 1
+}
+
+func stripTOMLComment(line string) string {
+	inSingle := false
+	inDouble := false
+	escaped := false
+	for i := 0; i < len(line); i++ {
+		ch := line[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if ch == '\\' && inDouble {
+			escaped = true
+			continue
+		}
+		if ch == '\'' && !inDouble {
+			inSingle = !inSingle
+			continue
+		}
+		if ch == '"' && !inSingle {
+			inDouble = !inDouble
+			continue
+		}
+		if ch == '#' && !inSingle && !inDouble {
+			return line[:i]
+		}
+	}
+	return line
+}
+
+// WriteDaemonEndpoint atomically writes daemon.json inside homeDir with 0600 permissions
+// via a sibling temporary file and atomic rename.
+func WriteDaemonEndpoint(homeDir string, ep protocol.DaemonEndpointFile) error {
+	if strings.TrimSpace(homeDir) == "" {
+		return errors.New("config: homeDir must not be empty")
+	}
+	homeDir = filepath.Clean(homeDir)
+	if err := ensureSecureDir(homeDir); err != nil {
+		return fmt.Errorf("config: ensure home dir %q: %w", homeDir, err)
+	}
+
+	payload, err := json.MarshalIndent(ep, "", "  ")
+	if err != nil {
+		return fmt.Errorf("config: marshal daemon endpoint: %w", err)
+	}
+	payload = append(payload, '\n')
+
+	tmpFile, err := os.CreateTemp(homeDir, ".daemon.json.tmp-*")
+	if err != nil {
+		return fmt.Errorf("config: create temp daemon endpoint: %w", err)
+	}
+	tmpPath := tmpFile.Name()
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if err := enforceSecretFileMode(tmpPath); err != nil {
+		_ = tmpFile.Close()
+		return fmt.Errorf("config: chmod temp daemon endpoint: %w", err)
+	}
+	if _, err := tmpFile.Write(payload); err != nil {
+		_ = tmpFile.Close()
+		return fmt.Errorf("config: write temp daemon endpoint: %w", err)
+	}
+	if err := tmpFile.Sync(); err != nil {
+		_ = tmpFile.Close()
+		return fmt.Errorf("config: sync temp daemon endpoint: %w", err)
+	}
+	if err := tmpFile.Close(); err != nil {
+		return fmt.Errorf("config: close temp daemon endpoint: %w", err)
+	}
+
+	dstPath := filepath.Join(homeDir, DaemonEndpointFileName)
+	if err := os.Rename(tmpPath, dstPath); err != nil {
+		return fmt.Errorf("config: rename daemon endpoint to %q: %w", dstPath, err)
+	}
+	cleanupTmp = false
+
+	if err := enforceSecretFileMode(dstPath); err != nil {
+		return fmt.Errorf("config: enforce 0600 on %q: %w", dstPath, err)
+	}
+	return nil
+}
+
+// ReadDaemonEndpoint reads and validates <homeDir>/daemon.json.
+func ReadDaemonEndpoint(homeDir string) (protocol.DaemonEndpointFile, error) {
+	var ep protocol.DaemonEndpointFile
+	if strings.TrimSpace(homeDir) == "" {
+		return ep, errors.New("config: homeDir must not be empty")
+	}
+	path := filepath.Join(filepath.Clean(homeDir), DaemonEndpointFileName)
+	if err := verifySecretFileMode(path); err != nil {
+		return ep, err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ep, fmt.Errorf("config: read daemon endpoint %q: %w", path, err)
+	}
+	if err := json.Unmarshal(data, &ep); err != nil {
+		return ep, fmt.Errorf("config: decode daemon endpoint %q: %w", path, err)
+	}
+	if strings.TrimSpace(ep.Token) == "" {
+		return ep, fmt.Errorf("config: daemon endpoint %q has empty bearer token", path)
+	}
+	return ep, nil
+}

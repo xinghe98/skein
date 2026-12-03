@@ -1,0 +1,1180 @@
+// Package store implements the zero-CGo SQLite event-sourced persistence layer
+// for skeind (projects, worktrees, sessions, monotonic event log, structured
+// session/project memories, and SHA-256 hashed remote pairing tokens).
+package store
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"database/sql"
+	_ "embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	_ "modernc.org/sqlite"
+
+	"github.com/xinghe98/skein/internal/transport/pairmodel"
+	"github.com/xinghe98/skein/pkg/protocol"
+)
+
+//go:embed migrations/001_init.sql
+var migration001SQL string
+
+const (
+	defaultReplayLimit = 500
+	maxSummaryRunes    = 160
+)
+
+// PairedClient aliases pairmodel.PairedClient so *Store directly satisfies
+// transport.PairedTokenStore without cross-layer heavy dependencies.
+type PairedClient = pairmodel.PairedClient
+
+var _ pairmodel.Store = (*Store)(nil)
+
+// MemoryEntry represents a structured memory record exclusively owned by skeind.
+type MemoryEntry struct {
+	ID        string    `json:"id"`
+	ProjectID string    `json:"project_id"`
+	SessionID string    `json:"session_id,omitempty"`
+	Scope     string    `json:"scope"`
+	Key       string    `json:"key"`
+	Content   string    `json:"content"`
+	Tags      []string  `json:"tags,omitempty"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// Store manages read/write SQLite pools and monotonic global event sequence numbers.
+type Store struct {
+	writeDB    *sql.DB
+	readDB     *sql.DB
+	currentSeq atomic.Uint64
+}
+
+// Open opens or initializes the SQLite database at dbPath (supporting ":memory:"
+// for isolated unit tests and WAL-backed file paths for production).
+func Open(ctx context.Context, dbPath string) (*Store, error) {
+	trimmed := strings.TrimSpace(dbPath)
+	if trimmed == "" {
+		return nil, errors.New("store: dbPath must not be empty")
+	}
+
+	isMemory := trimmed == ":memory:" || strings.HasPrefix(trimmed, "file::memory:")
+	if isMemory {
+		dsn := ":memory:?_foreign_keys=on&_busy_timeout=5000&_synchronous=NORMAL"
+		db, err := sql.Open("sqlite", dsn)
+		if err != nil {
+			return nil, fmt.Errorf("store: open in-memory sqlite: %w", err)
+		}
+		db.SetMaxOpenConns(1)
+		db.SetMaxIdleConns(1)
+
+		if err := applyPragmas(ctx, db, false); err != nil {
+			_ = db.Close()
+			return nil, err
+		}
+		if err := migrate(ctx, db); err != nil {
+			_ = db.Close()
+			return nil, err
+		}
+		s := &Store{
+			writeDB: db,
+			readDB:  db,
+		}
+		if err := s.loadInitialSeq(ctx); err != nil {
+			_ = db.Close()
+			return nil, err
+		}
+		return s, nil
+	}
+
+	cleanPath := trimmed
+	if !strings.HasPrefix(trimmed, "file:") {
+		cleanPath = filepath.Clean(trimmed)
+		if dir := filepath.Dir(cleanPath); dir != "" && dir != "." {
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				return nil, fmt.Errorf("store: create db directory %q: %w", dir, err)
+			}
+		}
+	}
+
+	writeDSN := appendDSNParams(cleanPath, "_journal_mode=WAL&_synchronous=NORMAL&_foreign_keys=on&_busy_timeout=5000")
+	writeDB, err := sql.Open("sqlite", writeDSN)
+	if err != nil {
+		return nil, fmt.Errorf("store: open writeDB %q: %w", cleanPath, err)
+	}
+	writeDB.SetMaxOpenConns(1)
+	writeDB.SetMaxIdleConns(1)
+
+	if err := applyPragmas(ctx, writeDB, true); err != nil {
+		_ = writeDB.Close()
+		return nil, err
+	}
+	if err := migrate(ctx, writeDB); err != nil {
+		_ = writeDB.Close()
+		return nil, err
+	}
+
+	readDSN := appendDSNParams(cleanPath, "_journal_mode=WAL&_synchronous=NORMAL&_foreign_keys=on&_busy_timeout=5000&_query_only=on")
+	readDB, err := sql.Open("sqlite", readDSN)
+	if err != nil {
+		_ = writeDB.Close()
+		return nil, fmt.Errorf("store: open readDB %q: %w", cleanPath, err)
+	}
+	readDB.SetMaxOpenConns(4)
+	readDB.SetMaxIdleConns(4)
+
+	if err := applyPragmas(ctx, readDB, false); err != nil {
+		_ = readDB.Close()
+		_ = writeDB.Close()
+		return nil, err
+	}
+
+	s := &Store{
+		writeDB: writeDB,
+		readDB:  readDB,
+	}
+	if err := s.loadInitialSeq(ctx); err != nil {
+		_ = s.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func appendDSNParams(base, params string) string {
+	if strings.Contains(base, "?") {
+		return base + "&" + params
+	}
+	return base + "?" + params
+}
+
+func applyPragmas(ctx context.Context, db *sql.DB, enableWAL bool) error {
+	if enableWAL {
+		var mode string
+		if err := db.QueryRowContext(ctx, "PRAGMA journal_mode = WAL;").Scan(&mode); err != nil {
+			return fmt.Errorf("store: set PRAGMA journal_mode=WAL: %w", err)
+		}
+	}
+	stmts := []string{
+		"PRAGMA synchronous = NORMAL;",
+		"PRAGMA foreign_keys = ON;",
+		"PRAGMA busy_timeout = 5000;",
+	}
+	for _, stmt := range stmts {
+		if _, err := db.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("store: exec %q: %w", stmt, err)
+		}
+	}
+	return nil
+}
+
+func migrate(ctx context.Context, db *sql.DB) error {
+	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
+		version       INTEGER PRIMARY KEY,
+		applied_at_ms INTEGER NOT NULL
+	);`); err != nil {
+		return fmt.Errorf("store: bootstrap schema_migrations: %w", err)
+	}
+
+	var count int
+	if err := db.QueryRowContext(ctx, "SELECT COUNT(1) FROM schema_migrations WHERE version = 1").Scan(&count); err != nil {
+		return fmt.Errorf("store: check migration v1: %w", err)
+	}
+	if count > 0 {
+		return nil
+	}
+
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: begin migration tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, migration001SQL); err != nil {
+		return fmt.Errorf("store: apply 001_init.sql: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, "INSERT INTO schema_migrations (version, applied_at_ms) VALUES (1, ?)", time.Now().UTC().UnixMilli()); err != nil {
+		return fmt.Errorf("store: record migration v1: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: commit migration v1: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) loadInitialSeq(ctx context.Context) error {
+	var maxSeq uint64
+	if err := s.writeDB.QueryRowContext(ctx, "SELECT COALESCE(MAX(seq), 0) FROM session_events").Scan(&maxSeq); err != nil {
+		return fmt.Errorf("store: query max(seq): %w", err)
+	}
+	var seqTableVal uint64
+	err := s.writeDB.QueryRowContext(ctx, "SELECT COALESCE(seq, 0) FROM sqlite_sequence WHERE name = 'session_events'").Scan(&seqTableVal)
+	if err == nil && seqTableVal > maxSeq {
+		maxSeq = seqTableVal
+	}
+	s.currentSeq.Store(maxSeq)
+	return nil
+}
+
+func (s *Store) advanceCurrentSeq(seq uint64) {
+	for {
+		cur := s.currentSeq.Load()
+		if seq <= cur {
+			return
+		}
+		if s.currentSeq.CompareAndSwap(cur, seq) {
+			return
+		}
+	}
+}
+
+// Close closes both read and write SQLite pools.
+func (s *Store) Close() error {
+	if s == nil {
+		return nil
+	}
+	var errs []error
+	if s.readDB != nil && s.readDB != s.writeDB {
+		if err := s.readDB.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if s.writeDB != nil {
+		if err := s.writeDB.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// CurrentSeq returns the highest committed global event sequence number.
+func (s *Store) CurrentSeq() uint64 {
+	return s.currentSeq.Load()
+}
+
+// UpsertProject inserts or updates a tracked workspace project.
+func (s *Store) UpsertProject(ctx context.Context, p protocol.Project) error {
+	if strings.TrimSpace(p.ID) == "" || strings.TrimSpace(p.RootPath) == "" {
+		return protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "project id and root_path are required", nil)
+	}
+	now := time.Now().UTC()
+	createdMs := now.UnixMilli()
+	if !p.CreatedAt.IsZero() {
+		createdMs = p.CreatedAt.UTC().UnixMilli()
+	}
+	updatedMs := now.UnixMilli()
+	if !p.UpdatedAt.IsZero() {
+		updatedMs = p.UpdatedAt.UTC().UnixMilli()
+	}
+	branch := strings.TrimSpace(p.DefaultBranch)
+	if branch == "" {
+		branch = "main"
+	}
+
+	_, err := s.writeDB.ExecContext(ctx, `
+		INSERT INTO projects (id, host_id, name, root_path, default_branch, created_at_ms, updated_at_ms)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			host_id        = excluded.host_id,
+			name           = excluded.name,
+			root_path      = excluded.root_path,
+			default_branch = excluded.default_branch,
+			updated_at_ms  = excluded.updated_at_ms
+	`, p.ID, p.HostID, p.Name, p.RootPath, branch, createdMs, updatedMs)
+	if err != nil {
+		return fmt.Errorf("store: upsert project %q: %w", p.ID, err)
+	}
+	return nil
+}
+
+// GetProject fetches a single project by ID.
+func (s *Store) GetProject(ctx context.Context, projectID string) (protocol.Project, error) {
+	var p protocol.Project
+	var createdMs, updatedMs int64
+	err := s.readDB.QueryRowContext(ctx, `
+		SELECT id, host_id, name, root_path, default_branch, created_at_ms, updated_at_ms
+		FROM projects WHERE id = ?
+	`, projectID).Scan(&p.ID, &p.HostID, &p.Name, &p.RootPath, &p.DefaultBranch, &createdMs, &updatedMs)
+	if errors.Is(err, sql.ErrNoRows) {
+		return p, protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrProjectNotFound, "project not found", map[string]any{"project_id": projectID})
+	}
+	if err != nil {
+		return p, fmt.Errorf("store: get project %q: %w", projectID, err)
+	}
+	p.CreatedAt = time.UnixMilli(createdMs).UTC()
+	p.UpdatedAt = time.UnixMilli(updatedMs).UTC()
+	return p, nil
+}
+
+// ListProjects lists all tracked projects ordered by most recently updated.
+func (s *Store) ListProjects(ctx context.Context) ([]protocol.Project, error) {
+	rows, err := s.readDB.QueryContext(ctx, `
+		SELECT id, host_id, name, root_path, default_branch, created_at_ms, updated_at_ms
+		FROM projects
+		ORDER BY updated_at_ms DESC, name ASC
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("store: list projects: %w", err)
+	}
+	defer rows.Close()
+
+	out := []protocol.Project{}
+	for rows.Next() {
+		var p protocol.Project
+		var createdMs, updatedMs int64
+		if err := rows.Scan(&p.ID, &p.HostID, &p.Name, &p.RootPath, &p.DefaultBranch, &createdMs, &updatedMs); err != nil {
+			return nil, fmt.Errorf("store: scan project: %w", err)
+		}
+		p.CreatedAt = time.UnixMilli(createdMs).UTC()
+		p.UpdatedAt = time.UnixMilli(updatedMs).UTC()
+		out = append(out, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: iterate projects: %w", err)
+	}
+	return out, nil
+}
+
+// DeleteProject removes a project (cascading to its worktrees, sessions, and events).
+func (s *Store) DeleteProject(ctx context.Context, projectID string) error {
+	res, err := s.writeDB.ExecContext(ctx, "DELETE FROM projects WHERE id = ?", projectID)
+	if err != nil {
+		return fmt.Errorf("store: delete project %q: %w", projectID, err)
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrProjectNotFound, "project not found", map[string]any{"project_id": projectID})
+	}
+	return nil
+}
+
+// UpsertWorktree inserts or updates a Git worktree record.
+func (s *Store) UpsertWorktree(ctx context.Context, wt protocol.WorktreeInfo) error {
+	if strings.TrimSpace(wt.ID) == "" || strings.TrimSpace(wt.ProjectID) == "" || strings.TrimSpace(wt.Path) == "" {
+		return protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "worktree id, project_id, and path are required", nil)
+	}
+	updatedMs := time.Now().UTC().UnixMilli()
+	if !wt.UpdatedAt.IsZero() {
+		updatedMs = wt.UpdatedAt.UTC().UnixMilli()
+	}
+	_, err := s.writeDB.ExecContext(ctx, `
+		INSERT INTO worktrees (
+			id, project_id, name, path, branch, base_branch, head_commit,
+			additions, deletions, changed_files, is_main, dirty, updated_at_ms
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			project_id    = excluded.project_id,
+			name          = excluded.name,
+			path          = excluded.path,
+			branch        = excluded.branch,
+			base_branch   = excluded.base_branch,
+			head_commit   = excluded.head_commit,
+			additions     = excluded.additions,
+			deletions     = excluded.deletions,
+			changed_files = excluded.changed_files,
+			is_main       = excluded.is_main,
+			dirty         = excluded.dirty,
+			updated_at_ms = excluded.updated_at_ms
+	`, wt.ID, wt.ProjectID, wt.Name, wt.Path, wt.Branch, wt.BaseBranch, wt.HeadCommit,
+		wt.Additions, wt.Deletions, wt.ChangedFiles, boolToInt(wt.IsMain), boolToInt(wt.Dirty), updatedMs)
+	if err != nil {
+		return fmt.Errorf("store: upsert worktree %q: %w", wt.ID, err)
+	}
+	return nil
+}
+
+// GetWorktree fetches a single worktree by ID.
+func (s *Store) GetWorktree(ctx context.Context, worktreeID string) (protocol.WorktreeInfo, error) {
+	var wt protocol.WorktreeInfo
+	var isMain, dirty int
+	var updatedMs int64
+	err := s.readDB.QueryRowContext(ctx, `
+		SELECT id, project_id, name, path, branch, base_branch, head_commit,
+		       additions, deletions, changed_files, is_main, dirty, updated_at_ms
+		FROM worktrees WHERE id = ?
+	`, worktreeID).Scan(
+		&wt.ID, &wt.ProjectID, &wt.Name, &wt.Path, &wt.Branch, &wt.BaseBranch, &wt.HeadCommit,
+		&wt.Additions, &wt.Deletions, &wt.ChangedFiles, &isMain, &dirty, &updatedMs,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return wt, protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrWorktreeNotFound, "worktree not found", map[string]any{"worktree_id": worktreeID})
+	}
+	if err != nil {
+		return wt, fmt.Errorf("store: get worktree %q: %w", worktreeID, err)
+	}
+	wt.IsMain = isMain != 0
+	wt.Dirty = dirty != 0
+	wt.UpdatedAt = time.UnixMilli(updatedMs).UTC()
+	return wt, nil
+}
+
+// ListWorktrees returns all worktrees belonging to projectID (main worktree first).
+func (s *Store) ListWorktrees(ctx context.Context, projectID string) ([]protocol.WorktreeInfo, error) {
+	rows, err := s.readDB.QueryContext(ctx, `
+		SELECT id, project_id, name, path, branch, base_branch, head_commit,
+		       additions, deletions, changed_files, is_main, dirty, updated_at_ms
+		FROM worktrees
+		WHERE project_id = ?
+		ORDER BY is_main DESC, updated_at_ms DESC, name ASC
+	`, projectID)
+	if err != nil {
+		return nil, fmt.Errorf("store: list worktrees for %q: %w", projectID, err)
+	}
+	defer rows.Close()
+
+	out := []protocol.WorktreeInfo{}
+	for rows.Next() {
+		var wt protocol.WorktreeInfo
+		var isMain, dirty int
+		var updatedMs int64
+		if err := rows.Scan(
+			&wt.ID, &wt.ProjectID, &wt.Name, &wt.Path, &wt.Branch, &wt.BaseBranch, &wt.HeadCommit,
+			&wt.Additions, &wt.Deletions, &wt.ChangedFiles, &isMain, &dirty, &updatedMs,
+		); err != nil {
+			return nil, fmt.Errorf("store: scan worktree: %w", err)
+		}
+		wt.IsMain = isMain != 0
+		wt.Dirty = dirty != 0
+		wt.UpdatedAt = time.UnixMilli(updatedMs).UTC()
+		out = append(out, wt)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: iterate worktrees: %w", err)
+	}
+	return out, nil
+}
+
+// DeleteWorktree deletes a worktree metadata record by ID.
+func (s *Store) DeleteWorktree(ctx context.Context, worktreeID string) error {
+	res, err := s.writeDB.ExecContext(ctx, "DELETE FROM worktrees WHERE id = ?", worktreeID)
+	if err != nil {
+		return fmt.Errorf("store: delete worktree %q: %w", worktreeID, err)
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrWorktreeNotFound, "worktree not found", map[string]any{"worktree_id": worktreeID})
+	}
+	return nil
+}
+
+// CreateSession inserts a new orchestrated conversation session.
+func (s *Store) CreateSession(ctx context.Context, sess protocol.Session) error {
+	if strings.TrimSpace(sess.ID) == "" || strings.TrimSpace(sess.ProjectID) == "" {
+		return protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "session id and project_id are required", nil)
+	}
+	capsBytes, err := json.Marshal(sess.Capabilities)
+	if err != nil {
+		return fmt.Errorf("store: marshal session capabilities: %w", err)
+	}
+	now := time.Now().UTC()
+	createdMs := now.UnixMilli()
+	if !sess.CreatedAt.IsZero() {
+		createdMs = sess.CreatedAt.UTC().UnixMilli()
+	}
+	updatedMs := now.UnixMilli()
+	if !sess.UpdatedAt.IsZero() {
+		updatedMs = sess.UpdatedAt.UTC().UnixMilli()
+	}
+	accessMode := sess.AccessMode
+	if accessMode == "" {
+		accessMode = protocol.AccessAsk
+	}
+	status := sess.Status
+	if status == "" {
+		status = protocol.SessionIdle
+	}
+
+	_, err = s.writeDB.ExecContext(ctx, `
+		INSERT INTO sessions (
+			id, project_id, worktree_id, host_id, parent_session_id,
+			title, harness, model, access_mode, status, capabilities_json,
+			last_seq, unread_approvals, additions, deletions,
+			created_at_ms, updated_at_ms
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, sess.ID, sess.ProjectID, sess.WorktreeID, sess.HostID, sess.ParentSessionID,
+		sess.Title, string(sess.Harness), sess.Model, string(accessMode), string(status), string(capsBytes),
+		sess.LastSeq, sess.UnreadApprovals, sess.Additions, sess.Deletions,
+		createdMs, updatedMs)
+	if err != nil {
+		return fmt.Errorf("store: create session %q: %w", sess.ID, err)
+	}
+	return nil
+}
+
+// UpdateSession updates mutable session configuration and metadata columns.
+func (s *Store) UpdateSession(ctx context.Context, sess protocol.Session) error {
+	capsBytes, err := json.Marshal(sess.Capabilities)
+	if err != nil {
+		return fmt.Errorf("store: marshal session capabilities: %w", err)
+	}
+	updatedMs := time.Now().UTC().UnixMilli()
+	if !sess.UpdatedAt.IsZero() {
+		updatedMs = sess.UpdatedAt.UTC().UnixMilli()
+	}
+	res, err := s.writeDB.ExecContext(ctx, `
+		UPDATE sessions SET
+			worktree_id       = ?,
+			title             = ?,
+			harness           = ?,
+			model             = ?,
+			access_mode       = ?,
+			status            = ?,
+			capabilities_json = ?,
+			unread_approvals  = ?,
+			additions         = ?,
+			deletions         = ?,
+			updated_at_ms     = ?
+		WHERE id = ?
+	`, sess.WorktreeID, sess.Title, string(sess.Harness), sess.Model,
+		string(sess.AccessMode), string(sess.Status), string(capsBytes),
+		sess.UnreadApprovals, sess.Additions, sess.Deletions, updatedMs, sess.ID)
+	if err != nil {
+		return fmt.Errorf("store: update session %q: %w", sess.ID, err)
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrSessionNotFound, "session not found", map[string]any{"session_id": sess.ID})
+	}
+	return nil
+}
+
+// ArchiveSession marks a session archived or unarchived.
+func (s *Store) ArchiveSession(ctx context.Context, sessionID string, archived bool) error {
+	res, err := s.writeDB.ExecContext(ctx, `
+		UPDATE sessions SET archived = ?, updated_at_ms = ? WHERE id = ?
+	`, boolToInt(archived), time.Now().UTC().UnixMilli(), sessionID)
+	if err != nil {
+		return fmt.Errorf("store: archive session %q: %w", sessionID, err)
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrSessionNotFound, "session not found", map[string]any{"session_id": sessionID})
+	}
+	return nil
+}
+
+// GetSession retrieves a full Session entity by ID.
+func (s *Store) GetSession(ctx context.Context, sessionID string) (protocol.Session, error) {
+	var sess protocol.Session
+	var harness, accessMode, status, capsJSON string
+	var createdMs, updatedMs int64
+
+	err := s.readDB.QueryRowContext(ctx, `
+		SELECT id, project_id, worktree_id, host_id, parent_session_id,
+		       title, harness, model, access_mode, status, capabilities_json,
+		       last_seq, unread_approvals, additions, deletions,
+		       created_at_ms, updated_at_ms
+		FROM sessions WHERE id = ?
+	`, sessionID).Scan(
+		&sess.ID, &sess.ProjectID, &sess.WorktreeID, &sess.HostID, &sess.ParentSessionID,
+		&sess.Title, &harness, &sess.Model, &accessMode, &status, &capsJSON,
+		&sess.LastSeq, &sess.UnreadApprovals, &sess.Additions, &sess.Deletions,
+		&createdMs, &updatedMs,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return sess, protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrSessionNotFound, "session not found", map[string]any{"session_id": sessionID})
+	}
+	if err != nil {
+		return sess, fmt.Errorf("store: get session %q: %w", sessionID, err)
+	}
+
+	sess.Harness = protocol.HarnessKind(harness)
+	sess.AccessMode = protocol.AccessMode(accessMode)
+	sess.Status = protocol.SessionStatus(status)
+	if capsJSON != "" {
+		_ = json.Unmarshal([]byte(capsJSON), &sess.Capabilities)
+	}
+	sess.CreatedAt = time.UnixMilli(createdMs).UTC()
+	sess.UpdatedAt = time.UnixMilli(updatedMs).UTC()
+	return sess, nil
+}
+
+// ListSessions lists sessions for projectID (or all projects if projectID == "").
+func (s *Store) ListSessions(ctx context.Context, projectID string, includeArchived bool) ([]protocol.Session, error) {
+	var query strings.Builder
+	var args []any
+	query.WriteString(`
+		SELECT id, project_id, worktree_id, host_id, parent_session_id,
+		       title, harness, model, access_mode, status, capabilities_json,
+		       last_seq, unread_approvals, additions, deletions,
+		       created_at_ms, updated_at_ms
+		FROM sessions
+		WHERE 1 = 1
+	`)
+	if projectID != "" {
+		query.WriteString(" AND project_id = ?")
+		args = append(args, projectID)
+	}
+	if !includeArchived {
+		query.WriteString(" AND archived = 0")
+	}
+	query.WriteString(" ORDER BY updated_at_ms DESC, id ASC")
+
+	rows, err := s.readDB.QueryContext(ctx, query.String(), args...)
+	if err != nil {
+		return nil, fmt.Errorf("store: list sessions: %w", err)
+	}
+	defer rows.Close()
+
+	out := []protocol.Session{}
+	for rows.Next() {
+		var sess protocol.Session
+		var harness, accessMode, status, capsJSON string
+		var createdMs, updatedMs int64
+		if err := rows.Scan(
+			&sess.ID, &sess.ProjectID, &sess.WorktreeID, &sess.HostID, &sess.ParentSessionID,
+			&sess.Title, &harness, &sess.Model, &accessMode, &status, &capsJSON,
+			&sess.LastSeq, &sess.UnreadApprovals, &sess.Additions, &sess.Deletions,
+			&createdMs, &updatedMs,
+		); err != nil {
+			return nil, fmt.Errorf("store: scan session: %w", err)
+		}
+		sess.Harness = protocol.HarnessKind(harness)
+		sess.AccessMode = protocol.AccessMode(accessMode)
+		sess.Status = protocol.SessionStatus(status)
+		if capsJSON != "" {
+			_ = json.Unmarshal([]byte(capsJSON), &sess.Capabilities)
+		}
+		sess.CreatedAt = time.UnixMilli(createdMs).UTC()
+		sess.UpdatedAt = time.UnixMilli(updatedMs).UTC()
+		out = append(out, sess)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: iterate sessions: %w", err)
+	}
+	return out, nil
+}
+
+// GetSessionDigest returns a compact state projection without replaying the event log.
+func (s *Store) GetSessionDigest(ctx context.Context, sessionID string) (protocol.SessionDigest, error) {
+	var d protocol.SessionDigest
+	var status, pendingApprovalJSON string
+	var updatedMs int64
+
+	err := s.readDB.QueryRowContext(ctx, `
+		SELECT id, last_seq, status, title, summary, active_tool,
+		       pending_approval_json, additions, deletions, updated_at_ms
+		FROM sessions WHERE id = ?
+	`, sessionID).Scan(
+		&d.SessionID, &d.LastSeq, &status, &d.Title, &d.Summary, &d.ActiveTool,
+		&pendingApprovalJSON, &d.Additions, &d.Deletions, &updatedMs,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return d, protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrSessionNotFound, "session not found", map[string]any{"session_id": sessionID})
+	}
+	if err != nil {
+		return d, fmt.Errorf("store: get session digest %q: %w", sessionID, err)
+	}
+
+	d.Status = protocol.SessionStatus(status)
+	d.UpdatedAt = time.UnixMilli(updatedMs).UTC()
+	if strings.TrimSpace(pendingApprovalJSON) != "" {
+		var req protocol.ApprovalRequest
+		if err := json.Unmarshal([]byte(pendingApprovalJSON), &req); err == nil {
+			d.PendingApproval = &req
+		}
+	}
+	return d, nil
+}
+
+// AppendEvent atomically allocates monotonic global `seq` + `session_seq`, persists
+// the canonical event (preserving any `client_msg_id` field verbatim in `payload_json`),
+// and updates the projected digest columns on `sessions` inside a single write transaction.
+func (s *Store) AppendEvent(ctx context.Context, sessionID, turnID string, typ protocol.EventType, payload any) (protocol.EventEnvelope, error) {
+	var env protocol.EventEnvelope
+	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(string(typ)) == "" {
+		return env, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "session_id and event type are required", nil)
+	}
+
+	payloadJSON, err := encodePayloadPreservingFields(payload)
+	if err != nil {
+		return env, fmt.Errorf("store: marshal event payload (%s): %w", typ, err)
+	}
+
+	tx, err := s.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return env, fmt.Errorf("store: begin append event tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var (
+		curSessionSeq       uint64
+		status              string
+		unreadApprovals     int
+		additions           int
+		deletions           int
+		summary             string
+		activeTool          string
+		pendingApprovalJSON string
+	)
+
+	err = tx.QueryRowContext(ctx, `
+		SELECT session_seq, status, unread_approvals, additions, deletions,
+		       summary, active_tool, pending_approval_json
+		FROM sessions WHERE id = ?
+	`, sessionID).Scan(
+		&curSessionSeq, &status, &unreadApprovals, &additions, &deletions,
+		&summary, &activeTool, &pendingApprovalJSON,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return env, protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrSessionNotFound, "session not found", map[string]any{"session_id": sessionID})
+	}
+	if err != nil {
+		return env, fmt.Errorf("store: load session state for append %q: %w", sessionID, err)
+	}
+
+	nextSessionSeq := curSessionSeq + 1
+	nowMs := time.Now().UTC().UnixMilli()
+
+	res, err := tx.ExecContext(ctx, `
+		INSERT INTO session_events (session_id, session_seq, turn_id, event_type, payload_json, created_at_ms)
+		VALUES (?, ?, ?, ?, ?, ?)
+	`, sessionID, nextSessionSeq, turnID, string(typ), string(payloadJSON), nowMs)
+	if err != nil {
+		return env, fmt.Errorf("store: insert session_event (%s): %w", typ, err)
+	}
+	seqID, err := res.LastInsertId()
+	if err != nil {
+		return env, fmt.Errorf("store: retrieve inserted seq: %w", err)
+	}
+	seq := uint64(seqID)
+
+	// Apply event projection onto session digest columns without mutating payloadJSON.
+	switch typ {
+	case protocol.EventTurnStarted:
+		status = string(protocol.SessionRunning)
+
+	case protocol.EventTurnCompleted:
+		status = string(protocol.SessionIdle)
+		activeTool = ""
+
+	case protocol.EventToolCallStarted:
+		var tc protocol.ToolCallPayload
+		if json.Unmarshal(payloadJSON, &tc) == nil && tc.Name != "" {
+			activeTool = tc.Name
+		}
+
+	case protocol.EventToolCallUpdated:
+		var tc protocol.ToolCallUpdatePayload
+		if json.Unmarshal(payloadJSON, &tc) == nil && (tc.Status == "done" || tc.Status == "failed") {
+			activeTool = ""
+		}
+
+	case protocol.EventDiffUpdated:
+		var diff protocol.DiffUpdatedPayload
+		if json.Unmarshal(payloadJSON, &diff) == nil {
+			additions = diff.TotalAdditions
+			deletions = diff.TotalDeletions
+		}
+
+	case protocol.EventApprovalRequested:
+		status = string(protocol.SessionWaitingApproval)
+		unreadApprovals++
+		pendingApprovalJSON = string(payloadJSON)
+
+	case protocol.EventApprovalResolved:
+		if unreadApprovals > 0 {
+			unreadApprovals--
+		}
+		pendingApprovalJSON = ""
+		status = string(protocol.SessionRunning)
+
+	case protocol.EventMessageCompleted:
+		var msg protocol.MessageCompletedPayload
+		if json.Unmarshal(payloadJSON, &msg) == nil {
+			if preview := truncateSummary(msg.Content, maxSummaryRunes); preview != "" {
+				summary = preview
+			}
+		}
+
+	case protocol.EventSessionError:
+		status = string(protocol.SessionError)
+		activeTool = ""
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE sessions SET
+			status                = ?,
+			last_seq              = ?,
+			session_seq           = ?,
+			unread_approvals      = ?,
+			additions             = ?,
+			deletions             = ?,
+			summary               = ?,
+			active_tool           = ?,
+			pending_approval_json = ?,
+			updated_at_ms         = ?
+		WHERE id = ?
+	`, status, seq, nextSessionSeq, unreadApprovals, additions, deletions,
+		summary, activeTool, pendingApprovalJSON, nowMs, sessionID); err != nil {
+		return env, fmt.Errorf("store: update session digest %q: %w", sessionID, err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return env, fmt.Errorf("store: commit append event: %w", err)
+	}
+
+	s.advanceCurrentSeq(seq)
+
+	return protocol.EventEnvelope{
+		Seq:        seq,
+		SessionSeq: nextSessionSeq,
+		SessionID:  sessionID,
+		TurnID:     turnID,
+		Timestamp:  time.UnixMilli(nowMs).UTC(),
+		Type:       typ,
+		Payload:    json.RawMessage(payloadJSON),
+	}, nil
+}
+
+func encodePayloadPreservingFields(payload any) ([]byte, error) {
+	if payload == nil {
+		return []byte("{}"), nil
+	}
+	switch v := payload.(type) {
+	case json.RawMessage:
+		trimmed := bytes.TrimSpace(v)
+		if len(trimmed) == 0 {
+			return []byte("{}"), nil
+		}
+		if !json.Valid(trimmed) {
+			return nil, errors.New("invalid json.RawMessage payload")
+		}
+		copied := make([]byte, len(trimmed))
+		copy(copied, trimmed)
+		return copied, nil
+	case []byte:
+		trimmed := bytes.TrimSpace(v)
+		if len(trimmed) == 0 {
+			return []byte("{}"), nil
+		}
+		if !json.Valid(trimmed) {
+			return nil, errors.New("invalid []byte JSON payload")
+		}
+		copied := make([]byte, len(trimmed))
+		copy(copied, trimmed)
+		return copied, nil
+	default:
+		b, err := json.Marshal(payload)
+		if err != nil {
+			return nil, err
+		}
+		if len(b) == 0 || bytes.Equal(b, []byte("null")) {
+			return []byte("{}"), nil
+		}
+		return b, nil
+	}
+}
+
+func truncateSummary(text string, maxRunes int) string {
+	collapsed := strings.Join(strings.Fields(text), " ")
+	if collapsed == "" {
+		return ""
+	}
+	runes := []rune(collapsed)
+	if len(runes) <= maxRunes {
+		return collapsed
+	}
+	return string(runes[:maxRunes-1]) + "…"
+}
+
+// ReplayEvents returns canonical events with seq > params.AfterSeq in ascending order.
+func (s *Store) ReplayEvents(ctx context.Context, params protocol.ReplayEventsParams) (protocol.ReplayEventsResult, error) {
+	limit := params.Limit
+	if limit <= 0 {
+		limit = defaultReplayLimit
+	}
+
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if params.SessionID != "" {
+		rows, err = s.readDB.QueryContext(ctx, `
+			SELECT seq, session_seq, session_id, turn_id, event_type, payload_json, created_at_ms
+			FROM session_events
+			WHERE session_id = ? AND seq > ?
+			ORDER BY seq ASC
+			LIMIT ?
+		`, params.SessionID, params.AfterSeq, limit+1)
+	} else {
+		rows, err = s.readDB.QueryContext(ctx, `
+			SELECT seq, session_seq, session_id, turn_id, event_type, payload_json, created_at_ms
+			FROM session_events
+			WHERE seq > ?
+			ORDER BY seq ASC
+			LIMIT ?
+		`, params.AfterSeq, limit+1)
+	}
+	if err != nil {
+		return protocol.ReplayEventsResult{}, fmt.Errorf("store: replay events: %w", err)
+	}
+	defer rows.Close()
+
+	events := make([]protocol.EventEnvelope, 0, min(limit+1, 64))
+	for rows.Next() {
+		var (
+			env       protocol.EventEnvelope
+			typ       string
+			payload   string
+			createdMs int64
+		)
+		if err := rows.Scan(&env.Seq, &env.SessionSeq, &env.SessionID, &env.TurnID, &typ, &payload, &createdMs); err != nil {
+			return protocol.ReplayEventsResult{}, fmt.Errorf("store: scan replay event: %w", err)
+		}
+		env.Type = protocol.EventType(typ)
+		env.Timestamp = time.UnixMilli(createdMs).UTC()
+		env.Payload = json.RawMessage(payload)
+		events = append(events, env)
+	}
+	if err := rows.Err(); err != nil {
+		return protocol.ReplayEventsResult{}, fmt.Errorf("store: iterate replay events: %w", err)
+	}
+
+	hasMore := false
+	if len(events) > limit {
+		hasMore = true
+		events = events[:limit]
+	}
+
+	curSeq := s.CurrentSeq()
+	if len(events) > 0 && events[len(events)-1].Seq > curSeq {
+		curSeq = events[len(events)-1].Seq
+	}
+
+	return protocol.ReplayEventsResult{
+		Events:     events,
+		CurrentSeq: curSeq,
+		HasMore:    hasMore,
+	}, nil
+}
+
+// UpsertMemory inserts or updates a backend-owned memory record keyed by (project_id, session_id, scope, mem_key).
+func (s *Store) UpsertMemory(ctx context.Context, m MemoryEntry) error {
+	if strings.TrimSpace(m.ProjectID) == "" || strings.TrimSpace(m.Scope) == "" || strings.TrimSpace(m.Key) == "" {
+		return protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "memory project_id, scope, and key are required", nil)
+	}
+	switch m.Scope {
+	case "project", "session", "preference":
+	default:
+		return protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, fmt.Sprintf("invalid memory scope %q", m.Scope), nil)
+	}
+
+	id := strings.TrimSpace(m.ID)
+	if id == "" {
+		var err error
+		id, err = randomHexID("mem_")
+		if err != nil {
+			return err
+		}
+	}
+	tags := m.Tags
+	if tags == nil {
+		tags = []string{}
+	}
+	tagsBytes, err := json.Marshal(tags)
+	if err != nil {
+		return fmt.Errorf("store: marshal memory tags: %w", err)
+	}
+	updatedMs := time.Now().UTC().UnixMilli()
+	if !m.UpdatedAt.IsZero() {
+		updatedMs = m.UpdatedAt.UTC().UnixMilli()
+	}
+
+	_, err = s.writeDB.ExecContext(ctx, `
+		INSERT INTO session_memories (id, project_id, session_id, scope, mem_key, content, tags_json, updated_at_ms)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(project_id, session_id, scope, mem_key) DO UPDATE SET
+			content       = excluded.content,
+			tags_json     = excluded.tags_json,
+			updated_at_ms = excluded.updated_at_ms
+	`, id, m.ProjectID, m.SessionID, m.Scope, m.Key, m.Content, string(tagsBytes), updatedMs)
+	if err != nil {
+		return fmt.Errorf("store: upsert memory (%s/%s): %w", m.Scope, m.Key, err)
+	}
+	return nil
+}
+
+// ListMemories lists memories for projectID, optionally filtered by scope.
+func (s *Store) ListMemories(ctx context.Context, projectID, scope string) ([]MemoryEntry, error) {
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if scope != "" {
+		rows, err = s.readDB.QueryContext(ctx, `
+			SELECT id, project_id, session_id, scope, mem_key, content, tags_json, updated_at_ms
+			FROM session_memories
+			WHERE project_id = ? AND scope = ?
+			ORDER BY updated_at_ms DESC, mem_key ASC
+		`, projectID, scope)
+	} else {
+		rows, err = s.readDB.QueryContext(ctx, `
+			SELECT id, project_id, session_id, scope, mem_key, content, tags_json, updated_at_ms
+			FROM session_memories
+			WHERE project_id = ?
+			ORDER BY updated_at_ms DESC, mem_key ASC
+		`, projectID)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("store: list memories: %w", err)
+	}
+	defer rows.Close()
+
+	out := []MemoryEntry{}
+	for rows.Next() {
+		var (
+			m         MemoryEntry
+			tagsJSON  string
+			updatedMs int64
+		)
+		if err := rows.Scan(&m.ID, &m.ProjectID, &m.SessionID, &m.Scope, &m.Key, &m.Content, &tagsJSON, &updatedMs); err != nil {
+			return nil, fmt.Errorf("store: scan memory: %w", err)
+		}
+		if tagsJSON != "" {
+			_ = json.Unmarshal([]byte(tagsJSON), &m.Tags)
+		}
+		m.UpdatedAt = time.UnixMilli(updatedMs).UTC()
+		out = append(out, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: iterate memories: %w", err)
+	}
+	return out, nil
+}
+
+// RecordPairedToken stores the SHA-256 hex digest of an issued remote device token.
+func (s *Store) RecordPairedToken(ctx context.Context, id, clientName, platform, tokenSHA256Hex string) error {
+	normalizedHash := strings.ToLower(strings.TrimSpace(tokenSHA256Hex))
+	if strings.TrimSpace(id) == "" || len(normalizedHash) != 64 {
+		return protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "valid client id and 64-char sha256 hex digest required", nil)
+	}
+	nowMs := time.Now().UTC().UnixMilli()
+	_, err := s.writeDB.ExecContext(ctx, `
+		INSERT INTO paired_clients (id, client_name, client_platform, token_sha256_hex, issued_at_ms, last_seen_at_ms, revoked)
+		VALUES (?, ?, ?, ?, ?, ?, 0)
+	`, id, clientName, platform, normalizedHash, nowMs, nowMs)
+	if err != nil {
+		return fmt.Errorf("store: record paired token %q: %w", id, err)
+	}
+	return nil
+}
+
+// VerifyPairedToken hashes rawToken with SHA-256, compares against active non-revoked
+// paired_clients in constant time, and refreshes last_seen_at_ms on match.
+func (s *Store) VerifyPairedToken(ctx context.Context, rawToken string) (bool, error) {
+	if strings.TrimSpace(rawToken) == "" {
+		return false, nil
+	}
+	sum := sha256.Sum256([]byte(rawToken))
+	candidateHex := hex.EncodeToString(sum[:])
+
+	rows, err := s.readDB.QueryContext(ctx, `
+		SELECT id, token_sha256_hex, revoked
+		FROM paired_clients
+	`)
+	if err != nil {
+		return false, fmt.Errorf("store: query paired tokens: %w", err)
+	}
+
+	var matchedID string
+	for rows.Next() {
+		var (
+			id      string
+			hashHex string
+			revoked int
+		)
+		if scanErr := rows.Scan(&id, &hashHex, &revoked); scanErr != nil {
+			_ = rows.Close()
+			return false, fmt.Errorf("store: scan paired token: %w", scanErr)
+		}
+		eq := subtle.ConstantTimeCompare([]byte(strings.ToLower(hashHex)), []byte(candidateHex))
+		if eq == 1 && revoked == 0 {
+			matchedID = id
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return false, fmt.Errorf("store: iterate paired tokens: %w", err)
+	}
+	_ = rows.Close()
+
+	if matchedID == "" {
+		return false, nil
+	}
+
+	_, _ = s.writeDB.ExecContext(ctx, `
+		UPDATE paired_clients SET last_seen_at_ms = ? WHERE id = ?
+	`, time.Now().UTC().UnixMilli(), matchedID)
+	return true, nil
+}
+
+// ListPairedClients returns all paired client device records ordered newest first.
+func (s *Store) ListPairedClients(ctx context.Context) ([]PairedClient, error) {
+	rows, err := s.readDB.QueryContext(ctx, `
+		SELECT id, client_name, client_platform, issued_at_ms, last_seen_at_ms, revoked
+		FROM paired_clients
+		ORDER BY issued_at_ms DESC, id ASC
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("store: list paired clients: %w", err)
+	}
+	defer rows.Close()
+
+	out := []PairedClient{}
+	for rows.Next() {
+		var (
+			pc                  PairedClient
+			issuedMs, lastSeenMs int64
+			revoked             int
+		)
+		if err := rows.Scan(&pc.ID, &pc.ClientName, &pc.ClientPlatform, &issuedMs, &lastSeenMs, &revoked); err != nil {
+			return nil, fmt.Errorf("store: scan paired client: %w", err)
+		}
+		pc.IssuedAt = time.UnixMilli(issuedMs).UTC()
+		pc.LastSeenAt = time.UnixMilli(lastSeenMs).UTC()
+		pc.Revoked = revoked != 0
+		out = append(out, pc)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: iterate paired clients: %w", err)
+	}
+	return out, nil
+}
+
+// RevokePairedClient immediately revokes an issued remote client credential by ID.
+func (s *Store) RevokePairedClient(ctx context.Context, id string) error {
+	res, err := s.writeDB.ExecContext(ctx, "UPDATE paired_clients SET revoked = 1 WHERE id = ?", id)
+	if err != nil {
+		return fmt.Errorf("store: revoke paired client %q: %w", id, err)
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrInvalidParams, "paired client not found", map[string]any{"client_id": id})
+	}
+	return nil
+}
+
+func boolToInt(v bool) int {
+	if v {
+		return 1
+	}
+	return 0
+}
+
+func randomHexID(prefix string) (string, error) {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("store: generate random id: %w", err)
+	}
+	return prefix + hex.EncodeToString(b[:]), nil
+}

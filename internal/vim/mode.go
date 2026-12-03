@@ -47,18 +47,63 @@ const (
 	PresetColemakNEUI Preset = "colemak-neui"
 )
 
+// MatchMode controls whether KeyEvent dispatch matches OS-translated logical
+// characters or physical ANSI/HID key positions.
+type MatchMode string
+
+const (
+	MatchLogical  MatchMode = "logical"
+	MatchPhysical MatchMode = "physical"
+)
+
+// IsValidMode reports whether m is one of the 9 canonical modal states.
+func IsValidMode(m Mode) bool {
+	switch m {
+	case ModeNormal, ModeInsert, ModeVisual, ModeOpPending,
+		ModeCommand, ModePicker, ModeTerminal, ModeDiffNote, ModeOverlay:
+		return true
+	default:
+		return false
+	}
+}
+
+// IsValidContext reports whether ctx is one of the 11 canonical UI scopes.
+func IsValidContext(ctx Context) bool {
+	switch ctx {
+	case CtxGlobal, CtxChat, CtxSidebar, CtxTimeline, CtxDiff,
+		CtxComposer, CtxPicker, CtxCompletion, CtxApproval, CtxPTY, CtxOverlay:
+		return true
+	default:
+		return false
+	}
+}
+
+// IsValidPreset reports whether p is a supported built-in keymap preset.
+func IsValidPreset(p Preset) bool {
+	return p == PresetQwertyHJKL || p == PresetColemakNEUI
+}
+
+// IsValidMatchMode reports whether m is a supported key event match mode.
+func IsValidMatchMode(m MatchMode) bool {
+	return m == MatchLogical || m == MatchPhysical
+}
+
 // Canonical named Action IDs exposed through ActionRegistry.
 const (
 	ActionModeNormal   = "mode.normal"
 	ActionModeInsert   = "mode.insert"
 	ActionModeTerminal = "mode.terminal"
 
-	ActionNavLeft     = "nav.left"
-	ActionNavDown     = "nav.down"
-	ActionNavUp       = "nav.up"
-	ActionNavRight    = "nav.right"
-	ActionNavDownFast = "nav.down_fast"
-	ActionNavUpFast   = "nav.up_fast"
+	ActionNavLeft      = "nav.left"
+	ActionNavDown      = "nav.down"
+	ActionNavUp        = "nav.up"
+	ActionNavRight     = "nav.right"
+	ActionNavDownFast  = "nav.down_fast"
+	ActionNavUpFast    = "nav.up_fast"
+	ActionNavLineStart = "nav.line_start"
+	ActionNavLineEnd   = "nav.line_end"
+	ActionNavTop       = "nav.top"
+	ActionNavBottom    = "nav.bottom"
 
 	ActionPaneLeft  = "pane.focus_left"
 	ActionPaneDown  = "pane.focus_down"
@@ -69,12 +114,20 @@ const (
 	ActionToggleTerminal   = "panel.toggle_terminal"
 	ActionToggleRightPanel = "panel.toggle_right_panel"
 
+	ActionPickerOpen  = "picker.open"
+	ActionCommandOpen = "command.open"
+
 	ActionComposerSubmit  = "composer.submit"
 	ActionComposerNewline = "composer.newline"
 
 	ActionApprovalOnce    = "approval.approve_once"
 	ActionApprovalSession = "approval.approve_session"
 	ActionApprovalDeny    = "approval.deny"
+
+	ActionDiffAddNote      = "diff.annotation_add"
+	ActionDiffSendAllNotes = "diff.annotations_send_all"
+	ActionDiffApplyHunk    = "diff.hunk_apply"
+	ActionDiffRevertHunk   = "diff.hunk_revert"
 
 	ActionPTYLeave = "pty.leave"
 

@@ -144,6 +144,10 @@ func (h *Hub) ForwardCiphertext(senderRole protocol.RelayRole, env protocol.Rela
 
 // Unbind removes a disconnected role from routeID and notifies the remaining peer.
 func (h *Hub) Unbind(routeID string, role protocol.RelayRole) {
+	h.unbindPeer(routeID, role, nil)
+}
+
+func (h *Hub) unbindPeer(routeID string, role protocol.RelayRole, expected PeerSink) {
 	h.mu.Lock()
 	slot, ok := h.routes[routeID]
 	if !ok {
@@ -152,10 +156,18 @@ func (h *Hub) Unbind(routeID string, role protocol.RelayRole) {
 	}
 	var survivor PeerSink
 	if role == protocol.RelayRoleHost {
+		if expected != nil && slot.host != expected {
+			h.mu.Unlock()
+			return
+		}
 		slot.host = nil
 		survivor = slot.client
 		delete(h.routes, routeID)
 	} else {
+		if expected != nil && slot.client != expected {
+			h.mu.Unlock()
+			return
+		}
 		slot.client = nil
 		survivor = slot.host
 	}

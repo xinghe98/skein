@@ -1,0 +1,599 @@
+package worktree
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/xinghe98/skein/pkg/protocol"
+)
+
+func runTestGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	fullArgs := append([]string{"-c", "core.quotepath=false"}, args...)
+	cmd := exec.Command("git", fullArgs...)
+	cmd.Dir = dir
+	cmd.Env = append(gitCommandEnv(), "GIT_AUTHOR_NAME=Test User", "GIT_AUTHOR_EMAIL=test@example.com", "GIT_COMMITTER_NAME=Test User", "GIT_COMMITTER_EMAIL=test@example.com")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v failed in %s: %v\noutput:\n%s", args, dir, err, string(out))
+	}
+	return string(out)
+}
+
+func initTestRepo(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	runTestGit(t, dir, "init", "-b", "main")
+	runTestGit(t, dir, "config", "user.name", "Test User")
+	runTestGit(t, dir, "config", "user.email", "test@example.com")
+	runTestGit(t, dir, "config", "core.autocrlf", "false")
+
+	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("line1\nline2\nline3\nline4\nline5\n"), 0o644); err != nil {
+		t.Fatalf("write README.md: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "old.txt"), []byte("to be deleted\nsecond line\n"), 0o644); err != nil {
+		t.Fatalf("write old.txt: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("*.ignored\n"), 0o644); err != nil {
+		t.Fatalf("write .gitignore: %v", err)
+	}
+	runTestGit(t, dir, "add", ".")
+	runTestGit(t, dir, "commit", "-m", "chore: initial commit")
+	return dir
+}
+
+func assertRPCError(t *testing.T, err error, wantCode protocol.ErrorCode) *protocol.RPCError {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("expected error with ErrorCode %s, got nil", wantCode)
+	}
+	var rpcErr *protocol.RPCError
+	if !errors.As(err, &rpcErr) {
+		t.Fatalf("expected *protocol.RPCError, got %T: %v", err, err)
+	}
+	if rpcErr.ErrorCode != wantCode {
+		t.Fatalf("expected ErrorCode %s, got %s (msg=%q, args=%v)", wantCode, rpcErr.ErrorCode, rpcErr.Message, rpcErr.Args)
+	}
+	return rpcErr
+}
+
+func TestDetectRepoCreateList(t *testing.T) {
+	ctx := context.Background()
+	mgr := NewManager("")
+
+	nonRepo := t.TempDir()
+	_, _, err := mgr.DetectRepo(ctx, nonRepo)
+	assertRPCError(t, err, protocol.ErrProjectNotFound)
+
+	repo := initTestRepo(t)
+	detectedRoot, defaultBranch, err := mgr.DetectRepo(ctx, repo)
+	if err != nil {
+		t.Fatalf("DetectRepo failed: %v", err)
+	}
+	if !samePath(detectedRoot, repo) {
+		t.Fatalf("DetectRepo root mismatch: got %q, want %q", detectedRoot, repo)
+	}
+	if defaultBranch != "main" {
+		t.Fatalf("DetectRepo defaultBranch = %q, want %q", defaultBranch, "main")
+	}
+
+	wtDir := filepath.Join(t.TempDir(), "wt-feat")
+	created, err := mgr.Create(ctx, CreateOptions{
+		RepoRoot:    repo,
+		WorktreeDir: wtDir,
+		Branch:      "feat/worktree-api",
+	})
+	if err != nil {
+		t.Fatalf("Create failed: %v", err)
+	}
+	if !samePath(created.Path, wtDir) {
+		t.Fatalf("created.Path = %q, want %q", created.Path, wtDir)
+	}
+	if created.Branch != "feat/worktree-api" {
+		t.Fatalf("created.Branch = %q, want feat/worktree-api", created.Branch)
+	}
+	if created.BaseBranch != "main" {
+		t.Fatalf("created.BaseBranch = %q, want main", created.BaseBranch)
+	}
+	if created.IsMain {
+		t.Fatalf("created worktree unexpectedly marked IsMain=true")
+	}
+	if created.Dirty {
+		t.Fatalf("fresh worktree unexpectedly Dirty=true")
+	}
+
+	// Modify a file inside the created worktree to verify List stats.
+	if err := os.WriteFile(filepath.Join(wtDir, "README.md"), []byte("line1\nline2-edited\nline3\nline4\nline5\nline6\n"), 0o644); err != nil {
+		t.Fatalf("edit README in worktree: %v", err)
+	}
+
+	list, err := mgr.List(ctx, repo)
+	if err != nil {
+		t.Fatalf("List failed: %v", err)
+	}
+	if len(list) != 2 {
+		t.Fatalf("expected 2 worktrees, got %d", len(list))
+	}
+	if !list[0].IsMain || list[0].Branch != "main" || list[0].Dirty {
+		t.Fatalf("unexpected main worktree info: %+v", list[0])
+	}
+	wtInfo := list[1]
+	if wtInfo.IsMain || !samePath(wtInfo.Path, wtDir) || wtInfo.Branch != "feat/worktree-api" {
+		t.Fatalf("unexpected linked worktree info: %+v", wtInfo)
+	}
+	if wtInfo.HeadCommit == "" {
+		t.Fatalf("expected non-empty HeadCommit")
+	}
+	if !wtInfo.Dirty || wtInfo.Additions != 2 || wtInfo.Deletions != 1 || wtInfo.ChangedFiles != 1 {
+		t.Fatalf("unexpected worktree diff stats: %+v", wtInfo)
+	}
+	if wtInfo.UpdatedAt.IsZero() {
+		t.Fatalf("expected non-zero UpdatedAt")
+	}
+
+	// Creating from subdirectory should still detect main repoRoot.
+	subDir := filepath.Join(wtDir, "sub")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatalf("mkdir subDir: %v", err)
+	}
+	subRoot, subBranch, err := mgr.DetectRepo(ctx, subDir)
+	if err != nil {
+		t.Fatalf("DetectRepo from linked worktree subdir failed: %v", err)
+	}
+	if !samePath(subRoot, repo) || subBranch != "main" {
+		t.Fatalf("DetectRepo from subdir got (%q, %q), want (%q, main)", subRoot, subBranch, repo)
+	}
+}
+
+func TestDiffUTF8UntrackedTrackedAndDeleted(t *testing.T) {
+	ctx := context.Background()
+	mgr := NewManager("")
+	repo := initTestRepo(t)
+
+	// 1. Modify tracked file (unstaged)
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("line1\nline2-mod\nline3\nline4\nline5\nline6-added\n"), 0o644); err != nil {
+		t.Fatalf("modify README.md: %v", err)
+	}
+	// 2. Delete tracked file (staged deletion)
+	runTestGit(t, repo, "rm", "old.txt")
+
+	// 3. Untracked UTF-8 Chinese filename
+	cnRel := "docs/中文设计说明.md"
+	cnFull := filepath.Join(repo, filepath.FromSlash(cnRel))
+	if err := os.MkdirAll(filepath.Dir(cnFull), 0o755); err != nil {
+		t.Fatalf("mkdir docs: %v", err)
+	}
+	if err := os.WriteFile(cnFull, []byte("# 中文标题\n第一行内容\n第二行内容\n"), 0o644); err != nil {
+		t.Fatalf("write chinese file: %v", err)
+	}
+
+	// 4. Untracked binary file (must be skipped)
+	if err := os.WriteFile(filepath.Join(repo, "blob.bin"), []byte{0x89, 0x50, 0x4e, 0x47, 0x00, 0x01, 0x02}, 0o644); err != nil {
+		t.Fatalf("write binary file: %v", err)
+	}
+	// 5. Gitignored file (must be skipped)
+	if err := os.WriteFile(filepath.Join(repo, "temp.ignored"), []byte("ignore me\n"), 0o644); err != nil {
+		t.Fatalf("write ignored file: %v", err)
+	}
+
+	diff, err := mgr.Diff(ctx, repo)
+	if err != nil {
+		t.Fatalf("Diff failed: %v", err)
+	}
+
+	if strings.Contains(diff.Patch, `\344`) || strings.Contains(diff.Patch, `\346`) {
+		t.Fatalf("patch contains octal-escaped UTF-8 path:\n%s", diff.Patch)
+	}
+	for _, want := range []string{
+		"diff --git a/" + cnRel + " b/" + cnRel,
+		"new file mode 100644",
+		"--- /dev/null",
+		"+++ b/" + cnRel,
+		"+# 中文标题",
+		"diff --git a/README.md b/README.md",
+		"diff --git a/old.txt b/old.txt",
+	} {
+		if !strings.Contains(diff.Patch, want) {
+			t.Fatalf("patch missing %q\nfull patch:\n%s", want, diff.Patch)
+		}
+	}
+	if strings.Contains(diff.Patch, "blob.bin") || strings.Contains(diff.Patch, "temp.ignored") {
+		t.Fatalf("patch should skip binary and gitignored files:\n%s", diff.Patch)
+	}
+
+	gotStats := map[string]protocol.DiffFileStat{}
+	for _, f := range diff.Files {
+		if strings.Contains(f.Path, `\`) {
+			t.Fatalf("DiffFileStat.Path contains backslash: %q", f.Path)
+		}
+		gotStats[f.Path] = f
+	}
+	wantStats := map[string]protocol.DiffFileStat{
+		"README.md": {Path: "README.md", Status: "M", Additions: 2, Deletions: 1},
+		"old.txt":   {Path: "old.txt", Status: "D", Additions: 0, Deletions: 2},
+		cnRel:       {Path: cnRel, Status: "A", Additions: 3, Deletions: 0},
+	}
+	if !reflect.DeepEqual(gotStats, wantStats) {
+		t.Fatalf("file stats mismatch:\ngot:  %+v\nwant: %+v", gotStats, wantStats)
+	}
+	if diff.TotalAdditions != 5 || diff.TotalDeletions != 3 {
+		t.Fatalf("total stats got (+%d -%d), want (+5 -3)", diff.TotalAdditions, diff.TotalDeletions)
+	}
+}
+
+func TestApplyPatchHunkRoundtrip(t *testing.T) {
+	ctx := context.Background()
+	mgr := NewManager("")
+	repo := initTestRepo(t)
+
+	// Multi-hunk file so we can test reverting and re-applying a single hunk.
+	lines := make([]string, 30)
+	for i := range lines {
+		lines[i] = "unchanged"
+	}
+	lines[1] = "top-orig"
+	lines[28] = "bottom-orig"
+	origContent := strings.Join(lines, "\n") + "\n"
+
+	multiPath := filepath.Join(repo, "multi.txt")
+	if err := os.WriteFile(multiPath, []byte(origContent), 0o644); err != nil {
+		t.Fatalf("write multi.txt: %v", err)
+	}
+	runTestGit(t, repo, "add", "multi.txt")
+	runTestGit(t, repo, "commit", "-m", "add multi.txt")
+
+	lines[1] = "top-edited"
+	lines[28] = "bottom-edited"
+	editedContent := strings.Join(lines, "\n") + "\n"
+	if err := os.WriteFile(multiPath, []byte(editedContent), 0o644); err != nil {
+		t.Fatalf("edit multi.txt: %v", err)
+	}
+
+	diff, err := mgr.Diff(ctx, repo)
+	if err != nil {
+		t.Fatalf("Diff failed: %v", err)
+	}
+
+	// Extract only the first hunk (top-orig -> top-edited) while leaving bottom-edited intact.
+	firstAt := strings.Index(diff.Patch, "@@ ")
+	if firstAt < 0 {
+		t.Fatalf("no hunk found in patch:\n%s", diff.Patch)
+	}
+	secondAtRel := strings.Index(diff.Patch[firstAt+3:], "\n@@ ")
+	if secondAtRel < 0 {
+		t.Fatalf("expected 2 hunks in patch:\n%s", diff.Patch)
+	}
+	singleHunkPatch := diff.Patch[:firstAt+3+secondAtRel+1]
+
+	// Reverse apply single hunk (reverts top-edited -> top-orig, keeps bottom-edited).
+	if err := mgr.ApplyPatchHunk(ctx, repo, singleHunkPatch, true); err != nil {
+		t.Fatalf("ApplyPatchHunk reverse=true failed: %v", err)
+	}
+	afterRevert, err := os.ReadFile(multiPath)
+	if err != nil {
+		t.Fatalf("read multi.txt after revert: %v", err)
+	}
+	lines[1] = "top-orig"
+	lines[28] = "bottom-edited"
+	wantPartial := strings.Join(lines, "\n") + "\n"
+	if string(afterRevert) != wantPartial {
+		t.Fatalf("after single-hunk revert got:\n%s\nwant:\n%s", string(afterRevert), wantPartial)
+	}
+
+	// Forward apply single hunk (restores top-edited).
+	if err := mgr.ApplyPatchHunk(ctx, repo, singleHunkPatch, false); err != nil {
+		t.Fatalf("ApplyPatchHunk reverse=false failed: %v", err)
+	}
+	afterReapply, err := os.ReadFile(multiPath)
+	if err != nil {
+		t.Fatalf("read multi.txt after reapply: %v", err)
+	}
+	if string(afterReapply) != editedContent {
+		t.Fatalf("after single-hunk reapply got:\n%s\nwant:\n%s", string(afterReapply), editedContent)
+	}
+}
+
+func TestMergeLinearSquashAndRebaseFF(t *testing.T) {
+	ctx := context.Background()
+	mgr := NewManager("")
+
+	t.Run("SquashGuardsAndSuccess", func(t *testing.T) {
+		repo := initTestRepo(t)
+		wtDir := filepath.Join(t.TempDir(), "wt-squash")
+		if _, err := mgr.Create(ctx, CreateOptions{
+			RepoRoot:    repo,
+			WorktreeDir: wtDir,
+			Branch:      "feat/squash",
+		}); err != nil {
+			t.Fatalf("Create failed: %v", err)
+		}
+
+		if err := os.WriteFile(filepath.Join(wtDir, "feature.txt"), []byte("one\n"), 0o644); err != nil {
+			t.Fatalf("write feature.txt: %v", err)
+		}
+		runTestGit(t, wtDir, "add", ".")
+		runTestGit(t, wtDir, "commit", "-m", "wip: part 1")
+		if err := os.WriteFile(filepath.Join(wtDir, "feature.txt"), []byte("one\ntwo\n"), 0o644); err != nil {
+			t.Fatalf("update feature.txt: %v", err)
+		}
+		runTestGit(t, wtDir, "add", ".")
+		runTestGit(t, wtDir, "commit", "-m", "wip: part 2")
+
+		// Reject unsupported strategy.
+		err := mgr.MergeLinear(ctx, MergeOptions{
+			RepoRoot:      repo,
+			SourceBranch:  "feat/squash",
+			TargetBranch:  "main",
+			Strategy:      MergeStrategy("merge"),
+			CommitMessage: "feat: something",
+		})
+		assertRPCError(t, err, protocol.ErrInvalidParams)
+
+		// Reject empty commit message.
+		err = mgr.MergeLinear(ctx, MergeOptions{
+			RepoRoot:      repo,
+			SourceBranch:  "feat/squash",
+			TargetBranch:  "main",
+			Strategy:      MergeSquash,
+			CommitMessage: "   ",
+		})
+		assertRPCError(t, err, protocol.ErrInvalidParams)
+
+		// Reject bare "Merge branch ..." message (case-insensitive).
+		err = mgr.MergeLinear(ctx, MergeOptions{
+			RepoRoot:      repo,
+			SourceBranch:  "feat/squash",
+			TargetBranch:  "main",
+			Strategy:      MergeSquash,
+			CommitMessage: "Merge branch 'feat/squash' into main",
+		})
+		assertRPCError(t, err, protocol.ErrInvalidParams)
+
+		// Reject dirty main worktree.
+		dirtyFile := filepath.Join(repo, "dirty.txt")
+		if err := os.WriteFile(dirtyFile, []byte("uncommitted\n"), 0o644); err != nil {
+			t.Fatalf("write dirty.txt: %v", err)
+		}
+		err = mgr.MergeLinear(ctx, MergeOptions{
+			RepoRoot:      repo,
+			SourceBranch:  "feat/squash",
+			TargetBranch:  "main",
+			Strategy:      MergeSquash,
+			CommitMessage: "feat(wt): squash feature",
+		})
+		dirtyRPC := assertRPCError(t, err, protocol.ErrWorktreeDirty)
+		if dirtyRPC.Args["reason"] != "dirty_worktree" {
+			t.Fatalf("expected reason=dirty_worktree, got %v", dirtyRPC.Args)
+		}
+		if err := os.Remove(dirtyFile); err != nil {
+			t.Fatalf("remove dirty.txt: %v", err)
+		}
+
+		// Valid semantic squash merge succeeds.
+		if err := mgr.MergeLinear(ctx, MergeOptions{
+			RepoRoot:      repo,
+			SourceBranch:  "feat/squash",
+			TargetBranch:  "main",
+			Strategy:      MergeSquash,
+			CommitMessage: "feat(wt): squash feature",
+		}); err != nil {
+			t.Fatalf("MergeLinear squash failed: %v", err)
+		}
+
+		merges := strings.TrimSpace(runTestGit(t, repo, "log", "--merges", "--oneline"))
+		if merges != "" {
+			t.Fatalf("expected zero merge commits, got:\n%s", merges)
+		}
+		logOut := strings.TrimSpace(runTestGit(t, repo, "log", "--oneline"))
+		lines := strings.Split(logOut, "\n")
+		if len(lines) != 2 || !strings.Contains(lines[0], "feat(wt): squash feature") {
+			t.Fatalf("expected 2 linear commits with squash message, got:\n%s", logOut)
+		}
+	})
+
+	t.Run("RebaseFFWithWorktreeAndMainAdvance", func(t *testing.T) {
+		repo := initTestRepo(t)
+		wtDir := filepath.Join(t.TempDir(), "wt-rebase")
+		if _, err := mgr.Create(ctx, CreateOptions{
+			RepoRoot:    repo,
+			WorktreeDir: wtDir,
+			Branch:      "feat/rebase",
+		}); err != nil {
+			t.Fatalf("Create failed: %v", err)
+		}
+
+		// Commit on feature branch in linked worktree.
+		if err := os.WriteFile(filepath.Join(wtDir, "feat-a.txt"), []byte("alpha\n"), 0o644); err != nil {
+			t.Fatalf("write feat-a.txt: %v", err)
+		}
+		runTestGit(t, wtDir, "add", ".")
+		runTestGit(t, wtDir, "commit", "-m", "feat: add alpha")
+
+		// Advance main with a non-conflicting commit so rebase is actually required.
+		if err := os.WriteFile(filepath.Join(repo, "main-b.txt"), []byte("beta\n"), 0o644); err != nil {
+			t.Fatalf("write main-b.txt: %v", err)
+		}
+		runTestGit(t, repo, "add", ".")
+		runTestGit(t, repo, "commit", "-m", "chore: advance main")
+
+		if err := mgr.MergeLinear(ctx, MergeOptions{
+			RepoRoot:     repo,
+			SourceBranch: "feat/rebase",
+			TargetBranch: "main",
+			Strategy:     MergeRebaseFF,
+		}); err != nil {
+			t.Fatalf("MergeLinear rebase_ff failed: %v", err)
+		}
+
+		merges := strings.TrimSpace(runTestGit(t, repo, "log", "--merges", "--oneline"))
+		if merges != "" {
+			t.Fatalf("expected zero merge commits after rebase_ff, got:\n%s", merges)
+		}
+		logOut := strings.TrimSpace(runTestGit(t, repo, "log", "--oneline"))
+		lines := strings.Split(logOut, "\n")
+		if len(lines) != 3 || !strings.Contains(lines[0], "feat: add alpha") {
+			t.Fatalf("expected 3 linear commits with feat: add alpha at HEAD, got:\n%s", logOut)
+		}
+	})
+}
+
+func TestMergeLinearConflictAtomicRollback(t *testing.T) {
+	ctx := context.Background()
+	mgr := NewManager("")
+
+	for _, strategy := range []MergeStrategy{MergeSquash, MergeRebaseFF} {
+		t.Run(string(strategy), func(t *testing.T) {
+			repo := initTestRepo(t)
+			wtDir := filepath.Join(t.TempDir(), "wt-conflict")
+			if _, err := mgr.Create(ctx, CreateOptions{
+				RepoRoot:    repo,
+				WorktreeDir: wtDir,
+				Branch:      "feat/conflict",
+			}); err != nil {
+				t.Fatalf("Create failed: %v", err)
+			}
+
+			// Edit README.md differently on feat and main.
+			if err := os.WriteFile(filepath.Join(wtDir, "README.md"), []byte("feat-line1\nline2\nline3\nline4\nline5\n"), 0o644); err != nil {
+				t.Fatalf("write README in wt: %v", err)
+			}
+			runTestGit(t, wtDir, "add", ".")
+			runTestGit(t, wtDir, "commit", "-m", "feat: conflicting change")
+
+			if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("main-line1\nline2\nline3\nline4\nline5\n"), 0o644); err != nil {
+				t.Fatalf("write README in main: %v", err)
+			}
+			runTestGit(t, repo, "add", ".")
+			runTestGit(t, repo, "commit", "-m", "main: conflicting change")
+
+			mainHeadBefore := strings.TrimSpace(runTestGit(t, repo, "rev-parse", "HEAD"))
+
+			err := mgr.MergeLinear(ctx, MergeOptions{
+				RepoRoot:      repo,
+				SourceBranch:  "feat/conflict",
+				TargetBranch:  "main",
+				Strategy:      strategy,
+				CommitMessage: "feat: attempt conflicting merge",
+			})
+			rpcErr := assertRPCError(t, err, protocol.ErrWorktreeConflict)
+			if rpcErr.Code != protocol.CodeConflict {
+				t.Fatalf("expected CodeConflict (%d), got %d", protocol.CodeConflict, rpcErr.Code)
+			}
+			if rpcErr.Args["strategy"] != string(strategy) {
+				t.Fatalf("unexpected strategy arg: %v", rpcErr.Args["strategy"])
+			}
+			if rpcErr.Args["source_branch"] != "feat/conflict" || rpcErr.Args["target_branch"] != "main" {
+				t.Fatalf("unexpected branch args: %v", rpcErr.Args)
+			}
+			conflicted, ok := rpcErr.Args["conflicted_files"].([]string)
+			if !ok || len(conflicted) == 0 || conflicted[0] != "README.md" {
+				t.Fatalf("expected conflicted_files=[README.md], got %#v", rpcErr.Args["conflicted_files"])
+			}
+
+			// Verify main and linked worktree are completely clean after rollback!
+			if status := strings.TrimSpace(runTestGit(t, repo, "status", "--porcelain")); status != "" {
+				t.Fatalf("main worktree not clean after conflict rollback:\n%s", status)
+			}
+			if statusWT := strings.TrimSpace(runTestGit(t, wtDir, "status", "--porcelain")); statusWT != "" {
+				t.Fatalf("linked worktree not clean after conflict rollback:\n%s", statusWT)
+			}
+			mainHeadAfter := strings.TrimSpace(runTestGit(t, repo, "rev-parse", "HEAD"))
+			if mainHeadAfter != mainHeadBefore {
+				t.Fatalf("main HEAD changed on failed merge: before=%s after=%s", mainHeadBefore, mainHeadAfter)
+			}
+		})
+	}
+}
+
+func TestRemoveTwoPhaseAndDeleteBranch(t *testing.T) {
+	ctx := context.Background()
+	repo := initTestRepo(t)
+	wtDir := filepath.Join(t.TempDir(), "wt-remove")
+
+	var hookCalled bool
+	var hookSawDir bool
+	mgr := NewManager("")
+	mgr.OnBeforeRemove = func(ctx context.Context, worktreePath string) error {
+		hookCalled = true
+		if !samePath(worktreePath, wtDir) {
+			t.Fatalf("hook path = %q, want %q", worktreePath, wtDir)
+		}
+		if _, err := os.Stat(worktreePath); err == nil {
+			hookSawDir = true
+		}
+		return nil
+	}
+
+	if _, err := mgr.Create(ctx, CreateOptions{
+		RepoRoot:    repo,
+		WorktreeDir: wtDir,
+		Branch:      "feat/cleanup",
+	}); err != nil {
+		t.Fatalf("Create failed: %v", err)
+	}
+
+	if err := mgr.Remove(ctx, repo, wtDir, true); err != nil {
+		t.Fatalf("Remove failed: %v", err)
+	}
+	if !hookCalled || !hookSawDir {
+		t.Fatalf("OnBeforeRemove hook not invoked before directory deletion (called=%v sawDir=%v)", hookCalled, hookSawDir)
+	}
+	if _, err := os.Stat(wtDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("worktree directory still exists after Remove: %v", err)
+	}
+
+	list, err := mgr.List(ctx, repo)
+	if err != nil {
+		t.Fatalf("List after Remove failed: %v", err)
+	}
+	if len(list) != 1 || !list[0].IsMain {
+		t.Fatalf("expected only main worktree remaining, got %+v", list)
+	}
+
+	branches := runTestGit(t, repo, "branch", "--list", "feat/cleanup")
+	if strings.TrimSpace(branches) != "" {
+		t.Fatalf("expected branch feat/cleanup to be deleted, got %q", branches)
+	}
+}
+
+func TestRemoveWindowsFileLockReturnsDirtyWithLockedPath(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows sharing violation test only runs on windows")
+	}
+
+	ctx := context.Background()
+	mgr := NewManager("")
+	repo := initTestRepo(t)
+	wtDir := filepath.Join(t.TempDir(), "wt-locked")
+
+	if _, err := mgr.Create(ctx, CreateOptions{
+		RepoRoot:    repo,
+		WorktreeDir: wtDir,
+		Branch:      "feat/locked",
+	}); err != nil {
+		t.Fatalf("Create failed: %v", err)
+	}
+
+	lockedFile := filepath.Join(wtDir, "README.md")
+	f, err := os.Open(lockedFile)
+	if err != nil {
+		t.Fatalf("open locked file: %v", err)
+	}
+	defer func() {
+		_ = f.Close()
+		_ = mgr.Remove(ctx, repo, wtDir, true)
+	}()
+
+	err = mgr.Remove(ctx, repo, wtDir, true)
+	rpcErr := assertRPCError(t, err, protocol.ErrWorktreeDirty)
+	if rpcErr.Args["locked_path"] == "" {
+		t.Fatalf("expected locked_path in RPCError.Args, got %v", rpcErr.Args)
+	}
+}
