@@ -3,6 +3,7 @@
 /dist/
 /build/
 /apps/desktop/build/
+.mygo/
 /skein
 /skein.exe
 /skeind
