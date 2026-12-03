@@ -15,11 +15,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/agent"
 	"golang.org/x/crypto/ssh/knownhosts"
 
 	"github.com/xinghe98/skein/internal/transport"
@@ -265,5 +267,122 @@ func TestSSHDialerTunnelKeepAliveAndKnownHostsMismatch(t *testing.T) {
 	}
 	if keepAlives.Load() == 0 {
 		t.Fatal("expected keepAliveLoop to emit keepalive@openssh.com probes")
+	}
+}
+
+func TestSSHDialerAuthWithSSHAgentOnly(t *testing.T) {
+	clientPEM, clientSigner := generateTestSSHKey(t)
+	_, hostSigner := generateTestSSHKey(t)
+
+	rawPriv, err := ssh.ParseRawPrivateKey(clientPEM)
+	if err != nil {
+		t.Fatalf("ParseRawPrivateKey: %v", err)
+	}
+	keyring := agent.NewKeyring()
+	if err := keyring.Add(agent.AddedKey{PrivateKey: rawPriv}); err != nil {
+		t.Fatalf("keyring.Add: %v", err)
+	}
+
+	// Keep socket path well below Windows 108-byte AF_UNIX sun_path limit.
+	sockDir, err := os.MkdirTemp("", "skag")
+	if err != nil {
+		t.Fatalf("os.MkdirTemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sockPath := filepath.Join(sockDir, "a.sock")
+	if len(sockPath) >= 104 {
+		t.Fatalf("unix socket path %q too long (%d bytes) for AF_UNIX", sockPath, len(sockPath))
+	}
+
+	agentLn, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatalf("listen unix ssh-agent socket %q: %v", sockPath, err)
+	}
+	t.Cleanup(func() { _ = agentLn.Close() })
+
+	var agentWG sync.WaitGroup
+	var agentConnCount atomic.Int32
+	go func() {
+		for {
+			conn, aErr := agentLn.Accept()
+			if aErr != nil {
+				return
+			}
+			agentConnCount.Add(1)
+			agentWG.Add(1)
+			go func(c net.Conn) {
+				defer agentWG.Done()
+				defer func() { _ = c.Close() }()
+				_ = agent.ServeAgent(keyring, c)
+			}(conn)
+		}
+	}()
+
+	t.Setenv("SSH_AUTH_SOCK", sockPath)
+
+	sshAddr := startInProcessSSHServer(t, clientSigner.PublicKey(), hostSigner, nil)
+
+	daemonToken, _ := transport.GenerateBearerToken()
+	wsSrv := httptest.NewServer(transport.NewWSServerHandler(
+		protocol.TransportLocal,
+		transport.StaticBearerAuth(daemonToken),
+		func(ctx context.Context, s transport.Stream) {
+			msg, rErr := s.ReadFrame(ctx)
+			if rErr != nil {
+				return
+			}
+			_ = s.WriteFrame(ctx, append([]byte("agent-ack:"), msg...))
+		},
+	))
+	defer wsSrv.Close()
+
+	remoteWS := "ws" + strings.TrimPrefix(wsSrv.URL, "http") + "/ws"
+	sshEndpoint := fmt.Sprintf("ssh://skein@%s?remote_ws=%s", sshAddr, url.QueryEscape(remoteWS))
+
+	// Configure SSHDialer with NO PrivateKeyPEM and NO PrivateKeyPath — relies exclusively on SSH_AUTH_SOCK.
+	dialer := transport.NewSSHDialer(transport.SSHOptions{
+		PinnedHostFingerprint: transport.SSHPublicKeyFingerprintSHA256(hostSigner.PublicKey()),
+		KeepAliveInterval:     5 * time.Second,
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	stream, err := dialer.Dial(ctx, transport.EndpointConfig{
+		HostID:      "agent-devbox",
+		PrimaryMode: protocol.TransportSSH,
+		Address:     sshEndpoint,
+		Token:       daemonToken,
+	})
+	if err != nil {
+		t.Fatalf("SSHDialer.Dial via SSH_AUTH_SOCK only failed: %v", err)
+	}
+	defer func() { _ = stream.Close() }()
+
+	if agentConnCount.Load() == 0 {
+		t.Fatal("expected SSHDialer to connect to SSH_AUTH_SOCK agent")
+	}
+
+	// Verify the agent socket connection was cleanly closed after handshake completed.
+	agentClosed := make(chan struct{})
+	go func() {
+		agentWG.Wait()
+		close(agentClosed)
+	}()
+	select {
+	case <-agentClosed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected SSH agent socket connection to close after ssh.NewClientConn handshake")
+	}
+
+	if err := stream.WriteFrame(ctx, []byte("hello-agent")); err != nil {
+		t.Fatalf("WriteFrame: %v", err)
+	}
+	reply, err := stream.ReadFrame(ctx)
+	if err != nil {
+		t.Fatalf("ReadFrame: %v", err)
+	}
+	if string(reply) != "agent-ack:hello-agent" {
+		t.Fatalf("unexpected SSH agent tunnel reply %q", string(reply))
 	}
 }

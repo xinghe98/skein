@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -322,5 +323,125 @@ func TestInMemoryStoreMemoriesAndPairedTokens(t *testing.T) {
 	revokedOK, err := st.VerifyPairedToken(ctx, rawToken)
 	if err != nil || revokedOK {
 		t.Fatalf("VerifyPairedToken after revoke expected false, got ok=%v err=%v", revokedOK, err)
+	}
+}
+
+func TestDeleteSessionRemovesRowEventsAndMemories(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "delete-session.db")
+	st, err := store.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	proj := protocol.Project{
+		ID:       "proj_del",
+		HostID:   "local",
+		Name:     "skein",
+		RootPath: "/workspace/skein",
+	}
+	if err := st.UpsertProject(ctx, proj); err != nil {
+		t.Fatalf("UpsertProject: %v", err)
+	}
+
+	sess1 := protocol.Session{
+		ID:        "sess_del_1",
+		ProjectID: proj.ID,
+		HostID:    "local",
+		Title:     "Doomed Session",
+		Harness:   protocol.HarnessCodex,
+	}
+	sess2 := protocol.Session{
+		ID:        "sess_keep_2",
+		ProjectID: proj.ID,
+		HostID:    "local",
+		Title:     "Kept Session",
+		Harness:   protocol.HarnessCodex,
+	}
+	if err := st.CreateSession(ctx, sess1); err != nil {
+		t.Fatalf("CreateSession 1: %v", err)
+	}
+	if err := st.CreateSession(ctx, sess2); err != nil {
+		t.Fatalf("CreateSession 2: %v", err)
+	}
+
+	if _, err := st.AppendEvent(ctx, sess1.ID, "", protocol.EventSessionCreated, sess1); err != nil {
+		t.Fatalf("AppendEvent sess1: %v", err)
+	}
+	if _, err := st.AppendEvent(ctx, sess2.ID, "", protocol.EventSessionCreated, sess2); err != nil {
+		t.Fatalf("AppendEvent sess2: %v", err)
+	}
+
+	if err := st.UpsertMemory(ctx, store.MemoryEntry{
+		ProjectID: proj.ID,
+		Scope:     "project",
+		Key:       "proj_note",
+		Content:   "keep project memory",
+	}); err != nil {
+		t.Fatalf("UpsertMemory project: %v", err)
+	}
+	if err := st.UpsertMemory(ctx, store.MemoryEntry{
+		ProjectID: proj.ID,
+		SessionID: sess1.ID,
+		Scope:     "session",
+		Key:       "resume_token",
+		Content:   "rtok_1",
+	}); err != nil {
+		t.Fatalf("UpsertMemory sess1: %v", err)
+	}
+	if err := st.UpsertMemory(ctx, store.MemoryEntry{
+		ProjectID: proj.ID,
+		SessionID: sess2.ID,
+		Scope:     "session",
+		Key:       "resume_token",
+		Content:   "rtok_2",
+	}); err != nil {
+		t.Fatalf("UpsertMemory sess2: %v", err)
+	}
+
+	// Empty sessionID must be rejected so project/preference memories with session_id='' are never wiped.
+	if err := st.DeleteSession(ctx, "  "); err == nil {
+		t.Fatal("expected error when deleting blank session_id")
+	}
+
+	if err := st.DeleteSession(ctx, sess1.ID); err != nil {
+		t.Fatalf("DeleteSession(sess1): %v", err)
+	}
+
+	_, err = st.GetSession(ctx, sess1.ID)
+	var rpcErr *protocol.RPCError
+	if !errors.As(err, &rpcErr) || rpcErr.ErrorCode != protocol.ErrSessionNotFound {
+		t.Fatalf("expected ErrSessionNotFound for deleted session, got %v", err)
+	}
+
+	ev1, err := st.ReplayEvents(ctx, protocol.ReplayEventsParams{SessionID: sess1.ID})
+	if err != nil {
+		t.Fatalf("ReplayEvents sess1: %v", err)
+	}
+	if len(ev1.Events) != 0 {
+		t.Fatalf("expected cascaded deletion of sess1 events, got %d", len(ev1.Events))
+	}
+
+	// Idempotent re-delete succeeds cleanly.
+	if err := st.DeleteSession(ctx, sess1.ID); err != nil {
+		t.Fatalf("idempotent DeleteSession(sess1): %v", err)
+	}
+
+	// Sibling session, its events, its session memory, and project memory remain intact.
+	if _, err := st.GetSession(ctx, sess2.ID); err != nil {
+		t.Fatalf("expected sess2 intact, got %v", err)
+	}
+	ev2, err := st.ReplayEvents(ctx, protocol.ReplayEventsParams{SessionID: sess2.ID})
+	if err != nil || len(ev2.Events) != 1 {
+		t.Fatalf("expected 1 event for sess2, got len=%d err=%v", len(ev2.Events), err)
+	}
+	sessMems, err := st.ListMemories(ctx, proj.ID, "session")
+	if err != nil || len(sessMems) != 1 || sessMems[0].SessionID != sess2.ID {
+		t.Fatalf("expected only sess2 session memory left, got %+v (err=%v)", sessMems, err)
+	}
+	projMems, err := st.ListMemories(ctx, proj.ID, "project")
+	if err != nil || len(projMems) != 1 {
+		t.Fatalf("expected project memory intact, got %+v (err=%v)", projMems, err)
 	}
 }

@@ -39,6 +39,20 @@ func (s *wsPeerSink) SendRelayFrame(env protocol.RelayEnvelope) error {
 	return s.conn.Write(ctx, websocket.MessageText, data)
 }
 
+func (s *wsPeerSink) ClosePeer(reason string) error {
+	if s == nil || s.conn == nil {
+		return nil
+	}
+	if len(reason) > 123 {
+		reason = reason[:123]
+	}
+	if err := s.conn.Close(websocket.StatusGoingAway, reason); err != nil {
+		_ = s.conn.CloseNow()
+		return err
+	}
+	return nil
+}
+
 // NewWSHandler returns a zero-telemetry WebSocket HTTP handler backed by hub.
 // First frame MUST be `RelayEnvelope{Type: RelayFrameBind, RouteID, Role}`;
 // subsequent frames may only be `RelayFrameCiphertext` (blind-forwarded) or `RelayFramePing`.
@@ -145,13 +159,18 @@ func NewWSHandler(hub *Hub) http.Handler {
 				}
 				env.RouteID = boundRouteID
 				env.Role = boundRole
-				if fwdErr := hub.ForwardCiphertext(boundRole, env); fwdErr != nil {
+				if fwdErr := hub.ForwardCiphertextFrom(boundRole, sink, env); fwdErr != nil {
+					rpcErr := toRelayRPCError(fwdErr)
 					_ = sink.SendRelayFrame(protocol.RelayEnvelope{
 						SchemaVersion: protocol.SchemaVersion,
 						Type:          protocol.RelayFrameError,
 						RouteID:       boundRouteID,
-						Error:         toRelayRPCError(fwdErr),
+						Error:         rpcErr,
 					})
+					if isSupersededRelayError(rpcErr) {
+						_ = sink.ClosePeer("relay peer superseded")
+						return
+					}
 				}
 
 			case protocol.RelayFramePing:
@@ -182,4 +201,12 @@ func toRelayRPCError(err error) *protocol.RPCError {
 		return rpcErr
 	}
 	return protocol.NewRPCError(protocol.CodeRelayError, protocol.ErrRelayUnreachable, err.Error(), nil)
+}
+
+func isSupersededRelayError(rpcErr *protocol.RPCError) bool {
+	if rpcErr == nil || rpcErr.Args == nil {
+		return false
+	}
+	superseded, ok := rpcErr.Args["superseded"].(bool)
+	return ok && superseded
 }

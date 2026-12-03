@@ -18,14 +18,16 @@ import (
 var _ adapter.ApprovalGate = (*ApprovalQueue)(nil)
 
 type approvalEntry struct {
-	req       protocol.ApprovalRequest
-	turnID    string
-	resCh     chan protocol.ApprovalResolution
-	cancelCh  chan struct{}
-	resolved  bool
-	expired   bool
-	reqLogged bool
-	resLogged bool
+	req          protocol.ApprovalRequest
+	turnID       string
+	resCh        chan protocol.ApprovalResolution
+	cancelCh     chan struct{}
+	resolving    bool
+	resolved     bool
+	expired      bool
+	expireReason string
+	reqLogged    bool
+	resLogged    bool
 }
 
 // ApprovalQueue implements the global cross-session tool permission gate (`adapter.ApprovalGate`),
@@ -39,6 +41,8 @@ type ApprovalQueue struct {
 	entries  map[string]*approvalEntry
 	closed   bool
 	closedCh chan struct{}
+
+	testBeforeResolveAppend func()
 }
 
 // NewApprovalQueue constructs a Global Approval Queue backed by store and hub.
@@ -201,9 +205,17 @@ func (q *ApprovalQueue) Resolve(ctx context.Context, params protocol.RespondAppr
 			map[string]any{"approval_id": approvalID},
 		)
 	}
+	if entry.resolving {
+		q.mu.Unlock()
+		return protocol.ApprovalResolution{}, protocol.NewRPCError(
+			protocol.CodeConflict,
+			protocol.ErrSessionBusy,
+			"approval resolution already in progress",
+			map[string]any{"approval_id": approvalID},
+		)
+	}
 
-	entry.resolved = true
-	entry.resLogged = true
+	entry.resolving = true
 	sessionID := entry.req.SessionID
 	turnID := entry.turnID
 	q.mu.Unlock()
@@ -218,10 +230,28 @@ func (q *ApprovalQueue) Resolve(ctx context.Context, params protocol.RespondAppr
 
 	// Persist and publish EventApprovalResolved BEFORE waking the blocked SessionHandle
 	// so causal seq ordering (approval.resolved < subsequent tool/turn events) is guaranteed.
+	if q.testBeforeResolveAppend != nil {
+		q.testBeforeResolveAppend()
+	}
 	env, err := q.store.AppendEvent(ctx, sessionID, turnID, protocol.EventApprovalResolved, res)
 	if err != nil {
+		q.mu.Lock()
+		entry.resolving = false
+		needFallback := entry.expired && entry.reqLogged && !entry.resLogged
+		reason := entry.expireReason
+		q.mu.Unlock()
+		if needFallback {
+			q.emitFallbackDeny(entry, approvalID, sessionID, turnID, reason)
+		}
 		return protocol.ApprovalResolution{}, err
 	}
+
+	q.mu.Lock()
+	entry.resolving = false
+	entry.resolved = true
+	entry.resLogged = true
+	q.mu.Unlock()
+
 	q.hub.Publish(env)
 
 	select {
@@ -340,26 +370,41 @@ func (q *ApprovalQueue) expireEntryWithCleanup(approvalID, reason string) {
 		return
 	}
 	entry.expired = true
+	entry.expireReason = reason
+	if entry.resolving {
+		q.mu.Unlock()
+		return
+	}
 	needEmit := entry.reqLogged && !entry.resLogged
-	entry.resLogged = true
 	sessionID := entry.req.SessionID
 	turnID := entry.turnID
 	q.mu.Unlock()
 
 	if needEmit {
-		res := protocol.ApprovalResolution{
-			ApprovalID: approvalID,
-			SessionID:  sessionID,
-			Decision:   protocol.DecisionDeny,
-			Note:       reason,
-			ResolvedAt: time.Now().UTC(),
-		}
-		cleanCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		if env, err := q.store.AppendEvent(cleanCtx, sessionID, turnID, protocol.EventApprovalResolved, res); err == nil {
-			q.hub.Publish(env)
-		}
+		q.emitFallbackDeny(entry, approvalID, sessionID, turnID, reason)
 	}
+}
+
+func (q *ApprovalQueue) emitFallbackDeny(entry *approvalEntry, approvalID, sessionID, turnID, reason string) {
+	res := protocol.ApprovalResolution{
+		ApprovalID: approvalID,
+		SessionID:  sessionID,
+		Decision:   protocol.DecisionDeny,
+		Note:       reason,
+		ResolvedAt: time.Now().UTC(),
+	}
+	cleanCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	env, err := q.store.AppendEvent(cleanCtx, sessionID, turnID, protocol.EventApprovalResolved, res)
+	if err != nil {
+		return
+	}
+	q.mu.Lock()
+	if entry != nil {
+		entry.resLogged = true
+	}
+	q.mu.Unlock()
+	q.hub.Publish(env)
 }
 
 func isValidApprovalDecision(d protocol.ApprovalDecision) bool {

@@ -3,6 +3,7 @@ package daemon_test
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,9 +24,11 @@ import (
 	"github.com/xinghe98/skein/internal/adapter"
 	"github.com/xinghe98/skein/internal/daemon"
 	"github.com/xinghe98/skein/internal/relay"
+	"github.com/xinghe98/skein/internal/store"
 	"github.com/xinghe98/skein/internal/transport"
 	"github.com/xinghe98/skein/internal/transport/pairmodel"
 	"github.com/xinghe98/skein/pkg/protocol"
+	_ "modernc.org/sqlite"
 )
 
 // -----------------------------------------------------------------------------
@@ -1343,4 +1346,1119 @@ func TestDaemonWSSPairingRevocationAndE2EERelay(t *testing.T) {
 		CertFingerprintSHA256: bundle.CertFingerprintSHA256,
 	})
 	assertRPCErrorCode(t, revErr, protocol.ErrUnauthorized)
+}
+
+// -----------------------------------------------------------------------------
+// Persistence Rollback Regression Tests (Defects #5 & #6)
+// -----------------------------------------------------------------------------
+
+func openFileTestStoreWithFaultDB(t *testing.T) (*store.Store, *sql.DB) {
+	t.Helper()
+	dbPath := filepath.Join(t.TempDir(), "rollback-regression.db")
+	st, err := store.Open(context.Background(), dbPath)
+	if err != nil {
+		t.Fatalf("store.Open(%q): %v", dbPath, err)
+	}
+	faultDB, err := sql.Open("sqlite", dbPath+"?_journal_mode=WAL&_busy_timeout=5000")
+	if err != nil {
+		_ = st.Close()
+		t.Fatalf("sql.Open faultDB: %v", err)
+	}
+	faultDB.SetMaxOpenConns(1)
+	faultDB.SetMaxIdleConns(1)
+
+	t.Cleanup(func() { _ = st.Close() })
+	t.Cleanup(func() { _ = faultDB.Close() })
+	return st, faultDB
+}
+
+func execSQL(t *testing.T, db *sql.DB, stmt string) {
+	t.Helper()
+	if _, err := db.Exec(stmt); err != nil {
+		t.Fatalf("exec SQL %q: %v", stmt, err)
+	}
+}
+
+func installEventInsertFailTrigger(t *testing.T, db *sql.DB, triggerName string, eventType protocol.EventType) {
+	t.Helper()
+	stmt := fmt.Sprintf(`CREATE TRIGGER %s BEFORE INSERT ON session_events
+WHEN NEW.event_type = '%s'
+BEGIN
+	SELECT RAISE(ABORT, 'injected failure for %s');
+END;`, triggerName, string(eventType), string(eventType))
+	execSQL(t, db, stmt)
+}
+
+func dropTrigger(t *testing.T, db *sql.DB, triggerName string) {
+	t.Helper()
+	execSQL(t, db, fmt.Sprintf("DROP TRIGGER IF EXISTS %s;", triggerName))
+}
+
+func waitForCondition(t *testing.T, timeout time.Duration, desc string, pred func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if pred() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", desc)
+}
+
+type faultDriver struct {
+	kind protocol.HarnessKind
+
+	mu           sync.Mutex
+	startErr     error
+	attemptedIDs []string
+	handles      []*faultSessionHandle
+
+	emitTurnStartedOnStart bool
+	emitTurnSteeredOnSteer bool
+	emitDeltaOnStart       bool
+	holdTurn               bool
+	cancelErr              error
+}
+
+func newFaultDriver(kind protocol.HarnessKind) *faultDriver {
+	return &faultDriver{kind: kind}
+}
+
+func (d *faultDriver) Kind() protocol.HarnessKind { return d.kind }
+
+func (d *faultDriver) Probe(context.Context) (protocol.HarnessInfo, error) {
+	return protocol.HarnessInfo{
+		Kind:        d.kind,
+		DisplayName: "Fault " + string(d.kind),
+		Available:   true,
+		Capabilities: protocol.Capabilities{
+			CanSteer:            true,
+			CanFork:             true,
+			CanResume:           true,
+			SupportsThinking:    true,
+			SupportsApprovals:   true,
+			SupportsModelSwitch: true,
+			SupportsCancel:      true,
+		},
+	}, nil
+}
+
+func (d *faultDriver) SetStartError(err error) {
+	d.mu.Lock()
+	d.startErr = err
+	d.mu.Unlock()
+}
+
+func (d *faultDriver) ConfigureNext(emitTurnStarted, emitTurnSteered, emitDelta, holdTurn bool, cancelErr error) {
+	d.mu.Lock()
+	d.emitTurnStartedOnStart = emitTurnStarted
+	d.emitTurnSteeredOnSteer = emitTurnSteered
+	d.emitDeltaOnStart = emitDelta
+	d.holdTurn = holdTurn
+	d.cancelErr = cancelErr
+	d.mu.Unlock()
+}
+
+func (d *faultDriver) LastAttemptedID() string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if len(d.attemptedIDs) == 0 {
+		return ""
+	}
+	return d.attemptedIDs[len(d.attemptedIDs)-1]
+}
+
+func (d *faultDriver) Handles() []*faultSessionHandle {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.handles)
+}
+
+func (d *faultDriver) StartSession(_ context.Context, cfg adapter.SessionConfig) (adapter.SessionHandle, error) {
+	d.mu.Lock()
+	d.attemptedIDs = append(d.attemptedIDs, cfg.SessionID)
+	if d.startErr != nil {
+		err := d.startErr
+		d.mu.Unlock()
+		return nil, err
+	}
+	sessCtx, sessCancel := context.WithCancel(context.Background())
+	h := &faultSessionHandle{
+		kind:                   d.kind,
+		cfg:                    cfg,
+		resumeToken:            "rtok_" + cfg.SessionID,
+		sessCtx:                sessCtx,
+		sessCancel:             sessCancel,
+		emitTurnStartedOnStart: d.emitTurnStartedOnStart,
+		emitTurnSteeredOnSteer: d.emitTurnSteeredOnSteer,
+		emitDeltaOnStart:       d.emitDeltaOnStart,
+		holdTurn:               d.holdTurn,
+		cancelErr:              d.cancelErr,
+		turnCancels:            make(map[string]context.CancelFunc),
+		turnReleases:           make(map[string]chan struct{}),
+	}
+	d.handles = append(d.handles, h)
+	d.mu.Unlock()
+	return h, nil
+}
+
+type faultSessionHandle struct {
+	kind        protocol.HarnessKind
+	cfg         adapter.SessionConfig
+	resumeToken string
+
+	sessCtx    context.Context
+	sessCancel context.CancelFunc
+	wg         sync.WaitGroup
+
+	closeCount  atomic.Int32
+	cancelCalls atomic.Int32
+	steerCalls  atomic.Int32
+
+	mu                     sync.Mutex
+	emitTurnStartedOnStart bool
+	emitTurnSteeredOnSteer bool
+	emitDeltaOnStart       bool
+	holdTurn               bool
+	cancelErr              error
+	turnCancels            map[string]context.CancelFunc
+	turnReleases           map[string]chan struct{}
+}
+
+var (
+	_ adapter.SessionHandle       = (*faultSessionHandle)(nil)
+	_ adapter.ResumeTokenProvider = (*faultSessionHandle)(nil)
+)
+
+func (h *faultSessionHandle) Kind() protocol.HarnessKind { return h.kind }
+
+func (h *faultSessionHandle) Capabilities() protocol.Capabilities {
+	return protocol.Capabilities{
+		CanSteer:            true,
+		CanFork:             true,
+		CanResume:           true,
+		SupportsThinking:    true,
+		SupportsApprovals:   true,
+		SupportsModelSwitch: true,
+		SupportsCancel:      true,
+	}
+}
+
+func (h *faultSessionHandle) ResumeToken() string { return h.resumeToken }
+
+func (h *faultSessionHandle) Configure(emitTurnStarted, emitTurnSteered, emitDelta, holdTurn bool, cancelErr error) {
+	h.mu.Lock()
+	h.emitTurnStartedOnStart = emitTurnStarted
+	h.emitTurnSteeredOnSteer = emitTurnSteered
+	h.emitDeltaOnStart = emitDelta
+	h.holdTurn = holdTurn
+	h.cancelErr = cancelErr
+	h.mu.Unlock()
+}
+
+func (h *faultSessionHandle) ReleaseTurn(turnID string) {
+	h.mu.Lock()
+	ch := h.turnReleases[turnID]
+	h.mu.Unlock()
+	if ch != nil {
+		select {
+		case <-ch:
+		default:
+			close(ch)
+		}
+	}
+}
+
+func (h *faultSessionHandle) StartTurn(ctx context.Context, req adapter.TurnRequest) error {
+	h.mu.Lock()
+	emitStart := h.emitTurnStartedOnStart
+	emitDelta := h.emitDeltaOnStart
+	hold := h.holdTurn
+	turnCtx, turnCancel := context.WithCancel(h.sessCtx)
+	releaseCh := make(chan struct{})
+	h.turnCancels[req.TurnID] = turnCancel
+	h.turnReleases[req.TurnID] = releaseCh
+	h.mu.Unlock()
+
+	if emitStart {
+		_ = h.cfg.Sink.Emit(ctx, protocol.EventTurnStarted, req.TurnID, protocol.TurnStartedPayload{
+			TurnID: req.TurnID,
+			Prompt: req.Prompt,
+		})
+	}
+
+	h.wg.Add(1)
+	go func() {
+		defer h.wg.Done()
+		if emitDelta {
+			_ = h.cfg.Sink.Emit(turnCtx, protocol.EventMessageDelta, req.TurnID, protocol.MessageDeltaPayload{
+				MessageID: "msg_" + req.TurnID,
+				Role:      protocol.RoleAssistant,
+				Delta:     "working...",
+			})
+		}
+		if hold {
+			select {
+			case <-turnCtx.Done():
+				return
+			case <-releaseCh:
+			}
+		} else if turnCtx.Err() != nil {
+			return
+		}
+		_ = h.cfg.Sink.Emit(turnCtx, protocol.EventMessageCompleted, req.TurnID, protocol.MessageCompletedPayload{
+			MessageID: "msg_" + req.TurnID,
+			Role:      protocol.RoleAssistant,
+			Content:   "done: " + req.Prompt,
+		})
+		_ = h.cfg.Sink.Emit(turnCtx, protocol.EventTurnCompleted, req.TurnID, protocol.TurnCompletedPayload{
+			TurnID:     req.TurnID,
+			StopReason: "end_turn",
+		})
+	}()
+	return nil
+}
+
+func (h *faultSessionHandle) SteerTurn(ctx context.Context, req adapter.SteerRequest) error {
+	h.steerCalls.Add(1)
+	h.mu.Lock()
+	emitSteer := h.emitTurnSteeredOnSteer
+	h.mu.Unlock()
+	if emitSteer {
+		_ = h.cfg.Sink.Emit(ctx, protocol.EventTurnSteered, req.TurnID, protocol.TurnSteeredPayload{
+			TurnID:      req.TurnID,
+			Instruction: req.Instruction,
+			Annotations: req.Annotations,
+		})
+	}
+	return nil
+}
+
+func (h *faultSessionHandle) CancelTurn(_ context.Context, turnID string) error {
+	h.cancelCalls.Add(1)
+	h.mu.Lock()
+	err := h.cancelErr
+	cancelFn := h.turnCancels[turnID]
+	h.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if cancelFn != nil {
+		cancelFn()
+	}
+	return nil
+}
+
+func (h *faultSessionHandle) SetModel(context.Context, string) error                   { return nil }
+func (h *faultSessionHandle) SetAccessMode(context.Context, protocol.AccessMode) error { return nil }
+
+func (h *faultSessionHandle) Close() error {
+	h.closeCount.Add(1)
+	h.sessCancel()
+	h.wg.Wait()
+	return nil
+}
+
+func newTestOrchestratorWithStore(t *testing.T, st *store.Store, drv adapter.Driver) (*daemon.Orchestrator, *daemon.ApprovalQueue, *daemon.EventHub, protocol.Project) {
+	t.Helper()
+	ctx := context.Background()
+	hub := daemon.NewEventHub(64)
+	approvals := daemon.NewApprovalQueue(st, hub)
+	orch := daemon.NewOrchestrator(daemon.OrchestratorConfig{
+		HostID:    "local",
+		Store:     st,
+		Hub:       hub,
+		Approvals: approvals,
+		Drivers:   []adapter.Driver{drv},
+	})
+	t.Cleanup(func() {
+		approvals.Close()
+		_ = orch.Close()
+	})
+
+	proj := protocol.Project{
+		ID:       "proj_rollback",
+		HostID:   "local",
+		Name:     "skein",
+		RootPath: t.TempDir(),
+	}
+	if err := st.UpsertProject(ctx, proj); err != nil {
+		t.Fatalf("UpsertProject: %v", err)
+	}
+	return orch, approvals, hub, proj
+}
+
+func TestOrchestratorCreateSessionRollbackOnStartAndLogFailures(t *testing.T) {
+	ctx := context.Background()
+	st, faultDB := openFileTestStoreWithFaultDB(t)
+	drv := newFaultDriver(protocol.HarnessCodex)
+	orch, _, _, proj := newTestOrchestratorWithStore(t, st, drv)
+
+	// 1. StartSession fails after CreateSession row insertion -> session row cleaned up and o.live empty.
+	drv.SetStartError(errors.New("harness spawn failed"))
+	if _, err := orch.CreateSession(ctx, protocol.CreateSessionParams{
+		ProjectID: proj.ID,
+		Title:     "fail-start",
+		Harness:   protocol.HarnessCodex,
+	}); err == nil {
+		t.Fatal("expected CreateSession to fail when StartSession errors")
+	}
+	attemptedStartErrID := drv.LastAttemptedID()
+	if attemptedStartErrID == "" {
+		t.Fatal("expected driver to receive generated session ID")
+	}
+	if orch.LiveSessionCountForTest() != 0 {
+		t.Fatalf("expected o.live empty after StartSession failure, got %d", orch.LiveSessionCountForTest())
+	}
+	_, err := st.GetSession(ctx, attemptedStartErrID)
+	assertRPCErrorCode(t, err, protocol.ErrSessionNotFound)
+
+	// 2. UpdateSession fails after StartSession succeeds -> handle closed, o.live empty, session row deleted.
+	drv.SetStartError(nil)
+	execSQL(t, faultDB, `CREATE TRIGGER fail_session_update BEFORE UPDATE ON sessions
+BEGIN
+	SELECT RAISE(ABORT, 'injected update failure');
+END;`)
+	if _, err := orch.CreateSession(ctx, protocol.CreateSessionParams{
+		ProjectID: proj.ID,
+		Title:     "fail-update",
+		Harness:   protocol.HarnessCodex,
+	}); err == nil {
+		t.Fatal("expected CreateSession to fail when UpdateSession errors")
+	}
+	dropTrigger(t, faultDB, "fail_session_update")
+
+	handles := drv.Handles()
+	if len(handles) != 1 || handles[0].closeCount.Load() != 1 {
+		t.Fatalf("expected failed UpdateSession handle to be closed once, handles=%d", len(handles))
+	}
+	if orch.LiveSessionCountForTest() != 0 {
+		t.Fatalf("expected o.live empty after UpdateSession failure, got %d", orch.LiveSessionCountForTest())
+	}
+	_, err = st.GetSession(ctx, handles[0].cfg.SessionID)
+	assertRPCErrorCode(t, err, protocol.ErrSessionNotFound)
+
+	// 3. EventSessionCreated insert fails -> handle closed, o.live empty, session row & resume_token deleted.
+	installEventInsertFailTrigger(t, faultDB, "fail_session_created", protocol.EventSessionCreated)
+	if _, err := orch.CreateSession(ctx, protocol.CreateSessionParams{
+		ProjectID: proj.ID,
+		Title:     "fail-event-created",
+		Harness:   protocol.HarnessCodex,
+	}); err == nil {
+		t.Fatal("expected CreateSession to fail when EventSessionCreated insert fails")
+	}
+	dropTrigger(t, faultDB, "fail_session_created")
+
+	handles = drv.Handles()
+	if len(handles) != 2 || handles[1].closeCount.Load() != 1 {
+		t.Fatalf("expected failed EventSessionCreated handle to be closed once, closeCount=%d", handles[1].closeCount.Load())
+	}
+	if orch.LiveSessionCountForTest() != 0 {
+		t.Fatalf("expected o.live empty after EventSessionCreated failure, got %d", orch.LiveSessionCountForTest())
+	}
+	_, err = st.GetSession(ctx, handles[1].cfg.SessionID)
+	assertRPCErrorCode(t, err, protocol.ErrSessionNotFound)
+	mems, memErr := st.ListMemories(ctx, proj.ID, "session")
+	if memErr != nil || len(mems) != 0 {
+		t.Fatalf("expected session memories cleaned up on rollback, got %+v (err=%v)", mems, memErr)
+	}
+
+	// 4. Recovery after dropping trigger succeeds cleanly and failed handles are never re-closed by orch.Close.
+	sess, err := orch.CreateSession(ctx, protocol.CreateSessionParams{
+		ProjectID: proj.ID,
+		Title:     "recovered-session",
+		Harness:   protocol.HarnessCodex,
+	})
+	if err != nil {
+		t.Fatalf("CreateSession after trigger drop: %v", err)
+	}
+	if orch.LiveSessionCountForTest() != 1 {
+		t.Fatalf("expected 1 live session after recovery, got %d", orch.LiveSessionCountForTest())
+	}
+	if _, err := st.GetSession(ctx, sess.ID); err != nil {
+		t.Fatalf("GetSession after recovery: %v", err)
+	}
+	if err := orch.Close(); err != nil {
+		t.Fatalf("orch.Close: %v", err)
+	}
+	if handles[0].closeCount.Load() != 1 || handles[1].closeCount.Load() != 1 {
+		t.Fatalf("failed handles were closed again during orch.Close: h0=%d h1=%d", handles[0].closeCount.Load(), handles[1].closeCount.Load())
+	}
+	handles = drv.Handles()
+	if len(handles) != 3 || handles[2].closeCount.Load() != 1 {
+		t.Fatalf("expected recovered handle closed once on orch.Close, got %d", handles[2].closeCount.Load())
+	}
+}
+
+func TestOrchestratorStartTurnAndSteerTurnRollbackOnLogFailure(t *testing.T) {
+	ctx := context.Background()
+	st, faultDB := openFileTestStoreWithFaultDB(t)
+	drv := newFaultDriver(protocol.HarnessCodex)
+	orch, _, _, proj := newTestOrchestratorWithStore(t, st, drv)
+
+	sess, err := orch.CreateSession(ctx, protocol.CreateSessionParams{
+		ProjectID: proj.ID,
+		Title:     "turn-steer-rollback",
+		Harness:   protocol.HarnessCodex,
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	h1 := drv.Handles()[0]
+
+	// 1. EventTurnStarted insert fails (CancelTurn succeeds) -> turn aborted cleanly, retry StartTurn succeeds without ERR_SESSION_BUSY.
+	h1.Configure(false, false, true, true, nil)
+	installEventInsertFailTrigger(t, faultDB, "fail_turn_started", protocol.EventTurnStarted)
+
+	if _, err := orch.StartTurn(ctx, protocol.StartTurnParams{
+		SessionID: sess.ID,
+		Prompt:    "attempt-1",
+	}, "cmsg-start-1"); err == nil {
+		t.Fatal("expected StartTurn to fail when EventTurnStarted insert fails")
+	}
+	dropTrigger(t, faultDB, "fail_turn_started")
+
+	if h1.cancelCalls.Load() != 1 {
+		t.Fatalf("expected CancelTurn called once on failed EventTurnStarted, got %d", h1.cancelCalls.Load())
+	}
+	if h1.closeCount.Load() != 0 {
+		t.Fatalf("expected handle to stay open when CancelTurn succeeds, closeCount=%d", h1.closeCount.Load())
+	}
+	live, hasActive, hasPendingSteer := orch.SessionStateForTest(sess.ID)
+	if !live || hasActive || hasPendingSteer {
+		t.Fatalf("unexpected session state after StartTurn rollback: live=%v active=%v steer=%v", live, hasActive, hasPendingSteer)
+	}
+	evAfterFail, err := st.ReplayEvents(ctx, protocol.ReplayEventsParams{SessionID: sess.ID})
+	if err != nil {
+		t.Fatalf("ReplayEvents after failed StartTurn: %v", err)
+	}
+	for _, ev := range evAfterFail.Events {
+		if ev.Type == protocol.EventTurnStarted || ev.Type == protocol.EventMessageDelta || ev.Type == protocol.EventTurnCompleted {
+			t.Fatalf("unexpected leaked turn event %q after StartTurn rollback", ev.Type)
+		}
+	}
+
+	// Retry StartTurn after trigger dropped must NOT hit ERR_SESSION_BUSY.
+	h1.Configure(false, false, true, false, nil)
+	retryTurnID, err := orch.StartTurn(ctx, protocol.StartTurnParams{
+		SessionID: sess.ID,
+		Prompt:    "attempt-2",
+	}, "cmsg-start-2")
+	if err != nil {
+		t.Fatalf("retry StartTurn failed: %v", err)
+	}
+	waitForCondition(t, 3*time.Second, "retry turn completion", func() bool {
+		rep, repErr := st.ReplayEvents(ctx, protocol.ReplayEventsParams{SessionID: sess.ID})
+		if repErr != nil {
+			return false
+		}
+		for _, ev := range rep.Events {
+			if ev.Type == protocol.EventTurnCompleted && ev.TurnID == retryTurnID {
+				return true
+			}
+		}
+		return false
+	})
+
+	// 2. EventTurnStarted insert fails when adapter emits EventTurnStarted AND CancelTurn returns error -> evicts ls & closes handle, retry respawns cleanly.
+	h1.Configure(true, false, false, true, errors.New("cancel unsupported"))
+	installEventInsertFailTrigger(t, faultDB, "fail_turn_started", protocol.EventTurnStarted)
+
+	if _, err := orch.StartTurn(ctx, protocol.StartTurnParams{
+		SessionID: sess.ID,
+		Prompt:    "attempt-cancel-fail",
+	}, "cmsg-start-3"); err == nil {
+		t.Fatal("expected StartTurn to fail when EventTurnStarted insert fails")
+	}
+	dropTrigger(t, faultDB, "fail_turn_started")
+
+	if h1.closeCount.Load() != 1 {
+		t.Fatalf("expected handle closed when CancelTurn returns error, closeCount=%d", h1.closeCount.Load())
+	}
+	live, hasActive, hasPendingSteer = orch.SessionStateForTest(sess.ID)
+	if live || hasActive || hasPendingSteer {
+		t.Fatalf("expected ls evicted after CancelTurn failure, got live=%v active=%v steer=%v", live, hasActive, hasPendingSteer)
+	}
+
+	// Configure respawned handle to emit EventTurnStarted synchronously to verify no double-logging.
+	drv.ConfigureNext(true, false, false, false, nil)
+	respawnedTurnID, err := orch.StartTurn(ctx, protocol.StartTurnParams{
+		SessionID: sess.ID,
+		Prompt:    "attempt-after-evict",
+	}, "cmsg-start-4")
+	if err != nil {
+		t.Fatalf("StartTurn after eviction failed: %v", err)
+	}
+	if len(drv.Handles()) != 2 {
+		t.Fatalf("expected lazy respawn to create second handle, got %d", len(drv.Handles()))
+	}
+	waitForCondition(t, 3*time.Second, "respawned turn completion", func() bool {
+		rep, repErr := st.ReplayEvents(ctx, protocol.ReplayEventsParams{SessionID: sess.ID})
+		if repErr != nil {
+			return false
+		}
+		for _, ev := range rep.Events {
+			if ev.Type == protocol.EventTurnCompleted && ev.TurnID == respawnedTurnID {
+				return true
+			}
+		}
+		return false
+	})
+	repAll, err := st.ReplayEvents(ctx, protocol.ReplayEventsParams{SessionID: sess.ID})
+	if err != nil {
+		t.Fatalf("ReplayEvents: %v", err)
+	}
+	startedCount := 0
+	for _, ev := range repAll.Events {
+		if ev.Type == protocol.EventTurnStarted && ev.TurnID == respawnedTurnID {
+			startedCount++
+			var p map[string]any
+			_ = json.Unmarshal(ev.Payload, &p)
+			if p["client_msg_id"] != "cmsg-start-4" {
+				t.Fatalf("expected client_msg_id=cmsg-start-4, got %+v", p)
+			}
+		}
+	}
+	if startedCount != 1 {
+		t.Fatalf("expected exactly 1 EventTurnStarted for %q, got %d", respawnedTurnID, startedCount)
+	}
+
+	// 3. EventTurnSteered insert fails -> aborts affected turn cleanly and cleans up pendingSteer.
+	h2 := drv.Handles()[1]
+	h2.Configure(false, true, false, true, nil)
+
+	activeTurnID, err := orch.StartTurn(ctx, protocol.StartTurnParams{
+		SessionID: sess.ID,
+		Prompt:    "steerable-turn",
+	}, "cmsg-steer-host")
+	if err != nil {
+		t.Fatalf("StartTurn for steer test: %v", err)
+	}
+
+	installEventInsertFailTrigger(t, faultDB, "fail_turn_steered", protocol.EventTurnSteered)
+	if _, err := orch.SteerTurn(ctx, protocol.SteerTurnParams{
+		SessionID:   sess.ID,
+		TurnID:      activeTurnID,
+		Instruction: "pivot now",
+	}, "cmsg-steer-fail"); err == nil {
+		t.Fatal("expected SteerTurn to fail when EventTurnSteered insert fails")
+	}
+	dropTrigger(t, faultDB, "fail_turn_steered")
+
+	if h2.cancelCalls.Load() != 1 {
+		t.Fatalf("expected affected turn to be cancelled when EventTurnSteered insert fails, cancelCalls=%d", h2.cancelCalls.Load())
+	}
+	live, hasActive, hasPendingSteer = orch.SessionStateForTest(sess.ID)
+	if !live || hasActive || hasPendingSteer {
+		t.Fatalf("expected activeTurn and pendingSteer cleared after SteerTurn rollback, got live=%v active=%v steer=%v", live, hasActive, hasPendingSteer)
+	}
+	repAfterSteerFail, err := st.ReplayEvents(ctx, protocol.ReplayEventsParams{SessionID: sess.ID})
+	if err != nil {
+		t.Fatalf("ReplayEvents after SteerTurn failure: %v", err)
+	}
+	for _, ev := range repAfterSteerFail.Events {
+		if ev.Type == protocol.EventTurnSteered && ev.TurnID == activeTurnID {
+			t.Fatalf("unexpected leaked EventTurnSteered for aborted turn %q", activeTurnID)
+		}
+	}
+
+	// Verify fresh turn + SteerTurn succeeds cleanly after trigger is dropped (and no double EventTurnSteered).
+	recoveredTurnID, err := orch.StartTurn(ctx, protocol.StartTurnParams{
+		SessionID: sess.ID,
+		Prompt:    "recovered-steerable-turn",
+	}, "cmsg-steer-host-2")
+	if err != nil {
+		t.Fatalf("StartTurn after SteerTurn abort: %v", err)
+	}
+	steeredTurnID, err := orch.SteerTurn(ctx, protocol.SteerTurnParams{
+		SessionID:   sess.ID,
+		TurnID:      recoveredTurnID,
+		Instruction: "proceed cleanly",
+	}, "cmsg-steer-ok")
+	if err != nil || steeredTurnID != recoveredTurnID {
+		t.Fatalf("recovered SteerTurn failed: turn=%q err=%v", steeredTurnID, err)
+	}
+	live, hasActive, hasPendingSteer = orch.SessionStateForTest(sess.ID)
+	if !live || !hasActive || hasPendingSteer {
+		t.Fatalf("unexpected state after successful SteerTurn: live=%v active=%v steer=%v", live, hasActive, hasPendingSteer)
+	}
+	h2.ReleaseTurn(recoveredTurnID)
+	waitForCondition(t, 3*time.Second, "recovered steered turn completion", func() bool {
+		rep, repErr := st.ReplayEvents(ctx, protocol.ReplayEventsParams{SessionID: sess.ID})
+		if repErr != nil {
+			return false
+		}
+		for _, ev := range rep.Events {
+			if ev.Type == protocol.EventTurnCompleted && ev.TurnID == recoveredTurnID {
+				return true
+			}
+		}
+		return false
+	})
+
+	repSteerOK, err := st.ReplayEvents(ctx, protocol.ReplayEventsParams{SessionID: sess.ID})
+	if err != nil {
+		t.Fatalf("ReplayEvents final: %v", err)
+	}
+	steeredCount := 0
+	for _, ev := range repSteerOK.Events {
+		if ev.Type == protocol.EventTurnSteered && ev.TurnID == recoveredTurnID {
+			steeredCount++
+			var p map[string]any
+			_ = json.Unmarshal(ev.Payload, &p)
+			if p["client_msg_id"] != "cmsg-steer-ok" {
+				t.Fatalf("expected client_msg_id=cmsg-steer-ok, got %+v", p)
+			}
+		}
+	}
+	if steeredCount != 1 {
+		t.Fatalf("expected exactly 1 EventTurnSteered for %q, got %d", recoveredTurnID, steeredCount)
+	}
+
+	// 4. EventTurnSteered insert fails AND CancelTurn returns error -> evicts ls & closes handle cleanly.
+	h2.Configure(false, false, false, true, errors.New("cancel unsupported"))
+	activeTurn3, err := orch.StartTurn(ctx, protocol.StartTurnParams{
+		SessionID: sess.ID,
+		Prompt:    "steer-cancel-err",
+	}, "cmsg-steer-host-3")
+	if err != nil {
+		t.Fatalf("StartTurn before steer+cancel-error: %v", err)
+	}
+	installEventInsertFailTrigger(t, faultDB, "fail_turn_steered", protocol.EventTurnSteered)
+	if _, err := orch.SteerTurn(ctx, protocol.SteerTurnParams{
+		SessionID:   sess.ID,
+		TurnID:      activeTurn3,
+		Instruction: "pivot fail cancel",
+	}, "cmsg-steer-cancel-err"); err == nil {
+		t.Fatal("expected SteerTurn to fail on EventTurnSteered trigger")
+	}
+	dropTrigger(t, faultDB, "fail_turn_steered")
+
+	if h2.closeCount.Load() != 1 {
+		t.Fatalf("expected h2 closed when CancelTurn errors during SteerTurn rollback, closeCount=%d", h2.closeCount.Load())
+	}
+	live, hasActive, hasPendingSteer = orch.SessionStateForTest(sess.ID)
+	if live || hasActive || hasPendingSteer {
+		t.Fatalf("expected ls evicted and turn/steer cleared, got live=%v active=%v steer=%v", live, hasActive, hasPendingSteer)
+	}
+}
+
+func TestApprovalResolveFailureRollsBackForRetryAndExpiry(t *testing.T) {
+	ctx := context.Background()
+	st, faultDB := openFileTestStoreWithFaultDB(t)
+
+	proj := protocol.Project{
+		ID:       "proj_appr_rb",
+		HostID:   "local",
+		Name:     "skein",
+		RootPath: t.TempDir(),
+	}
+	if err := st.UpsertProject(ctx, proj); err != nil {
+		t.Fatalf("UpsertProject: %v", err)
+	}
+	sess := protocol.Session{
+		ID:        "sess_appr_rb",
+		ProjectID: proj.ID,
+		HostID:    "local",
+		Title:     "Approval Rollback",
+		Harness:   protocol.HarnessCodex,
+	}
+	if err := st.CreateSession(ctx, sess); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	hub := daemon.NewEventHub(64)
+	q := daemon.NewApprovalQueue(st, hub)
+	t.Cleanup(q.Close)
+
+	// 1. Failed Resolve rolls back so retrying Resolve succeeds and wakes RequestApproval.
+	type reqResult struct {
+		res protocol.ApprovalResolution
+		err error
+	}
+	req1Ch := make(chan reqResult, 1)
+	go func() {
+		res, err := q.RequestApproval(ctx, protocol.ApprovalRequest{
+			ApprovalID: "apr_retry",
+			SessionID:  sess.ID,
+			TurnID:     "turn_retry",
+			ToolCallID: "tc_retry",
+			Kind:       protocol.ApprovalCommand,
+			Command:    "echo retry",
+		})
+		req1Ch <- reqResult{res: res, err: err}
+	}()
+
+	waitForCondition(t, 2*time.Second, "apr_retry listed pending", func() bool {
+		list := q.ListPending(sess.ID)
+		return len(list) == 1 && list[0].ApprovalID == "apr_retry"
+	})
+
+	installEventInsertFailTrigger(t, faultDB, "fail_approval_resolved", protocol.EventApprovalResolved)
+	if _, err := q.Resolve(ctx, protocol.RespondApprovalParams{
+		ApprovalID: "apr_retry",
+		SessionID:  sess.ID,
+		Decision:   protocol.DecisionApproveOnce,
+	}); err == nil {
+		t.Fatal("expected Resolve to fail when EventApprovalResolved insert fails")
+	}
+	dropTrigger(t, faultDB, "fail_approval_resolved")
+
+	exists, resolving, resolved, expired, reqLogged, resLogged := q.ApprovalEntryStateForTest("apr_retry")
+	if !exists || resolving || resolved || expired || !reqLogged || resLogged {
+		t.Fatalf("unexpected entry state after failed Resolve: exists=%v resolving=%v resolved=%v expired=%v reqLogged=%v resLogged=%v",
+			exists, resolving, resolved, expired, reqLogged, resLogged)
+	}
+	if q.WasApprovalResolvedLogged("apr_retry") {
+		t.Fatal("expected WasApprovalResolvedLogged to remain false after failed Resolve")
+	}
+	if pending := q.ListPending(sess.ID); len(pending) != 1 || pending[0].ApprovalID != "apr_retry" {
+		t.Fatalf("expected apr_retry to remain pending after failed Resolve, got %+v", pending)
+	}
+	select {
+	case r := <-req1Ch:
+		t.Fatalf("RequestApproval woke prematurely after failed Resolve: %+v", r)
+	default:
+	}
+
+	retryRes, err := q.Resolve(ctx, protocol.RespondApprovalParams{
+		ApprovalID: "apr_retry",
+		SessionID:  sess.ID,
+		Decision:   protocol.DecisionApproveOnce,
+	})
+	if err != nil {
+		t.Fatalf("retry Resolve failed: %v", err)
+	}
+	if retryRes.Decision != protocol.DecisionApproveOnce {
+		t.Fatalf("expected DecisionApproveOnce, got %q", retryRes.Decision)
+	}
+
+	select {
+	case got := <-req1Ch:
+		if got.err != nil || got.res.Decision != protocol.DecisionApproveOnce {
+			t.Fatalf("RequestApproval wake mismatch: res=%+v err=%v", got.res, got.err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for RequestApproval to wake on retry Resolve")
+	}
+	if !q.WasApprovalResolvedLogged("apr_retry") {
+		t.Fatal("expected WasApprovalResolvedLogged=true after retry Resolve")
+	}
+	if pending := q.ListPending(sess.ID); len(pending) != 0 {
+		t.Fatalf("expected no pending approvals after retry Resolve, got %+v", pending)
+	}
+
+	// 2. Failing Resolve followed by context cancellation still emits fallback DecisionDeny.
+	req2Ctx, req2Cancel := context.WithCancel(ctx)
+	req2Ch := make(chan error, 1)
+	go func() {
+		_, rErr := q.RequestApproval(req2Ctx, protocol.ApprovalRequest{
+			ApprovalID: "apr_expire_ctx",
+			SessionID:  sess.ID,
+			TurnID:     "turn_exp_ctx",
+			ToolCallID: "tc_exp_ctx",
+			Kind:       protocol.ApprovalCommand,
+			Command:    "echo exp_ctx",
+		})
+		req2Ch <- rErr
+	}()
+
+	waitForCondition(t, 2*time.Second, "apr_expire_ctx listed pending", func() bool {
+		for _, item := range q.ListPending(sess.ID) {
+			if item.ApprovalID == "apr_expire_ctx" {
+				return true
+			}
+		}
+		return false
+	})
+
+	installEventInsertFailTrigger(t, faultDB, "fail_approval_resolved", protocol.EventApprovalResolved)
+	if _, err := q.Resolve(ctx, protocol.RespondApprovalParams{
+		ApprovalID: "apr_expire_ctx",
+		SessionID:  sess.ID,
+		Decision:   protocol.DecisionApproveSession,
+	}); err == nil {
+		t.Fatal("expected Resolve to fail on trigger")
+	}
+	dropTrigger(t, faultDB, "fail_approval_resolved")
+
+	req2Cancel()
+	select {
+	case rErr := <-req2Ch:
+		if !errors.Is(rErr, context.Canceled) {
+			t.Fatalf("expected context.Canceled from RequestApproval, got %v", rErr)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for RequestApproval cancellation")
+	}
+
+	assertFallbackDenyLogged(t, st, sess.ID, "turn_exp_ctx", "apr_expire_ctx")
+	_, postExpireErr := q.Resolve(ctx, protocol.RespondApprovalParams{
+		ApprovalID: "apr_expire_ctx",
+		SessionID:  sess.ID,
+		Decision:   protocol.DecisionApproveOnce,
+	})
+	assertRPCErrorCode(t, postExpireErr, protocol.ErrApprovalExpired)
+
+	// 2b. Failing Resolve followed by CancelSessionApprovals still emits fallback DecisionDeny.
+	req2bCh := make(chan error, 1)
+	go func() {
+		_, rErr := q.RequestApproval(ctx, protocol.ApprovalRequest{
+			ApprovalID: "apr_expire_cancel",
+			SessionID:  sess.ID,
+			TurnID:     "turn_exp_cancel",
+			ToolCallID: "tc_exp_cancel",
+			Kind:       protocol.ApprovalCommand,
+			Command:    "echo exp_cancel",
+		})
+		req2bCh <- rErr
+	}()
+
+	waitForCondition(t, 2*time.Second, "apr_expire_cancel listed pending", func() bool {
+		for _, item := range q.ListPending(sess.ID) {
+			if item.ApprovalID == "apr_expire_cancel" {
+				return true
+			}
+		}
+		return false
+	})
+
+	installEventInsertFailTrigger(t, faultDB, "fail_approval_resolved", protocol.EventApprovalResolved)
+	if _, err := q.Resolve(ctx, protocol.RespondApprovalParams{
+		ApprovalID: "apr_expire_cancel",
+		SessionID:  sess.ID,
+		Decision:   protocol.DecisionApproveOnce,
+	}); err == nil {
+		t.Fatal("expected Resolve to fail on trigger")
+	}
+	dropTrigger(t, faultDB, "fail_approval_resolved")
+
+	q.CancelSessionApprovals(sess.ID)
+	select {
+	case rErr := <-req2bCh:
+		assertRPCErrorCode(t, rErr, protocol.ErrApprovalExpired)
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for CancelSessionApprovals wake")
+	}
+	assertFallbackDenyLogged(t, st, sess.ID, "turn_exp_cancel", "apr_expire_cancel")
+
+	// 3. Concurrent expiry while Resolve is in flight and subsequently fails still emits a single fallback DecisionDeny.
+	req3Ctx, req3Cancel := context.WithCancel(ctx)
+	req3Ch := make(chan error, 1)
+	go func() {
+		_, rErr := q.RequestApproval(req3Ctx, protocol.ApprovalRequest{
+			ApprovalID: "apr_expire_race",
+			SessionID:  sess.ID,
+			TurnID:     "turn_exp_race",
+			ToolCallID: "tc_exp_race",
+			Kind:       protocol.ApprovalCommand,
+			Command:    "echo exp_race",
+		})
+		req3Ch <- rErr
+	}()
+
+	waitForCondition(t, 2*time.Second, "apr_expire_race listed pending", func() bool {
+		for _, item := range q.ListPending(sess.ID) {
+			if item.ApprovalID == "apr_expire_race" {
+				return true
+			}
+		}
+		return false
+	})
+
+	execSQL(t, faultDB, `CREATE TRIGGER fail_non_deny_approval BEFORE INSERT ON session_events
+WHEN NEW.event_type = 'approval.resolved'
+ AND json_extract(NEW.payload_json, '$.decision') != 'deny'
+BEGIN
+	SELECT RAISE(ABORT, 'injected non-deny approval failure');
+END;`)
+
+	enteredCh := make(chan struct{})
+	proceedCh := make(chan struct{})
+	q.SetBeforeResolveAppendForTest(func() {
+		close(enteredCh)
+		<-proceedCh
+	})
+
+	resolveRaceCh := make(chan error, 1)
+	go func() {
+		_, rErr := q.Resolve(ctx, protocol.RespondApprovalParams{
+			ApprovalID: "apr_expire_race",
+			SessionID:  sess.ID,
+			Decision:   protocol.DecisionApproveOnce,
+		})
+		resolveRaceCh <- rErr
+	}()
+
+	select {
+	case <-enteredCh:
+	case <-time.After(2 * time.Second):
+		close(proceedCh)
+		dropTrigger(t, faultDB, "fail_non_deny_approval")
+		t.Fatal("timed out waiting for Resolve to reach AppendEvent hook")
+	}
+
+	// Concurrent Resolve while resolving==true must return ErrSessionBusy.
+	_, busyErr := q.Resolve(ctx, protocol.RespondApprovalParams{
+		ApprovalID: "apr_expire_race",
+		SessionID:  sess.ID,
+		Decision:   protocol.DecisionApproveOnce,
+	})
+	assertRPCErrorCode(t, busyErr, protocol.ErrSessionBusy)
+
+	// Trigger expiry while Resolve is paused before AppendEvent; expireEntryWithCleanup defers emission.
+	req3Cancel()
+	select {
+	case rErr := <-req3Ch:
+		if !errors.Is(rErr, context.Canceled) {
+			close(proceedCh)
+			dropTrigger(t, faultDB, "fail_non_deny_approval")
+			t.Fatalf("expected context.Canceled from RequestApproval race, got %v", rErr)
+		}
+	case <-time.After(3 * time.Second):
+		close(proceedCh)
+		dropTrigger(t, faultDB, "fail_non_deny_approval")
+		t.Fatal("timed out waiting for RequestApproval race cancellation")
+	}
+
+	_, resolving, resolved, expired, _, resLogged = q.ApprovalEntryStateForTest("apr_expire_race")
+	if !resolving || resolved || !expired || resLogged {
+		close(proceedCh)
+		dropTrigger(t, faultDB, "fail_non_deny_approval")
+		t.Fatalf("expected deferred expiry state while resolving, got resolving=%v resolved=%v expired=%v resLogged=%v",
+			resolving, resolved, expired, resLogged)
+	}
+
+	close(proceedCh)
+	select {
+	case rErr := <-resolveRaceCh:
+		if rErr == nil {
+			dropTrigger(t, faultDB, "fail_non_deny_approval")
+			t.Fatal("expected paused Resolve to fail on trigger")
+		}
+	case <-time.After(3 * time.Second):
+		dropTrigger(t, faultDB, "fail_non_deny_approval")
+		t.Fatal("timed out waiting for paused Resolve to finish")
+	}
+	dropTrigger(t, faultDB, "fail_non_deny_approval")
+
+	assertApprovalResolvedDecisionCount(t, st, sess.ID, "turn_exp_race", "apr_expire_race", protocol.DecisionDeny, 1)
+
+	// 4. Concurrent expiry while Resolve is in flight and subsequently succeeds emits only the resolved decision (no duplicate deny).
+	req4Ctx, req4Cancel := context.WithCancel(ctx)
+	req4Ch := make(chan error, 1)
+	go func() {
+		_, rErr := q.RequestApproval(req4Ctx, protocol.ApprovalRequest{
+			ApprovalID: "apr_win_race",
+			SessionID:  sess.ID,
+			TurnID:     "turn_win_race",
+			ToolCallID: "tc_win_race",
+			Kind:       protocol.ApprovalCommand,
+			Command:    "echo win_race",
+		})
+		req4Ch <- rErr
+	}()
+
+	waitForCondition(t, 2*time.Second, "apr_win_race listed pending", func() bool {
+		for _, item := range q.ListPending(sess.ID) {
+			if item.ApprovalID == "apr_win_race" {
+				return true
+			}
+		}
+		return false
+	})
+
+	enteredWinCh := make(chan struct{})
+	proceedWinCh := make(chan struct{})
+	q.SetBeforeResolveAppendForTest(func() {
+		close(enteredWinCh)
+		<-proceedWinCh
+	})
+
+	resolveWinCh := make(chan error, 1)
+	go func() {
+		_, rErr := q.Resolve(ctx, protocol.RespondApprovalParams{
+			ApprovalID: "apr_win_race",
+			SessionID:  sess.ID,
+			Decision:   protocol.DecisionApproveOnce,
+		})
+		resolveWinCh <- rErr
+	}()
+
+	select {
+	case <-enteredWinCh:
+	case <-time.After(2 * time.Second):
+		close(proceedWinCh)
+		t.Fatal("timed out waiting for win Resolve hook")
+	}
+	q.SetBeforeResolveAppendForTest(nil)
+
+	req4Cancel()
+	select {
+	case rErr := <-req4Ch:
+		if !errors.Is(rErr, context.Canceled) {
+			close(proceedWinCh)
+			t.Fatalf("expected context.Canceled from RequestApproval win race, got %v", rErr)
+		}
+	case <-time.After(3 * time.Second):
+		close(proceedWinCh)
+		t.Fatal("timed out waiting for RequestApproval win race cancellation")
+	}
+
+	close(proceedWinCh)
+	select {
+	case rErr := <-resolveWinCh:
+		if rErr != nil {
+			t.Fatalf("expected win Resolve to succeed, got %v", rErr)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for win Resolve to finish")
+	}
+
+	assertApprovalResolvedDecisionCount(t, st, sess.ID, "turn_win_race", "apr_win_race", protocol.DecisionApproveOnce, 1)
+}
+
+func assertFallbackDenyLogged(t *testing.T, st *store.Store, sessionID, turnID, approvalID string) {
+	t.Helper()
+	assertApprovalResolvedDecisionCount(t, st, sessionID, turnID, approvalID, protocol.DecisionDeny, 1)
+}
+
+func assertApprovalResolvedDecisionCount(
+	t *testing.T,
+	st *store.Store,
+	sessionID string,
+	turnID string,
+	approvalID string,
+	wantDecision protocol.ApprovalDecision,
+	wantCount int,
+) {
+	t.Helper()
+	rep, err := st.ReplayEvents(context.Background(), protocol.ReplayEventsParams{
+		SessionID: sessionID,
+		Limit:     100,
+	})
+	if err != nil {
+		t.Fatalf("ReplayEvents: %v", err)
+	}
+	count := 0
+	for _, ev := range rep.Events {
+		if ev.Type != protocol.EventApprovalResolved || ev.TurnID != turnID {
+			continue
+		}
+		var res protocol.ApprovalResolution
+		if err := json.Unmarshal(ev.Payload, &res); err != nil {
+			t.Fatalf("unmarshal EventApprovalResolved: %v", err)
+		}
+		if res.ApprovalID != approvalID {
+			continue
+		}
+		count++
+		if res.Decision != wantDecision {
+			t.Fatalf("expected %q for %q, got %q", wantDecision, approvalID, res.Decision)
+		}
+	}
+	if count != wantCount {
+		t.Fatalf("expected exactly %d %q event(s) for %q (turn=%q), got %d", wantCount, wantDecision, approvalID, turnID, count)
+	}
 }

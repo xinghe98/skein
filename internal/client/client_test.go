@@ -51,7 +51,10 @@ type mockDaemonServer struct {
 
 	replayPageMax  int
 	onReplayPage   func(afterSeq uint64)
+	customReplay   func(p protocol.ReplayEventsParams) (protocol.ReplayEventsResult, *protocol.RPCError, bool)
+	onSubscribe    func(stream transport.Stream, p protocol.SubscribeEventsParams)
 	dropTurnStarts atomic.Bool
+	dropTurnSteers atomic.Bool
 
 	subsMu      sync.Mutex
 	subscribers []transport.Stream
@@ -59,6 +62,7 @@ type mockDaemonServer struct {
 	ptyResizeCols atomic.Uint32
 	ptyResizeRows atomic.Uint32
 	ptyClosed     atomic.Bool
+	ptyCloseErr   *protocol.RPCError
 
 	lastWorktreeCreate client.CreateWorktreeParams
 }
@@ -253,6 +257,10 @@ func (m *mockDaemonServer) dispatch(
 		if m.onReplayPage != nil {
 			m.onReplayPage(p.AfterSeq)
 		}
+		if m.customReplay != nil {
+			res, rpcErr, drop := m.customReplay(p)
+			return res, rpcErr, drop
+		}
 		limit := p.Limit
 		if limit <= 0 {
 			limit = 500
@@ -310,6 +318,9 @@ func (m *mockDaemonServer) dispatch(
 				raw, _ := json.Marshal(notif)
 				_ = stream.WriteFrame(context.Background(), raw)
 			}(*dup)
+		}
+		if m.onSubscribe != nil {
+			m.onSubscribe(stream, p)
 		}
 		return map[string]any{"subscribed": true}, nil, false
 
@@ -511,6 +522,9 @@ func (m *mockDaemonServer) dispatch(
 		return map[string]any{"turn_id": "turn-live"}, nil, false
 
 	case protocol.MethodTurnSteer:
+		if m.dropTurnSteers.Load() {
+			return nil, nil, true
+		}
 		var p struct {
 			protocol.SteerTurnParams
 			ClientMsgID string `json:"client_msg_id"`
@@ -528,9 +542,16 @@ func (m *mockDaemonServer) dispatch(
 		return map[string]any{"ok": true}, nil, false
 
 	case protocol.MethodApprovalList:
+		var p struct {
+			SessionID string `json:"session_id"`
+		}
+		_ = json.Unmarshal(params, &p)
 		m.mu.Lock()
 		list := make([]protocol.ApprovalRequest, 0, len(m.approvals))
 		for _, a := range m.approvals {
+			if p.SessionID != "" && a.SessionID != p.SessionID {
+				continue
+			}
 			list = append(list, a)
 		}
 		m.mu.Unlock()
@@ -603,6 +624,9 @@ func (m *mockDaemonServer) dispatch(
 
 	case protocol.MethodPTYClose:
 		m.ptyClosed.Store(true)
+		if m.ptyCloseErr != nil {
+			return nil, m.ptyCloseErr, false
+		}
 		return map[string]any{"ok": true}, nil, false
 
 	default:
@@ -1692,6 +1716,777 @@ func TestOfflineOptimisticImmediateFailureDismissAndAutoReconnect(t *testing.T) 
 	time.Sleep(120 * time.Millisecond)
 	if st, ok := pool.HostState("host-auto"); !ok || st.Phase != client.PhaseDisconnected {
 		t.Fatalf("expected manual disconnect to remain PhaseDisconnected, got %+v", st)
+	}
+}
+
+// -----------------------------------------------------------------------------
+// Regression Tests for Sequence Gap Backfill, Approval Replacement,
+// Transport-Error Optimistic Failure, and PTY Close Error Propagation
+// -----------------------------------------------------------------------------
+
+func TestPoolReplayGapStopsAndBackfillsWithoutSkipping(t *testing.T) {
+	makeSeedEvents := func(hostID, sessionID string) (protocol.EventEnvelope, protocol.EventEnvelope, []protocol.EventEnvelope) {
+		var all []protocol.EventEnvelope
+		appendOne := func(seq uint64, typ protocol.EventType, payload any) protocol.EventEnvelope {
+			ev, err := protocol.NewEventEnvelope(seq, seq, sessionID, "t-gap", time.Now().UTC(), typ, payload)
+			if err != nil {
+				t.Fatalf("NewEventEnvelope: %v", err)
+			}
+			all = append(all, *ev)
+			return *ev
+		}
+		appendOne(1, protocol.EventSessionCreated, protocol.Session{
+			ID:     sessionID,
+			HostID: hostID,
+			Title:  "Gap Recovery Session",
+			Status: protocol.SessionRunning,
+		})
+		for seq := uint64(2); seq <= 5; seq++ {
+			appendOne(seq, protocol.EventMessageDelta, protocol.MessageDeltaPayload{
+				MessageID: "msg-gap",
+				Role:      protocol.RoleAssistant,
+				Delta:     fmt.Sprintf("[%d]", seq),
+			})
+		}
+		ev6 := appendOne(6, protocol.EventMessageDelta, protocol.MessageDeltaPayload{
+			MessageID: "msg-gap",
+			Role:      protocol.RoleAssistant,
+			Delta:     "[6]",
+		})
+		ev7 := appendOne(7, protocol.EventMessageDelta, protocol.MessageDeltaPayload{
+			MessageID: "msg-gap",
+			Role:      protocol.RoleAssistant,
+			Delta:     "[7]",
+		})
+		return ev6, ev7, all
+	}
+
+	t.Run("replay_gap_recovery_5_to_7_then_6_7", func(t *testing.T) {
+		token, err := transport.GenerateBearerToken()
+		if err != nil {
+			t.Fatalf("GenerateBearerToken: %v", err)
+		}
+		mock := newMockDaemonServer("host-gap-1", "gap-box-1", token, nil)
+		ev6, ev7, all := makeSeedEvents("host-gap-1", "sess-gap-1")
+		mock.mu.Lock()
+		mock.events = append([]protocol.EventEnvelope(nil), all[:5]...)
+		mock.nextSeq = 5
+		mock.mu.Unlock()
+
+		srv := startMockHTTPServer(t, mock)
+		wsAddr := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/ws"
+
+		var (
+			evMu      sync.Mutex
+			delivered []uint64
+		)
+		pool := client.NewPool(client.PoolOptions{
+			DisableAutoReconnect: true,
+			OnEvent: func(hostID string, env protocol.EventEnvelope) {
+				if hostID == "host-gap-1" {
+					evMu.Lock()
+					delivered = append(delivered, env.Seq)
+					evMu.Unlock()
+				}
+			},
+		})
+		defer pool.Close()
+
+		if err := pool.AddHost(protocol.HostInfo{
+			ID:      "host-gap-1",
+			Name:    "gap-box-1",
+			Mode:    protocol.TransportLocal,
+			Address: wsAddr,
+		}, token); err != nil {
+			t.Fatalf("AddHost: %v", err)
+		}
+		if err := pool.ConnectHost(context.Background(), "host-gap-1"); err != nil {
+			t.Fatalf("initial ConnectHost: %v", err)
+		}
+		if err := pool.DisconnectHost("host-gap-1"); err != nil {
+			t.Fatalf("DisconnectHost: %v", err)
+		}
+
+		// Server advances to seq 7, but first replay returns [7] only (gap at 6),
+		// second replay returns [6, 7].
+		mock.mu.Lock()
+		mock.events = append(mock.events, ev6, ev7)
+		mock.nextSeq = 7
+		mock.mu.Unlock()
+
+		var replayCalls atomic.Int32
+		var afterSeqs []uint64
+		var seqMu sync.Mutex
+		mock.customReplay = func(p protocol.ReplayEventsParams) (protocol.ReplayEventsResult, *protocol.RPCError, bool) {
+			call := replayCalls.Add(1)
+			seqMu.Lock()
+			afterSeqs = append(afterSeqs, p.AfterSeq)
+			seqMu.Unlock()
+			if call == 1 {
+				return protocol.ReplayEventsResult{
+					Events:     []protocol.EventEnvelope{ev7},
+					CurrentSeq: 7,
+					HasMore:    false,
+				}, nil, false
+			}
+			return protocol.ReplayEventsResult{
+				Events:     []protocol.EventEnvelope{ev6, ev7},
+				CurrentSeq: 7,
+				HasMore:    false,
+			}, nil, false
+		}
+
+		if err := pool.ConnectHost(context.Background(), "host-gap-1"); err != nil {
+			t.Fatalf("reconnect ConnectHost: %v", err)
+		}
+
+		if replayCalls.Load() != 2 {
+			t.Fatalf("expected 2 replay calls (gap then backfill), got %d", replayCalls.Load())
+		}
+		seqMu.Lock()
+		gotAfterSeqs := append([]uint64(nil), afterSeqs...)
+		seqMu.Unlock()
+		if len(gotAfterSeqs) != 2 || gotAfterSeqs[0] != 5 || gotAfterSeqs[1] != 5 {
+			t.Fatalf("expected both replay calls to request AfterSeq=5, got %v", gotAfterSeqs)
+		}
+
+		st, ok := pool.HostState("host-gap-1")
+		if !ok || st.Phase != client.PhaseLive || st.SyncLocalSeq != 7 {
+			t.Fatalf("expected PhaseLive with SyncLocalSeq=7, got %+v", st)
+		}
+
+		tl := pool.Snapshot().Timelines["sess-gap-1"]
+		if tl == nil || len(tl.Messages) != 1 || tl.Messages[0].Content != "[2][3][4][5][6][7]" {
+			t.Fatalf("expected contiguous timeline without skipping seq 6, got %+v", tl)
+		}
+		evMu.Lock()
+		gotDelivered := append([]uint64(nil), delivered...)
+		evMu.Unlock()
+		expectedSeqs := []uint64{1, 2, 3, 4, 5, 6, 7}
+		if len(gotDelivered) != len(expectedSeqs) {
+			t.Fatalf("expected delivered seqs %v, got %v", expectedSeqs, gotDelivered)
+		}
+		for i, want := range expectedSeqs {
+			if gotDelivered[i] != want {
+				t.Fatalf("expected delivered[%d]=%d, got %v", i, want, gotDelivered)
+			}
+		}
+	})
+
+	t.Run("persistent_replay_gap_never_advances_local_seq_past_5", func(t *testing.T) {
+		token, err := transport.GenerateBearerToken()
+		if err != nil {
+			t.Fatalf("GenerateBearerToken: %v", err)
+		}
+		mock := newMockDaemonServer("host-gap-persist", "gap-persist", token, nil)
+		_, ev7, all := makeSeedEvents("host-gap-persist", "sess-gap-persist")
+		mock.mu.Lock()
+		mock.events = append([]protocol.EventEnvelope(nil), all[:5]...)
+		mock.nextSeq = 5
+		mock.mu.Unlock()
+
+		srv := startMockHTTPServer(t, mock)
+		wsAddr := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/ws"
+
+		pool := client.NewPool(client.PoolOptions{DisableAutoReconnect: true})
+		defer pool.Close()
+
+		if err := pool.AddHost(protocol.HostInfo{
+			ID:      "host-gap-persist",
+			Name:    "gap-persist",
+			Mode:    protocol.TransportLocal,
+			Address: wsAddr,
+		}, token); err != nil {
+			t.Fatalf("AddHost: %v", err)
+		}
+		if err := pool.ConnectHost(context.Background(), "host-gap-persist"); err != nil {
+			t.Fatalf("initial ConnectHost: %v", err)
+		}
+		if err := pool.DisconnectHost("host-gap-persist"); err != nil {
+			t.Fatalf("DisconnectHost: %v", err)
+		}
+
+		// Server CurrentSeq advances to 7, but replay perpetually omits seq 6 and returns [7].
+		mock.mu.Lock()
+		mock.nextSeq = 7
+		mock.mu.Unlock()
+
+		var replayCalls atomic.Int32
+		mock.customReplay = func(p protocol.ReplayEventsParams) (protocol.ReplayEventsResult, *protocol.RPCError, bool) {
+			replayCalls.Add(1)
+			return protocol.ReplayEventsResult{
+				Events:     []protocol.EventEnvelope{ev7},
+				CurrentSeq: 7,
+				HasMore:    false,
+			}, nil, false
+		}
+
+		err = pool.ConnectHost(context.Background(), "host-gap-persist")
+		if err == nil {
+			t.Fatalf("expected ConnectHost to fail on persistent sequence gap")
+		}
+		if replayCalls.Load() != 4 { // 1 initial + maxSeqGapRetries (3)
+			t.Fatalf("expected 4 replay attempts (1 + 3 retries), got %d", replayCalls.Load())
+		}
+
+		st, ok := pool.HostState("host-gap-persist")
+		if !ok || st.Phase != client.PhaseDisconnected || st.LastError == nil {
+			t.Fatalf("expected PhaseDisconnected with LastError on persistent gap, got %+v", st)
+		}
+		if st.SyncLocalSeq != 5 {
+			t.Fatalf("CRITICAL: SyncLocalSeq advanced past hole! want 5, got %d", st.SyncLocalSeq)
+		}
+		tl := pool.Snapshot().Timelines["sess-gap-persist"]
+		if tl == nil || len(tl.Messages) != 1 || tl.Messages[0].Content != "[2][3][4][5]" {
+			t.Fatalf("expected seq 7 NOT to be applied across hole, got %+v", tl)
+		}
+	})
+
+	t.Run("live_events_push_gap_enters_syncing_and_backfills_before_applying_7", func(t *testing.T) {
+		token, err := transport.GenerateBearerToken()
+		if err != nil {
+			t.Fatalf("GenerateBearerToken: %v", err)
+		}
+		mock := newMockDaemonServer("host-gap-live", "gap-live", token, nil)
+		ev6, ev7, all := makeSeedEvents("host-gap-live", "sess-gap-live")
+		mock.mu.Lock()
+		mock.events = append([]protocol.EventEnvelope(nil), all[:5]...)
+		mock.nextSeq = 5
+		mock.mu.Unlock()
+
+		srv := startMockHTTPServer(t, mock)
+		wsAddr := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/ws"
+
+		var (
+			phaseMu   sync.Mutex
+			phases    []client.ConnectionPhase
+			evMu      sync.Mutex
+			delivered []uint64
+		)
+		pool := client.NewPool(client.PoolOptions{
+			DisableAutoReconnect: true,
+			OnPhaseChange: func(st client.HostState) {
+				if st.Host.ID == "host-gap-live" {
+					phaseMu.Lock()
+					phases = append(phases, st.Phase)
+					phaseMu.Unlock()
+				}
+			},
+			OnEvent: func(hostID string, env protocol.EventEnvelope) {
+				if hostID == "host-gap-live" {
+					evMu.Lock()
+					delivered = append(delivered, env.Seq)
+					evMu.Unlock()
+				}
+			},
+		})
+		defer pool.Close()
+
+		if err := pool.AddHost(protocol.HostInfo{
+			ID:      "host-gap-live",
+			Name:    "gap-live",
+			Mode:    protocol.TransportLocal,
+			Address: wsAddr,
+		}, token); err != nil {
+			t.Fatalf("AddHost: %v", err)
+		}
+		if err := pool.ConnectHost(context.Background(), "host-gap-live"); err != nil {
+			t.Fatalf("ConnectHost: %v", err)
+		}
+
+		replayStarted := make(chan uint64, 1)
+		allowReplay := make(chan struct{})
+		mock.customReplay = func(p protocol.ReplayEventsParams) (protocol.ReplayEventsResult, *protocol.RPCError, bool) {
+			select {
+			case replayStarted <- p.AfterSeq:
+			default:
+			}
+			<-allowReplay
+			return protocol.ReplayEventsResult{
+				Events:     []protocol.EventEnvelope{ev6, ev7},
+				CurrentSeq: 7,
+				HasMore:    false,
+			}, nil, false
+		}
+
+		// Store seq 6 & 7 on server without pushing 6, then push ONLY seq 7 live.
+		mock.mu.Lock()
+		mock.events = append(mock.events, ev6, ev7)
+		mock.nextSeq = 7
+		mock.mu.Unlock()
+		mock.broadcastEvent(ev7)
+
+		afterSeq := <-replayStarted
+		if afterSeq != 5 {
+			t.Fatalf("expected live backfill replay AfterSeq=5, got %d", afterSeq)
+		}
+
+		// While backfill is blocked, host MUST be PhaseSyncingSeq and seq 7 MUST NOT be applied yet.
+		if !pool.IsSyncing("host-gap-live") {
+			t.Fatalf("expected IsSyncing=true during live gap backfill")
+		}
+		stMid, _ := pool.HostState("host-gap-live")
+		if stMid.Phase != client.PhaseSyncingSeq || stMid.SyncLocalSeq != 5 || stMid.SyncTargetSeq != 7 {
+			t.Fatalf("unexpected mid-backfill HostState: %+v", stMid)
+		}
+		tlMid := pool.Snapshot().Timelines["sess-gap-live"]
+		if tlMid == nil || len(tlMid.Messages) != 1 || tlMid.Messages[0].Content != "[2][3][4][5]" {
+			t.Fatalf("expected seq 7 queued (not applied) during backfill, got %+v", tlMid)
+		}
+
+		// Release backfill replay and verify PhaseLive + full ordered application [6, 7].
+		close(allowReplay)
+		waitForCondition(t, 2*time.Second, func() bool {
+			st, ok := pool.HostState("host-gap-live")
+			return ok && st.Phase == client.PhaseLive && st.SyncLocalSeq == 7
+		})
+
+		tlFinal := pool.Snapshot().Timelines["sess-gap-live"]
+		if tlFinal == nil || len(tlFinal.Messages) != 1 || tlFinal.Messages[0].Content != "[2][3][4][5][6][7]" {
+			t.Fatalf("expected full ordered projection [2..7], got %+v", tlFinal)
+		}
+		evMu.Lock()
+		gotDelivered := append([]uint64(nil), delivered...)
+		evMu.Unlock()
+		for i, want := range []uint64{1, 2, 3, 4, 5, 6, 7} {
+			if i >= len(gotDelivered) || gotDelivered[i] != want {
+				t.Fatalf("expected ordered delivery [1..7], got %v", gotDelivered)
+			}
+		}
+		phaseMu.Lock()
+		gotPhases := append([]client.ConnectionPhase(nil), phases...)
+		phaseMu.Unlock()
+		if !containsSubsequence(gotPhases, []client.ConnectionPhase{
+			client.PhaseLive,
+			client.PhaseSyncingSeq,
+			client.PhaseLive,
+		}) {
+			t.Fatalf("expected PhaseLive -> PhaseSyncingSeq -> PhaseLive in %v", gotPhases)
+		}
+	})
+
+	t.Run("subscribe_catchup_queue_gap_backfills_before_entering_live", func(t *testing.T) {
+		token, err := transport.GenerateBearerToken()
+		if err != nil {
+			t.Fatalf("GenerateBearerToken: %v", err)
+		}
+		mock := newMockDaemonServer("host-gap-sub", "gap-sub", token, nil)
+		ev6, ev7, all := makeSeedEvents("host-gap-sub", "sess-gap-sub")
+		mock.mu.Lock()
+		mock.events = append([]protocol.EventEnvelope(nil), all[:5]...)
+		mock.nextSeq = 5
+		mock.mu.Unlock()
+
+		// During MethodEventsSubscribe (when localLastSeq == 5), inject seq 7 into push stream
+		// while seq 6 is only available via replay!
+		mock.onSubscribe = func(stream transport.Stream, _ protocol.SubscribeEventsParams) {
+			mock.mu.Lock()
+			mock.events = append(mock.events, ev6, ev7)
+			mock.nextSeq = 7
+			mock.mu.Unlock()
+
+			notif, _ := protocol.NewNotification(protocol.NotifyEvent, ev7)
+			raw, _ := json.Marshal(notif)
+			_ = stream.WriteFrame(context.Background(), raw)
+		}
+
+		srv := startMockHTTPServer(t, mock)
+		wsAddr := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/ws"
+
+		pool := client.NewPool(client.PoolOptions{DisableAutoReconnect: true})
+		defer pool.Close()
+
+		if err := pool.AddHost(protocol.HostInfo{
+			ID:      "host-gap-sub",
+			Name:    "gap-sub",
+			Mode:    protocol.TransportLocal,
+			Address: wsAddr,
+		}, token); err != nil {
+			t.Fatalf("AddHost: %v", err)
+		}
+		if err := pool.ConnectHost(context.Background(), "host-gap-sub"); err != nil {
+			t.Fatalf("ConnectHost: %v", err)
+		}
+
+		st, _ := pool.HostState("host-gap-sub")
+		if st.Phase != client.PhaseLive || st.SyncLocalSeq != 7 {
+			t.Fatalf("expected PhaseLive with SyncLocalSeq=7 after catchupQueue backfill, got %+v", st)
+		}
+		tl := pool.Snapshot().Timelines["sess-gap-sub"]
+		if tl == nil || len(tl.Messages) != 1 || tl.Messages[0].Content != "[2][3][4][5][6][7]" {
+			t.Fatalf("expected contiguous timeline [2..7] from catchupQueue backfill, got %+v", tl)
+		}
+	})
+
+	t.Run("initial_empty_replay_baselines_current_seq_and_catches_subsequent_gap", func(t *testing.T) {
+		token, err := transport.GenerateBearerToken()
+		if err != nil {
+			t.Fatalf("GenerateBearerToken: %v", err)
+		}
+		mock := newMockDaemonServer("host-gap-base", "gap-base", token, nil)
+		mock.mu.Lock()
+		mock.nextSeq = 1
+		mock.events = nil
+		mock.mu.Unlock()
+
+		var replayCalls atomic.Int32
+		ev2, _ := protocol.NewEventEnvelope(2, 1, "sess-base", "t-base", time.Now().UTC(), protocol.EventMessageDelta, protocol.MessageDeltaPayload{
+			MessageID: "m-base",
+			Role:      protocol.RoleAssistant,
+			Delta:     "[2]",
+		})
+		ev3, _ := protocol.NewEventEnvelope(3, 2, "sess-base", "t-base", time.Now().UTC(), protocol.EventMessageDelta, protocol.MessageDeltaPayload{
+			MessageID: "m-base",
+			Role:      protocol.RoleAssistant,
+			Delta:     "[3]",
+		})
+		mock.customReplay = func(p protocol.ReplayEventsParams) (protocol.ReplayEventsResult, *protocol.RPCError, bool) {
+			if replayCalls.Add(1) == 1 {
+				return protocol.ReplayEventsResult{
+					Events:     nil,
+					CurrentSeq: 1,
+					HasMore:    false,
+				}, nil, false
+			}
+			return protocol.ReplayEventsResult{
+				Events:     []protocol.EventEnvelope{*ev2, *ev3},
+				CurrentSeq: 3,
+				HasMore:    false,
+			}, nil, false
+		}
+
+		srv := startMockHTTPServer(t, mock)
+		wsAddr := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/ws"
+
+		pool := client.NewPool(client.PoolOptions{DisableAutoReconnect: true})
+		defer pool.Close()
+
+		if err := pool.AddHost(protocol.HostInfo{
+			ID:      "host-gap-base",
+			Name:    "gap-base",
+			Mode:    protocol.TransportLocal,
+			Address: wsAddr,
+		}, token); err != nil {
+			t.Fatalf("AddHost: %v", err)
+		}
+		if err := pool.ConnectHost(context.Background(), "host-gap-base"); err != nil {
+			t.Fatalf("ConnectHost: %v", err)
+		}
+
+		// Initial empty replay establishes SyncLocalSeq=1; pushing seq=3 must still detect missing seq=2.
+		mock.mu.Lock()
+		mock.nextSeq = 3
+		mock.events = []protocol.EventEnvelope{*ev2, *ev3}
+		mock.mu.Unlock()
+		mock.broadcastEvent(*ev3)
+
+		waitForCondition(t, 2*time.Second, func() bool {
+			st, ok := pool.HostState("host-gap-base")
+			return ok && st.Phase == client.PhaseLive && st.SyncLocalSeq == 3
+		})
+		tl := pool.Snapshot().Timelines["sess-base"]
+		if tl == nil || len(tl.Messages) != 1 || tl.Messages[0].Content != "[2][3]" {
+			t.Fatalf("expected backfilled baseline timeline [2][3], got %+v", tl)
+		}
+	})
+}
+
+func TestPoolListApprovalsEmptySessionReplacesHostProjection(t *testing.T) {
+	tokA, _ := transport.GenerateBearerToken()
+	tokB, _ := transport.GenerateBearerToken()
+	mockA := newMockDaemonServer("host-a", "box-a", tokA, nil)
+	mockB := newMockDaemonServer("host-b", "box-b", tokB, nil)
+
+	// Seed sessions and initial approvals on both hosts.
+	mockA.appendEvent("sess-a1", "", protocol.EventSessionCreated, protocol.Session{
+		ID:     "sess-a1",
+		HostID: "host-a",
+		Title:  "A1",
+		Status: protocol.SessionRunning,
+	})
+	mockA.appendEvent("sess-a2", "", protocol.EventSessionCreated, protocol.Session{
+		ID:     "sess-a2",
+		HostID: "host-a",
+		Title:  "A2",
+		Status: protocol.SessionRunning,
+	})
+	mockA.appendEvent("sess-a3", "", protocol.EventSessionCreated, protocol.Session{
+		ID:     "sess-a3",
+		HostID: "host-a",
+		Title:  "A3 Idle",
+		Status: protocol.SessionIdle,
+	})
+
+	apprA1Stale := protocol.ApprovalRequest{
+		ApprovalID: "appr-a1-stale",
+		SessionID:  "sess-a1",
+		Kind:       protocol.ApprovalCommand,
+		Command:    "rm -rf /tmp/stale1",
+		Options:    []protocol.ApprovalDecision{protocol.DecisionApproveOnce, protocol.DecisionDeny},
+		CreatedAt:  time.Now().UTC().Add(-2 * time.Minute),
+	}
+	apprA2Stale := protocol.ApprovalRequest{
+		ApprovalID: "appr-a2-stale",
+		SessionID:  "sess-a2",
+		Kind:       protocol.ApprovalCommand,
+		Command:    "rm -rf /tmp/stale2",
+		Options:    []protocol.ApprovalDecision{protocol.DecisionApproveOnce, protocol.DecisionDeny},
+		CreatedAt:  time.Now().UTC().Add(-1 * time.Minute),
+	}
+	apprA2Keep := protocol.ApprovalRequest{
+		ApprovalID: "appr-a2-keep",
+		SessionID:  "sess-a2",
+		Kind:       protocol.ApprovalFileEdit,
+		FilePath:   "pool.go",
+		Options:    []protocol.ApprovalDecision{protocol.DecisionApproveOnce, protocol.DecisionDeny},
+		CreatedAt:  time.Now().UTC(),
+	}
+	mockA.appendEvent("sess-a1", "t1", protocol.EventApprovalRequested, apprA1Stale)
+	mockA.appendEvent("sess-a2", "t2", protocol.EventApprovalRequested, apprA2Stale)
+	mockA.appendEvent("sess-a2", "t2", protocol.EventApprovalRequested, apprA2Keep)
+
+	mockB.appendEvent("sess-b1", "", protocol.EventSessionCreated, protocol.Session{
+		ID:     "sess-b1",
+		HostID: "host-b",
+		Title:  "B1",
+		Status: protocol.SessionRunning,
+	})
+	apprB1Keep := protocol.ApprovalRequest{
+		ApprovalID: "appr-b1-keep",
+		SessionID:  "sess-b1",
+		Kind:       protocol.ApprovalCommand,
+		Command:    "go test ./...",
+		Options:    []protocol.ApprovalDecision{protocol.DecisionApproveOnce, protocol.DecisionDeny},
+		CreatedAt:  time.Now().UTC(),
+	}
+	mockB.appendEvent("sess-b1", "tb1", protocol.EventApprovalRequested, apprB1Keep)
+
+	srvA := startMockHTTPServer(t, mockA)
+	srvB := startMockHTTPServer(t, mockB)
+
+	pool := client.NewPool(client.PoolOptions{DisableAutoReconnect: true})
+	defer pool.Close()
+
+	_ = pool.AddHost(protocol.HostInfo{
+		ID:      "host-a",
+		Name:    "box-a",
+		Mode:    protocol.TransportLocal,
+		Address: "ws://" + strings.TrimPrefix(srvA.URL, "http://") + "/ws",
+	}, tokA)
+	_ = pool.AddHost(protocol.HostInfo{
+		ID:      "host-b",
+		Name:    "box-b",
+		Mode:    protocol.TransportLocal,
+		Address: "ws://" + strings.TrimPrefix(srvB.URL, "http://") + "/ws",
+	}, tokB)
+
+	if err := pool.ConnectHost(context.Background(), "host-a"); err != nil {
+		t.Fatalf("ConnectHost A: %v", err)
+	}
+	if err := pool.ConnectHost(context.Background(), "host-b"); err != nil {
+		t.Fatalf("ConnectHost B: %v", err)
+	}
+
+	// Verify initial stale projection state before ListApprovals replacement.
+	snapBefore := pool.Snapshot()
+	if len(snapBefore.Approvals["sess-a1"]) != 1 || len(snapBefore.Approvals["sess-a2"]) != 2 || len(snapBefore.Approvals["sess-b1"]) != 1 {
+		t.Fatalf("unexpected initial approvals: %+v", snapBefore.Approvals)
+	}
+	if snapBefore.Sessions["sess-a1"].Status != protocol.SessionWaitingApproval || snapBefore.Sessions["sess-a1"].UnreadApprovals != 1 {
+		t.Fatalf("expected sess-a1 waiting approval with unread=1, got %+v", snapBefore.Sessions["sess-a1"])
+	}
+
+	// Server A now only holds appr-a2-keep; appr-a1-stale and appr-a2-stale are gone.
+	mockA.mu.Lock()
+	mockA.approvals = map[string]protocol.ApprovalRequest{
+		apprA2Keep.ApprovalID: apprA2Keep,
+	}
+	mockA.mu.Unlock()
+
+	if _, err := pool.ListApprovals(context.Background(), "host-a", ""); err != nil {
+		t.Fatalf("ListApprovals(host-a, ''): %v", err)
+	}
+
+	snapMid := pool.Snapshot()
+	if _, exists := snapMid.Approvals["sess-a1"]; exists {
+		t.Fatalf("expected stale approvals for sess-a1 deleted, got %+v", snapMid.Approvals["sess-a1"])
+	}
+	if sA1 := snapMid.Sessions["sess-a1"]; sA1.UnreadApprovals != 0 || sA1.Status != protocol.SessionRunning {
+		t.Fatalf("expected sess-a1 reset to SessionRunning & UnreadApprovals=0, got %+v", sA1)
+	}
+	if len(snapMid.Approvals["sess-a2"]) != 1 || snapMid.Approvals["sess-a2"][0].ApprovalID != "appr-a2-keep" {
+		t.Fatalf("expected only appr-a2-keep in sess-a2, got %+v", snapMid.Approvals["sess-a2"])
+	}
+	if sA2 := snapMid.Sessions["sess-a2"]; sA2.UnreadApprovals != 1 || sA2.Status != protocol.SessionWaitingApproval {
+		t.Fatalf("expected sess-a2 waiting approval with UnreadApprovals=1, got %+v", sA2)
+	}
+	if sA3 := snapMid.Sessions["sess-a3"]; sA3.UnreadApprovals != 0 || sA3.Status != protocol.SessionIdle {
+		t.Fatalf("expected idle sess-a3 to remain SessionIdle, got %+v", sA3)
+	}
+	if len(snapMid.Approvals["sess-b1"]) != 1 || snapMid.Approvals["sess-b1"][0].ApprovalID != "appr-b1-keep" {
+		t.Fatalf("CRITICAL: host-b approvals were modified during host-a replacement: %+v", snapMid.Approvals["sess-b1"])
+	}
+	if sB1 := snapMid.Sessions["sess-b1"]; sB1.UnreadApprovals != 1 || sB1.Status != protocol.SessionWaitingApproval {
+		t.Fatalf("expected host-b sess-b1 untouched, got %+v", sB1)
+	}
+
+	// Empty list on host-a removes all remaining host-a approvals while preserving host-b.
+	mockA.mu.Lock()
+	mockA.approvals = map[string]protocol.ApprovalRequest{}
+	mockA.mu.Unlock()
+
+	if _, err := pool.ListApprovals(context.Background(), "host-a", ""); err != nil {
+		t.Fatalf("ListApprovals(host-a, '') empty: %v", err)
+	}
+
+	snapEnd := pool.Snapshot()
+	if _, exists := snapEnd.Approvals["sess-a2"]; exists {
+		t.Fatalf("expected all host-a approvals cleared, got %+v", snapEnd.Approvals["sess-a2"])
+	}
+	if sA2 := snapEnd.Sessions["sess-a2"]; sA2.UnreadApprovals != 0 || sA2.Status != protocol.SessionRunning {
+		t.Fatalf("expected sess-a2 reset to SessionRunning & UnreadApprovals=0, got %+v", sA2)
+	}
+	if len(snapEnd.Approvals["sess-b1"]) != 1 || snapEnd.Approvals["sess-b1"][0].ApprovalID != "appr-b1-keep" {
+		t.Fatalf("expected host-b approval still intact, got %+v", snapEnd.Approvals["sess-b1"])
+	}
+}
+
+func TestPoolStartTurnAndSteerTurnMarkOptimisticFailedOnTransportError(t *testing.T) {
+	token, err := transport.GenerateBearerToken()
+	if err != nil {
+		t.Fatalf("GenerateBearerToken: %v", err)
+	}
+	mock := newMockDaemonServer("host-opt-err", "opt-err-box", token, nil)
+	mock.appendEvent("sess-opt-err", "", protocol.EventSessionCreated, protocol.Session{
+		ID:     "sess-opt-err",
+		HostID: "host-opt-err",
+		Title:  "Transport Error Optimistic Test",
+		Status: protocol.SessionRunning,
+	})
+	srv := startMockHTTPServer(t, mock)
+	wsAddr := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/ws"
+
+	pool := client.NewPool(client.PoolOptions{DisableAutoReconnect: true})
+	defer pool.Close()
+
+	if err := pool.AddHost(protocol.HostInfo{
+		ID:      "host-opt-err",
+		Name:    "opt-err-box",
+		Mode:    protocol.TransportLocal,
+		Address: wsAddr,
+	}, token); err != nil {
+		t.Fatalf("AddHost: %v", err)
+	}
+
+	// Part A: StartTurn transport drop (non-*protocol.RPCError) marks DeliveryFailed=true immediately.
+	if err := pool.ConnectHost(context.Background(), "host-opt-err"); err != nil {
+		t.Fatalf("ConnectHost #1: %v", err)
+	}
+	var notifyCount atomic.Int32
+	unsub := pool.Subscribe(func() {
+		notifyCount.Add(1)
+	})
+	defer unsub()
+
+	mock.dropTurnStarts.Store(true)
+	startID, startErr := pool.StartTurn(context.Background(), "host-opt-err", protocol.StartTurnParams{
+		SessionID: "sess-opt-err",
+		Prompt:    "Drop start transport",
+	}, "cmsg-start-drop")
+	mock.dropTurnStarts.Store(false)
+	if startErr == nil {
+		t.Fatalf("expected StartTurn transport error")
+	}
+	var rpcErr *protocol.RPCError
+	if errors.As(startErr, &rpcErr) {
+		t.Fatalf("expected non-RPC transport error, got *protocol.RPCError: %v", rpcErr)
+	}
+	tlStart := pool.Snapshot().Timelines["sess-opt-err"]
+	if tlStart == nil || len(tlStart.Optimistic) != 1 || tlStart.Optimistic[0].ClientMsgID != startID || !tlStart.Optimistic[0].DeliveryFailed {
+		t.Fatalf("expected StartTurn optimistic bubble immediately marked DeliveryFailed=true, got %+v", tlStart)
+	}
+	if notifyCount.Load() < 2 {
+		t.Fatalf("expected subscriber notifications for insert + failure update, got %d", notifyCount.Load())
+	}
+	if !pool.DismissOptimistic(startID) {
+		t.Fatalf("expected DismissOptimistic(%q) to succeed", startID)
+	}
+
+	// Part B: SteerTurn transport drop (non-*protocol.RPCError) marks DeliveryFailed=true immediately.
+	if err := pool.ConnectHost(context.Background(), "host-opt-err"); err != nil {
+		t.Fatalf("ConnectHost #2: %v", err)
+	}
+	mock.dropTurnSteers.Store(true)
+	steerID, steerErr := pool.SteerTurn(context.Background(), "host-opt-err", protocol.SteerTurnParams{
+		SessionID:   "sess-opt-err",
+		TurnID:      "t1",
+		Instruction: "Drop steer transport",
+	}, "cmsg-steer-drop")
+	mock.dropTurnSteers.Store(false)
+	if steerErr == nil {
+		t.Fatalf("expected SteerTurn transport error")
+	}
+	if errors.As(steerErr, &rpcErr) {
+		t.Fatalf("expected non-RPC transport error on steer, got *protocol.RPCError: %v", rpcErr)
+	}
+	tlSteer := pool.Snapshot().Timelines["sess-opt-err"]
+	if tlSteer == nil || len(tlSteer.Optimistic) != 1 || tlSteer.Optimistic[0].ClientMsgID != steerID || !tlSteer.Optimistic[0].DeliveryFailed {
+		t.Fatalf("expected SteerTurn optimistic bubble immediately marked DeliveryFailed=true, got %+v", tlSteer)
+	}
+}
+
+func TestPTYConnCloseReturnsRemoteRPCError(t *testing.T) {
+	token, err := transport.GenerateBearerToken()
+	if err != nil {
+		t.Fatalf("GenerateBearerToken: %v", err)
+	}
+	mock := newMockDaemonServer("host-pty-err", "pty-err-box", token, nil)
+	mock.ptyCloseErr = protocol.NewRPCError(
+		protocol.CodeNotFound,
+		protocol.ErrSessionNotFound,
+		"pty stream already closed on daemon",
+		map[string]any{"pty_id": "pty-01"},
+	)
+	srv := startMockHTTPServer(t, mock)
+	wsAddr := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/ws"
+
+	pool := client.NewPool(client.PoolOptions{DisableAutoReconnect: true})
+	defer pool.Close()
+
+	if err := pool.AddHost(protocol.HostInfo{
+		ID:      "host-pty-err",
+		Name:    "pty-err-box",
+		Mode:    protocol.TransportLocal,
+		Address: wsAddr,
+	}, token); err != nil {
+		t.Fatalf("AddHost: %v", err)
+	}
+	if err := pool.ConnectHost(context.Background(), "host-pty-err"); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+
+	ptyConn, err := pool.OpenPTY(context.Background(), "host-pty-err", protocol.PTYOpenParams{
+		Cols: 80,
+		Rows: 24,
+	})
+	if err != nil {
+		t.Fatalf("OpenPTY: %v", err)
+	}
+
+	closeErr := ptyConn.Close()
+	if closeErr == nil {
+		t.Fatalf("expected PTYConn.Close to return MethodPTYClose error")
+	}
+	var rpcErr *protocol.RPCError
+	if !errors.As(closeErr, &rpcErr) || rpcErr.ErrorCode != protocol.ErrSessionNotFound {
+		t.Fatalf("expected ErrSessionNotFound from PTYConn.Close, got %v", closeErr)
+	}
+	if !mock.ptyClosed.Load() {
+		t.Fatalf("expected MethodPTYClose to be invoked")
+	}
+	// Idempotent second Close() returns the same captured close error.
+	if secondErr := ptyConn.Close(); !errors.Is(secondErr, closeErr) {
+		t.Fatalf("expected idempotent Close error %v, got %v", closeErr, secondErr)
 	}
 }
 

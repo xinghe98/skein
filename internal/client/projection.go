@@ -185,26 +185,28 @@ type optimisticRecord struct {
 }
 
 type projectionStore struct {
-	projects   map[string]protocol.Project
-	worktrees  map[string][]protocol.WorktreeInfo
-	sessions   map[string]protocol.Session
-	timelines  map[string]*SessionTimeline
-	diffs      map[string]protocol.DiffUpdatedPayload
-	plans      map[string][]protocol.PlanStep
-	approvals  map[string][]protocol.ApprovalRequest
-	optimistic map[string]*optimisticRecord
+	projects      map[string]protocol.Project
+	worktrees     map[string][]protocol.WorktreeInfo
+	sessions      map[string]protocol.Session
+	timelines     map[string]*SessionTimeline
+	diffs         map[string]protocol.DiffUpdatedPayload
+	plans         map[string][]protocol.PlanStep
+	approvals     map[string][]protocol.ApprovalRequest
+	approvalHosts map[string]string
+	optimistic    map[string]*optimisticRecord
 }
 
 func newProjectionStore() *projectionStore {
 	return &projectionStore{
-		projects:   make(map[string]protocol.Project),
-		worktrees:  make(map[string][]protocol.WorktreeInfo),
-		sessions:   make(map[string]protocol.Session),
-		timelines:  make(map[string]*SessionTimeline),
-		diffs:      make(map[string]protocol.DiffUpdatedPayload),
-		plans:      make(map[string][]protocol.PlanStep),
-		approvals:  make(map[string][]protocol.ApprovalRequest),
-		optimistic: make(map[string]*optimisticRecord),
+		projects:      make(map[string]protocol.Project),
+		worktrees:     make(map[string][]protocol.WorktreeInfo),
+		sessions:      make(map[string]protocol.Session),
+		timelines:     make(map[string]*SessionTimeline),
+		diffs:         make(map[string]protocol.DiffUpdatedPayload),
+		plans:         make(map[string][]protocol.PlanStep),
+		approvals:     make(map[string][]protocol.ApprovalRequest),
+		approvalHosts: make(map[string]string),
+		optimistic:    make(map[string]*optimisticRecord),
 	}
 }
 
@@ -664,6 +666,11 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 			list = append(list, req)
 		}
 		ps.approvals[targetSid] = list
+		if hostID != "" {
+			ps.approvalHosts[targetSid] = hostID
+		} else if sess, ok := ps.sessions[targetSid]; ok && sess.HostID != "" {
+			ps.approvalHosts[targetSid] = sess.HostID
+		}
 		ps.touchSession(targetSid, hostID, ev.Seq, ev.Timestamp, func(s *protocol.Session) {
 			s.Status = protocol.SessionWaitingApproval
 			s.UnreadApprovals = len(ps.approvals[targetSid])
@@ -721,6 +728,7 @@ func (ps *projectionStore) removeApprovalByID(sessionID, approvalID string) {
 				list = slices.Delete(list, idx, idx+1)
 				if len(list) == 0 {
 					delete(ps.approvals, sessionID)
+					delete(ps.approvalHosts, sessionID)
 				} else {
 					ps.approvals[sessionID] = list
 				}
@@ -736,10 +744,97 @@ func (ps *projectionStore) removeApprovalByID(sessionID, approvalID string) {
 			list = slices.Delete(list, idx, idx+1)
 			if len(list) == 0 {
 				delete(ps.approvals, sid)
+				delete(ps.approvalHosts, sid)
 			} else {
 				ps.approvals[sid] = list
 			}
 			return
+		}
+	}
+}
+
+func (ps *projectionStore) syncSessionApprovalState(sessionID string) {
+	s, ok := ps.sessions[sessionID]
+	if !ok {
+		return
+	}
+	count := len(ps.approvals[sessionID])
+	s.UnreadApprovals = count
+	if count > 0 {
+		s.Status = protocol.SessionWaitingApproval
+	} else if s.Status == protocol.SessionWaitingApproval {
+		s.Status = protocol.SessionRunning
+	}
+	ps.sessions[sessionID] = s
+}
+
+func (ps *projectionStore) replaceApprovalsForSession(hostID, sessionID string, list []protocol.ApprovalRequest) {
+	if sessionID == "" {
+		return
+	}
+	if len(list) == 0 {
+		delete(ps.approvals, sessionID)
+		delete(ps.approvalHosts, sessionID)
+	} else {
+		cloned := make([]protocol.ApprovalRequest, 0, len(list))
+		for _, req := range list {
+			cp := cloneApprovalRequest(req)
+			if cp.SessionID == "" {
+				cp.SessionID = sessionID
+			}
+			cloned = append(cloned, cp)
+		}
+		ps.approvals[sessionID] = cloned
+		if hostID != "" {
+			ps.approvalHosts[sessionID] = hostID
+		} else if sess, ok := ps.sessions[sessionID]; ok && sess.HostID != "" {
+			ps.approvalHosts[sessionID] = sess.HostID
+		}
+	}
+	ps.syncSessionApprovalState(sessionID)
+}
+
+func (ps *projectionStore) replaceApprovalsForHost(hostID string, list []protocol.ApprovalRequest) {
+	for sid := range ps.approvals {
+		sess, hasSess := ps.sessions[sid]
+		if ps.approvalHosts[sid] == hostID || (hasSess && sess.HostID == hostID) {
+			delete(ps.approvals, sid)
+			delete(ps.approvalHosts, sid)
+		}
+	}
+	for sid, owner := range ps.approvalHosts {
+		if owner == hostID {
+			delete(ps.approvalHosts, sid)
+		}
+	}
+
+	for _, req := range list {
+		if req.SessionID == "" {
+			continue
+		}
+		cp := cloneApprovalRequest(req)
+		cur := ps.approvals[cp.SessionID]
+		if cp.ApprovalID != "" {
+			if idx := slices.IndexFunc(cur, func(existing protocol.ApprovalRequest) bool {
+				return existing.ApprovalID == cp.ApprovalID
+			}); idx >= 0 {
+				cur[idx] = cp
+				ps.approvals[cp.SessionID] = cur
+				if hostID != "" {
+					ps.approvalHosts[cp.SessionID] = hostID
+				}
+				continue
+			}
+		}
+		ps.approvals[cp.SessionID] = append(cur, cp)
+		if hostID != "" {
+			ps.approvalHosts[cp.SessionID] = hostID
+		}
+	}
+
+	for sid, sess := range ps.sessions {
+		if sess.HostID == hostID || ps.approvalHosts[sid] == hostID {
+			ps.syncSessionApprovalState(sid)
 		}
 	}
 }

@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/coder/websocket"
 	"golang.org/x/crypto/chacha20poly1305"
@@ -284,20 +285,9 @@ func (d *RelayDialer) Dial(ctx context.Context, cfg EndpointConfig) (Stream, err
 // AcceptRelayStream connects outbound from skeind to relayURL under RelayRoleHost,
 // waits for an attaching client (`relay.ready`), and completes the E2EE handshake.
 func AcceptRelayStream(ctx context.Context, relayURL, routeID string, identity RelayIdentity, httpClient *http.Client) (Stream, error) {
-	normURL, err := normalizeRelayWSURL(relayURL)
+	normURL, resolvedRouteID, hostStaticPriv, hostStaticPubBytes, err := validateRelayHostConfig(relayURL, routeID, identity)
 	if err != nil {
 		return nil, err
-	}
-	if strings.TrimSpace(routeID) == "" {
-		routeID = strings.TrimSpace(identity.RouteID)
-	}
-	if len(routeID) < 16 {
-		return nil, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "relay route_id must be at least 16 characters", nil)
-	}
-
-	hostStaticPriv, hostStaticPubBytes, err := parseAndVerifyRelayIdentity(identity)
-	if err != nil {
-		return nil, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, fmt.Sprintf("invalid host relay identity: %v", err), nil)
 	}
 
 	conn, _, err := websocket.Dial(ctx, normURL, &websocket.DialOptions{
@@ -313,17 +303,37 @@ func AcceptRelayStream(ctx context.Context, relayURL, routeID string, identity R
 	}
 	conn.SetReadLimit(maxRelayWSBytes)
 
-	if err := bindAndAwaitReady(ctx, conn, routeID, protocol.RelayRoleHost); err != nil {
+	if err := bindAndAwaitReady(ctx, conn, resolvedRouteID, protocol.RelayRoleHost); err != nil {
 		_ = conn.CloseNow()
 		return nil, err
 	}
 
-	stream, err := hostHandshakeE2EE(ctx, conn, routeID, hostStaticPriv, hostStaticPubBytes)
+	stream, err := hostHandshakeE2EE(ctx, conn, resolvedRouteID, hostStaticPriv, hostStaticPubBytes)
 	if err != nil {
 		_ = conn.CloseNow()
 		return nil, err
 	}
 	return stream, nil
+}
+
+func validateRelayHostConfig(relayURL, routeID string, identity RelayIdentity) (string, string, *ecdh.PrivateKey, []byte, error) {
+	normURL, err := normalizeRelayWSURL(relayURL)
+	if err != nil {
+		return "", "", nil, nil, err
+	}
+	resolvedRouteID := strings.TrimSpace(routeID)
+	if resolvedRouteID == "" {
+		resolvedRouteID = strings.TrimSpace(identity.RouteID)
+	}
+	if len(resolvedRouteID) < 16 {
+		return "", "", nil, nil, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "relay route_id must be at least 16 characters", nil)
+	}
+
+	hostStaticPriv, hostStaticPubBytes, err := parseAndVerifyRelayIdentity(identity)
+	if err != nil {
+		return "", "", nil, nil, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, fmt.Sprintf("invalid host relay identity: %v", err), nil)
+	}
+	return normURL, resolvedRouteID, hostStaticPriv, hostStaticPubBytes, nil
 }
 
 // RelayHostListener continuously maintains an outbound host binding on skein-relay
@@ -346,20 +356,45 @@ func NewRelayHostListener(relayURL string, identity RelayIdentity, onStream func
 	}
 }
 
+const (
+	relayHostInitialBackoff = 25 * time.Millisecond
+	relayHostMaxBackoff     = time.Second
+)
+
 // Serve accepts sequential E2EE relay streams until ctx is cancelled, invoking
 // OnStream synchronously before re-binding the single-slot RouteID on skein-relay.
 func (l *RelayHostListener) Serve(ctx context.Context) error {
+	if l == nil {
+		return protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "relay host listener is nil", nil)
+	}
+	normURL, routeID, _, _, err := validateRelayHostConfig(l.RelayURL, l.RouteID, l.Identity)
+	if err != nil {
+		return err
+	}
+
+	backoff := relayHostInitialBackoff
 	for {
 		if ctx.Err() != nil {
 			return nil
 		}
-		stream, err := AcceptRelayStream(ctx, l.RelayURL, l.RouteID, l.Identity, l.HTTPClient)
+		stream, err := AcceptRelayStream(ctx, normURL, routeID, l.Identity, l.HTTPClient)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil
 			}
-			return err
+			timer := time.NewTimer(backoff)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return nil
+			case <-timer.C:
+			}
+			if backoff < relayHostMaxBackoff {
+				backoff = min(relayHostMaxBackoff, backoff*2)
+			}
+			continue
 		}
+		backoff = relayHostInitialBackoff
 		if l.OnStream != nil {
 			l.OnStream(ctx, stream)
 		}

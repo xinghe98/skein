@@ -8,6 +8,7 @@ package transport
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"sync"
@@ -73,9 +74,34 @@ func (r *Registry) Has(mode protocol.TransportMode) bool {
 	return ok
 }
 
+// IsNonFallbackSecurityError reports whether err is a security, authentication,
+// certificate-pinning, pairing, or policy violation error that must never fall
+// back to TransportRelay.
+func IsNonFallbackSecurityError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var rpcErr *protocol.RPCError
+	if !errors.As(err, &rpcErr) || rpcErr == nil {
+		return false
+	}
+	switch rpcErr.ErrorCode {
+	case protocol.ErrCertFingerprintMismatch,
+		protocol.ErrRelayE2EEAuthFailed,
+		protocol.ErrUnauthorized,
+		protocol.ErrPairingExpired,
+		protocol.ErrPairingInvalidCode,
+		protocol.ErrAntigravityPrintBlocked:
+		return true
+	default:
+		return false
+	}
+}
+
 // Connect dials cfg.PrimaryMode first; if that fails and cfg.RelayFallback is
 // configured (and PrimaryMode != TransportRelay), it automatically falls back
-// to TransportRelay so mobile/roaming clients seamlessly traverse NAT.
+// to TransportRelay so mobile/roaming clients seamlessly traverse NAT, unless
+// the failure is a security error or context cancellation.
 func (r *Registry) Connect(ctx context.Context, cfg EndpointConfig) (Stream, error) {
 	if !cfg.PrimaryMode.Valid() {
 		return nil, protocol.NewRPCError(
@@ -92,6 +118,9 @@ func (r *Registry) Connect(ctx context.Context, cfg EndpointConfig) (Stream, err
 		if err == nil {
 			return stream, nil
 		}
+		if IsNonFallbackSecurityError(err) || ctx.Err() != nil || errors.Is(err, context.Canceled) {
+			return nil, err
+		}
 		if cfg.RelayFallback != nil && cfg.PrimaryMode != protocol.TransportRelay {
 			if relayDialer, hasRelay := r.lookup(protocol.TransportRelay); hasRelay {
 				relayCfg := cfg
@@ -100,6 +129,10 @@ func (r *Registry) Connect(ctx context.Context, cfg EndpointConfig) (Stream, err
 			}
 		}
 		return nil, err
+	}
+
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
 	}
 
 	if cfg.RelayFallback != nil && cfg.PrimaryMode != protocol.TransportRelay {

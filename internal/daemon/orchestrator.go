@@ -24,6 +24,7 @@ type turnState struct {
 	prompt             string
 	attachments        []protocol.ContextAttachment
 	clientMsgID        string
+	logMu              sync.Mutex
 	turnStartedEmitted bool
 }
 
@@ -32,6 +33,7 @@ type steerState struct {
 	instruction        string
 	annotations        []protocol.InlineAnnotation
 	clientMsgID        string
+	logMu              sync.Mutex
 	turnSteeredEmitted bool
 }
 
@@ -45,6 +47,7 @@ type liveSession struct {
 	mu              sync.Mutex
 	activeTurn      *turnState
 	pendingSteer    *steerState
+	abortedTurns    map[string]struct{}
 	toolKinds       map[string]string
 	lastDiffPatch   string
 	hasDiffBaseline bool
@@ -303,13 +306,14 @@ func (o *Orchestrator) createOrForkSession(
 		Approvals:      o.approvals,
 	})
 	if err != nil {
+		o.cleanupFailedSessionCreate(ls, sessID)
 		return protocol.Session{}, toRPCError(err)
 	}
 
 	ls.handle = handle
 	sess.Capabilities = handle.Capabilities()
 	if err := o.store.UpdateSession(ctx, sess); err != nil {
-		_ = handle.Close()
+		o.cleanupFailedSessionCreate(ls, sessID)
 		return protocol.Session{}, err
 	}
 
@@ -321,12 +325,33 @@ func (o *Orchestrator) createOrForkSession(
 
 	env, err := o.store.AppendEvent(ctx, sessID, "", protocol.EventSessionCreated, sess)
 	if err != nil {
+		o.cleanupFailedSessionCreate(ls, sessID)
 		return protocol.Session{}, err
 	}
 	sess.LastSeq = env.Seq
 	o.hub.Publish(env)
 
 	return sess, nil
+}
+
+func (o *Orchestrator) cleanupFailedSessionCreate(ls *liveSession, sessID string) {
+	if o.approvals != nil {
+		o.approvals.CancelSessionApprovals(sessID)
+	}
+
+	o.liveMu.Lock()
+	if cur, ok := o.live[sessID]; ok && cur == ls {
+		delete(o.live, sessID)
+	}
+	o.liveMu.Unlock()
+
+	if ls != nil && ls.handle != nil {
+		_ = ls.handle.Close()
+	}
+
+	cleanCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_ = o.store.DeleteSession(cleanCtx, sessID)
 }
 
 // StartTurn begins a new user prompt turn, transparently resuming the session subprocess
@@ -385,6 +410,7 @@ func (o *Orchestrator) StartTurn(ctx context.Context, params protocol.StartTurnP
 	}
 
 	if err := o.ensureTurnStartedLogged(ctx, ls, ts); err != nil {
+		o.abortUnloggedTurn(ls, ts, turnID)
 		return "", err
 	}
 	return turnID, nil
@@ -434,9 +460,10 @@ func (o *Orchestrator) SteerTurn(ctx context.Context, params protocol.SteerTurnP
 			map[string]any{"session_id": sessionID},
 		)
 	}
+	active := ls.activeTurn
 	turnID := strings.TrimSpace(params.TurnID)
 	if turnID == "" {
-		turnID = ls.activeTurn.turnID
+		turnID = active.turnID
 	}
 	st := &steerState{
 		turnID:      turnID,
@@ -461,9 +488,67 @@ func (o *Orchestrator) SteerTurn(ctx context.Context, params protocol.SteerTurnP
 	}
 
 	if err := o.ensureTurnSteeredLogged(ctx, ls, st); err != nil {
+		ls.mu.Lock()
+		if ls.pendingSteer == st {
+			ls.pendingSteer = nil
+		}
+		ls.mu.Unlock()
+		o.abortUnloggedTurn(ls, active, turnID)
 		return "", err
 	}
 	return turnID, nil
+}
+
+func (o *Orchestrator) abortUnloggedTurn(ls *liveSession, ts *turnState, fallbackTurnID string) {
+	if ls == nil {
+		return
+	}
+	turnID := strings.TrimSpace(fallbackTurnID)
+	if turnID == "" && ts != nil {
+		turnID = ts.turnID
+	}
+
+	if o.approvals != nil {
+		o.approvals.CancelSessionApprovals(ls.sessionID)
+	}
+
+	ls.mu.Lock()
+	unstarted := ts != nil && !ts.turnStartedEmitted
+	if ls.activeTurn != nil && ((ts != nil && ls.activeTurn == ts) || (turnID != "" && ls.activeTurn.turnID == turnID)) {
+		if !ls.activeTurn.turnStartedEmitted {
+			unstarted = true
+		}
+	}
+	if unstarted && turnID != "" {
+		if ls.abortedTurns == nil {
+			ls.abortedTurns = make(map[string]struct{})
+		}
+		ls.abortedTurns[turnID] = struct{}{}
+	}
+	ls.mu.Unlock()
+
+	if ls.handle != nil {
+		cancelCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		cancelErr := ls.handle.CancelTurn(cancelCtx, turnID)
+		cancel()
+		if cancelErr != nil {
+			o.liveMu.Lock()
+			if cur, ok := o.live[ls.sessionID]; ok && cur == ls {
+				delete(o.live, ls.sessionID)
+			}
+			o.liveMu.Unlock()
+			_ = ls.handle.Close()
+		}
+	}
+
+	ls.mu.Lock()
+	if ls.activeTurn != nil && ((ts != nil && ls.activeTurn == ts) || (turnID != "" && ls.activeTurn.turnID == turnID)) {
+		ls.activeTurn = nil
+	}
+	if ls.pendingSteer != nil && (turnID == "" || ls.pendingSteer.turnID == turnID) {
+		ls.pendingSteer = nil
+	}
+	ls.mu.Unlock()
 }
 
 // CancelTurn cancels the active turn of sessionID (and expires any pending approvals).
@@ -901,16 +986,47 @@ func (o *Orchestrator) loadResumeToken(ctx context.Context, projectID, sessionID
 }
 
 func (o *Orchestrator) ensureTurnStartedLogged(ctx context.Context, ls *liveSession, ts *turnState) error {
+	return o.logTurnStarted(ctx, ls, ts, "", nil, true)
+}
+
+func (o *Orchestrator) logTurnStarted(
+	ctx context.Context,
+	ls *liveSession,
+	ts *turnState,
+	turnID string,
+	customPayload any,
+	useDefaultPayload bool,
+) error {
+	if ls == nil || ts == nil {
+		return nil
+	}
+	ts.logMu.Lock()
+	defer ts.logMu.Unlock()
+
 	ls.mu.Lock()
 	if ts.turnStartedEmitted {
 		ls.mu.Unlock()
 		return nil
 	}
-	ts.turnStartedEmitted = true
-	payload := protocol.TurnStartedPayload{
-		TurnID:      ts.turnID,
-		Prompt:      ts.prompt,
-		Attachments: ts.attachments,
+	if ls.activeTurn != ts {
+		ls.mu.Unlock()
+		return protocol.NewRPCError(
+			protocol.CodeConflict,
+			protocol.ErrInvalidParams,
+			"turn is no longer active",
+			map[string]any{"session_id": ls.sessionID, "turn_id": ts.turnID},
+		)
+	}
+	if turnID == "" {
+		turnID = ts.turnID
+	}
+	payload := customPayload
+	if useDefaultPayload {
+		payload = protocol.TurnStartedPayload{
+			TurnID:      ts.turnID,
+			Prompt:      ts.prompt,
+			Attachments: ts.attachments,
+		}
 	}
 	clientMsgID := ts.clientMsgID
 	ls.mu.Unlock()
@@ -919,28 +1035,61 @@ func (o *Orchestrator) ensureTurnStartedLogged(ctx context.Context, ls *liveSess
 	if err != nil {
 		return err
 	}
-	env, err := o.store.AppendEvent(ctx, ls.sessionID, ts.turnID, protocol.EventTurnStarted, enriched)
+	env, err := o.store.AppendEvent(ctx, ls.sessionID, turnID, protocol.EventTurnStarted, enriched)
 	if err != nil {
 		return err
 	}
+
+	ls.mu.Lock()
+	ts.turnStartedEmitted = true
+	ls.mu.Unlock()
+
 	o.hub.Publish(env)
 	return nil
 }
 
 func (o *Orchestrator) ensureTurnSteeredLogged(ctx context.Context, ls *liveSession, st *steerState) error {
+	return o.logTurnSteered(ctx, ls, st, "", nil, true)
+}
+
+func (o *Orchestrator) logTurnSteered(
+	ctx context.Context,
+	ls *liveSession,
+	st *steerState,
+	turnID string,
+	customPayload any,
+	useDefaultPayload bool,
+) error {
+	if ls == nil || st == nil {
+		return nil
+	}
+	st.logMu.Lock()
+	defer st.logMu.Unlock()
+
 	ls.mu.Lock()
 	if st.turnSteeredEmitted {
 		ls.mu.Unlock()
 		return nil
 	}
-	st.turnSteeredEmitted = true
-	if ls.pendingSteer == st {
-		ls.pendingSteer = nil
+	if ls.pendingSteer != st {
+		ls.mu.Unlock()
+		return protocol.NewRPCError(
+			protocol.CodeConflict,
+			protocol.ErrInvalidParams,
+			"steer is no longer active",
+			map[string]any{"session_id": ls.sessionID, "turn_id": st.turnID},
+		)
 	}
-	payload := protocol.TurnSteeredPayload{
-		TurnID:      st.turnID,
-		Instruction: st.instruction,
-		Annotations: st.annotations,
+	if turnID == "" {
+		turnID = st.turnID
+	}
+	payload := customPayload
+	if useDefaultPayload {
+		payload = protocol.TurnSteeredPayload{
+			TurnID:      st.turnID,
+			Instruction: st.instruction,
+			Annotations: st.annotations,
+		}
 	}
 	clientMsgID := st.clientMsgID
 	ls.mu.Unlock()
@@ -949,10 +1098,18 @@ func (o *Orchestrator) ensureTurnSteeredLogged(ctx context.Context, ls *liveSess
 	if err != nil {
 		return err
 	}
-	env, err := o.store.AppendEvent(ctx, ls.sessionID, st.turnID, protocol.EventTurnSteered, enriched)
+	env, err := o.store.AppendEvent(ctx, ls.sessionID, turnID, protocol.EventTurnSteered, enriched)
 	if err != nil {
 		return err
 	}
+
+	ls.mu.Lock()
+	st.turnSteeredEmitted = true
+	if ls.pendingSteer == st {
+		ls.pendingSteer = nil
+	}
+	ls.mu.Unlock()
+
 	o.hub.Publish(env)
 	return nil
 }
@@ -1022,6 +1179,12 @@ func (s *sessionEventSink) Emit(ctx context.Context, typ protocol.EventType, tur
 	if turnID == "" && active != nil && typ != protocol.EventSessionCreated && typ != protocol.EventSessionUpdated {
 		turnID = active.turnID
 	}
+	if turnID != "" && typ != protocol.EventSessionCreated && typ != protocol.EventSessionUpdated {
+		if _, aborted := s.ls.abortedTurns[turnID]; aborted {
+			s.ls.mu.Unlock()
+			return errors.New("daemon: turn aborted")
+		}
+	}
 	needFlushStart := active != nil && !active.turnStartedEmitted &&
 		typ != protocol.EventTurnStarted && typ != protocol.EventSessionCreated && typ != protocol.EventSessionUpdated
 	s.ls.mu.Unlock()
@@ -1037,48 +1200,33 @@ func (s *sessionEventSink) Emit(ctx context.Context, typ protocol.EventType, tur
 	switch typ {
 	case protocol.EventTurnStarted:
 		s.ls.mu.Lock()
+		var ts *turnState
 		if s.ls.activeTurn != nil && (turnID == "" || s.ls.activeTurn.turnID == turnID) {
-			if s.ls.activeTurn.turnStartedEmitted {
-				s.ls.mu.Unlock()
-				return nil
-			}
-			s.ls.activeTurn.turnStartedEmitted = true
-			clientMsgID := s.ls.activeTurn.clientMsgID
-			if turnID == "" {
-				turnID = s.ls.activeTurn.turnID
-			}
-			s.ls.mu.Unlock()
-			var err error
-			outPayload, err = withOptionalClientMsgID(payload, clientMsgID)
-			if err != nil {
-				return err
-			}
-		} else {
-			s.ls.mu.Unlock()
+			ts = s.ls.activeTurn
+		}
+		s.ls.mu.Unlock()
+		if ts != nil {
+			return s.orch.logTurnStarted(ctx, s.ls, ts, turnID, payload, false)
 		}
 
 	case protocol.EventTurnSteered:
 		s.ls.mu.Lock()
-		if s.ls.pendingSteer != nil {
-			st := s.ls.pendingSteer
-			if st.turnSteeredEmitted {
-				s.ls.mu.Unlock()
-				return nil
-			}
-			st.turnSteeredEmitted = true
-			s.ls.pendingSteer = nil
-			clientMsgID := st.clientMsgID
-			if turnID == "" {
-				turnID = st.turnID
-			}
-			s.ls.mu.Unlock()
-			var err error
-			outPayload, err = withOptionalClientMsgID(payload, clientMsgID)
-			if err != nil {
-				return err
-			}
-		} else {
-			s.ls.mu.Unlock()
+		st := s.ls.pendingSteer
+		if st != nil && turnID != "" && st.turnID != turnID {
+			st = nil
+		}
+		hasActiveTurn := s.ls.activeTurn != nil
+		s.ls.mu.Unlock()
+		if st != nil {
+			return s.orch.logTurnSteered(ctx, s.ls, st, turnID, payload, false)
+		}
+		if !hasActiveTurn {
+			return protocol.NewRPCError(
+				protocol.CodeConflict,
+				protocol.ErrInvalidParams,
+				"turn is no longer active",
+				map[string]any{"session_id": s.ls.sessionID, "turn_id": turnID},
+			)
 		}
 
 	case protocol.EventApprovalRequested:

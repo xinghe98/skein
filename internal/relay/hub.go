@@ -9,6 +9,7 @@ package relay
 
 import (
 	"errors"
+	"io"
 	"sync"
 
 	"github.com/xinghe98/skein/pkg/protocol"
@@ -19,9 +20,16 @@ type PeerSink interface {
 	SendRelayFrame(env protocol.RelayEnvelope) error
 }
 
+// PeerCloser is an optional interface implemented by PeerSink instances that
+// support closing their underlying connection when evicted or superseded.
+type PeerCloser interface {
+	ClosePeer(reason string) error
+}
+
 type routeSlot struct {
 	host   PeerSink
 	client PeerSink
+	paired bool
 }
 
 // Hub manages ephemeral in-memory route bindings between outbound skeind hosts
@@ -51,6 +59,26 @@ func (h *Hub) ActiveRoutes() int {
 	return n
 }
 
+// retirePeer notifies peer with RelayFramePeerGone and closes it.
+// Callers MUST invoke retirePeer outside Hub.mu.
+func retirePeer(peer PeerSink, routeID, reason string) {
+	if peer == nil {
+		return
+	}
+	_ = peer.SendRelayFrame(protocol.RelayEnvelope{
+		SchemaVersion: protocol.SchemaVersion,
+		Type:          protocol.RelayFramePeerGone,
+		RouteID:       routeID,
+	})
+	if closer, ok := peer.(PeerCloser); ok {
+		_ = closer.ClosePeer(reason)
+		return
+	}
+	if closer, ok := peer.(io.Closer); ok {
+		_ = closer.Close()
+	}
+}
+
 // Bind attaches peer to routeID under role (host or client). When both sides
 // are present, both receive a RelayFrameReady notification to start E2EE key agreement.
 func (h *Hub) Bind(routeID string, role protocol.RelayRole, peer PeerSink) error {
@@ -62,54 +90,100 @@ func (h *Hub) Bind(routeID string, role protocol.RelayRole, peer PeerSink) error
 			nil,
 		)
 	}
+	if role != protocol.RelayRoleHost && role != protocol.RelayRoleClient {
+		return protocol.NewRPCError(
+			protocol.CodeInvalidParams,
+			protocol.ErrInvalidParams,
+			"unknown relay role",
+			nil,
+		)
+	}
 
 	h.mu.Lock()
 	slot, exists := h.routes[routeID]
-	if !exists {
-		if role != protocol.RelayRoleHost {
-			h.mu.Unlock()
-			return protocol.NewRPCError(
-				protocol.CodeRelayError,
-				protocol.ErrRelayRouteNotFound,
-				"relay route does not have an active host",
-				map[string]any{"route_id": routeID},
-			)
-		}
-		if len(h.routes) >= h.maxRoutes {
-			h.mu.Unlock()
-			return errors.New("relay: max active routes reached")
-		}
-		slot = &routeSlot{}
-		h.routes[routeID] = slot
-	}
 
-	switch role {
-	case protocol.RelayRoleHost:
+	if role == protocol.RelayRoleHost {
+		if !exists {
+			if len(h.routes) >= h.maxRoutes {
+				h.mu.Unlock()
+				return errors.New("relay: max active routes reached")
+			}
+			h.routes[routeID] = &routeSlot{host: peer}
+			h.mu.Unlock()
+			return nil
+		}
+		if slot.host == peer {
+			h.mu.Unlock()
+			return nil
+		}
+		oldHost := slot.host
+		oldClient := slot.client
 		slot.host = peer
-	case protocol.RelayRoleClient:
-		slot.client = peer
-	default:
+		slot.client = nil
+		slot.paired = false
 		h.mu.Unlock()
-		return protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "unknown relay role", nil)
+
+		retirePeer(oldHost, routeID, "host superseded")
+		retirePeer(oldClient, routeID, "host superseded")
+		return nil
 	}
 
+	if !exists || slot.host == nil {
+		h.mu.Unlock()
+		return protocol.NewRPCError(
+			protocol.CodeRelayError,
+			protocol.ErrRelayRouteNotFound,
+			"relay route does not have an active host",
+			map[string]any{"route_id": routeID},
+		)
+	}
+	if slot.client == peer {
+		h.mu.Unlock()
+		return nil
+	}
+	if slot.client != nil || slot.paired {
+		oldClient := slot.client
+		oldHost := slot.host
+		slot.client = nil
+		slot.host = nil
+		slot.paired = false
+		delete(h.routes, routeID)
+		h.mu.Unlock()
+
+		retirePeer(oldClient, routeID, "client superseded")
+		retirePeer(oldHost, routeID, "client superseded")
+		return protocol.NewRPCError(
+			protocol.CodeRelayError,
+			protocol.ErrRelayRouteNotFound,
+			"relay session superseded; awaiting fresh host bind",
+			map[string]any{"route_id": routeID},
+		)
+	}
+
+	slot.client = peer
+	slot.paired = true
 	readyHost, readyClient := slot.host, slot.client
 	h.mu.Unlock()
 
-	if readyHost != nil && readyClient != nil {
-		ready := protocol.RelayEnvelope{
-			SchemaVersion: protocol.SchemaVersion,
-			Type:          protocol.RelayFrameReady,
-			RouteID:       routeID,
-		}
-		_ = readyHost.SendRelayFrame(ready)
-		_ = readyClient.SendRelayFrame(ready)
+	ready := protocol.RelayEnvelope{
+		SchemaVersion: protocol.SchemaVersion,
+		Type:          protocol.RelayFrameReady,
+		RouteID:       routeID,
 	}
+	_ = readyHost.SendRelayFrame(ready)
+	_ = readyClient.SendRelayFrame(ready)
 	return nil
 }
 
 // ForwardCiphertext blindly forwards an AEAD ciphertext frame from senderRole to its peer.
 func (h *Hub) ForwardCiphertext(senderRole protocol.RelayRole, env protocol.RelayEnvelope) error {
+	return h.ForwardCiphertextFrom(senderRole, nil, env)
+}
+
+// ForwardCiphertextFrom blindly forwards an AEAD ciphertext frame from senderRole
+// to its peer after verifying (when sender != nil) that sender is still the active
+// binding for senderRole on env.RouteID.
+func (h *Hub) ForwardCiphertextFrom(senderRole protocol.RelayRole, sender PeerSink, env protocol.RelayEnvelope) error {
 	if env.Type != protocol.RelayFrameCiphertext || env.Ciphertext == "" {
 		return protocol.NewRPCError(
 			protocol.CodePolicyViolation,
@@ -122,14 +196,45 @@ func (h *Hub) ForwardCiphertext(senderRole protocol.RelayRole, env protocol.Rela
 	h.mu.RLock()
 	slot := h.routes[env.RouteID]
 	var dst PeerSink
+	superseded := false
 	if slot != nil {
-		if senderRole == protocol.RelayRoleHost {
-			dst = slot.client
-		} else {
-			dst = slot.host
+		if sender != nil {
+			switch senderRole {
+			case protocol.RelayRoleHost:
+				if slot.host != sender {
+					superseded = true
+				}
+			case protocol.RelayRoleClient:
+				if slot.client != sender {
+					superseded = true
+				}
+			default:
+				superseded = true
+			}
 		}
+		if !superseded {
+			if senderRole == protocol.RelayRoleHost {
+				dst = slot.client
+			} else if senderRole == protocol.RelayRoleClient {
+				dst = slot.host
+			}
+		}
+	} else if sender != nil {
+		superseded = true
 	}
 	h.mu.RUnlock()
+
+	if superseded {
+		return protocol.NewRPCError(
+			protocol.CodeRelayError,
+			protocol.ErrRelayRouteNotFound,
+			"relay peer binding superseded",
+			map[string]any{
+				"route_id":   env.RouteID,
+				"superseded": true,
+			},
+		)
+	}
 
 	if dst == nil {
 		return protocol.NewRPCError(
@@ -162,6 +267,8 @@ func (h *Hub) unbindPeer(routeID string, role protocol.RelayRole, expected PeerS
 		}
 		slot.host = nil
 		survivor = slot.client
+		slot.client = nil
+		slot.paired = false
 		delete(h.routes, routeID)
 	} else {
 		if expected != nil && slot.client != expected {
@@ -170,6 +277,11 @@ func (h *Hub) unbindPeer(routeID string, role protocol.RelayRole, expected PeerS
 		}
 		slot.client = nil
 		survivor = slot.host
+		if slot.paired {
+			slot.host = nil
+			slot.paired = false
+			delete(h.routes, routeID)
+		}
 	}
 	h.mu.Unlock()
 

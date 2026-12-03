@@ -15,6 +15,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
@@ -78,9 +79,15 @@ func (d *SSHDialer) Dial(ctx context.Context, cfg EndpointConfig) (Stream, error
 		return nil, err
 	}
 
-	authMethods, err := d.loadAuthMethods()
+	authMethods, closeAuth, err := d.loadAuthMethods()
 	if err != nil {
+		if closeAuth != nil {
+			closeAuth()
+		}
 		return nil, err
+	}
+	if closeAuth != nil {
+		defer closeAuth()
 	}
 	if len(authMethods) == 0 {
 		return nil, protocol.NewRPCError(
@@ -116,6 +123,9 @@ func (d *SSHDialer) Dial(ctx context.Context, cfg EndpointConfig) (Stream, error
 		_ = rawConn.SetDeadline(deadline)
 	}
 	c, chans, reqs, err := ssh.NewClientConn(rawConn, parsed.sshHostPort, sshCfg)
+	if closeAuth != nil {
+		closeAuth()
+	}
 	_ = rawConn.SetDeadline(time.Time{})
 	if err != nil {
 		_ = rawConn.Close()
@@ -248,14 +258,14 @@ func parseSSHEndpoint(rawAddr, fallbackRemoteWS string) (parsedSSHTarget, error)
 	}, nil
 }
 
-func (d *SSHDialer) loadAuthMethods() ([]ssh.AuthMethod, error) {
+func (d *SSHDialer) loadAuthMethods() ([]ssh.AuthMethod, func(), error) {
 	var methods []ssh.AuthMethod
 	var signers []ssh.Signer
 
 	if len(d.opts.PrivateKeyPEM) > 0 {
 		signer, err := ssh.ParsePrivateKey(d.opts.PrivateKeyPEM)
 		if err != nil {
-			return nil, protocol.NewRPCError(protocol.CodeUnauthorized, protocol.ErrUnauthorized, fmt.Sprintf("parse SSH private key PEM: %v", err), nil)
+			return nil, nil, protocol.NewRPCError(protocol.CodeUnauthorized, protocol.ErrUnauthorized, fmt.Sprintf("parse SSH private key PEM: %v", err), nil)
 		}
 		signers = append(signers, signer)
 	}
@@ -263,11 +273,11 @@ func (d *SSHDialer) loadAuthMethods() ([]ssh.AuthMethod, error) {
 	if strings.TrimSpace(d.opts.PrivateKeyPath) != "" {
 		pemBytes, err := os.ReadFile(filepath.Clean(d.opts.PrivateKeyPath))
 		if err != nil {
-			return nil, protocol.NewRPCError(protocol.CodeUnauthorized, protocol.ErrUnauthorized, fmt.Sprintf("read SSH private key %q: %v", d.opts.PrivateKeyPath, err), nil)
+			return nil, nil, protocol.NewRPCError(protocol.CodeUnauthorized, protocol.ErrUnauthorized, fmt.Sprintf("read SSH private key %q: %v", d.opts.PrivateKeyPath, err), nil)
 		}
 		signer, err := ssh.ParsePrivateKey(pemBytes)
 		if err != nil {
-			return nil, protocol.NewRPCError(protocol.CodeUnauthorized, protocol.ErrUnauthorized, fmt.Sprintf("parse SSH private key %q: %v", d.opts.PrivateKeyPath, err), nil)
+			return nil, nil, protocol.NewRPCError(protocol.CodeUnauthorized, protocol.ErrUnauthorized, fmt.Sprintf("parse SSH private key %q: %v", d.opts.PrivateKeyPath, err), nil)
 		}
 		signers = append(signers, signer)
 	}
@@ -276,14 +286,18 @@ func (d *SSHDialer) loadAuthMethods() ([]ssh.AuthMethod, error) {
 		methods = append(methods, ssh.PublicKeys(signers...))
 	}
 
-	// Best-effort SSH_AUTH_SOCK support when present.
+	// Best-effort SSH_AUTH_SOCK support when present. Keep the agent socket open
+	// until ssh.NewClientConn completes signing during handshake.
+	var agentConn net.Conn
 	if sock := strings.TrimSpace(os.Getenv("SSH_AUTH_SOCK")); sock != "" {
-		if agentConn, err := net.DialTimeout("unix", sock, 2*time.Second); err == nil {
-			ag := agent.NewClient(agentConn)
+		if conn, err := net.DialTimeout("unix", sock, 2*time.Second); err == nil {
+			ag := agent.NewClient(conn)
 			if agentSigners, sErr := ag.Signers(); sErr == nil && len(agentSigners) > 0 {
 				methods = append(methods, ssh.PublicKeys(agentSigners...))
+				agentConn = conn
+			} else {
+				_ = conn.Close()
 			}
-			_ = agentConn.Close()
 		}
 	}
 
@@ -299,7 +313,16 @@ func (d *SSHDialer) loadAuthMethods() ([]ssh.AuthMethod, error) {
 		}
 	}
 
-	return methods, nil
+	var closeOnce sync.Once
+	closeAuth := func() {
+		closeOnce.Do(func() {
+			if agentConn != nil {
+				_ = agentConn.Close()
+			}
+		})
+	}
+
+	return methods, closeAuth, nil
 }
 
 func (d *SSHDialer) buildHostKeyCallback(displayHost, cfgPin string, outErr **protocol.RPCError) ssh.HostKeyCallback {
@@ -409,44 +432,78 @@ func normalizeSSHKeyFingerprint(fp string) (string, bool) {
 	return "", false
 }
 
-func keepAliveLoop(ctx context.Context, sshClient *ssh.Client, wsConn *websocket.Conn, interval time.Duration, maxMiss int) {
+type sshKeepAliveSender interface {
+	SendRequest(name string, wantReply bool, payload []byte) (bool, []byte, error)
+	Close() error
+}
+
+type closeNowConn interface {
+	CloseNow() error
+}
+
+func keepAliveLoop(ctx context.Context, sshClient sshKeepAliveSender, wsConn closeNowConn, interval time.Duration, maxMiss int) {
+	if sshClient == nil {
+		return
+	}
+	if interval <= 0 {
+		interval = defaultKeepAliveInterval
+	}
+	if maxMiss <= 0 {
+		maxMiss = defaultKeepAliveMaxMiss
+	}
+
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
+	var inFlight chan error
 	missed := 0
+
+	closeAll := func() {
+		if wsConn != nil {
+			_ = wsConn.CloseNow()
+		}
+		_ = sshClient.Close()
+	}
+
 	for {
+		if ctx.Err() != nil {
+			return
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
-			errCh := make(chan error, 1)
-			go func() {
-				_, _, reqErr := sshClient.SendRequest("keepalive@openssh.com", true, nil)
-				errCh <- reqErr
-			}()
 
-			probeTimer := time.NewTimer(interval)
-			var probeErr error
-			select {
-			case <-ctx.Done():
-				probeTimer.Stop()
-				return
-			case probeErr = <-errCh:
-				probeTimer.Stop()
-			case <-probeTimer.C:
-				probeErr = errors.New("ssh keepalive timeout")
-			}
-
-			if probeErr == nil {
+		case err := <-inFlight:
+			inFlight = nil
+			if err == nil {
 				missed = 0
 				continue
 			}
 			missed++
 			if missed >= maxMiss {
-				_ = wsConn.CloseNow()
-				_ = sshClient.Close()
+				closeAll()
 				return
 			}
+
+		case <-ticker.C:
+			if ctx.Err() != nil {
+				return
+			}
+			if inFlight != nil {
+				missed++
+				if missed >= maxMiss {
+					closeAll()
+					return
+				}
+				continue
+			}
+
+			ch := make(chan error, 1)
+			inFlight = ch
+			go func() {
+				_, _, reqErr := sshClient.SendRequest("keepalive@openssh.com", true, nil)
+				ch <- reqErr
+			}()
 		}
 	}
 }

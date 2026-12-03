@@ -210,7 +210,9 @@ func (c *PTYConn) Close() error {
 		}
 		if c.rpcConn != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			_ = c.rpcConn.Call(ctx, protocol.MethodPTYClose, map[string]any{"pty_id": c.ptyID}, nil)
+			if err := c.rpcConn.Call(ctx, protocol.MethodPTYClose, map[string]any{"pty_id": c.ptyID}, nil); err != nil {
+				errs = append(errs, err)
+			}
 			cancel()
 		}
 		c.closeErr = errors.Join(errs...)

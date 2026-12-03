@@ -332,3 +332,143 @@ func TestRelayE2EETamperReplayAndReflectionRejection(t *testing.T) {
 		runAttack(t, attackReflectToSender)
 	})
 }
+
+func TestRelayHostListenerContinuesAfterHandshakeFailure(t *testing.T) {
+	hostID, err := transport.GenerateX25519Identity()
+	if err != nil {
+		t.Fatalf("GenerateX25519Identity(host): %v", err)
+	}
+	wrongHostID, err := transport.GenerateX25519Identity()
+	if err != nil {
+		t.Fatalf("GenerateX25519Identity(wrong): %v", err)
+	}
+
+	// Invalid static config must return immediately without looping.
+	badListener := transport.NewRelayHostListener("", hostID, nil)
+	if err := badListener.Serve(context.Background()); err == nil {
+		t.Fatal("expected Serve to reject empty relay URL immediately")
+	} else {
+		var rpcErr *protocol.RPCError
+		if !errors.As(err, &rpcErr) || rpcErr.ErrorCode != protocol.ErrInvalidParams {
+			t.Fatalf("expected ErrInvalidParams for bad config, got %v", err)
+		}
+	}
+
+	hub := relay.NewHub(32)
+	relaySrv := httptest.NewServer(relay.NewWSHandler(hub))
+	defer relaySrv.Close()
+	relayWSURL := "ws" + strings.TrimPrefix(relaySrv.URL, "http")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+
+	listenerCtx, stopListener := context.WithCancel(ctx)
+	defer stopListener()
+
+	listener := transport.NewRelayHostListener(relayWSURL, hostID, func(sCtx context.Context, s transport.Stream) {
+		for {
+			msg, rErr := s.ReadFrame(sCtx)
+			if rErr != nil {
+				return
+			}
+			if wErr := s.WriteFrame(sCtx, append([]byte("recovered:"), msg...)); wErr != nil {
+				return
+			}
+		}
+	})
+
+	serveErrCh := make(chan error, 1)
+	go func() {
+		serveErrCh <- listener.Serve(listenerCtx)
+	}()
+
+	waitForActiveRoutes := func(want int) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for hub.ActiveRoutes() != want && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if hub.ActiveRoutes() != want {
+			t.Fatalf("expected %d active route(s), got %d", want, hub.ActiveRoutes())
+		}
+	}
+
+	waitForActiveRoutes(1)
+
+	// 1. First client presents wrong pinned host key -> handshake fails on both sides.
+	dialer := transport.NewRelayDialer()
+	_, err = dialer.Dial(ctx, transport.EndpointConfig{
+		HostID:      "devbox",
+		PrimaryMode: protocol.TransportRelay,
+		RelayFallback: &protocol.RelayEndpoint{
+			RelayURL:            relayWSURL,
+			RouteID:             hostID.RouteID,
+			HostPublicKeyX25519: wrongHostID.PublicKeyX25519,
+		},
+	})
+	var rpcErr *protocol.RPCError
+	if !errors.As(err, &rpcErr) || rpcErr.ErrorCode != protocol.ErrRelayE2EEAuthFailed {
+		t.Fatalf("expected ErrRelayE2EEAuthFailed on first attempt, got %v", err)
+	}
+
+	// Ensure listener did NOT exit after handshake failure and let Serve complete
+	// its backoff + fresh host bind before dialing the second valid client.
+	select {
+	case serveErr := <-serveErrCh:
+		t.Fatalf("RelayHostListener.Serve exited unexpectedly after handshake failure: %v", serveErr)
+	default:
+	}
+
+	// 2. Second attempt with valid host public key connects and exchanges RPC frames cleanly.
+	var stream transport.Stream
+	rebindDeadline := time.Now().Add(2 * time.Second)
+	for {
+		select {
+		case serveErr := <-serveErrCh:
+			t.Fatalf("RelayHostListener.Serve exited unexpectedly while rebinding: %v", serveErr)
+		default:
+		}
+		stream, err = dialer.Dial(ctx, transport.EndpointConfig{
+			HostID:      "devbox",
+			PrimaryMode: protocol.TransportRelay,
+			RelayFallback: &protocol.RelayEndpoint{
+				RelayURL:            relayWSURL,
+				RouteID:             hostID.RouteID,
+				HostPublicKeyX25519: hostID.PublicKeyX25519,
+			},
+		})
+		if err == nil {
+			break
+		}
+		var dialRPCErr *protocol.RPCError
+		if errors.As(err, &dialRPCErr) && dialRPCErr.ErrorCode == protocol.ErrRelayRouteNotFound && time.Now().Before(rebindDeadline) {
+			time.Sleep(20 * time.Millisecond)
+			continue
+		}
+		t.Fatalf("second valid Dial after failed handshake failed: %v", err)
+	}
+
+	payload := []byte(`{"jsonrpc":"2.0","id":42,"method":"daemon.ping"}`)
+	if err := stream.WriteFrame(ctx, payload); err != nil {
+		t.Fatalf("WriteFrame: %v", err)
+	}
+	reply, err := stream.ReadFrame(ctx)
+	if err != nil {
+		t.Fatalf("ReadFrame: %v", err)
+	}
+	if string(reply) != "recovered:"+string(payload) {
+		t.Fatalf("unexpected reply %q", string(reply))
+	}
+	_ = stream.Close()
+
+	// Cancel listener context -> Serve must return nil.
+	stopListener()
+	select {
+	case serveErr := <-serveErrCh:
+		if serveErr != nil {
+			t.Fatalf("expected nil from Serve on ctx cancel, got %v", serveErr)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for RelayHostListener.Serve to exit on ctx cancel")
+	}
+}

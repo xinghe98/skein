@@ -562,6 +562,30 @@ func (s *Store) ArchiveSession(ctx context.Context, sessionID string, archived b
 	return nil
 }
 
+// DeleteSession removes an unconfirmed or rolled-back session row along with its
+// session-scoped memories and cascaded session_events inside a single write transaction.
+func (s *Store) DeleteSession(ctx context.Context, sessionID string) error {
+	if strings.TrimSpace(sessionID) == "" {
+		return protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "session_id is required", nil)
+	}
+	tx, err := s.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: begin delete session tx %q: %w", sessionID, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, "DELETE FROM session_memories WHERE session_id = ?", sessionID); err != nil {
+		return fmt.Errorf("store: delete session memories %q: %w", sessionID, err)
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM sessions WHERE id = ?", sessionID); err != nil {
+		return fmt.Errorf("store: delete session %q: %w", sessionID, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: commit delete session %q: %w", sessionID, err)
+	}
+	return nil
+}
+
 // GetSession retrieves a full Session entity by ID.
 func (s *Store) GetSession(ctx context.Context, sessionID string) (protocol.Session, error) {
 	var sess protocol.Session
