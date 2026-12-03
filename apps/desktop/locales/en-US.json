@@ -27,7 +27,12 @@
       "deletions": { "type": "int" }
     }
   },
-  "headerOpenEditor": "nvim",
+  "headerOpenEditor": "Open in {editor}",
+  "@headerOpenEditor": {
+    "placeholders": {
+      "editor": { "type": "String" }
+    }
+  },
   "headerToggleSidebar": "Toggle sidebar",
   "headerToggleTerminal": "Toggle terminal drawer",
   "headerToggleRightPanel": "Toggle review panel",
@@ -180,10 +185,9 @@
       "reason": { "type": "String" }
     }
   },
-  "statusBarLeft": "{mode} · preset: {preset} · ctx: {context}",
+  "statusBarLeft": "preset: {preset} · ctx: {context}",
   "@statusBarLeft": {
     "placeholders": {
-      "mode": { "type": "String" },
       "preset": { "type": "String" },
       "context": { "type": "String" }
     }
@@ -287,7 +291,7 @@
   "pickerTabActions": "Actions",
   "pickerTabHosts": "Hosts",
   "pickerExecuteAction": "Execute Action",
-  "pickerSelectHint": "↵ Select · ↑↓ Navigate · Esc Close",
+  "pickerSelectHint": "↵ Select · ↑↓/C-n/p Navigate · Tab Category · Esc Close",
   "commandBarPlaceholder": "Enter :command or action ID (e.g. :theme Everforest, :hosts, picker.open)…",
   "commandUnknown": "Unknown command: {cmd}",
   "@commandUnknown": {
@@ -295,10 +299,11 @@
       "cmd": { "type": "String" }
     }
   },
-  "flashPrompt": "⚡ Flash Jump — type target letters (query: \"{query}\") · Esc cancel",
+  "flashPrompt": "⚡ Flash Jump — type target letters (query: \"{query}\" · {count, plural, =0 {0 matches} one {# match} other {# matches}}) · Esc cancel",
   "@flashPrompt": {
     "placeholders": {
-      "query": { "type": "String" }
+      "query": { "type": "String" },
+      "count": { "type": "int" }
     }
   },
   "whichKeyTitle": "which-key · {seq}",
@@ -404,5 +409,107 @@
   "hostPhaseConnectingSSH": "connecting_ssh",
   "hostPhaseConnectingLocal": "connecting_local",
   "hostPhaseDisconnected": "disconnected",
-  "copyLabel": "Copy"
+  "copyLabel": "Copy",
+  "remoteCopyBundleJSON": "Copy Bundle JSON",
+  "copiedFeedback": "✓ Copied",
+  "remoteBundleShortCodeHint": "That looks like a one-time code (SKN-...). Paste the full PairingBundle JSON or scan the QR code.",
+  "remotePairingExpiredBadge": "EXPIRED",
+  "remotePairingPreviewBadge": "Offline Preview",
+  "remoteHostDisconnectedErr": "Host is not connected. Connect to the live daemon before generating a pairing code.",
+  "remoteReconnectAction": "↻ Reconnect",
+  "remoteRevokedBadge": "Revoked",
+  "remoteHostConnectLabel": "Connect {host}",
+  "@remoteHostConnectLabel": {
+    "placeholders": {
+      "host": { "type": "String" }
+    }
+  },
+  "remoteHostDisconnectLabel": "Disconnect {host}",
+  "@remoteHostDisconnectLabel": {
+    "placeholders": {
+      "host": { "type": "String" }
+    }
+  },
+  "remoteRevokeDeviceLabel": "Revoke {device}",
+  "@remoteRevokeDeviceLabel": {
+    "placeholders": {
+      "device": { "type": "String" }
+    }
+  },
+  "emptyWorkspaceTitle": "No projects opened on {host} yet.",
+  "@emptyWorkspaceTitle": {
+    "placeholders": {
+      "host": { "type": "String" }
+    }
+  },
+  "emptyWorkspacePlaceholder": "Enter repository path to open (e.g. /path/to/repo)…",
+  "emptyWorkspaceOpenProject": "Open Project",
+  "composerSteer": "Steer",
+  "composerSteeredBadge": "↳ Steer",
+  "tooltipUnsupportedModelSwitch": "This harness does not support switching models.",
+  "tooltipUnsupportedFork": "This harness does not support session forking.",
+  "tooltipUnsupportedCancel": "This harness does not support cancelling an active turn.",
+  "tooltipUnsupportedSteer": "This harness does not support mid-turn steering; wait for the turn to complete.",
+  "tooltipSyncingBlocked": "Syncing missed events; approvals are temporarily locked.",
+  "optimisticDismiss": "Dismiss",
+  "commitMerging": "Merging…",
+  "diffSendingNotes": "Sending…",
+  "terminalCloseLabel": "Close terminal drawer",
+  "themeNotFound": "Unknown theme: {name}",
+  "@themeNotFound": {
+    "placeholders": {
+      "name": { "type": "String" }
+    }
+  },
+  "diagCounter": "{current}/{total}",
+  "@diagCounter": {
+    "placeholders": {
+      "current": { "type": "int" },
+      "total": { "type": "int" }
+    }
+  },
+  "diagPrevLabel": "Previous diagnostic",
+  "diagNextLabel": "Next diagnostic",
+  "sessionErrorTitle": "Session error",
+  "toolCallRunning": "running",
+  "toolCallDone": "done",
+  "toolCallFailed": "failed",
+  "roleUserLabel": "USER",
+  "roleAssistantLabel": "ASSISTANT",
+  "roleSystemLabel": "SYSTEM",
+  "statusIdle": "idle",
+  "statusRunning": "running",
+  "statusWaitingApproval": "waiting approval",
+  "statusError": "error",
+  "toastDismissLabel": "Dismiss notification",
+  "actionDescModeNormal": "Return to NORMAL modal state",
+  "actionDescModeInsert": "Enter INSERT mode in composer",
+  "actionDescModeTerminal": "Focus Ghostty PTY drawer",
+  "actionDescPaneLeft": "Focus left pane",
+  "actionDescPaneDown": "Focus bottom drawer",
+  "actionDescPaneUp": "Focus chat timeline",
+  "actionDescPaneRight": "Focus right pane",
+  "actionDescToggleSidebar": "Toggle left sidebar",
+  "actionDescToggleTerminal": "Toggle terminal",
+  "actionDescToggleRightPanel": "Toggle right panel",
+  "actionDescPickerOpen": "Open dual-column fuzzy picker",
+  "actionDescCommandOpen": "Open command bar",
+  "actionDescFlashStart": "Start Flash jump overlay",
+  "actionDescCycleTheme": "Cycle built-in and custom themes",
+  "actionDescToggleLocale": "Toggle zh-CN and en-US locales",
+  "actionDescTogglePreset": "Toggle qwerty-hjkl and colemak-neui presets",
+  "actionDescNewThread": "Create a new thread in active project",
+  "actionDescRemoteHosts": "Open Remote Hosts & Zero-Telemetry Pairing",
+  "actionDescOpenEditor": "Open active file in configured $EDITOR",
+  "actionDescForkSession": "Fork active session thread",
+  "actionDescToggleFold": "Toggle thought fold in active timeline message",
+  "actionDescToggleCommit": "Toggle linear merge commit popover",
+  "actionDescDiffAddNote": "Add inline review note to active diff line",
+  "actionDescDiffSendNotes": "Send all inline diff notes to agent",
+  "actionDescDiffKeepHunk": "Keep/apply active diff hunk",
+  "actionDescDiffRevertHunk": "Revert active diff hunk",
+  "actionDescApprovalOnce": "Approve pending request once",
+  "actionDescApprovalSession": "Approve for session",
+  "actionDescApprovalDeny": "Deny pending request",
+  "actionDescToggleIME": "Toggle per-session composer IME memory"
 }

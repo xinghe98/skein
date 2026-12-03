@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/xinghe98/skein/apps/desktop/internal/gui"
@@ -1072,11 +1073,35 @@ func (h *guiMockHandle) Close() error { return nil }
 type guiMockSyncServer struct {
 	initialEvents     bool
 	restrictedCaps    bool
+	emptyWorkspace    bool
+	runningTurn       bool
+	steerDisabled     bool
 	replayGate        chan struct{}
 	blockReplay       atomic.Bool
 	serverSeq         atomic.Uint64
 	dropNextTurnStart *atomic.Bool
 	onTurnStart       func(clientMsgID string)
+
+	streamMu  sync.Mutex
+	activeSrv *pipeJSONStream
+}
+
+func (m *guiMockSyncServer) PushEvent(ev protocol.EventEnvelope) {
+	m.streamMu.Lock()
+	srv := m.activeSrv
+	m.streamMu.Unlock()
+	if srv == nil {
+		return
+	}
+	notif, err := protocol.NewNotification(protocol.NotifyEvent, ev)
+	if err != nil {
+		return
+	}
+	raw, err := json.Marshal(notif)
+	if err != nil {
+		return
+	}
+	_ = srv.WriteFrame(context.Background(), raw)
 }
 
 func (m *guiMockSyncServer) Mode() protocol.TransportMode { return protocol.TransportLocal }
@@ -1138,16 +1163,31 @@ func (m *guiMockSyncServer) serve(s *pipeJSONStream) {
 				HasMore:    false,
 			})
 		case protocol.MethodEventsSubscribe:
+			m.streamMu.Lock()
+			m.activeSrv = srvIfStream(s)
+			m.streamMu.Unlock()
 			sendOK(map[string]any{"subscribed": true})
 		case protocol.MethodProjectList:
+			if m.emptyWorkspace {
+				sendOK([]protocol.Project{})
+				continue
+			}
 			sendOK([]protocol.Project{{ID: "proj-sync", HostID: "host-sync", Name: "syncproj", DefaultBranch: "main"}})
 		case protocol.MethodSessionList:
+			if m.emptyWorkspace {
+				sendOK([]protocol.Session{})
+				continue
+			}
 			caps := protocol.Capabilities{
-				CanSteer:            !m.restrictedCaps,
+				CanSteer:            !m.restrictedCaps && !m.steerDisabled,
 				CanFork:             !m.restrictedCaps,
 				SupportsApprovals:   true,
 				SupportsModelSwitch: !m.restrictedCaps,
 				SupportsCancel:      !m.restrictedCaps,
+			}
+			st := protocol.SessionWaitingApproval
+			if m.runningTurn {
+				st = protocol.SessionRunning
 			}
 			sendOK([]protocol.Session{{
 				ID:           "sess-sync",
@@ -1156,10 +1196,14 @@ func (m *guiMockSyncServer) serve(s *pipeJSONStream) {
 				Title:        "Sync Lockout Session",
 				Harness:      protocol.HarnessCodex,
 				AccessMode:   protocol.AccessAsk,
-				Status:       protocol.SessionWaitingApproval,
+				Status:       st,
 				Capabilities: caps,
 			}})
 		case protocol.MethodApprovalList:
+			if m.emptyWorkspace || m.runningTurn {
+				sendOK([]protocol.ApprovalRequest{})
+				continue
+			}
 			sendOK([]protocol.ApprovalRequest{{
 				ApprovalID: "appr-sync-1",
 				SessionID:  "sess-sync",
@@ -1214,8 +1258,496 @@ func (p *pipeJSONStream) WriteFrame(_ context.Context, frame []byte) error {
 	return err
 }
 
+func srvIfStream(s *pipeJSONStream) *pipeJSONStream { return s }
+
 func (p *pipeJSONStream) Close() error {
 	_ = p.r.Close()
 	return p.w.Close()
+}
+
+// -----------------------------------------------------------------------------
+// Audit Regression Tests (P0 / P1 / P2 UI/UX Closure)
+// -----------------------------------------------------------------------------
+
+func TestPickerFocusPreservationTabsKeyboardUTF8AndAlwaysOffIME(t *testing.T) {
+	homeDir := t.TempDir()
+	themesDir := filepath.Join(homeDir, "themes")
+	if err := os.MkdirAll(themesDir, 0o700); err != nil {
+		t.Fatalf("mkdir themes: %v", err)
+	}
+	cfgPath := filepath.Join(homeDir, "config.toml")
+	kmPath := filepath.Join(homeDir, "keymap.toml")
+
+	// Valid config.toml & keymap.toml with always_off + uppercase category, plus 2 invalid theme files for 1/2 diagnostics.
+	if err := os.WriteFile(cfgPath, []byte(`
+language = "en-US"
+ime_mode = "always_off"
+statusbar = "minimal"
+`), 0o600); err != nil {
+		t.Fatalf("write config.toml: %v", err)
+	}
+	if err := os.WriteFile(kmPath, []byte(`
+preset = "qwerty-hjkl"
+leader = "<Space>"
+
+[[bind]]
+mode = "NORMAL"
+context = "global"
+keys = "<Leader>pf"
+action = "picker.open"
+args = { category = "Files" }
+`), 0o600); err != nil {
+		t.Fatalf("write keymap.toml: %v", err)
+	}
+	for _, name := range []string{"bad1.toml", "bad2.toml"} {
+		if err := os.WriteFile(filepath.Join(themesDir, name), []byte("name = \""+name+"\"\naccent = \"not-a-hex\"\n"), 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+
+	app := gui.New(gui.Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+		HomeDir:       homeDir,
+	})
+	defer app.Close()
+
+	tt := ui.NewTester(app.View, 1380, 860)
+
+	// 1. P2-2: Multi-error diagnostic paging (1/2 -> 2/2) + basename truncation.
+	if !tt.HasText("1/2") || !tt.HasText("bad1.toml") {
+		t.Fatalf("expected multi-diagnostic counter 1/2 for bad1.toml; texts=%v", tt.Texts())
+	}
+	if err := tt.Click(">"); err != nil {
+		t.Fatalf("click next diagnostic: %v", err)
+	}
+	if !tt.HasText("2/2") || !tt.HasText("bad2.toml") {
+		t.Fatalf("expected second diagnostic bad2.toml at 2/2; texts=%v", tt.Texts())
+	}
+
+	// 2. P2-5: ime_mode = "always_off" keeps SessionIME disabled on newly opened threads.
+	tt.Type("i")
+	if app.Vim().Mode() != vim.ModeInsert || app.Vim().InputMethodEnabled() {
+		t.Fatalf("expected INSERT with IME disabled under always_off, mode=%s ime=%v",
+			app.Vim().Mode(), app.Vim().InputMethodEnabled())
+	}
+	tt.Key(0, ui.KeyEscape)
+
+	// 3. P0-10: Uppercase args.category = "Files" normalizes cleanly via <Leader>pf.
+	tt.Type(" pf")
+	if app.Vim().Mode() != vim.ModePicker {
+		t.Fatalf("expected ModePicker after <Leader>pf, got %s", app.Vim().Mode())
+	}
+	if !tt.HasText("internal/transport/ssh.go") {
+		t.Fatalf("expected Files category populated from uppercase args.category=\"Files\"; texts=%v", tt.Texts())
+	}
+
+	// Verify A11y RoleTabList / RoleListBox / RoleOption(Checked=true).
+	if _, ok := tt.AccessByRole(ui.RoleTabList, ""); !ok {
+		// Find any RoleTab / RoleListBox in tree.
+		var hasTab, hasListBox, hasCheckedOpt bool
+		for _, acc := range tt.AccessAll() {
+			switch acc.Role {
+			case ui.RoleTab:
+				hasTab = true
+			case ui.RoleListBox:
+				hasListBox = true
+			case ui.RoleOption:
+				if acc.Checked {
+					hasCheckedOpt = true
+				}
+			}
+		}
+		if !hasTab || !hasListBox || !hasCheckedOpt {
+			t.Fatalf("picker A11y missing RoleTab/RoleListBox/Checked option: tab=%v list=%v checked=%v",
+				hasTab, hasListBox, hasCheckedOpt)
+		}
+	}
+
+	// P0-1: Pressing Enter on a File must land in NORMAL/CtxDiff (NOT overwritten to CtxChat).
+	tt.Key(0, ui.KeyEnter)
+	if app.Vim().Mode() != vim.ModeNormal || app.Vim().Context() != vim.CtxDiff {
+		t.Fatalf("expected Picker File selection to land in NORMAL/CtxDiff, got mode=%s ctx=%s",
+			app.Vim().Mode(), app.Vim().Context())
+	}
+
+	// 4. P2-4 & P0-1: Open Picker via Cmd+P, cycle tabs via Tab / Shift+Tab, navigate via Ctrl+N/P, execute mode.insert.
+	tt.Key(ui.Cmd, ui.KeyP)
+	if app.Vim().Mode() != vim.ModePicker {
+		t.Fatalf("expected ModePicker on Cmd+P, got %s", app.Vim().Mode())
+	}
+	tt.Key(0, ui.KeyTab) // All -> Threads
+	if !tt.HasText("SSH keepalive & Ed25519 pinning") {
+		t.Fatalf("expected Threads tab after Tab; texts=%v", tt.Texts())
+	}
+	tt.Key(0, ui.KeyTab) // Threads -> Files
+	tt.Key(0, ui.KeyTab) // Files -> Actions
+	if !tt.HasText("app.cycle_theme") {
+		t.Fatalf("expected Actions tab after Tab cycling; texts=%v", tt.Texts())
+	}
+	tt.Type("mode.insert")
+	if !tt.HasText("mode.insert") {
+		t.Fatalf("expected filtered mode.insert row in Actions; texts=%v", tt.Texts())
+	}
+	tt.Key(0, ui.KeyEnter)
+	if app.Vim().Mode() != vim.ModeInsert || app.Vim().Context() != vim.CtxComposer {
+		t.Fatalf("expected Picker executing mode.insert to preserve ModeInsert/CtxComposer, got mode=%s ctx=%s",
+			app.Vim().Mode(), app.Vim().Context())
+	}
+	tt.Key(0, ui.KeyEscape)
+
+	// 5. P0-1: Selecting Hosts item from Picker opens Remote Hosts modal and keeps ModeOverlay/CtxOverlay.
+	tt.Key(ui.Cmd, ui.KeyP)
+	tt.Key(ui.Ctrl, ui.KeyN)
+	tt.Key(ui.Ctrl, ui.KeyP)
+	tt.Type("Hosts")
+	if err := tt.Click("Hosts"); err != nil {
+		t.Fatalf("click Hosts tab: %v", err)
+	}
+	tt.Type("") // flush
+	tt.Key(0, ui.KeyEscape)
+	tt.Key(ui.Cmd, ui.KeyP)
+	if err := tt.Click("Hosts"); err != nil {
+		t.Fatalf("click Hosts tab: %v", err)
+	}
+	tt.Key(0, ui.KeyEnter)
+	if !tt.HasText("Remote Hosts & Zero-Telemetry Pairing") || app.Vim().Mode() != vim.ModeOverlay || app.Vim().Context() != vim.CtxOverlay {
+		t.Fatalf("expected Hosts item to preserve Remote modal & ModeOverlay/CtxOverlay, got mode=%s ctx=%s",
+			app.Vim().Mode(), app.Vim().Context())
+	}
+	tt.Key(0, ui.KeyEscape)
+
+	// 6. P0-10: Rune-safe Chinese truncation in Picker preview (no U+FFFD replacement runes).
+	tt.Type("i")
+	tt.Type(strings.Repeat("中文多字节截断测试", 40))
+	tt.Key(0, ui.KeyEnter)
+	tt.Key(0, ui.KeyEscape)
+	tt.Key(ui.Cmd, ui.KeyP)
+	if err := tt.Click("Threads"); err != nil {
+		t.Fatalf("click Threads tab: %v", err)
+	}
+	for _, txt := range tt.Texts() {
+		if !utf8.ValidString(txt) || strings.ContainsRune(txt, '\ufffd') {
+			t.Fatalf("invalid UTF-8 or replacement rune in Picker Chinese preview: %q", txt)
+		}
+	}
+}
+
+func TestWhichKeyReadingPastChordTimeoutOverlayMutexAndCommandErrors(t *testing.T) {
+	app := gui.New(gui.Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+	})
+	defer app.Close()
+
+	tt := ui.NewTester(app.View, 1380, 860)
+
+	// 1. P0-2: Waiting > 900ms while reading which-key must NOT drop <Space> or approve bare 'y'.
+	tt.Type(" ")
+	tt.Advance(300 * time.Millisecond)
+	tt.Frame()
+	if !tt.HasText("which-key · <Space>") {
+		t.Fatalf("expected which-key overlay after 300ms; texts=%v", tt.Texts())
+	}
+	tt.Advance(1200 * time.Millisecond) // past 900ms chordTimeout
+	tt.Frame()
+	if !tt.HasText("which-key · <Space>") || app.Vim().PendingSeq() != "<Space>" {
+		t.Fatalf("expected which-key to remain active while reading past 900ms, pending=%q", app.Vim().PendingSeq())
+	}
+	tt.Type("y") // non-matching key must NOT fall through to approval.approve_once
+	if !tt.HasText("Approve [y]") {
+		t.Fatal("non-matching key after displayed which-key must never trigger bare NORMAL approval 'y'")
+	}
+
+	// 2. P0-5: Flash active -> open Remote Hosts modal clears Flash cleanly.
+	tt.Type("s")
+	tt.Type("zzz999")
+	if !tt.HasText("0 matches") {
+		t.Fatalf("expected Flash 0 matches feedback; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Remote Hosts (2)"); err != nil {
+		t.Fatalf("click Remote Hosts during Flash: %v", err)
+	}
+	if tt.HasText("⚡ Flash") || !tt.HasText("Remote Hosts & Zero-Telemetry Pairing") {
+		t.Fatalf("expected Remote Hosts modal to dismiss Flash cleanly; texts=%v", tt.Texts())
+	}
+	tt.Key(0, ui.KeyEscape)
+
+	// 3. P2-6 & P1-8: :theme <unknown> shows RoleAlert error and stays open; :locale zh-CN switches texts.
+	tt.Type(":")
+	tt.Type("theme NoSuchThemeName")
+	tt.Key(0, ui.KeyEnter)
+	if !tt.HasText("Unknown theme: NoSuchThemeName") {
+		t.Fatalf("expected Unknown theme error in command bar; texts=%v", tt.Texts())
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Type(":")
+	tt.Type("locale zh-CN")
+	tt.Key(0, ui.KeyEnter)
+	if !tt.HasText("线程") && !tt.HasText("差异") {
+		t.Fatalf("expected zh-CN localization after :locale zh-CN; texts=%v", tt.Texts())
+	}
+
+	// 4. P0-5 & P1-6: Security modal uses RoleAlertDialog and Disconnect & Close restores NORMAL/CtxChat.
+	tt.Key(ui.Cmd, ui.KeyP)
+	app.TriggerSecurityMismatch("host-devbox", protocol.NewRPCError(
+		protocol.CodeFingerprintInvalid,
+		protocol.ErrCertFingerprintMismatch,
+		"mismatch",
+		map[string]any{"host": "devbox.tailnet", "expected": "sha256:aa", "actual": "sha256:bb"},
+	))
+	tt.Frame()
+	if tt.HasText("⌘") && tt.HasText("All") {
+		t.Fatalf("expected security alert to dismiss active Picker overlay")
+	}
+	var hasAlertDialog bool
+	for _, acc := range tt.AccessAll() {
+		if acc.Role == ui.RoleAlertDialog {
+			hasAlertDialog = true
+			break
+		}
+	}
+	if !hasAlertDialog {
+		t.Fatalf("expected ui.RoleAlertDialog on security blocking modal")
+	}
+	if err := tt.Click("断开并关闭"); err != nil {
+		t.Fatalf("click Disconnect & Close (zh-CN): %v", err)
+	}
+	if app.Vim().Mode() != vim.ModeNormal || app.Vim().Context() != vim.CtxChat {
+		t.Fatalf("expected NORMAL/CtxChat after Disconnect & Close, got mode=%s ctx=%s",
+			app.Vim().Mode(), app.Vim().Context())
+	}
+}
+
+func TestRemotePairingCopyBundleShortCodeAndOfflinePoolGuards(t *testing.T) {
+	// Part A: Headless preview (pool == nil) pairing UX (P0-4, P2-6).
+	app := gui.New(gui.Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+	})
+	tt := ui.NewTester(app.View, 1380, 860)
+
+	if err := tt.Click("Remote Hosts (2)"); err != nil {
+		t.Fatalf("open Remote Hosts: %v", err)
+	}
+	if err := tt.Click("Generate Pairing Code"); err != nil {
+		t.Fatalf("click Generate Pairing Code: %v", err)
+	}
+	if !tt.HasText("Offline Preview") || !tt.HasText("Copy Bundle JSON") {
+		t.Fatalf("expected Offline Preview badge & Copy Bundle JSON button; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Copy Bundle JSON"); err != nil {
+		t.Fatalf("click Copy Bundle JSON: %v", err)
+	}
+	if !tt.HasText("✓ Copied") {
+		t.Fatalf("expected ✓ Copied feedback after copying bundle JSON; texts=%v", tt.Texts())
+	}
+
+	// Short code pasted into JSON import input produces friendly guidance error.
+	if err := tt.Click("Paste PairingBundle JSON to add/re-pin remote host…"); err != nil {
+		t.Fatalf("focus bundle input: %v", err)
+	}
+	tt.Type("SKN-4821-1037")
+	tt.Key(0, ui.KeyEnter)
+	if !tt.HasText("SKN-...") || tt.HasText("invalid character") {
+		t.Fatalf("expected friendly short-code guidance error, not raw JSON error; texts=%v", tt.Texts())
+	}
+	app.Close()
+
+	// Part B: Pool attached (disconnected) -> NO smoke fake replies, NO fake pairing QR, immediate failed optimistic + Dismiss.
+	mockSrv := &guiMockSyncServer{initialEvents: true}
+	pool := client.NewPool(client.PoolOptions{LocalDialer: mockSrv, DisableAutoReconnect: true})
+	defer pool.Close()
+
+	ctx := context.Background()
+	if err := pool.AddHost(protocol.HostInfo{
+		ID:            "host-sync",
+		Name:          "syncbox",
+		Mode:          protocol.TransportLocal,
+		Address:       "mock://syncbox",
+		ZeroTelemetry: true,
+	}, "tok"); err != nil {
+		t.Fatalf("AddHost: %v", err)
+	}
+	if err := pool.ConnectHost(ctx, "host-sync"); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+	_, _ = pool.ListProjects(ctx, "host-sync")
+	_, _ = pool.ListSessions(ctx, "host-sync", "proj-sync", false)
+	_, _ = pool.ListApprovals(ctx, "host-sync", "sess-sync")
+	_ = pool.DisconnectHost("host-sync")
+
+	appLive := gui.New(gui.Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+		Pool:          pool,
+	})
+	defer appLive.Close()
+	ttLive := ui.NewTester(appLive.View, 1380, 860)
+
+	// Disconnected approval -> localized toast error (must NOT fake approval resolution).
+	if err := ttLive.Click("Approve [y]"); err != nil {
+		t.Fatalf("click Approve [y]: %v", err)
+	}
+	if !ttLive.HasText("Host is not connected") {
+		t.Fatalf("expected disconnected toast error on offline Approve [y]; texts=%v", ttLive.Texts())
+	}
+
+	// Disconnected submit -> immediate failed optimistic bubble + Dismiss (NOT canned smoke reply).
+	ttLive.Type("i")
+	ttLive.Type("Offline live prompt check")
+	ttLive.Key(0, ui.KeyEnter)
+	waitForCondition(t, ttLive, 3*time.Second, func() bool {
+		return ttLive.HasText("! Not delivered · Click to Retry") && ttLive.HasText("Dismiss")
+	}, "immediate failed optimistic bubble + Dismiss")
+	if tl := pool.Snapshot().Timelines["sess-sync"]; tl == nil || len(tl.Optimistic) != 1 {
+		t.Fatalf("expected exactly 1 optimistic message on single <Enter>, got tl=%+v", tl)
+	}
+	if ttLive.HasText("Direct3D 11") {
+		t.Fatal("disconnected live pool session must NEVER fall through to canned smoke reply")
+	}
+	if err := ttLive.Click("Dismiss"); err != nil {
+		t.Fatalf("click Dismiss optimistic: %v", err)
+	}
+	ttLive.Frame()
+	if ttLive.HasText("Offline live prompt check") {
+		t.Fatalf("expected dismissed optimistic message removed; texts=%v", ttLive.Texts())
+	}
+
+	// Disconnected pairing code request -> refuses fake devbox demo bundle.
+	if err := ttLive.Click("Remote Hosts (0)"); err != nil {
+		t.Fatalf("click Remote Hosts (0): %v", err)
+	}
+	if err := ttLive.Click("Generate Pairing Code"); err != nil {
+		t.Fatalf("click Generate Pairing Code: %v", err)
+	}
+	if !ttLive.HasText("Host is not connected") || ttLive.HasText("SKN-") {
+		t.Fatalf("expected disconnected pairing error and zero fake demo bundle; texts=%v", ttLive.Texts())
+	}
+}
+
+func TestEmptyLiveWorkspaceHooksToolCallsSessionErrorSteerLockAndMinWidth(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	// 1. P1-1: PhaseLive with 0 projects clears smoke data and shows Empty Workspace Open Project CTA.
+	emptySrv := &guiMockSyncServer{emptyWorkspace: true}
+	emptyPool := client.NewPool(client.PoolOptions{LocalDialer: emptySrv, DisableAutoReconnect: true})
+	if err := emptyPool.AddHost(protocol.HostInfo{
+		ID:            "host-empty",
+		Name:          "cleanbox",
+		Mode:          protocol.TransportLocal,
+		Address:       "mock://cleanbox",
+		ZeroTelemetry: true,
+	}, "tok"); err != nil {
+		t.Fatalf("AddHost: %v", err)
+	}
+	if err := emptyPool.ConnectHost(ctx, "host-empty"); err != nil {
+		t.Fatalf("ConnectHost empty: %v", err)
+	}
+	appEmpty := gui.New(gui.Options{Headless: true, InitialLocale: "en-US", Pool: emptyPool})
+	ttEmpty := ui.NewTester(appEmpty.View, 1380, 860)
+	if ttEmpty.HasText("api-srv") || !ttEmpty.HasText("Open Project") {
+		t.Fatalf("expected empty live workspace CTA without smoke projects; texts=%v", ttEmpty.Texts())
+	}
+	appEmpty.Close()
+	_ = emptyPool.Close()
+
+	// 2. Running session with ToolCall + SessionError + ApprovalRequested Hook (INSERT -> NORMAL) + Steer Lock.
+	homeDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(homeDir, "hooks.toml"), []byte(`
+[[hook]]
+event = "ApprovalRequested"
+[hook.filter]
+context = "composer"
+mode = "INSERT"
+[[hook.pipeline]]
+action = "mode.normal"
+`), 0o600)
+
+	srv := &guiMockSyncServer{
+		initialEvents: true,
+		runningTurn:   true,
+		steerDisabled: true,
+	}
+	pool := client.NewPool(client.PoolOptions{LocalDialer: srv, DisableAutoReconnect: true})
+	defer pool.Close()
+
+	if err := pool.AddHost(protocol.HostInfo{
+		ID:            "host-sync",
+		Name:          "syncbox",
+		Mode:          protocol.TransportLocal,
+		Address:       "mock://syncbox",
+		ZeroTelemetry: true,
+	}, "tok"); err != nil {
+		t.Fatalf("AddHost: %v", err)
+	}
+	if err := pool.ConnectHost(ctx, "host-sync"); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+	_, _ = pool.ListProjects(ctx, "host-sync")
+	_, _ = pool.ListSessions(ctx, "host-sync", "proj-sync", false)
+
+	app := gui.New(gui.Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+		HomeDir:       homeDir,
+		Pool:          pool,
+	})
+	defer app.Close()
+
+	tt := ui.NewTester(app.View, 920, 580) // Also verify P0-7 minimum 920x580 frame!
+	if !tt.HasText("Stop") || !tt.HasText("Steer ↵") || !tt.HasText("Open in nvim") {
+		t.Fatalf("expected Stop + Steer ↵ + Open in nvim at 920x580; texts=%v", tt.Texts())
+	}
+
+	// P1-3: Entering INSERT & pressing <Enter> while CanSteer=false must block submission & keep draft!
+	tt.Type("i")
+	tt.Type("Blocked steer draft")
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if !tt.HasText("does not support mid-turn steering") {
+		t.Fatalf("expected steer lockout toast; texts=%v", tt.Texts())
+	}
+	accComposer, ok := tt.AccessByRole(ui.RoleTextField, "Send")
+	if !ok || !strings.Contains(accComposer.Value, "Blocked steer draft") {
+		t.Fatalf("expected preserved composer draft in RoleTextBox Value, ok=%v acc=%+v", ok, accComposer)
+	}
+
+	// Push live ToolCall, SessionError (ErrAntigravityPrintBlocked), and ApprovalRequested while in INSERT!
+	evTool, _ := protocol.NewEventEnvelope(2, 1, "sess-sync", "turn-1", time.Now(), protocol.EventToolCallStarted, protocol.ToolCallPayload{
+		ToolCallID: "tc-1",
+		Name:       "run_tests",
+		Kind:       "execute",
+		Status:     "running",
+		Locations:  []protocol.FileLocation{{Path: "internal/vim/registry.go", StartLine: 42}},
+	})
+	srv.PushEvent(*evTool)
+
+	evErr, _ := protocol.NewEventEnvelope(3, 2, "sess-sync", "turn-1", time.Now(), protocol.EventSessionError, protocol.SessionErrorPayload{
+		Error: *protocol.NewRPCError(protocol.CodePolicyViolation, protocol.ErrAntigravityPrintBlocked, "blocked", nil),
+	})
+	srv.PushEvent(*evErr)
+
+	evAppr, _ := protocol.NewEventEnvelope(4, 3, "sess-sync", "turn-1", time.Now(), protocol.EventApprovalRequested, protocol.ApprovalRequest{
+		ApprovalID: "appr-hook-1",
+		SessionID:  "sess-sync",
+		Kind:       protocol.ApprovalCommand,
+		Command:    "go test ./...",
+		Options:    []protocol.ApprovalDecision{protocol.DecisionApproveOnce, protocol.DecisionDeny},
+	})
+	srv.PushEvent(*evAppr)
+
+	waitForCondition(t, tt, 4*time.Second, func() bool {
+		return tt.HasText("run_tests") &&
+			tt.HasText("registry.go:L42") &&
+			tt.HasText("Policy guard: calling agy with -p/--print is strictly forbidden.") &&
+			tt.HasText("Approve [y]")
+	}, "ToolCall + SessionError + ApprovalRequested projection")
+
+	// Verify hooks.toml ApprovalRequested fired on UI sync and exited INSERT -> NORMAL!
+	if app.Vim().Mode() != vim.ModeNormal {
+		t.Fatalf("expected hooks.toml ApprovalRequested to exit INSERT into NORMAL, got %s", app.Vim().Mode())
+	}
 }
 

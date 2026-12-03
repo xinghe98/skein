@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,27 +27,62 @@ func (app *App) renderDiagnosticBanner(c *ui.Context, spec ThemeSpec) {
 	}
 	t := c.Theme()
 	m := app.msgs()
-	d := app.diagnostics[0]
+	if app.diagIdx < 0 || app.diagIdx >= len(app.diagnostics) {
+		app.diagIdx = 0
+	}
+	d := app.diagnostics[app.diagIdx]
+	baseFile := filepath.Base(d.File)
+	if baseFile == "" || baseFile == "." {
+		baseFile = d.File
+	}
 
 	ui.Row(c.Key("diag-banner")).
+		Role(ui.RoleAlert).
 		FillWidth().
 		Padding(6, 14).
-		Gap(10).
+		Gap(8).
 		AlignItems(ui.Center).
 		Background(spec.BadgeWarning.Alpha(0.16)).
 		BorderWidth(0, 0, 1, 0).
 		BorderColor(spec.BadgeWarning.Alpha(0.65)).
 		Children(func() {
-			ui.Text(c, "⚠ "+m.DiagBannerTitle(d.File, max(1, d.Line), max(1, d.Column), d.Message)).
+			ui.Text(c, "⚠ "+m.DiagBannerTitle(baseFile, max(1, d.Line), max(1, d.Column), d.Message)).
 				FontSize(12).
 				Bold().
+				SingleLine().
+				TruncateMiddle().
+				MinWidth(0).
+				Tooltip(d.File).
 				TextColor(t.Text).
 				Grow(1)
+			if len(app.diagnostics) > 1 {
+				if ui.Button(c.Key("btn-diag-prev"), "<").
+					Label(m.DiagPrevLabel()).
+					KeepFocus().
+					Padding(2, 6).
+					Clicked() {
+					app.diagIdx = (app.diagIdx - 1 + len(app.diagnostics)) % len(app.diagnostics)
+				}
+				ui.Text(c, m.DiagCounter(app.diagIdx+1, len(app.diagnostics))).
+					FontSize(11).
+					TextColor(t.TextMuted)
+				if ui.Button(c.Key("btn-diag-next"), ">").
+					Label(m.DiagNextLabel()).
+					KeepFocus().
+					Padding(2, 6).
+					Clicked() {
+					app.diagIdx = (app.diagIdx + 1) % len(app.diagnostics)
+				}
+			}
 			if ui.Button(c.Key("btn-diag-editor"), m.DiagOpenEditor(app.EditorDisplayName(), max(1, d.Line))).
 				KeepFocus().
 				Padding(3, 10).
 				Clicked() {
-				_ = app.OpenInEditor(d.File, max(1, d.Line))
+				target := d.File
+				if target != "" && !filepath.IsAbs(target) && app.homeDir != "" {
+					target = filepath.Join(app.homeDir, target)
+				}
+				_ = app.OpenInEditor(target, max(1, d.Line))
 			}
 			if ui.Button(c.Key("btn-diag-dismiss"), "✕ "+m.DiagDismiss()).
 				KeepFocus().
@@ -65,7 +101,23 @@ func (app *App) isFlashActive() bool {
 	return app.flashActive && app.vim.Mode() == vim.ModeOverlay
 }
 
+func flashPlainMarkdown(s string) string {
+	if s == "" {
+		return ""
+	}
+	cleaned := strings.NewReplacer("**", "", "__", "", "~~", "", "```", "", "`", "").Replace(s)
+	lines := strings.Split(cleaned, "\n")
+	for i, ln := range lines {
+		trimmed := strings.TrimLeft(ln, "#")
+		if len(trimmed) < len(ln) && strings.HasPrefix(trimmed, " ") {
+			lines[i] = strings.TrimPrefix(trimmed, " ")
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
 func (app *App) startFlashMode() {
+	app.dismissAllTransientOverlays(true)
 	sources := app.collectFlashSources()
 	app.flashActive = true
 	app.vim.StartFlash(sources, func(hit vim.FlashTarget) {
@@ -77,33 +129,38 @@ func (app *App) startFlashMode() {
 
 func (app *App) collectFlashSources() []vim.FlashSource {
 	var sources []vim.FlashSource
-	for _, pg := range app.projects {
-		for _, th := range pg.Threads {
-			if app.indexOfThread(th.ID) < 0 {
-				continue
+	if app.sidebarOpen {
+		for _, pg := range app.projects {
+			for _, th := range pg.Threads {
+				if app.indexOfThread(th.ID) < 0 {
+					continue
+				}
+				sources = append(sources, vim.FlashSource{
+					ID:   "thread:" + th.ID,
+					Text: th.Title,
+				})
 			}
-			sources = append(sources, vim.FlashSource{
-				ID:   "thread:" + th.ID,
-				Text: th.Title,
-			})
 		}
 	}
 	if th := app.activeThread(); th != nil {
 		for idx, msg := range th.Messages {
-			if msg.Content == "" {
+			plain := flashPlainMarkdown(msg.Content)
+			if plain == "" {
 				continue
 			}
 			sources = append(sources, vim.FlashSource{
 				ID:   fmt.Sprintf("msg:%d", idx),
-				Text: msg.Content,
+				Text: plain,
 			})
 		}
 	}
-	for i, f := range app.diffFiles {
-		sources = append(sources, vim.FlashSource{
-			ID:   fmt.Sprintf("file:%d", i),
-			Text: f.Path,
-		})
+	if app.rightPanelOpen && app.rightTab == rightTabFiles {
+		for i, f := range app.diffFiles {
+			sources = append(sources, vim.FlashSource{
+				ID:   fmt.Sprintf("file:%d", i),
+				Text: f.Path,
+			})
+		}
 	}
 	return sources
 }
@@ -113,13 +170,9 @@ func (app *App) jumpToFlashTarget(hit vim.FlashTarget) {
 	switch {
 	case strings.HasPrefix(hit.SourceID, "thread:"):
 		tid := strings.TrimPrefix(hit.SourceID, "thread:")
-		for i, th := range app.flatThreads {
+		for _, th := range app.flatThreads {
 			if th.ID == tid {
-				app.activeIdx = i
-				app.activeThreadID = tid
-				app.focusedMsgIdx = -1
-				app.vim.SetActiveTarget(tid)
-				app.syncActiveThreadPanels(th, app.poolSnapshotOrEmpty())
+				app.selectActiveThread(th)
 				break
 			}
 		}
@@ -184,21 +237,26 @@ func (app *App) renderFlashTextLine(
 	}
 	targets := app.flashTargetsForSource(sourceID)
 	if len(targets) == 0 {
-		el := ui.Text(c, text).FontSize(fontSize).SingleLine().TextColor(baseColor.Alpha(0.38)).Opacity(0.38)
+		el := ui.Text(c, text).FontSize(fontSize).SingleLine().TruncateMiddle().TextColor(baseColor.Alpha(0.45))
 		if bold {
 			el.Bold()
 		}
 		return
 	}
 
-	dimColor := baseColor.Alpha(0.38)
-	ui.Row(c).Gap(0).AlignItems(ui.Center).Children(func() {
+	dimColor := baseColor.Alpha(0.45)
+	badgeFg := EffectiveFlashLabelFg(spec)
+	ui.Row(c).FillWidth().MinWidth(0).Clip().Gap(0).AlignItems(ui.Center).Children(func() {
 		pos := 0
 		for i, tgt := range targets {
 			start := max(pos, min(tgt.ByteOffset, len(text)))
 			end := max(start, min(tgt.ByteOffset+tgt.MatchLen, len(text)))
 			if start > pos {
-				ui.Text(c, text[pos:start]).FontSize(fontSize).SingleLine().TextColor(dimColor)
+				pre := text[pos:start]
+				if pr := []rune(pre); len(pr) > 18 {
+					pre = "…" + string(pr[len(pr)-14:])
+				}
+				ui.Text(c, pre).FontSize(fontSize).SingleLine().TextColor(dimColor)
 			}
 			if end > start {
 				ui.Text(c, text[start:end]).FontSize(fontSize).Bold().SingleLine().TextColor(baseColor)
@@ -209,7 +267,7 @@ func (app *App) renderFlashTextLine(
 					FontSize(max(10, fontSize-1)).
 					Bold().
 					SingleLine().
-					TextColor(spec.FlashLabelFg).
+					TextColor(badgeFg).
 					Background(spec.FlashLabelBg).
 					Border(1, spec.UI.Border).
 					Padding(0, 4).
@@ -218,7 +276,7 @@ func (app *App) renderFlashTextLine(
 			pos = end
 		}
 		if pos < len(text) {
-			ui.Text(c, text[pos:]).FontSize(fontSize).SingleLine().TextColor(dimColor)
+			ui.Text(c, text[pos:]).FontSize(fontSize).SingleLine().TruncateMiddle().MinWidth(0).TextColor(dimColor)
 		}
 	})
 }
@@ -227,27 +285,29 @@ func (app *App) renderFlashHighlightedRich(c *ui.Context, spec ThemeSpec, source
 	if !app.isFlashActive() || app.vim.FlashQuery() == "" {
 		return false
 	}
+	plain := flashPlainMarkdown(text)
 	targets := app.flashTargetsForSource(sourceID)
 	if len(targets) == 0 {
-		ui.Text(c, text).TextColor(baseColor.Alpha(0.38)).Opacity(0.38)
+		ui.Text(c, plain).TextColor(baseColor.Alpha(0.45))
 		return true
 	}
 
-	dimColor := baseColor.Alpha(0.38)
+	dimColor := baseColor.Alpha(0.45)
+	badgeFg := EffectiveFlashLabelFg(spec)
 	var spans []ui.Span
 	pos := 0
 	for _, tgt := range targets {
-		start := max(pos, min(tgt.ByteOffset, len(text)))
-		end := max(start, min(tgt.ByteOffset+tgt.MatchLen, len(text)))
+		start := max(pos, min(tgt.ByteOffset, len(plain)))
+		end := max(start, min(tgt.ByteOffset+tgt.MatchLen, len(plain)))
 		if start > pos {
 			spans = append(spans, ui.Span{
-				Text:  text[pos:start],
+				Text:  plain[pos:start],
 				Color: dimColor,
 			})
 		}
 		if end > start {
 			spans = append(spans, ui.Span{
-				Text:      text[start:end],
+				Text:      plain[start:end],
 				Color:     baseColor,
 				Weight:    700,
 				Underline: true,
@@ -256,7 +316,7 @@ func (app *App) renderFlashHighlightedRich(c *ui.Context, spec ThemeSpec, source
 		if tgt.Label != "" {
 			spans = append(spans, ui.Span{
 				Text:       "[" + tgt.Label + "]",
-				Color:      spec.FlashLabelFg,
+				Color:      badgeFg,
 				Background: spec.FlashLabelBg,
 				Weight:     700,
 				Radius:     4,
@@ -266,9 +326,9 @@ func (app *App) renderFlashHighlightedRich(c *ui.Context, spec ThemeSpec, source
 		}
 		pos = end
 	}
-	if pos < len(text) {
+	if pos < len(plain) {
 		spans = append(spans, ui.Span{
-			Text:  text[pos:],
+			Text:  plain[pos:],
 			Color: dimColor,
 		})
 	}
@@ -282,8 +342,15 @@ func (app *App) renderFlashStatusOverlay(c *ui.Context, spec ThemeSpec) {
 	}
 	t := c.Theme()
 	m := app.msgs()
+	query := app.vim.FlashQuery()
+	targets := app.vim.FlashTargets()
+	borderCol := spec.FlashLabelBg
+	if query != "" && len(targets) == 0 {
+		borderCol = spec.BadgeDeletion
+	}
 	ui.Overlay(c, func() {
 		ui.Row(c.Key("flash-overlay-bar")).
+			Role(ui.RoleStatus).
 			Absolute().
 			Left(24).
 			Bottom(32).
@@ -291,11 +358,11 @@ func (app *App) renderFlashStatusOverlay(c *ui.Context, spec ThemeSpec) {
 			Gap(8).
 			AlignItems(ui.Center).
 			Background(spec.ComposerBg).
-			Border(1, spec.FlashLabelBg).
+			Border(1, borderCol).
 			Radius(8).
 			Shadow(0, 6, 18, 0, ui.RGBA(0, 0, 0, 0.30)).
 			Children(func() {
-				ui.Text(c, m.FlashPrompt(app.vim.FlashQuery())).
+				ui.Text(c, m.FlashPrompt(query, len(targets))).
 					FontSize(12).
 					Bold().
 					TextColor(t.Text)
@@ -341,6 +408,9 @@ func (app *App) cancelWhichKeyTimer() {
 }
 
 func (app *App) renderWhichKeyOverlay(c *ui.Context, spec ThemeSpec) {
+	if app.pickerOpen || app.remoteModalOpen || app.securityAlert != nil || app.commandOpen || app.isFlashActive() {
+		return
+	}
 	pending := app.vim.PendingSeq()
 	if pending == "" {
 		app.forceWhichKey = false
@@ -358,6 +428,7 @@ func (app *App) renderWhichKeyOverlay(c *ui.Context, spec ThemeSpec) {
 
 	ui.Overlay(c, func() {
 		ui.Column(c.Key("which-key-overlay")).
+			Role(ui.RoleStatus).
 			Absolute().
 			Right(16).
 			Bottom(34).
@@ -374,24 +445,31 @@ func (app *App) renderWhichKeyOverlay(c *ui.Context, spec ThemeSpec) {
 					Bold().
 					TextColor(t.Accent)
 				ui.Divider(c)
-				for _, h := range hints {
-					label := h.Label
-					labelCol := t.Text
-					if h.IsGroup {
-						labelCol = t.Accent
-					}
-					ui.Row(c.Key("wk-"+h.Key)).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, h.Key).
-							FontSize(11).
-							Bold().
-							TextColor(t.Accent).
-							Background(t.Accent.Alpha(0.14)).
-							Padding(2, 6).
-							Radius(4)
-						ui.Text(c, "→").FontSize(11).TextColor(t.TextMuted)
-						ui.Text(c, label).FontSize(12).TextColor(labelCol).Grow(1).SingleLine()
+				ui.Scroll(c.Key("which-key-scroll")).MaxHeight(360).FillWidth().Children(func() {
+					ui.Column(c).FillWidth().Gap(6).Children(func() {
+						for _, h := range hints {
+							label := h.Label
+							if !h.IsGroup {
+								label = app.localizedActionDesc(h.ActionID, h.Label)
+							}
+							labelCol := t.Text
+							if h.IsGroup {
+								labelCol = t.Accent
+							}
+							ui.Row(c.Key("wk-"+h.Key)).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+								ui.Text(c, h.Key).
+									FontSize(11).
+									Bold().
+									TextColor(t.Accent).
+									Background(t.Accent.Alpha(0.14)).
+									Padding(2, 6).
+									Radius(4)
+								ui.Text(c, "→").FontSize(11).TextColor(t.TextMuted)
+								ui.Text(c, label).FontSize(12).TextColor(labelCol).Grow(1).SingleLine().TruncateMiddle().MinWidth(0)
+							})
+						}
 					})
-				}
+				})
 			})
 	})
 }
@@ -401,7 +479,9 @@ func (app *App) renderWhichKeyOverlay(c *ui.Context, spec ThemeSpec) {
 // -----------------------------------------------------------------------------
 
 func (app *App) openCommandBar() {
+	app.dismissAllTransientOverlays(true)
 	app.commandOpen = true
+	app.commandWasFocused = false
 	app.commandDraft = ""
 	app.commandErr = ""
 	app.commandFocusPending = true
@@ -411,6 +491,7 @@ func (app *App) openCommandBar() {
 
 func (app *App) closeCommandBar() {
 	app.commandOpen = false
+	app.commandWasFocused = false
 	app.commandErr = ""
 	app.returnToNormalFocus(vim.CtxChat)
 }
@@ -446,7 +527,10 @@ func (app *App) executeCommandLine(raw string) {
 		return
 	case "theme":
 		if arg != "" {
-			app.selectThemeByName(arg)
+			if !app.selectThemeByName(arg) {
+				app.commandErr = app.msgs().ThemeNotFound(arg)
+				return
+			}
 			if app.win != nil {
 				if app.currentTheme().Dark {
 					mygo.Theme.SetSource(mygo.ThemeDark)
@@ -461,8 +545,7 @@ func (app *App) executeCommandLine(raw string) {
 		return
 	case "locale", "lang":
 		if arg == "zh-CN" || arg == "en-US" {
-			app.localeOverride = arg
-			app.localePinnedByUser = true
+			app.setLocale(arg)
 		} else {
 			_ = app.vim.Registry().Execute(vim.ActionToggleLocale, nil)
 		}
@@ -495,6 +578,7 @@ func (app *App) renderCommandBar(c *ui.Context, spec ThemeSpec) {
 	m := app.msgs()
 	ui.Overlay(c, func() {
 		ui.Column(c.Key("command-bar")).
+			Role(ui.RoleDialog).
 			Absolute().
 			Left(16).
 			Right(16).
@@ -529,9 +613,18 @@ func (app *App) renderCommandBar(c *ui.Context, spec ThemeSpec) {
 				if app.commandFocusPending {
 					app.commandFocusPending = false
 					app.commandHandle.Focus(c)
+				} else {
+					focused := app.commandHandle.Focused(c)
+					if app.commandWasFocused && !focused {
+						app.closeCommandBar()
+						return
+					}
+					if focused {
+						app.commandWasFocused = true
+					}
 				}
 				if app.commandErr != "" {
-					ui.Text(c, app.commandErr).FontSize(11).TextColor(spec.BadgeDeletion)
+					ui.Text(c, app.commandErr).Role(ui.RoleAlert).FontSize(11).TextColor(spec.BadgeDeletion)
 				}
 			})
 	})
@@ -542,6 +635,7 @@ func (app *App) renderCommandBar(c *ui.Context, spec ThemeSpec) {
 // -----------------------------------------------------------------------------
 
 func (app *App) openRemoteHostsModal() {
+	app.dismissAllTransientOverlays(true)
 	app.remoteModalOpen = true
 	app.remoteModalErr = ""
 	app.vim.SetMode(vim.ModeOverlay)
@@ -549,10 +643,14 @@ func (app *App) openRemoteHostsModal() {
 	if hid := app.bestPairingHostID(); hid != "" && app.hasLivePoolHost(hid) {
 		app.refreshPairedClientsAsync(hid)
 	}
+	if app.activePairBundle != nil {
+		app.startPairingTicker()
+	}
 }
 
 func (app *App) closeRemoteHostsModal() {
 	app.remoteModalOpen = false
+	app.stopPairingTicker()
 	app.returnToNormalFocus(vim.CtxChat)
 }
 
@@ -569,6 +667,7 @@ func (app *App) setActivePairingBundle(b *protocol.PairingBundle) {
 	app.activePairBundle = b
 	if b == nil {
 		app.activePairQR = nil
+		app.stopPairingTicker()
 		return
 	}
 	raw, err := json.Marshal(b)
@@ -580,12 +679,20 @@ func (app *App) setActivePairingBundle(b *protocol.PairingBundle) {
 	if err == nil {
 		app.activePairQR = mat
 	}
+	if app.remoteModalOpen {
+		app.startPairingTicker()
+	}
 }
 
 func (app *App) generatePairingInvite(now time.Time) {
 	app.pairBundleErr = ""
 	hid := app.resolvePoolHostID(app.bestPairingHostID())
-	if app.pool != nil && app.hasLivePoolHost(hid) {
+	if app.pool != nil {
+		if !app.hasLivePoolHost(hid) {
+			app.setActivePairingBundle(nil)
+			app.pairBundleErr = app.msgs().RemoteHostDisconnectedErr()
+			return
+		}
 		app.bgWG.Add(1)
 		go func() {
 			defer app.bgWG.Done()
@@ -595,7 +702,7 @@ func (app *App) generatePairingInvite(now time.Time) {
 			app.poolMu.Lock()
 			if err != nil {
 				app.pendingPairBundle = nil
-				app.pendingPairBundleErr = err.Error()
+				app.pendingPairBundleErr = app.localizeRPCError(err)
 			} else {
 				cp := bundle
 				app.pendingPairBundle = &cp
@@ -604,14 +711,12 @@ func (app *App) generatePairingInvite(now time.Time) {
 			app.hasPendingPairBundle = true
 			app.poolMu.Unlock()
 			app.poolDirty.Store(true)
-			if app.win != nil {
-				app.win.Invalidate()
-			}
+			app.invalidateUI()
 		}()
 		return
 	}
 
-	// Deterministic local/headless preview bundle when no live host is connected.
+	// Deterministic local/headless preview bundle when no live pool is attached.
 	app.previewPairSeq++
 	code := fmt.Sprintf("SKN-%04d-%04d", 4820+app.previewPairSeq, 1030+app.previewPairSeq*7)
 	b := &protocol.PairingBundle{
@@ -635,6 +740,10 @@ func (app *App) importPairingBundleJSON(rawJSON string) {
 	if trimmed == "" {
 		return
 	}
+	if strings.HasPrefix(strings.ToUpper(trimmed), "SKN-") {
+		app.remoteModalErr = app.msgs().RemoteBundleShortCodeHint()
+		return
+	}
 	var bundle protocol.PairingBundle
 	if err := json.Unmarshal([]byte(trimmed), &bundle); err != nil {
 		app.remoteModalErr = err.Error()
@@ -648,7 +757,7 @@ func (app *App) importPairingBundleJSON(rawJSON string) {
 	}
 	host, err := app.pool.RegisterPairingBundle(bundle)
 	if err != nil {
-		app.remoteModalErr = err.Error()
+		app.remoteModalErr = app.localizeRPCError(err)
 		return
 	}
 	app.bundleJSONDraft = ""
@@ -658,8 +767,15 @@ func (app *App) importPairingBundleJSON(rawJSON string) {
 		defer app.bgWG.Done()
 		ctx, cancel := context.WithTimeout(app.bgCtx, 8*time.Second)
 		defer cancel()
-		_ = app.pool.ConnectHost(ctx, host.ID)
-		app.refreshHostWorkspace(app.bgCtx, host.ID)
+		if err := app.pool.ConnectHost(ctx, host.ID); err != nil {
+			app.poolMu.Lock()
+			app.pendingRemoteErr = app.localizeRPCError(err)
+			app.poolMu.Unlock()
+		} else {
+			app.refreshHostWorkspace(app.bgCtx, host.ID)
+		}
+		app.poolDirty.Store(true)
+		app.invalidateUI()
 	}()
 }
 
@@ -667,7 +783,8 @@ func (app *App) renderRemoteHostsModal(c *ui.Context, spec ThemeSpec) {
 	if !app.remoteModalOpen {
 		if app.remoteModalWasOpen {
 			app.remoteModalWasOpen = false
-			if app.vim.Mode() == vim.ModeOverlay && !app.flashActive {
+			app.stopPairingTicker()
+			if app.vim.Mode() == vim.ModeOverlay && !app.flashActive && app.securityAlert == nil {
 				app.returnToNormalFocus(vim.CtxChat)
 			}
 		}
@@ -715,55 +832,92 @@ func (app *App) renderRemoteHostsModal(c *ui.Context, spec ThemeSpec) {
 						ui.Column(c).FillWidth().Gap(6).Children(func() {
 							for _, hs := range hosts {
 								hs := hs
-								ui.Row(c.Key("remote-host-"+hs.Host.ID)).
+								ui.Column(c.Key("remote-host-"+hs.Host.ID)).
 									FillWidth().
 									Padding(8, 10).
-									Gap(8).
-									AlignItems(ui.Center).
+									Gap(4).
 									Background(t.Surface).
 									Border(1, t.Border).
 									Radius(8).
 									Children(func() {
-										ui.Text(c, hs.Host.Name).FontSize(13).Bold()
-										ui.Text(c, string(hs.ActiveMode)).
-											FontSize(11).
-											TextColor(t.Accent).
-											Background(t.Accent.Alpha(0.14)).
-											Padding(2, 6).
-											Radius(4)
-										phaseColor := t.TextMuted
-										if hs.Phase == client.PhaseLive {
-											phaseColor = spec.BadgeSuccess
-										} else if hs.Phase == client.PhaseSyncingSeq || hs.Phase == client.PhaseFallbackRelay {
-											phaseColor = spec.BadgeWarning
-										}
-										ui.Text(c, app.localizedPhase(hs.Phase)).
-											FontSize(11).
-											Bold().
-											TextColor(phaseColor).
-											Background(phaseColor.Alpha(0.14)).
-											Padding(2, 6).
-											Radius(4)
-										ui.Text(c, hs.Host.Address).FontSize(11).TextColor(t.TextMuted).SingleLine().Grow(1)
-										if app.pool != nil {
-											if hs.Host.Connected {
-												if ui.Button(c.Key("btn-host-disc-"+hs.Host.ID), m.RemoteHostDisconnect()).
-													Padding(3, 8).
-													Clicked() {
-													go func(id string) { _ = app.pool.DisconnectHost(id) }(hs.Host.ID)
+										ui.Row(c).
+											FillWidth().
+											Gap(8).
+											AlignItems(ui.Center).
+											Children(func() {
+												ui.Text(c, hs.Host.Name).FontSize(13).Bold()
+												ui.Text(c, string(hs.ActiveMode)).
+													FontSize(11).
+													TextColor(t.Accent).
+													Background(t.Accent.Alpha(0.14)).
+													Padding(2, 6).
+													Radius(4)
+												phaseColor := t.TextMuted
+												if hs.Phase == client.PhaseLive {
+													phaseColor = spec.BadgeSuccess
+												} else if hs.Phase == client.PhaseSyncingSeq || hs.Phase == client.PhaseFallbackRelay {
+													phaseColor = spec.BadgeWarning
 												}
-											} else {
-												if ui.Button(c.Key("btn-host-conn-"+hs.Host.ID), m.RemoteHostConnect()).
-													Padding(3, 8).
-													Clicked() {
-													go func(id string) {
-														ctx, cancel := context.WithTimeout(app.bgCtx, 8*time.Second)
-														defer cancel()
-														_ = app.pool.ConnectHost(ctx, id)
-														app.refreshHostWorkspace(app.bgCtx, id)
-													}(hs.Host.ID)
+												ui.Text(c, app.localizedPhase(hs.Phase)).
+													FontSize(11).
+													Bold().
+													TextColor(phaseColor).
+													Background(phaseColor.Alpha(0.14)).
+													Padding(2, 6).
+													Radius(4)
+												ui.Text(c, hs.Host.Address).
+													FontSize(11).
+													TextColor(t.TextMuted).
+													SingleLine().
+													TruncateMiddle().
+													MinWidth(0).
+													Tooltip(hs.Host.Address).
+													Grow(1)
+												if app.pool != nil {
+													if hs.Host.Connected {
+														if ui.Button(c.Key("btn-host-disc-"+hs.Host.ID), m.RemoteHostDisconnect()).
+															Label(m.RemoteHostDisconnectLabel(hs.Host.Name)).
+															Padding(3, 8).
+															Clicked() {
+															app.bgWG.Add(1)
+															go func(id string) {
+																defer app.bgWG.Done()
+																if err := app.pool.DisconnectHost(id); err != nil {
+																	app.enqueueActionError(err)
+																}
+																app.poolDirty.Store(true)
+																app.invalidateUI()
+															}(hs.Host.ID)
+														}
+													} else {
+														if ui.Button(c.Key("btn-host-conn-"+hs.Host.ID), m.RemoteHostConnect()).
+															Label(m.RemoteHostConnectLabel(hs.Host.Name)).
+															Padding(3, 8).
+															Clicked() {
+															app.bgWG.Add(1)
+															go func(id string) {
+																defer app.bgWG.Done()
+																ctx, cancel := context.WithTimeout(app.bgCtx, 8*time.Second)
+																defer cancel()
+																if err := app.pool.ConnectHost(ctx, id); err != nil {
+																	app.poolMu.Lock()
+																	app.pendingRemoteErr = app.localizeRPCError(err)
+																	app.poolMu.Unlock()
+																} else {
+																	app.refreshHostWorkspace(app.bgCtx, id)
+																}
+																app.poolDirty.Store(true)
+																app.invalidateUI()
+															}(hs.Host.ID)
+														}
+													}
 												}
-											}
+											})
+										if hs.LastError != nil {
+											ui.Text(c, app.localizeRPCError(hs.LastError)).
+												Role(ui.RoleAlert).
+												FontSize(11).
+												TextColor(spec.BadgeDeletion)
 										}
 									})
 							}
@@ -775,7 +929,19 @@ func (app *App) renderRemoteHostsModal(c *ui.Context, spec ThemeSpec) {
 								Bind(&app.bundleInputHandle).
 								Placeholder(m.RemoteBundlePlaceholder()).
 								Label(m.RemoteBundlePlaceholder()).
-								Grow(1)
+								Grow(1).
+								OnTextKey(func(k ui.TextKey) bool {
+									if k.Key == ui.KeyEscape && k.Mods == 0 {
+										app.closeRemoteHostsModal()
+										return true
+									}
+									if k.Key == ui.KeyEnter && k.Mods == 0 {
+										app.bundleJSONDraft = k.Text()
+										app.importPairingBundleJSON(app.bundleJSONDraft)
+										return true
+									}
+									return false
+								})
 							if ui.Button(c.Key("btn-bundle-import"), m.RemoteBundleImport()).
 								Disabled(strings.TrimSpace(app.bundleJSONDraft) == "").
 								Padding(4, 10).
@@ -784,7 +950,7 @@ func (app *App) renderRemoteHostsModal(c *ui.Context, spec ThemeSpec) {
 							}
 						})
 						if app.remoteModalErr != "" {
-							ui.Text(c, app.remoteModalErr).FontSize(11).TextColor(spec.BadgeDeletion)
+							ui.Text(c, app.remoteModalErr).Role(ui.RoleAlert).FontSize(11).TextColor(spec.BadgeDeletion)
 						}
 
 						// 3. Pairing QR & 5:00 Countdown
@@ -796,7 +962,7 @@ func (app *App) renderRemoteHostsModal(c *ui.Context, spec ThemeSpec) {
 							Border(1, t.Border).
 							Radius(10).
 							Children(func() {
-								ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+								ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Wrap().Children(func() {
 									genLabel := m.RemoteGeneratePairing()
 									if app.activePairBundle != nil && app.activePairBundle.ExpiresAt.Sub(c.Now()) <= 0 {
 										genLabel = m.RemoteRegeneratePairing()
@@ -807,6 +973,15 @@ func (app *App) renderRemoteHostsModal(c *ui.Context, spec ThemeSpec) {
 										app.generatePairingInvite(c.Now())
 									}
 									if app.activePairBundle != nil {
+										if app.pool == nil {
+											ui.Text(c, m.RemotePairingPreviewBadge()).
+												FontSize(11).
+												Bold().
+												TextColor(spec.BadgeWarning).
+												Background(spec.BadgeWarning.Alpha(0.14)).
+												Padding(2, 8).
+												Radius(999)
+										}
 										if app.activePairBundle.WSSURL != "" {
 											ui.Text(c, m.RemoteChannelDirectWSS()).
 												FontSize(11).
@@ -829,13 +1004,16 @@ func (app *App) renderRemoteHostsModal(c *ui.Context, spec ThemeSpec) {
 								})
 
 								if app.pairBundleErr != "" {
-									ui.Text(c, app.pairBundleErr).FontSize(11).TextColor(spec.BadgeDeletion)
+									ui.Text(c, app.pairBundleErr).Role(ui.RoleAlert).FontSize(11).TextColor(spec.BadgeDeletion)
 								}
 
 								if app.activePairBundle != nil {
 									b := app.activePairBundle
 									rem := b.ExpiresAt.Sub(c.Now())
 									expired := rem <= 0
+									if expired {
+										app.stopPairingTicker()
+									}
 									if rem < 0 {
 										rem = 0
 									}
@@ -851,21 +1029,30 @@ func (app *App) renderRemoteHostsModal(c *ui.Context, spec ThemeSpec) {
 										// Procedural QR Canvas (Native MyGo Painter, zero WebView)
 										qr := app.activePairQR
 										qrBox := ui.Box(c.Key("pairing-qr-canvas")).
-											Size(148, 148).
+											Size(224, 224).
 											Role(ui.RoleImage).
 											Label(m.RemotePairingQRLabel(b.OneTimeCode)).
 											Border(1, t.Border).
 											Radius(8).
+											Center().
 											Draw(func(p *ui.Painter, r ui.Rect) {
 												paintQRCode(p, r, qr, expired, ui.Hex("#111318"), ui.Hex("#ffffff"))
 											})
 										if expired {
-											qrBox.Opacity(0.42)
+											qrBox.Children(func() {
+												ui.Text(c, m.RemotePairingExpiredBadge()).
+													FontSize(12).
+													Bold().
+													TextColor(ContrastInk(spec.BadgeDeletion)).
+													Background(spec.BadgeDeletion).
+													Padding(4, 10).
+													Radius(6)
+											})
 										}
 
 										ui.Column(c).Grow(1).Gap(8).Children(func() {
 											ui.Text(c, m.RemotePairingCodeLabel()).FontSize(11).TextColor(t.TextMuted)
-											ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+											ui.Row(c).AlignItems(ui.Center).Gap(8).Wrap().Children(func() {
 												codeCol := t.Text
 												if expired {
 													codeCol = t.TextMuted
@@ -878,23 +1065,45 @@ func (app *App) renderRemoteHostsModal(c *ui.Context, spec ThemeSpec) {
 													Border(1, t.Border).
 													Padding(6, 12).
 													Radius(6)
-												if ui.Button(c.Key("btn-copy-pair-code"), m.CopyLabel()).
+												copyCodeLabel := m.CopyLabel()
+												if app.pairCopyTarget == "code" && c.Now().Before(app.pairCopyUntil) {
+													copyCodeLabel = m.CopiedFeedback()
+												}
+												if ui.Button(c.Key("btn-copy-pair-code"), copyCodeLabel).
 													Disabled(expired).
 													Padding(4, 10).
 													Clicked() {
 													if app.win != nil && !app.headless {
 														mygo.Clipboard.WriteText(b.OneTimeCode)
 													}
+													app.markCopiedFeedback("code")
+												}
+												copyBundleLabel := m.RemoteCopyBundleJSON()
+												if app.pairCopyTarget == "bundle" && c.Now().Before(app.pairCopyUntil) {
+													copyBundleLabel = m.CopiedFeedback()
+												}
+												if ui.Button(c.Key("btn-copy-pair-bundle"), copyBundleLabel).
+													Disabled(expired).
+													Padding(4, 10).
+													Clicked() {
+													if raw, err := json.MarshalIndent(b, "", "  "); err == nil {
+														if app.win != nil && !app.headless {
+															mygo.Clipboard.WriteText(string(raw))
+														}
+														app.markCopiedFeedback("bundle")
+													}
 												}
 											})
 
 											if expired {
 												ui.Text(c, m.RemotePairingExpired()).
+													Role(ui.RoleAlert).
 													FontSize(12).
 													Bold().
 													TextColor(spec.BadgeDeletion)
 											} else {
 												ui.Text(c, m.RemotePairingCountdown(formatPairingCountdown(rem))).
+													Role(ui.RoleTimer).
 													FontSize(12).
 													TextColor(t.Text)
 											}
@@ -934,16 +1143,34 @@ func (app *App) renderRemoteHostsModal(c *ui.Context, spec ThemeSpec) {
 										Children(func() {
 											ui.Text(c, pc.ClientName).FontSize(12).Bold()
 											ui.Text(c, pc.ClientPlatform).FontSize(11).TextColor(t.TextMuted).Grow(1)
-											if !pc.Revoked && app.pool != nil {
+											if pc.Revoked {
+												ui.Text(c, m.RemoteRevokedBadge()).
+													FontSize(11).
+													Bold().
+													TextColor(t.TextMuted).
+													Background(spec.SidebarBg).
+													Padding(2, 8).
+													Radius(999)
+											} else if app.pool != nil {
 												if ui.Button(c.Key("btn-revoke-"+pc.ID), m.RemoteRevokeDevice()).
+													Label(m.RemoteRevokeDeviceLabel(pc.ClientName)).
 													Padding(3, 8).
 													Clicked() {
 													hid := app.bestPairingHostID()
+													app.bgWG.Add(1)
 													go func(hostID, clientID string) {
+														defer app.bgWG.Done()
 														ctx, cancel := context.WithTimeout(app.bgCtx, 5*time.Second)
 														defer cancel()
-														_ = app.pool.RevokePairedClient(ctx, hostID, clientID)
-														app.refreshPairedClientsAsync(hostID)
+														if err := app.pool.RevokePairedClient(ctx, hostID, clientID); err != nil {
+															app.poolMu.Lock()
+															app.pendingRemoteErr = app.localizeRPCError(err)
+															app.poolMu.Unlock()
+														} else {
+															app.refreshPairedClientsAsync(hostID)
+														}
+														app.poolDirty.Store(true)
+														app.invalidateUI()
 													}(hid, pc.ID)
 												}
 											}
@@ -957,6 +1184,7 @@ func (app *App) renderRemoteHostsModal(c *ui.Context, spec ThemeSpec) {
 	})
 
 	if dlg.Dismissed() || !app.remoteModalOpen {
+		app.stopPairingTicker()
 		app.remoteModalWasOpen = false
 		app.returnToNormalFocus(vim.CtxChat)
 	}
@@ -968,6 +1196,49 @@ func formatPairingCountdown(d time.Duration) string {
 		total = 0
 	}
 	return fmt.Sprintf("%02d:%02d", total/60, total%60)
+}
+
+func (app *App) renderActionToast(c *ui.Context, spec ThemeSpec) {
+	if app.toastText == "" || app.securityAlert != nil {
+		return
+	}
+	t := c.Theme()
+	m := app.msgs()
+	borderCol := t.Border
+	accentCol := t.Accent
+	if app.toastIsError {
+		borderCol = spec.BadgeDeletion.Alpha(0.75)
+		accentCol = spec.BadgeDeletion
+	}
+	ui.Overlay(c, func() {
+		ui.Row(c.Key("action-toast")).
+			Role(ui.RoleAlert).
+			Absolute().
+			Right(16).
+			Bottom(34).
+			MaxWidth(460).
+			Padding(8, 12).
+			Gap(10).
+			AlignItems(ui.Center).
+			Background(spec.ComposerBg).
+			Border(1, borderCol).
+			Radius(8).
+			Shadow(0, 8, 22, 0, ui.RGBA(0, 0, 0, 0.34)).
+			Children(func() {
+				ui.Text(c, app.toastText).
+					FontSize(12).
+					TextColor(accentCol).
+					Grow(1).
+					MinWidth(0)
+				if ui.Button(c.Key("btn-toast-dismiss"), "✕").
+					Label(m.ToastDismissLabel()).
+					KeepFocus().
+					Padding(2, 6).
+					Clicked() {
+					app.clearToast()
+				}
+			})
+	})
 }
 
 // -----------------------------------------------------------------------------
@@ -997,7 +1268,8 @@ func (app *App) renderSecurityBlockingModal(c *ui.Context, spec ThemeSpec) {
 			Padding(24).
 			Children(func() {
 				ui.Column(c.Key("security-modal-panel")).
-					Role(ui.RoleDialog).
+					Role(ui.RoleAlertDialog).
+					Label(m.SecurityModalTitle()).
 					Width(620).
 					MaxWidthPercent(94).
 					Padding(18).
@@ -1046,8 +1318,13 @@ func (app *App) renderSecurityBlockingModal(c *ui.Context, spec ThemeSpec) {
 								hid := alert.HostID
 								app.securityAlert = nil
 								if app.pool != nil && hid != "" {
-									go func() { _ = app.pool.DisconnectHost(hid) }()
+									app.bgWG.Add(1)
+									go func() {
+										defer app.bgWG.Done()
+										_ = app.pool.DisconnectHost(hid)
+									}()
 								}
+								app.returnToNormalFocus(vim.CtxChat)
 							}
 							if ui.PrimaryButton(c.Key("btn-sec-repin"), m.SecurityActionRepin()).
 								Padding(5, 12).

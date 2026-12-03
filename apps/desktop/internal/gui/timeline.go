@@ -9,6 +9,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
+	"github.com/xinghe98/skein/internal/client"
 	"github.com/xinghe98/skein/internal/vim"
 	"github.com/xinghe98/skein/pkg/protocol"
 )
@@ -20,6 +21,7 @@ func (app *App) renderChatHeader(c *ui.Context, spec ThemeSpec) {
 	th := app.activeThread()
 	winW, _ := c.Size()
 	compactHeader := winW > 0 && winW < 1180
+	veryNarrow := winW > 0 && winW < 1060
 
 	borderW := float32(1)
 	borderCol := t.Border
@@ -49,51 +51,90 @@ func (app *App) renderChatHeader(c *ui.Context, spec ThemeSpec) {
 			}
 
 			if th != nil {
-				ui.Text(c, th.ProjectName+" /").FontSize(13).TextColor(t.TextMuted)
-				titleEl := ui.EditableText(c.Key("thread-title-"+th.ID), &th.Title).
-					Bind(&app.titleWrapHandle)
-				if titleEl.FocusWithin() || app.titleWrapHandle.FocusWithin(c) {
-					if !app.titleEditActive {
-						app.titleEditActive = true
-						app.vim.SetMode(vim.ModeInsert)
-						app.vim.SetContext(vim.CtxChat)
+				ui.Row(c).Grow(1).MinWidth(0).AlignItems(ui.Center).Gap(6).Children(func() {
+					ui.Text(c, th.ProjectName+" /").FontSize(13).SingleLine().TextColor(t.TextMuted)
+					titleEl := ui.EditableText(c.Key("thread-title-"+th.ID), &th.Title).
+						Bind(&app.titleWrapHandle).
+						SingleLine().
+						MinWidth(0)
+					if titleEl.Changed() {
+						app.renameActiveSession(th)
 					}
-				} else if app.titleEditActive {
-					app.titleEditActive = false
-					if app.vim.Mode() == vim.ModeInsert && !app.composerHandle.Focused(c) {
-						app.returnToNormalFocus(vim.CtxChat)
+					if titleEl.FocusWithin() || app.titleWrapHandle.FocusWithin(c) {
+						if !app.titleEditActive {
+							app.titleEditActive = true
+							app.titleEditOrig = th.Title
+							app.vim.SetMode(vim.ModeInsert)
+							app.vim.SetContext(vim.CtxChat)
+						}
+					} else if app.titleEditActive {
+						app.titleEditActive = false
+						app.renameActiveSession(th)
+						if app.vim.Mode() == vim.ModeInsert && !app.composerHandle.Focused(c) {
+							app.returnToNormalFocus(vim.CtxChat)
+						}
 					}
-				}
-				ui.Text(c, "["+th.HostCapsule+"]").
-					FontSize(11).
-					TextColor(t.Accent).
-					Background(t.Accent.Alpha(0.14)).
-					Padding(2, 6).
-					Radius(5)
-				if hs, ok := app.activeHostState(); ok {
-					if statusPill := app.hostBannerStatus(hs); statusPill != "" {
-						pillCol := spec.BadgeWarning
-						ui.Text(c, statusPill).
-							Key("header-sync-pill").
+					if !veryNarrow {
+						ui.Text(c, "["+th.HostCapsule+"]").
 							FontSize(11).
-							Bold().
-							TextColor(pillCol).
-							Background(pillCol.Alpha(0.14)).
+							SingleLine().
+							TextColor(t.Accent).
+							Background(t.Accent.Alpha(0.14)).
 							Padding(2, 6).
 							Radius(5)
 					}
-				} else if app.pool != nil && !app.usingLivePool && app.localConnectErr != "" {
-					ui.Text(c, m.RemoteOfflineFallback()).
-						Key("header-offline-pill").
-						FontSize(11).
-						TextColor(spec.BadgeWarning).
-						Background(spec.BadgeWarning.Alpha(0.14)).
-						Padding(2, 6).
-						Radius(5)
-				}
+					if hs, ok := app.activeHostState(); ok {
+						if statusPill, pillCol, clickable := app.hostBannerBadge(spec, hs); statusPill != "" {
+							if clickable && app.pool != nil {
+								if ui.Button(c.Key("btn-header-reconnect"), statusPill).
+									KeepFocus().
+									TextColor(pillCol).
+									Background(pillCol.Alpha(0.14)).
+									Padding(2, 6).
+									Clicked() {
+									hid := hs.Host.ID
+									app.bgWG.Add(1)
+									go func() {
+										defer app.bgWG.Done()
+										ctx, cancel := context.WithTimeout(app.bgCtx, 8*time.Second)
+										defer cancel()
+										if err := app.pool.ConnectHost(ctx, hid); err != nil {
+											app.enqueueActionError(err)
+										} else {
+											app.refreshHostWorkspace(app.bgCtx, hid)
+										}
+										app.poolDirty.Store(true)
+										app.invalidateUI()
+									}()
+								}
+							} else {
+								ui.Text(c, statusPill).
+									Key("header-sync-pill").
+									Role(ui.RoleStatus).
+									FontSize(11).
+									Bold().
+									SingleLine().
+									TextColor(pillCol).
+									Background(pillCol.Alpha(0.14)).
+									Padding(2, 6).
+									Radius(5)
+							}
+						}
+					} else if app.pool != nil && !app.usingLivePool && app.localConnectErr != "" {
+						ui.Text(c, m.RemoteOfflineFallback()).
+							Key("header-offline-pill").
+							Role(ui.RoleStatus).
+							FontSize(11).
+							SingleLine().
+							TextColor(spec.BadgeWarning).
+							Background(spec.BadgeWarning.Alpha(0.14)).
+							Padding(2, 6).
+							Radius(5)
+					}
+				})
+			} else {
+				ui.Spacer(c)
 			}
-
-			ui.Spacer(c)
 
 			// Wave 0 hot-switch controls: inline on wide windows, collapsed menu on narrow windows
 			if compactHeader {
@@ -129,7 +170,7 @@ func (app *App) renderChatHeader(c *ui.Context, spec ThemeSpec) {
 				}
 			}
 
-			if th != nil && (th.Additions > 0 || th.Deletions > 0 || app.mergeConflict != nil) {
+			if th != nil && (th.Additions > 0 || th.Deletions > 0 || app.mergeConflict != nil || app.commitPopoverOpen || (th.BranchName != "" && th.BranchName != "main")) {
 				commitBtn := ui.Button(c.Key("btn-commit-summary"), m.HeaderCommitSummary(th.Additions, th.Deletions)).
 					KeepFocus().
 					Padding(4, 8)
@@ -140,7 +181,7 @@ func (app *App) renderChatHeader(c *ui.Context, spec ThemeSpec) {
 			}
 
 			if ui.Button(c.Key("btn-open-editor"), app.EditorDisplayName()).
-				Label(m.HeaderOpenEditor()).
+				Label(m.HeaderOpenEditor(app.EditorDisplayName())).
 				KeepFocus().
 				Padding(4, 8).
 				Clicked() {
@@ -181,27 +222,37 @@ func (app *App) renderCommitPopover(c *ui.Context, spec ThemeSpec, anchor ui.Ele
 			Children(func() {
 				ui.Text(c, m.CommitPopoverTitle(th.BranchName)).FontSize(13).Bold()
 
-				ui.Row(c).FillWidth().Gap(6).Children(func() {
+				ui.Row(c.Key("commit-strategy-group")).Role(ui.RoleRadioGroup).FillWidth().Gap(6).Children(func() {
 					squashBtn := ui.Button(c.Key("btn-strategy-squash"), m.CommitStrategySquash()).
+						Role(ui.RoleRadio).
+						Checked(app.commitStrategy == "squash").
+						Disabled(app.mergeInFlight).
 						KeepFocus().
 						Padding(4, 8).
 						Grow(1)
 					if app.commitStrategy == "squash" {
 						squashBtn.Background(t.SurfaceHover).Border(1, t.Accent)
 					}
-					if squashBtn.Clicked() {
+					if squashBtn.Clicked() && !app.mergeInFlight {
 						app.commitStrategy = "squash"
 					}
 
 					rebaseBtn := ui.Button(c.Key("btn-strategy-rebase"), m.CommitStrategyRebaseFF()).
+						Role(ui.RoleRadio).
+						Checked(app.commitStrategy == "rebase_ff").
+						Disabled(app.mergeInFlight).
 						KeepFocus().
 						Padding(4, 8).
 						Grow(1)
 					if app.commitStrategy == "rebase_ff" {
 						rebaseBtn.Background(t.SurfaceHover).Border(1, t.Accent)
 					}
-					if rebaseBtn.Clicked() {
+					if rebaseBtn.Clicked() && !app.mergeInFlight {
 						app.commitStrategy = "rebase_ff"
+						app.commitInputWasFocused = false
+						if app.vim.Mode() == vim.ModeInsert {
+							app.returnToNormalFocus(vim.CtxChat)
+						}
 					}
 				})
 
@@ -240,14 +291,15 @@ func (app *App) renderCommitPopover(c *ui.Context, spec ThemeSpec, anchor ui.Ele
 				}
 
 				if validationErr != "" {
-					ui.Text(c, validationErr).FontSize(11).TextColor(spec.BadgeDeletion)
+					ui.Text(c, validationErr).Role(ui.RoleAlert).FontSize(11).TextColor(spec.BadgeDeletion)
 				}
 				if app.mergeErrText != "" {
-					ui.Text(c, app.mergeErrText).FontSize(11).TextColor(spec.BadgeDeletion)
+					ui.Text(c, app.mergeErrText).Role(ui.RoleAlert).FontSize(11).TextColor(spec.BadgeDeletion)
 				}
 
 				if mc := app.mergeConflict; mc != nil {
 					ui.Column(c.Key("merge-conflict-card")).
+						Role(ui.RoleAlert).
 						FillWidth().
 						Padding(8, 10).
 						Gap(6).
@@ -286,17 +338,22 @@ func (app *App) renderCommitPopover(c *ui.Context, spec ThemeSpec, anchor ui.Ele
 
 				ui.Row(c).FillWidth().Gap(8).Justify(ui.End).Children(func() {
 					if ui.Button(c.Key("btn-commit-cancel"), m.CommitActionCancel()).
+						Disabled(app.mergeInFlight).
 						Padding(4, 10).
-						Clicked() {
+						Clicked() && !app.mergeInFlight {
 						app.mergeConflict = nil
 						app.mergeErrText = ""
 						app.commitPopoverOpen = false
 						app.returnToNormalFocus(vim.CtxChat)
 					}
-					if ui.PrimaryButton(c.Key("btn-commit-confirm"), m.CommitActionConfirm()).
-						Disabled(validationErr != "").
+					confirmLbl := m.CommitActionConfirm()
+					if app.mergeInFlight {
+						confirmLbl = m.CommitMerging()
+					}
+					if ui.PrimaryButton(c.Key("btn-commit-confirm"), confirmLbl).
+						Disabled(validationErr != "" || app.mergeInFlight).
 						Padding(4, 12).
-						Clicked() {
+						Clicked() && !app.mergeInFlight {
 						app.applyLinearMerge()
 					}
 				})
@@ -324,20 +381,67 @@ func (app *App) renderChatPane(c *ui.Context, spec ThemeSpec) {
 
 		listEl := ui.List(c.Key("messages-timeline"), &app.timelineList, len(msgs), func(i int) {
 			app.renderTimelineMessage(c, spec, th, i, msgs[i])
-		}).Grow(1).FillWidth().Padding(18, 24).Gap(16).Children(func() {
+		}).Role(ui.RoleLog).Grow(1).FillWidth().Padding(18, 24).Gap(16).Children(func() {
 			if len(msgs) == 0 {
-				ui.Text(c, m.TimelineEmptyHint(app.vim.InsertHintKey())).
-					TextColor(t.TextMuted).
-					Margin(ui.Auto)
+				if app.usingLivePool && len(app.projects) == 0 && th == nil {
+					hostLabel := "local"
+					if hs, ok := app.activeHostState(); ok && hs.Host.Name != "" {
+						hostLabel = hs.Host.Name
+					}
+					ui.Column(c.Key("empty-workspace-card")).
+						Width(440).
+						MaxWidthPercent(94).
+						Margin(ui.Auto).
+						Padding(16).
+						Gap(10).
+						Background(t.Surface).
+						Border(1, t.Border).
+						Radius(10).
+						Children(func() {
+							ui.Text(c, m.EmptyWorkspaceTitle(hostLabel)).FontSize(14).Bold()
+							ui.TextInput(c.Key("empty-open-project-input"), &app.openProjDraft).
+								Bind(&app.openProjHandle).
+								Placeholder(m.EmptyWorkspacePlaceholder()).
+								Label(m.EmptyWorkspacePlaceholder()).
+								FillWidth().
+								OnTextKey(func(k ui.TextKey) bool {
+									if k.Key == ui.KeyEscape && k.Mods == 0 {
+										app.returnToNormalFocus(vim.CtxChat)
+										return true
+									}
+									if k.Key == ui.KeyEnter && k.Mods == 0 {
+										app.openProjDraft = k.Text()
+										app.openProjectPath(app.openProjDraft)
+										return true
+									}
+									return false
+								})
+							if ui.PrimaryButton(c.Key("btn-open-project"), m.EmptyWorkspaceOpenProject()).
+								Disabled(strings.TrimSpace(app.openProjDraft) == "" || app.openProjInFlight).
+								Padding(5, 12).
+								Clicked() {
+								app.openProjectPath(app.openProjDraft)
+							}
+						})
+				} else {
+					ui.Text(c, m.TimelineEmptyHint(app.vim.InsertHintKey())).
+						TextColor(t.TextMuted).
+						Margin(ui.Auto)
+				}
 			}
 		})
-		if listEl.PressedInside() && (app.vim.Mode() == vim.ModeTerminal || app.vim.Mode() == vim.ModePicker || app.vim.Mode() == vim.ModeDiffNote) {
+		if listEl.PressedInside() && (app.vim.Mode() == vim.ModeTerminal || app.vim.Mode() == vim.ModePicker || app.vim.Mode() == vim.ModeDiffNote || app.vim.Mode() == vim.ModeCommand) {
+			app.commandOpen = false
+			app.commandWasFocused = false
 			app.returnToNormalFocus(vim.CtxTimeline)
 		}
 
-		// Centered floating Composer + PendingApproval + BranchToolbar dock
+		// Centered floating Composer + SessionError + PendingApproval + BranchToolbar dock
 		ui.Row(c).FillWidth().Padding(0, 20, 10, 20).Justify(ui.Center).Children(func() {
 			ui.Column(c).Grow(1).MaxWidth(780).Gap(6).Children(func() {
+				if th != nil && th.LastError != nil {
+					app.renderSessionErrorCard(c, spec, th)
+				}
 				if th != nil && th.PendingApproval != nil {
 					app.renderApprovalBanner(c, spec, th.PendingApproval)
 				}
@@ -374,6 +478,12 @@ func (app *App) renderTimelineMessage(c *ui.Context, spec ThemeSpec, th *threadI
 						Background(t.Surface).
 						Border(1, bubbleBorder).
 						Children(func() {
+							if msg.Steered {
+								ui.Text(c, m.ComposerSteeredBadge()).
+									FontSize(10).
+									Bold().
+									TextColor(t.Accent)
+							}
 							if len(msg.Attachments) > 0 {
 								ui.Row(c).Gap(6).Wrap().Children(func() {
 									for _, att := range msg.Attachments {
@@ -391,14 +501,23 @@ func (app *App) renderTimelineMessage(c *ui.Context, spec ThemeSpec, th *threadI
 							}
 							if msg.IsOptimistic {
 								if msg.DeliveryFailed {
-									if ui.Button(c.Key("btn-retry-"+msg.ClientMsgID), m.OptimisticDeliveryFailed()).
-										TextColor(spec.BadgeDeletion).
-										Padding(2, 8).
-										Clicked() {
-										app.retryOptimisticMessage(msg.ClientMsgID)
-									}
+									ui.Row(c).Role(ui.RoleAlert).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
+										if ui.Button(c.Key("btn-retry-"+msg.ClientMsgID), m.OptimisticDeliveryFailed()).
+											KeepFocus().
+											TextColor(spec.BadgeDeletion).
+											Padding(2, 8).
+											Clicked() {
+											app.retryOptimisticMessage(msg.ClientMsgID)
+										}
+										if ui.Button(c.Key("btn-dismiss-"+msg.ClientMsgID), m.OptimisticDismiss()).
+											KeepFocus().
+											Padding(2, 8).
+											Clicked() {
+											app.dismissOptimisticMessage(msg.ClientMsgID)
+										}
+									})
 								} else {
-									ui.Text(c, m.OptimisticPending()).FontSize(11).TextColor(t.TextMuted)
+									ui.Text(c, m.OptimisticPending()).Role(ui.RoleStatus).FontSize(11).TextColor(t.TextMuted)
 								}
 							}
 						})
@@ -406,10 +525,11 @@ func (app *App) renderTimelineMessage(c *ui.Context, spec ThemeSpec, th *threadI
 				return
 			}
 
-			// Assistant: Thought + WorkLog + Streaming Markdown + Files Changed Chip
+			// Assistant: Thought + WorkLog + ToolCalls + Streaming Markdown + Files Changed Chip
 			if msg.ThoughtSec != "" {
 				thoughtRow := ui.Row(c.Key(fmt.Sprintf("thought-row-%d", msg.ID))).
 					Role(ui.RoleButton).
+					Expanded(msg.ThoughtOpen).
 					Label(m.TimelineThought(msg.ThoughtSec)).
 					Focusable().
 					TabStop(false).
@@ -489,6 +609,14 @@ func (app *App) renderTimelineMessage(c *ui.Context, spec ThemeSpec, th *threadI
 				})
 			}
 
+			if len(msg.ToolCalls) > 0 {
+				ui.Column(c).FillWidth().Gap(3).Children(func() {
+					for ti, tc := range msg.ToolCalls {
+						app.renderToolCallCard(c, spec, msg.ID, ti, tc)
+					}
+				})
+			}
+
 			if !app.renderFlashHighlightedRich(c, spec, fmt.Sprintf("msg:%d", msgIdx), msg.Content, t.Text) {
 				if msg.Done {
 					markdown.View(c, msg.Content, &app.mdOpts)
@@ -509,52 +637,155 @@ func (app *App) renderTimelineMessage(c *ui.Context, spec ThemeSpec, th *threadI
 	})
 }
 
+func (app *App) renderToolCallCard(c *ui.Context, spec ThemeSpec, msgID, idx int, tc client.ToolCallState) {
+	t := c.Theme()
+	m := app.msgs()
+	statusLabel := m.ToolCallRunning()
+	statusCol := spec.BadgeWarning
+	switch tc.Status {
+	case "done", "completed", "ok":
+		statusLabel = m.ToolCallDone()
+		statusCol = spec.BadgeSuccess
+	case "failed", "error":
+		statusLabel = m.ToolCallFailed()
+		statusCol = spec.BadgeDeletion
+	}
+	locText := ""
+	if len(tc.Locations) > 0 {
+		loc := tc.Locations[0]
+		locText = filepath.Base(loc.Path)
+		if loc.StartLine > 0 {
+			locText = fmt.Sprintf("%s:L%d", locText, loc.StartLine)
+		}
+	}
+	ui.Row(c.Key(fmt.Sprintf("tc-item-%d-%d", msgID, idx))).
+		FillWidth().
+		Padding(4, 8).
+		Gap(8).
+		AlignItems(ui.Center).
+		Background(t.Surface).
+		Border(1, t.Border).
+		Radius(6).
+		Children(func() {
+			ui.Text(c, statusLabel).
+				FontSize(10).
+				Bold().
+				TextColor(statusCol).
+				Background(statusCol.Alpha(0.14)).
+				Padding(1, 5).
+				Radius(4)
+			ui.Text(c, tc.Name).
+				FontSize(11).
+				Bold().
+				TextColor(t.Text).
+				SingleLine().
+				TruncateMiddle().
+				MinWidth(0).
+				Grow(1)
+			if locText != "" {
+				ui.Text(c, locText).FontSize(11).TextColor(t.TextMuted).SingleLine()
+			}
+			if tc.Additions > 0 || tc.Deletions > 0 {
+				ui.Text(c, fmt.Sprintf("+%d -%d", tc.Additions, tc.Deletions)).
+					FontSize(10).
+					TextColor(spec.BadgeAddition)
+			}
+		})
+}
+
+func (app *App) renderSessionErrorCard(c *ui.Context, spec ThemeSpec, th *threadItem) {
+	if th == nil || th.LastError == nil {
+		return
+	}
+	t := c.Theme()
+	m := app.msgs()
+	rpcCopy := th.LastError.Error
+	errMsg := app.localizeRPCError(&rpcCopy)
+	ui.Row(c.Key("session-error-card-"+th.ID)).
+		Role(ui.RoleAlert).
+		FillWidth().
+		Padding(8, 12).
+		Gap(8).
+		AlignItems(ui.Center).
+		Background(spec.BadgeDeletion.Alpha(0.10)).
+		Border(1, spec.BadgeDeletion.Alpha(0.65)).
+		Radius(8).
+		Children(func() {
+			ui.Text(c, "✕ "+m.SessionErrorTitle()).
+				FontSize(12).
+				Bold().
+				TextColor(spec.BadgeDeletion)
+			ui.Text(c, errMsg).
+				FontSize(12).
+				TextColor(t.Text).
+				Grow(1).
+				MinWidth(0)
+		})
+}
+
 func (app *App) renderApprovalBanner(c *ui.Context, spec ThemeSpec, req *protocol.ApprovalRequest) {
 	t := c.Theme()
 	m := app.msgs()
 	reg := app.vim.Registry()
 	syncing := app.isActiveHostSyncing()
+	disabled := syncing || app.approvalInFlight
 
-	ui.Row(c.Key("approval-banner")).
+	ui.Column(c.Key("approval-banner")).
+		Role(ui.RoleAlert).
 		FillWidth().
 		Padding(8, 12).
 		Gap(8).
-		AlignItems(ui.Center).
 		Radius(10).
 		Background(spec.BadgeWarning.Alpha(0.12)).
 		Border(1, spec.BadgeWarning.Alpha(0.55)).
 		Children(func() {
-			ui.Column(c).Grow(1).Gap(2).Children(func() {
+			ui.Column(c).FillWidth().Gap(3).Children(func() {
 				ui.Text(c, "⚠ "+m.ApprovalBannerTitle(req.Command)).
 					FontSize(12).
 					Bold().
-					SingleLine().
 					TextColor(t.Text)
 				if syncing {
 					ui.Text(c, m.ApprovalSyncingLocked()).
+						Role(ui.RoleStatus).
 						FontSize(11).
 						Bold().
 						TextColor(spec.BadgeWarning)
 				}
 			})
-			if ui.PrimaryButton(c.Key("btn-approve-once"), m.ApprovalApproveOnce()).
-				Disabled(syncing).
-				Padding(4, 10).
-				Clicked() && !syncing {
-				_ = reg.Execute(vim.ActionApprovalOnce, nil)
-			}
-			if ui.Button(c.Key("btn-approve-session"), m.ApprovalApproveSession()).
-				Disabled(syncing).
-				Padding(4, 10).
-				Clicked() && !syncing {
-				_ = reg.Execute(vim.ActionApprovalSession, nil)
-			}
-			if ui.Button(c.Key("btn-approve-deny"), m.ApprovalDeny()).
-				Disabled(syncing).
-				Padding(4, 10).
-				Clicked() && !syncing {
-				_ = reg.Execute(vim.ActionApprovalDeny, nil)
-			}
+			ui.Row(c).FillWidth().Gap(6).Wrap().Justify(ui.End).AlignItems(ui.Center).Children(func() {
+				approveOnceBtn := ui.PrimaryButton(c.Key("btn-approve-once"), m.ApprovalApproveOnce()).
+					KeepFocus().
+					Disabled(disabled).
+					Padding(4, 10)
+				if syncing {
+					approveOnceBtn.Tooltip(m.TooltipSyncingBlocked())
+				}
+				if approveOnceBtn.Clicked() && !disabled {
+					_ = reg.Execute(vim.ActionApprovalOnce, nil)
+				}
+
+				approveSessBtn := ui.Button(c.Key("btn-approve-session"), m.ApprovalApproveSession()).
+					KeepFocus().
+					Disabled(disabled).
+					Padding(4, 10)
+				if syncing {
+					approveSessBtn.Tooltip(m.TooltipSyncingBlocked())
+				}
+				if approveSessBtn.Clicked() && !disabled {
+					_ = reg.Execute(vim.ActionApprovalSession, nil)
+				}
+
+				denyBtn := ui.Button(c.Key("btn-approve-deny"), m.ApprovalDeny()).
+					KeepFocus().
+					Disabled(disabled).
+					Padding(4, 10)
+				if syncing {
+					denyBtn.Tooltip(m.TooltipSyncingBlocked())
+				}
+				if denyBtn.Clicked() && !disabled {
+					_ = reg.Execute(vim.ActionApprovalDeny, nil)
+				}
+			})
 		})
 }
 
@@ -612,8 +843,8 @@ func (app *App) renderFloatingComposer(c *ui.Context, spec ThemeSpec, th *thread
 			app.vim.SetTokenPrefix(lastWordPrefix(app.composerDraft))
 		}
 
-		// Bottom composer controls: Model pill · Access mode · IME Capsule · Send/Stop
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+		// Bottom composer controls: Model pill · Access mode · IME Capsule · Send/Stop/Steer
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Wrap().Children(func() {
 			modelLabel := "codex"
 			accessLabel := m.ComposerAccessAsk()
 			streaming := false
@@ -633,32 +864,59 @@ func (app *App) renderFloatingComposer(c *ui.Context, spec ThemeSpec, th *thread
 			}
 
 			canModelSwitch := th != nil && th.Capabilities.SupportsModelSwitch
-			if ui.Button(c.Key("btn-model-switch"), modelLabel).
+			modelBtn := ui.Button(c.Key("btn-model-switch"), modelLabel).
+				KeepFocus().
 				Disabled(!canModelSwitch).
-				Padding(3, 8).
-				Clicked() && canModelSwitch {
+				MaxWidth(150).
+				SingleLine().
+				Padding(3, 8)
+			if !canModelSwitch {
+				modelBtn.Tooltip(m.TooltipUnsupportedModelSwitch())
+			}
+			if modelBtn.Clicked() && canModelSwitch {
 				app.cycleSessionModel(th)
 			}
 
 			if th != nil && ui.Button(c.Key("btn-cycle-access"), accessLabel+" ▾").
+				KeepFocus().
 				Padding(3, 8).
 				Clicked() {
-				th.AccessMode = nextAccessMode(th.AccessMode)
-				if app.pool != nil && app.hasLivePoolHost(th.HostID) {
-					go func(hid, sid string, mode protocol.AccessMode) {
-						ctx, cancel := context.WithTimeout(app.bgCtx, 5*time.Second)
-						defer cancel()
-						_ = app.pool.SetSessionAccessMode(ctx, hid, sid, mode)
-					}(app.resolvePoolHostID(th.HostID), th.ID, th.AccessMode)
+				if app.pool != nil {
+					if !app.hasLivePoolHost(th.HostID) {
+						app.showToastError(m.RemoteHostDisconnectedErr())
+					} else {
+						nextMode := nextAccessMode(th.AccessMode)
+						hid := app.resolvePoolHostID(th.HostID)
+						sid := th.ID
+						app.bgWG.Add(1)
+						go func() {
+							defer app.bgWG.Done()
+							ctx, cancel := context.WithTimeout(app.bgCtx, 5*time.Second)
+							defer cancel()
+							if err := app.pool.SetSessionAccessMode(ctx, hid, sid, nextMode); err != nil {
+								app.enqueueActionError(err)
+							}
+							app.poolDirty.Store(true)
+							app.invalidateUI()
+						}()
+					}
+				} else {
+					th.AccessMode = nextAccessMode(th.AccessMode)
 				}
 			}
 
 			canFork := th != nil && th.Capabilities.CanFork
-			if th != nil && ui.Button(c.Key("btn-fork-session"), m.ComposerForkSession()).
-				Disabled(!canFork).
-				Padding(3, 8).
-				Clicked() && canFork {
-				_ = reg.Execute(actionForkSession, nil)
+			if th != nil {
+				forkBtn := ui.Button(c.Key("btn-fork-session"), m.ComposerForkSession()).
+					KeepFocus().
+					Disabled(!canFork).
+					Padding(3, 8)
+				if !canFork {
+					forkBtn.Tooltip(m.TooltipUnsupportedFork())
+				}
+				if forkBtn.Clicked() && canFork {
+					_ = reg.Execute(actionForkSession, nil)
+				}
 			}
 
 			ui.Spacer(c)
@@ -682,20 +940,46 @@ func (app *App) renderFloatingComposer(c *ui.Context, spec ThemeSpec, th *thread
 				}
 			}
 
-			if streaming && th != nil {
+			syncing := app.isActiveHostSyncing()
+			running := th != nil && (th.Status == protocol.SessionRunning || streaming)
+			hasDraft := strings.TrimSpace(app.composerDraft) != ""
+			if running && th != nil {
 				canCancel := th.Capabilities.SupportsCancel
-				if ui.Button(c.Key("btn-stop-turn"), m.ComposerStop()).
-					Disabled(!canCancel).
-					Padding(5, 12).
-					Clicked() && canCancel {
+				stopBtn := ui.Button(c.Key("btn-stop-turn"), m.ComposerStop()).
+					KeepFocus().
+					Disabled(!canCancel || syncing).
+					Padding(5, 12)
+				if syncing {
+					stopBtn.Tooltip(m.TooltipSyncingBlocked())
+				} else if !canCancel {
+					stopBtn.Tooltip(m.TooltipUnsupportedCancel())
+				}
+				if stopBtn.Clicked() && canCancel && !syncing {
 					app.cancelActiveTurn(th)
 				}
+
+				canSteer := th.Capabilities.CanSteer
+				steerBtn := ui.PrimaryButton(c.Key("btn-send-turn"), m.ComposerSteer()+" ↵").
+					KeepFocus().
+					Disabled(!hasDraft || !canSteer || syncing).
+					Padding(5, 12)
+				if syncing {
+					steerBtn.Tooltip(m.TooltipSyncingBlocked())
+				} else if !canSteer {
+					steerBtn.Tooltip(m.TooltipUnsupportedSteer())
+				}
+				if steerBtn.Clicked() && hasDraft && canSteer && !syncing {
+					_ = reg.Execute(vim.ActionComposerSubmit, nil)
+				}
 			} else {
-				steerBlocked := th != nil && th.Status == protocol.SessionRunning && !th.Capabilities.CanSteer
-				if ui.PrimaryButton(c.Key("btn-send-turn"), m.ComposerSend()+" ↵").
-					Disabled(strings.TrimSpace(app.composerDraft) == "" || steerBlocked).
-					Padding(5, 14).
-					Clicked() && !steerBlocked {
+				sendBtn := ui.PrimaryButton(c.Key("btn-send-turn"), m.ComposerSend()+" ↵").
+					KeepFocus().
+					Disabled(!hasDraft || syncing).
+					Padding(5, 14)
+				if syncing {
+					sendBtn.Tooltip(m.TooltipSyncingBlocked())
+				}
+				if sendBtn.Clicked() && hasDraft && !syncing {
 					_ = reg.Execute(vim.ActionComposerSubmit, nil)
 				}
 			}
@@ -723,13 +1007,14 @@ func (app *App) handleComposerTextKey(now time.Time, k ui.TextKey) bool {
 			return handled
 		}
 	case ui.KeyEnter:
+		app.composerDraft = k.Text()
 		chord := vim.NormalizeKey("Enter", k.Mods&ui.Shift != 0, k.Mods&ui.Alt != 0, k.Mods&ui.Cmd != 0)
 		act, handled := app.vim.Dispatch(ts, chord)
 		if handled && act == vim.ActionComposerSubmit {
-			app.composerDraft = k.Text()
-			app.vim.SetTokenPrefix("")
-			app.submitPrompt()
-			k.SetText("")
+			if app.composerDraft == "" {
+				app.vim.SetTokenPrefix("")
+				k.SetText("")
+			}
 			return true
 		}
 		if handled && act == vim.ActionComposerNewline {
@@ -755,14 +1040,20 @@ func (app *App) renderBranchToolbar(c *ui.Context, spec ThemeSpec, th *threadIte
 			imeText = m.ImeCapsuleOff()
 		}
 	}
+	fullToolbar := "⬡ " + m.BranchToolbarContext(th.HostCapsule, th.WorktreeName, th.BranchName, imeText)
 	ui.Row(c.Key("branch-toolbar")).
 		FillWidth().
 		Padding(0, 6).
 		AlignItems(ui.Center).
 		Children(func() {
-			ui.Text(c, "⬡ "+m.BranchToolbarContext(th.HostCapsule, th.WorktreeName, th.BranchName, imeText)).
+			ui.Text(c, fullToolbar).
 				FontSize(11).
-				TextColor(t.TextMuted)
+				SingleLine().
+				TruncateMiddle().
+				MinWidth(0).
+				Tooltip(fullToolbar).
+				TextColor(t.TextMuted).
+				Grow(1)
 		})
 }
 

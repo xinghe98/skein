@@ -31,10 +31,13 @@ func (e *Engine) SetWhichKeyDelay(d time.Duration) {
 // ShouldShowWhichKey reports whether an incomplete chord sequence is buffered
 // and has waited at least WhichKeyDelay since the last prefix key press.
 func (e *Engine) ShouldShowWhichKey(now time.Time) bool {
-	if e.pendingSeq == "" || e.pendingSince.IsZero() {
+	if e.mode == ModeTerminal || e.pendingSeq == "" || e.pendingSince.IsZero() {
 		return false
 	}
-	return now.Sub(e.pendingSince) >= e.whichKeyDelay
+	if now.Sub(e.pendingSince) < e.whichKeyDelay {
+		return false
+	}
+	return len(e.PendingHints()) > 0
 }
 
 // PendingHints inspects the active (Mode, Context) layered over (Mode, CtxGlobal)

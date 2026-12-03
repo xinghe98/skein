@@ -125,7 +125,7 @@ flash_label_fg = "#2e3440"
 badge_success  = "#a3be8c"
 badge_warning  = "#ebcb8b"
 badge_addition = "#a3be8c"
-badge_deletion = "#bf616a"
+badge_deletion = "#e06c75"
 ```
 
 ---
@@ -181,7 +181,7 @@ All actions below are exposed in `internal/vim/mode.go`, wired into `apps/deskto
 | `panel.toggle_sidebar` | Toggle left sidebar | `tt`, `<Cmd-b>` |
 | `panel.toggle_terminal` | Toggle bottom Ghostty PTY drawer | `<Space>ot`, `<Cmd-j>` |
 | `panel.toggle_right_panel` | Toggle right review drawer | `<Space>gd`, `<Cmd-\>` |
-| `picker.open` | Open Dual-Column Fuzzy Picker (`args.category`: `All`/`Threads`/`Files`/`Actions`/`Hosts`) | `<Cmd-p>` |
+| `picker.open` | Open Dual-Column Fuzzy Picker (`args.category`: `all`/`threads`/`files`/`actions`/`hosts`, case-insensitive) | `<Cmd-p>` |
 | `command.open` | Open `:` command line bar | `:` (`;` in `colemak-neui`) |
 | `composer.submit` | Submit composer prompt (`INSERT` mode) | `<Enter>` |
 | `composer.newline` | Insert newline in composer (`INSERT` mode) | `<S-Enter>` |
@@ -200,6 +200,9 @@ All actions below are exposed in `internal/vim/mode.go`, wired into `apps/deskto
 | `app.toggle_locale` | Switch between `en-US` and `zh-CN` | `<Cmd-l>` |
 | `app.toggle_preset` | Switch between `qwerty-hjkl` and `colemak-neui` | `<Cmd-m>` |
 | `thread.new` | Create a new thread in active project | `<Cmd-n>` |
+| `remote.hosts_open` | Open Remote Hosts & Zero-Telemetry Pairing modal | — |
+| `editor.open` | Open active file or config in configured `$EDITOR` | — |
+| `session.fork` | Fork the active session thread | — |
 
 ---
 
@@ -224,7 +227,7 @@ Each `[[bind]]` entry supports four mutually complementary mechanisms:
    keys = "<Leader>pf"
    action = "picker.open"
    desc = "Fuzzy pick files"
-   args = { category = "Files" }
+   args = { category = "files" }
    ```
 
 2. **`noremap` (Default) vs Recursive `remap`**:
@@ -345,7 +348,7 @@ context = "global"
 keys = "<Leader>ff"
 action = "picker.open"
 desc = "Pick files & diffs"
-args = { category = "Files" }
+args = { category = "files" }
 
 [[bind]]
 mode = "NORMAL"
@@ -353,7 +356,7 @@ context = "global"
 keys = "<Leader>ft"
 action = "picker.open"
 desc = "Pick threads"
-args = { category = "Threads" }
+args = { category = "threads" }
 
 [[bind]]
 mode = "NORMAL"
@@ -361,7 +364,7 @@ context = "global"
 keys = "<Leader>fa"
 action = "picker.open"
 desc = "Pick actions"
-args = { category = "Actions" }
+args = { category = "actions" }
 
 # Commit popover on <Leader>cm
 [[bind]]
@@ -426,7 +429,7 @@ surface = "#333c43"
 surface_hover = "#3a464c"
 border = "#4f585e"
 text = "#d3c6aa"
-text_muted = "#859289"
+text_muted = "#9da9a0"
 sidebar_bg = "#232a2e"
 header_bg = "#2d353b"
 composer_bg = "#333c43"
@@ -442,5 +445,5 @@ flash_label_fg = "#232a2e"
 badge_success = "#a7c080"
 badge_warning = "#dbbc7f"
 badge_addition = "#a7c080"
-badge_deletion = "#e67e80"
+badge_deletion = "#f28b8d"
 ```

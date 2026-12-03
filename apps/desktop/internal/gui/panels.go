@@ -47,12 +47,15 @@ func (app *App) renderRightPanel(c *ui.Context, spec ThemeSpec) {
 				BorderWidth(0, 0, tabBorderW, 0).
 				BorderColor(tabBorderCol).
 				Children(func() {
-					app.renderTabButton(c, rightTabDiff, m.RightTabDiff())
-					app.renderTabButton(c, rightTabFiles, m.RightTabFiles(len(app.diffFiles)))
-					app.renderTabButton(c, rightTabPlan, m.RightTabPlan())
+					ui.Row(c.Key("right-panel-tablist")).Role(ui.RoleTabList).Gap(6).AlignItems(ui.Center).Children(func() {
+						app.renderTabButton(c, rightTabDiff, m.RightTabDiff())
+						app.renderTabButton(c, rightTabFiles, m.RightTabFiles(len(app.diffFiles)))
+						app.renderTabButton(c, rightTabPlan, m.RightTabPlan())
+					})
 					ui.Spacer(c)
 					if ui.Button(c.Key("btn-close-right"), "✕").
 						Label(m.RightClose()).
+						KeepFocus().
 						Padding(3, 8).
 						Clicked() {
 						_ = reg.Execute(vim.ActionToggleRightPanel, nil)
@@ -72,8 +75,13 @@ func (app *App) renderRightPanel(c *ui.Context, spec ThemeSpec) {
 
 func (app *App) renderTabButton(c *ui.Context, idx int, label string) {
 	t := c.Theme()
-	btn := ui.Button(c.Key(fmt.Sprintf("right-tab-%d", idx)), label).Padding(4, 10)
-	if app.rightTab == idx {
+	selected := app.rightTab == idx
+	btn := ui.Button(c.Key(fmt.Sprintf("right-tab-%d", idx)), label).
+		Role(ui.RoleTab).
+		Selected(selected).
+		KeepFocus().
+		Padding(4, 10)
+	if selected {
 		btn.Background(t.SurfaceHover).Border(1, t.Accent)
 	}
 	if btn.Clicked() {
@@ -127,26 +135,35 @@ func (app *App) renderDiffTab(c *ui.Context, spec ThemeSpec) {
 						hasHunks := app.diffState != nil && len(app.diffState.Hunks()) > 0
 						reg := app.vim.Registry()
 						if ui.Button(c.Key("btn-diff-keep"), m.DiffKeepHunk()).
+							KeepFocus().
 							Disabled(!hasHunks).
 							Padding(2, 8).
 							Clicked() && hasHunks {
 							_ = reg.Execute(vim.ActionDiffApplyHunk, nil)
 						}
 						if ui.Button(c.Key("btn-diff-revert"), m.DiffRevertHunk()).
+							KeepFocus().
 							Disabled(!hasHunks).
 							Padding(2, 8).
 							Clicked() && hasHunks {
 							_ = reg.Execute(vim.ActionDiffRevertHunk, nil)
 						}
 						if ui.Button(c.Key("btn-add-diff-note"), "+ "+m.DiffAddAnnotation()).
+							KeepFocus().
 							Padding(2, 8).
 							Clicked() {
 							_ = reg.Execute(vim.ActionDiffAddNote, nil)
 						}
 						if len(app.diffNotes) > 0 {
-							if ui.PrimaryButton(c.Key("btn-send-all-notes"), m.DiffSendAllNotes(len(app.diffNotes))).
+							sendAllLabel := m.DiffSendAllNotes(len(app.diffNotes))
+							if app.sendingNotes {
+								sendAllLabel = m.DiffSendingNotes()
+							}
+							if ui.PrimaryButton(c.Key("btn-send-all-notes"), sendAllLabel).
+								KeepFocus().
+								Disabled(app.sendingNotes).
 								Padding(2, 8).
-								Clicked() {
+								Clicked() && !app.sendingNotes {
 								_ = reg.Execute(vim.ActionDiffSendAllNotes, nil)
 							}
 						}
@@ -189,12 +206,15 @@ func (app *App) renderDiffNoteCard(c *ui.Context, noteID int) {
 					TextColor(t.Accent).
 					Grow(1)
 				if ui.PrimaryButton(c.Key(fmt.Sprintf("send-note-%d", noteID)), m.DiffAnnotationSend()).
+					KeepFocus().
+					Disabled(app.sendingNotes).
 					Padding(2, 8).
-					Clicked() {
+					Clicked() && !app.sendingNotes {
 					app.sendAnnotationToAgent(*note)
 					app.returnToNormalFocus(vim.CtxDiff)
 				}
 				if ui.Button(c.Key(fmt.Sprintf("del-note-%d", noteID)), m.DiffAnnotationRemove()).
+					KeepFocus().
 					Padding(2, 8).
 					Clicked() {
 					app.removeInlineNote(noteID)
@@ -234,6 +254,9 @@ func (app *App) renderDiffNoteCard(c *ui.Context, noteID int) {
 }
 
 func (app *App) sendAnnotationToAgent(n diffNote) {
+	if app.sendingNotes {
+		return
+	}
 	th := app.activeThread()
 	if th == nil {
 		return
@@ -242,7 +265,11 @@ func (app *App) sendAnnotationToAgent(n diffNote) {
 	if n.FileIdx < len(app.diffFiles) {
 		filePath = app.diffFiles[n.FileIdx].Path
 	}
-	if app.pool != nil && app.hasLivePoolHost(th.HostID) {
+	if app.pool != nil {
+		if !app.hasLivePoolHost(th.HostID) {
+			app.showToastError(app.msgs().RemoteHostDisconnectedErr())
+			return
+		}
 		sideStr := "new"
 		if n.Side == editor.DiffOld {
 			sideStr = "old"
@@ -257,22 +284,30 @@ func (app *App) sendAnnotationToAgent(n diffNote) {
 		}
 		hostID := app.resolvePoolHostID(th.HostID)
 		sessID := th.ID
+		noteID := n.ID
+		app.sendingNotes = true
 		app.bgWG.Add(1)
 		go func() {
 			defer app.bgWG.Done()
 			ctx, cancel := context.WithTimeout(app.bgCtx, 8*time.Second)
 			defer cancel()
-			_ = app.pool.SubmitAnnotations(ctx, hostID, protocol.SubmitAnnotationsParams{
+			err := app.pool.SubmitAnnotations(ctx, hostID, protocol.SubmitAnnotationsParams{
 				SessionID:   sessID,
 				Prompt:      n.Text,
 				Annotations: []protocol.InlineAnnotation{ann},
 			})
-			app.poolDirty.Store(true)
-			if app.win != nil {
-				app.win.Invalidate()
+			app.poolMu.Lock()
+			if err == nil {
+				app.pendingRemovedNoteIDs = append(app.pendingRemovedNoteIDs, noteID)
 			}
+			app.pendingSendingNotesDone = true
+			app.poolMu.Unlock()
+			if err != nil {
+				app.enqueueActionError(err)
+			}
+			app.poolDirty.Store(true)
+			app.invalidateUI()
 		}()
-		app.removeInlineNote(n.ID)
 		return
 	}
 	app.nextMsgID++
@@ -439,6 +474,8 @@ func (app *App) renderTerminalDrawer(c *ui.Context, spec ThemeSpec) {
 						}
 					}
 					if ui.Button(c.Key("btn-close-terminal"), "✕").
+						Label(m.TerminalCloseLabel()).
+						KeepFocus().
 						Padding(2, 8).
 						Clicked() {
 						_ = reg.Execute(vim.ActionToggleTerminal, nil)
@@ -474,36 +511,38 @@ func (app *App) renderTabline(c *ui.Context, spec ThemeSpec) {
 	m := app.msgs()
 	active := app.activeThread()
 
-	ui.Row(c.Key("top-tabline")).
+	ui.ScrollHorizontal(c.Key("top-tabline-scroll")).
 		Height(28).
 		FillWidth().
-		Padding(0, 10).
-		Gap(6).
-		AlignItems(ui.Center).
 		Background(spec.SidebarBg).
 		BorderWidth(0, 0, 1, 0).
 		BorderColor(t.Border).
 		Children(func() {
-			limit := min(len(app.flatThreads), 8)
-			for i := 0; i < limit; i++ {
-				i := i
-				th := app.flatThreads[i]
-				selected := active != nil && active.ID == th.ID
-				btn := ui.Button(c.Key("tabline-"+th.ID), m.TablinePrefix(i+1, th.Title)).
-					KeepFocus().
-					Padding(2, 8)
-				if selected {
-					btn.Background(t.SurfaceHover).Border(1, t.Accent)
-				}
-				if btn.Clicked() {
-					app.activeIdx = i
-					app.activeThreadID = th.ID
-					app.focusedMsgIdx = -1
-					app.vim.SetActiveTarget(th.ID)
-					app.syncActiveThreadPanels(th, app.poolSnapshotOrEmpty())
-					app.returnToNormalFocus(vim.CtxChat)
-				}
-			}
+			ui.Row(c.Key("top-tabline")).
+				Padding(0, 10).
+				Gap(6).
+				FillHeight().
+				AlignItems(ui.Center).
+				Children(func() {
+					limit := min(len(app.flatThreads), 8)
+					for i := 0; i < limit; i++ {
+						i := i
+						th := app.flatThreads[i]
+						selected := active != nil && active.ID == th.ID
+						btn := ui.Button(c.Key("tabline-"+th.ID), m.TablinePrefix(i+1, th.Title)).
+							MaxWidth(180).
+							SingleLine().
+							KeepFocus().
+							Padding(2, 8)
+						if selected {
+							btn.Background(t.SurfaceHover).Border(1, t.Accent)
+						}
+						if btn.Clicked() {
+							app.selectActiveThread(th)
+							app.returnToNormalFocus(vim.CtxChat)
+						}
+					}
+				})
 		})
 }
 
@@ -514,6 +553,7 @@ func (app *App) renderStatusBar(c *ui.Context, spec ThemeSpec) {
 	t := c.Theme()
 	m := app.msgs()
 	mode := app.vim.Mode()
+	winW, _ := c.Size()
 
 	pillColor := spec.StatusNormal
 	switch mode {
@@ -528,6 +568,7 @@ func (app *App) renderStatusBar(c *ui.Context, spec ThemeSpec) {
 	case vim.ModeOverlay:
 		pillColor = spec.StatusOverlay
 	}
+	pillInk := ContrastInk(pillColor)
 
 	if app.statusbarStyle == "lualine" {
 		th := app.activeThread()
@@ -544,7 +585,7 @@ func (app *App) renderStatusBar(c *ui.Context, spec ThemeSpec) {
 				ui.Text(c, " "+string(mode)+" ").
 					FontSize(10).
 					Bold().
-					TextColor(spec.StatusPillText).
+					TextColor(pillInk).
 					Background(pillColor).
 					Padding(2, 7).
 					Radius(4)
@@ -563,6 +604,10 @@ func (app *App) renderStatusBar(c *ui.Context, spec ThemeSpec) {
 				if th != nil {
 					ui.Text(c, th.BranchName).
 						FontSize(10).
+						SingleLine().
+						TruncateMiddle().
+						MaxWidth(140).
+						Tooltip(th.BranchName).
 						TextColor(t.TextMuted).
 						Background(t.Surface).
 						Padding(2, 7).
@@ -573,7 +618,7 @@ func (app *App) renderStatusBar(c *ui.Context, spec ThemeSpec) {
 							TextColor(spec.BadgeAddition)
 					}
 				}
-				if hs, ok := app.activeHostState(); ok {
+				if hs, ok := app.activeHostState(); ok && (winW <= 0 || winW >= 1040) {
 					ui.Text(c, m.StatusPhaseLabel(hs.Host.Name, app.localizedPhase(hs.Phase))).
 						FontSize(10).
 						TextColor(t.TextMuted)
@@ -611,12 +656,15 @@ func (app *App) renderStatusBar(c *ui.Context, spec ThemeSpec) {
 			ui.Text(c, string(mode)).
 				FontSize(10).
 				Bold().
-				TextColor(spec.StatusPillText).
+				TextColor(pillInk).
 				Background(pillColor).
 				Padding(1, 6).
 				Radius(3)
-			ui.Text(c, m.StatusBarLeft(string(mode), string(app.vim.Preset()), string(app.vim.Context()))).
+			ui.Text(c, m.StatusBarLeft(string(app.vim.Preset()), string(app.vim.Context()))).
 				FontSize(11).
+				SingleLine().
+				TruncateMiddle().
+				MinWidth(0).
 				TextColor(t.TextMuted)
 			ui.Spacer(c)
 			ui.Text(c, m.StatusBarRight(spec.Name)).

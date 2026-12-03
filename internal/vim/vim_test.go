@@ -910,3 +910,68 @@ pipeline = [{ action = "ui.notify_approval" }]
 		t.Fatalf("clean reload after errors failed: err=%v diags=%+v stored=%+v", err, diags, eng.Diagnostics())
 	}
 }
+
+func TestWhichKeyReadingPastChordTimeoutInsertShortcutsAndAlwaysOffIME(t *testing.T) {
+	reg := vim.NewActionRegistry()
+	var denied, focusedRight, openedPicker int
+	reg.Register(vim.ActionApprovalDeny, "Deny", func(map[string]string) error {
+		denied++
+		return nil
+	})
+	reg.Register(vim.ActionPaneRight, "Focus right pane", func(map[string]string) error {
+		focusedRight++
+		return nil
+	})
+	reg.Register(vim.ActionPickerOpen, "Open picker", func(map[string]string) error {
+		openedPicker++
+		return nil
+	})
+
+	eng := vim.NewEngine(reg)
+	t0 := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+
+	// 1. P0-2: After <Space> opens which-key (250ms), waiting 1.5s (> 900ms chordTimeout)
+	// must NOT silently expire into top-level NORMAL keys such as 'd' (approval.deny).
+	_, _ = eng.Dispatch(t0, "<Space>")
+	later := t0.Add(1500 * time.Millisecond)
+	if !eng.ShouldShowWhichKey(later) {
+		t.Fatal("expected which-key to remain visible while user reads hints")
+	}
+	if act, handled := eng.Dispatch(later, "d"); handled || act != "" || denied != 0 {
+		t.Fatalf("pressing unbound 'd' after which-key wait must cancel prefix without firing approval.deny: act=%q handled=%v denied=%d", act, handled, denied)
+	}
+	if eng.PendingSeq() != "" {
+		t.Fatalf("expected pendingSeq cleared after invalid suffix, got %q", eng.PendingSeq())
+	}
+
+	// Pressing a valid suffix ('l') even 1.5s later executes pane.focus_right cleanly.
+	_, _ = eng.Dispatch(t0, "<Space>")
+	if act, handled := eng.Dispatch(later, "l"); !handled || act != vim.ActionPaneRight || focusedRight != 1 {
+		t.Fatalf("pressing 'l' after 1.5s should still complete <Space>l -> pane.focus_right: act=%q handled=%v count=%d", act, handled, focusedRight)
+	}
+
+	// 2. P1-8: <Cmd-p> and drawer shortcuts work in INSERT mode, while ModeTerminal stays unaffected.
+	eng.SetMode(vim.ModeInsert)
+	eng.SetContext(vim.CtxComposer)
+	if !eng.HasActiveBinding("<Cmd-p>") || !eng.HasActiveBinding("<Cmd-b>") || !eng.HasActiveBinding("<Cmd-j>") || !eng.HasActiveBinding("<Cmd-\\>") || !eng.HasActiveBinding("<Cmd-n>") {
+		t.Fatal("expected global <Cmd-*> panel/picker shortcuts active in INSERT mode")
+	}
+	if act, ok := eng.Dispatch(later, "<Cmd-p>"); !ok || act != vim.ActionPickerOpen || openedPicker != 1 {
+		t.Fatalf("<Cmd-p> in INSERT mode = (%q, %v, %d), want ActionPickerOpen", act, ok, openedPicker)
+	}
+	eng.SetMode(vim.ModeTerminal)
+	if eng.HasActiveBinding("<Cmd-\\>") || eng.ShouldShowWhichKey(later) {
+		t.Fatal("expected <Cmd-\\> and which-key disabled in TERMINAL mode")
+	}
+
+	// 3. P2-5: SetDefaultSessionIME(false) implements ime_mode = "always_off" unless toggled per-session.
+	eng.SetMode(vim.ModeInsert)
+	eng.SetDefaultSessionIME(false)
+	if eng.EffectiveIME("sess-new", "") {
+		t.Fatal("expected IME disabled by default when defaultSessionIME=false")
+	}
+	eng.ToggleSessionIME("sess-new")
+	if !eng.EffectiveIME("sess-new", "") {
+		t.Fatal("expected manual ToggleSessionIME to override defaultSessionIME=false")
+	}
+}

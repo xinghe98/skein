@@ -3,6 +3,7 @@ package gui
 import (
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -190,6 +191,7 @@ func parseThemeTOML(filePath, raw string) (ThemeSpec, []DiagnosticItem) {
 			})
 		} else {
 			uiTheme = *uiTheme.WithAccent(col)
+			uiTheme.AccentText = ContrastInk(col)
 			uiTheme.InactiveAccent = col
 		}
 	}
@@ -315,14 +317,64 @@ func BuiltinThemes() []ThemeSpec {
 	}
 }
 
+// BlendOver composites fg (with straight alpha) over opaque bg.
+func BlendOver(fg, bg ui.Color) ui.Color {
+	return fg.Over(bg)
+}
+
+// ContrastRatio computes the WCAG 2.1 contrast ratio between fg and bg (1.0..21.0).
+func ContrastRatio(fg, bg ui.Color) float64 {
+	if fg.A < 255 {
+		fg = fg.Over(bg)
+	}
+	l1 := relativeLuminance(fg)
+	l2 := relativeLuminance(bg)
+	hi := max(l1, l2)
+	lo := min(l1, l2)
+	return (hi + 0.05) / (lo + 0.05)
+}
+
+// ContrastInk returns either deep ink (#0b0d11) or pure white (#ffffff),
+// selecting whichever achieves higher WCAG 2.1 contrast against bg.
+func ContrastInk(bg ui.Color) ui.Color {
+	dark := ui.Hex("#0b0d11")
+	light := ui.Hex("#ffffff")
+	if ContrastRatio(dark, bg) >= ContrastRatio(light, bg) {
+		return dark
+	}
+	return light
+}
+
+// EffectiveFlashLabelFg returns spec.FlashLabelFg if it meets WCAG AA (>= 4.5:1)
+// against spec.FlashLabelBg, otherwise falling back to ContrastInk(spec.FlashLabelBg).
+func EffectiveFlashLabelFg(spec ThemeSpec) ui.Color {
+	if spec.FlashLabelFg.A > 0 && ContrastRatio(spec.FlashLabelFg, spec.FlashLabelBg) >= 4.5 {
+		return spec.FlashLabelFg
+	}
+	return ContrastInk(spec.FlashLabelBg)
+}
+
+func relativeLuminance(c ui.Color) float64 {
+	srgb := c.SRGB()
+	lin := func(u uint8) float64 {
+		v := float64(u) / 255.0
+		if v <= 0.04045 {
+			return v / 12.92
+		}
+		return math.Pow((v+0.055)/1.055, 2.4)
+	}
+	return 0.2126*lin(srgb.R) + 0.7152*lin(srgb.G) + 0.0722*lin(srgb.B)
+}
+
 func buildT3Dark() ThemeSpec {
-	t := *ui.DarkTheme().WithAccent(ui.Hex("#6366f1"))
+	t := *ui.DarkTheme().WithAccent(ui.Hex("#939dff"))
+	t.AccentText = ContrastInk(t.Accent)
 	t.Background = ui.Hex("#0f1115")
 	t.Surface = ui.Hex("#181b22")
 	t.SurfaceHover = ui.Hex("#20242e")
 	t.Border = ui.Hex("#272b36")
 	t.Text = ui.Hex("#e6e9ef")
-	t.TextMuted = ui.Hex("#8b92a5")
+	t.TextMuted = ui.Hex("#949cb0")
 	t.Radius = 8
 	t.Spacing = 3
 	t.InactiveAccent = t.Accent
@@ -333,30 +385,31 @@ func buildT3Dark() ThemeSpec {
 		SidebarBg:      ui.Hex("#0b0d11"),
 		HeaderBg:       ui.Hex("#12151c"),
 		ComposerBg:     ui.Hex("#171a23"),
-		StatusNormal:   ui.Hex("#6366f1"),
+		StatusNormal:   ui.Hex("#4f46e5"),
 		StatusInsert:   ui.Hex("#10b981"),
 		StatusTerm:     ui.Hex("#f59e0b"),
-		StatusVisual:   ui.Hex("#a855f7"),
-		StatusCommand:  ui.Hex("#06b6d4"),
-		StatusOverlay:  ui.Hex("#3b82f6"),
+		StatusVisual:   ui.Hex("#c084fc"),
+		StatusCommand:  ui.Hex("#22d3ee"),
+		StatusOverlay:  ui.Hex("#60a5fa"),
 		StatusPillText: ui.Hex("#ffffff"),
-		FlashLabelBg:   ui.Hex("#ff007c"),
-		FlashLabelFg:   ui.Hex("#ffffff"),
-		BadgeSuccess:   ui.Hex("#22c55e"),
-		BadgeWarning:   ui.Hex("#f59e0b"),
+		FlashLabelBg:   ui.Hex("#f59e0b"),
+		FlashLabelFg:   ui.Hex("#0b0d11"),
+		BadgeSuccess:   ui.Hex("#4ade80"),
+		BadgeWarning:   ui.Hex("#fbbf24"),
 		BadgeAddition:  ui.Hex("#34d399"),
 		BadgeDeletion:  ui.Hex("#f87171"),
 	}
 }
 
 func buildEverforest() ThemeSpec {
-	t := *ui.DarkTheme().WithAccent(ui.Hex("#a7c080"))
+	t := *ui.DarkTheme().WithAccent(ui.Hex("#b8d094"))
+	t.AccentText = ContrastInk(t.Accent)
 	t.Background = ui.Hex("#272e33")
 	t.Surface = ui.Hex("#2e383c")
 	t.SurfaceHover = ui.Hex("#374145")
 	t.Border = ui.Hex("#414b50")
-	t.Text = ui.Hex("#d3c6aa")
-	t.TextMuted = ui.Hex("#859289")
+	t.Text = ui.Hex("#d8ccb2")
+	t.TextMuted = ui.Hex("#a5b3a9")
 	t.Radius = 8
 	t.Spacing = 3
 	t.InactiveAccent = t.Accent
@@ -374,23 +427,24 @@ func buildEverforest() ThemeSpec {
 		StatusCommand:  ui.Hex("#7fbbb3"),
 		StatusOverlay:  ui.Hex("#e69875"),
 		StatusPillText: ui.Hex("#1e2326"),
-		FlashLabelBg:   ui.Hex("#ff007c"),
-		FlashLabelFg:   ui.Hex("#ffffff"),
+		FlashLabelBg:   ui.Hex("#e69875"),
+		FlashLabelFg:   ui.Hex("#1e2326"),
 		BadgeSuccess:   ui.Hex("#a7c080"),
 		BadgeWarning:   ui.Hex("#dbbc7f"),
 		BadgeAddition:  ui.Hex("#a7c080"),
-		BadgeDeletion:  ui.Hex("#e67e80"),
+		BadgeDeletion:  ui.Hex("#f59698"),
 	}
 }
 
 func buildGruvbox() ThemeSpec {
-	t := *ui.DarkTheme().WithAccent(ui.Hex("#d79921"))
+	t := *ui.DarkTheme().WithAccent(ui.Hex("#fabd2f"))
+	t.AccentText = ContrastInk(t.Accent)
 	t.Background = ui.Hex("#1d2021")
 	t.Surface = ui.Hex("#282828")
 	t.SurfaceHover = ui.Hex("#32302f")
 	t.Border = ui.Hex("#3c3836")
 	t.Text = ui.Hex("#ebdbb2")
-	t.TextMuted = ui.Hex("#a89984")
+	t.TextMuted = ui.Hex("#b5a692")
 	t.Radius = 8
 	t.Spacing = 3
 	t.InactiveAccent = t.Accent
@@ -402,29 +456,30 @@ func buildGruvbox() ThemeSpec {
 		HeaderBg:       ui.Hex("#202223"),
 		ComposerBg:     ui.Hex("#282828"),
 		StatusNormal:   ui.Hex("#d79921"),
-		StatusInsert:   ui.Hex("#98971a"),
-		StatusTerm:     ui.Hex("#d65d0e"),
+		StatusInsert:   ui.Hex("#b8bb26"),
+		StatusTerm:     ui.Hex("#fe8019"),
 		StatusVisual:   ui.Hex("#d3869b"),
 		StatusCommand:  ui.Hex("#83a598"),
-		StatusOverlay:  ui.Hex("#fe8019"),
+		StatusOverlay:  ui.Hex("#fabd2f"),
 		StatusPillText: ui.Hex("#1d2021"),
 		FlashLabelBg:   ui.Hex("#fb4934"),
 		FlashLabelFg:   ui.Hex("#1d2021"),
 		BadgeSuccess:   ui.Hex("#b8bb26"),
 		BadgeWarning:   ui.Hex("#fabd2f"),
 		BadgeAddition:  ui.Hex("#b8bb26"),
-		BadgeDeletion:  ui.Hex("#fb4934"),
+		BadgeDeletion:  ui.Hex("#ff7466"),
 	}
 }
 
 func buildT3Light() ThemeSpec {
-	t := *ui.LightTheme().WithAccent(ui.Hex("#4f46e5"))
+	t := *ui.LightTheme().WithAccent(ui.Hex("#4338ca"))
+	t.AccentText = ContrastInk(t.Accent)
 	t.Background = ui.Hex("#f8fafc")
 	t.Surface = ui.Hex("#ffffff")
 	t.SurfaceHover = ui.Hex("#f1f5f9")
-	t.Border = ui.Hex("#e2e8f0")
+	t.Border = ui.Hex("#cbd5e1")
 	t.Text = ui.Hex("#0f172a")
-	t.TextMuted = ui.Hex("#64748b")
+	t.TextMuted = ui.Hex("#475569")
 	t.Radius = 8
 	t.Spacing = 3
 	t.InactiveAccent = t.Accent
@@ -435,18 +490,18 @@ func buildT3Light() ThemeSpec {
 		SidebarBg:      ui.Hex("#f1f5f9"),
 		HeaderBg:       ui.Hex("#ffffff"),
 		ComposerBg:     ui.Hex("#ffffff"),
-		StatusNormal:   ui.Hex("#4f46e5"),
-		StatusInsert:   ui.Hex("#059669"),
-		StatusTerm:     ui.Hex("#d97706"),
-		StatusVisual:   ui.Hex("#9333ea"),
-		StatusCommand:  ui.Hex("#0284c7"),
-		StatusOverlay:  ui.Hex("#2563eb"),
+		StatusNormal:   ui.Hex("#4338ca"),
+		StatusInsert:   ui.Hex("#047857"),
+		StatusTerm:     ui.Hex("#b45309"),
+		StatusVisual:   ui.Hex("#7e22ce"),
+		StatusCommand:  ui.Hex("#0369a1"),
+		StatusOverlay:  ui.Hex("#1d4ed8"),
 		StatusPillText: ui.Hex("#ffffff"),
-		FlashLabelBg:   ui.Hex("#e11d48"),
+		FlashLabelBg:   ui.Hex("#be123c"),
 		FlashLabelFg:   ui.Hex("#ffffff"),
-		BadgeSuccess:   ui.Hex("#16a34a"),
-		BadgeWarning:   ui.Hex("#d97706"),
-		BadgeAddition:  ui.Hex("#15803d"),
-		BadgeDeletion:  ui.Hex("#dc2626"),
+		BadgeSuccess:   ui.Hex("#166534"),
+		BadgeWarning:   ui.Hex("#92400e"),
+		BadgeAddition:  ui.Hex("#166534"),
+		BadgeDeletion:  ui.Hex("#b91c1c"),
 	}
 }

@@ -36,14 +36,22 @@ type phaseRecord struct {
 	ErrArgsJSON string
 }
 
+type syncProgressRecord struct {
+	HostID    string
+	LocalSeq  int64
+	TargetSeq int64
+}
+
 type captureListener struct {
-	mu          sync.Mutex
-	lastHost    string
-	lastMode    string
-	lastConn    bool
-	lastErrCode string
-	events      []string
-	phases      []phaseRecord
+	mu           sync.Mutex
+	lastHost     string
+	lastMode     string
+	lastConn     bool
+	lastErrCode  string
+	events       []string
+	phases       []phaseRecord
+	tokens       map[string]string
+	syncProgress []syncProgressRecord
 }
 
 func (l *captureListener) OnEventJSON(_ string, _ int64, eventJSON string) {
@@ -70,6 +78,25 @@ func (l *captureListener) OnConnectionPhase(hostID, mode, phase string, connecte
 		Connected:   connected,
 		ErrCode:     errCode,
 		ErrArgsJSON: errArgsJSON,
+	})
+	l.mu.Unlock()
+}
+
+func (l *captureListener) OnTokenIssued(hostID, accessToken string) {
+	l.mu.Lock()
+	if l.tokens == nil {
+		l.tokens = make(map[string]string)
+	}
+	l.tokens[hostID] = accessToken
+	l.mu.Unlock()
+}
+
+func (l *captureListener) OnSyncProgress(hostID string, localSeq, targetSeq int64) {
+	l.mu.Lock()
+	l.syncProgress = append(l.syncProgress, syncProgressRecord{
+		HostID:    hostID,
+		LocalSeq:  localSeq,
+		TargetSeq: targetSeq,
 	})
 	l.mu.Unlock()
 }
@@ -408,6 +435,8 @@ func TestMobileBridgeRelayFallbackRPCAndSecurityGate(t *testing.T) {
 	listener := &captureListener{}
 	bridge := mobile.NewBridge(listener)
 	bridge.SetPhaseListener(listener)
+	bridge.SetTokenListener(listener)
+	bridge.SetSyncProgressListener(listener)
 	defer bridge.Close()
 
 	hostJSON, err := bridge.RegisterPairingJSON(string(bundleBytes))
@@ -419,6 +448,20 @@ func TestMobileBridgeRelayFallbackRPCAndSecurityGate(t *testing.T) {
 
 	if err := bridge.ConnectHost(host.ID); err != nil {
 		t.Fatalf("ConnectHost via Relay fallback: %v", err)
+	}
+
+	if bridge.IsSyncing(host.ID) {
+		t.Fatalf("expected IsSyncing=false once connected")
+	}
+	listener.mu.Lock()
+	issuedTok := listener.tokens[host.ID]
+	syncCount := len(listener.syncProgress)
+	listener.mu.Unlock()
+	if issuedTok == "" {
+		t.Fatalf("expected TokenListener.OnTokenIssued callback with persisted token")
+	}
+	if syncCount == 0 {
+		t.Fatalf("expected SyncProgressListener.OnSyncProgress callback")
 	}
 
 	if got := bridge.PendingOneTimeCode(host.ID); got != "" {
@@ -433,11 +476,18 @@ func TestMobileBridgeRelayFallbackRPCAndSecurityGate(t *testing.T) {
 	if err != nil || !strings.Contains(digestJSON, "All tests green") {
 		t.Fatalf("GetSessionDigestJSON: %v, %s", err, digestJSON)
 	}
-	if err := bridge.StartTurn(host.ID, "sess-m1", "Run mobile check", "cmsg-m1"); err != nil {
-		t.Fatalf("StartTurn: %v", err)
+	generatedMsgID, err := bridge.StartTurnWithID(host.ID, "sess-m1", "Run mobile check", "")
+	if err != nil || generatedMsgID == "" {
+		t.Fatalf("StartTurnWithID: id=%q err=%v", generatedMsgID, err)
 	}
-	if err := bridge.SteerTurn(host.ID, "sess-m1", "turn-1", "Keep concise", "cmsg-m2"); err != nil {
-		t.Fatalf("SteerTurn: %v", err)
+	if snapJSON, err := bridge.SnapshotJSON(); err != nil || !strings.Contains(snapJSON, "sess-m1") {
+		t.Fatalf("SnapshotJSON: %v, %s", err, snapJSON)
+	}
+	if apprJSON, err := bridge.AllApprovalsJSON(); err != nil || !strings.HasPrefix(strings.TrimSpace(apprJSON), "[") {
+		t.Fatalf("AllApprovalsJSON: %v, %s", err, apprJSON)
+	}
+	if steerMsgID, err := bridge.SteerTurnWithID(host.ID, "sess-m1", "turn-1", "Keep concise", ""); err != nil || steerMsgID == "" {
+		t.Fatalf("SteerTurnWithID: id=%q err=%v", steerMsgID, err)
 	}
 	if err := bridge.CancelTurn(host.ID, "sess-m1", "turn-1"); err != nil {
 		t.Fatalf("CancelTurn: %v", err)
@@ -455,6 +505,18 @@ func TestMobileBridgeRelayFallbackRPCAndSecurityGate(t *testing.T) {
 	}
 	if err := bridge.DisconnectHost(host.ID); err != nil {
 		t.Fatalf("DisconnectHost: %v", err)
+	}
+
+	// Verify RetryOptimistic & DismissOptimistic work cleanly while disconnected.
+	offID, offErr := bridge.StartTurnWithID(host.ID, "sess-m1", "Queued offline", "cmsg-mobile-off")
+	if offErr == nil || offID != "cmsg-mobile-off" {
+		t.Fatalf("expected offline StartTurnWithID error + cmsg-mobile-off, got id=%q err=%v", offID, offErr)
+	}
+	if err := bridge.RetryOptimistic("cmsg-mobile-off"); err == nil {
+		t.Fatalf("expected RetryOptimistic error while disconnected")
+	}
+	if !bridge.DismissOptimistic("cmsg-mobile-off") {
+		t.Fatalf("expected DismissOptimistic to return true for cmsg-mobile-off")
 	}
 
 	listener.mu.Lock()

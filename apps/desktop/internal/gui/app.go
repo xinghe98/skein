@@ -6,6 +6,7 @@ package gui
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -75,20 +76,36 @@ type App struct {
 	lastSyncedThreadID string
 	thoughtExpanded    map[string]bool
 
-	pendingMergeResult      *mergeActionOutcome
-	mergeConflict           *mergeConflictState
-	mergeErrText            string
-	pendingPairedClients    []pairmodel.PairedClient
-	hasPendingPairedClients bool
-	pendingPairBundle       *protocol.PairingBundle
-	pendingPairBundleErr    string
-	hasPendingPairBundle    bool
+	pendingMergeResult        *mergeActionOutcome
+	mergeConflict             *mergeConflictState
+	mergeErrText              string
+	pendingPairedClients      []pairmodel.PairedClient
+	hasPendingPairedClients   bool
+	pendingPairBundle         *protocol.PairingBundle
+	pendingPairBundleErr      string
+	hasPendingPairBundle      bool
+	pendingActiveThreadID     string
+	pendingClearAllNotes      bool
+	pendingRemovedNoteIDs     []int
+	pendingSendingNotesDone   bool
+	pendingApprovalDone       bool
+	pendingOpenProjDone       bool
+	pendingOpenProjClearDraft bool
+	pendingOpenProjErr        string
+	pendingActionErrs         []string
+	pendingRemoteErr          string
+	pendingHookEvents         []pendingHookEvent
 
 	pairedClients    []pairmodel.PairedClient
 	activePairBundle *protocol.PairingBundle
 	activePairQR     *qrMatrix
 	pairBundleErr    string
 	previewPairSeq   int
+	pairTickMu       sync.Mutex
+	pairTickCancel   context.CancelFunc
+	pairCopyTarget   string
+	pairCopyUntil    time.Time
+	pairCopyTimer    *time.Timer
 
 	remoteModalOpen    bool
 	remoteModalWasOpen bool
@@ -96,11 +113,30 @@ type App struct {
 	bundleJSONDraft    string
 	bundleInputHandle  ui.Handle
 
+	approvalInFlight bool
+	mergeInFlight    bool
+	sendingNotes     bool
+	openProjDraft    string
+	openProjHandle   ui.Handle
+	openProjInFlight bool
+
+	toastMu      sync.Mutex
+	toastText    string
+	toastIsError bool
+	toastTimer   *time.Timer
+
+	hookInitialized    bool
+	hookSeenSessions   map[string]bool
+	hookSessionRunning map[string]bool
+	hookSeenApprovals  map[string]string
+	hookDiffPatches    map[string]string
+
 	securityAlert   *securityAlertState
 	dismissedSecSig string
 
 	diagnostics      []DiagnosticItem
 	diagDismissed    bool
+	diagIdx          int
 	pendingThemeName string
 	statusbarStyle   string
 	showTabline      bool
@@ -139,6 +175,7 @@ type App struct {
 	searchWasFocused      bool
 	commitInputWasFocused bool
 	titleEditActive       bool
+	titleEditOrig         string
 
 	// Flash, which-key, Picker & Command Bar overlays
 	flashActive         bool
@@ -148,12 +185,15 @@ type App struct {
 	lastFrameNow        time.Time
 	pickerOpen          bool
 	pickerWasOpen       bool
+	pickerExecuted      bool
+	pickerList          ui.ListState
 	pickerCategory      string
 	pickerQuery         string
 	pickerIdx           int
 	pickerFocusPending  bool
 	pickerInputHandle   ui.Handle
 	commandOpen         bool
+	commandWasFocused   bool
 	commandDraft        string
 	commandErr          string
 	commandFocusPending bool
@@ -227,9 +267,13 @@ func New(opts Options) *App {
 		autoConnectLocal: opts.AutoConnectLocal,
 		bgCtx:            bgCtx,
 		bgCancel:         bgCancel,
-		hostMap:          make(map[string]client.HostState),
-		thoughtExpanded:  make(map[string]bool),
-		statusbarStyle:   "minimal",
+		hostMap:            make(map[string]client.HostState),
+		thoughtExpanded:    make(map[string]bool),
+		hookSeenSessions:   make(map[string]bool),
+		hookSessionRunning: make(map[string]bool),
+		hookSeenApprovals:  make(map[string]string),
+		hookDiffPatches:    make(map[string]string),
+		statusbarStyle:     "minimal",
 		imeMode:          "remember",
 		editorCmd:        "nvim",
 		editorLauncher:   opts.EditorLauncher,
@@ -319,6 +363,9 @@ func (app *App) BindWindow(win *mygo.Window) {
 func (app *App) Close() {
 	app.cancelPTYEscapeTimer()
 	app.cancelWhichKeyTimer()
+	app.stopPairingTicker()
+	app.stopPairCopyTimer()
+	app.stopToastTimer()
 	if app.poolUnsub != nil {
 		app.poolUnsub()
 		app.poolUnsub = nil
@@ -334,12 +381,18 @@ func (app *App) Close() {
 	app.bgWG.Wait()
 }
 
+func (app *App) invalidateUI() {
+	if app.win != nil {
+		app.win.Invalidate()
+	}
+}
+
 func (app *App) returnToNormalFocus(ctx vim.Context) {
 	app.cancelPTYEscapeTimer()
 	app.cancelWhichKeyTimer()
 	app.titleEditActive = false
 	app.flashActive = false
-	if app.imeMode == "off_on_normal" {
+	if app.imeMode == "off_on_normal" || app.imeMode == "always_off" {
 		if targetID := app.vim.ActiveTarget(); targetID != "" {
 			app.vim.SetSessionIME(targetID, false)
 		}
@@ -347,6 +400,297 @@ func (app *App) returnToNormalFocus(ctx vim.Context) {
 	app.vim.SetMode(vim.ModeNormal)
 	app.vim.SetContext(ctx)
 	app.modalRootHandle.Focus()
+}
+
+func (app *App) dismissAllTransientOverlays(keepSecurity bool) {
+	app.cancelWhichKeyTimer()
+	app.stopPairingTicker()
+	app.forceWhichKey = false
+	if app.vim != nil {
+		app.vim.ClearPending()
+		if app.flashActive {
+			_, _ = app.vim.HandleFlashKey("<Esc>")
+		}
+	}
+	app.flashActive = false
+	app.pickerOpen = false
+	app.pickerWasOpen = false
+	app.commandOpen = false
+	app.commandWasFocused = false
+	app.commandErr = ""
+	app.remoteModalOpen = false
+	app.remoteModalWasOpen = false
+	app.commitPopoverOpen = false
+	if !keepSecurity {
+		app.securityAlert = nil
+	}
+}
+
+func (app *App) selectActiveThread(th *threadItem) {
+	if th == nil {
+		return
+	}
+	switching := th.ID != app.activeThreadID
+	for i, item := range app.flatThreads {
+		if item.ID == th.ID {
+			app.activeIdx = i
+			break
+		}
+	}
+	app.activeThreadID = th.ID
+	app.focusedMsgIdx = -1
+	if switching {
+		app.commitPopoverOpen = false
+		app.commitMsgDraft = ""
+		app.mergeConflict = nil
+		app.mergeErrText = ""
+	}
+	app.vim.SetActiveTarget(th.ID)
+	app.syncActiveThreadPanels(th, app.poolSnapshotOrEmpty())
+}
+
+func (app *App) setLocale(next string) {
+	if next != "zh-CN" && next != "en-US" {
+		return
+	}
+	app.localeOverride = next
+	app.localePinnedByUser = true
+	if app.win != nil {
+		mygo.App.SetLocale(next)
+		app.win.SetTitle(app.msgs().AppTitle())
+	}
+}
+
+func (app *App) stopToastTimer() {
+	app.toastMu.Lock()
+	if app.toastTimer != nil {
+		app.toastTimer.Stop()
+		app.toastTimer = nil
+	}
+	app.toastMu.Unlock()
+}
+
+func (app *App) clearToast() {
+	app.stopToastTimer()
+	app.toastText = ""
+	app.toastIsError = false
+}
+
+func (app *App) showToast(msg string, isError bool) {
+	msg = strings.TrimSpace(msg)
+	if msg == "" {
+		return
+	}
+	app.stopToastTimer()
+	app.toastText = msg
+	app.toastIsError = isError
+	if app.headless || app.win == nil {
+		return
+	}
+	app.toastMu.Lock()
+	app.toastTimer = time.AfterFunc(5*time.Second, func() {
+		app.toastMu.Lock()
+		app.toastTimer = nil
+		app.toastMu.Unlock()
+		if app.win != nil {
+			app.win.Update(func() {
+				app.toastText = ""
+				app.toastIsError = false
+			})
+		}
+	})
+	app.toastMu.Unlock()
+}
+
+func (app *App) showToastError(msg string) {
+	app.showToast(msg, true)
+}
+
+func (app *App) stopPairCopyTimer() {
+	app.pairTickMu.Lock()
+	if app.pairCopyTimer != nil {
+		app.pairCopyTimer.Stop()
+		app.pairCopyTimer = nil
+	}
+	app.pairTickMu.Unlock()
+}
+
+func (app *App) markCopiedFeedback(target string) {
+	app.pairCopyTarget = target
+	app.pairCopyUntil = app.clockNow().Add(1500 * time.Millisecond)
+	app.stopPairCopyTimer()
+	if app.headless || app.win == nil {
+		return
+	}
+	app.pairTickMu.Lock()
+	app.pairCopyTimer = time.AfterFunc(1550*time.Millisecond, func() {
+		app.pairTickMu.Lock()
+		app.pairCopyTimer = nil
+		app.pairTickMu.Unlock()
+		app.invalidateUI()
+	})
+	app.pairTickMu.Unlock()
+}
+
+func (app *App) startPairingTicker() {
+	if app.headless || app.win == nil || !app.remoteModalOpen || app.activePairBundle == nil {
+		return
+	}
+	app.pairTickMu.Lock()
+	if app.pairTickCancel != nil {
+		app.pairTickMu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(app.bgCtx)
+	app.pairTickCancel = cancel
+	app.pairTickMu.Unlock()
+
+	app.bgWG.Add(1)
+	go func() {
+		defer app.bgWG.Done()
+		ticker := time.NewTicker(1 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				app.invalidateUI()
+			}
+		}
+	}()
+}
+
+func (app *App) stopPairingTicker() {
+	app.pairTickMu.Lock()
+	cancel := app.pairTickCancel
+	app.pairTickCancel = nil
+	app.pairTickMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (app *App) isSteerBlocked(th *threadItem) bool {
+	return th != nil && th.Status == protocol.SessionRunning && !th.Capabilities.CanSteer
+}
+
+func (app *App) dismissOptimisticMessage(clientMsgID string) {
+	id := strings.TrimSpace(clientMsgID)
+	if id == "" {
+		return
+	}
+	if app.pool != nil {
+		_ = app.pool.DismissOptimistic(id)
+		app.poolDirty.Store(true)
+		app.syncFromPool()
+		return
+	}
+	if th := app.activeThread(); th != nil {
+		kept := th.Messages[:0]
+		for _, msg := range th.Messages {
+			if msg.IsOptimistic && msg.ClientMsgID == id {
+				continue
+			}
+			kept = append(kept, msg)
+		}
+		th.Messages = kept
+	}
+}
+
+func (app *App) openProjectPath(rawPath string) {
+	trimmed := strings.TrimSpace(rawPath)
+	if trimmed == "" || app.openProjInFlight {
+		return
+	}
+	if app.pool != nil {
+		hid := app.resolvePoolHostID(app.bestPairingHostID())
+		if hid == "" || !app.hasLivePoolHost(hid) {
+			app.showToastError(app.msgs().RemoteHostDisconnectedErr())
+			return
+		}
+		name := filepath.Base(trimmed)
+		if name == "" || name == "." || name == string(filepath.Separator) {
+			name = trimmed
+		}
+		app.openProjInFlight = true
+		app.bgWG.Add(1)
+		go func() {
+			defer app.bgWG.Done()
+			ctx, cancel := context.WithTimeout(app.bgCtx, 8*time.Second)
+			defer cancel()
+			_, err := app.pool.OpenProject(ctx, hid, trimmed, name)
+			if err == nil {
+				app.refreshHostWorkspace(app.bgCtx, hid)
+			}
+			app.poolMu.Lock()
+			app.pendingOpenProjDone = true
+			if err != nil {
+				app.pendingOpenProjErr = app.localizeRPCError(err)
+			} else {
+				app.pendingOpenProjClearDraft = true
+				app.pendingOpenProjErr = ""
+			}
+			app.poolMu.Unlock()
+			if err != nil {
+				app.enqueueActionError(err)
+			}
+			app.poolDirty.Store(true)
+			app.invalidateUI()
+		}()
+		return
+	}
+	name := filepath.Base(trimmed)
+	if name == "" {
+		name = trimmed
+	}
+	app.nextMsgID++
+	pg := &projectGroup{
+		ID:          fmt.Sprintf("proj-local-%d", app.nextMsgID),
+		HostID:      "host-local",
+		Name:        name,
+		HostCapsule: "local",
+	}
+	app.projects = append(app.projects, pg)
+	app.openProjDraft = ""
+	app.createNewThread(len(app.projects) - 1)
+}
+
+func (app *App) renameActiveSession(th *threadItem) {
+	if th == nil {
+		return
+	}
+	title := strings.TrimSpace(th.Title)
+	if title == "" {
+		if app.titleEditOrig != "" {
+			th.Title = app.titleEditOrig
+		}
+		return
+	}
+	if title == app.titleEditOrig {
+		return
+	}
+	app.titleEditOrig = title
+	if app.pool == nil {
+		return
+	}
+	if !app.hasLivePoolHost(th.HostID) {
+		app.showToastError(app.msgs().RemoteHostDisconnectedErr())
+		return
+	}
+	hostID := app.resolvePoolHostID(th.HostID)
+	sessID := th.ID
+	app.bgWG.Add(1)
+	go func() {
+		defer app.bgWG.Done()
+		ctx, cancel := context.WithTimeout(app.bgCtx, 5*time.Second)
+		defer cancel()
+		if _, err := app.pool.RenameSession(ctx, hostID, sessID, title); err != nil {
+			app.enqueueActionError(err)
+		}
+		app.poolDirty.Store(true)
+		app.invalidateUI()
+	}()
 }
 
 func (app *App) remoteHostCount() int {
@@ -497,10 +841,14 @@ func (app *App) syncDiffAnnotations() {
 		if n.FileIdx != app.activeFileIdx {
 			continue
 		}
+		explicitLines := strings.Count(n.Text, "\n") + 1
+		wrappedLines := len([]rune(n.Text))/38 + 1
+		lineCount := max(explicitLines, wrappedLines)
+		h := max(96, 78+lineCount*18)
 		app.diffState.Annotations = append(app.diffState.Annotations, editor.DiffAnnotation{
 			Side:   n.Side,
 			Line:   n.Line,
-			Height: 84,
+			Height: float32(h),
 			Key:    n.ID,
 		})
 	}
@@ -523,12 +871,16 @@ func (app *App) addInlineNote(side editor.DiffSide, line int) {
 }
 
 func (app *App) sendAllDiffNotes() {
-	if len(app.diffNotes) == 0 {
+	if len(app.diffNotes) == 0 || app.sendingNotes {
 		return
 	}
 	notes := append([]diffNote(nil), app.diffNotes...)
 	th := app.activeThread()
-	if th != nil && app.pool != nil && app.hasLivePoolHost(th.HostID) {
+	if app.pool != nil {
+		if th == nil || !app.hasLivePoolHost(th.HostID) {
+			app.showToastError(app.msgs().RemoteHostDisconnectedErr())
+			return
+		}
 		anns := make([]protocol.InlineAnnotation, 0, len(notes))
 		for _, n := range notes {
 			fp := "file"
@@ -550,22 +902,28 @@ func (app *App) sendAllDiffNotes() {
 		}
 		hostID := app.resolvePoolHostID(th.HostID)
 		sessID := th.ID
+		app.sendingNotes = true
 		app.bgWG.Add(1)
 		go func() {
 			defer app.bgWG.Done()
 			ctx, cancel := context.WithTimeout(app.bgCtx, 8*time.Second)
 			defer cancel()
-			_ = app.pool.SubmitAnnotations(ctx, hostID, protocol.SubmitAnnotationsParams{
+			err := app.pool.SubmitAnnotations(ctx, hostID, protocol.SubmitAnnotationsParams{
 				SessionID:   sessID,
 				Annotations: anns,
 			})
-			app.poolDirty.Store(true)
-			if app.win != nil {
-				app.win.Invalidate()
+			app.poolMu.Lock()
+			if err == nil {
+				app.pendingClearAllNotes = true
 			}
+			app.pendingSendingNotesDone = true
+			app.poolMu.Unlock()
+			if err != nil {
+				app.enqueueActionError(err)
+			}
+			app.poolDirty.Store(true)
+			app.invalidateUI()
 		}()
-		app.diffNotes = nil
-		app.syncDiffAnnotations()
 		return
 	}
 	for _, n := range notes {
@@ -600,6 +958,14 @@ func (app *App) handleDiffHunkAction(hunkIdx int, revert bool) {
 		}
 	}
 
+	th := app.activeThread()
+	if app.pool != nil {
+		if th == nil || !app.hasLivePoolHost(th.HostID) {
+			app.showToastError(app.msgs().RemoteHostDisconnectedErr())
+			return
+		}
+	}
+
 	hunks := app.diffState.Hunks()
 	if hunkIdx >= 0 && hunkIdx < len(hunks) {
 		if revert {
@@ -609,8 +975,7 @@ func (app *App) handleDiffHunkAction(hunkIdx int, revert bool) {
 		}
 	}
 
-	th := app.activeThread()
-	if th != nil && app.pool != nil && th.WorktreeID != "" && patchText != "" && app.hasLivePoolHost(th.HostID) {
+	if th != nil && app.pool != nil && th.WorktreeID != "" && patchText != "" {
 		hostID := app.resolvePoolHostID(th.HostID)
 		wtID := th.WorktreeID
 		app.bgWG.Add(1)
@@ -618,16 +983,18 @@ func (app *App) handleDiffHunkAction(hunkIdx int, revert bool) {
 			defer app.bgWG.Done()
 			ctx, cancel := context.WithTimeout(app.bgCtx, 8*time.Second)
 			defer cancel()
+			var err error
 			if revert {
-				_ = app.pool.RevertHunk(ctx, hostID, wtID, patchText)
+				err = app.pool.RevertHunk(ctx, hostID, wtID, patchText)
 			} else {
-				_ = app.pool.ApplyHunk(ctx, hostID, wtID, patchText)
+				err = app.pool.ApplyHunk(ctx, hostID, wtID, patchText)
+			}
+			if err != nil {
+				app.enqueueActionError(err)
 			}
 			_, _ = app.pool.DiffWorktree(ctx, hostID, wtID)
 			app.poolDirty.Store(true)
-			if app.win != nil {
-				app.win.Invalidate()
-			}
+			app.invalidateUI()
 		}()
 	}
 }
@@ -651,12 +1018,7 @@ func (app *App) moveNav(delta int) {
 	default:
 		if len(app.flatThreads) > 0 {
 			app.activeIdx = max(0, min(len(app.flatThreads)-1, app.activeIdx+delta))
-			app.focusedMsgIdx = -1
-			if th := app.activeThread(); th != nil {
-				app.activeThreadID = th.ID
-				app.vim.SetActiveTarget(th.ID)
-				app.syncActiveThreadPanels(th, app.poolSnapshotOrEmpty())
-			}
+			app.selectActiveThread(app.activeThread())
 		}
 	}
 }
@@ -697,12 +1059,7 @@ func (app *App) jumpNavExtreme(top bool, count int) {
 				idx = max(0, min(len(app.flatThreads)-1, count-1))
 			}
 			app.activeIdx = idx
-			app.focusedMsgIdx = -1
-			if th := app.activeThread(); th != nil {
-				app.activeThreadID = th.ID
-				app.vim.SetActiveTarget(th.ID)
-				app.syncActiveThreadPanels(th, app.poolSnapshotOrEmpty())
-			}
+			app.selectActiveThread(app.activeThread())
 		}
 	}
 }
@@ -752,6 +1109,7 @@ func (app *App) registerActions() {
 	reg := app.vim.Registry()
 
 	reg.Register(vim.ActionModeInsert, "Enter INSERT mode in composer", func(map[string]string) error {
+		app.dismissAllTransientOverlays(true)
 		if th := app.activeThread(); th != nil {
 			app.vim.SetActiveTarget(th.ID)
 		}
@@ -768,9 +1126,7 @@ func (app *App) registerActions() {
 		case vim.CtxSidebar, vim.CtxDiff, vim.CtxTimeline:
 			ctx = app.vim.Context()
 		}
-		app.pickerOpen = false
-		app.commandOpen = false
-		app.remoteModalOpen = false
+		app.dismissAllTransientOverlays(true)
 		app.returnToNormalFocus(ctx)
 		return nil
 	})
@@ -934,8 +1290,10 @@ func (app *App) registerActions() {
 	})
 
 	reg.Register(vim.ActionToggleCommitPopover, "Toggle linear merge commit popover", func(map[string]string) error {
-		app.commitPopoverOpen = !app.commitPopoverOpen
-		if app.commitPopoverOpen {
+		opening := !app.commitPopoverOpen
+		if opening {
+			app.dismissAllTransientOverlays(true)
+			app.commitPopoverOpen = true
 			if app.commitStrategy == "" {
 				app.commitStrategy = "squash"
 			}
@@ -947,6 +1305,8 @@ func (app *App) registerActions() {
 			}
 			app.rightPanelOpen = true
 			app.rightTab = rightTabDiff
+		} else {
+			app.commitPopoverOpen = false
 		}
 		return nil
 	})
@@ -1016,12 +1376,7 @@ func (app *App) registerActions() {
 		if app.effectiveLocale() == "zh-CN" {
 			next = "en-US"
 		}
-		app.localeOverride = next
-		app.localePinnedByUser = true
-		if app.win != nil {
-			mygo.App.SetLocale(next)
-			app.win.SetTitle(app.msgs().AppTitle())
-		}
+		app.setLocale(next)
 		return nil
 	})
 
@@ -1197,6 +1552,10 @@ func (app *App) spawnLocalPTY() {
 
 func (app *App) resolveApproval(decision protocol.ApprovalDecision) {
 	if app.isActiveHostSyncing() {
+		app.showToastError(app.msgs().TooltipSyncingBlocked())
+		return
+	}
+	if app.approvalInFlight {
 		return
 	}
 	th := app.activeThread()
@@ -1204,22 +1563,31 @@ func (app *App) resolveApproval(decision protocol.ApprovalDecision) {
 		return
 	}
 	req := *th.PendingApproval
-	if app.pool != nil && app.hasLivePoolHost(th.HostID) {
+	if app.pool != nil {
+		if !app.hasLivePoolHost(th.HostID) {
+			app.showToastError(app.msgs().RemoteHostDisconnectedErr())
+			return
+		}
 		hostID := app.resolvePoolHostID(th.HostID)
+		app.approvalInFlight = true
 		app.bgWG.Add(1)
 		go func() {
 			defer app.bgWG.Done()
 			ctx, cancel := context.WithTimeout(app.bgCtx, 5*time.Second)
 			defer cancel()
-			_ = app.pool.RespondApproval(ctx, hostID, protocol.RespondApprovalParams{
+			err := app.pool.RespondApproval(ctx, hostID, protocol.RespondApprovalParams{
 				ApprovalID: req.ApprovalID,
 				SessionID:  req.SessionID,
 				Decision:   decision,
 			})
-			app.poolDirty.Store(true)
-			if app.win != nil {
-				app.win.Invalidate()
+			app.poolMu.Lock()
+			app.pendingApprovalDone = true
+			app.poolMu.Unlock()
+			if err != nil {
+				app.enqueueActionError(err)
 			}
+			app.poolDirty.Store(true)
+			app.invalidateUI()
 		}()
 		return
 	}
@@ -1236,6 +1604,9 @@ func (app *App) resolveApproval(decision protocol.ApprovalDecision) {
 }
 
 func (app *App) applyLinearMerge() {
+	if app.mergeInFlight {
+		return
+	}
 	th := app.activeThread()
 	if th == nil {
 		return
@@ -1252,7 +1623,12 @@ func (app *App) applyLinearMerge() {
 	app.mergeConflict = nil
 	app.mergeErrText = ""
 
-	if app.pool != nil && app.hasLivePoolHost(th.HostID) {
+	if app.pool != nil {
+		if !app.hasLivePoolHost(th.HostID) {
+			app.mergeErrText = m.RemoteHostDisconnectedErr()
+			return
+		}
+		app.mergeInFlight = true
 		app.runPoolMergeWorktree(th, app.commitStrategy, msg)
 		return
 	}
@@ -1290,16 +1666,20 @@ func (app *App) retryOptimisticMessage(clientMsgID string) {
 		defer app.bgWG.Done()
 		ctx, cancel := context.WithTimeout(app.bgCtx, 8*time.Second)
 		defer cancel()
-		_ = app.pool.RetryOptimistic(ctx, clientMsgID)
-		app.poolDirty.Store(true)
-		if app.win != nil {
-			app.win.Invalidate()
+		if err := app.pool.RetryOptimistic(ctx, clientMsgID); err != nil {
+			app.enqueueActionError(err)
 		}
+		app.poolDirty.Store(true)
+		app.invalidateUI()
 	}()
 }
 
 func (app *App) cycleSessionModel(th *threadItem) {
 	if th == nil || !th.Capabilities.SupportsModelSwitch {
+		return
+	}
+	if app.pool != nil && !app.hasLivePoolHost(th.HostID) {
+		app.showToastError(app.msgs().RemoteHostDisconnectedErr())
 		return
 	}
 	candidates := []string{"gpt-5", "claude-sonnet-4", "codex-mini"}
@@ -1321,8 +1701,7 @@ func (app *App) cycleSessionModel(th *threadItem) {
 			break
 		}
 	}
-	th.ModelLabel = next
-	if app.pool != nil && app.hasLivePoolHost(th.HostID) {
+	if app.pool != nil {
 		hostID := app.resolvePoolHostID(th.HostID)
 		sessID := th.ID
 		app.bgWG.Add(1)
@@ -1330,9 +1709,15 @@ func (app *App) cycleSessionModel(th *threadItem) {
 			defer app.bgWG.Done()
 			ctx, cancel := context.WithTimeout(app.bgCtx, 5*time.Second)
 			defer cancel()
-			_ = app.pool.SetSessionModel(ctx, hostID, sessID, next)
+			if err := app.pool.SetSessionModel(ctx, hostID, sessID, next); err != nil {
+				app.enqueueActionError(err)
+			}
+			app.poolDirty.Store(true)
+			app.invalidateUI()
 		}()
+		return
 	}
+	th.ModelLabel = next
 }
 
 func (app *App) forkActiveThread() {
@@ -1340,7 +1725,11 @@ func (app *App) forkActiveThread() {
 	if th == nil || !th.Capabilities.CanFork {
 		return
 	}
-	if app.pool != nil && app.hasLivePoolHost(th.HostID) {
+	if app.pool != nil {
+		if !app.hasLivePoolHost(th.HostID) {
+			app.showToastError(app.msgs().RemoteHostDisconnectedErr())
+			return
+		}
 		hostID := app.resolvePoolHostID(th.HostID)
 		sessID := th.ID
 		wtID := th.WorktreeID
@@ -1350,13 +1739,16 @@ func (app *App) forkActiveThread() {
 			defer app.bgWG.Done()
 			ctx, cancel := context.WithTimeout(app.bgCtx, 6*time.Second)
 			defer cancel()
-			if forked, err := app.pool.ForkSession(ctx, hostID, sessID, title, wtID); err == nil && forked.ID != "" {
-				app.activeThreadID = forked.ID
+			forked, err := app.pool.ForkSession(ctx, hostID, sessID, title, wtID)
+			if err != nil {
+				app.enqueueActionError(err)
+			} else if forked.ID != "" {
+				app.poolMu.Lock()
+				app.pendingActiveThreadID = forked.ID
+				app.poolMu.Unlock()
 			}
 			app.poolDirty.Store(true)
-			if app.win != nil {
-				app.win.Invalidate()
-			}
+			app.invalidateUI()
 		}()
 		return
 	}
@@ -1369,6 +1761,7 @@ func (app *App) forkActiveThread() {
 		HostCapsule:  th.HostCapsule,
 		WorktreeID:   th.WorktreeID,
 		WorktreeName: th.WorktreeName,
+		WorktreePath: th.WorktreePath,
 		BranchName:   th.BranchName,
 		Title:        th.Title + " (fork)",
 		Age:          "now",
@@ -1393,7 +1786,11 @@ func (app *App) cancelActiveTurn(th *threadItem) {
 	if th == nil || !th.Capabilities.SupportsCancel {
 		return
 	}
-	if app.pool != nil && app.hasLivePoolHost(th.HostID) {
+	if app.pool != nil {
+		if !app.hasLivePoolHost(th.HostID) {
+			app.showToastError(app.msgs().RemoteHostDisconnectedErr())
+			return
+		}
 		hostID := app.resolvePoolHostID(th.HostID)
 		sessID := th.ID
 		app.bgWG.Add(1)
@@ -1401,11 +1798,11 @@ func (app *App) cancelActiveTurn(th *threadItem) {
 			defer app.bgWG.Done()
 			ctx, cancel := context.WithTimeout(app.bgCtx, 5*time.Second)
 			defer cancel()
-			_ = app.pool.CancelTurn(ctx, hostID, sessID, "")
-			app.poolDirty.Store(true)
-			if app.win != nil {
-				app.win.Invalidate()
+			if err := app.pool.CancelTurn(ctx, hostID, sessID, ""); err != nil {
+				app.enqueueActionError(err)
 			}
+			app.poolDirty.Store(true)
+			app.invalidateUI()
 		}()
 		return
 	}
@@ -1422,7 +1819,11 @@ func (app *App) createNewThread(projIdx int) {
 	projIdx = max(0, min(projIdx, len(app.projects)-1))
 	pg := app.projects[projIdx]
 
-	if app.pool != nil && app.hasLivePoolHost(pg.HostID) {
+	if app.pool != nil {
+		if !app.hasLivePoolHost(pg.HostID) {
+			app.showToastError(app.msgs().RemoteHostDisconnectedErr())
+			return
+		}
 		hostID := app.resolvePoolHostID(pg.HostID)
 		projID := pg.ID
 		title := app.msgs().SidebarNewThread()
@@ -1431,18 +1832,21 @@ func (app *App) createNewThread(projIdx int) {
 			defer app.bgWG.Done()
 			ctx, cancel := context.WithTimeout(app.bgCtx, 6*time.Second)
 			defer cancel()
-			if created, err := app.pool.CreateSession(ctx, hostID, protocol.CreateSessionParams{
+			created, err := app.pool.CreateSession(ctx, hostID, protocol.CreateSessionParams{
 				ProjectID:  projID,
 				Title:      title,
 				Harness:    protocol.HarnessCodex,
 				AccessMode: protocol.AccessAsk,
-			}); err == nil && created.ID != "" {
-				app.activeThreadID = created.ID
+			})
+			if err != nil {
+				app.enqueueActionError(err)
+			} else if created.ID != "" {
+				app.poolMu.Lock()
+				app.pendingActiveThreadID = created.ID
+				app.poolMu.Unlock()
 			}
 			app.poolDirty.Store(true)
-			if app.win != nil {
-				app.win.Invalidate()
-			}
+			app.invalidateUI()
 		}()
 		return
 	}
@@ -1474,18 +1878,24 @@ func (app *App) createNewThread(projIdx int) {
 	}
 	pg.Threads = append([]*threadItem{nt}, pg.Threads...)
 	app.rebuildFlatThreads()
-	for i, t := range app.flatThreads {
+	for _, t := range app.flatThreads {
 		if t.ID == nt.ID {
-			app.activeIdx = i
-			app.activeThreadID = nt.ID
-			app.focusedMsgIdx = -1
-			app.vim.SetActiveTarget(nt.ID)
+			app.selectActiveThread(t)
 			break
 		}
 	}
 }
 
 func (app *App) submitPrompt() {
+	th := app.activeThread()
+	if app.isActiveHostSyncing() {
+		app.showToastError(app.msgs().TooltipSyncingBlocked())
+		return
+	}
+	if app.isSteerBlocked(th) {
+		app.showToastError(app.msgs().TooltipUnsupportedSteer())
+		return
+	}
 	text := strings.TrimSpace(app.composerDraft)
 	if text == "" {
 		return
@@ -1500,7 +1910,15 @@ func (app *App) submitPromptText(text string) {
 	if text == "" || th == nil {
 		return
 	}
-	if app.pool != nil && app.hasLivePoolHost(th.HostID) {
+	if app.isActiveHostSyncing() {
+		app.showToastError(app.msgs().TooltipSyncingBlocked())
+		return
+	}
+	if app.isSteerBlocked(th) {
+		app.showToastError(app.msgs().TooltipUnsupportedSteer())
+		return
+	}
+	if app.pool != nil {
 		app.runPoolSubmitPrompt(th, text)
 		return
 	}
@@ -1563,12 +1981,17 @@ func (app *App) View(c *ui.Context) {
 	if frameNow := c.Now(); !frameNow.IsZero() {
 		app.lastFrameNow = frameNow
 	}
+	app.drainPendingAsyncState()
 	app.syncPendingRemoteAsyncResults()
 	app.applyPendingPoolMergeResult()
 	app.syncFromPoolIfNeeded()
 
 	spec := app.currentTheme()
 	c.SetTheme(spec.UI)
+	winW, _ := c.Size()
+	if winW > 0 && winW < 1040 && app.sidebarOpen && app.rightPanelOpen && app.sidebarWidth > 200 {
+		app.sidebarWidth = 200
+	}
 
 	// Root modal surface: receives NORMAL-mode keys with TextCaret + InputMethod(false)
 	// so the OS disables CJK IME composition while delivering single-letter modal keys.
@@ -1613,14 +2036,25 @@ func (app *App) View(c *ui.Context) {
 	app.renderCommandBar(c, spec)
 	app.renderPickerModal(c, spec)
 	app.renderRemoteHostsModal(c, spec)
+	app.renderActionToast(c, spec)
 	app.renderSecurityBlockingModal(c, spec)
 }
 
 func (app *App) renderWorkspaceArea(c *ui.Context, spec ThemeSpec) {
 	winW, _ := c.Size()
+	firstMin := float32(360)
+	secondMin := float32(300)
 	secondMax := float32(680)
-	if winW > 0 && winW < 1120 && app.sidebarOpen {
-		avail := max(float32(300), winW-app.sidebarWidth-360)
+	if winW > 0 && winW < 1040 && app.sidebarOpen && app.rightPanelOpen {
+		firstMin = 320
+		secondMin = 280
+		avail := max(secondMin, winW-app.sidebarWidth-firstMin)
+		secondMax = min(secondMax, avail)
+		if app.rightPanelWidth > secondMax {
+			app.rightPanelWidth = secondMax
+		}
+	} else if winW > 0 && winW < 1120 && app.sidebarOpen {
+		avail := max(secondMin, winW-app.sidebarWidth-firstMin)
 		secondMax = min(secondMax, avail)
 		if app.rightPanelOpen && app.rightPanelWidth > secondMax {
 			app.rightPanelWidth = secondMax
@@ -1637,8 +2071,8 @@ func (app *App) renderWorkspaceArea(c *ui.Context, spec ThemeSpec) {
 				}, func() {
 					app.renderRightPanel(c, spec)
 				}).SplitSecond().SplitReset(440).SplitLimits(ui.SplitLimits{
-					FirstMin:  360,
-					SecondMin: 300,
+					FirstMin:  firstMin,
+					SecondMin: secondMin,
 					SecondMax: secondMax,
 				}).Fill()
 			} else {
@@ -1665,6 +2099,9 @@ func (app *App) renderCenterColumn(c *ui.Context, spec ThemeSpec) {
 }
 
 func (app *App) bindWindowShortcuts(c *ui.Context) {
+	if app.securityAlert != nil {
+		return
+	}
 	type shortcutSpec struct {
 		key   ui.Key
 		chord vim.KeyChord
@@ -1784,9 +2221,7 @@ func (app *App) handleRootModalInput(now time.Time, ev ui.InputEvent) bool {
 
 	if app.vim.Mode() == vim.ModePicker || app.vim.Mode() == vim.ModeDiffNote || app.vim.Mode() == vim.ModeCommand || app.vim.Mode() == vim.ModeOverlay {
 		if ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyEscape && ev.Mods == 0 {
-			app.pickerOpen = false
-			app.commandOpen = false
-			app.remoteModalOpen = false
+			app.dismissAllTransientOverlays(true)
 			_, handled := app.vim.Dispatch(now, "<Esc>")
 			return handled
 		}

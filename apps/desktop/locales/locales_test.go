@@ -72,6 +72,15 @@ func TestGeneratedCatalogSwitching(t *testing.T) {
 	if got := en.RemoteChannelRelayFallback(); !strings.Contains(got, "E2EE") {
 		t.Fatalf("en-US RemoteChannelRelayFallback unexpected: %q", got)
 	}
+	if got := zh.FlashPrompt("ssh", 0); !strings.Contains(got, "0 个匹配") {
+		t.Fatalf("zh-CN FlashPrompt unexpected: %q", got)
+	}
+	if got := en.FlashPrompt("ssh", 1); !strings.Contains(got, "1 match") {
+		t.Fatalf("en-US FlashPrompt unexpected: %q", got)
+	}
+	if got := zh.HeaderOpenEditor("cursor"); !strings.Contains(got, "cursor") {
+		t.Fatalf("zh-CN HeaderOpenEditor unexpected: %q", got)
+	}
 }
 
 func readCatalogKeys(t *testing.T, filename string) map[string]string {

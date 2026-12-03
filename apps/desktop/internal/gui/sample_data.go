@@ -2,6 +2,7 @@ package gui
 
 import (
 	"github.com/egoist/mygo/ui/editor"
+	"github.com/xinghe98/skein/internal/client"
 	"github.com/xinghe98/skein/pkg/protocol"
 )
 
@@ -21,6 +22,7 @@ type threadItem struct {
 	HostCapsule     string
 	WorktreeID      string
 	WorktreeName    string
+	WorktreePath    string
 	BranchName      string
 	Title           string
 	Age             string
@@ -33,6 +35,7 @@ type threadItem struct {
 	Deletions       int
 	RawPatch        string
 	PendingApproval *protocol.ApprovalRequest
+	LastError       *protocol.SessionErrorPayload
 	Messages        []*timelineMessage
 }
 
@@ -48,6 +51,7 @@ type timelineMessage struct {
 	WorkLogAdd     int
 	WorkLogDel     int
 	WorkLogEntries []protocol.WorkLogPayload
+	ToolCalls      []client.ToolCallState
 	Content        string
 	Done           bool
 	ShowFilesChip  bool

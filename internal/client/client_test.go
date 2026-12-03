@@ -1614,6 +1614,87 @@ func TestTypedRPCWrappersAndPTYConn(t *testing.T) {
 	}
 }
 
+func TestOfflineOptimisticImmediateFailureDismissAndAutoReconnect(t *testing.T) {
+	token, err := transport.GenerateBearerToken()
+	if err != nil {
+		t.Fatalf("GenerateBearerToken: %v", err)
+	}
+	mock := newMockDaemonServer("host-auto", "autobox", token, nil)
+	mock.appendEvent("sess-auto", "", protocol.EventSessionCreated, protocol.Session{
+		ID:     "sess-auto",
+		HostID: "host-auto",
+		Title:  "Auto Reconnect Session",
+		Status: protocol.SessionIdle,
+	})
+	srv := startMockHTTPServer(t, mock)
+	wsAddr := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/ws"
+
+	pool := client.NewPool(client.PoolOptions{
+		ReconnectSchedule: []time.Duration{25 * time.Millisecond, 50 * time.Millisecond},
+	})
+	defer pool.Close()
+
+	if err := pool.AddHost(protocol.HostInfo{
+		ID:      "host-auto",
+		Name:    "autobox",
+		Mode:    protocol.TransportLocal,
+		Address: wsAddr,
+	}, token); err != nil {
+		t.Fatalf("AddHost: %v", err)
+	}
+
+	// 1. P0-6: StartTurn and SteerTurn while disconnected MUST mark DeliveryFailed=true immediately.
+	lostStartID, startErr := pool.StartTurn(context.Background(), "host-auto", protocol.StartTurnParams{
+		SessionID: "sess-auto",
+		Prompt:    "Offline prompt",
+	}, "cmsg-offline-1")
+	if startErr == nil || lostStartID != "cmsg-offline-1" {
+		t.Fatalf("expected error + cmsg-offline-1, got id=%q err=%v", lostStartID, startErr)
+	}
+	lostSteerID, steerErr := pool.SteerTurn(context.Background(), "host-auto", protocol.SteerTurnParams{
+		SessionID:   "sess-auto",
+		TurnID:      "t1",
+		Instruction: "Offline steer",
+	}, "cmsg-offline-2")
+	if steerErr == nil || lostSteerID != "cmsg-offline-2" {
+		t.Fatalf("expected error + cmsg-offline-2, got id=%q err=%v", lostSteerID, steerErr)
+	}
+	tlOff := pool.Snapshot().Timelines["sess-auto"]
+	if tlOff == nil || len(tlOff.Optimistic) != 2 || !tlOff.Optimistic[0].DeliveryFailed || !tlOff.Optimistic[1].DeliveryFailed {
+		t.Fatalf("expected both offline optimistic messages immediately marked DeliveryFailed=true, got %+v", tlOff)
+	}
+	if !pool.DismissOptimistic("cmsg-offline-1") || !pool.DismissOptimistic("cmsg-offline-2") {
+		t.Fatal("expected DismissOptimistic to remove offline failed bubbles")
+	}
+
+	// 2. P1-1: Unexpected disconnect triggers exponential-backoff auto-reconnect back to PhaseLive.
+	if err := pool.ConnectHost(context.Background(), "host-auto"); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+	mock.dropTurnStarts.Store(true)
+	_, _ = pool.StartTurn(context.Background(), "host-auto", protocol.StartTurnParams{
+		SessionID: "sess-auto",
+		Prompt:    "Drop stream once",
+	}, "cmsg-drop-once")
+	mock.dropTurnStarts.Store(false)
+
+	waitForCondition(t, 2*time.Second, func() bool {
+		st, ok := pool.HostState("host-auto")
+		tl := pool.Snapshot().Timelines["sess-auto"]
+		return ok && st.Phase == client.PhaseLive && st.Host.Connected &&
+			tl != nil && len(tl.Optimistic) == 1 && tl.Optimistic[0].DeliveryFailed
+	})
+
+	// 3. Manual DisconnectHost MUST stay disconnected without auto-reconnecting.
+	if err := pool.DisconnectHost("host-auto"); err != nil {
+		t.Fatalf("DisconnectHost: %v", err)
+	}
+	time.Sleep(120 * time.Millisecond)
+	if st, ok := pool.HostState("host-auto"); !ok || st.Phase != client.PhaseDisconnected {
+		t.Fatalf("expected manual disconnect to remain PhaseDisconnected, got %+v", st)
+	}
+}
+
 func waitForCondition(t *testing.T, timeout time.Duration, fn func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)

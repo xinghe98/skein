@@ -80,9 +80,21 @@ type PoolOptions struct {
 	RelayDialer transport.Dialer
 	SSHOptions  transport.SSHOptions
 
+	// DisableAutoReconnect disables exponential-backoff reconnection after unexpected disconnects.
+	DisableAutoReconnect bool
+	// ReconnectSchedule overrides the default backoff intervals (1s -> 2s -> 4s -> 15s).
+	ReconnectSchedule []time.Duration
+
 	OnEvent       func(hostID string, env protocol.EventEnvelope)
 	OnPhaseChange func(state HostState)
 	OnTokenIssued func(hostID string, accessToken string)
+}
+
+var defaultReconnectSchedule = []time.Duration{
+	1 * time.Second,
+	2 * time.Second,
+	4 * time.Second,
+	15 * time.Second,
 }
 
 type hostEntry struct {
@@ -92,6 +104,9 @@ type hostEntry struct {
 	pairingExpiresAt time.Time
 	localLastSeq     uint64
 	liveEpoch        uint64
+	manualDisconnect bool
+	reconnSeq        uint64
+	reconnCancel     context.CancelFunc
 
 	conn         *RPCConn
 	catchingUp   bool
@@ -127,6 +142,11 @@ type Pool struct {
 	subMu       sync.RWMutex
 	nextSubID   atomic.Uint64
 	subscribers map[uint64]func()
+
+	bgCtx    context.Context
+	bgCancel context.CancelFunc
+	closed   atomic.Bool
+	reconnWG sync.WaitGroup
 }
 
 // NewPool constructs a multi-host client Pool with all four zero-telemetry transport modes.
@@ -161,6 +181,8 @@ func NewPool(opts PoolOptions) *Pool {
 		relayD = transport.NewRelayDialer()
 	}
 
+	bgCtx, bgCancel := context.WithCancel(context.Background())
+
 	return &Pool{
 		opts:        opts,
 		localDialer: localD,
@@ -170,6 +192,8 @@ func NewPool(opts PoolOptions) *Pool {
 		hosts:       make(map[string]*hostEntry),
 		proj:        newProjectionStore(),
 		subscribers: make(map[uint64]func()),
+		bgCtx:       bgCtx,
+		bgCancel:    bgCancel,
 	}
 }
 
@@ -442,11 +466,23 @@ func (p *Pool) ConnectLocal(ctx context.Context, homeDir string, autoSpawn bool,
 // gates on fallback, performs optional one-time pairing exchange, runs auth.handshake,
 // catches up missed events via paginated events.replay (`PhaseSyncingSeq`), and enters `PhaseLive`.
 func (p *Pool) ConnectHost(ctx context.Context, hostID string) error {
+	return p.connectHost(ctx, hostID, false)
+}
+
+func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect bool) error {
 	p.mu.Lock()
 	entry, ok := p.hosts[hostID]
 	if !ok {
 		p.mu.Unlock()
 		return protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrInvalidParams, "unknown host", map[string]any{"host_id": hostID})
+	}
+	if fromAutoReconnect && (entry.manualDisconnect || p.closed.Load() || ctx.Err() != nil) {
+		p.mu.Unlock()
+		return context.Canceled
+	}
+	if !fromAutoReconnect {
+		entry.manualDisconnect = false
+		p.cancelReconnectLocked(entry)
 	}
 	prevConn := entry.conn
 	entry.conn = nil
@@ -901,6 +937,16 @@ func (p *Pool) handleUnexpectedDisconnect(hostID string, conn *RPCConn, err erro
 			orphanPTYs = append(orphanPTYs, pty)
 		}
 		clear(e.ptys)
+
+		if !p.closed.Load() && !p.opts.DisableAutoReconnect && !e.manualDisconnect && !isNonFallbackSecurityError(rpcErr) {
+			p.cancelReconnectLocked(e)
+			reconnCtx, cancelReconn := context.WithCancel(p.bgCtx)
+			e.reconnCancel = cancelReconn
+			seq := e.reconnSeq
+			schedule := p.effectiveReconnectSchedule()
+			p.reconnWG.Add(1)
+			go p.runAutoReconnect(reconnCtx, hostID, seq, schedule)
+		}
 	}
 	p.mu.Unlock()
 
@@ -909,6 +955,71 @@ func (p *Pool) handleUnexpectedDisconnect(hostID string, conn *RPCConn, err erro
 	}
 	if updated {
 		p.emitPhaseAndSubscribers(st)
+	}
+}
+
+func (p *Pool) cancelReconnectLocked(e *hostEntry) {
+	e.reconnSeq++
+	if e.reconnCancel != nil {
+		e.reconnCancel()
+		e.reconnCancel = nil
+	}
+}
+
+func (p *Pool) effectiveReconnectSchedule() []time.Duration {
+	if len(p.opts.ReconnectSchedule) > 0 {
+		out := make([]time.Duration, len(p.opts.ReconnectSchedule))
+		copy(out, p.opts.ReconnectSchedule)
+		return out
+	}
+	return defaultReconnectSchedule
+}
+
+func (p *Pool) runAutoReconnect(ctx context.Context, hostID string, seq uint64, schedule []time.Duration) {
+	defer p.reconnWG.Done()
+	if len(schedule) == 0 {
+		schedule = defaultReconnectSchedule
+	}
+	for attempt := 0; ; attempt++ {
+		wait := schedule[min(attempt, len(schedule)-1)]
+		if wait > 0 {
+			timer := time.NewTimer(wait)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+		}
+		if ctx.Err() != nil || p.closed.Load() {
+			return
+		}
+
+		p.mu.RLock()
+		e, ok := p.hosts[hostID]
+		stillValid := ok && !e.manualDisconnect && e.reconnSeq == seq && e.conn == nil
+		p.mu.RUnlock()
+		if !stillValid {
+			return
+		}
+
+		dialCtx, dialCancel := context.WithTimeout(ctx, 10*time.Second)
+		err := p.connectHost(dialCtx, hostID, true)
+		dialCancel()
+		if err == nil {
+			return
+		}
+		if ctx.Err() != nil || p.closed.Load() || isNonFallbackSecurityError(err) {
+			return
+		}
+
+		p.mu.RLock()
+		e2, ok2 := p.hosts[hostID]
+		keepTrying := ok2 && !e2.manualDisconnect && e2.reconnSeq == seq && e2.conn == nil
+		p.mu.RUnlock()
+		if !keepTrying {
+			return
+		}
 	}
 }
 
@@ -998,6 +1109,8 @@ func (p *Pool) DisconnectHost(hostID string) error {
 		p.mu.Unlock()
 		return protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrInvalidParams, "unknown host", map[string]any{"host_id": hostID})
 	}
+	e.manualDisconnect = true
+	p.cancelReconnectLocked(e)
 	conn := e.conn
 	e.conn = nil
 	e.catchingUp = false
@@ -1042,6 +1155,11 @@ func (p *Pool) RemoveHost(hostID string) error {
 
 // Close shuts down all active host and PTY connections in the pool.
 func (p *Pool) Close() error {
+	p.closed.Store(true)
+	if p.bgCancel != nil {
+		p.bgCancel()
+	}
+
 	p.mu.RLock()
 	ids := append([]string(nil), p.hostOrder...)
 	p.mu.RUnlock()
@@ -1052,6 +1170,7 @@ func (p *Pool) Close() error {
 			errs = append(errs, err)
 		}
 	}
+	p.reconnWG.Wait()
 	return errors.Join(errs...)
 }
 
@@ -1610,6 +1729,12 @@ func (p *Pool) StartTurn(
 	p.notifySubscribers()
 
 	if conn == nil {
+		p.mu.Lock()
+		changed := p.proj.setOptimisticFailed(msgID, true)
+		p.mu.Unlock()
+		if changed {
+			p.notifySubscribers()
+		}
 		return msgID, protocol.NewRPCError(protocol.CodeRelayError, protocol.ErrRelayUnreachable, "host is disconnected", map[string]any{"host_id": hostID})
 	}
 
@@ -1676,6 +1801,12 @@ func (p *Pool) SteerTurn(
 	p.notifySubscribers()
 
 	if conn == nil {
+		p.mu.Lock()
+		changed := p.proj.setOptimisticFailed(msgID, true)
+		p.mu.Unlock()
+		if changed {
+			p.notifySubscribers()
+		}
 		return msgID, protocol.NewRPCError(protocol.CodeRelayError, protocol.ErrRelayUnreachable, "host is disconnected", map[string]any{"host_id": hostID})
 	}
 
@@ -1732,6 +1863,21 @@ func (p *Pool) RetryOptimistic(ctx context.Context, clientMsgID string) error {
 		return err
 	}
 	return errors.New("client: optimistic record missing turn parameters")
+}
+
+// DismissOptimistic discards a failed or unconfirmed optimistic message from projected timeline state.
+func (p *Pool) DismissOptimistic(clientMsgID string) bool {
+	id := strings.TrimSpace(clientMsgID)
+	if id == "" {
+		return false
+	}
+	p.mu.Lock()
+	removed := p.proj.removeOptimistic("", id)
+	p.mu.Unlock()
+	if removed {
+		p.notifySubscribers()
+	}
+	return removed
 }
 
 // CancelTurn requests cancellation of an active turn on hostID.

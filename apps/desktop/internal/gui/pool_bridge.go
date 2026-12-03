@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/xinghe98/skein/internal/client"
 	"github.com/xinghe98/skein/internal/transport/pairmodel"
@@ -49,6 +50,177 @@ type mergeConflictState struct {
 	Strategy        string
 	ConflictedFiles []string
 	Message         string
+}
+
+type pendingHookEvent struct {
+	Event vim.HookEvent
+	Meta  map[string]string
+}
+
+func extractRPCStringArg(args map[string]any, keys ...string) string {
+	if args == nil {
+		return ""
+	}
+	for _, k := range keys {
+		if v, ok := args[k]; ok && v != nil {
+			s := strings.TrimSpace(fmt.Sprint(v))
+			if s != "" && s != "<nil>" {
+				return s
+			}
+		}
+	}
+	return ""
+}
+
+func extractRPCIntArg(args map[string]any, keys ...string) int {
+	if args == nil {
+		return 0
+	}
+	for _, k := range keys {
+		raw, ok := args[k]
+		if !ok || raw == nil {
+			continue
+		}
+		switch v := raw.(type) {
+		case int:
+			return v
+		case int64:
+			return int(v)
+		case float64:
+			return int(v)
+		}
+	}
+	return 0
+}
+
+func (app *App) localizeRPCError(err error) string {
+	if err == nil {
+		return ""
+	}
+	m := app.msgs()
+	var rpcErr *protocol.RPCError
+	if errors.As(err, &rpcErr) && rpcErr != nil {
+		switch rpcErr.ErrorCode {
+		case protocol.ErrUnauthorized:
+			return m.ErrUnauthorized()
+		case protocol.ErrPairingExpired:
+			return m.ErrPairingExpired()
+		case protocol.ErrPairingInvalidCode:
+			return m.ErrPairingInvalidCode(extractRPCIntArg(rpcErr.Args, "attempts_left", "attemptsLeft"))
+		case protocol.ErrCertFingerprintMismatch:
+			host := extractRPCStringArg(rpcErr.Args, "host")
+			exp := extractRPCStringArg(rpcErr.Args, "expected")
+			act := extractRPCStringArg(rpcErr.Args, "actual")
+			if host != "" || act != "" {
+				return m.ErrCertFingerprintMismatchDetail(host, exp, act)
+			}
+			return m.ErrCertFingerprintMismatch(exp)
+		case protocol.ErrSessionNotFound:
+			return m.ErrSessionNotFound(extractRPCStringArg(rpcErr.Args, "session_id", "sessionId"))
+		case protocol.ErrRelayUnreachable:
+			return m.ErrRelayUnreachable(extractRPCStringArg(rpcErr.Args, "relay_url", "relayUrl"))
+		case protocol.ErrRelayRouteNotFound:
+			return m.ErrRelayRouteNotFound(extractRPCStringArg(rpcErr.Args, "route_id", "routeId"))
+		case protocol.ErrRelayE2EEAuthFailed:
+			host := extractRPCStringArg(rpcErr.Args, "host")
+			exp := extractRPCStringArg(rpcErr.Args, "expected")
+			act := extractRPCStringArg(rpcErr.Args, "actual")
+			return m.ErrRelayE2EEAuthFailed(host, exp, act)
+		case protocol.ErrWorktreeConflict:
+			return m.ErrWorktreeConflict(extractRPCStringArg(rpcErr.Args, "branch"))
+		case protocol.ErrWorktreeDirty:
+			return m.ErrWorktreeDirty(extractRPCStringArg(rpcErr.Args, "path"))
+		case protocol.ErrAntigravityPrintBlocked:
+			return m.ErrAntigravityPrintBlocked()
+		}
+		if strings.TrimSpace(rpcErr.Message) != "" {
+			return rpcErr.Message
+		}
+	}
+	return err.Error()
+}
+
+func (app *App) enqueueActionError(err error) {
+	if err == nil {
+		return
+	}
+	msg := app.localizeRPCError(err)
+	if strings.TrimSpace(msg) == "" {
+		return
+	}
+	app.poolMu.Lock()
+	app.pendingActionErrs = append(app.pendingActionErrs, msg)
+	app.poolMu.Unlock()
+}
+
+func (app *App) drainPendingAsyncState() {
+	app.poolMu.Lock()
+	activeTID := app.pendingActiveThreadID
+	app.pendingActiveThreadID = ""
+	clearNotes := app.pendingClearAllNotes
+	app.pendingClearAllNotes = false
+	removedIDs := app.pendingRemovedNoteIDs
+	app.pendingRemovedNoteIDs = nil
+	sendingDone := app.pendingSendingNotesDone
+	app.pendingSendingNotesDone = false
+	approvalDone := app.pendingApprovalDone
+	app.pendingApprovalDone = false
+	openProjDone := app.pendingOpenProjDone
+	app.pendingOpenProjDone = false
+	clearProjDraft := app.pendingOpenProjClearDraft
+	app.pendingOpenProjClearDraft = false
+	openProjErr := app.pendingOpenProjErr
+	app.pendingOpenProjErr = ""
+	remoteErr := app.pendingRemoteErr
+	app.pendingRemoteErr = ""
+	errs := app.pendingActionErrs
+	app.pendingActionErrs = nil
+	hooks := app.pendingHookEvents
+	app.pendingHookEvents = nil
+	app.poolMu.Unlock()
+
+	if clearNotes {
+		app.diffNotes = nil
+		app.syncDiffAnnotations()
+	} else if len(removedIDs) > 0 {
+		for _, id := range removedIDs {
+			app.removeInlineNote(id)
+		}
+	}
+	if sendingDone {
+		app.sendingNotes = false
+	}
+	if approvalDone {
+		app.approvalInFlight = false
+	}
+	if openProjDone {
+		app.openProjInFlight = false
+	}
+	if clearProjDraft {
+		app.openProjDraft = ""
+	}
+	if openProjErr != "" {
+		app.showToastError(openProjErr)
+	}
+	if remoteErr != "" {
+		app.remoteModalErr = remoteErr
+	}
+	if activeTID != "" {
+		app.activeThreadID = activeTID
+		app.rebuildFlatThreads()
+		for _, th := range app.flatThreads {
+			if th.ID == activeTID {
+				app.selectActiveThread(th)
+				break
+			}
+		}
+	}
+	if len(errs) > 0 {
+		app.showToastError(errs[len(errs)-1])
+	}
+	for _, ev := range hooks {
+		_ = app.vim.EmitHook(ev.Event, ev.Meta)
+	}
 }
 
 func (app *App) startLocalAutoConnect() {
@@ -131,25 +303,47 @@ func (app *App) syncFromPool() {
 	snap := app.pool.Snapshot()
 
 	hostMap := make(map[string]client.HostState, len(snap.Hosts))
+	anyLive := false
 	for _, hs := range snap.Hosts {
 		hostMap[hs.Host.ID] = hs
+		if hs.Phase == client.PhaseLive {
+			anyLive = true
+		}
 		if hs.Phase == client.PhaseDisconnected && hs.LastError != nil &&
 			(hs.LastError.ErrorCode == protocol.ErrCertFingerprintMismatch ||
 				hs.LastError.ErrorCode == protocol.ErrRelayE2EEAuthFailed) {
 			alert := buildSecurityAlert(hs)
 			if alert.Signature != app.dismissedSecSig {
+				app.dismissAllTransientOverlays(true)
 				app.securityAlert = alert
+				app.vim.SetMode(vim.ModeOverlay)
+				app.vim.SetContext(vim.CtxOverlay)
 			}
 		}
 	}
 	app.hosts = snap.Hosts
 	app.hostMap = hostMap
 
-	// Preserve smoke workspace until live pool has projects or sessions (offline fallback).
-	if len(snap.Projects) == 0 && len(snap.Sessions) == 0 {
+	// Preserve smoke workspace only when no live host has connected and pool has zero data.
+	if anyLive || len(snap.Projects) > 0 || len(snap.Sessions) > 0 {
+		app.usingLivePool = true
+	}
+	if !app.usingLivePool && len(snap.Projects) == 0 && len(snap.Sessions) == 0 {
 		return
 	}
-	app.usingLivePool = true
+	if len(snap.Projects) == 0 && len(snap.Sessions) == 0 {
+		app.projects = nil
+		app.flatThreads = nil
+		app.activeThreadID = ""
+		app.focusedMsgIdx = -1
+		app.diffFiles = nil
+		app.parsedPatches = nil
+		app.planSteps = nil
+		if app.diffState != nil {
+			app.diffState.SetPatch(editor.FilePatch{})
+		}
+		return
+	}
 
 	prevActiveID := app.activeThreadID
 	groupsByProj := make(map[string]*projectGroup, len(snap.Projects))
@@ -213,11 +407,15 @@ func (app *App) syncFromPool() {
 		}
 
 		wtName := "main"
+		wtPath := ""
 		branchName := "main"
 		for _, wt := range snap.Worktrees[sess.ProjectID] {
 			if wt.ID == sess.WorktreeID || (sess.WorktreeID == "" && wt.IsMain) {
 				if wt.Name != "" {
 					wtName = wt.Name
+				}
+				if wt.Path != "" {
+					wtPath = wt.Path
 				}
 				if wt.Branch != "" {
 					branchName = wt.Branch
@@ -249,7 +447,20 @@ func (app *App) syncFromPool() {
 			}
 		}
 
-		msgs := app.buildTimelineFromSnapshot(sess, snap.Timelines[sess.ID], diffPayload)
+		tl := snap.Timelines[sess.ID]
+		var lastErr *protocol.SessionErrorPayload
+		if tl != nil && tl.LastError != nil {
+			cpErr := *tl.LastError
+			lastErr = &cpErr
+		}
+
+		msgs := app.buildTimelineFromSnapshot(sess, tl, diffPayload)
+		title := sess.Title
+		if app.titleEditActive && app.activeThreadID == sess.ID {
+			if cur := app.activeThread(); cur != nil && cur.ID == sess.ID && strings.TrimSpace(cur.Title) != "" {
+				title = cur.Title
+			}
+		}
 		th := &threadItem{
 			ID:              sess.ID,
 			ProjectID:       pg.ID,
@@ -258,8 +469,9 @@ func (app *App) syncFromPool() {
 			HostCapsule:     pg.HostCapsule,
 			WorktreeID:      sess.WorktreeID,
 			WorktreeName:    wtName,
+			WorktreePath:    wtPath,
 			BranchName:      branchName,
-			Title:           sess.Title,
+			Title:           title,
 			Age:             formatRelativeAge(sess.UpdatedAt),
 			Harness:         sess.Harness,
 			ModelLabel:      modelLabel,
@@ -270,6 +482,7 @@ func (app *App) syncFromPool() {
 			Deletions:       sess.Deletions,
 			RawPatch:        diffPayload.Patch,
 			PendingApproval: pendingAppr,
+			LastError:       lastErr,
 			Messages:        msgs,
 		}
 		if th.Additions == 0 && diffPayload.TotalAdditions > 0 {
@@ -296,6 +509,69 @@ func (app *App) syncFromPool() {
 		app.vim.SetActiveTarget(th.ID)
 		app.syncActiveThreadPanels(th, snap)
 	}
+	app.emitLifecycleHooksFromSnapshot(snap)
+}
+
+func (app *App) emitLifecycleHooksFromSnapshot(snap client.StateSnapshot) {
+	if app.vim == nil {
+		return
+	}
+	initialized := app.hookInitialized
+	app.hookInitialized = true
+
+	nextSeen := make(map[string]bool, len(snap.Sessions))
+	nextRunning := make(map[string]bool, len(snap.Sessions))
+	nextApprovals := make(map[string]string, len(snap.Sessions))
+	nextPatches := make(map[string]string, len(snap.Sessions))
+
+	for _, sess := range snap.Sessions {
+		meta := map[string]string{
+			"harness":    string(sess.Harness),
+			"session_id": sess.ID,
+		}
+		nextSeen[sess.ID] = true
+		if initialized && !app.hookSeenSessions[sess.ID] {
+			_ = app.vim.EmitHook(vim.HookSessionCreated, meta)
+		}
+
+		nowRunning := sess.Status == protocol.SessionRunning
+		nextRunning[sess.ID] = nowRunning
+		if initialized {
+			prevRunning := app.hookSessionRunning[sess.ID]
+			if !prevRunning && nowRunning {
+				_ = app.vim.EmitHook(vim.HookTurnStarted, meta)
+			} else if prevRunning && !nowRunning && sess.Status != protocol.SessionWaitingApproval {
+				_ = app.vim.EmitHook(vim.HookTurnCompleted, meta)
+			}
+		}
+
+		apprID := ""
+		if list := snap.Approvals[sess.ID]; len(list) > 0 {
+			apprID = list[0].ApprovalID
+		}
+		nextApprovals[sess.ID] = apprID
+		if initialized && apprID != "" && app.hookSeenApprovals[sess.ID] != apprID {
+			_ = app.vim.EmitHook(vim.HookApprovalRequested, meta)
+		}
+
+		var patch string
+		if d, ok := snap.Diffs[sess.ID]; ok {
+			patch = d.Patch
+		} else if sess.WorktreeID != "" {
+			if d, ok := snap.DiffForWorktree(sess.WorktreeID); ok {
+				patch = d.Patch
+			}
+		}
+		nextPatches[sess.ID] = patch
+		if initialized && patch != "" && app.hookDiffPatches[sess.ID] != patch {
+			_ = app.vim.EmitHook(vim.HookDiffUpdated, meta)
+		}
+	}
+
+	app.hookSeenSessions = nextSeen
+	app.hookSessionRunning = nextRunning
+	app.hookSeenApprovals = nextApprovals
+	app.hookDiffPatches = nextPatches
 }
 
 func (app *App) buildTimelineFromSnapshot(
@@ -308,18 +584,25 @@ func (app *App) buildTimelineFromSnapshot(
 	}
 	var out []*timelineMessage
 
-	// Index thoughts and worklogs by turnID to attach cleanly to assistant messages.
+	// Index thoughts and tool calls by turnID to attach cleanly to assistant messages.
 	thoughtByTurn := make(map[string]client.ThoughtBlock, len(tl.Thoughts))
 	for _, tb := range tl.Thoughts {
 		if tb.TurnID != "" {
 			thoughtByTurn[tb.TurnID] = tb
 		}
 	}
-	worklogByTurn := make(map[string][]protocol.WorkLogPayload)
-	for _, wl := range tl.WorkLog {
-		worklogByTurn[""] = append(worklogByTurn[""], wl)
+	toolsByTurn := make(map[string][]client.ToolCallState)
+	var unkeyedTools []client.ToolCallState
+	for _, tc := range tl.ToolCalls {
+		if tc.TurnID != "" {
+			toolsByTurn[tc.TurnID] = append(toolsByTurn[tc.TurnID], tc)
+		} else {
+			unkeyedTools = append(unkeyedTools, tc)
+		}
 	}
 
+	usedThoughtTurns := make(map[string]bool)
+	usedToolTurns := make(map[string]bool)
 	lastAssistantIdx := -1
 	for _, m := range tl.Messages {
 		key := m.ID
@@ -352,6 +635,7 @@ func (app *App) buildTimelineFromSnapshot(
 		}
 		if m.Role == protocol.RoleAssistant {
 			if tb, ok := thoughtByTurn[m.TurnID]; ok {
+				usedThoughtTurns[m.TurnID] = true
 				if tb.DurationMs > 0 {
 					tm.ThoughtSec = fmt.Sprintf("%.1f", float64(tb.DurationMs)/1000.0)
 				} else {
@@ -359,12 +643,74 @@ func (app *App) buildTimelineFromSnapshot(
 				}
 				tm.ThoughtText = tb.Content
 			}
+			if tcs := toolsByTurn[m.TurnID]; len(tcs) > 0 {
+				usedToolTurns[m.TurnID] = true
+				tm.ToolCalls = append([]client.ToolCallState(nil), tcs...)
+			}
 			lastAssistantIdx = len(out)
 		}
 		out = append(out, tm)
 	}
 
-	// Attach unattached thoughts (e.g. before first message delta) or worklogs to latest assistant entry.
+	// Collect any active thoughts or tool calls whose turn has not yet produced an assistant text message.
+	var unattachedTools []client.ToolCallState
+	unattachedTools = append(unattachedTools, unkeyedTools...)
+	for turnID, tcs := range toolsByTurn {
+		if !usedToolTurns[turnID] {
+			unattachedTools = append(unattachedTools, tcs...)
+		}
+	}
+	var unattachedThought *client.ThoughtBlock
+	for i := len(tl.Thoughts) - 1; i >= 0; i-- {
+		tb := tl.Thoughts[i]
+		if tb.TurnID == "" || !usedThoughtTurns[tb.TurnID] {
+			cp := tb
+			unattachedThought = &cp
+			break
+		}
+	}
+
+	if unattachedThought != nil || len(unattachedTools) > 0 {
+		if lastAssistantIdx == -1 || len(unattachedTools) > 0 {
+			key := fmt.Sprintf("turn-pending-%s-%d", sess.ID, len(out))
+			if unattachedThought != nil && unattachedThought.ThoughtID != "" {
+				key = "thought-" + unattachedThought.ThoughtID
+			} else if len(unattachedTools) > 0 && unattachedTools[0].ToolCallID != "" {
+				key = "tool-" + unattachedTools[0].ToolCallID
+			}
+			pendingCard := &timelineMessage{
+				ID:          stableIntID(key),
+				MsgKey:      key,
+				Role:        protocol.RoleAssistant,
+				ThoughtOpen: app.thoughtExpanded[key],
+				ToolCalls:   append([]client.ToolCallState(nil), unattachedTools...),
+				Done:        sess.Status != protocol.SessionRunning,
+			}
+			if unattachedThought != nil {
+				sec := "0.5"
+				if unattachedThought.DurationMs > 0 {
+					sec = fmt.Sprintf("%.1f", float64(unattachedThought.DurationMs)/1000.0)
+				}
+				pendingCard.ThoughtSec = sec
+				pendingCard.ThoughtText = unattachedThought.Content
+				pendingCard.Done = unattachedThought.Completed && len(unattachedTools) == 0
+			}
+			lastAssistantIdx = len(out)
+			out = append(out, pendingCard)
+		}
+	}
+
+	// Attach worklogs and diff chip to latest assistant entry.
+	if lastAssistantIdx == -1 && len(tl.WorkLog) > 0 {
+		lastAssistantIdx = len(out)
+		key := fmt.Sprintf("worklog-%s-%d", sess.ID, len(tl.WorkLog))
+		out = append(out, &timelineMessage{
+			ID:     stableIntID(key),
+			MsgKey: key,
+			Role:   protocol.RoleAssistant,
+			Done:   sess.Status != protocol.SessionRunning,
+		})
+	}
 	if lastAssistantIdx >= 0 {
 		asst := out[lastAssistantIdx]
 		if len(tl.WorkLog) > 0 {
@@ -389,22 +735,6 @@ func (app *App) buildTimelineFromSnapshot(
 		if len(diff.Files) > 0 {
 			asst.ShowFilesChip = true
 		}
-	} else if len(tl.Thoughts) > 0 {
-		tb := tl.Thoughts[len(tl.Thoughts)-1]
-		key := "thought-" + tb.ThoughtID
-		sec := "0.5"
-		if tb.DurationMs > 0 {
-			sec = fmt.Sprintf("%.1f", float64(tb.DurationMs)/1000.0)
-		}
-		out = append(out, &timelineMessage{
-			ID:          stableIntID(key),
-			MsgKey:      key,
-			Role:        protocol.RoleAssistant,
-			ThoughtSec:  sec,
-			ThoughtText: tb.Content,
-			ThoughtOpen: app.thoughtExpanded[key],
-			Done:        tb.Completed,
-		})
 	}
 
 	// Append optimistic bubbles immediately (P1-6).
@@ -553,19 +883,32 @@ func (app *App) hasLivePoolHost(hostID string) bool {
 }
 
 func (app *App) hostBannerStatus(hs client.HostState) string {
+	lbl, _, _ := app.hostBannerBadge(app.currentTheme(), hs)
+	return lbl
+}
+
+func (app *App) hostBannerBadge(spec ThemeSpec, hs client.HostState) (string, ui.Color, bool) {
 	m := app.msgs()
 	if app.isActiveHostSyncing() || hs.Phase == client.PhaseSyncingSeq {
-		return m.SyncingBadge(fmt.Sprintf("%d", hs.SyncLocalSeq), fmt.Sprintf("%d", hs.SyncTargetSeq))
+		return m.SyncingBadge(fmt.Sprintf("%d", hs.SyncLocalSeq), fmt.Sprintf("%d", hs.SyncTargetSeq)), spec.BadgeWarning, false
+	}
+	switch hs.Phase {
+	case client.PhaseConnectingWSS, client.PhaseConnectingSSH, client.PhaseConnectingLocal, client.PhaseFallbackRelay:
+		return app.localizedPhase(hs.Phase), spec.BadgeWarning, false
+	case client.PhaseDisconnected:
+		if app.usingLivePool {
+			return m.HostPhaseDisconnected() + " · " + m.RemoteReconnectAction(), spec.BadgeDeletion, true
+		}
 	}
 	if app.pool != nil && !app.usingLivePool {
 		app.poolMu.Lock()
 		errStr := app.localConnectErr
 		app.poolMu.Unlock()
 		if errStr != "" {
-			return m.RemoteOfflineFallback()
+			return m.RemoteOfflineFallback(), spec.BadgeWarning, false
 		}
 	}
-	return ""
+	return "", spec.BadgeWarning, false
 }
 
 func (app *App) localizedPhase(phase client.ConnectionPhase) string {
@@ -659,8 +1002,13 @@ func (app *App) TriggerSecurityMismatch(hostID string, rpcErr *protocol.RPCError
 		Phase:     client.PhaseDisconnected,
 		LastError: rpcErr,
 	}
+	app.dismissAllTransientOverlays(true)
 	app.dismissedSecSig = ""
 	app.securityAlert = buildSecurityAlert(hs)
+	if app.vim != nil {
+		app.vim.SetMode(vim.ModeOverlay)
+		app.vim.SetContext(vim.CtxOverlay)
+	}
 }
 
 func formatFingerprintGroups(fp string) string {
@@ -721,21 +1069,23 @@ func (app *App) runPoolSubmitPrompt(th *threadItem, text string) {
 		defer app.bgWG.Done()
 		ctx, cancel := context.WithTimeout(app.bgCtx, 10*time.Second)
 		defer cancel()
+		var err error
 		if isSteer {
-			_, _ = app.pool.SteerTurn(ctx, hostID, protocol.SteerTurnParams{
+			_, err = app.pool.SteerTurn(ctx, hostID, protocol.SteerTurnParams{
 				SessionID:   sessionID,
 				Instruction: text,
 			}, "")
 		} else {
-			_, _ = app.pool.StartTurn(ctx, hostID, protocol.StartTurnParams{
+			_, err = app.pool.StartTurn(ctx, hostID, protocol.StartTurnParams{
 				SessionID: sessionID,
 				Prompt:    text,
 			}, "")
 		}
-		app.poolDirty.Store(true)
-		if app.win != nil {
-			app.win.Invalidate()
+		if err != nil {
+			app.enqueueActionError(err)
 		}
+		app.poolDirty.Store(true)
+		app.invalidateUI()
 	}()
 }
 
@@ -780,7 +1130,7 @@ func (app *App) runPoolMergeWorktree(th *threadItem, strategy, commitMsg string)
 				app.poolMu.Unlock()
 			} else {
 				app.poolMu.Lock()
-				app.pendingMergeResult = &mergeActionOutcome{ErrText: err.Error()}
+				app.pendingMergeResult = &mergeActionOutcome{ErrText: app.localizeRPCError(err)}
 				app.poolMu.Unlock()
 			}
 		} else {
@@ -807,6 +1157,7 @@ func (app *App) applyPendingPoolMergeResult() {
 	if res == nil {
 		return
 	}
+	app.mergeInFlight = false
 	if res.Conflict != nil {
 		app.mergeConflict = res.Conflict
 		app.commitPopoverOpen = true

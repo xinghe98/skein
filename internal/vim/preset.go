@@ -92,8 +92,11 @@ func BuiltinPresetRules(p Preset) []BindingRule {
 		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Space>ot", ActionID: ActionToggleTerminal, Description: "Toggle terminal"},
 		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Space>gd", ActionID: ActionToggleRightPanel, Description: "Toggle right panel"},
 		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Cmd-b>", ActionID: ActionToggleSidebar, Description: "Toggle sidebar"},
+		{Mode: ModeInsert, Context: CtxGlobal, Sequence: "<Cmd-b>", ActionID: ActionToggleSidebar, Description: "Toggle sidebar"},
 		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Cmd-j>", ActionID: ActionToggleTerminal, Description: "Toggle terminal"},
+		{Mode: ModeInsert, Context: CtxGlobal, Sequence: "<Cmd-j>", ActionID: ActionToggleTerminal, Description: "Toggle terminal"},
 		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Cmd-\\>", ActionID: ActionToggleRightPanel, Description: "Toggle right panel"},
+		{Mode: ModeInsert, Context: CtxGlobal, Sequence: "<Cmd-\\>", ActionID: ActionToggleRightPanel, Description: "Toggle right panel"},
 
 		// App-wide quick switches (also work in INSERT when modified with Cmd/Ctrl)
 		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Cmd-t>", ActionID: ActionCycleTheme, Description: "Cycle theme"},
@@ -103,7 +106,9 @@ func BuiltinPresetRules(p Preset) []BindingRule {
 		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Cmd-m>", ActionID: ActionTogglePreset, Description: "Toggle preset"},
 		{Mode: ModeInsert, Context: CtxGlobal, Sequence: "<Cmd-m>", ActionID: ActionTogglePreset, Description: "Toggle preset"},
 		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Cmd-n>", ActionID: ActionNewThread, Description: "New thread"},
+		{Mode: ModeInsert, Context: CtxGlobal, Sequence: "<Cmd-n>", ActionID: ActionNewThread, Description: "New thread"},
 		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Cmd-p>", ActionID: ActionPickerOpen, Description: "Open picker"},
+		{Mode: ModeInsert, Context: CtxGlobal, Sequence: "<Cmd-p>", ActionID: ActionPickerOpen, Description: "Open picker"},
 	}
 
 	if p == PresetColemakNEUI {

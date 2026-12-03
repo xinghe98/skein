@@ -536,9 +536,10 @@ type Engine struct {
 	pendingSeq     string
 	pendingCount   int
 	pendingSince   time.Time
-	lastErr        error
-	rememberedIME  bool
-	sessionIME     map[string]bool
+	lastErr           error
+	rememberedIME     bool
+	defaultSessionIME bool
+	sessionIME        map[string]bool
 	activeTargetID string
 	tokenPrefix    string
 	diagnostics    []Diagnostic
@@ -557,15 +558,16 @@ func NewEngine(reg *ActionRegistry) *Engine {
 		reg = NewActionRegistry()
 	}
 	e := &Engine{
-		registry:      reg,
-		mode:          ModeNormal,
-		context:       CtxChat,
-		preset:        PresetQwertyHJKL,
-		leader:        defaultLeaderKey,
-		matchMode:     MatchLogical,
-		whichKeyDelay: 250 * time.Millisecond,
-		chordTimeout:  900 * time.Millisecond,
-		sessionIME:    make(map[string]bool),
+		registry:          reg,
+		mode:              ModeNormal,
+		context:           CtxChat,
+		preset:            PresetQwertyHJKL,
+		leader:            defaultLeaderKey,
+		matchMode:         MatchLogical,
+		whichKeyDelay:     250 * time.Millisecond,
+		chordTimeout:      900 * time.Millisecond,
+		defaultSessionIME: true,
+		sessionIME:        make(map[string]bool),
 	}
 	e.baseTable = buildBaseCanonicalTable(e.leader)
 	e.SetPreset(PresetQwertyHJKL)
@@ -738,14 +740,25 @@ func (e *Engine) TokenPrefix() string {
 	return e.tokenPrefix
 }
 
-// SessionIME reports the remembered INSERT-mode IME preference for targetID (defaults to true).
+// SetDefaultSessionIME updates the fallback INSERT-mode IME state used for sessions
+// that have not overridden IME via ToggleSessionIME (false when ime_mode = "always_off").
+func (e *Engine) SetDefaultSessionIME(enabled bool) {
+	e.defaultSessionIME = enabled
+}
+
+// DefaultSessionIME reports the fallback INSERT-mode IME preference.
+func (e *Engine) DefaultSessionIME() bool {
+	return e.defaultSessionIME
+}
+
+// SessionIME reports the remembered INSERT-mode IME preference for targetID (defaults to defaultSessionIME).
 func (e *Engine) SessionIME(targetID string) bool {
 	if targetID == "" {
-		return true
+		return e.defaultSessionIME
 	}
 	v, ok := e.sessionIME[targetID]
 	if !ok {
-		return true
+		return e.defaultSessionIME
 	}
 	return v
 }
@@ -899,7 +912,10 @@ func (e *Engine) Dispatch(now time.Time, chord KeyChord) (actionID string, handl
 	}
 	normChord := strings.Join(tokens, "")
 
-	if e.pendingSeq != "" && !e.pendingSince.IsZero() && now.Sub(e.pendingSince) > e.chordTimeout {
+	// Keep active which-key prefixes alive while the popup is visible so reading hints
+	// past chordTimeout never silently drops the prefix and fires a bare NORMAL key
+	// (such as y/a/d approvals). Fast chords without an active which-key popup still expire.
+	if e.pendingSeq != "" && !e.pendingSince.IsZero() && now.Sub(e.pendingSince) > e.chordTimeout && !e.ShouldShowWhichKey(now) {
 		e.pendingSeq = ""
 		e.pendingCount = 0
 		e.pendingSince = time.Time{}

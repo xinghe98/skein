@@ -2,9 +2,15 @@ package gui
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/egoist/mygo/ui"
 )
+
+const qrQuietZone = 4
+
+// QRQuietZone returns the ISO/IEC 18004 quiet zone width in modules (4).
+func QRQuietZone() int { return qrQuietZone }
 
 // qrMatrix represents a square ISO/IEC 18004 QR code bitmap (true = dark module).
 type qrMatrix struct {
@@ -463,31 +469,46 @@ func absInt(v int) int {
 	return v
 }
 
-// paintQRCode renders a procedural QR matrix inside r with a 2-module quiet zone
+// paintQRCode renders a procedural QR matrix inside r with a 4-module quiet zone
 // using pure native MyGo Painter.Fill calls (zero WebView/HTML).
 func paintQRCode(p *ui.Painter, r ui.Rect, matrix *qrMatrix, expired bool, fg, bg ui.Color) {
 	if matrix == nil || matrix.Size <= 0 || r.W <= 0 || r.H <= 0 {
 		return
 	}
 	if expired {
-		fg = fg.Alpha(0.32)
+		fg = fg.Alpha(0.28)
 	}
 	p.Fill(r, bg, 8)
-	quiet := 2
+	quiet := qrQuietZone
 	total := float32(matrix.Size + quiet*2)
 	side := min(r.W, r.H)
 	mod := side / total
 	ox := r.X + (r.W-side)/2
 	oy := r.Y + (r.H-side)/2
 
+	// Merge horizontally contiguous dark modules per row (run-length merging)
+	// and snap edges to integer pixel boundaries to eliminate gaps without ink bleed.
 	for y := 0; y < matrix.Size; y++ {
-		for x := 0; x < matrix.Size; x++ {
+		py0 := float32(math.Round(float64(oy + float32(y+quiet)*mod)))
+		py1 := float32(math.Round(float64(oy + float32(y+quiet+1)*mod)))
+		if py1 <= py0 {
+			py1 = py0 + 1
+		}
+		for x := 0; x < matrix.Size; {
 			if !matrix.at(x, y) {
+				x++
 				continue
 			}
-			px := ox + float32(x+quiet)*mod
-			py := oy + float32(y+quiet)*mod
-			p.Fill(ui.Rect{X: px, Y: py, W: mod + 0.35, H: mod + 0.35}, fg, 0)
+			startX := x
+			for x < matrix.Size && matrix.at(x, y) {
+				x++
+			}
+			px0 := float32(math.Round(float64(ox + float32(startX+quiet)*mod)))
+			px1 := float32(math.Round(float64(ox + float32(x+quiet)*mod)))
+			if px1 <= px0 {
+				px1 = px0 + 1
+			}
+			p.Fill(ui.Rect{X: px0, Y: py0, W: px1 - px0, H: py1 - py0}, fg, 0)
 		}
 	}
 }

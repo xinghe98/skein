@@ -120,14 +120,14 @@ func (msgs Messages) HeaderCommitSummary(additions int, deletions int) string {
 	return Catalog.Format(msgs.locale, "headerCommitSummary", map[string]any{"additions": additions, "deletions": deletions})
 }
 
-// HeaderOpenEditor says "nvim"
+// HeaderOpenEditor says "Open in {editor}"
 // in the language the app shows.
-func HeaderOpenEditor() string { return In(i18n.Locale()).HeaderOpenEditor() }
+func HeaderOpenEditor(editor string) string { return In(i18n.Locale()).HeaderOpenEditor(editor) }
 
-// HeaderOpenEditor says "nvim"
+// HeaderOpenEditor says "Open in {editor}"
 // in the language of msgs.
-func (msgs Messages) HeaderOpenEditor() string {
-	return Catalog.Format(msgs.locale, "headerOpenEditor", nil)
+func (msgs Messages) HeaderOpenEditor(editor string) string {
+	return Catalog.Format(msgs.locale, "headerOpenEditor", map[string]any{"editor": editor})
 }
 
 // HeaderToggleSidebar says "Toggle sidebar"
@@ -706,16 +706,16 @@ func (msgs Messages) TerminalUnavailable(reason string) string {
 	return Catalog.Format(msgs.locale, "terminalUnavailable", map[string]any{"reason": reason})
 }
 
-// StatusBarLeft says "{mode} · preset: {preset} · ctx: {context}"
+// StatusBarLeft says "preset: {preset} · ctx: {context}"
 // in the language the app shows.
-func StatusBarLeft(mode string, preset string, context string) string {
-	return In(i18n.Locale()).StatusBarLeft(mode, preset, context)
+func StatusBarLeft(preset string, context string) string {
+	return In(i18n.Locale()).StatusBarLeft(preset, context)
 }
 
-// StatusBarLeft says "{mode} · preset: {preset} · ctx: {context}"
+// StatusBarLeft says "preset: {preset} · ctx: {context}"
 // in the language of msgs.
-func (msgs Messages) StatusBarLeft(mode string, preset string, context string) string {
-	return Catalog.Format(msgs.locale, "statusBarLeft", map[string]any{"mode": mode, "preset": preset, "context": context})
+func (msgs Messages) StatusBarLeft(preset string, context string) string {
+	return Catalog.Format(msgs.locale, "statusBarLeft", map[string]any{"preset": preset, "context": context})
 }
 
 // StatusBarRight says "0 Telemetry · Native GPU · {theme}"
@@ -996,11 +996,11 @@ func (msgs Messages) PickerExecuteAction() string {
 	return Catalog.Format(msgs.locale, "pickerExecuteAction", nil)
 }
 
-// PickerSelectHint says "↵ Select · ↑↓ Navigate · Esc Close"
+// PickerSelectHint says "↵ Select · ↑↓/C-n/p Navigate · Tab Category · Esc Close"
 // in the language the app shows.
 func PickerSelectHint() string { return In(i18n.Locale()).PickerSelectHint() }
 
-// PickerSelectHint says "↵ Select · ↑↓ Navigate · Esc Close"
+// PickerSelectHint says "↵ Select · ↑↓/C-n/p Navigate · Tab Category · Esc Close"
 // in the language of msgs.
 func (msgs Messages) PickerSelectHint() string {
 	return Catalog.Format(msgs.locale, "pickerSelectHint", nil)
@@ -1026,14 +1026,14 @@ func (msgs Messages) CommandUnknown(cmd string) string {
 	return Catalog.Format(msgs.locale, "commandUnknown", map[string]any{"cmd": cmd})
 }
 
-// FlashPrompt says "⚡ Flash Jump — type target letters (query: \"{query}\") · Esc cancel"
+// FlashPrompt says "⚡ Flash Jump — type target letters (query: \"{query}\" · {count, plural, =0 {0 matches} one {# match} other {# mat…"
 // in the language the app shows.
-func FlashPrompt(query string) string { return In(i18n.Locale()).FlashPrompt(query) }
+func FlashPrompt(query string, count int) string { return In(i18n.Locale()).FlashPrompt(query, count) }
 
-// FlashPrompt says "⚡ Flash Jump — type target letters (query: \"{query}\") · Esc cancel"
+// FlashPrompt says "⚡ Flash Jump — type target letters (query: \"{query}\" · {count, plural, =0 {0 matches} one {# match} other {# mat…"
 // in the language of msgs.
-func (msgs Messages) FlashPrompt(query string) string {
-	return Catalog.Format(msgs.locale, "flashPrompt", map[string]any{"query": query})
+func (msgs Messages) FlashPrompt(query string, count int) string {
+	return Catalog.Format(msgs.locale, "flashPrompt", map[string]any{"query": query, "count": count})
 }
 
 // WhichKeyTitle says "which-key · {seq}"
@@ -1506,4 +1506,720 @@ func CopyLabel() string { return In(i18n.Locale()).CopyLabel() }
 // in the language of msgs.
 func (msgs Messages) CopyLabel() string {
 	return Catalog.Format(msgs.locale, "copyLabel", nil)
+}
+
+// RemoteCopyBundleJSON says "Copy Bundle JSON"
+// in the language the app shows.
+func RemoteCopyBundleJSON() string { return In(i18n.Locale()).RemoteCopyBundleJSON() }
+
+// RemoteCopyBundleJSON says "Copy Bundle JSON"
+// in the language of msgs.
+func (msgs Messages) RemoteCopyBundleJSON() string {
+	return Catalog.Format(msgs.locale, "remoteCopyBundleJSON", nil)
+}
+
+// CopiedFeedback says "✓ Copied"
+// in the language the app shows.
+func CopiedFeedback() string { return In(i18n.Locale()).CopiedFeedback() }
+
+// CopiedFeedback says "✓ Copied"
+// in the language of msgs.
+func (msgs Messages) CopiedFeedback() string {
+	return Catalog.Format(msgs.locale, "copiedFeedback", nil)
+}
+
+// RemoteBundleShortCodeHint says "That looks like a one-time code (SKN-...). Paste the full PairingBundle JSON or scan the QR code."
+// in the language the app shows.
+func RemoteBundleShortCodeHint() string { return In(i18n.Locale()).RemoteBundleShortCodeHint() }
+
+// RemoteBundleShortCodeHint says "That looks like a one-time code (SKN-...). Paste the full PairingBundle JSON or scan the QR code."
+// in the language of msgs.
+func (msgs Messages) RemoteBundleShortCodeHint() string {
+	return Catalog.Format(msgs.locale, "remoteBundleShortCodeHint", nil)
+}
+
+// RemotePairingExpiredBadge says "EXPIRED"
+// in the language the app shows.
+func RemotePairingExpiredBadge() string { return In(i18n.Locale()).RemotePairingExpiredBadge() }
+
+// RemotePairingExpiredBadge says "EXPIRED"
+// in the language of msgs.
+func (msgs Messages) RemotePairingExpiredBadge() string {
+	return Catalog.Format(msgs.locale, "remotePairingExpiredBadge", nil)
+}
+
+// RemotePairingPreviewBadge says "Offline Preview"
+// in the language the app shows.
+func RemotePairingPreviewBadge() string { return In(i18n.Locale()).RemotePairingPreviewBadge() }
+
+// RemotePairingPreviewBadge says "Offline Preview"
+// in the language of msgs.
+func (msgs Messages) RemotePairingPreviewBadge() string {
+	return Catalog.Format(msgs.locale, "remotePairingPreviewBadge", nil)
+}
+
+// RemoteHostDisconnectedErr says "Host is not connected. Connect to the live daemon before generating a pairing code."
+// in the language the app shows.
+func RemoteHostDisconnectedErr() string { return In(i18n.Locale()).RemoteHostDisconnectedErr() }
+
+// RemoteHostDisconnectedErr says "Host is not connected. Connect to the live daemon before generating a pairing code."
+// in the language of msgs.
+func (msgs Messages) RemoteHostDisconnectedErr() string {
+	return Catalog.Format(msgs.locale, "remoteHostDisconnectedErr", nil)
+}
+
+// RemoteReconnectAction says "↻ Reconnect"
+// in the language the app shows.
+func RemoteReconnectAction() string { return In(i18n.Locale()).RemoteReconnectAction() }
+
+// RemoteReconnectAction says "↻ Reconnect"
+// in the language of msgs.
+func (msgs Messages) RemoteReconnectAction() string {
+	return Catalog.Format(msgs.locale, "remoteReconnectAction", nil)
+}
+
+// RemoteRevokedBadge says "Revoked"
+// in the language the app shows.
+func RemoteRevokedBadge() string { return In(i18n.Locale()).RemoteRevokedBadge() }
+
+// RemoteRevokedBadge says "Revoked"
+// in the language of msgs.
+func (msgs Messages) RemoteRevokedBadge() string {
+	return Catalog.Format(msgs.locale, "remoteRevokedBadge", nil)
+}
+
+// RemoteHostConnectLabel says "Connect {host}"
+// in the language the app shows.
+func RemoteHostConnectLabel(host string) string {
+	return In(i18n.Locale()).RemoteHostConnectLabel(host)
+}
+
+// RemoteHostConnectLabel says "Connect {host}"
+// in the language of msgs.
+func (msgs Messages) RemoteHostConnectLabel(host string) string {
+	return Catalog.Format(msgs.locale, "remoteHostConnectLabel", map[string]any{"host": host})
+}
+
+// RemoteHostDisconnectLabel says "Disconnect {host}"
+// in the language the app shows.
+func RemoteHostDisconnectLabel(host string) string {
+	return In(i18n.Locale()).RemoteHostDisconnectLabel(host)
+}
+
+// RemoteHostDisconnectLabel says "Disconnect {host}"
+// in the language of msgs.
+func (msgs Messages) RemoteHostDisconnectLabel(host string) string {
+	return Catalog.Format(msgs.locale, "remoteHostDisconnectLabel", map[string]any{"host": host})
+}
+
+// RemoteRevokeDeviceLabel says "Revoke {device}"
+// in the language the app shows.
+func RemoteRevokeDeviceLabel(device string) string {
+	return In(i18n.Locale()).RemoteRevokeDeviceLabel(device)
+}
+
+// RemoteRevokeDeviceLabel says "Revoke {device}"
+// in the language of msgs.
+func (msgs Messages) RemoteRevokeDeviceLabel(device string) string {
+	return Catalog.Format(msgs.locale, "remoteRevokeDeviceLabel", map[string]any{"device": device})
+}
+
+// EmptyWorkspaceTitle says "No projects opened on {host} yet."
+// in the language the app shows.
+func EmptyWorkspaceTitle(host string) string { return In(i18n.Locale()).EmptyWorkspaceTitle(host) }
+
+// EmptyWorkspaceTitle says "No projects opened on {host} yet."
+// in the language of msgs.
+func (msgs Messages) EmptyWorkspaceTitle(host string) string {
+	return Catalog.Format(msgs.locale, "emptyWorkspaceTitle", map[string]any{"host": host})
+}
+
+// EmptyWorkspacePlaceholder says "Enter repository path to open (e.g. /path/to/repo)…"
+// in the language the app shows.
+func EmptyWorkspacePlaceholder() string { return In(i18n.Locale()).EmptyWorkspacePlaceholder() }
+
+// EmptyWorkspacePlaceholder says "Enter repository path to open (e.g. /path/to/repo)…"
+// in the language of msgs.
+func (msgs Messages) EmptyWorkspacePlaceholder() string {
+	return Catalog.Format(msgs.locale, "emptyWorkspacePlaceholder", nil)
+}
+
+// EmptyWorkspaceOpenProject says "Open Project"
+// in the language the app shows.
+func EmptyWorkspaceOpenProject() string { return In(i18n.Locale()).EmptyWorkspaceOpenProject() }
+
+// EmptyWorkspaceOpenProject says "Open Project"
+// in the language of msgs.
+func (msgs Messages) EmptyWorkspaceOpenProject() string {
+	return Catalog.Format(msgs.locale, "emptyWorkspaceOpenProject", nil)
+}
+
+// ComposerSteer says "Steer"
+// in the language the app shows.
+func ComposerSteer() string { return In(i18n.Locale()).ComposerSteer() }
+
+// ComposerSteer says "Steer"
+// in the language of msgs.
+func (msgs Messages) ComposerSteer() string {
+	return Catalog.Format(msgs.locale, "composerSteer", nil)
+}
+
+// ComposerSteeredBadge says "↳ Steer"
+// in the language the app shows.
+func ComposerSteeredBadge() string { return In(i18n.Locale()).ComposerSteeredBadge() }
+
+// ComposerSteeredBadge says "↳ Steer"
+// in the language of msgs.
+func (msgs Messages) ComposerSteeredBadge() string {
+	return Catalog.Format(msgs.locale, "composerSteeredBadge", nil)
+}
+
+// TooltipUnsupportedModelSwitch says "This harness does not support switching models."
+// in the language the app shows.
+func TooltipUnsupportedModelSwitch() string { return In(i18n.Locale()).TooltipUnsupportedModelSwitch() }
+
+// TooltipUnsupportedModelSwitch says "This harness does not support switching models."
+// in the language of msgs.
+func (msgs Messages) TooltipUnsupportedModelSwitch() string {
+	return Catalog.Format(msgs.locale, "tooltipUnsupportedModelSwitch", nil)
+}
+
+// TooltipUnsupportedFork says "This harness does not support session forking."
+// in the language the app shows.
+func TooltipUnsupportedFork() string { return In(i18n.Locale()).TooltipUnsupportedFork() }
+
+// TooltipUnsupportedFork says "This harness does not support session forking."
+// in the language of msgs.
+func (msgs Messages) TooltipUnsupportedFork() string {
+	return Catalog.Format(msgs.locale, "tooltipUnsupportedFork", nil)
+}
+
+// TooltipUnsupportedCancel says "This harness does not support cancelling an active turn."
+// in the language the app shows.
+func TooltipUnsupportedCancel() string { return In(i18n.Locale()).TooltipUnsupportedCancel() }
+
+// TooltipUnsupportedCancel says "This harness does not support cancelling an active turn."
+// in the language of msgs.
+func (msgs Messages) TooltipUnsupportedCancel() string {
+	return Catalog.Format(msgs.locale, "tooltipUnsupportedCancel", nil)
+}
+
+// TooltipUnsupportedSteer says "This harness does not support mid-turn steering; wait for the turn to complete."
+// in the language the app shows.
+func TooltipUnsupportedSteer() string { return In(i18n.Locale()).TooltipUnsupportedSteer() }
+
+// TooltipUnsupportedSteer says "This harness does not support mid-turn steering; wait for the turn to complete."
+// in the language of msgs.
+func (msgs Messages) TooltipUnsupportedSteer() string {
+	return Catalog.Format(msgs.locale, "tooltipUnsupportedSteer", nil)
+}
+
+// TooltipSyncingBlocked says "Syncing missed events; approvals are temporarily locked."
+// in the language the app shows.
+func TooltipSyncingBlocked() string { return In(i18n.Locale()).TooltipSyncingBlocked() }
+
+// TooltipSyncingBlocked says "Syncing missed events; approvals are temporarily locked."
+// in the language of msgs.
+func (msgs Messages) TooltipSyncingBlocked() string {
+	return Catalog.Format(msgs.locale, "tooltipSyncingBlocked", nil)
+}
+
+// OptimisticDismiss says "Dismiss"
+// in the language the app shows.
+func OptimisticDismiss() string { return In(i18n.Locale()).OptimisticDismiss() }
+
+// OptimisticDismiss says "Dismiss"
+// in the language of msgs.
+func (msgs Messages) OptimisticDismiss() string {
+	return Catalog.Format(msgs.locale, "optimisticDismiss", nil)
+}
+
+// CommitMerging says "Merging…"
+// in the language the app shows.
+func CommitMerging() string { return In(i18n.Locale()).CommitMerging() }
+
+// CommitMerging says "Merging…"
+// in the language of msgs.
+func (msgs Messages) CommitMerging() string {
+	return Catalog.Format(msgs.locale, "commitMerging", nil)
+}
+
+// DiffSendingNotes says "Sending…"
+// in the language the app shows.
+func DiffSendingNotes() string { return In(i18n.Locale()).DiffSendingNotes() }
+
+// DiffSendingNotes says "Sending…"
+// in the language of msgs.
+func (msgs Messages) DiffSendingNotes() string {
+	return Catalog.Format(msgs.locale, "diffSendingNotes", nil)
+}
+
+// TerminalCloseLabel says "Close terminal drawer"
+// in the language the app shows.
+func TerminalCloseLabel() string { return In(i18n.Locale()).TerminalCloseLabel() }
+
+// TerminalCloseLabel says "Close terminal drawer"
+// in the language of msgs.
+func (msgs Messages) TerminalCloseLabel() string {
+	return Catalog.Format(msgs.locale, "terminalCloseLabel", nil)
+}
+
+// ThemeNotFound says "Unknown theme: {name}"
+// in the language the app shows.
+func ThemeNotFound(name string) string { return In(i18n.Locale()).ThemeNotFound(name) }
+
+// ThemeNotFound says "Unknown theme: {name}"
+// in the language of msgs.
+func (msgs Messages) ThemeNotFound(name string) string {
+	return Catalog.Format(msgs.locale, "themeNotFound", map[string]any{"name": name})
+}
+
+// DiagCounter says "{current}/{total}"
+// in the language the app shows.
+func DiagCounter(current int, total int) string { return In(i18n.Locale()).DiagCounter(current, total) }
+
+// DiagCounter says "{current}/{total}"
+// in the language of msgs.
+func (msgs Messages) DiagCounter(current int, total int) string {
+	return Catalog.Format(msgs.locale, "diagCounter", map[string]any{"current": current, "total": total})
+}
+
+// DiagPrevLabel says "Previous diagnostic"
+// in the language the app shows.
+func DiagPrevLabel() string { return In(i18n.Locale()).DiagPrevLabel() }
+
+// DiagPrevLabel says "Previous diagnostic"
+// in the language of msgs.
+func (msgs Messages) DiagPrevLabel() string {
+	return Catalog.Format(msgs.locale, "diagPrevLabel", nil)
+}
+
+// DiagNextLabel says "Next diagnostic"
+// in the language the app shows.
+func DiagNextLabel() string { return In(i18n.Locale()).DiagNextLabel() }
+
+// DiagNextLabel says "Next diagnostic"
+// in the language of msgs.
+func (msgs Messages) DiagNextLabel() string {
+	return Catalog.Format(msgs.locale, "diagNextLabel", nil)
+}
+
+// SessionErrorTitle says "Session error"
+// in the language the app shows.
+func SessionErrorTitle() string { return In(i18n.Locale()).SessionErrorTitle() }
+
+// SessionErrorTitle says "Session error"
+// in the language of msgs.
+func (msgs Messages) SessionErrorTitle() string {
+	return Catalog.Format(msgs.locale, "sessionErrorTitle", nil)
+}
+
+// ToolCallRunning says "running"
+// in the language the app shows.
+func ToolCallRunning() string { return In(i18n.Locale()).ToolCallRunning() }
+
+// ToolCallRunning says "running"
+// in the language of msgs.
+func (msgs Messages) ToolCallRunning() string {
+	return Catalog.Format(msgs.locale, "toolCallRunning", nil)
+}
+
+// ToolCallDone says "done"
+// in the language the app shows.
+func ToolCallDone() string { return In(i18n.Locale()).ToolCallDone() }
+
+// ToolCallDone says "done"
+// in the language of msgs.
+func (msgs Messages) ToolCallDone() string {
+	return Catalog.Format(msgs.locale, "toolCallDone", nil)
+}
+
+// ToolCallFailed says "failed"
+// in the language the app shows.
+func ToolCallFailed() string { return In(i18n.Locale()).ToolCallFailed() }
+
+// ToolCallFailed says "failed"
+// in the language of msgs.
+func (msgs Messages) ToolCallFailed() string {
+	return Catalog.Format(msgs.locale, "toolCallFailed", nil)
+}
+
+// RoleUserLabel says "USER"
+// in the language the app shows.
+func RoleUserLabel() string { return In(i18n.Locale()).RoleUserLabel() }
+
+// RoleUserLabel says "USER"
+// in the language of msgs.
+func (msgs Messages) RoleUserLabel() string {
+	return Catalog.Format(msgs.locale, "roleUserLabel", nil)
+}
+
+// RoleAssistantLabel says "ASSISTANT"
+// in the language the app shows.
+func RoleAssistantLabel() string { return In(i18n.Locale()).RoleAssistantLabel() }
+
+// RoleAssistantLabel says "ASSISTANT"
+// in the language of msgs.
+func (msgs Messages) RoleAssistantLabel() string {
+	return Catalog.Format(msgs.locale, "roleAssistantLabel", nil)
+}
+
+// RoleSystemLabel says "SYSTEM"
+// in the language the app shows.
+func RoleSystemLabel() string { return In(i18n.Locale()).RoleSystemLabel() }
+
+// RoleSystemLabel says "SYSTEM"
+// in the language of msgs.
+func (msgs Messages) RoleSystemLabel() string {
+	return Catalog.Format(msgs.locale, "roleSystemLabel", nil)
+}
+
+// StatusIdle says "idle"
+// in the language the app shows.
+func StatusIdle() string { return In(i18n.Locale()).StatusIdle() }
+
+// StatusIdle says "idle"
+// in the language of msgs.
+func (msgs Messages) StatusIdle() string {
+	return Catalog.Format(msgs.locale, "statusIdle", nil)
+}
+
+// StatusRunning says "running"
+// in the language the app shows.
+func StatusRunning() string { return In(i18n.Locale()).StatusRunning() }
+
+// StatusRunning says "running"
+// in the language of msgs.
+func (msgs Messages) StatusRunning() string {
+	return Catalog.Format(msgs.locale, "statusRunning", nil)
+}
+
+// StatusWaitingApproval says "waiting approval"
+// in the language the app shows.
+func StatusWaitingApproval() string { return In(i18n.Locale()).StatusWaitingApproval() }
+
+// StatusWaitingApproval says "waiting approval"
+// in the language of msgs.
+func (msgs Messages) StatusWaitingApproval() string {
+	return Catalog.Format(msgs.locale, "statusWaitingApproval", nil)
+}
+
+// StatusError says "error"
+// in the language the app shows.
+func StatusError() string { return In(i18n.Locale()).StatusError() }
+
+// StatusError says "error"
+// in the language of msgs.
+func (msgs Messages) StatusError() string {
+	return Catalog.Format(msgs.locale, "statusError", nil)
+}
+
+// ToastDismissLabel says "Dismiss notification"
+// in the language the app shows.
+func ToastDismissLabel() string { return In(i18n.Locale()).ToastDismissLabel() }
+
+// ToastDismissLabel says "Dismiss notification"
+// in the language of msgs.
+func (msgs Messages) ToastDismissLabel() string {
+	return Catalog.Format(msgs.locale, "toastDismissLabel", nil)
+}
+
+// ActionDescModeNormal says "Return to NORMAL modal state"
+// in the language the app shows.
+func ActionDescModeNormal() string { return In(i18n.Locale()).ActionDescModeNormal() }
+
+// ActionDescModeNormal says "Return to NORMAL modal state"
+// in the language of msgs.
+func (msgs Messages) ActionDescModeNormal() string {
+	return Catalog.Format(msgs.locale, "actionDescModeNormal", nil)
+}
+
+// ActionDescModeInsert says "Enter INSERT mode in composer"
+// in the language the app shows.
+func ActionDescModeInsert() string { return In(i18n.Locale()).ActionDescModeInsert() }
+
+// ActionDescModeInsert says "Enter INSERT mode in composer"
+// in the language of msgs.
+func (msgs Messages) ActionDescModeInsert() string {
+	return Catalog.Format(msgs.locale, "actionDescModeInsert", nil)
+}
+
+// ActionDescModeTerminal says "Focus Ghostty PTY drawer"
+// in the language the app shows.
+func ActionDescModeTerminal() string { return In(i18n.Locale()).ActionDescModeTerminal() }
+
+// ActionDescModeTerminal says "Focus Ghostty PTY drawer"
+// in the language of msgs.
+func (msgs Messages) ActionDescModeTerminal() string {
+	return Catalog.Format(msgs.locale, "actionDescModeTerminal", nil)
+}
+
+// ActionDescPaneLeft says "Focus left pane"
+// in the language the app shows.
+func ActionDescPaneLeft() string { return In(i18n.Locale()).ActionDescPaneLeft() }
+
+// ActionDescPaneLeft says "Focus left pane"
+// in the language of msgs.
+func (msgs Messages) ActionDescPaneLeft() string {
+	return Catalog.Format(msgs.locale, "actionDescPaneLeft", nil)
+}
+
+// ActionDescPaneDown says "Focus bottom drawer"
+// in the language the app shows.
+func ActionDescPaneDown() string { return In(i18n.Locale()).ActionDescPaneDown() }
+
+// ActionDescPaneDown says "Focus bottom drawer"
+// in the language of msgs.
+func (msgs Messages) ActionDescPaneDown() string {
+	return Catalog.Format(msgs.locale, "actionDescPaneDown", nil)
+}
+
+// ActionDescPaneUp says "Focus chat timeline"
+// in the language the app shows.
+func ActionDescPaneUp() string { return In(i18n.Locale()).ActionDescPaneUp() }
+
+// ActionDescPaneUp says "Focus chat timeline"
+// in the language of msgs.
+func (msgs Messages) ActionDescPaneUp() string {
+	return Catalog.Format(msgs.locale, "actionDescPaneUp", nil)
+}
+
+// ActionDescPaneRight says "Focus right pane"
+// in the language the app shows.
+func ActionDescPaneRight() string { return In(i18n.Locale()).ActionDescPaneRight() }
+
+// ActionDescPaneRight says "Focus right pane"
+// in the language of msgs.
+func (msgs Messages) ActionDescPaneRight() string {
+	return Catalog.Format(msgs.locale, "actionDescPaneRight", nil)
+}
+
+// ActionDescToggleSidebar says "Toggle left sidebar"
+// in the language the app shows.
+func ActionDescToggleSidebar() string { return In(i18n.Locale()).ActionDescToggleSidebar() }
+
+// ActionDescToggleSidebar says "Toggle left sidebar"
+// in the language of msgs.
+func (msgs Messages) ActionDescToggleSidebar() string {
+	return Catalog.Format(msgs.locale, "actionDescToggleSidebar", nil)
+}
+
+// ActionDescToggleTerminal says "Toggle terminal"
+// in the language the app shows.
+func ActionDescToggleTerminal() string { return In(i18n.Locale()).ActionDescToggleTerminal() }
+
+// ActionDescToggleTerminal says "Toggle terminal"
+// in the language of msgs.
+func (msgs Messages) ActionDescToggleTerminal() string {
+	return Catalog.Format(msgs.locale, "actionDescToggleTerminal", nil)
+}
+
+// ActionDescToggleRightPanel says "Toggle right panel"
+// in the language the app shows.
+func ActionDescToggleRightPanel() string { return In(i18n.Locale()).ActionDescToggleRightPanel() }
+
+// ActionDescToggleRightPanel says "Toggle right panel"
+// in the language of msgs.
+func (msgs Messages) ActionDescToggleRightPanel() string {
+	return Catalog.Format(msgs.locale, "actionDescToggleRightPanel", nil)
+}
+
+// ActionDescPickerOpen says "Open dual-column fuzzy picker"
+// in the language the app shows.
+func ActionDescPickerOpen() string { return In(i18n.Locale()).ActionDescPickerOpen() }
+
+// ActionDescPickerOpen says "Open dual-column fuzzy picker"
+// in the language of msgs.
+func (msgs Messages) ActionDescPickerOpen() string {
+	return Catalog.Format(msgs.locale, "actionDescPickerOpen", nil)
+}
+
+// ActionDescCommandOpen says "Open command bar"
+// in the language the app shows.
+func ActionDescCommandOpen() string { return In(i18n.Locale()).ActionDescCommandOpen() }
+
+// ActionDescCommandOpen says "Open command bar"
+// in the language of msgs.
+func (msgs Messages) ActionDescCommandOpen() string {
+	return Catalog.Format(msgs.locale, "actionDescCommandOpen", nil)
+}
+
+// ActionDescFlashStart says "Start Flash jump overlay"
+// in the language the app shows.
+func ActionDescFlashStart() string { return In(i18n.Locale()).ActionDescFlashStart() }
+
+// ActionDescFlashStart says "Start Flash jump overlay"
+// in the language of msgs.
+func (msgs Messages) ActionDescFlashStart() string {
+	return Catalog.Format(msgs.locale, "actionDescFlashStart", nil)
+}
+
+// ActionDescCycleTheme says "Cycle built-in and custom themes"
+// in the language the app shows.
+func ActionDescCycleTheme() string { return In(i18n.Locale()).ActionDescCycleTheme() }
+
+// ActionDescCycleTheme says "Cycle built-in and custom themes"
+// in the language of msgs.
+func (msgs Messages) ActionDescCycleTheme() string {
+	return Catalog.Format(msgs.locale, "actionDescCycleTheme", nil)
+}
+
+// ActionDescToggleLocale says "Toggle zh-CN and en-US locales"
+// in the language the app shows.
+func ActionDescToggleLocale() string { return In(i18n.Locale()).ActionDescToggleLocale() }
+
+// ActionDescToggleLocale says "Toggle zh-CN and en-US locales"
+// in the language of msgs.
+func (msgs Messages) ActionDescToggleLocale() string {
+	return Catalog.Format(msgs.locale, "actionDescToggleLocale", nil)
+}
+
+// ActionDescTogglePreset says "Toggle qwerty-hjkl and colemak-neui presets"
+// in the language the app shows.
+func ActionDescTogglePreset() string { return In(i18n.Locale()).ActionDescTogglePreset() }
+
+// ActionDescTogglePreset says "Toggle qwerty-hjkl and colemak-neui presets"
+// in the language of msgs.
+func (msgs Messages) ActionDescTogglePreset() string {
+	return Catalog.Format(msgs.locale, "actionDescTogglePreset", nil)
+}
+
+// ActionDescNewThread says "Create a new thread in active project"
+// in the language the app shows.
+func ActionDescNewThread() string { return In(i18n.Locale()).ActionDescNewThread() }
+
+// ActionDescNewThread says "Create a new thread in active project"
+// in the language of msgs.
+func (msgs Messages) ActionDescNewThread() string {
+	return Catalog.Format(msgs.locale, "actionDescNewThread", nil)
+}
+
+// ActionDescRemoteHosts says "Open Remote Hosts & Zero-Telemetry Pairing"
+// in the language the app shows.
+func ActionDescRemoteHosts() string { return In(i18n.Locale()).ActionDescRemoteHosts() }
+
+// ActionDescRemoteHosts says "Open Remote Hosts & Zero-Telemetry Pairing"
+// in the language of msgs.
+func (msgs Messages) ActionDescRemoteHosts() string {
+	return Catalog.Format(msgs.locale, "actionDescRemoteHosts", nil)
+}
+
+// ActionDescOpenEditor says "Open active file in configured $EDITOR"
+// in the language the app shows.
+func ActionDescOpenEditor() string { return In(i18n.Locale()).ActionDescOpenEditor() }
+
+// ActionDescOpenEditor says "Open active file in configured $EDITOR"
+// in the language of msgs.
+func (msgs Messages) ActionDescOpenEditor() string {
+	return Catalog.Format(msgs.locale, "actionDescOpenEditor", nil)
+}
+
+// ActionDescForkSession says "Fork active session thread"
+// in the language the app shows.
+func ActionDescForkSession() string { return In(i18n.Locale()).ActionDescForkSession() }
+
+// ActionDescForkSession says "Fork active session thread"
+// in the language of msgs.
+func (msgs Messages) ActionDescForkSession() string {
+	return Catalog.Format(msgs.locale, "actionDescForkSession", nil)
+}
+
+// ActionDescToggleFold says "Toggle thought fold in active timeline message"
+// in the language the app shows.
+func ActionDescToggleFold() string { return In(i18n.Locale()).ActionDescToggleFold() }
+
+// ActionDescToggleFold says "Toggle thought fold in active timeline message"
+// in the language of msgs.
+func (msgs Messages) ActionDescToggleFold() string {
+	return Catalog.Format(msgs.locale, "actionDescToggleFold", nil)
+}
+
+// ActionDescToggleCommit says "Toggle linear merge commit popover"
+// in the language the app shows.
+func ActionDescToggleCommit() string { return In(i18n.Locale()).ActionDescToggleCommit() }
+
+// ActionDescToggleCommit says "Toggle linear merge commit popover"
+// in the language of msgs.
+func (msgs Messages) ActionDescToggleCommit() string {
+	return Catalog.Format(msgs.locale, "actionDescToggleCommit", nil)
+}
+
+// ActionDescDiffAddNote says "Add inline review note to active diff line"
+// in the language the app shows.
+func ActionDescDiffAddNote() string { return In(i18n.Locale()).ActionDescDiffAddNote() }
+
+// ActionDescDiffAddNote says "Add inline review note to active diff line"
+// in the language of msgs.
+func (msgs Messages) ActionDescDiffAddNote() string {
+	return Catalog.Format(msgs.locale, "actionDescDiffAddNote", nil)
+}
+
+// ActionDescDiffSendNotes says "Send all inline diff notes to agent"
+// in the language the app shows.
+func ActionDescDiffSendNotes() string { return In(i18n.Locale()).ActionDescDiffSendNotes() }
+
+// ActionDescDiffSendNotes says "Send all inline diff notes to agent"
+// in the language of msgs.
+func (msgs Messages) ActionDescDiffSendNotes() string {
+	return Catalog.Format(msgs.locale, "actionDescDiffSendNotes", nil)
+}
+
+// ActionDescDiffKeepHunk says "Keep/apply active diff hunk"
+// in the language the app shows.
+func ActionDescDiffKeepHunk() string { return In(i18n.Locale()).ActionDescDiffKeepHunk() }
+
+// ActionDescDiffKeepHunk says "Keep/apply active diff hunk"
+// in the language of msgs.
+func (msgs Messages) ActionDescDiffKeepHunk() string {
+	return Catalog.Format(msgs.locale, "actionDescDiffKeepHunk", nil)
+}
+
+// ActionDescDiffRevertHunk says "Revert active diff hunk"
+// in the language the app shows.
+func ActionDescDiffRevertHunk() string { return In(i18n.Locale()).ActionDescDiffRevertHunk() }
+
+// ActionDescDiffRevertHunk says "Revert active diff hunk"
+// in the language of msgs.
+func (msgs Messages) ActionDescDiffRevertHunk() string {
+	return Catalog.Format(msgs.locale, "actionDescDiffRevertHunk", nil)
+}
+
+// ActionDescApprovalOnce says "Approve pending request once"
+// in the language the app shows.
+func ActionDescApprovalOnce() string { return In(i18n.Locale()).ActionDescApprovalOnce() }
+
+// ActionDescApprovalOnce says "Approve pending request once"
+// in the language of msgs.
+func (msgs Messages) ActionDescApprovalOnce() string {
+	return Catalog.Format(msgs.locale, "actionDescApprovalOnce", nil)
+}
+
+// ActionDescApprovalSession says "Approve for session"
+// in the language the app shows.
+func ActionDescApprovalSession() string { return In(i18n.Locale()).ActionDescApprovalSession() }
+
+// ActionDescApprovalSession says "Approve for session"
+// in the language of msgs.
+func (msgs Messages) ActionDescApprovalSession() string {
+	return Catalog.Format(msgs.locale, "actionDescApprovalSession", nil)
+}
+
+// ActionDescApprovalDeny says "Deny pending request"
+// in the language the app shows.
+func ActionDescApprovalDeny() string { return In(i18n.Locale()).ActionDescApprovalDeny() }
+
+// ActionDescApprovalDeny says "Deny pending request"
+// in the language of msgs.
+func (msgs Messages) ActionDescApprovalDeny() string {
+	return Catalog.Format(msgs.locale, "actionDescApprovalDeny", nil)
+}
+
+// ActionDescToggleIME says "Toggle per-session composer IME memory"
+// in the language the app shows.
+func ActionDescToggleIME() string { return In(i18n.Locale()).ActionDescToggleIME() }
+
+// ActionDescToggleIME says "Toggle per-session composer IME memory"
+// in the language of msgs.
+func (msgs Messages) ActionDescToggleIME() string {
+	return Catalog.Format(msgs.locale, "actionDescToggleIME", nil)
 }

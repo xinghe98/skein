@@ -133,6 +133,19 @@ statusbar = "rainbow"
 	if mgr.Current().Config.Language != "zh-CN" || snapAfterEnumErr != snap1 {
 		t.Fatal("expected Manager to retain previous valid Snapshot on semantic validation failure")
 	}
+	// 5. Clean reload with ime_mode = "always_off" succeeds with 0 diagnostics.
+	alwaysOffTOML := `language = "en-US"
+theme = "T3 Dark"
+preset = "qwerty-hjkl"
+ime_mode = "always_off"
+`
+	if err := os.WriteFile(cfgPath, []byte(alwaysOffTOML), 0o600); err != nil {
+		t.Fatalf("write always_off config.toml: %v", err)
+	}
+	snapAlwaysOff, diags, err := mgr.Reload()
+	if err != nil || len(diags) != 0 || snapAlwaysOff.Config.IMEMode != "always_off" {
+		t.Fatalf("Reload always_off config failed: err=%v diags=%+v cfg=%+v", err, diags, snapAlwaysOff.Config)
+	}
 }
 
 func TestResolveHomeDirAndDaemonEndpointAtomicRoundTrip(t *testing.T) {

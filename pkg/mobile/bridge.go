@@ -36,12 +36,27 @@ type PhaseEventListener interface {
 	OnConnectionPhase(hostID string, mode string, phase string, connected bool, errCode string, errArgsJSON string)
 }
 
+// TokenListener receives newly issued persistent 256-bit bearer access tokens
+// after a successful one-time pairing exchange (auth.pair) so native mobile apps
+// can persist credentials securely in Android Keystore / iOS Keychain.
+type TokenListener interface {
+	OnTokenIssued(hostID string, accessToken string)
+}
+
+// SyncProgressListener receives gapless after_seq replay cursor progress updates
+// (`localSeq`, `targetSeq`) so mobile UIs can render smooth catch-up progress bars.
+type SyncProgressListener interface {
+	OnSyncProgress(hostID string, localSeq int64, targetSeq int64)
+}
+
 // Bridge is the stateful multi-host client controller instantiated by Android & iOS apps.
 type Bridge struct {
 	mu            sync.RWMutex
 	locale        string
 	listener      EventListener
 	phaseListener PhaseEventListener
+	tokenListener TokenListener
+	syncListener  SyncProgressListener
 	pool          *client.Pool
 	ctx           context.Context
 	cancel        context.CancelFunc
@@ -61,6 +76,7 @@ func NewBridge(listener EventListener) *Bridge {
 		ClientPlatform: "mobile",
 		OnEvent:        b.handlePoolEvent,
 		OnPhaseChange:  b.handlePoolPhase,
+		OnTokenIssued:  b.handleTokenIssued,
 	})
 	return b
 }
@@ -69,6 +85,20 @@ func NewBridge(listener EventListener) *Bridge {
 func (b *Bridge) SetPhaseListener(listener PhaseEventListener) {
 	b.mu.Lock()
 	b.phaseListener = listener
+	b.mu.Unlock()
+}
+
+// SetTokenListener installs or clears an optional TokenListener on Bridge.
+func (b *Bridge) SetTokenListener(listener TokenListener) {
+	b.mu.Lock()
+	b.tokenListener = listener
+	b.mu.Unlock()
+}
+
+// SetSyncProgressListener installs or clears an optional SyncProgressListener on Bridge.
+func (b *Bridge) SetSyncProgressListener(listener SyncProgressListener) {
+	b.mu.Lock()
+	b.syncListener = listener
 	b.mu.Unlock()
 }
 
@@ -236,27 +266,77 @@ func (b *Bridge) GetSessionDigestJSON(hostID, sessionID string) (string, error) 
 	return string(out), nil
 }
 
+// IsSyncing reports whether hostID is currently replaying missed events (`syncing_seq`).
+func (b *Bridge) IsSyncing(hostID string) bool {
+	return b.pool.IsSyncing(hostID)
+}
+
+// SnapshotJSON returns the serialized immutable StateSnapshot JSON across all hosts and sessions.
+func (b *Bridge) SnapshotJSON() (string, error) {
+	snap := b.pool.Snapshot()
+	out, err := json.Marshal(snap)
+	if err != nil {
+		return "", err
+	}
+	return string(out), nil
+}
+
+// AllApprovalsJSON returns a JSON array of all pending ApprovalRequests sorted chronologically.
+func (b *Bridge) AllApprovalsJSON() (string, error) {
+	list := b.pool.Snapshot().AllApprovals()
+	if list == nil {
+		list = []protocol.ApprovalRequest{}
+	}
+	out, err := json.Marshal(list)
+	if err != nil {
+		return "", err
+	}
+	return string(out), nil
+}
+
 // StartTurn starts a user turn on sessionID with optimistic client_msg_id reconciliation.
 func (b *Bridge) StartTurn(hostID, sessionID, prompt, clientMsgID string) error {
+	_, err := b.StartTurnWithID(hostID, sessionID, prompt, clientMsgID)
+	return err
+}
+
+// StartTurnWithID starts a user turn and returns the resolved client_msg_id used for optimistic tracking.
+func (b *Bridge) StartTurnWithID(hostID, sessionID, prompt, clientMsgID string) (string, error) {
 	ctx, cancel := b.rpcContext()
 	defer cancel()
-	_, err := b.pool.StartTurn(ctx, hostID, protocol.StartTurnParams{
+	return b.pool.StartTurn(ctx, hostID, protocol.StartTurnParams{
 		SessionID: sessionID,
 		Prompt:    prompt,
 	}, clientMsgID)
-	return err
 }
 
 // SteerTurn injects mid-turn steering guidance on sessionID with optimistic client_msg_id reconciliation.
 func (b *Bridge) SteerTurn(hostID, sessionID, turnID, instruction, clientMsgID string) error {
+	_, err := b.SteerTurnWithID(hostID, sessionID, turnID, instruction, clientMsgID)
+	return err
+}
+
+// SteerTurnWithID injects mid-turn steering guidance and returns the resolved client_msg_id.
+func (b *Bridge) SteerTurnWithID(hostID, sessionID, turnID, instruction, clientMsgID string) (string, error) {
 	ctx, cancel := b.rpcContext()
 	defer cancel()
-	_, err := b.pool.SteerTurn(ctx, hostID, protocol.SteerTurnParams{
+	return b.pool.SteerTurn(ctx, hostID, protocol.SteerTurnParams{
 		SessionID:   sessionID,
 		TurnID:      turnID,
 		Instruction: instruction,
 	}, clientMsgID)
-	return err
+}
+
+// RetryOptimistic re-sends an unconfirmed or failed optimistic message using its original client_msg_id.
+func (b *Bridge) RetryOptimistic(clientMsgID string) error {
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	return b.pool.RetryOptimistic(ctx, clientMsgID)
+}
+
+// DismissOptimistic removes a failed or unconfirmed optimistic message from projected timeline state.
+func (b *Bridge) DismissOptimistic(clientMsgID string) bool {
+	return b.pool.DismissOptimistic(clientMsgID)
 }
 
 // CancelTurn cancels an active turn on sessionID.
@@ -317,13 +397,23 @@ func (b *Bridge) handlePoolEvent(hostID string, env protocol.EventEnvelope) {
 	listener.OnEventJSON(hostID, int64(env.Seq), string(raw))
 }
 
+func (b *Bridge) handleTokenIssued(hostID, accessToken string) {
+	b.mu.RLock()
+	tokenListener := b.tokenListener
+	b.mu.RUnlock()
+	if tokenListener != nil && strings.TrimSpace(accessToken) != "" {
+		tokenListener.OnTokenIssued(hostID, accessToken)
+	}
+}
+
 func (b *Bridge) handlePoolPhase(st client.HostState) {
 	b.mu.RLock()
 	listener := b.listener
 	phaseListener := b.phaseListener
+	syncListener := b.syncListener
 	b.mu.RUnlock()
 
-	if listener == nil && phaseListener == nil {
+	if listener == nil && phaseListener == nil && syncListener == nil {
 		return
 	}
 
@@ -345,6 +435,9 @@ func (b *Bridge) handlePoolPhase(st client.HostState) {
 
 	if phaseListener != nil {
 		phaseListener.OnConnectionPhase(st.Host.ID, modeStr, string(st.Phase), connected, errCode, errArgsJSON)
+	}
+	if syncListener != nil && (st.Phase == client.PhaseSyncingSeq || st.Phase == client.PhaseLive) {
+		syncListener.OnSyncProgress(st.Host.ID, int64(st.SyncLocalSeq), int64(st.SyncTargetSeq))
 	}
 	if listener != nil && (st.Phase == client.PhaseLive || st.Phase == client.PhaseDisconnected) {
 		listener.OnConnectionState(st.Host.ID, modeStr, connected, errCode)

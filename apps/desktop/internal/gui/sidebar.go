@@ -3,6 +3,8 @@ package gui
 import (
 	"fmt"
 	"path/filepath"
+	"runtime"
+	"strings"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/xinghe98/skein/internal/vim"
@@ -45,7 +47,11 @@ func (app *App) renderSidebar(c *ui.Context, spec ThemeSpec) {
 						Radius(6)
 					ui.Text(c, "skein").FontSize(14).Bold()
 					ui.Spacer(c)
-					if ui.Button(c.Key("btn-open-picker"), "<C-p>").
+					pickerKeyHint := "Ctrl+P"
+					if runtime.GOOS == "darwin" {
+						pickerKeyHint = "⌘P"
+					}
+					if ui.Button(c.Key("btn-open-picker"), pickerKeyHint).
 						Label(m.SidebarPickerButton()).
 						KeepFocus().
 						Padding(3, 6).
@@ -88,6 +94,18 @@ func (app *App) renderSidebar(c *ui.Context, spec ThemeSpec) {
 
 			// Scrollable Project -> Threads hierarchy
 			ui.Scroll(c).Grow(1).FillWidth().Padding(6, 8).Children(func() {
+				if app.usingLivePool && len(app.projects) == 0 && strings.TrimSpace(app.sidebarQuery) == "" {
+					hostLabel := "local"
+					if hs, ok := app.activeHostState(); ok && hs.Host.Name != "" {
+						hostLabel = hs.Host.Name
+					}
+					ui.Column(c).FillWidth().Center().Padding(20, 8).Children(func() {
+						ui.Text(c, m.EmptyWorkspaceTitle(hostLabel)).
+							FontSize(12).
+							TextColor(t.TextMuted)
+					})
+					return
+				}
 				if len(app.flatThreads) == 0 {
 					ui.Column(c).FillWidth().Center().Padding(20, 8).Children(func() {
 						ui.Text(c, m.SidebarSearchEmpty(app.sidebarQuery)).
@@ -190,15 +208,31 @@ func (app *App) renderProjectGroup(c *ui.Context, spec ThemeSpec, projIdx int, p
 
 	ui.Column(c.Key("proj-" + pg.ID)).FillWidth().Gap(3).Children(func() {
 		// Project Header + Host Capsule + New Thread (+)
+		capsule := pg.HostCapsule
+		if app.sidebarWidth > 0 && app.sidebarWidth < 220 {
+			if idx := strings.Index(capsule, "·"); idx > 0 {
+				capsule = capsule[:idx]
+			}
+		}
 		ui.Row(c).FillWidth().Padding(2, 6).AlignItems(ui.Center).Gap(6).Children(func() {
-			ui.Text(c, "▾ "+pg.Name).FontSize(12).Bold().TextColor(t.TextMuted)
-			ui.Text(c, "["+pg.HostCapsule+"]").
+			ui.Text(c, "▾ "+pg.Name).
+				FontSize(12).
+				Bold().
+				SingleLine().
+				TruncateMiddle().
+				MinWidth(0).
+				TextColor(t.TextMuted).
+				Grow(1)
+			ui.Text(c, "["+capsule+"]").
 				FontSize(11).
+				SingleLine().
+				MaxWidth(96).
+				TruncateMiddle().
+				Tooltip(pg.HostCapsule).
 				TextColor(t.TextMuted).
 				Background(t.Surface).
 				Padding(1, 5).
 				Radius(4)
-			ui.Spacer(c)
 			if ui.Button(c.Key("new-thread-"+pg.ID), "+").
 				Label(m.SidebarNewThread()).
 				Padding(1, 6).
@@ -233,10 +267,7 @@ func (app *App) renderProjectGroup(c *ui.Context, spec ThemeSpec, projIdx int, p
 				row.Background(t.Surface)
 			}
 			if row.Clicked() {
-				app.activeIdx = flatIdx
-				app.activeThreadID = th.ID
-				app.focusedMsgIdx = -1
-				app.vim.SetActiveTarget(th.ID)
+				app.selectActiveThread(th)
 				app.returnToNormalFocus(vim.CtxSidebar)
 			}
 

@@ -35,15 +35,30 @@ type pickerItem struct {
 	HasHostData bool
 }
 
-func (app *App) openPicker(initialCat string) {
-	if initialCat == "" {
-		initialCat = pickerCatAll
+func normalizePickerCategory(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case pickerCatThreads:
+		return pickerCatThreads
+	case pickerCatFiles:
+		return pickerCatFiles
+	case pickerCatActions:
+		return pickerCatActions
+	case pickerCatHosts:
+		return pickerCatHosts
+	default:
+		return pickerCatAll
 	}
+}
+
+func (app *App) openPicker(initialCat string) {
+	app.dismissAllTransientOverlays(true)
+	app.pickerExecuted = false
 	app.pickerOpen = true
-	app.pickerCategory = initialCat
+	app.pickerCategory = normalizePickerCategory(initialCat)
 	app.pickerQuery = ""
 	app.pickerIdx = 0
 	app.pickerFocusPending = true
+	app.pickerList.ScrollIntoView(0)
 	app.vim.SetMode(vim.ModePicker)
 	app.vim.SetContext(vim.CtxPicker)
 }
@@ -52,6 +67,7 @@ func (app *App) closePicker() {
 	if !app.pickerOpen {
 		return
 	}
+	app.pickerExecuted = false
 	app.pickerOpen = false
 	app.returnToNormalFocus(vim.CtxChat)
 }
@@ -98,7 +114,7 @@ func (app *App) collectPickerItems() []pickerItem {
 			ID:         "action:" + spec.ID,
 			Category:   pickerCatActions,
 			Title:      spec.ID,
-			Subtitle:   spec.Description,
+			Subtitle:   app.localizedActionDesc(spec.ID, spec.Description),
 			Binding:    strings.Join(bindingsByAction[spec.ID], ", "),
 			ActionSpec: spec,
 		})
@@ -184,7 +200,7 @@ func (app *App) filterPickerItems(all []pickerItem) []pickerItem {
 			matches = append(matches, scored{item: it, score: 1, order: idx})
 			continue
 		}
-		haystack := it.Category + " " + it.Title + " " + it.Subtitle + " " + it.Binding
+		haystack := it.Category + " " + app.localizedPickerCategory(it.Category) + " " + it.Title + " " + it.Subtitle + " " + it.Binding
 		if sc, ok := fuzzyScore(q, haystack); ok {
 			matches = append(matches, scored{item: it, score: sc, order: idx})
 		}
@@ -242,21 +258,14 @@ func fuzzyScore(query, target string) (int, bool) {
 }
 
 func (app *App) executePickerItem(it pickerItem) {
+	app.pickerExecuted = true
 	switch it.Category {
 	case pickerCatThreads:
 		if it.Thread != nil {
-			for i, th := range app.flatThreads {
-				if th.ID == it.Thread.ID {
-					app.activeIdx = i
-					break
-				}
-			}
-			app.activeThreadID = it.Thread.ID
-			app.focusedMsgIdx = -1
-			app.vim.SetActiveTarget(it.Thread.ID)
-			app.syncActiveThreadPanels(it.Thread, app.poolSnapshotOrEmpty())
+			app.selectActiveThread(it.Thread)
 		}
-		app.closePicker()
+		app.pickerOpen = false
+		app.returnToNormalFocus(vim.CtxChat)
 
 	case pickerCatFiles:
 		app.selectDiffFile(it.FileIdx)
@@ -266,13 +275,20 @@ func (app *App) executePickerItem(it pickerItem) {
 		app.returnToNormalFocus(vim.CtxDiff)
 
 	case pickerCatActions:
-		app.closePicker()
+		app.pickerOpen = false
 		if it.ActionSpec.ID != "" {
 			_ = app.vim.Registry().Execute(it.ActionSpec.ID, nil)
 		}
+		if app.vim.Mode() == vim.ModePicker {
+			ctx := app.vim.Context()
+			if ctx == vim.CtxPicker || ctx == vim.CtxOverlay {
+				ctx = vim.CtxChat
+			}
+			app.returnToNormalFocus(ctx)
+		}
 
 	case pickerCatHosts:
-		app.closePicker()
+		app.pickerOpen = false
 		app.openRemoteHostsModal()
 	}
 }
@@ -326,6 +342,16 @@ func (app *App) renderPickerModal(c *ui.Context, spec ThemeSpec) {
 					ui.Text(c, m.PickerSelectHint()).FontSize(11).TextColor(t.TextMuted)
 				})
 
+				cats := []struct {
+					id, label string
+				}{
+					{pickerCatAll, m.PickerTabAll()},
+					{pickerCatThreads, m.PickerTabThreads()},
+					{pickerCatFiles, m.PickerTabFiles()},
+					{pickerCatActions, m.PickerTabActions()},
+					{pickerCatHosts, m.PickerTabHosts()},
+				}
+
 				inp := ui.TextInput(c.Key("picker-query-input"), &app.pickerQuery).
 					Bind(&app.pickerInputHandle).
 					Placeholder(m.PickerPlaceholder()).
@@ -340,14 +366,49 @@ func (app *App) renderPickerModal(c *ui.Context, spec ThemeSpec) {
 							}
 						case ui.KeyDown:
 							if len(filtered) > 0 {
-								app.pickerIdx = min(len(filtered)-1, app.pickerIdx+1)
+								app.pickerIdx = (app.pickerIdx + 1) % len(filtered)
+								app.pickerList.ScrollIntoView(app.pickerIdx)
 							}
 							return true
 						case ui.KeyUp:
 							if len(filtered) > 0 {
-								app.pickerIdx = max(0, app.pickerIdx-1)
+								app.pickerIdx = (app.pickerIdx - 1 + len(filtered)) % len(filtered)
+								app.pickerList.ScrollIntoView(app.pickerIdx)
 							}
 							return true
+						case ui.KeyTab:
+							cur := 0
+							for ci, cat := range cats {
+								if cat.id == app.pickerCategory {
+									cur = ci
+									break
+								}
+							}
+							delta := 1
+							if k.Mods&ui.Shift != 0 {
+								delta = -1
+							}
+							next := (cur + delta + len(cats)) % len(cats)
+							app.pickerCategory = cats[next].id
+							app.pickerIdx = 0
+							app.pickerList.ScrollIntoView(0)
+							return true
+						case ui.KeyN, ui.KeyJ:
+							if k.Mods&ui.Ctrl != 0 && k.Mods&(ui.Super|ui.Alt) == 0 {
+								if len(filtered) > 0 {
+									app.pickerIdx = (app.pickerIdx + 1) % len(filtered)
+									app.pickerList.ScrollIntoView(app.pickerIdx)
+								}
+								return true
+							}
+						case ui.KeyP, ui.KeyK:
+							if k.Mods&ui.Ctrl != 0 && k.Mods&(ui.Super|ui.Alt) == 0 {
+								if len(filtered) > 0 {
+									app.pickerIdx = (app.pickerIdx - 1 + len(filtered)) % len(filtered)
+									app.pickerList.ScrollIntoView(app.pickerIdx)
+								}
+								return true
+							}
 						case ui.KeyEnter:
 							if len(filtered) > 0 && app.pickerIdx < len(filtered) {
 								app.executePickerItem(filtered[app.pickerIdx])
@@ -362,29 +423,25 @@ func (app *App) renderPickerModal(c *ui.Context, spec ThemeSpec) {
 				}
 				if inp.Changed() {
 					app.pickerIdx = 0
+					app.pickerList.ScrollIntoView(0)
 				}
 
 				// Category Filter Pills
-				ui.Row(c).FillWidth().Gap(6).Children(func() {
-					cats := []struct {
-						id, label string
-					}{
-						{pickerCatAll, m.PickerTabAll()},
-						{pickerCatThreads, m.PickerTabThreads()},
-						{pickerCatFiles, m.PickerTabFiles()},
-						{pickerCatActions, m.PickerTabActions()},
-						{pickerCatHosts, m.PickerTabHosts()},
-					}
+				ui.Row(c.Key("picker-category-tabs")).Role(ui.RoleTabList).FillWidth().Gap(6).Children(func() {
 					for _, cat := range cats {
+						active := app.pickerCategory == cat.id
 						btn := ui.Button(c.Key("picker-cat-"+cat.id), cat.label).
+							Role(ui.RoleTab).
+							Selected(active).
 							KeepFocus().
 							Padding(3, 10)
-						if app.pickerCategory == cat.id {
+						if active {
 							btn.Background(t.SurfaceHover).Border(1, t.Accent)
 						}
 						if btn.Clicked() {
 							app.pickerCategory = cat.id
 							app.pickerIdx = 0
+							app.pickerList.ScrollIntoView(0)
 						}
 					}
 				})
@@ -392,10 +449,60 @@ func (app *App) renderPickerModal(c *ui.Context, spec ThemeSpec) {
 				// Dual-Column Body: Left Scrollable List + Right Live Preview Pane
 				ui.Row(c).Grow(1).FillWidth().Gap(12).Children(func() {
 					// Left Column
-					ui.Scroll(c.Key("picker-left-scroll")).
+					app.pickerList.Key = func(i int) any { return filtered[i].ID }
+					ui.List(c.Key("picker-left-scroll"), &app.pickerList, len(filtered), func(i int) {
+						it := filtered[i]
+						selected := i == app.pickerIdx
+						row := ui.Row(c.Key("picker-row-"+it.ID)).
+							Role(ui.RoleOption).
+							Checked(selected).
+							Selected(selected).
+							Label(it.Title).
+							FillWidth().
+							Padding(6, 8).
+							Gap(8).
+							Radius(6).
+							AlignItems(ui.Center).
+							Cursor(ui.CursorPointer)
+						if selected {
+							row.Background(t.SurfaceHover).Border(1, t.Accent)
+						} else if row.Hovered() {
+							row.Background(t.Surface)
+						}
+						if row.Clicked() {
+							app.pickerIdx = i
+							app.executePickerItem(it)
+						}
+						row.Children(func() {
+							ui.Text(c, app.localizedPickerCategory(it.Category)).
+								FontSize(10).
+								Bold().
+								TextColor(t.Accent).
+								Background(t.Accent.Alpha(0.14)).
+								Padding(1, 5).
+								Radius(4)
+							ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+								ui.Text(c, it.Title).FontSize(12).Bold().SingleLine()
+								if it.Subtitle != "" {
+									ui.Text(c, it.Subtitle).FontSize(11).TextColor(t.TextMuted).SingleLine()
+								}
+							})
+							if it.Binding != "" {
+								ui.Text(c, it.Binding).
+									FontSize(10).
+									TextColor(t.TextMuted).
+									Background(t.Surface).
+									Padding(1, 5).
+									Radius(4)
+							}
+						})
+					}).
+						Role(ui.RoleListBox).
+						Label(m.PickerTitle()).
 						Width(360).
 						FillHeight().
 						Padding(4).
+						Gap(4).
 						Background(spec.SidebarBg).
 						Border(1, t.Border).
 						Radius(8).
@@ -404,55 +511,7 @@ func (app *App) renderPickerModal(c *ui.Context, spec ThemeSpec) {
 								ui.Column(c).Fill().Center().Padding(20, 12).Children(func() {
 									ui.Text(c, m.PickerEmpty(app.pickerQuery)).FontSize(12).TextColor(t.TextMuted)
 								})
-								return
 							}
-							ui.Column(c).FillWidth().Gap(4).Children(func() {
-								for i, it := range filtered {
-									i, it := i, it
-									selected := i == app.pickerIdx
-									row := ui.Row(c.Key("picker-row-"+it.ID)).
-										Role(ui.RoleOption).
-										Label(it.Title).
-										FillWidth().
-										Padding(6, 8).
-										Gap(8).
-										Radius(6).
-										AlignItems(ui.Center).
-										Cursor(ui.CursorPointer)
-									if selected {
-										row.Background(t.SurfaceHover).Border(1, t.Accent)
-									} else if row.Hovered() {
-										row.Background(t.Surface)
-									}
-									if row.Clicked() {
-										app.pickerIdx = i
-										app.executePickerItem(it)
-									}
-									row.Children(func() {
-										ui.Text(c, strings.ToUpper(it.Category)).
-											FontSize(10).
-											Bold().
-											TextColor(t.Accent).
-											Background(t.Accent.Alpha(0.14)).
-											Padding(1, 5).
-											Radius(4)
-										ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-											ui.Text(c, it.Title).FontSize(12).Bold().SingleLine()
-											if it.Subtitle != "" {
-												ui.Text(c, it.Subtitle).FontSize(11).TextColor(t.TextMuted).SingleLine()
-											}
-										})
-										if it.Binding != "" {
-											ui.Text(c, it.Binding).
-												FontSize(10).
-												TextColor(t.TextMuted).
-												Background(t.Surface).
-												Padding(1, 5).
-												Radius(4)
-										}
-									})
-								}
-							})
 						})
 
 					// Right Column: Live Preview Pane
@@ -474,10 +533,141 @@ func (app *App) renderPickerModal(c *ui.Context, spec ThemeSpec) {
 			})
 	})
 
-	if dlg.Dismissed() || !app.pickerOpen {
+	if dlg.Dismissed() {
 		app.pickerWasOpen = false
-		app.returnToNormalFocus(vim.CtxChat)
+		if !app.pickerExecuted {
+			app.returnToNormalFocus(vim.CtxChat)
+		}
+		app.pickerExecuted = false
+	} else if !app.pickerOpen {
+		app.pickerWasOpen = false
+		app.pickerExecuted = false
 	}
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	r := []rune(s)
+	if len(r) <= maxRunes {
+		return s
+	}
+	return string(r[:maxRunes])
+}
+
+func (app *App) localizedPickerCategory(cat string) string {
+	m := app.msgs()
+	switch normalizePickerCategory(cat) {
+	case pickerCatThreads:
+		return m.PickerTabThreads()
+	case pickerCatFiles:
+		return m.PickerTabFiles()
+	case pickerCatActions:
+		return m.PickerTabActions()
+	case pickerCatHosts:
+		return m.PickerTabHosts()
+	default:
+		return m.PickerTabAll()
+	}
+}
+
+func (app *App) localizedSessionStatus(st protocol.SessionStatus) string {
+	m := app.msgs()
+	switch st {
+	case protocol.SessionRunning:
+		return m.StatusRunning()
+	case protocol.SessionWaitingApproval:
+		return m.StatusWaitingApproval()
+	case protocol.SessionError:
+		return m.StatusError()
+	default:
+		return m.StatusIdle()
+	}
+}
+
+func (app *App) localizedMessageRole(role protocol.MessageRole) string {
+	m := app.msgs()
+	switch role {
+	case protocol.RoleUser:
+		return m.RoleUserLabel()
+	case protocol.RoleAssistant:
+		return m.RoleAssistantLabel()
+	case protocol.RoleSystem:
+		return m.RoleSystemLabel()
+	default:
+		return strings.ToUpper(string(role))
+	}
+}
+
+func (app *App) localizedActionDesc(actionID, fallback string) string {
+	m := app.msgs()
+	switch actionID {
+	case vim.ActionModeNormal:
+		return m.ActionDescModeNormal()
+	case vim.ActionModeInsert:
+		return m.ActionDescModeInsert()
+	case vim.ActionModeTerminal:
+		return m.ActionDescModeTerminal()
+	case vim.ActionPaneLeft:
+		return m.ActionDescPaneLeft()
+	case vim.ActionPaneDown:
+		return m.ActionDescPaneDown()
+	case vim.ActionPaneUp:
+		return m.ActionDescPaneUp()
+	case vim.ActionPaneRight:
+		return m.ActionDescPaneRight()
+	case vim.ActionToggleSidebar:
+		return m.ActionDescToggleSidebar()
+	case vim.ActionToggleTerminal:
+		return m.ActionDescToggleTerminal()
+	case vim.ActionToggleRightPanel:
+		return m.ActionDescToggleRightPanel()
+	case vim.ActionPickerOpen:
+		return m.ActionDescPickerOpen()
+	case vim.ActionCommandOpen:
+		return m.ActionDescCommandOpen()
+	case vim.ActionFlashStart:
+		return m.ActionDescFlashStart()
+	case vim.ActionCycleTheme:
+		return m.ActionDescCycleTheme()
+	case vim.ActionToggleLocale:
+		return m.ActionDescToggleLocale()
+	case vim.ActionTogglePreset:
+		return m.ActionDescTogglePreset()
+	case vim.ActionNewThread:
+		return m.ActionDescNewThread()
+	case actionRemoteHostsOpen:
+		return m.ActionDescRemoteHosts()
+	case actionOpenInEditor:
+		return m.ActionDescOpenEditor()
+	case actionForkSession:
+		return m.ActionDescForkSession()
+	case vim.ActionTimelineToggleFold:
+		return m.ActionDescToggleFold()
+	case vim.ActionToggleCommitPopover:
+		return m.ActionDescToggleCommit()
+	case vim.ActionDiffAddNote:
+		return m.ActionDescDiffAddNote()
+	case vim.ActionDiffSendAllNotes:
+		return m.ActionDescDiffSendNotes()
+	case vim.ActionDiffApplyHunk:
+		return m.ActionDescDiffKeepHunk()
+	case vim.ActionDiffRevertHunk:
+		return m.ActionDescDiffRevertHunk()
+	case vim.ActionApprovalOnce:
+		return m.ActionDescApprovalOnce()
+	case vim.ActionApprovalSession:
+		return m.ActionDescApprovalSession()
+	case vim.ActionApprovalDeny:
+		return m.ActionDescApprovalDeny()
+	case vim.ActionToggleIME:
+		return m.ActionDescToggleIME()
+	}
+	if fallback != "" {
+		return fallback
+	}
+	return actionID
 }
 
 func (app *App) renderPickerPreview(c *ui.Context, spec ThemeSpec, it pickerItem) {
@@ -486,7 +676,7 @@ func (app *App) renderPickerPreview(c *ui.Context, spec ThemeSpec, it pickerItem
 
 	ui.Column(c).FillWidth().Gap(10).Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Text(c, strings.ToUpper(it.Category)).
+			ui.Text(c, app.localizedPickerCategory(it.Category)).
 				FontSize(10).
 				Bold().
 				TextColor(t.Accent).
@@ -503,17 +693,17 @@ func (app *App) renderPickerPreview(c *ui.Context, spec ThemeSpec, it pickerItem
 					FontSize(12).
 					TextColor(t.TextMuted)
 				ui.Row(c).Gap(8).Children(func() {
-					ui.Text(c, string(th.Status)).FontSize(11).TextColor(t.Accent)
+					ui.Text(c, app.localizedSessionStatus(th.Status)).FontSize(11).TextColor(t.Accent)
 					ui.Text(c, fmt.Sprintf("+%d", th.Additions)).FontSize(11).TextColor(spec.BadgeAddition)
 					ui.Text(c, fmt.Sprintf("-%d", th.Deletions)).FontSize(11).TextColor(spec.BadgeDeletion)
 				})
 				start := max(0, len(th.Messages)-3)
 				for _, msg := range th.Messages[start:] {
 					ui.Column(c).FillWidth().Padding(8, 10).Gap(4).Background(spec.ComposerBg).Border(1, t.Border).Radius(6).Children(func() {
-						ui.Text(c, strings.ToUpper(string(msg.Role))).FontSize(10).Bold().TextColor(t.TextMuted)
-						snippet := msg.Content
-						if len(snippet) > 220 {
-							snippet = snippet[:220] + "…"
+						ui.Text(c, app.localizedMessageRole(msg.Role)).FontSize(10).Bold().TextColor(t.TextMuted)
+						snippet := truncateRunes(msg.Content, 220)
+						if len([]rune(msg.Content)) > 220 {
+							snippet += "…"
 						}
 						ui.Text(c, snippet).FontSize(12)
 					})
@@ -529,8 +719,8 @@ func (app *App) renderPickerPreview(c *ui.Context, spec ThemeSpec, it pickerItem
 			if preview == "" {
 				preview = m.DiffEmptyHint()
 			}
-			if len(preview) > 900 {
-				preview = preview[:900] + "\n…"
+			if len([]rune(preview)) > 900 {
+				preview = truncateRunes(preview, 900) + "\n…"
 			}
 			ui.Text(c, preview).FontSize(11).TextColor(t.Text)
 

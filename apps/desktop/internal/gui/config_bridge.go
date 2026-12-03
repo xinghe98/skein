@@ -30,6 +30,11 @@ func (app *App) ReloadConfigs() {
 	var allDiags []DiagnosticItem
 
 	// 1. Reload config.toml via config.Manager (retains last known-good Snapshot on error).
+	if app.configMgr == nil && strings.TrimSpace(app.homeDir) != "" {
+		if mgr, _, err := config.NewManager(app.homeDir); err == nil && mgr != nil {
+			app.configMgr = mgr
+		}
+	}
 	if app.configMgr != nil {
 		snap, diags, _ := app.configMgr.Reload()
 		for _, d := range diags {
@@ -103,9 +108,13 @@ func (app *App) ReloadConfigs() {
 	app.diagnostics = allDiags
 	if len(allDiags) > 0 && prevSig != nextSig {
 		app.diagDismissed = false
+		app.diagIdx = 0
 	}
 	if len(allDiags) == 0 {
 		app.diagDismissed = false
+		app.diagIdx = 0
+	} else if app.diagIdx >= len(allDiags) {
+		app.diagIdx = len(allDiags) - 1
 	}
 
 	if app.win != nil {
@@ -182,8 +191,11 @@ func (app *App) applyAppConfig(cfg config.AppConfig) {
 		app.vim.SetPreset(vim.PresetColemakNEUI)
 	}
 
-	if cfg.IMEMode == "off_on_normal" || cfg.IMEMode == "remember" {
+	if cfg.IMEMode == "off_on_normal" || cfg.IMEMode == "remember" || cfg.IMEMode == "always_off" {
 		app.imeMode = cfg.IMEMode
+		if app.vim != nil {
+			app.vim.SetDefaultSessionIME(cfg.IMEMode != "always_off")
+		}
 	}
 
 	if strings.TrimSpace(cfg.Editor) != "" {
@@ -208,17 +220,18 @@ func (app *App) setThemeCatalog(list []ThemeSpec) {
 	}
 }
 
-func (app *App) selectThemeByName(name string) {
+func (app *App) selectThemeByName(name string) bool {
 	target := strings.TrimSpace(name)
 	if target == "" {
-		return
+		return false
 	}
 	for i, th := range app.themes {
 		if strings.EqualFold(th.Name, target) {
 			app.themeIdx = i
-			return
+			return true
 		}
 	}
+	return false
 }
 
 // Diagnostics returns currently active configuration/theme/keymap diagnostics.
@@ -260,6 +273,11 @@ func (app *App) OpenInEditor(file string, line int) error {
 			targetFile = filepath.Join(app.homeDir, "config.toml")
 		} else {
 			targetFile = "config.toml"
+		}
+	}
+	if targetFile != "" && targetFile != "config.toml" && !filepath.IsAbs(targetFile) {
+		if th := app.activeThread(); th != nil && strings.TrimSpace(th.WorktreePath) != "" {
+			targetFile = filepath.Join(th.WorktreePath, targetFile)
 		}
 	}
 	bin, args := BuildEditorCommand(app.editorCmd, targetFile, max(1, line))

@@ -325,7 +325,7 @@ func validateAppConfig(file, raw string, cfg AppConfig) []Diagnostic {
 	}
 
 	switch cfg.IMEMode {
-	case "remember", "off_on_normal":
+	case "remember", "off_on_normal", "always_off":
 	default:
 		line, col := findKeyLineCol(raw, "", "ime_mode")
 		diags = append(diags, Diagnostic{
@@ -333,7 +333,7 @@ func validateAppConfig(file, raw string, cfg AppConfig) []Diagnostic {
 			Line:    line,
 			Column:  col,
 			Code:    DiagCodeInvalidEnum,
-			Message: fmt.Sprintf("invalid ime_mode %q (allowed: remember, off_on_normal)", cfg.IMEMode),
+			Message: fmt.Sprintf("invalid ime_mode %q (allowed: remember, off_on_normal, always_off)", cfg.IMEMode),
 		})
 	}
 
