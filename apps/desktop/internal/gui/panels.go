@@ -186,6 +186,10 @@ func (app *App) renderFilesTab(c *ui.Context, spec ThemeSpec) {
 			for i, f := range app.diffFiles {
 				i, f := i, f
 				row := ui.Row(c.Key(fmt.Sprintf("diff-file-%d", i))).
+					Role(ui.RoleButton).
+					Label(f.Path).
+					Focusable().
+					TabStop(false).
 					FillWidth().
 					Padding(8, 10).
 					Gap(8).
@@ -200,6 +204,9 @@ func (app *App) renderFilesTab(c *ui.Context, spec ThemeSpec) {
 				if row.Clicked() {
 					app.selectDiffFile(i)
 					app.rightTab = rightTabDiff
+					if app.vim.Mode() == vim.ModeNormal {
+						app.modalRootHandle.Focus()
+					}
 				}
 				row.Children(func() {
 					ui.Text(c, f.Status).FontSize(12).Bold().TextColor(t.Accent)
@@ -282,7 +289,14 @@ func (app *App) renderTerminalDrawer(c *ui.Context, spec ThemeSpec) {
 				})
 
 			if app.term != nil {
-				terminal.View(c.Key("ghostty-pty-view"), app.term).Grow(1).FillWidth()
+				termEl := terminal.View(c.Key("ghostty-pty-view"), app.term).
+					Bind(&app.termHandle).
+					Grow(1).
+					FillWidth()
+				if termEl.PressedInside() && app.vim.Mode() != vim.ModeTerminal {
+					app.vim.SetMode(vim.ModeTerminal)
+					app.vim.SetContext(vim.CtxPTY)
+				}
 			} else {
 				reason := "on-demand"
 				if app.termErr != "" {

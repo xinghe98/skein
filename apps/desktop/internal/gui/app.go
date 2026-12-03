@@ -58,6 +58,7 @@ type App struct {
 	modalRootHandle ui.Handle
 	composerHandle  ui.Handle
 	searchHandle    ui.Handle
+	termHandle      ui.Handle
 
 	// Projected workspace/session view state
 	sidebarQuery string
@@ -450,6 +451,7 @@ func (app *App) toggleTerminal(open bool) {
 		if !app.headless && app.term == nil && app.termErr == "" {
 			app.spawnLocalPTY()
 		}
+		app.termHandle.Focus()
 	} else if app.vim.Mode() == vim.ModeTerminal {
 		app.vim.SetMode(vim.ModeNormal)
 		app.vim.SetContext(vim.CtxChat)
@@ -459,13 +461,22 @@ func (app *App) toggleTerminal(open bool) {
 
 func (app *App) spawnLocalPTY() {
 	if app.term != nil {
+		app.termHandle.Focus()
 		return
 	}
 	t, err := terminal.New(terminal.Options{
 		NoExitMessage: false,
 		OnKey: func(mods ui.Modifiers, key ui.Key) bool {
 			if key == ui.KeyEscape && mods == 0 {
-				if act, ok := app.vim.Dispatch(time.Now(), "<Esc>"); ok && act == vim.ActionPTYLeave {
+				if app.vim.Mode() != vim.ModeTerminal {
+					app.vim.SetMode(vim.ModeTerminal)
+					app.vim.SetContext(vim.CtxPTY)
+				}
+				if _, ok := app.vim.Dispatch(time.Now(), "<Esc>"); ok {
+					// Consume Escape only when <Esc><Esc> completes pty.leave,
+					// or buffer prefix while letting single Esc work if needed?
+					// In ModeTerminal, <Esc><Esc> is bound to pty.leave: consume chord steps
+					// so double-Esc exits cleanly to NORMAL mode.
 					return true
 				}
 			}
@@ -478,6 +489,7 @@ func (app *App) spawnLocalPTY() {
 	}
 	app.term = t
 	app.termErr = ""
+	app.termHandle.Focus()
 }
 
 func (app *App) resolveApproval(decision protocol.ApprovalDecision) {
@@ -689,6 +701,13 @@ func (app *App) bindWindowShortcuts(c *ui.Context) {
 }
 
 func (app *App) handleRootModalInput(now time.Time, ev ui.InputEvent) bool {
+	if app.vim.Mode() == vim.ModeTerminal {
+		if ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyEscape && ev.Mods == 0 {
+			_, handled := app.vim.Dispatch(now, "<Esc>")
+			return handled
+		}
+		return false
+	}
 	if app.vim.Mode() != vim.ModeNormal {
 		return false
 	}

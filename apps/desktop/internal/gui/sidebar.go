@@ -130,6 +130,10 @@ func (app *App) renderProjectGroup(c *ui.Context, spec ThemeSpec, projIdx int, p
 			}
 			isSelected := active != nil && active.ID == th.ID
 			row := ui.Row(c.Key("thread-" + th.ID)).
+				Role(ui.RoleButton).
+				Label(th.Title).
+				Focusable().
+				TabStop(false).
 				FillWidth().
 				Padding(6, 8).
 				Gap(6).
@@ -144,6 +148,9 @@ func (app *App) renderProjectGroup(c *ui.Context, spec ThemeSpec, projIdx int, p
 			}
 			if row.Clicked() {
 				app.activeIdx = flatIdx
+				if app.vim.Mode() == vim.ModeNormal {
+					app.modalRootHandle.Focus()
+				}
 			}
 
 			row.Children(func() {

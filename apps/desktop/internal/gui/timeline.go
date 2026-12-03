@@ -402,7 +402,7 @@ func (app *App) renderBranchToolbar(c *ui.Context, spec ThemeSpec, th *threadIte
 		return
 	}
 	imeText := m.ImeOff()
-	if app.vim.InputMethodEnabled() {
+	if app.vim.Mode() == vim.ModeInsert {
 		imeText = m.ImeReady()
 	}
 	ui.Row(c.Key("branch-toolbar")).
