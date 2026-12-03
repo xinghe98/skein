@@ -347,7 +347,7 @@ func NewRelayHostListener(relayURL string, identity RelayIdentity, onStream func
 }
 
 // Serve accepts sequential E2EE relay streams until ctx is cancelled, invoking
-// OnStream in a goroutine for each authenticated client stream.
+// OnStream synchronously before re-binding the single-slot RouteID on skein-relay.
 func (l *RelayHostListener) Serve(ctx context.Context) error {
 	for {
 		if ctx.Err() != nil {
@@ -361,13 +361,9 @@ func (l *RelayHostListener) Serve(ctx context.Context) error {
 			return err
 		}
 		if l.OnStream != nil {
-			go func(s Stream) {
-				defer func() { _ = s.Close() }()
-				l.OnStream(ctx, s)
-			}(stream)
-		} else {
-			_ = stream.Close()
+			l.OnStream(ctx, stream)
 		}
+		_ = stream.Close()
 	}
 }
 

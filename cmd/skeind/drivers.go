@@ -11,9 +11,13 @@ import (
 )
 
 func builtinDrivers(cfg config.AppConfig) []adapter.Driver {
+	agyBinary := strings.TrimSpace(cfg.Harnesses["agy"].Binary)
+	if agyBinary == "" {
+		agyBinary = strings.TrimSpace(cfg.Harnesses["antigravity"].Binary)
+	}
 	return []adapter.Driver{
 		acp.NewOpenCodeDriver(cfg.Harnesses["opencode"].Binary),
-		acp.NewAntigravityDriver(cfg.Harnesses["agy"].Binary),
+		acp.NewAntigravityDriver(agyBinary),
 		codex.NewDriver(cfg.Harnesses["codex"].Binary),
 		omp.NewDriver(cfg.Harnesses["omp"].Binary),
 	}

@@ -159,20 +159,37 @@ func TestCloseByPathPrefixReleasesWindowsDirectoryLock(t *testing.T) {
 		t.Fatalf("Open sibling PTY: %v", err)
 	}
 
-	// Drain outputs in background so ConPTY buffers never stall.
+	// Drain outputs in background so ConPTY buffers never stall, and wait for shells
+	// to emit initial ConPTY output (proving initialization completed under load).
+	readyCh := make(chan struct{}, 2)
 	for _, s := range []pty.Session{sessTarget, sessSibling} {
 		go func(ps pty.Session) {
+			signaled := false
 			buf := make([]byte, 2048)
 			for {
-				if _, rErr := ps.Read(buf); rErr != nil {
+				n, rErr := ps.Read(buf)
+				if n > 0 && !signaled {
+					signaled = true
+					readyCh <- struct{}{}
+				}
+				if rErr != nil {
+					if !signaled {
+						readyCh <- struct{}{}
+					}
 					return
 				}
 			}
 		}(s)
 	}
 
-	// Give shell process time to initialize and lock its CWD on Windows.
-	time.Sleep(250 * time.Millisecond)
+	readyDeadline := time.After(5 * time.Second)
+	for i := 0; i < 2; i++ {
+		select {
+		case <-readyCh:
+		case <-readyDeadline:
+		}
+	}
+	time.Sleep(100 * time.Millisecond)
 
 	if err := mgr.CloseByPathPrefix(wtTarget); err != nil {
 		t.Fatalf("CloseByPathPrefix: %v", err)

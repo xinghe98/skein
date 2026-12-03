@@ -263,12 +263,19 @@ func (s *windowsPTYSession) Close() error {
 	s.closeOnce.Do(func() {
 		close(s.closingCh)
 		_ = s.inFile.Close()
-		s.terminateProcessTree()
+		// Tear down the PseudoConsole first so conhost detaches cleanly before
+		// terminating the client process tree (prevents condrv.sys IRP stalls).
 		s.closeHPCON()
+		s.terminateProcessTree()
 
 		select {
 		case <-s.doneCh:
-		case <-time.After(10 * time.Second):
+		case <-time.After(2 * time.Second):
+			_ = s.outFile.Close()
+			select {
+			case <-s.doneCh:
+			case <-time.After(3 * time.Second):
+			}
 		}
 
 		_ = s.outFile.Close()
