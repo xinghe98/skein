@@ -7,6 +7,7 @@ import (
 
 type projectGroup struct {
 	ID          string
+	HostID      string
 	Name        string
 	HostCapsule string
 	Threads     []*threadItem
@@ -16,7 +17,9 @@ type threadItem struct {
 	ID              string
 	ProjectID       string
 	ProjectName     string
+	HostID          string
 	HostCapsule     string
+	WorktreeID      string
 	WorktreeName    string
 	BranchName      string
 	Title           string
@@ -28,23 +31,30 @@ type threadItem struct {
 	Capabilities    protocol.Capabilities
 	Additions       int
 	Deletions       int
+	RawPatch        string
 	PendingApproval *protocol.ApprovalRequest
 	Messages        []*timelineMessage
 }
 
 type timelineMessage struct {
-	ID            int
-	Role          protocol.MessageRole
-	Attachments   []string
-	ThoughtSec    string
-	ThoughtText   string
-	ThoughtOpen   bool
-	WorkLogFiles  string
-	WorkLogAdd    int
-	WorkLogDel    int
-	Content       string
-	Done          bool
-	ShowFilesChip bool
+	ID             int
+	MsgKey         string
+	Role           protocol.MessageRole
+	Attachments    []string
+	ThoughtSec     string
+	ThoughtText    string
+	ThoughtOpen    bool
+	WorkLogFiles   string
+	WorkLogAdd     int
+	WorkLogDel     int
+	WorkLogEntries []protocol.WorkLogPayload
+	Content        string
+	Done           bool
+	ShowFilesChip  bool
+	IsOptimistic   bool
+	ClientMsgID    string
+	DeliveryFailed bool
+	Steered        bool
 }
 
 type diffNote struct {
@@ -70,6 +80,7 @@ func seedSmokeProjects() ([]*projectGroup, []protocol.DiffFileStat, []protocol.P
 		ID:           "sess-ssh-pinning",
 		ProjectID:    "proj-api",
 		ProjectName:  "api-srv",
+		HostID:       "host-devbox",
 		HostCapsule:  "devbox·SSH",
 		WorktreeName: "wt-auth",
 		BranchName:   "feat/wss",
@@ -123,6 +134,7 @@ func seedSmokeProjects() ([]*projectGroup, []protocol.DiffFileStat, []protocol.P
 		ID:           "sess-mygo-smoke",
 		ProjectID:    "proj-skein",
 		ProjectName:  "skein",
+		HostID:       "host-local",
 		HostCapsule:  "local",
 		WorktreeName: "main",
 		BranchName:   "main",
@@ -159,6 +171,7 @@ func seedSmokeProjects() ([]*projectGroup, []protocol.DiffFileStat, []protocol.P
 		ID:           "sess-agy-acp",
 		ProjectID:    "proj-trainer",
 		ProjectName:  "trainer",
+		HostID:       "host-lab",
 		HostCapsule:  "lab·Relay(E2EE)",
 		WorktreeName: "wt-eval",
 		BranchName:   "feat/acp-driver",
@@ -190,18 +203,21 @@ func seedSmokeProjects() ([]*projectGroup, []protocol.DiffFileStat, []protocol.P
 	groups := []*projectGroup{
 		{
 			ID:          "proj-skein",
+			HostID:      "host-local",
 			Name:        "skein",
 			HostCapsule: "local",
 			Threads:     []*threadItem{skeinSmoke},
 		},
 		{
 			ID:          "proj-api",
+			HostID:      "host-devbox",
 			Name:        "api-srv",
 			HostCapsule: "devbox·SSH",
 			Threads:     []*threadItem{sshThread},
 		},
 		{
 			ID:          "proj-trainer",
+			HostID:      "host-lab",
 			Name:        "trainer",
 			HostCapsule: "lab·Relay(E2EE)",
 			Threads:     []*threadItem{agyThread},

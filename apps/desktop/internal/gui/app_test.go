@@ -1,11 +1,27 @@
 package gui_test
 
 import (
+	"context"
+	"encoding/json"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/xinghe98/skein/apps/desktop/internal/gui"
+	"github.com/xinghe98/skein/internal/adapter"
+	"github.com/xinghe98/skein/internal/client"
+	"github.com/xinghe98/skein/internal/config"
+	"github.com/xinghe98/skein/internal/daemon"
+	"github.com/xinghe98/skein/internal/transport"
 	"github.com/xinghe98/skein/internal/vim"
+	"github.com/xinghe98/skein/pkg/protocol"
 )
 
 func TestT3LayoutHotSwitchesAndModalComposer(t *testing.T) {
@@ -266,3 +282,940 @@ func TestFocusRecoveryContextNavInlineNoteIMEGuardAndLinearMerge(t *testing.T) {
 		t.Fatalf("expected narrow 920px header to collapse into compact Options menu; texts=%v", tt.Texts())
 	}
 }
+
+// -----------------------------------------------------------------------------
+// Wave 3 Tests: Picker, Flash, which-key, Diagnostics, Remote/QR, Security,
+// Syncing/Optimistic Retry, Merge Conflict Recovery & Live Daemon Pool E2E
+// -----------------------------------------------------------------------------
+
+func TestDualColumnFuzzyPickerFlashAndWhichKey(t *testing.T) {
+	app := gui.New(gui.Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+	})
+	defer app.Close()
+
+	tt := ui.NewTester(app.View, 1380, 860)
+
+	// 1. <Cmd-p> (<C-p>) opens Dual-Column Fuzzy Picker modal
+	tt.Key(ui.Cmd, ui.KeyP)
+	if app.Vim().Mode() != vim.ModePicker || app.Vim().Context() != vim.CtxPicker {
+		t.Fatalf("expected ModePicker/CtxPicker on <Cmd-p>, got mode=%s ctx=%s", app.Vim().Mode(), app.Vim().Context())
+	}
+	for _, want := range []string{"Quick Picker", "Threads", "Files", "Actions", "Hosts"} {
+		if !tt.HasText(want) {
+			t.Fatalf("picker missing %q; texts=%v", want, tt.Texts())
+		}
+	}
+
+	// <Esc> closes Picker -> NORMAL
+	tt.Key(0, ui.KeyEscape)
+	if app.Vim().Mode() != vim.ModeNormal {
+		t.Fatalf("expected Escape from picker to restore NORMAL, got %s", app.Vim().Mode())
+	}
+
+	// Re-open via <Cmd-p>, fuzzy-filter for Antigravity thread, <Enter> switches to it
+	tt.Key(ui.Cmd, ui.KeyP)
+	tt.Type("Antigravity")
+	if !tt.HasText("Antigravity ACP stdio adapter") {
+		t.Fatalf("expected Antigravity thread in fuzzy results")
+	}
+	tt.Key(0, ui.KeyEnter)
+	if app.Vim().Mode() != vim.ModeNormal {
+		t.Fatalf("expected Enter in picker to restore NORMAL mode, got %s", app.Vim().Mode())
+	}
+	if !tt.HasText("agy acp") {
+		t.Fatalf("expected active thread switched to Antigravity ACP stdio adapter; texts=%v", tt.Texts())
+	}
+
+	// 2. Interactive Flash Jump Overlay ('s')
+	// Switch back to SSH thread so multiple Ed25519 targets exist in timeline + sidebar.
+	if err := tt.Click("SSH keepalive & Ed25519 pinning"); err != nil {
+		t.Fatalf("click ssh thread: %v", err)
+	}
+	tt.Type("s")
+	if app.Vim().Mode() != vim.ModeOverlay {
+		t.Fatalf("expected ModeOverlay in Flash mode, got %s", app.Vim().Mode())
+	}
+	tt.Type("Ed25519")
+	targets := app.Vim().FlashTargets()
+	if len(targets) < 2 {
+		t.Fatalf("expected >= 2 Flash targets for Ed25519, got %d", len(targets))
+	}
+	// Verify post-word non-occluding jump badge renders immediately after matched word
+	// (sidebar thread rows render token + [label] adjacent; timeline messages render inline RichText token[label]).
+	firstLabel := targets[0].Label
+	if firstLabel == "" || !tt.HasText("["+firstLabel+"]") {
+		t.Fatalf("expected Flash badge [%s]; texts=%v", firstLabel, tt.Texts())
+	}
+	foundRichTextMatch := false
+	for _, tgt := range targets {
+		if strings.HasPrefix(tgt.SourceID, "msg:") && tt.HasText("Ed25519["+tgt.Label+"]") {
+			foundRichTextMatch = true
+			break
+		}
+	}
+	if !foundRichTextMatch {
+		t.Fatalf("expected non-occluding post-word RichText Flash label Ed25519[<label>]; targets=%+v texts=%v", targets, tt.Texts())
+	}
+	// Jump to first target (sidebar thread or message) and verify return to NORMAL.
+	tt.Type(firstLabel)
+	if app.Vim().Mode() != vim.ModeNormal {
+		t.Fatalf("expected Flash jump to return to NORMAL mode, got %s", app.Vim().Mode())
+	}
+
+	// Also verify Flash jump to a timeline message specifically and non-match dimming path.
+	tt.Type("s")
+	tt.Type("keepalive")
+	msgTargetLabel := ""
+	for _, tgt := range app.Vim().FlashTargets() {
+		if strings.HasPrefix(tgt.SourceID, "msg:") && tgt.Label != "" {
+			msgTargetLabel = tgt.Label
+			break
+		}
+	}
+	if msgTargetLabel == "" {
+		t.Fatalf("expected a msg: Flash target for keepalive; targets=%+v", app.Vim().FlashTargets())
+	}
+	tt.Type(msgTargetLabel)
+	if app.Vim().Mode() != vim.ModeNormal || app.Vim().Context() != vim.CtxTimeline {
+		t.Fatalf("expected jumping to msg target to focus CtxTimeline in NORMAL mode, got mode=%s ctx=%s",
+			app.Vim().Mode(), app.Vim().Context())
+	}
+
+	// 3. which-key popup after <Space> prefix delay, including nested <Space>o group
+	tt.Type(" ")
+	if app.Vim().PendingSeq() != "<Space>" {
+		t.Fatalf("expected pendingSeq <Space>, got %q", app.Vim().PendingSeq())
+	}
+	tt.Advance(300 * time.Millisecond)
+	tt.Frame()
+	if !tt.HasText("which-key · <Space>") || !tt.HasText("Focus right pane") || !tt.HasText("+o") {
+		t.Fatalf("expected which-key popup with <Space> hints; texts=%v", tt.Texts())
+	}
+	tt.Type("o")
+	if app.Vim().PendingSeq() != "<Space>o" {
+		t.Fatalf("expected pendingSeq <Space>o, got %q", app.Vim().PendingSeq())
+	}
+	tt.Advance(300 * time.Millisecond)
+	tt.Frame()
+	if !tt.HasText("which-key · <Space>o") || !tt.HasText("Toggle terminal") {
+		t.Fatalf("expected which-key popup for <Space>o -> Toggle terminal; texts=%v", tt.Texts())
+	}
+	tt.Key(0, ui.KeyEscape)
+	if app.Vim().PendingSeq() != "" {
+		t.Fatalf("expected Escape to clear pendingSeq, got %q", app.Vim().PendingSeq())
+	}
+}
+
+func TestConfigCustomThemesStatusbarTablineAndDiagnosticBanner(t *testing.T) {
+	homeDir := t.TempDir()
+	themesDir := filepath.Join(homeDir, "themes")
+	if err := os.MkdirAll(themesDir, 0o700); err != nil {
+		t.Fatalf("mkdir themes: %v", err)
+	}
+
+	validTheme := `
+name = "Nordic Smoke"
+dark = true
+accent = "#88c0d0"
+background = "#2e3440"
+surface = "#3b4252"
+sidebar_bg = "#272c36"
+`
+	if err := os.WriteFile(filepath.Join(themesDir, "nordic.toml"), []byte(validTheme), 0o600); err != nil {
+		t.Fatalf("write theme: %v", err)
+	}
+
+	validCfg := `
+language = "en-US"
+theme = "Nordic Smoke"
+preset = "colemak-neui"
+ime_mode = "remember"
+editor = "nvim"
+
+[layout]
+sidebar_width = 260.0
+right_panel_width = 430.0
+terminal_height = 220.0
+statusbar = "lualine"
+show_tabline = true
+`
+	cfgPath := filepath.Join(homeDir, config.ConfigFileName)
+	if err := os.WriteFile(cfgPath, []byte(validCfg), 0o600); err != nil {
+		t.Fatalf("write config.toml: %v", err)
+	}
+
+	cfgMgr, _, err := config.NewManager(homeDir)
+	if err != nil {
+		t.Fatalf("config.NewManager: %v", err)
+	}
+
+	var openedBin string
+	var openedArgs []string
+	app := gui.New(gui.Options{
+		Headless:  true,
+		ConfigMgr: cfgMgr,
+		HomeDir:   homeDir,
+		EditorLauncher: func(bin string, args []string) error {
+			openedBin = bin
+			openedArgs = append([]string(nil), args...)
+			return nil
+		},
+	})
+	defer app.Close()
+
+	tt := ui.NewTester(app.View, 1380, 860)
+
+	if !tt.HasText("Theme: Nordic Smoke") {
+		t.Fatalf("expected custom theme Nordic Smoke active; texts=%v", tt.Texts())
+	}
+	if !tt.HasText("Preset: colemak-neui") {
+		t.Fatalf("expected colemak-neui preset from config.toml")
+	}
+	if !tt.HasText("1. MyGo D3D11 120Hz smoke check") {
+		t.Fatalf("expected numbered tabline when show_tabline = true; texts=%v", tt.Texts())
+	}
+
+	// Inject invalid config.toml (bad statusbar enum on line 12) + invalid theme hex
+	badCfg := `
+language = "en-US"
+theme = "Nordic Smoke"
+preset = "colemak-neui"
+ime_mode = "remember"
+editor = "nvim"
+
+[layout]
+sidebar_width = 260.0
+right_panel_width = 430.0
+terminal_height = 220.0
+statusbar = "bogus-status"
+show_tabline = true
+`
+	if err := os.WriteFile(cfgPath, []byte(badCfg), 0o600); err != nil {
+		t.Fatalf("write bad config.toml: %v", err)
+	}
+	app.ReloadConfigs()
+	tt.Frame()
+
+	// Must show non-modal diagnostic banner AND preserve last known-good snapshot ("Nordic Smoke", "colemak-neui", tabline)
+	if !tt.HasText("Config error at") || !tt.HasText("config.toml:12:") {
+		t.Fatalf("expected diagnostic banner with config.toml:12 coordinates; texts=%v", tt.Texts())
+	}
+	if !tt.HasText("Theme: Nordic Smoke") || !tt.HasText("1. MyGo D3D11 120Hz smoke check") {
+		t.Fatalf("expected last known-good snapshot preserved on failed reload")
+	}
+
+	if err := tt.Click("Open in nvim +12"); err != nil {
+		t.Fatalf("click Open in nvim +12: %v", err)
+	}
+	if openedBin != "nvim" || len(openedArgs) < 2 || openedArgs[0] != "+12" || !strings.HasSuffix(openedArgs[1], "config.toml") {
+		t.Fatalf("unexpected editor command: bin=%q args=%v", openedBin, openedArgs)
+	}
+
+	if err := tt.Click("✕ Dismiss"); err != nil {
+		t.Fatalf("click Dismiss banner: %v", err)
+	}
+	if tt.HasText("Config error at") {
+		t.Fatalf("expected diagnostic banner dismissed")
+	}
+}
+
+func TestRemoteHostsPairingQRCountdownAndSecurityBlockingModal(t *testing.T) {
+	app := gui.New(gui.Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+	})
+	defer app.Close()
+
+	tt := ui.NewTester(app.View, 1380, 860)
+
+	// 1. P1-4: Open Remote Hosts & Pairing QR Modal
+	if err := tt.Click("Remote Hosts (2)"); err != nil {
+		t.Fatalf("click Remote Hosts: %v", err)
+	}
+	if !tt.HasText("Remote Hosts & Zero-Telemetry Pairing") {
+		t.Fatalf("expected Remote Hosts modal; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Generate Pairing Code"); err != nil {
+		t.Fatalf("click Generate Pairing Code: %v", err)
+	}
+	for _, want := range []string{"SKN-", "✓ Direct WSS", "✓ E2EE Relay Fallback", "Expires in 05:00"} {
+		if !tt.HasText(want) {
+			t.Fatalf("pairing modal missing %q; texts=%v", want, tt.Texts())
+		}
+	}
+	// Procedural QR matrix renders with RoleImage
+	var qrFound bool
+	for _, acc := range tt.AccessAll() {
+		if acc.Role == ui.RoleImage && strings.Contains(acc.Name, "SKN-") {
+			qrFound = true
+			break
+		}
+	}
+	if !qrFound {
+		t.Fatalf("expected RoleImage QR code node in accessibility tree")
+	}
+
+	// Advance 5:02 -> pairing code expires and offers Regenerate Pairing Code
+	tt.Advance(5*time.Minute + 2*time.Second)
+	tt.Frame()
+	if !tt.HasText("Pairing code expired") || !tt.HasText("Regenerate Pairing Code") {
+		t.Fatalf("expected expired pairing code state + Regenerate button; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Regenerate Pairing Code"); err != nil {
+		t.Fatalf("click Regenerate Pairing Code: %v", err)
+	}
+	if !tt.HasText("Expires in 05:00") {
+		t.Fatalf("expected regenerated 05:00 pairing countdown; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("✕ Close"); err != nil {
+		t.Fatalf("close remote modal: %v", err)
+	}
+
+	// 2. P1-5: High-Risk Security Blocking Modal (NO "Ignore risk" / bypass button anywhere)
+	expectedFP := "sha256:00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+	actualFP := "sha256:ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100"
+	app.TriggerSecurityMismatch("host-devbox", protocol.NewRPCError(
+		protocol.CodeFingerprintInvalid,
+		protocol.ErrCertFingerprintMismatch,
+		"fingerprint mismatch",
+		map[string]any{
+			"host":     "devbox.tailnet",
+			"expected": expectedFP,
+			"actual":   actualFP,
+		},
+	))
+	tt.Frame()
+
+	for _, want := range []string{
+		"Security Alert: Peer Verification Failed",
+		"devbox.tailnet",
+		"sha256: 0011 2233 4455",
+		"sha256: ffee ddcc bbaa",
+		"Re-enter Pairing Code / Update Host Pin",
+		"Disconnect & Close",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("security blocking modal missing %q; texts=%v", want, tt.Texts())
+		}
+	}
+
+	// Escape must NOT dismiss the High-Risk Security Blocking Modal
+	tt.Key(0, ui.KeyEscape)
+	if !tt.HasText("Security Alert: Peer Verification Failed") {
+		t.Fatal("Escape must never bypass Security Blocking Modal")
+	}
+
+	// Verify NO "Ignore risk" / "Trust anyway" / bypass button exists anywhere in texts
+	for _, txt := range tt.Texts() {
+		lower := strings.ToLower(txt)
+		for _, forbidden := range []string{"ignore", "trust anyway", "proceed anyway", "bypass", "忽略风险", "继续连接"} {
+			if strings.Contains(lower, forbidden) {
+				t.Fatalf("security policy violation: found forbidden bypass text %q", txt)
+			}
+		}
+	}
+
+	if err := tt.Click("Disconnect & Close"); err != nil {
+		t.Fatalf("click Disconnect & Close: %v", err)
+	}
+	if tt.HasText("Security Alert: Peer Verification Failed") {
+		t.Fatal("expected Disconnect & Close to close security modal")
+	}
+}
+
+func TestSyncingApprovalLockoutAndOptimisticRetry(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	replayGate := make(chan struct{})
+	dropNextTurnStart := atomic.Bool{}
+	var retriedClientMsgIDs []string
+	var retriedMu sync.Mutex
+
+	mockSrv := &guiMockSyncServer{
+		replayGate:        replayGate,
+		dropNextTurnStart: &dropNextTurnStart,
+		onTurnStart: func(cmsgID string) {
+			retriedMu.Lock()
+			retriedClientMsgIDs = append(retriedClientMsgIDs, cmsgID)
+			retriedMu.Unlock()
+		},
+	}
+
+	pool := client.NewPool(client.PoolOptions{
+		LocalDialer: mockSrv,
+	})
+	defer pool.Close()
+
+	if err := pool.AddHost(protocol.HostInfo{
+		ID:            "host-sync",
+		Name:          "syncbox",
+		Mode:          protocol.TransportLocal,
+		Address:       "mock://syncbox",
+		ZeroTelemetry: true,
+	}, "tok-sync"); err != nil {
+		t.Fatalf("AddHost: %v", err)
+	}
+
+	// Connect initially at seq 1 with an active session & pending approval
+	mockSrv.initialEvents = true
+	if err := pool.ConnectHost(ctx, "host-sync"); err != nil {
+		t.Fatalf("initial ConnectHost: %v", err)
+	}
+	_, _ = pool.ListProjects(ctx, "host-sync")
+	_, _ = pool.ListSessions(ctx, "host-sync", "proj-sync", false)
+	_, _ = pool.ListApprovals(ctx, "host-sync", "sess-sync")
+
+	// Submit an optimistic turn while dropping turn.start server-side, then disconnect -> reconnect
+	dropNextTurnStart.Store(true)
+	cMsgID, _ := pool.StartTurn(ctx, "host-sync", protocol.StartTurnParams{
+		SessionID: "sess-sync",
+		Prompt:    "Unconfirmed optimistic prompt",
+	}, "cmsg_retry_1")
+	if cMsgID != "cmsg_retry_1" {
+		t.Fatalf("unexpected clientMsgID %q", cMsgID)
+	}
+
+	app := gui.New(gui.Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+		Pool:          pool,
+	})
+	defer app.Close()
+
+	tt := ui.NewTester(app.View, 1380, 860)
+	if !tt.HasText("Unconfirmed optimistic prompt") {
+		t.Fatalf("expected optimistic user bubble immediately; texts=%v", tt.Texts())
+	}
+
+	// Simulate reconnect with server ahead (seq=3) while events.replay blocks on replayGate -> PhaseSyncingSeq
+	_ = pool.DisconnectHost("host-sync")
+	mockSrv.serverSeq.Store(3)
+	mockSrv.blockReplay.Store(true)
+
+	reconnDone := make(chan error, 1)
+	go func() {
+		reconnDone <- pool.ConnectHost(ctx, "host-sync")
+	}()
+
+	// Wait until PhaseSyncingSeq is active
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && !pool.IsSyncing("host-sync") {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !pool.IsSyncing("host-sync") {
+		t.Fatal("expected pool.IsSyncing(host-sync) == true")
+	}
+
+	tt.Frame()
+	if !tt.HasText("↻ Syncing") || !tt.HasText("approvals temporarily locked") {
+		t.Fatalf("expected syncing header pill and approval lockout notice; texts=%v", tt.Texts())
+	}
+	accApprove, ok := tt.AccessByRole(ui.RoleButton, "Approve [y]")
+	if !ok || !accApprove.Disabled {
+		t.Fatalf("expected Approve [y] button Disabled=true during PhaseSyncingSeq, ok=%v acc=%+v", ok, accApprove)
+	}
+	// Pressing 'y' in NORMAL mode must also NOT resolve approval while syncing
+	tt.Type("y")
+	if !tt.HasText("Approve [y]") {
+		t.Fatal("NORMAL mode 'y' must not resolve approval while syncing")
+	}
+
+	// Release replayGate -> reaches PhaseLive; unconfirmed optimistic bubble becomes DeliveryFailed!
+	close(replayGate)
+	if err := <-reconnDone; err != nil {
+		t.Fatalf("reconnect failed: %v", err)
+	}
+	tt.Frame()
+
+	if tt.HasText("approvals temporarily locked") {
+		t.Fatalf("expected approval lockout to clear after PhaseSyncingSeq completes")
+	}
+	if !tt.HasText("! Not delivered · Click to Retry") {
+		t.Fatalf("expected failed optimistic retry CTA after reconnect; texts=%v", tt.Texts())
+	}
+
+	dropNextTurnStart.Store(false)
+	if err := tt.Click("! Not delivered · Click to Retry"); err != nil {
+		t.Fatalf("click retry CTA: %v", err)
+	}
+
+	retryDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(retryDeadline) {
+		retriedMu.Lock()
+		n := len(retriedClientMsgIDs)
+		retriedMu.Unlock()
+		if n >= 2 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	retriedMu.Lock()
+	if len(retriedClientMsgIDs) < 2 || retriedClientMsgIDs[1] != "cmsg_retry_1" {
+		t.Fatalf("expected RetryOptimistic to resend same client_msg_id cmsg_retry_1, got %v", retriedClientMsgIDs)
+	}
+	retriedMu.Unlock()
+}
+
+func TestLiveDaemonServerPoolProjectionAndLinearMergeConflictRecovery(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	repoRoot := initTestGitRepo(t)
+	homeDir := filepath.Join(t.TempDir(), "daemon-home")
+	drv := &guiMockDriver{kind: protocol.HarnessCodex}
+
+	srv, err := daemon.NewServer(ctx, daemon.Config{
+		HomeDir:        homeDir,
+		HostID:         "host-live",
+		HostName:       "livebox",
+		LoopbackListen: "127.0.0.1:0",
+		WriteEndpoint:  true,
+		Drivers:        []adapter.Driver{drv},
+	})
+	if err != nil {
+		t.Fatalf("daemon.NewServer: %v", err)
+	}
+	if err := srv.Start(ctx); err != nil {
+		t.Fatalf("srv.Start: %v", err)
+	}
+	defer func() {
+		shCtx, shCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer shCancel()
+		_ = srv.Shutdown(shCtx)
+	}()
+
+	pool := client.NewPool(client.PoolOptions{HomeDir: homeDir})
+	defer pool.Close()
+
+	hs, err := pool.ConnectLocal(ctx, homeDir, false, nil)
+	if err != nil {
+		t.Fatalf("ConnectLocal: %v", err)
+	}
+
+	proj, err := pool.OpenProject(ctx, hs.Host.ID, repoRoot, "live-proj")
+	if err != nil {
+		t.Fatalf("OpenProject: %v", err)
+	}
+
+	wtDir := filepath.Join(t.TempDir(), "wt-conflict")
+	wt, err := pool.CreateWorktree(ctx, hs.Host.ID, client.CreateWorktreeParams{
+		ProjectID: proj.ID,
+		Name:      "wt-feat",
+		Branch:    "feat/conflict-check",
+		Path:      wtDir,
+	})
+	if err != nil {
+		t.Fatalf("CreateWorktree: %v", err)
+	}
+
+	// Introduce conflicting edits on main and feat/conflict-check for P0-4 conflict recovery test
+	runGitCmd(t, wtDir, "commit", "--allow-empty", "-m", "noop")
+	if err := os.WriteFile(filepath.Join(wtDir, "shared.txt"), []byte("feature-branch-line\n"), 0o644); err != nil {
+		t.Fatalf("write feature shared.txt: %v", err)
+	}
+	runGitCmd(t, wtDir, "add", "shared.txt")
+	runGitCmd(t, wtDir, "commit", "-m", "feat: edit shared.txt")
+
+	if err := os.WriteFile(filepath.Join(repoRoot, "shared.txt"), []byte("main-branch-line\n"), 0o644); err != nil {
+		t.Fatalf("write main shared.txt: %v", err)
+	}
+	runGitCmd(t, repoRoot, "add", "shared.txt")
+	runGitCmd(t, repoRoot, "commit", "-m", "main: conflicting edit shared.txt")
+
+	sess, err := pool.CreateSession(ctx, hs.Host.ID, protocol.CreateSessionParams{
+		ProjectID:  proj.ID,
+		WorktreeID: wt.ID,
+		Title:      "Live daemon E2E thread",
+		Harness:    protocol.HarnessCodex,
+		AccessMode: protocol.AccessAsk,
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	// Also refresh diff stats onto pool so header Commit button is visible
+	if err := os.WriteFile(filepath.Join(wtDir, "note.txt"), []byte("extra line\n"), 0o644); err != nil {
+		t.Fatalf("write note.txt: %v", err)
+	}
+	runGitCmd(t, wtDir, "add", "note.txt")
+	runGitCmd(t, wtDir, "commit", "-m", "feat: add note")
+	// Add unstaged change in worktree so DiffWorktree reports additions
+	if err := os.WriteFile(filepath.Join(wtDir, "note.txt"), []byte("extra line\nworking diff\n"), 0o644); err != nil {
+		t.Fatalf("modify note.txt: %v", err)
+	}
+	_, _ = pool.DiffWorktree(ctx, hs.Host.ID, wt.ID)
+
+	if _, err := pool.StartTurn(ctx, hs.Host.ID, protocol.StartTurnParams{
+		SessionID: sess.ID,
+		Prompt:    "Run live daemon check",
+	}, "cmsg_live_1"); err != nil {
+		t.Fatalf("StartTurn: %v", err)
+	}
+
+	app := gui.New(gui.Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+		Pool:          pool,
+	})
+	defer app.Close()
+
+	tt := ui.NewTester(app.View, 1380, 860)
+
+	// Wait for live session + assistant reply to project onto GUI
+	waitForCondition(t, tt, 5*time.Second, func() bool {
+		return tt.HasText("Live daemon E2E thread") && tt.HasText("live-done: Run live daemon check")
+	}, "live daemon projection in GUI")
+
+	// Test Diff Keep/Revert controls render and execute without errors
+	if !tt.HasText("Keep") || !tt.HasText("Revert") {
+		t.Fatalf("expected Keep/Revert diff controls; texts=%v", tt.Texts())
+	}
+
+	// Trigger Linear Merge on conflicting branch -> P0-4 Linear Merge Conflict Recovery Card!
+	if err := tt.Click("Commit"); err != nil {
+		// Commit button has additions/deletions prefix; find exact label dynamically
+		var commitLbl string
+		for _, txt := range tt.Texts() {
+			if strings.Contains(txt, "Commit") {
+				commitLbl = txt
+				break
+			}
+		}
+		if commitLbl == "" {
+			t.Fatalf("missing Commit button; texts=%v", tt.Texts())
+		}
+		if err := tt.Click(commitLbl); err != nil {
+			t.Fatalf("click commit button %q: %v", commitLbl, err)
+		}
+	}
+	if err := tt.Click("Semantic commit title (e.g. feat(wss): add keepalive)"); err != nil {
+		t.Fatalf("focus commit msg input: %v", err)
+	}
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Type("feat(conflict): attempt squash")
+	if err := tt.Click("Linear Merge"); err != nil {
+		t.Fatalf("click Linear Merge: %v", err)
+	}
+
+	waitForCondition(t, tt, 5*time.Second, func() bool {
+		return tt.HasText("Linear merge conflict on feat/conflict-check") &&
+			tt.HasText("shared.txt") &&
+			tt.HasText("Ask Agent to Resolve in Worktree")
+	}, "linear merge conflict recovery card")
+
+	if err := tt.Click("Ask Agent to Resolve in Worktree"); err != nil {
+		t.Fatalf("click Ask Agent to Resolve in Worktree: %v", err)
+	}
+	waitForCondition(t, tt, 5*time.Second, func() bool {
+		return tt.HasText("Resolve linear squash merge conflicts")
+	}, "conflict resolution prompt sent to active thread")
+}
+
+func TestCapabilitiesGatingAndDiffHunkActions(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	mockSrv := &guiMockSyncServer{
+		restrictedCaps: true,
+	}
+	pool := client.NewPool(client.PoolOptions{LocalDialer: mockSrv})
+	defer pool.Close()
+
+	if err := pool.AddHost(protocol.HostInfo{
+		ID:            "host-caps",
+		Name:          "capsbox",
+		Mode:          protocol.TransportLocal,
+		Address:       "mock://capsbox",
+		ZeroTelemetry: true,
+	}, "tok"); err != nil {
+		t.Fatalf("AddHost: %v", err)
+	}
+	if err := pool.ConnectHost(ctx, "host-caps"); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+	_, _ = pool.ListProjects(ctx, "host-caps")
+	_, _ = pool.ListSessions(ctx, "host-caps", "proj-sync", false)
+
+	app := gui.New(gui.Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+		Pool:          pool,
+	})
+	defer app.Close()
+
+	tt := ui.NewTester(app.View, 1380, 860)
+
+	if accFork, ok := tt.AccessByRole(ui.RoleButton, "Fork"); !ok || !accFork.Disabled {
+		t.Fatalf("expected Fork button Disabled=true when CanFork=false, ok=%v acc=%+v", ok, accFork)
+	}
+	// Verify headless Diff Keep/Revert works cleanly too
+	app2 := gui.New(gui.Options{Headless: true, InitialLocale: "en-US"})
+	defer app2.Close()
+	tt2 := ui.NewTester(app2.View, 1380, 860)
+	if err := tt2.Click("Keep"); err != nil {
+		t.Fatalf("click Diff Keep: %v", err)
+	}
+}
+
+// -----------------------------------------------------------------------------
+// Test Helpers for Live Daemon, Git Conflict & Syncing Mock Stream
+// -----------------------------------------------------------------------------
+
+func waitForCondition(t *testing.T, tt *ui.Tester, timeout time.Duration, pred func() bool, desc string) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if pred() {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s; texts=%v", desc, tt.Texts())
+}
+
+func initTestGitRepo(t *testing.T) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "repo")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("mkdir repo: %v", err)
+	}
+	runGitCmd(t, dir, "init", "-b", "main")
+	runGitCmd(t, dir, "config", "user.email", "skein@example.com")
+	runGitCmd(t, dir, "config", "user.name", "Skein Test")
+	if err := os.WriteFile(filepath.Join(dir, "shared.txt"), []byte("base\n"), 0o644); err != nil {
+		t.Fatalf("write base shared.txt: %v", err)
+	}
+	runGitCmd(t, dir, "add", "shared.txt")
+	runGitCmd(t, dir, "commit", "-m", "chore: initial commit")
+	return dir
+}
+
+func runGitCmd(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+	}
+}
+
+type guiMockDriver struct {
+	kind protocol.HarnessKind
+}
+
+func (d *guiMockDriver) Kind() protocol.HarnessKind { return d.kind }
+func (d *guiMockDriver) Probe(context.Context) (protocol.HarnessInfo, error) {
+	return protocol.HarnessInfo{
+		Kind:        d.kind,
+		DisplayName: "Mock Codex",
+		Available:   true,
+		Capabilities: protocol.Capabilities{
+			CanSteer:            true,
+			CanFork:             true,
+			CanResume:           true,
+			SupportsThinking:    true,
+			SupportsApprovals:   true,
+			SupportsModelSwitch: true,
+			SupportsCancel:      true,
+		},
+	}, nil
+}
+
+func (d *guiMockDriver) StartSession(_ context.Context, cfg adapter.SessionConfig) (adapter.SessionHandle, error) {
+	return &guiMockHandle{kind: d.kind, cfg: cfg}, nil
+}
+
+type guiMockHandle struct {
+	kind protocol.HarnessKind
+	cfg  adapter.SessionConfig
+}
+
+func (h *guiMockHandle) Kind() protocol.HarnessKind { return h.kind }
+func (h *guiMockHandle) Capabilities() protocol.Capabilities {
+	return protocol.Capabilities{
+		CanSteer:            true,
+		CanFork:             true,
+		CanResume:           true,
+		SupportsThinking:    true,
+		SupportsApprovals:   true,
+		SupportsModelSwitch: true,
+		SupportsCancel:      true,
+	}
+}
+func (h *guiMockHandle) StartTurn(ctx context.Context, req adapter.TurnRequest) error {
+	go func() {
+		_ = h.cfg.Sink.Emit(ctx, protocol.EventMessageCompleted, req.TurnID, protocol.MessageCompletedPayload{
+			MessageID: "m_" + req.TurnID,
+			Role:      protocol.RoleAssistant,
+			Content:   "live-done: " + req.Prompt,
+		})
+		_ = h.cfg.Sink.Emit(ctx, protocol.EventTurnCompleted, req.TurnID, protocol.TurnCompletedPayload{
+			TurnID:     req.TurnID,
+			StopReason: "end_turn",
+		})
+	}()
+	return nil
+}
+func (h *guiMockHandle) SteerTurn(context.Context, adapter.SteerRequest) error { return nil }
+func (h *guiMockHandle) CancelTurn(context.Context, string) error              { return nil }
+func (h *guiMockHandle) SetModel(context.Context, string) error                { return nil }
+func (h *guiMockHandle) SetAccessMode(context.Context, protocol.AccessMode) error {
+	return nil
+}
+func (h *guiMockHandle) Close() error { return nil }
+
+type guiMockSyncServer struct {
+	initialEvents     bool
+	restrictedCaps    bool
+	replayGate        chan struct{}
+	blockReplay       atomic.Bool
+	serverSeq         atomic.Uint64
+	dropNextTurnStart *atomic.Bool
+	onTurnStart       func(clientMsgID string)
+}
+
+func (m *guiMockSyncServer) Mode() protocol.TransportMode { return protocol.TransportLocal }
+
+func (m *guiMockSyncServer) Dial(_ context.Context, _ transport.EndpointConfig) (transport.Stream, error) {
+	c2sR, c2sW := io.Pipe()
+	s2cR, s2cW := io.Pipe()
+	cli := &pipeJSONStream{r: s2cR, w: c2sW}
+	srv := &pipeJSONStream{r: c2sR, w: s2cW}
+	go m.serve(srv)
+	return cli, nil
+}
+
+func (m *guiMockSyncServer) serve(s *pipeJSONStream) {
+	defer s.Close()
+	for {
+		raw, err := s.ReadFrame(context.Background())
+		if err != nil {
+			return
+		}
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		if err := json.Unmarshal(raw, &req); err != nil {
+			continue
+		}
+		sendOK := func(res any) {
+			resp, _ := json.Marshal(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result":  res,
+			})
+			_ = s.WriteFrame(context.Background(), resp)
+		}
+		switch req.Method {
+		case protocol.MethodAuthHandshake:
+			seq := m.serverSeq.Load()
+			if seq == 0 {
+				seq = 1
+				m.serverSeq.Store(1)
+			}
+			sendOK(protocol.AuthHandshakeResponse{
+				HostID:        "host-sync",
+				HostName:      "syncbox",
+				DaemonVersion: "0.1.0",
+				SchemaVersion: protocol.SchemaVersion,
+				CurrentSeq:    seq,
+				ZeroTelemetry: true,
+			})
+		case protocol.MethodEventsReplay:
+			if m.blockReplay.Load() && m.replayGate != nil {
+				<-m.replayGate
+			}
+			sendOK(protocol.ReplayEventsResult{
+				Events:     nil,
+				CurrentSeq: m.serverSeq.Load(),
+				HasMore:    false,
+			})
+		case protocol.MethodEventsSubscribe:
+			sendOK(map[string]any{"subscribed": true})
+		case protocol.MethodProjectList:
+			sendOK([]protocol.Project{{ID: "proj-sync", HostID: "host-sync", Name: "syncproj", DefaultBranch: "main"}})
+		case protocol.MethodSessionList:
+			caps := protocol.Capabilities{
+				CanSteer:            !m.restrictedCaps,
+				CanFork:             !m.restrictedCaps,
+				SupportsApprovals:   true,
+				SupportsModelSwitch: !m.restrictedCaps,
+				SupportsCancel:      !m.restrictedCaps,
+			}
+			sendOK([]protocol.Session{{
+				ID:           "sess-sync",
+				ProjectID:    "proj-sync",
+				HostID:       "host-sync",
+				Title:        "Sync Lockout Session",
+				Harness:      protocol.HarnessCodex,
+				AccessMode:   protocol.AccessAsk,
+				Status:       protocol.SessionWaitingApproval,
+				Capabilities: caps,
+			}})
+		case protocol.MethodApprovalList:
+			sendOK([]protocol.ApprovalRequest{{
+				ApprovalID: "appr-sync-1",
+				SessionID:  "sess-sync",
+				Kind:       protocol.ApprovalCommand,
+				Command:    "rm -rf /tmp/stale",
+				Options:    []protocol.ApprovalDecision{protocol.DecisionApproveOnce, protocol.DecisionApproveSession, protocol.DecisionDeny},
+			}})
+		case protocol.MethodTurnStart:
+			var p struct {
+				ClientMsgID string `json:"client_msg_id"`
+			}
+			_ = json.Unmarshal(req.Params, &p)
+			if m.onTurnStart != nil {
+				m.onTurnStart(p.ClientMsgID)
+			}
+			if m.dropNextTurnStart != nil && m.dropNextTurnStart.Load() {
+				// Simulate silent transport drop without sending response or closing stream cleanly
+				_ = s.Close()
+				return
+			}
+			sendOK(map[string]any{"turn_id": "turn-1"})
+		default:
+			sendOK(map[string]any{})
+		}
+	}
+}
+
+type pipeJSONStream struct {
+	r   *io.PipeReader
+	w   *io.PipeWriter
+	mu  sync.Mutex
+	dec *json.Decoder
+}
+
+func (p *pipeJSONStream) Mode() protocol.TransportMode { return protocol.TransportLocal }
+
+func (p *pipeJSONStream) ReadFrame(context.Context) ([]byte, error) {
+	if p.dec == nil {
+		p.dec = json.NewDecoder(p.r)
+	}
+	var raw json.RawMessage
+	if err := p.dec.Decode(&raw); err != nil {
+		return nil, err
+	}
+	return raw, nil
+}
+
+func (p *pipeJSONStream) WriteFrame(_ context.Context, frame []byte) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	_, err := p.w.Write(append(append([]byte(nil), frame...), '\n'))
+	return err
+}
+
+func (p *pipeJSONStream) Close() error {
+	_ = p.r.Close()
+	return p.w.Close()
+}
+

@@ -2,6 +2,7 @@ package gui
 
 import (
 	"fmt"
+	"path/filepath"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/xinghe98/skein/internal/vim"
@@ -44,6 +45,13 @@ func (app *App) renderSidebar(c *ui.Context, spec ThemeSpec) {
 						Radius(6)
 					ui.Text(c, "skein").FontSize(14).Bold()
 					ui.Spacer(c)
+					if ui.Button(c.Key("btn-open-picker"), "<C-p>").
+						Label(m.SidebarPickerButton()).
+						KeepFocus().
+						Padding(3, 6).
+						Clicked() {
+						_ = reg.Execute(vim.ActionPickerOpen, nil)
+					}
 					if ui.Button(c.Key("btn-collapse-sidebar"), "◧").
 						Label(m.HeaderToggleSidebar()).
 						KeepFocus().
@@ -104,7 +112,24 @@ func (app *App) renderSidebar(c *ui.Context, spec ThemeSpec) {
 				BorderWidth(1, 0, 0, 0).
 				BorderColor(t.Border).
 				Children(func() {
-					ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+					remoteRow := ui.Row(c.Key("btn-remote-hosts")).
+						Role(ui.RoleButton).
+						Label(m.SidebarRemoteHosts(app.remoteHostCount())).
+						Focusable().
+						TabStop(false).
+						FillWidth().
+						AlignItems(ui.Center).
+						Gap(6).
+						Padding(3, 4).
+						Radius(6).
+						Cursor(ui.CursorPointer)
+					if remoteRow.Hovered() {
+						remoteRow.Background(t.Surface)
+					}
+					if remoteRow.Clicked() {
+						_ = reg.Execute(actionRemoteHostsOpen, nil)
+					}
+					remoteRow.Children(func() {
 						ui.Text(c, "◎ "+m.SidebarRemoteHosts(app.remoteHostCount())).
 							FontSize(12).
 							TextColor(t.TextMuted).
@@ -117,9 +142,30 @@ func (app *App) renderSidebar(c *ui.Context, spec ThemeSpec) {
 							Padding(2, 6).
 							Radius(999)
 					})
-					ui.Text(c, "⚙ "+m.SidebarSettings()).
-						FontSize(12).
-						TextColor(t.TextMuted)
+					settingsRow := ui.Row(c.Key("btn-sidebar-settings")).
+						Role(ui.RoleButton).
+						Label(m.SidebarSettings()).
+						Focusable().
+						TabStop(false).
+						FillWidth().
+						Padding(3, 4).
+						Radius(6).
+						Cursor(ui.CursorPointer)
+					if settingsRow.Hovered() {
+						settingsRow.Background(t.Surface)
+					}
+					if settingsRow.Clicked() {
+						cfgFile := "config.toml"
+						if app.homeDir != "" {
+							cfgFile = filepath.Join(app.homeDir, "config.toml")
+						}
+						_ = app.OpenInEditor(cfgFile, 1)
+					}
+					settingsRow.Children(func() {
+						ui.Text(c, "⚙ "+m.SidebarSettings()).
+							FontSize(12).
+							TextColor(t.TextMuted)
+					})
 				})
 		})
 }
@@ -197,10 +243,16 @@ func (app *App) renderProjectGroup(c *ui.Context, spec ThemeSpec, projIdx int, p
 			row.Children(func() {
 				dot, dotColor := threadStatusGlyph(spec, th)
 				ui.Text(c, dot).FontSize(12).Bold().TextColor(dotColor)
-				ui.Text(c, th.Title).
-					FontSize(13).
-					SingleLine().
-					Grow(1)
+				if app.isFlashActive() && app.vim.FlashQuery() != "" {
+					ui.Box(c).Grow(1).MinWidth(0).Children(func() {
+						app.renderFlashTextLine(c, spec, "thread:"+th.ID, th.Title, 13, t.Text, false)
+					})
+				} else {
+					ui.Text(c, th.Title).
+						FontSize(13).
+						SingleLine().
+						Grow(1)
+				}
 				if th.Additions > 0 {
 					ui.Text(c, fmt.Sprintf("+%d", th.Additions)).
 						FontSize(11).

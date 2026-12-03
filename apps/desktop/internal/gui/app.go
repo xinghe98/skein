@@ -4,9 +4,12 @@
 package gui
 
 import (
+	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -16,6 +19,9 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
 	"github.com/xinghe98/skein/apps/desktop/locales"
+	"github.com/xinghe98/skein/internal/client"
+	"github.com/xinghe98/skein/internal/config"
+	"github.com/xinghe98/skein/internal/transport/pairmodel"
 	"github.com/xinghe98/skein/internal/vim"
 	"github.com/xinghe98/skein/pkg/protocol"
 )
@@ -24,19 +30,83 @@ const (
 	rightTabDiff  = 0
 	rightTabFiles = 1
 	rightTabPlan  = 2
+
+	actionRemoteHostsOpen = "remote.hosts_open"
+	actionOpenInEditor    = "editor.open"
+	actionForkSession     = "session.fork"
 )
 
 // Options configures an App instance for either a real OS window or headless ui.Tester.
 type Options struct {
-	Window        *mygo.Window
-	Headless      bool
-	InitialLocale string
+	Window           *mygo.Window
+	Headless         bool
+	InitialLocale    string
+	Pool             *client.Pool
+	ConfigMgr        *config.Manager
+	HomeDir          string
+	AutoConnectLocal bool
+	EditorLauncher   func(bin string, args []string) error
 }
 
 // App holds thin presentation state for the T3 Code desktop shell.
 type App struct {
 	win      *mygo.Window
 	headless bool
+
+	// Config, home dir, and live client pool integration
+	configMgr        *config.Manager
+	homeDir          string
+	pool             *client.Pool
+	poolUnsub        func()
+	autoConnectLocal bool
+
+	bgCtx    context.Context
+	bgCancel context.CancelFunc
+	bgWG     sync.WaitGroup
+
+	poolMu             sync.Mutex
+	poolDirty          atomic.Bool
+	poolEverSynced     bool
+	usingLivePool      bool
+	localConnectErr    string
+	hosts              []client.HostState
+	hostMap            map[string]client.HostState
+	lastSyncedPatch    string
+	lastSyncedThreadID string
+	thoughtExpanded    map[string]bool
+
+	pendingMergeResult      *mergeActionOutcome
+	mergeConflict           *mergeConflictState
+	mergeErrText            string
+	pendingPairedClients    []pairmodel.PairedClient
+	hasPendingPairedClients bool
+	pendingPairBundle       *protocol.PairingBundle
+	pendingPairBundleErr    string
+	hasPendingPairBundle    bool
+
+	pairedClients    []pairmodel.PairedClient
+	activePairBundle *protocol.PairingBundle
+	activePairQR     *qrMatrix
+	pairBundleErr    string
+	previewPairSeq   int
+
+	remoteModalOpen    bool
+	remoteModalWasOpen bool
+	remoteModalErr     string
+	bundleJSONDraft    string
+	bundleInputHandle  ui.Handle
+
+	securityAlert   *securityAlertState
+	dismissedSecSig string
+
+	diagnostics      []DiagnosticItem
+	diagDismissed    bool
+	pendingThemeName string
+	statusbarStyle   string
+	showTabline      bool
+	imeMode          string
+	editorCmd        string
+	editorLauncher   func(bin string, args []string) error
 
 	// Layout & chrome state
 	sidebarOpen     bool
@@ -48,9 +118,10 @@ type App struct {
 	terminalHeight  float32
 
 	// Theme & i18n state
-	themes         []ThemeSpec
-	themeIdx       int
-	localeOverride string
+	themes             []ThemeSpec
+	themeIdx           int
+	localeOverride     string
+	localePinnedByUser bool
 
 	// Modal & ActionRegistry engine (zero UI dependency)
 	vim *vim.Engine
@@ -68,6 +139,25 @@ type App struct {
 	searchWasFocused      bool
 	commitInputWasFocused bool
 	titleEditActive       bool
+
+	// Flash, which-key, Picker & Command Bar overlays
+	flashActive         bool
+	forceWhichKey       bool
+	whichKeyMu          sync.Mutex
+	whichKeyTimer       *time.Timer
+	lastFrameNow        time.Time
+	pickerOpen          bool
+	pickerWasOpen       bool
+	pickerCategory      string
+	pickerQuery         string
+	pickerIdx           int
+	pickerFocusPending  bool
+	pickerInputHandle   ui.Handle
+	commandOpen         bool
+	commandDraft        string
+	commandErr          string
+	commandFocusPending bool
+	commandHandle       ui.Handle
 
 	// Projected workspace/session view state
 	sidebarQuery      string
@@ -98,6 +188,7 @@ type App struct {
 
 	// Bottom Ghostty PTY drawer state
 	term              *terminal.Terminal
+	remotePTY         *client.PTYConn
 	termErr           string
 	ptyEscMu          sync.Mutex
 	ptyEscTimer       *time.Timer
@@ -118,36 +209,60 @@ func New(opts Options) *App {
 
 	reg := vim.NewActionRegistry()
 	eng := vim.NewEngine(reg)
+	bgCtx, bgCancel := context.WithCancel(context.Background())
+
+	homeDir := strings.TrimSpace(opts.HomeDir)
+	if homeDir == "" && opts.ConfigMgr != nil {
+		if snap := opts.ConfigMgr.Current(); snap != nil {
+			homeDir = snap.HomeDir
+		}
+	}
 
 	app := &App{
-		win:             opts.Window,
-		headless:        opts.Headless,
-		sidebarOpen:     true,
-		sidebarWidth:    248,
-		rightPanelOpen:  true,
-		rightPanelWidth: 440,
-		rightTab:        rightTabDiff,
-		terminalOpen:    false,
-		terminalHeight:  210,
-		themes:          BuiltinThemes(),
-		themeIdx:        0,
-		localeOverride:  opts.InitialLocale,
-		vim:             eng,
-		noteHandles:     make(map[int]ui.Handle),
-		noteWasFocused:  make(map[int]bool),
-		focusedMsgIdx:   -1,
-		commitStrategy:  "squash",
-		projects:        projects,
-		diffFiles:       diffFiles,
-		parsedPatches:   patches,
-		activeFileIdx:   0,
-		planSteps:       planSteps,
-		nextMsgID:       100,
-		nextNoteID:      1,
+		win:              opts.Window,
+		headless:         opts.Headless,
+		configMgr:        opts.ConfigMgr,
+		homeDir:          homeDir,
+		pool:             opts.Pool,
+		autoConnectLocal: opts.AutoConnectLocal,
+		bgCtx:            bgCtx,
+		bgCancel:         bgCancel,
+		hostMap:          make(map[string]client.HostState),
+		thoughtExpanded:  make(map[string]bool),
+		statusbarStyle:   "minimal",
+		imeMode:          "remember",
+		editorCmd:        "nvim",
+		editorLauncher:   opts.EditorLauncher,
+		sidebarOpen:      true,
+		sidebarWidth:     248,
+		rightPanelOpen:   true,
+		rightPanelWidth:  440,
+		rightTab:         rightTabDiff,
+		terminalOpen:     false,
+		terminalHeight:   210,
+		themes:           BuiltinThemes(),
+		themeIdx:         0,
+		localeOverride:   opts.InitialLocale,
+		vim:              eng,
+		noteHandles:      make(map[int]ui.Handle),
+		noteWasFocused:   make(map[int]bool),
+		focusedMsgIdx:    -1,
+		commitStrategy:   "squash",
+		projects:         projects,
+		diffFiles:        diffFiles,
+		parsedPatches:    patches,
+		activeFileIdx:    0,
+		planSteps:        planSteps,
+		nextMsgID:        100,
+		nextNoteID:       1,
 		mdOpts: markdown.Options{
 			Reveal: &markdown.Reveal{Unit: markdown.ByWord},
 		},
 	}
+	if opts.InitialLocale != "" {
+		app.localePinnedByUser = true
+	}
+
 	app.rebuildFlatThreads()
 	if len(app.flatThreads) > 1 {
 		app.activeIdx = 1 // Default to api-srv / SSH keepalive & Ed25519 pinning
@@ -158,35 +273,92 @@ func New(opts Options) *App {
 	}
 	app.initDiffView()
 	app.registerActions()
+
+	if app.configMgr != nil || app.homeDir != "" {
+		app.ReloadConfigs()
+	}
+
+	if app.pool != nil {
+		app.poolUnsub = app.pool.Subscribe(func() {
+			app.poolDirty.Store(true)
+			if app.win != nil {
+				app.win.Invalidate()
+			}
+		})
+		app.syncFromPool()
+		if app.autoConnectLocal {
+			app.startLocalAutoConnect()
+		}
+	}
+
 	return app
+}
+
+// SetEditorLauncher overrides the external $EDITOR command launcher (useful for testing).
+func (app *App) SetEditorLauncher(fn func(bin string, args []string) error) {
+	app.editorLauncher = fn
 }
 
 // BindWindow attaches a live *mygo.Window after creation and updates window title on locale shifts.
 func (app *App) BindWindow(win *mygo.Window) {
 	app.win = win
 	if win != nil {
+		if app.currentTheme().Dark {
+			mygo.Theme.SetSource(mygo.ThemeDark)
+		} else {
+			mygo.Theme.SetSource(mygo.ThemeLight)
+		}
+		if app.localeOverride != "" {
+			mygo.App.SetLocale(app.localeOverride)
+		}
 		win.SetTitle(app.msgs().AppTitle())
 	}
 }
 
-// Close releases optional native resources such as the Ghostty PTY session.
+// Close releases optional native resources such as the Ghostty PTY session and background workers.
 func (app *App) Close() {
 	app.cancelPTYEscapeTimer()
+	app.cancelWhichKeyTimer()
+	if app.poolUnsub != nil {
+		app.poolUnsub()
+		app.poolUnsub = nil
+	}
+	if app.bgCancel != nil {
+		app.bgCancel()
+	}
 	if app.term != nil {
 		app.term.Close()
 		app.term = nil
 	}
+	app.remotePTY = nil
+	app.bgWG.Wait()
 }
 
 func (app *App) returnToNormalFocus(ctx vim.Context) {
 	app.cancelPTYEscapeTimer()
+	app.cancelWhichKeyTimer()
 	app.titleEditActive = false
+	app.flashActive = false
+	if app.imeMode == "off_on_normal" {
+		if targetID := app.vim.ActiveTarget(); targetID != "" {
+			app.vim.SetSessionIME(targetID, false)
+		}
+	}
 	app.vim.SetMode(vim.ModeNormal)
 	app.vim.SetContext(ctx)
 	app.modalRootHandle.Focus()
 }
 
 func (app *App) remoteHostCount() int {
+	if len(app.hosts) > 0 {
+		count := 0
+		for _, hs := range app.hosts {
+			if hs.Host.Mode != protocol.TransportLocal {
+				count++
+			}
+		}
+		return count
+	}
 	seen := make(map[string]struct{})
 	for _, pg := range app.projects {
 		if pg.HostCapsule == "" || pg.HostCapsule == "local" {
@@ -269,6 +441,23 @@ func (app *App) initDiffView() {
 		}
 		app.renderDiffNoteCard(c, noteID)
 	}
+	app.diffState.RenderHunkActions = func(c *ui.Context, bar ui.Element, a *editor.DiffHunkActions) {
+		t := c.Theme()
+		m := app.msgs()
+		bar.Row().Gap(t.Space(1))
+		bar.Children(func() {
+			if ui.Button(c.Key(fmt.Sprintf("hunk-revert-%d", a.Index)), m.DiffRevertHunk()).
+				Padding(1, 6).
+				Clicked() {
+				app.revertDiffHunk(a.Index)
+			}
+			if ui.Button(c.Key(fmt.Sprintf("hunk-keep-%d", a.Index)), m.DiffKeepHunk()).
+				Padding(1, 6).
+				Clicked() {
+				app.applyDiffHunk(a.Index)
+			}
+		})
+	}
 	app.diffNotes = append(app.diffNotes, diffNote{
 		ID:      app.nextNoteID,
 		FileIdx: 0,
@@ -286,18 +475,18 @@ func (app *App) selectDiffFile(idx int) {
 	}
 	idx = max(0, min(idx, len(app.parsedPatches)-1))
 	app.activeFileIdx = idx
-	if idx < len(sampleDiffSources) {
+	if !app.usingLivePool && idx < len(sampleDiffSources) {
 		src := sampleDiffSources[idx]
 		if err := app.diffState.SetPatchFiles(app.parsedPatches[idx], src.Old, src.New); err != nil {
 			app.diffState.SetPatch(app.parsedPatches[idx])
 		}
+		if app.diffState.Old != nil {
+			lang := editor.LanguageFor(src.Path)
+			app.diffState.Old.SetLanguage(lang)
+			app.diffState.New.SetLanguage(lang)
+		}
 	} else {
 		app.diffState.SetPatch(app.parsedPatches[idx])
-	}
-	if app.diffState.Old != nil && idx < len(sampleDiffSources) {
-		lang := editor.LanguageFor(sampleDiffSources[idx].Path)
-		app.diffState.Old.SetLanguage(lang)
-		app.diffState.New.SetLanguage(lang)
 	}
 	app.syncDiffAnnotations()
 }
@@ -333,6 +522,116 @@ func (app *App) addInlineNote(side editor.DiffSide, line int) {
 	app.syncDiffAnnotations()
 }
 
+func (app *App) sendAllDiffNotes() {
+	if len(app.diffNotes) == 0 {
+		return
+	}
+	notes := append([]diffNote(nil), app.diffNotes...)
+	th := app.activeThread()
+	if th != nil && app.pool != nil && app.hasLivePoolHost(th.HostID) {
+		anns := make([]protocol.InlineAnnotation, 0, len(notes))
+		for _, n := range notes {
+			fp := "file"
+			if n.FileIdx >= 0 && n.FileIdx < len(app.diffFiles) {
+				fp = app.diffFiles[n.FileIdx].Path
+			}
+			sideStr := "new"
+			if n.Side == editor.DiffOld {
+				sideStr = "old"
+			}
+			anns = append(anns, protocol.InlineAnnotation{
+				ID:        fmt.Sprintf("note-%d", n.ID),
+				FilePath:  fp,
+				Side:      sideStr,
+				Line:      n.Line + 1,
+				Comment:   n.Text,
+				CreatedAt: time.Now().UTC(),
+			})
+		}
+		hostID := app.resolvePoolHostID(th.HostID)
+		sessID := th.ID
+		app.bgWG.Add(1)
+		go func() {
+			defer app.bgWG.Done()
+			ctx, cancel := context.WithTimeout(app.bgCtx, 8*time.Second)
+			defer cancel()
+			_ = app.pool.SubmitAnnotations(ctx, hostID, protocol.SubmitAnnotationsParams{
+				SessionID:   sessID,
+				Annotations: anns,
+			})
+			app.poolDirty.Store(true)
+			if app.win != nil {
+				app.win.Invalidate()
+			}
+		}()
+		app.diffNotes = nil
+		app.syncDiffAnnotations()
+		return
+	}
+	for _, n := range notes {
+		app.sendAnnotationToAgent(n)
+	}
+}
+
+func (app *App) applyDiffHunk(hunkIdx int) {
+	app.handleDiffHunkAction(hunkIdx, false)
+}
+
+func (app *App) revertDiffHunk(hunkIdx int) {
+	app.handleDiffHunkAction(hunkIdx, true)
+}
+
+func (app *App) handleDiffHunkAction(hunkIdx int, revert bool) {
+	if app.diffState == nil {
+		return
+	}
+	var patchText string
+	if app.activeFileIdx >= 0 && app.activeFileIdx < len(app.parsedPatches) {
+		fp := app.parsedPatches[app.activeFileIdx]
+		if hunkIdx >= 0 && hunkIdx < len(fp.Hunks) {
+			single := editor.FilePatch{
+				OldName: fp.OldName,
+				NewName: fp.NewName,
+				Hunks:   []editor.PatchHunk{fp.Hunks[hunkIdx]},
+			}
+			patchText = editor.FormatPatch([]editor.FilePatch{single})
+		} else {
+			patchText = editor.FormatPatch([]editor.FilePatch{fp})
+		}
+	}
+
+	hunks := app.diffState.Hunks()
+	if hunkIdx >= 0 && hunkIdx < len(hunks) {
+		if revert {
+			app.diffState.Revert(hunkIdx)
+		} else {
+			app.diffState.Accept(hunkIdx)
+		}
+	}
+
+	th := app.activeThread()
+	if th != nil && app.pool != nil && th.WorktreeID != "" && patchText != "" && app.hasLivePoolHost(th.HostID) {
+		hostID := app.resolvePoolHostID(th.HostID)
+		wtID := th.WorktreeID
+		app.bgWG.Add(1)
+		go func() {
+			defer app.bgWG.Done()
+			ctx, cancel := context.WithTimeout(app.bgCtx, 8*time.Second)
+			defer cancel()
+			if revert {
+				_ = app.pool.RevertHunk(ctx, hostID, wtID, patchText)
+			} else {
+				_ = app.pool.ApplyHunk(ctx, hostID, wtID, patchText)
+			}
+			_, _ = app.pool.DiffWorktree(ctx, hostID, wtID)
+			app.poolDirty.Store(true)
+			if app.win != nil {
+				app.win.Invalidate()
+			}
+		}()
+	}
+}
+
 func (app *App) moveNav(delta int) {
 	switch app.vim.Context() {
 	case vim.CtxDiff:
@@ -356,6 +655,53 @@ func (app *App) moveNav(delta int) {
 			if th := app.activeThread(); th != nil {
 				app.activeThreadID = th.ID
 				app.vim.SetActiveTarget(th.ID)
+				app.syncActiveThreadPanels(th, app.poolSnapshotOrEmpty())
+			}
+		}
+	}
+}
+
+func (app *App) jumpNavExtreme(top bool, count int) {
+	switch app.vim.Context() {
+	case vim.CtxDiff:
+		if len(app.diffFiles) > 0 {
+			idx := 0
+			if !top {
+				idx = len(app.diffFiles) - 1
+			}
+			if count > 0 {
+				idx = max(0, min(len(app.diffFiles)-1, count-1))
+			}
+			app.selectDiffFile(idx)
+		}
+	case vim.CtxTimeline:
+		th := app.activeThread()
+		if th != nil && len(th.Messages) > 0 {
+			idx := 0
+			if !top {
+				idx = len(th.Messages) - 1
+			}
+			if count > 0 {
+				idx = max(0, min(len(th.Messages)-1, count-1))
+			}
+			app.focusedMsgIdx = idx
+			app.timelineList.ScrollIntoView(idx)
+		}
+	default:
+		if len(app.flatThreads) > 0 {
+			idx := 0
+			if !top {
+				idx = len(app.flatThreads) - 1
+			}
+			if count > 0 {
+				idx = max(0, min(len(app.flatThreads)-1, count-1))
+			}
+			app.activeIdx = idx
+			app.focusedMsgIdx = -1
+			if th := app.activeThread(); th != nil {
+				app.activeThreadID = th.ID
+				app.vim.SetActiveTarget(th.ID)
+				app.syncActiveThreadPanels(th, app.poolSnapshotOrEmpty())
 			}
 		}
 	}
@@ -370,15 +716,36 @@ func (app *App) toggleActiveThoughtFold() {
 		msg := th.Messages[app.focusedMsgIdx]
 		if msg.ThoughtText != "" {
 			msg.ThoughtOpen = !msg.ThoughtOpen
+			if msg.MsgKey != "" {
+				app.thoughtExpanded[msg.MsgKey] = msg.ThoughtOpen
+			}
 			return
 		}
 	}
 	for i := len(th.Messages) - 1; i >= 0; i-- {
 		if th.Messages[i].ThoughtText != "" {
 			th.Messages[i].ThoughtOpen = !th.Messages[i].ThoughtOpen
+			if th.Messages[i].MsgKey != "" {
+				app.thoughtExpanded[th.Messages[i].MsgKey] = th.Messages[i].ThoughtOpen
+			}
 			return
 		}
 	}
+}
+
+func parseCountArg(args map[string]string) int {
+	if args == nil {
+		return 1
+	}
+	raw, ok := args["count"]
+	if !ok || raw == "" {
+		return 1
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n <= 0 {
+		return 1
+	}
+	return n
 }
 
 func (app *App) registerActions() {
@@ -401,27 +768,67 @@ func (app *App) registerActions() {
 		case vim.CtxSidebar, vim.CtxDiff, vim.CtxTimeline:
 			ctx = app.vim.Context()
 		}
+		app.pickerOpen = false
+		app.commandOpen = false
+		app.remoteModalOpen = false
 		app.returnToNormalFocus(ctx)
 		return nil
 	})
 
-	reg.Register(vim.ActionNavDown, "Select next item in active context", func(map[string]string) error {
-		app.moveNav(1)
+	reg.Register(vim.ActionModeTerminal, "Focus Ghostty PTY drawer", func(map[string]string) error {
+		app.toggleTerminal(true)
 		return nil
 	})
 
-	reg.Register(vim.ActionNavUp, "Select previous item in active context", func(map[string]string) error {
-		app.moveNav(-1)
+	reg.Register(vim.ActionNavDown, "Select next item in active context", func(args map[string]string) error {
+		app.moveNav(parseCountArg(args))
 		return nil
 	})
 
-	reg.Register(vim.ActionNavDownFast, "Jump 5 items down in active context", func(map[string]string) error {
-		app.moveNav(5)
+	reg.Register(vim.ActionNavUp, "Select previous item in active context", func(args map[string]string) error {
+		app.moveNav(-parseCountArg(args))
 		return nil
 	})
 
-	reg.Register(vim.ActionNavUpFast, "Jump 5 items up in active context", func(map[string]string) error {
-		app.moveNav(-5)
+	reg.Register(vim.ActionNavDownFast, "Jump 5 items down in active context", func(args map[string]string) error {
+		app.moveNav(5 * parseCountArg(args))
+		return nil
+	})
+
+	reg.Register(vim.ActionNavUpFast, "Jump 5 items up in active context", func(args map[string]string) error {
+		app.moveNav(-5 * parseCountArg(args))
+		return nil
+	})
+
+	reg.Register(vim.ActionNavLineStart, "Jump to start of line or first pane item", func(map[string]string) error {
+		app.jumpNavExtreme(true, 0)
+		return nil
+	})
+
+	reg.Register(vim.ActionNavLineEnd, "Jump to end of line or last pane item", func(map[string]string) error {
+		app.jumpNavExtreme(false, 0)
+		return nil
+	})
+
+	reg.Register(vim.ActionNavTop, "Jump to top item", func(args map[string]string) error {
+		c := 0
+		if args != nil && args["count"] != "" {
+			if parsed, err := strconv.Atoi(args["count"]); err == nil && parsed > 1 {
+				c = parsed
+			}
+		}
+		app.jumpNavExtreme(true, c)
+		return nil
+	})
+
+	reg.Register(vim.ActionNavBottom, "Jump to bottom item", func(args map[string]string) error {
+		c := 0
+		if args != nil && args["count"] != "" {
+			if parsed, err := strconv.Atoi(args["count"]); err == nil && parsed > 1 {
+				c = parsed
+			}
+		}
+		app.jumpNavExtreme(false, c)
 		return nil
 	})
 
@@ -488,13 +895,26 @@ func (app *App) registerActions() {
 		return nil
 	})
 
+	reg.Register(vim.ActionPickerOpen, "Open dual-column fuzzy picker", func(args map[string]string) error {
+		cat := pickerCatAll
+		if args != nil && args["category"] != "" {
+			cat = args["category"]
+		}
+		app.openPicker(cat)
+		return nil
+	})
+
+	reg.Register(vim.ActionCommandOpen, "Open command bar", func(map[string]string) error {
+		app.openCommandBar()
+		return nil
+	})
+
 	reg.Register(vim.ActionComposerSubmit, "Submit composer prompt", func(map[string]string) error {
 		app.submitPrompt()
 		return nil
 	})
 
 	reg.Register(vim.ActionComposerNewline, "Insert newline in composer", func(map[string]string) error {
-		// Handled by allowing TextArea default newline insertion when matched.
 		return nil
 	})
 
@@ -531,8 +951,36 @@ func (app *App) registerActions() {
 		return nil
 	})
 
+	reg.Register(vim.ActionDiffAddNote, "Add inline review note to active diff line", func(map[string]string) error {
+		app.rightPanelOpen = true
+		app.rightTab = rightTabDiff
+		targetLine := 0
+		if app.diffState != nil {
+			if hunks := app.diffState.Hunks(); len(hunks) > 0 {
+				targetLine = max(0, hunks[0].NewStart)
+			}
+		}
+		app.addInlineNote(editor.DiffNew, targetLine)
+		return nil
+	})
+
+	reg.Register(vim.ActionDiffSendAllNotes, "Send all inline diff notes to agent", func(map[string]string) error {
+		app.sendAllDiffNotes()
+		return nil
+	})
+
+	reg.Register(vim.ActionDiffApplyHunk, "Keep/apply active diff hunk", func(map[string]string) error {
+		app.applyDiffHunk(0)
+		return nil
+	})
+
+	reg.Register(vim.ActionDiffRevertHunk, "Revert active diff hunk", func(map[string]string) error {
+		app.revertDiffHunk(0)
+		return nil
+	})
+
 	reg.Register(vim.ActionFlashStart, "Start Flash jump mode", func(map[string]string) error {
-		app.vim.SetMode(vim.ModeOverlay)
+		app.startFlashMode()
 		return nil
 	})
 
@@ -551,7 +999,7 @@ func (app *App) registerActions() {
 		return nil
 	})
 
-	reg.Register(vim.ActionCycleTheme, "Cycle built-in themes", func(map[string]string) error {
+	reg.Register(vim.ActionCycleTheme, "Cycle built-in and custom themes", func(map[string]string) error {
 		app.themeIdx = (app.themeIdx + 1) % len(app.themes)
 		if app.win != nil {
 			if app.currentTheme().Dark {
@@ -569,6 +1017,7 @@ func (app *App) registerActions() {
 			next = "en-US"
 		}
 		app.localeOverride = next
+		app.localePinnedByUser = true
 		if app.win != nil {
 			mygo.App.SetLocale(next)
 			app.win.SetTitle(app.msgs().AppTitle())
@@ -585,6 +1034,28 @@ func (app *App) registerActions() {
 		app.createNewThread(0)
 		return nil
 	})
+
+	reg.Register(actionRemoteHostsOpen, "Open Remote Hosts & Zero-Telemetry Pairing", func(map[string]string) error {
+		app.openRemoteHostsModal()
+		return nil
+	})
+
+	reg.Register(actionOpenInEditor, "Open active file in configured $EDITOR", func(args map[string]string) error {
+		file := ""
+		line := 1
+		if args != nil {
+			file = args["file"]
+			if l, err := strconv.Atoi(args["line"]); err == nil && l > 0 {
+				line = l
+			}
+		}
+		return app.OpenInEditor(file, line)
+	})
+
+	reg.Register(actionForkSession, "Fork active session thread", func(map[string]string) error {
+		app.forkActiveThread()
+		return nil
+	})
 }
 
 func (app *App) toggleTerminal(open bool) {
@@ -593,7 +1064,7 @@ func (app *App) toggleTerminal(open bool) {
 		app.vim.SetMode(vim.ModeTerminal)
 		app.vim.SetContext(vim.CtxPTY)
 		if !app.headless && app.term == nil && app.termErr == "" {
-			app.spawnLocalPTY()
+			app.spawnPTY()
 		}
 		app.termHandle.Focus()
 	} else if app.vim.Mode() == vim.ModeTerminal {
@@ -634,6 +1105,78 @@ func (app *App) schedulePTYEscapePassthrough() {
 	app.ptyEscMu.Unlock()
 }
 
+func (app *App) terminalOnKeyHook(mods ui.Modifiers, key ui.Key) bool {
+	now := time.Now()
+	if app.vim.Mode() != vim.ModeTerminal {
+		app.vim.SetMode(vim.ModeTerminal)
+		app.vim.SetContext(vim.CtxPTY)
+	}
+	if key == ui.KeyEscape && mods == 0 {
+		act, ok := app.vim.Dispatch(now, "<Esc>")
+		if ok && act == vim.ActionPTYLeave {
+			app.cancelPTYEscapeTimer()
+			return true
+		}
+		if ok && app.vim.PendingSeq() != "" {
+			app.schedulePTYEscapePassthrough()
+			return true
+		}
+	}
+	if mods&ui.Ctrl != 0 {
+		if keyName := uiKeyName(key); keyName != "" {
+			chord := vim.NormalizeKeyWithCtrl(keyName, mods&ui.Shift != 0, true, mods&ui.Alt != 0, false)
+			act, ok := app.vim.Dispatch(now, chord)
+			if ok && (act == vim.ActionPTYLeave || app.vim.PendingSeq() != "") {
+				app.cancelPTYEscapeTimer()
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// spawnPTY connects to the active live daemon PTY via pool.OpenPTY + terminalPTYConn
+// when available, falling back cleanly to a local shell only when pool == nil or offline.
+func (app *App) spawnPTY() {
+	if app.term != nil {
+		app.termHandle.Focus()
+		return
+	}
+	hostID := app.activeHostID()
+	if app.pool != nil && app.hasLivePoolHost(hostID) {
+		th := app.activeThread()
+		params := protocol.PTYOpenParams{Cols: 80, Rows: 24}
+		if th != nil {
+			params.ProjectID = th.ProjectID
+			params.WorktreeID = th.WorktreeID
+		}
+		ctx, cancel := context.WithTimeout(app.bgCtx, 5*time.Second)
+		ptyConn, err := app.pool.OpenPTY(ctx, hostID, params)
+		cancel()
+		if err != nil {
+			app.termErr = err.Error()
+			return
+		}
+		adapter := &terminalPTYConn{PTYConn: ptyConn}
+		t, err := terminal.New(terminal.Options{
+			Conn:          adapter,
+			NoExitMessage: false,
+			OnKey:         app.terminalOnKeyHook,
+		})
+		if err != nil {
+			_ = ptyConn.Close()
+			app.termErr = err.Error()
+			return
+		}
+		app.remotePTY = ptyConn
+		app.term = t
+		app.termErr = ""
+		app.termHandle.Focus()
+		return
+	}
+	app.spawnLocalPTY()
+}
+
 func (app *App) spawnLocalPTY() {
 	if app.term != nil {
 		app.termHandle.Focus()
@@ -641,35 +1184,7 @@ func (app *App) spawnLocalPTY() {
 	}
 	t, err := terminal.New(terminal.Options{
 		NoExitMessage: false,
-		OnKey: func(mods ui.Modifiers, key ui.Key) bool {
-			now := time.Now()
-			if app.vim.Mode() != vim.ModeTerminal {
-				app.vim.SetMode(vim.ModeTerminal)
-				app.vim.SetContext(vim.CtxPTY)
-			}
-			if key == ui.KeyEscape && mods == 0 {
-				act, ok := app.vim.Dispatch(now, "<Esc>")
-				if ok && act == vim.ActionPTYLeave {
-					app.cancelPTYEscapeTimer()
-					return true
-				}
-				if ok && app.vim.PendingSeq() != "" {
-					app.schedulePTYEscapePassthrough()
-					return true
-				}
-			}
-			if mods&ui.Ctrl != 0 {
-				if keyName := uiKeyName(key); keyName != "" {
-					chord := vim.NormalizeKeyWithCtrl(keyName, mods&ui.Shift != 0, true, mods&ui.Alt != 0, false)
-					act, ok := app.vim.Dispatch(now, chord)
-					if ok && (act == vim.ActionPTYLeave || app.vim.PendingSeq() != "") {
-						app.cancelPTYEscapeTimer()
-						return true
-					}
-				}
-			}
-			return false
-		},
+		OnKey:         app.terminalOnKeyHook,
 	})
 	if err != nil {
 		app.termErr = err.Error()
@@ -681,11 +1196,34 @@ func (app *App) spawnLocalPTY() {
 }
 
 func (app *App) resolveApproval(decision protocol.ApprovalDecision) {
+	if app.isActiveHostSyncing() {
+		return
+	}
 	th := app.activeThread()
 	if th == nil || th.PendingApproval == nil {
 		return
 	}
-	cmd := th.PendingApproval.Command
+	req := *th.PendingApproval
+	if app.pool != nil && app.hasLivePoolHost(th.HostID) {
+		hostID := app.resolvePoolHostID(th.HostID)
+		app.bgWG.Add(1)
+		go func() {
+			defer app.bgWG.Done()
+			ctx, cancel := context.WithTimeout(app.bgCtx, 5*time.Second)
+			defer cancel()
+			_ = app.pool.RespondApproval(ctx, hostID, protocol.RespondApprovalParams{
+				ApprovalID: req.ApprovalID,
+				SessionID:  req.SessionID,
+				Decision:   decision,
+			})
+			app.poolDirty.Store(true)
+			if app.win != nil {
+				app.win.Invalidate()
+			}
+		}()
+		return
+	}
+	cmd := req.Command
 	th.PendingApproval = nil
 	th.Status = protocol.SessionIdle
 	app.nextMsgID++
@@ -711,6 +1249,14 @@ func (app *App) applyLinearMerge() {
 	} else if msg == "" {
 		msg = fmt.Sprintf("rebase %s onto main", th.BranchName)
 	}
+	app.mergeConflict = nil
+	app.mergeErrText = ""
+
+	if app.pool != nil && app.hasLivePoolHost(th.HostID) {
+		app.runPoolMergeWorktree(th, app.commitStrategy, msg)
+		return
+	}
+
 	app.nextMsgID++
 	th.Messages = append(th.Messages, &timelineMessage{
 		ID:      app.nextMsgID,
@@ -722,17 +1268,191 @@ func (app *App) applyLinearMerge() {
 	app.returnToNormalFocus(vim.CtxChat)
 }
 
+func (app *App) askAgentToResolveConflict(mc *mergeConflictState) {
+	if mc == nil {
+		return
+	}
+	prompt := fmt.Sprintf("Resolve linear %s merge conflicts on branch `%s` in worktree. Conflicted files: %s",
+		mc.Strategy, mc.Branch, strings.Join(mc.ConflictedFiles, ", "))
+	app.mergeConflict = nil
+	app.mergeErrText = ""
+	app.commitPopoverOpen = false
+	app.submitPromptText(prompt)
+	app.returnToNormalFocus(vim.CtxChat)
+}
+
+func (app *App) retryOptimisticMessage(clientMsgID string) {
+	if app.pool == nil || strings.TrimSpace(clientMsgID) == "" {
+		return
+	}
+	app.bgWG.Add(1)
+	go func() {
+		defer app.bgWG.Done()
+		ctx, cancel := context.WithTimeout(app.bgCtx, 8*time.Second)
+		defer cancel()
+		_ = app.pool.RetryOptimistic(ctx, clientMsgID)
+		app.poolDirty.Store(true)
+		if app.win != nil {
+			app.win.Invalidate()
+		}
+	}()
+}
+
+func (app *App) cycleSessionModel(th *threadItem) {
+	if th == nil || !th.Capabilities.SupportsModelSwitch {
+		return
+	}
+	candidates := []string{"gpt-5", "claude-sonnet-4", "codex-mini"}
+	if hs, ok := app.activeHostState(); ok {
+		for _, hi := range hs.Harnesses {
+			if hi.Kind == th.Harness && len(hi.Models) > 0 {
+				candidates = candidates[:0]
+				for _, mod := range hi.Models {
+					candidates = append(candidates, mod.ID)
+				}
+				break
+			}
+		}
+	}
+	next := candidates[0]
+	for i, c := range candidates {
+		if c == th.ModelLabel {
+			next = candidates[(i+1)%len(candidates)]
+			break
+		}
+	}
+	th.ModelLabel = next
+	if app.pool != nil && app.hasLivePoolHost(th.HostID) {
+		hostID := app.resolvePoolHostID(th.HostID)
+		sessID := th.ID
+		app.bgWG.Add(1)
+		go func() {
+			defer app.bgWG.Done()
+			ctx, cancel := context.WithTimeout(app.bgCtx, 5*time.Second)
+			defer cancel()
+			_ = app.pool.SetSessionModel(ctx, hostID, sessID, next)
+		}()
+	}
+}
+
+func (app *App) forkActiveThread() {
+	th := app.activeThread()
+	if th == nil || !th.Capabilities.CanFork {
+		return
+	}
+	if app.pool != nil && app.hasLivePoolHost(th.HostID) {
+		hostID := app.resolvePoolHostID(th.HostID)
+		sessID := th.ID
+		wtID := th.WorktreeID
+		title := th.Title + " (fork)"
+		app.bgWG.Add(1)
+		go func() {
+			defer app.bgWG.Done()
+			ctx, cancel := context.WithTimeout(app.bgCtx, 6*time.Second)
+			defer cancel()
+			if forked, err := app.pool.ForkSession(ctx, hostID, sessID, title, wtID); err == nil && forked.ID != "" {
+				app.activeThreadID = forked.ID
+			}
+			app.poolDirty.Store(true)
+			if app.win != nil {
+				app.win.Invalidate()
+			}
+		}()
+		return
+	}
+	app.nextMsgID++
+	forked := &threadItem{
+		ID:           fmt.Sprintf("sess-fork-%d", app.nextMsgID),
+		ProjectID:    th.ProjectID,
+		ProjectName:  th.ProjectName,
+		HostID:       th.HostID,
+		HostCapsule:  th.HostCapsule,
+		WorktreeID:   th.WorktreeID,
+		WorktreeName: th.WorktreeName,
+		BranchName:   th.BranchName,
+		Title:        th.Title + " (fork)",
+		Age:          "now",
+		Harness:      th.Harness,
+		ModelLabel:   th.ModelLabel,
+		AccessMode:   th.AccessMode,
+		Status:       protocol.SessionIdle,
+		Capabilities: th.Capabilities,
+		Messages:     append([]*timelineMessage(nil), th.Messages...),
+	}
+	for _, pg := range app.projects {
+		if pg.ID == th.ProjectID {
+			pg.Threads = append([]*threadItem{forked}, pg.Threads...)
+			break
+		}
+	}
+	app.activeThreadID = forked.ID
+	app.rebuildFlatThreads()
+}
+
+func (app *App) cancelActiveTurn(th *threadItem) {
+	if th == nil || !th.Capabilities.SupportsCancel {
+		return
+	}
+	if app.pool != nil && app.hasLivePoolHost(th.HostID) {
+		hostID := app.resolvePoolHostID(th.HostID)
+		sessID := th.ID
+		app.bgWG.Add(1)
+		go func() {
+			defer app.bgWG.Done()
+			ctx, cancel := context.WithTimeout(app.bgCtx, 5*time.Second)
+			defer cancel()
+			_ = app.pool.CancelTurn(ctx, hostID, sessID, "")
+			app.poolDirty.Store(true)
+			if app.win != nil {
+				app.win.Invalidate()
+			}
+		}()
+		return
+	}
+	if len(th.Messages) > 0 {
+		th.Messages[len(th.Messages)-1].Done = true
+	}
+	th.Status = protocol.SessionIdle
+}
+
 func (app *App) createNewThread(projIdx int) {
 	if len(app.projects) == 0 {
 		return
 	}
 	projIdx = max(0, min(projIdx, len(app.projects)-1))
 	pg := app.projects[projIdx]
+
+	if app.pool != nil && app.hasLivePoolHost(pg.HostID) {
+		hostID := app.resolvePoolHostID(pg.HostID)
+		projID := pg.ID
+		title := app.msgs().SidebarNewThread()
+		app.bgWG.Add(1)
+		go func() {
+			defer app.bgWG.Done()
+			ctx, cancel := context.WithTimeout(app.bgCtx, 6*time.Second)
+			defer cancel()
+			if created, err := app.pool.CreateSession(ctx, hostID, protocol.CreateSessionParams{
+				ProjectID:  projID,
+				Title:      title,
+				Harness:    protocol.HarnessCodex,
+				AccessMode: protocol.AccessAsk,
+			}); err == nil && created.ID != "" {
+				app.activeThreadID = created.ID
+			}
+			app.poolDirty.Store(true)
+			if app.win != nil {
+				app.win.Invalidate()
+			}
+		}()
+		return
+	}
+
 	app.nextMsgID++
 	nt := &threadItem{
 		ID:           fmt.Sprintf("sess-new-%d", app.nextMsgID),
 		ProjectID:    pg.ID,
 		ProjectName:  pg.Name,
+		HostID:       pg.HostID,
 		HostCapsule:  pg.HostCapsule,
 		WorktreeName: "main",
 		BranchName:   "main",
@@ -767,11 +1487,24 @@ func (app *App) createNewThread(projIdx int) {
 
 func (app *App) submitPrompt() {
 	text := strings.TrimSpace(app.composerDraft)
+	if text == "" {
+		return
+	}
+	app.composerDraft = ""
+	app.submitPromptText(text)
+}
+
+func (app *App) submitPromptText(text string) {
+	text = strings.TrimSpace(text)
 	th := app.activeThread()
 	if text == "" || th == nil {
 		return
 	}
-	app.composerDraft = ""
+	if app.pool != nil && app.hasLivePoolHost(th.HostID) {
+		app.runPoolSubmitPrompt(th, text)
+		return
+	}
+
 	app.nextMsgID++
 	th.Messages = append(th.Messages, &timelineMessage{
 		ID:      app.nextMsgID,
@@ -827,6 +1560,13 @@ func (app *App) submitPrompt() {
 
 // View builds a frame of the T3 Code desktop shell.
 func (app *App) View(c *ui.Context) {
+	if frameNow := c.Now(); !frameNow.IsZero() {
+		app.lastFrameNow = frameNow
+	}
+	app.syncPendingRemoteAsyncResults()
+	app.applyPendingPoolMergeResult()
+	app.syncFromPoolIfNeeded()
+
 	spec := app.currentTheme()
 	c.SetTheme(spec.UI)
 
@@ -843,7 +1583,7 @@ func (app *App) View(c *ui.Context) {
 		Background(spec.UI.Background)
 
 	root.HandleInput(func(ev ui.InputEvent) bool {
-		return app.handleRootModalInput(c.Now(), ev)
+		return app.handleRootModalInput(app.clockNow(), ev)
 	})
 
 	// App-wide Cmd/Ctrl shortcuts routed strictly through ActionRegistry.
@@ -867,6 +1607,13 @@ func (app *App) View(c *ui.Context) {
 		})
 		app.renderStatusBar(c, spec)
 	})
+
+	app.renderWhichKeyOverlay(c, spec)
+	app.renderFlashStatusOverlay(c, spec)
+	app.renderCommandBar(c, spec)
+	app.renderPickerModal(c, spec)
+	app.renderRemoteHostsModal(c, spec)
+	app.renderSecurityBlockingModal(c, spec)
 }
 
 func (app *App) renderWorkspaceArea(c *ui.Context, spec ThemeSpec) {
@@ -880,7 +1627,9 @@ func (app *App) renderWorkspaceArea(c *ui.Context, spec ThemeSpec) {
 		}
 	}
 	ui.Column(c).Fill().Children(func() {
+		app.renderTabline(c, spec)
 		app.renderChatHeader(c, spec)
+		app.renderDiagnosticBanner(c, spec)
 		ui.Box(c).Grow(1).FillWidth().Children(func() {
 			if app.rightPanelOpen {
 				ui.Split(c, &app.rightPanelWidth, func() {
@@ -928,18 +1677,84 @@ func (app *App) bindWindowShortcuts(c *ui.Context) {
 		{key: ui.KeyL, chord: "<Cmd-l>"},
 		{key: ui.KeyM, chord: "<Cmd-m>"},
 		{key: ui.KeyN, chord: "<Cmd-n>"},
+		{key: ui.KeyP, chord: "<Cmd-p>"},
 	}
 	for _, s := range specs {
 		s := s
 		if app.vim.HasActiveBinding(s.chord) {
 			c.OnWindowShortcut(ui.Cmd, s.key, func() {
-				_, _ = app.vim.Dispatch(c.Now(), s.chord)
+				_, _ = app.vim.Dispatch(app.clockNow(), s.chord)
 			})
 		}
 	}
 }
 
 func (app *App) handleRootModalInput(now time.Time, ev ui.InputEvent) bool {
+	if now.IsZero() {
+		now = app.clockNow()
+	}
+
+	// P1-5 Hard Security Gate: Security Blocking Modal cannot be bypassed with <Esc>.
+	if app.securityAlert != nil {
+		if ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyEscape {
+			return true
+		}
+		return false
+	}
+
+	// P1-1 Flash Jump Overlay input routing.
+	if app.isFlashActive() {
+		switch ev.Kind {
+		case ui.InputKeyDown:
+			switch ev.Key {
+			case ui.KeyEscape:
+				app.dropNextSpaceText = false
+				_, active := app.vim.HandleFlashKey("<Esc>")
+				app.flashActive = active
+				if !active {
+					app.returnToNormalFocus(vim.CtxChat)
+				}
+				return true
+			case ui.KeyBackspace:
+				app.dropNextSpaceText = false
+				_, active := app.vim.HandleFlashKey("<Backspace>")
+				app.flashActive = active
+				return true
+			case ui.KeySpace:
+				if ev.Mods == 0 {
+					app.dropNextSpaceText = true
+					_, active := app.vim.HandleFlashKey("<Space>")
+					app.flashActive = active
+					return true
+				}
+			}
+		case ui.InputText:
+			if ev.Text == "" {
+				return false
+			}
+			for i, r := range ev.Text {
+				if i == 0 && r == ' ' && app.dropNextSpaceText {
+					app.dropNextSpaceText = false
+					continue
+				}
+				app.dropNextSpaceText = false
+				var chord vim.KeyChord
+				if r == ' ' {
+					chord = "<Space>"
+				} else {
+					chord = vim.KeyChord(r)
+				}
+				_, active := app.vim.HandleFlashKey(chord)
+				app.flashActive = active
+				if !active {
+					break
+				}
+			}
+			return true
+		}
+		return false
+	}
+
 	if app.vim.Mode() == vim.ModeTerminal {
 		if ev.Kind == ui.InputKeyDown {
 			if ev.Key == ui.KeyEscape && ev.Mods == 0 {
@@ -966,74 +1781,140 @@ func (app *App) handleRootModalInput(now time.Time, ev ui.InputEvent) bool {
 		}
 		return false
 	}
-	if app.vim.Mode() == vim.ModePicker || app.vim.Mode() == vim.ModeDiffNote {
+
+	if app.vim.Mode() == vim.ModePicker || app.vim.Mode() == vim.ModeDiffNote || app.vim.Mode() == vim.ModeCommand || app.vim.Mode() == vim.ModeOverlay {
 		if ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyEscape && ev.Mods == 0 {
+			app.pickerOpen = false
+			app.commandOpen = false
+			app.remoteModalOpen = false
 			_, handled := app.vim.Dispatch(now, "<Esc>")
 			return handled
 		}
 		return false
 	}
-	if app.vim.Mode() != vim.ModeNormal {
+
+	if app.vim.Mode() != vim.ModeNormal && app.vim.Mode() != vim.ModeVisual && app.vim.Mode() != vim.ModeOpPending {
 		return false
 	}
+
+	var handled bool
 	switch ev.Kind {
 	case ui.InputText:
 		if ev.Text == "" {
 			return false
 		}
-		anyHandled := false
 		for i, r := range ev.Text {
 			if i == 0 && r == ' ' && app.dropNextSpaceText {
 				app.dropNextSpaceText = false
 				continue
 			}
 			app.dropNextSpaceText = false
-			var chord vim.KeyChord
+			logical := string(r)
 			if r == ' ' {
-				chord = "<Space>"
-			} else {
-				chord = vim.KeyChord(r)
+				logical = "Space"
 			}
-			if _, handled := app.vim.Dispatch(now, chord); handled {
-				anyHandled = true
+			phys := uiCodeName(ev.Code)
+			if phys == "" {
+				phys = logical
+			}
+			var ok bool
+			if app.vim.MatchMode() == vim.MatchPhysical && phys != "" {
+				_, ok = app.vim.DispatchEvent(now, vim.KeyEvent{
+					LogicalKey:  logical,
+					PhysicalKey: phys,
+					Shift:       ev.Mods&ui.Shift != 0,
+				})
+			} else {
+				var chord vim.KeyChord
+				if r == ' ' {
+					chord = "<Space>"
+				} else {
+					chord = vim.KeyChord(r)
+				}
+				_, ok = app.vim.Dispatch(now, chord)
+			}
+			if ok {
+				handled = true
 			}
 		}
-		return anyHandled
+
 	case ui.InputKeyDown:
 		switch ev.Key {
 		case ui.KeyEscape:
 			app.dropNextSpaceText = false
-			_, handled := app.vim.Dispatch(now, "<Esc>")
-			return handled
+			_, handled = app.vim.Dispatch(now, "<Esc>")
 		case ui.KeySpace:
 			if ev.Mods == 0 {
-				_, handled := app.vim.Dispatch(now, "<Space>")
+				_, handled = app.vim.Dispatch(now, "<Space>")
 				if handled {
 					app.dropNextSpaceText = true
 				}
-				return handled
 			}
 		case ui.KeyEnter:
 			app.dropNextSpaceText = false
-			_, handled := app.vim.Dispatch(now, "<Enter>")
-			return handled
-		}
-		app.dropNextSpaceText = false
-		if ev.Mods&(ui.Cmd|ui.Alt) != 0 {
-			if keyName := uiKeyName(ev.Key); keyName != "" {
-				chord := vim.NormalizeKey(keyName, ev.Mods&ui.Shift != 0, ev.Mods&ui.Alt != 0, ev.Mods&ui.Cmd != 0)
-				_, handled := app.vim.Dispatch(now, chord)
-				return handled
+			_, handled = app.vim.Dispatch(now, "<Enter>")
+		default:
+			app.dropNextSpaceText = false
+			if ev.Mods&(ui.Cmd|ui.Ctrl|ui.Alt) != 0 {
+				if keyName := uiKeyName(ev.Key); keyName != "" {
+					phys := uiCodeName(ev.Code)
+					if app.vim.MatchMode() == vim.MatchPhysical && phys != "" {
+						_, handled = app.vim.DispatchEvent(now, vim.KeyEvent{
+							LogicalKey:  keyName,
+							PhysicalKey: phys,
+							Shift:       ev.Mods&ui.Shift != 0,
+							Ctrl:        ev.Mods&ui.Ctrl != 0 && ev.Mods&ui.Cmd == 0,
+							Alt:         ev.Mods&ui.Alt != 0,
+							Cmd:         ev.Mods&ui.Cmd != 0,
+						})
+					} else {
+						chord := vim.NormalizeKeyWithCtrl(
+							keyName,
+							ev.Mods&ui.Shift != 0,
+							ev.Mods&ui.Ctrl != 0 && ev.Mods&ui.Cmd == 0,
+							ev.Mods&ui.Alt != 0,
+							ev.Mods&ui.Cmd != 0,
+						)
+						_, handled = app.vim.Dispatch(now, chord)
+					}
+				}
 			}
 		}
 	}
-	return false
+
+	if app.vim.PendingSeq() != "" {
+		app.scheduleWhichKeyWakeup()
+	} else {
+		app.cancelWhichKeyTimer()
+		app.forceWhichKey = false
+	}
+	return handled
 }
 
 func uiKeyName(k ui.Key) string {
 	switch k {
 	case ui.KeyBackslash:
 		return "\\"
+	case ui.Key0:
+		return "0"
+	case ui.Key1:
+		return "1"
+	case ui.Key2:
+		return "2"
+	case ui.Key3:
+		return "3"
+	case ui.Key4:
+		return "4"
+	case ui.Key5:
+		return "5"
+	case ui.Key6:
+		return "6"
+	case ui.Key7:
+		return "7"
+	case ui.Key8:
+		return "8"
+	case ui.Key9:
+		return "9"
 	case ui.KeyA:
 		return "a"
 	case ui.KeyB:
@@ -1092,6 +1973,87 @@ func uiKeyName(k ui.Key) string {
 		return "Enter"
 	case ui.KeyEscape:
 		return "Esc"
+	case ui.KeyBackspace:
+		return "Backspace"
+	default:
+		return ""
+	}
+}
+
+func uiCodeName(c ui.KeyCode) string {
+	switch c {
+	case ui.CodeKeyA:
+		return "KeyA"
+	case ui.CodeKeyB:
+		return "KeyB"
+	case ui.CodeKeyC:
+		return "KeyC"
+	case ui.CodeKeyD:
+		return "KeyD"
+	case ui.CodeKeyE:
+		return "KeyE"
+	case ui.CodeKeyF:
+		return "KeyF"
+	case ui.CodeKeyG:
+		return "KeyG"
+	case ui.CodeKeyH:
+		return "KeyH"
+	case ui.CodeKeyI:
+		return "KeyI"
+	case ui.CodeKeyJ:
+		return "KeyJ"
+	case ui.CodeKeyK:
+		return "KeyK"
+	case ui.CodeKeyL:
+		return "KeyL"
+	case ui.CodeKeyM:
+		return "KeyM"
+	case ui.CodeKeyN:
+		return "KeyN"
+	case ui.CodeKeyO:
+		return "KeyO"
+	case ui.CodeKeyP:
+		return "KeyP"
+	case ui.CodeKeyQ:
+		return "KeyQ"
+	case ui.CodeKeyR:
+		return "KeyR"
+	case ui.CodeKeyS:
+		return "KeyS"
+	case ui.CodeKeyT:
+		return "KeyT"
+	case ui.CodeKeyU:
+		return "KeyU"
+	case ui.CodeKeyV:
+		return "KeyV"
+	case ui.CodeKeyW:
+		return "KeyW"
+	case ui.CodeKeyX:
+		return "KeyX"
+	case ui.CodeKeyY:
+		return "KeyY"
+	case ui.CodeKeyZ:
+		return "KeyZ"
+	case ui.CodeDigit0:
+		return "Digit0"
+	case ui.CodeDigit1:
+		return "Digit1"
+	case ui.CodeDigit2:
+		return "Digit2"
+	case ui.CodeDigit3:
+		return "Digit3"
+	case ui.CodeDigit4:
+		return "Digit4"
+	case ui.CodeDigit5:
+		return "Digit5"
+	case ui.CodeDigit6:
+		return "Digit6"
+	case ui.CodeDigit7:
+		return "Digit7"
+	case ui.CodeDigit8:
+		return "Digit8"
+	case ui.CodeDigit9:
+		return "Digit9"
 	default:
 		return ""
 	}

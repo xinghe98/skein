@@ -60,6 +60,18 @@ func TestGeneratedCatalogSwitching(t *testing.T) {
 	if got := en.ImeCapsuleGuard(); !strings.Contains(got, "ASCII") {
 		t.Fatalf("en-US ImeCapsuleGuard unexpected: %q", got)
 	}
+	if got := en.DiagBannerTitle("config.toml", 4, 12, "bad enum"); !strings.Contains(got, "config.toml:4:12") {
+		t.Fatalf("en-US DiagBannerTitle unexpected: %q", got)
+	}
+	if got := zh.DiagBannerTitle("config.toml", 4, 12, "bad enum"); !strings.Contains(got, "config.toml:4:12") {
+		t.Fatalf("zh-CN DiagBannerTitle unexpected: %q", got)
+	}
+	if got := en.SecurityModalTitle(); got == "" || zh.SecurityModalTitle() == "" {
+		t.Fatalf("expected non-empty security modal titles")
+	}
+	if got := en.RemoteChannelRelayFallback(); !strings.Contains(got, "E2EE") {
+		t.Fatalf("en-US RemoteChannelRelayFallback unexpected: %q", got)
+	}
 }
 
 func readCatalogKeys(t *testing.T, filename string) map[string]string {

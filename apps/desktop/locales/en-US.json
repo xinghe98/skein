@@ -254,5 +254,155 @@
       "path": { "type": "String" }
     }
   },
-  "errAntigravityPrintBlocked": "Policy guard: calling agy with -p/--print is strictly forbidden."
+  "errAntigravityPrintBlocked": "Policy guard: calling agy with -p/--print is strictly forbidden.",
+  "diagBannerTitle": "Config error at {file}:{line}:{col}: {message} — retained last known-good snapshot.",
+  "@diagBannerTitle": {
+    "placeholders": {
+      "file": { "type": "String" },
+      "line": { "type": "int" },
+      "col": { "type": "int" },
+      "message": { "type": "String" }
+    }
+  },
+  "diagOpenEditor": "Open in {editor} +{line}",
+  "@diagOpenEditor": {
+    "placeholders": {
+      "editor": { "type": "String" },
+      "line": { "type": "int" }
+    }
+  },
+  "diagDismiss": "Dismiss",
+  "sidebarPickerButton": "Picker",
+  "pickerTitle": "Quick Picker",
+  "pickerPlaceholder": "Fuzzy search threads, files, actions, hosts…",
+  "pickerEmpty": "No matching items for \"{query}\".",
+  "@pickerEmpty": {
+    "placeholders": {
+      "query": { "type": "String" }
+    }
+  },
+  "pickerTabAll": "All",
+  "pickerTabThreads": "Threads",
+  "pickerTabFiles": "Files",
+  "pickerTabActions": "Actions",
+  "pickerTabHosts": "Hosts",
+  "pickerExecuteAction": "Execute Action",
+  "pickerSelectHint": "↵ Select · ↑↓ Navigate · Esc Close",
+  "commandBarPlaceholder": "Enter :command or action ID (e.g. :theme Everforest, :hosts, picker.open)…",
+  "commandUnknown": "Unknown command: {cmd}",
+  "@commandUnknown": {
+    "placeholders": {
+      "cmd": { "type": "String" }
+    }
+  },
+  "flashPrompt": "⚡ Flash Jump — type target letters (query: \"{query}\") · Esc cancel",
+  "@flashPrompt": {
+    "placeholders": {
+      "query": { "type": "String" }
+    }
+  },
+  "whichKeyTitle": "which-key · {seq}",
+  "@whichKeyTitle": {
+    "placeholders": {
+      "seq": { "type": "String" }
+    }
+  },
+  "remoteModalTitle": "Remote Hosts & Zero-Telemetry Pairing",
+  "remoteModalClose": "Close",
+  "remoteGeneratePairing": "Generate Pairing Code",
+  "remoteRegeneratePairing": "Regenerate Pairing Code",
+  "remotePairingCountdown": "Expires in {remaining}",
+  "@remotePairingCountdown": {
+    "placeholders": {
+      "remaining": { "type": "String" }
+    }
+  },
+  "remotePairingExpired": "Pairing code expired",
+  "remotePairingCodeLabel": "One-Time Code",
+  "remotePairingQRLabel": "Pairing QR code for {code}",
+  "@remotePairingQRLabel": {
+    "placeholders": {
+      "code": { "type": "String" }
+    }
+  },
+  "remoteChannelDirectWSS": "✓ Direct WSS",
+  "remoteChannelRelayFallback": "✓ E2EE Relay Fallback",
+  "remotePairedClientsTitle": "Paired Devices",
+  "remotePairedClientsEmpty": "No paired remote devices yet.",
+  "remoteRevokeDevice": "Revoke",
+  "remoteHostConnect": "Connect",
+  "remoteHostDisconnect": "Disconnect",
+  "remoteBundlePlaceholder": "Paste PairingBundle JSON to add/re-pin remote host…",
+  "remoteBundleImport": "Add / Update Host Pin",
+  "remoteOfflineFallback": "offline fallback",
+  "securityModalTitle": "Security Alert: Peer Verification Failed",
+  "securityModalBodyCert": "Refused to connect to {host}. The TLS certificate SHA-256 fingerprint does not match your pinned record.",
+  "@securityModalBodyCert": {
+    "placeholders": {
+      "host": { "type": "String" }
+    }
+  },
+  "securityModalBodyRelay": "Refused E2EE Relay connection to {host}. The host X25519 identity proof failed verification.",
+  "@securityModalBodyRelay": {
+    "placeholders": {
+      "host": { "type": "String" }
+    }
+  },
+  "securityExpectedLabel": "Expected (Pinned)",
+  "securityActualLabel": "Actual (Received)",
+  "securityActionRepin": "Re-enter Pairing Code / Update Host Pin",
+  "securityActionDisconnect": "Disconnect & Close",
+  "syncingBadge": "↻ Syncing {local}/{target}",
+  "@syncingBadge": {
+    "placeholders": {
+      "local": { "type": "String" },
+      "target": { "type": "String" }
+    }
+  },
+  "approvalSyncingLocked": "↻ Syncing missed events… approvals temporarily locked",
+  "optimisticDeliveryFailed": "! Not delivered · Click to Retry",
+  "optimisticPending": "Sending…",
+  "mergeConflictTitle": "Linear merge conflict on {branch}",
+  "@mergeConflictTitle": {
+    "placeholders": {
+      "branch": { "type": "String" }
+    }
+  },
+  "mergeConflictFilesLabel": "Conflicted files:",
+  "mergeConflictAskAgent": "Ask Agent to Resolve in Worktree",
+  "mergeConflictOpenEditor": "Open in {editor}",
+  "@mergeConflictOpenEditor": {
+    "placeholders": {
+      "editor": { "type": "String" }
+    }
+  },
+  "diffSendAllNotes": "Send All Notes ({count})",
+  "@diffSendAllNotes": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "composerForkSession": "Fork",
+  "statusPhaseLabel": "{host} · {phase}",
+  "@statusPhaseLabel": {
+    "placeholders": {
+      "host": { "type": "String" },
+      "phase": { "type": "String" }
+    }
+  },
+  "tablinePrefix": "{index}. {title}",
+  "@tablinePrefix": {
+    "placeholders": {
+      "index": { "type": "int" },
+      "title": { "type": "String" }
+    }
+  },
+  "hostPhaseLive": "live",
+  "hostPhaseSyncing": "syncing_seq",
+  "hostPhaseConnectingWSS": "connecting_wss",
+  "hostPhaseFallbackRelay": "fallback_relay",
+  "hostPhaseConnectingSSH": "connecting_ssh",
+  "hostPhaseConnectingLocal": "connecting_local",
+  "hostPhaseDisconnected": "disconnected",
+  "copyLabel": "Copy"
 }

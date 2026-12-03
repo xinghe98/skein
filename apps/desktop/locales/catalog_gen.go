@@ -861,3 +861,649 @@ func ErrAntigravityPrintBlocked() string { return In(i18n.Locale()).ErrAntigravi
 func (msgs Messages) ErrAntigravityPrintBlocked() string {
 	return Catalog.Format(msgs.locale, "errAntigravityPrintBlocked", nil)
 }
+
+// DiagBannerTitle says "Config error at {file}:{line}:{col}: {message} — retained last known-good snapshot."
+// in the language the app shows.
+func DiagBannerTitle(file string, line int, col int, message string) string {
+	return In(i18n.Locale()).DiagBannerTitle(file, line, col, message)
+}
+
+// DiagBannerTitle says "Config error at {file}:{line}:{col}: {message} — retained last known-good snapshot."
+// in the language of msgs.
+func (msgs Messages) DiagBannerTitle(file string, line int, col int, message string) string {
+	return Catalog.Format(msgs.locale, "diagBannerTitle", map[string]any{"file": file, "line": line, "col": col, "message": message})
+}
+
+// DiagOpenEditor says "Open in {editor} +{line}"
+// in the language the app shows.
+func DiagOpenEditor(editor string, line int) string {
+	return In(i18n.Locale()).DiagOpenEditor(editor, line)
+}
+
+// DiagOpenEditor says "Open in {editor} +{line}"
+// in the language of msgs.
+func (msgs Messages) DiagOpenEditor(editor string, line int) string {
+	return Catalog.Format(msgs.locale, "diagOpenEditor", map[string]any{"editor": editor, "line": line})
+}
+
+// DiagDismiss says "Dismiss"
+// in the language the app shows.
+func DiagDismiss() string { return In(i18n.Locale()).DiagDismiss() }
+
+// DiagDismiss says "Dismiss"
+// in the language of msgs.
+func (msgs Messages) DiagDismiss() string {
+	return Catalog.Format(msgs.locale, "diagDismiss", nil)
+}
+
+// SidebarPickerButton says "Picker"
+// in the language the app shows.
+func SidebarPickerButton() string { return In(i18n.Locale()).SidebarPickerButton() }
+
+// SidebarPickerButton says "Picker"
+// in the language of msgs.
+func (msgs Messages) SidebarPickerButton() string {
+	return Catalog.Format(msgs.locale, "sidebarPickerButton", nil)
+}
+
+// PickerTitle says "Quick Picker"
+// in the language the app shows.
+func PickerTitle() string { return In(i18n.Locale()).PickerTitle() }
+
+// PickerTitle says "Quick Picker"
+// in the language of msgs.
+func (msgs Messages) PickerTitle() string {
+	return Catalog.Format(msgs.locale, "pickerTitle", nil)
+}
+
+// PickerPlaceholder says "Fuzzy search threads, files, actions, hosts…"
+// in the language the app shows.
+func PickerPlaceholder() string { return In(i18n.Locale()).PickerPlaceholder() }
+
+// PickerPlaceholder says "Fuzzy search threads, files, actions, hosts…"
+// in the language of msgs.
+func (msgs Messages) PickerPlaceholder() string {
+	return Catalog.Format(msgs.locale, "pickerPlaceholder", nil)
+}
+
+// PickerEmpty says "No matching items for \"{query}\"."
+// in the language the app shows.
+func PickerEmpty(query string) string { return In(i18n.Locale()).PickerEmpty(query) }
+
+// PickerEmpty says "No matching items for \"{query}\"."
+// in the language of msgs.
+func (msgs Messages) PickerEmpty(query string) string {
+	return Catalog.Format(msgs.locale, "pickerEmpty", map[string]any{"query": query})
+}
+
+// PickerTabAll says "All"
+// in the language the app shows.
+func PickerTabAll() string { return In(i18n.Locale()).PickerTabAll() }
+
+// PickerTabAll says "All"
+// in the language of msgs.
+func (msgs Messages) PickerTabAll() string {
+	return Catalog.Format(msgs.locale, "pickerTabAll", nil)
+}
+
+// PickerTabThreads says "Threads"
+// in the language the app shows.
+func PickerTabThreads() string { return In(i18n.Locale()).PickerTabThreads() }
+
+// PickerTabThreads says "Threads"
+// in the language of msgs.
+func (msgs Messages) PickerTabThreads() string {
+	return Catalog.Format(msgs.locale, "pickerTabThreads", nil)
+}
+
+// PickerTabFiles says "Files"
+// in the language the app shows.
+func PickerTabFiles() string { return In(i18n.Locale()).PickerTabFiles() }
+
+// PickerTabFiles says "Files"
+// in the language of msgs.
+func (msgs Messages) PickerTabFiles() string {
+	return Catalog.Format(msgs.locale, "pickerTabFiles", nil)
+}
+
+// PickerTabActions says "Actions"
+// in the language the app shows.
+func PickerTabActions() string { return In(i18n.Locale()).PickerTabActions() }
+
+// PickerTabActions says "Actions"
+// in the language of msgs.
+func (msgs Messages) PickerTabActions() string {
+	return Catalog.Format(msgs.locale, "pickerTabActions", nil)
+}
+
+// PickerTabHosts says "Hosts"
+// in the language the app shows.
+func PickerTabHosts() string { return In(i18n.Locale()).PickerTabHosts() }
+
+// PickerTabHosts says "Hosts"
+// in the language of msgs.
+func (msgs Messages) PickerTabHosts() string {
+	return Catalog.Format(msgs.locale, "pickerTabHosts", nil)
+}
+
+// PickerExecuteAction says "Execute Action"
+// in the language the app shows.
+func PickerExecuteAction() string { return In(i18n.Locale()).PickerExecuteAction() }
+
+// PickerExecuteAction says "Execute Action"
+// in the language of msgs.
+func (msgs Messages) PickerExecuteAction() string {
+	return Catalog.Format(msgs.locale, "pickerExecuteAction", nil)
+}
+
+// PickerSelectHint says "↵ Select · ↑↓ Navigate · Esc Close"
+// in the language the app shows.
+func PickerSelectHint() string { return In(i18n.Locale()).PickerSelectHint() }
+
+// PickerSelectHint says "↵ Select · ↑↓ Navigate · Esc Close"
+// in the language of msgs.
+func (msgs Messages) PickerSelectHint() string {
+	return Catalog.Format(msgs.locale, "pickerSelectHint", nil)
+}
+
+// CommandBarPlaceholder says "Enter :command or action ID (e.g. :theme Everforest, :hosts, picker.open)…"
+// in the language the app shows.
+func CommandBarPlaceholder() string { return In(i18n.Locale()).CommandBarPlaceholder() }
+
+// CommandBarPlaceholder says "Enter :command or action ID (e.g. :theme Everforest, :hosts, picker.open)…"
+// in the language of msgs.
+func (msgs Messages) CommandBarPlaceholder() string {
+	return Catalog.Format(msgs.locale, "commandBarPlaceholder", nil)
+}
+
+// CommandUnknown says "Unknown command: {cmd}"
+// in the language the app shows.
+func CommandUnknown(cmd string) string { return In(i18n.Locale()).CommandUnknown(cmd) }
+
+// CommandUnknown says "Unknown command: {cmd}"
+// in the language of msgs.
+func (msgs Messages) CommandUnknown(cmd string) string {
+	return Catalog.Format(msgs.locale, "commandUnknown", map[string]any{"cmd": cmd})
+}
+
+// FlashPrompt says "⚡ Flash Jump — type target letters (query: \"{query}\") · Esc cancel"
+// in the language the app shows.
+func FlashPrompt(query string) string { return In(i18n.Locale()).FlashPrompt(query) }
+
+// FlashPrompt says "⚡ Flash Jump — type target letters (query: \"{query}\") · Esc cancel"
+// in the language of msgs.
+func (msgs Messages) FlashPrompt(query string) string {
+	return Catalog.Format(msgs.locale, "flashPrompt", map[string]any{"query": query})
+}
+
+// WhichKeyTitle says "which-key · {seq}"
+// in the language the app shows.
+func WhichKeyTitle(seq string) string { return In(i18n.Locale()).WhichKeyTitle(seq) }
+
+// WhichKeyTitle says "which-key · {seq}"
+// in the language of msgs.
+func (msgs Messages) WhichKeyTitle(seq string) string {
+	return Catalog.Format(msgs.locale, "whichKeyTitle", map[string]any{"seq": seq})
+}
+
+// RemoteModalTitle says "Remote Hosts & Zero-Telemetry Pairing"
+// in the language the app shows.
+func RemoteModalTitle() string { return In(i18n.Locale()).RemoteModalTitle() }
+
+// RemoteModalTitle says "Remote Hosts & Zero-Telemetry Pairing"
+// in the language of msgs.
+func (msgs Messages) RemoteModalTitle() string {
+	return Catalog.Format(msgs.locale, "remoteModalTitle", nil)
+}
+
+// RemoteModalClose says "Close"
+// in the language the app shows.
+func RemoteModalClose() string { return In(i18n.Locale()).RemoteModalClose() }
+
+// RemoteModalClose says "Close"
+// in the language of msgs.
+func (msgs Messages) RemoteModalClose() string {
+	return Catalog.Format(msgs.locale, "remoteModalClose", nil)
+}
+
+// RemoteGeneratePairing says "Generate Pairing Code"
+// in the language the app shows.
+func RemoteGeneratePairing() string { return In(i18n.Locale()).RemoteGeneratePairing() }
+
+// RemoteGeneratePairing says "Generate Pairing Code"
+// in the language of msgs.
+func (msgs Messages) RemoteGeneratePairing() string {
+	return Catalog.Format(msgs.locale, "remoteGeneratePairing", nil)
+}
+
+// RemoteRegeneratePairing says "Regenerate Pairing Code"
+// in the language the app shows.
+func RemoteRegeneratePairing() string { return In(i18n.Locale()).RemoteRegeneratePairing() }
+
+// RemoteRegeneratePairing says "Regenerate Pairing Code"
+// in the language of msgs.
+func (msgs Messages) RemoteRegeneratePairing() string {
+	return Catalog.Format(msgs.locale, "remoteRegeneratePairing", nil)
+}
+
+// RemotePairingCountdown says "Expires in {remaining}"
+// in the language the app shows.
+func RemotePairingCountdown(remaining string) string {
+	return In(i18n.Locale()).RemotePairingCountdown(remaining)
+}
+
+// RemotePairingCountdown says "Expires in {remaining}"
+// in the language of msgs.
+func (msgs Messages) RemotePairingCountdown(remaining string) string {
+	return Catalog.Format(msgs.locale, "remotePairingCountdown", map[string]any{"remaining": remaining})
+}
+
+// RemotePairingExpired says "Pairing code expired"
+// in the language the app shows.
+func RemotePairingExpired() string { return In(i18n.Locale()).RemotePairingExpired() }
+
+// RemotePairingExpired says "Pairing code expired"
+// in the language of msgs.
+func (msgs Messages) RemotePairingExpired() string {
+	return Catalog.Format(msgs.locale, "remotePairingExpired", nil)
+}
+
+// RemotePairingCodeLabel says "One-Time Code"
+// in the language the app shows.
+func RemotePairingCodeLabel() string { return In(i18n.Locale()).RemotePairingCodeLabel() }
+
+// RemotePairingCodeLabel says "One-Time Code"
+// in the language of msgs.
+func (msgs Messages) RemotePairingCodeLabel() string {
+	return Catalog.Format(msgs.locale, "remotePairingCodeLabel", nil)
+}
+
+// RemotePairingQRLabel says "Pairing QR code for {code}"
+// in the language the app shows.
+func RemotePairingQRLabel(code string) string { return In(i18n.Locale()).RemotePairingQRLabel(code) }
+
+// RemotePairingQRLabel says "Pairing QR code for {code}"
+// in the language of msgs.
+func (msgs Messages) RemotePairingQRLabel(code string) string {
+	return Catalog.Format(msgs.locale, "remotePairingQRLabel", map[string]any{"code": code})
+}
+
+// RemoteChannelDirectWSS says "✓ Direct WSS"
+// in the language the app shows.
+func RemoteChannelDirectWSS() string { return In(i18n.Locale()).RemoteChannelDirectWSS() }
+
+// RemoteChannelDirectWSS says "✓ Direct WSS"
+// in the language of msgs.
+func (msgs Messages) RemoteChannelDirectWSS() string {
+	return Catalog.Format(msgs.locale, "remoteChannelDirectWSS", nil)
+}
+
+// RemoteChannelRelayFallback says "✓ E2EE Relay Fallback"
+// in the language the app shows.
+func RemoteChannelRelayFallback() string { return In(i18n.Locale()).RemoteChannelRelayFallback() }
+
+// RemoteChannelRelayFallback says "✓ E2EE Relay Fallback"
+// in the language of msgs.
+func (msgs Messages) RemoteChannelRelayFallback() string {
+	return Catalog.Format(msgs.locale, "remoteChannelRelayFallback", nil)
+}
+
+// RemotePairedClientsTitle says "Paired Devices"
+// in the language the app shows.
+func RemotePairedClientsTitle() string { return In(i18n.Locale()).RemotePairedClientsTitle() }
+
+// RemotePairedClientsTitle says "Paired Devices"
+// in the language of msgs.
+func (msgs Messages) RemotePairedClientsTitle() string {
+	return Catalog.Format(msgs.locale, "remotePairedClientsTitle", nil)
+}
+
+// RemotePairedClientsEmpty says "No paired remote devices yet."
+// in the language the app shows.
+func RemotePairedClientsEmpty() string { return In(i18n.Locale()).RemotePairedClientsEmpty() }
+
+// RemotePairedClientsEmpty says "No paired remote devices yet."
+// in the language of msgs.
+func (msgs Messages) RemotePairedClientsEmpty() string {
+	return Catalog.Format(msgs.locale, "remotePairedClientsEmpty", nil)
+}
+
+// RemoteRevokeDevice says "Revoke"
+// in the language the app shows.
+func RemoteRevokeDevice() string { return In(i18n.Locale()).RemoteRevokeDevice() }
+
+// RemoteRevokeDevice says "Revoke"
+// in the language of msgs.
+func (msgs Messages) RemoteRevokeDevice() string {
+	return Catalog.Format(msgs.locale, "remoteRevokeDevice", nil)
+}
+
+// RemoteHostConnect says "Connect"
+// in the language the app shows.
+func RemoteHostConnect() string { return In(i18n.Locale()).RemoteHostConnect() }
+
+// RemoteHostConnect says "Connect"
+// in the language of msgs.
+func (msgs Messages) RemoteHostConnect() string {
+	return Catalog.Format(msgs.locale, "remoteHostConnect", nil)
+}
+
+// RemoteHostDisconnect says "Disconnect"
+// in the language the app shows.
+func RemoteHostDisconnect() string { return In(i18n.Locale()).RemoteHostDisconnect() }
+
+// RemoteHostDisconnect says "Disconnect"
+// in the language of msgs.
+func (msgs Messages) RemoteHostDisconnect() string {
+	return Catalog.Format(msgs.locale, "remoteHostDisconnect", nil)
+}
+
+// RemoteBundlePlaceholder says "Paste PairingBundle JSON to add/re-pin remote host…"
+// in the language the app shows.
+func RemoteBundlePlaceholder() string { return In(i18n.Locale()).RemoteBundlePlaceholder() }
+
+// RemoteBundlePlaceholder says "Paste PairingBundle JSON to add/re-pin remote host…"
+// in the language of msgs.
+func (msgs Messages) RemoteBundlePlaceholder() string {
+	return Catalog.Format(msgs.locale, "remoteBundlePlaceholder", nil)
+}
+
+// RemoteBundleImport says "Add / Update Host Pin"
+// in the language the app shows.
+func RemoteBundleImport() string { return In(i18n.Locale()).RemoteBundleImport() }
+
+// RemoteBundleImport says "Add / Update Host Pin"
+// in the language of msgs.
+func (msgs Messages) RemoteBundleImport() string {
+	return Catalog.Format(msgs.locale, "remoteBundleImport", nil)
+}
+
+// RemoteOfflineFallback says "offline fallback"
+// in the language the app shows.
+func RemoteOfflineFallback() string { return In(i18n.Locale()).RemoteOfflineFallback() }
+
+// RemoteOfflineFallback says "offline fallback"
+// in the language of msgs.
+func (msgs Messages) RemoteOfflineFallback() string {
+	return Catalog.Format(msgs.locale, "remoteOfflineFallback", nil)
+}
+
+// SecurityModalTitle says "Security Alert: Peer Verification Failed"
+// in the language the app shows.
+func SecurityModalTitle() string { return In(i18n.Locale()).SecurityModalTitle() }
+
+// SecurityModalTitle says "Security Alert: Peer Verification Failed"
+// in the language of msgs.
+func (msgs Messages) SecurityModalTitle() string {
+	return Catalog.Format(msgs.locale, "securityModalTitle", nil)
+}
+
+// SecurityModalBodyCert says "Refused to connect to {host}. The TLS certificate SHA-256 fingerprint does not match your pinned record."
+// in the language the app shows.
+func SecurityModalBodyCert(host string) string { return In(i18n.Locale()).SecurityModalBodyCert(host) }
+
+// SecurityModalBodyCert says "Refused to connect to {host}. The TLS certificate SHA-256 fingerprint does not match your pinned record."
+// in the language of msgs.
+func (msgs Messages) SecurityModalBodyCert(host string) string {
+	return Catalog.Format(msgs.locale, "securityModalBodyCert", map[string]any{"host": host})
+}
+
+// SecurityModalBodyRelay says "Refused E2EE Relay connection to {host}. The host X25519 identity proof failed verification."
+// in the language the app shows.
+func SecurityModalBodyRelay(host string) string {
+	return In(i18n.Locale()).SecurityModalBodyRelay(host)
+}
+
+// SecurityModalBodyRelay says "Refused E2EE Relay connection to {host}. The host X25519 identity proof failed verification."
+// in the language of msgs.
+func (msgs Messages) SecurityModalBodyRelay(host string) string {
+	return Catalog.Format(msgs.locale, "securityModalBodyRelay", map[string]any{"host": host})
+}
+
+// SecurityExpectedLabel says "Expected (Pinned)"
+// in the language the app shows.
+func SecurityExpectedLabel() string { return In(i18n.Locale()).SecurityExpectedLabel() }
+
+// SecurityExpectedLabel says "Expected (Pinned)"
+// in the language of msgs.
+func (msgs Messages) SecurityExpectedLabel() string {
+	return Catalog.Format(msgs.locale, "securityExpectedLabel", nil)
+}
+
+// SecurityActualLabel says "Actual (Received)"
+// in the language the app shows.
+func SecurityActualLabel() string { return In(i18n.Locale()).SecurityActualLabel() }
+
+// SecurityActualLabel says "Actual (Received)"
+// in the language of msgs.
+func (msgs Messages) SecurityActualLabel() string {
+	return Catalog.Format(msgs.locale, "securityActualLabel", nil)
+}
+
+// SecurityActionRepin says "Re-enter Pairing Code / Update Host Pin"
+// in the language the app shows.
+func SecurityActionRepin() string { return In(i18n.Locale()).SecurityActionRepin() }
+
+// SecurityActionRepin says "Re-enter Pairing Code / Update Host Pin"
+// in the language of msgs.
+func (msgs Messages) SecurityActionRepin() string {
+	return Catalog.Format(msgs.locale, "securityActionRepin", nil)
+}
+
+// SecurityActionDisconnect says "Disconnect & Close"
+// in the language the app shows.
+func SecurityActionDisconnect() string { return In(i18n.Locale()).SecurityActionDisconnect() }
+
+// SecurityActionDisconnect says "Disconnect & Close"
+// in the language of msgs.
+func (msgs Messages) SecurityActionDisconnect() string {
+	return Catalog.Format(msgs.locale, "securityActionDisconnect", nil)
+}
+
+// SyncingBadge says "↻ Syncing {local}/{target}"
+// in the language the app shows.
+func SyncingBadge(local string, target string) string {
+	return In(i18n.Locale()).SyncingBadge(local, target)
+}
+
+// SyncingBadge says "↻ Syncing {local}/{target}"
+// in the language of msgs.
+func (msgs Messages) SyncingBadge(local string, target string) string {
+	return Catalog.Format(msgs.locale, "syncingBadge", map[string]any{"local": local, "target": target})
+}
+
+// ApprovalSyncingLocked says "↻ Syncing missed events… approvals temporarily locked"
+// in the language the app shows.
+func ApprovalSyncingLocked() string { return In(i18n.Locale()).ApprovalSyncingLocked() }
+
+// ApprovalSyncingLocked says "↻ Syncing missed events… approvals temporarily locked"
+// in the language of msgs.
+func (msgs Messages) ApprovalSyncingLocked() string {
+	return Catalog.Format(msgs.locale, "approvalSyncingLocked", nil)
+}
+
+// OptimisticDeliveryFailed says "! Not delivered · Click to Retry"
+// in the language the app shows.
+func OptimisticDeliveryFailed() string { return In(i18n.Locale()).OptimisticDeliveryFailed() }
+
+// OptimisticDeliveryFailed says "! Not delivered · Click to Retry"
+// in the language of msgs.
+func (msgs Messages) OptimisticDeliveryFailed() string {
+	return Catalog.Format(msgs.locale, "optimisticDeliveryFailed", nil)
+}
+
+// OptimisticPending says "Sending…"
+// in the language the app shows.
+func OptimisticPending() string { return In(i18n.Locale()).OptimisticPending() }
+
+// OptimisticPending says "Sending…"
+// in the language of msgs.
+func (msgs Messages) OptimisticPending() string {
+	return Catalog.Format(msgs.locale, "optimisticPending", nil)
+}
+
+// MergeConflictTitle says "Linear merge conflict on {branch}"
+// in the language the app shows.
+func MergeConflictTitle(branch string) string { return In(i18n.Locale()).MergeConflictTitle(branch) }
+
+// MergeConflictTitle says "Linear merge conflict on {branch}"
+// in the language of msgs.
+func (msgs Messages) MergeConflictTitle(branch string) string {
+	return Catalog.Format(msgs.locale, "mergeConflictTitle", map[string]any{"branch": branch})
+}
+
+// MergeConflictFilesLabel says "Conflicted files:"
+// in the language the app shows.
+func MergeConflictFilesLabel() string { return In(i18n.Locale()).MergeConflictFilesLabel() }
+
+// MergeConflictFilesLabel says "Conflicted files:"
+// in the language of msgs.
+func (msgs Messages) MergeConflictFilesLabel() string {
+	return Catalog.Format(msgs.locale, "mergeConflictFilesLabel", nil)
+}
+
+// MergeConflictAskAgent says "Ask Agent to Resolve in Worktree"
+// in the language the app shows.
+func MergeConflictAskAgent() string { return In(i18n.Locale()).MergeConflictAskAgent() }
+
+// MergeConflictAskAgent says "Ask Agent to Resolve in Worktree"
+// in the language of msgs.
+func (msgs Messages) MergeConflictAskAgent() string {
+	return Catalog.Format(msgs.locale, "mergeConflictAskAgent", nil)
+}
+
+// MergeConflictOpenEditor says "Open in {editor}"
+// in the language the app shows.
+func MergeConflictOpenEditor(editor string) string {
+	return In(i18n.Locale()).MergeConflictOpenEditor(editor)
+}
+
+// MergeConflictOpenEditor says "Open in {editor}"
+// in the language of msgs.
+func (msgs Messages) MergeConflictOpenEditor(editor string) string {
+	return Catalog.Format(msgs.locale, "mergeConflictOpenEditor", map[string]any{"editor": editor})
+}
+
+// DiffSendAllNotes says "Send All Notes ({count})"
+// in the language the app shows.
+func DiffSendAllNotes(count int) string { return In(i18n.Locale()).DiffSendAllNotes(count) }
+
+// DiffSendAllNotes says "Send All Notes ({count})"
+// in the language of msgs.
+func (msgs Messages) DiffSendAllNotes(count int) string {
+	return Catalog.Format(msgs.locale, "diffSendAllNotes", map[string]any{"count": count})
+}
+
+// ComposerForkSession says "Fork"
+// in the language the app shows.
+func ComposerForkSession() string { return In(i18n.Locale()).ComposerForkSession() }
+
+// ComposerForkSession says "Fork"
+// in the language of msgs.
+func (msgs Messages) ComposerForkSession() string {
+	return Catalog.Format(msgs.locale, "composerForkSession", nil)
+}
+
+// StatusPhaseLabel says "{host} · {phase}"
+// in the language the app shows.
+func StatusPhaseLabel(host string, phase string) string {
+	return In(i18n.Locale()).StatusPhaseLabel(host, phase)
+}
+
+// StatusPhaseLabel says "{host} · {phase}"
+// in the language of msgs.
+func (msgs Messages) StatusPhaseLabel(host string, phase string) string {
+	return Catalog.Format(msgs.locale, "statusPhaseLabel", map[string]any{"host": host, "phase": phase})
+}
+
+// TablinePrefix says "{index}. {title}"
+// in the language the app shows.
+func TablinePrefix(index int, title string) string {
+	return In(i18n.Locale()).TablinePrefix(index, title)
+}
+
+// TablinePrefix says "{index}. {title}"
+// in the language of msgs.
+func (msgs Messages) TablinePrefix(index int, title string) string {
+	return Catalog.Format(msgs.locale, "tablinePrefix", map[string]any{"index": index, "title": title})
+}
+
+// HostPhaseLive says "live"
+// in the language the app shows.
+func HostPhaseLive() string { return In(i18n.Locale()).HostPhaseLive() }
+
+// HostPhaseLive says "live"
+// in the language of msgs.
+func (msgs Messages) HostPhaseLive() string {
+	return Catalog.Format(msgs.locale, "hostPhaseLive", nil)
+}
+
+// HostPhaseSyncing says "syncing_seq"
+// in the language the app shows.
+func HostPhaseSyncing() string { return In(i18n.Locale()).HostPhaseSyncing() }
+
+// HostPhaseSyncing says "syncing_seq"
+// in the language of msgs.
+func (msgs Messages) HostPhaseSyncing() string {
+	return Catalog.Format(msgs.locale, "hostPhaseSyncing", nil)
+}
+
+// HostPhaseConnectingWSS says "connecting_wss"
+// in the language the app shows.
+func HostPhaseConnectingWSS() string { return In(i18n.Locale()).HostPhaseConnectingWSS() }
+
+// HostPhaseConnectingWSS says "connecting_wss"
+// in the language of msgs.
+func (msgs Messages) HostPhaseConnectingWSS() string {
+	return Catalog.Format(msgs.locale, "hostPhaseConnectingWSS", nil)
+}
+
+// HostPhaseFallbackRelay says "fallback_relay"
+// in the language the app shows.
+func HostPhaseFallbackRelay() string { return In(i18n.Locale()).HostPhaseFallbackRelay() }
+
+// HostPhaseFallbackRelay says "fallback_relay"
+// in the language of msgs.
+func (msgs Messages) HostPhaseFallbackRelay() string {
+	return Catalog.Format(msgs.locale, "hostPhaseFallbackRelay", nil)
+}
+
+// HostPhaseConnectingSSH says "connecting_ssh"
+// in the language the app shows.
+func HostPhaseConnectingSSH() string { return In(i18n.Locale()).HostPhaseConnectingSSH() }
+
+// HostPhaseConnectingSSH says "connecting_ssh"
+// in the language of msgs.
+func (msgs Messages) HostPhaseConnectingSSH() string {
+	return Catalog.Format(msgs.locale, "hostPhaseConnectingSSH", nil)
+}
+
+// HostPhaseConnectingLocal says "connecting_local"
+// in the language the app shows.
+func HostPhaseConnectingLocal() string { return In(i18n.Locale()).HostPhaseConnectingLocal() }
+
+// HostPhaseConnectingLocal says "connecting_local"
+// in the language of msgs.
+func (msgs Messages) HostPhaseConnectingLocal() string {
+	return Catalog.Format(msgs.locale, "hostPhaseConnectingLocal", nil)
+}
+
+// HostPhaseDisconnected says "disconnected"
+// in the language the app shows.
+func HostPhaseDisconnected() string { return In(i18n.Locale()).HostPhaseDisconnected() }
+
+// HostPhaseDisconnected says "disconnected"
+// in the language of msgs.
+func (msgs Messages) HostPhaseDisconnected() string {
+	return Catalog.Format(msgs.locale, "hostPhaseDisconnected", nil)
+}
+
+// CopyLabel says "Copy"
+// in the language the app shows.
+func CopyLabel() string { return In(i18n.Locale()).CopyLabel() }
+
+// CopyLabel says "Copy"
+// in the language of msgs.
+func (msgs Messages) CopyLabel() string {
+	return Catalog.Format(msgs.locale, "copyLabel", nil)
+}

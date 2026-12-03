@@ -4,25 +4,51 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"log"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/xinghe98/skein/apps/desktop/internal/gui"
 	"github.com/xinghe98/skein/apps/desktop/locales"
+	"github.com/xinghe98/skein/internal/client"
+	"github.com/xinghe98/skein/internal/config"
 )
 
 func main() {
 	var (
 		autoCloseMs = flag.Int("autoclose-ms", 0, "automatically close window after N ms (for smoke/frame-stats runs)")
 		initLocale  = flag.String("locale", "", "initial locale override (en-US or zh-CN)")
+		homeFlag    = flag.String("home", "", "override skein config/state directory (defaults to $SKEIN_HOME or ~/.skein)")
 	)
 	flag.Parse()
 
+	cfgMgr, _, cfgInitErr := config.NewManager(strings.TrimSpace(*homeFlag))
+	var homeDir string
+	if cfgMgr != nil {
+		homeDir = cfgMgr.Current().HomeDir
+	} else if cfgInitErr != nil {
+		log.Printf("skein: config initialization warning (continuing with safe defaults): %v", cfgInitErr)
+		if resolved, err := config.ResolveHomeDir(); err == nil {
+			homeDir = resolved
+		}
+	}
+
+	pool := client.NewPool(client.PoolOptions{
+		HomeDir:        homeDir,
+		AutoSpawnLocal: true,
+	})
+
 	app := gui.New(gui.Options{
-		InitialLocale: *initLocale,
+		InitialLocale:    *initLocale,
+		Pool:             pool,
+		ConfigMgr:        cfgMgr,
+		HomeDir:          homeDir,
+		AutoConnectLocal: true,
 	})
 
 	mygo.App.WhenReady(func() {
@@ -41,8 +67,16 @@ func main() {
 		mygo.App.OnLocaleChanged(func(string) {
 			win.SetTitle(locales.AppTitle())
 		})
+
+		watchCtx, cancelWatch := context.WithCancel(context.Background())
+		if homeDir != "" {
+			startConfigWatcher(watchCtx, homeDir, win, app)
+		}
+
 		win.OnClosed(func() {
+			cancelWatch()
 			app.Close()
+			_ = pool.Close()
 		})
 
 		if *autoCloseMs > 0 {
@@ -56,4 +90,58 @@ func main() {
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)
 	}
+}
+
+func startConfigWatcher(ctx context.Context, homeDir string, win *mygo.Window, app *gui.App) {
+	watcher, err := mygo.WatchFiles(ctx, homeDir, mygo.FileWatchOptions{
+		Recursive: true,
+		Debounce:  80 * time.Millisecond,
+		Ignore: func(relPath string, isDir bool) bool {
+			clean := filepath.ToSlash(strings.TrimPrefix(relPath, "./"))
+			if clean == "." || clean == "" {
+				return false
+			}
+			if isDir {
+				return clean != "themes"
+			}
+			return !isWatchedConfigRelPath(clean)
+		},
+	})
+	if err != nil {
+		log.Printf("skein: config watcher unavailable for %s: %v", homeDir, err)
+		return
+	}
+
+	go func() {
+		defer watcher.Close()
+		for {
+			events, nextErr := watcher.Next(ctx)
+			if nextErr != nil {
+				return
+			}
+			shouldReload := false
+			for _, ev := range events {
+				if isWatchedConfigRelPath(filepath.ToSlash(ev.Path)) {
+					shouldReload = true
+					break
+				}
+			}
+			if !shouldReload {
+				continue
+			}
+			win.Update(func() {
+				app.ReloadConfigs()
+			})
+			win.Invalidate()
+		}
+	}()
+}
+
+func isWatchedConfigRelPath(rel string) bool {
+	rel = strings.TrimPrefix(filepath.ToSlash(rel), "./")
+	switch rel {
+	case "config.toml", "keymap.toml", "hooks.toml":
+		return true
+	}
+	return strings.HasPrefix(rel, "themes/") && strings.HasSuffix(strings.ToLower(rel), ".toml")
 }

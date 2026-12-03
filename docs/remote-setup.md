@@ -1,0 +1,169 @@
+# `skein` Remote Setup, E2EE Relay & Pairing Guide
+
+`skein` provides **zero-telemetry, account-free remote orchestration** across Windows, macOS, and Linux. Every remote transport channel connects your desktop client directly to your own headless `skeind` daemon—with no third-party cloud coordinator, no analytics SDK, and no plaintext relay access.
+
+---
+
+## 1. Architecture & Four Transport Channels
+
+| Channel | Mode | Encryption & Identity | Typical Use Case |
+| --- | --- | --- | --- |
+| **1. Local Loopback** | `local` | `ws://127.0.0.1:<port>/ws` + 256-bit bearer token (`~/.skein/daemon.json`, mode `0600`) | Zero-config local workstation (`skeind` auto-discovered or auto-spawned) |
+| **2. SSH Tunnel** | `ssh` | `golang.org/x/crypto/ssh` + strict `~/.ssh/known_hosts` verification + 15s keepalive | Cloud VMs, bastions, or headless Linux boxes with zero extra open ports |
+| **3. Direct Pinned WSS** | `wss` | TLS 1.3 + self-signed **Ed25519** certificate pinned by `sha256:<64-hex>` leaf fingerprint | Tailscale / WireGuard / LAN direct low-latency streaming & PTY |
+| **4. E2EE Blind Relay** | `relay` | Outbound WS to `cmd/skein-relay` + end-to-end `X25519 + HKDF-SHA256 + ChaCha20-Poly1305` | Dual-NAT / cellular traversal when direct `wss://` cannot reach the host |
+
+> **Automatic Direct-First Fallback**: A single `PairingBundle` (and its QR code) carries both `wss_url` and `relay`. When connecting, `internal/client.Pool` dials `wss_url` first (timeout default `4s`) and automatically falls back to `relay` **only** on network/timeout errors—never on certificate or key mismatch!
+
+---
+
+## 2. Building Static `skeind` and `skein-relay` Binaries (`CGO_ENABLED=0`)
+
+Both `cmd/skeind` and `cmd/skein-relay` compile as static, zero-CGo, zero-UI binaries (`go list -deps` has **zero** `github.com/egoist/mygo` dependencies).
+
+### Cross-Compiling for Remote Linux Servers (from Windows PowerShell)
+
+Use [`scripts/build-daemon-linux.ps1`](../scripts/build-daemon-linux.ps1) to build static `linux/amd64` and `linux/arm64` binaries into `build/linux/`:
+
+```powershell
+.\scripts\build-daemon-linux.ps1
+```
+
+This produces:
+- `build/linux/skeind-linux-amd64` / `skeind-linux-arm64`
+- `build/linux/skein-relay-linux-amd64` / `skein-relay-linux-arm64`
+
+### Building Locally on macOS / Linux / Windows
+
+```bash
+CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o skeind ./cmd/skeind
+CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o skein-relay ./cmd/skein-relay
+```
+
+Verify full multi-OS compilation (`windows/amd64`, `darwin/arm64`, `darwin/amd64`, `linux/amd64`) with:
+
+```powershell
+.\scripts\check-cross-compile.ps1
+```
+
+---
+
+## 3. Channel 1: Local Loopback Auto-Discovery
+
+On startup, `apps/desktop` initializes `config.Manager` at `$SKEIN_HOME` (or `~/.skein`) and calls `Pool.ConnectLocal(ctx, homeDir, true, nil)`:
+
+1. Probes `~/.skein/daemon.json` (`0600` file permissions) and verifies `GET http://<listen_addr>/healthz` within `1s`.
+2. If no daemon is running, spawns `skeind -home <homeDir>` in detached background mode and polls up to `5s`.
+3. If `skeind` is unavailable on startup, the desktop GUI degrades gracefully to the offline smoke workspace with an `offline fallback` status pill instead of crashing.
+
+---
+
+## 4. Channel 2: SSH Tunnel Forwarding
+
+`internal/transport/ssh.go` forwards JSON-RPC 2.0 frames through an authenticated SSH channel to the remote host's loopback `skeind`:
+
+- **Strict `known_hosts` enforcement**: `skein` refuses blind `InsecureIgnoreHostKey`. Ensure the remote SSH host key exists in `~/.ssh/known_hosts` (e.g., via `ssh-keyscan` or an initial interactive `ssh user@host` check).
+- **Keepalive & Catch-up**: Sends keepalive probes every `15s`; 3 consecutive missed probes cleanly drop the tunnel and trigger reconnect + `after_seq` event replay.
+
+On the remote machine, start `skeind` bound only to loopback:
+
+```bash
+./skeind -listen 127.0.0.1:49100
+```
+
+---
+
+## 5. Channel 3: Tailscale / WireGuard Pinned `wss://`
+
+When running over Tailscale, WireGuard, or a trusted LAN, enable TLS 1.3 `wss://` in `~/.skein/config.toml` or via CLI flags:
+
+```toml
+# ~/.skein/config.toml on the remote host
+[daemon]
+loopback_listen = "127.0.0.1:0"
+wss_listen = "100.84.12.9:49280"
+```
+
+Or launch directly:
+
+```bash
+./skeind -wss-listen 100.84.12.9:49280
+```
+
+On first start, `skeind` generates a long-lived **Ed25519** self-signed certificate and key in `~/.skein/tls/server.crt` and `~/.skein/tls/server.key` (`0600`), computing its `sha256:<64-hex>` leaf fingerprint. Clients enforce `TLS 1.3` and verify that pinned SHA-256 fingerprint inside `tls.Config.VerifyConnection` in constant time.
+
+---
+
+## 6. Channel 4: Self-Hosted Zero-Telemetry E2EE Relay
+
+If both your `skeind` workstation and client sit behind strict NATs or mobile carrier networks, deploy your own `skein-relay` instance on any reachable VPS (behind Caddy/Nginx TLS termination for `wss://`):
+
+```bash
+./skein-relay -listen 127.0.0.1:8443 -max-routes 1024
+```
+
+Exposed endpoints:
+- `GET /healthz` — JSON readiness & cipher suite status (`X25519-ChaCha20Poly1305`, `e2ee_blind_relay: true`, `zero_telemetry: true`)
+- `WS /v1/route` (and `/ws`) — Blind ciphertext forwarding route table
+
+Configure `skeind` to maintain an outbound WebSocket binding to your relay:
+
+```toml
+# ~/.skein/config.toml on the remote host
+[daemon]
+wss_listen = "100.84.12.9:49280"
+relay_url = "wss://relay.example.net/v1/route"
+relay_auto_bind = true
+```
+
+Or via flags:
+
+```bash
+./skeind -wss-listen 100.84.12.9:49280 -relay-url wss://relay.example.net/v1/route
+```
+
+### Cryptographic Guarantees
+
+- `skeind` generates a static **X25519** identity (`~/.skein/relay_identity.json`, `0600`) and embeds its public key (`host_public_key_x25519`) + `route_id` in the `PairingBundle`.
+- Each Relay session executes an authenticated ephemeral-static X25519 handshake (`ECDH(ClientEph, HostEph) || ECDH(ClientEph, HostStatic)` -> `HKDF-SHA256`), then encrypts every RPC/PTY frame using **ChaCha20-Poly1305** with a 12-byte directional nonce.
+- `skein-relay` has **zero access** to session transcripts, bearer tokens, or private keys, and writes nothing to disk.
+
+---
+
+## 7. QR Pairing, 5:00 TTL & Device Management
+
+1. On the host desktop (or connected host), open **Sidebar → `◎ Remote Hosts`**.
+2. Click **`Generate Pairing Code`** (`auth.pair_invite`).
+3. The modal displays:
+   - A native GPU-rendered **QR code** encoding the `PairingBundle` JSON (`wss_url` + optional `relay` endpoint + certificate/public-key pins).
+   - A one-time short code **`SKN-XXXX-XXXX`** (valid for **5:00**; invalidated automatically after 5 failed attempts).
+   - A live **5:00 countdown timer & progress bar** (graying out upon expiry with **`Regenerate Pairing Code`**).
+   - Transport capability pills: **`✓ Direct WSS`** and **`✓ E2EE Relay Fallback`**.
+4. On the remote desktop client, open **`◎ Remote Hosts`**, paste the `PairingBundle` JSON (or import via QR), and click **`Add / Update Host Pin`** to exchange the one-time code (`auth.pair`) for a persistent 256-bit bearer token (the server stores only its SHA-256 hash in SQLite `paired_clients`).
+5. Under **`Paired Devices`**, review issued devices and click **`Revoke`** (`auth.paired_revoke`) at any time to immediately invalidate a device's bearer token.
+
+---
+
+## 8. Security Recovery: Fingerprint Mismatch (`No-Bypass` Policy)
+
+If a remote peer's TLS certificate fingerprint (`ErrCertFingerprintMismatch`) or Relay X25519 identity proof (`ErrRelayE2EEAuthFailed`) does not match your pinned record:
+
+- **Hard Security Invariant**: `skein` immediately aborts the connection (and **never** silently falls back to Relay on a WSS certificate mismatch!).
+- A non-bypassable **Security Alert: Peer Verification Failed** modal opens displaying the `Expected (Pinned)` vs `Actual (Received)` fingerprints in 4-character grouped monospace blocks.
+- **No "Ignore risk & continue" or "Trust anyway" button exists.** Your only options are:
+  1. **`Re-enter Pairing Code / Update Host Pin`** — if you intentionally rotated the host's certificate/key, re-pair using a fresh out-of-band `PairingBundle`.
+  2. **`Disconnect & Close`** — terminate the untrusted connection attempt safely.
+
+---
+
+## 9. Reconnect `after_seq` Catch-up & Optimistic Retry
+
+- During reconnection, if the client cursor `localLastSeq < CurrentSeq`, the host enters `syncing_seq`.
+- `ChatHeader` displays **`↻ Syncing <local>/<target>`** and the pending approval banner **disables `[Approve [y]]` / `[Always [a]]` / `[Deny [d]]`** (`↻ Syncing missed events… approvals temporarily locked`) to prevent clicking stale approvals.
+- Locally submitted prompts render immediately as optimistic bubbles. If a disconnect prevented server persistence before catch-up finished, the bubble displays **`! Not delivered · Click to Retry`**, allowing idempotent resend with the exact original `client_msg_id`.
+
+---
+
+## 10. Phase 2 Mobile Companion Preview (`pkg/mobile`)
+
+Native **Android** (`apps/android`, Kotlin + Jetpack Compose) and **iOS** (`apps/ios`, Swift + SwiftUI) companion clients will reuse the same Go client core via `pkg/mobile` (`gomobile bind` exporting `.aar` and `.xcframework`), supporting camera QR scanning of dual-mode `PairingBundle` codes, automatic LAN/Tailscale WSS -> cellular E2EE Relay switching, `after_seq` digest sync, and touch-friendly approval cards.
