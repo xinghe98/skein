@@ -13,6 +13,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -25,7 +26,14 @@ import (
 	"github.com/xinghe98/skein/pkg/protocol"
 )
 
-const relayVersion = "0.1.0-wave0"
+const relayVersion = "0.1.0-wave2"
+
+type relayServer struct {
+	hub  *relay.Hub
+	ln   net.Listener
+	srv  *http.Server
+	done chan error
+}
 
 func main() {
 	var (
@@ -36,7 +44,7 @@ func main() {
 	flag.Parse()
 
 	if *showVersion {
-		fmt.Printf("skein-relay %s (schema %s, e2ee-blind-relay, zero-telemetry)\n", relayVersion, protocol.SchemaVersion)
+		writeVersion(os.Stdout)
 		return
 	}
 
@@ -49,14 +57,11 @@ func main() {
 	}
 }
 
-func run(ctx context.Context, listenAddr string, maxRoutes int) error {
-	hub := relay.NewHub(maxRoutes)
-	ln, err := net.Listen("tcp", listenAddr)
-	if err != nil {
-		return fmt.Errorf("listen %s: %w", listenAddr, err)
-	}
-	defer ln.Close()
+func writeVersion(w io.Writer) {
+	_, _ = fmt.Fprintf(w, "skein-relay %s (schema %s, e2ee-blind-relay, zero-telemetry)\n", relayVersion, protocol.SchemaVersion)
+}
 
+func newRelayMux(hub *relay.Hub) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -71,33 +76,72 @@ func run(ctx context.Context, listenAddr string, maxRoutes int) error {
 		})
 	})
 
+	wsHandler := relay.NewWSHandler(hub)
+	mux.Handle("/v1/route", wsHandler)
+	mux.Handle("/ws", wsHandler)
+	return mux
+}
+
+func startRelayServer(listenAddr string, maxRoutes int) (*relayServer, error) {
+	hub := relay.NewHub(maxRoutes)
+	ln, err := net.Listen("tcp", listenAddr)
+	if err != nil {
+		return nil, fmt.Errorf("listen %s: %w", listenAddr, err)
+	}
+
 	srv := &http.Server{
-		Handler:           mux,
+		Handler:           newRelayMux(hub),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
+	done := make(chan error, 1)
+	go func() {
+		if serveErr := srv.Serve(ln); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+			done <- serveErr
+			return
+		}
+		done <- nil
+	}()
+
+	return &relayServer{
+		hub:  hub,
+		ln:   ln,
+		srv:  srv,
+		done: done,
+	}, nil
+}
+
+func (rs *relayServer) Addr() string {
+	return rs.ln.Addr().String()
+}
+
+func (rs *relayServer) Shutdown(ctx context.Context) error {
+	err := rs.srv.Shutdown(ctx)
+	serveErr := <-rs.done
+	if err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return serveErr
+}
+
+func run(ctx context.Context, listenAddr string, maxRoutes int) error {
+	rs, err := startRelayServer(listenAddr, maxRoutes)
+	if err != nil {
+		return err
+	}
+
 	slog.Info("skein-relay listening",
-		"addr", ln.Addr().String(),
+		"addr", rs.Addr(),
 		"version", relayVersion,
 		"zero_telemetry", true,
 	)
-
-	errCh := make(chan error, 1)
-	go func() {
-		if serveErr := srv.Serve(ln); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
-			errCh <- serveErr
-			return
-		}
-		errCh <- nil
-	}()
 
 	select {
 	case <-ctx.Done():
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		_ = srv.Shutdown(shutdownCtx)
-		return <-errCh
-	case serveErr := <-errCh:
+		return rs.Shutdown(shutdownCtx)
+	case serveErr := <-rs.done:
 		return serveErr
 	}
 }

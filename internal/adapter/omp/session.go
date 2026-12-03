@@ -1,0 +1,1798 @@
+package omp
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/xinghe98/skein/internal/adapter"
+	"github.com/xinghe98/skein/pkg/protocol"
+)
+
+const (
+	defaultHandshakeTimeout = 15 * time.Second
+	defaultCloseTimeout     = 5 * time.Second
+	maxStdoutLineBytes      = DefaultMaxReassembledFrameBytes + (4 << 20)
+)
+
+type pendingRPCCall struct {
+	onSuccess func(rpcResponseFrame)
+	ch        chan rpcCallResult
+}
+
+type rpcCallResult struct {
+	resp rpcResponseFrame
+	err  error
+}
+
+type pendingApproval struct {
+	approvalID        string
+	turnID            string
+	method            string
+	options           []string
+	cancel            context.CancelFunc
+	cancelledByServer atomic.Bool
+	resolveOnce       sync.Once
+}
+
+type activeTurnState struct {
+	turnID         string
+	prompt         string
+	attachments    []protocol.ContextAttachment
+	startedAt      time.Time
+	startedOnce    sync.Once
+	usage          protocol.TokenUsage
+	hasUsage       bool
+	lastStopReason string
+	msgBuffers     map[string]*strings.Builder
+	thoughtStarts  map[string]time.Time
+	activeTools    []*activeToolCall
+	deferredResult *promptResultFrame
+}
+
+// ompProc encapsulates a single `omp --mode rpc` child process and its dedicated stdout reader.
+type ompProc struct {
+	parent        *sessionHandle
+	proc          *adapter.ManagedProcess
+	reassembler   *chunkReassembler
+	maxFrameBytes atomic.Int64
+
+	writeMu sync.Mutex
+
+	pendingMu     sync.Mutex
+	pending       map[string]*pendingRPCCall
+	pendingClosed bool
+
+	readyOnce  sync.Once
+	readyCh    chan readyFrame
+	readerDone chan struct{}
+	closing    atomic.Bool
+	approvalWG sync.WaitGroup
+}
+
+// sessionHandle implements adapter.SessionHandle and adapter.ResumeTokenProvider.
+type sessionHandle struct {
+	binPath string
+	cfg     adapter.SessionConfig
+
+	lifecycleMu sync.Mutex
+	emitMu      sync.Mutex
+
+	mu               sync.Mutex
+	activeProc       *ompProc
+	accessMode       protocol.AccessMode
+	model            string
+	title            string
+	resumeToken      string
+	status           protocol.SessionStatus
+	capabilities     protocol.Capabilities
+	closed           bool
+	activeTurn       *activeTurnState
+	pendingApprovals map[string]*pendingApproval
+
+	seq atomic.Uint64
+}
+
+var (
+	_ adapter.SessionHandle       = (*sessionHandle)(nil)
+	_ adapter.ResumeTokenProvider = (*sessionHandle)(nil)
+)
+
+func newSessionHandle(binPath string, cfg adapter.SessionConfig, initialMode protocol.AccessMode) *sessionHandle {
+	return &sessionHandle{
+		binPath:          binPath,
+		cfg:              cfg,
+		accessMode:       initialMode,
+		model:            strings.TrimSpace(cfg.Model),
+		resumeToken:      strings.TrimSpace(cfg.ResumeToken),
+		status:           protocol.SessionIdle,
+		capabilities:     ompBaselineCapabilities(),
+		pendingApprovals: make(map[string]*pendingApproval),
+	}
+}
+
+func (h *sessionHandle) Kind() protocol.HarnessKind {
+	return protocol.HarnessOMP
+}
+
+func (h *sessionHandle) Capabilities() protocol.Capabilities {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.capabilities
+}
+
+func (h *sessionHandle) ResumeToken() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.resumeToken
+}
+
+func (h *sessionHandle) nextID(prefix string) string {
+	n := h.seq.Add(1)
+	return fmt.Sprintf("%s-%d", prefix, n)
+}
+
+func (h *sessionHandle) emit(ctx context.Context, typ protocol.EventType, turnID string, payload any) {
+	if h.cfg.Sink == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	h.emitMu.Lock()
+	defer h.emitMu.Unlock()
+	_ = h.cfg.Sink.Emit(ctx, typ, turnID, payload)
+}
+
+func (h *sessionHandle) sessionSnapshot() protocol.Session {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	now := time.Now().UTC()
+	return protocol.Session{
+		ID:           h.cfg.SessionID,
+		Title:        h.title,
+		Harness:      protocol.HarnessOMP,
+		Model:        h.model,
+		AccessMode:   h.accessMode,
+		Status:       h.status,
+		Capabilities: h.capabilities,
+		UpdatedAt:    now,
+	}
+}
+
+// spawnAndHandshake launches a fresh `omp --mode rpc` process, negotiates Protocol v2,
+// enables delta message filtering, and captures initial session state.
+func (h *sessionHandle) spawnAndHandshake(ctx context.Context, mode protocol.AccessMode, resumeToken string) error {
+	args, err := buildOMPRPCArgs(h.cfg.WorktreePath, mode, resumeToken)
+	if err != nil {
+		return err
+	}
+
+	env := adapter.BuildHeadlessEnv(map[string]string{"PI_NO_TITLE": "1"}, h.cfg.ExtraEnv)
+	mp, err := adapter.StartProcess(adapter.ProcessSpec{
+		Binary: h.binPath,
+		Args:   args,
+		Dir:    h.cfg.WorktreePath,
+		Env:    env,
+	})
+	if err != nil {
+		return protocol.NewRPCError(
+			protocol.CodeHarnessUnavailable,
+			protocol.ErrHarnessUnavailable,
+			fmt.Sprintf("failed to start omp --mode rpc: %v", err),
+			map[string]any{"binary": h.binPath},
+		)
+	}
+
+	p := &ompProc{
+		parent:      h,
+		proc:        mp,
+		reassembler: newChunkReassembler(DefaultMaxReassembledFrameBytes),
+		pending:     make(map[string]*pendingRPCCall),
+		readyCh:     make(chan readyFrame, 1),
+		readerDone:  make(chan struct{}),
+	}
+	p.maxFrameBytes.Store(DefaultMaxFrameBytes)
+
+	go p.readLoop()
+
+	hsCtx := ctx
+	var hsCancel context.CancelFunc
+	if _, hasDL := ctx.Deadline(); !hasDL {
+		hsCtx, hsCancel = context.WithTimeout(ctx, defaultHandshakeTimeout)
+		defer hsCancel()
+	}
+
+	var ready readyFrame
+	select {
+	case ready = <-p.readyCh:
+	case <-p.readerDone:
+		closeCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+		_ = p.gracefulClose(closeCtx)
+		cancel()
+		return protocol.NewRPCError(
+			protocol.CodeHarnessUnavailable,
+			protocol.ErrHarnessUnavailable,
+			"omp exited before emitting ready frame",
+			map[string]any{
+				"binary":      h.binPath,
+				"stderr_tail": mp.StderrTail(4096),
+			},
+		)
+	case <-hsCtx.Done():
+		closeCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+		_ = p.gracefulClose(closeCtx)
+		cancel()
+		return protocol.NewRPCError(
+			protocol.CodeHarnessUnavailable,
+			protocol.ErrHarnessUnavailable,
+			fmt.Sprintf("timed out waiting for omp ready frame: %v", hsCtx.Err()),
+			map[string]any{
+				"binary":      h.binPath,
+				"stderr_tail": mp.StderrTail(4096),
+			},
+		)
+	}
+
+	if ready.MaxFrameBytes > 0 {
+		p.maxFrameBytes.Store(int64(ready.MaxFrameBytes))
+	}
+
+	if ready.supportsProtocolV2() {
+		if _, err := p.callRPC(hsCtx, "init-proto", negotiateProtocolCmd{
+			ID:              "init-proto",
+			Type:            "negotiate_protocol",
+			ProtocolVersion: 2,
+		}, nil); err != nil {
+			closeCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+			_ = p.gracefulClose(closeCtx)
+			cancel()
+			return err
+		}
+	}
+
+	if _, err := p.callRPC(hsCtx, "init-filter", setEventFilterCmd{
+		ID:             "init-filter",
+		Type:           "set_event_filter",
+		Events:         nil,
+		MessageUpdates: "delta",
+	}, nil); err != nil {
+		closeCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+		_ = p.gracefulClose(closeCtx)
+		cancel()
+		return err
+	}
+
+	stateResp, err := p.callRPC(hsCtx, "init-state", simpleCmd{
+		ID:   "init-state",
+		Type: "get_state",
+	}, nil)
+	if err != nil {
+		closeCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+		_ = p.gracefulClose(closeCtx)
+		cancel()
+		return err
+	}
+
+	var state getStateData
+	if len(stateResp.Data) > 0 {
+		_ = json.Unmarshal(stateResp.Data, &state)
+	}
+
+	var initialPlan []protocol.PlanStep
+	if len(state.TodoPhases) > 0 {
+		initialPlan = flattenTodoPhases(state.TodoPhases)
+	}
+
+	h.mu.Lock()
+	h.activeProc = p
+	h.accessMode = mode
+	if state.SessionFile != "" {
+		h.resumeToken = state.SessionFile
+	} else if state.SessionID != "" {
+		h.resumeToken = state.SessionID
+	}
+	if state.Model != nil {
+		if cid := state.Model.CanonicalID(); cid != "" {
+			h.model = cid
+		}
+	}
+	h.mu.Unlock()
+
+	if len(initialPlan) > 0 {
+		h.emit(ctx, protocol.EventPlanUpdated, "", protocol.PlanUpdatedPayload{Steps: initialPlan})
+	}
+	return nil
+}
+
+// StartTurn formats prompt & context attachments, sends `{"type":"prompt"}` to OMP,
+// and emits EventTurnStarted.
+func (h *sessionHandle) StartTurn(ctx context.Context, req adapter.TurnRequest) error {
+	h.lifecycleMu.Lock()
+	defer h.lifecycleMu.Unlock()
+
+	turnID := strings.TrimSpace(req.TurnID)
+	if turnID == "" {
+		turnID = h.nextID("turn")
+	}
+
+	formattedMsg, images := formatPromptAndAttachments(h.cfg.WorktreePath, req.Prompt, req.Attachments)
+
+	h.mu.Lock()
+	if h.closed || h.activeProc == nil {
+		h.mu.Unlock()
+		return protocol.NewRPCError(
+			protocol.CodeInvalidRequest,
+			protocol.ErrSessionNotFound,
+			"omp session is closed",
+			nil,
+		)
+	}
+	if h.activeTurn != nil {
+		busyTurn := h.activeTurn.turnID
+		h.mu.Unlock()
+		return protocol.NewRPCError(
+			protocol.CodeConflict,
+			protocol.ErrSessionBusy,
+			"an omp turn is already in progress",
+			map[string]any{"turn_id": busyTurn},
+		)
+	}
+
+	p := h.activeProc
+	ts := &activeTurnState{
+		turnID:        turnID,
+		prompt:        req.Prompt,
+		attachments:   req.Attachments,
+		startedAt:     time.Now(),
+		msgBuffers:    make(map[string]*strings.Builder),
+		thoughtStarts: make(map[string]time.Time),
+	}
+	h.activeTurn = ts
+	h.status = protocol.SessionRunning
+	h.mu.Unlock()
+
+	emitStarted := func() {
+		ts.startedOnce.Do(func() {
+			h.emit(ctx, protocol.EventTurnStarted, turnID, protocol.TurnStartedPayload{
+				TurnID:      turnID,
+				Prompt:      req.Prompt,
+				Attachments: req.Attachments,
+			})
+		})
+	}
+
+	_, err := p.callRPC(ctx, turnID, promptCmd{
+		ID:      turnID,
+		Type:    "prompt",
+		Message: formattedMsg,
+		Images:  images,
+	}, func(_ rpcResponseFrame) {
+		emitStarted()
+	})
+	if err != nil {
+		h.mu.Lock()
+		if h.activeTurn == ts {
+			h.activeTurn = nil
+			h.status = protocol.SessionIdle
+		}
+		h.mu.Unlock()
+		return err
+	}
+
+	emitStarted()
+	return nil
+}
+
+// SteerTurn injects mid-turn guidance and formatted diff review annotations via `{"type":"steer"}`.
+func (h *sessionHandle) SteerTurn(ctx context.Context, req adapter.SteerRequest) error {
+	h.mu.Lock()
+	if h.closed || h.activeProc == nil {
+		h.mu.Unlock()
+		return protocol.NewRPCError(
+			protocol.CodeInvalidRequest,
+			protocol.ErrSessionNotFound,
+			"omp session is closed",
+			nil,
+		)
+	}
+	p := h.activeProc
+	turnID := strings.TrimSpace(req.TurnID)
+	if turnID == "" && h.activeTurn != nil {
+		turnID = h.activeTurn.turnID
+	}
+	h.mu.Unlock()
+
+	steerID := h.nextID("steer")
+	msg := formatSteerMessage(req.Instruction, req.Annotations)
+
+	var emittedOnce sync.Once
+	emitSteered := func() {
+		emittedOnce.Do(func() {
+			h.emit(ctx, protocol.EventTurnSteered, turnID, protocol.TurnSteeredPayload{
+				TurnID:      turnID,
+				Instruction: req.Instruction,
+				Annotations: req.Annotations,
+			})
+		})
+	}
+
+	if _, err := p.callRPC(ctx, steerID, steerCmd{
+		ID:      steerID,
+		Type:    "steer",
+		Message: msg,
+	}, func(_ rpcResponseFrame) {
+		emitSteered()
+	}); err != nil {
+		return err
+	}
+
+	emitSteered()
+	return nil
+}
+
+// CancelTurn cancels all in-flight local ApprovalGate waits and sends `{"type":"abort"}`.
+func (h *sessionHandle) CancelTurn(ctx context.Context, turnID string) error {
+	h.mu.Lock()
+	if h.closed || h.activeProc == nil {
+		h.mu.Unlock()
+		return protocol.NewRPCError(
+			protocol.CodeInvalidRequest,
+			protocol.ErrSessionNotFound,
+			"omp session is closed",
+			nil,
+		)
+	}
+	p := h.activeProc
+	var toCancel []*pendingApproval
+	for id, pa := range h.pendingApprovals {
+		if turnID == "" || pa.turnID == "" || pa.turnID == turnID {
+			toCancel = append(toCancel, pa)
+			delete(h.pendingApprovals, id)
+		}
+	}
+	h.mu.Unlock()
+
+	cancelledFlag := true
+	for _, pa := range toCancel {
+		pa.cancel()
+		_ = p.writeFrame(extensionUIResponseFrame{
+			Type:      "extension_ui_response",
+			ID:        pa.approvalID,
+			Cancelled: &cancelledFlag,
+		})
+		pa.resolveOnce.Do(func() {
+			h.emit(ctx, protocol.EventApprovalResolved, pa.turnID, protocol.ApprovalResolution{
+				ApprovalID: pa.approvalID,
+				SessionID:  h.cfg.SessionID,
+				Decision:   protocol.DecisionDeny,
+				ResolvedAt: time.Now().UTC(),
+			})
+		})
+	}
+
+	abortID := h.nextID("abort")
+	_, err := p.callRPC(ctx, abortID, simpleCmd{
+		ID:   abortID,
+		Type: "abort",
+	}, nil)
+	return err
+}
+
+// SetModel splits `<provider>/<modelId>` on the first `/` and sends `{"type":"set_model"}`.
+func (h *sessionHandle) SetModel(ctx context.Context, modelID string) error {
+	trimmed := strings.TrimSpace(modelID)
+	provider, id, ok := strings.Cut(trimmed, "/")
+	provider = strings.TrimSpace(provider)
+	id = strings.TrimSpace(id)
+	if !ok || provider == "" || id == "" {
+		return protocol.NewRPCError(
+			protocol.CodeInvalidParams,
+			protocol.ErrInvalidParams,
+			"omp model ID must have format <provider>/<modelId>",
+			map[string]any{"model": modelID},
+		)
+	}
+
+	h.mu.Lock()
+	if h.closed || h.activeProc == nil {
+		h.mu.Unlock()
+		return protocol.NewRPCError(
+			protocol.CodeInvalidRequest,
+			protocol.ErrSessionNotFound,
+			"omp session is closed",
+			nil,
+		)
+	}
+	p := h.activeProc
+	h.mu.Unlock()
+
+	cmdID := h.nextID("model")
+	if _, err := p.callRPC(ctx, cmdID, setModelCmd{
+		ID:       cmdID,
+		Type:     "set_model",
+		Provider: provider,
+		ModelID:  id,
+	}, nil); err != nil {
+		return err
+	}
+
+	canonical := provider + "/" + id
+	h.mu.Lock()
+	h.model = canonical
+	h.mu.Unlock()
+
+	h.emit(ctx, protocol.EventSessionUpdated, "", h.sessionSnapshot())
+	return nil
+}
+
+// SetAccessMode updates the in-memory approval policy atomically for `ask` <-> `auto_edit` <-> `full_auto`,
+// and gracefully respawns `omp` with `--approval-mode plan|default --resume <ResumeToken>` when transitioning
+// into or out of `AccessPlan` while idle.
+func (h *sessionHandle) SetAccessMode(ctx context.Context, mode protocol.AccessMode) error {
+	if err := validateAccessMode(mode); err != nil {
+		return err
+	}
+
+	h.lifecycleMu.Lock()
+	defer h.lifecycleMu.Unlock()
+
+	h.mu.Lock()
+	if h.closed || h.activeProc == nil {
+		h.mu.Unlock()
+		return protocol.NewRPCError(
+			protocol.CodeInvalidRequest,
+			protocol.ErrSessionNotFound,
+			"omp session is closed",
+			nil,
+		)
+	}
+	prevMode := h.accessMode
+	turnBusy := h.activeTurn != nil
+	resumeTok := h.resumeToken
+	oldProc := h.activeProc
+
+	planTransition := (prevMode == protocol.AccessPlan) != (mode == protocol.AccessPlan)
+	if !planTransition {
+		h.accessMode = mode
+		h.mu.Unlock()
+		h.emit(ctx, protocol.EventSessionUpdated, "", h.sessionSnapshot())
+		return nil
+	}
+
+	if turnBusy {
+		h.mu.Unlock()
+		return protocol.NewRPCError(
+			protocol.CodeConflict,
+			protocol.ErrSessionBusy,
+			"cannot transition into or out of plan mode while a turn is active",
+			nil,
+		)
+	}
+
+	if resumeTok == "" {
+		h.accessMode = mode
+		h.mu.Unlock()
+		h.emit(ctx, protocol.EventSessionUpdated, "", h.sessionSnapshot())
+		return nil
+	}
+	h.mu.Unlock()
+
+	if err := oldProc.gracefulClose(ctx); err != nil {
+		return err
+	}
+
+	if err := h.spawnAndHandshake(ctx, mode, resumeTok); err != nil {
+		return err
+	}
+
+	h.emit(ctx, protocol.EventSessionUpdated, "", h.sessionSnapshot())
+	return nil
+}
+
+// Close executes 3-stage graceful teardown: cancels active approvals, closes stdin while
+// keeping stdout draining until io.EOF, and completes ManagedProcess.Close.
+func (h *sessionHandle) Close() error {
+	h.lifecycleMu.Lock()
+	defer h.lifecycleMu.Unlock()
+
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return nil
+	}
+	h.closed = true
+	h.status = protocol.SessionStopped
+	p := h.activeProc
+	h.activeProc = nil
+
+	var approvals []*pendingApproval
+	for id, pa := range h.pendingApprovals {
+		approvals = append(approvals, pa)
+		delete(h.pendingApprovals, id)
+	}
+	h.mu.Unlock()
+
+	for _, pa := range approvals {
+		pa.cancel()
+	}
+
+	if p == nil {
+		return nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), defaultCloseTimeout)
+	defer cancel()
+	return p.gracefulClose(ctx)
+}
+
+// --- Per-Process RPC & Wire Transport (`ompProc`) ---
+
+func (p *ompProc) writeFrame(frame any) error {
+	raw, err := json.Marshal(frame)
+	if err != nil {
+		return fmt.Errorf("omp marshal frame: %w", err)
+	}
+	limit := p.maxFrameBytes.Load()
+	if limit <= 0 {
+		limit = DefaultMaxFrameBytes
+	}
+	if int64(len(raw)+1) >= limit {
+		return protocol.NewRPCError(
+			protocol.CodeInvalidParams,
+			protocol.ErrInvalidParams,
+			"inbound omp RPC frame exceeds maxFrameBytes",
+			map[string]any{"bytes": len(raw) + 1, "max_bytes": limit},
+		)
+	}
+	raw = append(raw, '\n')
+
+	p.writeMu.Lock()
+	defer p.writeMu.Unlock()
+	if p.closing.Load() {
+		return protocol.NewRPCError(
+			protocol.CodeInvalidRequest,
+			protocol.ErrHarnessUnavailable,
+			"omp stdin is closing",
+			nil,
+		)
+	}
+	_, err = p.proc.Stdin().Write(raw)
+	return err
+}
+
+func (p *ompProc) callRPC(
+	ctx context.Context,
+	id string,
+	payload any,
+	onSuccess func(rpcResponseFrame),
+) (rpcResponseFrame, error) {
+	call := &pendingRPCCall{
+		onSuccess: onSuccess,
+		ch:        make(chan rpcCallResult, 1),
+	}
+
+	p.pendingMu.Lock()
+	if p.pendingClosed {
+		p.pendingMu.Unlock()
+		return rpcResponseFrame{}, protocol.NewRPCError(
+			protocol.CodeHarnessUnavailable,
+			protocol.ErrHarnessUnavailable,
+			"omp RPC connection is closed",
+			map[string]any{"stderr_tail": p.proc.StderrTail(4096)},
+		)
+	}
+	p.pending[id] = call
+	p.pendingMu.Unlock()
+
+	if err := p.writeFrame(payload); err != nil {
+		p.pendingMu.Lock()
+		delete(p.pending, id)
+		p.pendingMu.Unlock()
+		return rpcResponseFrame{}, err
+	}
+
+	select {
+	case res := <-call.ch:
+		return res.resp, res.err
+	case <-ctx.Done():
+		p.pendingMu.Lock()
+		delete(p.pending, id)
+		p.pendingMu.Unlock()
+		return rpcResponseFrame{}, ctx.Err()
+	}
+}
+
+func (p *ompProc) failAllPending(err error) {
+	p.pendingMu.Lock()
+	if p.pendingClosed {
+		p.pendingMu.Unlock()
+		return
+	}
+	p.pendingClosed = true
+	calls := make([]*pendingRPCCall, 0, len(p.pending))
+	for id, c := range p.pending {
+		calls = append(calls, c)
+		delete(p.pending, id)
+	}
+	p.pendingMu.Unlock()
+
+	for _, c := range calls {
+		c.ch <- rpcCallResult{err: err}
+	}
+}
+
+func (p *ompProc) gracefulClose(ctx context.Context) error {
+	p.closing.Store(true)
+	p.failAllPending(protocol.NewRPCError(
+		protocol.CodeInvalidRequest,
+		protocol.ErrHarnessUnavailable,
+		"omp process shutting down",
+		nil,
+	))
+
+	// Stage 1: Close stdin first while keeping readLoop draining stdout until io.EOF!
+	p.writeMu.Lock()
+	_ = p.proc.Stdin().Close()
+	p.writeMu.Unlock()
+
+	closeErr := p.proc.Close(ctx)
+
+	select {
+	case <-p.readerDone:
+	case <-time.After(1 * time.Second):
+	}
+	p.approvalWG.Wait()
+	return closeErr
+}
+
+func readLineBounded(r *bufio.Reader, maxBytes int) ([]byte, error) {
+	var accum []byte
+	for {
+		frag, err := r.ReadSlice('\n')
+		if err == nil {
+			if len(accum) == 0 {
+				out := make([]byte, len(frag))
+				copy(out, frag)
+				return out, nil
+			}
+			if len(accum)+len(frag) > maxBytes {
+				return nil, protocol.NewRPCError(
+					protocol.CodeParseError,
+					protocol.ErrParseError,
+					"omp stdout frame exceeds maximum line buffer",
+					map[string]any{"max_bytes": maxBytes},
+				)
+			}
+			accum = append(accum, frag...)
+			return accum, nil
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			if len(accum)+len(frag) > maxBytes {
+				return nil, protocol.NewRPCError(
+					protocol.CodeParseError,
+					protocol.ErrParseError,
+					"omp stdout frame exceeds maximum line buffer",
+					map[string]any{"max_bytes": maxBytes},
+				)
+			}
+			accum = append(accum, frag...)
+			continue
+		}
+		if errors.Is(err, io.EOF) {
+			if len(frag) > 0 {
+				if len(accum)+len(frag) > maxBytes {
+					return nil, protocol.NewRPCError(
+						protocol.CodeParseError,
+						protocol.ErrParseError,
+						"omp stdout frame exceeds maximum line buffer",
+						map[string]any{"max_bytes": maxBytes},
+					)
+				}
+				accum = append(accum, frag...)
+			}
+			if len(accum) > 0 {
+				return accum, nil
+			}
+			return nil, io.EOF
+		}
+		return nil, err
+	}
+}
+
+func (p *ompProc) readLoop() {
+	var loopErr error
+	defer func() {
+		close(p.readerDone)
+
+		eofErr := loopErr
+		if eofErr == nil {
+			eofErr = p.reassembler.CheckEOF()
+		}
+
+		failErr := eofErr
+		if failErr == nil {
+			failErr = protocol.NewRPCError(
+				protocol.CodeHarnessUnavailable,
+				protocol.ErrHarnessUnavailable,
+				"omp stdout reached EOF",
+				map[string]any{"stderr_tail": p.proc.StderrTail(4096)},
+			)
+		}
+		p.failAllPending(failErr)
+
+		if !p.closing.Load() {
+			p.parent.handleUnexpectedDisconnect(p, eofErr)
+		}
+	}()
+
+	reader := bufio.NewReaderSize(p.proc.Stdout(), 64*1024)
+	for {
+		line, err := readLineBounded(reader, maxStdoutLineBytes)
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return
+			}
+			loopErr = err
+			if !p.closing.Load() {
+				p.parent.emitProtocolError(err, true)
+			}
+			return
+		}
+
+		frame, ready, chunkErr := p.reassembler.FeedLine(line)
+		if chunkErr != nil {
+			p.parent.emitProtocolError(chunkErr, true)
+			continue
+		}
+		if !ready {
+			continue
+		}
+		p.dispatchFrame(frame)
+	}
+}
+
+func (p *ompProc) dispatchFrame(frame []byte) {
+	var probe frameTypeProbe
+	if err := json.Unmarshal(frame, &probe); err != nil {
+		return
+	}
+
+	switch probe.Type {
+	case "ready":
+		var rf readyFrame
+		if err := json.Unmarshal(frame, &rf); err == nil {
+			if rf.MaxReassembledFrameBytes > 0 {
+				p.reassembler.setMaxReassembledBytes(rf.MaxReassembledFrameBytes)
+			}
+			p.readyOnce.Do(func() {
+				p.readyCh <- rf
+			})
+		}
+
+	case "response":
+		var resp rpcResponseFrame
+		if err := json.Unmarshal(frame, &resp); err != nil {
+			return
+		}
+		p.pendingMu.Lock()
+		call, ok := p.pending[resp.ID]
+		if ok {
+			delete(p.pending, resp.ID)
+		}
+		p.pendingMu.Unlock()
+
+		if !ok {
+			if !resp.Success {
+				msg := "omp command failed"
+				if resp.Error != nil && resp.Error.Message != "" {
+					msg = resp.Error.Message
+				}
+				p.parent.emitProtocolError(protocol.NewRPCError(
+					protocol.CodeInternalError,
+					protocol.ErrInternal,
+					msg,
+					map[string]any{"command": resp.Command},
+				), true)
+			}
+			return
+		}
+
+		if !resp.Success {
+			msg := fmt.Sprintf("omp %s failed", resp.Command)
+			if resp.Error != nil && resp.Error.Message != "" {
+				msg = resp.Error.Message
+			}
+			rpcErr := protocol.NewRPCError(
+				protocol.CodeInternalError,
+				protocol.ErrInternal,
+				msg,
+				map[string]any{"command": resp.Command},
+			)
+			call.ch <- rpcCallResult{resp: resp, err: rpcErr}
+			return
+		}
+
+		if call.onSuccess != nil {
+			call.onSuccess(resp)
+		}
+		call.ch <- rpcCallResult{resp: resp}
+
+	case "message_update":
+		var f messageUpdateFrame
+		if err := json.Unmarshal(frame, &f); err == nil {
+			p.parent.onMessageUpdate(f)
+		}
+
+	case "message_end":
+		var f messageEndFrame
+		if err := json.Unmarshal(frame, &f); err == nil {
+			p.parent.onMessageEnd(f)
+		}
+
+	case "tool_execution_start":
+		var f toolExecutionStartFrame
+		if err := json.Unmarshal(frame, &f); err == nil {
+			p.parent.onToolExecutionStart(f)
+		}
+
+	case "tool_execution_update":
+		var f toolExecutionUpdateFrame
+		if err := json.Unmarshal(frame, &f); err == nil {
+			p.parent.onToolExecutionUpdate(f)
+		}
+
+	case "tool_stream_update":
+		var f toolStreamUpdateFrame
+		if err := json.Unmarshal(frame, &f); err == nil {
+			p.parent.onToolStreamUpdate(f)
+		}
+
+	case "tool_execution_end":
+		var f toolExecutionEndFrame
+		if err := json.Unmarshal(frame, &f); err == nil {
+			p.parent.onToolExecutionEnd(f)
+		}
+
+	case "subagent_lifecycle":
+		var f subagentLifecycleFrame
+		if err := json.Unmarshal(frame, &f); err == nil {
+			p.parent.onSubagentLifecycle(f)
+		}
+
+	case "extension_ui_request":
+		var f extensionUIRequestFrame
+		if err := json.Unmarshal(frame, &f); err == nil {
+			p.parent.onExtensionUIRequest(p, f)
+		}
+
+	case "prompt_result":
+		var f promptResultFrame
+		if err := json.Unmarshal(frame, &f); err == nil {
+			p.parent.onPromptResult(f)
+		}
+
+	case "session_settled":
+		p.parent.onSessionSettled()
+
+	case "extension_error":
+		var f extensionErrorFrame
+		if err := json.Unmarshal(frame, &f); err == nil {
+			msg := "omp extension error"
+			if f.Error != nil && f.Error.Message != "" {
+				msg = f.Error.Message
+			}
+			p.parent.emitProtocolError(protocol.NewRPCError(
+				protocol.CodeInternalError,
+				protocol.ErrInternal,
+				msg,
+				map[string]any{"extension": f.ExtensionPath, "event": f.Event},
+			), true)
+		}
+
+	case "notice":
+		var f noticeFrame
+		if err := json.Unmarshal(frame, &f); err == nil {
+			lvl := strings.ToLower(strings.TrimSpace(f.Level))
+			if lvl == "" {
+				lvl = strings.ToLower(strings.TrimSpace(f.Severity))
+			}
+			if lvl == "error" {
+				msg := f.Message
+				if msg == "" {
+					msg = f.Title
+				}
+				if msg == "" {
+					msg = "omp error notice"
+				}
+				p.parent.emitProtocolError(protocol.NewRPCError(
+					protocol.CodeInternalError,
+					protocol.ErrInternal,
+					msg,
+					nil,
+				), true)
+			}
+		}
+	}
+}
+
+// --- Event Normalization Handlers on `sessionHandle` ---
+
+func (h *sessionHandle) currentTurnAndEnsureStarted() (*activeTurnState, string) {
+	h.mu.Lock()
+	ts := h.activeTurn
+	h.mu.Unlock()
+	if ts == nil {
+		return nil, ""
+	}
+	ts.startedOnce.Do(func() {
+		h.emit(context.Background(), protocol.EventTurnStarted, ts.turnID, protocol.TurnStartedPayload{
+			TurnID:      ts.turnID,
+			Prompt:      ts.prompt,
+			Attachments: ts.attachments,
+		})
+	})
+	return ts, ts.turnID
+}
+
+func (h *sessionHandle) onMessageUpdate(f messageUpdateFrame) {
+	ts, turnID := h.currentTurnAndEnsureStarted()
+	msgID := f.MessageID
+	if msgID == "" {
+		msgID = "msg-default"
+	}
+	ev := f.AssistantMessageEvent
+
+	switch ev.Type {
+	case "text_delta":
+		if ev.Delta == "" {
+			return
+		}
+		if ts != nil {
+			h.mu.Lock()
+			sb, ok := ts.msgBuffers[msgID]
+			if !ok {
+				sb = &strings.Builder{}
+				ts.msgBuffers[msgID] = sb
+			}
+			sb.WriteString(ev.Delta)
+			h.mu.Unlock()
+		}
+		h.emit(context.Background(), protocol.EventMessageDelta, turnID, protocol.MessageDeltaPayload{
+			MessageID: msgID,
+			Role:      protocol.RoleAssistant,
+			Delta:     ev.Delta,
+		})
+
+	case "thinking_delta":
+		thoughtID := fmt.Sprintf("%s-th-%d", msgID, ev.ContentIndex)
+		if ts != nil {
+			h.mu.Lock()
+			if _, exists := ts.thoughtStarts[thoughtID]; !exists {
+				ts.thoughtStarts[thoughtID] = time.Now()
+			}
+			h.mu.Unlock()
+		}
+		h.emit(context.Background(), protocol.EventThoughtDelta, turnID, protocol.ThoughtDeltaPayload{
+			ThoughtID: thoughtID,
+			Delta:     ev.Delta,
+		})
+
+	case "thinking_end":
+		thoughtID := fmt.Sprintf("%s-th-%d", msgID, ev.ContentIndex)
+		var durMs int64
+		if ts != nil {
+			h.mu.Lock()
+			if started, exists := ts.thoughtStarts[thoughtID]; exists {
+				durMs = max(int64(0), time.Since(started).Milliseconds())
+				delete(ts.thoughtStarts, thoughtID)
+			}
+			h.mu.Unlock()
+		}
+		h.emit(context.Background(), protocol.EventThoughtDelta, turnID, protocol.ThoughtDeltaPayload{
+			ThoughtID:  thoughtID,
+			DurationMs: durMs,
+			Completed:  true,
+		})
+	}
+}
+
+func (h *sessionHandle) onMessageEnd(f messageEndFrame) {
+	ts, turnID := h.currentTurnAndEnsureStarted()
+	role := strings.ToLower(strings.TrimSpace(f.Message.Role))
+	if role != "" && role != "assistant" {
+		return
+	}
+
+	msgID := f.MessageID
+	if msgID == "" {
+		msgID = "msg-default"
+	}
+
+	var contentBuilder strings.Builder
+	for _, c := range f.Message.Content {
+		if c.Type == "text" {
+			contentBuilder.WriteString(c.Text)
+		}
+	}
+	content := contentBuilder.String()
+	if content == "" && f.Message.Text != "" {
+		content = f.Message.Text
+	}
+
+	if ts != nil {
+		h.mu.Lock()
+		if content == "" {
+			if sb, ok := ts.msgBuffers[msgID]; ok {
+				content = sb.String()
+			}
+		}
+		delete(ts.msgBuffers, msgID)
+
+		if f.Message.StopReason != "" {
+			ts.lastStopReason = f.Message.StopReason
+		}
+		if f.Message.Usage != nil {
+			if u, present := f.Message.Usage.toTokenUsage(); present {
+				ts.usage.InputTokens += u.InputTokens
+				ts.usage.OutputTokens += u.OutputTokens
+				ts.usage.ReasoningTokens += u.ReasoningTokens
+				ts.usage.CachedTokens += u.CachedTokens
+				ts.hasUsage = true
+			}
+		}
+		h.mu.Unlock()
+	}
+
+	if content != "" {
+		h.emit(context.Background(), protocol.EventMessageCompleted, turnID, protocol.MessageCompletedPayload{
+			MessageID: msgID,
+			Role:      protocol.RoleAssistant,
+			Content:   content,
+		})
+	}
+}
+
+func (h *sessionHandle) onToolExecutionStart(f toolExecutionStartFrame) {
+	ts, turnID := h.currentTurnAndEnsureStarted()
+	locs, filePaths, cmd, cwd := extractToolArgsMeta(f.Args)
+
+	var inputRaw json.RawMessage
+	if len(bytes.TrimSpace(f.Args)) > 0 {
+		inputRaw = append(json.RawMessage(nil), f.Args...)
+	}
+
+	tc := &activeToolCall{
+		toolCallID: f.ToolCallID,
+		toolName:   f.ToolName,
+		intent:     f.Intent,
+		argsRaw:    inputRaw,
+		locations:  locs,
+		filePaths:  filePaths,
+		command:    cmd,
+		cwd:        cwd,
+	}
+
+	if ts != nil {
+		h.mu.Lock()
+		ts.activeTools = append(ts.activeTools, tc)
+		h.mu.Unlock()
+	}
+
+	h.emit(context.Background(), protocol.EventToolCallStarted, turnID, protocol.ToolCallPayload{
+		ToolCallID: f.ToolCallID,
+		Name:       f.ToolName,
+		Kind:       classifyToolCallKind(f.ToolName),
+		Input:      inputRaw,
+		Locations:  locs,
+		Status:     "running",
+	})
+
+	title := strings.TrimSpace(f.Intent)
+	if title == "" {
+		title = f.ToolName
+	}
+	h.emit(context.Background(), protocol.EventWorkLogEntry, turnID, protocol.WorkLogPayload{
+		EntryID:   f.ToolCallID,
+		Kind:      classifyWorkLogKind(f.ToolName),
+		Title:     title,
+		FilePaths: filePaths,
+		Status:    "running",
+	})
+}
+
+func (h *sessionHandle) onToolExecutionUpdate(f toolExecutionUpdateFrame) {
+	ts, turnID := h.currentTurnAndEnsureStarted()
+	text := f.PartialResult.extractText()
+	delta := text
+
+	if ts != nil {
+		h.mu.Lock()
+		for _, tc := range ts.activeTools {
+			if tc.toolCallID == f.ToolCallID {
+				if tc.partialText != "" && strings.HasPrefix(text, tc.partialText) {
+					delta = text[len(tc.partialText):]
+				}
+				tc.partialText = text
+				break
+			}
+		}
+		h.mu.Unlock()
+	}
+
+	h.emit(context.Background(), protocol.EventToolCallUpdated, turnID, protocol.ToolCallUpdatePayload{
+		ToolCallID:  f.ToolCallID,
+		Status:      "running",
+		OutputDelta: delta,
+	})
+}
+
+func (h *sessionHandle) onToolStreamUpdate(f toolStreamUpdateFrame) {
+	_, turnID := h.currentTurnAndEnsureStarted()
+	delta := f.Delta
+	if delta == "" {
+		delta = f.Text
+	}
+	if delta == "" {
+		delta = f.Output
+	}
+	if delta == "" && f.PartialResult != nil {
+		delta = f.PartialResult.extractText()
+	}
+
+	h.emit(context.Background(), protocol.EventToolCallUpdated, turnID, protocol.ToolCallUpdatePayload{
+		ToolCallID:  f.ToolCallID,
+		Status:      "running",
+		OutputDelta: delta,
+	})
+}
+
+func (h *sessionHandle) onToolExecutionEnd(f toolExecutionEndFrame) {
+	ts, turnID := h.currentTurnAndEnsureStarted()
+
+	var matched *activeToolCall
+	if ts != nil {
+		h.mu.Lock()
+		for i, tc := range ts.activeTools {
+			if tc.toolCallID == f.ToolCallID {
+				matched = tc
+				ts.activeTools = append(ts.activeTools[:i], ts.activeTools[i+1:]...)
+				break
+			}
+		}
+		h.mu.Unlock()
+	}
+
+	toolName := f.ToolName
+	var title string
+	var locs []protocol.FileLocation
+	var filePaths []string
+	var argsRaw json.RawMessage = f.Args
+
+	if matched != nil {
+		if toolName == "" {
+			toolName = matched.toolName
+		}
+		title = strings.TrimSpace(matched.intent)
+		locs = matched.locations
+		filePaths = matched.filePaths
+		if len(argsRaw) == 0 {
+			argsRaw = matched.argsRaw
+		}
+	}
+	if title == "" {
+		title = toolName
+	}
+
+	fullText := f.Result.extractText()
+	outputDelta := fullText
+	if matched != nil && matched.partialText != "" && strings.HasPrefix(fullText, matched.partialText) {
+		outputDelta = fullText[len(matched.partialText):]
+	}
+
+	var details toolResultDetails
+	if len(f.Result.Details) > 0 {
+		_ = json.Unmarshal(f.Result.Details, &details)
+	}
+
+	var diffPayload *protocol.DiffUpdatedPayload
+	additions := details.Additions
+	deletions := details.Deletions
+	if strings.TrimSpace(details.Diff) != "" {
+		fallbackPath := ""
+		if len(filePaths) > 0 {
+			fallbackPath = filePaths[0]
+		}
+		parsed := parseDiffUpdated("", details.Diff, fallbackPath)
+		diffPayload = &parsed
+		if additions == 0 && deletions == 0 {
+			additions = parsed.TotalAdditions
+			deletions = parsed.TotalDeletions
+		}
+	}
+
+	status := "done"
+	if f.IsError {
+		status = "failed"
+	}
+
+	h.emit(context.Background(), protocol.EventToolCallUpdated, turnID, protocol.ToolCallUpdatePayload{
+		ToolCallID:  f.ToolCallID,
+		Status:      status,
+		OutputDelta: outputDelta,
+		Locations:   locs,
+		Additions:   additions,
+		Deletions:   deletions,
+	})
+
+	h.emit(context.Background(), protocol.EventWorkLogEntry, turnID, protocol.WorkLogPayload{
+		EntryID:   f.ToolCallID,
+		Kind:      classifyWorkLogKind(toolName),
+		Title:     title,
+		FilePaths: filePaths,
+		Additions: additions,
+		Deletions: deletions,
+		Status:    status,
+	})
+
+	if strings.EqualFold(strings.TrimSpace(toolName), "todo_write") {
+		if steps, ok := extractPlanSteps(f.Result.Details, argsRaw); ok {
+			h.emit(context.Background(), protocol.EventPlanUpdated, turnID, protocol.PlanUpdatedPayload{
+				Steps: steps,
+			})
+		}
+	}
+
+	if diffPayload != nil {
+		h.emit(context.Background(), protocol.EventDiffUpdated, turnID, *diffPayload)
+	}
+}
+
+func (h *sessionHandle) onSubagentLifecycle(f subagentLifecycleFrame) {
+	_, turnID := h.currentTurnAndEnsureStarted()
+	id := f.SubagentID
+	if id == "" {
+		id = f.ID
+	}
+	if id == "" {
+		id = h.nextID("subagent")
+	}
+	title := f.Title
+	if title == "" {
+		title = f.Task
+	}
+	if title == "" {
+		title = "subagent"
+	}
+	status := "running"
+	switch strings.ToLower(strings.TrimSpace(f.Status)) {
+	case "completed", "done", "finished":
+		status = "done"
+	case "failed", "error", "aborted", "cancelled":
+		status = "failed"
+	}
+	if f.IsError {
+		status = "failed"
+	}
+	h.emit(context.Background(), protocol.EventWorkLogEntry, turnID, protocol.WorkLogPayload{
+		EntryID: id,
+		Kind:    "subagent",
+		Title:   title,
+		Summary: f.Summary,
+		Status:  status,
+	})
+}
+
+func (h *sessionHandle) onPromptResult(f promptResultFrame) {
+	h.mu.Lock()
+	ts := h.activeTurn
+	if ts != nil && f.SessionSettled != nil && !*f.SessionSettled {
+		fCopy := f
+		ts.deferredResult = &fCopy
+		h.mu.Unlock()
+		return
+	}
+	h.mu.Unlock()
+
+	h.completeTurn(f)
+}
+
+func (h *sessionHandle) onSessionSettled() {
+	h.mu.Lock()
+	var deferred *promptResultFrame
+	if h.activeTurn != nil && h.activeTurn.deferredResult != nil {
+		deferred = h.activeTurn.deferredResult
+		h.activeTurn.deferredResult = nil
+	}
+	h.mu.Unlock()
+
+	if deferred != nil {
+		h.completeTurn(*deferred)
+	}
+}
+
+func (h *sessionHandle) completeTurn(f promptResultFrame) {
+	h.mu.Lock()
+	ts := h.activeTurn
+	h.activeTurn = nil
+	h.status = protocol.SessionIdle
+
+	var turnID string
+	var durMs int64
+	var usagePtr *protocol.TokenUsage
+	var lastStop string
+
+	if ts != nil {
+		turnID = ts.turnID
+		durMs = max(int64(0), time.Since(ts.startedAt).Milliseconds())
+		lastStop = ts.lastStopReason
+		if ts.hasUsage {
+			uCopy := ts.usage
+			usagePtr = &uCopy
+		}
+	} else {
+		turnID = f.ID
+	}
+	h.mu.Unlock()
+
+	if ts != nil {
+		ts.startedOnce.Do(func() {
+			h.emit(context.Background(), protocol.EventTurnStarted, ts.turnID, protocol.TurnStartedPayload{
+				TurnID:      ts.turnID,
+				Prompt:      ts.prompt,
+				Attachments: ts.attachments,
+			})
+		})
+	}
+
+	status := strings.ToLower(strings.TrimSpace(f.Status))
+	stopReason := "end_turn"
+	switch status {
+	case "completed", "":
+		if lastStop == "length" {
+			stopReason = "max_tokens"
+		} else {
+			stopReason = "end_turn"
+		}
+	case "aborted", "cancelled", "canceled":
+		stopReason = "cancelled"
+	case "error", "failed":
+		stopReason = "error"
+	}
+
+	if stopReason == "error" {
+		errMsg := "omp turn ended with error"
+		args := map[string]any{}
+		if f.Error != nil {
+			if f.Error.Message != "" {
+				errMsg = f.Error.Message
+			}
+			if f.Error.Category != "" {
+				args["category"] = f.Error.Category
+			}
+			args["transient"] = f.Error.Transient
+		}
+		if len(args) == 0 {
+			args = nil
+		}
+		h.emit(context.Background(), protocol.EventSessionError, turnID, protocol.SessionErrorPayload{
+			Error:       *protocol.NewRPCError(protocol.CodeInternalError, protocol.ErrInternal, errMsg, args),
+			Recoverable: true,
+		})
+	}
+
+	h.emit(context.Background(), protocol.EventTurnCompleted, turnID, protocol.TurnCompletedPayload{
+		TurnID:     turnID,
+		StopReason: stopReason,
+		DurationMs: durMs,
+		Usage:      usagePtr,
+	})
+}
+
+// --- Section 4.6 Bidirectional `extension_ui_request` Dispatcher ---
+
+func (h *sessionHandle) onExtensionUIRequest(p *ompProc, f extensionUIRequestFrame) {
+	switch f.Method {
+	case "cancel":
+		// Server-initiated dialog cancellation: cancel in-flight ApprovalGate wait for targetId
+		// and NEVER send an extension_ui_response!
+		targetID := strings.TrimSpace(f.TargetID)
+		if targetID == "" {
+			return
+		}
+		h.mu.Lock()
+		pa, ok := h.pendingApprovals[targetID]
+		if ok {
+			delete(h.pendingApprovals, targetID)
+		}
+		if len(h.pendingApprovals) == 0 && h.activeTurn != nil && h.status == protocol.SessionWaitingApproval {
+			h.status = protocol.SessionRunning
+		}
+		h.mu.Unlock()
+
+		if ok {
+			pa.cancelledByServer.Store(true)
+			pa.cancel()
+			pa.resolveOnce.Do(func() {
+				h.emit(context.Background(), protocol.EventApprovalResolved, pa.turnID, protocol.ApprovalResolution{
+					ApprovalID: pa.approvalID,
+					SessionID:  h.cfg.SessionID,
+					Decision:   protocol.DecisionDeny,
+					ResolvedAt: time.Now().UTC(),
+				})
+			})
+		}
+
+	case "setTitle":
+		newTitle := strings.TrimSpace(f.Title)
+		if newTitle == "" {
+			newTitle = strings.TrimSpace(f.Value)
+		}
+		if newTitle == "" {
+			newTitle = strings.TrimSpace(f.Message)
+		}
+		if newTitle != "" {
+			h.mu.Lock()
+			h.title = newTitle
+			h.mu.Unlock()
+			h.emit(context.Background(), protocol.EventSessionUpdated, "", h.sessionSnapshot())
+		}
+
+	case "notify", "setStatus", "setWidget", "set_editor_text":
+		// Fire-and-forget informational UI frames; no response sent.
+		return
+
+	case "input", "editor", "ask", "form":
+		// Immediately cancel interactive form/input dialogs so headless turns never hang.
+		cancelled := true
+		_ = p.writeFrame(extensionUIResponseFrame{
+			Type:      "extension_ui_response",
+			ID:        f.ID,
+			Cancelled: &cancelled,
+		})
+
+	case "select", "confirm":
+		ts, turnID := h.currentTurnAndEnsureStarted()
+
+		h.mu.Lock()
+		mode := h.accessMode
+		var toolsSnapshot []*activeToolCall
+		if ts != nil && len(ts.activeTools) > 0 {
+			toolsSnapshot = make([]*activeToolCall, len(ts.activeTools))
+			copy(toolsSnapshot, ts.activeTools)
+		}
+		h.mu.Unlock()
+
+		approvalReq := parseApprovalPrompt(f, toolsSnapshot, h.cfg.SessionID, turnID, h.cfg.WorktreePath)
+
+		// Apply in-adapter AccessMode policy before consulting ApprovalGate.
+		if autoDecision, autoHandled := h.evaluateAccessPolicy(mode, approvalReq); autoHandled {
+			uiResp := buildApprovalUIResponse(f.ID, f.Method, f.Options, autoDecision)
+			_ = p.writeFrame(uiResp)
+			return
+		}
+
+		if h.cfg.Approvals == nil {
+			uiResp := buildApprovalUIResponse(f.ID, f.Method, f.Options, protocol.DecisionDeny)
+			_ = p.writeFrame(uiResp)
+			return
+		}
+
+		reqCtx, cancel := context.WithCancel(context.Background())
+		pa := &pendingApproval{
+			approvalID: f.ID,
+			turnID:     turnID,
+			method:     f.Method,
+			options:    append([]string(nil), f.Options...),
+			cancel:     cancel,
+		}
+
+		// Register in pendingApprovals synchronously BEFORE launching goroutine so an immediate
+		// subsequent `method: "cancel"` frame on stdout can never miss it!
+		h.mu.Lock()
+		if h.closed || p.closing.Load() {
+			h.mu.Unlock()
+			cancel()
+			return
+		}
+		h.pendingApprovals[f.ID] = pa
+		h.status = protocol.SessionWaitingApproval
+		h.mu.Unlock()
+
+		p.approvalWG.Add(1)
+		go func() {
+			defer p.approvalWG.Done()
+			h.runApprovalDialog(reqCtx, p, pa, approvalReq)
+		}()
+	}
+}
+
+func (h *sessionHandle) evaluateAccessPolicy(mode protocol.AccessMode, req protocol.ApprovalRequest) (protocol.ApprovalDecision, bool) {
+	switch mode {
+	case protocol.AccessFullAuto:
+		return protocol.DecisionApproveOnce, true
+	case protocol.AccessAutoEdit:
+		if req.Kind == protocol.ApprovalFileEdit &&
+			(req.FilePath == "" || isPathWithinWorktree(h.cfg.WorktreePath, req.FilePath)) {
+			return protocol.DecisionApproveOnce, true
+		}
+		return "", false
+	case protocol.AccessPlan:
+		if req.Kind == protocol.ApprovalFileEdit ||
+			req.Kind == protocol.ApprovalCommand ||
+			req.Kind == protocol.ApprovalExternalMCP {
+			return protocol.DecisionDeny, true
+		}
+		return "", false
+	default:
+		return "", false
+	}
+}
+
+func (h *sessionHandle) runApprovalDialog(
+	reqCtx context.Context,
+	p *ompProc,
+	pa *pendingApproval,
+	approvalReq protocol.ApprovalRequest,
+) {
+	defer pa.cancel()
+
+	h.emit(context.Background(), protocol.EventApprovalRequested, pa.turnID, approvalReq)
+
+	res, err := h.cfg.Approvals.RequestApproval(reqCtx, approvalReq)
+
+	h.mu.Lock()
+	delete(h.pendingApprovals, pa.approvalID)
+	if len(h.pendingApprovals) == 0 && h.activeTurn != nil && h.status == protocol.SessionWaitingApproval {
+		h.status = protocol.SessionRunning
+	}
+	h.mu.Unlock()
+
+	if pa.cancelledByServer.Load() {
+		// Server sent `method: "cancel"` — NEVER send extension_ui_response!
+		pa.resolveOnce.Do(func() {
+			h.emit(context.Background(), protocol.EventApprovalResolved, pa.turnID, protocol.ApprovalResolution{
+				ApprovalID: pa.approvalID,
+				SessionID:  h.cfg.SessionID,
+				Decision:   protocol.DecisionDeny,
+				ResolvedAt: time.Now().UTC(),
+			})
+		})
+		return
+	}
+
+	if err != nil {
+		cancelled := true
+		_ = p.writeFrame(extensionUIResponseFrame{
+			Type:      "extension_ui_response",
+			ID:        pa.approvalID,
+			Cancelled: &cancelled,
+		})
+		pa.resolveOnce.Do(func() {
+			h.emit(context.Background(), protocol.EventApprovalResolved, pa.turnID, protocol.ApprovalResolution{
+				ApprovalID: pa.approvalID,
+				SessionID:  h.cfg.SessionID,
+				Decision:   protocol.DecisionDeny,
+				ResolvedAt: time.Now().UTC(),
+			})
+		})
+		return
+	}
+
+	decision := res.Decision
+	if decision != protocol.DecisionApproveOnce &&
+		decision != protocol.DecisionApproveSession &&
+		decision != protocol.DecisionDeny {
+		decision = protocol.DecisionDeny
+	}
+
+	resolvedAt := res.ResolvedAt
+	if resolvedAt.IsZero() {
+		resolvedAt = time.Now().UTC()
+	}
+
+	// Emit EventApprovalResolved right before dispatching extension_ui_response to guarantee
+	// causal ordering before OMP emits subsequent tool_execution_update / prompt_result frames.
+	pa.resolveOnce.Do(func() {
+		h.emit(context.Background(), protocol.EventApprovalResolved, pa.turnID, protocol.ApprovalResolution{
+			ApprovalID: pa.approvalID,
+			SessionID:  h.cfg.SessionID,
+			Decision:   decision,
+			Note:       res.Note,
+			ResolvedAt: resolvedAt,
+		})
+	})
+
+	uiResp := buildApprovalUIResponse(pa.approvalID, pa.method, pa.options, decision)
+	_ = p.writeFrame(uiResp)
+}
+
+func (h *sessionHandle) emitProtocolError(err error, recoverable bool) {
+	var rpcErr *protocol.RPCError
+	if !errors.As(err, &rpcErr) || rpcErr == nil {
+		rpcErr = protocol.NewRPCError(protocol.CodeInternalError, protocol.ErrInternal, err.Error(), nil)
+	}
+	h.mu.Lock()
+	var turnID string
+	if h.activeTurn != nil {
+		turnID = h.activeTurn.turnID
+	}
+	h.mu.Unlock()
+
+	h.emit(context.Background(), protocol.EventSessionError, turnID, protocol.SessionErrorPayload{
+		Error:       *rpcErr,
+		Recoverable: recoverable,
+	})
+}
+
+func (h *sessionHandle) handleUnexpectedDisconnect(p *ompProc, eofErr error) {
+	h.mu.Lock()
+	if h.closed || h.activeProc != p {
+		h.mu.Unlock()
+		return
+	}
+	ts := h.activeTurn
+	h.activeTurn = nil
+	h.status = protocol.SessionError
+
+	var approvals []*pendingApproval
+	for id, pa := range h.pendingApprovals {
+		approvals = append(approvals, pa)
+		delete(h.pendingApprovals, id)
+	}
+	h.mu.Unlock()
+
+	for _, pa := range approvals {
+		pa.cancel()
+	}
+
+	var turnID string
+	if ts != nil {
+		turnID = ts.turnID
+	}
+
+	var rpcErr *protocol.RPCError
+	if eofErr != nil && errors.As(eofErr, &rpcErr) && rpcErr != nil {
+		if rpcErr.Args == nil {
+			rpcErr.Args = map[string]any{}
+		}
+		if tail := p.proc.StderrTail(4096); tail != "" {
+			rpcErr.Args["stderr_tail"] = tail
+		}
+	} else {
+		msg := "omp subprocess exited unexpectedly"
+		if eofErr != nil {
+			msg = fmt.Sprintf("omp subprocess exited unexpectedly: %v", eofErr)
+		}
+		args := map[string]any{}
+		if tail := p.proc.StderrTail(4096); tail != "" {
+			args["stderr_tail"] = tail
+		}
+		if len(args) == 0 {
+			args = nil
+		}
+		rpcErr = protocol.NewRPCError(protocol.CodeHarnessUnavailable, protocol.ErrHarnessUnavailable, msg, args)
+	}
+
+	h.emit(context.Background(), protocol.EventSessionError, turnID, protocol.SessionErrorPayload{
+		Error:       *rpcErr,
+		Recoverable: false,
+	})
+
+	if ts != nil {
+		durMs := max(int64(0), time.Since(ts.startedAt).Milliseconds())
+		h.emit(context.Background(), protocol.EventTurnCompleted, ts.turnID, protocol.TurnCompletedPayload{
+			TurnID:     ts.turnID,
+			StopReason: "error",
+			DurationMs: durMs,
+		})
+	}
+}

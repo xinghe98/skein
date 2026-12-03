@@ -1,11 +1,15 @@
 $ErrorActionPreference = "Stop"
 
-$outDir = Join-Path $PSScriptRoot "..\build\linux"
+$repoRoot = Resolve-Path (Join-Path $PSScriptRoot "..")
+$outDir = Join-Path $repoRoot "build\linux"
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 
 $env:GOTOOLCHAIN = "auto"
 $env:CGO_ENABLED = "0"
 $env:GOOS = "linux"
+
+Push-Location $repoRoot
+try {
 
 foreach ($arch in @("amd64", "arm64")) {
     $env:GOARCH = $arch
@@ -29,6 +33,10 @@ foreach ($arch in @("amd64", "arm64")) {
     Write-Host "  [OK] $relayFile (${relayMB} MB)" -ForegroundColor Green
 }
 
-Remove-Item Env:\GOOS -ErrorAction SilentlyContinue
-Remove-Item Env:\GOARCH -ErrorAction SilentlyContinue
-Remove-Item Env:\CGO_ENABLED -ErrorAction SilentlyContinue
+}
+finally {
+    Pop-Location
+    Remove-Item Env:\GOOS -ErrorAction SilentlyContinue
+    Remove-Item Env:\GOARCH -ErrorAction SilentlyContinue
+    Remove-Item Env:\CGO_ENABLED -ErrorAction SilentlyContinue
+}

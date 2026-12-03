@@ -1,0 +1,1039 @@
+package acp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	acp "github.com/coder/acp-go-sdk"
+	"github.com/xinghe98/skein/pkg/protocol"
+)
+
+type queuedEmit struct {
+	typ     protocol.EventType
+	turnID  string
+	payload any
+}
+
+type acpClientBridge struct {
+	session *sessionHandle
+}
+
+// Compile-time interface assertions against github.com/coder/acp-go-sdk v0.20.0.
+var (
+	_ acp.Client                         = (*acpClientBridge)(nil)
+	_ acp.ClientUnstableAuthStatusUpdate = (*acpClientBridge)(nil)
+)
+
+// SessionUpdate translates all 20 ACP v1 SessionUpdate union variants into canonical
+// pkg/protocol events without holding sessionHandle.mu across Sink.Emit calls.
+func (b *acpClientBridge) SessionUpdate(ctx context.Context, params acp.SessionNotification) error {
+	s := b.session
+	u := params.Update
+
+	var out []queuedEmit
+
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil
+	}
+
+	// During LoadSession replay, suppress historical message/thought/tool/plan events
+	// while still allowing session metadata/config updates to refresh in-memory state.
+	if s.suppressReplay {
+		switch {
+		case u.SessionInfoUpdate != nil:
+			if title, ok := u.SessionInfoUpdate.Title.Value(); ok {
+				s.title = title
+			} else if u.SessionInfoUpdate.Title.IsNull() {
+				s.title = ""
+			}
+		case u.ConfigOptionUpdate != nil:
+			s.applyConfigStateLocked(u.ConfigOptionUpdate.ConfigOptions, nil)
+		case u.CurrentModeUpdate != nil:
+			s.currentUpstreamMode = string(u.CurrentModeUpdate.CurrentModeId)
+			if strings.EqualFold(s.currentUpstreamMode, "plan") {
+				s.accessMode = protocol.AccessPlan
+			}
+		}
+		s.mu.Unlock()
+		return nil
+	}
+
+	turnID := ""
+	if s.activeTurn != nil {
+		turnID = s.activeTurn.turnID
+	}
+
+	switch {
+	case u.AgentThoughtChunk != nil:
+		if ts := s.activeTurn; ts != nil && u.AgentThoughtChunk.Content.Text != nil {
+			delta := u.AgentThoughtChunk.Content.Text.Text
+			if delta != "" {
+				out = append(out, s.flushActiveMessageLocked(ts)...)
+				if ts.activeThoughtID == "" {
+					ts.thoughtSeq++
+					ts.activeThoughtID = fmt.Sprintf("%s-thought-%d", ts.turnID, ts.thoughtSeq)
+					ts.thoughtStartedAt = time.Now()
+				}
+				out = append(out, queuedEmit{
+					typ:    protocol.EventThoughtDelta,
+					turnID: turnID,
+					payload: protocol.ThoughtDeltaPayload{
+						ThoughtID: ts.activeThoughtID,
+						Delta:     delta,
+					},
+				})
+			}
+		}
+
+	case u.AgentMessageChunk != nil:
+		if ts := s.activeTurn; ts != nil {
+			out = append(out, s.flushActiveThoughtLocked(ts)...)
+			if tb := u.AgentMessageChunk.Content.Text; tb != nil && tb.Text != "" {
+				if ts.activeMsgID == "" {
+					ts.msgSeq++
+					ts.activeMsgID = fmt.Sprintf("%s-msg-%d", ts.turnID, ts.msgSeq)
+					ts.activeMsg.Reset()
+				}
+				ts.activeMsg.WriteString(tb.Text)
+				out = append(out, queuedEmit{
+					typ:    protocol.EventMessageDelta,
+					turnID: turnID,
+					payload: protocol.MessageDeltaPayload{
+						MessageID: ts.activeMsgID,
+						Role:      protocol.RoleAssistant,
+						Delta:     tb.Text,
+					},
+				})
+			}
+		}
+
+	case u.ToolCall != nil:
+		if ts := s.activeTurn; ts != nil {
+			out = append(out, s.flushActiveThoughtLocked(ts)...)
+			out = append(out, s.flushActiveMessageLocked(ts)...)
+		}
+		tc := u.ToolCall
+		toolID := string(tc.ToolCallId)
+		name := tc.Title
+		if tc.Name != nil && strings.TrimSpace(*tc.Name) != "" {
+			name = strings.TrimSpace(*tc.Name)
+		}
+		title := tc.Title
+		if title == "" {
+			title = name
+		}
+
+		diffs, textOut, add, del := inspectToolCallContents(tc.Content)
+		tracked := &trackedToolCall{
+			id:         toolID,
+			name:       name,
+			title:      title,
+			acpKind:    tc.Kind,
+			status:     tc.Status,
+			locations:  append([]acp.ToolCallLocation(nil), tc.Locations...),
+			rawInput:   cloneRawJSON(tc.RawInput),
+			prevOutput: textOut,
+			additions:  add,
+			deletions:  del,
+		}
+		s.tools[toolID] = tracked
+
+		locations := mapACPLocations(tc.Locations)
+		filePaths := collectApprovalPaths(tc.Locations, diffs, extractRawInputPaths(tc.RawInput))
+
+		out = append(out, queuedEmit{
+			typ:    protocol.EventToolCallStarted,
+			turnID: turnID,
+			payload: protocol.ToolCallPayload{
+				ToolCallID: toolID,
+				Name:       name,
+				Kind:       mapToolCallKind(tc.Kind, name),
+				Input:      cloneRawJSON(tc.RawInput),
+				Locations:  locations,
+				Status:     mapToolCallStatus(tc.Status, true),
+			},
+		})
+		out = append(out, queuedEmit{
+			typ:    protocol.EventWorkLogEntry,
+			turnID: turnID,
+			payload: protocol.WorkLogPayload{
+				EntryID:   toolID,
+				Kind:      mapWorkLogKind(tc.Kind),
+				Title:     nonEmpty(title, toolID),
+				FilePaths: filePaths,
+				Additions: add,
+				Deletions: del,
+				Status:    mapWorkLogStatus(tc.Status),
+			},
+		})
+		if len(diffs) > 0 {
+			if diffPayload, ok := s.diffs.record("", diffs); ok {
+				out = append(out, queuedEmit{
+					typ:     protocol.EventDiffUpdated,
+					turnID:  turnID,
+					payload: diffPayload,
+				})
+			}
+		}
+
+	case u.ToolCallUpdate != nil:
+		tu := u.ToolCallUpdate
+		toolID := string(tu.ToolCallId)
+		tracked := s.ensureTrackedToolLocked(toolID)
+
+		if title, ok := tu.Title.Value(); ok && title != "" {
+			tracked.title = title
+		}
+		if name, ok := tu.Name.Value(); ok && name != "" {
+			tracked.name = name
+		}
+		if kind, ok := tu.Kind.Value(); ok && kind != "" {
+			tracked.acpKind = kind
+		}
+		statusVal, hasStatus := tu.Status.Value()
+		if hasStatus && statusVal != "" {
+			tracked.status = statusVal
+		}
+		if locs, ok := tu.Locations.Value(); ok {
+			tracked.locations = append([]acp.ToolCallLocation(nil), locs...)
+		}
+		if rawIn, ok := tu.RawInput.Value(); ok && len(rawIn) > 0 {
+			tracked.rawInput = cloneRawJSON(rawIn)
+		}
+
+		var diffs []acp.ToolCallContentDiff
+		var currOutput string
+		if contentSlice, ok := tu.Content.Value(); ok {
+			var add, del int
+			diffs, currOutput, add, del = inspectToolCallContents(contentSlice)
+			if len(diffs) > 0 {
+				tracked.additions = add
+				tracked.deletions = del
+			}
+		}
+		if currOutput == "" {
+			if rawOut, ok := tu.RawOutput.Value(); ok && len(rawOut) > 0 {
+				currOutput = formatRawOutputText(rawOut)
+			}
+		}
+
+		outputDelta := ""
+		if currOutput != "" {
+			if strings.HasPrefix(currOutput, tracked.prevOutput) {
+				outputDelta = currOutput[len(tracked.prevOutput):]
+			} else {
+				outputDelta = currOutput
+			}
+			tracked.prevOutput = currOutput
+		}
+
+		out = append(out, queuedEmit{
+			typ:    protocol.EventToolCallUpdated,
+			turnID: turnID,
+			payload: protocol.ToolCallUpdatePayload{
+				ToolCallID:  toolID,
+				Status:      mapToolCallStatus(tracked.status, false),
+				OutputDelta: outputDelta,
+				Locations:   mapACPLocations(tracked.locations),
+				Additions:   tracked.additions,
+				Deletions:   tracked.deletions,
+			},
+		})
+
+		if hasStatus && (statusVal == acp.ToolCallStatusCompleted || statusVal == acp.ToolCallStatusFailed) {
+			filePaths := collectApprovalPaths(tracked.locations, diffs, extractRawInputPaths(tracked.rawInput))
+			out = append(out, queuedEmit{
+				typ:    protocol.EventWorkLogEntry,
+				turnID: turnID,
+				payload: protocol.WorkLogPayload{
+					EntryID:   toolID,
+					Kind:      mapWorkLogKind(tracked.acpKind),
+					Title:     nonEmpty(tracked.title, tracked.name, toolID),
+					FilePaths: filePaths,
+					Additions: tracked.additions,
+					Deletions: tracked.deletions,
+					Status:    mapWorkLogStatus(tracked.status),
+				},
+			})
+		}
+
+		if len(diffs) > 0 {
+			if diffPayload, ok := s.diffs.record("", diffs); ok {
+				out = append(out, queuedEmit{
+					typ:     protocol.EventDiffUpdated,
+					turnID:  turnID,
+					payload: diffPayload,
+				})
+			}
+		}
+
+	case u.Plan != nil:
+		out = append(out, queuedEmit{
+			typ:    protocol.EventPlanUpdated,
+			turnID: turnID,
+			payload: protocol.PlanUpdatedPayload{
+				Steps: mapPlanEntries(u.Plan.Entries),
+			},
+		})
+
+	case u.PlanUpdate != nil:
+		if items := u.PlanUpdate.Plan.Items; items != nil {
+			out = append(out, queuedEmit{
+				typ:    protocol.EventPlanUpdated,
+				turnID: turnID,
+				payload: protocol.PlanUpdatedPayload{
+					Steps: mapPlanEntries(items.Entries),
+				},
+			})
+		} else if md := u.PlanUpdate.Plan.Markdown; md != nil {
+			out = append(out, queuedEmit{
+				typ:    protocol.EventPlanUpdated,
+				turnID: turnID,
+				payload: protocol.PlanUpdatedPayload{
+					Steps: parseMarkdownPlanSteps(md.Content),
+				},
+			})
+		}
+
+	case u.PlanRemoved != nil:
+		out = append(out, queuedEmit{
+			typ:     protocol.EventPlanUpdated,
+			turnID:  turnID,
+			payload: protocol.PlanUpdatedPayload{Steps: []protocol.PlanStep{}},
+		})
+
+	case u.SubagentUpdate != nil:
+		sub := u.SubagentUpdate
+		subID := string(sub.SessionId)
+		title, _ := sub.Title.Value()
+		desc, _ := sub.Description.Value()
+		out = append(out, queuedEmit{
+			typ:    protocol.EventWorkLogEntry,
+			turnID: turnID,
+			payload: protocol.WorkLogPayload{
+				EntryID: subID,
+				Kind:    "subagent",
+				Title:   nonEmpty(title, desc, "Subagent "+subID),
+				Summary: desc,
+				Status:  "running",
+			},
+		})
+
+	case u.SessionInfoUpdate != nil:
+		changed := false
+		if title, ok := u.SessionInfoUpdate.Title.Value(); ok {
+			s.title = title
+			changed = true
+		} else if u.SessionInfoUpdate.Title.IsNull() {
+			s.title = ""
+			changed = true
+		}
+		if changed {
+			out = append(out, queuedEmit{
+				typ:     protocol.EventSessionUpdated,
+				turnID:  "",
+				payload: s.sessionSnapshotLocked(),
+			})
+		}
+
+	case u.ConfigOptionUpdate != nil:
+		s.applyConfigStateLocked(u.ConfigOptionUpdate.ConfigOptions, nil)
+		out = append(out, queuedEmit{
+			typ:     protocol.EventSessionUpdated,
+			turnID:  "",
+			payload: s.sessionSnapshotLocked(),
+		})
+
+	case u.CurrentModeUpdate != nil:
+		s.currentUpstreamMode = string(u.CurrentModeUpdate.CurrentModeId)
+		if strings.EqualFold(s.currentUpstreamMode, "plan") {
+			s.accessMode = protocol.AccessPlan
+		} else if s.accessMode == protocol.AccessPlan {
+			s.accessMode = protocol.AccessAsk
+		}
+		out = append(out, queuedEmit{
+			typ:     protocol.EventSessionUpdated,
+			turnID:  "",
+			payload: s.sessionSnapshotLocked(),
+		})
+
+	case u.Notice != nil:
+		if u.Notice.Severity == acp.NoticeSeverityError {
+			msg := u.Notice.Title
+			if u.Notice.Description != nil && strings.TrimSpace(*u.Notice.Description) != "" {
+				msg += ": " + strings.TrimSpace(*u.Notice.Description)
+			}
+			out = append(out, queuedEmit{
+				typ:    protocol.EventSessionError,
+				turnID: turnID,
+				payload: protocol.SessionErrorPayload{
+					Recoverable: true,
+					Error: *protocol.NewRPCError(
+						protocol.CodeInternalError,
+						protocol.ErrInternal,
+						msg,
+						nil,
+					),
+				},
+			})
+		}
+
+	case u.UsageUpdate != nil,
+		u.AvailableCommandsUpdate != nil,
+		u.UserMessageChunk != nil,
+		u.CompactionUpdate != nil,
+		u.CompactionSummaryChunk != nil,
+		u.PromptSuggestionsUpdate != nil,
+		u.SessionMessage != nil,
+		u.SessionMessageChunk != nil:
+		// Recognized ACP v1 notifications requiring no canonical timeline event.
+	}
+	s.mu.Unlock()
+
+	for _, ev := range out {
+		s.emit(ctx, ev.typ, ev.turnID, ev.payload)
+	}
+	return nil
+}
+
+func (s *sessionHandle) flushActiveThoughtLocked(ts *turnState) []queuedEmit {
+	if ts == nil || ts.activeThoughtID == "" {
+		return nil
+	}
+	id := ts.activeThoughtID
+	dur := max(int64(0), time.Since(ts.thoughtStartedAt).Milliseconds())
+	ts.activeThoughtID = ""
+	ts.thoughtStartedAt = time.Time{}
+	return []queuedEmit{{
+		typ:    protocol.EventThoughtDelta,
+		turnID: ts.turnID,
+		payload: protocol.ThoughtDeltaPayload{
+			ThoughtID:  id,
+			DurationMs: dur,
+			Completed:  true,
+		},
+	}}
+}
+
+func (s *sessionHandle) flushActiveMessageLocked(ts *turnState) []queuedEmit {
+	if ts == nil || ts.activeMsgID == "" {
+		return nil
+	}
+	id := ts.activeMsgID
+	content := ts.activeMsg.String()
+	ts.activeMsgID = ""
+	ts.activeMsg.Reset()
+	return []queuedEmit{{
+		typ:    protocol.EventMessageCompleted,
+		turnID: ts.turnID,
+		payload: protocol.MessageCompletedPayload{
+			MessageID: id,
+			Role:      protocol.RoleAssistant,
+			Content:   content,
+		},
+	}}
+}
+
+func (s *sessionHandle) ensureTrackedToolLocked(toolID string) *trackedToolCall {
+	if existing, ok := s.tools[toolID]; ok {
+		return existing
+	}
+	tc := &trackedToolCall{
+		id:     toolID,
+		status: acp.ToolCallStatusInProgress,
+	}
+	s.tools[toolID] = tc
+	return tc
+}
+
+// RequestPermission enforces Skein's AccessMode policy and routes interactive prompts
+// through ApprovalGate while guaranteeing immediate `cancelled` resolution on CancelTurn.
+func (b *acpClientBridge) RequestPermission(
+	ctx context.Context,
+	params acp.RequestPermissionRequest,
+) (acp.RequestPermissionResponse, error) {
+	s := b.session
+	toolCallID := string(params.ToolCall.ToolCallId)
+
+	title, _ := params.ToolCall.Title.Value()
+	kind, hasKind := params.ToolCall.Kind.Value()
+	rawInput, hasRawInput := params.ToolCall.RawInput.Value()
+	locs, hasLocs := params.ToolCall.Locations.Value()
+	contentSlice, _ := params.ToolCall.Content.Value()
+
+	diffs, _, _, _ := inspectToolCallContents(contentSlice)
+
+	s.mu.Lock()
+	if s.closed || (s.activeTurn != nil && s.activeTurn.cancelRequested) {
+		s.mu.Unlock()
+		return acp.RequestPermissionResponse{
+			Outcome: acp.NewRequestPermissionOutcomeCancelled(),
+		}, nil
+	}
+
+	if cached, ok := s.tools[toolCallID]; ok {
+		if !hasKind || kind == "" {
+			kind = cached.acpKind
+		}
+		if title == "" {
+			title = nonEmpty(cached.title, cached.name)
+		}
+		if !hasRawInput || len(rawInput) == 0 {
+			rawInput = cached.rawInput
+		}
+		if !hasLocs || len(locs) == 0 {
+			locs = cached.locations
+		}
+	}
+
+	accessMode := s.accessMode
+	cwd := s.cwd
+	sessionID := s.cfg.SessionID
+	turnID := ""
+	if s.activeTurn != nil {
+		turnID = s.activeTurn.turnID
+	}
+
+	cmdStr, cmdCwd, rawPaths, reason := inspectRawToolInput(rawInput)
+	allPaths := collectApprovalPaths(locs, diffs, rawPaths)
+
+	switch accessMode {
+	case protocol.AccessFullAuto:
+		s.mu.Unlock()
+		return acp.RequestPermissionResponse{
+			Outcome: selectPermissionOutcome(params.Options, protocol.DecisionApproveOnce),
+		}, nil
+
+	case protocol.AccessPlan:
+		s.mu.Unlock()
+		if kind == acp.ToolKindRead || kind == acp.ToolKindSearch || kind == acp.ToolKindThink {
+			return acp.RequestPermissionResponse{
+				Outcome: selectPermissionOutcome(params.Options, protocol.DecisionApproveOnce),
+			}, nil
+		}
+		return acp.RequestPermissionResponse{
+			Outcome: selectPermissionOutcome(params.Options, protocol.DecisionDeny),
+		}, nil
+
+	case protocol.AccessAutoEdit:
+		if kind == acp.ToolKindEdit || kind == acp.ToolKindDelete || kind == acp.ToolKindMove {
+			allInside := true
+			for _, p := range allPaths {
+				if !isWithinWorktree(cwd, p) {
+					allInside = false
+					break
+				}
+			}
+			if allInside {
+				s.mu.Unlock()
+				return acp.RequestPermissionResponse{
+					Outcome: selectPermissionOutcome(params.Options, protocol.DecisionApproveOnce),
+				}, nil
+			}
+		}
+	}
+
+	approvalID := fmt.Sprintf("acp-perm-%d", s.approvalSeq.Add(1))
+	permCtx, permCancel := context.WithCancel(ctx)
+	s.pendingPerms[approvalID] = permCancel
+	s.mu.Unlock()
+
+	defer func() {
+		permCancel()
+		s.mu.Lock()
+		delete(s.pendingPerms, approvalID)
+		s.mu.Unlock()
+	}()
+
+	approvalKind := mapApprovalKind(kind, title)
+	if approvalKind == protocol.ApprovalCommand && cmdStr == "" {
+		cmdStr = title
+	}
+	approvalReq := protocol.ApprovalRequest{
+		ApprovalID: approvalID,
+		SessionID:  sessionID,
+		TurnID:     turnID,
+		ToolCallID: toolCallID,
+		Kind:       approvalKind,
+		Command:    cmdStr,
+		Cwd:        nonEmpty(cmdCwd, cwd),
+		FilePath:   firstOrEmpty(allPaths),
+		Patch:      firstDiffPatch(cwd, diffs),
+		ReasonCode: nonEmpty(reason, title),
+		Options:    mapApprovalOptions(params.Options),
+		CreatedAt:  time.Now().UTC(),
+	}
+
+	s.emit(permCtx, protocol.EventApprovalRequested, turnID, approvalReq)
+
+	if s.cfg.Approvals == nil {
+		s.emit(context.Background(), protocol.EventApprovalResolved, turnID, protocol.ApprovalResolution{
+			ApprovalID: approvalID,
+			SessionID:  sessionID,
+			Decision:   protocol.DecisionDeny,
+			Note:       "no approval gate configured",
+			ResolvedAt: time.Now().UTC(),
+		})
+		return acp.RequestPermissionResponse{
+			Outcome: selectPermissionOutcome(params.Options, protocol.DecisionDeny),
+		}, nil
+	}
+
+	res, err := s.cfg.Approvals.RequestApproval(permCtx, approvalReq)
+
+	s.mu.Lock()
+	turnCancelled := s.closed || (s.activeTurn != nil && s.activeTurn.cancelRequested)
+	s.mu.Unlock()
+
+	if permCtx.Err() != nil || turnCancelled || errors.Is(err, context.Canceled) {
+		s.emit(context.Background(), protocol.EventApprovalResolved, turnID, protocol.ApprovalResolution{
+			ApprovalID: approvalID,
+			SessionID:  sessionID,
+			Decision:   protocol.DecisionDeny,
+			Note:       "cancelled",
+			ResolvedAt: time.Now().UTC(),
+		})
+		return acp.RequestPermissionResponse{
+			Outcome: acp.NewRequestPermissionOutcomeCancelled(),
+		}, nil
+	}
+
+	if err != nil {
+		s.emit(context.Background(), protocol.EventApprovalResolved, turnID, protocol.ApprovalResolution{
+			ApprovalID: approvalID,
+			SessionID:  sessionID,
+			Decision:   protocol.DecisionDeny,
+			Note:       err.Error(),
+			ResolvedAt: time.Now().UTC(),
+		})
+		return acp.RequestPermissionResponse{
+			Outcome: selectPermissionOutcome(params.Options, protocol.DecisionDeny),
+		}, nil
+	}
+
+	if res.ApprovalID == "" {
+		res.ApprovalID = approvalID
+	}
+	if res.SessionID == "" {
+		res.SessionID = sessionID
+	}
+	if res.ResolvedAt.IsZero() {
+		res.ResolvedAt = time.Now().UTC()
+	}
+	s.emit(context.Background(), protocol.EventApprovalResolved, turnID, res)
+
+	return acp.RequestPermissionResponse{
+		Outcome: selectPermissionOutcome(params.Options, res.Decision),
+	}, nil
+}
+
+func selectPermissionOutcome(options []acp.PermissionOption, d protocol.ApprovalDecision) acp.RequestPermissionOutcome {
+	findKind := func(targets ...acp.PermissionOptionKind) (acp.PermissionOptionId, bool) {
+		for _, target := range targets {
+			for _, opt := range options {
+				if opt.Kind == target {
+					return opt.OptionId, true
+				}
+			}
+		}
+		return "", false
+	}
+	switch d {
+	case protocol.DecisionApproveOnce:
+		if id, ok := findKind(acp.PermissionOptionKindAllowOnce, acp.PermissionOptionKindAllowAlways); ok {
+			return acp.NewRequestPermissionOutcomeSelected(id)
+		}
+	case protocol.DecisionApproveSession:
+		if id, ok := findKind(acp.PermissionOptionKindAllowAlways, acp.PermissionOptionKindAllowOnce); ok {
+			return acp.NewRequestPermissionOutcomeSelected(id)
+		}
+	case protocol.DecisionDeny:
+		if id, ok := findKind(acp.PermissionOptionKindRejectOnce, acp.PermissionOptionKindRejectAlways); ok {
+			return acp.NewRequestPermissionOutcomeSelected(id)
+		}
+	}
+	return acp.NewRequestPermissionOutcomeCancelled()
+}
+
+// Remaining acp.Client methods: Fs and Terminal are advertised false in Initialize,
+// so any unsolicited call receives JSON-RPC MethodNotFound (-32601).
+
+func (b *acpClientBridge) ReadTextFile(context.Context, acp.ReadTextFileRequest) (acp.ReadTextFileResponse, error) {
+	return acp.ReadTextFileResponse{}, acp.NewMethodNotFound(acp.ClientMethodFsReadTextFile)
+}
+
+func (b *acpClientBridge) WriteTextFile(context.Context, acp.WriteTextFileRequest) (acp.WriteTextFileResponse, error) {
+	return acp.WriteTextFileResponse{}, acp.NewMethodNotFound(acp.ClientMethodFsWriteTextFile)
+}
+
+func (b *acpClientBridge) CreateTerminal(context.Context, acp.CreateTerminalRequest) (acp.CreateTerminalResponse, error) {
+	return acp.CreateTerminalResponse{}, acp.NewMethodNotFound(acp.ClientMethodTerminalCreate)
+}
+
+func (b *acpClientBridge) KillTerminal(context.Context, acp.KillTerminalRequest) (acp.KillTerminalResponse, error) {
+	return acp.KillTerminalResponse{}, acp.NewMethodNotFound(acp.ClientMethodTerminalKill)
+}
+
+func (b *acpClientBridge) TerminalOutput(context.Context, acp.TerminalOutputRequest) (acp.TerminalOutputResponse, error) {
+	return acp.TerminalOutputResponse{}, acp.NewMethodNotFound(acp.ClientMethodTerminalOutput)
+}
+
+func (b *acpClientBridge) ReleaseTerminal(context.Context, acp.ReleaseTerminalRequest) (acp.ReleaseTerminalResponse, error) {
+	return acp.ReleaseTerminalResponse{}, acp.NewMethodNotFound(acp.ClientMethodTerminalRelease)
+}
+
+func (b *acpClientBridge) WaitForTerminalExit(context.Context, acp.WaitForTerminalExitRequest) (acp.WaitForTerminalExitResponse, error) {
+	return acp.WaitForTerminalExitResponse{}, acp.NewMethodNotFound(acp.ClientMethodTerminalWaitForExit)
+}
+
+func (b *acpClientBridge) CreateElicitation(context.Context, acp.CreateElicitationRequest) (acp.CreateElicitationResponse, error) {
+	return acp.CreateElicitationResponse{
+		Decline: &acp.CreateElicitationDecline{Action: "decline"},
+	}, nil
+}
+
+func (b *acpClientBridge) CompleteElicitation(context.Context, acp.CompleteElicitationNotification) error {
+	return nil
+}
+
+func (b *acpClientBridge) UnstableAuthStatusUpdate(context.Context, acp.UnstableAuthStatusUpdateNotification) error {
+	return nil
+}
+
+// --- Pure mapping helpers ---
+
+func mapToolCallKind(k acp.ToolKind, name string) string {
+	switch k {
+	case acp.ToolKindRead:
+		return "read"
+	case acp.ToolKindEdit, acp.ToolKindDelete, acp.ToolKindMove:
+		return "edit"
+	case acp.ToolKindExecute:
+		return "execute"
+	case acp.ToolKindSearch, acp.ToolKindFetch:
+		return "search"
+	default:
+		lower := strings.ToLower(strings.TrimSpace(name))
+		if strings.HasPrefix(lower, "mcp") {
+			return "mcp"
+		}
+		return "other"
+	}
+}
+
+func mapWorkLogKind(k acp.ToolKind) string {
+	switch k {
+	case acp.ToolKindRead:
+		return "read"
+	case acp.ToolKindEdit, acp.ToolKindDelete, acp.ToolKindMove:
+		return "edit"
+	case acp.ToolKindSearch, acp.ToolKindFetch:
+		return "search"
+	case acp.ToolKindExecute:
+		return "command"
+	default:
+		return "command"
+	}
+}
+
+func mapToolCallStatus(st acp.ToolCallStatus, isStart bool) string {
+	switch st {
+	case acp.ToolCallStatusPending:
+		return "pending"
+	case acp.ToolCallStatusCompleted:
+		return "done"
+	case acp.ToolCallStatusFailed:
+		return "failed"
+	case acp.ToolCallStatusInProgress:
+		return "running"
+	default:
+		if isStart && st == "" {
+			return "running"
+		}
+		return "running"
+	}
+}
+
+func mapWorkLogStatus(st acp.ToolCallStatus) string {
+	switch st {
+	case acp.ToolCallStatusCompleted:
+		return "done"
+	case acp.ToolCallStatusFailed:
+		return "failed"
+	default:
+		return "running"
+	}
+}
+
+func mapACPLocations(locs []acp.ToolCallLocation) []protocol.FileLocation {
+	if len(locs) == 0 {
+		return nil
+	}
+	out := make([]protocol.FileLocation, 0, len(locs))
+	for _, loc := range locs {
+		if strings.TrimSpace(loc.Path) == "" {
+			continue
+		}
+		fl := protocol.FileLocation{Path: loc.Path}
+		if loc.Line != nil && *loc.Line > 0 {
+			fl.StartLine = int(*loc.Line)
+		}
+		out = append(out, fl)
+	}
+	return out
+}
+
+func inspectToolCallContents(contents []acp.ToolCallContent) (diffs []acp.ToolCallContentDiff, text string, additions, deletions int) {
+	var tb strings.Builder
+	for _, c := range contents {
+		if c.Content != nil && c.Content.Content.Text != nil {
+			tb.WriteString(c.Content.Content.Text.Text)
+		}
+		if c.Diff != nil {
+			diffs = append(diffs, *c.Diff)
+			_, add, del, _ := buildUnifiedFilePatch(c.Diff.Path, c.Diff.OldText, c.Diff.NewText)
+			additions += add
+			deletions += del
+		}
+	}
+	return diffs, tb.String(), additions, deletions
+}
+
+func formatRawOutputText(raw json.RawMessage) string {
+	if len(raw) == 0 || string(raw) == "null" {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return s
+	}
+	var obj map[string]any
+	if json.Unmarshal(raw, &obj) == nil {
+		for _, k := range []string{"output", "stdout", "text", "result"} {
+			if v, ok := obj[k].(string); ok && v != "" {
+				return v
+			}
+		}
+	}
+	return string(raw)
+}
+
+func inspectRawToolInput(raw json.RawMessage) (command, cwd string, paths []string, reason string) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return "", "", nil, ""
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return "", "", nil, ""
+	}
+	for _, k := range []string{"command", "cmd"} {
+		if v, ok := obj[k].(string); ok && v != "" {
+			command = v
+			break
+		}
+	}
+	if command == "" {
+		if arr, ok := obj["command"].([]any); ok && len(arr) > 0 {
+			parts := make([]string, 0, len(arr))
+			for _, item := range arr {
+				if s, ok := item.(string); ok {
+					parts = append(parts, s)
+				}
+			}
+			command = strings.Join(parts, " ")
+		}
+	}
+	for _, k := range []string{"cwd", "workdir", "workingDirectory"} {
+		if v, ok := obj[k].(string); ok && v != "" {
+			cwd = v
+			break
+		}
+	}
+	for _, k := range []string{"reason", "description"} {
+		if v, ok := obj[k].(string); ok && v != "" {
+			reason = v
+			break
+		}
+	}
+	for _, k := range []string{"path", "file_path", "filePath", "file"} {
+		if v, ok := obj[k].(string); ok && strings.TrimSpace(v) != "" {
+			paths = append(paths, strings.TrimSpace(v))
+		}
+	}
+	return command, cwd, paths, reason
+}
+
+func extractRawInputPaths(raw json.RawMessage) []string {
+	_, _, paths, _ := inspectRawToolInput(raw)
+	return paths
+}
+
+func collectApprovalPaths(locs []acp.ToolCallLocation, diffs []acp.ToolCallContentDiff, extra []string) []string {
+	seen := make(map[string]struct{})
+	var out []string
+	add := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return
+		}
+		if _, ok := seen[p]; !ok {
+			seen[p] = struct{}{}
+			out = append(out, p)
+		}
+	}
+	for _, l := range locs {
+		add(l.Path)
+	}
+	for _, d := range diffs {
+		add(d.Path)
+	}
+	for _, p := range extra {
+		add(p)
+	}
+	return out
+}
+
+func firstDiffPatch(worktreePath string, diffs []acp.ToolCallContentDiff) string {
+	if len(diffs) == 0 {
+		return ""
+	}
+	dt := newDiffTracker(worktreePath)
+	if payload, ok := dt.record("", diffs); ok {
+		return payload.Patch
+	}
+	return ""
+}
+
+func mapApprovalKind(k acp.ToolKind, title string) protocol.ApprovalKind {
+	switch k {
+	case acp.ToolKindEdit, acp.ToolKindDelete, acp.ToolKindMove:
+		return protocol.ApprovalFileEdit
+	case acp.ToolKindFetch:
+		return protocol.ApprovalNetwork
+	case acp.ToolKindExecute:
+		return protocol.ApprovalCommand
+	default:
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(title)), "mcp") {
+			return protocol.ApprovalExternalMCP
+		}
+		return protocol.ApprovalCommand
+	}
+}
+
+func mapApprovalOptions(opts []acp.PermissionOption) []protocol.ApprovalDecision {
+	var hasOnce, hasAlways, hasReject bool
+	for _, opt := range opts {
+		switch opt.Kind {
+		case acp.PermissionOptionKindAllowOnce:
+			hasOnce = true
+		case acp.PermissionOptionKindAllowAlways:
+			hasAlways = true
+		case acp.PermissionOptionKindRejectOnce, acp.PermissionOptionKindRejectAlways:
+			hasReject = true
+		}
+	}
+	var out []protocol.ApprovalDecision
+	if hasOnce {
+		out = append(out, protocol.DecisionApproveOnce)
+	}
+	if hasAlways {
+		out = append(out, protocol.DecisionApproveSession)
+	}
+	if hasReject {
+		out = append(out, protocol.DecisionDeny)
+	}
+	if len(out) == 0 {
+		return []protocol.ApprovalDecision{
+			protocol.DecisionApproveOnce,
+			protocol.DecisionDeny,
+		}
+	}
+	return out
+}
+
+func mapPlanEntries(entries []acp.PlanEntry) []protocol.PlanStep {
+	steps := make([]protocol.PlanStep, 0, len(entries))
+	for i, e := range entries {
+		status := "pending"
+		switch e.Status {
+		case acp.PlanEntryStatusPending:
+			status = "pending"
+		case acp.PlanEntryStatusInProgress:
+			status = "in_progress"
+		case acp.PlanEntryStatusCompleted:
+			status = "done"
+		}
+		steps = append(steps, protocol.PlanStep{
+			ID:     fmt.Sprintf("step-%d", i+1),
+			Title:  e.Content,
+			Status: status,
+		})
+	}
+	return steps
+}
+
+func parseMarkdownPlanSteps(md string) []protocol.PlanStep {
+	var steps []protocol.PlanStep
+	for _, rawLine := range strings.Split(strings.ReplaceAll(md, "\r\n", "\n"), "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		status := "pending"
+		title := line
+		switch {
+		case strings.HasPrefix(line, "- [x] "), strings.HasPrefix(line, "- [X] "):
+			status = "done"
+			title = strings.TrimSpace(line[6:])
+		case strings.HasPrefix(line, "- [-] "), strings.HasPrefix(line, "- [~] "):
+			status = "in_progress"
+			title = strings.TrimSpace(line[6:])
+		case strings.HasPrefix(line, "- [ ] "):
+			status = "pending"
+			title = strings.TrimSpace(line[6:])
+		case strings.HasPrefix(line, "- "), strings.HasPrefix(line, "* "):
+			title = strings.TrimSpace(line[2:])
+		default:
+			continue
+		}
+		if title != "" {
+			steps = append(steps, protocol.PlanStep{
+				ID:     fmt.Sprintf("step-%d", len(steps)+1),
+				Title:  title,
+				Status: status,
+			})
+		}
+	}
+	return steps
+}
+
+func cloneRawJSON(raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 {
+		return nil
+	}
+	cp := make(json.RawMessage, len(raw))
+	copy(cp, raw)
+	return cp
+}
+
+func nonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func firstOrEmpty(vals []string) string {
+	if len(vals) == 0 {
+		return ""
+	}
+	return vals[0]
+}

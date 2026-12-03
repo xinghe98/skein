@@ -1,0 +1,1154 @@
+package acp
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	acp "github.com/coder/acp-go-sdk"
+	"github.com/xinghe98/skein/internal/adapter"
+	"github.com/xinghe98/skein/pkg/protocol"
+)
+
+type trackedToolCall struct {
+	id         string
+	name       string
+	title      string
+	acpKind    acp.ToolKind
+	status     acp.ToolCallStatus
+	locations  []acp.ToolCallLocation
+	rawInput   json.RawMessage
+	prevOutput string
+	additions  int
+	deletions  int
+}
+
+type turnState struct {
+	turnID          string
+	startedAt       time.Time
+	promptCtx       context.Context
+	promptCancel    context.CancelFunc
+	done            chan struct{}
+	cancelRequested bool
+
+	// Streaming message & reasoning segment accumulators (protected by sessionHandle.mu).
+	thoughtSeq       int
+	activeThoughtID  string
+	thoughtStartedAt time.Time
+
+	msgSeq      int
+	activeMsgID string
+	activeMsg   strings.Builder
+}
+
+type sessionHandle struct {
+	profile   harnessProfile
+	cfg       adapter.SessionConfig
+	cwd       string
+	transport sessionTransport
+	conn      *acp.ClientSideConnection
+	bridge    *acpClientBridge
+
+	sessionCtx    context.Context
+	sessionCancel context.CancelFunc
+	closeOnce     sync.Once
+
+	turnSeq     atomic.Uint64
+	approvalSeq atomic.Uint64
+
+	mu                          sync.Mutex
+	closed                      bool
+	unexpectedDisconnectEmitted bool
+	suppressReplay              bool
+
+	acpSessionID acp.SessionId
+	agentCaps    acp.AgentCapabilities
+	caps         protocol.Capabilities
+
+	title      string
+	model      string
+	accessMode protocol.AccessMode
+	models     []protocol.ModelInfo
+
+	configOptions       []acp.SessionConfigOption
+	modelConfigID       acp.SessionConfigId
+	modeConfigID        acp.SessionConfigId
+	modeOptionValues    []string
+	currentUpstreamMode string
+	hasLegacyModes      bool
+	legacyModeValues    []string
+
+	prevUsage    acp.Usage
+	hasPrevUsage bool
+
+	activeTurn   *turnState
+	pendingPerms map[string]context.CancelFunc
+	tools        map[string]*trackedToolCall
+	diffs        *diffTracker
+}
+
+var (
+	_ adapter.SessionHandle       = (*sessionHandle)(nil)
+	_ adapter.ResumeTokenProvider = (*sessionHandle)(nil)
+)
+
+func startACPSession(
+	ctx context.Context,
+	profile harnessProfile,
+	cfg adapter.SessionConfig,
+	cwd string,
+	transport sessionTransport,
+) (*sessionHandle, error) {
+	sessionCtx, sessionCancel := context.WithCancel(context.Background())
+
+	accessMode := cfg.AccessMode
+	if accessMode == "" {
+		accessMode = protocol.AccessAsk
+	}
+
+	s := &sessionHandle{
+		profile:       profile,
+		cfg:           cfg,
+		cwd:           cwd,
+		transport:     transport,
+		sessionCtx:    sessionCtx,
+		sessionCancel: sessionCancel,
+		accessMode:    accessMode,
+		model:         strings.TrimSpace(cfg.Model),
+		caps:          baselineCapabilities(),
+		pendingPerms:  make(map[string]context.CancelFunc),
+		tools:         make(map[string]*trackedToolCall),
+		diffs:         newDiffTracker(cwd),
+	}
+	s.bridge = &acpClientBridge{session: s}
+	s.conn = acp.NewClientSideConnection(s.bridge, transport.Stdin(), transport.Stdout())
+	s.conn.SetLogger(slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	handshakeCtx := ctx
+	var handshakeCancel context.CancelFunc
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		handshakeCtx, handshakeCancel = context.WithTimeout(ctx, defaultHandshakeTimeout)
+		defer handshakeCancel()
+	}
+
+	initResp, err := s.conn.Initialize(handshakeCtx, acp.InitializeRequest{
+		ProtocolVersion: acp.ProtocolVersionNumber,
+		ClientInfo: &acp.Implementation{
+			Name:    "skein",
+			Title:   acp.Ptr("Skein"),
+			Version: "0.1.0",
+		},
+		ClientCapabilities: acp.ClientCapabilities{
+			Fs:       acp.FileSystemCapabilities{ReadTextFile: false, WriteTextFile: false},
+			Terminal: false,
+			Session: &acp.ClientSessionCapabilities{
+				ConfigOptions: &acp.SessionConfigOptionsCapabilities{
+					Boolean: &acp.BooleanConfigOptionCapabilities{},
+				},
+				Notices: &acp.NoticeCapabilities{},
+			},
+			Elicitation: &acp.ElicitationCapabilities{
+				Form: &acp.ElicitationFormCapabilities{},
+				Url:  &acp.ElicitationUrlCapabilities{},
+			},
+		},
+	})
+	if err != nil {
+		sessionCancel()
+		return nil, s.wrapHandshakeError("ACP initialize failed", err)
+	}
+
+	s.mu.Lock()
+	s.agentCaps = initResp.AgentCapabilities
+	s.mu.Unlock()
+
+	if err := s.setupOrResumeSession(handshakeCtx); err != nil {
+		sessionCancel()
+		return nil, err
+	}
+
+	// Apply initial Model selection if requested and supported.
+	if desiredModel := strings.TrimSpace(cfg.Model); desiredModel != "" {
+		s.mu.Lock()
+		modelCfgID := s.modelConfigID
+		currModel := s.model
+		sid := s.acpSessionID
+		s.mu.Unlock()
+
+		if modelCfgID != "" && currModel != desiredModel {
+			resp, err := s.conn.SetSessionConfigOption(handshakeCtx, acp.SetSessionConfigOptionRequest{
+				ValueId: &acp.SetSessionConfigOptionValueId{
+					SessionId: sid,
+					ConfigId:  modelCfgID,
+					Value:     acp.SessionConfigValueId(desiredModel),
+				},
+			})
+			if err != nil {
+				sessionCancel()
+				return nil, s.wrapHandshakeError("ACP initial model configuration failed", err)
+			}
+			s.mu.Lock()
+			s.applyConfigStateLocked(resp.ConfigOptions, nil)
+			if s.model == "" {
+				s.model = desiredModel
+			}
+			s.mu.Unlock()
+		}
+	}
+
+	// Apply initial Plan mode upstream if requested.
+	if accessMode == protocol.AccessPlan {
+		if err := s.syncUpstreamMode(handshakeCtx, protocol.AccessPlan); err != nil {
+			sessionCancel()
+			return nil, s.wrapHandshakeError("ACP initial plan mode configuration failed", err)
+		}
+	}
+
+	go s.watchDisconnect()
+	return s, nil
+}
+
+func (s *sessionHandle) setupOrResumeSession(ctx context.Context) error {
+	resumeToken := strings.TrimSpace(s.cfg.ResumeToken)
+
+	s.mu.Lock()
+	agentCaps := s.agentCaps
+	s.mu.Unlock()
+
+	if resumeToken != "" {
+		targetID := acp.SessionId(resumeToken)
+		switch {
+		case agentCaps.SessionCapabilities.Resume != nil:
+			resp, err := s.conn.ResumeSession(ctx, acp.ResumeSessionRequest{
+				SessionId:  targetID,
+				Cwd:        s.cwd,
+				McpServers: []acp.McpServer{},
+			})
+			if err != nil {
+				return s.wrapHandshakeError("ACP session/resume failed", err)
+			}
+			s.mu.Lock()
+			s.acpSessionID = targetID
+			s.applyConfigStateLocked(resp.ConfigOptions, resp.Modes)
+			s.mu.Unlock()
+			return nil
+
+		case agentCaps.LoadSession:
+			s.mu.Lock()
+			s.suppressReplay = true
+			s.mu.Unlock()
+
+			resp, err := s.conn.LoadSession(ctx, acp.LoadSessionRequest{
+				SessionId:  targetID,
+				Cwd:        s.cwd,
+				McpServers: []acp.McpServer{},
+			})
+
+			s.mu.Lock()
+			s.suppressReplay = false
+			if err == nil {
+				s.acpSessionID = targetID
+				s.applyConfigStateLocked(resp.ConfigOptions, resp.Modes)
+			}
+			s.mu.Unlock()
+
+			if err != nil {
+				return s.wrapHandshakeError("ACP session/load failed", err)
+			}
+			return nil
+		}
+	}
+
+	newResp, err := s.conn.NewSession(ctx, acp.NewSessionRequest{
+		Cwd:        s.cwd,
+		McpServers: []acp.McpServer{},
+	})
+	if err != nil {
+		return s.wrapHandshakeError("ACP session/new failed", err)
+	}
+
+	s.mu.Lock()
+	s.acpSessionID = newResp.SessionId
+	s.applyConfigStateLocked(newResp.ConfigOptions, newResp.Modes)
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *sessionHandle) applyConfigStateLocked(opts []acp.SessionConfigOption, modes *acp.SessionModeState) {
+	if opts != nil {
+		s.configOptions = opts
+		s.modelConfigID = ""
+		s.modeConfigID = ""
+		s.modeOptionValues = nil
+		s.models = nil
+
+		for _, opt := range opts {
+			sel := opt.Select
+			if sel == nil {
+				continue
+			}
+			flatOpts := flattenSelectOptions(sel.Options)
+			isModel := (sel.Category != nil && *sel.Category == acp.SessionConfigOptionCategoryModel) ||
+				strings.EqualFold(string(sel.Id), "model")
+			isMode := (sel.Category != nil && *sel.Category == acp.SessionConfigOptionCategoryMode) ||
+				strings.EqualFold(string(sel.Id), "mode")
+
+			if isModel {
+				s.modelConfigID = sel.Id
+				if sel.CurrentValue != "" {
+					s.model = string(sel.CurrentValue)
+				}
+				for _, item := range flatOpts {
+					s.models = append(s.models, protocol.ModelInfo{
+						ID:          string(item.Value),
+						DisplayName: item.Name,
+						Default:     item.Value == sel.CurrentValue,
+					})
+				}
+			}
+			if isMode {
+				s.modeConfigID = sel.Id
+				if sel.CurrentValue != "" {
+					s.currentUpstreamMode = string(sel.CurrentValue)
+				}
+				for _, item := range flatOpts {
+					s.modeOptionValues = append(s.modeOptionValues, string(item.Value))
+				}
+			}
+		}
+	}
+
+	if modes != nil {
+		s.hasLegacyModes = len(modes.AvailableModes) > 0 || modes.CurrentModeId != ""
+		if modes.CurrentModeId != "" {
+			s.currentUpstreamMode = string(modes.CurrentModeId)
+		}
+		s.legacyModeValues = s.legacyModeValues[:0]
+		for _, m := range modes.AvailableModes {
+			s.legacyModeValues = append(s.legacyModeValues, string(m.Id))
+		}
+	}
+
+	if strings.EqualFold(s.currentUpstreamMode, "plan") {
+		s.accessMode = protocol.AccessPlan
+	} else if s.accessMode == "" {
+		s.accessMode = protocol.AccessAsk
+	}
+
+	s.caps = protocol.Capabilities{
+		CanSteer:            false,
+		CanFork:             s.agentCaps.SessionCapabilities.Fork != nil,
+		CanResume:           s.agentCaps.LoadSession || s.agentCaps.SessionCapabilities.Resume != nil,
+		SupportsThinking:    true,
+		SupportsApprovals:   true,
+		SupportsModelSwitch: s.modelConfigID != "",
+		SupportsCancel:      true,
+	}
+}
+
+func flattenSelectOptions(opts acp.SessionConfigSelectOptions) []acp.SessionConfigSelectOption {
+	if opts.Ungrouped != nil {
+		return []acp.SessionConfigSelectOption(*opts.Ungrouped)
+	}
+	if opts.Grouped != nil {
+		var out []acp.SessionConfigSelectOption
+		for _, grp := range *opts.Grouped {
+			out = append(out, grp.Options...)
+		}
+		return out
+	}
+	return nil
+}
+
+// Kind implements adapter.SessionHandle.
+func (s *sessionHandle) Kind() protocol.HarnessKind {
+	return s.profile.kind
+}
+
+// Capabilities implements adapter.SessionHandle.
+func (s *sessionHandle) Capabilities() protocol.Capabilities {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.caps
+}
+
+// ResumeToken implements adapter.ResumeTokenProvider.
+func (s *sessionHandle) ResumeToken() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return string(s.acpSessionID)
+}
+
+// StartTurn implements adapter.SessionHandle.
+func (s *sessionHandle) StartTurn(ctx context.Context, req adapter.TurnRequest) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return protocol.NewRPCError(
+			protocol.CodeConflict,
+			protocol.ErrHarnessUnavailable,
+			"ACP session is closed",
+			map[string]any{"session_id": s.cfg.SessionID},
+		)
+	}
+	if s.activeTurn != nil {
+		s.mu.Unlock()
+		return protocol.NewRPCError(
+			protocol.CodeConflict,
+			protocol.ErrSessionBusy,
+			"a prompt turn is already active on this ACP session",
+			map[string]any{"session_id": s.cfg.SessionID},
+		)
+	}
+
+	turnID := strings.TrimSpace(req.TurnID)
+	if turnID == "" {
+		turnID = fmt.Sprintf("turn-%d", s.turnSeq.Add(1))
+	}
+	promptCaps := s.agentCaps.PromptCapabilities
+	promptCtx, promptCancel := context.WithCancel(s.sessionCtx)
+	ts := &turnState{
+		turnID:       turnID,
+		startedAt:    time.Now(),
+		promptCtx:    promptCtx,
+		promptCancel: promptCancel,
+		done:         make(chan struct{}),
+	}
+	s.activeTurn = ts
+	s.mu.Unlock()
+
+	blocks := buildPromptBlocks(s.cwd, promptCaps, req)
+	s.emit(ctx, protocol.EventTurnStarted, turnID, protocol.TurnStartedPayload{
+		TurnID:      turnID,
+		Prompt:      req.Prompt,
+		Attachments: req.Attachments,
+	})
+
+	go s.runTurn(ts, blocks)
+	return nil
+}
+
+func (s *sessionHandle) runTurn(ts *turnState, blocks []acp.ContentBlock) {
+	defer func() {
+		ts.promptCancel()
+		close(ts.done)
+	}()
+
+	s.mu.Lock()
+	sid := s.acpSessionID
+	s.mu.Unlock()
+
+	resp, promptErr := s.conn.Prompt(ts.promptCtx, acp.PromptRequest{
+		SessionId: sid,
+		Prompt:    blocks,
+	})
+
+	// Flush any open thought/assistant message segments and compute per-turn Usage delta.
+	var pendingEvents []queuedEmit
+	var usageDelta *protocol.TokenUsage
+	var wasCancelled bool
+
+	s.mu.Lock()
+	pendingEvents = append(pendingEvents, s.flushActiveThoughtLocked(ts)...)
+	pendingEvents = append(pendingEvents, s.flushActiveMessageLocked(ts)...)
+	wasCancelled = ts.cancelRequested
+	if resp.Usage != nil {
+		u := s.computeTurnUsageDeltaLocked(*resp.Usage)
+		usageDelta = &u
+	}
+	for id, cancel := range s.pendingPerms {
+		cancel()
+		delete(s.pendingPerms, id)
+	}
+	if s.activeTurn == ts {
+		s.activeTurn = nil
+	}
+	s.mu.Unlock()
+
+	for _, ev := range pendingEvents {
+		s.emit(context.Background(), ev.typ, ev.turnID, ev.payload)
+	}
+
+	stopReason := mapStopReason(resp.StopReason, promptErr, wasCancelled)
+	if promptErr != nil && stopReason == "error" {
+		s.emitPromptError(ts.turnID, promptErr)
+	}
+
+	durationMs := max(int64(0), time.Since(ts.startedAt).Milliseconds())
+	s.emit(context.Background(), protocol.EventTurnCompleted, ts.turnID, protocol.TurnCompletedPayload{
+		TurnID:     ts.turnID,
+		StopReason: stopReason,
+		DurationMs: durationMs,
+		Usage:      usageDelta,
+	})
+}
+
+func (s *sessionHandle) computeTurnUsageDeltaLocked(curr acp.Usage) protocol.TokenUsage {
+	currThought := derefInt64(curr.ThoughtTokens)
+	currCached := derefInt64(curr.CachedReadTokens)
+	currTotal := curr.TotalTokens
+	if currTotal == 0 {
+		currTotal = curr.InputTokens + curr.OutputTokens + currThought
+	}
+
+	if !s.hasPrevUsage {
+		s.prevUsage = curr
+		s.hasPrevUsage = true
+		return protocol.TokenUsage{
+			InputTokens:     max(int64(0), curr.InputTokens),
+			OutputTokens:    max(int64(0), curr.OutputTokens),
+			ReasoningTokens: max(int64(0), currThought),
+			CachedTokens:    max(int64(0), currCached),
+		}
+	}
+
+	prev := s.prevUsage
+	prevThought := derefInt64(prev.ThoughtTokens)
+	prevCached := derefInt64(prev.CachedReadTokens)
+	prevTotal := prev.TotalTokens
+	if prevTotal == 0 {
+		prevTotal = prev.InputTokens + prev.OutputTokens + prevThought
+	}
+
+	s.prevUsage = curr
+	if currTotal < prevTotal {
+		// Context compaction/reset occurred; treat curr as fresh baseline.
+		return protocol.TokenUsage{
+			InputTokens:     max(int64(0), curr.InputTokens),
+			OutputTokens:    max(int64(0), curr.OutputTokens),
+			ReasoningTokens: max(int64(0), currThought),
+			CachedTokens:    max(int64(0), currCached),
+		}
+	}
+
+	return protocol.TokenUsage{
+		InputTokens:     max(int64(0), curr.InputTokens-prev.InputTokens),
+		OutputTokens:    max(int64(0), curr.OutputTokens-prev.OutputTokens),
+		ReasoningTokens: max(int64(0), currThought-prevThought),
+		CachedTokens:    max(int64(0), currCached-prevCached),
+	}
+}
+
+// SteerTurn implements adapter.SessionHandle. ACP v1 does not support mid-turn steering.
+func (s *sessionHandle) SteerTurn(context.Context, adapter.SteerRequest) error {
+	return protocol.NewRPCError(
+		protocol.CodeCapabilityUnsupported,
+		protocol.ErrCapabilityUnsupported,
+		"ACP harness does not support mid-turn steering",
+		map[string]any{"harness": string(s.profile.kind)},
+	)
+}
+
+// CancelTurn implements adapter.SessionHandle.
+// Per ACP v1.32.0, all pending RequestPermission calls MUST resolve with the
+// `cancelled` outcome when `session/cancel` is sent.
+func (s *sessionHandle) CancelTurn(ctx context.Context, turnID string) error {
+	s.mu.Lock()
+	ts := s.activeTurn
+	if ts == nil {
+		s.mu.Unlock()
+		return nil
+	}
+	if trimmed := strings.TrimSpace(turnID); trimmed != "" && ts.turnID != trimmed {
+		s.mu.Unlock()
+		return nil
+	}
+	ts.cancelRequested = true
+	sid := s.acpSessionID
+	cancels := make([]context.CancelFunc, 0, len(s.pendingPerms))
+	for id, fn := range s.pendingPerms {
+		cancels = append(cancels, fn)
+		delete(s.pendingPerms, id)
+	}
+	doneCh := ts.done
+	promptCancel := ts.promptCancel
+	s.mu.Unlock()
+
+	// Step 1: Unblock all pending RequestPermission calls with Cancelled outcome.
+	for _, fn := range cancels {
+		fn()
+	}
+
+	// Step 2: Send ACP session/cancel notification.
+	cancelErr := s.conn.Cancel(ctx, acp.CancelNotification{SessionId: sid})
+
+	// Step 3: Wait for in-flight Prompt to return StopReasonCancelled.
+	select {
+	case <-doneCh:
+		return cancelErr
+	case <-ctx.Done():
+		promptCancel()
+		return ctx.Err()
+	}
+}
+
+// SetModel implements adapter.SessionHandle.
+func (s *sessionHandle) SetModel(ctx context.Context, modelID string) error {
+	modelID = strings.TrimSpace(modelID)
+	if modelID == "" {
+		return protocol.NewRPCError(
+			protocol.CodeInvalidParams,
+			protocol.ErrInvalidParams,
+			"model ID must not be empty",
+			nil,
+		)
+	}
+
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return protocol.NewRPCError(
+			protocol.CodeConflict,
+			protocol.ErrHarnessUnavailable,
+			"ACP session is closed",
+			nil,
+		)
+	}
+	sid := s.acpSessionID
+	modelCfgID := s.modelConfigID
+	s.mu.Unlock()
+
+	if modelCfgID == "" {
+		return protocol.NewRPCError(
+			protocol.CodeCapabilityUnsupported,
+			protocol.ErrCapabilityUnsupported,
+			"ACP agent does not advertise a selectable model option",
+			map[string]any{"harness": string(s.profile.kind)},
+		)
+	}
+
+	resp, err := s.conn.SetSessionConfigOption(ctx, acp.SetSessionConfigOptionRequest{
+		ValueId: &acp.SetSessionConfigOptionValueId{
+			SessionId: sid,
+			ConfigId:  modelCfgID,
+			Value:     acp.SessionConfigValueId(modelID),
+		},
+	})
+	if err != nil {
+		return convertACPError("failed to switch ACP session model", err, s.transport.StderrTail(stderrDiagnosticBytes))
+	}
+
+	s.mu.Lock()
+	s.applyConfigStateLocked(resp.ConfigOptions, nil)
+	s.model = modelID
+	snap := s.sessionSnapshotLocked()
+	s.mu.Unlock()
+
+	s.emit(ctx, protocol.EventSessionUpdated, "", snap)
+	return nil
+}
+
+// SetAccessMode implements adapter.SessionHandle.
+func (s *sessionHandle) SetAccessMode(ctx context.Context, mode protocol.AccessMode) error {
+	switch mode {
+	case protocol.AccessAsk, protocol.AccessAutoEdit, protocol.AccessFullAuto, protocol.AccessPlan:
+	default:
+		return protocol.NewRPCError(
+			protocol.CodeInvalidParams,
+			protocol.ErrInvalidParams,
+			fmt.Sprintf("unsupported access mode %q", mode),
+			map[string]any{"access_mode": string(mode)},
+		)
+	}
+
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return protocol.NewRPCError(
+			protocol.CodeConflict,
+			protocol.ErrHarnessUnavailable,
+			"ACP session is closed",
+			nil,
+		)
+	}
+	s.accessMode = mode
+	s.mu.Unlock()
+
+	if err := s.syncUpstreamMode(ctx, mode); err != nil {
+		return err
+	}
+
+	s.mu.Lock()
+	s.accessMode = mode
+	snap := s.sessionSnapshotLocked()
+	s.mu.Unlock()
+
+	s.emit(ctx, protocol.EventSessionUpdated, "", snap)
+	return nil
+}
+
+func (s *sessionHandle) syncUpstreamMode(ctx context.Context, mode protocol.AccessMode) error {
+	s.mu.Lock()
+	sid := s.acpSessionID
+	modeCfgID := s.modeConfigID
+	modeOpts := append([]string(nil), s.modeOptionValues...)
+	hasLegacy := s.hasLegacyModes
+	legacyOpts := append([]string(nil), s.legacyModeValues...)
+	currUpstream := s.currentUpstreamMode
+	s.mu.Unlock()
+
+	if modeCfgID != "" {
+		target := chooseUpstreamModeValue(mode, currUpstream, modeOpts)
+		if target != "" && target != currUpstream {
+			resp, err := s.conn.SetSessionConfigOption(ctx, acp.SetSessionConfigOptionRequest{
+				ValueId: &acp.SetSessionConfigOptionValueId{
+					SessionId: sid,
+					ConfigId:  modeCfgID,
+					Value:     acp.SessionConfigValueId(target),
+				},
+			})
+			if err != nil {
+				return convertACPError("failed to set ACP mode config option", err, s.transport.StderrTail(stderrDiagnosticBytes))
+			}
+			s.mu.Lock()
+			s.applyConfigStateLocked(resp.ConfigOptions, nil)
+			s.accessMode = mode
+			s.mu.Unlock()
+		}
+		return nil
+	}
+
+	if hasLegacy {
+		target := chooseUpstreamModeValue(mode, currUpstream, legacyOpts)
+		if target != "" && target != currUpstream {
+			if _, err := s.conn.SetSessionMode(ctx, acp.SetSessionModeRequest{
+				SessionId: sid,
+				ModeId:    acp.SessionModeId(target),
+			}); err != nil {
+				return convertACPError("failed to set ACP legacy session mode", err, s.transport.StderrTail(stderrDiagnosticBytes))
+			}
+			s.mu.Lock()
+			s.currentUpstreamMode = target
+			s.accessMode = mode
+			s.mu.Unlock()
+		}
+	}
+	return nil
+}
+
+func chooseUpstreamModeValue(desired protocol.AccessMode, current string, available []string) string {
+	if desired == protocol.AccessPlan {
+		for _, v := range available {
+			if strings.EqualFold(v, "plan") {
+				return v
+			}
+		}
+		if len(available) == 0 {
+			return "plan"
+		}
+		return ""
+	}
+
+	// Non-plan access mode: only need to switch upstream if currently in "plan".
+	if !strings.EqualFold(current, "plan") && current != "" {
+		return current
+	}
+	preferred := []string{"build", "code", "default", "agent"}
+	for _, pref := range preferred {
+		for _, v := range available {
+			if strings.EqualFold(v, pref) {
+				return v
+			}
+		}
+	}
+	for _, v := range available {
+		if !strings.EqualFold(v, "plan") {
+			return v
+		}
+	}
+	return ""
+}
+
+// Close implements adapter.SessionHandle with deterministic teardown.
+func (s *sessionHandle) Close() error {
+	var closeErr error
+	s.closeOnce.Do(func() {
+		s.mu.Lock()
+		s.closed = true
+		cancels := make([]context.CancelFunc, 0, len(s.pendingPerms))
+		for id, fn := range s.pendingPerms {
+			cancels = append(cancels, fn)
+			delete(s.pendingPerms, id)
+		}
+		var active *turnState
+		if s.activeTurn != nil {
+			s.activeTurn.cancelRequested = true
+			active = s.activeTurn
+		}
+		canCloseSess := s.agentCaps.SessionCapabilities.Close != nil && s.acpSessionID != ""
+		sid := s.acpSessionID
+		s.mu.Unlock()
+
+		for _, fn := range cancels {
+			fn()
+		}
+		if active != nil {
+			active.promptCancel()
+		}
+		if canCloseSess {
+			closeSessCtx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+			_, _ = s.conn.CloseSession(closeSessCtx, acp.CloseSessionRequest{SessionId: sid})
+			cancel()
+		}
+
+		s.sessionCancel()
+
+		closeCtx, cancel := context.WithTimeout(context.Background(), defaultCloseTimeout)
+		defer cancel()
+		closeErr = s.transport.Close(closeCtx)
+
+		if active != nil {
+			select {
+			case <-active.done:
+			case <-time.After(500 * time.Millisecond):
+			}
+		}
+	})
+	return closeErr
+}
+
+func (s *sessionHandle) watchDisconnect() {
+	select {
+	case <-s.sessionCtx.Done():
+		return
+	case <-s.conn.Done():
+	}
+
+	s.mu.Lock()
+	if s.closed || s.unexpectedDisconnectEmitted {
+		s.mu.Unlock()
+		return
+	}
+	// If a turn is active, runTurn will observe the prompt error and emit EventSessionError once.
+	if s.activeTurn != nil {
+		s.mu.Unlock()
+		return
+	}
+	s.unexpectedDisconnectEmitted = true
+	s.mu.Unlock()
+
+	args := map[string]any{"harness": string(s.profile.kind)}
+	if tail := s.transport.StderrTail(stderrDiagnosticBytes); tail != "" {
+		args["stderr_tail"] = tail
+	}
+	s.emit(context.Background(), protocol.EventSessionError, "", protocol.SessionErrorPayload{
+		Recoverable: false,
+		Error: *protocol.NewRPCError(
+			protocol.CodeInternalError,
+			protocol.ErrHarnessUnavailable,
+			"ACP agent subprocess disconnected unexpectedly",
+			args,
+		),
+	})
+}
+
+func (s *sessionHandle) emitPromptError(turnID string, err error) {
+	disconnected := false
+	select {
+	case <-s.conn.Done():
+		disconnected = true
+	default:
+	}
+
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	if disconnected {
+		if s.unexpectedDisconnectEmitted {
+			s.mu.Unlock()
+			return
+		}
+		s.unexpectedDisconnectEmitted = true
+	}
+	s.mu.Unlock()
+
+	rpcErr := convertACPError("ACP prompt failed", err, s.transport.StderrTail(stderrDiagnosticBytes))
+	s.emit(context.Background(), protocol.EventSessionError, turnID, protocol.SessionErrorPayload{
+		Recoverable: !disconnected,
+		Error:       *rpcErr,
+	})
+}
+
+func (s *sessionHandle) sessionSnapshotLocked() protocol.Session {
+	status := protocol.SessionIdle
+	if s.activeTurn != nil {
+		status = protocol.SessionRunning
+	}
+	return protocol.Session{
+		ID:           s.cfg.SessionID,
+		Title:        s.title,
+		Harness:      s.profile.kind,
+		Model:        s.model,
+		AccessMode:   s.accessMode,
+		Status:       status,
+		Capabilities: s.caps,
+		UpdatedAt:    time.Now().UTC(),
+	}
+}
+
+func (s *sessionHandle) emit(ctx context.Context, typ protocol.EventType, turnID string, payload any) {
+	if s.cfg.Sink == nil {
+		return
+	}
+	_ = s.cfg.Sink.Emit(ctx, typ, turnID, payload)
+}
+
+func (s *sessionHandle) wrapHandshakeError(prefix string, err error) error {
+	return convertACPError(prefix, err, s.transport.StderrTail(stderrDiagnosticBytes))
+}
+
+func convertACPError(prefix string, err error, stderrTail string) *protocol.RPCError {
+	var existing *protocol.RPCError
+	if errors.As(err, &existing) {
+		return existing
+	}
+
+	args := map[string]any{}
+	if stderrTail != "" {
+		args["stderr_tail"] = stderrTail
+	}
+
+	var reqErr *acp.RequestError
+	if errors.As(err, &reqErr) {
+		args["acp_code"] = reqErr.Code
+		if len(reqErr.Data) > 0 && string(reqErr.Data) != "null" {
+			var decoded any
+			if json.Unmarshal(reqErr.Data, &decoded) == nil {
+				args["acp_data"] = decoded
+			} else {
+				args["acp_data"] = string(reqErr.Data)
+			}
+		}
+		code := protocol.CodeInternalError
+		errCode := protocol.ErrInternal
+		if reqErr.Code == protocol.CodeInvalidParams {
+			code = protocol.CodeInvalidParams
+			errCode = protocol.ErrInvalidParams
+		} else if reqErr.Code == protocol.CodeMethodNotFound {
+			code = protocol.CodeCapabilityUnsupported
+			errCode = protocol.ErrCapabilityUnsupported
+		}
+		if len(args) == 0 {
+			args = nil
+		}
+		return protocol.NewRPCError(code, errCode, prefix+": "+reqErr.Message, args)
+	}
+
+	if len(args) == 0 {
+		args = nil
+	}
+	return protocol.NewRPCError(protocol.CodeHarnessUnavailable, protocol.ErrHarnessUnavailable, prefix+": "+err.Error(), args)
+}
+
+func mapStopReason(sr acp.StopReason, promptErr error, cancelRequested bool) string {
+	if promptErr != nil {
+		if cancelRequested || errors.Is(promptErr, context.Canceled) {
+			return "cancelled"
+		}
+		var reqErr *acp.RequestError
+		if errors.As(promptErr, &reqErr) && reqErr.Code == -32800 {
+			return "cancelled"
+		}
+		return "error"
+	}
+	switch sr {
+	case acp.StopReasonEndTurn:
+		if cancelRequested {
+			return "cancelled"
+		}
+		return "end_turn"
+	case acp.StopReasonCancelled:
+		return "cancelled"
+	case acp.StopReasonMaxTokens:
+		return "max_tokens"
+	case acp.StopReasonMaxTurnRequests, acp.StopReasonRefusal:
+		return "error"
+	default:
+		if cancelRequested {
+			return "cancelled"
+		}
+		return "end_turn"
+	}
+}
+
+func derefInt64(p *int64) int64 {
+	if p == nil {
+		return 0
+	}
+	return *p
+}
+
+// buildPromptBlocks serializes TurnRequest.Attachments and TurnRequest.Prompt into
+// ACP ContentBlocks according to negotiated PromptCapabilities (Section 2.3).
+func buildPromptBlocks(cwd string, caps acp.PromptCapabilities, req adapter.TurnRequest) []acp.ContentBlock {
+	blocks := make([]acp.ContentBlock, 0, len(req.Attachments)+1)
+
+	for _, att := range req.Attachments {
+		if mimeType, ok := imageMimeType(att.Path); ok && caps.Image {
+			if b64, ok := loadAttachmentBase64(cwd, att); ok {
+				blocks = append(blocks, acp.ImageBlock(b64, mimeType))
+				continue
+			}
+		}
+
+		if caps.EmbeddedContext {
+			uri := filePathToURI(cwd, att.Path, att.StartLine, att.EndLine)
+			text := resolveAttachmentText(cwd, att)
+			if text != "" {
+				blocks = append(blocks, acp.ResourceBlock(acp.EmbeddedResourceResource{
+					TextResourceContents: &acp.TextResourceContents{
+						Uri:  uri,
+						Text: text,
+					},
+				}))
+				continue
+			}
+			if strings.TrimSpace(att.Path) != "" {
+				name := filepath.Base(att.Path)
+				blocks = append(blocks, acp.ResourceLinkBlock(name, uri))
+				continue
+			}
+		}
+
+		blocks = append(blocks, acp.TextBlock(formatFallbackAttachmentXML(cwd, att)))
+	}
+
+	if req.Prompt != "" || len(blocks) == 0 {
+		blocks = append(blocks, acp.TextBlock(req.Prompt))
+	}
+	return blocks
+}
+
+func imageMimeType(path string) (string, bool) {
+	switch strings.ToLower(filepath.Ext(strings.TrimSpace(path))) {
+	case ".png":
+		return "image/png", true
+	case ".jpg", ".jpeg":
+		return "image/jpeg", true
+	case ".webp":
+		return "image/webp", true
+	case ".gif":
+		return "image/gif", true
+	default:
+		return "", false
+	}
+}
+
+func loadAttachmentBase64(cwd string, att protocol.ContextAttachment) (string, bool) {
+	if trimmed := strings.TrimSpace(att.Content); trimmed != "" {
+		if _, err := base64.StdEncoding.DecodeString(trimmed); err == nil {
+			return trimmed, true
+		}
+		return base64.StdEncoding.EncodeToString([]byte(att.Content)), true
+	}
+	if strings.TrimSpace(att.Path) == "" {
+		return "", false
+	}
+	target := att.Path
+	if !filepath.IsAbs(target) && cwd != "" {
+		target = filepath.Join(cwd, target)
+	}
+	raw, err := os.ReadFile(target)
+	if err != nil {
+		return "", false
+	}
+	return base64.StdEncoding.EncodeToString(raw), true
+}
+
+func resolveAttachmentText(cwd string, att protocol.ContextAttachment) string {
+	if att.Content != "" {
+		return att.Content
+	}
+	if strings.TrimSpace(att.Path) == "" {
+		return ""
+	}
+	target := att.Path
+	if !filepath.IsAbs(target) && cwd != "" {
+		target = filepath.Join(cwd, target)
+	}
+	raw, err := os.ReadFile(target)
+	if err != nil {
+		return ""
+	}
+	text := string(raw)
+	if att.StartLine > 0 {
+		lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+		start := max(1, att.StartLine) - 1
+		if start >= len(lines) {
+			return ""
+		}
+		end := len(lines)
+		if att.EndLine >= att.StartLine {
+			end = min(len(lines), att.EndLine)
+		}
+		return strings.Join(lines[start:end], "\n")
+	}
+	return text
+}
+
+func filePathToURI(cwd, path string, startLine, endLine int) string {
+	p := strings.TrimSpace(path)
+	if p == "" {
+		return "file:///context"
+	}
+	if !filepath.IsAbs(p) && cwd != "" {
+		p = filepath.Join(cwd, p)
+	}
+	slashed := filepath.ToSlash(filepath.Clean(p))
+	if !strings.HasPrefix(slashed, "/") {
+		slashed = "/" + slashed
+	}
+	u := (&url.URL{Scheme: "file", Path: slashed}).String()
+	if startLine > 0 {
+		if endLine > startLine {
+			u += fmt.Sprintf("#L%d-L%d", startLine, endLine)
+		} else {
+			u += fmt.Sprintf("#L%d", startLine)
+		}
+	}
+	return u
+}
+
+func formatFallbackAttachmentXML(cwd string, att protocol.ContextAttachment) string {
+	var attrs []string
+	if att.Kind != "" {
+		attrs = append(attrs, fmt.Sprintf("kind=%q", att.Kind))
+	}
+	if att.Path != "" {
+		attrs = append(attrs, fmt.Sprintf("path=%q", att.Path))
+	}
+	if att.StartLine > 0 {
+		if att.EndLine > att.StartLine {
+			attrs = append(attrs, fmt.Sprintf("lines=\"%d-%d\"", att.StartLine, att.EndLine))
+		} else {
+			attrs = append(attrs, fmt.Sprintf("lines=\"%d\"", att.StartLine))
+		}
+	}
+	body := resolveAttachmentText(cwd, att)
+	header := "<context_attachment"
+	if len(attrs) > 0 {
+		header += " " + strings.Join(attrs, " ")
+	}
+	header += ">"
+	if body == "" {
+		return header + "</context_attachment>"
+	}
+	return header + "\n" + body + "\n</context_attachment>"
+}

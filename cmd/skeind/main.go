@@ -8,33 +8,47 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
-	"net"
-	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/xinghe98/skein/internal/adapter"
+	"github.com/xinghe98/skein/internal/config"
+	"github.com/xinghe98/skein/internal/daemon"
 	"github.com/xinghe98/skein/pkg/protocol"
 )
 
-const daemonVersion = "0.1.0-wave0"
+const daemonVersion = "0.1.0-wave2"
+
+type runOptions struct {
+	HomeDir     string
+	ListenAddr  string
+	WSSListen   string
+	RelayURL    string
+	ShowVersion bool
+}
 
 func main() {
-	var (
-		listenAddr  = flag.String("listen", "127.0.0.1:0", "loopback or WireGuard/Tailscale listen address")
-		showVersion = flag.Bool("version", false, "print skeind version and exit")
-	)
-	flag.Parse()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
-	if *showVersion {
-		fmt.Printf("skeind %s (schema %s, zero-telemetry)\n", daemonVersion, protocol.SchemaVersion)
+	opts, err := parseFlags(os.Args[1:], os.Stderr)
+	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return
+		}
+		os.Exit(2)
+	}
+
+	if opts.ShowVersion {
+		writeVersion(os.Stdout)
 		return
 	}
 
@@ -44,70 +58,110 @@ func main() {
 		os.Exit(1)
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
-	if err := run(ctx, *listenAddr); err != nil {
+	if err := run(ctx, opts); err != nil {
 		slog.Error("skeind exited with error", "err", err)
 		os.Exit(1)
 	}
 }
 
-func run(ctx context.Context, listenAddr string) error {
-	ln, err := net.Listen("tcp", listenAddr)
-	if err != nil {
-		return fmt.Errorf("listen %s: %w", listenAddr, err)
+func parseFlags(args []string, errOut io.Writer) (runOptions, error) {
+	var opts runOptions
+	fs := flag.NewFlagSet("skeind", flag.ContinueOnError)
+	fs.SetOutput(errOut)
+	fs.StringVar(&opts.HomeDir, "home", "", "skein state/config directory (defaults to $SKEIN_HOME or ~/.skein)")
+	fs.StringVar(&opts.ListenAddr, "listen", "", "loopback or WireGuard/Tailscale listen address (defaults to config or 127.0.0.1:0)")
+	fs.StringVar(&opts.WSSListen, "wss-listen", "", "optional TLS 1.3 WSS listen address for remote pairing")
+	fs.StringVar(&opts.RelayURL, "relay-url", "", "optional E2EE blind-forwarding relay WebSocket URL")
+	fs.BoolVar(&opts.ShowVersion, "version", false, "print skeind version and exit")
+	if err := fs.Parse(args); err != nil {
+		return runOptions{}, err
 	}
-	defer ln.Close()
+	return opts, nil
+}
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(protocol.AuthHandshakeResponse{
-			HostID:        "local",
-			HostName:      hostnameOrFallback(),
-			DaemonVersion: daemonVersion,
-			SchemaVersion: protocol.SchemaVersion,
-			ZeroTelemetry: true,
-		})
+func writeVersion(w io.Writer) {
+	_, _ = fmt.Fprintf(w, "skeind %s (schema %s, zero-telemetry)\n", daemonVersion, protocol.SchemaVersion)
+}
+
+func run(ctx context.Context, opts runOptions) error {
+	if err := adapter.ValidateAntigravityArgs(adapter.AntigravityACPArgs()); err != nil {
+		return fmt.Errorf("antigravity compliance check failed: %w", err)
+	}
+
+	mgr, diags, cfgErr := config.NewManager(strings.TrimSpace(opts.HomeDir))
+	if mgr == nil {
+		return fmt.Errorf("load config: %w", cfgErr)
+	}
+	if cfgErr != nil {
+		slog.Warn("invalid config.toml; falling back to safe defaults", "err", cfgErr, "diagnostics", len(diags))
+	}
+
+	snap := mgr.Current()
+	cfg := snap.Config
+
+	listenAddr := strings.TrimSpace(opts.ListenAddr)
+	if listenAddr == "" {
+		listenAddr = strings.TrimSpace(cfg.Daemon.LoopbackListen)
+	}
+	if listenAddr == "" {
+		listenAddr = "127.0.0.1:0"
+	}
+
+	wssListen := strings.TrimSpace(opts.WSSListen)
+	if wssListen == "" {
+		wssListen = strings.TrimSpace(cfg.Daemon.WSSListen)
+	}
+
+	relayURL := strings.TrimSpace(opts.RelayURL)
+	relayAutoBind := cfg.Daemon.RelayAutoBind
+	if relayURL != "" {
+		relayAutoBind = true
+	} else {
+		relayURL = strings.TrimSpace(cfg.Daemon.RelayURL)
+	}
+
+	srv, err := daemon.NewServer(ctx, daemon.Config{
+		HomeDir:         snap.HomeDir,
+		HostID:          "local",
+		HostName:        hostnameOrFallback(),
+		DaemonVersion:   daemonVersion,
+		LoopbackListen:  listenAddr,
+		WSSListen:       wssListen,
+		RelayURL:        relayURL,
+		RelayAutoBind:   relayAutoBind,
+		WriteEndpoint:   true,
+		Drivers:         builtinDrivers(cfg),
+		BinaryOverrides: binaryOverrides(cfg),
 	})
+	if err != nil {
+		return err
+	}
 
-	srv := &http.Server{
-		Handler:           mux,
-		ReadHeaderTimeout: 5 * time.Second,
+	if err := srv.Start(ctx); err != nil {
+		return err
 	}
 
 	slog.Info("skeind listening",
-		"addr", ln.Addr().String(),
+		"home", snap.HomeDir,
+		"addr", srv.LoopbackAddr(),
+		"ws_url", srv.LoopbackWSURL(),
+		"wss_url", srv.WSSURL(),
+		"relay_auto_bind", relayAutoBind,
 		"version", daemonVersion,
 		"schema", protocol.SchemaVersion,
 		"zero_telemetry", true,
 	)
 
-	errCh := make(chan error, 1)
-	go func() {
-		if serveErr := srv.Serve(ln); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
-			errCh <- serveErr
-			return
-		}
-		errCh <- nil
-	}()
-
-	select {
-	case <-ctx.Done():
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		_ = srv.Shutdown(shutdownCtx)
-		return <-errCh
-	case serveErr := <-errCh:
-		return serveErr
-	}
+	<-ctx.Done()
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return srv.Shutdown(shutdownCtx)
 }
 
 func hostnameOrFallback() string {
 	h, err := os.Hostname()
-	if err != nil || h == "" {
+	if err != nil || strings.TrimSpace(h) == "" {
 		return "localhost"
 	}
-	return h
+	return strings.TrimSpace(h)
 }

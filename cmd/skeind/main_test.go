@@ -1,9 +1,22 @@
 package main
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/xinghe98/skein/internal/config"
+	"github.com/xinghe98/skein/internal/transport"
+	"github.com/xinghe98/skein/pkg/protocol"
 )
 
 func TestSkeindZeroMyGoDependency(t *testing.T) {
@@ -17,5 +30,158 @@ func TestSkeindZeroMyGoDependency(t *testing.T) {
 		if strings.Contains(pkg, "github.com/egoist/mygo") {
 			t.Fatalf("architecture boundary violation: cmd/skeind must not depend on mygo, found %q", pkg)
 		}
+	}
+}
+
+func TestSkeindFlagsAndVersion(t *testing.T) {
+	var errBuf bytes.Buffer
+	opts, err := parseFlags([]string{
+		"-home", "/tmp/skein-home",
+		"-listen", "127.0.0.1:18971",
+		"-wss-listen", "127.0.0.1:18972",
+		"-relay-url", "ws://127.0.0.1:19000/v1/route",
+		"-version",
+	}, &errBuf)
+	if err != nil {
+		t.Fatalf("parseFlags failed: %v (%s)", err, errBuf.String())
+	}
+	if opts.HomeDir != "/tmp/skein-home" ||
+		opts.ListenAddr != "127.0.0.1:18971" ||
+		opts.WSSListen != "127.0.0.1:18972" ||
+		opts.RelayURL != "ws://127.0.0.1:19000/v1/route" ||
+		!opts.ShowVersion {
+		t.Fatalf("unexpected parsed options: %+v", opts)
+	}
+
+	var out bytes.Buffer
+	writeVersion(&out)
+	banner := out.String()
+	if !strings.Contains(banner, "skeind "+daemonVersion) ||
+		!strings.Contains(banner, protocol.SchemaVersion) ||
+		!strings.Contains(banner, "zero-telemetry") {
+		t.Fatalf("unexpected version banner: %q", banner)
+	}
+}
+
+func TestSkeindBuiltinDrivers(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Harnesses = map[string]config.HarnessConfig{
+		"opencode": {Binary: "/opt/bin/opencode"},
+		"agy":      {Binary: "/opt/bin/agy"},
+		"codex":    {Binary: "/opt/bin/codex"},
+		"omp":      {Binary: "/opt/bin/omp"},
+	}
+
+	drivers := builtinDrivers(cfg)
+	if len(drivers) != 4 {
+		t.Fatalf("expected 4 builtin drivers, got %d", len(drivers))
+	}
+
+	seen := make(map[protocol.HarnessKind]bool, 4)
+	for _, d := range drivers {
+		seen[d.Kind()] = true
+	}
+	for _, want := range []protocol.HarnessKind{
+		protocol.HarnessOpenCode,
+		protocol.HarnessAntigravity,
+		protocol.HarnessCodex,
+		protocol.HarnessOMP,
+	} {
+		if !seen[want] {
+			t.Fatalf("missing builtin driver %q in %+v", want, seen)
+		}
+	}
+
+	overrides := binaryOverrides(cfg)
+	if overrides["agy"] != "/opt/bin/agy" || overrides["codex"] != "/opt/bin/codex" {
+		t.Fatalf("unexpected binaryOverrides: %+v", overrides)
+	}
+}
+
+func TestSkeindRunWritesEndpointAndServesHealthz(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "skein-home")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- run(ctx, runOptions{
+			HomeDir:    home,
+			ListenAddr: "127.0.0.1:0",
+		})
+	}()
+
+	endpointPath := filepath.Join(home, config.DaemonEndpointFileName)
+	var ep protocol.DaemonEndpointFile
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var readErr error
+		ep, readErr = config.ReadDaemonEndpoint(home)
+		if readErr == nil {
+			break
+		}
+		select {
+		case runErr := <-errCh:
+			t.Fatalf("run exited prematurely: %v", runErr)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %q: last err=%v", endpointPath, readErr)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	if ep.PID != os.Getpid() || ep.ListenAddr == "" || ep.WSURL != "ws://"+ep.ListenAddr+"/ws" || len(ep.Token) < 32 {
+		t.Fatalf("unexpected daemon.json payload: %+v", ep)
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(endpointPath)
+		if err != nil {
+			t.Fatalf("stat daemon.json: %v", err)
+		}
+		if perm := info.Mode().Perm(); perm != 0o600 {
+			t.Fatalf("daemon.json perm = %#o, want 0600", perm)
+		}
+	}
+
+	resp, err := http.Get("http://" + ep.ListenAddr + "/healthz")
+	if err != nil {
+		t.Fatalf("GET /healthz: %v", err)
+	}
+	var health protocol.AuthHandshakeResponse
+	decErr := json.NewDecoder(resp.Body).Decode(&health)
+	_ = resp.Body.Close()
+	if decErr != nil {
+		t.Fatalf("decode /healthz: %v", decErr)
+	}
+	if resp.StatusCode != http.StatusOK || !health.ZeroTelemetry || health.DaemonVersion != daemonVersion || health.SchemaVersion != protocol.SchemaVersion {
+		t.Fatalf("unexpected /healthz response: status=%d body=%+v", resp.StatusCode, health)
+	}
+
+	// Verify loopback WebSocket RPC endpoint is live and authenticated with daemon.json token.
+	stream, err := transport.NewLocalDialer().Dial(ctx, transport.EndpointConfig{
+		HostID:      "local",
+		PrimaryMode: protocol.TransportLocal,
+		Address:     ep.WSURL,
+		Token:       ep.Token,
+	})
+	if err != nil {
+		t.Fatalf("LocalDialer.Dial: %v", err)
+	}
+	_ = stream.Close()
+
+	// Graceful shutdown must exit cleanly and remove daemon.json.
+	cancel()
+	select {
+	case runErr := <-errCh:
+		if runErr != nil {
+			t.Fatalf("run returned error on shutdown: %v", runErr)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for skeind shutdown")
+	}
+
+	if _, statErr := os.Stat(endpointPath); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("expected daemon.json to be removed on shutdown, stat err=%v", statErr)
 	}
 }

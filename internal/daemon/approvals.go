@@ -1,0 +1,380 @@
+package daemon
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/xinghe98/skein/internal/adapter"
+	"github.com/xinghe98/skein/internal/store"
+	"github.com/xinghe98/skein/pkg/protocol"
+)
+
+var _ adapter.ApprovalGate = (*ApprovalQueue)(nil)
+
+type approvalEntry struct {
+	req       protocol.ApprovalRequest
+	turnID    string
+	resCh     chan protocol.ApprovalResolution
+	cancelCh  chan struct{}
+	resolved  bool
+	expired   bool
+	reqLogged bool
+	resLogged bool
+}
+
+// ApprovalQueue implements the global cross-session tool permission gate (`adapter.ApprovalGate`),
+// atomically persisting `approval.requested` / `approval.resolved` events into SQLite and fanning
+// them out over EventHub while suspending turn execution until resolved or cancelled.
+type ApprovalQueue struct {
+	store *store.Store
+	hub   *EventHub
+
+	mu       sync.Mutex
+	entries  map[string]*approvalEntry
+	closed   bool
+	closedCh chan struct{}
+}
+
+// NewApprovalQueue constructs a Global Approval Queue backed by store and hub.
+func NewApprovalQueue(st *store.Store, hub *EventHub) *ApprovalQueue {
+	return &ApprovalQueue{
+		store:    st,
+		hub:      hub,
+		entries:  make(map[string]*approvalEntry),
+		closedCh: make(chan struct{}),
+	}
+}
+
+// RequestApproval suspends the caller's tool execution until Resolve is called for req.ApprovalID
+// or ctx / daemon shutdown cancels the request.
+func (q *ApprovalQueue) RequestApproval(ctx context.Context, req protocol.ApprovalRequest) (protocol.ApprovalResolution, error) {
+	if strings.TrimSpace(req.SessionID) == "" {
+		return protocol.ApprovalResolution{}, protocol.NewRPCError(
+			protocol.CodeInvalidParams,
+			protocol.ErrInvalidParams,
+			"approval request session_id is required",
+			nil,
+		)
+	}
+	if strings.TrimSpace(req.ApprovalID) == "" {
+		id, err := randomPrefixedID("apr_")
+		if err != nil {
+			return protocol.ApprovalResolution{}, err
+		}
+		req.ApprovalID = id
+	}
+	if req.CreatedAt.IsZero() {
+		req.CreatedAt = time.Now().UTC()
+	}
+	if len(req.Options) == 0 {
+		req.Options = []protocol.ApprovalDecision{
+			protocol.DecisionApproveOnce,
+			protocol.DecisionApproveSession,
+			protocol.DecisionDeny,
+		}
+	}
+	if req.Kind == "" {
+		req.Kind = protocol.ApprovalCommand
+	}
+
+	q.mu.Lock()
+	if q.closed {
+		q.mu.Unlock()
+		return protocol.ApprovalResolution{}, protocol.NewRPCError(
+			protocol.CodeApprovalExpired,
+			protocol.ErrApprovalExpired,
+			"approval queue is shutting down",
+			map[string]any{"approval_id": req.ApprovalID},
+		)
+	}
+	entry, exists := q.entries[req.ApprovalID]
+	if !exists {
+		entry = &approvalEntry{
+			req:      req,
+			turnID:   req.TurnID,
+			resCh:    make(chan protocol.ApprovalResolution, 1),
+			cancelCh: make(chan struct{}),
+		}
+		q.entries[req.ApprovalID] = entry
+	} else {
+		entry.req = req
+		if req.TurnID != "" {
+			entry.turnID = req.TurnID
+		}
+	}
+	alreadyLogged := entry.reqLogged
+	entry.reqLogged = true
+	q.mu.Unlock()
+
+	if !alreadyLogged {
+		env, err := q.store.AppendEvent(ctx, req.SessionID, req.TurnID, protocol.EventApprovalRequested, req)
+		if err != nil {
+			q.mu.Lock()
+			delete(q.entries, req.ApprovalID)
+			q.mu.Unlock()
+			return protocol.ApprovalResolution{}, err
+		}
+		q.hub.Publish(env)
+	}
+
+	select {
+	case res := <-entry.resCh:
+		return res, nil
+
+	case <-entry.cancelCh:
+		q.expireEntryWithCleanup(req.ApprovalID, "cancelled")
+		return protocol.ApprovalResolution{}, protocol.NewRPCError(
+			protocol.CodeApprovalExpired,
+			protocol.ErrApprovalExpired,
+			"approval request cancelled",
+			map[string]any{"approval_id": req.ApprovalID},
+		)
+
+	case <-ctx.Done():
+		q.expireEntryWithCleanup(req.ApprovalID, "context_cancelled")
+		return protocol.ApprovalResolution{}, ctx.Err()
+
+	case <-q.closedCh:
+		q.expireEntryWithCleanup(req.ApprovalID, "daemon_shutdown")
+		return protocol.ApprovalResolution{}, protocol.NewRPCError(
+			protocol.CodeApprovalExpired,
+			protocol.ErrApprovalExpired,
+			"daemon shutting down",
+			map[string]any{"approval_id": req.ApprovalID},
+		)
+	}
+}
+
+// Resolve records a user's decision on a pending approval request, persists EventApprovalResolved,
+// broadcasts it over EventHub, and wakes the blocked harness goroutine.
+func (q *ApprovalQueue) Resolve(ctx context.Context, params protocol.RespondApprovalParams) (protocol.ApprovalResolution, error) {
+	approvalID := strings.TrimSpace(params.ApprovalID)
+	if approvalID == "" {
+		return protocol.ApprovalResolution{}, protocol.NewRPCError(
+			protocol.CodeInvalidParams,
+			protocol.ErrInvalidParams,
+			"approval_id is required",
+			nil,
+		)
+	}
+	if !isValidApprovalDecision(params.Decision) {
+		return protocol.ApprovalResolution{}, protocol.NewRPCError(
+			protocol.CodeInvalidParams,
+			protocol.ErrInvalidParams,
+			fmt.Sprintf("invalid approval decision %q", params.Decision),
+			map[string]any{"decision": string(params.Decision)},
+		)
+	}
+
+	q.mu.Lock()
+	entry, ok := q.entries[approvalID]
+	if !ok {
+		q.mu.Unlock()
+		return protocol.ApprovalResolution{}, protocol.NewRPCError(
+			protocol.CodeNotFound,
+			protocol.ErrApprovalNotFound,
+			"approval request not found",
+			map[string]any{"approval_id": approvalID},
+		)
+	}
+	if params.SessionID != "" && params.SessionID != entry.req.SessionID {
+		q.mu.Unlock()
+		return protocol.ApprovalResolution{}, protocol.NewRPCError(
+			protocol.CodeNotFound,
+			protocol.ErrApprovalNotFound,
+			"approval request does not belong to session",
+			map[string]any{"approval_id": approvalID, "session_id": params.SessionID},
+		)
+	}
+	if entry.resolved || entry.expired {
+		q.mu.Unlock()
+		return protocol.ApprovalResolution{}, protocol.NewRPCError(
+			protocol.CodeApprovalExpired,
+			protocol.ErrApprovalExpired,
+			"approval request has already been resolved or expired",
+			map[string]any{"approval_id": approvalID},
+		)
+	}
+
+	entry.resolved = true
+	entry.resLogged = true
+	sessionID := entry.req.SessionID
+	turnID := entry.turnID
+	q.mu.Unlock()
+
+	res := protocol.ApprovalResolution{
+		ApprovalID: approvalID,
+		SessionID:  sessionID,
+		Decision:   params.Decision,
+		Note:       params.Note,
+		ResolvedAt: time.Now().UTC(),
+	}
+
+	// Persist and publish EventApprovalResolved BEFORE waking the blocked SessionHandle
+	// so causal seq ordering (approval.resolved < subsequent tool/turn events) is guaranteed.
+	env, err := q.store.AppendEvent(ctx, sessionID, turnID, protocol.EventApprovalResolved, res)
+	if err != nil {
+		return protocol.ApprovalResolution{}, err
+	}
+	q.hub.Publish(env)
+
+	select {
+	case entry.resCh <- res:
+	default:
+	}
+	return res, nil
+}
+
+// ListPending returns all active, unresolved approval requests (filtered by sessionID if non-empty)
+// ordered by creation timestamp ascending.
+func (q *ApprovalQueue) ListPending(sessionID string) []protocol.ApprovalRequest {
+	filterSess := strings.TrimSpace(sessionID)
+
+	q.mu.Lock()
+	out := make([]protocol.ApprovalRequest, 0)
+	for _, entry := range q.entries {
+		if entry.resolved || entry.expired {
+			continue
+		}
+		if filterSess != "" && entry.req.SessionID != filterSess {
+			continue
+		}
+		cp := entry.req
+		if len(entry.req.Options) > 0 {
+			cp.Options = append([]protocol.ApprovalDecision(nil), entry.req.Options...)
+		}
+		out = append(out, cp)
+	}
+	q.mu.Unlock()
+
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].ApprovalID < out[j].ApprovalID
+		}
+		return out[i].CreatedAt.Before(out[j].CreatedAt)
+	})
+	return out
+}
+
+// CancelSessionApprovals cancels all pending approval requests for sessionID.
+func (q *ApprovalQueue) CancelSessionApprovals(sessionID string) {
+	q.mu.Lock()
+	var toCancel []chan struct{}
+	for _, entry := range q.entries {
+		if entry.req.SessionID == sessionID && !entry.resolved && !entry.expired {
+			toCancel = append(toCancel, entry.cancelCh)
+		}
+	}
+	q.mu.Unlock()
+
+	for _, ch := range toCancel {
+		select {
+		case <-ch:
+		default:
+			close(ch)
+		}
+	}
+}
+
+// Close shuts down the approval queue and unblocks all waiting requests.
+func (q *ApprovalQueue) Close() {
+	q.mu.Lock()
+	if !q.closed {
+		q.closed = true
+		close(q.closedCh)
+	}
+	q.mu.Unlock()
+}
+
+// RecordSinkApprovalRequested deduplicates approval.requested if an adapter emits via Sink
+// immediately prior to calling RequestApproval. Returns true if already persisted by ApprovalQueue.
+func (q *ApprovalQueue) RecordSinkApprovalRequested(req protocol.ApprovalRequest) bool {
+	if req.ApprovalID == "" {
+		return false
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	entry, ok := q.entries[req.ApprovalID]
+	if !ok {
+		entry = &approvalEntry{
+			req:       req,
+			turnID:    req.TurnID,
+			resCh:     make(chan protocol.ApprovalResolution, 1),
+			cancelCh:  make(chan struct{}),
+			reqLogged: true,
+		}
+		q.entries[req.ApprovalID] = entry
+		return false
+	}
+	if entry.reqLogged {
+		return true
+	}
+	entry.reqLogged = true
+	return false
+}
+
+// WasApprovalResolvedLogged reports whether ApprovalQueue already persisted approval.resolved
+// for approvalID, preventing duplicate event emission if an adapter also calls Sink.Emit.
+func (q *ApprovalQueue) WasApprovalResolvedLogged(approvalID string) bool {
+	if approvalID == "" {
+		return false
+	}
+	q.mu.Lock()
+	entry, ok := q.entries[approvalID]
+	logged := ok && entry.resLogged
+	q.mu.Unlock()
+	return logged
+}
+
+func (q *ApprovalQueue) expireEntryWithCleanup(approvalID, reason string) {
+	q.mu.Lock()
+	entry, ok := q.entries[approvalID]
+	if !ok || entry.resolved || entry.expired {
+		q.mu.Unlock()
+		return
+	}
+	entry.expired = true
+	needEmit := entry.reqLogged && !entry.resLogged
+	entry.resLogged = true
+	sessionID := entry.req.SessionID
+	turnID := entry.turnID
+	q.mu.Unlock()
+
+	if needEmit {
+		res := protocol.ApprovalResolution{
+			ApprovalID: approvalID,
+			SessionID:  sessionID,
+			Decision:   protocol.DecisionDeny,
+			Note:       reason,
+			ResolvedAt: time.Now().UTC(),
+		}
+		cleanCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if env, err := q.store.AppendEvent(cleanCtx, sessionID, turnID, protocol.EventApprovalResolved, res); err == nil {
+			q.hub.Publish(env)
+		}
+	}
+}
+
+func isValidApprovalDecision(d protocol.ApprovalDecision) bool {
+	switch d {
+	case protocol.DecisionApproveOnce, protocol.DecisionApproveSession, protocol.DecisionDeny:
+		return true
+	default:
+		return false
+	}
+}
+
+func randomPrefixedID(prefix string) (string, error) {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("daemon: generate id: %w", err)
+	}
+	return prefix + hex.EncodeToString(b[:]), nil
+}

@@ -1,0 +1,1806 @@
+package codex
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/xinghe98/skein/internal/adapter"
+	"github.com/xinghe98/skein/pkg/protocol"
+)
+
+const (
+	initialScannerBufSize = 1 * 1024 * 1024  // 1 MiB initial stdout scanner buffer
+	maxScannerBufSize     = 32 * 1024 * 1024 // 32 MiB max stdout scanner buffer
+	defaultCloseTimeout   = 5 * time.Second
+	stderrCrashTailBytes  = 4096
+)
+
+// SessionForker is an optional capability interface exposed by SessionHandles
+// that support native upstream thread forking (`thread/fork`).
+type SessionForker interface {
+	ForkSession(ctx context.Context, targetCwd string) (string, error)
+}
+
+type pendingCall struct {
+	ch        chan codexEnvelope
+	onSuccess func(json.RawMessage)
+}
+
+type pendingApproval struct {
+	rawID       json.RawMessage
+	approvalID  string
+	turnID      string
+	method      string
+	permissions json.RawMessage
+	cancelCtx   context.CancelFunc
+	respondOnce sync.Once
+}
+
+type turnStartMeta struct {
+	skeinTurnID string
+	payload     protocol.TurnStartedPayload
+	startedAt   time.Time
+	emitted     bool
+}
+
+type cachedItemMeta struct {
+	itemType  string
+	command   string
+	cwd       string
+	workKind  string
+	filePath  string
+	filePaths []string
+	locations []protocol.FileLocation
+	patch     string
+	additions int
+	deletions int
+}
+
+// Session implements adapter.SessionHandle, adapter.ResumeTokenProvider, and SessionForker
+// over a dedicated `codex app-server` stdio subprocess.
+type Session struct {
+	proc         *adapter.ManagedProcess
+	sink         adapter.EventSink
+	approvals    adapter.ApprovalGate
+	sessionID    string
+	worktreePath string
+
+	bgCtx    context.Context
+	bgCancel context.CancelFunc
+
+	writeMu sync.Mutex
+	nextID  atomic.Int64
+
+	mu                     sync.Mutex
+	caps                   protocol.Capabilities
+	threadID               string
+	title                  string
+	model                  string
+	overrideModel          string
+	accessMode             protocol.AccessMode
+	approvalPolicy         string
+	sandbox                string
+	overrideApprovalPolicy string
+	overrideSandbox        string
+	status                 protocol.SessionStatus
+
+	pendingRPC        map[string]*pendingCall
+	pendingApprovals  map[string]*pendingApproval
+	resolvedApprovals map[string]struct{}
+
+	pendingTurnStart  *turnStartMeta
+	activeSkeinTurnID string
+	activeCodexTurnID string
+	activeTurnStart   time.Time
+	turnIDMap         map[string]string // codexTurnID -> skeinTurnID
+	lastTokenUsage    *protocol.TokenUsage
+	thoughtStarts     map[string]time.Time
+	msgBuffers        map[string]*strings.Builder
+	activeItems       map[string]*cachedItemMeta
+	exitRPCError      *protocol.RPCError
+
+	handshakeDone atomic.Bool
+	closing       atomic.Bool
+	readExited    atomic.Bool
+	readDone      chan struct{}
+	wg            sync.WaitGroup
+	closeOnce     sync.Once
+	closeErr      error
+}
+
+var (
+	_ adapter.SessionHandle       = (*Session)(nil)
+	_ adapter.ResumeTokenProvider = (*Session)(nil)
+	_ SessionForker               = (*Session)(nil)
+)
+
+func newSession(
+	proc *adapter.ManagedProcess,
+	cfg adapter.SessionConfig,
+	mode protocol.AccessMode,
+	approvalPolicy string,
+	sandbox string,
+) *Session {
+	bgCtx, bgCancel := context.WithCancel(context.Background())
+	s := &Session{
+		proc:              proc,
+		sink:              cfg.Sink,
+		approvals:         cfg.Approvals,
+		sessionID:         cfg.SessionID,
+		worktreePath:      cfg.WorktreePath,
+		bgCtx:             bgCtx,
+		bgCancel:          bgCancel,
+		caps:              StaticCapabilities(),
+		model:             strings.TrimSpace(cfg.Model),
+		accessMode:        mode,
+		approvalPolicy:    approvalPolicy,
+		sandbox:           sandbox,
+		status:            protocol.SessionIdle,
+		pendingRPC:        make(map[string]*pendingCall),
+		pendingApprovals:  make(map[string]*pendingApproval),
+		resolvedApprovals: make(map[string]struct{}),
+		turnIDMap:         make(map[string]string),
+		thoughtStarts:     make(map[string]time.Time),
+		msgBuffers:        make(map[string]*strings.Builder),
+		activeItems:       make(map[string]*cachedItemMeta),
+		readDone:          make(chan struct{}),
+	}
+	go s.readLoop()
+	return s
+}
+
+// Kind returns protocol.HarnessCodex.
+func (s *Session) Kind() protocol.HarnessKind {
+	return protocol.HarnessCodex
+}
+
+// Capabilities returns the negotiated Codex session capabilities.
+func (s *Session) Capabilities() protocol.Capabilities {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.caps
+}
+
+// ResumeToken returns the persistent Codex `thread.id` negotiated during StartSession.
+func (s *Session) ResumeToken() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.threadID
+}
+
+func (s *Session) handshake(ctx context.Context, resumeToken string) error {
+	initParams := initializeParams{
+		ClientInfo: clientInfo{
+			Name:    "skein",
+			Title:   "Skein",
+			Version: "0.1.0",
+		},
+		Capabilities: clientCapabilities{
+			ExperimentalAPI: true,
+		},
+	}
+	if _, err := s.callRPCWithHook(ctx, "initialize", initParams, nil); err != nil {
+		return err
+	}
+
+	if err := s.writeFrame(codexClientNotification{Method: "initialized"}); err != nil {
+		return err
+	}
+
+	s.mu.Lock()
+	model := s.model
+	approvalPolicy := s.approvalPolicy
+	sandbox := s.sandbox
+	cwd := s.worktreePath
+	s.mu.Unlock()
+
+	var rawThreadResp json.RawMessage
+	var err error
+	trimmedResume := strings.TrimSpace(resumeToken)
+	if trimmedResume == "" {
+		rawThreadResp, err = s.callRPCWithHook(ctx, "thread/start", threadStartParams{
+			Cwd:               cwd,
+			Model:             model,
+			ApprovalPolicy:    approvalPolicy,
+			Sandbox:           sandbox,
+			ApprovalsReviewer: "user",
+		}, nil)
+	} else {
+		rawThreadResp, err = s.callRPCWithHook(ctx, "thread/resume", threadResumeParams{
+			ThreadID:       trimmedResume,
+			Cwd:            cwd,
+			Model:          model,
+			ApprovalPolicy: approvalPolicy,
+			Sandbox:        sandbox,
+		}, nil)
+	}
+	if err != nil {
+		return err
+	}
+
+	var threadRes threadResponseResult
+	if len(rawThreadResp) > 0 {
+		_ = json.Unmarshal(rawThreadResp, &threadRes)
+	}
+
+	threadID := strings.TrimSpace(threadRes.Thread.ID)
+	if threadID == "" {
+		threadID = trimmedResume
+	}
+	if threadID == "" {
+		return s.wrapProtocolError(protocol.CodeInternalError, protocol.ErrInternal, "codex thread handshake returned empty thread.id")
+	}
+
+	s.mu.Lock()
+	s.threadID = threadID
+	if threadRes.Thread.Name != "" {
+		s.title = threadRes.Thread.Name
+	}
+	if threadRes.Model != "" {
+		s.model = threadRes.Model
+	}
+	s.mu.Unlock()
+
+	s.handshakeDone.Store(true)
+	return nil
+}
+
+// ForkSession forks the current Codex thread into targetCwd via `thread/fork`,
+// returning the newly created Codex `thread.id`.
+func (s *Session) ForkSession(ctx context.Context, targetCwd string) (string, error) {
+	s.mu.Lock()
+	threadID := s.threadID
+	cwd := strings.TrimSpace(targetCwd)
+	if cwd == "" {
+		cwd = s.worktreePath
+	}
+	s.mu.Unlock()
+
+	if threadID == "" {
+		return "", protocol.NewRPCError(
+			protocol.CodeInvalidRequest,
+			protocol.ErrInvalidRequest,
+			"cannot fork session before thread initialization",
+			nil,
+		)
+	}
+
+	rawResp, err := s.callRPCWithHook(ctx, "thread/fork", threadForkParams{
+		ThreadID: threadID,
+		Cwd:      cwd,
+	}, nil)
+	if err != nil {
+		return "", err
+	}
+
+	var res threadResponseResult
+	if err := json.Unmarshal(rawResp, &res); err != nil || strings.TrimSpace(res.Thread.ID) == "" {
+		return "", s.wrapProtocolError(protocol.CodeInternalError, protocol.ErrInternal, "codex thread/fork returned invalid thread.id")
+	}
+	return strings.TrimSpace(res.Thread.ID), nil
+}
+
+// StartTurn begins a new user prompt turn (`turn/start`), mapping ContextAttachments
+// and emitting `EventTurnStarted`.
+func (s *Session) StartTurn(ctx context.Context, req adapter.TurnRequest) error {
+	s.mu.Lock()
+	threadID := s.threadID
+	model := s.overrideModel
+	if model == "" {
+		model = s.model
+	}
+	approvalPolicy := s.overrideApprovalPolicy
+	sandbox := s.overrideSandbox
+
+	skeinTurnID := strings.TrimSpace(req.TurnID)
+	now := time.Now()
+	meta := &turnStartMeta{
+		skeinTurnID: skeinTurnID,
+		payload: protocol.TurnStartedPayload{
+			TurnID:      skeinTurnID,
+			Prompt:      req.Prompt,
+			Attachments: req.Attachments,
+		},
+		startedAt: now,
+	}
+	s.pendingTurnStart = meta
+	s.activeSkeinTurnID = skeinTurnID
+	s.activeCodexTurnID = ""
+	s.activeTurnStart = now
+	s.lastTokenUsage = nil
+	s.msgBuffers = make(map[string]*strings.Builder)
+	s.thoughtStarts = make(map[string]time.Time)
+	s.activeItems = make(map[string]*cachedItemMeta)
+	s.mu.Unlock()
+
+	params := turnStartParams{
+		ThreadID:       threadID,
+		Input:          buildTurnInputs(req.Prompt, req.Attachments),
+		Model:          model,
+		ApprovalPolicy: approvalPolicy,
+		Sandbox:        sandbox,
+	}
+
+	_, err := s.callRPCWithHook(ctx, "turn/start", params, func(rawResult json.RawMessage) {
+		var res turnStartResult
+		_ = json.Unmarshal(rawResult, &res)
+		s.claimAndEmitTurnStarted(res.Turn.ID)
+	})
+	if err != nil {
+		s.mu.Lock()
+		if s.pendingTurnStart == meta {
+			s.pendingTurnStart = nil
+			s.activeSkeinTurnID = ""
+		}
+		s.mu.Unlock()
+		return err
+	}
+	return nil
+}
+
+func (s *Session) claimAndEmitTurnStarted(codexTurnID string) {
+	codexTurnID = strings.TrimSpace(codexTurnID)
+	var toEmit *protocol.TurnStartedPayload
+	var skeinTurnID string
+
+	s.mu.Lock()
+	if codexTurnID != "" {
+		s.activeCodexTurnID = codexTurnID
+		if s.activeSkeinTurnID == "" {
+			s.activeSkeinTurnID = codexTurnID
+		}
+		s.turnIDMap[codexTurnID] = s.activeSkeinTurnID
+	}
+	if s.pendingTurnStart != nil && !s.pendingTurnStart.emitted {
+		s.pendingTurnStart.emitted = true
+		p := s.pendingTurnStart.payload
+		if p.TurnID == "" {
+			p.TurnID = s.activeSkeinTurnID
+		}
+		skeinTurnID = p.TurnID
+		toEmit = &p
+		s.pendingTurnStart = nil
+	}
+	s.mu.Unlock()
+
+	if toEmit != nil {
+		s.emit(s.bgCtx, protocol.EventTurnStarted, skeinTurnID, *toEmit)
+	}
+}
+
+// SteerTurn injects mid-turn instructions and/or diff review annotations via `turn/steer`
+// using the active Codex `expectedTurnId`, emitting `EventTurnSteered`.
+func (s *Session) SteerTurn(ctx context.Context, req adapter.SteerRequest) error {
+	s.mu.Lock()
+	threadID := s.threadID
+	expectedTurnID := s.activeCodexTurnID
+	skeinTurnID := strings.TrimSpace(req.TurnID)
+	if skeinTurnID == "" {
+		skeinTurnID = s.activeSkeinTurnID
+	}
+	s.mu.Unlock()
+
+	if expectedTurnID == "" {
+		return protocol.NewRPCError(
+			protocol.CodeConflict,
+			protocol.ErrSessionBusy,
+			"cannot steer: no active codex turn",
+			nil,
+		)
+	}
+
+	params := turnSteerParams{
+		ThreadID:       threadID,
+		ExpectedTurnID: expectedTurnID,
+		Input:          buildSteerInputs(req.Instruction, req.Annotations),
+	}
+
+	payload := protocol.TurnSteeredPayload{
+		TurnID:      skeinTurnID,
+		Instruction: req.Instruction,
+		Annotations: req.Annotations,
+	}
+
+	_, err := s.callRPCWithHook(ctx, "turn/steer", params, func(_ json.RawMessage) {
+		s.emit(s.bgCtx, protocol.EventTurnSteered, skeinTurnID, payload)
+	})
+	return err
+}
+
+// CancelTurn resolves any pending server->client approval requests with `"cancel"`
+// and invokes `turn/interrupt` on the active Codex turn.
+func (s *Session) CancelTurn(ctx context.Context, turnID string) error {
+	s.cancelPendingApprovals()
+
+	s.mu.Lock()
+	threadID := s.threadID
+	codexTurnID := s.activeCodexTurnID
+	if codexTurnID == "" {
+		// Check reverse mapping if caller passed a Skein TurnID or raw Codex TurnID.
+		for cID, sID := range s.turnIDMap {
+			if sID == turnID || cID == turnID {
+				codexTurnID = cID
+				break
+			}
+		}
+		if codexTurnID == "" {
+			codexTurnID = strings.TrimSpace(turnID)
+		}
+	}
+	s.mu.Unlock()
+
+	if threadID == "" || codexTurnID == "" {
+		return nil
+	}
+
+	_, err := s.callRPCWithHook(ctx, "turn/interrupt", turnInterruptParams{
+		ThreadID: threadID,
+		TurnID:   codexTurnID,
+	}, nil)
+	return err
+}
+
+// SetModel stores the updated model ID for subsequent `turn/start` calls and emits `EventSessionUpdated`.
+func (s *Session) SetModel(ctx context.Context, modelID string) error {
+	trimmed := strings.TrimSpace(modelID)
+	if trimmed == "" {
+		return protocol.NewRPCError(
+			protocol.CodeInvalidParams,
+			protocol.ErrInvalidParams,
+			"model ID must not be empty",
+			nil,
+		)
+	}
+
+	s.mu.Lock()
+	s.model = trimmed
+	s.overrideModel = trimmed
+	snap := s.sessionSnapshotLocked()
+	s.mu.Unlock()
+
+	s.emit(ctx, protocol.EventSessionUpdated, "", snap)
+	return nil
+}
+
+// SetAccessMode updates the approval/sandbox policy for subsequent turns and in-flight
+// approval gates, emitting `EventSessionUpdated`.
+func (s *Session) SetAccessMode(ctx context.Context, mode protocol.AccessMode) error {
+	if mode == "" {
+		return protocol.NewRPCError(
+			protocol.CodeInvalidParams,
+			protocol.ErrInvalidParams,
+			"access_mode must not be empty",
+			nil,
+		)
+	}
+	approvalPolicy, sandbox, err := mapAccessMode(mode)
+	if err != nil {
+		return err
+	}
+
+	s.mu.Lock()
+	s.accessMode = mode
+	s.approvalPolicy = approvalPolicy
+	s.sandbox = sandbox
+	s.overrideApprovalPolicy = approvalPolicy
+	s.overrideSandbox = sandbox
+	snap := s.sessionSnapshotLocked()
+	s.mu.Unlock()
+
+	s.emit(ctx, protocol.EventSessionUpdated, "", snap)
+	return nil
+}
+
+// Close performs deterministic 3-stage subprocess teardown while keeping stdout drained to EOF.
+func (s *Session) Close() error {
+	s.closeOnce.Do(func() {
+		s.closing.Store(true)
+		s.cancelPendingApprovals()
+		s.bgCancel()
+
+		closeCtx, cancel := context.WithTimeout(context.Background(), defaultCloseTimeout)
+		defer cancel()
+
+		s.closeErr = s.proc.Close(closeCtx)
+		<-s.readDone
+		s.wg.Wait()
+	})
+	return s.closeErr
+}
+
+// --- Wire Transport, Reader Loop & Multiplexing ---
+
+func (s *Session) writeFrame(msg any) error {
+	raw, err := json.Marshal(msg)
+	if err != nil {
+		return fmt.Errorf("codex: marshal frame: %w", err)
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return nil
+	}
+
+	frame := make([]byte, len(trimmed)+1)
+	copy(frame, trimmed)
+	frame[len(trimmed)] = '\n'
+
+	s.writeMu.Lock()
+	_, wErr := s.proc.Stdin().Write(frame)
+	s.writeMu.Unlock()
+	if wErr != nil {
+		return s.wrapProtocolError(
+			protocol.CodeInternalError,
+			protocol.ErrInternal,
+			"codex stdin write failed: "+wErr.Error(),
+		)
+	}
+	return nil
+}
+
+func (s *Session) callRPCWithHook(
+	ctx context.Context,
+	method string,
+	params any,
+	onSuccess func(json.RawMessage),
+) (json.RawMessage, error) {
+	if s.closing.Load() {
+		return nil, protocol.NewRPCError(
+			protocol.CodeInternalError,
+			protocol.ErrInternal,
+			"codex session is closing",
+			nil,
+		)
+	}
+
+	id := s.nextID.Add(1)
+	key := "n:" + fmt.Sprintf("%d", id)
+	pc := &pendingCall{
+		ch:        make(chan codexEnvelope, 1),
+		onSuccess: onSuccess,
+	}
+
+	s.mu.Lock()
+	if s.readExited.Load() {
+		exitErr := s.exitRPCError
+		s.mu.Unlock()
+		if exitErr != nil {
+			return nil, exitErr
+		}
+		return nil, s.wrapProtocolError(protocol.CodeInternalError, protocol.ErrInternal, "codex app-server exited")
+	}
+	s.pendingRPC[key] = pc
+	s.mu.Unlock()
+
+	if err := s.writeFrame(codexClientRequest{
+		ID:     id,
+		Method: method,
+		Params: params,
+	}); err != nil {
+		s.mu.Lock()
+		delete(s.pendingRPC, key)
+		s.mu.Unlock()
+		return nil, err
+	}
+
+	select {
+	case env := <-pc.ch:
+		if env.Error != nil {
+			args := map[string]any{
+				"method":        method,
+				"upstream_code": env.Error.Code,
+			}
+			if tail := s.proc.StderrTail(stderrCrashTailBytes); tail != "" {
+				args["stderr_tail"] = tail
+			}
+			return nil, protocol.NewRPCError(
+				protocol.CodeInternalError,
+				protocol.ErrInternal,
+				fmt.Sprintf("codex %s failed: %s", method, env.Error.Message),
+				args,
+			)
+		}
+		return env.Result, nil
+
+	case <-ctx.Done():
+		s.mu.Lock()
+		delete(s.pendingRPC, key)
+		s.mu.Unlock()
+		return nil, ctx.Err()
+	}
+}
+
+func (s *Session) readLoop() {
+	defer close(s.readDone)
+
+	scanner := bufio.NewScanner(s.proc.Stdout())
+	scanner.Buffer(make([]byte, initialScannerBufSize), maxScannerBufSize)
+
+	for scanner.Scan() {
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+
+		var env codexEnvelope
+		if err := json.Unmarshal(line, &env); err != nil {
+			if !s.closing.Load() && s.handshakeDone.Load() {
+				rpcErr := protocol.NewRPCError(
+					protocol.CodeParseError,
+					protocol.ErrParseError,
+					"invalid JSON frame from codex app-server: "+err.Error(),
+					nil,
+				)
+				s.emit(s.bgCtx, protocol.EventSessionError, "", protocol.SessionErrorPayload{
+					Error:       *rpcErr,
+					Recoverable: true,
+				})
+			}
+			continue
+		}
+
+		hasID := hasNonNullID(env.ID)
+		switch {
+		case hasID && env.Method != "":
+			// Bidirectional server->client request: dispatch concurrently so reader never blocks!
+			envCopy := codexEnvelope{
+				ID:     append(json.RawMessage(nil), env.ID...),
+				Method: env.Method,
+				Params: append(json.RawMessage(nil), env.Params...),
+			}
+			s.wg.Add(1)
+			go func() {
+				defer s.wg.Done()
+				s.handleServerRequest(envCopy)
+			}()
+
+		case !hasID && env.Method != "":
+			s.handleNotification(env)
+
+		case hasID && env.Method == "":
+			s.handleRPCResponse(env)
+		}
+	}
+
+	scanErr := scanner.Err()
+	closing := s.closing.Load()
+
+	// Allow stderr ring buffer to flush trailing diagnostics when subprocess exits unexpectedly.
+	var waitErr error
+	if !closing {
+		select {
+		case <-s.proc.Done():
+			waitErr = s.proc.WaitErr()
+		case <-time.After(150 * time.Millisecond):
+		}
+	}
+
+	stderrTail := s.proc.StderrTail(stderrCrashTailBytes)
+	errMsg := "codex app-server stdout closed unexpectedly"
+	if scanErr != nil {
+		errMsg = "codex app-server stdout read error: " + scanErr.Error()
+	} else if waitErr != nil {
+		errMsg = "codex app-server exited unexpectedly: " + waitErr.Error()
+	}
+
+	args := map[string]any{}
+	if stderrTail != "" {
+		args["stderr_tail"] = stderrTail
+	}
+	if waitErr != nil {
+		args["exit_error"] = waitErr.Error()
+	}
+	if len(args) == 0 {
+		args = nil
+	}
+	rpcErr := protocol.NewRPCError(protocol.CodeInternalError, protocol.ErrInternal, errMsg, args)
+
+	s.mu.Lock()
+	s.readExited.Store(true)
+	s.exitRPCError = rpcErr
+
+	pendingCalls := make([]*pendingCall, 0, len(s.pendingRPC))
+	for k, pc := range s.pendingRPC {
+		pendingCalls = append(pendingCalls, pc)
+		delete(s.pendingRPC, k)
+	}
+	pendingApps := make([]*pendingApproval, 0, len(s.pendingApprovals))
+	for k, pa := range s.pendingApprovals {
+		pendingApps = append(pendingApps, pa)
+		delete(s.pendingApprovals, k)
+	}
+	if !closing {
+		s.status = protocol.SessionError
+	}
+	s.mu.Unlock()
+
+	for _, pa := range pendingApps {
+		if pa.cancelCtx != nil {
+			pa.cancelCtx()
+		}
+	}
+	for _, pc := range pendingCalls {
+		pc.ch <- codexEnvelope{
+			Error: &codexRPCError{
+				Code:    protocol.CodeInternalError,
+				Message: errMsg,
+			},
+		}
+	}
+
+	if !closing && s.handshakeDone.Load() {
+		s.emit(context.Background(), protocol.EventSessionError, "", protocol.SessionErrorPayload{
+			Error:       *rpcErr,
+			Recoverable: false,
+		})
+	}
+}
+
+func (s *Session) handleRPCResponse(env codexEnvelope) {
+	key := normalizeIDKey(env.ID)
+	s.mu.Lock()
+	pc, ok := s.pendingRPC[key]
+	if ok {
+		delete(s.pendingRPC, key)
+	}
+	s.mu.Unlock()
+
+	if !ok {
+		return
+	}
+	if env.Error == nil && pc.onSuccess != nil {
+		pc.onSuccess(env.Result)
+	}
+	pc.ch <- env
+}
+
+// --- Server->Client Notifications -> Canonical Skein Events ---
+
+func (s *Session) handleNotification(env codexEnvelope) {
+	switch env.Method {
+	case "thread/started":
+		var p struct {
+			Thread struct {
+				ID   string `json:"id"`
+				Name string `json:"name,omitempty"`
+			} `json:"thread"`
+		}
+		if err := json.Unmarshal(env.Params, &p); err == nil && p.Thread.ID != "" {
+			s.mu.Lock()
+			if s.threadID == "" {
+				s.threadID = p.Thread.ID
+			}
+			if p.Thread.Name != "" && s.title == "" {
+				s.title = p.Thread.Name
+			}
+			s.mu.Unlock()
+		}
+
+	case "thread/name/updated":
+		var p threadNameUpdatedParams
+		if err := json.Unmarshal(env.Params, &p); err != nil {
+			return
+		}
+		name := p.ThreadName
+		if name == "" {
+			name = p.Name
+		}
+		s.mu.Lock()
+		s.title = name
+		snap := s.sessionSnapshotLocked()
+		s.mu.Unlock()
+		s.emit(s.bgCtx, protocol.EventSessionUpdated, "", snap)
+
+	case "thread/status/changed":
+		var p threadStatusChangedParams
+		if err := json.Unmarshal(env.Params, &p); err != nil {
+			return
+		}
+		status, ok := parseThreadStatus(p.Status)
+		if !ok {
+			return
+		}
+		s.mu.Lock()
+		s.status = status
+		snap := s.sessionSnapshotLocked()
+		s.mu.Unlock()
+		s.emit(s.bgCtx, protocol.EventSessionUpdated, "", snap)
+
+	case "turn/started":
+		var p turnLifecycleParams
+		if err := json.Unmarshal(env.Params, &p); err != nil {
+			return
+		}
+		s.claimAndEmitTurnStarted(p.Turn.ID)
+
+	case "item/started":
+		var p itemLifecycleParams
+		if err := json.Unmarshal(env.Params, &p); err != nil {
+			return
+		}
+		s.handleItemStarted(p)
+
+	case "item/agentMessage/delta":
+		var p itemDeltaParams
+		if err := json.Unmarshal(env.Params, &p); err != nil {
+			return
+		}
+		turnID := s.resolveSkeinTurnID(p.TurnID)
+		s.mu.Lock()
+		buf, ok := s.msgBuffers[p.ItemID]
+		if !ok {
+			buf = &strings.Builder{}
+			s.msgBuffers[p.ItemID] = buf
+		}
+		buf.WriteString(p.Delta)
+		s.mu.Unlock()
+
+		s.emit(s.bgCtx, protocol.EventMessageDelta, turnID, protocol.MessageDeltaPayload{
+			MessageID: p.ItemID,
+			Role:      protocol.RoleAssistant,
+			Delta:     p.Delta,
+		})
+
+	case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta":
+		var p itemDeltaParams
+		if err := json.Unmarshal(env.Params, &p); err != nil {
+			return
+		}
+		turnID := s.resolveSkeinTurnID(p.TurnID)
+		s.mu.Lock()
+		if _, exists := s.thoughtStarts[p.ItemID]; !exists {
+			s.thoughtStarts[p.ItemID] = time.Now()
+		}
+		s.mu.Unlock()
+
+		s.emit(s.bgCtx, protocol.EventThoughtDelta, turnID, protocol.ThoughtDeltaPayload{
+			ThoughtID: p.ItemID,
+			Delta:     p.Delta,
+		})
+
+	case "item/commandExecution/outputDelta":
+		var p itemDeltaParams
+		if err := json.Unmarshal(env.Params, &p); err != nil {
+			return
+		}
+		turnID := s.resolveSkeinTurnID(p.TurnID)
+		s.emit(s.bgCtx, protocol.EventToolCallUpdated, turnID, protocol.ToolCallUpdatePayload{
+			ToolCallID:  p.ItemID,
+			Status:      "running",
+			OutputDelta: p.Delta,
+		})
+
+	case "item/fileChange/patchUpdated", "item/fileChange/outputDelta":
+		var p itemDeltaParams
+		if err := json.Unmarshal(env.Params, &p); err != nil {
+			return
+		}
+		turnID := s.resolveSkeinTurnID(p.TurnID)
+		patchText := firstNonEmpty(p.Diff, p.Patch, p.Delta)
+		add, del := countPatchLines(patchText)
+		var locs []protocol.FileLocation
+		if p.Path != "" {
+			locs = []protocol.FileLocation{{Path: p.Path}}
+		}
+
+		s.mu.Lock()
+		if cached, ok := s.activeItems[p.ItemID]; ok {
+			if patchText != "" {
+				cached.patch = patchText
+				cached.additions = add
+				cached.deletions = del
+			}
+			if p.Path != "" && cached.filePath == "" {
+				cached.filePath = p.Path
+			}
+		}
+		s.mu.Unlock()
+
+		s.emit(s.bgCtx, protocol.EventToolCallUpdated, turnID, protocol.ToolCallUpdatePayload{
+			ToolCallID:  p.ItemID,
+			Status:      "running",
+			OutputDelta: patchText,
+			Locations:   locs,
+			Additions:   add,
+			Deletions:   del,
+		})
+
+	case "mcpToolCall/progress", "item/mcpToolCall/progress":
+		var p itemDeltaParams
+		if err := json.Unmarshal(env.Params, &p); err != nil {
+			return
+		}
+		turnID := s.resolveSkeinTurnID(p.TurnID)
+		s.emit(s.bgCtx, protocol.EventToolCallUpdated, turnID, protocol.ToolCallUpdatePayload{
+			ToolCallID:  p.ItemID,
+			Status:      "running",
+			OutputDelta: firstNonEmpty(p.Message, p.Delta),
+		})
+
+	case "item/completed":
+		var p itemLifecycleParams
+		if err := json.Unmarshal(env.Params, &p); err != nil {
+			return
+		}
+		s.handleItemCompleted(p)
+
+	case "turn/diff/updated":
+		var p turnDiffUpdatedParams
+		if err := json.Unmarshal(env.Params, &p); err != nil {
+			return
+		}
+		turnID := s.resolveSkeinTurnID(p.TurnID)
+		files, totalAdd, totalDel := ParseUnifiedDiff(p.Diff)
+		s.emit(s.bgCtx, protocol.EventDiffUpdated, turnID, protocol.DiffUpdatedPayload{
+			Patch:          p.Diff,
+			Files:          files,
+			TotalAdditions: totalAdd,
+			TotalDeletions: totalDel,
+		})
+
+	case "turn/plan/updated":
+		var p turnPlanUpdatedParams
+		if err := json.Unmarshal(env.Params, &p); err != nil {
+			return
+		}
+		turnID := s.resolveSkeinTurnID(p.TurnID)
+		steps := make([]protocol.PlanStep, 0, len(p.Plan))
+		for i, st := range p.Plan {
+			steps = append(steps, protocol.PlanStep{
+				ID:     fmt.Sprintf("step-%d", i+1),
+				Title:  st.Step,
+				Status: mapPlanStepStatus(st.Status),
+			})
+		}
+		s.emit(s.bgCtx, protocol.EventPlanUpdated, turnID, protocol.PlanUpdatedPayload{
+			Steps: steps,
+		})
+
+	case "thread/tokenUsage/updated":
+		var p tokenUsageUpdatedParams
+		if err := json.Unmarshal(env.Params, &p); err != nil {
+			return
+		}
+		usage := &protocol.TokenUsage{
+			InputTokens:     p.TokenUsage.Last.InputTokens,
+			OutputTokens:    p.TokenUsage.Last.OutputTokens,
+			ReasoningTokens: p.TokenUsage.Last.ReasoningOutputTokens,
+			CachedTokens:    p.TokenUsage.Last.CachedInputTokens,
+		}
+		s.mu.Lock()
+		s.lastTokenUsage = usage
+		s.mu.Unlock()
+
+	case "turn/completed":
+		var p turnLifecycleParams
+		if err := json.Unmarshal(env.Params, &p); err != nil {
+			return
+		}
+		s.handleTurnCompleted(p)
+
+	case "serverRequest/resolved":
+		var p serverRequestResolvedParams
+		if err := json.Unmarshal(env.Params, &p); err != nil {
+			return
+		}
+		s.handleServerRequestResolved(p)
+
+	case "error":
+		var p errorNotificationParams
+		if err := json.Unmarshal(env.Params, &p); err != nil {
+			return
+		}
+		turnID := s.resolveSkeinTurnID(p.TurnID)
+		msg := "codex session error"
+		args := map[string]any{}
+		if p.Error != nil {
+			if p.Error.Message != "" {
+				msg = p.Error.Message
+			}
+			if len(p.Error.CodexErrorInfo) > 0 {
+				args["codex_error_info"] = string(bytes.TrimSpace(p.Error.CodexErrorInfo))
+			}
+		}
+		if tail := s.proc.StderrTail(stderrCrashTailBytes); tail != "" {
+			args["stderr_tail"] = tail
+		}
+		if len(args) == 0 {
+			args = nil
+		}
+		recoverable := p.WillRetry || p.TurnID != ""
+		rpcErr := protocol.NewRPCError(protocol.CodeInternalError, protocol.ErrInternal, msg, args)
+		s.emit(s.bgCtx, protocol.EventSessionError, turnID, protocol.SessionErrorPayload{
+			Error:       *rpcErr,
+			Recoverable: recoverable,
+		})
+	}
+}
+
+func (s *Session) handleItemStarted(p itemLifecycleParams) {
+	turnID := s.resolveSkeinTurnID(p.TurnID)
+	it := p.Item
+
+	switch it.Type {
+	case "reasoning":
+		s.mu.Lock()
+		s.thoughtStarts[it.ID] = time.Now()
+		s.mu.Unlock()
+
+	case "agentMessage":
+		s.mu.Lock()
+		if _, ok := s.msgBuffers[it.ID]; !ok {
+			s.msgBuffers[it.ID] = &strings.Builder{}
+		}
+		s.mu.Unlock()
+
+	case "commandExecution":
+		toolKind, workKind := classifyCommandActions(it.CommandActions)
+		inputJSON, _ := json.Marshal(map[string]string{
+			"command": it.Command,
+			"cwd":     it.Cwd,
+		})
+		s.mu.Lock()
+		s.activeItems[it.ID] = &cachedItemMeta{
+			itemType: it.Type,
+			command:  it.Command,
+			cwd:      it.Cwd,
+			workKind: workKind,
+		}
+		s.mu.Unlock()
+
+		s.emit(s.bgCtx, protocol.EventToolCallStarted, turnID, protocol.ToolCallPayload{
+			ToolCallID: it.ID,
+			Name:       "bash",
+			Kind:       toolKind,
+			Input:      inputJSON,
+			Status:     "running",
+		})
+		s.emit(s.bgCtx, protocol.EventWorkLogEntry, turnID, protocol.WorkLogPayload{
+			EntryID: it.ID,
+			Kind:    workKind,
+			Title:   firstNonEmpty(it.Command, "bash"),
+			Summary: it.Cwd,
+			Status:  "running",
+		})
+
+	case "fileChange":
+		locs, paths, patch, add, del := summarizeFileChanges(it.Changes)
+		inputJSON, _ := json.Marshal(map[string]any{"changes": it.Changes})
+		var firstPath string
+		if len(paths) > 0 {
+			firstPath = paths[0]
+		}
+		s.mu.Lock()
+		s.activeItems[it.ID] = &cachedItemMeta{
+			itemType:  it.Type,
+			workKind:  "edit",
+			filePath:  firstPath,
+			filePaths: paths,
+			locations: locs,
+			patch:     patch,
+			additions: add,
+			deletions: del,
+		}
+		s.mu.Unlock()
+
+		s.emit(s.bgCtx, protocol.EventToolCallStarted, turnID, protocol.ToolCallPayload{
+			ToolCallID: it.ID,
+			Name:       "apply_patch",
+			Kind:       "edit",
+			Input:      inputJSON,
+			Locations:  locs,
+			Status:     "running",
+		})
+		s.emit(s.bgCtx, protocol.EventWorkLogEntry, turnID, protocol.WorkLogPayload{
+			EntryID:   it.ID,
+			Kind:      "edit",
+			Title:     formatFileEditTitle(paths),
+			FilePaths: paths,
+			Additions: add,
+			Deletions: del,
+			Status:    "running",
+		})
+
+	case "mcpToolCall":
+		name := it.Tool
+		if it.Server != "" {
+			name = it.Server + "/" + it.Tool
+		}
+		s.emit(s.bgCtx, protocol.EventToolCallStarted, turnID, protocol.ToolCallPayload{
+			ToolCallID: it.ID,
+			Name:       firstNonEmpty(name, "mcp"),
+			Kind:       "mcp",
+			Input:      it.Arguments,
+			Status:     "running",
+		})
+
+	case "dynamicToolCall":
+		s.emit(s.bgCtx, protocol.EventToolCallStarted, turnID, protocol.ToolCallPayload{
+			ToolCallID: it.ID,
+			Name:       firstNonEmpty(it.Tool, "tool"),
+			Kind:       "other",
+			Input:      it.Arguments,
+			Status:     "running",
+		})
+
+	case "webSearch":
+		inputJSON, _ := json.Marshal(map[string]string{"query": it.Query})
+		s.emit(s.bgCtx, protocol.EventToolCallStarted, turnID, protocol.ToolCallPayload{
+			ToolCallID: it.ID,
+			Name:       "web_search",
+			Kind:       "search",
+			Input:      inputJSON,
+			Status:     "running",
+		})
+		s.emit(s.bgCtx, protocol.EventWorkLogEntry, turnID, protocol.WorkLogPayload{
+			EntryID: it.ID,
+			Kind:    "search",
+			Title:   firstNonEmpty(it.Query, "web_search"),
+			Status:  "running",
+		})
+
+	case "imageView":
+		inputJSON, _ := json.Marshal(map[string]string{"path": it.Path})
+		var locs []protocol.FileLocation
+		if it.Path != "" {
+			locs = []protocol.FileLocation{{Path: it.Path}}
+		}
+		s.emit(s.bgCtx, protocol.EventToolCallStarted, turnID, protocol.ToolCallPayload{
+			ToolCallID: it.ID,
+			Name:       "image_view",
+			Kind:       "read",
+			Input:      inputJSON,
+			Locations:  locs,
+			Status:     "running",
+		})
+
+	case "collabAgentToolCall", "subAgentActivity":
+		s.emit(s.bgCtx, protocol.EventWorkLogEntry, turnID, protocol.WorkLogPayload{
+			EntryID: it.ID,
+			Kind:    "subagent",
+			Title:   firstNonEmpty(it.Tool, it.Prompt, "subagent"),
+			Status:  "running",
+		})
+	}
+}
+
+func (s *Session) handleItemCompleted(p itemLifecycleParams) {
+	turnID := s.resolveSkeinTurnID(p.TurnID)
+	it := p.Item
+	status := mapItemCompletionStatus(it.Status)
+
+	switch it.Type {
+	case "agentMessage":
+		content := it.Text
+		s.mu.Lock()
+		if buf, ok := s.msgBuffers[it.ID]; ok {
+			if content == "" {
+				content = buf.String()
+			}
+			delete(s.msgBuffers, it.ID)
+		}
+		s.mu.Unlock()
+
+		s.emit(s.bgCtx, protocol.EventMessageCompleted, turnID, protocol.MessageCompletedPayload{
+			MessageID: it.ID,
+			Role:      protocol.RoleAssistant,
+			Content:   content,
+		})
+
+	case "reasoning":
+		var durMs int64
+		if it.DurationMs != nil {
+			durMs = *it.DurationMs
+		}
+		s.mu.Lock()
+		if started, ok := s.thoughtStarts[it.ID]; ok {
+			if durMs == 0 {
+				durMs = time.Since(started).Milliseconds()
+			}
+			delete(s.thoughtStarts, it.ID)
+		}
+		s.mu.Unlock()
+
+		s.emit(s.bgCtx, protocol.EventThoughtDelta, turnID, protocol.ThoughtDeltaPayload{
+			ThoughtID:  it.ID,
+			DurationMs: durMs,
+			Completed:  true,
+		})
+
+	case "commandExecution":
+		_, workKind := classifyCommandActions(it.CommandActions)
+		cmdTitle := it.Command
+		cwdSummary := it.Cwd
+
+		s.mu.Lock()
+		if cached, ok := s.activeItems[it.ID]; ok {
+			if cmdTitle == "" {
+				cmdTitle = cached.command
+			}
+			if cwdSummary == "" {
+				cwdSummary = cached.cwd
+			}
+			if len(it.CommandActions) == 0 && cached.workKind != "" {
+				workKind = cached.workKind
+			}
+			delete(s.activeItems, it.ID)
+		}
+		s.mu.Unlock()
+
+		s.emit(s.bgCtx, protocol.EventToolCallUpdated, turnID, protocol.ToolCallUpdatePayload{
+			ToolCallID: it.ID,
+			Status:     status,
+		})
+		s.emit(s.bgCtx, protocol.EventWorkLogEntry, turnID, protocol.WorkLogPayload{
+			EntryID: it.ID,
+			Kind:    workKind,
+			Title:   firstNonEmpty(cmdTitle, "bash"),
+			Summary: cwdSummary,
+			Status:  status,
+		})
+
+	case "fileChange":
+		locs, paths, _, add, del := summarizeFileChanges(it.Changes)
+		s.mu.Lock()
+		if cached, ok := s.activeItems[it.ID]; ok {
+			if len(paths) == 0 {
+				paths = cached.filePaths
+				locs = cached.locations
+				add = cached.additions
+				del = cached.deletions
+			}
+			delete(s.activeItems, it.ID)
+		}
+		s.mu.Unlock()
+
+		s.emit(s.bgCtx, protocol.EventToolCallUpdated, turnID, protocol.ToolCallUpdatePayload{
+			ToolCallID: it.ID,
+			Status:     status,
+			Locations:  locs,
+			Additions:  add,
+			Deletions:  del,
+		})
+		s.emit(s.bgCtx, protocol.EventWorkLogEntry, turnID, protocol.WorkLogPayload{
+			EntryID:   it.ID,
+			Kind:      "edit",
+			Title:     formatFileEditTitle(paths),
+			FilePaths: paths,
+			Additions: add,
+			Deletions: del,
+			Status:    status,
+		})
+
+	case "mcpToolCall", "dynamicToolCall", "imageView":
+		s.emit(s.bgCtx, protocol.EventToolCallUpdated, turnID, protocol.ToolCallUpdatePayload{
+			ToolCallID: it.ID,
+			Status:     status,
+		})
+
+	case "webSearch":
+		s.emit(s.bgCtx, protocol.EventToolCallUpdated, turnID, protocol.ToolCallUpdatePayload{
+			ToolCallID: it.ID,
+			Status:     status,
+		})
+		s.emit(s.bgCtx, protocol.EventWorkLogEntry, turnID, protocol.WorkLogPayload{
+			EntryID: it.ID,
+			Kind:    "search",
+			Title:   firstNonEmpty(it.Query, "web_search"),
+			Status:  status,
+		})
+
+	case "collabAgentToolCall", "subAgentActivity":
+		s.emit(s.bgCtx, protocol.EventWorkLogEntry, turnID, protocol.WorkLogPayload{
+			EntryID: it.ID,
+			Kind:    "subagent",
+			Title:   firstNonEmpty(it.Tool, it.Prompt, "subagent"),
+			Status:  status,
+		})
+	}
+}
+
+func (s *Session) handleTurnCompleted(p turnLifecycleParams) {
+	turnID := s.resolveSkeinTurnID(p.Turn.ID)
+
+	s.mu.Lock()
+	usage := s.lastTokenUsage
+	startedAt := s.activeTurnStart
+	s.lastTokenUsage = nil
+	if s.activeCodexTurnID == p.Turn.ID || p.Turn.ID == "" {
+		s.activeCodexTurnID = ""
+		s.activeSkeinTurnID = ""
+	}
+	s.mu.Unlock()
+
+	var durMs int64
+	if p.Turn.DurationMs != nil {
+		durMs = *p.Turn.DurationMs
+	} else if !startedAt.IsZero() {
+		durMs = time.Since(startedAt).Milliseconds()
+	}
+
+	stopReason := "end_turn"
+	switch p.Turn.Status {
+	case "completed", "":
+		stopReason = "end_turn"
+	case "interrupted", "cancelled", "canceled":
+		stopReason = "cancelled"
+	case "failed":
+		if p.Turn.Error.isContextWindowExceeded() {
+			stopReason = "max_tokens"
+		} else {
+			stopReason = "error"
+		}
+	default:
+		stopReason = "error"
+	}
+
+	s.emit(s.bgCtx, protocol.EventTurnCompleted, turnID, protocol.TurnCompletedPayload{
+		TurnID:     turnID,
+		StopReason: stopReason,
+		DurationMs: durMs,
+		Usage:      usage,
+	})
+}
+
+// --- Bidirectional Server->Client Approval Handling ---
+
+func (s *Session) handleServerRequest(env codexEnvelope) {
+	switch env.Method {
+	case "item/commandExecution/requestApproval",
+		"item/fileChange/requestApproval",
+		"item/permissions/requestApproval",
+		"mcpServer/elicitation/request":
+	default:
+		_ = s.writeFrame(codexClientErrorResponse{
+			ID: env.ID,
+			Error: &codexRPCError{
+				Code:    protocol.CodeMethodNotFound,
+				Message: "unsupported server request method: " + env.Method,
+			},
+		})
+		return
+	}
+
+	var params approvalRequestParams
+	_ = json.Unmarshal(env.Params, &params)
+
+	approvalID := strings.TrimSpace(params.ApprovalID)
+	if approvalID == "" {
+		approvalID = "codex-req-" + formatIDLabel(env.ID)
+	}
+	turnID := s.resolveSkeinTurnID(params.TurnID)
+
+	req := s.buildApprovalRequest(env.Method, approvalID, turnID, params)
+
+	// Check active AccessMode policy before blocking on ApprovalGate.
+	s.mu.Lock()
+	mode := s.accessMode
+	worktreePath := s.worktreePath
+	s.mu.Unlock()
+
+	if autoDecision, autoNote, autoOK := evaluateAutoApprovalPolicy(mode, env.Method, worktreePath, req.FilePath, params); autoOK {
+		s.emit(s.bgCtx, protocol.EventApprovalRequested, turnID, req)
+		result := buildApprovalWireResult(env.Method, params.Permissions, autoDecision, false)
+		_ = s.writeFrame(codexClientResultResponse{ID: env.ID, Result: result})
+		s.markAndEmitApprovalResolved(approvalID, turnID, autoDecision, autoNote)
+		return
+	}
+
+	idKey := normalizeIDKey(env.ID)
+	approvalCtx, cancelApproval := context.WithCancel(s.bgCtx)
+	pa := &pendingApproval{
+		rawID:       env.ID,
+		approvalID:  approvalID,
+		turnID:      turnID,
+		method:      env.Method,
+		permissions: params.Permissions,
+		cancelCtx:   cancelApproval,
+	}
+
+	s.mu.Lock()
+	if s.closing.Load() || s.readExited.Load() {
+		s.mu.Unlock()
+		cancelApproval()
+		return
+	}
+	s.pendingApprovals[idKey] = pa
+	s.mu.Unlock()
+
+	s.emit(s.bgCtx, protocol.EventApprovalRequested, turnID, req)
+
+	if s.approvals == nil {
+		s.removePendingApproval(idKey)
+		cancelApproval()
+		s.resolvePendingApproval(pa, protocol.DecisionDeny, "approval gate unavailable", false)
+		return
+	}
+
+	res, err := s.approvals.RequestApproval(approvalCtx, req)
+	cancelled := err != nil || approvalCtx.Err() != nil
+	s.removePendingApproval(idKey)
+	cancelApproval()
+
+	if cancelled {
+		s.resolvePendingApproval(pa, protocol.DecisionDeny, "cancelled", true)
+		return
+	}
+
+	decision := res.Decision
+	switch decision {
+	case protocol.DecisionApproveOnce, protocol.DecisionApproveSession, protocol.DecisionDeny:
+	default:
+		decision = protocol.DecisionDeny
+	}
+	s.resolvePendingApproval(pa, decision, res.Note, false)
+}
+
+func (s *Session) buildApprovalRequest(
+	method string,
+	approvalID string,
+	turnID string,
+	params approvalRequestParams,
+) protocol.ApprovalRequest {
+	req := protocol.ApprovalRequest{
+		ApprovalID: approvalID,
+		SessionID:  s.sessionID,
+		TurnID:     turnID,
+		ToolCallID: params.ItemID,
+		Command:    params.Command,
+		Cwd:        params.Cwd,
+		ReasonCode: firstNonEmpty(params.Reason, params.Message),
+		Options: []protocol.ApprovalDecision{
+			protocol.DecisionApproveOnce,
+			protocol.DecisionApproveSession,
+			protocol.DecisionDeny,
+		},
+		CreatedAt: time.Now().UTC(),
+	}
+
+	s.mu.Lock()
+	cached := s.activeItems[params.ItemID]
+	s.mu.Unlock()
+
+	switch method {
+	case "item/commandExecution/requestApproval":
+		if hasNonNullID(params.NetworkApprovalContext) {
+			req.Kind = protocol.ApprovalNetwork
+		} else {
+			req.Kind = protocol.ApprovalCommand
+		}
+		if cached != nil {
+			if req.Command == "" {
+				req.Command = cached.command
+			}
+			if req.Cwd == "" {
+				req.Cwd = cached.cwd
+			}
+		}
+
+	case "item/fileChange/requestApproval":
+		req.Kind = protocol.ApprovalFileEdit
+		if cached != nil {
+			req.FilePath = cached.filePath
+			req.Patch = cached.patch
+		}
+		if req.FilePath == "" {
+			req.FilePath = params.GrantRoot
+		}
+
+	case "item/permissions/requestApproval":
+		rawPerms := strings.ToLower(string(params.Permissions))
+		switch {
+		case strings.Contains(rawPerms, "network"):
+			req.Kind = protocol.ApprovalNetwork
+		case strings.Contains(rawPerms, "filesystem") || strings.Contains(rawPerms, "file"):
+			req.Kind = protocol.ApprovalFileEdit
+		default:
+			req.Kind = protocol.ApprovalCommand
+		}
+
+	case "mcpServer/elicitation/request":
+		req.Kind = protocol.ApprovalExternalMCP
+		if req.Command == "" {
+			req.Command = params.ServerName
+		}
+	}
+	return req
+}
+
+func (s *Session) resolvePendingApproval(
+	pa *pendingApproval,
+	decision protocol.ApprovalDecision,
+	note string,
+	cancelled bool,
+) {
+	pa.respondOnce.Do(func() {
+		result := buildApprovalWireResult(pa.method, pa.permissions, decision, cancelled)
+		_ = s.writeFrame(codexClientResultResponse{
+			ID:     pa.rawID,
+			Result: result,
+		})
+		s.markAndEmitApprovalResolved(pa.approvalID, pa.turnID, decision, note)
+	})
+}
+
+func (s *Session) cancelPendingApprovals() {
+	s.mu.Lock()
+	apps := make([]*pendingApproval, 0, len(s.pendingApprovals))
+	for k, pa := range s.pendingApprovals {
+		apps = append(apps, pa)
+		delete(s.pendingApprovals, k)
+	}
+	s.mu.Unlock()
+
+	for _, pa := range apps {
+		if pa.cancelCtx != nil {
+			pa.cancelCtx()
+		}
+		s.resolvePendingApproval(pa, protocol.DecisionDeny, "cancelled", true)
+	}
+}
+
+func (s *Session) removePendingApproval(idKey string) {
+	s.mu.Lock()
+	delete(s.pendingApprovals, idKey)
+	s.mu.Unlock()
+}
+
+func (s *Session) markAndEmitApprovalResolved(
+	approvalID string,
+	turnID string,
+	decision protocol.ApprovalDecision,
+	note string,
+) {
+	s.mu.Lock()
+	if _, already := s.resolvedApprovals[approvalID]; already {
+		s.mu.Unlock()
+		return
+	}
+	s.resolvedApprovals[approvalID] = struct{}{}
+	s.mu.Unlock()
+
+	s.emit(s.bgCtx, protocol.EventApprovalResolved, turnID, protocol.ApprovalResolution{
+		ApprovalID: approvalID,
+		SessionID:  s.sessionID,
+		Decision:   decision,
+		Note:       note,
+		ResolvedAt: time.Now().UTC(),
+	})
+}
+
+func (s *Session) handleServerRequestResolved(p serverRequestResolvedParams) {
+	idKey := normalizeIDKey(p.RequestID)
+	approvalID := "codex-req-" + formatIDLabel(p.RequestID)
+
+	s.mu.Lock()
+	if pa, ok := s.pendingApprovals[idKey]; ok {
+		approvalID = pa.approvalID
+		delete(s.pendingApprovals, idKey)
+		if pa.cancelCtx != nil {
+			pa.cancelCtx()
+		}
+	}
+	_, already := s.resolvedApprovals[approvalID]
+	if !already {
+		s.resolvedApprovals[approvalID] = struct{}{}
+	}
+	s.mu.Unlock()
+
+	if !already {
+		s.emit(s.bgCtx, protocol.EventApprovalResolved, "", protocol.ApprovalResolution{
+			ApprovalID: approvalID,
+			SessionID:  s.sessionID,
+			Decision:   protocol.DecisionApproveOnce,
+			ResolvedAt: time.Now().UTC(),
+		})
+	}
+}
+
+func evaluateAutoApprovalPolicy(
+	mode protocol.AccessMode,
+	method string,
+	worktreePath string,
+	filePath string,
+	params approvalRequestParams,
+) (protocol.ApprovalDecision, string, bool) {
+	switch mode {
+	case protocol.AccessFullAuto:
+		return protocol.DecisionApproveOnce, "auto-approved by full_auto policy", true
+
+	case protocol.AccessPlan:
+		if method == "item/commandExecution/requestApproval" || method == "item/fileChange/requestApproval" {
+			return protocol.DecisionDeny, "denied by plan read-only policy", true
+		}
+
+	case protocol.AccessAutoEdit:
+		if method == "item/fileChange/requestApproval" {
+			if strings.Contains(strings.ToLower(params.Reason), "outside") {
+				return "", "", false
+			}
+			target := firstNonEmpty(filePath, params.GrantRoot)
+			if isPathWithinWorktree(worktreePath, target) {
+				return protocol.DecisionApproveOnce, "auto-approved workspace edit", true
+			}
+		}
+	}
+	return "", "", false
+}
+
+func isPathWithinWorktree(worktreePath, targetPath string) bool {
+	wt := strings.TrimSpace(worktreePath)
+	tp := strings.TrimSpace(targetPath)
+	if wt == "" || tp == "" {
+		return false
+	}
+	absWT, err1 := filepath.Abs(wt)
+	if err1 != nil {
+		return false
+	}
+	if !filepath.IsAbs(tp) {
+		tp = filepath.Join(absWT, tp)
+	}
+	absTP, err2 := filepath.Abs(tp)
+	if err2 != nil {
+		return false
+	}
+	rel, err := filepath.Rel(absWT, absTP)
+	if err != nil {
+		return false
+	}
+	if rel == "." {
+		return true
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+}
+
+// --- State & Formatting Helpers ---
+
+func (s *Session) resolveSkeinTurnID(codexTurnID string) string {
+	codexTurnID = strings.TrimSpace(codexTurnID)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if codexTurnID != "" {
+		if mapped, ok := s.turnIDMap[codexTurnID]; ok && mapped != "" {
+			return mapped
+		}
+	}
+	if s.activeSkeinTurnID != "" {
+		return s.activeSkeinTurnID
+	}
+	return codexTurnID
+}
+
+func (s *Session) sessionSnapshotLocked() protocol.Session {
+	return protocol.Session{
+		ID:           s.sessionID,
+		Title:        s.title,
+		Harness:      protocol.HarnessCodex,
+		Model:        s.model,
+		AccessMode:   s.accessMode,
+		Status:       s.status,
+		Capabilities: s.caps,
+		UpdatedAt:    time.Now().UTC(),
+	}
+}
+
+func (s *Session) emit(ctx context.Context, typ protocol.EventType, turnID string, payload any) {
+	if s.sink == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	_ = s.sink.Emit(ctx, typ, turnID, payload)
+}
+
+func (s *Session) wrapProtocolError(code int, errCode protocol.ErrorCode, msg string) *protocol.RPCError {
+	var args map[string]any
+	if tail := s.proc.StderrTail(stderrCrashTailBytes); tail != "" {
+		args = map[string]any{"stderr_tail": tail}
+	}
+	return protocol.NewRPCError(code, errCode, msg, args)
+}
+
+func classifyCommandActions(actions []codexCommandAction) (toolKind string, workKind string) {
+	if len(actions) == 0 {
+		return "execute", "command"
+	}
+	allRead := true
+	hasSearch := false
+	for _, a := range actions {
+		switch a.Type {
+		case "read", "listFiles":
+		case "search":
+			allRead = false
+			hasSearch = true
+		default:
+			allRead = false
+		}
+	}
+	if allRead {
+		return "read", "read"
+	}
+	if hasSearch {
+		return "search", "search"
+	}
+	return "execute", "command"
+}
+
+func summarizeFileChanges(changes []codexFileEditChange) (
+	locs []protocol.FileLocation,
+	paths []string,
+	combinedPatch string,
+	totalAdd int,
+	totalDel int,
+) {
+	var patchBuilder strings.Builder
+	for _, ch := range changes {
+		if ch.Path != "" {
+			locs = append(locs, protocol.FileLocation{Path: ch.Path})
+			paths = append(paths, ch.Path)
+		}
+		if ch.Diff != "" {
+			if patchBuilder.Len() > 0 {
+				patchBuilder.WriteByte('\n')
+			}
+			patchBuilder.WriteString(ch.Diff)
+			a, d := countPatchLines(ch.Diff)
+			totalAdd += a
+			totalDel += d
+		}
+	}
+	return locs, paths, patchBuilder.String(), totalAdd, totalDel
+}
+
+func formatFileEditTitle(paths []string) string {
+	switch len(paths) {
+	case 0:
+		return "apply_patch"
+	case 1:
+		return paths[0]
+	default:
+		return fmt.Sprintf("%s (+%d more)", paths[0], len(paths)-1)
+	}
+}
+
+func mapItemCompletionStatus(raw string) string {
+	switch raw {
+	case "completed", "":
+		return "done"
+	case "inProgress", "running":
+		return "running"
+	default:
+		return "failed"
+	}
+}
+
+func mapPlanStepStatus(raw string) string {
+	switch raw {
+	case "inProgress", "in_progress":
+		return "in_progress"
+	case "completed", "done":
+		return "done"
+	case "skipped":
+		return "skipped"
+	case "failed":
+		return "failed"
+	default:
+		return "pending"
+	}
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}

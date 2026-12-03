@@ -1,0 +1,1168 @@
+package daemon
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/xinghe98/skein/internal/transport"
+	"github.com/xinghe98/skein/internal/worktree"
+	"github.com/xinghe98/skein/pkg/protocol"
+)
+
+// Pairing management extension methods for desktop Remote Hosts / Pairing UI.
+const (
+	MethodAuthPairInvite    = "auth.pair_invite"
+	MethodAuthPairedList    = "auth.paired_list"
+	MethodAuthPairedRevoke  = "auth.paired_revoke"
+	MethodAuthPairedClients = "auth.paired_clients"
+	MethodAuthRevokeClient  = "auth.revoke_client"
+)
+
+// ProjectOpenParams opens or refreshes a Git workspace repository on skeind.
+type ProjectOpenParams struct {
+	Path string `json:"path"`
+	Name string `json:"name,omitempty"`
+}
+
+// ProjectOpenResult embeds protocol.Project for direct unmarshaling compatibility
+// while also returning the discovered Git worktrees.
+type ProjectOpenResult struct {
+	protocol.Project
+	Worktrees []protocol.WorktreeInfo `json:"worktrees"`
+}
+
+// ProjectIDParams identifies a target project.
+type ProjectIDParams struct {
+	ProjectID string `json:"project_id"`
+}
+
+// WorktreeCreateParams creates or checks out an isolated Git worktree.
+type WorktreeCreateParams struct {
+	ProjectID   string `json:"project_id"`
+	WorktreeDir string `json:"worktree_dir,omitempty"`
+	Path        string `json:"path,omitempty"`
+	Name        string `json:"name,omitempty"`
+	Branch      string `json:"branch"`
+	BaseRef     string `json:"base_ref,omitempty"`
+	BaseBranch  string `json:"base_branch,omitempty"`
+}
+
+// WorktreeDiffParams requests unified patch diff statistics for a worktree.
+type WorktreeDiffParams struct {
+	WorktreeID string `json:"worktree_id,omitempty"`
+	Path       string `json:"path,omitempty"`
+}
+
+// WorktreeHunkParams applies or reverts a single unified patch hunk.
+type WorktreeHunkParams struct {
+	WorktreeID string `json:"worktree_id,omitempty"`
+	Path       string `json:"path,omitempty"`
+	Patch      string `json:"patch"`
+}
+
+// WorktreeMergeParams linearly merges a feature branch into a target branch.
+type WorktreeMergeParams struct {
+	ProjectID     string `json:"project_id,omitempty"`
+	WorktreeID    string `json:"worktree_id,omitempty"`
+	SourceBranch  string `json:"source_branch,omitempty"`
+	TargetBranch  string `json:"target_branch,omitempty"`
+	Strategy      string `json:"strategy"`
+	CommitMessage string `json:"commit_message,omitempty"`
+}
+
+// WorktreeRemoveParams removes a linked Git worktree (closing bound sessions and PTYs first).
+type WorktreeRemoveParams struct {
+	ProjectID    string `json:"project_id,omitempty"`
+	WorktreeID   string `json:"worktree_id,omitempty"`
+	Path         string `json:"path,omitempty"`
+	DeleteBranch bool   `json:"delete_branch,omitempty"`
+}
+
+// SessionListParams lists sessions optionally scoped to ProjectID.
+type SessionListParams struct {
+	ProjectID       string `json:"project_id,omitempty"`
+	IncludeArchived bool   `json:"include_archived,omitempty"`
+}
+
+// SessionIDParams identifies a target session.
+type SessionIDParams struct {
+	SessionID string `json:"session_id"`
+}
+
+// SessionRenameParams renames an existing session.
+type SessionRenameParams struct {
+	SessionID string `json:"session_id"`
+	Title     string `json:"title"`
+}
+
+// SessionArchiveParams archives or unarchives a session (Archived defaults to true when nil).
+type SessionArchiveParams struct {
+	SessionID string `json:"session_id"`
+	Archived  *bool  `json:"archived,omitempty"`
+}
+
+// SessionForkParams forks an existing session into a new child thread.
+type SessionForkParams struct {
+	SessionID  string `json:"session_id"`
+	WorktreeID string `json:"worktree_id,omitempty"`
+	Title      string `json:"title,omitempty"`
+}
+
+// SessionSetModelParams switches the model on a session.
+type SessionSetModelParams struct {
+	SessionID string `json:"session_id"`
+	Model     string `json:"model"`
+}
+
+// SessionSetAccessModeParams updates tool autonomy policy on a session.
+type SessionSetAccessModeParams struct {
+	SessionID  string              `json:"session_id"`
+	AccessMode protocol.AccessMode `json:"access_mode"`
+}
+
+// StartTurnRPCParams extends protocol.StartTurnParams with optimistic deduplication ID.
+type StartTurnRPCParams struct {
+	protocol.StartTurnParams
+	ClientMsgID string `json:"client_msg_id,omitempty"`
+}
+
+// StartTurnRPCResult confirms turn creation.
+type StartTurnRPCResult struct {
+	TurnID      string `json:"turn_id"`
+	SessionID   string `json:"session_id"`
+	ClientMsgID string `json:"client_msg_id,omitempty"`
+}
+
+// SteerTurnRPCParams extends protocol.SteerTurnParams with optimistic deduplication ID.
+type SteerTurnRPCParams struct {
+	protocol.SteerTurnParams
+	ClientMsgID string `json:"client_msg_id,omitempty"`
+}
+
+// SteerTurnRPCResult confirms mid-turn steering.
+type SteerTurnRPCResult struct {
+	TurnID      string `json:"turn_id"`
+	SessionID   string `json:"session_id"`
+	ClientMsgID string `json:"client_msg_id,omitempty"`
+}
+
+// CancelTurnParams cancels an active turn.
+type CancelTurnParams struct {
+	SessionID string `json:"session_id"`
+	TurnID    string `json:"turn_id,omitempty"`
+}
+
+// SubmitAnnotationsRPCParams extends protocol.SubmitAnnotationsParams with client_msg_id.
+type SubmitAnnotationsRPCParams struct {
+	protocol.SubmitAnnotationsParams
+	ClientMsgID string `json:"client_msg_id,omitempty"`
+}
+
+// SubmitAnnotationsRPCResult reports whether inline annotations steered an active turn or started a new one.
+type SubmitAnnotationsRPCResult struct {
+	TurnID    string `json:"turn_id"`
+	SessionID string `json:"session_id"`
+	Mode      string `json:"mode"` // "steered" | "started"
+}
+
+// ApprovalListParams lists pending approval requests optionally scoped to SessionID.
+type ApprovalListParams struct {
+	SessionID string `json:"session_id,omitempty"`
+}
+
+// SubscribeEventsResult confirms event subscription on the active stream.
+type SubscribeEventsResult struct {
+	Subscribed bool   `json:"subscribed"`
+	CurrentSeq uint64 `json:"current_seq"`
+}
+
+// PTYCloseParams closes an active PTY session.
+type PTYCloseParams struct {
+	PTYID string `json:"pty_id"`
+}
+
+// PairedRevokeParams revokes a paired remote client credential.
+type PairedRevokeParams struct {
+	ClientID string `json:"client_id,omitempty"`
+	ID       string `json:"id,omitempty"`
+}
+
+type rpcConn struct {
+	srv    *Server
+	stream transport.Stream
+
+	writeMu sync.Mutex
+
+	authMu        sync.RWMutex
+	authenticated bool
+
+	subMu       sync.Mutex
+	subCancel   func()
+	subDone     chan struct{}
+	lastSentSeq uint64
+}
+
+func newRPCConn(srv *Server, stream transport.Stream, preAuthenticated bool) *rpcConn {
+	return &rpcConn{
+		srv:           srv,
+		stream:        stream,
+		authenticated: preAuthenticated,
+	}
+}
+
+func (c *rpcConn) isAuthenticated() bool {
+	c.authMu.RLock()
+	ok := c.authenticated
+	c.authMu.RUnlock()
+	return ok
+}
+
+func (c *rpcConn) setAuthenticated(v bool) {
+	c.authMu.Lock()
+	c.authenticated = v
+	c.authMu.Unlock()
+}
+
+func (c *rpcConn) writeRaw(ctx context.Context, frame []byte) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	writeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	return c.stream.WriteFrame(writeCtx, frame)
+}
+
+func (c *rpcConn) writeResponse(ctx context.Context, resp *protocol.Response) error {
+	raw, err := json.Marshal(resp)
+	if err != nil {
+		return err
+	}
+	return c.writeRaw(ctx, raw)
+}
+
+func (c *rpcConn) closeSubscription() {
+	c.subMu.Lock()
+	cancel := c.subCancel
+	done := c.subDone
+	c.subCancel = nil
+	c.subDone = nil
+	c.subMu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		<-done
+	}
+}
+
+func (c *rpcConn) subscribeEvents(ctx context.Context, params protocol.SubscribeEventsParams) (SubscribeEventsResult, error) {
+	c.closeSubscription()
+
+	sub, cancel := c.srv.hub.Subscribe(params.SessionIDs)
+	curSeq := c.srv.store.CurrentSeq()
+	done := make(chan struct{})
+
+	c.subMu.Lock()
+	c.subCancel = cancel
+	c.subDone = done
+	if params.AfterSeq > c.lastSentSeq {
+		c.lastSentSeq = params.AfterSeq
+	}
+	c.subMu.Unlock()
+
+	// Catch up any gap (AfterSeq, curSeq] when caller specified a positive AfterSeq cursor,
+	// then seamlessly transition to live EventHub delivery without duplicates or gaps.
+	var backlog []protocol.EventEnvelope
+	if params.AfterSeq > 0 && params.AfterSeq < curSeq {
+		sessionFilter := buildSessionFilter(params.SessionIDs)
+		after := params.AfterSeq
+		for {
+			page, err := c.srv.store.ReplayEvents(ctx, protocol.ReplayEventsParams{
+				AfterSeq: after,
+				Limit:    500,
+			})
+			if err != nil {
+				cancel()
+				close(done)
+				return SubscribeEventsResult{}, err
+			}
+			for _, ev := range page.Events {
+				if ev.Seq > curSeq {
+					break
+				}
+				if len(sessionFilter) > 0 {
+					if _, ok := sessionFilter[ev.SessionID]; !ok {
+						after = ev.Seq
+						continue
+					}
+				}
+				backlog = append(backlog, ev)
+				after = ev.Seq
+			}
+			if !page.HasMore || len(page.Events) == 0 || after >= curSeq {
+				break
+			}
+		}
+	}
+
+	go func() {
+		defer close(done)
+		pushEnv := func(env protocol.EventEnvelope) bool {
+			c.subMu.Lock()
+			if env.Seq <= c.lastSentSeq {
+				c.subMu.Unlock()
+				return true
+			}
+			c.lastSentSeq = env.Seq
+			c.subMu.Unlock()
+
+			notif, err := protocol.NewNotification(protocol.NotifyEvent, env)
+			if err != nil {
+				return true
+			}
+			raw, err := json.Marshal(notif)
+			if err != nil {
+				return true
+			}
+			if err := c.writeRaw(ctx, raw); err != nil {
+				return false
+			}
+			return true
+		}
+
+		for _, ev := range backlog {
+			if !pushEnv(ev) {
+				return
+			}
+		}
+		for env := range sub.Events() {
+			if params.AfterSeq > 0 && env.Seq <= params.AfterSeq {
+				continue
+			}
+			if !pushEnv(env) {
+				return
+			}
+		}
+	}()
+
+	return SubscribeEventsResult{
+		Subscribed: true,
+		CurrentSeq: curSeq,
+	}, nil
+}
+
+func (s *Server) serveRPCStream(parentCtx context.Context, stream transport.Stream, preAuthenticated bool) {
+	connCtx, cancelConn := context.WithCancel(parentCtx)
+	defer cancelConn()
+
+	conn := newRPCConn(s, stream, preAuthenticated)
+	s.registerConn(conn)
+	defer func() {
+		conn.closeSubscription()
+		s.unregisterConn(conn)
+	}()
+
+	var reqWG sync.WaitGroup
+	defer reqWG.Wait()
+
+	for {
+		rawFrame, err := stream.ReadFrame(connCtx)
+		if err != nil {
+			return
+		}
+		trimmed := bytes.TrimSpace(rawFrame)
+		if len(trimmed) == 0 {
+			continue
+		}
+
+		var req protocol.Request
+		if err := json.Unmarshal(trimmed, &req); err != nil {
+			errResp := protocol.NewErrorResponse(protocol.ID{}, protocol.NewRPCError(
+				protocol.CodeParseError,
+				protocol.ErrParseError,
+				"invalid JSON-RPC 2.0 frame",
+				nil,
+			))
+			_ = conn.writeResponse(connCtx, errResp)
+			continue
+		}
+
+		if err := req.Validate(); err != nil {
+			id := derefID(req.ID)
+			errResp := protocol.NewErrorResponse(id, protocol.NewRPCError(
+				protocol.CodeInvalidRequest,
+				protocol.ErrInvalidRequest,
+				err.Error(),
+				nil,
+			))
+			_ = conn.writeResponse(connCtx, errResp)
+			continue
+		}
+
+		// Handle unauthenticated frames synchronously so auth state establishes cleanly
+		// before enabling concurrent in-flight request dispatch on this connection.
+		if !conn.isAuthenticated() {
+			s.dispatchAndRespond(connCtx, conn, req)
+			continue
+		}
+
+		reqWG.Add(1)
+		go func(r protocol.Request) {
+			defer reqWG.Done()
+			s.dispatchAndRespond(connCtx, conn, r)
+		}(req)
+	}
+}
+
+func (s *Server) dispatchAndRespond(ctx context.Context, conn *rpcConn, req protocol.Request) {
+	result, err := s.routeMethod(ctx, conn, req.Method, req.Params)
+	// JSON-RPC 2.0 notifications (ID == nil) do not receive a response frame.
+	if req.ID == nil {
+		return
+	}
+	if err != nil {
+		rpcErr := asRPCError(err)
+		_ = conn.writeResponse(ctx, protocol.NewErrorResponse(*req.ID, rpcErr))
+		return
+	}
+	resp, mErr := protocol.NewResponse(*req.ID, result)
+	if mErr != nil {
+		rpcErr := protocol.NewRPCError(protocol.CodeInternalError, protocol.ErrInternal, mErr.Error(), nil)
+		_ = conn.writeResponse(ctx, protocol.NewErrorResponse(*req.ID, rpcErr))
+		return
+	}
+	_ = conn.writeResponse(ctx, resp)
+}
+
+func (s *Server) routeMethod(ctx context.Context, conn *rpcConn, method string, rawParams json.RawMessage) (any, error) {
+	if !conn.isAuthenticated() {
+		switch method {
+		case protocol.MethodAuthHandshake, protocol.MethodAuthPair:
+		default:
+			return nil, protocol.NewRPCError(
+				protocol.CodeUnauthorized,
+				protocol.ErrUnauthorized,
+				"connection must authenticate via auth.handshake or auth.pair first",
+				nil,
+			)
+		}
+	}
+
+	switch method {
+	case protocol.MethodDaemonPing:
+		return map[string]any{
+			"pong":        true,
+			"timestamp":   time.Now().UTC(),
+			"current_seq": s.store.CurrentSeq(),
+		}, nil
+
+	case protocol.MethodDaemonInfo:
+		return s.hostInfoSnapshot(conn.stream.Mode()), nil
+
+	case protocol.MethodAuthHandshake:
+		var params protocol.AuthHandshakeRequest
+		if err := decodeParams(rawParams, &params, false); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(params.Token) != "" {
+			if err := s.verifyBearerOrPairedToken(ctx, params.Token); err != nil {
+				return nil, err
+			}
+			conn.setAuthenticated(true)
+		} else if !conn.isAuthenticated() {
+			return nil, protocol.NewRPCError(protocol.CodeUnauthorized, protocol.ErrUnauthorized, "missing bearer token in auth.handshake", nil)
+		}
+		return protocol.AuthHandshakeResponse{
+			HostID:        s.hostID,
+			HostName:      s.hostName,
+			DaemonVersion: s.daemonVersion,
+			SchemaVersion: protocol.SchemaVersion,
+			CurrentSeq:    s.store.CurrentSeq(),
+			Harnesses:     s.orch.ProbeAll(ctx),
+			ZeroTelemetry: true,
+		}, nil
+
+	case protocol.MethodAuthPair:
+		var params protocol.PairExchangeRequest
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		resp, err := s.pairingMgr.Exchange(ctx, params)
+		if err != nil {
+			return nil, err
+		}
+		conn.setAuthenticated(true)
+		return resp, nil
+
+	case MethodAuthPairInvite:
+		return s.pairingMgr.CreateBundle(ctx)
+
+	case MethodAuthPairedList, MethodAuthPairedClients, "auth.pair_list":
+		return s.pairingMgr.ListPairedClients(ctx)
+
+	case MethodAuthPairedRevoke, MethodAuthRevokeClient, "auth.pair_revoke":
+		var params PairedRevokeParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		clientID := strings.TrimSpace(params.ClientID)
+		if clientID == "" {
+			clientID = strings.TrimSpace(params.ID)
+		}
+		if clientID == "" {
+			return nil, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "client_id is required", nil)
+		}
+		if err := s.pairingMgr.RevokePairedClient(ctx, clientID); err != nil {
+			return nil, err
+		}
+		return map[string]bool{"ok": true}, nil
+
+	case protocol.MethodProjectList:
+		return s.store.ListProjects(ctx)
+
+	case protocol.MethodProjectOpen:
+		var params ProjectOpenParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		return s.handleProjectOpen(ctx, params)
+
+	case protocol.MethodProjectRemove:
+		var params ProjectIDParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		return s.handleProjectRemove(ctx, params.ProjectID)
+
+	case protocol.MethodWorktreeList:
+		var params ProjectIDParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		return s.handleWorktreeList(ctx, params.ProjectID)
+
+	case protocol.MethodWorktreeCreate:
+		var params WorktreeCreateParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		return s.handleWorktreeCreate(ctx, params)
+
+	case protocol.MethodWorktreeDiff:
+		var params WorktreeDiffParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		return s.handleWorktreeDiff(ctx, params)
+
+	case protocol.MethodWorktreeApplyHunk:
+		var params WorktreeHunkParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		return s.handleWorktreeHunk(ctx, params, false)
+
+	case protocol.MethodWorktreeRevertHunk:
+		var params WorktreeHunkParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		return s.handleWorktreeHunk(ctx, params, true)
+
+	case protocol.MethodWorktreeMerge:
+		var params WorktreeMergeParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		return s.handleWorktreeMerge(ctx, params)
+
+	case protocol.MethodWorktreeRemove:
+		var params WorktreeRemoveParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		return s.handleWorktreeRemove(ctx, params)
+
+	case protocol.MethodSessionList:
+		var params SessionListParams
+		if err := decodeParams(rawParams, &params, false); err != nil {
+			return nil, err
+		}
+		return s.store.ListSessions(ctx, params.ProjectID, params.IncludeArchived)
+
+	case protocol.MethodSessionCreate:
+		var params protocol.CreateSessionParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		return s.orch.CreateSession(ctx, params)
+
+	case protocol.MethodSessionGet:
+		var params SessionIDParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		return s.store.GetSession(ctx, params.SessionID)
+
+	case protocol.MethodSessionDigest:
+		var params SessionIDParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		return s.store.GetSessionDigest(ctx, params.SessionID)
+
+	case protocol.MethodSessionRename:
+		var params SessionRenameParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		return s.orch.RenameSession(ctx, params.SessionID, params.Title)
+
+	case protocol.MethodSessionArchive:
+		var params SessionArchiveParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		archived := true
+		if params.Archived != nil {
+			archived = *params.Archived
+		}
+		if archived {
+			_ = s.orch.CloseSession(params.SessionID)
+		}
+		if err := s.store.ArchiveSession(ctx, params.SessionID, archived); err != nil {
+			return nil, err
+		}
+		return map[string]bool{"ok": true}, nil
+
+	case protocol.MethodSessionFork:
+		var params SessionForkParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		return s.orch.ForkSession(ctx, params.SessionID, params.WorktreeID, params.Title)
+
+	case protocol.MethodSessionSetModel:
+		var params SessionSetModelParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		return s.orch.SetModel(ctx, params.SessionID, params.Model)
+
+	case protocol.MethodSessionSetAccessMode:
+		var params SessionSetAccessModeParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		return s.orch.SetAccessMode(ctx, params.SessionID, params.AccessMode)
+
+	case protocol.MethodTurnStart:
+		var params StartTurnRPCParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		turnID, err := s.orch.StartTurn(ctx, params.StartTurnParams, params.ClientMsgID)
+		if err != nil {
+			return nil, err
+		}
+		return StartTurnRPCResult{
+			TurnID:      turnID,
+			SessionID:   params.SessionID,
+			ClientMsgID: params.ClientMsgID,
+		}, nil
+
+	case protocol.MethodTurnSteer:
+		var params SteerTurnRPCParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		turnID, err := s.orch.SteerTurn(ctx, params.SteerTurnParams, params.ClientMsgID)
+		if err != nil {
+			return nil, err
+		}
+		return SteerTurnRPCResult{
+			TurnID:      turnID,
+			SessionID:   params.SessionID,
+			ClientMsgID: params.ClientMsgID,
+		}, nil
+
+	case protocol.MethodTurnCancel:
+		var params CancelTurnParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		if err := s.orch.CancelTurn(ctx, params.SessionID, params.TurnID); err != nil {
+			return nil, err
+		}
+		return map[string]bool{"ok": true}, nil
+
+	case protocol.MethodTurnSubmitAnnotations:
+		var params SubmitAnnotationsRPCParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		turnID, mode, err := s.orch.SubmitAnnotations(ctx, params.SubmitAnnotationsParams, params.ClientMsgID)
+		if err != nil {
+			return nil, err
+		}
+		return SubmitAnnotationsRPCResult{
+			TurnID:    turnID,
+			SessionID: params.SessionID,
+			Mode:      mode,
+		}, nil
+
+	case protocol.MethodApprovalList:
+		var params ApprovalListParams
+		if err := decodeParams(rawParams, &params, false); err != nil {
+			return nil, err
+		}
+		return s.approvals.ListPending(params.SessionID), nil
+
+	case protocol.MethodApprovalRespond:
+		var params protocol.RespondApprovalParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		return s.approvals.Resolve(ctx, params)
+
+	case protocol.MethodEventsSubscribe:
+		var params protocol.SubscribeEventsParams
+		if err := decodeParams(rawParams, &params, false); err != nil {
+			return nil, err
+		}
+		return conn.subscribeEvents(ctx, params)
+
+	case protocol.MethodEventsReplay:
+		var params protocol.ReplayEventsParams
+		if err := decodeParams(rawParams, &params, false); err != nil {
+			return nil, err
+		}
+		return s.store.ReplayEvents(ctx, params)
+
+	case protocol.MethodPTYOpen:
+		var params protocol.PTYOpenParams
+		if err := decodeParams(rawParams, &params, false); err != nil {
+			return nil, err
+		}
+		return s.handlePTYOpen(ctx, params)
+
+	case protocol.MethodPTYResize:
+		var params protocol.PTYResizeParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		if err := s.ptyMgr.Resize(params.PTYID, params.Cols, params.Rows); err != nil {
+			return nil, err
+		}
+		return map[string]bool{"ok": true}, nil
+
+	case protocol.MethodPTYClose:
+		var params PTYCloseParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(params.PTYID) == "" {
+			return nil, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "pty_id is required", nil)
+		}
+		if err := s.ptyMgr.Close(params.PTYID); err != nil {
+			return nil, err
+		}
+		return map[string]bool{"ok": true}, nil
+
+	default:
+		return nil, protocol.NewRPCError(
+			protocol.CodeMethodNotFound,
+			protocol.ErrMethodNotFound,
+			fmt.Sprintf("unknown RPC method %q", method),
+			map[string]any{"method": method},
+		)
+	}
+}
+
+func (s *Server) handleProjectOpen(ctx context.Context, params ProjectOpenParams) (ProjectOpenResult, error) {
+	repoRoot, defaultBranch, err := s.worktreeMgr.DetectRepo(ctx, params.Path)
+	if err != nil {
+		return ProjectOpenResult{}, err
+	}
+
+	projID := deterministicProjectID(repoRoot)
+	var createdAt time.Time
+	existingList, err := s.store.ListProjects(ctx)
+	if err == nil {
+		for _, p := range existingList {
+			if normalizeComparePath(p.RootPath) == normalizeComparePath(repoRoot) {
+				projID = p.ID
+				createdAt = p.CreatedAt
+				break
+			}
+		}
+	}
+
+	now := time.Now().UTC()
+	if createdAt.IsZero() {
+		createdAt = now
+	}
+	name := strings.TrimSpace(params.Name)
+	if name == "" {
+		name = filepath.Base(repoRoot)
+	}
+
+	proj := protocol.Project{
+		ID:            projID,
+		HostID:        s.hostID,
+		Name:          name,
+		RootPath:      repoRoot,
+		DefaultBranch: defaultBranch,
+		CreatedAt:     createdAt,
+		UpdatedAt:     now,
+	}
+	if err := s.store.UpsertProject(ctx, proj); err != nil {
+		return ProjectOpenResult{}, err
+	}
+
+	discovered, err := s.worktreeMgr.List(ctx, repoRoot)
+	if err != nil {
+		return ProjectOpenResult{}, err
+	}
+	for i := range discovered {
+		discovered[i].ProjectID = proj.ID
+		if !discovered[i].IsMain && discovered[i].BaseBranch == "" {
+			discovered[i].BaseBranch = defaultBranch
+		}
+		if err := s.store.UpsertWorktree(ctx, discovered[i]); err != nil {
+			return ProjectOpenResult{}, err
+		}
+	}
+
+	return ProjectOpenResult{
+		Project:   proj,
+		Worktrees: discovered,
+	}, nil
+}
+
+func (s *Server) handleProjectRemove(ctx context.Context, projectID string) (any, error) {
+	proj, err := s.store.GetProject(ctx, strings.TrimSpace(projectID))
+	if err != nil {
+		return nil, err
+	}
+	wts, _ := s.store.ListWorktrees(ctx, proj.ID)
+	for _, wt := range wts {
+		_ = s.orch.CloseSessionsInWorktree(ctx, wt.Path)
+		_ = s.ptyMgr.CloseByPathPrefix(wt.Path)
+	}
+	_ = s.orch.CloseSessionsInWorktree(ctx, proj.RootPath)
+	_ = s.ptyMgr.CloseByPathPrefix(proj.RootPath)
+
+	if err := s.store.DeleteProject(ctx, proj.ID); err != nil {
+		return nil, err
+	}
+	return map[string]bool{"ok": true}, nil
+}
+
+func (s *Server) handleWorktreeList(ctx context.Context, projectID string) ([]protocol.WorktreeInfo, error) {
+	proj, err := s.store.GetProject(ctx, strings.TrimSpace(projectID))
+	if err != nil {
+		return nil, err
+	}
+	liveList, err := s.worktreeMgr.List(ctx, proj.RootPath)
+	if err != nil {
+		return s.store.ListWorktrees(ctx, proj.ID)
+	}
+	liveIDs := make(map[string]struct{}, len(liveList))
+	for i := range liveList {
+		liveList[i].ProjectID = proj.ID
+		if !liveList[i].IsMain && liveList[i].BaseBranch == "" {
+			liveList[i].BaseBranch = proj.DefaultBranch
+		}
+		liveIDs[liveList[i].ID] = struct{}{}
+		_ = s.store.UpsertWorktree(ctx, liveList[i])
+	}
+	stored, err := s.store.ListWorktrees(ctx, proj.ID)
+	if err == nil {
+		for _, st := range stored {
+			if _, ok := liveIDs[st.ID]; !ok {
+				_ = s.store.DeleteWorktree(ctx, st.ID)
+			}
+		}
+	}
+	return s.store.ListWorktrees(ctx, proj.ID)
+}
+
+func (s *Server) handleWorktreeCreate(ctx context.Context, params WorktreeCreateParams) (protocol.WorktreeInfo, error) {
+	proj, err := s.store.GetProject(ctx, strings.TrimSpace(params.ProjectID))
+	if err != nil {
+		return protocol.WorktreeInfo{}, err
+	}
+	branch := strings.TrimSpace(params.Branch)
+	if branch == "" {
+		return protocol.WorktreeInfo{}, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "branch is required", nil)
+	}
+
+	wtDir := strings.TrimSpace(params.WorktreeDir)
+	if wtDir == "" {
+		wtDir = strings.TrimSpace(params.Path)
+	}
+	if wtDir == "" {
+		dirLeaf := strings.TrimSpace(params.Name)
+		if dirLeaf == "" {
+			dirLeaf = sanitizeWorktreeDirName(branch)
+		}
+		wtDir = filepath.Join(s.homeDir, "worktrees", sanitizeWorktreeDirName(proj.Name)+"-"+proj.ID[len(proj.ID)-6:], dirLeaf)
+	}
+
+	baseRef := strings.TrimSpace(params.BaseRef)
+	if baseRef == "" {
+		baseRef = strings.TrimSpace(params.BaseBranch)
+	}
+
+	wt, err := s.worktreeMgr.Create(ctx, worktree.CreateOptions{
+		RepoRoot:    proj.RootPath,
+		WorktreeDir: wtDir,
+		Branch:      branch,
+		BaseRef:     baseRef,
+	})
+	if err != nil {
+		return protocol.WorktreeInfo{}, err
+	}
+	wt.ProjectID = proj.ID
+	if params.Name != "" {
+		wt.Name = strings.TrimSpace(params.Name)
+	}
+	if err := s.store.UpsertWorktree(ctx, wt); err != nil {
+		return protocol.WorktreeInfo{}, err
+	}
+	return wt, nil
+}
+
+func (s *Server) handleWorktreeDiff(ctx context.Context, params WorktreeDiffParams) (protocol.DiffUpdatedPayload, error) {
+	wtID, wtPath, err := s.resolveWorktreeTarget(ctx, params.WorktreeID, params.Path)
+	if err != nil {
+		return protocol.DiffUpdatedPayload{}, err
+	}
+	diff, err := s.worktreeMgr.Diff(ctx, wtPath)
+	if err != nil {
+		return protocol.DiffUpdatedPayload{}, err
+	}
+	if wtID != "" {
+		diff.WorktreeID = wtID
+	}
+	return diff, nil
+}
+
+func (s *Server) handleWorktreeHunk(ctx context.Context, params WorktreeHunkParams, reverse bool) (protocol.DiffUpdatedPayload, error) {
+	wtID, wtPath, err := s.resolveWorktreeTarget(ctx, params.WorktreeID, params.Path)
+	if err != nil {
+		return protocol.DiffUpdatedPayload{}, err
+	}
+	if err := s.worktreeMgr.ApplyPatchHunk(ctx, wtPath, params.Patch, reverse); err != nil {
+		return protocol.DiffUpdatedPayload{}, err
+	}
+	diff, err := s.worktreeMgr.Diff(ctx, wtPath)
+	if err != nil {
+		return protocol.DiffUpdatedPayload{}, err
+	}
+	if wtID != "" {
+		diff.WorktreeID = wtID
+		if wt, getErr := s.store.GetWorktree(ctx, wtID); getErr == nil {
+			wt.Additions = diff.TotalAdditions
+			wt.Deletions = diff.TotalDeletions
+			wt.ChangedFiles = len(diff.Files)
+			wt.Dirty = diff.Patch != "" || len(diff.Files) > 0
+			wt.UpdatedAt = time.Now().UTC()
+			_ = s.store.UpsertWorktree(ctx, wt)
+		}
+		s.orch.NotifyWorktreeMutated(ctx, wtID, diff)
+	}
+	return diff, nil
+}
+
+func (s *Server) handleWorktreeMerge(ctx context.Context, params WorktreeMergeParams) (any, error) {
+	var repoRoot, sourceBranch, targetBranch, projID string
+	sourceBranch = strings.TrimSpace(params.SourceBranch)
+	targetBranch = strings.TrimSpace(params.TargetBranch)
+	projID = strings.TrimSpace(params.ProjectID)
+
+	if strings.TrimSpace(params.WorktreeID) != "" {
+		wt, err := s.store.GetWorktree(ctx, params.WorktreeID)
+		if err != nil {
+			return nil, err
+		}
+		if projID == "" {
+			projID = wt.ProjectID
+		}
+		if sourceBranch == "" {
+			sourceBranch = wt.Branch
+		}
+		if targetBranch == "" && wt.BaseBranch != "" {
+			targetBranch = wt.BaseBranch
+		}
+	}
+	if projID == "" {
+		return nil, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "project_id or worktree_id is required", nil)
+	}
+	proj, err := s.store.GetProject(ctx, projID)
+	if err != nil {
+		return nil, err
+	}
+	repoRoot = proj.RootPath
+	if targetBranch == "" {
+		targetBranch = proj.DefaultBranch
+	}
+
+	if err := s.worktreeMgr.MergeLinear(ctx, worktree.MergeOptions{
+		RepoRoot:      repoRoot,
+		SourceBranch:  sourceBranch,
+		TargetBranch:  targetBranch,
+		Strategy:      worktree.MergeStrategy(strings.TrimSpace(params.Strategy)),
+		CommitMessage: params.CommitMessage,
+	}); err != nil {
+		return nil, err
+	}
+
+	_, _ = s.handleWorktreeList(ctx, proj.ID)
+	return map[string]any{
+		"merged":        true,
+		"source_branch": sourceBranch,
+		"target_branch": targetBranch,
+		"strategy":      params.Strategy,
+	}, nil
+}
+
+func (s *Server) handleWorktreeRemove(ctx context.Context, params WorktreeRemoveParams) (any, error) {
+	var projID, wtID, wtPath string
+	projID = strings.TrimSpace(params.ProjectID)
+	wtID = strings.TrimSpace(params.WorktreeID)
+	wtPath = strings.TrimSpace(params.Path)
+
+	if wtID != "" {
+		wt, err := s.store.GetWorktree(ctx, wtID)
+		if err != nil {
+			return nil, err
+		}
+		if projID == "" {
+			projID = wt.ProjectID
+		}
+		if wtPath == "" {
+			wtPath = wt.Path
+		}
+	}
+	if projID == "" {
+		return nil, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "project_id or worktree_id is required", nil)
+	}
+	proj, err := s.store.GetProject(ctx, projID)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := s.worktreeMgr.Remove(ctx, proj.RootPath, wtPath, params.DeleteBranch); err != nil {
+		return nil, err
+	}
+	if wtID != "" {
+		_ = s.store.DeleteWorktree(ctx, wtID)
+	}
+	return map[string]bool{"ok": true}, nil
+}
+
+func (s *Server) handlePTYOpen(ctx context.Context, params protocol.PTYOpenParams) (protocol.PTYOpenResult, error) {
+	if strings.TrimSpace(params.Cwd) == "" {
+		if strings.TrimSpace(params.WorktreeID) != "" {
+			wt, err := s.store.GetWorktree(ctx, params.WorktreeID)
+			if err != nil {
+				return protocol.PTYOpenResult{}, err
+			}
+			params.Cwd = wt.Path
+		} else if strings.TrimSpace(params.ProjectID) != "" {
+			proj, err := s.store.GetProject(ctx, params.ProjectID)
+			if err != nil {
+				return protocol.PTYOpenResult{}, err
+			}
+			params.Cwd = proj.RootPath
+		}
+	}
+
+	sess, err := s.ptyMgr.Open(ctx, params)
+	if err != nil {
+		return protocol.PTYOpenResult{}, err
+	}
+	s.watchPTYExit(sess)
+
+	return protocol.PTYOpenResult{
+		PTYID:  sess.ID(),
+		WSPath: "/ws/pty/" + sess.ID(),
+	}, nil
+}
+
+func (s *Server) resolveWorktreeTarget(ctx context.Context, worktreeID, rawPath string) (string, string, error) {
+	if strings.TrimSpace(worktreeID) != "" {
+		wt, err := s.store.GetWorktree(ctx, strings.TrimSpace(worktreeID))
+		if err != nil {
+			return "", "", err
+		}
+		return wt.ID, wt.Path, nil
+	}
+	if strings.TrimSpace(rawPath) != "" {
+		return "", strings.TrimSpace(rawPath), nil
+	}
+	return "", "", protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "worktree_id or path is required", nil)
+}
+
+func decodeParams(raw json.RawMessage, dst any, required bool) error {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		if required {
+			return protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "method requires non-empty params object", nil)
+		}
+		return nil
+	}
+	if err := json.Unmarshal(trimmed, dst); err != nil {
+		return protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, fmt.Sprintf("invalid params: %v", err), nil)
+	}
+	return nil
+}
+
+func derefID(id *protocol.ID) protocol.ID {
+	if id == nil {
+		return protocol.ID{}
+	}
+	return *id
+}
+
+func asRPCError(err error) *protocol.RPCError {
+	var rpcErr *protocol.RPCError
+	if errors.As(err, &rpcErr) && rpcErr != nil {
+		return rpcErr
+	}
+	return protocol.NewRPCError(protocol.CodeInternalError, protocol.ErrInternal, err.Error(), nil)
+}
+
+func deterministicProjectID(repoRoot string) string {
+	norm := normalizeComparePath(repoRoot)
+	sum := sha256.Sum256([]byte(norm))
+	return "proj_" + hex.EncodeToString(sum[:8])
+}
+
+func sanitizeWorktreeDirName(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('-')
+		}
+	}
+	out := strings.Trim(b.String(), "-")
+	if out == "" {
+		return "wt"
+	}
+	return out
+}

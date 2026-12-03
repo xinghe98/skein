@@ -67,6 +67,12 @@ type SessionHandle interface {
 	Close() error
 }
 
+// ResumeTokenProvider is an optional extension implemented by SessionHandles
+// that negotiate a persistent upstream thread/session identifier during StartSession.
+type ResumeTokenProvider interface {
+	ResumeToken() string
+}
+
 // Driver probes availability and spawns isolated SessionHandles for a HarnessKind.
 type Driver interface {
 	Kind() protocol.HarnessKind
