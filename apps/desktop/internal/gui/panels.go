@@ -589,12 +589,6 @@ func (app *App) renderStatusBar(c *ui.Context, spec ThemeSpec) {
 					Background(pillColor).
 					Padding(2, 7).
 					Radius(4)
-				ui.Text(c, string(app.vim.Preset())).
-					FontSize(10).
-					TextColor(t.Text).
-					Background(t.Surface).
-					Padding(2, 7).
-					Radius(4)
 				ui.Text(c, string(app.vim.Context())).
 					FontSize(10).
 					TextColor(t.Accent).
@@ -618,11 +612,6 @@ func (app *App) renderStatusBar(c *ui.Context, spec ThemeSpec) {
 							TextColor(spec.BadgeAddition)
 					}
 				}
-				if hs, ok := app.activeHostState(); ok && (winW <= 0 || winW >= 1040) {
-					ui.Text(c, m.StatusPhaseLabel(hs.Host.Name, app.localizedPhase(hs.Phase))).
-						FontSize(10).
-						TextColor(t.TextMuted)
-				}
 				ui.Spacer(c)
 				if app.vim.PendingCount() > 0 {
 					ui.Text(c, fmt.Sprintf("%d", app.vim.PendingCount())).
@@ -630,15 +619,11 @@ func (app *App) renderStatusBar(c *ui.Context, spec ThemeSpec) {
 						Bold().
 						TextColor(t.Accent)
 				}
-				ui.Text(c, app.effectiveLocale()).
-					FontSize(10).
-					TextColor(t.TextMuted).
-					Background(t.Surface).
-					Padding(2, 6).
-					Radius(4)
-				ui.Text(c, m.StatusBarRight(spec.Name)).
-					FontSize(10).
-					TextColor(t.TextMuted)
+				if hs, ok := app.activeHostState(); ok && (winW <= 0 || winW >= 920) {
+					ui.Text(c, m.StatusPhaseLabel(hs.Host.Name, app.localizedPhase(hs.Phase))).
+						FontSize(10).
+						TextColor(t.TextMuted)
+				}
 			})
 		return
 	}
@@ -660,15 +645,23 @@ func (app *App) renderStatusBar(c *ui.Context, spec ThemeSpec) {
 				Background(pillColor).
 				Padding(1, 6).
 				Radius(3)
-			ui.Text(c, m.StatusBarLeft(string(app.vim.Preset()), string(app.vim.Context()))).
+			ui.Text(c, m.StatusBarLeft(string(app.vim.Context()))).
 				FontSize(11).
 				SingleLine().
 				TruncateMiddle().
 				MinWidth(0).
 				TextColor(t.TextMuted)
+			if app.vim.PendingCount() > 0 {
+				ui.Text(c, fmt.Sprintf("%d", app.vim.PendingCount())).
+					FontSize(10).
+					Bold().
+					TextColor(t.Accent)
+			}
 			ui.Spacer(c)
-			ui.Text(c, m.StatusBarRight(spec.Name)).
-				FontSize(11).
-				TextColor(t.TextMuted)
+			if hs, ok := app.activeHostState(); ok {
+				ui.Text(c, m.StatusPhaseLabel(hs.Host.Name, app.localizedPhase(hs.Phase))).
+					FontSize(11).
+					TextColor(t.TextMuted)
+			}
 		})
 }

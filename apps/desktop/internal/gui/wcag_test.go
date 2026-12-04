@@ -48,6 +48,16 @@ func TestBuiltinThemesMeetWCAGAAAndQRContrast(t *testing.T) {
 			{"BadgeAddition/SurfaceDiff", spec.BadgeAddition, u.Surface},
 			{"BadgeAddition/HeaderBg", spec.BadgeAddition, spec.HeaderBg},
 			{"PrimaryButton", gui.ContrastInk(u.Accent), u.Accent},
+			// Redesigned Settings & Open Project Modal contrast pairs (WCAG 2.1 AA >= 4.5:1)
+			{"SettingsNavActive/Text", u.Text, u.SurfaceHover},
+			{"SettingsNavActive/AccentIcon", u.Accent, u.SurfaceHover},
+			{"SettingsNavInactive/TextMuted", u.TextMuted, spec.SidebarBg},
+			{"SettingsThemeTileSelected/Text", u.Text, u.SurfaceHover},
+			{"SettingsThemeTileSelected/Check", u.Accent, u.SurfaceHover},
+			{"SettingsBrokenConfigNotice/Text", u.Text, gui.BlendOver(spec.BadgeWarning.Alpha(0.14), u.Background)},
+			{"ProjectModalCloseBtn/Rest", u.TextMuted, spec.ComposerBg},
+			{"ProjectModalCloseBtn/Hover", u.Text, u.SurfaceHover},
+			{"ProjectModalError/Text", spec.BadgeDeletion, gui.BlendOver(spec.BadgeDeletion.Alpha(0.10), spec.ComposerBg)},
 		}
 
 		for _, chk := range checks {

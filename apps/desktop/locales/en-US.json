@@ -12,14 +12,8 @@
     }
   },
   "sidebarNewThread": "New thread",
-  "sidebarRemoteHosts": "{count, plural, =0 {Remote Hosts (0)} one {Remote Hosts (#)} other {Remote Hosts (#)}}",
-  "@sidebarRemoteHosts": {
-    "placeholders": {
-      "count": { "type": "int" }
-    }
-  },
-  "sidebarZeroTelemetry": "0Tel",
-  "sidebarSettings": "Settings · ~/.skein",
+  "sidebarOpenProject": "Open project",
+  "sidebarSettings": "Settings",
   "headerCommitSummary": "+{additions} -{deletions} Commit",
   "@headerCommitSummary": {
     "placeholders": {
@@ -36,25 +30,6 @@
   "headerToggleSidebar": "Toggle sidebar",
   "headerToggleTerminal": "Toggle terminal drawer",
   "headerToggleRightPanel": "Toggle review panel",
-  "headerThemeCycle": "Theme: {theme}",
-  "@headerThemeCycle": {
-    "placeholders": {
-      "theme": { "type": "String" }
-    }
-  },
-  "headerLocaleSwitch": "Lang: {locale}",
-  "@headerLocaleSwitch": {
-    "placeholders": {
-      "locale": { "type": "String" }
-    }
-  },
-  "headerPresetSwitch": "Preset: {preset}",
-  "@headerPresetSwitch": {
-    "placeholders": {
-      "preset": { "type": "String" }
-    }
-  },
-  "headerCompactMore": "Options",
   "commitPopoverTitle": "Linear Merge ({branch} → main)",
   "@commitPopoverTitle": {
     "placeholders": {
@@ -120,10 +95,9 @@
     }
   },
   "composerPlaceholder": "Ask Agent, attach @files, or steer active turn… (Enter to send, Shift+Enter for newline)",
-  "composerPlaceholderNormal": "NORMAL mode ({preset}) — press {insertKey} to enter INSERT, {navKeys} to navigate",
+  "composerPlaceholderNormal": "NORMAL mode — press {insertKey} to enter INSERT, {navKeys} to navigate",
   "@composerPlaceholderNormal": {
     "placeholders": {
-      "preset": { "type": "String" },
       "insertKey": { "type": "String" },
       "navKeys": { "type": "String" }
     }
@@ -133,13 +107,12 @@
   "composerAccessAsk": "Ask",
   "composerAccessAutoEdit": "Auto-Edit",
   "composerAccessPlan": "Plan",
-  "branchToolbarContext": "{host} · {worktree} · {branch} · IME:{ime}",
+  "branchToolbarContext": "{host} · {worktree} · {branch}",
   "@branchToolbarContext": {
     "placeholders": {
       "host": { "type": "String" },
       "worktree": { "type": "String" },
-      "branch": { "type": "String" },
-      "ime": { "type": "String" }
+      "branch": { "type": "String" }
     }
   },
   "imeOff": "OFF (Modal)",
@@ -185,17 +158,10 @@
       "reason": { "type": "String" }
     }
   },
-  "statusBarLeft": "preset: {preset} · ctx: {context}",
+  "statusBarLeft": "ctx: {context}",
   "@statusBarLeft": {
     "placeholders": {
-      "preset": { "type": "String" },
       "context": { "type": "String" }
-    }
-  },
-  "statusBarRight": "0 Telemetry · Native GPU · {theme}",
-  "@statusBarRight": {
-    "placeholders": {
-      "theme": { "type": "String" }
     }
   },
   "errUnauthorized": "Authentication failed or token expired.",
@@ -292,7 +258,7 @@
   "pickerTabHosts": "Hosts",
   "pickerExecuteAction": "Execute Action",
   "pickerSelectHint": "↵ Select · ↑↓/C-n/p Navigate · Tab Category · Esc Close",
-  "commandBarPlaceholder": "Enter :command or action ID (e.g. :theme Everforest, :hosts, picker.open)…",
+  "commandBarPlaceholder": "Enter :command or action ID (e.g. :settings, :hosts, :theme Everforest, picker.open)…",
   "commandUnknown": "Unknown command: {cmd}",
   "@commandUnknown": {
     "placeholders": {
@@ -312,7 +278,7 @@
       "seq": { "type": "String" }
     }
   },
-  "remoteModalTitle": "Remote Hosts & Zero-Telemetry Pairing",
+  "remoteModalTitle": "Hosts & Pairing",
   "remoteModalClose": "Close",
   "remoteGeneratePairing": "Generate Pairing Code",
   "remoteRegeneratePairing": "Regenerate Pairing Code",
@@ -499,7 +465,7 @@
   "actionDescToggleLocale": "Toggle zh-CN and en-US locales",
   "actionDescTogglePreset": "Toggle qwerty-hjkl and colemak-neui presets",
   "actionDescNewThread": "Create a new thread in active project",
-  "actionDescRemoteHosts": "Open Remote Hosts & Zero-Telemetry Pairing",
+  "actionDescRemoteHosts": "Open Hosts & Pairing",
   "actionDescOpenEditor": "Open active file in configured $EDITOR",
   "actionDescForkSession": "Fork active session thread",
   "actionDescToggleFold": "Toggle thought fold in active timeline message",
@@ -511,5 +477,158 @@
   "actionDescApprovalOnce": "Approve pending request once",
   "actionDescApprovalSession": "Approve for session",
   "actionDescApprovalDeny": "Deny pending request",
-  "actionDescToggleIME": "Toggle per-session composer IME memory"
+  "actionDescToggleIME": "Toggle per-session composer IME memory",
+  "actionDescOpenProject": "Open project modal",
+  "actionDescSettingsOpen": "Open Settings",
+  "actionDescSettingsClose": "Close Settings and return to workspace",
+  "commonCancel": "Cancel",
+  "commonClose": "Close",
+  "diagViewInSettings": "View in Settings",
+  "diagConfigBrokenSaveHint": "config.toml has syntax or validation errors; this change applies to the current session only until fixed.",
+  "projectModalTitle": "Open Project",
+  "projectModalSubtitle": "Choose a local Git repository folder or enter a repository path to get started.",
+  "projectBrowseLocalTitle": "Open from Local Computer",
+  "projectBrowseLocalDesc": "Pick a local Git repository directory using the native folder chooser.",
+  "projectBrowseLocalBtn": "Browse Local Folder…",
+  "projectBrowsingBtn": "Browsing…",
+  "projectTargetHostLabel": "Target Host",
+  "projectRemoteHostBrowseHint": "Local folder browsing is only available for the local host. Enter the remote repository path below.",
+  "projectLocalHostDisconnectedHint": "Local host is not connected. Connect the local daemon or check Hosts & Pairing in Settings.",
+  "projectBrowseUnavailableErr": "System folder chooser is unavailable in this environment. Enter the path manually below.",
+  "projectRecentSection": "Opened Projects",
+  "projectManualPathLabel": "Or enter repository path",
+  "projectManualPathPlaceholder": "Enter Git repository path (e.g. {example})…",
+  "@projectManualPathPlaceholder": {
+    "placeholders": {
+      "example": { "type": "String" }
+    }
+  },
+  "projectErrEmptyPath": "Please choose a folder or enter a repository path.",
+  "projectErrNotDir": "Path does not exist or is not a directory: {path}",
+  "@projectErrNotDir": {
+    "placeholders": {
+      "path": { "type": "String" }
+    }
+  },
+  "projectErrNotGitRepo": "Selected folder is not a valid Git repository. Pick a directory containing .git or run git init first.",
+  "projectOpeningBtn": "Opening…",
+  "emptyLandingTitle": "No project open",
+  "emptyLandingBody": "Open a local Git repository folder to start a session, or open Settings to configure hosts and preferences.",
+  "emptyLandingOpenBtn": "Open Project…",
+  "emptyLandingSettingsBtn": "Open Settings",
+  "bootConnectingTitle": "Connecting to local daemon…",
+  "settingsNavBack": "Back",
+  "settingsSearchPlaceholder": "Filter settings…",
+  "settingsSearchEmpty": "No settings matching \"{query}\".",
+  "@settingsSearchEmpty": {
+    "placeholders": {
+      "query": { "type": "String" }
+    }
+  },
+  "settingsSearchClear": "Clear",
+  "settingsSearchResultsTitle": "Search Results",
+  "settingsSearchResultsSubtitle": "Showing matching settings across all sections for \"{query}\".",
+  "@settingsSearchResultsSubtitle": {
+    "placeholders": {
+      "query": { "type": "String" }
+    }
+  },
+  "settingsGroupPersonal": "Personal",
+  "settingsGroupWorkspace": "Workspace & Devices",
+  "settingsGroupSystem": "System",
+  "settingsPageGeneral": "General",
+  "settingsPageGeneralDesc": "Manage display language, external editor command, and workspace layout defaults.",
+  "settingsPageAppearance": "Appearance",
+  "settingsPageAppearanceDesc": "Choose built-in or custom themes and configure window chrome elements.",
+  "settingsPageShortcuts": "Shortcuts & Input",
+  "settingsPageShortcutsDesc": "Configure modal keymap presets, key matching, input method policy, and declarative config files.",
+  "settingsPageProjects": "Projects",
+  "settingsPageProjectsDesc": "Manage opened repositories across local and connected hosts.",
+  "settingsPageHosts": "Hosts & Pairing",
+  "settingsPageHostsDesc": "Connect to remote daemons, pin host keys, and pair mobile clients via QR code.",
+  "settingsPageAbout": "About",
+  "settingsPageAboutDesc": "Application version, protocol schema, and local runtime environment.",
+  "settingsSecLanguage": "Language & Region",
+  "settingsSecLanguageHint": "Changes apply immediately and are persisted to config.toml.",
+  "settingsRowLanguage": "Display Language",
+  "settingsRowLanguageDesc": "Select the UI language or follow the operating system locale.",
+  "settingsLangAuto": "Auto",
+  "settingsLangEn": "English",
+  "settingsLangZh": "简体中文",
+  "settingsSecExternalTools": "External Tools & Layout",
+  "settingsRowEditorPreset": "Default External Editor",
+  "settingsRowEditorPresetDesc": "Used when opening active diff files or worktrees from the workspace header.",
+  "settingsRowEditorCmd": "Editor Command Template",
+  "settingsRowEditorCmdDesc": "Supports '{'file'}' and '{'line'}' placeholders; leave plain binary name for automatic flags.",
+  "settingsEditorApply": "Save",
+  "settingsRowResetLayout": "Workspace Pane Sizes",
+  "settingsRowResetLayoutDesc": "Restore sidebar, review panel, and terminal drawer sizes to defaults.",
+  "settingsResetLayoutBtn": "Reset Layout",
+  "settingsSecTheme": "Theme",
+  "settingsSecThemeHint": "All built-in themes meet WCAG 2.1 AA contrast guidelines.",
+  "settingsRowCustomThemes": "Custom Themes",
+  "settingsRowCustomThemesDesc": "Loaded from ~/.skein/themes/*.toml.",
+  "settingsCustomThemesNone": "No custom themes found",
+  "settingsRescanThemesBtn": "Rescan",
+  "settingsSecChrome": "Window Chrome",
+  "settingsRowStatusbar": "Status Bar Style",
+  "settingsRowStatusbarDesc": "Switch between compact Minimal, multi-segment Lualine, or Hidden.",
+  "settingsStatusbarMinimal": "Minimal",
+  "settingsStatusbarLualine": "Lualine",
+  "settingsStatusbarHidden": "Hidden",
+  "settingsRowTabline": "Numbered Tabline",
+  "settingsRowTablineDesc": "Display numbered session tabs along the top of the workspace.",
+  "settingsSecKeymap": "Modal Keymap",
+  "settingsRowPreset": "Keymap Preset",
+  "settingsRowPresetDesc": "Switch navigation and insert bindings between QWERTY (hjkl) and Colemak (neui).",
+  "settingsRowMatchMode": "Key Match Mode",
+  "settingsRowMatchModeDesc": "Logical matches OS layout characters; Physical matches hardware scan codes.",
+  "settingsMatchLogical": "Logical",
+  "settingsMatchPhysical": "Physical",
+  "settingsRowSubmitKey": "Composer Submit",
+  "settingsRowSubmitKeyDesc": "Enter submits prompt, Shift+Enter inserts a newline (overridable in keymap.toml).",
+  "settingsSubmitKeyValue": "Enter / Shift+Enter",
+  "settingsSecIME": "Input Method (IME)",
+  "settingsRowIMEMode": "IME Memory Policy",
+  "settingsRowIMEModeDesc": "Controls how CJK input method state behaves across sessions and NORMAL mode.",
+  "settingsIMERemember": "Remember",
+  "settingsIMEOffOnNormal": "Off on NORMAL",
+  "settingsIMEAlwaysOff": "Always Off",
+  "settingsSecConfig": "Configuration & Diagnostics",
+  "settingsRowHotReload": "Hot-Reload Status",
+  "settingsHotReloadOK": "All config files valid",
+  "settingsHotReloadErrors": "{count, plural, one {# config diagnostic active} other {# config diagnostics active}}",
+  "@settingsHotReloadErrors": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "settingsReloadNowBtn": "Reload Now",
+  "settingsRowConfigFiles": "Declarative Config Files",
+  "settingsRowConfigFilesDesc": "Open configuration files directly in your configured external editor.",
+  "settingsRowDiagnostics": "Active Diagnostics",
+  "settingsProjectsAddBtn": "+ Add Local Project…",
+  "settingsSecOpenedProjects": "Opened Projects",
+  "settingsProjectsEmpty": "No projects are currently open. Add a local Git repository to start.",
+  "settingsProjectNewThreadBtn": "New Thread",
+  "settingsProjectOpenBtn": "Focus",
+  "settingsProjectThreadCount": "{count, plural, =0 {0 threads} one {# thread} other {# threads}}",
+  "@settingsProjectThreadCount": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "settingsSecConfiguredHosts": "Configured Hosts",
+  "settingsSecHostPin": "Add or Update Host Pin",
+  "settingsSecPairing": "Mobile & Remote Pairing",
+  "settingsSecPairedDevices": "Paired Devices",
+  "settingsSecAboutRuntime": "Version & Runtime",
+  "settingsAboutApp": "skein Desktop",
+  "settingsAboutCopyInfo": "Copy Info",
+  "settingsAboutProtocol": "Protocol Schema",
+  "settingsAboutRuntime": "Runtime & Platform",
+  "settingsAboutConfigDir": "Config Directory",
+  "settingsAboutCopyPath": "Copy Path",
+  "settingsAboutHarnesses": "Detected Harnesses",
+  "settingsAboutHarnessesNone": "Connect a daemon to inspect available harnesses"
 }

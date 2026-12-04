@@ -20,7 +20,6 @@ func (app *App) renderChatHeader(c *ui.Context, spec ThemeSpec) {
 	reg := app.vim.Registry()
 	th := app.activeThread()
 	winW, _ := c.Size()
-	compactHeader := winW > 0 && winW < 1180
 	veryNarrow := winW > 0 && winW < 1060
 
 	borderW := float32(1)
@@ -136,40 +135,6 @@ func (app *App) renderChatHeader(c *ui.Context, spec ThemeSpec) {
 				ui.Spacer(c)
 			}
 
-			// Wave 0 hot-switch controls: inline on wide windows, collapsed menu on narrow windows
-			if compactHeader {
-				ui.PopoverMenuButton(c.Key("btn-compact-options"), "⚙ "+m.HeaderCompactMore(), func(menu *ui.Menu) {
-					if menu.Item(m.HeaderThemeCycle(spec.Name)).Chosen() {
-						_ = reg.Execute(vim.ActionCycleTheme, nil)
-					}
-					if menu.Item(m.HeaderLocaleSwitch(app.effectiveLocale())).Chosen() {
-						_ = reg.Execute(vim.ActionToggleLocale, nil)
-					}
-					if menu.Item(m.HeaderPresetSwitch(string(app.vim.Preset()))).Chosen() {
-						_ = reg.Execute(vim.ActionTogglePreset, nil)
-					}
-				}).KeepFocus().Padding(4, 8)
-			} else {
-				if ui.Button(c.Key("btn-cycle-theme"), m.HeaderThemeCycle(spec.Name)).
-					KeepFocus().
-					Padding(4, 8).
-					Clicked() {
-					_ = reg.Execute(vim.ActionCycleTheme, nil)
-				}
-				if ui.Button(c.Key("btn-toggle-locale"), m.HeaderLocaleSwitch(app.effectiveLocale())).
-					KeepFocus().
-					Padding(4, 8).
-					Clicked() {
-					_ = reg.Execute(vim.ActionToggleLocale, nil)
-				}
-				if ui.Button(c.Key("btn-toggle-preset"), m.HeaderPresetSwitch(string(app.vim.Preset()))).
-					KeepFocus().
-					Padding(4, 8).
-					Clicked() {
-					_ = reg.Execute(vim.ActionTogglePreset, nil)
-				}
-			}
-
 			if th != nil && (th.Additions > 0 || th.Deletions > 0 || app.mergeConflict != nil || app.commitPopoverOpen || (th.BranchName != "" && th.BranchName != "main")) {
 				commitBtn := ui.Button(c.Key("btn-commit-summary"), m.HeaderCommitSummary(th.Additions, th.Deletions)).
 					KeepFocus().
@@ -180,27 +145,29 @@ func (app *App) renderChatHeader(c *ui.Context, spec ThemeSpec) {
 				app.renderCommitPopover(c, spec, commitBtn, th)
 			}
 
-			if ui.Button(c.Key("btn-open-editor"), app.EditorDisplayName()).
-				Label(m.HeaderOpenEditor(app.EditorDisplayName())).
-				KeepFocus().
-				Padding(4, 8).
-				Clicked() {
-				_ = reg.Execute(actionOpenInEditor, nil)
-			}
+			if th != nil {
+				if ui.Button(c.Key("btn-open-editor"), app.EditorDisplayName()).
+					Label(m.HeaderOpenEditor(app.EditorDisplayName())).
+					KeepFocus().
+					Padding(4, 8).
+					Clicked() {
+					_ = reg.Execute(actionOpenInEditor, nil)
+				}
 
-			if ui.Button(c.Key("btn-toggle-terminal"), "⌨").
-				Label(m.HeaderToggleTerminal()).
-				KeepFocus().
-				Padding(4, 8).
-				Clicked() {
-				_ = reg.Execute(vim.ActionToggleTerminal, nil)
-			}
-			if ui.Button(c.Key("btn-toggle-right"), "◨").
-				Label(m.HeaderToggleRightPanel()).
-				KeepFocus().
-				Padding(4, 8).
-				Clicked() {
-				_ = reg.Execute(vim.ActionToggleRightPanel, nil)
+				if ui.Button(c.Key("btn-toggle-terminal"), "⌨").
+					Label(m.HeaderToggleTerminal()).
+					KeepFocus().
+					Padding(4, 8).
+					Clicked() {
+					_ = reg.Execute(vim.ActionToggleTerminal, nil)
+				}
+				if ui.Button(c.Key("btn-toggle-right"), "◨").
+					Label(m.HeaderToggleRightPanel()).
+					KeepFocus().
+					Padding(4, 8).
+					Clicked() {
+					_ = reg.Execute(vim.ActionToggleRightPanel, nil)
+				}
 			}
 		})
 }
@@ -383,51 +350,9 @@ func (app *App) renderChatPane(c *ui.Context, spec ThemeSpec) {
 			app.renderTimelineMessage(c, spec, th, i, msgs[i])
 		}).Role(ui.RoleLog).Grow(1).FillWidth().Padding(18, 24).Gap(16).Children(func() {
 			if len(msgs) == 0 {
-				if app.usingLivePool && len(app.projects) == 0 && th == nil {
-					hostLabel := "local"
-					if hs, ok := app.activeHostState(); ok && hs.Host.Name != "" {
-						hostLabel = hs.Host.Name
-					}
-					ui.Column(c.Key("empty-workspace-card")).
-						Width(440).
-						MaxWidthPercent(94).
-						Margin(ui.Auto).
-						Padding(16).
-						Gap(10).
-						Background(t.Surface).
-						Border(1, t.Border).
-						Radius(10).
-						Children(func() {
-							ui.Text(c, m.EmptyWorkspaceTitle(hostLabel)).FontSize(14).Bold()
-							ui.TextInput(c.Key("empty-open-project-input"), &app.openProjDraft).
-								Bind(&app.openProjHandle).
-								Placeholder(m.EmptyWorkspacePlaceholder()).
-								Label(m.EmptyWorkspacePlaceholder()).
-								FillWidth().
-								OnTextKey(func(k ui.TextKey) bool {
-									if k.Key == ui.KeyEscape && k.Mods == 0 {
-										app.returnToNormalFocus(vim.CtxChat)
-										return true
-									}
-									if k.Key == ui.KeyEnter && k.Mods == 0 {
-										app.openProjDraft = k.Text()
-										app.openProjectPath(app.openProjDraft)
-										return true
-									}
-									return false
-								})
-							if ui.PrimaryButton(c.Key("btn-open-project"), m.EmptyWorkspaceOpenProject()).
-								Disabled(strings.TrimSpace(app.openProjDraft) == "" || app.openProjInFlight).
-								Padding(5, 12).
-								Clicked() {
-								app.openProjectPath(app.openProjDraft)
-							}
-						})
-				} else {
-					ui.Text(c, m.TimelineEmptyHint(app.vim.InsertHintKey())).
-						TextColor(t.TextMuted).
-						Margin(ui.Auto)
-				}
+				ui.Text(c, m.TimelineEmptyHint(app.vim.InsertHintKey())).
+					TextColor(t.TextMuted).
+					Margin(ui.Auto)
 			}
 		})
 		if listEl.PressedInside() && (app.vim.Mode() == vim.ModeTerminal || app.vim.Mode() == vim.ModePicker || app.vim.Mode() == vim.ModeDiffNote || app.vim.Mode() == vim.ModeCommand) {
@@ -798,7 +723,6 @@ func (app *App) renderFloatingComposer(c *ui.Context, spec ThemeSpec, th *thread
 	placeholder := m.ComposerPlaceholder()
 	if !isInsert {
 		placeholder = m.ComposerPlaceholderNormal(
-			string(app.vim.Preset()),
 			app.vim.InsertHintKey(),
 			app.vim.NavHintKeys(),
 		)
@@ -921,23 +845,15 @@ func (app *App) renderFloatingComposer(c *ui.Context, spec ThemeSpec, th *thread
 
 			ui.Spacer(c)
 
-			imeLabel := m.ImeCapsuleOff()
-			if app.vim.IsASCIIGuardActive() {
-				imeLabel = m.ImeCapsuleGuard()
-			} else if app.vim.SessionIME(targetID) {
-				imeLabel = m.ImeCapsuleOn()
-			}
-			imeBtn := ui.Button(c.Key("btn-toggle-ime"), imeLabel).
-				KeepFocus().
-				Padding(3, 8)
-			if !app.vim.IsASCIIGuardActive() && app.vim.SessionIME(targetID) {
-				imeBtn.Background(t.Accent.Alpha(0.14)).Border(1, t.Accent.Alpha(0.55))
-			}
-			if imeBtn.Clicked() {
-				_ = reg.Execute(vim.ActionToggleIME, nil)
-				if app.vim.Mode() == vim.ModeInsert {
-					app.composerHandle.Focus(c)
-				}
+			if isInsert && app.vim.IsASCIIGuardActive() {
+				ui.Text(c, m.ImeCapsuleGuard()).
+					Key("ime-ascii-guard-pill").
+					Role(ui.RoleStatus).
+					FontSize(11).
+					TextColor(t.Accent).
+					Background(t.Accent.Alpha(0.14)).
+					Padding(2, 8).
+					Radius(999)
 			}
 
 			syncing := app.isActiveHostSyncing()
@@ -1030,17 +946,7 @@ func (app *App) renderBranchToolbar(c *ui.Context, spec ThemeSpec, th *threadIte
 	if th == nil {
 		return
 	}
-	imeText := m.ImeOff()
-	if app.vim.Mode() == vim.ModeInsert {
-		if app.vim.IsASCIIGuardActive() {
-			imeText = m.ImeCapsuleGuard()
-		} else if app.vim.SessionIME(th.ID) {
-			imeText = m.ImeReady()
-		} else {
-			imeText = m.ImeCapsuleOff()
-		}
-	}
-	fullToolbar := "⬡ " + m.BranchToolbarContext(th.HostCapsule, th.WorktreeName, th.BranchName, imeText)
+	fullToolbar := "⬡ " + m.BranchToolbarContext(th.HostCapsule, th.WorktreeName, th.BranchName)
 	ui.Row(c.Key("branch-toolbar")).
 		FillWidth().
 		Padding(0, 6).

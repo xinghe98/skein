@@ -7,11 +7,13 @@ import (
 )
 
 type projectGroup struct {
-	ID          string
-	HostID      string
-	Name        string
-	HostCapsule string
-	Threads     []*threadItem
+	ID            string
+	HostID        string
+	Name          string
+	HostCapsule   string
+	RootPath      string
+	DefaultBranch string
+	Threads       []*threadItem
 }
 
 type threadItem struct {
@@ -127,7 +129,7 @@ func seedSmokeProjects() ([]*projectGroup, []protocol.DiffFileStat, []protocol.P
 				Done:          true,
 				ShowFilesChip: true,
 				Content: "Completed self-signed **Ed25519** fingerprint pinning and SSH tunnel keepalive:\n\n" +
-					"- Verified peer certificate `SHA-256` digest during TLS handshake (`0` cloud relays, `0` telemetry).\n" +
+					"- Verified peer certificate `SHA-256` digest during TLS handshake (pinned Ed25519 SPKI digest).\n" +
 					"- Added 15s SSH keepalive probes; 3 consecutive timeouts trigger automatic reconnect + `after_seq` cursor replay.\n\n" +
 					"```go\nfunc verifyPinnedCert(expected string) func(tls.ConnectionState) error {\n\treturn func(cs tls.ConnectionState) error {\n\t\tif len(cs.PeerCertificates) == 0 {\n\t\t\treturn errMissingPeerCert\n\t\t}\n\t\tsum := sha256.Sum256(cs.PeerCertificates[0].Raw)\n\t\tif \"sha256:\"+hex.EncodeToString(sum[:]) != expected {\n\t\t\treturn errFingerprintMismatch\n\t\t}\n\t\treturn nil\n\t}\n}\n```",
 			},
@@ -206,25 +208,31 @@ func seedSmokeProjects() ([]*projectGroup, []protocol.DiffFileStat, []protocol.P
 
 	groups := []*projectGroup{
 		{
-			ID:          "proj-skein",
-			HostID:      "host-local",
-			Name:        "skein",
-			HostCapsule: "local",
-			Threads:     []*threadItem{skeinSmoke},
+			ID:            "proj-skein",
+			HostID:        "host-local",
+			Name:          "skein",
+			HostCapsule:   "local",
+			RootPath:      "~/workspace/skein",
+			DefaultBranch: "main",
+			Threads:       []*threadItem{skeinSmoke},
 		},
 		{
-			ID:          "proj-api",
-			HostID:      "host-devbox",
-			Name:        "api-srv",
-			HostCapsule: "devbox·SSH",
-			Threads:     []*threadItem{sshThread},
+			ID:            "proj-api",
+			HostID:        "host-devbox",
+			Name:          "api-srv",
+			HostCapsule:   "devbox·SSH",
+			RootPath:      "/srv/workspace/api-srv",
+			DefaultBranch: "main",
+			Threads:       []*threadItem{sshThread},
 		},
 		{
-			ID:          "proj-trainer",
-			HostID:      "host-lab",
-			Name:        "trainer",
-			HostCapsule: "lab·Relay(E2EE)",
-			Threads:     []*threadItem{agyThread},
+			ID:            "proj-trainer",
+			HostID:        "host-lab",
+			Name:          "trainer",
+			HostCapsule:   "lab·Relay(E2EE)",
+			RootPath:      "/opt/lab/trainer",
+			DefaultBranch: "main",
+			Threads:       []*threadItem{agyThread},
 		},
 	}
 
@@ -355,7 +363,7 @@ func PinnedTLSConfig(expectedFingerprint string) *tls.Config {
 var cannedStreamReplies = []string{
 	"Received! Streaming via **MyGo `ui/markdown`** on Direct3D 11:\n\n" +
 		"```go\n// Zero WebView, zero CGo, language-neutral RPC contract.\nresp, err := protocol.NewResponse(req.ID, handshake)\n```\n\n" +
-		"- Try toggling **`zh-CN` ↔ `en-US`** or **`qwerty-hjkl` ↔ `colemak-neui`** in the header.\n" +
+		"- Try toggling **`zh-CN` ↔ `en-US`** or **`qwerty-hjkl` ↔ `colemak-neui`** in Settings.\n" +
 		"- Press `<Esc>` to enter `NORMAL` mode (`InputMethod(false)`) and navigate threads.",
 	"### Frame Budget & Isolation\n\n" +
 		"| Layer | Package | MyGo Dependency |\n" +

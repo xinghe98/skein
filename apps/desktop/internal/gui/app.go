@@ -6,7 +6,6 @@ package gui
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -32,9 +31,12 @@ const (
 	rightTabFiles = 1
 	rightTabPlan  = 2
 
-	actionRemoteHostsOpen = "remote.hosts_open"
-	actionOpenInEditor    = "editor.open"
-	actionForkSession     = "session.fork"
+	actionRemoteHostsOpen  = "remote.hosts_open"
+	actionOpenInEditor     = "editor.open"
+	actionForkSession      = "session.fork"
+	actionProjectOpenModal = "app.open_project"
+	actionSettingsOpen     = "app.settings_open"
+	actionSettingsClose    = "app.settings_close"
 )
 
 // Options configures an App instance for either a real OS window or headless ui.Tester.
@@ -47,6 +49,7 @@ type Options struct {
 	HomeDir          string
 	AutoConnectLocal bool
 	EditorLauncher   func(bin string, args []string) error
+	DirectoryPicker  DirectoryPickerFunc
 }
 
 // App holds thin presentation state for the T3 Code desktop shell.
@@ -90,8 +93,12 @@ type App struct {
 	pendingSendingNotesDone   bool
 	pendingApprovalDone       bool
 	pendingOpenProjDone       bool
+	pendingOpenProjSucceeded  bool
 	pendingOpenProjClearDraft bool
 	pendingOpenProjErr        string
+	pendingBrowseDirDone      bool
+	pendingBrowseDirPath      string
+	pendingBrowseDirErr       error
 	pendingActionErrs         []string
 	pendingRemoteErr          string
 	pendingHookEvents         []pendingHookEvent
@@ -113,12 +120,30 @@ type App struct {
 	bundleJSONDraft    string
 	bundleInputHandle  ui.Handle
 
-	approvalInFlight bool
-	mergeInFlight    bool
-	sendingNotes     bool
-	openProjDraft    string
-	openProjHandle   ui.Handle
-	openProjInFlight bool
+	approvalInFlight           bool
+	mergeInFlight              bool
+	sendingNotes               bool
+	openProjDraft              string
+	openProjHandle             ui.Handle
+	openProjInFlight           bool
+	openProjModalErr           string
+	openProjTargetHostID       string
+	openProjFocusPending       bool
+	projectModalOpen           bool
+	projectModalDismissedEmpty bool
+	browseDirInFlight          bool
+	bootConnecting             bool
+	directoryPicker            DirectoryPickerFunc
+
+	settingsOpen          bool
+	settingsPage          string
+	settingsQuery         string
+	settingsSearchHandle  ui.Handle
+	prevCtxBeforeSettings vim.Context
+	editorCmdDraft        string
+	configWriteMu         sync.Mutex
+	configSaveNotice      string
+	defaultShortcutsBound map[string]bool
 
 	toastMu      sync.Mutex
 	toastText    string
@@ -237,14 +262,22 @@ type App struct {
 
 // New constructs a new App and wires all interactive capabilities into ActionRegistry.
 func New(opts Options) *App {
-	projects, diffFiles, planSteps := seedSmokeProjects()
-	var patches []editor.FilePatch
-	for _, src := range sampleDiffSources {
-		patches = append(patches, editor.DiffPatch(src.Path, src.Path, src.Old, src.New))
-	}
-	rawPatch := editor.FormatPatch(patches)
-	if parsed, err := editor.ParsePatch(rawPatch); err == nil && len(parsed) > 0 {
-		patches = parsed
+	var (
+		projects  []*projectGroup
+		diffFiles []protocol.DiffFileStat
+		planSteps []protocol.PlanStep
+		patches   []editor.FilePatch
+	)
+	bootConnecting := opts.Pool != nil && opts.AutoConnectLocal
+	if !bootConnecting {
+		projects, diffFiles, planSteps = seedSmokeProjects()
+		for _, src := range sampleDiffSources {
+			patches = append(patches, editor.DiffPatch(src.Path, src.Path, src.Old, src.New))
+		}
+		rawPatch := editor.FormatPatch(patches)
+		if parsed, err := editor.ParsePatch(rawPatch); err == nil && len(parsed) > 0 {
+			patches = parsed
+		}
 	}
 
 	reg := vim.NewActionRegistry()
@@ -259,14 +292,18 @@ func New(opts Options) *App {
 	}
 
 	app := &App{
-		win:              opts.Window,
-		headless:         opts.Headless,
-		configMgr:        opts.ConfigMgr,
-		homeDir:          homeDir,
-		pool:             opts.Pool,
-		autoConnectLocal: opts.AutoConnectLocal,
-		bgCtx:            bgCtx,
-		bgCancel:         bgCancel,
+		win:                opts.Window,
+		headless:           opts.Headless,
+		configMgr:          opts.ConfigMgr,
+		homeDir:            homeDir,
+		pool:               opts.Pool,
+		autoConnectLocal:   opts.AutoConnectLocal,
+		bootConnecting:     bootConnecting,
+		usingLivePool:      bootConnecting,
+		directoryPicker:    opts.DirectoryPicker,
+		settingsPage:       settingsPageGeneral,
+		bgCtx:              bgCtx,
+		bgCancel:           bgCancel,
 		hostMap:            make(map[string]client.HostState),
 		thoughtExpanded:    make(map[string]bool),
 		hookSeenSessions:   make(map[string]bool),
@@ -274,31 +311,32 @@ func New(opts Options) *App {
 		hookSeenApprovals:  make(map[string]string),
 		hookDiffPatches:    make(map[string]string),
 		statusbarStyle:     "minimal",
-		imeMode:          "remember",
-		editorCmd:        "nvim",
-		editorLauncher:   opts.EditorLauncher,
-		sidebarOpen:      true,
-		sidebarWidth:     248,
-		rightPanelOpen:   true,
-		rightPanelWidth:  440,
-		rightTab:         rightTabDiff,
-		terminalOpen:     false,
-		terminalHeight:   210,
-		themes:           BuiltinThemes(),
-		themeIdx:         0,
-		localeOverride:   opts.InitialLocale,
-		vim:              eng,
-		noteHandles:      make(map[int]ui.Handle),
-		noteWasFocused:   make(map[int]bool),
-		focusedMsgIdx:    -1,
-		commitStrategy:   "squash",
-		projects:         projects,
-		diffFiles:        diffFiles,
-		parsedPatches:    patches,
-		activeFileIdx:    0,
-		planSteps:        planSteps,
-		nextMsgID:        100,
-		nextNoteID:       1,
+		imeMode:            "remember",
+		editorCmd:          "nvim",
+		editorCmdDraft:     "nvim",
+		editorLauncher:     opts.EditorLauncher,
+		sidebarOpen:        true,
+		sidebarWidth:       248,
+		rightPanelOpen:     true,
+		rightPanelWidth:    440,
+		rightTab:           rightTabDiff,
+		terminalOpen:       false,
+		terminalHeight:     210,
+		themes:             BuiltinThemes(),
+		themeIdx:           0,
+		localeOverride:     opts.InitialLocale,
+		vim:                eng,
+		noteHandles:        make(map[int]ui.Handle),
+		noteWasFocused:     make(map[int]bool),
+		focusedMsgIdx:      -1,
+		commitStrategy:     "squash",
+		projects:           projects,
+		diffFiles:          diffFiles,
+		parsedPatches:      patches,
+		activeFileIdx:      0,
+		planSteps:          planSteps,
+		nextMsgID:          100,
+		nextNoteID:         1,
 		mdOpts: markdown.Options{
 			Reveal: &markdown.Reveal{Unit: markdown.ByWord},
 		},
@@ -421,6 +459,8 @@ func (app *App) dismissAllTransientOverlays(keepSecurity bool) {
 	app.remoteModalOpen = false
 	app.remoteModalWasOpen = false
 	app.commitPopoverOpen = false
+	app.projectModalOpen = false
+	app.openProjModalErr = ""
 	if !keepSecurity {
 		app.securityAlert = nil
 	}
@@ -533,7 +573,8 @@ func (app *App) markCopiedFeedback(target string) {
 }
 
 func (app *App) startPairingTicker() {
-	if app.headless || app.win == nil || !app.remoteModalOpen || app.activePairBundle == nil {
+	hostsVisible := app.remoteModalOpen || (app.settingsOpen && app.settingsPage == settingsPageHosts)
+	if app.headless || app.win == nil || !hostsVisible || app.activePairBundle == nil {
 		return
 	}
 	app.pairTickMu.Lock()
@@ -598,62 +639,11 @@ func (app *App) dismissOptimisticMessage(clientMsgID string) {
 	}
 }
 
-func (app *App) openProjectPath(rawPath string) {
-	trimmed := strings.TrimSpace(rawPath)
-	if trimmed == "" || app.openProjInFlight {
-		return
-	}
-	if app.pool != nil {
-		hid := app.resolvePoolHostID(app.bestPairingHostID())
-		if hid == "" || !app.hasLivePoolHost(hid) {
-			app.showToastError(app.msgs().RemoteHostDisconnectedErr())
-			return
-		}
-		name := filepath.Base(trimmed)
-		if name == "" || name == "." || name == string(filepath.Separator) {
-			name = trimmed
-		}
-		app.openProjInFlight = true
-		app.bgWG.Add(1)
-		go func() {
-			defer app.bgWG.Done()
-			ctx, cancel := context.WithTimeout(app.bgCtx, 8*time.Second)
-			defer cancel()
-			_, err := app.pool.OpenProject(ctx, hid, trimmed, name)
-			if err == nil {
-				app.refreshHostWorkspace(app.bgCtx, hid)
-			}
-			app.poolMu.Lock()
-			app.pendingOpenProjDone = true
-			if err != nil {
-				app.pendingOpenProjErr = app.localizeRPCError(err)
-			} else {
-				app.pendingOpenProjClearDraft = true
-				app.pendingOpenProjErr = ""
-			}
-			app.poolMu.Unlock()
-			if err != nil {
-				app.enqueueActionError(err)
-			}
-			app.poolDirty.Store(true)
-			app.invalidateUI()
-		}()
-		return
-	}
-	name := filepath.Base(trimmed)
-	if name == "" {
-		name = trimmed
-	}
-	app.nextMsgID++
-	pg := &projectGroup{
-		ID:          fmt.Sprintf("proj-local-%d", app.nextMsgID),
-		HostID:      "host-local",
-		Name:        name,
-		HostCapsule: "local",
-	}
-	app.projects = append(app.projects, pg)
-	app.openProjDraft = ""
-	app.createNewThread(len(app.projects) - 1)
+func (app *App) isBootConnecting() bool {
+	app.poolMu.Lock()
+	v := app.bootConnecting
+	app.poolMu.Unlock()
+	return v
 }
 
 func (app *App) renameActiveSession(th *threadItem) {
@@ -715,6 +705,21 @@ func (app *App) remoteHostCount() int {
 
 // Vim returns the underlying UI-independent modal engine.
 func (app *App) Vim() *vim.Engine { return app.vim }
+
+// CurrentThemeName returns the active theme display name.
+func (app *App) CurrentThemeName() string { return app.currentTheme().Name }
+
+// EffectiveLocale returns the currently active UI locale ("en-US" or "zh-CN").
+func (app *App) EffectiveLocale() string { return app.effectiveLocale() }
+
+// IsProjectModalOpen reports whether the strict Open Project modal is open.
+func (app *App) IsProjectModalOpen() bool { return app.projectModalOpen }
+
+// IsSettingsOpen reports whether the in-place Settings view is open.
+func (app *App) IsSettingsOpen() bool { return app.settingsOpen }
+
+// ProjectCount returns the number of currently loaded project groups.
+func (app *App) ProjectCount() int { return len(app.projects) }
 
 func (app *App) currentTheme() ThemeSpec {
 	return app.themes[app.themeIdx%len(app.themes)]
@@ -802,15 +807,17 @@ func (app *App) initDiffView() {
 			}
 		})
 	}
-	app.diffNotes = append(app.diffNotes, diffNote{
-		ID:      app.nextNoteID,
-		FileIdx: 0,
-		Side:    editor.DiffNew,
-		Line:    21,
-		Text:    "3 consecutive keepalive misses trigger reconnect + after_seq replay.",
-	})
-	app.nextNoteID++
-	app.selectDiffFile(0)
+	if len(app.parsedPatches) > 0 {
+		app.diffNotes = append(app.diffNotes, diffNote{
+			ID:      app.nextNoteID,
+			FileIdx: 0,
+			Side:    editor.DiffNew,
+			Line:    21,
+			Text:    "3 consecutive keepalive misses trigger reconnect + after_seq replay.",
+		})
+		app.nextNoteID++
+		app.selectDiffFile(0)
+	}
 }
 
 func (app *App) selectDiffFile(idx int) {
@@ -1360,14 +1367,8 @@ func (app *App) registerActions() {
 	})
 
 	reg.Register(vim.ActionCycleTheme, "Cycle built-in and custom themes", func(map[string]string) error {
-		app.themeIdx = (app.themeIdx + 1) % len(app.themes)
-		if app.win != nil {
-			if app.currentTheme().Dark {
-				mygo.Theme.SetSource(mygo.ThemeDark)
-			} else {
-				mygo.Theme.SetSource(mygo.ThemeLight)
-			}
-		}
+		nextIdx := (app.themeIdx + 1) % len(app.themes)
+		app.setThemePreference(app.themes[nextIdx].Name)
 		return nil
 	})
 
@@ -1376,12 +1377,16 @@ func (app *App) registerActions() {
 		if app.effectiveLocale() == "zh-CN" {
 			next = "en-US"
 		}
-		app.setLocale(next)
+		app.setLanguagePreference(next)
 		return nil
 	})
 
 	reg.Register(vim.ActionTogglePreset, "Toggle qwerty-hjkl and colemak-neui keymap presets", func(map[string]string) error {
-		app.vim.TogglePreset()
+		next := vim.PresetColemakNEUI
+		if app.vim.Preset() == vim.PresetColemakNEUI {
+			next = vim.PresetQwertyHJKL
+		}
+		app.setPresetPreference(next)
 		return nil
 	})
 
@@ -1390,8 +1395,27 @@ func (app *App) registerActions() {
 		return nil
 	})
 
-	reg.Register(actionRemoteHostsOpen, "Open Remote Hosts & Zero-Telemetry Pairing", func(map[string]string) error {
-		app.openRemoteHostsModal()
+	reg.Register(actionRemoteHostsOpen, "Open Hosts & Pairing", func(map[string]string) error {
+		app.openSettings(settingsPageHosts)
+		return nil
+	})
+
+	reg.Register(actionProjectOpenModal, "Open project modal", func(map[string]string) error {
+		app.openProjectModal(false)
+		return nil
+	})
+
+	reg.Register(actionSettingsOpen, "Open Settings", func(map[string]string) error {
+		if app.settingsOpen {
+			app.closeSettings()
+		} else {
+			app.openSettings(app.settingsPage)
+		}
+		return nil
+	})
+
+	reg.Register(actionSettingsClose, "Close Settings and return to workspace", func(map[string]string) error {
+		app.closeSettings()
 		return nil
 	})
 
@@ -1411,6 +1435,10 @@ func (app *App) registerActions() {
 		app.forkActiveThread()
 		return nil
 	})
+
+	// MF-2: Inject default desktop shortcuts (<Cmd-,>, <Cmd-o>) cleanly through vim.Engine.
+	app.defaultShortcutsBound = nil
+	app.ensureDefaultShortcuts(nil)
 }
 
 func (app *App) toggleTerminal(open bool) {
@@ -2012,23 +2040,33 @@ func (app *App) View(c *ui.Context) {
 	// App-wide Cmd/Ctrl shortcuts routed strictly through ActionRegistry.
 	app.bindWindowShortcuts(c)
 
+	strictModal := app.isStrictModalOpen()
+
 	root.Children(func() {
-		ui.Box(c).Grow(1).FillWidth().Children(func() {
-			if app.sidebarOpen {
-				ui.Split(c, &app.sidebarWidth, func() {
-					app.renderSidebar(c, spec)
-				}, func() {
-					app.renderWorkspaceArea(c, spec)
-				}).SplitReset(248).SplitLimits(ui.SplitLimits{
-					FirstMin:  200,
-					FirstMax:  380,
-					SecondMin: 420,
-				}).Fill()
-			} else {
-				app.renderWorkspaceArea(c, spec)
-			}
-		})
-		app.renderStatusBar(c, spec)
+		ui.Column(c.Key("skein-shell-background")).
+			Fill().
+			IgnoreInput(strictModal).
+			AccessHidden(strictModal).
+			Children(func() {
+				ui.Box(c).Grow(1).FillWidth().Children(func() {
+					if app.settingsOpen {
+						app.renderSettingsShell(c, spec)
+					} else if app.sidebarOpen {
+						ui.Split(c, &app.sidebarWidth, func() {
+							app.renderSidebar(c, spec)
+						}, func() {
+							app.renderWorkspaceArea(c, spec)
+						}).SplitReset(248).SplitLimits(ui.SplitLimits{
+							FirstMin:  200,
+							FirstMax:  380,
+							SecondMin: 420,
+						}).Fill()
+					} else {
+						app.renderWorkspaceArea(c, spec)
+					}
+				})
+				app.renderStatusBar(c, spec)
+			})
 	})
 
 	app.renderWhichKeyOverlay(c, spec)
@@ -2036,11 +2074,23 @@ func (app *App) View(c *ui.Context) {
 	app.renderCommandBar(c, spec)
 	app.renderPickerModal(c, spec)
 	app.renderRemoteHostsModal(c, spec)
+	app.renderOpenProjectModal(c, spec)
 	app.renderActionToast(c, spec)
 	app.renderSecurityBlockingModal(c, spec)
 }
 
 func (app *App) renderWorkspaceArea(c *ui.Context, spec ThemeSpec) {
+	if len(app.projects) == 0 || app.isBootConnecting() {
+		ui.Column(c).Fill().Children(func() {
+			app.renderChatHeader(c, spec)
+			app.renderDiagnosticBanner(c, spec)
+			ui.Box(c).Grow(1).FillWidth().Children(func() {
+				app.renderZeroProjectEmptyState(c, spec)
+			})
+		})
+		return
+	}
+
 	winW, _ := c.Size()
 	firstMin := float32(360)
 	secondMin := float32(300)
@@ -2099,7 +2149,7 @@ func (app *App) renderCenterColumn(c *ui.Context, spec ThemeSpec) {
 }
 
 func (app *App) bindWindowShortcuts(c *ui.Context) {
-	if app.securityAlert != nil {
+	if app.isStrictModalOpen() || app.pickerOpen || app.remoteModalOpen {
 		return
 	}
 	type shortcutSpec struct {
@@ -2107,14 +2157,20 @@ func (app *App) bindWindowShortcuts(c *ui.Context) {
 		chord vim.KeyChord
 	}
 	specs := []shortcutSpec{
-		{key: ui.KeyB, chord: "<Cmd-b>"},
-		{key: ui.KeyJ, chord: "<Cmd-j>"},
-		{key: ui.KeyBackslash, chord: "<Cmd-\\>"},
-		{key: ui.KeyT, chord: "<Cmd-t>"},
-		{key: ui.KeyL, chord: "<Cmd-l>"},
-		{key: ui.KeyM, chord: "<Cmd-m>"},
-		{key: ui.KeyN, chord: "<Cmd-n>"},
-		{key: ui.KeyP, chord: "<Cmd-p>"},
+		{key: ui.KeyComma, chord: "<Cmd-,>"},
+		{key: ui.KeyO, chord: "<Cmd-o>"},
+	}
+	if !app.settingsOpen {
+		specs = append(specs,
+			shortcutSpec{key: ui.KeyB, chord: "<Cmd-b>"},
+			shortcutSpec{key: ui.KeyJ, chord: "<Cmd-j>"},
+			shortcutSpec{key: ui.KeyBackslash, chord: "<Cmd-\\>"},
+			shortcutSpec{key: ui.KeyT, chord: "<Cmd-t>"},
+			shortcutSpec{key: ui.KeyL, chord: "<Cmd-l>"},
+			shortcutSpec{key: ui.KeyM, chord: "<Cmd-m>"},
+			shortcutSpec{key: ui.KeyN, chord: "<Cmd-n>"},
+			shortcutSpec{key: ui.KeyP, chord: "<Cmd-p>"},
+		)
 	}
 	for _, s := range specs {
 		s := s
@@ -2134,6 +2190,29 @@ func (app *App) handleRootModalInput(now time.Time, ev ui.InputEvent) bool {
 	// P1-5 Hard Security Gate: Security Blocking Modal cannot be bypassed with <Esc>.
 	if app.securityAlert != nil {
 		if ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyEscape {
+			return true
+		}
+		return false
+	}
+
+	// Strict Open Project Modal gate: only <Esc> dismisses; all other modal keys are swallowed.
+	if app.projectModalOpen {
+		if ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyEscape && ev.Mods == 0 {
+			if !app.openProjInFlight && !app.browseDirInFlight {
+				app.closeOpenProjectModal(true)
+			}
+			return true
+		}
+		if ev.Kind == ui.InputKeyDown || ev.Kind == ui.InputText {
+			return true
+		}
+		return false
+	}
+
+	// In-place Settings gate: <Esc> exits back to workspace.
+	if app.settingsOpen && !app.commandOpen && !app.pickerOpen && !app.isFlashActive() {
+		if ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyEscape && ev.Mods == 0 {
+			app.closeSettings()
 			return true
 		}
 		return false
@@ -2330,6 +2409,8 @@ func uiKeyName(k ui.Key) string {
 	switch k {
 	case ui.KeyBackslash:
 		return "\\"
+	case ui.KeyComma:
+		return ","
 	case ui.Key0:
 		return "0"
 	case ui.Key1:
@@ -2489,6 +2570,8 @@ func uiCodeName(c ui.KeyCode) string {
 		return "Digit8"
 	case ui.CodeDigit9:
 		return "Digit9"
+	case ui.CodeComma:
+		return "Comma"
 	default:
 		return ""
 	}

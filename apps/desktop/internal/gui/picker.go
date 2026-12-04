@@ -74,7 +74,6 @@ func (app *App) closePicker() {
 
 func (app *App) collectPickerItems() []pickerItem {
 	var items []pickerItem
-	m := app.msgs()
 
 	// 1. Threads
 	for _, pg := range app.projects {
@@ -129,8 +128,8 @@ func (app *App) collectPickerItems() []pickerItem {
 	for _, hs := range hosts {
 		sub := fmt.Sprintf("%s · %s", hs.ActiveMode, app.localizedPhase(hs.Phase))
 		badge := ""
-		if hs.Host.ZeroTelemetry {
-			badge = m.SidebarZeroTelemetry()
+		if hs.ActiveMode != "" {
+			badge = strings.ToUpper(string(hs.ActiveMode))
 		}
 		items = append(items, pickerItem{
 			ID:          "host:" + hs.Host.ID,
@@ -289,7 +288,7 @@ func (app *App) executePickerItem(it pickerItem) {
 
 	case pickerCatHosts:
 		app.pickerOpen = false
-		app.openRemoteHostsModal()
+		app.openSettings(settingsPageHosts)
 	}
 }
 
@@ -639,6 +638,12 @@ func (app *App) localizedActionDesc(actionID, fallback string) string {
 		return m.ActionDescNewThread()
 	case actionRemoteHostsOpen:
 		return m.ActionDescRemoteHosts()
+	case actionProjectOpenModal:
+		return m.ActionDescOpenProject()
+	case actionSettingsOpen:
+		return m.ActionDescSettingsOpen()
+	case actionSettingsClose:
+		return m.ActionDescSettingsClose()
 	case actionOpenInEditor:
 		return m.ActionDescOpenEditor()
 	case actionForkSession:
@@ -750,15 +755,6 @@ func (app *App) renderPickerPreview(c *ui.Context, spec ThemeSpec, it pickerItem
 			if hs.Host.RelayURL != "" {
 				ui.Text(c, hs.Host.RelayURL).FontSize(11).TextColor(t.TextMuted)
 			}
-			if hs.Host.ZeroTelemetry {
-				ui.Text(c, m.SidebarZeroTelemetry()).
-					FontSize(11).
-					Bold().
-					TextColor(spec.BadgeSuccess).
-					Background(spec.BadgeSuccess.Alpha(0.14)).
-					Padding(3, 8).
-					Radius(999)
-			}
 		}
 	})
 }
@@ -806,6 +802,9 @@ func knownActionIDs() []string {
 		vim.ActionTimelineToggleFold,
 		vim.ActionToggleCommitPopover,
 		actionRemoteHostsOpen,
+		actionProjectOpenModal,
+		actionSettingsOpen,
+		actionSettingsClose,
 		actionOpenInEditor,
 		actionForkSession,
 	}
@@ -825,5 +824,7 @@ func presetActionKeyMap(preset vim.Preset) map[string][]string {
 		seen[sig] = true
 		out[r.ActionID] = append(out[r.ActionID], r.Sequence)
 	}
+	out[actionSettingsOpen] = []string{"<Cmd-,>"}
+	out[actionProjectOpenModal] = []string{"<Cmd-o>"}
 	return out
 }

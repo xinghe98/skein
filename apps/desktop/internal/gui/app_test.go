@@ -34,18 +34,21 @@ func TestT3LayoutHotSwitchesAndModalComposer(t *testing.T) {
 
 	tt := ui.NewTester(app.View, 1380, 860)
 
-	// 1. Verify T3 Code initial English render (Sidebar + Header + Timeline + Diff + StatusBar)
+	// 1. Verify T3 Code initial English render (slimmed main screen, zero settings clutter or telemetry slogans)
 	for _, want := range []string{
 		"skein",
 		"SSH keepalive & Ed25519 pinning",
-		"Lang: en-US",
-		"Preset: qwerty-hjkl",
-		"Theme: T3 Dark",
+		"Settings",
 		"Diff",
 		"Send to Agent",
 	} {
 		if !tt.HasText(want) {
 			t.Fatalf("initial en-US view missing %q; texts=%v", want, tt.Texts())
+		}
+	}
+	for _, forbid := range []string{"Lang:", "Preset:", "Theme:", "0Tel", "0 Telemetry", "Remote Hosts"} {
+		if tt.HasText(forbid) {
+			t.Fatalf("slimmed main screen must not contain %q; texts=%v", forbid, tt.Texts())
 		}
 	}
 	if app.Vim().InputMethodEnabled() {
@@ -55,39 +58,62 @@ func TestT3LayoutHotSwitchesAndModalComposer(t *testing.T) {
 		t.Fatalf("expected OS text input active with NoInputMethod=true in NORMAL mode, got active=%v noIME=%v", active, noIME)
 	}
 
-	// 2. Bilingual hot-switch: en-US -> zh-CN
-	if err := tt.Click("Lang: en-US"); err != nil {
-		t.Fatalf("click locale switch: %v", err)
+	// 2. Bilingual hot-switch via in-place Settings: en-US -> zh-CN
+	if err := tt.Click("Settings"); err != nil {
+		t.Fatalf("click bottom-left Settings: %v", err)
+	}
+	if err := tt.Click("简体中文"); err != nil {
+		t.Fatalf("click zh-CN in Settings: %v", err)
+	}
+	if app.EffectiveLocale() != "zh-CN" {
+		t.Fatalf("expected locale zh-CN, got %q", app.EffectiveLocale())
+	}
+	if err := tt.Click("← 返回"); err != nil {
+		t.Fatalf("click Back from Settings: %v", err)
 	}
 	for _, wantZH := range []string{
-		"语言: zh-CN",
 		"差异",
-		"零遥测",
+		"设置",
 	} {
 		if !tt.HasText(wantZH) {
 			t.Fatalf("zh-CN hot-switch missing %q; texts=%v", wantZH, tt.Texts())
 		}
 	}
-
-	// Switch back to en-US for subsequent button assertions
-	if err := tt.Click("语言: zh-CN"); err != nil {
-		t.Fatalf("click locale switch back to en-US: %v", err)
+	if tt.HasText("零遥测") {
+		t.Fatalf("zh-CN UI must not contain 零遥测; texts=%v", tt.Texts())
 	}
 
-	// 3. Theme cycle: T3 Dark -> Everforest
-	if err := tt.Click("Theme: T3 Dark"); err != nil {
-		t.Fatalf("click theme cycle: %v", err)
+	// Switch back to en-US, switch theme to Everforest, and switch preset to colemak-neui via Settings
+	if err := tt.Click("设置"); err != nil {
+		t.Fatalf("reopen Settings (zh-CN): %v", err)
 	}
-	if !tt.HasText("Theme: Everforest") {
-		t.Fatalf("expected Theme: Everforest after cycling")
+	if err := tt.Click("English"); err != nil {
+		t.Fatalf("switch back to English: %v", err)
 	}
 
-	// 4. Keymap preset switch: qwerty-hjkl -> colemak-neui & modal INSERT via 'k'
-	if err := tt.Click("Preset: qwerty-hjkl"); err != nil {
-		t.Fatalf("click preset toggle: %v", err)
+	// 3. Theme switch: T3 Dark -> Everforest in Appearance page
+	if err := tt.Click("Appearance"); err != nil {
+		t.Fatalf("click Appearance nav: %v", err)
+	}
+	if err := tt.Click("Everforest"); err != nil {
+		t.Fatalf("click Everforest swatch: %v", err)
+	}
+	if app.CurrentThemeName() != "Everforest" {
+		t.Fatalf("expected Everforest theme active, got %q", app.CurrentThemeName())
+	}
+
+	// 4. Keymap preset switch: qwerty-hjkl -> colemak-neui in Shortcuts & Input page
+	if err := tt.Click("Shortcuts & Input"); err != nil {
+		t.Fatalf("click Shortcuts & Input nav: %v", err)
+	}
+	if err := tt.Click("colemak-neui"); err != nil {
+		t.Fatalf("click colemak-neui preset: %v", err)
 	}
 	if app.Vim().Preset() != vim.PresetColemakNEUI {
 		t.Fatalf("expected colemak-neui preset, got %s", app.Vim().Preset())
+	}
+	if err := tt.Click("← Back"); err != nil {
+		t.Fatalf("click Back from Settings: %v", err)
 	}
 
 	// In colemak-neui NORMAL mode, pressing 'k' enters INSERT mode and enables IME
@@ -231,7 +257,7 @@ func TestFocusRecoveryContextNavInlineNoteIMEGuardAndLinearMerge(t *testing.T) {
 		t.Fatalf("expected submitted inline note in timeline; texts=%v", tt.Texts())
 	}
 
-	// 6. P1-2: Per-session IME toggle capsule and @file ASCII Guard.
+	// 6. P1-2: @file ASCII Guard indicator and <C-Space> per-session IME toggle.
 	tt.Type("i")
 	if app.Vim().Mode() != vim.ModeInsert || !app.Vim().InputMethodEnabled() {
 		t.Fatalf("expected INSERT mode with IME enabled")
@@ -242,14 +268,12 @@ func TestFocusRecoveryContextNavInlineNoteIMEGuardAndLinearMerge(t *testing.T) {
 			app.Vim().InputMethodEnabled(), tt.Texts())
 	}
 	tt.Type(" ")
-	if !app.Vim().InputMethodEnabled() || !tt.HasText("IME: ON") {
-		t.Fatalf("expected IME restored after closing @ssh.go with space, ime=%v", app.Vim().InputMethodEnabled())
+	if !app.Vim().InputMethodEnabled() || tt.HasText("IME: ASCII (@/)") {
+		t.Fatalf("expected IME restored and ASCII guard badge hidden after closing @ssh.go with space, ime=%v", app.Vim().InputMethodEnabled())
 	}
-	if err := tt.Click("IME: ON"); err != nil {
-		t.Fatalf("click IME capsule toggle: %v", err)
-	}
-	if !tt.HasText("IME: EN") || app.Vim().InputMethodEnabled() {
-		t.Fatalf("expected session IME toggled off to IME: EN")
+	tt.Key(ui.Ctrl, ui.KeySpace)
+	if app.Vim().InputMethodEnabled() {
+		t.Fatalf("expected <C-Space> to toggle session IME off")
 	}
 	tt.Key(0, ui.KeyEscape)
 
@@ -277,10 +301,10 @@ func TestFocusRecoveryContextNavInlineNoteIMEGuardAndLinearMerge(t *testing.T) {
 		t.Fatalf("expected linear merge confirmation message in timeline")
 	}
 
-	// 8. P2-3: Narrow 920px window collapses header options into compact menu.
+	// 8. P2-3: Narrow 920px window keeps slimmed header clean without compact Options clutter.
 	tt.SetSize(920, 580)
-	if !tt.HasText("⚙ Options") {
-		t.Fatalf("expected narrow 920px header to collapse into compact Options menu; texts=%v", tt.Texts())
+	if tt.HasText("⚙ Options") || !tt.HasText("+138 -7 Commit") || !tt.HasText("nvim") {
+		t.Fatalf("expected slimmed 920px header without Options menu; texts=%v", tt.Texts())
 	}
 }
 
@@ -468,11 +492,11 @@ show_tabline = true
 
 	tt := ui.NewTester(app.View, 1380, 860)
 
-	if !tt.HasText("Theme: Nordic Smoke") {
-		t.Fatalf("expected custom theme Nordic Smoke active; texts=%v", tt.Texts())
+	if app.CurrentThemeName() != "Nordic Smoke" {
+		t.Fatalf("expected custom theme Nordic Smoke active; got %q", app.CurrentThemeName())
 	}
-	if !tt.HasText("Preset: colemak-neui") {
-		t.Fatalf("expected colemak-neui preset from config.toml")
+	if app.Vim().Preset() != vim.PresetColemakNEUI {
+		t.Fatalf("expected colemak-neui preset from config.toml; got %s", app.Vim().Preset())
 	}
 	if !tt.HasText("1. MyGo D3D11 120Hz smoke check") {
 		t.Fatalf("expected numbered tabline when show_tabline = true; texts=%v", tt.Texts())
@@ -503,7 +527,7 @@ show_tabline = true
 	if !tt.HasText("Config error at") || !tt.HasText("config.toml:12:") {
 		t.Fatalf("expected diagnostic banner with config.toml:12 coordinates; texts=%v", tt.Texts())
 	}
-	if !tt.HasText("Theme: Nordic Smoke") || !tt.HasText("1. MyGo D3D11 120Hz smoke check") {
+	if app.CurrentThemeName() != "Nordic Smoke" || !tt.HasText("1. MyGo D3D11 120Hz smoke check") {
 		t.Fatalf("expected last known-good snapshot preserved on failed reload")
 	}
 
@@ -531,19 +555,22 @@ func TestRemoteHostsPairingQRCountdownAndSecurityBlockingModal(t *testing.T) {
 
 	tt := ui.NewTester(app.View, 1380, 860)
 
-	// 1. P1-4: Open Remote Hosts & Pairing QR Modal
-	if err := tt.Click("Remote Hosts (2)"); err != nil {
-		t.Fatalf("click Remote Hosts: %v", err)
+	// 1. P1-4: Open Hosts & Pairing via Settings -> Hosts & Pairing
+	if err := tt.Click("Settings"); err != nil {
+		t.Fatalf("click Settings: %v", err)
 	}
-	if !tt.HasText("Remote Hosts & Zero-Telemetry Pairing") {
-		t.Fatalf("expected Remote Hosts modal; texts=%v", tt.Texts())
+	if err := tt.Click("Hosts & Pairing"); err != nil {
+		t.Fatalf("click Hosts & Pairing nav: %v", err)
+	}
+	if !tt.HasText("Mobile & Remote Pairing") {
+		t.Fatalf("expected Hosts & Pairing Settings page; texts=%v", tt.Texts())
 	}
 	if err := tt.Click("Generate Pairing Code"); err != nil {
 		t.Fatalf("click Generate Pairing Code: %v", err)
 	}
 	for _, want := range []string{"SKN-", "✓ Direct WSS", "✓ E2EE Relay Fallback", "Expires in 05:00"} {
 		if !tt.HasText(want) {
-			t.Fatalf("pairing modal missing %q; texts=%v", want, tt.Texts())
+			t.Fatalf("pairing page missing %q; texts=%v", want, tt.Texts())
 		}
 	}
 	// Procedural QR matrix renders with RoleImage
@@ -570,8 +597,8 @@ func TestRemoteHostsPairingQRCountdownAndSecurityBlockingModal(t *testing.T) {
 	if !tt.HasText("Expires in 05:00") {
 		t.Fatalf("expected regenerated 05:00 pairing countdown; texts=%v", tt.Texts())
 	}
-	if err := tt.Click("✕ Close"); err != nil {
-		t.Fatalf("close remote modal: %v", err)
+	if err := tt.Click("← Back"); err != nil {
+		t.Fatalf("close settings: %v", err)
 	}
 
 	// 2. P1-5: High-Risk Security Blocking Modal (NO "Ignore risk" / bypass button anywhere)
@@ -1396,7 +1423,7 @@ args = { category = "Files" }
 	}
 	tt.Key(0, ui.KeyEscape)
 
-	// 5. P0-1: Selecting Hosts item from Picker opens Remote Hosts modal and keeps ModeOverlay/CtxOverlay.
+	// 5. P0-1: Selecting Hosts item from Picker opens Settings -> Hosts & Pairing and keeps ModeOverlay/CtxOverlay.
 	tt.Key(ui.Cmd, ui.KeyP)
 	tt.Key(ui.Ctrl, ui.KeyN)
 	tt.Key(ui.Ctrl, ui.KeyP)
@@ -1411,9 +1438,9 @@ args = { category = "Files" }
 		t.Fatalf("click Hosts tab: %v", err)
 	}
 	tt.Key(0, ui.KeyEnter)
-	if !tt.HasText("Remote Hosts & Zero-Telemetry Pairing") || app.Vim().Mode() != vim.ModeOverlay || app.Vim().Context() != vim.CtxOverlay {
-		t.Fatalf("expected Hosts item to preserve Remote modal & ModeOverlay/CtxOverlay, got mode=%s ctx=%s",
-			app.Vim().Mode(), app.Vim().Context())
+	if !tt.HasText("Hosts & Pairing") || !app.IsSettingsOpen() || app.Vim().Mode() != vim.ModeOverlay || app.Vim().Context() != vim.CtxOverlay {
+		t.Fatalf("expected Hosts item to open Settings Hosts & Pairing & ModeOverlay/CtxOverlay, got open=%v mode=%s ctx=%s",
+			app.IsSettingsOpen(), app.Vim().Mode(), app.Vim().Context())
 	}
 	tt.Key(0, ui.KeyEscape)
 
@@ -1459,17 +1486,17 @@ func TestWhichKeyReadingPastChordTimeoutOverlayMutexAndCommandErrors(t *testing.
 		t.Fatal("non-matching key after displayed which-key must never trigger bare NORMAL approval 'y'")
 	}
 
-	// 2. P0-5: Flash active -> open Remote Hosts modal clears Flash cleanly.
+	// 2. P0-5: Flash active -> opening Settings clears Flash cleanly.
 	tt.Type("s")
 	tt.Type("zzz999")
 	if !tt.HasText("0 matches") {
 		t.Fatalf("expected Flash 0 matches feedback; texts=%v", tt.Texts())
 	}
-	if err := tt.Click("Remote Hosts (2)"); err != nil {
-		t.Fatalf("click Remote Hosts during Flash: %v", err)
+	if err := tt.Click("Settings"); err != nil {
+		t.Fatalf("click Settings during Flash: %v", err)
 	}
-	if tt.HasText("⚡ Flash") || !tt.HasText("Remote Hosts & Zero-Telemetry Pairing") {
-		t.Fatalf("expected Remote Hosts modal to dismiss Flash cleanly; texts=%v", tt.Texts())
+	if tt.HasText("⚡ Flash") || !app.IsSettingsOpen() {
+		t.Fatalf("expected Settings to dismiss Flash cleanly; texts=%v", tt.Texts())
 	}
 	tt.Key(0, ui.KeyEscape)
 
@@ -1527,8 +1554,11 @@ func TestRemotePairingCopyBundleShortCodeAndOfflinePoolGuards(t *testing.T) {
 	})
 	tt := ui.NewTester(app.View, 1380, 860)
 
-	if err := tt.Click("Remote Hosts (2)"); err != nil {
-		t.Fatalf("open Remote Hosts: %v", err)
+	if err := tt.Click("Settings"); err != nil {
+		t.Fatalf("open Settings: %v", err)
+	}
+	if err := tt.Click("Hosts & Pairing"); err != nil {
+		t.Fatalf("open Hosts & Pairing page: %v", err)
 	}
 	if err := tt.Click("Generate Pairing Code"); err != nil {
 		t.Fatalf("click Generate Pairing Code: %v", err)
@@ -1615,8 +1645,11 @@ func TestRemotePairingCopyBundleShortCodeAndOfflinePoolGuards(t *testing.T) {
 	}
 
 	// Disconnected pairing code request -> refuses fake devbox demo bundle.
-	if err := ttLive.Click("Remote Hosts (0)"); err != nil {
-		t.Fatalf("click Remote Hosts (0): %v", err)
+	if err := ttLive.Click("Settings"); err != nil {
+		t.Fatalf("click Settings: %v", err)
+	}
+	if err := ttLive.Click("Hosts & Pairing"); err != nil {
+		t.Fatalf("click Hosts & Pairing: %v", err)
 	}
 	if err := ttLive.Click("Generate Pairing Code"); err != nil {
 		t.Fatalf("click Generate Pairing Code: %v", err)

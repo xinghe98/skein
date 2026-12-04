@@ -30,7 +30,7 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSCameraUsageDescription</key>
-	<string>Camera access is used solely by the offline QR pairing scanner to read skein host pairing bundles without telemetry or external network uploads.</string>
+	<string>Camera access is used to scan QR codes when pairing with a skein host.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

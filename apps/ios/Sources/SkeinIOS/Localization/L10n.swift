@@ -33,8 +33,6 @@ public enum L10nKey: String, CaseIterable, Sendable {
     case navApprovals
     case navSettings
     case appSubtitle
-    case zeroTelemetryShort
-    case zeroTelemetryFull
     case commonClose
     case commonCopy
     case commonCopied
@@ -170,8 +168,6 @@ public enum L10nKey: String, CaseIterable, Sendable {
     case settingsSimReset
     case settingsRuntimeSection
     case settingsProtocolVersion
-    case settingsTelemetryStatus
-    case settingsTelemetryNone
     case settingsWebViewStatus
     case settingsWebViewNone
     case settingsBridgeStatus

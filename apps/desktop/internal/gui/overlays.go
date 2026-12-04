@@ -74,6 +74,12 @@ func (app *App) renderDiagnosticBanner(c *ui.Context, spec ThemeSpec) {
 					app.diagIdx = (app.diagIdx + 1) % len(app.diagnostics)
 				}
 			}
+			if ui.Button(c.Key("btn-diag-settings"), m.DiagViewInSettings()).
+				KeepFocus().
+				Padding(3, 10).
+				Clicked() {
+				app.openSettings(settingsPageShortcuts)
+			}
 			if ui.Button(c.Key("btn-diag-editor"), m.DiagOpenEditor(app.EditorDisplayName(), max(1, d.Line))).
 				KeepFocus().
 				Padding(3, 10).
@@ -352,8 +358,8 @@ func (app *App) renderFlashStatusOverlay(c *ui.Context, spec ThemeSpec) {
 		ui.Row(c.Key("flash-overlay-bar")).
 			Role(ui.RoleStatus).
 			Absolute().
-			Left(24).
-			Bottom(32).
+			Right(24).
+			Bottom(34).
 			Padding(8, 12).
 			Gap(8).
 			AlignItems(ui.Center).
@@ -408,7 +414,7 @@ func (app *App) cancelWhichKeyTimer() {
 }
 
 func (app *App) renderWhichKeyOverlay(c *ui.Context, spec ThemeSpec) {
-	if app.pickerOpen || app.remoteModalOpen || app.securityAlert != nil || app.commandOpen || app.isFlashActive() {
+	if app.pickerOpen || app.remoteModalOpen || app.projectModalOpen || app.settingsOpen || app.securityAlert != nil || app.commandOpen || app.isFlashActive() {
 		return
 	}
 	pending := app.vim.PendingSeq()
@@ -513,9 +519,17 @@ func (app *App) executeCommandLine(raw string) {
 	case "q", "quit", "cancel":
 		app.closeCommandBar()
 		return
+	case "settings", "prefs", "preferences":
+		app.closeCommandBar()
+		app.openSettings(settingsPageGeneral)
+		return
 	case "hosts", "remote", "pair":
 		app.closeCommandBar()
-		app.openRemoteHostsModal()
+		app.openSettings(settingsPageHosts)
+		return
+	case "open", "project":
+		app.closeCommandBar()
+		app.openProjectModal(false)
 		return
 	case "picker", "files", "threads":
 		app.closeCommandBar()
@@ -531,21 +545,15 @@ func (app *App) executeCommandLine(raw string) {
 				app.commandErr = app.msgs().ThemeNotFound(arg)
 				return
 			}
-			if app.win != nil {
-				if app.currentTheme().Dark {
-					mygo.Theme.SetSource(mygo.ThemeDark)
-				} else {
-					mygo.Theme.SetSource(mygo.ThemeLight)
-				}
-			}
+			app.setThemePreference(app.currentTheme().Name)
 		} else {
 			_ = app.vim.Registry().Execute(vim.ActionCycleTheme, nil)
 		}
 		app.closeCommandBar()
 		return
 	case "locale", "lang":
-		if arg == "zh-CN" || arg == "en-US" {
-			app.setLocale(arg)
+		if arg == "zh-CN" || arg == "en-US" || arg == "auto" {
+			app.setLanguagePreference(arg)
 		} else {
 			_ = app.vim.Registry().Execute(vim.ActionToggleLocale, nil)
 		}
@@ -553,9 +561,9 @@ func (app *App) executeCommandLine(raw string) {
 		return
 	case "preset":
 		if arg == string(vim.PresetColemakNEUI) {
-			app.vim.SetPreset(vim.PresetColemakNEUI)
+			app.setPresetPreference(vim.PresetColemakNEUI)
 		} else if arg == string(vim.PresetQwertyHJKL) {
-			app.vim.SetPreset(vim.PresetQwertyHJKL)
+			app.setPresetPreference(vim.PresetQwertyHJKL)
 		} else {
 			_ = app.vim.Registry().Execute(vim.ActionTogglePreset, nil)
 		}
@@ -679,7 +687,7 @@ func (app *App) setActivePairingBundle(b *protocol.PairingBundle) {
 	if err == nil {
 		app.activePairQR = mat
 	}
-	if app.remoteModalOpen {
+	if app.remoteModalOpen || (app.settingsOpen && app.settingsPage == settingsPageHosts) {
 		app.startPairingTicker()
 	}
 }
@@ -810,13 +818,6 @@ func (app *App) renderRemoteHostsModal(c *ui.Context, spec ThemeSpec) {
 				// Header
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 					ui.Text(c, "◎ "+m.RemoteModalTitle()).FontSize(14).Bold()
-					ui.Text(c, m.SidebarZeroTelemetry()).
-						FontSize(11).
-						Bold().
-						TextColor(spec.BadgeSuccess).
-						Background(spec.BadgeSuccess.Alpha(0.14)).
-						Padding(2, 8).
-						Radius(999)
 					ui.Spacer(c)
 					if ui.Button(c.Key("btn-remote-close"), "✕ "+m.RemoteModalClose()).
 						Padding(4, 10).
@@ -1331,7 +1332,7 @@ func (app *App) renderSecurityBlockingModal(c *ui.Context, spec ThemeSpec) {
 								Clicked() {
 								app.dismissedSecSig = alert.Signature
 								app.securityAlert = nil
-								app.openRemoteHostsModal()
+								app.openSettings(settingsPageHosts)
 							}
 						})
 					})

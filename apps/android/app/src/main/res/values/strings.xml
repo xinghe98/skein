@@ -14,9 +14,7 @@
     <string name="common_copy">Copy</string>
     <string name="common_copied">Copied</string>
 
-    <!-- Zero Telemetry & Transport Pills -->
-    <string name="zero_telemetry_pill">No Telemetry</string>
-    <string name="zero_telemetry_full">No Telemetry · E2EE Ready</string>
+    <!-- Transport Pills -->
     <string name="transport_wss">Direct WSS</string>
     <string name="transport_relay">E2EE Relay</string>
     <string name="transport_ssh">SSH</string>
@@ -159,7 +157,7 @@
     <string name="settings_demo_trigger_security">Preview Security Alert</string>
     <string name="settings_demo_trigger_sync">Preview Sync Lockout</string>
     <string name="settings_demo_clear_sync">Finish Sync Catch-up</string>
-    <string name="settings_diagnostics_section">Protocol &amp; Privacy</string>
+    <string name="settings_diagnostics_section">Runtime &amp; Protocol</string>
     <string name="settings_protocol_label">Protocol Schema</string>
     <string name="settings_transport_label">Core Transport</string>
     <string name="settings_transport_aar_value">Go Mobile AAR</string>
@@ -167,7 +165,6 @@
     <string name="settings_schema_version">Protocol Schema: %1$s</string>
     <string name="settings_bridge_mode_aar">Core Transport: Go Mobile AAR</string>
     <string name="settings_bridge_mode_stub">Core Transport: Kotlin Stub (AAR optional)</string>
-    <string name="settings_privacy_note">Zero telemetry, zero WebView, offline ZXing QR scan, AndroidKeyStore AES-GCM token storage, and end-to-end encrypted Relay blind forwarding.</string>
 
     <!-- Localized Error Messages -->
     <string name="err_unauthorized">Authentication failed or token expired.</string>

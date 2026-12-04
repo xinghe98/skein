@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/BurntSushi/toml"
 	"github.com/egoist/mygo"
 	"github.com/xinghe98/skein/internal/config"
 	"github.com/xinghe98/skein/internal/vim"
@@ -27,7 +28,15 @@ type DiagnosticItem struct {
 // ReloadConfigs reloads ~/.skein/{config,keymap,hooks}.toml and themes/*.toml,
 // preserving the previous valid snapshots on failure and updating Diagnostics.
 func (app *App) ReloadConfigs() {
+	app.configWriteMu.Lock()
+	defer app.configWriteMu.Unlock()
+	app.reloadConfigsLocked()
+}
+
+func (app *App) reloadConfigsLocked() {
 	var allDiags []DiagnosticItem
+	var keymapBytesLoaded []byte
+	keymapReloadSucceeded := false
 
 	// 1. Reload config.toml via config.Manager (retains last known-good Snapshot on error).
 	if app.configMgr == nil && strings.TrimSpace(app.homeDir) != "" {
@@ -95,7 +104,20 @@ func (app *App) ReloadConfigs() {
 					Message: d.Message,
 				})
 			}
+			if len(vimDiags) == 0 {
+				keymapBytesLoaded = keymapBytes
+				keymapReloadSucceeded = true
+			}
 		}
+	}
+
+	// MF-2: Re-inject desktop default shortcuts (<Cmd-,>, <Cmd-o>) cleanly after LoadTOMLNamed,
+	// guarded so any explicit user bind/unbind in keymap.toml always wins.
+	if keymapReloadSucceeded {
+		app.defaultShortcutsBound = nil
+		app.ensureDefaultShortcuts(keymapBytesLoaded)
+	} else if homeDir == "" {
+		app.ensureDefaultShortcuts(nil)
 	}
 
 	// Re-apply configured theme after custom themes + keymap load.
@@ -106,6 +128,9 @@ func (app *App) ReloadConfigs() {
 	prevSig := diagnosticSignature(app.diagnostics)
 	nextSig := diagnosticSignature(allDiags)
 	app.diagnostics = allDiags
+	if !app.hasConfigTOMLDiagnostic() {
+		app.configSaveNotice = ""
+	}
 	if len(allDiags) > 0 && prevSig != nextSig {
 		app.diagDismissed = false
 		app.diagIdx = 0
@@ -200,6 +225,7 @@ func (app *App) applyAppConfig(cfg config.AppConfig) {
 
 	if strings.TrimSpace(cfg.Editor) != "" {
 		app.editorCmd = strings.TrimSpace(cfg.Editor)
+		app.editorCmdDraft = app.editorCmd
 	}
 }
 
@@ -264,18 +290,28 @@ func (app *App) EditorDisplayName() string {
 }
 
 // OpenInEditor spawns the configured editor command for file at 1-based line.
+// When file is empty, it targets the active diff file or active worktree/project directory
+// and never falls back to config.toml.
 func (app *App) OpenInEditor(file string, line int) error {
 	targetFile := strings.TrimSpace(file)
 	if targetFile == "" {
 		if len(app.diffFiles) > 0 && app.activeFileIdx < len(app.diffFiles) {
 			targetFile = app.diffFiles[app.activeFileIdx].Path
-		} else if app.homeDir != "" {
-			targetFile = filepath.Join(app.homeDir, "config.toml")
-		} else {
-			targetFile = "config.toml"
+		} else if th := app.activeThread(); th != nil && strings.TrimSpace(th.WorktreePath) != "" {
+			targetFile = strings.TrimSpace(th.WorktreePath)
+		} else if th := app.activeThread(); th != nil {
+			for _, pg := range app.projects {
+				if pg.ID == th.ProjectID && strings.TrimSpace(pg.RootPath) != "" {
+					targetFile = strings.TrimSpace(pg.RootPath)
+					break
+				}
+			}
 		}
 	}
-	if targetFile != "" && targetFile != "config.toml" && !filepath.IsAbs(targetFile) {
+	if targetFile == "" {
+		return nil
+	}
+	if !filepath.IsAbs(targetFile) {
 		if th := app.activeThread(); th != nil && strings.TrimSpace(th.WorktreePath) != "" {
 			targetFile = filepath.Join(th.WorktreePath, targetFile)
 		}
@@ -399,4 +435,436 @@ func clampFloat32(v, lo, hi float32) float32 {
 		return hi
 	}
 	return v
+}
+
+// -----------------------------------------------------------------------------
+// MF-2: Idempotent Desktop Default Shortcut Injection with User-Override Guard
+// -----------------------------------------------------------------------------
+
+type keymapBindDecl struct {
+	Mode   string `toml:"mode"`
+	Keys   string `toml:"keys"`
+	Action string `toml:"action"`
+	Unbind bool   `toml:"unbind"`
+}
+
+type keymapDeclDoc struct {
+	Binds []keymapBindDecl `toml:"bind"`
+}
+
+func normalizeShortcutDeclKey(mode vim.Mode, keys string) string {
+	return string(mode) + "|" + strings.ToLower(strings.TrimSpace(keys))
+}
+
+func parseUserDeclaredShortcutKeys(keymapBytes []byte) map[string]bool {
+	declared := make(map[string]bool)
+	if len(keymapBytes) == 0 {
+		return declared
+	}
+	var doc keymapDeclDoc
+	if _, err := toml.Decode(string(keymapBytes), &doc); err != nil {
+		return declared
+	}
+	for _, b := range doc.Binds {
+		mode := vim.Mode(strings.TrimSpace(b.Mode))
+		keys := strings.TrimSpace(b.Keys)
+		if mode == "" || keys == "" {
+			continue
+		}
+		declared[normalizeShortcutDeclKey(mode, keys)] = true
+	}
+	return declared
+}
+
+// ensureDefaultShortcuts idempotently injects desktop default shortcuts (<Cmd-,>, <Cmd-o>)
+// into vim.Engine unless the user's keymap.toml explicitly declares (binds or unbinds) them.
+func (app *App) ensureDefaultShortcuts(keymapBytes []byte) {
+	if app.vim == nil {
+		return
+	}
+	if keymapBytes == nil && strings.TrimSpace(app.homeDir) != "" {
+		if raw, diag := readOptionalTOML(filepath.Join(app.homeDir, "keymap.toml")); diag == nil {
+			keymapBytes = raw
+		}
+	}
+	declared := parseUserDeclaredShortcutKeys(keymapBytes)
+	if app.defaultShortcutsBound == nil {
+		app.defaultShortcutsBound = make(map[string]bool)
+	}
+
+	defaults := []vim.BindingRule{
+		{Mode: vim.ModeNormal, Context: vim.CtxGlobal, Sequence: "<Cmd-,>", ActionID: actionSettingsOpen, Description: "Open Settings"},
+		{Mode: vim.ModeInsert, Context: vim.CtxGlobal, Sequence: "<Cmd-,>", ActionID: actionSettingsOpen, Description: "Open Settings"},
+		{Mode: vim.ModeOverlay, Context: vim.CtxGlobal, Sequence: "<Cmd-,>", ActionID: actionSettingsOpen, Description: "Toggle Settings"},
+		{Mode: vim.ModeNormal, Context: vim.CtxGlobal, Sequence: "<Cmd-o>", ActionID: actionProjectOpenModal, Description: "Open Project"},
+		{Mode: vim.ModeInsert, Context: vim.CtxGlobal, Sequence: "<Cmd-o>", ActionID: actionProjectOpenModal, Description: "Open Project"},
+	}
+
+	for _, rule := range defaults {
+		dk := normalizeShortcutDeclKey(rule.Mode, rule.Sequence)
+		if declared[dk] || app.defaultShortcutsBound[dk] {
+			continue
+		}
+		app.vim.BindRule(rule)
+		app.defaultShortcutsBound[dk] = true
+	}
+}
+
+// -----------------------------------------------------------------------------
+// MF-1: Line-Level Non-Clobber config.toml Persistence + Broken-TOML Guard
+// -----------------------------------------------------------------------------
+
+type configFieldUpdate struct {
+	Section string
+	Key     string
+	Value   string // Pre-formatted TOML literal (e.g. `"zh-CN"`, `true`, `248`)
+}
+
+func (app *App) hasConfigTOMLDiagnostic() bool {
+	for _, d := range app.diagnostics {
+		if strings.EqualFold(filepath.Base(d.File), config.ConfigFileName) {
+			return true
+		}
+	}
+	return false
+}
+
+func (app *App) setLanguagePreference(lang string) {
+	switch lang {
+	case "en-US", "zh-CN":
+		app.setLocale(lang)
+	case "auto":
+		app.localeOverride = ""
+		app.localePinnedByUser = false
+		if app.win != nil {
+			mygo.App.SetLocale("")
+			app.win.SetTitle(app.msgs().AppTitle())
+		}
+	default:
+		return
+	}
+	app.persistConfigUpdates([]configFieldUpdate{
+		{Section: "", Key: "language", Value: strconv.Quote(lang)},
+	})
+}
+
+func (app *App) setThemePreference(name string) {
+	if !app.selectThemeByName(name) {
+		return
+	}
+	app.pendingThemeName = app.currentTheme().Name
+	if app.win != nil {
+		if app.currentTheme().Dark {
+			mygo.Theme.SetSource(mygo.ThemeDark)
+		} else {
+			mygo.Theme.SetSource(mygo.ThemeLight)
+		}
+	}
+	app.persistConfigUpdates([]configFieldUpdate{
+		{Section: "", Key: "theme", Value: strconv.Quote(app.currentTheme().Name)},
+	})
+}
+
+func (app *App) setPresetPreference(preset vim.Preset) {
+	if !vim.IsValidPreset(preset) {
+		return
+	}
+	app.vim.SetPreset(preset)
+	app.persistConfigUpdates([]configFieldUpdate{
+		{Section: "", Key: "preset", Value: strconv.Quote(string(preset))},
+	})
+}
+
+func (app *App) setIMEModePreference(mode string) {
+	if mode != "remember" && mode != "off_on_normal" && mode != "always_off" {
+		return
+	}
+	app.imeMode = mode
+	if app.vim != nil {
+		app.vim.SetDefaultSessionIME(mode != "always_off")
+	}
+	app.persistConfigUpdates([]configFieldUpdate{
+		{Section: "", Key: "ime_mode", Value: strconv.Quote(mode)},
+	})
+}
+
+func (app *App) setEditorPreference(cmd string) {
+	trimmed := strings.TrimSpace(cmd)
+	if trimmed == "" {
+		return
+	}
+	app.editorCmd = trimmed
+	app.editorCmdDraft = trimmed
+	app.persistConfigUpdates([]configFieldUpdate{
+		{Section: "", Key: "editor", Value: strconv.Quote(trimmed)},
+	})
+}
+
+func (app *App) setStatusbarPreference(style string) {
+	if style != "minimal" && style != "lualine" && style != "hidden" {
+		return
+	}
+	app.statusbarStyle = style
+	app.persistConfigUpdates([]configFieldUpdate{
+		{Section: "layout", Key: "statusbar", Value: strconv.Quote(style)},
+	})
+}
+
+func (app *App) setShowTablinePreference(show bool) {
+	app.showTabline = show
+	app.persistConfigUpdates([]configFieldUpdate{
+		{Section: "layout", Key: "show_tabline", Value: strconv.FormatBool(show)},
+	})
+}
+
+func (app *App) resetLayoutPreferences() {
+	app.sidebarWidth = 248
+	app.rightPanelWidth = 440
+	app.terminalHeight = 210
+	app.persistConfigUpdates([]configFieldUpdate{
+		{Section: "layout", Key: "sidebar_width", Value: "248"},
+		{Section: "layout", Key: "right_panel_width", Value: "440"},
+		{Section: "layout", Key: "terminal_height", Value: "210"},
+	})
+}
+
+func (app *App) persistConfigUpdates(updates []configFieldUpdate) {
+	if len(updates) == 0 {
+		return
+	}
+	app.configWriteMu.Lock()
+	defer app.configWriteMu.Unlock()
+
+	if app.hasConfigTOMLDiagnostic() {
+		app.configSaveNotice = app.msgs().DiagConfigBrokenSaveHint()
+		app.showToast(app.configSaveNotice, false)
+		return
+	}
+	homeDir := strings.TrimSpace(app.homeDir)
+	if homeDir == "" {
+		return
+	}
+
+	cfgPath := filepath.Join(homeDir, config.ConfigFileName)
+	var existing string
+	rawBytes, err := os.ReadFile(cfgPath)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			app.showToastError(err.Error())
+			return
+		}
+	} else {
+		existing = string(rawBytes)
+	}
+
+	patched := patchTOMLConfigInPlace(existing, updates)
+	if err := writeFileAtomically(homeDir, cfgPath, []byte(patched)); err != nil {
+		app.showToastError(err.Error())
+		return
+	}
+	app.configSaveNotice = ""
+
+	if app.configMgr == nil {
+		if mgr, _, mgrErr := config.NewManager(homeDir); mgrErr == nil && mgr != nil {
+			app.configMgr = mgr
+		}
+	} else {
+		_, _, _ = app.configMgr.Reload()
+	}
+}
+
+func writeFileAtomically(dir, dstPath string, payload []byte) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmpFile, err := os.CreateTemp(dir, ".config.toml.tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmpFile.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmpFile.Write(payload); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Sync(); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, dstPath); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
+
+// patchTOMLConfigInPlace updates only the specified (section, key) pairs while
+// preserving every existing comment, unknown field, section ordering, and line ending.
+func patchTOMLConfigInPlace(raw string, updates []configFieldUpdate) string {
+	eol := "\n"
+	if strings.Contains(raw, "\r\n") {
+		eol = "\r\n"
+	}
+	normalized := strings.ReplaceAll(raw, "\r\n", "\n")
+	var lines []string
+	if normalized == "" {
+		lines = nil
+	} else {
+		hasTrailingNL := strings.HasSuffix(normalized, "\n")
+		trimmedNL := strings.TrimSuffix(normalized, "\n")
+		lines = strings.Split(trimmedNL, "\n")
+		_ = hasTrailingNL
+	}
+
+	for _, upd := range updates {
+		lines = upsertTOMLLine(lines, upd.Section, upd.Key, upd.Value)
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	return strings.Join(lines, eol) + eol
+}
+
+func upsertTOMLLine(lines []string, section, key, value string) []string {
+	curSection := ""
+	firstSectionIdx := -1
+	targetSectionHeaderIdx := -1
+	targetSectionEndIdx := len(lines)
+
+	for i, orig := range lines {
+		noComment := stripTOMLLineComment(orig)
+		trimmed := strings.TrimSpace(noComment)
+		if trimmed == "" {
+			continue
+		}
+		if secName, ok := parseTOMLSectionHeader(trimmed); ok {
+			if firstSectionIdx == -1 {
+				firstSectionIdx = i
+			}
+			if curSection == section && section != "" && targetSectionHeaderIdx != -1 && targetSectionEndIdx == len(lines) {
+				targetSectionEndIdx = i
+			}
+			curSection = secName
+			if curSection == section && section != "" && targetSectionHeaderIdx == -1 {
+				targetSectionHeaderIdx = i
+			}
+			continue
+		}
+		if curSection != section {
+			continue
+		}
+		eqIdx := strings.IndexByte(noComment, '=')
+		if eqIdx < 0 {
+			continue
+		}
+		lhsRaw := noComment[:eqIdx]
+		lhsKey := strings.Trim(strings.TrimSpace(lhsRaw), `"'`)
+		if lhsKey != key {
+			continue
+		}
+		// Replace value in-place, preserving leading indentation, key formatting, and any inline # comment.
+		commentSuffix := ""
+		if len(noComment) < len(orig) {
+			commentSuffix = orig[len(noComment):]
+			// Preserve spacing before '#'
+			rhsNoComment := noComment[eqIdx+1:]
+			trailSpaces := len(rhsNoComment) - len(strings.TrimRight(rhsNoComment, " \t"))
+			if trailSpaces > 0 {
+				commentSuffix = rhsNoComment[len(rhsNoComment)-trailSpaces:] + commentSuffix
+			} else {
+				commentSuffix = " " + commentSuffix
+			}
+		}
+		lines[i] = lhsRaw + "= " + value + commentSuffix
+		return lines
+	}
+
+	newLine := key + " = " + value
+	if section == "" {
+		insertAt := len(lines)
+		if firstSectionIdx >= 0 {
+			insertAt = firstSectionIdx
+			// Insert before blank lines immediately preceding the first [section].
+			for insertAt > 0 && strings.TrimSpace(lines[insertAt-1]) == "" {
+				insertAt--
+			}
+		}
+		return insertLineAt(lines, insertAt, newLine)
+	}
+
+	if targetSectionHeaderIdx >= 0 {
+		insertAt := targetSectionEndIdx
+		for insertAt > targetSectionHeaderIdx+1 && strings.TrimSpace(lines[insertAt-1]) == "" {
+			insertAt--
+		}
+		return insertLineAt(lines, insertAt, newLine)
+	}
+
+	// Section does not exist yet: append cleanly.
+	if len(lines) > 0 && strings.TrimSpace(lines[len(lines)-1]) != "" {
+		lines = append(lines, "")
+	}
+	lines = append(lines, "["+section+"]", newLine)
+	return lines
+}
+
+func insertLineAt(lines []string, idx int, line string) []string {
+	if idx < 0 {
+		idx = 0
+	}
+	if idx >= len(lines) {
+		return append(lines, line)
+	}
+	out := make([]string, 0, len(lines)+1)
+	out = append(out, lines[:idx]...)
+	out = append(out, line)
+	out = append(out, lines[idx:]...)
+	return out
+}
+
+func parseTOMLSectionHeader(trimmed string) (string, bool) {
+	if strings.HasPrefix(trimmed, "[[") && strings.HasSuffix(trimmed, "]]") {
+		return strings.TrimSpace(trimmed[2 : len(trimmed)-2]), true
+	}
+	if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
+		return strings.TrimSpace(trimmed[1 : len(trimmed)-1]), true
+	}
+	return "", false
+}
+
+func stripTOMLLineComment(line string) string {
+	inSingle := false
+	inDouble := false
+	escaped := false
+	for i := 0; i < len(line); i++ {
+		ch := line[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if ch == '\\' && inDouble {
+			escaped = true
+			continue
+		}
+		if ch == '\'' && !inDouble {
+			inSingle = !inSingle
+			continue
+		}
+		if ch == '"' && !inSingle {
+			inDouble = !inDouble
+			continue
+		}
+		if ch == '#' && !inSingle && !inDouble {
+			return line[:i]
+		}
+	}
+	return line
 }

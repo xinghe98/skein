@@ -14,9 +14,7 @@
     <string name="common_copy">复制</string>
     <string name="common_copied">已复制</string>
 
-    <!-- 零遥测与传输胶囊 -->
-    <string name="zero_telemetry_pill">零遥测</string>
-    <string name="zero_telemetry_full">零遥测 · 支持 E2EE</string>
+    <!-- 传输胶囊 -->
     <string name="transport_wss">直连 WSS</string>
     <string name="transport_relay">E2EE 中继</string>
     <string name="transport_ssh">SSH</string>
@@ -159,7 +157,7 @@
     <string name="settings_demo_trigger_security">预览安全阻断弹窗</string>
     <string name="settings_demo_trigger_sync">预览同步锁定状态</string>
     <string name="settings_demo_clear_sync">完成事件追帧</string>
-    <string name="settings_diagnostics_section">协议与隐私</string>
+    <string name="settings_diagnostics_section">运行环境与协议</string>
     <string name="settings_protocol_label">协议版本</string>
     <string name="settings_transport_label">底层核心</string>
     <string name="settings_transport_aar_value">Go Mobile AAR</string>
@@ -167,7 +165,6 @@
     <string name="settings_schema_version">协议版本: %1$s</string>
     <string name="settings_bridge_mode_aar">底层核心: Go Mobile AAR</string>
     <string name="settings_bridge_mode_stub">底层核心: Kotlin 占位桩 (可随时放入 AAR)</string>
-    <string name="settings_privacy_note">零遥测、零 WebView、ZXing 离线扫码、AndroidKeyStore AES-GCM 密钥存储，以及端到端加密盲转发中继。</string>
 
     <!-- 结构化错误码文案 -->
     <string name="err_unauthorized">鉴权失败或令牌已失效。</string>

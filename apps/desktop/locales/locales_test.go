@@ -3,6 +3,7 @@ package locales_test
 import (
 	"encoding/json"
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -42,11 +43,17 @@ func TestGeneratedCatalogSwitching(t *testing.T) {
 	en := locales.In("en-US")
 	zh := locales.In("zh-CN")
 
-	if got := en.SidebarZeroTelemetry(); got != "0Tel" {
-		t.Fatalf("en-US SidebarZeroTelemetry = %q, want %q", got, "0Tel")
+	if got := en.SidebarSettings(); got != "Settings" {
+		t.Fatalf("en-US SidebarSettings = %q, want %q", got, "Settings")
 	}
-	if got := zh.SidebarZeroTelemetry(); got != "零遥测" {
-		t.Fatalf("zh-CN SidebarZeroTelemetry = %q, want %q", got, "零遥测")
+	if got := zh.SidebarSettings(); got != "设置" {
+		t.Fatalf("zh-CN SidebarSettings = %q, want %q", got, "设置")
+	}
+	if got := en.SettingsRowEditorCmdDesc(); !strings.Contains(got, "{file}") || !strings.Contains(got, "{line}") {
+		t.Fatalf("en-US SettingsRowEditorCmdDesc = %q, want literal {file} and {line}", got)
+	}
+	if got := zh.SettingsRowEditorCmdDesc(); !strings.Contains(got, "{file}") || !strings.Contains(got, "{line}") {
+		t.Fatalf("zh-CN SettingsRowEditorCmdDesc = %q, want literal {file} and {line}", got)
 	}
 	if got := en.TimelineFilesChangedChip(2, 138, 7); !strings.Contains(got, "2 files changed") {
 		t.Fatalf("en-US plural formatting unexpected: %q", got)
@@ -80,6 +87,18 @@ func TestGeneratedCatalogSwitching(t *testing.T) {
 	}
 	if got := zh.HeaderOpenEditor("cursor"); !strings.Contains(got, "cursor") {
 		t.Fatalf("zh-CN HeaderOpenEditor unexpected: %q", got)
+	}
+}
+
+func TestCatalogContainsNoTelemetryMarketingCopy(t *testing.T) {
+	forbidden := regexp.MustCompile(`(?i)(telemetry|0tel|零遥测|无遥测)`)
+	for _, filename := range []string{"en-US.json", "zh-CN.json"} {
+		keys := readCatalogKeys(t, filename)
+		for k, v := range keys {
+			if forbidden.MatchString(v) {
+				t.Errorf("%s key %q contains forbidden telemetry marketing copy: %q", filename, k, v)
+			}
+		}
 	}
 }
 

@@ -49,7 +49,6 @@ import io.github.xinghe98.skein.state.AppLanguage
 import io.github.xinghe98.skein.state.SkeinThemeId
 import io.github.xinghe98.skein.ui.components.SkeinOutlinedCard
 import io.github.xinghe98.skein.ui.components.SkeinTopBar
-import io.github.xinghe98.skein.ui.components.ZeroTelemetryPill
 import io.github.xinghe98.skein.ui.components.skeinOutlinedButtonColors
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.SkeinThemeProvider
@@ -79,7 +78,6 @@ fun SettingsScreen(
     ) {
         SkeinTopBar(
             title = stringResource(R.string.settings_title),
-            actions = { ZeroTelemetryPill() },
         )
 
         Column(
@@ -275,7 +273,7 @@ fun SettingsScreen(
                 }
             }
 
-            // Protocol & Privacy (aligned key-value readout rows matching iOS)
+            // Runtime & Protocol (aligned key-value readout rows matching iOS)
             SkeinOutlinedCard(modifier = Modifier.fillMaxWidth()) {
                 Text(
                     text = stringResource(R.string.settings_diagnostics_section),
@@ -301,11 +299,6 @@ fun SettingsScreen(
                         valueColor = if (BuildConfig.HAS_GOMOBILE_AAR) colors.badgeSuccess else colors.textMuted,
                     )
                 }
-                Text(
-                    text = stringResource(R.string.settings_privacy_note),
-                    color = colors.textMuted,
-                    style = MaterialTheme.typography.bodySmall,
-                )
             }
 
             Spacer(modifier = Modifier.height(12.dp))

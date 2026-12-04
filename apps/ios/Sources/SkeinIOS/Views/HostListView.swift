@@ -47,9 +47,6 @@ public struct HostListView: View {
         .navigationTitle(L10n.string(.hostsTitle, preference: lang))
         .toolbarBackground(theme.headerBg, for: .navigationBar)
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                zeroTelemetryBadge
-            }
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
                     onOpenPairModal()
@@ -71,20 +68,6 @@ public struct HostListView: View {
         .refreshable {
             await store.refreshSnapshot()
         }
-    }
-
-    private var zeroTelemetryBadge: some View {
-        HStack(spacing: 5) {
-            Image(systemName: "lock.shield")
-                .font(.caption2.weight(.semibold))
-            Text(L10n.string(.zeroTelemetryShort, preference: lang))
-                .font(.caption2.weight(.semibold))
-                .lineLimit(1)
-        }
-        .foregroundStyle(theme.badgeSuccess)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .skeinPill(fill: theme.surfaceInset, stroke: theme.badgeSuccess.opacity(0.35))
     }
 
     private func errorBanner(_ message: String) -> some View {

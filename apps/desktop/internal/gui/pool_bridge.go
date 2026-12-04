@@ -167,10 +167,18 @@ func (app *App) drainPendingAsyncState() {
 	app.pendingApprovalDone = false
 	openProjDone := app.pendingOpenProjDone
 	app.pendingOpenProjDone = false
+	openProjSucceeded := app.pendingOpenProjSucceeded
+	app.pendingOpenProjSucceeded = false
 	clearProjDraft := app.pendingOpenProjClearDraft
 	app.pendingOpenProjClearDraft = false
 	openProjErr := app.pendingOpenProjErr
 	app.pendingOpenProjErr = ""
+	browseDirDone := app.pendingBrowseDirDone
+	app.pendingBrowseDirDone = false
+	browseDirPath := app.pendingBrowseDirPath
+	app.pendingBrowseDirPath = ""
+	browseDirErr := app.pendingBrowseDirErr
+	app.pendingBrowseDirErr = nil
 	remoteErr := app.pendingRemoteErr
 	app.pendingRemoteErr = ""
 	errs := app.pendingActionErrs
@@ -199,8 +207,36 @@ func (app *App) drainPendingAsyncState() {
 	if clearProjDraft {
 		app.openProjDraft = ""
 	}
+	if openProjSucceeded {
+		app.openProjModalErr = ""
+		app.projectModalOpen = false
+		app.projectModalDismissedEmpty = false
+		if app.settingsOpen {
+			app.settingsOpen = false
+		}
+		app.returnToNormalFocus(vim.CtxChat)
+	}
 	if openProjErr != "" {
-		app.showToastError(openProjErr)
+		if app.projectModalOpen {
+			app.openProjModalErr = openProjErr
+		} else {
+			app.showToastError(openProjErr)
+		}
+	}
+	if browseDirDone {
+		app.browseDirInFlight = false
+		if browseDirErr != nil {
+			if errors.Is(browseDirErr, errNativeDialogUnavailable) {
+				app.openProjModalErr = app.msgs().ProjectBrowseUnavailableErr()
+			} else {
+				app.openProjModalErr = browseDirErr.Error()
+			}
+			app.openProjFocusPending = true
+		} else if strings.TrimSpace(browseDirPath) != "" {
+			clean := filepath.Clean(strings.TrimSpace(browseDirPath))
+			app.openProjDraft = clean
+			app.submitOpenProject(clean)
+		}
 	}
 	if remoteErr != "" {
 		app.remoteModalErr = remoteErr
@@ -237,6 +273,7 @@ func (app *App) startLocalAutoConnect() {
 		if err != nil {
 			app.poolMu.Lock()
 			app.localConnectErr = err.Error()
+			app.bootConnecting = false
 			app.poolMu.Unlock()
 			app.poolDirty.Store(true)
 			if app.win != nil {
@@ -249,6 +286,13 @@ func (app *App) startLocalAutoConnect() {
 		app.localConnectErr = ""
 		app.poolMu.Unlock()
 		app.refreshHostWorkspace(app.bgCtx, hs.Host.ID)
+		app.poolMu.Lock()
+		app.bootConnecting = false
+		app.poolMu.Unlock()
+		app.poolDirty.Store(true)
+		if app.win != nil {
+			app.win.Invalidate()
+		}
 	}()
 }
 
@@ -342,6 +386,12 @@ func (app *App) syncFromPool() {
 		if app.diffState != nil {
 			app.diffState.SetPatch(editor.FilePatch{})
 		}
+		app.poolMu.Lock()
+		connecting := app.bootConnecting
+		app.poolMu.Unlock()
+		if !connecting {
+			app.openProjectModal(true)
+		}
 		return
 	}
 
@@ -359,10 +409,12 @@ func (app *App) syncFromPool() {
 			capsule = "local"
 		}
 		pg := &projectGroup{
-			ID:          proj.ID,
-			HostID:      resolvedHostID,
-			Name:        proj.Name,
-			HostCapsule: capsule,
+			ID:            proj.ID,
+			HostID:        resolvedHostID,
+			Name:          proj.Name,
+			HostCapsule:   capsule,
+			RootPath:      proj.RootPath,
+			DefaultBranch: proj.DefaultBranch,
 		}
 		groupsByProj[proj.ID] = pg
 		groups = append(groups, pg)
@@ -502,6 +554,9 @@ func (app *App) syncFromPool() {
 	})
 
 	app.projects = groups
+	if len(groups) > 0 {
+		app.projectModalDismissedEmpty = false
+	}
 	app.activeThreadID = prevActiveID
 	app.rebuildFlatThreads()
 	if th := app.activeThread(); th != nil {
@@ -938,10 +993,19 @@ func formatHostCapsule(hs client.HostState) string {
 	}
 	switch hs.ActiveMode {
 	case protocol.TransportSSH:
+		if strings.HasSuffix(name, "·SSH") {
+			return name
+		}
 		return name + "·SSH"
 	case protocol.TransportWSS:
+		if strings.HasSuffix(name, "·WSS") {
+			return name
+		}
 		return name + "·WSS"
 	case protocol.TransportRelay:
+		if strings.HasSuffix(name, "·Relay(E2EE)") {
+			return name
+		}
 		return name + "·Relay(E2EE)"
 	default:
 		if name == "local" {

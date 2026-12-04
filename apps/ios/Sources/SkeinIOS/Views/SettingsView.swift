@@ -130,11 +130,6 @@ public struct SettingsView: View {
                     valueColor: theme.accent
                 )
                 readoutRow(
-                    label: L10n.string(.settingsTelemetryStatus, preference: lang),
-                    value: L10n.string(.settingsTelemetryNone, preference: lang),
-                    valueColor: theme.badgeSuccess
-                )
-                readoutRow(
                     label: L10n.string(.settingsWebViewStatus, preference: lang),
                     value: L10n.string(.settingsWebViewNone, preference: lang),
                     valueColor: theme.text

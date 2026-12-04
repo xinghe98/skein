@@ -37,20 +37,6 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "多 Agent 编排控制面" } }
       }
     },
-    "zeroTelemetryShort": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "No Telemetry" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "零遥测" } }
-      }
-    },
-    "zeroTelemetryFull": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "No Telemetry" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "零遥测" } }
-      }
-    },
     "commonClose": {
       "extractionState": "manual",
       "localizations": {
@@ -985,8 +971,8 @@
     "settingsRuntimeSection": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Protocol & Privacy" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "协议与隐私声明" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Runtime & Protocol" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "运行环境与协议" } }
       }
     },
     "settingsProtocolVersion": {
@@ -994,20 +980,6 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Protocol Version" } },
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "协议版本" } }
-      }
-    },
-    "settingsTelemetryStatus": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Telemetry SDKs" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "遥测 SDK" } }
-      }
-    },
-    "settingsTelemetryNone": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "0 (Zero Telemetry / E2EE)" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "0 (零遥测 / 端到端加密)" } }
       }
     },
     "settingsWebViewStatus": {

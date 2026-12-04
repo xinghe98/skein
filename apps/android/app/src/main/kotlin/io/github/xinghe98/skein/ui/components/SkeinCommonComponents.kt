@@ -17,11 +17,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.ButtonColors
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -229,41 +226,6 @@ fun SkeinPill(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
         )
-    }
-}
-
-@Composable
-fun ZeroTelemetryPill(modifier: Modifier = Modifier) {
-    val colors = SkeinTheme.colors
-    val accent = colors.badgeSuccess
-    val fill = lerp(colors.surfaceInset, accent, SKEIN_PILL_TINT_ALPHA)
-    Surface(
-        modifier = modifier,
-        shape = CircleShape,
-        color = fill,
-        border = BorderStroke(0.5.dp, accent.copy(alpha = 0.30f)),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.VerifiedUser,
-                contentDescription = null,
-                tint = accent,
-                modifier = Modifier.size(12.dp),
-            )
-            Text(
-                text = stringResource(R.string.zero_telemetry_pill),
-                color = accent,
-                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.SansSerif),
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
     }
 }
 

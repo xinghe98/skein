@@ -54,7 +54,6 @@ import io.github.xinghe98.skein.ui.components.SkeinOutlinedCard
 import io.github.xinghe98.skein.ui.components.SkeinPill
 import io.github.xinghe98.skein.ui.components.SkeinTopBar
 import io.github.xinghe98.skein.ui.components.TransportPill
-import io.github.xinghe98.skein.ui.components.ZeroTelemetryPill
 import io.github.xinghe98.skein.ui.components.skeinOutlinedButtonColors
 import io.github.xinghe98.skein.ui.components.skeinPrimaryButtonColors
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
@@ -80,7 +79,6 @@ fun HostsScreen(
     ) {
         SkeinTopBar(
             title = stringResource(R.string.hosts_title),
-            titleBadge = { ZeroTelemetryPill() },
             actions = {
                 Button(
                     onClick = onOpenPairing,

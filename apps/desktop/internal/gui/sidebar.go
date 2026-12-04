@@ -2,7 +2,6 @@ package gui
 
 import (
 	"fmt"
-	"path/filepath"
 	"runtime"
 	"strings"
 
@@ -47,16 +46,25 @@ func (app *App) renderSidebar(c *ui.Context, spec ThemeSpec) {
 						Radius(6)
 					ui.Text(c, "skein").FontSize(14).Bold()
 					ui.Spacer(c)
-					pickerKeyHint := "Ctrl+P"
-					if runtime.GOOS == "darwin" {
-						pickerKeyHint = "⌘P"
-					}
-					if ui.Button(c.Key("btn-open-picker"), pickerKeyHint).
-						Label(m.SidebarPickerButton()).
+					if ui.Button(c.Key("btn-sidebar-open-project"), "+").
+						Label(m.SidebarOpenProject()).
 						KeepFocus().
-						Padding(3, 6).
+						Padding(3, 7).
 						Clicked() {
-						_ = reg.Execute(vim.ActionPickerOpen, nil)
+						_ = reg.Execute(actionProjectOpenModal, nil)
+					}
+					if len(app.projects) > 0 {
+						pickerKeyHint := "Ctrl+P"
+						if runtime.GOOS == "darwin" {
+							pickerKeyHint = "⌘P"
+						}
+						if ui.Button(c.Key("btn-open-picker"), pickerKeyHint).
+							Label(m.SidebarPickerButton()).
+							KeepFocus().
+							Padding(3, 6).
+							Clicked() {
+							_ = reg.Execute(vim.ActionPickerOpen, nil)
+						}
 					}
 					if ui.Button(c.Key("btn-collapse-sidebar"), "◧").
 						Label(m.HeaderToggleSidebar()).
@@ -67,42 +75,46 @@ func (app *App) renderSidebar(c *ui.Context, spec ThemeSpec) {
 					}
 				})
 
-			// Search Threads & Files
-			ui.Box(c).FillWidth().Padding(10, 10, 6, 10).Children(func() {
-				search := ui.TextInput(c.Key("sidebar-search"), &app.sidebarQuery).
-					Bind(&app.searchHandle).
-					Placeholder(m.SidebarSearchPlaceholder()).
-					Label(m.SidebarSearchPlaceholder()).
-					FillWidth().
-					OnTextKey(func(k ui.TextKey) bool {
-						if (k.Key == ui.KeyEscape || k.Key == ui.KeyEnter) && k.Mods == 0 {
-							app.returnToNormalFocus(vim.CtxSidebar)
-							return true
-						}
-						return false
-					})
-				searchFocused := app.searchHandle.Focused(c)
-				if search.PressedInside() || (searchFocused && !app.searchWasFocused) {
-					app.vim.SetMode(vim.ModePicker)
-					app.vim.SetContext(vim.CtxSidebar)
-				}
-				app.searchWasFocused = searchFocused
-				if search.Changed() {
-					app.rebuildFlatThreads()
-				}
-			})
+			// Search Threads & Files (only shown when projects exist)
+			if len(app.projects) > 0 {
+				ui.Box(c).FillWidth().Padding(10, 10, 6, 10).Children(func() {
+					search := ui.TextInput(c.Key("sidebar-search"), &app.sidebarQuery).
+						Bind(&app.searchHandle).
+						Placeholder(m.SidebarSearchPlaceholder()).
+						Label(m.SidebarSearchPlaceholder()).
+						FillWidth().
+						OnTextKey(func(k ui.TextKey) bool {
+							if (k.Key == ui.KeyEscape || k.Key == ui.KeyEnter) && k.Mods == 0 {
+								app.returnToNormalFocus(vim.CtxSidebar)
+								return true
+							}
+							return false
+						})
+					searchFocused := app.searchHandle.Focused(c)
+					if search.PressedInside() || (searchFocused && !app.searchWasFocused) {
+						app.vim.SetMode(vim.ModePicker)
+						app.vim.SetContext(vim.CtxSidebar)
+					}
+					app.searchWasFocused = searchFocused
+					if search.Changed() {
+						app.rebuildFlatThreads()
+					}
+				})
+			}
 
 			// Scrollable Project -> Threads hierarchy
 			ui.Scroll(c).Grow(1).FillWidth().Padding(6, 8).Children(func() {
-				if app.usingLivePool && len(app.projects) == 0 && strings.TrimSpace(app.sidebarQuery) == "" {
-					hostLabel := "local"
-					if hs, ok := app.activeHostState(); ok && hs.Host.Name != "" {
-						hostLabel = hs.Host.Name
-					}
-					ui.Column(c).FillWidth().Center().Padding(20, 8).Children(func() {
-						ui.Text(c, m.EmptyWorkspaceTitle(hostLabel)).
+				if len(app.projects) == 0 {
+					ui.Column(c).FillWidth().Center().Padding(24, 10).Gap(10).Children(func() {
+						ui.Text(c, m.EmptyLandingTitle()).
 							FontSize(12).
 							TextColor(t.TextMuted)
+						if ui.Button(c.Key("btn-sidebar-empty-open"), "+ "+m.EmptyLandingOpenBtn()).
+							KeepFocus().
+							Padding(5, 10).
+							Clicked() {
+							app.openProjectModal(false)
+						}
 					})
 					return
 				}
@@ -122,66 +134,51 @@ func (app *App) renderSidebar(c *ui.Context, spec ThemeSpec) {
 				})
 			})
 
-			// Bottom Remote Hosts (Zero-Telemetry badge) & Settings
+			// Bottom-left Settings Entry (sole persistent chrome entry)
 			ui.Column(c).
 				FillWidth().
-				Padding(10, 12).
-				Gap(6).
+				Padding(8, 10).
 				BorderWidth(1, 0, 0, 0).
 				BorderColor(t.Border).
 				Children(func() {
-					remoteRow := ui.Row(c.Key("btn-remote-hosts")).
-						Role(ui.RoleButton).
-						Label(m.SidebarRemoteHosts(app.remoteHostCount())).
-						Focusable().
-						TabStop(false).
-						FillWidth().
-						AlignItems(ui.Center).
-						Gap(6).
-						Padding(3, 4).
-						Radius(6).
-						Cursor(ui.CursorPointer)
-					if remoteRow.Hovered() {
-						remoteRow.Background(t.Surface)
+					settingsKeyHint := "Ctrl+,"
+					if runtime.GOOS == "darwin" {
+						settingsKeyHint = "⌘,"
 					}
-					if remoteRow.Clicked() {
-						_ = reg.Execute(actionRemoteHostsOpen, nil)
-					}
-					remoteRow.Children(func() {
-						ui.Text(c, "◎ "+m.SidebarRemoteHosts(app.remoteHostCount())).
-							FontSize(12).
-							TextColor(t.TextMuted).
-							Grow(1)
-						ui.Text(c, m.SidebarZeroTelemetry()).
-							FontSize(11).
-							Bold().
-							TextColor(spec.BadgeSuccess).
-							Background(spec.BadgeSuccess.Alpha(0.14)).
-							Padding(2, 6).
-							Radius(999)
-					})
 					settingsRow := ui.Row(c.Key("btn-sidebar-settings")).
 						Role(ui.RoleButton).
 						Label(m.SidebarSettings()).
 						Focusable().
 						TabStop(false).
+						Height(36).
 						FillWidth().
-						Padding(3, 4).
-						Radius(6).
+						AlignItems(ui.Center).
+						Gap(8).
+						Padding(6, 10).
+						Radius(8).
 						Cursor(ui.CursorPointer)
-					if settingsRow.Hovered() {
+					hovered := settingsRow.Hovered()
+					if hovered {
 						settingsRow.Background(t.Surface)
 					}
 					if settingsRow.Clicked() {
-						cfgFile := "config.toml"
-						if app.homeDir != "" {
-							cfgFile = filepath.Join(app.homeDir, "config.toml")
-						}
-						_ = app.OpenInEditor(cfgFile, 1)
+						_ = reg.Execute(actionSettingsOpen, nil)
 					}
 					settingsRow.Children(func() {
-						ui.Text(c, "⚙ "+m.SidebarSettings()).
-							FontSize(12).
+						txtCol := t.TextMuted
+						if hovered {
+							txtCol = t.Text
+						}
+						ui.Text(c, "⚙").FontSize(13).TextColor(txtCol)
+						ui.Text(c, m.SidebarSettings()).
+							FontSize(13).
+							TextColor(txtCol).
+							Grow(1)
+						if len(app.diagnostics) > 0 {
+							ui.Box(c).Size(6, 6).Radius(999).Background(spec.BadgeWarning)
+						}
+						ui.Text(c, settingsKeyHint).
+							FontSize(11).
 							TextColor(t.TextMuted)
 					})
 				})

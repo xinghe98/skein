@@ -1,0 +1,1575 @@
+package gui
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+	"github.com/xinghe98/skein/internal/client"
+	"github.com/xinghe98/skein/internal/vim"
+	"github.com/xinghe98/skein/pkg/protocol"
+)
+
+const (
+	settingsPageGeneral    = "general"
+	settingsPageAppearance = "appearance"
+	settingsPageShortcuts  = "shortcuts"
+	settingsPageProjects   = "projects"
+	settingsPageHosts      = "hosts"
+	settingsPageAbout      = "about"
+
+	desktopAppVersion = "0.1.0"
+)
+
+type segmentedOption struct {
+	ID    string
+	Label string
+}
+
+type settingsSearchEntry struct {
+	ID       string
+	Page     string
+	Keywords string
+	Render   func(c *ui.Context, spec ThemeSpec)
+}
+
+func (app *App) openSettings(page string) {
+	if app.securityAlert != nil {
+		return
+	}
+	app.dismissAllTransientOverlays(true)
+	if !app.settingsOpen {
+		app.prevCtxBeforeSettings = app.vim.Context()
+	}
+	if page != "" {
+		app.settingsPage = page
+	}
+	if app.settingsPage == "" {
+		app.settingsPage = settingsPageGeneral
+	}
+	app.editorCmdDraft = app.editorCmd
+	app.settingsOpen = true
+	app.vim.SetMode(vim.ModeOverlay)
+	app.vim.SetContext(vim.CtxOverlay)
+	app.modalRootHandle.Focus()
+
+	if app.settingsPage == settingsPageHosts {
+		if hid := app.bestPairingHostID(); hid != "" && app.hasLivePoolHost(hid) {
+			app.refreshPairedClientsAsync(hid)
+		}
+		if app.activePairBundle != nil {
+			app.startPairingTicker()
+		}
+	}
+}
+
+func (app *App) closeSettings() {
+	if !app.settingsOpen {
+		return
+	}
+	app.settingsOpen = false
+	app.settingsQuery = ""
+	app.stopPairingTicker()
+	ctx := app.prevCtxBeforeSettings
+	if ctx == "" || ctx == vim.CtxOverlay || ctx == vim.CtxPicker {
+		ctx = vim.CtxChat
+	}
+	app.returnToNormalFocus(ctx)
+}
+
+func (app *App) selectSettingsPage(page string) {
+	if page == "" {
+		return
+	}
+	app.settingsPage = page
+	app.settingsQuery = ""
+	if page == settingsPageHosts {
+		if hid := app.bestPairingHostID(); hid != "" && app.hasLivePoolHost(hid) {
+			app.refreshPairedClientsAsync(hid)
+		}
+		if app.activePairBundle != nil {
+			app.startPairingTicker()
+		}
+	} else {
+		app.stopPairingTicker()
+	}
+}
+
+// -----------------------------------------------------------------------------
+// Zeron-style Design System Primitives (ds/settings.luau parity)
+// -----------------------------------------------------------------------------
+
+func renderSettingsPageHeader(c *ui.Context, title, subtitle string, trail func()) {
+	t := c.Theme()
+	ui.Row(c).FillWidth().AlignItems(ui.Start).Gap(12).Wrap().Children(func() {
+		ui.Column(c).Grow(1).MinWidth(200).Gap(4).Children(func() {
+			ui.Text(c, title).FontSize(20).Bold().TextColor(t.Text)
+			if subtitle != "" {
+				ui.Text(c, subtitle).FontSize(13).TextColor(t.TextMuted).MaxWidth(600)
+			}
+		})
+		if trail != nil {
+			trail()
+		}
+	})
+}
+
+func renderSettingsSection(c *ui.Context, key, title, hint string, content func()) {
+	t := c.Theme()
+	ui.Column(c.Key("settings-sec-"+key)).
+		Role(ui.RoleGroup).
+		Label(title).
+		FillWidth().
+		Gap(8).
+		Children(func() {
+			ui.Column(c).FillWidth().Padding(0, 16).Gap(2).Children(func() {
+				ui.Text(c, title).FontSize(13).Bold().TextColor(t.Text)
+				if hint != "" {
+					ui.Text(c, hint).FontSize(12).TextColor(t.TextMuted)
+				}
+			})
+			content()
+		})
+}
+
+func renderSettingsGroup(c *ui.Context, key string, content func()) {
+	t := c.Theme()
+	ui.Column(c.Key("settings-grp-"+key)).
+		FillWidth().
+		Radius(12).
+		Clip().
+		Background(t.Surface).
+		Border(1, t.Border).
+		Children(content)
+}
+
+func renderSettingsRule(c *ui.Context) {
+	t := c.Theme()
+	ui.Box(c).
+		Height(1).
+		FillWidth().
+		Background(t.Border).
+		AccessHidden(true)
+}
+
+func renderSettingsRow(c *ui.Context, key, title, desc string, control func()) {
+	t := c.Theme()
+	ui.Row(c.Key("settings-row-"+key)).
+		FillWidth().
+		MinHeight(52).
+		Padding(12, 16).
+		Gap(16).
+		AlignItems(ui.Center).
+		Wrap().
+		Children(func() {
+			ui.Column(c).Grow(1).MinWidth(200).Gap(2).Children(func() {
+				ui.Text(c, title).FontSize(13).Bold().TextColor(t.Text)
+				if desc != "" {
+					ui.Text(c, desc).FontSize(12).TextColor(t.TextMuted)
+				}
+			})
+			if control != nil {
+				ui.Row(c).Shrink(0).MaxWidth(340).AlignItems(ui.Center).Gap(6).Wrap().Children(control)
+			}
+		})
+}
+
+func renderSegmentedControl(c *ui.Context, keyPrefix string, options []segmentedOption, selectedID string, onSelect func(string)) {
+	t := c.Theme()
+	ui.Row(c.Key("seg-"+keyPrefix)).
+		Role(ui.RoleRadioGroup).
+		Gap(4).
+		Wrap().
+		Children(func() {
+			for _, opt := range options {
+				opt := opt
+				active := opt.ID == selectedID
+				btn := ui.Button(c.Key("seg-"+keyPrefix+"-"+opt.ID), opt.Label).
+					Role(ui.RoleRadio).
+					Checked(active).
+					KeepFocus().
+					Padding(4, 10)
+				if active {
+					btn.Background(t.SurfaceHover).Border(1, t.Accent).TextColor(t.Text)
+				}
+				if btn.Clicked() && !active {
+					onSelect(opt.ID)
+				}
+			}
+		})
+}
+
+// -----------------------------------------------------------------------------
+// In-Place Settings Shell
+// -----------------------------------------------------------------------------
+
+func (app *App) renderSettingsShell(c *ui.Context, spec ThemeSpec) {
+	t := c.Theme()
+	m := app.msgs()
+	winW, _ := c.Size()
+	navWidth := float32(220)
+	if winW > 0 && winW < 1020 {
+		navWidth = 196
+	}
+	if !app.isStrictModalOpen() && !app.pickerOpen && !app.commandOpen && !app.isFlashActive() {
+		c.OnWindowShortcut(0, ui.KeyEscape, func() {
+			app.closeSettings()
+		})
+	}
+
+	ui.Row(c.Key("settings-shell")).
+		Fill().
+		Background(t.Background).
+		Children(func() {
+			// Left Settings Navigation Column
+			ui.Column(c.Key("settings-nav")).
+				Width(navWidth).
+				FillHeight().
+				Padding(12, 10).
+				Gap(8).
+				Background(spec.SidebarBg).
+				BorderWidth(0, 1, 0, 0).
+				BorderColor(t.Border).
+				Children(func() {
+					// Top Lead: ← Back
+					backRow := ui.Row(c.Key("btn-settings-back")).
+						Role(ui.RoleButton).
+						Label(m.SettingsNavBack()).
+						Focusable().
+						Height(34).
+						FillWidth().
+						Padding(0, 10).
+						Gap(8).
+						Radius(8).
+						AlignItems(ui.Center).
+						Cursor(ui.CursorPointer)
+					if backRow.Hovered() {
+						backRow.Background(t.Surface)
+					}
+					if backRow.Clicked() {
+						app.closeSettings()
+					}
+					backRow.Children(func() {
+						ui.Text(c, "← "+m.SettingsNavBack()).
+							FontSize(13).
+							Bold().
+							TextColor(t.Text).
+							Grow(1)
+						ui.Text(c, "Esc").
+							FontSize(11).
+							TextColor(t.TextMuted)
+					})
+
+					// Search filter input
+					ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(4).Children(func() {
+						ui.TextInput(c.Key("settings-search-input"), &app.settingsQuery).
+							Bind(&app.settingsSearchHandle).
+							Placeholder(m.SettingsSearchPlaceholder()).
+							Label(m.SettingsSearchPlaceholder()).
+							Grow(1).
+							OnTextKey(func(k ui.TextKey) bool {
+								if k.Key == ui.KeyEscape && k.Mods == 0 {
+									if strings.TrimSpace(app.settingsQuery) != "" {
+										app.settingsQuery = ""
+										k.SetText("")
+									} else {
+										app.closeSettings()
+									}
+									return true
+								}
+								return false
+							})
+						if strings.TrimSpace(app.settingsQuery) != "" {
+							if ui.Button(c.Key("btn-settings-search-clear"), "✕").
+								Label(m.SettingsSearchClear()).
+								KeepFocus().
+								Padding(3, 6).
+								Clicked() {
+								app.settingsQuery = ""
+							}
+						}
+					})
+
+					// Grouped Navigation Items
+					ui.Scroll(c.Key("settings-nav-scroll")).Grow(1).FillWidth().Children(func() {
+						ui.Column(c.Key("settings-nav-tablist")).Role(ui.RoleTabList).FillWidth().Gap(4).Children(func() {
+							app.renderSettingsNavGroup(c, spec, m.SettingsGroupPersonal(), []settingsNavItem{
+								{id: settingsPageGeneral, icon: "◎", label: m.SettingsPageGeneral()},
+								{id: settingsPageAppearance, icon: "◐", label: m.SettingsPageAppearance()},
+								{id: settingsPageShortcuts, icon: "⌨", label: m.SettingsPageShortcuts(), hasWarning: len(app.diagnostics) > 0},
+							})
+							app.renderSettingsNavGroup(c, spec, m.SettingsGroupWorkspace(), []settingsNavItem{
+								{id: settingsPageProjects, icon: "▤", label: m.SettingsPageProjects()},
+								{id: settingsPageHosts, icon: "⬡", label: m.SettingsPageHosts()},
+							})
+							app.renderSettingsNavGroup(c, spec, m.SettingsGroupSystem(), []settingsNavItem{
+								{id: settingsPageAbout, icon: "ⓘ", label: m.SettingsPageAbout()},
+							})
+						})
+					})
+				})
+
+			// Right Centered Scrollable Content Area (max_w 720 DIP)
+			ui.Scroll(c.Key("settings-page-scroll")).
+				Grow(1).
+				FillHeight().
+				Background(t.Background).
+				Children(func() {
+					ui.Row(c).FillWidth().Justify(ui.Center).Padding(24, 24, 40, 24).Children(func() {
+						ui.Column(c.Key("settings-page-content")).
+							Grow(1).
+							MaxWidth(720).
+							Gap(24).
+							Children(func() {
+								if app.configSaveNotice != "" {
+									ui.Row(c.Key("settings-config-broken-notice")).
+										Role(ui.RoleAlert).
+										FillWidth().
+										Padding(10, 14).
+										Gap(8).
+										AlignItems(ui.Center).
+										Background(spec.BadgeWarning.Alpha(0.14)).
+										Border(1, spec.BadgeWarning.Alpha(0.60)).
+										Radius(10).
+										Children(func() {
+											ui.Text(c, "⚠ "+app.configSaveNotice).
+												FontSize(12).
+												TextColor(t.Text).
+												Grow(1).
+												MinWidth(0)
+										})
+								}
+
+								if q := strings.TrimSpace(app.settingsQuery); q != "" {
+									app.renderSettingsSearchResults(c, spec, q)
+									return
+								}
+
+								switch app.settingsPage {
+								case settingsPageAppearance:
+									app.renderSettingsAppearancePage(c, spec)
+								case settingsPageShortcuts:
+									app.renderSettingsShortcutsPage(c, spec)
+								case settingsPageProjects:
+									app.renderSettingsProjectsPage(c, spec)
+								case settingsPageHosts:
+									app.renderSettingsHostsPage(c, spec)
+								case settingsPageAbout:
+									app.renderSettingsAboutPage(c, spec)
+								default:
+									app.renderSettingsGeneralPage(c, spec)
+								}
+							})
+					})
+				})
+		})
+}
+
+type settingsNavItem struct {
+	id         string
+	icon       string
+	label      string
+	hasWarning bool
+}
+
+func (app *App) renderSettingsNavGroup(c *ui.Context, spec ThemeSpec, heading string, items []settingsNavItem) {
+	t := c.Theme()
+	ui.Column(c).FillWidth().Gap(3).Padding(10, 0, 2, 0).Children(func() {
+		ui.Text(c, heading).
+			FontSize(11).
+			Bold().
+			TextColor(t.TextMuted).
+			Padding(0, 10, 2, 10)
+		for _, it := range items {
+			it := it
+			active := strings.TrimSpace(app.settingsQuery) == "" && app.settingsPage == it.id
+			row := ui.Row(c.Key("settings-nav-"+it.id)).
+				Role(ui.RoleTab).
+				Selected(active).
+				Label(it.label).
+				Focusable().
+				Height(32).
+				FillWidth().
+				Padding(0, 10).
+				Gap(8).
+				Radius(8).
+				AlignItems(ui.Center).
+				Cursor(ui.CursorPointer)
+			if active {
+				row.Background(t.SurfaceHover).Border(1, t.Border)
+			} else if row.Hovered() {
+				row.Background(t.Surface)
+			}
+			if row.Clicked() {
+				app.selectSettingsPage(it.id)
+			}
+			row.Children(func() {
+				iconCol := t.TextMuted
+				txtCol := t.TextMuted
+				if active {
+					iconCol = t.Accent
+					txtCol = t.Text
+				}
+				ui.Text(c, it.icon).FontSize(12).TextColor(iconCol)
+				lbl := ui.Text(c, it.label).
+					FontSize(13).
+					SingleLine().
+					TruncateMiddle().
+					MinWidth(0).
+					TextColor(txtCol).
+					Grow(1)
+				if active {
+					lbl.Bold()
+				}
+				if it.hasWarning {
+					ui.Box(c).Size(7, 7).Radius(999).Background(spec.BadgeWarning)
+				}
+			})
+		}
+	})
+}
+
+// -----------------------------------------------------------------------------
+// Cross-Page Search Aggregation
+// -----------------------------------------------------------------------------
+
+func (app *App) settingsSearchCatalog() []settingsSearchEntry {
+	m := app.msgs()
+	return []settingsSearchEntry{
+		{
+			ID:       "language",
+			Page:     m.SettingsPageGeneral(),
+			Keywords: m.SettingsPageGeneral() + " " + m.SettingsRowLanguage() + " " + m.SettingsRowLanguageDesc() + " language locale en-us zh-cn 语言 中文 english",
+			Render:   app.renderSettingRowLanguage,
+		},
+		{
+			ID:       "editor",
+			Page:     m.SettingsPageGeneral(),
+			Keywords: m.SettingsPageGeneral() + " " + m.SettingsRowEditorPreset() + " " + m.SettingsRowEditorCmd() + " editor nvim cursor code zed hx 编辑器",
+			Render:   app.renderSettingRowEditorPreset,
+		},
+		{
+			ID:       "editor-cmd",
+			Page:     m.SettingsPageGeneral(),
+			Keywords: m.SettingsPageGeneral() + " " + m.SettingsRowEditorCmd() + " " + m.SettingsRowEditorCmdDesc() + " command template 命令模板",
+			Render:   app.renderSettingRowEditorCmd,
+		},
+		{
+			ID:       "reset-layout",
+			Page:     m.SettingsPageGeneral(),
+			Keywords: m.SettingsPageGeneral() + " " + m.SettingsRowResetLayout() + " " + m.SettingsRowResetLayoutDesc() + " layout sidebar panel terminal height 布局 尺寸",
+			Render:   app.renderSettingRowResetLayout,
+		},
+		{
+			ID:       "theme",
+			Page:     m.SettingsPageAppearance(),
+			Keywords: m.SettingsPageAppearance() + " " + m.SettingsSecTheme() + " theme dark light everforest gruvbox color 主题 外观",
+			Render:   app.renderSettingBlockThemes,
+		},
+		{
+			ID:       "statusbar",
+			Page:     m.SettingsPageAppearance(),
+			Keywords: m.SettingsPageAppearance() + " " + m.SettingsRowStatusbar() + " " + m.SettingsRowStatusbarDesc() + " statusbar minimal lualine hidden 状态栏",
+			Render:   app.renderSettingRowStatusbar,
+		},
+		{
+			ID:       "tabline",
+			Page:     m.SettingsPageAppearance(),
+			Keywords: m.SettingsPageAppearance() + " " + m.SettingsRowTabline() + " " + m.SettingsRowTablineDesc() + " tabline tabs 标签栏",
+			Render:   app.renderSettingRowTabline,
+		},
+		{
+			ID:       "preset",
+			Page:     m.SettingsPageShortcuts(),
+			Keywords: m.SettingsPageShortcuts() + " " + m.SettingsRowPreset() + " " + m.SettingsRowPresetDesc() + " preset qwerty colemak hjkl neui keymap 键位 快捷键",
+			Render:   app.renderSettingRowPreset,
+		},
+		{
+			ID:       "match-mode",
+			Page:     m.SettingsPageShortcuts(),
+			Keywords: m.SettingsPageShortcuts() + " " + m.SettingsRowMatchMode() + " " + m.SettingsRowMatchModeDesc() + " logical physical scancode 逻辑 物理",
+			Render:   app.renderSettingRowMatchMode,
+		},
+		{
+			ID:       "ime-mode",
+			Page:     m.SettingsPageShortcuts(),
+			Keywords: m.SettingsPageShortcuts() + " " + m.SettingsRowIMEMode() + " " + m.SettingsRowIMEModeDesc() + " ime input method cjk 输入法",
+			Render:   app.renderSettingRowIMEMode,
+		},
+		{
+			ID:       "config-reload",
+			Page:     m.SettingsPageShortcuts(),
+			Keywords: m.SettingsPageShortcuts() + " " + m.SettingsRowHotReload() + " " + m.SettingsRowConfigFiles() + " config.toml keymap.toml hooks.toml reload diagnostics 配置 重载 诊断",
+			Render:   app.renderSettingRowHotReload,
+		},
+		{
+			ID:       "projects",
+			Page:     m.SettingsPageProjects(),
+			Keywords: m.SettingsPageProjects() + " " + m.SettingsPageProjectsDesc() + " project repository git folder open 项目 仓库 文件夹",
+			Render: func(c *ui.Context, spec ThemeSpec) {
+				renderSettingsRow(c, "search-projects", m.SettingsPageProjects(), m.SettingsPageProjectsDesc(), func() {
+					if ui.PrimaryButton(c.Key("btn-search-add-proj"), m.SettingsProjectsAddBtn()).
+						Padding(5, 12).
+						Clicked() {
+						app.openProjectModal(false)
+					}
+				})
+			},
+		},
+		{
+			ID:       "hosts",
+			Page:     m.SettingsPageHosts(),
+			Keywords: m.SettingsPageHosts() + " " + m.SettingsPageHostsDesc() + " host remote ssh wss relay qr pairing pin device 主机 配对 二维码",
+			Render: func(c *ui.Context, spec ThemeSpec) {
+				renderSettingsRow(c, "search-hosts", m.SettingsPageHosts(), m.SettingsPageHostsDesc(), func() {
+					if ui.Button(c.Key("btn-search-goto-hosts"), m.SettingsPageHosts()+" →").
+						Padding(5, 12).
+						Clicked() {
+						app.selectSettingsPage(settingsPageHosts)
+					}
+				})
+			},
+		},
+		{
+			ID:       "about",
+			Page:     m.SettingsPageAbout(),
+			Keywords: m.SettingsPageAbout() + " " + m.SettingsPageAboutDesc() + " about version protocol runtime go platform 关于 版本 协议",
+			Render: func(c *ui.Context, spec ThemeSpec) {
+				renderSettingsRow(c, "search-about", m.SettingsAboutApp(), "v"+desktopAppVersion+" · "+protocol.SchemaVersion, func() {
+					if ui.Button(c.Key("btn-search-goto-about"), m.SettingsPageAbout()+" →").
+						Padding(5, 12).
+						Clicked() {
+						app.selectSettingsPage(settingsPageAbout)
+					}
+				})
+			},
+		},
+	}
+}
+
+func (app *App) renderSettingsSearchResults(c *ui.Context, spec ThemeSpec, query string) {
+	t := c.Theme()
+	m := app.msgs()
+	ql := strings.ToLower(query)
+
+	var matched []settingsSearchEntry
+	for _, entry := range app.settingsSearchCatalog() {
+		if strings.Contains(strings.ToLower(entry.Keywords), ql) {
+			matched = append(matched, entry)
+		}
+	}
+
+	renderSettingsPageHeader(c, m.SettingsSearchResultsTitle(), m.SettingsSearchResultsSubtitle(query), func() {
+		if ui.Button(c.Key("btn-search-results-clear"), m.SettingsSearchClear()).
+			Padding(5, 12).
+			Clicked() {
+			app.settingsQuery = ""
+		}
+	})
+
+	if len(matched) == 0 {
+		renderSettingsGroup(c, "search-empty", func() {
+			ui.Column(c).FillWidth().Center().Padding(28, 20).Gap(10).Children(func() {
+				ui.Text(c, m.SettingsSearchEmpty(query)).FontSize(13).TextColor(t.TextMuted)
+				if ui.Button(c.Key("btn-search-empty-clear"), m.SettingsSearchClear()).
+					Padding(5, 12).
+					Clicked() {
+					app.settingsQuery = ""
+				}
+			})
+		})
+		return
+	}
+
+	renderSettingsGroup(c, "search-results", func() {
+		for i, entry := range matched {
+			if i > 0 {
+				renderSettingsRule(c)
+			}
+			entry.Render(c, spec)
+		}
+	})
+}
+
+// -----------------------------------------------------------------------------
+// Page 1: General
+// -----------------------------------------------------------------------------
+
+func (app *App) renderSettingsGeneralPage(c *ui.Context, spec ThemeSpec) {
+	m := app.msgs()
+	renderSettingsPageHeader(c, m.SettingsPageGeneral(), m.SettingsPageGeneralDesc(), nil)
+
+	renderSettingsSection(c, "language", m.SettingsSecLanguage(), m.SettingsSecLanguageHint(), func() {
+		renderSettingsGroup(c, "language", func() {
+			app.renderSettingRowLanguage(c, spec)
+		})
+	})
+
+	renderSettingsSection(c, "external-tools", m.SettingsSecExternalTools(), "", func() {
+		renderSettingsGroup(c, "external-tools", func() {
+			app.renderSettingRowEditorPreset(c, spec)
+			renderSettingsRule(c)
+			app.renderSettingRowEditorCmd(c, spec)
+			renderSettingsRule(c)
+			app.renderSettingRowResetLayout(c, spec)
+		})
+	})
+}
+
+func (app *App) renderSettingRowLanguage(c *ui.Context, _ ThemeSpec) {
+	m := app.msgs()
+	selected := "auto"
+	if app.localeOverride == "en-US" {
+		selected = "en-US"
+	} else if app.localeOverride == "zh-CN" {
+		selected = "zh-CN"
+	}
+	renderSettingsRow(c, "language", m.SettingsRowLanguage(), m.SettingsRowLanguageDesc(), func() {
+		renderSegmentedControl(c, "lang", []segmentedOption{
+			{ID: "auto", Label: m.SettingsLangAuto()},
+			{ID: "en-US", Label: m.SettingsLangEn()},
+			{ID: "zh-CN", Label: m.SettingsLangZh()},
+		}, selected, func(next string) {
+			app.setLanguagePreference(next)
+		})
+	})
+}
+
+func (app *App) renderSettingRowEditorPreset(c *ui.Context, _ ThemeSpec) {
+	m := app.msgs()
+	cur := strings.ToLower(app.EditorDisplayName())
+	presets := []segmentedOption{
+		{ID: "nvim", Label: "nvim"},
+		{ID: "cursor", Label: "cursor"},
+		{ID: "code", Label: "code"},
+		{ID: "zed", Label: "zed"},
+		{ID: "hx", Label: "hx"},
+	}
+	renderSettingsRow(c, "editor-preset", m.SettingsRowEditorPreset(), m.SettingsRowEditorPresetDesc(), func() {
+		renderSegmentedControl(c, "editor-preset", presets, cur, func(next string) {
+			app.setEditorPreference(next)
+		})
+	})
+}
+
+func (app *App) renderSettingRowEditorCmd(c *ui.Context, _ ThemeSpec) {
+	m := app.msgs()
+	if app.editorCmdDraft == "" && app.editorCmd != "" {
+		app.editorCmdDraft = app.editorCmd
+	}
+	renderSettingsRow(c, "editor-cmd", m.SettingsRowEditorCmd(), m.SettingsRowEditorCmdDesc(), func() {
+		ui.TextInput(c.Key("settings-editor-cmd-input"), &app.editorCmdDraft).
+			Label(m.SettingsRowEditorCmd()).
+			Width(220).
+			OnTextKey(func(k ui.TextKey) bool {
+				if k.Key == ui.KeyEnter && k.Mods == 0 {
+					app.editorCmdDraft = k.Text()
+					app.setEditorPreference(app.editorCmdDraft)
+					return true
+				}
+				return false
+			})
+		dirty := strings.TrimSpace(app.editorCmdDraft) != "" && strings.TrimSpace(app.editorCmdDraft) != strings.TrimSpace(app.editorCmd)
+		if ui.Button(c.Key("btn-settings-editor-save"), m.SettingsEditorApply()).
+			Disabled(!dirty).
+			KeepFocus().
+			Padding(4, 10).
+			Clicked() && dirty {
+			app.setEditorPreference(app.editorCmdDraft)
+		}
+	})
+}
+
+func (app *App) renderSettingRowResetLayout(c *ui.Context, _ ThemeSpec) {
+	m := app.msgs()
+	renderSettingsRow(c, "reset-layout", m.SettingsRowResetLayout(), m.SettingsRowResetLayoutDesc(), func() {
+		if ui.Button(c.Key("btn-settings-reset-layout"), m.SettingsResetLayoutBtn()).
+			KeepFocus().
+			Padding(4, 12).
+			Clicked() {
+			app.resetLayoutPreferences()
+		}
+	})
+}
+
+// -----------------------------------------------------------------------------
+// Page 2: Appearance
+// -----------------------------------------------------------------------------
+
+func (app *App) renderSettingsAppearancePage(c *ui.Context, spec ThemeSpec) {
+	m := app.msgs()
+	renderSettingsPageHeader(c, m.SettingsPageAppearance(), m.SettingsPageAppearanceDesc(), nil)
+
+	renderSettingsSection(c, "theme", m.SettingsSecTheme(), m.SettingsSecThemeHint(), func() {
+		renderSettingsGroup(c, "theme", func() {
+			app.renderSettingBlockThemes(c, spec)
+			renderSettingsRule(c)
+			app.renderSettingRowCustomThemes(c, spec)
+		})
+	})
+
+	renderSettingsSection(c, "chrome", m.SettingsSecChrome(), "", func() {
+		renderSettingsGroup(c, "chrome", func() {
+			app.renderSettingRowStatusbar(c, spec)
+			renderSettingsRule(c)
+			app.renderSettingRowTabline(c, spec)
+		})
+	})
+}
+
+func (app *App) renderSettingBlockThemes(c *ui.Context, spec ThemeSpec) {
+	builtins := BuiltinThemes()
+	curName := app.currentTheme().Name
+	// Order 2x2 grid: [T3 Dark, T3 Light] / [Everforest, Gruvbox]
+	ordered := make([]ThemeSpec, 0, len(builtins))
+	byName := map[string]ThemeSpec{}
+	for _, b := range builtins {
+		byName[b.Name] = b
+	}
+	for _, name := range []string{"T3 Dark", "T3 Light", "Everforest", "Gruvbox"} {
+		if th, ok := byName[name]; ok {
+			ordered = append(ordered, th)
+		}
+	}
+
+	ui.Column(c.Key("settings-theme-grid")).FillWidth().Padding(14, 16).Gap(10).Children(func() {
+		for rowStart := 0; rowStart < len(ordered); rowStart += 2 {
+			ui.Row(c).FillWidth().Gap(10).Children(func() {
+				for j := rowStart; j < min(rowStart+2, len(ordered)); j++ {
+					th := ordered[j]
+					app.renderThemeSwatchTile(c, spec, th, strings.EqualFold(curName, th.Name))
+				}
+			})
+		}
+	})
+}
+
+func (app *App) renderThemeSwatchTile(c *ui.Context, _ ThemeSpec, preview ThemeSpec, selected bool) {
+	t := c.Theme()
+	tile := ui.Column(c.Key("settings-theme-tile-"+preview.Name)).
+		Role(ui.RoleRadio).
+		Checked(selected).
+		Label(preview.Name).
+		Focusable().
+		Grow(1).
+		MinHeight(64).
+		Padding(10, 12).
+		Gap(8).
+		Radius(8).
+		Cursor(ui.CursorPointer)
+	if selected {
+		tile.Background(t.SurfaceHover).Border(1, t.Accent)
+	} else {
+		tile.Background(t.Background).Border(1, t.Border)
+	}
+	if tile.Clicked() {
+		app.setThemePreference(preview.Name)
+	}
+	tile.Children(func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+			ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
+				ui.Box(c).Size(14, 14).Radius(999).Background(preview.UI.Background).Border(1, t.Border)
+				ui.Box(c).Size(14, 14).Radius(999).Background(preview.UI.Surface).Border(1, t.Border)
+				ui.Box(c).Size(14, 14).Radius(999).Background(preview.UI.Accent).Border(1, t.Border)
+			})
+			ui.Spacer(c)
+			if selected {
+				ui.Text(c, "✓").FontSize(12).Bold().TextColor(t.Accent)
+			}
+		})
+		nameTxt := ui.Text(c, preview.Name).
+			FontSize(13).
+			SingleLine().
+			TextColor(t.Text)
+		if selected {
+			nameTxt.Bold()
+		}
+	})
+}
+
+func (app *App) renderSettingRowCustomThemes(c *ui.Context, _ ThemeSpec) {
+	t := c.Theme()
+	m := app.msgs()
+	var customNames []string
+	builtins := BuiltinThemes()
+	if len(app.themes) > len(builtins) {
+		for _, th := range app.themes[len(builtins):] {
+			customNames = append(customNames, th.Name)
+		}
+	}
+	renderSettingsRow(c, "custom-themes", m.SettingsRowCustomThemes(), m.SettingsRowCustomThemesDesc(), func() {
+		if len(customNames) == 0 {
+			ui.Text(c, m.SettingsCustomThemesNone()).FontSize(12).TextColor(t.TextMuted)
+		} else {
+			curName := app.currentTheme().Name
+			opts := make([]segmentedOption, 0, len(customNames))
+			for _, cn := range customNames {
+				opts = append(opts, segmentedOption{ID: cn, Label: cn})
+			}
+			renderSegmentedControl(c, "custom-theme", opts, curName, func(next string) {
+				app.setThemePreference(next)
+			})
+		}
+		if ui.Button(c.Key("btn-settings-rescan-themes"), m.SettingsRescanThemesBtn()).
+			KeepFocus().
+			Padding(4, 10).
+			Clicked() {
+			app.ReloadConfigs()
+		}
+	})
+}
+
+func (app *App) renderSettingRowStatusbar(c *ui.Context, _ ThemeSpec) {
+	m := app.msgs()
+	renderSettingsRow(c, "statusbar", m.SettingsRowStatusbar(), m.SettingsRowStatusbarDesc(), func() {
+		renderSegmentedControl(c, "statusbar", []segmentedOption{
+			{ID: "minimal", Label: m.SettingsStatusbarMinimal()},
+			{ID: "lualine", Label: m.SettingsStatusbarLualine()},
+			{ID: "hidden", Label: m.SettingsStatusbarHidden()},
+		}, app.statusbarStyle, func(next string) {
+			app.setStatusbarPreference(next)
+		})
+	})
+}
+
+func (app *App) renderSettingRowTabline(c *ui.Context, _ ThemeSpec) {
+	m := app.msgs()
+	val := app.showTabline
+	renderSettingsRow(c, "tabline", m.SettingsRowTabline(), m.SettingsRowTablineDesc(), func() {
+		sw := ui.Switch(c.Key("switch-settings-tabline"), &val).
+			Label(m.SettingsRowTabline())
+		if sw.Changed() {
+			app.setShowTablinePreference(val)
+		}
+	})
+}
+
+// -----------------------------------------------------------------------------
+// Page 3: Shortcuts & Input
+// -----------------------------------------------------------------------------
+
+func (app *App) renderSettingsShortcutsPage(c *ui.Context, spec ThemeSpec) {
+	m := app.msgs()
+	renderSettingsPageHeader(c, m.SettingsPageShortcuts(), m.SettingsPageShortcutsDesc(), nil)
+
+	renderSettingsSection(c, "keymap", m.SettingsSecKeymap(), "", func() {
+		renderSettingsGroup(c, "keymap", func() {
+			app.renderSettingRowPreset(c, spec)
+			renderSettingsRule(c)
+			app.renderSettingRowMatchMode(c, spec)
+			renderSettingsRule(c)
+			renderSettingsRow(c, "submit-key", m.SettingsRowSubmitKey(), m.SettingsRowSubmitKeyDesc(), func() {
+				ui.Text(c, m.SettingsSubmitKeyValue()).FontSize(12).TextColor(c.Theme().TextMuted)
+			})
+		})
+	})
+
+	renderSettingsSection(c, "ime", m.SettingsSecIME(), "", func() {
+		renderSettingsGroup(c, "ime", func() {
+			app.renderSettingRowIMEMode(c, spec)
+		})
+	})
+
+	renderSettingsSection(c, "config-diag", m.SettingsSecConfig(), "", func() {
+		renderSettingsGroup(c, "config-diag", func() {
+			app.renderSettingRowHotReload(c, spec)
+			renderSettingsRule(c)
+			app.renderSettingRowConfigFiles(c, spec)
+			if len(app.diagnostics) > 0 {
+				renderSettingsRule(c)
+				app.renderSettingBlockDiagnostics(c, spec)
+			}
+		})
+	})
+}
+
+func (app *App) renderSettingRowPreset(c *ui.Context, _ ThemeSpec) {
+	m := app.msgs()
+	renderSettingsRow(c, "preset", m.SettingsRowPreset(), m.SettingsRowPresetDesc(), func() {
+		renderSegmentedControl(c, "preset", []segmentedOption{
+			{ID: string(vim.PresetQwertyHJKL), Label: string(vim.PresetQwertyHJKL)},
+			{ID: string(vim.PresetColemakNEUI), Label: string(vim.PresetColemakNEUI)},
+		}, string(app.vim.Preset()), func(next string) {
+			app.setPresetPreference(vim.Preset(next))
+		})
+	})
+}
+
+func (app *App) renderSettingRowMatchMode(c *ui.Context, _ ThemeSpec) {
+	m := app.msgs()
+	renderSettingsRow(c, "match-mode", m.SettingsRowMatchMode(), m.SettingsRowMatchModeDesc(), func() {
+		renderSegmentedControl(c, "match-mode", []segmentedOption{
+			{ID: string(vim.MatchLogical), Label: m.SettingsMatchLogical()},
+			{ID: string(vim.MatchPhysical), Label: m.SettingsMatchPhysical()},
+		}, string(app.vim.MatchMode()), func(next string) {
+			app.vim.SetMatchMode(vim.MatchMode(next))
+		})
+	})
+}
+
+func (app *App) renderSettingRowIMEMode(c *ui.Context, _ ThemeSpec) {
+	m := app.msgs()
+	renderSettingsRow(c, "ime-mode", m.SettingsRowIMEMode(), m.SettingsRowIMEModeDesc(), func() {
+		renderSegmentedControl(c, "ime-mode", []segmentedOption{
+			{ID: "remember", Label: m.SettingsIMERemember()},
+			{ID: "off_on_normal", Label: m.SettingsIMEOffOnNormal()},
+			{ID: "always_off", Label: m.SettingsIMEAlwaysOff()},
+		}, app.imeMode, func(next string) {
+			app.setIMEModePreference(next)
+		})
+	})
+}
+
+func (app *App) renderSettingRowHotReload(c *ui.Context, spec ThemeSpec) {
+	m := app.msgs()
+	statusText := m.SettingsHotReloadOK()
+	statusCol := spec.BadgeSuccess
+	if len(app.diagnostics) > 0 {
+		statusText = m.SettingsHotReloadErrors(len(app.diagnostics))
+		statusCol = spec.BadgeWarning
+	}
+	renderSettingsRow(c, "hot-reload", m.SettingsRowHotReload(), "", func() {
+		ui.Text(c, statusText).
+			FontSize(11).
+			Bold().
+			TextColor(statusCol).
+			Background(statusCol.Alpha(0.14)).
+			Padding(3, 8).
+			Radius(999)
+		if ui.Button(c.Key("btn-settings-reload-now"), m.SettingsReloadNowBtn()).
+			KeepFocus().
+			Padding(4, 10).
+			Clicked() {
+			app.ReloadConfigs()
+		}
+	})
+}
+
+func (app *App) renderSettingRowConfigFiles(c *ui.Context, _ ThemeSpec) {
+	m := app.msgs()
+	renderSettingsRow(c, "config-files", m.SettingsRowConfigFiles(), m.SettingsRowConfigFilesDesc(), func() {
+		for _, fname := range []string{"config.toml", "keymap.toml", "hooks.toml"} {
+			fname := fname
+			if ui.Button(c.Key("btn-open-cfg-"+fname), fname).
+				KeepFocus().
+				Padding(4, 10).
+				Clicked() {
+				target := fname
+				if app.homeDir != "" {
+					target = filepath.Join(app.homeDir, fname)
+				}
+				_ = app.OpenInEditor(target, 1)
+			}
+		}
+	})
+}
+
+func (app *App) renderSettingBlockDiagnostics(c *ui.Context, spec ThemeSpec) {
+	t := c.Theme()
+	m := app.msgs()
+	ui.Column(c.Key("settings-diag-list")).FillWidth().Padding(12, 16).Gap(8).Children(func() {
+		ui.Text(c, m.SettingsRowDiagnostics()).FontSize(12).Bold().TextColor(t.TextMuted)
+		for i, d := range app.diagnostics {
+			d := d
+			base := filepath.Base(d.File)
+			if base == "" || base == "." {
+				base = d.File
+			}
+			ui.Row(c.Key(fmt.Sprintf("settings-diag-%d", i))).
+				Role(ui.RoleAlert).
+				FillWidth().
+				Padding(8, 10).
+				Gap(8).
+				AlignItems(ui.Center).
+				Background(spec.BadgeWarning.Alpha(0.12)).
+				Border(1, spec.BadgeWarning.Alpha(0.50)).
+				Radius(8).
+				Children(func() {
+					ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+						ui.Text(c, fmt.Sprintf("%s:%d:%d (%s)", base, max(1, d.Line), max(1, d.Column), d.Code)).
+							FontSize(11).
+							Bold().
+							TextColor(t.Text)
+						ui.Text(c, d.Message).FontSize(12).TextColor(t.TextMuted)
+					})
+					if ui.Button(c.Key(fmt.Sprintf("btn-settings-diag-open-%d", i)), m.DiagOpenEditor(app.EditorDisplayName(), max(1, d.Line))).
+						KeepFocus().
+						Padding(3, 8).
+						Clicked() {
+						target := d.File
+						if target != "" && !filepath.IsAbs(target) && app.homeDir != "" {
+							target = filepath.Join(app.homeDir, target)
+						}
+						_ = app.OpenInEditor(target, max(1, d.Line))
+					}
+				})
+		}
+	})
+}
+
+// -----------------------------------------------------------------------------
+// Page 4: Projects
+// -----------------------------------------------------------------------------
+
+func (app *App) renderSettingsProjectsPage(c *ui.Context, spec ThemeSpec) {
+	t := c.Theme()
+	m := app.msgs()
+	renderSettingsPageHeader(c, m.SettingsPageProjects(), m.SettingsPageProjectsDesc(), func() {
+		if ui.PrimaryButton(c.Key("btn-settings-add-project"), m.SettingsProjectsAddBtn()).
+			Padding(6, 14).
+			Clicked() {
+			app.openProjectModal(false)
+		}
+	})
+
+	renderSettingsSection(c, "opened-projects", m.SettingsSecOpenedProjects(), "", func() {
+		renderSettingsGroup(c, "opened-projects", func() {
+			if len(app.projects) == 0 {
+				ui.Column(c).FillWidth().Center().Padding(28, 20).Gap(10).Children(func() {
+					ui.Text(c, m.SettingsProjectsEmpty()).FontSize(13).TextColor(t.TextMuted)
+					if ui.PrimaryButton(c.Key("btn-settings-projects-empty-add"), m.SettingsProjectsAddBtn()).
+						Padding(6, 14).
+						Clicked() {
+						app.openProjectModal(false)
+					}
+				})
+				return
+			}
+			for i, pg := range app.projects {
+				i, pg := i, pg
+				if i > 0 {
+					renderSettingsRule(c)
+				}
+				ui.Row(c.Key("settings-proj-"+pg.ID)).
+					FillWidth().
+					MinHeight(56).
+					Padding(12, 16).
+					Gap(12).
+					AlignItems(ui.Center).
+					Wrap().
+					Children(func() {
+						ui.Column(c).Grow(1).MinWidth(200).Gap(3).Children(func() {
+							ui.Row(c).AlignItems(ui.Center).Gap(8).Wrap().Children(func() {
+								ui.Text(c, pg.Name).FontSize(13).Bold().TextColor(t.Text)
+								ui.Text(c, "["+pg.HostCapsule+"]").
+									FontSize(11).
+									TextColor(t.TextMuted).
+									Background(spec.SidebarBg).
+									Padding(1, 6).
+									Radius(4)
+								if pg.DefaultBranch != "" {
+									ui.Text(c, pg.DefaultBranch).FontSize(11).TextColor(t.Accent)
+								}
+								ui.Text(c, m.SettingsProjectThreadCount(len(pg.Threads))).
+									FontSize(11).
+									TextColor(t.TextMuted)
+							})
+							if pg.RootPath != "" {
+								ui.Text(c, pg.RootPath).
+									FontSize(11).
+									SingleLine().
+									TruncateMiddle().
+									MinWidth(0).
+									Tooltip(pg.RootPath).
+									TextColor(t.TextMuted)
+							}
+						})
+						ui.Row(c).Shrink(0).Gap(6).AlignItems(ui.Center).Children(func() {
+							if ui.Button(c.Key("btn-settings-proj-focus-"+pg.ID), m.SettingsProjectOpenBtn()).
+								KeepFocus().
+								Padding(4, 10).
+								Clicked() {
+								app.focusProject(pg)
+							}
+							if ui.Button(c.Key("btn-settings-proj-new-"+pg.ID), m.SettingsProjectNewThreadBtn()).
+								KeepFocus().
+								Padding(4, 10).
+								Clicked() {
+								app.settingsOpen = false
+								app.createNewThread(i)
+								app.returnToNormalFocus(vim.CtxChat)
+							}
+						})
+					})
+			}
+		})
+	})
+}
+
+// -----------------------------------------------------------------------------
+// Page 5: Hosts & Pairing (In-Place Settings Integration)
+// -----------------------------------------------------------------------------
+
+func (app *App) renderSettingsHostsPage(c *ui.Context, spec ThemeSpec) {
+	t := c.Theme()
+	m := app.msgs()
+	renderSettingsPageHeader(c, m.SettingsPageHosts(), m.SettingsPageHostsDesc(), nil)
+
+	// Section 1: Configured Hosts
+	hosts := app.effectiveHosts()
+	renderSettingsSection(c, "configured-hosts", m.SettingsSecConfiguredHosts(), "", func() {
+		renderSettingsGroup(c, "configured-hosts", func() {
+			if len(hosts) == 0 {
+				ui.Box(c).FillWidth().Padding(16).Children(func() {
+					ui.Text(c, m.RemotePairedClientsEmpty()).FontSize(12).TextColor(t.TextMuted)
+				})
+				return
+			}
+			for i, hs := range hosts {
+				hs := hs
+				if i > 0 {
+					renderSettingsRule(c)
+				}
+				ui.Column(c.Key("settings-host-"+hs.Host.ID)).
+					FillWidth().
+					Padding(12, 16).
+					Gap(6).
+					Children(func() {
+						ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
+							ui.Text(c, hs.Host.Name).FontSize(13).Bold().TextColor(t.Text)
+							ui.Text(c, string(hs.ActiveMode)).
+								FontSize(11).
+								TextColor(t.Accent).
+								Background(t.Accent.Alpha(0.14)).
+								Padding(2, 6).
+								Radius(4)
+							phaseColor := t.TextMuted
+							if hs.Phase == client.PhaseLive {
+								phaseColor = spec.BadgeSuccess
+							} else if hs.Phase == client.PhaseSyncingSeq || hs.Phase == client.PhaseFallbackRelay {
+								phaseColor = spec.BadgeWarning
+							}
+							ui.Text(c, app.localizedPhase(hs.Phase)).
+								FontSize(11).
+								Bold().
+								TextColor(phaseColor).
+								Background(phaseColor.Alpha(0.14)).
+								Padding(2, 6).
+								Radius(4)
+							ui.Text(c, hs.Host.Address).
+								FontSize(11).
+								TextColor(t.TextMuted).
+								SingleLine().
+								TruncateMiddle().
+								MinWidth(0).
+								Tooltip(hs.Host.Address).
+								Grow(1)
+							if app.pool != nil {
+								if hs.Host.Connected {
+									if ui.Button(c.Key("btn-host-disc-"+hs.Host.ID), m.RemoteHostDisconnect()).
+										Label(m.RemoteHostDisconnectLabel(hs.Host.Name)).
+										Padding(3, 8).
+										Clicked() {
+										app.bgWG.Add(1)
+										go func(id string) {
+											defer app.bgWG.Done()
+											if err := app.pool.DisconnectHost(id); err != nil {
+												app.enqueueActionError(err)
+											}
+											app.poolDirty.Store(true)
+											app.invalidateUI()
+										}(hs.Host.ID)
+									}
+								} else {
+									if ui.Button(c.Key("btn-host-conn-"+hs.Host.ID), m.RemoteHostConnect()).
+										Label(m.RemoteHostConnectLabel(hs.Host.Name)).
+										Padding(3, 8).
+										Clicked() {
+										app.bgWG.Add(1)
+										go func(id string) {
+											defer app.bgWG.Done()
+											ctx, cancel := context.WithTimeout(app.bgCtx, 8*time.Second)
+											defer cancel()
+											if err := app.pool.ConnectHost(ctx, id); err != nil {
+												app.poolMu.Lock()
+												app.pendingRemoteErr = app.localizeRPCError(err)
+												app.poolMu.Unlock()
+											} else {
+												app.refreshHostWorkspace(app.bgCtx, id)
+											}
+											app.poolDirty.Store(true)
+											app.invalidateUI()
+										}(hs.Host.ID)
+									}
+								}
+							}
+						})
+						if hs.LastError != nil {
+							ui.Text(c, app.localizeRPCError(hs.LastError)).
+								Role(ui.RoleAlert).
+								FontSize(11).
+								TextColor(spec.BadgeDeletion)
+						}
+					})
+			}
+		})
+	})
+
+	// Section 2: Add or Update Host Pin
+	renderSettingsSection(c, "host-pin", m.SettingsSecHostPin(), "", func() {
+		renderSettingsGroup(c, "host-pin", func() {
+			ui.Column(c).FillWidth().Padding(14, 16).Gap(8).Children(func() {
+				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+					ui.TextInput(c.Key("remote-bundle-input"), &app.bundleJSONDraft).
+						Bind(&app.bundleInputHandle).
+						Placeholder(m.RemoteBundlePlaceholder()).
+						Label(m.RemoteBundlePlaceholder()).
+						Grow(1).
+						OnTextKey(func(k ui.TextKey) bool {
+							if k.Key == ui.KeyEscape && k.Mods == 0 {
+								app.closeSettings()
+								return true
+							}
+							if k.Key == ui.KeyEnter && k.Mods == 0 {
+								app.bundleJSONDraft = k.Text()
+								app.importPairingBundleJSON(app.bundleJSONDraft)
+								return true
+							}
+							return false
+						})
+					if ui.Button(c.Key("btn-bundle-import"), m.RemoteBundleImport()).
+						Disabled(strings.TrimSpace(app.bundleJSONDraft) == "").
+						Padding(4, 10).
+						Clicked() {
+						app.importPairingBundleJSON(app.bundleJSONDraft)
+					}
+				})
+				if app.remoteModalErr != "" {
+					ui.Text(c, app.remoteModalErr).Role(ui.RoleAlert).FontSize(11).TextColor(spec.BadgeDeletion)
+				}
+			})
+		})
+	})
+
+	// Section 3: Mobile & Remote Pairing QR
+	renderSettingsSection(c, "pairing-qr", m.SettingsSecPairing(), "", func() {
+		renderSettingsGroup(c, "pairing-qr", func() {
+			ui.Column(c).FillWidth().Padding(14, 16).Gap(12).Children(func() {
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Wrap().Children(func() {
+					genLabel := m.RemoteGeneratePairing()
+					if app.activePairBundle != nil && app.activePairBundle.ExpiresAt.Sub(c.Now()) <= 0 {
+						genLabel = m.RemoteRegeneratePairing()
+					}
+					if ui.PrimaryButton(c.Key("btn-gen-pair-code"), genLabel).
+						Padding(5, 12).
+						Clicked() {
+						app.generatePairingInvite(c.Now())
+					}
+					if app.activePairBundle != nil {
+						if app.pool == nil {
+							ui.Text(c, m.RemotePairingPreviewBadge()).
+								FontSize(11).
+								Bold().
+								TextColor(spec.BadgeWarning).
+								Background(spec.BadgeWarning.Alpha(0.14)).
+								Padding(2, 8).
+								Radius(999)
+						}
+						if app.activePairBundle.WSSURL != "" {
+							ui.Text(c, m.RemoteChannelDirectWSS()).
+								FontSize(11).
+								Bold().
+								TextColor(spec.BadgeSuccess).
+								Background(spec.BadgeSuccess.Alpha(0.14)).
+								Padding(2, 8).
+								Radius(999)
+						}
+						if app.activePairBundle.Relay != nil {
+							ui.Text(c, m.RemoteChannelRelayFallback()).
+								FontSize(11).
+								Bold().
+								TextColor(spec.BadgeSuccess).
+								Background(spec.BadgeSuccess.Alpha(0.14)).
+								Padding(2, 8).
+								Radius(999)
+						}
+					}
+				})
+
+				if app.pairBundleErr != "" {
+					ui.Text(c, app.pairBundleErr).Role(ui.RoleAlert).FontSize(11).TextColor(spec.BadgeDeletion)
+				}
+
+				if app.activePairBundle != nil {
+					b := app.activePairBundle
+					rem := b.ExpiresAt.Sub(c.Now())
+					expired := rem <= 0
+					if expired {
+						app.stopPairingTicker()
+					}
+					if rem < 0 {
+						rem = 0
+					}
+					progress := rem.Seconds() / 300.0
+					if progress > 1 {
+						progress = 1
+					}
+					if progress < 0 {
+						progress = 0
+					}
+
+					ui.Row(c).FillWidth().Gap(16).AlignItems(ui.Center).Wrap().Children(func() {
+						qr := app.activePairQR
+						qrBox := ui.Box(c.Key("pairing-qr-canvas")).
+							Size(224, 224).
+							Role(ui.RoleImage).
+							Label(m.RemotePairingQRLabel(b.OneTimeCode)).
+							Border(1, t.Border).
+							Radius(8).
+							Center().
+							Draw(func(p *ui.Painter, r ui.Rect) {
+								paintQRCode(p, r, qr, expired, ui.Hex("#111318"), ui.Hex("#ffffff"))
+							})
+						if expired {
+							qrBox.Children(func() {
+								ui.Text(c, m.RemotePairingExpiredBadge()).
+									FontSize(12).
+									Bold().
+									TextColor(ContrastInk(spec.BadgeDeletion)).
+									Background(spec.BadgeDeletion).
+									Padding(4, 10).
+									Radius(6)
+							})
+						}
+
+						ui.Column(c).Grow(1).MinWidth(220).Gap(8).Children(func() {
+							ui.Text(c, m.RemotePairingCodeLabel()).FontSize(11).TextColor(t.TextMuted)
+							ui.Row(c).AlignItems(ui.Center).Gap(8).Wrap().Children(func() {
+								codeCol := t.Text
+								if expired {
+									codeCol = t.TextMuted
+								}
+								ui.Text(c, b.OneTimeCode).
+									FontSize(20).
+									Bold().
+									TextColor(codeCol).
+									Background(spec.SidebarBg).
+									Border(1, t.Border).
+									Padding(6, 12).
+									Radius(6)
+								copyCodeLabel := m.CopyLabel()
+								if app.pairCopyTarget == "code" && c.Now().Before(app.pairCopyUntil) {
+									copyCodeLabel = m.CopiedFeedback()
+								}
+								if ui.Button(c.Key("btn-copy-pair-code"), copyCodeLabel).
+									Disabled(expired).
+									Padding(4, 10).
+									Clicked() {
+									if app.win != nil && !app.headless {
+										mygo.Clipboard.WriteText(b.OneTimeCode)
+									}
+									app.markCopiedFeedback("code")
+								}
+								copyBundleLabel := m.RemoteCopyBundleJSON()
+								if app.pairCopyTarget == "bundle" && c.Now().Before(app.pairCopyUntil) {
+									copyBundleLabel = m.CopiedFeedback()
+								}
+								if ui.Button(c.Key("btn-copy-pair-bundle"), copyBundleLabel).
+									Disabled(expired).
+									Padding(4, 10).
+									Clicked() {
+									if raw, err := json.MarshalIndent(b, "", "  "); err == nil {
+										if app.win != nil && !app.headless {
+											mygo.Clipboard.WriteText(string(raw))
+										}
+										app.markCopiedFeedback("bundle")
+									}
+								}
+							})
+
+							if expired {
+								ui.Text(c, m.RemotePairingExpired()).
+									Role(ui.RoleAlert).
+									FontSize(12).
+									Bold().
+									TextColor(spec.BadgeDeletion)
+							} else {
+								ui.Text(c, m.RemotePairingCountdown(formatPairingCountdown(rem))).
+									Role(ui.RoleTimer).
+									FontSize(12).
+									TextColor(t.Text)
+							}
+
+							barColor := t.Accent
+							if expired {
+								barColor = t.TextMuted
+							} else if rem < 45*time.Second {
+								barColor = spec.BadgeWarning
+							}
+							ui.Progress(c, progress).
+								FillWidth().
+								Height(6).
+								TextColor(barColor).
+								Label(m.RemotePairingCountdown(formatPairingCountdown(rem)))
+						})
+					})
+				}
+			})
+		})
+	})
+
+	// Section 4: Paired Devices
+	renderSettingsSection(c, "paired-devices", m.SettingsSecPairedDevices(), "", func() {
+		renderSettingsGroup(c, "paired-devices", func() {
+			if len(app.pairedClients) == 0 {
+				ui.Box(c).FillWidth().Padding(14, 16).Children(func() {
+					ui.Text(c, m.RemotePairedClientsEmpty()).FontSize(12).TextColor(t.TextMuted)
+				})
+				return
+			}
+			for i, pc := range app.pairedClients {
+				pc := pc
+				if i > 0 {
+					renderSettingsRule(c)
+				}
+				ui.Row(c.Key("paired-client-"+pc.ID)).
+					FillWidth().
+					Padding(10, 16).
+					Gap(8).
+					AlignItems(ui.Center).
+					Children(func() {
+						ui.Text(c, pc.ClientName).FontSize(13).Bold().TextColor(t.Text)
+						ui.Text(c, pc.ClientPlatform).FontSize(12).TextColor(t.TextMuted).Grow(1)
+						if pc.Revoked {
+							ui.Text(c, m.RemoteRevokedBadge()).
+								FontSize(11).
+								Bold().
+								TextColor(t.TextMuted).
+								Background(spec.SidebarBg).
+								Padding(2, 8).
+								Radius(999)
+						} else if app.pool != nil {
+							if ui.Button(c.Key("btn-revoke-"+pc.ID), m.RemoteRevokeDevice()).
+								Label(m.RemoteRevokeDeviceLabel(pc.ClientName)).
+								Padding(3, 8).
+								Clicked() {
+								hid := app.bestPairingHostID()
+								app.bgWG.Add(1)
+								go func(hostID, clientID string) {
+									defer app.bgWG.Done()
+									ctx, cancel := context.WithTimeout(app.bgCtx, 5*time.Second)
+									defer cancel()
+									if err := app.pool.RevokePairedClient(ctx, hostID, clientID); err != nil {
+										app.poolMu.Lock()
+										app.pendingRemoteErr = app.localizeRPCError(err)
+										app.poolMu.Unlock()
+									} else {
+										app.refreshPairedClientsAsync(hostID)
+									}
+									app.poolDirty.Store(true)
+									app.invalidateUI()
+								}(hid, pc.ID)
+							}
+						}
+					})
+			}
+		})
+	})
+}
+
+// -----------------------------------------------------------------------------
+// Page 6: About (Pure factual runtime info — zero telemetry marketing)
+// -----------------------------------------------------------------------------
+
+func nativeBackendName() string {
+	switch runtime.GOOS {
+	case "windows":
+		return "Direct3D 11"
+	case "darwin":
+		return "Metal"
+	default:
+		return "OpenGL"
+	}
+}
+
+func (app *App) effectiveHomeDirDisplay() string {
+	if strings.TrimSpace(app.homeDir) != "" {
+		return app.homeDir
+	}
+	return "~/.skein"
+}
+
+func (app *App) renderSettingsAboutPage(c *ui.Context, _ ThemeSpec) {
+	t := c.Theme()
+	m := app.msgs()
+	renderSettingsPageHeader(c, m.SettingsPageAbout(), m.SettingsPageAboutDesc(), nil)
+
+	runtimeInfo := fmt.Sprintf("%s · %s/%s · %s", runtime.Version(), runtime.GOOS, runtime.GOARCH, nativeBackendName())
+	homeDisplay := app.effectiveHomeDirDisplay()
+
+	var harnessNames []string
+	if hs, ok := app.activeHostState(); ok {
+		for _, hi := range hs.Harnesses {
+			if hi.Available {
+				harnessNames = append(harnessNames, string(hi.Kind))
+			}
+		}
+	}
+	harnessText := m.SettingsAboutHarnessesNone()
+	if len(harnessNames) > 0 {
+		harnessText = strings.Join(harnessNames, ", ")
+	}
+
+	renderSettingsSection(c, "about-runtime", m.SettingsSecAboutRuntime(), "", func() {
+		renderSettingsGroup(c, "about-runtime", func() {
+			renderSettingsRow(c, "about-version", m.SettingsAboutApp(), "v"+desktopAppVersion, func() {
+				copyLbl := m.SettingsAboutCopyInfo()
+				if app.pairCopyTarget == "about-info" && c.Now().Before(app.pairCopyUntil) {
+					copyLbl = m.CopiedFeedback()
+				}
+				if ui.Button(c.Key("btn-about-copy-info"), copyLbl).
+					KeepFocus().
+					Padding(4, 10).
+					Clicked() {
+					info := fmt.Sprintf("skein Desktop v%s\nProtocol: %s\nRuntime: %s\nConfig: %s",
+						desktopAppVersion, protocol.SchemaVersion, runtimeInfo, homeDisplay)
+					if app.win != nil && !app.headless {
+						mygo.Clipboard.WriteText(info)
+					}
+					app.markCopiedFeedback("about-info")
+				}
+			})
+			renderSettingsRule(c)
+			renderSettingsRow(c, "about-protocol", m.SettingsAboutProtocol(), "", func() {
+				ui.Text(c, protocol.SchemaVersion).FontSize(12).Bold().TextColor(t.Accent)
+			})
+			renderSettingsRule(c)
+			renderSettingsRow(c, "about-runtime", m.SettingsAboutRuntime(), "", func() {
+				ui.Text(c, runtimeInfo).FontSize(12).TextColor(t.TextMuted)
+			})
+			renderSettingsRule(c)
+			renderSettingsRow(c, "about-config-dir", m.SettingsAboutConfigDir(), "", func() {
+				ui.Text(c, homeDisplay).
+					FontSize(12).
+					SingleLine().
+					TruncateMiddle().
+					MaxWidth(240).
+					Tooltip(homeDisplay).
+					TextColor(t.TextMuted)
+				copyPathLbl := m.SettingsAboutCopyPath()
+				if app.pairCopyTarget == "about-path" && c.Now().Before(app.pairCopyUntil) {
+					copyPathLbl = m.CopiedFeedback()
+				}
+				if ui.Button(c.Key("btn-about-copy-path"), copyPathLbl).
+					KeepFocus().
+					Padding(4, 10).
+					Clicked() {
+					if app.win != nil && !app.headless {
+						mygo.Clipboard.WriteText(homeDisplay)
+					}
+					app.markCopiedFeedback("about-path")
+				}
+			})
+			renderSettingsRule(c)
+			renderSettingsRow(c, "about-harnesses", m.SettingsAboutHarnesses(), "", func() {
+				ui.Text(c, harnessText).FontSize(12).TextColor(t.TextMuted)
+			})
+		})
+	})
+}

@@ -78,31 +78,21 @@ func (msgs Messages) SidebarNewThread() string {
 	return Catalog.Format(msgs.locale, "sidebarNewThread", nil)
 }
 
-// SidebarRemoteHosts says "{count, plural, =0 {Remote Hosts (0)} one {Remote Hosts (#)} other {Remote Hosts (#)}}"
+// SidebarOpenProject says "Open project"
 // in the language the app shows.
-func SidebarRemoteHosts(count int) string { return In(i18n.Locale()).SidebarRemoteHosts(count) }
+func SidebarOpenProject() string { return In(i18n.Locale()).SidebarOpenProject() }
 
-// SidebarRemoteHosts says "{count, plural, =0 {Remote Hosts (0)} one {Remote Hosts (#)} other {Remote Hosts (#)}}"
+// SidebarOpenProject says "Open project"
 // in the language of msgs.
-func (msgs Messages) SidebarRemoteHosts(count int) string {
-	return Catalog.Format(msgs.locale, "sidebarRemoteHosts", map[string]any{"count": count})
+func (msgs Messages) SidebarOpenProject() string {
+	return Catalog.Format(msgs.locale, "sidebarOpenProject", nil)
 }
 
-// SidebarZeroTelemetry says "0Tel"
-// in the language the app shows.
-func SidebarZeroTelemetry() string { return In(i18n.Locale()).SidebarZeroTelemetry() }
-
-// SidebarZeroTelemetry says "0Tel"
-// in the language of msgs.
-func (msgs Messages) SidebarZeroTelemetry() string {
-	return Catalog.Format(msgs.locale, "sidebarZeroTelemetry", nil)
-}
-
-// SidebarSettings says "Settings · ~/.skein"
+// SidebarSettings says "Settings"
 // in the language the app shows.
 func SidebarSettings() string { return In(i18n.Locale()).SidebarSettings() }
 
-// SidebarSettings says "Settings · ~/.skein"
+// SidebarSettings says "Settings"
 // in the language of msgs.
 func (msgs Messages) SidebarSettings() string {
 	return Catalog.Format(msgs.locale, "sidebarSettings", nil)
@@ -158,46 +148,6 @@ func HeaderToggleRightPanel() string { return In(i18n.Locale()).HeaderToggleRigh
 // in the language of msgs.
 func (msgs Messages) HeaderToggleRightPanel() string {
 	return Catalog.Format(msgs.locale, "headerToggleRightPanel", nil)
-}
-
-// HeaderThemeCycle says "Theme: {theme}"
-// in the language the app shows.
-func HeaderThemeCycle(theme string) string { return In(i18n.Locale()).HeaderThemeCycle(theme) }
-
-// HeaderThemeCycle says "Theme: {theme}"
-// in the language of msgs.
-func (msgs Messages) HeaderThemeCycle(theme string) string {
-	return Catalog.Format(msgs.locale, "headerThemeCycle", map[string]any{"theme": theme})
-}
-
-// HeaderLocaleSwitch says "Lang: {locale}"
-// in the language the app shows.
-func HeaderLocaleSwitch(locale string) string { return In(i18n.Locale()).HeaderLocaleSwitch(locale) }
-
-// HeaderLocaleSwitch says "Lang: {locale}"
-// in the language of msgs.
-func (msgs Messages) HeaderLocaleSwitch(locale string) string {
-	return Catalog.Format(msgs.locale, "headerLocaleSwitch", map[string]any{"locale": locale})
-}
-
-// HeaderPresetSwitch says "Preset: {preset}"
-// in the language the app shows.
-func HeaderPresetSwitch(preset string) string { return In(i18n.Locale()).HeaderPresetSwitch(preset) }
-
-// HeaderPresetSwitch says "Preset: {preset}"
-// in the language of msgs.
-func (msgs Messages) HeaderPresetSwitch(preset string) string {
-	return Catalog.Format(msgs.locale, "headerPresetSwitch", map[string]any{"preset": preset})
-}
-
-// HeaderCompactMore says "Options"
-// in the language the app shows.
-func HeaderCompactMore() string { return In(i18n.Locale()).HeaderCompactMore() }
-
-// HeaderCompactMore says "Options"
-// in the language of msgs.
-func (msgs Messages) HeaderCompactMore() string {
-	return Catalog.Format(msgs.locale, "headerCompactMore", nil)
 }
 
 // CommitPopoverTitle says "Linear Merge ({branch} → main)"
@@ -402,16 +352,16 @@ func (msgs Messages) ComposerPlaceholder() string {
 	return Catalog.Format(msgs.locale, "composerPlaceholder", nil)
 }
 
-// ComposerPlaceholderNormal says "NORMAL mode ({preset}) — press {insertKey} to enter INSERT, {navKeys} to navigate"
+// ComposerPlaceholderNormal says "NORMAL mode — press {insertKey} to enter INSERT, {navKeys} to navigate"
 // in the language the app shows.
-func ComposerPlaceholderNormal(preset string, insertKey string, navKeys string) string {
-	return In(i18n.Locale()).ComposerPlaceholderNormal(preset, insertKey, navKeys)
+func ComposerPlaceholderNormal(insertKey string, navKeys string) string {
+	return In(i18n.Locale()).ComposerPlaceholderNormal(insertKey, navKeys)
 }
 
-// ComposerPlaceholderNormal says "NORMAL mode ({preset}) — press {insertKey} to enter INSERT, {navKeys} to navigate"
+// ComposerPlaceholderNormal says "NORMAL mode — press {insertKey} to enter INSERT, {navKeys} to navigate"
 // in the language of msgs.
-func (msgs Messages) ComposerPlaceholderNormal(preset string, insertKey string, navKeys string) string {
-	return Catalog.Format(msgs.locale, "composerPlaceholderNormal", map[string]any{"preset": preset, "insertKey": insertKey, "navKeys": navKeys})
+func (msgs Messages) ComposerPlaceholderNormal(insertKey string, navKeys string) string {
+	return Catalog.Format(msgs.locale, "composerPlaceholderNormal", map[string]any{"insertKey": insertKey, "navKeys": navKeys})
 }
 
 // ComposerSend says "Send"
@@ -464,16 +414,16 @@ func (msgs Messages) ComposerAccessPlan() string {
 	return Catalog.Format(msgs.locale, "composerAccessPlan", nil)
 }
 
-// BranchToolbarContext says "{host} · {worktree} · {branch} · IME:{ime}"
+// BranchToolbarContext says "{host} · {worktree} · {branch}"
 // in the language the app shows.
-func BranchToolbarContext(host string, worktree string, branch string, ime string) string {
-	return In(i18n.Locale()).BranchToolbarContext(host, worktree, branch, ime)
+func BranchToolbarContext(host string, worktree string, branch string) string {
+	return In(i18n.Locale()).BranchToolbarContext(host, worktree, branch)
 }
 
-// BranchToolbarContext says "{host} · {worktree} · {branch} · IME:{ime}"
+// BranchToolbarContext says "{host} · {worktree} · {branch}"
 // in the language of msgs.
-func (msgs Messages) BranchToolbarContext(host string, worktree string, branch string, ime string) string {
-	return Catalog.Format(msgs.locale, "branchToolbarContext", map[string]any{"host": host, "worktree": worktree, "branch": branch, "ime": ime})
+func (msgs Messages) BranchToolbarContext(host string, worktree string, branch string) string {
+	return Catalog.Format(msgs.locale, "branchToolbarContext", map[string]any{"host": host, "worktree": worktree, "branch": branch})
 }
 
 // ImeOff says "OFF (Modal)"
@@ -706,26 +656,14 @@ func (msgs Messages) TerminalUnavailable(reason string) string {
 	return Catalog.Format(msgs.locale, "terminalUnavailable", map[string]any{"reason": reason})
 }
 
-// StatusBarLeft says "preset: {preset} · ctx: {context}"
+// StatusBarLeft says "ctx: {context}"
 // in the language the app shows.
-func StatusBarLeft(preset string, context string) string {
-	return In(i18n.Locale()).StatusBarLeft(preset, context)
-}
+func StatusBarLeft(context string) string { return In(i18n.Locale()).StatusBarLeft(context) }
 
-// StatusBarLeft says "preset: {preset} · ctx: {context}"
+// StatusBarLeft says "ctx: {context}"
 // in the language of msgs.
-func (msgs Messages) StatusBarLeft(preset string, context string) string {
-	return Catalog.Format(msgs.locale, "statusBarLeft", map[string]any{"preset": preset, "context": context})
-}
-
-// StatusBarRight says "0 Telemetry · Native GPU · {theme}"
-// in the language the app shows.
-func StatusBarRight(theme string) string { return In(i18n.Locale()).StatusBarRight(theme) }
-
-// StatusBarRight says "0 Telemetry · Native GPU · {theme}"
-// in the language of msgs.
-func (msgs Messages) StatusBarRight(theme string) string {
-	return Catalog.Format(msgs.locale, "statusBarRight", map[string]any{"theme": theme})
+func (msgs Messages) StatusBarLeft(context string) string {
+	return Catalog.Format(msgs.locale, "statusBarLeft", map[string]any{"context": context})
 }
 
 // ErrUnauthorized says "Authentication failed or token expired."
@@ -1006,11 +944,11 @@ func (msgs Messages) PickerSelectHint() string {
 	return Catalog.Format(msgs.locale, "pickerSelectHint", nil)
 }
 
-// CommandBarPlaceholder says "Enter :command or action ID (e.g. :theme Everforest, :hosts, picker.open)…"
+// CommandBarPlaceholder says "Enter :command or action ID (e.g. :settings, :hosts, :theme Everforest, picker.open)…"
 // in the language the app shows.
 func CommandBarPlaceholder() string { return In(i18n.Locale()).CommandBarPlaceholder() }
 
-// CommandBarPlaceholder says "Enter :command or action ID (e.g. :theme Everforest, :hosts, picker.open)…"
+// CommandBarPlaceholder says "Enter :command or action ID (e.g. :settings, :hosts, :theme Everforest, picker.open)…"
 // in the language of msgs.
 func (msgs Messages) CommandBarPlaceholder() string {
 	return Catalog.Format(msgs.locale, "commandBarPlaceholder", nil)
@@ -1046,11 +984,11 @@ func (msgs Messages) WhichKeyTitle(seq string) string {
 	return Catalog.Format(msgs.locale, "whichKeyTitle", map[string]any{"seq": seq})
 }
 
-// RemoteModalTitle says "Remote Hosts & Zero-Telemetry Pairing"
+// RemoteModalTitle says "Hosts & Pairing"
 // in the language the app shows.
 func RemoteModalTitle() string { return In(i18n.Locale()).RemoteModalTitle() }
 
-// RemoteModalTitle says "Remote Hosts & Zero-Telemetry Pairing"
+// RemoteModalTitle says "Hosts & Pairing"
 // in the language of msgs.
 func (msgs Messages) RemoteModalTitle() string {
 	return Catalog.Format(msgs.locale, "remoteModalTitle", nil)
@@ -2094,11 +2032,11 @@ func (msgs Messages) ActionDescNewThread() string {
 	return Catalog.Format(msgs.locale, "actionDescNewThread", nil)
 }
 
-// ActionDescRemoteHosts says "Open Remote Hosts & Zero-Telemetry Pairing"
+// ActionDescRemoteHosts says "Open Hosts & Pairing"
 // in the language the app shows.
 func ActionDescRemoteHosts() string { return In(i18n.Locale()).ActionDescRemoteHosts() }
 
-// ActionDescRemoteHosts says "Open Remote Hosts & Zero-Telemetry Pairing"
+// ActionDescRemoteHosts says "Open Hosts & Pairing"
 // in the language of msgs.
 func (msgs Messages) ActionDescRemoteHosts() string {
 	return Catalog.Format(msgs.locale, "actionDescRemoteHosts", nil)
@@ -2222,4 +2160,1244 @@ func ActionDescToggleIME() string { return In(i18n.Locale()).ActionDescToggleIME
 // in the language of msgs.
 func (msgs Messages) ActionDescToggleIME() string {
 	return Catalog.Format(msgs.locale, "actionDescToggleIME", nil)
+}
+
+// ActionDescOpenProject says "Open project modal"
+// in the language the app shows.
+func ActionDescOpenProject() string { return In(i18n.Locale()).ActionDescOpenProject() }
+
+// ActionDescOpenProject says "Open project modal"
+// in the language of msgs.
+func (msgs Messages) ActionDescOpenProject() string {
+	return Catalog.Format(msgs.locale, "actionDescOpenProject", nil)
+}
+
+// ActionDescSettingsOpen says "Open Settings"
+// in the language the app shows.
+func ActionDescSettingsOpen() string { return In(i18n.Locale()).ActionDescSettingsOpen() }
+
+// ActionDescSettingsOpen says "Open Settings"
+// in the language of msgs.
+func (msgs Messages) ActionDescSettingsOpen() string {
+	return Catalog.Format(msgs.locale, "actionDescSettingsOpen", nil)
+}
+
+// ActionDescSettingsClose says "Close Settings and return to workspace"
+// in the language the app shows.
+func ActionDescSettingsClose() string { return In(i18n.Locale()).ActionDescSettingsClose() }
+
+// ActionDescSettingsClose says "Close Settings and return to workspace"
+// in the language of msgs.
+func (msgs Messages) ActionDescSettingsClose() string {
+	return Catalog.Format(msgs.locale, "actionDescSettingsClose", nil)
+}
+
+// CommonCancel says "Cancel"
+// in the language the app shows.
+func CommonCancel() string { return In(i18n.Locale()).CommonCancel() }
+
+// CommonCancel says "Cancel"
+// in the language of msgs.
+func (msgs Messages) CommonCancel() string {
+	return Catalog.Format(msgs.locale, "commonCancel", nil)
+}
+
+// CommonClose says "Close"
+// in the language the app shows.
+func CommonClose() string { return In(i18n.Locale()).CommonClose() }
+
+// CommonClose says "Close"
+// in the language of msgs.
+func (msgs Messages) CommonClose() string {
+	return Catalog.Format(msgs.locale, "commonClose", nil)
+}
+
+// DiagViewInSettings says "View in Settings"
+// in the language the app shows.
+func DiagViewInSettings() string { return In(i18n.Locale()).DiagViewInSettings() }
+
+// DiagViewInSettings says "View in Settings"
+// in the language of msgs.
+func (msgs Messages) DiagViewInSettings() string {
+	return Catalog.Format(msgs.locale, "diagViewInSettings", nil)
+}
+
+// DiagConfigBrokenSaveHint says "config.toml has syntax or validation errors; this change applies to the current session only until fixed."
+// in the language the app shows.
+func DiagConfigBrokenSaveHint() string { return In(i18n.Locale()).DiagConfigBrokenSaveHint() }
+
+// DiagConfigBrokenSaveHint says "config.toml has syntax or validation errors; this change applies to the current session only until fixed."
+// in the language of msgs.
+func (msgs Messages) DiagConfigBrokenSaveHint() string {
+	return Catalog.Format(msgs.locale, "diagConfigBrokenSaveHint", nil)
+}
+
+// ProjectModalTitle says "Open Project"
+// in the language the app shows.
+func ProjectModalTitle() string { return In(i18n.Locale()).ProjectModalTitle() }
+
+// ProjectModalTitle says "Open Project"
+// in the language of msgs.
+func (msgs Messages) ProjectModalTitle() string {
+	return Catalog.Format(msgs.locale, "projectModalTitle", nil)
+}
+
+// ProjectModalSubtitle says "Choose a local Git repository folder or enter a repository path to get started."
+// in the language the app shows.
+func ProjectModalSubtitle() string { return In(i18n.Locale()).ProjectModalSubtitle() }
+
+// ProjectModalSubtitle says "Choose a local Git repository folder or enter a repository path to get started."
+// in the language of msgs.
+func (msgs Messages) ProjectModalSubtitle() string {
+	return Catalog.Format(msgs.locale, "projectModalSubtitle", nil)
+}
+
+// ProjectBrowseLocalTitle says "Open from Local Computer"
+// in the language the app shows.
+func ProjectBrowseLocalTitle() string { return In(i18n.Locale()).ProjectBrowseLocalTitle() }
+
+// ProjectBrowseLocalTitle says "Open from Local Computer"
+// in the language of msgs.
+func (msgs Messages) ProjectBrowseLocalTitle() string {
+	return Catalog.Format(msgs.locale, "projectBrowseLocalTitle", nil)
+}
+
+// ProjectBrowseLocalDesc says "Pick a local Git repository directory using the native folder chooser."
+// in the language the app shows.
+func ProjectBrowseLocalDesc() string { return In(i18n.Locale()).ProjectBrowseLocalDesc() }
+
+// ProjectBrowseLocalDesc says "Pick a local Git repository directory using the native folder chooser."
+// in the language of msgs.
+func (msgs Messages) ProjectBrowseLocalDesc() string {
+	return Catalog.Format(msgs.locale, "projectBrowseLocalDesc", nil)
+}
+
+// ProjectBrowseLocalBtn says "Browse Local Folder…"
+// in the language the app shows.
+func ProjectBrowseLocalBtn() string { return In(i18n.Locale()).ProjectBrowseLocalBtn() }
+
+// ProjectBrowseLocalBtn says "Browse Local Folder…"
+// in the language of msgs.
+func (msgs Messages) ProjectBrowseLocalBtn() string {
+	return Catalog.Format(msgs.locale, "projectBrowseLocalBtn", nil)
+}
+
+// ProjectBrowsingBtn says "Browsing…"
+// in the language the app shows.
+func ProjectBrowsingBtn() string { return In(i18n.Locale()).ProjectBrowsingBtn() }
+
+// ProjectBrowsingBtn says "Browsing…"
+// in the language of msgs.
+func (msgs Messages) ProjectBrowsingBtn() string {
+	return Catalog.Format(msgs.locale, "projectBrowsingBtn", nil)
+}
+
+// ProjectTargetHostLabel says "Target Host"
+// in the language the app shows.
+func ProjectTargetHostLabel() string { return In(i18n.Locale()).ProjectTargetHostLabel() }
+
+// ProjectTargetHostLabel says "Target Host"
+// in the language of msgs.
+func (msgs Messages) ProjectTargetHostLabel() string {
+	return Catalog.Format(msgs.locale, "projectTargetHostLabel", nil)
+}
+
+// ProjectRemoteHostBrowseHint says "Local folder browsing is only available for the local host. Enter the remote repository path below."
+// in the language the app shows.
+func ProjectRemoteHostBrowseHint() string { return In(i18n.Locale()).ProjectRemoteHostBrowseHint() }
+
+// ProjectRemoteHostBrowseHint says "Local folder browsing is only available for the local host. Enter the remote repository path below."
+// in the language of msgs.
+func (msgs Messages) ProjectRemoteHostBrowseHint() string {
+	return Catalog.Format(msgs.locale, "projectRemoteHostBrowseHint", nil)
+}
+
+// ProjectLocalHostDisconnectedHint says "Local host is not connected. Connect the local daemon or check Hosts & Pairing in Settings."
+// in the language the app shows.
+func ProjectLocalHostDisconnectedHint() string {
+	return In(i18n.Locale()).ProjectLocalHostDisconnectedHint()
+}
+
+// ProjectLocalHostDisconnectedHint says "Local host is not connected. Connect the local daemon or check Hosts & Pairing in Settings."
+// in the language of msgs.
+func (msgs Messages) ProjectLocalHostDisconnectedHint() string {
+	return Catalog.Format(msgs.locale, "projectLocalHostDisconnectedHint", nil)
+}
+
+// ProjectBrowseUnavailableErr says "System folder chooser is unavailable in this environment. Enter the path manually below."
+// in the language the app shows.
+func ProjectBrowseUnavailableErr() string { return In(i18n.Locale()).ProjectBrowseUnavailableErr() }
+
+// ProjectBrowseUnavailableErr says "System folder chooser is unavailable in this environment. Enter the path manually below."
+// in the language of msgs.
+func (msgs Messages) ProjectBrowseUnavailableErr() string {
+	return Catalog.Format(msgs.locale, "projectBrowseUnavailableErr", nil)
+}
+
+// ProjectRecentSection says "Opened Projects"
+// in the language the app shows.
+func ProjectRecentSection() string { return In(i18n.Locale()).ProjectRecentSection() }
+
+// ProjectRecentSection says "Opened Projects"
+// in the language of msgs.
+func (msgs Messages) ProjectRecentSection() string {
+	return Catalog.Format(msgs.locale, "projectRecentSection", nil)
+}
+
+// ProjectManualPathLabel says "Or enter repository path"
+// in the language the app shows.
+func ProjectManualPathLabel() string { return In(i18n.Locale()).ProjectManualPathLabel() }
+
+// ProjectManualPathLabel says "Or enter repository path"
+// in the language of msgs.
+func (msgs Messages) ProjectManualPathLabel() string {
+	return Catalog.Format(msgs.locale, "projectManualPathLabel", nil)
+}
+
+// ProjectManualPathPlaceholder says "Enter Git repository path (e.g. {example})…"
+// in the language the app shows.
+func ProjectManualPathPlaceholder(example string) string {
+	return In(i18n.Locale()).ProjectManualPathPlaceholder(example)
+}
+
+// ProjectManualPathPlaceholder says "Enter Git repository path (e.g. {example})…"
+// in the language of msgs.
+func (msgs Messages) ProjectManualPathPlaceholder(example string) string {
+	return Catalog.Format(msgs.locale, "projectManualPathPlaceholder", map[string]any{"example": example})
+}
+
+// ProjectErrEmptyPath says "Please choose a folder or enter a repository path."
+// in the language the app shows.
+func ProjectErrEmptyPath() string { return In(i18n.Locale()).ProjectErrEmptyPath() }
+
+// ProjectErrEmptyPath says "Please choose a folder or enter a repository path."
+// in the language of msgs.
+func (msgs Messages) ProjectErrEmptyPath() string {
+	return Catalog.Format(msgs.locale, "projectErrEmptyPath", nil)
+}
+
+// ProjectErrNotDir says "Path does not exist or is not a directory: {path}"
+// in the language the app shows.
+func ProjectErrNotDir(path string) string { return In(i18n.Locale()).ProjectErrNotDir(path) }
+
+// ProjectErrNotDir says "Path does not exist or is not a directory: {path}"
+// in the language of msgs.
+func (msgs Messages) ProjectErrNotDir(path string) string {
+	return Catalog.Format(msgs.locale, "projectErrNotDir", map[string]any{"path": path})
+}
+
+// ProjectErrNotGitRepo says "Selected folder is not a valid Git repository. Pick a directory containing .git or run git init first."
+// in the language the app shows.
+func ProjectErrNotGitRepo() string { return In(i18n.Locale()).ProjectErrNotGitRepo() }
+
+// ProjectErrNotGitRepo says "Selected folder is not a valid Git repository. Pick a directory containing .git or run git init first."
+// in the language of msgs.
+func (msgs Messages) ProjectErrNotGitRepo() string {
+	return Catalog.Format(msgs.locale, "projectErrNotGitRepo", nil)
+}
+
+// ProjectOpeningBtn says "Opening…"
+// in the language the app shows.
+func ProjectOpeningBtn() string { return In(i18n.Locale()).ProjectOpeningBtn() }
+
+// ProjectOpeningBtn says "Opening…"
+// in the language of msgs.
+func (msgs Messages) ProjectOpeningBtn() string {
+	return Catalog.Format(msgs.locale, "projectOpeningBtn", nil)
+}
+
+// EmptyLandingTitle says "No project open"
+// in the language the app shows.
+func EmptyLandingTitle() string { return In(i18n.Locale()).EmptyLandingTitle() }
+
+// EmptyLandingTitle says "No project open"
+// in the language of msgs.
+func (msgs Messages) EmptyLandingTitle() string {
+	return Catalog.Format(msgs.locale, "emptyLandingTitle", nil)
+}
+
+// EmptyLandingBody says "Open a local Git repository folder to start a session, or open Settings to configure hosts and preferences."
+// in the language the app shows.
+func EmptyLandingBody() string { return In(i18n.Locale()).EmptyLandingBody() }
+
+// EmptyLandingBody says "Open a local Git repository folder to start a session, or open Settings to configure hosts and preferences."
+// in the language of msgs.
+func (msgs Messages) EmptyLandingBody() string {
+	return Catalog.Format(msgs.locale, "emptyLandingBody", nil)
+}
+
+// EmptyLandingOpenBtn says "Open Project…"
+// in the language the app shows.
+func EmptyLandingOpenBtn() string { return In(i18n.Locale()).EmptyLandingOpenBtn() }
+
+// EmptyLandingOpenBtn says "Open Project…"
+// in the language of msgs.
+func (msgs Messages) EmptyLandingOpenBtn() string {
+	return Catalog.Format(msgs.locale, "emptyLandingOpenBtn", nil)
+}
+
+// EmptyLandingSettingsBtn says "Open Settings"
+// in the language the app shows.
+func EmptyLandingSettingsBtn() string { return In(i18n.Locale()).EmptyLandingSettingsBtn() }
+
+// EmptyLandingSettingsBtn says "Open Settings"
+// in the language of msgs.
+func (msgs Messages) EmptyLandingSettingsBtn() string {
+	return Catalog.Format(msgs.locale, "emptyLandingSettingsBtn", nil)
+}
+
+// BootConnectingTitle says "Connecting to local daemon…"
+// in the language the app shows.
+func BootConnectingTitle() string { return In(i18n.Locale()).BootConnectingTitle() }
+
+// BootConnectingTitle says "Connecting to local daemon…"
+// in the language of msgs.
+func (msgs Messages) BootConnectingTitle() string {
+	return Catalog.Format(msgs.locale, "bootConnectingTitle", nil)
+}
+
+// SettingsNavBack says "Back"
+// in the language the app shows.
+func SettingsNavBack() string { return In(i18n.Locale()).SettingsNavBack() }
+
+// SettingsNavBack says "Back"
+// in the language of msgs.
+func (msgs Messages) SettingsNavBack() string {
+	return Catalog.Format(msgs.locale, "settingsNavBack", nil)
+}
+
+// SettingsSearchPlaceholder says "Filter settings…"
+// in the language the app shows.
+func SettingsSearchPlaceholder() string { return In(i18n.Locale()).SettingsSearchPlaceholder() }
+
+// SettingsSearchPlaceholder says "Filter settings…"
+// in the language of msgs.
+func (msgs Messages) SettingsSearchPlaceholder() string {
+	return Catalog.Format(msgs.locale, "settingsSearchPlaceholder", nil)
+}
+
+// SettingsSearchEmpty says "No settings matching \"{query}\"."
+// in the language the app shows.
+func SettingsSearchEmpty(query string) string { return In(i18n.Locale()).SettingsSearchEmpty(query) }
+
+// SettingsSearchEmpty says "No settings matching \"{query}\"."
+// in the language of msgs.
+func (msgs Messages) SettingsSearchEmpty(query string) string {
+	return Catalog.Format(msgs.locale, "settingsSearchEmpty", map[string]any{"query": query})
+}
+
+// SettingsSearchClear says "Clear"
+// in the language the app shows.
+func SettingsSearchClear() string { return In(i18n.Locale()).SettingsSearchClear() }
+
+// SettingsSearchClear says "Clear"
+// in the language of msgs.
+func (msgs Messages) SettingsSearchClear() string {
+	return Catalog.Format(msgs.locale, "settingsSearchClear", nil)
+}
+
+// SettingsSearchResultsTitle says "Search Results"
+// in the language the app shows.
+func SettingsSearchResultsTitle() string { return In(i18n.Locale()).SettingsSearchResultsTitle() }
+
+// SettingsSearchResultsTitle says "Search Results"
+// in the language of msgs.
+func (msgs Messages) SettingsSearchResultsTitle() string {
+	return Catalog.Format(msgs.locale, "settingsSearchResultsTitle", nil)
+}
+
+// SettingsSearchResultsSubtitle says "Showing matching settings across all sections for \"{query}\"."
+// in the language the app shows.
+func SettingsSearchResultsSubtitle(query string) string {
+	return In(i18n.Locale()).SettingsSearchResultsSubtitle(query)
+}
+
+// SettingsSearchResultsSubtitle says "Showing matching settings across all sections for \"{query}\"."
+// in the language of msgs.
+func (msgs Messages) SettingsSearchResultsSubtitle(query string) string {
+	return Catalog.Format(msgs.locale, "settingsSearchResultsSubtitle", map[string]any{"query": query})
+}
+
+// SettingsGroupPersonal says "Personal"
+// in the language the app shows.
+func SettingsGroupPersonal() string { return In(i18n.Locale()).SettingsGroupPersonal() }
+
+// SettingsGroupPersonal says "Personal"
+// in the language of msgs.
+func (msgs Messages) SettingsGroupPersonal() string {
+	return Catalog.Format(msgs.locale, "settingsGroupPersonal", nil)
+}
+
+// SettingsGroupWorkspace says "Workspace & Devices"
+// in the language the app shows.
+func SettingsGroupWorkspace() string { return In(i18n.Locale()).SettingsGroupWorkspace() }
+
+// SettingsGroupWorkspace says "Workspace & Devices"
+// in the language of msgs.
+func (msgs Messages) SettingsGroupWorkspace() string {
+	return Catalog.Format(msgs.locale, "settingsGroupWorkspace", nil)
+}
+
+// SettingsGroupSystem says "System"
+// in the language the app shows.
+func SettingsGroupSystem() string { return In(i18n.Locale()).SettingsGroupSystem() }
+
+// SettingsGroupSystem says "System"
+// in the language of msgs.
+func (msgs Messages) SettingsGroupSystem() string {
+	return Catalog.Format(msgs.locale, "settingsGroupSystem", nil)
+}
+
+// SettingsPageGeneral says "General"
+// in the language the app shows.
+func SettingsPageGeneral() string { return In(i18n.Locale()).SettingsPageGeneral() }
+
+// SettingsPageGeneral says "General"
+// in the language of msgs.
+func (msgs Messages) SettingsPageGeneral() string {
+	return Catalog.Format(msgs.locale, "settingsPageGeneral", nil)
+}
+
+// SettingsPageGeneralDesc says "Manage display language, external editor command, and workspace layout defaults."
+// in the language the app shows.
+func SettingsPageGeneralDesc() string { return In(i18n.Locale()).SettingsPageGeneralDesc() }
+
+// SettingsPageGeneralDesc says "Manage display language, external editor command, and workspace layout defaults."
+// in the language of msgs.
+func (msgs Messages) SettingsPageGeneralDesc() string {
+	return Catalog.Format(msgs.locale, "settingsPageGeneralDesc", nil)
+}
+
+// SettingsPageAppearance says "Appearance"
+// in the language the app shows.
+func SettingsPageAppearance() string { return In(i18n.Locale()).SettingsPageAppearance() }
+
+// SettingsPageAppearance says "Appearance"
+// in the language of msgs.
+func (msgs Messages) SettingsPageAppearance() string {
+	return Catalog.Format(msgs.locale, "settingsPageAppearance", nil)
+}
+
+// SettingsPageAppearanceDesc says "Choose built-in or custom themes and configure window chrome elements."
+// in the language the app shows.
+func SettingsPageAppearanceDesc() string { return In(i18n.Locale()).SettingsPageAppearanceDesc() }
+
+// SettingsPageAppearanceDesc says "Choose built-in or custom themes and configure window chrome elements."
+// in the language of msgs.
+func (msgs Messages) SettingsPageAppearanceDesc() string {
+	return Catalog.Format(msgs.locale, "settingsPageAppearanceDesc", nil)
+}
+
+// SettingsPageShortcuts says "Shortcuts & Input"
+// in the language the app shows.
+func SettingsPageShortcuts() string { return In(i18n.Locale()).SettingsPageShortcuts() }
+
+// SettingsPageShortcuts says "Shortcuts & Input"
+// in the language of msgs.
+func (msgs Messages) SettingsPageShortcuts() string {
+	return Catalog.Format(msgs.locale, "settingsPageShortcuts", nil)
+}
+
+// SettingsPageShortcutsDesc says "Configure modal keymap presets, key matching, input method policy, and declarative config files."
+// in the language the app shows.
+func SettingsPageShortcutsDesc() string { return In(i18n.Locale()).SettingsPageShortcutsDesc() }
+
+// SettingsPageShortcutsDesc says "Configure modal keymap presets, key matching, input method policy, and declarative config files."
+// in the language of msgs.
+func (msgs Messages) SettingsPageShortcutsDesc() string {
+	return Catalog.Format(msgs.locale, "settingsPageShortcutsDesc", nil)
+}
+
+// SettingsPageProjects says "Projects"
+// in the language the app shows.
+func SettingsPageProjects() string { return In(i18n.Locale()).SettingsPageProjects() }
+
+// SettingsPageProjects says "Projects"
+// in the language of msgs.
+func (msgs Messages) SettingsPageProjects() string {
+	return Catalog.Format(msgs.locale, "settingsPageProjects", nil)
+}
+
+// SettingsPageProjectsDesc says "Manage opened repositories across local and connected hosts."
+// in the language the app shows.
+func SettingsPageProjectsDesc() string { return In(i18n.Locale()).SettingsPageProjectsDesc() }
+
+// SettingsPageProjectsDesc says "Manage opened repositories across local and connected hosts."
+// in the language of msgs.
+func (msgs Messages) SettingsPageProjectsDesc() string {
+	return Catalog.Format(msgs.locale, "settingsPageProjectsDesc", nil)
+}
+
+// SettingsPageHosts says "Hosts & Pairing"
+// in the language the app shows.
+func SettingsPageHosts() string { return In(i18n.Locale()).SettingsPageHosts() }
+
+// SettingsPageHosts says "Hosts & Pairing"
+// in the language of msgs.
+func (msgs Messages) SettingsPageHosts() string {
+	return Catalog.Format(msgs.locale, "settingsPageHosts", nil)
+}
+
+// SettingsPageHostsDesc says "Connect to remote daemons, pin host keys, and pair mobile clients via QR code."
+// in the language the app shows.
+func SettingsPageHostsDesc() string { return In(i18n.Locale()).SettingsPageHostsDesc() }
+
+// SettingsPageHostsDesc says "Connect to remote daemons, pin host keys, and pair mobile clients via QR code."
+// in the language of msgs.
+func (msgs Messages) SettingsPageHostsDesc() string {
+	return Catalog.Format(msgs.locale, "settingsPageHostsDesc", nil)
+}
+
+// SettingsPageAbout says "About"
+// in the language the app shows.
+func SettingsPageAbout() string { return In(i18n.Locale()).SettingsPageAbout() }
+
+// SettingsPageAbout says "About"
+// in the language of msgs.
+func (msgs Messages) SettingsPageAbout() string {
+	return Catalog.Format(msgs.locale, "settingsPageAbout", nil)
+}
+
+// SettingsPageAboutDesc says "Application version, protocol schema, and local runtime environment."
+// in the language the app shows.
+func SettingsPageAboutDesc() string { return In(i18n.Locale()).SettingsPageAboutDesc() }
+
+// SettingsPageAboutDesc says "Application version, protocol schema, and local runtime environment."
+// in the language of msgs.
+func (msgs Messages) SettingsPageAboutDesc() string {
+	return Catalog.Format(msgs.locale, "settingsPageAboutDesc", nil)
+}
+
+// SettingsSecLanguage says "Language & Region"
+// in the language the app shows.
+func SettingsSecLanguage() string { return In(i18n.Locale()).SettingsSecLanguage() }
+
+// SettingsSecLanguage says "Language & Region"
+// in the language of msgs.
+func (msgs Messages) SettingsSecLanguage() string {
+	return Catalog.Format(msgs.locale, "settingsSecLanguage", nil)
+}
+
+// SettingsSecLanguageHint says "Changes apply immediately and are persisted to config.toml."
+// in the language the app shows.
+func SettingsSecLanguageHint() string { return In(i18n.Locale()).SettingsSecLanguageHint() }
+
+// SettingsSecLanguageHint says "Changes apply immediately and are persisted to config.toml."
+// in the language of msgs.
+func (msgs Messages) SettingsSecLanguageHint() string {
+	return Catalog.Format(msgs.locale, "settingsSecLanguageHint", nil)
+}
+
+// SettingsRowLanguage says "Display Language"
+// in the language the app shows.
+func SettingsRowLanguage() string { return In(i18n.Locale()).SettingsRowLanguage() }
+
+// SettingsRowLanguage says "Display Language"
+// in the language of msgs.
+func (msgs Messages) SettingsRowLanguage() string {
+	return Catalog.Format(msgs.locale, "settingsRowLanguage", nil)
+}
+
+// SettingsRowLanguageDesc says "Select the UI language or follow the operating system locale."
+// in the language the app shows.
+func SettingsRowLanguageDesc() string { return In(i18n.Locale()).SettingsRowLanguageDesc() }
+
+// SettingsRowLanguageDesc says "Select the UI language or follow the operating system locale."
+// in the language of msgs.
+func (msgs Messages) SettingsRowLanguageDesc() string {
+	return Catalog.Format(msgs.locale, "settingsRowLanguageDesc", nil)
+}
+
+// SettingsLangAuto says "Auto"
+// in the language the app shows.
+func SettingsLangAuto() string { return In(i18n.Locale()).SettingsLangAuto() }
+
+// SettingsLangAuto says "Auto"
+// in the language of msgs.
+func (msgs Messages) SettingsLangAuto() string {
+	return Catalog.Format(msgs.locale, "settingsLangAuto", nil)
+}
+
+// SettingsLangEn says "English"
+// in the language the app shows.
+func SettingsLangEn() string { return In(i18n.Locale()).SettingsLangEn() }
+
+// SettingsLangEn says "English"
+// in the language of msgs.
+func (msgs Messages) SettingsLangEn() string {
+	return Catalog.Format(msgs.locale, "settingsLangEn", nil)
+}
+
+// SettingsLangZh says "简体中文"
+// in the language the app shows.
+func SettingsLangZh() string { return In(i18n.Locale()).SettingsLangZh() }
+
+// SettingsLangZh says "简体中文"
+// in the language of msgs.
+func (msgs Messages) SettingsLangZh() string {
+	return Catalog.Format(msgs.locale, "settingsLangZh", nil)
+}
+
+// SettingsSecExternalTools says "External Tools & Layout"
+// in the language the app shows.
+func SettingsSecExternalTools() string { return In(i18n.Locale()).SettingsSecExternalTools() }
+
+// SettingsSecExternalTools says "External Tools & Layout"
+// in the language of msgs.
+func (msgs Messages) SettingsSecExternalTools() string {
+	return Catalog.Format(msgs.locale, "settingsSecExternalTools", nil)
+}
+
+// SettingsRowEditorPreset says "Default External Editor"
+// in the language the app shows.
+func SettingsRowEditorPreset() string { return In(i18n.Locale()).SettingsRowEditorPreset() }
+
+// SettingsRowEditorPreset says "Default External Editor"
+// in the language of msgs.
+func (msgs Messages) SettingsRowEditorPreset() string {
+	return Catalog.Format(msgs.locale, "settingsRowEditorPreset", nil)
+}
+
+// SettingsRowEditorPresetDesc says "Used when opening active diff files or worktrees from the workspace header."
+// in the language the app shows.
+func SettingsRowEditorPresetDesc() string { return In(i18n.Locale()).SettingsRowEditorPresetDesc() }
+
+// SettingsRowEditorPresetDesc says "Used when opening active diff files or worktrees from the workspace header."
+// in the language of msgs.
+func (msgs Messages) SettingsRowEditorPresetDesc() string {
+	return Catalog.Format(msgs.locale, "settingsRowEditorPresetDesc", nil)
+}
+
+// SettingsRowEditorCmd says "Editor Command Template"
+// in the language the app shows.
+func SettingsRowEditorCmd() string { return In(i18n.Locale()).SettingsRowEditorCmd() }
+
+// SettingsRowEditorCmd says "Editor Command Template"
+// in the language of msgs.
+func (msgs Messages) SettingsRowEditorCmd() string {
+	return Catalog.Format(msgs.locale, "settingsRowEditorCmd", nil)
+}
+
+// SettingsRowEditorCmdDesc says "Supports '{'file'}' and '{'line'}' placeholders; leave plain binary name for automatic flags."
+// in the language the app shows.
+func SettingsRowEditorCmdDesc() string { return In(i18n.Locale()).SettingsRowEditorCmdDesc() }
+
+// SettingsRowEditorCmdDesc says "Supports '{'file'}' and '{'line'}' placeholders; leave plain binary name for automatic flags."
+// in the language of msgs.
+func (msgs Messages) SettingsRowEditorCmdDesc() string {
+	return Catalog.Format(msgs.locale, "settingsRowEditorCmdDesc", nil)
+}
+
+// SettingsEditorApply says "Save"
+// in the language the app shows.
+func SettingsEditorApply() string { return In(i18n.Locale()).SettingsEditorApply() }
+
+// SettingsEditorApply says "Save"
+// in the language of msgs.
+func (msgs Messages) SettingsEditorApply() string {
+	return Catalog.Format(msgs.locale, "settingsEditorApply", nil)
+}
+
+// SettingsRowResetLayout says "Workspace Pane Sizes"
+// in the language the app shows.
+func SettingsRowResetLayout() string { return In(i18n.Locale()).SettingsRowResetLayout() }
+
+// SettingsRowResetLayout says "Workspace Pane Sizes"
+// in the language of msgs.
+func (msgs Messages) SettingsRowResetLayout() string {
+	return Catalog.Format(msgs.locale, "settingsRowResetLayout", nil)
+}
+
+// SettingsRowResetLayoutDesc says "Restore sidebar, review panel, and terminal drawer sizes to defaults."
+// in the language the app shows.
+func SettingsRowResetLayoutDesc() string { return In(i18n.Locale()).SettingsRowResetLayoutDesc() }
+
+// SettingsRowResetLayoutDesc says "Restore sidebar, review panel, and terminal drawer sizes to defaults."
+// in the language of msgs.
+func (msgs Messages) SettingsRowResetLayoutDesc() string {
+	return Catalog.Format(msgs.locale, "settingsRowResetLayoutDesc", nil)
+}
+
+// SettingsResetLayoutBtn says "Reset Layout"
+// in the language the app shows.
+func SettingsResetLayoutBtn() string { return In(i18n.Locale()).SettingsResetLayoutBtn() }
+
+// SettingsResetLayoutBtn says "Reset Layout"
+// in the language of msgs.
+func (msgs Messages) SettingsResetLayoutBtn() string {
+	return Catalog.Format(msgs.locale, "settingsResetLayoutBtn", nil)
+}
+
+// SettingsSecTheme says "Theme"
+// in the language the app shows.
+func SettingsSecTheme() string { return In(i18n.Locale()).SettingsSecTheme() }
+
+// SettingsSecTheme says "Theme"
+// in the language of msgs.
+func (msgs Messages) SettingsSecTheme() string {
+	return Catalog.Format(msgs.locale, "settingsSecTheme", nil)
+}
+
+// SettingsSecThemeHint says "All built-in themes meet WCAG 2.1 AA contrast guidelines."
+// in the language the app shows.
+func SettingsSecThemeHint() string { return In(i18n.Locale()).SettingsSecThemeHint() }
+
+// SettingsSecThemeHint says "All built-in themes meet WCAG 2.1 AA contrast guidelines."
+// in the language of msgs.
+func (msgs Messages) SettingsSecThemeHint() string {
+	return Catalog.Format(msgs.locale, "settingsSecThemeHint", nil)
+}
+
+// SettingsRowCustomThemes says "Custom Themes"
+// in the language the app shows.
+func SettingsRowCustomThemes() string { return In(i18n.Locale()).SettingsRowCustomThemes() }
+
+// SettingsRowCustomThemes says "Custom Themes"
+// in the language of msgs.
+func (msgs Messages) SettingsRowCustomThemes() string {
+	return Catalog.Format(msgs.locale, "settingsRowCustomThemes", nil)
+}
+
+// SettingsRowCustomThemesDesc says "Loaded from ~/.skein/themes/*.toml."
+// in the language the app shows.
+func SettingsRowCustomThemesDesc() string { return In(i18n.Locale()).SettingsRowCustomThemesDesc() }
+
+// SettingsRowCustomThemesDesc says "Loaded from ~/.skein/themes/*.toml."
+// in the language of msgs.
+func (msgs Messages) SettingsRowCustomThemesDesc() string {
+	return Catalog.Format(msgs.locale, "settingsRowCustomThemesDesc", nil)
+}
+
+// SettingsCustomThemesNone says "No custom themes found"
+// in the language the app shows.
+func SettingsCustomThemesNone() string { return In(i18n.Locale()).SettingsCustomThemesNone() }
+
+// SettingsCustomThemesNone says "No custom themes found"
+// in the language of msgs.
+func (msgs Messages) SettingsCustomThemesNone() string {
+	return Catalog.Format(msgs.locale, "settingsCustomThemesNone", nil)
+}
+
+// SettingsRescanThemesBtn says "Rescan"
+// in the language the app shows.
+func SettingsRescanThemesBtn() string { return In(i18n.Locale()).SettingsRescanThemesBtn() }
+
+// SettingsRescanThemesBtn says "Rescan"
+// in the language of msgs.
+func (msgs Messages) SettingsRescanThemesBtn() string {
+	return Catalog.Format(msgs.locale, "settingsRescanThemesBtn", nil)
+}
+
+// SettingsSecChrome says "Window Chrome"
+// in the language the app shows.
+func SettingsSecChrome() string { return In(i18n.Locale()).SettingsSecChrome() }
+
+// SettingsSecChrome says "Window Chrome"
+// in the language of msgs.
+func (msgs Messages) SettingsSecChrome() string {
+	return Catalog.Format(msgs.locale, "settingsSecChrome", nil)
+}
+
+// SettingsRowStatusbar says "Status Bar Style"
+// in the language the app shows.
+func SettingsRowStatusbar() string { return In(i18n.Locale()).SettingsRowStatusbar() }
+
+// SettingsRowStatusbar says "Status Bar Style"
+// in the language of msgs.
+func (msgs Messages) SettingsRowStatusbar() string {
+	return Catalog.Format(msgs.locale, "settingsRowStatusbar", nil)
+}
+
+// SettingsRowStatusbarDesc says "Switch between compact Minimal, multi-segment Lualine, or Hidden."
+// in the language the app shows.
+func SettingsRowStatusbarDesc() string { return In(i18n.Locale()).SettingsRowStatusbarDesc() }
+
+// SettingsRowStatusbarDesc says "Switch between compact Minimal, multi-segment Lualine, or Hidden."
+// in the language of msgs.
+func (msgs Messages) SettingsRowStatusbarDesc() string {
+	return Catalog.Format(msgs.locale, "settingsRowStatusbarDesc", nil)
+}
+
+// SettingsStatusbarMinimal says "Minimal"
+// in the language the app shows.
+func SettingsStatusbarMinimal() string { return In(i18n.Locale()).SettingsStatusbarMinimal() }
+
+// SettingsStatusbarMinimal says "Minimal"
+// in the language of msgs.
+func (msgs Messages) SettingsStatusbarMinimal() string {
+	return Catalog.Format(msgs.locale, "settingsStatusbarMinimal", nil)
+}
+
+// SettingsStatusbarLualine says "Lualine"
+// in the language the app shows.
+func SettingsStatusbarLualine() string { return In(i18n.Locale()).SettingsStatusbarLualine() }
+
+// SettingsStatusbarLualine says "Lualine"
+// in the language of msgs.
+func (msgs Messages) SettingsStatusbarLualine() string {
+	return Catalog.Format(msgs.locale, "settingsStatusbarLualine", nil)
+}
+
+// SettingsStatusbarHidden says "Hidden"
+// in the language the app shows.
+func SettingsStatusbarHidden() string { return In(i18n.Locale()).SettingsStatusbarHidden() }
+
+// SettingsStatusbarHidden says "Hidden"
+// in the language of msgs.
+func (msgs Messages) SettingsStatusbarHidden() string {
+	return Catalog.Format(msgs.locale, "settingsStatusbarHidden", nil)
+}
+
+// SettingsRowTabline says "Numbered Tabline"
+// in the language the app shows.
+func SettingsRowTabline() string { return In(i18n.Locale()).SettingsRowTabline() }
+
+// SettingsRowTabline says "Numbered Tabline"
+// in the language of msgs.
+func (msgs Messages) SettingsRowTabline() string {
+	return Catalog.Format(msgs.locale, "settingsRowTabline", nil)
+}
+
+// SettingsRowTablineDesc says "Display numbered session tabs along the top of the workspace."
+// in the language the app shows.
+func SettingsRowTablineDesc() string { return In(i18n.Locale()).SettingsRowTablineDesc() }
+
+// SettingsRowTablineDesc says "Display numbered session tabs along the top of the workspace."
+// in the language of msgs.
+func (msgs Messages) SettingsRowTablineDesc() string {
+	return Catalog.Format(msgs.locale, "settingsRowTablineDesc", nil)
+}
+
+// SettingsSecKeymap says "Modal Keymap"
+// in the language the app shows.
+func SettingsSecKeymap() string { return In(i18n.Locale()).SettingsSecKeymap() }
+
+// SettingsSecKeymap says "Modal Keymap"
+// in the language of msgs.
+func (msgs Messages) SettingsSecKeymap() string {
+	return Catalog.Format(msgs.locale, "settingsSecKeymap", nil)
+}
+
+// SettingsRowPreset says "Keymap Preset"
+// in the language the app shows.
+func SettingsRowPreset() string { return In(i18n.Locale()).SettingsRowPreset() }
+
+// SettingsRowPreset says "Keymap Preset"
+// in the language of msgs.
+func (msgs Messages) SettingsRowPreset() string {
+	return Catalog.Format(msgs.locale, "settingsRowPreset", nil)
+}
+
+// SettingsRowPresetDesc says "Switch navigation and insert bindings between QWERTY (hjkl) and Colemak (neui)."
+// in the language the app shows.
+func SettingsRowPresetDesc() string { return In(i18n.Locale()).SettingsRowPresetDesc() }
+
+// SettingsRowPresetDesc says "Switch navigation and insert bindings between QWERTY (hjkl) and Colemak (neui)."
+// in the language of msgs.
+func (msgs Messages) SettingsRowPresetDesc() string {
+	return Catalog.Format(msgs.locale, "settingsRowPresetDesc", nil)
+}
+
+// SettingsRowMatchMode says "Key Match Mode"
+// in the language the app shows.
+func SettingsRowMatchMode() string { return In(i18n.Locale()).SettingsRowMatchMode() }
+
+// SettingsRowMatchMode says "Key Match Mode"
+// in the language of msgs.
+func (msgs Messages) SettingsRowMatchMode() string {
+	return Catalog.Format(msgs.locale, "settingsRowMatchMode", nil)
+}
+
+// SettingsRowMatchModeDesc says "Logical matches OS layout characters; Physical matches hardware scan codes."
+// in the language the app shows.
+func SettingsRowMatchModeDesc() string { return In(i18n.Locale()).SettingsRowMatchModeDesc() }
+
+// SettingsRowMatchModeDesc says "Logical matches OS layout characters; Physical matches hardware scan codes."
+// in the language of msgs.
+func (msgs Messages) SettingsRowMatchModeDesc() string {
+	return Catalog.Format(msgs.locale, "settingsRowMatchModeDesc", nil)
+}
+
+// SettingsMatchLogical says "Logical"
+// in the language the app shows.
+func SettingsMatchLogical() string { return In(i18n.Locale()).SettingsMatchLogical() }
+
+// SettingsMatchLogical says "Logical"
+// in the language of msgs.
+func (msgs Messages) SettingsMatchLogical() string {
+	return Catalog.Format(msgs.locale, "settingsMatchLogical", nil)
+}
+
+// SettingsMatchPhysical says "Physical"
+// in the language the app shows.
+func SettingsMatchPhysical() string { return In(i18n.Locale()).SettingsMatchPhysical() }
+
+// SettingsMatchPhysical says "Physical"
+// in the language of msgs.
+func (msgs Messages) SettingsMatchPhysical() string {
+	return Catalog.Format(msgs.locale, "settingsMatchPhysical", nil)
+}
+
+// SettingsRowSubmitKey says "Composer Submit"
+// in the language the app shows.
+func SettingsRowSubmitKey() string { return In(i18n.Locale()).SettingsRowSubmitKey() }
+
+// SettingsRowSubmitKey says "Composer Submit"
+// in the language of msgs.
+func (msgs Messages) SettingsRowSubmitKey() string {
+	return Catalog.Format(msgs.locale, "settingsRowSubmitKey", nil)
+}
+
+// SettingsRowSubmitKeyDesc says "Enter submits prompt, Shift+Enter inserts a newline (overridable in keymap.toml)."
+// in the language the app shows.
+func SettingsRowSubmitKeyDesc() string { return In(i18n.Locale()).SettingsRowSubmitKeyDesc() }
+
+// SettingsRowSubmitKeyDesc says "Enter submits prompt, Shift+Enter inserts a newline (overridable in keymap.toml)."
+// in the language of msgs.
+func (msgs Messages) SettingsRowSubmitKeyDesc() string {
+	return Catalog.Format(msgs.locale, "settingsRowSubmitKeyDesc", nil)
+}
+
+// SettingsSubmitKeyValue says "Enter / Shift+Enter"
+// in the language the app shows.
+func SettingsSubmitKeyValue() string { return In(i18n.Locale()).SettingsSubmitKeyValue() }
+
+// SettingsSubmitKeyValue says "Enter / Shift+Enter"
+// in the language of msgs.
+func (msgs Messages) SettingsSubmitKeyValue() string {
+	return Catalog.Format(msgs.locale, "settingsSubmitKeyValue", nil)
+}
+
+// SettingsSecIME says "Input Method (IME)"
+// in the language the app shows.
+func SettingsSecIME() string { return In(i18n.Locale()).SettingsSecIME() }
+
+// SettingsSecIME says "Input Method (IME)"
+// in the language of msgs.
+func (msgs Messages) SettingsSecIME() string {
+	return Catalog.Format(msgs.locale, "settingsSecIME", nil)
+}
+
+// SettingsRowIMEMode says "IME Memory Policy"
+// in the language the app shows.
+func SettingsRowIMEMode() string { return In(i18n.Locale()).SettingsRowIMEMode() }
+
+// SettingsRowIMEMode says "IME Memory Policy"
+// in the language of msgs.
+func (msgs Messages) SettingsRowIMEMode() string {
+	return Catalog.Format(msgs.locale, "settingsRowIMEMode", nil)
+}
+
+// SettingsRowIMEModeDesc says "Controls how CJK input method state behaves across sessions and NORMAL mode."
+// in the language the app shows.
+func SettingsRowIMEModeDesc() string { return In(i18n.Locale()).SettingsRowIMEModeDesc() }
+
+// SettingsRowIMEModeDesc says "Controls how CJK input method state behaves across sessions and NORMAL mode."
+// in the language of msgs.
+func (msgs Messages) SettingsRowIMEModeDesc() string {
+	return Catalog.Format(msgs.locale, "settingsRowIMEModeDesc", nil)
+}
+
+// SettingsIMERemember says "Remember"
+// in the language the app shows.
+func SettingsIMERemember() string { return In(i18n.Locale()).SettingsIMERemember() }
+
+// SettingsIMERemember says "Remember"
+// in the language of msgs.
+func (msgs Messages) SettingsIMERemember() string {
+	return Catalog.Format(msgs.locale, "settingsIMERemember", nil)
+}
+
+// SettingsIMEOffOnNormal says "Off on NORMAL"
+// in the language the app shows.
+func SettingsIMEOffOnNormal() string { return In(i18n.Locale()).SettingsIMEOffOnNormal() }
+
+// SettingsIMEOffOnNormal says "Off on NORMAL"
+// in the language of msgs.
+func (msgs Messages) SettingsIMEOffOnNormal() string {
+	return Catalog.Format(msgs.locale, "settingsIMEOffOnNormal", nil)
+}
+
+// SettingsIMEAlwaysOff says "Always Off"
+// in the language the app shows.
+func SettingsIMEAlwaysOff() string { return In(i18n.Locale()).SettingsIMEAlwaysOff() }
+
+// SettingsIMEAlwaysOff says "Always Off"
+// in the language of msgs.
+func (msgs Messages) SettingsIMEAlwaysOff() string {
+	return Catalog.Format(msgs.locale, "settingsIMEAlwaysOff", nil)
+}
+
+// SettingsSecConfig says "Configuration & Diagnostics"
+// in the language the app shows.
+func SettingsSecConfig() string { return In(i18n.Locale()).SettingsSecConfig() }
+
+// SettingsSecConfig says "Configuration & Diagnostics"
+// in the language of msgs.
+func (msgs Messages) SettingsSecConfig() string {
+	return Catalog.Format(msgs.locale, "settingsSecConfig", nil)
+}
+
+// SettingsRowHotReload says "Hot-Reload Status"
+// in the language the app shows.
+func SettingsRowHotReload() string { return In(i18n.Locale()).SettingsRowHotReload() }
+
+// SettingsRowHotReload says "Hot-Reload Status"
+// in the language of msgs.
+func (msgs Messages) SettingsRowHotReload() string {
+	return Catalog.Format(msgs.locale, "settingsRowHotReload", nil)
+}
+
+// SettingsHotReloadOK says "All config files valid"
+// in the language the app shows.
+func SettingsHotReloadOK() string { return In(i18n.Locale()).SettingsHotReloadOK() }
+
+// SettingsHotReloadOK says "All config files valid"
+// in the language of msgs.
+func (msgs Messages) SettingsHotReloadOK() string {
+	return Catalog.Format(msgs.locale, "settingsHotReloadOK", nil)
+}
+
+// SettingsHotReloadErrors says "{count, plural, one {# config diagnostic active} other {# config diagnostics active}}"
+// in the language the app shows.
+func SettingsHotReloadErrors(count int) string {
+	return In(i18n.Locale()).SettingsHotReloadErrors(count)
+}
+
+// SettingsHotReloadErrors says "{count, plural, one {# config diagnostic active} other {# config diagnostics active}}"
+// in the language of msgs.
+func (msgs Messages) SettingsHotReloadErrors(count int) string {
+	return Catalog.Format(msgs.locale, "settingsHotReloadErrors", map[string]any{"count": count})
+}
+
+// SettingsReloadNowBtn says "Reload Now"
+// in the language the app shows.
+func SettingsReloadNowBtn() string { return In(i18n.Locale()).SettingsReloadNowBtn() }
+
+// SettingsReloadNowBtn says "Reload Now"
+// in the language of msgs.
+func (msgs Messages) SettingsReloadNowBtn() string {
+	return Catalog.Format(msgs.locale, "settingsReloadNowBtn", nil)
+}
+
+// SettingsRowConfigFiles says "Declarative Config Files"
+// in the language the app shows.
+func SettingsRowConfigFiles() string { return In(i18n.Locale()).SettingsRowConfigFiles() }
+
+// SettingsRowConfigFiles says "Declarative Config Files"
+// in the language of msgs.
+func (msgs Messages) SettingsRowConfigFiles() string {
+	return Catalog.Format(msgs.locale, "settingsRowConfigFiles", nil)
+}
+
+// SettingsRowConfigFilesDesc says "Open configuration files directly in your configured external editor."
+// in the language the app shows.
+func SettingsRowConfigFilesDesc() string { return In(i18n.Locale()).SettingsRowConfigFilesDesc() }
+
+// SettingsRowConfigFilesDesc says "Open configuration files directly in your configured external editor."
+// in the language of msgs.
+func (msgs Messages) SettingsRowConfigFilesDesc() string {
+	return Catalog.Format(msgs.locale, "settingsRowConfigFilesDesc", nil)
+}
+
+// SettingsRowDiagnostics says "Active Diagnostics"
+// in the language the app shows.
+func SettingsRowDiagnostics() string { return In(i18n.Locale()).SettingsRowDiagnostics() }
+
+// SettingsRowDiagnostics says "Active Diagnostics"
+// in the language of msgs.
+func (msgs Messages) SettingsRowDiagnostics() string {
+	return Catalog.Format(msgs.locale, "settingsRowDiagnostics", nil)
+}
+
+// SettingsProjectsAddBtn says "+ Add Local Project…"
+// in the language the app shows.
+func SettingsProjectsAddBtn() string { return In(i18n.Locale()).SettingsProjectsAddBtn() }
+
+// SettingsProjectsAddBtn says "+ Add Local Project…"
+// in the language of msgs.
+func (msgs Messages) SettingsProjectsAddBtn() string {
+	return Catalog.Format(msgs.locale, "settingsProjectsAddBtn", nil)
+}
+
+// SettingsSecOpenedProjects says "Opened Projects"
+// in the language the app shows.
+func SettingsSecOpenedProjects() string { return In(i18n.Locale()).SettingsSecOpenedProjects() }
+
+// SettingsSecOpenedProjects says "Opened Projects"
+// in the language of msgs.
+func (msgs Messages) SettingsSecOpenedProjects() string {
+	return Catalog.Format(msgs.locale, "settingsSecOpenedProjects", nil)
+}
+
+// SettingsProjectsEmpty says "No projects are currently open. Add a local Git repository to start."
+// in the language the app shows.
+func SettingsProjectsEmpty() string { return In(i18n.Locale()).SettingsProjectsEmpty() }
+
+// SettingsProjectsEmpty says "No projects are currently open. Add a local Git repository to start."
+// in the language of msgs.
+func (msgs Messages) SettingsProjectsEmpty() string {
+	return Catalog.Format(msgs.locale, "settingsProjectsEmpty", nil)
+}
+
+// SettingsProjectNewThreadBtn says "New Thread"
+// in the language the app shows.
+func SettingsProjectNewThreadBtn() string { return In(i18n.Locale()).SettingsProjectNewThreadBtn() }
+
+// SettingsProjectNewThreadBtn says "New Thread"
+// in the language of msgs.
+func (msgs Messages) SettingsProjectNewThreadBtn() string {
+	return Catalog.Format(msgs.locale, "settingsProjectNewThreadBtn", nil)
+}
+
+// SettingsProjectOpenBtn says "Focus"
+// in the language the app shows.
+func SettingsProjectOpenBtn() string { return In(i18n.Locale()).SettingsProjectOpenBtn() }
+
+// SettingsProjectOpenBtn says "Focus"
+// in the language of msgs.
+func (msgs Messages) SettingsProjectOpenBtn() string {
+	return Catalog.Format(msgs.locale, "settingsProjectOpenBtn", nil)
+}
+
+// SettingsProjectThreadCount says "{count, plural, =0 {0 threads} one {# thread} other {# threads}}"
+// in the language the app shows.
+func SettingsProjectThreadCount(count int) string {
+	return In(i18n.Locale()).SettingsProjectThreadCount(count)
+}
+
+// SettingsProjectThreadCount says "{count, plural, =0 {0 threads} one {# thread} other {# threads}}"
+// in the language of msgs.
+func (msgs Messages) SettingsProjectThreadCount(count int) string {
+	return Catalog.Format(msgs.locale, "settingsProjectThreadCount", map[string]any{"count": count})
+}
+
+// SettingsSecConfiguredHosts says "Configured Hosts"
+// in the language the app shows.
+func SettingsSecConfiguredHosts() string { return In(i18n.Locale()).SettingsSecConfiguredHosts() }
+
+// SettingsSecConfiguredHosts says "Configured Hosts"
+// in the language of msgs.
+func (msgs Messages) SettingsSecConfiguredHosts() string {
+	return Catalog.Format(msgs.locale, "settingsSecConfiguredHosts", nil)
+}
+
+// SettingsSecHostPin says "Add or Update Host Pin"
+// in the language the app shows.
+func SettingsSecHostPin() string { return In(i18n.Locale()).SettingsSecHostPin() }
+
+// SettingsSecHostPin says "Add or Update Host Pin"
+// in the language of msgs.
+func (msgs Messages) SettingsSecHostPin() string {
+	return Catalog.Format(msgs.locale, "settingsSecHostPin", nil)
+}
+
+// SettingsSecPairing says "Mobile & Remote Pairing"
+// in the language the app shows.
+func SettingsSecPairing() string { return In(i18n.Locale()).SettingsSecPairing() }
+
+// SettingsSecPairing says "Mobile & Remote Pairing"
+// in the language of msgs.
+func (msgs Messages) SettingsSecPairing() string {
+	return Catalog.Format(msgs.locale, "settingsSecPairing", nil)
+}
+
+// SettingsSecPairedDevices says "Paired Devices"
+// in the language the app shows.
+func SettingsSecPairedDevices() string { return In(i18n.Locale()).SettingsSecPairedDevices() }
+
+// SettingsSecPairedDevices says "Paired Devices"
+// in the language of msgs.
+func (msgs Messages) SettingsSecPairedDevices() string {
+	return Catalog.Format(msgs.locale, "settingsSecPairedDevices", nil)
+}
+
+// SettingsSecAboutRuntime says "Version & Runtime"
+// in the language the app shows.
+func SettingsSecAboutRuntime() string { return In(i18n.Locale()).SettingsSecAboutRuntime() }
+
+// SettingsSecAboutRuntime says "Version & Runtime"
+// in the language of msgs.
+func (msgs Messages) SettingsSecAboutRuntime() string {
+	return Catalog.Format(msgs.locale, "settingsSecAboutRuntime", nil)
+}
+
+// SettingsAboutApp says "skein Desktop"
+// in the language the app shows.
+func SettingsAboutApp() string { return In(i18n.Locale()).SettingsAboutApp() }
+
+// SettingsAboutApp says "skein Desktop"
+// in the language of msgs.
+func (msgs Messages) SettingsAboutApp() string {
+	return Catalog.Format(msgs.locale, "settingsAboutApp", nil)
+}
+
+// SettingsAboutCopyInfo says "Copy Info"
+// in the language the app shows.
+func SettingsAboutCopyInfo() string { return In(i18n.Locale()).SettingsAboutCopyInfo() }
+
+// SettingsAboutCopyInfo says "Copy Info"
+// in the language of msgs.
+func (msgs Messages) SettingsAboutCopyInfo() string {
+	return Catalog.Format(msgs.locale, "settingsAboutCopyInfo", nil)
+}
+
+// SettingsAboutProtocol says "Protocol Schema"
+// in the language the app shows.
+func SettingsAboutProtocol() string { return In(i18n.Locale()).SettingsAboutProtocol() }
+
+// SettingsAboutProtocol says "Protocol Schema"
+// in the language of msgs.
+func (msgs Messages) SettingsAboutProtocol() string {
+	return Catalog.Format(msgs.locale, "settingsAboutProtocol", nil)
+}
+
+// SettingsAboutRuntime says "Runtime & Platform"
+// in the language the app shows.
+func SettingsAboutRuntime() string { return In(i18n.Locale()).SettingsAboutRuntime() }
+
+// SettingsAboutRuntime says "Runtime & Platform"
+// in the language of msgs.
+func (msgs Messages) SettingsAboutRuntime() string {
+	return Catalog.Format(msgs.locale, "settingsAboutRuntime", nil)
+}
+
+// SettingsAboutConfigDir says "Config Directory"
+// in the language the app shows.
+func SettingsAboutConfigDir() string { return In(i18n.Locale()).SettingsAboutConfigDir() }
+
+// SettingsAboutConfigDir says "Config Directory"
+// in the language of msgs.
+func (msgs Messages) SettingsAboutConfigDir() string {
+	return Catalog.Format(msgs.locale, "settingsAboutConfigDir", nil)
+}
+
+// SettingsAboutCopyPath says "Copy Path"
+// in the language the app shows.
+func SettingsAboutCopyPath() string { return In(i18n.Locale()).SettingsAboutCopyPath() }
+
+// SettingsAboutCopyPath says "Copy Path"
+// in the language of msgs.
+func (msgs Messages) SettingsAboutCopyPath() string {
+	return Catalog.Format(msgs.locale, "settingsAboutCopyPath", nil)
+}
+
+// SettingsAboutHarnesses says "Detected Harnesses"
+// in the language the app shows.
+func SettingsAboutHarnesses() string { return In(i18n.Locale()).SettingsAboutHarnesses() }
+
+// SettingsAboutHarnesses says "Detected Harnesses"
+// in the language of msgs.
+func (msgs Messages) SettingsAboutHarnesses() string {
+	return Catalog.Format(msgs.locale, "settingsAboutHarnesses", nil)
+}
+
+// SettingsAboutHarnessesNone says "Connect a daemon to inspect available harnesses"
+// in the language the app shows.
+func SettingsAboutHarnessesNone() string { return In(i18n.Locale()).SettingsAboutHarnessesNone() }
+
+// SettingsAboutHarnessesNone says "Connect a daemon to inspect available harnesses"
+// in the language of msgs.
+func (msgs Messages) SettingsAboutHarnessesNone() string {
+	return Catalog.Format(msgs.locale, "settingsAboutHarnessesNone", nil)
 }
