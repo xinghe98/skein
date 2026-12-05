@@ -982,8 +982,22 @@ func TestCapabilitiesGatingAndDiffHunkActions(t *testing.T) {
 
 	tt := ui.NewTester(app.View, 1380, 860)
 
-	if accFork, ok := tt.AccessByRole(ui.RoleButton, "Fork"); !ok || !accFork.Disabled {
-		t.Fatalf("expected Fork button Disabled=true when CanFork=false, ok=%v acc=%+v", ok, accFork)
+	if accFork, ok := tt.AccessByRole(ui.RoleButton, "Fork"); !ok || accFork.Disabled {
+		t.Fatalf("expected Fork button enabled (falling back to Handoff) when CanFork=false, ok=%v acc=%+v", ok, accFork)
+	}
+	if err := tt.Click("Fork"); err != nil {
+		t.Fatalf("click Fork button when CanFork=false: %v", err)
+	}
+	if !app.IsForkModalOpen() || !app.IsHandoffModalOpen() {
+		t.Fatalf("expected Fork button to open ForkModal in Handoff fallback mode when CanFork=false; forkOpen=%v handoffOpen=%v",
+			app.IsForkModalOpen(), app.IsHandoffModalOpen())
+	}
+	if accNativeTab, ok := tt.AccessByRole(ui.RoleTab, "Fork"); !ok || !accNativeTab.Disabled {
+		t.Fatalf("expected native Fork RoleTab disabled when CanFork=false, ok=%v acc=%+v", ok, accNativeTab)
+	}
+	tt.Key(0, ui.KeyEscape)
+	if app.IsForkModalOpen() {
+		t.Fatal("expected Esc to close fallback Handoff ForkModal")
 	}
 	// Verify headless Diff Keep/Revert works cleanly too
 	app2 := gui.New(gui.Options{Headless: true, InitialLocale: "en-US"})

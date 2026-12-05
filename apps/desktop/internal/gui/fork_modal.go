@@ -132,7 +132,7 @@ func (app *App) openHandoffModal() {
 }
 
 func (app *App) openForkModalWithStrategy(strategy string) {
-	if app.securityAlert != nil {
+	if app.securityAlert != nil || app.forkInFlight {
 		return
 	}
 	th := app.activeThread()
@@ -141,9 +141,10 @@ func (app *App) openForkModalWithStrategy(strategy string) {
 	}
 	canFork := th.Capabilities.CanFork || app.hasAlternativeAvailableHarness(th)
 	if strategy == forkStrategyNative && !canFork {
-		return
+		strategy = forkStrategyHandoff
 	}
 
+	app.capturePrevOverlayContext()
 	app.dismissAllTransientOverlays(true)
 	app.forkStrategy = strategy
 	app.forkSourceSessionID = th.ID
@@ -241,7 +242,7 @@ func (app *App) closeForkModal() {
 	app.forkBranchDraft = ""
 	app.forkSourceSessionID = ""
 	app.forkInFlight = false
-	app.returnToNormalFocus(vim.CtxChat)
+	app.returnToNormalFocus(app.restoredOverlayContext())
 }
 
 func (app *App) closeHandoffModal() {
@@ -371,6 +372,14 @@ func (app *App) submitHandoffModal() {
 				if res.Session.ID != "" {
 					app.pendingActiveThreadID = res.Session.ID
 				}
+				displayTitle := res.Session.Title
+				if strings.TrimSpace(displayTitle) == "" {
+					displayTitle = title
+				}
+				app.pendingToasts = append(app.pendingToasts, pendingToastItem{
+					Text:    m.ToastHandoffSucceeded(displayTitle),
+					IsError: false,
+				})
 			}
 			app.poolMu.Unlock()
 			app.poolDirty.Store(true)
@@ -479,12 +488,18 @@ func (app *App) submitHandoffModal() {
 		pg.Threads = append(pg.Threads, child)
 		recomputeProjectWorktreeCounts(pg)
 	}
+	app.forkModalOpen = false
+	app.forkModalErr = ""
+	app.forkBranchDraft = ""
+	app.forkSourceSessionID = ""
+	app.forkInFlight = false
 	app.awaitingHandoffThreadID = ""
 	app.awaitingHandoffUntil = time.Time{}
 	app.activeThreadID = child.ID
 	app.rebuildFlatThreads()
 	app.selectActiveThread(child)
-	app.closeForkModal()
+	app.showToast(app.msgs().ToastHandoffSucceeded(child.Title), false)
+	app.returnToNormalFocus(vim.CtxChat)
 }
 
 func (app *App) executeForkSession(req forkRequest) {
@@ -805,6 +820,7 @@ func (app *App) renderForkModal(c *ui.Context, spec ThemeSpec) {
 
 						ui.Row(c.Key("fork-strategy-tabs")).
 							Role(ui.RoleTabList).
+							Shrink(0).
 							Padding(2).
 							Gap(2).
 							Background(spec.Tokens.TrayBg).
@@ -823,7 +839,9 @@ func (app *App) renderForkModal(c *ui.Context, spec ThemeSpec) {
 									forkTab.Tooltip(m.TooltipUnsupportedFork())
 								}
 								if !isHandoff {
-									forkTab.Background(t.SurfaceHover).Border(1, t.Accent).TextColor(t.Text)
+									forkTab.Background(spec.Tokens.CardBg).Border(1, t.Accent).TextColor(t.Text)
+								} else {
+									forkTab.Background(spec.Transparent).Border(0, spec.Transparent).TextColor(t.TextMuted)
 								}
 								if forkTab.Clicked() && !busy && canNativeOrPortableFork {
 									app.switchForkModalStrategy(forkStrategyNative, th)
@@ -837,7 +855,9 @@ func (app *App) renderForkModal(c *ui.Context, spec ThemeSpec) {
 									Padding(3, 10).
 									Radius(NestedRadius(RadiusMD, 2))
 								if isHandoff {
-									handoffTab.Background(t.SurfaceHover).Border(1, t.Accent).TextColor(t.Text)
+									handoffTab.Background(spec.Tokens.CardBg).Border(1, t.Accent).TextColor(t.Text)
+								} else {
+									handoffTab.Background(spec.Transparent).Border(0, spec.Transparent).TextColor(t.TextMuted)
 								}
 								if handoffTab.Clicked() && !busy {
 									app.switchForkModalStrategy(forkStrategyHandoff, th)
@@ -847,6 +867,7 @@ func (app *App) renderForkModal(c *ui.Context, spec ThemeSpec) {
 						closeBtn := ui.Button(c.Key("btn-fork-modal-close"), "✕").
 							Role(ui.RoleButton).
 							Label(m.CommonClose()).
+							Shrink(0).
 							MinWidth(32).
 							MinHeight(32).
 							Disabled(busy).
@@ -1109,12 +1130,29 @@ func (app *App) renderForkModal(c *ui.Context, spec ThemeSpec) {
 																}
 																return true
 															}
-															if k.Key == ui.KeyEnter && k.Mods == 0 {
-																if !busy {
-																	app.forkBranchDraft = k.Text()
-																	app.submitForkModal()
+															if k.Key == ui.KeyEnter {
+																if isHandoff {
+																	if k.Mods&(ui.Cmd|ui.Ctrl) != 0 && k.Mods&(ui.Shift|ui.Alt) == 0 {
+																		if !busy {
+																			app.forkBranchDraft = k.Text()
+																			if strings.TrimSpace(app.handoffPromptDraft) != "" {
+																				app.submitHandoffModal()
+																			}
+																		}
+																		return true
+																	}
+																	if k.Mods == 0 {
+																		return true
+																	}
+																	return false
 																}
-																return true
+																if k.Mods == 0 || (k.Mods&(ui.Cmd|ui.Ctrl) != 0 && k.Mods&(ui.Shift|ui.Alt) == 0) {
+																	if !busy {
+																		app.forkBranchDraft = k.Text()
+																		app.submitForkModal()
+																	}
+																	return true
+																}
 															}
 															return false
 														})

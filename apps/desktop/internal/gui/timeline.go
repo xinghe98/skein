@@ -1605,9 +1605,6 @@ func (app *App) renderFloatingComposer(c *ui.Context, spec ThemeSpec, th *thread
 			card.Border(2, spec.FocusNormal)
 		}
 	}
-	if card.PressedInside() && !inComposer {
-		app.enterComposerInsert("i")
-	}
 
 	card.Children(func() {
 		if inComposer && !isInsert {
@@ -1660,9 +1657,12 @@ func (app *App) renderFloatingComposer(c *ui.Context, spec ThemeSpec, th *thread
 			})
 		}
 
-		ctrl.buildView(c, "composer-input").
+		editorEl := ctrl.buildView(c, "composer-input").
 			Height(editorH).
 			FillWidth()
+		if editorEl.PressedInside() && !inComposer {
+			app.enterComposerInsert("i")
+		}
 
 		// Bottom composer controls: [Harness · Model · Access · Fork · Merge Summary] | [Enter hint · IME · Stop / Queue / Steer / Send]
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Wrap().Gap(SpaceTight).Children(func() {
@@ -1787,13 +1787,12 @@ func (app *App) renderFloatingComposer(c *ui.Context, spec ThemeSpec, th *thread
 				if th != nil {
 					forkBtn := ui.Button(c.Key("btn-fork-session"), m.ComposerForkSession()).
 						KeepFocus().
-						Disabled(!canFork).
 						Padding(3, Space2).
 						Radius(RadiusMD)
 					if !canFork {
-						forkBtn.Tooltip(m.TooltipUnsupportedFork())
+						forkBtn.Tooltip(m.TooltipForkFallbackHandoff())
 					}
-					if forkBtn.Clicked() && canFork {
+					if forkBtn.Clicked() {
 						_ = reg.Execute(actionForkSession, nil)
 					}
 				}

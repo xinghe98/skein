@@ -1634,6 +1634,16 @@ func (msgs Messages) TooltipUnsupportedFork() string {
 	return Catalog.Format(msgs.locale, "tooltipUnsupportedFork", nil)
 }
 
+// TooltipForkFallbackHandoff says "Native fork is unavailable for this session; opens Goal-Directed Handoff."
+// in the language the app shows.
+func TooltipForkFallbackHandoff() string { return In(i18n.Locale()).TooltipForkFallbackHandoff() }
+
+// TooltipForkFallbackHandoff says "Native fork is unavailable for this session; opens Goal-Directed Handoff."
+// in the language of msgs.
+func (msgs Messages) TooltipForkFallbackHandoff() string {
+	return Catalog.Format(msgs.locale, "tooltipForkFallbackHandoff", nil)
+}
+
 // TooltipUnsupportedCancel says "This harness does not support cancelling an active turn."
 // in the language the app shows.
 func TooltipUnsupportedCancel() string { return In(i18n.Locale()).TooltipUnsupportedCancel() }
@@ -6038,6 +6048,18 @@ func ToastForkSucceeded(title string) string { return In(i18n.Locale()).ToastFor
 // in the language of msgs.
 func (msgs Messages) ToastForkSucceeded(title string) string {
 	return Catalog.Format(msgs.locale, "toastForkSucceeded", map[string]any{"title": title})
+}
+
+// ToastHandoffSucceeded says "Created handoff thread \"{title}\"."
+// in the language the app shows.
+func ToastHandoffSucceeded(title string) string {
+	return In(i18n.Locale()).ToastHandoffSucceeded(title)
+}
+
+// ToastHandoffSucceeded says "Created handoff thread \"{title}\"."
+// in the language of msgs.
+func (msgs Messages) ToastHandoffSucceeded(title string) string {
+	return Catalog.Format(msgs.locale, "toastHandoffSucceeded", map[string]any{"title": title})
 }
 
 // MergeBackOfflineSummary says "Merged progress summary back from forked child `{child}` ({branch})."

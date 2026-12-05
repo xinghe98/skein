@@ -3816,13 +3816,17 @@ func (app *App) handleRootModalInput(now time.Time, ev ui.InputEvent) bool {
 		return false
 	}
 
-	// Strict Unified Fork & Goal-Directed Handoff Modal gate: only <Esc> dismisses; all other modal keys are swallowed.
+	// Strict Unified Fork & Goal-Directed Handoff Modal gate: <Esc> dismisses, Tab cycles modal controls,
+	// and unhandled root modal keys are swallowed so they never leak to workspace Vim.
 	if app.forkModalOpen {
 		if ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyEscape && ev.Mods == 0 {
 			if !app.forkInFlight {
 				app.closeForkModal()
 			}
 			return true
+		}
+		if ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyTab {
+			return false
 		}
 		if ev.Kind == ui.InputKeyDown || ev.Kind == ui.InputText {
 			return true

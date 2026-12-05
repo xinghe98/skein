@@ -415,6 +415,7 @@
   "composerSteeredBadge": "↳ Steer",
   "tooltipUnsupportedModelSwitch": "This harness does not support switching models.",
   "tooltipUnsupportedFork": "This harness does not support session forking.",
+  "tooltipForkFallbackHandoff": "Native fork is unavailable for this session; opens Goal-Directed Handoff.",
   "tooltipUnsupportedCancel": "This harness does not support cancelling an active turn.",
   "tooltipUnsupportedSteer": "This harness does not support mid-turn steering; wait for the turn to complete.",
   "tooltipSyncingBlocked": "Syncing missed events; approvals are temporarily locked.",
@@ -1113,6 +1114,12 @@
   },
   "toastForkSucceeded": "Forked thread \"{title}\".",
   "@toastForkSucceeded": {
+    "placeholders": {
+      "title": { "type": "String" }
+    }
+  },
+  "toastHandoffSucceeded": "Created handoff thread \"{title}\".",
+  "@toastHandoffSucceeded": {
     "placeholders": {
       "title": { "type": "String" }
     }

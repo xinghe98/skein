@@ -139,6 +139,8 @@ func TestBuiltinThemesMeetWCAGAAAndQRContrast(t *testing.T) {
 			{"SidebarBranchBadgeSelected/Accent", u.Accent, u.SurfaceHover},
 			{"SidebarForkBadge/Accent", u.Accent, gui.BlendOver(u.Accent.Alpha(0.14), spec.SidebarBg)},
 			{"ForkCautionNotice/Text", u.Text, gui.BlendOver(spec.BadgeWarning.Alpha(0.14), u.SurfaceHover)},
+			{"ForkStrategyTabSelected/Text", u.Text, tok.CardBg},
+			{"ForkStrategyTabInactive/TextMuted", u.TextMuted, tok.TrayBg},
 		}
 
 		for idx, chk := range checks {
@@ -168,6 +170,7 @@ func TestBuiltinThemesMeetWCAGAAAndQRContrast(t *testing.T) {
 			{"SharedWorktreeWarning/Border", spec.BadgeWarning.Alpha(0.75), u.Background},
 			{"ModalErrorCard/Border", spec.BadgeDeletion.Alpha(0.75), spec.ComposerBg},
 			{"MergeSummaryBtn/Border", u.Accent.Alpha(0.75), spec.ComposerBg},
+			{"ForkStrategyTabSelected/Border", u.Accent, tok.TrayBg},
 		}
 
 		for _, chk := range nonTextChecks {

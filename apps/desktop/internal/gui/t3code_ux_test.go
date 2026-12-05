@@ -31,6 +31,7 @@ type t3UXMockServer struct {
 
 	createCalls   []protocol.CreateSessionParams
 	forkCalls     []protocol.ForkSessionParams
+	handoffCalls  []protocol.SessionHandoffParams
 	harnessCalls  []protocol.SetSessionHarnessParams
 	moveWTCalls   []protocol.MoveSessionWorktreeParams
 	mergeBackCall []protocol.MergeBackSessionParams
@@ -482,6 +483,68 @@ func (m *t3UXMockServer) serve(s *pipeJSONStream) {
 			m.mergeWTCalls = append(m.mergeWTCalls, p)
 			m.mu.Unlock()
 			sendOK(reqID, map[string]any{"merged": true})
+		case protocol.MethodSessionHandoff:
+			var p protocol.SessionHandoffParams
+			_ = json.Unmarshal(req.Params, &p)
+			m.mu.Lock()
+			m.handoffCalls = append(m.handoffCalls, p)
+			m.seq++
+			var parent protocol.Session
+			for _, s := range m.sessions {
+				if s.ID == p.SessionID {
+					parent = s
+					break
+				}
+			}
+			wtID := p.WorktreeID
+			if p.CreateWorktree {
+				branch := p.WorktreeBranch
+				if branch == "" {
+					branch = fmt.Sprintf("skein/%06x", m.seq)
+				}
+				wtID = fmt.Sprintf("wt-handoff-%d", m.seq)
+				m.worktrees[parent.ProjectID] = append(m.worktrees[parent.ProjectID], protocol.WorktreeInfo{
+					ID:         wtID,
+					ProjectID:  parent.ProjectID,
+					Name:       wtID,
+					Path:       "/repo/wt/" + wtID,
+					Branch:     branch,
+					BaseBranch: p.BaseBranch,
+					IsMain:     false,
+				})
+			} else if wtID == "" {
+				wtID = parent.WorktreeID
+			}
+			targetHarness := p.TargetHarness
+			if targetHarness == "" {
+				targetHarness = parent.Harness
+			}
+			title := strings.TrimSpace(p.Title)
+			if title == "" {
+				title = "Handoff child"
+			}
+			now := time.Now().UTC()
+			child := protocol.Session{
+				ID:              fmt.Sprintf("sess-handoff-%d", m.seq),
+				ProjectID:       parent.ProjectID,
+				WorktreeID:      wtID,
+				HostID:          "host-t3",
+				ParentSessionID: parent.ID,
+				Title:           title,
+				Harness:         targetHarness,
+				Model:           string(targetHarness) + "-model",
+				AccessMode:      parent.AccessMode,
+				Status:          protocol.SessionIdle,
+				Capabilities:    parent.Capabilities,
+				CreatedAt:       now,
+				UpdatedAt:       now,
+			}
+			m.sessions = append(m.sessions, child)
+			m.mu.Unlock()
+			sendOK(reqID, protocol.SessionHandoffResult{
+				Session: child,
+				TurnID:  fmt.Sprintf("turn-handoff-%d", m.seq),
+			})
 		default:
 			sendOK(reqID, map[string]any{})
 		}
@@ -1851,5 +1914,225 @@ func TestForkSourcePinningEmptyWorktreeSharedCountAndInFlightGuards(t *testing.T
 		if app.IsForkModalOpen() {
 			t.Fatal("expected Esc to close ForkModal after error")
 		}
+	})
+}
+
+func TestForkModalHandoffFallbackFocusRestoreTabBranchKeyAndSymmetricToast(t *testing.T) {
+	t.Run("NoForkAutoFallbackToHandoffViaButtonAndCommand", func(t *testing.T) {
+		srv := newT3UXMockServer()
+		// Disable native fork AND all alternative harnesses so only Handoff is viable.
+		// (sess-alpha-1 uses protocol.HarnessCodex, so leave only HarnessCodex available with CanFork=false.)
+		for i := range srv.harnesses {
+			srv.harnesses[i].Available = srv.harnesses[i].Kind == protocol.HarnessCodex
+			srv.harnesses[i].Capabilities.CanFork = false
+		}
+		for i := range srv.sessions {
+			srv.sessions[i].Capabilities.CanFork = false
+		}
+
+		app, _, tt := setupT3UXLiveApp(t, srv, "")
+
+		accForkBtn, ok := tt.AccessByRole(ui.RoleButton, "Fork")
+		if !ok || accForkBtn.Disabled {
+			t.Fatalf("expected Composer Fork button clickable when CanFork=false, ok=%v acc=%+v", ok, accForkBtn)
+		}
+		assertNoTelemetryMarketing(t, "fork-fallback-button", tt.Texts())
+
+		// 1. Clicking Composer "Fork" button auto-falls back to Handoff tab.
+		if err := tt.Click("Fork"); err != nil {
+			t.Fatalf("click Composer Fork button: %v", err)
+		}
+		if !app.IsForkModalOpen() || !app.IsHandoffModalOpen() || !tt.HasText("Goal-Directed Handoff") {
+			t.Fatalf("expected ForkModal opened in Handoff fallback tab; forkOpen=%v handoffOpen=%v texts=%v",
+				app.IsForkModalOpen(), app.IsHandoffModalOpen(), tt.Texts())
+		}
+		if accNativeTab, ok := tt.AccessByRole(ui.RoleTab, "Fork"); !ok || !accNativeTab.Disabled {
+			t.Fatalf("expected Fork RoleTab disabled when !canFork; ok=%v acc=%+v", ok, accNativeTab)
+		}
+		tt.Key(0, ui.KeyEscape)
+		if app.IsForkModalOpen() {
+			t.Fatal("expected Esc to close fallback ForkModal")
+		}
+
+		// 2. Typing :fork in Command Bar ALSO auto-falls back to Handoff tab.
+		tt.Type(":")
+		tt.Type("fork")
+		tt.Key(0, ui.KeyEnter)
+		if !app.IsForkModalOpen() || !app.IsHandoffModalOpen() {
+			t.Fatalf("expected :fork command to auto-fallback to Handoff tab; forkOpen=%v handoffOpen=%v",
+				app.IsForkModalOpen(), app.IsHandoffModalOpen())
+		}
+		tt.Key(0, ui.KeyEscape)
+	})
+
+	t.Run("CancelRestoresPriorPaneContextWhileSubmitFocusesTimeline", func(t *testing.T) {
+		srv := newT3UXMockServer()
+		app, _, tt := setupT3UXLiveApp(t, srv, "")
+
+		// A. Open from Sidebar -> Esc restores CtxSidebar.
+		if err := app.Vim().Registry().Execute(vim.ActionPaneLeft, nil); err != nil {
+			t.Fatalf("focus sidebar: %v", err)
+		}
+		tt.Frame()
+		if app.Vim().Context() != vim.CtxSidebar {
+			t.Fatalf("expected CtxSidebar before opening ForkModal, got %q", app.Vim().Context())
+		}
+		if err := tt.Click("Fork"); err != nil {
+			t.Fatalf("open ForkModal from CtxSidebar: %v", err)
+		}
+		tt.Key(0, ui.KeyEscape)
+		if app.Vim().Context() != vim.CtxSidebar {
+			t.Fatalf("cancelling ForkModal via Esc lost CtxSidebar: got %q", app.Vim().Context())
+		}
+
+		// B. Open from Diff -> Cancel button restores CtxDiff.
+		if err := app.Vim().Registry().Execute(vim.ActionPaneRight, nil); err != nil {
+			t.Fatalf("focus right panel: %v", err)
+		}
+		if err := app.Vim().Registry().Execute(vim.ActionPaneRight, nil); err != nil {
+			t.Fatalf("ensure CtxDiff: %v", err)
+		}
+		tt.Frame()
+		if app.Vim().Context() != vim.CtxDiff {
+			t.Fatalf("expected CtxDiff before opening ForkModal, got %q", app.Vim().Context())
+		}
+		if err := tt.Click("Fork"); err != nil {
+			t.Fatalf("open ForkModal from CtxDiff: %v", err)
+		}
+		if err := tt.Click("Cancel"); err != nil {
+			t.Fatalf("click Cancel in ForkModal: %v", err)
+		}
+		if app.Vim().Context() != vim.CtxDiff {
+			t.Fatalf("cancelling ForkModal via Cancel lost CtxDiff: got %q", app.Vim().Context())
+		}
+
+		// C. Open from Composer NORMAL -> close button restores CtxComposer.
+		if err := app.Vim().Registry().Execute(vim.ActionPaneComposer, nil); err != nil {
+			t.Fatalf("focus composer normal: %v", err)
+		}
+		tt.Frame()
+		if app.Vim().Context() != vim.CtxComposer {
+			t.Fatalf("expected CtxComposer before opening ForkModal, got %q", app.Vim().Context())
+		}
+		if err := tt.Click("Fork"); err != nil {
+			t.Fatalf("open ForkModal from CtxComposer: %v", err)
+		}
+		clickByRole(t, tt, ui.RoleButton, "Close")
+		if app.Vim().Context() != vim.CtxComposer {
+			t.Fatalf("cancelling ForkModal via Close button lost CtxComposer: got %q", app.Vim().Context())
+		}
+
+		// D. Submitting Fork from CtxSidebar switches to new child thread in CtxTimeline.
+		if err := app.Vim().Registry().Execute(vim.ActionPaneLeft, nil); err != nil {
+			t.Fatalf("focus sidebar before submit: %v", err)
+		}
+		tt.Frame()
+		if err := tt.Click("Fork"); err != nil {
+			t.Fatalf("open ForkModal for submit: %v", err)
+		}
+		if err := tt.Click("Create Fork"); err != nil {
+			t.Fatalf("click Create Fork: %v", err)
+		}
+		waitForCondition(t, tt, 3*time.Second, func() bool {
+			return !app.IsForkModalOpen() && len(srv.forkCalls) == 1
+		}, "Fork submit settled")
+		if app.Vim().Context() != vim.CtxTimeline {
+			t.Fatalf("expected CtxTimeline after successful Fork submit, got %q", app.Vim().Context())
+		}
+	})
+
+	t.Run("TabPassthroughHandoffBranchCmdEnterInFlightReopenGuardAndToast", func(t *testing.T) {
+		srv := newT3UXMockServer()
+		app, _, tt := setupT3UXLiveApp(t, srv, "")
+
+		if err := tt.Click("Beta feature session"); err != nil {
+			t.Fatalf("select Beta feature session: %v", err)
+		}
+
+		// 1. Non-visual-1: while forkInFlight is true, re-invoking openForkModal / openHandoffModal must no-op.
+		blockFork := make(chan struct{})
+		srv.mu.Lock()
+		srv.blockForkCh = blockFork
+		srv.mu.Unlock()
+
+		if err := tt.Click("Fork"); err != nil {
+			t.Fatalf("open ForkModal: %v", err)
+		}
+		// Tab key passes through root gate without dismissing modal or leaking to workspace Vim.
+		tt.Key(0, ui.KeyTab)
+		if !app.IsForkModalOpen() {
+			t.Fatal("pressing Tab inside ForkModal must not close ForkModal")
+		}
+		if err := tt.Click("Create Fork"); err != nil {
+			t.Fatalf("click Create Fork: %v", err)
+		}
+		if !tt.HasText("Forking…") {
+			t.Fatalf("expected 'Forking…' in-flight state; texts=%v", tt.Texts())
+		}
+		_ = app.Vim().Registry().Execute("session.fork", nil)
+		_ = app.Vim().Registry().Execute(vim.ActionSessionHandoff, nil)
+		tt.Frame()
+		if !app.IsForkModalOpen() || app.IsHandoffModalOpen() || !tt.HasText("Forking…") {
+			t.Fatalf("re-opening Fork/Handoff while forkInFlight must be ignored; forkOpen=%v handoffOpen=%v texts=%v",
+				app.IsForkModalOpen(), app.IsHandoffModalOpen(), tt.Texts())
+		}
+		srv.mu.Lock()
+		srv.blockForkCh = nil
+		srv.mu.Unlock()
+		close(blockFork)
+		waitForCondition(t, tt, 3*time.Second, func() bool {
+			return !app.IsForkModalOpen()
+		}, "in-flight Fork completed")
+
+		// 2. P2-4 & Non-visual-2: In Handoff tab, fork-branch-input ignores bare Enter and submits on Cmd+Enter with symmetric toast.
+		if err := tt.Click("Beta feature session"); err != nil {
+			t.Fatalf("re-select Beta feature session: %v", err)
+		}
+		if err := tt.Click("Fork"); err != nil {
+			t.Fatalf("open ForkModal: %v", err)
+		}
+		if err := tt.Click("Handoff"); err != nil {
+			t.Fatalf("switch to Handoff tab: %v", err)
+		}
+		tt.Type("Verify Handoff branch Cmd+Enter")
+
+		if err := tt.Click("New Isolated Worktree"); err != nil {
+			t.Fatalf("select New Isolated Worktree in Handoff mode: %v", err)
+		}
+		focusTextFieldByLabel(t, tt, "Branch name (leave blank for auto skein/<hex>)…")
+		tt.Type("feat/handoff-cmd-enter")
+
+		// Bare Enter must NOT submit in Handoff mode!
+		tt.Key(0, ui.KeyEnter)
+		tt.Frame()
+		srv.mu.Lock()
+		nBefore := len(srv.handoffCalls)
+		srv.mu.Unlock()
+		if nBefore != 0 || !app.IsHandoffModalOpen() {
+			t.Fatalf("bare Enter in fork-branch-input under Handoff mode must NOT submit; calls=%d open=%v", nBefore, app.IsHandoffModalOpen())
+		}
+
+		// Cmd+Enter submits Handoff and displays symmetric ToastHandoffSucceeded!
+		tt.Key(ui.Cmd, ui.KeyEnter)
+		waitForCondition(t, tt, 3*time.Second, func() bool {
+			srv.mu.Lock()
+			n := len(srv.handoffCalls)
+			srv.mu.Unlock()
+			return n == 1 && !app.IsForkModalOpen()
+		}, "Handoff Cmd+Enter submission")
+
+		srv.mu.Lock()
+		gotHandoff := srv.handoffCalls[0]
+		srv.mu.Unlock()
+		if !gotHandoff.CreateWorktree || gotHandoff.WorktreeBranch != "feat/handoff-cmd-enter" {
+			t.Fatalf("unexpected Handoff worktree params: %+v", gotHandoff)
+		}
+		if !tt.HasText(`Created handoff thread "Verify Handoff branch Cmd+Enter".`) {
+			t.Fatalf("expected symmetric ToastHandoffSucceeded toast; texts=%v", tt.Texts())
+		}
+		if app.Vim().Context() != vim.CtxTimeline {
+			t.Fatalf("expected CtxTimeline after Handoff submit, got %q", app.Vim().Context())
+		}
+		assertNoTelemetryMarketing(t, "after-handoff-toast", tt.Texts())
 	})
 }
