@@ -24,9 +24,13 @@ const (
 	EventDiffUpdated       EventType = "diff.updated"
 	EventPlanUpdated       EventType = "plan.updated"
 	EventCommandsUpdated   EventType = "commands.updated"
-	EventApprovalRequested EventType = "approval.requested"
-	EventApprovalResolved  EventType = "approval.resolved"
-	EventSessionError      EventType = "session.error"
+	EventApprovalRequested   EventType = "approval.requested"
+	EventApprovalResolved    EventType = "approval.resolved"
+	EventSessionError        EventType = "session.error"
+	EventPeerMessage         EventType = "peer.message"
+	EventPeerPresenceUpdated EventType = "peer.presence_updated"
+	EventPeerOverlapUpdated  EventType = "peer.overlap_updated"
+	EventPeerPolicyUpdated   EventType = "peer.policy_updated"
 )
 
 // EventEnvelope wraps every persisted and streamed canonical event.
@@ -269,4 +273,28 @@ type ApprovalResolution struct {
 type SessionErrorPayload struct {
 	Error       RPCError `json:"error"`
 	Recoverable bool     `json:"recoverable"`
+}
+
+// PeerMessagePayload is carried by EventPeerMessage.
+type PeerMessagePayload struct {
+	Message PeerMessage `json:"message"`
+}
+
+// PeerPresenceUpdatedPayload is carried by EventPeerPresenceUpdated.
+type PeerPresenceUpdatedPayload struct {
+	ProjectID string         `json:"project_id"`
+	Peers     []PeerPresence `json:"peers"`
+	Claims    []PeerClaim    `json:"claims,omitempty"`
+}
+
+// PeerOverlapUpdatedPayload is carried by EventPeerOverlapUpdated.
+type PeerOverlapUpdatedPayload struct {
+	ProjectID string        `json:"project_id"`
+	Overlaps  []FileOverlap `json:"overlaps"`
+}
+
+// PeerPolicyUpdatedPayload is carried by EventPeerPolicyUpdated.
+type PeerPolicyUpdatedPayload struct {
+	ProjectID string     `json:"project_id,omitempty"`
+	Policy    PeerPolicy `json:"policy"`
 }

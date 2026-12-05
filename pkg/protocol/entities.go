@@ -140,6 +140,8 @@ type SessionDigest struct {
 	PendingApproval *ApprovalRequest `json:"pending_approval,omitempty"`
 	Additions       int              `json:"additions"`
 	Deletions       int              `json:"deletions"`
+	OverlapCount    int              `json:"overlap_count,omitempty"`
+	UnreadPeerCount int              `json:"unread_peer_count,omitempty"`
 	UpdatedAt       time.Time        `json:"updated_at"`
 }
 
@@ -202,4 +204,192 @@ type SlashCommand struct {
 	Description string `json:"description,omitempty"`
 	InputHint   string `json:"input_hint,omitempty"`
 	Source      string `json:"source,omitempty"` // "agent" | "skill" | "builtin"
+}
+
+// PeerPolicyMode controls how sibling sessions within a project may observe, message,
+// and wake one another.
+type PeerPolicyMode string
+
+const (
+	PeerPolicyOff             PeerPolicyMode = "off"
+	PeerPolicyAmbientRead     PeerPolicyMode = "ambient_read"
+	PeerPolicyAskOnWake       PeerPolicyMode = "ask_on_wake"
+	PeerPolicyAutoCollaborate PeerPolicyMode = "auto_collaborate"
+)
+
+// Valid reports whether m is a supported PeerPolicyMode.
+func (m PeerPolicyMode) Valid() bool {
+	switch m {
+	case PeerPolicyOff, PeerPolicyAmbientRead, PeerPolicyAskOnWake, PeerPolicyAutoCollaborate:
+		return true
+	default:
+		return false
+	}
+}
+
+// PeerAmbientMode controls whether ambient <skein_workspace_peers> context is injected.
+type PeerAmbientMode string
+
+const (
+	PeerAmbientOff   PeerAmbientMode = "off"
+	PeerAmbientDelta PeerAmbientMode = "delta"
+)
+
+// Valid reports whether m is a supported PeerAmbientMode.
+func (m PeerAmbientMode) Valid() bool {
+	switch m {
+	case PeerAmbientOff, PeerAmbientDelta:
+		return true
+	default:
+		return false
+	}
+}
+
+// Validated guardrail bounds for PeerPolicy integer settings.
+const (
+	PeerDefaultMaxHopDepth     = 4
+	PeerMinMaxHopDepth         = 1
+	PeerMaxMaxHopDepth         = 8
+	PeerDefaultTokenCap        = 400
+	PeerMinTokenCap            = 128
+	PeerMaxTokenCap            = 2000
+	PeerDefaultWakeCooldownSec = 5
+	PeerMinWakeCooldownSec     = 0
+	PeerMaxWakeCooldownSec     = 300
+)
+
+// PeerPolicy defines effective peer collaboration guardrails at host or project scope.
+type PeerPolicy struct {
+	Policy          PeerPolicyMode  `json:"policy"`
+	Ambient         PeerAmbientMode `json:"ambient"`
+	SteerOnConflict bool            `json:"steer_on_conflict"`
+	MaxHopDepth     int             `json:"max_hop_depth"`
+	TokenCap        int             `json:"token_cap"`
+	WakeCooldownSec int             `json:"wake_cooldown_sec"`
+}
+
+// DefaultPeerPolicy returns the Phase 1+2 default peer collaboration policy.
+func DefaultPeerPolicy() PeerPolicy {
+	return PeerPolicy{
+		Policy:          PeerPolicyAmbientRead,
+		Ambient:         PeerAmbientDelta,
+		SteerOnConflict: false,
+		MaxHopDepth:     PeerDefaultMaxHopDepth,
+		TokenCap:        PeerDefaultTokenCap,
+		WakeCooldownSec: PeerDefaultWakeCooldownSec,
+	}
+}
+
+// Validate checks that all PeerPolicy enum values and numeric bounds are valid.
+func (p PeerPolicy) Validate() error {
+	if !p.Policy.Valid() {
+		return NewRPCError(CodeInvalidParams, ErrInvalidParams, "invalid peer policy mode", map[string]any{"policy": string(p.Policy)})
+	}
+	if !p.Ambient.Valid() {
+		return NewRPCError(CodeInvalidParams, ErrInvalidParams, "invalid peer ambient mode", map[string]any{"ambient": string(p.Ambient)})
+	}
+	if p.MaxHopDepth < PeerMinMaxHopDepth || p.MaxHopDepth > PeerMaxMaxHopDepth {
+		return NewRPCError(CodeInvalidParams, ErrInvalidParams, "max_hop_depth out of range", map[string]any{
+			"max_hop_depth": p.MaxHopDepth,
+			"min":           PeerMinMaxHopDepth,
+			"max":           PeerMaxMaxHopDepth,
+		})
+	}
+	if p.TokenCap < PeerMinTokenCap || p.TokenCap > PeerMaxTokenCap {
+		return NewRPCError(CodeInvalidParams, ErrInvalidParams, "token_cap out of range", map[string]any{
+			"token_cap": p.TokenCap,
+			"min":       PeerMinTokenCap,
+			"max":       PeerMaxTokenCap,
+		})
+	}
+	if p.WakeCooldownSec < PeerMinWakeCooldownSec || p.WakeCooldownSec > PeerMaxWakeCooldownSec {
+		return NewRPCError(CodeInvalidParams, ErrInvalidParams, "wake_cooldown_sec out of range", map[string]any{
+			"wake_cooldown_sec": p.WakeCooldownSec,
+			"min":               PeerMinWakeCooldownSec,
+			"max":               PeerMaxWakeCooldownSec,
+		})
+	}
+	return nil
+}
+
+// PeerPresence summarizes a sibling session's live workspace activity for peer awareness.
+type PeerPresence struct {
+	SessionID     string        `json:"session_id"`
+	ProjectID     string        `json:"project_id"`
+	Title         string        `json:"title"`
+	Harness       HarnessKind   `json:"harness"`
+	Model         string        `json:"model,omitempty"`
+	WorktreeID    string        `json:"worktree_id,omitempty"`
+	Branch        string        `json:"branch,omitempty"`
+	WorktreePath  string        `json:"worktree_path,omitempty"`
+	Status        SessionStatus `json:"status"`
+	ActiveTool    string        `json:"active_tool,omitempty"`
+	CurrentIntent string        `json:"current_intent,omitempty"`
+	TouchedFiles  []string      `json:"touched_files,omitempty"`
+	ClaimedPaths  []string      `json:"claimed_paths,omitempty"`
+	LastSeq       uint64        `json:"last_seq"`
+	UpdatedAt     time.Time     `json:"updated_at"`
+}
+
+// PeerClaim records an advisory file or glob path claim held by a session.
+type PeerClaim struct {
+	ID        string    `json:"id"`
+	ProjectID string    `json:"project_id"`
+	SessionID string    `json:"session_id"`
+	PathGlob  string    `json:"path_glob"`
+	Note      string    `json:"note,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// FileOverlap describes a file currently touched or claimed by multiple sibling sessions.
+type FileOverlap struct {
+	ProjectID     string    `json:"project_id"`
+	FilePath      string    `json:"file_path"`
+	SessionIDs    []string  `json:"session_ids"`
+	SessionTitles []string  `json:"session_titles,omitempty"`
+	Branches      []string  `json:"branches,omitempty"`
+	SameWorktree  bool      `json:"same_worktree"`
+	DetectedAt    time.Time `json:"detected_at"`
+}
+
+// PeerMessageKind categorizes a message exchanged over the workspace peer mailbox.
+type PeerMessageKind string
+
+const (
+	PeerMsgInfo     PeerMessageKind = "info"
+	PeerMsgQuestion PeerMessageKind = "question"
+	PeerMsgAnswer   PeerMessageKind = "answer"
+	PeerMsgAlert    PeerMessageKind = "alert"
+	PeerMsgHandoff  PeerMessageKind = "handoff"
+	PeerMsgClaim    PeerMessageKind = "claim"
+)
+
+// Valid reports whether k is a supported PeerMessageKind.
+func (k PeerMessageKind) Valid() bool {
+	switch k {
+	case PeerMsgInfo, PeerMsgQuestion, PeerMsgAnswer, PeerMsgAlert, PeerMsgHandoff, PeerMsgClaim:
+		return true
+	default:
+		return false
+	}
+}
+
+// PeerMessage represents a persisted peer-to-peer or project broadcast mailbox entry.
+type PeerMessage struct {
+	ID            string          `json:"id"`
+	ProjectID     string          `json:"project_id"`
+	FromSessionID string          `json:"from_session_id"`
+	FromTitle     string          `json:"from_title,omitempty"`
+	FromHarness   HarnessKind     `json:"from_harness,omitempty"`
+	FromBranch    string          `json:"from_branch,omitempty"`
+	ToSessionID   string          `json:"to_session_id,omitempty"`
+	ToTitle       string          `json:"to_title,omitempty"`
+	Kind          PeerMessageKind `json:"kind"`
+	ReplyToID     string          `json:"reply_to_id,omitempty"`
+	Body          string          `json:"body"`
+	Artifacts     []string        `json:"artifacts,omitempty"`
+	HopDepth      int             `json:"hop_depth,omitempty"`
+	DeliveredSeq  uint64          `json:"delivered_seq,omitempty"`
+	ReadAt        *time.Time      `json:"read_at,omitempty"`
+	CreatedAt     time.Time       `json:"created_at"`
 }

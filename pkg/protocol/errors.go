@@ -7,7 +7,10 @@
 //     client-side ICU MessageFormat localization (no UI reliance on raw English/Chinese strings).
 package protocol
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+)
 
 // Standard JSON-RPC 2.0 numeric error codes and skein domain range (-32000..-32099).
 const (
@@ -27,6 +30,7 @@ const (
 	CodeApprovalExpired    = -32008
 	CodePolicyViolation    = -32009
 	CodeRelayError         = -32010
+	CodeRateLimited        = -32011
 )
 
 // ErrorCode is a stable, language-independent machine identifier mapped to
@@ -57,6 +61,10 @@ const (
 	ErrApprovalNotFound        ErrorCode = "ERR_APPROVAL_NOT_FOUND"
 	ErrApprovalExpired         ErrorCode = "ERR_APPROVAL_EXPIRED"
 	ErrAntigravityPrintBlocked ErrorCode = "ERR_ANTIGRAVITY_PRINT_BLOCKED"
+	ErrPeerDisabled            ErrorCode = "ERR_PEER_DISABLED"
+	ErrPeerHopLimitExceeded    ErrorCode = "ERR_PEER_HOP_LIMIT_EXCEEDED"
+	ErrPeerRateLimited         ErrorCode = "ERR_PEER_RATE_LIMITED"
+	ErrPeerScopeDenied         ErrorCode = "ERR_PEER_SCOPE_DENIED"
 )
 
 // RPCError carries both JSON-RPC 2.0 standard fields and structured i18n metadata.
@@ -85,5 +93,71 @@ func NewRPCError(code int, errCode ErrorCode, debugMsg string, args map[string]a
 		ErrorCode: errCode,
 		Message:   debugMsg,
 		Args:      args,
+	}
+}
+
+// NewPeerDisabledError constructs a structured error indicating peer collaboration is disabled.
+func NewPeerDisabledError(debugMsg string, args map[string]any) *RPCError {
+	if debugMsg == "" {
+		debugMsg = "peer collaboration is disabled by policy"
+	}
+	return NewRPCError(CodePolicyViolation, ErrPeerDisabled, debugMsg, args)
+}
+
+// NewPeerHopLimitError constructs a structured error when peer wake/message propagation
+// exceeds the configured max_hop_depth guardrail.
+func NewPeerHopLimitError(maxHopDepth, hopDepth int) *RPCError {
+	return NewRPCError(
+		CodePolicyViolation,
+		ErrPeerHopLimitExceeded,
+		fmt.Sprintf("peer hop depth %d exceeds max_hop_depth %d", hopDepth, maxHopDepth),
+		map[string]any{
+			"max_hop_depth": maxHopDepth,
+			"hop_depth":     hopDepth,
+		},
+	)
+}
+
+// NewPeerRateLimitedError constructs a structured error when a peer wake/send hits cooldown.
+func NewPeerRateLimitedError(retryAfterSec int, args map[string]any) *RPCError {
+	merged := make(map[string]any, len(args)+1)
+	for k, v := range args {
+		merged[k] = v
+	}
+	merged["retry_after_sec"] = retryAfterSec
+	return NewRPCError(
+		CodeRateLimited,
+		ErrPeerRateLimited,
+		fmt.Sprintf("peer wake rate limited; retry after %ds", retryAfterSec),
+		merged,
+	)
+}
+
+// NewPeerScopeDeniedError constructs a structured error when a caller attempts to access
+// or message a peer outside its permitted project/session scope.
+func NewPeerScopeDeniedError(debugMsg string, args map[string]any) *RPCError {
+	if debugMsg == "" {
+		debugMsg = "peer access denied across project or session scope"
+	}
+	return NewRPCError(CodePolicyViolation, ErrPeerScopeDenied, debugMsg, args)
+}
+
+// IsErrorCode reports whether err wraps an *RPCError with the given canonical ErrorCode.
+func IsErrorCode(err error, code ErrorCode) bool {
+	var rpcErr *RPCError
+	return errors.As(err, &rpcErr) && rpcErr != nil && rpcErr.ErrorCode == code
+}
+
+// IsPeerError reports whether err wraps a structured peer domain *RPCError.
+func IsPeerError(err error) bool {
+	var rpcErr *RPCError
+	if !errors.As(err, &rpcErr) || rpcErr == nil {
+		return false
+	}
+	switch rpcErr.ErrorCode {
+	case ErrPeerDisabled, ErrPeerHopLimitExceeded, ErrPeerRateLimited, ErrPeerScopeDenied:
+		return true
+	default:
+		return false
 	}
 }

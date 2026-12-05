@@ -1,5 +1,7 @@
 package protocol
 
+import "time"
+
 // Canonical JSON-RPC 2.0 method and server notification names.
 const (
 	MethodDaemonPing    = "daemon.ping"
@@ -38,6 +40,16 @@ const (
 
 	MethodMemoryList   = "memory.list"
 	MethodMemoryUpsert = "memory.upsert"
+
+	MethodPeerList      = "peer.list"
+	MethodPeerDigest    = "peer.digest"
+	MethodPeerDiff      = "peer.diff"
+	MethodPeerSend      = "peer.send"
+	MethodPeerMessages  = "peer.messages"
+	MethodPeerWait      = "peer.wait"
+	MethodPeerClaim     = "peer.claim"
+	MethodPeerPolicyGet = "peer.policy_get"
+	MethodPeerPolicySet = "peer.policy_set"
 
 	MethodTurnStart             = "turn.start"
 	MethodTurnSteer             = "turn.steer"
@@ -256,4 +268,170 @@ type PTYResizeParams struct {
 	PTYID string `json:"pty_id"`
 	Cols  uint16 `json:"cols"`
 	Rows  uint16 `json:"rows"`
+}
+
+// PeerListParams lists sibling sessions, file overlaps, active claims, and policy for a project.
+type PeerListParams struct {
+	ProjectID       string `json:"project_id,omitempty"`
+	CallerSessionID string `json:"caller_session_id,omitempty"`
+	IncludeSelf     bool   `json:"include_self,omitempty"`
+}
+
+// PeerListResult returns live peer presence, detected overlaps, active claims, and policy.
+type PeerListResult struct {
+	ProjectID string         `json:"project_id,omitempty"`
+	Peers     []PeerPresence `json:"peers"`
+	Overlaps  []FileOverlap  `json:"overlaps,omitempty"`
+	Claims    []PeerClaim    `json:"claims,omitempty"`
+	Policy    PeerPolicy     `json:"policy"`
+}
+
+// PeerDigestParams requests a token-budgeted full or delta digest of a sibling session.
+type PeerDigestParams struct {
+	CallerSessionID string `json:"caller_session_id,omitempty"`
+	TargetSessionID string `json:"target_session_id"`
+	Mode            string `json:"mode,omitempty"` // "delta" | "full"
+	AfterSeq        uint64 `json:"after_seq,omitempty"`
+	TokenCap        int    `json:"token_cap,omitempty"`
+}
+
+// PeerDigestResult returns a bounded summary of a sibling session's progress and touched files.
+type PeerDigestResult struct {
+	SessionID       string        `json:"session_id"`
+	ProjectID       string        `json:"project_id,omitempty"`
+	Title           string        `json:"title,omitempty"`
+	Harness         HarnessKind   `json:"harness,omitempty"`
+	Branch          string        `json:"branch,omitempty"`
+	Status          SessionStatus `json:"status"`
+	Mode            string        `json:"mode"` // "delta" | "full"
+	FromSeq         uint64        `json:"from_seq"`
+	ToSeq           uint64        `json:"to_seq"`
+	TokenCap        int           `json:"token_cap,omitempty"`
+	EstimatedTokens int           `json:"estimated_tokens,omitempty"`
+	Summary         string        `json:"summary,omitempty"`
+	TouchedFiles    []string      `json:"touched_files,omitempty"`
+	PlanSteps       []PlanStep    `json:"plan_steps,omitempty"`
+	DigestText      string        `json:"digest_text,omitempty"`
+	GeneratedAt     time.Time     `json:"generated_at"`
+}
+
+// PeerDiffParams requests the working tree unified diff for a sibling session.
+type PeerDiffParams struct {
+	CallerSessionID string `json:"caller_session_id,omitempty"`
+	TargetSessionID string `json:"target_session_id"`
+	MaxBytes        int    `json:"max_bytes,omitempty"`
+}
+
+// PeerDiffResult returns a sibling session's bounded unified patch and file statistics.
+type PeerDiffResult struct {
+	SessionID      string         `json:"session_id"`
+	WorktreeID     string         `json:"worktree_id,omitempty"`
+	Branch         string         `json:"branch,omitempty"`
+	Patch          string         `json:"patch"`
+	Files          []DiffFileStat `json:"files,omitempty"`
+	TotalAdditions int            `json:"total_additions"`
+	TotalDeletions int            `json:"total_deletions"`
+	Truncated      bool           `json:"truncated,omitempty"`
+}
+
+// PeerSendParams sends a direct or project-broadcast peer message with optional wake/steer behavior.
+type PeerSendParams struct {
+	ProjectID     string          `json:"project_id,omitempty"`
+	FromSessionID string          `json:"from_session_id,omitempty"`
+	ToSessionID   string          `json:"to_session_id,omitempty"`
+	Kind          PeerMessageKind `json:"kind,omitempty"`
+	Body          string          `json:"body"`
+	ReplyToID     string          `json:"reply_to_id,omitempty"`
+	Artifacts     []string        `json:"artifacts,omitempty"`
+	Wake          bool            `json:"wake,omitempty"`
+	Steer         bool            `json:"steer,omitempty"`
+	MarkRead      bool            `json:"mark_read,omitempty"`
+}
+
+// PeerSendResult reports the persisted peer message and resulting delivery action.
+type PeerSendResult struct {
+	Message    PeerMessage `json:"message"`
+	Woke       bool        `json:"woke,omitempty"`
+	Queued     bool        `json:"queued,omitempty"`
+	Steered    bool        `json:"steered,omitempty"`
+	ApprovalID string      `json:"approval_id,omitempty"`
+}
+
+// PeerMessagesParams queries persisted peer mailbox messages and optionally marks them read.
+type PeerMessagesParams struct {
+	ProjectID  string   `json:"project_id,omitempty"`
+	SessionID  string   `json:"session_id,omitempty"`
+	UnreadOnly bool     `json:"unread_only,omitempty"`
+	MarkRead   bool     `json:"mark_read,omitempty"`
+	MessageIDs []string `json:"message_ids,omitempty"`
+	Limit      int      `json:"limit,omitempty"`
+}
+
+// PeerMessagesResult returns matched peer mailbox messages and remaining unread count.
+type PeerMessagesResult struct {
+	Messages    []PeerMessage `json:"messages"`
+	UnreadCount int           `json:"unread_count,omitempty"`
+}
+
+// PeerWaitParams blocks until a sibling session matches a condition or receives a reply.
+type PeerWaitParams struct {
+	CallerSessionID string `json:"caller_session_id,omitempty"`
+	TargetSessionID string `json:"target_session_id,omitempty"`
+	ReplyToID       string `json:"reply_to_id,omitempty"`
+	Until           string `json:"until,omitempty"` // "idle" | "reply" | "turn_completed" | "any"
+	TimeoutMS       int    `json:"timeout_ms,omitempty"`
+}
+
+// PeerWaitResult reports the outcome of a peer.wait call.
+type PeerWaitResult struct {
+	Matched  bool          `json:"matched"`
+	TimedOut bool          `json:"timed_out,omitempty"`
+	Reason   string        `json:"reason,omitempty"`
+	Presence *PeerPresence `json:"presence,omitempty"`
+	Reply    *PeerMessage  `json:"reply,omitempty"`
+}
+
+// PeerClaimParams declares or releases advisory file/glob path claims for a session.
+type PeerClaimParams struct {
+	ProjectID string   `json:"project_id,omitempty"`
+	SessionID string   `json:"session_id,omitempty"`
+	Paths     []string `json:"paths,omitempty"`
+	Note      string   `json:"note,omitempty"`
+	Release   bool     `json:"release,omitempty"`
+}
+
+// PeerClaimResult returns active claims for the project and any resulting overlaps.
+type PeerClaimResult struct {
+	Claims   []PeerClaim   `json:"claims"`
+	Overlaps []FileOverlap `json:"overlaps,omitempty"`
+}
+
+// PeerPolicyGetParams fetches effective peer policy for a project (or host default when ProjectID is empty).
+type PeerPolicyGetParams struct {
+	ProjectID string `json:"project_id,omitempty"`
+}
+
+// PeerPolicyGetResult returns the effective peer policy and whether it was inherited from host defaults.
+type PeerPolicyGetResult struct {
+	ProjectID string     `json:"project_id,omitempty"`
+	Policy    PeerPolicy `json:"policy"`
+	Inherited bool       `json:"inherited,omitempty"`
+}
+
+// PeerPolicySetParams updates host-level (empty ProjectID) or project-level peer policy fields.
+// Non-nil fields overwrite the current effective policy; nil fields are preserved.
+type PeerPolicySetParams struct {
+	ProjectID       string           `json:"project_id,omitempty"`
+	Policy          *PeerPolicyMode  `json:"policy,omitempty"`
+	Ambient         *PeerAmbientMode `json:"ambient,omitempty"`
+	SteerOnConflict *bool            `json:"steer_on_conflict,omitempty"`
+	MaxHopDepth     *int             `json:"max_hop_depth,omitempty"`
+	TokenCap        *int             `json:"token_cap,omitempty"`
+	WakeCooldownSec *int             `json:"wake_cooldown_sec,omitempty"`
+}
+
+// PeerPolicySetResult returns the updated effective peer policy.
+type PeerPolicySetResult struct {
+	ProjectID string     `json:"project_id,omitempty"`
+	Policy    PeerPolicy `json:"policy"`
 }

@@ -536,3 +536,180 @@ default_effort = "turbo"
 		t.Fatal("expected atomic rollback to prevSnap on invalid default_effort")
 	}
 }
+
+func TestPeerConfigDefaultsValidationAndUnknownKeys(t *testing.T) {
+	home := t.TempDir()
+	cfgPath := filepath.Join(home, config.ConfigFileName)
+
+	// 1. DefaultConfig() and NewManager without config.toml yield confirmed Phase 1+2 defaults.
+	mgr, diags, err := config.NewManager(home)
+	if err != nil || len(diags) != 0 {
+		t.Fatalf("NewManager default: err=%v diags=%+v", err, diags)
+	}
+	defPeer := mgr.Current().Config.Peer
+	if defPeer.Policy != "ambient_read" ||
+		defPeer.Ambient != "delta" ||
+		defPeer.SteerOnConflict ||
+		defPeer.MaxHopDepth != 4 ||
+		defPeer.TokenCap != 400 ||
+		defPeer.WakeCooldownSec != 5 {
+		t.Fatalf("unexpected default PeerConfig: %+v", defPeer)
+	}
+	if defPeer.ToProtocol() != protocol.DefaultPeerPolicy() {
+		t.Fatalf("PeerConfig.ToProtocol() = %+v, want %+v", defPeer.ToProtocol(), protocol.DefaultPeerPolicy())
+	}
+
+	// 2. Empty [peer] section is allowed via isAllowedKnownContainerKey and preserves defaults.
+	emptyPeerTOML := `[peer]
+`
+	if err := os.WriteFile(cfgPath, []byte(emptyPeerTOML), 0o600); err != nil {
+		t.Fatalf("write empty [peer] config: %v", err)
+	}
+	snapEmpty, diags, err := mgr.Reload()
+	if err != nil || len(diags) != 0 {
+		t.Fatalf("Reload empty [peer] failed: err=%v diags=%+v", err, diags)
+	}
+	if snapEmpty.Config.Peer != defPeer {
+		t.Fatalf("empty [peer] mutated defaults: got %+v, want %+v", snapEmpty.Config.Peer, defPeer)
+	}
+
+	// 3. Valid custom overrides across all enums and boundary values.
+	validPeerTOML := `[peer]
+policy = "ask_on_wake"
+ambient = "off"
+steer_on_conflict = true
+max_hop_depth = 8
+token_cap = 128
+wake_cooldown_sec = 0
+`
+	if err := os.WriteFile(cfgPath, []byte(validPeerTOML), 0o600); err != nil {
+		t.Fatalf("write valid [peer] config: %v", err)
+	}
+	snapValid, diags, err := mgr.Reload()
+	if err != nil || len(diags) != 0 {
+		t.Fatalf("Reload valid [peer] failed: err=%v diags=%+v", err, diags)
+	}
+	if snapValid.Config.Peer.Policy != "ask_on_wake" ||
+		snapValid.Config.Peer.Ambient != "off" ||
+		!snapValid.Config.Peer.SteerOnConflict ||
+		snapValid.Config.Peer.MaxHopDepth != 8 ||
+		snapValid.Config.Peer.TokenCap != 128 ||
+		snapValid.Config.Peer.WakeCooldownSec != 0 {
+		t.Fatalf("unexpected custom PeerConfig: %+v", snapValid.Config.Peer)
+	}
+
+	// Verify all valid policy enum values reload cleanly.
+	for _, policy := range []string{"off", "ambient_read", "ask_on_wake", "auto_collaborate"} {
+		body := "[peer]\npolicy = \"" + policy + "\"\n"
+		if err := os.WriteFile(cfgPath, []byte(body), 0o600); err != nil {
+			t.Fatalf("write peer policy %q: %v", policy, err)
+		}
+		if _, d, err := mgr.Reload(); err != nil || len(d) != 0 {
+			t.Fatalf("expected peer.policy=%q to be valid, got err=%v diags=%+v", policy, err, d)
+		}
+	}
+
+	// 4. Invalid enum & out-of-range integer values emit exact line/column diagnostics and roll back.
+	prevSnap := mgr.Current()
+	invalidPeerTOML := `[peer]
+policy = "broadcast_all"
+ambient = "full"
+max_hop_depth = 0
+token_cap = 2001
+wake_cooldown_sec = -1
+`
+	if err := os.WriteFile(cfgPath, []byte(invalidPeerTOML), 0o600); err != nil {
+		t.Fatalf("write invalid [peer] config: %v", err)
+	}
+	gotSnap, diags, err := mgr.Reload()
+	if err == nil || len(diags) != 5 {
+		t.Fatalf("expected 5 diagnostics for invalid [peer], got err=%v diags=%+v", err, diags)
+	}
+	wantDiags := []struct {
+		line int
+		code string
+	}{
+		{2, config.DiagCodeInvalidEnum},
+		{3, config.DiagCodeInvalidEnum},
+		{4, config.DiagCodeInvalidRange},
+		{5, config.DiagCodeInvalidRange},
+		{6, config.DiagCodeInvalidRange},
+	}
+	for i, want := range wantDiags {
+		if diags[i].Line != want.line || diags[i].Column < 1 || diags[i].Code != want.code {
+			t.Fatalf("diag[%d] = %+v, want line=%d code=%s", i, diags[i], want.line, want.code)
+		}
+	}
+	if gotSnap != prevSnap || mgr.Current() != prevSnap {
+		t.Fatal("expected atomic rollback to prevSnap on invalid [peer] config")
+	}
+
+	// Upper/lower bound check for max_hop_depth > 8, token_cap < 128, wake_cooldown_sec > 300.
+	invalidBoundsTOML := `[peer]
+max_hop_depth = 9
+token_cap = 127
+wake_cooldown_sec = 301
+`
+	if err := os.WriteFile(cfgPath, []byte(invalidBoundsTOML), 0o600); err != nil {
+		t.Fatalf("write invalidBoundsTOML: %v", err)
+	}
+	_, diags, err = mgr.Reload()
+	if err == nil || len(diags) != 3 {
+		t.Fatalf("expected 3 range diagnostics, got err=%v diags=%+v", err, diags)
+	}
+	if diags[0].Line != 2 || diags[0].Code != config.DiagCodeInvalidRange ||
+		diags[1].Line != 3 || diags[1].Code != config.DiagCodeInvalidRange ||
+		diags[2].Line != 4 || diags[2].Code != config.DiagCodeInvalidRange {
+		t.Fatalf("unexpected bound diagnostics: %+v", diags)
+	}
+
+	// 5. Unknown key inside [peer] and unknown nested table [peer.extra] emit DiagCodeUnknownKey.
+	unknownPeerKeyTOML := `[peer]
+policy = "ambient_read"
+unknown_knob = true
+
+[peer.extra]
+foo = "bar"
+`
+	if err := os.WriteFile(cfgPath, []byte(unknownPeerKeyTOML), 0o600); err != nil {
+		t.Fatalf("write unknownPeerKeyTOML: %v", err)
+	}
+	_, diags, err = mgr.Reload()
+	if err == nil || len(diags) < 2 {
+		t.Fatalf("expected unknown key diagnostics under [peer], got err=%v diags=%+v", err, diags)
+	}
+	foundUnknownKnob := false
+	for _, d := range diags {
+		if d.Code != config.DiagCodeUnknownKey {
+			t.Fatalf("expected DiagCodeUnknownKey, got %+v", d)
+		}
+		if d.Line == 3 {
+			foundUnknownKnob = true
+		}
+	}
+	if !foundUnknownKnob {
+		t.Fatalf("expected unknown_knob diagnostic on line 3, got %+v", diags)
+	}
+
+	// 6. DefaultHooksTOML documents PeerMessageReceived and FileOverlapDetected.
+	hooksTpl := config.DefaultHooksTOML()
+	if !containsAll(hooksTpl, "PeerMessageReceived", "FileOverlapDetected") {
+		t.Fatalf("DefaultHooksTOML missing peer hook events: %s", hooksTpl)
+	}
+}
+
+func containsAll(haystack string, needles ...string) bool {
+	for _, n := range needles {
+		found := false
+		for i := 0; i+len(n) <= len(haystack); i++ {
+			if haystack[i:i+len(n)] == n {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
