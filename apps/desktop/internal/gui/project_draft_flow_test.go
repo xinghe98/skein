@@ -1,0 +1,768 @@
+package gui_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/xinghe98/skein/apps/desktop/internal/gui"
+	"github.com/xinghe98/skein/internal/client"
+	"github.com/xinghe98/skein/internal/transport"
+	"github.com/xinghe98/skein/pkg/protocol"
+)
+
+// draftFlowMockServer simulates a real skeind daemon for zero-session OpenProject ->
+// draft harness selection -> first-message auto-CreateSession + StartTurn + streamed reply.
+type draftFlowMockServer struct {
+	mu        sync.Mutex
+	hostID    string
+	hostName  string
+	harnesses []protocol.HarnessInfo
+	projects  []protocol.Project
+	worktrees map[string][]protocol.WorktreeInfo
+	sessions  []protocol.Session
+
+	createSessionErr *protocol.RPCError
+	createCalls      []protocol.CreateSessionParams
+	startTurnCalls   []protocol.StartTurnParams
+	setHarnessCalls  []protocol.SetSessionHarnessParams
+
+	seq       atomic.Uint64
+	projSeq   atomic.Int64
+	sessSeq   atomic.Int64
+	activeSrv *pipeJSONStream
+}
+
+func newDraftFlowMockServer() *draftFlowMockServer {
+	s := &draftFlowMockServer{
+		hostID:    "host-local",
+		hostName:  "local",
+		worktrees: make(map[string][]protocol.WorktreeInfo),
+		harnesses: []protocol.HarnessInfo{
+			{Kind: protocol.HarnessCodex, DisplayName: "Codex CLI", Available: true, Version: "0.172.0"},
+			{Kind: protocol.HarnessOMP, DisplayName: "OMP", Available: true, Version: "omp/19.1.1"},
+			{Kind: protocol.HarnessOpenCode, DisplayName: "OpenCode", Available: true, Version: "1.19.6"},
+			{Kind: protocol.HarnessAntigravity, DisplayName: "Antigravity", Available: false},
+		},
+	}
+	s.seq.Store(1)
+	return s
+}
+
+func (s *draftFlowMockServer) Mode() protocol.TransportMode { return protocol.TransportLocal }
+
+func (s *draftFlowMockServer) Dial(_ context.Context, _ transport.EndpointConfig) (transport.Stream, error) {
+	c2sR, c2sW := io.Pipe()
+	s2cR, s2cW := io.Pipe()
+	cli := &pipeJSONStream{r: s2cR, w: c2sW}
+	srv := &pipeJSONStream{r: c2sR, w: s2cW}
+	go s.serve(srv)
+	return cli, nil
+}
+
+func (s *draftFlowMockServer) pushEvent(sessionID, turnID string, typ protocol.EventType, payload any) {
+	s.mu.Lock()
+	srv := s.activeSrv
+	s.mu.Unlock()
+	if srv == nil {
+		return
+	}
+	nextSeq := s.seq.Add(1)
+	ev, err := protocol.NewEventEnvelope(nextSeq, nextSeq, sessionID, turnID, time.Now().UTC(), typ, payload)
+	if err != nil {
+		return
+	}
+	notif, err := protocol.NewNotification(protocol.NotifyEvent, *ev)
+	if err != nil {
+		return
+	}
+	raw, err := json.Marshal(notif)
+	if err != nil {
+		return
+	}
+	_ = srv.WriteFrame(context.Background(), raw)
+}
+
+func (s *draftFlowMockServer) serve(st *pipeJSONStream) {
+	defer st.Close()
+	for {
+		raw, err := st.ReadFrame(context.Background())
+		if err != nil {
+			return
+		}
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		if err := json.Unmarshal(raw, &req); err != nil {
+			continue
+		}
+		sendOK := func(res any) {
+			resp, _ := json.Marshal(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result":  res,
+			})
+			_ = st.WriteFrame(context.Background(), resp)
+		}
+		sendErr := func(rpcErr *protocol.RPCError) {
+			resp, _ := json.Marshal(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"error":   rpcErr,
+			})
+			_ = st.WriteFrame(context.Background(), resp)
+		}
+
+		switch req.Method {
+		case protocol.MethodAuthHandshake:
+			s.mu.Lock()
+			hs := append([]protocol.HarnessInfo(nil), s.harnesses...)
+			s.mu.Unlock()
+			sendOK(protocol.AuthHandshakeResponse{
+				SchemaVersion: protocol.SchemaVersion,
+				DaemonVersion: "0.1.0-draft-test",
+				HostID:        s.hostID,
+				HostName:      s.hostName,
+				CurrentSeq:    s.seq.Load(),
+				Harnesses:     hs,
+				ZeroTelemetry: true,
+			})
+		case protocol.MethodEventsReplay:
+			sendOK(protocol.ReplayEventsResult{
+				Events:     nil,
+				CurrentSeq: s.seq.Load(),
+				HasMore:    false,
+			})
+		case protocol.MethodEventsSubscribe:
+			s.mu.Lock()
+			s.activeSrv = st
+			s.mu.Unlock()
+			sendOK(map[string]any{"subscribed": true})
+		case protocol.MethodProjectOpen:
+			var p struct {
+				Path     string `json:"path"`
+				RootPath string `json:"root_path"`
+				Name     string `json:"name"`
+			}
+			_ = json.Unmarshal(req.Params, &p)
+			root := strings.TrimSpace(p.Path)
+			if root == "" {
+				root = strings.TrimSpace(p.RootPath)
+			}
+			name := strings.TrimSpace(p.Name)
+			if name == "" {
+				name = filepath.Base(root)
+			}
+			n := s.projSeq.Add(1)
+			projID := fmt.Sprintf("proj-%d", n)
+			proj := protocol.Project{
+				ID:            projID,
+				HostID:        s.hostID,
+				Name:          name,
+				RootPath:      root,
+				DefaultBranch: "main",
+				CreatedAt:     time.Now().UTC(),
+			}
+			wt := protocol.WorktreeInfo{
+				ID:        fmt.Sprintf("wt-%d-main", n),
+				ProjectID: projID,
+				Name:      "main",
+				Path:      root,
+				Branch:    "main",
+				IsMain:    true,
+			}
+			s.mu.Lock()
+			s.projects = append(s.projects, proj)
+			s.worktrees[projID] = []protocol.WorktreeInfo{wt}
+			s.mu.Unlock()
+			// Like real skeind handleProjectOpen, creates 0 sessions!
+			sendOK(proj)
+		case protocol.MethodProjectList:
+			s.mu.Lock()
+			out := append([]protocol.Project(nil), s.projects...)
+			s.mu.Unlock()
+			sendOK(out)
+		case protocol.MethodWorktreeList:
+			var p struct {
+				ProjectID string `json:"project_id"`
+			}
+			_ = json.Unmarshal(req.Params, &p)
+			s.mu.Lock()
+			out := append([]protocol.WorktreeInfo(nil), s.worktrees[p.ProjectID]...)
+			s.mu.Unlock()
+			sendOK(out)
+		case protocol.MethodWorktreeBranches:
+			var p struct {
+				ProjectID string `json:"project_id"`
+			}
+			_ = json.Unmarshal(req.Params, &p)
+			s.mu.Lock()
+			wts := s.worktrees[p.ProjectID]
+			var out []protocol.BranchRef
+			for _, wt := range wts {
+				out = append(out, protocol.BranchRef{
+					Name:       wt.Branch,
+					Current:    wt.IsMain,
+					IsDefault:  wt.IsMain,
+					WorktreeID: wt.ID,
+				})
+			}
+			s.mu.Unlock()
+			sendOK(out)
+		case protocol.MethodWorktreeDiff:
+			sendOK(protocol.DiffUpdatedPayload{})
+		case protocol.MethodSessionList:
+			var p struct {
+				ProjectID string `json:"project_id"`
+			}
+			_ = json.Unmarshal(req.Params, &p)
+			s.mu.Lock()
+			var out []protocol.Session
+			for _, sess := range s.sessions {
+				if p.ProjectID == "" || sess.ProjectID == p.ProjectID {
+					out = append(out, sess)
+				}
+			}
+			s.mu.Unlock()
+			sendOK(out)
+		case protocol.MethodApprovalList:
+			sendOK([]protocol.ApprovalRequest{})
+		case protocol.MethodSessionCreate:
+			var p protocol.CreateSessionParams
+			_ = json.Unmarshal(req.Params, &p)
+			s.mu.Lock()
+			s.createCalls = append(s.createCalls, p)
+			failErr := s.createSessionErr
+			s.mu.Unlock()
+			if failErr != nil {
+				sendErr(failErr)
+				continue
+			}
+
+			n := s.sessSeq.Add(1)
+			sessID := fmt.Sprintf("sess-%d", n)
+			wtID := ""
+			wtBranch := "main"
+			wtPath := ""
+			s.mu.Lock()
+			var proj protocol.Project
+			for _, pr := range s.projects {
+				if pr.ID == p.ProjectID {
+					proj = pr
+					break
+				}
+			}
+			if p.CreateWorktree {
+				wtID = fmt.Sprintf("wt-auto-%d", n)
+				wtBranch = fmt.Sprintf("skein/%06x", n)
+				wtPath = filepath.Join(proj.RootPath, ".wt-"+sessID)
+				s.worktrees[p.ProjectID] = append(s.worktrees[p.ProjectID], protocol.WorktreeInfo{
+					ID:         wtID,
+					ProjectID:  p.ProjectID,
+					Name:       wtID,
+					Path:       wtPath,
+					Branch:     wtBranch,
+					BaseBranch: proj.DefaultBranch,
+					IsMain:     false,
+				})
+			} else if wts := s.worktrees[p.ProjectID]; len(wts) > 0 {
+				wtID = wts[0].ID
+				wtBranch = wts[0].Branch
+				wtPath = wts[0].Path
+			}
+			access := p.AccessMode
+			if access == "" {
+				access = protocol.AccessAsk
+			}
+			model := strings.TrimSpace(p.Model)
+			if model == "" {
+				model = string(p.Harness)
+			}
+			sess := protocol.Session{
+				ID:              sessID,
+				ProjectID:       p.ProjectID,
+				WorktreeID:      wtID,
+				HostID:          s.hostID,
+				Title:           p.Title,
+				Harness:         p.Harness,
+				Model:           model,
+				ReasoningEffort: strings.TrimSpace(p.ReasoningEffort),
+				AccessMode:      access,
+				Status:          protocol.SessionIdle,
+				Capabilities: protocol.Capabilities{
+					CanSteer:            p.Harness == protocol.HarnessCodex || p.Harness == protocol.HarnessOMP,
+					CanFork:             true,
+					CanResume:           true,
+					SupportsThinking:    true,
+					SupportsApprovals:   true,
+					SupportsModelSwitch: true,
+					SupportsCancel:      true,
+				},
+				SourceContext: &protocol.SessionSourceContext{
+					RepoRoot:     proj.RootPath,
+					WorktreePath: wtPath,
+					Branch:       wtBranch,
+				},
+				CreatedAt: time.Now().UTC(),
+				UpdatedAt: time.Now().UTC(),
+			}
+			s.sessions = append(s.sessions, sess)
+			s.mu.Unlock()
+			sendOK(sess)
+			go s.pushEvent(sess.ID, "", protocol.EventSessionCreated, sess)
+		case protocol.MethodSessionSetHarness:
+			var p protocol.SetSessionHarnessParams
+			_ = json.Unmarshal(req.Params, &p)
+			s.mu.Lock()
+			s.setHarnessCalls = append(s.setHarnessCalls, p)
+			var updated protocol.Session
+			for i := range s.sessions {
+				if s.sessions[i].ID == p.SessionID {
+					s.sessions[i].Harness = p.Harness
+					if strings.TrimSpace(p.Model) != "" {
+						s.sessions[i].Model = strings.TrimSpace(p.Model)
+					} else {
+						s.sessions[i].Model = string(p.Harness)
+					}
+					if strings.TrimSpace(p.ReasoningEffort) != "" {
+						s.sessions[i].ReasoningEffort = strings.TrimSpace(p.ReasoningEffort)
+					}
+					updated = s.sessions[i]
+					break
+				}
+			}
+			s.mu.Unlock()
+			sendOK(updated)
+			go s.pushEvent(updated.ID, "", protocol.EventSessionUpdated, updated)
+		case protocol.MethodTurnStart:
+			var p struct {
+				protocol.StartTurnParams
+				ClientMsgID string `json:"client_msg_id"`
+			}
+			_ = json.Unmarshal(req.Params, &p)
+			s.mu.Lock()
+			s.startTurnCalls = append(s.startTurnCalls, p.StartTurnParams)
+			s.mu.Unlock()
+			turnID := fmt.Sprintf("turn-%d", s.seq.Load()+1)
+			sendOK(map[string]any{
+				"turn_id":       turnID,
+				"session_id":    p.SessionID,
+				"client_msg_id": p.ClientMsgID,
+			})
+			go func(sid, tid, prompt, cmid string) {
+				s.pushEvent(sid, tid, protocol.EventTurnStarted, map[string]any{
+					"turn_id":       tid,
+					"prompt":        prompt,
+					"client_msg_id": cmid,
+				})
+				s.pushEvent(sid, tid, protocol.EventMessageDelta, protocol.MessageDeltaPayload{
+					MessageID: "msg-" + tid,
+					Role:      protocol.RoleAssistant,
+					Delta:     "ACK: " + prompt,
+				})
+				s.pushEvent(sid, tid, protocol.EventTurnCompleted, protocol.TurnCompletedPayload{
+					TurnID:     tid,
+					StopReason: "end_turn",
+				})
+			}(p.SessionID, turnID, p.Prompt, p.ClientMsgID)
+		default:
+			sendOK(map[string]any{"ok": true})
+		}
+	}
+}
+
+func connectDraftFlowPool(t *testing.T, srv *draftFlowMockServer) *client.Pool {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	pool := client.NewPool(client.PoolOptions{
+		LocalDialer:          srv,
+		DisableAutoReconnect: true,
+	})
+	t.Cleanup(func() { _ = pool.Close() })
+
+	if err := pool.AddHost(protocol.HostInfo{
+		ID:            srv.hostID,
+		Name:          srv.hostName,
+		Mode:          protocol.TransportLocal,
+		Address:       "mock://local",
+		ZeroTelemetry: true,
+	}, "tok-local"); err != nil {
+		t.Fatalf("AddHost: %v", err)
+	}
+	if err := pool.ConnectHost(ctx, srv.hostID); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+	return pool
+}
+
+func makeTempGitRepo(t *testing.T, name string) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), name)
+	if err := os.MkdirAll(filepath.Join(dir, ".git"), 0o755); err != nil {
+		t.Fatalf("mkdir git repo %s: %v", name, err)
+	}
+	return dir
+}
+
+func TestOpenProjectSidebarShowsProjectInfoNeverEmptySearch(t *testing.T) {
+	srv := newDraftFlowMockServer()
+	pool := connectDraftFlowPool(t, srv)
+	repoA := makeTempGitRepo(t, "aurora-repo")
+
+	app := gui.New(gui.Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+		Pool:          pool,
+		DirectoryPicker: func(ctx context.Context, opts gui.DirectoryDialogOptions) (string, error) {
+			return repoA, nil
+		},
+	})
+	defer app.Close()
+
+	tt := ui.NewTester(app.View, 1380, 860)
+
+	// Open Project modal opens automatically for empty live workspace; pick repoA (0 sessions).
+	if !app.IsProjectModalOpen() {
+		t.Fatalf("expected Open Project modal on empty live workspace")
+	}
+	if err := tt.Click("Browse Local Folder…"); err != nil {
+		t.Fatalf("click Browse Local Folder: %v", err)
+	}
+	waitForCondition(t, tt, 3*time.Second, func() bool {
+		return !app.IsProjectModalOpen() && app.ProjectCount() == 1
+	}, "live OpenProject succeeds with 0 sessions")
+
+	// 1. Attention view (default): must show opened project info, NEVER "No threads matching \"\"."!
+	if app.SidebarView() != "attention" {
+		t.Fatalf("expected default sidebar view 'attention', got %q", app.SidebarView())
+	}
+	if tt.HasText(`No threads matching "".`) {
+		t.Fatalf("broken empty-search message rendered after opening project: texts=%v", tt.Texts())
+	}
+	for _, want := range []string{"Projects (1)", "aurora-repo", "[local]", "⎇ main", "No threads yet", "+ New thread", repoA} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected sidebar project info %q in Attention view; texts=%v", want, tt.Texts())
+		}
+	}
+	// Chat header must also display active project context instead of blank bar.
+	if !tt.HasText("aurora-repo /") {
+		t.Fatalf("expected active project name in chat header during draft state; texts=%v", tt.Texts())
+	}
+	assertStrictNoTelemetryCopy(t, "sidebar-draft-en", tt.Texts())
+
+	// 2. Projects view: shows project header, branch/path metadata, and empty-project card even with 0 threads.
+	clickByRole(t, tt, ui.RoleRadio, "Projects")
+	if app.SidebarView() != "projects" {
+		t.Fatalf("expected projects view, got %q", app.SidebarView())
+	}
+	if !tt.HasText("▾ aurora-repo") || !tt.HasText("⎇ main") || !tt.HasText("No threads yet") {
+		t.Fatalf("expected project group metadata & empty card in Projects view; texts=%v", tt.Texts())
+	}
+	if tt.HasText(`No threads matching "".`) {
+		t.Fatalf("unexpected empty-search message in Projects view; texts=%v", tt.Texts())
+	}
+
+	// Collapsing the sole project must keep its header visible so user can re-expand it!
+	if err := tt.Click("▾ aurora-repo"); err != nil {
+		t.Fatalf("collapse project header: %v", err)
+	}
+	if !tt.HasText("▸ aurora-repo") {
+		t.Fatalf("collapsed project header vanished instead of staying visible; texts=%v", tt.Texts())
+	}
+	if tt.HasText(`No threads matching "".`) {
+		t.Fatalf("collapsing all projects triggered false empty-search state; texts=%v", tt.Texts())
+	}
+	// Re-expand.
+	if err := tt.Click("▸ aurora-repo"); err != nil {
+		t.Fatalf("re-expand project header: %v", err)
+	}
+	if !tt.HasText("▾ aurora-repo") {
+		t.Fatalf("expected project header expanded again; texts=%v", tt.Texts())
+	}
+
+	// 3. Explicit non-matching sidebar search query STILL renders SidebarSearchEmpty(query).
+	if err := tt.Click("Search threads & files…"); err != nil {
+		t.Fatalf("focus sidebar search: %v", err)
+	}
+	tt.Type("zzz-no-match")
+	if !tt.HasText(`No threads matching "zzz-no-match".`) {
+		t.Fatalf("expected SidebarSearchEmpty for explicit non-matching query; texts=%v", tt.Texts())
+	}
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Key(0, ui.KeyBackspace)
+	tt.Key(0, ui.KeyEscape)
+	if !tt.HasText("▾ aurora-repo") {
+		t.Fatalf("expected project restored after clearing search query; texts=%v", tt.Texts())
+	}
+
+	// 4. zh-CN localization renders redesigned sidebar cleanly without telemetry copy.
+	if err := app.Vim().Registry().Execute("app.toggle_locale", nil); err != nil {
+		t.Fatalf("toggle locale to zh-CN: %v", err)
+	}
+	tt.Frame()
+	clickByRole(t, tt, ui.RoleRadio, "注意力")
+	if !tt.HasText("已打开项目 (1)") || !tt.HasText("暂无会话") {
+		t.Fatalf("expected zh-CN sidebar project card copy; texts=%v", tt.Texts())
+	}
+	assertStrictNoTelemetryCopy(t, "sidebar-draft-zh", tt.Texts())
+
+	// 5. Minimum 920x580 viewport: sidebar project card & Zeron draft footer chips stay within bounds.
+	tt.SetSize(920, 580)
+	var divs []ui.Rect
+	for _, a := range tt.AccessAll() {
+		if a.Name == "Divider" && a.Bounds.W > 0 && a.Bounds.H > 0 {
+			divs = append(divs, a.Bounds)
+		}
+	}
+	if len(divs) < 2 {
+		t.Fatalf("expected 2 splitters at 920x580, got %d", len(divs))
+	}
+	sidebarRect := ui.Rect{X: 0, Y: 0, W: divs[0].X, H: 580}
+	centerRect := ui.Rect{X: divs[0].X, Y: 0, W: divs[1].X - divs[0].X, H: 580}
+	projCard := requireAccess(t, tt, ui.RoleButton, "aurora-repo")
+	assertRectInside(t, "sidebar project card inside 920x580 sidebar", projCard.Bounds, sidebarRect)
+	accessChip := requireAccess(t, tt, ui.RoleButton, "需批准")
+	assertRectInside(t, "draft access chip inside 920x580 center", accessChip.Bounds, centerRect)
+	modelChip := requireAccess(t, tt, ui.RoleButton, "Codex · GPT-5.3 Codex · 中")
+	assertRectInside(t, "draft model/harness chip inside 920x580 center", modelChip.Bounds, centerRect)
+}
+
+func TestBottomLeftHarnessSelectorAndDraftPromptAutoCreateSession(t *testing.T) {
+	srv := newDraftFlowMockServer()
+	pool := connectDraftFlowPool(t, srv)
+	repoA := makeTempGitRepo(t, "nebula-repo")
+
+	app := gui.New(gui.Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+		Pool:          pool,
+		DirectoryPicker: func(ctx context.Context, opts gui.DirectoryDialogOptions) (string, error) {
+			return repoA, nil
+		},
+	})
+	defer app.Close()
+
+	tt := ui.NewTester(app.View, 1380, 860)
+
+	// Open repoA (0 sessions -> draft composer state).
+	if err := tt.Click("Browse Local Folder…"); err != nil {
+		t.Fatalf("open project: %v", err)
+	}
+	waitForCondition(t, tt, 3*time.Second, func() bool {
+		return !app.IsProjectModalOpen() && app.ProjectCount() == 1
+	}, "project opened")
+
+	// 1. Zeron footer chips (Access, Place, Model/Harness) are immediately rendered and clickable even with 0 sessions!
+	modelChipAcc, ok := tt.AccessByRole(ui.RoleButton, "Codex · GPT-5.3 Codex · Medium")
+	if !ok || modelChipAcc.Disabled {
+		t.Fatalf("expected enabled model/harness chip in draft state; ok=%v acc=%+v texts=%v", ok, modelChipAcc, tt.Texts())
+	}
+	// Click model chip -> opens Stage 1, click current model row -> expands Stage 2 with provider tabs.
+	clickByRole(t, tt, ui.RoleButton, "Codex · GPT-5.3 Codex · Medium")
+	if !app.IsModelPickerOpen() {
+		t.Fatalf("expected model picker open in draft state")
+	}
+	clickByRole(t, tt, ui.RoleButton, "GPT-5.3 Codex")
+	if !app.IsModelPickerExpanded() {
+		t.Fatalf("expected Stage 2 model picker expanded")
+	}
+	// Unavailable harness tab (Antigravity) clearly shows unavailable message.
+	clickByRole(t, tt, ui.RoleTab, "Antigravity")
+	if !tt.HasText("Antigravity is not installed or unavailable on this host") {
+		t.Fatalf("expected unavailable Antigravity message; texts=%v", tt.Texts())
+	}
+	// Switch to available OpenCode tab and select Claude Sonnet 4.5.
+	clickByRole(t, tt, ui.RoleTab, "OpenCode")
+	clickByRole(t, tt, ui.RoleOption, "Claude Sonnet 4.5")
+	if app.IsModelPickerOpen() {
+		t.Fatalf("expected model picker to close after draft selection")
+	}
+	if app.ActiveThreadHarness() != protocol.HarnessOpenCode || app.ActiveThreadModel() != "anthropic/claude-sonnet-4-5" {
+		t.Fatalf("expected selected draft harness=opencode model=anthropic/claude-sonnet-4-5; got harness=%q model=%q",
+			app.ActiveThreadHarness(), app.ActiveThreadModel())
+	}
+
+	// 2. Access popover & Place/Checkout popover also work in draft state BEFORE sending first message.
+	if err := tt.Click("Supervised"); err != nil {
+		t.Fatalf("open draft access popover: %v", err)
+	}
+	if !app.IsAccessPopoverOpen() {
+		t.Fatalf("expected access popover open in draft state")
+	}
+	if err := tt.Click("Auto-accept edits"); err != nil {
+		t.Fatalf("select Auto-accept edits in draft state: %v", err)
+	}
+	if app.ActiveThreadAccessMode() != protocol.AccessAutoEdit {
+		t.Fatalf("expected draft access mode auto_edit, got %q", app.ActiveThreadAccessMode())
+	}
+
+	if err := tt.Click("nebula-repo › main"); err != nil {
+		t.Fatalf("open draft place popover: %v", err)
+	}
+	if !app.IsWherePopoverOpen() {
+		t.Fatalf("expected where popover open in draft state")
+	}
+	if err := tt.Click("Checkout Local checkout"); err != nil {
+		t.Fatalf("open checkout submenu in draft state: %v", err)
+	}
+	if err := tt.Click("Worktree"); err != nil {
+		t.Fatalf("select Worktree checkout mode in draft state: %v", err)
+	}
+	if app.EnvMode() != "worktree" {
+		t.Fatalf("expected envMode=worktree, got %q", app.EnvMode())
+	}
+	tt.Key(0, ui.KeyEscape)
+
+	// 3. Failure during auto-CreateSession restores user's draft text and shows error toast (never silently drops!).
+	srv.mu.Lock()
+	srv.createSessionErr = protocol.NewRPCError(
+		protocol.CodeHarnessUnavailable,
+		protocol.ErrHarnessUnavailable,
+		"opencode unavailable",
+		map[string]any{"harness": "opencode"},
+	)
+	srv.mu.Unlock()
+
+	tt.Type("i")
+	tt.Type("Investigate startup latency")
+	tt.Key(0, ui.KeyEnter)
+
+	waitForCondition(t, tt, 3*time.Second, func() bool {
+		return app.ComposerDraft() == "Investigate startup latency" &&
+			tt.HasText("Harness opencode is unavailable on this host.")
+	}, "draft text restored & error toast shown on CreateSession failure")
+
+	// Clear injected error and switch to OMP (Claude Opus 4.6) via Zeron Model Picker, then send!
+	srv.mu.Lock()
+	srv.createSessionErr = nil
+	srv.mu.Unlock()
+
+	clickByRole(t, tt, ui.RoleButton, "OpenCode · Claude Sonnet 4.5 · Medium")
+	clickByRole(t, tt, ui.RoleButton, "Claude Sonnet 4.5")
+	clickByRole(t, tt, ui.RoleTab, "OMP")
+	clickByRole(t, tt, ui.RoleOption, "Claude Opus 4.6")
+	if app.ActiveThreadHarness() != protocol.HarnessOMP || app.ActiveThreadModel() != "anthropic/claude-opus-4-6" {
+		t.Fatalf("expected draft harness=omp model=anthropic/claude-opus-4-6, got harness=%q model=%q",
+			app.ActiveThreadHarness(), app.ActiveThreadModel())
+	}
+
+	// 4. Send message via Send button from draft state -> auto-creates session with omp + model + effort + auto_edit + worktree & starts turn!
+	if err := tt.Click("Send ↵"); err != nil {
+		t.Fatalf("click Send button: %v", err)
+	}
+
+	waitForCondition(t, tt, 4*time.Second, func() bool {
+		return app.ActiveThreadID() != "" &&
+			tt.HasText("ACK: Investigate startup latency") &&
+			app.ActiveThreadHarness() == protocol.HarnessOMP
+	}, "draft send auto-created session, dispatched turn.start, and rendered streamed reply")
+
+	srv.mu.Lock()
+	if len(srv.createCalls) < 2 {
+		srv.mu.Unlock()
+		t.Fatalf("expected 2 session.create calls (1 failed + 1 succeeded), got %d", len(srv.createCalls))
+	}
+	lastCreate := srv.createCalls[len(srv.createCalls)-1]
+	turnCount := len(srv.startTurnCalls)
+	var firstTurn protocol.StartTurnParams
+	if turnCount > 0 {
+		firstTurn = srv.startTurnCalls[0]
+	}
+	srv.mu.Unlock()
+
+	if lastCreate.Harness != protocol.HarnessOMP {
+		t.Fatalf("expected CreateSession Harness=omp, got %q", lastCreate.Harness)
+	}
+	if lastCreate.Model != "anthropic/claude-opus-4-6" {
+		t.Fatalf("expected CreateSession Model=anthropic/claude-opus-4-6, got %q", lastCreate.Model)
+	}
+	if lastCreate.ReasoningEffort != "high" {
+		t.Fatalf("expected CreateSession ReasoningEffort=high, got %q", lastCreate.ReasoningEffort)
+	}
+	if lastCreate.AccessMode != protocol.AccessAutoEdit {
+		t.Fatalf("expected CreateSession AccessMode=auto_edit, got %q", lastCreate.AccessMode)
+	}
+	if !lastCreate.CreateWorktree {
+		t.Fatalf("expected CreateSession CreateWorktree=true")
+	}
+	if lastCreate.Title != "Investigate startup latency" {
+		t.Fatalf("expected derived session title from prompt, got %q", lastCreate.Title)
+	}
+	if turnCount != 1 || firstTurn.Prompt != "Investigate startup latency" {
+		t.Fatalf("expected 1 StartTurn call with prompt; count=%d first=%+v", turnCount, firstTurn)
+	}
+
+	// 5. Opening a 2nd project focuses the new project in draft mode (without wiping the 1st project's thread).
+	repoB := makeTempGitRepo(t, "zenith-repo")
+	if err := tt.Click("Open project"); err != nil {
+		t.Fatalf("open project modal for 2nd project: %v", err)
+	}
+	if !app.IsProjectModalOpen() {
+		t.Fatalf("expected Open Project modal opened")
+	}
+	// Focus manual path input cleanly by role text field.
+	var pathLabel string
+	for _, a := range tt.AccessAll() {
+		if a.Role == ui.RoleTextField && strings.Contains(a.Name, "repository path") {
+			pathLabel = a.Name
+			break
+		}
+	}
+	if pathLabel == "" {
+		t.Fatalf("missing manual repository path input in project modal")
+	}
+	clickByRole(t, tt, ui.RoleTextField, pathLabel)
+	tt.Type(repoB)
+	tt.Key(0, ui.KeyEnter)
+
+	waitForCondition(t, tt, 3*time.Second, func() bool {
+		return !app.IsProjectModalOpen() && app.ProjectCount() == 2 && tt.HasText("zenith-repo /")
+	}, "opening 2nd zero-session project switches chat header to zenith-repo draft state")
+
+	if app.ActiveThreadID() != "" {
+		t.Fatalf("expected draft state (ActiveThreadID==\"\") for newly opened zero-session project, got %q", app.ActiveThreadID())
+	}
+	if !tt.HasText("zenith-repo") || !tt.HasText("Projects (2)") {
+		t.Fatalf("expected both projects listed in sidebar Projects (2) section; texts=%v", tt.Texts())
+	}
+
+	// 6. Clicking back and forth between a project with threads (nebula-repo) and an empty project (zenith-repo)
+	//    seamlessly toggles between active session view and draft composer state.
+	clickByRole(t, tt, ui.RoleButton, "nebula-repo")
+	if app.ActiveThreadID() == "" || !tt.HasText("nebula-repo /") {
+		t.Fatalf("expected clicking nebula-repo to activate its thread; active=%q texts=%v", app.ActiveThreadID(), tt.Texts())
+	}
+	clickByRole(t, tt, ui.RoleButton, "zenith-repo")
+	if app.ActiveThreadID() != "" || !tt.HasText("zenith-repo /") {
+		t.Fatalf("expected clicking empty zenith-repo to enter draft state; active=%q texts=%v", app.ActiveThreadID(), tt.Texts())
+	}
+
+	// 7. Disconnected host in draft mode must preserve composer draft and show error toast.
+	if err := pool.DisconnectHost(srv.hostID); err != nil {
+		t.Fatalf("DisconnectHost: %v", err)
+	}
+	app.SyncFromPool()
+	tt.Frame()
+	tt.Type("i")
+	tt.Type("Offline draft message")
+	tt.Key(0, ui.KeyEnter)
+	if app.ComposerDraft() != "Offline draft message" {
+		t.Fatalf("expected disconnected draft submit to preserve composer text, got %q", app.ComposerDraft())
+	}
+	if !tt.HasText("Host is not connected.") {
+		t.Fatalf("expected disconnected error toast; texts=%v", tt.Texts())
+	}
+}

@@ -6751,3 +6751,141 @@ func WhereBack() string { return In(i18n.Locale()).WhereBack() }
 func (msgs Messages) WhereBack() string {
 	return Catalog.Format(msgs.locale, "whereBack", nil)
 }
+
+// SidebarProjectsSection says "Projects ({count})"
+// in the language the app shows.
+func SidebarProjectsSection(count int) string { return In(i18n.Locale()).SidebarProjectsSection(count) }
+
+// SidebarProjectsSection says "Projects ({count})"
+// in the language of msgs.
+func (msgs Messages) SidebarProjectsSection(count int) string {
+	return Catalog.Format(msgs.locale, "sidebarProjectsSection", map[string]any{"count": count})
+}
+
+// SidebarProjectEmptyThreads says "No threads yet"
+// in the language the app shows.
+func SidebarProjectEmptyThreads() string { return In(i18n.Locale()).SidebarProjectEmptyThreads() }
+
+// SidebarProjectEmptyThreads says "No threads yet"
+// in the language of msgs.
+func (msgs Messages) SidebarProjectEmptyThreads() string {
+	return Catalog.Format(msgs.locale, "sidebarProjectEmptyThreads", nil)
+}
+
+// SidebarProjectWorktrees says "{count, plural, one {# worktree} other {# worktrees}}"
+// in the language the app shows.
+func SidebarProjectWorktrees(count int) string {
+	return In(i18n.Locale()).SidebarProjectWorktrees(count)
+}
+
+// SidebarProjectWorktrees says "{count, plural, one {# worktree} other {# worktrees}}"
+// in the language of msgs.
+func (msgs Messages) SidebarProjectWorktrees(count int) string {
+	return Catalog.Format(msgs.locale, "sidebarProjectWorktrees", map[string]any{"count": count})
+}
+
+// SidebarProjectReadyHint says "Type below to start a thread, or click + New thread."
+// in the language the app shows.
+func SidebarProjectReadyHint() string { return In(i18n.Locale()).SidebarProjectReadyHint() }
+
+// SidebarProjectReadyHint says "Type below to start a thread, or click + New thread."
+// in the language of msgs.
+func (msgs Messages) SidebarProjectReadyHint() string {
+	return Catalog.Format(msgs.locale, "sidebarProjectReadyHint", nil)
+}
+
+// ComposerChooseHarnessTooltip says "Choose coding agent harness for the new thread"
+// in the language the app shows.
+func ComposerChooseHarnessTooltip() string { return In(i18n.Locale()).ComposerChooseHarnessTooltip() }
+
+// ComposerChooseHarnessTooltip says "Choose coding agent harness for the new thread"
+// in the language of msgs.
+func (msgs Messages) ComposerChooseHarnessTooltip() string {
+	return Catalog.Format(msgs.locale, "composerChooseHarnessTooltip", nil)
+}
+
+// HarnessChooserTitle says "Choose Session Harness"
+// in the language the app shows.
+func HarnessChooserTitle() string { return In(i18n.Locale()).HarnessChooserTitle() }
+
+// HarnessChooserTitle says "Choose Session Harness"
+// in the language of msgs.
+func (msgs Messages) HarnessChooserTitle() string {
+	return Catalog.Format(msgs.locale, "harnessChooserTitle", nil)
+}
+
+// HarnessChooserSubtitle says "Select which coding agent engine to use when starting your next thread."
+// in the language the app shows.
+func HarnessChooserSubtitle() string { return In(i18n.Locale()).HarnessChooserSubtitle() }
+
+// HarnessChooserSubtitle says "Select which coding agent engine to use when starting your next thread."
+// in the language of msgs.
+func (msgs Messages) HarnessChooserSubtitle() string {
+	return Catalog.Format(msgs.locale, "harnessChooserSubtitle", nil)
+}
+
+// HarnessStatusSelected says "Selected"
+// in the language the app shows.
+func HarnessStatusSelected() string { return In(i18n.Locale()).HarnessStatusSelected() }
+
+// HarnessStatusSelected says "Selected"
+// in the language of msgs.
+func (msgs Messages) HarnessStatusSelected() string {
+	return Catalog.Format(msgs.locale, "harnessStatusSelected", nil)
+}
+
+// ToastHarnessSelected says "Selected harness: {harness}."
+// in the language the app shows.
+func ToastHarnessSelected(harness string) string {
+	return In(i18n.Locale()).ToastHarnessSelected(harness)
+}
+
+// ToastHarnessSelected says "Selected harness: {harness}."
+// in the language of msgs.
+func (msgs Messages) ToastHarnessSelected(harness string) string {
+	return Catalog.Format(msgs.locale, "toastHarnessSelected", map[string]any{"harness": harness})
+}
+
+// ComposerStartingSession says "Starting {harness} session…"
+// in the language the app shows.
+func ComposerStartingSession(harness string) string {
+	return In(i18n.Locale()).ComposerStartingSession(harness)
+}
+
+// ComposerStartingSession says "Starting {harness} session…"
+// in the language of msgs.
+func (msgs Messages) ComposerStartingSession(harness string) string {
+	return Catalog.Format(msgs.locale, "composerStartingSession", map[string]any{"harness": harness})
+}
+
+// TimelineDraftReadyHint says "Ready in {project} ({branch}) · Using {harness}. Press {insertKey} or type below to start."
+// in the language the app shows.
+func TimelineDraftReadyHint(project string, branch string, harness string, insertKey string) string {
+	return In(i18n.Locale()).TimelineDraftReadyHint(project, branch, harness, insertKey)
+}
+
+// TimelineDraftReadyHint says "Ready in {project} ({branch}) · Using {harness}. Press {insertKey} or type below to start."
+// in the language of msgs.
+func (msgs Messages) TimelineDraftReadyHint(project string, branch string, harness string, insertKey string) string {
+	return Catalog.Format(msgs.locale, "timelineDraftReadyHint", map[string]any{"project": project, "branch": branch, "harness": harness, "insertKey": insertKey})
+}
+
+// ComposerNoProjectErr says "Open a project first before sending a message."
+// in the language the app shows.
+func ComposerNoProjectErr() string { return In(i18n.Locale()).ComposerNoProjectErr() }
+
+// ComposerNoProjectErr says "Open a project first before sending a message."
+// in the language of msgs.
+func (msgs Messages) ComposerNoProjectErr() string {
+	return Catalog.Format(msgs.locale, "composerNoProjectErr", nil)
+}
+
+// HeaderDraftThread says "New thread"
+// in the language the app shows.
+func HeaderDraftThread() string { return In(i18n.Locale()).HeaderDraftThread() }
+
+// HeaderDraftThread says "New thread"
+// in the language of msgs.
+func (msgs Messages) HeaderDraftThread() string {
+	return Catalog.Format(msgs.locale, "headerDraftThread", nil)
+}

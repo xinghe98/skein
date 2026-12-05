@@ -1247,5 +1247,46 @@
     }
   },
   "whereCreateAutoWorktree": "New isolated worktree",
-  "whereBack": "Back"
+  "whereBack": "Back",
+  "sidebarProjectsSection": "Projects ({count})",
+  "@sidebarProjectsSection": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "sidebarProjectEmptyThreads": "No threads yet",
+  "sidebarProjectWorktrees": "{count, plural, one {# worktree} other {# worktrees}}",
+  "@sidebarProjectWorktrees": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "sidebarProjectReadyHint": "Type below to start a thread, or click + New thread.",
+  "composerChooseHarnessTooltip": "Choose coding agent harness for the new thread",
+  "harnessChooserTitle": "Choose Session Harness",
+  "harnessChooserSubtitle": "Select which coding agent engine to use when starting your next thread.",
+  "harnessStatusSelected": "Selected",
+  "toastHarnessSelected": "Selected harness: {harness}.",
+  "@toastHarnessSelected": {
+    "placeholders": {
+      "harness": { "type": "String" }
+    }
+  },
+  "composerStartingSession": "Starting {harness} session…",
+  "@composerStartingSession": {
+    "placeholders": {
+      "harness": { "type": "String" }
+    }
+  },
+  "timelineDraftReadyHint": "Ready in {project} ({branch}) · Using {harness}. Press {insertKey} or type below to start.",
+  "@timelineDraftReadyHint": {
+    "placeholders": {
+      "project": { "type": "String" },
+      "branch": { "type": "String" },
+      "harness": { "type": "String" },
+      "insertKey": { "type": "String" }
+    }
+  },
+  "composerNoProjectErr": "Open a project first before sending a message.",
+  "headerDraftThread": "New thread"
 }

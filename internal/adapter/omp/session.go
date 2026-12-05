@@ -683,9 +683,11 @@ func isOMPUnsupportedError(err error) bool {
 		strings.Contains(lower, "unrecognized")
 }
 
-// SetAccessMode updates the in-memory approval policy atomically for `ask` <-> `auto_edit` <-> `full_auto`,
-// and gracefully respawns `omp` with `--approval-mode plan|default --resume <ResumeToken>` when transitioning
-// into or out of `AccessPlan` while idle.
+// SetAccessMode updates the in-memory approval policy atomically across all modes
+// (`ask`, `auto_edit`, `full_auto`, `plan`) and emits EventSessionUpdated without
+// restarting the subprocess. Real `omp` runs with `--approval-mode always-ask` and
+// has no `--approval-mode plan` flag; `evaluateAccessPolicy` enforces every mode
+// directly on incoming `extension_ui_request` dialogs.
 func (h *sessionHandle) SetAccessMode(ctx context.Context, mode protocol.AccessMode) error {
 	if err := validateAccessMode(mode); err != nil {
 		return err
@@ -704,44 +706,8 @@ func (h *sessionHandle) SetAccessMode(ctx context.Context, mode protocol.AccessM
 			nil,
 		)
 	}
-	prevMode := h.accessMode
-	turnBusy := h.activeTurn != nil
-	resumeTok := h.resumeToken
-	oldProc := h.activeProc
-
-	planTransition := (prevMode == protocol.AccessPlan) != (mode == protocol.AccessPlan)
-	if !planTransition {
-		h.accessMode = mode
-		h.mu.Unlock()
-		h.emit(ctx, protocol.EventSessionUpdated, "", h.sessionSnapshot())
-		return nil
-	}
-
-	if turnBusy {
-		h.mu.Unlock()
-		return protocol.NewRPCError(
-			protocol.CodeConflict,
-			protocol.ErrSessionBusy,
-			"cannot transition into or out of plan mode while a turn is active",
-			nil,
-		)
-	}
-
-	if resumeTok == "" {
-		h.accessMode = mode
-		h.mu.Unlock()
-		h.emit(ctx, protocol.EventSessionUpdated, "", h.sessionSnapshot())
-		return nil
-	}
+	h.accessMode = mode
 	h.mu.Unlock()
-
-	if err := oldProc.gracefulClose(ctx); err != nil {
-		return err
-	}
-
-	if err := h.spawnAndHandshake(ctx, mode, resumeTok, ""); err != nil {
-		return err
-	}
 
 	h.emit(ctx, protocol.EventSessionUpdated, "", h.sessionSnapshot())
 	return nil

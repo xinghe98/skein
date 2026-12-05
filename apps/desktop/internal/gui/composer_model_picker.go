@@ -135,31 +135,66 @@ func (app *App) resolveNewThreadModel(hostID string, harness protocol.HarnessKin
 	return ""
 }
 
-func (app *App) resolveActiveModelInfo(th *threadItem) (protocol.HarnessInfo, protocol.ModelInfo) {
-	if th == nil {
-		return protocol.HarnessInfo{}, protocol.ModelInfo{}
+func (app *App) isModelInHarnessCatalog(hostID string, harness protocol.HarnessKind, modelID string) bool {
+	trimmed := strings.TrimSpace(modelID)
+	if trimmed == "" {
+		return false
 	}
-	catalog := app.harnessCatalogForHost(th.HostID)
+	for _, hi := range app.harnessCatalogForHost(hostID) {
+		if hi.Kind != harness {
+			continue
+		}
+		for _, mod := range hi.Models {
+			if mod.ID == trimmed {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (app *App) resolveActiveModelInfo(th *threadItem) (protocol.HarnessInfo, protocol.ModelInfo) {
+	var hostID string
+	var harness protocol.HarnessKind
+	var target string
+	if th != nil {
+		hostID = th.HostID
+		harness = th.Harness
+		target = strings.TrimSpace(th.ModelLabel)
+	} else {
+		if app.activeProject() == nil {
+			return protocol.HarnessInfo{}, protocol.ModelInfo{}
+		}
+		hostID = app.effectiveComposerHostID()
+		harness = app.effectiveComposerHarness()
+		target = strings.TrimSpace(app.draftModel)
+		if target != "" && !app.isModelInHarnessCatalog(hostID, harness, target) {
+			target = ""
+		}
+		if target == "" {
+			target = app.resolveNewThreadModel(hostID, harness)
+		}
+	}
+	catalog := app.harnessCatalogForHost(hostID)
 	var activeHI protocol.HarnessInfo
 	foundHI := false
 	for _, hi := range catalog {
-		if hi.Kind == th.Harness {
+		if hi.Kind == harness {
 			activeHI = hi
 			foundHI = true
 			break
 		}
 	}
 	if !foundHI {
-		_, shortName := harnessMarkAndShortName(th.Harness)
+		_, shortName := harnessMarkAndShortName(harness)
 		activeHI = protocol.HarnessInfo{
-			Kind:        th.Harness,
+			Kind:        harness,
 			DisplayName: shortName,
 			Available:   true,
-			Models:      curatedModelsForHarness(th.Harness),
+			Models:      curatedModelsForHarness(harness),
 		}
 	}
 
-	target := strings.TrimSpace(th.ModelLabel)
 	for _, mod := range activeHI.Models {
 		if target != "" && (mod.ID == target || strings.EqualFold(mod.DisplayName, target)) {
 			return activeHI, mod
@@ -180,7 +215,35 @@ func (app *App) resolveActiveModelInfo(th *threadItem) (protocol.HarnessInfo, pr
 	if len(activeHI.Models) > 0 {
 		return activeHI, activeHI.Models[0]
 	}
-	return activeHI, protocol.ModelInfo{ID: string(th.Harness), DisplayName: activeHI.DisplayName}
+	return activeHI, protocol.ModelInfo{ID: string(harness), DisplayName: activeHI.DisplayName}
+}
+
+func (app *App) resolveEffectiveEffortFor(th *threadItem, mod protocol.ModelInfo) string {
+	if len(mod.Efforts) == 0 {
+		return ""
+	}
+	candidates := []string{}
+	if th != nil && strings.TrimSpace(th.ReasoningEffort) != "" {
+		candidates = append(candidates, strings.ToLower(strings.TrimSpace(th.ReasoningEffort)))
+	} else if th == nil {
+		if strings.TrimSpace(app.draftEffort) != "" {
+			candidates = append(candidates, strings.ToLower(strings.TrimSpace(app.draftEffort)))
+		}
+		if strings.TrimSpace(app.defaultEffort) != "" {
+			candidates = append(candidates, strings.ToLower(strings.TrimSpace(app.defaultEffort)))
+		}
+	}
+	if strings.TrimSpace(mod.ReasoningEffort) != "" {
+		candidates = append(candidates, strings.ToLower(strings.TrimSpace(mod.ReasoningEffort)))
+	}
+	for _, cand := range candidates {
+		for _, ef := range mod.Efforts {
+			if strings.EqualFold(ef, cand) {
+				return ef
+			}
+		}
+	}
+	return mod.Efforts[len(mod.Efforts)/2]
 }
 
 func resolveEffectiveEffort(th *threadItem, mod protocol.ModelInfo) string {
@@ -249,9 +312,18 @@ func (app *App) openModelPicker(expanded bool) {
 	}
 	th := app.activeThread()
 	if th == nil {
-		return
-	}
-	if reason := app.threadControlBlockedReason(th); reason != "" {
+		if app.activeProject() == nil {
+			return
+		}
+		if app.isActiveHostSyncing() {
+			app.showToastError(app.msgs().TooltipSyncingBlocked())
+			return
+		}
+		if app.sessionCreateInFlight {
+			app.showToast(app.msgs().ComposerStartingSession(string(app.effectiveComposerHarness())), false)
+			return
+		}
+	} else if reason := app.threadControlBlockedReason(th); reason != "" {
 		app.showToastError(reason)
 		return
 	}
@@ -263,7 +335,11 @@ func (app *App) openModelPicker(expanded bool) {
 	_, mod := app.resolveActiveModelInfo(th)
 	app.modelPickerOpen = true
 	app.modelPickerExpanded = expanded || len(mod.Efforts) <= 1
-	app.modelPickerTab = string(th.Harness)
+	curHarness := app.effectiveComposerHarness()
+	if th != nil && th.Harness != "" {
+		curHarness = th.Harness
+	}
+	app.modelPickerTab = string(curHarness)
 	if app.modelPickerTab == "" {
 		app.modelPickerTab = string(protocol.HarnessCodex)
 	}
@@ -287,15 +363,68 @@ func (app *App) closeModelPicker() {
 }
 
 func (app *App) selectActiveThreadModel(targetHarness protocol.HarnessKind, modelID, effort string) {
-	if app.harnessSwitchInFlight || !isStructuredHarness(targetHarness) {
-		return
-	}
-	th := app.activeThread()
-	if th == nil {
+	if app.harnessSwitchInFlight || app.sessionCreateInFlight || !isStructuredHarness(targetHarness) {
 		return
 	}
 	modelID = strings.TrimSpace(modelID)
 	effort = strings.ToLower(strings.TrimSpace(effort))
+	th := app.activeThread()
+	if th == nil {
+		if app.activeProject() == nil {
+			return
+		}
+		if app.isActiveHostSyncing() {
+			reason := app.msgs().TooltipSyncingBlocked()
+			if app.modelPickerOpen {
+				app.harnessSwitcherErr = reason
+			} else {
+				app.showToastError(reason)
+			}
+			return
+		}
+		curHarness := app.effectiveComposerHarness()
+		if targetHarness != curHarness {
+			app.switchActiveThreadHarnessWithModel(targetHarness, modelID, effort)
+			return
+		}
+		hostID := app.effectiveComposerHostID()
+		if selectable, _, _ := app.harnessOptionStatus(hostID, targetHarness); !selectable {
+			reason := app.msgs().ErrHarnessUnavailable(string(targetHarness))
+			if app.modelPickerOpen {
+				app.harnessSwitcherErr = reason
+			} else {
+				app.showToastError(reason)
+			}
+			return
+		}
+		if modelID != "" {
+			app.draftModel = modelID
+		}
+		if effort != "" {
+			app.draftEffort = effort
+		} else {
+			_, mod := app.resolveActiveModelInfo(nil)
+			app.draftEffort = app.resolveEffectiveEffortFor(nil, mod)
+		}
+		app.setDefaultModelPreference(targetHarness, app.draftModel, app.draftEffort)
+		displayLabel := app.draftModel
+		for _, hi := range app.harnessCatalogForHost(hostID) {
+			if hi.Kind != targetHarness {
+				continue
+			}
+			for _, mod := range hi.Models {
+				if mod.ID == app.draftModel && strings.TrimSpace(mod.DisplayName) != "" {
+					displayLabel = mod.DisplayName
+					break
+				}
+			}
+		}
+		app.closeModelPicker()
+		if displayLabel != "" {
+			app.showToast(app.msgs().ToastModelSwitched(displayLabel), false)
+		}
+		return
+	}
 	if reason := app.threadControlBlockedReason(th); reason != "" {
 		if app.modelPickerOpen {
 			app.harnessSwitcherErr = reason
@@ -389,11 +518,34 @@ func (app *App) selectActiveThreadModel(targetHarness protocol.HarnessKind, mode
 }
 
 func (app *App) setActiveThreadEffort(th *threadItem, effort string) {
-	if th == nil || app.harnessSwitchInFlight {
+	if app.harnessSwitchInFlight || app.sessionCreateInFlight {
 		return
 	}
 	effort = strings.ToLower(strings.TrimSpace(effort))
-	if effort == "" || strings.EqualFold(th.ReasoningEffort, effort) {
+	if effort == "" {
+		return
+	}
+	if th == nil {
+		if app.activeProject() == nil {
+			return
+		}
+		if app.isActiveHostSyncing() {
+			reason := app.msgs().TooltipSyncingBlocked()
+			if app.modelPickerOpen {
+				app.harnessSwitcherErr = reason
+			} else {
+				app.showToastError(reason)
+			}
+			return
+		}
+		if strings.EqualFold(app.draftEffort, effort) {
+			return
+		}
+		app.draftEffort = effort
+		app.setDefaultEffortPreference(effort)
+		return
+	}
+	if strings.EqualFold(th.ReasoningEffort, effort) {
 		return
 	}
 	if reason := app.threadControlBlockedReason(th); reason != "" {
@@ -525,26 +677,31 @@ func (app *App) filteredModelsForPickerTab(th *threadItem, catalog []protocol.Ha
 }
 
 func (app *App) renderModelPickerChipAndPopover(c *ui.Context, spec ThemeSpec, th *threadItem, compact, ultraCompact bool) {
-	if th == nil {
+	if th == nil && app.activeProject() == nil {
 		return
 	}
 	t := c.Theme()
 	m := app.msgs()
 	syncing := app.isActiveHostSyncing()
 	running := app.isThreadRunning(th)
-	disabled := running || syncing || app.harnessSwitchInFlight
+	starting := app.sessionCreateInFlight
+	disabled := running || syncing || app.harnessSwitchInFlight || starting
 
 	activeHI, activeModel := app.resolveActiveModelInfo(th)
-	mark, harnessShort := harnessMarkAndShortName(th.Harness)
+	curHarness := app.effectiveComposerHarness()
+	if th != nil && th.Harness != "" {
+		curHarness = th.Harness
+	}
+	mark, harnessShort := harnessMarkAndShortName(curHarness)
 	displayName := strings.TrimSpace(activeModel.DisplayName)
-	if displayName == "" {
+	if displayName == "" && th != nil {
 		displayName = strings.TrimSpace(th.ModelLabel)
 	}
 	if displayName == "" {
 		displayName = harnessShort
 	}
 	efforts := activeModel.Efforts
-	activeEffort := resolveEffectiveEffort(th, activeModel)
+	activeEffort := app.resolveEffectiveEffortFor(th, activeModel)
 	effortText := ""
 	if activeEffort != "" {
 		effortText = app.effortDisplayName(activeEffort)
@@ -554,13 +711,19 @@ func (app *App) renderModelPickerChipAndPopover(c *ui.Context, spec ThemeSpec, t
 	if effortText != "" {
 		accLabel += " · " + effortText
 	}
-	tip := m.ModelPickerLabel() + ": " + accLabel + " — " + m.ComposerSwitchHarnessTooltip()
+	actionHint := m.ComposerSwitchHarnessTooltip()
+	if th == nil {
+		actionHint = m.ComposerChooseHarnessTooltip()
+	}
+	tip := m.ModelPickerLabel() + ": " + accLabel + " — " + actionHint
 	if syncing {
 		tip = m.TooltipSyncingBlocked()
 	} else if running {
 		tip = m.ErrSessionBusy()
 	} else if app.harnessSwitchInFlight {
 		tip = m.HarnessSwitchingStatus()
+	} else if starting {
+		tip = m.ComposerStartingSession(string(curHarness))
 	}
 
 	maxNameW := float32(160)
@@ -583,7 +746,8 @@ func (app *App) renderModelPickerChipAndPopover(c *ui.Context, spec ThemeSpec, t
 		Padding(0, padH).
 		Gap(Space1).
 		Radius(RadiusLG).
-		AlignItems(ui.Center)
+		AlignItems(ui.Center).
+		Transition(transitionInteractiveColors())
 	if !disabled {
 		trigger.Cursor(ui.CursorPointer)
 	}
@@ -654,6 +818,9 @@ func (app *App) renderModelPickerChipAndPopover(c *ui.Context, spec ThemeSpec, t
 		}
 	})
 
+	if pop.Valid() {
+		pop.Transition(transitionPopover())
+	}
 	if pop.Dismissed() {
 		if app.harnessSwitchInFlight {
 			app.modelPickerOpen = true
@@ -672,9 +839,13 @@ func (app *App) renderModelPickerChipAndPopover(c *ui.Context, spec ThemeSpec, t
 func (app *App) renderModelPickerStage1(c *ui.Context, spec ThemeSpec, th *threadItem, activeModel protocol.ModelInfo, efforts []string, activeEffort string) {
 	t := c.Theme()
 	m := app.msgs()
-	busy := app.harnessSwitchInFlight
+	busy := app.harnessSwitchInFlight || app.sessionCreateInFlight
 	itemRadius := NestedRadius(RadiusXL, Space1)
-	mark, harnessShort := harnessMarkAndShortName(th.Harness)
+	curHarness := app.effectiveComposerHarness()
+	if th != nil && th.Harness != "" {
+		curHarness = th.Harness
+	}
+	mark, harnessShort := harnessMarkAndShortName(curHarness)
 
 	ui.Column(c.Key("model-picker-stage1")).
 		Width(308).
@@ -692,7 +863,8 @@ func (app *App) renderModelPickerStage1(c *ui.Context, spec ThemeSpec, th *threa
 				Padding(SpaceTight, Space2).
 				Gap(Space2).
 				Radius(itemRadius).
-				AlignItems(ui.Center)
+				AlignItems(ui.Center).
+				Transition(transitionInteractiveColors())
 			if !busy {
 				curRow.Cursor(ui.CursorPointer)
 				if curRow.Hovered() {
@@ -701,7 +873,7 @@ func (app *App) renderModelPickerStage1(c *ui.Context, spec ThemeSpec, th *threa
 			}
 			if curRow.Clicked() && !busy {
 				app.modelPickerExpanded = true
-				app.modelPickerTab = string(th.Harness)
+				app.modelPickerTab = string(curHarness)
 				app.modelPickerQuery = ""
 			}
 			curRow.Children(func() {
@@ -728,6 +900,7 @@ func (app *App) renderModelPickerStage1(c *ui.Context, spec ThemeSpec, th *threa
 					Padding(SpaceTight, Space2).
 					Background(t.Accent.Alpha(0.14)).
 					Radius(itemRadius).
+					Transition(transitionInlineBanner()).
 					Children(func() {
 						ui.Text(c, m.HarnessSwitchingStatus()).FontSize(11).Bold().TextColor(t.Accent)
 					})
@@ -741,12 +914,22 @@ func (app *App) renderModelPickerStage1(c *ui.Context, spec ThemeSpec, th *threa
 func (app *App) renderModelPickerStage2(c *ui.Context, spec ThemeSpec, th *threadItem, activeModel protocol.ModelInfo, efforts []string, activeEffort string) (collapsedByEsc bool) {
 	t := c.Theme()
 	m := app.msgs()
-	busy := app.harnessSwitchInFlight
+	busy := app.harnessSwitchInFlight || app.sessionCreateInFlight
 	itemRadius := NestedRadius(RadiusXL, Space1)
-	catalog := app.harnessCatalogForHost(th.HostID)
+	hostID := app.effectiveComposerHostID()
+	curHarness := app.effectiveComposerHarness()
+	curModelLabel := activeModel.ID
+	if th != nil {
+		hostID = th.HostID
+		curHarness = th.Harness
+		if th.ModelLabel != "" {
+			curModelLabel = th.ModelLabel
+		}
+	}
+	catalog := app.harnessCatalogForHost(hostID)
 
 	if app.modelPickerTab == "" {
-		app.modelPickerTab = string(th.Harness)
+		app.modelPickerTab = string(curHarness)
 	}
 	entries, tabAvailable, tabLabel := app.filteredModelsForPickerTab(th, catalog, app.modelPickerTab, app.modelPickerQuery)
 
@@ -774,7 +957,8 @@ func (app *App) renderModelPickerStage2(c *ui.Context, spec ThemeSpec, th *threa
 						AlignItems(ui.Center).
 						Padding(Space1, SpaceTight, 0, SpaceTight).
 						Gap(Space1).
-						Cursor(ui.CursorPointer)
+						Cursor(ui.CursorPointer).
+						Transition(transitionInteractiveColors())
 					if starTab.Hovered() && !starActive {
 						starTab.Background(t.SurfaceHover).Radius(RadiusSM)
 					}
@@ -813,7 +997,8 @@ func (app *App) renderModelPickerStage2(c *ui.Context, spec ThemeSpec, th *threa
 							AlignItems(ui.Center).
 							Padding(Space1, Space1, 0, Space1).
 							Gap(Space1).
-							Cursor(ui.CursorPointer)
+							Cursor(ui.CursorPointer).
+							Transition(transitionInteractiveColors())
 						if tab.Hovered() && !isActive {
 							tab.Background(t.SurfaceHover).Radius(RadiusSM)
 						}
@@ -925,7 +1110,7 @@ func (app *App) renderModelPickerStage2(c *ui.Context, spec ThemeSpec, th *threa
 
 						for _, entry := range entries {
 							entry := entry
-							isSelected := th.Harness == entry.Harness && (th.ModelLabel == entry.Model.ID || strings.EqualFold(activeModel.ID, entry.Model.ID))
+							isSelected := curHarness == entry.Harness && (curModelLabel == entry.Model.ID || strings.EqualFold(activeModel.ID, entry.Model.ID))
 							rowDisabled := busy || (!entry.Available && !isSelected)
 							starred := app.isModelStarred(entry.Harness, entry.Model.ID)
 							rowKey := "model-opt-" + string(entry.Harness) + "-" + entry.Model.ID
@@ -934,7 +1119,8 @@ func (app *App) renderModelPickerStage2(c *ui.Context, spec ThemeSpec, th *threa
 								FillWidth().
 								Radius(itemRadius).
 								AlignItems(ui.Center).
-								Gap(SpaceHair)
+								Gap(SpaceHair).
+								Transition(transitionInteractiveColors())
 							if isSelected {
 								outer.Background(spec.Tokens.MenuSelectedBg)
 							} else if outer.Hovered() && !rowDisabled {
@@ -1046,6 +1232,7 @@ func (app *App) renderModelPickerStage2(c *ui.Context, spec ThemeSpec, th *threa
 					Padding(SpaceTight, Space2).
 					Background(t.Accent.Alpha(0.14)).
 					Radius(itemRadius).
+					Transition(transitionInlineBanner()).
 					Children(func() {
 						ui.Text(c, m.HarnessSwitchingStatus()).FontSize(11).Bold().TextColor(t.Accent)
 					})
@@ -1068,6 +1255,7 @@ func (app *App) renderModelPickerErrorCard(c *ui.Context, spec ThemeSpec, radius
 		Background(spec.BadgeDeletion.Alpha(0.10)).
 		Border(1, spec.BadgeDeletion.Alpha(0.75)).
 		Radius(radius).
+		Transition(transitionInlineBanner()).
 		Children(func() {
 			ui.Text(c, "⚠ "+app.harnessSwitcherErr).
 				FontSize(11).

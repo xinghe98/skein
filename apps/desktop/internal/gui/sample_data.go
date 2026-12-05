@@ -83,6 +83,17 @@ func (th *threadItem) ProjectMonogram() string {
 	return "S"
 }
 
+func (pg *projectGroup) ProjectMonogram() string {
+	if pg == nil {
+		return "S"
+	}
+	name := strings.TrimSpace(pg.Name)
+	for _, r := range name {
+		return string(unicode.ToUpper(r))
+	}
+	return "S"
+}
+
 type timelineMessage struct {
 	ID             int
 	MsgKey         string

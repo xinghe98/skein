@@ -19,7 +19,10 @@ func (app *App) renderSidebar(c *ui.Context, spec ThemeSpec) {
 	compactHeader := effSide > 0 && effSide < 220
 	sidebarFocused := app.vim.Mode() == vim.ModeNormal && app.vim.Context() == vim.CtxSidebar
 
-	col := ui.Column(c.Key("sidebar")).Fill()
+	col := ui.Column(c.Key("sidebar")).
+		Fill().
+		Transition(transitionInteractiveColors())
+	col = animatePanelSlideEnter(c, app.hasRenderedFrame, col, -10, 0)
 	if app.insetCards {
 		borderCol := spec.Tokens.HairlineBorder
 		if sidebarFocused {
@@ -173,7 +176,8 @@ func (app *App) renderSidebar(c *ui.Context, spec ThemeSpec) {
 							KeepFocus().
 							Grow(1).
 							Padding(Space1, Space2).
-							Radius(segRadius)
+							Radius(segRadius).
+							Transition(transitionInteractiveColors())
 						if attActive {
 							attBtn.Background(spec.Tokens.CardBg).Border(1, spec.Tokens.HairlineBorder).TextColor(t.Text)
 						} else {
@@ -190,7 +194,8 @@ func (app *App) renderSidebar(c *ui.Context, spec ThemeSpec) {
 							KeepFocus().
 							Grow(1).
 							Padding(Space1, Space2).
-							Radius(segRadius)
+							Radius(segRadius).
+							Transition(transitionInteractiveColors())
 						if projActive {
 							projBtn.Background(spec.Tokens.CardBg).Border(1, spec.Tokens.HairlineBorder).TextColor(t.Text)
 						} else {
@@ -204,7 +209,8 @@ func (app *App) renderSidebar(c *ui.Context, spec ThemeSpec) {
 				// Compact "Next Needs You" attention jump pill when any thread needs action
 				needsYouCount := app.countNeedsAttentionThreads()
 				if needsYouCount > 0 {
-					jumpBtn := ui.Button(c.Key("btn-sidebar-next-needs-you"), fmt.Sprintf("▸ %s (%d)", m.SidebarJumpNeedsYou(), needsYouCount)).
+					jumpText := fmt.Sprintf("▸ %s (%d)", m.SidebarJumpNeedsYou(), needsYouCount)
+					jumpBtn := ui.Button(c.Key("btn-sidebar-next-needs-you"), "").
 						Label(m.SidebarJumpNeedsYou()).
 						KeepFocus().
 						FillWidth().
@@ -212,7 +218,14 @@ func (app *App) renderSidebar(c *ui.Context, spec ThemeSpec) {
 						Radius(RadiusMD).
 						TextColor(spec.Tokens.StatusApproval).
 						Background(spec.Tokens.StatusApproval.Alpha(0.14)).
-						Border(1, spec.Tokens.StatusApproval.Alpha(0.35))
+						Border(1, spec.Tokens.StatusApproval.Alpha(0.35)).
+						Transition(transitionInlineTray())
+					jumpBtn.Children(func() {
+						ui.Text(c.Key("sidebar-next-needs-you-text"), jumpText).
+							SingleLine().
+							TextColor(spec.Tokens.StatusApproval).
+							ContentTransition(contentTransitionNumeric())
+					})
 					if jumpBtn.Clicked() {
 						_ = reg.Execute(vim.ActionJumpNextNeedsYou, nil)
 					}
@@ -221,7 +234,7 @@ func (app *App) renderSidebar(c *ui.Context, spec ThemeSpec) {
 		}
 
 		// Scrollable Attention Triage or Project -> Threads hierarchy
-		ui.Scroll(c).Grow(1).FillWidth().Padding(SpaceTight, Space2).Children(func() {
+		ui.Scroll(c.Key("sidebar-scroll")).Grow(1).FillWidth().Padding(SpaceTight, Space2).Children(func() {
 			if len(app.projects) == 0 {
 				ui.Column(c).FillWidth().Center().Padding(Space5, SpaceSnug).Gap(SpaceSnug).Children(func() {
 					ui.Text(c, m.EmptyLandingTitle()).
@@ -236,7 +249,8 @@ func (app *App) renderSidebar(c *ui.Context, spec ThemeSpec) {
 				})
 				return
 			}
-			if len(app.flatThreads) == 0 {
+			hasQuery := strings.TrimSpace(app.sidebarQuery) != ""
+			if hasQuery && len(app.flatThreads) == 0 {
 				ui.Column(c).FillWidth().Center().Padding(20, Space2).Children(func() {
 					ui.Text(c, m.SidebarSearchEmpty(app.sidebarQuery)).
 						FontSize(12).
@@ -245,15 +259,24 @@ func (app *App) renderSidebar(c *ui.Context, spec ThemeSpec) {
 				return
 			}
 			if app.sidebarView == "attention" {
-				app.renderAttentionBuckets(c, spec)
+				ui.Column(c.Key("sidebar-view-attention")).
+					FillWidth().
+					Transition(transitionViewCrossfade()).
+					Children(func() {
+						app.renderAttentionSidebar(c, spec, hasQuery)
+					})
 				return
 			}
-			ui.Column(c).FillWidth().Gap(Space3).Children(func() {
-				for pIdx, pg := range app.projects {
-					pIdx, pg := pIdx, pg
-					app.renderProjectGroup(c, spec, pIdx, pg)
-				}
-			})
+			ui.Column(c.Key("sidebar-view-projects")).
+				FillWidth().
+				Gap(Space3).
+				Transition(transitionViewCrossfade()).
+				Children(func() {
+					for pIdx, pg := range app.projects {
+						pIdx, pg := pIdx, pg
+						app.renderProjectGroup(c, spec, pIdx, pg)
+					}
+				})
 		})
 
 		// Bottom-left Settings Entry (sole persistent chrome entry)
@@ -278,7 +301,8 @@ func (app *App) renderSidebar(c *ui.Context, spec ThemeSpec) {
 					Gap(Space2).
 					Padding(SpaceTight, SpaceSnug).
 					Radius(RadiusLG).
-					Cursor(ui.CursorPointer)
+					Cursor(ui.CursorPointer).
+					Transition(transitionInteractiveColors())
 				hovered := settingsRow.Hovered()
 				if hovered {
 					settingsRow.Background(t.SurfaceHover)
@@ -318,6 +342,257 @@ func (app *App) countNeedsAttentionThreads() int {
 		}
 	}
 	return count
+}
+
+func (app *App) renderAttentionSidebar(c *ui.Context, spec ThemeSpec, hasQuery bool) {
+	ui.Column(c.Key("sidebar-attention-root")).FillWidth().Gap(Space3).Children(func() {
+		if len(app.flatThreads) > 0 {
+			app.renderAttentionBuckets(c, spec)
+		}
+		if !hasQuery && len(app.projects) > 0 {
+			app.renderSidebarProjectsOverview(c, spec, len(app.flatThreads) == 0)
+		}
+	})
+}
+
+func (app *App) renderSidebarProjectsOverview(c *ui.Context, spec ThemeSpec, expanded bool) {
+	t := c.Theme()
+	m := app.msgs()
+	activeTh := app.activeThread()
+	activeProjIdx := app.activeProjectIndex()
+	narrow := app.sidebarWidth > 0 && app.sidebarWidth < 224
+
+	ui.Column(c.Key("sidebar-projects-overview")).FillWidth().Gap(Space2).Children(func() {
+		headerCol := t.TextMuted
+		dotCol := spec.Tokens.StatusMuted
+		if expanded {
+			dotCol = t.Accent
+			headerCol = t.Text
+		}
+		ui.Row(c).FillWidth().Padding(SpaceHair, SpaceTight).AlignItems(ui.Center).Gap(SpaceTight).Children(func() {
+			ui.Box(c).Size(6, 6).Radius(RadiusPill).Background(dotCol)
+			ui.Text(c, m.SidebarProjectsSection(len(app.projects))).
+				FontSize(11).
+				Bold().
+				SingleLine().
+				TruncateMiddle().
+				MinWidth(0).
+				TextColor(headerCol).
+				Grow(1)
+		})
+
+		for pIdx, pg := range app.projects {
+			pIdx, pg := pIdx, pg
+			isSelectedProj := pIdx == activeProjIdx && (activeTh == nil || activeTh.ProjectID == pg.ID)
+			capsule := compactHostCapsuleForSidebar(pg.HostCapsule, app.sidebarWidth)
+			defaultBr := strings.TrimSpace(pg.DefaultBranch)
+			if defaultBr == "" {
+				defaultBr = "main"
+			}
+
+			if expanded {
+				card := ui.Column(c.Key("sidebar-proj-card-" + pg.ID)).
+					Role(ui.RoleButton).
+					Label(pg.Name).
+					Focusable().
+					TabStop(false).
+					FillWidth().
+					Padding(Space2, SpaceSnug).
+					Gap(SpaceTight).
+					Radius(NestedRadius(RadiusCard, Space2)).
+					Cursor(ui.CursorPointer).
+					Transition(transitionInteractiveColors())
+				if isSelectedProj {
+					card.Background(t.SurfaceHover).Border(1, t.Accent)
+				} else if card.Hovered() {
+					card.Background(spec.Tokens.TrayBg).Border(1, spec.Tokens.HairlineBorder)
+				} else {
+					card.Background(t.Surface).Border(1, spec.Tokens.HairlineBorder)
+				}
+				if card.Clicked() {
+					app.selectProject(pIdx)
+					app.returnToNormalFocus(vim.CtxSidebar)
+				}
+				card.Children(func() {
+					// Line 1: Project Name + Host Capsule
+					ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(SpaceTight).Children(func() {
+						ui.Text(c, pg.Name).
+							FontSize(13).
+							Bold().
+							SingleLine().
+							TruncateMiddle().
+							MinWidth(0).
+							TextColor(t.Text).
+							Grow(1)
+						if capsule != "" {
+							ui.Text(c, "["+capsule+"]").
+								FontSize(10).
+								SingleLine().
+								MaxWidth(76).
+								TruncateMiddle().
+								Tooltip(pg.HostCapsule).
+								TextColor(t.TextMuted).
+								Background(spec.Tokens.TrayBg).
+								Padding(1, 5).
+								Radius(RadiusSM)
+						}
+					})
+
+					// Line 2: Default branch + worktree count
+					ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(SpaceTight).Children(func() {
+						ui.Text(c, "⎇ "+defaultBr).
+							FontSize(11).
+							SingleLine().
+							TruncateMiddle().
+							MinWidth(0).
+							TextColor(t.Accent).
+							Grow(1)
+						if len(pg.Worktrees) > 0 {
+							wtBadge := fmt.Sprintf("⊞ %d", len(pg.Worktrees))
+							if !narrow {
+								wtBadge = m.SidebarProjectWorktrees(len(pg.Worktrees))
+							}
+							ui.Text(c, wtBadge).
+								FontSize(10).
+								SingleLine().
+								Shrink(0).
+								Tooltip(m.SidebarProjectWorktrees(len(pg.Worktrees))).
+								TextColor(t.TextMuted).
+								Background(spec.Tokens.TrayBg).
+								Padding(1, 5).
+								Radius(RadiusSM)
+						}
+					})
+
+					// Line 3: Repository root path
+					if strings.TrimSpace(pg.RootPath) != "" {
+						ui.Text(c, pg.RootPath).
+							FontSize(11).
+							SingleLine().
+							TruncateMiddle().
+							MinWidth(0).
+							Tooltip(pg.RootPath).
+							TextColor(t.TextMuted)
+					}
+
+					// Line 4: Empty-thread status + direct "+ New thread" CTA
+					ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(SpaceTight).Children(func() {
+						statusTxt := m.SidebarProjectEmptyThreads()
+						if len(pg.Threads) > 0 {
+							statusTxt = m.SettingsProjectThreadCount(len(pg.Threads))
+						}
+						ui.Text(c, statusTxt).
+							FontSize(11).
+							SingleLine().
+							TruncateMiddle().
+							MinWidth(0).
+							TextColor(t.TextMuted).
+							Grow(1)
+						newBtnLbl := "+ " + m.SidebarNewThread()
+						if narrow {
+							newBtnLbl = "+"
+						}
+						if ui.Button(c.Key("btn-card-new-thread-"+pg.ID), newBtnLbl).
+							Label(m.SidebarNewThread()).
+							KeepFocus().
+							Disabled(app.sessionCreateInFlight).
+							Shrink(0).
+							Padding(2, Space2).
+							Radius(RadiusSM).
+							Clicked() && !app.sessionCreateInFlight {
+							app.createNewThread(pIdx)
+						}
+					})
+				})
+				continue
+			}
+
+			// Compact project summary row below Attention buckets
+			ui.Row(c.Key("sidebar-proj-summary-wrap-"+pg.ID)).FillWidth().AlignItems(ui.Center).Gap(Space1).Children(func() {
+				row := ui.Column(c.Key("sidebar-proj-summary-" + pg.ID)).
+					Role(ui.RoleButton).
+					Label(pg.Name).
+					Focusable().
+					TabStop(false).
+					Grow(1).
+					MinWidth(0).
+					Padding(Space1, Space2).
+					Gap(2).
+					Radius(NestedRadius(RadiusCard, Space2)).
+					Cursor(ui.CursorPointer).
+					Transition(transitionInteractiveColors())
+				if activeTh == nil && pIdx == activeProjIdx {
+					row.Background(t.SurfaceHover).Border(1, t.Accent)
+				} else if row.Hovered() {
+					row.Background(spec.Tokens.TrayBg)
+				}
+				if row.Clicked() {
+					app.selectProject(pIdx)
+					app.returnToNormalFocus(vim.CtxSidebar)
+				}
+				row.Children(func() {
+					ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(SpaceTight).Children(func() {
+						ui.Text(c, pg.Name).
+							FontSize(12).
+							Bold().
+							SingleLine().
+							TruncateMiddle().
+							MinWidth(0).
+							TextColor(t.Text).
+							Grow(1)
+						if capsule != "" {
+							ui.Text(c, "["+capsule+"]").
+								FontSize(10).
+								SingleLine().
+								MaxWidth(72).
+								TruncateMiddle().
+								Tooltip(pg.HostCapsule).
+								TextColor(t.TextMuted).
+								Background(spec.Tokens.TrayBg).
+								Padding(1, 4).
+								Radius(RadiusSM)
+						}
+					})
+					metaText := fmt.Sprintf("⎇ %s · %s", defaultBr, m.SettingsProjectThreadCount(len(pg.Threads)))
+					if len(pg.Threads) == 0 {
+						metaText = fmt.Sprintf("⎇ %s · %s", defaultBr, m.SidebarProjectEmptyThreads())
+					}
+					ui.Text(c, metaText).
+						FontSize(10).
+						SingleLine().
+						TruncateMiddle().
+						MinWidth(0).
+						Tooltip(pg.RootPath).
+						TextColor(t.TextMuted)
+				})
+				if ui.Button(c.Key("btn-att-new-thread-"+pg.ID), "+").
+					Label(m.SidebarNewThread()).
+					KeepFocus().
+					Disabled(app.sessionCreateInFlight).
+					Shrink(0).
+					Padding(1, SpaceTight).
+					Clicked() && !app.sessionCreateInFlight {
+					app.createNewThread(pIdx)
+				}
+			})
+		}
+
+		if expanded {
+			ui.Text(c, m.SidebarProjectReadyHint()).
+				FontSize(11).
+				Padding(Space1, SpaceTight).
+				TextColor(t.TextMuted)
+		}
+	})
+}
+
+func compactHostCapsuleForSidebar(capsule string, sidebarW float32) string {
+	if sidebarW > 0 && sidebarW < 220 {
+		if idx := strings.Index(capsule, "·"); idx > 0 {
+			return capsule[:idx]
+		}
+	}
+	return capsule
 }
 
 func (app *App) renderAttentionBuckets(c *ui.Context, spec ThemeSpec) {
@@ -409,12 +684,8 @@ func (app *App) renderProjectGroup(c *ui.Context, spec ThemeSpec, projIdx int, p
 
 	ui.Column(c.Key("proj-" + pg.ID)).FillWidth().Gap(Space1).Children(func() {
 		// Project Header + Host Capsule + New Thread (+)
-		capsule := pg.HostCapsule
-		if app.sidebarWidth > 0 && app.sidebarWidth < 220 {
-			if idx := strings.Index(capsule, "·"); idx > 0 {
-				capsule = capsule[:idx]
-			}
-		}
+		capsule := compactHostCapsuleForSidebar(pg.HostCapsule, app.sidebarWidth)
+		isSelectedProj := active == nil && projIdx == app.activeProjectIndex()
 		ui.Row(c).FillWidth().Padding(SpaceHair, SpaceTight).AlignItems(ui.Center).Gap(SpaceTight).Children(func() {
 			hdrRow := ui.Row(c.Key("proj-toggle-" + pg.ID)).
 				Role(ui.RoleButton).
@@ -427,8 +698,11 @@ func (app *App) renderProjectGroup(c *ui.Context, spec ThemeSpec, projIdx int, p
 				Gap(SpaceTight).
 				Radius(RadiusSM).
 				AlignItems(ui.Center).
-				Cursor(ui.CursorPointer)
-			if hdrRow.Hovered() {
+				Cursor(ui.CursorPointer).
+				Transition(transitionInteractiveColors())
+			if isSelectedProj {
+				hdrRow.Background(t.SurfaceHover).Border(1, t.Accent)
+			} else if hdrRow.Hovered() {
 				hdrRow.Background(spec.Tokens.TrayBg)
 			}
 			if hdrRow.Clicked() {
@@ -436,18 +710,23 @@ func (app *App) renderProjectGroup(c *ui.Context, spec ThemeSpec, projIdx int, p
 					app.collapsedProjects = make(map[string]bool)
 				}
 				app.selectedProjIdx = projIdx
+				app.selectedProjectID = pg.ID
 				app.collapsedProjects[pg.ID] = !app.collapsedProjects[pg.ID]
 				app.rebuildFlatThreads()
 				app.returnToNormalFocus(vim.CtxSidebar)
 			}
 			hdrRow.Children(func() {
+				hdrTextCol := t.TextMuted
+				if isSelectedProj {
+					hdrTextCol = t.Text
+				}
 				ui.Text(c, foldGlyph+pg.Name).
 					FontSize(12).
 					Bold().
 					SingleLine().
 					TruncateMiddle().
 					MinWidth(0).
-					TextColor(t.TextMuted).
+					TextColor(hdrTextCol).
 					Grow(1)
 				ui.Text(c, "["+capsule+"]").
 					FontSize(11).
@@ -463,8 +742,9 @@ func (app *App) renderProjectGroup(c *ui.Context, spec ThemeSpec, projIdx int, p
 			if ui.Button(c.Key("new-thread-"+pg.ID), "+").
 				Label(m.SidebarNewThread()).
 				KeepFocus().
+				Disabled(app.sessionCreateInFlight).
 				Padding(1, SpaceTight).
-				Clicked() {
+				Clicked() && !app.sessionCreateInFlight {
 				if app.collapsedProjects != nil {
 					app.collapsedProjects[pg.ID] = false
 				}
@@ -482,151 +762,230 @@ func (app *App) renderProjectGroup(c *ui.Context, spec ThemeSpec, projIdx int, p
 		if defaultBr == "" {
 			defaultBr = "main"
 		}
-		visibleThreads := make([]*threadItem, 0, len(pg.Threads))
-		for _, th := range pg.Threads {
-			if app.indexOfThread(th.ID) >= 0 {
-				visibleThreads = append(visibleThreads, th)
-			}
-		}
-		seenVisible := make(map[string]bool, len(visibleThreads))
-		narrowSidebar := app.sidebarWidth > 0 && app.sidebarWidth < 236
-		for _, th := range visibleThreads {
-			th := th
-			isSelected := active != nil && active.ID == th.ID
-			showIndent := th.ParentSessionID != "" && seenVisible[th.ParentSessionID]
-			isOrphanChild := th.ParentSessionID != "" && !showIndent
-			seenVisible[th.ID] = true
-
-			leftPad := float32(8)
-			if showIndent {
-				depth := threadLineageDepth(pg, th)
-				leftPad = float32(8 + min(max(depth, 1), 2)*8)
-			}
-			moveDiffToSecondLine := (th.Additions > 0 || th.Deletions > 0) && (narrowSidebar || showIndent)
-
-			row := ui.Column(c.Key("thread-" + th.ID)).
-				Role(ui.RoleButton).
-				Label(th.Title).
-				Focusable().
-				TabStop(false).
-				FillWidth().
-				Padding(5, 8, 5, leftPad).
-				Gap(3).
-				Radius(NestedRadius(RadiusCard, Space2)).
-				Cursor(ui.CursorPointer)
-
-			if isSelected {
-				sidebarFocused := app.vim.Mode() == vim.ModeNormal && app.vim.Context() == vim.CtxSidebar
-				if sidebarFocused {
-					row.Background(t.SurfaceHover).Border(1, t.Accent)
-				} else {
-					row.Background(t.SurfaceHover).Border(1, spec.Tokens.HairlineBorder)
-				}
-			} else if row.Hovered() {
-				row.Background(spec.Tokens.TrayBg)
-			}
-			if row.Clicked() {
-				app.returnToNormalFocus(vim.CtxSidebar)
-				app.selectedProjIdx = projIdx
-				app.selectActiveThread(th)
-			}
-
-			row.Children(func() {
-				ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-					if showIndent {
-						ui.Box(c).Width(12).Shrink(0).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, "↳").FontSize(11).TextColor(t.TextMuted)
-						})
-					}
-					dot, dotColor := threadStatusGlyph(spec, th)
-					ui.Text(c, dot).FontSize(12).Bold().Shrink(0).TextColor(dotColor)
-					if app.isFlashActive() && app.vim.FlashQuery() != "" {
-						ui.Box(c).Grow(1).MinWidth(0).Children(func() {
-							app.renderFlashTextLine(c, spec, "thread:"+th.ID, th.Title, 13, t.Text, false)
-						})
-					} else {
-						ui.Text(c, th.Title).
-							FontSize(13).
+		ui.Column(c.Key("proj-threads-" + pg.ID)).
+			FillWidth().
+			Gap(Space1).
+			Transition(transitionDisclosureBody()).
+			Children(func() {
+				if !hasQuery {
+					ui.Row(c.Key("proj-meta-"+pg.ID)).FillWidth().Padding(0, Space2, SpaceHair, Space2).Gap(SpaceTight).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, "⎇ "+defaultBr).
+							FontSize(10).
 							SingleLine().
-							TruncateMiddle().
-							MinWidth(0).
-							Grow(1)
-					}
-					if !moveDiffToSecondLine {
-						if th.Additions > 0 {
-							ui.Text(c, fmt.Sprintf("+%d", th.Additions)).
-								FontSize(11).
-								Shrink(0).
-								TextColor(spec.BadgeAddition)
-						}
-						if th.Deletions > 0 {
-							ui.Text(c, fmt.Sprintf("-%d", th.Deletions)).
-								FontSize(11).
-								Shrink(0).
-								TextColor(spec.BadgeDeletion)
-						}
-					}
-					ui.Text(c, th.Age).FontSize(11).Shrink(0).TextColor(t.TextMuted)
-				})
-
-				branch := th.SourceBranch()
-				showBranch := branch != "" && !th.IsMainWorktree && branch != defaultBr
-				if th.Harness != "" || showBranch || isOrphanChild || moveDiffToSecondLine {
-					metaLeftPad := float32(16)
-					if showIndent {
-						metaLeftPad = 34
-					}
-					ui.Row(c).FillWidth().Padding(0, 0, 0, metaLeftPad).Gap(5).AlignItems(ui.Center).Children(func() {
-						if isOrphanChild {
-							ui.Text(c, m.SidebarForkBadge()).
+							Shrink(0).
+							TextColor(t.Accent)
+						if len(pg.Worktrees) > 0 {
+							ui.Text(c, fmt.Sprintf("⊞ %d", len(pg.Worktrees))).
 								FontSize(10).
 								SingleLine().
 								Shrink(0).
-								TextColor(t.Accent).
-								Background(t.Accent.Alpha(0.14)).
-								Padding(1, 5).
-								Radius(4)
+								Tooltip(m.SidebarProjectWorktrees(len(pg.Worktrees))).
+								TextColor(t.TextMuted)
 						}
-						if th.Harness != "" {
-							ui.Text(c, string(th.Harness)).
-								FontSize(10).
-								SingleLine().
-								Shrink(0).
-								TextColor(t.TextMuted).
-								Background(t.Surface).
-								Padding(1, 5).
-								Radius(4)
-						}
-						if showBranch {
-							ui.Text(c, "⎇ "+branch).
+						if strings.TrimSpace(pg.RootPath) != "" {
+							ui.Text(c, pg.RootPath).
 								FontSize(10).
 								SingleLine().
 								TruncateMiddle().
 								MinWidth(0).
-								TextColor(t.Accent).
+								Tooltip(pg.RootPath).
+								TextColor(t.TextMuted).
 								Grow(1)
 						}
-						if moveDiffToSecondLine {
-							if !showBranch {
-								ui.Spacer(c)
+					})
+				}
+				visibleThreads := make([]*threadItem, 0, len(pg.Threads))
+				for _, th := range pg.Threads {
+					if app.indexOfThread(th.ID) >= 0 {
+						visibleThreads = append(visibleThreads, th)
+					}
+				}
+				if len(visibleThreads) == 0 && !hasQuery {
+					emptyCard := ui.Row(c.Key("proj-empty-" + pg.ID)).
+						Role(ui.RoleButton).
+						Label(pg.Name + " · " + m.SidebarProjectEmptyThreads()).
+						Focusable().
+						TabStop(false).
+						FillWidth().
+						Padding(SpaceTight, Space2).
+						Gap(SpaceTight).
+						AlignItems(ui.Center).
+						Radius(NestedRadius(RadiusCard, Space2)).
+						Cursor(ui.CursorPointer).
+						Transition(transitionInteractiveColors())
+					if isSelectedProj {
+						emptyCard.Background(t.SurfaceHover).Border(1, spec.Tokens.HairlineBorder)
+					} else if emptyCard.Hovered() {
+						emptyCard.Background(spec.Tokens.TrayBg)
+					} else {
+						emptyCard.Background(t.Surface).Border(1, spec.Tokens.HairlineBorder)
+					}
+					if emptyCard.Clicked() {
+						app.selectProject(projIdx)
+						app.returnToNormalFocus(vim.CtxSidebar)
+					}
+					emptyCard.Children(func() {
+						ui.Text(c, m.SidebarProjectEmptyThreads()).
+							FontSize(11).
+							SingleLine().
+							TruncateMiddle().
+							MinWidth(0).
+							TextColor(t.TextMuted).
+							Grow(1)
+						if ui.Button(c.Key("btn-empty-proj-new-thread-"+pg.ID), "+ "+m.SidebarNewThread()).
+							Label(m.SidebarNewThread()).
+							KeepFocus().
+							Disabled(app.sessionCreateInFlight).
+							Shrink(0).
+							Padding(2, SpaceTight).
+							Radius(RadiusSM).
+							Clicked() && !app.sessionCreateInFlight {
+							app.createNewThread(projIdx)
+						}
+					})
+					return
+				}
+				seenVisible := make(map[string]bool, len(visibleThreads))
+				narrowSidebar := app.sidebarWidth > 0 && app.sidebarWidth < 236
+				for _, th := range visibleThreads {
+					th := th
+					isSelected := active != nil && active.ID == th.ID
+					showIndent := th.ParentSessionID != "" && seenVisible[th.ParentSessionID]
+					isOrphanChild := th.ParentSessionID != "" && !showIndent
+					seenVisible[th.ID] = true
+
+					leftPad := float32(8)
+					if showIndent {
+						depth := threadLineageDepth(pg, th)
+						leftPad = float32(8 + min(max(depth, 1), 2)*8)
+					}
+					moveDiffToSecondLine := (th.Additions > 0 || th.Deletions > 0) && (narrowSidebar || showIndent)
+
+					row := ui.Column(c.Key("thread-" + th.ID)).
+						Role(ui.RoleButton).
+						Label(th.Title).
+						Focusable().
+						TabStop(false).
+						FillWidth().
+						Padding(5, 8, 5, leftPad).
+						Gap(3).
+						Radius(NestedRadius(RadiusCard, Space2)).
+						Cursor(ui.CursorPointer).
+						Transition(transitionInteractiveColors())
+
+					if isSelected {
+						sidebarFocused := app.vim.Mode() == vim.ModeNormal && app.vim.Context() == vim.CtxSidebar
+						if sidebarFocused {
+							row.Background(t.SurfaceHover).Border(1, t.Accent)
+						} else {
+							row.Background(t.SurfaceHover).Border(1, spec.Tokens.HairlineBorder)
+						}
+					} else if row.Hovered() {
+						row.Background(spec.Tokens.TrayBg)
+					}
+					if row.Clicked() {
+						app.returnToNormalFocus(vim.CtxSidebar)
+						app.selectedProjIdx = projIdx
+						app.selectActiveThread(th)
+					}
+
+					row.Children(func() {
+						ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+							if showIndent {
+								ui.Box(c).Width(12).Shrink(0).AlignItems(ui.Center).Children(func() {
+									ui.Text(c, "↳").FontSize(11).TextColor(t.TextMuted)
+								})
 							}
-							if th.Additions > 0 {
-								ui.Text(c, fmt.Sprintf("+%d", th.Additions)).
-									FontSize(11).
-									Shrink(0).
-									TextColor(spec.BadgeAddition)
+							dot, dotColor := threadStatusGlyph(spec, th)
+							ui.Text(c, dot).FontSize(12).Bold().Shrink(0).TextColor(dotColor)
+							if app.isFlashActive() && app.vim.FlashQuery() != "" {
+								ui.Box(c).Grow(1).MinWidth(0).Children(func() {
+									app.renderFlashTextLine(c, spec, "thread:"+th.ID, th.Title, 13, t.Text, false)
+								})
+							} else {
+								ui.Text(c, th.Title).
+									FontSize(13).
+									SingleLine().
+									TruncateMiddle().
+									MinWidth(0).
+									Grow(1)
 							}
-							if th.Deletions > 0 {
-								ui.Text(c, fmt.Sprintf("-%d", th.Deletions)).
-									FontSize(11).
-									Shrink(0).
-									TextColor(spec.BadgeDeletion)
+							if !moveDiffToSecondLine {
+								if th.Additions > 0 {
+									ui.Text(c, fmt.Sprintf("+%d", th.Additions)).
+										FontSize(11).
+										Shrink(0).
+										TextColor(spec.BadgeAddition)
+								}
+								if th.Deletions > 0 {
+									ui.Text(c, fmt.Sprintf("-%d", th.Deletions)).
+										FontSize(11).
+										Shrink(0).
+										TextColor(spec.BadgeDeletion)
+								}
 							}
+							ui.Text(c, th.Age).FontSize(11).Shrink(0).TextColor(t.TextMuted)
+						})
+
+						branch := th.SourceBranch()
+						showBranch := branch != "" && !th.IsMainWorktree && branch != defaultBr
+						if th.Harness != "" || showBranch || isOrphanChild || moveDiffToSecondLine {
+							metaLeftPad := float32(16)
+							if showIndent {
+								metaLeftPad = 34
+							}
+							ui.Row(c).FillWidth().Padding(0, 0, 0, metaLeftPad).Gap(5).AlignItems(ui.Center).Children(func() {
+								if isOrphanChild {
+									ui.Text(c, m.SidebarForkBadge()).
+										FontSize(10).
+										SingleLine().
+										Shrink(0).
+										TextColor(t.Accent).
+										Background(t.Accent.Alpha(0.14)).
+										Padding(1, 5).
+										Radius(4)
+								}
+								if th.Harness != "" {
+									ui.Text(c, string(th.Harness)).
+										FontSize(10).
+										SingleLine().
+										Shrink(0).
+										TextColor(t.TextMuted).
+										Background(t.Surface).
+										Padding(1, 5).
+										Radius(4)
+								}
+								if showBranch {
+									ui.Text(c, "⎇ "+branch).
+										FontSize(10).
+										SingleLine().
+										TruncateMiddle().
+										MinWidth(0).
+										TextColor(t.Accent).
+										Grow(1)
+								}
+								if moveDiffToSecondLine {
+									if !showBranch {
+										ui.Spacer(c)
+									}
+									if th.Additions > 0 {
+										ui.Text(c, fmt.Sprintf("+%d", th.Additions)).
+											FontSize(11).
+											Shrink(0).
+											TextColor(spec.BadgeAddition)
+									}
+									if th.Deletions > 0 {
+										ui.Text(c, fmt.Sprintf("-%d", th.Deletions)).
+											FontSize(11).
+											Shrink(0).
+											TextColor(spec.BadgeDeletion)
+									}
+								}
+							})
 						}
 					})
 				}
 			})
-		}
 	})
 }
 
@@ -644,7 +1003,8 @@ func (app *App) renderSidebarThreadRow(c *ui.Context, spec ThemeSpec, th *thread
 		Padding(SpaceTight, Space2).
 		Gap(SpaceHair).
 		Radius(rowRadius).
-		Cursor(ui.CursorPointer)
+		Cursor(ui.CursorPointer).
+		Transition(transitionInteractiveColors())
 
 	if isSelected {
 		sidebarFocused := app.vim.Mode() == vim.ModeNormal && app.vim.Context() == vim.CtxSidebar
@@ -831,6 +1191,13 @@ func (app *App) activeProjectIndex() int {
 				if item.ID == th.ID {
 					return i
 				}
+			}
+		}
+	}
+	if app.selectedProjectID != "" {
+		for i, pg := range app.projects {
+			if pg.ID == app.selectedProjectID {
+				return i
 			}
 		}
 	}

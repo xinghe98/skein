@@ -27,11 +27,21 @@ func (app *App) openWherePopover() {
 		return
 	}
 	th := app.activeThread()
-	if th == nil {
+	pg := app.activeProject()
+	if th == nil && pg == nil {
 		return
 	}
-	if reason := app.threadControlBlockedReason(th); reason != "" {
-		app.showToastError(reason)
+	if app.sessionCreateInFlight {
+		app.showToast(app.msgs().ComposerStartingSession(string(app.effectiveComposerHarness())), false)
+		return
+	}
+	if th != nil {
+		if reason := app.threadControlBlockedReason(th); reason != "" {
+			app.showToastError(reason)
+			return
+		}
+	} else if app.isActiveHostSyncing() {
+		app.showToastError(app.msgs().TooltipSyncingBlocked())
 		return
 	}
 	if app.wherePopoverOpen {
@@ -47,7 +57,11 @@ func (app *App) openWherePopover() {
 	app.worktreeSwitcherErr = ""
 	app.vim.SetMode(vim.ModeOverlay)
 	app.vim.SetContext(vim.CtxOverlay)
-	app.refreshProjectBranchesAsync(th.HostID, th.ProjectID)
+	if th != nil {
+		app.refreshProjectBranchesAsync(th.HostID, th.ProjectID)
+	} else if pg != nil {
+		app.refreshProjectBranchesAsync(pg.HostID, pg.ID)
+	}
 }
 
 func (app *App) closeWherePopover() {
@@ -81,12 +95,41 @@ func (app *App) refreshProjectBranchesAsync(hostID, projectID string) {
 }
 
 func (app *App) buildWhereBranchEntries(th *threadItem) []whereBranchEntry {
-	if th == nil {
-		return nil
+	var pg *projectGroup
+	var projectID string
+	var wts []protocol.WorktreeInfo
+	var curWTKey string
+	var curBranch string
+
+	if th != nil {
+		projectID = th.ProjectID
+		pg = app.projectByID(th.ProjectID)
+		wts = app.projectWorktreesForThread(th)
+		curWTKey = canonicalWorktreeKey(th.ProjectID, th.WorktreeID, wts)
+		curBranch = th.SourceBranch()
+	} else {
+		pg = app.activeProject()
+		if pg == nil {
+			return nil
+		}
+		projectID = pg.ID
+		wts = append(wts, pg.Worktrees...)
+		if app.draftWorktreeID != "" {
+			curWTKey = canonicalWorktreeKey(pg.ID, app.draftWorktreeID, wts)
+		} else if !app.draftCreateWorktree {
+			for _, wt := range wts {
+				if wt.IsMain {
+					curWTKey = canonicalWorktreeKey(pg.ID, wt.ID, wts)
+					break
+				}
+			}
+		}
+		curBranch = strings.TrimSpace(app.draftWorktreeBranch)
+		if curBranch == "" {
+			curBranch = strings.TrimSpace(pg.DefaultBranch)
+		}
 	}
-	pg := app.projectByID(th.ProjectID)
-	wts := app.projectWorktreesForThread(th)
-	curWTKey := canonicalWorktreeKey(th.ProjectID, th.WorktreeID, wts)
+
 	defaultBranch := ""
 	if pg != nil {
 		defaultBranch = strings.TrimSpace(pg.DefaultBranch)
@@ -114,7 +157,7 @@ func (app *App) buildWhereBranchEntries(th *threadItem) []whereBranchEntry {
 		if b := strings.TrimSpace(wt.Branch); b != "" {
 			seenBranches[b] = true
 		}
-		isCurrent := canonicalWorktreeKey(th.ProjectID, wt.ID, wts) == curWTKey
+		isCurrent := curWTKey != "" && canonicalWorktreeKey(projectID, wt.ID, wts) == curWTKey
 		isDef := wt.IsMain || (defaultBranch != "" && name == defaultBranch)
 		entries = append(entries, whereBranchEntry{
 			Key:         "wt-" + wt.ID,
@@ -125,7 +168,7 @@ func (app *App) buildWhereBranchEntries(th *threadItem) []whereBranchEntry {
 			IsDefault:   isDef,
 			IsWorktree:  !wt.IsMain,
 			IsMainWT:    wt.IsMain,
-			SharedCount: app.worktreeSessionCount(th.ProjectID, wt.ID),
+			SharedCount: app.worktreeSessionCount(projectID, wt.ID),
 		})
 	}
 
@@ -139,11 +182,12 @@ func (app *App) buildWhereBranchEntries(th *threadItem) []whereBranchEntry {
 				continue
 			}
 			seenBranches[name] = true
+			isCurrent := (th != nil && br.Current && curBranch == name) || (th == nil && app.draftCreateWorktree && app.draftWorktreeBranch == name)
 			entries = append(entries, whereBranchEntry{
 				Key:        "br-" + name,
 				Name:       name,
 				WorktreeID: br.WorktreeID,
-				IsCurrent:  br.Current && th.SourceBranch() == name,
+				IsCurrent:  isCurrent,
 				IsDefault:  br.IsDefault || (defaultBranch != "" && name == defaultBranch),
 				IsWorktree: br.WorktreeID != "",
 			})
@@ -155,19 +199,56 @@ func (app *App) buildWhereBranchEntries(th *threadItem) []whereBranchEntry {
 
 func (app *App) formatWhereChipSegments(th *threadItem, compact, ultraCompact bool) (icon, display, full string) {
 	m := app.msgs()
-	icon = "⊞"
-	if !th.IsMainWorktree {
-		icon = "⎇"
+	var isMain bool
+	var branch, proj, host string
+
+	if th != nil {
+		isMain = th.IsMainWorktree
+		branch = strings.TrimSpace(th.SourceBranch())
+		if branch == "" {
+			branch = strings.TrimSpace(th.WorktreeName)
+		}
+		proj = strings.TrimSpace(th.ProjectName)
+		host = strings.TrimSpace(th.HostCapsule)
+	} else if pg := app.activeProject(); pg != nil {
+		isMain = normalizeEnvMode(app.envMode) != "worktree" && !app.draftCreateWorktree
+		if app.draftWorktreeID != "" {
+			for _, wt := range pg.Worktrees {
+				if wt.ID == app.draftWorktreeID {
+					isMain = wt.IsMain
+					branch = strings.TrimSpace(wt.Branch)
+					if branch == "" {
+						branch = strings.TrimSpace(wt.Name)
+					}
+					break
+				}
+			}
+		}
+		if branch == "" && app.draftWorktreeBranch != "" {
+			branch = strings.TrimSpace(app.draftWorktreeBranch)
+		}
+		if branch == "" {
+			branch = strings.TrimSpace(pg.DefaultBranch)
+		}
+		if branch == "" {
+			for _, wt := range pg.Worktrees {
+				if wt.IsMain && strings.TrimSpace(wt.Branch) != "" {
+					branch = strings.TrimSpace(wt.Branch)
+					break
+				}
+			}
+		}
+		proj = strings.TrimSpace(pg.Name)
+		host = strings.TrimSpace(pg.HostCapsule)
 	}
-	branch := strings.TrimSpace(th.SourceBranch())
-	if branch == "" {
-		branch = strings.TrimSpace(th.WorktreeName)
+
+	icon = "⊞"
+	if !isMain {
+		icon = "⎇"
 	}
 	if branch == "" {
 		branch = m.WhereBranchNoRef()
 	}
-	proj := strings.TrimSpace(th.ProjectName)
-	host := strings.TrimSpace(th.HostCapsule)
 	showHost := len(app.hosts) > 1 || (host != "" && !strings.EqualFold(host, "local"))
 
 	fullParts := make([]string, 0, 3)
@@ -196,7 +277,7 @@ func (app *App) formatWhereChipSegments(th *threadItem, compact, ultraCompact bo
 }
 
 func (app *App) renderWhereChipAndPopover(c *ui.Context, spec ThemeSpec, th *threadItem, centerW float32, compact, ultraCompact bool) {
-	if th == nil {
+	if th == nil && app.activeProject() == nil {
 		return
 	}
 	t := c.Theme()
@@ -204,7 +285,8 @@ func (app *App) renderWhereChipAndPopover(c *ui.Context, spec ThemeSpec, th *thr
 	reg := app.vim.Registry()
 	syncing := app.isActiveHostSyncing()
 	running := app.isThreadRunning(th)
-	wtDisabled := running || syncing || app.worktreeMoveInFlight
+	starting := app.sessionCreateInFlight
+	wtDisabled := running || syncing || app.worktreeMoveInFlight || starting
 
 	icon, display, full := app.formatWhereChipSegments(th, compact, ultraCompact)
 
@@ -215,6 +297,8 @@ func (app *App) renderWhereChipAndPopover(c *ui.Context, spec ThemeSpec, th *thr
 		wtTip = m.ErrSessionBusy()
 	} else if app.worktreeMoveInFlight {
 		wtTip = m.WorktreeMovingStatus()
+	} else if starting {
+		wtTip = m.ComposerStartingSession(string(app.effectiveComposerHarness()))
 	}
 
 	maxChipW := float32(320)
@@ -245,7 +329,8 @@ func (app *App) renderWhereChipAndPopover(c *ui.Context, spec ThemeSpec, th *thr
 		Padding(0, padH).
 		Gap(Space1).
 		Radius(RadiusLG).
-		AlignItems(ui.Center)
+		AlignItems(ui.Center).
+		Transition(transitionInteractiveColors())
 	if !wtDisabled {
 		trigger.Cursor(ui.CursorPointer)
 	}
@@ -253,15 +338,16 @@ func (app *App) renderWhereChipAndPopover(c *ui.Context, spec ThemeSpec, th *thr
 		trigger.Background(t.SurfaceHover)
 	}
 
+	isMainWT := icon == "⊞"
 	iconCol := t.TextMuted
 	textCol := t.TextMuted
 	if !wtDisabled {
-		if !th.IsMainWorktree {
+		if !isMainWT {
 			iconCol = t.Accent
 		}
 		if app.wherePopoverOpen || trigger.Hovered() {
 			textCol = t.Text
-			if th.IsMainWorktree {
+			if isMainWT {
 				iconCol = t.Text
 			}
 		}
@@ -283,7 +369,7 @@ func (app *App) renderWhereChipAndPopover(c *ui.Context, spec ThemeSpec, th *thr
 	}
 
 	// Quiet shared-worktree collision indicator next to the place chip.
-	if th.SharedWorktreeCount > 1 {
+	if th != nil && th.SharedWorktreeCount > 1 {
 		warnTip := m.BranchToolbarSharedWorktreeTooltip(app.sharedWorktreeThreadTitles(th))
 		if syncing {
 			warnTip = m.TooltipSyncingBlocked()
@@ -349,6 +435,9 @@ func (app *App) renderWhereChipAndPopover(c *ui.Context, spec ThemeSpec, th *thr
 		}
 	})
 
+	if pop.Valid() {
+		pop.Transition(transitionPopover())
+	}
 	if pop.Dismissed() {
 		if app.worktreeMoveInFlight {
 			app.wherePopoverOpen = true
@@ -379,7 +468,8 @@ func (app *App) renderWhereBackHeader(c *ui.Context, spec ThemeSpec, title strin
 				KeepFocus().
 				Padding(Space1, SpaceTight).
 				Radius(itemRadius).
-				Cursor(ui.CursorPointer)
+				Cursor(ui.CursorPointer).
+				Transition(transitionInteractiveColors())
 			if backBtn.Hovered() {
 				backBtn.Background(t.SurfaceHover)
 			}
@@ -398,7 +488,7 @@ func (app *App) renderWhereBackHeader(c *ui.Context, spec ThemeSpec, title strin
 func (app *App) renderWhereRootMenu(c *ui.Context, spec ThemeSpec, th *threadItem) {
 	t := c.Theme()
 	m := app.msgs()
-	busy := app.worktreeMoveInFlight
+	busy := app.worktreeMoveInFlight || app.sessionCreateInFlight
 	itemRadius := NestedRadius(RadiusXL, Space1)
 	isWTMode := normalizeEnvMode(app.envMode) == "worktree"
 	checkoutValue := m.WhereCheckoutLocal()
@@ -406,6 +496,19 @@ func (app *App) renderWhereRootMenu(c *ui.Context, spec ThemeSpec, th *threadIte
 	if isWTMode {
 		checkoutValue = m.WhereCheckoutWorktree()
 		checkoutIcon = "⎇"
+	}
+
+	hostCapsule := ""
+	projectName := ""
+	projectMonogram := "S"
+	if th != nil {
+		hostCapsule = th.HostCapsule
+		projectName = th.ProjectName
+		projectMonogram = th.ProjectMonogram()
+	} else if pg := app.activeProject(); pg != nil {
+		hostCapsule = pg.HostCapsule
+		projectName = pg.Name
+		projectMonogram = pg.ProjectMonogram()
 	}
 
 	entries := app.buildWhereBranchEntries(th)
@@ -440,19 +543,20 @@ func (app *App) renderWhereRootMenu(c *ui.Context, spec ThemeSpec, th *threadIte
 				TextColor(t.TextMuted)
 
 			// 1. Host / Device row (shown when multiple hosts exist or on a remote host)
-			showHostRow := len(app.hosts) > 1 || (th.HostCapsule != "" && !strings.EqualFold(th.HostCapsule, "local"))
+			showHostRow := len(app.hosts) > 1 || (hostCapsule != "" && !strings.EqualFold(hostCapsule, "local"))
 			if showHostRow {
 				hostClickable := len(app.hosts) > 1 && !busy
 				hostRow := ui.Row(c.Key("where-row-host")).
 					Role(ui.RoleButton).
-					Label(m.WhereDeviceLabel() + " " + th.HostCapsule).
+					Label(m.WhereDeviceLabel() + " " + hostCapsule).
 					Disabled(!hostClickable).
 					Focusable().
 					FillWidth().
 					Padding(SpaceTight, Space2).
 					Gap(Space2).
 					Radius(itemRadius).
-					AlignItems(ui.Center)
+					AlignItems(ui.Center).
+					Transition(transitionInteractiveColors())
 				if hostClickable {
 					hostRow.Cursor(ui.CursorPointer)
 					if hostRow.Hovered() {
@@ -466,7 +570,7 @@ func (app *App) renderWhereRootMenu(c *ui.Context, spec ThemeSpec, th *threadIte
 					ui.Text(c, "⬡").FontSize(12).Shrink(0).TextColor(t.TextMuted)
 					ui.Text(c, m.WhereDeviceLabel()).FontSize(12).SingleLine().TextColor(t.TextMuted)
 					ui.Spacer(c)
-					ui.Text(c, th.HostCapsule).FontSize(12).SingleLine().TruncateMiddle().MinWidth(0).TextColor(t.Text)
+					ui.Text(c, hostCapsule).FontSize(12).SingleLine().TruncateMiddle().MinWidth(0).TextColor(t.Text)
 					if hostClickable {
 						ui.Text(c, "›").FontSize(13).Shrink(0).TextColor(t.TextMuted)
 					}
@@ -476,14 +580,15 @@ func (app *App) renderWhereRootMenu(c *ui.Context, spec ThemeSpec, th *threadIte
 			// 2. Project row
 			projRow := ui.Row(c.Key("where-row-project")).
 				Role(ui.RoleButton).
-				Label(m.WhereProjectLabel() + " " + th.ProjectName).
+				Label(m.WhereProjectLabel() + " " + projectName).
 				Disabled(busy).
 				Focusable().
 				FillWidth().
 				Padding(SpaceTight, Space2).
 				Gap(Space2).
 				Radius(itemRadius).
-				AlignItems(ui.Center)
+				AlignItems(ui.Center).
+				Transition(transitionInteractiveColors())
 			if !busy {
 				projRow.Cursor(ui.CursorPointer)
 				if projRow.Hovered() {
@@ -502,11 +607,11 @@ func (app *App) renderWhereRootMenu(c *ui.Context, spec ThemeSpec, th *threadIte
 					Center().
 					Shrink(0).
 					Children(func() {
-						ui.Text(c, th.ProjectMonogram()).FontSize(10).Bold().TextColor(t.Accent)
+						ui.Text(c, projectMonogram).FontSize(10).Bold().TextColor(t.Accent)
 					})
 				ui.Text(c, m.WhereProjectLabel()).FontSize(12).SingleLine().TextColor(t.TextMuted)
 				ui.Spacer(c)
-				ui.Text(c, th.ProjectName).FontSize(12).Bold().SingleLine().TruncateMiddle().MinWidth(0).TextColor(t.Text)
+				ui.Text(c, projectName).FontSize(12).Bold().SingleLine().TruncateMiddle().MinWidth(0).TextColor(t.Text)
 				ui.Text(c, "›").FontSize(13).Shrink(0).TextColor(t.TextMuted)
 			})
 
@@ -520,7 +625,8 @@ func (app *App) renderWhereRootMenu(c *ui.Context, spec ThemeSpec, th *threadIte
 				Padding(SpaceTight, Space2).
 				Gap(Space2).
 				Radius(itemRadius).
-				AlignItems(ui.Center)
+				AlignItems(ui.Center).
+				Transition(transitionInteractiveColors())
 			if !busy {
 				checkoutRow.Cursor(ui.CursorPointer)
 				if checkoutRow.Hovered() {
@@ -619,7 +725,8 @@ func (app *App) renderWhereRootMenu(c *ui.Context, spec ThemeSpec, th *threadIte
 								Padding(SpaceTight, Space2).
 								Gap(SpaceTight).
 								Radius(itemRadius).
-								AlignItems(ui.Center)
+								AlignItems(ui.Center).
+								Transition(transitionInteractiveColors())
 							if !busy {
 								row.Cursor(ui.CursorPointer)
 							}
@@ -703,6 +810,7 @@ func (app *App) renderWhereRootMenu(c *ui.Context, spec ThemeSpec, th *threadIte
 					Padding(SpaceTight, Space2).
 					Background(t.Accent.Alpha(0.14)).
 					Radius(itemRadius).
+					Transition(transitionInlineBanner()).
 					Children(func() {
 						ui.Text(c, m.WorktreeMovingStatus()).FontSize(11).Bold().TextColor(t.Accent)
 					})
@@ -718,6 +826,7 @@ func (app *App) renderWhereRootMenu(c *ui.Context, spec ThemeSpec, th *threadIte
 					Background(spec.BadgeDeletion.Alpha(0.10)).
 					Border(1, spec.BadgeDeletion.Alpha(0.75)).
 					Radius(itemRadius).
+					Transition(transitionInlineBanner()).
 					Children(func() {
 						ui.Text(c, "⚠ "+app.worktreeSwitcherErr).
 							FontSize(11).
@@ -745,7 +854,8 @@ func (app *App) renderWhereRootMenu(c *ui.Context, spec ThemeSpec, th *threadIte
 					Padding(SpaceTight, Space2).
 					Gap(SpaceTight).
 					Radius(itemRadius).
-					AlignItems(ui.Center)
+					AlignItems(ui.Center).
+					Transition(transitionInteractiveColors())
 				if !busy {
 					createRow.Cursor(ui.CursorPointer)
 					if createRow.Hovered() {
@@ -823,7 +933,8 @@ func (app *App) renderWhereCheckoutSubmenu(c *ui.Context, spec ThemeSpec, _ *thr
 					Gap(Space2).
 					Radius(itemRadius).
 					AlignItems(ui.Start).
-					Cursor(ui.CursorPointer)
+					Cursor(ui.CursorPointer).
+					Transition(transitionInteractiveColors())
 				if opt.selected {
 					row.Background(spec.Tokens.MenuSelectedBg)
 				} else if row.Hovered() {
@@ -831,6 +942,11 @@ func (app *App) renderWhereCheckoutSubmenu(c *ui.Context, spec ThemeSpec, _ *thr
 				}
 				if row.Clicked() {
 					app.setDefaultEnvModePreference(opt.mode)
+					if opt.mode == "local" {
+						app.draftCreateWorktree = false
+						app.draftWorktreeBranch = ""
+						app.draftWorktreeID = ""
+					}
 					app.showToast(m.ToastEnvModeChanged(opt.toastLbl), false)
 					app.whereSubmenu = ""
 				}
@@ -896,7 +1012,13 @@ func (app *App) renderWhereProjectSubmenu(c *ui.Context, spec ThemeSpec, th *thr
 							if qLower != "" && !strings.Contains(strings.ToLower(pg.Name), qLower) && !strings.Contains(strings.ToLower(pg.RootPath), qLower) {
 								continue
 							}
-							isCurrent := th != nil && th.ProjectID == pg.ID
+							curProjID := ""
+							if th != nil {
+								curProjID = th.ProjectID
+							} else if curPG := app.activeProject(); curPG != nil {
+								curProjID = curPG.ID
+							}
+							isCurrent := curProjID != "" && curProjID == pg.ID
 							row := ui.Row(c.Key("where-proj-"+pg.ID)).
 								Role(ui.RoleOption).
 								Label(pg.Name).
@@ -907,19 +1029,15 @@ func (app *App) renderWhereProjectSubmenu(c *ui.Context, spec ThemeSpec, th *thr
 								Gap(Space2).
 								Radius(itemRadius).
 								AlignItems(ui.Center).
-								Cursor(ui.CursorPointer)
+								Cursor(ui.CursorPointer).
+								Transition(transitionInteractiveColors())
 							if isCurrent {
 								row.Background(spec.Tokens.MenuSelectedBg)
 							} else if row.Hovered() {
 								row.Background(t.SurfaceHover)
 							}
 							if row.Clicked() {
-								app.selectedProjIdx = idx
-								if len(pg.Threads) > 0 {
-									app.selectActiveThread(pg.Threads[0])
-								} else {
-									app.createNewThread(idx)
-								}
+								app.selectProject(idx)
 								app.closeWherePopover()
 							}
 							row.Children(func() {
@@ -979,7 +1097,11 @@ func (app *App) renderWhereHostSubmenu(c *ui.Context, spec ThemeSpec, th *thread
 
 			for _, hs := range app.hosts {
 				hs := hs
-				isCurrent := th != nil && app.resolvePoolHostID(th.HostID) == hs.Host.ID
+				curHostID := app.effectiveComposerHostID()
+				if th != nil {
+					curHostID = app.resolvePoolHostID(th.HostID)
+				}
+				isCurrent := curHostID != "" && curHostID == hs.Host.ID
 				label := formatHostCapsule(hs)
 				online := hs.Host.Connected
 				row := ui.Row(c.Key("where-host-"+hs.Host.ID)).
@@ -992,7 +1114,8 @@ func (app *App) renderWhereHostSubmenu(c *ui.Context, spec ThemeSpec, th *thread
 					Padding(SpaceTight, Space2).
 					Gap(Space2).
 					Radius(itemRadius).
-					AlignItems(ui.Center)
+					AlignItems(ui.Center).
+					Transition(transitionInteractiveColors())
 				if online {
 					row.Cursor(ui.CursorPointer)
 					if isCurrent {
@@ -1004,10 +1127,7 @@ func (app *App) renderWhereHostSubmenu(c *ui.Context, spec ThemeSpec, th *thread
 				if row.Clicked() && online {
 					for idx, pg := range app.projects {
 						if app.resolvePoolHostID(pg.HostID) == hs.Host.ID {
-							app.selectedProjIdx = idx
-							if len(pg.Threads) > 0 {
-								app.selectActiveThread(pg.Threads[0])
-							}
+							app.selectProject(idx)
 							break
 						}
 					}

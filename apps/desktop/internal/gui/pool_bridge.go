@@ -203,8 +203,14 @@ func (app *App) drainPendingAsyncState() {
 	app.pendingOpenProjSucceeded = false
 	clearProjDraft := app.pendingOpenProjClearDraft
 	app.pendingOpenProjClearDraft = false
+	openProjID := app.pendingOpenProjID
+	app.pendingOpenProjID = ""
 	openProjErr := app.pendingOpenProjErr
 	app.pendingOpenProjErr = ""
+	draftSessDone := app.pendingDraftSessionDone
+	app.pendingDraftSessionDone = false
+	draftRestoreText := app.pendingDraftRestoreText
+	app.pendingDraftRestoreText = ""
 	browseDirDone := app.pendingBrowseDirDone
 	app.pendingBrowseDirDone = false
 	browseDirPath := app.pendingBrowseDirPath
@@ -278,7 +284,30 @@ func (app *App) drainPendingAsyncState() {
 		if app.settingsOpen {
 			app.settingsOpen = false
 		}
+		if openProjID != "" {
+			app.selectedProjectID = openProjID
+			app.pendingFocusProjectID = openProjID
+			if app.collapsedProjects != nil {
+				app.collapsedProjects[openProjID] = false
+			}
+			for i, pg := range app.projects {
+				if pg.ID == openProjID {
+					app.selectProject(i)
+					app.pendingFocusProjectID = ""
+					break
+				}
+			}
+		}
 		app.returnToNormalFocus(vim.CtxChat)
+	}
+	if draftSessDone {
+		app.sessionCreateInFlight = false
+		app.draftStartingHarness = ""
+		app.draftPendingPrompt = ""
+		if draftRestoreText != "" && strings.TrimSpace(app.composerDraft) == "" {
+			app.composerDraft = draftRestoreText
+			app.syncComposerFromDraft()
+		}
 	}
 	if openProjErr != "" {
 		if app.projectModalOpen {
@@ -426,6 +455,7 @@ func (app *App) drainPendingAsyncState() {
 		}
 	}
 	if activeTID != "" {
+		app.draftProjectMode = false
 		app.awaitingHandoffThreadID = activeTID
 		app.awaitingHandoffUntil = app.clockNow().Add(10 * time.Second)
 		app.rebuildFlatThreads()
@@ -457,7 +487,7 @@ func (app *App) startLocalAutoConnect() {
 	app.bgWG.Add(1)
 	go func() {
 		defer app.bgWG.Done()
-		ctx, cancel := context.WithTimeout(app.bgCtx, 8*time.Second)
+		ctx, cancel := context.WithTimeout(app.bgCtx, 15*time.Second)
 		defer cancel()
 
 		hs, err := app.pool.ConnectLocal(ctx, app.homeDir, true, nil)
@@ -796,6 +826,48 @@ func (app *App) syncFromPool() {
 	app.projects = groups
 	if len(groups) > 0 {
 		app.projectModalDismissedEmpty = false
+		if app.pendingFocusProjectID != "" {
+			for i, pg := range groups {
+				if pg.ID == app.pendingFocusProjectID {
+					app.selectedProjIdx = i
+					app.selectedProjectID = pg.ID
+					app.pendingFocusProjectID = ""
+					if len(pg.Threads) > 0 {
+						prevActiveID = pg.Threads[0].ID
+						app.draftProjectMode = false
+					} else {
+						prevActiveID = ""
+						app.draftProjectMode = true
+					}
+					break
+				}
+			}
+		}
+		if app.selectedProjectID != "" {
+			matchedProj := false
+			for i, pg := range groups {
+				if pg.ID == app.selectedProjectID {
+					app.selectedProjIdx = i
+					matchedProj = true
+					if app.draftProjectMode && len(pg.Threads) > 0 && app.awaitingHandoffThreadID == "" {
+						app.draftProjectMode = false
+					}
+					break
+				}
+			}
+			if !matchedProj {
+				app.selectedProjIdx = max(0, min(app.selectedProjIdx, len(groups)-1))
+				app.selectedProjectID = groups[app.selectedProjIdx].ID
+			}
+		} else {
+			app.selectedProjIdx = max(0, min(app.selectedProjIdx, len(groups)-1))
+			app.selectedProjectID = groups[app.selectedProjIdx].ID
+		}
+	} else {
+		app.selectedProjectID = ""
+		app.pendingFocusProjectID = ""
+		app.selectedProjIdx = 0
+		app.draftProjectMode = false
 	}
 	switchedAwaiting := false
 	if app.awaitingHandoffThreadID != "" {
@@ -814,6 +886,7 @@ func (app *App) syncFromPool() {
 		if foundAwaiting {
 			switchedAwaiting = app.awaitingHandoffThreadID != prevActiveID
 			prevActiveID = app.awaitingHandoffThreadID
+			app.draftProjectMode = false
 			app.awaitingHandoffThreadID = ""
 			app.awaitingHandoffUntil = time.Time{}
 		} else if !app.awaitingHandoffUntil.IsZero() && app.clockNow().After(app.awaitingHandoffUntil) {
@@ -1194,6 +1267,9 @@ func (app *App) activeHostID() string {
 	if th := app.activeThread(); th != nil && th.HostID != "" {
 		return app.resolvePoolHostID(th.HostID)
 	}
+	if pg := app.activeProject(); pg != nil && pg.HostID != "" {
+		return app.resolvePoolHostID(pg.HostID)
+	}
 	if len(app.hosts) > 0 {
 		return app.hosts[0].Host.ID
 	}
@@ -1433,7 +1509,7 @@ func (app *App) runPoolSubmitPrompt(th *threadItem, text string) {
 	app.bgWG.Add(1)
 	go func() {
 		defer app.bgWG.Done()
-		ctx, cancel := context.WithTimeout(app.bgCtx, 10*time.Second)
+		ctx, cancel := context.WithTimeout(app.bgCtx, 25*time.Second)
 		defer cancel()
 		var err error
 		if isSteer {
@@ -1476,7 +1552,7 @@ func (app *App) runPoolMergeWorktree(th *threadItem, strategy, commitMsg string)
 	app.bgWG.Add(1)
 	go func() {
 		defer app.bgWG.Done()
-		ctx, cancel := context.WithTimeout(app.bgCtx, 10*time.Second)
+		ctx, cancel := context.WithTimeout(app.bgCtx, 25*time.Second)
 		defer cancel()
 		err := app.pool.MergeWorktree(ctx, hostID, params)
 		if err != nil {

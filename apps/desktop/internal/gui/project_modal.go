@@ -301,7 +301,7 @@ func (app *App) submitOpenProject(rawPath string) {
 			defer app.bgWG.Done()
 			ctx, cancel := context.WithTimeout(app.bgCtx, 8*time.Second)
 			defer cancel()
-			_, err := app.pool.OpenProject(ctx, hid, targetPath, name)
+			opened, err := app.pool.OpenProject(ctx, hid, targetPath, name)
 			if err == nil {
 				app.refreshHostWorkspace(app.bgCtx, hid)
 			}
@@ -312,6 +312,7 @@ func (app *App) submitOpenProject(rawPath string) {
 			} else {
 				app.pendingOpenProjSucceeded = true
 				app.pendingOpenProjClearDraft = true
+				app.pendingOpenProjID = opened.ID
 				app.pendingOpenProjErr = ""
 			}
 			app.poolMu.Unlock()
@@ -345,6 +346,8 @@ func (app *App) submitOpenProject(rawPath string) {
 		DefaultBranch: "main",
 	}
 	app.projects = append(app.projects, pg)
+	app.selectedProjIdx = len(app.projects) - 1
+	app.selectedProjectID = pg.ID
 	app.openProjDraft = ""
 	app.openProjModalErr = ""
 	app.projectModalOpen = false
@@ -399,14 +402,10 @@ func (app *App) focusProject(pg *projectGroup) {
 	app.projectModalOpen = false
 	app.openProjModalErr = ""
 	app.settingsOpen = false
-	if len(pg.Threads) > 0 {
-		app.selectActiveThread(pg.Threads[0])
-	} else {
-		for i, item := range app.projects {
-			if item.ID == pg.ID {
-				app.createNewThread(i)
-				break
-			}
+	for i, item := range app.projects {
+		if item.ID == pg.ID {
+			app.selectProject(i)
+			break
 		}
 	}
 	app.returnToNormalFocus(vim.CtxTimeline)
@@ -435,12 +434,13 @@ func (app *App) renderOpenProjectModal(c *ui.Context, spec ThemeSpec) {
 			Modal().
 			Background(spec.Tokens.BackdropScrim).
 			Padding(Space5).
+			Transition(transitionModalBackdrop()).
 			OnClick(func() {})
 		if scrim.OverlayShortcut(0, ui.KeyEscape) && !busy {
 			app.closeOpenProjectModal(true)
 		}
 		scrim.Children(func() {
-				ui.Column(c.Key("open-project-modal-panel")).
+				panel := ui.Column(c.Key("open-project-modal-panel")).
 					Role(ui.RoleDialog).
 					Label(m.ProjectModalTitle()).
 					Width(560).
@@ -452,7 +452,8 @@ func (app *App) renderOpenProjectModal(c *ui.Context, spec ThemeSpec) {
 					Border(1, spec.Tokens.HairlineBorder).
 					Radius(RadiusCard).
 					Shadow(0, 14, 36, 0, spec.Tokens.ModalShadow).
-					OnClick(func() {}).
+					OnClick(func() {})
+				animateModalPanelEnter(c, panel).
 					Children(func() {
 						// Tier 1: Modal Header with explicit close button (×)
 						ui.Row(c).FillWidth().AlignItems(ui.Start).Gap(12).Children(func() {
@@ -472,7 +473,8 @@ func (app *App) renderOpenProjectModal(c *ui.Context, spec ThemeSpec) {
 								MinHeight(32).
 								Disabled(busy).
 								TextColor(t.TextMuted).
-								Padding(4, 8)
+								Padding(4, 8).
+								Transition(transitionInteractiveColors())
 							if closeBtn.Hovered() {
 								closeBtn.Background(t.SurfaceHover).TextColor(t.Text)
 							}
@@ -509,7 +511,8 @@ func (app *App) renderOpenProjectModal(c *ui.Context, spec ThemeSpec) {
 													Role(ui.RoleRadio).
 													Checked(selected).
 													Disabled(busy).
-													Padding(3, 10)
+													Padding(3, 10).
+													Transition(transitionInteractiveColors())
 												if selected {
 													btn.Background(t.SurfaceHover).Border(1, t.Accent).TextColor(t.Text)
 												}
@@ -590,7 +593,8 @@ func (app *App) renderOpenProjectModal(c *ui.Context, spec ThemeSpec) {
 													Gap(8).
 													Padding(7, 10).
 													Radius(6).
-													Cursor(ui.CursorPointer)
+													Cursor(ui.CursorPointer).
+													Transition(transitionInteractiveColors())
 												if row.Hovered() {
 													row.Background(t.SurfaceHover)
 												}
@@ -671,6 +675,7 @@ func (app *App) renderOpenProjectModal(c *ui.Context, spec ThemeSpec) {
 									Background(spec.BadgeDeletion.Alpha(0.10)).
 									Border(1, spec.BadgeDeletion.Alpha(0.60)).
 									Radius(8).
+									Transition(transitionInlineBanner()).
 									Children(func() {
 										ui.Text(c, "⚠ "+app.openProjModalErr).
 											FontSize(12).

@@ -159,6 +159,82 @@ func (app *App) renderChatHeader(c *ui.Context, spec ThemeSpec) {
 							Radius(pillRadius)
 					}
 				})
+			} else if pg := app.activeProject(); pg != nil {
+				ui.Row(c).Grow(1).MinWidth(0).AlignItems(ui.Center).Gap(SpaceTight).Children(func() {
+					if !compactCenter {
+						ui.Text(c, pg.Name+" /").FontSize(13).SingleLine().TextColor(t.TextMuted)
+					}
+					draftTitle := m.HeaderDraftThread()
+					if compactCenter {
+						draftTitle = pg.Name
+					}
+					ui.Text(c, draftTitle).
+						FontSize(13).
+						Bold().
+						SingleLine().
+						TruncateMiddle().
+						MinWidth(0).
+						TextColor(t.Text).
+						Grow(1)
+					if !narrowCenter && pg.HostCapsule != "" {
+						ui.Text(c, "["+pg.HostCapsule+"]").
+							FontSize(11).
+							SingleLine().
+							TextColor(t.Accent).
+							Background(t.Accent.Alpha(0.14)).
+							Padding(SpaceHair, SpaceTight).
+							Radius(pillRadius)
+					}
+					if hs, ok := app.activeHostState(); ok {
+						if statusPill, pillCol, clickable := app.hostBannerBadge(spec, hs); statusPill != "" {
+							if clickable && app.pool != nil {
+								if ui.Button(c.Key("btn-header-reconnect"), statusPill).
+									KeepFocus().
+									TextColor(pillCol).
+									Background(pillCol.Alpha(0.14)).
+									Padding(SpaceHair, SpaceTight).
+									Radius(pillRadius).
+									Clicked() {
+									hid := hs.Host.ID
+									app.bgWG.Add(1)
+									go func() {
+										defer app.bgWG.Done()
+										ctx, cancel := context.WithTimeout(app.bgCtx, 15*time.Second)
+										defer cancel()
+										if err := app.pool.ConnectHost(ctx, hid); err != nil {
+											app.enqueueActionError(err)
+										} else {
+											app.refreshHostWorkspace(app.bgCtx, hid)
+										}
+										app.poolDirty.Store(true)
+										app.invalidateUI()
+									}()
+								}
+							} else {
+								ui.Text(c, statusPill).
+									Key("header-sync-pill").
+									Role(ui.RoleStatus).
+									FontSize(11).
+									Bold().
+									SingleLine().
+									TextColor(pillCol).
+									Background(pillCol.Alpha(0.14)).
+									Padding(SpaceHair, SpaceTight).
+									Radius(pillRadius)
+							}
+						}
+					} else if app.pool != nil && !app.usingLivePool && app.localConnectErr != "" {
+						ui.Text(c, m.RemoteOfflineFallback()).
+							Key("header-offline-pill").
+							Role(ui.RoleStatus).
+							FontSize(11).
+							SingleLine().
+							TextColor(spec.Tokens.StatusApproval).
+							Background(spec.Tokens.StatusApproval.Alpha(0.14)).
+							Padding(SpaceHair, SpaceTight).
+							Radius(pillRadius)
+					}
+				})
 			} else {
 				ui.Spacer(c)
 			}
@@ -180,7 +256,7 @@ func (app *App) renderChatHeader(c *ui.Context, spec ThemeSpec) {
 				app.renderCommitPopover(c, spec, commitBtn, th)
 			}
 
-			if th != nil {
+			if th != nil || app.activeProject() != nil {
 				editorName := app.EditorDisplayName()
 				editorLabel := m.HeaderOpenEditor(editorName)
 				if ui.Button(c.Key("btn-open-editor"), editorName).
@@ -235,7 +311,8 @@ func (app *App) renderCommitPopover(c *ui.Context, spec ThemeSpec, anchor ui.Ele
 						Disabled(app.mergeInFlight).
 						KeepFocus().
 						Padding(4, 8).
-						Grow(1)
+						Grow(1).
+						Transition(transitionInteractiveColors())
 					if app.commitStrategy == "squash" {
 						squashBtn.Background(t.SurfaceHover).Border(1, t.Accent)
 					}
@@ -249,7 +326,8 @@ func (app *App) renderCommitPopover(c *ui.Context, spec ThemeSpec, anchor ui.Ele
 						Disabled(app.mergeInFlight).
 						KeepFocus().
 						Padding(4, 8).
-						Grow(1)
+						Grow(1).
+						Transition(transitionInteractiveColors())
 					if app.commitStrategy == "rebase_ff" {
 						rebaseBtn.Background(t.SurfaceHover).Border(1, t.Accent)
 					}
@@ -365,6 +443,7 @@ func (app *App) renderCommitPopover(c *ui.Context, spec ThemeSpec, anchor ui.Ele
 				})
 			})
 	})
+	pop.Transition(transitionPopover())
 	if pop.Dismissed() && app.vim.Mode() != vim.ModeNormal {
 		app.returnToNormalFocus(vim.CtxChat)
 	}
@@ -515,9 +594,58 @@ func (app *App) renderChatPane(c *ui.Context, spec ThemeSpec) {
 				app.renderTimelineMessage(c, spec, th, i, msgs[i])
 			}).TrackScroll(&app.timelineScroll).Role(ui.RoleLog).Grow(1).FillHeight().Padding(18, 24).Gap(Space4).Children(func() {
 				if len(msgs) == 0 {
-					ui.Text(c, m.TimelineEmptyHint(app.vim.InsertHintKey())).
-						TextColor(t.TextMuted).
-						Margin(ui.Auto)
+					if th == nil && app.sessionCreateInFlight {
+						startHarness := app.draftStartingHarness
+						if startHarness == "" {
+							startHarness = app.effectiveComposerHarness()
+						}
+						ui.Column(c.Key("draft-starting-preview")).FillWidth().MaxWidth(760).Margin(ui.Auto).Gap(Space3).Children(func() {
+							if strings.TrimSpace(app.draftPendingPrompt) != "" {
+								ui.Row(c).FillWidth().Children(func() {
+									ui.Spacer(c)
+									ui.Column(c).
+										Padding(10, 14).
+										Gap(6).
+										Radius(14).
+										MaxWidth(560).
+										Background(t.Surface).
+										Border(1, t.Border).
+										Children(func() {
+											ui.Text(c, app.draftPendingPrompt).Selectable()
+											ui.Text(c, m.OptimisticPending()).Role(ui.RoleStatus).FontSize(11).TextColor(t.TextMuted)
+										})
+								})
+							}
+							ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(SpaceTight).Children(func() {
+								ui.Text(c, m.ComposerStartingSession(string(startHarness))).
+									Role(ui.RoleStatus).
+									FontSize(12).
+									Bold().
+									TextColor(t.Accent).
+									Background(t.Accent.Alpha(0.14)).
+									Padding(4, 10).
+									Radius(RadiusPill)
+							})
+						})
+					} else if th == nil {
+						if pg := app.activeProject(); pg != nil {
+							defaultBr := strings.TrimSpace(pg.DefaultBranch)
+							if defaultBr == "" {
+								defaultBr = "main"
+							}
+							ui.Text(c, m.TimelineDraftReadyHint(pg.Name, defaultBr, string(app.effectiveComposerHarness()), app.vim.InsertHintKey())).
+								TextColor(t.TextMuted).
+								Margin(ui.Auto)
+						} else {
+							ui.Text(c, m.TimelineEmptyHint(app.vim.InsertHintKey())).
+								TextColor(t.TextMuted).
+								Margin(ui.Auto)
+						}
+					} else {
+						ui.Text(c, m.TimelineEmptyHint(app.vim.InsertHintKey())).
+							TextColor(t.TextMuted).
+							Margin(ui.Auto)
+					}
 				}
 			})
 			if app.syncFocusToViewport && len(msgs) > 0 {
@@ -609,6 +737,7 @@ func (app *App) renderTimelineSearchBar(c *ui.Context, spec ThemeSpec) {
 		Background(spec.ComposerBg).
 		Border(1, borderCol).
 		Radius(8).
+		Transition(transitionInlineBanner()).
 		Children(func() {
 			ui.Text(c, prefix).
 				FontSize(13).
@@ -663,8 +792,7 @@ func (app *App) renderTimelineSearchBar(c *ui.Context, spec ThemeSpec) {
 			if strings.TrimSpace(activeQuery) != "" {
 				if len(matches) > 0 {
 					cur := max(0, min(app.timelineSearchMatchIdx, len(matches)-1)) + 1
-					ui.Text(c, m.TimelineSearchMatches(cur, len(matches))).
-						Key("timeline-search-count").
+					ui.Text(c.Key("timeline-search-count"), m.TimelineSearchMatches(cur, len(matches))).
 						Role(ui.RoleStatus).
 						FontSize(11).
 						Bold().
@@ -672,7 +800,8 @@ func (app *App) renderTimelineSearchBar(c *ui.Context, spec ThemeSpec) {
 						TextColor(t.Accent).
 						Background(t.Accent.Alpha(0.14)).
 						Padding(2, 6).
-						Radius(4)
+						Radius(4).
+						ContentTransition(contentTransitionNumeric())
 				} else {
 					ui.Text(c, m.TimelineSearchNoMatch()).
 						Key("timeline-search-nomatch").
@@ -833,12 +962,13 @@ func (app *App) renderTimelineMessage(c *ui.Context, spec ThemeSpec, th *threadI
 						TextColor(t.TextMuted)
 				})
 				if msg.ThoughtOpen && msg.ThoughtText != "" {
-					ui.Text(c, msg.ThoughtText).
+					ui.Text(c.Key(fmt.Sprintf("thought-body-%d", msg.ID)), msg.ThoughtText).
 						FontSize(12).
 						TextColor(t.TextMuted).
 						Padding(6, 10).
 						BorderWidth(0, 0, 0, 2).
-						BorderColor(t.Border)
+						BorderColor(t.Border).
+						Transition(transitionDisclosureBody())
 				}
 			}
 
@@ -918,51 +1048,57 @@ func (app *App) renderTimelineMessage(c *ui.Context, spec ThemeSpec, th *threadI
 				}
 
 				if expanded {
-					if len(msg.WorkLogEntries) > 0 {
-						ui.Column(c).FillWidth().Gap(Space1).Children(func() {
-							for wi, wl := range msg.WorkLogEntries {
-								if strings.EqualFold(wl.Kind, "subagent") {
-									ui.Row(c.Key(fmt.Sprintf("wl-item-%d-%d", msg.ID, wi))).
-										FillWidth().
-										Padding(Space1, Space2).
-										Gap(SpaceTight).
-										AlignItems(ui.Center).
-										Background(spec.Tokens.StatusPlan.Alpha(0.12)).
-										Border(1, spec.Tokens.StatusPlan.Alpha(0.30)).
-										Radius(NestedRadius(RadiusCard, Space2)).
-										Children(func() {
-											ui.Text(c, "🤖 "+m.TimelineSubagentBadge()).FontSize(10).Bold().TextColor(spec.Tokens.StatusPlan)
-											ui.Text(c, wl.Title).FontSize(11).TextColor(t.Text).Grow(1).SingleLine()
-										})
-									continue
-								}
-								fileSummary := ""
-								if len(wl.FilePaths) > 0 {
-									fileSummary = filepath.Base(wl.FilePaths[0])
-								}
-								ui.Row(c.Key(fmt.Sprintf("wl-item-%d-%d", msg.ID, wi))).
-									FillWidth().
-									Padding(3, Space2).
-									Gap(SpaceTight).
-									Background(spec.Tokens.TrayBg).
-									Radius(RadiusSM).
-									Children(func() {
-										ui.Text(c, "["+wl.Kind+"]").FontSize(10).Bold().TextColor(t.Accent)
-										ui.Text(c, wl.Title).FontSize(11).TextColor(t.TextMuted).Grow(1).SingleLine()
-										if fileSummary != "" {
-											ui.Text(c, fileSummary).FontSize(11).TextColor(t.TextMuted)
+					ui.Column(c.Key(fmt.Sprintf("tools-body-%d", msg.ID))).
+						FillWidth().
+						Gap(Space2).
+						Transition(transitionDisclosureBody()).
+						Children(func() {
+							if len(msg.WorkLogEntries) > 0 {
+								ui.Column(c).FillWidth().Gap(Space1).Children(func() {
+									for wi, wl := range msg.WorkLogEntries {
+										if strings.EqualFold(wl.Kind, "subagent") {
+											ui.Row(c.Key(fmt.Sprintf("wl-item-%d-%d", msg.ID, wi))).
+												FillWidth().
+												Padding(Space1, Space2).
+												Gap(SpaceTight).
+												AlignItems(ui.Center).
+												Background(spec.Tokens.StatusPlan.Alpha(0.12)).
+												Border(1, spec.Tokens.StatusPlan.Alpha(0.30)).
+												Radius(NestedRadius(RadiusCard, Space2)).
+												Children(func() {
+													ui.Text(c, "🤖 "+m.TimelineSubagentBadge()).FontSize(10).Bold().TextColor(spec.Tokens.StatusPlan)
+													ui.Text(c, wl.Title).FontSize(11).TextColor(t.Text).Grow(1).SingleLine()
+												})
+											continue
 										}
-									})
+										fileSummary := ""
+										if len(wl.FilePaths) > 0 {
+											fileSummary = filepath.Base(wl.FilePaths[0])
+										}
+										ui.Row(c.Key(fmt.Sprintf("wl-item-%d-%d", msg.ID, wi))).
+											FillWidth().
+											Padding(3, Space2).
+											Gap(SpaceTight).
+											Background(spec.Tokens.TrayBg).
+											Radius(RadiusSM).
+											Children(func() {
+												ui.Text(c, "["+wl.Kind+"]").FontSize(10).Bold().TextColor(t.Accent)
+												ui.Text(c, wl.Title).FontSize(11).TextColor(t.TextMuted).Grow(1).SingleLine()
+												if fileSummary != "" {
+													ui.Text(c, fileSummary).FontSize(11).TextColor(t.TextMuted)
+												}
+											})
+									}
+								})
+							}
+							if len(msg.ToolCalls) > 0 {
+								ui.Column(c).FillWidth().Gap(Space1).Children(func() {
+									for ti, tc := range msg.ToolCalls {
+										app.renderToolCallCard(c, spec, msg.ID, ti, tc)
+									}
+								})
 							}
 						})
-					}
-					if len(msg.ToolCalls) > 0 {
-						ui.Column(c).FillWidth().Gap(Space1).Children(func() {
-							for ti, tc := range msg.ToolCalls {
-								app.renderToolCallCard(c, spec, msg.ID, ti, tc)
-							}
-						})
-					}
 				} else if !app.hasToolsExplicitToggle(msg) && len(msg.ToolCalls) > 0 {
 					// Keep actively running tool calls visible live while historical/done tools remain folded
 					var activeCalls []struct {
@@ -1184,6 +1320,7 @@ func (app *App) renderPlanTray(c *ui.Context, spec ThemeSpec, th *threadItem, ma
 		Radius(RadiusXL).
 		Background(spec.Tokens.TrayBg).
 		Border(1, spec.Tokens.HairlineBorder).
+		Transition(transitionInlineTray()).
 		Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(Space2).Children(func() {
 				toggle := ui.Row(c.Key("plan-tray-toggle")).
@@ -1236,47 +1373,51 @@ func (app *App) renderPlanTray(c *ui.Context, spec ThemeSpec, th *threadItem, ma
 					start = max(0, min(activeIdx-1, total-3))
 					end = min(total, start+3)
 				}
-				ui.Column(c).FillWidth().Gap(Space1).Children(func() {
-					if start > 0 {
-						if ui.Button(c.Key("plan-tray-earlier"), m.PlanTrayEarlier(start)).
-							KeepFocus().
-							Padding(SpaceHair, Space2).
-							Clicked() {
-							app.planTrayShowAll = true
+				ui.Column(c.Key("plan-tray-steps")).
+					FillWidth().
+					Gap(Space1).
+					Transition(transitionDisclosureBody()).
+					Children(func() {
+						if start > 0 {
+							if ui.Button(c.Key("plan-tray-earlier"), m.PlanTrayEarlier(start)).
+								KeepFocus().
+								Padding(SpaceHair, Space2).
+								Clicked() {
+								app.planTrayShowAll = true
+							}
 						}
-					}
-					for i := start; i < end; i++ {
-						st := app.planSteps[i]
-						glyph, col := planStepGlyphAndColor(spec, st.Status, threadRunning)
-						ui.Row(c.Key(fmt.Sprintf("plan-tray-step-%d", i))).
-							FillWidth().
-							Gap(Space2).
-							AlignItems(ui.Center).
-							Children(func() {
-								ui.Text(c, glyph).FontSize(11).Bold().TextColor(col)
-								title := ui.Text(c, st.Title).
-									FontSize(12).
-									SingleLine().
-									TruncateMiddle().
-									MinWidth(0).
-									Grow(1)
-								if st.Status == "skipped" || st.Status == "done" {
-									title.TextColor(t.TextMuted)
-								}
-								if st.Status == "skipped" {
-									title.Strikethrough()
-								}
-							})
-					}
-					if end < total {
-						if ui.Button(c.Key("plan-tray-later"), m.PlanTrayLater(total-end)).
-							KeepFocus().
-							Padding(SpaceHair, Space2).
-							Clicked() {
-							app.planTrayShowAll = true
+						for i := start; i < end; i++ {
+							st := app.planSteps[i]
+							glyph, col := planStepGlyphAndColor(spec, st.Status, threadRunning)
+							ui.Row(c.Key(fmt.Sprintf("plan-tray-step-%d", i))).
+								FillWidth().
+								Gap(Space2).
+								AlignItems(ui.Center).
+								Children(func() {
+									ui.Text(c, glyph).FontSize(11).Bold().TextColor(col)
+									title := ui.Text(c, st.Title).
+										FontSize(12).
+										SingleLine().
+										TruncateMiddle().
+										MinWidth(0).
+										Grow(1)
+									if st.Status == "skipped" || st.Status == "done" {
+										title.TextColor(t.TextMuted)
+									}
+									if st.Status == "skipped" {
+										title.Strikethrough()
+									}
+								})
 						}
-					}
-				})
+						if end < total {
+							if ui.Button(c.Key("plan-tray-later"), m.PlanTrayLater(total-end)).
+								KeepFocus().
+								Padding(SpaceHair, Space2).
+								Clicked() {
+								app.planTrayShowAll = true
+							}
+						}
+					})
 			}
 		})
 }
@@ -1298,6 +1439,7 @@ func (app *App) renderQueueTray(c *ui.Context, spec ThemeSpec, th *threadItem, m
 		Radius(RadiusXL).
 		Background(spec.Tokens.TrayBg).
 		Border(1, spec.Tokens.HairlineBorder).
+		Transition(transitionInlineTray()).
 		Children(func() {
 			ui.Text(c, m.QueueTrayTitle(len(th.QueuedTurns))).
 				FontSize(11).
@@ -1361,6 +1503,7 @@ func (app *App) renderSessionErrorCard(c *ui.Context, spec ThemeSpec, th *thread
 		Background(spec.Tokens.StatusFailed.Alpha(0.10)).
 		Border(1, spec.Tokens.StatusFailed.Alpha(0.65)).
 		Radius(RadiusXL).
+		Transition(transitionInlineTray()).
 		Children(func() {
 			ui.Text(c, "✕ "+m.SessionErrorTitle()).
 				FontSize(12).
@@ -1431,6 +1574,7 @@ func (app *App) renderApprovalBanner(c *ui.Context, spec ThemeSpec, th *threadIt
 		Radius(RadiusXL).
 		Background(boundaryCol.Alpha(0.12)).
 		Border(borderW, borderCol).
+		Transition(transitionInlineTray()).
 		Children(func() {
 			ui.Column(c).FillWidth().Gap(Space1).Children(func() {
 				ui.Row(c).FillWidth().Gap(Space2).AlignItems(ui.Center).Wrap().Children(func() {
@@ -1593,7 +1737,8 @@ func (app *App) renderFloatingComposer(c *ui.Context, spec ThemeSpec, th *thread
 		Radius(RadiusComposer).
 		Background(spec.ComposerBg).
 		Border(1, spec.Tokens.HairlineBorder).
-		Shadow(0, 8, 24, 0, spec.Tokens.ComposerShadow)
+		Shadow(0, 8, 24, 0, spec.Tokens.ComposerShadow).
+		Transition(transitionInteractiveColors())
 
 	if inComposer {
 		switch {
@@ -1668,6 +1813,7 @@ func (app *App) renderFloatingComposer(c *ui.Context, spec ThemeSpec, th *thread
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Wrap().Gap(SpaceTight).Children(func() {
 			syncing := app.isActiveHostSyncing()
 			running := app.isThreadRunning(th)
+			starting := app.sessionCreateInFlight
 			hasDraft := strings.TrimSpace(app.composerDraft) != ""
 
 			ui.Row(c).AlignItems(ui.Center).Gap(SpaceTight).Wrap().MaxWidthPercent(100).Children(func() {
@@ -1809,15 +1955,21 @@ func (app *App) renderFloatingComposer(c *ui.Context, spec ThemeSpec, th *thread
 						}
 					}
 				} else {
-					sendBtn := ui.PrimaryButton(c.Key("btn-send-turn"), m.ComposerSend()+" ↵").
+					sendLbl := m.ComposerSend() + " ↵"
+					if starting {
+						sendLbl = m.ComposerStartingSession(string(app.effectiveComposerHarness()))
+					}
+					sendBtn := ui.PrimaryButton(c.Key("btn-send-turn"), sendLbl).
 						KeepFocus().
-						Disabled(!hasDraft || syncing).
+						Disabled(!hasDraft || syncing || starting).
 						Padding(5, 14).
 						Radius(RadiusMD)
 					if syncing {
 						sendBtn.Tooltip(m.TooltipSyncingBlocked())
+					} else if starting {
+						sendBtn.Tooltip(m.ComposerStartingSession(string(app.effectiveComposerHarness())))
 					}
-					if sendBtn.Clicked() && hasDraft && !syncing {
+					if sendBtn.Clicked() && hasDraft && !syncing && !starting {
 						_ = reg.Execute(vim.ActionComposerSubmit, nil)
 					}
 				}
@@ -1828,7 +1980,7 @@ func (app *App) renderFloatingComposer(c *ui.Context, spec ThemeSpec, th *thread
 // renderComposerFooter renders Zeron's quiet single-row footer bar beneath the composer pill:
 // Left: [Access + Plan] [Host › Project › Branch (Place)] [optional shared warning] | Right: [Provider · Model · Effort]
 func (app *App) renderComposerFooter(c *ui.Context, spec ThemeSpec, th *threadItem) {
-	if th == nil {
+	if th == nil && app.activeProject() == nil {
 		return
 	}
 	winW, _ := c.Size()

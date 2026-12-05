@@ -655,5 +655,18 @@
   "whereBranchNoneHint": "此项目中未找到分支或工作树。",
   "whereCreateNamedWorktree": "创建工作树 “{branch}”",
   "whereCreateAutoWorktree": "新建隔离工作树",
-  "whereBack": "返回"
+  "whereBack": "返回",
+  "sidebarProjectsSection": "已打开项目 ({count})",
+  "sidebarProjectEmptyThreads": "暂无会话",
+  "sidebarProjectWorktrees": "{count, plural, other {# 个工作树}}",
+  "sidebarProjectReadyHint": "在下方直接输入即可开始新会话，或点击「新建会话」。",
+  "composerChooseHarnessTooltip": "选择新会话使用的 Harness 引擎",
+  "harnessChooserTitle": "选择会话 Harness 引擎",
+  "harnessChooserSubtitle": "选择启动新会话时要使用的编码代理引擎。",
+  "harnessStatusSelected": "已选",
+  "toastHarnessSelected": "已选择引擎：{harness}。",
+  "composerStartingSession": "正在启动 {harness} 会话…",
+  "timelineDraftReadyHint": "已在 {project}（{branch}）就绪 · 当前引擎 {harness}。按 {insertKey} 或在下方输入即可开始。",
+  "composerNoProjectErr": "请先打开一个项目再发送消息。",
+  "headerDraftThread": "新会话"
 }

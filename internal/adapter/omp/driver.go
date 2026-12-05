@@ -199,13 +199,21 @@ func validateAccessMode(mode protocol.AccessMode) error {
 	}
 }
 
-func approvalFlagForMode(mode protocol.AccessMode) string {
-	if mode == protocol.AccessPlan {
-		return "plan"
+func approvalFlagForMode(_ protocol.AccessMode) string {
+	// Real `omp` only accepts `--approval-mode` values: always-ask, always-ask-cached, write, yolo.
+	// Using `always-ask` for all modes routes every mutating tool request through the
+	// `extension_ui_request` bridge so `evaluateAccessPolicy` enforces AccessAsk, AccessAutoEdit,
+	// AccessFullAuto, and AccessPlan uniformly in-adapter without process restarts.
+	return "always-ask"
+}
+
+func isValidOMPApprovalFlag(v string) bool {
+	switch strings.TrimSpace(v) {
+	case "always-ask", "always-ask-cached", "write", "yolo":
+		return true
+	default:
+		return false
 	}
-	// Starting non-plan modes with `default` allows zero-restart runtime switching
-	// among AccessAsk, AccessAutoEdit, and AccessFullAuto inside the adapter.
-	return "default"
 }
 
 func buildOMPRPCArgs(worktreePath string, mode protocol.AccessMode, resumeToken string) ([]string, error) {
@@ -227,8 +235,8 @@ func buildOMPRPCArgs(worktreePath string, mode protocol.AccessMode, resumeToken 
 }
 
 func validateOMPArgs(args []string) error {
-	for _, arg := range args {
-		trimmed := strings.TrimSpace(arg)
+	for i := 0; i < len(args); i++ {
+		trimmed := strings.TrimSpace(args[i])
 		if trimmed == "--no-ui" || strings.HasPrefix(trimmed, "--no-ui=") {
 			return protocol.NewRPCError(
 				protocol.CodePolicyViolation,
@@ -236,6 +244,30 @@ func validateOMPArgs(args []string) error {
 				"omp invocation must never include --no-ui; approvals require the headless RPC UI bridge",
 				map[string]any{"arg": trimmed},
 			)
+		}
+		if trimmed == "--approval-mode" {
+			val := ""
+			if i+1 < len(args) {
+				val = args[i+1]
+				i++
+			}
+			if !isValidOMPApprovalFlag(val) {
+				return protocol.NewRPCError(
+					protocol.CodeInvalidParams,
+					protocol.ErrInvalidParams,
+					fmt.Sprintf("invalid omp --approval-mode value %q; expected one of always-ask, always-ask-cached, write, yolo", val),
+					map[string]any{"approval_mode": val},
+				)
+			}
+		} else if val, ok := strings.CutPrefix(trimmed, "--approval-mode="); ok {
+			if !isValidOMPApprovalFlag(val) {
+				return protocol.NewRPCError(
+					protocol.CodeInvalidParams,
+					protocol.ErrInvalidParams,
+					fmt.Sprintf("invalid omp --approval-mode value %q; expected one of always-ask, always-ask-cached, write, yolo", val),
+					map[string]any{"approval_mode": val},
+				)
+			}
 		}
 	}
 	return nil

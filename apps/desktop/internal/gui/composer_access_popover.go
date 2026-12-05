@@ -18,6 +18,9 @@ func (app *App) effectiveBaseAccess(th *threadItem) protocol.AccessMode {
 			return prev
 		}
 	}
+	if th == nil && app.draftAccessMode != "" && app.draftAccessMode != protocol.AccessPlan {
+		return app.draftAccessMode
+	}
 	if app.defaultBaseAccess != "" && app.defaultBaseAccess != protocol.AccessPlan {
 		return app.defaultBaseAccess
 	}
@@ -43,7 +46,11 @@ func (app *App) openAccessPopover() {
 		return
 	}
 	th := app.activeThread()
-	if th == nil {
+	if th == nil && app.activeProject() == nil {
+		return
+	}
+	if app.sessionCreateInFlight {
+		app.showToast(app.msgs().ComposerStartingSession(string(app.effectiveComposerHarness())), false)
 		return
 	}
 	if app.isActiveHostSyncing() {
@@ -69,7 +76,23 @@ func (app *App) closeAccessPopover() {
 }
 
 func (app *App) applySessionAccessMode(th *threadItem, mode protocol.AccessMode) {
-	if th == nil || mode == "" {
+	if mode == "" || app.sessionCreateInFlight {
+		return
+	}
+	if th == nil {
+		if app.activeProject() == nil {
+			return
+		}
+		if app.isActiveHostSyncing() {
+			app.showToastError(app.msgs().TooltipSyncingBlocked())
+			return
+		}
+		if mode != protocol.AccessPlan {
+			app.rememberBaseAccess(nil, mode)
+		} else if cur := app.effectiveDraftAccessMode(); cur != "" && cur != protocol.AccessPlan {
+			app.rememberBaseAccess(nil, cur)
+		}
+		app.draftAccessMode = mode
 		return
 	}
 	m := app.msgs()
@@ -107,7 +130,7 @@ func (app *App) applySessionAccessMode(th *threadItem, mode protocol.AccessMode)
 }
 
 func (app *App) setSessionPlanMode(th *threadItem, on bool) {
-	if th == nil {
+	if th == nil && app.activeProject() == nil {
 		return
 	}
 	if on {
@@ -133,14 +156,20 @@ func accessGlyphAndTitle(m interface {
 }
 
 func (app *App) renderAccessChipAndPopover(c *ui.Context, spec ThemeSpec, th *threadItem, compact bool) {
-	if th == nil {
+	if th == nil && app.activeProject() == nil {
 		return
 	}
 	t := c.Theme()
 	m := app.msgs()
 	syncing := app.isActiveHostSyncing()
+	starting := app.sessionCreateInFlight
+	disabled := syncing || starting
 	baseMode := app.effectiveBaseAccess(th)
-	planOn := th.AccessMode == protocol.AccessPlan
+	curAccess := app.effectiveDraftAccessMode()
+	if th != nil {
+		curAccess = th.AccessMode
+	}
+	planOn := curAccess == protocol.AccessPlan
 	glyph, title := accessGlyphAndTitle(m, baseMode)
 
 	chipLabel := title
@@ -150,6 +179,8 @@ func (app *App) renderAccessChipAndPopover(c *ui.Context, spec ThemeSpec, th *th
 	chipTip := m.ComposerAccessLabel() + ": " + chipLabel
 	if syncing {
 		chipTip = m.TooltipSyncingBlocked()
+	} else if starting {
+		chipTip = m.ComposerStartingSession(string(app.effectiveComposerHarness()))
 	}
 
 	padH := Space2
@@ -162,22 +193,23 @@ func (app *App) renderAccessChipAndPopover(c *ui.Context, spec ThemeSpec, th *th
 		Label(chipLabel).
 		Tooltip(chipTip).
 		KeepFocus().
-		Disabled(syncing).
+		Disabled(disabled).
 		Height(26).
 		Padding(0, padH).
 		Gap(Space1).
 		Radius(RadiusLG).
-		AlignItems(ui.Center)
-	if !syncing {
+		AlignItems(ui.Center).
+		Transition(transitionInteractiveColors())
+	if !disabled {
 		trigger.Cursor(ui.CursorPointer)
 	}
-	if app.accessPopoverOpen || (trigger.Hovered() && !syncing) {
+	if app.accessPopoverOpen || (trigger.Hovered() && !disabled) {
 		trigger.Background(t.SurfaceHover)
 	}
 
 	iconCol := t.TextMuted
 	textCol := t.TextMuted
-	if !syncing {
+	if !disabled {
 		if planOn {
 			iconCol = t.Accent
 		}
@@ -206,7 +238,7 @@ func (app *App) renderAccessChipAndPopover(c *ui.Context, spec ThemeSpec, th *th
 		ui.Text(c, "▾").FontSize(10).SingleLine().Shrink(0).TextColor(t.TextMuted)
 	})
 
-	if trigger.Clicked() && !syncing {
+	if trigger.Clicked() && !disabled {
 		app.openAccessPopover()
 	}
 
@@ -274,7 +306,8 @@ func (app *App) renderAccessChipAndPopover(c *ui.Context, spec ThemeSpec, th *th
 						Gap(Space2).
 						Radius(itemRadius).
 						AlignItems(ui.Start).
-						Cursor(ui.CursorPointer)
+						Cursor(ui.CursorPointer).
+						Transition(transitionInteractiveColors())
 					if selected {
 						row.Background(spec.Tokens.MenuSelectedBg)
 					} else if row.Hovered() {
@@ -310,7 +343,8 @@ func (app *App) renderAccessChipAndPopover(c *ui.Context, spec ThemeSpec, th *th
 					Gap(Space2).
 					Radius(itemRadius).
 					AlignItems(ui.Center).
-					Cursor(ui.CursorPointer)
+					Cursor(ui.CursorPointer).
+					Transition(transitionInteractiveColors())
 				if planRow.Hovered() {
 					planRow.Background(t.SurfaceHover)
 				}
@@ -338,6 +372,9 @@ func (app *App) renderAccessChipAndPopover(c *ui.Context, spec ThemeSpec, th *th
 			})
 	})
 
+	if pop.Valid() {
+		pop.Transition(transitionPopover())
+	}
 	if pop.Dismissed() {
 		app.returnToNormalFocus(vim.CtxChat)
 	}

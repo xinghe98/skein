@@ -51,6 +51,7 @@ const (
 type Options struct {
 	Window           *mygo.Window
 	Headless         bool
+	EnableMotion     bool
 	InitialLocale    string
 	Pool             *client.Pool
 	ConfigMgr        *config.Manager
@@ -68,8 +69,9 @@ type pendingPlanResult struct {
 
 // App holds thin presentation state for the T3 Code desktop shell.
 type App struct {
-	win      *mygo.Window
-	headless bool
+	win           *mygo.Window
+	headless      bool
+	motionEnabled bool
 
 	// Config, home dir, and live client pool integration
 	configMgr        *config.Manager
@@ -110,7 +112,11 @@ type App struct {
 	pendingOpenProjDone       bool
 	pendingOpenProjSucceeded  bool
 	pendingOpenProjClearDraft bool
+	pendingOpenProjID         string
+	pendingFocusProjectID     string
 	pendingOpenProjErr        string
+	pendingDraftSessionDone   bool
+	pendingDraftRestoreText   string
 	pendingBrowseDirDone      bool
 	pendingBrowseDirPath      string
 	pendingBrowseDirErr       error
@@ -172,6 +178,16 @@ type App struct {
 	starredModels               map[string]bool
 	starredOrder                []string
 	preferredHarness            protocol.HarnessKind
+	draftAccessMode             protocol.AccessMode
+	draftProjectMode            bool
+	sessionCreateInFlight       bool
+	draftStartingHarness        protocol.HarnessKind
+	draftPendingPrompt          string
+	draftModel                  string
+	draftEffort                 string
+	draftWorktreeID             string
+	draftWorktreeBranch         string
+	draftCreateWorktree         bool
 	defaultEnvMode              string
 	envMode                     string
 	baseAccessBySession         map[string]protocol.AccessMode
@@ -321,6 +337,7 @@ type App struct {
 	whichKeyMu                 sync.Mutex
 	whichKeyTimer              *time.Timer
 	lastFrameNow               time.Time
+	hasRenderedFrame           bool
 	pickerOpen                 bool
 	pickerWasOpen              bool
 	pickerExecuted             bool
@@ -353,6 +370,7 @@ type App struct {
 	sidebarQuery      string
 	collapsedProjects map[string]bool
 	selectedProjIdx   int
+	selectedProjectID string
 	projects          []*projectGroup
 	flatThreads       []*threadItem
 	activeIdx         int
@@ -455,6 +473,7 @@ func New(opts Options) *App {
 	app := &App{
 		win:                        opts.Window,
 		headless:                   opts.Headless,
+		motionEnabled:              !opts.Headless || opts.EnableMotion,
 		configMgr:                  opts.ConfigMgr,
 		homeDir:                    homeDir,
 		pool:                       opts.Pool,
@@ -484,6 +503,7 @@ func New(opts Options) *App {
 		editorCmdDraft:             "nvim",
 		defaultEnvMode:             "local",
 		envMode:                    "local",
+		draftAccessMode:            protocol.AccessAsk,
 		editorLauncher:             opts.EditorLauncher,
 		sidebarOpen:                true,
 		sidebarWidth:               248,
@@ -777,6 +797,7 @@ func (app *App) selectActiveThread(th *threadItem) {
 	if th == nil {
 		return
 	}
+	app.draftProjectMode = false
 	switching := th.ID != app.activeThreadID
 	if app.awaitingHandoffThreadID != "" && th.ID != app.awaitingHandoffThreadID {
 		app.awaitingHandoffThreadID = ""
@@ -789,6 +810,15 @@ func (app *App) selectActiveThread(th *threadItem) {
 		}
 	}
 	app.activeThreadID = th.ID
+	if th.ProjectID != "" {
+		app.selectedProjectID = th.ProjectID
+		for pi, pg := range app.projects {
+			if pg.ID == th.ProjectID {
+				app.selectedProjIdx = pi
+				break
+			}
+		}
+	}
 	if len(th.Messages) > 0 {
 		app.focusedMsgIdx = len(th.Messages) - 1
 	} else {
@@ -1158,34 +1188,60 @@ func (app *App) ActiveThreadID() string {
 	return ""
 }
 
-// ActiveThreadHarness returns the harness of the currently selected thread.
+// ActiveThreadHarness returns the harness of the currently selected thread,
+// or the resolved draft harness when a project is open with no active thread.
 func (app *App) ActiveThreadHarness() protocol.HarnessKind {
 	if th := app.activeThread(); th != nil {
 		return th.Harness
 	}
+	if app.activeProject() != nil {
+		return app.effectiveComposerHarness()
+	}
 	return ""
 }
 
-// ActiveThreadModel returns the model ID of the currently selected thread.
+// SelectedProjectID returns the ID of the currently active/selected project (or "").
+func (app *App) SelectedProjectID() string {
+	if pg := app.activeProject(); pg != nil {
+		return pg.ID
+	}
+	return ""
+}
+
+// ActiveThreadModel returns the model ID of the currently selected thread,
+// or the resolved draft model when a project is open with no active thread.
 func (app *App) ActiveThreadModel() string {
 	if th := app.activeThread(); th != nil {
 		return th.ModelLabel
 	}
-	return ""
-}
-
-// ActiveThreadEffort returns the active reasoning effort of the currently selected thread.
-func (app *App) ActiveThreadEffort() string {
-	if th := app.activeThread(); th != nil {
-		return th.ReasoningEffort
+	if app.activeProject() != nil {
+		_, mod := app.resolveActiveModelInfo(nil)
+		return mod.ID
 	}
 	return ""
 }
 
-// ActiveThreadAccessMode returns the active access mode of the currently selected thread.
+// ActiveThreadEffort returns the active reasoning effort of the currently selected thread,
+// or the resolved draft reasoning effort when a project is open with no active thread.
+func (app *App) ActiveThreadEffort() string {
+	if th := app.activeThread(); th != nil {
+		return th.ReasoningEffort
+	}
+	if app.activeProject() != nil {
+		_, mod := app.resolveActiveModelInfo(nil)
+		return app.resolveEffectiveEffortFor(nil, mod)
+	}
+	return ""
+}
+
+// ActiveThreadAccessMode returns the active access mode of the currently selected thread,
+// or the active draft access mode when a project is open with no active thread.
 func (app *App) ActiveThreadAccessMode() protocol.AccessMode {
 	if th := app.activeThread(); th != nil {
 		return th.AccessMode
+	}
+	if app.activeProject() != nil {
+		return app.effectiveDraftAccessMode()
 	}
 	return ""
 }
@@ -1375,11 +1431,105 @@ func (app *App) msgs() locales.Messages {
 }
 
 func (app *App) activeThread() *threadItem {
-	if len(app.flatThreads) == 0 {
+	if app.draftProjectMode || len(app.flatThreads) == 0 {
 		return nil
 	}
 	idx := max(0, min(app.activeIdx, len(app.flatThreads)-1))
 	return app.flatThreads[idx]
+}
+
+func (app *App) activeProject() *projectGroup {
+	if len(app.projects) == 0 {
+		return nil
+	}
+	if th := app.activeThread(); th != nil {
+		for _, pg := range app.projects {
+			if pg.ID == th.ProjectID {
+				return pg
+			}
+		}
+	}
+	if app.selectedProjectID != "" {
+		for i, pg := range app.projects {
+			if pg.ID == app.selectedProjectID {
+				app.selectedProjIdx = i
+				return pg
+			}
+		}
+	}
+	idx := max(0, min(app.selectedProjIdx, len(app.projects)-1))
+	return app.projects[idx]
+}
+
+func (app *App) selectProject(projIdx int) {
+	if len(app.projects) == 0 {
+		return
+	}
+	projIdx = max(0, min(projIdx, len(app.projects)-1))
+	pg := app.projects[projIdx]
+	app.selectedProjIdx = projIdx
+	app.selectedProjectID = pg.ID
+	if app.collapsedProjects != nil {
+		app.collapsedProjects[pg.ID] = false
+	}
+	if len(pg.Threads) > 0 {
+		app.draftProjectMode = false
+		app.rebuildFlatThreads()
+		app.selectActiveThread(pg.Threads[0])
+	} else {
+		app.draftProjectMode = true
+		app.activeThreadID = ""
+		app.focusedMsgIdx = -1
+		app.timelineVisualMsgIdx = -1
+		app.timelineVisualCtrl = nil
+		app.timelineScroll.Y = 0
+		app.commitPopoverOpen = false
+		app.mergeBackPopoverOpen = false
+		app.accessPopoverOpen = false
+		app.wherePopoverOpen = false
+		app.whereSubmenu = ""
+		app.whereBranchQuery = ""
+		app.whereProjectQuery = ""
+		app.modelPickerOpen = false
+		app.modelPickerExpanded = false
+		app.modelPickerQuery = ""
+		app.draftWorktreeID = ""
+		app.draftWorktreeBranch = ""
+		app.draftCreateWorktree = false
+		app.diffFiles = nil
+		app.parsedPatches = nil
+		app.planSteps = nil
+		app.lastSyncedThreadID = ""
+		app.lastSyncedPatch = ""
+		if app.diffState != nil {
+			app.diffState.SetPatch(editor.FilePatch{})
+		}
+	}
+}
+
+func (app *App) effectiveDraftAccessMode() protocol.AccessMode {
+	switch app.draftAccessMode {
+	case protocol.AccessAsk, protocol.AccessAutoEdit, protocol.AccessFullAuto, protocol.AccessPlan:
+		return app.draftAccessMode
+	default:
+		return protocol.AccessAsk
+	}
+}
+
+func deriveSessionTitleFromPrompt(prompt string, fallback string) string {
+	line := strings.TrimSpace(prompt)
+	if idx := strings.IndexAny(line, "\r\n"); idx >= 0 {
+		line = strings.TrimSpace(line[:idx])
+	}
+	if line == "" {
+		return fallback
+	}
+	runes := []rune(line)
+	const maxRunes = 48
+	if len(runes) > maxRunes {
+		return strings.TrimSpace(string(runes[:maxRunes-1])) + "…"
+	}
+	return line
 }
 
 func (app *App) rebuildFlatThreads() {
@@ -2751,8 +2901,12 @@ func (app *App) registerActions() {
 		if args != nil && strings.TrimSpace(args["model"]) != "" {
 			th := app.activeThread()
 			hk := protocol.HarnessKind(strings.TrimSpace(args["harness"]))
-			if hk == "" && th != nil {
-				hk = th.Harness
+			if hk == "" {
+				if th != nil {
+					hk = th.Harness
+				} else if app.activeProject() != nil {
+					hk = app.effectiveComposerHarness()
+				}
 			}
 			app.selectActiveThreadModel(hk, strings.TrimSpace(args["model"]), strings.TrimSpace(args["effort"]))
 			return nil
@@ -2763,7 +2917,8 @@ func (app *App) registerActions() {
 
 	reg.Register(actionSelectAccess, "Open access level and plan mode popover", func(args map[string]string) error {
 		if args != nil && strings.TrimSpace(args["mode"]) != "" {
-			if th := app.activeThread(); th != nil {
+			th := app.activeThread()
+			if th != nil || app.activeProject() != nil {
 				app.applySessionAccessMode(th, protocol.AccessMode(strings.TrimSpace(args["mode"])))
 			}
 			return nil
@@ -3163,59 +3318,138 @@ func (app *App) cancelActiveTurn(th *threadItem) {
 }
 
 func (app *App) createNewThread(projIdx int) {
+	app.createNewThreadWithOptions(projIdx, "", "", "", "")
+}
+
+func (app *App) createNewThreadWithOptions(
+	projIdx int,
+	customTitle string,
+	customHarness protocol.HarnessKind,
+	customAccess protocol.AccessMode,
+	initialPrompt string,
+) {
 	if len(app.projects) == 0 {
 		return
 	}
 	projIdx = max(0, min(projIdx, len(app.projects)-1))
 	pg := app.projects[projIdx]
-	harness := app.resolveNewThreadHarness(pg.HostID)
-	modelID := app.resolveNewThreadModel(pg.HostID, harness)
-	effort := app.defaultEffort
-	createWT := normalizeEnvMode(app.envMode) == "worktree"
+	app.selectedProjIdx = projIdx
+	app.selectedProjectID = pg.ID
+	if app.collapsedProjects != nil {
+		app.collapsedProjects[pg.ID] = false
+	}
+
+	harness := customHarness
+	if !isStructuredHarness(harness) {
+		harness = app.resolveNewThreadHarness(pg.HostID)
+	}
+	modelID := strings.TrimSpace(app.draftModel)
+	if modelID != "" && !app.isModelInHarnessCatalog(pg.HostID, harness, modelID) {
+		modelID = ""
+	}
+	if modelID == "" {
+		modelID = app.resolveNewThreadModel(pg.HostID, harness)
+	}
+	effort := strings.ToLower(strings.TrimSpace(app.draftEffort))
+	if effort == "" {
+		effort = strings.ToLower(strings.TrimSpace(app.defaultEffort))
+	}
+	accessMode := customAccess
+	if accessMode == "" {
+		accessMode = app.effectiveDraftAccessMode()
+	}
+	worktreeID := strings.TrimSpace(app.draftWorktreeID)
+	worktreeBranch := strings.TrimSpace(app.draftWorktreeBranch)
+	createWT := app.draftCreateWorktree || (worktreeID == "" && normalizeEnvMode(app.envMode) == "worktree")
+	if worktreeID != "" {
+		createWT = false
+	}
+	app.draftWorktreeID = ""
+	app.draftWorktreeBranch = ""
+	app.draftCreateWorktree = false
 	baseBranch := strings.TrimSpace(pg.DefaultBranch)
+	m := app.msgs()
+	title := strings.TrimSpace(customTitle)
+	if title == "" {
+		title = m.SidebarNewThread()
+	}
+	trimmedPrompt := strings.TrimSpace(initialPrompt)
 
 	if app.pool != nil {
 		if !app.hasLivePoolHost(pg.HostID) {
-			app.showToastError(app.msgs().RemoteHostDisconnectedErr())
+			app.showToastError(m.RemoteHostDisconnectedErr())
+			return
+		}
+		if app.sessionCreateInFlight {
 			return
 		}
 		hostID := app.resolvePoolHostID(pg.HostID)
 		projID := pg.ID
-		m := app.msgs()
-		title := m.SidebarNewThread()
+		app.sessionCreateInFlight = true
+		app.draftStartingHarness = harness
+		app.draftPendingPrompt = trimmedPrompt
 		app.bgWG.Add(1)
 		go func() {
 			defer app.bgWG.Done()
-			ctx, cancel := context.WithTimeout(app.bgCtx, 8*time.Second)
+			ctx, cancel := context.WithTimeout(app.bgCtx, 25*time.Second)
 			defer cancel()
 			created, err := app.pool.CreateSession(ctx, hostID, protocol.CreateSessionParams{
 				ProjectID:       projID,
+				WorktreeID:      worktreeID,
 				CreateWorktree:  createWT,
+				WorktreeBranch:  worktreeBranch,
 				BaseBranch:      baseBranch,
 				Title:           title,
 				Harness:         harness,
 				Model:           modelID,
 				ReasoningEffort: effort,
-				AccessMode:      protocol.AccessAsk,
+				AccessMode:      accessMode,
 			})
 			if err != nil {
 				app.enqueueActionErrorWith(m, err)
-			} else {
-				if createWT {
-					_, _ = app.pool.ListWorktrees(ctx, hostID, projID)
+				app.poolMu.Lock()
+				app.pendingDraftSessionDone = true
+				if trimmedPrompt != "" {
+					app.pendingDraftRestoreText = trimmedPrompt
 				}
-				if created.ID != "" {
-					app.poolMu.Lock()
-					app.pendingActiveThreadID = created.ID
-					app.poolMu.Unlock()
+				app.poolMu.Unlock()
+				app.poolDirty.Store(true)
+				app.invalidateUI()
+				return
+			}
+			if createWT {
+				wtCtx, wtCancel := context.WithTimeout(app.bgCtx, 8*time.Second)
+				_, _ = app.pool.ListWorktrees(wtCtx, hostID, projID)
+				wtCancel()
+			}
+			if created.ID != "" {
+				app.poolMu.Lock()
+				app.pendingActiveThreadID = created.ID
+				app.poolMu.Unlock()
+				app.poolDirty.Store(true)
+				app.invalidateUI()
+			}
+			if trimmedPrompt != "" && created.ID != "" {
+				turnCtx, turnCancel := context.WithTimeout(app.bgCtx, 25*time.Second)
+				_, turnErr := app.pool.StartTurn(turnCtx, hostID, protocol.StartTurnParams{
+					SessionID: created.ID,
+					Prompt:    trimmedPrompt,
+				}, "")
+				turnCancel()
+				if turnErr != nil {
+					app.enqueueActionErrorWith(m, turnErr)
 				}
 			}
+			app.poolMu.Lock()
+			app.pendingDraftSessionDone = true
+			app.poolMu.Unlock()
 			app.poolDirty.Store(true)
 			app.invalidateUI()
 		}()
 		return
 	}
 
+	app.draftProjectMode = false
 	branch := pg.DefaultBranch
 	if strings.TrimSpace(branch) == "" {
 		branch = "main"
@@ -3280,12 +3514,12 @@ func (app *App) createNewThread(projIdx int) {
 			WorktreePath: wtPath,
 			Branch:       branchName,
 		},
-		Title:           app.msgs().SidebarNewThread(),
+		Title:           title,
 		Age:             "now",
 		Harness:         harness,
 		ModelLabel:      resolvedModel,
 		ReasoningEffort: effort,
-		AccessMode:      protocol.AccessAsk,
+		AccessMode:      accessMode,
 		Status:     protocol.SessionIdle,
 		Capabilities: protocol.Capabilities{
 			CanSteer:            true,
@@ -3306,6 +3540,9 @@ func (app *App) createNewThread(projIdx int) {
 			break
 		}
 	}
+	if trimmedPrompt != "" {
+		app.submitPromptText(trimmedPrompt)
+	}
 }
 
 func (app *App) submitPrompt() {
@@ -3318,12 +3555,38 @@ func (app *App) submitPrompt() {
 		app.showToastError(app.msgs().TooltipSyncingBlocked())
 		return
 	}
+	if app.sessionCreateInFlight {
+		app.showToast(app.msgs().ComposerStartingSession(string(app.effectiveComposerHarness())), false)
+		return
+	}
 	if app.isSteerBlocked(th) {
 		app.showToastError(app.msgs().TooltipUnsupportedSteer())
 		return
 	}
 	text := strings.TrimSpace(app.composerDraft)
 	if text == "" {
+		return
+	}
+	if th == nil {
+		pg := app.activeProject()
+		if pg == nil {
+			app.showToastError(app.msgs().ComposerNoProjectErr())
+			return
+		}
+		if app.pool != nil && !app.hasLivePoolHost(pg.HostID) {
+			app.showToastError(app.msgs().RemoteHostDisconnectedErr())
+			return
+		}
+		app.composerDraft = ""
+		app.syncComposerFromDraft()
+		projIdx := app.activeProjectIndex()
+		title := deriveSessionTitleFromPrompt(text, app.msgs().SidebarNewThread())
+		app.createNewThreadWithOptions(projIdx, title, app.effectiveComposerHarness(), app.effectiveDraftAccessMode(), text)
+		if app.submitFocus == "composer" && app.composerCtrl != nil {
+			app.composerCtrl.afterComposerSubmit(wasInsert)
+		} else {
+			app.returnToNormalFocus(vim.CtxTimeline)
+		}
 		return
 	}
 	app.composerDraft = ""
@@ -3594,6 +3857,9 @@ func (app *App) submitPromptText(text string) {
 
 // View builds a frame of the T3 Code desktop shell.
 func (app *App) View(c *ui.Context) {
+	if !app.motionEnabled {
+		c.DisableAnimations()
+	}
 	if frameNow := c.Now(); !frameNow.IsZero() {
 		app.lastFrameNow = frameNow
 	}
@@ -3646,44 +3912,51 @@ func (app *App) View(c *ui.Context) {
 			IgnoreInput(strictModal).
 			AccessHidden(strictModal).
 			Children(func() {
-				shellBox := ui.Box(c).Grow(1).FillWidth()
+				shellBox := ui.Box(c.Key("skein-shell-stage")).Grow(1).FillWidth()
 				if app.insetCards && !app.settingsOpen {
 					shellBox.Padding(EvenInset(Space1)).Background(spec.Tokens.InsetFrameBg)
 				}
 				shellBox.Children(func() {
 					if app.settingsOpen {
 						app.renderSettingsShell(c, spec)
-					} else if app.sidebarOpen {
-						preSidebar := app.effectiveSidebarWidth(winW)
-						effSidebar := preSidebar
-						app.sidebarWidth = effSidebar
-						ui.Split(c, &effSidebar, func() {
-							pane := ui.Box(c).Fill()
-							if app.insetCards {
-								pane.Padding(0, SpaceHair, 0, 0)
-							}
-							pane.Children(func() {
-								app.renderSidebar(c, spec)
-							})
-						}, func() {
-							pane := ui.Box(c).Fill()
-							if app.insetCards {
-								pane.Padding(0, 0, 0, SpaceHair)
-							}
-							pane.Children(func() {
-								app.renderWorkspaceArea(c, spec)
-							})
-						}).SplitReset(248).SplitLimits(ui.SplitLimits{
-							FirstMin:  200,
-							FirstMax:  380,
-							SecondMin: 420,
-						}).Fill()
-						if effSidebar != preSidebar {
-							app.preferredSidebarWidth = clampFloat32(effSidebar, 200, 380)
-						}
-						app.sidebarWidth = effSidebar
 					} else {
-						app.renderWorkspaceArea(c, spec)
+						ui.Box(c.Key("workspace-stage")).
+							Fill().
+							Transition(transitionShellFade()).
+							Children(func() {
+								if app.sidebarOpen {
+									preSidebar := app.effectiveSidebarWidth(winW)
+									effSidebar := preSidebar
+									app.sidebarWidth = effSidebar
+									ui.Split(c, &effSidebar, func() {
+										pane := ui.Box(c).Fill()
+										if app.insetCards {
+											pane.Padding(0, SpaceHair, 0, 0)
+										}
+										pane.Children(func() {
+											app.renderSidebar(c, spec)
+										})
+									}, func() {
+										pane := ui.Box(c).Fill()
+										if app.insetCards {
+											pane.Padding(0, 0, 0, SpaceHair)
+										}
+										pane.Children(func() {
+											app.renderWorkspaceArea(c, spec)
+										})
+									}).SplitReset(248).SplitLimits(ui.SplitLimits{
+										FirstMin:  200,
+										FirstMax:  380,
+										SecondMin: 420,
+									}).Fill()
+									if effSidebar != preSidebar {
+										app.preferredSidebarWidth = clampFloat32(effSidebar, 200, 380)
+									}
+									app.sidebarWidth = effSidebar
+								} else {
+									app.renderWorkspaceArea(c, spec)
+								}
+							})
 					}
 				})
 				app.renderStatusBar(c, spec)
@@ -3699,6 +3972,7 @@ func (app *App) View(c *ui.Context) {
 	app.renderForkModal(c, spec)
 	app.renderActionToast(c, spec)
 	app.renderSecurityBlockingModal(c, spec)
+	app.hasRenderedFrame = true
 }
 
 func (app *App) renderWorkspaceArea(c *ui.Context, spec ThemeSpec) {
@@ -3709,7 +3983,9 @@ func (app *App) renderWorkspaceArea(c *ui.Context, spec ThemeSpec) {
 	}
 
 	wrapCenterCard := func(body func()) {
-		col := ui.Column(c.Key("workspace-center-card")).Fill()
+		col := ui.Column(c.Key("workspace-center-card")).
+			Fill().
+			Transition(transitionInteractiveColors())
 		if app.insetCards {
 			col.Background(spec.UI.Background).
 				Radius(RadiusCard).
@@ -4107,7 +4383,7 @@ func (app *App) handleRootModalInput(now time.Time, ev ui.InputEvent) bool {
 					return true
 				}
 				if app.modelPickerExpanded && app.harnessSwitcherErr == "" {
-					if th := app.activeThread(); th != nil {
+					if th := app.activeThread(); th != nil || app.activeProject() != nil {
 						if _, mod := app.resolveActiveModelInfo(th); len(mod.Efforts) > 1 {
 							app.modelPickerExpanded = false
 							app.modelPickerQuery = ""

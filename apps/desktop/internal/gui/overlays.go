@@ -45,6 +45,7 @@ func (app *App) renderDiagnosticBanner(c *ui.Context, spec ThemeSpec) {
 		Background(spec.BadgeWarning.Alpha(0.16)).
 		BorderWidth(0, 0, 1, 0).
 		BorderColor(spec.BadgeWarning.Alpha(0.65)).
+		Transition(transitionInlineBanner()).
 		Children(func() {
 			ui.Text(c, "⚠ "+m.DiagBannerTitle(baseFile, max(1, d.Line), max(1, d.Column), d.Message)).
 				FontSize(12).
@@ -399,6 +400,7 @@ func (app *App) renderFlashStatusOverlay(c *ui.Context, spec ThemeSpec) {
 			Border(1, borderCol).
 			Radius(RadiusLG).
 			Shadow(0, 6, 18, 0, spec.Tokens.ModalShadow).
+			Transition(transitionOverlayBar()).
 			Children(func() {
 				ui.Text(c, m.FlashPrompt(query, len(targets))).
 					FontSize(12).
@@ -480,6 +482,7 @@ func (app *App) renderWhichKeyOverlay(c *ui.Context, spec ThemeSpec) {
 			Border(1, spec.Tokens.HairlineBorder).
 			Radius(RadiusXL).
 			Shadow(0, 8, 24, 0, spec.Tokens.ModalShadow).
+			Transition(transitionOverlayBar()).
 			Children(func() {
 				ui.Text(c, m.WhichKeyTitle(pending)).
 					FontSize(12).
@@ -801,6 +804,7 @@ func (app *App) renderCommandBar(c *ui.Context, spec ThemeSpec) {
 			Border(1, spec.StatusCommand).
 			Radius(RadiusLG).
 			Shadow(0, 6, 20, 0, spec.Tokens.ModalShadow).
+			Transition(transitionOverlayBar()).
 			Children(func() {
 				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, ":").FontSize(13).Bold().TextColor(spec.StatusCommand)
@@ -899,7 +903,11 @@ func (app *App) renderCommandBar(c *ui.Context, spec ThemeSpec) {
 					}
 				}
 				if app.commandErr != "" {
-					ui.Text(c, app.commandErr).Role(ui.RoleAlert).FontSize(11).TextColor(spec.BadgeDeletion)
+					ui.Text(c.Key("command-bar-error"), app.commandErr).
+						Role(ui.RoleAlert).
+						FontSize(11).
+						TextColor(spec.BadgeDeletion).
+						Transition(transitionInlineBanner())
 				}
 			})
 	})
@@ -1070,8 +1078,10 @@ func (app *App) renderRemoteHostsModal(c *ui.Context, spec ThemeSpec) {
 	t := c.Theme()
 	m := app.msgs()
 
-	dlg := ui.DialogBase(c, &app.remoteModalOpen, func(backdrop, panel ui.Element) {
-		backdrop.Background(spec.Tokens.BackdropScrim).Padding(Space5)
+	dlg := ui.DialogBase(c.Key("remote-modal-backdrop"), &app.remoteModalOpen, func(backdrop, panel ui.Element) {
+		backdrop.Background(spec.Tokens.BackdropScrim).Padding(Space5).Transition(transitionModalBackdrop())
+		panel.Key("remote-modal-panel")
+		animateModalPanelEnter(c, panel)
 		panel.Width(820).
 			MaxWidthPercent(94).
 			Height(580).
@@ -1108,6 +1118,7 @@ func (app *App) renderRemoteHostsModal(c *ui.Context, spec ThemeSpec) {
 									Background(t.Surface).
 									Border(1, t.Border).
 									Radius(8).
+									Transition(transitionInteractiveColors()).
 									Children(func() {
 										ui.Row(c).
 											FillWidth().
@@ -1374,10 +1385,11 @@ func (app *App) renderRemoteHostsModal(c *ui.Context, spec ThemeSpec) {
 													Bold().
 													TextColor(spec.BadgeDeletion)
 											} else {
-												ui.Text(c, m.RemotePairingCountdown(formatPairingCountdown(rem))).
+												ui.Text(c.Key("pair-countdown-text"), m.RemotePairingCountdown(formatPairingCountdown(rem))).
 													Role(ui.RoleTimer).
 													FontSize(12).
-													TextColor(t.Text)
+													TextColor(t.Text).
+													ContentTransition(contentTransitionNumeric())
 											}
 
 											barColor := t.Accent
@@ -1516,6 +1528,7 @@ func (app *App) renderActionToast(c *ui.Context, spec ThemeSpec) {
 			Border(1, borderCol).
 			Radius(RadiusLG).
 			Shadow(0, 8, 22, 0, spec.Tokens.ModalShadow).
+			Transition(transitionToast()).
 			Children(func() {
 				ui.Text(c, app.toastText).
 					FontSize(12).
@@ -1558,8 +1571,9 @@ func (app *App) renderSecurityBlockingModal(c *ui.Context, spec ThemeSpec) {
 			Modal().
 			Background(spec.Tokens.BackdropScrim).
 			Padding(Space5).
+			Transition(transitionModalBackdrop()).
 			Children(func() {
-				ui.Column(c.Key("security-modal-panel")).
+				panel := ui.Column(c.Key("security-modal-panel")).
 					Role(ui.RoleAlertDialog).
 					Label(m.SecurityModalTitle()).
 					Width(620).
@@ -1569,7 +1583,8 @@ func (app *App) renderSecurityBlockingModal(c *ui.Context, spec ThemeSpec) {
 					Background(spec.ComposerBg).
 					Border(2, spec.BadgeDeletion).
 					Radius(RadiusCard).
-					Shadow(0, 14, 36, 0, spec.Tokens.ModalShadow).
+					Shadow(0, 14, 36, 0, spec.Tokens.ModalShadow)
+				animateModalPanelEnter(c, panel).
 					Children(func() {
 						ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 							ui.Text(c, "⛔ "+m.SecurityModalTitle()).

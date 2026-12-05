@@ -27,7 +27,10 @@ func (app *App) renderRightPanel(c *ui.Context, spec ThemeSpec) {
 	reg := app.vim.Registry()
 	diffFocused := app.vim.Mode() == vim.ModeNormal && app.vim.Context() == vim.CtxDiff
 
-	col := ui.Column(c.Key("right-panel")).Fill()
+	col := ui.Column(c.Key("right-panel")).
+		Fill().
+		Transition(transitionInteractiveColors())
+	col = animatePanelSlideEnter(c, app.hasRenderedFrame, col, 10, 0)
 	if app.insetCards {
 		borderCol := spec.Tokens.HairlineBorder
 		if diffFocused {
@@ -75,14 +78,31 @@ func (app *App) renderRightPanel(c *ui.Context, spec ThemeSpec) {
 				}
 			})
 
-		switch app.rightTab {
-		case rightTabFiles:
-			app.renderFilesTab(c, spec)
-		case rightTabPlan:
-			app.renderPlanTab(c, spec)
-		default:
-			app.renderDiffTab(c, spec)
-		}
+		ui.Box(c.Key("right-panel-body")).Grow(1).FillWidth().MinWidth(0).MinHeight(0).Children(func() {
+			switch app.rightTab {
+			case rightTabFiles:
+				ui.Box(c.Key("right-tab-body-files")).
+					Fill().
+					Transition(transitionViewCrossfade()).
+					Children(func() {
+						app.renderFilesTab(c, spec)
+					})
+			case rightTabPlan:
+				ui.Box(c.Key("right-tab-body-plan")).
+					Fill().
+					Transition(transitionViewCrossfade()).
+					Children(func() {
+						app.renderPlanTab(c, spec)
+					})
+			default:
+				ui.Box(c.Key("right-tab-body-diff")).
+					Fill().
+					Transition(transitionViewCrossfade()).
+					Children(func() {
+						app.renderDiffTab(c, spec)
+					})
+			}
+		})
 	})
 }
 
@@ -93,7 +113,8 @@ func (app *App) renderTabButton(c *ui.Context, idx int, label string) {
 		Role(ui.RoleTab).
 		Selected(selected).
 		KeepFocus().
-		Padding(4, 10)
+		Padding(4, 10).
+		Transition(transitionInteractiveColors())
 	if selected {
 		btn.Background(t.SurfaceHover).Border(1, t.Accent)
 	}
@@ -215,14 +236,14 @@ func (app *App) renderDiffTab(c *ui.Context, spec ThemeSpec) {
 						reg := app.vim.Registry()
 						if hasHunks {
 							curPos := min(max(1, app.activeHunkIdx+1), len(hunks))
-							ui.Text(c, m.DiffHunkPosition(curPos, len(hunks))).
-								Key("diff-hunk-pos").
+							ui.Text(c.Key("diff-hunk-pos"), m.DiffHunkPosition(curPos, len(hunks))).
 								FontSize(11).
 								Bold().
 								TextColor(t.Accent).
 								Background(t.Accent.Alpha(0.14)).
 								Padding(2, 7).
-								Radius(4)
+								Radius(4).
+								ContentTransition(contentTransitionNumeric())
 							if ui.Button(c.Key("btn-diff-hunk-prev"), "‹").
 								Label(m.DiffHunkPrevLabel()).
 								KeepFocus().
@@ -304,6 +325,7 @@ func (app *App) renderDiffNoteCard(c *ui.Context, noteID int) {
 		Background(t.Surface).
 		Border(1, t.Accent.Alpha(0.5)).
 		Radius(8).
+		Transition(transitionInlineTray()).
 		Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 				ui.Text(c, "💬 "+m.DiffAnnotationTitle(note.Line+1)).
@@ -588,7 +610,8 @@ func (app *App) renderOrderedDiffFileRow(c *ui.Context, spec ThemeSpec, item Ord
 		Gap(Space2).
 		Radius(NestedRadius(RadiusCard, Space2)).
 		AlignItems(ui.Center).
-		Cursor(ui.CursorPointer)
+		Cursor(ui.CursorPointer).
+		Transition(transitionInteractiveColors())
 	if selected {
 		row.Background(t.SurfaceHover).Border(1, spec.Tokens.HairlineBorder)
 	} else if row.Hovered() {
@@ -947,12 +970,14 @@ func (app *App) renderTerminalDrawer(c *ui.Context, spec ThemeSpec) {
 		borderCol = spec.StatusTerm
 	}
 
-	ui.Column(c.Key("terminal-drawer")).
+	drawerCol := ui.Column(c.Key("terminal-drawer")).
 		Fill().
 		Background(spec.SidebarBg).
 		BorderWidth(borderW, 0, 0, 0).
 		BorderColor(borderCol).
-		Children(func() {
+		Transition(transitionInteractiveColors())
+	drawerCol = animatePanelSlideEnter(c, app.hasRenderedFrame, drawerCol, 0, 10)
+	drawerCol.Children(func() {
 			ui.Row(c).
 				Height(32).
 				FillWidth().
@@ -1032,6 +1057,7 @@ func (app *App) renderTabline(c *ui.Context, spec ThemeSpec) {
 		Background(spec.SidebarBg).
 		BorderWidth(0, 0, 1, 0).
 		BorderColor(spec.Tokens.HairlineBorder).
+		Transition(transitionInlineBanner()).
 		Children(func() {
 			ui.Row(c.Key("top-tabline")).
 				Padding(0, SpaceSnug).
@@ -1048,7 +1074,8 @@ func (app *App) renderTabline(c *ui.Context, spec ThemeSpec) {
 							MaxWidth(180).
 							SingleLine().
 							KeepFocus().
-							Padding(SpaceHair, Space2)
+							Padding(SpaceHair, Space2).
+							Transition(transitionInteractiveColors())
 						if selected {
 							btn.Background(t.SurfaceHover).Border(1, t.Accent)
 						}
@@ -1112,13 +1139,15 @@ func (app *App) renderStatusBar(c *ui.Context, spec ThemeSpec) {
 			BorderWidth(1, 0, 0, 0).
 			BorderColor(spec.Tokens.HairlineBorder).
 			Children(func() {
-				ui.Text(c, " "+string(mode)+" ").
+				ui.Text(c.Key("vim-status-mode"), " "+string(mode)+" ").
 					FontSize(11).
 					Bold().
 					TextColor(pillInk).
 					Background(pillColor).
 					Padding(2, 7).
-					Radius(4)
+					Radius(4).
+					Transition(transitionInteractiveColors()).
+					ContentTransition(contentTransitionText())
 				ui.Text(c, m.StatusBarLeft(ctxName)).
 					FontSize(11).
 					Bold().
@@ -1185,13 +1214,15 @@ func (app *App) renderStatusBar(c *ui.Context, spec ThemeSpec) {
 		BorderWidth(1, 0, 0, 0).
 		BorderColor(spec.Tokens.HairlineBorder).
 		Children(func() {
-			ui.Text(c, string(mode)).
+			ui.Text(c.Key("vim-status-mode"), string(mode)).
 				FontSize(10).
 				Bold().
 				TextColor(pillInk).
 				Background(pillColor).
 				Padding(1, 6).
-				Radius(3)
+				Radius(3).
+				Transition(transitionInteractiveColors()).
+				ContentTransition(contentTransitionText())
 			ctxLabel := ui.Text(c, m.StatusBarLeft(ctxName)).
 				FontSize(11).
 				SingleLine().

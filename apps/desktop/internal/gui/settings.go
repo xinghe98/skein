@@ -232,7 +232,8 @@ func renderSegmentedControl(c *ui.Context, keyPrefix string, options []segmented
 					Role(ui.RoleRadio).
 					Checked(active).
 					KeepFocus().
-					Padding(4, 10)
+					Padding(4, 10).
+					Transition(transitionInteractiveColors())
 				if active {
 					btn.Background(t.SurfaceHover).Border(1, t.Accent).TextColor(t.Text)
 				}
@@ -264,6 +265,7 @@ func (app *App) renderSettingsShell(c *ui.Context, spec ThemeSpec) {
 	ui.Row(c.Key("settings-shell")).
 		Fill().
 		Background(t.Background).
+		Transition(transitionShellFade()).
 		Children(func() {
 			// Left Settings Navigation Column
 			ui.Column(c.Key("settings-nav")).
@@ -286,7 +288,8 @@ func (app *App) renderSettingsShell(c *ui.Context, spec ThemeSpec) {
 						Gap(8).
 						Radius(8).
 						AlignItems(ui.Center).
-						Cursor(ui.CursorPointer)
+						Cursor(ui.CursorPointer).
+						Transition(transitionInteractiveColors())
 					if backRow.Hovered() {
 						backRow.Background(t.Surface)
 					}
@@ -376,6 +379,7 @@ func (app *App) renderSettingsShell(c *ui.Context, spec ThemeSpec) {
 										Background(spec.BadgeWarning.Alpha(0.14)).
 										Border(1, spec.BadgeWarning.Alpha(0.60)).
 										Radius(10).
+										Transition(transitionInlineBanner()).
 										Children(func() {
 											ui.Text(c, "⚠ "+app.configSaveNotice).
 												FontSize(12).
@@ -385,25 +389,38 @@ func (app *App) renderSettingsShell(c *ui.Context, spec ThemeSpec) {
 										})
 								}
 
-								if q := strings.TrimSpace(app.settingsQuery); q != "" {
-									app.renderSettingsSearchResults(c, spec, q)
-									return
+								pageKey := app.settingsPage
+								if strings.TrimSpace(app.settingsQuery) != "" {
+									pageKey = "search"
 								}
+								if pageKey == "" {
+									pageKey = settingsPageGeneral
+								}
+								ui.Column(c.Key("settings-page-"+pageKey)).
+									FillWidth().
+									Gap(24).
+									Transition(transitionViewCrossfade()).
+									Children(func() {
+										if q := strings.TrimSpace(app.settingsQuery); q != "" {
+											app.renderSettingsSearchResults(c, spec, q)
+											return
+										}
 
-								switch app.settingsPage {
-								case settingsPageAppearance:
-									app.renderSettingsAppearancePage(c, spec)
-								case settingsPageShortcuts:
-									app.renderSettingsShortcutsPage(c, spec)
-								case settingsPageProjects:
-									app.renderSettingsProjectsPage(c, spec)
-								case settingsPageHosts:
-									app.renderSettingsHostsPage(c, spec)
-								case settingsPageAbout:
-									app.renderSettingsAboutPage(c, spec)
-								default:
-									app.renderSettingsGeneralPage(c, spec)
-								}
+										switch app.settingsPage {
+										case settingsPageAppearance:
+											app.renderSettingsAppearancePage(c, spec)
+										case settingsPageShortcuts:
+											app.renderSettingsShortcutsPage(c, spec)
+										case settingsPageProjects:
+											app.renderSettingsProjectsPage(c, spec)
+										case settingsPageHosts:
+											app.renderSettingsHostsPage(c, spec)
+										case settingsPageAbout:
+											app.renderSettingsAboutPage(c, spec)
+										default:
+											app.renderSettingsGeneralPage(c, spec)
+										}
+									})
 							})
 					})
 				})
@@ -439,7 +456,8 @@ func (app *App) renderSettingsNavGroup(c *ui.Context, spec ThemeSpec, heading st
 				Gap(8).
 				Radius(8).
 				AlignItems(ui.Center).
-				Cursor(ui.CursorPointer)
+				Cursor(ui.CursorPointer).
+				Transition(transitionInteractiveColors())
 			if active {
 				row.Background(t.SurfaceHover).Border(1, t.Border)
 			} else if row.Hovered() {
@@ -941,7 +959,8 @@ func (app *App) renderThemeSwatchTile(c *ui.Context, _ ThemeSpec, preview ThemeS
 		Padding(10, 12).
 		Gap(8).
 		Radius(8).
-		Cursor(ui.CursorPointer)
+		Cursor(ui.CursorPointer).
+		Transition(transitionInteractiveColors())
 	if selected {
 		tile.Background(t.SurfaceHover).Border(1, t.Accent)
 	} else {

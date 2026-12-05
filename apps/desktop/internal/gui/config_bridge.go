@@ -423,6 +423,8 @@ func (app *App) OpenInEditor(file string, line int) error {
 					break
 				}
 			}
+		} else if pg := app.activeProject(); pg != nil && strings.TrimSpace(pg.RootPath) != "" {
+			targetFile = strings.TrimSpace(pg.RootPath)
 		}
 	}
 	if targetFile == "" {

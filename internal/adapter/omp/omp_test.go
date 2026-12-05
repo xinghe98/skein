@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -83,25 +84,31 @@ func runHelperOMPSubprocess(args []string) int {
 	}
 
 	var cwdArg, approvalModeArg, resumeArg string
+	hasApprovalMode := false
 	isRPC := false
 	for i := 0; i < len(args); i++ {
-		switch args[i] {
-		case "--mode":
+		arg := args[i]
+		switch {
+		case arg == "--mode":
 			if i+1 < len(args) && args[i+1] == "rpc" {
 				isRPC = true
 				i++
 			}
-		case "--cwd":
+		case arg == "--cwd":
 			if i+1 < len(args) {
 				cwdArg = args[i+1]
 				i++
 			}
-		case "--approval-mode":
+		case arg == "--approval-mode":
+			hasApprovalMode = true
 			if i+1 < len(args) {
 				approvalModeArg = args[i+1]
 				i++
 			}
-		case "--resume":
+		case strings.HasPrefix(arg, "--approval-mode="):
+			hasApprovalMode = true
+			approvalModeArg = strings.TrimPrefix(arg, "--approval-mode=")
+		case arg == "--resume":
 			if i+1 < len(args) {
 				resumeArg = args[i+1]
 				i++
@@ -112,8 +119,19 @@ func runHelperOMPSubprocess(args []string) int {
 		_, _ = fmt.Fprintf(os.Stderr, "unsupported mock omp args: %v\n", args)
 		return 2
 	}
+	if hasApprovalMode {
+		switch approvalModeArg {
+		case "always-ask", "always-ask-cached", "write", "yolo":
+		default:
+			_, _ = fmt.Fprintf(
+				os.Stderr,
+				"Error: Invalid --approval-mode value: %q. Expected one of: always-ask, always-ask-cached, write, yolo.\n",
+				approvalModeArg,
+			)
+			return 1
+		}
+	}
 
-	_ = approvalModeArg
 	logPath := os.Getenv(envHelperLog)
 
 	var recMu sync.Mutex
@@ -133,9 +151,11 @@ func runHelperOMPSubprocess(args []string) int {
 		_, _ = os.Stdout.Write(append(b, '\n'))
 		outMu.Unlock()
 	}
-	writeRawLine := func(line []byte) {
+	writeRawLines := func(lines [][]byte) {
 		outMu.Lock()
-		_, _ = os.Stdout.Write(append(line, '\n'))
+		for _, line := range lines {
+			_, _ = os.Stdout.Write(append(line, '\n'))
+		}
 		outMu.Unlock()
 	}
 
@@ -380,13 +400,13 @@ func runHelperOMPSubprocess(args []string) int {
 			turnWG.Add(1)
 			go func() {
 				defer turnWG.Done()
-				runHelperPromptScenario(promptText, turnID, writeOut, writeRawLine, registerUIWaiter, steerCh, abortCh)
+				runHelperPromptScenario(promptText, turnID, writeOut, writeRawLines, registerUIWaiter, steerCh, abortCh)
 			}()
 		}
 	}
 }
 
-func emitChunkedFrame(chunkID string, payload any, chunkRawSize int, writeRawLine func([]byte)) {
+func emitChunkedFrame(chunkID string, payload any, chunkRawSize int, writeRawLines func([][]byte)) {
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return
@@ -400,6 +420,7 @@ func emitChunkedFrame(chunkID string, payload any, chunkRawSize int, writeRawLin
 		mid := max(1, len(raw)/2)
 		slices = [][]byte{raw[:mid], raw[mid:]}
 	}
+	lines := make([][]byte, 0, len(slices))
 	for i, part := range slices {
 		env := map[string]any{
 			"type":       "rpc_chunk",
@@ -410,15 +431,16 @@ func emitChunkedFrame(chunkID string, payload any, chunkRawSize int, writeRawLin
 			"data":       base64.StdEncoding.EncodeToString(part),
 		}
 		b, _ := json.Marshal(env)
-		writeRawLine(b)
+		lines = append(lines, b)
 	}
+	writeRawLines(lines)
 }
 
 func runHelperPromptScenario(
 	promptText string,
 	turnID string,
 	writeOut func(any),
-	writeRawLine func([]byte),
+	writeRawLines func([][]byte),
 	registerUIWaiter func(string) chan extensionUIResponseFrame,
 	steerCh <-chan string,
 	abortCh <-chan struct{},
@@ -517,6 +539,117 @@ func runHelperPromptScenario(
 			"toolName":   "bash",
 			"result":     map[string]any{"content": []map[string]any{{"type": "text", "text": "hi\n"}}},
 			"isError":    false,
+		})
+
+		writeOut(map[string]any{
+			"type":           "prompt_result",
+			"id":             turnID,
+			"agentInvoked":   true,
+			"status":         "completed",
+			"sessionSettled": true,
+		})
+
+	case strings.Contains(promptText, "[SCENARIO:PLAN_POLICY]"):
+		// 1. Workspace file edit -> must be auto-denied in AccessPlan.
+		editWait := registerUIWaiter("ui-plan-edit")
+		writeOut(map[string]any{
+			"type":       "tool_execution_start",
+			"toolCallId": "tc-plan-edit",
+			"toolName":   "edit",
+			"args":       map[string]any{"path": "pkg/foo.go"},
+			"intent":     "Edit foo.go",
+		})
+		writeOut(map[string]any{
+			"type":    "extension_ui_request",
+			"id":      "ui-plan-edit",
+			"method":  "select",
+			"title":   "Allow tool: edit\nPath: pkg/foo.go",
+			"options": []string{"Approve Once", "Approve edit for this session", "Deny"},
+		})
+		editResp := <-editWait
+		if editResp.Value == nil || *editResp.Value != "Deny" {
+			writeOut(map[string]any{
+				"type":   "prompt_result",
+				"id":     turnID,
+				"status": "error",
+				"error":  fmt.Sprintf("ui-plan-edit expected Deny, got %+v", editResp.Value),
+			})
+			return
+		}
+		writeOut(map[string]any{
+			"type":       "tool_execution_end",
+			"toolCallId": "tc-plan-edit",
+			"toolName":   "edit",
+			"result":     map[string]any{"content": []map[string]any{{"type": "text", "text": "denied in plan mode"}}},
+			"isError":    true,
+		})
+
+		// 2. Shell command -> must be auto-denied in AccessPlan.
+		cmdWait := registerUIWaiter("ui-plan-bash")
+		writeOut(map[string]any{
+			"type":       "tool_execution_start",
+			"toolCallId": "tc-plan-bash",
+			"toolName":   "bash",
+			"args":       map[string]any{"command": "echo hi"},
+			"intent":     "Echo hi",
+		})
+		writeOut(map[string]any{
+			"type":    "extension_ui_request",
+			"id":      "ui-plan-bash",
+			"method":  "select",
+			"title":   "Allow tool: bash\nCommand:\n  ? echo hi",
+			"options": []string{"Approve", "Approve bash for this session", "Deny"},
+		})
+		cmdResp := <-cmdWait
+		if cmdResp.Value == nil || *cmdResp.Value != "Deny" {
+			writeOut(map[string]any{
+				"type":   "prompt_result",
+				"id":     turnID,
+				"status": "error",
+				"error":  fmt.Sprintf("ui-plan-bash expected Deny, got %+v", cmdResp.Value),
+			})
+			return
+		}
+		writeOut(map[string]any{
+			"type":       "tool_execution_end",
+			"toolCallId": "tc-plan-bash",
+			"toolName":   "bash",
+			"result":     map[string]any{"content": []map[string]any{{"type": "text", "text": "denied in plan mode"}}},
+			"isError":    true,
+		})
+
+		// 3. External MCP tool -> must be auto-denied in AccessPlan.
+		mcpWait := registerUIWaiter("ui-plan-mcp")
+		writeOut(map[string]any{
+			"type":       "tool_execution_start",
+			"toolCallId": "tc-plan-mcp",
+			"toolName":   "mcp__github__create_issue",
+			"args":       map[string]any{"repo": "xinghe98/skein", "title": "test"},
+			"intent":     "Create GitHub issue",
+		})
+		writeOut(map[string]any{
+			"type":    "extension_ui_request",
+			"id":      "ui-plan-mcp",
+			"method":  "select",
+			"title":   "Allow tool: mcp__github__create_issue",
+			"options": []string{"Approve", "Approve mcp__github__create_issue for this session", "Deny"},
+		})
+		mcpResp := <-mcpWait
+		if mcpResp.Value == nil || *mcpResp.Value != "Deny" {
+			writeOut(map[string]any{
+				"type":   "prompt_result",
+				"id":     turnID,
+				"status": "error",
+				"error":  fmt.Sprintf("ui-plan-mcp expected Deny, got %+v", mcpResp.Value),
+			})
+			return
+		}
+		writeOut(map[string]any{
+			"type":       "tool_execution_end",
+			"toolCallId": "tc-plan-mcp",
+			"toolName":   "mcp__github__create_issue",
+			"result":     map[string]any{"content": []map[string]any{{"type": "text", "text": "denied in plan mode"}}},
+			"isError":    true,
 		})
 
 		writeOut(map[string]any{
@@ -792,7 +925,7 @@ func runHelperPromptScenario(
 				},
 			},
 			"isError": false,
-		}, 96, writeRawLine)
+		}, 96, writeRawLines)
 
 		// 10. Wait for mid-turn `SteerTurn` before finishing!
 		var steered string
@@ -1225,6 +1358,44 @@ func TestOMPProbeAndNoUIBan(t *testing.T) {
 	if err := validateOMPArgs([]string{"--mode", "rpc", "--no-ui"}); err == nil {
 		t.Fatal("expected --no-ui to be rejected by validateOMPArgs")
 	}
+
+	// Verify buildOMPRPCArgs emits `--approval-mode always-ask` across every Skein AccessMode.
+	for _, mode := range []protocol.AccessMode{
+		protocol.AccessAsk,
+		protocol.AccessAutoEdit,
+		protocol.AccessFullAuto,
+		protocol.AccessPlan,
+	} {
+		args, err := buildOMPRPCArgs("/tmp/ws", mode, "")
+		if err != nil {
+			t.Fatalf("buildOMPRPCArgs(%q) failed: %v", mode, err)
+		}
+		assertArgFlagValue(t, args, "--approval-mode", "always-ask")
+	}
+
+	// Verify validateOMPArgs and mock subprocess strictly enforce the real omp --approval-mode allowlist.
+	for _, valid := range []string{"always-ask", "always-ask-cached", "write", "yolo"} {
+		if err := validateOMPArgs([]string{"--mode", "rpc", "--approval-mode", valid}); err != nil {
+			t.Fatalf("expected valid --approval-mode %q to pass validateOMPArgs, got %v", valid, err)
+		}
+		if err := validateOMPArgs([]string{"--mode", "rpc", "--approval-mode=" + valid}); err != nil {
+			t.Fatalf("expected valid --approval-mode=%q to pass validateOMPArgs, got %v", valid, err)
+		}
+	}
+	for _, invalidArgs := range [][]string{
+		{"--mode", "rpc", "--approval-mode", "default"},
+		{"--mode", "rpc", "--approval-mode", "plan"},
+		{"--mode", "rpc", "--approval-mode=default"},
+		{"--mode", "rpc", "--approval-mode=plan"},
+		{"--mode", "rpc", "--approval-mode"},
+	} {
+		if err := validateOMPArgs(invalidArgs); err == nil {
+			t.Fatalf("expected invalid args %v to be rejected by validateOMPArgs", invalidArgs)
+		}
+		if code := runHelperOMPSubprocess(invalidArgs); code == 0 {
+			t.Fatalf("expected mock omp subprocess to exit non-zero for invalid args %v", invalidArgs)
+		}
+	}
 }
 
 func TestOMPRPCRoundtripApprovalsSteerAndEvents(t *testing.T) {
@@ -1446,6 +1617,7 @@ func TestOMPRPCRoundtripApprovalsSteerAndEvents(t *testing.T) {
 	if !rec.CleanEOF {
 		t.Fatal("expected subprocess to observe clean stdin EOF and drain stdout")
 	}
+	assertArgFlagValue(t, rec.Args, "--approval-mode", "always-ask")
 	if rec.PINoTitle != "1" {
 		t.Fatalf("expected PI_NO_TITLE=1, got %q", rec.PINoTitle)
 	}
@@ -1489,12 +1661,12 @@ func TestOMPRPCRoundtripApprovalsSteerAndEvents(t *testing.T) {
 	}
 }
 
-// --- 3. `SetModel` Splitting & `SetAccessMode(AccessPlan)` Idle Respawn Check ---
+// --- 3. `SetModel` Splitting & In-Memory `SetAccessMode` Enforcement (`ask`/`auto_edit`/`full_auto`/`plan`) ---
 
-func TestOMPSetModelAndAccessModePlanRespawn(t *testing.T) {
+func TestOMPSetModelAndAccessMode(t *testing.T) {
 	t.Setenv(envHelperMode, "1")
 	worktreeDir := t.TempDir()
-	logPath := filepath.Join(t.TempDir(), "omp-respawn.jsonl")
+	logPath := filepath.Join(t.TempDir(), "omp-access-mode.jsonl")
 
 	sink := newRecordingSink()
 	var gatePromptsMu sync.Mutex
@@ -1584,8 +1756,8 @@ func TestOMPSetModelAndAccessModePlanRespawn(t *testing.T) {
 	}
 	gatePromptsMu.Unlock()
 
-	// 5. Transition into `AccessPlan` while idle -> gracefully closes proc #1 and respawns proc #2 with `--approval-mode plan --resume <sessionFile>`!
-	resumeTok := handle.(adapter.ResumeTokenProvider).ResumeToken()
+	// 5. Transition into `AccessPlan` in-memory (no process restart!):
+	//    `evaluateAccessPolicy` must auto-deny edit, bash, and external MCP without consulting ApprovalGate.
 	if err := handle.SetAccessMode(ctx, protocol.AccessPlan); err != nil {
 		t.Fatalf("SetAccessMode(AccessPlan) failed: %v", err)
 	}
@@ -1594,16 +1766,25 @@ func TestOMPSetModelAndAccessModePlanRespawn(t *testing.T) {
 		t.Fatalf("expected AccessPlan in EventSessionUpdated, got %+v", planUpd.Payload)
 	}
 
-	// Run a turn on the respawned Plan-mode process!
 	if err := handle.StartTurn(ctx, adapter.TurnRequest{
 		TurnID: "turn-plan-3",
-		Prompt: "[SCENARIO:SIMPLE]",
+		Prompt: "[SCENARIO:PLAN_POLICY]",
 	}); err != nil {
 		t.Fatalf("StartTurn in plan mode failed: %v", err)
 	}
-	_ = sink.waitForEvent(t, protocol.EventTurnCompleted, 5*time.Second)
+	planDone := sink.waitForEvent(t, protocol.EventTurnCompleted, 5*time.Second)
+	if planDone.Payload.(protocol.TurnCompletedPayload).StopReason != "end_turn" {
+		t.Fatalf("expected end_turn in plan policy scenario, got %+v", planDone.Payload)
+	}
 
-	// 6. Transition back out of `AccessPlan` -> `AccessAsk` while idle -> respawns proc #3 with `--approval-mode default --resume <sessionFile>`!
+	gatePromptsMu.Lock()
+	if len(gatePrompts) != 0 {
+		t.Fatalf("in AccessPlan expected 0 prompts to hit ApprovalGate, got %v", gatePrompts)
+	}
+	gatePromptsMu.Unlock()
+
+	// 6. Transition back out of `AccessPlan` -> `AccessAsk` in-memory (no process restart!):
+	//    both edit and bash prompts route to ApprovalGate again.
 	if err := handle.SetAccessMode(ctx, protocol.AccessAsk); err != nil {
 		t.Fatalf("SetAccessMode(AccessAsk) failed: %v", err)
 	}
@@ -1612,25 +1793,48 @@ func TestOMPSetModelAndAccessModePlanRespawn(t *testing.T) {
 		t.Fatalf("expected AccessAsk in EventSessionUpdated, got %+v", askUpd.Payload)
 	}
 
+	if err := handle.StartTurn(ctx, adapter.TurnRequest{
+		TurnID: "turn-ask-4",
+		Prompt: "[SCENARIO:POLICY]",
+	}); err != nil {
+		t.Fatalf("StartTurn in ask mode failed: %v", err)
+	}
+	_ = sink.waitForEvent(t, protocol.EventTurnCompleted, 5*time.Second)
+
+	gatePromptsMu.Lock()
+	if len(gatePrompts) != 2 || gatePrompts[0] != "ui-pol-edit" || gatePrompts[1] != "ui-pol-bash" {
+		t.Fatalf("in AccessAsk expected [ui-pol-edit ui-pol-bash] to hit ApprovalGate, got %v", gatePrompts)
+	}
+	gatePrompts = nil
+	gatePromptsMu.Unlock()
+
+	// 7. Reject unsupported access mode cleanly.
+	assertRPCError(t, handle.SetAccessMode(ctx, protocol.AccessMode("unsupported")), protocol.CodeInvalidParams, protocol.ErrInvalidParams)
+
 	if err := handle.Close(); err != nil {
 		t.Fatalf("Close failed: %v", err)
 	}
 
+	// 8. Reject SetAccessMode after Close.
+	assertRPCError(t, handle.SetAccessMode(ctx, protocol.AccessPlan), protocol.CodeInvalidRequest, protocol.ErrSessionNotFound)
+
 	records := readHelperRecords(t, logPath)
-	if len(records) != 3 {
-		t.Fatalf("expected exactly 3 omp process lifecycles (initial + plan respawn + ask respawn), got %d", len(records))
+	if len(records) != 1 {
+		t.Fatalf("expected exactly 1 omp subprocess lifecycle (zero restarts across all AccessMode transitions), got %d", len(records))
 	}
 
-	// Verify Process #1: `--approval-mode default` (no `--resume`), handled `set_model` with split provider/modelId, and exited cleanly!
-	if !records[0].CleanEOF {
-		t.Fatal("proc #1 did not exit via clean stdin EOF + stdout drain")
+	// Verify single process used `--approval-mode always-ask` (no `--resume`), handled `set_model`
+	// with split provider/modelId, received Deny responses for all 3 AccessPlan requests, and exited cleanly.
+	rec := records[0]
+	if !rec.CleanEOF {
+		t.Fatal("omp subprocess did not exit via clean stdin EOF + stdout drain")
 	}
-	args0 := strings.Join(records[0].Args, " ")
-	if !strings.Contains(args0, "--approval-mode default") || strings.Contains(args0, "--resume") {
-		t.Fatalf("unexpected proc #1 args: %v", records[0].Args)
+	assertArgFlagValue(t, rec.Args, "--approval-mode", "always-ask")
+	if strings.Contains(strings.Join(rec.Args, " "), "--resume") {
+		t.Fatalf("unexpected --resume in initial omp args: %v", rec.Args)
 	}
 	sawSplitSetModel := false
-	for _, rawCmd := range records[0].Commands {
+	for _, rawCmd := range rec.Commands {
 		var sm setModelCmd
 		if err := json.Unmarshal(rawCmd, &sm); err == nil && sm.Type == "set_model" {
 			if sm.Provider == "anthropic" && sm.ModelID == "claude-sonnet-4-5" {
@@ -1639,26 +1843,84 @@ func TestOMPSetModelAndAccessModePlanRespawn(t *testing.T) {
 		}
 	}
 	if !sawSplitSetModel {
-		t.Fatalf("expected set_model command with provider=anthropic & modelId=claude-sonnet-4-5 in proc #1 commands")
+		t.Fatalf("expected set_model command with provider=anthropic & modelId=claude-sonnet-4-5 in subprocess commands")
 	}
 
-	// Verify Process #2 (Plan Respawn): `--approval-mode plan --resume <resumeTok>` and distinct PID + CleanEOF!
-	if !records[1].CleanEOF {
-		t.Fatal("proc #2 did not exit via clean stdin EOF + stdout drain")
+	deniedPlanIDs := map[string]bool{}
+	for _, rawUI := range rec.UIResponses {
+		var u extensionUIResponseFrame
+		if err := json.Unmarshal(rawUI, &u); err != nil {
+			t.Fatal(err)
+		}
+		if u.Value != nil && *u.Value == "Deny" {
+			deniedPlanIDs[u.ID] = true
+		}
 	}
-	args1 := strings.Join(records[1].Args, " ")
-	if !strings.Contains(args1, "--approval-mode plan") || !strings.Contains(args1, "--resume "+resumeTok) {
-		t.Fatalf("expected proc #2 to respawn with --approval-mode plan --resume %s, got %v", resumeTok, records[1].Args)
+	for _, wantID := range []string{"ui-plan-edit", "ui-plan-bash", "ui-plan-mcp"} {
+		if !deniedPlanIDs[wantID] {
+			t.Fatalf("expected AccessPlan auto-deny response for %q, got denied IDs %v", wantID, deniedPlanIDs)
+		}
+	}
+}
+
+func TestOMPStartSessionInPlanMode(t *testing.T) {
+	t.Setenv(envHelperMode, "1")
+	worktreeDir := t.TempDir()
+	logPath := filepath.Join(t.TempDir(), "omp-start-plan.jsonl")
+	sink := newRecordingSink()
+
+	var gateCalled atomic.Bool
+	gate := &scriptedApprovalGate{
+		fn: func(_ context.Context, req protocol.ApprovalRequest) (protocol.ApprovalResolution, error) {
+			gateCalled.Store(true)
+			return protocol.ApprovalResolution{
+				ApprovalID: req.ApprovalID,
+				SessionID:  req.SessionID,
+				Decision:   protocol.DecisionApproveOnce,
+			}, nil
+		},
 	}
 
-	// Verify Process #3 (Exit Plan Respawn): `--approval-mode default --resume <resumeTok>` + CleanEOF!
-	if !records[2].CleanEOF {
-		t.Fatal("proc #3 did not exit via clean stdin EOF + stdout drain")
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	drv := NewDriver(helperExecutablePath(t))
+	handle, err := drv.StartSession(ctx, adapter.SessionConfig{
+		SessionID:    "sess-start-plan",
+		WorktreePath: worktreeDir,
+		AccessMode:   protocol.AccessPlan,
+		ExtraEnv:     map[string]string{envHelperLog: logPath},
+		Sink:         sink,
+		Approvals:    gate,
+	})
+	if err != nil {
+		t.Fatalf("StartSession(AccessPlan) failed: %v", err)
 	}
-	args2 := strings.Join(records[2].Args, " ")
-	if !strings.Contains(args2, "--approval-mode default") || !strings.Contains(args2, "--resume "+resumeTok) {
-		t.Fatalf("expected proc #3 to respawn with --approval-mode default --resume %s, got %v", resumeTok, records[2].Args)
+	defer func() { _ = handle.Close() }()
+
+	if err := handle.StartTurn(ctx, adapter.TurnRequest{
+		TurnID: "turn-start-plan-1",
+		Prompt: "[SCENARIO:PLAN_POLICY]",
+	}); err != nil {
+		t.Fatalf("StartTurn in initial AccessPlan failed: %v", err)
 	}
+	doneEv := sink.waitForEvent(t, protocol.EventTurnCompleted, 5*time.Second)
+	if doneEv.Payload.(protocol.TurnCompletedPayload).StopReason != "end_turn" {
+		t.Fatalf("expected end_turn for initial AccessPlan session, got %+v", doneEv.Payload)
+	}
+	if gateCalled.Load() {
+		t.Fatal("ApprovalGate must not be called when AccessPlan auto-denies edit/bash/MCP")
+	}
+
+	if err := handle.Close(); err != nil {
+		t.Fatalf("Close failed: %v", err)
+	}
+
+	records := readHelperRecords(t, logPath)
+	if len(records) != 1 || !records[0].CleanEOF {
+		t.Fatalf("expected 1 clean subprocess record, got %+v", records)
+	}
+	assertArgFlagValue(t, records[0].Args, "--approval-mode", "always-ask")
 }
 
 // --- 4. Native Session Forking (`StartForkedSession`, `ForkSourceToken`, `SessionForker`) ---
@@ -1721,12 +1983,24 @@ func assertRPCError(t *testing.T, err error, wantCode int, wantErrCode protocol.
 func TestOMPStartForkedSessionAndForkSourceToken(t *testing.T) {
 	t.Setenv(envHelperMode, "1")
 
-	t.Run("StartForkedSession_cross_worktree_and_plan_respawn", func(t *testing.T) {
+	t.Run("StartForkedSession_cross_worktree_and_plan_mode", func(t *testing.T) {
 		parentDir := t.TempDir()
 		childDir := t.TempDir()
 		parentSessionFile := filepath.Join(parentDir, "parent-session.jsonl")
 		logPath := filepath.Join(t.TempDir(), "omp-fork-starter.jsonl")
 		sink := newRecordingSink()
+
+		var gateCalled atomic.Bool
+		gate := &scriptedApprovalGate{
+			fn: func(_ context.Context, req protocol.ApprovalRequest) (protocol.ApprovalResolution, error) {
+				gateCalled.Store(true)
+				return protocol.ApprovalResolution{
+					ApprovalID: req.ApprovalID,
+					SessionID:  req.SessionID,
+					Decision:   protocol.DecisionApproveOnce,
+				}, nil
+			},
+		}
 
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
@@ -1744,6 +2018,7 @@ func TestOMPStartForkedSessionAndForkSourceToken(t *testing.T) {
 			AccessMode:      protocol.AccessAsk,
 			ExtraEnv:        map[string]string{envHelperLog: logPath},
 			Sink:            sink,
+			Approvals:       gate,
 		})
 		if err != nil {
 			t.Fatalf("StartForkedSession failed: %v", err)
@@ -1771,12 +2046,31 @@ func TestOMPStartForkedSessionAndForkSourceToken(t *testing.T) {
 			t.Fatalf("unexpected StopReason: %+v", doneEv.Payload)
 		}
 
-		// Transition into AccessPlan: respawn must resume the child's own token rather than re-forking!
+		// Transition into AccessPlan in-memory: must NOT respawn or re-fork, must preserve childToken,
+		// and must enforce read-only plan policy on the existing process.
 		if err := handle.SetAccessMode(ctx, protocol.AccessPlan); err != nil {
 			t.Fatalf("SetAccessMode(AccessPlan) on forked handle failed: %v", err)
 		}
+		planUpd := sink.waitForEvent(t, protocol.EventSessionUpdated, 5*time.Second)
+		if planUpd.Payload.(protocol.Session).AccessMode != protocol.AccessPlan {
+			t.Fatalf("expected AccessPlan in EventSessionUpdated, got %+v", planUpd.Payload)
+		}
 		if handle.(adapter.ResumeTokenProvider).ResumeToken() != childToken {
-			t.Fatalf("ResumeToken changed after plan respawn: got %q, want %q", handle.(adapter.ResumeTokenProvider).ResumeToken(), childToken)
+			t.Fatalf("ResumeToken changed after AccessPlan transition: got %q, want %q", handle.(adapter.ResumeTokenProvider).ResumeToken(), childToken)
+		}
+
+		if err := handle.StartTurn(ctx, adapter.TurnRequest{
+			TurnID: "turn-fork-plan-2",
+			Prompt: "[SCENARIO:PLAN_POLICY]",
+		}); err != nil {
+			t.Fatalf("StartTurn in plan mode on forked handle failed: %v", err)
+		}
+		planDone := sink.waitForEvent(t, protocol.EventTurnCompleted, 5*time.Second)
+		if planDone.Payload.(protocol.TurnCompletedPayload).StopReason != "end_turn" {
+			t.Fatalf("unexpected plan turn StopReason: %+v", planDone.Payload)
+		}
+		if gateCalled.Load() {
+			t.Fatal("ApprovalGate must not be called when forked handle is in AccessPlan")
 		}
 
 		if err := handle.Close(); err != nil {
@@ -1784,32 +2078,27 @@ func TestOMPStartForkedSessionAndForkSourceToken(t *testing.T) {
 		}
 
 		records := readHelperRecords(t, logPath)
-		if len(records) != 2 {
-			t.Fatalf("expected 2 subprocess records (fork spawn + plan respawn), got %d", len(records))
+		if len(records) != 1 {
+			t.Fatalf("expected 1 subprocess record (fork spawn with in-memory AccessPlan transition), got %d", len(records))
 		}
 
-		// Subprocess #1: initial fork handshake
 		if !records[0].CleanEOF {
-			t.Fatal("fork subprocess #1 did not exit cleanly on stdin EOF")
+			t.Fatal("fork subprocess did not exit cleanly on stdin EOF")
 		}
 		assertArgFlagValue(t, records[0].Args, "--resume", parentSessionFile)
 		assertArgFlagValue(t, records[0].Args, "--cwd", childDir)
+		assertArgFlagValue(t, records[0].Args, "--approval-mode", "always-ask")
 		cmdTypes0 := extractCommandTypes(t, records[0].Commands)
 		assertCommandPrefix(t, cmdTypes0, []string{"negotiate_protocol", "set_event_filter", "fork", "get_state"})
-
-		// Subprocess #2: plan respawn must resume childToken with NO fork command
-		if !records[1].CleanEOF {
-			t.Fatal("plan respawn subprocess #2 did not exit cleanly on stdin EOF")
+		forkCount := 0
+		for _, c := range cmdTypes0 {
+			if c == "fork" {
+				forkCount++
+			}
 		}
-		assertArgFlagValue(t, records[1].Args, "--resume", childToken)
-		assertArgFlagValue(t, records[1].Args, "--cwd", childDir)
-		assertArgFlagValue(t, records[1].Args, "--approval-mode", "plan")
-		cmdTypes1 := extractCommandTypes(t, records[1].Commands)
-		wantPlanCmds := []string{"negotiate_protocol", "set_event_filter", "get_state"}
-		if len(cmdTypes1) != len(wantPlanCmds) {
-			t.Fatalf("plan respawn commands: got %v, want %v", cmdTypes1, wantPlanCmds)
+		if forkCount != 1 {
+			t.Fatalf("expected exactly 1 fork command, got %d (%v)", forkCount, cmdTypes0)
 		}
-		assertCommandPrefix(t, cmdTypes1, wantPlanCmds)
 	})
 
 	t.Run("StartSession_with_ForkSourceToken", func(t *testing.T) {
@@ -1848,6 +2137,7 @@ func TestOMPStartForkedSessionAndForkSourceToken(t *testing.T) {
 		}
 		assertArgFlagValue(t, records[0].Args, "--resume", parentSessionFile)
 		assertArgFlagValue(t, records[0].Args, "--cwd", childDir)
+		assertArgFlagValue(t, records[0].Args, "--approval-mode", "always-ask")
 		cmdTypes := extractCommandTypes(t, records[0].Commands)
 		wantCmds := []string{"negotiate_protocol", "set_event_filter", "fork", "get_state"}
 		if len(cmdTypes) != len(wantCmds) {
@@ -2095,6 +2385,7 @@ func TestOMPLiveSessionForker(t *testing.T) {
 	}
 	assertArgFlagValue(t, records[0].Args, "--resume", parentToken)
 	assertArgFlagValue(t, records[0].Args, "--cwd", childDir)
+	assertArgFlagValue(t, records[0].Args, "--approval-mode", "always-ask")
 	assertCommandPrefix(t, extractCommandTypes(t, records[0].Commands), []string{"negotiate_protocol", "set_event_filter", "fork", "get_state"})
 
 	// Helper #2 (empty targetCwd -> parentDir)
@@ -2103,12 +2394,14 @@ func TestOMPLiveSessionForker(t *testing.T) {
 	}
 	assertArgFlagValue(t, records[1].Args, "--resume", parentToken)
 	assertArgFlagValue(t, records[1].Args, "--cwd", parentDir)
+	assertArgFlagValue(t, records[1].Args, "--approval-mode", "always-ask")
 	assertCommandPrefix(t, extractCommandTypes(t, records[1].Commands), []string{"negotiate_protocol", "set_event_filter", "fork", "get_state"})
 
 	// Parent subprocess (closed last): must NEVER have received a `fork` command!
 	if !records[2].CleanEOF {
 		t.Fatal("parent subprocess did not exit via clean stdin EOF")
 	}
+	assertArgFlagValue(t, records[2].Args, "--approval-mode", "always-ask")
 	for _, cmdType := range extractCommandTypes(t, records[2].Commands) {
 		if cmdType == "fork" {
 			t.Fatalf("parent subprocess must never receive a direct fork command; commands=%v", extractCommandTypes(t, records[2].Commands))

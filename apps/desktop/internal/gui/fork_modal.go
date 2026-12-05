@@ -787,6 +787,7 @@ func (app *App) renderForkModal(c *ui.Context, spec ThemeSpec) {
 			Modal().
 			Background(spec.Tokens.BackdropScrim).
 			Padding(scrimPad).
+			Transition(transitionModalBackdrop()).
 			OnClick(func() {})
 		if scrim.OverlayShortcut(0, ui.KeyEscape) && !busy {
 			app.closeForkModal()
@@ -796,7 +797,7 @@ func (app *App) renderForkModal(c *ui.Context, spec ThemeSpec) {
 			if isHandoff {
 				panelW = 620
 			}
-			ui.Column(c.Key("fork-modal-panel")).
+			panel := ui.Column(c.Key("fork-modal-panel")).
 				Role(ui.RoleDialog).
 				Label(modalTitle).
 				Width(panelW).
@@ -809,7 +810,8 @@ func (app *App) renderForkModal(c *ui.Context, spec ThemeSpec) {
 				Border(1, spec.Tokens.HairlineBorder).
 				Radius(RadiusComposer).
 				Shadow(0, 14, 36, 0, spec.Tokens.ModalShadow).
-				OnClick(func() {}).
+				OnClick(func() {})
+			animateModalPanelEnter(c, panel).
 				Children(func() {
 					// Header with unified [Fork | Handoff] mode tabs + explicit close button (×)
 					ui.Row(c.Key("fork-modal-header")).FillWidth().Shrink(0).AlignItems(ui.Start).Gap(10).Children(func() {
@@ -834,7 +836,8 @@ func (app *App) renderForkModal(c *ui.Context, spec ThemeSpec) {
 									Disabled(busy || !canNativeOrPortableFork).
 									KeepFocus().
 									Padding(3, 10).
-									Radius(NestedRadius(RadiusMD, 2))
+									Radius(NestedRadius(RadiusMD, 2)).
+									Transition(transitionInteractiveColors())
 								if !canNativeOrPortableFork {
 									forkTab.Tooltip(m.TooltipUnsupportedFork())
 								}
@@ -853,7 +856,8 @@ func (app *App) renderForkModal(c *ui.Context, spec ThemeSpec) {
 									Disabled(busy).
 									KeepFocus().
 									Padding(3, 10).
-									Radius(NestedRadius(RadiusMD, 2))
+									Radius(NestedRadius(RadiusMD, 2)).
+									Transition(transitionInteractiveColors())
 								if isHandoff {
 									handoffTab.Background(spec.Tokens.CardBg).Border(1, t.Accent).TextColor(t.Text)
 								} else {
@@ -873,7 +877,8 @@ func (app *App) renderForkModal(c *ui.Context, spec ThemeSpec) {
 							Disabled(busy).
 							Radius(RadiusMD).
 							TextColor(t.TextMuted).
-							Padding(4, 8)
+							Padding(4, 8).
+							Transition(transitionInteractiveColors())
 						if !busy && closeBtn.Hovered() {
 							closeBtn.Background(t.SurfaceHover).TextColor(t.Text)
 						}
@@ -1046,7 +1051,8 @@ func (app *App) renderForkModal(c *ui.Context, spec ThemeSpec) {
 											Padding(10, 12).
 											Gap(3).
 											Radius(8).
-											Cursor(cardCursor)
+											Cursor(cardCursor).
+											Transition(transitionInteractiveColors())
 										if sameSelected {
 											sameRow.Background(t.SurfaceHover).Border(1, t.Accent)
 										} else if !busy && sameRow.Hovered() {
@@ -1090,7 +1096,8 @@ func (app *App) renderForkModal(c *ui.Context, spec ThemeSpec) {
 											Padding(10, 12).
 											Gap(3).
 											Radius(8).
-											Cursor(cardCursor)
+											Cursor(cardCursor).
+											Transition(transitionInteractiveColors())
 										if newSelected {
 											newRow.Background(t.SurfaceHover).Border(1, t.Accent)
 										} else if !busy && newRow.Hovered() {
@@ -1188,7 +1195,8 @@ func (app *App) renderForkModal(c *ui.Context, spec ThemeSpec) {
 														Padding(7, 10).
 														Gap(5).
 														Radius(6).
-														Cursor(cardCursor)
+														Cursor(cardCursor).
+														Transition(transitionInteractiveColors())
 													if wtSelected {
 														wtRow.Background(t.SurfaceHover).Border(1, t.Accent)
 													} else if !busy && wtRow.Hovered() {
@@ -1283,7 +1291,8 @@ func (app *App) renderForkModal(c *ui.Context, spec ThemeSpec) {
 												Role(ui.RoleRadio).
 												Checked(selected).
 												Disabled(busy || !selectable).
-												Padding(5, 12)
+												Padding(5, 12).
+												Transition(transitionInteractiveColors())
 											if !available {
 												btn.Tooltip(m.ForkHarnessUnavailableTooltip(displayName))
 											} else if noNativeFork {
@@ -1316,6 +1325,7 @@ func (app *App) renderForkModal(c *ui.Context, spec ThemeSpec) {
 							Background(spec.BadgeDeletion.Alpha(0.10)).
 							Border(1, spec.BadgeDeletion.Alpha(0.75)).
 							Radius(8).
+							Transition(transitionInlineBanner()).
 							Children(func() {
 								ui.Text(c, "⚠ "+app.forkModalErr).
 									FontSize(12).

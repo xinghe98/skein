@@ -317,8 +317,10 @@ func (app *App) renderPickerModal(c *ui.Context, spec ThemeSpec) {
 		app.pickerIdx = max(0, min(app.pickerIdx, len(filtered)-1))
 	}
 
-	dlg := ui.DialogBase(c, &app.pickerOpen, func(backdrop, panel ui.Element) {
-		backdrop.Background(spec.Tokens.BackdropScrim).Padding(Space5)
+	dlg := ui.DialogBase(c.Key("picker-modal-backdrop"), &app.pickerOpen, func(backdrop, panel ui.Element) {
+		backdrop.Background(spec.Tokens.BackdropScrim).Padding(Space5).Transition(transitionModalBackdrop())
+		panel.Key("picker-modal-panel")
+		animateModalPanelEnter(c, panel)
 		panel.Width(860).
 			MaxWidthPercent(94).
 			Height(520).
@@ -429,7 +431,8 @@ func (app *App) renderPickerModal(c *ui.Context, spec ThemeSpec) {
 							Role(ui.RoleTab).
 							Selected(active).
 							KeepFocus().
-							Padding(3, 10)
+							Padding(3, 10).
+							Transition(transitionInteractiveColors())
 						if active {
 							btn.Background(t.SurfaceHover).Border(1, t.Accent)
 						}
@@ -458,7 +461,8 @@ func (app *App) renderPickerModal(c *ui.Context, spec ThemeSpec) {
 							Gap(8).
 							Radius(6).
 							AlignItems(ui.Center).
-							Cursor(ui.CursorPointer)
+							Cursor(ui.CursorPointer).
+							Transition(transitionInteractiveColors())
 						if selected {
 							row.Background(t.SurfaceHover).Border(1, t.Accent)
 						} else if row.Hovered() {

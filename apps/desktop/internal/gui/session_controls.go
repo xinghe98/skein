@@ -408,6 +408,23 @@ func (app *App) enqueueToast(text string, isError bool) {
 // In-Place Harness Switch, Worktree Selection, Env Mode & Child Merge-Back
 // -----------------------------------------------------------------------------
 
+func (app *App) effectiveComposerHostID() string {
+	if th := app.activeThread(); th != nil && th.HostID != "" {
+		return app.resolvePoolHostID(th.HostID)
+	}
+	if pg := app.activeProject(); pg != nil && pg.HostID != "" {
+		return app.resolvePoolHostID(pg.HostID)
+	}
+	return app.activeHostID()
+}
+
+func (app *App) effectiveComposerHarness() protocol.HarnessKind {
+	if th := app.activeThread(); th != nil && isStructuredHarness(th.Harness) {
+		return th.Harness
+	}
+	return app.resolveNewThreadHarness(app.effectiveComposerHostID())
+}
+
 func (app *App) openHarnessSwitcher() {
 	app.openModelPicker(true)
 }
@@ -421,16 +438,56 @@ func (app *App) switchActiveThreadHarness(target protocol.HarnessKind) {
 }
 
 func (app *App) switchActiveThreadHarnessWithModel(target protocol.HarnessKind, modelID, effort string) {
-	if app.harnessSwitchInFlight || !isStructuredHarness(target) {
+	if app.harnessSwitchInFlight || app.sessionCreateInFlight || !isStructuredHarness(target) {
 		return
 	}
-	th := app.activeThread()
-	if th == nil {
-		return
-	}
-
 	modelID = strings.TrimSpace(modelID)
 	effort = strings.ToLower(strings.TrimSpace(effort))
+	th := app.activeThread()
+	if th == nil {
+		if app.activeProject() == nil {
+			return
+		}
+		if app.isActiveHostSyncing() {
+			reason := app.msgs().TooltipSyncingBlocked()
+			if app.modelPickerOpen {
+				app.harnessSwitcherErr = reason
+			} else {
+				app.showToastError(reason)
+			}
+			return
+		}
+		hostID := app.effectiveComposerHostID()
+		if selectable, _, _ := app.harnessOptionStatus(hostID, target); !selectable {
+			reason := app.msgs().ErrHarnessUnavailable(string(target))
+			if app.modelPickerOpen {
+				app.harnessSwitcherErr = reason
+			} else {
+				app.showToastError(reason)
+			}
+			return
+		}
+		app.preferredHarness = target
+		resolvedModel := modelID
+		if resolvedModel == "" {
+			resolvedModel = app.resolveNewThreadModel(hostID, target)
+		}
+		app.draftModel = resolvedModel
+		if effort != "" {
+			app.draftEffort = effort
+		} else {
+			_, mod := app.resolveActiveModelInfo(nil)
+			app.draftEffort = app.resolveEffectiveEffortFor(nil, mod)
+		}
+		app.setDefaultModelPreference(target, app.draftModel, app.draftEffort)
+		if app.modelPickerOpen {
+			app.closeModelPicker()
+		} else if app.vim.Mode() == vim.ModeOverlay {
+			app.returnToNormalFocus(vim.CtxChat)
+		}
+		app.showToast(app.msgs().ToastHarnessSelected(string(target)), false)
+		return
+	}
 	if th.Harness == target && (modelID == "" || modelID == th.ModelLabel) && (effort == "" || strings.EqualFold(effort, th.ReasoningEffort)) {
 		if app.modelPickerOpen {
 			app.closeModelPicker()
@@ -473,7 +530,7 @@ func (app *App) switchActiveThreadHarnessWithModel(target protocol.HarnessKind, 
 		app.bgWG.Add(1)
 		go func() {
 			defer app.bgWG.Done()
-			ctx, cancel := context.WithTimeout(app.bgCtx, 8*time.Second)
+			ctx, cancel := context.WithTimeout(app.bgCtx, 25*time.Second)
 			defer cancel()
 			_, err := app.pool.SetSessionHarnessWithEffort(ctx, hostID, sessID, target, modelID, effort)
 			app.poolMu.Lock()
@@ -529,15 +586,42 @@ func (app *App) closeWorktreeSwitcher() {
 }
 
 func (app *App) moveActiveThreadWorktree(worktreeID string, createNew bool, branch string) {
-	if app.worktreeMoveInFlight {
+	if app.worktreeMoveInFlight || app.sessionCreateInFlight {
 		return
 	}
 	th := app.activeThread()
-	if th == nil {
-		return
-	}
 	trimmedID := strings.TrimSpace(worktreeID)
 	trimmedBranch := strings.TrimSpace(branch)
+	if th == nil {
+		pg := app.activeProject()
+		if pg == nil {
+			return
+		}
+		if createNew {
+			app.draftWorktreeID = ""
+			app.draftWorktreeBranch = trimmedBranch
+			app.draftCreateWorktree = true
+			app.setDefaultEnvModePreference("worktree")
+		} else if trimmedID != "" {
+			app.draftWorktreeID = trimmedID
+			app.draftWorktreeBranch = ""
+			app.draftCreateWorktree = false
+			isMain := false
+			for _, wt := range pg.Worktrees {
+				if wt.ID == trimmedID {
+					isMain = wt.IsMain
+					break
+				}
+			}
+			if isMain {
+				app.setDefaultEnvModePreference("local")
+			} else {
+				app.setDefaultEnvModePreference("worktree")
+			}
+		}
+		app.closeWherePopover()
+		return
+	}
 	wts := app.projectWorktreesForThread(th)
 	if !createNew && (trimmedID == "" || canonicalWorktreeKey(th.ProjectID, trimmedID, wts) == canonicalWorktreeKey(th.ProjectID, th.WorktreeID, wts)) {
 		if app.wherePopoverOpen {
@@ -916,6 +1000,7 @@ func (app *App) renderMergeBackPopover(c *ui.Context, spec ThemeSpec, anchor ui.
 						Background(spec.BadgeDeletion.Alpha(0.10)).
 						Border(1, spec.BadgeDeletion.Alpha(0.75)).
 						Radius(6).
+						Transition(transitionInlineBanner()).
 						Children(func() {
 							ui.Text(c, "⚠ "+app.mergeBackErr).
 								FontSize(11).
@@ -945,6 +1030,9 @@ func (app *App) renderMergeBackPopover(c *ui.Context, spec ThemeSpec, anchor ui.
 				})
 			})
 	})
+	if pop.Valid() {
+		pop.Transition(transitionPopover())
+	}
 	if pop.Dismissed() {
 		if busy {
 			app.mergeBackPopoverOpen = true
