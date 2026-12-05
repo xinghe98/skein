@@ -101,6 +101,30 @@ func (l *captureListener) OnSyncProgress(hostID string, localSeq, targetSeq int6
 	l.mu.Unlock()
 }
 
+func TestMobileStrictlyForbidsVimAndPlugin(t *testing.T) {
+	cmd := exec.Command("go", "list", "-deps", "github.com/xinghe98/skein/pkg/mobile")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("go list -deps failed: %v\n%s", err, string(out))
+	}
+	forbiddenPrefixes := []string{
+		"github.com/xinghe98/skein/internal/vim",
+		"github.com/xinghe98/skein/internal/plugin",
+		"github.com/egoist/mygo",
+	}
+	for _, rawLine := range strings.Split(string(out), "\n") {
+		dep := strings.TrimSpace(rawLine)
+		if dep == "" {
+			continue
+		}
+		for _, forbidden := range forbiddenPrefixes {
+			if dep == forbidden || strings.HasPrefix(dep, forbidden+"/") {
+				t.Fatalf("architecture violation: pkg/mobile must never depend on %s, found %q", forbidden, dep)
+			}
+		}
+	}
+}
+
 func TestMobileBridgePairingAndZeroMyGoDependency(t *testing.T) {
 	// 1. Verify pkg/mobile never pulls in desktop UI (mygo).
 	cmd := exec.Command("go", "list", "-deps", "github.com/xinghe98/skein/pkg/mobile")

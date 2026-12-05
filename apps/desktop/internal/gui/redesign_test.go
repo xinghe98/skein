@@ -532,9 +532,10 @@ func TestConfigWritebackNonClobberAndBrokenTOMLGuard(t *testing.T) {
 		`language = "en-US" # keep inline comment`,
 		`theme = "T3 Dark"`,
 		`preset = "qwerty-hjkl"`,
+		`match_mode = "logical"`,
+		`submit_focus = "timeline"`,
 		`ime_mode = "remember"`,
 		`editor = "nvim"`,
-		`unknown_key = 1`,
 		"",
 		"[layout]",
 		"# layout comment",
@@ -552,9 +553,9 @@ func TestConfigWritebackNonClobberAndBrokenTOMLGuard(t *testing.T) {
 		t.Fatalf("write config.toml: %v", err)
 	}
 
-	cfgMgr, _, err := config.NewManager(homeDir)
-	if err != nil {
-		t.Fatalf("config.NewManager: %v", err)
+	cfgMgr, initDiags, err := config.NewManager(homeDir)
+	if err != nil || len(initDiags) != 0 {
+		t.Fatalf("config.NewManager: err=%v diags=%+v", err, initDiags)
 	}
 	app := gui.New(gui.Options{
 		Headless:  true,
@@ -586,7 +587,7 @@ func TestConfigWritebackNonClobberAndBrokenTOMLGuard(t *testing.T) {
 		t.Fatalf("select colemak-neui: %v", err)
 	}
 
-	// Verify MF-1: updated keys persisted AND every comment, unknown_key, [daemon], [harnesses] preserved byte-for-byte!
+	// Verify MF-1: updated keys persisted AND every comment, untouched keys, [daemon], [harnesses] preserved byte-for-byte!
 	afterBytes, err := os.ReadFile(cfgPath)
 	if err != nil {
 		t.Fatalf("read updated config.toml: %v", err)
@@ -597,7 +598,8 @@ func TestConfigWritebackNonClobberAndBrokenTOMLGuard(t *testing.T) {
 		`language = "zh-CN" # keep inline comment`,
 		`theme = "Everforest"`,
 		`preset = "colemak-neui"`,
-		`unknown_key = 1`,
+		`match_mode = "logical"`,
+		`submit_focus = "timeline"`,
 		"# layout comment",
 		`statusbar = "lualine"`,
 		"[daemon]",

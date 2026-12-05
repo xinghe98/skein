@@ -10,7 +10,10 @@ import (
 )
 
 func TestBuiltinThemesMeetWCAGAAAndQRContrast(t *testing.T) {
-	const minAA = 4.5
+	const (
+		minAA      = 4.5
+		minNonText = 3.0
+	)
 
 	builtins := gui.BuiltinThemes()
 	wantOrder := []string{"T3 Dark", "Everforest", "Gruvbox", "T3 Light", "Zeron Dark", "Zeron Light"}
@@ -117,14 +120,64 @@ func TestBuiltinThemesMeetWCAGAAAndQRContrast(t *testing.T) {
 			{"ProjectModalCloseBtn/Rest", u.TextMuted, spec.ComposerBg},
 			{"ProjectModalCloseBtn/Hover", u.Text, u.SurfaceHover},
 			{"ProjectModalError/Text", spec.BadgeDeletion, gui.BlendOver(spec.BadgeDeletion.Alpha(0.10), spec.ComposerBg)},
+			// Vim modal pills, keymap source badges, visual selection & search highlight AA (>= 4.5:1)
+			{"FocusNormalPill", gui.ContrastInk(spec.FocusNormal), spec.FocusNormal},
+			{"KeymapSourcePreset/SidebarBg", u.TextMuted, spec.SidebarBg},
+			{"KeymapSourceTOML/SidebarBg", spec.BadgeSuccess, spec.SidebarBg},
+			{"KeymapSourcePlugin/SidebarBg", spec.StatusVisual, spec.SidebarBg},
+			{"KeymapSourceApp/SidebarBg", u.Accent, spec.SidebarBg},
+			{"TimelineVisualSelection/Text", u.Text, gui.BlendOver(gui.VisualSelectionBg(spec), u.Surface)},
+			{"ComposerVisualSelection/Text", u.Text, gui.BlendOver(gui.VisualSelectionBg(spec), spec.ComposerBg)},
+			{"SearchHighlight/Surface", u.Text, gui.BlendOver(spec.SearchHighlightBg, u.Surface)},
+			{"SearchHighlight/Background", u.Text, gui.BlendOver(spec.SearchHighlightBg, u.Background)},
+			{"StatusBarPrimaryCtx/SidebarBg", u.Accent, gui.BlendOver(u.Accent.Alpha(0.14), spec.SidebarBg)},
 		}
 
-		for _, chk := range checks {
+		for idx, chk := range checks {
 			ratio := gui.ContrastRatio(chk.fg, chk.bg)
+			if idx >= 40 {
+				t.Logf("theme %-10s AA %-32s = %.2f:1", spec.Name, chk.name, ratio)
+			}
 			if ratio < minAA {
 				t.Errorf("theme %q %s failed WCAG AA: %.2f:1 < %.1f:1 (fg=%+v bg=%+v)",
 					spec.Name, chk.name, ratio, minAA, chk.fg, chk.bg)
 			}
+		}
+
+		nonTextChecks := []struct {
+			name string
+			fg   ui.Color
+			bg   ui.Color
+		}{
+			{"FocusNormal/ComposerBg", spec.FocusNormal, spec.ComposerBg},
+			{"FocusNormal/Background", spec.FocusNormal, u.Background},
+			{"StatusInsert/ComposerBg", spec.StatusInsert, spec.ComposerBg},
+			{"StatusVisual/ComposerBg", spec.StatusVisual, spec.ComposerBg},
+			{"StatusTerm/SidebarBg", spec.StatusTerm, spec.SidebarBg},
+			{"StatusCommand/ComposerBg", spec.StatusCommand, spec.ComposerBg},
+		}
+
+		for _, chk := range nonTextChecks {
+			ratio := gui.ContrastRatio(chk.fg, chk.bg)
+			t.Logf("theme %-10s SC1.4.11 %-26s = %.2f:1", spec.Name, chk.name, ratio)
+			if ratio < minNonText {
+				t.Errorf("theme %q %s failed WCAG SC 1.4.11 non-text contrast: %.2f:1 < %.1f:1 (fg=%+v bg=%+v)",
+					spec.Name, chk.name, ratio, minNonText, chk.fg, chk.bg)
+			}
+		}
+
+		// Modal border distinctness (P0-2) & zero-alpha Transparent token check.
+		if spec.FocusNormal == spec.StatusInsert {
+			t.Errorf("theme %q FocusNormal (%+v) collides with StatusInsert (%+v)", spec.Name, spec.FocusNormal, spec.StatusInsert)
+		}
+		if spec.FocusNormal == spec.StatusVisual {
+			t.Errorf("theme %q FocusNormal (%+v) collides with StatusVisual (%+v)", spec.Name, spec.FocusNormal, spec.StatusVisual)
+		}
+		if spec.StatusInsert == spec.StatusVisual {
+			t.Errorf("theme %q StatusInsert (%+v) collides with StatusVisual (%+v)", spec.Name, spec.StatusInsert, spec.StatusVisual)
+		}
+		if spec.Transparent != ui.RGBA(0, 0, 0, 0) {
+			t.Errorf("theme %q Transparent = %+v, want RGBA(0,0,0,0)", spec.Name, spec.Transparent)
 		}
 
 		// Verify MyGo PrimaryButton AccentText meets AA as well.
@@ -213,6 +266,76 @@ text = "#eceff4"
 	} {
 		if r := gui.ContrastRatio(chk.fg, chk.bg); r < 4.5 {
 			t.Errorf("custom theme %s failed WCAG AA: %.2f:1 < 4.5:1", chk.name, r)
+		}
+	}
+}
+
+func TestCustomThemeFocusNormalAndTokens(t *testing.T) {
+	dir := t.TempDir()
+
+	writeTheme := func(filename, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, filename), []byte(body), 0o600); err != nil {
+			t.Fatalf("write %s: %v", filename, err)
+		}
+	}
+
+	// 1. Omitted focus_normal & omitted status_normal -> defaults to UI.Accent.
+	writeTheme("01_default_accent.toml", `
+name = "Custom Accent Default"
+dark = true
+accent = "#ff79c6"
+`)
+	// 2. Omitted focus_normal & high-contrast custom status_normal (>= 3.0 vs ComposerBg) -> uses StatusNormal.
+	writeTheme("02_status_normal_hi.toml", `
+name = "Custom StatusNormal Hi"
+dark = true
+accent = "#ff79c6"
+composer_bg = "#171a23"
+status_normal = "#8be9fd"
+`)
+	// 3. Omitted focus_normal & low-contrast custom status_normal (< 3.0 vs ComposerBg) -> falls back to UI.Accent.
+	writeTheme("03_status_normal_lo.toml", `
+name = "Custom StatusNormal Lo"
+dark = true
+accent = "#ff79c6"
+composer_bg = "#171a23"
+status_normal = "#282a36"
+`)
+	// 4. Explicit focus_normal & search_highlight_bg -> uses explicit values.
+	writeTheme("04_explicit_focus.toml", `
+name = "Custom Explicit Focus"
+dark = false
+focus_normal = "#0f766e"
+search_highlight_bg = "#eab3083d"
+`)
+
+	specs, diags := gui.LoadCustomThemes(dir)
+	if len(diags) > 0 {
+		t.Fatalf("unexpected diagnostics: %+v", diags)
+	}
+	if len(specs) != 4 {
+		t.Fatalf("got %d specs, want 4", len(specs))
+	}
+
+	if got, want := specs[0].FocusNormal, ui.Hex("#ff79c6"); got != want {
+		t.Errorf("01 FocusNormal = %+v, want %+v", got, want)
+	}
+	if got, want := specs[1].FocusNormal, ui.Hex("#8be9fd"); got != want {
+		t.Errorf("02 FocusNormal = %+v, want %+v", got, want)
+	}
+	if got, want := specs[2].FocusNormal, ui.Hex("#ff79c6"); got != want {
+		t.Errorf("03 FocusNormal = %+v, want %+v", got, want)
+	}
+	if got, want := specs[3].FocusNormal, ui.Hex("#0f766e"); got != want {
+		t.Errorf("04 FocusNormal = %+v, want %+v", got, want)
+	}
+	if specs[3].SearchHighlightBg.A == 0 || specs[3].SearchHighlightBg.A == 255 {
+		t.Errorf("04 SearchHighlightBg alpha = %d, expected translucent alpha from #eab3083d", specs[3].SearchHighlightBg.A)
+	}
+	for _, s := range specs {
+		if s.Transparent != ui.RGBA(0, 0, 0, 0) {
+			t.Errorf("%q Transparent = %+v, want RGBA(0,0,0,0)", s.Name, s.Transparent)
 		}
 	}
 }

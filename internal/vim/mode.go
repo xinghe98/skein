@@ -1,11 +1,14 @@
-// Package vim provides the zero-UI-dependency action registry, modal state,
-// and layered keymap/preset engine shared across desktop and future clients.
+// Package vim provides the zero-UI-dependency modal editing engine, action
+// registry, modal text buffer, and layered keymap/preset runtime for the
+// desktop client.
 //
-// Wave 0 establishes the core ActionRegistry, Mode×Context dispatch, chord
-// buffering, IME state policy, and built-in qwerty-hjkl / colemak-neui presets
-// so UI widgets never hardcode keybindings. Wave 1D expands this package with
-// TOML hot-reload, remaps/counts, pipelines, hooks, which-key, and Flash jump.
+// It manages the core ActionRegistry, Mode×Context dispatch, timeoutlen chord
+// disambiguation, IME state policy, modal Buffer editing/selection, built-in
+// qwerty-hjkl / colemak-neui presets, TOML hot-reload, remaps/counts,
+// pipelines, lifecycle hooks, which-key hints, and Flash jump.
 package vim
+
+import "strings"
 
 // Mode represents one of the modal interaction states.
 type Mode string
@@ -67,6 +70,34 @@ func IsValidMode(m Mode) bool {
 	}
 }
 
+// ParseModeAlias resolves either a canonical Mode name ("NORMAL", "INSERT", ...)
+// or a single-letter Neovim-style mode alias ("n", "i", "v", "o", "c", "t").
+func ParseModeAlias(raw string) (Mode, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", false
+	}
+	if m := Mode(strings.ToUpper(trimmed)); IsValidMode(m) {
+		return m, true
+	}
+	switch strings.ToLower(trimmed) {
+	case "n":
+		return ModeNormal, true
+	case "i":
+		return ModeInsert, true
+	case "v":
+		return ModeVisual, true
+	case "o":
+		return ModeOpPending, true
+	case "c":
+		return ModeCommand, true
+	case "t":
+		return ModeTerminal, true
+	default:
+		return "", false
+	}
+}
+
 // IsValidContext reports whether ctx is one of the 11 canonical UI scopes.
 func IsValidContext(ctx Context) bool {
 	switch ctx {
@@ -105,10 +136,14 @@ const (
 	ActionNavTop       = "nav.top"
 	ActionNavBottom    = "nav.bottom"
 
-	ActionPaneLeft  = "pane.focus_left"
-	ActionPaneDown  = "pane.focus_down"
-	ActionPaneUp    = "pane.focus_up"
-	ActionPaneRight = "pane.focus_right"
+	ActionPaneLeft     = "pane.focus_left"
+	ActionPaneDown     = "pane.focus_down"
+	ActionPaneUp       = "pane.focus_up"
+	ActionPaneRight    = "pane.focus_right"
+	ActionPaneTimeline = "pane.focus_timeline"
+	ActionPaneComposer = "pane.focus_composer"
+	ActionPaneCycle    = "pane.focus_cycle"
+	ActionPanePrev     = "pane.focus_prev"
 
 	ActionToggleSidebar    = "panel.toggle_sidebar"
 	ActionToggleTerminal   = "panel.toggle_terminal"
@@ -131,12 +166,17 @@ const (
 	ActionApprovalOnce    = "approval.approve_once"
 	ActionApprovalSession = "approval.approve_session"
 	ActionApprovalDeny    = "approval.deny"
+	ActionApprovalFocus   = "approval.focus"
 
 	ActionDiffAddNote      = "diff.annotation_add"
 	ActionDiffSendAllNotes = "diff.annotations_send_all"
 	ActionDiffApplyHunk    = "diff.hunk_apply"
 	ActionDiffRevertHunk   = "diff.hunk_revert"
 	ActionDiffToggleOrder  = "diff.toggle_order"
+	ActionDiffHunkNext     = "diff.hunk_next"
+	ActionDiffHunkPrev     = "diff.hunk_prev"
+	ActionDiffFileNext     = "diff.file_next"
+	ActionDiffFilePrev     = "diff.file_prev"
 
 	ActionPTYLeave = "pty.leave"
 
@@ -153,4 +193,43 @@ const (
 	ActionPlanEditToggle      = "plan.toggle_edit"
 	ActionToggleInsetCards    = "ui.toggle_inset_cards"
 	ActionToggleSound         = "ui.toggle_sound"
+
+	ActionTimelineScrollDown = "timeline.scroll_down"
+	ActionTimelineScrollUp   = "timeline.scroll_up"
+	ActionTimelineHalfDown   = "timeline.scroll_half_down"
+	ActionTimelineHalfUp     = "timeline.scroll_half_up"
+	ActionTimelinePageDown   = "timeline.scroll_page_down"
+	ActionTimelinePageUp     = "timeline.scroll_page_up"
+	ActionTimelineCenter     = "timeline.center_view"
+	ActionTimelineTopAlign   = "timeline.top_align"
+	ActionTimelineBotAlign   = "timeline.bottom_align"
+	ActionTimelineMsgNext    = "timeline.msg_next"
+	ActionTimelineMsgPrev    = "timeline.msg_prev"
+	ActionTimelineCodeNext   = "timeline.code_next"
+	ActionTimelineCodePrev   = "timeline.code_prev"
+	ActionTimelineYankMsg    = "timeline.yank_msg"
+	ActionTimelineYankCode   = "timeline.yank_code"
+	ActionTimelineVisualChar = "timeline.visual_char"
+	ActionTimelineVisualLine = "timeline.visual_line"
+
+	ActionSearchForward  = "search.forward"
+	ActionSearchBackward = "search.backward"
+	ActionSearchNext     = "search.next"
+	ActionSearchPrev     = "search.prev"
+
+	ActionBufInsertAfter     = "buf.insert_after"
+	ActionBufInsertLineStart = "buf.insert_line_start"
+	ActionBufInsertLineEnd   = "buf.insert_line_end"
+	ActionBufOpenBelow       = "buf.open_below"
+	ActionBufOpenAbove       = "buf.open_above"
+
+	ActionSidebarSearch     = "sidebar.search_focus"
+	ActionSidebarRename     = "sidebar.rename_thread"
+	ActionSidebarToggleFold = "sidebar.toggle_fold"
+
+	ActionRightTabNext  = "right.tab_next"
+	ActionRightTabPrev  = "right.tab_prev"
+	ActionRightTabDiff  = "right.tab_diff"
+	ActionRightTabFiles = "right.tab_files"
+	ActionRightTabPlan  = "right.tab_plan"
 )

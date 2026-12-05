@@ -95,7 +95,7 @@
     }
   },
   "composerPlaceholder": "Ask Agent, attach @files, or steer active turn… (Enter to send, Shift+Enter for newline)",
-  "composerPlaceholderNormal": "NORMAL mode — press {insertKey} to enter INSERT, {navKeys} to navigate",
+  "composerPlaceholderNormal": "Click or press {insertKey} to ask Agent… (NORMAL: {navKeys} navigate)",
   "@composerPlaceholderNormal": {
     "placeholders": {
       "insertKey": { "type": "String" },
@@ -265,7 +265,7 @@
       "cmd": { "type": "String" }
     }
   },
-  "flashPrompt": "⚡ Flash Jump — type target letters (query: \"{query}\" · {count, plural, =0 {0 matches} one {# match} other {# matches}}) · Esc cancel",
+  "flashPrompt": "⚡ Flash: \"{query}\" · {count, plural, =0 {0 matches} one {# match} other {# matches}} · Esc",
   "@flashPrompt": {
     "placeholders": {
       "query": { "type": "String" },
@@ -784,5 +784,179 @@
   "settingsApprovalBoundaryMode": "By Boundary",
   "settingsApprovalAskAllMode": "Ask All",
   "settingsHostsTrustTitle": "Local-First Trust Boundary",
-  "settingsHostsTrustDesc": "Sessions stay on your machines; encrypted relay routes forward ciphertext only. Paired remote hosts can access workspace files including ignored files such as .env, while .git remains protected."
+  "settingsHostsTrustDesc": "Sessions stay on your machines; encrypted relay routes forward ciphertext only. Paired remote hosts can access workspace files including ignored files such as .env, while .git remains protected.",
+  "timelineToastCopiedMsg": "{chars, plural, one {Copied message (# char)} other {Copied message (# chars)}}",
+  "@timelineToastCopiedMsg": {
+    "placeholders": {
+      "chars": { "type": "int" }
+    }
+  },
+  "timelineToastCopiedCode": "{lines, plural, one {Copied code block (# line)} other {Copied code block (# lines)}}",
+  "@timelineToastCopiedCode": {
+    "placeholders": {
+      "lines": { "type": "int" }
+    }
+  },
+  "timelineToastCopiedSelection": "{chars, plural, one {Copied selection (# char)} other {Copied selection (# chars)}}",
+  "@timelineToastCopiedSelection": {
+    "placeholders": {
+      "chars": { "type": "int" }
+    }
+  },
+  "timelineNoCodeBlock": "No fenced code block found in this thread",
+  "timelineVisualBanner": "VISUAL · y copy · Esc exit",
+  "timelineCodeFocusedBadge": "Code #{index} · yc copy",
+  "@timelineCodeFocusedBadge": {
+    "placeholders": {
+      "index": { "type": "int" }
+    }
+  },
+  "timelineSearchPlaceholder": "Search in timeline… (Enter confirm, Esc close)",
+  "timelineSearchMatches": "{current}/{total}",
+  "@timelineSearchMatches": {
+    "placeholders": {
+      "current": { "type": "int" },
+      "total": { "type": "int" }
+    }
+  },
+  "timelineSearchNoMatch": "No matches",
+  "composerHintModal": "NORMAL · ↵ send · {upKey} timeline · {insertKey} edit",
+  "@composerHintModal": {
+    "placeholders": {
+      "upKey": { "type": "String" },
+      "insertKey": { "type": "String" }
+    }
+  },
+  "diffHunkPosition": "Hunk {current}/{total}",
+  "@diffHunkPosition": {
+    "placeholders": {
+      "current": { "type": "int" },
+      "total": { "type": "int" }
+    }
+  },
+  "approvalShortcutHint": "Shortcuts: {leader}ay once · {leader}aa session · {leader}ad deny",
+  "@approvalShortcutHint": {
+    "placeholders": {
+      "leader": { "type": "String" }
+    }
+  },
+  "settingsRowSubmitFocus": "Focus After Send",
+  "settingsRowSubmitFocusDesc": "Return to primary chat buffer or remain in composer after sending a prompt",
+  "settingsSubmitFocusTimeline": "Chat Timeline",
+  "settingsSubmitFocusComposer": "Stay in Composer",
+  "settingsSecKeymapInspector": "Effective Keybindings",
+  "settingsKeymapFilterPlaceholder": "Filter by key, action, or scope…",
+  "settingsKeymapColContext": "Scope",
+  "settingsKeymapColKeys": "Keys",
+  "settingsKeymapColAction": "Action / Target",
+  "settingsKeymapColSource": "Source",
+  "settingsKeymapSourcePreset": "Preset",
+  "settingsKeymapSourceTOML": "keymap.toml",
+  "settingsKeymapSourcePlugin": "Lua Plugin",
+  "settingsKeymapSourceApp": "Default",
+  "actionDescNavLeft": "Collapse fold or previous tab",
+  "actionDescNavDown": "Scroll or move down",
+  "actionDescNavUp": "Scroll or move up",
+  "actionDescNavRight": "Expand fold or next tab",
+  "actionDescNavDownFast": "Fast scroll or jump 5 items down",
+  "actionDescNavUpFast": "Fast scroll or jump 5 items up",
+  "actionDescNavLineStart": "Jump to start of line or first item",
+  "actionDescNavLineEnd": "Jump to end of line or last item",
+  "actionDescNavTop": "Jump to top",
+  "actionDescNavBottom": "Jump to bottom",
+  "actionDescPaneTimeline": "Focus chat timeline",
+  "actionDescPaneComposer": "Focus prompt composer (NORMAL)",
+  "actionDescPaneCycle": "Cycle focus across panes",
+  "actionDescPanePrev": "Focus previous pane",
+  "actionDescComposerSubmit": "Submit prompt",
+  "actionDescComposerNewline": "Insert newline",
+  "actionDescApprovalFocus": "Focus pending approval banner",
+  "actionDescDiffHunkNext": "Next diff hunk",
+  "actionDescDiffHunkPrev": "Previous diff hunk",
+  "actionDescDiffFileNext": "Next changed file",
+  "actionDescDiffFilePrev": "Previous changed file",
+  "actionDescPTYLeave": "Leave terminal back to timeline",
+  "actionDescTimelineScrollDown": "Scroll timeline down",
+  "actionDescTimelineScrollUp": "Scroll timeline up",
+  "actionDescTimelineHalfDown": "Scroll half page down",
+  "actionDescTimelineHalfUp": "Scroll half page up",
+  "actionDescTimelinePageDown": "Scroll full page down",
+  "actionDescTimelinePageUp": "Scroll full page up",
+  "actionDescTimelineCenter": "Center focused message",
+  "actionDescTimelineTopAlign": "Align focused message to top",
+  "actionDescTimelineBotAlign": "Align focused message to bottom",
+  "actionDescTimelineMsgNext": "Next message",
+  "actionDescTimelineMsgPrev": "Previous message",
+  "actionDescTimelineCodeNext": "Next fenced code block",
+  "actionDescTimelineCodePrev": "Previous fenced code block",
+  "actionDescTimelineYankMsg": "Copy focused message",
+  "actionDescTimelineYankCode": "Copy focused code block",
+  "actionDescTimelineVisualChar": "Character visual selection on message",
+  "actionDescTimelineVisualLine": "Line visual selection on message",
+  "actionDescSearchForward": "Search forward in timeline",
+  "actionDescSearchBackward": "Search backward in timeline",
+  "actionDescSearchNext": "Next search match",
+  "actionDescSearchPrev": "Previous search match",
+  "actionDescBufInsertAfter": "Insert after cursor",
+  "actionDescBufInsertLineStart": "Insert at line start",
+  "actionDescBufInsertLineEnd": "Insert at line end",
+  "actionDescBufOpenBelow": "Open new line below",
+  "actionDescBufOpenAbove": "Open new line above",
+  "actionDescSidebarSearch": "Search threads in sidebar",
+  "actionDescSidebarRename": "Rename active thread",
+  "actionDescSidebarToggleFold": "Fold or unfold active project",
+  "actionDescRightTabNext": "Next review panel tab",
+  "actionDescRightTabPrev": "Previous review panel tab",
+  "actionDescRightTabDiff": "Switch to Diff tab",
+  "actionDescRightTabFiles": "Switch to Files tab",
+  "actionDescRightTabPlan": "Switch to Plan tab",
+  "whichKeyGroupApproval": "+approval",
+  "whichKeyGroupDiff": "+diff",
+  "whichKeyGroupOpen": "+open",
+  "whichKeyGroupPicker": "+picker",
+  "whichKeyGroupWindow": "+window",
+  "whichKeyGroupFoldView": "+fold/view",
+  "whichKeyGroupYank": "+yank",
+  "whichKeyGroupPrev": "+prev",
+  "whichKeyGroupNext": "+next",
+  "whichKeyGroupGoto": "+goto",
+  "ctxNameTimeline": "Timeline",
+  "ctxNameComposer": "Composer",
+  "ctxNameSidebar": "Sidebar",
+  "ctxNameDiff": "Review",
+  "ctxNamePTY": "Terminal",
+  "ctxNameApproval": "Approval",
+  "ctxNamePicker": "Picker",
+  "ctxNameCommand": "Command",
+  "ctxNameOverlay": "Overlay",
+  "ctxNameGlobal": "Global",
+  "composerHintVisual": "VISUAL · y copy · d delete · Esc normal",
+  "composerHintOpPending": "OP-PENDING ({pending}) · motion or Esc",
+  "@composerHintOpPending": {
+    "placeholders": {
+      "pending": { "type": "String" }
+    }
+  },
+  "composerEnterInsertBtn": "{insertKey} Edit",
+  "@composerEnterInsertBtn": {
+    "placeholders": {
+      "insertKey": { "type": "String" }
+    }
+  },
+  "settingsKeymapSearchSummary": "{count, plural, one {# active keybinding} other {# active keybindings}} — inspect or filter by key, action, or scope.",
+  "@settingsKeymapSearchSummary": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "settingsGotoKeymapBtn": "Inspect Keybindings →",
+  "timelineSearchMatchSnippet": "Match: {snippet}",
+  "@timelineSearchMatchSnippet": {
+    "placeholders": {
+      "snippet": { "type": "String" }
+    }
+  },
+  "timelineSearchCloseLabel": "Close timeline search",
+  "diffHunkPrevLabel": "Previous diff hunk",
+  "diffHunkNextLabel": "Next diff hunk"
 }

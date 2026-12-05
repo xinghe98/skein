@@ -12,6 +12,7 @@ import (
 	"github.com/BurntSushi/toml"
 	"github.com/egoist/mygo"
 	"github.com/xinghe98/skein/internal/config"
+	"github.com/xinghe98/skein/internal/plugin"
 	"github.com/xinghe98/skein/internal/vim"
 )
 
@@ -40,7 +41,7 @@ func (app *App) reloadConfigsLocked() {
 
 	// 1. Reload config.toml via config.Manager (retains last known-good Snapshot on error).
 	if app.configMgr == nil && strings.TrimSpace(app.homeDir) != "" {
-		if mgr, _, err := config.NewManager(app.homeDir); err == nil && mgr != nil {
+		if mgr, _, _ := config.NewManager(app.homeDir); mgr != nil {
 			app.configMgr = mgr
 		}
 	}
@@ -118,6 +119,29 @@ func (app *App) reloadConfigsLocked() {
 		app.ensureDefaultShortcuts(keymapBytesLoaded)
 	} else if homeDir == "" {
 		app.ensureDefaultShortcuts(nil)
+	}
+
+	// 4. Reload ~/.skein/init.lua & plugins/*.lua via sandboxed gopher-lua Manager.
+	if homeDir != "" {
+		if app.pluginMgr == nil {
+			app.pluginMgr = plugin.NewManager(plugin.Options{
+				HomeDir:           homeDir,
+				Engine:            app.vim,
+				ConfigProvider:    app.configMgr,
+				WorkspaceSnapshot: app.luaWorkspaceSnapshot,
+				OnNotify:          app.onLuaNotify,
+			})
+		}
+		luaDiags, _ := app.pluginMgr.Reload()
+		for _, d := range luaDiags {
+			allDiags = append(allDiags, DiagnosticItem{
+				File:    d.File,
+				Line:    max(1, d.Line),
+				Column:  max(1, d.Column),
+				Code:    d.Code,
+				Message: d.Message,
+			})
+		}
 	}
 
 	// Re-apply configured theme after custom themes + keymap load.
@@ -257,6 +281,20 @@ func (app *App) applyAppConfig(cfg config.AppConfig) {
 		app.vim.SetPreset(vim.PresetColemakNEUI)
 	}
 
+	switch cfg.MatchMode {
+	case string(vim.MatchLogical):
+		app.vim.SetMatchMode(vim.MatchLogical)
+	case string(vim.MatchPhysical):
+		app.vim.SetMatchMode(vim.MatchPhysical)
+	}
+
+	switch cfg.SubmitFocus {
+	case "composer":
+		app.submitFocus = "composer"
+	case "timeline", "":
+		app.submitFocus = "timeline"
+	}
+
 	if cfg.IMEMode == "off_on_normal" || cfg.IMEMode == "remember" || cfg.IMEMode == "always_off" {
 		prev := app.imeMode
 		app.imeMode = cfg.IMEMode
@@ -265,6 +303,9 @@ func (app *App) applyAppConfig(cfg config.AppConfig) {
 			if cfg.IMEMode == "always_off" {
 				if targetID := app.vim.ActiveTarget(); targetID != "" {
 					app.vim.SetSessionIME(targetID, false)
+				}
+				for _, th := range app.flatThreads {
+					app.vim.SetSessionIME(th.ID, false)
 				}
 			} else if prev == "always_off" && cfg.IMEMode == "remember" {
 				for _, th := range app.flatThreads {
@@ -412,6 +453,11 @@ func BuildEditorCommand(template, file string, line int) (string, []string) {
 		case "code", "code-insiders", "codium", "cursor":
 			if !hasFilePlaceholder {
 				args = append(args, "--goto", fmt.Sprintf("%s:%s", file, lineStr))
+				hasFilePlaceholder = true
+			}
+		case "zed":
+			if !hasFilePlaceholder && file != "" {
+				args = append(args, fmt.Sprintf("%s:%s", file, lineStr))
 				hasFilePlaceholder = true
 			}
 		}
@@ -624,6 +670,110 @@ func (app *App) setPresetPreference(preset vim.Preset) {
 	app.persistConfigUpdates([]configFieldUpdate{
 		{Section: "", Key: "preset", Value: strconv.Quote(string(preset))},
 	})
+	app.patchKeymapTopFieldIfPresent("preset", strconv.Quote(string(preset)))
+}
+
+func (app *App) setMatchModePreference(mode vim.MatchMode) {
+	if !vim.IsValidMatchMode(mode) {
+		return
+	}
+	app.vim.SetMatchMode(mode)
+	app.persistConfigUpdates([]configFieldUpdate{
+		{Section: "", Key: "match_mode", Value: strconv.Quote(string(mode))},
+	})
+	app.patchKeymapTopFieldIfPresent("match_mode", strconv.Quote(string(mode)))
+}
+
+func (app *App) setSubmitFocusPreference(focus string) {
+	if focus != "timeline" && focus != "composer" {
+		return
+	}
+	app.submitFocus = focus
+	app.persistConfigUpdates([]configFieldUpdate{
+		{Section: "", Key: "submit_focus", Value: strconv.Quote(focus)},
+	})
+}
+
+func (app *App) patchKeymapTopFieldIfPresent(key, quotedVal string) {
+	homeDir := strings.TrimSpace(app.homeDir)
+	if homeDir == "" {
+		return
+	}
+	kmPath := filepath.Join(homeDir, "keymap.toml")
+	rawBytes, err := os.ReadFile(kmPath)
+	if err != nil || len(rawBytes) == 0 {
+		return
+	}
+	var rawMap map[string]any
+	if _, decErr := toml.Decode(string(rawBytes), &rawMap); decErr != nil {
+		return
+	}
+	if _, exists := rawMap[key]; !exists {
+		return
+	}
+	patched := patchTOMLConfigInPlace(string(rawBytes), []configFieldUpdate{
+		{Section: "", Key: key, Value: quotedVal},
+	})
+	_ = writeFileAtomically(homeDir, kmPath, []byte(patched))
+}
+
+// ensureConfigFileTemplate writes a helpful commented starter template if fname
+// does not yet exist under homeDir, returning the resolved absolute path.
+func (app *App) ensureConfigFileTemplate(fname string) string {
+	homeDir := strings.TrimSpace(app.homeDir)
+	if homeDir == "" {
+		return fname
+	}
+	dst := filepath.Join(homeDir, fname)
+	if _, err := os.Stat(dst); err == nil {
+		return dst
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return dst
+	}
+	var tpl string
+	switch fname {
+	case "config.toml":
+		tpl = config.DefaultConfigTOML()
+	case "keymap.toml":
+		tpl = config.DefaultKeymapTOML()
+	case "hooks.toml":
+		tpl = config.DefaultHooksTOML()
+	case "init.lua":
+		tpl = "-- ~/.skein/init.lua — Sandboxed Neovim-style Lua customization\n-- Example:\n-- skein.keymap.set(\"i\", \"jk\", \"<Esc>\", { context = \"composer\", desc = \"Exit insert\" })\n"
+	}
+	if tpl != "" {
+		_ = writeFileAtomically(homeDir, dst, []byte(tpl))
+	}
+	return dst
+}
+
+func (app *App) luaWorkspaceSnapshot() map[string]any {
+	out := map[string]any{
+		"mode":         string(app.vim.Mode()),
+		"context":      string(app.vim.Context()),
+		"preset":       string(app.vim.Preset()),
+		"submit_focus": app.submitFocus,
+		"has_draft":    strings.TrimSpace(app.composerDraft) != "",
+	}
+	if th := app.activeThread(); th != nil {
+		out["session_id"] = th.ID
+		out["project_id"] = th.ProjectID
+		out["project_name"] = th.ProjectName
+		out["branch"] = th.BranchName
+		out["harness"] = string(th.Harness)
+	}
+	return out
+}
+
+func (app *App) onLuaNotify(level, message string) {
+	isErr := strings.EqualFold(level, "error") || strings.EqualFold(level, "err")
+	if app.win != nil && !app.headless {
+		app.win.Update(func() {
+			app.showToast(message, isErr)
+		})
+		return
+	}
+	app.showToast(message, isErr)
 }
 
 func (app *App) setIMEModePreference(mode string) {
@@ -637,6 +787,9 @@ func (app *App) setIMEModePreference(mode string) {
 		if mode == "always_off" {
 			if targetID := app.vim.ActiveTarget(); targetID != "" {
 				app.vim.SetSessionIME(targetID, false)
+			}
+			for _, th := range app.flatThreads {
+				app.vim.SetSessionIME(th.ID, false)
 			}
 		} else if prev == "always_off" && mode == "remember" {
 			for _, th := range app.flatThreads {

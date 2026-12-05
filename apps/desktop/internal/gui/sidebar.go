@@ -82,7 +82,8 @@ func (app *App) renderSidebar(c *ui.Context, spec ThemeSpec) {
 					pickerKeyHint := "Ctrl+P"
 					if runtime.GOOS == "darwin" {
 						pickerKeyHint = "⌘P"
-					} else if compactHeader {
+					}
+					if compactHeader {
 						pickerKeyHint = "⌕"
 					}
 					if ui.Button(c.Key("btn-open-picker"), pickerKeyHint).
@@ -111,8 +112,35 @@ func (app *App) renderSidebar(c *ui.Context, spec ThemeSpec) {
 					Label(m.SidebarSearchPlaceholder()).
 					FillWidth().
 					OnTextKey(func(k ui.TextKey) bool {
-						if (k.Key == ui.KeyEscape || k.Key == ui.KeyEnter) && k.Mods == 0 {
+						if k.Key == ui.KeyEscape && k.Mods == 0 {
 							app.returnToNormalFocus(vim.CtxSidebar)
+							return true
+						}
+						if k.Key == ui.KeyEnter && k.Mods == 0 {
+							app.sidebarQuery = k.Text()
+							app.rebuildFlatThreads()
+							if len(app.flatThreads) > 0 {
+								if th := app.activeThread(); th != nil {
+									app.selectActiveThread(th)
+								} else {
+									app.selectActiveThread(app.flatThreads[0])
+								}
+							}
+							app.returnToNormalFocus(vim.CtxSidebar)
+							return true
+						}
+						if k.Key == ui.KeyDown && k.Mods == 0 {
+							if len(app.flatThreads) > 0 {
+								app.activeIdx = (app.activeIdx + 1) % len(app.flatThreads)
+								app.selectActiveThread(app.flatThreads[app.activeIdx])
+							}
+							return true
+						}
+						if k.Key == ui.KeyUp && k.Mods == 0 {
+							if len(app.flatThreads) > 0 {
+								app.activeIdx = (app.activeIdx - 1 + len(app.flatThreads)) % len(app.flatThreads)
+								app.selectActiveThread(app.flatThreads[app.activeIdx])
+							}
 							return true
 						}
 						return false
@@ -358,8 +386,9 @@ func (app *App) renderProjectGroup(c *ui.Context, spec ThemeSpec, projIdx int, p
 	t := c.Theme()
 	m := app.msgs()
 	active := app.activeThread()
+	hasQuery := strings.TrimSpace(app.sidebarQuery) != ""
 
-	if app.sidebarQuery != "" {
+	if hasQuery {
 		matched := false
 		for _, th := range pg.Threads {
 			if app.indexOfThread(th.ID) >= 0 {
@@ -372,6 +401,12 @@ func (app *App) renderProjectGroup(c *ui.Context, spec ThemeSpec, projIdx int, p
 		}
 	}
 
+	collapsed := app.collapsedProjects[pg.ID]
+	foldGlyph := "▾ "
+	if collapsed {
+		foldGlyph = "▸ "
+	}
+
 	ui.Column(c.Key("proj-" + pg.ID)).FillWidth().Gap(Space1).Children(func() {
 		// Project Header + Host Capsule + New Thread (+)
 		capsule := pg.HostCapsule
@@ -381,31 +416,65 @@ func (app *App) renderProjectGroup(c *ui.Context, spec ThemeSpec, projIdx int, p
 			}
 		}
 		ui.Row(c).FillWidth().Padding(SpaceHair, SpaceTight).AlignItems(ui.Center).Gap(SpaceTight).Children(func() {
-			ui.Text(c, "▾ "+pg.Name).
-				FontSize(12).
-				Bold().
-				SingleLine().
-				TruncateMiddle().
+			hdrRow := ui.Row(c.Key("proj-toggle-" + pg.ID)).
+				Role(ui.RoleButton).
+				Label(pg.Name).
+				Focusable().
+				TabStop(false).
+				Grow(1).
 				MinWidth(0).
-				TextColor(t.TextMuted).
-				Grow(1)
-			ui.Text(c, "["+capsule+"]").
-				FontSize(11).
-				SingleLine().
-				MaxWidth(96).
-				TruncateMiddle().
-				Tooltip(pg.HostCapsule).
-				TextColor(t.TextMuted).
-				Background(spec.Tokens.TrayBg).
-				Padding(1, 5).
-				Radius(RadiusSM)
+				Padding(2, 4).
+				Gap(SpaceTight).
+				Radius(RadiusSM).
+				AlignItems(ui.Center).
+				Cursor(ui.CursorPointer)
+			if hdrRow.Hovered() {
+				hdrRow.Background(spec.Tokens.TrayBg)
+			}
+			if hdrRow.Clicked() {
+				if app.collapsedProjects == nil {
+					app.collapsedProjects = make(map[string]bool)
+				}
+				app.selectedProjIdx = projIdx
+				app.collapsedProjects[pg.ID] = !app.collapsedProjects[pg.ID]
+				app.rebuildFlatThreads()
+				app.returnToNormalFocus(vim.CtxSidebar)
+			}
+			hdrRow.Children(func() {
+				ui.Text(c, foldGlyph+pg.Name).
+					FontSize(12).
+					Bold().
+					SingleLine().
+					TruncateMiddle().
+					MinWidth(0).
+					TextColor(t.TextMuted).
+					Grow(1)
+				ui.Text(c, "["+capsule+"]").
+					FontSize(11).
+					SingleLine().
+					MaxWidth(96).
+					TruncateMiddle().
+					Tooltip(pg.HostCapsule).
+					TextColor(t.TextMuted).
+					Background(spec.Tokens.TrayBg).
+					Padding(1, 5).
+					Radius(RadiusSM)
+			})
 			if ui.Button(c.Key("new-thread-"+pg.ID), "+").
 				Label(m.SidebarNewThread()).
+				KeepFocus().
 				Padding(1, SpaceTight).
 				Clicked() {
+				if app.collapsedProjects != nil {
+					app.collapsedProjects[pg.ID] = false
+				}
 				app.createNewThread(projIdx)
 			}
 		})
+
+		if collapsed && app.sidebarQuery == "" {
+			return
+		}
 
 		// Threads inside Project
 		for _, th := range pg.Threads {
@@ -435,12 +504,23 @@ func (app *App) renderSidebarThreadRow(c *ui.Context, spec ThemeSpec, th *thread
 		Cursor(ui.CursorPointer)
 
 	if isSelected {
-		row.Background(t.SurfaceHover).Border(1, spec.Tokens.HairlineBorder)
+		sidebarFocused := app.vim.Mode() == vim.ModeNormal && app.vim.Context() == vim.CtxSidebar
+		if sidebarFocused {
+			row.Background(t.SurfaceHover).Border(1, t.Accent)
+		} else {
+			row.Background(t.SurfaceHover).Border(1, spec.Tokens.HairlineBorder)
+		}
 	} else if row.Hovered() {
 		row.Background(spec.Tokens.TrayBg)
 	}
 	if row.Clicked() {
 		app.returnToNormalFocus(vim.CtxSidebar)
+		for pi, pg := range app.projects {
+			if pg.ID == th.ProjectID {
+				app.selectedProjIdx = pi
+				break
+			}
+		}
 		app.selectActiveThread(th)
 	}
 
@@ -529,6 +609,81 @@ func (app *App) sidebarThreadSubtitle(spec ThemeSpec, th *threadItem) (string, u
 		return m.SidebarSubtitleWorking(branch), spec.Tokens.StatusWorking
 	}
 	return m.SidebarSubtitleReady(th.ProjectName, branch), spec.UI.TextMuted
+}
+
+func (app *App) focusSidebarSearch() {
+	app.dismissAllTransientOverlays(true)
+	app.sidebarOpen = true
+	app.searchWasFocused = false
+	app.vim.SetMode(vim.ModePicker)
+	app.vim.SetContext(vim.CtxSidebar)
+	app.searchHandle.Focus()
+}
+
+func (app *App) startInlineThreadRename() {
+	th := app.activeThread()
+	if th == nil {
+		return
+	}
+	app.dismissAllTransientOverlays(true)
+	app.renameFocusPending = true
+	app.titleEditActive = true
+	app.titleEditOrig = th.Title
+	app.vim.SetMode(vim.ModeInsert)
+}
+
+func (app *App) toggleActiveProjectFold() {
+	if len(app.projects) == 0 {
+		return
+	}
+	if app.sidebarView != "projects" {
+		app.sidebarView = "projects"
+	}
+	if app.collapsedProjects == nil {
+		app.collapsedProjects = make(map[string]bool)
+	}
+	idx := app.activeProjectIndex()
+	if idx < 0 || idx >= len(app.projects) {
+		idx = 0
+	}
+	pg := app.projects[idx]
+	app.selectedProjIdx = idx
+	app.collapsedProjects[pg.ID] = !app.collapsedProjects[pg.ID]
+	app.rebuildFlatThreads()
+}
+
+func (app *App) activeProjectIndex() int {
+	if len(app.projects) == 0 {
+		return 0
+	}
+	if app.activeThreadID != "" {
+		for i, pg := range app.projects {
+			if !app.collapsedProjects[pg.ID] {
+				continue
+			}
+			for _, item := range pg.Threads {
+				if item.ID == app.activeThreadID {
+					return i
+				}
+			}
+		}
+	}
+	if th := app.activeThread(); th != nil {
+		for i, pg := range app.projects {
+			if pg.ID == th.ProjectID {
+				return i
+			}
+			for _, item := range pg.Threads {
+				if item.ID == th.ID {
+					return i
+				}
+			}
+		}
+	}
+	if app.selectedProjIdx >= 0 && app.selectedProjIdx < len(app.projects) {
+		return app.selectedProjIdx
+	}
+	return 0
 }
 
 func (app *App) indexOfThread(id string) int {

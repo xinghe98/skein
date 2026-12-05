@@ -22,6 +22,7 @@ const (
 
 	DiagCodeTOMLSyntax  = "ERR_CONFIG_TOML_SYNTAX"
 	DiagCodeTOMLDecode  = "ERR_CONFIG_TOML_DECODE"
+	DiagCodeUnknownKey  = "ERR_CONFIG_UNKNOWN_KEY"
 	DiagCodeInvalidEnum = "ERR_CONFIG_INVALID_ENUM"
 	DiagCodeInvalidDim  = "ERR_CONFIG_INVALID_DIMENSION"
 	DiagCodeIO          = "ERR_CONFIG_IO"
@@ -42,6 +43,8 @@ type AppConfig struct {
 	Language      string                   `toml:"language" json:"language"`
 	Theme         string                   `toml:"theme" json:"theme"`
 	Preset        string                   `toml:"preset" json:"preset"`
+	MatchMode     string                   `toml:"match_mode" json:"match_mode"`
+	SubmitFocus   string                   `toml:"submit_focus" json:"submit_focus"`
 	IMEMode       string                   `toml:"ime_mode" json:"ime_mode"`
 	Editor        string                   `toml:"editor" json:"editor"`
 	Layout        LayoutConfig             `toml:"layout" json:"layout"`
@@ -95,11 +98,13 @@ type HarnessConfig struct {
 // is absent or omits optional fields.
 func DefaultConfig() AppConfig {
 	return AppConfig{
-		Language: "auto",
-		Theme:    "T3 Dark",
-		Preset:   "qwerty-hjkl",
-		IMEMode:  "remember",
-		Editor:   "nvim",
+		Language:    "auto",
+		Theme:       "T3 Dark",
+		Preset:      "qwerty-hjkl",
+		MatchMode:   "logical",
+		SubmitFocus: "timeline",
+		IMEMode:     "remember",
+		Editor:      "nvim",
 		Layout: LayoutConfig{
 			SidebarWidth:    248.0,
 			RightPanelWidth: 440.0,
@@ -128,6 +133,155 @@ func DefaultConfig() AppConfig {
 		},
 		Harnesses: map[string]HarnessConfig{},
 	}
+}
+
+// HarnessBinary resolves the configured binary override for kind from cfg.Harnesses,
+// treating "agy" and "antigravity" as mutual fallback aliases.
+// It returns "" when no override is configured.
+func HarnessBinary(cfg AppConfig, kind string) string {
+	if len(cfg.Harnesses) == 0 {
+		return ""
+	}
+	key := strings.ToLower(strings.TrimSpace(kind))
+	if key == "" {
+		return ""
+	}
+	lookup := func(target string) string {
+		if hc, ok := cfg.Harnesses[target]; ok {
+			if b := strings.TrimSpace(hc.Binary); b != "" {
+				return b
+			}
+		}
+		for k, hc := range cfg.Harnesses {
+			if strings.EqualFold(strings.TrimSpace(k), target) {
+				if b := strings.TrimSpace(hc.Binary); b != "" {
+					return b
+				}
+			}
+		}
+		return ""
+	}
+	if b := lookup(key); b != "" {
+		return b
+	}
+	switch key {
+	case "agy":
+		return lookup("antigravity")
+	case "antigravity":
+		return lookup("agy")
+	}
+	return ""
+}
+
+func normalizeHarnesses(harnesses map[string]HarnessConfig) {
+	if len(harnesses) == 0 {
+		return
+	}
+	agyBin := HarnessBinary(AppConfig{Harnesses: harnesses}, "agy")
+	antiBin := HarnessBinary(AppConfig{Harnesses: harnesses}, "antigravity")
+	if agyBin != "" && strings.TrimSpace(harnesses["antigravity"].Binary) == "" {
+		harnesses["antigravity"] = HarnessConfig{Binary: agyBin}
+	}
+	if antiBin != "" && strings.TrimSpace(harnesses["agy"].Binary) == "" {
+		harnesses["agy"] = HarnessConfig{Binary: antiBin}
+	}
+}
+
+// DefaultConfigTOML returns a starter ~/.skein/config.toml template with concise
+// bilingual (zh-CN / en-US) comments that parses cleanly without diagnostics.
+func DefaultConfigTOML() string {
+	return `# skein configuration (~/.skein/config.toml)
+# 界面语言 / UI locale: "auto" | "zh-CN" | "en-US"
+language = "auto"
+
+# 主题名称 / Theme name: "T3 Dark" | "Everforest" | "Gruvbox" | "T3 Light" | "Zeron Dark" | "Zeron Light" or custom themes/*.toml
+theme = "T3 Dark"
+
+# 键位预设 / Keymap preset: "qwerty-hjkl" | "colemak-neui"
+preset = "qwerty-hjkl"
+
+# 按键匹配模式 / Key matching mode: "logical" (OS layout) | "physical" (scan code)
+match_mode = "logical"
+
+# 发送后焦点落点 / Focus target after prompt submit: "timeline" | "composer"
+submit_focus = "timeline"
+
+# 输入法策略 / Per-session IME policy: "remember" | "off_on_normal" | "always_off"
+ime_mode = "remember"
+
+# 外部编辑器 / External editor (supports {file} and {line} placeholders)
+editor = "nvim"
+
+[layout]
+sidebar_width = 248.0
+right_panel_width = 440.0
+terminal_height = 210.0
+# 状态栏样式 / Statusbar style: "minimal" | "lualine" | "hidden"
+statusbar = "minimal"
+show_tabline = false
+
+[daemon]
+loopback_listen = "127.0.0.1:0"
+wss_listen = ""
+relay_url = ""
+relay_auto_bind = false
+
+# 可选 Harness 可执行文件路径覆盖 / Optional harness binary overrides:
+# [harnesses.agy]
+# binary = "agy" # Antigravity args are locked to: acp --stdio --disable-telemetry
+#
+# [harnesses.codex]
+# binary = "codex"
+`
+}
+
+// DefaultKeymapTOML returns a starter ~/.skein/keymap.toml template with concise
+// bilingual (zh-CN / en-US) comments for on-demand desktop initialization.
+func DefaultKeymapTOML() string {
+	return `# skein keymap (~/.skein/keymap.toml)
+# 预设键位 / Base preset: "qwerty-hjkl" | "colemak-neui"
+preset = "qwerty-hjkl"
+
+# 前导键 / Leader key
+leader = "<Space>"
+
+# which-key 提示延迟毫秒数 / Delay before which-key popup (ms)
+which_key_delay_ms = 250
+
+# 多键序列超时毫秒数 / Multi-key chord timeout (ms)
+timeoutlen_ms = 500
+
+# 按键匹配模式 / Key matching mode: "logical" | "physical"
+match_mode = "logical"
+
+# 示例：绑定自定义快捷键（支持模式简写 n/i/v/t/c/o 或完整名称）
+# Example: Custom keybinding (supports short aliases n/i/v/t/c/o or canonical mode names)
+# [[bind]]
+# mode = "n"
+# context = "global"
+# keys = "<Leader>pf"
+# action = "picker.open"
+# desc = "Pick files"
+# args = { category = "files" }
+`
+}
+
+// DefaultHooksTOML returns a starter ~/.skein/hooks.toml template with concise
+// bilingual (zh-CN / en-US) comments for on-demand desktop initialization.
+func DefaultHooksTOML() string {
+	return `# skein lifecycle hooks (~/.skein/hooks.toml)
+# 支持事件 / Events: SessionCreated, TurnStarted, TurnCompleted, ApprovalRequested, DiffUpdated, ModeChanged
+#
+# 示例：Diff 更新时在 NORMAL 模式下自动展开右侧面板
+# Example: Toggle right panel when DiffUpdated fires in NORMAL mode
+# [[hook]]
+# event = "DiffUpdated"
+# [hook.filter]
+# context = "*"
+# mode = "NORMAL"
+# [[hook.pipeline]]
+# action = "panel.toggle_right_panel"
+`
 }
 
 // Snapshot is an immutable point-in-time configuration state swapped atomically by Manager.
@@ -237,7 +391,8 @@ func (m *Manager) Reload() (*Snapshot, []Diagnostic, error) {
 
 	raw := string(data)
 	cfg := DefaultConfig()
-	if _, decErr := toml.Decode(raw, &cfg); decErr != nil {
+	md, decErr := toml.Decode(raw, &cfg)
+	if decErr != nil {
 		diag := buildTOMLDiagnostic(cfgPath, raw, decErr)
 		diags := []Diagnostic{diag}
 		m.emitDiagnostics(diags)
@@ -247,8 +402,10 @@ func (m *Manager) Reload() (*Snapshot, []Diagnostic, error) {
 	if cfg.Harnesses == nil {
 		cfg.Harnesses = map[string]HarnessConfig{}
 	}
+	normalizeHarnesses(cfg.Harnesses)
 
-	diags := validateAppConfig(cfgPath, raw, cfg)
+	diags := validateUndecodedKeys(cfgPath, raw, md)
+	diags = append(diags, validateAppConfig(cfgPath, raw, cfg)...)
 	if len(diags) > 0 {
 		m.emitDiagnostics(diags)
 		first := diags[0]
@@ -356,6 +513,32 @@ func validateAppConfig(file, raw string, cfg AppConfig) []Diagnostic {
 		})
 	}
 
+	switch cfg.MatchMode {
+	case "", "logical", "physical":
+	default:
+		line, col := findKeyLineCol(raw, "", "match_mode")
+		diags = append(diags, Diagnostic{
+			File:    file,
+			Line:    line,
+			Column:  col,
+			Code:    DiagCodeInvalidEnum,
+			Message: fmt.Sprintf("invalid match_mode %q (allowed: logical, physical)", cfg.MatchMode),
+		})
+	}
+
+	switch cfg.SubmitFocus {
+	case "", "timeline", "composer":
+	default:
+		line, col := findKeyLineCol(raw, "", "submit_focus")
+		diags = append(diags, Diagnostic{
+			File:    file,
+			Line:    line,
+			Column:  col,
+			Code:    DiagCodeInvalidEnum,
+			Message: fmt.Sprintf("invalid submit_focus %q (allowed: timeline, composer)", cfg.SubmitFocus),
+		})
+	}
+
 	switch cfg.IMEMode {
 	case "remember", "off_on_normal", "always_off":
 	default:
@@ -453,6 +636,122 @@ func validateAppConfig(file, raw string, cfg AppConfig) []Diagnostic {
 	}
 
 	return diags
+}
+
+func validateUndecodedKeys(file, raw string, md toml.MetaData) []Diagnostic {
+	undecoded := md.Undecoded()
+	if len(undecoded) == 0 {
+		return nil
+	}
+	var diags []Diagnostic
+	for _, k := range undecoded {
+		if isAllowedKnownContainerKey(md, k) {
+			continue
+		}
+		line, col := findUnknownKeyLineCol(raw, k)
+		diags = append(diags, Diagnostic{
+			File:    file,
+			Line:    line,
+			Column:  col,
+			Code:    DiagCodeUnknownKey,
+			Message: fmt.Sprintf("unknown configuration key %q", k.String()),
+		})
+	}
+	return diags
+}
+
+func isAllowedKnownContainerKey(md toml.MetaData, k toml.Key) bool {
+	if md.Type(k...) != "Hash" {
+		return false
+	}
+	if len(k) == 1 {
+		switch k[0] {
+		case "layout", "daemon", "notifications", "approval", "harnesses":
+			return true
+		}
+	}
+	if len(k) == 2 && k[0] == "harnesses" && strings.TrimSpace(k[1]) != "" {
+		return true
+	}
+	return false
+}
+
+func findUnknownKeyLineCol(raw string, k toml.Key) (int, int) {
+	if len(k) == 0 {
+		return 1, 1
+	}
+	for split := len(k) - 1; split >= 0; split-- {
+		sec := strings.Join(k[:split], ".")
+		lhsKey := strings.Join(k[split:], ".")
+		if line, col, ok := lookupKeyNameLineCol(raw, sec, lhsKey); ok {
+			return line, col
+		}
+	}
+	fullSec := strings.Join(k, ".")
+	lines := strings.Split(raw, "\n")
+	for idx, origLine := range lines {
+		trimmed := strings.TrimSpace(stripTOMLComment(origLine))
+		if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
+			sec := strings.TrimSpace(strings.Trim(trimmed, "[]"))
+			if normalizeDottedTOMLPath(sec) == fullSec {
+				col := len(origLine) - len(strings.TrimLeft(origLine, " \t")) + 1
+				if col < 1 {
+					col = 1
+				}
+				return idx + 1, col
+			}
+		}
+	}
+	return 1, 1
+}
+
+func lookupKeyNameLineCol(raw, section, key string) (int, int, bool) {
+	lines := strings.Split(raw, "\n")
+	currentSection := ""
+	for idx, origLine := range lines {
+		lineNo := idx + 1
+		trimmed := strings.TrimSpace(stripTOMLComment(origLine))
+		if trimmed == "" {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
+			sec := strings.TrimSpace(strings.Trim(trimmed, "[]"))
+			currentSection = normalizeDottedTOMLPath(sec)
+			continue
+		}
+		if currentSection != section {
+			continue
+		}
+		eqIdx := strings.IndexByte(origLine, '=')
+		if eqIdx < 0 {
+			continue
+		}
+		lhs := strings.TrimSpace(origLine[:eqIdx])
+		if normalizeDottedTOMLPath(lhs) != key {
+			continue
+		}
+		col := len(origLine) - len(strings.TrimLeft(origLine, " \t")) + 1
+		if col < 1 {
+			col = 1
+		}
+		return lineNo, col, true
+	}
+	return 1, 1, false
+}
+
+func normalizeDottedTOMLPath(expr string) string {
+	expr = strings.TrimSpace(expr)
+	if (strings.HasPrefix(expr, `"`) && strings.HasSuffix(expr, `"`)) ||
+		(strings.HasPrefix(expr, `'`) && strings.HasSuffix(expr, `'`)) {
+		if !strings.Contains(expr[1:len(expr)-1], `"`) && !strings.Contains(expr[1:len(expr)-1], `'`) {
+			return expr[1 : len(expr)-1]
+		}
+	}
+	parts := strings.Split(expr, ".")
+	for i, p := range parts {
+		parts[i] = strings.Trim(strings.TrimSpace(p), `"'`)
+	}
+	return strings.Join(parts, ".")
 }
 
 // findKeyLineCol locates the 1-based line and value column for a TOML key within [section].

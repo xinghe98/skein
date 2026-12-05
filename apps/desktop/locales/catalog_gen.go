@@ -352,13 +352,13 @@ func (msgs Messages) ComposerPlaceholder() string {
 	return Catalog.Format(msgs.locale, "composerPlaceholder", nil)
 }
 
-// ComposerPlaceholderNormal says "NORMAL mode — press {insertKey} to enter INSERT, {navKeys} to navigate"
+// ComposerPlaceholderNormal says "Click or press {insertKey} to ask Agent… (NORMAL: {navKeys} navigate)"
 // in the language the app shows.
 func ComposerPlaceholderNormal(insertKey string, navKeys string) string {
 	return In(i18n.Locale()).ComposerPlaceholderNormal(insertKey, navKeys)
 }
 
-// ComposerPlaceholderNormal says "NORMAL mode — press {insertKey} to enter INSERT, {navKeys} to navigate"
+// ComposerPlaceholderNormal says "Click or press {insertKey} to ask Agent… (NORMAL: {navKeys} navigate)"
 // in the language of msgs.
 func (msgs Messages) ComposerPlaceholderNormal(insertKey string, navKeys string) string {
 	return Catalog.Format(msgs.locale, "composerPlaceholderNormal", map[string]any{"insertKey": insertKey, "navKeys": navKeys})
@@ -964,11 +964,11 @@ func (msgs Messages) CommandUnknown(cmd string) string {
 	return Catalog.Format(msgs.locale, "commandUnknown", map[string]any{"cmd": cmd})
 }
 
-// FlashPrompt says "⚡ Flash Jump — type target letters (query: \"{query}\" · {count, plural, =0 {0 matches} one {# match} other {# mat…"
+// FlashPrompt says "⚡ Flash: \"{query}\" · {count, plural, =0 {0 matches} one {# match} other {# matches}} · Esc"
 // in the language the app shows.
 func FlashPrompt(query string, count int) string { return In(i18n.Locale()).FlashPrompt(query, count) }
 
-// FlashPrompt says "⚡ Flash Jump — type target letters (query: \"{query}\" · {count, plural, =0 {0 matches} one {# match} other {# mat…"
+// FlashPrompt says "⚡ Flash: \"{query}\" · {count, plural, =0 {0 matches} one {# match} other {# matches}} · Esc"
 // in the language of msgs.
 func (msgs Messages) FlashPrompt(query string, count int) string {
 	return Catalog.Format(msgs.locale, "flashPrompt", map[string]any{"query": query, "count": count})
@@ -4176,4 +4176,1138 @@ func SettingsHostsTrustDesc() string { return In(i18n.Locale()).SettingsHostsTru
 // in the language of msgs.
 func (msgs Messages) SettingsHostsTrustDesc() string {
 	return Catalog.Format(msgs.locale, "settingsHostsTrustDesc", nil)
+}
+
+// TimelineToastCopiedMsg says "{chars, plural, one {Copied message (# char)} other {Copied message (# chars)}}"
+// in the language the app shows.
+func TimelineToastCopiedMsg(chars int) string { return In(i18n.Locale()).TimelineToastCopiedMsg(chars) }
+
+// TimelineToastCopiedMsg says "{chars, plural, one {Copied message (# char)} other {Copied message (# chars)}}"
+// in the language of msgs.
+func (msgs Messages) TimelineToastCopiedMsg(chars int) string {
+	return Catalog.Format(msgs.locale, "timelineToastCopiedMsg", map[string]any{"chars": chars})
+}
+
+// TimelineToastCopiedCode says "{lines, plural, one {Copied code block (# line)} other {Copied code block (# lines)}}"
+// in the language the app shows.
+func TimelineToastCopiedCode(lines int) string {
+	return In(i18n.Locale()).TimelineToastCopiedCode(lines)
+}
+
+// TimelineToastCopiedCode says "{lines, plural, one {Copied code block (# line)} other {Copied code block (# lines)}}"
+// in the language of msgs.
+func (msgs Messages) TimelineToastCopiedCode(lines int) string {
+	return Catalog.Format(msgs.locale, "timelineToastCopiedCode", map[string]any{"lines": lines})
+}
+
+// TimelineToastCopiedSelection says "{chars, plural, one {Copied selection (# char)} other {Copied selection (# chars)}}"
+// in the language the app shows.
+func TimelineToastCopiedSelection(chars int) string {
+	return In(i18n.Locale()).TimelineToastCopiedSelection(chars)
+}
+
+// TimelineToastCopiedSelection says "{chars, plural, one {Copied selection (# char)} other {Copied selection (# chars)}}"
+// in the language of msgs.
+func (msgs Messages) TimelineToastCopiedSelection(chars int) string {
+	return Catalog.Format(msgs.locale, "timelineToastCopiedSelection", map[string]any{"chars": chars})
+}
+
+// TimelineNoCodeBlock says "No fenced code block found in this thread"
+// in the language the app shows.
+func TimelineNoCodeBlock() string { return In(i18n.Locale()).TimelineNoCodeBlock() }
+
+// TimelineNoCodeBlock says "No fenced code block found in this thread"
+// in the language of msgs.
+func (msgs Messages) TimelineNoCodeBlock() string {
+	return Catalog.Format(msgs.locale, "timelineNoCodeBlock", nil)
+}
+
+// TimelineVisualBanner says "VISUAL · y copy · Esc exit"
+// in the language the app shows.
+func TimelineVisualBanner() string { return In(i18n.Locale()).TimelineVisualBanner() }
+
+// TimelineVisualBanner says "VISUAL · y copy · Esc exit"
+// in the language of msgs.
+func (msgs Messages) TimelineVisualBanner() string {
+	return Catalog.Format(msgs.locale, "timelineVisualBanner", nil)
+}
+
+// TimelineCodeFocusedBadge says "Code #{index} · yc copy"
+// in the language the app shows.
+func TimelineCodeFocusedBadge(index int) string {
+	return In(i18n.Locale()).TimelineCodeFocusedBadge(index)
+}
+
+// TimelineCodeFocusedBadge says "Code #{index} · yc copy"
+// in the language of msgs.
+func (msgs Messages) TimelineCodeFocusedBadge(index int) string {
+	return Catalog.Format(msgs.locale, "timelineCodeFocusedBadge", map[string]any{"index": index})
+}
+
+// TimelineSearchPlaceholder says "Search in timeline… (Enter confirm, Esc close)"
+// in the language the app shows.
+func TimelineSearchPlaceholder() string { return In(i18n.Locale()).TimelineSearchPlaceholder() }
+
+// TimelineSearchPlaceholder says "Search in timeline… (Enter confirm, Esc close)"
+// in the language of msgs.
+func (msgs Messages) TimelineSearchPlaceholder() string {
+	return Catalog.Format(msgs.locale, "timelineSearchPlaceholder", nil)
+}
+
+// TimelineSearchMatches says "{current}/{total}"
+// in the language the app shows.
+func TimelineSearchMatches(current int, total int) string {
+	return In(i18n.Locale()).TimelineSearchMatches(current, total)
+}
+
+// TimelineSearchMatches says "{current}/{total}"
+// in the language of msgs.
+func (msgs Messages) TimelineSearchMatches(current int, total int) string {
+	return Catalog.Format(msgs.locale, "timelineSearchMatches", map[string]any{"current": current, "total": total})
+}
+
+// TimelineSearchNoMatch says "No matches"
+// in the language the app shows.
+func TimelineSearchNoMatch() string { return In(i18n.Locale()).TimelineSearchNoMatch() }
+
+// TimelineSearchNoMatch says "No matches"
+// in the language of msgs.
+func (msgs Messages) TimelineSearchNoMatch() string {
+	return Catalog.Format(msgs.locale, "timelineSearchNoMatch", nil)
+}
+
+// ComposerHintModal says "NORMAL · ↵ send · {upKey} timeline · {insertKey} edit"
+// in the language the app shows.
+func ComposerHintModal(upKey string, insertKey string) string {
+	return In(i18n.Locale()).ComposerHintModal(upKey, insertKey)
+}
+
+// ComposerHintModal says "NORMAL · ↵ send · {upKey} timeline · {insertKey} edit"
+// in the language of msgs.
+func (msgs Messages) ComposerHintModal(upKey string, insertKey string) string {
+	return Catalog.Format(msgs.locale, "composerHintModal", map[string]any{"upKey": upKey, "insertKey": insertKey})
+}
+
+// DiffHunkPosition says "Hunk {current}/{total}"
+// in the language the app shows.
+func DiffHunkPosition(current int, total int) string {
+	return In(i18n.Locale()).DiffHunkPosition(current, total)
+}
+
+// DiffHunkPosition says "Hunk {current}/{total}"
+// in the language of msgs.
+func (msgs Messages) DiffHunkPosition(current int, total int) string {
+	return Catalog.Format(msgs.locale, "diffHunkPosition", map[string]any{"current": current, "total": total})
+}
+
+// ApprovalShortcutHint says "Shortcuts: {leader}ay once · {leader}aa session · {leader}ad deny"
+// in the language the app shows.
+func ApprovalShortcutHint(leader string) string {
+	return In(i18n.Locale()).ApprovalShortcutHint(leader)
+}
+
+// ApprovalShortcutHint says "Shortcuts: {leader}ay once · {leader}aa session · {leader}ad deny"
+// in the language of msgs.
+func (msgs Messages) ApprovalShortcutHint(leader string) string {
+	return Catalog.Format(msgs.locale, "approvalShortcutHint", map[string]any{"leader": leader})
+}
+
+// SettingsRowSubmitFocus says "Focus After Send"
+// in the language the app shows.
+func SettingsRowSubmitFocus() string { return In(i18n.Locale()).SettingsRowSubmitFocus() }
+
+// SettingsRowSubmitFocus says "Focus After Send"
+// in the language of msgs.
+func (msgs Messages) SettingsRowSubmitFocus() string {
+	return Catalog.Format(msgs.locale, "settingsRowSubmitFocus", nil)
+}
+
+// SettingsRowSubmitFocusDesc says "Return to primary chat buffer or remain in composer after sending a prompt"
+// in the language the app shows.
+func SettingsRowSubmitFocusDesc() string { return In(i18n.Locale()).SettingsRowSubmitFocusDesc() }
+
+// SettingsRowSubmitFocusDesc says "Return to primary chat buffer or remain in composer after sending a prompt"
+// in the language of msgs.
+func (msgs Messages) SettingsRowSubmitFocusDesc() string {
+	return Catalog.Format(msgs.locale, "settingsRowSubmitFocusDesc", nil)
+}
+
+// SettingsSubmitFocusTimeline says "Chat Timeline"
+// in the language the app shows.
+func SettingsSubmitFocusTimeline() string { return In(i18n.Locale()).SettingsSubmitFocusTimeline() }
+
+// SettingsSubmitFocusTimeline says "Chat Timeline"
+// in the language of msgs.
+func (msgs Messages) SettingsSubmitFocusTimeline() string {
+	return Catalog.Format(msgs.locale, "settingsSubmitFocusTimeline", nil)
+}
+
+// SettingsSubmitFocusComposer says "Stay in Composer"
+// in the language the app shows.
+func SettingsSubmitFocusComposer() string { return In(i18n.Locale()).SettingsSubmitFocusComposer() }
+
+// SettingsSubmitFocusComposer says "Stay in Composer"
+// in the language of msgs.
+func (msgs Messages) SettingsSubmitFocusComposer() string {
+	return Catalog.Format(msgs.locale, "settingsSubmitFocusComposer", nil)
+}
+
+// SettingsSecKeymapInspector says "Effective Keybindings"
+// in the language the app shows.
+func SettingsSecKeymapInspector() string { return In(i18n.Locale()).SettingsSecKeymapInspector() }
+
+// SettingsSecKeymapInspector says "Effective Keybindings"
+// in the language of msgs.
+func (msgs Messages) SettingsSecKeymapInspector() string {
+	return Catalog.Format(msgs.locale, "settingsSecKeymapInspector", nil)
+}
+
+// SettingsKeymapFilterPlaceholder says "Filter by key, action, or scope…"
+// in the language the app shows.
+func SettingsKeymapFilterPlaceholder() string {
+	return In(i18n.Locale()).SettingsKeymapFilterPlaceholder()
+}
+
+// SettingsKeymapFilterPlaceholder says "Filter by key, action, or scope…"
+// in the language of msgs.
+func (msgs Messages) SettingsKeymapFilterPlaceholder() string {
+	return Catalog.Format(msgs.locale, "settingsKeymapFilterPlaceholder", nil)
+}
+
+// SettingsKeymapColContext says "Scope"
+// in the language the app shows.
+func SettingsKeymapColContext() string { return In(i18n.Locale()).SettingsKeymapColContext() }
+
+// SettingsKeymapColContext says "Scope"
+// in the language of msgs.
+func (msgs Messages) SettingsKeymapColContext() string {
+	return Catalog.Format(msgs.locale, "settingsKeymapColContext", nil)
+}
+
+// SettingsKeymapColKeys says "Keys"
+// in the language the app shows.
+func SettingsKeymapColKeys() string { return In(i18n.Locale()).SettingsKeymapColKeys() }
+
+// SettingsKeymapColKeys says "Keys"
+// in the language of msgs.
+func (msgs Messages) SettingsKeymapColKeys() string {
+	return Catalog.Format(msgs.locale, "settingsKeymapColKeys", nil)
+}
+
+// SettingsKeymapColAction says "Action / Target"
+// in the language the app shows.
+func SettingsKeymapColAction() string { return In(i18n.Locale()).SettingsKeymapColAction() }
+
+// SettingsKeymapColAction says "Action / Target"
+// in the language of msgs.
+func (msgs Messages) SettingsKeymapColAction() string {
+	return Catalog.Format(msgs.locale, "settingsKeymapColAction", nil)
+}
+
+// SettingsKeymapColSource says "Source"
+// in the language the app shows.
+func SettingsKeymapColSource() string { return In(i18n.Locale()).SettingsKeymapColSource() }
+
+// SettingsKeymapColSource says "Source"
+// in the language of msgs.
+func (msgs Messages) SettingsKeymapColSource() string {
+	return Catalog.Format(msgs.locale, "settingsKeymapColSource", nil)
+}
+
+// SettingsKeymapSourcePreset says "Preset"
+// in the language the app shows.
+func SettingsKeymapSourcePreset() string { return In(i18n.Locale()).SettingsKeymapSourcePreset() }
+
+// SettingsKeymapSourcePreset says "Preset"
+// in the language of msgs.
+func (msgs Messages) SettingsKeymapSourcePreset() string {
+	return Catalog.Format(msgs.locale, "settingsKeymapSourcePreset", nil)
+}
+
+// SettingsKeymapSourceTOML says "keymap.toml"
+// in the language the app shows.
+func SettingsKeymapSourceTOML() string { return In(i18n.Locale()).SettingsKeymapSourceTOML() }
+
+// SettingsKeymapSourceTOML says "keymap.toml"
+// in the language of msgs.
+func (msgs Messages) SettingsKeymapSourceTOML() string {
+	return Catalog.Format(msgs.locale, "settingsKeymapSourceTOML", nil)
+}
+
+// SettingsKeymapSourcePlugin says "Lua Plugin"
+// in the language the app shows.
+func SettingsKeymapSourcePlugin() string { return In(i18n.Locale()).SettingsKeymapSourcePlugin() }
+
+// SettingsKeymapSourcePlugin says "Lua Plugin"
+// in the language of msgs.
+func (msgs Messages) SettingsKeymapSourcePlugin() string {
+	return Catalog.Format(msgs.locale, "settingsKeymapSourcePlugin", nil)
+}
+
+// SettingsKeymapSourceApp says "Default"
+// in the language the app shows.
+func SettingsKeymapSourceApp() string { return In(i18n.Locale()).SettingsKeymapSourceApp() }
+
+// SettingsKeymapSourceApp says "Default"
+// in the language of msgs.
+func (msgs Messages) SettingsKeymapSourceApp() string {
+	return Catalog.Format(msgs.locale, "settingsKeymapSourceApp", nil)
+}
+
+// ActionDescNavLeft says "Collapse fold or previous tab"
+// in the language the app shows.
+func ActionDescNavLeft() string { return In(i18n.Locale()).ActionDescNavLeft() }
+
+// ActionDescNavLeft says "Collapse fold or previous tab"
+// in the language of msgs.
+func (msgs Messages) ActionDescNavLeft() string {
+	return Catalog.Format(msgs.locale, "actionDescNavLeft", nil)
+}
+
+// ActionDescNavDown says "Scroll or move down"
+// in the language the app shows.
+func ActionDescNavDown() string { return In(i18n.Locale()).ActionDescNavDown() }
+
+// ActionDescNavDown says "Scroll or move down"
+// in the language of msgs.
+func (msgs Messages) ActionDescNavDown() string {
+	return Catalog.Format(msgs.locale, "actionDescNavDown", nil)
+}
+
+// ActionDescNavUp says "Scroll or move up"
+// in the language the app shows.
+func ActionDescNavUp() string { return In(i18n.Locale()).ActionDescNavUp() }
+
+// ActionDescNavUp says "Scroll or move up"
+// in the language of msgs.
+func (msgs Messages) ActionDescNavUp() string {
+	return Catalog.Format(msgs.locale, "actionDescNavUp", nil)
+}
+
+// ActionDescNavRight says "Expand fold or next tab"
+// in the language the app shows.
+func ActionDescNavRight() string { return In(i18n.Locale()).ActionDescNavRight() }
+
+// ActionDescNavRight says "Expand fold or next tab"
+// in the language of msgs.
+func (msgs Messages) ActionDescNavRight() string {
+	return Catalog.Format(msgs.locale, "actionDescNavRight", nil)
+}
+
+// ActionDescNavDownFast says "Fast scroll or jump 5 items down"
+// in the language the app shows.
+func ActionDescNavDownFast() string { return In(i18n.Locale()).ActionDescNavDownFast() }
+
+// ActionDescNavDownFast says "Fast scroll or jump 5 items down"
+// in the language of msgs.
+func (msgs Messages) ActionDescNavDownFast() string {
+	return Catalog.Format(msgs.locale, "actionDescNavDownFast", nil)
+}
+
+// ActionDescNavUpFast says "Fast scroll or jump 5 items up"
+// in the language the app shows.
+func ActionDescNavUpFast() string { return In(i18n.Locale()).ActionDescNavUpFast() }
+
+// ActionDescNavUpFast says "Fast scroll or jump 5 items up"
+// in the language of msgs.
+func (msgs Messages) ActionDescNavUpFast() string {
+	return Catalog.Format(msgs.locale, "actionDescNavUpFast", nil)
+}
+
+// ActionDescNavLineStart says "Jump to start of line or first item"
+// in the language the app shows.
+func ActionDescNavLineStart() string { return In(i18n.Locale()).ActionDescNavLineStart() }
+
+// ActionDescNavLineStart says "Jump to start of line or first item"
+// in the language of msgs.
+func (msgs Messages) ActionDescNavLineStart() string {
+	return Catalog.Format(msgs.locale, "actionDescNavLineStart", nil)
+}
+
+// ActionDescNavLineEnd says "Jump to end of line or last item"
+// in the language the app shows.
+func ActionDescNavLineEnd() string { return In(i18n.Locale()).ActionDescNavLineEnd() }
+
+// ActionDescNavLineEnd says "Jump to end of line or last item"
+// in the language of msgs.
+func (msgs Messages) ActionDescNavLineEnd() string {
+	return Catalog.Format(msgs.locale, "actionDescNavLineEnd", nil)
+}
+
+// ActionDescNavTop says "Jump to top"
+// in the language the app shows.
+func ActionDescNavTop() string { return In(i18n.Locale()).ActionDescNavTop() }
+
+// ActionDescNavTop says "Jump to top"
+// in the language of msgs.
+func (msgs Messages) ActionDescNavTop() string {
+	return Catalog.Format(msgs.locale, "actionDescNavTop", nil)
+}
+
+// ActionDescNavBottom says "Jump to bottom"
+// in the language the app shows.
+func ActionDescNavBottom() string { return In(i18n.Locale()).ActionDescNavBottom() }
+
+// ActionDescNavBottom says "Jump to bottom"
+// in the language of msgs.
+func (msgs Messages) ActionDescNavBottom() string {
+	return Catalog.Format(msgs.locale, "actionDescNavBottom", nil)
+}
+
+// ActionDescPaneTimeline says "Focus chat timeline"
+// in the language the app shows.
+func ActionDescPaneTimeline() string { return In(i18n.Locale()).ActionDescPaneTimeline() }
+
+// ActionDescPaneTimeline says "Focus chat timeline"
+// in the language of msgs.
+func (msgs Messages) ActionDescPaneTimeline() string {
+	return Catalog.Format(msgs.locale, "actionDescPaneTimeline", nil)
+}
+
+// ActionDescPaneComposer says "Focus prompt composer (NORMAL)"
+// in the language the app shows.
+func ActionDescPaneComposer() string { return In(i18n.Locale()).ActionDescPaneComposer() }
+
+// ActionDescPaneComposer says "Focus prompt composer (NORMAL)"
+// in the language of msgs.
+func (msgs Messages) ActionDescPaneComposer() string {
+	return Catalog.Format(msgs.locale, "actionDescPaneComposer", nil)
+}
+
+// ActionDescPaneCycle says "Cycle focus across panes"
+// in the language the app shows.
+func ActionDescPaneCycle() string { return In(i18n.Locale()).ActionDescPaneCycle() }
+
+// ActionDescPaneCycle says "Cycle focus across panes"
+// in the language of msgs.
+func (msgs Messages) ActionDescPaneCycle() string {
+	return Catalog.Format(msgs.locale, "actionDescPaneCycle", nil)
+}
+
+// ActionDescPanePrev says "Focus previous pane"
+// in the language the app shows.
+func ActionDescPanePrev() string { return In(i18n.Locale()).ActionDescPanePrev() }
+
+// ActionDescPanePrev says "Focus previous pane"
+// in the language of msgs.
+func (msgs Messages) ActionDescPanePrev() string {
+	return Catalog.Format(msgs.locale, "actionDescPanePrev", nil)
+}
+
+// ActionDescComposerSubmit says "Submit prompt"
+// in the language the app shows.
+func ActionDescComposerSubmit() string { return In(i18n.Locale()).ActionDescComposerSubmit() }
+
+// ActionDescComposerSubmit says "Submit prompt"
+// in the language of msgs.
+func (msgs Messages) ActionDescComposerSubmit() string {
+	return Catalog.Format(msgs.locale, "actionDescComposerSubmit", nil)
+}
+
+// ActionDescComposerNewline says "Insert newline"
+// in the language the app shows.
+func ActionDescComposerNewline() string { return In(i18n.Locale()).ActionDescComposerNewline() }
+
+// ActionDescComposerNewline says "Insert newline"
+// in the language of msgs.
+func (msgs Messages) ActionDescComposerNewline() string {
+	return Catalog.Format(msgs.locale, "actionDescComposerNewline", nil)
+}
+
+// ActionDescApprovalFocus says "Focus pending approval banner"
+// in the language the app shows.
+func ActionDescApprovalFocus() string { return In(i18n.Locale()).ActionDescApprovalFocus() }
+
+// ActionDescApprovalFocus says "Focus pending approval banner"
+// in the language of msgs.
+func (msgs Messages) ActionDescApprovalFocus() string {
+	return Catalog.Format(msgs.locale, "actionDescApprovalFocus", nil)
+}
+
+// ActionDescDiffHunkNext says "Next diff hunk"
+// in the language the app shows.
+func ActionDescDiffHunkNext() string { return In(i18n.Locale()).ActionDescDiffHunkNext() }
+
+// ActionDescDiffHunkNext says "Next diff hunk"
+// in the language of msgs.
+func (msgs Messages) ActionDescDiffHunkNext() string {
+	return Catalog.Format(msgs.locale, "actionDescDiffHunkNext", nil)
+}
+
+// ActionDescDiffHunkPrev says "Previous diff hunk"
+// in the language the app shows.
+func ActionDescDiffHunkPrev() string { return In(i18n.Locale()).ActionDescDiffHunkPrev() }
+
+// ActionDescDiffHunkPrev says "Previous diff hunk"
+// in the language of msgs.
+func (msgs Messages) ActionDescDiffHunkPrev() string {
+	return Catalog.Format(msgs.locale, "actionDescDiffHunkPrev", nil)
+}
+
+// ActionDescDiffFileNext says "Next changed file"
+// in the language the app shows.
+func ActionDescDiffFileNext() string { return In(i18n.Locale()).ActionDescDiffFileNext() }
+
+// ActionDescDiffFileNext says "Next changed file"
+// in the language of msgs.
+func (msgs Messages) ActionDescDiffFileNext() string {
+	return Catalog.Format(msgs.locale, "actionDescDiffFileNext", nil)
+}
+
+// ActionDescDiffFilePrev says "Previous changed file"
+// in the language the app shows.
+func ActionDescDiffFilePrev() string { return In(i18n.Locale()).ActionDescDiffFilePrev() }
+
+// ActionDescDiffFilePrev says "Previous changed file"
+// in the language of msgs.
+func (msgs Messages) ActionDescDiffFilePrev() string {
+	return Catalog.Format(msgs.locale, "actionDescDiffFilePrev", nil)
+}
+
+// ActionDescPTYLeave says "Leave terminal back to timeline"
+// in the language the app shows.
+func ActionDescPTYLeave() string { return In(i18n.Locale()).ActionDescPTYLeave() }
+
+// ActionDescPTYLeave says "Leave terminal back to timeline"
+// in the language of msgs.
+func (msgs Messages) ActionDescPTYLeave() string {
+	return Catalog.Format(msgs.locale, "actionDescPTYLeave", nil)
+}
+
+// ActionDescTimelineScrollDown says "Scroll timeline down"
+// in the language the app shows.
+func ActionDescTimelineScrollDown() string { return In(i18n.Locale()).ActionDescTimelineScrollDown() }
+
+// ActionDescTimelineScrollDown says "Scroll timeline down"
+// in the language of msgs.
+func (msgs Messages) ActionDescTimelineScrollDown() string {
+	return Catalog.Format(msgs.locale, "actionDescTimelineScrollDown", nil)
+}
+
+// ActionDescTimelineScrollUp says "Scroll timeline up"
+// in the language the app shows.
+func ActionDescTimelineScrollUp() string { return In(i18n.Locale()).ActionDescTimelineScrollUp() }
+
+// ActionDescTimelineScrollUp says "Scroll timeline up"
+// in the language of msgs.
+func (msgs Messages) ActionDescTimelineScrollUp() string {
+	return Catalog.Format(msgs.locale, "actionDescTimelineScrollUp", nil)
+}
+
+// ActionDescTimelineHalfDown says "Scroll half page down"
+// in the language the app shows.
+func ActionDescTimelineHalfDown() string { return In(i18n.Locale()).ActionDescTimelineHalfDown() }
+
+// ActionDescTimelineHalfDown says "Scroll half page down"
+// in the language of msgs.
+func (msgs Messages) ActionDescTimelineHalfDown() string {
+	return Catalog.Format(msgs.locale, "actionDescTimelineHalfDown", nil)
+}
+
+// ActionDescTimelineHalfUp says "Scroll half page up"
+// in the language the app shows.
+func ActionDescTimelineHalfUp() string { return In(i18n.Locale()).ActionDescTimelineHalfUp() }
+
+// ActionDescTimelineHalfUp says "Scroll half page up"
+// in the language of msgs.
+func (msgs Messages) ActionDescTimelineHalfUp() string {
+	return Catalog.Format(msgs.locale, "actionDescTimelineHalfUp", nil)
+}
+
+// ActionDescTimelinePageDown says "Scroll full page down"
+// in the language the app shows.
+func ActionDescTimelinePageDown() string { return In(i18n.Locale()).ActionDescTimelinePageDown() }
+
+// ActionDescTimelinePageDown says "Scroll full page down"
+// in the language of msgs.
+func (msgs Messages) ActionDescTimelinePageDown() string {
+	return Catalog.Format(msgs.locale, "actionDescTimelinePageDown", nil)
+}
+
+// ActionDescTimelinePageUp says "Scroll full page up"
+// in the language the app shows.
+func ActionDescTimelinePageUp() string { return In(i18n.Locale()).ActionDescTimelinePageUp() }
+
+// ActionDescTimelinePageUp says "Scroll full page up"
+// in the language of msgs.
+func (msgs Messages) ActionDescTimelinePageUp() string {
+	return Catalog.Format(msgs.locale, "actionDescTimelinePageUp", nil)
+}
+
+// ActionDescTimelineCenter says "Center focused message"
+// in the language the app shows.
+func ActionDescTimelineCenter() string { return In(i18n.Locale()).ActionDescTimelineCenter() }
+
+// ActionDescTimelineCenter says "Center focused message"
+// in the language of msgs.
+func (msgs Messages) ActionDescTimelineCenter() string {
+	return Catalog.Format(msgs.locale, "actionDescTimelineCenter", nil)
+}
+
+// ActionDescTimelineTopAlign says "Align focused message to top"
+// in the language the app shows.
+func ActionDescTimelineTopAlign() string { return In(i18n.Locale()).ActionDescTimelineTopAlign() }
+
+// ActionDescTimelineTopAlign says "Align focused message to top"
+// in the language of msgs.
+func (msgs Messages) ActionDescTimelineTopAlign() string {
+	return Catalog.Format(msgs.locale, "actionDescTimelineTopAlign", nil)
+}
+
+// ActionDescTimelineBotAlign says "Align focused message to bottom"
+// in the language the app shows.
+func ActionDescTimelineBotAlign() string { return In(i18n.Locale()).ActionDescTimelineBotAlign() }
+
+// ActionDescTimelineBotAlign says "Align focused message to bottom"
+// in the language of msgs.
+func (msgs Messages) ActionDescTimelineBotAlign() string {
+	return Catalog.Format(msgs.locale, "actionDescTimelineBotAlign", nil)
+}
+
+// ActionDescTimelineMsgNext says "Next message"
+// in the language the app shows.
+func ActionDescTimelineMsgNext() string { return In(i18n.Locale()).ActionDescTimelineMsgNext() }
+
+// ActionDescTimelineMsgNext says "Next message"
+// in the language of msgs.
+func (msgs Messages) ActionDescTimelineMsgNext() string {
+	return Catalog.Format(msgs.locale, "actionDescTimelineMsgNext", nil)
+}
+
+// ActionDescTimelineMsgPrev says "Previous message"
+// in the language the app shows.
+func ActionDescTimelineMsgPrev() string { return In(i18n.Locale()).ActionDescTimelineMsgPrev() }
+
+// ActionDescTimelineMsgPrev says "Previous message"
+// in the language of msgs.
+func (msgs Messages) ActionDescTimelineMsgPrev() string {
+	return Catalog.Format(msgs.locale, "actionDescTimelineMsgPrev", nil)
+}
+
+// ActionDescTimelineCodeNext says "Next fenced code block"
+// in the language the app shows.
+func ActionDescTimelineCodeNext() string { return In(i18n.Locale()).ActionDescTimelineCodeNext() }
+
+// ActionDescTimelineCodeNext says "Next fenced code block"
+// in the language of msgs.
+func (msgs Messages) ActionDescTimelineCodeNext() string {
+	return Catalog.Format(msgs.locale, "actionDescTimelineCodeNext", nil)
+}
+
+// ActionDescTimelineCodePrev says "Previous fenced code block"
+// in the language the app shows.
+func ActionDescTimelineCodePrev() string { return In(i18n.Locale()).ActionDescTimelineCodePrev() }
+
+// ActionDescTimelineCodePrev says "Previous fenced code block"
+// in the language of msgs.
+func (msgs Messages) ActionDescTimelineCodePrev() string {
+	return Catalog.Format(msgs.locale, "actionDescTimelineCodePrev", nil)
+}
+
+// ActionDescTimelineYankMsg says "Copy focused message"
+// in the language the app shows.
+func ActionDescTimelineYankMsg() string { return In(i18n.Locale()).ActionDescTimelineYankMsg() }
+
+// ActionDescTimelineYankMsg says "Copy focused message"
+// in the language of msgs.
+func (msgs Messages) ActionDescTimelineYankMsg() string {
+	return Catalog.Format(msgs.locale, "actionDescTimelineYankMsg", nil)
+}
+
+// ActionDescTimelineYankCode says "Copy focused code block"
+// in the language the app shows.
+func ActionDescTimelineYankCode() string { return In(i18n.Locale()).ActionDescTimelineYankCode() }
+
+// ActionDescTimelineYankCode says "Copy focused code block"
+// in the language of msgs.
+func (msgs Messages) ActionDescTimelineYankCode() string {
+	return Catalog.Format(msgs.locale, "actionDescTimelineYankCode", nil)
+}
+
+// ActionDescTimelineVisualChar says "Character visual selection on message"
+// in the language the app shows.
+func ActionDescTimelineVisualChar() string { return In(i18n.Locale()).ActionDescTimelineVisualChar() }
+
+// ActionDescTimelineVisualChar says "Character visual selection on message"
+// in the language of msgs.
+func (msgs Messages) ActionDescTimelineVisualChar() string {
+	return Catalog.Format(msgs.locale, "actionDescTimelineVisualChar", nil)
+}
+
+// ActionDescTimelineVisualLine says "Line visual selection on message"
+// in the language the app shows.
+func ActionDescTimelineVisualLine() string { return In(i18n.Locale()).ActionDescTimelineVisualLine() }
+
+// ActionDescTimelineVisualLine says "Line visual selection on message"
+// in the language of msgs.
+func (msgs Messages) ActionDescTimelineVisualLine() string {
+	return Catalog.Format(msgs.locale, "actionDescTimelineVisualLine", nil)
+}
+
+// ActionDescSearchForward says "Search forward in timeline"
+// in the language the app shows.
+func ActionDescSearchForward() string { return In(i18n.Locale()).ActionDescSearchForward() }
+
+// ActionDescSearchForward says "Search forward in timeline"
+// in the language of msgs.
+func (msgs Messages) ActionDescSearchForward() string {
+	return Catalog.Format(msgs.locale, "actionDescSearchForward", nil)
+}
+
+// ActionDescSearchBackward says "Search backward in timeline"
+// in the language the app shows.
+func ActionDescSearchBackward() string { return In(i18n.Locale()).ActionDescSearchBackward() }
+
+// ActionDescSearchBackward says "Search backward in timeline"
+// in the language of msgs.
+func (msgs Messages) ActionDescSearchBackward() string {
+	return Catalog.Format(msgs.locale, "actionDescSearchBackward", nil)
+}
+
+// ActionDescSearchNext says "Next search match"
+// in the language the app shows.
+func ActionDescSearchNext() string { return In(i18n.Locale()).ActionDescSearchNext() }
+
+// ActionDescSearchNext says "Next search match"
+// in the language of msgs.
+func (msgs Messages) ActionDescSearchNext() string {
+	return Catalog.Format(msgs.locale, "actionDescSearchNext", nil)
+}
+
+// ActionDescSearchPrev says "Previous search match"
+// in the language the app shows.
+func ActionDescSearchPrev() string { return In(i18n.Locale()).ActionDescSearchPrev() }
+
+// ActionDescSearchPrev says "Previous search match"
+// in the language of msgs.
+func (msgs Messages) ActionDescSearchPrev() string {
+	return Catalog.Format(msgs.locale, "actionDescSearchPrev", nil)
+}
+
+// ActionDescBufInsertAfter says "Insert after cursor"
+// in the language the app shows.
+func ActionDescBufInsertAfter() string { return In(i18n.Locale()).ActionDescBufInsertAfter() }
+
+// ActionDescBufInsertAfter says "Insert after cursor"
+// in the language of msgs.
+func (msgs Messages) ActionDescBufInsertAfter() string {
+	return Catalog.Format(msgs.locale, "actionDescBufInsertAfter", nil)
+}
+
+// ActionDescBufInsertLineStart says "Insert at line start"
+// in the language the app shows.
+func ActionDescBufInsertLineStart() string { return In(i18n.Locale()).ActionDescBufInsertLineStart() }
+
+// ActionDescBufInsertLineStart says "Insert at line start"
+// in the language of msgs.
+func (msgs Messages) ActionDescBufInsertLineStart() string {
+	return Catalog.Format(msgs.locale, "actionDescBufInsertLineStart", nil)
+}
+
+// ActionDescBufInsertLineEnd says "Insert at line end"
+// in the language the app shows.
+func ActionDescBufInsertLineEnd() string { return In(i18n.Locale()).ActionDescBufInsertLineEnd() }
+
+// ActionDescBufInsertLineEnd says "Insert at line end"
+// in the language of msgs.
+func (msgs Messages) ActionDescBufInsertLineEnd() string {
+	return Catalog.Format(msgs.locale, "actionDescBufInsertLineEnd", nil)
+}
+
+// ActionDescBufOpenBelow says "Open new line below"
+// in the language the app shows.
+func ActionDescBufOpenBelow() string { return In(i18n.Locale()).ActionDescBufOpenBelow() }
+
+// ActionDescBufOpenBelow says "Open new line below"
+// in the language of msgs.
+func (msgs Messages) ActionDescBufOpenBelow() string {
+	return Catalog.Format(msgs.locale, "actionDescBufOpenBelow", nil)
+}
+
+// ActionDescBufOpenAbove says "Open new line above"
+// in the language the app shows.
+func ActionDescBufOpenAbove() string { return In(i18n.Locale()).ActionDescBufOpenAbove() }
+
+// ActionDescBufOpenAbove says "Open new line above"
+// in the language of msgs.
+func (msgs Messages) ActionDescBufOpenAbove() string {
+	return Catalog.Format(msgs.locale, "actionDescBufOpenAbove", nil)
+}
+
+// ActionDescSidebarSearch says "Search threads in sidebar"
+// in the language the app shows.
+func ActionDescSidebarSearch() string { return In(i18n.Locale()).ActionDescSidebarSearch() }
+
+// ActionDescSidebarSearch says "Search threads in sidebar"
+// in the language of msgs.
+func (msgs Messages) ActionDescSidebarSearch() string {
+	return Catalog.Format(msgs.locale, "actionDescSidebarSearch", nil)
+}
+
+// ActionDescSidebarRename says "Rename active thread"
+// in the language the app shows.
+func ActionDescSidebarRename() string { return In(i18n.Locale()).ActionDescSidebarRename() }
+
+// ActionDescSidebarRename says "Rename active thread"
+// in the language of msgs.
+func (msgs Messages) ActionDescSidebarRename() string {
+	return Catalog.Format(msgs.locale, "actionDescSidebarRename", nil)
+}
+
+// ActionDescSidebarToggleFold says "Fold or unfold active project"
+// in the language the app shows.
+func ActionDescSidebarToggleFold() string { return In(i18n.Locale()).ActionDescSidebarToggleFold() }
+
+// ActionDescSidebarToggleFold says "Fold or unfold active project"
+// in the language of msgs.
+func (msgs Messages) ActionDescSidebarToggleFold() string {
+	return Catalog.Format(msgs.locale, "actionDescSidebarToggleFold", nil)
+}
+
+// ActionDescRightTabNext says "Next review panel tab"
+// in the language the app shows.
+func ActionDescRightTabNext() string { return In(i18n.Locale()).ActionDescRightTabNext() }
+
+// ActionDescRightTabNext says "Next review panel tab"
+// in the language of msgs.
+func (msgs Messages) ActionDescRightTabNext() string {
+	return Catalog.Format(msgs.locale, "actionDescRightTabNext", nil)
+}
+
+// ActionDescRightTabPrev says "Previous review panel tab"
+// in the language the app shows.
+func ActionDescRightTabPrev() string { return In(i18n.Locale()).ActionDescRightTabPrev() }
+
+// ActionDescRightTabPrev says "Previous review panel tab"
+// in the language of msgs.
+func (msgs Messages) ActionDescRightTabPrev() string {
+	return Catalog.Format(msgs.locale, "actionDescRightTabPrev", nil)
+}
+
+// ActionDescRightTabDiff says "Switch to Diff tab"
+// in the language the app shows.
+func ActionDescRightTabDiff() string { return In(i18n.Locale()).ActionDescRightTabDiff() }
+
+// ActionDescRightTabDiff says "Switch to Diff tab"
+// in the language of msgs.
+func (msgs Messages) ActionDescRightTabDiff() string {
+	return Catalog.Format(msgs.locale, "actionDescRightTabDiff", nil)
+}
+
+// ActionDescRightTabFiles says "Switch to Files tab"
+// in the language the app shows.
+func ActionDescRightTabFiles() string { return In(i18n.Locale()).ActionDescRightTabFiles() }
+
+// ActionDescRightTabFiles says "Switch to Files tab"
+// in the language of msgs.
+func (msgs Messages) ActionDescRightTabFiles() string {
+	return Catalog.Format(msgs.locale, "actionDescRightTabFiles", nil)
+}
+
+// ActionDescRightTabPlan says "Switch to Plan tab"
+// in the language the app shows.
+func ActionDescRightTabPlan() string { return In(i18n.Locale()).ActionDescRightTabPlan() }
+
+// ActionDescRightTabPlan says "Switch to Plan tab"
+// in the language of msgs.
+func (msgs Messages) ActionDescRightTabPlan() string {
+	return Catalog.Format(msgs.locale, "actionDescRightTabPlan", nil)
+}
+
+// WhichKeyGroupApproval says "+approval"
+// in the language the app shows.
+func WhichKeyGroupApproval() string { return In(i18n.Locale()).WhichKeyGroupApproval() }
+
+// WhichKeyGroupApproval says "+approval"
+// in the language of msgs.
+func (msgs Messages) WhichKeyGroupApproval() string {
+	return Catalog.Format(msgs.locale, "whichKeyGroupApproval", nil)
+}
+
+// WhichKeyGroupDiff says "+diff"
+// in the language the app shows.
+func WhichKeyGroupDiff() string { return In(i18n.Locale()).WhichKeyGroupDiff() }
+
+// WhichKeyGroupDiff says "+diff"
+// in the language of msgs.
+func (msgs Messages) WhichKeyGroupDiff() string {
+	return Catalog.Format(msgs.locale, "whichKeyGroupDiff", nil)
+}
+
+// WhichKeyGroupOpen says "+open"
+// in the language the app shows.
+func WhichKeyGroupOpen() string { return In(i18n.Locale()).WhichKeyGroupOpen() }
+
+// WhichKeyGroupOpen says "+open"
+// in the language of msgs.
+func (msgs Messages) WhichKeyGroupOpen() string {
+	return Catalog.Format(msgs.locale, "whichKeyGroupOpen", nil)
+}
+
+// WhichKeyGroupPicker says "+picker"
+// in the language the app shows.
+func WhichKeyGroupPicker() string { return In(i18n.Locale()).WhichKeyGroupPicker() }
+
+// WhichKeyGroupPicker says "+picker"
+// in the language of msgs.
+func (msgs Messages) WhichKeyGroupPicker() string {
+	return Catalog.Format(msgs.locale, "whichKeyGroupPicker", nil)
+}
+
+// WhichKeyGroupWindow says "+window"
+// in the language the app shows.
+func WhichKeyGroupWindow() string { return In(i18n.Locale()).WhichKeyGroupWindow() }
+
+// WhichKeyGroupWindow says "+window"
+// in the language of msgs.
+func (msgs Messages) WhichKeyGroupWindow() string {
+	return Catalog.Format(msgs.locale, "whichKeyGroupWindow", nil)
+}
+
+// WhichKeyGroupFoldView says "+fold/view"
+// in the language the app shows.
+func WhichKeyGroupFoldView() string { return In(i18n.Locale()).WhichKeyGroupFoldView() }
+
+// WhichKeyGroupFoldView says "+fold/view"
+// in the language of msgs.
+func (msgs Messages) WhichKeyGroupFoldView() string {
+	return Catalog.Format(msgs.locale, "whichKeyGroupFoldView", nil)
+}
+
+// WhichKeyGroupYank says "+yank"
+// in the language the app shows.
+func WhichKeyGroupYank() string { return In(i18n.Locale()).WhichKeyGroupYank() }
+
+// WhichKeyGroupYank says "+yank"
+// in the language of msgs.
+func (msgs Messages) WhichKeyGroupYank() string {
+	return Catalog.Format(msgs.locale, "whichKeyGroupYank", nil)
+}
+
+// WhichKeyGroupPrev says "+prev"
+// in the language the app shows.
+func WhichKeyGroupPrev() string { return In(i18n.Locale()).WhichKeyGroupPrev() }
+
+// WhichKeyGroupPrev says "+prev"
+// in the language of msgs.
+func (msgs Messages) WhichKeyGroupPrev() string {
+	return Catalog.Format(msgs.locale, "whichKeyGroupPrev", nil)
+}
+
+// WhichKeyGroupNext says "+next"
+// in the language the app shows.
+func WhichKeyGroupNext() string { return In(i18n.Locale()).WhichKeyGroupNext() }
+
+// WhichKeyGroupNext says "+next"
+// in the language of msgs.
+func (msgs Messages) WhichKeyGroupNext() string {
+	return Catalog.Format(msgs.locale, "whichKeyGroupNext", nil)
+}
+
+// WhichKeyGroupGoto says "+goto"
+// in the language the app shows.
+func WhichKeyGroupGoto() string { return In(i18n.Locale()).WhichKeyGroupGoto() }
+
+// WhichKeyGroupGoto says "+goto"
+// in the language of msgs.
+func (msgs Messages) WhichKeyGroupGoto() string {
+	return Catalog.Format(msgs.locale, "whichKeyGroupGoto", nil)
+}
+
+// CtxNameTimeline says "Timeline"
+// in the language the app shows.
+func CtxNameTimeline() string { return In(i18n.Locale()).CtxNameTimeline() }
+
+// CtxNameTimeline says "Timeline"
+// in the language of msgs.
+func (msgs Messages) CtxNameTimeline() string {
+	return Catalog.Format(msgs.locale, "ctxNameTimeline", nil)
+}
+
+// CtxNameComposer says "Composer"
+// in the language the app shows.
+func CtxNameComposer() string { return In(i18n.Locale()).CtxNameComposer() }
+
+// CtxNameComposer says "Composer"
+// in the language of msgs.
+func (msgs Messages) CtxNameComposer() string {
+	return Catalog.Format(msgs.locale, "ctxNameComposer", nil)
+}
+
+// CtxNameSidebar says "Sidebar"
+// in the language the app shows.
+func CtxNameSidebar() string { return In(i18n.Locale()).CtxNameSidebar() }
+
+// CtxNameSidebar says "Sidebar"
+// in the language of msgs.
+func (msgs Messages) CtxNameSidebar() string {
+	return Catalog.Format(msgs.locale, "ctxNameSidebar", nil)
+}
+
+// CtxNameDiff says "Review"
+// in the language the app shows.
+func CtxNameDiff() string { return In(i18n.Locale()).CtxNameDiff() }
+
+// CtxNameDiff says "Review"
+// in the language of msgs.
+func (msgs Messages) CtxNameDiff() string {
+	return Catalog.Format(msgs.locale, "ctxNameDiff", nil)
+}
+
+// CtxNamePTY says "Terminal"
+// in the language the app shows.
+func CtxNamePTY() string { return In(i18n.Locale()).CtxNamePTY() }
+
+// CtxNamePTY says "Terminal"
+// in the language of msgs.
+func (msgs Messages) CtxNamePTY() string {
+	return Catalog.Format(msgs.locale, "ctxNamePTY", nil)
+}
+
+// CtxNameApproval says "Approval"
+// in the language the app shows.
+func CtxNameApproval() string { return In(i18n.Locale()).CtxNameApproval() }
+
+// CtxNameApproval says "Approval"
+// in the language of msgs.
+func (msgs Messages) CtxNameApproval() string {
+	return Catalog.Format(msgs.locale, "ctxNameApproval", nil)
+}
+
+// CtxNamePicker says "Picker"
+// in the language the app shows.
+func CtxNamePicker() string { return In(i18n.Locale()).CtxNamePicker() }
+
+// CtxNamePicker says "Picker"
+// in the language of msgs.
+func (msgs Messages) CtxNamePicker() string {
+	return Catalog.Format(msgs.locale, "ctxNamePicker", nil)
+}
+
+// CtxNameCommand says "Command"
+// in the language the app shows.
+func CtxNameCommand() string { return In(i18n.Locale()).CtxNameCommand() }
+
+// CtxNameCommand says "Command"
+// in the language of msgs.
+func (msgs Messages) CtxNameCommand() string {
+	return Catalog.Format(msgs.locale, "ctxNameCommand", nil)
+}
+
+// CtxNameOverlay says "Overlay"
+// in the language the app shows.
+func CtxNameOverlay() string { return In(i18n.Locale()).CtxNameOverlay() }
+
+// CtxNameOverlay says "Overlay"
+// in the language of msgs.
+func (msgs Messages) CtxNameOverlay() string {
+	return Catalog.Format(msgs.locale, "ctxNameOverlay", nil)
+}
+
+// CtxNameGlobal says "Global"
+// in the language the app shows.
+func CtxNameGlobal() string { return In(i18n.Locale()).CtxNameGlobal() }
+
+// CtxNameGlobal says "Global"
+// in the language of msgs.
+func (msgs Messages) CtxNameGlobal() string {
+	return Catalog.Format(msgs.locale, "ctxNameGlobal", nil)
+}
+
+// ComposerHintVisual says "VISUAL · y copy · d delete · Esc normal"
+// in the language the app shows.
+func ComposerHintVisual() string { return In(i18n.Locale()).ComposerHintVisual() }
+
+// ComposerHintVisual says "VISUAL · y copy · d delete · Esc normal"
+// in the language of msgs.
+func (msgs Messages) ComposerHintVisual() string {
+	return Catalog.Format(msgs.locale, "composerHintVisual", nil)
+}
+
+// ComposerHintOpPending says "OP-PENDING ({pending}) · motion or Esc"
+// in the language the app shows.
+func ComposerHintOpPending(pending string) string {
+	return In(i18n.Locale()).ComposerHintOpPending(pending)
+}
+
+// ComposerHintOpPending says "OP-PENDING ({pending}) · motion or Esc"
+// in the language of msgs.
+func (msgs Messages) ComposerHintOpPending(pending string) string {
+	return Catalog.Format(msgs.locale, "composerHintOpPending", map[string]any{"pending": pending})
+}
+
+// ComposerEnterInsertBtn says "{insertKey} Edit"
+// in the language the app shows.
+func ComposerEnterInsertBtn(insertKey string) string {
+	return In(i18n.Locale()).ComposerEnterInsertBtn(insertKey)
+}
+
+// ComposerEnterInsertBtn says "{insertKey} Edit"
+// in the language of msgs.
+func (msgs Messages) ComposerEnterInsertBtn(insertKey string) string {
+	return Catalog.Format(msgs.locale, "composerEnterInsertBtn", map[string]any{"insertKey": insertKey})
+}
+
+// SettingsKeymapSearchSummary says "{count, plural, one {# active keybinding} other {# active keybindings}} — inspect or filter by key, action, or scope."
+// in the language the app shows.
+func SettingsKeymapSearchSummary(count int) string {
+	return In(i18n.Locale()).SettingsKeymapSearchSummary(count)
+}
+
+// SettingsKeymapSearchSummary says "{count, plural, one {# active keybinding} other {# active keybindings}} — inspect or filter by key, action, or scope."
+// in the language of msgs.
+func (msgs Messages) SettingsKeymapSearchSummary(count int) string {
+	return Catalog.Format(msgs.locale, "settingsKeymapSearchSummary", map[string]any{"count": count})
+}
+
+// SettingsGotoKeymapBtn says "Inspect Keybindings →"
+// in the language the app shows.
+func SettingsGotoKeymapBtn() string { return In(i18n.Locale()).SettingsGotoKeymapBtn() }
+
+// SettingsGotoKeymapBtn says "Inspect Keybindings →"
+// in the language of msgs.
+func (msgs Messages) SettingsGotoKeymapBtn() string {
+	return Catalog.Format(msgs.locale, "settingsGotoKeymapBtn", nil)
+}
+
+// TimelineSearchMatchSnippet says "Match: {snippet}"
+// in the language the app shows.
+func TimelineSearchMatchSnippet(snippet string) string {
+	return In(i18n.Locale()).TimelineSearchMatchSnippet(snippet)
+}
+
+// TimelineSearchMatchSnippet says "Match: {snippet}"
+// in the language of msgs.
+func (msgs Messages) TimelineSearchMatchSnippet(snippet string) string {
+	return Catalog.Format(msgs.locale, "timelineSearchMatchSnippet", map[string]any{"snippet": snippet})
+}
+
+// TimelineSearchCloseLabel says "Close timeline search"
+// in the language the app shows.
+func TimelineSearchCloseLabel() string { return In(i18n.Locale()).TimelineSearchCloseLabel() }
+
+// TimelineSearchCloseLabel says "Close timeline search"
+// in the language of msgs.
+func (msgs Messages) TimelineSearchCloseLabel() string {
+	return Catalog.Format(msgs.locale, "timelineSearchCloseLabel", nil)
+}
+
+// DiffHunkPrevLabel says "Previous diff hunk"
+// in the language the app shows.
+func DiffHunkPrevLabel() string { return In(i18n.Locale()).DiffHunkPrevLabel() }
+
+// DiffHunkPrevLabel says "Previous diff hunk"
+// in the language of msgs.
+func (msgs Messages) DiffHunkPrevLabel() string {
+	return Catalog.Format(msgs.locale, "diffHunkPrevLabel", nil)
+}
+
+// DiffHunkNextLabel says "Next diff hunk"
+// in the language the app shows.
+func DiffHunkNextLabel() string { return In(i18n.Locale()).DiffHunkNextLabel() }
+
+// DiffHunkNextLabel says "Next diff hunk"
+// in the language of msgs.
+func (msgs Messages) DiffHunkNextLabel() string {
+	return Catalog.Format(msgs.locale, "diffHunkNextLabel", nil)
 }

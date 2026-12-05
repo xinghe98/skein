@@ -108,6 +108,59 @@ func (app *App) renderTabButton(c *ui.Context, idx int, label string) {
 	}
 }
 
+func (app *App) stepRightTab(delta int) {
+	app.rightPanelOpen = true
+	const numTabs = 3
+	next := (app.rightTab + delta) % numTabs
+	if next < 0 {
+		next += numTabs
+	}
+	app.rightTab = next
+}
+
+func (app *App) setRightTab(tab int) {
+	app.rightPanelOpen = true
+	if tab < rightTabDiff {
+		tab = rightTabDiff
+	} else if tab > rightTabPlan {
+		tab = rightTabPlan
+	}
+	app.rightTab = tab
+}
+
+func (app *App) currentDiffHunkIndex() int {
+	if app.diffState == nil {
+		return 0
+	}
+	hunks := app.diffState.Hunks()
+	if len(hunks) == 0 {
+		return 0
+	}
+	if app.activeHunkIdx < 0 {
+		return 0
+	}
+	if app.activeHunkIdx >= len(hunks) {
+		return len(hunks) - 1
+	}
+	return app.activeHunkIdx
+}
+
+func (app *App) stepDiffHunk(delta int) {
+	app.rightPanelOpen = true
+	app.rightTab = rightTabDiff
+	if app.diffState == nil {
+		return
+	}
+	hunks := app.diffState.Hunks()
+	if len(hunks) == 0 {
+		app.activeHunkIdx = 0
+		return
+	}
+	cur := app.currentDiffHunkIndex()
+	app.activeHunkIdx = max(0, min(cur+delta, len(hunks)-1))
+	app.diffState.GoToHunk(app.activeHunkIdx)
+}
+
 func (app *App) renderDiffTab(c *ui.Context, spec ThemeSpec) {
 	t := c.Theme()
 	m := app.msgs()
@@ -146,13 +199,45 @@ func (app *App) renderDiffTab(c *ui.Context, spec ThemeSpec) {
 						} else {
 							ui.Spacer(c)
 						}
-						ui.Text(c, fmt.Sprintf("+%d -%d", f.Additions, f.Deletions)).
+						ui.Text(c, fmt.Sprintf("+%d", f.Additions)).
 							FontSize(11).
 							TextColor(spec.BadgeAddition)
+						ui.Text(c, fmt.Sprintf("-%d", f.Deletions)).
+							FontSize(11).
+							TextColor(spec.BadgeDeletion)
 					})
 					ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
-						hasHunks := app.diffState != nil && len(app.diffState.Hunks()) > 0
+						var hunks []editor.DiffHunk
+						if app.diffState != nil {
+							hunks = app.diffState.Hunks()
+						}
+						hasHunks := len(hunks) > 0
 						reg := app.vim.Registry()
+						if hasHunks {
+							curPos := min(max(1, app.activeHunkIdx+1), len(hunks))
+							ui.Text(c, m.DiffHunkPosition(curPos, len(hunks))).
+								Key("diff-hunk-pos").
+								FontSize(11).
+								Bold().
+								TextColor(t.Accent).
+								Background(t.Accent.Alpha(0.14)).
+								Padding(2, 7).
+								Radius(4)
+							if ui.Button(c.Key("btn-diff-hunk-prev"), "‹").
+								Label(m.DiffHunkPrevLabel()).
+								KeepFocus().
+								Padding(2, 6).
+								Clicked() {
+								app.stepDiffHunk(-1)
+							}
+							if ui.Button(c.Key("btn-diff-hunk-next"), "›").
+								Label(m.DiffHunkNextLabel()).
+								KeepFocus().
+								Padding(2, 6).
+								Clicked() {
+								app.stepDiffHunk(1)
+							}
+						}
 						if ui.Button(c.Key("btn-diff-keep"), m.DiffKeepHunk()).
 							KeepFocus().
 							Disabled(!hasHunks).
@@ -243,14 +328,26 @@ func (app *App) renderDiffNoteCard(c *ui.Context, noteID int) {
 				}
 			})
 			h := app.noteHandles[noteID]
-			noteInput := ui.TextInput(c.Key(fmt.Sprintf("note-input-%d", noteID)), &note.Text).
+			borderCol := t.Border
+			if h.Focused(c) {
+				borderCol = t.Accent
+			}
+			noteInput := ui.TextAreaBase(c.Key(fmt.Sprintf("note-input-%d", noteID)), &note.Text).
 				Bind(&h).
+				Lines(2, 5).
 				Label(m.DiffAnnotationTitle(note.Line + 1)).
 				FillWidth().
+				Padding(6, 10).
+				Background(t.Background).
+				Border(1, borderCol).
+				Radius(6).
 				OnTextKey(func(k ui.TextKey) bool {
 					if k.Key == ui.KeyEscape && k.Mods == 0 {
 						app.returnToNormalFocus(vim.CtxDiff)
 						return true
+					}
+					if k.Key == ui.KeyEnter && k.Mods&ui.Shift != 0 {
+						return false
 					}
 					if k.Key == ui.KeyEnter && (k.Mods == 0 || k.Mods&ui.Cmd != 0) {
 						note.Text = k.Text()
@@ -271,6 +368,9 @@ func (app *App) renderDiffNoteCard(c *ui.Context, noteID int) {
 				app.vim.SetContext(vim.CtxDiff)
 			}
 			app.noteWasFocused[noteID] = noteFocused
+			if noteInput.Changed() {
+				app.syncDiffAnnotations()
+			}
 		})
 }
 
@@ -380,7 +480,6 @@ func (app *App) renderFilesTab(c *ui.Context, spec ThemeSpec) {
 		})
 		return
 	}
-
 	ordered := app.orderedDiffFiles()
 
 	ui.Column(c).Fill().Children(func() {
@@ -402,7 +501,7 @@ func (app *App) renderFilesTab(c *ui.Context, spec ThemeSpec) {
 				app.renderDiffOrderToggleBtn(c, spec)
 			})
 
-		ui.Scroll(c).Grow(1).FillWidth().Padding(SpaceSnug, Space3).Children(func() {
+		ui.Scroll(c.Key("right-files-scroll")).TrackScroll(&app.filesListScroll).Grow(1).FillWidth().Padding(SpaceSnug, Space3).Children(func() {
 			if app.diffOrderMode == DiffOrderAlpha {
 				ui.Column(c).FillWidth().Gap(SpaceTight).Children(func() {
 					for _, item := range ordered {
@@ -477,8 +576,10 @@ func (app *App) renderOrderedDiffFileRow(c *ui.Context, spec ThemeSpec, item Ord
 		dirCol = spec.Tokens.MutedFileText
 	}
 
+	selected := i == app.activeFileIdx
 	row := ui.Row(c.Key(fmt.Sprintf("diff-file-%d", i))).
 		Role(ui.RoleButton).
+		Selected(selected).
 		Label(f.Path).
 		Focusable().
 		TabStop(false).
@@ -488,12 +589,13 @@ func (app *App) renderOrderedDiffFileRow(c *ui.Context, spec ThemeSpec, item Ord
 		Radius(NestedRadius(RadiusCard, Space2)).
 		AlignItems(ui.Center).
 		Cursor(ui.CursorPointer)
-	if i == app.activeFileIdx {
+	if selected {
 		row.Background(t.SurfaceHover).Border(1, spec.Tokens.HairlineBorder)
 	} else if row.Hovered() {
 		row.Background(spec.Tokens.TrayBg)
 	}
 	if row.Clicked() {
+		app.activeHunkIdx = 0
 		app.selectDiffFile(i)
 		app.rightTab = rightTabDiff
 		app.returnToNormalFocus(vim.CtxDiff)
@@ -595,7 +697,6 @@ func (app *App) renderPlanTab(c *ui.Context, spec ThemeSpec) {
 			doneCount++
 		}
 	}
-
 	anyPlanInputFocused := false
 	deleteIdx := -1
 	activePlanSaving := app.isActivePlanSaving()
@@ -690,7 +791,7 @@ func (app *App) renderPlanTab(c *ui.Context, spec ThemeSpec) {
 			return
 		}
 
-		ui.Scroll(c).Grow(1).FillWidth().Padding(Space3, 14).Children(func() {
+		ui.Scroll(c.Key("right-plan-scroll")).TrackScroll(&app.planListScroll).Grow(1).FillWidth().Padding(Space3, 14).Children(func() {
 			ui.Column(c).FillWidth().Gap(Space2).Children(func() {
 				for i := range app.planSteps {
 					i := i
@@ -838,12 +939,19 @@ func (app *App) renderTerminalDrawer(c *ui.Context, spec ThemeSpec) {
 	t := c.Theme()
 	m := app.msgs()
 	reg := app.vim.Registry()
+	ptyFocused := app.vim.Mode() == vim.ModeTerminal && app.vim.Context() == vim.CtxPTY
+	borderW := float32(1)
+	borderCol := t.Border
+	if ptyFocused {
+		borderW = 2
+		borderCol = spec.StatusTerm
+	}
 
 	ui.Column(c.Key("terminal-drawer")).
 		Fill().
 		Background(spec.SidebarBg).
-		BorderWidth(1, 0, 0, 0).
-		BorderColor(t.Border).
+		BorderWidth(borderW, 0, 0, 0).
+		BorderColor(borderCol).
 		Children(func() {
 			ui.Row(c).
 				Height(32).
@@ -852,10 +960,13 @@ func (app *App) renderTerminalDrawer(c *ui.Context, spec ThemeSpec) {
 				Gap(8).
 				AlignItems(ui.Center).
 				Background(spec.HeaderBg).
-				BorderWidth(0, 0, 1, 0).
-				BorderColor(t.Border).
+				BorderWidth(0, 0, borderW, 0).
+				BorderColor(borderCol).
 				Children(func() {
-					ui.Text(c, "▸ "+m.TerminalTitle()).FontSize(12).Bold()
+					titleTxt := ui.Text(c, "▸ "+m.TerminalTitle()).FontSize(12).Bold()
+					if ptyFocused {
+						titleTxt.TextColor(spec.StatusTerm)
+					}
 					ui.Text(c, m.TerminalHint()).FontSize(11).TextColor(t.TextMuted).Grow(1).SingleLine()
 					if app.term == nil {
 						if ui.Button(c.Key("btn-spawn-pty"), m.TerminalSpawnShell()).
@@ -942,7 +1053,7 @@ func (app *App) renderTabline(c *ui.Context, spec ThemeSpec) {
 							btn.Background(t.SurfaceHover).Border(1, t.Accent)
 						}
 						if btn.Clicked() {
-							app.returnToNormalFocus(vim.CtxChat)
+							app.returnToNormalFocus(vim.CtxTimeline)
 							app.selectActiveThread(th)
 						}
 					}
@@ -973,6 +1084,16 @@ func (app *App) renderStatusBar(c *ui.Context, spec ThemeSpec) {
 		pillColor = spec.StatusOverlay
 	}
 	pillInk := ContrastInk(pillColor)
+	ctxName := app.localizedContextName(app.vim.Context())
+	isPrimaryBuf := isPrimaryBufferContext(app.vim.Context())
+	pendingBadge := app.EffectivePendingDisplay()
+
+	ctxFg := t.Text
+	ctxBg := t.Surface
+	if isPrimaryBuf {
+		ctxFg = t.Accent
+		ctxBg = t.Accent.Alpha(0.14)
+	}
 
 	statusBg := spec.SidebarBg
 	if app.insetCards && !app.settingsOpen {
@@ -992,22 +1113,36 @@ func (app *App) renderStatusBar(c *ui.Context, spec ThemeSpec) {
 			BorderColor(spec.Tokens.HairlineBorder).
 			Children(func() {
 				ui.Text(c, " "+string(mode)+" ").
-					FontSize(10).
+					FontSize(11).
 					Bold().
 					TextColor(pillInk).
 					Background(pillColor).
 					Padding(2, 7).
 					Radius(4)
-				ui.Text(c, string(app.vim.Context())).
-					FontSize(10).
-					TextColor(t.Accent).
-					Background(t.Accent.Alpha(0.14)).
+				ui.Text(c, m.StatusBarLeft(ctxName)).
+					FontSize(11).
+					Bold().
+					SingleLine().
+					TruncateMiddle().
+					MinWidth(0).
+					TextColor(ctxFg).
+					Background(ctxBg).
 					Padding(2, 7).
 					Radius(4)
+				if pendingBadge != "" {
+					ui.Text(c, pendingBadge).
+						Key("vim-status-pending").
+						FontSize(11).
+						Bold().
+						TextColor(ContrastInk(spec.StatusCommand)).
+						Background(spec.StatusCommand).
+						Padding(2, 7).
+						Radius(4)
+				}
 				if th != nil {
 					branch := th.SourceBranch()
 					ui.Text(c, branch).
-						FontSize(10).
+						FontSize(11).
 						SingleLine().
 						TruncateMiddle().
 						MaxWidth(140).
@@ -1017,21 +1152,23 @@ func (app *App) renderStatusBar(c *ui.Context, spec ThemeSpec) {
 						Padding(2, 7).
 						Radius(4)
 					if th.Additions > 0 || th.Deletions > 0 {
-						ui.Text(c, fmt.Sprintf("+%d -%d", th.Additions, th.Deletions)).
-							FontSize(10).
-							TextColor(spec.BadgeAddition)
+						ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+							ui.Text(c, fmt.Sprintf("+%d", th.Additions)).
+								FontSize(11).
+								TextColor(spec.BadgeAddition)
+							ui.Text(c, fmt.Sprintf("-%d", th.Deletions)).
+								FontSize(11).
+								TextColor(spec.BadgeDeletion)
+						})
 					}
 				}
 				ui.Spacer(c)
-				if app.vim.PendingCount() > 0 {
-					ui.Text(c, fmt.Sprintf("%d", app.vim.PendingCount())).
-						FontSize(10).
-						Bold().
-						TextColor(t.Accent)
-				}
 				if hs, ok := app.activeHostState(); ok && (winW <= 0 || winW >= 920) {
 					ui.Text(c, m.StatusPhaseLabel(hs.Host.Name, app.localizedPhase(hs.Phase))).
-						FontSize(10).
+						FontSize(11).
+						SingleLine().
+						TruncateMiddle().
+						MaxWidth(240).
 						TextColor(t.TextMuted)
 				}
 			})
@@ -1055,23 +1192,58 @@ func (app *App) renderStatusBar(c *ui.Context, spec ThemeSpec) {
 				Background(pillColor).
 				Padding(1, 6).
 				Radius(3)
-			ui.Text(c, m.StatusBarLeft(string(app.vim.Context()))).
+			ctxLabel := ui.Text(c, m.StatusBarLeft(ctxName)).
 				FontSize(11).
 				SingleLine().
 				TruncateMiddle().
 				MinWidth(0).
-				TextColor(t.TextMuted)
-			if app.vim.PendingCount() > 0 {
-				ui.Text(c, fmt.Sprintf("%d", app.vim.PendingCount())).
+				Padding(1, 6).
+				Radius(3).
+				TextColor(ctxFg).
+				Background(ctxBg)
+			if isPrimaryBuf {
+				ctxLabel.Bold()
+			}
+			if pendingBadge != "" {
+				ui.Text(c, pendingBadge).
+					Key("vim-status-pending").
 					FontSize(10).
 					Bold().
-					TextColor(t.Accent)
+					TextColor(ContrastInk(spec.StatusCommand)).
+					Background(spec.StatusCommand).
+					Padding(1, 6).
+					Radius(4)
 			}
 			ui.Spacer(c)
 			if hs, ok := app.activeHostState(); ok {
 				ui.Text(c, m.StatusPhaseLabel(hs.Host.Name, app.localizedPhase(hs.Phase))).
 					FontSize(11).
+					SingleLine().
+					TruncateMiddle().
+					MaxWidth(240).
 					TextColor(t.TextMuted)
 			}
 		})
+}
+
+func isPrimaryBufferContext(ctx vim.Context) bool {
+	switch ctx {
+	case "", vim.CtxChat, vim.CtxTimeline, vim.CtxComposer, vim.CtxCompletion:
+		return true
+	default:
+		return false
+	}
+}
+
+func formatPendingStatusBadge(count int, seq string) string {
+	switch {
+	case count > 0 && seq != "":
+		return fmt.Sprintf("%d%s", count, seq)
+	case count > 0:
+		return fmt.Sprintf("%d", count)
+	case seq != "":
+		return seq
+	default:
+		return ""
+	}
 }

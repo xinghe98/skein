@@ -51,6 +51,7 @@ func normalizePickerCategory(raw string) string {
 }
 
 func (app *App) openPicker(initialCat string) {
+	app.capturePrevOverlayContext()
 	app.dismissAllTransientOverlays(true)
 	app.pickerExecuted = false
 	app.pickerOpen = true
@@ -69,7 +70,7 @@ func (app *App) closePicker() {
 	}
 	app.pickerExecuted = false
 	app.pickerOpen = false
-	app.returnToNormalFocus(vim.CtxChat)
+	app.returnToNormalFocus(app.restoredOverlayContext())
 }
 
 func (app *App) collectPickerItems() []pickerItem {
@@ -100,27 +101,20 @@ func (app *App) collectPickerItems() []pickerItem {
 		})
 	}
 
-	// 3. Actions (from ActionRegistry)
-	reg := app.vim.Registry()
-	bindingsByAction := presetActionKeyMap(app.vim.Preset())
-	var actionItems []pickerItem
-	for _, id := range knownActionIDs() {
-		spec, ok := reg.Spec(id)
-		if !ok {
-			continue
-		}
+	// 3. Actions (dynamically enumerated from ActionRegistry + live Engine bindings)
+	specs := app.vim.Registry().List()
+	actionItems := make([]pickerItem, 0, len(specs))
+	for _, spec := range specs {
+		binds := app.vim.BindingsForAction(spec.ID)
 		actionItems = append(actionItems, pickerItem{
 			ID:         "action:" + spec.ID,
 			Category:   pickerCatActions,
 			Title:      spec.ID,
 			Subtitle:   app.localizedActionDesc(spec.ID, spec.Description),
-			Binding:    strings.Join(bindingsByAction[spec.ID], ", "),
+			Binding:    strings.Join(binds, ", "),
 			ActionSpec: spec,
 		})
 	}
-	sort.Slice(actionItems, func(i, j int) bool {
-		return actionItems[i].Title < actionItems[j].Title
-	})
 	items = append(items, actionItems...)
 
 	// 4. Hosts
@@ -264,9 +258,10 @@ func (app *App) executePickerItem(it pickerItem) {
 			app.selectActiveThread(it.Thread)
 		}
 		app.pickerOpen = false
-		app.returnToNormalFocus(vim.CtxChat)
+		app.returnToNormalFocus(vim.CtxTimeline)
 
 	case pickerCatFiles:
+		app.activeHunkIdx = 0
 		app.selectDiffFile(it.FileIdx)
 		app.rightPanelOpen = true
 		app.rightTab = rightTabDiff
@@ -275,15 +270,10 @@ func (app *App) executePickerItem(it pickerItem) {
 
 	case pickerCatActions:
 		app.pickerOpen = false
+		prevCtx := app.restoredOverlayContext()
+		app.returnToNormalFocus(prevCtx)
 		if it.ActionSpec.ID != "" {
 			_ = app.vim.Registry().Execute(it.ActionSpec.ID, nil)
-		}
-		if app.vim.Mode() == vim.ModePicker {
-			ctx := app.vim.Context()
-			if ctx == vim.CtxPicker || ctx == vim.CtxOverlay {
-				ctx = vim.CtxChat
-			}
-			app.returnToNormalFocus(ctx)
 		}
 
 	case pickerCatHosts:
@@ -304,7 +294,7 @@ func (app *App) renderPickerModal(c *ui.Context, spec ThemeSpec) {
 		if app.pickerWasOpen {
 			app.pickerWasOpen = false
 			if app.vim.Mode() == vim.ModePicker {
-				app.returnToNormalFocus(vim.CtxChat)
+				app.returnToNormalFocus(app.restoredOverlayContext())
 			}
 		}
 		return
@@ -481,14 +471,18 @@ func (app *App) renderPickerModal(c *ui.Context, spec ThemeSpec) {
 								Padding(1, 5).
 								Radius(4)
 							ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-								ui.Text(c, it.Title).FontSize(12).Bold().SingleLine()
+								ui.Text(c, it.Title).FontSize(12).Bold().SingleLine().TruncateMiddle().MinWidth(0)
 								if it.Subtitle != "" {
-									ui.Text(c, it.Subtitle).FontSize(11).TextColor(t.TextMuted).SingleLine()
+									ui.Text(c, it.Subtitle).FontSize(11).TextColor(t.TextMuted).SingleLine().TruncateMiddle().MinWidth(0)
 								}
 							})
 							if it.Binding != "" {
 								ui.Text(c, it.Binding).
 									FontSize(10).
+									MaxWidth(116).
+									SingleLine().
+									TruncateMiddle().
+									Tooltip(it.Binding).
 									TextColor(t.TextMuted).
 									Background(t.Surface).
 									Padding(1, 5).
@@ -523,7 +517,7 @@ func (app *App) renderPickerModal(c *ui.Context, spec ThemeSpec) {
 						Radius(8).
 						Children(func() {
 							if len(filtered) == 0 || app.pickerIdx >= len(filtered) {
-								ui.Text(c, m.PickerEmpty(app.pickerQuery)).FontSize(12).TextColor(t.TextMuted)
+								ui.Text(c, m.PickerSelectHint()).FontSize(12).TextColor(t.TextMuted)
 								return
 							}
 							app.renderPickerPreview(c, spec, filtered[app.pickerIdx])
@@ -535,7 +529,7 @@ func (app *App) renderPickerModal(c *ui.Context, spec ThemeSpec) {
 	if dlg.Dismissed() {
 		app.pickerWasOpen = false
 		if !app.pickerExecuted {
-			app.returnToNormalFocus(vim.CtxChat)
+			app.returnToNormalFocus(app.restoredOverlayContext())
 		}
 		app.pickerExecuted = false
 	} else if !app.pickerOpen {
@@ -599,6 +593,63 @@ func (app *App) localizedMessageRole(role protocol.MessageRole) string {
 	}
 }
 
+func (app *App) localizedContextName(ctx vim.Context) string {
+	m := app.msgs()
+	switch ctx {
+	case "", vim.CtxChat, vim.CtxTimeline:
+		return m.CtxNameTimeline()
+	case vim.CtxComposer, vim.CtxCompletion:
+		return m.CtxNameComposer()
+	case vim.CtxSidebar:
+		return m.CtxNameSidebar()
+	case vim.CtxDiff:
+		return m.CtxNameDiff()
+	case vim.CtxPTY:
+		return m.CtxNamePTY()
+	case vim.CtxApproval:
+		return m.CtxNameApproval()
+	case vim.CtxPicker:
+		return m.CtxNamePicker()
+	case vim.CtxOverlay:
+		return m.CtxNameOverlay()
+	case vim.CtxGlobal:
+		return m.CtxNameGlobal()
+	default:
+		return string(ctx)
+	}
+}
+
+func (app *App) localizedWhichKeyGroup(groupID, key, fallback string) string {
+	m := app.msgs()
+	switch groupID {
+	case "approval":
+		return m.WhichKeyGroupApproval()
+	case "diff":
+		return m.WhichKeyGroupDiff()
+	case "open":
+		return m.WhichKeyGroupOpen()
+	case "picker":
+		return m.WhichKeyGroupPicker()
+	case "window":
+		return m.WhichKeyGroupWindow()
+	case "fold_view":
+		return m.WhichKeyGroupFoldView()
+	case "yank":
+		return m.WhichKeyGroupYank()
+	case "prev":
+		return m.WhichKeyGroupPrev()
+	case "next":
+		return m.WhichKeyGroupNext()
+	case "goto":
+		return m.WhichKeyGroupGoto()
+	default:
+		if fallback != "" {
+			return fallback
+		}
+		return "+" + key
+	}
+}
+
 func (app *App) localizedActionDesc(actionID, fallback string) string {
 	m := app.msgs()
 	switch actionID {
@@ -608,6 +659,26 @@ func (app *App) localizedActionDesc(actionID, fallback string) string {
 		return m.ActionDescModeInsert()
 	case vim.ActionModeTerminal:
 		return m.ActionDescModeTerminal()
+	case vim.ActionNavLeft:
+		return m.ActionDescNavLeft()
+	case vim.ActionNavDown:
+		return m.ActionDescNavDown()
+	case vim.ActionNavUp:
+		return m.ActionDescNavUp()
+	case vim.ActionNavRight:
+		return m.ActionDescNavRight()
+	case vim.ActionNavDownFast:
+		return m.ActionDescNavDownFast()
+	case vim.ActionNavUpFast:
+		return m.ActionDescNavUpFast()
+	case vim.ActionNavLineStart:
+		return m.ActionDescNavLineStart()
+	case vim.ActionNavLineEnd:
+		return m.ActionDescNavLineEnd()
+	case vim.ActionNavTop:
+		return m.ActionDescNavTop()
+	case vim.ActionNavBottom:
+		return m.ActionDescNavBottom()
 	case vim.ActionPaneLeft:
 		return m.ActionDescPaneLeft()
 	case vim.ActionPaneDown:
@@ -616,6 +687,14 @@ func (app *App) localizedActionDesc(actionID, fallback string) string {
 		return m.ActionDescPaneUp()
 	case vim.ActionPaneRight:
 		return m.ActionDescPaneRight()
+	case vim.ActionPaneTimeline:
+		return m.ActionDescPaneTimeline()
+	case vim.ActionPaneComposer:
+		return m.ActionDescPaneComposer()
+	case vim.ActionPaneCycle:
+		return m.ActionDescPaneCycle()
+	case vim.ActionPanePrev:
+		return m.ActionDescPanePrev()
 	case vim.ActionToggleSidebar:
 		return m.ActionDescToggleSidebar()
 	case vim.ActionToggleTerminal:
@@ -626,6 +705,10 @@ func (app *App) localizedActionDesc(actionID, fallback string) string {
 		return m.ActionDescPickerOpen()
 	case vim.ActionCommandOpen:
 		return m.ActionDescCommandOpen()
+	case vim.ActionComposerSubmit:
+		return m.ActionDescComposerSubmit()
+	case vim.ActionComposerNewline:
+		return m.ActionDescComposerNewline()
 	case vim.ActionFlashStart:
 		return m.ActionDescFlashStart()
 	case vim.ActionCycleTheme:
@@ -650,6 +733,74 @@ func (app *App) localizedActionDesc(actionID, fallback string) string {
 		return m.ActionDescForkSession()
 	case vim.ActionTimelineToggleFold:
 		return m.ActionDescToggleFold()
+	case vim.ActionTimelineScrollDown:
+		return m.ActionDescTimelineScrollDown()
+	case vim.ActionTimelineScrollUp:
+		return m.ActionDescTimelineScrollUp()
+	case vim.ActionTimelineHalfDown:
+		return m.ActionDescTimelineHalfDown()
+	case vim.ActionTimelineHalfUp:
+		return m.ActionDescTimelineHalfUp()
+	case vim.ActionTimelinePageDown:
+		return m.ActionDescTimelinePageDown()
+	case vim.ActionTimelinePageUp:
+		return m.ActionDescTimelinePageUp()
+	case vim.ActionTimelineCenter:
+		return m.ActionDescTimelineCenter()
+	case vim.ActionTimelineTopAlign:
+		return m.ActionDescTimelineTopAlign()
+	case vim.ActionTimelineBotAlign:
+		return m.ActionDescTimelineBotAlign()
+	case vim.ActionTimelineMsgNext:
+		return m.ActionDescTimelineMsgNext()
+	case vim.ActionTimelineMsgPrev:
+		return m.ActionDescTimelineMsgPrev()
+	case vim.ActionTimelineCodeNext:
+		return m.ActionDescTimelineCodeNext()
+	case vim.ActionTimelineCodePrev:
+		return m.ActionDescTimelineCodePrev()
+	case vim.ActionTimelineYankMsg:
+		return m.ActionDescTimelineYankMsg()
+	case vim.ActionTimelineYankCode:
+		return m.ActionDescTimelineYankCode()
+	case vim.ActionTimelineVisualChar:
+		return m.ActionDescTimelineVisualChar()
+	case vim.ActionTimelineVisualLine:
+		return m.ActionDescTimelineVisualLine()
+	case vim.ActionSearchForward:
+		return m.ActionDescSearchForward()
+	case vim.ActionSearchBackward:
+		return m.ActionDescSearchBackward()
+	case vim.ActionSearchNext:
+		return m.ActionDescSearchNext()
+	case vim.ActionSearchPrev:
+		return m.ActionDescSearchPrev()
+	case vim.ActionBufInsertAfter:
+		return m.ActionDescBufInsertAfter()
+	case vim.ActionBufInsertLineStart:
+		return m.ActionDescBufInsertLineStart()
+	case vim.ActionBufInsertLineEnd:
+		return m.ActionDescBufInsertLineEnd()
+	case vim.ActionBufOpenBelow:
+		return m.ActionDescBufOpenBelow()
+	case vim.ActionBufOpenAbove:
+		return m.ActionDescBufOpenAbove()
+	case vim.ActionSidebarSearch:
+		return m.ActionDescSidebarSearch()
+	case vim.ActionSidebarRename:
+		return m.ActionDescSidebarRename()
+	case vim.ActionSidebarToggleFold:
+		return m.ActionDescSidebarToggleFold()
+	case vim.ActionRightTabNext:
+		return m.ActionDescRightTabNext()
+	case vim.ActionRightTabPrev:
+		return m.ActionDescRightTabPrev()
+	case vim.ActionRightTabDiff:
+		return m.ActionDescRightTabDiff()
+	case vim.ActionRightTabFiles:
+		return m.ActionDescRightTabFiles()
+	case vim.ActionRightTabPlan:
+		return m.ActionDescRightTabPlan()
 	case vim.ActionToggleCommitPopover:
 		return m.ActionDescToggleCommit()
 	case vim.ActionDiffAddNote:
@@ -660,12 +811,24 @@ func (app *App) localizedActionDesc(actionID, fallback string) string {
 		return m.ActionDescDiffKeepHunk()
 	case vim.ActionDiffRevertHunk:
 		return m.ActionDescDiffRevertHunk()
+	case vim.ActionDiffHunkNext:
+		return m.ActionDescDiffHunkNext()
+	case vim.ActionDiffHunkPrev:
+		return m.ActionDescDiffHunkPrev()
+	case vim.ActionDiffFileNext:
+		return m.ActionDescDiffFileNext()
+	case vim.ActionDiffFilePrev:
+		return m.ActionDescDiffFilePrev()
+	case vim.ActionPTYLeave:
+		return m.ActionDescPTYLeave()
 	case vim.ActionApprovalOnce:
 		return m.ActionDescApprovalOnce()
 	case vim.ActionApprovalSession:
 		return m.ActionDescApprovalSession()
 	case vim.ActionApprovalDeny:
 		return m.ActionDescApprovalDeny()
+	case vim.ActionApprovalFocus:
+		return m.ActionDescApprovalFocus()
 	case vim.ActionToggleIME:
 		return m.ActionDescToggleIME()
 	case vim.ActionComposerQueue:
@@ -783,87 +946,4 @@ func (app *App) renderPickerPreview(c *ui.Context, spec ThemeSpec, it pickerItem
 			}
 		}
 	})
-}
-
-func knownActionIDs() []string {
-	return []string{
-		vim.ActionModeNormal,
-		vim.ActionModeInsert,
-		vim.ActionModeTerminal,
-		vim.ActionNavLeft,
-		vim.ActionNavDown,
-		vim.ActionNavUp,
-		vim.ActionNavRight,
-		vim.ActionNavDownFast,
-		vim.ActionNavUpFast,
-		vim.ActionNavLineStart,
-		vim.ActionNavLineEnd,
-		vim.ActionNavTop,
-		vim.ActionNavBottom,
-		vim.ActionPaneLeft,
-		vim.ActionPaneDown,
-		vim.ActionPaneUp,
-		vim.ActionPaneRight,
-		vim.ActionToggleSidebar,
-		vim.ActionToggleTerminal,
-		vim.ActionToggleRightPanel,
-		vim.ActionPickerOpen,
-		vim.ActionCommandOpen,
-		vim.ActionComposerSubmit,
-		vim.ActionComposerNewline,
-		vim.ActionComposerQueue,
-		vim.ActionComposerSteer,
-		vim.ActionTurnStop,
-		vim.ActionSidebarViewAttention,
-		vim.ActionSidebarViewProjects,
-		vim.ActionSidebarCycleView,
-		vim.ActionJumpNextNeedsYou,
-		vim.ActionApprovalOnce,
-		vim.ActionApprovalSession,
-		vim.ActionApprovalDeny,
-		vim.ActionDiffAddNote,
-		vim.ActionDiffSendAllNotes,
-		vim.ActionDiffApplyHunk,
-		vim.ActionDiffRevertHunk,
-		vim.ActionDiffToggleOrder,
-		vim.ActionPTYLeave,
-		vim.ActionCycleTheme,
-		vim.ActionToggleLocale,
-		vim.ActionTogglePreset,
-		vim.ActionNewThread,
-		vim.ActionToggleIME,
-		vim.ActionFlashStart,
-		vim.ActionTimelineToggleFold,
-		vim.ActionTimelineToggleTools,
-		vim.ActionToggleCommitPopover,
-		vim.ActionSessionHandoff,
-		vim.ActionPlanEditToggle,
-		vim.ActionToggleInsetCards,
-		vim.ActionToggleSound,
-		actionRemoteHostsOpen,
-		actionProjectOpenModal,
-		actionSettingsOpen,
-		actionSettingsClose,
-		actionOpenInEditor,
-		actionForkSession,
-	}
-}
-
-func presetActionKeyMap(preset vim.Preset) map[string][]string {
-	out := make(map[string][]string)
-	seen := make(map[string]bool)
-	for _, r := range vim.BuiltinPresetRules(preset) {
-		if r.ActionID == "" || r.Unbind {
-			continue
-		}
-		sig := r.ActionID + "|" + r.Sequence
-		if seen[sig] {
-			continue
-		}
-		seen[sig] = true
-		out[r.ActionID] = append(out[r.ActionID], r.Sequence)
-	}
-	out[actionSettingsOpen] = []string{"<Cmd-,>"}
-	out[actionProjectOpenModal] = []string{"<Cmd-o>"}
-	return out
 }

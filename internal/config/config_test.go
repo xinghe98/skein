@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BurntSushi/toml"
 	"github.com/xinghe98/skein/internal/config"
 	"github.com/xinghe98/skein/pkg/protocol"
 )
@@ -26,6 +27,8 @@ func TestDefaultsAndHotReloadRollbackWithDiagnostics(t *testing.T) {
 	if snap0.Config.Language != "auto" ||
 		snap0.Config.Theme != "T3 Dark" ||
 		snap0.Config.Preset != "qwerty-hjkl" ||
+		snap0.Config.MatchMode != "logical" ||
+		snap0.Config.SubmitFocus != "timeline" ||
 		snap0.Config.IMEMode != "remember" ||
 		snap0.Config.Editor != "nvim" ||
 		snap0.Config.Layout.SidebarWidth != 248 ||
@@ -314,5 +317,153 @@ mode = "yolo"
 	}
 	if snapAfterInvalid != snapCustom || mgr.Current() != snapCustom {
 		t.Fatal("expected Manager to preserve previous valid Snapshot on invalid new enum fields")
+	}
+}
+
+func TestMatchModeSubmitFocusUnknownKeysHarnessesAndDefaultTemplates(t *testing.T) {
+	home := t.TempDir()
+	cfgPath := filepath.Join(home, config.ConfigFileName)
+
+	// 1. DefaultConfigTOML() writes and reloads cleanly with 0 diagnostics and matches DefaultConfig().
+	if err := os.WriteFile(cfgPath, []byte(config.DefaultConfigTOML()), 0o600); err != nil {
+		t.Fatalf("write DefaultConfigTOML: %v", err)
+	}
+	mgr, diags, err := config.NewManager(home)
+	if err != nil || len(diags) != 0 {
+		t.Fatalf("NewManager with DefaultConfigTOML failed: err=%v diags=%+v", err, diags)
+	}
+	baseSnap := mgr.Current()
+	if baseSnap.Config.MatchMode != "logical" || baseSnap.Config.SubmitFocus != "timeline" {
+		t.Fatalf("unexpected DefaultConfigTOML fields: match_mode=%q submit_focus=%q",
+			baseSnap.Config.MatchMode, baseSnap.Config.SubmitFocus)
+	}
+
+	// Verify DefaultKeymapTOML() and DefaultHooksTOML() are valid TOML with expected schema keys.
+	var keymapDoc struct {
+		Preset          string `toml:"preset"`
+		Leader          string `toml:"leader"`
+		WhichKeyDelayMs int    `toml:"which_key_delay_ms"`
+		TimeoutLenMs    int    `toml:"timeoutlen_ms"`
+		MatchMode       string `toml:"match_mode"`
+		Binds           []any  `toml:"bind"`
+	}
+	kmMD, err := toml.Decode(config.DefaultKeymapTOML(), &keymapDoc)
+	if err != nil || len(kmMD.Undecoded()) != 0 {
+		t.Fatalf("DefaultKeymapTOML decode failed: err=%v undecoded=%v", err, kmMD.Undecoded())
+	}
+	if keymapDoc.Preset != "qwerty-hjkl" || keymapDoc.Leader != "<Space>" || keymapDoc.TimeoutLenMs <= 0 || keymapDoc.MatchMode != "logical" {
+		t.Fatalf("unexpected DefaultKeymapTOML values: %+v", keymapDoc)
+	}
+
+	var hooksDoc struct {
+		Hooks []any `toml:"hook"`
+	}
+	hkMD, err := toml.Decode(config.DefaultHooksTOML(), &hooksDoc)
+	if err != nil || len(hkMD.Undecoded()) != 0 {
+		t.Fatalf("DefaultHooksTOML decode failed: err=%v undecoded=%v", err, hkMD.Undecoded())
+	}
+
+	// 2. Valid match_mode = "physical", submit_focus = "composer", and [harnesses.<name>] map entries.
+	validPhysicalTOML := `language = "zh-CN"
+preset = "colemak-neui"
+match_mode = "physical"
+submit_focus = "composer"
+
+[harnesses.agy]
+binary = "/opt/agy/bin/agy"
+
+[harnesses.codex]
+binary = "/opt/codex/bin/codex"
+
+[harnesses.omp]
+`
+	if err := os.WriteFile(cfgPath, []byte(validPhysicalTOML), 0o600); err != nil {
+		t.Fatalf("write validPhysicalTOML: %v", err)
+	}
+	snapPhysical, diags, err := mgr.Reload()
+	if err != nil || len(diags) != 0 {
+		t.Fatalf("Reload validPhysicalTOML failed: err=%v diags=%+v", err, diags)
+	}
+	if snapPhysical.Config.MatchMode != "physical" || snapPhysical.Config.SubmitFocus != "composer" {
+		t.Fatalf("expected physical/composer, got %+v", snapPhysical.Config)
+	}
+	if got := config.HarnessBinary(snapPhysical.Config, "agy"); got != "/opt/agy/bin/agy" {
+		t.Fatalf("HarnessBinary(agy) = %q, want /opt/agy/bin/agy", got)
+	}
+	if got := config.HarnessBinary(snapPhysical.Config, "antigravity"); got != "/opt/agy/bin/agy" {
+		t.Fatalf("HarnessBinary(antigravity fallback) = %q, want /opt/agy/bin/agy", got)
+	}
+	if got := config.HarnessBinary(snapPhysical.Config, "codex"); got != "/opt/codex/bin/codex" {
+		t.Fatalf("HarnessBinary(codex) = %q, want /opt/codex/bin/codex", got)
+	}
+	if got := config.HarnessBinary(snapPhysical.Config, "opencode"); got != "" {
+		t.Fatalf("HarnessBinary(opencode unconfigured) = %q, want empty", got)
+	}
+
+	// Verify reverse alias fallback: [harnesses.antigravity] resolves for "agy".
+	reverseAliasCfg := config.AppConfig{
+		Harnesses: map[string]config.HarnessConfig{
+			"antigravity": {Binary: "/custom/antigravity-agy"},
+		},
+	}
+	if got := config.HarnessBinary(reverseAliasCfg, "agy"); got != "/custom/antigravity-agy" {
+		t.Fatalf("HarnessBinary(agy from antigravity) = %q, want /custom/antigravity-agy", got)
+	}
+
+	// 3. Invalid match_mode and submit_focus emit DiagCodeInvalidEnum and retain previous snapshot.
+	invalidEnumsTOML := `language = "zh-CN"
+match_mode = "scancode"
+submit_focus = "sidebar"
+`
+	if err := os.WriteFile(cfgPath, []byte(invalidEnumsTOML), 0o600); err != nil {
+		t.Fatalf("write invalidEnumsTOML: %v", err)
+	}
+	snapAfterEnumErr, diags, err := mgr.Reload()
+	if err == nil || len(diags) != 2 {
+		t.Fatalf("expected 2 enum diagnostics, got err=%v diags=%+v", err, diags)
+	}
+	if diags[0].Code != config.DiagCodeInvalidEnum || diags[0].Line != 2 ||
+		diags[1].Code != config.DiagCodeInvalidEnum || diags[1].Line != 3 {
+		t.Fatalf("unexpected enum diagnostics: %+v", diags)
+	}
+	if mgr.Current() != snapPhysical || snapAfterEnumErr != snapPhysical {
+		t.Fatal("expected atomic rollback to snapPhysical on match_mode/submit_focus enum error")
+	}
+
+	// 4. Unknown keys at top-level, [layout], and [harnesses.<name>] emit DiagCodeUnknownKey with exact lines and roll back.
+	unknownKeyTOML := `language = "en-US"
+matc_mode = "logical"
+
+[layout]
+sidebra_width = 300.0
+
+[harnesses.agy]
+binray = "/usr/bin/agy"
+`
+	if err := os.WriteFile(cfgPath, []byte(unknownKeyTOML), 0o600); err != nil {
+		t.Fatalf("write unknownKeyTOML: %v", err)
+	}
+	snapAfterUnknown, diags, err := mgr.Reload()
+	if err == nil || len(diags) != 3 {
+		t.Fatalf("expected 3 unknown-key diagnostics, got err=%v diags=%+v", err, diags)
+	}
+	if diags[0].Code != config.DiagCodeUnknownKey || diags[0].Line != 2 ||
+		diags[1].Code != config.DiagCodeUnknownKey || diags[1].Line != 5 ||
+		diags[2].Code != config.DiagCodeUnknownKey || diags[2].Line != 8 {
+		t.Fatalf("unexpected unknown-key diagnostics: %+v", diags)
+	}
+	if mgr.Current() != snapPhysical || snapAfterUnknown != snapPhysical {
+		t.Fatal("expected atomic rollback to snapPhysical on unknown key error")
+	}
+
+	// 5. Empty string "" for match_mode and submit_focus is explicitly allowed.
+	emptyOptionalEnumTOML := `match_mode = ""
+submit_focus = ""
+`
+	if err := os.WriteFile(cfgPath, []byte(emptyOptionalEnumTOML), 0o600); err != nil {
+		t.Fatalf("write emptyOptionalEnumTOML: %v", err)
+	}
+	if _, diags, err := mgr.Reload(); err != nil || len(diags) != 0 {
+		t.Fatalf("Reload empty match_mode/submit_focus failed: err=%v diags=%+v", err, diags)
 	}
 }

@@ -137,18 +137,15 @@ func TestT3LayoutHotSwitchesAndModalComposer(t *testing.T) {
 	if !tt.HasText("First line\nSecond line") {
 		t.Fatalf("expected submitted multi-line prompt in timeline")
 	}
-
-	// Escape returns to NORMAL mode and disables IME again
-	tt.Key(0, ui.KeyEscape)
-	if app.Vim().Mode() != vim.ModeNormal || app.Vim().InputMethodEnabled() {
-		t.Fatalf("Escape should return to NORMAL mode with IME disabled, got mode=%s ime=%v",
-			app.Vim().Mode(), app.Vim().InputMethodEnabled())
+	if app.Vim().Mode() != vim.ModeNormal || app.Vim().Context() != vim.CtxTimeline || app.Vim().InputMethodEnabled() {
+		t.Fatalf("Enter submit should return to NORMAL/CtxTimeline with IME disabled, got mode=%s ctx=%s ime=%v",
+			app.Vim().Mode(), app.Vim().Context(), app.Vim().InputMethodEnabled())
 	}
 
-	// 6. Resolve pending approval via NORMAL mode 'y' action
-	tt.Type("y")
+	// 6. Resolve pending approval via <Leader>ay action (bare 'y' is reserved for Vim yy/yc/yiw)
+	tt.Type(" ay")
 	if tt.HasText("Approve [y]") {
-		t.Fatal("expected pending approval banner to be resolved after pressing 'y' in NORMAL mode")
+		t.Fatal("expected pending approval banner to be resolved after pressing <Leader>ay in NORMAL mode")
 	}
 }
 
@@ -203,18 +200,27 @@ func TestFocusRecoveryContextNavInlineNoteIMEGuardAndLinearMerge(t *testing.T) {
 			app.Vim().Mode(), app.Vim().InputMethodEnabled())
 	}
 
-	// Switch back to sshThread and test <C-\><C-n> PTY exit.
+	// Switch back to sshThread -> CtxTimeline -> <Space>j -> CtxComposer -> <Space>j -> TERMINAL -> <C-\><C-n> -> CtxTimeline.
 	if err := tt.Click("SSH keepalive & Ed25519 pinning"); err != nil {
 		t.Fatalf("click ssh thread: %v", err)
 	}
-	tt.Type(" j") // <Space>j -> pane.focus_down -> TERMINAL
-	if app.Vim().Mode() != vim.ModeTerminal {
-		t.Fatalf("expected TERMINAL mode via <Space>j, got %s", app.Vim().Mode())
+	tt.Type(" l") // <Space>l from CtxSidebar -> CtxTimeline
+	if app.Vim().Mode() != vim.ModeNormal || app.Vim().Context() != vim.CtxTimeline {
+		t.Fatalf("expected NORMAL/CtxTimeline via <Space>l, got mode=%s ctx=%s", app.Vim().Mode(), app.Vim().Context())
+	}
+	tt.Type(" j") // <Space>j -> pane.focus_down -> CtxComposer (ModeNormal)
+	if app.Vim().Mode() != vim.ModeNormal || app.Vim().Context() != vim.CtxComposer {
+		t.Fatalf("expected NORMAL/CtxComposer via first <Space>j, got mode=%s ctx=%s", app.Vim().Mode(), app.Vim().Context())
+	}
+	tt.Type(" j") // <Space>j -> pane.focus_down -> ModeTerminal (CtxPTY)
+	if app.Vim().Mode() != vim.ModeTerminal || app.Vim().Context() != vim.CtxPTY {
+		t.Fatalf("expected TERMINAL/CtxPTY via second <Space>j, got mode=%s ctx=%s", app.Vim().Mode(), app.Vim().Context())
 	}
 	tt.Key(ui.Ctrl, ui.KeyBackslash)
 	tt.Key(ui.Ctrl, ui.KeyN)
-	if app.Vim().Mode() != vim.ModeNormal {
-		t.Fatalf("expected <C-\\><C-n> to exit TERMINAL mode, got %s", app.Vim().Mode())
+	if app.Vim().Mode() != vim.ModeNormal || app.Vim().Context() != vim.CtxTimeline {
+		t.Fatalf("expected <C-\\><C-n> to exit TERMINAL mode to NORMAL/CtxTimeline, got mode=%s ctx=%s",
+			app.Vim().Mode(), app.Vim().Context())
 	}
 
 	// 4. P0-2 & P2-4: Sidebar search enters ModePicker, renders empty state, and <Esc> restores ModeNormal.
@@ -1309,6 +1315,8 @@ func TestPickerFocusPreservationTabsKeyboardUTF8AndAlwaysOffIME(t *testing.T) {
 	if err := os.WriteFile(cfgPath, []byte(`
 language = "en-US"
 ime_mode = "always_off"
+
+[layout]
 statusbar = "minimal"
 `), 0o600); err != nil {
 		t.Fatalf("write config.toml: %v", err)
@@ -1515,7 +1523,7 @@ func TestWhichKeyReadingPastChordTimeoutOverlayMutexAndCommandErrors(t *testing.
 		t.Fatalf("expected zh-CN localization after :locale zh-CN; texts=%v", tt.Texts())
 	}
 
-	// 4. P0-5 & P1-6: Security modal uses RoleAlertDialog and Disconnect & Close restores NORMAL/CtxChat.
+	// 4. P0-5 & P1-6: Security modal uses RoleAlertDialog and Disconnect & Close restores NORMAL/CtxTimeline.
 	tt.Key(ui.Cmd, ui.KeyP)
 	app.TriggerSecurityMismatch("host-devbox", protocol.NewRPCError(
 		protocol.CodeFingerprintInvalid,
@@ -1540,8 +1548,8 @@ func TestWhichKeyReadingPastChordTimeoutOverlayMutexAndCommandErrors(t *testing.
 	if err := tt.Click("断开并关闭"); err != nil {
 		t.Fatalf("click Disconnect & Close (zh-CN): %v", err)
 	}
-	if app.Vim().Mode() != vim.ModeNormal || app.Vim().Context() != vim.CtxChat {
-		t.Fatalf("expected NORMAL/CtxChat after Disconnect & Close, got mode=%s ctx=%s",
+	if app.Vim().Mode() != vim.ModeNormal || app.Vim().Context() != vim.CtxTimeline {
+		t.Fatalf("expected NORMAL/CtxTimeline after Disconnect & Close, got mode=%s ctx=%s",
 			app.Vim().Mode(), app.Vim().Context())
 	}
 }

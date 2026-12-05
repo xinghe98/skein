@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/xinghe98/skein/pkg/protocol"
 )
@@ -95,11 +96,12 @@ func (m *Manager) runGit(ctx context.Context, dir, stdin string, args ...string)
 		}
 	}
 
-	fullArgs := make([]string, 0, len(args)+2)
-	fullArgs = append(fullArgs, "-c", "core.quotepath=false")
+	fullArgs := make([]string, 0, len(args)+4)
+	fullArgs = append(fullArgs, "-c", "core.quotepath=false", "-c", "core.fsmonitor=false")
 	fullArgs = append(fullArgs, args...)
 
 	cmd := exec.CommandContext(ctx, bin, fullArgs...)
+	cmd.WaitDelay = 1500 * time.Millisecond
 	if dir != "" {
 		cmd.Dir = dir
 	}

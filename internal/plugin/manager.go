@@ -8,9 +8,11 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/xinghe98/skein/internal/config"
 	"github.com/xinghe98/skein/internal/vim"
@@ -38,33 +40,36 @@ type ConfigProvider interface {
 
 // Options configures a Lua plugin Manager.
 type Options struct {
-	HomeDir         string
-	Engine          *vim.Engine
-	ConfigProvider  ConfigProvider
-	LoadTimeout     time.Duration
-	CallbackTimeout time.Duration
-	OnNotify        func(level, message string)
-	OnDiagnostics   func([]config.Diagnostic)
+	HomeDir           string
+	Engine            *vim.Engine
+	ConfigProvider    ConfigProvider
+	WorkspaceSnapshot func() map[string]any
+	LoadTimeout       time.Duration
+	CallbackTimeout   time.Duration
+	OnNotify          func(level, message string)
+	OnDiagnostics     func([]config.Diagnostic)
 }
 
 // Manager owns the sandboxed gopher-lua VM lifecycle, atomic hot-reload with
 // rollback on validation/runtime failure, and re-entrant callback execution.
 type Manager struct {
-	homeDir         string
-	engine          *vim.Engine
-	configProvider  ConfigProvider
-	loadTimeout     time.Duration
-	callbackTimeout time.Duration
-	onNotify        func(level, message string)
-	onDiagnostics   func([]config.Diagnostic)
+	homeDir           string
+	engine            *vim.Engine
+	configProvider    ConfigProvider
+	workspaceSnapshot func() map[string]any
+	loadTimeout       time.Duration
+	callbackTimeout   time.Duration
+	onNotify          func(level, message string)
+	onDiagnostics     func([]config.Diagnostic)
 
 	startTime     time.Time
 	startWallNano int64
 
-	reloadMu sync.Mutex
-	vmMu     *reentrantMutex
-	active   *vmRuntime
-	closed   bool
+	reloadMu        sync.Mutex
+	vmMu            *reentrantMutex
+	active          *vmRuntime
+	shadowedActions map[string]vim.ActionSpec
+	closed          bool
 
 	kvMu sync.RWMutex
 	kv   map[string]any
@@ -96,17 +101,19 @@ func NewManager(opts Options) *Manager {
 
 	now := time.Now()
 	return &Manager{
-		homeDir:         homeDir,
-		engine:          eng,
-		configProvider:  opts.ConfigProvider,
-		loadTimeout:     loadTimeout,
-		callbackTimeout: callbackTimeout,
-		onNotify:        opts.OnNotify,
-		onDiagnostics:   opts.OnDiagnostics,
-		startTime:       now,
-		startWallNano:   now.UnixNano(),
-		vmMu:            newReentrantMutex(),
-		kv:              make(map[string]any),
+		homeDir:           homeDir,
+		engine:            eng,
+		configProvider:    opts.ConfigProvider,
+		workspaceSnapshot: opts.WorkspaceSnapshot,
+		loadTimeout:       loadTimeout,
+		callbackTimeout:   callbackTimeout,
+		onNotify:          opts.OnNotify,
+		onDiagnostics:     opts.OnDiagnostics,
+		startTime:         now,
+		startWallNano:     now.UnixNano(),
+		vmMu:              newReentrantMutex(),
+		shadowedActions:   make(map[string]vim.ActionSpec),
+		kv:                make(map[string]any),
 	}
 }
 
@@ -179,6 +186,12 @@ func (m *Manager) Reload() ([]config.Diagnostic, error) {
 	allDiags = append(allDiags, cand.diags...)
 	allDiags = append(allDiags, execDiags...)
 
+	if len(allDiags) == 0 {
+		if cycleDiags := detectLuaRemapCycles(cand.rules, cand.ruleLocs, m.engine.Leader()); len(cycleDiags) > 0 {
+			allDiags = append(allDiags, cycleDiags...)
+		}
+	}
+
 	if len(allDiags) > 0 {
 		L.Close()
 		m.emitDiagnostics(allDiags)
@@ -200,12 +213,19 @@ func (m *Manager) Reload() ([]config.Diagnostic, error) {
 	reg := m.engine.Registry()
 	if old != nil {
 		for _, id := range old.actionOrder {
-			reg.Unregister(id)
+			if _, keep := cand.actions[id]; keep {
+				continue
+			}
+			m.releasePluginActionLocked(reg, id)
 		}
 	}
 	for _, id := range cand.actionOrder {
 		entry := cand.actions[id]
-		reg.Register(entry.id, entry.description, m.makeActionHandler(cand, entry.fn))
+		wasOwnedByOld := false
+		if old != nil {
+			_, wasOwnedByOld = old.actions[id]
+		}
+		m.registerPluginActionLocked(reg, cand, entry.id, entry.description, entry.fn, wasOwnedByOld)
 	}
 
 	m.engine.SetPluginBindings(cand.rules)
@@ -259,9 +279,10 @@ func (m *Manager) Close() {
 	if old != nil {
 		reg := m.engine.Registry()
 		for _, id := range old.actionOrder {
-			reg.Unregister(id)
+			m.releasePluginActionLocked(reg, id)
 		}
 	}
+	clear(m.shadowedActions)
 	m.engine.SetPluginBindings(nil)
 	m.engine.RemoveHookListener(luaHookListenerID)
 
@@ -473,6 +494,32 @@ func matchRequireSyntaxDiag(table map[string]config.Diagnostic, err error) (conf
 		}
 	}
 	return config.Diagnostic{}, false
+}
+
+func (m *Manager) registerPluginActionLocked(
+	reg *vim.ActionRegistry,
+	vm *vmRuntime,
+	id, desc string,
+	fn *lua.LFunction,
+	alreadyOwnedByPlugin bool,
+) {
+	if !alreadyOwnedByPlugin {
+		if _, shadowed := m.shadowedActions[id]; !shadowed {
+			if origSpec, exists := reg.Spec(id); exists {
+				m.shadowedActions[id] = origSpec
+			}
+		}
+	}
+	reg.Register(id, desc, m.makeActionHandler(vm, fn))
+}
+
+func (m *Manager) releasePluginActionLocked(reg *vim.ActionRegistry, id string) {
+	if origSpec, shadowed := m.shadowedActions[id]; shadowed {
+		reg.Register(origSpec.ID, origSpec.Description, origSpec.Handler)
+		delete(m.shadowedActions, id)
+		return
+	}
+	reg.Unregister(id)
 }
 
 func (m *Manager) makeActionHandler(snap *vmRuntime, fn *lua.LFunction) vim.ActionFunc {
@@ -737,4 +784,261 @@ func stripFileLinePrefix(msg string) string {
 		}
 	}
 	return strings.TrimSpace(firstLine)
+}
+
+type effectiveRuleNode struct {
+	ruleIdx int
+	rule    vim.BindingRule
+	loc     ruleSourceLoc
+	tokens  []string
+	key     string
+}
+
+func detectLuaRemapCycles(rules []vim.BindingRule, locs []ruleSourceLoc, leader string) []config.Diagnostic {
+	if len(rules) == 0 {
+		return nil
+	}
+
+	var modes []vim.Mode
+	seenModes := make(map[vim.Mode]bool)
+	for _, r := range rules {
+		if !seenModes[r.Mode] {
+			seenModes[r.Mode] = true
+			modes = append(modes, r.Mode)
+		}
+	}
+
+	var diags []config.Diagnostic
+	reportedCycles := make(map[string]bool)
+
+	for _, mode := range modes {
+		contexts := []vim.Context{vim.CtxGlobal}
+		seenCtx := map[vim.Context]bool{vim.CtxGlobal: true}
+		for _, r := range rules {
+			if r.Mode == mode && r.Context != "" && !seenCtx[r.Context] {
+				seenCtx[r.Context] = true
+				contexts = append(contexts, r.Context)
+			}
+		}
+
+		for _, ctx := range contexts {
+			effective := make(map[string]effectiveRuleNode)
+			applyCtx := func(targetCtx vim.Context) {
+				for idx, r := range rules {
+					ruleCtx := r.Context
+					if ruleCtx == "" {
+						ruleCtx = vim.CtxGlobal
+					}
+					if r.Mode != mode || ruleCtx != targetCtx {
+						continue
+					}
+					toks := tokenizeKeySequence(r.Sequence, leader)
+					if len(toks) == 0 {
+						continue
+					}
+					key := strings.Join(toks, "\x00")
+					var loc ruleSourceLoc
+					if idx < len(locs) {
+						loc = locs[idx]
+					}
+					if loc.file == "" {
+						loc.file = "init.lua"
+					}
+					if loc.line <= 0 {
+						loc.line = 1
+					}
+					effective[key] = effectiveRuleNode{
+						ruleIdx: idx,
+						rule:    r,
+						loc:     loc,
+						tokens:  toks,
+						key:     key,
+					}
+				}
+			}
+
+			applyCtx(vim.CtxGlobal)
+			if ctx != vim.CtxGlobal {
+				applyCtx(ctx)
+			}
+
+			var active []effectiveRuleNode
+			var remapNodes []effectiveRuleNode
+			for _, node := range effective {
+				if node.rule.Unbind {
+					continue
+				}
+				active = append(active, node)
+				if node.rule.Remap && node.rule.RHS != "" {
+					remapNodes = append(remapNodes, node)
+				}
+			}
+			if len(remapNodes) == 0 {
+				continue
+			}
+
+			sort.Slice(active, func(i, j int) bool {
+				if len(active[i].tokens) != len(active[j].tokens) {
+					return len(active[i].tokens) > len(active[j].tokens)
+				}
+				return active[i].ruleIdx > active[j].ruleIdx
+			})
+			sort.Slice(remapNodes, func(i, j int) bool {
+				return remapNodes[i].ruleIdx < remapNodes[j].ruleIdx
+			})
+
+			adj := make(map[string][]string, len(remapNodes))
+			for _, u := range remapNodes {
+				rhsToks := tokenizeKeySequence(u.rule.RHS, leader)
+				var edges []string
+				seenEdge := make(map[string]bool)
+				for pos := 0; pos < len(rhsToks); {
+					matched := false
+					for _, cand := range active {
+						if hasTokenPrefix(rhsToks[pos:], cand.tokens) {
+							if cand.rule.Remap && cand.rule.RHS != "" && !seenEdge[cand.key] {
+								seenEdge[cand.key] = true
+								edges = append(edges, cand.key)
+							}
+							pos += len(cand.tokens)
+							matched = true
+							break
+						}
+					}
+					if !matched {
+						pos++
+					}
+				}
+				adj[u.key] = edges
+			}
+
+			state := make(map[string]int, len(remapNodes))
+			var stack []string
+
+			var dfs func(uKey string)
+			dfs = func(uKey string) {
+				state[uKey] = 1
+				stack = append(stack, uKey)
+				for _, vKey := range adj[uKey] {
+					switch state[vKey] {
+					case 0:
+						dfs(vKey)
+					case 1:
+						startIdx := -1
+						for i := len(stack) - 1; i >= 0; i-- {
+							if stack[i] == vKey {
+								startIdx = i
+								break
+							}
+						}
+						if startIdx >= 0 {
+							cycleKeys := stack[startIdx:]
+							indices := make([]int, len(cycleKeys))
+							culprit := effective[cycleKeys[0]]
+							labels := make([]string, 0, len(cycleKeys)+1)
+							for i, ck := range cycleKeys {
+								node := effective[ck]
+								indices[i] = node.ruleIdx
+								labels = append(labels, node.rule.Sequence)
+								if node.ruleIdx > culprit.ruleIdx {
+									culprit = node
+								}
+							}
+							labels = append(labels, effective[vKey].rule.Sequence)
+							sort.Ints(indices)
+							var sigBuilder strings.Builder
+							sigBuilder.WriteString(string(mode))
+							for _, ri := range indices {
+								sigBuilder.WriteByte(':')
+								sigBuilder.WriteString(strconv.Itoa(ri))
+							}
+							sig := sigBuilder.String()
+							if !reportedCycles[sig] {
+								reportedCycles[sig] = true
+								diags = append(diags, config.Diagnostic{
+									File:    culprit.loc.file,
+									Line:    culprit.loc.line,
+									Column:  1,
+									Code:    DiagCodeLuaInvalidAPI,
+									Message: fmt.Sprintf("keymap remap cycle detected in mode %s (%s): %s", mode, ctx, strings.Join(labels, " -> ")),
+								})
+							}
+						}
+					}
+				}
+				stack = stack[:len(stack)-1]
+				state[uKey] = 2
+			}
+
+			for _, node := range remapNodes {
+				if state[node.key] == 0 {
+					dfs(node.key)
+				}
+			}
+		}
+	}
+
+	return diags
+}
+
+func hasTokenPrefix(tokens, prefix []string) bool {
+	if len(prefix) == 0 || len(tokens) < len(prefix) {
+		return false
+	}
+	for i := range prefix {
+		if tokens[i] != prefix[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func tokenizeKeySequence(seq, leader string) []string {
+	if strings.TrimSpace(leader) == "" {
+		leader = "<Space>"
+	}
+	return tokenizeKeySequenceInner(seq, leader, true)
+}
+
+func tokenizeKeySequenceInner(seq, leader string, expandLeader bool) []string {
+	var tokens []string
+	for i := 0; i < len(seq); {
+		if seq[i] == '<' {
+			if endRel := strings.IndexByte(seq[i+1:], '>'); endRel > 0 {
+				rawTok := seq[i : i+1+endRel+1]
+				i += endRel + 2
+				if expandLeader && strings.EqualFold(rawTok, "<Leader>") {
+					tokens = append(tokens, tokenizeKeySequenceInner(leader, leader, false)...)
+					continue
+				}
+				tokens = append(tokens, canonicalizeKeyToken(rawTok))
+				continue
+			}
+		}
+		r, w := utf8.DecodeRuneInString(seq[i:])
+		if w <= 0 {
+			break
+		}
+		i += w
+		if r == ' ' {
+			tokens = append(tokens, "<space>")
+		} else {
+			tokens = append(tokens, string(r))
+		}
+	}
+	return tokens
+}
+
+func canonicalizeKeyToken(tok string) string {
+	lower := strings.ToLower(strings.TrimSpace(tok))
+	switch lower {
+	case "<cr>", "<return>", "<enter>":
+		return "<enter>"
+	case "<esc>", "<escape>":
+		return "<esc>"
+	case "<bs>", "<backspace>":
+		return "<bs>"
+	default:
+		return lower
+	}
 }

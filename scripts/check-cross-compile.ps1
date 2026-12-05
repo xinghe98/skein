@@ -23,6 +23,36 @@ if ($forbidden) {
 }
 Write-Host "  [OK] skeind, skein-relay, pkg/*, and internal/* have zero mygo dependencies." -ForegroundColor Green
 
+Write-Host "==> Auditing mobile physical isolation (pkg/mobile, apps/android, apps/ios must never reference desktop vim/plugin)..." -ForegroundColor Cyan
+$mobileDeps = go list -deps ./pkg/mobile/...
+if ($LASTEXITCODE -ne 0) {
+    throw "go list -deps ./pkg/mobile/... failed"
+}
+$forbiddenMobileDeps = $mobileDeps | Where-Object { $_ -match "(^|/)internal/(vim|plugin)(/|$)" }
+if ($forbiddenMobileDeps) {
+    throw "Architecture violation: mobile layer must never depend on desktop-only vim/plugin packages ($($forbiddenMobileDeps -join ', '))"
+}
+
+$repoRoot = Split-Path -Parent $PSScriptRoot
+foreach ($mobileRel in @("apps\android", "apps\ios")) {
+    $mobileDir = Join-Path $repoRoot $mobileRel
+    if (Test-Path $mobileDir) {
+        $sourceFiles = Get-ChildItem -Path $mobileDir -Recurse -File |
+            Where-Object {
+                $_.FullName -notmatch "[\\/](build|\.gradle|\.idea|DerivedData|Pods)[\\/]" -and
+                $_.Extension -in @(".kt", ".kts", ".java", ".swift", ".m", ".mm", ".h", ".c", ".go", ".gradle", ".plist", ".pbxproj", ".xml", ".json", ".toml", ".yaml", ".yml")
+            }
+        if ($sourceFiles) {
+            $vimMatches = Select-String -Path $sourceFiles.FullName -Pattern "internal/vim" -SimpleMatch
+            if ($vimMatches) {
+                $hits = ($vimMatches | ForEach-Object { "$($_.Path):$($_.LineNumber)" }) -join ", "
+                throw "Architecture violation: mobile source in $mobileRel references internal/vim ($hits)"
+            }
+        }
+    }
+}
+Write-Host "  [OK] pkg/mobile, apps/android, and apps/ios have zero desktop vim/plugin dependencies." -ForegroundColor Green
+
 foreach ($t in $targets) {
     $goos = $t.GOOS
     $goarch = $t.GOARCH

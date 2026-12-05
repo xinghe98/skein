@@ -1,6 +1,8 @@
 # Customizing `skein` (`~/.skein/*.toml`)
 
-`skein` separates every interaction, theme token, layout dimension, and lifecycle reaction behind declarative TOML configuration files. UI panels never hardcode keybindings, colors, or personal navigation habits; everything flows through `internal/config`, `internal/vim.ActionRegistry`, and `themes/*.toml`.
+`skein` separates every desktop interaction, theme token, layout dimension, and lifecycle reaction behind declarative TOML configuration files and a sandboxed pure-Go Lua plugin runtime. Desktop UI panels never hardcode keybindings, colors, or personal navigation habits; everything flows through `internal/config`, `internal/vim.ActionRegistry`, `internal/plugin`, and `themes/*.toml`.
+
+> **Desktop-Only Modal & Plugin Isolation:** `internal/vim` and `internal/plugin` are **desktop-exclusive (`apps/desktop`)** headless packages. Mobile companion apps (`apps/android`, `apps/ios`, and the `pkg/mobile` `gomobile` bridge) **permanently disable and physically isolate Vim mode and Lua plugins**, using pure native touch gestures and reusing only `internal/client` + `pkg/protocol` (enforced by `TestMobileStrictlyForbidsVimAndPlugin` and `scripts/check-cross-compile.ps1`).
 
 ---
 
@@ -10,8 +12,8 @@ Set `$SKEIN_HOME` to override the default configuration root (`~/.skein`):
 
 ```text
 ~/.skein/
-├── config.toml          # Language, theme, preset, IME policy, $EDITOR, layout, notifications, approvals, daemon/relay
-├── keymap.toml          # Mode × Context bindings, remaps, pipelines, unbind masks, match_mode, which-key
+├── config.toml          # Language, theme, preset, match_mode, submit_focus, IME policy, $EDITOR, layout, notifications, approvals, daemon/relay
+├── keymap.toml          # Mode × Context bindings, remaps, pipelines, unbind masks, timeoutlen_ms, match_mode, which-key
 ├── hooks.toml           # Lifecycle EventBus triggers → sequential ActionRegistry pipelines
 ├── daemon.json          # Local daemon endpoint & loopback token (0600 permissions)
 └── themes/
@@ -23,7 +25,7 @@ Set `$SKEIN_HOME` to override the default configuration root (`~/.skein`):
 When `skeindesktop` (`apps/desktop`) runs, `mygo.WatchFiles` monitors `$SKEIN_HOME` (`config.toml`, `keymap.toml`, `hooks.toml`, and `themes/`) with automatic debouncing:
 
 1. **Valid edits apply live** without restarting the app or dropping active sessions, worktrees, or Ghostty PTY terminals.
-2. **Invalid edits never crash or corrupt state**: `internal/config` and `internal/vim` validate syntax (`BurntSushi/toml`), hex color strings, enums, and action identifiers against a candidate snapshot first. On any failure, the **previous valid snapshot remains active** and `skein` emits structured `Diagnostic` items (`File`, `Line`, `Column`, `Code`, `Message`).
+2. **Invalid edits never crash or corrupt state**: `internal/config`, `internal/vim`, and `internal/plugin` validate syntax (`BurntSushi/toml` / `gopher-lua`), unknown TOML keys (`ERR_CONFIG_UNKNOWN_KEY`), hex color strings, enums, remap cycles, and action identifiers against a candidate snapshot first. On any failure, the **previous valid snapshot remains active** and `skein` emits structured `Diagnostic` items (`File`, `Line`, `Column`, `Code`, `Message`).
 3. **Non-modal Diagnostic Banner (P1-3)**: Any validation or theme parse error renders a dismissible amber banner directly beneath the chat header showing `⚠ <file>:<line>:<col> <message>`, a reminder that the previous valid snapshot was retained, **`[Open in $EDITOR +<line>]`** (invoking your configured `editor`), and **`[✕ Dismiss]`**.
 
 ---
@@ -41,6 +43,12 @@ theme = "T3 Dark"
 
 # Built-in keymap preset: "qwerty-hjkl" | "colemak-neui"
 preset = "qwerty-hjkl"
+
+# Key matching mode: "logical" (OS layout translated runes) | "physical" (ANSI/HID scan codes)
+match_mode = "logical"
+
+# Focus destination after submitting a prompt: "timeline" | "composer"
+submit_focus = "timeline"
 
 # Per-session IME policy: "remember" | "off_on_normal" | "always_off"
 ime_mode = "remember"
@@ -93,11 +101,11 @@ relay_auto_bind = false  # Auto-register host with relay on daemon startup
 [harnesses.codex]
 binary = "codex"
 
-[harnesses.agy]
+[harnesses.agy]          # "agy" and "antigravity" act as mutual fallback aliases
 binary = "agy"           # Arguments are locked by internal/adapter to: acp --stdio --disable-telemetry
 ```
 
-> **Antigravity Compliance Note:** `skein` enforces `agy acp --stdio --disable-telemetry` inside `internal/adapter`. Never pass `-p` / `--print`.
+> **Antigravity Compliance & Unknown-Key Guard:** `skein` enforces `agy acp --stdio --disable-telemetry` inside `internal/adapter` (never `-p` / `--print`), and `[harnesses.agy]` / `[harnesses.antigravity]` act as mutual fallback aliases via `config.HarnessBinary`. Any misspelled or unknown key in `config.toml` triggers `ERR_CONFIG_UNKNOWN_KEY` with exact line numbers and preserves the previous valid snapshot.
 
 ### Status Bar, Layout & View Options (`[layout]`)
 
@@ -215,9 +223,16 @@ badge_deletion = "#e06c75"
 
 ---
 
-## 4. Modal State Machine & Scopes
+## 4. Modal State Machine, Buffer Model & Scopes
 
-Every key chord resolves through **`Mode × Context`**, falling back to `(Mode, "global")` if no pane-specific rule exists.
+Every desktop key chord resolves through **`Mode × Context`**, falling back to `(Mode, "global")` if no pane-specific rule exists. (Mobile clients do not support Vim mode and are physically isolated from `internal/vim`.)
+
+### Buffer-Centric Interaction Flow (`Timeline` ↔ `Composer`)
+
+1. **`Timeline` as the Default Primary Buffer**: Desktop sessions rest in `Timeline NORMAL` (`context = "timeline"`), letting you scroll messages (`j`/`k`, `J`/`K`, `gg`/`G`), toggle `Thought` / `WorkLog` folds (`za`, `<Enter>`), jump via Flash (`s`), and handle approvals (`<Leader>ay` / `<Leader>aa` / `<Leader>ad`) with zero accidental text input.
+2. **`i` Enters `Composer INSERT` Directly**: Pressing `i` (`k` in `colemak-neui`) from the `Timeline` buffer automatically focuses `ChatComposer` and enters `INSERT` mode (`context = "composer"`).
+3. **Single `<Esc>` Stays in `Composer NORMAL`**: Pressing `<Esc>` once inside `Composer INSERT` transitions to **`Composer NORMAL`** (`mode = "NORMAL"`, `context = "composer"`) rather than immediately ejecting focus—so you can edit/navigate locally in the composer and press `i` again without losing cursor context. To return from `Composer NORMAL` back up to the primary `Timeline` buffer, press **`<Leader>k`** (`<Space>k`, or `<Space>u` in `colemak-neui`) or **`<C-w>k`** (`<C-w>u` in `colemak-neui`).
+4. **Configurable Post-Submit Focus (`submit_focus`)**: Submitting a prompt (`<Enter>` in `Composer INSERT`) moves focus to `Timeline NORMAL` when `submit_focus = "timeline"` (default), or keeps focus in `Composer` when `submit_focus = "composer"`.
 
 ### 9 Canonical Modes
 
@@ -245,13 +260,13 @@ All actions below are exposed in `internal/vim/mode.go`, wired into `apps/deskto
 
 | Action ID | Description | Default Key(s) (`qwerty-hjkl`) |
 | :--- | :--- | :--- |
-| `mode.normal` | Return to `NORMAL` modal state | `<Esc>` |
-| `mode.insert` | Enter `INSERT` mode in composer | `i` (`k` in `colemak-neui`) |
-| `mode.terminal` | Focus Ghostty PTY drawer (`TERMINAL` mode) | `<Space>j` -> bottom drawer |
-| `nav.left` | Navigate left / focus sidebar | `h` (`n` in `colemak-neui`) |
-| `nav.down` | Next item in active pane | `j` (`e` in `colemak-neui`) |
-| `nav.up` | Previous item in active pane | `k` (`u` in `colemak-neui`) |
-| `nav.right` | Navigate right / focus diff or chat | `l` (`i` in `colemak-neui`) |
+| `mode.normal` | Switch to `NORMAL` mode (in `Composer INSERT`, stays in `Composer NORMAL`) | `<Esc>` |
+| `mode.insert` | Focus `ChatComposer` and enter `INSERT` mode | `i` (`k` in `colemak-neui`) |
+| `mode.terminal` | Focus Ghostty PTY drawer (`TERMINAL` mode) | `<Leader>j`, `<C-w>j` -> bottom drawer |
+| `nav.left` | Navigate left / collapse item in active pane | `h` (`n` in `colemak-neui`) |
+| `nav.down` | Next item in active buffer (`Timeline` default) | `j` (`e` in `colemak-neui`) |
+| `nav.up` | Previous item in active buffer (`Timeline` default) | `k` (`u` in `colemak-neui`) |
+| `nav.right` | Navigate right / expand item in active pane | `l` (`i` in `colemak-neui`) |
 | `nav.down_fast` | Jump 5 items down (or `count * 5`) | `J` (`E` in `colemak-neui`) |
 | `nav.up_fast` | Jump 5 items up (or `count * 5`) | `K` (`U` in `colemak-neui`) |
 | `nav.line_start` | Jump to start of line or first item | `0` (`N` in `colemak-neui`) |
@@ -260,10 +275,10 @@ All actions below are exposed in `internal/vim/mode.go`, wired into `apps/deskto
 | `nav.bottom` | Jump to bottom item in pane/timeline | `G` |
 | `nav.flash` | Start interactive Flash jump overlay | `s` |
 | `nav.next_needs_you` | Jump to next thread in `Needs You` attention bucket (`NORMAL` / `global`) | `]a` |
-| `pane.focus_left` | Focus sidebar pane | `<Space>h` (`<Space>n` in `colemak-neui`) |
-| `pane.focus_down` | Focus bottom Ghostty PTY drawer | `<Space>j` (`<Space>e` in `colemak-neui`) |
-| `pane.focus_up` | Focus center chat timeline | `<Space>k` (`<Space>u` in `colemak-neui`) |
-| `pane.focus_right` | Focus right Diff / Files / Plan drawer | `<Space>l` (`<Space>i` in `colemak-neui`) |
+| `pane.focus_left` | Focus sidebar pane | `<Leader>h`, `<C-w>h` (`<Leader>n`, `<C-w>n` in `colemak-neui`) |
+| `pane.focus_down` | Focus composer / bottom Ghostty PTY drawer | `<Leader>j`, `<C-w>j` (`<Leader>e`, `<C-w>e` in `colemak-neui`) |
+| `pane.focus_up` | Return/focus primary `Timeline` buffer (e.g. from `Composer NORMAL`) | `<Leader>k`, `<C-w>k` (`<Leader>u`, `<C-w>u` in `colemak-neui`) |
+| `pane.focus_right` | Focus right Diff / Files / Plan drawer | `<Leader>l`, `<C-w>l` (`<Leader>i`, `<C-w>i` in `colemak-neui`) |
 | `panel.toggle_sidebar` | Toggle left sidebar | `tt`, `<Cmd-b>` |
 | `panel.toggle_terminal` | Toggle bottom Ghostty PTY drawer | `<Space>ot`, `<Cmd-j>` |
 | `panel.toggle_right_panel` | Toggle right review drawer | `<Space>gd`, `<Cmd-\>` |
@@ -285,11 +300,15 @@ All actions below are exposed in `internal/vim/mode.go`, wired into `apps/deskto
 | `diff.annotations_send_all` | Send all staged diff notes to agent in one batch | — |
 | `diff.hunk_apply` | Keep/apply active diff hunk | — |
 | `diff.hunk_revert` | Revert active diff hunk | — |
-| `diff.toggle_order` | Toggle diff file ordering between Smart (`smart`) and A–Z (`alpha`) | `go` (`diff`), `<Space>do` (`global`) |
-| `plan.toggle_edit` | Toggle Shift-Left editable mode in right-panel Plan tab (`NORMAL` / `global`) | `<Space>pe` |
-| `approval.approve_once` | Approve pending command once (`[y]`) | `y` |
-| `approval.approve_session` | Always approve for session (`[a]`) | `a` |
-| `approval.deny` | Deny pending command (`[d]`) | `d` |
+| `diff.toggle_order` | Toggle diff file ordering between Smart (`smart`) and A–Z (`alpha`) | `go` (`diff`), `<Leader>do` (`global`) |
+| `plan.toggle_edit` | Toggle Shift-Left editable mode in right-panel Plan tab (`NORMAL` / `global`) | `<Leader>pe` |
+| `timeline.center_view` | Center viewport on focused timeline message (`NORMAL` / `timeline`) | `zz` |
+| `timeline.top_align` | Align focused timeline message to top of viewport (`NORMAL` / `timeline`) | `zt` |
+| `timeline.bottom_align` | Align focused timeline message to bottom of viewport (`NORMAL` / `timeline`) | `zb` |
+| `approval.approve_once` | Approve pending command once (`[y]` in `approval`) | `<Leader>ay` (`y` in `approval`) |
+| `approval.approve_session` | Always approve for session (`[a]` in `approval`) | `<Leader>aa` (`a` in `approval`) |
+| `approval.deny` | Deny pending command (`[d]` in `approval`) | `<Leader>ad` (`d` in `approval`) |
+| `approval.focus` | Focus pending approval tray | `<Leader>ap` |
 | `pty.leave` | Exit Ghostty PTY `TERMINAL` mode to `NORMAL` | `<Esc><Esc>`, `<C-\><C-n>` |
 | `ui.toggle_inset_cards` | Toggle Zeron v3 inset card shell framing (`layout.inset_cards`) | — (available for custom bind) |
 | `ui.toggle_sound` | Toggle synthesized notification chimes (`notifications.sound_enabled`) | — (available for custom bind) |
@@ -305,7 +324,7 @@ All actions below are exposed in `internal/vim/mode.go`, wired into `apps/deskto
 | `remote.hosts_open` | Open Hosts & Pairing settings page | — |
 | `editor.open` | Open active file or config in configured `$EDITOR` | — |
 
-> **Note:** All default bindings for the 13 new canonical actions (`<Cmd-S-Enter>`, `<A-Enter>`, `<Cmd-Enter>`, `<Space>tx`, `]a`, `<Space>sv`, `go`, `<Space>do`, `zT`, `<Space>sh`, `<Space>pe`) are non-conflicting and identical in both `qwerty-hjkl` and `colemak-neui` (`timeline.toggle_tools` uses `zT` so lowercase `zt` stays free for Vim viewport alignment `zz`/`zt`/`zb`); `sidebar.view_attention`, `sidebar.view_projects`, `ui.toggle_inset_cards`, and `ui.toggle_sound` are registered unbound by default for custom bindings, Picker, or `:command`. Every default binding — including desktop defaults `<Cmd-,>` and `<Cmd-o>` — can be remapped or suppressed via `unbind = true` in `keymap.toml` or `skein.keymap.del(...)` in Lua.
+> **Note:** All default bindings for the 13 new canonical actions (`<Cmd-S-Enter>`, `<A-Enter>`, `<Cmd-Enter>`, `<Leader>tx`, `]a`, `<Leader>sv`, `go`, `<Leader>do`, `zT`, `<Leader>sh`, `<Leader>pe`) are non-conflicting and identical in both `qwerty-hjkl` and `colemak-neui` (`timeline.toggle_tools` uses `zT` while lowercase `zt` performs `timeline.top_align` alongside `zz`/`zb`); `sidebar.view_attention`, `sidebar.view_projects`, `ui.toggle_inset_cards`, and `ui.toggle_sound` are registered unbound by default for custom bindings, Picker, or `:command`. Every default binding — including desktop defaults `<Cmd-,>` and `<Cmd-o>` — can be remapped or suppressed via `unbind = true` in `keymap.toml` or `skein.keymap.del(...)` in Lua.
 
 ---
 
@@ -315,8 +334,13 @@ All actions below are exposed in `internal/vim/mode.go`, wired into `apps/deskto
 preset = "qwerty-hjkl"     # "qwerty-hjkl" | "colemak-neui"
 leader = "<Space>"         # Normalized <Leader> expansion
 which_key_delay_ms = 250   # Delay before bottom-right which-key hints appear
+timeoutlen_ms = 500        # Multi-key chord sequence timeout in milliseconds
 match_mode = "logical"     # "logical" (OS translated runes) | "physical" (ANSI/HID scan codes)
 ```
+
+### Mode Names & Short Aliases
+
+In `[[bind]]` rules (and `[hook.filter]`), `mode` accepts either **Neovim-style short aliases** (`"n"` → `NORMAL`, `"i"` → `INSERT`, `"v"` → `VISUAL`, `"t"` → `TERMINAL`, `"c"` → `COMMAND`, `"o"` → `OP-PENDING`) or any of the 9 canonical mode names (`NORMAL`, `INSERT`, `VISUAL`, `OP-PENDING`, `COMMAND`, `PICKER`, `TERMINAL`, `DIFF-NOTE`, `OVERLAY`).
 
 ### Binding Capabilities
 
@@ -325,7 +349,7 @@ Each `[[bind]]` entry supports four mutually complementary mechanisms:
 1. **Direct Action + Optional `args`**:
    ```toml
    [[bind]]
-   mode = "NORMAL"
+   mode = "n"
    context = "global"
    keys = "<Leader>pf"
    action = "picker.open"
@@ -426,6 +450,8 @@ For Colemak-DH (`n`/`e`/`u`/`i` home-row navigation, `k` for `INSERT`, `tt` side
 language = "zh-CN"
 theme = "Everforest Soft"
 preset = "colemak-neui"
+match_mode = "logical"
+submit_focus = "timeline"
 ime_mode = "off_on_normal"
 editor = "nvim"
 
@@ -456,11 +482,12 @@ auto_approve_workspace_writes = true
 preset = "colemak-neui"
 leader = "<Space>"
 which_key_delay_ms = 220
+timeoutlen_ms = 500
 match_mode = "logical"
 
-# Fast picker shortcuts mirroring Telescope/Snacks style
+# Fast picker shortcuts mirroring Telescope/Snacks style (short mode alias "n" = NORMAL)
 [[bind]]
-mode = "NORMAL"
+mode = "n"
 context = "global"
 keys = "<Leader>ff"
 action = "picker.open"
@@ -639,7 +666,8 @@ end)
 
 - **`skein.state`**:
   - `skein.state.mode()`, `skein.state.context()`, `skein.state.preset()`, `skein.state.leader()`
-  - `skein.state.config()`: returns a read-only snapshot table `{ language, theme, preset, ime_mode, editor }`
+  - `skein.state.config()`: returns a read-only snapshot table `{ language, theme, preset, match_mode, submit_focus, ime_mode, editor }`
+  - `skein.state.workspace()`: returns a read-only snapshot table copy of the active desktop workspace context (such as active session ID, focused/open pane names, composer non-empty draft state, and worktree metadata; returns `{}` when no workspace snapshot callback is attached)
 - **`skein.notify(level, msg)`** & **`skein.log(msg)`**: Forward user-visible notifications/logs (`"info"`, `"warn"`, `"error"`, etc.) to the host UI callback.
 - **`skein.kv.get(key)`** & **`skein.kv.set(key, value)`**: Safe VM-isolated KV store supporting `nil` (delete), booleans, numbers, strings, and non-cyclic tables; writes staged during reload roll back atomically if loading fails.
 - **`skein.clock()`**: Returns monotonic wall-anchored timestamp seconds (and elapsed monotonic seconds as a second return value) without exposing `os`.
@@ -662,5 +690,5 @@ Every `Reload()` builds and runs a fresh candidate VM in isolation before touchi
   - `ERR_LUA_SYNTAX`: Lua parse/compilation error (`File`, `Line`, `Column`)
   - `ERR_LUA_RUNTIME`: Uncaught runtime error or disallowed `require`
   - `ERR_LUA_TIMEOUT`: Script or callback exceeded `LoadTimeout` / `CallbackTimeout`
-  - `ERR_LUA_INVALID_API`: Invalid mode, context, target, or event in `skein.keymap.*`, `skein.action.register`, or `skein.on`
+  - `ERR_LUA_INVALID_API`: Invalid mode, context, target, event, or `remap = true` self/mutual keymap cycle in `skein.keymap.*`, `skein.action.register`, or `skein.on`
   - `ERR_LUA_IO`: Unreadable script path or symlink escaping `plugins/`

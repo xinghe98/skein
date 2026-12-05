@@ -33,38 +33,43 @@ type ThemeSpec struct {
 	StatusPillText ui.Color
 	FlashLabelBg   ui.Color
 	FlashLabelFg   ui.Color
-	BadgeSuccess   ui.Color
-	BadgeWarning   ui.Color
-	BadgeAddition  ui.Color
-	BadgeDeletion  ui.Color
+	BadgeSuccess      ui.Color
+	BadgeWarning      ui.Color
+	BadgeAddition     ui.Color
+	BadgeDeletion     ui.Color
+	FocusNormal       ui.Color
+	SearchHighlightBg ui.Color
+	Transparent       ui.Color
 }
 
 type tomlThemeDoc struct {
-	Name           string `toml:"name"`
-	Dark           *bool  `toml:"dark"`
-	Accent         string `toml:"accent"`
-	Background     string `toml:"background"`
-	Surface        string `toml:"surface"`
-	SurfaceHover   string `toml:"surface_hover"`
-	Border         string `toml:"border"`
-	Text           string `toml:"text"`
-	TextMuted      string `toml:"text_muted"`
-	SidebarBg      string `toml:"sidebar_bg"`
-	HeaderBg       string `toml:"header_bg"`
-	ComposerBg     string `toml:"composer_bg"`
-	StatusNormal   string `toml:"status_normal"`
-	StatusInsert   string `toml:"status_insert"`
-	StatusTerm     string `toml:"status_term"`
-	StatusVisual   string `toml:"status_visual"`
-	StatusCommand  string `toml:"status_command"`
-	StatusOverlay  string `toml:"status_overlay"`
-	StatusPillText string `toml:"status_pill_text"`
-	FlashLabelBg   string `toml:"flash_label_bg"`
-	FlashLabelFg   string `toml:"flash_label_fg"`
-	BadgeSuccess   string `toml:"badge_success"`
-	BadgeWarning   string `toml:"badge_warning"`
-	BadgeAddition  string `toml:"badge_addition"`
-	BadgeDeletion  string `toml:"badge_deletion"`
+	Name              string `toml:"name"`
+	Dark              *bool  `toml:"dark"`
+	Accent            string `toml:"accent"`
+	Background        string `toml:"background"`
+	Surface           string `toml:"surface"`
+	SurfaceHover      string `toml:"surface_hover"`
+	Border            string `toml:"border"`
+	Text              string `toml:"text"`
+	TextMuted         string `toml:"text_muted"`
+	SidebarBg         string `toml:"sidebar_bg"`
+	HeaderBg          string `toml:"header_bg"`
+	ComposerBg        string `toml:"composer_bg"`
+	StatusNormal      string `toml:"status_normal"`
+	StatusInsert      string `toml:"status_insert"`
+	StatusTerm        string `toml:"status_term"`
+	StatusVisual      string `toml:"status_visual"`
+	StatusCommand     string `toml:"status_command"`
+	StatusOverlay     string `toml:"status_overlay"`
+	StatusPillText    string `toml:"status_pill_text"`
+	FlashLabelBg      string `toml:"flash_label_bg"`
+	FlashLabelFg      string `toml:"flash_label_fg"`
+	BadgeSuccess      string `toml:"badge_success"`
+	BadgeWarning      string `toml:"badge_warning"`
+	BadgeAddition     string `toml:"badge_addition"`
+	BadgeDeletion     string `toml:"badge_deletion"`
+	FocusNormal       string `toml:"focus_normal"`
+	SearchHighlightBg string `toml:"search_highlight_bg"`
 }
 
 // LoadCustomThemes loads every *.toml file in themesDir, validates TOML syntax
@@ -221,6 +226,16 @@ func parseThemeTOML(filePath, raw string) (ThemeSpec, []DiagnosticItem) {
 	applyColor("badge_warning", doc.BadgeWarning, &spec.BadgeWarning)
 	applyColor("badge_addition", doc.BadgeAddition, &spec.BadgeAddition)
 	applyColor("badge_deletion", doc.BadgeDeletion, &spec.BadgeDeletion)
+	applyColor("search_highlight_bg", doc.SearchHighlightBg, &spec.SearchHighlightBg)
+
+	if strings.TrimSpace(doc.FocusNormal) != "" {
+		applyColor("focus_normal", doc.FocusNormal, &spec.FocusNormal)
+	} else if strings.TrimSpace(doc.StatusNormal) != "" && ContrastRatio(spec.StatusNormal, spec.ComposerBg) >= 3.0 {
+		spec.FocusNormal = spec.StatusNormal
+	} else {
+		spec.FocusNormal = spec.UI.Accent
+	}
+	spec.Transparent = ui.RGBA(0, 0, 0, 0)
 
 	if len(diags) > 0 {
 		return ThemeSpec{}, diags
@@ -460,6 +475,13 @@ func finalizeThemeSpec(spec ThemeSpec) ThemeSpec {
 	if tok.GlyphStroke <= 0 {
 		tok.GlyphStroke = GlyphStrokeWeight(spec.Dark)
 	}
+	if spec.FocusNormal.A == 0 {
+		spec.FocusNormal = u.Accent
+	}
+	if spec.SearchHighlightBg.A == 0 {
+		spec.SearchHighlightBg = ui.Hex("#f59e0b").Alpha(0.22)
+	}
+	spec.Transparent = ui.RGBA(0, 0, 0, 0)
 
 	spec.Tokens = tok
 	return spec
@@ -554,6 +576,13 @@ func EffectiveFlashLabelFg(spec ThemeSpec) ui.Color {
 	return ContrastInk(spec.FlashLabelBg)
 }
 
+// VisualSelectionBg returns the translucent Visual-mode selection fill (22% alpha)
+// calibrated so primary text over Surface and ComposerBg meets WCAG 2.1 AA (>= 4.5:1)
+// across all built-in themes.
+func VisualSelectionBg(spec ThemeSpec) ui.Color {
+	return spec.StatusVisual.Alpha(0.22)
+}
+
 func relativeLuminance(c ui.Color) float64 {
 	srgb := c.SRGB()
 	lin := func(u uint8) float64 {
@@ -594,10 +623,13 @@ func buildT3Dark() ThemeSpec {
 		StatusPillText: ui.Hex("#ffffff"),
 		FlashLabelBg:   ui.Hex("#f59e0b"),
 		FlashLabelFg:   ui.Hex("#0b0d11"),
-		BadgeSuccess:   ui.Hex("#4ade80"),
-		BadgeWarning:   ui.Hex("#fbbf24"),
-		BadgeAddition:  ui.Hex("#34d399"),
-		BadgeDeletion:  ui.Hex("#f87171"),
+		BadgeSuccess:      ui.Hex("#4ade80"),
+		BadgeWarning:      ui.Hex("#fbbf24"),
+		BadgeAddition:     ui.Hex("#34d399"),
+		BadgeDeletion:     ui.Hex("#f87171"),
+		FocusNormal:       ui.Hex("#939dff"),
+		SearchHighlightBg: ui.Hex("#f59e0b").Alpha(0.22),
+		Transparent:       ui.RGBA(0, 0, 0, 0),
 	})
 }
 
@@ -614,25 +646,28 @@ func buildEverforest() ThemeSpec {
 	t.Spacing = 3
 	t.InactiveAccent = t.Accent
 	return finalizeThemeSpec(ThemeSpec{
-		Name:           "Everforest",
-		Dark:           true,
-		UI:             &t,
-		SidebarBg:      ui.Hex("#1e2326"),
-		HeaderBg:       ui.Hex("#232a2e"),
-		ComposerBg:     ui.Hex("#2e383c"),
-		StatusNormal:   ui.Hex("#a7c080"),
-		StatusInsert:   ui.Hex("#83c092"),
-		StatusTerm:     ui.Hex("#dbbc7f"),
-		StatusVisual:   ui.Hex("#d699b6"),
-		StatusCommand:  ui.Hex("#7fbbb3"),
-		StatusOverlay:  ui.Hex("#e69875"),
-		StatusPillText: ui.Hex("#1e2326"),
-		FlashLabelBg:   ui.Hex("#e69875"),
-		FlashLabelFg:   ui.Hex("#1e2326"),
-		BadgeSuccess:   ui.Hex("#a7c080"),
-		BadgeWarning:   ui.Hex("#dbbc7f"),
-		BadgeAddition:  ui.Hex("#a7c080"),
-		BadgeDeletion:  ui.Hex("#f59698"),
+		Name:              "Everforest",
+		Dark:              true,
+		UI:                &t,
+		SidebarBg:         ui.Hex("#1e2326"),
+		HeaderBg:          ui.Hex("#232a2e"),
+		ComposerBg:        ui.Hex("#2e383c"),
+		StatusNormal:      ui.Hex("#7fbbb3"),
+		StatusInsert:      ui.Hex("#83c092"),
+		StatusTerm:        ui.Hex("#dbbc7f"),
+		StatusVisual:      ui.Hex("#d699b6"),
+		StatusCommand:     ui.Hex("#a7c080"),
+		StatusOverlay:     ui.Hex("#e69875"),
+		StatusPillText:    ui.Hex("#1e2326"),
+		FlashLabelBg:      ui.Hex("#e69875"),
+		FlashLabelFg:      ui.Hex("#1e2326"),
+		BadgeSuccess:      ui.Hex("#a7c080"),
+		BadgeWarning:      ui.Hex("#dbbc7f"),
+		BadgeAddition:     ui.Hex("#a7c080"),
+		BadgeDeletion:     ui.Hex("#f59698"),
+		FocusNormal:       ui.Hex("#7fbbb3"),
+		SearchHighlightBg: ui.Hex("#dbbc7f").Alpha(0.20),
+		Transparent:       ui.RGBA(0, 0, 0, 0),
 	})
 }
 
@@ -649,25 +684,28 @@ func buildGruvbox() ThemeSpec {
 	t.Spacing = 3
 	t.InactiveAccent = t.Accent
 	return finalizeThemeSpec(ThemeSpec{
-		Name:           "Gruvbox",
-		Dark:           true,
-		UI:             &t,
-		SidebarBg:      ui.Hex("#181a1b"),
-		HeaderBg:       ui.Hex("#202223"),
-		ComposerBg:     ui.Hex("#282828"),
-		StatusNormal:   ui.Hex("#d79921"),
-		StatusInsert:   ui.Hex("#b8bb26"),
-		StatusTerm:     ui.Hex("#fe8019"),
-		StatusVisual:   ui.Hex("#d3869b"),
-		StatusCommand:  ui.Hex("#83a598"),
-		StatusOverlay:  ui.Hex("#fabd2f"),
-		StatusPillText: ui.Hex("#1d2021"),
-		FlashLabelBg:   ui.Hex("#fb4934"),
-		FlashLabelFg:   ui.Hex("#1d2021"),
-		BadgeSuccess:   ui.Hex("#b8bb26"),
-		BadgeWarning:   ui.Hex("#fabd2f"),
-		BadgeAddition:  ui.Hex("#b8bb26"),
-		BadgeDeletion:  ui.Hex("#ff7466"),
+		Name:              "Gruvbox",
+		Dark:              true,
+		UI:                &t,
+		SidebarBg:         ui.Hex("#181a1b"),
+		HeaderBg:          ui.Hex("#202223"),
+		ComposerBg:        ui.Hex("#282828"),
+		StatusNormal:      ui.Hex("#83a598"),
+		StatusInsert:      ui.Hex("#b8bb26"),
+		StatusTerm:        ui.Hex("#fe8019"),
+		StatusVisual:      ui.Hex("#d3869b"),
+		StatusCommand:     ui.Hex("#fabd2f"),
+		StatusOverlay:     ui.Hex("#fabd2f"),
+		StatusPillText:    ui.Hex("#1d2021"),
+		FlashLabelBg:      ui.Hex("#fb4934"),
+		FlashLabelFg:      ui.Hex("#1d2021"),
+		BadgeSuccess:      ui.Hex("#b8bb26"),
+		BadgeWarning:      ui.Hex("#fabd2f"),
+		BadgeAddition:     ui.Hex("#b8bb26"),
+		BadgeDeletion:     ui.Hex("#ff7466"),
+		FocusNormal:       ui.Hex("#83a598"),
+		SearchHighlightBg: ui.Hex("#fabd2f").Alpha(0.20),
+		Transparent:       ui.RGBA(0, 0, 0, 0),
 	})
 }
 
@@ -684,25 +722,28 @@ func buildT3Light() ThemeSpec {
 	t.Spacing = 3
 	t.InactiveAccent = t.Accent
 	return finalizeThemeSpec(ThemeSpec{
-		Name:           "T3 Light",
-		Dark:           false,
-		UI:             &t,
-		SidebarBg:      ui.Hex("#f1f5f9"),
-		HeaderBg:       ui.Hex("#ffffff"),
-		ComposerBg:     ui.Hex("#ffffff"),
-		StatusNormal:   ui.Hex("#4338ca"),
-		StatusInsert:   ui.Hex("#047857"),
-		StatusTerm:     ui.Hex("#b45309"),
-		StatusVisual:   ui.Hex("#7e22ce"),
-		StatusCommand:  ui.Hex("#0369a1"),
-		StatusOverlay:  ui.Hex("#1d4ed8"),
-		StatusPillText: ui.Hex("#ffffff"),
-		FlashLabelBg:   ui.Hex("#be123c"),
-		FlashLabelFg:   ui.Hex("#ffffff"),
-		BadgeSuccess:   ui.Hex("#166534"),
-		BadgeWarning:   ui.Hex("#92400e"),
-		BadgeAddition:  ui.Hex("#166534"),
-		BadgeDeletion:  ui.Hex("#b91c1c"),
+		Name:              "T3 Light",
+		Dark:              false,
+		UI:                &t,
+		SidebarBg:         ui.Hex("#f1f5f9"),
+		HeaderBg:          ui.Hex("#ffffff"),
+		ComposerBg:        ui.Hex("#ffffff"),
+		StatusNormal:      ui.Hex("#4338ca"),
+		StatusInsert:      ui.Hex("#047857"),
+		StatusTerm:        ui.Hex("#b45309"),
+		StatusVisual:      ui.Hex("#7e22ce"),
+		StatusCommand:     ui.Hex("#0369a1"),
+		StatusOverlay:     ui.Hex("#1d4ed8"),
+		StatusPillText:    ui.Hex("#ffffff"),
+		FlashLabelBg:      ui.Hex("#be123c"),
+		FlashLabelFg:      ui.Hex("#ffffff"),
+		BadgeSuccess:      ui.Hex("#166534"),
+		BadgeWarning:      ui.Hex("#92400e"),
+		BadgeAddition:     ui.Hex("#166534"),
+		BadgeDeletion:     ui.Hex("#b91c1c"),
+		FocusNormal:       ui.Hex("#4338ca"),
+		SearchHighlightBg: ui.Hex("#f59e0b").Alpha(0.24),
+		Transparent:       ui.RGBA(0, 0, 0, 0),
 	})
 }
 
@@ -742,22 +783,25 @@ func buildZeronDark() ThemeSpec {
 			StatusFailed:     ui.Hex("#e08289"),
 			GlyphStroke:      GlyphStrokeDark,
 		},
-		SidebarBg:      ui.Hex("#0b0b0e"),
-		HeaderBg:       ui.Hex("#131318"),
-		ComposerBg:     ui.Hex("#18181f"),
-		StatusNormal:   accent,
-		StatusInsert:   ui.Hex("#7bc49c"),
-		StatusTerm:     ui.Hex("#d9b56c"),
-		StatusVisual:   ui.Hex("#c39bd3"),
-		StatusCommand:  ui.Hex("#7ec4cf"),
-		StatusOverlay:  ui.Hex("#8ab4e8"),
-		StatusPillText: ui.Hex("#08080a"),
-		FlashLabelBg:   ui.Hex("#d9b56c"),
-		FlashLabelFg:   ui.Hex("#08080a"),
-		BadgeSuccess:   ui.Hex("#7bc49c"),
-		BadgeWarning:   ui.Hex("#d9b56c"),
-		BadgeAddition:  ui.Hex("#7bc49c"),
-		BadgeDeletion:  ui.Hex("#e08289"),
+		SidebarBg:         ui.Hex("#0b0b0e"),
+		HeaderBg:          ui.Hex("#131318"),
+		ComposerBg:        ui.Hex("#18181f"),
+		StatusNormal:      accent,
+		StatusInsert:      ui.Hex("#7bc49c"),
+		StatusTerm:        ui.Hex("#d9b56c"),
+		StatusVisual:      ui.Hex("#c39bd3"),
+		StatusCommand:     ui.Hex("#7ec4cf"),
+		StatusOverlay:     ui.Hex("#8ab4e8"),
+		StatusPillText:    ui.Hex("#08080a"),
+		FlashLabelBg:      ui.Hex("#d9b56c"),
+		FlashLabelFg:      ui.Hex("#08080a"),
+		BadgeSuccess:      ui.Hex("#7bc49c"),
+		BadgeWarning:      ui.Hex("#d9b56c"),
+		BadgeAddition:     ui.Hex("#7bc49c"),
+		BadgeDeletion:     ui.Hex("#e08289"),
+		FocusNormal:       accent,
+		SearchHighlightBg: ui.Hex("#d9b56c").Alpha(0.20),
+		Transparent:       ui.RGBA(0, 0, 0, 0),
 	})
 }
 
@@ -797,21 +841,24 @@ func buildZeronLight() ThemeSpec {
 			StatusFailed:     ui.Hex("#a82838"),
 			GlyphStroke:      GlyphStrokeLight,
 		},
-		SidebarBg:      ui.Hex("#eeeef3"),
-		HeaderBg:       ui.Hex("#ffffff"),
-		ComposerBg:     ui.Hex("#ffffff"),
-		StatusNormal:   accent,
-		StatusInsert:   ui.Hex("#1e6b48"),
-		StatusTerm:     ui.Hex("#8c5608"),
-		StatusVisual:   ui.Hex("#7a3fa0"),
-		StatusCommand:  ui.Hex("#18647a"),
-		StatusOverlay:  ui.Hex("#25589e"),
-		StatusPillText: ui.Hex("#ffffff"),
-		FlashLabelBg:   ui.Hex("#9f1f3d"),
-		FlashLabelFg:   ui.Hex("#ffffff"),
-		BadgeSuccess:   ui.Hex("#1e6b48"),
-		BadgeWarning:   ui.Hex("#8c5608"),
-		BadgeAddition:  ui.Hex("#1e6b48"),
-		BadgeDeletion:  ui.Hex("#a82838"),
+		SidebarBg:         ui.Hex("#eeeef3"),
+		HeaderBg:          ui.Hex("#ffffff"),
+		ComposerBg:        ui.Hex("#ffffff"),
+		StatusNormal:      accent,
+		StatusInsert:      ui.Hex("#1e6b48"),
+		StatusTerm:        ui.Hex("#8c5608"),
+		StatusVisual:      ui.Hex("#7a3fa0"),
+		StatusCommand:     ui.Hex("#18647a"),
+		StatusOverlay:     ui.Hex("#25589e"),
+		StatusPillText:    ui.Hex("#ffffff"),
+		FlashLabelBg:      ui.Hex("#9f1f3d"),
+		FlashLabelFg:      ui.Hex("#ffffff"),
+		BadgeSuccess:      ui.Hex("#1e6b48"),
+		BadgeWarning:      ui.Hex("#8c5608"),
+		BadgeAddition:     ui.Hex("#1e6b48"),
+		BadgeDeletion:     ui.Hex("#a82838"),
+		FocusNormal:       accent,
+		SearchHighlightBg: ui.Hex("#f59e0b").Alpha(0.22),
+		Transparent:       ui.RGBA(0, 0, 0, 0),
 	})
 }

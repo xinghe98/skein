@@ -102,7 +102,7 @@ func startConfigWatcher(ctx context.Context, homeDir string, win *mygo.Window, a
 				return false
 			}
 			if isDir {
-				return clean != "themes"
+				return clean != "themes" && clean != "plugins"
 			}
 			return !isWatchedConfigRelPath(clean)
 		},
@@ -140,8 +140,12 @@ func startConfigWatcher(ctx context.Context, homeDir string, win *mygo.Window, a
 func isWatchedConfigRelPath(rel string) bool {
 	rel = strings.TrimPrefix(filepath.ToSlash(rel), "./")
 	switch rel {
-	case "config.toml", "keymap.toml", "hooks.toml":
+	case "config.toml", "keymap.toml", "hooks.toml", "init.lua":
 		return true
 	}
-	return strings.HasPrefix(rel, "themes/") && strings.HasSuffix(strings.ToLower(rel), ".toml")
+	lower := strings.ToLower(rel)
+	if strings.HasPrefix(rel, "themes/") && strings.HasSuffix(lower, ".toml") {
+		return true
+	}
+	return strings.HasPrefix(rel, "plugins/") && strings.HasSuffix(lower, ".lua")
 }

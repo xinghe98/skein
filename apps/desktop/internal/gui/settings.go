@@ -76,9 +76,9 @@ func (app *App) closeSettings() {
 	app.settingsOpen = false
 	app.settingsQuery = ""
 	app.stopPairingTicker()
-	ctx := vim.CtxChat
+	ctx := vim.CtxTimeline
 	switch app.prevCtxBeforeSettings {
-	case vim.CtxSidebar, vim.CtxDiff, vim.CtxTimeline, vim.CtxChat:
+	case vim.CtxSidebar, vim.CtxDiff, vim.CtxTimeline, vim.CtxChat, vim.CtxApproval:
 		ctx = app.prevCtxBeforeSettings
 	}
 	app.returnToNormalFocus(ctx)
@@ -87,6 +87,9 @@ func (app *App) closeSettings() {
 func (app *App) selectSettingsPage(page string) {
 	if page == "" {
 		return
+	}
+	if app.settingsPage != page {
+		app.settingsScroll.Y = 0
 	}
 	app.settingsPage = page
 	app.settingsQuery = ""
@@ -100,6 +103,40 @@ func (app *App) selectSettingsPage(page string) {
 	} else {
 		app.stopPairingTicker()
 	}
+}
+
+func (app *App) stepSettingsPage(delta int) {
+	pages := []string{
+		settingsPageGeneral,
+		settingsPageAppearance,
+		settingsPageShortcuts,
+		settingsPageProjects,
+		settingsPageHosts,
+		settingsPageAbout,
+	}
+	cur := 0
+	for i, p := range pages {
+		if p == app.settingsPage {
+			cur = i
+			break
+		}
+	}
+	next := (cur + delta) % len(pages)
+	if next < 0 {
+		next += len(pages)
+	}
+	app.selectSettingsPage(pages[next])
+}
+
+func (app *App) scrollSettingsBy(deltaDIP float32) {
+	next := app.settingsScroll.Y + deltaDIP
+	if next < 0 {
+		next = 0
+	}
+	if app.settingsScroll.MaxY > 0 && next > app.settingsScroll.MaxY {
+		next = app.settingsScroll.MaxY
+	}
+	app.settingsScroll.Y = next
 }
 
 // -----------------------------------------------------------------------------
@@ -318,6 +355,7 @@ func (app *App) renderSettingsShell(c *ui.Context, spec ThemeSpec) {
 
 			// Right Centered Scrollable Content Area (max_w 720 DIP)
 			ui.Scroll(c.Key("settings-page-scroll")).
+				TrackScroll(&app.settingsScroll).
 				Grow(1).
 				FillHeight().
 				Background(t.Background).
@@ -528,6 +566,12 @@ func (app *App) settingsSearchCatalog() []settingsSearchEntry {
 			Render:   app.renderSettingRowMatchMode,
 		},
 		{
+			ID:       "submit-focus",
+			Page:     m.SettingsPageShortcuts(),
+			Keywords: m.SettingsPageShortcuts() + " " + m.SettingsRowSubmitFocus() + " " + m.SettingsRowSubmitFocusDesc() + " " + m.SettingsSubmitFocusTimeline() + " " + m.SettingsSubmitFocusComposer() + " submit focus timeline composer 发送 焦点",
+			Render:   app.renderSettingRowSubmitFocus,
+		},
+		{
 			ID:       "ime-mode",
 			Page:     m.SettingsPageShortcuts(),
 			Keywords: m.SettingsPageShortcuts() + " " + m.SettingsRowIMEMode() + " " + m.SettingsRowIMEModeDesc() + " ime input method cjk 输入法",
@@ -536,8 +580,23 @@ func (app *App) settingsSearchCatalog() []settingsSearchEntry {
 		{
 			ID:       "config-reload",
 			Page:     m.SettingsPageShortcuts(),
-			Keywords: m.SettingsPageShortcuts() + " " + m.SettingsRowHotReload() + " " + m.SettingsRowConfigFiles() + " config.toml keymap.toml hooks.toml reload diagnostics 配置 重载 诊断",
+			Keywords: m.SettingsPageShortcuts() + " " + m.SettingsRowHotReload() + " " + m.SettingsRowConfigFiles() + " config.toml keymap.toml hooks.toml init.lua lua reload diagnostics 配置 重载 诊断 插件",
 			Render:   app.renderSettingRowHotReload,
+		},
+		{
+			ID:       "keymap-inspector",
+			Page:     m.SettingsPageShortcuts(),
+			Keywords: m.SettingsPageShortcuts() + " " + m.SettingsSecKeymapInspector() + " keymap bindings inspector effective shortcuts 键位 速查 快捷键",
+			Render: func(c *ui.Context, spec ThemeSpec) {
+				count := len(app.vim.EffectiveBindings())
+				renderSettingsRow(c, "search-keymap-inspector", m.SettingsSecKeymapInspector(), m.SettingsKeymapSearchSummary(count), func() {
+					if ui.Button(c.Key("btn-search-goto-keymap"), m.SettingsGotoKeymapBtn()).
+						Padding(5, 12).
+						Clicked() {
+						app.selectSettingsPage(settingsPageShortcuts)
+					}
+				})
+			},
 		},
 		{
 			ID:       "projects",
@@ -972,6 +1031,8 @@ func (app *App) renderSettingsShortcutsPage(c *ui.Context, spec ThemeSpec) {
 			renderSettingsRow(c, "submit-key", m.SettingsRowSubmitKey(), m.SettingsRowSubmitKeyDesc(), func() {
 				ui.Text(c, m.SettingsSubmitKeyValue()).FontSize(12).TextColor(c.Theme().TextMuted)
 			})
+			renderSettingsRule(c)
+			app.renderSettingRowSubmitFocus(c, spec)
 		})
 	})
 
@@ -990,6 +1051,12 @@ func (app *App) renderSettingsShortcutsPage(c *ui.Context, spec ThemeSpec) {
 				renderSettingsRule(c)
 				app.renderSettingBlockDiagnostics(c, spec)
 			}
+		})
+	})
+
+	renderSettingsSection(c, "keymap-inspector", m.SettingsSecKeymapInspector(), "", func() {
+		renderSettingsGroup(c, "keymap-inspector", func() {
+			app.renderSettingBlockKeymapInspector(c, spec)
 		})
 	})
 }
@@ -1013,7 +1080,23 @@ func (app *App) renderSettingRowMatchMode(c *ui.Context, _ ThemeSpec) {
 			{ID: string(vim.MatchLogical), Label: m.SettingsMatchLogical()},
 			{ID: string(vim.MatchPhysical), Label: m.SettingsMatchPhysical()},
 		}, string(app.vim.MatchMode()), func(next string) {
-			app.vim.SetMatchMode(vim.MatchMode(next))
+			app.setMatchModePreference(vim.MatchMode(next))
+		})
+	})
+}
+
+func (app *App) renderSettingRowSubmitFocus(c *ui.Context, _ ThemeSpec) {
+	m := app.msgs()
+	cur := app.submitFocus
+	if cur != "composer" {
+		cur = "timeline"
+	}
+	renderSettingsRow(c, "submit-focus", m.SettingsRowSubmitFocus(), m.SettingsRowSubmitFocusDesc(), func() {
+		renderSegmentedControl(c, "submit-focus", []segmentedOption{
+			{ID: "timeline", Label: m.SettingsSubmitFocusTimeline()},
+			{ID: "composer", Label: m.SettingsSubmitFocusComposer()},
+		}, cur, func(next string) {
+			app.setSubmitFocusPreference(next)
 		})
 	})
 }
@@ -1059,18 +1142,273 @@ func (app *App) renderSettingRowHotReload(c *ui.Context, spec ThemeSpec) {
 func (app *App) renderSettingRowConfigFiles(c *ui.Context, _ ThemeSpec) {
 	m := app.msgs()
 	renderSettingsRow(c, "config-files", m.SettingsRowConfigFiles(), m.SettingsRowConfigFilesDesc(), func() {
-		for _, fname := range []string{"config.toml", "keymap.toml", "hooks.toml"} {
+		for _, fname := range []string{"config.toml", "keymap.toml", "hooks.toml", "init.lua"} {
 			fname := fname
 			if ui.Button(c.Key("btn-open-cfg-"+fname), fname).
 				KeepFocus().
 				Padding(4, 10).
 				Clicked() {
-				target := fname
-				if app.homeDir != "" {
-					target = filepath.Join(app.homeDir, fname)
-				}
-				_ = app.OpenInEditor(target, 1)
+				targetPath := app.ensureConfigFileTemplate(fname)
+				_ = app.OpenInEditor(targetPath, 1)
 			}
+		}
+	})
+}
+
+func formatBindingTarget(eb vim.EffectiveBinding) string {
+	if eb.ActionID != "" {
+		return eb.ActionID
+	}
+	if len(eb.Pipeline) > 0 {
+		steps := make([]string, 0, len(eb.Pipeline))
+		for _, st := range eb.Pipeline {
+			if st.Action != "" {
+				steps = append(steps, st.Action)
+			}
+		}
+		if len(steps) > 0 {
+			return strings.Join(steps, " → ")
+		}
+	}
+	if eb.RHS != "" {
+		if eb.Remap {
+			return "remap → " + eb.RHS
+		}
+		return "→ " + eb.RHS
+	}
+	return "—"
+}
+
+func (app *App) keymapSourceBadge(spec ThemeSpec, src vim.BindingSource) (string, ui.Color) {
+	m := app.msgs()
+	switch src {
+	case vim.SourcePreset:
+		return m.SettingsKeymapSourcePreset(), spec.UI.TextMuted
+	case vim.SourceTOML:
+		return m.SettingsKeymapSourceTOML(), spec.BadgeSuccess
+	case vim.SourcePlugin:
+		return m.SettingsKeymapSourcePlugin(), spec.StatusVisual
+	case vim.SourceApp:
+		return m.SettingsKeymapSourceApp(), spec.UI.Accent
+	default:
+		return m.SettingsKeymapSourceApp(), spec.UI.Accent
+	}
+}
+
+func (app *App) renderSettingBlockKeymapInspector(c *ui.Context, spec ThemeSpec) {
+	t := c.Theme()
+	m := app.msgs()
+
+	allBindings := app.vim.EffectiveBindings()
+	tokens := strings.Fields(strings.ToLower(strings.TrimSpace(app.keymapFilter)))
+
+	type inspectorRow struct {
+		eb      vim.EffectiveBinding
+		scope   string
+		target  string
+		desc    string
+		srcText string
+		srcCol  ui.Color
+	}
+
+	filtered := make([]inspectorRow, 0, len(allBindings))
+	for _, eb := range allBindings {
+		ctxLocalized := app.localizedContextName(eb.Context)
+		scope := fmt.Sprintf("%s · %s", eb.Mode, ctxLocalized)
+		target := formatBindingTarget(eb)
+		desc := eb.Description
+		if eb.ActionID != "" {
+			desc = app.localizedActionDesc(eb.ActionID, eb.Description)
+		}
+		srcText, srcCol := app.keymapSourceBadge(spec, eb.Source)
+
+		if len(tokens) > 0 {
+			haystack := strings.ToLower(strings.Join([]string{
+				string(eb.Mode),
+				string(eb.Context),
+				ctxLocalized,
+				eb.Sequence,
+				eb.ActionID,
+				target,
+				eb.RHS,
+				eb.Description,
+				desc,
+				string(eb.Source),
+				srcText,
+			}, " "))
+			matched := true
+			for _, tok := range tokens {
+				if !strings.Contains(haystack, tok) {
+					matched = false
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
+		}
+
+		filtered = append(filtered, inspectorRow{
+			eb:      eb,
+			scope:   scope,
+			target:  target,
+			desc:    desc,
+			srcText: srcText,
+			srcCol:  srcCol,
+		})
+	}
+
+	ui.Column(c.Key("settings-keymap-inspector-block")).FillWidth().Children(func() {
+		// Top Filter Input Row
+		ui.Row(c.Key("settings-keymap-filter-row")).
+			FillWidth().
+			Padding(10, 14).
+			Gap(8).
+			AlignItems(ui.Center).
+			Children(func() {
+				ui.TextInput(c.Key("settings-keymap-filter"), &app.keymapFilter).
+					Bind(&app.keymapFilterHandle).
+					Placeholder(m.SettingsKeymapFilterPlaceholder()).
+					Label(m.SettingsKeymapFilterPlaceholder()).
+					Grow(1).
+					OnTextKey(func(k ui.TextKey) bool {
+						if k.Key == ui.KeyEscape && k.Mods == 0 {
+							if strings.TrimSpace(app.keymapFilter) != "" {
+								app.keymapFilter = ""
+								k.SetText("")
+							} else {
+								app.modalRootHandle.Focus(c)
+							}
+							return true
+						}
+						return false
+					})
+				if strings.TrimSpace(app.keymapFilter) != "" {
+					if ui.Button(c.Key("btn-keymap-filter-clear"), "✕").
+						Label(m.SettingsSearchClear()).
+						KeepFocus().
+						Padding(3, 6).
+						Clicked() {
+						app.keymapFilter = ""
+					}
+				}
+			})
+
+		renderSettingsRule(c)
+
+		// Four-Column Header
+		ui.Row(c.Key("settings-keymap-header")).
+			FillWidth().
+			Padding(8, 14).
+			Gap(10).
+			AlignItems(ui.Center).
+			Background(spec.SidebarBg).
+			Children(func() {
+				ui.Text(c, m.SettingsKeymapColContext()).
+					FontSize(11).
+					Bold().
+					Width(152).
+					SingleLine().
+					TextColor(t.TextMuted)
+				ui.Text(c, m.SettingsKeymapColKeys()).
+					FontSize(11).
+					Bold().
+					Width(124).
+					SingleLine().
+					TextColor(t.TextMuted)
+				ui.Text(c, m.SettingsKeymapColAction()).
+					FontSize(11).
+					Bold().
+					Grow(1).
+					MinWidth(0).
+					SingleLine().
+					TextColor(t.TextMuted)
+				ui.Text(c, m.SettingsKeymapColSource()).
+					FontSize(11).
+					Bold().
+					Width(92).
+					SingleLine().
+					TextColor(t.TextMuted)
+			})
+
+		if len(filtered) == 0 {
+			renderSettingsRule(c)
+			ui.Column(c.Key("settings-keymap-empty")).
+				FillWidth().
+				Center().
+				Padding(20, 14).
+				Children(func() {
+					ui.Text(c, m.SettingsSearchEmpty(app.keymapFilter)).
+						FontSize(12).
+						TextColor(t.TextMuted)
+				})
+			return
+		}
+
+		for i, r := range filtered {
+			renderSettingsRule(c)
+			rowKey := fmt.Sprintf("keymap-row-%d-%s-%s-%s", i, r.eb.Mode, r.eb.Context, r.eb.Sequence)
+			ui.Row(c.Key(rowKey)).
+				FillWidth().
+				Padding(7, 14).
+				Gap(10).
+				AlignItems(ui.Center).
+				Children(func() {
+					// Column 1: Scope (Mode · Context)
+					ui.Box(c).Width(152).MinWidth(0).Children(func() {
+						ui.Text(c, r.scope).
+							FontSize(11).
+							SingleLine().
+							TruncateMiddle().
+							TextColor(t.TextMuted)
+					})
+
+					// Column 2: Keys
+					ui.Row(c).Width(124).MinWidth(0).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, r.eb.Sequence).
+							FontSize(11).
+							Bold().
+							SingleLine().
+							TruncateMiddle().
+							Tooltip(r.eb.Sequence).
+							TextColor(t.Accent).
+							Background(t.Accent.Alpha(0.14)).
+							Padding(2, 6).
+							Radius(4)
+					})
+
+					// Column 3: Action / Target + Description
+					ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+						ui.Text(c, r.target).
+							FontSize(12).
+							Bold().
+							SingleLine().
+							TruncateMiddle().
+							Tooltip(r.target).
+							TextColor(t.Text)
+						if r.desc != "" && r.desc != r.target {
+							ui.Text(c, r.desc).
+								FontSize(11).
+								SingleLine().
+								TruncateMiddle().
+								TextColor(t.TextMuted)
+						}
+					})
+
+					// Column 4: Source Badge
+					ui.Row(c).Width(92).MinWidth(0).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, r.srcText).
+							FontSize(10).
+							Bold().
+							SingleLine().
+							TruncateMiddle().
+							TextColor(r.srcCol).
+							Background(spec.SidebarBg).
+							Border(1, t.Border).
+							Padding(2, 7).
+							Radius(999)
+					})
+				})
 		}
 	})
 }
@@ -1198,7 +1536,7 @@ func (app *App) renderSettingsProjectsPage(c *ui.Context, spec ThemeSpec) {
 								Clicked() {
 								app.settingsOpen = false
 								app.createNewThread(i)
-								app.returnToNormalFocus(vim.CtxChat)
+								app.returnToNormalFocus(vim.CtxTimeline)
 							}
 						})
 					})
@@ -1654,9 +1992,7 @@ func (app *App) renderSettingsAboutPage(c *ui.Context, _ ThemeSpec) {
 					Clicked() {
 					info := fmt.Sprintf("skein Desktop v%s\nProtocol: %s\nRuntime: %s\nConfig: %s",
 						desktopAppVersion, protocol.SchemaVersion, runtimeInfo, homeDisplay)
-					if app.win != nil && !app.headless {
-						mygo.Clipboard.WriteText(info)
-					}
+					app.writeClipboardText(info)
 					app.markCopiedFeedback("about-info")
 				}
 			})
@@ -1685,9 +2021,7 @@ func (app *App) renderSettingsAboutPage(c *ui.Context, _ ThemeSpec) {
 					KeepFocus().
 					Padding(4, 10).
 					Clicked() {
-					if app.win != nil && !app.headless {
-						mygo.Clipboard.WriteText(homeDisplay)
-					}
+					app.writeClipboardText(homeDisplay)
 					app.markCopiedFeedback("about-path")
 				}
 			})

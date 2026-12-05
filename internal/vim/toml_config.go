@@ -13,6 +13,7 @@ type tomlKeymapDoc struct {
 	Preset          string         `toml:"preset"`
 	Leader          string         `toml:"leader"`
 	WhichKeyDelayMS *int           `toml:"which_key_delay_ms"`
+	TimeoutLenMS    *int           `toml:"timeoutlen_ms"`
 	MatchMode       string         `toml:"match_mode"`
 	Binds           []tomlBindRule `toml:"bind"`
 }
@@ -62,6 +63,7 @@ func (e *Engine) LoadTOMLNamed(keymapFile string, keymapBytes []byte, hooksFile 
 	candPreset := e.preset
 	candLeader := e.leader
 	candDelay := e.whichKeyDelay
+	candTimeoutLen := e.timeoutLen
 	candMatchMode := e.matchMode
 	candCustomRules := cloneRulesWithMeta(e.customRules)
 	candHooks := e.Hooks()
@@ -71,6 +73,7 @@ func (e *Engine) LoadTOMLNamed(keymapFile string, keymapBytes []byte, hooksFile 
 	if keymapBytes != nil {
 		candLeader = defaultLeaderKey
 		candDelay = 250 * time.Millisecond
+		candTimeoutLen = defaultTimeoutLen
 		candMatchMode = MatchLogical
 		candCustomRules = nil
 
@@ -137,6 +140,21 @@ func (e *Engine) LoadTOMLNamed(keymapFile string, keymapBytes []byte, hooksFile 
 				}
 			}
 
+			if doc.TimeoutLenMS != nil {
+				if *doc.TimeoutLenMS < 0 {
+					line, col := loc.topKey("timeoutlen_ms")
+					diags = append(diags, Diagnostic{
+						File:    keymapFile,
+						Line:    line,
+						Column:  col,
+						Code:    "ERR_INVALID_DELAY",
+						Message: fmt.Sprintf("timeoutlen_ms must be >= 0, got %d", *doc.TimeoutLenMS),
+					})
+				} else {
+					candTimeoutLen = time.Duration(*doc.TimeoutLenMS) * time.Millisecond
+				}
+			}
+
 			if md.IsDefined("match_mode") {
 				mm := MatchMode(doc.MatchMode)
 				if !IsValidMatchMode(mm) {
@@ -156,8 +174,8 @@ func (e *Engine) LoadTOMLNamed(keymapFile string, keymapBytes []byte, hooksFile 
 			for i, b := range doc.Binds {
 				blockLine, blockCol := loc.arrayBlock("bind", i)
 
-				mode := Mode(b.Mode)
-				if !IsValidMode(mode) {
+				mode, modeOK := ParseModeAlias(b.Mode)
+				if !modeOK {
 					line, col := loc.arrayBlockKey("bind", i, "mode", blockLine, blockCol)
 					diags = append(diags, Diagnostic{
 						File:    keymapFile,
@@ -249,6 +267,7 @@ func (e *Engine) LoadTOMLNamed(keymapFile string, keymapBytes []byte, hooksFile 
 						line: blockLine,
 						col:  blockCol,
 					},
+					source: SourceTOML,
 				})
 			}
 		}
@@ -299,15 +318,21 @@ func (e *Engine) LoadTOMLNamed(keymapFile string, keymapBytes []byte, hooksFile 
 					})
 				}
 
-				if h.Filter.Mode != "" && h.Filter.Mode != "*" && !IsValidMode(Mode(h.Filter.Mode)) {
-					line, col := loc.arrayBlockKey("hook", i, "filter", blockLine, blockCol)
-					diags = append(diags, Diagnostic{
-						File:    hooksFile,
-						Line:    line,
-						Column:  col,
-						Code:    "ERR_UNKNOWN_MODE",
-						Message: fmt.Sprintf("unknown filter.mode %q in [[hook]]", h.Filter.Mode),
-					})
+				filter := h.Filter
+				if filter.Mode != "" && filter.Mode != "*" {
+					parsedMode, modeOK := ParseModeAlias(filter.Mode)
+					if !modeOK {
+						line, col := loc.arrayBlockKey("hook", i, "filter", blockLine, blockCol)
+						diags = append(diags, Diagnostic{
+							File:    hooksFile,
+							Line:    line,
+							Column:  col,
+							Code:    "ERR_UNKNOWN_MODE",
+							Message: fmt.Sprintf("unknown filter.mode %q in [[hook]]", h.Filter.Mode),
+						})
+					} else {
+						filter.Mode = string(parsedMode)
+					}
 				}
 
 				if len(h.Pipeline) == 0 {
@@ -335,7 +360,7 @@ func (e *Engine) LoadTOMLNamed(keymapFile string, keymapBytes []byte, hooksFile 
 
 				candHooks = append(candHooks, HookRule{
 					Event:    ev,
-					Filter:   h.Filter,
+					Filter:   filter,
 					Pipeline: clonePipeline(h.Pipeline),
 				})
 			}
@@ -347,7 +372,7 @@ func (e *Engine) LoadTOMLNamed(keymapFile string, keymapBytes []byte, hooksFile 
 	var candActiveTable *bindingTable
 	var candBaseTable *bindingTable
 	if len(diags) == 0 {
-		candBaseTable = buildBaseCanonicalTable(candLeader)
+		candBaseTable = buildBaseCanonicalTable(candPreset, candLeader)
 		candActiveTable = buildBindingTable(candPreset, candLeader, candCustomRules, e.pluginRules)
 		cycleDiags := detectRemapCycles(candActiveTable, keymapFile)
 		if len(cycleDiags) > 0 {
@@ -364,14 +389,13 @@ func (e *Engine) LoadTOMLNamed(keymapFile string, keymapBytes []byte, hooksFile 
 	e.preset = candPreset
 	e.leader = candLeader
 	e.whichKeyDelay = candDelay
+	e.timeoutLen = candTimeoutLen
 	e.matchMode = candMatchMode
 	e.customRules = candCustomRules
 	e.baseTable = candBaseTable
 	e.activeTable = candActiveTable
 	e.hooks = candHooks
-	e.pendingSeq = ""
-	e.pendingCount = 0
-	e.pendingSince = time.Time{}
+	e.clearPendingState()
 	e.SetDiagnostics(nil)
 	return nil, nil
 }
@@ -421,7 +445,8 @@ func cloneRulesWithMeta(src []bindingRuleWithMeta) []bindingRuleWithMeta {
 				Unbind:      item.rule.Unbind,
 				Description: item.rule.Description,
 			},
-			meta: item.meta,
+			meta:   item.meta,
+			source: item.source,
 		}
 	}
 	return out

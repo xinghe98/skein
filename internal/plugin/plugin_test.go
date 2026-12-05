@@ -531,7 +531,12 @@ while true do end
 	}
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 	_, _ = eng.Dispatch(now, "<Space>")
-	if act, ok := eng.Dispatch(now, "a"); !ok || act != "alive.act" {
+	act, ok := eng.Dispatch(now, "a")
+	if act == "" && ok {
+		// <Leader>a is also a prefix of preset <Leader>ay/aa/ad/ap, so timeoutlen disambiguates it.
+		act, _, ok = eng.FlushExpiredPending(now.Add(eng.TimeoutLen()))
+	}
+	if !ok || act != "alive.act" {
 		t.Fatalf("previous keymap lost after timeout rollback: (%q, %v)", act, ok)
 	}
 	if err := eng.EmitHook(vim.HookTurnCompleted, nil); err != nil {
@@ -760,5 +765,298 @@ skein.keymap.set("o", "<C-y>", "alias.hit", { args = { m = "o" } })
 	}
 	if !slices.Equal(hit, []string{"i", "t", "c", "o"}) {
 		t.Fatalf("alias hits = %v, want [i t c o]", hit)
+	}
+}
+
+func TestWorkspaceSnapshotAndRemapCycleDetectionRollback(t *testing.T) {
+	// 1. Without WorkspaceSnapshot callback, skein.state.workspace() returns a read-only empty table {}.
+	emptyHome := t.TempDir()
+	emptyMgr := NewManager(Options{HomeDir: emptyHome})
+	defer emptyMgr.Close()
+
+	writeTestFile(t, filepath.Join(emptyHome, "init.lua"), `
+local ws = skein.state.workspace()
+assert(type(ws) == "table", "workspace() must return a table")
+assert(next(ws) == nil and #ws == 0, "workspace() without callback must be empty")
+local ok = pcall(function() ws.injected = true end)
+assert(not ok, "empty workspace() table must be read-only")
+`)
+	if diags, err := emptyMgr.Reload(); err != nil || len(diags) != 0 {
+		t.Fatalf("empty workspace Reload failed: err=%v diags=%+v", err, diags)
+	}
+
+	// 2. With WorkspaceSnapshot callback, skein.state.workspace() returns live read-only copies,
+	// and remap=true self/mutual cycles emit DiagCodeLuaInvalidAPI while rolling back to the previous VM.
+	home := t.TempDir()
+	reg := vim.NewActionRegistry()
+	var aliveHits int
+	reg.Register("go.ping", "ping", func(map[string]string) error {
+		aliveHits++
+		return nil
+	})
+	eng := vim.NewEngine(reg)
+
+	var wsMu sync.Mutex
+	activeSession := "sess-alpha"
+	composerHasDraft := true
+
+	var lastDiags []config.Diagnostic
+	mgr := NewManager(Options{
+		HomeDir: home,
+		Engine:  eng,
+		WorkspaceSnapshot: func() map[string]any {
+			wsMu.Lock()
+			defer wsMu.Unlock()
+			return map[string]any{
+				"active_session_id":  activeSession,
+				"focused_pane":       "timeline",
+				"open_panes":         []string{"sidebar", "timeline", "diff"},
+				"composer_has_draft": composerHasDraft,
+				"turn_count":         3,
+				"worktree": map[string]any{
+					"branch": "feat/vim",
+					"dirty":  true,
+				},
+			}
+		},
+		OnDiagnostics: func(d []config.Diagnostic) {
+			lastDiags = d
+		},
+	})
+	defer mgr.Close()
+
+	initPath := filepath.Join(home, "init.lua")
+	writeTestFile(t, initPath, `
+local ws = skein.state.workspace()
+assert(ws.active_session_id == "sess-alpha")
+assert(ws.focused_pane == "timeline")
+assert(ws.composer_has_draft == true)
+assert(ws.turn_count == 3)
+assert(#ws.open_panes == 3 and ws.open_panes[3] == "diff")
+assert(ws.worktree.branch == "feat/vim" and ws.worktree.dirty == true)
+
+local okTop = pcall(function() ws.extra = "nope" end)
+assert(not okTop, "top-level workspace snapshot must be read-only")
+local okNested = pcall(function() ws.worktree.extra = "nope" end)
+assert(not okNested, "nested workspace snapshot table must be read-only")
+
+skein.action.register("ws.check", "Check live workspace", function()
+	local cur = skein.state.workspace()
+	skein.kv.set("seen_session", cur.active_session_id .. ":" .. tostring(cur.composer_has_draft))
+end)
+skein.keymap.set("n", "<Leader>w", "ws.check")
+
+-- Valid noremap key swap (remap = false) must NOT be flagged as a cycle
+skein.keymap.set("n", "j", "k", { remap = false })
+skein.keymap.set("n", "k", "j", { remap = false })
+`)
+	if diags, err := mgr.Reload(); err != nil || len(diags) != 0 {
+		t.Fatalf("baseline workspace Reload failed: err=%v diags=%+v", err, diags)
+	}
+
+	// Mutate host state and verify live read via registered Lua action.
+	wsMu.Lock()
+	activeSession = "sess-beta"
+	composerHasDraft = false
+	wsMu.Unlock()
+
+	now := time.Date(2026, 12, 4, 15, 0, 0, 0, time.UTC)
+	_, _ = eng.Dispatch(now, "<Space>")
+	if act, ok := eng.Dispatch(now, "w"); !ok || act != "ws.check" {
+		t.Fatalf("<Leader>w = (%q, %v), want ws.check", act, ok)
+	}
+	mgr.kvMu.RLock()
+	seenSession := mgr.kv["seen_session"]
+	mgr.kvMu.RUnlock()
+	if seenSession != "sess-beta:false" {
+		t.Fatalf("seen_session = %v, want sess-beta:false", seenSession)
+	}
+
+	// 3. Direct self-loop with remap = true must fail with DiagCodeLuaInvalidAPI and roll back atomically.
+	writeTestFile(t, initPath, `
+skein.action.register("poison.self", "Should not commit", function() end)
+skein.keymap.set("n", "Q", "Q", { remap = true })
+`)
+	diags, err := mgr.Reload()
+	if err == nil || len(diags) != 1 || diags[0].Code != DiagCodeLuaInvalidAPI || diags[0].File != initPath || diags[0].Line != 3 {
+		t.Fatalf("self-loop Reload = (diags=%+v, err=%v), want ERR_LUA_INVALID_API at line 3", diags, err)
+	}
+	if len(lastDiags) != 1 || lastDiags[0].Code != DiagCodeLuaInvalidAPI {
+		t.Fatalf("OnDiagnostics = %+v, want ERR_LUA_INVALID_API", lastDiags)
+	}
+	if !reg.Has("ws.check") || reg.Has("poison.self") {
+		t.Fatalf("VM rollback failed on self-loop: ws.check=%v poison.self=%v", reg.Has("ws.check"), reg.Has("poison.self"))
+	}
+
+	// 4. Mutual remap cycle across <Leader> / <Space> expansion must also fail and roll back atomically.
+	writeTestFile(t, initPath, `
+skein.keymap.set("n", "<Leader>x", "W", { remap = true })
+skein.keymap.set("n", "W", "5<Space>x", { remap = true })
+`)
+	diags, err = mgr.Reload()
+	if err == nil || len(diags) != 1 || diags[0].Code != DiagCodeLuaInvalidAPI || diags[0].File != initPath || diags[0].Line != 3 {
+		t.Fatalf("mutual cycle Reload = (diags=%+v, err=%v), want ERR_LUA_INVALID_API at line 3", diags, err)
+	}
+	_, _ = eng.Dispatch(now, "<Space>")
+	if act, ok := eng.Dispatch(now, "w"); !ok || act != "ws.check" {
+		t.Fatalf("baseline keymap lost after mutual cycle rollback: (%q, %v)", act, ok)
+	}
+
+	// 5. Cycle broken before end of reload via keymap.del is accepted cleanly.
+	writeTestFile(t, initPath, `
+skein.keymap.set("n", "Q", "W", { remap = true })
+skein.keymap.set("n", "W", "Q", { remap = true })
+skein.keymap.del("n", "W")
+`)
+	if diags, err := mgr.Reload(); err != nil || len(diags) != 0 {
+		t.Fatalf("cycle broken via keymap.del should succeed: err=%v diags=%+v", err, diags)
+	}
+}
+
+func TestReloadAndClosePreserveOverriddenBuiltinActionSpecs(t *testing.T) {
+	home := t.TempDir()
+	reg := vim.NewActionRegistry()
+
+	var builtinYankHits int
+	var builtinSidebarHits int
+	reg.Register(vim.ActionTimelineYankMsg, "Built-in yank message", func(map[string]string) error {
+		builtinYankHits++
+		return nil
+	})
+	reg.Register(vim.ActionToggleSidebar, "Built-in toggle sidebar", func(map[string]string) error {
+		builtinSidebarHits++
+		return nil
+	})
+	reg.Register("builtin.noop", "Built-in nil handler", nil)
+
+	eng := vim.NewEngine(reg)
+	mgr := NewManager(Options{HomeDir: home, Engine: eng})
+
+	initPath := filepath.Join(home, "init.lua")
+
+	// Reload 1: override built-in timeline.yank_msg & builtin.noop, and add plugin-only custom.alpha.
+	writeTestFile(t, initPath, `
+skein.action.register("timeline.yank_msg", "Lua yank v1", function()
+	skein.kv.set("yank_ver", "v1")
+end)
+skein.action.register("builtin.noop", "Lua noop override", function()
+	skein.kv.set("noop_ver", "lua")
+end)
+skein.action.register("custom.alpha", "Plugin-only alpha", function()
+	skein.kv.set("alpha_ran", true)
+end)
+`)
+	if diags, err := mgr.Reload(); err != nil || len(diags) != 0 {
+		t.Fatalf("Reload 1 failed: err=%v diags=%+v", err, diags)
+	}
+	if got := reg.Description(vim.ActionTimelineYankMsg); got != "Lua yank v1" {
+		t.Fatalf("Reload 1 description = %q, want Lua yank v1", got)
+	}
+	if err := reg.Execute(vim.ActionTimelineYankMsg, nil); err != nil {
+		t.Fatalf("Execute overridden timeline.yank_msg (v1): %v", err)
+	}
+	if builtinYankHits != 0 {
+		t.Fatalf("builtinYankHits after Lua v1 = %d, want 0", builtinYankHits)
+	}
+
+	// Reload 2: still overrides timeline.yank_msg (v2), drops custom.alpha & builtin.noop, adds custom.beta.
+	writeTestFile(t, initPath, `
+skein.action.register("timeline.yank_msg", "Lua yank v2", function()
+	skein.kv.set("yank_ver", "v2")
+end)
+skein.action.register("custom.beta", "Plugin-only beta", function()
+	-- Dynamically override panel.toggle_sidebar at runtime (!vm.loading)
+	skein.action.register("panel.toggle_sidebar", "Lua runtime sidebar", function()
+		skein.kv.set("runtime_sidebar", "lua")
+	end)
+end)
+`)
+	if diags, err := mgr.Reload(); err != nil || len(diags) != 0 {
+		t.Fatalf("Reload 2 failed: err=%v diags=%+v", err, diags)
+	}
+	if reg.Has("custom.alpha") {
+		t.Fatal("expected plugin-only custom.alpha to be unregistered in Reload 2")
+	}
+	if !reg.Has("builtin.noop") || reg.Description("builtin.noop") != "Built-in nil handler" {
+		t.Fatalf("expected builtin.noop restored in Reload 2, has=%v desc=%q", reg.Has("builtin.noop"), reg.Description("builtin.noop"))
+	}
+	if spec, ok := reg.Spec("builtin.noop"); !ok || spec.Handler != nil {
+		t.Fatalf("expected builtin.noop nil Handler restored, ok=%v spec=%+v", ok, spec)
+	}
+	if err := reg.Execute(vim.ActionTimelineYankMsg, nil); err != nil {
+		t.Fatalf("Execute overridden timeline.yank_msg (v2): %v", err)
+	}
+	mgr.kvMu.RLock()
+	yankVer := mgr.kv["yank_ver"]
+	mgr.kvMu.RUnlock()
+	if yankVer != "v2" || builtinYankHits != 0 {
+		t.Fatalf("after Reload 2: yank_ver=%v builtinYankHits=%d", yankVer, builtinYankHits)
+	}
+
+	// Trigger runtime (!vm.loading) override of built-in ui.toggle_sidebar via custom.beta.
+	if err := reg.Execute("custom.beta", nil); err != nil {
+		t.Fatalf("Execute custom.beta: %v", err)
+	}
+	if got := reg.Description(vim.ActionToggleSidebar); got != "Lua runtime sidebar" {
+		t.Fatalf("runtime override description = %q, want Lua runtime sidebar", got)
+	}
+	if err := reg.Execute(vim.ActionToggleSidebar, nil); err != nil {
+		t.Fatalf("Execute runtime overridden ui.toggle_sidebar: %v", err)
+	}
+	if builtinSidebarHits != 0 {
+		t.Fatalf("builtinSidebarHits during runtime override = %d, want 0", builtinSidebarHits)
+	}
+
+	// Reload 3: broken Lua syntax must roll back without losing shadowed original ActionSpecs.
+	writeTestFile(t, initPath, "local broken = (\n")
+	if diags, err := mgr.Reload(); err == nil || len(diags) == 0 {
+		t.Fatalf("expected syntax failure in Reload 3, got diags=%+v err=%v", diags, err)
+	}
+
+	// Reload 4: script no longer overrides timeline.yank_msg or ui.toggle_sidebar; keeps custom.gamma.
+	// Original built-in specs MUST be restored (never deleted!).
+	writeTestFile(t, initPath, `
+skein.action.register("custom.gamma", "Plugin-only gamma", function() end)
+`)
+	if diags, err := mgr.Reload(); err != nil || len(diags) != 0 {
+		t.Fatalf("Reload 4 failed: err=%v diags=%+v", err, diags)
+	}
+	if reg.Has("custom.beta") || !reg.Has("custom.gamma") {
+		t.Fatalf("Reload 4 plugin-only actions mismatch: beta=%v gamma=%v", reg.Has("custom.beta"), reg.Has("custom.gamma"))
+	}
+	if !reg.Has(vim.ActionTimelineYankMsg) || reg.Description(vim.ActionTimelineYankMsg) != "Built-in yank message" {
+		t.Fatalf("timeline.yank_msg was not restored in Reload 4: has=%v desc=%q",
+			reg.Has(vim.ActionTimelineYankMsg), reg.Description(vim.ActionTimelineYankMsg))
+	}
+	if err := reg.Execute(vim.ActionTimelineYankMsg, nil); err != nil || builtinYankHits != 1 {
+		t.Fatalf("restored timeline.yank_msg failed: err=%v builtinYankHits=%d", err, builtinYankHits)
+	}
+	if !reg.Has(vim.ActionToggleSidebar) || reg.Description(vim.ActionToggleSidebar) != "Built-in toggle sidebar" {
+		t.Fatalf("ui.toggle_sidebar was not restored in Reload 4: has=%v desc=%q",
+			reg.Has(vim.ActionToggleSidebar), reg.Description(vim.ActionToggleSidebar))
+	}
+	if err := reg.Execute(vim.ActionToggleSidebar, nil); err != nil || builtinSidebarHits != 1 {
+		t.Fatalf("restored ui.toggle_sidebar failed: err=%v builtinSidebarHits=%d", err, builtinSidebarHits)
+	}
+
+	// Reload 5 + Close(): override timeline.yank_msg again, then Close() must restore built-in and remove custom.gamma.
+	writeTestFile(t, initPath, `
+skein.action.register("timeline.yank_msg", "Lua yank v3", function() end)
+skein.action.register("custom.gamma", "Plugin-only gamma", function() end)
+`)
+	if diags, err := mgr.Reload(); err != nil || len(diags) != 0 {
+		t.Fatalf("Reload 5 failed: err=%v diags=%+v", err, diags)
+	}
+	mgr.Close()
+
+	if reg.Has("custom.gamma") {
+		t.Fatal("expected custom.gamma unregistered after Close()")
+	}
+	if !reg.Has(vim.ActionTimelineYankMsg) || reg.Description(vim.ActionTimelineYankMsg) != "Built-in yank message" {
+		t.Fatalf("timeline.yank_msg not restored on Close(): has=%v desc=%q",
+			reg.Has(vim.ActionTimelineYankMsg), reg.Description(vim.ActionTimelineYankMsg))
+	}
+	if err := reg.Execute(vim.ActionTimelineYankMsg, nil); err != nil || builtinYankHits != 2 {
+		t.Fatalf("restored timeline.yank_msg after Close() failed: err=%v builtinYankHits=%d", err, builtinYankHits)
 	}
 }

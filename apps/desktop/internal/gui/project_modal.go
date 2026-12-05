@@ -74,6 +74,10 @@ func (app *App) openProjectModal(auto bool) {
 		app.projectModalDismissedEmpty = false
 	}
 
+	if !app.settingsOpen {
+		app.capturePrevOverlayContext()
+	}
+
 	// Dismiss transient non-security overlays without breaking Settings if opened from Settings -> Projects.
 	app.cancelWhichKeyTimer()
 	app.forceWhichKey = false
@@ -94,6 +98,7 @@ func (app *App) openProjectModal(auto bool) {
 
 	app.projectModalOpen = true
 	app.openProjModalErr = ""
+	app.openProjFocusPending = true
 	app.openProjTargetHostID = app.defaultProjectTargetHostID()
 	app.vim.SetMode(vim.ModeOverlay)
 	app.vim.SetContext(vim.CtxOverlay)
@@ -114,7 +119,7 @@ func (app *App) closeOpenProjectModal(userDismissed bool) {
 		app.modalRootHandle.Focus()
 		return
 	}
-	app.returnToNormalFocus(vim.CtxChat)
+	app.returnToNormalFocus(app.restoredOverlayContext())
 }
 
 func (app *App) availableProjectHosts() []client.HostState {
@@ -346,7 +351,7 @@ func (app *App) submitOpenProject(rawPath string) {
 	app.projectModalDismissedEmpty = false
 	app.settingsOpen = false
 	app.createNewThread(len(app.projects) - 1)
-	app.returnToNormalFocus(vim.CtxChat)
+	app.returnToNormalFocus(vim.CtxTimeline)
 }
 
 func (app *App) localizeOpenProjectError(err error) string {
@@ -404,7 +409,7 @@ func (app *App) focusProject(pg *projectGroup) {
 			}
 		}
 	}
-	app.returnToNormalFocus(vim.CtxChat)
+	app.returnToNormalFocus(vim.CtxTimeline)
 }
 
 func (app *App) renderOpenProjectModal(c *ui.Context, spec ThemeSpec) {

@@ -68,10 +68,10 @@ func TestIMENormalGateAcrossContextsAndModalCloseRecovery(t *testing.T) {
 	tt := ui.NewTester(app.View, 1380, 860)
 
 	// 1. Verify NORMAL mode disables IME across all 4 workspace contexts.
-	if app.Vim().Context() != vim.CtxChat {
-		t.Fatalf("expected initial CtxChat, got %s", app.Vim().Context())
+	if app.Vim().Context() != vim.CtxTimeline {
+		t.Fatalf("expected initial CtxTimeline, got %s", app.Vim().Context())
 	}
-	assertNormalIMEOff(t, tt, app, "initial-CtxChat")
+	assertNormalIMEOff(t, tt, app, "initial-CtxTimeline")
 
 	tt.Type(" h") // <Space>h -> CtxSidebar
 	if app.Vim().Context() != vim.CtxSidebar {
@@ -265,9 +265,15 @@ func TestIMENormalGateAcrossContextsAndModalCloseRecovery(t *testing.T) {
 	tt.Key(0, ui.KeyEscape)
 	assertNormalIMEOff(t, tt, app, "after-pty-esc-esc")
 
-	tt.Type(" j") // <Space>j -> focus bottom PTY drawer -> ModeTerminal
+	tt.Type(" j") // <Space>j -> step down into Composer NORMAL first
+	if app.Vim().Context() != vim.CtxComposer {
+		t.Fatalf("expected CtxComposer after first <Space>j, got %s", app.Vim().Context())
+	}
+	assertNormalIMEOff(t, tt, app, "after-pane-down-composer")
+
+	tt.Type(" j") // <Space>j -> step down into bottom PTY drawer -> ModeTerminal
 	if app.Vim().Mode() != vim.ModeTerminal {
-		t.Fatalf("expected ModeTerminal after <Space>j, got %s", app.Vim().Mode())
+		t.Fatalf("expected ModeTerminal after second <Space>j, got %s", app.Vim().Mode())
 	}
 	if err := tt.Click("Close terminal drawer"); err != nil {
 		t.Fatalf("click Close terminal drawer: %v", err)
@@ -520,15 +526,21 @@ func TestIMEASCIITriggerGuardAndRestoration(t *testing.T) {
 	}
 	assertNormalIMEOff(t, tt, app, "after-at-token-esc")
 
-	// 5. Re-entering INSERT while draft still ends in @tls.go re-engages guard; submitting via Enter clears draft & restores IME.
+	// 5. Re-entering INSERT while draft still ends in @tls.go re-engages guard; submitting via Enter clears draft & restores IME on next INSERT.
 	tt.Type("i")
 	if !app.Vim().IsASCIIGuardActive() || app.Vim().InputMethodEnabled() {
 		t.Fatalf("expected re-entering INSERT on unclosed @tls.go to guard IME, guard=%v ime=%v",
 			app.Vim().IsASCIIGuardActive(), app.Vim().InputMethodEnabled())
 	}
 	tt.Key(0, ui.KeyEnter)
+	if app.Vim().IsASCIIGuardActive() || app.Vim().TokenPrefix() != "" {
+		t.Fatalf("expected Enter submit to clear token prefix and ASCII guard, guard=%v prefix=%q",
+			app.Vim().IsASCIIGuardActive(), app.Vim().TokenPrefix())
+	}
+	assertNormalIMEOff(t, tt, app, "after-submit-normal")
+	tt.Type("i")
 	if app.Vim().IsASCIIGuardActive() || !app.Vim().InputMethodEnabled() {
-		t.Fatalf("expected Enter submit to clear token prefix and restore IME, guard=%v ime=%v",
+		t.Fatalf("expected re-entering INSERT after submit to restore IME without guard, guard=%v ime=%v",
 			app.Vim().IsASCIIGuardActive(), app.Vim().InputMethodEnabled())
 	}
 	assertOSIMEEnabled(t, tt, "after-submit-clears-guard")

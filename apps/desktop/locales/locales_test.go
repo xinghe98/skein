@@ -79,7 +79,7 @@ func TestGeneratedCatalogSwitching(t *testing.T) {
 	if got := en.RemoteChannelRelayFallback(); !strings.Contains(got, "E2EE") {
 		t.Fatalf("en-US RemoteChannelRelayFallback unexpected: %q", got)
 	}
-	if got := zh.FlashPrompt("ssh", 0); !strings.Contains(got, "0 个匹配") {
+	if got := zh.FlashPrompt("ssh", 0); !strings.Contains(got, "0 处匹配") {
 		t.Fatalf("zh-CN FlashPrompt unexpected: %q", got)
 	}
 	if got := en.FlashPrompt("ssh", 1); !strings.Contains(got, "1 match") {
@@ -87,6 +87,161 @@ func TestGeneratedCatalogSwitching(t *testing.T) {
 	}
 	if got := zh.HeaderOpenEditor("cursor"); !strings.Contains(got, "cursor") {
 		t.Fatalf("zh-CN HeaderOpenEditor unexpected: %q", got)
+	}
+	if got := en.TimelineToastCopiedMsg(1); got != "Copied message (1 char)" {
+		t.Fatalf("en-US TimelineToastCopiedMsg(1) = %q", got)
+	}
+	if got := en.TimelineToastCopiedMsg(128); got != "Copied message (128 chars)" {
+		t.Fatalf("en-US TimelineToastCopiedMsg(128) = %q", got)
+	}
+	if got := zh.TimelineToastCopiedMsg(128); got != "已复制整条消息（128 字符）" {
+		t.Fatalf("zh-CN TimelineToastCopiedMsg = %q", got)
+	}
+	if got := en.TimelineToastCopiedCode(1); got != "Copied code block (1 line)" {
+		t.Fatalf("en-US TimelineToastCopiedCode(1) = %q", got)
+	}
+	if got := en.TimelineToastCopiedCode(12); got != "Copied code block (12 lines)" {
+		t.Fatalf("en-US TimelineToastCopiedCode(12) = %q", got)
+	}
+	if got := zh.TimelineToastCopiedCode(12); got != "已复制代码块（12 行）" {
+		t.Fatalf("zh-CN TimelineToastCopiedCode = %q", got)
+	}
+	if got := en.TimelineToastCopiedSelection(1); got != "Copied selection (1 char)" {
+		t.Fatalf("en-US TimelineToastCopiedSelection(1) = %q", got)
+	}
+	if got := en.TimelineToastCopiedSelection(42); got != "Copied selection (42 chars)" {
+		t.Fatalf("en-US TimelineToastCopiedSelection(42) = %q", got)
+	}
+	if got := zh.TimelineToastCopiedSelection(42); got != "已复制选区内容（42 字符）" {
+		t.Fatalf("zh-CN TimelineToastCopiedSelection = %q", got)
+	}
+	if got := en.TimelineCodeFocusedBadge(1); got != "Code #1 · yc copy" {
+		t.Fatalf("en-US TimelineCodeFocusedBadge(1) = %q", got)
+	}
+	if got := en.TimelineCodeFocusedBadge(3); got != "Code #3 · yc copy" {
+		t.Fatalf("en-US TimelineCodeFocusedBadge(3) = %q", got)
+	}
+	if got := zh.TimelineCodeFocusedBadge(3); got != "代码块 #3 · 按 yc 复制" {
+		t.Fatalf("zh-CN TimelineCodeFocusedBadge = %q", got)
+	}
+	if got := en.TimelineVisualBanner(); got != "VISUAL · y copy · Esc exit" {
+		t.Fatalf("en-US TimelineVisualBanner = %q", got)
+	}
+	if got := zh.TimelineVisualBanner(); got != "VISUAL · 按 y 复制 · Esc 退出" {
+		t.Fatalf("zh-CN TimelineVisualBanner = %q", got)
+	}
+	if got := en.TimelineNoCodeBlock(); got != "No fenced code block found in this thread" {
+		t.Fatalf("en-US TimelineNoCodeBlock = %q", got)
+	}
+	if got := zh.TimelineNoCodeBlock(); got != "当前对话时间线中没有代码块" {
+		t.Fatalf("zh-CN TimelineNoCodeBlock = %q", got)
+	}
+	if got := zh.TimelineSearchPlaceholder(); got != "在对话时间线中搜索…（Enter 确认，Esc 关闭）" {
+		t.Fatalf("zh-CN TimelineSearchPlaceholder = %q", got)
+	}
+	if got := en.TimelineSearchMatches(2, 7); got != "2/7" {
+		t.Fatalf("en-US TimelineSearchMatches = %q", got)
+	}
+	if got := zh.TimelineSearchMatches(2, 7); got != "2/7" {
+		t.Fatalf("zh-CN TimelineSearchMatches = %q", got)
+	}
+	if got := en.ComposerPlaceholderNormal("i", "hjkl"); got != "Click or press i to ask Agent… (NORMAL: hjkl navigate)" {
+		t.Fatalf("en-US ComposerPlaceholderNormal = %q", got)
+	}
+	if got := zh.ComposerPlaceholderNormal("i", "hjkl"); got != "点击或按 i 向 Agent 提问…（NORMAL：hjkl 导航）" {
+		t.Fatalf("zh-CN ComposerPlaceholderNormal = %q", got)
+	}
+	if got := en.ComposerHintModal("k", "i"); got != "NORMAL · ↵ send · k timeline · i edit" {
+		t.Fatalf("en-US ComposerHintModal = %q", got)
+	}
+	if got := zh.ComposerHintModal("k", "i"); got != "NORMAL · ↵ 发送 · k 对话时间线 · i 编辑" {
+		t.Fatalf("zh-CN ComposerHintModal = %q", got)
+	}
+	if got := en.DiffHunkPosition(1, 5); got != "Hunk 1/5" {
+		t.Fatalf("en-US DiffHunkPosition = %q", got)
+	}
+	if got := zh.DiffHunkPosition(1, 5); got != "变更块 1/5" {
+		t.Fatalf("zh-CN DiffHunkPosition = %q", got)
+	}
+	if got := en.ApprovalShortcutHint("<Space>"); got != "Shortcuts: <Space>ay once · <Space>aa session · <Space>ad deny" {
+		t.Fatalf("en-US ApprovalShortcutHint = %q", got)
+	}
+	if got := zh.ApprovalShortcutHint("<Space>"); got != "快捷键：<Space>ay 允许一次 · <Space>aa 本会话 · <Space>ad 拒绝" {
+		t.Fatalf("zh-CN ApprovalShortcutHint = %q", got)
+	}
+	if got := zh.SettingsRowSubmitFocusDesc(); got != "发送消息后自动回到对话时间线，或继续留在输入框内" {
+		t.Fatalf("zh-CN SettingsRowSubmitFocusDesc = %q", got)
+	}
+	if got := zh.SettingsSubmitFocusTimeline(); got != "对话时间线" {
+		t.Fatalf("zh-CN SettingsSubmitFocusTimeline = %q", got)
+	}
+	if got := en.SettingsSecKeymapInspector(); got != "Effective Keybindings" {
+		t.Fatalf("en-US SettingsSecKeymapInspector = %q", got)
+	}
+	if got := zh.SettingsSecKeymapInspector(); got != "当前生效键位速查表" {
+		t.Fatalf("zh-CN SettingsSecKeymapInspector = %q", got)
+	}
+	if got := en.SettingsKeymapSourceTOML(); got != "keymap.toml" || zh.SettingsKeymapSourceTOML() != "keymap.toml" {
+		t.Fatalf("SettingsKeymapSourceTOML unexpected: en=%q zh=%q", en.SettingsKeymapSourceTOML(), zh.SettingsKeymapSourceTOML())
+	}
+
+	// Verify newly added action descriptions, which-key groups, contexts, composer hints, keymap summary, and a11y labels.
+	if got := en.ActionDescNavDown(); got != "Scroll or move down" || zh.ActionDescNavDown() != "向下滚动或移动" {
+		t.Fatalf("ActionDescNavDown unexpected: en=%q zh=%q", en.ActionDescNavDown(), zh.ActionDescNavDown())
+	}
+	if got := en.ActionDescPTYLeave(); got != "Leave terminal back to timeline" || zh.ActionDescPTYLeave() != "退出终端回到对话时间线" {
+		t.Fatalf("ActionDescPTYLeave unexpected: en=%q zh=%q", en.ActionDescPTYLeave(), zh.ActionDescPTYLeave())
+	}
+	if got := en.ActionDescRightTabPlan(); got != "Switch to Plan tab" || zh.ActionDescRightTabPlan() != "切换到计划标签页" {
+		t.Fatalf("ActionDescRightTabPlan unexpected: en=%q zh=%q", en.ActionDescRightTabPlan(), zh.ActionDescRightTabPlan())
+	}
+	if got := en.WhichKeyGroupApproval(); got != "+approval" || zh.WhichKeyGroupApproval() != "+审批" {
+		t.Fatalf("WhichKeyGroupApproval unexpected: en=%q zh=%q", en.WhichKeyGroupApproval(), zh.WhichKeyGroupApproval())
+	}
+	if got := en.WhichKeyGroupFoldView(); got != "+fold/view" || zh.WhichKeyGroupFoldView() != "+折叠/视图" {
+		t.Fatalf("WhichKeyGroupFoldView unexpected: en=%q zh=%q", en.WhichKeyGroupFoldView(), zh.WhichKeyGroupFoldView())
+	}
+	if got := en.CtxNameTimeline(); got != "Timeline" || zh.CtxNameTimeline() != "对话时间线" {
+		t.Fatalf("CtxNameTimeline unexpected: en=%q zh=%q", en.CtxNameTimeline(), zh.CtxNameTimeline())
+	}
+	if got := en.CtxNamePTY(); got != "Terminal" || zh.CtxNamePTY() != "终端" {
+		t.Fatalf("CtxNamePTY unexpected: en=%q zh=%q", en.CtxNamePTY(), zh.CtxNamePTY())
+	}
+	if got := en.ComposerHintVisual(); got != "VISUAL · y copy · d delete · Esc normal" || zh.ComposerHintVisual() != "VISUAL · y 复制 · d 删除 · Esc 普通" {
+		t.Fatalf("ComposerHintVisual unexpected: en=%q zh=%q", en.ComposerHintVisual(), zh.ComposerHintVisual())
+	}
+	if got := en.ComposerHintOpPending("2d"); got != "OP-PENDING (2d) · motion or Esc" {
+		t.Fatalf("en-US ComposerHintOpPending = %q", got)
+	}
+	if got := zh.ComposerHintOpPending("2d"); got != "待命 (2d) · 输入范围或 Esc" {
+		t.Fatalf("zh-CN ComposerHintOpPending = %q", got)
+	}
+	if got := en.ComposerEnterInsertBtn("i"); got != "i Edit" || zh.ComposerEnterInsertBtn("i") != "i 编辑" {
+		t.Fatalf("ComposerEnterInsertBtn unexpected: en=%q zh=%q", en.ComposerEnterInsertBtn("i"), zh.ComposerEnterInsertBtn("i"))
+	}
+	if got := en.SettingsKeymapSearchSummary(1); !strings.HasPrefix(got, "1 active keybinding —") {
+		t.Fatalf("en-US SettingsKeymapSearchSummary(1) = %q", got)
+	}
+	if got := en.SettingsKeymapSearchSummary(94); !strings.HasPrefix(got, "94 active keybindings —") {
+		t.Fatalf("en-US SettingsKeymapSearchSummary(94) = %q", got)
+	}
+	if got := zh.SettingsKeymapSearchSummary(94); !strings.HasPrefix(got, "共 94 条生效键位 —") {
+		t.Fatalf("zh-CN SettingsKeymapSearchSummary(94) = %q", got)
+	}
+	if got := en.SettingsGotoKeymapBtn(); got != "Inspect Keybindings →" || zh.SettingsGotoKeymapBtn() != "查看键位速查表 →" {
+		t.Fatalf("SettingsGotoKeymapBtn unexpected: en=%q zh=%q", en.SettingsGotoKeymapBtn(), zh.SettingsGotoKeymapBtn())
+	}
+	if got := en.TimelineSearchMatchSnippet("foo()"); got != "Match: foo()" || zh.TimelineSearchMatchSnippet("foo()") != "命中：foo()" {
+		t.Fatalf("TimelineSearchMatchSnippet unexpected: en=%q zh=%q", en.TimelineSearchMatchSnippet("foo()"), zh.TimelineSearchMatchSnippet("foo()"))
+	}
+	if got := en.TimelineSearchCloseLabel(); got != "Close timeline search" || zh.TimelineSearchCloseLabel() != "关闭对话时间线搜索" {
+		t.Fatalf("TimelineSearchCloseLabel unexpected: en=%q zh=%q", en.TimelineSearchCloseLabel(), zh.TimelineSearchCloseLabel())
+	}
+	if got := en.DiffHunkPrevLabel(); got != "Previous diff hunk" || zh.DiffHunkPrevLabel() != "上一个变更块" {
+		t.Fatalf("DiffHunkPrevLabel unexpected: en=%q zh=%q", en.DiffHunkPrevLabel(), zh.DiffHunkPrevLabel())
+	}
+	if got := en.DiffHunkNextLabel(); got != "Next diff hunk" || zh.DiffHunkNextLabel() != "下一个变更块" {
+		t.Fatalf("DiffHunkNextLabel unexpected: en=%q zh=%q", en.DiffHunkNextLabel(), zh.DiffHunkNextLabel())
 	}
 }
 

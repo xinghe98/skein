@@ -33,12 +33,14 @@ func BuiltinBaseCanonicalRules() []BindingRule {
 // Colemak-NEUI mirrors xinghe98/neovim_lua:
 //   - n/e/u/i directional motion, E/U fast 5-step vertical motion, N/I line bounds
 //   - k enters INSERT mode (replacing i, since i is right-motion)
-//   - <Space>n/e/u/i focuses panes, tt toggles sidebar, <Space>ot toggles terminal
+//   - <Leader>n/e/u/i and <C-w>n/e/u/i focus panes, tt toggles sidebar, <Leader>ot toggles terminal
 func BuiltinPresetRules(p Preset) []BindingRule {
 	common := []BindingRule{
-		// Composer INSERT mode bindings (never hardcoded in UI widgets)
+		// Composer bindings (never hardcoded in UI widgets)
 		{Mode: ModeInsert, Context: CtxComposer, Sequence: "<Enter>", ActionID: ActionComposerSubmit, Description: "Submit prompt"},
+		{Mode: ModeNormal, Context: CtxComposer, Sequence: "<Enter>", ActionID: ActionComposerSubmit, Description: "Submit prompt"},
 		{Mode: ModeInsert, Context: CtxComposer, Sequence: "<S-Enter>", ActionID: ActionComposerNewline, Description: "Insert newline"},
+		{Mode: ModeInsert, Context: CtxComposer, Sequence: "<C-j>", ActionID: ActionComposerNewline, Description: "Insert newline"},
 		{Mode: ModeInsert, Context: CtxComposer, Sequence: "<Cmd-S-Enter>", ActionID: ActionComposerQueue, Description: "Queue follow-up message"},
 		{Mode: ModeInsert, Context: CtxComposer, Sequence: "<A-Enter>", ActionID: ActionComposerQueue, Description: "Queue follow-up message"},
 		{Mode: ModeInsert, Context: CtxComposer, Sequence: "<Cmd-Enter>", ActionID: ActionComposerSteer, Description: "Steer active turn"},
@@ -46,9 +48,11 @@ func BuiltinPresetRules(p Preset) []BindingRule {
 		{Mode: ModeInsert, Context: CtxGlobal, Sequence: "<C-Space>", ActionID: ActionToggleIME, Description: "Toggle IME"},
 		{Mode: ModeInsert, Context: CtxComposer, Sequence: "<Esc>", ActionID: ActionModeNormal, Description: "Normal mode"},
 		{Mode: ModeInsert, Context: CtxGlobal, Sequence: "<Esc>", ActionID: ActionModeNormal, Description: "Normal mode"},
+		{Mode: ModeInsert, Context: CtxComposer, Sequence: "<C-[>", ActionID: ActionModeNormal, Description: "Normal mode"},
+		{Mode: ModeInsert, Context: CtxGlobal, Sequence: "<C-[>", ActionID: ActionModeNormal, Description: "Normal mode"},
 
 		// Active turn control
-		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Space>tx", ActionID: ActionTurnStop, Description: "Stop active turn"},
+		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Leader>tx", ActionID: ActionTurnStop, Description: "Stop active turn"},
 
 		// Modal exit bindings across transient/selection modes
 		{Mode: ModePicker, Context: CtxSidebar, Sequence: "<Esc>", ActionID: ActionModeNormal, Description: "Normal mode"},
@@ -66,22 +70,63 @@ func BuiltinPresetRules(p Preset) []BindingRule {
 		{Mode: ModeTerminal, Context: CtxPTY, Sequence: "<C-\\><C-n>", ActionID: ActionPTYLeave, Description: "Leave terminal input"},
 		{Mode: ModeTerminal, Context: CtxGlobal, Sequence: "<C-\\><C-n>", ActionID: ActionPTYLeave, Description: "Leave terminal input"},
 
-		// Timeline fold & Flash jump
+		// Timeline fold, scroll, align, message/code navigation, yank, visual, search & insert-entry
 		{Mode: ModeNormal, Context: CtxTimeline, Sequence: "za", ActionID: ActionTimelineToggleFold, Description: "Toggle fold"},
 		{Mode: ModeNormal, Context: CtxChat, Sequence: "za", ActionID: ActionTimelineToggleFold, Description: "Toggle fold"},
 		{Mode: ModeNormal, Context: CtxTimeline, Sequence: "zT", ActionID: ActionTimelineToggleTools, Description: "Toggle tool/worklog fold"},
 		{Mode: ModeNormal, Context: CtxChat, Sequence: "zT", ActionID: ActionTimelineToggleTools, Description: "Toggle tool/worklog fold"},
 		{Mode: ModeNormal, Context: CtxTimeline, Sequence: "<Enter>", ActionID: ActionTimelineToggleFold, Description: "Toggle fold"},
 		{Mode: ModeNormal, Context: CtxChat, Sequence: "<Enter>", ActionID: ActionTimelineToggleFold, Description: "Toggle fold"},
+		{Mode: ModeNormal, Context: CtxTimeline, Sequence: "<C-d>", ActionID: ActionTimelineHalfDown, Description: "Scroll half page down"},
+		{Mode: ModeNormal, Context: CtxTimeline, Sequence: "<C-u>", ActionID: ActionTimelineHalfUp, Description: "Scroll half page up"},
+		{Mode: ModeNormal, Context: CtxTimeline, Sequence: "<C-f>", ActionID: ActionTimelinePageDown, Description: "Scroll page down"},
+		{Mode: ModeNormal, Context: CtxTimeline, Sequence: "<C-b>", ActionID: ActionTimelinePageUp, Description: "Scroll page up"},
+		{Mode: ModeNormal, Context: CtxTimeline, Sequence: "zz", ActionID: ActionTimelineCenter, Description: "Center view"},
+		{Mode: ModeNormal, Context: CtxTimeline, Sequence: "zt", ActionID: ActionTimelineTopAlign, Description: "Align top"},
+		{Mode: ModeNormal, Context: CtxTimeline, Sequence: "zb", ActionID: ActionTimelineBotAlign, Description: "Align bottom"},
+		{Mode: ModeNormal, Context: CtxTimeline, Sequence: "]]", ActionID: ActionTimelineMsgNext, Description: "Next message"},
+		{Mode: ModeNormal, Context: CtxTimeline, Sequence: "[[", ActionID: ActionTimelineMsgPrev, Description: "Previous message"},
+		{Mode: ModeNormal, Context: CtxTimeline, Sequence: "]c", ActionID: ActionTimelineCodeNext, Description: "Next code block"},
+		{Mode: ModeNormal, Context: CtxTimeline, Sequence: "[c", ActionID: ActionTimelineCodePrev, Description: "Previous code block"},
+		{Mode: ModeNormal, Context: CtxTimeline, Sequence: "yy", ActionID: ActionTimelineYankMsg, Description: "Yank message"},
+		{Mode: ModeNormal, Context: CtxTimeline, Sequence: "yc", ActionID: ActionTimelineYankCode, Description: "Yank code block"},
+		{Mode: ModeNormal, Context: CtxTimeline, Sequence: "v", ActionID: ActionTimelineVisualChar, Description: "Visual char selection"},
+		{Mode: ModeNormal, Context: CtxTimeline, Sequence: "V", ActionID: ActionTimelineVisualLine, Description: "Visual line selection"},
+		{Mode: ModeNormal, Context: CtxTimeline, Sequence: "/", ActionID: ActionSearchForward, Description: "Search forward"},
+		{Mode: ModeNormal, Context: CtxTimeline, Sequence: "?", ActionID: ActionSearchBackward, Description: "Search backward"},
+		{Mode: ModeNormal, Context: CtxTimeline, Sequence: "a", ActionID: ActionBufInsertAfter, Description: "Insert after cursor"},
+		{Mode: ModeNormal, Context: CtxTimeline, Sequence: "A", ActionID: ActionBufInsertLineEnd, Description: "Insert at line end"},
+		{Mode: ModeNormal, Context: CtxTimeline, Sequence: "o", ActionID: ActionBufOpenBelow, Description: "Open line below"},
+		{Mode: ModeNormal, Context: CtxTimeline, Sequence: "O", ActionID: ActionBufOpenAbove, Description: "Open line above"},
+
+		// Sidebar NORMAL bindings
+		{Mode: ModeNormal, Context: CtxSidebar, Sequence: "/", ActionID: ActionSidebarSearch, Description: "Search threads"},
+		{Mode: ModeNormal, Context: CtxSidebar, Sequence: "r", ActionID: ActionSidebarRename, Description: "Rename thread"},
+		{Mode: ModeNormal, Context: CtxSidebar, Sequence: "za", ActionID: ActionSidebarToggleFold, Description: "Toggle fold"},
+		{Mode: ModeNormal, Context: CtxSidebar, Sequence: "<Enter>", ActionID: ActionPaneTimeline, Description: "Focus timeline"},
+
+		// Right panel / Diff NORMAL bindings
+		{Mode: ModeNormal, Context: CtxDiff, Sequence: "[t", ActionID: ActionRightTabPrev, Description: "Previous right tab"},
+		{Mode: ModeNormal, Context: CtxDiff, Sequence: "]t", ActionID: ActionRightTabNext, Description: "Next right tab"},
+		{Mode: ModeNormal, Context: CtxDiff, Sequence: "]c", ActionID: ActionDiffHunkNext, Description: "Next diff hunk"},
+		{Mode: ModeNormal, Context: CtxDiff, Sequence: "[c", ActionID: ActionDiffHunkPrev, Description: "Previous diff hunk"},
+		{Mode: ModeNormal, Context: CtxDiff, Sequence: "]f", ActionID: ActionDiffFileNext, Description: "Next diff file"},
+		{Mode: ModeNormal, Context: CtxDiff, Sequence: "[f", ActionID: ActionDiffFilePrev, Description: "Previous diff file"},
+		{Mode: ModeNormal, Context: CtxDiff, Sequence: "ga", ActionID: ActionDiffApplyHunk, Description: "Apply diff hunk"},
+		{Mode: ModeNormal, Context: CtxDiff, Sequence: "gr", ActionID: ActionDiffRevertHunk, Description: "Revert diff hunk"},
+		{Mode: ModeNormal, Context: CtxDiff, Sequence: "gn", ActionID: ActionDiffAddNote, Description: "Add diff note"},
+		{Mode: ModeNormal, Context: CtxDiff, Sequence: "gS", ActionID: ActionDiffSendAllNotes, Description: "Send all diff notes"},
+
+		// Flash jump
 		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "s", ActionID: ActionFlashStart, Description: "Flash jump"},
 
 		// Attention triage, diff ordering, session handoff, and editable plan mode
 		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "]a", ActionID: ActionJumpNextNeedsYou, Description: "Jump to next thread needing attention"},
-		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Space>sv", ActionID: ActionSidebarCycleView, Description: "Cycle sidebar attention/project view"},
+		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Leader>sv", ActionID: ActionSidebarCycleView, Description: "Cycle sidebar attention/project view"},
 		{Mode: ModeNormal, Context: CtxDiff, Sequence: "go", ActionID: ActionDiffToggleOrder, Description: "Toggle smart/alphabetical diff order"},
-		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Space>do", ActionID: ActionDiffToggleOrder, Description: "Toggle smart/alphabetical diff order"},
-		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Space>sh", ActionID: ActionSessionHandoff, Description: "Goal-directed session handoff"},
-		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Space>pe", ActionID: ActionPlanEditToggle, Description: "Toggle editable plan mode"},
+		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Leader>do", ActionID: ActionDiffToggleOrder, Description: "Toggle smart/alphabetical diff order"},
+		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Leader>sh", ActionID: ActionSessionHandoff, Description: "Goal-directed session handoff"},
+		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Leader>pe", ActionID: ActionPlanEditToggle, Description: "Toggle editable plan mode"},
 
 		// Canonical line, document, and command motions across NORMAL / VISUAL / OP-PENDING
 		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "0", ActionID: ActionNavLineStart, Description: "Start of line"},
@@ -98,15 +143,25 @@ func BuiltinPresetRules(p Preset) []BindingRule {
 		{Mode: ModeOpPending, Context: CtxGlobal, Sequence: "G", ActionID: ActionNavBottom, Description: "Go to bottom"},
 		{Mode: ModeNormal, Context: CtxGlobal, Sequence: ":", ActionID: ActionCommandOpen, Description: "Command line"},
 
-		// Approval quick decisions in NORMAL mode
-		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "y", ActionID: ActionApprovalOnce, Description: "Approve once"},
-		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "a", ActionID: ActionApprovalSession, Description: "Approve for session"},
-		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "d", ActionID: ActionApprovalDeny, Description: "Deny request"},
+		// Approval decisions: <Leader>a* globally, single-key y/a/d only in CtxApproval
+		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Leader>ay", ActionID: ActionApprovalOnce, Description: "Approve once"},
+		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Leader>aa", ActionID: ActionApprovalSession, Description: "Approve for session"},
+		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Leader>ad", ActionID: ActionApprovalDeny, Description: "Deny request"},
+		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Leader>ap", ActionID: ActionApprovalFocus, Description: "Focus approval"},
+		{Mode: ModeNormal, Context: CtxApproval, Sequence: "y", ActionID: ActionApprovalOnce, Description: "Approve once"},
+		{Mode: ModeNormal, Context: CtxApproval, Sequence: "a", ActionID: ActionApprovalSession, Description: "Approve for session"},
+		{Mode: ModeNormal, Context: CtxApproval, Sequence: "d", ActionID: ActionApprovalDeny, Description: "Deny request"},
+
+		// Window cycle & previous pane (<C-w>w / <C-w>p) in global and composer NORMAL
+		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<C-w>w", ActionID: ActionPaneCycle, Description: "Cycle focus pane"},
+		{Mode: ModeNormal, Context: CtxComposer, Sequence: "<C-w>w", ActionID: ActionPaneCycle, Description: "Cycle focus pane"},
+		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<C-w>p", ActionID: ActionPanePrev, Description: "Focus previous pane"},
+		{Mode: ModeNormal, Context: CtxComposer, Sequence: "<C-w>p", ActionID: ActionPanePrev, Description: "Focus previous pane"},
 
 		// Panel & drawer toggles
 		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "tt", ActionID: ActionToggleSidebar, Description: "Toggle sidebar"},
-		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Space>ot", ActionID: ActionToggleTerminal, Description: "Toggle terminal"},
-		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Space>gd", ActionID: ActionToggleRightPanel, Description: "Toggle right panel"},
+		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Leader>ot", ActionID: ActionToggleTerminal, Description: "Toggle terminal"},
+		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Leader>gd", ActionID: ActionToggleRightPanel, Description: "Toggle right panel"},
 		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Cmd-b>", ActionID: ActionToggleSidebar, Description: "Toggle sidebar"},
 		{Mode: ModeInsert, Context: CtxGlobal, Sequence: "<Cmd-b>", ActionID: ActionToggleSidebar, Description: "Toggle sidebar"},
 		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Cmd-j>", ActionID: ActionToggleTerminal, Description: "Toggle terminal"},
@@ -130,6 +185,10 @@ func BuiltinPresetRules(p Preset) []BindingRule {
 	if p == PresetColemakNEUI {
 		colemak := []BindingRule{
 			{Mode: ModeNormal, Context: CtxGlobal, Sequence: "k", ActionID: ActionModeInsert, Description: "Insert mode"},
+			{Mode: ModeNormal, Context: CtxTimeline, Sequence: "K", ActionID: ActionBufInsertLineStart, Description: "Insert at line start"},
+			{Mode: ModeNormal, Context: CtxTimeline, Sequence: "=", ActionID: ActionSearchNext, Description: "Next search match"},
+			{Mode: ModeNormal, Context: CtxTimeline, Sequence: "<C-g>", ActionID: ActionSearchNext, Description: "Next search match"},
+			{Mode: ModeNormal, Context: CtxTimeline, Sequence: "<C-t>", ActionID: ActionSearchPrev, Description: "Previous search match"},
 			{Mode: ModeNormal, Context: CtxGlobal, Sequence: "n", ActionID: ActionNavLeft, Description: "Navigate left"},
 			{Mode: ModeNormal, Context: CtxGlobal, Sequence: "e", ActionID: ActionNavDown, Description: "Navigate down"},
 			{Mode: ModeNormal, Context: CtxGlobal, Sequence: "u", ActionID: ActionNavUp, Description: "Navigate up"},
@@ -147,16 +206,31 @@ func BuiltinPresetRules(p Preset) []BindingRule {
 			{Mode: ModeNormal, Context: CtxGlobal, Sequence: "N", RHS: "0", Description: "Start of line"},
 			{Mode: ModeNormal, Context: CtxGlobal, Sequence: "I", RHS: "$", Description: "End of line"},
 			{Mode: ModeNormal, Context: CtxGlobal, Sequence: ";", RHS: ":", Description: "Command line"},
-			{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Space>n", ActionID: ActionPaneLeft, Description: "Focus left pane"},
-			{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Space>e", ActionID: ActionPaneDown, Description: "Focus down pane"},
-			{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Space>u", ActionID: ActionPaneUp, Description: "Focus up pane"},
-			{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Space>i", ActionID: ActionPaneRight, Description: "Focus right pane"},
+			{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Leader>n", ActionID: ActionPaneLeft, Description: "Focus left pane"},
+			{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Leader>e", ActionID: ActionPaneDown, Description: "Focus down pane"},
+			{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Leader>u", ActionID: ActionPaneUp, Description: "Focus up pane"},
+			{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Leader>i", ActionID: ActionPaneRight, Description: "Focus right pane"},
+			{Mode: ModeNormal, Context: CtxComposer, Sequence: "<Leader>n", ActionID: ActionPaneLeft, Description: "Focus left pane"},
+			{Mode: ModeNormal, Context: CtxComposer, Sequence: "<Leader>e", ActionID: ActionPaneDown, Description: "Focus down pane"},
+			{Mode: ModeNormal, Context: CtxComposer, Sequence: "<Leader>u", ActionID: ActionPaneUp, Description: "Focus up pane"},
+			{Mode: ModeNormal, Context: CtxComposer, Sequence: "<Leader>i", ActionID: ActionPaneRight, Description: "Focus right pane"},
+			{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<C-w>n", ActionID: ActionPaneLeft, Description: "Focus left pane"},
+			{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<C-w>e", ActionID: ActionPaneDown, Description: "Focus down pane"},
+			{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<C-w>u", ActionID: ActionPaneUp, Description: "Focus up pane"},
+			{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<C-w>i", ActionID: ActionPaneRight, Description: "Focus right pane"},
+			{Mode: ModeNormal, Context: CtxComposer, Sequence: "<C-w>n", ActionID: ActionPaneLeft, Description: "Focus left pane"},
+			{Mode: ModeNormal, Context: CtxComposer, Sequence: "<C-w>e", ActionID: ActionPaneDown, Description: "Focus down pane"},
+			{Mode: ModeNormal, Context: CtxComposer, Sequence: "<C-w>u", ActionID: ActionPaneUp, Description: "Focus up pane"},
+			{Mode: ModeNormal, Context: CtxComposer, Sequence: "<C-w>i", ActionID: ActionPaneRight, Description: "Focus right pane"},
 		}
 		return append(common, colemak...)
 	}
 
 	qwerty := []BindingRule{
 		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "i", ActionID: ActionModeInsert, Description: "Insert mode"},
+		{Mode: ModeNormal, Context: CtxTimeline, Sequence: "I", ActionID: ActionBufInsertLineStart, Description: "Insert at line start"},
+		{Mode: ModeNormal, Context: CtxTimeline, Sequence: "n", ActionID: ActionSearchNext, Description: "Next search match"},
+		{Mode: ModeNormal, Context: CtxTimeline, Sequence: "N", ActionID: ActionSearchPrev, Description: "Previous search match"},
 		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "h", ActionID: ActionNavLeft, Description: "Navigate left"},
 		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "j", ActionID: ActionNavDown, Description: "Navigate down"},
 		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "k", ActionID: ActionNavUp, Description: "Navigate up"},
@@ -171,10 +245,22 @@ func BuiltinPresetRules(p Preset) []BindingRule {
 		{Mode: ModeOpPending, Context: CtxGlobal, Sequence: "l", ActionID: ActionNavRight, Description: "Navigate right"},
 		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "J", ActionID: ActionNavDownFast, Description: "Fast down"},
 		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "K", ActionID: ActionNavUpFast, Description: "Fast up"},
-		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Space>h", ActionID: ActionPaneLeft, Description: "Focus left pane"},
-		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Space>j", ActionID: ActionPaneDown, Description: "Focus down pane"},
-		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Space>k", ActionID: ActionPaneUp, Description: "Focus up pane"},
-		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Space>l", ActionID: ActionPaneRight, Description: "Focus right pane"},
+		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Leader>h", ActionID: ActionPaneLeft, Description: "Focus left pane"},
+		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Leader>j", ActionID: ActionPaneDown, Description: "Focus down pane"},
+		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Leader>k", ActionID: ActionPaneUp, Description: "Focus up pane"},
+		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Leader>l", ActionID: ActionPaneRight, Description: "Focus right pane"},
+		{Mode: ModeNormal, Context: CtxComposer, Sequence: "<Leader>h", ActionID: ActionPaneLeft, Description: "Focus left pane"},
+		{Mode: ModeNormal, Context: CtxComposer, Sequence: "<Leader>j", ActionID: ActionPaneDown, Description: "Focus down pane"},
+		{Mode: ModeNormal, Context: CtxComposer, Sequence: "<Leader>k", ActionID: ActionPaneUp, Description: "Focus up pane"},
+		{Mode: ModeNormal, Context: CtxComposer, Sequence: "<Leader>l", ActionID: ActionPaneRight, Description: "Focus right pane"},
+		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<C-w>h", ActionID: ActionPaneLeft, Description: "Focus left pane"},
+		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<C-w>j", ActionID: ActionPaneDown, Description: "Focus down pane"},
+		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<C-w>k", ActionID: ActionPaneUp, Description: "Focus up pane"},
+		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<C-w>l", ActionID: ActionPaneRight, Description: "Focus right pane"},
+		{Mode: ModeNormal, Context: CtxComposer, Sequence: "<C-w>h", ActionID: ActionPaneLeft, Description: "Focus left pane"},
+		{Mode: ModeNormal, Context: CtxComposer, Sequence: "<C-w>j", ActionID: ActionPaneDown, Description: "Focus down pane"},
+		{Mode: ModeNormal, Context: CtxComposer, Sequence: "<C-w>k", ActionID: ActionPaneUp, Description: "Focus up pane"},
+		{Mode: ModeNormal, Context: CtxComposer, Sequence: "<C-w>l", ActionID: ActionPaneRight, Description: "Focus right pane"},
 	}
 	return append(common, qwerty...)
 }

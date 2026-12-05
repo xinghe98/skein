@@ -1353,7 +1353,7 @@ func TestThemesCraftSettingsPersistenceSoundAndCopyAuditBilingual(t *testing.T) 
 		`language = "en-US"`,
 		`theme = "T3 Dark"`,
 		`preset = "qwerty-hjkl"`,
-		`custom_preserve = "keep-me"`,
+		`editor = "hx"`,
 		"",
 		"[layout]",
 		"inset_cards = true",
@@ -1574,7 +1574,7 @@ func TestThemesCraftSettingsPersistenceSoundAndCopyAuditBilingual(t *testing.T) 
 	disk := string(diskBytes)
 	for _, want := range []string{
 		"# 保留用户自定义注释",
-		`custom_preserve = "keep-me"`,
+		`editor = "hx"`,
 		"[daemon]",
 		`loopback_listen = "127.0.0.1:49281"`,
 		"[harnesses.codex]",

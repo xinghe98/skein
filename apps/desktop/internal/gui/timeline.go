@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
@@ -28,7 +29,9 @@ func (app *App) renderChatHeader(c *ui.Context, spec ThemeSpec) {
 
 	borderW := float32(1)
 	borderCol := spec.Tokens.HairlineBorder
-	if !app.insetCards && app.vim.Mode() == vim.ModeNormal && (app.vim.Context() == vim.CtxChat || app.vim.Context() == vim.CtxTimeline) {
+	if !app.insetCards &&
+		(app.vim.Mode() == vim.ModeNormal || app.vim.Mode() == vim.ModeVisual || app.vim.Mode() == vim.ModeOpPending) &&
+		(app.vim.Context() == vim.CtxChat || app.vim.Context() == vim.CtxTimeline) {
 		borderW = BorderEmphasisWidth(spec.Dark, true)
 		borderCol = spec.Tokens.ActiveBorder
 	}
@@ -75,7 +78,15 @@ func (app *App) renderChatHeader(c *ui.Context, spec ThemeSpec) {
 					if titleEl.Changed() {
 						app.renameActiveSession(th)
 					}
-					if titleEl.FocusWithin() || app.titleWrapHandle.FocusWithin(c) {
+					if app.renameFocusPending {
+						app.renameFocusPending = false
+						app.titleEditActive = true
+						app.titleEditOrig = th.Title
+						app.vim.SetMode(vim.ModeInsert)
+						app.vim.SetContext(vim.CtxChat)
+						titleEl.Focus()
+						app.titleWrapHandle.Focus(c)
+					} else if titleEl.FocusWithin() || app.titleWrapHandle.FocusWithin(c) {
 						if !app.titleEditActive {
 							app.titleEditActive = true
 							app.titleEditOrig = th.Title
@@ -86,7 +97,7 @@ func (app *App) renderChatHeader(c *ui.Context, spec ThemeSpec) {
 						app.titleEditActive = false
 						app.renameActiveSession(th)
 						if app.vim.Mode() == vim.ModeInsert && !app.composerHandle.Focused(c) {
-							app.returnToNormalFocus(vim.CtxChat)
+							app.returnToNormalFocus(vim.CtxTimeline)
 						}
 					}
 					if !narrowCenter {
@@ -422,8 +433,13 @@ func (app *App) renderChatPane(c *ui.Context, spec ThemeSpec) {
 		if th != nil {
 			msgs = th.Messages
 		}
+		if app.timelineVisualMsgIdx >= len(msgs) {
+			app.timelineVisualMsgIdx = -1
+			app.timelineVisualCtrl = nil
+		}
+		userScrolledUp := app.timelineScroll.MaxY > 0 && app.timelineScroll.Y < app.timelineScroll.MaxY-24
 		app.timelineList.Key = func(i int) any { return msgs[i].ID }
-		app.timelineList.FollowEnd = true
+		app.timelineList.FollowEnd = !userScrolledUp && app.timelineVisualMsgIdx < 0
 		app.timelineList.FollowAnimation = &ui.Smooth
 
 		ui.Row(c).Grow(1).FillWidth().Children(func() {
@@ -497,24 +513,58 @@ func (app *App) renderChatPane(c *ui.Context, spec ThemeSpec) {
 
 			listEl := ui.List(c.Key("messages-timeline"), &app.timelineList, len(msgs), func(i int) {
 				app.renderTimelineMessage(c, spec, th, i, msgs[i])
-			}).Role(ui.RoleLog).Grow(1).FillHeight().Padding(18, 24).Gap(Space4).Children(func() {
+			}).TrackScroll(&app.timelineScroll).Role(ui.RoleLog).Grow(1).FillHeight().Padding(18, 24).Gap(Space4).Children(func() {
 				if len(msgs) == 0 {
 					ui.Text(c, m.TimelineEmptyHint(app.vim.InsertHintKey())).
 						TextColor(t.TextMuted).
 						Margin(ui.Auto)
 				}
 			})
-			if listEl.PressedInside() && (app.vim.Mode() == vim.ModeTerminal || app.vim.Mode() == vim.ModePicker || app.vim.Mode() == vim.ModeDiffNote || app.vim.Mode() == vim.ModeCommand || (app.vim.Mode() == vim.ModeInsert && app.vim.Context() == vim.CtxOverlay)) {
-				app.commandOpen = false
-				app.commandWasFocused = false
-				app.returnToNormalFocus(vim.CtxTimeline)
+			if app.syncFocusToViewport && len(msgs) > 0 {
+				if first, last := app.timelineList.Visible(); last >= first && first >= 0 && last < len(msgs) {
+					if app.focusedMsgIdx < first {
+						app.focusedMsgIdx = first
+					}
+					if app.focusedMsgIdx > last {
+						app.focusedMsgIdx = last
+					}
+					app.syncFocusToViewport = false
+				}
+			}
+			if listEl.PressedInside() && app.timelineVisualMsgIdx < 0 &&
+				(app.vim.Mode() == vim.ModeTerminal ||
+					app.vim.Mode() == vim.ModePicker ||
+					app.vim.Mode() == vim.ModeDiffNote ||
+					app.vim.Mode() == vim.ModeCommand ||
+					(app.vim.Context() == vim.CtxComposer && app.vim.Mode() == vim.ModeInsert) ||
+					(app.vim.Context() == vim.CtxOverlay && app.vim.Mode() == vim.ModeInsert)) {
+				if app.timelineSearchOpen {
+					app.closeTimelineSearch(true)
+				} else {
+					app.commandOpen = false
+					app.commandWasFocused = false
+					app.returnToNormalFocus(vim.CtxTimeline)
+				}
 			}
 		})
 
 		// Centered floating Composer dock with telescoping step-narrower trays above
 		const composerMaxW float32 = 780
-		ui.Row(c).FillWidth().Padding(0, 20, SpaceSnug, 20).Justify(ui.Center).Children(func() {
-			ui.Column(c).Grow(1).MaxWidth(composerMaxW).AlignItems(ui.Center).Gap(SpaceTight).Children(func() {
+		_, dockWinH := c.Size()
+		compactDock := dockWinH > 0 && dockWinH < 620
+		dockPadH := float32(20)
+		dockPadBottom := SpaceSnug
+		dockGap := SpaceTight
+		if compactDock {
+			dockPadH = 10
+			dockPadBottom = Space1
+			dockGap = Space1
+		}
+		ui.Row(c).FillWidth().Padding(0, dockPadH, dockPadBottom, dockPadH).Justify(ui.Center).Children(func() {
+			ui.Column(c).Grow(1).MaxWidth(composerMaxW).AlignItems(ui.Center).Gap(dockGap).Children(func() {
+				if app.timelineSearchOpen || app.timelineSearchConfirmed != "" {
+					app.renderTimelineSearchBar(c, spec)
+				}
 				if len(app.planSteps) > 0 {
 					app.renderPlanTray(c, spec, th, ControlTrayWidth(composerMaxW, 2))
 				}
@@ -534,80 +584,228 @@ func (app *App) renderChatPane(c *ui.Context, spec ThemeSpec) {
 	})
 }
 
+func (app *App) renderTimelineSearchBar(c *ui.Context, spec ThemeSpec) {
+	t := c.Theme()
+	m := app.msgs()
+	prefix := "/"
+	if app.timelineSearchBackward {
+		prefix = "?"
+	}
+
+	activeQuery := app.activeTimelineSearchQuery()
+	matches := app.timelineSearchMatches(activeQuery)
+
+	borderCol := t.Border
+	if app.timelineSearchOpen {
+		borderCol = spec.StatusCommand
+	}
+
+	ui.Row(c.Key("timeline-search-bar")).
+		Role(ui.RoleSearch).
+		FillWidth().
+		Padding(6, 12).
+		Gap(8).
+		AlignItems(ui.Center).
+		Background(spec.ComposerBg).
+		Border(1, borderCol).
+		Radius(8).
+		Children(func() {
+			ui.Text(c, prefix).
+				FontSize(13).
+				Bold().
+				TextColor(spec.StatusCommand)
+
+			if app.timelineSearchOpen {
+				inp := ui.TextInput(c.Key("timeline-search-input"), &app.timelineSearchQuery).
+					Bind(&app.timelineSearchHandle).
+					Placeholder(m.TimelineSearchPlaceholder()).
+					Label(m.TimelineSearchPlaceholder()).
+					Grow(1).
+					OnTextKey(func(k ui.TextKey) bool {
+						if k.Key == ui.KeyEscape && k.Mods == 0 {
+							app.closeTimelineSearch(false)
+							return true
+						}
+						if k.Key == ui.KeyEnter && k.Mods == 0 {
+							app.timelineSearchQuery = k.Text()
+							app.closeTimelineSearch(true)
+							return true
+						}
+						return false
+					})
+				if inp.Changed() {
+					app.updateTimelineSearchLive()
+					matches = app.timelineSearchMatches(app.timelineSearchQuery)
+				}
+				if app.timelineSearchFocusPending {
+					app.timelineSearchFocusPending = false
+					app.timelineSearchHandle.Focus(c)
+				} else {
+					focused := app.timelineSearchHandle.Focused(c)
+					if app.timelineSearchWasFocused && !focused && app.timelineSearchOpen {
+						app.closeTimelineSearch(true)
+						return
+					}
+					if focused {
+						app.timelineSearchWasFocused = true
+					}
+				}
+			} else {
+				ui.Text(c, app.timelineSearchConfirmed).
+					FontSize(12).
+					SingleLine().
+					TruncateMiddle().
+					MinWidth(0).
+					TextColor(t.Text).
+					Grow(1)
+			}
+
+			if strings.TrimSpace(activeQuery) != "" {
+				if len(matches) > 0 {
+					cur := max(0, min(app.timelineSearchMatchIdx, len(matches)-1)) + 1
+					ui.Text(c, m.TimelineSearchMatches(cur, len(matches))).
+						Key("timeline-search-count").
+						Role(ui.RoleStatus).
+						FontSize(11).
+						Bold().
+						SingleLine().
+						TextColor(t.Accent).
+						Background(t.Accent.Alpha(0.14)).
+						Padding(2, 6).
+						Radius(4)
+				} else {
+					ui.Text(c, m.TimelineSearchNoMatch()).
+						Key("timeline-search-nomatch").
+						Role(ui.RoleStatus).
+						FontSize(11).
+						Bold().
+						SingleLine().
+						TextColor(spec.BadgeDeletion)
+				}
+			}
+
+			if ui.Button(c.Key("btn-timeline-search-close"), "✕").
+				Label(m.TimelineSearchCloseLabel()).
+				KeepFocus().
+				Padding(2, 6).
+				Clicked() {
+				app.closeTimelineSearch(false)
+			}
+		})
+}
+
 func (app *App) renderTimelineMessage(c *ui.Context, spec ThemeSpec, th *threadItem, msgIdx int, msg *timelineMessage) {
 	t := c.Theme()
 	m := app.msgs()
 
-	isFocusedCard := app.vim.Mode() == vim.ModeNormal && app.vim.Context() == vim.CtxTimeline && msgIdx == app.focusedMsgIdx
+	isVisualCard := msgIdx == app.timelineVisualMsgIdx && app.timelineVisualCtrl != nil
+	isFocusedCard := isVisualCard ||
+		((app.vim.Mode() == vim.ModeNormal || app.vim.Mode() == vim.ModeVisual || app.vim.Mode() == vim.ModeOpPending) &&
+			(app.vim.Context() == vim.CtxTimeline || app.vim.Context() == vim.CtxChat) &&
+			msgIdx == app.focusedMsgIdx)
+
+	hasFocusedCode := false
+	if app.focusedCodeMsgIdx == msgIdx && app.focusedCodeIdx >= 0 {
+		blocks := extractFencedCodeBlocks(msg.Content)
+		hasFocusedCode = app.focusedCodeIdx < len(blocks)
+	}
+
 	ui.Row(c).FillWidth().Justify(ui.Center).Children(func() {
-		col := ui.Column(c).Grow(1).MaxWidth(760).Gap(8)
+		borderCol := spec.Transparent
 		if isFocusedCard {
-			col.Padding(0, 0, 0, 8).BorderWidth(0, 0, 0, 2).BorderColor(t.Accent)
+			borderCol = t.Accent
+			if isVisualCard {
+				borderCol = spec.StatusVisual
+			}
 		}
+		col := ui.Column(c).
+			Grow(1).
+			MaxWidth(760).
+			Gap(8).
+			Padding(0, 0, 0, 8).
+			BorderWidth(0, 0, 0, 2).
+			BorderColor(borderCol)
 		col.Children(func() {
 			if msg.Role == protocol.RoleUser {
 				ui.Row(c).FillWidth().Children(func() {
 					ui.Spacer(c)
 					bubbleBorder := t.Border
-					if msg.DeliveryFailed {
+					if isVisualCard {
+						bubbleBorder = spec.StatusVisual
+					} else if msg.DeliveryFailed {
 						bubbleBorder = spec.BadgeDeletion
+					} else if isFocusedCard {
+						bubbleBorder = t.Accent
 					}
-					ui.Column(c).
-						MaxWidth(560).
+					bubbleCol := ui.Column(c).
 						Padding(10, 14).
 						Gap(6).
 						Radius(14).
 						Background(t.Surface).
-						Border(1, bubbleBorder).
-						Children(func() {
-							if msg.Steered {
-								ui.Text(c, m.ComposerSteeredBadge()).
-									FontSize(10).
-									Bold().
-									TextColor(t.Accent)
-							}
-							if len(msg.Attachments) > 0 {
-								ui.Row(c).Gap(6).Wrap().Children(func() {
-									for _, att := range msg.Attachments {
-										ui.Text(c, att).
-											FontSize(11).
-											TextColor(t.Accent).
-											Background(t.Accent.Alpha(0.14)).
-											Padding(2, 6).
-											Radius(4)
-									}
-								})
+						Border(1, bubbleBorder)
+					if isVisualCard {
+						bubbleCol.FillWidth()
+					} else {
+						bubbleCol.MaxWidth(560)
+					}
+					bubbleCol.Children(func() {
+						if msg.Steered {
+							ui.Text(c, m.ComposerSteeredBadge()).
+								FontSize(10).
+								Bold().
+								TextColor(t.Accent)
+						}
+						if len(msg.Attachments) > 0 {
+							ui.Row(c).Gap(6).Wrap().Children(func() {
+								for _, att := range msg.Attachments {
+									ui.Text(c, att).
+										FontSize(11).
+										TextColor(t.Accent).
+										Background(t.Accent.Alpha(0.14)).
+										Padding(2, 6).
+										Radius(4)
+								}
+							})
+						}
+						if isVisualCard {
+							app.renderTimelineVisualCardBody(c, spec, msg)
+						} else {
+							if hasFocusedCode {
+								app.renderTimelineCodeFocusedPill(c, msg.ID)
 							}
 							if !app.renderFlashHighlightedRich(c, spec, fmt.Sprintf("msg:%d", msgIdx), msg.Content, t.Text) {
-								ui.Text(c, msg.Content).Selectable()
-							}
-							if msg.IsOptimistic {
-								if msg.DeliveryFailed {
-									ui.Row(c).Role(ui.RoleAlert).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
-										if ui.Button(c.Key("btn-retry-"+msg.ClientMsgID), m.OptimisticDeliveryFailed()).
-											KeepFocus().
-											TextColor(spec.BadgeDeletion).
-											Padding(2, 8).
-											Clicked() {
-											app.retryOptimisticMessage(msg.ClientMsgID)
-										}
-										if ui.Button(c.Key("btn-dismiss-"+msg.ClientMsgID), m.OptimisticDismiss()).
-											KeepFocus().
-											Padding(2, 8).
-											Clicked() {
-											app.dismissOptimisticMessage(msg.ClientMsgID)
-										}
-									})
-								} else {
-									ui.Text(c, m.OptimisticPending()).Role(ui.RoleStatus).FontSize(11).TextColor(t.TextMuted)
+								if q := app.activeTimelineSearchQuery(); q == "" || !renderSearchHighlightedRich(c, spec, msg.Content, q, t.Text) {
+									ui.Text(c, msg.Content).Selectable()
 								}
 							}
-						})
+						}
+						if msg.IsOptimistic {
+							if msg.DeliveryFailed {
+								ui.Row(c).Role(ui.RoleAlert).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
+									if ui.Button(c.Key("btn-retry-"+msg.ClientMsgID), m.OptimisticDeliveryFailed()).
+										KeepFocus().
+										TextColor(spec.BadgeDeletion).
+										Padding(2, 8).
+										Clicked() {
+										app.retryOptimisticMessage(msg.ClientMsgID)
+									}
+									if ui.Button(c.Key("btn-dismiss-"+msg.ClientMsgID), m.OptimisticDismiss()).
+										KeepFocus().
+										Padding(2, 8).
+										Clicked() {
+										app.dismissOptimisticMessage(msg.ClientMsgID)
+									}
+								})
+							} else {
+								ui.Text(c, m.OptimisticPending()).Role(ui.RoleStatus).FontSize(11).TextColor(t.TextMuted)
+							}
+						}
+					})
 				})
 				return
 			}
 
-			// Assistant: Thought + WorkLog + ToolCalls + Streaming Markdown + Files Changed Chip
+			// Assistant: Thought + WorkLog + ToolCalls + Visual Editor / Streaming Markdown + Files Changed Chip
 			if msg.ThoughtSec != "" {
 				thoughtRow := ui.Row(c.Key(fmt.Sprintf("thought-row-%d", msg.ID))).
 					Role(ui.RoleButton).
@@ -789,11 +987,30 @@ func (app *App) renderTimelineMessage(c *ui.Context, spec ThemeSpec, th *threadI
 				}
 			}
 
-			if !app.renderFlashHighlightedRich(c, spec, fmt.Sprintf("msg:%d", msgIdx), msg.Content, t.Text) {
-				if msg.Done {
-					markdown.View(c, msg.Content, &app.mdOpts)
-				} else {
-					markdown.Stream(c, msg.Content, &app.mdOpts)
+			if isVisualCard {
+				ui.Column(c.Key(fmt.Sprintf("timeline-visual-card-%d", msg.ID))).
+					FillWidth().
+					Padding(10, 12).
+					Gap(8).
+					Radius(10).
+					Background(t.Surface).
+					Border(1, spec.StatusVisual).
+					Children(func() {
+						app.renderTimelineVisualCardBody(c, spec, msg)
+					})
+			} else {
+				if hasFocusedCode {
+					app.renderTimelineCodeFocusedPill(c, msg.ID)
+				}
+				if !app.renderFlashHighlightedRich(c, spec, fmt.Sprintf("msg:%d", msgIdx), msg.Content, t.Text) {
+					if q := app.activeTimelineSearchQuery(); q != "" {
+						app.renderAssistantSearchSnippetPill(c, spec, msg, q)
+					}
+					if msg.Done {
+						markdown.View(c, msg.Content, &app.mdOpts)
+					} else {
+						markdown.Stream(c, msg.Content, &app.mdOpts)
+					}
 				}
 			}
 
@@ -806,6 +1023,48 @@ func (app *App) renderTimelineMessage(c *ui.Context, spec ThemeSpec, th *threadI
 				}
 			}
 		})
+	})
+}
+
+func (app *App) renderTimelineVisualCardBody(c *ui.Context, spec ThemeSpec, msg *timelineMessage) {
+	m := app.msgs()
+	ctrl := app.timelineVisualCtrl
+	if ctrl == nil {
+		return
+	}
+	ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+		ui.Text(c, "● "+m.TimelineVisualBanner()).
+			Key(fmt.Sprintf("timeline-visual-banner-%d", msg.ID)).
+			Role(ui.RoleStatus).
+			FontSize(11).
+			Bold().
+			SingleLine().
+			TruncateMiddle().
+			MinWidth(0).
+			TextColor(ContrastInk(spec.StatusVisual)).
+			Background(spec.StatusVisual).
+			Padding(2, 8).
+			Radius(999)
+	})
+	ctrl.syncBeforeTimelineVisualBuild(spec, msg.Content, m.TimelineVisualBanner())
+	ctrl.buildView(c, fmt.Sprintf("timeline-visual-editor-%d", msg.ID)).FillWidth()
+}
+
+func (app *App) renderTimelineCodeFocusedPill(c *ui.Context, msgID int) {
+	t := c.Theme()
+	m := app.msgs()
+	ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
+		ui.Text(c, "⟨/⟩ "+m.TimelineCodeFocusedBadge(app.focusedCodeIdx+1)).
+			Key(fmt.Sprintf("code-focus-badge-%d", msgID)).
+			Role(ui.RoleStatus).
+			FontSize(11).
+			Bold().
+			SingleLine().
+			TextColor(t.Accent).
+			Background(t.Accent.Alpha(0.14)).
+			Border(1, t.Accent.Alpha(0.55)).
+			Padding(2, 8).
+			Radius(999)
 	})
 }
 
@@ -858,9 +1117,16 @@ func (app *App) renderToolCallCard(c *ui.Context, spec ThemeSpec, msgID, idx int
 				ui.Text(c, locText).FontSize(11).TextColor(t.TextMuted).SingleLine()
 			}
 			if tc.Additions > 0 || tc.Deletions > 0 {
-				ui.Text(c, fmt.Sprintf("+%d -%d", tc.Additions, tc.Deletions)).
-					FontSize(10).
-					TextColor(spec.BadgeAddition)
+				ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, fmt.Sprintf("+%d", tc.Additions)).
+						FontSize(10).
+						SingleLine().
+						TextColor(spec.BadgeAddition)
+					ui.Text(c, fmt.Sprintf("-%d", tc.Deletions)).
+						FontSize(10).
+						SingleLine().
+						TextColor(spec.BadgeDeletion)
+				})
 			}
 		})
 }
@@ -1139,15 +1405,32 @@ func (app *App) renderApprovalBanner(c *ui.Context, spec ThemeSpec, th *threadIt
 	boundary := protocol.ClassifyApprovalBoundary(*req, workspaceRoot)
 	boundaryLabel, boundaryCol := app.approvalBoundaryBadge(spec, boundary)
 
+	borderW := float32(1)
+	borderCol := boundaryCol.Alpha(0.55)
+	if app.vim.Context() == vim.CtxApproval {
+		borderW = 2
+		borderCol = boundaryCol
+	}
+
+	_, bannerWinH := c.Size()
+	bannerPadV := Space2
+	bannerPadH := Space3
+	bannerGap := Space2
+	if bannerWinH > 0 && bannerWinH < 620 {
+		bannerPadV = SpaceTight
+		bannerPadH = SpaceSnug
+		bannerGap = Space1
+	}
+
 	ui.Column(c.Key("approval-banner")).
 		Role(ui.RoleAlert).
 		FillWidth().
 		MaxWidth(maxW).
-		Padding(Space2, Space3).
-		Gap(Space2).
+		Padding(bannerPadV, bannerPadH).
+		Gap(bannerGap).
 		Radius(RadiusXL).
 		Background(boundaryCol.Alpha(0.12)).
-		Border(1, boundaryCol.Alpha(0.55)).
+		Border(borderW, borderCol).
 		Children(func() {
 			ui.Column(c).FillWidth().Gap(Space1).Children(func() {
 				ui.Row(c).FillWidth().Gap(Space2).AlignItems(ui.Center).Wrap().Children(func() {
@@ -1164,10 +1447,20 @@ func (app *App) renderApprovalBanner(c *ui.Context, spec ThemeSpec, th *threadIt
 					ui.Text(c, "⚠ "+m.ApprovalBannerTitle(req.Command)).
 						FontSize(12).
 						Bold().
+						SingleLine().
+						TruncateMiddle().
+						MinWidth(0).
+						Tooltip(req.Command).
 						TextColor(t.Text).
-						Grow(1).
-						MinWidth(0)
+						Grow(1)
 				})
+				ui.Text(c, m.ApprovalShortcutHint(app.vim.Leader())).
+					Key("approval-shortcut-hint").
+					FontSize(11).
+					SingleLine().
+					TruncateMiddle().
+					MinWidth(0).
+					TextColor(t.TextMuted)
 				if syncing {
 					ui.Text(c, m.ApprovalSyncingLocked()).
 						Role(ui.RoleStatus).
@@ -1224,10 +1517,18 @@ func (app *App) renderFloatingComposer(c *ui.Context, spec ThemeSpec, th *thread
 	t := c.Theme()
 	m := app.msgs()
 	reg := app.vim.Registry()
-	winW, _ := c.Size()
-	centerW := app.estimatedCenterWidth(winW)
+	ctrl := app.ensureComposerController()
 
-	isInsert := app.vim.Mode() == vim.ModeInsert && app.vim.Context() == vim.CtxComposer
+	targetID := "composer"
+	if th != nil {
+		targetID = th.ID
+	}
+	app.vim.SetActiveTarget(targetID)
+
+	inComposer := app.vim.Context() == vim.CtxComposer
+	mode := app.vim.Mode()
+	isInsert := inComposer && mode == vim.ModeInsert
+
 	placeholder := m.ComposerPlaceholder()
 	if !isInsert {
 		placeholder = m.ComposerPlaceholderNormal(
@@ -1236,50 +1537,132 @@ func (app *App) renderFloatingComposer(c *ui.Context, spec ThemeSpec, th *thread
 		)
 	}
 
-	borderCol := spec.Tokens.HairlineBorder
-	if isInsert {
-		borderCol = spec.Tokens.ActiveBorder
+	ctrl.syncBeforeComposerBuild(spec, placeholder, m.ComposerSend())
+
+	winW, winH := c.Size()
+	centerW := app.estimatedCenterWidth(winW)
+	dockCenterW := centerW
+	if dockCenterW <= 0 {
+		dockCenterW = 780
+	}
+	dockW := min(float32(780), max(float32(220), dockCenterW-40))
+	textW := max(float32(160), dockW-44)
+	colsPerRow := max(18, int(textW/7.8))
+
+	lineCount := 1
+	extraWraps := 0
+	if ctrl.state.Buffer != nil {
+		lineCount = max(1, ctrl.state.Buffer.LineCount())
+		for i := 0; i < lineCount && lineCount+extraWraps < 8; i++ {
+			if cols := displayColumns(ctrl.state.Buffer.Line(i)); cols > colsPerRow {
+				extraWraps += (cols - 1) / colsPerRow
+			}
+		}
+	}
+	rows := max(2, lineCount+extraWraps)
+	editorH := float32(rows)*21 + 6
+	if editorH < 48 {
+		editorH = 48
+	}
+	maxEditorH := float32(168)
+	if winH > 0 && winH < 620 {
+		maxEditorH = 96
+		hasDockTray := (th != nil && (th.PendingApproval != nil || th.LastError != nil || len(th.QueuedTurns) > 0)) ||
+			len(app.planSteps) > 0 || app.timelineSearchOpen || app.timelineSearchConfirmed != ""
+		if hasDockTray {
+			maxEditorH = 50
+		}
+	}
+	if editorH > maxEditorH {
+		editorH = maxEditorH
+	}
+
+	cardPadV := SpaceSnug
+	cardPadH := float32(14)
+	cardGap := Space2
+	if winH > 0 && winH < 620 {
+		cardPadV = SpaceTight
+		cardPadH = Space3
+		cardGap = SpaceTight
 	}
 
 	card := ui.Column(c.Key("chat-composer")).
 		FillWidth().
-		Padding(SpaceSnug, 14).
-		Gap(Space2).
+		Padding(cardPadV, cardPadH).
+		Gap(cardGap).
 		Radius(RadiusComposer).
 		Background(spec.ComposerBg).
-		Border(BorderEmphasisWidth(spec.Dark, isInsert), borderCol).
+		Border(1, spec.Tokens.HairlineBorder).
 		Shadow(0, 8, 24, 0, spec.Tokens.ComposerShadow)
 
-	if card.PressedInside() && !isInsert {
-		_ = reg.Execute(vim.ActionModeInsert, nil)
+	if inComposer {
+		switch {
+		case mode == vim.ModeInsert:
+			card.Border(2, spec.StatusInsert)
+		case mode == vim.ModeVisual || ctrl.buf.Visual() != vim.VisualNone:
+			card.Border(2, spec.StatusVisual)
+		default:
+			card.Border(2, spec.FocusNormal)
+		}
 	}
-
-	targetID := "composer"
-	if th != nil {
-		targetID = th.ID
-	}
-	app.vim.SetActiveTarget(targetID)
-	if isInsert {
-		app.vim.SetTokenPrefix(lastWordPrefix(app.composerDraft))
-	} else if app.vim.Context() != vim.CtxComposer {
-		app.vim.SetTokenPrefix("")
+	if card.PressedInside() && !inComposer {
+		app.enterComposerInsert("i")
 	}
 
 	card.Children(func() {
-		area := ui.TextAreaBase(c.Key("composer-input"), &app.composerDraft).
-			Bind(&app.composerHandle).
-			Lines(2, 6).
-			FillWidth().
-			Label(m.ComposerSend()).
-			Placeholder(placeholder).
-			ReadOnly(!isInsert).
-			InputMethod(app.vim.InputMethodEnabled()).
-			OnTextKey(func(k ui.TextKey) bool {
-				return app.handleComposerTextKey(c.Now(), k)
+		if inComposer && !isInsert {
+			ui.Row(c.Key("composer-modal-bar")).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+				var pillBg ui.Color
+				var hintText string
+				switch {
+				case mode == vim.ModeVisual || ctrl.buf.Visual() != vim.VisualNone:
+					pillBg = spec.StatusVisual
+					hintText = m.ComposerHintVisual()
+				case mode == vim.ModeOpPending || ctrl.buf.PendingOp() != "":
+					pillBg = spec.FocusNormal
+					pendingStr := ctrl.buf.PendingDisplay()
+					if pendingStr == "" {
+						pendingStr = "op"
+					}
+					hintText = m.ComposerHintOpPending(pendingStr)
+				default:
+					pillBg = spec.FocusNormal
+					upKey := formatComposerUpHintKey(app.vim.Leader(), app.vim.Preset())
+					hintText = m.ComposerHintModal(upKey, app.vim.InsertHintKey())
+				}
+
+				ui.Text(c, hintText).
+					Key("composer-modal-hint").
+					Role(ui.RoleStatus).
+					FontSize(11).
+					Bold().
+					SingleLine().
+					TruncateMiddle().
+					MinWidth(0).
+					TextColor(ContrastInk(pillBg)).
+					Background(pillBg).
+					Padding(2, 8).
+					Radius(999)
+
+				ui.Spacer(c)
+
+				if mode == vim.ModeNormal && ctrl.buf.Visual() == vim.VisualNone && ctrl.buf.PendingOp() == "" {
+					if ui.Button(c.Key("btn-composer-enter-insert"), m.ComposerEnterInsertBtn(app.vim.InsertHintKey())).
+						KeepFocus().
+						Shrink(0).
+						Padding(2, 8).
+						Clicked() {
+						app.enterComposerInsert("i")
+						isInsert = true
+						ctrl.syncBeforeComposerBuild(spec, m.ComposerPlaceholder(), m.ComposerSend())
+					}
+				}
 			})
-		if area.Changed() {
-			app.vim.SetTokenPrefix(lastWordPrefix(app.composerDraft))
 		}
+
+		ctrl.buildView(c, "composer-input").
+			Height(editorH).
+			FillWidth()
 
 		// Bottom composer controls: [Model · Access · Handoff · Fork] | [Enter hint · IME · Stop / Queue / Steer / Send]
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Wrap().Gap(Space2).Children(func() {
@@ -1371,7 +1754,8 @@ func (app *App) renderFloatingComposer(c *ui.Context, spec ThemeSpec, th *thread
 			hasDraft := strings.TrimSpace(app.composerDraft) != ""
 
 			ui.Row(c).AlignItems(ui.Center).Gap(SpaceTight).Justify(ui.End).Wrap().MaxWidthPercent(100).Children(func() {
-				if centerW == 0 || centerW >= 660 {
+				hideEnterHint := inComposer && (mode == vim.ModeVisual || mode == vim.ModeOpPending || ctrl.buf.Visual() != vim.VisualNone || ctrl.buf.PendingOp() != "")
+				if !hideEnterHint && (centerW == 0 || centerW >= 660) {
 					enterHint := m.ComposerEnterHintSend()
 					if running {
 						enterHint = m.ComposerEnterHintSteer(composerQueueHintKey())
@@ -1392,7 +1776,6 @@ func (app *App) renderFloatingComposer(c *ui.Context, spec ThemeSpec, th *thread
 						Padding(SpaceHair, Space2).
 						Radius(RadiusPill)
 				}
-
 				if running && th != nil {
 					canCancel := th.Capabilities.SupportsCancel
 					stopBtn := ui.Button(c.Key("btn-stop-turn"), "■ "+m.ComposerStop()).
@@ -1480,44 +1863,6 @@ func (app *App) renderFloatingComposer(c *ui.Context, spec ThemeSpec, th *thread
 		})
 	})
 }
-
-func (app *App) handleComposerTextKey(now time.Time, k ui.TextKey) bool {
-	ts := now
-	if ts.IsZero() {
-		ts = app.clockNow()
-	}
-	app.vim.SetContext(vim.CtxComposer)
-	app.vim.SetTokenPrefix(lastWordPrefix(k.Text()))
-
-	switch k.Key {
-	case ui.KeyEscape:
-		if k.Mods == 0 {
-			_, handled := app.vim.Dispatch(ts, "<Esc>")
-			return handled
-		}
-	case ui.KeySpace:
-		if k.Mods&ui.Ctrl != 0 {
-			_, handled := app.vim.Dispatch(ts, "<C-Space>")
-			return handled
-		}
-	case ui.KeyEnter:
-		app.composerDraft = k.Text()
-		chord := vim.NormalizeKey("Enter", k.Mods&ui.Shift != 0, k.Mods&ui.Alt != 0, k.Mods&(ui.Cmd|ui.Ctrl) != 0)
-		act, handled := app.vim.Dispatch(ts, chord)
-		if handled && (act == vim.ActionComposerSubmit || act == vim.ActionComposerQueue || act == vim.ActionComposerSteer) {
-			if app.composerDraft == "" {
-				app.vim.SetTokenPrefix("")
-				k.SetText("")
-			}
-			return true
-		}
-		if handled && act == vim.ActionComposerNewline {
-			return false // Let TextArea insert a line break
-		}
-	}
-	return false
-}
-
 func (app *App) renderBranchToolbar(c *ui.Context, spec ThemeSpec, th *threadItem) {
 	t := c.Theme()
 	m := app.msgs()
@@ -1550,4 +1895,261 @@ func nextAccessMode(cur protocol.AccessMode) protocol.AccessMode {
 	default:
 		return protocol.AccessAsk
 	}
+}
+
+func (app *App) activeTimelineSearchQuery() string {
+	if app.timelineSearchOpen {
+		return strings.TrimSpace(app.timelineSearchQuery)
+	}
+	return strings.TrimSpace(app.timelineSearchConfirmed)
+}
+
+func findCaseInsensitiveRanges(text, query string) [][2]int {
+	qTrim := strings.TrimSpace(query)
+	if text == "" || qTrim == "" {
+		return nil
+	}
+	qRunes := []rune(qTrim)
+	for i, r := range qRunes {
+		qRunes[i] = unicode.ToLower(r)
+	}
+	tRunes := make([]rune, 0, len(text))
+	byteOffsets := make([]int, 0, len(text)+1)
+	for idx, r := range text {
+		tRunes = append(tRunes, r)
+		byteOffsets = append(byteOffsets, idx)
+	}
+	byteOffsets = append(byteOffsets, len(text))
+
+	qLen := len(qRunes)
+	if qLen == 0 || len(tRunes) < qLen {
+		return nil
+	}
+
+	var ranges [][2]int
+	for i := 0; i+qLen <= len(tRunes); {
+		matched := true
+		for j := 0; j < qLen; j++ {
+			if unicode.ToLower(tRunes[i+j]) != qRunes[j] {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			ranges = append(ranges, [2]int{byteOffsets[i], byteOffsets[i+qLen]})
+			i += qLen
+		} else {
+			i++
+		}
+	}
+	return ranges
+}
+
+func renderSearchHighlightedRich(c *ui.Context, spec ThemeSpec, text, query string, baseColor ui.Color) bool {
+	ranges := findCaseInsensitiveRanges(text, query)
+	if len(ranges) == 0 {
+		return false
+	}
+	var spans []ui.Span
+	pos := 0
+	for _, rg := range ranges {
+		start, end := rg[0], rg[1]
+		if start > pos {
+			spans = append(spans, ui.Span{
+				Text:  text[pos:start],
+				Color: baseColor,
+			})
+		}
+		if end > start {
+			spans = append(spans, ui.Span{
+				Text:       text[start:end],
+				Color:      baseColor,
+				Background: spec.SearchHighlightBg,
+				Weight:     700,
+				Underline:  true,
+				Radius:     3,
+				PaddingX:   2,
+			})
+		}
+		pos = end
+	}
+	if pos < len(text) {
+		spans = append(spans, ui.Span{
+			Text:  text[pos:],
+			Color: baseColor,
+		})
+	}
+	ui.RichText(c, spans...).Selectable()
+	return true
+}
+
+func collapseInlineWhitespace(s string) string {
+	var sb strings.Builder
+	sb.Grow(len(s))
+	inSpace := false
+	for _, r := range s {
+		if unicode.IsSpace(r) {
+			if !inSpace {
+				sb.WriteByte(' ')
+				inSpace = true
+			}
+			continue
+		}
+		inSpace = false
+		sb.WriteRune(r)
+	}
+	return strings.TrimSpace(sb.String())
+}
+
+func extractSearchMatchSnippet(text, query string, contextRunes int) (pre, matched, post string, ok bool) {
+	cleaned := collapseInlineWhitespace(text)
+	ranges := findCaseInsensitiveRanges(cleaned, query)
+	if len(ranges) == 0 {
+		ranges = findCaseInsensitiveRanges(text, query)
+		if len(ranges) == 0 {
+			return "", "", "", false
+		}
+		cleaned = strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ", "\t", " ").Replace(text)
+		ranges = findCaseInsensitiveRanges(cleaned, query)
+		if len(ranges) == 0 {
+			return "", "", "", false
+		}
+	}
+	startByte, endByte := ranges[0][0], ranges[0][1]
+	beforeRunes := []rune(cleaned[:startByte])
+	matchRunes := []rune(cleaned[startByte:endByte])
+	afterRunes := []rune(cleaned[endByte:])
+
+	half := max(8, contextRunes/2)
+	if len(beforeRunes) > half {
+		pre = "…" + string(beforeRunes[len(beforeRunes)-half:])
+	} else {
+		pre = string(beforeRunes)
+	}
+	matched = string(matchRunes)
+	if len(afterRunes) > half {
+		post = string(afterRunes[:half]) + "…"
+	} else {
+		post = string(afterRunes)
+	}
+	return pre, matched, post, true
+}
+
+func (app *App) renderAssistantSearchSnippetPill(c *ui.Context, spec ThemeSpec, msg *timelineMessage, query string) {
+	pre, matched, post, ok := extractSearchMatchSnippet(msg.Content, query, 48)
+	if !ok && msg.ThoughtOpen && msg.ThoughtText != "" {
+		pre, matched, post, ok = extractSearchMatchSnippet(msg.ThoughtText, query, 48)
+	}
+	if !ok {
+		return
+	}
+	t := c.Theme()
+	m := app.msgs()
+	sentinel := "\x00"
+	tmpl := m.TimelineSearchMatchSnippet(sentinel)
+	labelPre, labelPost, hasSentinel := strings.Cut(tmpl, sentinel)
+	if !hasSentinel {
+		labelPre = tmpl
+	}
+
+	var spans []ui.Span
+	if labelPre != "" {
+		spans = append(spans, ui.Span{
+			Text:   labelPre,
+			Color:  t.TextMuted,
+			Weight: 600,
+		})
+	}
+	if pre != "" {
+		spans = append(spans, ui.Span{
+			Text:  pre,
+			Color: t.TextMuted,
+		})
+	}
+	spans = append(spans, ui.Span{
+		Text:       matched,
+		Color:      t.Text,
+		Background: spec.SearchHighlightBg,
+		Weight:     700,
+		Underline:  true,
+		Radius:     3,
+		PaddingX:   2,
+	})
+	if post != "" {
+		spans = append(spans, ui.Span{
+			Text:  post,
+			Color: t.TextMuted,
+		})
+	}
+	if labelPost != "" {
+		spans = append(spans, ui.Span{
+			Text:   labelPost,
+			Color:  t.TextMuted,
+			Weight: 600,
+		})
+	}
+
+	ui.Row(c.Key(fmt.Sprintf("timeline-search-hit-%d", msg.ID))).
+		Role(ui.RoleStatus).
+		Padding(3, 8).
+		Radius(6).
+		Background(t.Surface).
+		Border(1, t.Border).
+		AlignItems(ui.Center).
+		MaxWidth(740).
+		Children(func() {
+			ui.RichText(c, spans...).
+				FontSize(11).
+				SingleLine().
+				TruncateMiddle().
+				MinWidth(0)
+		})
+}
+
+func formatComposerUpHintKey(leader string, preset vim.Preset) string {
+	dirKey := "k"
+	if preset == vim.PresetColemakNEUI {
+		dirKey = "u"
+	}
+	ldr := strings.TrimSpace(leader)
+	if ldr == "" {
+		ldr = "<Space>"
+	}
+	if strings.EqualFold(ldr, "<Space>") {
+		return "Space+" + dirKey
+	}
+	if strings.HasPrefix(ldr, "<") && strings.HasSuffix(ldr, ">") && len(ldr) > 2 {
+		return ldr[1:len(ldr)-1] + "+" + dirKey
+	}
+	return ldr + dirKey
+}
+
+func isWideRune(r rune) bool {
+	if r < 0x1100 {
+		return false
+	}
+	return (r >= 0x1100 && r <= 0x115F) ||
+		(r >= 0x2E80 && r <= 0xA4CF) ||
+		(r >= 0xAC00 && r <= 0xD7A3) ||
+		(r >= 0xF900 && r <= 0xFAFF) ||
+		(r >= 0xFE10 && r <= 0xFE6F) ||
+		(r >= 0xFF00 && r <= 0xFF60) ||
+		(r >= 0xFFE0 && r <= 0xFFE6) ||
+		(r >= 0x1F300 && r <= 0x1FAFF) ||
+		(r >= 0x20000 && r <= 0x3FFFD)
+}
+
+func displayColumns(line string) int {
+	cols := 0
+	for _, r := range line {
+		switch {
+		case r == '\t':
+			cols += 4
+		case isWideRune(r):
+			cols += 2
+		default:
+			cols++
+		}
+	}
+	return cols
 }

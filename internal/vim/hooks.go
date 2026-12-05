@@ -35,8 +35,21 @@ type HookFilter struct {
 // Matches reports whether f matches the active context, mode, and harness.
 func (f HookFilter) Matches(ctx, mode, harness string) bool {
 	return matchWildcard(f.Context, ctx) &&
-		matchWildcard(f.Mode, mode) &&
+		matchModeWildcard(f.Mode, mode) &&
 		matchWildcard(f.Harness, harness)
+}
+
+func matchModeWildcard(pattern, actual string) bool {
+	if pattern == "" || pattern == "*" {
+		return true
+	}
+	if pm, ok := ParseModeAlias(pattern); ok {
+		if am, ok2 := ParseModeAlias(actual); ok2 {
+			return pm == am
+		}
+		return string(pm) == actual
+	}
+	return pattern == actual
 }
 
 func matchWildcard(pattern, actual string) bool {

@@ -3,16 +3,20 @@ package vim
 import (
 	"errors"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 const (
-	maxRemapDepth    = 16
-	maxHookDepth     = 8
-	maxPendingCount  = 999999
-	defaultLeaderKey = "<Space>"
+	maxRemapDepth     = 16
+	maxHookDepth      = 8
+	maxPendingCount   = 999999
+	defaultLeaderKey  = "<Space>"
+	defaultTimeoutLen = 300 * time.Millisecond
 )
 
 // ErrRemapDepthExceeded is returned when runtime key-to-key remap expansion
@@ -74,6 +78,45 @@ func (r *ActionRegistry) Spec(id string) (ActionSpec, bool) {
 // Description returns the human-readable description registered for id, if any.
 func (r *ActionRegistry) Description(id string) string {
 	return r.actions[id].Description
+}
+
+// List returns all registered ActionSpecs sorted lexicographically by ID.
+func (r *ActionRegistry) List() []ActionSpec {
+	if r == nil || len(r.actions) == 0 {
+		return nil
+	}
+	out := make([]ActionSpec, 0, len(r.actions))
+	for _, spec := range r.actions {
+		out = append(out, spec)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
+// BindingSource identifies which configuration layer defined an active keybinding.
+type BindingSource string
+
+const (
+	SourcePreset BindingSource = "preset"
+	SourceTOML   BindingSource = "toml"
+	SourcePlugin BindingSource = "plugin"
+	SourceApp    BindingSource = "app"
+)
+
+// EffectiveBinding describes a resolved, non-unbound keybinding in Engine's active table.
+type EffectiveBinding struct {
+	Mode        Mode
+	Context     Context
+	Sequence    string
+	ActionID    string
+	Args        map[string]string
+	Pipeline    []ActionStep
+	RHS         string
+	Remap       bool
+	Description string
+	Source      BindingSource
 }
 
 // Execute invokes the registered handler for id.
@@ -169,14 +212,98 @@ func NormalizeKeyWithCtrl(key string, shift, ctrl, alt, cmdMod bool) KeyChord {
 }
 
 func normalizeRawKeyCode(key string) string {
-	// Support W3C/HID physical scan names ("KeyA".."KeyZ", "Digit0".."Digit9") seamlessly.
+	// Support W3C/HID physical scan names ("KeyA".."KeyZ", "Digit0".."Digit9", punctuation).
 	if len(key) == 4 && strings.HasPrefix(key, "Key") && key[3] >= 'A' && key[3] <= 'Z' {
 		return strings.ToLower(key[3:])
 	}
 	if len(key) == 6 && strings.HasPrefix(key, "Digit") && key[5] >= '0' && key[5] <= '9' {
 		return key[5:]
 	}
+	switch key {
+	case "Comma":
+		return ","
+	case "Period":
+		return "."
+	case "Slash":
+		return "/"
+	case "Semicolon":
+		return ";"
+	case "Quote":
+		return "'"
+	case "BracketLeft":
+		return "["
+	case "BracketRight":
+		return "]"
+	case "Backslash":
+		return "\\"
+	case "Minus":
+		return "-"
+	case "Equal":
+		return "="
+	case "Backquote":
+		return "`"
+	case "ArrowUp":
+		return "Up"
+	case "ArrowDown":
+		return "Down"
+	case "ArrowLeft":
+		return "Left"
+	case "ArrowRight":
+		return "Right"
+	}
+	if spec, ok := canonicalSpecialKeyName(key); ok {
+		return spec
+	}
 	return key
+}
+
+func shiftANSIPhysicalKey(normKey string) (string, bool) {
+	switch normKey {
+	case "1":
+		return "!", true
+	case "2":
+		return "@", true
+	case "3":
+		return "#", true
+	case "4":
+		return "$", true
+	case "5":
+		return "%", true
+	case "6":
+		return "^", true
+	case "7":
+		return "&", true
+	case "8":
+		return "*", true
+	case "9":
+		return "(", true
+	case "0":
+		return ")", true
+	case ";":
+		return ":", true
+	case "/":
+		return "?", true
+	case "[":
+		return "{", true
+	case "]":
+		return "}", true
+	case "-":
+		return "_", true
+	case "=":
+		return "+", true
+	case ",":
+		return "<", true
+	case ".":
+		return ">", true
+	case "'":
+		return "\"", true
+	case "`":
+		return "~", true
+	case "\\":
+		return "|", true
+	default:
+		return "", false
+	}
 }
 
 type bindingKey struct {
@@ -192,8 +319,9 @@ type sourceMeta struct {
 }
 
 type bindingRuleWithMeta struct {
-	rule BindingRule
-	meta sourceMeta
+	rule   BindingRule
+	meta   sourceMeta
+	source BindingSource
 }
 
 type compiledBinding struct {
@@ -210,6 +338,7 @@ type compiledBinding struct {
 	unbound     bool
 	description string
 	meta        sourceMeta
+	source      BindingSource
 }
 
 func (b compiledBinding) primaryActionID() string {
@@ -237,26 +366,54 @@ func newBindingTable() *bindingTable {
 func buildBindingTable(preset Preset, leader string, custom, plugin []bindingRuleWithMeta) *bindingTable {
 	t := newBindingTable()
 	for _, rule := range BuiltinPresetRules(preset) {
-		t.apply(rule, leader, sourceMeta{})
+		t.apply(rule, leader, sourceMeta{}, SourcePreset)
 	}
 	for _, item := range custom {
-		t.apply(item.rule, leader, item.meta)
+		src := item.source
+		if src == "" {
+			src = SourceApp
+		}
+		t.apply(item.rule, leader, item.meta, src)
 	}
 	for _, item := range plugin {
-		t.apply(item.rule, leader, item.meta)
+		t.apply(item.rule, leader, item.meta, SourcePlugin)
 	}
 	return t
 }
 
-func buildBaseCanonicalTable(leader string) *bindingTable {
+func buildBaseCanonicalTable(preset Preset, leader string) *bindingTable {
+	if !IsValidPreset(preset) {
+		preset = PresetQwertyHJKL
+	}
 	t := newBindingTable()
-	for _, rule := range BuiltinBaseCanonicalRules() {
-		t.apply(rule, leader, sourceMeta{})
+	for _, rule := range BuiltinPresetRules(preset) {
+		t.apply(rule, leader, sourceMeta{}, SourcePreset)
 	}
 	return t
 }
 
-func (t *bindingTable) apply(rule BindingRule, leader string, meta sourceMeta) {
+func compatContext(ctx Context) Context {
+	switch ctx {
+	case CtxTimeline:
+		return CtxChat
+	case CtxChat:
+		return CtxTimeline
+	default:
+		return ""
+	}
+}
+
+func contextInScope(entryCtx, activeCtx Context) bool {
+	if entryCtx == activeCtx || entryCtx == CtxGlobal {
+		return true
+	}
+	if compat := compatContext(activeCtx); compat != "" && entryCtx == compat {
+		return true
+	}
+	return false
+}
+
+func (t *bindingTable) apply(rule BindingRule, leader string, meta sourceMeta, source BindingSource) {
 	ctx := rule.Context
 	if ctx == "" {
 		ctx = CtxGlobal
@@ -275,6 +432,9 @@ func (t *bindingTable) apply(rule BindingRule, leader string, meta sourceMeta) {
 	if rule.RHS != "" {
 		rhsTokens = normalizeChordTokens(splitChordSequence(rule.RHS), leader)
 	}
+	if source == "" {
+		source = SourceApp
+	}
 
 	t.entries[key] = compiledBinding{
 		mode:        rule.Mode,
@@ -290,6 +450,7 @@ func (t *bindingTable) apply(rule BindingRule, leader string, meta sourceMeta) {
 		unbound:     rule.Unbind,
 		description: rule.Description,
 		meta:        meta,
+		source:      source,
 	}
 }
 
@@ -303,6 +464,14 @@ func (t *bindingTable) lookup(mode Mode, activeCtx Context, seq string) (compile
 				return compiledBinding{}, false
 			}
 			return entry, true
+		}
+		if compat := compatContext(activeCtx); compat != "" {
+			if entry, exists := t.entries[bindingKey{mode: mode, context: compat, seq: seq}]; exists {
+				if entry.unbound {
+					return compiledBinding{}, false
+				}
+				return entry, true
+			}
 		}
 	}
 	if entry, exists := t.entries[bindingKey{mode: mode, context: CtxGlobal, seq: seq}]; exists {
@@ -324,7 +493,7 @@ func (t *bindingTable) isPrefix(mode Mode, activeCtx Context, prefixSeq string) 
 	}
 	seen := make(map[string]struct{}, 16)
 	for _, k := range t.byMode[mode] {
-		if k.context != activeCtx && k.context != CtxGlobal {
+		if !contextInScope(k.context, activeCtx) {
 			continue
 		}
 		if _, dup := seen[k.seq]; dup {
@@ -386,13 +555,17 @@ func detectRemapCycles(t *bindingTable, defaultFile string) []Diagnostic {
 				seenCtx[k.context] = true
 				ctxList = append(ctxList, k.context)
 			}
+			if compat := compatContext(k.context); compat != "" && !seenCtx[compat] {
+				seenCtx[compat] = true
+				ctxList = append(ctxList, compat)
+			}
 		}
 
 		for _, scopeCtx := range ctxList {
 			var nodes []string
 			seenNode := make(map[string]bool, len(keys))
 			for _, k := range keys {
-				if k.context != scopeCtx && k.context != CtxGlobal {
+				if !contextInScope(k.context, scopeCtx) {
 					continue
 				}
 				if seenNode[k.seq] {
@@ -533,36 +706,41 @@ func pickCycleMeta(t *bindingTable, mode Mode, ctx Context, cycleNodes []string,
 // Engine manages modal state, layered presets/custom bindings, counts, remaps,
 // pipelines, which-key hints, Flash jump, lifecycle hooks, and IME policy.
 type Engine struct {
-	registry       *ActionRegistry
-	mode           Mode
-	context        Context
-	preset         Preset
-	leader         string
-	matchMode      MatchMode
-	whichKeyDelay  time.Duration
-	chordTimeout   time.Duration
-	activeTable    *bindingTable
-	baseTable      *bindingTable
-	customRules    []bindingRuleWithMeta
-	pluginRules    []bindingRuleWithMeta
-	pendingSeq     string
-	pendingCount   int
-	pendingSince   time.Time
-	lastErr           error
-	rememberedIME     bool
-	defaultSessionIME bool
-	sessionIME        map[string]bool
-	activeTargetID string
-	tokenPrefix    string
-	diagnostics    []Diagnostic
-	onDiagnostics  func([]Diagnostic)
-	flashQuery     string
-	flashTargets   []FlashTarget
-	flashSources   []FlashSource
-	flashOnJump    func(FlashTarget)
-	hooks          []HookRule
-	hookListeners  []hookListenerEntry
-	hookDepth      int
+	registry              *ActionRegistry
+	mode                  Mode
+	context               Context
+	preset                Preset
+	leader                string
+	matchMode             MatchMode
+	ctrlCmdFallback       bool
+	whichKeyDelay         time.Duration
+	timeoutLen            time.Duration
+	chordTimeout          time.Duration
+	activeTable           *bindingTable
+	baseTable             *bindingTable
+	customRules           []bindingRuleWithMeta
+	pluginRules           []bindingRuleWithMeta
+	pendingSeq            string
+	pendingCount          int
+	pendingSince          time.Time
+	pendingExact          *compiledBinding
+	pendingInsertText     string
+	abortedInsertLiterals string
+	lastErr               error
+	rememberedIME         bool
+	defaultSessionIME     bool
+	sessionIME            map[string]bool
+	activeTargetID        string
+	tokenPrefix           string
+	diagnostics           []Diagnostic
+	onDiagnostics         func([]Diagnostic)
+	flashQuery            string
+	flashTargets          []FlashTarget
+	flashSources          []FlashSource
+	flashOnJump           func(FlashTarget)
+	hooks                 []HookRule
+	hookListeners         []hookListenerEntry
+	hookDepth             int
 }
 
 // NewEngine creates a modal Engine initialized to NORMAL mode and qwerty-hjkl.
@@ -578,13 +756,22 @@ func NewEngine(reg *ActionRegistry) *Engine {
 		leader:            defaultLeaderKey,
 		matchMode:         MatchLogical,
 		whichKeyDelay:     250 * time.Millisecond,
+		timeoutLen:        defaultTimeoutLen,
 		chordTimeout:      900 * time.Millisecond,
 		defaultSessionIME: true,
 		sessionIME:        make(map[string]bool),
 	}
-	e.baseTable = buildBaseCanonicalTable(e.leader)
+	e.baseTable = buildBaseCanonicalTable(e.preset, e.leader)
 	e.SetPreset(PresetQwertyHJKL)
 	return e
+}
+
+func (e *Engine) clearPendingState() {
+	e.pendingSeq = ""
+	e.pendingCount = 0
+	e.pendingSince = time.Time{}
+	e.pendingExact = nil
+	e.pendingInsertText = ""
 }
 
 // Registry returns the underlying ActionRegistry.
@@ -593,14 +780,19 @@ func (e *Engine) Registry() *ActionRegistry { return e.registry }
 // Mode returns the active modal state.
 func (e *Engine) Mode() Mode { return e.mode }
 
-// SetMode switches the active modal state, clears partial chords/counts, and
-// emits HookModeChanged whenever the mode transitions.
+// SetMode switches the active modal state, clears partial chords/counts (preserving
+// pendingCount when transitioning from ModeNormal into ModeOpPending), and emits
+// HookModeChanged whenever the mode transitions.
 func (e *Engine) SetMode(m Mode) {
 	prev := e.mode
 	e.mode = m
 	e.pendingSeq = ""
-	e.pendingCount = 0
+	if !(prev == ModeNormal && m == ModeOpPending) {
+		e.pendingCount = 0
+	}
 	e.pendingSince = time.Time{}
+	e.pendingExact = nil
+	e.pendingInsertText = ""
 	if m != ModeInsert {
 		e.tokenPrefix = ""
 	}
@@ -613,6 +805,78 @@ func (e *Engine) SetMode(m Mode) {
 	}
 }
 
+// TimeoutLen returns the disambiguation timeout for dual exact+prefix bindings
+// and ModeInsert multi-key chords (default 300ms).
+func (e *Engine) TimeoutLen() time.Duration { return e.timeoutLen }
+
+// SetTimeoutLen updates the disambiguation timeout duration.
+func (e *Engine) SetTimeoutLen(d time.Duration) {
+	if d < 0 {
+		d = 0
+	}
+	e.timeoutLen = d
+}
+
+// PendingDeadline returns the expiration timestamp when a timeout-disambiguated
+// prefix (either pendingExact != nil or an active ModeInsert prefix) is waiting;
+// returns the zero time.Time otherwise.
+func (e *Engine) PendingDeadline() time.Time {
+	if e.pendingSeq == "" || e.pendingSince.IsZero() {
+		return time.Time{}
+	}
+	if e.pendingExact != nil || e.mode == ModeInsert {
+		return e.pendingSince.Add(e.timeoutLen)
+	}
+	return time.Time{}
+}
+
+// FlushExpiredPending checks whether PendingDeadline() has arrived at now.
+// If pendingExact is waiting, it executes pendingExact and returns (act, "", true).
+// If a ModeInsert chord prefix timed out (e.g. 'j' without 'k' for jk -> <Esc>),
+// it clears pending state and returns ("", literal, true).
+func (e *Engine) FlushExpiredPending(now time.Time) (actionID string, insertLiteral string, fired bool) {
+	dl := e.PendingDeadline()
+	if dl.IsZero() || now.Before(dl) {
+		return "", "", false
+	}
+	if e.pendingExact != nil {
+		exact := *e.pendingExact
+		count := e.pendingCount
+		e.clearPendingState()
+		act, err := e.executeCompiledBinding(now, exact, count, 0)
+		e.lastErr = err
+		return act, "", true
+	}
+	if e.mode == ModeInsert {
+		lit := e.pendingInsertText
+		if lit == "" {
+			lit = e.pendingSeq
+		}
+		e.clearPendingState()
+		return "", lit, true
+	}
+	return "", "", false
+}
+
+// DrainAbortedInsertLiterals returns and clears any buffered ModeInsert literal
+// text recovered when an incomplete ModeInsert chord prefix aborted on a non-matching key.
+func (e *Engine) DrainAbortedInsertLiterals() string {
+	s := e.abortedInsertLiterals
+	e.abortedInsertLiterals = ""
+	return s
+}
+
+// SetCtrlCmdFallback enables or disables automatic fallback from <C-...> to <Cmd-...>
+// when neither lookup nor isPrefix matches the explicit <C-...> sequence.
+func (e *Engine) SetCtrlCmdFallback(on bool) {
+	e.ctrlCmdFallback = on
+}
+
+// CtrlCmdFallback reports whether <C-...> -> <Cmd-...> fallback is enabled.
+func (e *Engine) CtrlCmdFallback() bool {
+	return e.ctrlCmdFallback
+}
+
 // PendingSeq returns the currently buffered incomplete chord sequence, if any.
 func (e *Engine) PendingSeq() string { return e.pendingSeq }
 
@@ -621,9 +885,7 @@ func (e *Engine) PendingCount() int { return e.pendingCount }
 
 // ClearPending resets any incomplete buffered chord sequence and numeric count.
 func (e *Engine) ClearPending() {
-	e.pendingSeq = ""
-	e.pendingCount = 0
-	e.pendingSince = time.Time{}
+	e.clearPendingState()
 }
 
 // LastError returns the most recent action or pipeline execution error, if any.
@@ -636,10 +898,8 @@ func (e *Engine) Leader() string { return e.leader }
 func (e *Engine) SetLeader(leader string) {
 	norm := normalizeLeader(leader)
 	e.leader = norm
-	e.pendingSeq = ""
-	e.pendingCount = 0
-	e.pendingSince = time.Time{}
-	e.baseTable = buildBaseCanonicalTable(e.leader)
+	e.clearPendingState()
+	e.baseTable = buildBaseCanonicalTable(e.preset, e.leader)
 	e.activeTable = buildBindingTable(e.preset, e.leader, e.customRules, e.pluginRules)
 }
 
@@ -662,24 +922,25 @@ func (e *Engine) BindRule(rule BindingRule) {
 	if e.activeTable == nil {
 		e.activeTable = buildBindingTable(e.preset, e.leader, e.customRules, e.pluginRules)
 	}
-	item := bindingRuleWithMeta{rule: rule}
+	item := bindingRuleWithMeta{rule: rule, source: SourceApp}
 	e.customRules = append(e.customRules, item)
-	e.activeTable.apply(rule, e.leader, sourceMeta{})
+	e.activeTable.apply(rule, e.leader, sourceMeta{}, SourceApp)
 }
 
 // SetPluginBindings replaces the plugin binding layer cleanly while preserving
 // customRules from keymap.toml (preset -> customRules -> pluginRules).
+// If the candidate plugin rules introduce any remap cycle, they are rejected and
+// ERR_REMAP_CYCLE diagnostics are recorded without mutating activeTable.
 func (e *Engine) SetPluginBindings(rules []BindingRule) {
-	if len(rules) == 0 {
-		e.pluginRules = nil
-	} else {
-		cloned := make([]bindingRuleWithMeta, len(rules))
+	var candPluginRules []bindingRuleWithMeta
+	if len(rules) > 0 {
+		candPluginRules = make([]bindingRuleWithMeta, len(rules))
 		for i, r := range rules {
 			ctx := r.Context
 			if ctx == "" {
 				ctx = CtxGlobal
 			}
-			cloned[i] = bindingRuleWithMeta{
+			candPluginRules[i] = bindingRuleWithMeta{
 				rule: BindingRule{
 					Mode:        r.Mode,
 					Context:     ctx,
@@ -692,20 +953,131 @@ func (e *Engine) SetPluginBindings(rules []BindingRule) {
 					Unbind:      r.Unbind,
 					Description: r.Description,
 				},
+				meta:   sourceMeta{file: "plugin", line: i + 1, col: 1},
+				source: SourcePlugin,
 			}
 		}
-		e.pluginRules = cloned
 	}
 	if e.leader == "" {
 		e.leader = defaultLeaderKey
 	}
 	if e.baseTable == nil {
-		e.baseTable = buildBaseCanonicalTable(e.leader)
+		e.baseTable = buildBaseCanonicalTable(e.preset, e.leader)
 	}
-	e.pendingSeq = ""
-	e.pendingCount = 0
-	e.pendingSince = time.Time{}
-	e.activeTable = buildBindingTable(e.preset, e.leader, e.customRules, e.pluginRules)
+	candActive := buildBindingTable(e.preset, e.leader, e.customRules, candPluginRules)
+	if cycleDiags := detectRemapCycles(candActive, "plugin"); len(cycleDiags) > 0 {
+		e.SetDiagnostics(cycleDiags)
+		return
+	}
+	e.pluginRules = candPluginRules
+	e.clearPendingState()
+	e.activeTable = candActive
+	if len(e.diagnostics) > 0 && e.diagnostics[0].File == "plugin" {
+		e.SetDiagnostics(nil)
+	}
+}
+
+// EffectiveBindings returns all active (non-unbound) bindings in Engine's active
+// table sorted deterministically by Mode, Context, and Sequence.
+func (e *Engine) EffectiveBindings() []EffectiveBinding {
+	if e.activeTable == nil {
+		return nil
+	}
+	out := make([]EffectiveBinding, 0, len(e.activeTable.entries))
+	for _, entry := range e.activeTable.entries {
+		if entry.unbound {
+			continue
+		}
+		desc := entry.description
+		if desc == "" && e.registry != nil {
+			if actID := entry.primaryActionID(); actID != "" {
+				desc = e.registry.Description(actID)
+			}
+		}
+		out = append(out, EffectiveBinding{
+			Mode:        entry.mode,
+			Context:     entry.context,
+			Sequence:    entry.seq,
+			ActionID:    entry.actionID,
+			Args:        cloneStringMap(entry.args),
+			Pipeline:    clonePipeline(entry.pipeline),
+			RHS:         entry.rhs,
+			Remap:       entry.remap,
+			Description: desc,
+			Source:      entry.source,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Mode != out[j].Mode {
+			return out[i].Mode < out[j].Mode
+		}
+		if out[i].Context != out[j].Context {
+			return out[i].Context < out[j].Context
+		}
+		return out[i].Sequence < out[j].Sequence
+	})
+	return out
+}
+
+// BindingsForAction returns the deduplicated list of human-readable key sequences
+// that trigger actionID in the current active binding table.
+func (e *Engine) BindingsForAction(actionID string) []string {
+	if actionID == "" || e.activeTable == nil {
+		return nil
+	}
+	all := e.EffectiveBindings()
+	seen := make(map[string]struct{}, 4)
+	var prioritized, rest []string
+
+	matchesAction := func(eb EffectiveBinding) bool {
+		if eb.ActionID == actionID {
+			return true
+		}
+		for _, step := range eb.Pipeline {
+			if step.Action == actionID {
+				return true
+			}
+		}
+		if eb.RHS != "" {
+			table := e.baseTable
+			if eb.Remap {
+				table = e.activeTable
+			}
+			if table != nil {
+				rhsNorm := strings.Join(normalizeChordTokens(splitChordSequence(eb.RHS), e.leader), "")
+				if target, ok := table.lookup(eb.Mode, eb.Context, rhsNorm); ok && target.primaryActionID() == actionID {
+					return true
+				}
+			}
+		}
+		return false
+	}
+
+	for _, eb := range all {
+		if !matchesAction(eb) {
+			continue
+		}
+		if eb.Mode == e.mode && contextInScope(eb.Context, e.context) {
+			if _, dup := seen[eb.Sequence]; !dup {
+				seen[eb.Sequence] = struct{}{}
+				prioritized = append(prioritized, eb.Sequence)
+			}
+		}
+	}
+	for _, eb := range all {
+		if !matchesAction(eb) {
+			continue
+		}
+		if _, dup := seen[eb.Sequence]; !dup {
+			seen[eb.Sequence] = struct{}{}
+			rest = append(rest, eb.Sequence)
+		}
+	}
+	out := append(prioritized, rest...)
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // Unbind masks or deletes a binding for (mode, ctx, seq) and cleanly updates prefixes.
@@ -734,7 +1106,8 @@ func (e *Engine) HasActiveBinding(chord KeyChord) bool {
 		return false
 	}
 	norm := strings.Join(tokens, "")
-	return e.activeTable.hasMatchOrPrefix(e.mode, e.context, norm)
+	_, _, exactOK, prefixOK := e.resolveCandidate(e.mode, e.context, norm)
+	return exactOK || prefixOK
 }
 
 // Context returns the current UI focus context.
@@ -752,15 +1125,11 @@ func (e *Engine) Preset() Preset { return e.preset }
 // preserving any custom rules layered on top.
 func (e *Engine) SetPreset(p Preset) {
 	e.preset = p
-	e.pendingSeq = ""
-	e.pendingCount = 0
-	e.pendingSince = time.Time{}
+	e.clearPendingState()
 	if e.leader == "" {
 		e.leader = defaultLeaderKey
 	}
-	if e.baseTable == nil {
-		e.baseTable = buildBaseCanonicalTable(e.leader)
-	}
+	e.baseTable = buildBaseCanonicalTable(p, e.leader)
 	e.activeTable = buildBindingTable(p, e.leader, e.customRules, e.pluginRules)
 }
 
@@ -925,12 +1294,23 @@ func (e *Engine) NavHintKeys() string {
 // modifiers into a KeyChord, and dispatches it.
 func (e *Engine) DispatchEvent(now time.Time, ev KeyEvent) (string, bool) {
 	rawKey := ev.LogicalKey
+	shift := ev.Shift
 	if e.matchMode == MatchPhysical && ev.PhysicalKey != "" {
-		rawKey = ev.PhysicalKey
+		normPhys := normalizeRawKeyCode(ev.PhysicalKey)
+		if shift && !ev.Ctrl && !ev.Alt && !ev.Cmd {
+			if shiftedSym, ok := shiftANSIPhysicalKey(normPhys); ok {
+				rawKey = shiftedSym
+				shift = false
+			} else {
+				rawKey = normPhys
+			}
+		} else {
+			rawKey = normPhys
+		}
 	} else if rawKey == "" {
 		rawKey = ev.PhysicalKey
 	}
-	chord := NormalizeKeyWithCtrl(rawKey, ev.Shift, ev.Ctrl, ev.Alt, ev.Cmd)
+	chord := NormalizeKeyWithCtrl(rawKey, shift, ev.Ctrl, ev.Alt, ev.Cmd)
 	return e.Dispatch(now, chord)
 }
 
@@ -953,6 +1333,56 @@ func (e *Engine) ExecutePipeline(steps []ActionStep, extraArgs map[string]string
 	return nil
 }
 
+func ctrlToCmdSeq(seq string) (string, bool) {
+	if !strings.Contains(seq, "<C-") {
+		return "", false
+	}
+	tokens := splitChordSequence(seq)
+	changed := false
+	for i, tok := range tokens {
+		if strings.HasPrefix(tok, "<C-") {
+			tokens[i] = "<Cmd-" + tok[3:]
+			changed = true
+		}
+	}
+	if !changed {
+		return "", false
+	}
+	return strings.Join(tokens, ""), true
+}
+
+func (e *Engine) resolveCandidate(mode Mode, ctx Context, seq string) (string, compiledBinding, bool, bool) {
+	if e.activeTable == nil || seq == "" {
+		return seq, compiledBinding{}, false, false
+	}
+	entry, exactOK := e.activeTable.lookup(mode, ctx, seq)
+	prefixOK := e.activeTable.isPrefix(mode, ctx, seq)
+	if !exactOK && !prefixOK && e.ctrlCmdFallback {
+		if alt, ok := ctrlToCmdSeq(seq); ok {
+			altEntry, altExact := e.activeTable.lookup(mode, ctx, alt)
+			altPrefix := e.activeTable.isPrefix(mode, ctx, alt)
+			if altExact || altPrefix {
+				return alt, altEntry, altExact, altPrefix
+			}
+		}
+	}
+	return seq, entry, exactOK, prefixOK
+}
+
+func chordToInsertLiteral(normChord string) (string, bool) {
+	if normChord == "<Space>" {
+		return " ", true
+	}
+	if len(normChord) > 1 && strings.HasPrefix(normChord, "<") && strings.HasSuffix(normChord, ">") {
+		return "", false
+	}
+	r, size := utf8.DecodeRuneInString(normChord)
+	if r == utf8.RuneError || size == 0 || !unicode.IsPrint(r) {
+		return "", false
+	}
+	return normChord, true
+}
+
 // Dispatch resolves a single KeyChord against (Mode, Context) -> (Mode, CtxGlobal),
 // accumulating leading numeric counts in NORMAL/VISUAL/OP-PENDING and expanding
 // noremap/remap RHS or multi-step pipelines.
@@ -966,22 +1396,20 @@ func (e *Engine) Dispatch(now time.Time, chord KeyChord) (actionID string, handl
 	}
 	normChord := strings.Join(tokens, "")
 
-	// Keep active which-key prefixes alive while the popup is visible so reading hints
-	// past chordTimeout never silently drops the prefix and fires a bare NORMAL key
-	// (such as y/a/d approvals). Fast chords without an active which-key popup still expire.
-	if e.pendingSeq != "" && !e.pendingSince.IsZero() && now.Sub(e.pendingSince) > e.chordTimeout && !e.ShouldShowWhichKey(now) {
-		e.pendingSeq = ""
-		e.pendingCount = 0
-		e.pendingSince = time.Time{}
+	// Keep active which-key prefixes alive while the popup is visible, and never
+	// silently drop pendingExact or ModeInsert buffered literals before FlushExpiredPending.
+	if e.pendingSeq != "" && e.pendingExact == nil && e.mode != ModeInsert &&
+		!e.pendingSince.IsZero() && now.Sub(e.pendingSince) > e.chordTimeout && !e.ShouldShowWhichKey(now) {
+		e.clearPendingState()
 	}
 
-	// <Esc> clears pendingSeq and pendingCount unless completing a chord such as <Esc><Esc> in ModeTerminal.
-	if normChord == "<Esc>" {
-		if e.pendingSeq == "" || !e.activeTable.hasMatchOrPrefix(e.mode, e.context, e.pendingSeq+normChord) {
+	// <Esc> clears pendingSeq and pendingCount in non-Insert modes unless completing
+	// a chord such as <Esc><Esc> in ModeTerminal.
+	if normChord == "<Esc>" && e.mode != ModeInsert && e.pendingExact == nil {
+		_, _, escExact, escPrefix := e.resolveCandidate(e.mode, e.context, e.pendingSeq+normChord)
+		if e.pendingSeq == "" || (!escExact && !escPrefix) {
 			if e.pendingSeq != "" || e.pendingCount > 0 {
-				e.pendingSeq = ""
-				e.pendingCount = 0
-				e.pendingSince = time.Time{}
+				e.clearPendingState()
 				return "", true
 			}
 		}
@@ -1000,28 +1428,68 @@ func (e *Engine) Dispatch(now time.Time, chord KeyChord) (actionID string, handl
 	}
 
 	candidate := e.pendingSeq + normChord
-	if entry, ok := e.activeTable.lookup(e.mode, e.context, candidate); ok {
+	resolvedSeq, entry, exactOK, prefixOK := e.resolveCandidate(e.mode, e.context, candidate)
+	if exactOK && prefixOK {
+		entryCopy := entry
+		e.pendingSeq = resolvedSeq
+		e.pendingSince = now
+		e.pendingExact = &entryCopy
+		if e.mode == ModeInsert {
+			if lit, ok := chordToInsertLiteral(normChord); ok {
+				e.pendingInsertText += lit
+			}
+		}
+		return "", true
+	}
+	if exactOK {
 		count := e.pendingCount
-		e.pendingSeq = ""
-		e.pendingCount = 0
-		e.pendingSince = time.Time{}
+		e.clearPendingState()
 		act, err := e.executeCompiledBinding(now, entry, count, 0)
 		e.lastErr = err
 		return act, true
 	}
-	if e.activeTable.isPrefix(e.mode, e.context, candidate) {
-		e.pendingSeq = candidate
+	if prefixOK {
+		e.pendingSeq = resolvedSeq
 		e.pendingSince = now
+		e.pendingExact = nil
+		if e.mode == ModeInsert {
+			if lit, ok := chordToInsertLiteral(normChord); ok {
+				e.pendingInsertText += lit
+			}
+		}
 		return "", true
 	}
 
-	// If an in-flight multi-key chord mismatched (within chordTimeout), abort the
-	// broken sequence cleanly without firing the trailing key as an unintended
-	// standalone command (e.g. unbound <Leader>l must not fire standalone l).
+	// If an in-flight multi-key chord mismatched:
+	//   1. When pendingExact != nil, execute pendingExact first, then re-dispatch chord!
+	//   2. When in ModeInsert, recover aborted prefix literals (+ current literal if unbound)
+	//      into DrainAbortedInsertLiterals() so fast typing never swallows characters.
 	if e.pendingSeq != "" {
-		e.pendingSeq = ""
-		e.pendingCount = 0
-		e.pendingSince = time.Time{}
+		if e.pendingExact != nil {
+			exact := *e.pendingExact
+			count := e.pendingCount
+			e.clearPendingState()
+			_, err := e.executeCompiledBinding(now, exact, count, 0)
+			act2, ok2 := e.Dispatch(now, chord)
+			if err != nil && e.lastErr == nil {
+				e.lastErr = err
+			}
+			return act2, ok2
+		}
+		if e.mode == ModeInsert {
+			abortedPrefix := e.pendingInsertText
+			e.clearPendingState()
+			e.abortedInsertLiterals += abortedPrefix
+			_, _, newExact, newPrefix := e.resolveCandidate(e.mode, e.context, normChord)
+			if newExact || newPrefix {
+				return e.Dispatch(now, chord)
+			}
+			if lit, ok := chordToInsertLiteral(normChord); ok {
+				e.abortedInsertLiterals += lit
+			}
+			return "", false
+		}
+		e.clearPendingState()
 		return "", false
 	}
 
@@ -1220,6 +1688,46 @@ func normalizeChordTokens(tokens []string, leader string) []string {
 	return out
 }
 
+func canonicalSpecialKeyName(raw string) (string, bool) {
+	lower := strings.ToLower(raw)
+	switch lower {
+	case "space":
+		return "Space", true
+	case "esc", "escape":
+		return "Esc", true
+	case "enter", "cr", "return":
+		return "Enter", true
+	case "bs", "backspace":
+		return "Backspace", true
+	case "tab":
+		return "Tab", true
+	case "up", "arrowup":
+		return "Up", true
+	case "down", "arrowdown":
+		return "Down", true
+	case "left", "arrowleft":
+		return "Left", true
+	case "right", "arrowright":
+		return "Right", true
+	case "home":
+		return "Home", true
+	case "end":
+		return "End", true
+	case "pageup", "pgup":
+		return "PageUp", true
+	case "pagedown", "pgdn":
+		return "PageDown", true
+	case "del", "delete":
+		return "Delete", true
+	}
+	if len(lower) >= 2 && len(lower) <= 3 && lower[0] == 'f' {
+		if n, err := strconv.Atoi(lower[1:]); err == nil && n >= 1 && n <= 12 {
+			return fmt.Sprintf("F%d", n), true
+		}
+	}
+	return "", false
+}
+
 func canonicalizeSpecialToken(tok string) string {
 	if tok == " " {
 		return "<Space>"
@@ -1228,32 +1736,26 @@ func canonicalizeSpecialToken(tok string) string {
 		return tok
 	}
 	inner := tok[1 : len(tok)-1]
-	switch strings.ToLower(inner) {
-	case "space":
-		return "<Space>"
-	case "esc", "escape":
-		return "<Esc>"
-	case "enter", "cr", "return":
-		return "<Enter>"
-	case "s-enter", "s-cr", "s-return":
-		return "<S-Enter>"
-	case "c-space":
-		return "<C-Space>"
-	case "bs", "backspace":
-		return "<Backspace>"
-	case "tab":
-		return "<Tab>"
-	case "s-tab":
-		return "<S-Tab>"
+	if spec, ok := canonicalSpecialKeyName(inner); ok {
+		return "<" + spec + ">"
 	}
 
-	// Canonicalize modifier prefixes (<c-x> -> <C-x>, <cmd-x> -> <Cmd-x>, <m-x>/<a-x> -> <A-x>).
+	// Canonicalize modifier prefixes (<c-x> -> <C-x>, <cmd-x> -> <Cmd-x>, <m-x>/<a-x> -> <A-x>, <S-j> -> J).
 	if strings.Contains(inner, "-") {
-		parts := strings.Split(inner, "-")
-		keyPart := parts[len(parts)-1]
+		var modTokens []string
+		var keyPart string
+		if strings.HasSuffix(inner, "--") && len(inner) > 2 {
+			modTokens = strings.Split(inner[:len(inner)-2], "-")
+			keyPart = "-"
+		} else {
+			parts := strings.Split(inner, "-")
+			modTokens = parts[:len(parts)-1]
+			keyPart = parts[len(parts)-1]
+		}
+
 		var hasCmd, hasCtrl, hasAlt, hasShift bool
-		validMods := true
-		for _, mod := range parts[:len(parts)-1] {
+		validMods := len(modTokens) > 0
+		for _, mod := range modTokens {
 			switch strings.ToLower(mod) {
 			case "cmd", "d":
 				hasCmd = true
@@ -1269,20 +1771,12 @@ func canonicalizeSpecialToken(tok string) string {
 		}
 		if validMods && keyPart != "" {
 			if len(keyPart) == 1 && ((keyPart[0] >= 'a' && keyPart[0] <= 'z') || (keyPart[0] >= 'A' && keyPart[0] <= 'Z')) {
-				keyPart = strings.ToLower(keyPart)
-			} else {
-				switch strings.ToLower(keyPart) {
-				case "space":
-					keyPart = "Space"
-				case "enter", "cr", "return":
-					keyPart = "Enter"
-				case "esc", "escape":
-					keyPart = "Esc"
-				case "bs", "backspace":
-					keyPart = "Backspace"
-				case "tab":
-					keyPart = "Tab"
+				if hasShift && !hasCmd && !hasCtrl && !hasAlt {
+					return strings.ToUpper(keyPart)
 				}
+				keyPart = strings.ToLower(keyPart)
+			} else if spec, ok := canonicalSpecialKeyName(keyPart); ok {
+				keyPart = spec
 			}
 			var normParts []string
 			if hasCmd {

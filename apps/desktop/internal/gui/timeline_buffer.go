@@ -1,0 +1,658 @@
+package gui
+
+import (
+	"strings"
+	"unicode/utf8"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
+	"github.com/xinghe98/skein/internal/vim"
+)
+
+func (app *App) ensureComposerController() *vimEditorController {
+	if app.composerCtrl == nil {
+		app.composerCtrl = newVimEditorController(app, app.composerDraft, false)
+	}
+	return app.composerCtrl
+}
+
+func (app *App) enterComposerInsert(entryKind string) {
+	if entryKind == "" {
+		entryKind = "i"
+	}
+	if app.timelineVisualMsgIdx >= 0 {
+		app.timelineVisualMsgIdx = -1
+		app.timelineVisualCtrl = nil
+	}
+	if app.timelineSearchOpen {
+		app.timelineSearchOpen = false
+		app.timelineSearchFocusPending = false
+		app.timelineSearchWasFocused = false
+	}
+	app.dismissAllTransientOverlays(true)
+
+	targetID := "composer"
+	if th := app.activeThread(); th != nil {
+		targetID = th.ID
+	}
+	app.vim.SetActiveTarget(targetID)
+	if app.imeMode == "always_off" {
+		app.vim.SetSessionIME(targetID, false)
+	}
+
+	ctrl := app.ensureComposerController()
+	ctrl.syncExternalDraft()
+	ctrl.resetLocalPending()
+
+	effectiveEntry := entryKind
+	if ctrl.buf.Text() == "" {
+		effectiveEntry = "i"
+	}
+	if !ctrl.buf.ApplyInsertEntry(effectiveEntry) {
+		ctrl.buf.ApplyInsertEntry("i")
+	}
+
+	app.composerDraft = ctrl.buf.Text()
+	ctrl.lastSyncedDraft = app.composerDraft
+
+	app.recordPaneTransition(vim.CtxComposer)
+	app.vim.SetContext(vim.CtxComposer)
+	app.vim.SetMode(vim.ModeInsert)
+	app.vim.SetTokenPrefix(ctrl.buf.TokenPrefixAtCursor())
+
+	ctrl.syncVimToEditorState()
+	ctrl.state.CursorShape = editor.CursorBar
+	ctrl.state.NoInputMethod = !app.vim.InputMethodEnabled()
+	ctrl.Focus()
+}
+
+func (app *App) enterComposerNormal() {
+	ctrl := app.ensureComposerController()
+	ctrl.syncFromEditorInInsert()
+	ctrl.buf.ExitInsert()
+	ctrl.resetLocalPending()
+
+	app.composerDraft = ctrl.buf.Text()
+	ctrl.lastSyncedDraft = app.composerDraft
+
+	if app.imeMode == "off_on_normal" || app.imeMode == "always_off" {
+		if targetID := app.vim.ActiveTarget(); targetID != "" {
+			app.vim.SetSessionIME(targetID, false)
+		}
+	}
+
+	app.recordPaneTransition(vim.CtxComposer)
+	app.vim.SetContext(vim.CtxComposer)
+	app.vim.SetMode(vim.ModeNormal)
+	ctrl.syncVimToEditorState()
+	ctrl.state.CursorShape = editor.CursorBlock
+	ctrl.state.NoInputMethod = true
+	ctrl.Focus()
+}
+
+func (app *App) focusComposerNormal() {
+	if app.timelineVisualMsgIdx >= 0 {
+		app.timelineVisualMsgIdx = -1
+		app.timelineVisualCtrl = nil
+	}
+	if app.timelineSearchOpen {
+		app.timelineSearchOpen = false
+		app.timelineSearchFocusPending = false
+		app.timelineSearchWasFocused = false
+	}
+	app.dismissAllTransientOverlays(true)
+
+	targetID := "composer"
+	if th := app.activeThread(); th != nil {
+		targetID = th.ID
+	}
+	app.vim.SetActiveTarget(targetID)
+	if app.imeMode == "always_off" {
+		app.vim.SetSessionIME(targetID, false)
+	}
+
+	ctrl := app.ensureComposerController()
+	ctrl.syncExternalDraft()
+	ctrl.buf.CancelVisual()
+	ctrl.resetLocalPending()
+
+	if app.imeMode == "off_on_normal" || app.imeMode == "always_off" {
+		app.vim.SetSessionIME(targetID, false)
+	}
+
+	app.recordPaneTransition(vim.CtxComposer)
+	app.vim.SetContext(vim.CtxComposer)
+	app.vim.SetMode(vim.ModeNormal)
+	ctrl.syncVimToEditorState()
+	ctrl.state.CursorShape = editor.CursorBlock
+	ctrl.state.NoInputMethod = true
+	ctrl.Focus()
+}
+
+func (app *App) insertComposerNewline() {
+	ctrl := app.ensureComposerController()
+	if app.vim.Mode() == vim.ModeInsert {
+		ctrl.syncFromEditorInInsert()
+	}
+	ctrl.buf.InsertText("\n")
+	app.composerDraft = ctrl.buf.Text()
+	ctrl.lastSyncedDraft = app.composerDraft
+	ctrl.syncVimToEditorState()
+	if app.vim.Mode() == vim.ModeInsert {
+		app.vim.SetTokenPrefix(ctrl.buf.TokenPrefixAtCursor())
+	}
+}
+
+func (app *App) syncComposerFromDraft() {
+	if app.composerCtrl == nil {
+		return
+	}
+	ctrl := app.composerCtrl
+	ctrl.resetLocalPending()
+	ctrl.buf.CancelVisual()
+	ctrl.buf.SetText(app.composerDraft)
+	if app.composerDraft == "" {
+		ctrl.buf.SetSelection(0, 0)
+	}
+	if ctrl.state.Buffer == nil {
+		ctrl.state.Buffer = editor.NewBuffer(app.composerDraft)
+	} else if ctrl.state.Buffer.String() != app.composerDraft {
+		ctrl.state.Buffer.Reset(app.composerDraft)
+	}
+	ctrl.lastSyncedDraft = app.composerDraft
+	ctrl.syncSelectionToState()
+	if app.vim.Mode() == vim.ModeInsert {
+		app.vim.SetTokenPrefix(ctrl.buf.TokenPrefixAtCursor())
+	} else {
+		app.vim.SetTokenPrefix("")
+	}
+}
+
+func (app *App) timelineScrollBy(deltaDIP float32) {
+	app.timelineList.HoldPlace()
+	th := app.activeThread()
+	if th != nil && len(th.Messages) > 0 {
+		if app.focusedMsgIdx < 0 || app.focusedMsgIdx >= len(th.Messages) {
+			app.focusedMsgIdx = len(th.Messages) - 1
+		}
+	}
+	prevY := app.timelineScroll.Y
+	maxY := app.timelineScroll.MaxY
+	if maxY < 0 {
+		maxY = 0
+	}
+	nextY := prevY + deltaDIP
+	if nextY < 0 {
+		nextY = 0
+	}
+	if nextY > maxY {
+		nextY = maxY
+	}
+	app.timelineScroll.Y = nextY
+	if nextY != prevY {
+		app.syncFocusToViewport = true
+		if maxY > 0 && th != nil && len(th.Messages) > 1 {
+			if nextY <= 0 {
+				app.focusedMsgIdx = 0
+			} else if nextY >= maxY {
+				app.focusedMsgIdx = len(th.Messages) - 1
+			} else if first, last := app.timelineList.Visible(); last >= first && first >= 0 && last < len(th.Messages) {
+				if app.focusedMsgIdx < first {
+					app.focusedMsgIdx = first
+				}
+				if app.focusedMsgIdx > last {
+					app.focusedMsgIdx = last
+				}
+			}
+		}
+	}
+}
+
+func (app *App) timelineScrollPage(fraction float32) {
+	viewportH := float32(480)
+	if app.terminalOpen && app.terminalHeight > 0 {
+		viewportH = max(240, 640-app.terminalHeight)
+	}
+	app.timelineScrollBy(viewportH * fraction)
+}
+
+func (app *App) timelineAlignView(mode string) {
+	th := app.activeThread()
+	if th == nil || len(th.Messages) == 0 {
+		return
+	}
+	if app.focusedMsgIdx < 0 || app.focusedMsgIdx >= len(th.Messages) {
+		app.focusedMsgIdx = len(th.Messages) - 1
+	}
+	align := ui.Center
+	switch mode {
+	case "top", "start":
+		align = ui.Start
+	case "bottom", "end":
+		align = ui.End
+	default:
+		align = ui.Center
+	}
+	app.timelineList.HoldPlace()
+	app.timelineList.ScrollTo(app.focusedMsgIdx, align)
+}
+
+func (app *App) timelineStepMessage(delta int) {
+	th := app.activeThread()
+	if th == nil || len(th.Messages) == 0 {
+		return
+	}
+	if app.timelineVisualMsgIdx >= 0 {
+		app.timelineVisualMsgIdx = -1
+		if app.timelineVisualCtrl != nil && app.timelineVisualCtrl.buf != nil {
+			app.timelineVisualCtrl.buf.CancelVisual()
+		}
+		app.timelineVisualCtrl = nil
+		if app.vim.Mode() == vim.ModeVisual {
+			app.vim.SetMode(vim.ModeNormal)
+		}
+	}
+	if app.focusedMsgIdx < 0 || app.focusedMsgIdx >= len(th.Messages) {
+		app.focusedMsgIdx = len(th.Messages) - 1
+	}
+	app.syncFocusToViewport = false
+	app.focusedMsgIdx = max(0, min(len(th.Messages)-1, app.focusedMsgIdx+delta))
+	if app.focusedCodeMsgIdx != app.focusedMsgIdx {
+		app.focusedCodeMsgIdx = -1
+		app.focusedCodeIdx = -1
+	}
+	app.timelineList.HoldPlace()
+	app.timelineList.ScrollIntoView(app.focusedMsgIdx)
+}
+
+type timelineCodeBlockRef struct {
+	msgIdx  int
+	codeIdx int
+}
+
+func extractFencedCodeBlocks(md string) []string {
+	if md == "" {
+		return nil
+	}
+	normalized := strings.ReplaceAll(md, "\r\n", "\n")
+	lines := strings.Split(normalized, "\n")
+	var blocks []string
+	inFence := false
+	fenceChar := byte(0)
+	fenceLen := 0
+	var buf []string
+
+	for _, line := range lines {
+		trimmedLeft := strings.TrimLeft(line, " \t")
+		leadingSpaces := len(line) - len(trimmedLeft)
+		if !inFence {
+			if leadingSpaces <= 3 && len(trimmedLeft) >= 3 && (trimmedLeft[0] == '`' || trimmedLeft[0] == '~') {
+				ch := trimmedLeft[0]
+				n := 0
+				for n < len(trimmedLeft) && trimmedLeft[n] == ch {
+					n++
+				}
+				info := trimmedLeft[n:]
+				if ch == '`' && strings.ContainsRune(info, '`') {
+					continue
+				}
+				inFence = true
+				fenceChar = ch
+				fenceLen = n
+				buf = buf[:0]
+				continue
+			}
+		} else {
+			if leadingSpaces <= 3 && len(trimmedLeft) >= fenceLen && trimmedLeft[0] == fenceChar {
+				n := 0
+				for n < len(trimmedLeft) && trimmedLeft[n] == fenceChar {
+					n++
+				}
+				if n >= fenceLen && strings.TrimSpace(trimmedLeft[n:]) == "" {
+					blocks = append(blocks, strings.Join(buf, "\n"))
+					inFence = false
+					fenceChar = 0
+					fenceLen = 0
+					buf = buf[:0]
+					continue
+				}
+			}
+			buf = append(buf, line)
+		}
+	}
+	if inFence && len(buf) > 0 {
+		blocks = append(blocks, strings.Join(buf, "\n"))
+	}
+	return blocks
+}
+
+func (app *App) timelineStepCodeBlock(delta int) {
+	th := app.activeThread()
+	if th == nil || len(th.Messages) == 0 {
+		app.showToast(app.msgs().TimelineNoCodeBlock(), false)
+		return
+	}
+	var all []timelineCodeBlockRef
+	for mi, msg := range th.Messages {
+		blocks := extractFencedCodeBlocks(msg.Content)
+		for ci := range blocks {
+			all = append(all, timelineCodeBlockRef{msgIdx: mi, codeIdx: ci})
+		}
+	}
+	if len(all) == 0 {
+		app.showToast(app.msgs().TimelineNoCodeBlock(), false)
+		return
+	}
+	if app.timelineVisualMsgIdx >= 0 {
+		app.timelineCancelVisual()
+	}
+
+	curPos := -1
+	for i, ref := range all {
+		if ref.msgIdx == app.focusedCodeMsgIdx && ref.codeIdx == app.focusedCodeIdx {
+			curPos = i
+			break
+		}
+	}
+
+	var nextPos int
+	if curPos >= 0 {
+		nextPos = max(0, min(len(all)-1, curPos+delta))
+	} else if delta < 0 {
+		nextPos = len(all) - 1
+		if app.focusedMsgIdx >= 0 {
+			for i := len(all) - 1; i >= 0; i-- {
+				if all[i].msgIdx <= app.focusedMsgIdx {
+					nextPos = i
+					break
+				}
+			}
+		}
+	} else {
+		nextPos = 0
+		if app.focusedMsgIdx >= 0 {
+			for i, ref := range all {
+				if ref.msgIdx >= app.focusedMsgIdx {
+					nextPos = i
+					break
+				}
+			}
+		}
+	}
+
+	chosen := all[nextPos]
+	app.syncFocusToViewport = false
+	app.focusedCodeMsgIdx = chosen.msgIdx
+	app.focusedCodeIdx = chosen.codeIdx
+	app.focusedMsgIdx = chosen.msgIdx
+	app.timelineList.HoldPlace()
+	app.timelineList.ScrollIntoView(app.focusedMsgIdx)
+}
+
+func (app *App) timelineYankMessage() {
+	th := app.activeThread()
+	if th == nil || len(th.Messages) == 0 {
+		return
+	}
+	idx := app.focusedMsgIdx
+	if idx < 0 || idx >= len(th.Messages) {
+		idx = len(th.Messages) - 1
+		app.focusedMsgIdx = idx
+	}
+	content := th.Messages[idx].Content
+	app.writeClipboardText(content)
+	app.showToast(app.msgs().TimelineToastCopiedMsg(utf8.RuneCountInString(content)), false)
+}
+
+func (app *App) timelineYankCodeBlock() {
+	th := app.activeThread()
+	if th == nil || len(th.Messages) == 0 {
+		app.showToast(app.msgs().TimelineNoCodeBlock(), false)
+		return
+	}
+
+	var chosen string
+	found := false
+
+	// 1. Prefer explicitly focused code block on the active message.
+	if app.focusedCodeMsgIdx >= 0 && app.focusedCodeMsgIdx < len(th.Messages) &&
+		(app.focusedMsgIdx < 0 || app.focusedCodeMsgIdx == app.focusedMsgIdx) {
+		blocks := extractFencedCodeBlocks(th.Messages[app.focusedCodeMsgIdx].Content)
+		if app.focusedCodeIdx >= 0 && app.focusedCodeIdx < len(blocks) {
+			chosen = blocks[app.focusedCodeIdx]
+			found = true
+		}
+	}
+
+	// 2. Otherwise inspect the currently focused message's last fenced code block.
+	if !found && app.focusedMsgIdx >= 0 && app.focusedMsgIdx < len(th.Messages) {
+		blocks := extractFencedCodeBlocks(th.Messages[app.focusedMsgIdx].Content)
+		if len(blocks) > 0 {
+			app.focusedCodeMsgIdx = app.focusedMsgIdx
+			app.focusedCodeIdx = len(blocks) - 1
+			chosen = blocks[len(blocks)-1]
+			found = true
+		}
+	}
+
+	// 3. Fallback to the latest message containing any fenced code block.
+	if !found {
+		for mi := len(th.Messages) - 1; mi >= 0; mi-- {
+			blocks := extractFencedCodeBlocks(th.Messages[mi].Content)
+			if len(blocks) > 0 {
+				app.focusedMsgIdx = mi
+				app.focusedCodeMsgIdx = mi
+				app.focusedCodeIdx = len(blocks) - 1
+				chosen = blocks[len(blocks)-1]
+				found = true
+				break
+			}
+		}
+	}
+
+	if !found {
+		app.showToast(app.msgs().TimelineNoCodeBlock(), false)
+		return
+	}
+
+	trimmed := strings.TrimSuffix(chosen, "\n")
+	lines := 1
+	if trimmed != "" {
+		lines = strings.Count(trimmed, "\n") + 1
+	}
+	app.writeClipboardText(chosen)
+	app.showToast(app.msgs().TimelineToastCopiedCode(lines), false)
+}
+
+func (app *App) timelineStartVisual(linewise bool) {
+	th := app.activeThread()
+	if th == nil || len(th.Messages) == 0 {
+		return
+	}
+	if app.timelineSearchOpen {
+		app.closeTimelineSearch(true)
+	}
+	app.dismissAllTransientOverlays(true)
+
+	idx := app.focusedMsgIdx
+	if idx < 0 || idx >= len(th.Messages) {
+		idx = len(th.Messages) - 1
+		app.focusedMsgIdx = idx
+	}
+
+	msgText := th.Messages[idx].Content
+	ctrl := newVimEditorController(app, msgText, true)
+	ctrl.state.FitContent = true
+	ctrl.state.NoScrollbars = true
+	ctrl.state.NoInputMethod = true
+
+	chord := "v"
+	if linewise {
+		chord = "V"
+	}
+	ctrl.buf.HandleKey(chord, 0, app.vim.Preset())
+	ctrl.syncVimToEditorState()
+	ctrl.state.CursorShape = editor.CursorBlock
+
+	app.timelineVisualMsgIdx = idx
+	app.timelineVisualCtrl = ctrl
+	app.vim.SetContext(vim.CtxTimeline)
+	app.vim.SetMode(vim.ModeVisual)
+	app.timelineList.HoldPlace()
+	app.timelineList.ScrollIntoView(idx)
+	ctrl.Focus()
+}
+
+func (app *App) timelineCancelVisual() {
+	app.timelineVisualMsgIdx = -1
+	if app.timelineVisualCtrl != nil && app.timelineVisualCtrl.buf != nil {
+		app.timelineVisualCtrl.buf.CancelVisual()
+	}
+	app.timelineVisualCtrl = nil
+	app.returnToNormalFocus(vim.CtxTimeline)
+}
+
+func (app *App) timelineSearchMatches(query string) []int {
+	q := strings.ToLower(strings.TrimSpace(query))
+	if q == "" {
+		return nil
+	}
+	th := app.activeThread()
+	if th == nil || len(th.Messages) == 0 {
+		return nil
+	}
+	var matches []int
+	for i, msg := range th.Messages {
+		if strings.Contains(strings.ToLower(msg.Content), q) {
+			matches = append(matches, i)
+			continue
+		}
+		if msg.ThoughtOpen && msg.ThoughtText != "" && strings.Contains(strings.ToLower(msg.ThoughtText), q) {
+			matches = append(matches, i)
+			continue
+		}
+		for _, att := range msg.Attachments {
+			if strings.Contains(strings.ToLower(att), q) {
+				matches = append(matches, i)
+				break
+			}
+		}
+	}
+	return matches
+}
+
+func (app *App) updateTimelineSearchLive() {
+	matches := app.timelineSearchMatches(app.timelineSearchQuery)
+	if len(matches) == 0 {
+		app.timelineSearchMatchIdx = 0
+		return
+	}
+	matchPos := 0
+	if app.timelineSearchBackward {
+		matchPos = len(matches) - 1
+		if app.focusedMsgIdx >= 0 {
+			for i := len(matches) - 1; i >= 0; i-- {
+				if matches[i] <= app.focusedMsgIdx {
+					matchPos = i
+					break
+				}
+			}
+		}
+	} else {
+		if app.focusedMsgIdx >= 0 {
+			for i, mIdx := range matches {
+				if mIdx >= app.focusedMsgIdx {
+					matchPos = i
+					break
+				}
+			}
+		}
+	}
+	app.syncFocusToViewport = false
+	app.timelineSearchMatchIdx = matchPos
+	app.focusedMsgIdx = matches[matchPos]
+	app.timelineList.HoldPlace()
+	app.timelineList.ScrollIntoView(app.focusedMsgIdx)
+}
+
+func (app *App) openTimelineSearch(backward bool) {
+	if app.timelineVisualMsgIdx >= 0 {
+		app.timelineVisualMsgIdx = -1
+		app.timelineVisualCtrl = nil
+	}
+	app.dismissAllTransientOverlays(true)
+
+	app.timelineSearchOpen = true
+	app.timelineSearchBackward = backward
+	app.timelineSearchQuery = ""
+	app.timelineSearchFocusPending = true
+	app.timelineSearchWasFocused = false
+
+	app.vim.SetMode(vim.ModeCommand)
+	app.vim.SetContext(vim.CtxTimeline)
+	app.timelineSearchHandle.Focus()
+}
+
+func (app *App) closeTimelineSearch(keepConfirmed bool) {
+	app.timelineSearchOpen = false
+	app.timelineSearchFocusPending = false
+	app.timelineSearchWasFocused = false
+
+	if !keepConfirmed {
+		app.timelineSearchQuery = ""
+		app.timelineSearchConfirmed = ""
+		app.timelineSearchMatchIdx = 0
+		app.returnToNormalFocus(vim.CtxTimeline)
+		return
+	}
+
+	q := strings.TrimSpace(app.timelineSearchQuery)
+	if q != "" {
+		app.timelineSearchConfirmed = q
+	} else if strings.TrimSpace(app.timelineSearchConfirmed) == "" {
+		app.timelineSearchConfirmed = ""
+		app.timelineSearchMatchIdx = 0
+		app.returnToNormalFocus(vim.CtxTimeline)
+		return
+	}
+
+	matches := app.timelineSearchMatches(app.timelineSearchConfirmed)
+	if len(matches) > 0 {
+		app.syncFocusToViewport = false
+		app.timelineSearchMatchIdx = max(0, min(app.timelineSearchMatchIdx, len(matches)-1))
+		app.focusedMsgIdx = matches[app.timelineSearchMatchIdx]
+		app.timelineList.HoldPlace()
+		app.timelineList.ScrollIntoView(app.focusedMsgIdx)
+	} else {
+		app.timelineSearchMatchIdx = 0
+	}
+	app.returnToNormalFocus(vim.CtxTimeline)
+}
+
+func (app *App) stepTimelineSearch(reverse bool) {
+	q := strings.TrimSpace(app.timelineSearchConfirmed)
+	if q == "" {
+		q = strings.TrimSpace(app.timelineSearchQuery)
+	}
+	if q == "" {
+		return
+	}
+	matches := app.timelineSearchMatches(q)
+	if len(matches) == 0 {
+		if app.timelineSearchConfirmed == "" && !app.timelineSearchOpen {
+			app.showToast(app.msgs().TimelineSearchNoMatch(), false)
+		}
+		return
+	}
+	cur := max(0, min(app.timelineSearchMatchIdx, len(matches)-1))
+	step := 1
+	if app.timelineSearchBackward != reverse {
+		step = -1
+	}
+	next := (cur + step + len(matches)) % len(matches)
+	app.syncFocusToViewport = false
+	app.timelineSearchMatchIdx = next
+	app.focusedMsgIdx = matches[next]
+	app.timelineList.HoldPlace()
+	app.timelineList.ScrollIntoView(app.focusedMsgIdx)
+}

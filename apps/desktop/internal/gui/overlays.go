@@ -122,7 +122,32 @@ func flashPlainMarkdown(s string) string {
 	return strings.Join(lines, "\n")
 }
 
+func (app *App) capturePrevOverlayContext() {
+	cur := app.vim.Context()
+	switch cur {
+	case "", vim.CtxPicker, vim.CtxOverlay, vim.CtxGlobal:
+		if app.prevCtxBeforeOvl == "" ||
+			app.prevCtxBeforeOvl == vim.CtxPicker ||
+			app.prevCtxBeforeOvl == vim.CtxOverlay ||
+			app.prevCtxBeforeOvl == vim.CtxGlobal {
+			app.prevCtxBeforeOvl = vim.CtxTimeline
+		}
+	default:
+		app.prevCtxBeforeOvl = cur
+	}
+}
+
+func (app *App) restoredOverlayContext() vim.Context {
+	switch app.prevCtxBeforeOvl {
+	case vim.CtxSidebar, vim.CtxTimeline, vim.CtxChat, vim.CtxDiff, vim.CtxComposer, vim.CtxPTY, vim.CtxApproval:
+		return app.prevCtxBeforeOvl
+	default:
+		return vim.CtxTimeline
+	}
+}
+
 func (app *App) startFlashMode() {
+	app.capturePrevOverlayContext()
 	app.dismissAllTransientOverlays(true)
 	sources := app.collectFlashSources()
 	app.flashActive = true
@@ -197,6 +222,7 @@ func (app *App) jumpToFlashTarget(hit vim.FlashTarget) {
 	case strings.HasPrefix(hit.SourceID, "file:"):
 		idxStr := strings.TrimPrefix(hit.SourceID, "file:")
 		if idx, err := strconv.Atoi(idxStr); err == nil {
+			app.activeHunkIdx = 0
 			app.selectDiffFile(idx)
 			app.rightPanelOpen = true
 			app.rightTab = rightTabDiff
@@ -204,7 +230,7 @@ func (app *App) jumpToFlashTarget(hit vim.FlashTarget) {
 		app.returnToNormalFocus(vim.CtxDiff)
 
 	default:
-		app.returnToNormalFocus(vim.CtxChat)
+		app.returnToNormalFocus(app.restoredOverlayContext())
 	}
 }
 
@@ -354,12 +380,18 @@ func (app *App) renderFlashStatusOverlay(c *ui.Context, spec ThemeSpec) {
 	if query != "" && len(targets) == 0 {
 		borderCol = spec.BadgeDeletion
 	}
+	winW, _ := c.Size()
+	maxW := float32(520)
+	if winW > 0 && winW-32 < maxW {
+		maxW = max(240, winW-32)
+	}
 	ui.Overlay(c, func() {
 		ui.Row(c.Key("flash-overlay-bar")).
 			Role(ui.RoleStatus).
 			Absolute().
 			Right(24).
 			Bottom(34).
+			MaxWidth(maxW).
 			Padding(8, 12).
 			Gap(8).
 			AlignItems(ui.Center).
@@ -371,6 +403,9 @@ func (app *App) renderFlashStatusOverlay(c *ui.Context, spec ThemeSpec) {
 				ui.Text(c, m.FlashPrompt(query, len(targets))).
 					FontSize(12).
 					Bold().
+					SingleLine().
+					TruncateMiddle().
+					MinWidth(0).
 					TextColor(t.Text)
 			})
 	})
@@ -454,9 +489,13 @@ func (app *App) renderWhichKeyOverlay(c *ui.Context, spec ThemeSpec) {
 				ui.Scroll(c.Key("which-key-scroll")).MaxHeight(360).FillWidth().Children(func() {
 					ui.Column(c).FillWidth().Gap(6).Children(func() {
 						for _, h := range hints {
-							label := h.Label
-							if !h.IsGroup {
+							var label string
+							if h.IsGroup {
+								label = app.localizedWhichKeyGroup(h.GroupID, h.Key, h.Label)
+							} else if !h.CustomDesc && h.ActionID != "" {
 								label = app.localizedActionDesc(h.ActionID, h.Label)
+							} else {
+								label = h.Label
 							}
 							labelCol := t.Text
 							if h.IsGroup {
@@ -466,6 +505,8 @@ func (app *App) renderWhichKeyOverlay(c *ui.Context, spec ThemeSpec) {
 								ui.Text(c, h.Key).
 									FontSize(11).
 									Bold().
+									MinWidth(52).
+									TextAlign(ui.Center).
 									TextColor(t.Accent).
 									Background(t.Accent.Alpha(0.14)).
 									Padding(2, 6).
@@ -485,11 +526,15 @@ func (app *App) renderWhichKeyOverlay(c *ui.Context, spec ThemeSpec) {
 // -----------------------------------------------------------------------------
 
 func (app *App) openCommandBar() {
+	app.capturePrevOverlayContext()
 	app.dismissAllTransientOverlays(true)
 	app.commandOpen = true
 	app.commandWasFocused = false
 	app.commandDraft = ""
 	app.commandErr = ""
+	app.commandHistIdx = -1
+	app.commandCompOrigin = ""
+	app.commandCompIdx = -1
 	app.commandFocusPending = true
 	app.vim.SetMode(vim.ModeCommand)
 	app.vim.SetContext(vim.CtxGlobal)
@@ -499,7 +544,128 @@ func (app *App) closeCommandBar() {
 	app.commandOpen = false
 	app.commandWasFocused = false
 	app.commandErr = ""
-	app.returnToNormalFocus(vim.CtxChat)
+	app.commandHistIdx = -1
+	app.commandCompOrigin = ""
+	app.commandCompIdx = -1
+	app.returnToNormalFocus(app.restoredOverlayContext())
+}
+
+func (app *App) pushCommandHistory(cmd string) {
+	cmd = strings.TrimSpace(cmd)
+	if cmd == "" {
+		return
+	}
+	if n := len(app.commandHistory); n > 0 && app.commandHistory[n-1] == cmd {
+		app.commandHistIdx = -1
+		return
+	}
+	app.commandHistory = append(app.commandHistory, cmd)
+	if len(app.commandHistory) > 50 {
+		app.commandHistory = append([]string(nil), app.commandHistory[len(app.commandHistory)-50:]...)
+	}
+	app.commandHistIdx = -1
+}
+
+func (app *App) commandCompletionCandidates(seed string) []string {
+	trimmed := strings.TrimLeft(seed, " \t")
+	trimmed = strings.TrimPrefix(trimmed, ":")
+	trimmed = strings.TrimLeft(trimmed, " \t")
+
+	if spaceIdx := strings.IndexByte(trimmed, ' '); spaceIdx > 0 {
+		verb := strings.ToLower(trimmed[:spaceIdx])
+		argPrefix := strings.ToLower(strings.TrimSpace(trimmed[spaceIdx+1:]))
+		var argCands []string
+		switch verb {
+		case "theme":
+			for _, th := range app.themes {
+				argCands = append(argCands, th.Name)
+			}
+		case "locale", "lang":
+			argCands = []string{"en-US", "zh-CN", "auto"}
+		case "preset":
+			argCands = []string{string(vim.PresetQwertyHJKL), string(vim.PresetColemakNEUI)}
+		}
+		var matches []string
+		for _, c := range argCands {
+			if strings.HasPrefix(strings.ToLower(c), argPrefix) {
+				matches = append(matches, verb+" "+c)
+			}
+		}
+		return matches
+	}
+
+	prefix := strings.ToLower(strings.TrimSpace(trimmed))
+	builtins := []string{
+		"settings",
+		"hosts",
+		"open",
+		"picker",
+		"reload",
+		"theme",
+		"locale",
+		"preset",
+		"q",
+	}
+
+	seen := make(map[string]bool, len(builtins)+64)
+	var matches []string
+	for _, cmd := range builtins {
+		seen[cmd] = true
+		if strings.HasPrefix(strings.ToLower(cmd), prefix) {
+			matches = append(matches, cmd)
+		}
+	}
+	for _, spec := range app.vim.Registry().List() {
+		if seen[spec.ID] {
+			continue
+		}
+		seen[spec.ID] = true
+		if strings.HasPrefix(strings.ToLower(spec.ID), prefix) {
+			matches = append(matches, spec.ID)
+		}
+	}
+	return matches
+}
+
+func (app *App) completeCommandInput(raw string, reverse bool) (string, bool) {
+	seed := raw
+	if app.commandCompIdx >= 0 && app.commandCompOrigin != "" {
+		prevMatches := app.commandCompletionCandidates(app.commandCompOrigin)
+		if app.commandCompIdx < len(prevMatches) && prevMatches[app.commandCompIdx] == raw {
+			seed = app.commandCompOrigin
+		} else {
+			app.commandCompOrigin = raw
+			app.commandCompIdx = -1
+		}
+	} else {
+		app.commandCompOrigin = raw
+		app.commandCompIdx = -1
+	}
+
+	matches := app.commandCompletionCandidates(seed)
+	if len(matches) == 0 {
+		return raw, false
+	}
+
+	if app.commandCompIdx < 0 {
+		if reverse {
+			app.commandCompIdx = len(matches) - 1
+		} else {
+			app.commandCompIdx = 0
+			normSeed := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(seed), ":"))
+			if len(matches) > 1 && strings.EqualFold(matches[0], normSeed) {
+				app.commandCompIdx = 1
+			}
+		}
+	} else {
+		step := 1
+		if reverse {
+			step = -1
+		}
+		app.commandCompIdx = (app.commandCompIdx + step + len(matches)) % len(matches)
+	}
+
+	return matches[app.commandCompIdx], true
 }
 
 func (app *App) executeCommandLine(raw string) {
@@ -508,6 +674,7 @@ func (app *App) executeCommandLine(raw string) {
 		app.closeCommandBar()
 		return
 	}
+	app.pushCommandHistory(cmd)
 	fields := strings.Fields(cmd)
 	verb := strings.ToLower(fields[0])
 	arg := ""
@@ -623,23 +790,86 @@ func (app *App) renderCommandBar(c *ui.Context, spec ThemeSpec) {
 			Children(func() {
 				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, ":").FontSize(13).Bold().TextColor(spec.StatusCommand)
-					ui.TextInput(c.Key("command-input"), &app.commandDraft).
+					tabCompleted := false
+					inp := ui.TextInput(c.Key("command-input"), &app.commandDraft).
 						Bind(&app.commandHandle).
 						Placeholder(m.CommandBarPlaceholder()).
 						Label(m.CommandBarPlaceholder()).
 						Grow(1).
 						OnTextKey(func(k ui.TextKey) bool {
-							if k.Key == ui.KeyEscape && k.Mods == 0 {
-								app.closeCommandBar()
-								return true
-							}
-							if k.Key == ui.KeyEnter && k.Mods == 0 {
-								app.commandDraft = k.Text()
-								app.executeCommandLine(app.commandDraft)
-								return true
+							switch k.Key {
+							case ui.KeyEscape:
+								if k.Mods == 0 {
+									app.closeCommandBar()
+									return true
+								}
+							case ui.KeyEnter:
+								if k.Mods == 0 {
+									app.commandCompOrigin = ""
+									app.commandCompIdx = -1
+									app.commandDraft = k.Text()
+									app.executeCommandLine(app.commandDraft)
+									return true
+								}
+							case ui.KeyUp:
+								if k.Mods == 0 {
+									app.commandCompOrigin = ""
+									app.commandCompIdx = -1
+									if len(app.commandHistory) > 0 {
+										if app.commandHistIdx < 0 {
+											app.commandHistIdx = len(app.commandHistory) - 1
+										} else if app.commandHistIdx > 0 {
+											app.commandHistIdx--
+										}
+										next := app.commandHistory[app.commandHistIdx]
+										app.commandDraft = next
+										app.commandErr = ""
+										k.SetText(next)
+									}
+									return true
+								}
+							case ui.KeyDown:
+								if k.Mods == 0 {
+									app.commandCompOrigin = ""
+									app.commandCompIdx = -1
+									if len(app.commandHistory) > 0 && app.commandHistIdx >= 0 {
+										if app.commandHistIdx < len(app.commandHistory)-1 {
+											app.commandHistIdx++
+											next := app.commandHistory[app.commandHistIdx]
+											app.commandDraft = next
+											app.commandErr = ""
+											k.SetText(next)
+										} else {
+											app.commandHistIdx = -1
+											app.commandDraft = ""
+											app.commandErr = ""
+											k.SetText("")
+										}
+									}
+									return true
+								}
+							case ui.KeyTab:
+								if k.Mods&^ui.Shift == 0 {
+									reverse := k.Mods&ui.Shift != 0
+									if completed, ok := app.completeCommandInput(k.Text(), reverse); ok {
+										app.commandDraft = completed
+										app.commandErr = ""
+										k.SetText(completed)
+										tabCompleted = true
+									}
+									return true
+								}
+							default:
+								app.commandCompOrigin = ""
+								app.commandCompIdx = -1
 							}
 							return false
 						})
+					if inp.Changed() && !tabCompleted {
+						app.commandCompOrigin = ""
+						app.commandCompIdx = -1
+						app.commandErr = ""
+					}
 				})
 				if app.commandFocusPending {
 					app.commandFocusPending = false
@@ -666,6 +896,7 @@ func (app *App) renderCommandBar(c *ui.Context, spec ThemeSpec) {
 // -----------------------------------------------------------------------------
 
 func (app *App) openRemoteHostsModal() {
+	app.capturePrevOverlayContext()
 	app.dismissAllTransientOverlays(true)
 	app.remoteModalOpen = true
 	app.remoteModalErr = ""
@@ -682,7 +913,7 @@ func (app *App) openRemoteHostsModal() {
 func (app *App) closeRemoteHostsModal() {
 	app.remoteModalOpen = false
 	app.stopPairingTicker()
-	app.returnToNormalFocus(vim.CtxChat)
+	app.returnToNormalFocus(app.restoredOverlayContext())
 }
 
 func (app *App) bestPairingHostID() string {
@@ -816,7 +1047,7 @@ func (app *App) renderRemoteHostsModal(c *ui.Context, spec ThemeSpec) {
 			app.remoteModalWasOpen = false
 			app.stopPairingTicker()
 			if app.vim.Mode() == vim.ModeOverlay && !app.flashActive && app.securityAlert == nil {
-				app.returnToNormalFocus(vim.CtxChat)
+				app.returnToNormalFocus(app.restoredOverlayContext())
 			}
 		}
 		return
@@ -1213,7 +1444,7 @@ func (app *App) renderRemoteHostsModal(c *ui.Context, spec ThemeSpec) {
 	if dlg.Dismissed() || !app.remoteModalOpen {
 		app.stopPairingTicker()
 		app.remoteModalWasOpen = false
-		app.returnToNormalFocus(vim.CtxChat)
+		app.returnToNormalFocus(app.restoredOverlayContext())
 	}
 }
 
@@ -1237,13 +1468,26 @@ func (app *App) renderActionToast(c *ui.Context, spec ThemeSpec) {
 		borderCol = spec.BadgeDeletion.Alpha(0.75)
 		accentCol = spec.BadgeDeletion
 	}
+	winW, _ := c.Size()
+	rightOffset := float32(16)
+	if app.rightPanelOpen && !app.settingsOpen && app.rightPanelWidth > 0 && winW >= app.rightPanelWidth+280 {
+		rightOffset = app.rightPanelWidth + 16
+	}
+	toastMaxW := float32(460)
+	if winW > 0 {
+		availW := winW - rightOffset - 16
+		if app.sidebarOpen && !app.settingsOpen && app.sidebarWidth > 0 && availW-app.sidebarWidth >= 220 {
+			availW -= app.sidebarWidth
+		}
+		toastMaxW = min(float32(460), max(float32(220), availW))
+	}
 	ui.Overlay(c, func() {
 		ui.Row(c.Key("action-toast")).
 			Role(ui.RoleAlert).
 			Absolute().
-			Right(16).
-			Bottom(34).
-			MaxWidth(460).
+			Top(54).
+			Right(rightOffset).
+			MaxWidth(toastMaxW).
 			Padding(8, 12).
 			Gap(10).
 			AlignItems(ui.Center).

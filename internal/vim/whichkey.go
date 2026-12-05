@@ -8,10 +8,12 @@ import (
 // KeyHint represents a single immediate next-key candidate under PendingHints()
 // for rendering a Neovim-style which-key popup.
 type KeyHint struct {
-	Key      string
-	Label    string
-	ActionID string
-	IsGroup  bool
+	Key        string
+	Label      string
+	ActionID   string
+	GroupID    string
+	IsGroup    bool
+	CustomDesc bool
 }
 
 // WhichKeyDelay returns the duration after an incomplete prefix key before
@@ -56,7 +58,7 @@ func (e *Engine) PendingHints() []KeyHint {
 	seenSeq := make(map[string]struct{}, 32)
 
 	for _, k := range e.activeTable.byMode[e.mode] {
-		if k.context != e.context && k.context != CtxGlobal {
+		if !contextInScope(k.context, e.context) {
 			continue
 		}
 		if _, dup := seenSeq[k.seq]; dup {
@@ -82,14 +84,22 @@ func (e *Engine) PendingHints() []KeyHint {
 		if len(entry.tokens) == len(prefixTokens)+1 {
 			actID := entry.primaryActionID()
 			hint.ActionID = actID
+			hint.CustomDesc = entry.description != "" && (entry.source == SourceTOML || entry.source == SourcePlugin)
+			if actID != "" {
+				hint.GroupID = ""
+			}
 			label := e.resolveEntryLabel(entry, actID)
 			if label != "" {
 				hint.Label = label
 			}
 		} else {
 			hint.IsGroup = true
-			if hint.Label == "" {
-				hint.Label = "+" + nextKey
+			if hint.ActionID == "" {
+				groupID, groupLabel := inferWhichKeyGroup(string(e.leader), prefixTokens, nextKey)
+				hint.GroupID = groupID
+				if hint.Label == "" {
+					hint.Label = groupLabel
+				}
 			}
 		}
 	}
@@ -100,11 +110,14 @@ func (e *Engine) PendingHints() []KeyHint {
 
 	out := make([]KeyHint, 0, len(byNextKey))
 	for _, h := range byNextKey {
+		if h.IsGroup && h.ActionID != "" {
+			h.GroupID = ""
+		}
 		if h.Label == "" {
 			if h.ActionID != "" {
 				h.Label = h.ActionID
 			} else {
-				h.Label = "+" + h.Key
+				_, h.Label = inferWhichKeyGroup(string(e.leader), prefixTokens, h.Key)
 			}
 		}
 		out = append(out, *h)
@@ -113,6 +126,35 @@ func (e *Engine) PendingHints() []KeyHint {
 		return out[i].Key < out[j].Key
 	})
 	return out
+}
+
+func inferWhichKeyGroup(leader string, prefixTokens []string, nextKey string) (groupID string, defaultLabel string) {
+	if len(prefixTokens) == 1 && leader != "" && prefixTokens[0] == leader {
+		switch nextKey {
+		case "a":
+			return "approval", "+approval"
+		case "g":
+			return "diff", "+diff"
+		case "o":
+			return "open", "+open"
+		case "p":
+			return "picker", "+picker"
+		}
+	}
+	switch nextKey {
+	case "[":
+		return "prev", "+prev"
+	case "]":
+		return "next", "+next"
+	case "z":
+		return "fold_view", "+fold/view"
+	case "y":
+		return "yank", "+yank"
+	case "<C-w>":
+		return "window", "+window"
+	default:
+		return "", "+" + nextKey
+	}
 }
 
 func (e *Engine) resolveEntryLabel(entry compiledBinding, actID string) string {

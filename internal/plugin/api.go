@@ -26,6 +26,11 @@ type luaHookEntry struct {
 	fn     *lua.LFunction
 }
 
+type ruleSourceLoc struct {
+	file string
+	line int
+}
+
 type vmRuntime struct {
 	mgr         *Manager
 	L           *lua.LState
@@ -35,6 +40,7 @@ type vmRuntime struct {
 
 	nextKeymapSeq int
 	rules         []vim.BindingRule
+	ruleLocs      []ruleSourceLoc
 	actions       map[string]luaActionEntry
 	actionOrder   []string
 	hooks         []luaHookEntry
@@ -81,6 +87,7 @@ func registerSkeinAPI(vm *vmRuntime) {
 	L.SetField(stateTbl, "preset", L.NewFunction(vm.luaStatePreset))
 	L.SetField(stateTbl, "leader", L.NewFunction(vm.luaStateLeader))
 	L.SetField(stateTbl, "config", L.NewFunction(vm.luaStateConfig))
+	L.SetField(stateTbl, "workspace", L.NewFunction(vm.luaStateWorkspace))
 	L.SetField(skeinTbl, "state", stateTbl)
 
 	L.SetField(skeinTbl, "notify", L.NewFunction(vm.luaNotify))
@@ -171,7 +178,9 @@ func (vm *vmRuntime) luaKeymapSet(L *lua.LState) int {
 		vm.registerActionEntry(actionID, desc, actionFn)
 	}
 
+	file, line := currentLuaCallerLocation(L)
 	newRules := make([]vim.BindingRule, 0, len(modes))
+	newLocs := make([]ruleSourceLoc, 0, len(modes))
 	for _, m := range modes {
 		newRules = append(newRules, vim.BindingRule{
 			Mode:        m,
@@ -184,8 +193,11 @@ func (vm *vmRuntime) luaKeymapSet(L *lua.LState) int {
 			Remap:       remap,
 			Description: opts.desc,
 		})
+		newLocs = append(newLocs, ruleSourceLoc{file: file, line: line})
 	}
-	vm.appendBindings(newRules)
+	if errMsg := vm.appendBindings(newRules, newLocs); errMsg != "" {
+		return vm.recordInvalidAPI(L, errMsg)
+	}
 
 	L.Push(lua.LTrue)
 	return 1
@@ -205,7 +217,9 @@ func (vm *vmRuntime) luaKeymapDel(L *lua.LState) int {
 		return vm.recordInvalidAPI(L, err.Error())
 	}
 
+	file, line := currentLuaCallerLocation(L)
 	delRules := make([]vim.BindingRule, 0, len(modes))
+	delLocs := make([]ruleSourceLoc, 0, len(modes))
 	for _, m := range modes {
 		delRules = append(delRules, vim.BindingRule{
 			Mode:     m,
@@ -213,15 +227,17 @@ func (vm *vmRuntime) luaKeymapDel(L *lua.LState) int {
 			Sequence: string(keysStr),
 			Unbind:   true,
 		})
+		delLocs = append(delLocs, ruleSourceLoc{file: file, line: line})
 	}
-	vm.appendBindings(delRules)
+	_ = vm.appendBindings(delRules, delLocs)
 
 	L.Push(lua.LTrue)
 	return 1
 }
 
 func (vm *vmRuntime) registerActionEntry(id, desc string, fn *lua.LFunction) {
-	if _, exists := vm.actions[id]; !exists {
+	_, alreadyInVM := vm.actions[id]
+	if !alreadyInVM {
 		vm.actionOrder = append(vm.actionOrder, id)
 	}
 	vm.actions[id] = luaActionEntry{
@@ -230,15 +246,33 @@ func (vm *vmRuntime) registerActionEntry(id, desc string, fn *lua.LFunction) {
 		fn:          fn,
 	}
 	if !vm.loading {
-		vm.mgr.engine.Registry().Register(id, desc, vm.mgr.makeActionHandler(vm, fn))
+		vm.mgr.vmMu.Lock()
+		defer vm.mgr.vmMu.Unlock()
+		if vm.mgr.closed || vm.mgr.active != vm || vm.closed {
+			return
+		}
+		vm.mgr.registerPluginActionLocked(vm.mgr.engine.Registry(), vm, id, desc, fn, alreadyInVM)
 	}
 }
 
-func (vm *vmRuntime) appendBindings(rules []vim.BindingRule) {
+func (vm *vmRuntime) appendBindings(rules []vim.BindingRule, locs []ruleSourceLoc) string {
+	if !vm.loading {
+		candRules := make([]vim.BindingRule, 0, len(vm.rules)+len(rules))
+		candRules = append(candRules, vm.rules...)
+		candRules = append(candRules, rules...)
+		candLocs := make([]ruleSourceLoc, 0, len(vm.ruleLocs)+len(locs))
+		candLocs = append(candLocs, vm.ruleLocs...)
+		candLocs = append(candLocs, locs...)
+		if diags := detectLuaRemapCycles(candRules, candLocs, vm.mgr.engine.Leader()); len(diags) > 0 {
+			return diags[0].Message
+		}
+	}
 	vm.rules = append(vm.rules, rules...)
+	vm.ruleLocs = append(vm.ruleLocs, locs...)
 	if !vm.loading {
 		vm.mgr.engine.SetPluginBindings(vm.rules)
 	}
+	return ""
 }
 
 func (vm *vmRuntime) luaActionRegister(L *lua.LState) int {
@@ -399,19 +433,111 @@ func (vm *vmRuntime) luaStateConfig(L *lua.LState) int {
 	L.SetField(tbl, "language", lua.LString(cfg.Language))
 	L.SetField(tbl, "theme", lua.LString(cfg.Theme))
 	L.SetField(tbl, "preset", lua.LString(cfg.Preset))
+	L.SetField(tbl, "match_mode", lua.LString(cfg.MatchMode))
+	L.SetField(tbl, "submit_focus", lua.LString(cfg.SubmitFocus))
 	L.SetField(tbl, "ime_mode", lua.LString(cfg.IMEMode))
 	L.SetField(tbl, "editor", lua.LString(cfg.Editor))
 
+	sealReadOnlyTable(L, tbl, "skein.state.config() snapshot is read-only")
+
+	L.Push(tbl)
+	return 1
+}
+
+func (vm *vmRuntime) luaStateWorkspace(L *lua.LState) int {
+	var snap map[string]any
+	if vm.mgr.workspaceSnapshot != nil {
+		snap = vm.mgr.workspaceSnapshot()
+	}
+	tbl := L.NewTable()
+	for k, v := range snap {
+		L.SetField(tbl, k, goToReadOnlyLuaValue(L, v, "skein.state.workspace() snapshot is read-only"))
+	}
+	sealReadOnlyTable(L, tbl, "skein.state.workspace() snapshot is read-only")
+	L.Push(tbl)
+	return 1
+}
+
+func sealReadOnlyTable(L *lua.LState, tbl *lua.LTable, errMsg string) {
 	mt := L.NewTable()
 	L.SetField(mt, "__newindex", L.NewFunction(func(L *lua.LState) int {
-		L.RaiseError("skein.state.config() snapshot is read-only")
+		L.RaiseError("%s", errMsg)
 		return 0
 	}))
 	L.SetField(mt, "__metatable", lua.LFalse)
 	L.SetMetatable(tbl, mt)
+}
 
-	L.Push(tbl)
-	return 1
+func goToReadOnlyLuaValue(L *lua.LState, val any, errMsg string) lua.LValue {
+	switch v := val.(type) {
+	case nil:
+		return lua.LNil
+	case bool:
+		return lua.LBool(v)
+	case int:
+		return lua.LNumber(v)
+	case int8:
+		return lua.LNumber(v)
+	case int16:
+		return lua.LNumber(v)
+	case int32:
+		return lua.LNumber(v)
+	case int64:
+		return lua.LNumber(v)
+	case uint:
+		return lua.LNumber(v)
+	case uint8:
+		return lua.LNumber(v)
+	case uint16:
+		return lua.LNumber(v)
+	case uint32:
+		return lua.LNumber(v)
+	case uint64:
+		return lua.LNumber(v)
+	case float32:
+		return lua.LNumber(v)
+	case float64:
+		return lua.LNumber(v)
+	case string:
+		return lua.LString(v)
+	case []string:
+		tbl := L.NewTable()
+		for i, elem := range v {
+			tbl.RawSetInt(i+1, lua.LString(elem))
+		}
+		sealReadOnlyTable(L, tbl, errMsg)
+		return tbl
+	case []int:
+		tbl := L.NewTable()
+		for i, elem := range v {
+			tbl.RawSetInt(i+1, lua.LNumber(elem))
+		}
+		sealReadOnlyTable(L, tbl, errMsg)
+		return tbl
+	case []any:
+		tbl := L.NewTable()
+		for i, elem := range v {
+			tbl.RawSetInt(i+1, goToReadOnlyLuaValue(L, elem, errMsg))
+		}
+		sealReadOnlyTable(L, tbl, errMsg)
+		return tbl
+	case map[string]string:
+		tbl := L.NewTable()
+		for k, elem := range v {
+			L.SetField(tbl, k, lua.LString(elem))
+		}
+		sealReadOnlyTable(L, tbl, errMsg)
+		return tbl
+	case map[string]any:
+		tbl := L.NewTable()
+		for k, elem := range v {
+			L.SetField(tbl, k, goToReadOnlyLuaValue(L, elem, errMsg))
+		}
+		sealReadOnlyTable(L, tbl, errMsg)
+		return tbl
+	default:
+		return lua.LNil
+	}
 }
 
 func (vm *vmRuntime) luaNotify(L *lua.LState) int {
