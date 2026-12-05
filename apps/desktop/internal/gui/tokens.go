@@ -47,11 +47,14 @@ const (
 )
 
 // SurfaceTokens holds theme-derived semantic surface, border, scrim, shadow,
-// status, and optical stroke tokens so UI chrome never embeds raw hex/RGB literals.
+// status, effort, and optical stroke tokens so UI chrome never embeds raw hex/RGB literals.
 type SurfaceTokens struct {
 	InsetFrameBg     ui.Color
 	CardBg           ui.Color
 	TrayBg           ui.Color
+	PopoverBg        ui.Color
+	MenuSelectedBg   ui.Color
+	SliderTrackBg    ui.Color
 	HairlineBorder   ui.Color
 	ActiveBorder     ui.Color
 	DropScrim        ui.Color
@@ -66,6 +69,10 @@ type SurfaceTokens struct {
 	StatusDone       ui.Color
 	StatusFailed     ui.Color
 	StatusMuted      ui.Color
+	EffortLow        ui.Color
+	EffortMedium     ui.Color
+	EffortHigh       ui.Color
+	EffortMax        ui.Color
 	GlyphStroke      float32
 }
 

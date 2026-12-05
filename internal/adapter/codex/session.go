@@ -83,6 +83,8 @@ type Session struct {
 	title                  string
 	model                  string
 	overrideModel          string
+	reasoningEffort        string
+	overrideEffort         string
 	accessMode             protocol.AccessMode
 	approvalPolicy         string
 	sandbox                string
@@ -115,9 +117,10 @@ type Session struct {
 }
 
 var (
-	_ adapter.SessionHandle       = (*Session)(nil)
-	_ adapter.ResumeTokenProvider = (*Session)(nil)
-	_ adapter.SessionForker       = (*Session)(nil)
+	_ adapter.SessionHandle         = (*Session)(nil)
+	_ adapter.ResumeTokenProvider   = (*Session)(nil)
+	_ adapter.SessionForker         = (*Session)(nil)
+	_ adapter.ReasoningEffortSetter = (*Session)(nil)
 )
 
 func newSession(
@@ -138,6 +141,7 @@ func newSession(
 		bgCancel:          bgCancel,
 		caps:              StaticCapabilities(),
 		model:             strings.TrimSpace(cfg.Model),
+		reasoningEffort:   strings.TrimSpace(cfg.ReasoningEffort),
 		accessMode:        mode,
 		approvalPolicy:    approvalPolicy,
 		sandbox:           sandbox,
@@ -352,6 +356,10 @@ func (s *Session) StartTurn(ctx context.Context, req adapter.TurnRequest) error 
 	if model == "" {
 		model = s.model
 	}
+	effort := s.overrideEffort
+	if effort == "" {
+		effort = s.reasoningEffort
+	}
 	approvalPolicy := s.overrideApprovalPolicy
 	sandbox := s.overrideSandbox
 
@@ -380,6 +388,7 @@ func (s *Session) StartTurn(ctx context.Context, req adapter.TurnRequest) error 
 		ThreadID:       threadID,
 		Input:          buildTurnInputs(req.Prompt, req.Attachments),
 		Model:          model,
+		Effort:         effort,
 		ApprovalPolicy: approvalPolicy,
 		Sandbox:        sandbox,
 	}
@@ -518,6 +527,21 @@ func (s *Session) SetModel(ctx context.Context, modelID string) error {
 	s.mu.Lock()
 	s.model = trimmed
 	s.overrideModel = trimmed
+	snap := s.sessionSnapshotLocked()
+	s.mu.Unlock()
+
+	s.emit(ctx, protocol.EventSessionUpdated, "", snap)
+	return nil
+}
+
+// SetReasoningEffort stores the updated reasoning effort for subsequent `turn/start` calls
+// and emits `EventSessionUpdated`.
+func (s *Session) SetReasoningEffort(ctx context.Context, effort string) error {
+	trimmed := strings.TrimSpace(effort)
+
+	s.mu.Lock()
+	s.reasoningEffort = trimmed
+	s.overrideEffort = trimmed
 	snap := s.sessionSnapshotLocked()
 	s.mu.Unlock()
 
@@ -1747,13 +1771,14 @@ func (s *Session) resolveSkeinTurnID(codexTurnID string) string {
 func (s *Session) sessionSnapshotLocked() protocol.Session {
 	return protocol.Session{
 		ID:           s.sessionID,
-		Title:        s.title,
-		Harness:      protocol.HarnessCodex,
-		Model:        s.model,
-		AccessMode:   s.accessMode,
-		Status:       s.status,
-		Capabilities: s.caps,
-		UpdatedAt:    time.Now().UTC(),
+		Title:           s.title,
+		Harness:         protocol.HarnessCodex,
+		Model:           s.model,
+		ReasoningEffort: s.reasoningEffort,
+		AccessMode:      s.accessMode,
+		Status:          s.status,
+		Capabilities:    s.caps,
+		UpdatedAt:       time.Now().UTC(),
 	}
 }
 

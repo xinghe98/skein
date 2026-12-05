@@ -36,10 +36,12 @@ type Capabilities struct {
 
 // ModelInfo describes a selectable model exposed by a harness.
 type ModelInfo struct {
-	ID              string `json:"id"`
-	DisplayName     string `json:"display_name"`
-	ReasoningEffort string `json:"reasoning_effort,omitempty"`
-	Default         bool   `json:"default,omitempty"`
+	ID              string   `json:"id"`
+	DisplayName     string   `json:"display_name"`
+	Provider        string   `json:"provider,omitempty"`
+	ReasoningEffort string   `json:"reasoning_effort,omitempty"`
+	Efforts         []string `json:"efforts,omitempty"`
+	Default         bool     `json:"default,omitempty"`
 }
 
 // HarnessInfo reports local availability and capabilities for a harness driver.

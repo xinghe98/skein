@@ -560,13 +560,18 @@ func (o *Orchestrator) ForkSessionWithOptions(ctx context.Context, params protoc
 	if forkTitle == "" {
 		forkTitle = parent.Title + " (fork)"
 	}
+	forkEffort := ""
+	if targetHarness == parent.Harness {
+		forkEffort = parent.ReasoningEffort
+	}
 	forkParams := protocol.CreateSessionParams{
-		ProjectID:  parent.ProjectID,
-		WorktreeID: targetWT,
-		Title:      forkTitle,
-		Harness:    targetHarness,
-		Model:      targetModel,
-		AccessMode: parent.AccessMode,
+		ProjectID:       parent.ProjectID,
+		WorktreeID:      targetWT,
+		Title:           forkTitle,
+		Harness:         targetHarness,
+		Model:           targetModel,
+		ReasoningEffort: forkEffort,
+		AccessMode:      parent.AccessMode,
 	}
 
 	// Cross-harness portable handoff fork path (does not require parent.Capabilities.CanFork).
@@ -814,6 +819,7 @@ func (o *Orchestrator) createOrForkSession(ctx context.Context, spec sessionLaun
 		Title:           title,
 		Harness:         params.Harness,
 		Model:           strings.TrimSpace(params.Model),
+		ReasoningEffort: strings.TrimSpace(params.ReasoningEffort),
 		AccessMode:      accessMode,
 		Status:          protocol.SessionIdle,
 		SourceContext:   sourceCtx,
@@ -841,13 +847,14 @@ func (o *Orchestrator) createOrForkSession(ctx context.Context, spec sessionLaun
 	}
 
 	cfg := adapter.SessionConfig{
-		SessionID:      sessID,
-		WorktreePath:   wtPath,
-		Model:          sess.Model,
-		AccessMode:     sess.AccessMode,
-		BinaryOverride: o.binaryOverrides[strings.ToLower(string(params.Harness))],
-		Sink:           sink,
-		Approvals:      o.approvals,
+		SessionID:       sessID,
+		WorktreePath:    wtPath,
+		Model:           sess.Model,
+		ReasoningEffort: sess.ReasoningEffort,
+		AccessMode:      sess.AccessMode,
+		BinaryOverride:  o.binaryOverrides[strings.ToLower(string(params.Harness))],
+		Sink:            sink,
+		Approvals:       o.approvals,
 	}
 
 	var handle adapter.SessionHandle
@@ -1321,14 +1328,20 @@ func (o *Orchestrator) HandoffSession(ctx context.Context, params protocol.Sessi
 		title = deriveHandoffTitle(params.Goal, parent.Title)
 	}
 
+	handoffEffort := ""
+	if targetHarness == parent.Harness {
+		handoffEffort = parent.ReasoningEffort
+	}
+
 	child, err := o.createOrForkSession(ctx, sessionLaunchSpec{
 		params: protocol.CreateSessionParams{
-			ProjectID:  parent.ProjectID,
-			WorktreeID: targetWT,
-			Title:      title,
-			Harness:    targetHarness,
-			Model:      targetModel,
-			AccessMode: parent.AccessMode,
+			ProjectID:       parent.ProjectID,
+			WorktreeID:      targetWT,
+			Title:           title,
+			Harness:         targetHarness,
+			Model:           targetModel,
+			ReasoningEffort: handoffEffort,
+			AccessMode:      parent.AccessMode,
 		},
 		proj:            &proj,
 		wtResolved:      true,
@@ -1708,30 +1721,57 @@ func (o *Orchestrator) SubmitAnnotations(
 
 // SetModel switches the model on a session and emits EventSessionUpdated.
 func (o *Orchestrator) SetModel(ctx context.Context, sessionID, modelID string) (protocol.Session, error) {
+	if strings.TrimSpace(modelID) == "" {
+		return protocol.Session{}, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "session_id and model are required", nil)
+	}
+	return o.SetModelWithEffort(ctx, sessionID, modelID, "")
+}
+
+// SetModelWithEffort switches the model and/or reasoning effort on a session and emits EventSessionUpdated.
+// Either modelID or effort may be omitted to update only the other field.
+func (o *Orchestrator) SetModelWithEffort(ctx context.Context, sessionID, modelID, effort string) (protocol.Session, error) {
 	sessionID = strings.TrimSpace(sessionID)
 	modelID = strings.TrimSpace(modelID)
-	if sessionID == "" || modelID == "" {
-		return protocol.Session{}, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "session_id and model are required", nil)
+	effort = strings.TrimSpace(effort)
+	if sessionID == "" || (modelID == "" && effort == "") {
+		return protocol.Session{}, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "session_id and model or reasoning_effort are required", nil)
 	}
 	sess, err := o.store.GetSession(ctx, sessionID)
 	if err != nil {
 		return protocol.Session{}, err
 	}
-	if !sess.Capabilities.SupportsModelSwitch {
-		return protocol.Session{}, protocol.NewRPCError(
-			protocol.CodeCapabilityUnsupported,
-			protocol.ErrCapabilityUnsupported,
-			"session harness does not support dynamic model switching",
-			map[string]any{"session_id": sessionID, "harness": string(sess.Harness)},
-		)
-	}
-	if ls, ok := o.getLiveSession(sessionID); ok {
-		if err := ls.handle.SetModel(ctx, modelID); err != nil {
-			return protocol.Session{}, toRPCError(err)
+
+	ls, isLive := o.getLiveSession(sessionID)
+
+	if modelID != "" && (modelID != sess.Model || effort == "") {
+		if !sess.Capabilities.SupportsModelSwitch {
+			return protocol.Session{}, protocol.NewRPCError(
+				protocol.CodeCapabilityUnsupported,
+				protocol.ErrCapabilityUnsupported,
+				"session harness does not support dynamic model switching",
+				map[string]any{"session_id": sessionID, "harness": string(sess.Harness)},
+			)
 		}
-		sess.Capabilities = ls.handle.Capabilities()
+		if isLive {
+			if err := ls.handle.SetModel(ctx, modelID); err != nil {
+				return protocol.Session{}, toRPCError(err)
+			}
+			sess.Capabilities = ls.handle.Capabilities()
+		}
+		sess.Model = modelID
 	}
-	sess.Model = modelID
+
+	if effort != "" {
+		if isLive {
+			if setter, ok := ls.handle.(adapter.ReasoningEffortSetter); ok {
+				if err := setter.SetReasoningEffort(ctx, effort); err != nil {
+					return protocol.Session{}, toRPCError(err)
+				}
+			}
+		}
+		sess.ReasoningEffort = effort
+	}
+
 	sess.UpdatedAt = time.Now().UTC()
 	if err := o.store.UpdateSession(ctx, sess); err != nil {
 		return protocol.Session{}, err
@@ -1834,9 +1874,10 @@ func (o *Orchestrator) SetHarness(ctx context.Context, params protocol.SetSessio
 	}
 
 	targetModel := strings.TrimSpace(params.Model)
+	targetEffort := strings.TrimSpace(params.ReasoningEffort)
 	if sess.Harness == params.Harness {
-		if targetModel != "" && targetModel != sess.Model {
-			return o.SetModel(ctx, sess.ID, targetModel)
+		if (targetModel != "" && targetModel != sess.Model) || (targetEffort != "" && targetEffort != sess.ReasoningEffort) {
+			return o.SetModelWithEffort(ctx, sess.ID, targetModel, targetEffort)
 		}
 		return sess, nil
 	}
@@ -1853,8 +1894,8 @@ func (o *Orchestrator) SetHarness(ctx context.Context, params protocol.SetSessio
 		return protocol.Session{}, err
 	}
 	if sess.Harness == params.Harness {
-		if targetModel != "" && targetModel != sess.Model {
-			return o.SetModel(ctx, sess.ID, targetModel)
+		if (targetModel != "" && targetModel != sess.Model) || (targetEffort != "" && targetEffort != sess.ReasoningEffort) {
+			return o.SetModelWithEffort(ctx, sess.ID, targetModel, targetEffort)
 		}
 		return sess, nil
 	}
@@ -1918,15 +1959,21 @@ func (o *Orchestrator) SetHarness(ctx context.Context, params protocol.SetSessio
 		ls:   ls,
 	}
 
+	effectiveEffort := targetEffort
+	if effectiveEffort == "" {
+		effectiveEffort = sess.ReasoningEffort
+	}
+
 	newHandle, err := drv.StartSession(ctx, adapter.SessionConfig{
-		SessionID:      sess.ID,
-		ResumeToken:    targetResumeToken,
-		WorktreePath:   wtPath,
-		Model:          targetModel,
-		AccessMode:     sess.AccessMode,
-		BinaryOverride: o.binaryOverrides[strings.ToLower(string(params.Harness))],
-		Sink:           sink,
-		Approvals:      o.approvals,
+		SessionID:       sess.ID,
+		ResumeToken:     targetResumeToken,
+		WorktreePath:    wtPath,
+		Model:           targetModel,
+		ReasoningEffort: effectiveEffort,
+		AccessMode:      sess.AccessMode,
+		BinaryOverride:  o.binaryOverrides[strings.ToLower(string(params.Harness))],
+		Sink:            sink,
+		Approvals:       o.approvals,
 	})
 	if err != nil {
 		// Do NOT overwrite stored sess.Harness so the old harness stays intact and lazily resumable.
@@ -1944,6 +1991,7 @@ func (o *Orchestrator) SetHarness(ctx context.Context, params protocol.SetSessio
 	ls.handle = newHandle
 	sess.Harness = params.Harness
 	sess.Model = targetModel
+	sess.ReasoningEffort = effectiveEffort
 	sess.Capabilities = newHandle.Capabilities()
 	sess.UpdatedAt = time.Now().UTC()
 
@@ -2127,27 +2175,29 @@ func (o *Orchestrator) MoveWorktree(ctx context.Context, params protocol.MoveSes
 	)
 	if sess.Capabilities.CanResume && curToken != "" {
 		newHandle, startErr = drv.StartSession(ctx, adapter.SessionConfig{
-			SessionID:      sess.ID,
-			ResumeToken:    curToken,
-			WorktreePath:   targetWtPath,
-			Model:          sess.Model,
-			AccessMode:     sess.AccessMode,
-			BinaryOverride: o.binaryOverrides[strings.ToLower(string(sess.Harness))],
-			Sink:           sink,
-			Approvals:      o.approvals,
+			SessionID:       sess.ID,
+			ResumeToken:     curToken,
+			WorktreePath:    targetWtPath,
+			Model:           sess.Model,
+			ReasoningEffort: sess.ReasoningEffort,
+			AccessMode:      sess.AccessMode,
+			BinaryOverride:  o.binaryOverrides[strings.ToLower(string(sess.Harness))],
+			Sink:            sink,
+			Approvals:       o.approvals,
 		})
 	}
 	if newHandle == nil {
 		usedFallbackFresh = true
 		newHandle, startErr = drv.StartSession(ctx, adapter.SessionConfig{
-			SessionID:      sess.ID,
-			ResumeToken:    "",
-			WorktreePath:   targetWtPath,
-			Model:          sess.Model,
-			AccessMode:     sess.AccessMode,
-			BinaryOverride: o.binaryOverrides[strings.ToLower(string(sess.Harness))],
-			Sink:           sink,
-			Approvals:      o.approvals,
+			SessionID:       sess.ID,
+			ResumeToken:     "",
+			WorktreePath:    targetWtPath,
+			Model:           sess.Model,
+			ReasoningEffort: sess.ReasoningEffort,
+			AccessMode:      sess.AccessMode,
+			BinaryOverride:  o.binaryOverrides[strings.ToLower(string(sess.Harness))],
+			Sink:            sink,
+			Approvals:       o.approvals,
 		})
 	}
 	if startErr != nil {
@@ -2510,14 +2560,15 @@ func (o *Orchestrator) ensureLiveSession(ctx context.Context, sessionID string) 
 	}
 
 	handle, err := drv.StartSession(ctx, adapter.SessionConfig{
-		SessionID:      sess.ID,
-		ResumeToken:    resumeToken,
-		WorktreePath:   wtPath,
-		Model:          sess.Model,
-		AccessMode:     sess.AccessMode,
-		BinaryOverride: o.binaryOverrides[strings.ToLower(string(sess.Harness))],
-		Sink:           sink,
-		Approvals:      o.approvals,
+		SessionID:       sess.ID,
+		ResumeToken:     resumeToken,
+		WorktreePath:    wtPath,
+		Model:           sess.Model,
+		ReasoningEffort: sess.ReasoningEffort,
+		AccessMode:      sess.AccessMode,
+		BinaryOverride:  o.binaryOverrides[strings.ToLower(string(sess.Harness))],
+		Sink:            sink,
+		Approvals:       o.approvals,
 	})
 	if err != nil {
 		return nil, protocol.Session{}, toRPCError(err)
@@ -3093,6 +3144,9 @@ func (s *sessionEventSink) Emit(ctx context.Context, typ protocol.EventType, tur
 				}
 				if strings.TrimSpace(updated.Model) != "" {
 					cur.Model = updated.Model
+				}
+				if strings.TrimSpace(updated.ReasoningEffort) != "" {
+					cur.ReasoningEffort = updated.ReasoningEffort
 				}
 				if updated.AccessMode != "" {
 					cur.AccessMode = updated.AccessMode

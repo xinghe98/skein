@@ -175,6 +175,9 @@ func TestDriverProbeAvailableAndMissing(t *testing.T) {
 	if info.Capabilities != wantCaps {
 		t.Fatalf("expected all 7 capabilities true, got %+v", info.Capabilities)
 	}
+	if len(info.Models) == 0 || info.Models[0].ID != "gpt-5.3-codex" || !info.Models[0].Default || info.Models[0].Provider != "OpenAI" || len(info.Models[0].Efforts) == 0 {
+		t.Fatalf("expected curated codex models on Probe, got %+v", info.Models)
+	}
 
 	missingPath := filepath.Join(t.TempDir(), "does-not-exist-codex.exe")
 	missingDrv := codex.NewDriver(missingPath)
@@ -529,9 +532,16 @@ func TestFullTurnStreamingApprovalsDiffPlanAndOverrides(t *testing.T) {
 		t.Fatalf("unexpected token usage: %+v", turnCompleted.Usage)
 	}
 
-	// Test SetModel + SetAccessMode overrides passed on subsequent turn/start!
+	// Test SetModel + SetReasoningEffort + SetAccessMode overrides passed on subsequent turn/start!
 	if err := sess.SetModel(ctx, "o4-mini"); err != nil {
 		t.Fatalf("SetModel: %v", err)
+	}
+	effortSetter, ok := sess.(adapter.ReasoningEffortSetter)
+	if !ok {
+		t.Fatal("codex Session does not implement adapter.ReasoningEffortSetter")
+	}
+	if err := effortSetter.SetReasoningEffort(ctx, "xhigh"); err != nil {
+		t.Fatalf("SetReasoningEffort: %v", err)
 	}
 	if err := sess.SetAccessMode(ctx, protocol.AccessFullAuto); err != nil {
 		t.Fatalf("SetAccessMode: %v", err)
@@ -2041,11 +2051,12 @@ func runScenarioFullTurnStream(
 	}
 	var ts2 struct {
 		Model          string `json:"model"`
+		Effort         string `json:"effort"`
 		ApprovalPolicy string `json:"approvalPolicy"`
 		Sandbox        string `json:"sandbox"`
 	}
 	_ = json.Unmarshal(f2.Params, &ts2)
-	if ts2.Model != "o4-mini" || ts2.ApprovalPolicy != "never" || ts2.Sandbox != "danger-full-access" {
+	if ts2.Model != "o4-mini" || ts2.Effort != "xhigh" || ts2.ApprovalPolicy != "never" || ts2.Sandbox != "danger-full-access" {
 		_, _ = fmt.Fprintf(os.Stderr, "turn/start override mismatch: got %+v\n", ts2)
 		return 2
 	}

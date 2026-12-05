@@ -27,12 +27,18 @@ type t3UXMockServer struct {
 	harnesses []protocol.HarnessInfo
 	projects  []protocol.Project
 	worktrees map[string][]protocol.WorktreeInfo
+	branches  map[string][]protocol.BranchRef
 	sessions  []protocol.Session
 
-	createCalls   []protocol.CreateSessionParams
-	forkCalls     []protocol.ForkSessionParams
-	handoffCalls  []protocol.SessionHandoffParams
-	harnessCalls  []protocol.SetSessionHarnessParams
+	createCalls    []protocol.CreateSessionParams
+	forkCalls      []protocol.ForkSessionParams
+	handoffCalls   []protocol.SessionHandoffParams
+	harnessCalls   []protocol.SetSessionHarnessParams
+	setModelCalls  []struct{ SessionID, Model, ReasoningEffort string }
+	setAccessCalls []struct {
+		SessionID  string
+		AccessMode protocol.AccessMode
+	}
 	moveWTCalls   []protocol.MoveSessionWorktreeParams
 	mergeBackCall []protocol.MergeBackSessionParams
 	mergeWTCalls  []client.MergeWorktreeParams
@@ -198,6 +204,60 @@ func (m *t3UXMockServer) serve(s *pipeJSONStream) {
 			wts := append([]protocol.WorktreeInfo(nil), m.worktrees[p.ProjectID]...)
 			m.mu.Unlock()
 			sendOK(reqID, wts)
+		case protocol.MethodWorktreeBranches:
+			var p struct {
+				ProjectID string `json:"project_id"`
+			}
+			_ = json.Unmarshal(req.Params, &p)
+			m.mu.Lock()
+			brs := append([]protocol.BranchRef(nil), m.branches[p.ProjectID]...)
+			m.mu.Unlock()
+			sendOK(reqID, brs)
+		case protocol.MethodSessionSetModel:
+			var p struct {
+				SessionID       string `json:"session_id"`
+				Model           string `json:"model"`
+				ReasoningEffort string `json:"reasoning_effort,omitempty"`
+			}
+			_ = json.Unmarshal(req.Params, &p)
+			m.mu.Lock()
+			m.setModelCalls = append(m.setModelCalls, struct{ SessionID, Model, ReasoningEffort string }{
+				SessionID:       p.SessionID,
+				Model:           p.Model,
+				ReasoningEffort: p.ReasoningEffort,
+			})
+			for i := range m.sessions {
+				if m.sessions[i].ID == p.SessionID {
+					if p.Model != "" {
+						m.sessions[i].Model = p.Model
+					}
+					if p.ReasoningEffort != "" {
+						m.sessions[i].ReasoningEffort = p.ReasoningEffort
+					}
+					break
+				}
+			}
+			m.mu.Unlock()
+			sendOK(reqID, map[string]any{"updated": true})
+		case protocol.MethodSessionSetAccessMode:
+			var p struct {
+				SessionID  string              `json:"session_id"`
+				AccessMode protocol.AccessMode `json:"access_mode"`
+			}
+			_ = json.Unmarshal(req.Params, &p)
+			m.mu.Lock()
+			m.setAccessCalls = append(m.setAccessCalls, struct {
+				SessionID  string
+				AccessMode protocol.AccessMode
+			}{SessionID: p.SessionID, AccessMode: p.AccessMode})
+			for i := range m.sessions {
+				if m.sessions[i].ID == p.SessionID {
+					m.sessions[i].AccessMode = p.AccessMode
+					break
+				}
+			}
+			m.mu.Unlock()
+			sendOK(reqID, map[string]any{"updated": true})
 		case protocol.MethodSessionList:
 			var p struct {
 				ProjectID string `json:"project_id"`
@@ -366,7 +426,14 @@ func (m *t3UXMockServer) serve(s *pipeJSONStream) {
 				for i := range m.sessions {
 					if m.sessions[i].ID == p.SessionID {
 						m.sessions[i].Harness = p.Harness
-						m.sessions[i].Model = string(p.Harness) + "-switched"
+						if p.Model != "" {
+							m.sessions[i].Model = p.Model
+						} else {
+							m.sessions[i].Model = string(p.Harness) + "-switched"
+						}
+						if p.ReasoningEffort != "" {
+							m.sessions[i].ReasoningEffort = p.ReasoningEffort
+						}
 						updated = m.sessions[i]
 						break
 					}
@@ -856,30 +923,35 @@ func TestInPlaceHarnessSwitchWorktreeMoveEnvModeToggleAndChildMergeBack(t *testi
 	srv := newT3UXMockServer()
 	app, _, tt := setupT3UXLiveApp(t, srv, "")
 
-	// 1. In-place harness switch via composer pill -> Harness Switcher overlay -> click "opencode".
+	// 1. In-place harness + model switch via Zeron unified ModelPicker popover -> OpenCode tab -> Claude Sonnet 4.5.
 	if err := tt.Click("Beta feature session"); err != nil {
 		t.Fatalf("select Beta feature session: %v", err)
 	}
-	if err := tt.Click("● omp ▾"); err != nil {
-		t.Fatalf("click composer harness pill: %v", err)
+	accModelChip, ok := findRoleAccessContaining(tt, ui.RoleButton, "OMP")
+	if !ok {
+		t.Fatalf("missing Zeron ModelPicker chip for OMP; access=%+v", tt.AccessAll())
 	}
-	if !tt.HasText("Switch Thread Harness") {
-		t.Fatalf("expected Harness Switcher overlay; texts=%v", tt.Texts())
+	tt.ClickAt(accModelChip.Bounds.X+accModelChip.Bounds.W/2, accModelChip.Bounds.Y+accModelChip.Bounds.H/2)
+	if !app.IsModelPickerOpen() {
+		t.Fatalf("expected Zeron ModelPicker popover open; texts=%v", tt.Texts())
 	}
-	if err := tt.Click("opencode"); err != nil {
-		t.Fatalf("click opencode in Harness Switcher: %v", err)
+	if err := tt.Click("OpenCode"); err != nil {
+		t.Fatalf("click OpenCode provider tab in ModelPicker: %v", err)
+	}
+	if err := tt.Click("Claude Sonnet 4.5"); err != nil {
+		t.Fatalf("click Claude Sonnet 4.5 model in ModelPicker: %v", err)
 	}
 	waitForCondition(t, tt, 3*time.Second, func() bool {
-		return app.ActiveThreadHarness() == protocol.HarnessOpenCode && tt.HasText("● opencode ▾")
-	}, "in-place harness switch to opencode")
+		return app.ActiveThreadHarness() == protocol.HarnessOpenCode && !app.IsModelPickerOpen()
+	}, "in-place harness+model switch to opencode")
 
 	srv.mu.Lock()
-	if len(srv.harnessCalls) != 1 || srv.harnessCalls[0].Harness != protocol.HarnessOpenCode {
+	if len(srv.harnessCalls) != 1 || srv.harnessCalls[0].Harness != protocol.HarnessOpenCode || srv.harnessCalls[0].Model != "anthropic/claude-sonnet-4-5" {
 		t.Fatalf("unexpected SetSessionHarness calls: %+v", srv.harnessCalls)
 	}
 	srv.mu.Unlock()
 
-	// 2. Direct args execution of session.switch_harness also works without opening modal.
+	// 2. Direct args execution of session.switch_harness also works without opening popover.
 	if err := app.Vim().Registry().Execute("session.switch_harness", map[string]string{"harness": "codex"}); err != nil {
 		t.Fatalf("direct session.switch_harness: %v", err)
 	}
@@ -887,47 +959,38 @@ func TestInPlaceHarnessSwitchWorktreeMoveEnvModeToggleAndChildMergeBack(t *testi
 		return app.ActiveThreadHarness() == protocol.HarnessCodex
 	}, "direct session.switch_harness to codex")
 
-	// 3. Branch Toolbar EnvMode switch pill ("New: Local" -> "New: Worktree", RoleSwitch, Checked state + toast).
+	// 3. Zeron unified Place popover: Checkout submenu toggles Local checkout -> Worktree & persists default_env_mode.
 	if app.EnvMode() != "local" {
 		t.Fatalf("expected initial EnvMode=local, got %q", app.EnvMode())
 	}
-	accEnvLocal, ok := tt.AccessByRole(ui.RoleSwitch, "New: Local")
-	if !ok || accEnvLocal.Checked {
-		t.Fatalf("expected unchecked RoleSwitch 'New: Local'; ok=%v acc=%+v", ok, accEnvLocal)
+	accWhereChip, ok := findRoleAccessContaining(tt, ui.RoleButton, "feat/beta-ui")
+	if !ok {
+		t.Fatalf("missing Zeron Place chip containing feat/beta-ui; access=%+v", tt.AccessAll())
 	}
-	if err := tt.Click("New: Local"); err != nil {
-		t.Fatalf("click 'New: Local' env mode switch: %v", err)
+	tt.ClickAt(accWhereChip.Bounds.X+accWhereChip.Bounds.W/2, accWhereChip.Bounds.Y+accWhereChip.Bounds.H/2)
+	if !app.IsWherePopoverOpen() || !tt.HasText("Work in") || !tt.HasText("Checkout") {
+		t.Fatalf("expected Zeron Place popover with Work in & Checkout; open=%v texts=%v", app.IsWherePopoverOpen(), tt.Texts())
+	}
+	if err := tt.Click("Checkout"); err != nil {
+		t.Fatalf("open Checkout submenu inside Place popover: %v", err)
+	}
+	accLocalOpt, ok := tt.AccessByRole(ui.RoleOption, "Local checkout")
+	if !ok || !accLocalOpt.Selected {
+		t.Fatalf("expected selected RoleOption 'Local checkout'; ok=%v acc=%+v", ok, accLocalOpt)
+	}
+	if err := tt.Click("Worktree"); err != nil {
+		t.Fatalf("select Worktree in Checkout submenu: %v", err)
 	}
 	if app.EnvMode() != "worktree" {
 		t.Fatalf("expected EnvMode toggled to worktree, got %q", app.EnvMode())
-	}
-	accEnvWT, ok := tt.AccessByRole(ui.RoleSwitch, "New: Worktree")
-	if !ok || !accEnvWT.Checked {
-		t.Fatalf("expected checked RoleSwitch 'New: Worktree'; ok=%v acc=%+v", ok, accEnvWT)
 	}
 	if !tt.HasText("Default mode for new threads set to Worktree.") {
 		t.Fatalf("expected EnvMode toggle toast; texts=%v", tt.Texts())
 	}
 
-	// 4. Worktree switcher via Branch Toolbar pill -> click "+ New Worktree" ("Create & Move").
-	var wtBtnText string
-	for _, txt := range tt.Texts() {
-		if strings.Contains(txt, "wt-feat") && strings.Contains(txt, "feat/beta-ui") {
-			wtBtnText = txt
-			break
-		}
-	}
-	if wtBtnText == "" {
-		t.Fatalf("missing interactive worktree toolbar pill; texts=%v", tt.Texts())
-	}
-	if err := tt.Click(wtBtnText); err != nil {
-		t.Fatalf("click worktree toolbar pill %q: %v", wtBtnText, err)
-	}
-	if !tt.HasText("Select Thread Worktree") || !tt.HasText("+ New Worktree") {
-		t.Fatalf("expected Worktree Switcher overlay; texts=%v", tt.Texts())
-	}
-	if err := tt.Click("Create & Move"); err != nil {
-		t.Fatalf("click Create & Move in Worktree Switcher: %v", err)
+	// 4. Still inside Place popover (back at root): click "+ New isolated worktree" -> MoveSessionWorktree(CreateWorktree=true).
+	if err := tt.Click("New isolated worktree"); err != nil {
+		t.Fatalf("click New isolated worktree in Place popover: %v", err)
 	}
 	waitForCondition(t, tt, 3*time.Second, func() bool {
 		srv.mu.Lock()
@@ -1334,7 +1397,7 @@ func TestMinimumViewport920x580LayoutAndOverflowRegression(t *testing.T) {
 		t.Fatalf("select Child Narrow Viewport Thread at 920x580: %v", err)
 	}
 
-	// 1. Verify BranchToolbar at 920x580 (with sidebar AND right panel both open).
+	// 1. Verify Zeron Composer Footer (Access + Place + Model) at 920x580 (with sidebar AND right panel both open).
 	accSidebarSearch, ok := tt.AccessByRole(ui.RoleTextField, "Search threads & files…")
 	if !ok || accSidebarSearch.Offscreen {
 		t.Fatalf("expected sidebar open at 920x580; ok=%v acc=%+v", ok, accSidebarSearch)
@@ -1347,30 +1410,36 @@ func TestMinimumViewport920x580LayoutAndOverflowRegression(t *testing.T) {
 	}
 	assertBoundsInViewport(t, "Right panel Diff tab at 920x580", accDiffTab.Bounds, minW, minH)
 
-	accWT, ok := findRoleAccessContaining(tt, ui.RoleButton, "wt-feat")
+	accAccess, ok := tt.AccessByRole(ui.RoleButton, "Supervised")
+	if !ok || accAccess.Offscreen {
+		t.Fatalf("missing/offscreen Zeron Access chip at 920x580; ok=%v acc=%+v", ok, accAccess)
+	}
+	assertBoundsInViewport(t, "Composer Access chip", accAccess.Bounds, minW, minH)
+
+	accWT, ok := findRoleAccessContaining(tt, ui.RoleButton, longBranch)
 	if !ok {
-		t.Fatalf("missing BranchToolbar worktree selector at 920x580; access=%+v", tt.AccessAll())
+		t.Fatalf("missing Zeron Place chip at 920x580; access=%+v", tt.AccessAll())
 	}
 	if strings.Contains(accWT.Name, "t3box") || strings.Contains(accWT.Name, "⬡") {
-		t.Fatalf("expected compact BranchToolbar label without host prefix at 920x580, got %q", accWT.Name)
+		t.Fatalf("expected compact Zeron Place chip label without host prefix at 920x580, got %q", accWT.Name)
 	}
 	if accWT.Offscreen {
-		t.Fatalf("BranchToolbar worktree selector must not be offscreen at 920x580: %+v", accWT)
+		t.Fatalf("Zeron Place chip must not be offscreen at 920x580: %+v", accWT)
 	}
-	assertBoundsInViewport(t, "BranchToolbar worktree selector", accWT.Bounds, minW, minH)
+	assertBoundsInViewport(t, "Zeron Place chip", accWT.Bounds, minW, minH)
 	if accWT.Bounds.X+accWT.Bounds.W > accDiffTab.Bounds.X {
-		t.Fatalf("BranchToolbar worktree selector %+v overflowed center pane into right panel (Diff tab X=%.1f)",
+		t.Fatalf("Zeron Place chip %+v overflowed center pane into right panel (Diff tab X=%.1f)",
 			accWT.Bounds, accDiffTab.Bounds.X)
 	}
 
-	accEnv, ok := tt.AccessByRole(ui.RoleSwitch, "New: Local")
-	if !ok || accEnv.Checked || accEnv.Offscreen {
-		t.Fatalf("expected visible unchecked RoleSwitch 'New: Local' at 920x580; ok=%v acc=%+v", ok, accEnv)
+	accModel, ok := findRoleAccessContaining(tt, ui.RoleButton, "OMP")
+	if !ok || accModel.Offscreen {
+		t.Fatalf("missing/offscreen Zeron Model chip at 920x580; ok=%v acc=%+v", ok, accModel)
 	}
-	assertBoundsInViewport(t, "BranchToolbar New: Local switch", accEnv.Bounds, minW, minH)
-	if accEnv.Bounds.X+accEnv.Bounds.W > accDiffTab.Bounds.X {
-		t.Fatalf("BranchToolbar New: Local switch %+v overflowed center pane into right panel (Diff tab X=%.1f)",
-			accEnv.Bounds, accDiffTab.Bounds.X)
+	assertBoundsInViewport(t, "Zeron Model chip", accModel.Bounds, minW, minH)
+	if accModel.Bounds.X+accModel.Bounds.W > accDiffTab.Bounds.X {
+		t.Fatalf("Zeron Model chip %+v overflowed center pane into right panel (Diff tab X=%.1f)",
+			accModel.Bounds, accDiffTab.Bounds.X)
 	}
 
 	// 2. Verify ForkModal at 920x580 on non-main worktree thread
@@ -1624,25 +1693,25 @@ func TestForkSourcePinningEmptyWorktreeSharedCountAndInFlightGuards(t *testing.T
 		app, _, tt := setupT3UXLiveApp(t, srv, "")
 		tt.UseScreenReader()
 
-		// A. Running-session lockout: btn-switch-harness, btn-select-worktree, and btn-merge-back
+		// A. Running-session lockout: Zeron Model chip, Place chip, and btn-merge-back
 		//    must ALL be disabled with busy tooltip descriptions.
 		if err := tt.Click("Beta running child"); err != nil {
 			t.Fatalf("select Beta running child: %v", err)
 		}
-		accHarness, ok := tt.AccessByRole(ui.RoleButton, "● omp ▾")
+		accHarness, ok := findRoleAccessContaining(tt, ui.RoleButton, "OMP")
 		if !ok || !accHarness.Disabled || !strings.Contains(strings.ToLower(accHarness.Description), "running") {
-			t.Fatalf("expected btn-switch-harness disabled with busy description on running session; ok=%v acc=%+v", ok, accHarness)
+			t.Fatalf("expected Zeron ModelPicker chip disabled with busy description on running session; ok=%v acc=%+v", ok, accHarness)
 		}
-		accWTBtn, ok := findRoleAccessContaining(tt, ui.RoleButton, "wt-feat")
+		accWTBtn, ok := findRoleAccessContaining(tt, ui.RoleButton, "feat/beta-ui")
 		if !ok || !accWTBtn.Disabled || !strings.Contains(strings.ToLower(accWTBtn.Description), "running") {
-			t.Fatalf("expected btn-select-worktree disabled with busy description on running session; ok=%v acc=%+v", ok, accWTBtn)
+			t.Fatalf("expected Zeron Place chip disabled with busy description on running session; ok=%v acc=%+v", ok, accWTBtn)
 		}
 		accMergeBtn, ok := tt.AccessByRole(ui.RoleButton, "↩ Merge Summary")
 		if !ok || !accMergeBtn.Disabled || !strings.Contains(strings.ToLower(accMergeBtn.Description), "running") {
 			t.Fatalf("expected btn-merge-back disabled with busy description on running child; ok=%v acc=%+v", ok, accMergeBtn)
 		}
 
-		// B. Worktree switcher in-flight dedup + RoleAlert error retention + draft preservation.
+		// B. Place popover in-flight dedup + RoleAlert error retention + search draft preservation.
 		if err := tt.Click("Beta feature session"); err != nil {
 			t.Fatalf("select idle Beta feature session: %v", err)
 		}
@@ -1652,23 +1721,23 @@ func TestForkSourcePinningEmptyWorktreeSharedCountAndInFlightGuards(t *testing.T
 		srv.moveWTErr = protocol.NewRPCError(protocol.CodeConflict, protocol.ErrWorktreeConflict, "branch exists", map[string]any{"branch": "feat/dup"})
 		srv.mu.Unlock()
 
-		idleWTBtn, ok := findRoleAccessContaining(tt, ui.RoleButton, "wt-feat")
+		idleWTBtn, ok := findRoleAccessContaining(tt, ui.RoleButton, "feat/beta-ui")
 		if !ok || idleWTBtn.Disabled {
-			t.Fatalf("expected enabled worktree selector on idle session; ok=%v acc=%+v", ok, idleWTBtn)
+			t.Fatalf("expected enabled Zeron Place chip on idle session; ok=%v acc=%+v", ok, idleWTBtn)
 		}
 		tt.ClickAt(idleWTBtn.Bounds.X+idleWTBtn.Bounds.W/2, idleWTBtn.Bounds.Y+idleWTBtn.Bounds.H/2)
-		if !app.IsWorktreeSwitcherOpen() {
-			t.Fatal("expected Worktree Switcher modal open")
+		if !app.IsWherePopoverOpen() {
+			t.Fatal("expected Zeron Place popover open")
 		}
-		focusTextFieldByLabel(t, tt, "Branch name (leave blank for auto skein/<hex>)…")
+		focusTextFieldByLabel(t, tt, "Search branches…")
 		tt.Type("feat/dup")
 		_ = tt.Alerts() // drain any prior screen reader alerts
 
-		if err := tt.Click("Create & Move"); err != nil {
-			t.Fatalf("click Create & Move: %v", err)
+		if err := tt.Click(`Create worktree "feat/dup"`); err != nil {
+			t.Fatalf("click Create worktree feat/dup: %v", err)
 		}
-		if !app.IsWorktreeSwitcherOpen() || !tt.HasText("Moving worktree…") {
-			t.Fatalf("expected Worktree Switcher open showing 'Moving worktree…'; open=%v texts=%v", app.IsWorktreeSwitcherOpen(), tt.Texts())
+		if !app.IsWherePopoverOpen() || !tt.HasText("Moving worktree…") {
+			t.Fatalf("expected Zeron Place popover open showing 'Moving worktree…'; open=%v texts=%v", app.IsWherePopoverOpen(), tt.Texts())
 		}
 		waitForCondition(t, tt, 3*time.Second, func() bool {
 			srv.mu.Lock()
@@ -1694,46 +1763,51 @@ func TestForkSourcePinningEmptyWorktreeSharedCountAndInFlightGuards(t *testing.T
 
 		close(blockWT)
 		waitForCondition(t, tt, 3*time.Second, func() bool {
-			return !tt.HasText("Moving worktree…") && tt.HasText("Create & Move")
+			return !tt.HasText("Moving worktree…")
 		}, "MoveSessionWorktree error settlement")
 
-		if !app.IsWorktreeSwitcherOpen() {
-			t.Fatal("Worktree Switcher must stay open after RPC error")
+		if !app.IsWherePopoverOpen() {
+			t.Fatal("Zeron Place popover must stay open after RPC error")
 		}
 		wtAlerts := strings.Join(tt.Alerts(), " | ")
 		wtAlertNode, hasWTAlertNode := tt.AccessByRole(ui.RoleAlert, "")
 		if !tt.HasText("feat/dup") || !hasWTAlertNode || (!strings.Contains(wtAlerts, "feat/dup") && !strings.Contains(wtAlertNode.Name, "feat/dup")) {
-			t.Fatalf("expected RoleAlert error showing feat/dup in Worktree Switcher; alerts=%q node=%+v hasNode=%v texts=%v",
+			t.Fatalf("expected RoleAlert error showing feat/dup in Place popover; alerts=%q node=%+v hasNode=%v texts=%v",
 				wtAlerts, wtAlertNode, hasWTAlertNode, tt.Texts())
 		}
-		accBranchAfter, ok := tt.AccessByRole(ui.RoleTextField, "Branch name (leave blank for auto skein/<hex>)…")
+		accBranchAfter, ok := tt.AccessByRole(ui.RoleTextField, "Search branches…")
 		if !ok || accBranchAfter.Value != "feat/dup" {
-			t.Fatalf("expected branch draft 'feat/dup' preserved after error; ok=%v acc=%+v", ok, accBranchAfter)
+			t.Fatalf("expected branch search draft 'feat/dup' preserved after error; ok=%v acc=%+v", ok, accBranchAfter)
 		}
 		tt.Key(0, ui.KeyEscape)
-		if app.IsWorktreeSwitcherOpen() {
-			t.Fatal("expected Esc to close Worktree Switcher after error")
+		if app.IsWherePopoverOpen() {
+			t.Fatal("expected Esc to close Place popover after error")
 		}
 
-		// C. Harness switcher in-flight dedup + RoleAlert error retention.
+		// C. ModelPicker in-flight dedup + RoleAlert error retention.
 		blockHarness := make(chan struct{})
 		srv.mu.Lock()
 		srv.blockHarnessCh = blockHarness
 		srv.harnessErr = protocol.NewRPCError(protocol.CodeConflict, protocol.ErrSessionBusy, "busy", nil)
 		srv.mu.Unlock()
 
-		if err := tt.Click("● omp ▾"); err != nil {
-			t.Fatalf("open Harness Switcher: %v", err)
+		idleModelChip, ok := findRoleAccessContaining(tt, ui.RoleButton, "OMP")
+		if !ok || idleModelChip.Disabled {
+			t.Fatalf("expected enabled Zeron ModelPicker chip on idle session; ok=%v acc=%+v", ok, idleModelChip)
 		}
-		if !app.IsHarnessSwitcherOpen() {
-			t.Fatal("expected Harness Switcher modal open")
+		tt.ClickAt(idleModelChip.Bounds.X+idleModelChip.Bounds.W/2, idleModelChip.Bounds.Y+idleModelChip.Bounds.H/2)
+		if !app.IsModelPickerOpen() {
+			t.Fatal("expected Zeron ModelPicker popover open")
+		}
+		if err := tt.Click("OpenCode"); err != nil {
+			t.Fatalf("click OpenCode tab in ModelPicker: %v", err)
 		}
 		_ = tt.Alerts()
-		if err := tt.Click("opencode"); err != nil {
-			t.Fatalf("click opencode in Harness Switcher: %v", err)
+		if err := tt.Click("Claude Sonnet 4.5"); err != nil {
+			t.Fatalf("click Claude Sonnet 4.5 in ModelPicker: %v", err)
 		}
-		if !app.IsHarnessSwitcherOpen() || !tt.HasText("Switching harness…") {
-			t.Fatalf("expected Harness Switcher open showing 'Switching harness…'; open=%v texts=%v", app.IsHarnessSwitcherOpen(), tt.Texts())
+		if !app.IsModelPickerOpen() || !tt.HasText("Switching harness…") {
+			t.Fatalf("expected ModelPicker open showing 'Switching harness…'; open=%v texts=%v", app.IsModelPickerOpen(), tt.Texts())
 		}
 		waitForCondition(t, tt, 3*time.Second, func() bool {
 			srv.mu.Lock()
@@ -1758,18 +1832,18 @@ func TestForkSourcePinningEmptyWorktreeSharedCountAndInFlightGuards(t *testing.T
 			return !tt.HasText("Switching harness…")
 		}, "SetSessionHarness error settlement")
 
-		if !app.IsHarnessSwitcherOpen() {
-			t.Fatal("Harness Switcher must stay open after RPC error")
+		if !app.IsModelPickerOpen() {
+			t.Fatal("ModelPicker must stay open after RPC error")
 		}
 		hAlerts := strings.Join(tt.Alerts(), " | ")
 		hAlertNode, hasHAlertNode := tt.AccessByRole(ui.RoleAlert, "")
 		if !tt.HasText("currently running a turn") || !hasHAlertNode || (!strings.Contains(hAlerts, "currently running a turn") && !strings.Contains(hAlertNode.Name, "currently running a turn")) {
-			t.Fatalf("expected RoleAlert busy error in Harness Switcher; alerts=%q node=%+v hasNode=%v texts=%v",
+			t.Fatalf("expected RoleAlert busy error in ModelPicker; alerts=%q node=%+v hasNode=%v texts=%v",
 				hAlerts, hAlertNode, hasHAlertNode, tt.Texts())
 		}
 		tt.Key(0, ui.KeyEscape)
-		if app.IsHarnessSwitcherOpen() {
-			t.Fatal("expected Esc to close Harness Switcher after error")
+		if app.IsModelPickerOpen() {
+			t.Fatal("expected Esc to close ModelPicker after error")
 		}
 
 		// D. Merge Summary popover in-flight dedup + RoleAlert error retention + draft preservation.

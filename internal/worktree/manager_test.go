@@ -597,3 +597,80 @@ func TestRemoveWindowsFileLockReturnsDirtyWithLockedPath(t *testing.T) {
 		t.Fatalf("expected locked_path in RPCError.Args, got %v", rpcErr.Args)
 	}
 }
+
+func TestListBranchesMainFeatureAndLinkedWorktree(t *testing.T) {
+	ctx := context.Background()
+	mgr := NewManager("")
+
+	if _, err := mgr.ListBranches(ctx, ""); err == nil {
+		t.Fatal("expected error for empty repoRoot")
+	} else {
+		assertRPCError(t, err, protocol.ErrInvalidParams)
+	}
+	if _, err := mgr.ListBranches(ctx, t.TempDir()); err == nil {
+		t.Fatal("expected error for non-git directory")
+	} else {
+		assertRPCError(t, err, protocol.ErrProjectNotFound)
+	}
+
+	repo := initTestRepo(t)
+
+	// Create a plain local feature branch (not checked out in any worktree).
+	runTestGit(t, repo, "branch", "feat/plain-local")
+
+	// Create a linked worktree checking out feat/linked-wt.
+	wtDir := filepath.Join(t.TempDir(), "wt-linked")
+	createdWT, err := mgr.Create(ctx, CreateOptions{
+		RepoRoot:    repo,
+		WorktreeDir: wtDir,
+		Branch:      "feat/linked-wt",
+	})
+	if err != nil {
+		t.Fatalf("Create linked worktree: %v", err)
+	}
+
+	branches, err := mgr.ListBranches(ctx, repo)
+	if err != nil {
+		t.Fatalf("ListBranches failed: %v", err)
+	}
+	if len(branches) != 3 {
+		t.Fatalf("expected 3 branches, got %d: %+v", len(branches), branches)
+	}
+
+	// Order must be: Current (main) -> Worktree (feat/linked-wt) -> Plain (feat/plain-local).
+	if branches[0].Name != "main" || !branches[0].Current || !branches[0].IsDefault || branches[0].WorktreeID == "" || !samePath(branches[0].WorktreePath, repo) {
+		t.Fatalf("unexpected branch[0] (main): %+v", branches[0])
+	}
+	if branches[1].Name != "feat/linked-wt" || branches[1].Current || branches[1].IsDefault || branches[1].WorktreeID != createdWT.ID || !samePath(branches[1].WorktreePath, wtDir) {
+		t.Fatalf("unexpected branch[1] (linked worktree): %+v (want wtID=%s)", branches[1], createdWT.ID)
+	}
+	if branches[2].Name != "feat/plain-local" || branches[2].Current || branches[2].IsDefault || branches[2].WorktreeID != "" || branches[2].WorktreePath != "" {
+		t.Fatalf("unexpected branch[2] (plain feature): %+v", branches[2])
+	}
+
+	// Switch main worktree onto a new branch so Current != Default and verify ordering:
+	// Current (feat/active) -> Default (main) -> Linked Worktree (feat/linked-wt) -> Plain (feat/plain-local).
+	runTestGit(t, repo, "checkout", "-b", "feat/active")
+	branches2, err := mgr.ListBranches(ctx, repo)
+	if err != nil {
+		t.Fatalf("ListBranches after checkout failed: %v", err)
+	}
+	if len(branches2) != 4 {
+		t.Fatalf("expected 4 branches, got %d: %+v", len(branches2), branches2)
+	}
+	wantOrder := []string{"feat/active", "main", "feat/linked-wt", "feat/plain-local"}
+	for i, wantName := range wantOrder {
+		if branches2[i].Name != wantName {
+			t.Fatalf("branch[%d] = %q, want %q (all=%+v)", i, branches2[i].Name, wantName, branches2)
+		}
+	}
+	if !branches2[0].Current || branches2[0].IsDefault || !samePath(branches2[0].WorktreePath, repo) {
+		t.Fatalf("unexpected current branch metadata: %+v", branches2[0])
+	}
+	if branches2[1].Current || !branches2[1].IsDefault || branches2[1].WorktreeID != "" {
+		t.Fatalf("unexpected default branch metadata: %+v", branches2[1])
+	}
+	if branches2[2].Current || branches2[2].IsDefault || branches2[2].WorktreeID != createdWT.ID {
+		t.Fatalf("unexpected linked worktree branch metadata: %+v", branches2[2])
+	}
+}

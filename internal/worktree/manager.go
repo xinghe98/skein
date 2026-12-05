@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -228,6 +229,106 @@ func (m *Manager) List(ctx context.Context, repoRoot string) ([]protocol.Worktre
 		result = append(result, wt)
 	}
 	return result, nil
+}
+
+// ListBranches enumerates local Git branches for repoRoot, tagging the main worktree's
+// current branch, the repository default branch, and any worktree checking out each branch.
+// Results are deduplicated and ordered with Current first, then Default, then Worktree
+// branches, then remaining branches by committer recency.
+func (m *Manager) ListBranches(ctx context.Context, repoRoot string) ([]protocol.BranchRef, error) {
+	if strings.TrimSpace(repoRoot) == "" {
+		return nil, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "repoRoot is required", nil)
+	}
+	if _, _, err := m.runGit(ctx, repoRoot, "", "rev-parse", "--show-toplevel"); err != nil {
+		return nil, mapRepoGitErr(repoRoot, err)
+	}
+
+	entries, err := m.listPorcelain(ctx, repoRoot)
+	if err != nil {
+		return nil, err
+	}
+
+	type wtRef struct {
+		id   string
+		path string
+	}
+	wtByBranch := make(map[string]wtRef, len(entries))
+	currentBranch := ""
+	for i, e := range entries {
+		if e.bare {
+			continue
+		}
+		if i == 0 && !e.detached && e.branch != "" {
+			currentBranch = e.branch
+		}
+		if e.branch != "" {
+			if _, exists := wtByBranch[e.branch]; !exists {
+				wtByBranch[e.branch] = wtRef{
+					id:   worktreeID(e.path),
+					path: e.path,
+				}
+			}
+		}
+	}
+
+	defaultBranch := strings.TrimSpace(m.detectDefaultBranch(ctx, repoRoot))
+
+	out, _, err := m.runGit(ctx, repoRoot, "", "for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", "refs/heads/")
+	if err != nil {
+		return nil, mapRepoGitErr(repoRoot, err)
+	}
+
+	seen := make(map[string]struct{})
+	branches := make([]protocol.BranchRef, 0)
+	addBranch := func(name string) {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return
+		}
+		if _, dup := seen[name]; dup {
+			return
+		}
+		seen[name] = struct{}{}
+		ref := protocol.BranchRef{
+			Name:      name,
+			Current:   currentBranch != "" && name == currentBranch,
+			IsDefault: defaultBranch != "" && name == defaultBranch,
+		}
+		if wt, ok := wtByBranch[name]; ok {
+			ref.WorktreeID = wt.id
+			ref.WorktreePath = wt.path
+		}
+		branches = append(branches, ref)
+	}
+
+	for _, rawLine := range strings.Split(out, "\n") {
+		addBranch(strings.TrimSuffix(rawLine, "\r"))
+	}
+	if currentBranch != "" {
+		addBranch(currentBranch)
+	}
+	for _, e := range entries {
+		if !e.bare && e.branch != "" {
+			addBranch(e.branch)
+		}
+	}
+
+	branchRank := func(b protocol.BranchRef) int {
+		switch {
+		case b.Current:
+			return 0
+		case b.IsDefault:
+			return 1
+		case b.WorktreeID != "":
+			return 2
+		default:
+			return 3
+		}
+	}
+	sort.SliceStable(branches, func(i, j int) bool {
+		return branchRank(branches[i]) < branchRank(branches[j])
+	})
+	return branches, nil
 }
 
 // Create creates or checks out a branch into opts.WorktreeDir based on opts.BaseRef.

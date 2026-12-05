@@ -1622,6 +1622,7 @@ func (p *Pool) OpenProject(ctx context.Context, hostID, rootPath, name string) (
 		p.proj.projects[proj.ID] = proj
 		p.mu.Unlock()
 		p.notifySubscribers()
+		p.syncBranchesBestEffort(ctx, hostID, proj.ID)
 	}
 	return proj, nil
 }
@@ -1641,9 +1642,44 @@ func (p *Pool) RemoveProject(ctx context.Context, hostID, projectID string) erro
 	p.mu.Lock()
 	delete(p.proj.projects, projectID)
 	delete(p.proj.worktrees, projectID)
+	delete(p.proj.branches, projectID)
 	p.mu.Unlock()
 	p.notifySubscribers()
 	return nil
+}
+
+// ListBranches fetches Git branches belonging to projectID on hostID and updates projected state.
+func (p *Pool) ListBranches(ctx context.Context, hostID, projectID string) ([]protocol.BranchRef, error) {
+	conn, err := p.activeConn(hostID)
+	if err != nil {
+		return nil, err
+	}
+	var raw json.RawMessage
+	if err := conn.Call(ctx, protocol.MethodWorktreeBranches, map[string]any{
+		"project_id": projectID,
+	}, &raw); err != nil {
+		return nil, err
+	}
+	list, err := decodeSliceOrWrapped[protocol.BranchRef](raw, "branches")
+	if err != nil {
+		return nil, err
+	}
+
+	p.mu.Lock()
+	p.proj.branches[projectID] = slices.Clone(list)
+	p.mu.Unlock()
+	p.notifySubscribers()
+	return list, nil
+}
+
+func (p *Pool) syncBranchesBestEffort(ctx context.Context, hostID, projectID string) {
+	if strings.TrimSpace(projectID) == "" {
+		return
+	}
+	if _, err := p.ListBranches(ctx, hostID, projectID); err != nil {
+		// Opportunistic sync: ignore MethodNotFound / unsupported / transient errors cleanly.
+		_ = err
+	}
 }
 
 // ListWorktrees fetches Git worktrees belonging to projectID on hostID.
@@ -1667,6 +1703,7 @@ func (p *Pool) ListWorktrees(ctx context.Context, hostID, projectID string) ([]p
 	p.proj.worktrees[projectID] = list
 	p.mu.Unlock()
 	p.notifySubscribers()
+	p.syncBranchesBestEffort(ctx, hostID, projectID)
 	return list, nil
 }
 
@@ -1710,6 +1747,7 @@ func (p *Pool) CreateWorktree(ctx context.Context, hostID string, params CreateW
 		p.proj.worktrees[wt.ProjectID] = list
 		p.mu.Unlock()
 		p.notifySubscribers()
+		p.syncBranchesBestEffort(ctx, hostID, wt.ProjectID)
 	}
 	return wt, nil
 }
@@ -1814,6 +1852,7 @@ func (p *Pool) RemoveWorktree(ctx context.Context, hostID, projectID, worktreeID
 	delete(p.proj.diffs, worktreeID)
 	p.mu.Unlock()
 	p.notifySubscribers()
+	p.syncBranchesBestEffort(ctx, hostID, projectID)
 	return nil
 }
 
@@ -2039,15 +2078,28 @@ func (p *Pool) HandoffSession(ctx context.Context, hostID string, params protoco
 
 // SetSessionHarness switches a session's active harness in-place with portable context handoff.
 func (p *Pool) SetSessionHarness(ctx context.Context, hostID, sessionID string, harness protocol.HarnessKind, model string) (protocol.Session, error) {
+	return p.SetSessionHarnessWithEffort(ctx, hostID, sessionID, harness, model, "")
+}
+
+// SetSessionHarnessWithEffort switches a session's active harness in-place with portable context
+// handoff and optional model and reasoning effort overrides.
+func (p *Pool) SetSessionHarnessWithEffort(
+	ctx context.Context,
+	hostID, sessionID string,
+	harness protocol.HarnessKind,
+	model, effort string,
+) (protocol.Session, error) {
 	conn, err := p.activeConn(hostID)
 	if err != nil {
 		return protocol.Session{}, err
 	}
+	trimmedEffort := strings.TrimSpace(effort)
 	var raw json.RawMessage
 	if err := conn.Call(ctx, protocol.MethodSessionSetHarness, protocol.SetSessionHarnessParams{
-		SessionID: sessionID,
-		Harness:   harness,
-		Model:     model,
+		SessionID:       sessionID,
+		Harness:         harness,
+		Model:           model,
+		ReasoningEffort: trimmedEffort,
 	}, &raw); err != nil {
 		return protocol.Session{}, err
 	}
@@ -2068,6 +2120,9 @@ func (p *Pool) SetSessionHarness(ctx context.Context, hostID, sessionID string, 
 		existing.Harness = harness
 		if model != "" {
 			existing.Model = model
+		}
+		if trimmedEffort != "" {
+			existing.ReasoningEffort = trimmedEffort
 		}
 		p.proj.sessions[sessionID] = cloneSession(existing)
 		sess = cloneSession(existing)
@@ -2204,20 +2259,47 @@ func (p *Pool) UpsertMemory(ctx context.Context, hostID string, params protocol.
 
 // SetSessionModel switches the active model for sessionID on hostID.
 func (p *Pool) SetSessionModel(ctx context.Context, hostID, sessionID, model string) error {
+	return p.SetSessionModelWithEffort(ctx, hostID, sessionID, model, "")
+}
+
+// SetSessionModelWithEffort updates the active model and/or reasoning effort for sessionID on hostID.
+func (p *Pool) SetSessionModelWithEffort(ctx context.Context, hostID, sessionID, model, effort string) error {
 	conn, err := p.activeConn(hostID)
 	if err != nil {
 		return err
 	}
-	if err := conn.Call(ctx, protocol.MethodSessionSetModel, map[string]any{
+	trimmedModel := strings.TrimSpace(model)
+	trimmedEffort := strings.TrimSpace(effort)
+	params := map[string]any{
 		"session_id": sessionID,
-		"model":      model,
-	}, nil); err != nil {
+	}
+	if trimmedModel != "" {
+		params["model"] = trimmedModel
+	}
+	if trimmedEffort != "" {
+		params["reasoning_effort"] = trimmedEffort
+	}
+	var raw json.RawMessage
+	if err := conn.Call(ctx, protocol.MethodSessionSetModel, params, &raw); err != nil {
 		return err
 	}
+	var sess protocol.Session
+	_ = decodeSingleOrWrapped(raw, "session", &sess)
+
 	p.mu.Lock()
-	if s, ok := p.proj.sessions[sessionID]; ok {
-		s.Model = model
-		p.proj.sessions[sessionID] = s
+	if sess.ID != "" {
+		if sess.HostID == "" {
+			sess.HostID = hostID
+		}
+		p.proj.sessions[sess.ID] = cloneSession(sess)
+	} else if s, ok := p.proj.sessions[sessionID]; ok {
+		if trimmedModel != "" {
+			s.Model = trimmedModel
+		}
+		if trimmedEffort != "" {
+			s.ReasoningEffort = trimmedEffort
+		}
+		p.proj.sessions[sessionID] = cloneSession(s)
 	}
 	p.mu.Unlock()
 	p.notifySubscribers()

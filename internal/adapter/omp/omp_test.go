@@ -323,6 +323,25 @@ func runHelperOMPSubprocess(args []string) int {
 				"data":    map[string]any{},
 			})
 
+		case "set_thinking_level":
+			if os.Getenv("SKEIN_TEST_OMP_EFFORT_UNSUPPORTED") == "1" {
+				writeOut(map[string]any{
+					"id":      env.ID,
+					"type":    "response",
+					"command": "set_thinking_level",
+					"success": false,
+					"error":   "unknown command: set_thinking_level",
+				})
+				continue
+			}
+			writeOut(map[string]any{
+				"id":      env.ID,
+				"type":    "response",
+				"command": "set_thinking_level",
+				"success": true,
+				"data":    map[string]any{},
+			})
+
 		case "steer":
 			writeOut(map[string]any{
 				"id":      env.ID,
@@ -1198,6 +1217,9 @@ func TestOMPProbeAndNoUIBan(t *testing.T) {
 		!caps.SupportsThinking || !caps.SupportsApprovals ||
 		!caps.SupportsModelSwitch || !caps.SupportsCancel {
 		t.Fatalf("expected all 7 OMP capabilities to be true, got %+v", caps)
+	}
+	if len(info.Models) == 0 || !strings.Contains(info.Models[0].ID, "/") || !info.Models[0].Default || len(info.Models[0].Efforts) == 0 {
+		t.Fatalf("expected curated OMP provider/modelId models on Probe, got %+v", info.Models)
 	}
 
 	if err := validateOMPArgs([]string{"--mode", "rpc", "--no-ui"}); err == nil {
@@ -2091,5 +2113,73 @@ func TestOMPLiveSessionForker(t *testing.T) {
 		if cmdType == "fork" {
 			t.Fatalf("parent subprocess must never receive a direct fork command; commands=%v", extractCommandTypes(t, records[2].Commands))
 		}
+	}
+}
+
+func TestOMPSetReasoningEffortSupportedAndUnsupported(t *testing.T) {
+	t.Setenv(envHelperMode, "1")
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	for _, tc := range []struct {
+		name        string
+		unsupported bool
+		wantEffort  string
+	}{
+		{name: "supported", unsupported: false, wantEffort: "high"},
+		{name: "unsupported_ignored_gracefully", unsupported: true, wantEffort: "max"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			worktreeDir := t.TempDir()
+			logPath := filepath.Join(t.TempDir(), "omp-effort.jsonl")
+			sink := newRecordingSink()
+			extraEnv := map[string]string{envHelperLog: logPath}
+			if tc.unsupported {
+				extraEnv["SKEIN_TEST_OMP_EFFORT_UNSUPPORTED"] = "1"
+			}
+
+			drv := NewDriver(helperExecutablePath(t))
+			handle, err := drv.StartSession(ctx, adapter.SessionConfig{
+				SessionID:    "sess-effort-" + tc.name,
+				WorktreePath: worktreeDir,
+				AccessMode:   protocol.AccessAsk,
+				ExtraEnv:     extraEnv,
+				Sink:         sink,
+			})
+			if err != nil {
+				t.Fatalf("StartSession failed: %v", err)
+			}
+			defer func() { _ = handle.Close() }()
+
+			setter, ok := handle.(adapter.ReasoningEffortSetter)
+			if !ok {
+				t.Fatal("omp handle must implement adapter.ReasoningEffortSetter")
+			}
+			if err := setter.SetReasoningEffort(ctx, tc.wantEffort); err != nil {
+				t.Fatalf("SetReasoningEffort(%q) failed: %v", tc.wantEffort, err)
+			}
+			updEv := sink.waitForEvent(t, protocol.EventSessionUpdated, 5*time.Second)
+			if got := updEv.Payload.(protocol.Session).ReasoningEffort; got != tc.wantEffort {
+				t.Fatalf("EventSessionUpdated ReasoningEffort = %q, want %q", got, tc.wantEffort)
+			}
+			if err := handle.Close(); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+
+			recs := readHelperRecords(t, logPath)
+			if len(recs) != 1 {
+				t.Fatalf("expected 1 subprocess record, got %d", len(recs))
+			}
+			sawCmd := false
+			for _, raw := range recs[0].Commands {
+				var cmd setThinkingLevelCmd
+				if json.Unmarshal(raw, &cmd) == nil && cmd.Type == "set_thinking_level" && cmd.Level == tc.wantEffort {
+					sawCmd = true
+				}
+			}
+			if !sawCmd {
+				t.Fatalf("expected set_thinking_level(%q) command in helper wire log", tc.wantEffort)
+			}
+		})
 	}
 }

@@ -63,6 +63,7 @@ func (d *Driver) Probe(ctx context.Context) (protocol.HarnessInfo, error) {
 		DisplayName:  "Codex CLI",
 		Available:    false,
 		Capabilities: StaticCapabilities(),
+		Models:       defaultCodexModels(),
 	}
 
 	bin, err := adapter.ResolveHarnessBinary(d.binaryOverride, "codex", codexFallbackDirs())
@@ -186,6 +187,40 @@ func (d *Driver) StartForkedSession(ctx context.Context, cfg adapter.SessionConf
 		return nil, err
 	}
 	return d.StartSession(ctx, cfg)
+}
+
+func defaultCodexModels() []protocol.ModelInfo {
+	return []protocol.ModelInfo{
+		{
+			ID:              "gpt-5.3-codex",
+			DisplayName:     "GPT-5.3 Codex",
+			Provider:        "OpenAI",
+			ReasoningEffort: "high",
+			Efforts:         []string{"low", "medium", "high", "xhigh"},
+			Default:         true,
+		},
+		{
+			ID:              "gpt-5.2-codex",
+			DisplayName:     "GPT-5.2 Codex",
+			Provider:        "OpenAI",
+			ReasoningEffort: "medium",
+			Efforts:         []string{"low", "medium", "high", "xhigh"},
+		},
+		{
+			ID:              "gpt-5",
+			DisplayName:     "GPT-5",
+			Provider:        "OpenAI",
+			ReasoningEffort: "medium",
+			Efforts:         []string{"minimal", "low", "medium", "high"},
+		},
+		{
+			ID:              "o4-mini",
+			DisplayName:     "o4-mini",
+			Provider:        "OpenAI",
+			ReasoningEffort: "medium",
+			Efforts:         []string{"low", "medium", "high"},
+		},
+	}
 }
 
 func parseCodexVersion(raw string) string {

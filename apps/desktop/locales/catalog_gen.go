@@ -6119,3 +6119,635 @@ func ErrWorktreeNotFound(worktreeId string) string {
 func (msgs Messages) ErrWorktreeNotFound(worktreeId string) string {
 	return Catalog.Format(msgs.locale, "errWorktreeNotFound", map[string]any{"worktreeId": worktreeId})
 }
+
+// ComposerAccessLabel says "Access"
+// in the language the app shows.
+func ComposerAccessLabel() string { return In(i18n.Locale()).ComposerAccessLabel() }
+
+// ComposerAccessLabel says "Access"
+// in the language of msgs.
+func (msgs Messages) ComposerAccessLabel() string {
+	return Catalog.Format(msgs.locale, "composerAccessLabel", nil)
+}
+
+// ComposerAccessSupervised says "Supervised"
+// in the language the app shows.
+func ComposerAccessSupervised() string { return In(i18n.Locale()).ComposerAccessSupervised() }
+
+// ComposerAccessSupervised says "Supervised"
+// in the language of msgs.
+func (msgs Messages) ComposerAccessSupervised() string {
+	return Catalog.Format(msgs.locale, "composerAccessSupervised", nil)
+}
+
+// ComposerAccessSupervisedHint says "Ask before commands and file changes."
+// in the language the app shows.
+func ComposerAccessSupervisedHint() string { return In(i18n.Locale()).ComposerAccessSupervisedHint() }
+
+// ComposerAccessSupervisedHint says "Ask before commands and file changes."
+// in the language of msgs.
+func (msgs Messages) ComposerAccessSupervisedHint() string {
+	return Catalog.Format(msgs.locale, "composerAccessSupervisedHint", nil)
+}
+
+// ComposerAccessEdits says "Auto-accept edits"
+// in the language the app shows.
+func ComposerAccessEdits() string { return In(i18n.Locale()).ComposerAccessEdits() }
+
+// ComposerAccessEdits says "Auto-accept edits"
+// in the language of msgs.
+func (msgs Messages) ComposerAccessEdits() string {
+	return Catalog.Format(msgs.locale, "composerAccessEdits", nil)
+}
+
+// ComposerAccessEditsHint says "Apply edits, ask before other actions."
+// in the language the app shows.
+func ComposerAccessEditsHint() string { return In(i18n.Locale()).ComposerAccessEditsHint() }
+
+// ComposerAccessEditsHint says "Apply edits, ask before other actions."
+// in the language of msgs.
+func (msgs Messages) ComposerAccessEditsHint() string {
+	return Catalog.Format(msgs.locale, "composerAccessEditsHint", nil)
+}
+
+// ComposerAccessFull says "Full access"
+// in the language the app shows.
+func ComposerAccessFull() string { return In(i18n.Locale()).ComposerAccessFull() }
+
+// ComposerAccessFull says "Full access"
+// in the language of msgs.
+func (msgs Messages) ComposerAccessFull() string {
+	return Catalog.Format(msgs.locale, "composerAccessFull", nil)
+}
+
+// ComposerAccessFullHint says "Run commands and edits without asking."
+// in the language the app shows.
+func ComposerAccessFullHint() string { return In(i18n.Locale()).ComposerAccessFullHint() }
+
+// ComposerAccessFullHint says "Run commands and edits without asking."
+// in the language of msgs.
+func (msgs Messages) ComposerAccessFullHint() string {
+	return Catalog.Format(msgs.locale, "composerAccessFullHint", nil)
+}
+
+// ComposerPlanMode says "Plan mode"
+// in the language the app shows.
+func ComposerPlanMode() string { return In(i18n.Locale()).ComposerPlanMode() }
+
+// ComposerPlanMode says "Plan mode"
+// in the language of msgs.
+func (msgs Messages) ComposerPlanMode() string {
+	return Catalog.Format(msgs.locale, "composerPlanMode", nil)
+}
+
+// ComposerPlanModeHint says "Explore and propose a plan before changing anything."
+// in the language the app shows.
+func ComposerPlanModeHint() string { return In(i18n.Locale()).ComposerPlanModeHint() }
+
+// ComposerPlanModeHint says "Explore and propose a plan before changing anything."
+// in the language of msgs.
+func (msgs Messages) ComposerPlanModeHint() string {
+	return Catalog.Format(msgs.locale, "composerPlanModeHint", nil)
+}
+
+// ComposerPlanShort says "Plan"
+// in the language the app shows.
+func ComposerPlanShort() string { return In(i18n.Locale()).ComposerPlanShort() }
+
+// ComposerPlanShort says "Plan"
+// in the language of msgs.
+func (msgs Messages) ComposerPlanShort() string {
+	return Catalog.Format(msgs.locale, "composerPlanShort", nil)
+}
+
+// ModelPickerLabel says "Model"
+// in the language the app shows.
+func ModelPickerLabel() string { return In(i18n.Locale()).ModelPickerLabel() }
+
+// ModelPickerLabel says "Model"
+// in the language of msgs.
+func (msgs Messages) ModelPickerLabel() string {
+	return Catalog.Format(msgs.locale, "modelPickerLabel", nil)
+}
+
+// ModelPickerStarred says "Starred"
+// in the language the app shows.
+func ModelPickerStarred() string { return In(i18n.Locale()).ModelPickerStarred() }
+
+// ModelPickerStarred says "Starred"
+// in the language of msgs.
+func (msgs Messages) ModelPickerStarred() string {
+	return Catalog.Format(msgs.locale, "modelPickerStarred", nil)
+}
+
+// ModelPickerStar says "Star"
+// in the language the app shows.
+func ModelPickerStar() string { return In(i18n.Locale()).ModelPickerStar() }
+
+// ModelPickerStar says "Star"
+// in the language of msgs.
+func (msgs Messages) ModelPickerStar() string {
+	return Catalog.Format(msgs.locale, "modelPickerStar", nil)
+}
+
+// ModelPickerUnstar says "Unstar"
+// in the language the app shows.
+func ModelPickerUnstar() string { return In(i18n.Locale()).ModelPickerUnstar() }
+
+// ModelPickerUnstar says "Unstar"
+// in the language of msgs.
+func (msgs Messages) ModelPickerUnstar() string {
+	return Catalog.Format(msgs.locale, "modelPickerUnstar", nil)
+}
+
+// ModelPickerSearchStarred says "Search starred models…"
+// in the language the app shows.
+func ModelPickerSearchStarred() string { return In(i18n.Locale()).ModelPickerSearchStarred() }
+
+// ModelPickerSearchStarred says "Search starred models…"
+// in the language of msgs.
+func (msgs Messages) ModelPickerSearchStarred() string {
+	return Catalog.Format(msgs.locale, "modelPickerSearchStarred", nil)
+}
+
+// ModelPickerSearchAgent says "Search {agent} models…"
+// in the language the app shows.
+func ModelPickerSearchAgent(agent string) string {
+	return In(i18n.Locale()).ModelPickerSearchAgent(agent)
+}
+
+// ModelPickerSearchAgent says "Search {agent} models…"
+// in the language of msgs.
+func (msgs Messages) ModelPickerSearchAgent(agent string) string {
+	return Catalog.Format(msgs.locale, "modelPickerSearchAgent", map[string]any{"agent": agent})
+}
+
+// ModelPickerSearchAll says "Search models…"
+// in the language the app shows.
+func ModelPickerSearchAll() string { return In(i18n.Locale()).ModelPickerSearchAll() }
+
+// ModelPickerSearchAll says "Search models…"
+// in the language of msgs.
+func (msgs Messages) ModelPickerSearchAll() string {
+	return Catalog.Format(msgs.locale, "modelPickerSearchAll", nil)
+}
+
+// ModelPickerNoStarred says "No starred models"
+// in the language the app shows.
+func ModelPickerNoStarred() string { return In(i18n.Locale()).ModelPickerNoStarred() }
+
+// ModelPickerNoStarred says "No starred models"
+// in the language of msgs.
+func (msgs Messages) ModelPickerNoStarred() string {
+	return Catalog.Format(msgs.locale, "modelPickerNoStarred", nil)
+}
+
+// ModelPickerNoStarredHint says "Star a model to keep it here"
+// in the language the app shows.
+func ModelPickerNoStarredHint() string { return In(i18n.Locale()).ModelPickerNoStarredHint() }
+
+// ModelPickerNoStarredHint says "Star a model to keep it here"
+// in the language of msgs.
+func (msgs Messages) ModelPickerNoStarredHint() string {
+	return Catalog.Format(msgs.locale, "modelPickerNoStarredHint", nil)
+}
+
+// ModelPickerNoModels says "No models"
+// in the language the app shows.
+func ModelPickerNoModels() string { return In(i18n.Locale()).ModelPickerNoModels() }
+
+// ModelPickerNoModels says "No models"
+// in the language of msgs.
+func (msgs Messages) ModelPickerNoModels() string {
+	return Catalog.Format(msgs.locale, "modelPickerNoModels", nil)
+}
+
+// ModelPickerNoneToOffer says "{agent} has none to offer"
+// in the language the app shows.
+func ModelPickerNoneToOffer(agent string) string {
+	return In(i18n.Locale()).ModelPickerNoneToOffer(agent)
+}
+
+// ModelPickerNoneToOffer says "{agent} has none to offer"
+// in the language of msgs.
+func (msgs Messages) ModelPickerNoneToOffer(agent string) string {
+	return Catalog.Format(msgs.locale, "modelPickerNoneToOffer", map[string]any{"agent": agent})
+}
+
+// ModelPickerAgentUnavailable says "{agent} is not installed or unavailable on this host"
+// in the language the app shows.
+func ModelPickerAgentUnavailable(agent string) string {
+	return In(i18n.Locale()).ModelPickerAgentUnavailable(agent)
+}
+
+// ModelPickerAgentUnavailable says "{agent} is not installed or unavailable on this host"
+// in the language of msgs.
+func (msgs Messages) ModelPickerAgentUnavailable(agent string) string {
+	return Catalog.Format(msgs.locale, "modelPickerAgentUnavailable", map[string]any{"agent": agent})
+}
+
+// ModelPickerNotFound says "No models found"
+// in the language the app shows.
+func ModelPickerNotFound() string { return In(i18n.Locale()).ModelPickerNotFound() }
+
+// ModelPickerNotFound says "No models found"
+// in the language of msgs.
+func (msgs Messages) ModelPickerNotFound() string {
+	return Catalog.Format(msgs.locale, "modelPickerNotFound", nil)
+}
+
+// ModelPickerNotFoundHint says "Nothing in {where} matches \"{query}\""
+// in the language the app shows.
+func ModelPickerNotFoundHint(where string, query string) string {
+	return In(i18n.Locale()).ModelPickerNotFoundHint(where, query)
+}
+
+// ModelPickerNotFoundHint says "Nothing in {where} matches \"{query}\""
+// in the language of msgs.
+func (msgs Messages) ModelPickerNotFoundHint(where string, query string) string {
+	return Catalog.Format(msgs.locale, "modelPickerNotFoundHint", map[string]any{"where": where, "query": query})
+}
+
+// ModelPickerWhereStarred says "starred models"
+// in the language the app shows.
+func ModelPickerWhereStarred() string { return In(i18n.Locale()).ModelPickerWhereStarred() }
+
+// ModelPickerWhereStarred says "starred models"
+// in the language of msgs.
+func (msgs Messages) ModelPickerWhereStarred() string {
+	return Catalog.Format(msgs.locale, "modelPickerWhereStarred", nil)
+}
+
+// ModelPickerWhereModels says "models"
+// in the language the app shows.
+func ModelPickerWhereModels() string { return In(i18n.Locale()).ModelPickerWhereModels() }
+
+// ModelPickerWhereModels says "models"
+// in the language of msgs.
+func (msgs Messages) ModelPickerWhereModels() string {
+	return Catalog.Format(msgs.locale, "modelPickerWhereModels", nil)
+}
+
+// ModelPickerReasoning says "REASONING"
+// in the language the app shows.
+func ModelPickerReasoning() string { return In(i18n.Locale()).ModelPickerReasoning() }
+
+// ModelPickerReasoning says "REASONING"
+// in the language of msgs.
+func (msgs Messages) ModelPickerReasoning() string {
+	return Catalog.Format(msgs.locale, "modelPickerReasoning", nil)
+}
+
+// EffortNone says "None"
+// in the language the app shows.
+func EffortNone() string { return In(i18n.Locale()).EffortNone() }
+
+// EffortNone says "None"
+// in the language of msgs.
+func (msgs Messages) EffortNone() string {
+	return Catalog.Format(msgs.locale, "effortNone", nil)
+}
+
+// EffortOff says "Off"
+// in the language the app shows.
+func EffortOff() string { return In(i18n.Locale()).EffortOff() }
+
+// EffortOff says "Off"
+// in the language of msgs.
+func (msgs Messages) EffortOff() string {
+	return Catalog.Format(msgs.locale, "effortOff", nil)
+}
+
+// EffortMinimal says "Minimal"
+// in the language the app shows.
+func EffortMinimal() string { return In(i18n.Locale()).EffortMinimal() }
+
+// EffortMinimal says "Minimal"
+// in the language of msgs.
+func (msgs Messages) EffortMinimal() string {
+	return Catalog.Format(msgs.locale, "effortMinimal", nil)
+}
+
+// EffortLow says "Low"
+// in the language the app shows.
+func EffortLow() string { return In(i18n.Locale()).EffortLow() }
+
+// EffortLow says "Low"
+// in the language of msgs.
+func (msgs Messages) EffortLow() string {
+	return Catalog.Format(msgs.locale, "effortLow", nil)
+}
+
+// EffortMedium says "Medium"
+// in the language the app shows.
+func EffortMedium() string { return In(i18n.Locale()).EffortMedium() }
+
+// EffortMedium says "Medium"
+// in the language of msgs.
+func (msgs Messages) EffortMedium() string {
+	return Catalog.Format(msgs.locale, "effortMedium", nil)
+}
+
+// EffortHigh says "High"
+// in the language the app shows.
+func EffortHigh() string { return In(i18n.Locale()).EffortHigh() }
+
+// EffortHigh says "High"
+// in the language of msgs.
+func (msgs Messages) EffortHigh() string {
+	return Catalog.Format(msgs.locale, "effortHigh", nil)
+}
+
+// EffortXHigh says "XHigh"
+// in the language the app shows.
+func EffortXHigh() string { return In(i18n.Locale()).EffortXHigh() }
+
+// EffortXHigh says "XHigh"
+// in the language of msgs.
+func (msgs Messages) EffortXHigh() string {
+	return Catalog.Format(msgs.locale, "effortXHigh", nil)
+}
+
+// EffortMax says "Max"
+// in the language the app shows.
+func EffortMax() string { return In(i18n.Locale()).EffortMax() }
+
+// EffortMax says "Max"
+// in the language of msgs.
+func (msgs Messages) EffortMax() string {
+	return Catalog.Format(msgs.locale, "effortMax", nil)
+}
+
+// ToastModelSwitched says "Switched model to {model}."
+// in the language the app shows.
+func ToastModelSwitched(model string) string { return In(i18n.Locale()).ToastModelSwitched(model) }
+
+// ToastModelSwitched says "Switched model to {model}."
+// in the language of msgs.
+func (msgs Messages) ToastModelSwitched(model string) string {
+	return Catalog.Format(msgs.locale, "toastModelSwitched", map[string]any{"model": model})
+}
+
+// WhereWorkIn says "Work in"
+// in the language the app shows.
+func WhereWorkIn() string { return In(i18n.Locale()).WhereWorkIn() }
+
+// WhereWorkIn says "Work in"
+// in the language of msgs.
+func (msgs Messages) WhereWorkIn() string {
+	return Catalog.Format(msgs.locale, "whereWorkIn", nil)
+}
+
+// WhereDeviceLabel says "Host"
+// in the language the app shows.
+func WhereDeviceLabel() string { return In(i18n.Locale()).WhereDeviceLabel() }
+
+// WhereDeviceLabel says "Host"
+// in the language of msgs.
+func (msgs Messages) WhereDeviceLabel() string {
+	return Catalog.Format(msgs.locale, "whereDeviceLabel", nil)
+}
+
+// WhereDeviceSearch says "Search hosts…"
+// in the language the app shows.
+func WhereDeviceSearch() string { return In(i18n.Locale()).WhereDeviceSearch() }
+
+// WhereDeviceSearch says "Search hosts…"
+// in the language of msgs.
+func (msgs Messages) WhereDeviceSearch() string {
+	return Catalog.Format(msgs.locale, "whereDeviceSearch", nil)
+}
+
+// WhereDeviceYou says "Local"
+// in the language the app shows.
+func WhereDeviceYou() string { return In(i18n.Locale()).WhereDeviceYou() }
+
+// WhereDeviceYou says "Local"
+// in the language of msgs.
+func (msgs Messages) WhereDeviceYou() string {
+	return Catalog.Format(msgs.locale, "whereDeviceYou", nil)
+}
+
+// WhereDeviceOffline says "Offline"
+// in the language the app shows.
+func WhereDeviceOffline() string { return In(i18n.Locale()).WhereDeviceOffline() }
+
+// WhereDeviceOffline says "Offline"
+// in the language of msgs.
+func (msgs Messages) WhereDeviceOffline() string {
+	return Catalog.Format(msgs.locale, "whereDeviceOffline", nil)
+}
+
+// WhereProjectLabel says "Project"
+// in the language the app shows.
+func WhereProjectLabel() string { return In(i18n.Locale()).WhereProjectLabel() }
+
+// WhereProjectLabel says "Project"
+// in the language of msgs.
+func (msgs Messages) WhereProjectLabel() string {
+	return Catalog.Format(msgs.locale, "whereProjectLabel", nil)
+}
+
+// WhereProjectSearch says "Search projects…"
+// in the language the app shows.
+func WhereProjectSearch() string { return In(i18n.Locale()).WhereProjectSearch() }
+
+// WhereProjectSearch says "Search projects…"
+// in the language of msgs.
+func (msgs Messages) WhereProjectSearch() string {
+	return Catalog.Format(msgs.locale, "whereProjectSearch", nil)
+}
+
+// WhereProjectNew says "New project"
+// in the language the app shows.
+func WhereProjectNew() string { return In(i18n.Locale()).WhereProjectNew() }
+
+// WhereProjectNew says "New project"
+// in the language of msgs.
+func (msgs Messages) WhereProjectNew() string {
+	return Catalog.Format(msgs.locale, "whereProjectNew", nil)
+}
+
+// WhereCheckoutLabel says "Checkout"
+// in the language the app shows.
+func WhereCheckoutLabel() string { return In(i18n.Locale()).WhereCheckoutLabel() }
+
+// WhereCheckoutLabel says "Checkout"
+// in the language of msgs.
+func (msgs Messages) WhereCheckoutLabel() string {
+	return Catalog.Format(msgs.locale, "whereCheckoutLabel", nil)
+}
+
+// WhereCheckoutLocal says "Local checkout"
+// in the language the app shows.
+func WhereCheckoutLocal() string { return In(i18n.Locale()).WhereCheckoutLocal() }
+
+// WhereCheckoutLocal says "Local checkout"
+// in the language of msgs.
+func (msgs Messages) WhereCheckoutLocal() string {
+	return Catalog.Format(msgs.locale, "whereCheckoutLocal", nil)
+}
+
+// WhereCheckoutLocalHint says "Work in the project's own folder."
+// in the language the app shows.
+func WhereCheckoutLocalHint() string { return In(i18n.Locale()).WhereCheckoutLocalHint() }
+
+// WhereCheckoutLocalHint says "Work in the project's own folder."
+// in the language of msgs.
+func (msgs Messages) WhereCheckoutLocalHint() string {
+	return Catalog.Format(msgs.locale, "whereCheckoutLocalHint", nil)
+}
+
+// WhereCheckoutWorktree says "Worktree"
+// in the language the app shows.
+func WhereCheckoutWorktree() string { return In(i18n.Locale()).WhereCheckoutWorktree() }
+
+// WhereCheckoutWorktree says "Worktree"
+// in the language of msgs.
+func (msgs Messages) WhereCheckoutWorktree() string {
+	return Catalog.Format(msgs.locale, "whereCheckoutWorktree", nil)
+}
+
+// WhereCheckoutWorktreeHint says "An isolated copy, on a branch of its own."
+// in the language the app shows.
+func WhereCheckoutWorktreeHint() string { return In(i18n.Locale()).WhereCheckoutWorktreeHint() }
+
+// WhereCheckoutWorktreeHint says "An isolated copy, on a branch of its own."
+// in the language of msgs.
+func (msgs Messages) WhereCheckoutWorktreeHint() string {
+	return Catalog.Format(msgs.locale, "whereCheckoutWorktreeHint", nil)
+}
+
+// WhereBranchLabel says "Branch"
+// in the language the app shows.
+func WhereBranchLabel() string { return In(i18n.Locale()).WhereBranchLabel() }
+
+// WhereBranchLabel says "Branch"
+// in the language of msgs.
+func (msgs Messages) WhereBranchLabel() string {
+	return Catalog.Format(msgs.locale, "whereBranchLabel", nil)
+}
+
+// WhereBranchSearch says "Search branches…"
+// in the language the app shows.
+func WhereBranchSearch() string { return In(i18n.Locale()).WhereBranchSearch() }
+
+// WhereBranchSearch says "Search branches…"
+// in the language of msgs.
+func (msgs Messages) WhereBranchSearch() string {
+	return Catalog.Format(msgs.locale, "whereBranchSearch", nil)
+}
+
+// WhereBranchNoRef says "No ref"
+// in the language the app shows.
+func WhereBranchNoRef() string { return In(i18n.Locale()).WhereBranchNoRef() }
+
+// WhereBranchNoRef says "No ref"
+// in the language of msgs.
+func (msgs Messages) WhereBranchNoRef() string {
+	return Catalog.Format(msgs.locale, "whereBranchNoRef", nil)
+}
+
+// WhereBranchCurrent says "Current"
+// in the language the app shows.
+func WhereBranchCurrent() string { return In(i18n.Locale()).WhereBranchCurrent() }
+
+// WhereBranchCurrent says "Current"
+// in the language of msgs.
+func (msgs Messages) WhereBranchCurrent() string {
+	return Catalog.Format(msgs.locale, "whereBranchCurrent", nil)
+}
+
+// WhereBranchDefault says "Default"
+// in the language the app shows.
+func WhereBranchDefault() string { return In(i18n.Locale()).WhereBranchDefault() }
+
+// WhereBranchDefault says "Default"
+// in the language of msgs.
+func (msgs Messages) WhereBranchDefault() string {
+	return Catalog.Format(msgs.locale, "whereBranchDefault", nil)
+}
+
+// WhereBranchWorktree says "Worktree"
+// in the language the app shows.
+func WhereBranchWorktree() string { return In(i18n.Locale()).WhereBranchWorktree() }
+
+// WhereBranchWorktree says "Worktree"
+// in the language of msgs.
+func (msgs Messages) WhereBranchWorktree() string {
+	return Catalog.Format(msgs.locale, "whereBranchWorktree", nil)
+}
+
+// WhereBranchNoMatches says "No matches"
+// in the language the app shows.
+func WhereBranchNoMatches() string { return In(i18n.Locale()).WhereBranchNoMatches() }
+
+// WhereBranchNoMatches says "No matches"
+// in the language of msgs.
+func (msgs Messages) WhereBranchNoMatches() string {
+	return Catalog.Format(msgs.locale, "whereBranchNoMatches", nil)
+}
+
+// WhereBranchNoMatchesHint says "Nothing matches \"{query}\""
+// in the language the app shows.
+func WhereBranchNoMatchesHint(query string) string {
+	return In(i18n.Locale()).WhereBranchNoMatchesHint(query)
+}
+
+// WhereBranchNoMatchesHint says "Nothing matches \"{query}\""
+// in the language of msgs.
+func (msgs Messages) WhereBranchNoMatchesHint(query string) string {
+	return Catalog.Format(msgs.locale, "whereBranchNoMatchesHint", map[string]any{"query": query})
+}
+
+// WhereBranchNone says "No branches"
+// in the language the app shows.
+func WhereBranchNone() string { return In(i18n.Locale()).WhereBranchNone() }
+
+// WhereBranchNone says "No branches"
+// in the language of msgs.
+func (msgs Messages) WhereBranchNone() string {
+	return Catalog.Format(msgs.locale, "whereBranchNone", nil)
+}
+
+// WhereBranchNoneHint says "No branches or worktrees found in this project."
+// in the language the app shows.
+func WhereBranchNoneHint() string { return In(i18n.Locale()).WhereBranchNoneHint() }
+
+// WhereBranchNoneHint says "No branches or worktrees found in this project."
+// in the language of msgs.
+func (msgs Messages) WhereBranchNoneHint() string {
+	return Catalog.Format(msgs.locale, "whereBranchNoneHint", nil)
+}
+
+// WhereCreateNamedWorktree says "Create worktree \"{branch}\""
+// in the language the app shows.
+func WhereCreateNamedWorktree(branch string) string {
+	return In(i18n.Locale()).WhereCreateNamedWorktree(branch)
+}
+
+// WhereCreateNamedWorktree says "Create worktree \"{branch}\""
+// in the language of msgs.
+func (msgs Messages) WhereCreateNamedWorktree(branch string) string {
+	return Catalog.Format(msgs.locale, "whereCreateNamedWorktree", map[string]any{"branch": branch})
+}
+
+// WhereCreateAutoWorktree says "New isolated worktree"
+// in the language the app shows.
+func WhereCreateAutoWorktree() string { return In(i18n.Locale()).WhereCreateAutoWorktree() }
+
+// WhereCreateAutoWorktree says "New isolated worktree"
+// in the language of msgs.
+func (msgs Messages) WhereCreateAutoWorktree() string {
+	return Catalog.Format(msgs.locale, "whereCreateAutoWorktree", nil)
+}
+
+// WhereBack says "Back"
+// in the language the app shows.
+func WhereBack() string { return In(i18n.Locale()).WhereBack() }
+
+// WhereBack says "Back"
+// in the language of msgs.
+func (msgs Messages) WhereBack() string {
+	return Catalog.Format(msgs.locale, "whereBack", nil)
+}

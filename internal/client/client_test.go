@@ -46,6 +46,7 @@ type mockDaemonServer struct {
 
 	projects  map[string]protocol.Project
 	worktrees map[string][]protocol.WorktreeInfo
+	branches  map[string][]protocol.BranchRef
 	sessions  map[string]protocol.Session
 	archived  map[string]bool
 	approvals map[string]protocol.ApprovalRequest
@@ -72,6 +73,8 @@ type mockDaemonServer struct {
 	lastMoveParams     protocol.MoveSessionWorktreeParams
 	lastMergeBack      protocol.MergeBackSessionParams
 	lastHandoffParams  protocol.HandoffPreviewParams
+	lastSetModelParams map[string]any
+	lastSetHarness     protocol.SetSessionHarnessParams
 	nextForkSeq        int
 }
 
@@ -382,6 +385,20 @@ func (m *mockDaemonServer) dispatch(
 		m.mu.Unlock()
 		return list, nil, false
 
+	case protocol.MethodWorktreeBranches:
+		var p struct {
+			ProjectID string `json:"project_id"`
+		}
+		_ = json.Unmarshal(params, &p)
+		m.mu.Lock()
+		if m.branches == nil {
+			m.mu.Unlock()
+			return nil, protocol.NewRPCError(protocol.CodeMethodNotFound, protocol.ErrMethodNotFound, "worktree.branches not configured", nil), false
+		}
+		list := append([]protocol.BranchRef(nil), m.branches[p.ProjectID]...)
+		m.mu.Unlock()
+		return list, nil, false
+
 	case protocol.MethodWorktreeCreate:
 		var p client.CreateWorktreeParams
 		_ = json.Unmarshal(params, &p)
@@ -651,6 +668,7 @@ func (m *mockDaemonServer) dispatch(
 		var p protocol.SetSessionHarnessParams
 		_ = json.Unmarshal(params, &p)
 		m.mu.Lock()
+		m.lastSetHarness = p
 		sess, ok := m.sessions[p.SessionID]
 		if !ok {
 			m.mu.Unlock()
@@ -659,6 +677,9 @@ func (m *mockDaemonServer) dispatch(
 		sess.Harness = p.Harness
 		if p.Model != "" {
 			sess.Model = p.Model
+		}
+		if p.ReasoningEffort != "" {
+			sess.ReasoningEffort = p.ReasoningEffort
 		}
 		sess.Capabilities = protocol.Capabilities{
 			CanSteer:            p.Harness == protocol.HarnessAntigravity,
@@ -784,7 +805,26 @@ func (m *mockDaemonServer) dispatch(
 		m.mu.Unlock()
 		return map[string]any{"ok": true}, nil, false
 
-	case protocol.MethodSessionSetModel, protocol.MethodSessionSetAccessMode:
+	case protocol.MethodSessionSetModel:
+		var p map[string]any
+		_ = json.Unmarshal(params, &p)
+		m.mu.Lock()
+		m.lastSetModelParams = p
+		if sid, _ := p["session_id"].(string); sid != "" {
+			if sess, ok := m.sessions[sid]; ok {
+				if mod, _ := p["model"].(string); mod != "" {
+					sess.Model = mod
+				}
+				if eff, _ := p["reasoning_effort"].(string); eff != "" {
+					sess.ReasoningEffort = eff
+				}
+				m.sessions[sid] = sess
+			}
+		}
+		m.mu.Unlock()
+		return map[string]any{"ok": true}, nil, false
+
+	case protocol.MethodSessionSetAccessMode:
 		return map[string]any{"ok": true}, nil, false
 
 	case protocol.MethodMemoryList:
@@ -3351,6 +3391,114 @@ func TestProjectionWorktreeSessionsChildrenAndDualDiffCache(t *testing.T) {
 		s := pool.Snapshot()
 		return s.Diffs["sess-child-newest"].TotalAdditions == 2 && s.Diffs["wt-other"].TotalAdditions == 7
 	})
+}
+
+func TestPoolBranchesAndReasoningEffortWrappers(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	const token = "pool-branches-effort-token"
+	mock := newMockDaemonServer("host-br", "local", token, nil)
+	httpSrv := startMockHTTPServer(t, mock)
+	wsURL := "ws" + strings.TrimPrefix(httpSrv.URL, "http") + "/ws"
+
+	pool := client.NewPool(client.PoolOptions{DisableAutoReconnect: true})
+	defer pool.Close()
+
+	if err := pool.AddHost(protocol.HostInfo{
+		ID:      "host-br",
+		Name:    "local",
+		Mode:    protocol.TransportLocal,
+		Address: wsURL,
+	}, token); err != nil {
+		t.Fatalf("AddHost: %v", err)
+	}
+	if err := pool.ConnectHost(ctx, "host-br"); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+
+	// 1. When server does not support worktree.branches (MethodNotFound), OpenProject & ListWorktrees still succeed.
+	proj, err := pool.OpenProject(ctx, "host-br", "/workspace/demo", "demo")
+	if err != nil {
+		t.Fatalf("OpenProject without worktree.branches support: %v", err)
+	}
+	if _, err := pool.ListWorktrees(ctx, "host-br", proj.ID); err != nil {
+		t.Fatalf("ListWorktrees without worktree.branches support: %v", err)
+	}
+	if len(pool.Snapshot().Branches[proj.ID]) != 0 {
+		t.Fatalf("expected no branches projected when MethodNotFound")
+	}
+
+	// 2. Enable worktree.branches on mock server and verify opportunistic sync + deep clone.
+	mock.mu.Lock()
+	mock.branches = map[string][]protocol.BranchRef{
+		proj.ID: {
+			{Name: "main", Current: true, IsDefault: true, WorktreeID: "wt-main", WorktreePath: "/workspace/demo"},
+			{Name: "feat/composer", WorktreeID: "wt-feat", WorktreePath: "/workspace/.wt/composer"},
+		},
+	}
+	mock.mu.Unlock()
+
+	if _, err := pool.ListWorktrees(ctx, "host-br", proj.ID); err != nil {
+		t.Fatalf("ListWorktrees with branches support: %v", err)
+	}
+	snap := pool.Snapshot()
+	if got := snap.Branches[proj.ID]; len(got) != 2 || got[0].Name != "main" || !got[0].Current || got[1].WorktreeID != "wt-feat" {
+		t.Fatalf("unexpected projected branches after ListWorktrees: %+v", got)
+	}
+	// Mutating returned snapshot slice must not affect Pool projection.
+	snap.Branches[proj.ID][0].Name = "mutated"
+	if pool.Snapshot().Branches[proj.ID][0].Name != "main" {
+		t.Fatal("Snapshot().Branches was not deep-cloned")
+	}
+
+	// Direct ListBranches call also updates projection.
+	directBranches, err := pool.ListBranches(ctx, "host-br", proj.ID)
+	if err != nil || len(directBranches) != 2 {
+		t.Fatalf("ListBranches: len=%d err=%v", len(directBranches), err)
+	}
+
+	// 3. SetSessionModelWithEffort (effort-only and model+effort) and SetSessionHarnessWithEffort.
+	sess, err := pool.CreateSession(ctx, "host-br", protocol.CreateSessionParams{
+		ProjectID:       proj.ID,
+		Title:           "Selector Thread",
+		Harness:         protocol.HarnessCodex,
+		Model:           "gpt-5.3-codex",
+		ReasoningEffort: "high",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if err := pool.SetSessionModelWithEffort(ctx, "host-br", sess.ID, "", "xhigh"); err != nil {
+		t.Fatalf("SetSessionModelWithEffort (effort-only): %v", err)
+	}
+	if got := pool.Snapshot().Sessions[sess.ID]; got.Model != "gpt-5.3-codex" || got.ReasoningEffort != "xhigh" {
+		t.Fatalf("unexpected projected session after effort-only update: %+v", got)
+	}
+	mock.mu.Lock()
+	if _, hasModel := mock.lastSetModelParams["model"]; hasModel || mock.lastSetModelParams["reasoning_effort"] != "xhigh" {
+		mock.mu.Unlock()
+		t.Fatalf("unexpected wire params for effort-only SetSessionModelWithEffort: %+v", mock.lastSetModelParams)
+	}
+	mock.mu.Unlock()
+
+	if err := pool.SetSessionModelWithEffort(ctx, "host-br", sess.ID, "o4-mini", "medium"); err != nil {
+		t.Fatalf("SetSessionModelWithEffort (model+effort): %v", err)
+	}
+	if got := pool.Snapshot().Sessions[sess.ID]; got.Model != "o4-mini" || got.ReasoningEffort != "medium" {
+		t.Fatalf("unexpected projected session after model+effort update: %+v", got)
+	}
+
+	switched, err := pool.SetSessionHarnessWithEffort(ctx, "host-br", sess.ID, protocol.HarnessOMP, "anthropic/claude-opus-4-6", "max")
+	if err != nil {
+		t.Fatalf("SetSessionHarnessWithEffort: %v", err)
+	}
+	if switched.Harness != protocol.HarnessOMP || switched.Model != "anthropic/claude-opus-4-6" || switched.ReasoningEffort != "max" {
+		t.Fatalf("unexpected SetSessionHarnessWithEffort result: %+v", switched)
+	}
+	if got := pool.Snapshot().Sessions[sess.ID]; got.ReasoningEffort != "max" {
+		t.Fatalf("unexpected projected session after SetSessionHarnessWithEffort: %+v", got)
+	}
 }
 
 func waitForCondition(t *testing.T, timeout time.Duration, fn func() bool) {

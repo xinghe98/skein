@@ -739,6 +739,10 @@ func (app *App) localizedActionDesc(actionID, fallback string) string {
 		return m.ActionDescForkSession()
 	case actionSwitchHarness:
 		return m.ActionDescSwitchHarness()
+	case actionSelectModel:
+		return m.ModelPickerLabel()
+	case actionSelectAccess:
+		return m.ComposerAccessLabel()
 	case actionSelectWorktree:
 		return m.ActionDescSelectWorktree()
 	case actionToggleEnvMode:

@@ -65,6 +65,15 @@ type WorktreeInfo struct {
 	UpdatedAt    time.Time `json:"updated_at"`
 }
 
+// BranchRef describes a Git branch in a project repository and any worktree checking it out.
+type BranchRef struct {
+	Name         string `json:"name"`
+	Current      bool   `json:"current"`
+	IsDefault    bool   `json:"is_default,omitempty"`
+	WorktreeID   string `json:"worktree_id,omitempty"`
+	WorktreePath string `json:"worktree_path,omitempty"`
+}
+
 // SessionStatus represents the lifecycle state of an orchestrated thread/session.
 type SessionStatus string
 
@@ -107,6 +116,7 @@ type Session struct {
 	Title           string                `json:"title"`
 	Harness         HarnessKind           `json:"harness"`
 	Model           string                `json:"model,omitempty"`
+	ReasoningEffort string                `json:"reasoning_effort,omitempty"`
 	AccessMode      AccessMode            `json:"access_mode"`
 	Status          SessionStatus         `json:"status"`
 	Capabilities    Capabilities          `json:"capabilities"`

@@ -326,13 +326,16 @@ func (app *App) drainPendingAsyncState() {
 	}
 	if harnessSucceeded {
 		app.harnessSwitcherErr = ""
-		if app.harnessSwitcherOpen {
-			app.harnessSwitcherOpen = false
+		if app.modelPickerOpen {
+			app.modelPickerOpen = false
+			app.modelPickerExpanded = false
+			app.modelPickerQuery = ""
+			app.modelPickerSearchWasFocused = false
 			app.returnToNormalFocus(vim.CtxChat)
 		}
 	}
 	if harnessErr != "" {
-		if app.harnessSwitcherOpen {
+		if app.modelPickerOpen {
 			app.harnessSwitcherErr = harnessErr
 		} else {
 			app.showToastError(harnessErr)
@@ -343,14 +346,16 @@ func (app *App) drainPendingAsyncState() {
 	}
 	if worktreeSucceeded {
 		app.worktreeSwitcherErr = ""
-		app.worktreeNewBranchDraft = ""
-		if app.worktreeSwitcherOpen {
-			app.worktreeSwitcherOpen = false
+		app.whereBranchQuery = ""
+		app.whereSubmenu = ""
+		if app.wherePopoverOpen {
+			app.wherePopoverOpen = false
+			app.whereSearchWasFocused = false
 			app.returnToNormalFocus(vim.CtxChat)
 		}
 	}
 	if worktreeErr != "" {
-		if app.worktreeSwitcherOpen {
+		if app.wherePopoverOpen {
 			app.worktreeSwitcherErr = worktreeErr
 		} else {
 			app.showToastError(worktreeErr)
@@ -498,6 +503,7 @@ func (app *App) refreshHostWorkspace(ctx context.Context, hostID string) {
 					_, _ = app.pool.DiffWorktree(callCtx, hostID, wt.ID)
 				}
 			}
+			_, _ = app.pool.ListBranches(callCtx, hostID, proj.ID)
 			_, _ = app.pool.ListSessions(callCtx, hostID, proj.ID, false)
 		}
 	} else {
@@ -602,6 +608,7 @@ func (app *App) syncFromPool() {
 			RootPath:      proj.RootPath,
 			DefaultBranch: proj.DefaultBranch,
 			Worktrees:     append([]protocol.WorktreeInfo(nil), snap.Worktrees[proj.ID]...),
+			Branches:      append([]protocol.BranchRef(nil), snap.Branches[proj.ID]...),
 		}
 		groupsByProj[proj.ID] = pg
 		groups = append(groups, pg)
@@ -654,6 +661,7 @@ func (app *App) syncFromPool() {
 				Name:        projID,
 				HostCapsule: capsule,
 				Worktrees:   append([]protocol.WorktreeInfo(nil), snap.Worktrees[projID]...),
+				Branches:    append([]protocol.BranchRef(nil), snap.Branches[projID]...),
 			}
 			groupsByProj[projID] = pg
 			groups = append(groups, pg)
@@ -756,6 +764,7 @@ func (app *App) syncFromPool() {
 			Age:                 formatRelativeAge(sess.UpdatedAt),
 			Harness:             sess.Harness,
 			ModelLabel:          modelLabel,
+			ReasoningEffort:     sess.ReasoningEffort,
 			AccessMode:          sess.AccessMode,
 			Status:              sess.Status,
 			Capabilities:        sess.Capabilities,

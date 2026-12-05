@@ -114,6 +114,7 @@ func (d *Driver) Probe(ctx context.Context) (protocol.HarnessInfo, error) {
 		DisplayName:  d.profile.displayName,
 		Available:    false,
 		Capabilities: baselineCapabilities(),
+		Models:       defaultModelsFor(d.profile.kind),
 	}
 	if err := ctx.Err(); err != nil {
 		return info, err
@@ -345,6 +346,68 @@ func baselineCapabilities() protocol.Capabilities {
 		SupportsApprovals:   true,
 		SupportsModelSwitch: true,
 		SupportsCancel:      true,
+	}
+}
+
+func defaultModelsFor(kind protocol.HarnessKind) []protocol.ModelInfo {
+	switch kind {
+	case protocol.HarnessOpenCode:
+		return []protocol.ModelInfo{
+			{
+				ID:              "anthropic/claude-sonnet-4-5",
+				DisplayName:     "Claude Sonnet 4.5",
+				Provider:        "Anthropic",
+				ReasoningEffort: "medium",
+				Efforts:         []string{"low", "medium", "high"},
+				Default:         true,
+			},
+			{
+				ID:              "anthropic/claude-opus-4-6",
+				DisplayName:     "Claude Opus 4.6",
+				Provider:        "Anthropic",
+				ReasoningEffort: "high",
+				Efforts:         []string{"low", "medium", "high", "max"},
+			},
+			{
+				ID:              "openai/gpt-5.3-codex",
+				DisplayName:     "GPT-5.3 Codex",
+				Provider:        "OpenAI",
+				ReasoningEffort: "high",
+				Efforts:         []string{"low", "medium", "high", "xhigh"},
+			},
+			{
+				ID:          "opencode/big-pickle",
+				DisplayName: "Big Pickle",
+				Provider:    "OpenCode",
+			},
+		}
+	case protocol.HarnessAntigravity:
+		return []protocol.ModelInfo{
+			{
+				ID:              "gemini-4-neon",
+				DisplayName:     "Gemini 4 Neon",
+				Provider:        "Google",
+				ReasoningEffort: "high",
+				Efforts:         []string{"low", "medium", "high", "xhigh"},
+				Default:         true,
+			},
+			{
+				ID:              "gemini-4-carbon",
+				DisplayName:     "Gemini 4 Carbon",
+				Provider:        "Google",
+				ReasoningEffort: "high",
+				Efforts:         []string{"low", "medium", "high"},
+			},
+			{
+				ID:              "claude-sonnet-4-6",
+				DisplayName:     "Claude Sonnet 4.6",
+				Provider:        "Anthropic",
+				ReasoningEffort: "medium",
+				Efforts:         []string{"low", "medium", "high"},
+			},
+		}
+	default:
+		return nil
 	}
 }
 

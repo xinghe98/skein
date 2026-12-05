@@ -45,6 +45,7 @@ func (d *Driver) Probe(ctx context.Context) (protocol.HarnessInfo, error) {
 		DisplayName:  "OMP",
 		Available:    false,
 		Capabilities: ompBaselineCapabilities(),
+		Models:       defaultOMPModels(),
 	}
 
 	binPath, err := adapter.ResolveHarnessBinary(d.binaryOverride, "omp", ompFallbackDirs())
@@ -263,6 +264,40 @@ func ompFallbackDirs() []string {
 	}
 	dirs = append(dirs, "/opt/homebrew/bin", "/usr/local/bin")
 	return dirs
+}
+
+func defaultOMPModels() []protocol.ModelInfo {
+	return []protocol.ModelInfo{
+		{
+			ID:              "anthropic/claude-opus-4-6",
+			DisplayName:     "Claude Opus 4.6",
+			Provider:        "Anthropic",
+			ReasoningEffort: "high",
+			Efforts:         []string{"off", "low", "medium", "high", "max"},
+			Default:         true,
+		},
+		{
+			ID:              "anthropic/claude-sonnet-4-5",
+			DisplayName:     "Claude Sonnet 4.5",
+			Provider:        "Anthropic",
+			ReasoningEffort: "medium",
+			Efforts:         []string{"off", "low", "medium", "high"},
+		},
+		{
+			ID:              "openai/gpt-5.3-codex",
+			DisplayName:     "GPT-5.3 Codex",
+			Provider:        "OpenAI",
+			ReasoningEffort: "high",
+			Efforts:         []string{"low", "medium", "high", "xhigh"},
+		},
+		{
+			ID:              "google/gemini-3-pro",
+			DisplayName:     "Gemini 3 Pro",
+			Provider:        "Google",
+			ReasoningEffort: "medium",
+			Efforts:         []string{"low", "medium", "high"},
+		},
+	}
 }
 
 func firstNonEmptyLine(s string) string {

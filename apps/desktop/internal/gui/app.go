@@ -37,6 +37,8 @@ const (
 	actionOpenInEditor     = "editor.open"
 	actionForkSession      = "session.fork"
 	actionSwitchHarness    = "session.switch_harness"
+	actionSelectModel      = "session.select_model"
+	actionSelectAccess     = "session.select_access"
 	actionSelectWorktree   = "session.select_worktree"
 	actionToggleEnvMode    = "session.toggle_env_mode"
 	actionMergeBackSession = "session.merge_back"
@@ -164,17 +166,34 @@ type App struct {
 	bootConnecting             bool
 	directoryPicker            DirectoryPickerFunc
 
-	defaultHarness          string
-	preferredHarness        protocol.HarnessKind
-	defaultEnvMode          string
-	envMode                 string
-	harnessSwitcherOpen     bool
-	harnessSwitchInFlight   bool
-	harnessSwitcherErr      string
-	worktreeSwitcherOpen    bool
-	worktreeMoveInFlight    bool
-	worktreeNewBranchDraft  string
-	worktreeSwitcherErr     string
+	defaultHarness              string
+	defaultModel                string
+	defaultEffort               string
+	starredModels               map[string]bool
+	starredOrder                []string
+	preferredHarness            protocol.HarnessKind
+	defaultEnvMode              string
+	envMode                     string
+	baseAccessBySession         map[string]protocol.AccessMode
+	defaultBaseAccess           protocol.AccessMode
+	accessPopoverOpen           bool
+	wherePopoverOpen            bool
+	whereSubmenu                string
+	whereBranchQuery            string
+	whereProjectQuery           string
+	whereBranchSearchHandle     ui.Handle
+	whereProjectSearchHandle    ui.Handle
+	whereSearchWasFocused       bool
+	worktreeMoveInFlight        bool
+	worktreeSwitcherErr         string
+	modelPickerOpen             bool
+	modelPickerExpanded         bool
+	modelPickerTab              string
+	modelPickerQuery            string
+	modelPickerSearchHandle     ui.Handle
+	modelPickerSearchWasFocused bool
+	harnessSwitchInFlight       bool
+	harnessSwitcherErr          string
 	mergeBackPopoverOpen    bool
 	mergeBackNoteDraft      string
 	mergeBackNoteHandle     ui.Handle
@@ -731,10 +750,17 @@ func (app *App) dismissAllTransientOverlays(keepSecurity bool) {
 		app.timelineSearchFocusPending = false
 		app.timelineSearchWasFocused = false
 	}
-	app.harnessSwitcherOpen = false
+	app.accessPopoverOpen = false
+	app.modelPickerOpen = false
+	app.modelPickerExpanded = false
+	app.modelPickerQuery = ""
+	app.modelPickerSearchWasFocused = false
 	app.harnessSwitcherErr = ""
-	app.worktreeSwitcherOpen = false
-	app.worktreeNewBranchDraft = ""
+	app.wherePopoverOpen = false
+	app.whereSubmenu = ""
+	app.whereBranchQuery = ""
+	app.whereProjectQuery = ""
+	app.whereSearchWasFocused = false
 	app.worktreeSwitcherErr = ""
 	app.mergeBackPopoverOpen = false
 	app.mergeBackErr = ""
@@ -790,6 +816,18 @@ func (app *App) selectActiveThread(th *threadItem) {
 		app.mergeBackNoteWasFocused = false
 		app.mergeBackStartTurn = false
 		app.mergeBackErr = ""
+		app.accessPopoverOpen = false
+		app.wherePopoverOpen = false
+		app.whereSubmenu = ""
+		app.whereBranchQuery = ""
+		app.whereProjectQuery = ""
+		app.whereSearchWasFocused = false
+		app.worktreeSwitcherErr = ""
+		app.modelPickerOpen = false
+		app.modelPickerExpanded = false
+		app.modelPickerQuery = ""
+		app.modelPickerSearchWasFocused = false
+		app.harnessSwitcherErr = ""
 	}
 	app.vim.SetActiveTarget(th.ID)
 	app.syncActiveThreadPanels(th, app.poolSnapshotOrEmpty())
@@ -1057,11 +1095,23 @@ func (app *App) IsProjectModalOpen() bool { return app.projectModalOpen }
 // IsForkModalOpen reports whether the strict Fork Destination Chooser modal is open.
 func (app *App) IsForkModalOpen() bool { return app.forkModalOpen }
 
-// IsHarnessSwitcherOpen reports whether the Harness Switcher modal is open.
-func (app *App) IsHarnessSwitcherOpen() bool { return app.harnessSwitcherOpen }
+// IsHarnessSwitcherOpen reports whether the unified Model & Harness Picker popover is open.
+func (app *App) IsHarnessSwitcherOpen() bool { return app.modelPickerOpen }
 
-// IsWorktreeSwitcherOpen reports whether the Worktree Switcher modal is open.
-func (app *App) IsWorktreeSwitcherOpen() bool { return app.worktreeSwitcherOpen }
+// IsModelPickerOpen reports whether the Zeron unified ModelPicker popover is open.
+func (app *App) IsModelPickerOpen() bool { return app.modelPickerOpen }
+
+// IsModelPickerExpanded reports whether the Zeron ModelPicker is in Stage 2 (expanded catalog).
+func (app *App) IsModelPickerExpanded() bool { return app.modelPickerOpen && app.modelPickerExpanded }
+
+// IsAccessPopoverOpen reports whether the Zeron Access & Plan popover is open.
+func (app *App) IsAccessPopoverOpen() bool { return app.accessPopoverOpen }
+
+// IsWorktreeSwitcherOpen reports whether the Zeron Place / Work-in / Branch popover is open.
+func (app *App) IsWorktreeSwitcherOpen() bool { return app.wherePopoverOpen }
+
+// IsWherePopoverOpen reports whether the Zeron Place / Work-in / Branch popover is open.
+func (app *App) IsWherePopoverOpen() bool { return app.wherePopoverOpen }
 
 // IsMergeBackPopoverOpen reports whether the Merge Summary confirmation popover is open.
 func (app *App) IsMergeBackPopoverOpen() bool { return app.mergeBackPopoverOpen }
@@ -1114,6 +1164,40 @@ func (app *App) ActiveThreadHarness() protocol.HarnessKind {
 		return th.Harness
 	}
 	return ""
+}
+
+// ActiveThreadModel returns the model ID of the currently selected thread.
+func (app *App) ActiveThreadModel() string {
+	if th := app.activeThread(); th != nil {
+		return th.ModelLabel
+	}
+	return ""
+}
+
+// ActiveThreadEffort returns the active reasoning effort of the currently selected thread.
+func (app *App) ActiveThreadEffort() string {
+	if th := app.activeThread(); th != nil {
+		return th.ReasoningEffort
+	}
+	return ""
+}
+
+// ActiveThreadAccessMode returns the active access mode of the currently selected thread.
+func (app *App) ActiveThreadAccessMode() protocol.AccessMode {
+	if th := app.activeThread(); th != nil {
+		return th.AccessMode
+	}
+	return ""
+}
+
+// StarredModels returns the ordered list of starred `harness:model` keys.
+func (app *App) StarredModels() []string {
+	if len(app.starredOrder) == 0 {
+		return nil
+	}
+	out := make([]string, len(app.starredOrder))
+	copy(out, app.starredOrder)
+	return out
 }
 
 // ActiveThreadWorktreeID returns the worktree ID of the currently selected thread.
@@ -2655,11 +2739,36 @@ func (app *App) registerActions() {
 	reg.Register(actionSwitchHarness, "Switch active thread harness", func(args map[string]string) error {
 		if args != nil {
 			if hk := protocol.HarnessKind(strings.TrimSpace(args["harness"])); hk != "" {
-				app.switchActiveThreadHarness(hk)
+				app.switchActiveThreadHarnessWithModel(hk, strings.TrimSpace(args["model"]), strings.TrimSpace(args["effort"]))
 				return nil
 			}
 		}
-		app.openHarnessSwitcher()
+		app.openModelPicker(true)
+		return nil
+	})
+
+	reg.Register(actionSelectModel, "Open model and reasoning effort picker", func(args map[string]string) error {
+		if args != nil && strings.TrimSpace(args["model"]) != "" {
+			th := app.activeThread()
+			hk := protocol.HarnessKind(strings.TrimSpace(args["harness"]))
+			if hk == "" && th != nil {
+				hk = th.Harness
+			}
+			app.selectActiveThreadModel(hk, strings.TrimSpace(args["model"]), strings.TrimSpace(args["effort"]))
+			return nil
+		}
+		app.openModelPicker(false)
+		return nil
+	})
+
+	reg.Register(actionSelectAccess, "Open access level and plan mode popover", func(args map[string]string) error {
+		if args != nil && strings.TrimSpace(args["mode"]) != "" {
+			if th := app.activeThread(); th != nil {
+				app.applySessionAccessMode(th, protocol.AccessMode(strings.TrimSpace(args["mode"])))
+			}
+			return nil
+		}
+		app.openAccessPopover()
 		return nil
 	})
 
@@ -3023,52 +3132,6 @@ func (app *App) retryOptimisticMessage(clientMsgID string) {
 	}()
 }
 
-func (app *App) cycleSessionModel(th *threadItem) {
-	if th == nil || !th.Capabilities.SupportsModelSwitch {
-		return
-	}
-	if app.pool != nil && !app.hasLivePoolHost(th.HostID) {
-		app.showToastError(app.msgs().RemoteHostDisconnectedErr())
-		return
-	}
-	candidates := []string{"gpt-5", "claude-sonnet-4", "codex-mini"}
-	if hs, ok := app.activeHostState(); ok {
-		for _, hi := range hs.Harnesses {
-			if hi.Kind == th.Harness && len(hi.Models) > 0 {
-				candidates = candidates[:0]
-				for _, mod := range hi.Models {
-					candidates = append(candidates, mod.ID)
-				}
-				break
-			}
-		}
-	}
-	next := candidates[0]
-	for i, c := range candidates {
-		if c == th.ModelLabel {
-			next = candidates[(i+1)%len(candidates)]
-			break
-		}
-	}
-	if app.pool != nil {
-		hostID := app.resolvePoolHostID(th.HostID)
-		sessID := th.ID
-		app.bgWG.Add(1)
-		go func() {
-			defer app.bgWG.Done()
-			ctx, cancel := context.WithTimeout(app.bgCtx, 5*time.Second)
-			defer cancel()
-			if err := app.pool.SetSessionModel(ctx, hostID, sessID, next); err != nil {
-				app.enqueueActionError(err)
-			}
-			app.poolDirty.Store(true)
-			app.invalidateUI()
-		}()
-		return
-	}
-	th.ModelLabel = next
-}
-
 func (app *App) cancelActiveTurn(th *threadItem) {
 	if th == nil || !th.Capabilities.SupportsCancel {
 		return
@@ -3106,6 +3169,8 @@ func (app *App) createNewThread(projIdx int) {
 	projIdx = max(0, min(projIdx, len(app.projects)-1))
 	pg := app.projects[projIdx]
 	harness := app.resolveNewThreadHarness(pg.HostID)
+	modelID := app.resolveNewThreadModel(pg.HostID, harness)
+	effort := app.defaultEffort
 	createWT := normalizeEnvMode(app.envMode) == "worktree"
 	baseBranch := strings.TrimSpace(pg.DefaultBranch)
 
@@ -3124,12 +3189,14 @@ func (app *App) createNewThread(projIdx int) {
 			ctx, cancel := context.WithTimeout(app.bgCtx, 8*time.Second)
 			defer cancel()
 			created, err := app.pool.CreateSession(ctx, hostID, protocol.CreateSessionParams{
-				ProjectID:      projID,
-				CreateWorktree: createWT,
-				BaseBranch:     baseBranch,
-				Title:          title,
-				Harness:        harness,
-				AccessMode:     protocol.AccessAsk,
+				ProjectID:       projID,
+				CreateWorktree:  createWT,
+				BaseBranch:      baseBranch,
+				Title:           title,
+				Harness:         harness,
+				Model:           modelID,
+				ReasoningEffort: effort,
+				AccessMode:      protocol.AccessAsk,
 			})
 			if err != nil {
 				app.enqueueActionErrorWith(m, err)
@@ -3192,6 +3259,10 @@ func (app *App) createNewThread(projIdx int) {
 	}
 
 	hs, hasHost := app.hostStateForID(pg.HostID)
+	resolvedModel := modelID
+	if resolvedModel == "" {
+		resolvedModel = defaultModelLabelForHarness(harness, hs, hasHost)
+	}
 	nt := &threadItem{
 		ID:             fmt.Sprintf("sess-new-%d", app.nextMsgID),
 		ProjectID:      pg.ID,
@@ -3209,11 +3280,12 @@ func (app *App) createNewThread(projIdx int) {
 			WorktreePath: wtPath,
 			Branch:       branchName,
 		},
-		Title:      app.msgs().SidebarNewThread(),
-		Age:        "now",
-		Harness:    harness,
-		ModelLabel: defaultModelLabelForHarness(harness, hs, hasHost),
-		AccessMode: protocol.AccessAsk,
+		Title:           app.msgs().SidebarNewThread(),
+		Age:             "now",
+		Harness:         harness,
+		ModelLabel:      resolvedModel,
+		ReasoningEffort: effort,
+		AccessMode:      protocol.AccessAsk,
 		Status:     protocol.SessionIdle,
 		Capabilities: protocol.Capabilities{
 			CanSteer:            true,
@@ -3622,8 +3694,6 @@ func (app *App) View(c *ui.Context) {
 	app.renderFlashStatusOverlay(c, spec)
 	app.renderCommandBar(c, spec)
 	app.renderPickerModal(c, spec)
-	app.renderHarnessSwitcherModal(c, spec)
-	app.renderWorktreeSwitcherModal(c, spec)
 	app.renderRemoteHostsModal(c, spec)
 	app.renderOpenProjectModal(c, spec)
 	app.renderForkModal(c, spec)
@@ -3722,7 +3792,7 @@ func (app *App) renderCenterColumn(c *ui.Context, spec ThemeSpec) {
 }
 
 func (app *App) bindWindowShortcuts(c *ui.Context) {
-	if app.isStrictModalOpen() || app.pickerOpen || app.remoteModalOpen || app.harnessSwitcherOpen || app.worktreeSwitcherOpen || app.commandOpen || app.timelineSearchOpen {
+	if app.isStrictModalOpen() || app.pickerOpen || app.remoteModalOpen || app.accessPopoverOpen || app.wherePopoverOpen || app.modelPickerOpen || app.commandOpen || app.timelineSearchOpen {
 		return
 	}
 	curMode := app.vim.Mode()
@@ -4032,6 +4102,30 @@ func (app *App) handleRootModalInput(now time.Time, ev ui.InputEvent) bool {
 
 	if app.vim.Mode() == vim.ModePicker || app.vim.Mode() == vim.ModeDiffNote || app.vim.Mode() == vim.ModeCommand || app.vim.Mode() == vim.ModeOverlay {
 		if ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyEscape && ev.Mods == 0 {
+			if app.modelPickerOpen {
+				if app.harnessSwitchInFlight {
+					return true
+				}
+				if app.modelPickerExpanded && app.harnessSwitcherErr == "" {
+					if th := app.activeThread(); th != nil {
+						if _, mod := app.resolveActiveModelInfo(th); len(mod.Efforts) > 1 {
+							app.modelPickerExpanded = false
+							app.modelPickerQuery = ""
+							return true
+						}
+					}
+				}
+			}
+			if app.wherePopoverOpen {
+				if app.worktreeMoveInFlight {
+					return true
+				}
+				if app.whereSubmenu != "" {
+					app.whereSubmenu = ""
+					app.whereProjectQuery = ""
+					return true
+				}
+			}
 			app.dismissAllTransientOverlays(true)
 			_, handled := app.vim.Dispatch(now, "<Esc>")
 			if handled {

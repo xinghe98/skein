@@ -90,6 +90,7 @@ type sessionHandle struct {
 	activeProc       *ompProc
 	accessMode       protocol.AccessMode
 	model            string
+	reasoningEffort  string
 	title            string
 	resumeToken      string
 	status           protocol.SessionStatus
@@ -102,9 +103,10 @@ type sessionHandle struct {
 }
 
 var (
-	_ adapter.SessionHandle       = (*sessionHandle)(nil)
-	_ adapter.ResumeTokenProvider = (*sessionHandle)(nil)
-	_ adapter.SessionForker       = (*sessionHandle)(nil)
+	_ adapter.SessionHandle         = (*sessionHandle)(nil)
+	_ adapter.ResumeTokenProvider   = (*sessionHandle)(nil)
+	_ adapter.SessionForker         = (*sessionHandle)(nil)
+	_ adapter.ReasoningEffortSetter = (*sessionHandle)(nil)
 )
 
 func newSessionHandle(binPath string, cfg adapter.SessionConfig, initialMode protocol.AccessMode) *sessionHandle {
@@ -113,6 +115,7 @@ func newSessionHandle(binPath string, cfg adapter.SessionConfig, initialMode pro
 		cfg:              cfg,
 		accessMode:       initialMode,
 		model:            strings.TrimSpace(cfg.Model),
+		reasoningEffort:  strings.TrimSpace(cfg.ReasoningEffort),
 		resumeToken:      strings.TrimSpace(cfg.ResumeToken),
 		status:           protocol.SessionIdle,
 		capabilities:     ompBaselineCapabilities(),
@@ -158,14 +161,15 @@ func (h *sessionHandle) sessionSnapshot() protocol.Session {
 	defer h.mu.Unlock()
 	now := time.Now().UTC()
 	return protocol.Session{
-		ID:           h.cfg.SessionID,
-		Title:        h.title,
-		Harness:      protocol.HarnessOMP,
-		Model:        h.model,
-		AccessMode:   h.accessMode,
-		Status:       h.status,
-		Capabilities: h.capabilities,
-		UpdatedAt:    now,
+		ID:              h.cfg.SessionID,
+		Title:           h.title,
+		Harness:         protocol.HarnessOMP,
+		Model:           h.model,
+		ReasoningEffort: h.reasoningEffort,
+		AccessMode:      h.accessMode,
+		Status:          h.status,
+		Capabilities:    h.capabilities,
+		UpdatedAt:       now,
 	}
 }
 
@@ -375,7 +379,23 @@ func (h *sessionHandle) spawnAndHandshake(ctx context.Context, mode protocol.Acc
 			h.model = cid
 		}
 	}
+	desiredEffort := h.reasoningEffort
+	if desiredEffort == "" {
+		h.reasoningEffort = strings.TrimSpace(state.ThinkingLevel)
+	}
 	h.mu.Unlock()
+
+	if desiredEffort != "" && !strings.EqualFold(desiredEffort, strings.TrimSpace(state.ThinkingLevel)) {
+		cmdID := h.nextID("effort")
+		if _, err := p.callRPC(hsCtx, cmdID, setThinkingLevelCmd{
+			ID:    cmdID,
+			Type:  "set_thinking_level",
+			Level: desiredEffort,
+		}, nil); err != nil && !isOMPUnsupportedError(err) {
+			// Preserve best-effort behavior during initial handshake without tearing down session.
+			_ = err
+		}
+	}
 
 	if len(initialPlan) > 0 {
 		h.emit(ctx, protocol.EventPlanUpdated, "", protocol.PlanUpdatedPayload{Steps: initialPlan})
@@ -602,6 +622,65 @@ func (h *sessionHandle) SetModel(ctx context.Context, modelID string) error {
 
 	h.emit(ctx, protocol.EventSessionUpdated, "", h.sessionSnapshot())
 	return nil
+}
+
+// SetReasoningEffort updates the session's thinking/reasoning level, sending
+// `{"type":"set_thinking_level"}` to the live OMP process and gracefully ignoring
+// unsupported-command rejections.
+func (h *sessionHandle) SetReasoningEffort(ctx context.Context, effort string) error {
+	trimmed := strings.TrimSpace(effort)
+
+	h.mu.Lock()
+	if h.closed || h.activeProc == nil {
+		h.mu.Unlock()
+		return protocol.NewRPCError(
+			protocol.CodeInvalidRequest,
+			protocol.ErrSessionNotFound,
+			"omp session is closed",
+			nil,
+		)
+	}
+	p := h.activeProc
+	h.mu.Unlock()
+
+	if trimmed != "" {
+		cmdID := h.nextID("effort")
+		if _, err := p.callRPC(ctx, cmdID, setThinkingLevelCmd{
+			ID:    cmdID,
+			Type:  "set_thinking_level",
+			Level: trimmed,
+		}, nil); err != nil && !isOMPUnsupportedError(err) {
+			return err
+		}
+	}
+
+	h.mu.Lock()
+	h.reasoningEffort = trimmed
+	h.mu.Unlock()
+
+	h.emit(ctx, protocol.EventSessionUpdated, "", h.sessionSnapshot())
+	return nil
+}
+
+func isOMPUnsupportedError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var rpcErr *protocol.RPCError
+	if errors.As(err, &rpcErr) && rpcErr != nil {
+		if rpcErr.Code == protocol.CodeMethodNotFound ||
+			rpcErr.ErrorCode == protocol.ErrMethodNotFound ||
+			rpcErr.Code == protocol.CodeCapabilityUnsupported ||
+			rpcErr.ErrorCode == protocol.ErrCapabilityUnsupported {
+			return true
+		}
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "unknown command") ||
+		strings.Contains(lower, "unknown type") ||
+		strings.Contains(lower, "unsupported") ||
+		strings.Contains(lower, "not supported") ||
+		strings.Contains(lower, "unrecognized")
 }
 
 // SetAccessMode updates the in-memory approval policy atomically for `ask` <-> `auto_edit` <-> `full_auto`,

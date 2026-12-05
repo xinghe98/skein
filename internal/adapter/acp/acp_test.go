@@ -711,6 +711,9 @@ func TestSubprocessProbeAndRealHelperRoundtrip(t *testing.T) {
 			if !info.Available || info.Version != tc.wantVersion || info.Kind != tc.wantKind {
 				t.Fatalf("unexpected Probe result: %+v", info)
 			}
+			if len(info.Models) == 0 || !info.Models[0].Default || info.Models[0].Provider == "" {
+				t.Fatalf("expected curated %s models on Probe, got %+v", tc.wantKind, info.Models)
+			}
 
 			worktree := t.TempDir()
 			sink := newRecordingSink()

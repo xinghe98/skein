@@ -449,7 +449,7 @@ func (app *App) cancelWhichKeyTimer() {
 }
 
 func (app *App) renderWhichKeyOverlay(c *ui.Context, spec ThemeSpec) {
-	if app.pickerOpen || app.remoteModalOpen || app.projectModalOpen || app.forkModalOpen || app.harnessSwitcherOpen || app.worktreeSwitcherOpen || app.settingsOpen || app.securityAlert != nil || app.commandOpen || app.isFlashActive() {
+	if app.pickerOpen || app.remoteModalOpen || app.projectModalOpen || app.forkModalOpen || app.accessPopoverOpen || app.wherePopoverOpen || app.modelPickerOpen || app.settingsOpen || app.securityAlert != nil || app.commandOpen || app.isFlashActive() {
 		return
 	}
 	pending := app.vim.PendingSeq()

@@ -545,7 +545,7 @@ func (ctrl *vimEditorController) onInput(ev ui.InputEvent) bool {
 		now = app.clockNow()
 	}
 
-	if app.securityAlert != nil || app.projectModalOpen || app.forkModalOpen || app.harnessSwitcherOpen || app.worktreeSwitcherOpen || app.settingsOpen || app.pickerOpen || app.commandOpen || app.remoteModalOpen || app.isFlashActive() {
+	if app.securityAlert != nil || app.projectModalOpen || app.forkModalOpen || app.accessPopoverOpen || app.wherePopoverOpen || app.modelPickerOpen || app.settingsOpen || app.pickerOpen || app.commandOpen || app.remoteModalOpen || app.isFlashActive() {
 		return false
 	}
 

@@ -48,6 +48,9 @@ type AppConfig struct {
 	IMEMode        string                   `toml:"ime_mode" json:"ime_mode"`
 	Editor         string                   `toml:"editor" json:"editor"`
 	DefaultHarness string                   `toml:"default_harness" json:"default_harness,omitempty"`
+	DefaultModel   string                   `toml:"default_model" json:"default_model,omitempty"`
+	DefaultEffort  string                   `toml:"default_effort" json:"default_effort,omitempty"`
+	StarredModels  []string                 `toml:"starred_models" json:"starred_models,omitempty"`
 	DefaultEnvMode string                   `toml:"default_env_mode" json:"default_env_mode,omitempty"`
 	Layout         LayoutConfig             `toml:"layout" json:"layout"`
 	Daemon         DaemonConfig             `toml:"daemon" json:"daemon"`
@@ -189,6 +192,29 @@ func normalizeHarnesses(harnesses map[string]HarnessConfig) {
 	if antiBin != "" && strings.TrimSpace(harnesses["agy"].Binary) == "" {
 		harnesses["agy"] = HarnessConfig{Binary: antiBin}
 	}
+}
+
+func normalizeStarredModels(models []string) []string {
+	if len(models) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(models))
+	out := make([]string, 0, len(models))
+	for _, raw := range models {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		if _, dup := seen[trimmed]; dup {
+			continue
+		}
+		seen[trimmed] = struct{}{}
+		out = append(out, trimmed)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // DefaultConfigTOML returns a starter ~/.skein/config.toml template with concise
@@ -407,6 +433,9 @@ func (m *Manager) Reload() (*Snapshot, []Diagnostic, error) {
 		cfg.Harnesses = map[string]HarnessConfig{}
 	}
 	normalizeHarnesses(cfg.Harnesses)
+	cfg.DefaultModel = strings.TrimSpace(cfg.DefaultModel)
+	cfg.DefaultEffort = strings.ToLower(strings.TrimSpace(cfg.DefaultEffort))
+	cfg.StarredModels = normalizeStarredModels(cfg.StarredModels)
 
 	diags := validateUndecodedKeys(cfgPath, raw, md)
 	diags = append(diags, validateAppConfig(cfgPath, raw, cfg)...)
@@ -566,6 +595,19 @@ func validateAppConfig(file, raw string, cfg AppConfig) []Diagnostic {
 			Column:  col,
 			Code:    DiagCodeInvalidEnum,
 			Message: fmt.Sprintf("invalid default_harness %q (allowed: empty, codex, omp, opencode, agy)", cfg.DefaultHarness),
+		})
+	}
+
+	switch strings.ToLower(strings.TrimSpace(cfg.DefaultEffort)) {
+	case "", "off", "none", "minimal", "low", "medium", "high", "xhigh", "max":
+	default:
+		line, col := findKeyLineCol(raw, "", "default_effort")
+		diags = append(diags, Diagnostic{
+			File:    file,
+			Line:    line,
+			Column:  col,
+			Code:    DiagCodeInvalidEnum,
+			Message: fmt.Sprintf("invalid default_effort %q (allowed: empty, off, none, minimal, low, medium, high, xhigh, max)", cfg.DefaultEffort),
 		})
 	}
 

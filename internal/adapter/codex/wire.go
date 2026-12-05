@@ -166,6 +166,7 @@ type turnStartParams struct {
 	ThreadID       string           `json:"threadId"`
 	Input          []codexUserInput `json:"input"`
 	Model          string           `json:"model,omitempty"`
+	Effort         string           `json:"effort,omitempty"`
 	ApprovalPolicy string           `json:"approvalPolicy,omitempty"`
 	Sandbox        string           `json:"sandbox,omitempty"`
 }

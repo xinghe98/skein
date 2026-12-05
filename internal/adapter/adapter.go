@@ -34,6 +34,7 @@ type SessionConfig struct {
 	ForkSourceToken string
 	WorktreePath    string
 	Model           string
+	ReasoningEffort string
 	AccessMode      protocol.AccessMode
 	ExtraEnv        map[string]string
 	BinaryOverride  string
@@ -102,6 +103,12 @@ type SessionHandle interface {
 // that negotiate a persistent upstream thread/session identifier during StartSession.
 type ResumeTokenProvider interface {
 	ResumeToken() string
+}
+
+// ReasoningEffortSetter is an optional extension implemented by live SessionHandles
+// that accept dynamic reasoning/thinking effort updates.
+type ReasoningEffortSetter interface {
+	SetReasoningEffort(ctx context.Context, effort string) error
 }
 
 // SessionForker is an optional extension implemented by live SessionHandles

@@ -12,6 +12,7 @@ const (
 	MethodProjectRemove = "project.remove"
 
 	MethodWorktreeList       = "worktree.list"
+	MethodWorktreeBranches   = "worktree.branches"
 	MethodWorktreeCreate     = "worktree.create"
 	MethodWorktreeDiff       = "worktree.diff"
 	MethodWorktreeApplyHunk  = "worktree.apply_hunk"
@@ -92,10 +93,11 @@ type CreateSessionParams struct {
 	CreateWorktree bool        `json:"create_worktree,omitempty"`
 	WorktreeBranch string      `json:"worktree_branch,omitempty"`
 	BaseBranch     string      `json:"base_branch,omitempty"`
-	Title          string      `json:"title,omitempty"`
-	Harness        HarnessKind `json:"harness"`
-	Model          string      `json:"model,omitempty"`
-	AccessMode     AccessMode  `json:"access_mode,omitempty"`
+	Title           string      `json:"title,omitempty"`
+	Harness         HarnessKind `json:"harness"`
+	Model           string      `json:"model,omitempty"`
+	ReasoningEffort string      `json:"reasoning_effort,omitempty"`
+	AccessMode      AccessMode  `json:"access_mode,omitempty"`
 }
 
 // ForkSessionParams forks an existing session onto the same or a target worktree,
@@ -115,9 +117,10 @@ type ForkSessionParams struct {
 // SetSessionHarnessParams switches a thread's active harness in-place with portable
 // context handoff (and delta handoff when returning to a previously used harness).
 type SetSessionHarnessParams struct {
-	SessionID string      `json:"session_id"`
-	Harness   HarnessKind `json:"harness"`
-	Model     string      `json:"model,omitempty"`
+	SessionID       string      `json:"session_id"`
+	Harness         HarnessKind `json:"harness"`
+	Model           string      `json:"model,omitempty"`
+	ReasoningEffort string      `json:"reasoning_effort,omitempty"`
 }
 
 // MoveSessionWorktreeParams moves an idle session to an existing or newly created worktree.

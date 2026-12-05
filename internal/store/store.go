@@ -722,13 +722,13 @@ func (s *Store) CreateSession(ctx context.Context, sess protocol.Session) error 
 	_, err = s.writeDB.ExecContext(ctx, `
 		INSERT INTO sessions (
 			id, project_id, worktree_id, host_id, parent_session_id,
-			title, harness, model, access_mode, status, capabilities_json,
+			title, harness, model, reasoning_effort, access_mode, status, capabilities_json,
 			source_context_json,
 			last_seq, unread_approvals, additions, deletions,
 			created_at_ms, updated_at_ms
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, sess.ID, sess.ProjectID, sess.WorktreeID, sess.HostID, sess.ParentSessionID,
-		sess.Title, string(sess.Harness), sess.Model, string(accessMode), string(status), string(capsBytes),
+		sess.Title, string(sess.Harness), sess.Model, sess.ReasoningEffort, string(accessMode), string(status), string(capsBytes),
 		sourceCtxJSON,
 		sess.LastSeq, sess.UnreadApprovals, sess.Additions, sess.Deletions,
 		createdMs, updatedMs)
@@ -758,6 +758,7 @@ func (s *Store) UpdateSession(ctx context.Context, sess protocol.Session) error 
 			title               = ?,
 			harness             = ?,
 			model               = ?,
+			reasoning_effort    = ?,
 			access_mode         = ?,
 			status              = ?,
 			capabilities_json   = ?,
@@ -767,7 +768,7 @@ func (s *Store) UpdateSession(ctx context.Context, sess protocol.Session) error 
 			deletions           = ?,
 			updated_at_ms       = ?
 		WHERE id = ?
-	`, sess.WorktreeID, sess.Title, string(sess.Harness), sess.Model,
+	`, sess.WorktreeID, sess.Title, string(sess.Harness), sess.Model, sess.ReasoningEffort,
 		string(sess.AccessMode), string(sess.Status), string(capsBytes),
 		sourceCtxJSON,
 		sess.UnreadApprovals, sess.Additions, sess.Deletions, updatedMs, sess.ID)
@@ -828,14 +829,14 @@ func (s *Store) GetSession(ctx context.Context, sessionID string) (protocol.Sess
 
 	err := s.readDB.QueryRowContext(ctx, `
 		SELECT id, project_id, worktree_id, host_id, parent_session_id,
-		       title, harness, model, access_mode, status, capabilities_json,
+		       title, harness, model, reasoning_effort, access_mode, status, capabilities_json,
 		       source_context_json,
 		       last_seq, unread_approvals, additions, deletions,
 		       created_at_ms, updated_at_ms
 		FROM sessions WHERE id = ?
 	`, sessionID).Scan(
 		&sess.ID, &sess.ProjectID, &sess.WorktreeID, &sess.HostID, &sess.ParentSessionID,
-		&sess.Title, &harness, &sess.Model, &accessMode, &status, &capsJSON,
+		&sess.Title, &harness, &sess.Model, &sess.ReasoningEffort, &accessMode, &status, &capsJSON,
 		&sourceCtxJSON,
 		&sess.LastSeq, &sess.UnreadApprovals, &sess.Additions, &sess.Deletions,
 		&createdMs, &updatedMs,
@@ -865,7 +866,7 @@ func (s *Store) ListSessions(ctx context.Context, projectID string, includeArchi
 	var args []any
 	query.WriteString(`
 		SELECT id, project_id, worktree_id, host_id, parent_session_id,
-		       title, harness, model, access_mode, status, capabilities_json,
+		       title, harness, model, reasoning_effort, access_mode, status, capabilities_json,
 		       source_context_json,
 		       last_seq, unread_approvals, additions, deletions,
 		       created_at_ms, updated_at_ms
@@ -894,7 +895,7 @@ func (s *Store) ListSessions(ctx context.Context, projectID string, includeArchi
 		var createdMs, updatedMs int64
 		if err := rows.Scan(
 			&sess.ID, &sess.ProjectID, &sess.WorktreeID, &sess.HostID, &sess.ParentSessionID,
-			&sess.Title, &harness, &sess.Model, &accessMode, &status, &capsJSON,
+			&sess.Title, &harness, &sess.Model, &sess.ReasoningEffort, &accessMode, &status, &capsJSON,
 			&sourceCtxJSON,
 			&sess.LastSeq, &sess.UnreadApprovals, &sess.Additions, &sess.Deletions,
 			&createdMs, &updatedMs,
@@ -928,7 +929,7 @@ func (s *Store) ListChildSessions(ctx context.Context, parentSessionID string, i
 	args := []any{parentSessionID}
 	query.WriteString(`
 		SELECT id, project_id, worktree_id, host_id, parent_session_id,
-		       title, harness, model, access_mode, status, capabilities_json,
+		       title, harness, model, reasoning_effort, access_mode, status, capabilities_json,
 		       source_context_json,
 		       last_seq, unread_approvals, additions, deletions,
 		       created_at_ms, updated_at_ms
@@ -953,7 +954,7 @@ func (s *Store) ListChildSessions(ctx context.Context, parentSessionID string, i
 		var createdMs, updatedMs int64
 		if err := rows.Scan(
 			&sess.ID, &sess.ProjectID, &sess.WorktreeID, &sess.HostID, &sess.ParentSessionID,
-			&sess.Title, &harness, &sess.Model, &accessMode, &status, &capsJSON,
+			&sess.Title, &harness, &sess.Model, &sess.ReasoningEffort, &accessMode, &status, &capsJSON,
 			&sourceCtxJSON,
 			&sess.LastSeq, &sess.UnreadApprovals, &sess.Additions, &sess.Deletions,
 			&createdMs, &updatedMs,

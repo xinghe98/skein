@@ -86,6 +86,7 @@ func (d *mockDriver) StartSession(_ context.Context, cfg adapter.SessionConfig) 
 		requireApprove: d.requireApprove,
 		resumeToken:    "rtok_" + cfg.SessionID,
 		model:          cfg.Model,
+		effort:         cfg.ReasoningEffort,
 		accessMode:     cfg.AccessMode,
 		sessCtx:        sessCtx,
 		cancel:         cancel,
@@ -131,6 +132,7 @@ type mockSessionHandle struct {
 
 	mu         sync.Mutex
 	model      string
+	effort     string
 	accessMode protocol.AccessMode
 
 	sessCtx context.Context
@@ -140,8 +142,9 @@ type mockSessionHandle struct {
 }
 
 var (
-	_ adapter.SessionHandle       = (*mockSessionHandle)(nil)
-	_ adapter.ResumeTokenProvider = (*mockSessionHandle)(nil)
+	_ adapter.SessionHandle         = (*mockSessionHandle)(nil)
+	_ adapter.ResumeTokenProvider   = (*mockSessionHandle)(nil)
+	_ adapter.ReasoningEffortSetter = (*mockSessionHandle)(nil)
 )
 
 func (h *mockSessionHandle) Kind() protocol.HarnessKind { return h.kind }
@@ -224,6 +227,13 @@ func (h *mockSessionHandle) CancelTurn(_ context.Context, _ string) error       
 func (h *mockSessionHandle) SetModel(_ context.Context, modelID string) error {
 	h.mu.Lock()
 	h.model = modelID
+	h.mu.Unlock()
+	return nil
+}
+
+func (h *mockSessionHandle) SetReasoningEffort(_ context.Context, effort string) error {
+	h.mu.Lock()
+	h.effort = effort
 	h.mu.Unlock()
 	return nil
 }
@@ -3359,5 +3369,152 @@ func TestDaemonHandoffSessionAndUpdatePlan(t *testing.T) {
 			break
 		}
 		time.Sleep(15 * time.Millisecond)
+	}
+}
+
+func TestWorktreeBranchesAndReasoningEffortLifecycle(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	repo := initGitRepo(t)
+	runGitCmd(t, repo, "branch", "feat/plain")
+
+	codexDrv := newMockDriver(protocol.HarnessCodex, false)
+	ompDrv := newMockDriver(protocol.HarnessOMP, false)
+
+	srv, _ := startTestServer(t, daemon.Config{
+		HomeDir:        filepath.Join(t.TempDir(), "skein-home"),
+		HostID:         "host-effort",
+		LoopbackListen: "127.0.0.1:0",
+		Drivers:        []adapter.Driver{codexDrv, ompDrv},
+	})
+
+	cli := dialLocalRPC(t, ctx, srv, srv.LocalToken())
+
+	var openRes daemon.ProjectOpenResult
+	if err := cli.Call(ctx, protocol.MethodProjectOpen, daemon.ProjectOpenParams{Path: repo}, &openRes); err != nil {
+		t.Fatalf("project.open: %v", err)
+	}
+
+	var createdWT protocol.WorktreeInfo
+	if err := cli.Call(ctx, protocol.MethodWorktreeCreate, daemon.WorktreeCreateParams{
+		ProjectID: openRes.ID,
+		Branch:    "feat/linked",
+	}, &createdWT); err != nil {
+		t.Fatalf("worktree.create: %v", err)
+	}
+
+	// 1. worktree.branches returns sorted BranchRef list with Current, Default, and Worktree tags.
+	var branches []protocol.BranchRef
+	if err := cli.Call(ctx, protocol.MethodWorktreeBranches, daemon.ProjectIDParams{ProjectID: openRes.ID}, &branches); err != nil {
+		t.Fatalf("worktree.branches: %v", err)
+	}
+	if len(branches) != 3 {
+		t.Fatalf("expected 3 branches, got %d: %+v", len(branches), branches)
+	}
+	if branches[0].Name != "main" || !branches[0].Current || !branches[0].IsDefault {
+		t.Fatalf("unexpected branch[0]: %+v", branches[0])
+	}
+	if branches[1].Name != "feat/linked" || branches[1].WorktreeID != createdWT.ID {
+		t.Fatalf("unexpected branch[1]: %+v", branches[1])
+	}
+	if branches[2].Name != "feat/plain" || branches[2].WorktreeID != "" {
+		t.Fatalf("unexpected branch[2]: %+v", branches[2])
+	}
+
+	// 2. session.create applies ReasoningEffort into Session and adapter.SessionConfig.
+	var sess protocol.Session
+	if err := cli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID:       openRes.ID,
+		Title:           "Effort Session",
+		Harness:         protocol.HarnessCodex,
+		Model:           "gpt-5.3-codex",
+		ReasoningEffort: "high",
+	}, &sess); err != nil {
+		t.Fatalf("session.create: %v", err)
+	}
+	if sess.Model != "gpt-5.3-codex" || sess.ReasoningEffort != "high" {
+		t.Fatalf("unexpected created session model/effort: %+v", sess)
+	}
+	handles := codexDrv.Handles()
+	if len(handles) != 1 || handles[0].cfg.ReasoningEffort != "high" {
+		t.Fatalf("expected initial handle SessionConfig.ReasoningEffort=high, got %+v", handles)
+	}
+
+	// 3. Effort-only update via session.set_model (omitting model) updates live handle and store.
+	var updated protocol.Session
+	if err := cli.Call(ctx, protocol.MethodSessionSetModel, daemon.SessionSetModelParams{
+		SessionID:       sess.ID,
+		ReasoningEffort: "xhigh",
+	}, &updated); err != nil {
+		t.Fatalf("session.set_model (effort-only): %v", err)
+	}
+	if updated.Model != "gpt-5.3-codex" || updated.ReasoningEffort != "xhigh" {
+		t.Fatalf("unexpected effort-only session result: %+v", updated)
+	}
+	handles[0].mu.Lock()
+	gotEffort := handles[0].effort
+	handles[0].mu.Unlock()
+	if gotEffort != "xhigh" {
+		t.Fatalf("expected live handle effort xhigh, got %q", gotEffort)
+	}
+
+	// 4. Effort update with unchanged model echoed back + combined model/effort update.
+	if err := cli.Call(ctx, protocol.MethodSessionSetModel, daemon.SessionSetModelParams{
+		SessionID:       sess.ID,
+		Model:           "gpt-5.3-codex",
+		ReasoningEffort: "low",
+	}, &updated); err != nil {
+		t.Fatalf("session.set_model (unchanged model + new effort): %v", err)
+	}
+	if updated.Model != "gpt-5.3-codex" || updated.ReasoningEffort != "low" {
+		t.Fatalf("unexpected unchanged-model effort result: %+v", updated)
+	}
+	if err := cli.Call(ctx, protocol.MethodSessionSetModel, daemon.SessionSetModelParams{
+		SessionID:       sess.ID,
+		Model:           "o4-mini",
+		ReasoningEffort: "medium",
+	}, &updated); err != nil {
+		t.Fatalf("session.set_model (model + effort): %v", err)
+	}
+	if updated.Model != "o4-mini" || updated.ReasoningEffort != "medium" {
+		t.Fatalf("unexpected combined model+effort result: %+v", updated)
+	}
+
+	// 5. session.set_harness applies explicit ReasoningEffort and passes it to target driver.
+	var switched protocol.Session
+	if err := cli.Call(ctx, protocol.MethodSessionSetHarness, protocol.SetSessionHarnessParams{
+		SessionID:       sess.ID,
+		Harness:         protocol.HarnessOMP,
+		Model:           "anthropic/claude-opus-4-6",
+		ReasoningEffort: "max",
+	}, &switched); err != nil {
+		t.Fatalf("session.set_harness (codex->omp): %v", err)
+	}
+	if switched.Harness != protocol.HarnessOMP || switched.Model != "anthropic/claude-opus-4-6" || switched.ReasoningEffort != "max" {
+		t.Fatalf("unexpected set_harness result: %+v", switched)
+	}
+	ompHandles := ompDrv.Handles()
+	if len(ompHandles) != 1 || ompHandles[0].cfg.ReasoningEffort != "max" {
+		t.Fatalf("expected omp handle SessionConfig.ReasoningEffort=max, got %+v", ompHandles)
+	}
+
+	// 6. session.set_harness with empty ReasoningEffort preserves existing ReasoningEffort.
+	var switchedBack protocol.Session
+	if err := cli.Call(ctx, protocol.MethodSessionSetHarness, protocol.SetSessionHarnessParams{
+		SessionID: sess.ID,
+		Harness:   protocol.HarnessCodex,
+		Model:     "gpt-5.3-codex",
+	}, &switchedBack); err != nil {
+		t.Fatalf("session.set_harness (omp->codex preserve effort): %v", err)
+	}
+	if switchedBack.ReasoningEffort != "max" {
+		t.Fatalf("expected preserved ReasoningEffort=max, got %q", switchedBack.ReasoningEffort)
+	}
+
+	// Verify SQLite persistence matches final state.
+	persisted, err := srv.Store().GetSession(ctx, sess.ID)
+	if err != nil || persisted.Model != "gpt-5.3-codex" || persisted.ReasoningEffort != "max" {
+		t.Fatalf("persisted session mismatch: %+v err=%v", persisted, err)
 	}
 }

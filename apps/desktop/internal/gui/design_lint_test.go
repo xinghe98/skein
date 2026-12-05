@@ -265,6 +265,9 @@ func TestDesignSystemConcentricAndOpticalInvariants(t *testing.T) {
 			{"InsetFrameBg", tok.InsetFrameBg},
 			{"CardBg", tok.CardBg},
 			{"TrayBg", tok.TrayBg},
+			{"PopoverBg", tok.PopoverBg},
+			{"MenuSelectedBg", tok.MenuSelectedBg},
+			{"SliderTrackBg", tok.SliderTrackBg},
 			{"HairlineBorder", tok.HairlineBorder},
 			{"ActiveBorder", tok.ActiveBorder},
 			{"DropScrim", tok.DropScrim},
@@ -279,15 +282,85 @@ func TestDesignSystemConcentricAndOpticalInvariants(t *testing.T) {
 			{"StatusDone", tok.StatusDone},
 			{"StatusFailed", tok.StatusFailed},
 			{"StatusMuted", tok.StatusMuted},
+			{"EffortLow", tok.EffortLow},
+			{"EffortMedium", tok.EffortMedium},
+			{"EffortHigh", tok.EffortHigh},
+			{"EffortMax", tok.EffortMax},
 		}
 		for _, c := range colors {
 			if c.col.A == 0 {
 				t.Errorf("theme %q Tokens.%s has zero alpha (uninitialized)", spec.Name, c.field)
 			}
 		}
+		if tok.PopoverBg.A != 255 {
+			t.Errorf("theme %q Tokens.PopoverBg alpha = %d, want opaque 255", spec.Name, tok.PopoverBg.A)
+		}
+		if tok.SliderTrackBg.A != 255 {
+			t.Errorf("theme %q Tokens.SliderTrackBg alpha = %d, want opaque 255", spec.Name, tok.SliderTrackBg.A)
+		}
+		menuSelSurface := gui.BlendOver(tok.MenuSelectedBg, tok.PopoverBg)
+		for _, chk := range []struct {
+			label string
+			fg    ui.Color
+			bg    ui.Color
+		}{
+			{"Text/PopoverBg", spec.UI.Text, tok.PopoverBg},
+			{"TextMuted/PopoverBg", spec.UI.TextMuted, tok.PopoverBg},
+			{"Text/MenuSelectedBg", spec.UI.Text, menuSelSurface},
+			{"TextMuted/MenuSelectedBg", spec.UI.TextMuted, menuSelSurface},
+			{"EffortLow/PopoverBg", tok.EffortLow, tok.PopoverBg},
+			{"EffortMedium/PopoverBg", tok.EffortMedium, tok.PopoverBg},
+			{"EffortHigh/PopoverBg", tok.EffortHigh, tok.PopoverBg},
+			{"EffortMax/PopoverBg", tok.EffortMax, tok.PopoverBg},
+			{"EffortLow/SliderTrackBg", tok.EffortLow, tok.SliderTrackBg},
+			{"EffortMedium/SliderTrackBg", tok.EffortMedium, tok.SliderTrackBg},
+			{"EffortHigh/SliderTrackBg", tok.EffortHigh, tok.SliderTrackBg},
+			{"EffortMax/SliderTrackBg", tok.EffortMax, tok.SliderTrackBg},
+		} {
+			if ratio := gui.ContrastRatio(chk.fg, chk.bg); ratio < 4.5 {
+				t.Errorf("theme %q %s failed WCAG AA: %.2f:1 < 4.5:1", spec.Name, chk.label, ratio)
+			}
+		}
 		wantStroke := gui.GlyphStrokeWeight(spec.Dark)
 		if math.Abs(float64(tok.GlyphStroke-wantStroke)) > 1e-4 {
 			t.Errorf("theme %q Tokens.GlyphStroke = %v, want %v", spec.Name, tok.GlyphStroke, wantStroke)
+		}
+	}
+
+	// 7. Custom TOML dark and light themes inherit non-zero composer popover & effort tokens
+	customDir := t.TempDir()
+	for name, body := range map[string]string{
+		"custom_dark.toml":  "name = \"Custom Dark\"\ndark = true\naccent = \"#88c0d0\"\n",
+		"custom_light.toml": "name = \"Custom Light\"\ndark = false\naccent = \"#2563eb\"\n",
+	} {
+		if err := os.WriteFile(filepath.Join(customDir, name), []byte(body), 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	customSpecs, customDiags := gui.LoadCustomThemes(customDir)
+	if len(customDiags) > 0 || len(customSpecs) != 2 {
+		t.Fatalf("LoadCustomThemes = %d specs, %+v diags; want 2 specs, 0 diags", len(customSpecs), customDiags)
+	}
+	for _, spec := range customSpecs {
+		tok := spec.Tokens
+		for _, c := range []struct {
+			field string
+			col   ui.Color
+		}{
+			{"PopoverBg", tok.PopoverBg},
+			{"MenuSelectedBg", tok.MenuSelectedBg},
+			{"SliderTrackBg", tok.SliderTrackBg},
+			{"EffortLow", tok.EffortLow},
+			{"EffortMedium", tok.EffortMedium},
+			{"EffortHigh", tok.EffortHigh},
+			{"EffortMax", tok.EffortMax},
+		} {
+			if c.col.A == 0 {
+				t.Errorf("custom theme %q Tokens.%s has zero alpha (uninitialized)", spec.Name, c.field)
+			}
+		}
+		if tok.PopoverBg.A != 255 {
+			t.Errorf("custom theme %q Tokens.PopoverBg alpha = %d, want opaque 255", spec.Name, tok.PopoverBg.A)
 		}
 	}
 }

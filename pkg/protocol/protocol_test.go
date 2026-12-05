@@ -578,3 +578,96 @@ func TestSessionSourceContextAndAdditiveProtocolRoundTrip(t *testing.T) {
 		t.Fatalf("unexpected turn.queued envelope/payload: %+v %+v", queuedEv, queuedPayload)
 	}
 }
+
+func TestModelInfoBranchRefAndReasoningEffortRoundTrip(t *testing.T) {
+	if protocol.MethodWorktreeBranches != "worktree.branches" {
+		t.Fatalf("unexpected MethodWorktreeBranches: %q", protocol.MethodWorktreeBranches)
+	}
+
+	mi := protocol.ModelInfo{
+		ID:              "gpt-5.3-codex",
+		DisplayName:     "GPT-5.3 Codex",
+		Provider:        "OpenAI",
+		ReasoningEffort: "high",
+		Efforts:         []string{"low", "medium", "high", "xhigh"},
+		Default:         true,
+	}
+	rawMI, err := json.Marshal(mi)
+	if err != nil {
+		t.Fatalf("marshal ModelInfo: %v", err)
+	}
+	var decMI protocol.ModelInfo
+	if err := json.Unmarshal(rawMI, &decMI); err != nil {
+		t.Fatalf("unmarshal ModelInfo: %v", err)
+	}
+	if decMI.Provider != "OpenAI" || decMI.ReasoningEffort != "high" || len(decMI.Efforts) != 4 || !decMI.Default {
+		t.Fatalf("ModelInfo roundtrip mismatch: %+v", decMI)
+	}
+
+	br := protocol.BranchRef{
+		Name:         "feat/composer",
+		Current:      false,
+		IsDefault:    false,
+		WorktreeID:   "wt_1234",
+		WorktreePath: "/repo/.wt/composer",
+	}
+	rawBR, err := json.Marshal(br)
+	if err != nil {
+		t.Fatalf("marshal BranchRef: %v", err)
+	}
+	var decBR protocol.BranchRef
+	if err := json.Unmarshal(rawBR, &decBR); err != nil {
+		t.Fatalf("unmarshal BranchRef: %v", err)
+	}
+	if decBR != br {
+		t.Fatalf("BranchRef roundtrip mismatch: got %+v, want %+v", decBR, br)
+	}
+
+	sess := protocol.Session{
+		ID:              "sess_effort",
+		Harness:         protocol.HarnessCodex,
+		Model:           "gpt-5.3-codex",
+		ReasoningEffort: "xhigh",
+	}
+	rawSess, err := json.Marshal(sess)
+	if err != nil {
+		t.Fatalf("marshal Session: %v", err)
+	}
+	var decSess protocol.Session
+	if err := json.Unmarshal(rawSess, &decSess); err != nil {
+		t.Fatalf("unmarshal Session: %v", err)
+	}
+	if decSess.ReasoningEffort != "xhigh" {
+		t.Fatalf("Session.ReasoningEffort roundtrip mismatch: %+v", decSess)
+	}
+
+	createParams := protocol.CreateSessionParams{
+		ProjectID:       "proj_1",
+		Harness:         protocol.HarnessOMP,
+		Model:           "anthropic/claude-opus-4-6",
+		ReasoningEffort: "high",
+	}
+	rawCreate, err := json.Marshal(createParams)
+	if err != nil {
+		t.Fatalf("marshal CreateSessionParams: %v", err)
+	}
+	var decCreate protocol.CreateSessionParams
+	if err := json.Unmarshal(rawCreate, &decCreate); err != nil || decCreate.ReasoningEffort != "high" {
+		t.Fatalf("CreateSessionParams roundtrip mismatch: %+v err=%v", decCreate, err)
+	}
+
+	setHarnessParams := protocol.SetSessionHarnessParams{
+		SessionID:       "sess_1",
+		Harness:         protocol.HarnessCodex,
+		Model:           "gpt-5.3-codex",
+		ReasoningEffort: "medium",
+	}
+	rawSetH, err := json.Marshal(setHarnessParams)
+	if err != nil {
+		t.Fatalf("marshal SetSessionHarnessParams: %v", err)
+	}
+	var decSetH protocol.SetSessionHarnessParams
+	if err := json.Unmarshal(rawSetH, &decSetH); err != nil || decSetH.ReasoningEffort != "medium" {
+		t.Fatalf("SetSessionHarnessParams roundtrip mismatch: %+v err=%v", decSetH, err)
+	}
+}

@@ -337,6 +337,9 @@ func (app *App) applyAppConfig(cfg config.AppConfig) {
 	if dh == "" || isStructuredHarness(protocol.HarnessKind(dh)) {
 		app.defaultHarness = dh
 	}
+	app.defaultModel = strings.TrimSpace(cfg.DefaultModel)
+	app.defaultEffort = strings.ToLower(strings.TrimSpace(cfg.DefaultEffort))
+	app.loadStarredModels(cfg.StarredModels)
 
 	em := normalizeEnvMode(cfg.DefaultEnvMode)
 	app.defaultEnvMode = em
@@ -858,6 +861,103 @@ func (app *App) setDefaultHarnessPreference(harness string) {
 	app.persistConfigUpdates([]configFieldUpdate{
 		{Section: "", Key: "default_harness", Value: strconv.Quote(trimmed)},
 	})
+}
+
+func (app *App) setDefaultModelPreference(harness protocol.HarnessKind, modelID, effort string) {
+	updates := make([]configFieldUpdate, 0, 3)
+	if isStructuredHarness(harness) {
+		app.defaultHarness = string(harness)
+		app.preferredHarness = harness
+		updates = append(updates, configFieldUpdate{Section: "", Key: "default_harness", Value: strconv.Quote(string(harness))})
+	}
+	if mID := strings.TrimSpace(modelID); mID != "" {
+		app.defaultModel = mID
+		updates = append(updates, configFieldUpdate{Section: "", Key: "default_model", Value: strconv.Quote(mID)})
+	}
+	if ef := strings.ToLower(strings.TrimSpace(effort)); ef != "" {
+		app.defaultEffort = ef
+		updates = append(updates, configFieldUpdate{Section: "", Key: "default_effort", Value: strconv.Quote(ef)})
+	}
+	if len(updates) > 0 {
+		app.persistConfigUpdates(updates)
+	}
+}
+
+func (app *App) setDefaultEffortPreference(effort string) {
+	ef := strings.ToLower(strings.TrimSpace(effort))
+	app.defaultEffort = ef
+	app.persistConfigUpdates([]configFieldUpdate{
+		{Section: "", Key: "default_effort", Value: strconv.Quote(ef)},
+	})
+}
+
+func canonicalStarredModelKey(harness protocol.HarnessKind, modelID string) string {
+	h := strings.ToLower(strings.TrimSpace(string(harness)))
+	m := strings.TrimSpace(modelID)
+	if h == "" || m == "" {
+		return ""
+	}
+	return h + ":" + m
+}
+
+func (app *App) loadStarredModels(items []string) {
+	app.starredModels = make(map[string]bool, len(items))
+	app.starredOrder = make([]string, 0, len(items))
+	for _, raw := range items {
+		k := strings.TrimSpace(raw)
+		if k == "" {
+			continue
+		}
+		if h, m, ok := strings.Cut(k, ":"); ok {
+			k = canonicalStarredModelKey(protocol.HarnessKind(h), m)
+		}
+		if k == "" || app.starredModels[k] {
+			continue
+		}
+		app.starredModels[k] = true
+		app.starredOrder = append(app.starredOrder, k)
+	}
+}
+
+func (app *App) isModelStarred(harness protocol.HarnessKind, modelID string) bool {
+	if app.starredModels == nil {
+		return false
+	}
+	return app.starredModels[canonicalStarredModelKey(harness, modelID)]
+}
+
+func (app *App) toggleStarredModel(harness protocol.HarnessKind, modelID string) bool {
+	k := canonicalStarredModelKey(harness, modelID)
+	if k == "" {
+		return false
+	}
+	if app.starredModels == nil {
+		app.starredModels = make(map[string]bool)
+	}
+	var starred bool
+	if app.starredModels[k] {
+		delete(app.starredModels, k)
+		filtered := app.starredOrder[:0]
+		for _, item := range app.starredOrder {
+			if item != k {
+				filtered = append(filtered, item)
+			}
+		}
+		app.starredOrder = filtered
+		starred = false
+	} else {
+		app.starredModels[k] = true
+		app.starredOrder = append(app.starredOrder, k)
+		starred = true
+	}
+	quoted := make([]string, len(app.starredOrder))
+	for i, item := range app.starredOrder {
+		quoted[i] = strconv.Quote(item)
+	}
+	app.persistConfigUpdates([]configFieldUpdate{
+		{Section: "", Key: "starred_models", Value: "[" + strings.Join(quoted, ", ") + "]"},
+	})
+	return starred
 }
 
 func (app *App) setDefaultEnvModePreference(mode string) {

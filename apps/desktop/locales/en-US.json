@@ -1149,5 +1149,103 @@
     "placeholders": {
       "worktreeId": { "type": "String" }
     }
-  }
+  },
+  "composerAccessLabel": "Access",
+  "composerAccessSupervised": "Supervised",
+  "composerAccessSupervisedHint": "Ask before commands and file changes.",
+  "composerAccessEdits": "Auto-accept edits",
+  "composerAccessEditsHint": "Apply edits, ask before other actions.",
+  "composerAccessFull": "Full access",
+  "composerAccessFullHint": "Run commands and edits without asking.",
+  "composerPlanMode": "Plan mode",
+  "composerPlanModeHint": "Explore and propose a plan before changing anything.",
+  "composerPlanShort": "Plan",
+  "modelPickerLabel": "Model",
+  "modelPickerStarred": "Starred",
+  "modelPickerStar": "Star",
+  "modelPickerUnstar": "Unstar",
+  "modelPickerSearchStarred": "Search starred models…",
+  "modelPickerSearchAgent": "Search {agent} models…",
+  "@modelPickerSearchAgent": {
+    "placeholders": {
+      "agent": { "type": "String" }
+    }
+  },
+  "modelPickerSearchAll": "Search models…",
+  "modelPickerNoStarred": "No starred models",
+  "modelPickerNoStarredHint": "Star a model to keep it here",
+  "modelPickerNoModels": "No models",
+  "modelPickerNoneToOffer": "{agent} has none to offer",
+  "@modelPickerNoneToOffer": {
+    "placeholders": {
+      "agent": { "type": "String" }
+    }
+  },
+  "modelPickerAgentUnavailable": "{agent} is not installed or unavailable on this host",
+  "@modelPickerAgentUnavailable": {
+    "placeholders": {
+      "agent": { "type": "String" }
+    }
+  },
+  "modelPickerNotFound": "No models found",
+  "modelPickerNotFoundHint": "Nothing in {where} matches \"{query}\"",
+  "@modelPickerNotFoundHint": {
+    "placeholders": {
+      "where": { "type": "String" },
+      "query": { "type": "String" }
+    }
+  },
+  "modelPickerWhereStarred": "starred models",
+  "modelPickerWhereModels": "models",
+  "modelPickerReasoning": "REASONING",
+  "effortNone": "None",
+  "effortOff": "Off",
+  "effortMinimal": "Minimal",
+  "effortLow": "Low",
+  "effortMedium": "Medium",
+  "effortHigh": "High",
+  "effortXHigh": "XHigh",
+  "effortMax": "Max",
+  "toastModelSwitched": "Switched model to {model}.",
+  "@toastModelSwitched": {
+    "placeholders": {
+      "model": { "type": "String" }
+    }
+  },
+  "whereWorkIn": "Work in",
+  "whereDeviceLabel": "Host",
+  "whereDeviceSearch": "Search hosts…",
+  "whereDeviceYou": "Local",
+  "whereDeviceOffline": "Offline",
+  "whereProjectLabel": "Project",
+  "whereProjectSearch": "Search projects…",
+  "whereProjectNew": "New project",
+  "whereCheckoutLabel": "Checkout",
+  "whereCheckoutLocal": "Local checkout",
+  "whereCheckoutLocalHint": "Work in the project's own folder.",
+  "whereCheckoutWorktree": "Worktree",
+  "whereCheckoutWorktreeHint": "An isolated copy, on a branch of its own.",
+  "whereBranchLabel": "Branch",
+  "whereBranchSearch": "Search branches…",
+  "whereBranchNoRef": "No ref",
+  "whereBranchCurrent": "Current",
+  "whereBranchDefault": "Default",
+  "whereBranchWorktree": "Worktree",
+  "whereBranchNoMatches": "No matches",
+  "whereBranchNoMatchesHint": "Nothing matches \"{query}\"",
+  "@whereBranchNoMatchesHint": {
+    "placeholders": {
+      "query": { "type": "String" }
+    }
+  },
+  "whereBranchNone": "No branches",
+  "whereBranchNoneHint": "No branches or worktrees found in this project.",
+  "whereCreateNamedWorktree": "Create worktree \"{branch}\"",
+  "@whereCreateNamedWorktree": {
+    "placeholders": {
+      "branch": { "type": "String" }
+    }
+  },
+  "whereCreateAutoWorktree": "New isolated worktree",
+  "whereBack": "Back"
 }

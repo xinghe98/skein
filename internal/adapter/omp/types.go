@@ -60,6 +60,12 @@ type setModelCmd struct {
 	ModelID  string `json:"modelId"`
 }
 
+type setThinkingLevelCmd struct {
+	ID    string `json:"id"`
+	Type  string `json:"type"`
+	Level string `json:"level"`
+}
+
 type extensionUIResponseFrame struct {
 	Type      string  `json:"type"`
 	ID        string  `json:"id"`

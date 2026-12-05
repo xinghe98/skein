@@ -17,6 +17,7 @@ type projectGroup struct {
 	RootPath      string
 	DefaultBranch string
 	Worktrees     []protocol.WorktreeInfo
+	Branches      []protocol.BranchRef
 	Threads       []*threadItem
 }
 
@@ -38,6 +39,7 @@ type threadItem struct {
 	Age                 string
 	Harness             protocol.HarnessKind
 	ModelLabel          string
+	ReasoningEffort     string
 	AccessMode          protocol.AccessMode
 	Status              protocol.SessionStatus
 	Capabilities        protocol.Capabilities
@@ -140,11 +142,12 @@ func seedSmokeProjects() ([]*projectGroup, []protocol.DiffFileStat, []protocol.P
 			WorktreePath: "/srv/workspace/api-srv",
 			Branch:       "feat/wss",
 		},
-		Title: "SSH keepalive & Ed25519 pinning",
-		Age:          "now",
-		Harness:      protocol.HarnessOMP,
-		ModelLabel:   "omp v19",
-		AccessMode:   protocol.AccessAsk,
+		Title:           "SSH keepalive & Ed25519 pinning",
+		Age:             "now",
+		Harness:         protocol.HarnessOMP,
+		ModelLabel:      "anthropic/claude-opus-4-6",
+		ReasoningEffort: "high",
+		AccessMode:      protocol.AccessAsk,
 		Status:       protocol.SessionWaitingApproval,
 		Capabilities: capsFull,
 		Additions:    138,
@@ -204,11 +207,12 @@ func seedSmokeProjects() ([]*projectGroup, []protocol.DiffFileStat, []protocol.P
 			WorktreePath: "~/workspace/skein",
 			Branch:       "main",
 		},
-		Title: "MyGo D3D11 120Hz smoke check",
-		Age:          "8m",
-		Harness:      protocol.HarnessCodex,
-		ModelLabel:   "codex app-server",
-		AccessMode:   protocol.AccessAutoEdit,
+		Title:           "MyGo D3D11 120Hz smoke check",
+		Age:             "8m",
+		Harness:         protocol.HarnessCodex,
+		ModelLabel:      "gpt-5.3-codex",
+		ReasoningEffort: "medium",
+		AccessMode:      protocol.AccessAutoEdit,
 		Status:       protocol.SessionIdle,
 		Capabilities: capsFull,
 		Additions:    64,
@@ -251,11 +255,12 @@ func seedSmokeProjects() ([]*projectGroup, []protocol.DiffFileStat, []protocol.P
 			WorktreePath: "/opt/lab/trainer",
 			Branch:       "feat/acp-driver",
 		},
-		Title: "Antigravity ACP stdio adapter",
-		Age:          "1h",
-		Harness:      protocol.HarnessAntigravity,
-		ModelLabel:   "agy acp",
-		AccessMode:   protocol.AccessPlan,
+		Title:           "Antigravity ACP stdio adapter",
+		Age:             "1h",
+		Harness:         protocol.HarnessAntigravity,
+		ModelLabel:      "gemini-4-neon",
+		ReasoningEffort: "high",
+		AccessMode:      protocol.AccessPlan,
 		Status:       protocol.SessionIdle,
 		Capabilities: capsFull,
 		Additions:    42,
@@ -287,6 +292,10 @@ func seedSmokeProjects() ([]*projectGroup, []protocol.DiffFileStat, []protocol.P
 			Worktrees: []protocol.WorktreeInfo{
 				{ID: "wt-skein-main", ProjectID: "proj-skein", Name: "main", Path: "~/workspace/skein", Branch: "main", BaseBranch: "main", IsMain: true},
 			},
+			Branches: []protocol.BranchRef{
+				{Name: "main", Current: true, IsDefault: true, WorktreeID: "wt-skein-main", WorktreePath: "~/workspace/skein"},
+				{Name: "feat/zeron-composer"},
+			},
 			Threads: []*threadItem{skeinSmoke},
 		},
 		{
@@ -300,6 +309,11 @@ func seedSmokeProjects() ([]*projectGroup, []protocol.DiffFileStat, []protocol.P
 				{ID: "wt-api-main", ProjectID: "proj-api", Name: "main", Path: "/srv/workspace/api-srv", Branch: "main", BaseBranch: "main", IsMain: true},
 				{ID: "wt-api-auth", ProjectID: "proj-api", Name: "wt-auth", Path: "/srv/workspace/api-srv/.worktrees/wt-auth", Branch: "feat/wss", BaseBranch: "main", IsMain: false},
 			},
+			Branches: []protocol.BranchRef{
+				{Name: "feat/wss", Current: true, WorktreeID: "wt-api-auth", WorktreePath: "/srv/workspace/api-srv/.worktrees/wt-auth"},
+				{Name: "main", IsDefault: true, WorktreeID: "wt-api-main", WorktreePath: "/srv/workspace/api-srv"},
+				{Name: "fix/keepalive-backoff"},
+			},
 			Threads: []*threadItem{sshThread},
 		},
 		{
@@ -312,6 +326,10 @@ func seedSmokeProjects() ([]*projectGroup, []protocol.DiffFileStat, []protocol.P
 			Worktrees: []protocol.WorktreeInfo{
 				{ID: "wt-trainer-main", ProjectID: "proj-trainer", Name: "main", Path: "/opt/lab/trainer", Branch: "main", BaseBranch: "main", IsMain: true},
 				{ID: "wt-trainer-eval", ProjectID: "proj-trainer", Name: "wt-eval", Path: "/opt/lab/trainer/.worktrees/wt-eval", Branch: "feat/acp-driver", BaseBranch: "main", IsMain: false},
+			},
+			Branches: []protocol.BranchRef{
+				{Name: "feat/acp-driver", Current: true, WorktreeID: "wt-trainer-eval", WorktreePath: "/opt/lab/trainer/.worktrees/wt-eval"},
+				{Name: "main", IsDefault: true, WorktreeID: "wt-trainer-main", WorktreePath: "/opt/lab/trainer"},
 			},
 			Threads: []*threadItem{agyThread},
 		},

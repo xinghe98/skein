@@ -240,6 +240,9 @@ func parseThemeTOML(filePath, raw string) (ThemeSpec, []DiagnosticItem) {
 	if len(diags) > 0 {
 		return ThemeSpec{}, diags
 	}
+	// Reset SurfaceTokens so finalizeThemeSpec derives all semantic tokens
+	// (including popover, menu selection, slider track, and effort ramp)
+	// cleanly from the resolved dark/light base and custom TOML overrides.
 	spec.Tokens = SurfaceTokens{}
 	return finalizeThemeSpec(spec), nil
 }
@@ -362,6 +365,43 @@ func finalizeThemeSpec(spec ThemeSpec) ThemeSpec {
 	if tok.TrayBg.A == 0 {
 		tok.TrayBg = u.SurfaceHover
 	}
+	if tok.PopoverBg.A == 0 {
+		if spec.Dark {
+			if u.Surface.A > 0 && u.SurfaceHover.A > 0 {
+				tok.PopoverBg = u.Surface.MixOklab(u.SurfaceHover, 0.45).SRGB().Alpha(1.0)
+			} else {
+				tok.PopoverBg = ui.Hex("#1c1c1f")
+			}
+		} else {
+			if u.Surface.A > 0 {
+				tok.PopoverBg = u.Surface.SRGB().Alpha(1.0)
+			} else {
+				tok.PopoverBg = ui.Hex("#ffffff")
+			}
+		}
+	}
+	if tok.MenuSelectedBg.A == 0 {
+		if spec.Dark {
+			tok.MenuSelectedBg = ui.Hex("#ebebeb").Alpha(0.10)
+		} else {
+			tok.MenuSelectedBg = ui.RGBA(15, 23, 42, 0.07)
+		}
+	}
+	if tok.SliderTrackBg.A == 0 {
+		if spec.Dark {
+			if u.Background.A > 0 {
+				tok.SliderTrackBg = u.Background.MixOklab(ui.Hex("#000000"), 0.25).SRGB().Alpha(1.0)
+			} else {
+				tok.SliderTrackBg = ui.Hex("#111114")
+			}
+		} else {
+			if u.Surface.A > 0 && u.Border.A > 0 {
+				tok.SliderTrackBg = u.Surface.MixOklab(u.Border, 0.35).SRGB().Alpha(1.0)
+			} else {
+				tok.SliderTrackBg = ui.Hex("#eaeaf0")
+			}
+		}
+	}
 	if tok.HairlineBorder.A == 0 {
 		tok.HairlineBorder = u.Border
 	}
@@ -404,6 +444,7 @@ func finalizeThemeSpec(spec ThemeSpec) ThemeSpec {
 		tok.InsetFrameBg,
 		tok.CardBg,
 		tok.TrayBg,
+		tok.PopoverBg,
 		spec.SidebarBg,
 		spec.HeaderBg,
 		spec.ComposerBg,
@@ -471,6 +512,43 @@ func finalizeThemeSpec(spec ThemeSpec) ThemeSpec {
 	tok.StatusPlan = ensureContrastOnSurfaces(tok.StatusPlan, surfaces, spec.Dark, wcagAAMinContrast, true)
 	tok.StatusDone = ensureContrastOnSurfaces(tok.StatusDone, surfaces, spec.Dark, wcagAAMinContrast, true)
 	tok.StatusFailed = ensureContrastOnSurfaces(tok.StatusFailed, surfaces, spec.Dark, wcagAAMinContrast, true)
+
+	if tok.EffortLow.A == 0 {
+		if spec.Dark {
+			tok.EffortLow = ui.Hex("#8c9bb0")
+		} else {
+			tok.EffortLow = ui.Hex("#475569")
+		}
+	}
+	if tok.EffortMedium.A == 0 {
+		if spec.Dark {
+			tok.EffortMedium = ui.Hex("#56b6e6")
+		} else {
+			tok.EffortMedium = ui.Hex("#0369a1")
+		}
+	}
+	if tok.EffortHigh.A == 0 {
+		if spec.Dark {
+			tok.EffortHigh = ui.Hex("#f5b942")
+		} else {
+			tok.EffortHigh = ui.Hex("#a15207")
+		}
+	}
+	if tok.EffortMax.A == 0 {
+		if spec.Dark {
+			tok.EffortMax = ui.Hex("#f07c65")
+		} else {
+			tok.EffortMax = ui.Hex("#b93829")
+		}
+	}
+	effortSurfaces := []ui.Color{
+		tok.PopoverBg.SRGB().Alpha(1.0),
+		tok.SliderTrackBg.SRGB().Alpha(1.0),
+	}
+	tok.EffortLow = ensureContrastOnSurfaces(tok.EffortLow, effortSurfaces, spec.Dark, wcagAAMinContrast, false)
+	tok.EffortMedium = ensureContrastOnSurfaces(tok.EffortMedium, effortSurfaces, spec.Dark, wcagAAMinContrast, false)
+	tok.EffortHigh = ensureContrastOnSurfaces(tok.EffortHigh, effortSurfaces, spec.Dark, wcagAAMinContrast, false)
+	tok.EffortMax = ensureContrastOnSurfaces(tok.EffortMax, effortSurfaces, spec.Dark, wcagAAMinContrast, false)
 
 	if tok.GlyphStroke <= 0 {
 		tok.GlyphStroke = GlyphStrokeWeight(spec.Dark)
@@ -608,9 +686,18 @@ func buildT3Dark() ThemeSpec {
 	t.Spacing = 3
 	t.InactiveAccent = t.Accent
 	return finalizeThemeSpec(ThemeSpec{
-		Name:           "T3 Dark",
-		Dark:           true,
-		UI:             &t,
+		Name: "T3 Dark",
+		Dark: true,
+		UI:   &t,
+		Tokens: SurfaceTokens{
+			PopoverBg:      ui.Hex("#1c1f28"),
+			MenuSelectedBg: ui.Hex("#e6e9ef").Alpha(0.10),
+			SliderTrackBg:  ui.Hex("#111319"),
+			EffortLow:      ui.Hex("#8c9bb0"),
+			EffortMedium:   ui.Hex("#56b6e6"),
+			EffortHigh:     ui.Hex("#f5b942"),
+			EffortMax:      ui.Hex("#f07c65"),
+		},
 		SidebarBg:      ui.Hex("#0b0d11"),
 		HeaderBg:       ui.Hex("#12151c"),
 		ComposerBg:     ui.Hex("#171a23"),
@@ -646,9 +733,18 @@ func buildEverforest() ThemeSpec {
 	t.Spacing = 3
 	t.InactiveAccent = t.Accent
 	return finalizeThemeSpec(ThemeSpec{
-		Name:              "Everforest",
-		Dark:              true,
-		UI:                &t,
+		Name: "Everforest",
+		Dark: true,
+		UI:   &t,
+		Tokens: SurfaceTokens{
+			PopoverBg:      ui.Hex("#2d363b"),
+			MenuSelectedBg: ui.Hex("#d8ccb2").Alpha(0.08),
+			SliderTrackBg:  ui.Hex("#21282c"),
+			EffortLow:      ui.Hex("#9da9a0"),
+			EffortMedium:   ui.Hex("#7fbbb3"),
+			EffortHigh:     ui.Hex("#dbbc7f"),
+			EffortMax:      ui.Hex("#e69875"),
+		},
 		SidebarBg:         ui.Hex("#1e2326"),
 		HeaderBg:          ui.Hex("#232a2e"),
 		ComposerBg:        ui.Hex("#2e383c"),
@@ -684,9 +780,18 @@ func buildGruvbox() ThemeSpec {
 	t.Spacing = 3
 	t.InactiveAccent = t.Accent
 	return finalizeThemeSpec(ThemeSpec{
-		Name:              "Gruvbox",
-		Dark:              true,
-		UI:                &t,
+		Name: "Gruvbox",
+		Dark: true,
+		UI:   &t,
+		Tokens: SurfaceTokens{
+			PopoverBg:      ui.Hex("#2c2a29"),
+			MenuSelectedBg: ui.Hex("#ebdbb2").Alpha(0.10),
+			SliderTrackBg:  ui.Hex("#1b1d1e"),
+			EffortLow:      ui.Hex("#a89984"),
+			EffortMedium:   ui.Hex("#83a598"),
+			EffortHigh:     ui.Hex("#fabd2f"),
+			EffortMax:      ui.Hex("#fe8019"),
+		},
 		SidebarBg:         ui.Hex("#181a1b"),
 		HeaderBg:          ui.Hex("#202223"),
 		ComposerBg:        ui.Hex("#282828"),
@@ -722,9 +827,18 @@ func buildT3Light() ThemeSpec {
 	t.Spacing = 3
 	t.InactiveAccent = t.Accent
 	return finalizeThemeSpec(ThemeSpec{
-		Name:              "T3 Light",
-		Dark:              false,
-		UI:                &t,
+		Name: "T3 Light",
+		Dark: false,
+		UI:   &t,
+		Tokens: SurfaceTokens{
+			PopoverBg:      ui.Hex("#ffffff"),
+			MenuSelectedBg: ui.RGBA(15, 23, 42, 0.07),
+			SliderTrackBg:  ui.Hex("#e8edf4"),
+			EffortLow:      ui.Hex("#475569"),
+			EffortMedium:   ui.Hex("#0369a1"),
+			EffortHigh:     ui.Hex("#a15207"),
+			EffortMax:      ui.Hex("#b93829"),
+		},
 		SidebarBg:         ui.Hex("#f1f5f9"),
 		HeaderBg:          ui.Hex("#ffffff"),
 		ComposerBg:        ui.Hex("#ffffff"),
@@ -769,6 +883,9 @@ func buildZeronDark() ThemeSpec {
 			InsetFrameBg:     ui.Hex("#08080a"),
 			CardBg:           ui.Hex("#16161b"),
 			TrayBg:           ui.Hex("#1e1e25"),
+			PopoverBg:        ui.Hex("#1c1c1f"),
+			MenuSelectedBg:   ui.Hex("#ebebeb").Alpha(0.09),
+			SliderTrackBg:    ui.Hex("#111114"),
 			HairlineBorder:   ui.Hex("#282832"),
 			ActiveBorder:     accent,
 			DropScrim:        ui.RGBA(0, 0, 0, 0.44),
@@ -781,6 +898,10 @@ func buildZeronDark() ThemeSpec {
 			StatusPlan:       accent,
 			StatusDone:       ui.Hex("#7bc49c"),
 			StatusFailed:     ui.Hex("#e08289"),
+			EffortLow:        ui.Hex("#88a0b8"),
+			EffortMedium:     ui.Hex("#6db4cf"),
+			EffortHigh:       ui.Hex("#d4a84f"),
+			EffortMax:        ui.Hex("#e08360"),
 			GlyphStroke:      GlyphStrokeDark,
 		},
 		SidebarBg:         ui.Hex("#0b0b0e"),
@@ -827,6 +948,9 @@ func buildZeronLight() ThemeSpec {
 			InsetFrameBg:     ui.Hex("#e8e8ee"),
 			CardBg:           ui.Hex("#ffffff"),
 			TrayBg:           ui.Hex("#ececf2"),
+			PopoverBg:        ui.Hex("#ffffff"),
+			MenuSelectedBg:   ui.RGBA(0, 0, 0, 0.06),
+			SliderTrackBg:    ui.Hex("#eaeaf0"),
 			HairlineBorder:   ui.Hex("#d4d4de"),
 			ActiveBorder:     accent,
 			DropScrim:        ui.RGBA(15, 23, 42, 0.24),
@@ -839,6 +963,10 @@ func buildZeronLight() ThemeSpec {
 			StatusPlan:       accent,
 			StatusDone:       ui.Hex("#1e6b48"),
 			StatusFailed:     ui.Hex("#a82838"),
+			EffortLow:        ui.Hex("#466280"),
+			EffortMedium:     ui.Hex("#256b8a"),
+			EffortHigh:       ui.Hex("#99620d"),
+			EffortMax:        ui.Hex("#b44a22"),
 			GlyphStroke:      GlyphStrokeLight,
 		},
 		SidebarBg:         ui.Hex("#eeeef3"),

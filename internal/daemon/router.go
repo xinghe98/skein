@@ -114,10 +114,11 @@ type SessionArchiveParams struct {
 // SessionForkParams aliases protocol.ForkSessionParams for backwards compatibility.
 type SessionForkParams = protocol.ForkSessionParams
 
-// SessionSetModelParams switches the model on a session.
+// SessionSetModelParams switches the model and/or reasoning effort on a session.
 type SessionSetModelParams struct {
-	SessionID string `json:"session_id"`
-	Model     string `json:"model"`
+	SessionID       string `json:"session_id"`
+	Model           string `json:"model,omitempty"`
+	ReasoningEffort string `json:"reasoning_effort,omitempty"`
 }
 
 // SessionSetAccessModeParams updates tool autonomy policy on a session.
@@ -547,6 +548,13 @@ func (s *Server) routeMethod(ctx context.Context, conn *rpcConn, method string, 
 		}
 		return s.handleWorktreeList(ctx, params.ProjectID)
 
+	case protocol.MethodWorktreeBranches:
+		var params ProjectIDParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		return s.handleWorktreeBranches(ctx, params.ProjectID)
+
 	case protocol.MethodWorktreeCreate:
 		var params WorktreeCreateParams
 		if err := decodeParams(rawParams, &params, true); err != nil {
@@ -660,7 +668,7 @@ func (s *Server) routeMethod(ctx context.Context, conn *rpcConn, method string, 
 		if err := decodeParams(rawParams, &params, true); err != nil {
 			return nil, err
 		}
-		return s.orch.SetModel(ctx, params.SessionID, params.Model)
+		return s.orch.SetModelWithEffort(ctx, params.SessionID, params.Model, params.ReasoningEffort)
 
 	case protocol.MethodSessionSetAccessMode:
 		var params SessionSetAccessModeParams
@@ -972,6 +980,14 @@ func (s *Server) handleWorktreeList(ctx context.Context, projectID string) ([]pr
 		}
 	}
 	return s.store.ListWorktrees(ctx, proj.ID)
+}
+
+func (s *Server) handleWorktreeBranches(ctx context.Context, projectID string) ([]protocol.BranchRef, error) {
+	proj, err := s.store.GetProject(ctx, strings.TrimSpace(projectID))
+	if err != nil {
+		return nil, err
+	}
+	return s.worktreeMgr.ListBranches(ctx, proj.RootPath)
 }
 
 func (s *Server) handleWorktreeCreate(ctx context.Context, params WorktreeCreateParams) (protocol.WorktreeInfo, error) {

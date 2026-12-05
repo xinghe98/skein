@@ -678,10 +678,10 @@ VALUES ('sess_legacy', 'proj_mig', 'wt_mig', 'local', 'Legacy V1 Session', 'code
 		t.Fatalf("reopened GetSession mismatch: sess=%+v err=%v", gotReopened, err)
 	}
 
-	// Verify schema_migrations recorded versions [1, 2, 3] (both 002_lineage_index.sql and 003_source_context.sql).
+	// Verify schema_migrations recorded versions [1, 2, 3, 4].
 	versions := readAppliedSchemaVersions(t, ctx, dbPath)
-	if len(versions) != 3 || versions[0] != 1 || versions[1] != 2 || versions[2] != 3 {
-		t.Fatalf("schema_migrations versions = %v, want [1 2 3]", versions)
+	if len(versions) != 4 || versions[0] != 1 || versions[1] != 2 || versions[2] != 3 || versions[3] != 4 {
+		t.Fatalf("schema_migrations versions = %v, want [1 2 3 4]", versions)
 	}
 }
 
@@ -869,8 +869,8 @@ VALUES ('sess_forked', 'proj_fork', 'wt_fork', 'local', 'sess_root', 'Existing F
 	}
 
 	versions := readAppliedSchemaVersions(t, ctx, dbPath)
-	if len(versions) != 3 || versions[0] != 1 || versions[1] != 2 || versions[2] != 3 {
-		t.Fatalf("schema_migrations versions = %v, want [1 2 3]", versions)
+	if len(versions) != 4 || versions[0] != 1 || versions[1] != 2 || versions[2] != 3 || versions[3] != 4 {
+		t.Fatalf("schema_migrations versions = %v, want [1 2 3 4]", versions)
 	}
 }
 
@@ -909,8 +909,108 @@ func TestStoreMigrateIdempotentWhenColumnAlreadyPresent(t *testing.T) {
 	}
 
 	versions := readAppliedSchemaVersions(t, ctx, dbPath)
-	if len(versions) != 3 || versions[0] != 1 || versions[1] != 2 || versions[2] != 3 {
-		t.Fatalf("schema_migrations versions = %v, want [1 2 3]", versions)
+	if len(versions) != 4 || versions[0] != 1 || versions[1] != 2 || versions[2] != 3 || versions[3] != 4 {
+		t.Fatalf("schema_migrations versions = %v, want [1 2 3 4]", versions)
+	}
+}
+
+func TestStoreReasoningEffortPersistence(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "reasoning-effort.db")
+
+	st, err := store.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	proj := protocol.Project{
+		ID:            "proj_eff",
+		HostID:        "local",
+		Name:          "skein",
+		RootPath:      "/repo/skein",
+		DefaultBranch: "main",
+	}
+	if err := st.UpsertProject(ctx, proj); err != nil {
+		_ = st.Close()
+		t.Fatalf("UpsertProject: %v", err)
+	}
+
+	parent := protocol.Session{
+		ID:              "sess_eff_parent",
+		ProjectID:       proj.ID,
+		WorktreeID:      "wt_1",
+		HostID:          "local",
+		Title:           "Parent Effort",
+		Harness:         protocol.HarnessCodex,
+		Model:           "gpt-5.3-codex",
+		ReasoningEffort: "high",
+		AccessMode:      protocol.AccessAsk,
+	}
+	child := protocol.Session{
+		ID:              "sess_eff_child",
+		ProjectID:       proj.ID,
+		WorktreeID:      "wt_1",
+		HostID:          "local",
+		ParentSessionID: parent.ID,
+		Title:           "Child Effort",
+		Harness:         protocol.HarnessCodex,
+		Model:           "gpt-5.3-codex",
+		ReasoningEffort: "xhigh",
+		AccessMode:      protocol.AccessAsk,
+	}
+	if err := st.CreateSession(ctx, parent); err != nil {
+		_ = st.Close()
+		t.Fatalf("CreateSession parent: %v", err)
+	}
+	if err := st.CreateSession(ctx, child); err != nil {
+		_ = st.Close()
+		t.Fatalf("CreateSession child: %v", err)
+	}
+
+	got, err := st.GetSession(ctx, parent.ID)
+	if err != nil || got.ReasoningEffort != "high" {
+		_ = st.Close()
+		t.Fatalf("GetSession parent effort = %q (err=%v), want high", got.ReasoningEffort, err)
+	}
+
+	got.ReasoningEffort = "medium"
+	if err := st.UpdateSession(ctx, got); err != nil {
+		_ = st.Close()
+		t.Fatalf("UpdateSession effort: %v", err)
+	}
+
+	listed, err := st.ListSessions(ctx, proj.ID, false)
+	if err != nil || len(listed) != 2 {
+		_ = st.Close()
+		t.Fatalf("ListSessions: len=%d err=%v", len(listed), err)
+	}
+	efforts := map[string]string{}
+	for _, s := range listed {
+		efforts[s.ID] = s.ReasoningEffort
+	}
+	if efforts[parent.ID] != "medium" || efforts[child.ID] != "xhigh" {
+		_ = st.Close()
+		t.Fatalf("ListSessions reasoning_effort mismatch: %+v", efforts)
+	}
+
+	children, err := st.ListChildSessions(ctx, parent.ID, false)
+	if err != nil || len(children) != 1 || children[0].ReasoningEffort != "xhigh" {
+		_ = st.Close()
+		t.Fatalf("ListChildSessions reasoning_effort mismatch: %+v err=%v", children, err)
+	}
+
+	if err := st.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	reopened, err := store.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer func() { _ = reopened.Close() }()
+
+	gotReopened, err := reopened.GetSession(ctx, parent.ID)
+	if err != nil || gotReopened.ReasoningEffort != "medium" {
+		t.Fatalf("reopened GetSession effort = %q (err=%v), want medium", gotReopened.ReasoningEffort, err)
 	}
 }
 

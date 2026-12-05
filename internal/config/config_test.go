@@ -469,3 +469,68 @@ submit_focus = ""
 		t.Fatalf("Reload empty match_mode/submit_focus failed: err=%v diags=%+v", err, diags)
 	}
 }
+
+func TestComposerSelectorConfigFieldsValidationAndNormalization(t *testing.T) {
+	home := t.TempDir()
+	cfgPath := filepath.Join(home, config.ConfigFileName)
+
+	mgr, diags, err := config.NewManager(home)
+	if err != nil || len(diags) != 0 {
+		t.Fatalf("NewManager default: err=%v diags=%+v", err, diags)
+	}
+	if def := mgr.Current().Config; def.DefaultModel != "" || def.DefaultEffort != "" || len(def.StarredModels) != 0 {
+		t.Fatalf("expected empty composer defaults, got model=%q effort=%q starred=%v", def.DefaultModel, def.DefaultEffort, def.StarredModels)
+	}
+
+	// Valid defaults + deduplication & trimming of starred_models + case normalization of default_effort.
+	validTOML := `default_harness = "codex"
+default_model = "  gpt-5.3-codex  "
+default_effort = " XHIGH "
+starred_models = [" gpt-5.3-codex ", "", "anthropic/claude-opus-4-6", "gpt-5.3-codex", "  "]
+`
+	if err := os.WriteFile(cfgPath, []byte(validTOML), 0o600); err != nil {
+		t.Fatalf("write validTOML: %v", err)
+	}
+	snapValid, diags, err := mgr.Reload()
+	if err != nil || len(diags) != 0 {
+		t.Fatalf("Reload valid selector config failed: err=%v diags=%+v", err, diags)
+	}
+	if snapValid.Config.DefaultModel != "gpt-5.3-codex" || snapValid.Config.DefaultEffort != "xhigh" {
+		t.Fatalf("unexpected normalized model/effort: %+v", snapValid.Config)
+	}
+	if len(snapValid.Config.StarredModels) != 2 ||
+		snapValid.Config.StarredModels[0] != "gpt-5.3-codex" ||
+		snapValid.Config.StarredModels[1] != "anthropic/claude-opus-4-6" {
+		t.Fatalf("unexpected normalized starred_models: %#v", snapValid.Config.StarredModels)
+	}
+
+	// Verify all documented effort enum values pass validation.
+	for _, eff := range []string{"", "off", "none", "minimal", "low", "medium", "high", "xhigh", "max"} {
+		body := "default_effort = \"" + eff + "\"\n"
+		if err := os.WriteFile(cfgPath, []byte(body), 0o600); err != nil {
+			t.Fatalf("write effort %q: %v", eff, err)
+		}
+		if _, d, err := mgr.Reload(); err != nil || len(d) != 0 {
+			t.Fatalf("expected effort %q to be valid, got err=%v diags=%+v", eff, err, d)
+		}
+	}
+
+	// Invalid default_effort fails validation with exact line and preserves previous snapshot.
+	prevSnap := mgr.Current()
+	invalidEffortTOML := `default_model = "gpt-5"
+default_effort = "turbo"
+`
+	if err := os.WriteFile(cfgPath, []byte(invalidEffortTOML), 0o600); err != nil {
+		t.Fatalf("write invalidEffortTOML: %v", err)
+	}
+	gotSnap, diags, err := mgr.Reload()
+	if err == nil || len(diags) != 1 {
+		t.Fatalf("expected 1 diagnostic for invalid default_effort, got err=%v diags=%+v", err, diags)
+	}
+	if diags[0].Code != config.DiagCodeInvalidEnum || diags[0].Line != 2 {
+		t.Fatalf("unexpected invalid effort diagnostic: %+v", diags[0])
+	}
+	if gotSnap != prevSnap || mgr.Current() != prevSnap {
+		t.Fatal("expected atomic rollback to prevSnap on invalid default_effort")
+	}
+}

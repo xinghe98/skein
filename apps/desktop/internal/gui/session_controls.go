@@ -409,34 +409,18 @@ func (app *App) enqueueToast(text string, isError bool) {
 // -----------------------------------------------------------------------------
 
 func (app *App) openHarnessSwitcher() {
-	if app.securityAlert != nil {
-		return
-	}
-	th := app.activeThread()
-	if th == nil {
-		return
-	}
-	if reason := app.threadControlBlockedReason(th); reason != "" {
-		app.showToastError(reason)
-		return
-	}
-	app.dismissAllTransientOverlays(true)
-	app.harnessSwitcherErr = ""
-	app.harnessSwitcherOpen = true
-	app.vim.SetMode(vim.ModeOverlay)
-	app.vim.SetContext(vim.CtxOverlay)
+	app.openModelPicker(true)
 }
 
 func (app *App) closeHarnessSwitcher() {
-	if !app.harnessSwitcherOpen || app.harnessSwitchInFlight {
-		return
-	}
-	app.harnessSwitcherOpen = false
-	app.harnessSwitcherErr = ""
-	app.returnToNormalFocus(vim.CtxChat)
+	app.closeModelPicker()
 }
 
 func (app *App) switchActiveThreadHarness(target protocol.HarnessKind) {
+	app.switchActiveThreadHarnessWithModel(target, "", "")
+}
+
+func (app *App) switchActiveThreadHarnessWithModel(target protocol.HarnessKind, modelID, effort string) {
 	if app.harnessSwitchInFlight || !isStructuredHarness(target) {
 		return
 	}
@@ -445,9 +429,11 @@ func (app *App) switchActiveThreadHarness(target protocol.HarnessKind) {
 		return
 	}
 
-	if th.Harness == target {
-		if app.harnessSwitcherOpen {
-			app.closeHarnessSwitcher()
+	modelID = strings.TrimSpace(modelID)
+	effort = strings.ToLower(strings.TrimSpace(effort))
+	if th.Harness == target && (modelID == "" || modelID == th.ModelLabel) && (effort == "" || strings.EqualFold(effort, th.ReasoningEffort)) {
+		if app.modelPickerOpen {
+			app.closeModelPicker()
 		} else if app.vim.Mode() == vim.ModeOverlay {
 			app.returnToNormalFocus(vim.CtxChat)
 		}
@@ -455,7 +441,7 @@ func (app *App) switchActiveThreadHarness(target protocol.HarnessKind) {
 	}
 
 	if reason := app.threadControlBlockedReason(th); reason != "" {
-		if app.harnessSwitcherOpen {
+		if app.modelPickerOpen {
 			app.harnessSwitcherErr = reason
 		} else {
 			app.showToastError(reason)
@@ -469,7 +455,7 @@ func (app *App) switchActiveThreadHarness(target protocol.HarnessKind) {
 	if app.pool != nil {
 		if !app.hasLivePoolHost(th.HostID) {
 			errMsg := m.RemoteHostDisconnectedErr()
-			if app.harnessSwitcherOpen {
+			if app.modelPickerOpen {
 				app.harnessSwitcherErr = errMsg
 			} else {
 				app.showToastError(errMsg)
@@ -479,6 +465,9 @@ func (app *App) switchActiveThreadHarness(target protocol.HarnessKind) {
 		hostID := app.resolvePoolHostID(th.HostID)
 		sessID := th.ID
 		app.preferredHarness = target
+		if modelID != "" || effort != "" {
+			app.setDefaultModelPreference(target, modelID, effort)
+		}
 		app.harnessSwitcherErr = ""
 		app.harnessSwitchInFlight = true
 		app.bgWG.Add(1)
@@ -486,7 +475,7 @@ func (app *App) switchActiveThreadHarness(target protocol.HarnessKind) {
 			defer app.bgWG.Done()
 			ctx, cancel := context.WithTimeout(app.bgCtx, 8*time.Second)
 			defer cancel()
-			_, err := app.pool.SetSessionHarness(ctx, hostID, sessID, target, "")
+			_, err := app.pool.SetSessionHarnessWithEffort(ctx, hostID, sessID, target, modelID, effort)
 			app.poolMu.Lock()
 			app.pendingHarnessDone = true
 			if err != nil {
@@ -508,12 +497,23 @@ func (app *App) switchActiveThreadHarness(target protocol.HarnessKind) {
 
 	hs, ok := app.hostStateForID(th.HostID)
 	th.Harness = target
-	th.ModelLabel = defaultModelLabelForHarness(target, hs, ok)
+	if modelID != "" {
+		th.ModelLabel = modelID
+	} else {
+		th.ModelLabel = defaultModelLabelForHarness(target, hs, ok)
+	}
+	if effort != "" {
+		th.ReasoningEffort = effort
+	} else {
+		_, activeMod := app.resolveActiveModelInfo(th)
+		th.ReasoningEffort = resolveEffectiveEffort(th, activeMod)
+	}
 	app.preferredHarness = target
-	if app.harnessSwitcherOpen {
-		app.harnessSwitcherOpen = false
-		app.harnessSwitcherErr = ""
-		app.returnToNormalFocus(vim.CtxChat)
+	if modelID != "" || effort != "" {
+		app.setDefaultModelPreference(target, th.ModelLabel, th.ReasoningEffort)
+	}
+	if app.modelPickerOpen {
+		app.closeModelPicker()
 	} else if app.vim.Mode() == vim.ModeOverlay {
 		app.returnToNormalFocus(vim.CtxChat)
 	}
@@ -521,33 +521,11 @@ func (app *App) switchActiveThreadHarness(target protocol.HarnessKind) {
 }
 
 func (app *App) openWorktreeSwitcher() {
-	if app.securityAlert != nil {
-		return
-	}
-	th := app.activeThread()
-	if th == nil {
-		return
-	}
-	if reason := app.threadControlBlockedReason(th); reason != "" {
-		app.showToastError(reason)
-		return
-	}
-	app.dismissAllTransientOverlays(true)
-	app.worktreeSwitcherOpen = true
-	app.worktreeNewBranchDraft = ""
-	app.worktreeSwitcherErr = ""
-	app.vim.SetMode(vim.ModeOverlay)
-	app.vim.SetContext(vim.CtxOverlay)
+	app.openWherePopover()
 }
 
 func (app *App) closeWorktreeSwitcher() {
-	if !app.worktreeSwitcherOpen || app.worktreeMoveInFlight {
-		return
-	}
-	app.worktreeSwitcherOpen = false
-	app.worktreeNewBranchDraft = ""
-	app.worktreeSwitcherErr = ""
-	app.returnToNormalFocus(vim.CtxChat)
+	app.closeWherePopover()
 }
 
 func (app *App) moveActiveThreadWorktree(worktreeID string, createNew bool, branch string) {
@@ -562,8 +540,8 @@ func (app *App) moveActiveThreadWorktree(worktreeID string, createNew bool, bran
 	trimmedBranch := strings.TrimSpace(branch)
 	wts := app.projectWorktreesForThread(th)
 	if !createNew && (trimmedID == "" || canonicalWorktreeKey(th.ProjectID, trimmedID, wts) == canonicalWorktreeKey(th.ProjectID, th.WorktreeID, wts)) {
-		if app.worktreeSwitcherOpen {
-			app.closeWorktreeSwitcher()
+		if app.wherePopoverOpen {
+			app.closeWherePopover()
 		} else if app.vim.Mode() == vim.ModeOverlay {
 			app.returnToNormalFocus(vim.CtxChat)
 		}
@@ -571,7 +549,7 @@ func (app *App) moveActiveThreadWorktree(worktreeID string, createNew bool, bran
 	}
 
 	if reason := app.threadControlBlockedReason(th); reason != "" {
-		if app.worktreeSwitcherOpen {
+		if app.wherePopoverOpen {
 			app.worktreeSwitcherErr = reason
 		} else {
 			app.showToastError(reason)
@@ -585,7 +563,7 @@ func (app *App) moveActiveThreadWorktree(worktreeID string, createNew bool, bran
 	if app.pool != nil {
 		if !app.hasLivePoolHost(th.HostID) {
 			errMsg := m.RemoteHostDisconnectedErr()
-			if app.worktreeSwitcherOpen {
+			if app.wherePopoverOpen {
 				app.worktreeSwitcherErr = errMsg
 			} else {
 				app.showToastError(errMsg)
@@ -633,6 +611,7 @@ func (app *App) moveActiveThreadWorktree(worktreeID string, createNew bool, bran
 						}
 					}
 				}
+				_, _ = app.pool.ListBranches(ctx, hostID, projID)
 				if updated.WorktreeID != "" {
 					_, _ = app.pool.DiffWorktree(ctx, hostID, updated.WorktreeID)
 				}
@@ -678,12 +657,19 @@ func (app *App) moveActiveThreadWorktree(worktreeID string, createNew bool, bran
 		}
 		if pg != nil {
 			pg.Worktrees = append(pg.Worktrees, newWT)
+			pg.Branches = append(pg.Branches, protocol.BranchRef{
+				Name:       branchName,
+				WorktreeID: wtID,
+			})
 		}
 		th.WorktreeID = wtID
 		th.WorktreeName = wtName
 		th.BranchName = branchName
 		th.BaseBranch = baseBranch
 		th.IsMainWorktree = false
+		if th.SourceContext != nil {
+			th.SourceContext.Branch = branchName
+		}
 	} else if pg != nil {
 		for _, wt := range pg.Worktrees {
 			if wt.ID == trimmedID {
@@ -693,6 +679,10 @@ func (app *App) moveActiveThreadWorktree(worktreeID string, createNew bool, bran
 				th.BranchName = wt.Branch
 				th.BaseBranch = wt.BaseBranch
 				th.IsMainWorktree = wt.IsMain
+				if th.SourceContext != nil {
+					th.SourceContext.Branch = wt.Branch
+					th.SourceContext.WorktreePath = wt.Path
+				}
 				break
 			}
 		}
@@ -700,11 +690,8 @@ func (app *App) moveActiveThreadWorktree(worktreeID string, createNew bool, bran
 	if pg != nil {
 		recomputeProjectWorktreeCounts(pg)
 	}
-	if app.worktreeSwitcherOpen {
-		app.worktreeSwitcherOpen = false
-		app.worktreeNewBranchDraft = ""
-		app.worktreeSwitcherErr = ""
-		app.returnToNormalFocus(vim.CtxChat)
+	if app.wherePopoverOpen {
+		app.closeWherePopover()
 	} else if app.vim.Mode() == vim.ModeOverlay {
 		app.returnToNormalFocus(vim.CtxChat)
 	}
@@ -967,411 +954,6 @@ func (app *App) renderMergeBackPopover(c *ui.Context, spec ThemeSpec, anchor ui.
 			if app.vim.Mode() != vim.ModeNormal {
 				app.returnToNormalFocus(vim.CtxChat)
 			}
-		}
-	}
-}
-
-// -----------------------------------------------------------------------------
-// Harness Switcher Modal Overlay
-// -----------------------------------------------------------------------------
-
-func (app *App) renderHarnessSwitcherModal(c *ui.Context, spec ThemeSpec) {
-	if !app.harnessSwitcherOpen || app.securityAlert != nil {
-		return
-	}
-	th := app.activeThread()
-	if th == nil {
-		app.harnessSwitcherOpen = false
-		return
-	}
-	t := c.Theme()
-	m := app.msgs()
-	busy := app.harnessSwitchInFlight
-
-	dlg := ui.DialogBase(c, &app.harnessSwitcherOpen, func(backdrop, panel ui.Element) {
-		backdrop.Background(spec.Tokens.BackdropScrim).Padding(24)
-		panel.Key("harness-switcher-panel").
-			Role(ui.RoleDialog).
-			Label(m.HarnessSwitcherTitle()).
-			Width(460).
-			MaxWidthPercent(92).
-			MaxHeightPercent(86).
-			Padding(18).
-			Gap(12).
-			Background(spec.ComposerBg).
-			Border(1, spec.Tokens.HairlineBorder).
-			Radius(RadiusComposer).
-			Shadow(0, 12, 32, 0, spec.Tokens.ModalShadow).
-			Children(func() {
-				ui.Row(c).FillWidth().AlignItems(ui.Start).Gap(10).Children(func() {
-					ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-						ui.Text(c, m.HarnessSwitcherTitle()).FontSize(15).Bold().TextColor(t.Text)
-						ui.Text(c, m.HarnessSwitcherSubtitle()).FontSize(12).TextColor(t.TextMuted)
-					})
-					closeBtn := ui.Button(c.Key("btn-harness-switcher-close"), "✕").
-						Role(ui.RoleButton).
-						Label(m.CommonClose()).
-						MinWidth(32).
-						MinHeight(32).
-						Disabled(busy).
-						TextColor(t.TextMuted).
-						Padding(4, 8)
-					if closeBtn.Hovered() && !busy {
-						closeBtn.Background(t.SurfaceHover).TextColor(t.Text)
-					}
-					if closeBtn.Clicked() && !busy {
-						app.closeHarnessSwitcher()
-					}
-				})
-
-				ui.Column(c.Key("harness-switcher-list")).FillWidth().Gap(6).Children(func() {
-					for _, hk := range structuredHarnesses {
-						hk := hk
-						selectable, available, displayName := app.harnessOptionStatus(th.HostID, hk)
-						isCurrent := th.Harness == hk
-						rowDisabled := busy || (!selectable && !isCurrent)
-						row := ui.Row(c.Key("harness-opt-"+string(hk))).
-							Role(ui.RoleButton).
-							Label(string(hk)).
-							Focusable().
-							Disabled(rowDisabled).
-							FillWidth().
-							Padding(10, 12).
-							Gap(10).
-							Radius(8).
-							AlignItems(ui.Center)
-						if !rowDisabled {
-							row.Cursor(ui.CursorPointer)
-						}
-						if isCurrent {
-							row.Background(t.SurfaceHover).Border(1, t.Accent)
-						} else if row.Hovered() && selectable && !busy {
-							row.Background(t.SurfaceHover).Border(1, t.Border)
-						} else {
-							row.Background(t.Surface).Border(1, t.Border)
-						}
-						if row.Clicked() && !rowDisabled {
-							app.switchActiveThreadHarness(hk)
-						}
-						row.Children(func() {
-							dotCol := t.TextMuted
-							if isCurrent {
-								dotCol = t.Accent
-							} else if available {
-								dotCol = spec.BadgeSuccess
-							}
-							ui.Text(c, "●").FontSize(10).TextColor(dotCol)
-							nameCol := t.Text
-							if !available && !isCurrent {
-								nameCol = t.TextMuted
-							}
-							ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-								ui.Text(c, string(hk)).FontSize(13).Bold().TextColor(nameCol)
-								if displayName != string(hk) {
-									ui.Text(c, displayName).FontSize(11).TextColor(t.TextMuted).SingleLine()
-								}
-							})
-							if isCurrent {
-								ui.Text(c, m.HarnessStatusCurrent()).
-									FontSize(10).
-									Bold().
-									TextColor(t.Accent).
-									Background(t.Accent.Alpha(0.14)).
-									Padding(2, 7).
-									Radius(999)
-							} else if available {
-								ui.Text(c, m.HarnessHandoffHint()).
-									FontSize(10).
-									TextColor(t.TextMuted).
-									Background(spec.SidebarBg).
-									Padding(2, 7).
-									Radius(999)
-								ui.Text(c, m.HarnessStatusAvailable()).
-									FontSize(10).
-									Bold().
-									TextColor(spec.BadgeSuccess).
-									Background(spec.BadgeSuccess.Alpha(0.14)).
-									Padding(2, 7).
-									Radius(999)
-							} else {
-								ui.Text(c, m.HarnessStatusUnavailable()).
-									FontSize(10).
-									TextColor(t.TextMuted).
-									Background(spec.SidebarBg).
-									Padding(2, 7).
-									Radius(999)
-							}
-						})
-					}
-				})
-
-				if busy {
-					ui.Row(c.Key("harness-switcher-status")).
-						Role(ui.RoleStatus).
-						FillWidth().
-						Padding(6, 10).
-						Background(t.Accent.Alpha(0.14)).
-						Radius(8).
-						Children(func() {
-							ui.Text(c, m.HarnessSwitchingStatus()).
-								FontSize(12).
-								Bold().
-								TextColor(t.Accent)
-						})
-				}
-
-				if app.harnessSwitcherErr != "" {
-					ui.Row(c.Key("harness-switcher-error")).
-						Role(ui.RoleAlert).
-						FillWidth().
-						Padding(8, 10).
-						Gap(8).
-						AlignItems(ui.Center).
-						Background(spec.BadgeDeletion.Alpha(0.10)).
-						Border(1, spec.BadgeDeletion.Alpha(0.75)).
-						Radius(8).
-						Children(func() {
-							ui.Text(c, "⚠ "+app.harnessSwitcherErr).
-								FontSize(12).
-								TextColor(spec.BadgeDeletion).
-								Grow(1).
-								MinWidth(0)
-						})
-				}
-			})
-	})
-	if dlg.Dismissed() {
-		if busy {
-			app.harnessSwitcherOpen = true
-		} else {
-			app.harnessSwitcherErr = ""
-			app.returnToNormalFocus(vim.CtxChat)
-		}
-	}
-}
-
-// -----------------------------------------------------------------------------
-// Worktree Switcher Modal Overlay
-// -----------------------------------------------------------------------------
-
-func (app *App) renderWorktreeSwitcherModal(c *ui.Context, spec ThemeSpec) {
-	if !app.worktreeSwitcherOpen || app.securityAlert != nil {
-		return
-	}
-	th := app.activeThread()
-	if th == nil {
-		app.worktreeSwitcherOpen = false
-		return
-	}
-	t := c.Theme()
-	m := app.msgs()
-	busy := app.worktreeMoveInFlight
-	wts := app.projectWorktreesForThread(th)
-	curWTKey := canonicalWorktreeKey(th.ProjectID, th.WorktreeID, wts)
-	_, winH := c.Size()
-	scrollMaxH := float32(260)
-	if winH > 0 {
-		scrollMaxH = min(float32(260), max(float32(120), winH*0.86-260))
-	}
-
-	dlg := ui.DialogBase(c, &app.worktreeSwitcherOpen, func(backdrop, panel ui.Element) {
-		backdrop.Background(spec.Tokens.BackdropScrim).Padding(24)
-		panel.Key("worktree-switcher-panel").
-			Role(ui.RoleDialog).
-			Label(m.WorktreeSwitcherTitle()).
-			Width(520).
-			MaxWidthPercent(92).
-			MaxHeightPercent(86).
-			Padding(18).
-			Gap(12).
-			Background(spec.ComposerBg).
-			Border(1, spec.Tokens.HairlineBorder).
-			Radius(RadiusComposer).
-			Shadow(0, 12, 32, 0, spec.Tokens.ModalShadow).
-			Children(func() {
-				ui.Row(c).Shrink(0).FillWidth().AlignItems(ui.Start).Gap(10).Children(func() {
-					ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-						ui.Text(c, m.WorktreeSwitcherTitle()).FontSize(15).Bold().TextColor(t.Text)
-						ui.Text(c, m.WorktreeSwitcherSubtitle()).FontSize(12).TextColor(t.TextMuted)
-					})
-					closeBtn := ui.Button(c.Key("btn-wt-switcher-close"), "✕").
-						Role(ui.RoleButton).
-						Label(m.CommonClose()).
-						MinWidth(32).
-						MinHeight(32).
-						Disabled(busy).
-						TextColor(t.TextMuted).
-						Padding(4, 8)
-					if closeBtn.Hovered() && !busy {
-						closeBtn.Background(t.SurfaceHover).TextColor(t.Text)
-					}
-					if closeBtn.Clicked() && !busy {
-						app.closeWorktreeSwitcher()
-					}
-				})
-
-				ui.Scroll(c.Key("worktree-switcher-scroll")).
-					FillWidth().
-					Grow(1).
-					MinHeight(0).
-					MaxHeight(scrollMaxH).
-					Children(func() {
-						ui.Column(c).FillWidth().Gap(6).Children(func() {
-							for _, wt := range wts {
-								wt := wt
-								isCurrent := canonicalWorktreeKey(th.ProjectID, wt.ID, wts) == curWTKey
-								shared := app.worktreeSessionCount(th.ProjectID, wt.ID)
-								rowLabel := wt.Name
-								if wt.Branch != "" {
-									rowLabel = wt.Name + " · " + wt.Branch
-								}
-								row := ui.Row(c.Key("wt-opt-"+wt.ID)).
-									Role(ui.RoleButton).
-									Label(rowLabel).
-									Focusable().
-									Disabled(busy).
-									FillWidth().
-									Padding(9, 12).
-									Gap(8).
-									Radius(8).
-									AlignItems(ui.Center)
-								if !busy {
-									row.Cursor(ui.CursorPointer)
-								}
-								if isCurrent {
-									row.Background(t.SurfaceHover).Border(1, t.Accent)
-								} else if row.Hovered() && !busy {
-									row.Background(t.SurfaceHover).Border(1, t.Border)
-								} else {
-									row.Background(t.Surface).Border(1, t.Border)
-								}
-								if row.Clicked() && !busy {
-									app.moveActiveThreadWorktree(wt.ID, false, "")
-								}
-								row.Children(func() {
-									ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-										ui.Row(c).AlignItems(ui.Center).Gap(6).Wrap().Children(func() {
-											ui.Text(c, "⊞ "+wt.Name).FontSize(13).Bold().TextColor(t.Text)
-											if wt.Branch != "" {
-												ui.Text(c, "⎇ "+wt.Branch).FontSize(11).TextColor(t.Accent)
-											}
-											if wt.IsMain {
-												ui.Text(c, m.WorktreeBadgeMain()).
-													FontSize(10).
-													TextColor(t.TextMuted).
-													Background(spec.SidebarBg).
-													Padding(1, 5).
-													Radius(4)
-											}
-										})
-										if wt.Path != "" {
-											ui.Text(c, wt.Path).
-												FontSize(11).
-												SingleLine().
-												TruncateMiddle().
-												MinWidth(0).
-												TextColor(t.TextMuted)
-										}
-									})
-									if shared > 0 {
-										ui.Text(c, m.WorktreeSharedCount(shared)).
-											FontSize(10).
-											TextColor(t.TextMuted).
-											Background(spec.SidebarBg).
-											Padding(2, 6).
-											Radius(999)
-									}
-									if isCurrent {
-										ui.Text(c, m.HarnessStatusCurrent()).
-											FontSize(10).
-											Bold().
-											TextColor(t.Accent).
-											Background(t.Accent.Alpha(0.14)).
-											Padding(2, 7).
-											Radius(999)
-									}
-								})
-							}
-						})
-					})
-
-				if app.worktreeSwitcherErr != "" {
-					ui.Row(c.Key("worktree-switcher-error")).
-						Role(ui.RoleAlert).
-						Shrink(0).
-						FillWidth().
-						Padding(8, 10).
-						Gap(8).
-						AlignItems(ui.Center).
-						Background(spec.BadgeDeletion.Alpha(0.10)).
-						Border(1, spec.BadgeDeletion.Alpha(0.75)).
-						Radius(8).
-						Children(func() {
-							ui.Text(c, "⚠ "+app.worktreeSwitcherErr).
-								FontSize(12).
-								TextColor(spec.BadgeDeletion).
-								Grow(1).
-								MinWidth(0)
-						})
-				}
-
-				// + New Worktree creator row
-				ui.Column(c.Key("wt-new-section")).
-					Shrink(0).
-					FillWidth().
-					Padding(12).
-					Gap(8).
-					Background(t.Surface).
-					Border(1, t.Border).
-					Radius(8).
-					Children(func() {
-						ui.Text(c, m.WorktreeNewSectionTitle()).FontSize(12).Bold().TextColor(t.Text)
-						ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-							branchInp := ui.TextInput(c.Key("wt-new-branch-input"), &app.worktreeNewBranchDraft).
-								Placeholder(m.WorktreeNewBranchPlaceholder()).
-								Label(m.WorktreeNewBranchPlaceholder()).
-								Grow(1).
-								ReadOnly(busy).
-								OnTextKey(func(k ui.TextKey) bool {
-									if k.Key == ui.KeyEscape && k.Mods == 0 {
-										if !busy {
-											app.closeWorktreeSwitcher()
-										}
-										return true
-									}
-									if k.Key == ui.KeyEnter && k.Mods == 0 {
-										if !busy {
-											app.worktreeNewBranchDraft = k.Text()
-											app.moveActiveThreadWorktree("", true, app.worktreeNewBranchDraft)
-										}
-										return true
-									}
-									return false
-								})
-							if branchInp.Changed() {
-								app.worktreeSwitcherErr = ""
-							}
-							createLbl := m.WorktreeNewCreateBtn()
-							if busy {
-								createLbl = m.WorktreeMovingStatus()
-							}
-							if ui.PrimaryButton(c.Key("btn-wt-create-move"), createLbl).
-								Disabled(busy).
-								Padding(5, 12).
-								Clicked() && !busy {
-								app.moveActiveThreadWorktree("", true, app.worktreeNewBranchDraft)
-							}
-						})
-					})
-			})
-	})
-	if dlg.Dismissed() {
-		if busy {
-			app.worktreeSwitcherOpen = true
-		} else {
-			app.worktreeNewBranchDraft = ""
-			app.worktreeSwitcherErr = ""
-			app.returnToNormalFocus(vim.CtxChat)
 		}
 	}
 }

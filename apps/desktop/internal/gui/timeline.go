@@ -578,7 +578,7 @@ func (app *App) renderChatPane(c *ui.Context, spec ThemeSpec) {
 					app.renderApprovalBanner(c, spec, th, th.PendingApproval, ControlTrayWidth(composerMaxW, 1))
 				}
 				app.renderFloatingComposer(c, spec, th)
-				app.renderBranchToolbar(c, spec, th)
+				app.renderComposerFooter(c, spec, th)
 			})
 		})
 	})
@@ -1664,125 +1664,13 @@ func (app *App) renderFloatingComposer(c *ui.Context, spec ThemeSpec, th *thread
 			app.enterComposerInsert("i")
 		}
 
-		// Bottom composer controls: [Harness · Model · Access · Fork · Merge Summary] | [Enter hint · IME · Stop / Queue / Steer / Send]
+		// Bottom composer controls: quiet leading thread actions [Fork · Merge Summary] | trailing [Enter hint · IME · Stop / Queue / Steer / Send]
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Wrap().Gap(SpaceTight).Children(func() {
 			syncing := app.isActiveHostSyncing()
 			running := app.isThreadRunning(th)
 			hasDraft := strings.TrimSpace(app.composerDraft) != ""
 
-			modelLabel := "codex"
-			accessLabel := m.ComposerAccessAsk()
-			if th != nil {
-				modelLabel = th.ModelLabel
-				if modelLabel == "" {
-					modelLabel = string(th.Harness)
-				}
-				switch th.AccessMode {
-				case protocol.AccessAutoEdit:
-					accessLabel = m.ComposerAccessAutoEdit()
-				case protocol.AccessPlan:
-					accessLabel = m.ComposerAccessPlan()
-				default:
-					accessLabel = m.ComposerAccessAsk()
-				}
-			}
-
 			ui.Row(c).AlignItems(ui.Center).Gap(SpaceTight).Wrap().MaxWidthPercent(100).Children(func() {
-				if th != nil {
-					harnessName := string(th.Harness)
-					if harnessName == "" {
-						harnessName = string(protocol.HarnessCodex)
-					}
-					harnessDisabled := running || syncing || app.harnessSwitchInFlight
-					dotCol := t.Accent
-					if harnessDisabled {
-						dotCol = t.TextMuted
-					} else if hs, ok := app.hostStateForID(th.HostID); ok && len(hs.Harnesses) > 0 {
-						for _, hi := range hs.Harnesses {
-							if hi.Kind == th.Harness {
-								if hi.Available {
-									dotCol = spec.BadgeSuccess
-								} else {
-									dotCol = t.TextMuted
-								}
-								break
-							}
-						}
-					}
-					lblCol := t.Text
-					if harnessDisabled {
-						lblCol = t.TextMuted
-					}
-					harnessTip := m.ComposerSwitchHarnessTooltip()
-					if syncing {
-						harnessTip = m.TooltipSyncingBlocked()
-					} else if running {
-						harnessTip = m.ErrSessionBusy()
-					} else if app.harnessSwitchInFlight {
-						harnessTip = m.HarnessSwitchingStatus()
-					}
-					harnessBtn := ui.Button(c.Key("btn-switch-harness"), "").
-						Label("● " + harnessName + " ▾").
-						KeepFocus().
-						Disabled(harnessDisabled).
-						Tooltip(harnessTip).
-						Padding(3, Space2).
-						Radius(RadiusMD)
-					harnessBtn.Children(func() {
-						ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
-							ui.Text(c, "●").FontSize(10).TextColor(dotCol)
-							ui.Text(c, harnessName+" ▾").FontSize(12).TextColor(lblCol)
-						})
-					})
-					if harnessBtn.Clicked() && !harnessDisabled {
-						_ = reg.Execute(actionSwitchHarness, nil)
-					}
-				}
-
-				canModelSwitch := th != nil && th.Capabilities.SupportsModelSwitch
-				modelBtn := ui.Button(c.Key("btn-model-switch"), modelLabel).
-					KeepFocus().
-					Disabled(!canModelSwitch).
-					MaxWidth(150).
-					SingleLine().
-					Padding(3, Space2).
-					Radius(RadiusMD)
-				if !canModelSwitch {
-					modelBtn.Tooltip(m.TooltipUnsupportedModelSwitch())
-				}
-				if modelBtn.Clicked() && canModelSwitch {
-					app.cycleSessionModel(th)
-				}
-
-				if th != nil && ui.Button(c.Key("btn-cycle-access"), accessLabel+" ▾").
-					KeepFocus().
-					Padding(3, Space2).
-					Radius(RadiusMD).
-					Clicked() {
-					if app.pool != nil {
-						if !app.hasLivePoolHost(th.HostID) {
-							app.showToastError(m.RemoteHostDisconnectedErr())
-						} else {
-							nextMode := nextAccessMode(th.AccessMode)
-							hid := app.resolvePoolHostID(th.HostID)
-							sid := th.ID
-							app.bgWG.Add(1)
-							go func() {
-								defer app.bgWG.Done()
-								ctx, cancel := context.WithTimeout(app.bgCtx, 5*time.Second)
-								defer cancel()
-								if err := app.pool.SetSessionAccessMode(ctx, hid, sid, nextMode); err != nil {
-									app.enqueueActionErrorWith(m, err)
-								}
-								app.poolDirty.Store(true)
-								app.invalidateUI()
-							}()
-						}
-					} else {
-						th.AccessMode = nextAccessMode(th.AccessMode)
-					}
-				}
-
 				canFork := th != nil && (th.Capabilities.CanFork || app.hasAlternativeAvailableHarness(th))
 				if th != nil {
 					forkBtn := ui.Button(c.Key("btn-fork-session"), m.ComposerForkSession()).
@@ -1937,140 +1825,40 @@ func (app *App) renderFloatingComposer(c *ui.Context, spec ThemeSpec, th *thread
 		})
 	})
 }
-func (app *App) renderBranchToolbar(c *ui.Context, spec ThemeSpec, th *threadItem) {
-	t := c.Theme()
-	m := app.msgs()
-	reg := app.vim.Registry()
+// renderComposerFooter renders Zeron's quiet single-row footer bar beneath the composer pill:
+// Left: [Access + Plan] [Host › Project › Branch (Place)] [optional shared warning] | Right: [Provider · Model · Effort]
+func (app *App) renderComposerFooter(c *ui.Context, spec ThemeSpec, th *threadItem) {
 	if th == nil {
 		return
 	}
-	syncing := app.isActiveHostSyncing()
-	running := app.isThreadRunning(th)
-	wtDisabled := running || syncing || app.worktreeMoveInFlight
+	winW, _ := c.Size()
+	centerW := app.estimatedCenterWidth(winW)
+	compact := (winW > 0 && winW < 1080) || (centerW > 0 && centerW < 560)
+	ultraCompact := centerW > 0 && centerW < 450
 
-	winW, winH := c.Size()
-	compact := winW > 0 && (winW < 1080 || (app.sidebarOpen && app.rightPanelOpen && winW < 1200))
-	compactHeight := winH > 0 && winH < 620
-	btnPadV := float32(4)
-	if compactHeight {
-		btnPadV = 2
-	}
-
-	branch := th.SourceBranch()
-	fullCtx := m.BranchToolbarContext(th.HostCapsule, th.WorktreeName, branch)
-	displayCtx := "⬡ " + fullCtx
-	if compact {
-		displayCtx = m.BranchToolbarContextCompact(th.WorktreeName, branch)
-	}
-
-	isWTMode := normalizeEnvMode(app.envMode) == "worktree"
-	modeName := m.EnvModeLocal()
-	if isWTMode {
-		modeName = m.EnvModeWorktree()
-	}
-	envBtnText := m.BranchToolbarEnvModeBtn(modeName)
-
-	ui.Row(c.Key("branch-toolbar")).
+	ui.Row(c.Key("composer-footer")).
 		FillWidth().
-		Padding(0, SpaceTight).
-		Gap(SpaceTight).
+		Padding(0, Space1).
+		Gap(Space1).
 		AlignItems(ui.Center).
-		Wrap().
 		Children(func() {
-			wtTip := fullCtx + " — " + m.BranchToolbarSwitchWorktreeTooltip()
-			if syncing {
-				wtTip = m.TooltipSyncingBlocked()
-			} else if running {
-				wtTip = m.ErrSessionBusy()
-			} else if app.worktreeMoveInFlight {
-				wtTip = m.WorktreeMovingStatus()
-			}
-			wtBtn := ui.Button(c.Key("btn-select-worktree"), "").
-				Label(displayCtx + " ▾").
-				KeepFocus().
-				Disabled(wtDisabled).
-				Tooltip(wtTip).
-				MaxWidthPercent(100).
+			ui.Row(c.Key("composer-footer-left")).
+				Grow(1).
 				MinWidth(0).
-				Padding(btnPadV, 8)
-			wtBtn.Children(func() {
-				ui.Row(c).MinWidth(0).MaxWidthPercent(100).AlignItems(ui.Center).Gap(4).Children(func() {
-					ui.Text(c, displayCtx).
-						FontSize(11).
-						SingleLine().
-						TruncateMiddle().
-						MinWidth(0).
-						Grow(1).
-						TextColor(t.TextMuted)
-					ui.Text(c, "▾").
-						FontSize(11).
-						Shrink(0).
-						TextColor(t.TextMuted)
+				AlignItems(ui.Center).
+				Gap(Space1).
+				Children(func() {
+					app.renderAccessChipAndPopover(c, spec, th, compact)
+					app.renderWhereChipAndPopover(c, spec, th, centerW, compact, ultraCompact)
 				})
-			})
-			if wtBtn.Clicked() && !wtDisabled {
-				_ = reg.Execute(actionSelectWorktree, nil)
-			}
 
-			envBtn := ui.Button(c.Key("btn-toggle-env-mode"), envBtnText).
-				Role(ui.RoleSwitch).
-				Checked(isWTMode).
-				KeepFocus().
-				Tooltip(m.BranchToolbarEnvModeTooltip()).
-				Padding(btnPadV, 8)
-			if isWTMode {
-				envBtn.TextColor(t.Accent).
-					Background(t.Accent.Alpha(0.14)).
-					Border(1, t.Accent.Alpha(0.75))
-			} else {
-				envBtn.TextColor(t.Text).
-					Background(t.Surface).
-					Border(1, t.Border)
-			}
-			if envBtn.Clicked() {
-				_ = reg.Execute(actionToggleEnvMode, nil)
-			}
-
-			if !compact && th.SharedWorktreeCount > 1 {
-				ui.Spacer(c)
-			}
-
-			if th.SharedWorktreeCount > 1 {
-				warnTip := m.BranchToolbarSharedWorktreeTooltip(app.sharedWorktreeThreadTitles(th))
-				if syncing {
-					warnTip = m.TooltipSyncingBlocked()
-				} else if running {
-					warnTip = m.ErrSessionBusy()
-				}
-				warnBtn := ui.Button(c.Key("shared-worktree-warning"), "⚠ "+m.BranchToolbarSharedWorktreeWarning(th.SharedWorktreeCount)).
-					KeepFocus().
-					Disabled(wtDisabled).
-					Tooltip(warnTip).
-					FontSize(11).
-					Bold().
-					SingleLine().
-					MaxWidthPercent(100).
-					TextColor(t.Text).
-					Background(spec.BadgeWarning.Alpha(0.14)).
-					Border(1, spec.BadgeWarning.Alpha(0.75)).
-					Padding(3, 8).
-					Radius(999)
-				if warnBtn.Clicked() && !wtDisabled {
-					_ = reg.Execute(actionSelectWorktree, nil)
-				}
-			}
+			ui.Row(c.Key("composer-footer-right")).
+				Shrink(0).
+				AlignItems(ui.Center).
+				Children(func() {
+					app.renderModelPickerChipAndPopover(c, spec, th, compact, ultraCompact)
+				})
 		})
-}
-
-func nextAccessMode(cur protocol.AccessMode) protocol.AccessMode {
-	switch cur {
-	case protocol.AccessAsk:
-		return protocol.AccessAutoEdit
-	case protocol.AccessAutoEdit:
-		return protocol.AccessPlan
-	default:
-		return protocol.AccessAsk
-	}
 }
 
 func (app *App) activeTimelineSearchQuery() string {

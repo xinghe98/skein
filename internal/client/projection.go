@@ -137,6 +137,7 @@ type StateSnapshot struct {
 	Hosts     []HostState                            `json:"hosts"`
 	Projects  []protocol.Project                     `json:"projects"`
 	Worktrees map[string][]protocol.WorktreeInfo     `json:"worktrees"`
+	Branches  map[string][]protocol.BranchRef        `json:"branches"`
 	Sessions  map[string]protocol.Session            `json:"sessions"`
 	Timelines map[string]*SessionTimeline            `json:"timelines"`
 	Diffs     map[string]protocol.DiffUpdatedPayload `json:"diffs"`
@@ -238,6 +239,7 @@ type optimisticRecord struct {
 type projectionStore struct {
 	projects      map[string]protocol.Project
 	worktrees     map[string][]protocol.WorktreeInfo
+	branches      map[string][]protocol.BranchRef
 	sessions      map[string]protocol.Session
 	timelines     map[string]*SessionTimeline
 	diffs         map[string]protocol.DiffUpdatedPayload
@@ -251,6 +253,7 @@ func newProjectionStore() *projectionStore {
 	return &projectionStore{
 		projects:      make(map[string]protocol.Project),
 		worktrees:     make(map[string][]protocol.WorktreeInfo),
+		branches:      make(map[string][]protocol.BranchRef),
 		sessions:      make(map[string]protocol.Session),
 		timelines:     make(map[string]*SessionTimeline),
 		diffs:         make(map[string]protocol.DiffUpdatedPayload),
@@ -983,6 +986,11 @@ func (ps *projectionStore) snapshot(hosts []HostState) StateSnapshot {
 		worktrees[pid] = slices.Clone(list)
 	}
 
+	branches := make(map[string][]protocol.BranchRef, len(ps.branches))
+	for pid, list := range ps.branches {
+		branches[pid] = slices.Clone(list)
+	}
+
 	sessions := make(map[string]protocol.Session, len(ps.sessions))
 	for sid, s := range ps.sessions {
 		sessions[sid] = cloneSession(s)
@@ -1016,6 +1024,7 @@ func (ps *projectionStore) snapshot(hosts []HostState) StateSnapshot {
 		Hosts:     clonedHosts,
 		Projects:  projects,
 		Worktrees: worktrees,
+		Branches:  branches,
 		Sessions:  sessions,
 		Timelines: timelines,
 		Diffs:     diffs,
@@ -1042,7 +1051,14 @@ func cloneHostState(hs HostState) HostState {
 		cp.Harnesses = make([]protocol.HarnessInfo, len(hs.Harnesses))
 		for i, h := range hs.Harnesses {
 			hCopy := h
-			hCopy.Models = slices.Clone(h.Models)
+			if len(h.Models) > 0 {
+				hCopy.Models = make([]protocol.ModelInfo, len(h.Models))
+				for j, m := range h.Models {
+					mCopy := m
+					mCopy.Efforts = slices.Clone(m.Efforts)
+					hCopy.Models[j] = mCopy
+				}
+			}
 			cp.Harnesses[i] = hCopy
 		}
 	}
