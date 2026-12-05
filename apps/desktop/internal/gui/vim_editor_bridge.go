@@ -778,6 +778,7 @@ func (ctrl *vimEditorController) onComposerInsertInput(now time.Time, ev ui.Inpu
 				return true
 			}
 			app.cancelTimeoutTimer()
+			app.surfaceVimLastError()
 			switch act {
 			case vim.ActionModeNormal:
 				app.enterComposerNormal()
@@ -878,6 +879,7 @@ func (ctrl *vimEditorController) onComposerInsertInput(now time.Time, ev ui.Inpu
 			}
 			app.cancelTimeoutTimer()
 			if handled {
+				app.surfaceVimLastError()
 				switch act {
 				case vim.ActionModeNormal:
 					app.enterComposerNormal()
@@ -1069,6 +1071,7 @@ func (ctrl *vimEditorController) feedComposerModalChord(now time.Time, chord vim
 		app.forceWhichKey = false
 
 		if handled {
+			app.surfaceVimLastError()
 			if act == vim.ActionComposerSubmit || act == vim.ActionComposerQueue || act == vim.ActionComposerSteer {
 				app.syncComposerFromDraft()
 			}

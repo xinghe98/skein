@@ -570,6 +570,9 @@ func (app *App) BindWindow(win *mygo.Window) {
 			mygo.App.SetLocale(app.localeOverride)
 		}
 		win.SetTitle(app.msgs().AppTitle())
+		if app.toastText != "" && !app.headless {
+			app.scheduleToastAutoDismiss()
+		}
 	}
 }
 
@@ -830,7 +833,17 @@ func (app *App) showToast(msg string, isError bool) {
 	if app.headless || app.win == nil {
 		return
 	}
+	app.scheduleToastAutoDismiss()
+}
+
+func (app *App) scheduleToastAutoDismiss() {
+	if app.headless || app.win == nil {
+		return
+	}
 	app.toastMu.Lock()
+	if app.toastTimer != nil {
+		app.toastTimer.Stop()
+	}
 	app.toastTimer = time.AfterFunc(5*time.Second, func() {
 		app.toastMu.Lock()
 		app.toastTimer = nil
@@ -847,6 +860,15 @@ func (app *App) showToast(msg string, isError bool) {
 
 func (app *App) showToastError(msg string) {
 	app.showToast(msg, true)
+}
+
+func (app *App) surfaceVimLastError() {
+	if app.vim == nil {
+		return
+	}
+	if err := app.vim.LastError(); err != nil {
+		app.showToastError(err.Error())
+	}
 }
 
 func (app *App) stopPairCopyTimer() {
@@ -2791,6 +2813,7 @@ func (app *App) terminalOnKeyHook(mods ui.Modifiers, key ui.Key) bool {
 		if chord != "" {
 			act, ok := app.vim.Dispatch(now, chord)
 			if ok && act != "" {
+				app.surfaceVimLastError()
 				app.cancelPTYEscapeTimer()
 				return true
 			}
@@ -3762,8 +3785,11 @@ func (app *App) bindWindowShortcuts(c *ui.Context) {
 				app.composerCtrl.syncFromEditorInInsert()
 			}
 			act, handled := app.vim.Dispatch(app.clockNow(), chord)
-			if handled && (act == vim.ActionComposerSubmit || act == vim.ActionComposerQueue || act == vim.ActionComposerSteer) {
-				app.syncComposerFromDraft()
+			if handled {
+				app.surfaceVimLastError()
+				if act == vim.ActionComposerSubmit || act == vim.ActionComposerQueue || act == vim.ActionComposerSteer {
+					app.syncComposerFromDraft()
+				}
 			}
 		})
 	}
@@ -3983,6 +4009,7 @@ func (app *App) handleRootModalInput(now time.Time, ev ui.InputEvent) bool {
 				if prevPending != "" {
 					act, ok := app.vim.Dispatch(now, chord)
 					if ok && act != "" {
+						app.surfaceVimLastError()
 						app.cancelPTYEscapeTimer()
 						continue
 					}
@@ -4007,6 +4034,9 @@ func (app *App) handleRootModalInput(now time.Time, ev ui.InputEvent) bool {
 		if ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyEscape && ev.Mods == 0 {
 			app.dismissAllTransientOverlays(true)
 			_, handled := app.vim.Dispatch(now, "<Esc>")
+			if handled {
+				app.surfaceVimLastError()
+			}
 			return handled
 		}
 		return false
@@ -4059,6 +4089,7 @@ func (app *App) handleRootModalInput(now time.Time, ev ui.InputEvent) bool {
 			}
 			if ok {
 				handled = true
+				app.surfaceVimLastError()
 			}
 		}
 
@@ -4068,6 +4099,9 @@ func (app *App) handleRootModalInput(now time.Time, ev ui.InputEvent) bool {
 		wasPending := app.vim.PendingSeq() != "" || app.vim.PendingCount() > 0
 		if evKey, ok := app.buildVimKeyEventFromKeyDown(now, ev); ok {
 			_, handled = app.vim.DispatchEvent(now, evKey)
+			if handled {
+				app.surfaceVimLastError()
+			}
 			if handled && ev.Key == ui.KeySpace && ev.Mods == 0 {
 				app.dropNextSpaceText = true
 			}

@@ -15,14 +15,17 @@ Set `$SKEIN_HOME` to override the default configuration root (`~/.skein`):
 ├── config.toml          # Language, theme, preset, match_mode, submit_focus, IME policy, $EDITOR, layout, notifications, approvals, daemon/relay
 ├── keymap.toml          # Mode × Context bindings, remaps, pipelines, unbind masks, timeoutlen_ms, match_mode, which-key
 ├── hooks.toml           # Lifecycle EventBus triggers → sequential ActionRegistry pipelines
+├── init.lua             # Optional Lua plugin entrypoint (sandboxed gopher-lua VM)
 ├── daemon.json          # Local daemon endpoint & loopback token (0600 permissions)
+├── plugins/
+│   └── *.lua            # Auto-loaded Lua plugins & require()-able sub-modules
 └── themes/
     └── my-theme.toml    # Custom color themes appended alongside built-in palettes
 ```
 
 ### Live File Watcher & Atomic Snapshot Rollback
 
-When `skeindesktop` (`apps/desktop`) runs, `mygo.WatchFiles` monitors `$SKEIN_HOME` (`config.toml`, `keymap.toml`, `hooks.toml`, and `themes/`) with automatic debouncing:
+When `skein` (`apps/desktop`) runs, `mygo.WatchFiles` monitors `$SKEIN_HOME` (`config.toml`, `keymap.toml`, `hooks.toml`, `themes/*.toml`, `init.lua`, and `plugins/**/*.lua`) with automatic debouncing:
 
 1. **Valid edits apply live** without restarting the app or dropping active sessions, worktrees, or Ghostty PTY terminals.
 2. **Invalid edits never crash or corrupt state**: `internal/config`, `internal/vim`, and `internal/plugin` validate syntax (`BurntSushi/toml` / `gopher-lua`), unknown TOML keys (`ERR_CONFIG_UNKNOWN_KEY`), hex color strings, enums, remap cycles, and action identifiers against a candidate snapshot first. On any failure, the **previous valid snapshot remains active** and `skein` emits structured `Diagnostic` items (`File`, `Line`, `Column`, `Code`, `Message`).

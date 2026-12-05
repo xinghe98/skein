@@ -140,6 +140,7 @@ func (app *App) flushExpiredVimTimeout(now time.Time) {
 	if !fired {
 		return
 	}
+	app.surfaceVimLastError()
 	if insertLit != "" && app.composerCtrl != nil && app.vim.Context() == vim.CtxComposer && app.vim.Mode() == vim.ModeInsert {
 		app.composerCtrl.insertLiteral(insertLit)
 	}

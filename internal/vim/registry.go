@@ -848,6 +848,7 @@ func (e *Engine) FlushExpiredPending(now time.Time) (actionID string, insertLite
 		return act, "", true
 	}
 	if e.mode == ModeInsert {
+		e.lastErr = nil
 		lit := e.pendingInsertText
 		if lit == "" {
 			lit = e.pendingSeq
@@ -917,13 +918,15 @@ func (e *Engine) SetMatchMode(m MatchMode) {
 }
 
 // BindRule layers a programmatic BindingRule (action, pipeline, noremap/remap RHS,
-// or unbind) onto the active binding table.
+// or unbind) onto the custom/app rule layer while preserving pluginRules precedence
+// (preset -> customRules/app -> pluginRules).
 func (e *Engine) BindRule(rule BindingRule) {
-	if e.activeTable == nil {
-		e.activeTable = buildBindingTable(e.preset, e.leader, e.customRules, e.pluginRules)
-	}
 	item := bindingRuleWithMeta{rule: rule, source: SourceApp}
 	e.customRules = append(e.customRules, item)
+	if e.activeTable == nil || len(e.pluginRules) > 0 {
+		e.activeTable = buildBindingTable(e.preset, e.leader, e.customRules, e.pluginRules)
+		return
+	}
 	e.activeTable.apply(rule, e.leader, sourceMeta{}, SourceApp)
 }
 
@@ -1387,6 +1390,7 @@ func chordToInsertLiteral(normChord string) (string, bool) {
 // accumulating leading numeric counts in NORMAL/VISUAL/OP-PENDING and expanding
 // noremap/remap RHS or multi-step pipelines.
 func (e *Engine) Dispatch(now time.Time, chord KeyChord) (actionID string, handled bool) {
+	e.lastErr = nil
 	if chord == "" {
 		return "", false
 	}

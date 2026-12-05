@@ -729,7 +729,9 @@ func (app *App) executeCommandLine(raw string) {
 		case DiffOrderAlpha:
 			app.setDiffOrderPreference(DiffOrderAlpha)
 		default:
-			_ = app.vim.Registry().Execute(vim.ActionDiffToggleOrder, nil)
+			if err := app.vim.Registry().Execute(vim.ActionDiffToggleOrder, nil); err != nil {
+				app.showToastError(err.Error())
+			}
 		}
 		app.closeCommandBar()
 		return
@@ -741,7 +743,9 @@ func (app *App) executeCommandLine(raw string) {
 			}
 			app.setThemePreference(app.currentTheme().Name)
 		} else {
-			_ = app.vim.Registry().Execute(vim.ActionCycleTheme, nil)
+			if err := app.vim.Registry().Execute(vim.ActionCycleTheme, nil); err != nil {
+				app.showToastError(err.Error())
+			}
 		}
 		app.closeCommandBar()
 		return
@@ -749,7 +753,9 @@ func (app *App) executeCommandLine(raw string) {
 		if arg == "zh-CN" || arg == "en-US" || arg == "auto" {
 			app.setLanguagePreference(arg)
 		} else {
-			_ = app.vim.Registry().Execute(vim.ActionToggleLocale, nil)
+			if err := app.vim.Registry().Execute(vim.ActionToggleLocale, nil); err != nil {
+				app.showToastError(err.Error())
+			}
 		}
 		app.closeCommandBar()
 		return
@@ -759,7 +765,9 @@ func (app *App) executeCommandLine(raw string) {
 		} else if arg == string(vim.PresetQwertyHJKL) {
 			app.setPresetPreference(vim.PresetQwertyHJKL)
 		} else {
-			_ = app.vim.Registry().Execute(vim.ActionTogglePreset, nil)
+			if err := app.vim.Registry().Execute(vim.ActionTogglePreset, nil); err != nil {
+				app.showToastError(err.Error())
+			}
 		}
 		app.closeCommandBar()
 		return
@@ -767,7 +775,9 @@ func (app *App) executeCommandLine(raw string) {
 
 	if app.vim.Registry().Has(cmd) {
 		app.closeCommandBar()
-		_ = app.vim.Registry().Execute(cmd, nil)
+		if err := app.vim.Registry().Execute(cmd, nil); err != nil {
+			app.showToastError(err.Error())
+		}
 		return
 	}
 	app.commandErr = app.msgs().CommandUnknown(cmd)
@@ -1485,11 +1495,18 @@ func (app *App) renderActionToast(c *ui.Context, spec ThemeSpec) {
 		}
 		toastMaxW = min(float32(460), max(float32(220), availW))
 	}
+	toastTop := float32(54)
+	if app.showTabline && !app.settingsOpen {
+		toastTop += 32
+	}
+	if !app.diagDismissed && len(app.diagnostics) > 0 && !app.settingsOpen {
+		toastTop += 44
+	}
 	ui.Overlay(c, func() {
 		ui.Row(c.Key("action-toast")).
 			Role(ui.RoleAlert).
 			Absolute().
-			Top(54).
+			Top(toastTop).
 			Right(rightOffset).
 			MaxWidth(toastMaxW).
 			Padding(8, 12).

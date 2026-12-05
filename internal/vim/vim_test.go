@@ -2323,3 +2323,58 @@ action = "custom.sub_group"
 		}
 	}
 }
+
+func TestRegistryListActiveBindingsAndBindRulePluginPrecedence(t *testing.T) {
+	reg := vim.NewActionRegistry()
+	reg.Register("z.act", "Z action", func(map[string]string) error { return nil })
+	reg.Register("a.act", "A action", func(map[string]string) error { return nil })
+	reg.Register("fail.act", "Failing action", func(map[string]string) error { return errors.New("kaboom") })
+
+	specs := reg.List()
+	if len(specs) != 3 || specs[0].ID != "a.act" || specs[1].ID != "fail.act" || specs[2].ID != "z.act" {
+		t.Fatalf("unexpected sorted List(): %+v", specs)
+	}
+
+	eng := vim.NewEngine(reg)
+	now := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+
+	eng.SetPluginBindings([]vim.BindingRule{
+		{Mode: vim.ModeNormal, Context: vim.CtxGlobal, Sequence: "<Cmd-,>", ActionID: "z.act", Description: "Plugin override"},
+		{Mode: vim.ModeNormal, Context: vim.CtxGlobal, Sequence: "<Leader>f", ActionID: "fail.act", Description: "Fail"},
+	})
+	// Subsequent BindRule (such as desktop default shortcut re-injection during reload)
+	// must stay in the custom/app layer and MUST NOT overwrite pluginRules.
+	eng.BindRule(vim.BindingRule{
+		Mode:        vim.ModeNormal,
+		Context:     vim.CtxGlobal,
+		Sequence:    "<Cmd-,>",
+		ActionID:    "a.act",
+		Description: "Custom fallback",
+	})
+
+	if act, ok := eng.Dispatch(now, "<Cmd-,>"); !ok || act != "z.act" {
+		t.Fatalf("<Cmd-,> = (%q, %v), want plugin rule z.act to stay above BindRule", act, ok)
+	}
+
+	if got := eng.BindingsForAction("z.act"); len(got) != 1 || got[0] != "<Cmd-,>" {
+		t.Fatalf("BindingsForAction(z.act) = %v, want [<Cmd-,>]", got)
+	}
+	if got := eng.BindingsForAction("a.act"); len(got) != 0 {
+		t.Fatalf("expected overridden a.act to have no active binding, got %v", got)
+	}
+
+	// Failing action sets LastError(), pure prefix match clears LastError(), and succeeding dispatch clears LastError().
+	_, _ = eng.Dispatch(now, "<Space>")
+	if act, ok := eng.Dispatch(now, "f"); !ok || act != "fail.act" || eng.LastError() == nil || eng.LastError().Error() != "kaboom" {
+		t.Fatalf("expected fail.act error kaboom, got act=%q ok=%v err=%v", act, ok, eng.LastError())
+	}
+	if _, ok := eng.Dispatch(now, "<Space>"); !ok || eng.LastError() != nil {
+		t.Fatalf("expected LastError() cleared on prefix dispatch <Space>, got ok=%v err=%v", ok, eng.LastError())
+	}
+	if act, ok := eng.Dispatch(now, "f"); !ok || act != "fail.act" || eng.LastError() == nil {
+		t.Fatalf("expected fail.act error kaboom on second <Space>f, got act=%q ok=%v err=%v", act, ok, eng.LastError())
+	}
+	if _, ok := eng.Dispatch(now, "<Cmd-,>"); !ok || eng.LastError() != nil {
+		t.Fatalf("expected LastError() cleared after succeeding dispatch, got err=%v", eng.LastError())
+	}
+}

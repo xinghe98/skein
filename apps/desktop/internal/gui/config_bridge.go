@@ -18,7 +18,7 @@ import (
 )
 
 // DiagnosticItem unifies configuration diagnostics emitted by internal/config,
-// internal/vim, and themes/*.toml for the P1-3 Non-Modal Diagnostic Banner.
+// internal/vim, internal/plugin, and themes/*.toml for the P1-3 Non-Modal Diagnostic Banner.
 type DiagnosticItem struct {
 	File    string
 	Line    int
@@ -27,8 +27,20 @@ type DiagnosticItem struct {
 	Message string
 }
 
-// ReloadConfigs reloads ~/.skein/{config,keymap,hooks}.toml and themes/*.toml,
-// preserving the previous valid snapshots on failure and updating Diagnostics.
+type appConfigProvider struct {
+	app *App
+}
+
+func (p appConfigProvider) Current() *config.Snapshot {
+	if p.app == nil || p.app.configMgr == nil {
+		return nil
+	}
+	return p.app.configMgr.Current()
+}
+
+// ReloadConfigs reloads ~/.skein/{config,keymap,hooks}.toml, themes/*.toml, and
+// Lua plugins (init.lua + plugins/**/*.lua), preserving previous valid snapshots
+// on failure and updating Diagnostics.
 func (app *App) ReloadConfigs() {
 	app.configWriteMu.Lock()
 	defer app.configWriteMu.Unlock()
@@ -128,7 +140,7 @@ func (app *App) reloadConfigsLocked() {
 			app.pluginMgr = plugin.NewManager(plugin.Options{
 				HomeDir:           homeDir,
 				Engine:            app.vim,
-				ConfigProvider:    app.configMgr,
+				ConfigProvider:    appConfigProvider{app: app},
 				WorkspaceSnapshot: app.luaWorkspaceSnapshot,
 				OnNotify:          app.onLuaNotify,
 			})
@@ -776,14 +788,26 @@ func (app *App) luaWorkspaceSnapshot() map[string]any {
 }
 
 func (app *App) onLuaNotify(level, message string) {
-	isErr := strings.EqualFold(level, "error") || strings.EqualFold(level, "err")
-	if app.win != nil && !app.headless {
-		app.win.Update(func() {
-			app.showToast(message, isErr)
-		})
+	msg := strings.TrimSpace(message)
+	if msg == "" {
 		return
 	}
-	app.showToast(message, isErr)
+	isErr := false
+	switch strings.ToLower(strings.TrimSpace(level)) {
+	case "error", "err", "fatal":
+		isErr = true
+	case "warn", "warning":
+		msg = "⚠ " + msg
+	}
+	if app.win != nil && !app.headless {
+		app.win.Update(func() {
+			app.showToast(msg, isErr)
+		})
+		app.invalidateUI()
+		return
+	}
+	app.showToast(msg, isErr)
+	app.invalidateUI()
 }
 
 func (app *App) setIMEModePreference(mode string) {

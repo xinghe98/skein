@@ -101,10 +101,14 @@ func (app *App) collectPickerItems() []pickerItem {
 		})
 	}
 
-	// 3. Actions (dynamically enumerated from ActionRegistry + live Engine bindings)
+	// 3. Actions (dynamically enumerated from ActionRegistry + live Engine bindings,
+	//    excluding internal anonymous lua.keymap.* wrappers)
 	specs := app.vim.Registry().List()
 	actionItems := make([]pickerItem, 0, len(specs))
 	for _, spec := range specs {
+		if strings.HasPrefix(spec.ID, "lua.keymap.") {
+			continue
+		}
 		binds := app.vim.BindingsForAction(spec.ID)
 		actionItems = append(actionItems, pickerItem{
 			ID:         "action:" + spec.ID,
@@ -273,7 +277,9 @@ func (app *App) executePickerItem(it pickerItem) {
 		prevCtx := app.restoredOverlayContext()
 		app.returnToNormalFocus(prevCtx)
 		if it.ActionSpec.ID != "" {
-			_ = app.vim.Registry().Execute(it.ActionSpec.ID, nil)
+			if err := app.vim.Registry().Execute(it.ActionSpec.ID, nil); err != nil {
+				app.showToastError(err.Error())
+			}
 		}
 
 	case pickerCatHosts:
