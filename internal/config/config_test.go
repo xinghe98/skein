@@ -26,6 +26,7 @@ func TestDefaultsAndHotReloadRollbackWithDiagnostics(t *testing.T) {
 	snap0 := mgr.Current()
 	if snap0.Config.Language != "auto" ||
 		snap0.Config.Theme != "T3 Dark" ||
+		!snap0.Config.VimMode ||
 		snap0.Config.Preset != "qwerty-hjkl" ||
 		snap0.Config.MatchMode != "logical" ||
 		snap0.Config.SubmitFocus != "timeline" ||
@@ -51,6 +52,7 @@ func TestDefaultsAndHotReloadRollbackWithDiagnostics(t *testing.T) {
 	validTOML := `# skein user config
 language = "zh-CN"
 theme = "Everforest"
+vim_mode = false
 preset = "colemak-neui"
 ime_mode = "off_on_normal"
 editor = "nvim +{line} {file}"
@@ -79,7 +81,7 @@ binary = "/usr/local/bin/agy"
 	if err != nil || len(diags) != 0 {
 		t.Fatalf("Reload valid config failed: err=%v diags=%+v", err, diags)
 	}
-	if snap1.Config.Language != "zh-CN" || snap1.Config.Preset != "colemak-neui" || snap1.Config.Layout.Statusbar != "lualine" {
+	if snap1.Config.Language != "zh-CN" || snap1.Config.VimMode || snap1.Config.Preset != "colemak-neui" || snap1.Config.Layout.Statusbar != "lualine" {
 		t.Fatalf("unexpected reloaded config: %+v", snap1.Config)
 	}
 	if callbackCalls != 1 || len(callbackDiags) != 0 {

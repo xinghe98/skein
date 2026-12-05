@@ -25,7 +25,7 @@ func (app *App) clockNow() time.Time {
 func (app *App) renderRightPanel(c *ui.Context, spec ThemeSpec) {
 	m := app.msgs()
 	reg := app.vim.Registry()
-	diffFocused := app.vim.Mode() == vim.ModeNormal && app.vim.Context() == vim.CtxDiff
+	diffFocused := app.vimEnabled && app.vim.Mode() == vim.ModeNormal && app.vim.Context() == vim.CtxDiff
 
 	col := ui.Column(c.Key("right-panel")).
 		Fill().
@@ -992,7 +992,11 @@ func (app *App) renderTerminalDrawer(c *ui.Context, spec ThemeSpec) {
 					if ptyFocused {
 						titleTxt.TextColor(spec.StatusTerm)
 					}
-					ui.Text(c, m.TerminalHint()).FontSize(11).TextColor(t.TextMuted).Grow(1).SingleLine()
+					termHint := m.TerminalHint()
+					if !app.vimEnabled {
+						termHint = m.TerminalHintStandard()
+					}
+					ui.Text(c, termHint).FontSize(11).TextColor(t.TextMuted).Grow(1).SingleLine()
 					if app.term == nil {
 						if ui.Button(c.Key("btn-spawn-pty"), m.TerminalSpawnShell()).
 							Padding(2, 8).
@@ -1139,34 +1143,36 @@ func (app *App) renderStatusBar(c *ui.Context, spec ThemeSpec) {
 			BorderWidth(1, 0, 0, 0).
 			BorderColor(spec.Tokens.HairlineBorder).
 			Children(func() {
-				ui.Text(c.Key("vim-status-mode"), " "+string(mode)+" ").
-					FontSize(11).
-					Bold().
-					TextColor(pillInk).
-					Background(pillColor).
-					Padding(2, 7).
-					Radius(4).
-					Transition(transitionInteractiveColors()).
-					ContentTransition(contentTransitionText())
-				ui.Text(c, m.StatusBarLeft(ctxName)).
-					FontSize(11).
-					Bold().
-					SingleLine().
-					TruncateMiddle().
-					MinWidth(0).
-					TextColor(ctxFg).
-					Background(ctxBg).
-					Padding(2, 7).
-					Radius(4)
-				if pendingBadge != "" {
-					ui.Text(c, pendingBadge).
-						Key("vim-status-pending").
+				if app.vimEnabled {
+					ui.Text(c.Key("vim-status-mode"), " "+string(mode)+" ").
 						FontSize(11).
 						Bold().
-						TextColor(ContrastInk(spec.StatusCommand)).
-						Background(spec.StatusCommand).
+						TextColor(pillInk).
+						Background(pillColor).
+						Padding(2, 7).
+						Radius(4).
+						Transition(transitionInteractiveColors()).
+						ContentTransition(contentTransitionText())
+					ui.Text(c, m.StatusBarLeft(ctxName)).
+						FontSize(11).
+						Bold().
+						SingleLine().
+						TruncateMiddle().
+						MinWidth(0).
+						TextColor(ctxFg).
+						Background(ctxBg).
 						Padding(2, 7).
 						Radius(4)
+					if pendingBadge != "" {
+						ui.Text(c, pendingBadge).
+							Key("vim-status-pending").
+							FontSize(11).
+							Bold().
+							TextColor(ContrastInk(spec.StatusCommand)).
+							Background(spec.StatusCommand).
+							Padding(2, 7).
+							Radius(4)
+					}
 				}
 				if th != nil {
 					branch := th.SourceBranch()
@@ -1204,6 +1210,7 @@ func (app *App) renderStatusBar(c *ui.Context, spec ThemeSpec) {
 		return
 	}
 
+	th := app.activeThread()
 	ui.Row(c.Key("vim-status-bar")).
 		Height(22).
 		FillWidth().
@@ -1214,36 +1221,62 @@ func (app *App) renderStatusBar(c *ui.Context, spec ThemeSpec) {
 		BorderWidth(1, 0, 0, 0).
 		BorderColor(spec.Tokens.HairlineBorder).
 		Children(func() {
-			ui.Text(c.Key("vim-status-mode"), string(mode)).
-				FontSize(10).
-				Bold().
-				TextColor(pillInk).
-				Background(pillColor).
-				Padding(1, 6).
-				Radius(3).
-				Transition(transitionInteractiveColors()).
-				ContentTransition(contentTransitionText())
-			ctxLabel := ui.Text(c, m.StatusBarLeft(ctxName)).
-				FontSize(11).
-				SingleLine().
-				TruncateMiddle().
-				MinWidth(0).
-				Padding(1, 6).
-				Radius(3).
-				TextColor(ctxFg).
-				Background(ctxBg)
-			if isPrimaryBuf {
-				ctxLabel.Bold()
-			}
-			if pendingBadge != "" {
-				ui.Text(c, pendingBadge).
-					Key("vim-status-pending").
+			if app.vimEnabled {
+				ui.Text(c.Key("vim-status-mode"), string(mode)).
 					FontSize(10).
 					Bold().
-					TextColor(ContrastInk(spec.StatusCommand)).
-					Background(spec.StatusCommand).
+					TextColor(pillInk).
+					Background(pillColor).
 					Padding(1, 6).
-					Radius(4)
+					Radius(3).
+					Transition(transitionInteractiveColors()).
+					ContentTransition(contentTransitionText())
+				ctxLabel := ui.Text(c, m.StatusBarLeft(ctxName)).
+					FontSize(11).
+					SingleLine().
+					TruncateMiddle().
+					MinWidth(0).
+					Padding(1, 6).
+					Radius(3).
+					TextColor(ctxFg).
+					Background(ctxBg)
+				if isPrimaryBuf {
+					ctxLabel.Bold()
+				}
+				if pendingBadge != "" {
+					ui.Text(c, pendingBadge).
+						Key("vim-status-pending").
+						FontSize(10).
+						Bold().
+						TextColor(ContrastInk(spec.StatusCommand)).
+						Background(spec.StatusCommand).
+						Padding(1, 6).
+						Radius(4)
+				}
+			} else if th != nil {
+				branch := th.SourceBranch()
+				if branch != "" {
+					ui.Text(c, branch).
+						FontSize(11).
+						SingleLine().
+						TruncateMiddle().
+						MaxWidth(140).
+						Tooltip(branch).
+						TextColor(t.TextMuted).
+						Background(t.Surface).
+						Padding(1, 6).
+						Radius(3)
+				}
+				if th.Additions > 0 || th.Deletions > 0 {
+					ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, fmt.Sprintf("+%d", th.Additions)).
+							FontSize(11).
+							TextColor(spec.BadgeAddition)
+						ui.Text(c, fmt.Sprintf("-%d", th.Deletions)).
+							FontSize(11).
+							TextColor(spec.BadgeDeletion)
+					})
+				}
 			}
 			ui.Spacer(c)
 			if hs, ok := app.activeHostState(); ok {

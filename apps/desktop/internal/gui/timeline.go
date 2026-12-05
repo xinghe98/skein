@@ -29,7 +29,7 @@ func (app *App) renderChatHeader(c *ui.Context, spec ThemeSpec) {
 
 	borderW := float32(1)
 	borderCol := spec.Tokens.HairlineBorder
-	if !app.insetCards &&
+	if app.vimEnabled && !app.insetCards &&
 		(app.vim.Mode() == vim.ModeNormal || app.vim.Mode() == vim.ModeVisual || app.vim.Mode() == vim.ModeOpPending) &&
 		(app.vim.Context() == vim.CtxChat || app.vim.Context() == vim.CtxTimeline) {
 		borderW = BorderEmphasisWidth(spec.Dark, true)
@@ -633,16 +633,28 @@ func (app *App) renderChatPane(c *ui.Context, spec ThemeSpec) {
 							if defaultBr == "" {
 								defaultBr = "main"
 							}
-							ui.Text(c, m.TimelineDraftReadyHint(pg.Name, defaultBr, string(app.effectiveComposerHarness()), app.vim.InsertHintKey())).
+							draftHint := m.TimelineDraftReadyHint(pg.Name, defaultBr, string(app.effectiveComposerHarness()), app.vim.InsertHintKey())
+							if !app.vimEnabled {
+								draftHint = m.TimelineDraftReadyHintStandard(pg.Name, defaultBr, string(app.effectiveComposerHarness()))
+							}
+							ui.Text(c, draftHint).
 								TextColor(t.TextMuted).
 								Margin(ui.Auto)
 						} else {
-							ui.Text(c, m.TimelineEmptyHint(app.vim.InsertHintKey())).
+							emptyHint := m.TimelineEmptyHint(app.vim.InsertHintKey())
+							if !app.vimEnabled {
+								emptyHint = m.TimelineEmptyHintStandard()
+							}
+							ui.Text(c, emptyHint).
 								TextColor(t.TextMuted).
 								Margin(ui.Auto)
 						}
 					} else {
-						ui.Text(c, m.TimelineEmptyHint(app.vim.InsertHintKey())).
+						emptyHint := m.TimelineEmptyHint(app.vim.InsertHintKey())
+						if !app.vimEnabled {
+							emptyHint = m.TimelineEmptyHintStandard()
+						}
+						ui.Text(c, emptyHint).
 							TextColor(t.TextMuted).
 							Margin(ui.Auto)
 					}
@@ -827,14 +839,14 @@ func (app *App) renderTimelineMessage(c *ui.Context, spec ThemeSpec, th *threadI
 	t := c.Theme()
 	m := app.msgs()
 
-	isVisualCard := msgIdx == app.timelineVisualMsgIdx && app.timelineVisualCtrl != nil
-	isFocusedCard := isVisualCard ||
+	isVisualCard := app.vimEnabled && msgIdx == app.timelineVisualMsgIdx && app.timelineVisualCtrl != nil
+	isFocusedCard := app.vimEnabled && (isVisualCard ||
 		((app.vim.Mode() == vim.ModeNormal || app.vim.Mode() == vim.ModeVisual || app.vim.Mode() == vim.ModeOpPending) &&
 			(app.vim.Context() == vim.CtxTimeline || app.vim.Context() == vim.CtxChat) &&
-			msgIdx == app.focusedMsgIdx)
+			msgIdx == app.focusedMsgIdx))
 
 	hasFocusedCode := false
-	if app.focusedCodeMsgIdx == msgIdx && app.focusedCodeIdx >= 0 {
+	if app.vimEnabled && app.focusedCodeMsgIdx == msgIdx && app.focusedCodeIdx >= 0 {
 		blocks := extractFencedCodeBlocks(msg.Content)
 		hasFocusedCode = app.focusedCodeIdx < len(blocks)
 	}
@@ -1550,7 +1562,7 @@ func (app *App) renderApprovalBanner(c *ui.Context, spec ThemeSpec, th *threadIt
 
 	borderW := float32(1)
 	borderCol := boundaryCol.Alpha(0.55)
-	if app.vim.Context() == vim.CtxApproval {
+	if app.vimEnabled && app.vim.Context() == vim.CtxApproval {
 		borderW = 2
 		borderCol = boundaryCol
 	}
@@ -1598,13 +1610,15 @@ func (app *App) renderApprovalBanner(c *ui.Context, spec ThemeSpec, th *threadIt
 						TextColor(t.Text).
 						Grow(1)
 				})
-				ui.Text(c, m.ApprovalShortcutHint(app.vim.Leader())).
-					Key("approval-shortcut-hint").
-					FontSize(11).
-					SingleLine().
-					TruncateMiddle().
-					MinWidth(0).
-					TextColor(t.TextMuted)
+				if app.vimEnabled {
+					ui.Text(c, m.ApprovalShortcutHint(app.vim.Leader())).
+						Key("approval-shortcut-hint").
+						FontSize(11).
+						SingleLine().
+						TruncateMiddle().
+						MinWidth(0).
+						TextColor(t.TextMuted)
+				}
 				if syncing {
 					ui.Text(c, m.ApprovalSyncingLocked()).
 						Role(ui.RoleStatus).
@@ -1614,7 +1628,15 @@ func (app *App) renderApprovalBanner(c *ui.Context, spec ThemeSpec, th *threadIt
 				}
 			})
 			ui.Row(c).FillWidth().Gap(SpaceTight).Wrap().Justify(ui.End).AlignItems(ui.Center).Children(func() {
-				approveOnceBtn := ui.PrimaryButton(c.Key("btn-approve-once"), m.ApprovalApproveOnce()).
+				approveOnceLbl := m.ApprovalApproveOnce()
+				approveSessLbl := m.ApprovalApproveSession()
+				denyLbl := m.ApprovalDeny()
+				if !app.vimEnabled {
+					approveOnceLbl = m.ApprovalApproveOnceStandard()
+					approveSessLbl = m.ApprovalApproveSessionStandard()
+					denyLbl = m.ApprovalDenyStandard()
+				}
+				approveOnceBtn := ui.PrimaryButton(c.Key("btn-approve-once"), approveOnceLbl).
 					KeepFocus().
 					Disabled(disabled).
 					Padding(Space1, SpaceSnug)
@@ -1625,7 +1647,7 @@ func (app *App) renderApprovalBanner(c *ui.Context, spec ThemeSpec, th *threadIt
 					_ = reg.Execute(vim.ActionApprovalOnce, nil)
 				}
 
-				approveSessBtn := ui.Button(c.Key("btn-approve-session"), m.ApprovalApproveSession()).
+				approveSessBtn := ui.Button(c.Key("btn-approve-session"), approveSessLbl).
 					KeepFocus().
 					Disabled(disabled).
 					Padding(Space1, SpaceSnug)
@@ -1636,7 +1658,7 @@ func (app *App) renderApprovalBanner(c *ui.Context, spec ThemeSpec, th *threadIt
 					_ = reg.Execute(vim.ActionApprovalSession, nil)
 				}
 
-				denyBtn := ui.Button(c.Key("btn-approve-deny"), m.ApprovalDeny()).
+				denyBtn := ui.Button(c.Key("btn-approve-deny"), denyLbl).
 					KeepFocus().
 					Disabled(disabled).
 					Padding(Space1, SpaceSnug)
@@ -1674,7 +1696,7 @@ func (app *App) renderFloatingComposer(c *ui.Context, spec ThemeSpec, th *thread
 	isInsert := inComposer && mode == vim.ModeInsert
 
 	placeholder := m.ComposerPlaceholder()
-	if !isInsert {
+	if app.vimEnabled && !isInsert {
 		placeholder = m.ComposerPlaceholderNormal(
 			app.vim.InsertHintKey(),
 			app.vim.NavHintKeys(),
@@ -1741,18 +1763,22 @@ func (app *App) renderFloatingComposer(c *ui.Context, spec ThemeSpec, th *thread
 		Transition(transitionInteractiveColors())
 
 	if inComposer {
-		switch {
-		case mode == vim.ModeInsert:
-			card.Border(2, spec.StatusInsert)
-		case mode == vim.ModeVisual || ctrl.buf.Visual() != vim.VisualNone:
-			card.Border(2, spec.StatusVisual)
-		default:
-			card.Border(2, spec.FocusNormal)
+		if !app.vimEnabled {
+			card.Border(2, t.Accent)
+		} else {
+			switch {
+			case mode == vim.ModeInsert:
+				card.Border(2, spec.StatusInsert)
+			case mode == vim.ModeVisual || ctrl.buf.Visual() != vim.VisualNone:
+				card.Border(2, spec.StatusVisual)
+			default:
+				card.Border(2, spec.FocusNormal)
+			}
 		}
 	}
 
 	card.Children(func() {
-		if inComposer && !isInsert {
+		if app.vimEnabled && inComposer && !isInsert {
 			ui.Row(c.Key("composer-modal-bar")).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
 				var pillBg ui.Color
 				var hintText string
@@ -1805,7 +1831,7 @@ func (app *App) renderFloatingComposer(c *ui.Context, spec ThemeSpec, th *thread
 		editorEl := ctrl.buildView(c, "composer-input").
 			Height(editorH).
 			FillWidth()
-		if editorEl.PressedInside() && !inComposer {
+		if editorEl.PressedInside() && (!inComposer || (!app.vimEnabled && !isInsert)) {
 			app.enterComposerInsert("i")
 		}
 
@@ -1817,7 +1843,7 @@ func (app *App) renderFloatingComposer(c *ui.Context, spec ThemeSpec, th *thread
 			hasDraft := strings.TrimSpace(app.composerDraft) != ""
 
 			ui.Row(c).AlignItems(ui.Center).Gap(SpaceTight).Justify(ui.End).Wrap().MaxWidthPercent(100).Children(func() {
-				hideEnterHint := inComposer && (mode == vim.ModeVisual || mode == vim.ModeOpPending || ctrl.buf.Visual() != vim.VisualNone || ctrl.buf.PendingOp() != "")
+				hideEnterHint := app.vimEnabled && inComposer && (mode == vim.ModeVisual || mode == vim.ModeOpPending || ctrl.buf.Visual() != vim.VisualNone || ctrl.buf.PendingOp() != "")
 				if !hideEnterHint && (centerW == 0 || centerW >= 660) {
 					enterHint := m.ComposerEnterHintSend()
 					if running {
@@ -1829,7 +1855,7 @@ func (app *App) renderFloatingComposer(c *ui.Context, spec ThemeSpec, th *thread
 						TextColor(t.TextMuted)
 				}
 
-				if isInsert && app.vim.IsASCIIGuardActive() {
+				if app.vimEnabled && isInsert && app.vim.IsASCIIGuardActive() {
 					ui.Text(c, m.ImeCapsuleGuard()).
 						Key("ime-ascii-guard-pill").
 						Role(ui.RoleStatus).

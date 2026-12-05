@@ -727,6 +727,8 @@ func (app *App) localizedActionDesc(actionID, fallback string) string {
 		return m.ActionDescToggleLocale()
 	case vim.ActionTogglePreset:
 		return m.ActionDescTogglePreset()
+	case vim.ActionToggleVimMode:
+		return m.ActionToggleVimModeDesc()
 	case vim.ActionNewThread:
 		return m.ActionDescNewThread()
 	case actionRemoteHostsOpen:

@@ -279,6 +279,7 @@ type App struct {
 
 	// Modal & ActionRegistry engine (zero UI dependency) + Lua plugin manager
 	vim               *vim.Engine
+	vimEnabled        bool
 	pluginMgr         *plugin.Manager
 	uiServices        ui.Services
 	fallbackClipboard string
@@ -519,6 +520,7 @@ func New(opts Options) *App {
 		themeIdx:                   0,
 		localeOverride:             opts.InitialLocale,
 		vim:                        eng,
+		vimEnabled:                 true,
 		submitFocus:                "timeline",
 		prevPaneCtx:                vim.CtxTimeline,
 		prevCtxBeforeOvl:           vim.CtxTimeline,
@@ -700,7 +702,11 @@ func (app *App) focusPaneContext(ctx vim.Context) {
 	ctx = normalizeWorkspacePaneContext(ctx)
 	switch ctx {
 	case vim.CtxComposer:
-		app.focusComposerNormal()
+		if !app.vimEnabled {
+			app.enterComposerInsert("i")
+		} else {
+			app.focusComposerNormal()
+		}
 	case vim.CtxPTY:
 		app.toggleTerminal(true)
 	case vim.CtxSidebar:
@@ -717,7 +723,11 @@ func (app *App) focusPaneContext(ctx vim.Context) {
 func (app *App) returnToNormalFocus(ctx vim.Context) {
 	ctx = normalizeWorkspacePaneContext(ctx)
 	if ctx == vim.CtxComposer {
-		app.enterComposerNormal()
+		if !app.vimEnabled {
+			app.enterComposerInsert("i")
+		} else {
+			app.enterComposerNormal()
+		}
 		return
 	}
 	app.recordPaneTransition(ctx)
@@ -731,7 +741,7 @@ func (app *App) returnToNormalFocus(ctx vim.Context) {
 		app.timelineVisualMsgIdx = -1
 		app.timelineVisualCtrl = nil
 	}
-	if app.imeMode == "always_off" || (app.imeMode == "off_on_normal" && prevMode == vim.ModeInsert) {
+	if app.vimEnabled && (app.imeMode == "always_off" || (app.imeMode == "off_on_normal" && prevMode == vim.ModeInsert)) {
 		if targetID := app.vim.ActiveTarget(); targetID != "" {
 			app.vim.SetSessionIME(targetID, false)
 		}
@@ -739,6 +749,89 @@ func (app *App) returnToNormalFocus(ctx vim.Context) {
 	app.vim.SetMode(vim.ModeNormal)
 	app.vim.SetContext(ctx)
 	app.modalRootHandle.Focus()
+}
+
+func (app *App) returnFocusFromComposerPopover() {
+	if !app.vimEnabled && len(app.projects) > 0 {
+		app.enterComposerInsert("i")
+		return
+	}
+	app.returnToNormalFocus(vim.CtxChat)
+}
+
+func (app *App) applyVimMode(enabled bool) {
+	app.vimEnabled = enabled
+	app.composerPendingEntry = ""
+	inBlockingContext := app.settingsOpen || app.isStrictModalOpen() || app.pickerOpen || app.remoteModalOpen || app.accessPopoverOpen || app.wherePopoverOpen || app.modelPickerOpen || app.vim.Mode() == vim.ModeTerminal
+
+	if !enabled {
+		if app.vim != nil {
+			if app.flashActive {
+				_, _ = app.vim.HandleFlashKey("<Esc>")
+			}
+			app.vim.ClearPending()
+		}
+		app.cancelWhichKeyTimer()
+		app.cancelTimeoutTimer()
+		app.cancelPTYEscapeTimer()
+		app.forceWhichKey = false
+		app.flashActive = false
+		app.commandOpen = false
+		app.commandWasFocused = false
+		app.commandErr = ""
+		app.commandFocusPending = false
+		app.commandHistIdx = -1
+		app.commandCompOrigin = ""
+		app.commandCompIdx = -1
+
+		app.timelineVisualMsgIdx = -1
+		if app.timelineVisualCtrl != nil && app.timelineVisualCtrl.buf != nil {
+			app.timelineVisualCtrl.buf.CancelVisual()
+		}
+		app.timelineVisualCtrl = nil
+
+		if app.composerCtrl != nil {
+			if app.vim != nil && app.vim.Context() == vim.CtxComposer && app.vim.Mode() == vim.ModeInsert {
+				app.composerCtrl.syncFromEditorInInsert()
+			} else {
+				app.composerCtrl.syncExternalDraft()
+				if app.composerCtrl.buf != nil {
+					app.composerDraft = app.composerCtrl.buf.Text()
+					app.composerCtrl.lastSyncedDraft = app.composerDraft
+				}
+			}
+			app.composerCtrl.resetLocalPending()
+			if app.composerCtrl.buf != nil {
+				app.composerCtrl.buf.CancelVisual()
+			}
+			app.composerCtrl.state.CursorShape = editor.CursorBar
+			app.composerCtrl.state.NoInputMethod = false
+		}
+		app.resetComposerAutocompleteForContextSwitch()
+
+		if !inBlockingContext {
+			if len(app.projects) > 0 {
+				app.enterComposerInsert("i")
+			} else {
+				app.vim.SetMode(vim.ModeNormal)
+				app.vim.SetContext(vim.CtxTimeline)
+			}
+		}
+		return
+	}
+
+	if app.composerCtrl != nil {
+		app.composerCtrl.syncExternalDraft()
+		app.composerCtrl.syncFromEditorInInsert()
+	}
+	app.resetComposerAutocompleteForContextSwitch()
+	if !inBlockingContext {
+		if app.vim.Context() == vim.CtxComposer && strings.TrimSpace(app.composerDraft) != "" {
+			app.enterComposerInsert("i")
+		} else {
+			app.returnToNormalFocus(vim.CtxTimeline)
+		}
+	}
 }
 
 func (app *App) dismissAllTransientOverlays(keepSecurity bool) {
@@ -1102,6 +1195,9 @@ func (app *App) remoteHostCount() int {
 
 // Vim returns the underlying UI-independent modal engine.
 func (app *App) Vim() *vim.Engine { return app.vim }
+
+// VimEnabled reports whether Vim modal keybindings and modal editing are enabled.
+func (app *App) VimEnabled() bool { return app.vimEnabled }
 
 // CurrentThemeName returns the active theme display name.
 func (app *App) CurrentThemeName() string { return app.currentTheme().Name }
@@ -2215,6 +2311,10 @@ func (app *App) registerActions() {
 			app.timelineSearchMatchIdx = 0
 		}
 		app.dismissAllTransientOverlays(true)
+		if !app.vimEnabled && len(app.projects) > 0 {
+			app.enterComposerInsert("i")
+			return nil
+		}
 		app.returnToNormalFocus(ctx)
 		return nil
 	})
@@ -2819,6 +2919,17 @@ func (app *App) registerActions() {
 		return nil
 	})
 
+	reg.Register(vim.ActionToggleVimMode, "Toggle Vim modal mode", func(map[string]string) error {
+		next := !app.vimEnabled
+		app.setVimModePreference(next)
+		if next {
+			app.showToast(app.msgs().ToastVimModeEnabled(), false)
+		} else {
+			app.showToast(app.msgs().ToastVimModeDisabled(), false)
+		}
+		return nil
+	})
+
 	reg.Register(vim.ActionNewThread, "Create a new thread in active project", func(map[string]string) error {
 		app.createNewThread(app.activeProjectIndex())
 		return nil
@@ -3027,6 +3138,19 @@ func (app *App) schedulePTYPrefixPassthrough(expectedSeq string) {
 }
 
 func (app *App) terminalOnKeyHook(mods ui.Modifiers, key ui.Key) bool {
+	if !app.vimEnabled {
+		if app.term == nil && app.ptyRawSink != nil {
+			if key == ui.KeyEscape && mods == 0 {
+				app.sendPTYRawBytes([]byte{0x1b})
+				return true
+			}
+			if key == ui.KeyBackslash && mods == ui.Ctrl {
+				app.sendPTYRawBytes([]byte{0x1c})
+				return true
+			}
+		}
+		return false
+	}
 	now := app.clockNow()
 	if app.vim.Mode() != vim.ModeTerminal {
 		app.vim.SetMode(vim.ModeTerminal)
@@ -3531,14 +3655,16 @@ func (app *App) createNewThreadWithOptionsAndAttachments(
 	}
 	if trimmedPrompt != "" {
 		app.submitPromptTextWithAttachments(trimmedPrompt, attsCopy)
+	} else if !app.vimEnabled {
+		app.enterComposerInsert("i")
 	}
 }
 
 func (app *App) submitPrompt() {
-	if app.composerCtrl != nil && app.vim.Context() == vim.CtxComposer && app.vim.Mode() == vim.ModeInsert {
+	if app.composerCtrl != nil && (!app.vimEnabled || (app.vim.Context() == vim.CtxComposer && app.vim.Mode() == vim.ModeInsert)) {
 		app.composerCtrl.syncFromEditorInInsert()
 	}
-	wasInsert := app.vim.Context() == vim.CtxComposer && app.vim.Mode() == vim.ModeInsert
+	wasInsert := !app.vimEnabled || (app.vim.Context() == vim.CtxComposer && app.vim.Mode() == vim.ModeInsert)
 	th := app.activeThread()
 	if app.isActiveHostSyncing() {
 		app.showToastError(app.msgs().TooltipSyncingBlocked())
@@ -3573,7 +3699,13 @@ func (app *App) submitPrompt() {
 		projIdx := app.activeProjectIndex()
 		title := deriveSessionTitleFromPrompt(text, app.msgs().SidebarNewThread())
 		app.createNewThreadWithOptionsAndAttachments(projIdx, title, app.effectiveComposerHarness(), app.effectiveDraftAccessMode(), text, atts)
-		if app.submitFocus == "composer" && app.composerCtrl != nil {
+		if !app.vimEnabled {
+			if app.composerCtrl != nil {
+				app.composerCtrl.afterComposerSubmit(true)
+			} else {
+				app.enterComposerInsert("i")
+			}
+		} else if app.submitFocus == "composer" && app.composerCtrl != nil {
 			app.composerCtrl.afterComposerSubmit(wasInsert)
 		} else {
 			app.returnToNormalFocus(vim.CtxTimeline)
@@ -3585,7 +3717,13 @@ func (app *App) submitPrompt() {
 	app.composerDraft = ""
 	app.syncComposerFromDraft()
 	app.submitPromptTextWithAttachments(text, atts)
-	if app.submitFocus == "composer" && app.composerCtrl != nil {
+	if !app.vimEnabled {
+		if app.composerCtrl != nil {
+			app.composerCtrl.afterComposerSubmit(true)
+		} else {
+			app.enterComposerInsert("i")
+		}
+	} else if app.submitFocus == "composer" && app.composerCtrl != nil {
 		app.composerCtrl.afterComposerSubmit(wasInsert)
 	} else {
 		app.returnToNormalFocus(vim.CtxTimeline)
@@ -3597,7 +3735,7 @@ func (app *App) steerPrompt() {
 }
 
 func (app *App) queuePrompt() {
-	if app.composerCtrl != nil && app.vim.Context() == vim.CtxComposer && app.vim.Mode() == vim.ModeInsert {
+	if app.composerCtrl != nil && (!app.vimEnabled || (app.vim.Context() == vim.CtxComposer && app.vim.Mode() == vim.ModeInsert)) {
 		app.composerCtrl.syncFromEditorInInsert()
 	}
 	if app.isActiveHostSyncing() {
@@ -3893,6 +4031,7 @@ func (app *App) View(c *ui.Context) {
 
 	// Root modal surface: receives NORMAL-mode keys with TextCaret + InputMethod(false)
 	// so the OS disables CJK IME composition while delivering single-letter modal keys.
+	rootIME := !app.vimEnabled || app.vim.InputMethodEnabled()
 	root := ui.Column(c.Key("skein-root")).
 		Fill().
 		Focusable().
@@ -3900,7 +4039,7 @@ func (app *App) View(c *ui.Context) {
 		AutoFocus().
 		Bind(&app.modalRootHandle).
 		TextCaret(ui.Rect{X: 0, Y: 0, W: 1, H: 16}).
-		InputMethod(app.vim.InputMethodEnabled()).
+		InputMethod(rootIME).
 		Background(rootBg)
 
 	root.HandleInput(func(ev ui.InputEvent) bool {
@@ -3981,7 +4120,7 @@ func (app *App) View(c *ui.Context) {
 }
 
 func (app *App) renderWorkspaceArea(c *ui.Context, spec ThemeSpec) {
-	centerActive := app.vim.Mode() == vim.ModeNormal && (app.vim.Context() == vim.CtxChat || app.vim.Context() == vim.CtxTimeline)
+	centerActive := app.vimEnabled && app.vim.Mode() == vim.ModeNormal && (app.vim.Context() == vim.CtxChat || app.vim.Context() == vim.CtxTimeline)
 	centerBorderCol := spec.Tokens.HairlineBorder
 	if centerActive {
 		centerBorderCol = spec.Tokens.ActiveBorder
@@ -4076,8 +4215,16 @@ func (app *App) bindWindowShortcuts(c *ui.Context) {
 	if app.isStrictModalOpen() || app.pickerOpen || app.remoteModalOpen || app.accessPopoverOpen || app.wherePopoverOpen || app.modelPickerOpen || app.commandOpen || app.timelineSearchOpen {
 		return
 	}
+	if app.composerCtrl != nil && app.vim.Context() == vim.CtxComposer && (!app.vimEnabled || app.vim.Mode() == vim.ModeInsert) {
+		app.composerCtrl.syncFromEditorInInsert()
+		app.syncComposerAutocompleteState()
+	}
 	curMode := app.vim.Mode()
 	curCtx := app.vim.Context()
+	lookupMode := curMode
+	if !app.vimEnabled && curMode != vim.ModeTerminal && curMode != vim.ModeOverlay {
+		lookupMode = vim.ModeInsert
+	}
 
 	contextMatches := func(bindCtx vim.Context) bool {
 		if bindCtx == curCtx || bindCtx == vim.CtxGlobal {
@@ -4091,9 +4238,9 @@ func (app *App) bindWindowShortcuts(c *ui.Context) {
 
 	effective := app.vim.EffectiveBindings()
 	explicitCtrlSeqs := make(map[string]bool)
-	if runtime.GOOS != "darwin" {
+	if runtime.GOOS != "darwin" && app.vimEnabled {
 		for _, eb := range effective {
-			if eb.Mode != curMode || !contextMatches(eb.Context) {
+			if eb.Mode != lookupMode || !contextMatches(eb.Context) {
 				continue
 			}
 			if strings.HasPrefix(eb.Sequence, "<C-") {
@@ -4107,7 +4254,8 @@ func (app *App) bindWindowShortcuts(c *ui.Context) {
 		key  ui.Key
 	}
 	registered := make(map[shortcutSlot]bool)
-	registerSeq := func(seq string) {
+	registerSeq := func(eb vim.EffectiveBinding) {
+		seq := eb.Sequence
 		mods, key, ctrlEquiv, ok := uiKeyFromWindowChord(seq)
 		if !ok {
 			return
@@ -4121,7 +4269,7 @@ func (app *App) bindWindowShortcuts(c *ui.Context) {
 			if explicitCtrlSeqs[ctrlEquiv] {
 				return
 			}
-			if curMode == vim.ModeInsert {
+			if !app.vimEnabled || curMode == vim.ModeInsert {
 				switch ctrlEquiv {
 				case "<C-c>", "<C-v>", "<C-x>", "<C-a>", "<C-z>", "<C-y>", "<C-w>", "<C-u>":
 					return
@@ -4134,11 +4282,21 @@ func (app *App) bindWindowShortcuts(c *ui.Context) {
 		}
 		registered[slot] = true
 		chord := vim.KeyChord(seq)
+		actionID := eb.ActionID
+		actionArgs := eb.Args
 		c.OnWindowShortcut(mods, key, func() {
-			if app.composerCtrl != nil && app.vim.Context() == vim.CtxComposer && app.vim.Mode() == vim.ModeInsert {
+			if app.composerCtrl != nil && (!app.vimEnabled || (app.vim.Context() == vim.CtxComposer && app.vim.Mode() == vim.ModeInsert)) {
 				app.composerCtrl.syncFromEditorInInsert()
 			}
 			act, handled := app.vim.Dispatch(app.clockNow(), chord)
+			if !handled && !app.vimEnabled && actionID != "" {
+				if err := app.vim.Registry().Execute(actionID, actionArgs); err != nil {
+					app.showToastError(err.Error())
+				} else {
+					act = actionID
+					handled = true
+				}
+			}
 			if handled {
 				app.surfaceVimLastError()
 				if act == vim.ActionComposerSubmit || act == vim.ActionComposerQueue || act == vim.ActionComposerSteer {
@@ -4151,16 +4309,19 @@ func (app *App) bindWindowShortcuts(c *ui.Context) {
 	// Prefer context-specific bindings before global fallbacks.
 	for _, passGlobal := range []bool{false, true} {
 		for _, eb := range effective {
-			if eb.Mode != curMode || !contextMatches(eb.Context) {
+			if eb.Mode != lookupMode || !contextMatches(eb.Context) {
 				continue
 			}
 			if (eb.Context == vim.CtxGlobal) != passGlobal {
 				continue
 			}
+			if !app.vimEnabled && eb.ActionID == vim.ActionTogglePreset {
+				continue
+			}
 			if app.settingsOpen && eb.Sequence != "<Cmd-,>" && eb.Sequence != "<Cmd-o>" && eb.Context != vim.CtxOverlay {
 				continue
 			}
-			registerSeq(eb.Sequence)
+			registerSeq(eb)
 		}
 	}
 }
@@ -4212,16 +4373,16 @@ func (app *App) handleRootModalInput(now time.Time, ev ui.InputEvent) bool {
 				case ev.Key == ui.KeyUp && ev.Mods == 0:
 					app.scrollSettingsBy(-56)
 					return true
-				case ev.Key == ui.KeyPageDown || (ev.Key == ui.KeyD && ev.Mods&ui.Ctrl != 0):
+				case ev.Key == ui.KeyPageDown || (app.vimEnabled && ev.Key == ui.KeyD && ev.Mods&ui.Ctrl != 0):
 					app.scrollSettingsBy(220)
 					return true
-				case ev.Key == ui.KeyPageUp || (ev.Key == ui.KeyU && ev.Mods&ui.Ctrl != 0):
+				case ev.Key == ui.KeyPageUp || (app.vimEnabled && ev.Key == ui.KeyU && ev.Mods&ui.Ctrl != 0):
 					app.scrollSettingsBy(-220)
 					return true
 				}
 			}
 		}
-		if ev.Kind == ui.InputText && !app.nonModalTextFocused {
+		if app.vimEnabled && ev.Kind == ui.InputText && !app.nonModalTextFocused {
 			colemak := app.vim.Preset() == vim.PresetColemakNEUI
 			switch ev.Text {
 			case "[":
@@ -4336,6 +4497,13 @@ func (app *App) handleRootModalInput(now time.Time, ev ui.InputEvent) bool {
 			if ev.Text == "" {
 				return false
 			}
+			if !app.vimEnabled {
+				if app.term == nil && app.ptyRawSink != nil {
+					app.sendPTYRawBytes([]byte(ev.Text))
+					return true
+				}
+				return false
+			}
 			for _, r := range ev.Text {
 				prevPending := app.vim.PendingSeq()
 				chord := vim.KeyChord(r)
@@ -4392,7 +4560,12 @@ func (app *App) handleRootModalInput(now time.Time, ev ui.InputEvent) bool {
 					return true
 				}
 			}
+			wasComposerPopover := app.accessPopoverOpen || app.wherePopoverOpen || app.modelPickerOpen
 			app.dismissAllTransientOverlays(true)
+			if !app.vimEnabled && wasComposerPopover {
+				app.returnFocusFromComposerPopover()
+				return true
+			}
 			_, handled := app.vim.Dispatch(now, "<Esc>")
 			if handled {
 				app.surfaceVimLastError()
@@ -4406,6 +4579,50 @@ func (app *App) handleRootModalInput(now time.Time, ev ui.InputEvent) bool {
 		if app.titleEditActive && ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyEscape && ev.Mods == 0 {
 			app.returnToNormalFocus(vim.CtxSidebar)
 			return true
+		}
+		return false
+	}
+
+	if !app.vimEnabled {
+		if ev.Kind == ui.InputKeyDown && ev.Mods == 0 {
+			switch ev.Key {
+			case ui.KeyEscape:
+				if app.commitPopoverOpen || app.accessPopoverOpen || app.wherePopoverOpen || app.modelPickerOpen {
+					app.commitPopoverOpen = false
+					app.accessPopoverOpen = false
+					app.wherePopoverOpen = false
+					app.whereSubmenu = ""
+					app.whereBranchQuery = ""
+					app.whereProjectQuery = ""
+					app.whereSearchWasFocused = false
+					app.modelPickerOpen = false
+					app.modelPickerExpanded = false
+					app.modelPickerQuery = ""
+					app.modelPickerSearchWasFocused = false
+					if len(app.projects) > 0 {
+						app.enterComposerInsert("i")
+					}
+					return true
+				}
+				if app.timelineSearchConfirmed != "" {
+					app.timelineSearchConfirmed = ""
+					app.timelineSearchQuery = ""
+					app.timelineSearchMatchIdx = 0
+					return true
+				}
+			case ui.KeyDown:
+				app.timelineScrollBy(52)
+				return true
+			case ui.KeyUp:
+				app.timelineScrollBy(-52)
+				return true
+			case ui.KeyPageDown:
+				app.timelineScrollPage(0.9)
+				return true
+			case ui.KeyPageUp:
+				app.timelineScrollPage(-0.9)
+				return true
+			}
 		}
 		return false
 	}

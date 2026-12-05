@@ -638,5 +638,18 @@
   "autocompleteHintKeys": "↑↓ · Tab/↵ · Esc",
   "autocompleteBadgeSkill": "技能",
   "autocompleteBadgeAgent": "命令",
-  "autocompleteBadgeModified": "已修改"
+  "autocompleteBadgeModified": "已修改",
+  "settingsRowVimMode": "Vim 模式",
+  "settingsRowVimModeDesc": "启用 Vim 模态编辑、hjkl/Colemak 导航、Leader 组合键与 :命令栏；关闭后为常规桌面输入与交互模式。",
+  "settingsSecStandardShortcuts": "普通模式快捷键",
+  "settingsStandardModeSummary": "Vim 模态导航已关闭。输入框始终保持直接输入状态，支持常规复制/粘贴/撤销与系统输入法。全局快捷键（Ctrl/Cmd+P 速选器、Ctrl/Cmd+, 设置、Ctrl/Cmd+O 打开项目、Ctrl/Cmd+N 新建会话、Ctrl/Cmd+B 侧栏、Ctrl/Cmd+J 终端、Ctrl/Cmd+\\ 审查面板）继续可用。",
+  "actionToggleVimModeDesc": "切换 Vim 模态模式",
+  "toastVimModeEnabled": "已开启 Vim 模式。",
+  "toastVimModeDisabled": "已关闭 Vim 模式（当前为普通输入模式）。",
+  "timelineEmptyHintStandard": "新建会话或在下方输入提示词开始对话。",
+  "timelineDraftReadyHintStandard": "已在 {project}（{branch}）就绪 · 当前引擎 {harness}。在下方输入即可开始。",
+  "approvalApproveOnceStandard": "允许一次",
+  "approvalApproveSessionStandard": "本会话总是允许",
+  "approvalDenyStandard": "拒绝",
+  "terminalHintStandard": "点击外部或再次点击终端按钮以离开"
 }

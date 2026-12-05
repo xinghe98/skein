@@ -6577,3 +6577,137 @@ func AutocompleteBadgeModified() string { return In(i18n.Locale()).AutocompleteB
 func (msgs Messages) AutocompleteBadgeModified() string {
 	return Catalog.Format(msgs.locale, "autocompleteBadgeModified", nil)
 }
+
+// SettingsRowVimMode says "Vim Mode"
+// in the language the app shows.
+func SettingsRowVimMode() string { return In(i18n.Locale()).SettingsRowVimMode() }
+
+// SettingsRowVimMode says "Vim Mode"
+// in the language of msgs.
+func (msgs Messages) SettingsRowVimMode() string {
+	return Catalog.Format(msgs.locale, "settingsRowVimMode", nil)
+}
+
+// SettingsRowVimModeDesc says "Enable Vim modal editing, hjkl/Colemak navigation, Leader chords, and :command bar. Turn off for standard desktop input."
+// in the language the app shows.
+func SettingsRowVimModeDesc() string { return In(i18n.Locale()).SettingsRowVimModeDesc() }
+
+// SettingsRowVimModeDesc says "Enable Vim modal editing, hjkl/Colemak navigation, Leader chords, and :command bar. Turn off for standard desktop input."
+// in the language of msgs.
+func (msgs Messages) SettingsRowVimModeDesc() string {
+	return Catalog.Format(msgs.locale, "settingsRowVimModeDesc", nil)
+}
+
+// SettingsSecStandardShortcuts says "Standard Mode Shortcuts"
+// in the language the app shows.
+func SettingsSecStandardShortcuts() string { return In(i18n.Locale()).SettingsSecStandardShortcuts() }
+
+// SettingsSecStandardShortcuts says "Standard Mode Shortcuts"
+// in the language of msgs.
+func (msgs Messages) SettingsSecStandardShortcuts() string {
+	return Catalog.Format(msgs.locale, "settingsSecStandardShortcuts", nil)
+}
+
+// SettingsStandardModeSummary says "Vim modal navigation is off. The composer stays ready for direct typing, standard copy/paste/undo, and OS input metho…"
+// in the language the app shows.
+func SettingsStandardModeSummary() string { return In(i18n.Locale()).SettingsStandardModeSummary() }
+
+// SettingsStandardModeSummary says "Vim modal navigation is off. The composer stays ready for direct typing, standard copy/paste/undo, and OS input metho…"
+// in the language of msgs.
+func (msgs Messages) SettingsStandardModeSummary() string {
+	return Catalog.Format(msgs.locale, "settingsStandardModeSummary", nil)
+}
+
+// ActionToggleVimModeDesc says "Toggle Vim modal mode"
+// in the language the app shows.
+func ActionToggleVimModeDesc() string { return In(i18n.Locale()).ActionToggleVimModeDesc() }
+
+// ActionToggleVimModeDesc says "Toggle Vim modal mode"
+// in the language of msgs.
+func (msgs Messages) ActionToggleVimModeDesc() string {
+	return Catalog.Format(msgs.locale, "actionToggleVimModeDesc", nil)
+}
+
+// ToastVimModeEnabled says "Vim mode enabled."
+// in the language the app shows.
+func ToastVimModeEnabled() string { return In(i18n.Locale()).ToastVimModeEnabled() }
+
+// ToastVimModeEnabled says "Vim mode enabled."
+// in the language of msgs.
+func (msgs Messages) ToastVimModeEnabled() string {
+	return Catalog.Format(msgs.locale, "toastVimModeEnabled", nil)
+}
+
+// ToastVimModeDisabled says "Vim mode off — standard editing active."
+// in the language the app shows.
+func ToastVimModeDisabled() string { return In(i18n.Locale()).ToastVimModeDisabled() }
+
+// ToastVimModeDisabled says "Vim mode off — standard editing active."
+// in the language of msgs.
+func (msgs Messages) ToastVimModeDisabled() string {
+	return Catalog.Format(msgs.locale, "toastVimModeDisabled", nil)
+}
+
+// TimelineEmptyHintStandard says "Start a thread or type below to send a prompt."
+// in the language the app shows.
+func TimelineEmptyHintStandard() string { return In(i18n.Locale()).TimelineEmptyHintStandard() }
+
+// TimelineEmptyHintStandard says "Start a thread or type below to send a prompt."
+// in the language of msgs.
+func (msgs Messages) TimelineEmptyHintStandard() string {
+	return Catalog.Format(msgs.locale, "timelineEmptyHintStandard", nil)
+}
+
+// TimelineDraftReadyHintStandard says "Ready in {project} ({branch}) · Using {harness}. Type below to start."
+// in the language the app shows.
+func TimelineDraftReadyHintStandard(project string, branch string, harness string) string {
+	return In(i18n.Locale()).TimelineDraftReadyHintStandard(project, branch, harness)
+}
+
+// TimelineDraftReadyHintStandard says "Ready in {project} ({branch}) · Using {harness}. Type below to start."
+// in the language of msgs.
+func (msgs Messages) TimelineDraftReadyHintStandard(project string, branch string, harness string) string {
+	return Catalog.Format(msgs.locale, "timelineDraftReadyHintStandard", map[string]any{"project": project, "branch": branch, "harness": harness})
+}
+
+// ApprovalApproveOnceStandard says "Approve"
+// in the language the app shows.
+func ApprovalApproveOnceStandard() string { return In(i18n.Locale()).ApprovalApproveOnceStandard() }
+
+// ApprovalApproveOnceStandard says "Approve"
+// in the language of msgs.
+func (msgs Messages) ApprovalApproveOnceStandard() string {
+	return Catalog.Format(msgs.locale, "approvalApproveOnceStandard", nil)
+}
+
+// ApprovalApproveSessionStandard says "Always"
+// in the language the app shows.
+func ApprovalApproveSessionStandard() string {
+	return In(i18n.Locale()).ApprovalApproveSessionStandard()
+}
+
+// ApprovalApproveSessionStandard says "Always"
+// in the language of msgs.
+func (msgs Messages) ApprovalApproveSessionStandard() string {
+	return Catalog.Format(msgs.locale, "approvalApproveSessionStandard", nil)
+}
+
+// ApprovalDenyStandard says "Deny"
+// in the language the app shows.
+func ApprovalDenyStandard() string { return In(i18n.Locale()).ApprovalDenyStandard() }
+
+// ApprovalDenyStandard says "Deny"
+// in the language of msgs.
+func (msgs Messages) ApprovalDenyStandard() string {
+	return Catalog.Format(msgs.locale, "approvalDenyStandard", nil)
+}
+
+// TerminalHintStandard says "Click outside or toggle terminal button to leave"
+// in the language the app shows.
+func TerminalHintStandard() string { return In(i18n.Locale()).TerminalHintStandard() }
+
+// TerminalHintStandard says "Click outside or toggle terminal button to leave"
+// in the language of msgs.
+func (msgs Messages) TerminalHintStandard() string {
+	return Catalog.Format(msgs.locale, "terminalHintStandard", nil)
+}

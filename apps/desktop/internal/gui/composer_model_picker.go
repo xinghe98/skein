@@ -367,7 +367,7 @@ func (app *App) closeModelPicker() {
 	app.modelPickerQuery = ""
 	app.modelPickerSearchWasFocused = false
 	app.harnessSwitcherErr = ""
-	app.returnToNormalFocus(vim.CtxChat)
+	app.returnFocusFromComposerPopover()
 }
 
 func (app *App) selectActiveThreadModel(targetHarness protocol.HarnessKind, modelID, effort string) {
@@ -839,7 +839,7 @@ func (app *App) renderModelPickerChipAndPopover(c *ui.Context, spec ThemeSpec, t
 			app.modelPickerQuery = ""
 			app.modelPickerSearchWasFocused = false
 			app.harnessSwitcherErr = ""
-			app.returnToNormalFocus(vim.CtxChat)
+			app.returnFocusFromComposerPopover()
 		}
 	}
 }

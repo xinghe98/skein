@@ -72,7 +72,7 @@ func (app *App) closeAccessPopover() {
 		return
 	}
 	app.accessPopoverOpen = false
-	app.returnToNormalFocus(vim.CtxChat)
+	app.returnFocusFromComposerPopover()
 }
 
 func (app *App) applySessionAccessMode(th *threadItem, mode protocol.AccessMode) {
@@ -376,6 +376,6 @@ func (app *App) renderAccessChipAndPopover(c *ui.Context, spec ThemeSpec, th *th
 		pop.Transition(transitionPopover())
 	}
 	if pop.Dismissed() {
-		app.returnToNormalFocus(vim.CtxChat)
+		app.returnFocusFromComposerPopover()
 	}
 }

@@ -1211,5 +1211,25 @@
   "autocompleteHintKeys": "↑↓ · Tab/↵ · Esc",
   "autocompleteBadgeSkill": "skill",
   "autocompleteBadgeAgent": "cmd",
-  "autocompleteBadgeModified": "modified"
+  "autocompleteBadgeModified": "modified",
+  "settingsRowVimMode": "Vim Mode",
+  "settingsRowVimModeDesc": "Enable Vim modal editing, hjkl/Colemak navigation, Leader chords, and :command bar. Turn off for standard desktop input.",
+  "settingsSecStandardShortcuts": "Standard Mode Shortcuts",
+  "settingsStandardModeSummary": "Vim modal navigation is off. The composer stays ready for direct typing, standard copy/paste/undo, and OS input methods. Global shortcuts (Ctrl/Cmd+P Picker, Ctrl/Cmd+, Settings, Ctrl/Cmd+O Open Project, Ctrl/Cmd+N New Thread, Ctrl/Cmd+B Sidebar, Ctrl/Cmd+J Terminal, Ctrl/Cmd+\\ Review Panel) remain active.",
+  "actionToggleVimModeDesc": "Toggle Vim modal mode",
+  "toastVimModeEnabled": "Vim mode enabled.",
+  "toastVimModeDisabled": "Vim mode off — standard editing active.",
+  "timelineEmptyHintStandard": "Start a thread or type below to send a prompt.",
+  "timelineDraftReadyHintStandard": "Ready in {project} ({branch}) · Using {harness}. Type below to start.",
+  "@timelineDraftReadyHintStandard": {
+    "placeholders": {
+      "project": { "type": "String" },
+      "branch": { "type": "String" },
+      "harness": { "type": "String" }
+    }
+  },
+  "approvalApproveOnceStandard": "Approve",
+  "approvalApproveSessionStandard": "Always",
+  "approvalDenyStandard": "Deny",
+  "terminalHintStandard": "Click outside or toggle terminal button to leave"
 }

@@ -183,6 +183,7 @@ const (
 	ActionCycleTheme          = "app.cycle_theme"
 	ActionToggleLocale        = "app.toggle_locale"
 	ActionTogglePreset        = "app.toggle_preset"
+	ActionToggleVimMode       = "mode.toggle_vim"
 	ActionNewThread           = "thread.new"
 	ActionToggleIME           = "composer.toggle_ime"
 	ActionFlashStart          = "nav.flash"

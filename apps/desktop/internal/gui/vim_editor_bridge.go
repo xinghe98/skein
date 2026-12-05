@@ -251,6 +251,30 @@ func (ctrl *vimEditorController) syncBeforeComposerBuild(spec ThemeSpec, placeho
 	ctrl.syncExternalDraft()
 
 	inComposer := app.vim.Context() == vim.CtxComposer
+	if !app.vimEnabled {
+		ctrl.syncFromEditorInInsert()
+		app.vim.SetTokenPrefix("")
+		app.syncComposerAutocompleteState()
+		ctrl.state.Placeholder = placeholder
+		ctrl.state.Label = label
+		ctrl.state.NoInputMethod = false
+		cursorCol := spec.UI.Accent
+		if inComposer {
+			ctrl.state.CursorShape = editor.CursorBar
+		} else {
+			ctrl.state.CursorShape = editor.CursorNone
+		}
+		selCol := spec.UI.Selection
+		ctrl.state.Theme = &editor.Theme{
+			Background:        spec.ComposerBg,
+			Text:              spec.UI.Text,
+			Cursor:            cursorCol,
+			Selection:         selCol,
+			InactiveSelection: selCol.Alpha(0.55),
+		}
+		return
+	}
+
 	mode := app.vim.Mode()
 	if inComposer && mode == vim.ModeInsert {
 		ctrl.syncFromEditorInInsert()
@@ -678,6 +702,9 @@ func (ctrl *vimEditorController) feedReadOnlyChord(chord string) bool {
 
 func (ctrl *vimEditorController) onComposerInput(now time.Time, ev ui.InputEvent) bool {
 	app := ctrl.app
+	if !app.vimEnabled {
+		return ctrl.onComposerStandardInput(now, ev)
+	}
 
 	switch ev.Kind {
 	case ui.InputPointerDown:
@@ -744,6 +771,111 @@ func (ctrl *vimEditorController) onComposerInput(now time.Time, ev ui.InputEvent
 		return ctrl.onComposerInsertInput(now, ev)
 	}
 	return ctrl.onComposerModalInput(now, ev)
+}
+
+func (ctrl *vimEditorController) onComposerStandardInput(_ time.Time, ev ui.InputEvent) bool {
+	app := ctrl.app
+
+	switch ev.Kind {
+	case ui.InputPointerDown:
+		if ev.Button == 0 {
+			app.commitPopoverOpen = false
+			app.accessPopoverOpen = false
+			app.wherePopoverOpen = false
+			app.whereSubmenu = ""
+			app.whereBranchQuery = ""
+			app.whereProjectQuery = ""
+			app.whereSearchWasFocused = false
+			app.modelPickerOpen = false
+			app.modelPickerExpanded = false
+			app.modelPickerQuery = ""
+			app.modelPickerSearchWasFocused = false
+			if app.timelineSearchOpen {
+				app.timelineSearchOpen = false
+				app.timelineSearchFocusPending = false
+				app.timelineSearchWasFocused = false
+			}
+			app.vim.SetContext(vim.CtxComposer)
+			app.vim.SetMode(vim.ModeInsert)
+			ctrl.state.CursorShape = editor.CursorBar
+			ctrl.state.NoInputMethod = false
+		}
+		return false
+
+	case ui.InputPointerMove, ui.InputPointerUp, ui.InputScroll, ui.InputCommand:
+		return false
+
+	case ui.InputKeyDown:
+		if ev.Key != ui.KeyTab && (app.vim.Context() != vim.CtxComposer || app.vim.Mode() != vim.ModeInsert) {
+			app.vim.SetContext(vim.CtxComposer)
+			app.vim.SetMode(vim.ModeInsert)
+			ctrl.state.CursorShape = editor.CursorBar
+			ctrl.state.NoInputMethod = false
+		}
+		if app.vim.Context() == vim.CtxComposer && app.vim.Mode() == vim.ModeInsert {
+			ctrl.syncFromEditorInInsert()
+			app.syncComposerAutocompleteState()
+			if app.handleComposerAutocompleteKey(ev) {
+				return true
+			}
+		}
+		shift, ctrlMod, altMod, cmdMod := splitPlatformMods(ev.Mods)
+		hasPrimaryMod := cmdMod || ctrlMod
+		if ev.Key == ui.KeyEnter {
+			if (shift && hasPrimaryMod && !altMod) || (altMod && !shift && !hasPrimaryMod) {
+				ctrl.syncFromEditorInInsert()
+				app.queuePrompt()
+				return true
+			}
+			if hasPrimaryMod && !shift && !altMod {
+				ctrl.syncFromEditorInInsert()
+				app.steerPrompt()
+				return true
+			}
+			if shift && !hasPrimaryMod && !altMod {
+				app.insertComposerNewline()
+				return true
+			}
+			if !shift && !hasPrimaryMod && !altMod {
+				ctrl.syncFromEditorInInsert()
+				app.submitPrompt()
+				return true
+			}
+		}
+		if ev.Key == ui.KeyEscape && ev.Mods == 0 {
+			if app.commitPopoverOpen || app.accessPopoverOpen || app.wherePopoverOpen || app.modelPickerOpen {
+				app.commitPopoverOpen = false
+				app.accessPopoverOpen = false
+				app.wherePopoverOpen = false
+				app.whereSubmenu = ""
+				app.whereBranchQuery = ""
+				app.whereProjectQuery = ""
+				app.whereSearchWasFocused = false
+				app.modelPickerOpen = false
+				app.modelPickerExpanded = false
+				app.modelPickerQuery = ""
+				app.modelPickerSearchWasFocused = false
+				return true
+			}
+			if sel := ctrl.state.Selection(); sel.Anchor != sel.Head {
+				ctrl.state.Select(sel.Head, sel.Head)
+				return true
+			}
+			return true
+		}
+		return false
+
+	case ui.InputText:
+		if app.vim.Context() != vim.CtxComposer || app.vim.Mode() != vim.ModeInsert {
+			app.vim.SetContext(vim.CtxComposer)
+			app.vim.SetMode(vim.ModeInsert)
+			ctrl.state.CursorShape = editor.CursorBar
+			ctrl.state.NoInputMethod = false
+		}
+		return false
+	}
+
+	return false
 }
 
 func (ctrl *vimEditorController) onComposerInsertInput(now time.Time, ev ui.InputEvent) bool {
@@ -1144,6 +1276,15 @@ func (ctrl *vimEditorController) applyBufferKeyInComposer(chord string) {
 func (ctrl *vimEditorController) afterComposerSubmit(wasInsert bool) {
 	app := ctrl.app
 	if app == nil {
+		return
+	}
+	if !app.vimEnabled {
+		app.vim.SetContext(vim.CtxComposer)
+		app.vim.SetMode(vim.ModeInsert)
+		app.vim.SetTokenPrefix("")
+		ctrl.state.CursorShape = editor.CursorBar
+		ctrl.state.NoInputMethod = false
+		ctrl.Focus()
 		return
 	}
 	if app.submitFocus == "composer" {

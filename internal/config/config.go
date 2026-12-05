@@ -42,6 +42,7 @@ type Diagnostic struct {
 type AppConfig struct {
 	Language       string                   `toml:"language" json:"language"`
 	Theme          string                   `toml:"theme" json:"theme"`
+	VimMode        bool                     `toml:"vim_mode" json:"vim_mode"`
 	Preset         string                   `toml:"preset" json:"preset"`
 	MatchMode      string                   `toml:"match_mode" json:"match_mode"`
 	SubmitFocus    string                   `toml:"submit_focus" json:"submit_focus"`
@@ -105,6 +106,7 @@ func DefaultConfig() AppConfig {
 	return AppConfig{
 		Language:       "auto",
 		Theme:          "T3 Dark",
+		VimMode:        true,
 		Preset:         "qwerty-hjkl",
 		MatchMode:      "logical",
 		SubmitFocus:    "timeline",
@@ -226,6 +228,9 @@ language = "auto"
 
 # 主题名称 / Theme name: "T3 Dark" | "Everforest" | "Gruvbox" | "T3 Light" | "Zeron Dark" | "Zeron Light" or custom themes/*.toml
 theme = "T3 Dark"
+
+# Vim 模式开关 / Enable Vim modal editing & navigation: true (Vim) | false (Standard)
+vim_mode = true
 
 # 键位预设 / Keymap preset: "qwerty-hjkl" | "colemak-neui"
 preset = "qwerty-hjkl"

@@ -105,7 +105,7 @@ func (app *App) renderDiagnosticBanner(c *ui.Context, spec ThemeSpec) {
 // -----------------------------------------------------------------------------
 
 func (app *App) isFlashActive() bool {
-	return app.flashActive && app.vim.Mode() == vim.ModeOverlay
+	return app.vimEnabled && app.flashActive && app.vim.Mode() == vim.ModeOverlay
 }
 
 func flashPlainMarkdown(s string) string {
@@ -148,6 +148,9 @@ func (app *App) restoredOverlayContext() vim.Context {
 }
 
 func (app *App) startFlashMode() {
+	if !app.vimEnabled {
+		return
+	}
 	app.capturePrevOverlayContext()
 	app.dismissAllTransientOverlays(true)
 	sources := app.collectFlashSources()
@@ -370,7 +373,7 @@ func (app *App) renderFlashHighlightedRich(c *ui.Context, spec ThemeSpec, source
 }
 
 func (app *App) renderFlashStatusOverlay(c *ui.Context, spec ThemeSpec) {
-	if !app.isFlashActive() {
+	if !app.vimEnabled || !app.isFlashActive() {
 		return
 	}
 	t := c.Theme()
@@ -451,6 +454,9 @@ func (app *App) cancelWhichKeyTimer() {
 }
 
 func (app *App) renderWhichKeyOverlay(c *ui.Context, spec ThemeSpec) {
+	if !app.vimEnabled {
+		return
+	}
 	if app.pickerOpen || app.remoteModalOpen || app.projectModalOpen || app.accessPopoverOpen || app.wherePopoverOpen || app.modelPickerOpen || app.settingsOpen || app.securityAlert != nil || app.commandOpen || app.isFlashActive() {
 		return
 	}
@@ -529,6 +535,9 @@ func (app *App) renderWhichKeyOverlay(c *ui.Context, spec ThemeSpec) {
 // -----------------------------------------------------------------------------
 
 func (app *App) openCommandBar() {
+	if !app.vimEnabled {
+		return
+	}
 	app.capturePrevOverlayContext()
 	app.dismissAllTransientOverlays(true)
 	app.commandOpen = true
@@ -587,6 +596,8 @@ func (app *App) commandCompletionCandidates(seed string) []string {
 			argCands = []string{"en-US", "zh-CN", "auto"}
 		case "preset":
 			argCands = []string{string(vim.PresetQwertyHJKL), string(vim.PresetColemakNEUI)}
+		case "vim":
+			argCands = []string{"on", "off", "toggle"}
 		}
 		var matches []string
 		for _, c := range argCands {
@@ -607,6 +618,7 @@ func (app *App) commandCompletionCandidates(seed string) []string {
 		"theme",
 		"locale",
 		"preset",
+		"vim",
 		"q",
 	}
 
@@ -766,6 +778,34 @@ func (app *App) executeCommandLine(raw string) {
 		}
 		app.closeCommandBar()
 		return
+	case "vim":
+		prevCtx := app.restoredOverlayContext()
+		wasEnabled := app.vimEnabled
+		var next bool
+		switch strings.ToLower(strings.TrimSpace(arg)) {
+		case "on", "true":
+			next = true
+		case "off", "false":
+			next = false
+		default:
+			next = !app.vimEnabled
+		}
+		app.commandOpen = false
+		app.commandWasFocused = false
+		app.commandErr = ""
+		app.commandHistIdx = -1
+		app.commandCompOrigin = ""
+		app.commandCompIdx = -1
+		app.setVimModePreference(next)
+		if next && wasEnabled {
+			app.returnToNormalFocus(prevCtx)
+		}
+		if next {
+			app.showToast(app.msgs().ToastVimModeEnabled(), false)
+		} else {
+			app.showToast(app.msgs().ToastVimModeDisabled(), false)
+		}
+		return
 	}
 
 	if app.vim.Registry().Has(cmd) {
@@ -779,7 +819,7 @@ func (app *App) executeCommandLine(raw string) {
 }
 
 func (app *App) renderCommandBar(c *ui.Context, spec ThemeSpec) {
-	if !app.commandOpen {
+	if !app.vimEnabled || !app.commandOpen {
 		return
 	}
 	m := app.msgs()

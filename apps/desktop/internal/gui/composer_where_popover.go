@@ -74,7 +74,7 @@ func (app *App) closeWherePopover() {
 	app.whereProjectQuery = ""
 	app.whereSearchWasFocused = false
 	app.worktreeSwitcherErr = ""
-	app.returnToNormalFocus(vim.CtxChat)
+	app.returnFocusFromComposerPopover()
 }
 
 func (app *App) refreshProjectBranchesAsync(hostID, projectID string) {
@@ -447,7 +447,7 @@ func (app *App) renderWhereChipAndPopover(c *ui.Context, spec ThemeSpec, th *thr
 			app.whereProjectQuery = ""
 			app.whereSearchWasFocused = false
 			app.worktreeSwitcherErr = ""
-			app.returnToNormalFocus(vim.CtxChat)
+			app.returnFocusFromComposerPopover()
 		}
 	}
 }

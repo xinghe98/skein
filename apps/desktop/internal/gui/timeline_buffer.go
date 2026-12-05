@@ -17,6 +17,45 @@ func (app *App) ensureComposerController() *vimEditorController {
 }
 
 func (app *App) enterComposerInsert(entryKind string) {
+	if !app.vimEnabled {
+		if app.timelineVisualMsgIdx >= 0 {
+			app.timelineVisualMsgIdx = -1
+			app.timelineVisualCtrl = nil
+		}
+		if app.timelineSearchOpen {
+			app.timelineSearchOpen = false
+			app.timelineSearchFocusPending = false
+			app.timelineSearchWasFocused = false
+		}
+		app.dismissAllTransientOverlays(true)
+
+		targetID := "composer"
+		if th := app.activeThread(); th != nil {
+			targetID = th.ID
+		}
+		app.vim.SetActiveTarget(targetID)
+
+		ctrl := app.ensureComposerController()
+		ctrl.syncExternalDraft()
+		ctrl.syncFromEditorInInsert()
+		ctrl.resetLocalPending()
+		ctrl.buf.CancelVisual()
+
+		app.composerDraft = ctrl.buf.Text()
+		ctrl.lastSyncedDraft = app.composerDraft
+
+		app.recordPaneTransition(vim.CtxComposer)
+		app.vim.SetContext(vim.CtxComposer)
+		app.vim.SetMode(vim.ModeInsert)
+		app.vim.SetTokenPrefix("")
+
+		ctrl.syncVimToEditorState()
+		ctrl.state.CursorShape = editor.CursorBar
+		ctrl.state.NoInputMethod = false
+		ctrl.Focus()
+		return
+	}
+
 	if entryKind == "" {
 		entryKind = "i"
 	}
@@ -68,6 +107,10 @@ func (app *App) enterComposerInsert(entryKind string) {
 }
 
 func (app *App) enterComposerNormal() {
+	if !app.vimEnabled {
+		app.enterComposerInsert("i")
+		return
+	}
 	ctrl := app.ensureComposerController()
 	ctrl.syncFromEditorInInsert()
 	ctrl.buf.ExitInsert()
@@ -93,6 +136,10 @@ func (app *App) enterComposerNormal() {
 }
 
 func (app *App) focusComposerNormal() {
+	if !app.vimEnabled {
+		app.enterComposerInsert("i")
+		return
+	}
 	if app.timelineVisualMsgIdx >= 0 {
 		app.timelineVisualMsgIdx = -1
 		app.timelineVisualCtrl = nil
@@ -472,6 +519,9 @@ func (app *App) timelineYankCodeBlock() {
 }
 
 func (app *App) timelineStartVisual(linewise bool) {
+	if !app.vimEnabled {
+		return
+	}
 	th := app.activeThread()
 	if th == nil || len(th.Messages) == 0 {
 		return

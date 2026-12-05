@@ -360,7 +360,7 @@ func (app *App) drainPendingAsyncState() {
 			app.modelPickerExpanded = false
 			app.modelPickerQuery = ""
 			app.modelPickerSearchWasFocused = false
-			app.returnToNormalFocus(vim.CtxChat)
+			app.returnFocusFromComposerPopover()
 		}
 	}
 	if harnessErr != "" {
@@ -380,7 +380,7 @@ func (app *App) drainPendingAsyncState() {
 		if app.wherePopoverOpen {
 			app.wherePopoverOpen = false
 			app.whereSearchWasFocused = false
-			app.returnToNormalFocus(vim.CtxChat)
+			app.returnFocusFromComposerPopover()
 		}
 	}
 	if worktreeErr != "" {

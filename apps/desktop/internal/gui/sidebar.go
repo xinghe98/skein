@@ -17,7 +17,7 @@ func (app *App) renderSidebar(c *ui.Context, spec ThemeSpec) {
 	winW, _ := c.Size()
 	effSide := app.effectiveSidebarWidth(winW)
 	compactHeader := effSide > 0 && effSide < 220
-	sidebarFocused := app.vim.Mode() == vim.ModeNormal && app.vim.Context() == vim.CtxSidebar
+	sidebarFocused := app.vimEnabled && app.vim.Mode() == vim.ModeNormal && app.vim.Context() == vim.CtxSidebar
 
 	col := ui.Column(c.Key("sidebar")).
 		Fill().
@@ -116,6 +116,12 @@ func (app *App) renderSidebar(c *ui.Context, spec ThemeSpec) {
 					FillWidth().
 					OnTextKey(func(k ui.TextKey) bool {
 						if k.Key == ui.KeyEscape && k.Mods == 0 {
+							if !app.vimEnabled && (strings.TrimSpace(app.sidebarQuery) != "" || strings.TrimSpace(k.Text()) != "") {
+								app.sidebarQuery = ""
+								k.SetText("")
+								app.rebuildFlatThreads()
+								return true
+							}
 							app.returnToNormalFocus(vim.CtxSidebar)
 							return true
 						}
@@ -866,7 +872,7 @@ func (app *App) renderProjectGroup(c *ui.Context, spec ThemeSpec, projIdx int, p
 						Transition(transitionInteractiveColors())
 
 					if isSelected {
-						sidebarFocused := app.vim.Mode() == vim.ModeNormal && app.vim.Context() == vim.CtxSidebar
+						sidebarFocused := app.vimEnabled && app.vim.Mode() == vim.ModeNormal && app.vim.Context() == vim.CtxSidebar
 						if sidebarFocused {
 							row.Background(t.SurfaceHover).Border(1, t.Accent)
 						} else {
@@ -980,7 +986,7 @@ func (app *App) renderSidebarThreadRow(c *ui.Context, spec ThemeSpec, th *thread
 		Transition(transitionInteractiveColors())
 
 	if isSelected {
-		sidebarFocused := app.vim.Mode() == vim.ModeNormal && app.vim.Context() == vim.CtxSidebar
+		sidebarFocused := app.vimEnabled && app.vim.Mode() == vim.ModeNormal && app.vim.Context() == vim.CtxSidebar
 		if sidebarFocused {
 			row.Background(t.SurfaceHover).Border(1, t.Accent)
 		} else {

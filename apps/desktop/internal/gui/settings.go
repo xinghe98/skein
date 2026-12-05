@@ -76,6 +76,14 @@ func (app *App) closeSettings() {
 	app.settingsOpen = false
 	app.settingsQuery = ""
 	app.stopPairingTicker()
+	if !app.vimEnabled {
+		if len(app.projects) > 0 {
+			app.enterComposerInsert("i")
+		} else {
+			app.returnToNormalFocus(vim.CtxTimeline)
+		}
+		return
+	}
 	ctx := vim.CtxTimeline
 	switch app.prevCtxBeforeSettings {
 	case vim.CtxSidebar, vim.CtxDiff, vim.CtxTimeline, vim.CtxChat, vim.CtxApproval:
@@ -584,6 +592,12 @@ func (app *App) settingsSearchCatalog() []settingsSearchEntry {
 			Render:   app.renderSettingRowDiffOrder,
 		},
 		{
+			ID:       "vim-mode",
+			Page:     m.SettingsPageShortcuts(),
+			Keywords: m.SettingsPageShortcuts() + " " + m.SettingsRowVimMode() + " " + m.SettingsRowVimModeDesc() + " vim modal mode normal insert hjkl colemak standard keyboard 模态 普通 模式 开关",
+			Render:   app.renderSettingRowVimMode,
+		},
+		{
 			ID:       "preset",
 			Page:     m.SettingsPageShortcuts(),
 			Keywords: m.SettingsPageShortcuts() + " " + m.SettingsRowPreset() + " " + m.SettingsRowPresetDesc() + " preset qwerty colemak hjkl neui keymap 键位 快捷键",
@@ -736,6 +750,8 @@ func (app *App) renderSettingsGeneralPage(c *ui.Context, spec ThemeSpec) {
 			app.renderSettingRowDefaultHarness(c, spec)
 			renderSettingsRule(c)
 			app.renderSettingRowDefaultEnvMode(c, spec)
+			renderSettingsRule(c)
+			app.renderSettingRowVimMode(c, spec)
 		})
 	})
 
@@ -1089,28 +1105,55 @@ func (app *App) renderSettingRowDiffOrder(c *ui.Context, _ ThemeSpec) {
 // -----------------------------------------------------------------------------
 
 func (app *App) renderSettingsShortcutsPage(c *ui.Context, spec ThemeSpec) {
+	t := c.Theme()
 	m := app.msgs()
 	renderSettingsPageHeader(c, m.SettingsPageShortcuts(), m.SettingsPageShortcutsDesc(), nil)
 
 	renderSettingsSection(c, "keymap", m.SettingsSecKeymap(), "", func() {
 		renderSettingsGroup(c, "keymap", func() {
-			app.renderSettingRowPreset(c, spec)
+			app.renderSettingRowVimMode(c, spec)
 			renderSettingsRule(c)
-			app.renderSettingRowMatchMode(c, spec)
-			renderSettingsRule(c)
-			renderSettingsRow(c, "submit-key", m.SettingsRowSubmitKey(), m.SettingsRowSubmitKeyDesc(), func() {
-				ui.Text(c, m.SettingsSubmitKeyValue()).FontSize(12).TextColor(c.Theme().TextMuted)
-			})
-			renderSettingsRule(c)
-			app.renderSettingRowSubmitFocus(c, spec)
+			if app.vimEnabled {
+				app.renderSettingRowPreset(c, spec)
+				renderSettingsRule(c)
+				app.renderSettingRowMatchMode(c, spec)
+				renderSettingsRule(c)
+				renderSettingsRow(c, "submit-key", m.SettingsRowSubmitKey(), m.SettingsRowSubmitKeyDesc(), func() {
+					ui.Text(c, m.SettingsSubmitKeyValue()).FontSize(12).TextColor(t.TextMuted)
+				})
+				renderSettingsRule(c)
+				app.renderSettingRowSubmitFocus(c, spec)
+			} else {
+				renderSettingsRow(c, "submit-key", m.SettingsRowSubmitKey(), m.SettingsRowSubmitKeyDesc(), func() {
+					ui.Text(c, m.SettingsSubmitKeyValue()).FontSize(12).TextColor(t.TextMuted)
+				})
+			}
 		})
 	})
 
-	renderSettingsSection(c, "ime", m.SettingsSecIME(), "", func() {
-		renderSettingsGroup(c, "ime", func() {
-			app.renderSettingRowIMEMode(c, spec)
+	if !app.vimEnabled {
+		renderSettingsSection(c, "standard-shortcuts", m.SettingsSecStandardShortcuts(), "", func() {
+			renderSettingsGroup(c, "standard-shortcuts", func() {
+				ui.Column(c.Key("settings-standard-shortcuts-body")).
+					FillWidth().
+					Padding(14, 16).
+					Transition(transitionDisclosureBody()).
+					Children(func() {
+						ui.Text(c, m.SettingsStandardModeSummary()).
+							FontSize(12).
+							TextColor(t.TextMuted)
+					})
+			})
 		})
-	})
+	}
+
+	if app.vimEnabled {
+		renderSettingsSection(c, "ime", m.SettingsSecIME(), "", func() {
+			renderSettingsGroup(c, "ime", func() {
+				app.renderSettingRowIMEMode(c, spec)
+			})
+		})
+	}
 
 	renderSettingsSection(c, "config-diag", m.SettingsSecConfig(), "", func() {
 		renderSettingsGroup(c, "config-diag", func() {
@@ -1124,10 +1167,24 @@ func (app *App) renderSettingsShortcutsPage(c *ui.Context, spec ThemeSpec) {
 		})
 	})
 
-	renderSettingsSection(c, "keymap-inspector", m.SettingsSecKeymapInspector(), "", func() {
-		renderSettingsGroup(c, "keymap-inspector", func() {
-			app.renderSettingBlockKeymapInspector(c, spec)
+	if app.vimEnabled {
+		renderSettingsSection(c, "keymap-inspector", m.SettingsSecKeymapInspector(), "", func() {
+			renderSettingsGroup(c, "keymap-inspector", func() {
+				app.renderSettingBlockKeymapInspector(c, spec)
+			})
 		})
+	}
+}
+
+func (app *App) renderSettingRowVimMode(c *ui.Context, _ ThemeSpec) {
+	m := app.msgs()
+	val := app.vimEnabled
+	renderSettingsRow(c, "vim-mode", m.SettingsRowVimMode(), m.SettingsRowVimModeDesc(), func() {
+		sw := ui.Switch(c.Key("switch-settings-vim-mode"), &val).
+			Label(m.SettingsRowVimMode())
+		if sw.Changed() {
+			app.setVimModePreference(val)
+		}
 	})
 }
 
@@ -1606,7 +1663,11 @@ func (app *App) renderSettingsProjectsPage(c *ui.Context, spec ThemeSpec) {
 								Clicked() {
 								app.settingsOpen = false
 								app.createNewThread(i)
-								app.returnToNormalFocus(vim.CtxTimeline)
+								if !app.vimEnabled {
+									app.enterComposerInsert("i")
+								} else {
+									app.returnToNormalFocus(vim.CtxTimeline)
+								}
 							}
 						})
 					})

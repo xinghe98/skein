@@ -396,7 +396,7 @@ func (app *App) switchActiveThreadHarnessWithModel(target protocol.HarnessKind, 
 		if app.modelPickerOpen {
 			app.closeModelPicker()
 		} else if app.vim.Mode() == vim.ModeOverlay {
-			app.returnToNormalFocus(vim.CtxChat)
+			app.returnFocusFromComposerPopover()
 		}
 		app.showToast(app.msgs().ToastHarnessSelected(string(target)), false)
 		return
@@ -405,7 +405,7 @@ func (app *App) switchActiveThreadHarnessWithModel(target protocol.HarnessKind, 
 		if app.modelPickerOpen {
 			app.closeModelPicker()
 		} else if app.vim.Mode() == vim.ModeOverlay {
-			app.returnToNormalFocus(vim.CtxChat)
+			app.returnFocusFromComposerPopover()
 		}
 		return
 	}
@@ -485,7 +485,7 @@ func (app *App) switchActiveThreadHarnessWithModel(target protocol.HarnessKind, 
 	if app.modelPickerOpen {
 		app.closeModelPicker()
 	} else if app.vim.Mode() == vim.ModeOverlay {
-		app.returnToNormalFocus(vim.CtxChat)
+		app.returnFocusFromComposerPopover()
 	}
 	app.showToast(successMsg, false)
 }
@@ -540,7 +540,7 @@ func (app *App) moveActiveThreadWorktree(worktreeID string, createNew bool, bran
 		if app.wherePopoverOpen {
 			app.closeWherePopover()
 		} else if app.vim.Mode() == vim.ModeOverlay {
-			app.returnToNormalFocus(vim.CtxChat)
+			app.returnFocusFromComposerPopover()
 		}
 		return
 	}
@@ -690,7 +690,7 @@ func (app *App) moveActiveThreadWorktree(worktreeID string, createNew bool, bran
 	if app.wherePopoverOpen {
 		app.closeWherePopover()
 	} else if app.vim.Mode() == vim.ModeOverlay {
-		app.returnToNormalFocus(vim.CtxChat)
+		app.returnFocusFromComposerPopover()
 	}
 	app.showToast(m.ToastWorktreeMoved(th.BranchName), false)
 }

@@ -344,6 +344,10 @@ func (app *App) applyAppConfig(cfg config.AppConfig) {
 	em := normalizeEnvMode(cfg.DefaultEnvMode)
 	app.defaultEnvMode = em
 	app.envMode = em
+
+	if app.vimEnabled != cfg.VimMode {
+		app.applyVimMode(cfg.VimMode)
+	}
 }
 
 func (app *App) setThemeCatalog(list []ThemeSpec) {
@@ -689,6 +693,13 @@ func (app *App) setThemePreference(name string) {
 	})
 }
 
+func (app *App) setVimModePreference(enabled bool) {
+	app.applyVimMode(enabled)
+	app.persistConfigUpdates([]configFieldUpdate{
+		{Section: "", Key: "vim_mode", Value: strconv.FormatBool(enabled)},
+	})
+}
+
 func (app *App) setPresetPreference(preset vim.Preset) {
 	if !vim.IsValidPreset(preset) {
 		return
@@ -778,6 +789,7 @@ func (app *App) luaWorkspaceSnapshot() map[string]any {
 	out := map[string]any{
 		"mode":         string(app.vim.Mode()),
 		"context":      string(app.vim.Context()),
+		"vim_mode":     app.vimEnabled,
 		"preset":       string(app.vim.Preset()),
 		"submit_focus": app.submitFocus,
 		"has_draft":    strings.TrimSpace(app.composerDraft) != "",

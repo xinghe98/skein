@@ -74,7 +74,7 @@ func (app *App) isComposerAutocompleteOpen() bool {
 	return app.composerACKind != composerACNone &&
 		app.vim != nil &&
 		app.vim.Context() == vim.CtxComposer &&
-		app.vim.Mode() == vim.ModeInsert &&
+		(!app.vimEnabled || app.vim.Mode() == vim.ModeInsert) &&
 		!app.composerACDismissed
 }
 
@@ -184,7 +184,7 @@ func (app *App) syncComposerAutocompleteState() {
 		app.commandOpen ||
 		app.remoteModalOpen ||
 		app.isFlashActive()
-	if blocked || app.vim.Context() != vim.CtxComposer || app.vim.Mode() != vim.ModeInsert {
+	if blocked || app.vim.Context() != vim.CtxComposer || (app.vimEnabled && app.vim.Mode() != vim.ModeInsert) {
 		app.composerACKind = composerACNone
 		app.composerACItems = nil
 		return
@@ -645,9 +645,14 @@ func (app *App) acceptComposerAutocomplete(idx int) bool {
 	ctrl.lastSyncedDraft = app.composerDraft
 	app.composerACLastText = app.composerDraft
 	app.composerACLastCursor = ctrl.buf.Cursor()
-	app.vim.SetTokenPrefix(ctrl.buf.TokenPrefixAtCursor())
+	if app.vimEnabled {
+		app.vim.SetTokenPrefix(ctrl.buf.TokenPrefixAtCursor())
+		ctrl.state.NoInputMethod = !app.vim.InputMethodEnabled()
+	} else {
+		app.vim.SetTokenPrefix("")
+		ctrl.state.NoInputMethod = false
+	}
 	ctrl.syncVimToEditorState()
-	ctrl.state.NoInputMethod = !app.vim.InputMethodEnabled()
 
 	app.composerACKind = composerACNone
 	app.composerACQuery = ""
@@ -673,10 +678,11 @@ func (app *App) handleComposerAutocompleteKey(ev ui.InputEvent) bool {
 		return true
 	}
 
-	// <Esc> closes autocomplete AND lets Vim exit INSERT -> NORMAL cleanly (preserving IME contract).
+	// <Esc> closes autocomplete. In Vim mode, return false so Vim also exits INSERT -> NORMAL;
+	// in Standard mode (!app.vimEnabled), consume <Esc> so only the popup closes while keeping draft & Composer focus.
 	if ev.Key == ui.KeyEscape && ev.Mods == 0 {
 		app.dismissComposerAutocomplete()
-		return false
+		return !app.vimEnabled
 	}
 
 	if len(app.composerACItems) == 0 {
