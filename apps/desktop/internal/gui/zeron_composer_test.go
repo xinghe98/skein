@@ -273,28 +273,33 @@ func TestZeronPlacePopoverWorkInProjectCheckoutBranchesAndCreate(t *testing.T) {
 		t.Fatal("expected Zeron Place popover open")
 	}
 
-	// Verify Work in section & merged Worktrees + Git Branches list.
+	// Verify simplified Worktree popover: current worktree header + merged Worktrees + Git Branches list, NO Host/Project/Checkout clutter.
 	waitForCondition(t, tt, 3*time.Second, func() bool {
 		return tt.HasText("feat/untracked-branch")
 	}, "async worktree.branches sync into Place popover")
-	for _, want := range []string{"Work in", "Project", "Checkout", "feat/beta-ui", "develop", "feat/untracked-branch"} {
+	for _, want := range []string{"Select Thread Worktree", "Current", "feat/beta-ui", "develop", "feat/untracked-branch"} {
 		if !tt.HasText(want) {
-			t.Fatalf("Place popover missing %q; texts=%v", want, tt.Texts())
+			t.Fatalf("Worktree popover missing %q; texts=%v", want, tt.Texts())
 		}
 	}
-
-	// Drill into Project submenu -> verify projects + New project + Back navigation.
-	if err := tt.Click("Project"); err != nil {
-		t.Fatalf("open Project submenu: %v", err)
+	wtPanel, hasPanel := tt.AccessByRole(ui.RolePopup, "Select Thread Worktree")
+	if !hasPanel {
+		t.Fatalf("missing Worktree RolePopup; access=%+v", tt.AccessAll())
 	}
-	if !tt.HasText("New project") || !tt.HasText("alpha") || !tt.HasText("beta") {
-		t.Fatalf("Project submenu missing expected items; texts=%v", tt.Texts())
+	for _, forbidden := range []string{"Work in", "Checkout", "Local checkout"} {
+		if tt.HasText(forbidden) {
+			t.Fatalf("Worktree popover must NOT show clutter text %q; texts=%v", forbidden, tt.Texts())
+		}
 	}
-	if err := tt.Click("‹ Back"); err != nil {
-		t.Fatalf("click Back in Project submenu: %v", err)
-	}
-	if !tt.HasText("Work in") {
-		t.Fatalf("expected return to Place popover root; texts=%v", tt.Texts())
+	for _, acc := range tt.AccessAll() {
+		if acc.Bounds.X >= wtPanel.Bounds.X && acc.Bounds.X+acc.Bounds.W <= wtPanel.Bounds.X+wtPanel.Bounds.W+1 &&
+			acc.Bounds.Y >= wtPanel.Bounds.Y && acc.Bounds.Y+acc.Bounds.H <= wtPanel.Bounds.Y+wtPanel.Bounds.H+1 {
+			for _, forbidden := range []string{"Work in", "Host", "Project", "Checkout"} {
+				if strings.Contains(acc.Name, forbidden) {
+					t.Fatalf("Worktree popover must NOT show clutter element %q (%+v)", forbidden, acc)
+				}
+			}
+		}
 	}
 
 	// Click non-worktree Git branch -> creates & moves into isolated worktree for that branch!
@@ -343,15 +348,34 @@ func TestZeronComposerBilingualZhCN(t *testing.T) {
 	}
 	tt.Key(0, ui.KeyEscape)
 
-	// 2. Place popover in zh-CN
+	// 2. Worktree popover in zh-CN (simplified: current worktree + worktree switch + create)
 	accWhere, ok := findRoleAccessContaining(tt, ui.RoleButton, "feat/wss")
 	if !ok {
 		t.Fatalf("missing zh-CN Place chip; access=%+v", tt.AccessAll())
 	}
 	tt.ClickAt(accWhere.Bounds.X+accWhere.Bounds.W/2, accWhere.Bounds.Y+accWhere.Bounds.H/2)
-	for _, want := range []string{"工作位置", "项目", "检出", "新建隔离工作树"} {
+	for _, want := range []string{"选择会话工作树", "当前", "feat/wss", "新建隔离工作树"} {
 		if !tt.HasText(want) {
-			t.Fatalf("zh-CN Place popover missing %q; texts=%v", want, tt.Texts())
+			t.Fatalf("zh-CN Worktree popover missing %q; texts=%v", want, tt.Texts())
+		}
+	}
+	wtPanelZh, hasPanelZh := tt.AccessByRole(ui.RolePopup, "选择会话工作树")
+	if !hasPanelZh {
+		t.Fatalf("missing zh-CN Worktree RolePopup; access=%+v", tt.AccessAll())
+	}
+	for _, forbidden := range []string{"工作位置", "检出", "本地检出"} {
+		if tt.HasText(forbidden) {
+			t.Fatalf("zh-CN Worktree popover must NOT show clutter %q; texts=%v", forbidden, tt.Texts())
+		}
+	}
+	for _, acc := range tt.AccessAll() {
+		if acc.Bounds.X >= wtPanelZh.Bounds.X && acc.Bounds.X+acc.Bounds.W <= wtPanelZh.Bounds.X+wtPanelZh.Bounds.W+1 &&
+			acc.Bounds.Y >= wtPanelZh.Bounds.Y && acc.Bounds.Y+acc.Bounds.H <= wtPanelZh.Bounds.Y+wtPanelZh.Bounds.H+1 {
+			for _, forbidden := range []string{"工作位置", "主机", "项目", "检出"} {
+				if strings.Contains(acc.Name, forbidden) {
+					t.Fatalf("zh-CN Worktree popover must NOT show clutter element %q (%+v)", forbidden, acc)
+				}
+			}
 		}
 	}
 	tt.Key(0, ui.KeyEscape)
@@ -384,41 +408,41 @@ func TestSidebarViewSwitcherActiveStateAndAlignment(t *testing.T) {
 
 	tt := ui.NewTester(app.View, 1380, 860)
 
-	att1, ok := tt.AccessByRole(ui.RoleRadio, "注意力")
-	if !ok || !att1.Checked {
-		t.Fatalf("expected initial 注意力 RoleRadio checked; ok=%v acc=%+v", ok, att1)
+	// Segmented Attention/Projects radio bar is removed in favor of T3 Code clean sidebar.
+	if _, ok := tt.AccessByRole(ui.RoleRadio, "注意力"); ok {
+		t.Fatal("removed 注意力 RoleRadio must not appear in T3 Code sidebar")
 	}
-	proj1, ok := tt.AccessByRole(ui.RoleRadio, "按项目")
-	if !ok || proj1.Checked {
-		t.Fatalf("expected initial 按项目 RoleRadio unchecked; ok=%v acc=%+v", ok, proj1)
-	}
-	if att1.Bounds.Y != proj1.Bounds.Y || att1.Bounds.H != proj1.Bounds.H {
-		t.Fatalf("expected identical Y/H for active and inactive sidebar tabs; att=%+v proj=%+v", att1.Bounds, proj1.Bounds)
+	if _, ok := tt.AccessByRole(ui.RoleRadio, "按项目"); ok {
+		t.Fatal("removed 按项目 RoleRadio must not appear in T3 Code sidebar")
 	}
 
-	if err := tt.Click("按项目"); err != nil {
-		t.Fatalf("click 按项目 tab: %v", err)
-	}
-	if app.SidebarView() != "projects" {
-		t.Fatalf("expected SidebarView=projects after clicking 按项目, got %q", app.SidebarView())
-	}
-	att2, ok := tt.AccessByRole(ui.RoleRadio, "注意力")
-	if !ok || att2.Checked {
-		t.Fatalf("expected 注意力 unchecked after switch; ok=%v acc=%+v", ok, att2)
-	}
-	proj2, ok := tt.AccessByRole(ui.RoleRadio, "按项目")
-	if !ok || !proj2.Checked {
-		t.Fatalf("expected 按项目 checked after switch; ok=%v acc=%+v", ok, proj2)
-	}
-	if att2.Bounds.Y != proj2.Bounds.Y || att2.Bounds.H != proj2.Bounds.H {
-		t.Fatalf("expected zero layout shift after tab switch; att=%+v proj=%+v", att2.Bounds, proj2.Bounds)
+	// Verify the 3 compact action icon buttons align cleanly on the same horizontal row.
+	pickerBtn := requireAccess(t, tt, ui.RoleButton, "快速跳转")
+	openBtn := requireAccess(t, tt, ui.RoleButton, "打开项目")
+	newBtn := requireAccess(t, tt, ui.RoleButton, "新建会话")
+	if pickerBtn.Bounds.Y != openBtn.Bounds.Y || openBtn.Bounds.Y != newBtn.Bounds.Y ||
+		pickerBtn.Bounds.H != openBtn.Bounds.H || openBtn.Bounds.H != newBtn.Bounds.H {
+		t.Fatalf("expected identical Y/H for sidebar compact action icons; picker=%+v open=%+v new=%+v",
+			pickerBtn.Bounds, openBtn.Bounds, newBtn.Bounds)
 	}
 
-	if err := tt.Click("注意力"); err != nil {
-		t.Fatalf("click 注意力 tab: %v", err)
-	}
+	// ActionSidebarCycleView (<Space>sv) still toggles between attention and projects views cleanly.
 	if app.SidebarView() != "attention" {
-		t.Fatalf("expected SidebarView=attention after clicking 注意力, got %q", app.SidebarView())
+		t.Fatalf("expected default SidebarView=attention, got %q", app.SidebarView())
+	}
+	if err := app.Vim().Registry().Execute(vim.ActionSidebarCycleView, nil); err != nil {
+		t.Fatalf("cycle sidebar view -> projects: %v", err)
+	}
+	tt.Frame()
+	if app.SidebarView() != "projects" {
+		t.Fatalf("expected SidebarView=projects after ActionSidebarCycleView, got %q", app.SidebarView())
+	}
+	if err := app.Vim().Registry().Execute(vim.ActionSidebarCycleView, nil); err != nil {
+		t.Fatalf("cycle sidebar view -> attention: %v", err)
+	}
+	tt.Frame()
+	if app.SidebarView() != "attention" {
+		t.Fatalf("expected SidebarView=attention after second ActionSidebarCycleView, got %q", app.SidebarView())
 	}
 }
 

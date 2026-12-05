@@ -965,43 +965,8 @@ func (app *App) renderTimelineMessage(c *ui.Context, spec ThemeSpec, th *threadI
 				return
 			}
 
-			// Assistant: Thought + WorkLog + ToolCalls + Visual Editor / Streaming Markdown + Files Changed Chip
-			if msg.ThoughtSec != "" {
-				thoughtRow := ui.Row(c.Key(fmt.Sprintf("thought-row-%d", msg.ID))).
-					Role(ui.RoleButton).
-					Expanded(msg.ThoughtOpen).
-					Label(m.TimelineThought(msg.ThoughtSec)).
-					Focusable().
-					KeepFocus().
-					TabStop(false).
-					Gap(6).
-					AlignItems(ui.Center).
-					Cursor(ui.CursorPointer)
-				if thoughtRow.Clicked() && msg.ThoughtText != "" {
-					msg.ThoughtOpen = !msg.ThoughtOpen
-					if msg.MsgKey != "" {
-						app.thoughtExpanded[msg.MsgKey] = msg.ThoughtOpen
-					}
-				}
-				thoughtRow.Children(func() {
-					arrow := "▸"
-					if msg.ThoughtOpen {
-						arrow = "▾"
-					}
-					ui.Text(c, arrow+" "+m.TimelineThought(msg.ThoughtSec)).
-						FontSize(12).
-						TextColor(t.TextMuted)
-				})
-				if msg.ThoughtOpen && msg.ThoughtText != "" {
-					ui.Text(c.Key(fmt.Sprintf("thought-body-%d", msg.ID)), msg.ThoughtText).
-						FontSize(12).
-						TextColor(t.TextMuted).
-						Padding(6, 10).
-						BorderWidth(0, 0, 0, 2).
-						BorderColor(t.Border).
-						Transition(transitionDisclosureBody())
-				}
-			}
+			// Assistant: Harness provenance + Thinking disclosure + WorkLog + ToolCalls + Content + Files Changed Chip
+			app.renderAssistantHarnessAndThought(c, spec, th, msg)
 
 			// Folded Tools / WorkLog Summary + Zeron Subagent Chips (Less Noise default)
 			hasChildItems := len(msg.WorkLogEntries) > 0 || len(msg.ToolCalls) > 0
@@ -1182,12 +1147,7 @@ func (app *App) renderTimelineMessage(c *ui.Context, spec ThemeSpec, th *threadI
 			}
 
 			if msg.ShowFilesChip && th != nil {
-				if ui.Button(c.Key("chip-files-changed"), "▤ "+m.TimelineFilesChangedChip(len(app.diffFiles), th.Additions, th.Deletions)).
-					Padding(5, 10).
-					Clicked() {
-					app.rightPanelOpen = true
-					app.rightTab = rightTabDiff
-				}
+				app.renderTimelineDiffSummary(c, spec, th)
 			}
 		})
 	})
@@ -1905,6 +1865,7 @@ func (app *App) renderFloatingComposer(c *ui.Context, spec ThemeSpec, th *thread
 					}
 
 					canSteer := th.Capabilities.CanSteer
+					steerLbl := m.ComposerSteer() + " Ctrl+↵"
 					if !canSteer {
 						queueBtn := ui.PrimaryButton(c.Key("btn-queue-turn"), m.ComposerQueue()).
 							KeepFocus().
@@ -1918,7 +1879,7 @@ func (app *App) renderFloatingComposer(c *ui.Context, spec ThemeSpec, th *thread
 							_ = reg.Execute(vim.ActionComposerQueue, nil)
 						}
 
-						steerBtn := ui.Button(c.Key("btn-send-turn"), m.ComposerSteer()+" ↵").
+						steerBtn := ui.Button(c.Key("btn-send-turn"), steerLbl).
 							KeepFocus().
 							Disabled(true).
 							Padding(5, Space3).
@@ -1942,13 +1903,15 @@ func (app *App) renderFloatingComposer(c *ui.Context, spec ThemeSpec, th *thread
 							_ = reg.Execute(vim.ActionComposerQueue, nil)
 						}
 
-						steerBtn := ui.PrimaryButton(c.Key("btn-send-turn"), m.ComposerSteer()+" ↵").
+						steerBtn := ui.PrimaryButton(c.Key("btn-send-turn"), steerLbl).
 							KeepFocus().
 							Disabled(!hasDraft || syncing).
 							Padding(5, Space3).
 							Radius(RadiusMD)
 						if syncing {
 							steerBtn.Tooltip(m.TooltipSyncingBlocked())
+						} else {
+							steerBtn.Tooltip(m.ComposerSteerTooltip())
 						}
 						if steerBtn.Clicked() && hasDraft && !syncing {
 							_ = reg.Execute(vim.ActionComposerSteer, nil)
@@ -1968,6 +1931,8 @@ func (app *App) renderFloatingComposer(c *ui.Context, spec ThemeSpec, th *thread
 						sendBtn.Tooltip(m.TooltipSyncingBlocked())
 					} else if starting {
 						sendBtn.Tooltip(m.ComposerStartingSession(string(app.effectiveComposerHarness())))
+					} else {
+						sendBtn.Tooltip(m.ComposerSendTooltip())
 					}
 					if sendBtn.Clicked() && hasDraft && !syncing && !starting {
 						_ = reg.Execute(vim.ActionComposerSubmit, nil)

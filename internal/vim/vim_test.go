@@ -2364,3 +2364,69 @@ func TestRegistryListActiveBindingsAndBindRulePluginPrecedence(t *testing.T) {
 		t.Fatalf("expected LastError() cleared after succeeding dispatch, got err=%v", eng.LastError())
 	}
 }
+
+func TestComposerCtrlEnterSteerAcrossModesAndPresets(t *testing.T) {
+	now := time.Date(2026, 12, 5, 16, 30, 0, 0, time.UTC)
+
+	for _, preset := range []vim.Preset{vim.PresetQwertyHJKL, vim.PresetColemakNEUI} {
+		t.Run(string(preset), func(t *testing.T) {
+			reg := vim.NewActionRegistry()
+			var steers int
+			reg.Register(vim.ActionComposerSteer, "Steer active turn", func(map[string]string) error {
+				steers++
+				return nil
+			})
+
+			eng := vim.NewEngine(reg)
+			eng.SetPreset(preset)
+			// Explicitly disable Ctrl->Cmd fallback to simulate macOS where Ctrl and Cmd are distinct.
+			eng.SetCtrlCmdFallback(false)
+			if eng.CtrlCmdFallback() {
+				t.Fatal("expected CtrlCmdFallback == false")
+			}
+			if diags := eng.ValidateRemapCycles(); len(diags) != 0 {
+				t.Fatalf("preset %s has remap cycle diagnostics: %+v", preset, diags)
+			}
+
+			for _, mode := range []vim.Mode{vim.ModeInsert, vim.ModeNormal} {
+				eng.SetMode(mode)
+				eng.SetContext(vim.CtxComposer)
+				eng.SetMatchMode(vim.MatchLogical)
+
+				if !eng.HasActiveBinding("<C-Enter>") {
+					t.Fatalf("preset=%s mode=%s expected HasActiveBinding(<C-Enter>) == true", preset, mode)
+				}
+				if act, ok := eng.Dispatch(now, "<C-Enter>"); !ok || act != vim.ActionComposerSteer {
+					t.Fatalf("preset=%s mode=%s Dispatch(<C-Enter>) = (%q, %v), want %q", preset, mode, act, ok, vim.ActionComposerSteer)
+				}
+				if act, ok := eng.DispatchEvent(now, vim.KeyEvent{LogicalKey: "Enter", Ctrl: true}); !ok || act != vim.ActionComposerSteer {
+					t.Fatalf("preset=%s mode=%s DispatchEvent(Ctrl+Enter) = (%q, %v), want %q", preset, mode, act, ok, vim.ActionComposerSteer)
+				}
+				if act, ok := eng.Dispatch(now, "<Cmd-Enter>"); !ok || act != vim.ActionComposerSteer {
+					t.Fatalf("preset=%s mode=%s Dispatch(<Cmd-Enter>) = (%q, %v), want %q", preset, mode, act, ok, vim.ActionComposerSteer)
+				}
+				if act, ok := eng.DispatchEvent(now, vim.KeyEvent{LogicalKey: "Enter", Cmd: true}); !ok || act != vim.ActionComposerSteer {
+					t.Fatalf("preset=%s mode=%s DispatchEvent(Cmd+Enter) = (%q, %v), want %q", preset, mode, act, ok, vim.ActionComposerSteer)
+				}
+
+				eng.SetMatchMode(vim.MatchPhysical)
+				if act, ok := eng.DispatchEvent(now, vim.KeyEvent{LogicalKey: "Enter", PhysicalKey: "Enter", Ctrl: true}); !ok || act != vim.ActionComposerSteer {
+					t.Fatalf("preset=%s mode=%s MatchPhysical Ctrl+Enter = (%q, %v), want %q", preset, mode, act, ok, vim.ActionComposerSteer)
+				}
+			}
+
+			// 2 modes x 5 dispatches = 10 executions
+			if steers != 10 {
+				t.Fatalf("preset=%s steers = %d, want 10", preset, steers)
+			}
+
+			// Outside CtxComposer (e.g. CtxTimeline NORMAL), <C-Enter> must remain unbound.
+			eng.SetMatchMode(vim.MatchLogical)
+			eng.SetMode(vim.ModeNormal)
+			eng.SetContext(vim.CtxTimeline)
+			if act, ok := eng.Dispatch(now, "<C-Enter>"); ok || act != "" {
+				t.Fatalf("preset=%s CtxTimeline <C-Enter> = (%q, %v), want unhandled", preset, act, ok)
+			}
+		})
+	}
+}

@@ -984,6 +984,80 @@ func (app *App) emitLifecycleHooksFromSnapshot(snap client.StateSnapshot) {
 	app.hookHostDisconnected = nextHostDisc
 }
 
+type aggregatedThought struct {
+	turnID         string
+	firstThoughtID string
+	parts          []string
+	durationMs     int64
+	streaming      bool
+	startedAt      time.Time
+	hasAny         bool
+}
+
+func (a *aggregatedThought) add(tb client.ThoughtBlock) {
+	if !a.hasAny {
+		a.hasAny = true
+		a.turnID = tb.TurnID
+		a.firstThoughtID = tb.ThoughtID
+		a.startedAt = tb.Timestamp
+	} else {
+		if a.firstThoughtID == "" && tb.ThoughtID != "" {
+			a.firstThoughtID = tb.ThoughtID
+		}
+		if !tb.Timestamp.IsZero() && (a.startedAt.IsZero() || tb.Timestamp.Before(a.startedAt)) {
+			a.startedAt = tb.Timestamp
+		}
+	}
+	if tb.Content != "" {
+		a.parts = append(a.parts, tb.Content)
+	}
+	if tb.DurationMs > 0 {
+		a.durationMs += tb.DurationMs
+	}
+	if !tb.Completed {
+		a.streaming = true
+	}
+}
+
+func formatThoughtDurationSec(durationMs int64) string {
+	if durationMs <= 0 {
+		return ""
+	}
+	sec := float64(durationMs) / 1000.0
+	if sec < 0.1 {
+		return "0.1"
+	}
+	return fmt.Sprintf("%.1f", sec)
+}
+
+func applyAggregatedThought(tm *timelineMessage, agg *aggregatedThought) {
+	if tm == nil || agg == nil || !agg.hasAny {
+		return
+	}
+	tm.ThoughtText = strings.Join(agg.parts, "\n\n")
+	tm.ThoughtStreaming = agg.streaming
+	tm.ThoughtStartedAt = agg.startedAt
+	if !agg.streaming {
+		tm.ThoughtSec = formatThoughtDurationSec(agg.durationMs)
+	} else {
+		tm.ThoughtSec = ""
+	}
+}
+
+func pendingTurnMsgKey(sessionID, turnID string) string {
+	return fmt.Sprintf("turn-pending-%s-%s", sessionID, turnID)
+}
+
+func hasActiveToolCall(tcs []client.ToolCallState) bool {
+	for _, tc := range tcs {
+		switch strings.ToLower(strings.TrimSpace(tc.Status)) {
+		case "", "running", "pending", "in_progress":
+			return true
+		}
+	}
+	return false
+}
+
 func (app *App) buildTimelineFromSnapshot(
 	sess protocol.Session,
 	tl *client.SessionTimeline,
@@ -994,17 +1068,33 @@ func (app *App) buildTimelineFromSnapshot(
 	}
 	var out []*timelineMessage
 
-	// Index thoughts and tool calls by turnID to attach cleanly to assistant messages.
-	thoughtByTurn := make(map[string]client.ThoughtBlock, len(tl.Thoughts))
+	// Aggregate all thought blocks per turnID in chronological order so multi-segment
+	// reasoning (e.g., think -> tool -> think -> answer) is preserved verbatim.
+	thoughtByTurn := make(map[string]*aggregatedThought, len(tl.Thoughts))
+	var thoughtTurnOrder []string
+	var unkeyedThought aggregatedThought
 	for _, tb := range tl.Thoughts {
 		if tb.TurnID != "" {
-			thoughtByTurn[tb.TurnID] = tb
+			agg, ok := thoughtByTurn[tb.TurnID]
+			if !ok {
+				agg = &aggregatedThought{}
+				thoughtByTurn[tb.TurnID] = agg
+				thoughtTurnOrder = append(thoughtTurnOrder, tb.TurnID)
+			}
+			agg.add(tb)
+		} else {
+			unkeyedThought.add(tb)
 		}
 	}
+
 	toolsByTurn := make(map[string][]client.ToolCallState)
+	var toolTurnOrder []string
 	var unkeyedTools []client.ToolCallState
 	for _, tc := range tl.ToolCalls {
 		if tc.TurnID != "" {
+			if _, ok := toolsByTurn[tc.TurnID]; !ok {
+				toolTurnOrder = append(toolTurnOrder, tc.TurnID)
+			}
 			toolsByTurn[tc.TurnID] = append(toolsByTurn[tc.TurnID], tc)
 		} else {
 			unkeyedTools = append(unkeyedTools, tc)
@@ -1014,6 +1104,8 @@ func (app *App) buildTimelineFromSnapshot(
 	usedThoughtTurns := make(map[string]bool)
 	usedToolTurns := make(map[string]bool)
 	lastAssistantIdx := -1
+	lastUserTurnID := ""
+	var lastUserTimestamp time.Time
 	for _, m := range tl.Messages {
 		key := m.ID
 		if key == "" {
@@ -1033,81 +1125,133 @@ func (app *App) buildTimelineFromSnapshot(
 			atts = append(atts, fmt.Sprintf("@%s:L%d", filepath.Base(ann.FilePath), ann.Line))
 		}
 
+		thoughtOpen := false
+		if open, exists := app.thoughtExpanded[key]; exists {
+			thoughtOpen = open
+		} else if m.Role == protocol.RoleAssistant && m.TurnID != "" {
+			pendingKey := pendingTurnMsgKey(sess.ID, m.TurnID)
+			if open, exists := app.thoughtExpanded[pendingKey]; exists {
+				thoughtOpen = open
+				app.thoughtExpanded[key] = open
+			}
+		}
+
 		tm := &timelineMessage{
 			ID:          stableIntID(key),
 			MsgKey:      key,
 			Role:        m.Role,
 			Attachments: atts,
-			ThoughtOpen: app.thoughtExpanded[key],
+			ThoughtOpen: thoughtOpen,
 			Content:     m.Content,
 			Done:        !m.Streaming,
 			Steered:     m.Steered,
 		}
+		if m.Role == protocol.RoleUser && !m.Steered {
+			lastUserTurnID = m.TurnID
+			lastUserTimestamp = m.Timestamp
+		}
 		if m.Role == protocol.RoleAssistant {
-			if tb, ok := thoughtByTurn[m.TurnID]; ok {
-				usedThoughtTurns[m.TurnID] = true
-				if tb.DurationMs > 0 {
-					tm.ThoughtSec = fmt.Sprintf("%.1f", float64(tb.DurationMs)/1000.0)
-				} else {
-					tm.ThoughtSec = "0.5"
+			tm.Harness = sess.Harness
+			if m.TurnID != "" && !usedThoughtTurns[m.TurnID] {
+				if agg, ok := thoughtByTurn[m.TurnID]; ok && agg.hasAny {
+					usedThoughtTurns[m.TurnID] = true
+					applyAggregatedThought(tm, agg)
+					if tm.ThoughtStreaming {
+						tm.Done = false
+					}
 				}
-				tm.ThoughtText = tb.Content
 			}
-			if tcs := toolsByTurn[m.TurnID]; len(tcs) > 0 {
-				usedToolTurns[m.TurnID] = true
-				tm.ToolCalls = append([]client.ToolCallState(nil), tcs...)
+			if m.TurnID != "" && !usedToolTurns[m.TurnID] {
+				if tcs := toolsByTurn[m.TurnID]; len(tcs) > 0 {
+					usedToolTurns[m.TurnID] = true
+					tm.ToolCalls = append([]client.ToolCallState(nil), tcs...)
+					if hasActiveToolCall(tcs) {
+						tm.Done = false
+					}
+				}
 			}
 			lastAssistantIdx = len(out)
 		}
 		out = append(out, tm)
 	}
 
-	// Collect any active thoughts or tool calls whose turn has not yet produced an assistant text message.
-	var unattachedTools []client.ToolCallState
-	unattachedTools = append(unattachedTools, unkeyedTools...)
-	for turnID, tcs := range toolsByTurn {
-		if !usedToolTurns[turnID] {
-			unattachedTools = append(unattachedTools, tcs...)
+	// Always project unattached thoughts and tool calls into a live assistant card,
+	// including Turn 2+ where earlier assistant messages already exist (lastAssistantIdx >= 0).
+	var unattachedTurnOrder []string
+	seenUnattachedTurn := make(map[string]bool)
+	for _, turnID := range thoughtTurnOrder {
+		if !usedThoughtTurns[turnID] && !seenUnattachedTurn[turnID] {
+			seenUnattachedTurn[turnID] = true
+			unattachedTurnOrder = append(unattachedTurnOrder, turnID)
 		}
 	}
-	var unattachedThought *client.ThoughtBlock
-	for i := len(tl.Thoughts) - 1; i >= 0; i-- {
-		tb := tl.Thoughts[i]
-		if tb.TurnID == "" || !usedThoughtTurns[tb.TurnID] {
-			cp := tb
-			unattachedThought = &cp
-			break
+	for _, turnID := range toolTurnOrder {
+		if !usedToolTurns[turnID] && !seenUnattachedTurn[turnID] {
+			seenUnattachedTurn[turnID] = true
+			unattachedTurnOrder = append(unattachedTurnOrder, turnID)
 		}
+	}
+	for _, turnID := range unattachedTurnOrder {
+		var agg *aggregatedThought
+		if !usedThoughtTurns[turnID] {
+			agg = thoughtByTurn[turnID]
+		}
+		var tcs []client.ToolCallState
+		if !usedToolTurns[turnID] {
+			tcs = toolsByTurn[turnID]
+		}
+		key := pendingTurnMsgKey(sess.ID, turnID)
+		pendingCard := &timelineMessage{
+			ID:          stableIntID(key),
+			MsgKey:      key,
+			Role:        protocol.RoleAssistant,
+			Harness:     sess.Harness,
+			ThoughtOpen: app.thoughtExpanded[key],
+			ToolCalls:   append([]client.ToolCallState(nil), tcs...),
+		}
+		if agg != nil && agg.hasAny {
+			applyAggregatedThought(pendingCard, agg)
+			if pendingCard.ThoughtStreaming && pendingCard.ThoughtStartedAt.IsZero() {
+				if turnID == lastUserTurnID && !lastUserTimestamp.IsZero() {
+					pendingCard.ThoughtStartedAt = lastUserTimestamp
+				} else {
+					pendingCard.ThoughtStartedAt = sess.UpdatedAt
+				}
+			}
+		}
+		pendingCard.Done = !pendingCard.ThoughtStreaming && !hasActiveToolCall(pendingCard.ToolCalls) && sess.Status != protocol.SessionRunning
+		lastAssistantIdx = len(out)
+		out = append(out, pendingCard)
 	}
 
-	if unattachedThought != nil || len(unattachedTools) > 0 {
-		if lastAssistantIdx == -1 || len(unattachedTools) > 0 {
-			key := fmt.Sprintf("turn-pending-%s-%d", sess.ID, len(out))
-			if unattachedThought != nil && unattachedThought.ThoughtID != "" {
-				key = "thought-" + unattachedThought.ThoughtID
-			} else if len(unattachedTools) > 0 && unattachedTools[0].ToolCallID != "" {
-				key = "tool-" + unattachedTools[0].ToolCallID
-			}
-			pendingCard := &timelineMessage{
-				ID:          stableIntID(key),
-				MsgKey:      key,
-				Role:        protocol.RoleAssistant,
-				ThoughtOpen: app.thoughtExpanded[key],
-				ToolCalls:   append([]client.ToolCallState(nil), unattachedTools...),
-				Done:        sess.Status != protocol.SessionRunning,
-			}
-			if unattachedThought != nil {
-				sec := "0.5"
-				if unattachedThought.DurationMs > 0 {
-					sec = fmt.Sprintf("%.1f", float64(unattachedThought.DurationMs)/1000.0)
-				}
-				pendingCard.ThoughtSec = sec
-				pendingCard.ThoughtText = unattachedThought.Content
-				pendingCard.Done = unattachedThought.Completed && len(unattachedTools) == 0
-			}
-			lastAssistantIdx = len(out)
-			out = append(out, pendingCard)
+	if unkeyedThought.hasAny || len(unkeyedTools) > 0 {
+		key := fmt.Sprintf("turn-pending-%s-%d", sess.ID, len(out))
+		if unkeyedThought.firstThoughtID != "" {
+			key = "thought-" + unkeyedThought.firstThoughtID
+		} else if len(unkeyedTools) > 0 && unkeyedTools[0].ToolCallID != "" {
+			key = "tool-" + unkeyedTools[0].ToolCallID
 		}
+		pendingCard := &timelineMessage{
+			ID:          stableIntID(key),
+			MsgKey:      key,
+			Role:        protocol.RoleAssistant,
+			Harness:     sess.Harness,
+			ThoughtOpen: app.thoughtExpanded[key],
+			ToolCalls:   append([]client.ToolCallState(nil), unkeyedTools...),
+		}
+		if unkeyedThought.hasAny {
+			applyAggregatedThought(pendingCard, &unkeyedThought)
+			if pendingCard.ThoughtStreaming && pendingCard.ThoughtStartedAt.IsZero() {
+				if !lastUserTimestamp.IsZero() {
+					pendingCard.ThoughtStartedAt = lastUserTimestamp
+				} else {
+					pendingCard.ThoughtStartedAt = sess.UpdatedAt
+				}
+			}
+		}
+		pendingCard.Done = !pendingCard.ThoughtStreaming && !hasActiveToolCall(pendingCard.ToolCalls) && sess.Status != protocol.SessionRunning
+		lastAssistantIdx = len(out)
+		out = append(out, pendingCard)
 	}
 
 	// Attach worklogs and diff chip to latest assistant entry.
@@ -1115,10 +1259,11 @@ func (app *App) buildTimelineFromSnapshot(
 		lastAssistantIdx = len(out)
 		key := fmt.Sprintf("worklog-%s-%d", sess.ID, len(tl.WorkLog))
 		out = append(out, &timelineMessage{
-			ID:     stableIntID(key),
-			MsgKey: key,
-			Role:   protocol.RoleAssistant,
-			Done:   sess.Status != protocol.SessionRunning,
+			ID:      stableIntID(key),
+			MsgKey:  key,
+			Role:    protocol.RoleAssistant,
+			Harness: sess.Harness,
+			Done:    sess.Status != protocol.SessionRunning,
 		})
 	}
 	if lastAssistantIdx >= 0 {
@@ -1150,6 +1295,7 @@ func (app *App) buildTimelineFromSnapshot(
 	// Append optimistic bubbles immediately (P1-6).
 	for _, opt := range tl.Optimistic {
 		key := "opt-" + opt.ClientMsgID
+		steered := opt.Kind == client.OptimisticKindTurnSteer
 		out = append(out, &timelineMessage{
 			ID:             stableIntID(key),
 			MsgKey:         key,
@@ -1159,8 +1305,38 @@ func (app *App) buildTimelineFromSnapshot(
 			IsOptimistic:   true,
 			ClientMsgID:    opt.ClientMsgID,
 			DeliveryFailed: opt.DeliveryFailed,
-			Steered:        opt.Kind == client.OptimisticKindTurnSteer,
+			Steered:        steered,
 		})
+		if !steered && !opt.DeliveryFailed {
+			lastUserTurnID = ""
+			lastUserTimestamp = opt.CreatedAt
+		}
+	}
+
+	// When a turn has started and the harness has not emitted its first thought or answer chunk yet,
+	// project an immediate live "Thinking…" placeholder below the latest user prompt.
+	if sess.Status == protocol.SessionRunning && len(out) > 0 {
+		lastMsg := out[len(out)-1]
+		if lastMsg.Role == protocol.RoleUser && !lastMsg.DeliveryFailed && !lastMsg.Steered {
+			key := fmt.Sprintf("turn-pending-%s-%s", sess.ID, lastMsg.MsgKey)
+			if lastUserTurnID != "" {
+				key = pendingTurnMsgKey(sess.ID, lastUserTurnID)
+			}
+			startedAt := lastUserTimestamp
+			if startedAt.IsZero() {
+				startedAt = sess.UpdatedAt
+			}
+			out = append(out, &timelineMessage{
+				ID:               stableIntID(key),
+				MsgKey:           key,
+				Role:             protocol.RoleAssistant,
+				Harness:          sess.Harness,
+				ThoughtOpen:      app.thoughtExpanded[key],
+				ThoughtStreaming: true,
+				ThoughtStartedAt: startedAt,
+				Done:             false,
+			})
+		}
 	}
 	return out
 }

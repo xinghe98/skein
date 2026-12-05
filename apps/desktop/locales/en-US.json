@@ -73,6 +73,12 @@
       "deletions": { "type": "int" }
     }
   },
+  "timelineFilesChangedCount": "{count, plural, one {# file changed} other {# files changed}}",
+  "@timelineFilesChangedCount": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
   "timelineEmptyHint": "Start a thread or press {insertKey} to compose a prompt.",
   "@timelineEmptyHint": {
     "placeholders": {
@@ -584,8 +590,8 @@
   "settingsMatchLogical": "Logical",
   "settingsMatchPhysical": "Physical",
   "settingsRowSubmitKey": "Composer Submit",
-  "settingsRowSubmitKeyDesc": "Enter submits prompt, Shift+Enter inserts a newline (overridable in keymap.toml).",
-  "settingsSubmitKeyValue": "Enter / Shift+Enter",
+  "settingsRowSubmitKeyDesc": "Enter sends, Ctrl+Enter steers/interjects the active turn, Shift+Enter inserts a newline (overridable in keymap.toml).",
+  "settingsSubmitKeyValue": "Enter / Ctrl+Enter / Shift+Enter",
   "settingsSecIME": "Input Method (IME)",
   "settingsRowIMEMode": "IME Memory Policy",
   "settingsRowIMEModeDesc": "Controls how CJK input method state behaves across sessions and NORMAL mode.",
@@ -691,13 +697,15 @@
     }
   },
   "composerQueue": "Queue",
-  "composerEnterHintSend": "Enter sends · Shift+Enter newline",
-  "composerEnterHintSteer": "Enter steers · {queueKey} queues",
+  "composerEnterHintSend": "Enter sends · Ctrl+Enter steers · Shift+Enter newline",
+  "composerEnterHintSteer": "Ctrl+Enter steers · {queueKey} queues",
   "@composerEnterHintSteer": {
     "placeholders": {
       "queueKey": { "type": "String" }
     }
   },
+  "composerSendTooltip": "Send prompt (Enter) · Steer active turn (Ctrl+Enter)",
+  "composerSteerTooltip": "Steer / interject active turn (Ctrl+Enter)",
   "queueTrayTitle": "Queued ({count})",
   "@queueTrayTitle": {
     "placeholders": {
@@ -1231,5 +1239,23 @@
   "approvalApproveOnceStandard": "Approve",
   "approvalApproveSessionStandard": "Always",
   "approvalDenyStandard": "Deny",
-  "terminalHintStandard": "Click outside or toggle terminal button to leave"
+  "terminalHintStandard": "Click outside or toggle terminal button to leave",
+  "timelineThinkingLive": "Thinking…",
+  "timelineThinkingLiveElapsed": "Thinking · {seconds}s",
+  "@timelineThinkingLiveElapsed": {
+    "placeholders": {
+      "seconds": { "type": "String" }
+    }
+  },
+  "timelineThinkingWaiting": "Waiting for reasoning stream…",
+  "timelineThoughtCompleted": "Thought",
+  "sidebarSearchShort": "Search",
+  "sidebarSearchClear": "Clear search",
+  "sidebarSectionWorking": "Working",
+  "sidebarSectionSettled": "Settled",
+  "sidebarBadgeApproval": "Approval",
+  "sidebarBadgeError": "Error",
+  "sidebarBadgeWorking": "Working",
+  "sidebarBadgeDone": "Done",
+  "sidebarNoProject": "No project"
 }

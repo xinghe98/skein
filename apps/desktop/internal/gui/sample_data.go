@@ -2,6 +2,7 @@ package gui
 
 import (
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/egoist/mygo/ui/editor"
@@ -94,25 +95,28 @@ func (pg *projectGroup) ProjectMonogram() string {
 }
 
 type timelineMessage struct {
-	ID             int
-	MsgKey         string
-	Role           protocol.MessageRole
-	Attachments    []string
-	ThoughtSec     string
-	ThoughtText    string
-	ThoughtOpen    bool
-	WorkLogFiles   string
-	WorkLogAdd     int
-	WorkLogDel     int
-	WorkLogEntries []protocol.WorkLogPayload
-	ToolCalls      []client.ToolCallState
-	Content        string
-	Done           bool
-	ShowFilesChip  bool
-	IsOptimistic   bool
-	ClientMsgID    string
-	DeliveryFailed bool
-	Steered        bool
+	ID               int
+	MsgKey           string
+	Role             protocol.MessageRole
+	Harness          protocol.HarnessKind
+	Attachments      []string
+	ThoughtSec       string
+	ThoughtText      string
+	ThoughtOpen      bool
+	ThoughtStreaming bool
+	ThoughtStartedAt time.Time
+	WorkLogFiles     string
+	WorkLogAdd       int
+	WorkLogDel       int
+	WorkLogEntries   []protocol.WorkLogPayload
+	ToolCalls        []client.ToolCallState
+	Content          string
+	Done             bool
+	ShowFilesChip    bool
+	IsOptimistic     bool
+	ClientMsgID      string
+	DeliveryFailed   bool
+	Steered          bool
 }
 
 type diffNote struct {
@@ -183,6 +187,7 @@ func seedSmokeProjects() ([]*projectGroup, []protocol.DiffFileStat, []protocol.P
 			{
 				ID:            2,
 				Role:          protocol.RoleAssistant,
+				Harness:       protocol.HarnessOMP,
 				ThoughtSec:    "1.4",
 				ThoughtText:   "Verifying SHA-256 SPKI digest inside tls.Config.VerifyConnection and scheduling 15s SSH keepalive requests before triggering after_seq catch-up.",
 				WorkLogFiles:  "ssh.go & tls.go",
@@ -236,6 +241,7 @@ func seedSmokeProjects() ([]*projectGroup, []protocol.DiffFileStat, []protocol.P
 			{
 				ID:         11,
 				Role:       protocol.RoleAssistant,
+				Harness:    protocol.HarnessCodex,
 				ThoughtSec: "0.8",
 				Done:       true,
 				Content: "Native window initialized with `CGO_ENABLED=0`:\n\n" +
@@ -284,6 +290,7 @@ func seedSmokeProjects() ([]*projectGroup, []protocol.DiffFileStat, []protocol.P
 			{
 				ID:      21,
 				Role:    protocol.RoleAssistant,
+				Harness: protocol.HarnessAntigravity,
 				Done:    true,
 				Content: "Confirmed: `adapter.ValidateAntigravityArgs` blocks `-p` / `--print` with `ERR_ANTIGRAVITY_PRINT_BLOCKED`.",
 			},

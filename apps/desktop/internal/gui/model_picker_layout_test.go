@@ -1,0 +1,389 @@
+package gui_test
+
+import (
+	"math"
+	"strings"
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/xinghe98/skein/apps/desktop/internal/gui"
+	"github.com/xinghe98/skein/pkg/protocol"
+)
+
+func findModelPickerPopup(t *testing.T, tt *ui.Tester) ui.Rect {
+	t.Helper()
+	for _, acc := range tt.AccessAll() {
+		if acc.Role == ui.RolePopup && !acc.Offscreen && acc.Bounds.W > 0 && acc.Bounds.H > 0 {
+			return acc.Bounds
+		}
+	}
+	t.Fatalf("missing visible RolePopup for ModelPicker; access=%+v", tt.AccessAll())
+	return ui.Rect{}
+}
+
+func findRoleInsideRect(t *testing.T, tt *ui.Tester, role ui.Role, outer ui.Rect) ui.AccessInfo {
+	t.Helper()
+	for _, acc := range tt.AccessAll() {
+		if acc.Role != role || acc.Offscreen || acc.Bounds.W <= 0 || acc.Bounds.H <= 0 {
+			continue
+		}
+		if acc.Bounds.X >= outer.X-1 && acc.Bounds.Y >= outer.Y-1 &&
+			acc.Bounds.X+acc.Bounds.W <= outer.X+outer.W+1 &&
+			acc.Bounds.Y+acc.Bounds.H <= outer.Y+outer.H+1 {
+			return acc
+		}
+	}
+	t.Fatalf("missing role %v inside popup %+v; access=%+v", role, outer, tt.AccessAll())
+	return ui.AccessInfo{}
+}
+
+func findScrollInsideRect(t *testing.T, tt *ui.Tester, outer ui.Rect) ui.AccessInfo {
+	t.Helper()
+	return findRoleInsideRect(t, tt, ui.RoleScroll, outer)
+}
+
+func assertSymmetricHorizontalMargins(t *testing.T, label string, outer ui.Rect, innerLeft, innerRight float32) {
+	t.Helper()
+	leftMargin := innerLeft - outer.X
+	rightMargin := (outer.X + outer.W) - innerRight
+	if leftMargin < 0 || rightMargin < 0 {
+		t.Fatalf("%s overflows popup bounds: outer=%+v inner=[%.1f..%.1f] leftMargin=%.2f rightMargin=%.2f",
+			label, outer, innerLeft, innerRight, leftMargin, rightMargin)
+	}
+	if diff := math.Abs(float64(leftMargin - rightMargin)); diff > 1.5 {
+		t.Fatalf("%s asymmetric horizontal margins: left=%.2f right=%.2f (diff=%.2f > 1.5) outer=%+v inner=[%.1f..%.1f]",
+			label, leftMargin, rightMargin, diff, outer, innerLeft, innerRight)
+	}
+	if rightMargin > 18 {
+		t.Fatalf("%s excessive right dead-space margin=%.2f (left=%.2f) outer=%+v inner=[%.1f..%.1f]",
+			label, rightMargin, leftMargin, outer, innerLeft, innerRight)
+	}
+}
+
+func measureUnconstrainedSingleLineTextWidth(label string, fontSize float32, bold bool) float32 {
+	var measured float32
+	tt := ui.NewTester(func(c *ui.Context) {
+		ui.Row(c).Children(func() {
+			txt := ui.Text(c, label).FontSize(fontSize).SingleLine().Shrink(0)
+			if bold {
+				txt.Bold()
+			}
+		})
+	}, 600, 120)
+	if r, ok := tt.Find(label); ok {
+		measured = r.W
+	}
+	return measured
+}
+
+func TestModelPickerStage1AndStage2SymmetricMargins(t *testing.T) {
+	t.Run("live-en-US", func(t *testing.T) {
+		srv := newT3UXMockServer()
+		srv.sessions[0].Model = "gpt-5.3-codex"
+		srv.sessions[0].ReasoningEffort = "medium"
+
+		app, _, tt := setupT3UXLiveApp(t, srv, "")
+		if err := tt.Click("Alpha root session"); err != nil {
+			t.Fatalf("select Alpha root session: %v", err)
+		}
+
+		// Open Stage 1 (folded).
+		chip, ok := findRoleAccessContaining(tt, ui.RoleButton, "GPT-5.3 Codex")
+		if !ok {
+			t.Fatalf("missing model chip; access=%+v", tt.AccessAll())
+		}
+		tt.ClickAt(chip.Bounds.X+chip.Bounds.W/2, chip.Bounds.Y+chip.Bounds.H/2)
+		if !app.IsModelPickerOpen() || app.IsModelPickerExpanded() {
+			t.Fatalf("expected Stage 1 open; open=%v expanded=%v", app.IsModelPickerOpen(), app.IsModelPickerExpanded())
+		}
+
+		pop1 := findModelPickerPopup(t, tt)
+		curRow, ok := tt.AccessByRole(ui.RoleButton, "GPT-5.3 Codex")
+		if !ok {
+			t.Fatalf("missing Stage 1 current model row; access=%+v", tt.AccessAll())
+		}
+		assertSymmetricHorizontalMargins(t, "Stage1/current-row", pop1, curRow.Bounds.X, curRow.Bounds.X+curRow.Bounds.W)
+
+		slider1, ok := tt.AccessByRole(ui.RoleSlider, "REASONING")
+		if !ok {
+			t.Fatalf("missing Stage 1 effort slider; access=%+v", tt.AccessAll())
+		}
+		assertSymmetricHorizontalMargins(t, "Stage1/effort-slider", pop1, slider1.Bounds.X, slider1.Bounds.X+slider1.Bounds.W)
+
+		// Expand to Stage 2.
+		tt.ClickAt(curRow.Bounds.X+curRow.Bounds.W/2, curRow.Bounds.Y+curRow.Bounds.H/2)
+		if !app.IsModelPickerExpanded() {
+			t.Fatal("expected Stage 2 expanded")
+		}
+
+		pop2 := findModelPickerPopup(t, tt)
+		if pop2.W <= pop1.W {
+			t.Fatalf("expected Stage 2 popover (%.1f) wider than Stage 1 (%.1f) to fit full harness names cleanly", pop2.W, pop1.W)
+		}
+
+		tabList := findRoleInsideRect(t, tt, ui.RoleTabList, pop2)
+		assertSymmetricHorizontalMargins(t, "Stage2/tab-list", pop2, tabList.Bounds.X, tabList.Bounds.X+tabList.Bounds.W)
+
+		searchField, ok := tt.AccessByRole(ui.RoleTextField, "Search Codex models…")
+		if !ok {
+			t.Fatalf("missing Stage 2 search box; access=%+v", tt.AccessAll())
+		}
+		refreshBtn, ok := tt.AccessByRole(ui.RoleButton, "Refresh models")
+		if !ok {
+			t.Fatalf("missing Stage 2 refresh button; access=%+v", tt.AccessAll())
+		}
+		assertSymmetricHorizontalMargins(t, "Stage2/search-row", pop2, searchField.Bounds.X, refreshBtn.Bounds.X+refreshBtn.Bounds.W)
+
+		scroll := findScrollInsideRect(t, tt, pop2)
+		assertSymmetricHorizontalMargins(t, "Stage2/scroll", pop2, scroll.Bounds.X, scroll.Bounds.X+scroll.Bounds.W)
+
+		slider2, ok := tt.AccessByRole(ui.RoleSlider, "REASONING")
+		if !ok {
+			t.Fatalf("missing Stage 2 effort slider; access=%+v", tt.AccessAll())
+		}
+		assertSymmetricHorizontalMargins(t, "Stage2/effort-slider", pop2, slider2.Bounds.X, slider2.Bounds.X+slider2.Bounds.W)
+	})
+
+	t.Run("offline-zh-CN-and-narrow-window", func(t *testing.T) {
+		app := gui.New(gui.Options{
+			Headless:      true,
+			InitialLocale: "zh-CN",
+		})
+		defer app.Close()
+
+		tt := ui.NewTester(app.View, 1380, 860)
+		chip, ok := findRoleAccessContaining(tt, ui.RoleButton, "Claude Opus 4.6")
+		if !ok {
+			t.Fatalf("missing zh-CN model chip; access=%+v", tt.AccessAll())
+		}
+		tt.ClickAt(chip.Bounds.X+chip.Bounds.W/2, chip.Bounds.Y+chip.Bounds.H/2)
+		pop1 := findModelPickerPopup(t, tt)
+		curRow, ok := tt.AccessByRole(ui.RoleButton, "Claude Opus 4.6")
+		if !ok {
+			t.Fatalf("missing zh-CN Stage 1 current model row")
+		}
+		assertSymmetricHorizontalMargins(t, "zh-CN/Stage1/current-row", pop1, curRow.Bounds.X, curRow.Bounds.X+curRow.Bounds.W)
+
+		tt.ClickAt(curRow.Bounds.X+curRow.Bounds.W/2, curRow.Bounds.Y+curRow.Bounds.H/2)
+		pop2 := findModelPickerPopup(t, tt)
+		searchField, ok := tt.AccessByRole(ui.RoleTextField, "搜索 OMP 模型…")
+		if !ok {
+			t.Fatalf("missing zh-CN search box; access=%+v", tt.AccessAll())
+		}
+		assertSymmetricHorizontalMargins(t, "zh-CN/Stage2/search", pop2, searchField.Bounds.X, searchField.Bounds.X+searchField.Bounds.W)
+
+		// Narrow viewport should still clamp cleanly with symmetric margins.
+		tt.SetSize(380, 760)
+		tt.Frame()
+		popNarrow := findModelPickerPopup(t, tt)
+		if popNarrow.W > 380 {
+			t.Fatalf("narrow viewport popover width %.1f exceeds window width 380", popNarrow.W)
+		}
+		scrollNarrow := findScrollInsideRect(t, tt, popNarrow)
+		assertSymmetricHorizontalMargins(t, "narrow/Stage2/scroll", popNarrow, scrollNarrow.Bounds.X, scrollNarrow.Bounds.X+scrollNarrow.Bounds.W)
+	})
+}
+
+func TestModelPickerAllFiveHarnessTabsFullNamesNoOverlap(t *testing.T) {
+	for _, tc := range []struct {
+		locale      string
+		starredName string
+	}{
+		{"en-US", "Starred"},
+		{"zh-CN", "已加星标"},
+	} {
+		t.Run(tc.locale, func(t *testing.T) {
+			app := gui.New(gui.Options{
+				Headless:      true,
+				InitialLocale: tc.locale,
+			})
+			defer app.Close()
+
+			tt := ui.NewTester(app.View, 1380, 860)
+			if err := app.Vim().Registry().Execute("session.switch_harness", nil); err != nil {
+				t.Fatalf("open ModelPicker Stage 2: %v", err)
+			}
+			tt.Frame()
+
+			if tt.HasText("Agy") {
+				t.Fatalf("[%s] Antigravity tab must render full name, not abbreviated 'Agy'; texts=%v", tc.locale, tt.Texts())
+			}
+
+			fullTextNames := []string{"Codex", "OMP", "OpenCode", "Antigravity"}
+			for _, name := range fullTextNames {
+				if !tt.HasText(name) {
+					t.Fatalf("[%s] missing full harness tab text %q; texts=%v", tc.locale, name, tt.Texts())
+				}
+			}
+
+			tabOrder := []string{tc.starredName, "Codex", "OMP", "OpenCode", "Antigravity"}
+			popRect := findModelPickerPopup(t, tt)
+
+			verifyTabs := func(activeTab string) {
+				t.Helper()
+				tabs := make([]ui.AccessInfo, 0, len(tabOrder))
+				for _, label := range tabOrder {
+					acc, ok := tt.AccessByRole(ui.RoleTab, label)
+					if !ok || acc.Offscreen || acc.Bounds.W <= 0 || acc.Bounds.H <= 0 {
+						t.Fatalf("[%s active=%s] missing visible RoleTab %q; ok=%v acc=%+v", tc.locale, activeTab, label, ok, acc)
+					}
+					if acc.Bounds.X < popRect.X-0.5 || acc.Bounds.X+acc.Bounds.W > popRect.X+popRect.W+0.5 {
+						t.Fatalf("[%s active=%s] tab %q bounds %+v escape popover %+v", tc.locale, activeTab, label, acc.Bounds, popRect)
+					}
+					if acc.Bounds.Y < popRect.Y-0.5 || acc.Bounds.Y+acc.Bounds.H > popRect.Y+popRect.H+0.5 {
+						t.Fatalf("[%s active=%s] tab %q vertical bounds %+v escape popover %+v", tc.locale, activeTab, label, acc.Bounds, popRect)
+					}
+					tabs = append(tabs, acc)
+				}
+
+				for i := 1; i < len(tabs); i++ {
+					prev := tabs[i-1]
+					cur := tabs[i]
+					if prev.Bounds.X+prev.Bounds.W > cur.Bounds.X+0.5 {
+						t.Fatalf("[%s active=%s] tabs %q (%+v) and %q (%+v) overlap horizontally",
+							tc.locale, activeTab, prev.Name, prev.Bounds, cur.Name, cur.Bounds)
+					}
+					if math.Abs(float64(prev.Bounds.Y-cur.Bounds.Y)) > 1.0 || math.Abs(float64(prev.Bounds.H-cur.Bounds.H)) > 1.0 {
+						t.Fatalf("[%s active=%s] tabs %q (%+v) and %q (%+v) misaligned vertically",
+							tc.locale, activeTab, prev.Name, prev.Bounds, cur.Name, cur.Bounds)
+					}
+				}
+
+				for _, name := range fullTextNames {
+					tabAcc, _ := tt.AccessByRole(ui.RoleTab, name)
+					minTextW := measureUnconstrainedSingleLineTextWidth(name, 12, name == activeTab)
+					if minTextW <= 0 {
+						t.Fatalf("failed to measure unconstrained text width for %q", name)
+					}
+					if tabAcc.Bounds.W < minTextW {
+						t.Fatalf("[%s active=%s] tab %q width %.1f < unconstrained text width %.1f (truncated!)",
+							tc.locale, activeTab, name, tabAcc.Bounds.W, minTextW)
+					}
+					if txtRect, ok := tt.Find(name); ok &&
+						txtRect.X >= popRect.X-1 && txtRect.X+txtRect.W <= popRect.X+popRect.W+1 &&
+						txtRect.Y >= popRect.Y-1 && txtRect.Y+txtRect.H <= popRect.Y+popRect.H+1 {
+						if txtRect.X < tabAcc.Bounds.X-0.5 || txtRect.X+txtRect.W > tabAcc.Bounds.X+tabAcc.Bounds.W+0.5 {
+							t.Fatalf("[%s active=%s] tab %q text rect %+v overflows tab bounds %+v",
+								tc.locale, activeTab, name, txtRect, tabAcc.Bounds)
+						}
+					}
+				}
+			}
+
+			verifyTabs("initial")
+
+			// Click through every tab (especially Antigravity bold state) and verify zero overflow or overlap.
+			for _, label := range []string{"Antigravity", "OpenCode", "Codex", tc.starredName} {
+				acc, ok := tt.AccessByRole(ui.RoleTab, label)
+				if !ok {
+					t.Fatalf("missing tab %q", label)
+				}
+				tt.ClickAt(acc.Bounds.X+acc.Bounds.W/2, acc.Bounds.Y+acc.Bounds.H/2)
+				popRect = findModelPickerPopup(t, tt)
+				verifyTabs(label)
+			}
+		})
+	}
+}
+
+func TestModelPickerScrollableListStarButtonsClearOfScrollbarGutter(t *testing.T) {
+	srv := newT3UXMockServer()
+	caps := srv.sessions[0].Capabilities
+	efforts := []string{"low", "medium", "high", "xhigh"}
+
+	agyModels := []protocol.ModelInfo{
+		{ID: "gemini-4-neon", DisplayName: "Gemini 4 Neon", Provider: "Google", ReasoningEffort: "xhigh", Efforts: efforts, Default: true},
+		{ID: "gemini-4-carbon", DisplayName: "Gemini 4 Carbon", Provider: "Google", ReasoningEffort: "high", Efforts: efforts},
+		{ID: "gemini-4-hydrogen", DisplayName: "Gemini 4 Hydrogen", Provider: "Google", ReasoningEffort: "medium", Efforts: efforts},
+		{ID: "orchestrator-neon", DisplayName: "Orchestrator (Neon)", Provider: "Google", ReasoningEffort: "high", Efforts: efforts},
+		{ID: "orchestrator-carbon", DisplayName: "Orchestrator (Carbon)", Provider: "Google", ReasoningEffort: "medium", Efforts: efforts},
+		{ID: "orchestrator-argon", DisplayName: "Orchestrator (Argon)", Provider: "Google", ReasoningEffort: "low", Efforts: efforts},
+		{ID: "gemini-3.5-pro", DisplayName: "Gemini 3.5 Pro", Provider: "Google", ReasoningEffort: "medium", Efforts: efforts},
+		{ID: "gemini-3.5-flash", DisplayName: "Gemini 3.5 Flash", Provider: "Google", ReasoningEffort: "low", Efforts: efforts},
+	}
+
+	srv.harnesses = []protocol.HarnessInfo{
+		{Kind: protocol.HarnessCodex, DisplayName: "Codex", Available: true, Capabilities: caps, CatalogStatus: "ready", Models: srv.harnesses[0].Models},
+		{Kind: protocol.HarnessOMP, DisplayName: "OMP", Available: true, Capabilities: caps, CatalogStatus: "ready", Models: srv.harnesses[1].Models},
+		{Kind: protocol.HarnessOpenCode, DisplayName: "OpenCode", Available: true, Capabilities: caps, CatalogStatus: "ready", Models: srv.harnesses[2].Models},
+		{Kind: protocol.HarnessAntigravity, DisplayName: "Antigravity", Available: true, Capabilities: caps, CatalogStatus: "ready", Models: agyModels},
+	}
+	srv.sessions[0].Harness = protocol.HarnessAntigravity
+	srv.sessions[0].Model = "gemini-4-neon"
+	srv.sessions[0].ReasoningEffort = "xhigh"
+
+	app, _, tt := setupT3UXLiveApp(t, srv, "")
+	if err := tt.Click("Alpha root session"); err != nil {
+		t.Fatalf("select Alpha root session: %v", err)
+	}
+
+	if err := app.Vim().Registry().Execute("session.switch_harness", nil); err != nil {
+		t.Fatalf("open ModelPicker Stage 2: %v", err)
+	}
+	tt.Frame()
+
+	popRect := findModelPickerPopup(t, tt)
+	scroll := findScrollInsideRect(t, tt, popRect)
+
+	// Confirm the 8-model list genuinely overflows the scroll viewport.
+	lastOptBefore, ok := tt.AccessByRole(ui.RoleOption, "Gemini 3.5 Flash")
+	if ok && !lastOptBefore.Offscreen && lastOptBefore.Bounds.H > 0 {
+		t.Fatalf("expected 8th model to initially be clipped/offscreen in scrollable viewport; bounds=%+v scroll=%+v",
+			lastOptBefore.Bounds, scroll.Bounds)
+	}
+
+	checkVisibleStarButtons := func(phase string) int {
+		t.Helper()
+		checked := 0
+		for _, acc := range tt.AccessAll() {
+			if acc.Role != ui.RoleButton || acc.Offscreen || acc.Bounds.W <= 0 || acc.Bounds.H <= 0 {
+				continue
+			}
+			var modelName string
+			switch {
+			case strings.HasPrefix(acc.Name, "Star "):
+				modelName = strings.TrimPrefix(acc.Name, "Star ")
+			case strings.HasPrefix(acc.Name, "Unstar "):
+				modelName = strings.TrimPrefix(acc.Name, "Unstar ")
+			default:
+				continue
+			}
+			checked++
+			starRight := acc.Bounds.X + acc.Bounds.W
+			maxAllowedRight := scroll.Bounds.X + scroll.Bounds.W - 8
+			if starRight > maxAllowedRight {
+				t.Fatalf("[%s] star button %q right edge %.1f encroaches on scrollbar gutter (max %.1f, scroll=%+v, star=%+v)",
+					phase, acc.Name, starRight, maxAllowedRight, scroll.Bounds, acc.Bounds)
+			}
+			if acc.Bounds.X < scroll.Bounds.X {
+				t.Fatalf("[%s] star button %q left edge %.1f outside scroll bounds %+v",
+					phase, acc.Name, acc.Bounds.X, scroll.Bounds)
+			}
+			if opt, ok := tt.AccessByRole(ui.RoleOption, modelName); ok && !opt.Offscreen && opt.Bounds.W > 0 {
+				if opt.Bounds.X+opt.Bounds.W > acc.Bounds.X+0.5 {
+					t.Fatalf("[%s] model option %q (%+v) overlaps its star button (%+v)",
+						phase, modelName, opt.Bounds, acc.Bounds)
+				}
+			}
+		}
+		return checked
+	}
+
+	topCount := checkVisibleStarButtons("top")
+	if topCount < 4 {
+		t.Fatalf("expected at least 4 visible star buttons before scrolling, got %d", topCount)
+	}
+
+	// Scroll down to bottom models and verify their star buttons are also clear of the scrollbar gutter.
+	cx := scroll.Bounds.X + scroll.Bounds.W/2
+	cy := scroll.Bounds.Y + scroll.Bounds.H/2
+	tt.Scroll(cx, cy, 0, 240)
+	lastOptAfter, ok := tt.AccessByRole(ui.RoleOption, "Gemini 3.5 Flash")
+	if !ok || lastOptAfter.Offscreen || lastOptAfter.Bounds.H <= 0 {
+		t.Fatalf("expected 8th model visible after scroll; ok=%v opt=%+v", ok, lastOptAfter)
+	}
+	bottomCount := checkVisibleStarButtons("scrolled")
+	if bottomCount < 4 {
+		t.Fatalf("expected at least 4 visible star buttons after scrolling, got %d", bottomCount)
+	}
+}

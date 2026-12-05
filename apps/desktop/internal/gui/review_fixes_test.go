@@ -569,7 +569,7 @@ func TestMinWindow920x580ZeroHorizontalClippingAcrossShell(t *testing.T) {
 	}
 	stopBtn := requireAccess(t, tt, ui.RoleButton, "■ Stop")
 	queueBtn := requireAccess(t, tt, ui.RoleButton, "Queue")
-	steerBtn := requireAccess(t, tt, ui.RoleButton, "Steer ↵")
+	steerBtn := requireAccess(t, tt, ui.RoleButton, "Steer Ctrl+↵")
 	assertRectInside(t, "btn-stop-turn inside center", stopBtn.Bounds, centerRect)
 	assertRectInside(t, "btn-queue-turn inside center", queueBtn.Bounds, centerRect)
 	assertRectInside(t, "btn-send-turn inside center", steerBtn.Bounds, centerRect)
@@ -612,12 +612,12 @@ func TestMinWindow920x580ZeroHorizontalClippingAcrossShell(t *testing.T) {
 	tt.Key(0, ui.KeyEscape)
 
 	queueNoSteer := requireAccess(t, tt, ui.RoleButton, "Queue")
-	steerNoSteer := requireAccess(t, tt, ui.RoleButton, "Steer ↵")
+	steerNoSteer := requireAccess(t, tt, ui.RoleButton, "Steer Ctrl+↵")
 	if queueNoSteer.Disabled {
 		t.Fatalf("expected btn-queue-turn enabled when running && !canSteer: %+v", queueNoSteer)
 	}
 	if !steerNoSteer.Disabled {
-		t.Fatalf("expected btn-send-turn (Steer ↵) disabled when running && !canSteer: %+v", steerNoSteer)
+		t.Fatalf("expected btn-send-turn (Steer Ctrl+↵) disabled when running && !canSteer: %+v", steerNoSteer)
 	}
 	if err := tt.Click("Queue"); err != nil {
 		t.Fatalf("click Queue on running && !canSteer thread: %v", err)
@@ -1076,8 +1076,8 @@ func TestUnifiedRunningStateMatchesStreamingMessageWithoutRunningStatus(t *testi
 		if snap.Sessions["sess-u-nosteer"].Status != protocol.SessionIdle {
 			t.Fatalf("precondition failed: expected transient Status=SessionIdle, got %s", snap.Sessions["sess-u-nosteer"].Status)
 		}
-		if !tt.HasText("Working (1)") {
-			t.Fatalf("expected sidebar attention bucket Working (1) to match unified running state; texts=%v", tt.Texts())
+		if !tt.HasText("Working") || !tt.HasText("◌ Working") {
+			t.Fatalf("expected sidebar Working section and ◌ Working badge to match unified running state; texts=%v", tt.Texts())
 		}
 
 		// UI must reflect running state: ■ Stop, Queue, and disabled Steer ↵.
@@ -1086,9 +1086,9 @@ func TestUnifiedRunningStateMatchesStreamingMessageWithoutRunningStatus(t *testi
 			t.Fatalf("expected ■ Stop enabled on streaming thread: %+v", stopAcc)
 		}
 		requireAccess(t, tt, ui.RoleButton, "Queue")
-		steerAcc := requireAccess(t, tt, ui.RoleButton, "Steer ↵")
+		steerAcc := requireAccess(t, tt, ui.RoleButton, "Steer Ctrl+↵")
 		if !steerAcc.Disabled {
-			t.Fatalf("expected Steer ↵ disabled when streaming && !CanSteer: %+v", steerAcc)
+			t.Fatalf("expected Steer Ctrl+↵ disabled when streaming && !CanSteer: %+v", steerAcc)
 		}
 
 		// ActionComposerSubmit (<Enter>) must agree 100% with UI: block with unsupported-steer toast, NOT send turn.start!
@@ -1155,12 +1155,12 @@ func TestUnifiedRunningStateMatchesStreamingMessageWithoutRunningStatus(t *testi
 			t.Fatalf("precondition failed: expected Status=SessionIdle")
 		}
 
-		// Type draft -> Steer ↵ is enabled; <Enter> submits as turn.steer (NOT turn.start)!
+		// Type draft -> Steer Ctrl+↵ is enabled; <Enter> submits as turn.steer (NOT turn.start)!
 		tt.Type("i")
 		tt.Type("Steer during transient idle snapshot")
-		steerAcc := requireAccess(t, tt, ui.RoleButton, "Steer ↵")
+		steerAcc := requireAccess(t, tt, ui.RoleButton, "Steer Ctrl+↵")
 		if steerAcc.Disabled {
-			t.Fatalf("expected Steer ↵ enabled when streaming && CanSteer: %+v", steerAcc)
+			t.Fatalf("expected Steer Ctrl+↵ enabled when streaming && CanSteer: %+v", steerAcc)
 		}
 		tt.Key(0, ui.KeyEnter)
 

@@ -725,28 +725,14 @@ func TestInPlaceHarnessSwitchWorktreeMoveAndEnvModeToggle(t *testing.T) {
 		return app.ActiveThreadHarness() == protocol.HarnessCodex
 	}, "direct session.switch_harness to codex")
 
-	// 3. Zeron unified Place popover: Checkout submenu toggles Local checkout -> Worktree & persists default_env_mode.
+	// 3. Toggle default env mode local -> worktree via session.toggle_env_mode action.
 	if app.EnvMode() != "local" {
 		t.Fatalf("expected initial EnvMode=local, got %q", app.EnvMode())
 	}
-	accWhereChip, ok := findRoleAccessContaining(tt, ui.RoleButton, "feat/beta-ui")
-	if !ok {
-		t.Fatalf("missing Zeron Place chip containing feat/beta-ui; access=%+v", tt.AccessAll())
+	if err := app.Vim().Registry().Execute("session.toggle_env_mode", nil); err != nil {
+		t.Fatalf("execute session.toggle_env_mode: %v", err)
 	}
-	tt.ClickAt(accWhereChip.Bounds.X+accWhereChip.Bounds.W/2, accWhereChip.Bounds.Y+accWhereChip.Bounds.H/2)
-	if !app.IsWherePopoverOpen() || !tt.HasText("Work in") || !tt.HasText("Checkout") {
-		t.Fatalf("expected Zeron Place popover with Work in & Checkout; open=%v texts=%v", app.IsWherePopoverOpen(), tt.Texts())
-	}
-	if err := tt.Click("Checkout"); err != nil {
-		t.Fatalf("open Checkout submenu inside Place popover: %v", err)
-	}
-	accLocalOpt, ok := tt.AccessByRole(ui.RoleOption, "Local checkout")
-	if !ok || !accLocalOpt.Selected {
-		t.Fatalf("expected selected RoleOption 'Local checkout'; ok=%v acc=%+v", ok, accLocalOpt)
-	}
-	if err := tt.Click("Worktree"); err != nil {
-		t.Fatalf("select Worktree in Checkout submenu: %v", err)
-	}
+	tt.Frame()
 	if app.EnvMode() != "worktree" {
 		t.Fatalf("expected EnvMode toggled to worktree, got %q", app.EnvMode())
 	}
@@ -754,9 +740,17 @@ func TestInPlaceHarnessSwitchWorktreeMoveAndEnvModeToggle(t *testing.T) {
 		t.Fatalf("expected EnvMode toggle toast; texts=%v", tt.Texts())
 	}
 
-	// 4. Still inside Place popover (back at root): click "+ New isolated worktree" -> MoveSessionWorktree(CreateWorktree=true).
+	// 4. Simplified Worktree popover: shows current worktree & switching; click "+ New isolated worktree" -> MoveSessionWorktree(CreateWorktree=true).
+	accWhereChip, ok := findRoleAccessContaining(tt, ui.RoleButton, "feat/beta-ui")
+	if !ok {
+		t.Fatalf("missing Zeron Worktree chip containing feat/beta-ui; access=%+v", tt.AccessAll())
+	}
+	tt.ClickAt(accWhereChip.Bounds.X+accWhereChip.Bounds.W/2, accWhereChip.Bounds.Y+accWhereChip.Bounds.H/2)
+	if !app.IsWherePopoverOpen() || !tt.HasText("Select Thread Worktree") || !tt.HasText("Current") {
+		t.Fatalf("expected simplified Worktree popover with title & Current badge; open=%v texts=%v", app.IsWherePopoverOpen(), tt.Texts())
+	}
 	if err := tt.Click("New isolated worktree"); err != nil {
-		t.Fatalf("click New isolated worktree in Place popover: %v", err)
+		t.Fatalf("click New isolated worktree in Worktree popover: %v", err)
 	}
 	waitForCondition(t, tt, 3*time.Second, func() bool {
 		srv.mu.Lock()
@@ -1019,10 +1013,7 @@ func TestMinimumViewport920x580LayoutAndOverflowRegression(t *testing.T) {
 			accModel.Bounds, accDiffTab.Bounds.X)
 	}
 
-	// 2. Verify Sidebar narrow-width layout in Projects view & search filter cleanly without overflow.
-	if err := tt.Click("Projects"); err != nil {
-		t.Fatalf("switch sidebar to Projects view at 920x580: %v", err)
-	}
+	// 2. Verify T3 Code sidebar narrow-width layout & search filter cleanly without overflow at 920x580.
 	for _, title := range []string{"Feature Narrow Viewport Thread", "Unique Extra Leaf"} {
 		accTh, ok := tt.AccessByRole(ui.RoleButton, title)
 		if !ok || accTh.Offscreen {

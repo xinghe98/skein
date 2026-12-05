@@ -443,19 +443,20 @@ sidebar_view = "attention"
 
 	tt := ui.NewTester(app.View, 1380, 860)
 
-	// 1. Default attention view groups into Needs You, Working, Ready with contextual subtitles.
+	// 1. Default T3 Code sidebar renders 3-line thread cards, semantic status pills, Working & Settled bottom drawers.
 	if app.SidebarView() != "attention" {
 		t.Fatalf("expected default sidebar view 'attention', got %q", app.SidebarView())
 	}
 	waitForCondition(t, tt, 3*time.Second, func() bool {
-		return tt.HasText("Needs You (2)") &&
-			tt.HasText("Working (1)") &&
-			tt.HasText("Ready (1)") &&
-			tt.HasText("Approval: curl https://api.example.com") &&
-			tt.HasText("Error: build exited 2") &&
-			tt.HasText("Running · feat/live-worker") &&
-			tt.HasText("beta · main")
-	}, "attention triage buckets and contextual subtitles")
+		return tt.HasText("Working") &&
+			tt.HasText("Settled") &&
+			tt.HasText("▸ Next Needs You (2)") &&
+			tt.HasText("⚠ Approval") &&
+			tt.HasText("◌ Working") &&
+			tt.HasText("✕ Error") &&
+			tt.HasText("⎇ feat/live-worker") &&
+			tt.HasText("⎇ fix/err-branch")
+	}, "T3 Code sidebar cards, semantic status badges, and Working/Settled sections")
 
 	// 2. Session.SourceContext (feat/pinned-alpha) is preserved even though wt-alpha moved to feat/moved-checkout.
 	if err := tt.Click("Alpha approval task"); err != nil {
@@ -469,7 +470,7 @@ sidebar_view = "attention"
 	}
 
 	// 3. Tabline preserves stable project order (proj-alpha tabs 1..2, proj-beta tabs 3..4)
-	//    regardless of Attention buckets putting sess-err ahead of sess-work.
+	//    regardless of Attention ordering putting sess-err ahead of sess-work.
 	for _, wantTab := range []string{
 		"1. Alpha approval task",
 		"2. Alpha running worker",
@@ -481,30 +482,30 @@ sidebar_view = "attention"
 		}
 	}
 
-	// 4. Switch between attention & projects via button AND <Space>sv (ActionSidebarCycleView).
-	clickByRole(t, tt, ui.RoleRadio, "Projects")
+	// 4. Switch between attention & projects via <Space>sv (ActionSidebarCycleView).
+	tt.Type(" sv") // <Space>sv -> ActionSidebarCycleView -> projects
 	if app.SidebarView() != "projects" {
-		t.Fatalf("expected sidebarView 'projects' after clicking Projects radio, got %q", app.SidebarView())
+		t.Fatalf("expected sidebarView 'projects' after <Space>sv, got %q", app.SidebarView())
 	}
-	if !tt.HasText("▾ alpha") || !tt.HasText("▾ beta") || slices.Contains(tt.Texts(), "Needs You (2)") {
-		t.Fatalf("expected project groups without attention buckets in projects view; texts=%v", tt.Texts())
+	if !tt.HasText("▾ alpha") || !tt.HasText("▾ beta") || slices.Contains(tt.Texts(), "Settled") {
+		t.Fatalf("expected project groups without bottom Working/Settled drawers in projects view; texts=%v", tt.Texts())
 	}
 	// Tabline order must remain identical in projects view.
 	if !tt.HasText("2. Alpha running worker") || !tt.HasText("3. Beta failed build") {
 		t.Fatalf("expected stable tabline order in projects view; texts=%v", tt.Texts())
 	}
 
-	tt.Type(" sv") // <Space>sv -> ActionSidebarCycleView -> attention
-	if app.SidebarView() != "attention" || !tt.HasText("Needs You (2)") {
+	tt.Type(" sv") // <Space>sv -> attention
+	if app.SidebarView() != "attention" || !tt.HasText("Working") || !tt.HasText("Settled") {
 		t.Fatalf("expected <Space>sv to cycle back to attention view, view=%q texts=%v", app.SidebarView(), tt.Texts())
 	}
 	tt.Type(" sv") // <Space>sv -> projects
 	if app.SidebarView() != "projects" {
 		t.Fatalf("expected second <Space>sv to cycle to projects, got %q", app.SidebarView())
 	}
-	clickByRole(t, tt, ui.RoleRadio, "Attention")
+	tt.Type(" sv") // <Space>sv -> attention
 	if app.SidebarView() != "attention" {
-		t.Fatalf("expected clicking Attention radio to restore attention view, got %q", app.SidebarView())
+		t.Fatalf("expected third <Space>sv to restore attention view, got %q", app.SidebarView())
 	}
 
 	// 5. ]a (ActionJumpNextNeedsYou) deterministically cycles across Needs You threads only.
@@ -570,11 +571,11 @@ func TestFourVerbComposerQueueSteerStopAndTelescopingPlanTray(t *testing.T) {
 	if !tt.HasText("■ Stop") {
 		t.Fatalf("expected '■ Stop' button on running session; texts=%v", tt.Texts())
 	}
-	if !tt.HasText("Enter steers · Ctrl+Shift+Enter queues") {
+	if !tt.HasText("Ctrl+Enter steers · Ctrl+Shift+Enter queues") {
 		t.Fatalf("expected running Enter semantics hint; texts=%v", tt.Texts())
 	}
-	if accSteer, ok := tt.AccessByRole(ui.RoleButton, "Steer ↵"); !ok || !accSteer.Disabled {
-		t.Fatalf("expected Steer ↵ disabled when CanSteer=false, ok=%v acc=%+v", ok, accSteer)
+	if accSteer, ok := tt.AccessByRole(ui.RoleButton, "Steer Ctrl+↵"); !ok || !accSteer.Disabled {
+		t.Fatalf("expected Steer Ctrl+↵ disabled when CanSteer=false, ok=%v acc=%+v", ok, accSteer)
 	}
 
 	// Queue via <Cmd-S-Enter> while CanSteer == false.
@@ -689,7 +690,7 @@ func TestFourVerbComposerQueueSteerStopAndTelescopingPlanTray(t *testing.T) {
 	// and in_progress plan glyph honestly switches from '●' to '◎'!
 	tt.Type(" tx")
 	waitForCondition(t, tt, 3*time.Second, func() bool {
-		return tt.HasText("Enter sends · Shift+Enter newline") && tt.HasText("◎")
+		return tt.HasText("Enter sends · Ctrl+Enter steers · Shift+Enter newline") && tt.HasText("◎")
 	}, "<Space>tx Stop transitions session to idle with idle hint and ◎ glyph")
 
 	srv.mu.Lock()

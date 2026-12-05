@@ -1,0 +1,339 @@
+package gui_test
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/xinghe98/skein/apps/desktop/internal/gui"
+	"github.com/xinghe98/skein/pkg/protocol"
+)
+
+func TestT3SidebarThreeLineCardsNoProjectsOverviewAndBilingual(t *testing.T) {
+	cases := []struct {
+		locale          string
+		wantApproval    string
+		wantWorkingHdr  string
+		wantSettledHdr  string
+		wantPicker      string
+		wantOpenProject string
+		wantNewThread   string
+		wantSettings    string
+		wantHosts       string
+		wantToggle      string
+		wantSearchLabel string
+	}{
+		{
+			locale:          "en-US",
+			wantApproval:    "⚠ Approval",
+			wantWorkingHdr:  "Working",
+			wantSettledHdr:  "Settled",
+			wantPicker:      "Picker",
+			wantOpenProject: "Open project",
+			wantNewThread:   "New thread",
+			wantSettings:    "Settings",
+			wantHosts:       "Hosts & Pairing",
+			wantToggle:      "Toggle sidebar",
+			wantSearchLabel: "Search threads & files…",
+		},
+		{
+			locale:          "zh-CN",
+			wantApproval:    "⚠ 审批",
+			wantWorkingHdr:  "运行中",
+			wantSettledHdr:  "已就绪",
+			wantPicker:      "快速跳转",
+			wantOpenProject: "打开项目",
+			wantNewThread:   "新建会话",
+			wantSettings:    "设置",
+			wantHosts:       "主机与配对",
+			wantToggle:      "切换左侧栏",
+			wantSearchLabel: "搜索会话与文件…",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.locale, func(t *testing.T) {
+			app := gui.New(gui.Options{
+				Headless:      true,
+				InitialLocale: tc.locale,
+			})
+			defer app.Close()
+
+			tt := ui.NewTester(app.View, 1380, 860)
+			texts := tt.Texts()
+
+			// 1. Must NEVER render removed "Projects (N)" / "已打开项目" overview or Attention/Projects radio bar.
+			for _, forbidden := range []string{"Projects (3)", "已打开项目 (3)", "已打开项目"} {
+				if tt.HasText(forbidden) {
+					t.Fatalf("[%s] removed opened-projects copy %q still rendered; texts=%v", tc.locale, forbidden, texts)
+				}
+			}
+			for _, forbiddenRadio := range []string{"Attention", "Projects", "注意力", "按项目"} {
+				if _, ok := tt.AccessByRole(ui.RoleRadio, forbiddenRadio); ok {
+					t.Fatalf("[%s] removed sidebar radio %q must not exist", tc.locale, forbiddenRadio)
+				}
+			}
+
+			// 2. Top header + Search + 3 compact action icons + bottom icon footer exist with accessible roles.
+			requireAccess(t, tt, ui.RoleButton, tc.wantToggle)
+			requireAccess(t, tt, ui.RoleTextField, tc.wantSearchLabel)
+			requireAccess(t, tt, ui.RoleButton, tc.wantPicker)
+			requireAccess(t, tt, ui.RoleButton, tc.wantOpenProject)
+			requireAccess(t, tt, ui.RoleButton, tc.wantNewThread)
+			requireAccess(t, tt, ui.RoleButton, tc.wantSettings)
+			requireAccess(t, tt, ui.RoleButton, tc.wantHosts)
+
+			// 3. T3 Code 3-line thread card content:
+			//    Line 1: 2-char project badge (SK/AP/TR) + project name + age or semantic status badge
+			//    Line 2: Thread title
+			//    Line 3: main (plain) or ⎇ branch (worktree) + diff stats + harness mark (◈/◆/✦)
+			for _, want := range []string{
+				"SK", "skein", "8m", "MyGo D3D11 120Hz smoke check", "main", "+64", "◈",
+				"TR", "trainer", "1h", "Antigravity ACP stdio adapter", "⎇ feat/acp-driver", "+42", "-3", "✦",
+				"AP", "api-srv", tc.wantApproval, "SSH keepalive & Ed25519 pinning", "⎇ feat/wss", "+138", "-7", "◆",
+				tc.wantWorkingHdr, tc.wantSettledHdr,
+			} {
+				if !tt.HasText(want) {
+					t.Fatalf("[%s] T3 sidebar missing %q; texts=%v", tc.locale, want, texts)
+				}
+			}
+			// Main worktree must render plain "main" without isolated worktree glyph prefix.
+			if tt.HasText("⎇ main") {
+				t.Fatalf("[%s] main worktree thread should display plain 'main' without '⎇ '; texts=%v", tc.locale, texts)
+			}
+
+			assertStrictNoTelemetryCopy(t, "sidebar-t3-"+tc.locale, texts)
+		})
+	}
+}
+
+func TestT3SidebarWorkingAndSettledCollapsibleSections(t *testing.T) {
+	now := time.Now().UTC()
+	srv := newUpgradeMockServer()
+	srv.projects = []protocol.Project{
+		{ID: "proj-postplan", HostID: srv.hostID, Name: "postplan", RootPath: "/ws/postplan", DefaultBranch: "main"},
+		{ID: "proj-t3code", HostID: srv.hostID, Name: "t3code", RootPath: "/ws/t3code", DefaultBranch: "main"},
+	}
+	srv.worktrees["proj-postplan"] = []protocol.WorktreeInfo{
+		{ID: "wt-pp-main", ProjectID: "proj-postplan", Name: "main", Path: "/ws/postplan", Branch: "main", IsMain: true},
+		{ID: "wt-pp-feat", ProjectID: "proj-postplan", Name: "wt-feat", Path: "/ws/postplan-feat", Branch: "t3/draft-links", IsMain: false},
+	}
+	srv.worktrees["proj-t3code"] = []protocol.WorktreeInfo{
+		{ID: "wt-t3-main", ProjectID: "proj-t3code", Name: "main", Path: "/ws/t3code", Branch: "main", IsMain: true},
+	}
+	srv.sessions = []protocol.Session{
+		{
+			ID: "sess-working", ProjectID: "proj-postplan", HostID: srv.hostID, WorktreeID: "wt-pp-main",
+			Title: "Add Expiring Draft Share Links", Harness: protocol.HarnessOMP, Status: protocol.SessionRunning,
+			CreatedAt: now.Add(-1 * time.Minute), UpdatedAt: now,
+		},
+		{
+			ID: "sess-error", ProjectID: "proj-postplan", HostID: srv.hostID, WorktreeID: "wt-pp-feat",
+			Title: "Fix broken upload webhook", Harness: protocol.HarnessOpenCode, Status: protocol.SessionError,
+			CreatedAt: now.Add(-5 * time.Minute), UpdatedAt: now,
+		},
+		{
+			ID: "sess-settled-1", ProjectID: "proj-t3code", HostID: srv.hostID, WorktreeID: "wt-t3-main",
+			Title: "Built-in Screenshot Cropping", Harness: protocol.HarnessCodex, Status: protocol.SessionIdle,
+			CreatedAt: now.Add(-15 * time.Minute), UpdatedAt: now,
+		},
+		{
+			ID: "sess-settled-2", ProjectID: "proj-postplan", HostID: srv.hostID, WorktreeID: "wt-pp-feat",
+			Title: "Dark Mode Dashboard Polish", Harness: protocol.HarnessAntigravity, Status: protocol.SessionIdle,
+			CreatedAt: now.Add(-45 * time.Minute), UpdatedAt: now,
+		},
+	}
+
+	pool := connectUpgradePool(t, srv)
+	app := gui.New(gui.Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+		Pool:          pool,
+	})
+	defer app.Close()
+
+	tt := ui.NewTester(app.View, 1380, 860)
+	waitForCondition(t, tt, 3*time.Second, func() bool {
+		return tt.HasText("Add Expiring Draft Share Links") &&
+			tt.HasText("Built-in Screenshot Cropping") &&
+			tt.HasText("Dark Mode Dashboard Polish")
+	}, "all mock sessions hydrated into T3 sidebar")
+
+	// Verify semantic badges & harness marks for all 4 harnesses (◈/◆/◎/✦).
+	for _, want := range []string{"◌ Working", "✕ Error", "◈", "◆", "◎", "✦", "PO", "T3"} {
+		if !tt.HasText(want) {
+			t.Fatalf("missing expected T3 card element %q; texts=%v", want, tt.Texts())
+		}
+	}
+
+	// 1. Working section starts expanded with count 1 and card visible.
+	workingBtn := requireAccess(t, tt, ui.RoleButton, "Working")
+	if !tt.HasText("◌ Working") {
+		t.Fatalf("expected Working card expanded by default; texts=%v", tt.Texts())
+	}
+	// Click Working header -> collapses Working drawer (hides ◌ Working badge while keeping header visible).
+	tt.ClickAt(workingBtn.Bounds.X+workingBtn.Bounds.W/2, workingBtn.Bounds.Y+workingBtn.Bounds.H/2)
+	if tt.HasText("◌ Working") {
+		t.Fatalf("expected Working drawer collapsed after clicking Working header; texts=%v", tt.Texts())
+	}
+	// Click Working header again -> expands back cleanly.
+	workingBtn = requireAccess(t, tt, ui.RoleButton, "Working")
+	tt.ClickAt(workingBtn.Bounds.X+workingBtn.Bounds.W/2, workingBtn.Bounds.Y+workingBtn.Bounds.H/2)
+	if !tt.HasText("◌ Working") {
+		t.Fatalf("expected Working drawer re-expanded after second click; texts=%v", tt.Texts())
+	}
+
+	// 2. Settled section starts collapsed (main list settled threads stay visible above!).
+	countButtonsNamed := func(name string) int {
+		n := 0
+		for _, a := range tt.AccessAll() {
+			if a.Role == ui.RoleButton && a.Name == name {
+				n++
+			}
+		}
+		return n
+	}
+	if n := countButtonsNamed("Built-in Screenshot Cropping"); n != 1 {
+		t.Fatalf("expected Settled collapsed by default (1 button in main list), got %d", n)
+	}
+
+	// Click Settled header -> expands compact settled quick-jump list while keeping main list intact!
+	settledBtn := requireAccess(t, tt, ui.RoleButton, "Settled")
+	tt.ClickAt(settledBtn.Bounds.X+settledBtn.Bounds.W/2, settledBtn.Bounds.Y+settledBtn.Bounds.H/2)
+	if n := countButtonsNamed("Built-in Screenshot Cropping"); n != 2 {
+		t.Fatalf("expected Settled drawer expanded (main row + settled compact row = 2), got %d", n)
+	}
+
+	// Click Settled header again -> collapses cleanly back to 1.
+	settledBtn = requireAccess(t, tt, ui.RoleButton, "Settled")
+	tt.ClickAt(settledBtn.Bounds.X+settledBtn.Bounds.W/2, settledBtn.Bounds.Y+settledBtn.Bounds.H/2)
+	if n := countButtonsNamed("Built-in Screenshot Cropping"); n != 1 {
+		t.Fatalf("expected Settled drawer collapsed again (1 button in main list), got %d", n)
+	}
+}
+
+func TestT3SidebarBoundsZeroOverflowAt920x580And1380x860(t *testing.T) {
+	viewports := []struct {
+		name   string
+		w, h   int
+		locale string
+	}{
+		{"compact-en-920x580", 920, 580, "en-US"},
+		{"compact-zh-920x580", 920, 580, "zh-CN"},
+		{"standard-en-1380x860", 1380, 860, "en-US"},
+		{"standard-zh-1380x860", 1380, 860, "zh-CN"},
+	}
+
+	for _, vp := range viewports {
+		t.Run(vp.name, func(t *testing.T) {
+			app := gui.New(gui.Options{
+				Headless:      true,
+				InitialLocale: vp.locale,
+			})
+			defer app.Close()
+
+			tt := ui.NewTester(app.View, vp.w, vp.h)
+
+			divs := splitDividerBounds(t, tt)
+			if len(divs) < 2 {
+				t.Fatalf("[%s] expected 2 splitters, got %d", vp.name, len(divs))
+			}
+			sidebarRect := ui.Rect{X: 0, Y: 0, W: divs[0].X, H: float32(vp.h)}
+
+			var btnNames []string
+			var searchName string
+			if vp.locale == "zh-CN" {
+				searchName = "搜索会话与文件…"
+				btnNames = []string{
+					"切换左侧栏",
+					"快速跳转",
+					"打开项目",
+					"新建会话",
+					"MyGo D3D11 120Hz smoke check",
+					"Antigravity ACP stdio adapter",
+					"SSH keepalive & Ed25519 pinning",
+					"运行中",
+					"已就绪",
+					"设置",
+					"主机与配对",
+				}
+			} else {
+				searchName = "Search threads & files…"
+				btnNames = []string{
+					"Toggle sidebar",
+					"Picker",
+					"Open project",
+					"New thread",
+					"MyGo D3D11 120Hz smoke check",
+					"Antigravity ACP stdio adapter",
+					"SSH keepalive & Ed25519 pinning",
+					"Working",
+					"Settled",
+					"Settings",
+					"Hosts & Pairing",
+				}
+			}
+
+			searchAcc := requireAccess(t, tt, ui.RoleTextField, searchName)
+			assertRectInside(t, vp.name+" search input inside sidebar", searchAcc.Bounds, sidebarRect)
+
+			for _, name := range btnNames {
+				acc := requireAccess(t, tt, ui.RoleButton, name)
+				if acc.Offscreen {
+					t.Fatalf("[%s] sidebar button %q is offscreen: %+v", vp.name, name, acc)
+				}
+				assertRectInside(t, vp.name+" button "+name+" inside sidebar", acc.Bounds, sidebarRect)
+			}
+
+			// Verify bottom footer Hosts & Pairing icon opens Settings -> Hosts cleanly.
+			hostsName := "Hosts & Pairing"
+			if vp.locale == "zh-CN" {
+				hostsName = "主机与配对"
+			}
+			hostsBtn := requireAccess(t, tt, ui.RoleButton, hostsName)
+			tt.ClickAt(hostsBtn.Bounds.X+hostsBtn.Bounds.W/2, hostsBtn.Bounds.Y+hostsBtn.Bounds.H/2)
+			if !app.IsSettingsOpen() {
+				t.Fatalf("[%s] clicking bottom Hosts & Pairing icon should open Hosts settings view", vp.name)
+			}
+		})
+	}
+}
+
+func TestT3SidebarZeroThreadsOpenedProjectMinimalEmptyState(t *testing.T) {
+	srv := newDraftFlowMockServer()
+	pool := connectDraftFlowPool(t, srv)
+	repo := makeTempGitRepo(t, "empty-t3-repo")
+
+	app := gui.New(gui.Options{
+		Headless:      true,
+		InitialLocale: "zh-CN",
+		Pool:          pool,
+		DirectoryPicker: func(ctx context.Context, opts gui.DirectoryDialogOptions) (string, error) {
+			return repo, nil
+		},
+	})
+	defer app.Close()
+
+	tt := ui.NewTester(app.View, 1380, 860)
+	if err := tt.Click("浏览本地文件夹…"); err != nil {
+		t.Fatalf("click browse folder: %v", err)
+	}
+	waitForCondition(t, tt, 3*time.Second, func() bool {
+		return !app.IsProjectModalOpen() && app.ProjectCount() == 1
+	}, "opened zero-session project")
+
+	texts := tt.Texts()
+	for _, txt := range texts {
+		if strings.Contains(txt, "已打开项目") || strings.Contains(txt, "Projects (") {
+			t.Fatalf("opened-projects section must not render in sidebar; found %q in %v", txt, texts)
+		}
+		if strings.Contains(txt, `未找到匹配“”`) || strings.Contains(txt, `No threads matching "".`) {
+			t.Fatalf("empty query must never render empty-search message; found %q in %v", txt, texts)
+		}
+	}
+	if !tt.HasText("暂无会话") || !tt.HasText("+ 新建会话") {
+		t.Fatalf("expected minimal empty-threads cue and + 新建会话 CTA; texts=%v", texts)
+	}
+}

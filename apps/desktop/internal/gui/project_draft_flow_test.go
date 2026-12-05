@@ -532,16 +532,19 @@ func TestOpenProjectSidebarShowsProjectInfoNeverEmptySearch(t *testing.T) {
 		return !app.IsProjectModalOpen() && app.ProjectCount() == 1
 	}, "live OpenProject succeeds with 0 sessions")
 
-	// 1. Attention view (default): must show opened project info, NEVER "No threads matching \"\"."!
+	// 1. Default T3 Code sidebar view: must NEVER show "Projects (1)" overview or broken "No threads matching \"\"."!
 	if app.SidebarView() != "attention" {
 		t.Fatalf("expected default sidebar view 'attention', got %q", app.SidebarView())
 	}
 	if tt.HasText(`No threads matching "".`) {
 		t.Fatalf("broken empty-search message rendered after opening project: texts=%v", tt.Texts())
 	}
-	for _, want := range []string{"Projects (1)", "aurora-repo", "[local]", "⎇ main", "No threads yet", "+ New thread", repoA} {
+	if tt.HasText("Projects (1)") || tt.HasText("已打开项目") {
+		t.Fatalf("sidebar must not render removed Projects overview section; texts=%v", tt.Texts())
+	}
+	for _, want := range []string{"No threads yet", "+ New thread"} {
 		if !tt.HasText(want) {
-			t.Fatalf("expected sidebar project info %q in Attention view; texts=%v", want, tt.Texts())
+			t.Fatalf("expected clean empty-threads cue %q in T3 sidebar; texts=%v", want, tt.Texts())
 		}
 	}
 	// Chat header must also display active project context instead of blank bar.
@@ -550,13 +553,13 @@ func TestOpenProjectSidebarShowsProjectInfoNeverEmptySearch(t *testing.T) {
 	}
 	assertStrictNoTelemetryCopy(t, "sidebar-draft-en", tt.Texts())
 
-	// 2. Projects view: shows project header, branch/path metadata, and empty-project card even with 0 threads.
-	clickByRole(t, tt, ui.RoleRadio, "Projects")
+	// 2. Projects view (reachable via <Space>sv): shows collapsible project group & empty cue even with 0 threads.
+	tt.Type(" sv")
 	if app.SidebarView() != "projects" {
-		t.Fatalf("expected projects view, got %q", app.SidebarView())
+		t.Fatalf("expected projects view after <Space>sv, got %q", app.SidebarView())
 	}
-	if !tt.HasText("▾ aurora-repo") || !tt.HasText("⎇ main") || !tt.HasText("No threads yet") {
-		t.Fatalf("expected project group metadata & empty card in Projects view; texts=%v", tt.Texts())
+	if !tt.HasText("▾ aurora-repo") || !tt.HasText("No threads yet") {
+		t.Fatalf("expected project group header & empty cue in Projects view; texts=%v", tt.Texts())
 	}
 	if tt.HasText(`No threads matching "".`) {
 		t.Fatalf("unexpected empty-search message in Projects view; texts=%v", tt.Texts())
@@ -595,18 +598,21 @@ func TestOpenProjectSidebarShowsProjectInfoNeverEmptySearch(t *testing.T) {
 		t.Fatalf("expected project restored after clearing search query; texts=%v", tt.Texts())
 	}
 
-	// 4. zh-CN localization renders redesigned sidebar cleanly without telemetry copy.
+	// 4. zh-CN localization renders redesigned T3 sidebar cleanly without Projects overview or telemetry copy.
 	if err := app.Vim().Registry().Execute("app.toggle_locale", nil); err != nil {
 		t.Fatalf("toggle locale to zh-CN: %v", err)
 	}
+	tt.Type(" sv") // back to default attention (T3 Code) view
 	tt.Frame()
-	clickByRole(t, tt, ui.RoleRadio, "注意力")
-	if !tt.HasText("已打开项目 (1)") || !tt.HasText("暂无会话") {
-		t.Fatalf("expected zh-CN sidebar project card copy; texts=%v", tt.Texts())
+	if tt.HasText("已打开项目") {
+		t.Fatalf("zh-CN T3 sidebar must not show 已打开项目 section; texts=%v", tt.Texts())
+	}
+	if !tt.HasText("暂无会话") || !tt.HasText("+ 新建会话") {
+		t.Fatalf("expected zh-CN empty-threads cue and + 新建会话 CTA; texts=%v", tt.Texts())
 	}
 	assertStrictNoTelemetryCopy(t, "sidebar-draft-zh", tt.Texts())
 
-	// 5. Minimum 920x580 viewport: sidebar project card & Zeron draft footer chips stay within bounds.
+	// 5. Minimum 920x580 viewport: sidebar empty CTA & Zeron draft footer chips stay within bounds.
 	tt.SetSize(920, 580)
 	var divs []ui.Rect
 	for _, a := range tt.AccessAll() {
@@ -619,8 +625,8 @@ func TestOpenProjectSidebarShowsProjectInfoNeverEmptySearch(t *testing.T) {
 	}
 	sidebarRect := ui.Rect{X: 0, Y: 0, W: divs[0].X, H: 580}
 	centerRect := ui.Rect{X: divs[0].X, Y: 0, W: divs[1].X - divs[0].X, H: 580}
-	projCard := requireAccess(t, tt, ui.RoleButton, "aurora-repo")
-	assertRectInside(t, "sidebar project card inside 920x580 sidebar", projCard.Bounds, sidebarRect)
+	emptyNewBtn := requireAccess(t, tt, ui.RoleButton, "+ 新建会话")
+	assertRectInside(t, "sidebar empty new-thread button inside 920x580 sidebar", emptyNewBtn.Bounds, sidebarRect)
 	accessChip := requireAccess(t, tt, ui.RoleButton, "需批准")
 	assertRectInside(t, "draft access chip inside 920x580 center", accessChip.Bounds, centerRect)
 	modelChip := requireAccess(t, tt, ui.RoleButton, "Codex · GPT-5.3 Codex · 中")
@@ -697,21 +703,20 @@ func TestBottomLeftHarnessSelectorAndDraftPromptAutoCreateSession(t *testing.T) 
 	}
 
 	if err := tt.Click("nebula-repo › main"); err != nil {
-		t.Fatalf("open draft place popover: %v", err)
+		t.Fatalf("open draft worktree popover: %v", err)
 	}
 	if !app.IsWherePopoverOpen() {
-		t.Fatalf("expected where popover open in draft state")
+		t.Fatalf("expected worktree popover open in draft state")
 	}
-	if err := tt.Click("Checkout Local checkout"); err != nil {
-		t.Fatalf("open checkout submenu in draft state: %v", err)
-	}
-	if err := tt.Click("Worktree"); err != nil {
-		t.Fatalf("select Worktree checkout mode in draft state: %v", err)
+	if err := tt.Click("New isolated worktree"); err != nil {
+		t.Fatalf("select New isolated worktree in draft state: %v", err)
 	}
 	if app.EnvMode() != "worktree" {
 		t.Fatalf("expected envMode=worktree, got %q", app.EnvMode())
 	}
-	tt.Key(0, ui.KeyEscape)
+	if app.IsWherePopoverOpen() {
+		t.Fatalf("expected worktree popover closed after selecting New isolated worktree")
+	}
 
 	// 3. Failure during auto-CreateSession restores user's draft text and shows error toast (never silently drops!).
 	srv.mu.Lock()
@@ -822,19 +827,28 @@ func TestBottomLeftHarnessSelectorAndDraftPromptAutoCreateSession(t *testing.T) 
 	if app.ActiveThreadID() != "" {
 		t.Fatalf("expected draft state (ActiveThreadID==\"\") for newly opened zero-session project, got %q", app.ActiveThreadID())
 	}
-	if !tt.HasText("zenith-repo") || !tt.HasText("Projects (2)") {
-		t.Fatalf("expected both projects listed in sidebar Projects (2) section; texts=%v", tt.Texts())
+	if tt.HasText("Projects (2)") {
+		t.Fatalf("T3 sidebar must not render Projects (2) overview section; texts=%v", tt.Texts())
+	}
+	if !tt.HasText("Investigate startup latency") {
+		t.Fatalf("expected first project's thread preserved in T3 sidebar; texts=%v", tt.Texts())
 	}
 
-	// 6. Clicking back and forth between a project with threads (nebula-repo) and an empty project (zenith-repo)
+	// 6. Switching between nebula-repo's thread (via sidebar click) and empty zenith-repo (via Open Project modal)
 	//    seamlessly toggles between active session view and draft composer state.
-	clickByRole(t, tt, ui.RoleButton, "nebula-repo")
+	if err := tt.Click("Investigate startup latency"); err != nil {
+		t.Fatalf("click nebula-repo thread in sidebar: %v", err)
+	}
 	if app.ActiveThreadID() == "" || !tt.HasText("nebula-repo /") {
-		t.Fatalf("expected clicking nebula-repo to activate its thread; active=%q texts=%v", app.ActiveThreadID(), tt.Texts())
+		t.Fatalf("expected clicking nebula-repo thread to activate its session; active=%q texts=%v", app.ActiveThreadID(), tt.Texts())
+	}
+	clickByRole(t, tt, ui.RoleButton, "Open project")
+	if !app.IsProjectModalOpen() {
+		t.Fatalf("expected Open Project modal open when switching projects")
 	}
 	clickByRole(t, tt, ui.RoleButton, "zenith-repo")
 	if app.ActiveThreadID() != "" || !tt.HasText("zenith-repo /") {
-		t.Fatalf("expected clicking empty zenith-repo to enter draft state; active=%q texts=%v", app.ActiveThreadID(), tt.Texts())
+		t.Fatalf("expected selecting empty zenith-repo to enter draft state; active=%q texts=%v", app.ActiveThreadID(), tt.Texts())
 	}
 
 	// 7. Disconnected host in draft mode must preserve composer draft and show error toast.

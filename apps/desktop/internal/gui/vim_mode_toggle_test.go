@@ -180,7 +180,7 @@ theme = "T3 Dark"
 		t.Fatalf("click timeline message: %v", err)
 	}
 	tt.Type("s:tt ")
-	if app.Vim().Mode() == vim.ModeCommand || tt.HasText("Flash jump") || !tt.HasText("Attention") {
+	if app.Vim().Mode() == vim.ModeCommand || tt.HasText("Flash jump") || !tt.HasText("Settled") {
 		t.Fatalf("Standard mode must ignore Vim single-letter chords (s, :, tt, Space); mode=%s texts=%v", app.Vim().Mode(), tt.Texts())
 	}
 
@@ -661,7 +661,10 @@ func TestStandardModeAutoFocusAcrossLiveBootModalsPickerAndSidebar(t *testing.T)
 	}
 	clearComposerDraftInStandardMode()
 
-	clickByRole(t, tt, ui.RoleRadio, "Projects")
+	if err := app.Vim().Registry().Execute(vim.ActionSidebarCycleView, nil); err != nil {
+		t.Fatalf("cycle sidebar to Projects view: %v", err)
+	}
+	tt.Frame()
 	if err := tt.Click("Alpha root session"); err != nil {
 		t.Fatalf("click Alpha root session in Projects view: %v", err)
 	}
@@ -684,7 +687,13 @@ func TestStandardModeAutoFocusAcrossLiveBootModalsPickerAndSidebar(t *testing.T)
 	clearComposerDraftInStandardMode()
 
 	// 4. Quick Picker dismiss (<Esc>) and thread execution must auto-focus Composer even if opened from non-Composer focus.
-	clickByRole(t, tt, ui.RoleRadio, "Attention")
+	if err := app.Vim().Registry().Execute(vim.ActionSidebarCycleView, nil); err != nil {
+		t.Fatalf("cycle sidebar back to default T3 Code view: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Settled"); err != nil {
+		t.Fatalf("click Settled section in sidebar for non-Composer focus: %v", err)
+	}
 	tt.Key(ui.Cmd, ui.KeyP)
 	if !tt.HasText("Quick Picker") {
 		t.Fatal("expected Quick Picker open")

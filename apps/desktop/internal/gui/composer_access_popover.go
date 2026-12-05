@@ -248,6 +248,7 @@ func (app *App) renderAccessChipAndPopover(c *ui.Context, spec ThemeSpec, th *th
 
 	pop := ui.PopoverBase(c, trigger, &app.accessPopoverOpen, func(panel ui.Element) {
 		panel.Key("composer-access-popover").
+			Label(m.ComposerAccessLabel()).
 			AttachTo(trigger, ui.AnchorTopStart, ui.AnchorBottomStart).
 			Margin(0, 0, SpaceTight, 0).
 			AttachEdgeMargin(Space2).
@@ -256,7 +257,9 @@ func (app *App) renderAccessChipAndPopover(c *ui.Context, spec ThemeSpec, th *th
 			Radius(RadiusXL).
 			Shadow(0, 10, 28, 0, spec.Tokens.ModalShadow)
 
-		itemRadius := NestedRadius(RadiusXL, Space1)
+		popW := clampedPopoverWidth(c, 300)
+		padV, padH := EvenInset(Space2)
+		itemRadius := NestedRadius(RadiusXL, Space2)
 		options := []struct {
 			key   string
 			mode  protocol.AccessMode
@@ -288,9 +291,8 @@ func (app *App) renderAccessChipAndPopover(c *ui.Context, spec ThemeSpec, th *th
 		}
 
 		ui.Column(c.Key("composer-access-menu")).
-			Width(300).
-			MaxWidthPercent(92).
-			Padding(Space1).
+			Width(popW).
+			Padding(padV, padH).
 			Gap(SpaceHair).
 			Children(func() {
 				for _, opt := range options {

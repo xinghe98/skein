@@ -242,9 +242,8 @@ func TestFocusRecoveryContextNavInlineNoteIMEGuardAndLinearMerge(t *testing.T) {
 	if err := tt.Click("Search threads & files…"); err != nil {
 		t.Fatalf("refocus search: %v", err)
 	}
-	for range len("nonexistent-xyz") {
-		tt.Key(0, ui.KeyBackspace)
-	}
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Key(0, ui.KeyBackspace)
 	tt.Key(0, ui.KeyEscape)
 
 	// 5. P0-2: Add inline note enters ModeDiffNote and focuses input; Enter sends to timeline.
@@ -1735,8 +1734,8 @@ action = "mode.normal"
 	defer app.Close()
 
 	tt := ui.NewTester(app.View, 920, 580) // Also verify P0-7 minimum 920x580 frame!
-	if !tt.HasText("Stop") || !tt.HasText("Steer ↵") || !tt.HasText("Open in nvim") {
-		t.Fatalf("expected Stop + Steer ↵ + Open in nvim at 920x580; texts=%v", tt.Texts())
+	if !tt.HasText("Stop") || !tt.HasText("Steer Ctrl+↵") || !tt.HasText("Open in nvim") {
+		t.Fatalf("expected Stop + Steer Ctrl+↵ + Open in nvim at 920x580; texts=%v", tt.Texts())
 	}
 
 	// P1-3: Entering INSERT & pressing <Enter> while CanSteer=false must block submission & keep draft!

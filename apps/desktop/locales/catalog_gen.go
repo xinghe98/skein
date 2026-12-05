@@ -278,6 +278,18 @@ func (msgs Messages) TimelineFilesChangedChip(count int, additions int, deletion
 	return Catalog.Format(msgs.locale, "timelineFilesChangedChip", map[string]any{"count": count, "additions": additions, "deletions": deletions})
 }
 
+// TimelineFilesChangedCount says "{count, plural, one {# file changed} other {# files changed}}"
+// in the language the app shows.
+func TimelineFilesChangedCount(count int) string {
+	return In(i18n.Locale()).TimelineFilesChangedCount(count)
+}
+
+// TimelineFilesChangedCount says "{count, plural, one {# file changed} other {# files changed}}"
+// in the language of msgs.
+func (msgs Messages) TimelineFilesChangedCount(count int) string {
+	return Catalog.Format(msgs.locale, "timelineFilesChangedCount", map[string]any{"count": count})
+}
+
 // TimelineEmptyHint says "Start a thread or press {insertKey} to compose a prompt."
 // in the language the app shows.
 func TimelineEmptyHint(insertKey string) string {
@@ -3020,21 +3032,21 @@ func (msgs Messages) SettingsRowSubmitKey() string {
 	return Catalog.Format(msgs.locale, "settingsRowSubmitKey", nil)
 }
 
-// SettingsRowSubmitKeyDesc says "Enter submits prompt, Shift+Enter inserts a newline (overridable in keymap.toml)."
+// SettingsRowSubmitKeyDesc says "Enter sends, Ctrl+Enter steers/interjects the active turn, Shift+Enter inserts a newline (overridable in keymap.toml)."
 // in the language the app shows.
 func SettingsRowSubmitKeyDesc() string { return In(i18n.Locale()).SettingsRowSubmitKeyDesc() }
 
-// SettingsRowSubmitKeyDesc says "Enter submits prompt, Shift+Enter inserts a newline (overridable in keymap.toml)."
+// SettingsRowSubmitKeyDesc says "Enter sends, Ctrl+Enter steers/interjects the active turn, Shift+Enter inserts a newline (overridable in keymap.toml)."
 // in the language of msgs.
 func (msgs Messages) SettingsRowSubmitKeyDesc() string {
 	return Catalog.Format(msgs.locale, "settingsRowSubmitKeyDesc", nil)
 }
 
-// SettingsSubmitKeyValue says "Enter / Shift+Enter"
+// SettingsSubmitKeyValue says "Enter / Ctrl+Enter / Shift+Enter"
 // in the language the app shows.
 func SettingsSubmitKeyValue() string { return In(i18n.Locale()).SettingsSubmitKeyValue() }
 
-// SettingsSubmitKeyValue says "Enter / Shift+Enter"
+// SettingsSubmitKeyValue says "Enter / Ctrl+Enter / Shift+Enter"
 // in the language of msgs.
 func (msgs Messages) SettingsSubmitKeyValue() string {
 	return Catalog.Format(msgs.locale, "settingsSubmitKeyValue", nil)
@@ -3534,26 +3546,46 @@ func (msgs Messages) ComposerQueue() string {
 	return Catalog.Format(msgs.locale, "composerQueue", nil)
 }
 
-// ComposerEnterHintSend says "Enter sends · Shift+Enter newline"
+// ComposerEnterHintSend says "Enter sends · Ctrl+Enter steers · Shift+Enter newline"
 // in the language the app shows.
 func ComposerEnterHintSend() string { return In(i18n.Locale()).ComposerEnterHintSend() }
 
-// ComposerEnterHintSend says "Enter sends · Shift+Enter newline"
+// ComposerEnterHintSend says "Enter sends · Ctrl+Enter steers · Shift+Enter newline"
 // in the language of msgs.
 func (msgs Messages) ComposerEnterHintSend() string {
 	return Catalog.Format(msgs.locale, "composerEnterHintSend", nil)
 }
 
-// ComposerEnterHintSteer says "Enter steers · {queueKey} queues"
+// ComposerEnterHintSteer says "Ctrl+Enter steers · {queueKey} queues"
 // in the language the app shows.
 func ComposerEnterHintSteer(queueKey string) string {
 	return In(i18n.Locale()).ComposerEnterHintSteer(queueKey)
 }
 
-// ComposerEnterHintSteer says "Enter steers · {queueKey} queues"
+// ComposerEnterHintSteer says "Ctrl+Enter steers · {queueKey} queues"
 // in the language of msgs.
 func (msgs Messages) ComposerEnterHintSteer(queueKey string) string {
 	return Catalog.Format(msgs.locale, "composerEnterHintSteer", map[string]any{"queueKey": queueKey})
+}
+
+// ComposerSendTooltip says "Send prompt (Enter) · Steer active turn (Ctrl+Enter)"
+// in the language the app shows.
+func ComposerSendTooltip() string { return In(i18n.Locale()).ComposerSendTooltip() }
+
+// ComposerSendTooltip says "Send prompt (Enter) · Steer active turn (Ctrl+Enter)"
+// in the language of msgs.
+func (msgs Messages) ComposerSendTooltip() string {
+	return Catalog.Format(msgs.locale, "composerSendTooltip", nil)
+}
+
+// ComposerSteerTooltip says "Steer / interject active turn (Ctrl+Enter)"
+// in the language the app shows.
+func ComposerSteerTooltip() string { return In(i18n.Locale()).ComposerSteerTooltip() }
+
+// ComposerSteerTooltip says "Steer / interject active turn (Ctrl+Enter)"
+// in the language of msgs.
+func (msgs Messages) ComposerSteerTooltip() string {
+	return Catalog.Format(msgs.locale, "composerSteerTooltip", nil)
 }
 
 // QueueTrayTitle says "Queued ({count})"
@@ -6710,4 +6742,136 @@ func TerminalHintStandard() string { return In(i18n.Locale()).TerminalHintStanda
 // in the language of msgs.
 func (msgs Messages) TerminalHintStandard() string {
 	return Catalog.Format(msgs.locale, "terminalHintStandard", nil)
+}
+
+// TimelineThinkingLive says "Thinking…"
+// in the language the app shows.
+func TimelineThinkingLive() string { return In(i18n.Locale()).TimelineThinkingLive() }
+
+// TimelineThinkingLive says "Thinking…"
+// in the language of msgs.
+func (msgs Messages) TimelineThinkingLive() string {
+	return Catalog.Format(msgs.locale, "timelineThinkingLive", nil)
+}
+
+// TimelineThinkingLiveElapsed says "Thinking · {seconds}s"
+// in the language the app shows.
+func TimelineThinkingLiveElapsed(seconds string) string {
+	return In(i18n.Locale()).TimelineThinkingLiveElapsed(seconds)
+}
+
+// TimelineThinkingLiveElapsed says "Thinking · {seconds}s"
+// in the language of msgs.
+func (msgs Messages) TimelineThinkingLiveElapsed(seconds string) string {
+	return Catalog.Format(msgs.locale, "timelineThinkingLiveElapsed", map[string]any{"seconds": seconds})
+}
+
+// TimelineThinkingWaiting says "Waiting for reasoning stream…"
+// in the language the app shows.
+func TimelineThinkingWaiting() string { return In(i18n.Locale()).TimelineThinkingWaiting() }
+
+// TimelineThinkingWaiting says "Waiting for reasoning stream…"
+// in the language of msgs.
+func (msgs Messages) TimelineThinkingWaiting() string {
+	return Catalog.Format(msgs.locale, "timelineThinkingWaiting", nil)
+}
+
+// TimelineThoughtCompleted says "Thought"
+// in the language the app shows.
+func TimelineThoughtCompleted() string { return In(i18n.Locale()).TimelineThoughtCompleted() }
+
+// TimelineThoughtCompleted says "Thought"
+// in the language of msgs.
+func (msgs Messages) TimelineThoughtCompleted() string {
+	return Catalog.Format(msgs.locale, "timelineThoughtCompleted", nil)
+}
+
+// SidebarSearchShort says "Search"
+// in the language the app shows.
+func SidebarSearchShort() string { return In(i18n.Locale()).SidebarSearchShort() }
+
+// SidebarSearchShort says "Search"
+// in the language of msgs.
+func (msgs Messages) SidebarSearchShort() string {
+	return Catalog.Format(msgs.locale, "sidebarSearchShort", nil)
+}
+
+// SidebarSearchClear says "Clear search"
+// in the language the app shows.
+func SidebarSearchClear() string { return In(i18n.Locale()).SidebarSearchClear() }
+
+// SidebarSearchClear says "Clear search"
+// in the language of msgs.
+func (msgs Messages) SidebarSearchClear() string {
+	return Catalog.Format(msgs.locale, "sidebarSearchClear", nil)
+}
+
+// SidebarSectionWorking says "Working"
+// in the language the app shows.
+func SidebarSectionWorking() string { return In(i18n.Locale()).SidebarSectionWorking() }
+
+// SidebarSectionWorking says "Working"
+// in the language of msgs.
+func (msgs Messages) SidebarSectionWorking() string {
+	return Catalog.Format(msgs.locale, "sidebarSectionWorking", nil)
+}
+
+// SidebarSectionSettled says "Settled"
+// in the language the app shows.
+func SidebarSectionSettled() string { return In(i18n.Locale()).SidebarSectionSettled() }
+
+// SidebarSectionSettled says "Settled"
+// in the language of msgs.
+func (msgs Messages) SidebarSectionSettled() string {
+	return Catalog.Format(msgs.locale, "sidebarSectionSettled", nil)
+}
+
+// SidebarBadgeApproval says "Approval"
+// in the language the app shows.
+func SidebarBadgeApproval() string { return In(i18n.Locale()).SidebarBadgeApproval() }
+
+// SidebarBadgeApproval says "Approval"
+// in the language of msgs.
+func (msgs Messages) SidebarBadgeApproval() string {
+	return Catalog.Format(msgs.locale, "sidebarBadgeApproval", nil)
+}
+
+// SidebarBadgeError says "Error"
+// in the language the app shows.
+func SidebarBadgeError() string { return In(i18n.Locale()).SidebarBadgeError() }
+
+// SidebarBadgeError says "Error"
+// in the language of msgs.
+func (msgs Messages) SidebarBadgeError() string {
+	return Catalog.Format(msgs.locale, "sidebarBadgeError", nil)
+}
+
+// SidebarBadgeWorking says "Working"
+// in the language the app shows.
+func SidebarBadgeWorking() string { return In(i18n.Locale()).SidebarBadgeWorking() }
+
+// SidebarBadgeWorking says "Working"
+// in the language of msgs.
+func (msgs Messages) SidebarBadgeWorking() string {
+	return Catalog.Format(msgs.locale, "sidebarBadgeWorking", nil)
+}
+
+// SidebarBadgeDone says "Done"
+// in the language the app shows.
+func SidebarBadgeDone() string { return In(i18n.Locale()).SidebarBadgeDone() }
+
+// SidebarBadgeDone says "Done"
+// in the language of msgs.
+func (msgs Messages) SidebarBadgeDone() string {
+	return Catalog.Format(msgs.locale, "sidebarBadgeDone", nil)
+}
+
+// SidebarNoProject says "No project"
+// in the language the app shows.
+func SidebarNoProject() string { return In(i18n.Locale()).SidebarNoProject() }
+
+// SidebarNoProject says "No project"
+// in the language of msgs.
+func (msgs Messages) SidebarNoProject() string {
+	return Catalog.Format(msgs.locale, "sidebarNoProject", nil)
 }

@@ -51,7 +51,10 @@ func main() {
 		AutoConnectLocal: true,
 	})
 
+	applyDebugAppName()
+
 	mygo.App.WhenReady(func() {
+		applyDebugDockIcon()
 		if *initLocale != "" {
 			mygo.App.SetLocale(*initLocale)
 		}
