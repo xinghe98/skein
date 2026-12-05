@@ -49,7 +49,13 @@ func (app *App) enterComposerInsert(entryKind string) {
 		app.vim.SetMode(vim.ModeInsert)
 		app.vim.SetTokenPrefix("")
 
-		ctrl.syncVimToEditorState()
+		if app.hasAvailableComposerWorkspace() {
+			app.standardWorkspaceReady = true
+		}
+		if ctrl.state.Buffer == nil || ctrl.state.Buffer.String() != app.composerDraft {
+			ctrl.syncVimToEditorState()
+		}
+		ctrl.state.ReadOnly = false
 		ctrl.state.CursorShape = editor.CursorBar
 		ctrl.state.NoInputMethod = false
 		ctrl.Focus()

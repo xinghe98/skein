@@ -213,6 +213,16 @@ func (app *App) drainPendingAsyncState() {
 	app.pendingDraftRestoreText = ""
 	draftRestoreFiles := app.pendingDraftRestoreFiles
 	app.pendingDraftRestoreFiles = nil
+	draftRestoreWorktree := app.pendingDraftRestoreWorktree
+	app.pendingDraftRestoreWorktree = false
+	draftRestoreProjID := app.pendingDraftRestoreProjID
+	app.pendingDraftRestoreProjID = ""
+	draftRestoreWTID := app.pendingDraftRestoreWTID
+	app.pendingDraftRestoreWTID = ""
+	draftRestoreWTBranch := app.pendingDraftRestoreWTBranch
+	app.pendingDraftRestoreWTBranch = ""
+	draftRestoreCreateWT := app.pendingDraftRestoreCreateWT
+	app.pendingDraftRestoreCreateWT = false
 	browseDirDone := app.pendingBrowseDirDone
 	app.pendingBrowseDirDone = false
 	browseDirPath := app.pendingBrowseDirPath
@@ -327,6 +337,17 @@ func (app *App) drainPendingAsyncState() {
 				app.composerPickedFiles[fp] = true
 			}
 		}
+		if draftRestoreWorktree &&
+			(draftRestoreProjID == "" || app.SelectedProjectID() == draftRestoreProjID) &&
+			app.activeThread() == nil &&
+			app.draftWorktreeID == "" &&
+			app.draftWorktreeBranch == "" &&
+			!app.draftCreateWorktree {
+			app.draftWorktreeID = draftRestoreWTID
+			app.draftWorktreeBranch = draftRestoreWTBranch
+			app.draftCreateWorktree = draftRestoreCreateWT
+		}
+		app.focusStandardComposerIfReady()
 	}
 	if openProjErr != "" {
 		if app.projectModalOpen {
@@ -429,6 +450,7 @@ func (app *App) drainPendingAsyncState() {
 				app.selectActiveThread(th)
 				app.awaitingNewThreadID = ""
 				app.awaitingNewThreadUntil = time.Time{}
+				app.focusStandardComposerIfReady()
 				break
 			}
 		}
@@ -871,6 +893,9 @@ func (app *App) syncFromPool() {
 		app.activeThreadID = th.ID
 		app.vim.SetActiveTarget(th.ID)
 		app.syncActiveThreadPanels(th, snap)
+	}
+	if switchedAwaiting {
+		app.focusStandardComposerIfReady()
 	}
 	app.emitLifecycleHooksFromSnapshot(snap)
 }

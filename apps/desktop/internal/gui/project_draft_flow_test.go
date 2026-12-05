@@ -29,6 +29,7 @@ type draftFlowMockServer struct {
 	harnesses []protocol.HarnessInfo
 	projects  []protocol.Project
 	worktrees map[string][]protocol.WorktreeInfo
+	branches  map[string][]protocol.BranchRef
 	sessions  []protocol.Session
 
 	createSessionErr *protocol.RPCError
@@ -49,6 +50,7 @@ func newDraftFlowMockServer() *draftFlowMockServer {
 		hostID:    "host-local",
 		hostName:  "local",
 		worktrees: make(map[string][]protocol.WorktreeInfo),
+		branches:  make(map[string][]protocol.BranchRef),
 		workspaceFiles: []string{
 			"README.md",
 			"cmd/skeind/main.go",
@@ -264,6 +266,12 @@ func (s *draftFlowMockServer) serve(st *pipeJSONStream) {
 			}
 			_ = json.Unmarshal(req.Params, &p)
 			s.mu.Lock()
+			if extra, ok := s.branches[p.ProjectID]; ok && len(extra) > 0 {
+				out := append([]protocol.BranchRef(nil), extra...)
+				s.mu.Unlock()
+				sendOK(out)
+				continue
+			}
 			wts := s.worktrees[p.ProjectID]
 			var out []protocol.BranchRef
 			for _, wt := range wts {
@@ -332,7 +340,11 @@ func (s *draftFlowMockServer) serve(st *pipeJSONStream) {
 			}
 			if p.CreateWorktree {
 				wtID = fmt.Sprintf("wt-auto-%d", n)
-				wtBranch = fmt.Sprintf("skein/%06x", n)
+				if strings.TrimSpace(p.WorktreeBranch) != "" {
+					wtBranch = strings.TrimSpace(p.WorktreeBranch)
+				} else {
+					wtBranch = fmt.Sprintf("skein/%06x", n)
+				}
 				wtPath = filepath.Join(proj.RootPath, ".wt-"+sessID)
 				s.worktrees[p.ProjectID] = append(s.worktrees[p.ProjectID], protocol.WorktreeInfo{
 					ID:         wtID,
@@ -344,9 +356,18 @@ func (s *draftFlowMockServer) serve(st *pipeJSONStream) {
 					IsMain:     false,
 				})
 			} else if wts := s.worktrees[p.ProjectID]; len(wts) > 0 {
-				wtID = wts[0].ID
-				wtBranch = wts[0].Branch
-				wtPath = wts[0].Path
+				matched := wts[0]
+				if strings.TrimSpace(p.WorktreeID) != "" {
+					for _, cand := range wts {
+						if cand.ID == strings.TrimSpace(p.WorktreeID) {
+							matched = cand
+							break
+						}
+					}
+				}
+				wtID = matched.ID
+				wtBranch = matched.Branch
+				wtPath = matched.Path
 			}
 			access := p.AccessMode
 			if access == "" {
@@ -905,5 +926,166 @@ func TestDraftProjectModeAtFileAutocompleteAndInitialAttachments(t *testing.T) {
 	srv.mu.Unlock()
 	if len(gotTurn.Attachments) != 1 || gotTurn.Attachments[0].Kind != "file" || gotTurn.Attachments[0].Path != "internal/daemon/router.go" {
 		t.Fatalf("expected initial StartTurn to receive @file attachment internal/daemon/router.go, got %+v", gotTurn.Attachments)
+	}
+}
+
+func TestDraftWorktreePreservedOnEarlyReturnAndRestoredOnCreateSessionError(t *testing.T) {
+	srv := newDraftFlowMockServer()
+	pool := connectDraftFlowPool(t, srv)
+	repoDir := makeTempGitRepo(t, "wt-rollback-repo")
+
+	app := gui.New(gui.Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+		Pool:          pool,
+		DirectoryPicker: func(ctx context.Context, opts gui.DirectoryDialogOptions) (string, error) {
+			return repoDir, nil
+		},
+	})
+	defer app.Close()
+
+	tt := ui.NewTester(app.View, 1380, 860)
+
+	if err := tt.Click("Browse Local Folder…"); err != nil {
+		t.Fatalf("open project: %v", err)
+	}
+	waitForCondition(t, tt, 3*time.Second, func() bool {
+		return !app.IsProjectModalOpen() && app.ProjectCount() == 1 && app.ActiveThreadID() == ""
+	}, "zero-session draft project opened")
+
+	projID := app.SelectedProjectID()
+	if projID == "" {
+		t.Fatal("expected non-empty SelectedProjectID")
+	}
+
+	// Seed an existing secondary worktree (wt-feat-auth) and an untracked Git branch (feat/rollback-branch).
+	srv.mu.Lock()
+	srv.worktrees[projID] = append(srv.worktrees[projID], protocol.WorktreeInfo{
+		ID:         "wt-feat-auth",
+		ProjectID:  projID,
+		Name:       "wt-feat-auth",
+		Path:       filepath.Join(repoDir, ".wt-feat-auth"),
+		Branch:     "feat/auth",
+		BaseBranch: "main",
+		IsMain:     false,
+	})
+	srv.branches[projID] = []protocol.BranchRef{
+		{Name: "main", Current: true, IsDefault: true, WorktreeID: "wt-1-main"},
+		{Name: "feat/auth", WorktreeID: "wt-feat-auth"},
+		{Name: "feat/rollback-branch"},
+	}
+	srv.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, _ = pool.ListWorktrees(ctx, srv.hostID, projID)
+	_, _ = pool.ListBranches(ctx, srv.hostID, projID)
+	app.SyncFromPool()
+	tt.Frame()
+
+	// 1. Select existing non-default worktree (wt-feat-auth) in draft mode, then trigger synchronous early-return
+	//    via disconnected host (both "+ New thread" direct createNewThread and draft Enter submit).
+	if err := tt.Click("wt-rollback-repo › main"); err != nil {
+		t.Fatalf("open Where popover: %v", err)
+	}
+	if err := tt.Click("feat/auth"); err != nil {
+		t.Fatalf("select existing worktree feat/auth: %v", err)
+	}
+	if app.DraftWorktreeID() != "wt-feat-auth" || app.DraftCreateWorktree() || app.DraftWorktreeBranch() != "" {
+		t.Fatalf("expected DraftWorktreeID=wt-feat-auth, got id=%q branch=%q create=%v",
+			app.DraftWorktreeID(), app.DraftWorktreeBranch(), app.DraftCreateWorktree())
+	}
+	if !tt.HasText("wt-rollback-repo › feat/auth") {
+		t.Fatalf("expected Where chip to show selected worktree feat/auth; texts=%v", tt.Texts())
+	}
+
+	if err := pool.DisconnectHost(srv.hostID); err != nil {
+		t.Fatalf("DisconnectHost: %v", err)
+	}
+	app.SyncFromPool()
+	tt.Frame()
+
+	// Direct createNewThread early-return while disconnected must NOT clear DraftWorktreeID!
+	if err := tt.Click("+ New thread"); err != nil {
+		t.Fatalf("click + New thread while disconnected: %v", err)
+	}
+	if app.DraftWorktreeID() != "wt-feat-auth" || app.DraftCreateWorktree() {
+		t.Fatalf("synchronous early return in createNewThread wiped draft worktree: id=%q create=%v",
+			app.DraftWorktreeID(), app.DraftCreateWorktree())
+	}
+
+	// Reconnect host and verify async CreateSession failure rolls back DraftWorktreeID + draft text!
+	if err := pool.ConnectHost(ctx, srv.hostID); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+	app.SyncFromPool()
+	tt.Frame()
+
+	srv.mu.Lock()
+	srv.createSessionErr = protocol.NewRPCError(
+		protocol.CodeHarnessUnavailable,
+		protocol.ErrHarnessUnavailable,
+		"codex temporarily unavailable",
+		map[string]any{"harness": "codex"},
+	)
+	srv.mu.Unlock()
+
+	tt.Type("i")
+	tt.Type("Verify worktree rollback")
+	tt.Key(0, ui.KeyEnter)
+
+	waitForCondition(t, tt, 3*time.Second, func() bool {
+		return app.ComposerDraft() == "Verify worktree rollback" &&
+			app.DraftWorktreeID() == "wt-feat-auth" &&
+			!app.DraftCreateWorktree()
+	}, "async CreateSession failure restores draft text and DraftWorktreeID=wt-feat-auth")
+	if !tt.HasText("wt-rollback-repo › feat/auth") {
+		t.Fatalf("expected Where chip restored to feat/auth after CreateSession failure; texts=%v", tt.Texts())
+	}
+
+	// 2. Also verify createWorktree + named branch ("feat/rollback-branch") rolls back on async CreateSession failure
+	//    and succeeds cleanly on subsequent retry!
+	if err := tt.Click("wt-rollback-repo › feat/auth"); err != nil {
+		t.Fatalf("re-open Where popover: %v", err)
+	}
+	if err := tt.Click("feat/rollback-branch"); err != nil {
+		t.Fatalf("select untracked branch feat/rollback-branch: %v", err)
+	}
+	if !app.DraftCreateWorktree() || app.DraftWorktreeBranch() != "feat/rollback-branch" || app.DraftWorktreeID() != "" {
+		t.Fatalf("expected DraftCreateWorktree=true branch=feat/rollback-branch, got id=%q branch=%q create=%v",
+			app.DraftWorktreeID(), app.DraftWorktreeBranch(), app.DraftCreateWorktree())
+	}
+
+	if err := tt.Click("Send ↵"); err != nil {
+		t.Fatalf("click Send for failing named-worktree CreateSession: %v", err)
+	}
+	waitForCondition(t, tt, 3*time.Second, func() bool {
+		srv.mu.Lock()
+		calls := len(srv.createCalls)
+		srv.mu.Unlock()
+		return calls >= 2 &&
+			app.ComposerDraft() == "Verify worktree rollback" &&
+			app.DraftCreateWorktree() &&
+			app.DraftWorktreeBranch() == "feat/rollback-branch" &&
+			app.DraftWorktreeID() == ""
+	}, "async CreateSession failure restores DraftCreateWorktree=true and DraftWorktreeBranch")
+
+	// Clear error and retry -> CreateSession receives preserved CreateWorktree=true + WorktreeBranch="feat/rollback-branch"!
+	srv.mu.Lock()
+	srv.createSessionErr = nil
+	srv.mu.Unlock()
+
+	if err := tt.Click("Send ↵"); err != nil {
+		t.Fatalf("click Send for retry after rollback: %v", err)
+	}
+	waitForCondition(t, tt, 4*time.Second, func() bool {
+		return app.ActiveThreadID() != "" && tt.HasText("ACK: Verify worktree rollback")
+	}, "retry after rollback creates session and completes turn")
+
+	srv.mu.Lock()
+	lastCreate := srv.createCalls[len(srv.createCalls)-1]
+	srv.mu.Unlock()
+	if !lastCreate.CreateWorktree || lastCreate.WorktreeBranch != "feat/rollback-branch" {
+		t.Fatalf("expected retried CreateSession to use rolled-back CreateWorktree=true WorktreeBranch=feat/rollback-branch, got %+v", lastCreate)
 	}
 }

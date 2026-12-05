@@ -1,6 +1,7 @@
 package gui_test
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,8 +10,10 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/xinghe98/skein/apps/desktop/internal/gui"
+	"github.com/xinghe98/skein/internal/client"
 	"github.com/xinghe98/skein/internal/config"
 	"github.com/xinghe98/skein/internal/vim"
+	"github.com/xinghe98/skein/pkg/protocol"
 )
 
 func TestVimModeToggleSettingsPersistenceAndStandardEditingUX(t *testing.T) {
@@ -417,5 +420,332 @@ func TestStandardModeAutocompleteAndZeronPopoverFocusReturn(t *testing.T) {
 	srv.mu.Unlock()
 	if len(sentTurn.Attachments) != 1 || sentTurn.Attachments[0].Path != "internal/transport/tls.go" {
 		t.Fatalf("expected @file attachment on Standard mode submit, got %+v", sentTurn.Attachments)
+	}
+}
+
+func TestStandardModeZeronPopoverIsolationSelectionEscAndChipSwitch(t *testing.T) {
+	srv := newT3UXMockServer()
+	srv.sessions[1].Model = "anthropic/claude-opus-4-6"
+	srv.sessions[1].ReasoningEffort = "high"
+	srv.branches = map[string][]protocol.BranchRef{
+		"proj-beta": {
+			{Name: "feat/beta-ui", Current: true, WorktreeID: "wt-beta-feat"},
+			{Name: "develop", IsDefault: true, WorktreeID: "wt-beta-main"},
+		},
+	}
+	app, _, tt := setupT3UXLiveApp(t, srv, "")
+
+	if err := app.Vim().Registry().Execute(vim.ActionToggleVimMode, nil); err != nil {
+		t.Fatalf("disable Vim mode: %v", err)
+	}
+	tt.Frame()
+	if app.VimEnabled() {
+		t.Fatal("expected VimEnabled() == false")
+	}
+
+	if err := tt.Click("Beta feature session"); err != nil {
+		t.Fatalf("select Beta feature session: %v", err)
+	}
+
+	const wantDraft = "keep selected draft"
+	tt.Type(wantDraft)
+	if got := app.ComposerDraft(); got != wantDraft {
+		t.Fatalf("expected initial draft %q, got %q", wantDraft, got)
+	}
+
+	// Select all text in Composer before opening Zeron popovers.
+	tt.Key(ui.Cmd, ui.KeyA)
+
+	// 1. Open Access popover with active selection in Composer:
+	//    ordinary typing / Backspace / Enter must NOT leak into Composer or submit,
+	//    and the very first <Esc> must close the popover instead of only clearing selection!
+	if err := tt.Click("Supervised"); err != nil {
+		t.Fatalf("open Access popover: %v", err)
+	}
+	if !app.IsAccessPopoverOpen() {
+		t.Fatal("expected Access popover open")
+	}
+	tt.Type("leaked")
+	tt.Key(0, ui.KeyBackspace)
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if got := app.ComposerDraft(); got != wantDraft {
+		t.Fatalf("expected Composer draft isolated while Access popover open, got %q", got)
+	}
+	if !app.IsAccessPopoverOpen() {
+		t.Fatal("expected Access popover to remain open after ignored Enter")
+	}
+
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if app.IsAccessPopoverOpen() {
+		t.Fatal("expected first <Esc> to close Access popover even when Composer had a text selection")
+	}
+	if got := app.ComposerDraft(); got != wantDraft {
+		t.Fatalf("expected draft preserved after <Esc> closes Access popover, got %q", got)
+	}
+
+	// 2. Cross-Chip switching (Access -> Model Stage 2 -> Where -> Access -> Commit):
+	//    must NOT leave a stale focusPending that steals focus from Stage-2 / Where search inputs!
+	tt.Key(ui.Cmd, ui.KeyA)
+	if err := tt.Click("Supervised"); err != nil {
+		t.Fatalf("re-open Access popover: %v", err)
+	}
+	accModelChip, ok := findRoleAccessContaining(tt, ui.RoleButton, "Claude Opus 4.6")
+	if !ok {
+		t.Fatalf("missing Model chip; access=%+v", tt.AccessAll())
+	}
+	tt.ClickAt(accModelChip.Bounds.X+accModelChip.Bounds.W/2, accModelChip.Bounds.Y+accModelChip.Bounds.H/2)
+	if app.IsAccessPopoverOpen() || !app.IsModelPickerOpen() {
+		t.Fatalf("expected cross-chip click to switch Access -> Model; access=%v model=%v", app.IsAccessPopoverOpen(), app.IsModelPickerOpen())
+	}
+	accCurModel, ok := tt.AccessByRole(ui.RoleButton, "Claude Opus 4.6")
+	if !ok {
+		t.Fatalf("missing Stage 1 current model button; access=%+v", tt.AccessAll())
+	}
+	tt.ClickAt(accCurModel.Bounds.X+accCurModel.Bounds.W/2, accCurModel.Bounds.Y+accCurModel.Bounds.H/2)
+	if !app.IsModelPickerExpanded() {
+		t.Fatal("expected ModelPicker expanded to Stage 2")
+	}
+
+	// Focus Stage-2 search input and advance frames to confirm Composer never steals focus back.
+	focusTextFieldByLabel(t, tt, "Search OMP models…")
+	tt.Frame()
+	tt.Frame()
+	tt.Type("Gemini")
+	if !tt.HasText("Gemini 3 Pro") || tt.HasText("Claude Sonnet 4.5") {
+		t.Fatalf("expected Stage-2 search input to filter OMP models for 'Gemini'; texts=%v", tt.Texts())
+	}
+	if got := app.ComposerDraft(); got != wantDraft {
+		t.Fatalf("expected Stage-2 search typing not to leak into Composer draft, got %q", got)
+	}
+
+	// Switch directly from open ModelPicker Stage 2 -> Where popover and type into Where branch search.
+	accWhereChip, ok := findRoleAccessContaining(tt, ui.RoleButton, "feat/beta-ui")
+	if !ok {
+		t.Fatalf("missing Where chip; access=%+v", tt.AccessAll())
+	}
+	tt.ClickAt(accWhereChip.Bounds.X+accWhereChip.Bounds.W/2, accWhereChip.Bounds.Y+accWhereChip.Bounds.H/2)
+	if app.IsModelPickerOpen() || !app.IsWherePopoverOpen() {
+		t.Fatalf("expected cross-chip click to switch Model -> Where; model=%v where=%v", app.IsModelPickerOpen(), app.IsWherePopoverOpen())
+	}
+	focusTextFieldByLabel(t, tt, "Search branches…")
+	tt.Frame()
+	tt.Type("develop")
+	if got := app.ComposerDraft(); got != wantDraft {
+		t.Fatalf("expected Where search typing not to leak into Composer draft, got %q", got)
+	}
+
+	// Switch directly from Where -> Access, verify first <Esc> closes Access, then check Commit popover <Esc> isolation.
+	if err := tt.Click("Supervised"); err != nil {
+		t.Fatalf("switch Where -> Access: %v", err)
+	}
+	if app.IsWherePopoverOpen() || !app.IsAccessPopoverOpen() {
+		t.Fatalf("expected cross-chip click to switch Where -> Access; where=%v access=%v", app.IsWherePopoverOpen(), app.IsAccessPopoverOpen())
+	}
+	tt.Frame()
+	tt.Type("ignored")
+	tt.Key(0, ui.KeyEnter)
+	if got := app.ComposerDraft(); got != wantDraft {
+		t.Fatalf("expected draft unchanged after cross-chip switch to Access, got %q", got)
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if app.IsAccessPopoverOpen() {
+		t.Fatal("expected first <Esc> to close Access popover after cross-chip switch")
+	}
+
+	// Open Commit popover while Composer has selection -> background typing ignored and first <Esc> closes Commit popover.
+	tt.Key(ui.Cmd, ui.KeyA)
+	if err := tt.Click("+24 -3 Commit"); err != nil {
+		t.Fatalf("open Commit popover: %v", err)
+	}
+	if !tt.HasText("Linear Merge (feat/beta-ui → develop)") {
+		t.Fatalf("expected Commit popover open; texts=%v", tt.Texts())
+	}
+	tt.Type("no-leak")
+	tt.Key(0, ui.KeyEnter)
+	if got := app.ComposerDraft(); got != wantDraft {
+		t.Fatalf("expected Commit popover to block background Composer edits/Enter, got %q", got)
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if tt.HasText("Linear Merge (feat/beta-ui → develop)") {
+		t.Fatal("expected first <Esc> to close Commit popover even with Composer selection")
+	}
+}
+
+func TestStandardModeAutoFocusAcrossLiveBootModalsPickerAndSidebar(t *testing.T) {
+	homeDir := t.TempDir()
+	cfgPath := filepath.Join(homeDir, config.ConfigFileName)
+	if err := os.WriteFile(cfgPath, []byte("language = \"en-US\"\nvim_mode = false\n"), 0o600); err != nil {
+		t.Fatalf("write vim_mode=false config: %v", err)
+	}
+	cfgMgr, diags, err := config.NewManager(homeDir)
+	if err != nil || len(diags) != 0 {
+		t.Fatalf("NewManager: err=%v diags=%+v", err, diags)
+	}
+
+	srv := newT3UXMockServer()
+	pool := client.NewPool(client.PoolOptions{
+		LocalDialer:          srv,
+		DisableAutoReconnect: true,
+	})
+	defer func() { _ = pool.Close() }()
+
+	// 1. Start app with vim_mode = false BEFORE live pool connects (0 projects initially, like bootConnecting).
+	app := gui.New(gui.Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+		ConfigMgr:     cfgMgr,
+		HomeDir:       homeDir,
+		Pool:          pool,
+	})
+	defer app.Close()
+
+	tt := ui.NewTester(app.View, 1380, 860)
+	if app.VimEnabled() {
+		t.Fatal("expected VimEnabled() == false from config")
+	}
+
+	// Now connect live host & hydrate projects/sessions -> focus must land directly in Composer!
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := pool.AddHost(protocol.HostInfo{
+		ID:            "host-t3",
+		Name:          "t3box",
+		Mode:          protocol.TransportLocal,
+		Address:       "127.0.0.1",
+		ZeroTelemetry: true,
+	}, "tok-t3"); err != nil {
+		t.Fatalf("AddHost: %v", err)
+	}
+	if err := pool.ConnectHost(ctx, "host-t3"); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+	projs, err := pool.ListProjects(ctx, "host-t3")
+	if err != nil {
+		t.Fatalf("ListProjects: %v", err)
+	}
+	for _, p := range projs {
+		_, _ = pool.ListWorktrees(ctx, "host-t3", p.ID)
+	}
+	_, _ = pool.ListSessions(ctx, "host-t3", "", false)
+	if app.IsProjectModalOpen() {
+		tt.Key(0, ui.KeyEscape)
+	}
+	app.SyncFromPool()
+	tt.Frame()
+
+	tt.Type("boot focus ok")
+	if got := app.ComposerDraft(); got != "boot focus ok" {
+		t.Fatalf("expected immediate Composer focus after live pool hydration, got draft=%q", got)
+	}
+	clearComposerDraftInStandardMode := func() {
+		tt.Key(ui.Cmd, ui.KeyA)
+		tt.Key(0, ui.KeyBackspace)
+		tt.Frame()
+		if got := app.ComposerDraft(); got != "" {
+			t.Fatalf("expected cleared draft, got %q", got)
+		}
+	}
+	clearComposerDraftInStandardMode()
+
+	// 2. Sidebar thread click & project switch must auto-focus Composer (not leave focus on skein-root).
+	if err := tt.Click("Beta feature session"); err != nil {
+		t.Fatalf("click Beta feature session in sidebar: %v", err)
+	}
+	tt.Type("sidebar thread focus")
+	if got := app.ComposerDraft(); got != "sidebar thread focus" {
+		t.Fatalf("expected Composer focus after Sidebar thread click, got draft=%q", got)
+	}
+	clearComposerDraftInStandardMode()
+
+	clickByRole(t, tt, ui.RoleRadio, "Projects")
+	if err := tt.Click("Alpha root session"); err != nil {
+		t.Fatalf("click Alpha root session in Projects view: %v", err)
+	}
+	tt.Type("projects view focus")
+	if got := app.ComposerDraft(); got != "projects view focus" {
+		t.Fatalf("expected Composer focus after Projects view thread switch, got draft=%q", got)
+	}
+	clearComposerDraftInStandardMode()
+
+	// 3. Live async New Thread creation (Cmd+N) must auto-focus Composer once session arrives.
+	tt.Key(ui.Cmd, ui.KeyN)
+	waitForCondition(t, tt, 3*time.Second, func() bool {
+		return strings.HasPrefix(app.ActiveThreadID(), "sess-created-")
+	}, "live new thread created and selected")
+	tt.Frame()
+	tt.Type("new live thread focus")
+	if got := app.ComposerDraft(); got != "new live thread focus" {
+		t.Fatalf("expected Composer focus after live New Thread creation, got draft=%q", got)
+	}
+	clearComposerDraftInStandardMode()
+
+	// 4. Quick Picker dismiss (<Esc>) and thread execution must auto-focus Composer even if opened from non-Composer focus.
+	clickByRole(t, tt, ui.RoleRadio, "Attention")
+	tt.Key(ui.Cmd, ui.KeyP)
+	if !tt.HasText("Quick Picker") {
+		t.Fatal("expected Quick Picker open")
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	tt.Type("picker dismiss focus")
+	if got := app.ComposerDraft(); got != "picker dismiss focus" {
+		t.Fatalf("expected Composer focus after Quick Picker <Esc>, got draft=%q", got)
+	}
+	clearComposerDraftInStandardMode()
+
+	tt.Key(ui.Cmd, ui.KeyP)
+	if err := tt.Click("Beta feature session"); err != nil {
+		t.Fatalf("pick Beta feature session in Quick Picker: %v", err)
+	}
+	tt.Frame()
+	tt.Type("picker select focus")
+	if got := app.ComposerDraft(); got != "picker select focus" {
+		t.Fatalf("expected Composer focus after Quick Picker thread selection, got draft=%q", got)
+	}
+	clearComposerDraftInStandardMode()
+
+	// 5. Open Project modal dismiss (<Esc>) AND opening a zero-session draft project must both auto-focus Composer!
+	tt.Key(ui.Cmd, ui.KeyO)
+	if !app.IsProjectModalOpen() {
+		t.Fatal("expected Open Project modal open")
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	tt.Type("project modal esc focus")
+	if got := app.ComposerDraft(); got != "project modal esc focus" {
+		t.Fatalf("expected Composer focus after Open Project modal <Esc>, got draft=%q", got)
+	}
+
+	// Verify opening a brand-new 0-session repository via Open Project lands straight in draft Composer!
+	draftSrv := newDraftFlowMockServer()
+	draftPool := connectDraftFlowPool(t, draftSrv)
+	repoDir := makeTempGitRepo(t, "std-draft-focus-repo")
+	draftApp := gui.New(gui.Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+		ConfigMgr:     cfgMgr,
+		HomeDir:       homeDir,
+		Pool:          draftPool,
+		DirectoryPicker: func(ctx context.Context, opts gui.DirectoryDialogOptions) (string, error) {
+			return repoDir, nil
+		},
+	})
+	defer draftApp.Close()
+
+	draftTT := ui.NewTester(draftApp.View, 1380, 860)
+	if err := draftTT.Click("Browse Local Folder…"); err != nil {
+		t.Fatalf("click Browse Local Folder: %v", err)
+	}
+	waitForCondition(t, draftTT, 3*time.Second, func() bool {
+		return !draftApp.IsProjectModalOpen() && draftApp.ProjectCount() == 1 && draftApp.ActiveThreadID() == ""
+	}, "zero-session project opened in Standard mode")
+	draftTT.Frame()
+	draftTT.Type("direct draft typing")
+	if got := draftApp.ComposerDraft(); got != "direct draft typing" {
+		t.Fatalf("expected Composer auto-focused after Open Project into 0-session draft mode, got %q", got)
 	}
 }

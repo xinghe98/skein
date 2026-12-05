@@ -119,9 +119,14 @@ type App struct {
 	pendingOpenProjID         string
 	pendingFocusProjectID     string
 	pendingOpenProjErr        string
-	pendingDraftSessionDone   bool
-	pendingDraftRestoreText   string
-	pendingDraftRestoreFiles  []string
+	pendingDraftSessionDone     bool
+	pendingDraftRestoreText     string
+	pendingDraftRestoreFiles    []string
+	pendingDraftRestoreWorktree bool
+	pendingDraftRestoreProjID   string
+	pendingDraftRestoreWTID     string
+	pendingDraftRestoreWTBranch string
+	pendingDraftRestoreCreateWT bool
 	pendingBrowseDirDone      bool
 	pendingBrowseDirPath     string
 	pendingBrowseDirErr      error
@@ -278,8 +283,9 @@ type App struct {
 	localePinnedByUser bool
 
 	// Modal & ActionRegistry engine (zero UI dependency) + Lua plugin manager
-	vim               *vim.Engine
-	vimEnabled        bool
+	vim                    *vim.Engine
+	vimEnabled             bool
+	standardWorkspaceReady bool
 	pluginMgr         *plugin.Manager
 	uiServices        ui.Services
 	fallbackClipboard string
@@ -720,17 +726,141 @@ func (app *App) focusPaneContext(ctx vim.Context) {
 	}
 }
 
-func (app *App) returnToNormalFocus(ctx vim.Context) {
-	ctx = normalizeWorkspacePaneContext(ctx)
-	if ctx == vim.CtxComposer {
-		if !app.vimEnabled {
-			app.enterComposerInsert("i")
-		} else {
-			app.enterComposerNormal()
-		}
+func (app *App) hasComposerNonModalPopoverOpen() bool {
+	return app != nil && (app.accessPopoverOpen || app.wherePopoverOpen || app.modelPickerOpen || app.commitPopoverOpen)
+}
+
+func (app *App) isComposerInputBlocked() bool {
+	return app != nil && (app.isStrictModalOpen() ||
+		app.hasComposerNonModalPopoverOpen() ||
+		app.settingsOpen ||
+		app.pickerOpen ||
+		app.commandOpen ||
+		app.remoteModalOpen ||
+		app.isFlashActive())
+}
+
+func (app *App) cancelComposerFocusPending() {
+	if app != nil && app.composerCtrl != nil {
+		app.composerCtrl.focusPending = false
+	}
+}
+
+func (app *App) closeComposerNonModalPopovers() {
+	if app == nil {
 		return
 	}
+	app.commitPopoverOpen = false
+	app.commitInputWasFocused = false
+	app.accessPopoverOpen = false
+	app.wherePopoverOpen = false
+	app.whereSubmenu = ""
+	app.whereBranchQuery = ""
+	app.whereProjectQuery = ""
+	app.whereSearchWasFocused = false
+	app.worktreeSwitcherErr = ""
+	app.modelPickerOpen = false
+	app.modelPickerExpanded = false
+	app.modelPickerQuery = ""
+	app.modelPickerSearchWasFocused = false
+	app.harnessSwitcherErr = ""
+}
+
+func (app *App) handleComposerNonModalPopoverEscape() bool {
+	if app == nil || !app.hasComposerNonModalPopoverOpen() {
+		return false
+	}
+	if app.modelPickerOpen {
+		if app.harnessSwitchInFlight {
+			return true
+		}
+		if app.modelPickerExpanded && app.harnessSwitcherErr == "" {
+			if th := app.activeThread(); th != nil || app.activeProject() != nil {
+				if _, mod := app.resolveActiveModelInfo(th); len(mod.Efforts) > 1 {
+					app.modelPickerExpanded = false
+					app.modelPickerQuery = ""
+					app.modelPickerSearchWasFocused = false
+					return true
+				}
+			}
+		}
+		app.closeModelPicker()
+		return true
+	}
+	if app.wherePopoverOpen {
+		if app.worktreeMoveInFlight {
+			return true
+		}
+		if app.whereSubmenu != "" {
+			app.whereSubmenu = ""
+			app.whereProjectQuery = ""
+			app.whereSearchWasFocused = false
+			return true
+		}
+		app.closeWherePopover()
+		return true
+	}
+	if app.accessPopoverOpen {
+		app.closeAccessPopover()
+		return true
+	}
+	if app.commitPopoverOpen {
+		if app.mergeInFlight {
+			return true
+		}
+		app.mergeConflict = nil
+		app.mergeErrText = ""
+		app.commitPopoverOpen = false
+		app.commitInputWasFocused = false
+		app.returnFocusFromComposerPopover()
+		return true
+	}
+	return false
+}
+
+func (app *App) hasAvailableComposerWorkspace() bool {
+	if app == nil || len(app.projects) == 0 || app.isBootConnecting() {
+		return false
+	}
+	return app.activeThread() != nil || app.draftProjectMode || app.activeProject() != nil
+}
+
+func (app *App) canAutoFocusStandardComposer() bool {
+	if app == nil || app.vimEnabled || !app.hasAvailableComposerWorkspace() {
+		return false
+	}
+	if app.isComposerInputBlocked() ||
+		app.forceWhichKey ||
+		app.timelineSearchOpen ||
+		app.titleEditActive ||
+		app.planInputWasFocused {
+		return false
+	}
+	if app.vim != nil {
+		switch app.vim.Mode() {
+		case vim.ModeTerminal, vim.ModeDiffNote, vim.ModePicker, vim.ModeCommand, vim.ModeOverlay:
+			return false
+		case vim.ModeInsert:
+			if app.vim.Context() == vim.CtxOverlay {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (app *App) focusStandardComposerIfReady() bool {
+	if !app.canAutoFocusStandardComposer() {
+		return false
+	}
+	app.enterComposerInsert("i")
+	return true
+}
+
+func (app *App) blurWorkspaceRootFocus(ctx vim.Context) {
+	ctx = normalizeWorkspacePaneContext(ctx)
 	app.recordPaneTransition(ctx)
+	app.cancelComposerFocusPending()
 	app.cancelPTYEscapeTimer()
 	app.cancelWhichKeyTimer()
 	app.cancelTimeoutTimer()
@@ -751,9 +881,28 @@ func (app *App) returnToNormalFocus(ctx vim.Context) {
 	app.modalRootHandle.Focus()
 }
 
+func (app *App) returnToNormalFocus(ctx vim.Context) {
+	ctx = normalizeWorkspacePaneContext(ctx)
+	if ctx == vim.CtxComposer {
+		if !app.vimEnabled {
+			app.enterComposerInsert("i")
+		} else {
+			app.enterComposerNormal()
+		}
+		return
+	}
+	app.blurWorkspaceRootFocus(ctx)
+	if !app.vimEnabled {
+		app.focusStandardComposerIfReady()
+	}
+}
+
 func (app *App) returnFocusFromComposerPopover() {
-	if !app.vimEnabled && len(app.projects) > 0 {
-		app.enterComposerInsert("i")
+	if app.hasComposerNonModalPopoverOpen() {
+		app.cancelComposerFocusPending()
+		return
+	}
+	if app.focusStandardComposerIfReady() {
 		return
 	}
 	app.returnToNormalFocus(vim.CtxChat)
@@ -762,7 +911,7 @@ func (app *App) returnFocusFromComposerPopover() {
 func (app *App) applyVimMode(enabled bool) {
 	app.vimEnabled = enabled
 	app.composerPendingEntry = ""
-	inBlockingContext := app.settingsOpen || app.isStrictModalOpen() || app.pickerOpen || app.remoteModalOpen || app.accessPopoverOpen || app.wherePopoverOpen || app.modelPickerOpen || app.vim.Mode() == vim.ModeTerminal
+	inBlockingContext := app.isComposerInputBlocked() || app.vim.Mode() == vim.ModeTerminal
 
 	if !enabled {
 		if app.vim != nil {
@@ -810,9 +959,7 @@ func (app *App) applyVimMode(enabled bool) {
 		app.resetComposerAutocompleteForContextSwitch()
 
 		if !inBlockingContext {
-			if len(app.projects) > 0 {
-				app.enterComposerInsert("i")
-			} else {
+			if !app.focusStandardComposerIfReady() {
 				app.vim.SetMode(vim.ModeNormal)
 				app.vim.SetContext(vim.CtxTimeline)
 			}
@@ -835,6 +982,7 @@ func (app *App) applyVimMode(enabled bool) {
 }
 
 func (app *App) dismissAllTransientOverlays(keepSecurity bool) {
+	app.cancelComposerFocusPending()
 	app.cancelWhichKeyTimer()
 	app.cancelTimeoutTimer()
 	app.stopPairingTicker()
@@ -853,7 +1001,6 @@ func (app *App) dismissAllTransientOverlays(keepSecurity bool) {
 	app.commandErr = ""
 	app.remoteModalOpen = false
 	app.remoteModalWasOpen = false
-	app.commitPopoverOpen = false
 	app.projectModalOpen = false
 	app.openProjModalErr = ""
 	if app.timelineSearchOpen {
@@ -861,18 +1008,7 @@ func (app *App) dismissAllTransientOverlays(keepSecurity bool) {
 		app.timelineSearchFocusPending = false
 		app.timelineSearchWasFocused = false
 	}
-	app.accessPopoverOpen = false
-	app.modelPickerOpen = false
-	app.modelPickerExpanded = false
-	app.modelPickerQuery = ""
-	app.modelPickerSearchWasFocused = false
-	app.harnessSwitcherErr = ""
-	app.wherePopoverOpen = false
-	app.whereSubmenu = ""
-	app.whereBranchQuery = ""
-	app.whereProjectQuery = ""
-	app.whereSearchWasFocused = false
-	app.worktreeSwitcherErr = ""
+	app.closeComposerNonModalPopovers()
 	app.resetComposerAutocompleteForContextSwitch()
 	if !keepSecurity {
 		app.securityAlert = nil
@@ -944,6 +1080,9 @@ func (app *App) selectActiveThread(th *threadItem) {
 	}
 	app.vim.SetActiveTarget(th.ID)
 	app.syncActiveThreadPanels(th, app.poolSnapshotOrEmpty())
+	if switching {
+		app.focusStandardComposerIfReady()
+	}
 }
 
 func (app *App) setLocale(next string) {
@@ -1365,6 +1504,15 @@ func (app *App) ActiveThreadWorktreeID() string {
 	return ""
 }
 
+// DraftWorktreeID returns the selected draft worktree ID before a session is created.
+func (app *App) DraftWorktreeID() string { return app.draftWorktreeID }
+
+// DraftWorktreeBranch returns the selected draft worktree branch before a session is created.
+func (app *App) DraftWorktreeBranch() string { return app.draftWorktreeBranch }
+
+// DraftCreateWorktree reports whether the next draft session is set to create an isolated worktree.
+func (app *App) DraftCreateWorktree() bool { return app.draftCreateWorktree }
+
 // FlatThreadIDs returns the ordered thread IDs matching sidebar display & j/k navigation.
 func (app *App) FlatThreadIDs() []string {
 	ids := make([]string, len(app.flatThreads))
@@ -1598,6 +1746,7 @@ func (app *App) selectProject(projIdx int) {
 		if app.diffState != nil {
 			app.diffState.SetPatch(editor.FilePatch{})
 		}
+		app.focusStandardComposerIfReady()
 	}
 }
 
@@ -1773,6 +1922,7 @@ func (app *App) addInlineNote(side editor.DiffSide, line int) {
 		Text:    app.msgs().DiffDefaultNoteTemplate(line + 1),
 	})
 	app.nextNoteID++
+	app.cancelComposerFocusPending()
 	app.pendingFocusNoteID = noteID
 	app.vim.SetMode(vim.ModeDiffNote)
 	app.vim.SetContext(vim.CtxDiff)
@@ -2780,6 +2930,8 @@ func (app *App) registerActions() {
 		if opening {
 			app.dismissAllTransientOverlays(true)
 			app.commitPopoverOpen = true
+			app.vim.SetMode(vim.ModeOverlay)
+			app.vim.SetContext(vim.CtxOverlay)
 			if app.commitStrategy == "" {
 				app.commitStrategy = "squash"
 			}
@@ -2793,6 +2945,8 @@ func (app *App) registerActions() {
 			app.rightTab = rightTabDiff
 		} else {
 			app.commitPopoverOpen = false
+			app.commitInputWasFocused = false
+			app.returnFocusFromComposerPopover()
 		}
 		return nil
 	})
@@ -3048,6 +3202,7 @@ func (app *App) registerActions() {
 func (app *App) toggleTerminal(open bool) {
 	app.terminalOpen = open
 	if open {
+		app.cancelComposerFocusPending()
 		app.recordPaneTransition(vim.CtxPTY)
 		app.vim.SetMode(vim.ModeTerminal)
 		app.vim.SetContext(vim.CtxPTY)
@@ -3438,6 +3593,21 @@ func (app *App) createNewThreadWithOptionsAndAttachments(
 	}
 	projIdx = max(0, min(projIdx, len(app.projects)-1))
 	pg := app.projects[projIdx]
+	m := app.msgs()
+	if app.pool != nil {
+		if app.isActiveHostSyncing() {
+			app.showToastError(m.TooltipSyncingBlocked())
+			return
+		}
+		if !app.hasLivePoolHost(pg.HostID) {
+			app.showToastError(m.RemoteHostDisconnectedErr())
+			return
+		}
+		if app.sessionCreateInFlight {
+			return
+		}
+	}
+
 	app.selectedProjIdx = projIdx
 	app.selectedProjectID = pg.ID
 	if app.collapsedProjects != nil {
@@ -3463,9 +3633,12 @@ func (app *App) createNewThreadWithOptionsAndAttachments(
 	if accessMode == "" {
 		accessMode = app.effectiveDraftAccessMode()
 	}
-	worktreeID := strings.TrimSpace(app.draftWorktreeID)
-	worktreeBranch := strings.TrimSpace(app.draftWorktreeBranch)
-	createWT := app.draftCreateWorktree || (worktreeID == "" && normalizeEnvMode(app.envMode) == "worktree")
+	origDraftWTID := strings.TrimSpace(app.draftWorktreeID)
+	origDraftWTBranch := strings.TrimSpace(app.draftWorktreeBranch)
+	origDraftCreateWT := app.draftCreateWorktree
+	worktreeID := origDraftWTID
+	worktreeBranch := origDraftWTBranch
+	createWT := origDraftCreateWT || (worktreeID == "" && normalizeEnvMode(app.envMode) == "worktree")
 	if worktreeID != "" {
 		createWT = false
 	}
@@ -3473,7 +3646,6 @@ func (app *App) createNewThreadWithOptionsAndAttachments(
 	app.draftWorktreeBranch = ""
 	app.draftCreateWorktree = false
 	baseBranch := strings.TrimSpace(pg.DefaultBranch)
-	m := app.msgs()
 	title := strings.TrimSpace(customTitle)
 	if title == "" {
 		title = m.SidebarNewThread()
@@ -3488,13 +3660,6 @@ func (app *App) createNewThreadWithOptionsAndAttachments(
 	}
 
 	if app.pool != nil {
-		if !app.hasLivePoolHost(pg.HostID) {
-			app.showToastError(m.RemoteHostDisconnectedErr())
-			return
-		}
-		if app.sessionCreateInFlight {
-			return
-		}
 		hostID := app.resolvePoolHostID(pg.HostID)
 		projID := pg.ID
 		app.sessionCreateInFlight = true
@@ -3517,14 +3682,21 @@ func (app *App) createNewThreadWithOptionsAndAttachments(
 				ReasoningEffort: effort,
 				AccessMode:      accessMode,
 			})
-			if err != nil {
-				app.enqueueActionErrorWith(m, err)
+			if err != nil || strings.TrimSpace(created.ID) == "" {
+				if err != nil {
+					app.enqueueActionErrorWith(m, err)
+				}
 				app.poolMu.Lock()
 				app.pendingDraftSessionDone = true
 				if trimmedPrompt != "" {
 					app.pendingDraftRestoreText = trimmedPrompt
 					app.pendingDraftRestoreFiles = restoreFiles
 				}
+				app.pendingDraftRestoreWorktree = true
+				app.pendingDraftRestoreProjID = projID
+				app.pendingDraftRestoreWTID = origDraftWTID
+				app.pendingDraftRestoreWTBranch = origDraftWTBranch
+				app.pendingDraftRestoreCreateWT = origDraftCreateWT
 				app.poolMu.Unlock()
 				app.poolDirty.Store(true)
 				app.invalidateUI()
@@ -3582,7 +3754,11 @@ func (app *App) createNewThreadWithOptionsAndAttachments(
 		wtID = fmt.Sprintf("wt-%d", app.nextMsgID)
 		wtName = fmt.Sprintf("wt-%d", app.nextMsgID)
 		wtPath = ""
-		branchName = fmt.Sprintf("skein/%06x", app.nextMsgID)
+		if worktreeBranch != "" {
+			branchName = worktreeBranch
+		} else {
+			branchName = fmt.Sprintf("skein/%06x", app.nextMsgID)
+		}
 		isMainWT = false
 		pg.Worktrees = append(pg.Worktrees, protocol.WorktreeInfo{
 			ID:         wtID,
@@ -3593,15 +3769,33 @@ func (app *App) createNewThreadWithOptionsAndAttachments(
 			IsMain:     false,
 		})
 	} else {
-		for _, wt := range pg.Worktrees {
-			if wt.IsMain {
-				wtID = wt.ID
-				wtName = wt.Name
-				wtPath = wt.Path
-				if wt.Branch != "" {
-					branchName = wt.Branch
+		matchedWT := false
+		if worktreeID != "" {
+			for _, wt := range pg.Worktrees {
+				if wt.ID == worktreeID {
+					wtID = wt.ID
+					wtName = wt.Name
+					wtPath = wt.Path
+					isMainWT = wt.IsMain
+					if wt.Branch != "" {
+						branchName = wt.Branch
+					}
+					matchedWT = true
+					break
 				}
-				break
+			}
+		}
+		if !matchedWT {
+			for _, wt := range pg.Worktrees {
+				if wt.IsMain {
+					wtID = wt.ID
+					wtName = wt.Name
+					wtPath = wt.Path
+					if wt.Branch != "" {
+						branchName = wt.Branch
+					}
+					break
+				}
 			}
 		}
 	}
@@ -4014,6 +4208,12 @@ func (app *App) View(c *ui.Context) {
 	app.syncPendingRemoteAsyncResults()
 	app.applyPendingPoolMergeResult()
 	app.syncFromPoolIfNeeded()
+	if !app.hasAvailableComposerWorkspace() {
+		app.standardWorkspaceReady = false
+	} else if !app.standardWorkspaceReady && app.canAutoFocusStandardComposer() {
+		app.standardWorkspaceReady = true
+		app.enterComposerInsert("i")
+	}
 	if th := app.activeThread(); th != nil && len(th.Messages) > 0 {
 		if app.focusedMsgIdx < 0 || app.focusedMsgIdx >= len(th.Messages) {
 			app.focusedMsgIdx = len(th.Messages) - 1
@@ -4212,7 +4412,7 @@ func (app *App) renderCenterColumn(c *ui.Context, spec ThemeSpec) {
 }
 
 func (app *App) bindWindowShortcuts(c *ui.Context) {
-	if app.isStrictModalOpen() || app.pickerOpen || app.remoteModalOpen || app.accessPopoverOpen || app.wherePopoverOpen || app.modelPickerOpen || app.commandOpen || app.timelineSearchOpen {
+	if app.isStrictModalOpen() || app.pickerOpen || app.remoteModalOpen || app.hasComposerNonModalPopoverOpen() || app.commandOpen || app.timelineSearchOpen {
 		return
 	}
 	if app.composerCtrl != nil && app.vim.Context() == vim.CtxComposer && (!app.vimEnabled || app.vim.Mode() == vim.ModeInsert) {
@@ -4536,36 +4736,10 @@ func (app *App) handleRootModalInput(now time.Time, ev ui.InputEvent) bool {
 
 	if app.vim.Mode() == vim.ModePicker || app.vim.Mode() == vim.ModeDiffNote || app.vim.Mode() == vim.ModeCommand || app.vim.Mode() == vim.ModeOverlay {
 		if ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyEscape && ev.Mods == 0 {
-			if app.modelPickerOpen {
-				if app.harnessSwitchInFlight {
-					return true
-				}
-				if app.modelPickerExpanded && app.harnessSwitcherErr == "" {
-					if th := app.activeThread(); th != nil || app.activeProject() != nil {
-						if _, mod := app.resolveActiveModelInfo(th); len(mod.Efforts) > 1 {
-							app.modelPickerExpanded = false
-							app.modelPickerQuery = ""
-							return true
-						}
-					}
-				}
+			if app.hasComposerNonModalPopoverOpen() {
+				return app.handleComposerNonModalPopoverEscape()
 			}
-			if app.wherePopoverOpen {
-				if app.worktreeMoveInFlight {
-					return true
-				}
-				if app.whereSubmenu != "" {
-					app.whereSubmenu = ""
-					app.whereProjectQuery = ""
-					return true
-				}
-			}
-			wasComposerPopover := app.accessPopoverOpen || app.wherePopoverOpen || app.modelPickerOpen
 			app.dismissAllTransientOverlays(true)
-			if !app.vimEnabled && wasComposerPopover {
-				app.returnFocusFromComposerPopover()
-				return true
-			}
 			_, handled := app.vim.Dispatch(now, "<Esc>")
 			if handled {
 				app.surfaceVimLastError()
@@ -4587,22 +4761,8 @@ func (app *App) handleRootModalInput(now time.Time, ev ui.InputEvent) bool {
 		if ev.Kind == ui.InputKeyDown && ev.Mods == 0 {
 			switch ev.Key {
 			case ui.KeyEscape:
-				if app.commitPopoverOpen || app.accessPopoverOpen || app.wherePopoverOpen || app.modelPickerOpen {
-					app.commitPopoverOpen = false
-					app.accessPopoverOpen = false
-					app.wherePopoverOpen = false
-					app.whereSubmenu = ""
-					app.whereBranchQuery = ""
-					app.whereProjectQuery = ""
-					app.whereSearchWasFocused = false
-					app.modelPickerOpen = false
-					app.modelPickerExpanded = false
-					app.modelPickerQuery = ""
-					app.modelPickerSearchWasFocused = false
-					if len(app.projects) > 0 {
-						app.enterComposerInsert("i")
-					}
-					return true
+				if app.hasComposerNonModalPopoverOpen() {
+					return app.handleComposerNonModalPopoverEscape()
 				}
 				if app.timelineSearchConfirmed != "" {
 					app.timelineSearchConfirmed = ""

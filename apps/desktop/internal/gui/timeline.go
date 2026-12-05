@@ -335,7 +335,9 @@ func (app *App) renderCommitPopover(c *ui.Context, spec ThemeSpec, anchor ui.Ele
 						app.commitStrategy = "rebase_ff"
 						app.commitInputWasFocused = false
 						if app.vim.Mode() == vim.ModeInsert {
-							app.returnToNormalFocus(vim.CtxChat)
+							app.vim.SetMode(vim.ModeOverlay)
+							app.vim.SetContext(vim.CtxOverlay)
+							app.modalRootHandle.Focus()
 						}
 					}
 				})
@@ -349,8 +351,11 @@ func (app *App) renderCommitPopover(c *ui.Context, spec ThemeSpec, anchor ui.Ele
 						FillWidth().
 						OnTextKey(func(k ui.TextKey) bool {
 							if k.Key == ui.KeyEscape && k.Mods == 0 {
-								app.commitPopoverOpen = false
-								app.returnToNormalFocus(vim.CtxChat)
+								if !app.mergeInFlight {
+									app.commitPopoverOpen = false
+									app.commitInputWasFocused = false
+									app.returnFocusFromComposerPopover()
+								}
 								return true
 							}
 							if k.Key == ui.KeyEnter && k.Mods == 0 {
@@ -428,7 +433,8 @@ func (app *App) renderCommitPopover(c *ui.Context, spec ThemeSpec, anchor ui.Ele
 						app.mergeConflict = nil
 						app.mergeErrText = ""
 						app.commitPopoverOpen = false
-						app.returnToNormalFocus(vim.CtxChat)
+						app.commitInputWasFocused = false
+						app.returnFocusFromComposerPopover()
 					}
 					confirmLbl := m.CommitActionConfirm()
 					if app.mergeInFlight {
@@ -444,8 +450,13 @@ func (app *App) renderCommitPopover(c *ui.Context, spec ThemeSpec, anchor ui.Ele
 			})
 	})
 	pop.Transition(transitionPopover())
-	if pop.Dismissed() && app.vim.Mode() != vim.ModeNormal {
-		app.returnToNormalFocus(vim.CtxChat)
+	if pop.Dismissed() {
+		if app.mergeInFlight {
+			app.commitPopoverOpen = true
+		} else {
+			app.commitInputWasFocused = false
+			app.returnFocusFromComposerPopover()
+		}
 	}
 }
 
@@ -584,7 +595,11 @@ func (app *App) renderChatPane(c *ui.Context, spec ThemeSpec) {
 							if tick.Clicked() {
 								app.focusedMsgIdx = i
 								app.timelineList.ScrollIntoView(i)
-								app.returnToNormalFocus(vim.CtxTimeline)
+								if !app.vimEnabled {
+									app.blurWorkspaceRootFocus(vim.CtxTimeline)
+								} else {
+									app.returnToNormalFocus(vim.CtxTimeline)
+								}
 							}
 						}
 					})
@@ -683,7 +698,11 @@ func (app *App) renderChatPane(c *ui.Context, spec ThemeSpec) {
 				} else {
 					app.commandOpen = false
 					app.commandWasFocused = false
-					app.returnToNormalFocus(vim.CtxTimeline)
+					if !app.vimEnabled {
+						app.blurWorkspaceRootFocus(vim.CtxTimeline)
+					} else {
+						app.returnToNormalFocus(vim.CtxTimeline)
+					}
 				}
 			}
 		})

@@ -250,14 +250,17 @@ func (ctrl *vimEditorController) syncBeforeComposerBuild(spec ThemeSpec, placeho
 	app := ctrl.app
 	ctrl.syncExternalDraft()
 
-	inComposer := app.vim.Context() == vim.CtxComposer
+	inComposer := app.vim.Context() == vim.CtxComposer && !app.isComposerInputBlocked()
+	ctrl.state.ReadOnly = ctrl.readOnly || app.isComposerInputBlocked()
 	if !app.vimEnabled {
-		ctrl.syncFromEditorInInsert()
+		if !ctrl.state.ReadOnly {
+			ctrl.syncFromEditorInInsert()
+		}
 		app.vim.SetTokenPrefix("")
 		app.syncComposerAutocompleteState()
 		ctrl.state.Placeholder = placeholder
 		ctrl.state.Label = label
-		ctrl.state.NoInputMethod = false
+		ctrl.state.NoInputMethod = ctrl.state.ReadOnly
 		cursorCol := spec.UI.Accent
 		if inComposer {
 			ctrl.state.CursorShape = editor.CursorBar
@@ -373,7 +376,9 @@ func (ctrl *vimEditorController) buildView(c *ui.Context, key string) ui.Element
 	}
 	if ctrl.focusPending {
 		ctrl.focusPending = false
-		el.Focus()
+		if ctrl.readOnly || ctrl.app == nil || (!ctrl.app.isComposerInputBlocked() && ctrl.app.vim.Mode() != vim.ModeTerminal && ctrl.app.vim.Mode() != vim.ModeDiffNote) {
+			el.Focus()
+		}
 	}
 	return el
 }
@@ -570,8 +575,33 @@ func (ctrl *vimEditorController) onInput(ev ui.InputEvent) bool {
 		now = app.clockNow()
 	}
 
-	if app.securityAlert != nil || app.projectModalOpen || app.accessPopoverOpen || app.wherePopoverOpen || app.modelPickerOpen || app.settingsOpen || app.pickerOpen || app.commandOpen || app.remoteModalOpen || app.isFlashActive() {
+	if app.isStrictModalOpen() || app.settingsOpen || app.pickerOpen || app.commandOpen || app.remoteModalOpen || app.isFlashActive() {
+		if ev.Kind == ui.InputText || ev.Kind == ui.InputCompose || ev.Kind == ui.InputCommand {
+			return true
+		}
 		return false
+	}
+
+	if !ctrl.readOnly && app.hasComposerNonModalPopoverOpen() {
+		switch ev.Kind {
+		case ui.InputPointerDown:
+			if ev.Button != 0 {
+				return false
+			}
+			ctrl.state.ReadOnly = false
+		case ui.InputPointerMove, ui.InputPointerUp, ui.InputScroll:
+			return false
+		case ui.InputKeyDown:
+			if ev.Key == ui.KeyEscape && ev.Mods == 0 {
+				return app.handleComposerNonModalPopoverEscape()
+			}
+			if ev.Key == ui.KeyTab && (ev.Mods == 0 || ev.Mods == ui.Shift) {
+				return false
+			}
+			return true
+		default:
+			return true
+		}
 	}
 
 	if ctrl.readOnly {
@@ -779,17 +809,7 @@ func (ctrl *vimEditorController) onComposerStandardInput(_ time.Time, ev ui.Inpu
 	switch ev.Kind {
 	case ui.InputPointerDown:
 		if ev.Button == 0 {
-			app.commitPopoverOpen = false
-			app.accessPopoverOpen = false
-			app.wherePopoverOpen = false
-			app.whereSubmenu = ""
-			app.whereBranchQuery = ""
-			app.whereProjectQuery = ""
-			app.whereSearchWasFocused = false
-			app.modelPickerOpen = false
-			app.modelPickerExpanded = false
-			app.modelPickerQuery = ""
-			app.modelPickerSearchWasFocused = false
+			app.closeComposerNonModalPopovers()
 			if app.timelineSearchOpen {
 				app.timelineSearchOpen = false
 				app.timelineSearchFocusPending = false
@@ -797,6 +817,7 @@ func (ctrl *vimEditorController) onComposerStandardInput(_ time.Time, ev ui.Inpu
 			}
 			app.vim.SetContext(vim.CtxComposer)
 			app.vim.SetMode(vim.ModeInsert)
+			ctrl.state.ReadOnly = false
 			ctrl.state.CursorShape = editor.CursorBar
 			ctrl.state.NoInputMethod = false
 		}
@@ -843,19 +864,8 @@ func (ctrl *vimEditorController) onComposerStandardInput(_ time.Time, ev ui.Inpu
 			}
 		}
 		if ev.Key == ui.KeyEscape && ev.Mods == 0 {
-			if app.commitPopoverOpen || app.accessPopoverOpen || app.wherePopoverOpen || app.modelPickerOpen {
-				app.commitPopoverOpen = false
-				app.accessPopoverOpen = false
-				app.wherePopoverOpen = false
-				app.whereSubmenu = ""
-				app.whereBranchQuery = ""
-				app.whereProjectQuery = ""
-				app.whereSearchWasFocused = false
-				app.modelPickerOpen = false
-				app.modelPickerExpanded = false
-				app.modelPickerQuery = ""
-				app.modelPickerSearchWasFocused = false
-				return true
+			if app.hasComposerNonModalPopoverOpen() {
+				return app.handleComposerNonModalPopoverEscape()
 			}
 			if sel := ctrl.state.Selection(); sel.Anchor != sel.Head {
 				ctrl.state.Select(sel.Head, sel.Head)

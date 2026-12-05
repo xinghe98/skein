@@ -174,16 +174,7 @@ func (app *App) syncComposerAutocompleteState() {
 		app.composerACItems = nil
 		return
 	}
-	blocked := app.securityAlert != nil ||
-		app.projectModalOpen ||
-		app.accessPopoverOpen ||
-		app.wherePopoverOpen ||
-		app.modelPickerOpen ||
-		app.settingsOpen ||
-		app.pickerOpen ||
-		app.commandOpen ||
-		app.remoteModalOpen ||
-		app.isFlashActive()
+	blocked := app.isComposerInputBlocked()
 	if blocked || app.vim.Context() != vim.CtxComposer || (app.vimEnabled && app.vim.Mode() != vim.ModeInsert) {
 		app.composerACKind = composerACNone
 		app.composerACItems = nil

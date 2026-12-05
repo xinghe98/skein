@@ -79,6 +79,7 @@ func (app *App) openProjectModal(auto bool) {
 	}
 
 	// Dismiss transient non-security overlays without breaking Settings if opened from Settings -> Projects.
+	app.cancelComposerFocusPending()
 	app.cancelWhichKeyTimer()
 	app.forceWhichKey = false
 	if app.vim != nil {
@@ -93,7 +94,7 @@ func (app *App) openProjectModal(auto bool) {
 	app.commandOpen = false
 	app.commandWasFocused = false
 	app.commandErr = ""
-	app.commitPopoverOpen = false
+	app.closeComposerNonModalPopovers()
 
 	app.projectModalOpen = true
 	app.openProjModalErr = ""
