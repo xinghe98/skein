@@ -76,9 +76,10 @@ func (app *App) closeSettings() {
 	app.settingsOpen = false
 	app.settingsQuery = ""
 	app.stopPairingTicker()
-	ctx := app.prevCtxBeforeSettings
-	if ctx == "" || ctx == vim.CtxOverlay || ctx == vim.CtxPicker {
-		ctx = vim.CtxChat
+	ctx := vim.CtxChat
+	switch app.prevCtxBeforeSettings {
+	case vim.CtxSidebar, vim.CtxDiff, vim.CtxTimeline, vim.CtxChat:
+		ctx = app.prevCtxBeforeSettings
 	}
 	app.returnToNormalFocus(ctx)
 }
@@ -467,9 +468,21 @@ func (app *App) settingsSearchCatalog() []settingsSearchEntry {
 			Render:   app.renderSettingRowResetLayout,
 		},
 		{
+			ID:       "sound-enabled",
+			Page:     m.SettingsPageGeneral(),
+			Keywords: m.SettingsPageGeneral() + " " + m.SettingsSecNotifications() + " " + m.SettingsRowSoundEnabled() + " " + m.SettingsRowSoundEnabledDesc() + " sound audio chime notification 声音 提示音 通知",
+			Render:   app.renderSettingRowSoundEnabled,
+		},
+		{
+			ID:       "approval-policy",
+			Page:     m.SettingsPageGeneral(),
+			Keywords: m.SettingsPageGeneral() + " " + m.SettingsSecNotifications() + " " + m.SettingsRowApprovalBoundary() + " " + m.SettingsRowApprovalBoundaryDesc() + " approval boundary policy ask 审批 边界 策略",
+			Render:   app.renderSettingRowApprovalPolicy,
+		},
+		{
 			ID:       "theme",
 			Page:     m.SettingsPageAppearance(),
-			Keywords: m.SettingsPageAppearance() + " " + m.SettingsSecTheme() + " theme dark light everforest gruvbox color 主题 外观",
+			Keywords: m.SettingsPageAppearance() + " " + m.SettingsSecTheme() + " theme dark light zeron everforest gruvbox color 主题 外观",
 			Render:   app.renderSettingBlockThemes,
 		},
 		{
@@ -483,6 +496,24 @@ func (app *App) settingsSearchCatalog() []settingsSearchEntry {
 			Page:     m.SettingsPageAppearance(),
 			Keywords: m.SettingsPageAppearance() + " " + m.SettingsRowTabline() + " " + m.SettingsRowTablineDesc() + " tabline tabs 标签栏",
 			Render:   app.renderSettingRowTabline,
+		},
+		{
+			ID:       "inset-cards",
+			Page:     m.SettingsPageAppearance(),
+			Keywords: m.SettingsPageAppearance() + " " + m.SettingsRowInsetCards() + " " + m.SettingsRowInsetCardsDesc() + " inset card frame shell concentric 内嵌 卡片 圆角",
+			Render:   app.renderSettingRowInsetCards,
+		},
+		{
+			ID:       "sidebar-view",
+			Page:     m.SettingsPageAppearance(),
+			Keywords: m.SettingsPageAppearance() + " " + m.SettingsRowSidebarView() + " " + m.SettingsRowSidebarViewDesc() + " sidebar attention projects triage 侧栏 待办 项目",
+			Render:   app.renderSettingRowSidebarView,
+		},
+		{
+			ID:       "diff-order",
+			Page:     m.SettingsPageAppearance(),
+			Keywords: m.SettingsPageAppearance() + " " + m.SettingsRowDiffOrder() + " " + m.SettingsRowDiffOrderDesc() + " diff smart alpha order 差异 排序 智能",
+			Render:   app.renderSettingRowDiffOrder,
 		},
 		{
 			ID:       "preset",
@@ -620,6 +651,38 @@ func (app *App) renderSettingsGeneralPage(c *ui.Context, spec ThemeSpec) {
 			app.renderSettingRowResetLayout(c, spec)
 		})
 	})
+
+	renderSettingsSection(c, "notifications", m.SettingsSecNotifications(), "", func() {
+		renderSettingsGroup(c, "notifications", func() {
+			app.renderSettingRowSoundEnabled(c, spec)
+			renderSettingsRule(c)
+			app.renderSettingRowApprovalPolicy(c, spec)
+		})
+	})
+}
+
+func (app *App) renderSettingRowSoundEnabled(c *ui.Context, _ ThemeSpec) {
+	m := app.msgs()
+	val := app.soundConfig.Enabled
+	renderSettingsRow(c, "sound-enabled", m.SettingsRowSoundEnabled(), m.SettingsRowSoundEnabledDesc(), func() {
+		sw := ui.Switch(c.Key("switch-settings-sound"), &val).
+			Label(m.SettingsRowSoundEnabled())
+		if sw.Changed() {
+			app.setSoundEnabledPreference(val)
+		}
+	})
+}
+
+func (app *App) renderSettingRowApprovalPolicy(c *ui.Context, _ ThemeSpec) {
+	m := app.msgs()
+	renderSettingsRow(c, "approval-policy", m.SettingsRowApprovalBoundary(), m.SettingsRowApprovalBoundaryDesc(), func() {
+		renderSegmentedControl(c, "approval-mode", []segmentedOption{
+			{ID: "boundary", Label: m.SettingsApprovalBoundaryMode()},
+			{ID: "ask_all", Label: m.SettingsApprovalAskAllMode()},
+		}, app.approvalMode, func(next string) {
+			app.setApprovalModePreference(next)
+		})
+	})
 }
 
 func (app *App) renderSettingRowLanguage(c *ui.Context, _ ThemeSpec) {
@@ -719,6 +782,12 @@ func (app *App) renderSettingsAppearancePage(c *ui.Context, spec ThemeSpec) {
 			app.renderSettingRowStatusbar(c, spec)
 			renderSettingsRule(c)
 			app.renderSettingRowTabline(c, spec)
+			renderSettingsRule(c)
+			app.renderSettingRowInsetCards(c, spec)
+			renderSettingsRule(c)
+			app.renderSettingRowSidebarView(c, spec)
+			renderSettingsRule(c)
+			app.renderSettingRowDiffOrder(c, spec)
 		})
 	})
 }
@@ -726,13 +795,13 @@ func (app *App) renderSettingsAppearancePage(c *ui.Context, spec ThemeSpec) {
 func (app *App) renderSettingBlockThemes(c *ui.Context, spec ThemeSpec) {
 	builtins := BuiltinThemes()
 	curName := app.currentTheme().Name
-	// Order 2x2 grid: [T3 Dark, T3 Light] / [Everforest, Gruvbox]
+	// Order 3x2 grid: [T3 Dark, T3 Light] / [Zeron Dark, Zeron Light] / [Everforest, Gruvbox]
 	ordered := make([]ThemeSpec, 0, len(builtins))
 	byName := map[string]ThemeSpec{}
 	for _, b := range builtins {
 		byName[b.Name] = b
 	}
-	for _, name := range []string{"T3 Dark", "T3 Light", "Everforest", "Gruvbox"} {
+	for _, name := range []string{"T3 Dark", "T3 Light", "Zeron Dark", "Zeron Light", "Everforest", "Gruvbox"} {
 		if th, ok := byName[name]; ok {
 			ordered = append(ordered, th)
 		}
@@ -847,6 +916,42 @@ func (app *App) renderSettingRowTabline(c *ui.Context, _ ThemeSpec) {
 		if sw.Changed() {
 			app.setShowTablinePreference(val)
 		}
+	})
+}
+
+func (app *App) renderSettingRowInsetCards(c *ui.Context, _ ThemeSpec) {
+	m := app.msgs()
+	val := app.insetCards
+	renderSettingsRow(c, "inset-cards", m.SettingsRowInsetCards(), m.SettingsRowInsetCardsDesc(), func() {
+		sw := ui.Switch(c.Key("switch-settings-inset-cards"), &val).
+			Label(m.SettingsRowInsetCards())
+		if sw.Changed() {
+			app.setInsetCardsPreference(val)
+		}
+	})
+}
+
+func (app *App) renderSettingRowSidebarView(c *ui.Context, _ ThemeSpec) {
+	m := app.msgs()
+	renderSettingsRow(c, "sidebar-view", m.SettingsRowSidebarView(), m.SettingsRowSidebarViewDesc(), func() {
+		renderSegmentedControl(c, "sidebar-view", []segmentedOption{
+			{ID: "attention", Label: m.SidebarViewAttention()},
+			{ID: "projects", Label: m.SidebarViewProjects()},
+		}, app.sidebarView, func(next string) {
+			app.setSidebarViewPreference(next)
+		})
+	})
+}
+
+func (app *App) renderSettingRowDiffOrder(c *ui.Context, _ ThemeSpec) {
+	m := app.msgs()
+	renderSettingsRow(c, "diff-order", m.SettingsRowDiffOrder(), m.SettingsRowDiffOrderDesc(), func() {
+		renderSegmentedControl(c, "diff-order", []segmentedOption{
+			{ID: DiffOrderSmart, Label: m.DiffOrderSmart()},
+			{ID: DiffOrderAlpha, Label: m.DiffOrderAlpha()},
+		}, app.diffOrderMode, func(next string) {
+			app.setDiffOrderPreference(next)
+		})
 	})
 }
 
@@ -996,7 +1101,7 @@ func (app *App) renderSettingBlockDiagnostics(c *ui.Context, spec ThemeSpec) {
 							FontSize(11).
 							Bold().
 							TextColor(t.Text)
-						ui.Text(c, d.Message).FontSize(12).TextColor(t.TextMuted)
+						ui.Text(c, d.Message).FontSize(12).TextColor(t.Text)
 					})
 					if ui.Button(c.Key(fmt.Sprintf("btn-settings-diag-open-%d", i)), m.DiagOpenEditor(app.EditorDisplayName(), max(1, d.Line))).
 						KeepFocus().
@@ -1111,6 +1216,23 @@ func (app *App) renderSettingsHostsPage(c *ui.Context, spec ThemeSpec) {
 	m := app.msgs()
 	renderSettingsPageHeader(c, m.SettingsPageHosts(), m.SettingsPageHostsDesc(), nil)
 
+	// Local-First Trust Boundary info card
+	renderSettingsGroup(c, "hosts-trust-boundary", func() {
+		ui.Column(c.Key("settings-hosts-trust-card")).
+			FillWidth().
+			Padding(Space3, Space4).
+			Gap(Space1).
+			Children(func() {
+				ui.Text(c, m.SettingsHostsTrustTitle()).
+					FontSize(13).
+					Bold().
+					TextColor(t.Text)
+				ui.Text(c, m.SettingsHostsTrustDesc()).
+					FontSize(12).
+					TextColor(t.TextMuted)
+			})
+	})
+
 	// Section 1: Configured Hosts
 	hosts := app.effectiveHosts()
 	renderSettingsSection(c, "configured-hosts", m.SettingsSecConfiguredHosts(), "", func() {
@@ -1140,16 +1262,19 @@ func (app *App) renderSettingsHostsPage(c *ui.Context, spec ThemeSpec) {
 								Padding(2, 6).
 								Radius(4)
 							phaseColor := t.TextMuted
+							phaseBg := spec.SidebarBg
 							if hs.Phase == client.PhaseLive {
 								phaseColor = spec.BadgeSuccess
+								phaseBg = phaseColor.Alpha(0.14)
 							} else if hs.Phase == client.PhaseSyncingSeq || hs.Phase == client.PhaseFallbackRelay {
 								phaseColor = spec.BadgeWarning
+								phaseBg = phaseColor.Alpha(0.14)
 							}
 							ui.Text(c, app.localizedPhase(hs.Phase)).
 								FontSize(11).
 								Bold().
 								TextColor(phaseColor).
-								Background(phaseColor.Alpha(0.14)).
+								Background(phaseBg).
 								Padding(2, 6).
 								Radius(4)
 							ui.Text(c, hs.Host.Address).
@@ -1324,7 +1449,7 @@ func (app *App) renderSettingsHostsPage(c *ui.Context, spec ThemeSpec) {
 							Radius(8).
 							Center().
 							Draw(func(p *ui.Painter, r ui.Rect) {
-								paintQRCode(p, r, qr, expired, ui.Hex("#111318"), ui.Hex("#ffffff"))
+								paintQRCode(p, r, qr, expired, QRForegroundColor(), QRBackgroundColor())
 							})
 						if expired {
 							qrBox.Children(func() {

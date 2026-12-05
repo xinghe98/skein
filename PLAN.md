@@ -1,7 +1,7 @@
 # `skein` 实施计划（全栈纯 Go + MyGo Native UI）
 
 > **模块**：`github.com/xinghe98/skein`（Go `1.27.3` + 桌面端 `github.com/egoist/mygo v0.11.1` + 二期原生 Android Kotlin / iOS Swift）
-> **核心定位**：**跨平台（Windows / macOS / Linux）原生 120fps 桌面 GUI + 零遥测全场景远程控制（含 E2EE Relay 穿透）+ Neovim 级深度自定义 + 中英双语（`zh-CN` / `en-US`）**的多 Agent 编排控制面（页面排布复刻 T3 Code；通过 `pkg/mobile` `gomobile` 核心层平滑赋能二期原生 Kotlin Android 与 Swift iOS 客户端）。
+> **核心定位**：**跨平台（Windows / macOS / Linux）原生 120fps 桌面 GUI + 零遥测全场景远程控制（含 E2EE Relay 穿透）+ Neovim 级深度自定义 + 中英双语（`zh-CN` / `en-US`）**的多 Agent 编排控制面（桌面界面与交互演进为 **T3 骨架 × Zeron 工艺 × Amp 注意力分诊**；通过 `pkg/mobile` `gomobile` 核心层平滑赋能二期原生 Kotlin Android 与 Swift iOS 客户端）。
 
 ---
 
@@ -25,19 +25,19 @@
 ```mermaid
 flowchart TB
     subgraph Clients["多端薄原生视图层 (apps/)"]
-        DESK["apps/desktop: MyGo Native UI (D3D11/Metal/GL · Sidebar / Timeline / DiffView / Ghostty PTY)"]
+        DESK["apps/desktop: MyGo Native UI (D3D11/Metal/GL · Attention Triage / Inset Cards / Diff-First / Ghostty PTY)"]
         ANDR["apps/android (Phase 2): Kotlin + Jetpack Compose"]
         IOS["apps/ios (Phase 2): Swift + SwiftUI"]
     end
 
     subgraph HeadlessCore["零 UI 依赖交互与共享客户端核心 (可独立测试 & gomobile 导出)"]
         MOB["pkg/mobile: gomobile 兼容桥接门面 (AAR / XCFramework)"]
-        VIM["internal/vim: ActionRegistry · Mode×Context Keymap/Remap/Unbind/Pipeline · Flash · Hooks · 记忆 IME"]
+        VIM["internal/vim + internal/plugin: ActionRegistry · Mode×Context · Flash · Hooks · 记忆 IME · 零 CGo Lua 插件"]
         CLI["internal/client: 多主机连接池 · 指纹钉扎 · SSH 隧道 · Relay E2EE · after_seq 追帧 · 状态投影"]
     end
 
     subgraph Contract["跨语言共享契约"]
-        PROTO["pkg/protocol + protocol/{schema/v1,fixtures}/*.json (JSON-RPC 2.0 / Events / Pairing / E2EE Relay)"]
+        PROTO["pkg/protocol + protocol/{schema/v1,fixtures}/*.json (JSON-RPC 2.0 / Events / Risk Boundaries / Handoff / E2EE Relay)"]
     end
 
     subgraph Transport["零遥测四通道传输层 (internal/transport + internal/relay)"]
@@ -49,7 +49,7 @@ flowchart TB
 
     subgraph Backend["无头后端引擎与记忆层 (cmd/skeind · 零 mygo/UI 依赖)"]
         HUB["WS/WSS/Relay RPC Router & Cursor Event Hub"]
-        ORCH["Session Orchestrator · Multi-Agent Bus · Global Approval Queue"]
+        ORCH["Session Orchestrator (FIFO Turn Queue / Handoff / Editable Plan / Risk-Boundary Approval Queue)"]
         WT["Git Worktree Manager & Unified Patch Diff Provider"]
         STORE["事件溯源与会话/记忆持久化 (modernc.org/sqlite · 零 CGo · after_seq & digest)"]
         ADP["Harness Adapters: acp (OpenCode+agy) · codex (app-server) · omp (--mode rpc) · pty (ConPTY/Unix)"]
@@ -81,52 +81,80 @@ flowchart TB
 
 ---
 
-## 4. 页面排布（复刻 T3 Code）与深度自定义体系
+## 4. 页面排布（T3 骨架 × Zeron 工艺 × Amp 注意力分诊）与深度自定义体系
 
-### 4.1 页面排布（对齐 `pingdotgg/t3code`）
+### 4.1 桌面设计演进：T3 骨架 × Zeron 工艺 × Amp 注意力分诊
+
+桌面端在保留 T3 Code 高密度工作台骨架的基础上，吸收 Zeron 的原生卡片工艺与光学工程纪律，以及 Amp 的注意力分诊与交接心智模型，形成面向多 Agent 并行编排的长期演进设计：
 
 ```text
-┌─ Sidebar (可折叠) ──────┬─ ChatHeader (44px 单行极简) ───────────────────────────────────────────────┐
-│ sk  skein        ‹ › ◧ │ ◧ api-srv / SSH 保活与指纹钉扎  [devbox·SSH]   [+138 -7 Commit▾] [nvim] ⌨ ◨│
-│ 🔍 Search…       <C-p>  ├───────────────────────────────────────────┬─ RightPanelTabs (按需右侧抽屉) ──┤
-│                         │                                           │ [Diff] Files(2) Plan          ✕ │
-│ ▾ skein [local]      +  │         ┌──────────────────────────────┐  │ M internal/transport/ssh.go     │
-│   ● MyGo 手感冒烟   8m  │         │ @tls.go @ssh.go              │  │ @@ -22,5 +22,8 @@  [Keep|Revert]│
-│   ○ ActionRegistry  2h  │         │ 给远端补齐 SSH 保活与指纹校验 │  │ - c, err := ssh.Dial(...)       │
-│                         │         └──────────────────────────────┘  │ + c, err := dialWithTimeout(..) │
-│ ▾ api-srv [devbox]   +  │   │ ▸ Thought · 1.4s                      │ + go keepAliveLoop(ctx, c, 15s) │
-│  ▸! SSH 保活与指纹 +138 │   │ ▾ Edited ssh.go & tls.go (+138 -7)    │ ┌─ 💬 行内批注 · L24 ─────────┐ │
-│   ● OAuth 死锁排查 now  │                                           │ │ 失败 3 次触发 after_seq 补帧 │ │
-│                         │   已完成远端自签 Ed25519 指纹钉扎与保活：  │ └─────────── [粘贴] [回发Agent]┘ │
-│ ▾ trainer [lab·WSS]  +  │   • 握手阶段核验 SHA-256，零云中转零遥测   │                                 │
-│   ○ 评测导出脚本    1d  │   [▤ 2 files changed +138 -7 →]           │                                 │
-│                         │                                           │                                 │
-│                         │   ┌─ ⚠ 需要审批: go test -race ... [y/a/d]┤                                 │
-│                         │   ┌────────────────────────────────────┐  │                                 │
-│                         │   │ 悬浮圆角 ChatComposer 输入框        │  │                                 │
-│                         │   │ [● omp v19] [Ask▾]  Enter发送 [↵] │  │                                 │
-│                         │   └────────────────────────────────────┘  │                                 │
-│ ─────────────────────── │   ⬡ devbox(SSH) · ⊞ wt-auth · ⎇ feat/wss  │                                 │
-│ ◎ Remote Hosts (2) 0Tel ├───────────────────────────────────────────┘                                 │
-│ ⚙ Settings · ~/.skein   │ ▸ Bottom TerminalDrawer (按需底部 Ghostty PTY 抽屉，默认收起)                │
-├─ NORMAL · preset: qwerty-hjkl · ctx: chat ────────────────────────────────── 0 Telemetry · D3D11 120Hz┤
+╭─ Sidebar Card (可折叠) ────╮ ╭─ Main Workspace Card (Zeron v3 同心圆角内嵌卡片外壳) ───────────────────────────────────╮
+│ sk  skein      + Ctrl+P ◧ │ │ ◧ api-srv / SSH 保活与指纹钉扎 [devbox·SSH] [⎇ feat/wss·源] [+138 -7 Commit▾] [Handoff] ◨│
+│ [Attention | Projects] <S>│ ├──────────────────────────────────────────┬─ RightPanelTabs (按需右侧审阅卡片) ───────────┤
+│ 🔍 Search…                │ ││                                         │ [Diff] Files(2) Plan               [Smart|A–Z] ✕│
+│                           │ ││        ┌─────────────────────────────┐  │ ▸ Core Changes (1)   ▸ Config & Docs (1)     │
+│ ▾ Needs You (1)       ]a  │ ││        │ @tls.go @ssh.go             │  │ M internal/transport/ssh.go        +138 -7   │
+│  ▸! SSH 保活与指纹    +138│ ││        │ 给远端补齐 SSH 保活与指纹校验 │  │ @@ -22,5 +22,8 @@            [Keep | Revert] │
+│     Approval: curl https… │ ││        └─────────────────────────────┘  │ - c, err := ssh.Dial(...)                    │
+│                           │ ││ ▸ Thought · 1.4s   ▸ 3 tool calls [zT]  │ + c, err := dialWithTimeout(...)             │
+│ ▾ Working (1)             │ ││ ▸ [Agent] Subagent · 2 files inspected  │ + go keepAliveLoop(ctx, c, 15s)              │
+│   ● OAuth 死锁排查    now │ ││ 已完成远端自签 Ed25519 指纹钉扎与保活：  │ ┌─ 💬 行内批注 · L24 ───────────────────────┐ │
+│     Running · feat/oauth  │ ││ • 握手阶段核验 SHA-256，断线自动追帧     │ │ 失败 3 次触发 after_seq 补帧               │ │
+│                           │ ││ [▤ 2 files changed +138 -7 →]           │ └──────────────── [Send to Agent] [Dismiss] ┘ │
+│ ▾ Ready (2)               │ ││  ╭─ Plan · 2/3 (阶梯收窄托盘 -48px) ─╮  │ [Send All Notes (2)]   PlanTab: [Edit <S>pe] │
+│   ○ MyGo 手感冒烟      8m │ ││  ╭─ Queued (1) [Steer now|✕] (-24px) ╮  │                                              │
+│     skein · main          │ ││  ╭─ ⚠ [Network Access] curl… [y/a/d] ╮  │                                              │
+│   ○ ActionRegistry     2h │ ││ ┌─────────────────────────────────────┐ │                                              │
+│     skein · main          │ ││ │ 悬浮圆角 ChatComposer (显式四动词)   │ │                                              │
+│                           │ ││ │ [● omp] [Auto-Edit▾] [Queue][Steer] │ │                                              │
+│                           │ ││ │ Enter发送 · ⌘↵转向 · ⌘⇧↵排队 [Stop] │ │                                              │
+│                           │ ││ └─────────────────────────────────────┘ │                                              │
+│ ───────────────────────── │ │   ⬡ devbox(SSH) · ⊞ wt-auth · ⎇ feat/wss │                                              │
+│ ⚙ Settings          Ctrl+,│ ├──────────────────────────────────────────┴──────────────────────────────────────────────┤
+╰───────────────────────────╯ │ ▸ Bottom TerminalDrawer (按需底部 Ghostty PTY 抽屉，默认收起)                             │
+╰─────────────────────────────┴─────────────────────────────────────────────────────────────────────────────────────────╯
+├─ NORMAL · ctx: chat ────────────────────────────────────────────────────────────────────────────── devbox · live ─────┤
 ```
 
-1. **左栏可折叠 `Sidebar`**：顶部品牌与历史前后退 + 快捷搜索 + 按 **Project（带主机胶囊）→ Threads** 分组 + 底部 `Remote Hosts` / `Settings`。
-2. **顶部单行 `ChatHeader`（44px）**：左 `Project / Thread` 面包屑（支持内联重命名）+ 主机胶囊；右 `+N -N Commit▾`、外部 `$EDITOR` 入口、底部终端抽屉与右侧抽屉开关。
-3. **居中限宽 `MessagesTimeline` + 悬浮圆角 `ChatComposer` + `BranchToolbar`**：紧凑 `WorkLog`、流式 `ui/markdown`、紧贴输入框上沿的 `PendingApproval` 动作条、以及输入框正下方的 `主机 / Worktree / 分支 / IME` 上下文条。
-4. **底部按需 `TerminalDrawer`**：Ghostty `libghostty-vt` PTY 抽屉（默认收起）。
-5. **右侧按需 `RightPanelTabs`**：`Diff`（MyGo `editor.DiffView` + 单 Hunk Keep/Revert + 行内 `Annotations` 批注）、`Files`、`Plan`。
-6. **底边 22px 可配 Vim 状态条**：可在 `~/.skein/config.toml` 配为 `minimal` / `lualine` / `hidden`，亦支持按需开启顶部序号标签栏。
+#### 核心设计支柱
+
+1. **注意力优先侧栏与会话来源上下文（Amp Attention Triage & Source Context）**：
+   - **双视图侧栏**：默认 `Attention` 视图（`layout.sidebar_view = "attention"`）将所有会话按阻塞优先级分为 **`Needs You`**（含上下文阻断副标题：`Approval: ...` / `Error: ...`，`NORMAL` 下按 `]a` 一键跳往下一待办）、**`Working`**（`Running · <branch>`）与 **`Ready`**（`<project> · <branch>`）；按 `<Space>sv`（或 `sidebar.view_attention` / `sidebar.view_projects`）可随时在 `Attention` 与 **`By Project`** 分组视图间切换。
+   - **不可变来源上下文（`SessionSourceContext`）**：会话创建时快照 `repo_root`、`worktree_path`、`branch`、`head_sha` 与 `captured_at`，与磁盘当前 live checkout 解耦，外部切分支不会静默改写历史会话的分支归属。
+   - **单一低噪设置入口**：侧栏底部仅保留 `⚙ Settings`（`<Cmd-,>`），将外观、快捷键、项目、远端主机与扫码配对统一收口至 6 页式就地设置视图，主工作区彻底移除杂乱的顶栏设置控件与营销角标。
+
+2. **Zeron 级视觉与工程纪律（Zeron Craft & Static Quality Gates）**：
+   - **6 套内置主题（全量 WCAG 2.1 AA 校验）**：`T3 Dark`、`Everforest`、`Gruvbox`、`T3 Light`、`Zeron Dark`、`Zeron Light`（顺序与 `BuiltinThemes()` 一致）；`wcag_test.go` 自动化校验所有内置及自定义 `themes/*.toml` 主题的文本、弱化文本、状态徽章与弹窗对比度 `>= 4.5:1`，以及配对二维码 `>= 15:1` 对比度与 4 模块静区。
+   - **同心圆角与内嵌卡片外壳（`tokens.go`）**：以 `NestedRadius(outer, inset) = max(0, outer - inset)`（胶囊保持 `RadiusPill`）和 `EvenInset` 约束嵌套层级；Zeron v3 圆角内嵌卡片外壳（`layout.inset_cards = true`）将侧栏、主工作区与审阅抽屉呈现为呼吸感清晰的内嵌卡片。
+   - **光学 Alpha 文本层级与明暗辐照度补偿**：`DeriveOpticalTextMuted` 从主墨水色按光学 Alpha（暗色 `0.66` / 亮色 `0.68`）合成弱化文本，并确定性上调不透明度以保证 WCAG AA `>= 4.5:1`；针对暗底亮线视觉膨胀效应，矢量线宽按明暗自动补偿（`GlyphStrokeDark = 1.17` vs `GlyphStrokeLight = 1.45`；活跃边框 `1.5` vs `2.0` DIP）。
+   - **阶梯收窄 Composer 托盘（Telescoping Trays）**：锚定于悬浮 Composer 上方的 Plan 进度、FIFO 排队消息与风险审批托盘通过 `ControlTrayWidth(composerMaxW, step)` 按每层 `-24px`（下限 `240px`）逐级收窄叠放，视觉层次分明且不遮挡主时间线。
+   - **AST 设计 Token 静态 Lint（`design_lint_test.go`）**：基于 `go/parser` + `go/ast` 扫描 `apps/desktop/internal/gui` 非测试 Go 源码，禁止在 `themes.go` / `tokens.go` / `qr.go` 之外出现裸 `ui.Hex` / `ui.RGB` / `ui.RGBA` / `ui.Oklch` 调用（除非行尾显式标注 `// design-lint:allow`）。
+   - **克制的纯 Go 合成通知提示音（`sound.go`）**：零外部音频资源与零 CGo，实时合成平滑余弦包络 22050Hz 16-bit 单声道 PCM WAV，覆盖任务完成（`done`）、需输入/审批（`needs_input`）与错误/阻断（`attention`）三组轻柔音型，通过 `[notifications]` 四项开关（`sound_enabled` / `sound_on_done` / `sound_on_input` / `sound_on_attention`）细粒度控制；无头测试模式零 OS 音频调用并记录最近 64 条回放。
+   - **Tier-0 CJK IME 与选区回归门禁**：Windows/macOS/Linux 下中文输入法组合态（`InputMethod`、`<C-Space>` 按会话记忆、`@`/`/` ASCII Guard）与 CJK 文本选区、换行编辑列为桌面端最高优先级（Tier-0）阻断门禁。
+
+3. **社区共识交互闭环（Diff-First · Shift-Left Plan · 4-Verb Composer · Handoff · Risk Boundaries）**：
+   - **Diff 优先审阅与智能排序**：右侧 `RightPanelTabs`（`Diff` / `Files(N)` / `Plan`）支持 `Smart` 与 `A–Z` 两种文件排序（`layout.diff_order`，快捷键 `go` / `<Space>do`）；`Smart` 模式按 **`Core Changes`**（核心源码按改动行数降序）→ **`Config & Docs`**（配置/文档/脚本）→ **`Tests & Generated`**（测试/锁文件/快照/生成物弱化置底）组织；支持单 Hunk `Keep` / `Revert` 与多条行内批注暂存后一键批量回发（`turn.submit_annotations`）。
+   - **左移可编辑 Plan 标签页（Shift-Left Plan）**：右侧 `Plan` 标签页支持 `<Space>pe` 切换编辑态，在执行前/执行中直接增删改步骤并通过 `plan.update` 持久化或通知 Agent 按修订计划执行。
+   - **显式四动词 Composer**：在 `INSERT` 与运行态彻底消除单键歧义——**`Send/Interrupt`**（`<Enter>` → `turn.start`）、**`Queue`**（`<Cmd-S-Enter>` / `<A-Enter>` → `turn.queue` FIFO 队列，支持托盘内 `Steer now` 提升或 `Remove` 出队）、**`Steer`**（`<Cmd-Enter>` → `turn.steer`，严格按 `Capabilities.CanSteer` 控制）与 **`Stop`**（`<Space>tx` → `turn.cancel`）。
+   - **目标导向可编辑 Handoff**：`<Space>sh` 打开 Handoff 模态框，用户输入下一会话目标并自由编辑自动生成的交接 Prompt，经 `session.handoff` 派生干净子会话，避免长上下文漂移与污染。
+   - **风险边界审批升级（Risk-Boundary Escalation）**：`pkg/protocol/boundary.go` 将每次审批自动归类为 6 类边界：`workspace_write`、`outside_workspace`、`network`、`secrets`、`destructive_git` 与 `command`。在默认 `[approval] mode = "boundary"` 下，工作区内写文件（`workspace_write`）可在 `auto_approve_workspace_writes = true`（或 `auto_edit` / `full_auto` 会话）中自动放行；越出工作区路径、外网访问、敏感凭证（`.env`/`.ssh`/Token 等）、破坏性 Git/RM 与通用命令始终升级拦截并展示风险边界徽章。
+   - **折叠工具/子代理芯片与左侧轮次导览条**：时间线将连续工具调用折叠为紧凑工作摘要芯片（`zT` 展开/收起工具组，`za` 折叠/展开思考过程），子代理执行标注 `Agent` 徽章；左侧边沿提供轮次迷你导览条（Turn Minimap Rail）辅助快速定位长会话轮次。
+
+4. **显式范围延后（Out of Scope for Current Iteration）**：
+   - **Multi-Repo Tasks（跨仓库联合任务）**：按当前产品决策**明确延后**，不纳入本轮实现；每个会话仍严格绑定单一 Project 与独立 Git Worktree，确保 Diff 审阅、线性合入与风险边界判定的语义清晰可控。
 
 ### 4.2 Neovim 级深度自定义能力（零硬编码）
 
-- **全局 Action Registry**：移动/编辑/OP-PENDING、面板/抽屉/标签页控制、树过滤与重命名、双栏 Picker、Flash 跳转、Diff Hunk 审阅与行内批注回发、审批、书签、PTY 与外部工具（如浮窗 `lazygit`、`$EDITOR`）全部注册为具名 Action。
+- **全局 Action Registry**：移动/编辑/OP-PENDING、注意力分诊跳转（`nav.next_needs_you`）、侧栏视图切换、显式四动词 Composer 控制（`composer.queue` / `composer.steer` / `turn.stop`）、面板/抽屉/内嵌卡片/提示音开关、双栏 Picker、Flash 跳转、Diff 智能排序与 Hunk 审阅/批量批注回发、可编辑 Plan、目标导向 Handoff、审批、PTY 与外部 `$EDITOR` 全部注册为具名 Action。
 - **Mode × Context 分层 Keymap & Remap 引擎（`internal/vim`）**：
-  - 9 模态 × 面板上下文（`global` / `sidebar` / `timeline` / `diff` / `composer` / `picker` / `completion` / `approval` / `pty` / `overlay`）；
-  - 支持带参 Action、`remap` 重映射/计数宏（如 `n → h`、`U → 5k`、`<Esc><Esc> → pty.leave`）、多步 Action 管线、`unbind` 禁用默认键、自动派生 `which-key`、逻辑键匹配（兼容 OS/AHK Colemak 映射）。
-- **热重载声明式配置家族（`~/.skein/`）**：`config.toml`（行为/布局/状态栏/`language = "auto" | "zh-CN" | "en-US"`/跨平台 `ime_mode = "remember"`）、`keymap.toml`（支持 `<Cmd-...>` 自动在 macOS 映射 Command、Win/Linux 映射 Ctrl）、`hooks.toml`（生命周期事件钩子，类 `autocmd`）、`themes/*.toml`（内置 T3 Dark / Everforest / Gruvbox / T3 Light）；通过 `mygo.WatchFiles` 热重载，错误配置友好提示并保留上一份有效配置。
-- **黄金验收基准**：默认 `qwerty-hjkl`，内置纯声明式 `colemak-neui` Preset——无需改动一行 Go 源码即可完整承载 `xinghe98/neovim_lua` 的核心与插件级习惯。Phase 2 可基于同一 `ActionRegistry` + `EventBus` 平滑叠加零 CGo Lua 脚本插件层。
+  - 9 模态 × 11 面板上下文（`global` / `chat` / `sidebar` / `timeline` / `diff` / `composer` / `picker` / `completion` / `approval` / `pty` / `overlay`）；
+  - 支持带参 Action、`noremap` 默认防循环重映射 / 显式递归 `remap`、数字计数、多步 Action 管线、`unbind` 禁用默认键、自动派生 `which-key`、逻辑/物理键匹配（兼容 OS/AHK Colemak 映射）。
+- **热重载声明式配置家族 + 零 CGo Lua 插件层（`~/.skein/`）**：
+  - `config.toml`（语言/主题/预设/跨平台 `ime_mode`/`$EDITOR`/`[layout]` 含 `inset_cards`·`sidebar_view`·`diff_order`/`[notifications]` 提示音开关/`[approval]` 风险边界策略/`[daemon]`/`[harnesses]`）；
+  - `keymap.toml`（支持 `<Cmd-...>` 自动在 macOS 映射 Command、Win/Linux 映射 Ctrl）、`hooks.toml`（6 类生命周期事件钩子）、`themes/*.toml`（内置 `T3 Dark` / `Everforest` / `Gruvbox` / `T3 Light` / `Zeron Dark` / `Zeron Light` + 自定义主题）；
+  - `init.lua` + `plugins/*.lua`（`internal/plugin` 纯 Go 零 CGo `gopher-lua` 沙箱，支持 `skein.keymap.*` / `skein.action.*` / `skein.on` / `skein.kv`，原子重载与失败回滚）；
+  - 全家族通过 `mygo.WatchFiles` 热重载，错误配置在非模态诊断横幅提示源码行列并提供 `[Open in $EDITOR +<line>]`，同时原子保留上一份有效快照。
+- **黄金验收基准**：默认 `qwerty-hjkl`，内置纯声明式 `colemak-neui` Preset——无需改动一行 Go 源码即可完整承载 `xinghe98/neovim_lua` 的核心与插件级习惯。完整契约见 [docs/customization.md](docs/customization.md)。
 
 ---
 
@@ -155,6 +183,7 @@ skein/
 │   ├── daemon/                     # RPC Router、Event Hub、Session Orchestrator、Global Approval Queue
 │   ├── adapter/                    # adapter.go + acp/ (OpenCode+agy) + codex/ + omp/ + pty/
 │   ├── vim/                        # 零 UI 依赖：ActionRegistry、Keymap/Remap/Unbind/Pipeline、Hooks、Flash、which-key、记忆 IME
+│   ├── plugin/                     # 零 UI/零 CGo：gopher-lua 沙箱插件层（init.lua & plugins/*.lua）、原子热重载与诊断
 │   └── client/                     # 零 UI 依赖：多主机连接池（含 Relay 回退）、证书校验、SSH 隧道、after_seq 追帧、状态投影
 ├── apps/
 │   ├── desktop/                    # 桌面端（全仓唯一允许依赖 github.com/egoist/mygo 的目录）
@@ -162,7 +191,7 @@ skein/
 │   │   ├── main.go                 # 桌面端入口（支持 go run ./apps/desktop 与 mygo dev apps/desktop）
 │   │   ├── automation.go           # //go:build automation 真窗口自动化钩子
 │   │   ├── locales/                # 桌面端双语词条目录（en-US.json / zh-CN.json / catalog_gen.go）
-│   │   └── internal/gui/           # 薄 MyGo Native UI 视图（由 Go internal 机制编译器级隔离）
+│   │   └── internal/gui/           # 薄 MyGo Native UI 视图（tokens/6 主题/AST lint/WCAG AA/Smart Diff/合成提示音/内嵌卡片）
 │   ├── android/                    # 原生 Android 客户端目录（Phase 2：Kotlin + Jetpack Compose + gomobile AAR）
 │   └── ios/                        # 原生 iOS 客户端目录（Phase 2：Swift + SwiftUI + gomobile XCFramework）
 ├── scripts/

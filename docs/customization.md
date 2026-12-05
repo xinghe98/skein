@@ -10,7 +10,7 @@ Set `$SKEIN_HOME` to override the default configuration root (`~/.skein`):
 
 ```text
 ~/.skein/
-├── config.toml          # Language, theme, preset, IME policy, $EDITOR, layout, daemon/relay settings
+├── config.toml          # Language, theme, preset, IME policy, $EDITOR, layout, notifications, approvals, daemon/relay
 ├── keymap.toml          # Mode × Context bindings, remaps, pipelines, unbind masks, match_mode, which-key
 ├── hooks.toml           # Lifecycle EventBus triggers → sequential ActionRegistry pipelines
 ├── daemon.json          # Local daemon endpoint & loopback token (0600 permissions)
@@ -36,7 +36,7 @@ All fields are optional; omitted fields inherit safe defaults:
 # UI locale: "auto" | "en-US" | "zh-CN"
 language = "auto"
 
-# Built-in ("T3 Dark", "Everforest", "Gruvbox", "T3 Light") or custom theme name from themes/*.toml
+# Built-in ("T3 Dark", "Everforest", "Gruvbox", "T3 Light", "Zeron Dark", "Zeron Light") or custom themes/*.toml
 theme = "T3 Dark"
 
 # Built-in keymap preset: "qwerty-hjkl" | "colemak-neui"
@@ -60,10 +60,34 @@ statusbar = "minimal"
 # Top workspace thread tabline visibility
 show_tabline = false
 
+# Zeron v3 inset card shell framing sidebar, timeline, and review panels as concentric inset cards
+inset_cards = true
+
+# Default sidebar grouping: "attention" (Needs You / Working / Ready) | "projects" (By Project)
+sidebar_view = "attention"
+
+# Right-panel Files & Diff ordering: "smart" (Core -> Config & Docs -> Tests & Generated) | "alpha" (A-Z)
+diff_order = "smart"
+
+[notifications]
+# Master toggle & per-event controls for restrained pure-Go synthesized notification chimes
+sound_enabled = true
+sound_on_done = true
+sound_on_input = true
+sound_on_attention = true
+
+[approval]
+# Risk-boundary policy: "boundary" | "ask_all"
+mode = "boundary"
+
+# Auto-approve workspace-contained file edits (workspace_write) in boundary / Auto-Edit / Full-Auto sessions.
+# Outside-workspace writes, network access, secrets, destructive Git/RM, and general commands ALWAYS escalate.
+auto_approve_workspace_writes = true
+
 [daemon]
 loopback_listen = "127.0.0.1:0"
 wss_listen = ""          # Optional direct TLS/WSS listener (e.g. "0.0.0.0:9443")
-relay_url = ""           # Optional zero-telemetry E2EE Relay (e.g. "wss://relay.example.com")
+relay_url = ""           # Optional self-hosted E2EE blind-relay URL (e.g. "wss://relay.example.com")
 relay_auto_bind = false  # Auto-register host with relay on daemon startup
 
 [harnesses.codex]
@@ -75,20 +99,67 @@ binary = "agy"           # Arguments are locked by internal/adapter to: acp --st
 
 > **Antigravity Compliance Note:** `skein` enforces `agy acp --stdio --disable-telemetry` inside `internal/adapter`. Never pass `-p` / `--print`.
 
-### Status Bar Styles & Tabline
+### Status Bar, Layout & View Options (`[layout]`)
 
-- `"minimal"`: Compact left mode pill, active preset & focused context indicator, and zero-telemetry / native GPU / theme readout.
-- `"lualine"`: Segmented mode pill, active host/branch badge, `preset`, focused `ctx`, active thread model & diff stats (`+add -del`), plus right telemetry/GPU/theme pill.
-- `"hidden"`: Hides the bottom status bar for maximum viewport height.
-- `show_tabline = true`: Displays clickable horizontal thread tabs across the top of the workspace area.
+- `statusbar`:
+  - `"minimal"` (default): Compact left mode pill, active context readout (`ctx: ...`), pending numeric count, and active host/connection phase on the right.
+  - `"lualine"`: Segmented mode pill, active context badge, active thread branch & diff stats (`+add -del`), pending numeric count, and right host/connection phase readout.
+  - `"hidden"`: Hides the bottom status bar for maximum viewport height.
+- `show_tabline`: When `true`, displays clickable numbered session tabs across the top of the workspace area.
+- `inset_cards` (default `true`): Enables the Zeron v3 concentric inset-card shell framing the sidebar, main timeline, and right review panel (toggleable at runtime via `ui.toggle_inset_cards`).
+- `sidebar_view` (default `"attention"`):
+  - `"attention"`: Amp-style Attention Triage buckets — **`Needs You`** (approvals/errors with contextual blocking subtitles), **`Working`**, and **`Ready`**.
+  - `"projects"`: Groups threads hierarchically under their opened **Projects** with host capsules.
+- `diff_order` (default `"smart"`):
+  - `"smart"`: Surfaces **`Core Changes`** first (production code sorted by `additions + deletions` desc), then **`Config & Docs`** (`supporting`), and mutes **`Tests & Generated`** (tests, lockfiles, snapshots, `*_gen.go`, fixtures) at the bottom.
+  - `"alpha"`: Deterministic alphabetical path order (`A–Z`).
+
+### Notification Sounds (`[notifications]`)
+
+`skein` synthesizes subtle, click-free 22050Hz 16-bit mono PCM WAV cues purely in Go (`apps/desktop/internal/gui/sound.go`, zero CGo, zero bundled audio assets) with raised-cosine attack/release envelopes:
+
+- `sound_enabled` (default `true`): Master toggle (also toggleable via `ui.toggle_sound`).
+- `sound_on_done` (default `true`): Plays `done` (gentle settling downward fourth, ~180ms) on turn completion.
+- `sound_on_input` (default `true`): Plays `needs_input` (attentive rising fourth, ~190ms) when an approval or user input is needed.
+- `sound_on_attention` (default `true`): Plays `attention` (low downward pair, ~210ms) on errors or blocked failures.
+
+In headless test mode, `SoundPlayer` never touches OS audio APIs and records cues into a bounded 64-entry history for deterministic assertions.
+
+### Risk-Boundary Approval Policy (`[approval]`)
+
+`pkg/protocol/boundary.go` (`ClassifyApprovalBoundary`) classifies every permission request against the session's workspace root into one of 6 canonical boundaries:
+
+| Boundary | Examples | Behavior in `mode = "boundary"` |
+| :--- | :--- | :--- |
+| `workspace_write` | File edits strictly inside the session worktree | Auto-approved when `auto_approve_workspace_writes = true` (or `auto_edit` / `full_auto` access mode) |
+| `outside_workspace` | Paths or `cwd` escaping the workspace root | **Always escalates** to the approval tray (`Needs You`) |
+| `network` | `curl`, `wget`, `ssh`, `scp`, `nc`, `http(s)://` URLs, or `ApprovalNetwork` | **Always escalates** |
+| `secrets` | `.env`, `.ssh`, `id_rsa`, `id_ed25519`, `.aws`, `.npmrc`, `credentials`, `token`, `secret`, `keychain` | **Always escalates** |
+| `destructive_git` | `git push --force`/`-f`, `git reset --hard`, `git rebase`, `git clean -fd`, destructive `rm -rf` | **Always escalates** |
+| `command` | General shell execution requests | **Always escalates** |
+
+Setting `mode = "ask_all"` and `auto_approve_workspace_writes = false` forces explicit interactive confirmation for every request, including workspace-contained edits.
 
 ---
 
-## 3. Custom Themes (`themes/*.toml`)
+## 3. Built-in & Custom Themes (`themes/*.toml`) + Design-Token Standards
 
-Drop any `.toml` file into `~/.skein/themes/`. Built-in themes are always available first (`T3 Dark`, `Everforest`, `Gruvbox`, `T3 Light`), followed by valid custom themes sorted by filename. Missing color keys automatically inherit sensible defaults from `T3 Dark` (when `dark = true`) or `T3 Light` (when `dark = false`).
+### 6 Built-in Themes
 
-Hex strings accept `#RRGGBB` or `#RRGGBBAA`. Invalid hex syntax or unknown TOML keys emit a line-numbered diagnostic in the P1-3 banner without interrupting your session.
+Built-in themes are always registered first in canonical `BuiltinThemes()` order (`apps/desktop/internal/gui/themes.go`), followed by valid custom `~/.skein/themes/*.toml` files sorted by filename:
+
+| Order | Theme Name | Polarity | Accent | Surface Character |
+| :---: | :--- | :--- | :--- | :--- |
+| 1 | `T3 Dark` (default) | Dark | `#939dff` | Deep slate studio chrome (`#0f1115` / `#181b22`) |
+| 2 | `Everforest` | Dark | `#b8d094` | Soft low-fatigue forest green (`#272e33` / `#2e383c`) |
+| 3 | `Gruvbox` | Dark | `#fabd2f` | Warm retro amber charcoal (`#1d2021` / `#282828`) |
+| 4 | `T3 Light` | Light | `#4338ca` | Crisp cool daylight (`#f8fafc` / `#ffffff`) |
+| 5 | `Zeron Dark` | Dark | `#a890c4` | Neutral near-black inset cards (`#0b0b0d` / `#121215`) with optical alpha text |
+| 6 | `Zeron Light` | Light | `#6b46b5` | Soft cool paper inset cards (`#f3f3f5` / `#ffffff`) with optical alpha text |
+
+Drop any `.toml` file into `~/.skein/themes/` to add custom themes. Missing color keys inherit defaults from `T3 Dark` (when `dark = true`) or `T3 Light` (when `dark = false`), and `finalizeThemeSpec` derives all semantic `SurfaceTokens` automatically.
+
+Hex strings accept `#RGB`, `#RRGGBB`, or `#RRGGBBAA`. Invalid hex syntax or unknown TOML keys emit a line-numbered diagnostic in the P1-3 banner without interrupting your session.
 
 ### All 25 Supported Fields
 
@@ -127,6 +198,20 @@ badge_warning  = "#ebcb8b"
 badge_addition = "#a3be8c"
 badge_deletion = "#e06c75"
 ```
+
+### Design-Token Static Lint (AST) & WCAG 2.1 AA Standards
+
+`apps/desktop/internal/gui` enforces visual consistency and accessibility in automated `go test` gates:
+
+1. **Concentric Geometry & Optical Compensation (`tokens.go`)**:
+   - **Concentric corners**: Nested containers compute inner radii via `NestedRadius(outer, inset) = max(0, outer - inset)` (preserving `RadiusPill = 999`), paired with `EvenInset` for equal four-edge container padding and `ControlTrayWidth(composerMaxW, step)` (`-24px` per step, `240px` floor) for stacked composer trays.
+   - **Optical alpha text hierarchy**: `DeriveOpticalTextMuted` composites muted ink from primary text over surface starting at `0.66` alpha (dark) / `0.68` alpha (light) and deterministically hardens opacity upward whenever needed to guarantee `>= 4.5:1`.
+   - **Light/dark irradiation compensation**: Light strokes bloom perceptually on dark backgrounds, so dark themes render slightly thinner strokes (`GlyphStrokeDark = 1.17`, active border `1.5` DIP) while light themes step up (`GlyphStrokeLight = 1.45`, active border `2.0` DIP).
+2. **WCAG 2.1 AA Contrast Gate (`wcag_test.go`)**:
+   - `TestBuiltinThemesMeetWCAGAAAndQRContrast` verifies `>= 4.5:1` contrast across every foreground/background surface, muted text, semantic status token (`StatusWorking`, `StatusNeedsInput`, `StatusApproval`, `StatusPlan`, `StatusDone`, `StatusFailed`, `StatusMuted`), alpha pill, banner, settings tile, and modal control in all **6 built-in themes**, plus `>= 15:1` QR foreground/background contrast (`#111318` on `#ffffff`) and a 4-module quiet zone (`ISO/IEC 18004`).
+   - `TestCustomTOMLThemeTokensMeetWCAGAA` verifies that custom `themes/*.toml` palettes automatically pass WCAG 2.1 AA after `finalizeThemeSpec` token derivation.
+3. **AST Design-Token Static Lint (`design_lint_test.go`)**:
+   - `AuditDesignTokens` parses every non-test `apps/desktop/internal/gui/*.go` file with `go/parser` + `go/ast` and fails CI on any raw `ui.Hex(...)`, `ui.RGB(...)`, `ui.RGBA(...)`, or `ui.Oklch(...)` literal outside `themes.go`, `tokens.go`, and `qr.go` (unless explicitly annotated on that line with `// design-lint:allow`).
 
 ---
 
@@ -174,6 +259,7 @@ All actions below are exposed in `internal/vim/mode.go`, wired into `apps/deskto
 | `nav.top` | Jump to top item in pane/timeline | `gg` |
 | `nav.bottom` | Jump to bottom item in pane/timeline | `G` |
 | `nav.flash` | Start interactive Flash jump overlay | `s` |
+| `nav.next_needs_you` | Jump to next thread in `Needs You` attention bucket (`NORMAL` / `global`) | `]a` |
 | `pane.focus_left` | Focus sidebar pane | `<Space>h` (`<Space>n` in `colemak-neui`) |
 | `pane.focus_down` | Focus bottom Ghostty PTY drawer | `<Space>j` (`<Space>e` in `colemak-neui`) |
 | `pane.focus_up` | Focus center chat timeline | `<Space>k` (`<Space>u` in `colemak-neui`) |
@@ -181,28 +267,45 @@ All actions below are exposed in `internal/vim/mode.go`, wired into `apps/deskto
 | `panel.toggle_sidebar` | Toggle left sidebar | `tt`, `<Cmd-b>` |
 | `panel.toggle_terminal` | Toggle bottom Ghostty PTY drawer | `<Space>ot`, `<Cmd-j>` |
 | `panel.toggle_right_panel` | Toggle right review drawer | `<Space>gd`, `<Cmd-\>` |
+| `sidebar.view_attention` | Switch sidebar to Attention Triage view (`Needs You / Working / Ready`) | — (available for custom bind) |
+| `sidebar.view_projects` | Switch sidebar to By Project view | — (available for custom bind) |
+| `sidebar.cycle_view` | Cycle sidebar between Attention Triage and By Project views (`NORMAL` / `global`) | `<Space>sv` |
 | `picker.open` | Open Dual-Column Fuzzy Picker (`args.category`: `all`/`threads`/`files`/`actions`/`hosts`, case-insensitive) | `<Cmd-p>` |
 | `command.open` | Open `:` command line bar | `:` (`;` in `colemak-neui`) |
-| `composer.submit` | Submit composer prompt (`INSERT` mode) | `<Enter>` |
-| `composer.newline` | Insert newline in composer (`INSERT` mode) | `<S-Enter>` |
-| `composer.toggle_ime` | Toggle per-session IME preference | `<C-Space>` |
-| `timeline.toggle_fold` | Expand/collapse Thought/WorkLog fold | `za`, `<Enter>` |
+| `composer.submit` | Submit composer prompt / interrupt per active turn state (`INSERT` / `composer`) | `<Enter>` |
+| `composer.newline` | Insert newline in composer (`INSERT` / `composer`) | `<S-Enter>` |
+| `composer.queue` | Queue follow-up prompt into session FIFO queue (`INSERT` / `composer`) | `<Cmd-S-Enter>`, `<A-Enter>` |
+| `composer.steer` | Steer active running turn mid-flight (`INSERT` / `composer`, requires `Capabilities.CanSteer`) | `<Cmd-Enter>` |
+| `composer.toggle_ime` | Toggle per-session IME preference (`INSERT`) | `<C-Space>` |
+| `turn.stop` | Stop / cancel active running turn (`NORMAL` / `global`) | `<Space>tx` |
+| `timeline.toggle_fold` | Expand/collapse Thought fold (`NORMAL` / `timeline` & `chat`) | `za`, `<Enter>` |
+| `timeline.toggle_tools` | Expand/collapse grouped tool call & subagent worklog chips (`NORMAL` / `timeline` & `chat`) | `zT` |
 | `worktree.toggle_commit_popover` | Open/close Linear Merge commit popover | — (available for custom bind) |
 | `diff.annotation_add` | Add inline note on current diff line | — |
-| `diff.annotations_send_all` | Send all staged diff notes to agent | — |
+| `diff.annotations_send_all` | Send all staged diff notes to agent in one batch | — |
 | `diff.hunk_apply` | Keep/apply active diff hunk | — |
 | `diff.hunk_revert` | Revert active diff hunk | — |
+| `diff.toggle_order` | Toggle diff file ordering between Smart (`smart`) and A–Z (`alpha`) | `go` (`diff`), `<Space>do` (`global`) |
+| `plan.toggle_edit` | Toggle Shift-Left editable mode in right-panel Plan tab (`NORMAL` / `global`) | `<Space>pe` |
 | `approval.approve_once` | Approve pending command once (`[y]`) | `y` |
 | `approval.approve_session` | Always approve for session (`[a]`) | `a` |
 | `approval.deny` | Deny pending command (`[d]`) | `d` |
 | `pty.leave` | Exit Ghostty PTY `TERMINAL` mode to `NORMAL` | `<Esc><Esc>`, `<C-\><C-n>` |
-| `app.cycle_theme` | Cycle built-in and custom `themes/*.toml` | `<Cmd-t>` |
+| `ui.toggle_inset_cards` | Toggle Zeron v3 inset card shell framing (`layout.inset_cards`) | — (available for custom bind) |
+| `ui.toggle_sound` | Toggle synthesized notification chimes (`notifications.sound_enabled`) | — (available for custom bind) |
+| `app.cycle_theme` | Cycle built-in (6) and custom `themes/*.toml` | `<Cmd-t>` |
 | `app.toggle_locale` | Switch between `en-US` and `zh-CN` | `<Cmd-l>` |
 | `app.toggle_preset` | Switch between `qwerty-hjkl` and `colemak-neui` | `<Cmd-m>` |
+| `app.open_project` | Open local/remote project modal (desktop default) | `<Cmd-o>` |
+| `app.settings_open` | Open/toggle in-place Settings view (desktop default) | `<Cmd-,>` |
+| `app.settings_close` | Close Settings and return to workspace | — |
 | `thread.new` | Create a new thread in active project | `<Cmd-n>` |
-| `remote.hosts_open` | Open Remote Hosts & Zero-Telemetry Pairing modal | — |
-| `editor.open` | Open active file or config in configured `$EDITOR` | — |
+| `session.handoff` | Open Goal-Directed Handoff modal with editable summary prompt (`NORMAL` / `global`) | `<Space>sh` |
 | `session.fork` | Fork the active session thread | — |
+| `remote.hosts_open` | Open Hosts & Pairing settings page | — |
+| `editor.open` | Open active file or config in configured `$EDITOR` | — |
+
+> **Note:** All default bindings for the 13 new canonical actions (`<Cmd-S-Enter>`, `<A-Enter>`, `<Cmd-Enter>`, `<Space>tx`, `]a`, `<Space>sv`, `go`, `<Space>do`, `zT`, `<Space>sh`, `<Space>pe`) are non-conflicting and identical in both `qwerty-hjkl` and `colemak-neui` (`timeline.toggle_tools` uses `zT` so lowercase `zt` stays free for Vim viewport alignment `zz`/`zt`/`zb`); `sidebar.view_attention`, `sidebar.view_projects`, `ui.toggle_inset_cards`, and `ui.toggle_sound` are registered unbound by default for custom bindings, Picker, or `:command`. Every default binding — including desktop defaults `<Cmd-,>` and `<Cmd-o>` — can be remapped or suppressed via `unbind = true` in `keymap.toml` or `skein.keymap.del(...)` in Lua.
 
 ---
 
@@ -309,6 +412,7 @@ action = "panel.toggle_right_panel"
 - **`ime_mode = "off_on_normal"`**: Automatically forces per-session IME state off whenever leaving `INSERT` -> `NORMAL`.
 - **`ime_mode = "always_off"`**: Keeps composition suppressed unless toggled manually.
 - **ASCII Guard (`@` / `/`)**: Typing `@` (file mention) or `/` (slash command) inside the composer pauses active IME composition cleanly via `ComposeAsciiGuard()` so mention/command tokens never break on full-width punctuation (`＠` / `、`).
+- **Tier-0 CJK Regression Gate**: CJK IME preedit/commit stability, `<C-Space>` per-session memory, and multi-byte text selection/newline handling are maintained as Tier-0 desktop regression gates.
 
 ---
 
@@ -331,6 +435,19 @@ right_panel_width = 460.0
 terminal_height = 220.0
 statusbar = "lualine"
 show_tabline = true
+inset_cards = true
+sidebar_view = "attention"
+diff_order = "smart"
+
+[notifications]
+sound_enabled = true
+sound_on_done = true
+sound_on_input = true
+sound_on_attention = true
+
+[approval]
+mode = "boundary"
+auto_approve_workspace_writes = true
 ```
 
 ### `~/.skein/keymap.toml`

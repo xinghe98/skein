@@ -4,11 +4,13 @@ import (
 	"context"
 	"fmt"
 	"path"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
+	"github.com/xinghe98/skein/apps/desktop/locales"
 	"github.com/xinghe98/skein/internal/vim"
 	"github.com/xinghe98/skein/pkg/protocol"
 )
@@ -21,56 +23,67 @@ func (app *App) clockNow() time.Time {
 }
 
 func (app *App) renderRightPanel(c *ui.Context, spec ThemeSpec) {
-	t := c.Theme()
 	m := app.msgs()
 	reg := app.vim.Registry()
+	diffFocused := app.vim.Mode() == vim.ModeNormal && app.vim.Context() == vim.CtxDiff
 
-	ui.Column(c.Key("right-panel")).
-		Fill().
-		Background(spec.HeaderBg).
-		BorderWidth(0, 0, 0, 1).
-		BorderColor(t.Border).
-		Children(func() {
-			// Tab Header: [Diff] [Files(N)] [Plan] ... [✕]
-			tabBorderW := float32(1)
-			tabBorderCol := t.Border
-			if app.vim.Mode() == vim.ModeNormal && app.vim.Context() == vim.CtxDiff {
-				tabBorderW = 2
-				tabBorderCol = t.Accent
-			}
-			ui.Row(c).
-				Height(40).
-				FillWidth().
-				Padding(0, 10).
-				Gap(6).
-				AlignItems(ui.Center).
-				BorderWidth(0, 0, tabBorderW, 0).
-				BorderColor(tabBorderCol).
-				Children(func() {
-					ui.Row(c.Key("right-panel-tablist")).Role(ui.RoleTabList).Gap(6).AlignItems(ui.Center).Children(func() {
-						app.renderTabButton(c, rightTabDiff, m.RightTabDiff())
-						app.renderTabButton(c, rightTabFiles, m.RightTabFiles(len(app.diffFiles)))
-						app.renderTabButton(c, rightTabPlan, m.RightTabPlan())
-					})
-					ui.Spacer(c)
-					if ui.Button(c.Key("btn-close-right"), "✕").
-						Label(m.RightClose()).
-						KeepFocus().
-						Padding(3, 8).
-						Clicked() {
-						_ = reg.Execute(vim.ActionToggleRightPanel, nil)
-					}
+	col := ui.Column(c.Key("right-panel")).Fill()
+	if app.insetCards {
+		borderCol := spec.Tokens.HairlineBorder
+		if diffFocused {
+			borderCol = spec.Tokens.ActiveBorder
+		}
+		col.Background(spec.Tokens.CardBg).
+			Radius(RadiusCard).
+			Clip().
+			Border(BorderEmphasisWidth(spec.Dark, diffFocused), borderCol)
+	} else {
+		col.Background(spec.HeaderBg).
+			BorderWidth(0, 0, 0, 1).
+			BorderColor(spec.Tokens.HairlineBorder)
+	}
+
+	col.Children(func() {
+		// Tab Header: [Diff] [Files(N)] [Plan] ... [✕]
+		tabBorderW := float32(1)
+		tabBorderCol := spec.Tokens.HairlineBorder
+		if !app.insetCards && diffFocused {
+			tabBorderW = BorderEmphasisWidth(spec.Dark, true)
+			tabBorderCol = spec.Tokens.ActiveBorder
+		}
+		ui.Row(c).
+			Height(40).
+			FillWidth().
+			Padding(0, SpaceSnug).
+			Gap(SpaceTight).
+			AlignItems(ui.Center).
+			BorderWidth(0, 0, tabBorderW, 0).
+			BorderColor(tabBorderCol).
+			Children(func() {
+				ui.Row(c.Key("right-panel-tablist")).Role(ui.RoleTabList).Gap(SpaceTight).AlignItems(ui.Center).Children(func() {
+					app.renderTabButton(c, rightTabDiff, m.RightTabDiff())
+					app.renderTabButton(c, rightTabFiles, m.RightTabFiles(len(app.diffFiles)))
+					app.renderTabButton(c, rightTabPlan, m.RightTabPlan())
 				})
+				ui.Spacer(c)
+				if ui.Button(c.Key("btn-close-right"), "✕").
+					Label(m.RightClose()).
+					KeepFocus().
+					Padding(3, Space2).
+					Clicked() {
+					_ = reg.Execute(vim.ActionToggleRightPanel, nil)
+				}
+			})
 
-			switch app.rightTab {
-			case rightTabFiles:
-				app.renderFilesTab(c, spec)
-			case rightTabPlan:
-				app.renderPlanTab(c, spec)
-			default:
-				app.renderDiffTab(c, spec)
-			}
-		})
+		switch app.rightTab {
+		case rightTabFiles:
+			app.renderFilesTab(c, spec)
+		case rightTabPlan:
+			app.renderPlanTab(c, spec)
+		default:
+			app.renderDiffTab(c, spec)
+		}
+	})
 }
 
 func (app *App) renderTabButton(c *ui.Context, idx int, label string) {
@@ -85,6 +98,12 @@ func (app *App) renderTabButton(c *ui.Context, idx int, label string) {
 		btn.Background(t.SurfaceHover).Border(1, t.Accent)
 	}
 	if btn.Clicked() {
+		if app.rightTab == rightTabPlan && idx != rightTabPlan {
+			app.planInputWasFocused = false
+			if app.vim.Mode() == vim.ModeInsert && app.vim.Context() == vim.CtxOverlay {
+				app.returnToNormalFocus(vim.CtxDiff)
+			}
+		}
 		app.rightTab = idx
 	}
 }
@@ -150,7 +169,7 @@ func (app *App) renderDiffTab(c *ui.Context, spec ThemeSpec) {
 						}
 						if ui.Button(c.Key("btn-add-diff-note"), "+ "+m.DiffAddAnnotation()).
 							KeepFocus().
-							Padding(2, 8).
+							Padding(SpaceHair, Space2).
 							Clicked() {
 							_ = reg.Execute(vim.ActionDiffAddNote, nil)
 						}
@@ -162,11 +181,13 @@ func (app *App) renderDiffTab(c *ui.Context, spec ThemeSpec) {
 							if ui.PrimaryButton(c.Key("btn-send-all-notes"), sendAllLabel).
 								KeepFocus().
 								Disabled(app.sendingNotes).
-								Padding(2, 8).
+								Padding(SpaceHair, Space2).
 								Clicked() && !app.sendingNotes {
 								_ = reg.Execute(vim.ActionDiffSendAllNotes, nil)
 							}
 						}
+						ui.Spacer(c)
+						app.renderDiffOrderToggleBtn(c, spec)
 					})
 				})
 		}
@@ -332,115 +353,485 @@ func (app *App) removeInlineNote(noteID int) {
 	app.syncDiffAnnotations()
 }
 
+func (app *App) renderDiffOrderToggleBtn(c *ui.Context, spec ThemeSpec) {
+	m := app.msgs()
+	reg := app.vim.Registry()
+	lbl := m.DiffOrderSmart()
+	if app.diffOrderMode == DiffOrderAlpha {
+		lbl = m.DiffOrderAlpha()
+	}
+	btn := ui.Button(c.Key("btn-diff-sort-mode"), lbl).
+		KeepFocus().
+		Padding(SpaceHair, Space2).
+		Radius(RadiusMD).
+		Background(spec.Tokens.TrayBg).
+		Border(1, spec.Tokens.HairlineBorder)
+	if btn.Clicked() {
+		_ = reg.Execute(vim.ActionDiffToggleOrder, nil)
+	}
+}
+
 func (app *App) renderFilesTab(c *ui.Context, spec ThemeSpec) {
 	t := c.Theme()
 	m := app.msgs()
 	if len(app.diffFiles) == 0 {
-		ui.Column(c).Fill().Center().Padding(20, 16).Children(func() {
+		ui.Column(c).Fill().Center().Padding(20, Space4).Children(func() {
 			ui.Text(c, m.DiffEmptyHint()).FontSize(12).TextColor(t.TextMuted)
 		})
 		return
 	}
-	ui.Scroll(c).Fill().Padding(10, 12).Children(func() {
-		ui.Column(c).FillWidth().Gap(6).Children(func() {
-			for i, f := range app.diffFiles {
-				i, f := i, f
-				base := path.Base(f.Path)
-				dir := path.Dir(f.Path)
-				row := ui.Row(c.Key(fmt.Sprintf("diff-file-%d", i))).
-					Role(ui.RoleButton).
-					Label(f.Path).
-					Focusable().
-					TabStop(false).
-					FillWidth().
-					Padding(8, 10).
-					Gap(8).
-					Radius(6).
-					AlignItems(ui.Center).
-					Cursor(ui.CursorPointer)
-				if i == app.activeFileIdx {
-					row.Background(t.SurfaceHover).Border(1, t.Border)
-				} else if row.Hovered() {
-					row.Background(t.Surface)
-				}
-				if row.Clicked() {
-					app.selectDiffFile(i)
-					app.rightTab = rightTabDiff
-					app.returnToNormalFocus(vim.CtxDiff)
-				}
-				row.Children(func() {
-					ui.Text(c, f.Status).FontSize(12).Bold().TextColor(t.Accent)
-					if app.isFlashActive() && app.vim.FlashQuery() != "" {
-						ui.Box(c).Grow(1).MinWidth(0).Children(func() {
-							app.renderFlashTextLine(c, spec, fmt.Sprintf("file:%d", i), f.Path, 12, t.Text, false)
-						})
-					} else {
-						ui.Text(c, base).FontSize(13).Bold().SingleLine()
-						if dir != "." && dir != "" {
-							ui.Text(c, dir).
-								FontSize(11).
-								TextColor(t.TextMuted).
-								SingleLine().
-								TruncateMiddle().
-								Grow(1)
-						} else {
-							ui.Spacer(c)
-						}
+
+	ordered := app.orderedDiffFiles()
+
+	ui.Column(c).Fill().Children(func() {
+		// Files header bar with Smart / A–Z ordering toggle
+		ui.Row(c).
+			FillWidth().
+			Padding(SpaceTight, Space3).
+			Gap(Space2).
+			AlignItems(ui.Center).
+			Background(t.Surface).
+			BorderWidth(0, 0, 1, 0).
+			BorderColor(spec.Tokens.HairlineBorder).
+			Children(func() {
+				ui.Text(c, m.SettingsRowDiffOrder()).
+					FontSize(11).
+					Bold().
+					TextColor(t.TextMuted).
+					Grow(1)
+				app.renderDiffOrderToggleBtn(c, spec)
+			})
+
+		ui.Scroll(c).Grow(1).FillWidth().Padding(SpaceSnug, Space3).Children(func() {
+			if app.diffOrderMode == DiffOrderAlpha {
+				ui.Column(c).FillWidth().Gap(SpaceTight).Children(func() {
+					for _, item := range ordered {
+						app.renderOrderedDiffFileRow(c, spec, item, true)
 					}
-					ui.Text(c, fmt.Sprintf("+%d", f.Additions)).FontSize(12).TextColor(spec.BadgeAddition)
-					ui.Text(c, fmt.Sprintf("-%d", f.Deletions)).FontSize(12).TextColor(spec.BadgeDeletion)
 				})
+				return
 			}
+
+			var core, supporting, muted []OrderedDiffFile
+			for _, item := range ordered {
+				switch item.Importance {
+				case DiffImportanceCore:
+					core = append(core, item)
+				case DiffImportanceSupporting:
+					supporting = append(supporting, item)
+				default:
+					muted = append(muted, item)
+				}
+			}
+
+			ui.Column(c).FillWidth().Gap(Space3).Children(func() {
+				if len(core) > 0 {
+					app.renderDiffFileTierGroup(c, spec, "core", m.DiffTierCore(), t.Text, core)
+				}
+				if len(supporting) > 0 {
+					app.renderDiffFileTierGroup(c, spec, "supporting", m.DiffTierSupporting(), t.TextMuted, supporting)
+				}
+				if len(muted) > 0 {
+					app.renderDiffFileTierGroup(c, spec, "muted", m.DiffTierMuted(), spec.Tokens.MutedFileText, muted)
+				}
+			})
 		})
 	})
+}
+
+func (app *App) renderDiffFileTierGroup(
+	c *ui.Context,
+	spec ThemeSpec,
+	tierID string,
+	heading string,
+	headingCol ui.Color,
+	items []OrderedDiffFile,
+) {
+	ui.Column(c.Key("diff-tier-"+tierID)).FillWidth().Gap(Space1).Children(func() {
+		ui.Text(c, heading).
+			FontSize(11).
+			Bold().
+			TextColor(headingCol).
+			Padding(SpaceHair, Space1)
+		for _, item := range items {
+			app.renderOrderedDiffFileRow(c, spec, item, false)
+		}
+	})
+}
+
+func (app *App) renderOrderedDiffFileRow(c *ui.Context, spec ThemeSpec, item OrderedDiffFile, showTierTag bool) {
+	t := c.Theme()
+	m := app.msgs()
+	i := item.OriginalIdx
+	f := item.Stat
+	base := path.Base(f.Path)
+	dir := path.Dir(f.Path)
+	isMuted := item.Importance == DiffImportanceMuted
+
+	nameCol := t.Text
+	if isMuted {
+		nameCol = spec.Tokens.MutedFileText
+	}
+	dirCol := t.TextMuted
+	if isMuted {
+		dirCol = spec.Tokens.MutedFileText
+	}
+
+	row := ui.Row(c.Key(fmt.Sprintf("diff-file-%d", i))).
+		Role(ui.RoleButton).
+		Label(f.Path).
+		Focusable().
+		TabStop(false).
+		FillWidth().
+		Padding(Space2, SpaceSnug).
+		Gap(Space2).
+		Radius(NestedRadius(RadiusCard, Space2)).
+		AlignItems(ui.Center).
+		Cursor(ui.CursorPointer)
+	if i == app.activeFileIdx {
+		row.Background(t.SurfaceHover).Border(1, spec.Tokens.HairlineBorder)
+	} else if row.Hovered() {
+		row.Background(spec.Tokens.TrayBg)
+	}
+	if row.Clicked() {
+		app.selectDiffFile(i)
+		app.rightTab = rightTabDiff
+		app.returnToNormalFocus(vim.CtxDiff)
+	}
+	row.Children(func() {
+		statusCol := t.Accent
+		if isMuted {
+			statusCol = spec.Tokens.MutedFileText
+		}
+		ui.Text(c, f.Status).FontSize(12).Bold().TextColor(statusCol)
+		if app.isFlashActive() && app.vim.FlashQuery() != "" {
+			ui.Box(c).Grow(1).MinWidth(0).Children(func() {
+				app.renderFlashTextLine(c, spec, fmt.Sprintf("file:%d", i), f.Path, 12, nameCol, false)
+			})
+		} else {
+			ui.Text(c, base).FontSize(13).Bold().SingleLine().TextColor(nameCol)
+			if dir != "." && dir != "" {
+				ui.Text(c, dir).
+					FontSize(11).
+					TextColor(dirCol).
+					SingleLine().
+					TruncateMiddle().
+					Grow(1)
+			} else {
+				ui.Spacer(c)
+			}
+		}
+		if showTierTag && item.Importance != DiffImportanceCore {
+			tag := m.DiffTierSupporting()
+			if isMuted {
+				tag = m.DiffTierMuted()
+			}
+			ui.Text(c, tag).
+				FontSize(10).
+				SingleLine().
+				TextColor(spec.Tokens.MutedFileText).
+				Background(spec.Tokens.TrayBg).
+				Padding(1, 5).
+				Radius(RadiusSM)
+		}
+		ui.Text(c, fmt.Sprintf("+%d", f.Additions)).FontSize(12).TextColor(spec.BadgeAddition)
+		ui.Text(c, fmt.Sprintf("-%d", f.Deletions)).FontSize(12).TextColor(spec.BadgeDeletion)
+	})
+}
+
+func nextPlanStepStatus(cur string) string {
+	switch cur {
+	case "pending":
+		return "in_progress"
+	case "in_progress":
+		return "done"
+	case "done":
+		return "skipped"
+	default:
+		return "pending"
+	}
+}
+
+func (app *App) appendPlanStepFromDraft() {
+	title := strings.TrimSpace(app.planNewStepDraft)
+	if title == "" {
+		return
+	}
+	app.planSteps = append(app.planSteps, protocol.PlanStep{
+		ID:     fmt.Sprintf("step-%d", len(app.planSteps)+1),
+		Title:  title,
+		Status: "pending",
+	})
+	app.planNewStepDraft = ""
+	app.planDirty = true
+}
+
+func localizedPlanStatus(m locales.Messages, status string) string {
+	switch status {
+	case "in_progress":
+		return m.PlanStatusInProgress()
+	case "done":
+		return m.PlanStatusDone()
+	case "skipped":
+		return m.PlanStatusSkipped()
+	case "failed":
+		return m.PlanStatusFailed()
+	default:
+		return m.PlanStatusPending()
+	}
 }
 
 func (app *App) renderPlanTab(c *ui.Context, spec ThemeSpec) {
 	t := c.Theme()
 	m := app.msgs()
-	if len(app.planSteps) == 0 {
-		ui.Column(c).Fill().Center().Padding(20, 16).Children(func() {
-			ui.Text(c, m.PlanEmptyHint()).FontSize(12).TextColor(t.TextMuted)
-		})
-		return
+	reg := app.vim.Registry()
+	th := app.activeThread()
+	threadRunning := app.isThreadRunning(th)
+	compactRight := app.rightPanelWidth > 0 && app.rightPanelWidth < 360
+
+	doneCount := 0
+	for _, st := range app.planSteps {
+		if st.Status == "done" {
+			doneCount++
+		}
 	}
-	ui.Scroll(c).Fill().Padding(12, 14).Children(func() {
-		ui.Column(c).FillWidth().Gap(8).Children(func() {
-			for i, st := range app.planSteps {
-				glyph := "○"
-				col := t.TextMuted
-				switch st.Status {
-				case "done":
-					glyph = "✓"
-					col = spec.BadgeSuccess
-				case "in_progress":
-					glyph = "●"
-					col = t.Accent
-				case "failed":
-					glyph = "✕"
-					col = spec.BadgeDeletion
-				case "skipped":
-					glyph = "⊘"
-					col = t.TextMuted
+
+	anyPlanInputFocused := false
+	deleteIdx := -1
+	activePlanSaving := app.isActivePlanSaving()
+
+	ui.Column(c).Fill().Children(func() {
+		// Plan Header Bar: Summary · [Unsent] · [Cancel] · [Edit Plan / Done] · [Send Revised Plan / Sending…]
+		ui.Row(c).
+			FillWidth().
+			MinHeight(36).
+			Padding(SpaceTight, Space3).
+			Gap(Space2).
+			AlignItems(ui.Center).
+			Wrap().
+			Background(t.Surface).
+			BorderWidth(0, 0, 1, 0).
+			BorderColor(spec.Tokens.HairlineBorder).
+			Children(func() {
+				headerTxt := m.RightTabPlan()
+				if len(app.planSteps) > 0 {
+					if doneCount == len(app.planSteps) && !compactRight {
+						headerTxt = m.PlanTrayAllDone(len(app.planSteps))
+					} else {
+						headerTxt = m.PlanTraySummary(doneCount, len(app.planSteps))
+					}
 				}
-				ui.Row(c.Key(fmt.Sprintf("plan-step-%d", i))).
-					FillWidth().
-					Padding(8, 10).
-					Gap(8).
-					Radius(6).
-					Background(t.Surface).
-					Border(1, t.Border).
-					AlignItems(ui.Center).
-					Children(func() {
-						ui.Text(c, glyph).Bold().TextColor(col)
-						title := ui.Text(c, st.Title).Grow(1)
-						if st.Status == "skipped" {
-							title.TextColor(t.TextMuted).Strikethrough()
+				ui.Text(c, headerTxt).
+					FontSize(11).
+					Bold().
+					TextColor(t.TextMuted).
+					SingleLine().
+					TruncateMiddle().
+					MinWidth(0).
+					Grow(1)
+
+				ui.Row(c).AlignItems(ui.Center).Gap(SpaceTight).Wrap().MaxWidthPercent(100).Children(func() {
+					if !app.planEditMode && app.planDirty {
+						ui.Text(c, m.PlanUnsentBadge()).
+							Key("plan-unsent-badge").
+							FontSize(10).
+							Bold().
+							SingleLine().
+							TextColor(spec.Tokens.StatusApproval).
+							Background(spec.Tokens.CardBg).
+							Border(1, spec.Tokens.StatusApproval.Alpha(0.55)).
+							Padding(SpaceHair, SpaceTight).
+							Radius(RadiusSM)
+					}
+
+					if app.planEditMode {
+						if ui.Button(c.Key("btn-plan-cancel"), m.PlanCancelEditBtn()).
+							KeepFocus().
+							Disabled(activePlanSaving).
+							Padding(SpaceHair+1, Space2).
+							Clicked() && !activePlanSaving {
+							app.cancelPlanEditMode()
 						}
-					})
-			}
+					}
+
+					editLbl := m.PlanEditBtn()
+					if app.planEditMode {
+						editLbl = m.PlanDoneEditBtn()
+					}
+					if ui.Button(c.Key("btn-plan-edit-toggle"), editLbl).
+						KeepFocus().
+						Disabled(activePlanSaving).
+						Padding(SpaceHair+1, Space2).
+						Clicked() && !activePlanSaving {
+						_ = reg.Execute(vim.ActionPlanEditToggle, nil)
+					}
+
+					if app.planEditMode || app.planDirty {
+						canSend := len(app.planSteps) > 0 && !app.planSavingInFlight
+						sendLbl := m.PlanSendRevisedBtn()
+						if app.planSavingInFlight {
+							sendLbl = m.PlanSendingBtn()
+						}
+						if ui.PrimaryButton(c.Key("btn-plan-send-revised"), sendLbl).
+							KeepFocus().
+							Disabled(!canSend).
+							Padding(SpaceHair+1, SpaceSnug).
+							Clicked() && canSend {
+							app.submitRevisedPlan()
+						}
+					}
+				})
+			})
+
+		if len(app.planSteps) == 0 && !app.planEditMode {
+			ui.Column(c).Grow(1).FillWidth().Center().Padding(20, Space4).Children(func() {
+				ui.Text(c, m.PlanEmptyHint()).FontSize(12).TextColor(t.TextMuted)
+			})
+			return
+		}
+
+		ui.Scroll(c).Grow(1).FillWidth().Padding(Space3, 14).Children(func() {
+			ui.Column(c).FillWidth().Gap(Space2).Children(func() {
+				for i := range app.planSteps {
+					i := i
+					st := &app.planSteps[i]
+					glyph, col := planStepGlyphAndColor(spec, st.Status, threadRunning)
+
+					ui.Row(c.Key(fmt.Sprintf("plan-step-%d", i))).
+						FillWidth().
+						Padding(SpaceTight, Space2).
+						Gap(Space2).
+						Radius(RadiusLG).
+						Background(t.Surface).
+						Border(1, spec.Tokens.HairlineBorder).
+						AlignItems(ui.Center).
+						Children(func() {
+							if app.planEditMode {
+								if ui.Button(c.Key(fmt.Sprintf("btn-plan-status-%d", i)), glyph).
+									KeepFocus().
+									Disabled(activePlanSaving).
+									Tooltip(localizedPlanStatus(m, st.Status)).
+									TextColor(col).
+									Padding(SpaceHair, SpaceTight).
+									Radius(RadiusSM).
+									Clicked() && !activePlanSaving {
+									st.Status = nextPlanStepStatus(st.Status)
+									app.planDirty = true
+								}
+								h := app.planStepHandles[i]
+								inp := ui.TextInput(c.Key(fmt.Sprintf("plan-step-input-%d", i)), &st.Title).
+									Bind(&h).
+									Label(st.Title).
+									ReadOnly(activePlanSaving).
+									Grow(1).
+									MinWidth(0).
+									Radius(RadiusSM).
+									OnTextKey(func(k ui.TextKey) bool {
+										if k.Key == ui.KeyEscape && k.Mods == 0 {
+											app.returnToNormalFocus(vim.CtxDiff)
+											return true
+										}
+										return false
+									})
+								app.planStepHandles[i] = h
+								stepFocused := h.Focused(c)
+								if stepFocused {
+									anyPlanInputFocused = true
+								}
+								if inp.PressedInside() || stepFocused {
+									anyPlanInputFocused = true
+									if app.vim.Mode() != vim.ModeInsert {
+										app.vim.SetMode(vim.ModeInsert)
+										app.vim.SetContext(vim.CtxOverlay)
+									}
+								}
+								if inp.Changed() {
+									app.planDirty = true
+								}
+								if ui.Button(c.Key(fmt.Sprintf("btn-plan-delete-%d", i)), "✕").
+									Label(m.PlanDeleteStepLabel()).
+									Tooltip(m.PlanDeleteStepLabel()).
+									KeepFocus().
+									Disabled(activePlanSaving).
+									Padding(SpaceHair, SpaceTight).
+									Radius(RadiusSM).
+									Clicked() && !activePlanSaving {
+									deleteIdx = i
+								}
+							} else {
+								ui.Text(c, glyph).Bold().TextColor(col)
+								title := ui.Text(c, st.Title).MinWidth(0).Grow(1)
+								if st.Status == "skipped" {
+									title.TextColor(t.TextMuted).Strikethrough()
+								}
+							}
+						})
+				}
+
+				if app.planEditMode {
+					ui.Row(c.Key("plan-add-row")).
+						FillWidth().
+						Padding(SpaceTight, Space2).
+						Gap(Space2).
+						Radius(RadiusLG).
+						Background(spec.Tokens.TrayBg).
+						Border(1, spec.Tokens.HairlineBorder).
+						AlignItems(ui.Center).
+						Children(func() {
+							addInp := ui.TextInput(c.Key("plan-add-input"), &app.planNewStepDraft).
+								Bind(&app.planNewStepHandle).
+								Placeholder(m.PlanAddStepPlaceholder()).
+								Label(m.PlanAddStepPlaceholder()).
+								ReadOnly(activePlanSaving).
+								Grow(1).
+								MinWidth(0).
+								Radius(RadiusSM).
+								OnTextKey(func(k ui.TextKey) bool {
+									if k.Key == ui.KeyEscape && k.Mods == 0 {
+										app.returnToNormalFocus(vim.CtxDiff)
+										return true
+									}
+									if k.Key == ui.KeyEnter && k.Mods == 0 && !activePlanSaving {
+										app.planNewStepDraft = k.Text()
+										app.appendPlanStepFromDraft()
+										k.SetText("")
+										return true
+									}
+									return false
+								})
+							addFocused := app.planNewStepHandle.Focused(c)
+							if addFocused {
+								anyPlanInputFocused = true
+							}
+							if addInp.PressedInside() || addFocused {
+								anyPlanInputFocused = true
+								if app.vim.Mode() != vim.ModeInsert {
+									app.vim.SetMode(vim.ModeInsert)
+									app.vim.SetContext(vim.CtxOverlay)
+								}
+							}
+							canAdd := strings.TrimSpace(app.planNewStepDraft) != "" && !activePlanSaving
+							if ui.Button(c.Key("btn-plan-add-step"), m.PlanAddStepBtn()).
+								KeepFocus().
+								Disabled(!canAdd).
+								Padding(Space1, SpaceSnug).
+								Radius(RadiusSM).
+								Clicked() && canAdd {
+								app.appendPlanStepFromDraft()
+							}
+						})
+				}
+			})
 		})
 	})
+
+	if deleteIdx >= 0 {
+		app.deletePlanStep(deleteIdx)
+	}
+	if app.planInputWasFocused && !anyPlanInputFocused && app.vim.Mode() == vim.ModeInsert && app.vim.Context() == vim.CtxOverlay {
+		app.returnToNormalFocus(vim.CtxDiff)
+	}
+	app.planInputWasFocused = anyPlanInputFocused
 }
 
 func (app *App) renderTerminalDrawer(c *ui.Context, spec ThemeSpec) {
@@ -511,35 +902,48 @@ func (app *App) renderTabline(c *ui.Context, spec ThemeSpec) {
 	m := app.msgs()
 	active := app.activeThread()
 
+	// Preserve stable numbered tab order across projects regardless of ephemeral Attention buckets.
+	var tabs []*threadItem
+	for _, pg := range app.projects {
+		for _, th := range pg.Threads {
+			if app.indexOfThread(th.ID) >= 0 {
+				tabs = append(tabs, th)
+			}
+		}
+	}
+	if len(tabs) == 0 {
+		tabs = app.flatThreads
+	}
+
 	ui.ScrollHorizontal(c.Key("top-tabline-scroll")).
 		Height(28).
 		FillWidth().
 		Background(spec.SidebarBg).
 		BorderWidth(0, 0, 1, 0).
-		BorderColor(t.Border).
+		BorderColor(spec.Tokens.HairlineBorder).
 		Children(func() {
 			ui.Row(c.Key("top-tabline")).
-				Padding(0, 10).
-				Gap(6).
+				Padding(0, SpaceSnug).
+				Gap(SpaceTight).
 				FillHeight().
 				AlignItems(ui.Center).
 				Children(func() {
-					limit := min(len(app.flatThreads), 8)
+					limit := min(len(tabs), 8)
 					for i := 0; i < limit; i++ {
 						i := i
-						th := app.flatThreads[i]
+						th := tabs[i]
 						selected := active != nil && active.ID == th.ID
 						btn := ui.Button(c.Key("tabline-"+th.ID), m.TablinePrefix(i+1, th.Title)).
 							MaxWidth(180).
 							SingleLine().
 							KeepFocus().
-							Padding(2, 8)
+							Padding(SpaceHair, Space2)
 						if selected {
 							btn.Background(t.SurfaceHover).Border(1, t.Accent)
 						}
 						if btn.Clicked() {
-							app.selectActiveThread(th)
 							app.returnToNormalFocus(vim.CtxChat)
+							app.selectActiveThread(th)
 						}
 					}
 				})
@@ -570,6 +974,11 @@ func (app *App) renderStatusBar(c *ui.Context, spec ThemeSpec) {
 	}
 	pillInk := ContrastInk(pillColor)
 
+	statusBg := spec.SidebarBg
+	if app.insetCards && !app.settingsOpen {
+		statusBg = spec.Tokens.InsetFrameBg
+	}
+
 	if app.statusbarStyle == "lualine" {
 		th := app.activeThread()
 		ui.Row(c.Key("vim-status-bar")).
@@ -578,9 +987,9 @@ func (app *App) renderStatusBar(c *ui.Context, spec ThemeSpec) {
 			Padding(0, 10).
 			Gap(8).
 			AlignItems(ui.Center).
-			Background(spec.SidebarBg).
+			Background(statusBg).
 			BorderWidth(1, 0, 0, 0).
-			BorderColor(t.Border).
+			BorderColor(spec.Tokens.HairlineBorder).
 			Children(func() {
 				ui.Text(c, " "+string(mode)+" ").
 					FontSize(10).
@@ -596,12 +1005,13 @@ func (app *App) renderStatusBar(c *ui.Context, spec ThemeSpec) {
 					Padding(2, 7).
 					Radius(4)
 				if th != nil {
-					ui.Text(c, th.BranchName).
+					branch := th.SourceBranch()
+					ui.Text(c, branch).
 						FontSize(10).
 						SingleLine().
 						TruncateMiddle().
 						MaxWidth(140).
-						Tooltip(th.BranchName).
+						Tooltip(branch).
 						TextColor(t.TextMuted).
 						Background(t.Surface).
 						Padding(2, 7).
@@ -634,9 +1044,9 @@ func (app *App) renderStatusBar(c *ui.Context, spec ThemeSpec) {
 		Padding(0, 10).
 		Gap(10).
 		AlignItems(ui.Center).
-		Background(spec.SidebarBg).
+		Background(statusBg).
 		BorderWidth(1, 0, 0, 0).
-		BorderColor(t.Border).
+		BorderColor(spec.Tokens.HairlineBorder).
 		Children(func() {
 			ui.Text(c, string(mode)).
 				FontSize(10).

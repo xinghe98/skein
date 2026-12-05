@@ -960,6 +960,20 @@ func parseApprovalPrompt(
 
 	var toolCallID string
 	cwd := worktreePath
+	var filePaths []string
+	seenPaths := make(map[string]struct{})
+	addPath := func(raw string) {
+		p := strings.TrimSpace(raw)
+		if p == "" {
+			return
+		}
+		if _, ok := seenPaths[p]; ok {
+			return
+		}
+		seenPaths[p] = struct{}{}
+		filePaths = append(filePaths, p)
+	}
+	addPath(filePath)
 	if matched != nil {
 		toolCallID = matched.toolCallID
 		if toolName == "" {
@@ -968,8 +982,11 @@ func parseApprovalPrompt(
 		if command == "" {
 			command = matched.command
 		}
-		if filePath == "" && len(matched.filePaths) > 0 {
-			filePath = matched.filePaths[0]
+		for _, p := range matched.filePaths {
+			addPath(p)
+		}
+		if filePath == "" && len(filePaths) > 0 {
+			filePath = filePaths[0]
 		}
 		if matched.cwd != "" {
 			cwd = matched.cwd
@@ -1003,6 +1020,7 @@ func parseApprovalPrompt(
 		Command:    command,
 		Cwd:        cwd,
 		FilePath:   filePath,
+		FilePaths:  filePaths,
 		ReasonCode: reason,
 		Options:    opts,
 		CreatedAt:  time.Now().UTC(),

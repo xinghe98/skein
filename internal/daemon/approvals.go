@@ -30,6 +30,11 @@ type approvalEntry struct {
 	resLogged    bool
 }
 
+// ApprovalBoundaryPolicy controls automatic approval decisions by risk boundary.
+type ApprovalBoundaryPolicy struct {
+	AutoApproveWorkspaceWrites bool
+}
+
 // ApprovalQueue implements the global cross-session tool permission gate (`adapter.ApprovalGate`),
 // atomically persisting `approval.requested` / `approval.resolved` events into SQLite and fanning
 // them out over EventHub while suspending turn execution until resolved or cancelled.
@@ -37,10 +42,12 @@ type ApprovalQueue struct {
 	store *store.Store
 	hub   *EventHub
 
-	mu       sync.Mutex
-	entries  map[string]*approvalEntry
-	closed   bool
-	closedCh chan struct{}
+	mu                sync.Mutex
+	entries           map[string]*approvalEntry
+	closed            bool
+	closedCh          chan struct{}
+	boundaryPolicy    ApprovalBoundaryPolicy
+	workspaceResolver func(sessionID string) (worktreePath string, mode protocol.AccessMode)
 
 	testBeforeResolveAppend func()
 }
@@ -53,6 +60,29 @@ func NewApprovalQueue(st *store.Store, hub *EventHub) *ApprovalQueue {
 		entries:  make(map[string]*approvalEntry),
 		closedCh: make(chan struct{}),
 	}
+}
+
+// SetBoundaryPolicy updates the risk-boundary auto-approval policy.
+func (q *ApprovalQueue) SetBoundaryPolicy(p ApprovalBoundaryPolicy) {
+	q.mu.Lock()
+	q.boundaryPolicy = p
+	q.mu.Unlock()
+}
+
+// BoundaryPolicy returns the current risk-boundary auto-approval policy.
+func (q *ApprovalQueue) BoundaryPolicy() ApprovalBoundaryPolicy {
+	q.mu.Lock()
+	p := q.boundaryPolicy
+	q.mu.Unlock()
+	return p
+}
+
+// SetWorkspaceResolver installs an optional callback resolving a session's workspace root
+// path and current AccessMode for risk-boundary classification and policy evaluation.
+func (q *ApprovalQueue) SetWorkspaceResolver(fn func(sessionID string) (worktreePath string, mode protocol.AccessMode)) {
+	q.mu.Lock()
+	q.workspaceResolver = fn
+	q.mu.Unlock()
 }
 
 // RequestApproval suspends the caller's tool execution until Resolve is called for req.ApprovalID
@@ -88,6 +118,40 @@ func (q *ApprovalQueue) RequestApproval(ctx context.Context, req protocol.Approv
 	}
 
 	q.mu.Lock()
+	policy := q.boundaryPolicy
+	resolver := q.workspaceResolver
+	q.mu.Unlock()
+
+	var (
+		workspaceRoot string
+		accessMode    protocol.AccessMode
+	)
+	if resolver != nil {
+		workspaceRoot, accessMode = resolver(req.SessionID)
+	}
+	// Classify authoritatively from the actual request payload so a caller cannot
+	// downgrade a risky request by pre-setting BoundaryWorkspaceWrite.
+	classifyReq := req
+	classifyReq.Boundary = ""
+	classified := protocol.ClassifyApprovalBoundary(classifyReq, workspaceRoot)
+	if req.Boundary == "" || req.Boundary == protocol.BoundaryWorkspaceWrite {
+		req.Boundary = classified
+	}
+
+	// Only workspace-contained file edits with a known workspace root may be auto-approved
+	// (and strictly for this single request via DecisionApproveOnce). Outside-workspace writes,
+	// multi-path edits touching any out-of-workspace/secret target, network requests, secrets,
+	// destructive git/rm operations, and general commands always escalate to manual approval.
+	autoApprove := strings.TrimSpace(workspaceRoot) != "" &&
+		req.Boundary == protocol.BoundaryWorkspaceWrite &&
+		(policy.AutoApproveWorkspaceWrites ||
+			accessMode == protocol.AccessAutoEdit ||
+			accessMode == protocol.AccessFullAuto)
+	if autoApprove {
+		req.AutoApproved = true
+	}
+
+	q.mu.Lock()
 	if q.closed {
 		q.mu.Unlock()
 		return protocol.ApprovalResolution{}, protocol.NewRPCError(
@@ -114,17 +178,48 @@ func (q *ApprovalQueue) RequestApproval(ctx context.Context, req protocol.Approv
 	}
 	alreadyLogged := entry.reqLogged
 	entry.reqLogged = true
+	if autoApprove {
+		entry.resolving = true
+	}
 	q.mu.Unlock()
 
 	if !alreadyLogged {
 		env, err := q.store.AppendEvent(ctx, req.SessionID, req.TurnID, protocol.EventApprovalRequested, req)
 		if err != nil {
 			q.mu.Lock()
-			delete(q.entries, req.ApprovalID)
+			if !exists {
+				delete(q.entries, req.ApprovalID)
+			} else {
+				entry.resolving = false
+			}
 			q.mu.Unlock()
 			return protocol.ApprovalResolution{}, err
 		}
 		q.hub.Publish(env)
+	}
+
+	if autoApprove {
+		res := protocol.ApprovalResolution{
+			ApprovalID: req.ApprovalID,
+			SessionID:  req.SessionID,
+			Decision:   protocol.DecisionApproveOnce,
+			Note:       "auto_approved:workspace_write",
+			ResolvedAt: time.Now().UTC(),
+		}
+		resEnv, err := q.store.AppendEvent(ctx, req.SessionID, req.TurnID, protocol.EventApprovalResolved, res)
+		if err != nil {
+			q.mu.Lock()
+			entry.resolving = false
+			q.mu.Unlock()
+			return protocol.ApprovalResolution{}, err
+		}
+		q.mu.Lock()
+		entry.resolving = false
+		entry.resolved = true
+		entry.resLogged = true
+		q.mu.Unlock()
+		q.hub.Publish(resEnv)
+		return res, nil
 	}
 
 	select {
@@ -276,6 +371,9 @@ func (q *ApprovalQueue) ListPending(sessionID string) []protocol.ApprovalRequest
 			continue
 		}
 		cp := entry.req
+		if len(entry.req.FilePaths) > 0 {
+			cp.FilePaths = append([]string(nil), entry.req.FilePaths...)
+		}
 		if len(entry.req.Options) > 0 {
 			cp.Options = append([]protocol.ApprovalDecision(nil), entry.req.Options...)
 		}

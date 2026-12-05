@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/xinghe98/skein/pkg/protocol"
 )
@@ -193,5 +195,386 @@ func TestGoldenRelayEnvelopeFixtureAndTransportModes(t *testing.T) {
 	}
 	if frames[1].Type != protocol.RelayFrameCiphertext || frames[1].Seq != 1 || frames[1].Ciphertext == "" {
 		t.Fatalf("unexpected ciphertext frame: %+v", frames[1])
+	}
+}
+
+func TestClassifyApprovalBoundaryAllSix(t *testing.T) {
+	wsRoot := filepath.Join(t.TempDir(), "repo")
+
+	cases := []struct {
+		name string
+		req  protocol.ApprovalRequest
+		root string
+		want protocol.ApprovalBoundary
+	}{
+		{
+			name: "explicit preset boundary preserved",
+			req: protocol.ApprovalRequest{
+				Kind:     protocol.ApprovalCommand,
+				Boundary: protocol.BoundaryNetwork,
+				Command:  "echo ok",
+			},
+			root: wsRoot,
+			want: protocol.BoundaryNetwork,
+		},
+		{
+			name: "destructive git push force",
+			req: protocol.ApprovalRequest{
+				Kind:    protocol.ApprovalCommand,
+				Command: "git push origin main --force",
+				Cwd:     wsRoot,
+			},
+			root: wsRoot,
+			want: protocol.BoundaryDestructiveGit,
+		},
+		{
+			name: "destructive git push -f",
+			req: protocol.ApprovalRequest{
+				Kind:    protocol.ApprovalCommand,
+				Command: "git push -f origin feat/test",
+				Cwd:     wsRoot,
+			},
+			root: wsRoot,
+			want: protocol.BoundaryDestructiveGit,
+		},
+		{
+			name: "destructive git reset hard",
+			req: protocol.ApprovalRequest{
+				Kind:    protocol.ApprovalCommand,
+				Command: "git reset --hard HEAD~2",
+				Cwd:     wsRoot,
+			},
+			root: wsRoot,
+			want: protocol.BoundaryDestructiveGit,
+		},
+		{
+			name: "destructive git clean -fd",
+			req: protocol.ApprovalRequest{
+				Kind:    protocol.ApprovalCommand,
+				Command: "git clean -fd",
+				Cwd:     wsRoot,
+			},
+			root: wsRoot,
+			want: protocol.BoundaryDestructiveGit,
+		},
+		{
+			name: "destructive git rebase",
+			req: protocol.ApprovalRequest{
+				Kind:    protocol.ApprovalCommand,
+				Command: "git rebase main",
+				Cwd:     wsRoot,
+			},
+			root: wsRoot,
+			want: protocol.BoundaryDestructiveGit,
+		},
+		{
+			name: "destructive rm -rf root",
+			req: protocol.ApprovalRequest{
+				Kind:    protocol.ApprovalCommand,
+				Command: "rm -rf /",
+				Cwd:     wsRoot,
+			},
+			root: wsRoot,
+			want: protocol.BoundaryDestructiveGit,
+		},
+		{
+			name: "destructive rm -rf outside workspace",
+			req: protocol.ApprovalRequest{
+				Kind:    protocol.ApprovalCommand,
+				Command: "rm -rf ../other-repo",
+				Cwd:     wsRoot,
+			},
+			root: wsRoot,
+			want: protocol.BoundaryDestructiveGit,
+		},
+		{
+			name: "secrets .env file edit inside workspace escalates as secrets",
+			req: protocol.ApprovalRequest{
+				Kind:     protocol.ApprovalFileEdit,
+				FilePath: filepath.Join(wsRoot, ".env"),
+			},
+			root: wsRoot,
+			want: protocol.BoundarySecrets,
+		},
+		{
+			name: "secrets .env.local file edit",
+			req: protocol.ApprovalRequest{
+				Kind:     protocol.ApprovalFileEdit,
+				FilePath: filepath.Join(wsRoot, ".env.local"),
+			},
+			root: wsRoot,
+			want: protocol.BoundarySecrets,
+		},
+		{
+			name: "secrets ssh key path",
+			req: protocol.ApprovalRequest{
+				Kind:     protocol.ApprovalFileEdit,
+				FilePath: `C:\Users\alice\.ssh\id_ed25519`,
+			},
+			root: wsRoot,
+			want: protocol.BoundarySecrets,
+		},
+		{
+			name: "secrets aws credentials in command",
+			req: protocol.ApprovalRequest{
+				Kind:    protocol.ApprovalCommand,
+				Command: "cat ~/.aws/credentials",
+				Cwd:     wsRoot,
+			},
+			root: wsRoot,
+			want: protocol.BoundarySecrets,
+		},
+		{
+			name: "secrets npmrc and keychain and token",
+			req: protocol.ApprovalRequest{
+				Kind:    protocol.ApprovalCommand,
+				Command: "cat ~/.npmrc",
+				Cwd:     wsRoot,
+			},
+			root: wsRoot,
+			want: protocol.BoundarySecrets,
+		},
+		{
+			name: "network approval kind",
+			req: protocol.ApprovalRequest{
+				Kind:    protocol.ApprovalNetwork,
+				Command: "fetch metadata",
+				Cwd:     wsRoot,
+			},
+			root: wsRoot,
+			want: protocol.BoundaryNetwork,
+		},
+		{
+			name: "network curl command",
+			req: protocol.ApprovalRequest{
+				Kind:    protocol.ApprovalCommand,
+				Command: "curl -s https://example.com/health",
+				Cwd:     wsRoot,
+			},
+			root: wsRoot,
+			want: protocol.BoundaryNetwork,
+		},
+		{
+			name: "network ssh and nc commands",
+			req: protocol.ApprovalRequest{
+				Kind:    protocol.ApprovalCommand,
+				Command: "nc -zv 10.0.0.1 443",
+				Cwd:     wsRoot,
+			},
+			root: wsRoot,
+			want: protocol.BoundaryNetwork,
+		},
+		{
+			name: "outside workspace file edit",
+			req: protocol.ApprovalRequest{
+				Kind:     protocol.ApprovalFileEdit,
+				FilePath: filepath.Join(filepath.Dir(wsRoot), "outside.go"),
+			},
+			root: wsRoot,
+			want: protocol.BoundaryOutsideWorkspace,
+		},
+		{
+			name: "outside workspace relative parent path",
+			req: protocol.ApprovalRequest{
+				Kind:     protocol.ApprovalFileEdit,
+				FilePath: filepath.Join("..", "outside.go"),
+				Cwd:      wsRoot,
+			},
+			root: wsRoot,
+			want: protocol.BoundaryOutsideWorkspace,
+		},
+		{
+			name: "outside workspace cwd",
+			req: protocol.ApprovalRequest{
+				Kind:    protocol.ApprovalCommand,
+				Command: "ls -la",
+				Cwd:     filepath.Dir(wsRoot),
+			},
+			root: wsRoot,
+			want: protocol.BoundaryOutsideWorkspace,
+		},
+		{
+			name: "workspace write absolute inside workspace",
+			req: protocol.ApprovalRequest{
+				Kind:     protocol.ApprovalFileEdit,
+				FilePath: filepath.Join(wsRoot, "internal", "app.go"),
+			},
+			root: wsRoot,
+			want: protocol.BoundaryWorkspaceWrite,
+		},
+		{
+			name: "workspace write relative inside workspace",
+			req: protocol.ApprovalRequest{
+				Kind:     protocol.ApprovalFileEdit,
+				FilePath: filepath.Join("pkg", "main.go"),
+				Cwd:      wsRoot,
+			},
+			root: wsRoot,
+			want: protocol.BoundaryWorkspaceWrite,
+		},
+		{
+			name: "default command boundary inside workspace",
+			req: protocol.ApprovalRequest{
+				Kind:    protocol.ApprovalCommand,
+				Command: "go test ./pkg/protocol/...",
+				Cwd:     wsRoot,
+			},
+			root: wsRoot,
+			want: protocol.BoundaryCommand,
+		},
+		{
+			name: "word ending in nc does not falsely trigger network",
+			req: protocol.ApprovalRequest{
+				Kind:    protocol.ApprovalCommand,
+				Command: "echo sync func done",
+				Cwd:     wsRoot,
+			},
+			root: wsRoot,
+			want: protocol.BoundaryCommand,
+		},
+		{
+			name: "multi-path file edit all inside workspace",
+			req: protocol.ApprovalRequest{
+				Kind:     protocol.ApprovalFileEdit,
+				FilePath: filepath.Join(wsRoot, "pkg", "a.go"),
+				FilePaths: []string{
+					filepath.Join(wsRoot, "pkg", "a.go"),
+					filepath.Join(wsRoot, "pkg", "b.go"),
+				},
+				Cwd: wsRoot,
+			},
+			root: wsRoot,
+			want: protocol.BoundaryWorkspaceWrite,
+		},
+		{
+			name: "multi-path file edit first inside second outside escalates outside_workspace",
+			req: protocol.ApprovalRequest{
+				Kind:     protocol.ApprovalFileEdit,
+				FilePath: filepath.Join(wsRoot, "pkg", "a.go"),
+				FilePaths: []string{
+					filepath.Join(wsRoot, "pkg", "a.go"),
+					filepath.Join(filepath.Dir(wsRoot), "escape.go"),
+				},
+				Cwd: wsRoot,
+			},
+			root: wsRoot,
+			want: protocol.BoundaryOutsideWorkspace,
+		},
+		{
+			name: "multi-path file edit first inside second relative escape escalates outside_workspace",
+			req: protocol.ApprovalRequest{
+				Kind:     protocol.ApprovalFileEdit,
+				FilePath: filepath.Join("pkg", "a.go"),
+				FilePaths: []string{
+					filepath.Join("pkg", "a.go"),
+					filepath.Join("..", "escape.go"),
+				},
+				Cwd: wsRoot,
+			},
+			root: wsRoot,
+			want: protocol.BoundaryOutsideWorkspace,
+		},
+		{
+			name: "multi-path file edit first inside second secret escalates secrets",
+			req: protocol.ApprovalRequest{
+				Kind:     protocol.ApprovalFileEdit,
+				FilePath: filepath.Join(wsRoot, "pkg", "a.go"),
+				FilePaths: []string{
+					filepath.Join(wsRoot, "pkg", "a.go"),
+					filepath.Join(wsRoot, ".env"),
+				},
+				Cwd: wsRoot,
+			},
+			root: wsRoot,
+			want: protocol.BoundarySecrets,
+		},
+		{
+			name: "file edit with no target paths fails closed to command",
+			req: protocol.ApprovalRequest{
+				Kind: protocol.ApprovalFileEdit,
+				Cwd:  wsRoot,
+			},
+			root: wsRoot,
+			want: protocol.BoundaryCommand,
+		},
+		{
+			name: "multi-path file edit without workspaceRoot escalates when any path is rooted",
+			req: protocol.ApprovalRequest{
+				Kind:     protocol.ApprovalFileEdit,
+				FilePath: filepath.Join("pkg", "a.go"),
+				FilePaths: []string{
+					filepath.Join("pkg", "a.go"),
+					filepath.Join(wsRoot, "abs.go"),
+				},
+			},
+			root: "",
+			want: protocol.BoundaryOutsideWorkspace,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := protocol.ClassifyApprovalBoundary(tc.req, tc.root)
+			if got != tc.want {
+				t.Fatalf("ClassifyApprovalBoundary(%+v, %q) = %q, want %q", tc.req, tc.root, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSessionSourceContextAndAdditiveProtocolRoundTrip(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	sessWithout := protocol.Session{
+		ID:      "sess_plain",
+		Title:   "Plain",
+		Harness: protocol.HarnessCodex,
+	}
+	rawPlain, err := json.Marshal(sessWithout)
+	if err != nil {
+		t.Fatalf("marshal plain session: %v", err)
+	}
+	if strings.Contains(string(rawPlain), "source_context") {
+		t.Fatalf("expected source_context omitempty when nil, got %s", string(rawPlain))
+	}
+
+	sessWith := sessWithout
+	sessWith.SourceContext = &protocol.SessionSourceContext{
+		RepoRoot:     "/workspace/skein",
+		WorktreePath: "/workspace/skein",
+		Branch:       "feat/design",
+		HeadSHA:      "1234567890abcdef",
+		CapturedAt:   now,
+	}
+	rawWith, err := json.Marshal(sessWith)
+	if err != nil {
+		t.Fatalf("marshal session with source_context: %v", err)
+	}
+	var decoded protocol.Session
+	if err := json.Unmarshal(rawWith, &decoded); err != nil {
+		t.Fatalf("unmarshal session: %v", err)
+	}
+	if decoded.SourceContext == nil ||
+		decoded.SourceContext.Branch != "feat/design" ||
+		decoded.SourceContext.HeadSHA != "1234567890abcdef" ||
+		!decoded.SourceContext.CapturedAt.Equal(now) {
+		t.Fatalf("source_context roundtrip mismatch: %+v", decoded.SourceContext)
+	}
+
+	queuedEv, err := protocol.NewEventEnvelope(10, 2, "sess_1", "", now, protocol.EventTurnQueued, protocol.TurnQueuedPayload{
+		QueueID:   "q_1",
+		SessionID: "sess_1",
+		Prompt:    "follow up",
+		Action:    "queued",
+		Position:  1,
+	})
+	if err != nil {
+		t.Fatalf("NewEventEnvelope turn.queued: %v", err)
+	}
+	var queuedPayload protocol.TurnQueuedPayload
+	if err := json.Unmarshal(queuedEv.Payload, &queuedPayload); err != nil {
+		t.Fatalf("unmarshal turn.queued payload: %v", err)
+	}
+	if queuedEv.Type != protocol.EventTurnQueued || queuedPayload.QueueID != "q_1" || queuedPayload.Action != "queued" || queuedPayload.Position != 1 {
+		t.Fatalf("unexpected turn.queued envelope/payload: %+v %+v", queuedEv, queuedPayload)
 	}
 }

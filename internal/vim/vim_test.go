@@ -599,19 +599,22 @@ func TestWhichKeyDelayAndPendingHints(t *testing.T) {
 
 	hints := eng.PendingHints()
 	// Expected keys under <Space> in CtxDiff (with <Space>l unbound):
-	// g (+g group for <Space>gd), h, j, k, o (+o group for <Space>ot), z (From Registry).
+	// d (+d for <Space>do), g (+g for <Space>gd), h, j, k, o (+o for <Space>ot),
+	// p (+p for <Space>pe), s (+s for <Space>sh/<Space>sv), t (+t for <Space>tx), z (From Registry).
 	var gotKeys []string
 	hintMap := make(map[string]vim.KeyHint)
 	for _, h := range hints {
 		gotKeys = append(gotKeys, h.Key)
 		hintMap[h.Key] = h
 	}
-	wantKeys := []string{"g", "h", "j", "k", "o", "z"}
+	wantKeys := []string{"d", "g", "h", "j", "k", "o", "p", "s", "t", "z"}
 	if !slices.Equal(gotKeys, wantKeys) {
 		t.Fatalf("PendingHints keys = %v, want sorted %v", gotKeys, wantKeys)
 	}
-	if !hintMap["g"].IsGroup || !hintMap["o"].IsGroup {
-		t.Fatalf("expected g and o to have IsGroup=true: g=%+v o=%+v", hintMap["g"], hintMap["o"])
+	for _, groupKey := range []string{"d", "g", "o", "p", "s", "t"} {
+		if !hintMap[groupKey].IsGroup {
+			t.Fatalf("expected %q to have IsGroup=true: %+v", groupKey, hintMap[groupKey])
+		}
 	}
 	if hintMap["h"].IsGroup || hintMap["h"].ActionID != vim.ActionPaneLeft {
 		t.Fatalf("unexpected h hint: %+v", hintMap["h"])
@@ -914,7 +917,11 @@ pipeline = [{ action = "ui.notify_approval" }]
 
 func TestWhichKeyReadingPastChordTimeoutInsertShortcutsAndAlwaysOffIME(t *testing.T) {
 	reg := vim.NewActionRegistry()
-	var denied, focusedRight, openedPicker int
+	var approvedOnce, denied, focusedRight, openedPicker int
+	reg.Register(vim.ActionApprovalOnce, "Approve once", func(map[string]string) error {
+		approvedOnce++
+		return nil
+	})
 	reg.Register(vim.ActionApprovalDeny, "Deny", func(map[string]string) error {
 		denied++
 		return nil
@@ -932,17 +939,31 @@ func TestWhichKeyReadingPastChordTimeoutInsertShortcutsAndAlwaysOffIME(t *testin
 	t0 := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 
 	// 1. P0-2: After <Space> opens which-key (250ms), waiting 1.5s (> 900ms chordTimeout)
-	// must NOT silently expire into top-level NORMAL keys such as 'd' (approval.deny).
+	// must NOT silently expire into top-level NORMAL keys such as 'y' (approval.approve_once)
+	// or 'd' (approval.deny).
 	_, _ = eng.Dispatch(t0, "<Space>")
 	later := t0.Add(1500 * time.Millisecond)
 	if !eng.ShouldShowWhichKey(later) {
 		t.Fatal("expected which-key to remain visible while user reads hints")
 	}
-	if act, handled := eng.Dispatch(later, "d"); handled || act != "" || denied != 0 {
-		t.Fatalf("pressing unbound 'd' after which-key wait must cancel prefix without firing approval.deny: act=%q handled=%v denied=%d", act, handled, denied)
+	if act, handled := eng.Dispatch(later, "y"); handled || act != "" || approvedOnce != 0 {
+		t.Fatalf("pressing unbound 'y' after which-key wait must cancel prefix without firing approval.approve_once: act=%q handled=%v approvedOnce=%d", act, handled, approvedOnce)
 	}
 	if eng.PendingSeq() != "" {
 		t.Fatalf("expected pendingSeq cleared after invalid suffix, got %q", eng.PendingSeq())
+	}
+
+	// Pressing 'd' enters nested <Space>d group (for <Space>do) without firing approval.deny,
+	// and a subsequent unbound 'd' after another 1.5s cancels cleanly without firing approval.deny.
+	_, _ = eng.Dispatch(t0, "<Space>")
+	if act, handled := eng.Dispatch(later, "d"); !handled || act != "" || denied != 0 || eng.PendingSeq() != "<Space>d" {
+		t.Fatalf("pressing 'd' after <Space> should buffer <Space>d prefix without firing approval.deny: act=%q handled=%v denied=%d pending=%q", act, handled, denied, eng.PendingSeq())
+	}
+	if act, handled := eng.Dispatch(later.Add(1500*time.Millisecond), "d"); handled || act != "" || denied != 0 {
+		t.Fatalf("pressing unbound 'd' after <Space>d wait must cancel prefix without firing approval.deny: act=%q handled=%v denied=%d", act, handled, denied)
+	}
+	if eng.PendingSeq() != "" {
+		t.Fatalf("expected pendingSeq cleared after invalid <Space>dd suffix, got %q", eng.PendingSeq())
 	}
 
 	// Pressing a valid suffix ('l') even 1.5s later executes pane.focus_right cleanly.
@@ -1112,6 +1133,12 @@ action = "toml.act"
 			Sequence: "<Leader>p",
 			ActionID: "plugin.act",
 		},
+		{
+			Mode:     vim.ModeNormal,
+			Context:  vim.CtxGlobal,
+			Sequence: "<Leader>q",
+			ActionID: "plugin.act",
+		},
 	})
 	if eng.PendingSeq() != "" || eng.PendingCount() != 0 {
 		t.Fatalf("expected SetPluginBindings to clear pending state, got seq=%q count=%d", eng.PendingSeq(), eng.PendingCount())
@@ -1156,6 +1183,10 @@ action = "toml.act"
 		t.Fatalf("after toml2 reload, <Leader>p = (%q, %v), want plugin.act preserved", act, ok)
 	}
 	_, _ = eng.Dispatch(now, "<Space>")
+	if act, ok := eng.Dispatch(now, "q"); !ok || act != "plugin.act" {
+		t.Fatalf("after toml2 reload, <Leader>q = (%q, %v), want plugin.act preserved", act, ok)
+	}
+	_, _ = eng.Dispatch(now, "<Space>")
 	if act, ok := eng.Dispatch(now, "m"); !ok || act != "toml.act" {
 		t.Fatalf("after toml2 reload, <Leader>m = (%q, %v), want toml.act", act, ok)
 	}
@@ -1169,14 +1200,535 @@ action = "toml.act"
 		t.Fatalf("after failed reload, <Leader>t = (%q, %v), want plugin.act", act, ok)
 	}
 
-	// Clearing plugin bindings restores TOML customRules underneath!
+	// Clearing plugin bindings restores TOML customRules and built-in prefixes underneath!
 	eng.SetPluginBindings(nil)
 	_, _ = eng.Dispatch(now, "<Space>")
 	if act, ok := eng.Dispatch(now, "t"); !ok || act != "toml.act" {
 		t.Fatalf("after clearing pluginRules, <Leader>t = (%q, %v), want toml.act", act, ok)
 	}
 	_, _ = eng.Dispatch(now, "<Space>")
-	if _, ok := eng.Dispatch(now, "p"); ok {
-		t.Fatal("expected plugin-only <Leader>p unbound after SetPluginBindings(nil)")
+	if act, ok := eng.Dispatch(now, "p"); !ok || act != "" || eng.PendingSeq() != "<Space>p" {
+		t.Fatalf("expected <Leader>p to revert to built-in <Space>p prefix after SetPluginBindings(nil), got act=%q ok=%v pending=%q", act, ok, eng.PendingSeq())
+	}
+	eng.ClearPending()
+	_, _ = eng.Dispatch(now, "<Space>")
+	if _, ok := eng.Dispatch(now, "q"); ok {
+		t.Fatal("expected plugin-only <Leader>q unbound after SetPluginBindings(nil)")
+	}
+}
+
+func TestUpgradeActionsDispatchAcrossBothPresets(t *testing.T) {
+	allActions := []string{
+		// New upgrade canonical Action IDs
+		vim.ActionComposerQueue,
+		vim.ActionComposerSteer,
+		vim.ActionTurnStop,
+		vim.ActionSidebarViewAttention,
+		vim.ActionSidebarViewProjects,
+		vim.ActionSidebarCycleView,
+		vim.ActionJumpNextNeedsYou,
+		vim.ActionDiffToggleOrder,
+		vim.ActionTimelineToggleTools,
+		vim.ActionSessionHandoff,
+		vim.ActionPlanEditToggle,
+		vim.ActionToggleInsetCards,
+		vim.ActionToggleSound,
+		// Existing core actions verified alongside new bindings
+		vim.ActionComposerSubmit,
+		vim.ActionComposerNewline,
+		vim.ActionNavTop,
+		vim.ActionTimelineToggleFold,
+		vim.ActionToggleSidebar,
+		vim.ActionToggleTerminal,
+		vim.ActionToggleRightPanel,
+		vim.ActionFlashStart,
+		vim.ActionApprovalOnce,
+		vim.ActionApprovalSession,
+		vim.ActionApprovalDeny,
+		vim.ActionPaneLeft,
+		vim.ActionPaneDown,
+		vim.ActionPaneUp,
+		vim.ActionPaneRight,
+		vim.ActionNavLeft,
+		vim.ActionNavDown,
+		vim.ActionNavUp,
+		vim.ActionNavRight,
+		vim.ActionModeInsert,
+	}
+
+	dispatchSeq := func(t *testing.T, eng *vim.Engine, now time.Time, chords ...vim.KeyChord) (string, bool) {
+		t.Helper()
+		var act string
+		var ok bool
+		for i, ch := range chords {
+			act, ok = eng.Dispatch(now.Add(time.Duration(i)*30*time.Millisecond), ch)
+			if i < len(chords)-1 {
+				if !ok || act != "" {
+					t.Fatalf("prefix step %d (%q) in %v = (%q, %v), want buffered prefix", i, ch, chords, act, ok)
+				}
+			}
+		}
+		return act, ok
+	}
+
+	now := time.Date(2026, 12, 4, 15, 30, 0, 0, time.UTC)
+
+	for _, preset := range []vim.Preset{vim.PresetQwertyHJKL, vim.PresetColemakNEUI} {
+		t.Run(string(preset), func(t *testing.T) {
+			reg := vim.NewActionRegistry()
+			var fired []string
+			for _, id := range allActions {
+				id := id
+				reg.Register(id, id, func(map[string]string) error {
+					fired = append(fired, id)
+					return nil
+				})
+			}
+
+			eng := vim.NewEngine(reg)
+			eng.SetPreset(preset)
+
+			if diags := eng.ValidateRemapCycles(); len(diags) != 0 {
+				t.Fatalf("preset %s has remap cycle diagnostics: %+v", preset, diags)
+			}
+
+			// 1. Composer INSERT four-verb explicit controls via both Dispatch and DispatchEvent.
+			eng.SetMode(vim.ModeInsert)
+			eng.SetContext(vim.CtxComposer)
+			if act, ok := eng.Dispatch(now, "<Cmd-S-Enter>"); !ok || act != vim.ActionComposerQueue {
+				t.Fatalf("INSERT <Cmd-S-Enter> = (%q, %v), want %q", act, ok, vim.ActionComposerQueue)
+			}
+			if act, ok := eng.Dispatch(now, "<A-Enter>"); !ok || act != vim.ActionComposerQueue {
+				t.Fatalf("INSERT <A-Enter> = (%q, %v), want %q", act, ok, vim.ActionComposerQueue)
+			}
+			if act, ok := eng.Dispatch(now, "<Cmd-Enter>"); !ok || act != vim.ActionComposerSteer {
+				t.Fatalf("INSERT <Cmd-Enter> = (%q, %v), want %q", act, ok, vim.ActionComposerSteer)
+			}
+			if act, ok := eng.DispatchEvent(now, vim.KeyEvent{LogicalKey: "Enter", Cmd: true, Shift: true}); !ok || act != vim.ActionComposerQueue {
+				t.Fatalf("DispatchEvent Cmd+Shift+Enter = (%q, %v), want %q", act, ok, vim.ActionComposerQueue)
+			}
+			if act, ok := eng.DispatchEvent(now, vim.KeyEvent{LogicalKey: "Enter", Alt: true}); !ok || act != vim.ActionComposerQueue {
+				t.Fatalf("DispatchEvent Alt+Enter = (%q, %v), want %q", act, ok, vim.ActionComposerQueue)
+			}
+			if act, ok := eng.DispatchEvent(now, vim.KeyEvent{LogicalKey: "Enter", Cmd: true}); !ok || act != vim.ActionComposerSteer {
+				t.Fatalf("DispatchEvent Cmd+Enter = (%q, %v), want %q", act, ok, vim.ActionComposerSteer)
+			}
+			if act, ok := eng.Dispatch(now, "<Enter>"); !ok || act != vim.ActionComposerSubmit {
+				t.Fatalf("INSERT <Enter> = (%q, %v), want %q", act, ok, vim.ActionComposerSubmit)
+			}
+			if act, ok := eng.Dispatch(now, "<S-Enter>"); !ok || act != vim.ActionComposerNewline {
+				t.Fatalf("INSERT <S-Enter> = (%q, %v), want %q", act, ok, vim.ActionComposerNewline)
+			}
+
+			// 2. NORMAL global bindings: turn stop, attention triage, sidebar view, handoff, diff order, plan edit.
+			eng.SetMode(vim.ModeNormal)
+			eng.SetContext(vim.CtxChat)
+			globalCases := []struct {
+				chords []vim.KeyChord
+				want   string
+			}{
+				{[]vim.KeyChord{"<Space>", "t", "x"}, vim.ActionTurnStop},
+				{[]vim.KeyChord{"]", "a"}, vim.ActionJumpNextNeedsYou},
+				{[]vim.KeyChord{"<Space>", "s", "v"}, vim.ActionSidebarCycleView},
+				{[]vim.KeyChord{"<Space>", "s", "h"}, vim.ActionSessionHandoff},
+				{[]vim.KeyChord{"<Space>", "d", "o"}, vim.ActionDiffToggleOrder},
+				{[]vim.KeyChord{"<Space>", "p", "e"}, vim.ActionPlanEditToggle},
+				// Existing chords remain conflict-free
+				{[]vim.KeyChord{"g", "g"}, vim.ActionNavTop},
+				{[]vim.KeyChord{"t", "t"}, vim.ActionToggleSidebar},
+				{[]vim.KeyChord{"<Space>", "o", "t"}, vim.ActionToggleTerminal},
+				{[]vim.KeyChord{"<Space>", "g", "d"}, vim.ActionToggleRightPanel},
+				{[]vim.KeyChord{"s"}, vim.ActionFlashStart},
+				{[]vim.KeyChord{"y"}, vim.ActionApprovalOnce},
+				{[]vim.KeyChord{"a"}, vim.ActionApprovalSession},
+				{[]vim.KeyChord{"d"}, vim.ActionApprovalDeny},
+				// CtxChat z-prefix chords coexist cleanly
+				{[]vim.KeyChord{"z", "a"}, vim.ActionTimelineToggleFold},
+				{[]vim.KeyChord{"z", "T"}, vim.ActionTimelineToggleTools},
+			}
+			for _, tc := range globalCases {
+				if act, ok := dispatchSeq(t, eng, now, tc.chords...); !ok || act != tc.want {
+					t.Fatalf("%v in CtxChat = (%q, %v), want %q", tc.chords, act, ok, tc.want)
+				}
+			}
+			// Lowercase 'zt' must remain unbound in CtxChat (freed for Vim viewport top-align zz/zt/zb).
+			if act, ok := dispatchSeq(t, eng, now, "z", "t"); ok || act != "" {
+				t.Fatalf("zt in CtxChat = (%q, %v), want unbound (\"\", false)", act, ok)
+			}
+			if eng.PendingSeq() != "" {
+				t.Fatalf("expected pendingSeq cleared after unbound zt in CtxChat, got %q", eng.PendingSeq())
+			}
+
+			// 3. CtxTimeline z-prefix chords (za & zT), unbound zt, + which-key hints under 'z'.
+			eng.SetContext(vim.CtxTimeline)
+			if act, ok := dispatchSeq(t, eng, now, "z", "a"); !ok || act != vim.ActionTimelineToggleFold {
+				t.Fatalf("za in CtxTimeline = (%q, %v), want %q", act, ok, vim.ActionTimelineToggleFold)
+			}
+			if act, ok := dispatchSeq(t, eng, now, "z", "T"); !ok || act != vim.ActionTimelineToggleTools {
+				t.Fatalf("zT in CtxTimeline = (%q, %v), want %q", act, ok, vim.ActionTimelineToggleTools)
+			}
+			if act, ok := dispatchSeq(t, eng, now, "z", "t"); ok || act != "" {
+				t.Fatalf("zt in CtxTimeline = (%q, %v), want unbound (\"\", false)", act, ok)
+			}
+			if eng.PendingSeq() != "" {
+				t.Fatalf("expected pendingSeq cleared after unbound zt in CtxTimeline, got %q", eng.PendingSeq())
+			}
+			_, _ = eng.Dispatch(now, "z")
+			zHints := eng.PendingHints()
+			var zKeys []string
+			for _, h := range zHints {
+				zKeys = append(zKeys, h.Key)
+			}
+			if !slices.Equal(zKeys, []string{"T", "a"}) {
+				t.Fatalf("CtxTimeline 'z' which-key hints = %v, want [T a]", zKeys)
+			}
+			eng.ClearPending()
+
+			// 4. CtxDiff g-prefix chords (gg & go) + which-key hints under 'g'; 'go' scoped to CtxDiff.
+			eng.SetContext(vim.CtxDiff)
+			if act, ok := dispatchSeq(t, eng, now, "g", "o"); !ok || act != vim.ActionDiffToggleOrder {
+				t.Fatalf("go in CtxDiff = (%q, %v), want %q", act, ok, vim.ActionDiffToggleOrder)
+			}
+			if act, ok := dispatchSeq(t, eng, now, "g", "g"); !ok || act != vim.ActionNavTop {
+				t.Fatalf("gg in CtxDiff = (%q, %v), want %q", act, ok, vim.ActionNavTop)
+			}
+			_, _ = eng.Dispatch(now, "g")
+			gHints := eng.PendingHints()
+			var gKeys []string
+			for _, h := range gHints {
+				gKeys = append(gKeys, h.Key)
+			}
+			if !slices.Equal(gKeys, []string{"g", "o"}) {
+				t.Fatalf("CtxDiff 'g' which-key hints = %v, want [g o]", gKeys)
+			}
+			eng.ClearPending()
+
+			// Outside CtxDiff, 'go' must not trigger ActionDiffToggleOrder.
+			eng.SetContext(vim.CtxChat)
+			_, _ = eng.Dispatch(now, "g")
+			if act, ok := eng.Dispatch(now.Add(30*time.Millisecond), "o"); ok || act != "" {
+				t.Fatalf("go outside CtxDiff = (%q, %v), want unhandled", act, ok)
+			}
+
+			// 5. <Space>s which-key group exposes both 'h' (session handoff) and 'v' (sidebar view).
+			_, _ = eng.Dispatch(now, "<Space>")
+			_, _ = eng.Dispatch(now.Add(30*time.Millisecond), "s")
+			sHints := eng.PendingHints()
+			var sKeys []string
+			for _, h := range sHints {
+				sKeys = append(sKeys, h.Key)
+			}
+			if !slices.Equal(sKeys, []string{"h", "v"}) {
+				t.Fatalf("<Space>s which-key hints = %v, want [h v]", sKeys)
+			}
+			eng.ClearPending()
+
+			// 6. Preset-specific directional & pane focus bindings stay intact.
+			if preset == vim.PresetColemakNEUI {
+				colemakCases := []struct {
+					chords []vim.KeyChord
+					want   string
+				}{
+					{[]vim.KeyChord{"n"}, vim.ActionNavLeft},
+					{[]vim.KeyChord{"e"}, vim.ActionNavDown},
+					{[]vim.KeyChord{"u"}, vim.ActionNavUp},
+					{[]vim.KeyChord{"i"}, vim.ActionNavRight},
+					{[]vim.KeyChord{"k"}, vim.ActionModeInsert},
+					{[]vim.KeyChord{"<Space>", "n"}, vim.ActionPaneLeft},
+					{[]vim.KeyChord{"<Space>", "e"}, vim.ActionPaneDown},
+					{[]vim.KeyChord{"<Space>", "u"}, vim.ActionPaneUp},
+					{[]vim.KeyChord{"<Space>", "i"}, vim.ActionPaneRight},
+				}
+				for _, tc := range colemakCases {
+					if act, ok := dispatchSeq(t, eng, now, tc.chords...); !ok || act != tc.want {
+						t.Fatalf("colemak %v = (%q, %v), want %q", tc.chords, act, ok, tc.want)
+					}
+				}
+			} else {
+				qwertyCases := []struct {
+					chords []vim.KeyChord
+					want   string
+				}{
+					{[]vim.KeyChord{"h"}, vim.ActionNavLeft},
+					{[]vim.KeyChord{"j"}, vim.ActionNavDown},
+					{[]vim.KeyChord{"k"}, vim.ActionNavUp},
+					{[]vim.KeyChord{"l"}, vim.ActionNavRight},
+					{[]vim.KeyChord{"i"}, vim.ActionModeInsert},
+					{[]vim.KeyChord{"<Space>", "h"}, vim.ActionPaneLeft},
+					{[]vim.KeyChord{"<Space>", "j"}, vim.ActionPaneDown},
+					{[]vim.KeyChord{"<Space>", "k"}, vim.ActionPaneUp},
+					{[]vim.KeyChord{"<Space>", "l"}, vim.ActionPaneRight},
+				}
+				for _, tc := range qwertyCases {
+					if act, ok := dispatchSeq(t, eng, now, tc.chords...); !ok || act != tc.want {
+						t.Fatalf("qwerty %v = (%q, %v), want %q", tc.chords, act, ok, tc.want)
+					}
+				}
+			}
+
+			if len(fired) == 0 {
+				t.Fatal("expected registered action handlers to execute")
+			}
+		})
+	}
+}
+
+func TestBuiltinPresetsZeroPrefixShadowing(t *testing.T) {
+	splitTokens := func(seq string) []string {
+		var out []string
+		for i := 0; i < len(seq); {
+			if seq[i] == '<' {
+				end := strings.IndexByte(seq[i:], '>')
+				if end > 0 {
+					out = append(out, seq[i:i+end+1])
+					i += end + 1
+					continue
+				}
+			}
+			out = append(out, seq[i:i+1])
+			i++
+		}
+		return out
+	}
+
+	allModes := []vim.Mode{
+		vim.ModeNormal, vim.ModeInsert, vim.ModeVisual, vim.ModeOpPending,
+		vim.ModeCommand, vim.ModePicker, vim.ModeTerminal, vim.ModeDiffNote, vim.ModeOverlay,
+	}
+	allContexts := []vim.Context{
+		vim.CtxGlobal, vim.CtxChat, vim.CtxSidebar, vim.CtxTimeline, vim.CtxDiff,
+		vim.CtxComposer, vim.CtxPicker, vim.CtxCompletion, vim.CtxApproval, vim.CtxPTY, vim.CtxOverlay,
+	}
+
+	for _, preset := range []vim.Preset{vim.PresetQwertyHJKL, vim.PresetColemakNEUI} {
+		rules := vim.BuiltinPresetRules(preset)
+
+		// No duplicate (Mode, Context, Sequence) declarations within a preset.
+		type ruleKey struct {
+			mode vim.Mode
+			ctx  vim.Context
+			seq  string
+		}
+		seen := make(map[ruleKey]bool, len(rules))
+		for _, r := range rules {
+			k := ruleKey{mode: r.Mode, ctx: r.Context, seq: r.Sequence}
+			if seen[k] {
+				t.Fatalf("preset %s has duplicate rule for (%s, %s, %q)", preset, r.Mode, r.Context, r.Sequence)
+			}
+			seen[k] = true
+		}
+
+		// For every (Mode, Context), no active sequence may be a proper prefix of another active sequence.
+		for _, mode := range allModes {
+			for _, ctx := range allContexts {
+				active := make(map[string][]string)
+				for _, r := range rules {
+					if r.Mode == mode && r.Context == vim.CtxGlobal {
+						active[r.Sequence] = splitTokens(r.Sequence)
+					}
+				}
+				if ctx != vim.CtxGlobal {
+					for _, r := range rules {
+						if r.Mode == mode && r.Context == ctx {
+							active[r.Sequence] = splitTokens(r.Sequence)
+						}
+					}
+				}
+				for seqA, tokA := range active {
+					for seqB, tokB := range active {
+						if seqA == seqB || len(tokA) >= len(tokB) {
+							continue
+						}
+						if slices.Equal(tokA, tokB[:len(tokA)]) {
+							t.Fatalf("preset %s (%s, %s): prefix conflict — %q shadows longer chord %q",
+								preset, mode, ctx, seqA, seqB)
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestUpgradeActionsTOMLOverrideUnbindAndCustomBind(t *testing.T) {
+	reg := vim.NewActionRegistry()
+	var fired []string
+	for _, id := range []string{
+		vim.ActionComposerQueue,
+		vim.ActionComposerSteer,
+		vim.ActionTurnStop,
+		vim.ActionSidebarViewAttention,
+		vim.ActionSidebarViewProjects,
+		vim.ActionSidebarCycleView,
+		vim.ActionJumpNextNeedsYou,
+		vim.ActionDiffToggleOrder,
+		vim.ActionTimelineToggleTools,
+		vim.ActionSessionHandoff,
+		vim.ActionPlanEditToggle,
+		vim.ActionToggleInsetCards,
+		vim.ActionToggleSound,
+		"custom.plan_override",
+	} {
+		id := id
+		reg.Register(id, id, func(map[string]string) error {
+			fired = append(fired, id)
+			return nil
+		})
+	}
+
+	tomlCfg := []byte(`
+preset = "colemak-neui"
+leader = "<Space>"
+
+[[bind]]
+mode = "INSERT"
+context = "composer"
+keys = "<Cmd-Enter>"
+unbind = true
+
+[[bind]]
+mode = "NORMAL"
+context = "global"
+keys = "]a"
+unbind = true
+
+[[bind]]
+mode = "NORMAL"
+context = "global"
+keys = "<Leader>sh"
+unbind = true
+
+[[bind]]
+mode = "NORMAL"
+context = "diff"
+keys = "go"
+unbind = true
+
+[[bind]]
+mode = "NORMAL"
+context = "timeline"
+keys = "zT"
+unbind = true
+
+[[bind]]
+mode = "NORMAL"
+context = "global"
+keys = "<Leader>pe"
+action = "custom.plan_override"
+
+[[bind]]
+mode = "NORMAL"
+context = "global"
+keys = "<Leader>sa"
+action = "sidebar.view_attention"
+
+[[bind]]
+mode = "NORMAL"
+context = "global"
+keys = "<Leader>sp"
+action = "sidebar.view_projects"
+
+[[bind]]
+mode = "NORMAL"
+context = "global"
+keys = "<Leader>ci"
+action = "ui.toggle_inset_cards"
+
+[[bind]]
+mode = "NORMAL"
+context = "global"
+keys = "<Leader>cs"
+action = "ui.toggle_sound"
+`)
+
+	eng := vim.NewEngine(reg)
+	diags, err := eng.LoadTOML(tomlCfg, nil)
+	if err != nil || len(diags) != 0 {
+		t.Fatalf("LoadTOML failed: err=%v diags=%+v", err, diags)
+	}
+
+	now := time.Date(2026, 12, 4, 15, 35, 0, 0, time.UTC)
+
+	// Unbound <Cmd-Enter> in INSERT/composer does not fire, while <A-Enter> stays active.
+	eng.SetMode(vim.ModeInsert)
+	eng.SetContext(vim.CtxComposer)
+	if act, ok := eng.Dispatch(now, "<Cmd-Enter>"); ok || act != "" {
+		t.Fatalf("unbound <Cmd-Enter> = (%q, %v), want unhandled", act, ok)
+	}
+	if act, ok := eng.Dispatch(now, "<A-Enter>"); !ok || act != vim.ActionComposerQueue {
+		t.Fatalf("<A-Enter> after unbinding <Cmd-Enter> = (%q, %v), want %q", act, ok, vim.ActionComposerQueue)
+	}
+
+	// Unbound ]a cleans up ']' prefix completely.
+	eng.SetMode(vim.ModeNormal)
+	eng.SetContext(vim.CtxGlobal)
+	if eng.HasActiveBinding("]") {
+		t.Fatal("expected ']' prefix removed after unbinding ]a")
+	}
+	if act, ok := eng.Dispatch(now, "]"); ok || act != "" {
+		t.Fatalf("unbound ']' = (%q, %v), want unhandled", act, ok)
+	}
+
+	// Unbound <Space>sh does not fire, while sibling <Space>sv still works.
+	_, _ = eng.Dispatch(now, "<Space>")
+	_, _ = eng.Dispatch(now, "s")
+	if act, ok := eng.Dispatch(now, "h"); ok || act != "" {
+		t.Fatalf("unbound <Space>sh = (%q, %v), want unhandled", act, ok)
+	}
+	_, _ = eng.Dispatch(now, "<Space>")
+	_, _ = eng.Dispatch(now, "s")
+	if act, ok := eng.Dispatch(now, "v"); !ok || act != vim.ActionSidebarCycleView {
+		t.Fatalf("<Space>sv = (%q, %v), want %q", act, ok, vim.ActionSidebarCycleView)
+	}
+
+	// Unbound 'go' in CtxDiff leaves 'gg' untouched; unbound 'zT' in CtxTimeline leaves 'za' untouched.
+	eng.SetContext(vim.CtxDiff)
+	_, _ = eng.Dispatch(now, "g")
+	if act, ok := eng.Dispatch(now, "o"); ok || act != "" {
+		t.Fatalf("unbound go in CtxDiff = (%q, %v), want unhandled", act, ok)
+	}
+	eng.SetContext(vim.CtxTimeline)
+	_, _ = eng.Dispatch(now, "z")
+	if act, ok := eng.Dispatch(now, "T"); ok || act != "" {
+		t.Fatalf("unbound zT in CtxTimeline = (%q, %v), want unhandled", act, ok)
+	}
+
+	// Overridden <Leader>pe dispatches custom.plan_override.
+	eng.SetContext(vim.CtxGlobal)
+	_, _ = eng.Dispatch(now, "<Space>")
+	_, _ = eng.Dispatch(now, "p")
+	if act, ok := eng.Dispatch(now, "e"); !ok || act != "custom.plan_override" {
+		t.Fatalf("overridden <Space>pe = (%q, %v), want custom.plan_override", act, ok)
+	}
+
+	// Canonical Action IDs without hardcoded defaults bind cleanly via TOML.
+	customChecks := []struct {
+		k1, k2 string
+		want   string
+	}{
+		{"s", "a", vim.ActionSidebarViewAttention},
+		{"s", "p", vim.ActionSidebarViewProjects},
+		{"c", "i", vim.ActionToggleInsetCards},
+		{"c", "s", vim.ActionToggleSound},
+	}
+	for _, tc := range customChecks {
+		_, _ = eng.Dispatch(now, "<Space>")
+		_, _ = eng.Dispatch(now, vim.KeyChord(tc.k1))
+		if act, ok := eng.Dispatch(now, vim.KeyChord(tc.k2)); !ok || act != tc.want {
+			t.Fatalf("<Space>%s%s = (%q, %v), want %q", tc.k1, tc.k2, act, ok, tc.want)
+		}
+	}
+
+	wantFired := []string{
+		vim.ActionComposerQueue,
+		vim.ActionSidebarCycleView,
+		"custom.plan_override",
+		vim.ActionSidebarViewAttention,
+		vim.ActionSidebarViewProjects,
+		vim.ActionToggleInsetCards,
+		vim.ActionToggleSound,
+	}
+	if !slices.Equal(fired, wantFired) {
+		t.Fatalf("fired = %v, want %v", fired, wantFired)
 	}
 }

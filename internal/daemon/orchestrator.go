@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -37,6 +38,13 @@ type steerState struct {
 	turnSteeredEmitted bool
 }
 
+type queuedTurn struct {
+	queueID     string
+	prompt      string
+	attachments []protocol.ContextAttachment
+	createdAt   time.Time
+}
+
 type liveSession struct {
 	sessionID    string
 	projectID    string
@@ -44,13 +52,15 @@ type liveSession struct {
 	worktreePath string
 	handle       adapter.SessionHandle
 
-	mu              sync.Mutex
-	activeTurn      *turnState
-	pendingSteer    *steerState
-	abortedTurns    map[string]struct{}
-	toolKinds       map[string]string
-	lastDiffPatch   string
-	hasDiffBaseline bool
+	mu               sync.Mutex
+	activeTurn       *turnState
+	pendingSteer     *steerState
+	queuedTurns      []queuedTurn
+	dispatchingCount int
+	abortedTurns     map[string]struct{}
+	toolKinds        map[string]string
+	lastDiffPatch    string
+	hasDiffBaseline  bool
 
 	diffMu sync.Mutex
 }
@@ -112,7 +122,15 @@ func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
 	for _, d := range cfg.Drivers {
 		o.RegisterDriver(d)
 	}
+	if o.approvals != nil {
+		o.approvals.SetWorkspaceResolver(o.resolveApprovalWorkspace)
+	}
 	return o
+}
+
+// Approvals returns the ApprovalQueue bound to this Orchestrator.
+func (o *Orchestrator) Approvals() *ApprovalQueue {
+	return o.approvals
 }
 
 // RegisterDriver installs or replaces a harness Driver by its Kind().
@@ -233,7 +251,7 @@ func (o *Orchestrator) createOrForkSession(
 		return protocol.Session{}, err
 	}
 
-	wtID, wtPath, err := o.resolveSessionWorktree(ctx, proj, params.WorktreeID)
+	wtID, wtPath, wtInfo, err := o.resolveSessionWorktreeInfo(ctx, proj, params.WorktreeID)
 	if err != nil {
 		return protocol.Session{}, err
 	}
@@ -262,6 +280,22 @@ func (o *Orchestrator) createOrForkSession(
 	}
 
 	now := time.Now().UTC()
+	branch := strings.TrimSpace(proj.DefaultBranch)
+	headSHA := ""
+	if wtInfo != nil {
+		if b := strings.TrimSpace(wtInfo.Branch); b != "" {
+			branch = b
+		}
+		headSHA = strings.TrimSpace(wtInfo.HeadCommit)
+	}
+	sourceCtx := &protocol.SessionSourceContext{
+		RepoRoot:     proj.RootPath,
+		WorktreePath: wtPath,
+		Branch:       branch,
+		HeadSHA:      headSHA,
+		CapturedAt:   now,
+	}
+
 	sess := protocol.Session{
 		ID:              sessID,
 		ProjectID:       proj.ID,
@@ -273,6 +307,7 @@ func (o *Orchestrator) createOrForkSession(
 		Model:           strings.TrimSpace(params.Model),
 		AccessMode:      accessMode,
 		Status:          protocol.SessionIdle,
+		SourceContext:   sourceCtx,
 		CreatedAt:       now,
 		UpdatedAt:       now,
 	}
@@ -370,15 +405,36 @@ func (o *Orchestrator) StartTurn(ctx context.Context, params protocol.StartTurnP
 	if err != nil {
 		return "", err
 	}
+	return o.startTurnOnLive(ctx, ls, params, clientMsgID, nil)
+}
 
+func (o *Orchestrator) startTurnOnLive(
+	ctx context.Context,
+	ls *liveSession,
+	params protocol.StartTurnParams,
+	clientMsgID string,
+	releaseDispatch func(),
+) (string, error) {
+	sessionID := ls.sessionID
 	turnID, err := randomPrefixedID("turn_")
 	if err != nil {
+		if releaseDispatch != nil {
+			ls.mu.Lock()
+			releaseDispatch()
+			ls.mu.Unlock()
+		}
 		return "", err
 	}
 
 	ls.mu.Lock()
-	if ls.activeTurn != nil {
-		busyTurn := ls.activeTurn.turnID
+	if releaseDispatch != nil {
+		releaseDispatch()
+	}
+	if ls.activeTurn != nil || (releaseDispatch == nil && ls.dispatchingCount > 0) {
+		busyTurn := ""
+		if ls.activeTurn != nil {
+			busyTurn = ls.activeTurn.turnID
+		}
 		ls.mu.Unlock()
 		return "", protocol.NewRPCError(
 			protocol.CodeConflict,
@@ -414,6 +470,313 @@ func (o *Orchestrator) StartTurn(ctx context.Context, params protocol.StartTurnP
 		return "", err
 	}
 	return turnID, nil
+}
+
+// QueueTurn enqueues a follow-up prompt into the session's FIFO queue when a turn is active,
+// or dispatches it immediately when the session is idle.
+func (o *Orchestrator) QueueTurn(ctx context.Context, params protocol.QueueTurnParams) (protocol.QueueTurnResult, error) {
+	sessionID := strings.TrimSpace(params.SessionID)
+	if sessionID == "" {
+		return protocol.QueueTurnResult{}, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "session_id is required", nil)
+	}
+	if strings.TrimSpace(params.Prompt) == "" && len(params.Attachments) == 0 {
+		return protocol.QueueTurnResult{}, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "prompt or attachments must not be empty", nil)
+	}
+
+	ls, _, err := o.ensureLiveSession(ctx, sessionID)
+	if err != nil {
+		return protocol.QueueTurnResult{}, err
+	}
+
+	queueID, err := randomPrefixedID("q_")
+	if err != nil {
+		return protocol.QueueTurnResult{}, err
+	}
+
+	enqueueLocked := func() (int, error) {
+		item := queuedTurn{
+			queueID:     queueID,
+			prompt:      params.Prompt,
+			attachments: slices.Clone(params.Attachments),
+			createdAt:   time.Now().UTC(),
+		}
+		ls.queuedTurns = append(ls.queuedTurns, item)
+		pos := len(ls.queuedTurns)
+		ls.mu.Unlock()
+
+		env, appErr := o.store.AppendEvent(ctx, sessionID, "", protocol.EventTurnQueued, protocol.TurnQueuedPayload{
+			QueueID:     queueID,
+			SessionID:   sessionID,
+			Prompt:      item.prompt,
+			Attachments: slices.Clone(item.attachments),
+			Action:      "queued",
+			Position:    pos,
+		})
+		if appErr != nil {
+			ls.mu.Lock()
+			if idx := slices.IndexFunc(ls.queuedTurns, func(q queuedTurn) bool { return q.queueID == queueID }); idx >= 0 {
+				ls.queuedTurns = slices.Delete(ls.queuedTurns, idx, idx+1)
+			}
+			ls.mu.Unlock()
+			return 0, appErr
+		}
+		o.hub.Publish(env)
+		return pos, nil
+	}
+
+	ls.mu.Lock()
+	if ls.activeTurn != nil || ls.dispatchingCount > 0 || len(ls.queuedTurns) > 0 {
+		pos, qErr := enqueueLocked()
+		if qErr != nil {
+			return protocol.QueueTurnResult{}, qErr
+		}
+		return protocol.QueueTurnResult{
+			QueueID:   queueID,
+			SessionID: sessionID,
+			Position:  pos,
+		}, nil
+	}
+	ls.mu.Unlock()
+
+	if _, startErr := o.startTurnOnLive(ctx, ls, protocol.StartTurnParams{
+		SessionID:   sessionID,
+		Prompt:      params.Prompt,
+		Attachments: params.Attachments,
+	}, "", nil); startErr != nil {
+		var rpcErr *protocol.RPCError
+		if errors.As(startErr, &rpcErr) && rpcErr.ErrorCode == protocol.ErrSessionBusy {
+			ls.mu.Lock()
+			pos, qErr := enqueueLocked()
+			if qErr != nil {
+				return protocol.QueueTurnResult{}, qErr
+			}
+			return protocol.QueueTurnResult{
+				QueueID:   queueID,
+				SessionID: sessionID,
+				Position:  pos,
+			}, nil
+		}
+		return protocol.QueueTurnResult{}, startErr
+	}
+
+	return protocol.QueueTurnResult{
+		QueueID:   queueID,
+		SessionID: sessionID,
+		Position:  0,
+	}, nil
+}
+
+// DequeueTurn removes a pending queued follow-up prompt before it is dispatched.
+func (o *Orchestrator) DequeueTurn(ctx context.Context, sessionID, queueID string) error {
+	sessionID = strings.TrimSpace(sessionID)
+	queueID = strings.TrimSpace(queueID)
+	if sessionID == "" || queueID == "" {
+		return protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "session_id and queue_id are required", nil)
+	}
+
+	ls, ok := o.getLiveSession(sessionID)
+	if !ok {
+		if _, err := o.store.GetSession(ctx, sessionID); err != nil {
+			return err
+		}
+		return protocol.NewRPCError(
+			protocol.CodeNotFound,
+			protocol.ErrInvalidParams,
+			"queued turn not found",
+			map[string]any{"session_id": sessionID, "queue_id": queueID},
+		)
+	}
+
+	ls.mu.Lock()
+	idx := slices.IndexFunc(ls.queuedTurns, func(q queuedTurn) bool {
+		return q.queueID == queueID
+	})
+	if idx < 0 {
+		ls.mu.Unlock()
+		return protocol.NewRPCError(
+			protocol.CodeNotFound,
+			protocol.ErrInvalidParams,
+			"queued turn not found",
+			map[string]any{"session_id": sessionID, "queue_id": queueID},
+		)
+	}
+	removed := ls.queuedTurns[idx]
+	ls.queuedTurns = slices.Delete(ls.queuedTurns, idx, idx+1)
+	ls.mu.Unlock()
+
+	env, err := o.store.AppendEvent(ctx, sessionID, "", protocol.EventTurnQueued, protocol.TurnQueuedPayload{
+		QueueID:     removed.queueID,
+		SessionID:   sessionID,
+		Prompt:      removed.prompt,
+		Attachments: slices.Clone(removed.attachments),
+		Action:      "dequeued",
+		Position:    0,
+	})
+	if err != nil {
+		return err
+	}
+	o.hub.Publish(env)
+	return nil
+}
+
+// HandoffSession creates a fresh goal-directed child session linked to params.SessionID
+// and optionally starts its first turn with the user-reviewed SummaryPrompt.
+func (o *Orchestrator) HandoffSession(ctx context.Context, params protocol.SessionHandoffParams) (protocol.SessionHandoffResult, error) {
+	parentID := strings.TrimSpace(params.SessionID)
+	if parentID == "" {
+		return protocol.SessionHandoffResult{}, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "session_id is required", nil)
+	}
+	parent, err := o.store.GetSession(ctx, parentID)
+	if err != nil {
+		return protocol.SessionHandoffResult{}, err
+	}
+
+	targetWT := strings.TrimSpace(params.WorktreeID)
+	if targetWT == "" {
+		targetWT = parent.WorktreeID
+	}
+	title := strings.TrimSpace(params.Title)
+	if title == "" {
+		title = deriveHandoffTitle(params.Goal, parent.Title)
+	}
+
+	child, err := o.createOrForkSession(ctx, protocol.CreateSessionParams{
+		ProjectID:  parent.ProjectID,
+		WorktreeID: targetWT,
+		Title:      title,
+		Harness:    parent.Harness,
+		Model:      parent.Model,
+		AccessMode: parent.AccessMode,
+	}, parent.ID, "")
+	if err != nil {
+		return protocol.SessionHandoffResult{}, err
+	}
+
+	var turnID string
+	if strings.TrimSpace(params.SummaryPrompt) != "" {
+		turnID, err = o.StartTurn(ctx, protocol.StartTurnParams{
+			SessionID: child.ID,
+			Prompt:    params.SummaryPrompt,
+		}, "")
+		if err != nil {
+			return protocol.SessionHandoffResult{}, err
+		}
+		if refreshed, getErr := o.store.GetSession(ctx, child.ID); getErr == nil {
+			child = refreshed
+		}
+	}
+
+	return protocol.SessionHandoffResult{
+		Session: child,
+		TurnID:  turnID,
+	}, nil
+}
+
+// UpdatePlan validates and persists human-edited plan steps as EventPlanUpdated, broadcasts
+// the update over EventHub, and optionally notifies the agent via SteerTurn, StartTurn, or QueueTurn.
+func (o *Orchestrator) UpdatePlan(ctx context.Context, params protocol.UpdatePlanParams) (protocol.PlanUpdatedPayload, error) {
+	sessionID := strings.TrimSpace(params.SessionID)
+	if sessionID == "" {
+		return protocol.PlanUpdatedPayload{}, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "session_id is required", nil)
+	}
+	sess, err := o.store.GetSession(ctx, sessionID)
+	if err != nil {
+		return protocol.PlanUpdatedPayload{}, err
+	}
+
+	steps := make([]protocol.PlanStep, len(params.Steps))
+	for i, st := range params.Steps {
+		title := strings.TrimSpace(st.Title)
+		if title == "" {
+			return protocol.PlanUpdatedPayload{}, protocol.NewRPCError(
+				protocol.CodeInvalidParams,
+				protocol.ErrInvalidParams,
+				fmt.Sprintf("plan step %d title must not be empty", i+1),
+				map[string]any{"index": i},
+			)
+		}
+		status := strings.TrimSpace(st.Status)
+		if status == "" {
+			status = "pending"
+		}
+		switch status {
+		case "pending", "in_progress", "done", "skipped", "failed":
+		default:
+			return protocol.PlanUpdatedPayload{}, protocol.NewRPCError(
+				protocol.CodeInvalidParams,
+				protocol.ErrInvalidParams,
+				fmt.Sprintf("invalid plan step status %q", status),
+				map[string]any{"index": i, "status": status},
+			)
+		}
+		id := strings.TrimSpace(st.ID)
+		if id == "" {
+			id = fmt.Sprintf("step_%d", i+1)
+		}
+		steps[i] = protocol.PlanStep{
+			ID:     id,
+			Title:  title,
+			Status: status,
+		}
+	}
+
+	payload := protocol.PlanUpdatedPayload{Steps: steps}
+	env, err := o.store.AppendEvent(ctx, sessionID, "", protocol.EventPlanUpdated, payload)
+	if err != nil {
+		return protocol.PlanUpdatedPayload{}, err
+	}
+	o.hub.Publish(env)
+
+	if params.SendToAgent {
+		prompt := formatPlanRevisionPrompt(steps, params.Note)
+		running := false
+		var activeTurnID string
+		if ls, ok := o.getLiveSession(sessionID); ok {
+			ls.mu.Lock()
+			if ls.activeTurn != nil {
+				running = true
+				activeTurnID = ls.activeTurn.turnID
+			}
+			ls.mu.Unlock()
+		}
+
+		if running && sess.Capabilities.CanSteer {
+			if _, steerErr := o.SteerTurn(ctx, protocol.SteerTurnParams{
+				SessionID:   sessionID,
+				TurnID:      activeTurnID,
+				Instruction: prompt,
+			}, ""); steerErr == nil {
+				return payload, nil
+			}
+		}
+		if running {
+			if _, qErr := o.QueueTurn(ctx, protocol.QueueTurnParams{
+				SessionID: sessionID,
+				Prompt:    prompt,
+			}); qErr != nil {
+				return payload, qErr
+			}
+			return payload, nil
+		}
+		if _, startErr := o.StartTurn(ctx, protocol.StartTurnParams{
+			SessionID: sessionID,
+			Prompt:    prompt,
+		}, ""); startErr != nil {
+			var rpcErr *protocol.RPCError
+			if errors.As(startErr, &rpcErr) && rpcErr.ErrorCode == protocol.ErrSessionBusy {
+				if _, qErr := o.QueueTurn(ctx, protocol.QueueTurnParams{
+					SessionID: sessionID,
+					Prompt:    prompt,
+				}); qErr != nil {
+					return payload, qErr
+				}
+				return payload, nil
+			}
+			return payload, startErr
+		}
+	}
+
+	return payload, nil
 }
 
 // SteerTurn injects mid-turn instructions or diff review annotations into an active turn,
@@ -932,25 +1295,64 @@ func (o *Orchestrator) getLiveSession(sessionID string) (*liveSession, bool) {
 	return ls, ok
 }
 
+func (o *Orchestrator) resolveApprovalWorkspace(sessionID string) (string, protocol.AccessMode) {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return "", ""
+	}
+	var wtPath string
+	if ls, ok := o.getLiveSession(sessionID); ok {
+		wtPath = ls.worktreePath
+	}
+	if o.store == nil {
+		return wtPath, ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	sess, err := o.store.GetSession(ctx, sessionID)
+	if err != nil {
+		return wtPath, ""
+	}
+	if wtPath == "" {
+		if sess.SourceContext != nil && strings.TrimSpace(sess.SourceContext.WorktreePath) != "" {
+			wtPath = sess.SourceContext.WorktreePath
+		} else if strings.TrimSpace(sess.WorktreeID) != "" {
+			if wt, wtErr := o.store.GetWorktree(ctx, sess.WorktreeID); wtErr == nil {
+				wtPath = wt.Path
+			}
+		} else if proj, pErr := o.store.GetProject(ctx, sess.ProjectID); pErr == nil {
+			wtPath = proj.RootPath
+		}
+	}
+	return wtPath, sess.AccessMode
+}
+
 func (o *Orchestrator) resolveSessionWorktree(ctx context.Context, proj protocol.Project, worktreeID string) (string, string, error) {
+	id, path, _, err := o.resolveSessionWorktreeInfo(ctx, proj, worktreeID)
+	return id, path, err
+}
+
+func (o *Orchestrator) resolveSessionWorktreeInfo(ctx context.Context, proj protocol.Project, worktreeID string) (string, string, *protocol.WorktreeInfo, error) {
 	trimmed := strings.TrimSpace(worktreeID)
 	if trimmed != "" {
 		wt, err := o.store.GetWorktree(ctx, trimmed)
 		if err != nil {
-			return "", "", err
+			return "", "", nil, err
 		}
-		return wt.ID, wt.Path, nil
+		return wt.ID, wt.Path, &wt, nil
 	}
 	wts, err := o.store.ListWorktrees(ctx, proj.ID)
 	if err == nil && len(wts) > 0 {
-		for _, wt := range wts {
-			if wt.IsMain {
-				return wt.ID, wt.Path, nil
+		for i := range wts {
+			if wts[i].IsMain {
+				wt := wts[i]
+				return wt.ID, wt.Path, &wt, nil
 			}
 		}
-		return wts[0].ID, wts[0].Path, nil
+		wt := wts[0]
+		return wt.ID, wt.Path, &wt, nil
 	}
-	return "", proj.RootPath, nil
+	return "", proj.RootPath, nil, nil
 }
 
 func (o *Orchestrator) persistResumeTokenFromHandle(ctx context.Context, projectID, sessionID string, handle adapter.SessionHandle) {
@@ -1130,16 +1532,21 @@ func (o *Orchestrator) triggerBackgroundDiffRefresh(ls *liveSession, turnID stri
 		if o.bgCtx.Err() != nil {
 			return
 		}
-		diffCtx, cancel := context.WithTimeout(o.bgCtx, 5*time.Second)
-		defer cancel()
-
-		diffPayload, err := o.worktreeMgr.Diff(diffCtx, ls.worktreePath)
-		if err != nil {
+		// Let an already-started short git diff finish naturally instead of forcibly
+		// terminating git mid-flight (on Windows, terminating the git.exe shim can
+		// leave a child process holding stdout/stderr pipes open).
+		gitCtx, gitCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		diffPayload, err := o.worktreeMgr.Diff(gitCtx, ls.worktreePath)
+		gitCancel()
+		if err != nil || o.bgCtx.Err() != nil {
 			return
 		}
 		if ls.worktreeID != "" {
 			diffPayload.WorktreeID = ls.worktreeID
 		}
+
+		diffCtx, cancel := context.WithTimeout(o.bgCtx, 5*time.Second)
+		defer cancel()
 
 		ls.mu.Lock()
 		unchanged := (ls.hasDiffBaseline && ls.lastDiffPatch == diffPayload.Patch) ||
@@ -1231,6 +1638,10 @@ func (s *sessionEventSink) Emit(ctx context.Context, typ protocol.EventType, tur
 
 	case protocol.EventApprovalRequested:
 		if req, ok := decodeAs[protocol.ApprovalRequest](payload); ok {
+			if req.Boundary == "" {
+				req.Boundary = protocol.ClassifyApprovalBoundary(req, s.ls.worktreePath)
+				outPayload = req
+			}
 			if s.orch.approvals.RecordSinkApprovalRequested(req) {
 				return nil
 			}
@@ -1287,13 +1698,27 @@ func (s *sessionEventSink) Emit(ctx context.Context, typ protocol.EventType, tur
 
 	switch typ {
 	case protocol.EventTurnCompleted:
+		stopReason := ""
+		if completed, ok := decodeAs[protocol.TurnCompletedPayload](payload); ok {
+			stopReason = completed.StopReason
+		}
+		var nextQueued *queuedTurn
 		s.ls.mu.Lock()
 		if s.ls.activeTurn != nil && (turnID == "" || s.ls.activeTurn.turnID == turnID) {
 			s.ls.activeTurn = nil
 		}
+		if stopReason != "cancelled" && len(s.ls.queuedTurns) > 0 {
+			item := s.ls.queuedTurns[0]
+			s.ls.queuedTurns = s.ls.queuedTurns[1:]
+			s.ls.dispatchingCount++
+			nextQueued = &item
+		}
 		s.ls.mu.Unlock()
 		s.orch.persistResumeTokenFromHandle(ctx, s.ls.projectID, s.ls.sessionID, s.ls.handle)
 		s.orch.triggerBackgroundDiffRefresh(s.ls, turnID)
+		if nextQueued != nil {
+			s.orch.triggerQueuedTurnDispatch(s.ls, *nextQueued)
+		}
 
 	case protocol.EventToolCallUpdated:
 		if tc, ok := decodeAs[protocol.ToolCallUpdatePayload](payload); ok && tc.Status == "done" {
@@ -1354,6 +1779,91 @@ func decodeAs[T any](v any) (T, bool) {
 		return zero, false
 	}
 	return zero, true
+}
+
+func (o *Orchestrator) triggerQueuedTurnDispatch(ls *liveSession, item queuedTurn) {
+	if o.bgCtx.Err() != nil {
+		ls.mu.Lock()
+		if ls.dispatchingCount > 0 {
+			ls.dispatchingCount--
+		}
+		ls.mu.Unlock()
+		return
+	}
+	o.bgWG.Add(1)
+	go func() {
+		defer o.bgWG.Done()
+		released := false
+		releaseOnce := func() {
+			if !released {
+				released = true
+				if ls.dispatchingCount > 0 {
+					ls.dispatchingCount--
+				}
+			}
+		}
+		defer func() {
+			if !released {
+				ls.mu.Lock()
+				releaseOnce()
+				ls.mu.Unlock()
+			}
+		}()
+
+		if o.bgCtx.Err() != nil {
+			return
+		}
+		env, err := o.store.AppendEvent(o.bgCtx, ls.sessionID, "", protocol.EventTurnQueued, protocol.TurnQueuedPayload{
+			QueueID:     item.queueID,
+			SessionID:   ls.sessionID,
+			Prompt:      item.prompt,
+			Attachments: slices.Clone(item.attachments),
+			Action:      "dispatched",
+			Position:    0,
+		})
+		if err == nil {
+			o.hub.Publish(env)
+		}
+		_, _ = o.startTurnOnLive(o.bgCtx, ls, protocol.StartTurnParams{
+			SessionID:   ls.sessionID,
+			Prompt:      item.prompt,
+			Attachments: item.attachments,
+		}, "", releaseOnce)
+	}()
+}
+
+func deriveHandoffTitle(goal, parentTitle string) string {
+	trimmedGoal := strings.TrimSpace(goal)
+	if trimmedGoal != "" {
+		firstLine := strings.SplitN(trimmedGoal, "\n", 2)[0]
+		firstLine = strings.Join(strings.Fields(firstLine), " ")
+		runes := []rune(firstLine)
+		if len(runes) > 80 {
+			return string(runes[:79]) + "…"
+		}
+		if firstLine != "" {
+			return firstLine
+		}
+	}
+	base := strings.TrimSpace(parentTitle)
+	if base == "" {
+		return "Handoff Thread"
+	}
+	return base + " (handoff)"
+}
+
+func formatPlanRevisionPrompt(steps []protocol.PlanStep, note string) string {
+	var b strings.Builder
+	b.WriteString("The user has updated the execution plan. Please follow this revised plan:\n")
+	for i, st := range steps {
+		fmt.Fprintf(&b, "%d. [%s] %s\n", i+1, st.Status, st.Title)
+	}
+	if trimmed := strings.TrimSpace(note); trimmed != "" {
+		b.WriteByte('\n')
+		b.WriteString("Note: ")
+		b.WriteString(trimmed)
+	}
+	return strings.TrimSpace(b.String())
 }
 
 func formatAnnotationsPrompt(userPrompt string, annotations []protocol.InlineAnnotation) string {

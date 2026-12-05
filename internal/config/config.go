@@ -39,23 +39,42 @@ type Diagnostic struct {
 
 // AppConfig mirrors ~/.skein/config.toml.
 type AppConfig struct {
-	Language  string                   `toml:"language" json:"language"`
-	Theme     string                   `toml:"theme" json:"theme"`
-	Preset    string                   `toml:"preset" json:"preset"`
-	IMEMode   string                   `toml:"ime_mode" json:"ime_mode"`
-	Editor    string                   `toml:"editor" json:"editor"`
-	Layout    LayoutConfig             `toml:"layout" json:"layout"`
-	Daemon    DaemonConfig             `toml:"daemon" json:"daemon"`
-	Harnesses map[string]HarnessConfig `toml:"harnesses" json:"harnesses,omitempty"`
+	Language      string                   `toml:"language" json:"language"`
+	Theme         string                   `toml:"theme" json:"theme"`
+	Preset        string                   `toml:"preset" json:"preset"`
+	IMEMode       string                   `toml:"ime_mode" json:"ime_mode"`
+	Editor        string                   `toml:"editor" json:"editor"`
+	Layout        LayoutConfig             `toml:"layout" json:"layout"`
+	Daemon        DaemonConfig             `toml:"daemon" json:"daemon"`
+	Notifications NotificationsConfig      `toml:"notifications" json:"notifications"`
+	Approval      ApprovalConfig           `toml:"approval" json:"approval"`
+	Harnesses     map[string]HarnessConfig `toml:"harnesses" json:"harnesses,omitempty"`
 }
 
-// LayoutConfig configures panel dimensions and chrome visibility.
+// LayoutConfig configures panel dimensions, view defaults, and chrome visibility.
 type LayoutConfig struct {
 	SidebarWidth    float64 `toml:"sidebar_width" json:"sidebar_width"`
 	RightPanelWidth float64 `toml:"right_panel_width" json:"right_panel_width"`
 	TerminalHeight  float64 `toml:"terminal_height" json:"terminal_height"`
 	Statusbar       string  `toml:"statusbar" json:"statusbar"`
 	ShowTabline     bool    `toml:"show_tabline" json:"show_tabline"`
+	InsetCards      bool    `toml:"inset_cards" json:"inset_cards"`
+	SidebarView     string  `toml:"sidebar_view" json:"sidebar_view"`
+	DiffOrder       string  `toml:"diff_order" json:"diff_order"`
+}
+
+// NotificationsConfig configures audio cues for attention, input, and completion events.
+type NotificationsConfig struct {
+	SoundEnabled     bool `toml:"sound_enabled" json:"sound_enabled"`
+	SoundOnDone      bool `toml:"sound_on_done" json:"sound_on_done"`
+	SoundOnInput     bool `toml:"sound_on_input" json:"sound_on_input"`
+	SoundOnAttention bool `toml:"sound_on_attention" json:"sound_on_attention"`
+}
+
+// ApprovalConfig configures risk-boundary approval handling.
+type ApprovalConfig struct {
+	Mode                       string `toml:"mode" json:"mode"`
+	AutoApproveWorkspaceWrites bool   `toml:"auto_approve_workspace_writes" json:"auto_approve_workspace_writes"`
 }
 
 // DaemonConfig configures local loopback, optional direct WSS, and E2EE Relay.
@@ -87,12 +106,25 @@ func DefaultConfig() AppConfig {
 			TerminalHeight:  210.0,
 			Statusbar:       "minimal",
 			ShowTabline:     false,
+			InsetCards:      true,
+			SidebarView:     "attention",
+			DiffOrder:       "smart",
 		},
 		Daemon: DaemonConfig{
 			LoopbackListen: "127.0.0.1:0",
 			WSSListen:      "",
 			RelayURL:       "",
 			RelayAutoBind:  false,
+		},
+		Notifications: NotificationsConfig{
+			SoundEnabled:     true,
+			SoundOnDone:      true,
+			SoundOnInput:     true,
+			SoundOnAttention: true,
+		},
+		Approval: ApprovalConfig{
+			Mode:                       "boundary",
+			AutoApproveWorkspaceWrites: true,
 		},
 		Harnesses: map[string]HarnessConfig{},
 	}
@@ -347,6 +379,45 @@ func validateAppConfig(file, raw string, cfg AppConfig) []Diagnostic {
 			Column:  col,
 			Code:    DiagCodeInvalidEnum,
 			Message: fmt.Sprintf("invalid layout.statusbar %q (allowed: minimal, lualine, hidden)", cfg.Layout.Statusbar),
+		})
+	}
+
+	switch cfg.Layout.SidebarView {
+	case "attention", "projects":
+	default:
+		line, col := findKeyLineCol(raw, "layout", "sidebar_view")
+		diags = append(diags, Diagnostic{
+			File:    file,
+			Line:    line,
+			Column:  col,
+			Code:    DiagCodeInvalidEnum,
+			Message: fmt.Sprintf("invalid layout.sidebar_view %q (allowed: attention, projects)", cfg.Layout.SidebarView),
+		})
+	}
+
+	switch cfg.Layout.DiffOrder {
+	case "smart", "alpha":
+	default:
+		line, col := findKeyLineCol(raw, "layout", "diff_order")
+		diags = append(diags, Diagnostic{
+			File:    file,
+			Line:    line,
+			Column:  col,
+			Code:    DiagCodeInvalidEnum,
+			Message: fmt.Sprintf("invalid layout.diff_order %q (allowed: smart, alpha)", cfg.Layout.DiffOrder),
+		})
+	}
+
+	switch cfg.Approval.Mode {
+	case "boundary", "ask_all":
+	default:
+		line, col := findKeyLineCol(raw, "approval", "mode")
+		diags = append(diags, Diagnostic{
+			File:    file,
+			Line:    line,
+			Column:  col,
+			Code:    DiagCodeInvalidEnum,
+			Message: fmt.Sprintf("invalid approval.mode %q (allowed: boundary, ask_all)", cfg.Approval.Mode),
 		})
 	}
 

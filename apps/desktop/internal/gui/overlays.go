@@ -65,7 +65,7 @@ func (app *App) renderDiagnosticBanner(c *ui.Context, spec ThemeSpec) {
 				}
 				ui.Text(c, m.DiagCounter(app.diagIdx+1, len(app.diagnostics))).
 					FontSize(11).
-					TextColor(t.TextMuted)
+					TextColor(t.Text)
 				if ui.Button(c.Key("btn-diag-next"), ">").
 					Label(m.DiagNextLabel()).
 					KeepFocus().
@@ -365,8 +365,8 @@ func (app *App) renderFlashStatusOverlay(c *ui.Context, spec ThemeSpec) {
 			AlignItems(ui.Center).
 			Background(spec.ComposerBg).
 			Border(1, borderCol).
-			Radius(8).
-			Shadow(0, 6, 18, 0, ui.RGBA(0, 0, 0, 0.30)).
+			Radius(RadiusLG).
+			Shadow(0, 6, 18, 0, spec.Tokens.ModalShadow).
 			Children(func() {
 				ui.Text(c, m.FlashPrompt(query, len(targets))).
 					FontSize(12).
@@ -414,7 +414,7 @@ func (app *App) cancelWhichKeyTimer() {
 }
 
 func (app *App) renderWhichKeyOverlay(c *ui.Context, spec ThemeSpec) {
-	if app.pickerOpen || app.remoteModalOpen || app.projectModalOpen || app.settingsOpen || app.securityAlert != nil || app.commandOpen || app.isFlashActive() {
+	if app.pickerOpen || app.remoteModalOpen || app.projectModalOpen || app.handoffModalOpen || app.settingsOpen || app.securityAlert != nil || app.commandOpen || app.isFlashActive() {
 		return
 	}
 	pending := app.vim.PendingSeq()
@@ -442,9 +442,9 @@ func (app *App) renderWhichKeyOverlay(c *ui.Context, spec ThemeSpec) {
 			Padding(10, 12).
 			Gap(6).
 			Background(spec.ComposerBg).
-			Border(1, t.Border).
-			Radius(10).
-			Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, 0.34)).
+			Border(1, spec.Tokens.HairlineBorder).
+			Radius(RadiusXL).
+			Shadow(0, 8, 24, 0, spec.Tokens.ModalShadow).
 			Children(func() {
 				ui.Text(c, m.WhichKeyTitle(pending)).
 					FontSize(12).
@@ -539,6 +539,29 @@ func (app *App) executeCommandLine(raw string) {
 		app.ReloadConfigs()
 		app.closeCommandBar()
 		return
+	case "handoff":
+		app.closeCommandBar()
+		app.openHandoffModal()
+		return
+	case "attention":
+		app.setSidebarViewPreference("attention")
+		app.closeCommandBar()
+		return
+	case "projects":
+		app.setSidebarViewPreference("projects")
+		app.closeCommandBar()
+		return
+	case "difforder":
+		switch strings.ToLower(strings.TrimSpace(arg)) {
+		case DiffOrderSmart:
+			app.setDiffOrderPreference(DiffOrderSmart)
+		case DiffOrderAlpha:
+			app.setDiffOrderPreference(DiffOrderAlpha)
+		default:
+			_ = app.vim.Registry().Execute(vim.ActionDiffToggleOrder, nil)
+		}
+		app.closeCommandBar()
+		return
 	case "theme":
 		if arg != "" {
 			if !app.selectThemeByName(arg) {
@@ -595,8 +618,8 @@ func (app *App) renderCommandBar(c *ui.Context, spec ThemeSpec) {
 			Gap(4).
 			Background(spec.ComposerBg).
 			Border(1, spec.StatusCommand).
-			Radius(8).
-			Shadow(0, 6, 20, 0, ui.RGBA(0, 0, 0, 0.35)).
+			Radius(RadiusLG).
+			Shadow(0, 6, 20, 0, spec.Tokens.ModalShadow).
 			Children(func() {
 				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, ":").FontSize(13).Bold().TextColor(spec.StatusCommand)
@@ -803,17 +826,17 @@ func (app *App) renderRemoteHostsModal(c *ui.Context, spec ThemeSpec) {
 	m := app.msgs()
 
 	dlg := ui.DialogBase(c, &app.remoteModalOpen, func(backdrop, panel ui.Element) {
-		backdrop.Background(ui.RGBA(0, 0, 0, 0.50)).Padding(24)
+		backdrop.Background(spec.Tokens.BackdropScrim).Padding(Space5)
 		panel.Width(820).
 			MaxWidthPercent(94).
 			Height(580).
 			MaxHeightPercent(90).
-			Padding(16).
-			Gap(12).
+			Padding(Space4).
+			Gap(Space3).
 			Background(spec.ComposerBg).
-			Border(1, t.Border).
-			Radius(12).
-			Shadow(0, 12, 32, 0, ui.RGBA(0, 0, 0, 0.36)).
+			Border(1, spec.Tokens.HairlineBorder).
+			Radius(RadiusCard).
+			Shadow(0, 12, 32, 0, spec.Tokens.ModalShadow).
 			Children(func() {
 				// Header
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
@@ -854,16 +877,19 @@ func (app *App) renderRemoteHostsModal(c *ui.Context, spec ThemeSpec) {
 													Padding(2, 6).
 													Radius(4)
 												phaseColor := t.TextMuted
+												phaseBg := spec.SidebarBg
 												if hs.Phase == client.PhaseLive {
 													phaseColor = spec.BadgeSuccess
+													phaseBg = phaseColor.Alpha(0.14)
 												} else if hs.Phase == client.PhaseSyncingSeq || hs.Phase == client.PhaseFallbackRelay {
 													phaseColor = spec.BadgeWarning
+													phaseBg = phaseColor.Alpha(0.14)
 												}
 												ui.Text(c, app.localizedPhase(hs.Phase)).
 													FontSize(11).
 													Bold().
 													TextColor(phaseColor).
-													Background(phaseColor.Alpha(0.14)).
+													Background(phaseBg).
 													Padding(2, 6).
 													Radius(4)
 												ui.Text(c, hs.Host.Address).
@@ -1037,7 +1063,7 @@ func (app *App) renderRemoteHostsModal(c *ui.Context, spec ThemeSpec) {
 											Radius(8).
 											Center().
 											Draw(func(p *ui.Painter, r ui.Rect) {
-												paintQRCode(p, r, qr, expired, ui.Hex("#111318"), ui.Hex("#ffffff"))
+												paintQRCode(p, r, qr, expired, QRForegroundColor(), QRBackgroundColor())
 											})
 										if expired {
 											qrBox.Children(func() {
@@ -1223,8 +1249,8 @@ func (app *App) renderActionToast(c *ui.Context, spec ThemeSpec) {
 			AlignItems(ui.Center).
 			Background(spec.ComposerBg).
 			Border(1, borderCol).
-			Radius(8).
-			Shadow(0, 8, 22, 0, ui.RGBA(0, 0, 0, 0.34)).
+			Radius(RadiusLG).
+			Shadow(0, 8, 22, 0, spec.Tokens.ModalShadow).
 			Children(func() {
 				ui.Text(c, app.toastText).
 					FontSize(12).
@@ -1265,8 +1291,8 @@ func (app *App) renderSecurityBlockingModal(c *ui.Context, spec ThemeSpec) {
 			Left(0).Top(0).Right(0).Bottom(0).
 			Center().
 			Modal().
-			Background(ui.RGBA(0, 0, 0, 0.65)).
-			Padding(24).
+			Background(spec.Tokens.BackdropScrim).
+			Padding(Space5).
 			Children(func() {
 				ui.Column(c.Key("security-modal-panel")).
 					Role(ui.RoleAlertDialog).
@@ -1274,11 +1300,11 @@ func (app *App) renderSecurityBlockingModal(c *ui.Context, spec ThemeSpec) {
 					Width(620).
 					MaxWidthPercent(94).
 					Padding(18).
-					Gap(12).
+					Gap(Space3).
 					Background(spec.ComposerBg).
 					Border(2, spec.BadgeDeletion).
-					Radius(12).
-					Shadow(0, 14, 36, 0, ui.RGBA(0, 0, 0, 0.45)).
+					Radius(RadiusCard).
+					Shadow(0, 14, 36, 0, spec.Tokens.ModalShadow).
 					Children(func() {
 						ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 							ui.Text(c, "⛔ "+m.SecurityModalTitle()).

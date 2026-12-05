@@ -26,13 +26,18 @@ const (
 	MethodSessionRename        = "session.rename"
 	MethodSessionArchive       = "session.archive"
 	MethodSessionFork          = "session.fork"
+	MethodSessionHandoff       = "session.handoff"
 	MethodSessionSetModel      = "session.set_model"
 	MethodSessionSetAccessMode = "session.set_access_mode"
 
 	MethodTurnStart             = "turn.start"
 	MethodTurnSteer             = "turn.steer"
+	MethodTurnQueue             = "turn.queue"
+	MethodTurnDequeue           = "turn.dequeue"
 	MethodTurnCancel            = "turn.cancel"
 	MethodTurnSubmitAnnotations = "turn.submit_annotations"
+
+	MethodPlanUpdate = "plan.update"
 
 	MethodApprovalList    = "approval.list"
 	MethodApprovalRespond = "approval.respond"
@@ -93,6 +98,49 @@ type SteerTurnParams struct {
 	TurnID      string             `json:"turn_id,omitempty"`
 	Instruction string             `json:"instruction"`
 	Annotations []InlineAnnotation `json:"annotations,omitempty"`
+}
+
+// QueueTurnParams enqueues a follow-up prompt to execute automatically after the current turn completes.
+type QueueTurnParams struct {
+	SessionID   string              `json:"session_id"`
+	Prompt      string              `json:"prompt"`
+	Attachments []ContextAttachment `json:"attachments,omitempty"`
+}
+
+// QueueTurnResult confirms placement in the per-session FIFO prompt queue (Position == 0 when started immediately).
+type QueueTurnResult struct {
+	QueueID   string `json:"queue_id"`
+	SessionID string `json:"session_id"`
+	Position  int    `json:"position"`
+}
+
+// DequeueTurnParams removes a previously queued follow-up prompt before dispatch.
+type DequeueTurnParams struct {
+	SessionID string `json:"session_id"`
+	QueueID   string `json:"queue_id"`
+}
+
+// SessionHandoffParams creates a new goal-directed child session with an editable summary prompt.
+type SessionHandoffParams struct {
+	SessionID     string `json:"session_id"`
+	Goal          string `json:"goal,omitempty"`
+	SummaryPrompt string `json:"summary_prompt,omitempty"`
+	Title         string `json:"title,omitempty"`
+	WorktreeID    string `json:"worktree_id,omitempty"`
+}
+
+// SessionHandoffResult returns the created child session and optional initial TurnID when SummaryPrompt is non-empty.
+type SessionHandoffResult struct {
+	Session Session `json:"session"`
+	TurnID  string  `json:"turn_id,omitempty"`
+}
+
+// UpdatePlanParams persists human-edited plan steps and optionally notifies the agent.
+type UpdatePlanParams struct {
+	SessionID   string     `json:"session_id"`
+	Steps       []PlanStep `json:"steps"`
+	SendToAgent bool       `json:"send_to_agent,omitempty"`
+	Note        string     `json:"note,omitempty"`
 }
 
 // SubmitAnnotationsParams sends inline Diff review annotations back to the session agent.

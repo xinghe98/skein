@@ -132,6 +132,9 @@ func run(ctx context.Context, opts runOptions) error {
 		WriteEndpoint:   true,
 		Drivers:         builtinDrivers(cfg),
 		BinaryOverrides: binaryOverrides(cfg),
+		ApprovalPolicy: daemon.ApprovalBoundaryPolicy{
+			AutoApproveWorkspaceWrites: cfg.Approval.Mode == "boundary" && cfg.Approval.AutoApproveWorkspaceWrites,
+		},
 	})
 	if err != nil {
 		return err

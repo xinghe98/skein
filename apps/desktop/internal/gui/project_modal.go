@@ -59,7 +59,7 @@ func (app *App) defaultDirectoryPicker(ctx context.Context, opts DirectoryDialog
 }
 
 func (app *App) isStrictModalOpen() bool {
-	return app.securityAlert != nil || app.projectModalOpen
+	return app.securityAlert != nil || app.projectModalOpen || app.handoffModalOpen
 }
 
 func (app *App) openProjectModal(auto bool) {
@@ -90,6 +90,7 @@ func (app *App) openProjectModal(auto bool) {
 	app.commandWasFocused = false
 	app.commandErr = ""
 	app.commitPopoverOpen = false
+	app.handoffModalOpen = false
 
 	app.projectModalOpen = true
 	app.openProjModalErr = ""
@@ -427,8 +428,8 @@ func (app *App) renderOpenProjectModal(c *ui.Context, spec ThemeSpec) {
 			Left(0).Top(0).Right(0).Bottom(0).
 			Center().
 			Modal().
-			Background(ui.RGBA(0, 0, 0, 0.56)).
-			Padding(24).
+			Background(spec.Tokens.BackdropScrim).
+			Padding(Space5).
 			OnClick(func() {})
 		if scrim.OverlayShortcut(0, ui.KeyEscape) && !busy {
 			app.closeOpenProjectModal(true)
@@ -441,11 +442,11 @@ func (app *App) renderOpenProjectModal(c *ui.Context, spec ThemeSpec) {
 					MaxWidthPercent(92).
 					MaxHeightPercent(88).
 					Padding(20).
-					Gap(16).
+					Gap(Space4).
 					Background(spec.ComposerBg).
-					Border(1, t.Border).
-					Radius(12).
-					Shadow(0, 14, 36, 0, ui.RGBA(0, 0, 0, 0.44)).
+					Border(1, spec.Tokens.HairlineBorder).
+					Radius(RadiusCard).
+					Shadow(0, 14, 36, 0, spec.Tokens.ModalShadow).
 					OnClick(func() {}).
 					Children(func() {
 						// Tier 1: Modal Header with explicit close button (×)

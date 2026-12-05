@@ -1482,3 +1482,137 @@ func standardPermOptions() []acp.PermissionOption {
 		},
 	}
 }
+
+func TestACPRequestPermissionMultiPathBoundaryEscalation(t *testing.T) {
+	ctx := context.Background()
+	parentDir := t.TempDir()
+	worktree := filepath.Join(parentDir, "repo")
+	if err := os.MkdirAll(filepath.Join(worktree, "pkg"), 0o755); err != nil {
+		t.Fatalf("mkdir worktree: %v", err)
+	}
+	insideFile := filepath.Join(worktree, "pkg", "safe.go")
+	outsideFile := filepath.Join(parentDir, "outside.go")
+	secretFile := filepath.Join(worktree, ".env")
+
+	agent := newMockACPAgent()
+	sink := newRecordingSink()
+
+	var (
+		muReqs       sync.Mutex
+		capturedReqs []protocol.ApprovalRequest
+	)
+	gate := &funcApprovalGate{
+		fn: func(_ context.Context, req protocol.ApprovalRequest) (protocol.ApprovalResolution, error) {
+			muReqs.Lock()
+			capturedReqs = append(capturedReqs, req)
+			muReqs.Unlock()
+			return protocol.ApprovalResolution{
+				ApprovalID: req.ApprovalID,
+				SessionID:  req.SessionID,
+				Decision:   protocol.DecisionDeny,
+				Note:       "escalated",
+			}, nil
+		},
+	}
+
+	d := NewOpenCodeDriver("").(*Driver)
+	d.testTransportFactory = func(context.Context, adapter.SessionConfig, []string) (sessionTransport, error) {
+		return newPipeTransport(agent), nil
+	}
+
+	handle, err := d.StartSession(ctx, adapter.SessionConfig{
+		SessionID:    "sess-multipath",
+		WorktreePath: worktree,
+		AccessMode:   protocol.AccessAutoEdit,
+		Sink:         sink,
+		Approvals:    gate,
+	})
+	if err != nil {
+		t.Fatalf("StartSession failed: %v", err)
+	}
+	defer func() { _ = handle.Close() }()
+
+	var (
+		mixedOutcome  acp.RequestPermissionOutcome
+		secretOutcome acp.RequestPermissionOutcome
+	)
+	agent.promptHandler = func(pCtx context.Context, a *mockACPAgent, params acp.PromptRequest) (acp.PromptResponse, error) {
+		// 1. Multi-path edit where first path is inside worktree and second path is outside.
+		resp1, err := a.peer().RequestPermission(pCtx, acp.RequestPermissionRequest{
+			SessionId: params.SessionId,
+			ToolCall: acp.ToolCallUpdate{
+				ToolCallId: "edit_mixed_1",
+				Title:      acp.PatchSet("Edit safe.go and outside.go"),
+				Kind:       acp.PatchSet(acp.ToolKindEdit),
+				Locations: acp.PatchSet([]acp.ToolCallLocation{
+					{Path: insideFile},
+					{Path: outsideFile},
+				}),
+			},
+			Options: standardPermOptions(),
+		})
+		if err != nil {
+			return acp.PromptResponse{}, err
+		}
+		mixedOutcome = resp1.Outcome
+
+		// 2. Multi-path edit where first path is safe.go and second path is .env inside worktree.
+		resp2, err := a.peer().RequestPermission(pCtx, acp.RequestPermissionRequest{
+			SessionId: params.SessionId,
+			ToolCall: acp.ToolCallUpdate{
+				ToolCallId: "edit_secret_2",
+				Title:      acp.PatchSet("Edit safe.go and .env"),
+				Kind:       acp.PatchSet(acp.ToolKindEdit),
+				Locations: acp.PatchSet([]acp.ToolCallLocation{
+					{Path: insideFile},
+					{Path: secretFile},
+				}),
+			},
+			Options: standardPermOptions(),
+		})
+		if err != nil {
+			return acp.PromptResponse{}, err
+		}
+		secretOutcome = resp2.Outcome
+		return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+	}
+
+	if err := handle.StartTurn(ctx, adapter.TurnRequest{TurnID: "turn-mp", Prompt: "multi-path edit"}); err != nil {
+		t.Fatalf("StartTurn failed: %v", err)
+	}
+	sink.waitFor(t, 5*time.Second, func(evs []recordedEvent) bool {
+		for _, e := range evs {
+			if e.typ == protocol.EventTurnCompleted && e.turnID == "turn-mp" {
+				return true
+			}
+		}
+		return false
+	})
+
+	muReqs.Lock()
+	gotReqs := slices.Clone(capturedReqs)
+	muReqs.Unlock()
+
+	if len(gotReqs) != 2 {
+		t.Fatalf("expected both mixed-outside and secret multi-path edits to hit ApprovalGate, got %d requests", len(gotReqs))
+	}
+	if !slices.Equal(gotReqs[0].FilePaths, []string{insideFile, outsideFile}) {
+		t.Fatalf("expected all paths forwarded on mixed edit, got FilePath=%q FilePaths=%v", gotReqs[0].FilePath, gotReqs[0].FilePaths)
+	}
+	if got := protocol.ClassifyApprovalBoundary(gotReqs[0], worktree); got != protocol.BoundaryOutsideWorkspace {
+		t.Fatalf("mixed edit boundary = %q, want %q", got, protocol.BoundaryOutsideWorkspace)
+	}
+	if mixedOutcome.Selected == nil || mixedOutcome.Selected.OptionId != "reject-once" {
+		t.Fatalf("expected mixed edit denied via gate, got %+v", mixedOutcome)
+	}
+
+	if !slices.Equal(gotReqs[1].FilePaths, []string{insideFile, secretFile}) {
+		t.Fatalf("expected all paths forwarded on secret edit, got FilePath=%q FilePaths=%v", gotReqs[1].FilePath, gotReqs[1].FilePaths)
+	}
+	if got := protocol.ClassifyApprovalBoundary(gotReqs[1], worktree); got != protocol.BoundarySecrets {
+		t.Fatalf("secret edit boundary = %q, want %q", got, protocol.BoundarySecrets)
+	}
+	if secretOutcome.Selected == nil || secretOutcome.Selected.OptionId != "reject-once" {
+		t.Fatalf("expected secret edit denied via gate, got %+v", secretOutcome)
+	}
+}

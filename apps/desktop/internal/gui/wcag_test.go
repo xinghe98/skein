@@ -1,6 +1,8 @@
 package gui_test
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -10,8 +12,20 @@ import (
 func TestBuiltinThemesMeetWCAGAAAndQRContrast(t *testing.T) {
 	const minAA = 4.5
 
-	for _, spec := range gui.BuiltinThemes() {
+	builtins := gui.BuiltinThemes()
+	wantOrder := []string{"T3 Dark", "Everforest", "Gruvbox", "T3 Light", "Zeron Dark", "Zeron Light"}
+	if len(builtins) != len(wantOrder) {
+		t.Fatalf("BuiltinThemes() len = %d, want %d", len(builtins), len(wantOrder))
+	}
+	for i, wantName := range wantOrder {
+		if builtins[i].Name != wantName {
+			t.Fatalf("BuiltinThemes()[%d].Name = %q, want %q", i, builtins[i].Name, wantName)
+		}
+	}
+
+	for _, spec := range builtins {
 		u := spec.UI
+		tok := spec.Tokens
 		checks := []struct {
 			name string
 			fg   ui.Color
@@ -26,13 +40,25 @@ func TestBuiltinThemesMeetWCAGAAAndQRContrast(t *testing.T) {
 			{"FlashLabel", gui.EffectiveFlashLabelFg(spec), spec.FlashLabelBg},
 			{"Text/Background", u.Text, u.Background},
 			{"Text/Surface", u.Text, u.Surface},
+			{"Text/InsetFrameBg", u.Text, tok.InsetFrameBg},
+			{"Text/CardBg", u.Text, tok.CardBg},
+			{"Text/TrayBg", u.Text, tok.TrayBg},
 			{"Text/DiagBanner", u.Text, gui.BlendOver(spec.BadgeWarning.Alpha(0.16), u.Background)},
+			{"DiagBanner/Counter", u.Text, gui.BlendOver(spec.BadgeWarning.Alpha(0.16), u.Background)},
+			{"SettingsDiag/Message", u.Text, gui.BlendOver(spec.BadgeWarning.Alpha(0.12), u.Surface)},
 			{"TextMuted/Background", u.TextMuted, u.Background},
 			{"TextMuted/Surface", u.TextMuted, u.Surface},
+			{"TextMuted/InsetFrameBg", u.TextMuted, tok.InsetFrameBg},
+			{"TextMuted/CardBg", u.TextMuted, tok.CardBg},
+			{"TextMuted/TrayBg", u.TextMuted, tok.TrayBg},
 			{"TextMuted/SidebarBg", u.TextMuted, spec.SidebarBg},
 			{"TextMuted/ComposerBg", u.TextMuted, spec.ComposerBg},
 			{"TextMuted/SurfaceHover", u.TextMuted, u.SurfaceHover},
+			{"MutedFileText/CardBg", tok.MutedFileText, tok.CardBg},
+			{"MutedFileText/TrayBg", tok.MutedFileText, tok.TrayBg},
 			{"Accent/Surface", u.Accent, u.Surface},
+			{"Accent/CardBg", u.Accent, tok.CardBg},
+			{"Accent/TrayBg", u.Accent, tok.TrayBg},
 			{"Accent/PickerSelectedPill", u.Accent, gui.BlendOver(u.Accent.Alpha(0.14), u.SurfaceHover)},
 			{"Accent/HeaderPill", u.Accent, gui.BlendOver(u.Accent.Alpha(0.14), spec.HeaderBg)},
 			{"Accent/WhichKeyPill", u.Accent, gui.BlendOver(u.Accent.Alpha(0.14), spec.ComposerBg)},
@@ -41,6 +67,7 @@ func TestBuiltinThemesMeetWCAGAAAndQRContrast(t *testing.T) {
 			{"BadgeSuccess/ComposerPill", spec.BadgeSuccess, gui.BlendOver(spec.BadgeSuccess.Alpha(0.14), spec.ComposerBg)},
 			{"BadgeSuccess/SurfaceSecurity", spec.BadgeSuccess, u.Surface},
 			{"BadgeWarning/HeaderPill", spec.BadgeWarning, gui.BlendOver(spec.BadgeWarning.Alpha(0.14), spec.HeaderBg)},
+			{"BadgeWarning/SurfacePill", spec.BadgeWarning, gui.BlendOver(spec.BadgeWarning.Alpha(0.14), u.Surface)},
 			{"BadgeWarning/ApprovalBanner", spec.BadgeWarning, gui.BlendOver(spec.BadgeWarning.Alpha(0.12), u.Background)},
 			{"BadgeDeletion/ConflictCard", spec.BadgeDeletion, gui.BlendOver(spec.BadgeDeletion.Alpha(0.10), spec.ComposerBg)},
 			{"BadgeDeletion/ComposerErr", spec.BadgeDeletion, spec.ComposerBg},
@@ -48,6 +75,38 @@ func TestBuiltinThemesMeetWCAGAAAndQRContrast(t *testing.T) {
 			{"BadgeAddition/SurfaceDiff", spec.BadgeAddition, u.Surface},
 			{"BadgeAddition/HeaderBg", spec.BadgeAddition, spec.HeaderBg},
 			{"PrimaryButton", gui.ContrastInk(u.Accent), u.Accent},
+			// SurfaceTokens semantic status contrast pairs (solid surfaces + 0.14 alpha pills)
+			{"StatusWorking/CardBg", tok.StatusWorking, tok.CardBg},
+			{"StatusWorking/TrayBg", tok.StatusWorking, tok.TrayBg},
+			{"StatusWorking/CardPill", tok.StatusWorking, gui.BlendOver(tok.StatusWorking.Alpha(0.14), tok.CardBg)},
+			{"StatusNeedsInput/CardBg", tok.StatusNeedsInput, tok.CardBg},
+			{"StatusNeedsInput/TrayBg", tok.StatusNeedsInput, tok.TrayBg},
+			{"StatusNeedsInput/CardPill", tok.StatusNeedsInput, gui.BlendOver(tok.StatusNeedsInput.Alpha(0.14), tok.CardBg)},
+			{"StatusApproval/CardBg", tok.StatusApproval, tok.CardBg},
+			{"StatusApproval/TrayBg", tok.StatusApproval, tok.TrayBg},
+			{"StatusApproval/CardPill", tok.StatusApproval, gui.BlendOver(tok.StatusApproval.Alpha(0.14), tok.CardBg)},
+			{"StatusPlan/CardBg", tok.StatusPlan, tok.CardBg},
+			{"StatusPlan/TrayBg", tok.StatusPlan, tok.TrayBg},
+			{"StatusPlan/CardPill", tok.StatusPlan, gui.BlendOver(tok.StatusPlan.Alpha(0.14), tok.CardBg)},
+			{"StatusDone/CardBg", tok.StatusDone, tok.CardBg},
+			{"StatusDone/TrayBg", tok.StatusDone, tok.TrayBg},
+			{"StatusDone/CardPill", tok.StatusDone, gui.BlendOver(tok.StatusDone.Alpha(0.14), tok.CardBg)},
+			{"StatusFailed/CardBg", tok.StatusFailed, tok.CardBg},
+			{"StatusFailed/TrayBg", tok.StatusFailed, tok.TrayBg},
+			{"StatusFailed/CardPill", tok.StatusFailed, gui.BlendOver(tok.StatusFailed.Alpha(0.14), tok.CardBg)},
+			{"StatusMuted/CardBg", tok.StatusMuted, tok.CardBg},
+			{"StatusMuted/TrayBg", tok.StatusMuted, tok.TrayBg},
+			// Approval banner text on tinted boundary surfaces + solid CardBg approval-boundary-badge
+			{"ApprovalBanner/Text/Working", u.Text, gui.BlendOver(tok.StatusWorking.Alpha(0.12), u.Background)},
+			{"ApprovalBanner/Text/Approval", u.Text, gui.BlendOver(tok.StatusApproval.Alpha(0.12), u.Background)},
+			{"ApprovalBanner/Text/Failed", u.Text, gui.BlendOver(tok.StatusFailed.Alpha(0.12), u.Background)},
+			{"ApprovalBadge/CardBg/Working", tok.StatusWorking, tok.CardBg},
+			{"ApprovalBadge/CardBg/Approval", tok.StatusApproval, tok.CardBg},
+			{"ApprovalBadge/CardBg/Failed", tok.StatusFailed, tok.CardBg},
+			// ToolCallCard status pills on u.Surface
+			{"ToolCallCard/StatusWorking", tok.StatusWorking, gui.BlendOver(tok.StatusWorking.Alpha(0.14), u.Surface)},
+			{"ToolCallCard/StatusDone", tok.StatusDone, gui.BlendOver(tok.StatusDone.Alpha(0.14), u.Surface)},
+			{"ToolCallCard/StatusFailed", tok.StatusFailed, gui.BlendOver(tok.StatusFailed.Alpha(0.14), u.Surface)},
 			// Redesigned Settings & Open Project Modal contrast pairs (WCAG 2.1 AA >= 4.5:1)
 			{"SettingsNavActive/Text", u.Text, u.SurfaceHover},
 			{"SettingsNavActive/AccentIcon", u.Accent, u.SurfaceHover},
@@ -73,14 +132,87 @@ func TestBuiltinThemesMeetWCAGAAAndQRContrast(t *testing.T) {
 			t.Errorf("theme %q UI.AccentText vs UI.Accent failed WCAG AA: %.2f:1 < %.1f:1 (AccentText=%+v Accent=%+v)",
 				spec.Name, ratio, minAA, u.AccentText, u.Accent)
 		}
+
+		// Verify Zeron Dark & Zeron Light maintain a clear 3-step surface luminance hierarchy
+		// (outer InsetFrameBg vs center UI.Background vs elevated CardBg, and SidebarBg vs Background).
+		if spec.Name == "Zeron Dark" || spec.Name == "Zeron Light" {
+			if tok.InsetFrameBg == u.Background {
+				t.Errorf("theme %q zero-contrast regression: InsetFrameBg == UI.Background (%+v)", spec.Name, tok.InsetFrameBg)
+			}
+			if tok.InsetFrameBg == tok.CardBg {
+				t.Errorf("theme %q zero-contrast regression: InsetFrameBg == CardBg (%+v)", spec.Name, tok.InsetFrameBg)
+			}
+			if u.Background == tok.CardBg {
+				t.Errorf("theme %q zero-contrast regression: UI.Background == CardBg (%+v)", spec.Name, u.Background)
+			}
+			if spec.SidebarBg == u.Background {
+				t.Errorf("theme %q zero-contrast regression: SidebarBg == UI.Background (%+v)", spec.Name, spec.SidebarBg)
+			}
+		}
 	}
 
 	// QR code foreground (#111318) vs background (#ffffff) must remain >= 15:1 with 4-module quiet zone.
-	qrRatio := gui.ContrastRatio(ui.Hex("#111318"), ui.Hex("#ffffff"))
+	qrRatio := gui.ContrastRatio(gui.QRForegroundColor(), gui.QRBackgroundColor())
 	if qrRatio < 15.0 {
 		t.Fatalf("QR foreground/background contrast = %.2f:1, want >= 15.0:1", qrRatio)
 	}
 	if q := gui.QRQuietZone(); q != 4 {
 		t.Fatalf("QRQuietZone() = %d, want 4 per ISO/IEC 18004", q)
+	}
+}
+
+func TestCustomTOMLThemeTokensMeetWCAGAA(t *testing.T) {
+	dir := t.TempDir()
+	raw := `
+name = "Nord Dusk"
+dark = true
+accent = "#5e81ac"
+background = "#2e3440"
+surface = "#3b4252"
+surface_hover = "#434c5e"
+text = "#eceff4"
+`
+	if err := os.WriteFile(filepath.Join(dir, "nord-dusk.toml"), []byte(raw), 0o600); err != nil {
+		t.Fatalf("write custom theme: %v", err)
+	}
+	loaded, diags := gui.LoadCustomThemes(dir)
+	if len(diags) != 0 {
+		t.Fatalf("unexpected diagnostics: %+v", diags)
+	}
+	if len(loaded) != 1 {
+		t.Fatalf("loaded len = %d, want 1", len(loaded))
+	}
+	spec := loaded[0]
+	u := spec.UI
+	tok := spec.Tokens
+	if tok.GlyphStroke != gui.GlyphStrokeDark {
+		t.Fatalf("custom dark theme GlyphStroke = %v, want %v", tok.GlyphStroke, gui.GlyphStrokeDark)
+	}
+	for _, chk := range []struct {
+		name string
+		fg   ui.Color
+		bg   ui.Color
+	}{
+		{"StatusWorking/TrayBg", tok.StatusWorking, tok.TrayBg},
+		{"StatusNeedsInput/TrayBg", tok.StatusNeedsInput, tok.TrayBg},
+		{"StatusApproval/TrayBg", tok.StatusApproval, tok.TrayBg},
+		{"StatusPlan/TrayBg", tok.StatusPlan, tok.TrayBg},
+		{"StatusDone/TrayBg", tok.StatusDone, tok.TrayBg},
+		{"StatusFailed/TrayBg", tok.StatusFailed, tok.TrayBg},
+		{"StatusMuted/TrayBg", tok.StatusMuted, tok.TrayBg},
+		{"MutedFileText/CardBg", tok.MutedFileText, tok.CardBg},
+		{"ApprovalBanner/Text/Working", u.Text, gui.BlendOver(tok.StatusWorking.Alpha(0.12), u.Background)},
+		{"ApprovalBanner/Text/Approval", u.Text, gui.BlendOver(tok.StatusApproval.Alpha(0.12), u.Background)},
+		{"ApprovalBanner/Text/Failed", u.Text, gui.BlendOver(tok.StatusFailed.Alpha(0.12), u.Background)},
+		{"ApprovalBadge/CardBg/Working", tok.StatusWorking, tok.CardBg},
+		{"ApprovalBadge/CardBg/Approval", tok.StatusApproval, tok.CardBg},
+		{"ApprovalBadge/CardBg/Failed", tok.StatusFailed, tok.CardBg},
+		{"ToolCallCard/StatusWorking", tok.StatusWorking, gui.BlendOver(tok.StatusWorking.Alpha(0.14), u.Surface)},
+		{"ToolCallCard/StatusDone", tok.StatusDone, gui.BlendOver(tok.StatusDone.Alpha(0.14), u.Surface)},
+		{"ToolCallCard/StatusFailed", tok.StatusFailed, gui.BlendOver(tok.StatusFailed.Alpha(0.14), u.Surface)},
+	} {
+		if r := gui.ContrastRatio(chk.fg, chk.bg); r < 4.5 {
+			t.Errorf("custom theme %s failed WCAG AA: %.2f:1 < 4.5:1", chk.name, r)
+		}
 	}
 }

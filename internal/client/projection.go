@@ -108,17 +108,27 @@ type TurnSummary struct {
 	Completed  bool                 `json:"completed"`
 }
 
+// QueuedTurn represents a follow-up prompt waiting in a session's FIFO turn queue.
+type QueuedTurn struct {
+	QueueID     string                       `json:"queue_id"`
+	SessionID   string                       `json:"session_id"`
+	Prompt      string                       `json:"prompt"`
+	Attachments []protocol.ContextAttachment `json:"attachments,omitempty"`
+	CreatedAt   time.Time                    `json:"created_at"`
+}
+
 // SessionTimeline holds the projected transcript, thoughts, worklog, tool calls,
-// and unconfirmed optimistic bubbles for a session.
+// queued follow-up prompts, and unconfirmed optimistic bubbles for a session.
 type SessionTimeline struct {
-	SessionID  string                        `json:"session_id"`
-	Messages   []TimelineMessage             `json:"messages"`
-	Thoughts   []ThoughtBlock                `json:"thoughts"`
-	WorkLog    []protocol.WorkLogPayload     `json:"work_log"`
-	ToolCalls  []ToolCallState               `json:"tool_calls"`
-	Optimistic []OptimisticMessage           `json:"optimistic"`
-	Turns      map[string]TurnSummary        `json:"turns,omitempty"`
-	LastError  *protocol.SessionErrorPayload `json:"last_error,omitempty"`
+	SessionID   string                        `json:"session_id"`
+	Messages    []TimelineMessage             `json:"messages"`
+	Thoughts    []ThoughtBlock                `json:"thoughts"`
+	WorkLog     []protocol.WorkLogPayload     `json:"work_log"`
+	ToolCalls   []ToolCallState               `json:"tool_calls"`
+	QueuedTurns []QueuedTurn                  `json:"queued_turns,omitempty"`
+	Optimistic  []OptimisticMessage           `json:"optimistic"`
+	Turns       map[string]TurnSummary        `json:"turns,omitempty"`
+	LastError   *protocol.SessionErrorPayload `json:"last_error,omitempty"`
 }
 
 // StateSnapshot is an immutable, deep-copied projection across all hosts & sessions,
@@ -316,7 +326,7 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 			if ev.Seq > sess.LastSeq {
 				sess.LastSeq = ev.Seq
 			}
-			ps.sessions[sess.ID] = sess
+			ps.sessions[sess.ID] = cloneSession(sess)
 			ps.ensureTimeline(sess.ID)
 		}
 
@@ -383,6 +393,46 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 			})
 			ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, nil)
 		}
+
+	case protocol.EventTurnQueued:
+		var p protocol.TurnQueuedPayload
+		if err := json.Unmarshal(ev.Payload, &p); err != nil {
+			return
+		}
+		targetSid := strings.TrimSpace(p.SessionID)
+		if targetSid == "" {
+			targetSid = sid
+		}
+		if targetSid == "" || strings.TrimSpace(p.QueueID) == "" {
+			return
+		}
+		tl := ps.ensureTimeline(targetSid)
+		switch p.Action {
+		case "queued":
+			item := QueuedTurn{
+				QueueID:     p.QueueID,
+				SessionID:   targetSid,
+				Prompt:      p.Prompt,
+				Attachments: slices.Clone(p.Attachments),
+				CreatedAt:   ev.Timestamp,
+			}
+			idx := slices.IndexFunc(tl.QueuedTurns, func(q QueuedTurn) bool {
+				return q.QueueID == p.QueueID
+			})
+			if idx >= 0 {
+				tl.QueuedTurns[idx] = item
+			} else {
+				tl.QueuedTurns = append(tl.QueuedTurns, item)
+			}
+		case "dequeued", "promoted", "dispatched":
+			idx := slices.IndexFunc(tl.QueuedTurns, func(q QueuedTurn) bool {
+				return q.QueueID == p.QueueID
+			})
+			if idx >= 0 {
+				tl.QueuedTurns = slices.Delete(tl.QueuedTurns, idx, idx+1)
+			}
+		}
+		ps.touchSession(targetSid, hostID, ev.Seq, ev.Timestamp, nil)
 
 	case protocol.EventTurnCompleted:
 		var p protocol.TurnCompletedPayload
@@ -893,7 +943,7 @@ func (ps *projectionStore) snapshot(hosts []HostState) StateSnapshot {
 
 	sessions := make(map[string]protocol.Session, len(ps.sessions))
 	for sid, s := range ps.sessions {
-		sessions[sid] = s
+		sessions[sid] = cloneSession(s)
 	}
 
 	timelines := make(map[string]*SessionTimeline, len(ps.timelines))
@@ -957,6 +1007,15 @@ func cloneHostState(hs HostState) HostState {
 	return cp
 }
 
+func cloneSession(s protocol.Session) protocol.Session {
+	cp := s
+	if s.SourceContext != nil {
+		sc := *s.SourceContext
+		cp.SourceContext = &sc
+	}
+	return cp
+}
+
 func cloneTimeline(tl *SessionTimeline) *SessionTimeline {
 	if tl == nil {
 		return nil
@@ -968,6 +1027,14 @@ func cloneTimeline(tl *SessionTimeline) *SessionTimeline {
 		WorkLog:    make([]protocol.WorkLogPayload, len(tl.WorkLog)),
 		ToolCalls:  make([]ToolCallState, len(tl.ToolCalls)),
 		Optimistic: slices.Clone(tl.Optimistic),
+	}
+	if len(tl.QueuedTurns) > 0 {
+		cp.QueuedTurns = make([]QueuedTurn, len(tl.QueuedTurns))
+		for i, q := range tl.QueuedTurns {
+			qCopy := q
+			qCopy.Attachments = slices.Clone(q.Attachments)
+			cp.QueuedTurns[i] = qCopy
+		}
 	}
 	for i, m := range tl.Messages {
 		mCopy := m

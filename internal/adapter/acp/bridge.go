@@ -523,7 +523,14 @@ func (b *acpClientBridge) RequestPermission(
 
 	case protocol.AccessAutoEdit:
 		if kind == acp.ToolKindEdit || kind == acp.ToolKindDelete || kind == acp.ToolKindMove {
-			allInside := true
+			candidateReq := protocol.ApprovalRequest{
+				Kind:      protocol.ApprovalFileEdit,
+				Command:   cmdStr,
+				Cwd:       nonEmpty(cmdCwd, cwd),
+				FilePath:  firstOrEmpty(allPaths),
+				FilePaths: append([]string(nil), allPaths...),
+			}
+			allInside := len(allPaths) > 0 && protocol.ClassifyApprovalBoundary(candidateReq, cwd) == protocol.BoundaryWorkspaceWrite
 			for _, p := range allPaths {
 				if !isWithinWorktree(cwd, p) {
 					allInside = false
@@ -564,6 +571,7 @@ func (b *acpClientBridge) RequestPermission(
 		Command:    cmdStr,
 		Cwd:        nonEmpty(cmdCwd, cwd),
 		FilePath:   firstOrEmpty(allPaths),
+		FilePaths:  append([]string(nil), allPaths...),
 		Patch:      firstDiffPatch(cwd, diffs),
 		ReasonCode: nonEmpty(reason, title),
 		Options:    mapApprovalOptions(params.Options),
@@ -861,9 +869,22 @@ func inspectRawToolInput(raw json.RawMessage) (command, cwd string, paths []stri
 			break
 		}
 	}
-	for _, k := range []string{"path", "file_path", "filePath", "file"} {
+	for _, k := range []string{
+		"path", "file_path", "filePath", "file",
+		"old_path", "new_path", "oldPath", "newPath",
+		"from", "to", "source", "destination", "target",
+	} {
 		if v, ok := obj[k].(string); ok && strings.TrimSpace(v) != "" {
 			paths = append(paths, strings.TrimSpace(v))
+		}
+	}
+	for _, k := range []string{"paths", "files", "file_paths", "filePaths"} {
+		if arr, ok := obj[k].([]any); ok {
+			for _, item := range arr {
+				if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+					paths = append(paths, strings.TrimSpace(s))
+				}
+			}
 		}
 	}
 	return command, cwd, paths, reason

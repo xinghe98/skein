@@ -119,6 +119,14 @@ const (
 
 	ActionComposerSubmit  = "composer.submit"
 	ActionComposerNewline = "composer.newline"
+	ActionComposerQueue   = "composer.queue"
+	ActionComposerSteer   = "composer.steer"
+	ActionTurnStop        = "turn.stop"
+
+	ActionSidebarViewAttention = "sidebar.view_attention"
+	ActionSidebarViewProjects  = "sidebar.view_projects"
+	ActionSidebarCycleView     = "sidebar.cycle_view"
+	ActionJumpNextNeedsYou     = "nav.next_needs_you"
 
 	ActionApprovalOnce    = "approval.approve_once"
 	ActionApprovalSession = "approval.approve_session"
@@ -128,6 +136,7 @@ const (
 	ActionDiffSendAllNotes = "diff.annotations_send_all"
 	ActionDiffApplyHunk    = "diff.hunk_apply"
 	ActionDiffRevertHunk   = "diff.hunk_revert"
+	ActionDiffToggleOrder  = "diff.toggle_order"
 
 	ActionPTYLeave = "pty.leave"
 
@@ -138,5 +147,10 @@ const (
 	ActionToggleIME           = "composer.toggle_ime"
 	ActionFlashStart          = "nav.flash"
 	ActionTimelineToggleFold  = "timeline.toggle_fold"
+	ActionTimelineToggleTools = "timeline.toggle_tools"
 	ActionToggleCommitPopover = "worktree.toggle_commit_popover"
+	ActionSessionHandoff      = "session.handoff"
+	ActionPlanEditToggle      = "plan.toggle_edit"
+	ActionToggleInsetCards    = "ui.toggle_inset_cards"
+	ActionToggleSound         = "ui.toggle_sound"
 )

@@ -3,12 +3,15 @@ package store_test
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"path/filepath"
 	"testing"
 	"time"
+
+	_ "modernc.org/sqlite"
 
 	"github.com/xinghe98/skein/internal/store"
 	"github.com/xinghe98/skein/pkg/protocol"
@@ -443,5 +446,470 @@ func TestDeleteSessionRemovesRowEventsAndMemories(t *testing.T) {
 	projMems, err := st.ListMemories(ctx, proj.ID, "project")
 	if err != nil || len(projMems) != 1 {
 		t.Fatalf("expected project memory intact, got %+v (err=%v)", projMems, err)
+	}
+}
+
+func TestMigrationV2FromV1AndSessionSourceContextPersistence(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "upgrade-v1-to-v2.db")
+
+	// Seed a v1-only SQLite database (no source_context_json column yet) with an existing session.
+	rawDB, err := sql.Open("sqlite", dbPath+"?_foreign_keys=on")
+	if err != nil {
+		t.Fatalf("open raw v1 sqlite: %v", err)
+	}
+	v1Schema := `
+CREATE TABLE schema_migrations (
+	version       INTEGER PRIMARY KEY,
+	applied_at_ms INTEGER NOT NULL
+);
+CREATE TABLE projects (
+	id             TEXT PRIMARY KEY,
+	host_id        TEXT NOT NULL,
+	name           TEXT NOT NULL,
+	root_path      TEXT NOT NULL UNIQUE,
+	default_branch TEXT NOT NULL DEFAULT 'main',
+	created_at_ms  INTEGER NOT NULL,
+	updated_at_ms  INTEGER NOT NULL
+);
+CREATE TABLE worktrees (
+	id            TEXT PRIMARY KEY,
+	project_id    TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+	name          TEXT NOT NULL,
+	path          TEXT NOT NULL UNIQUE,
+	branch        TEXT NOT NULL,
+	base_branch   TEXT NOT NULL DEFAULT '',
+	head_commit   TEXT NOT NULL DEFAULT '',
+	additions     INTEGER NOT NULL DEFAULT 0,
+	deletions     INTEGER NOT NULL DEFAULT 0,
+	changed_files INTEGER NOT NULL DEFAULT 0,
+	is_main       INTEGER NOT NULL DEFAULT 0,
+	dirty         INTEGER NOT NULL DEFAULT 0,
+	updated_at_ms INTEGER NOT NULL
+);
+CREATE TABLE sessions (
+	id                    TEXT PRIMARY KEY,
+	project_id            TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+	worktree_id           TEXT NOT NULL,
+	host_id               TEXT NOT NULL,
+	parent_session_id     TEXT NOT NULL DEFAULT '',
+	title                 TEXT NOT NULL,
+	harness               TEXT NOT NULL,
+	model                 TEXT NOT NULL DEFAULT '',
+	access_mode           TEXT NOT NULL DEFAULT 'ask',
+	status                TEXT NOT NULL DEFAULT 'idle',
+	capabilities_json     TEXT NOT NULL DEFAULT '{}',
+	resume_token          TEXT NOT NULL DEFAULT '',
+	last_seq              INTEGER NOT NULL DEFAULT 0,
+	session_seq           INTEGER NOT NULL DEFAULT 0,
+	unread_approvals      INTEGER NOT NULL DEFAULT 0,
+	additions             INTEGER NOT NULL DEFAULT 0,
+	deletions             INTEGER NOT NULL DEFAULT 0,
+	summary               TEXT NOT NULL DEFAULT '',
+	active_tool           TEXT NOT NULL DEFAULT '',
+	pending_approval_json TEXT NOT NULL DEFAULT '',
+	archived              INTEGER NOT NULL DEFAULT 0,
+	created_at_ms         INTEGER NOT NULL,
+	updated_at_ms         INTEGER NOT NULL
+);
+CREATE TABLE session_events (
+	seq           INTEGER PRIMARY KEY AUTOINCREMENT,
+	session_id    TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+	session_seq   INTEGER NOT NULL,
+	turn_id       TEXT NOT NULL DEFAULT '',
+	event_type    TEXT NOT NULL,
+	payload_json  TEXT NOT NULL,
+	created_at_ms INTEGER NOT NULL,
+	UNIQUE(session_id, session_seq)
+);
+CREATE TABLE session_memories (
+	id            TEXT PRIMARY KEY,
+	project_id    TEXT NOT NULL,
+	session_id    TEXT NOT NULL DEFAULT '',
+	scope         TEXT NOT NULL,
+	mem_key       TEXT NOT NULL,
+	content       TEXT NOT NULL,
+	tags_json     TEXT NOT NULL DEFAULT '[]',
+	updated_at_ms INTEGER NOT NULL,
+	UNIQUE(project_id, session_id, scope, mem_key)
+);
+CREATE TABLE paired_clients (
+	id               TEXT PRIMARY KEY,
+	client_name      TEXT NOT NULL,
+	client_platform  TEXT NOT NULL,
+	token_sha256_hex TEXT NOT NULL UNIQUE,
+	issued_at_ms     INTEGER NOT NULL,
+	last_seen_at_ms  INTEGER NOT NULL,
+	revoked          INTEGER NOT NULL DEFAULT 0
+);
+INSERT INTO schema_migrations (version, applied_at_ms) VALUES (1, 1700000000000);
+INSERT INTO projects (id, host_id, name, root_path, default_branch, created_at_ms, updated_at_ms)
+VALUES ('proj_mig', 'local', 'skein', '/repo/skein', 'main', 1700000000000, 1700000000000);
+INSERT INTO worktrees (id, project_id, name, path, branch, head_commit, is_main, updated_at_ms)
+VALUES ('wt_mig', 'proj_mig', 'main', '/repo/skein', 'main', 'aaa1111', 1, 1700000000000);
+INSERT INTO sessions (id, project_id, worktree_id, host_id, title, harness, created_at_ms, updated_at_ms)
+VALUES ('sess_legacy', 'proj_mig', 'wt_mig', 'local', 'Legacy V1 Session', 'codex', 1700000000000, 1700000000000);
+`
+	if _, err := rawDB.ExecContext(ctx, v1Schema); err != nil {
+		_ = rawDB.Close()
+		t.Fatalf("seed v1 schema: %v", err)
+	}
+	if err := rawDB.Close(); err != nil {
+		t.Fatalf("close raw v1 db: %v", err)
+	}
+
+	// Open with Store -> automatically applies idempotent v2 migration.
+	st, err := store.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("store.Open v1->v2 migration failed: %v", err)
+	}
+
+	legacy, err := st.GetSession(ctx, "sess_legacy")
+	if err != nil {
+		_ = st.Close()
+		t.Fatalf("GetSession legacy: %v", err)
+	}
+	if legacy.SourceContext != nil {
+		_ = st.Close()
+		t.Fatalf("expected nil SourceContext for pre-v2 session, got %+v", legacy.SourceContext)
+	}
+
+	capturedAt := time.Now().UTC().Truncate(time.Millisecond)
+	sessWithCtx := protocol.Session{
+		ID:         "sess_v2",
+		ProjectID:  "proj_mig",
+		WorktreeID: "wt_mig",
+		HostID:     "local",
+		Title:      "Captured Context Session",
+		Harness:    protocol.HarnessOpenCode,
+		AccessMode: protocol.AccessAsk,
+		SourceContext: &protocol.SessionSourceContext{
+			RepoRoot:     "/repo/skein",
+			WorktreePath: "/repo/skein",
+			Branch:       "feat/original-branch",
+			HeadSHA:      "1111aaaa",
+			CapturedAt:   capturedAt,
+		},
+	}
+	if err := st.CreateSession(ctx, sessWithCtx); err != nil {
+		_ = st.Close()
+		t.Fatalf("CreateSession v2: %v", err)
+	}
+
+	// Simulate live checkout switching branches on the shared worktree row.
+	if err := st.UpsertWorktree(ctx, protocol.WorktreeInfo{
+		ID:         "wt_mig",
+		ProjectID:  "proj_mig",
+		Name:       "main",
+		Path:       "/repo/skein",
+		Branch:     "feat/switched-live",
+		HeadCommit: "9999ffff",
+		IsMain:     true,
+	}); err != nil {
+		_ = st.Close()
+		t.Fatalf("UpsertWorktree switched branch: %v", err)
+	}
+
+	// Verify GetSession and ListSessions preserve the captured historical branch decoupled from live checkout.
+	got, err := st.GetSession(ctx, "sess_v2")
+	if err != nil {
+		_ = st.Close()
+		t.Fatalf("GetSession v2: %v", err)
+	}
+	if got.SourceContext == nil ||
+		got.SourceContext.RepoRoot != "/repo/skein" ||
+		got.SourceContext.WorktreePath != "/repo/skein" ||
+		got.SourceContext.Branch != "feat/original-branch" ||
+		got.SourceContext.HeadSHA != "1111aaaa" ||
+		!got.SourceContext.CapturedAt.Equal(capturedAt) {
+		_ = st.Close()
+		t.Fatalf("GetSession SourceContext mismatch: %+v", got.SourceContext)
+	}
+
+	listed, err := st.ListSessions(ctx, "proj_mig", false)
+	if err != nil {
+		_ = st.Close()
+		t.Fatalf("ListSessions: %v", err)
+	}
+	foundV2 := false
+	for _, s := range listed {
+		if s.ID == "sess_v2" {
+			foundV2 = true
+			if s.SourceContext == nil || s.SourceContext.Branch != "feat/original-branch" {
+				_ = st.Close()
+				t.Fatalf("ListSessions SourceContext mismatch: %+v", s.SourceContext)
+			}
+		}
+	}
+	if !foundV2 {
+		_ = st.Close()
+		t.Fatalf("expected sess_v2 in ListSessions")
+	}
+
+	// UpdateSession persists updated SourceContext.
+	got.Title = "Renamed V2 Session"
+	got.SourceContext.HeadSHA = "2222bbbb"
+	if err := st.UpdateSession(ctx, got); err != nil {
+		_ = st.Close()
+		t.Fatalf("UpdateSession: %v", err)
+	}
+	gotAfterUpdate, err := st.GetSession(ctx, "sess_v2")
+	if err != nil {
+		_ = st.Close()
+		t.Fatalf("GetSession after UpdateSession: %v", err)
+	}
+	if gotAfterUpdate.SourceContext == nil || gotAfterUpdate.SourceContext.HeadSHA != "2222bbbb" {
+		_ = st.Close()
+		t.Fatalf("UpdateSession did not persist SourceContext: %+v", gotAfterUpdate.SourceContext)
+	}
+
+	// Re-open to verify migration v3 is idempotent on already-migrated database.
+	if err := st.Close(); err != nil {
+		t.Fatalf("Close store: %v", err)
+	}
+	reopened, err := store.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("re-open migrated v3 store failed: %v", err)
+	}
+	defer func() { _ = reopened.Close() }()
+
+	gotReopened, err := reopened.GetSession(ctx, "sess_v2")
+	if err != nil || gotReopened.SourceContext == nil || gotReopened.SourceContext.Branch != "feat/original-branch" {
+		t.Fatalf("reopened GetSession mismatch: sess=%+v err=%v", gotReopened, err)
+	}
+
+	// Verify schema_migrations recorded versions [1, 3] (ordered by filename, leaving v2 free for lineage index).
+	versions := readAppliedSchemaVersions(t, ctx, dbPath)
+	if len(versions) != 2 || versions[0] != 1 || versions[1] != 3 {
+		t.Fatalf("schema_migrations versions = %v, want [1 3]", versions)
+	}
+}
+
+func readAppliedSchemaVersions(t *testing.T, ctx context.Context, dbPath string) []int {
+	t.Helper()
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open sqlite to inspect schema_migrations: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	rows, err := db.QueryContext(ctx, "SELECT version FROM schema_migrations ORDER BY version ASC")
+	if err != nil {
+		t.Fatalf("query schema_migrations: %v", err)
+	}
+	defer rows.Close()
+	var out []int
+	for rows.Next() {
+		var v int
+		if err := rows.Scan(&v); err != nil {
+			t.Fatalf("scan schema_migrations version: %v", err)
+		}
+		out = append(out, v)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate schema_migrations: %v", err)
+	}
+	return out
+}
+
+func TestStoreMigrateAfterForkV2LineageIndex(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "fork-v2-first.db")
+
+	// Simulate an existing DB where feat/native-fork-session merged first and already applied
+	// version 1 (001_init.sql) and version 2 (002_lineage_index.sql), WITHOUT source_context_json.
+	rawDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open raw fork-v2 db: %v", err)
+	}
+	forkV2Schema := `
+CREATE TABLE schema_migrations (
+	version       INTEGER PRIMARY KEY,
+	applied_at_ms INTEGER NOT NULL
+);
+CREATE TABLE projects (
+	id             TEXT PRIMARY KEY,
+	host_id        TEXT NOT NULL,
+	name           TEXT NOT NULL,
+	root_path      TEXT NOT NULL UNIQUE,
+	default_branch TEXT NOT NULL DEFAULT 'main',
+	created_at_ms  INTEGER NOT NULL,
+	updated_at_ms  INTEGER NOT NULL
+);
+CREATE TABLE worktrees (
+	id            TEXT PRIMARY KEY,
+	project_id    TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+	name          TEXT NOT NULL,
+	path          TEXT NOT NULL UNIQUE,
+	branch        TEXT NOT NULL,
+	base_branch   TEXT NOT NULL DEFAULT '',
+	head_commit   TEXT NOT NULL DEFAULT '',
+	additions     INTEGER NOT NULL DEFAULT 0,
+	deletions     INTEGER NOT NULL DEFAULT 0,
+	changed_files INTEGER NOT NULL DEFAULT 0,
+	is_main       INTEGER NOT NULL DEFAULT 0,
+	dirty         INTEGER NOT NULL DEFAULT 0,
+	updated_at_ms INTEGER NOT NULL
+);
+CREATE TABLE sessions (
+	id                    TEXT PRIMARY KEY,
+	project_id            TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+	worktree_id           TEXT NOT NULL,
+	host_id               TEXT NOT NULL,
+	parent_session_id     TEXT NOT NULL DEFAULT '',
+	title                 TEXT NOT NULL,
+	harness               TEXT NOT NULL,
+	model                 TEXT NOT NULL DEFAULT '',
+	access_mode           TEXT NOT NULL DEFAULT 'ask',
+	status                TEXT NOT NULL DEFAULT 'idle',
+	capabilities_json     TEXT NOT NULL DEFAULT '{}',
+	resume_token          TEXT NOT NULL DEFAULT '',
+	last_seq              INTEGER NOT NULL DEFAULT 0,
+	session_seq           INTEGER NOT NULL DEFAULT 0,
+	unread_approvals      INTEGER NOT NULL DEFAULT 0,
+	additions             INTEGER NOT NULL DEFAULT 0,
+	deletions             INTEGER NOT NULL DEFAULT 0,
+	summary               TEXT NOT NULL DEFAULT '',
+	active_tool           TEXT NOT NULL DEFAULT '',
+	pending_approval_json TEXT NOT NULL DEFAULT '',
+	archived              INTEGER NOT NULL DEFAULT 0,
+	created_at_ms         INTEGER NOT NULL,
+	updated_at_ms         INTEGER NOT NULL
+);
+CREATE INDEX idx_sessions_parent_lineage ON sessions(parent_session_id);
+CREATE TABLE session_events (
+	seq           INTEGER PRIMARY KEY AUTOINCREMENT,
+	session_id    TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+	session_seq   INTEGER NOT NULL,
+	turn_id       TEXT NOT NULL DEFAULT '',
+	event_type    TEXT NOT NULL,
+	payload_json  TEXT NOT NULL,
+	created_at_ms INTEGER NOT NULL,
+	UNIQUE(session_id, session_seq)
+);
+CREATE TABLE session_memories (
+	id            TEXT PRIMARY KEY,
+	project_id    TEXT NOT NULL,
+	session_id    TEXT NOT NULL DEFAULT '',
+	scope         TEXT NOT NULL,
+	mem_key       TEXT NOT NULL,
+	content       TEXT NOT NULL,
+	tags_json     TEXT NOT NULL DEFAULT '[]',
+	updated_at_ms INTEGER NOT NULL,
+	UNIQUE(project_id, session_id, scope, mem_key)
+);
+CREATE TABLE paired_clients (
+	id               TEXT PRIMARY KEY,
+	client_name      TEXT NOT NULL,
+	client_platform  TEXT NOT NULL,
+	token_sha256_hex TEXT NOT NULL UNIQUE,
+	issued_at_ms     INTEGER NOT NULL,
+	last_seen_at_ms  INTEGER NOT NULL,
+	revoked          INTEGER NOT NULL DEFAULT 0
+);
+INSERT INTO schema_migrations (version, applied_at_ms) VALUES (1, 1700000000000);
+INSERT INTO schema_migrations (version, applied_at_ms) VALUES (2, 1700000001000);
+INSERT INTO projects (id, host_id, name, root_path, default_branch, created_at_ms, updated_at_ms)
+VALUES ('proj_fork', 'local', 'skein', '/repo/skein', 'main', 1700000000000, 1700000000000);
+INSERT INTO worktrees (id, project_id, name, path, branch, head_commit, is_main, updated_at_ms)
+VALUES ('wt_fork', 'proj_fork', 'main', '/repo/skein', 'main', 'aaa1111', 1, 1700000000000);
+INSERT INTO sessions (id, project_id, worktree_id, host_id, parent_session_id, title, harness, created_at_ms, updated_at_ms)
+VALUES ('sess_forked', 'proj_fork', 'wt_fork', 'local', 'sess_root', 'Existing Forked Session', 'codex', 1700000000000, 1700000000000);
+`
+	if _, err := rawDB.ExecContext(ctx, forkV2Schema); err != nil {
+		_ = rawDB.Close()
+		t.Fatalf("seed fork-v2 schema: %v", err)
+	}
+	if err := rawDB.Close(); err != nil {
+		t.Fatalf("close raw fork-v2 db: %v", err)
+	}
+
+	// Opening the DB MUST still apply 003_source_context.sql even though version 2 is already recorded.
+	st, err := store.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("store.Open on fork-v2 db failed: %v", err)
+	}
+
+	existing, err := st.GetSession(ctx, "sess_forked")
+	if err != nil {
+		_ = st.Close()
+		t.Fatalf("GetSession existing forked session: %v", err)
+	}
+	if existing.ParentSessionID != "sess_root" || existing.SourceContext != nil {
+		_ = st.Close()
+		t.Fatalf("unexpected existing session after v3 migration: %+v", existing)
+	}
+
+	capturedAt := time.Now().UTC().Truncate(time.Millisecond)
+	if err := st.CreateSession(ctx, protocol.Session{
+		ID:         "sess_after_v3",
+		ProjectID:  "proj_fork",
+		WorktreeID: "wt_fork",
+		HostID:     "local",
+		Title:      "Post V3 Session",
+		Harness:    protocol.HarnessCodex,
+		AccessMode: protocol.AccessAsk,
+		SourceContext: &protocol.SessionSourceContext{
+			RepoRoot:     "/repo/skein",
+			WorktreePath: "/repo/skein",
+			Branch:       "feat/post-fork-merge",
+			HeadSHA:      "3333cccc",
+			CapturedAt:   capturedAt,
+		},
+	}); err != nil {
+		_ = st.Close()
+		t.Fatalf("CreateSession after v3 migration failed: %v", err)
+	}
+	got, err := st.GetSession(ctx, "sess_after_v3")
+	if err != nil || got.SourceContext == nil || got.SourceContext.Branch != "feat/post-fork-merge" {
+		_ = st.Close()
+		t.Fatalf("GetSession after v3 migration mismatch: sess=%+v err=%v", got, err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("Close store: %v", err)
+	}
+
+	versions := readAppliedSchemaVersions(t, ctx, dbPath)
+	if len(versions) != 3 || versions[0] != 1 || versions[1] != 2 || versions[2] != 3 {
+		t.Fatalf("schema_migrations versions = %v, want [1 2 3]", versions)
+	}
+}
+
+func TestStoreMigrateIdempotentWhenColumnAlreadyPresent(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "already-has-column.db")
+
+	// Simulate an existing dev DB that already had source_context_json added under version 2
+	// before the migration was renumbered to 003_source_context.sql.
+	stInit, err := store.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("initial store.Open: %v", err)
+	}
+	if err := stInit.Close(); err != nil {
+		t.Fatalf("close initial store: %v", err)
+	}
+
+	rawDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open raw db: %v", err)
+	}
+	if _, err := rawDB.ExecContext(ctx, "DELETE FROM schema_migrations WHERE version = 3; INSERT OR IGNORE INTO schema_migrations (version, applied_at_ms) VALUES (2, 1700000001000);"); err != nil {
+		_ = rawDB.Close()
+		t.Fatalf("rewrite schema_migrations: %v", err)
+	}
+	if err := rawDB.Close(); err != nil {
+		t.Fatalf("close raw db: %v", err)
+	}
+
+	reopened, err := store.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("store.Open when source_context_json already exists failed: %v", err)
+	}
+	if err := reopened.Close(); err != nil {
+		t.Fatalf("close reopened store: %v", err)
+	}
+
+	versions := readAppliedSchemaVersions(t, ctx, dbPath)
+	if len(versions) != 3 || versions[0] != 1 || versions[1] != 2 || versions[2] != 3 {
+		t.Fatalf("schema_migrations versions = %v, want [1 2 3]", versions)
 	}
 }

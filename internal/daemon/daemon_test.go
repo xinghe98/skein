@@ -2466,3 +2466,856 @@ func assertApprovalResolvedDecisionCount(
 		t.Fatalf("expected exactly %d %q event(s) for %q (turn=%q), got %d", wantCount, wantDecision, approvalID, turnID, count)
 	}
 }
+
+// -----------------------------------------------------------------------------
+// Slice A Tests: SourceContext, Boundary Approvals, Turn Queue, Handoff, Plan
+// -----------------------------------------------------------------------------
+
+type controlledDriver struct {
+	kind     protocol.HarnessKind
+	canSteer bool
+	blocking bool
+
+	mu      sync.Mutex
+	handles []*controlledHandle
+}
+
+func (d *controlledDriver) Kind() protocol.HarnessKind { return d.kind }
+
+func (d *controlledDriver) Probe(context.Context) (protocol.HarnessInfo, error) {
+	return protocol.HarnessInfo{
+		Kind:        d.kind,
+		DisplayName: "Controlled " + string(d.kind),
+		Available:   true,
+		Capabilities: protocol.Capabilities{
+			CanSteer:            d.canSteer,
+			CanFork:             true,
+			CanResume:           true,
+			SupportsApprovals:   true,
+			SupportsModelSwitch: true,
+			SupportsCancel:      true,
+		},
+	}, nil
+}
+
+func (d *controlledDriver) StartSession(_ context.Context, cfg adapter.SessionConfig) (adapter.SessionHandle, error) {
+	sessCtx, cancel := context.WithCancel(context.Background())
+	h := &controlledHandle{
+		kind:          d.kind,
+		cfg:           cfg,
+		canSteer:      d.canSteer,
+		blocking:      d.blocking,
+		sessCtx:       sessCtx,
+		cancel:        cancel,
+		turnStartedCh: make(chan string, 16),
+		releaseCh:     make(chan string, 16),
+		steeredCh:     make(chan string, 16),
+	}
+	d.mu.Lock()
+	d.handles = append(d.handles, h)
+	d.mu.Unlock()
+	return h, nil
+}
+
+func (d *controlledDriver) HandleForSession(sessionID string) *controlledHandle {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, h := range d.handles {
+		if h.cfg.SessionID == sessionID {
+			return h
+		}
+	}
+	return nil
+}
+
+type controlledHandle struct {
+	kind     protocol.HarnessKind
+	cfg      adapter.SessionConfig
+	canSteer bool
+	blocking bool
+
+	mu      sync.Mutex
+	prompts []string
+	steers  []string
+
+	turnStartedCh chan string
+	releaseCh     chan string
+	steeredCh     chan string
+
+	sessCtx context.Context
+	cancel  context.CancelFunc
+	wg      sync.WaitGroup
+}
+
+func (h *controlledHandle) Kind() protocol.HarnessKind { return h.kind }
+func (h *controlledHandle) Capabilities() protocol.Capabilities {
+	return protocol.Capabilities{
+		CanSteer:            h.canSteer,
+		CanFork:             true,
+		CanResume:           true,
+		SupportsApprovals:   true,
+		SupportsModelSwitch: true,
+		SupportsCancel:      true,
+	}
+}
+
+func (h *controlledHandle) StartTurn(_ context.Context, req adapter.TurnRequest) error {
+	h.mu.Lock()
+	h.prompts = append(h.prompts, req.Prompt)
+	h.mu.Unlock()
+
+	h.wg.Add(1)
+	go func() {
+		defer h.wg.Done()
+		select {
+		case h.turnStartedCh <- req.Prompt:
+		default:
+		}
+		stopReason := "end_turn"
+		if h.blocking {
+			select {
+			case reason := <-h.releaseCh:
+				if reason != "" {
+					stopReason = reason
+				}
+			case <-h.sessCtx.Done():
+				stopReason = "cancelled"
+			}
+		}
+		_ = h.cfg.Sink.Emit(h.sessCtx, protocol.EventMessageCompleted, req.TurnID, protocol.MessageCompletedPayload{
+			MessageID: "msg_" + req.TurnID,
+			Role:      protocol.RoleAssistant,
+			Content:   "handled: " + req.Prompt,
+		})
+		_ = h.cfg.Sink.Emit(h.sessCtx, protocol.EventTurnCompleted, req.TurnID, protocol.TurnCompletedPayload{
+			TurnID:     req.TurnID,
+			StopReason: stopReason,
+		})
+	}()
+	return nil
+}
+
+func (h *controlledHandle) SteerTurn(_ context.Context, req adapter.SteerRequest) error {
+	h.mu.Lock()
+	h.steers = append(h.steers, req.Instruction)
+	h.mu.Unlock()
+	select {
+	case h.steeredCh <- req.Instruction:
+	default:
+	}
+	return nil
+}
+
+func (h *controlledHandle) CancelTurn(_ context.Context, _ string) error          { return nil }
+func (h *controlledHandle) SetModel(_ context.Context, _ string) error            { return nil }
+func (h *controlledHandle) SetAccessMode(_ context.Context, _ protocol.AccessMode) error { return nil }
+func (h *controlledHandle) Close() error {
+	h.cancel()
+	h.wg.Wait()
+	return nil
+}
+
+func (h *controlledHandle) Prompts() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.prompts)
+}
+
+func TestDaemonSourceContextDecoupledFromLiveCheckout(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	drv := newMockDriver(protocol.HarnessCodex, false)
+	srv, _ := startTestServer(t, daemon.Config{
+		Drivers: []adapter.Driver{drv},
+	})
+	cli := dialLocalRPC(t, ctx, srv, srv.LocalToken())
+	repo := initGitRepo(t)
+	mainHead := runGitCmd(t, repo, "rev-parse", "HEAD")
+
+	var openRes daemon.ProjectOpenResult
+	if err := cli.Call(ctx, protocol.MethodProjectOpen, daemon.ProjectOpenParams{Path: repo}, &openRes); err != nil {
+		t.Fatalf("project.open: %v", err)
+	}
+
+	var sess protocol.Session
+	if err := cli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID: openRes.ID,
+		Title:     "Main Branch Conversation",
+		Harness:   protocol.HarnessCodex,
+	}, &sess); err != nil {
+		t.Fatalf("session.create: %v", err)
+	}
+	if sess.SourceContext == nil {
+		t.Fatalf("expected SourceContext captured on session.create")
+	}
+	if sess.SourceContext.Branch != "main" || sess.SourceContext.HeadSHA != mainHead || sess.SourceContext.CapturedAt.IsZero() {
+		t.Fatalf("unexpected initial SourceContext: %+v (want branch=main head=%s)", sess.SourceContext, mainHead)
+	}
+
+	// Switch branch in the live checkout and commit on the new branch, then refresh worktrees.
+	runGitCmd(t, repo, "checkout", "-b", "feat/switched-checkout")
+	if err := os.WriteFile(filepath.Join(repo, "switched.txt"), []byte("new branch\n"), 0o644); err != nil {
+		t.Fatalf("write switched.txt: %v", err)
+	}
+	runGitCmd(t, repo, "add", "switched.txt")
+	runGitCmd(t, repo, "commit", "-m", "feat: switched checkout commit")
+
+	var wts []protocol.WorktreeInfo
+	if err := cli.Call(ctx, protocol.MethodWorktreeList, daemon.ProjectIDParams{ProjectID: openRes.ID}, &wts); err != nil {
+		t.Fatalf("worktree.list: %v", err)
+	}
+	if len(wts) == 0 || wts[0].Branch != "feat/switched-checkout" {
+		t.Fatalf("expected live worktree to reflect switched branch, got %+v", wts)
+	}
+
+	// Historical session SourceContext MUST still show the original branch & head SHA.
+	var reloaded protocol.Session
+	if err := cli.Call(ctx, protocol.MethodSessionGet, daemon.SessionIDParams{SessionID: sess.ID}, &reloaded); err != nil {
+		t.Fatalf("session.get: %v", err)
+	}
+	if reloaded.SourceContext == nil ||
+		reloaded.SourceContext.Branch != "main" ||
+		reloaded.SourceContext.HeadSHA != mainHead {
+		t.Fatalf("expected historical SourceContext unchanged after branch switch, got %+v", reloaded.SourceContext)
+	}
+}
+
+func TestDaemonBoundaryApprovalAutoApproveAndInboxEscalation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	drv := newMockDriver(protocol.HarnessCodex, false)
+	srv, _ := startTestServer(t, daemon.Config{
+		Drivers: []adapter.Driver{drv},
+	})
+	cli := dialLocalRPC(t, ctx, srv, srv.LocalToken())
+	repo := initGitRepo(t)
+
+	var openRes daemon.ProjectOpenResult
+	if err := cli.Call(ctx, protocol.MethodProjectOpen, daemon.ProjectOpenParams{Path: repo}, &openRes); err != nil {
+		t.Fatalf("project.open: %v", err)
+	}
+
+	var sessAsk protocol.Session
+	if err := cli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID:  openRes.ID,
+		Title:      "Boundary Test Ask",
+		Harness:    protocol.HarnessCodex,
+		AccessMode: protocol.AccessAsk,
+	}, &sessAsk); err != nil {
+		t.Fatalf("session.create ask: %v", err)
+	}
+
+	q := srv.Orchestrator().Approvals()
+
+	// 1. Default policy (AutoApproveWorkspaceWrites=false) + AccessAsk: workspace write blocks & escalates to inbox.
+	askDone := make(chan protocol.ApprovalResolution, 1)
+	go func() {
+		res, err := q.RequestApproval(ctx, protocol.ApprovalRequest{
+			ApprovalID: "apr_ws_ask",
+			SessionID:  sessAsk.ID,
+			TurnID:     "turn_b1",
+			Kind:       protocol.ApprovalFileEdit,
+			FilePath:   filepath.Join(repo, "README.md"),
+		})
+		if err == nil {
+			askDone <- res
+		}
+	}()
+
+	waitForApprovalRequestedPersisted(t, ctx, srv.Store(), q, sessAsk.ID, "apr_ws_ask")
+	var pending []protocol.ApprovalRequest
+	if err := cli.Call(ctx, protocol.MethodApprovalList, daemon.ApprovalListParams{SessionID: sessAsk.ID}, &pending); err != nil {
+		t.Fatalf("approval.list: %v", err)
+	}
+	if len(pending) != 1 || pending[0].Boundary != protocol.BoundaryWorkspaceWrite || pending[0].AutoApproved {
+		t.Fatalf("expected pending BoundaryWorkspaceWrite approval, got %+v", pending)
+	}
+	if err := cli.Call(ctx, protocol.MethodApprovalRespond, protocol.RespondApprovalParams{
+		ApprovalID: "apr_ws_ask",
+		SessionID:  sessAsk.ID,
+		Decision:   protocol.DecisionApproveOnce,
+	}, nil); err != nil {
+		t.Fatalf("approval.respond: %v", err)
+	}
+	select {
+	case res := <-askDone:
+		if res.Decision != protocol.DecisionApproveOnce {
+			t.Fatalf("unexpected ask resolution: %+v", res)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for manual approval")
+	}
+
+	// 2. Enable AutoApproveWorkspaceWrites policy -> workspace write auto-approves immediately with audit trail.
+	q.SetBoundaryPolicy(daemon.ApprovalBoundaryPolicy{AutoApproveWorkspaceWrites: true})
+	autoRes, err := q.RequestApproval(ctx, protocol.ApprovalRequest{
+		ApprovalID: "apr_ws_auto",
+		SessionID:  sessAsk.ID,
+		TurnID:     "turn_b2",
+		Kind:       protocol.ApprovalFileEdit,
+		FilePath:   filepath.Join(repo, "README.md"),
+	})
+	if err != nil {
+		t.Fatalf("RequestApproval auto workspace write: %v", err)
+	}
+	if autoRes.Decision != protocol.DecisionApproveOnce || autoRes.Note != "auto_approved:workspace_write" {
+		t.Fatalf("unexpected auto-approve resolution: %+v", autoRes)
+	}
+	if gotPending := q.ListPending(sessAsk.ID); len(gotPending) != 0 {
+		t.Fatalf("expected 0 pending approvals after auto-approve, got %+v", gotPending)
+	}
+
+	// Verify audit trail persisted EventApprovalRequested(AutoApproved=true) + EventApprovalResolved.
+	rep, err := srv.Store().ReplayEvents(ctx, protocol.ReplayEventsParams{SessionID: sessAsk.ID, Limit: 100})
+	if err != nil {
+		t.Fatalf("ReplayEvents: %v", err)
+	}
+	var sawAutoReq, sawAutoRes bool
+	for _, ev := range rep.Events {
+		if ev.TurnID != "turn_b2" {
+			continue
+		}
+		if ev.Type == protocol.EventApprovalRequested {
+			var r protocol.ApprovalRequest
+			if json.Unmarshal(ev.Payload, &r) == nil && r.ApprovalID == "apr_ws_auto" && r.Boundary == protocol.BoundaryWorkspaceWrite && r.AutoApproved {
+				sawAutoReq = true
+			}
+		}
+		if ev.Type == protocol.EventApprovalResolved {
+			var r protocol.ApprovalResolution
+			if json.Unmarshal(ev.Payload, &r) == nil && r.ApprovalID == "apr_ws_auto" && r.Decision == protocol.DecisionApproveOnce && r.Note == "auto_approved:workspace_write" {
+				sawAutoRes = true
+			}
+		}
+	}
+	if !sawAutoReq || !sawAutoRes {
+		t.Fatalf("missing auto-approve audit trail: req=%v res=%v", sawAutoReq, sawAutoRes)
+	}
+
+	// 3. Even with AccessFullAuto + AutoApproveWorkspaceWrites=true, secrets / outside_workspace / network / destructive_git MUST escalate to Inbox!
+	if err := cli.Call(ctx, protocol.MethodSessionSetAccessMode, daemon.SessionSetAccessModeParams{
+		SessionID:  sessAsk.ID,
+		AccessMode: protocol.AccessFullAuto,
+	}, nil); err != nil {
+		t.Fatalf("session.set_access_mode full_auto: %v", err)
+	}
+
+	escalatingCases := []struct {
+		id       string
+		req      protocol.ApprovalRequest
+		wantBnd  protocol.ApprovalBoundary
+	}{
+		{
+			id: "apr_esc_secret",
+			req: protocol.ApprovalRequest{
+				ApprovalID: "apr_esc_secret",
+				SessionID:  sessAsk.ID,
+				TurnID:     "turn_b3",
+				Kind:       protocol.ApprovalFileEdit,
+				FilePath:   filepath.Join(repo, ".env"),
+			},
+			wantBnd: protocol.BoundarySecrets,
+		},
+		{
+			id: "apr_esc_outside",
+			req: protocol.ApprovalRequest{
+				ApprovalID: "apr_esc_outside",
+				SessionID:  sessAsk.ID,
+				TurnID:     "turn_b3",
+				Kind:       protocol.ApprovalFileEdit,
+				FilePath:   filepath.Join(filepath.Dir(repo), "outside-file.txt"),
+			},
+			wantBnd: protocol.BoundaryOutsideWorkspace,
+		},
+		{
+			id: "apr_esc_network",
+			req: protocol.ApprovalRequest{
+				ApprovalID: "apr_esc_network",
+				SessionID:  sessAsk.ID,
+				TurnID:     "turn_b3",
+				Kind:       protocol.ApprovalCommand,
+				Command:    "curl -s https://example.com",
+				Cwd:        repo,
+			},
+			wantBnd: protocol.BoundaryNetwork,
+		},
+		{
+			id: "apr_esc_git",
+			req: protocol.ApprovalRequest{
+				ApprovalID: "apr_esc_git",
+				SessionID:  sessAsk.ID,
+				TurnID:     "turn_b3",
+				Kind:       protocol.ApprovalCommand,
+				Command:    "git push --force origin main",
+				Cwd:        repo,
+			},
+			wantBnd: protocol.BoundaryDestructiveGit,
+		},
+		{
+			id: "apr_esc_multipath_outside",
+			req: protocol.ApprovalRequest{
+				ApprovalID: "apr_esc_multipath_outside",
+				SessionID:  sessAsk.ID,
+				TurnID:     "turn_b3",
+				Kind:       protocol.ApprovalFileEdit,
+				FilePath:   filepath.Join(repo, "README.md"),
+				FilePaths: []string{
+					filepath.Join(repo, "README.md"),
+					filepath.Join(filepath.Dir(repo), "escape-second.txt"),
+				},
+				Cwd: repo,
+			},
+			wantBnd: protocol.BoundaryOutsideWorkspace,
+		},
+		{
+			id: "apr_esc_multipath_secret",
+			req: protocol.ApprovalRequest{
+				ApprovalID: "apr_esc_multipath_secret",
+				SessionID:  sessAsk.ID,
+				TurnID:     "turn_b3",
+				Kind:       protocol.ApprovalFileEdit,
+				FilePath:   filepath.Join(repo, "README.md"),
+				FilePaths: []string{
+					filepath.Join(repo, "README.md"),
+					filepath.Join(repo, ".env"),
+				},
+				Cwd: repo,
+			},
+			wantBnd: protocol.BoundarySecrets,
+		},
+		{
+			id: "apr_esc_spoofed_boundary",
+			req: protocol.ApprovalRequest{
+				ApprovalID: "apr_esc_spoofed_boundary",
+				SessionID:  sessAsk.ID,
+				TurnID:     "turn_b3",
+				Kind:       protocol.ApprovalFileEdit,
+				Boundary:   protocol.BoundaryWorkspaceWrite,
+				FilePath:   filepath.Join(repo, "README.md"),
+				FilePaths: []string{
+					filepath.Join(repo, "README.md"),
+					filepath.Join(filepath.Dir(repo), "spoofed-outside.txt"),
+				},
+				Cwd: repo,
+			},
+			wantBnd: protocol.BoundaryOutsideWorkspace,
+		},
+		{
+			id: "apr_esc_empty_edit_paths",
+			req: protocol.ApprovalRequest{
+				ApprovalID: "apr_esc_empty_edit_paths",
+				SessionID:  sessAsk.ID,
+				TurnID:     "turn_b3",
+				Kind:       protocol.ApprovalFileEdit,
+				Cwd:        repo,
+			},
+			wantBnd: protocol.BoundaryCommand,
+		},
+	}
+
+	for _, ec := range escalatingCases {
+		doneCh := make(chan protocol.ApprovalResolution, 1)
+		go func(r protocol.ApprovalRequest) {
+			res, rErr := q.RequestApproval(ctx, r)
+			if rErr == nil {
+				doneCh <- res
+			}
+		}(ec.req)
+
+		waitForApprovalRequestedPersisted(t, ctx, srv.Store(), q, sessAsk.ID, ec.id)
+		list := q.ListPending(sessAsk.ID)
+		if len(list) != 1 || list[0].ApprovalID != ec.id || list[0].Boundary != ec.wantBnd || list[0].AutoApproved {
+			t.Fatalf("expected %s to escalate as %q, got %+v", ec.id, ec.wantBnd, list)
+		}
+		if _, err := q.Resolve(ctx, protocol.RespondApprovalParams{
+			ApprovalID: ec.id,
+			SessionID:  sessAsk.ID,
+			Decision:   protocol.DecisionDeny,
+		}); err != nil {
+			t.Fatalf("Resolve %s: %v", ec.id, err)
+		}
+		select {
+		case res := <-doneCh:
+			if res.Decision != protocol.DecisionDeny {
+				t.Fatalf("expected DecisionDeny for %s, got %+v", ec.id, res)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for escalated approval %s", ec.id)
+		}
+	}
+
+	// 4. With default policy (AutoApproveWorkspaceWrites=false), AccessAutoEdit also auto-approves
+	//    all-inside multi-path workspace writes using strictly DecisionApproveOnce.
+	q.SetBoundaryPolicy(daemon.ApprovalBoundaryPolicy{AutoApproveWorkspaceWrites: false})
+	if err := cli.Call(ctx, protocol.MethodSessionSetAccessMode, daemon.SessionSetAccessModeParams{
+		SessionID:  sessAsk.ID,
+		AccessMode: protocol.AccessAutoEdit,
+	}, nil); err != nil {
+		t.Fatalf("session.set_access_mode auto_edit: %v", err)
+	}
+	autoEditRes, err := q.RequestApproval(ctx, protocol.ApprovalRequest{
+		ApprovalID: "apr_ws_auto_edit_mode",
+		SessionID:  sessAsk.ID,
+		TurnID:     "turn_b4",
+		Kind:       protocol.ApprovalFileEdit,
+		FilePath:   filepath.Join(repo, "README.md"),
+		FilePaths: []string{
+			filepath.Join(repo, "README.md"),
+			filepath.Join(repo, "pkg", "ok.go"),
+		},
+	})
+	if err != nil || autoEditRes.Decision != protocol.DecisionApproveOnce {
+		t.Fatalf("expected AccessAutoEdit to auto-approve workspace write with DecisionApproveOnce, got res=%+v err=%v", autoEditRes, err)
+	}
+}
+
+func TestDaemonTurnQueueAutoDrainAndDequeue(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	drv := &controlledDriver{kind: protocol.HarnessCodex, canSteer: true, blocking: true}
+	srv, _ := startTestServer(t, daemon.Config{
+		Drivers: []adapter.Driver{drv},
+	})
+	cli := dialLocalRPC(t, ctx, srv, srv.LocalToken())
+	repo := initGitRepo(t)
+
+	var openRes daemon.ProjectOpenResult
+	if err := cli.Call(ctx, protocol.MethodProjectOpen, daemon.ProjectOpenParams{Path: repo}, &openRes); err != nil {
+		t.Fatalf("project.open: %v", err)
+	}
+	var sess protocol.Session
+	if err := cli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID: openRes.ID,
+		Title:     "Queue Test",
+		Harness:   protocol.HarnessCodex,
+	}, &sess); err != nil {
+		t.Fatalf("session.create: %v", err)
+	}
+	if err := cli.Call(ctx, protocol.MethodEventsSubscribe, protocol.SubscribeEventsParams{
+		SessionIDs: []string{sess.ID},
+	}, nil); err != nil {
+		t.Fatalf("events.subscribe: %v", err)
+	}
+
+	h := drv.HandleForSession(sess.ID)
+	if h == nil {
+		t.Fatal("expected controlledHandle for session")
+	}
+
+	// 1. QueueTurn on idle session starts immediately with Position == 0.
+	var qIdle protocol.QueueTurnResult
+	if err := cli.Call(ctx, protocol.MethodTurnQueue, protocol.QueueTurnParams{
+		SessionID: sess.ID,
+		Prompt:    "turn-1",
+	}, &qIdle); err != nil {
+		t.Fatalf("turn.queue idle: %v", err)
+	}
+	if qIdle.Position != 0 {
+		t.Fatalf("expected Position=0 on idle QueueTurn, got %+v", qIdle)
+	}
+	select {
+	case p := <-h.turnStartedCh:
+		if p != "turn-1" {
+			t.Fatalf("expected turn-1 started, got %q", p)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for turn-1 to start")
+	}
+
+	// 2. While turn-1 is running, enqueue q1, q2, q3.
+	var q1, q2, q3 protocol.QueueTurnResult
+	for i, tc := range []struct {
+		prompt string
+		out    *protocol.QueueTurnResult
+	}{
+		{"queued-1", &q1},
+		{"queued-2-remove", &q2},
+		{"queued-3", &q3},
+	} {
+		if err := cli.Call(ctx, protocol.MethodTurnQueue, protocol.QueueTurnParams{
+			SessionID: sess.ID,
+			Prompt:    tc.prompt,
+		}, tc.out); err != nil {
+			t.Fatalf("turn.queue[%d]: %v", i, err)
+		}
+		if tc.out.Position != i+1 || tc.out.QueueID == "" {
+			t.Fatalf("unexpected QueueTurnResult[%d]: %+v", i, tc.out)
+		}
+	}
+
+	// 3. Dequeue q2 before turn-1 finishes.
+	if err := cli.Call(ctx, protocol.MethodTurnDequeue, protocol.DequeueTurnParams{
+		SessionID: sess.ID,
+		QueueID:   q2.QueueID,
+	}, nil); err != nil {
+		t.Fatalf("turn.dequeue q2: %v", err)
+	}
+	cli.WaitForEvent(t, 3*time.Second, func(env protocol.EventEnvelope) bool {
+		if env.Type != protocol.EventTurnQueued {
+			return false
+		}
+		var p protocol.TurnQueuedPayload
+		return json.Unmarshal(env.Payload, &p) == nil && p.QueueID == q2.QueueID && p.Action == "dequeued"
+	})
+
+	// 4. Complete turn-1 -> q1 auto-dispatches.
+	h.releaseCh <- "end_turn"
+	select {
+	case p := <-h.turnStartedCh:
+		if p != "queued-1" {
+			t.Fatalf("expected queued-1 auto-dispatched next, got %q", p)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for queued-1 auto-dispatch")
+	}
+
+	// 5. Complete q1 -> q3 auto-dispatches (skipping dequeued q2).
+	h.releaseCh <- "end_turn"
+	select {
+	case p := <-h.turnStartedCh:
+		if p != "queued-3" {
+			t.Fatalf("expected queued-3 auto-dispatched next, got %q", p)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for queued-3 auto-dispatch")
+	}
+
+	// 6. Enqueue q4 while q3 is active, then finish q3 with stop_reason="cancelled" -> q4 must NOT auto-drain!
+	var q4 protocol.QueueTurnResult
+	if err := cli.Call(ctx, protocol.MethodTurnQueue, protocol.QueueTurnParams{
+		SessionID: sess.ID,
+		Prompt:    "queued-4-after-cancel",
+	}, &q4); err != nil {
+		t.Fatalf("turn.queue q4: %v", err)
+	}
+	h.releaseCh <- "cancelled"
+	cli.WaitForEvent(t, 3*time.Second, func(env protocol.EventEnvelope) bool {
+		if env.Type != protocol.EventTurnCompleted {
+			return false
+		}
+		var p protocol.TurnCompletedPayload
+		return json.Unmarshal(env.Payload, &p) == nil && p.StopReason == "cancelled"
+	})
+
+	select {
+	case unexpected := <-h.turnStartedCh:
+		t.Fatalf("expected cancelled turn NOT to auto-drain queue, but %q started", unexpected)
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	gotPrompts := h.Prompts()
+	wantPrompts := []string{"turn-1", "queued-1", "queued-3"}
+	if !slices.Equal(gotPrompts, wantPrompts) {
+		t.Fatalf("executed prompt order = %v, want %v", gotPrompts, wantPrompts)
+	}
+}
+
+func TestDaemonHandoffSessionAndUpdatePlan(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	drvSteer := &controlledDriver{kind: protocol.HarnessCodex, canSteer: true, blocking: false}
+	drvSteerBusy := &controlledDriver{kind: protocol.HarnessOMP, canSteer: true, blocking: true}
+	drvNoSteer := &controlledDriver{kind: protocol.HarnessOpenCode, canSteer: false, blocking: true}
+	srv, _ := startTestServer(t, daemon.Config{
+		Drivers: []adapter.Driver{drvSteer, drvSteerBusy, drvNoSteer},
+	})
+	cli := dialLocalRPC(t, ctx, srv, srv.LocalToken())
+	repo := initGitRepo(t)
+
+	var openRes daemon.ProjectOpenResult
+	if err := cli.Call(ctx, protocol.MethodProjectOpen, daemon.ProjectOpenParams{Path: repo}, &openRes); err != nil {
+		t.Fatalf("project.open: %v", err)
+	}
+
+	// 1. Create parent session and run goal-directed handoff with edited summary prompt.
+	var parent protocol.Session
+	if err := cli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID:  openRes.ID,
+		Title:      "Parent Investigation",
+		Harness:    protocol.HarnessCodex,
+		Model:      "gpt-5-codex",
+		AccessMode: protocol.AccessAutoEdit,
+	}, &parent); err != nil {
+		t.Fatalf("session.create parent: %v", err)
+	}
+
+	var handoffRes protocol.SessionHandoffResult
+	if err := cli.Call(ctx, protocol.MethodSessionHandoff, protocol.SessionHandoffParams{
+		SessionID:     parent.ID,
+		Goal:          "Implement SQLite v2 migration",
+		SummaryPrompt: "Carry forward only schema v2 decisions and write tests.",
+	}, &handoffRes); err != nil {
+		t.Fatalf("session.handoff: %v", err)
+	}
+	child := handoffRes.Session
+	if child.ID == "" || child.ParentSessionID != parent.ID ||
+		child.Title != "Implement SQLite v2 migration" ||
+		child.ProjectID != parent.ProjectID ||
+		child.WorktreeID != parent.WorktreeID ||
+		child.Model != parent.Model ||
+		child.AccessMode != parent.AccessMode ||
+		child.SourceContext == nil ||
+		handoffRes.TurnID == "" {
+		t.Fatalf("unexpected handoff result: %+v", handoffRes)
+	}
+
+	childHandle := drvSteer.HandleForSession(child.ID)
+	if childHandle == nil {
+		t.Fatal("expected child handle for handoff session")
+	}
+	select {
+	case p := <-childHandle.turnStartedCh:
+		if p != "Carry forward only schema v2 decisions and write tests." {
+			t.Fatalf("unexpected handoff summary prompt executed: %q", p)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for handoff initial turn")
+	}
+
+	// Wait for child's initial turn to complete so we can test idle plan.update.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		_, active, _ := srv.Orchestrator().SessionStateForTest(child.ID)
+		if !active {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	// 2. UpdatePlan with SendToAgent=false persists EventPlanUpdated without starting a turn.
+	if err := cli.Call(ctx, protocol.MethodEventsSubscribe, protocol.SubscribeEventsParams{
+		SessionIDs: []string{child.ID},
+	}, nil); err != nil {
+		t.Fatalf("events.subscribe: %v", err)
+	}
+	if err := cli.Call(ctx, protocol.MethodPlanUpdate, protocol.UpdatePlanParams{
+		SessionID: child.ID,
+		Steps: []protocol.PlanStep{
+			{Title: "Add schema migration", Status: "done"},
+			{Title: "Write unit tests", Status: "in_progress"},
+		},
+		SendToAgent: false,
+	}, nil); err != nil {
+		t.Fatalf("plan.update (no send): %v", err)
+	}
+	planEv := cli.WaitForEvent(t, 3*time.Second, func(env protocol.EventEnvelope) bool {
+		return env.Type == protocol.EventPlanUpdated && env.SessionID == child.ID
+	})
+	var planPayload protocol.PlanUpdatedPayload
+	if err := json.Unmarshal(planEv.Payload, &planPayload); err != nil {
+		t.Fatalf("unmarshal EventPlanUpdated: %v", err)
+	}
+	if len(planPayload.Steps) != 2 || planPayload.Steps[0].ID != "step_1" || planPayload.Steps[1].Status != "in_progress" {
+		t.Fatalf("unexpected persisted plan payload: %+v", planPayload)
+	}
+
+	// 3. UpdatePlan with SendToAgent=true on idle session starts a turn with the revised plan.
+	if err := cli.Call(ctx, protocol.MethodPlanUpdate, protocol.UpdatePlanParams{
+		SessionID: child.ID,
+		Steps: []protocol.PlanStep{
+			{ID: "s1", Title: "Add schema migration", Status: "done"},
+			{ID: "s2", Title: "Verify race detector", Status: "pending"},
+		},
+		SendToAgent: true,
+		Note:        "Prioritize race safety",
+	}, nil); err != nil {
+		t.Fatalf("plan.update (send idle): %v", err)
+	}
+	select {
+	case p := <-childHandle.turnStartedCh:
+		if !strings.Contains(p, "Verify race detector") || !strings.Contains(p, "Prioritize race safety") {
+			t.Fatalf("unexpected plan revision prompt: %q", p)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for plan.update turn on idle session")
+	}
+
+	// 4. UpdatePlan with SendToAgent=true on running steerable session steers the active turn.
+	var steerBusySess protocol.Session
+	if err := cli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID: openRes.ID,
+		Title:     "Steerable Busy Plan Session",
+		Harness:   protocol.HarnessOMP,
+	}, &steerBusySess); err != nil {
+		t.Fatalf("session.create omp: %v", err)
+	}
+	steerBusyHandle := drvSteerBusy.HandleForSession(steerBusySess.ID)
+	if err := cli.Call(ctx, protocol.MethodTurnStart, protocol.StartTurnParams{
+		SessionID: steerBusySess.ID,
+		Prompt:    "initial steerable turn",
+	}, nil); err != nil {
+		t.Fatalf("turn.start steerable busy: %v", err)
+	}
+	<-steerBusyHandle.turnStartedCh
+
+	if err := cli.Call(ctx, protocol.MethodPlanUpdate, protocol.UpdatePlanParams{
+		SessionID: steerBusySess.ID,
+		Steps: []protocol.PlanStep{
+			{Title: "Steered plan revision step", Status: "in_progress"},
+		},
+		SendToAgent: true,
+		Note:        "Adjust mid-turn",
+	}, nil); err != nil {
+		t.Fatalf("plan.update (send busy steerable): %v", err)
+	}
+	select {
+	case inst := <-steerBusyHandle.steeredCh:
+		if !strings.Contains(inst, "Steered plan revision step") || !strings.Contains(inst, "Adjust mid-turn") {
+			t.Fatalf("unexpected steered plan instruction: %q", inst)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for plan.update to steer active turn")
+	}
+	steerBusyHandle.releaseCh <- "end_turn"
+
+	// 5. UpdatePlan with SendToAgent=true on running non-steerable session queues the revision prompt.
+	var noSteerSess protocol.Session
+	if err := cli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID: openRes.ID,
+		Title:     "Non-Steerable Plan Session",
+		Harness:   protocol.HarnessOpenCode,
+	}, &noSteerSess); err != nil {
+		t.Fatalf("session.create opencode: %v", err)
+	}
+	noSteerHandle := drvNoSteer.HandleForSession(noSteerSess.ID)
+	if err := cli.Call(ctx, protocol.MethodTurnStart, protocol.StartTurnParams{
+		SessionID: noSteerSess.ID,
+		Prompt:    "initial busy turn",
+	}, nil); err != nil {
+		t.Fatalf("turn.start busy: %v", err)
+	}
+	<-noSteerHandle.turnStartedCh
+
+	if err := cli.Call(ctx, protocol.MethodPlanUpdate, protocol.UpdatePlanParams{
+		SessionID: noSteerSess.ID,
+		Steps: []protocol.PlanStep{
+			{Title: "Queued plan revision step", Status: "pending"},
+		},
+		SendToAgent: true,
+	}, nil); err != nil {
+		t.Fatalf("plan.update (send busy non-steerable): %v", err)
+	}
+	// Release initial busy turn -> queued plan revision prompt should drain automatically.
+	noSteerHandle.releaseCh <- "end_turn"
+	select {
+	case p := <-noSteerHandle.turnStartedCh:
+		if !strings.Contains(p, "Queued plan revision step") {
+			t.Fatalf("expected queued plan revision step after busy turn, got %q", p)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for queued plan revision dispatch")
+	}
+	noSteerHandle.releaseCh <- "end_turn"
+	deadline2 := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline2) {
+		_, active, _ := srv.Orchestrator().SessionStateForTest(noSteerSess.ID)
+		if !active {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+}

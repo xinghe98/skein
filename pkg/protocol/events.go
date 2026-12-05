@@ -13,6 +13,7 @@ const (
 	EventSessionUpdated    EventType = "session.updated"
 	EventTurnStarted       EventType = "turn.started"
 	EventTurnSteered       EventType = "turn.steered"
+	EventTurnQueued        EventType = "turn.queued"
 	EventTurnCompleted     EventType = "turn.completed"
 	EventMessageDelta      EventType = "message.delta"
 	EventMessageCompleted  EventType = "message.completed"
@@ -77,9 +78,19 @@ type TurnStartedPayload struct {
 
 // TurnSteeredPayload is carried by EventTurnSteered.
 type TurnSteeredPayload struct {
-	TurnID      string              `json:"turn_id"`
-	Instruction string              `json:"instruction"`
-	Annotations []InlineAnnotation  `json:"annotations,omitempty"`
+	TurnID      string             `json:"turn_id"`
+	Instruction string             `json:"instruction"`
+	Annotations []InlineAnnotation `json:"annotations,omitempty"`
+}
+
+// TurnQueuedPayload is carried by EventTurnQueued for per-session FIFO queue mutations.
+type TurnQueuedPayload struct {
+	QueueID     string              `json:"queue_id"`
+	SessionID   string              `json:"session_id"`
+	Prompt      string              `json:"prompt,omitempty"`
+	Attachments []ContextAttachment `json:"attachments,omitempty"`
+	Action      string              `json:"action"` // "queued" | "dequeued" | "promoted" | "dispatched"
+	Position    int                 `json:"position,omitempty"`
 }
 
 // TokenUsage reports optional token metrics at turn completion.
@@ -199,6 +210,18 @@ const (
 	ApprovalExternalMCP ApprovalKind = "mcp"
 )
 
+// ApprovalBoundary categorizes the risk boundary crossed by a tool permission request.
+type ApprovalBoundary string
+
+const (
+	BoundaryWorkspaceWrite   ApprovalBoundary = "workspace_write"
+	BoundaryOutsideWorkspace ApprovalBoundary = "outside_workspace"
+	BoundaryNetwork          ApprovalBoundary = "network"
+	BoundarySecrets          ApprovalBoundary = "secrets"
+	BoundaryDestructiveGit   ApprovalBoundary = "destructive_git"
+	BoundaryCommand          ApprovalBoundary = "command"
+)
+
 // ApprovalDecision represents the user's response to an ApprovalRequest.
 type ApprovalDecision string
 
@@ -210,18 +233,21 @@ const (
 
 // ApprovalRequest is carried by EventApprovalRequested and surfaced in Global Approval Queue.
 type ApprovalRequest struct {
-	ApprovalID string             `json:"approval_id"`
-	SessionID  string             `json:"session_id"`
-	TurnID     string             `json:"turn_id,omitempty"`
-	ToolCallID string             `json:"tool_call_id,omitempty"`
-	Kind       ApprovalKind       `json:"kind"`
-	Command    string             `json:"command,omitempty"`
-	Cwd        string             `json:"cwd,omitempty"`
-	FilePath   string             `json:"file_path,omitempty"`
-	Patch      string             `json:"patch,omitempty"`
-	ReasonCode string             `json:"reason_code,omitempty"`
-	Options    []ApprovalDecision `json:"options"`
-	CreatedAt  time.Time          `json:"created_at"`
+	ApprovalID   string             `json:"approval_id"`
+	SessionID    string             `json:"session_id"`
+	TurnID       string             `json:"turn_id,omitempty"`
+	ToolCallID   string             `json:"tool_call_id,omitempty"`
+	Kind         ApprovalKind       `json:"kind"`
+	Boundary     ApprovalBoundary   `json:"boundary,omitempty"`
+	AutoApproved bool               `json:"auto_approved,omitempty"`
+	Command      string             `json:"command,omitempty"`
+	Cwd          string             `json:"cwd,omitempty"`
+	FilePath     string             `json:"file_path,omitempty"`
+	FilePaths    []string           `json:"file_paths,omitempty"`
+	Patch        string             `json:"patch,omitempty"`
+	ReasonCode   string             `json:"reason_code,omitempty"`
+	Options      []ApprovalDecision `json:"options"`
+	CreatedAt    time.Time          `json:"created_at"`
 }
 
 // ApprovalResolution is carried by EventApprovalResolved.

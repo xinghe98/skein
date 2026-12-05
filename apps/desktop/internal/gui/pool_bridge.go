@@ -181,6 +181,12 @@ func (app *App) drainPendingAsyncState() {
 	app.pendingBrowseDirErr = nil
 	remoteErr := app.pendingRemoteErr
 	app.pendingRemoteErr = ""
+	handoffDone := app.pendingHandoffDone
+	app.pendingHandoffDone = false
+	handoffErr := app.pendingHandoffErr
+	app.pendingHandoffErr = ""
+	planResults := app.pendingPlanResults
+	app.pendingPlanResults = nil
 	errs := app.pendingActionErrs
 	app.pendingActionErrs = nil
 	hooks := app.pendingHookEvents
@@ -241,12 +247,48 @@ func (app *App) drainPendingAsyncState() {
 	if remoteErr != "" {
 		app.remoteModalErr = remoteErr
 	}
+	if handoffDone {
+		app.handoffInFlight = false
+		if handoffErr != "" {
+			app.handoffModalErr = handoffErr
+		} else {
+			app.handoffModalOpen = false
+			app.handoffModalErr = ""
+			app.returnToNormalFocus(vim.CtxChat)
+		}
+	}
+	for _, pr := range planResults {
+		if app.planSavingSessionID == "" || app.planSavingSessionID == pr.sessionID {
+			app.planSavingInFlight = false
+			app.planSavingSessionID = ""
+		}
+		if pr.errText != "" {
+			app.showToastError(pr.errText)
+			continue
+		}
+		if pr.saved {
+			stillOnSession := pr.sessionID != "" && app.activeThreadID == pr.sessionID
+			if stillOnSession {
+				app.planDirty = false
+				app.planEditMode = false
+				app.planEditBackup = nil
+				app.planEditOrigDirty = false
+				app.planInputWasFocused = false
+				app.planNewStepDraft = ""
+				app.returnToNormalFocus(vim.CtxDiff)
+			}
+			app.showToast(app.msgs().PlanRevisedToast(), false)
+		}
+	}
 	if activeTID != "" {
-		app.activeThreadID = activeTID
+		app.awaitingHandoffThreadID = activeTID
+		app.awaitingHandoffUntil = app.clockNow().Add(10 * time.Second)
 		app.rebuildFlatThreads()
 		for _, th := range app.flatThreads {
 			if th.ID == activeTID {
 				app.selectActiveThread(th)
+				app.awaitingHandoffThreadID = ""
+				app.awaitingHandoffUntil = time.Time{}
 				break
 			}
 		}
@@ -501,9 +543,24 @@ func (app *App) syncFromPool() {
 
 		tl := snap.Timelines[sess.ID]
 		var lastErr *protocol.SessionErrorPayload
-		if tl != nil && tl.LastError != nil {
-			cpErr := *tl.LastError
-			lastErr = &cpErr
+		var queuedTurns []client.QueuedTurn
+		if tl != nil {
+			if tl.LastError != nil {
+				cpErr := *tl.LastError
+				lastErr = &cpErr
+			}
+			if len(tl.QueuedTurns) > 0 {
+				queuedTurns = append([]client.QueuedTurn(nil), tl.QueuedTurns...)
+			}
+		}
+
+		var srcCtx *protocol.SessionSourceContext
+		if sess.SourceContext != nil {
+			cpCtx := *sess.SourceContext
+			srcCtx = &cpCtx
+			if wtPath == "" && strings.TrimSpace(cpCtx.WorktreePath) != "" {
+				wtPath = strings.TrimSpace(cpCtx.WorktreePath)
+			}
 		}
 
 		msgs := app.buildTimelineFromSnapshot(sess, tl, diffPayload)
@@ -530,6 +587,8 @@ func (app *App) syncFromPool() {
 			AccessMode:      sess.AccessMode,
 			Status:          sess.Status,
 			Capabilities:    sess.Capabilities,
+			SourceContext:   srcCtx,
+			QueuedTurns:     queuedTurns,
 			Additions:       sess.Additions,
 			Deletions:       sess.Deletions,
 			RawPatch:        diffPayload.Patch,
@@ -557,6 +616,37 @@ func (app *App) syncFromPool() {
 	if len(groups) > 0 {
 		app.projectModalDismissedEmpty = false
 	}
+	switchedAwaiting := false
+	if app.awaitingHandoffThreadID != "" {
+		foundAwaiting := false
+		for _, pg := range groups {
+			for _, th := range pg.Threads {
+				if th.ID == app.awaitingHandoffThreadID {
+					foundAwaiting = true
+					break
+				}
+			}
+			if foundAwaiting {
+				break
+			}
+		}
+		if foundAwaiting {
+			switchedAwaiting = app.awaitingHandoffThreadID != prevActiveID
+			prevActiveID = app.awaitingHandoffThreadID
+			app.awaitingHandoffThreadID = ""
+			app.awaitingHandoffUntil = time.Time{}
+		} else if !app.awaitingHandoffUntil.IsZero() && app.clockNow().After(app.awaitingHandoffUntil) {
+			app.awaitingHandoffThreadID = ""
+			app.awaitingHandoffUntil = time.Time{}
+		}
+	}
+	if switchedAwaiting {
+		app.focusedMsgIdx = -1
+		app.commitPopoverOpen = false
+		app.commitMsgDraft = ""
+		app.mergeConflict = nil
+		app.mergeErrText = ""
+	}
 	app.activeThreadID = prevActiveID
 	app.rebuildFlatThreads()
 	if th := app.activeThread(); th != nil {
@@ -578,6 +668,16 @@ func (app *App) emitLifecycleHooksFromSnapshot(snap client.StateSnapshot) {
 	nextRunning := make(map[string]bool, len(snap.Sessions))
 	nextApprovals := make(map[string]string, len(snap.Sessions))
 	nextPatches := make(map[string]string, len(snap.Sessions))
+	nextErrors := make(map[string]bool, len(snap.Sessions))
+	nextHostDisc := make(map[string]bool, len(snap.Hosts))
+
+	for _, hs := range snap.Hosts {
+		isDisc := hs.Phase == client.PhaseDisconnected
+		nextHostDisc[hs.Host.ID] = isDisc
+		if initialized && isDisc && !app.hookHostDisconnected[hs.Host.ID] {
+			app.sound.Play(SoundCueAttention)
+		}
+	}
 
 	for _, sess := range snap.Sessions {
 		meta := map[string]string{
@@ -597,7 +697,16 @@ func (app *App) emitLifecycleHooksFromSnapshot(snap client.StateSnapshot) {
 				_ = app.vim.EmitHook(vim.HookTurnStarted, meta)
 			} else if prevRunning && !nowRunning && sess.Status != protocol.SessionWaitingApproval {
 				_ = app.vim.EmitHook(vim.HookTurnCompleted, meta)
+				if sess.Status != protocol.SessionError {
+					app.sound.Play(SoundCueDone)
+				}
 			}
+		}
+
+		isErr := sess.Status == protocol.SessionError
+		nextErrors[sess.ID] = isErr
+		if initialized && isErr && !app.hookSessionError[sess.ID] {
+			app.sound.Play(SoundCueAttention)
 		}
 
 		apprID := ""
@@ -607,6 +716,7 @@ func (app *App) emitLifecycleHooksFromSnapshot(snap client.StateSnapshot) {
 		nextApprovals[sess.ID] = apprID
 		if initialized && apprID != "" && app.hookSeenApprovals[sess.ID] != apprID {
 			_ = app.vim.EmitHook(vim.HookApprovalRequested, meta)
+			app.sound.Play(SoundCueNeedsInput)
 		}
 
 		var patch string
@@ -627,6 +737,8 @@ func (app *App) emitLifecycleHooksFromSnapshot(snap client.StateSnapshot) {
 	app.hookSessionRunning = nextRunning
 	app.hookSeenApprovals = nextApprovals
 	app.hookDiffPatches = nextPatches
+	app.hookSessionError = nextErrors
+	app.hookHostDisconnected = nextHostDisc
 }
 
 func (app *App) buildTimelineFromSnapshot(
@@ -858,7 +970,8 @@ func (app *App) syncActiveThreadPanels(th *threadItem, snap client.StateSnapshot
 		}
 	}
 
-	if diffPayload.Patch != app.lastSyncedPatch || th.ID != app.lastSyncedThreadID {
+	threadSwitched := th.ID != app.lastSyncedThreadID
+	if diffPayload.Patch != app.lastSyncedPatch || threadSwitched {
 		app.lastSyncedPatch = diffPayload.Patch
 		app.lastSyncedThreadID = th.ID
 		app.diffFiles = append([]protocol.DiffFileStat(nil), diffPayload.Files...)
@@ -881,10 +994,18 @@ func (app *App) syncActiveThreadPanels(th *threadItem, snap client.StateSnapshot
 		}
 	}
 
-	if steps, ok := snap.Plans[th.ID]; ok {
-		app.planSteps = append([]protocol.PlanStep(nil), steps...)
-	} else {
-		app.planSteps = nil
+	if threadSwitched {
+		app.planDirty = false
+		app.planEditMode = false
+		app.planEditBackup = nil
+		app.planNewStepDraft = ""
+	}
+	if !app.planDirty && !app.planEditMode {
+		if steps, ok := snap.Plans[th.ID]; ok {
+			app.planSteps = append([]protocol.PlanStep(nil), steps...)
+		} else {
+			app.planSteps = nil
+		}
 	}
 }
 
@@ -1125,7 +1246,7 @@ func (app *App) runPoolSubmitPrompt(th *threadItem, text string) {
 	if hostID == "" {
 		hostID = app.activeHostID()
 	}
-	isSteer := th.Status == protocol.SessionRunning && th.Capabilities.CanSteer
+	isSteer := app.isThreadRunning(th) && th.Capabilities.CanSteer
 	sessionID := th.ID
 
 	app.bgWG.Add(1)

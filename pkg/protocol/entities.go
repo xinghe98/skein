@@ -86,25 +86,37 @@ const (
 	AccessPlan     AccessMode = "plan"
 )
 
+// SessionSourceContext snapshots the Git checkout identity observed when a session
+// was created so later branch switches on a shared checkout do not silently rewrite
+// historical conversation branch identity.
+type SessionSourceContext struct {
+	RepoRoot     string    `json:"repo_root,omitempty"`
+	WorktreePath string    `json:"worktree_path,omitempty"`
+	Branch       string    `json:"branch,omitempty"`
+	HeadSHA      string    `json:"head_sha,omitempty"`
+	CapturedAt   time.Time `json:"captured_at,omitempty"`
+}
+
 // Session represents an agent conversation thread bound to a project/worktree.
 type Session struct {
-	ID              string        `json:"id"`
-	ProjectID       string        `json:"project_id"`
-	WorktreeID      string        `json:"worktree_id"`
-	HostID          string        `json:"host_id"`
-	ParentSessionID string        `json:"parent_session_id,omitempty"`
-	Title           string        `json:"title"`
-	Harness         HarnessKind   `json:"harness"`
-	Model           string        `json:"model,omitempty"`
-	AccessMode      AccessMode    `json:"access_mode"`
-	Status          SessionStatus `json:"status"`
-	Capabilities    Capabilities  `json:"capabilities"`
-	LastSeq         uint64        `json:"last_seq"`
-	UnreadApprovals int           `json:"unread_approvals"`
-	Additions       int           `json:"additions"`
-	Deletions       int           `json:"deletions"`
-	CreatedAt       time.Time     `json:"created_at"`
-	UpdatedAt       time.Time     `json:"updated_at"`
+	ID              string                `json:"id"`
+	ProjectID       string                `json:"project_id"`
+	WorktreeID      string                `json:"worktree_id"`
+	HostID          string                `json:"host_id"`
+	ParentSessionID string                `json:"parent_session_id,omitempty"`
+	Title           string                `json:"title"`
+	Harness         HarnessKind           `json:"harness"`
+	Model           string                `json:"model,omitempty"`
+	AccessMode      AccessMode            `json:"access_mode"`
+	Status          SessionStatus         `json:"status"`
+	Capabilities    Capabilities          `json:"capabilities"`
+	SourceContext   *SessionSourceContext `json:"source_context,omitempty"`
+	LastSeq         uint64                `json:"last_seq"`
+	UnreadApprovals int                   `json:"unread_approvals"`
+	Additions       int                   `json:"additions"`
+	Deletions       int                   `json:"deletions"`
+	CreatedAt       time.Time             `json:"created_at"`
+	UpdatedAt       time.Time             `json:"updated_at"`
 }
 
 // SessionDigest is a compact state snapshot used for sidebar badges, fast reconnect,

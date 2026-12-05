@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -1822,7 +1823,7 @@ func (p *Pool) ListSessions(ctx context.Context, hostID, projectID string, inclu
 		if list[i].HostID == "" {
 			list[i].HostID = hostID
 		}
-		p.proj.sessions[list[i].ID] = list[i]
+		p.proj.sessions[list[i].ID] = cloneSession(list[i])
 		p.proj.ensureTimeline(list[i].ID)
 	}
 	p.mu.Unlock()
@@ -1849,7 +1850,7 @@ func (p *Pool) CreateSession(ctx context.Context, hostID string, params protocol
 	}
 	if sess.ID != "" {
 		p.mu.Lock()
-		p.proj.sessions[sess.ID] = sess
+		p.proj.sessions[sess.ID] = cloneSession(sess)
 		p.proj.ensureTimeline(sess.ID)
 		p.mu.Unlock()
 		p.notifySubscribers()
@@ -1879,7 +1880,7 @@ func (p *Pool) GetSession(ctx context.Context, hostID, sessionID string) (protoc
 	}
 	if sess.ID != "" {
 		p.mu.Lock()
-		p.proj.sessions[sess.ID] = sess
+		p.proj.sessions[sess.ID] = cloneSession(sess)
 		p.proj.ensureTimeline(sess.ID)
 		p.mu.Unlock()
 		p.notifySubscribers()
@@ -1927,11 +1928,11 @@ func (p *Pool) RenameSession(ctx context.Context, hostID, sessionID, title strin
 		if sess.HostID == "" {
 			sess.HostID = hostID
 		}
-		p.proj.sessions[sess.ID] = sess
+		p.proj.sessions[sess.ID] = cloneSession(sess)
 	} else if existing, ok := p.proj.sessions[sessionID]; ok {
 		existing.Title = title
 		p.proj.sessions[sessionID] = existing
-		sess = existing
+		sess = cloneSession(existing)
 	}
 	p.mu.Unlock()
 	p.notifySubscribers()
@@ -1987,12 +1988,35 @@ func (p *Pool) ForkSession(ctx context.Context, hostID, sessionID, title, worktr
 	}
 	if sess.ID != "" {
 		p.mu.Lock()
-		p.proj.sessions[sess.ID] = sess
+		p.proj.sessions[sess.ID] = cloneSession(sess)
 		p.proj.ensureTimeline(sess.ID)
 		p.mu.Unlock()
 		p.notifySubscribers()
 	}
 	return sess, nil
+}
+
+// HandoffSession creates a fresh goal-directed child session with an optional user-reviewed summary prompt.
+func (p *Pool) HandoffSession(ctx context.Context, hostID string, params protocol.SessionHandoffParams) (protocol.SessionHandoffResult, error) {
+	conn, err := p.activeConn(hostID)
+	if err != nil {
+		return protocol.SessionHandoffResult{}, err
+	}
+	var res protocol.SessionHandoffResult
+	if err := conn.Call(ctx, protocol.MethodSessionHandoff, params, &res); err != nil {
+		return protocol.SessionHandoffResult{}, err
+	}
+	if res.Session.HostID == "" {
+		res.Session.HostID = hostID
+	}
+	if res.Session.ID != "" {
+		p.mu.Lock()
+		p.proj.sessions[res.Session.ID] = cloneSession(res.Session)
+		p.proj.ensureTimeline(res.Session.ID)
+		p.mu.Unlock()
+		p.notifySubscribers()
+	}
+	return res, nil
 }
 
 // SetSessionModel switches the active model for sessionID on hostID.
@@ -2243,6 +2267,68 @@ func (p *Pool) SubmitAnnotations(ctx context.Context, hostID string, params prot
 		return err
 	}
 	return conn.Call(ctx, protocol.MethodTurnSubmitAnnotations, params, nil)
+}
+
+// QueueTurn enqueues a follow-up prompt into the session's FIFO queue on hostID.
+func (p *Pool) QueueTurn(ctx context.Context, hostID string, params protocol.QueueTurnParams) (protocol.QueueTurnResult, error) {
+	conn, err := p.activeConn(hostID)
+	if err != nil {
+		return protocol.QueueTurnResult{}, err
+	}
+	var res protocol.QueueTurnResult
+	if err := conn.Call(ctx, protocol.MethodTurnQueue, params, &res); err != nil {
+		return protocol.QueueTurnResult{}, err
+	}
+	return res, nil
+}
+
+// DequeueTurn removes a queued follow-up prompt by queueID from sessionID on hostID.
+func (p *Pool) DequeueTurn(ctx context.Context, hostID, sessionID, queueID string) error {
+	conn, err := p.activeConn(hostID)
+	if err != nil {
+		return err
+	}
+	if err := conn.Call(ctx, protocol.MethodTurnDequeue, protocol.DequeueTurnParams{
+		SessionID: sessionID,
+		QueueID:   queueID,
+	}, nil); err != nil {
+		return err
+	}
+	p.mu.Lock()
+	if tl, ok := p.proj.timelines[sessionID]; ok {
+		if idx := slices.IndexFunc(tl.QueuedTurns, func(q QueuedTurn) bool {
+			return q.QueueID == queueID
+		}); idx >= 0 {
+			tl.QueuedTurns = slices.Delete(tl.QueuedTurns, idx, idx+1)
+		}
+	}
+	p.mu.Unlock()
+	p.notifySubscribers()
+	return nil
+}
+
+// UpdatePlan persists human-edited plan steps on hostID and optionally notifies the session agent.
+func (p *Pool) UpdatePlan(ctx context.Context, hostID string, params protocol.UpdatePlanParams) error {
+	conn, err := p.activeConn(hostID)
+	if err != nil {
+		return err
+	}
+	var raw json.RawMessage
+	if err := conn.Call(ctx, protocol.MethodPlanUpdate, params, &raw); err != nil {
+		return err
+	}
+	steps := slices.Clone(params.Steps)
+	var updated protocol.PlanUpdatedPayload
+	if len(raw) > 0 && json.Unmarshal(raw, &updated) == nil && len(updated.Steps) > 0 {
+		steps = slices.Clone(updated.Steps)
+	}
+	if strings.TrimSpace(params.SessionID) != "" {
+		p.mu.Lock()
+		p.proj.plans[params.SessionID] = steps
+		p.mu.Unlock()
+		p.notifySubscribers()
+	}
+	return nil
 }
 
 // ListApprovals fetches pending ApprovalRequests on hostID (optionally filtered by sessionID)

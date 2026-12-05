@@ -3401,3 +3401,779 @@ func SettingsAboutHarnessesNone() string { return In(i18n.Locale()).SettingsAbou
 func (msgs Messages) SettingsAboutHarnessesNone() string {
 	return Catalog.Format(msgs.locale, "settingsAboutHarnessesNone", nil)
 }
+
+// SidebarViewAttention says "Attention"
+// in the language the app shows.
+func SidebarViewAttention() string { return In(i18n.Locale()).SidebarViewAttention() }
+
+// SidebarViewAttention says "Attention"
+// in the language of msgs.
+func (msgs Messages) SidebarViewAttention() string {
+	return Catalog.Format(msgs.locale, "sidebarViewAttention", nil)
+}
+
+// SidebarViewProjects says "Projects"
+// in the language the app shows.
+func SidebarViewProjects() string { return In(i18n.Locale()).SidebarViewProjects() }
+
+// SidebarViewProjects says "Projects"
+// in the language of msgs.
+func (msgs Messages) SidebarViewProjects() string {
+	return Catalog.Format(msgs.locale, "sidebarViewProjects", nil)
+}
+
+// SidebarBucketNeedsYou says "Needs You ({count})"
+// in the language the app shows.
+func SidebarBucketNeedsYou(count int) string { return In(i18n.Locale()).SidebarBucketNeedsYou(count) }
+
+// SidebarBucketNeedsYou says "Needs You ({count})"
+// in the language of msgs.
+func (msgs Messages) SidebarBucketNeedsYou(count int) string {
+	return Catalog.Format(msgs.locale, "sidebarBucketNeedsYou", map[string]any{"count": count})
+}
+
+// SidebarBucketWorking says "Working ({count})"
+// in the language the app shows.
+func SidebarBucketWorking(count int) string { return In(i18n.Locale()).SidebarBucketWorking(count) }
+
+// SidebarBucketWorking says "Working ({count})"
+// in the language of msgs.
+func (msgs Messages) SidebarBucketWorking(count int) string {
+	return Catalog.Format(msgs.locale, "sidebarBucketWorking", map[string]any{"count": count})
+}
+
+// SidebarBucketReady says "Ready ({count})"
+// in the language the app shows.
+func SidebarBucketReady(count int) string { return In(i18n.Locale()).SidebarBucketReady(count) }
+
+// SidebarBucketReady says "Ready ({count})"
+// in the language of msgs.
+func (msgs Messages) SidebarBucketReady(count int) string {
+	return Catalog.Format(msgs.locale, "sidebarBucketReady", map[string]any{"count": count})
+}
+
+// SidebarSubtitleApproval says "Approval: {command}"
+// in the language the app shows.
+func SidebarSubtitleApproval(command string) string {
+	return In(i18n.Locale()).SidebarSubtitleApproval(command)
+}
+
+// SidebarSubtitleApproval says "Approval: {command}"
+// in the language of msgs.
+func (msgs Messages) SidebarSubtitleApproval(command string) string {
+	return Catalog.Format(msgs.locale, "sidebarSubtitleApproval", map[string]any{"command": command})
+}
+
+// SidebarSubtitleError says "Error: {message}"
+// in the language the app shows.
+func SidebarSubtitleError(message string) string {
+	return In(i18n.Locale()).SidebarSubtitleError(message)
+}
+
+// SidebarSubtitleError says "Error: {message}"
+// in the language of msgs.
+func (msgs Messages) SidebarSubtitleError(message string) string {
+	return Catalog.Format(msgs.locale, "sidebarSubtitleError", map[string]any{"message": message})
+}
+
+// SidebarSubtitleWorking says "Running · {branch}"
+// in the language the app shows.
+func SidebarSubtitleWorking(branch string) string {
+	return In(i18n.Locale()).SidebarSubtitleWorking(branch)
+}
+
+// SidebarSubtitleWorking says "Running · {branch}"
+// in the language of msgs.
+func (msgs Messages) SidebarSubtitleWorking(branch string) string {
+	return Catalog.Format(msgs.locale, "sidebarSubtitleWorking", map[string]any{"branch": branch})
+}
+
+// SidebarSubtitleReady says "{project} · {branch}"
+// in the language the app shows.
+func SidebarSubtitleReady(project string, branch string) string {
+	return In(i18n.Locale()).SidebarSubtitleReady(project, branch)
+}
+
+// SidebarSubtitleReady says "{project} · {branch}"
+// in the language of msgs.
+func (msgs Messages) SidebarSubtitleReady(project string, branch string) string {
+	return Catalog.Format(msgs.locale, "sidebarSubtitleReady", map[string]any{"project": project, "branch": branch})
+}
+
+// SidebarJumpNeedsYou says "Next Needs You"
+// in the language the app shows.
+func SidebarJumpNeedsYou() string { return In(i18n.Locale()).SidebarJumpNeedsYou() }
+
+// SidebarJumpNeedsYou says "Next Needs You"
+// in the language of msgs.
+func (msgs Messages) SidebarJumpNeedsYou() string {
+	return Catalog.Format(msgs.locale, "sidebarJumpNeedsYou", nil)
+}
+
+// SidebarAllClear says "All clear"
+// in the language the app shows.
+func SidebarAllClear() string { return In(i18n.Locale()).SidebarAllClear() }
+
+// SidebarAllClear says "All clear"
+// in the language of msgs.
+func (msgs Messages) SidebarAllClear() string {
+	return Catalog.Format(msgs.locale, "sidebarAllClear", nil)
+}
+
+// TimelineWorkSummary says "{count, plural, one {# tool call} other {# tool calls}}"
+// in the language the app shows.
+func TimelineWorkSummary(count int) string { return In(i18n.Locale()).TimelineWorkSummary(count) }
+
+// TimelineWorkSummary says "{count, plural, one {# tool call} other {# tool calls}}"
+// in the language of msgs.
+func (msgs Messages) TimelineWorkSummary(count int) string {
+	return Catalog.Format(msgs.locale, "timelineWorkSummary", map[string]any{"count": count})
+}
+
+// TimelineSubagentBadge says "Agent"
+// in the language the app shows.
+func TimelineSubagentBadge() string { return In(i18n.Locale()).TimelineSubagentBadge() }
+
+// TimelineSubagentBadge says "Agent"
+// in the language of msgs.
+func (msgs Messages) TimelineSubagentBadge() string {
+	return Catalog.Format(msgs.locale, "timelineSubagentBadge", nil)
+}
+
+// TimelineTurnRailLabel says "Turn {index} of {total}"
+// in the language the app shows.
+func TimelineTurnRailLabel(index int, total int) string {
+	return In(i18n.Locale()).TimelineTurnRailLabel(index, total)
+}
+
+// TimelineTurnRailLabel says "Turn {index} of {total}"
+// in the language of msgs.
+func (msgs Messages) TimelineTurnRailLabel(index int, total int) string {
+	return Catalog.Format(msgs.locale, "timelineTurnRailLabel", map[string]any{"index": index, "total": total})
+}
+
+// ComposerQueue says "Queue"
+// in the language the app shows.
+func ComposerQueue() string { return In(i18n.Locale()).ComposerQueue() }
+
+// ComposerQueue says "Queue"
+// in the language of msgs.
+func (msgs Messages) ComposerQueue() string {
+	return Catalog.Format(msgs.locale, "composerQueue", nil)
+}
+
+// ComposerHandoff says "Handoff"
+// in the language the app shows.
+func ComposerHandoff() string { return In(i18n.Locale()).ComposerHandoff() }
+
+// ComposerHandoff says "Handoff"
+// in the language of msgs.
+func (msgs Messages) ComposerHandoff() string {
+	return Catalog.Format(msgs.locale, "composerHandoff", nil)
+}
+
+// ComposerEnterHintSend says "Enter sends · Shift+Enter newline"
+// in the language the app shows.
+func ComposerEnterHintSend() string { return In(i18n.Locale()).ComposerEnterHintSend() }
+
+// ComposerEnterHintSend says "Enter sends · Shift+Enter newline"
+// in the language of msgs.
+func (msgs Messages) ComposerEnterHintSend() string {
+	return Catalog.Format(msgs.locale, "composerEnterHintSend", nil)
+}
+
+// ComposerEnterHintSteer says "Enter steers · {queueKey} queues"
+// in the language the app shows.
+func ComposerEnterHintSteer(queueKey string) string {
+	return In(i18n.Locale()).ComposerEnterHintSteer(queueKey)
+}
+
+// ComposerEnterHintSteer says "Enter steers · {queueKey} queues"
+// in the language of msgs.
+func (msgs Messages) ComposerEnterHintSteer(queueKey string) string {
+	return Catalog.Format(msgs.locale, "composerEnterHintSteer", map[string]any{"queueKey": queueKey})
+}
+
+// QueueTrayTitle says "Queued ({count})"
+// in the language the app shows.
+func QueueTrayTitle(count int) string { return In(i18n.Locale()).QueueTrayTitle(count) }
+
+// QueueTrayTitle says "Queued ({count})"
+// in the language of msgs.
+func (msgs Messages) QueueTrayTitle(count int) string {
+	return Catalog.Format(msgs.locale, "queueTrayTitle", map[string]any{"count": count})
+}
+
+// QueueTraySteerNow says "Steer now"
+// in the language the app shows.
+func QueueTraySteerNow() string { return In(i18n.Locale()).QueueTraySteerNow() }
+
+// QueueTraySteerNow says "Steer now"
+// in the language of msgs.
+func (msgs Messages) QueueTraySteerNow() string {
+	return Catalog.Format(msgs.locale, "queueTraySteerNow", nil)
+}
+
+// QueueTrayRemove says "Remove"
+// in the language the app shows.
+func QueueTrayRemove() string { return In(i18n.Locale()).QueueTrayRemove() }
+
+// QueueTrayRemove says "Remove"
+// in the language of msgs.
+func (msgs Messages) QueueTrayRemove() string {
+	return Catalog.Format(msgs.locale, "queueTrayRemove", nil)
+}
+
+// PlanTraySummary says "Plan · {done}/{total}"
+// in the language the app shows.
+func PlanTraySummary(done int, total int) string {
+	return In(i18n.Locale()).PlanTraySummary(done, total)
+}
+
+// PlanTraySummary says "Plan · {done}/{total}"
+// in the language of msgs.
+func (msgs Messages) PlanTraySummary(done int, total int) string {
+	return Catalog.Format(msgs.locale, "planTraySummary", map[string]any{"done": done, "total": total})
+}
+
+// PlanTrayAllDone says "Plan · {total}/{total} · All done"
+// in the language the app shows.
+func PlanTrayAllDone(total int) string { return In(i18n.Locale()).PlanTrayAllDone(total) }
+
+// PlanTrayAllDone says "Plan · {total}/{total} · All done"
+// in the language of msgs.
+func (msgs Messages) PlanTrayAllDone(total int) string {
+	return Catalog.Format(msgs.locale, "planTrayAllDone", map[string]any{"total": total})
+}
+
+// PlanTrayEarlier says "{count} earlier"
+// in the language the app shows.
+func PlanTrayEarlier(count int) string { return In(i18n.Locale()).PlanTrayEarlier(count) }
+
+// PlanTrayEarlier says "{count} earlier"
+// in the language of msgs.
+func (msgs Messages) PlanTrayEarlier(count int) string {
+	return Catalog.Format(msgs.locale, "planTrayEarlier", map[string]any{"count": count})
+}
+
+// PlanTrayLater says "{count} later"
+// in the language the app shows.
+func PlanTrayLater(count int) string { return In(i18n.Locale()).PlanTrayLater(count) }
+
+// PlanTrayLater says "{count} later"
+// in the language of msgs.
+func (msgs Messages) PlanTrayLater(count int) string {
+	return Catalog.Format(msgs.locale, "planTrayLater", map[string]any{"count": count})
+}
+
+// ApprovalBoundaryWorkspace says "Workspace Write"
+// in the language the app shows.
+func ApprovalBoundaryWorkspace() string { return In(i18n.Locale()).ApprovalBoundaryWorkspace() }
+
+// ApprovalBoundaryWorkspace says "Workspace Write"
+// in the language of msgs.
+func (msgs Messages) ApprovalBoundaryWorkspace() string {
+	return Catalog.Format(msgs.locale, "approvalBoundaryWorkspace", nil)
+}
+
+// ApprovalBoundaryOutside says "Outside Workspace"
+// in the language the app shows.
+func ApprovalBoundaryOutside() string { return In(i18n.Locale()).ApprovalBoundaryOutside() }
+
+// ApprovalBoundaryOutside says "Outside Workspace"
+// in the language of msgs.
+func (msgs Messages) ApprovalBoundaryOutside() string {
+	return Catalog.Format(msgs.locale, "approvalBoundaryOutside", nil)
+}
+
+// ApprovalBoundaryNetwork says "Network Access"
+// in the language the app shows.
+func ApprovalBoundaryNetwork() string { return In(i18n.Locale()).ApprovalBoundaryNetwork() }
+
+// ApprovalBoundaryNetwork says "Network Access"
+// in the language of msgs.
+func (msgs Messages) ApprovalBoundaryNetwork() string {
+	return Catalog.Format(msgs.locale, "approvalBoundaryNetwork", nil)
+}
+
+// ApprovalBoundarySecrets says "Sensitive Credentials"
+// in the language the app shows.
+func ApprovalBoundarySecrets() string { return In(i18n.Locale()).ApprovalBoundarySecrets() }
+
+// ApprovalBoundarySecrets says "Sensitive Credentials"
+// in the language of msgs.
+func (msgs Messages) ApprovalBoundarySecrets() string {
+	return Catalog.Format(msgs.locale, "approvalBoundarySecrets", nil)
+}
+
+// ApprovalBoundaryDestructive says "Destructive Git/FS"
+// in the language the app shows.
+func ApprovalBoundaryDestructive() string { return In(i18n.Locale()).ApprovalBoundaryDestructive() }
+
+// ApprovalBoundaryDestructive says "Destructive Git/FS"
+// in the language of msgs.
+func (msgs Messages) ApprovalBoundaryDestructive() string {
+	return Catalog.Format(msgs.locale, "approvalBoundaryDestructive", nil)
+}
+
+// ApprovalBoundaryCommand says "Command"
+// in the language the app shows.
+func ApprovalBoundaryCommand() string { return In(i18n.Locale()).ApprovalBoundaryCommand() }
+
+// ApprovalBoundaryCommand says "Command"
+// in the language of msgs.
+func (msgs Messages) ApprovalBoundaryCommand() string {
+	return Catalog.Format(msgs.locale, "approvalBoundaryCommand", nil)
+}
+
+// DiffOrderSmart says "Smart"
+// in the language the app shows.
+func DiffOrderSmart() string { return In(i18n.Locale()).DiffOrderSmart() }
+
+// DiffOrderSmart says "Smart"
+// in the language of msgs.
+func (msgs Messages) DiffOrderSmart() string {
+	return Catalog.Format(msgs.locale, "diffOrderSmart", nil)
+}
+
+// DiffOrderAlpha says "A–Z"
+// in the language the app shows.
+func DiffOrderAlpha() string { return In(i18n.Locale()).DiffOrderAlpha() }
+
+// DiffOrderAlpha says "A–Z"
+// in the language of msgs.
+func (msgs Messages) DiffOrderAlpha() string {
+	return Catalog.Format(msgs.locale, "diffOrderAlpha", nil)
+}
+
+// DiffTierCore says "Core Changes"
+// in the language the app shows.
+func DiffTierCore() string { return In(i18n.Locale()).DiffTierCore() }
+
+// DiffTierCore says "Core Changes"
+// in the language of msgs.
+func (msgs Messages) DiffTierCore() string {
+	return Catalog.Format(msgs.locale, "diffTierCore", nil)
+}
+
+// DiffTierSupporting says "Config & Docs"
+// in the language the app shows.
+func DiffTierSupporting() string { return In(i18n.Locale()).DiffTierSupporting() }
+
+// DiffTierSupporting says "Config & Docs"
+// in the language of msgs.
+func (msgs Messages) DiffTierSupporting() string {
+	return Catalog.Format(msgs.locale, "diffTierSupporting", nil)
+}
+
+// DiffTierMuted says "Tests & Generated"
+// in the language the app shows.
+func DiffTierMuted() string { return In(i18n.Locale()).DiffTierMuted() }
+
+// DiffTierMuted says "Tests & Generated"
+// in the language of msgs.
+func (msgs Messages) DiffTierMuted() string {
+	return Catalog.Format(msgs.locale, "diffTierMuted", nil)
+}
+
+// PlanEditBtn says "Edit Plan"
+// in the language the app shows.
+func PlanEditBtn() string { return In(i18n.Locale()).PlanEditBtn() }
+
+// PlanEditBtn says "Edit Plan"
+// in the language of msgs.
+func (msgs Messages) PlanEditBtn() string {
+	return Catalog.Format(msgs.locale, "planEditBtn", nil)
+}
+
+// PlanDoneEditBtn says "Done"
+// in the language the app shows.
+func PlanDoneEditBtn() string { return In(i18n.Locale()).PlanDoneEditBtn() }
+
+// PlanDoneEditBtn says "Done"
+// in the language of msgs.
+func (msgs Messages) PlanDoneEditBtn() string {
+	return Catalog.Format(msgs.locale, "planDoneEditBtn", nil)
+}
+
+// PlanCancelEditBtn says "Cancel"
+// in the language the app shows.
+func PlanCancelEditBtn() string { return In(i18n.Locale()).PlanCancelEditBtn() }
+
+// PlanCancelEditBtn says "Cancel"
+// in the language of msgs.
+func (msgs Messages) PlanCancelEditBtn() string {
+	return Catalog.Format(msgs.locale, "planCancelEditBtn", nil)
+}
+
+// PlanSendingBtn says "Sending…"
+// in the language the app shows.
+func PlanSendingBtn() string { return In(i18n.Locale()).PlanSendingBtn() }
+
+// PlanSendingBtn says "Sending…"
+// in the language of msgs.
+func (msgs Messages) PlanSendingBtn() string {
+	return Catalog.Format(msgs.locale, "planSendingBtn", nil)
+}
+
+// PlanUnsentBadge says "Unsent"
+// in the language the app shows.
+func PlanUnsentBadge() string { return In(i18n.Locale()).PlanUnsentBadge() }
+
+// PlanUnsentBadge says "Unsent"
+// in the language of msgs.
+func (msgs Messages) PlanUnsentBadge() string {
+	return Catalog.Format(msgs.locale, "planUnsentBadge", nil)
+}
+
+// PlanDeleteStepLabel says "Delete step"
+// in the language the app shows.
+func PlanDeleteStepLabel() string { return In(i18n.Locale()).PlanDeleteStepLabel() }
+
+// PlanDeleteStepLabel says "Delete step"
+// in the language of msgs.
+func (msgs Messages) PlanDeleteStepLabel() string {
+	return Catalog.Format(msgs.locale, "planDeleteStepLabel", nil)
+}
+
+// PlanTrayEditBtn says "Edit"
+// in the language the app shows.
+func PlanTrayEditBtn() string { return In(i18n.Locale()).PlanTrayEditBtn() }
+
+// PlanTrayEditBtn says "Edit"
+// in the language of msgs.
+func (msgs Messages) PlanTrayEditBtn() string {
+	return Catalog.Format(msgs.locale, "planTrayEditBtn", nil)
+}
+
+// PlanStatusPending says "Pending"
+// in the language the app shows.
+func PlanStatusPending() string { return In(i18n.Locale()).PlanStatusPending() }
+
+// PlanStatusPending says "Pending"
+// in the language of msgs.
+func (msgs Messages) PlanStatusPending() string {
+	return Catalog.Format(msgs.locale, "planStatusPending", nil)
+}
+
+// PlanStatusInProgress says "In Progress"
+// in the language the app shows.
+func PlanStatusInProgress() string { return In(i18n.Locale()).PlanStatusInProgress() }
+
+// PlanStatusInProgress says "In Progress"
+// in the language of msgs.
+func (msgs Messages) PlanStatusInProgress() string {
+	return Catalog.Format(msgs.locale, "planStatusInProgress", nil)
+}
+
+// PlanStatusDone says "Done"
+// in the language the app shows.
+func PlanStatusDone() string { return In(i18n.Locale()).PlanStatusDone() }
+
+// PlanStatusDone says "Done"
+// in the language of msgs.
+func (msgs Messages) PlanStatusDone() string {
+	return Catalog.Format(msgs.locale, "planStatusDone", nil)
+}
+
+// PlanStatusSkipped says "Skipped"
+// in the language the app shows.
+func PlanStatusSkipped() string { return In(i18n.Locale()).PlanStatusSkipped() }
+
+// PlanStatusSkipped says "Skipped"
+// in the language of msgs.
+func (msgs Messages) PlanStatusSkipped() string {
+	return Catalog.Format(msgs.locale, "planStatusSkipped", nil)
+}
+
+// PlanStatusFailed says "Failed"
+// in the language the app shows.
+func PlanStatusFailed() string { return In(i18n.Locale()).PlanStatusFailed() }
+
+// PlanStatusFailed says "Failed"
+// in the language of msgs.
+func (msgs Messages) PlanStatusFailed() string {
+	return Catalog.Format(msgs.locale, "planStatusFailed", nil)
+}
+
+// PlanAddStepPlaceholder says "Add a plan step…"
+// in the language the app shows.
+func PlanAddStepPlaceholder() string { return In(i18n.Locale()).PlanAddStepPlaceholder() }
+
+// PlanAddStepPlaceholder says "Add a plan step…"
+// in the language of msgs.
+func (msgs Messages) PlanAddStepPlaceholder() string {
+	return Catalog.Format(msgs.locale, "planAddStepPlaceholder", nil)
+}
+
+// PlanAddStepBtn says "+ Add"
+// in the language the app shows.
+func PlanAddStepBtn() string { return In(i18n.Locale()).PlanAddStepBtn() }
+
+// PlanAddStepBtn says "+ Add"
+// in the language of msgs.
+func (msgs Messages) PlanAddStepBtn() string {
+	return Catalog.Format(msgs.locale, "planAddStepBtn", nil)
+}
+
+// PlanSendRevisedBtn says "Send Revised Plan"
+// in the language the app shows.
+func PlanSendRevisedBtn() string { return In(i18n.Locale()).PlanSendRevisedBtn() }
+
+// PlanSendRevisedBtn says "Send Revised Plan"
+// in the language of msgs.
+func (msgs Messages) PlanSendRevisedBtn() string {
+	return Catalog.Format(msgs.locale, "planSendRevisedBtn", nil)
+}
+
+// PlanRevisedToast says "Revised plan saved and sent to agent."
+// in the language the app shows.
+func PlanRevisedToast() string { return In(i18n.Locale()).PlanRevisedToast() }
+
+// PlanRevisedToast says "Revised plan saved and sent to agent."
+// in the language of msgs.
+func (msgs Messages) PlanRevisedToast() string {
+	return Catalog.Format(msgs.locale, "planRevisedToast", nil)
+}
+
+// HandoffModalTitle says "Goal-Directed Handoff"
+// in the language the app shows.
+func HandoffModalTitle() string { return In(i18n.Locale()).HandoffModalTitle() }
+
+// HandoffModalTitle says "Goal-Directed Handoff"
+// in the language of msgs.
+func (msgs Messages) HandoffModalTitle() string {
+	return Catalog.Format(msgs.locale, "handoffModalTitle", nil)
+}
+
+// HandoffModalSubtitle says "Carry focused context into a fresh thread. Edit the summary prompt before starting."
+// in the language the app shows.
+func HandoffModalSubtitle() string { return In(i18n.Locale()).HandoffModalSubtitle() }
+
+// HandoffModalSubtitle says "Carry focused context into a fresh thread. Edit the summary prompt before starting."
+// in the language of msgs.
+func (msgs Messages) HandoffModalSubtitle() string {
+	return Catalog.Format(msgs.locale, "handoffModalSubtitle", nil)
+}
+
+// HandoffGoalLabel says "Next Thread Goal"
+// in the language the app shows.
+func HandoffGoalLabel() string { return In(i18n.Locale()).HandoffGoalLabel() }
+
+// HandoffGoalLabel says "Next Thread Goal"
+// in the language of msgs.
+func (msgs Messages) HandoffGoalLabel() string {
+	return Catalog.Format(msgs.locale, "handoffGoalLabel", nil)
+}
+
+// HandoffGoalPlaceholder says "e.g. Harden Windows IME composition and add regression tests"
+// in the language the app shows.
+func HandoffGoalPlaceholder() string { return In(i18n.Locale()).HandoffGoalPlaceholder() }
+
+// HandoffGoalPlaceholder says "e.g. Harden Windows IME composition and add regression tests"
+// in the language of msgs.
+func (msgs Messages) HandoffGoalPlaceholder() string {
+	return Catalog.Format(msgs.locale, "handoffGoalPlaceholder", nil)
+}
+
+// HandoffDraftLabel says "Editable Handoff Prompt"
+// in the language the app shows.
+func HandoffDraftLabel() string { return In(i18n.Locale()).HandoffDraftLabel() }
+
+// HandoffDraftLabel says "Editable Handoff Prompt"
+// in the language of msgs.
+func (msgs Messages) HandoffDraftLabel() string {
+	return Catalog.Format(msgs.locale, "handoffDraftLabel", nil)
+}
+
+// HandoffRegenerateBtn says "Refresh Draft"
+// in the language the app shows.
+func HandoffRegenerateBtn() string { return In(i18n.Locale()).HandoffRegenerateBtn() }
+
+// HandoffRegenerateBtn says "Refresh Draft"
+// in the language of msgs.
+func (msgs Messages) HandoffRegenerateBtn() string {
+	return Catalog.Format(msgs.locale, "handoffRegenerateBtn", nil)
+}
+
+// HandoffCreateBtn says "Create Handoff Thread"
+// in the language the app shows.
+func HandoffCreateBtn() string { return In(i18n.Locale()).HandoffCreateBtn() }
+
+// HandoffCreateBtn says "Create Handoff Thread"
+// in the language of msgs.
+func (msgs Messages) HandoffCreateBtn() string {
+	return Catalog.Format(msgs.locale, "handoffCreateBtn", nil)
+}
+
+// HandoffCreatingBtn says "Creating…"
+// in the language the app shows.
+func HandoffCreatingBtn() string { return In(i18n.Locale()).HandoffCreatingBtn() }
+
+// HandoffCreatingBtn says "Creating…"
+// in the language of msgs.
+func (msgs Messages) HandoffCreatingBtn() string {
+	return Catalog.Format(msgs.locale, "handoffCreatingBtn", nil)
+}
+
+// HandoffCancelBtn says "Cancel"
+// in the language the app shows.
+func HandoffCancelBtn() string { return In(i18n.Locale()).HandoffCancelBtn() }
+
+// HandoffCancelBtn says "Cancel"
+// in the language of msgs.
+func (msgs Messages) HandoffCancelBtn() string {
+	return Catalog.Format(msgs.locale, "handoffCancelBtn", nil)
+}
+
+// SettingsRowInsetCards says "Inset Card Shell"
+// in the language the app shows.
+func SettingsRowInsetCards() string { return In(i18n.Locale()).SettingsRowInsetCards() }
+
+// SettingsRowInsetCards says "Inset Card Shell"
+// in the language of msgs.
+func (msgs Messages) SettingsRowInsetCards() string {
+	return Catalog.Format(msgs.locale, "settingsRowInsetCards", nil)
+}
+
+// SettingsRowInsetCardsDesc says "Frame sidebar, timeline, and review panels as concentric inset cards."
+// in the language the app shows.
+func SettingsRowInsetCardsDesc() string { return In(i18n.Locale()).SettingsRowInsetCardsDesc() }
+
+// SettingsRowInsetCardsDesc says "Frame sidebar, timeline, and review panels as concentric inset cards."
+// in the language of msgs.
+func (msgs Messages) SettingsRowInsetCardsDesc() string {
+	return Catalog.Format(msgs.locale, "settingsRowInsetCardsDesc", nil)
+}
+
+// SettingsRowSidebarView says "Default Sidebar View"
+// in the language the app shows.
+func SettingsRowSidebarView() string { return In(i18n.Locale()).SettingsRowSidebarView() }
+
+// SettingsRowSidebarView says "Default Sidebar View"
+// in the language of msgs.
+func (msgs Messages) SettingsRowSidebarView() string {
+	return Catalog.Format(msgs.locale, "settingsRowSidebarView", nil)
+}
+
+// SettingsRowSidebarViewDesc says "Group threads by attention priority (Needs You / Working) or by project."
+// in the language the app shows.
+func SettingsRowSidebarViewDesc() string { return In(i18n.Locale()).SettingsRowSidebarViewDesc() }
+
+// SettingsRowSidebarViewDesc says "Group threads by attention priority (Needs You / Working) or by project."
+// in the language of msgs.
+func (msgs Messages) SettingsRowSidebarViewDesc() string {
+	return Catalog.Format(msgs.locale, "settingsRowSidebarViewDesc", nil)
+}
+
+// SettingsRowDiffOrder says "Diff File Ordering"
+// in the language the app shows.
+func SettingsRowDiffOrder() string { return In(i18n.Locale()).SettingsRowDiffOrder() }
+
+// SettingsRowDiffOrder says "Diff File Ordering"
+// in the language of msgs.
+func (msgs Messages) SettingsRowDiffOrder() string {
+	return Catalog.Format(msgs.locale, "settingsRowDiffOrder", nil)
+}
+
+// SettingsRowDiffOrderDesc says "Smart order places core logic files first and mutes tests and generated files."
+// in the language the app shows.
+func SettingsRowDiffOrderDesc() string { return In(i18n.Locale()).SettingsRowDiffOrderDesc() }
+
+// SettingsRowDiffOrderDesc says "Smart order places core logic files first and mutes tests and generated files."
+// in the language of msgs.
+func (msgs Messages) SettingsRowDiffOrderDesc() string {
+	return Catalog.Format(msgs.locale, "settingsRowDiffOrderDesc", nil)
+}
+
+// SettingsSecNotifications says "Notifications & Approval Boundaries"
+// in the language the app shows.
+func SettingsSecNotifications() string { return In(i18n.Locale()).SettingsSecNotifications() }
+
+// SettingsSecNotifications says "Notifications & Approval Boundaries"
+// in the language of msgs.
+func (msgs Messages) SettingsSecNotifications() string {
+	return Catalog.Format(msgs.locale, "settingsSecNotifications", nil)
+}
+
+// SettingsRowSoundEnabled says "Notification Sounds"
+// in the language the app shows.
+func SettingsRowSoundEnabled() string { return In(i18n.Locale()).SettingsRowSoundEnabled() }
+
+// SettingsRowSoundEnabled says "Notification Sounds"
+// in the language of msgs.
+func (msgs Messages) SettingsRowSoundEnabled() string {
+	return Catalog.Format(msgs.locale, "settingsRowSoundEnabled", nil)
+}
+
+// SettingsRowSoundEnabledDesc says "Play restrained synthesized chimes when runs finish, need input, or fail."
+// in the language the app shows.
+func SettingsRowSoundEnabledDesc() string { return In(i18n.Locale()).SettingsRowSoundEnabledDesc() }
+
+// SettingsRowSoundEnabledDesc says "Play restrained synthesized chimes when runs finish, need input, or fail."
+// in the language of msgs.
+func (msgs Messages) SettingsRowSoundEnabledDesc() string {
+	return Catalog.Format(msgs.locale, "settingsRowSoundEnabledDesc", nil)
+}
+
+// SettingsRowApprovalBoundary says "Approval Policy"
+// in the language the app shows.
+func SettingsRowApprovalBoundary() string { return In(i18n.Locale()).SettingsRowApprovalBoundary() }
+
+// SettingsRowApprovalBoundary says "Approval Policy"
+// in the language of msgs.
+func (msgs Messages) SettingsRowApprovalBoundary() string {
+	return Catalog.Format(msgs.locale, "settingsRowApprovalBoundary", nil)
+}
+
+// SettingsRowApprovalBoundaryDesc says "Boundary mode auto-approves workspace edits in Auto-Edit sessions while escalating network, secrets, and external paths."
+// in the language the app shows.
+func SettingsRowApprovalBoundaryDesc() string {
+	return In(i18n.Locale()).SettingsRowApprovalBoundaryDesc()
+}
+
+// SettingsRowApprovalBoundaryDesc says "Boundary mode auto-approves workspace edits in Auto-Edit sessions while escalating network, secrets, and external paths."
+// in the language of msgs.
+func (msgs Messages) SettingsRowApprovalBoundaryDesc() string {
+	return Catalog.Format(msgs.locale, "settingsRowApprovalBoundaryDesc", nil)
+}
+
+// SettingsApprovalBoundaryMode says "By Boundary"
+// in the language the app shows.
+func SettingsApprovalBoundaryMode() string { return In(i18n.Locale()).SettingsApprovalBoundaryMode() }
+
+// SettingsApprovalBoundaryMode says "By Boundary"
+// in the language of msgs.
+func (msgs Messages) SettingsApprovalBoundaryMode() string {
+	return Catalog.Format(msgs.locale, "settingsApprovalBoundaryMode", nil)
+}
+
+// SettingsApprovalAskAllMode says "Ask All"
+// in the language the app shows.
+func SettingsApprovalAskAllMode() string { return In(i18n.Locale()).SettingsApprovalAskAllMode() }
+
+// SettingsApprovalAskAllMode says "Ask All"
+// in the language of msgs.
+func (msgs Messages) SettingsApprovalAskAllMode() string {
+	return Catalog.Format(msgs.locale, "settingsApprovalAskAllMode", nil)
+}
+
+// SettingsHostsTrustTitle says "Local-First Trust Boundary"
+// in the language the app shows.
+func SettingsHostsTrustTitle() string { return In(i18n.Locale()).SettingsHostsTrustTitle() }
+
+// SettingsHostsTrustTitle says "Local-First Trust Boundary"
+// in the language of msgs.
+func (msgs Messages) SettingsHostsTrustTitle() string {
+	return Catalog.Format(msgs.locale, "settingsHostsTrustTitle", nil)
+}
+
+// SettingsHostsTrustDesc says "Sessions stay on your machines; encrypted relay routes forward ciphertext only. Paired remote hosts can access worksp…"
+// in the language the app shows.
+func SettingsHostsTrustDesc() string { return In(i18n.Locale()).SettingsHostsTrustDesc() }
+
+// SettingsHostsTrustDesc says "Sessions stay on your machines; encrypted relay routes forward ciphertext only. Paired remote hosts can access worksp…"
+// in the language of msgs.
+func (msgs Messages) SettingsHostsTrustDesc() string {
+	return Catalog.Format(msgs.locale, "settingsHostsTrustDesc", nil)
+}

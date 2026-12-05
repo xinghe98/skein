@@ -630,5 +630,159 @@
   "settingsAboutConfigDir": "Config Directory",
   "settingsAboutCopyPath": "Copy Path",
   "settingsAboutHarnesses": "Detected Harnesses",
-  "settingsAboutHarnessesNone": "Connect a daemon to inspect available harnesses"
+  "settingsAboutHarnessesNone": "Connect a daemon to inspect available harnesses",
+  "sidebarViewAttention": "Attention",
+  "sidebarViewProjects": "Projects",
+  "sidebarBucketNeedsYou": "Needs You ({count})",
+  "@sidebarBucketNeedsYou": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "sidebarBucketWorking": "Working ({count})",
+  "@sidebarBucketWorking": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "sidebarBucketReady": "Ready ({count})",
+  "@sidebarBucketReady": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "sidebarSubtitleApproval": "Approval: {command}",
+  "@sidebarSubtitleApproval": {
+    "placeholders": {
+      "command": { "type": "String" }
+    }
+  },
+  "sidebarSubtitleError": "Error: {message}",
+  "@sidebarSubtitleError": {
+    "placeholders": {
+      "message": { "type": "String" }
+    }
+  },
+  "sidebarSubtitleWorking": "Running · {branch}",
+  "@sidebarSubtitleWorking": {
+    "placeholders": {
+      "branch": { "type": "String" }
+    }
+  },
+  "sidebarSubtitleReady": "{project} · {branch}",
+  "@sidebarSubtitleReady": {
+    "placeholders": {
+      "project": { "type": "String" },
+      "branch": { "type": "String" }
+    }
+  },
+  "sidebarJumpNeedsYou": "Next Needs You",
+  "sidebarAllClear": "All clear",
+  "timelineWorkSummary": "{count, plural, one {# tool call} other {# tool calls}}",
+  "@timelineWorkSummary": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "timelineSubagentBadge": "Agent",
+  "timelineTurnRailLabel": "Turn {index} of {total}",
+  "@timelineTurnRailLabel": {
+    "placeholders": {
+      "index": { "type": "int" },
+      "total": { "type": "int" }
+    }
+  },
+  "composerQueue": "Queue",
+  "composerHandoff": "Handoff",
+  "composerEnterHintSend": "Enter sends · Shift+Enter newline",
+  "composerEnterHintSteer": "Enter steers · {queueKey} queues",
+  "@composerEnterHintSteer": {
+    "placeholders": {
+      "queueKey": { "type": "String" }
+    }
+  },
+  "queueTrayTitle": "Queued ({count})",
+  "@queueTrayTitle": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "queueTraySteerNow": "Steer now",
+  "queueTrayRemove": "Remove",
+  "planTraySummary": "Plan · {done}/{total}",
+  "@planTraySummary": {
+    "placeholders": {
+      "done": { "type": "int" },
+      "total": { "type": "int" }
+    }
+  },
+  "planTrayAllDone": "Plan · {total}/{total} · All done",
+  "@planTrayAllDone": {
+    "placeholders": {
+      "total": { "type": "int" }
+    }
+  },
+  "planTrayEarlier": "{count} earlier",
+  "@planTrayEarlier": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "planTrayLater": "{count} later",
+  "@planTrayLater": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "approvalBoundaryWorkspace": "Workspace Write",
+  "approvalBoundaryOutside": "Outside Workspace",
+  "approvalBoundaryNetwork": "Network Access",
+  "approvalBoundarySecrets": "Sensitive Credentials",
+  "approvalBoundaryDestructive": "Destructive Git/FS",
+  "approvalBoundaryCommand": "Command",
+  "diffOrderSmart": "Smart",
+  "diffOrderAlpha": "A–Z",
+  "diffTierCore": "Core Changes",
+  "diffTierSupporting": "Config & Docs",
+  "diffTierMuted": "Tests & Generated",
+  "planEditBtn": "Edit Plan",
+  "planDoneEditBtn": "Done",
+  "planCancelEditBtn": "Cancel",
+  "planSendingBtn": "Sending…",
+  "planUnsentBadge": "Unsent",
+  "planDeleteStepLabel": "Delete step",
+  "planTrayEditBtn": "Edit",
+  "planStatusPending": "Pending",
+  "planStatusInProgress": "In Progress",
+  "planStatusDone": "Done",
+  "planStatusSkipped": "Skipped",
+  "planStatusFailed": "Failed",
+  "planAddStepPlaceholder": "Add a plan step…",
+  "planAddStepBtn": "+ Add",
+  "planSendRevisedBtn": "Send Revised Plan",
+  "planRevisedToast": "Revised plan saved and sent to agent.",
+  "handoffModalTitle": "Goal-Directed Handoff",
+  "handoffModalSubtitle": "Carry focused context into a fresh thread. Edit the summary prompt before starting.",
+  "handoffGoalLabel": "Next Thread Goal",
+  "handoffGoalPlaceholder": "e.g. Harden Windows IME composition and add regression tests",
+  "handoffDraftLabel": "Editable Handoff Prompt",
+  "handoffRegenerateBtn": "Refresh Draft",
+  "handoffCreateBtn": "Create Handoff Thread",
+  "handoffCreatingBtn": "Creating…",
+  "handoffCancelBtn": "Cancel",
+  "settingsRowInsetCards": "Inset Card Shell",
+  "settingsRowInsetCardsDesc": "Frame sidebar, timeline, and review panels as concentric inset cards.",
+  "settingsRowSidebarView": "Default Sidebar View",
+  "settingsRowSidebarViewDesc": "Group threads by attention priority (Needs You / Working) or by project.",
+  "settingsRowDiffOrder": "Diff File Ordering",
+  "settingsRowDiffOrderDesc": "Smart order places core logic files first and mutes tests and generated files.",
+  "settingsSecNotifications": "Notifications & Approval Boundaries",
+  "settingsRowSoundEnabled": "Notification Sounds",
+  "settingsRowSoundEnabledDesc": "Play restrained synthesized chimes when runs finish, need input, or fail.",
+  "settingsRowApprovalBoundary": "Approval Policy",
+  "settingsRowApprovalBoundaryDesc": "Boundary mode auto-approves workspace edits in Auto-Edit sessions while escalating network, secrets, and external paths.",
+  "settingsApprovalBoundaryMode": "By Boundary",
+  "settingsApprovalAskAllMode": "Ask All",
+  "settingsHostsTrustTitle": "Local-First Trust Boundary",
+  "settingsHostsTrustDesc": "Sessions stay on your machines; encrypted relay routes forward ciphertext only. Paired remote hosts can access workspace files including ignored files such as .env, while .git remains protected."
 }

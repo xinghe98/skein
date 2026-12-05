@@ -20,6 +20,7 @@ type ThemeSpec struct {
 	Name           string
 	Dark           bool
 	UI             *ui.Theme
+	Tokens         SurfaceTokens
 	SidebarBg      ui.Color
 	HeaderBg       ui.Color
 	ComposerBg     ui.Color
@@ -224,7 +225,8 @@ func parseThemeTOML(filePath, raw string) (ThemeSpec, []DiagnosticItem) {
 	if len(diags) > 0 {
 		return ThemeSpec{}, diags
 	}
-	return spec, nil
+	spec.Tokens = SurfaceTokens{}
+	return finalizeThemeSpec(spec), nil
 }
 
 func parseHexColor(raw string) (ui.Color, error) {
@@ -306,15 +308,213 @@ func findTOMLKeyLineCol(raw, key string) (int, int) {
 	return 1, 1
 }
 
-// BuiltinThemes returns the four built-in themes defined in PLAN.md:
-// T3 Dark, Everforest, Gruvbox, and T3 Light.
+// BuiltinThemes returns the six built-in themes in canonical order:
+// T3 Dark (0), Everforest (1), Gruvbox (2), T3 Light (3), Zeron Dark (4), and Zeron Light (5).
 func BuiltinThemes() []ThemeSpec {
 	return []ThemeSpec{
 		buildT3Dark(),
 		buildEverforest(),
 		buildGruvbox(),
 		buildT3Light(),
+		buildZeronDark(),
+		buildZeronLight(),
 	}
+}
+
+func finalizeThemeSpec(spec ThemeSpec) ThemeSpec {
+	if spec.UI == nil {
+		var base ui.Theme
+		if spec.Dark {
+			base = *ui.DarkTheme()
+		} else {
+			base = *ui.LightTheme()
+		}
+		spec.UI = &base
+	}
+	u := spec.UI
+	tok := spec.Tokens
+
+	if tok.InsetFrameBg.A == 0 {
+		if spec.SidebarBg.A > 0 {
+			tok.InsetFrameBg = spec.SidebarBg
+		} else {
+			tok.InsetFrameBg = u.Background
+		}
+	}
+	if tok.CardBg.A == 0 {
+		tok.CardBg = u.Surface
+	}
+	if tok.TrayBg.A == 0 {
+		tok.TrayBg = u.SurfaceHover
+	}
+	if tok.HairlineBorder.A == 0 {
+		tok.HairlineBorder = u.Border
+	}
+	if tok.ActiveBorder.A == 0 {
+		tok.ActiveBorder = u.Accent
+	}
+	if tok.DropScrim.A == 0 {
+		if spec.Dark {
+			tok.DropScrim = ui.RGBA(0, 0, 0, 0.42)
+		} else {
+			tok.DropScrim = ui.RGBA(15, 23, 42, 0.24)
+		}
+	}
+	if tok.BackdropScrim.A == 0 {
+		if spec.Dark {
+			tok.BackdropScrim = ui.RGBA(0, 0, 0, 0.56)
+		} else {
+			tok.BackdropScrim = ui.RGBA(15, 23, 42, 0.44)
+		}
+	}
+	if tok.ComposerShadow.A == 0 {
+		if spec.Dark {
+			tok.ComposerShadow = ui.RGBA(0, 0, 0, 0.26)
+		} else {
+			tok.ComposerShadow = ui.RGBA(15, 23, 42, 0.10)
+		}
+	}
+	if tok.ModalShadow.A == 0 {
+		if spec.Dark {
+			tok.ModalShadow = ui.RGBA(0, 0, 0, 0.44)
+		} else {
+			tok.ModalShadow = ui.RGBA(15, 23, 42, 0.18)
+		}
+	}
+
+	rawSurfaces := []ui.Color{
+		u.Background,
+		u.Surface,
+		u.SurfaceHover,
+		tok.InsetFrameBg,
+		tok.CardBg,
+		tok.TrayBg,
+		spec.SidebarBg,
+		spec.HeaderBg,
+		spec.ComposerBg,
+	}
+	surfaces := make([]ui.Color, 0, len(rawSurfaces))
+	for _, s := range rawSurfaces {
+		if s.A > 0 {
+			surfaces = append(surfaces, s.SRGB().Alpha(1.0))
+		}
+	}
+
+	if tok.MutedFileText.A == 0 {
+		tok.MutedFileText = deriveOpticalTextMutedForSurfaces(u.Text, surfaces, spec.Dark)
+	} else {
+		tok.MutedFileText = ensureContrastOnSurfaces(tok.MutedFileText, surfaces, spec.Dark, wcagAAMinContrast, false)
+	}
+
+	if tok.StatusWorking.A == 0 {
+		if spec.StatusOverlay.A > 0 {
+			tok.StatusWorking = spec.StatusOverlay
+		} else {
+			tok.StatusWorking = u.Accent
+		}
+	}
+	if tok.StatusNeedsInput.A == 0 {
+		if spec.BadgeWarning.A > 0 {
+			tok.StatusNeedsInput = spec.BadgeWarning
+		} else {
+			tok.StatusNeedsInput = u.Accent
+		}
+	}
+	if tok.StatusApproval.A == 0 {
+		if spec.BadgeWarning.A > 0 {
+			tok.StatusApproval = spec.BadgeWarning
+		} else {
+			tok.StatusApproval = u.Accent
+		}
+	}
+	if tok.StatusPlan.A == 0 {
+		tok.StatusPlan = u.Accent
+	}
+	if tok.StatusDone.A == 0 {
+		if spec.BadgeSuccess.A > 0 {
+			tok.StatusDone = spec.BadgeSuccess
+		} else {
+			tok.StatusDone = u.Accent
+		}
+	}
+	if tok.StatusFailed.A == 0 {
+		if spec.BadgeDeletion.A > 0 {
+			tok.StatusFailed = spec.BadgeDeletion
+		} else {
+			tok.StatusFailed = u.Accent
+		}
+	}
+	if tok.StatusMuted.A == 0 {
+		tok.StatusMuted = deriveOpticalTextMutedForSurfaces(u.Text, surfaces, spec.Dark)
+	} else {
+		tok.StatusMuted = ensureContrastOnSurfaces(tok.StatusMuted, surfaces, spec.Dark, wcagAAMinContrast, false)
+	}
+
+	tok.StatusWorking = ensureContrastOnSurfaces(tok.StatusWorking, surfaces, spec.Dark, wcagAAMinContrast, true)
+	tok.StatusNeedsInput = ensureContrastOnSurfaces(tok.StatusNeedsInput, surfaces, spec.Dark, wcagAAMinContrast, true)
+	tok.StatusApproval = ensureContrastOnSurfaces(tok.StatusApproval, surfaces, spec.Dark, wcagAAMinContrast, true)
+	tok.StatusPlan = ensureContrastOnSurfaces(tok.StatusPlan, surfaces, spec.Dark, wcagAAMinContrast, true)
+	tok.StatusDone = ensureContrastOnSurfaces(tok.StatusDone, surfaces, spec.Dark, wcagAAMinContrast, true)
+	tok.StatusFailed = ensureContrastOnSurfaces(tok.StatusFailed, surfaces, spec.Dark, wcagAAMinContrast, true)
+
+	if tok.GlyphStroke <= 0 {
+		tok.GlyphStroke = GlyphStrokeWeight(spec.Dark)
+	}
+
+	spec.Tokens = tok
+	return spec
+}
+
+func deriveOpticalTextMutedForSurfaces(primary ui.Color, surfaces []ui.Color, dark bool) ui.Color {
+	if len(surfaces) == 0 {
+		return primary.SRGB().Alpha(1.0)
+	}
+	worst := surfaces[0]
+	worstRatio := ContrastRatio(primary, worst)
+	for _, s := range surfaces[1:] {
+		if r := ContrastRatio(primary, s); r < worstRatio {
+			worstRatio = r
+			worst = s
+		}
+	}
+	cand := DeriveOpticalTextMuted(primary, worst, dark)
+	return ensureContrastOnSurfaces(cand, surfaces, dark, wcagAAMinContrast, false)
+}
+
+func ensureContrastOnSurfaces(fg ui.Color, surfaces []ui.Color, dark bool, minRatio float64, checkPill bool) ui.Color {
+	base := fg.SRGB().Alpha(1.0)
+	if len(surfaces) == 0 {
+		return base
+	}
+	meetsAll := func(c ui.Color) bool {
+		for _, bg := range surfaces {
+			if ContrastRatio(c, bg) < minRatio {
+				return false
+			}
+			if checkPill {
+				pillBg := BlendOver(c.Alpha(0.14), bg)
+				if ContrastRatio(c, pillBg) < minRatio {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	if meetsAll(base) {
+		return base
+	}
+	target := ui.Hex("#0b0d11")
+	if dark {
+		target = ui.Hex("#ffffff")
+	}
+	for step := 1; step <= 100; step++ {
+		t := float32(step) / 100.0
+		cand := base.MixOklab(target, t).SRGB().Alpha(1.0)
+		if meetsAll(cand) {
+			return cand
+		}
+	}
+	return target
 }
 
 // BlendOver composites fg (with straight alpha) over opaque bg.
@@ -378,7 +578,7 @@ func buildT3Dark() ThemeSpec {
 	t.Radius = 8
 	t.Spacing = 3
 	t.InactiveAccent = t.Accent
-	return ThemeSpec{
+	return finalizeThemeSpec(ThemeSpec{
 		Name:           "T3 Dark",
 		Dark:           true,
 		UI:             &t,
@@ -398,7 +598,7 @@ func buildT3Dark() ThemeSpec {
 		BadgeWarning:   ui.Hex("#fbbf24"),
 		BadgeAddition:  ui.Hex("#34d399"),
 		BadgeDeletion:  ui.Hex("#f87171"),
-	}
+	})
 }
 
 func buildEverforest() ThemeSpec {
@@ -413,7 +613,7 @@ func buildEverforest() ThemeSpec {
 	t.Radius = 8
 	t.Spacing = 3
 	t.InactiveAccent = t.Accent
-	return ThemeSpec{
+	return finalizeThemeSpec(ThemeSpec{
 		Name:           "Everforest",
 		Dark:           true,
 		UI:             &t,
@@ -433,7 +633,7 @@ func buildEverforest() ThemeSpec {
 		BadgeWarning:   ui.Hex("#dbbc7f"),
 		BadgeAddition:  ui.Hex("#a7c080"),
 		BadgeDeletion:  ui.Hex("#f59698"),
-	}
+	})
 }
 
 func buildGruvbox() ThemeSpec {
@@ -448,7 +648,7 @@ func buildGruvbox() ThemeSpec {
 	t.Radius = 8
 	t.Spacing = 3
 	t.InactiveAccent = t.Accent
-	return ThemeSpec{
+	return finalizeThemeSpec(ThemeSpec{
 		Name:           "Gruvbox",
 		Dark:           true,
 		UI:             &t,
@@ -468,7 +668,7 @@ func buildGruvbox() ThemeSpec {
 		BadgeWarning:   ui.Hex("#fabd2f"),
 		BadgeAddition:  ui.Hex("#b8bb26"),
 		BadgeDeletion:  ui.Hex("#ff7466"),
-	}
+	})
 }
 
 func buildT3Light() ThemeSpec {
@@ -483,7 +683,7 @@ func buildT3Light() ThemeSpec {
 	t.Radius = 8
 	t.Spacing = 3
 	t.InactiveAccent = t.Accent
-	return ThemeSpec{
+	return finalizeThemeSpec(ThemeSpec{
 		Name:           "T3 Light",
 		Dark:           false,
 		UI:             &t,
@@ -503,5 +703,115 @@ func buildT3Light() ThemeSpec {
 		BadgeWarning:   ui.Hex("#92400e"),
 		BadgeAddition:  ui.Hex("#166534"),
 		BadgeDeletion:  ui.Hex("#b91c1c"),
-	}
+	})
+}
+
+func buildZeronDark() ThemeSpec {
+	accent := ui.Hex("#a890c4")
+	t := *ui.DarkTheme().WithAccent(accent)
+	t.AccentText = ContrastInk(t.Accent)
+	t.Background = ui.Hex("#101014")
+	t.Surface = ui.Hex("#16161b")
+	t.SurfaceHover = ui.Hex("#1e1e25")
+	t.Border = ui.Hex("#2a2a35")
+	t.Text = ui.Hex("#ededef")
+	t.TextMuted = DeriveOpticalTextMuted(t.Text, t.SurfaceHover, true)
+	t.Radius = RadiusLG
+	t.Spacing = 3
+	t.InactiveAccent = t.Accent
+
+	return finalizeThemeSpec(ThemeSpec{
+		Name: "Zeron Dark",
+		Dark: true,
+		UI:   &t,
+		Tokens: SurfaceTokens{
+			InsetFrameBg:     ui.Hex("#08080a"),
+			CardBg:           ui.Hex("#16161b"),
+			TrayBg:           ui.Hex("#1e1e25"),
+			HairlineBorder:   ui.Hex("#282832"),
+			ActiveBorder:     accent,
+			DropScrim:        ui.RGBA(0, 0, 0, 0.44),
+			BackdropScrim:    ui.RGBA(0, 0, 0, 0.58),
+			ComposerShadow:   ui.RGBA(0, 0, 0, 0.28),
+			ModalShadow:      ui.RGBA(0, 0, 0, 0.46),
+			StatusWorking:    ui.Hex("#8ab4e8"),
+			StatusNeedsInput: ui.Hex("#d9b56c"),
+			StatusApproval:   ui.Hex("#d9b56c"),
+			StatusPlan:       accent,
+			StatusDone:       ui.Hex("#7bc49c"),
+			StatusFailed:     ui.Hex("#e08289"),
+			GlyphStroke:      GlyphStrokeDark,
+		},
+		SidebarBg:      ui.Hex("#0b0b0e"),
+		HeaderBg:       ui.Hex("#131318"),
+		ComposerBg:     ui.Hex("#18181f"),
+		StatusNormal:   accent,
+		StatusInsert:   ui.Hex("#7bc49c"),
+		StatusTerm:     ui.Hex("#d9b56c"),
+		StatusVisual:   ui.Hex("#c39bd3"),
+		StatusCommand:  ui.Hex("#7ec4cf"),
+		StatusOverlay:  ui.Hex("#8ab4e8"),
+		StatusPillText: ui.Hex("#08080a"),
+		FlashLabelBg:   ui.Hex("#d9b56c"),
+		FlashLabelFg:   ui.Hex("#08080a"),
+		BadgeSuccess:   ui.Hex("#7bc49c"),
+		BadgeWarning:   ui.Hex("#d9b56c"),
+		BadgeAddition:  ui.Hex("#7bc49c"),
+		BadgeDeletion:  ui.Hex("#e08289"),
+	})
+}
+
+func buildZeronLight() ThemeSpec {
+	accent := ui.Hex("#6b46b5")
+	t := *ui.LightTheme().WithAccent(accent)
+	t.AccentText = ContrastInk(t.Accent)
+	t.Background = ui.Hex("#f6f6f9")
+	t.Surface = ui.Hex("#ffffff")
+	t.SurfaceHover = ui.Hex("#ececf2")
+	t.Border = ui.Hex("#d2d2dc")
+	t.Text = ui.Hex("#1b1b1d")
+	t.TextMuted = DeriveOpticalTextMuted(t.Text, t.SurfaceHover, false)
+	t.Radius = RadiusLG
+	t.Spacing = 3
+	t.InactiveAccent = t.Accent
+
+	return finalizeThemeSpec(ThemeSpec{
+		Name: "Zeron Light",
+		Dark: false,
+		UI:   &t,
+		Tokens: SurfaceTokens{
+			InsetFrameBg:     ui.Hex("#e8e8ee"),
+			CardBg:           ui.Hex("#ffffff"),
+			TrayBg:           ui.Hex("#ececf2"),
+			HairlineBorder:   ui.Hex("#d4d4de"),
+			ActiveBorder:     accent,
+			DropScrim:        ui.RGBA(15, 23, 42, 0.24),
+			BackdropScrim:    ui.RGBA(15, 23, 42, 0.44),
+			ComposerShadow:   ui.RGBA(15, 23, 42, 0.10),
+			ModalShadow:      ui.RGBA(15, 23, 42, 0.18),
+			StatusWorking:    ui.Hex("#25589e"),
+			StatusNeedsInput: ui.Hex("#8c5608"),
+			StatusApproval:   ui.Hex("#8c5608"),
+			StatusPlan:       accent,
+			StatusDone:       ui.Hex("#1e6b48"),
+			StatusFailed:     ui.Hex("#a82838"),
+			GlyphStroke:      GlyphStrokeLight,
+		},
+		SidebarBg:      ui.Hex("#eeeef3"),
+		HeaderBg:       ui.Hex("#ffffff"),
+		ComposerBg:     ui.Hex("#ffffff"),
+		StatusNormal:   accent,
+		StatusInsert:   ui.Hex("#1e6b48"),
+		StatusTerm:     ui.Hex("#8c5608"),
+		StatusVisual:   ui.Hex("#7a3fa0"),
+		StatusCommand:  ui.Hex("#18647a"),
+		StatusOverlay:  ui.Hex("#25589e"),
+		StatusPillText: ui.Hex("#ffffff"),
+		FlashLabelBg:   ui.Hex("#9f1f3d"),
+		FlashLabelFg:   ui.Hex("#ffffff"),
+		BadgeSuccess:   ui.Hex("#1e6b48"),
+		BadgeWarning:   ui.Hex("#8c5608"),
+		BadgeAddition:  ui.Hex("#1e6b48"),
+		BadgeDeletion:  ui.Hex("#a82838"),
+	})
 }

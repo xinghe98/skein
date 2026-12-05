@@ -52,6 +52,12 @@ type Options struct {
 	DirectoryPicker  DirectoryPickerFunc
 }
 
+type pendingPlanResult struct {
+	sessionID string
+	saved     bool
+	errText   string
+}
+
 // App holds thin presentation state for the T3 Code desktop shell.
 type App struct {
 	win      *mygo.Window
@@ -78,6 +84,7 @@ type App struct {
 	lastSyncedPatch    string
 	lastSyncedThreadID string
 	thoughtExpanded    map[string]bool
+	toolsExpanded      map[string]bool
 
 	pendingMergeResult        *mergeActionOutcome
 	mergeConflict             *mergeConflictState
@@ -101,7 +108,10 @@ type App struct {
 	pendingBrowseDirErr       error
 	pendingActionErrs         []string
 	pendingRemoteErr          string
-	pendingHookEvents         []pendingHookEvent
+	pendingHandoffDone bool
+	pendingHandoffErr  string
+	pendingPlanResults []pendingPlanResult
+	pendingHookEvents  []pendingHookEvent
 
 	pairedClients    []pairmodel.PairedClient
 	activePairBundle *protocol.PairingBundle
@@ -150,11 +160,30 @@ type App struct {
 	toastIsError bool
 	toastTimer   *time.Timer
 
-	hookInitialized    bool
-	hookSeenSessions   map[string]bool
-	hookSessionRunning map[string]bool
-	hookSeenApprovals  map[string]string
-	hookDiffPatches    map[string]string
+	hookInitialized      bool
+	hookSeenSessions     map[string]bool
+	hookSessionRunning   map[string]bool
+	hookSessionError     map[string]bool
+	hookHostDisconnected map[string]bool
+	hookSeenApprovals    map[string]string
+	hookDiffPatches      map[string]string
+
+	soundConfig                SoundConfig
+	sound                      *SoundPlayer
+	approvalMode               string
+	autoApproveWorkspaceWrites bool
+
+	handoffModalOpen        bool
+	handoffGoalDraft        string
+	handoffPromptDraft      string
+	handoffPromptDirty      bool
+	handoffFocusPending     bool
+	handoffInFlight         bool
+	handoffModalErr         string
+	handoffGoalHandle       ui.Handle
+	handoffPromptHandle     ui.Handle
+	awaitingHandoffThreadID string
+	awaitingHandoffUntil    time.Time
 
 	securityAlert   *securityAlertState
 	dismissedSecSig string
@@ -170,13 +199,18 @@ type App struct {
 	editorLauncher   func(bin string, args []string) error
 
 	// Layout & chrome state
-	sidebarOpen     bool
-	sidebarWidth    float32
-	rightPanelOpen  bool
-	rightPanelWidth float32
-	rightTab        int
-	terminalOpen    bool
-	terminalHeight  float32
+	sidebarOpen              bool
+	sidebarWidth             float32
+	preferredSidebarWidth    float32
+	sidebarView              string
+	insetCards               bool
+	diffOrderMode            string
+	rightPanelOpen           bool
+	rightPanelWidth          float32
+	preferredRightPanelWidth float32
+	rightTab                 int
+	terminalOpen             bool
+	terminalHeight           float32
 
 	// Theme & i18n state
 	themes             []ThemeSpec
@@ -236,20 +270,33 @@ type App struct {
 	commitMsgDraft    string
 
 	// Timeline & composer state
-	timelineList  ui.ListState
-	mdOpts        markdown.Options
-	composerDraft string
-	nextMsgID     int
-	streamCounter int
+	timelineList     ui.ListState
+	mdOpts           markdown.Options
+	composerDraft    string
+	nextMsgID        int
+	nextQueueSeq     int
+	streamCounter    int
+	planTrayExpanded bool
+	planTrayShowAll  bool
 
 	// Right panel Diff / Files / Plan state
-	diffFiles     []protocol.DiffFileStat
-	parsedPatches []editor.FilePatch
-	activeFileIdx int
-	diffState     *editor.DiffState
-	diffNotes     []diffNote
-	nextNoteID    int
-	planSteps     []protocol.PlanStep
+	diffFiles         []protocol.DiffFileStat
+	parsedPatches     []editor.FilePatch
+	activeFileIdx     int
+	diffState         *editor.DiffState
+	diffNotes         []diffNote
+	nextNoteID        int
+	planSteps           []protocol.PlanStep
+	planEditMode        bool
+	planDirty           bool
+	planSavingInFlight  bool
+	planSavingSessionID string
+	planEditBackup      []protocol.PlanStep
+	planEditOrigDirty   bool
+	planInputWasFocused bool
+	planNewStepDraft    string
+	planNewStepHandle   ui.Handle
+	planStepHandles     map[int]ui.Handle
 
 	// Bottom Ghostty PTY drawer state
 	term              *terminal.Terminal
@@ -291,52 +338,66 @@ func New(opts Options) *App {
 		}
 	}
 
+	defaultSound := DefaultSoundConfig()
 	app := &App{
-		win:                opts.Window,
-		headless:           opts.Headless,
-		configMgr:          opts.ConfigMgr,
-		homeDir:            homeDir,
-		pool:               opts.Pool,
-		autoConnectLocal:   opts.AutoConnectLocal,
-		bootConnecting:     bootConnecting,
-		usingLivePool:      bootConnecting,
-		directoryPicker:    opts.DirectoryPicker,
-		settingsPage:       settingsPageGeneral,
-		bgCtx:              bgCtx,
-		bgCancel:           bgCancel,
-		hostMap:            make(map[string]client.HostState),
-		thoughtExpanded:    make(map[string]bool),
-		hookSeenSessions:   make(map[string]bool),
-		hookSessionRunning: make(map[string]bool),
-		hookSeenApprovals:  make(map[string]string),
-		hookDiffPatches:    make(map[string]string),
-		statusbarStyle:     "minimal",
-		imeMode:            "remember",
-		editorCmd:          "nvim",
-		editorCmdDraft:     "nvim",
-		editorLauncher:     opts.EditorLauncher,
-		sidebarOpen:        true,
-		sidebarWidth:       248,
-		rightPanelOpen:     true,
-		rightPanelWidth:    440,
-		rightTab:           rightTabDiff,
-		terminalOpen:       false,
-		terminalHeight:     210,
-		themes:             BuiltinThemes(),
-		themeIdx:           0,
-		localeOverride:     opts.InitialLocale,
-		vim:                eng,
-		noteHandles:        make(map[int]ui.Handle),
-		noteWasFocused:     make(map[int]bool),
-		focusedMsgIdx:      -1,
-		commitStrategy:     "squash",
-		projects:           projects,
-		diffFiles:          diffFiles,
-		parsedPatches:      patches,
-		activeFileIdx:      0,
-		planSteps:          planSteps,
-		nextMsgID:          100,
-		nextNoteID:         1,
+		win:                        opts.Window,
+		headless:                   opts.Headless,
+		configMgr:                  opts.ConfigMgr,
+		homeDir:                    homeDir,
+		pool:                       opts.Pool,
+		autoConnectLocal:           opts.AutoConnectLocal,
+		bootConnecting:             bootConnecting,
+		usingLivePool:              bootConnecting,
+		directoryPicker:            opts.DirectoryPicker,
+		settingsPage:               settingsPageGeneral,
+		bgCtx:                      bgCtx,
+		bgCancel:                   bgCancel,
+		hostMap:                    make(map[string]client.HostState),
+		thoughtExpanded:            make(map[string]bool),
+		toolsExpanded:              make(map[string]bool),
+		hookSeenSessions:           make(map[string]bool),
+		hookSessionRunning:         make(map[string]bool),
+		hookSessionError:           make(map[string]bool),
+		hookHostDisconnected:       make(map[string]bool),
+		hookSeenApprovals:          make(map[string]string),
+		hookDiffPatches:            make(map[string]string),
+		soundConfig:                defaultSound,
+		sound:                      NewSoundPlayer(defaultSound, opts.Headless),
+		approvalMode:               "boundary",
+		autoApproveWorkspaceWrites: true,
+		statusbarStyle:             "minimal",
+		imeMode:                    "remember",
+		editorCmd:                  "nvim",
+		editorCmdDraft:             "nvim",
+		editorLauncher:             opts.EditorLauncher,
+		sidebarOpen:              true,
+		sidebarWidth:             248,
+		preferredSidebarWidth:    248,
+		sidebarView:              "attention",
+		insetCards:               true,
+		diffOrderMode:            DiffOrderSmart,
+		rightPanelOpen:           true,
+		rightPanelWidth:          440,
+		preferredRightPanelWidth: 440,
+		rightTab:                 rightTabDiff,
+		terminalOpen:               false,
+		terminalHeight:             210,
+		themes:                     BuiltinThemes(),
+		themeIdx:                   0,
+		localeOverride:             opts.InitialLocale,
+		vim:                        eng,
+		noteHandles:                make(map[int]ui.Handle),
+		noteWasFocused:             make(map[int]bool),
+		planStepHandles:            make(map[int]ui.Handle),
+		focusedMsgIdx:              -1,
+		commitStrategy:             "squash",
+		projects:                   projects,
+		diffFiles:                  diffFiles,
+		parsedPatches:              patches,
+		activeFileIdx:              0,
+		planSteps:                  planSteps,
+		nextMsgID:                  100,
+		nextNoteID:                 1,
 		mdOpts: markdown.Options{
 			Reveal: &markdown.Reveal{Unit: markdown.ByWord},
 		},
@@ -346,8 +407,16 @@ func New(opts Options) *App {
 	}
 
 	app.rebuildFlatThreads()
-	if len(app.flatThreads) > 1 {
-		app.activeIdx = 1 // Default to api-srv / SSH keepalive & Ed25519 pinning
+	defaultSelected := false
+	for i, th := range app.flatThreads {
+		if th.ID == "sess-ssh-pinning" {
+			app.activeIdx = i
+			defaultSelected = true
+			break
+		}
+	}
+	if !defaultSelected && len(app.flatThreads) > 0 {
+		app.activeIdx = 0
 	}
 	if th := app.activeThread(); th != nil {
 		app.activeThreadID = th.ID
@@ -430,7 +499,8 @@ func (app *App) returnToNormalFocus(ctx vim.Context) {
 	app.cancelWhichKeyTimer()
 	app.titleEditActive = false
 	app.flashActive = false
-	if app.imeMode == "off_on_normal" || app.imeMode == "always_off" {
+	prevMode := app.vim.Mode()
+	if app.imeMode == "always_off" || (app.imeMode == "off_on_normal" && prevMode == vim.ModeInsert) {
 		if targetID := app.vim.ActiveTarget(); targetID != "" {
 			app.vim.SetSessionIME(targetID, false)
 		}
@@ -461,6 +531,8 @@ func (app *App) dismissAllTransientOverlays(keepSecurity bool) {
 	app.commitPopoverOpen = false
 	app.projectModalOpen = false
 	app.openProjModalErr = ""
+	app.handoffModalOpen = false
+	app.handoffModalErr = ""
 	if !keepSecurity {
 		app.securityAlert = nil
 	}
@@ -471,6 +543,10 @@ func (app *App) selectActiveThread(th *threadItem) {
 		return
 	}
 	switching := th.ID != app.activeThreadID
+	if app.awaitingHandoffThreadID != "" && th.ID != app.awaitingHandoffThreadID {
+		app.awaitingHandoffThreadID = ""
+		app.awaitingHandoffUntil = time.Time{}
+	}
 	for i, item := range app.flatThreads {
 		if item.ID == th.ID {
 			app.activeIdx = i
@@ -484,6 +560,12 @@ func (app *App) selectActiveThread(th *threadItem) {
 		app.commitMsgDraft = ""
 		app.mergeConflict = nil
 		app.mergeErrText = ""
+		app.planEditMode = false
+		app.planDirty = false
+		app.planEditBackup = nil
+		app.planEditOrigDirty = false
+		app.planInputWasFocused = false
+		app.planNewStepDraft = ""
 	}
 	app.vim.SetActiveTarget(th.ID)
 	app.syncActiveThreadPanels(th, app.poolSnapshotOrEmpty())
@@ -612,8 +694,22 @@ func (app *App) stopPairingTicker() {
 	}
 }
 
+func isThreadRunningItem(th *threadItem) bool {
+	if th == nil {
+		return false
+	}
+	if th.Status == protocol.SessionRunning {
+		return true
+	}
+	return len(th.Messages) > 0 && !th.Messages[len(th.Messages)-1].Done
+}
+
+func (app *App) isThreadRunning(th *threadItem) bool {
+	return isThreadRunningItem(th)
+}
+
 func (app *App) isSteerBlocked(th *threadItem) bool {
-	return th != nil && th.Status == protocol.SessionRunning && !th.Capabilities.CanSteer
+	return app.isThreadRunning(th) && !th.Capabilities.CanSteer
 }
 
 func (app *App) dismissOptimisticMessage(clientMsgID string) {
@@ -718,8 +814,90 @@ func (app *App) IsProjectModalOpen() bool { return app.projectModalOpen }
 // IsSettingsOpen reports whether the in-place Settings view is open.
 func (app *App) IsSettingsOpen() bool { return app.settingsOpen }
 
+// IsHandoffModalOpen reports whether the goal-directed Handoff modal is open.
+func (app *App) IsHandoffModalOpen() bool { return app.handoffModalOpen }
+
+// SoundPlayer returns the notification sound cue player.
+func (app *App) SoundPlayer() *SoundPlayer { return app.sound }
+
+// SidebarView returns the active sidebar grouping mode ("attention" or "projects").
+func (app *App) SidebarView() string { return app.sidebarView }
+
+// InsetCards reports whether Zeron v3 inset card framing is enabled.
+func (app *App) InsetCards() bool { return app.insetCards }
+
+// DiffOrderMode returns the active diff file ordering mode ("smart" or "alpha").
+func (app *App) DiffOrderMode() string { return app.diffOrderMode }
+
 // ProjectCount returns the number of currently loaded project groups.
 func (app *App) ProjectCount() int { return len(app.projects) }
+
+// PreferredSidebarWidth returns the user's preferred sidebar width before narrow-window clamping.
+func (app *App) PreferredSidebarWidth() float32 { return app.preferredSidebarWidth }
+
+// PreferredRightPanelWidth returns the user's preferred right review panel width before narrow-window clamping.
+func (app *App) PreferredRightPanelWidth() float32 { return app.preferredRightPanelWidth }
+
+// SidebarWidth returns the last rendered effective sidebar width.
+func (app *App) SidebarWidth() float32 { return app.sidebarWidth }
+
+// RightPanelWidth returns the last rendered effective right panel width.
+func (app *App) RightPanelWidth() float32 { return app.rightPanelWidth }
+
+func (app *App) chromeHorizontalOverhead() float32 {
+	if app.insetCards {
+		return 24
+	}
+	return 8
+}
+
+func (app *App) effectiveSidebarWidth(winW float32) float32 {
+	w := clampFloat32(app.preferredSidebarWidth, 200, 380)
+	if winW > 0 && winW < 1040 && app.sidebarOpen && app.rightPanelOpen {
+		w = min(w, 200)
+	}
+	return w
+}
+
+func (app *App) effectiveRightPanelLayout(winW float32) (firstMin, secondMin, secondMax, effRight float32) {
+	firstMin = 360
+	secondMin = 300
+	secondMax = 680
+	effSide := float32(0)
+	if app.sidebarOpen {
+		effSide = app.effectiveSidebarWidth(winW)
+	}
+	overhead := app.chromeHorizontalOverhead()
+	if winW > 0 && winW < 1040 && app.sidebarOpen && app.rightPanelOpen {
+		firstMin = 320
+		secondMin = 280
+		avail := max(secondMin, winW-effSide-firstMin-overhead)
+		secondMax = min(secondMax, avail)
+	} else if winW > 0 && winW < 1120 && app.sidebarOpen {
+		avail := max(secondMin, winW-effSide-firstMin-overhead)
+		secondMax = min(secondMax, avail)
+	}
+	effRight = clampFloat32(app.preferredRightPanelWidth, secondMin, secondMax)
+	return firstMin, secondMin, secondMax, effRight
+}
+
+func (app *App) estimatedCenterWidth(winW float32) float32 {
+	if winW <= 0 {
+		return 0
+	}
+	w := winW - app.chromeHorizontalOverhead()
+	if app.sidebarOpen {
+		w -= app.effectiveSidebarWidth(winW)
+	}
+	if app.rightPanelOpen {
+		_, _, _, effRight := app.effectiveRightPanelLayout(winW)
+		w -= effRight
+	}
+	if w < 200 {
+		return 200
+	}
+	return w
+}
 
 func (app *App) currentTheme() ThemeSpec {
 	return app.themes[app.themeIdx%len(app.themes)]
@@ -751,15 +929,35 @@ func (app *App) activeThread() *threadItem {
 func (app *App) rebuildFlatThreads() {
 	app.flatThreads = app.flatThreads[:0]
 	q := strings.ToLower(strings.TrimSpace(app.sidebarQuery))
+	var matched []*threadItem
 	for _, pg := range app.projects {
 		for _, th := range pg.Threads {
 			if q != "" &&
 				!strings.Contains(strings.ToLower(th.Title), q) &&
-				!strings.Contains(strings.ToLower(pg.Name), q) {
+				!strings.Contains(strings.ToLower(pg.Name), q) &&
+				!strings.Contains(strings.ToLower(th.SourceBranch()), q) {
 				continue
 			}
-			app.flatThreads = append(app.flatThreads, th)
+			matched = append(matched, th)
 		}
+	}
+	if app.sidebarView == "attention" {
+		var needsYou, working, ready []*threadItem
+		for _, th := range matched {
+			switch {
+			case th.NeedsAttention():
+				needsYou = append(needsYou, th)
+			case app.isThreadRunning(th):
+				working = append(working, th)
+			default:
+				ready = append(ready, th)
+			}
+		}
+		app.flatThreads = append(app.flatThreads, needsYou...)
+		app.flatThreads = append(app.flatThreads, working...)
+		app.flatThreads = append(app.flatThreads, ready...)
+	} else {
+		app.flatThreads = append(app.flatThreads, matched...)
 	}
 	if app.activeThreadID != "" {
 		for i, th := range app.flatThreads {
@@ -1006,12 +1204,24 @@ func (app *App) handleDiffHunkAction(hunkIdx int, revert bool) {
 	}
 }
 
+func (app *App) orderedDiffFiles() []OrderedDiffFile {
+	return OrderDiffFiles(app.diffFiles, app.diffOrderMode)
+}
+
 func (app *App) moveNav(delta int) {
 	switch app.vim.Context() {
 	case vim.CtxDiff:
-		if len(app.diffFiles) > 0 {
-			next := max(0, min(len(app.diffFiles)-1, app.activeFileIdx+delta))
-			app.selectDiffFile(next)
+		ordered := app.orderedDiffFiles()
+		if len(ordered) > 0 {
+			curPos := 0
+			for i, item := range ordered {
+				if item.OriginalIdx == app.activeFileIdx {
+					curPos = i
+					break
+				}
+			}
+			nextPos := max(0, min(len(ordered)-1, curPos+delta))
+			app.selectDiffFile(ordered[nextPos].OriginalIdx)
 		}
 	case vim.CtxTimeline:
 		th := app.activeThread()
@@ -1033,15 +1243,16 @@ func (app *App) moveNav(delta int) {
 func (app *App) jumpNavExtreme(top bool, count int) {
 	switch app.vim.Context() {
 	case vim.CtxDiff:
-		if len(app.diffFiles) > 0 {
-			idx := 0
+		ordered := app.orderedDiffFiles()
+		if len(ordered) > 0 {
+			pos := 0
 			if !top {
-				idx = len(app.diffFiles) - 1
+				pos = len(ordered) - 1
 			}
 			if count > 0 {
-				idx = max(0, min(len(app.diffFiles)-1, count-1))
+				pos = max(0, min(len(ordered)-1, count-1))
 			}
-			app.selectDiffFile(idx)
+			app.selectDiffFile(ordered[pos].OriginalIdx)
 		}
 	case vim.CtxTimeline:
 		th := app.activeThread()
@@ -1097,6 +1308,209 @@ func (app *App) toggleActiveThoughtFold() {
 	}
 }
 
+func (app *App) toggleActiveToolsFold() {
+	th := app.activeThread()
+	if th == nil || len(th.Messages) == 0 {
+		return
+	}
+	hasWork := func(msg *timelineMessage) bool {
+		return msg != nil && (msg.WorkLogFiles != "" || len(msg.WorkLogEntries) > 0 || len(msg.ToolCalls) > 0)
+	}
+	if app.focusedMsgIdx >= 0 && app.focusedMsgIdx < len(th.Messages) {
+		msg := th.Messages[app.focusedMsgIdx]
+		if hasWork(msg) {
+			key := msg.toolFoldKey()
+			app.toolsExpanded[key] = !app.toolsExpanded[key]
+			return
+		}
+	}
+	for i := len(th.Messages) - 1; i >= 0; i-- {
+		if hasWork(th.Messages[i]) {
+			key := th.Messages[i].toolFoldKey()
+			app.toolsExpanded[key] = !app.toolsExpanded[key]
+			return
+		}
+	}
+}
+
+func (app *App) jumpNextNeedsYou() {
+	var attentionThreads []*threadItem
+	for _, th := range app.flatThreads {
+		if th.NeedsAttention() {
+			attentionThreads = append(attentionThreads, th)
+		}
+	}
+	if len(attentionThreads) == 0 {
+		app.showToast(app.msgs().SidebarAllClear(), false)
+		return
+	}
+	cur := app.activeThread()
+	next := attentionThreads[0]
+	if cur != nil {
+		for i, th := range attentionThreads {
+			if th.ID == cur.ID {
+				next = attentionThreads[(i+1)%len(attentionThreads)]
+				break
+			}
+		}
+	}
+	app.selectActiveThread(next)
+	app.returnToNormalFocus(vim.CtxChat)
+}
+
+func (app *App) isActivePlanSaving() bool {
+	return app.planSavingInFlight && app.planSavingSessionID != "" && app.activeThreadID == app.planSavingSessionID
+}
+
+func (app *App) enterPlanEditMode() {
+	if !app.planEditMode {
+		app.planEditBackup = append([]protocol.PlanStep(nil), app.planSteps...)
+		app.planEditOrigDirty = app.planDirty
+	}
+	app.planEditMode = true
+	app.rightPanelOpen = true
+	app.rightTab = rightTabPlan
+}
+
+func (app *App) cancelPlanEditMode() {
+	if app.isActivePlanSaving() {
+		return
+	}
+	app.planSteps = append([]protocol.PlanStep(nil), app.planEditBackup...)
+	app.planDirty = app.planEditOrigDirty
+	app.planEditBackup = nil
+	app.planEditOrigDirty = false
+	app.planNewStepDraft = ""
+	app.planEditMode = false
+	app.planInputWasFocused = false
+	clear(app.planStepHandles)
+	if app.vim.Mode() == vim.ModeInsert && app.vim.Context() != vim.CtxComposer {
+		app.returnToNormalFocus(vim.CtxDiff)
+	}
+}
+
+func (app *App) deletePlanStep(idx int) {
+	if idx < 0 || idx >= len(app.planSteps) || app.isActivePlanSaving() {
+		return
+	}
+	app.planSteps = append(app.planSteps[:idx], app.planSteps[idx+1:]...)
+	app.planDirty = true
+	nextHandles := make(map[int]ui.Handle, len(app.planSteps))
+	for k, h := range app.planStepHandles {
+		if k < idx {
+			nextHandles[k] = h
+		} else if k > idx {
+			nextHandles[k-1] = h
+		}
+	}
+	app.planStepHandles = nextHandles
+}
+
+func (app *App) togglePlanEditMode() {
+	if app.isActivePlanSaving() {
+		return
+	}
+	if !app.planEditMode {
+		app.enterPlanEditMode()
+		return
+	}
+	app.planEditMode = false
+	app.planEditBackup = nil
+	app.planEditOrigDirty = false
+	app.planInputWasFocused = false
+	if app.vim.Mode() == vim.ModeInsert && app.vim.Context() != vim.CtxComposer {
+		app.returnToNormalFocus(vim.CtxDiff)
+	}
+}
+
+func (app *App) submitRevisedPlan() {
+	if app.planSavingInFlight {
+		return
+	}
+	th := app.activeThread()
+	if th == nil {
+		return
+	}
+	cleaned := make([]protocol.PlanStep, 0, len(app.planSteps))
+	for i, st := range app.planSteps {
+		title := strings.TrimSpace(st.Title)
+		if title == "" {
+			continue
+		}
+		id := strings.TrimSpace(st.ID)
+		if id == "" {
+			id = fmt.Sprintf("step-%d", i+1)
+		}
+		status := strings.TrimSpace(st.Status)
+		if status == "" {
+			status = "pending"
+		}
+		cleaned = append(cleaned, protocol.PlanStep{
+			ID:     id,
+			Title:  title,
+			Status: status,
+		})
+	}
+	app.planSteps = cleaned
+
+	if app.pool != nil {
+		if !app.hasLivePoolHost(th.HostID) {
+			app.showToastError(app.msgs().RemoteHostDisconnectedErr())
+			return
+		}
+		hostID := app.resolvePoolHostID(th.HostID)
+		sessID := th.ID
+		stepsCopy := append([]protocol.PlanStep(nil), cleaned...)
+		app.planSavingInFlight = true
+		app.planSavingSessionID = sessID
+		app.bgWG.Add(1)
+		go func() {
+			defer app.bgWG.Done()
+			ctx, cancel := context.WithTimeout(app.bgCtx, 8*time.Second)
+			defer cancel()
+			err := app.pool.UpdatePlan(ctx, hostID, protocol.UpdatePlanParams{
+				SessionID:   sessID,
+				Steps:       stepsCopy,
+				SendToAgent: true,
+			})
+			res := pendingPlanResult{sessionID: sessID}
+			if err != nil {
+				res.errText = app.localizeRPCError(err)
+			} else {
+				res.saved = true
+			}
+			app.poolMu.Lock()
+			app.pendingPlanResults = append(app.pendingPlanResults, res)
+			app.poolMu.Unlock()
+			app.poolDirty.Store(true)
+			app.invalidateUI()
+		}()
+		return
+	}
+
+	var summary strings.Builder
+	summary.WriteString(app.msgs().PlanSendRevisedBtn())
+	summary.WriteString(":\n")
+	for _, st := range cleaned {
+		fmt.Fprintf(&summary, "- [%s] %s\n", st.Status, st.Title)
+	}
+	app.nextMsgID++
+	th.Messages = append(th.Messages, &timelineMessage{
+		ID:      app.nextMsgID,
+		MsgKey:  fmt.Sprintf("plan-rev-%d", app.nextMsgID),
+		Role:    protocol.RoleUser,
+		Content: strings.TrimSpace(summary.String()),
+		Done:    true,
+	})
+	app.planDirty = false
+	app.planEditMode = false
+	app.planEditBackup = nil
+	app.planEditOrigDirty = false
+	app.planInputWasFocused = false
+	app.showToast(app.msgs().PlanRevisedToast(), false)
+	app.returnToNormalFocus(vim.CtxDiff)
+}
+
 func parseCountArg(args map[string]string) int {
 	if args == nil {
 		return 1
@@ -1119,6 +1533,13 @@ func (app *App) registerActions() {
 		app.dismissAllTransientOverlays(true)
 		if th := app.activeThread(); th != nil {
 			app.vim.SetActiveTarget(th.ID)
+			if app.imeMode == "always_off" {
+				app.vim.SetSessionIME(th.ID, false)
+			}
+		} else if app.imeMode == "always_off" {
+			if targetID := app.vim.ActiveTarget(); targetID != "" {
+				app.vim.SetSessionIME(targetID, false)
+			}
 		}
 		app.vim.SetTokenPrefix(lastWordPrefix(app.composerDraft))
 		app.vim.SetMode(vim.ModeInsert)
@@ -1281,6 +1702,79 @@ func (app *App) registerActions() {
 		return nil
 	})
 
+	reg.Register(vim.ActionComposerQueue, "Queue follow-up prompt", func(map[string]string) error {
+		app.queuePrompt()
+		return nil
+	})
+
+	reg.Register(vim.ActionComposerSteer, "Steer active turn", func(map[string]string) error {
+		app.steerPrompt()
+		return nil
+	})
+
+	reg.Register(vim.ActionTurnStop, "Stop active turn", func(map[string]string) error {
+		app.cancelActiveTurn(app.activeThread())
+		return nil
+	})
+
+	reg.Register(vim.ActionSidebarViewAttention, "Switch sidebar to Attention view", func(map[string]string) error {
+		app.setSidebarViewPreference("attention")
+		return nil
+	})
+
+	reg.Register(vim.ActionSidebarViewProjects, "Switch sidebar to Projects view", func(map[string]string) error {
+		app.setSidebarViewPreference("projects")
+		return nil
+	})
+
+	reg.Register(vim.ActionSidebarCycleView, "Cycle sidebar Attention/Projects view", func(map[string]string) error {
+		next := "projects"
+		if app.sidebarView == "projects" {
+			next = "attention"
+		}
+		app.setSidebarViewPreference(next)
+		return nil
+	})
+
+	reg.Register(vim.ActionJumpNextNeedsYou, "Jump to next thread needing attention", func(map[string]string) error {
+		app.jumpNextNeedsYou()
+		return nil
+	})
+
+	reg.Register(vim.ActionDiffToggleOrder, "Toggle smart/alphabetical diff order", func(map[string]string) error {
+		next := DiffOrderAlpha
+		if app.diffOrderMode == DiffOrderAlpha {
+			next = DiffOrderSmart
+		}
+		app.setDiffOrderPreference(next)
+		return nil
+	})
+
+	reg.Register(vim.ActionTimelineToggleTools, "Toggle tool/worklog fold in timeline", func(map[string]string) error {
+		app.toggleActiveToolsFold()
+		return nil
+	})
+
+	reg.Register(vim.ActionSessionHandoff, "Open goal-directed session handoff modal", func(map[string]string) error {
+		app.openHandoffModal()
+		return nil
+	})
+
+	reg.Register(vim.ActionPlanEditToggle, "Toggle editable plan mode", func(map[string]string) error {
+		app.togglePlanEditMode()
+		return nil
+	})
+
+	reg.Register(vim.ActionToggleInsetCards, "Toggle inset card shell framing", func(map[string]string) error {
+		app.setInsetCardsPreference(!app.insetCards)
+		return nil
+	})
+
+	reg.Register(vim.ActionToggleSound, "Toggle notification sound cues", func(map[string]string) error {
+		app.setSoundEnabledPreference(!app.soundConfig.Enabled)
+		return nil
+	})
+
 	reg.Register(vim.ActionToggleIME, "Toggle per-session composer IME memory", func(map[string]string) error {
 		targetID := "composer"
 		if th := app.activeThread(); th != nil {
@@ -1305,8 +1799,8 @@ func (app *App) registerActions() {
 				app.commitStrategy = "squash"
 			}
 			if strings.TrimSpace(app.commitMsgDraft) == "" {
-				if th := app.activeThread(); th != nil && th.BranchName != "" {
-					scope := strings.TrimPrefix(th.BranchName, "feat/")
+				if th := app.activeThread(); th != nil && th.SourceBranch() != "" {
+					scope := strings.TrimPrefix(th.SourceBranch(), "feat/")
 					app.commitMsgDraft = fmt.Sprintf("feat(%s): %s", scope, th.Title)
 				}
 			}
@@ -1629,6 +2123,8 @@ func (app *App) resolveApproval(decision protocol.ApprovalDecision) {
 		Content: app.msgs().ApprovalResolvedMessage(string(decision), cmd),
 		Done:    true,
 	})
+	app.rebuildFlatThreads()
+	app.drainNextQueuedTurn(th)
 }
 
 func (app *App) applyLinearMerge() {
@@ -1780,25 +2276,36 @@ func (app *App) forkActiveThread() {
 		}()
 		return
 	}
+	var srcCtx *protocol.SessionSourceContext
+	if th.SourceContext != nil {
+		cp := *th.SourceContext
+		srcCtx = &cp
+	} else {
+		srcCtx = &protocol.SessionSourceContext{
+			WorktreePath: th.WorktreePath,
+			Branch:       th.SourceBranch(),
+		}
+	}
 	app.nextMsgID++
 	forked := &threadItem{
-		ID:           fmt.Sprintf("sess-fork-%d", app.nextMsgID),
-		ProjectID:    th.ProjectID,
-		ProjectName:  th.ProjectName,
-		HostID:       th.HostID,
-		HostCapsule:  th.HostCapsule,
-		WorktreeID:   th.WorktreeID,
-		WorktreeName: th.WorktreeName,
-		WorktreePath: th.WorktreePath,
-		BranchName:   th.BranchName,
-		Title:        th.Title + " (fork)",
-		Age:          "now",
-		Harness:      th.Harness,
-		ModelLabel:   th.ModelLabel,
-		AccessMode:   th.AccessMode,
-		Status:       protocol.SessionIdle,
-		Capabilities: th.Capabilities,
-		Messages:     append([]*timelineMessage(nil), th.Messages...),
+		ID:            fmt.Sprintf("sess-fork-%d", app.nextMsgID),
+		ProjectID:     th.ProjectID,
+		ProjectName:   th.ProjectName,
+		HostID:        th.HostID,
+		HostCapsule:   th.HostCapsule,
+		WorktreeID:    th.WorktreeID,
+		WorktreeName:  th.WorktreeName,
+		WorktreePath:  th.WorktreePath,
+		BranchName:    th.SourceBranch(),
+		Title:         th.Title + " (fork)",
+		Age:           "now",
+		Harness:       th.Harness,
+		ModelLabel:    th.ModelLabel,
+		AccessMode:    th.AccessMode,
+		Status:        protocol.SessionIdle,
+		Capabilities:  th.Capabilities,
+		SourceContext: srcCtx,
+		Messages:      append([]*timelineMessage(nil), th.Messages...),
 	}
 	for _, pg := range app.projects {
 		if pg.ID == th.ProjectID {
@@ -1879,6 +2386,10 @@ func (app *App) createNewThread(projIdx int) {
 		return
 	}
 
+	branch := pg.DefaultBranch
+	if strings.TrimSpace(branch) == "" {
+		branch = "main"
+	}
 	app.nextMsgID++
 	nt := &threadItem{
 		ID:           fmt.Sprintf("sess-new-%d", app.nextMsgID),
@@ -1886,8 +2397,14 @@ func (app *App) createNewThread(projIdx int) {
 		ProjectName:  pg.Name,
 		HostID:       pg.HostID,
 		HostCapsule:  pg.HostCapsule,
-		WorktreeName: "main",
-		BranchName:   "main",
+		WorktreeName: branch,
+		WorktreePath: pg.RootPath,
+		BranchName:   branch,
+		SourceContext: &protocol.SessionSourceContext{
+			RepoRoot:     pg.RootPath,
+			WorktreePath: pg.RootPath,
+			Branch:       branch,
+		},
 		Title:        app.msgs().SidebarNewThread(),
 		Age:          "now",
 		Harness:      protocol.HarnessCodex,
@@ -1932,6 +2449,180 @@ func (app *App) submitPrompt() {
 	app.submitPromptText(text)
 }
 
+func (app *App) steerPrompt() {
+	app.submitPrompt()
+}
+
+func (app *App) queuePrompt() {
+	if app.isActiveHostSyncing() {
+		app.showToastError(app.msgs().TooltipSyncingBlocked())
+		return
+	}
+	text := strings.TrimSpace(app.composerDraft)
+	if text == "" {
+		return
+	}
+	app.composerDraft = ""
+	app.queuePromptText(text)
+}
+
+func (app *App) queuePromptText(text string) {
+	text = strings.TrimSpace(text)
+	th := app.activeThread()
+	if text == "" || th == nil {
+		return
+	}
+	if app.isActiveHostSyncing() {
+		app.showToastError(app.msgs().TooltipSyncingBlocked())
+		return
+	}
+	if app.pool != nil {
+		if !app.hasLivePoolHost(th.HostID) {
+			app.showToastError(app.msgs().RemoteHostDisconnectedErr())
+			return
+		}
+		hostID := app.resolvePoolHostID(th.HostID)
+		sessID := th.ID
+		app.bgWG.Add(1)
+		go func() {
+			defer app.bgWG.Done()
+			ctx, cancel := context.WithTimeout(app.bgCtx, 8*time.Second)
+			defer cancel()
+			if _, err := app.pool.QueueTurn(ctx, hostID, protocol.QueueTurnParams{
+				SessionID: sessID,
+				Prompt:    text,
+			}); err != nil {
+				app.enqueueActionError(err)
+			}
+			app.poolDirty.Store(true)
+			app.invalidateUI()
+		}()
+		return
+	}
+	app.nextQueueSeq++
+	th.QueuedTurns = append(th.QueuedTurns, client.QueuedTurn{
+		QueueID:   fmt.Sprintf("q-%d", app.nextQueueSeq),
+		SessionID: th.ID,
+		Prompt:    text,
+		CreatedAt: time.Now().UTC(),
+	})
+}
+
+func (app *App) promoteQueuedTurn(queueID string) {
+	th := app.activeThread()
+	if th == nil || strings.TrimSpace(queueID) == "" {
+		return
+	}
+	if app.isActiveHostSyncing() {
+		app.showToastError(app.msgs().TooltipSyncingBlocked())
+		return
+	}
+	if app.isSteerBlocked(th) {
+		app.showToastError(app.msgs().TooltipUnsupportedSteer())
+		return
+	}
+	var found *client.QueuedTurn
+	idx := -1
+	for i := range th.QueuedTurns {
+		if th.QueuedTurns[i].QueueID == queueID {
+			cp := th.QueuedTurns[i]
+			found = &cp
+			idx = i
+			break
+		}
+	}
+	if found == nil {
+		return
+	}
+	if app.pool != nil {
+		if !app.hasLivePoolHost(th.HostID) {
+			app.showToastError(app.msgs().RemoteHostDisconnectedErr())
+			return
+		}
+		hostID := app.resolvePoolHostID(th.HostID)
+		sessID := th.ID
+		prompt := found.Prompt
+		isSteer := app.isThreadRunning(th) && th.Capabilities.CanSteer
+		app.bgWG.Add(1)
+		go func() {
+			defer app.bgWG.Done()
+			ctx, cancel := context.WithTimeout(app.bgCtx, 8*time.Second)
+			defer cancel()
+			if err := app.pool.DequeueTurn(ctx, hostID, sessID, queueID); err != nil {
+				app.enqueueActionError(err)
+				app.poolDirty.Store(true)
+				app.invalidateUI()
+				return
+			}
+			var err error
+			if isSteer {
+				_, err = app.pool.SteerTurn(ctx, hostID, protocol.SteerTurnParams{
+					SessionID:   sessID,
+					Instruction: prompt,
+				}, "")
+			} else {
+				_, err = app.pool.StartTurn(ctx, hostID, protocol.StartTurnParams{
+					SessionID: sessID,
+					Prompt:    prompt,
+				}, "")
+			}
+			if err != nil {
+				app.enqueueActionError(err)
+			}
+			app.poolDirty.Store(true)
+			app.invalidateUI()
+		}()
+		return
+	}
+	th.QueuedTurns = append(th.QueuedTurns[:idx], th.QueuedTurns[idx+1:]...)
+	app.submitPromptText(found.Prompt)
+}
+
+func (app *App) removeQueuedTurn(queueID string) {
+	th := app.activeThread()
+	if th == nil || strings.TrimSpace(queueID) == "" {
+		return
+	}
+	if app.pool != nil {
+		if !app.hasLivePoolHost(th.HostID) {
+			app.showToastError(app.msgs().RemoteHostDisconnectedErr())
+			return
+		}
+		hostID := app.resolvePoolHostID(th.HostID)
+		sessID := th.ID
+		app.bgWG.Add(1)
+		go func() {
+			defer app.bgWG.Done()
+			ctx, cancel := context.WithTimeout(app.bgCtx, 6*time.Second)
+			defer cancel()
+			if err := app.pool.DequeueTurn(ctx, hostID, sessID, queueID); err != nil {
+				app.enqueueActionError(err)
+			}
+			app.poolDirty.Store(true)
+			app.invalidateUI()
+		}()
+		return
+	}
+	for i := range th.QueuedTurns {
+		if th.QueuedTurns[i].QueueID == queueID {
+			th.QueuedTurns = append(th.QueuedTurns[:i], th.QueuedTurns[i+1:]...)
+			break
+		}
+	}
+}
+
+func (app *App) drainNextQueuedTurn(th *threadItem) {
+	if app.pool != nil || th == nil || len(th.QueuedTurns) == 0 {
+		return
+	}
+	if app.isThreadRunning(th) || th.PendingApproval != nil {
+		return
+	}
+	next := th.QueuedTurns[0]
+	th.QueuedTurns = th.QueuedTurns[1:]
+	app.submitPromptText(next.Prompt)
+}
+
 func (app *App) submitPromptText(text string) {
 	text = strings.TrimSpace(text)
 	th := app.activeThread()
@@ -1951,11 +2642,13 @@ func (app *App) submitPromptText(text string) {
 		return
 	}
 
+	steered := app.isThreadRunning(th) && th.Capabilities.CanSteer
 	app.nextMsgID++
 	th.Messages = append(th.Messages, &timelineMessage{
 		ID:      app.nextMsgID,
 		Role:    protocol.RoleUser,
 		Content: text,
+		Steered: steered,
 		Done:    true,
 	})
 
@@ -1972,6 +2665,8 @@ func (app *App) submitPromptText(text string) {
 	if app.headless || app.win == nil {
 		reply.Content = src
 		reply.Done = true
+		app.sound.Play(SoundCueDone)
+		app.drainNextQueuedTurn(th)
 		return
 	}
 
@@ -2000,6 +2695,8 @@ func (app *App) submitPromptText(text string) {
 		app.win.Update(func() {
 			reply.Done = true
 			th.Status = protocol.SessionIdle
+			app.sound.Play(SoundCueDone)
+			app.drainNextQueuedTurn(th)
 		})
 	}()
 }
@@ -2017,8 +2714,10 @@ func (app *App) View(c *ui.Context) {
 	spec := app.currentTheme()
 	c.SetTheme(spec.UI)
 	winW, _ := c.Size()
-	if winW > 0 && winW < 1040 && app.sidebarOpen && app.rightPanelOpen && app.sidebarWidth > 200 {
-		app.sidebarWidth = 200
+
+	rootBg := spec.UI.Background
+	if app.insetCards && !app.settingsOpen {
+		rootBg = spec.Tokens.InsetFrameBg
 	}
 
 	// Root modal surface: receives NORMAL-mode keys with TextCaret + InputMethod(false)
@@ -2031,7 +2730,7 @@ func (app *App) View(c *ui.Context) {
 		Bind(&app.modalRootHandle).
 		TextCaret(ui.Rect{X: 0, Y: 0, W: 1, H: 16}).
 		InputMethod(app.vim.InputMethodEnabled()).
-		Background(spec.UI.Background)
+		Background(rootBg)
 
 	root.HandleInput(func(ev ui.InputEvent) bool {
 		return app.handleRootModalInput(app.clockNow(), ev)
@@ -2048,19 +2747,42 @@ func (app *App) View(c *ui.Context) {
 			IgnoreInput(strictModal).
 			AccessHidden(strictModal).
 			Children(func() {
-				ui.Box(c).Grow(1).FillWidth().Children(func() {
+				shellBox := ui.Box(c).Grow(1).FillWidth()
+				if app.insetCards && !app.settingsOpen {
+					shellBox.Padding(EvenInset(Space1)).Background(spec.Tokens.InsetFrameBg)
+				}
+				shellBox.Children(func() {
 					if app.settingsOpen {
 						app.renderSettingsShell(c, spec)
 					} else if app.sidebarOpen {
-						ui.Split(c, &app.sidebarWidth, func() {
-							app.renderSidebar(c, spec)
+						preSidebar := app.effectiveSidebarWidth(winW)
+						effSidebar := preSidebar
+						app.sidebarWidth = effSidebar
+						ui.Split(c, &effSidebar, func() {
+							pane := ui.Box(c).Fill()
+							if app.insetCards {
+								pane.Padding(0, SpaceHair, 0, 0)
+							}
+							pane.Children(func() {
+								app.renderSidebar(c, spec)
+							})
 						}, func() {
-							app.renderWorkspaceArea(c, spec)
+							pane := ui.Box(c).Fill()
+							if app.insetCards {
+								pane.Padding(0, 0, 0, SpaceHair)
+							}
+							pane.Children(func() {
+								app.renderWorkspaceArea(c, spec)
+							})
 						}).SplitReset(248).SplitLimits(ui.SplitLimits{
 							FirstMin:  200,
 							FirstMax:  380,
 							SecondMin: 420,
 						}).Fill()
+						if effSidebar != preSidebar {
+							app.preferredSidebarWidth = clampFloat32(effSidebar, 200, 380)
+						}
+						app.sidebarWidth = effSidebar
 					} else {
 						app.renderWorkspaceArea(c, spec)
 					}
@@ -2075,13 +2797,31 @@ func (app *App) View(c *ui.Context) {
 	app.renderPickerModal(c, spec)
 	app.renderRemoteHostsModal(c, spec)
 	app.renderOpenProjectModal(c, spec)
+	app.renderHandoffModal(c, spec)
 	app.renderActionToast(c, spec)
 	app.renderSecurityBlockingModal(c, spec)
 }
 
 func (app *App) renderWorkspaceArea(c *ui.Context, spec ThemeSpec) {
+	centerActive := app.vim.Mode() == vim.ModeNormal && (app.vim.Context() == vim.CtxChat || app.vim.Context() == vim.CtxTimeline)
+	centerBorderCol := spec.Tokens.HairlineBorder
+	if centerActive {
+		centerBorderCol = spec.Tokens.ActiveBorder
+	}
+
+	wrapCenterCard := func(body func()) {
+		col := ui.Column(c.Key("workspace-center-card")).Fill()
+		if app.insetCards {
+			col.Background(spec.UI.Background).
+				Radius(RadiusCard).
+				Clip().
+				Border(BorderEmphasisWidth(spec.Dark, centerActive), centerBorderCol)
+		}
+		col.Children(body)
+	}
+
 	if len(app.projects) == 0 || app.isBootConnecting() {
-		ui.Column(c).Fill().Children(func() {
+		wrapCenterCard(func() {
 			app.renderChatHeader(c, spec)
 			app.renderDiagnosticBanner(c, spec)
 			ui.Box(c).Grow(1).FillWidth().Children(func() {
@@ -2092,44 +2832,48 @@ func (app *App) renderWorkspaceArea(c *ui.Context, spec ThemeSpec) {
 	}
 
 	winW, _ := c.Size()
-	firstMin := float32(360)
-	secondMin := float32(300)
-	secondMax := float32(680)
-	if winW > 0 && winW < 1040 && app.sidebarOpen && app.rightPanelOpen {
-		firstMin = 320
-		secondMin = 280
-		avail := max(secondMin, winW-app.sidebarWidth-firstMin)
-		secondMax = min(secondMax, avail)
-		if app.rightPanelWidth > secondMax {
-			app.rightPanelWidth = secondMax
-		}
-	} else if winW > 0 && winW < 1120 && app.sidebarOpen {
-		avail := max(secondMin, winW-app.sidebarWidth-firstMin)
-		secondMax = min(secondMax, avail)
-		if app.rightPanelOpen && app.rightPanelWidth > secondMax {
-			app.rightPanelWidth = secondMax
-		}
-	}
-	ui.Column(c).Fill().Children(func() {
-		app.renderTabline(c, spec)
-		app.renderChatHeader(c, spec)
-		app.renderDiagnosticBanner(c, spec)
-		ui.Box(c).Grow(1).FillWidth().Children(func() {
-			if app.rightPanelOpen {
-				ui.Split(c, &app.rightPanelWidth, func() {
-					app.renderCenterColumn(c, spec)
-				}, func() {
-					app.renderRightPanel(c, spec)
-				}).SplitSecond().SplitReset(440).SplitLimits(ui.SplitLimits{
-					FirstMin:  firstMin,
-					SecondMin: secondMin,
-					SecondMax: secondMax,
-				}).Fill()
-			} else {
+	firstMin, secondMin, secondMax, preRight := app.effectiveRightPanelLayout(winW)
+	effRight := preRight
+	app.rightPanelWidth = effRight
+
+	renderCenterContent := func() {
+		wrapCenterCard(func() {
+			app.renderTabline(c, spec)
+			app.renderChatHeader(c, spec)
+			app.renderDiagnosticBanner(c, spec)
+			ui.Box(c).Grow(1).FillWidth().Children(func() {
 				app.renderCenterColumn(c, spec)
-			}
+			})
 		})
-	})
+	}
+
+	if app.rightPanelOpen {
+		ui.Split(c, &effRight, func() {
+			pane := ui.Box(c).Fill()
+			if app.insetCards {
+				pane.Padding(0, SpaceHair, 0, 0)
+			}
+			pane.Children(renderCenterContent)
+		}, func() {
+			pane := ui.Box(c).Fill()
+			if app.insetCards {
+				pane.Padding(0, 0, 0, SpaceHair)
+			}
+			pane.Children(func() {
+				app.renderRightPanel(c, spec)
+			})
+		}).SplitSecond().SplitReset(440).SplitLimits(ui.SplitLimits{
+			FirstMin:  firstMin,
+			SecondMin: secondMin,
+			SecondMax: secondMax,
+		}).Fill()
+		if effRight != preRight {
+			app.preferredRightPanelWidth = clampFloat32(effRight, 300, 680)
+		}
+		app.rightPanelWidth = effRight
+		return
+	}
+	renderCenterContent()
 }
 
 func (app *App) renderCenterColumn(c *ui.Context, spec ThemeSpec) {
@@ -2200,6 +2944,20 @@ func (app *App) handleRootModalInput(now time.Time, ev ui.InputEvent) bool {
 		if ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyEscape && ev.Mods == 0 {
 			if !app.openProjInFlight && !app.browseDirInFlight {
 				app.closeOpenProjectModal(true)
+			}
+			return true
+		}
+		if ev.Kind == ui.InputKeyDown || ev.Kind == ui.InputText {
+			return true
+		}
+		return false
+	}
+
+	// Strict Goal-Directed Handoff Modal gate: only <Esc> dismisses; all other modal keys are swallowed.
+	if app.handoffModalOpen {
+		if ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyEscape && ev.Mods == 0 {
+			if !app.handoffInFlight {
+				app.closeHandoffModal()
 			}
 			return true
 		}

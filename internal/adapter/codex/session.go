@@ -1487,10 +1487,16 @@ func (s *Session) buildApprovalRequest(
 		req.Kind = protocol.ApprovalFileEdit
 		if cached != nil {
 			req.FilePath = cached.filePath
+			if len(cached.filePaths) > 0 {
+				req.FilePaths = append([]string(nil), cached.filePaths...)
+			}
 			req.Patch = cached.patch
 		}
 		if req.FilePath == "" {
 			req.FilePath = params.GrantRoot
+		}
+		if len(req.FilePaths) == 0 && req.FilePath != "" {
+			req.FilePaths = []string{req.FilePath}
 		}
 
 	case "item/permissions/requestApproval":

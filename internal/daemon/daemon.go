@@ -49,6 +49,7 @@ type Config struct {
 	BinaryOverrides map[string]string
 	WorktreeMgr     *worktree.Manager
 	PTYMgr          *pty.Manager
+	ApprovalPolicy  ApprovalBoundaryPolicy
 }
 
 // Server hosts skeind's orchestration engine across loopback WS, optional TLS 1.3 WSS,
@@ -149,6 +150,7 @@ func NewServer(ctx context.Context, cfg Config) (*Server, error) {
 
 	hub := NewEventHub(defaultSubscriberBuffer)
 	approvals := NewApprovalQueue(st, hub)
+	approvals.SetBoundaryPolicy(cfg.ApprovalPolicy)
 
 	wtMgr := cfg.WorktreeMgr
 	if wtMgr == nil {

@@ -200,3 +200,119 @@ func TestResolveHomeDirAndDaemonEndpointAtomicRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+func TestLayoutNotificationsAndApprovalConfigDefaultsAndValidation(t *testing.T) {
+	home := t.TempDir()
+	mgr, diags, err := config.NewManager(home)
+	if err != nil || len(diags) != 0 {
+		t.Fatalf("NewManager default: err=%v diags=%+v", err, diags)
+	}
+
+	def := mgr.Current().Config
+	if !def.Layout.InsetCards ||
+		def.Layout.SidebarView != "attention" ||
+		def.Layout.DiffOrder != "smart" ||
+		!def.Notifications.SoundEnabled ||
+		!def.Notifications.SoundOnDone ||
+		!def.Notifications.SoundOnInput ||
+		!def.Notifications.SoundOnAttention ||
+		def.Approval.Mode != "boundary" ||
+		!def.Approval.AutoApproveWorkspaceWrites {
+		t.Fatalf("unexpected new config defaults: layout=%+v notif=%+v approval=%+v",
+			def.Layout, def.Notifications, def.Approval)
+	}
+
+	// Backward compatibility: legacy config.toml omitting all new keys loads cleanly with defaults preserved.
+	cfgPath := filepath.Join(home, config.ConfigFileName)
+	legacyTOML := `language = "en-US"
+theme = "T3 Dark"
+preset = "qwerty-hjkl"
+ime_mode = "remember"
+
+[layout]
+sidebar_width = 260.0
+statusbar = "minimal"
+`
+	if err := os.WriteFile(cfgPath, []byte(legacyTOML), 0o600); err != nil {
+		t.Fatalf("write legacy config: %v", err)
+	}
+	snapLegacy, diags, err := mgr.Reload()
+	if err != nil || len(diags) != 0 {
+		t.Fatalf("Reload legacy config failed: err=%v diags=%+v", err, diags)
+	}
+	if !snapLegacy.Config.Layout.InsetCards ||
+		snapLegacy.Config.Layout.SidebarView != "attention" ||
+		snapLegacy.Config.Layout.DiffOrder != "smart" ||
+		!snapLegacy.Config.Notifications.SoundEnabled ||
+		snapLegacy.Config.Approval.Mode != "boundary" ||
+		!snapLegacy.Config.Approval.AutoApproveWorkspaceWrites {
+		t.Fatalf("legacy config lost new defaults: %+v", snapLegacy.Config)
+	}
+
+	// Valid explicit overrides for all new sections & fields.
+	customTOML := `language = "zh-CN"
+preset = "qwerty-hjkl"
+
+[layout]
+inset_cards = false
+sidebar_view = "projects"
+diff_order = "alpha"
+
+[notifications]
+sound_enabled = true
+sound_on_done = false
+sound_on_input = true
+sound_on_attention = false
+
+[approval]
+mode = "ask_all"
+auto_approve_workspace_writes = false
+`
+	if err := os.WriteFile(cfgPath, []byte(customTOML), 0o600); err != nil {
+		t.Fatalf("write custom config: %v", err)
+	}
+	snapCustom, diags, err := mgr.Reload()
+	if err != nil || len(diags) != 0 {
+		t.Fatalf("Reload custom config failed: err=%v diags=%+v", err, diags)
+	}
+	if snapCustom.Config.Layout.InsetCards ||
+		snapCustom.Config.Layout.SidebarView != "projects" ||
+		snapCustom.Config.Layout.DiffOrder != "alpha" ||
+		!snapCustom.Config.Notifications.SoundEnabled ||
+		snapCustom.Config.Notifications.SoundOnDone ||
+		!snapCustom.Config.Notifications.SoundOnInput ||
+		snapCustom.Config.Notifications.SoundOnAttention ||
+		snapCustom.Config.Approval.Mode != "ask_all" ||
+		snapCustom.Config.Approval.AutoApproveWorkspaceWrites {
+		t.Fatalf("unexpected custom config values: %+v", snapCustom.Config)
+	}
+
+	// Invalid enum values for sidebar_view, diff_order, and approval.mode fail validation & retain snapCustom.
+	invalidTOML := `language = "en-US"
+
+[layout]
+sidebar_view = "kanban"
+diff_order = "random"
+
+[approval]
+mode = "yolo"
+`
+	if err := os.WriteFile(cfgPath, []byte(invalidTOML), 0o600); err != nil {
+		t.Fatalf("write invalid enum config: %v", err)
+	}
+	snapAfterInvalid, diags, err := mgr.Reload()
+	if err == nil {
+		t.Fatal("expected validation error for invalid layout/approval enums")
+	}
+	if len(diags) != 3 {
+		t.Fatalf("expected 3 enum diagnostics, got %d (%+v)", len(diags), diags)
+	}
+	if diags[0].Line != 4 || diags[0].Code != config.DiagCodeInvalidEnum ||
+		diags[1].Line != 5 || diags[1].Code != config.DiagCodeInvalidEnum ||
+		diags[2].Line != 8 || diags[2].Code != config.DiagCodeInvalidEnum {
+		t.Fatalf("unexpected enum diagnostic coordinates: %+v", diags)
+	}
+	if snapAfterInvalid != snapCustom || mgr.Current() != snapCustom {
+		t.Fatal("expected Manager to preserve previous valid Snapshot on invalid new enum fields")
+	}
+}

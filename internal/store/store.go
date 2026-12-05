@@ -10,13 +10,16 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"database/sql"
-	_ "embed"
+	"embed"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -27,8 +30,8 @@ import (
 	"github.com/xinghe98/skein/pkg/protocol"
 )
 
-//go:embed migrations/001_init.sql
-var migration001SQL string
+//go:embed migrations/*.sql
+var migrationsFS embed.FS
 
 const (
 	defaultReplayLimit = 500
@@ -177,6 +180,62 @@ func applyPragmas(ctx context.Context, db *sql.DB, enableWAL bool) error {
 	return nil
 }
 
+type sqlMigration struct {
+	version int
+	name    string
+	sql     string
+}
+
+func loadMigrations() ([]sqlMigration, error) {
+	entries, err := fs.ReadDir(migrationsFS, "migrations")
+	if err != nil {
+		return nil, fmt.Errorf("store: read embedded migrations: %w", err)
+	}
+	seen := make(map[int]string, len(entries))
+	out := make([]sqlMigration, 0, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".sql") {
+			continue
+		}
+		ver, err := parseMigrationVersion(entry.Name())
+		if err != nil {
+			return nil, err
+		}
+		if prev, dup := seen[ver]; dup {
+			return nil, fmt.Errorf("store: duplicate migration version %d (%s and %s)", ver, prev, entry.Name())
+		}
+		seen[ver] = entry.Name()
+		raw, err := fs.ReadFile(migrationsFS, "migrations/"+entry.Name())
+		if err != nil {
+			return nil, fmt.Errorf("store: read migration %s: %w", entry.Name(), err)
+		}
+		out = append(out, sqlMigration{
+			version: ver,
+			name:    entry.Name(),
+			sql:     string(raw),
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].version != out[j].version {
+			return out[i].version < out[j].version
+		}
+		return out[i].name < out[j].name
+	})
+	return out, nil
+}
+
+func parseMigrationVersion(filename string) (int, error) {
+	prefix, _, ok := strings.Cut(filename, "_")
+	if !ok || prefix == "" {
+		return 0, fmt.Errorf("store: invalid migration filename %q (expected NNN_name.sql)", filename)
+	}
+	ver, err := strconv.Atoi(prefix)
+	if err != nil || ver <= 0 {
+		return 0, fmt.Errorf("store: invalid migration version in %q", filename)
+	}
+	return ver, nil
+}
+
 func migrate(ctx context.Context, db *sql.DB) error {
 	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
 		version       INTEGER PRIMARY KEY,
@@ -185,30 +244,149 @@ func migrate(ctx context.Context, db *sql.DB) error {
 		return fmt.Errorf("store: bootstrap schema_migrations: %w", err)
 	}
 
-	var count int
-	if err := db.QueryRowContext(ctx, "SELECT COUNT(1) FROM schema_migrations WHERE version = 1").Scan(&count); err != nil {
-		return fmt.Errorf("store: check migration v1: %w", err)
-	}
-	if count > 0 {
-		return nil
-	}
-
-	tx, err := db.BeginTx(ctx, nil)
+	migrations, err := loadMigrations()
 	if err != nil {
-		return fmt.Errorf("store: begin migration tx: %w", err)
+		return err
 	}
-	defer func() { _ = tx.Rollback() }()
 
-	if _, err := tx.ExecContext(ctx, migration001SQL); err != nil {
-		return fmt.Errorf("store: apply 001_init.sql: %w", err)
+	applied, err := loadAppliedMigrationVersions(ctx, db)
+	if err != nil {
+		return err
 	}
-	if _, err := tx.ExecContext(ctx, "INSERT INTO schema_migrations (version, applied_at_ms) VALUES (1, ?)", time.Now().UTC().UnixMilli()); err != nil {
-		return fmt.Errorf("store: record migration v1: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("store: commit migration v1: %w", err)
+
+	for _, m := range migrations {
+		if applied[m.version] {
+			continue
+		}
+
+		skipDDL := false
+		if table, col, isAddCol := parseSingleAddColumn(m.sql); isAddCol {
+			hasCol, err := tableHasColumn(ctx, db, table, col)
+			if err != nil {
+				return fmt.Errorf("store: inspect %s columns for %s: %w", table, m.name, err)
+			}
+			skipDDL = hasCol
+		}
+
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			return fmt.Errorf("store: begin migration %s tx: %w", m.name, err)
+		}
+		if !skipDDL {
+			if _, err := tx.ExecContext(ctx, m.sql); err != nil {
+				_ = tx.Rollback()
+				return fmt.Errorf("store: apply %s: %w", m.name, err)
+			}
+		}
+		if _, err := tx.ExecContext(ctx, "INSERT INTO schema_migrations (version, applied_at_ms) VALUES (?, ?)", m.version, time.Now().UTC().UnixMilli()); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("store: record migration %s (v%d): %w", m.name, m.version, err)
+		}
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("store: commit migration %s: %w", m.name, err)
+		}
+		applied[m.version] = true
 	}
 	return nil
+}
+
+func loadAppliedMigrationVersions(ctx context.Context, db *sql.DB) (map[int]bool, error) {
+	rows, err := db.QueryContext(ctx, "SELECT version FROM schema_migrations")
+	if err != nil {
+		return nil, fmt.Errorf("store: list schema_migrations: %w", err)
+	}
+	defer rows.Close()
+	applied := make(map[int]bool)
+	for rows.Next() {
+		var ver int
+		if err := rows.Scan(&ver); err != nil {
+			return nil, fmt.Errorf("store: scan schema_migrations version: %w", err)
+		}
+		applied[ver] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: iterate schema_migrations: %w", err)
+	}
+	return applied, nil
+}
+
+func parseSingleAddColumn(rawSQL string) (table, column string, ok bool) {
+	var b strings.Builder
+	for _, line := range strings.Split(strings.ReplaceAll(rawSQL, "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "--") {
+			continue
+		}
+		b.WriteString(trimmed)
+		b.WriteByte(' ')
+	}
+	cleaned := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(b.String()), ";"))
+	if cleaned == "" || strings.Contains(cleaned, ";") {
+		return "", "", false
+	}
+	fields := strings.Fields(cleaned)
+	if len(fields) < 5 ||
+		!strings.EqualFold(fields[0], "ALTER") ||
+		!strings.EqualFold(fields[1], "TABLE") ||
+		!strings.EqualFold(fields[3], "ADD") {
+		return "", "", false
+	}
+	tbl := unquoteSQLIdent(fields[2])
+	var col string
+	if strings.EqualFold(fields[4], "COLUMN") {
+		if len(fields) < 6 {
+			return "", "", false
+		}
+		col = unquoteSQLIdent(fields[5])
+	} else {
+		col = unquoteSQLIdent(fields[4])
+	}
+	if !isSafeSQLIdent(tbl) || !isSafeSQLIdent(col) {
+		return "", "", false
+	}
+	return tbl, col, true
+}
+
+func unquoteSQLIdent(s string) string {
+	return strings.Trim(s, "\"`[]")
+}
+
+func isSafeSQLIdent(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+func tableHasColumn(ctx context.Context, db *sql.DB, table, column string) (bool, error) {
+	rows, err := db.QueryContext(ctx, fmt.Sprintf("PRAGMA table_info(%s);", table))
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			cid       int
+			name      string
+			colType   string
+			notNull   int
+			dfltValue sql.NullString
+			pk        int
+		)
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dfltValue, &pk); err != nil {
+			return false, err
+		}
+		if strings.EqualFold(name, column) {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 func (s *Store) loadInitialSeq(ctx context.Context) error {
@@ -475,6 +653,10 @@ func (s *Store) CreateSession(ctx context.Context, sess protocol.Session) error 
 	if err != nil {
 		return fmt.Errorf("store: marshal session capabilities: %w", err)
 	}
+	sourceCtxJSON, err := marshalSourceContext(sess.SourceContext)
+	if err != nil {
+		return fmt.Errorf("store: marshal session source_context: %w", err)
+	}
 	now := time.Now().UTC()
 	createdMs := now.UnixMilli()
 	if !sess.CreatedAt.IsZero() {
@@ -497,11 +679,13 @@ func (s *Store) CreateSession(ctx context.Context, sess protocol.Session) error 
 		INSERT INTO sessions (
 			id, project_id, worktree_id, host_id, parent_session_id,
 			title, harness, model, access_mode, status, capabilities_json,
+			source_context_json,
 			last_seq, unread_approvals, additions, deletions,
 			created_at_ms, updated_at_ms
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, sess.ID, sess.ProjectID, sess.WorktreeID, sess.HostID, sess.ParentSessionID,
 		sess.Title, string(sess.Harness), sess.Model, string(accessMode), string(status), string(capsBytes),
+		sourceCtxJSON,
 		sess.LastSeq, sess.UnreadApprovals, sess.Additions, sess.Deletions,
 		createdMs, updatedMs)
 	if err != nil {
@@ -516,26 +700,32 @@ func (s *Store) UpdateSession(ctx context.Context, sess protocol.Session) error 
 	if err != nil {
 		return fmt.Errorf("store: marshal session capabilities: %w", err)
 	}
+	sourceCtxJSON, err := marshalSourceContext(sess.SourceContext)
+	if err != nil {
+		return fmt.Errorf("store: marshal session source_context: %w", err)
+	}
 	updatedMs := time.Now().UTC().UnixMilli()
 	if !sess.UpdatedAt.IsZero() {
 		updatedMs = sess.UpdatedAt.UTC().UnixMilli()
 	}
 	res, err := s.writeDB.ExecContext(ctx, `
 		UPDATE sessions SET
-			worktree_id       = ?,
-			title             = ?,
-			harness           = ?,
-			model             = ?,
-			access_mode       = ?,
-			status            = ?,
-			capabilities_json = ?,
-			unread_approvals  = ?,
-			additions         = ?,
-			deletions         = ?,
-			updated_at_ms     = ?
+			worktree_id         = ?,
+			title               = ?,
+			harness             = ?,
+			model               = ?,
+			access_mode         = ?,
+			status              = ?,
+			capabilities_json   = ?,
+			source_context_json = ?,
+			unread_approvals    = ?,
+			additions           = ?,
+			deletions           = ?,
+			updated_at_ms       = ?
 		WHERE id = ?
 	`, sess.WorktreeID, sess.Title, string(sess.Harness), sess.Model,
 		string(sess.AccessMode), string(sess.Status), string(capsBytes),
+		sourceCtxJSON,
 		sess.UnreadApprovals, sess.Additions, sess.Deletions, updatedMs, sess.ID)
 	if err != nil {
 		return fmt.Errorf("store: update session %q: %w", sess.ID, err)
@@ -589,18 +779,20 @@ func (s *Store) DeleteSession(ctx context.Context, sessionID string) error {
 // GetSession retrieves a full Session entity by ID.
 func (s *Store) GetSession(ctx context.Context, sessionID string) (protocol.Session, error) {
 	var sess protocol.Session
-	var harness, accessMode, status, capsJSON string
+	var harness, accessMode, status, capsJSON, sourceCtxJSON string
 	var createdMs, updatedMs int64
 
 	err := s.readDB.QueryRowContext(ctx, `
 		SELECT id, project_id, worktree_id, host_id, parent_session_id,
 		       title, harness, model, access_mode, status, capabilities_json,
+		       source_context_json,
 		       last_seq, unread_approvals, additions, deletions,
 		       created_at_ms, updated_at_ms
 		FROM sessions WHERE id = ?
 	`, sessionID).Scan(
 		&sess.ID, &sess.ProjectID, &sess.WorktreeID, &sess.HostID, &sess.ParentSessionID,
 		&sess.Title, &harness, &sess.Model, &accessMode, &status, &capsJSON,
+		&sourceCtxJSON,
 		&sess.LastSeq, &sess.UnreadApprovals, &sess.Additions, &sess.Deletions,
 		&createdMs, &updatedMs,
 	)
@@ -617,6 +809,7 @@ func (s *Store) GetSession(ctx context.Context, sessionID string) (protocol.Sess
 	if capsJSON != "" {
 		_ = json.Unmarshal([]byte(capsJSON), &sess.Capabilities)
 	}
+	sess.SourceContext = unmarshalSourceContext(sourceCtxJSON)
 	sess.CreatedAt = time.UnixMilli(createdMs).UTC()
 	sess.UpdatedAt = time.UnixMilli(updatedMs).UTC()
 	return sess, nil
@@ -629,6 +822,7 @@ func (s *Store) ListSessions(ctx context.Context, projectID string, includeArchi
 	query.WriteString(`
 		SELECT id, project_id, worktree_id, host_id, parent_session_id,
 		       title, harness, model, access_mode, status, capabilities_json,
+		       source_context_json,
 		       last_seq, unread_approvals, additions, deletions,
 		       created_at_ms, updated_at_ms
 		FROM sessions
@@ -652,11 +846,12 @@ func (s *Store) ListSessions(ctx context.Context, projectID string, includeArchi
 	out := []protocol.Session{}
 	for rows.Next() {
 		var sess protocol.Session
-		var harness, accessMode, status, capsJSON string
+		var harness, accessMode, status, capsJSON, sourceCtxJSON string
 		var createdMs, updatedMs int64
 		if err := rows.Scan(
 			&sess.ID, &sess.ProjectID, &sess.WorktreeID, &sess.HostID, &sess.ParentSessionID,
 			&sess.Title, &harness, &sess.Model, &accessMode, &status, &capsJSON,
+			&sourceCtxJSON,
 			&sess.LastSeq, &sess.UnreadApprovals, &sess.Additions, &sess.Deletions,
 			&createdMs, &updatedMs,
 		); err != nil {
@@ -668,6 +863,7 @@ func (s *Store) ListSessions(ctx context.Context, projectID string, includeArchi
 		if capsJSON != "" {
 			_ = json.Unmarshal([]byte(capsJSON), &sess.Capabilities)
 		}
+		sess.SourceContext = unmarshalSourceContext(sourceCtxJSON)
 		sess.CreatedAt = time.UnixMilli(createdMs).UTC()
 		sess.UpdatedAt = time.UnixMilli(updatedMs).UTC()
 		out = append(out, sess)
@@ -1186,6 +1382,29 @@ func (s *Store) RevokePairedClient(ctx context.Context, id string) error {
 		return protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrInvalidParams, "paired client not found", map[string]any{"client_id": id})
 	}
 	return nil
+}
+
+func marshalSourceContext(sc *protocol.SessionSourceContext) (string, error) {
+	if sc == nil {
+		return "", nil
+	}
+	b, err := json.Marshal(sc)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
+func unmarshalSourceContext(raw string) *protocol.SessionSourceContext {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "null" {
+		return nil
+	}
+	var sc protocol.SessionSourceContext
+	if err := json.Unmarshal([]byte(trimmed), &sc); err != nil {
+		return nil
+	}
+	return &sc
 }
 
 func boolToInt(v bool) int {

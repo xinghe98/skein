@@ -1,0 +1,348 @@
+package gui_test
+
+import (
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"math"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/xinghe98/skein/apps/desktop/internal/gui"
+)
+
+// DesignTokenViolation records a raw color literal call outside permitted token files.
+type DesignTokenViolation struct {
+	File   string
+	Line   int
+	Column int
+	Call   string
+}
+
+func (v DesignTokenViolation) String() string {
+	return fmt.Sprintf("%s:%d:%d: raw %s(...) call (use ThemeSpec.Tokens or // design-lint:allow)",
+		v.File, v.Line, v.Column, v.Call)
+}
+
+var defaultAllowedTokenFiles = map[string]bool{
+	"themes.go": true,
+	"tokens.go": true,
+	"qr.go":     true,
+}
+
+var forbiddenRawColorFuncs = map[string]bool{
+	"Hex":   true,
+	"RGB":   true,
+	"RGBA":  true,
+	"Oklch": true,
+}
+
+// AuditDesignTokens scans all non-test *.go files in dir using go/parser + go/ast
+// and flags raw ui.Hex/ui.RGB/ui.RGBA/ui.Oklch calls outside themes.go, tokens.go,
+// qr.go, extraAllowedFiles, or lines carrying `// design-lint:allow`.
+func AuditDesignTokens(dir string, extraAllowedFiles map[string]bool) ([]DesignTokenViolation, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+
+	var goFiles []string
+	for _, ent := range entries {
+		if ent.IsDir() {
+			continue
+		}
+		name := ent.Name()
+		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		if defaultAllowedTokenFiles[name] || extraAllowedFiles[name] {
+			continue
+		}
+		goFiles = append(goFiles, name)
+	}
+	sort.Strings(goFiles)
+
+	fset := token.NewFileSet()
+	var violations []DesignTokenViolation
+
+	for _, name := range goFiles {
+		fullPath := filepath.Join(dir, name)
+		file, parseErr := parser.ParseFile(fset, fullPath, nil, parser.ParseComments)
+		if parseErr != nil {
+			return nil, fmt.Errorf("parse %s: %w", fullPath, parseErr)
+		}
+
+		// Identify local identifier bound to github.com/egoist/mygo/ui (defaults to "ui").
+		uiIdents := map[string]bool{}
+		for _, imp := range file.Imports {
+			impPath, unqErr := strconv.Unquote(imp.Path.Value)
+			if unqErr != nil || impPath != "github.com/egoist/mygo/ui" {
+				continue
+			}
+			if imp.Name != nil && imp.Name.Name != "" && imp.Name.Name != "_" && imp.Name.Name != "." {
+				uiIdents[imp.Name.Name] = true
+			} else {
+				uiIdents["ui"] = true
+			}
+		}
+		if len(uiIdents) == 0 {
+			continue
+		}
+
+		allowedLines := map[int]bool{}
+		for _, cg := range file.Comments {
+			for _, cmt := range cg.List {
+				if strings.Contains(cmt.Text, "design-lint:allow") {
+					pos := fset.Position(cmt.Pos())
+					allowedLines[pos.Line] = true
+				}
+			}
+		}
+
+		ast.Inspect(file, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			ident, ok := sel.X.(*ast.Ident)
+			if !ok || !uiIdents[ident.Name] {
+				return true
+			}
+			if !forbiddenRawColorFuncs[sel.Sel.Name] {
+				return true
+			}
+			startPos := fset.Position(call.Pos())
+			endPos := fset.Position(call.End())
+			if allowedLines[startPos.Line] || allowedLines[endPos.Line] {
+				return true
+			}
+			violations = append(violations, DesignTokenViolation{
+				File:   name,
+				Line:   startPos.Line,
+				Column: startPos.Column,
+				Call:   ident.Name + "." + sel.Sel.Name,
+			})
+			return true
+		})
+	}
+
+	return violations, nil
+}
+
+func TestDesignSystemConcentricAndOpticalInvariants(t *testing.T) {
+	// 1. Spacing & Radius scale monotonicity
+	spacings := []float32{
+		gui.SpaceHair, gui.Space1, gui.SpaceTight, gui.Space2,
+		gui.SpaceSnug, gui.Space3, gui.Space4, gui.Space5, gui.Space6,
+	}
+	for i := 1; i < len(spacings); i++ {
+		if spacings[i] <= spacings[i-1] {
+			t.Fatalf("spacing scale not strictly increasing at %d: %v <= %v", i, spacings[i], spacings[i-1])
+		}
+	}
+	radii := []float32{
+		gui.RadiusSM, gui.RadiusMD, gui.RadiusLG, gui.RadiusXL,
+		gui.RadiusCard, gui.RadiusComposer, gui.RadiusPill,
+	}
+	for i := 1; i < len(radii); i++ {
+		if radii[i] <= radii[i-1] {
+			t.Fatalf("radius scale not strictly increasing at %d: %v <= %v", i, radii[i], radii[i-1])
+		}
+	}
+
+	// 2. Zeron Rule 5: Concentric corner invariant
+	if got := gui.NestedRadius(gui.RadiusComposer, gui.Space1); got != 12 {
+		t.Fatalf("NestedRadius(16, 4) = %v, want 12", got)
+	}
+	if got := gui.NestedRadius(gui.RadiusCard, gui.SpaceTight); got != 8 {
+		t.Fatalf("NestedRadius(14, 6) = %v, want 8", got)
+	}
+	if got := gui.NestedRadius(gui.RadiusSM, gui.Space4); got != 0 {
+		t.Fatalf("NestedRadius(4, 16) = %v, want 0 (clamped)", got)
+	}
+	if got := gui.NestedRadius(gui.RadiusPill, gui.Space4); got != gui.RadiusPill {
+		t.Fatalf("NestedRadius(RadiusPill, 16) = %v, want RadiusPill (%v)", got, gui.RadiusPill)
+	}
+	if got := gui.NestedRadius(-4, 2); got != 0 {
+		t.Fatalf("NestedRadius(-4, 2) = %v, want 0", got)
+	}
+	if got := gui.NestedRadius(gui.RadiusLG, -2); got != gui.RadiusLG {
+		t.Fatalf("NestedRadius(8, -2) = %v, want 8", got)
+	}
+
+	// 3. Zeron Rule 6: EvenInset & telescoping ControlTrayWidth
+	v, h := gui.EvenInset(gui.Space3)
+	if v != gui.Space3 || h != gui.Space3 {
+		t.Fatalf("EvenInset(12) = (%v, %v), want (12, 12)", v, h)
+	}
+	v0, h0 := gui.EvenInset(-5)
+	if v0 != 0 || h0 != 0 {
+		t.Fatalf("EvenInset(-5) = (%v, %v), want (0, 0)", v0, h0)
+	}
+
+	if got := gui.ControlTrayWidth(780, 0); got != 780 {
+		t.Fatalf("ControlTrayWidth(780, 0) = %v, want 780", got)
+	}
+	if got := gui.ControlTrayWidth(780, 1); got != 756 {
+		t.Fatalf("ControlTrayWidth(780, 1) = %v, want 756", got)
+	}
+	if got := gui.ControlTrayWidth(780, 2); got != 732 {
+		t.Fatalf("ControlTrayWidth(780, 2) = %v, want 732", got)
+	}
+	if got := gui.ControlTrayWidth(780, 100); got != 240 {
+		t.Fatalf("ControlTrayWidth(780, 100) = %v, want 240 (clamped floor)", got)
+	}
+	if got := gui.ControlTrayWidth(0, 1); got != 0 {
+		t.Fatalf("ControlTrayWidth(0, 1) = %v, want 0", got)
+	}
+
+	// 4. Optical irradiation parity
+	if got := gui.GlyphStrokeWeight(true); got != gui.GlyphStrokeDark {
+		t.Fatalf("GlyphStrokeWeight(true) = %v, want %v", got, gui.GlyphStrokeDark)
+	}
+	if got := gui.GlyphStrokeWeight(false); got != gui.GlyphStrokeLight {
+		t.Fatalf("GlyphStrokeWeight(false) = %v, want %v", got, gui.GlyphStrokeLight)
+	}
+	if gui.GlyphStrokeLight <= gui.GlyphStrokeDark {
+		t.Fatalf("expected light glyph stroke (%v) > dark glyph stroke (%v) for irradiation parity",
+			gui.GlyphStrokeLight, gui.GlyphStrokeDark)
+	}
+	if gui.BorderEmphasisWidth(true, true) <= gui.BorderEmphasisWidth(true, false) {
+		t.Fatalf("expected active dark border > resting dark border")
+	}
+	if gui.BorderEmphasisWidth(false, true) <= gui.BorderEmphasisWidth(false, false) {
+		t.Fatalf("expected active light border > resting light border")
+	}
+	if gui.BorderEmphasisWidth(false, true) < gui.BorderEmphasisWidth(true, true) {
+		t.Fatalf("expected active light border >= active dark border")
+	}
+
+	// 5. DeriveOpticalTextMuted guarantees >= 4.5:1 across dark, light, and low-headroom stress pairs
+	stressPairs := []struct {
+		name    string
+		primary ui.Color
+		surface ui.Color
+		dark    bool
+	}{
+		{"zeron-dark", ui.Hex("#ededef"), ui.Hex("#121215"), true},
+		{"zeron-light", ui.Hex("#1b1b1d"), ui.Hex("#ffffff"), false},
+		{"low-headroom-dark", ui.Hex("#b8b8c0"), ui.Hex("#363a42"), true},
+		{"low-headroom-light", ui.Hex("#3a3f4a"), ui.Hex("#dfe3ea"), false},
+	}
+	for _, tc := range stressPairs {
+		muted := gui.DeriveOpticalTextMuted(tc.primary, tc.surface, tc.dark)
+		if muted.A != 255 {
+			t.Errorf("%s: DeriveOpticalTextMuted returned non-opaque alpha %d", tc.name, muted.A)
+		}
+		ratio := gui.ContrastRatio(muted, tc.surface)
+		if ratio < 4.5 {
+			t.Errorf("%s: DeriveOpticalTextMuted contrast %.2f:1 < 4.5:1", tc.name, ratio)
+		}
+		// Must be deterministic across repeated calls.
+		muted2 := gui.DeriveOpticalTextMuted(tc.primary, tc.surface, tc.dark)
+		if muted != muted2 {
+			t.Errorf("%s: DeriveOpticalTextMuted not deterministic: %+v != %+v", tc.name, muted, muted2)
+		}
+	}
+
+	// 6. ThemeSpec.Tokens completeness across all 6 built-in themes
+	for _, spec := range gui.BuiltinThemes() {
+		tok := spec.Tokens
+		colors := []struct {
+			field string
+			col   ui.Color
+		}{
+			{"InsetFrameBg", tok.InsetFrameBg},
+			{"CardBg", tok.CardBg},
+			{"TrayBg", tok.TrayBg},
+			{"HairlineBorder", tok.HairlineBorder},
+			{"ActiveBorder", tok.ActiveBorder},
+			{"DropScrim", tok.DropScrim},
+			{"BackdropScrim", tok.BackdropScrim},
+			{"ComposerShadow", tok.ComposerShadow},
+			{"ModalShadow", tok.ModalShadow},
+			{"MutedFileText", tok.MutedFileText},
+			{"StatusWorking", tok.StatusWorking},
+			{"StatusNeedsInput", tok.StatusNeedsInput},
+			{"StatusApproval", tok.StatusApproval},
+			{"StatusPlan", tok.StatusPlan},
+			{"StatusDone", tok.StatusDone},
+			{"StatusFailed", tok.StatusFailed},
+			{"StatusMuted", tok.StatusMuted},
+		}
+		for _, c := range colors {
+			if c.col.A == 0 {
+				t.Errorf("theme %q Tokens.%s has zero alpha (uninitialized)", spec.Name, c.field)
+			}
+		}
+		wantStroke := gui.GlyphStrokeWeight(spec.Dark)
+		if math.Abs(float64(tok.GlyphStroke-wantStroke)) > 1e-4 {
+			t.Errorf("theme %q Tokens.GlyphStroke = %v, want %v", spec.Name, tok.GlyphStroke, wantStroke)
+		}
+	}
+}
+
+func TestDesignTokenStaticLint(t *testing.T) {
+	violations, err := AuditDesignTokens(".", nil)
+	if err != nil {
+		t.Fatalf("AuditDesignTokens failed: %v", err)
+	}
+	for _, v := range violations {
+		t.Errorf("design token lint violation: %s", v.String())
+	}
+}
+
+func TestAuditDesignTokensEnforcement(t *testing.T) {
+	dir := t.TempDir()
+
+	// File with forbidden raw color calls AND one explicitly allowed line.
+	badSrc := `package sample
+
+import "github.com/egoist/mygo/ui"
+
+func bad() {
+	_ = ui.Hex("#ff0000")
+	_ = ui.RGB(10, 20, 30)
+	_ = ui.RGBA(0, 0, 0, 0.5)
+	_ = ui.Hex("#111111") // design-lint:allow
+}
+`
+	if err := os.WriteFile(filepath.Join(dir, "view.go"), []byte(badSrc), 0o600); err != nil {
+		t.Fatalf("write view.go: %v", err)
+	}
+	// Permanently allowed file name (themes.go) must never be flagged.
+	if err := os.WriteFile(filepath.Join(dir, "themes.go"), []byte(badSrc), 0o600); err != nil {
+		t.Fatalf("write themes.go: %v", err)
+	}
+	// Test files must be skipped.
+	if err := os.WriteFile(filepath.Join(dir, "view_test.go"), []byte(badSrc), 0o600); err != nil {
+		t.Fatalf("write view_test.go: %v", err)
+	}
+
+	violations, err := AuditDesignTokens(dir, nil)
+	if err != nil {
+		t.Fatalf("AuditDesignTokens: %v", err)
+	}
+	if len(violations) != 3 {
+		t.Fatalf("expected 3 violations in view.go, got %d: %+v", len(violations), violations)
+	}
+
+	// Extra allowlist suppresses view.go cleanly.
+	suppressed, err := AuditDesignTokens(dir, map[string]bool{"view.go": true})
+	if err != nil {
+		t.Fatalf("AuditDesignTokens with extra allowlist: %v", err)
+	}
+	if len(suppressed) != 0 {
+		t.Fatalf("expected 0 violations with allowlist, got %+v", suppressed)
+	}
+}

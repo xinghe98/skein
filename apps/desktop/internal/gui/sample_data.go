@@ -1,6 +1,9 @@
 package gui
 
 import (
+	"strings"
+	"unicode"
+
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/xinghe98/skein/internal/client"
 	"github.com/xinghe98/skein/pkg/protocol"
@@ -33,12 +36,44 @@ type threadItem struct {
 	AccessMode      protocol.AccessMode
 	Status          protocol.SessionStatus
 	Capabilities    protocol.Capabilities
+	SourceContext   *protocol.SessionSourceContext
+	QueuedTurns     []client.QueuedTurn
 	Additions       int
 	Deletions       int
 	RawPatch        string
 	PendingApproval *protocol.ApprovalRequest
 	LastError       *protocol.SessionErrorPayload
 	Messages        []*timelineMessage
+}
+
+func (th *threadItem) SourceBranch() string {
+	if th == nil {
+		return ""
+	}
+	if th.SourceContext != nil && strings.TrimSpace(th.SourceContext.Branch) != "" {
+		return strings.TrimSpace(th.SourceContext.Branch)
+	}
+	return strings.TrimSpace(th.BranchName)
+}
+
+func (th *threadItem) NeedsAttention() bool {
+	if th == nil {
+		return false
+	}
+	return th.PendingApproval != nil ||
+		th.Status == protocol.SessionWaitingApproval ||
+		th.Status == protocol.SessionError
+}
+
+func (th *threadItem) ProjectMonogram() string {
+	if th == nil {
+		return "S"
+	}
+	name := strings.TrimSpace(th.ProjectName)
+	for _, r := range name {
+		return string(unicode.ToUpper(r))
+	}
+	return "S"
 }
 
 type timelineMessage struct {
@@ -89,7 +124,13 @@ func seedSmokeProjects() ([]*projectGroup, []protocol.DiffFileStat, []protocol.P
 		HostID:       "host-devbox",
 		HostCapsule:  "devbox·SSH",
 		WorktreeName: "wt-auth",
+		WorktreePath: "/srv/workspace/api-srv",
 		BranchName:   "feat/wss",
+		SourceContext: &protocol.SessionSourceContext{
+			RepoRoot:     "/srv/workspace/api-srv",
+			WorktreePath: "/srv/workspace/api-srv",
+			Branch:       "feat/wss",
+		},
 		Title:        "SSH keepalive & Ed25519 pinning",
 		Age:          "now",
 		Harness:      protocol.HarnessOMP,
@@ -143,7 +184,13 @@ func seedSmokeProjects() ([]*projectGroup, []protocol.DiffFileStat, []protocol.P
 		HostID:       "host-local",
 		HostCapsule:  "local",
 		WorktreeName: "main",
+		WorktreePath: "~/workspace/skein",
 		BranchName:   "main",
+		SourceContext: &protocol.SessionSourceContext{
+			RepoRoot:     "~/workspace/skein",
+			WorktreePath: "~/workspace/skein",
+			Branch:       "main",
+		},
 		Title:        "MyGo D3D11 120Hz smoke check",
 		Age:          "8m",
 		Harness:      protocol.HarnessCodex,
@@ -180,7 +227,13 @@ func seedSmokeProjects() ([]*projectGroup, []protocol.DiffFileStat, []protocol.P
 		HostID:       "host-lab",
 		HostCapsule:  "lab·Relay(E2EE)",
 		WorktreeName: "wt-eval",
+		WorktreePath: "/opt/lab/trainer",
 		BranchName:   "feat/acp-driver",
+		SourceContext: &protocol.SessionSourceContext{
+			RepoRoot:     "/opt/lab/trainer",
+			WorktreePath: "/opt/lab/trainer",
+			Branch:       "feat/acp-driver",
+		},
 		Title:        "Antigravity ACP stdio adapter",
 		Age:          "1h",
 		Harness:      protocol.HarnessAntigravity,

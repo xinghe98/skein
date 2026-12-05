@@ -173,10 +173,14 @@ func readOptionalTOML(path string) ([]byte, *DiagnosticItem) {
 
 func (app *App) applyAppConfig(cfg config.AppConfig) {
 	if cfg.Layout.SidebarWidth > 0 {
-		app.sidebarWidth = clampFloat32(float32(cfg.Layout.SidebarWidth), 200, 380)
+		w := clampFloat32(float32(cfg.Layout.SidebarWidth), 200, 380)
+		app.preferredSidebarWidth = w
+		app.sidebarWidth = w
 	}
 	if cfg.Layout.RightPanelWidth > 0 {
-		app.rightPanelWidth = clampFloat32(float32(cfg.Layout.RightPanelWidth), 300, 680)
+		w := clampFloat32(float32(cfg.Layout.RightPanelWidth), 300, 680)
+		app.preferredRightPanelWidth = w
+		app.rightPanelWidth = w
 	}
 	if cfg.Layout.TerminalHeight > 0 {
 		app.terminalHeight = clampFloat32(float32(cfg.Layout.TerminalHeight), 120, 440)
@@ -188,6 +192,43 @@ func (app *App) applyAppConfig(cfg config.AppConfig) {
 		app.statusbarStyle = "minimal"
 	}
 	app.showTabline = cfg.Layout.ShowTabline
+	app.insetCards = cfg.Layout.InsetCards
+	switch cfg.Layout.SidebarView {
+	case "attention", "projects":
+		if app.sidebarView != cfg.Layout.SidebarView {
+			app.sidebarView = cfg.Layout.SidebarView
+			app.rebuildFlatThreads()
+		}
+	default:
+		if app.sidebarView == "" {
+			app.sidebarView = "attention"
+			app.rebuildFlatThreads()
+		}
+	}
+	switch cfg.Layout.DiffOrder {
+	case DiffOrderSmart, DiffOrderAlpha:
+		app.diffOrderMode = cfg.Layout.DiffOrder
+	default:
+		app.diffOrderMode = DiffOrderSmart
+	}
+
+	app.soundConfig = SoundConfig{
+		Enabled:     cfg.Notifications.SoundEnabled,
+		OnDone:      cfg.Notifications.SoundOnDone,
+		OnInput:     cfg.Notifications.SoundOnInput,
+		OnAttention: cfg.Notifications.SoundOnAttention,
+	}
+	if app.sound != nil {
+		app.sound.SetConfig(app.soundConfig)
+	}
+
+	switch cfg.Approval.Mode {
+	case "boundary", "ask_all":
+		app.approvalMode = cfg.Approval.Mode
+	default:
+		app.approvalMode = "boundary"
+	}
+	app.autoApproveWorkspaceWrites = cfg.Approval.AutoApproveWorkspaceWrites
 
 	switch cfg.Language {
 	case "zh-CN", "en-US":
@@ -217,9 +258,19 @@ func (app *App) applyAppConfig(cfg config.AppConfig) {
 	}
 
 	if cfg.IMEMode == "off_on_normal" || cfg.IMEMode == "remember" || cfg.IMEMode == "always_off" {
+		prev := app.imeMode
 		app.imeMode = cfg.IMEMode
 		if app.vim != nil {
 			app.vim.SetDefaultSessionIME(cfg.IMEMode != "always_off")
+			if cfg.IMEMode == "always_off" {
+				if targetID := app.vim.ActiveTarget(); targetID != "" {
+					app.vim.SetSessionIME(targetID, false)
+				}
+			} else if prev == "always_off" && cfg.IMEMode == "remember" {
+				for _, th := range app.flatThreads {
+					app.vim.SetSessionIME(th.ID, true)
+				}
+			}
 		}
 	}
 
@@ -579,9 +630,19 @@ func (app *App) setIMEModePreference(mode string) {
 	if mode != "remember" && mode != "off_on_normal" && mode != "always_off" {
 		return
 	}
+	prev := app.imeMode
 	app.imeMode = mode
 	if app.vim != nil {
 		app.vim.SetDefaultSessionIME(mode != "always_off")
+		if mode == "always_off" {
+			if targetID := app.vim.ActiveTarget(); targetID != "" {
+				app.vim.SetSessionIME(targetID, false)
+			}
+		} else if prev == "always_off" && mode == "remember" {
+			for _, th := range app.flatThreads {
+				app.vim.SetSessionIME(th.ID, true)
+			}
+		}
 	}
 	app.persistConfigUpdates([]configFieldUpdate{
 		{Section: "", Key: "ime_mode", Value: strconv.Quote(mode)},
@@ -617,8 +678,58 @@ func (app *App) setShowTablinePreference(show bool) {
 	})
 }
 
+func (app *App) setInsetCardsPreference(enabled bool) {
+	app.insetCards = enabled
+	app.persistConfigUpdates([]configFieldUpdate{
+		{Section: "layout", Key: "inset_cards", Value: strconv.FormatBool(enabled)},
+	})
+}
+
+func (app *App) setSidebarViewPreference(view string) {
+	if view != "attention" && view != "projects" {
+		return
+	}
+	app.sidebarView = view
+	app.rebuildFlatThreads()
+	app.persistConfigUpdates([]configFieldUpdate{
+		{Section: "layout", Key: "sidebar_view", Value: strconv.Quote(view)},
+	})
+}
+
+func (app *App) setDiffOrderPreference(mode string) {
+	if mode != DiffOrderSmart && mode != DiffOrderAlpha {
+		return
+	}
+	app.diffOrderMode = mode
+	app.persistConfigUpdates([]configFieldUpdate{
+		{Section: "layout", Key: "diff_order", Value: strconv.Quote(mode)},
+	})
+}
+
+func (app *App) setSoundEnabledPreference(enabled bool) {
+	app.soundConfig.Enabled = enabled
+	if app.sound != nil {
+		app.sound.SetConfig(app.soundConfig)
+	}
+	app.persistConfigUpdates([]configFieldUpdate{
+		{Section: "notifications", Key: "sound_enabled", Value: strconv.FormatBool(enabled)},
+	})
+}
+
+func (app *App) setApprovalModePreference(mode string) {
+	if mode != "boundary" && mode != "ask_all" {
+		return
+	}
+	app.approvalMode = mode
+	app.persistConfigUpdates([]configFieldUpdate{
+		{Section: "approval", Key: "mode", Value: strconv.Quote(mode)},
+	})
+}
+
 func (app *App) resetLayoutPreferences() {
+	app.preferredSidebarWidth = 248
 	app.sidebarWidth = 248
+	app.preferredRightPanelWidth = 440
 	app.rightPanelWidth = 440
 	app.terminalHeight = 210
 	app.persistConfigUpdates([]configFieldUpdate{

@@ -500,6 +500,77 @@ func (m *mockDaemonServer) dispatch(
 		m.mu.Unlock()
 		return forked, nil, false
 
+	case protocol.MethodSessionHandoff:
+		var p protocol.SessionHandoffParams
+		_ = json.Unmarshal(params, &p)
+		title := p.Title
+		if title == "" {
+			title = p.Goal
+		}
+		child := protocol.Session{
+			ID:              "sess-handoff-1",
+			ParentSessionID: p.SessionID,
+			HostID:          m.hostID,
+			Title:           title,
+			Harness:         protocol.HarnessAntigravity,
+			Status:          protocol.SessionIdle,
+			SourceContext: &protocol.SessionSourceContext{
+				RepoRoot:     "/workspace/demo",
+				WorktreePath: "/workspace/demo",
+				Branch:       "feat/handoff-origin",
+				HeadSHA:      "deadbeef",
+				CapturedAt:   time.Now().UTC(),
+			},
+			CreatedAt: time.Now().UTC(),
+			UpdatedAt: time.Now().UTC(),
+		}
+		m.mu.Lock()
+		m.sessions[child.ID] = child
+		m.mu.Unlock()
+		turnID := ""
+		if strings.TrimSpace(p.SummaryPrompt) != "" {
+			turnID = "turn-handoff-1"
+		}
+		return protocol.SessionHandoffResult{
+			Session: child,
+			TurnID:  turnID,
+		}, nil, false
+
+	case protocol.MethodTurnQueue:
+		var p protocol.QueueTurnParams
+		_ = json.Unmarshal(params, &p)
+		qID := fmt.Sprintf("q-%d", len(p.Prompt))
+		m.appendEvent(p.SessionID, "", protocol.EventTurnQueued, protocol.TurnQueuedPayload{
+			QueueID:     qID,
+			SessionID:   p.SessionID,
+			Prompt:      p.Prompt,
+			Attachments: p.Attachments,
+			Action:      "queued",
+			Position:    1,
+		})
+		return protocol.QueueTurnResult{
+			QueueID:   qID,
+			SessionID: p.SessionID,
+			Position:  1,
+		}, nil, false
+
+	case protocol.MethodTurnDequeue:
+		var p protocol.DequeueTurnParams
+		_ = json.Unmarshal(params, &p)
+		m.appendEvent(p.SessionID, "", protocol.EventTurnQueued, protocol.TurnQueuedPayload{
+			QueueID:   p.QueueID,
+			SessionID: p.SessionID,
+			Action:    "dequeued",
+		})
+		return map[string]any{"ok": true}, nil, false
+
+	case protocol.MethodPlanUpdate:
+		var p protocol.UpdatePlanParams
+		_ = json.Unmarshal(params, &p)
+		payload := protocol.PlanUpdatedPayload{Steps: p.Steps}
+		m.appendEvent(p.SessionID, "", protocol.EventPlanUpdated, payload)
+		return payload, nil, false
+
 	case protocol.MethodSessionArchive, protocol.MethodSessionSetModel, protocol.MethodSessionSetAccessMode:
 		return map[string]any{"ok": true}, nil, false
 
@@ -2488,6 +2559,119 @@ func TestPTYConnCloseReturnsRemoteRPCError(t *testing.T) {
 	if secondErr := ptyConn.Close(); !errors.Is(secondErr, closeErr) {
 		t.Fatalf("expected idempotent Close error %v, got %v", closeErr, secondErr)
 	}
+}
+
+func TestClientQueueDequeueHandoffAndPlanUpdateProjection(t *testing.T) {
+	token, err := transport.GenerateBearerToken()
+	if err != nil {
+		t.Fatalf("GenerateBearerToken: %v", err)
+	}
+	mock := newMockDaemonServer("host-slice-a", "slice-a-box", token, nil)
+	srv := startMockHTTPServer(t, mock)
+	wsAddr := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/ws"
+
+	pool := client.NewPool(client.PoolOptions{DisableAutoReconnect: true})
+	defer pool.Close()
+
+	if err := pool.AddHost(protocol.HostInfo{
+		ID:      "host-slice-a",
+		Name:    "slice-a-box",
+		Mode:    protocol.TransportLocal,
+		Address: wsAddr,
+	}, token); err != nil {
+		t.Fatalf("AddHost: %v", err)
+	}
+	if err := pool.ConnectHost(context.Background(), "host-slice-a"); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+
+	// 1. QueueTurn + live EventTurnQueued projection -> QueuedTurns populated.
+	qRes1, err := pool.QueueTurn(context.Background(), "host-slice-a", protocol.QueueTurnParams{
+		SessionID: "sess-q",
+		Prompt:    "first queued follow-up",
+		Attachments: []protocol.ContextAttachment{
+			{Kind: "file", Path: "main.go"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("QueueTurn 1: %v", err)
+	}
+	qRes2, err := pool.QueueTurn(context.Background(), "host-slice-a", protocol.QueueTurnParams{
+		SessionID: "sess-q",
+		Prompt:    "second queued follow-up item",
+	})
+	if err != nil {
+		t.Fatalf("QueueTurn 2: %v", err)
+	}
+
+	waitForCondition(t, 2*time.Second, func() bool {
+		tl := pool.Snapshot().Timelines["sess-q"]
+		return tl != nil && len(tl.QueuedTurns) == 2
+	})
+	snapQ := pool.Snapshot()
+	if snapQ.Timelines["sess-q"].QueuedTurns[0].QueueID != qRes1.QueueID ||
+		len(snapQ.Timelines["sess-q"].QueuedTurns[0].Attachments) != 1 ||
+		snapQ.Timelines["sess-q"].QueuedTurns[1].QueueID != qRes2.QueueID {
+		t.Fatalf("unexpected projected QueuedTurns: %+v", snapQ.Timelines["sess-q"].QueuedTurns)
+	}
+
+	// 2. DequeueTurn removes qRes1 from QueuedTurns.
+	if err := pool.DequeueTurn(context.Background(), "host-slice-a", "sess-q", qRes1.QueueID); err != nil {
+		t.Fatalf("DequeueTurn: %v", err)
+	}
+	waitForCondition(t, 2*time.Second, func() bool {
+		tl := pool.Snapshot().Timelines["sess-q"]
+		return tl != nil && len(tl.QueuedTurns) == 1 && tl.QueuedTurns[0].QueueID == qRes2.QueueID
+	})
+
+	// 3. Server-pushed "dispatched" removes qRes2 cleanly.
+	mock.appendEvent("sess-q", "", protocol.EventTurnQueued, protocol.TurnQueuedPayload{
+		QueueID:   qRes2.QueueID,
+		SessionID: "sess-q",
+		Action:    "dispatched",
+	})
+	waitForCondition(t, 2*time.Second, func() bool {
+		tl := pool.Snapshot().Timelines["sess-q"]
+		return tl != nil && len(tl.QueuedTurns) == 0
+	})
+
+	// 4. HandoffSession projects child session + deep-copied SourceContext.
+	handoffRes, err := pool.HandoffSession(context.Background(), "host-slice-a", protocol.SessionHandoffParams{
+		SessionID:     "sess-q",
+		Goal:          "Handoff goal",
+		SummaryPrompt: "Reviewed handoff prompt",
+	})
+	if err != nil {
+		t.Fatalf("HandoffSession: %v", err)
+	}
+	if handoffRes.Session.ID != "sess-handoff-1" || handoffRes.TurnID != "turn-handoff-1" || handoffRes.Session.SourceContext == nil {
+		t.Fatalf("unexpected HandoffSession result: %+v", handoffRes)
+	}
+	// Mutating returned SourceContext must NOT mutate Pool's projected Snapshot!
+	handoffRes.Session.SourceContext.Branch = "mutated-by-caller"
+	snapH := pool.Snapshot()
+	projChild, ok := snapH.Sessions["sess-handoff-1"]
+	if !ok || projChild.SourceContext == nil || projChild.SourceContext.Branch != "feat/handoff-origin" {
+		t.Fatalf("expected immutable SourceContext in snapshot, got %+v", projChild)
+	}
+
+	// 5. UpdatePlan persists and projects human-edited PlanSteps.
+	steps := []protocol.PlanStep{
+		{ID: "p1", Title: "Audit risk boundaries", Status: "done"},
+		{ID: "p2", Title: "Wire FIFO turn queue", Status: "in_progress"},
+	}
+	if err := pool.UpdatePlan(context.Background(), "host-slice-a", protocol.UpdatePlanParams{
+		SessionID:   "sess-handoff-1",
+		Steps:       steps,
+		SendToAgent: true,
+		Note:        "Keep changes minimal",
+	}); err != nil {
+		t.Fatalf("UpdatePlan: %v", err)
+	}
+	waitForCondition(t, 2*time.Second, func() bool {
+		gotSteps := pool.Snapshot().Plans["sess-handoff-1"]
+		return len(gotSteps) == 2 && gotSteps[0].Title == "Audit risk boundaries" && gotSteps[1].Status == "in_progress"
+	})
 }
 
 func waitForCondition(t *testing.T, timeout time.Duration, fn func() bool) {

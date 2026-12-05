@@ -39,10 +39,16 @@ func BuiltinPresetRules(p Preset) []BindingRule {
 		// Composer INSERT mode bindings (never hardcoded in UI widgets)
 		{Mode: ModeInsert, Context: CtxComposer, Sequence: "<Enter>", ActionID: ActionComposerSubmit, Description: "Submit prompt"},
 		{Mode: ModeInsert, Context: CtxComposer, Sequence: "<S-Enter>", ActionID: ActionComposerNewline, Description: "Insert newline"},
+		{Mode: ModeInsert, Context: CtxComposer, Sequence: "<Cmd-S-Enter>", ActionID: ActionComposerQueue, Description: "Queue follow-up message"},
+		{Mode: ModeInsert, Context: CtxComposer, Sequence: "<A-Enter>", ActionID: ActionComposerQueue, Description: "Queue follow-up message"},
+		{Mode: ModeInsert, Context: CtxComposer, Sequence: "<Cmd-Enter>", ActionID: ActionComposerSteer, Description: "Steer active turn"},
 		{Mode: ModeInsert, Context: CtxComposer, Sequence: "<C-Space>", ActionID: ActionToggleIME, Description: "Toggle IME"},
 		{Mode: ModeInsert, Context: CtxGlobal, Sequence: "<C-Space>", ActionID: ActionToggleIME, Description: "Toggle IME"},
 		{Mode: ModeInsert, Context: CtxComposer, Sequence: "<Esc>", ActionID: ActionModeNormal, Description: "Normal mode"},
 		{Mode: ModeInsert, Context: CtxGlobal, Sequence: "<Esc>", ActionID: ActionModeNormal, Description: "Normal mode"},
+
+		// Active turn control
+		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Space>tx", ActionID: ActionTurnStop, Description: "Stop active turn"},
 
 		// Modal exit bindings across transient/selection modes
 		{Mode: ModePicker, Context: CtxSidebar, Sequence: "<Esc>", ActionID: ActionModeNormal, Description: "Normal mode"},
@@ -63,9 +69,19 @@ func BuiltinPresetRules(p Preset) []BindingRule {
 		// Timeline fold & Flash jump
 		{Mode: ModeNormal, Context: CtxTimeline, Sequence: "za", ActionID: ActionTimelineToggleFold, Description: "Toggle fold"},
 		{Mode: ModeNormal, Context: CtxChat, Sequence: "za", ActionID: ActionTimelineToggleFold, Description: "Toggle fold"},
+		{Mode: ModeNormal, Context: CtxTimeline, Sequence: "zT", ActionID: ActionTimelineToggleTools, Description: "Toggle tool/worklog fold"},
+		{Mode: ModeNormal, Context: CtxChat, Sequence: "zT", ActionID: ActionTimelineToggleTools, Description: "Toggle tool/worklog fold"},
 		{Mode: ModeNormal, Context: CtxTimeline, Sequence: "<Enter>", ActionID: ActionTimelineToggleFold, Description: "Toggle fold"},
 		{Mode: ModeNormal, Context: CtxChat, Sequence: "<Enter>", ActionID: ActionTimelineToggleFold, Description: "Toggle fold"},
 		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "s", ActionID: ActionFlashStart, Description: "Flash jump"},
+
+		// Attention triage, diff ordering, session handoff, and editable plan mode
+		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "]a", ActionID: ActionJumpNextNeedsYou, Description: "Jump to next thread needing attention"},
+		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Space>sv", ActionID: ActionSidebarCycleView, Description: "Cycle sidebar attention/project view"},
+		{Mode: ModeNormal, Context: CtxDiff, Sequence: "go", ActionID: ActionDiffToggleOrder, Description: "Toggle smart/alphabetical diff order"},
+		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Space>do", ActionID: ActionDiffToggleOrder, Description: "Toggle smart/alphabetical diff order"},
+		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Space>sh", ActionID: ActionSessionHandoff, Description: "Goal-directed session handoff"},
+		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Space>pe", ActionID: ActionPlanEditToggle, Description: "Toggle editable plan mode"},
 
 		// Canonical line, document, and command motions across NORMAL / VISUAL / OP-PENDING
 		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "0", ActionID: ActionNavLineStart, Description: "Start of line"},

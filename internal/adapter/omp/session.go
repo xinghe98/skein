@@ -1621,8 +1621,21 @@ func (h *sessionHandle) evaluateAccessPolicy(mode protocol.AccessMode, req proto
 		return protocol.DecisionApproveOnce, true
 	case protocol.AccessAutoEdit:
 		if req.Kind == protocol.ApprovalFileEdit &&
-			(req.FilePath == "" || isPathWithinWorktree(h.cfg.WorktreePath, req.FilePath)) {
-			return protocol.DecisionApproveOnce, true
+			protocol.ClassifyApprovalBoundary(req, h.cfg.WorktreePath) == protocol.BoundaryWorkspaceWrite {
+			paths := req.FilePaths
+			if len(paths) == 0 && strings.TrimSpace(req.FilePath) != "" {
+				paths = []string{req.FilePath}
+			}
+			allInside := len(paths) > 0
+			for _, p := range paths {
+				if !isPathWithinWorktree(h.cfg.WorktreePath, p) {
+					allInside = false
+					break
+				}
+			}
+			if allInside {
+				return protocol.DecisionApproveOnce, true
+			}
 		}
 		return "", false
 	case protocol.AccessPlan:

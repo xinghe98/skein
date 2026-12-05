@@ -651,6 +651,13 @@ func (s *Server) routeMethod(ctx context.Context, conn *rpcConn, method string, 
 		}
 		return s.orch.ForkSession(ctx, params.SessionID, params.WorktreeID, params.Title)
 
+	case protocol.MethodSessionHandoff:
+		var params protocol.SessionHandoffParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		return s.orch.HandoffSession(ctx, params)
+
 	case protocol.MethodSessionSetModel:
 		var params SessionSetModelParams
 		if err := decodeParams(rawParams, &params, true); err != nil {
@@ -694,6 +701,30 @@ func (s *Server) routeMethod(ctx context.Context, conn *rpcConn, method string, 
 			SessionID:   params.SessionID,
 			ClientMsgID: params.ClientMsgID,
 		}, nil
+
+	case protocol.MethodTurnQueue:
+		var params protocol.QueueTurnParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		return s.orch.QueueTurn(ctx, params)
+
+	case protocol.MethodTurnDequeue:
+		var params protocol.DequeueTurnParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		if err := s.orch.DequeueTurn(ctx, params.SessionID, params.QueueID); err != nil {
+			return nil, err
+		}
+		return map[string]bool{"ok": true}, nil
+
+	case protocol.MethodPlanUpdate:
+		var params protocol.UpdatePlanParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		return s.orch.UpdatePlan(ctx, params)
 
 	case protocol.MethodTurnCancel:
 		var params CancelTurnParams

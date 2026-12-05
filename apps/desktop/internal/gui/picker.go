@@ -82,7 +82,7 @@ func (app *App) collectPickerItems() []pickerItem {
 				ID:       "thread:" + th.ID,
 				Category: pickerCatThreads,
 				Title:    th.Title,
-				Subtitle: fmt.Sprintf("%s · %s · %s", pg.Name, th.HostCapsule, th.BranchName),
+				Subtitle: fmt.Sprintf("%s · %s · %s", pg.Name, th.HostCapsule, th.SourceBranch()),
 				Thread:   th,
 			})
 		}
@@ -322,17 +322,17 @@ func (app *App) renderPickerModal(c *ui.Context, spec ThemeSpec) {
 	}
 
 	dlg := ui.DialogBase(c, &app.pickerOpen, func(backdrop, panel ui.Element) {
-		backdrop.Background(ui.RGBA(0, 0, 0, 0.48)).Padding(24)
+		backdrop.Background(spec.Tokens.BackdropScrim).Padding(Space5)
 		panel.Width(860).
 			MaxWidthPercent(94).
 			Height(520).
 			MaxHeightPercent(88).
 			Padding(14).
-			Gap(10).
+			Gap(SpaceSnug).
 			Background(spec.ComposerBg).
-			Border(1, t.Border).
-			Radius(12).
-			Shadow(0, 12, 32, 0, ui.RGBA(0, 0, 0, 0.36)).
+			Border(1, spec.Tokens.HairlineBorder).
+			Radius(RadiusCard).
+			Shadow(0, 12, 32, 0, spec.Tokens.ModalShadow).
 			Children(func() {
 				// Header + Filter Input + Category Tabs
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
@@ -668,6 +668,32 @@ func (app *App) localizedActionDesc(actionID, fallback string) string {
 		return m.ActionDescApprovalDeny()
 	case vim.ActionToggleIME:
 		return m.ActionDescToggleIME()
+	case vim.ActionComposerQueue:
+		return m.ComposerQueue()
+	case vim.ActionComposerSteer:
+		return m.ComposerSteer()
+	case vim.ActionTurnStop:
+		return m.ComposerStop()
+	case vim.ActionSidebarViewAttention:
+		return m.SidebarViewAttention()
+	case vim.ActionSidebarViewProjects:
+		return m.SidebarViewProjects()
+	case vim.ActionSidebarCycleView:
+		return m.SettingsRowSidebarView()
+	case vim.ActionJumpNextNeedsYou:
+		return m.SidebarJumpNeedsYou()
+	case vim.ActionDiffToggleOrder:
+		return m.SettingsRowDiffOrder()
+	case vim.ActionTimelineToggleTools:
+		return m.ActionDescToggleFold()
+	case vim.ActionSessionHandoff:
+		return m.HandoffModalTitle()
+	case vim.ActionPlanEditToggle:
+		return m.PlanEditBtn()
+	case vim.ActionToggleInsetCards:
+		return m.SettingsRowInsetCards()
+	case vim.ActionToggleSound:
+		return m.SettingsRowSoundEnabled()
 	}
 	if fallback != "" {
 		return fallback
@@ -694,7 +720,7 @@ func (app *App) renderPickerPreview(c *ui.Context, spec ThemeSpec, it pickerItem
 		switch it.Category {
 		case pickerCatThreads:
 			if th := it.Thread; th != nil {
-				ui.Text(c, fmt.Sprintf("%s · %s · %s (%s)", th.ProjectName, th.HostCapsule, th.WorktreeName, th.BranchName)).
+				ui.Text(c, fmt.Sprintf("%s · %s · %s (%s)", th.ProjectName, th.HostCapsule, th.WorktreeName, th.SourceBranch())).
 					FontSize(12).
 					TextColor(t.TextMuted)
 				ui.Row(c).Gap(8).Children(func() {
@@ -785,6 +811,13 @@ func knownActionIDs() []string {
 		vim.ActionCommandOpen,
 		vim.ActionComposerSubmit,
 		vim.ActionComposerNewline,
+		vim.ActionComposerQueue,
+		vim.ActionComposerSteer,
+		vim.ActionTurnStop,
+		vim.ActionSidebarViewAttention,
+		vim.ActionSidebarViewProjects,
+		vim.ActionSidebarCycleView,
+		vim.ActionJumpNextNeedsYou,
 		vim.ActionApprovalOnce,
 		vim.ActionApprovalSession,
 		vim.ActionApprovalDeny,
@@ -792,6 +825,7 @@ func knownActionIDs() []string {
 		vim.ActionDiffSendAllNotes,
 		vim.ActionDiffApplyHunk,
 		vim.ActionDiffRevertHunk,
+		vim.ActionDiffToggleOrder,
 		vim.ActionPTYLeave,
 		vim.ActionCycleTheme,
 		vim.ActionToggleLocale,
@@ -800,7 +834,12 @@ func knownActionIDs() []string {
 		vim.ActionToggleIME,
 		vim.ActionFlashStart,
 		vim.ActionTimelineToggleFold,
+		vim.ActionTimelineToggleTools,
 		vim.ActionToggleCommitPopover,
+		vim.ActionSessionHandoff,
+		vim.ActionPlanEditToggle,
+		vim.ActionToggleInsetCards,
+		vim.ActionToggleSound,
 		actionRemoteHostsOpen,
 		actionProjectOpenModal,
 		actionSettingsOpen,
