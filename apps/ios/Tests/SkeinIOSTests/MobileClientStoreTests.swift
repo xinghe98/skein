@@ -445,4 +445,208 @@ final class MobileClientStoreTests: XCTestCase {
         XCTAssertEqual(cancelCalls.count, 1)
         XCTAssertEqual(cancelCalls.first?.sessionID, supportedSession.id)
     }
+
+    func testDemoBridgeProjectWorktreeSessionHandoffAndMemoryFlow() async throws {
+        let store = MobileClientStore(
+            bridge: DemoPreviewBridgeAdapter(),
+            tokenStore: InMemoryTokenStore(),
+            defaults: makeDefaults(),
+            startInDemoMode: true
+        )
+        let hostID = "host-lab-gpu-01"
+
+        let openedProject = await store.openProject(hostID: hostID, rootPath: "/srv/repos/mobile-sync")
+        let project = try XCTUnwrap(openedProject)
+        XCTAssertEqual(project.name, "mobile-sync")
+        XCTAssertEqual(project.rootPath, "/srv/repos/mobile-sync")
+
+        let createdWT = await store.createWorktree(hostID: hostID, projectID: project.id, branch: "", baseBranch: "main")
+        let wt = try XCTUnwrap(createdWT)
+        XCTAssertTrue(wt.branch.hasPrefix("skein/"))
+        let listedWTs = await store.listWorktrees(hostID: hostID, projectID: project.id)
+        XCTAssertTrue(listedWTs.contains(where: { $0.id == wt.id }))
+
+        let diffResult = await store.diffWorktree(hostID: hostID, worktreeID: wt.id)
+        let diff = try XCTUnwrap(diffResult)
+        XCTAssertEqual(diff.worktreeID, wt.id)
+
+        let mergeResult = await store.mergeWorktreeJSON(
+            hostID: hostID,
+            projectID: project.id,
+            worktreeID: wt.id,
+            sourceBranch: wt.branch,
+            targetBranch: "main",
+            strategy: "squash",
+            commitMessage: "feat: ios bridge merge"
+        )
+        let mergeJSON = try XCTUnwrap(mergeResult)
+        let mergeObj = try SkeinJSONDecoder.make().decode([String: JSONValue].self, from: Data(mergeJSON.utf8))
+        XCTAssertEqual(mergeObj["merged"], .bool(true))
+        XCTAssertEqual(mergeObj["strategy"], .string("squash"))
+
+        let createdParent = await store.createSession(
+            hostID: hostID,
+            projectID: project.id,
+            title: "iOS Root Session",
+            harness: .agy,
+            model: "gemini-2.5-pro",
+            accessMode: .autoEdit,
+            createWorktree: true
+        )
+        let parent = try XCTUnwrap(createdParent)
+        XCTAssertEqual(parent.harness, .agy)
+        XCTAssertFalse(parent.worktreeID.isEmpty)
+
+        let forkedChild = await store.forkSession(
+            hostID: hostID,
+            sessionID: parent.id,
+            title: "Codex Child",
+            targetHarness: .codex,
+            targetModel: "gpt-5-codex",
+            createWorktree: true
+        )
+        let child = try XCTUnwrap(forkedChild)
+        XCTAssertEqual(child.parentSessionID, parent.id)
+        XCTAssertEqual(child.harness, .codex)
+        XCTAssertEqual(child.model, "gpt-5-codex")
+        XCTAssertNotEqual(child.worktreeID, parent.worktreeID)
+
+        let switchedSession = await store.setSessionHarness(
+            hostID: hostID,
+            sessionID: parent.id,
+            harness: .opencode,
+            model: "claude-sonnet-4"
+        )
+        let switched = try XCTUnwrap(switchedSession)
+        XCTAssertEqual(switched.harness, .opencode)
+        XCTAssertEqual(switched.model, "claude-sonnet-4")
+
+        let movedSession = await store.moveSessionWorktree(
+            hostID: hostID,
+            sessionID: parent.id,
+            branch: "feat/ios-move",
+            baseBranch: "main",
+            createWorktree: true
+        )
+        let moved = try XCTUnwrap(movedSession)
+        XCTAssertFalse(moved.worktreeID.isEmpty)
+        XCTAssertNotEqual(moved.worktreeID, parent.worktreeID)
+
+        let previewHandoff = await store.previewSessionHandoff(hostID: hostID, sessionID: parent.id, targetHarness: .codex)
+        let handoff = try XCTUnwrap(previewHandoff)
+        XCTAssertEqual(handoff.sourceSessionID, parent.id)
+        XCTAssertEqual(handoff.targetHarness, .codex)
+
+        let mergeBackResult = await store.mergeBackSession(
+            hostID: hostID,
+            childSessionID: child.id,
+            note: "Verified on iOS",
+            startTurn: true
+        )
+        let mergeBack = try XCTUnwrap(mergeBackResult)
+        XCTAssertEqual(mergeBack.parentSessionID, parent.id)
+        XCTAssertEqual(mergeBack.childSessionID, child.id)
+        XCTAssertNotNil(mergeBack.turnID)
+        XCTAssertFalse(mergeBack.queuedForNextTurn)
+
+        let childrenBeforeArchive = await store.listChildSessions(hostID: hostID, parentSessionID: parent.id, includeArchived: false)
+        XCTAssertEqual(childrenBeforeArchive.map(\.id), [child.id])
+
+        let renamedSession = await store.renameSession(hostID: hostID, sessionID: parent.id, title: "Renamed Root")
+        let renamed = try XCTUnwrap(renamedSession)
+        XCTAssertEqual(renamed.title, "Renamed Root")
+
+        let modelUpdated = await store.setSessionModel(hostID: hostID, sessionID: parent.id, model: "o4-mini")
+        let modeUpdated = await store.setSessionAccessMode(hostID: hostID, sessionID: parent.id, mode: .fullAuto)
+        XCTAssertTrue(modelUpdated)
+        XCTAssertTrue(modeUpdated)
+        XCTAssertEqual(store.snapshot.sessions[parent.id]?.model, "o4-mini")
+        XCTAssertEqual(store.snapshot.sessions[parent.id]?.accessMode, .fullAuto)
+
+        let archivedOK = await store.archiveSession(hostID: hostID, sessionID: child.id, archived: true)
+        XCTAssertTrue(archivedOK)
+        let visibleChildren = await store.listChildSessions(hostID: hostID, parentSessionID: parent.id, includeArchived: false)
+        XCTAssertTrue(visibleChildren.isEmpty)
+        let allChildren = await store.listChildSessions(hostID: hostID, parentSessionID: parent.id, includeArchived: true)
+        XCTAssertEqual(allChildren.count, 1)
+
+        let annOK = await store.submitAnnotationsJSON(
+            hostID: hostID,
+            paramsJSON: #"{"session_id":"\#(parent.id)","prompt":"Check lint","annotations":[]}"#
+        )
+        XCTAssertTrue(annOK)
+        let annBad = await store.submitAnnotationsJSON(hostID: hostID, paramsJSON: "{bad-json")
+        XCTAssertFalse(annBad)
+
+        let memOK = await store.upsertMemoryJSON(
+            hostID: hostID,
+            paramsJSON: #"{"project_id":"\#(project.id)","session_id":"\#(parent.id)","scope":"project","key":"k1","content":"v1","tags":["ios"]}"#
+        )
+        XCTAssertTrue(memOK)
+        let memories = await store.listMemories(hostID: hostID, projectID: project.id, scope: "project")
+        XCTAssertEqual(memories.count, 1)
+        XCTAssertEqual(memories.first?.key, "k1")
+
+        let removedWT = await store.removeWorktree(hostID: hostID, projectID: project.id, worktreeID: wt.id, force: true)
+        XCTAssertTrue(removedWT)
+        let remainingWTs = await store.listWorktrees(hostID: hostID, projectID: project.id)
+        XCTAssertFalse(remainingWTs.contains(where: { $0.id == wt.id }))
+    }
+
+    func testDecodeHandoffMergeBackAndMemoryDTOs() throws {
+        let decoder = SkeinJSONDecoder.make()
+
+        let mergeBackRaw = """
+        {
+          "parent_session_id": "sess-parent",
+          "child_session_id": "sess-child",
+          "handoff": {
+            "source_session_id": "sess-child",
+            "source_harness": "codex",
+            "target_harness": "agy",
+            "mode": "merge_back",
+            "from_seq": 10,
+            "to_seq": 24,
+            "token_cap": 4000,
+            "estimated_tokens": 310,
+            "included_items": 4,
+            "omitted_items": 1,
+            "changed_files": null,
+            "plan_steps": null,
+            "prompt_text": "Summary of child findings",
+            "generated_at": "2026-12-04T15:00:00Z"
+          },
+          "turn_id": "turn-mb-1",
+          "queued_for_next_turn": false
+        }
+        """
+        let mergeBack = try decoder.decode(MergeBackSessionResult.self, from: Data(mergeBackRaw.utf8))
+        XCTAssertEqual(mergeBack.parentSessionID, "sess-parent")
+        XCTAssertEqual(mergeBack.childSessionID, "sess-child")
+        XCTAssertEqual(mergeBack.handoff.sourceHarness, .codex)
+        XCTAssertEqual(mergeBack.handoff.targetHarness, .agy)
+        XCTAssertEqual(mergeBack.handoff.changedFiles, [])
+        XCTAssertEqual(mergeBack.handoff.planSteps, [])
+        XCTAssertEqual(mergeBack.turnID, "turn-mb-1")
+        XCTAssertFalse(mergeBack.queuedForNextTurn)
+
+        let memoryRaw = """
+        [
+          {
+            "id": "mem-1",
+            "project_id": "proj-1",
+            "session_id": "sess-parent",
+            "scope": "project",
+            "key": "arch.rule",
+            "content": "Keep native bridge thin",
+            "tags": ["mobile", "bridge"],
+            "updated_at": "2026-12-04T15:00:00Z"
+          }
+        ]
+        """
+        let memories = try decoder.decode([MemoryRecord].self, from: Data(memoryRaw.utf8))
+        XCTAssertEqual(memories.count, 1)
+        XCTAssertEqual(memories[0].id, "mem-1")
+        XCTAssertEqual(memories[0].tags, ["mobile", "bridge"])
+    }
 }

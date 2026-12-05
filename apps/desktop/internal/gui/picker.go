@@ -731,6 +731,14 @@ func (app *App) localizedActionDesc(actionID, fallback string) string {
 		return m.ActionDescOpenEditor()
 	case actionForkSession:
 		return m.ActionDescForkSession()
+	case actionSwitchHarness:
+		return m.ActionDescSwitchHarness()
+	case actionSelectWorktree:
+		return m.ActionDescSelectWorktree()
+	case actionToggleEnvMode:
+		return m.ActionDescToggleEnvMode()
+	case actionMergeBackSession:
+		return m.ActionDescMergeBackSession()
 	case vim.ActionTimelineToggleFold:
 		return m.ActionDescToggleFold()
 	case vim.ActionTimelineScrollDown:

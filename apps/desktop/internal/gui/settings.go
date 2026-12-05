@@ -213,7 +213,7 @@ func renderSettingsRow(c *ui.Context, key, title, desc string, control func()) {
 				}
 			})
 			if control != nil {
-				ui.Row(c).Shrink(0).MaxWidth(340).AlignItems(ui.Center).Gap(6).Wrap().Children(control)
+				ui.Row(c).Shrink(0).MaxWidth(380).AlignItems(ui.Center).Gap(6).Wrap().Children(control)
 			}
 		})
 }
@@ -488,6 +488,18 @@ func (app *App) settingsSearchCatalog() []settingsSearchEntry {
 			Render:   app.renderSettingRowLanguage,
 		},
 		{
+			ID:       "default-harness",
+			Page:     m.SettingsPageGeneral(),
+			Keywords: m.SettingsPageGeneral() + " " + m.SettingsRowDefaultHarness() + " " + m.SettingsRowDefaultHarnessDesc() + " harness agent codex omp opencode agy 引擎 默认",
+			Render:   app.renderSettingRowDefaultHarness,
+		},
+		{
+			ID:       "default-env-mode",
+			Page:     m.SettingsPageGeneral(),
+			Keywords: m.SettingsPageGeneral() + " " + m.SettingsRowDefaultEnvMode() + " " + m.SettingsRowDefaultEnvModeDesc() + " workspace env mode local worktree git 工作区 工作树 本地",
+			Render:   app.renderSettingRowDefaultEnvMode,
+		},
+		{
 			ID:       "editor",
 			Page:     m.SettingsPageGeneral(),
 			Keywords: m.SettingsPageGeneral() + " " + m.SettingsRowEditorPreset() + " " + m.SettingsRowEditorCmd() + " editor nvim cursor code zed hx 编辑器",
@@ -701,6 +713,14 @@ func (app *App) renderSettingsGeneralPage(c *ui.Context, spec ThemeSpec) {
 		})
 	})
 
+	renderSettingsSection(c, "session-defaults", m.SettingsSecSessionDefaults(), m.SettingsSecSessionDefaultsHint(), func() {
+		renderSettingsGroup(c, "session-defaults", func() {
+			app.renderSettingRowDefaultHarness(c, spec)
+			renderSettingsRule(c)
+			app.renderSettingRowDefaultEnvMode(c, spec)
+		})
+	})
+
 	renderSettingsSection(c, "external-tools", m.SettingsSecExternalTools(), "", func() {
 		renderSettingsGroup(c, "external-tools", func() {
 			app.renderSettingRowEditorPreset(c, spec)
@@ -759,6 +779,37 @@ func (app *App) renderSettingRowLanguage(c *ui.Context, _ ThemeSpec) {
 			{ID: "zh-CN", Label: m.SettingsLangZh()},
 		}, selected, func(next string) {
 			app.setLanguagePreference(next)
+		})
+	})
+}
+
+func (app *App) renderSettingRowDefaultHarness(c *ui.Context, _ ThemeSpec) {
+	m := app.msgs()
+	selected := strings.TrimSpace(app.defaultHarness)
+	opts := []segmentedOption{
+		{ID: "", Label: m.SettingsHarnessAuto()},
+		{ID: string(protocol.HarnessCodex), Label: string(protocol.HarnessCodex)},
+		{ID: string(protocol.HarnessOMP), Label: string(protocol.HarnessOMP)},
+		{ID: string(protocol.HarnessOpenCode), Label: string(protocol.HarnessOpenCode)},
+		{ID: string(protocol.HarnessAntigravity), Label: string(protocol.HarnessAntigravity)},
+	}
+	renderSettingsRow(c, "default-harness", m.SettingsRowDefaultHarness(), m.SettingsRowDefaultHarnessDesc(), func() {
+		renderSegmentedControl(c, "default-harness", opts, selected, func(next string) {
+			app.setDefaultHarnessPreference(next)
+		})
+	})
+}
+
+func (app *App) renderSettingRowDefaultEnvMode(c *ui.Context, _ ThemeSpec) {
+	m := app.msgs()
+	selected := normalizeEnvMode(app.envMode)
+	opts := []segmentedOption{
+		{ID: "local", Label: m.EnvModeLocal()},
+		{ID: "worktree", Label: m.EnvModeWorktree()},
+	}
+	renderSettingsRow(c, "default-env-mode", m.SettingsRowDefaultEnvMode(), m.SettingsRowDefaultEnvModeDesc(), func() {
+		renderSegmentedControl(c, "default-env-mode", opts, selected, func(next string) {
+			app.setDefaultEnvModePreference(next)
 		})
 	})
 }

@@ -26,10 +26,12 @@ type ApprovalGate interface {
 	RequestApproval(ctx context.Context, req protocol.ApprovalRequest) (protocol.ApprovalResolution, error)
 }
 
-// SessionConfig configures a newly spawned or resumed harness session.
+// SessionConfig configures a newly spawned, resumed, or natively forked harness session.
+// ResumeToken and ForkSourceToken are mutually exclusive.
 type SessionConfig struct {
 	SessionID       string
 	ResumeToken     string
+	ForkSourceToken string
 	WorktreePath    string
 	Model           string
 	AccessMode      protocol.AccessMode
@@ -37,6 +39,35 @@ type SessionConfig struct {
 	BinaryOverride  string
 	Sink            EventSink
 	Approvals       ApprovalGate
+}
+
+// ValidateTokens enforces that ResumeToken and ForkSourceToken are never set simultaneously.
+func (c SessionConfig) ValidateTokens() error {
+	if strings.TrimSpace(c.ResumeToken) != "" && strings.TrimSpace(c.ForkSourceToken) != "" {
+		return protocol.NewRPCError(
+			protocol.CodeInvalidParams,
+			protocol.ErrInvalidParams,
+			"resume_token and fork_source_token are mutually exclusive",
+			nil,
+		)
+	}
+	return nil
+}
+
+// ValidateForkConfig validates that ForkSourceToken is non-empty and ResumeToken is empty.
+func (c SessionConfig) ValidateForkConfig() error {
+	if err := c.ValidateTokens(); err != nil {
+		return err
+	}
+	if strings.TrimSpace(c.ForkSourceToken) == "" {
+		return protocol.NewRPCError(
+			protocol.CodeInvalidParams,
+			protocol.ErrInvalidParams,
+			"fork_source_token is required",
+			nil,
+		)
+	}
+	return nil
 }
 
 // TurnRequest describes a user prompt turn submitted to a running SessionHandle.
@@ -71,6 +102,23 @@ type SessionHandle interface {
 // that negotiate a persistent upstream thread/session identifier during StartSession.
 type ResumeTokenProvider interface {
 	ResumeToken() string
+}
+
+// SessionForker is an optional extension implemented by live SessionHandles
+// that support natively forking their upstream thread/session into targetCwd
+// and returning a new, distinct upstream resume token without mutating the
+// parent handle's active session binding.
+type SessionForker interface {
+	ForkSession(ctx context.Context, targetCwd string) (string, error)
+}
+
+// SessionForkStarter is an optional extension implemented by Drivers that
+// support atomic handshake-level session forking from SessionConfig.ForkSourceToken
+// into a brand-new independent child SessionHandle. This works for both live and
+// offline parent sessions without disturbing the parent subprocess or requiring
+// upstream Resume support.
+type SessionForkStarter interface {
+	StartForkedSession(ctx context.Context, cfg SessionConfig) (SessionHandle, error)
 }
 
 // Driver probes availability and spawns isolated SessionHandles for a HarnessKind.

@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/xinghe98/skein/internal/store"
 	"github.com/xinghe98/skein/internal/transport"
 	"github.com/xinghe98/skein/internal/worktree"
 	"github.com/xinghe98/skein/pkg/protocol"
@@ -110,12 +111,8 @@ type SessionArchiveParams struct {
 	Archived  *bool  `json:"archived,omitempty"`
 }
 
-// SessionForkParams forks an existing session into a new child thread.
-type SessionForkParams struct {
-	SessionID  string `json:"session_id"`
-	WorktreeID string `json:"worktree_id,omitempty"`
-	Title      string `json:"title,omitempty"`
-}
+// SessionForkParams aliases protocol.ForkSessionParams for backwards compatibility.
+type SessionForkParams = protocol.ForkSessionParams
 
 // SessionSetModelParams switches the model on a session.
 type SessionSetModelParams struct {
@@ -649,7 +646,7 @@ func (s *Server) routeMethod(ctx context.Context, conn *rpcConn, method string, 
 		if err := decodeParams(rawParams, &params, true); err != nil {
 			return nil, err
 		}
-		return s.orch.ForkSession(ctx, params.SessionID, params.WorktreeID, params.Title)
+		return s.orch.ForkSessionWithOptions(ctx, params)
 
 	case protocol.MethodSessionHandoff:
 		var params protocol.SessionHandoffParams
@@ -671,6 +668,55 @@ func (s *Server) routeMethod(ctx context.Context, conn *rpcConn, method string, 
 			return nil, err
 		}
 		return s.orch.SetAccessMode(ctx, params.SessionID, params.AccessMode)
+
+	case protocol.MethodSessionSetHarness:
+		var params protocol.SetSessionHarnessParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		return s.orch.SetHarness(ctx, params)
+
+	case protocol.MethodSessionMoveWorktree:
+		var params protocol.MoveSessionWorktreeParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		return s.orch.MoveWorktree(ctx, params)
+
+	case protocol.MethodSessionMergeBack:
+		var params protocol.MergeBackSessionParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		return s.orch.MergeBackChildSession(ctx, params)
+
+	case protocol.MethodSessionHandoffPreview:
+		var params protocol.HandoffPreviewParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		return s.orch.PreviewHandoff(ctx, params)
+
+	case protocol.MethodSessionListChildren:
+		var params protocol.ListChildSessionsParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		return s.store.ListChildSessions(ctx, params.ParentSessionID, params.IncludeArchived)
+
+	case protocol.MethodMemoryList:
+		var params protocol.MemoryListParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		return s.handleMemoryList(ctx, params)
+
+	case protocol.MethodMemoryUpsert:
+		var params protocol.MemoryUpsertParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		return s.handleMemoryUpsert(ctx, params)
 
 	case protocol.MethodTurnStart:
 		var params StartTurnRPCParams
@@ -935,7 +981,11 @@ func (s *Server) handleWorktreeCreate(ctx context.Context, params WorktreeCreate
 	}
 	branch := strings.TrimSpace(params.Branch)
 	if branch == "" {
-		return protocol.WorktreeInfo{}, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "branch is required", nil)
+		var genErr error
+		branch, genErr = generateAutoWorktreeBranch()
+		if genErr != nil {
+			return protocol.WorktreeInfo{}, genErr
+		}
 	}
 
 	wtDir := strings.TrimSpace(params.WorktreeDir)
@@ -1129,6 +1179,102 @@ func (s *Server) handlePTYOpen(ctx context.Context, params protocol.PTYOpenParam
 	return protocol.PTYOpenResult{
 		PTYID:  sess.ID(),
 		WSPath: "/ws/pty/" + sess.ID(),
+	}, nil
+}
+
+func (s *Server) handleMemoryList(ctx context.Context, params protocol.MemoryListParams) ([]protocol.MemoryRecord, error) {
+	projectID := strings.TrimSpace(params.ProjectID)
+	if projectID == "" {
+		return nil, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "project_id is required", nil)
+	}
+	scope := strings.TrimSpace(params.Scope)
+	if scope != "" {
+		switch scope {
+		case "project", "session", "preference":
+		default:
+			return nil, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, fmt.Sprintf("invalid memory scope %q", scope), nil)
+		}
+	}
+	entries, err := s.store.ListMemories(ctx, projectID, scope)
+	if err != nil {
+		return nil, err
+	}
+	sessionFilter := strings.TrimSpace(params.SessionID)
+	out := make([]protocol.MemoryRecord, 0, len(entries))
+	for _, entry := range entries {
+		if isInternalMemoryKey(entry.Key) {
+			continue
+		}
+		if sessionFilter != "" && entry.SessionID != sessionFilter {
+			continue
+		}
+		out = append(out, protocol.MemoryRecord{
+			ID:        entry.ID,
+			ProjectID: entry.ProjectID,
+			SessionID: entry.SessionID,
+			Scope:     entry.Scope,
+			Key:       entry.Key,
+			Content:   entry.Content,
+			Tags:      entry.Tags,
+			UpdatedAt: entry.UpdatedAt,
+		})
+	}
+	return out, nil
+}
+
+func (s *Server) handleMemoryUpsert(ctx context.Context, params protocol.MemoryUpsertParams) (protocol.MemoryRecord, error) {
+	projectID := strings.TrimSpace(params.ProjectID)
+	sessionID := strings.TrimSpace(params.SessionID)
+	scope := strings.TrimSpace(params.Scope)
+	key := strings.TrimSpace(params.Key)
+	if projectID == "" || scope == "" || key == "" {
+		return protocol.MemoryRecord{}, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "project_id, scope, and key are required", nil)
+	}
+	if isInternalMemoryKey(key) {
+		return protocol.MemoryRecord{}, protocol.NewRPCError(
+			protocol.CodePolicyViolation,
+			protocol.ErrInvalidParams,
+			fmt.Sprintf("memory key %q is reserved for internal daemon state", key),
+			map[string]any{"key": key},
+		)
+	}
+	now := time.Now().UTC()
+	entry := store.MemoryEntry{
+		ProjectID: projectID,
+		SessionID: sessionID,
+		Scope:     scope,
+		Key:       key,
+		Content:   params.Content,
+		Tags:      params.Tags,
+		UpdatedAt: now,
+	}
+	if err := s.store.UpsertMemory(ctx, entry); err != nil {
+		return protocol.MemoryRecord{}, err
+	}
+	stored, ok, err := s.store.GetMemory(ctx, projectID, sessionID, scope, key)
+	if err != nil {
+		return protocol.MemoryRecord{}, err
+	}
+	if !ok {
+		return protocol.MemoryRecord{
+			ProjectID: projectID,
+			SessionID: sessionID,
+			Scope:     scope,
+			Key:       key,
+			Content:   params.Content,
+			Tags:      params.Tags,
+			UpdatedAt: now,
+		}, nil
+	}
+	return protocol.MemoryRecord{
+		ID:        stored.ID,
+		ProjectID: stored.ProjectID,
+		SessionID: stored.SessionID,
+		Scope:     stored.Scope,
+		Key:       stored.Key,
+		Content:   stored.Content,
+		Tags:      stored.Tags,
+		UpdatedAt: stored.UpdatedAt,
 	}, nil
 }
 

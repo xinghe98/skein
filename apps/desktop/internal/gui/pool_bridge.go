@@ -12,6 +12,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
+	"github.com/xinghe98/skein/apps/desktop/locales"
 	"github.com/xinghe98/skein/internal/client"
 	"github.com/xinghe98/skein/internal/transport/pairmodel"
 	"github.com/xinghe98/skein/internal/vim"
@@ -57,6 +58,22 @@ type pendingHookEvent struct {
 	Meta  map[string]string
 }
 
+// canonicalWorktreeKey normalizes a session or worktree membership within a project
+// so sessions with empty WorktreeID (default main checkout) and sessions explicitly
+// referencing the project's IsMain worktree map to the exact same checkout bucket.
+func canonicalWorktreeKey(projectID, worktreeID string, wts []protocol.WorktreeInfo) string {
+	trimmed := strings.TrimSpace(worktreeID)
+	if trimmed == "" {
+		return "main:" + projectID
+	}
+	for _, wt := range wts {
+		if wt.ID == trimmed && wt.IsMain {
+			return "main:" + projectID
+		}
+	}
+	return "wt:" + trimmed
+}
+
 func extractRPCStringArg(args map[string]any, keys ...string) string {
 	if args == nil {
 		return ""
@@ -94,10 +111,13 @@ func extractRPCIntArg(args map[string]any, keys ...string) int {
 }
 
 func (app *App) localizeRPCError(err error) string {
+	return localizeRPCErrorWith(app.msgs(), err)
+}
+
+func localizeRPCErrorWith(m locales.Messages, err error) string {
 	if err == nil {
 		return ""
 	}
-	m := app.msgs()
 	var rpcErr *protocol.RPCError
 	if errors.As(err, &rpcErr) && rpcErr != nil {
 		switch rpcErr.ErrorCode {
@@ -117,6 +137,14 @@ func (app *App) localizeRPCError(err error) string {
 			return m.ErrCertFingerprintMismatch(exp)
 		case protocol.ErrSessionNotFound:
 			return m.ErrSessionNotFound(extractRPCStringArg(rpcErr.Args, "session_id", "sessionId"))
+		case protocol.ErrSessionBusy:
+			return m.ErrSessionBusy()
+		case protocol.ErrHarnessUnavailable:
+			return m.ErrHarnessUnavailable(extractRPCStringArg(rpcErr.Args, "harness"))
+		case protocol.ErrCapabilityUnsupported:
+			return m.ErrCapabilityUnsupported(extractRPCStringArg(rpcErr.Args, "capability"))
+		case protocol.ErrWorktreeNotFound:
+			return m.ErrWorktreeNotFound(extractRPCStringArg(rpcErr.Args, "worktree_id", "worktreeId"))
 		case protocol.ErrRelayUnreachable:
 			return m.ErrRelayUnreachable(extractRPCStringArg(rpcErr.Args, "relay_url", "relayUrl"))
 		case protocol.ErrRelayRouteNotFound:
@@ -141,10 +169,14 @@ func (app *App) localizeRPCError(err error) string {
 }
 
 func (app *App) enqueueActionError(err error) {
+	app.enqueueActionErrorWith(app.msgs(), err)
+}
+
+func (app *App) enqueueActionErrorWith(m locales.Messages, err error) {
 	if err == nil {
 		return
 	}
-	msg := app.localizeRPCError(err)
+	msg := localizeRPCErrorWith(m, err)
 	if strings.TrimSpace(msg) == "" {
 		return
 	}
@@ -179,6 +211,32 @@ func (app *App) drainPendingAsyncState() {
 	app.pendingBrowseDirPath = ""
 	browseDirErr := app.pendingBrowseDirErr
 	app.pendingBrowseDirErr = nil
+	forkDone := app.pendingForkDone
+	app.pendingForkDone = false
+	forkSucceeded := app.pendingForkSucceeded
+	app.pendingForkSucceeded = false
+	forkErr := app.pendingForkErr
+	app.pendingForkErr = ""
+	harnessDone := app.pendingHarnessDone
+	app.pendingHarnessDone = false
+	harnessSucceeded := app.pendingHarnessSucceeded
+	app.pendingHarnessSucceeded = false
+	harnessErr := app.pendingHarnessErr
+	app.pendingHarnessErr = ""
+	worktreeDone := app.pendingWorktreeDone
+	app.pendingWorktreeDone = false
+	worktreeSucceeded := app.pendingWorktreeSucceeded
+	app.pendingWorktreeSucceeded = false
+	worktreeErr := app.pendingWorktreeErr
+	app.pendingWorktreeErr = ""
+	mergeBackDone := app.pendingMergeBackDone
+	app.pendingMergeBackDone = false
+	mergeBackSucceeded := app.pendingMergeBackSucceeded
+	app.pendingMergeBackSucceeded = false
+	mergeBackErr := app.pendingMergeBackErr
+	app.pendingMergeBackErr = ""
+	toasts := app.pendingToasts
+	app.pendingToasts = nil
 	remoteErr := app.pendingRemoteErr
 	app.pendingRemoteErr = ""
 	handoffDone := app.pendingHandoffDone
@@ -244,17 +302,99 @@ func (app *App) drainPendingAsyncState() {
 			app.submitOpenProject(clean)
 		}
 	}
+	if forkDone {
+		app.forkInFlight = false
+	}
+	if forkSucceeded {
+		app.forkModalErr = ""
+		app.forkBranchDraft = ""
+		app.forkSourceSessionID = ""
+		if app.forkModalOpen {
+			app.forkModalOpen = false
+			app.returnToNormalFocus(vim.CtxChat)
+		}
+	}
+	if forkErr != "" {
+		if app.forkModalOpen {
+			app.forkModalErr = forkErr
+		} else {
+			app.showToastError(forkErr)
+		}
+	}
+	if harnessDone {
+		app.harnessSwitchInFlight = false
+	}
+	if harnessSucceeded {
+		app.harnessSwitcherErr = ""
+		if app.harnessSwitcherOpen {
+			app.harnessSwitcherOpen = false
+			app.returnToNormalFocus(vim.CtxChat)
+		}
+	}
+	if harnessErr != "" {
+		if app.harnessSwitcherOpen {
+			app.harnessSwitcherErr = harnessErr
+		} else {
+			app.showToastError(harnessErr)
+		}
+	}
+	if worktreeDone {
+		app.worktreeMoveInFlight = false
+	}
+	if worktreeSucceeded {
+		app.worktreeSwitcherErr = ""
+		app.worktreeNewBranchDraft = ""
+		if app.worktreeSwitcherOpen {
+			app.worktreeSwitcherOpen = false
+			app.returnToNormalFocus(vim.CtxChat)
+		}
+	}
+	if worktreeErr != "" {
+		if app.worktreeSwitcherOpen {
+			app.worktreeSwitcherErr = worktreeErr
+		} else {
+			app.showToastError(worktreeErr)
+		}
+	}
+	if mergeBackDone {
+		app.mergeBackInFlight = false
+	}
+	if mergeBackSucceeded {
+		app.mergeBackErr = ""
+		app.mergeBackNoteDraft = ""
+		app.mergeBackStartTurn = false
+		app.mergeBackNoteWasFocused = false
+		if app.mergeBackPopoverOpen {
+			app.mergeBackPopoverOpen = false
+			app.returnToNormalFocus(vim.CtxChat)
+		}
+	}
+	if mergeBackErr != "" {
+		if app.mergeBackPopoverOpen {
+			app.mergeBackErr = mergeBackErr
+		} else {
+			app.showToastError(mergeBackErr)
+		}
+	}
 	if remoteErr != "" {
 		app.remoteModalErr = remoteErr
 	}
 	if handoffDone {
-		app.handoffInFlight = false
+		app.forkInFlight = false
 		if handoffErr != "" {
-			app.handoffModalErr = handoffErr
+			if app.forkModalOpen {
+				app.forkModalErr = handoffErr
+			} else {
+				app.showToastError(handoffErr)
+			}
 		} else {
-			app.handoffModalOpen = false
-			app.handoffModalErr = ""
-			app.returnToNormalFocus(vim.CtxChat)
+			app.forkModalErr = ""
+			app.forkBranchDraft = ""
+			app.forkSourceSessionID = ""
+			if app.forkModalOpen {
+				app.forkModalOpen = false
+				app.returnToNormalFocus(vim.CtxChat)
+			}
 		}
 	}
 	for _, pr := range planResults {
@@ -292,6 +432,10 @@ func (app *App) drainPendingAsyncState() {
 				break
 			}
 		}
+	}
+	if len(toasts) > 0 {
+		last := toasts[len(toasts)-1]
+		app.showToast(last.Text, last.IsError)
 	}
 	if len(errs) > 0 {
 		app.showToastError(errs[len(errs)-1])
@@ -457,6 +601,7 @@ func (app *App) syncFromPool() {
 			HostCapsule:   capsule,
 			RootPath:      proj.RootPath,
 			DefaultBranch: proj.DefaultBranch,
+			Worktrees:     append([]protocol.WorktreeInfo(nil), snap.Worktrees[proj.ID]...),
 		}
 		groupsByProj[proj.ID] = pg
 		groups = append(groups, pg)
@@ -473,6 +618,19 @@ func (app *App) syncFromPool() {
 		}
 		return sessionList[i].ID < sessionList[j].ID
 	})
+
+	// Group sessions by canonical checkout bucket (unifying empty WorktreeID and
+	// explicit IsMain worktree IDs per project) so SharedWorktreeCount is accurate
+	// for both main checkouts and isolated worktrees.
+	worktreeBucketCounts := make(map[string]int, len(sessionList))
+	for _, sess := range sessionList {
+		projID := sess.ProjectID
+		if projID == "" {
+			projID = "proj-" + sess.HostID
+		}
+		key := canonicalWorktreeKey(projID, sess.WorktreeID, snap.Worktrees[sess.ProjectID])
+		worktreeBucketCounts[key]++
+	}
 
 	for _, sess := range sessionList {
 		pg := groupsByProj[sess.ProjectID]
@@ -495,6 +653,7 @@ func (app *App) syncFromPool() {
 				HostID:      resolvedHostID,
 				Name:        projID,
 				HostCapsule: capsule,
+				Worktrees:   append([]protocol.WorktreeInfo(nil), snap.Worktrees[projID]...),
 			}
 			groupsByProj[projID] = pg
 			groups = append(groups, pg)
@@ -502,7 +661,12 @@ func (app *App) syncFromPool() {
 
 		wtName := "main"
 		wtPath := ""
-		branchName := "main"
+		branchName := strings.TrimSpace(pg.DefaultBranch)
+		if branchName == "" {
+			branchName = "main"
+		}
+		baseBranch := ""
+		isMainWT := sess.WorktreeID == ""
 		for _, wt := range snap.Worktrees[sess.ProjectID] {
 			if wt.ID == sess.WorktreeID || (sess.WorktreeID == "" && wt.IsMain) {
 				if wt.Name != "" {
@@ -514,9 +678,13 @@ func (app *App) syncFromPool() {
 				if wt.Branch != "" {
 					branchName = wt.Branch
 				}
+				baseBranch = wt.BaseBranch
+				isMainWT = wt.IsMain
 				break
 			}
 		}
+		wtBucket := canonicalWorktreeKey(pg.ID, sess.WorktreeID, snap.Worktrees[sess.ProjectID])
+		sharedCount := max(1, worktreeBucketCounts[wtBucket])
 
 		modelLabel := sess.Model
 		if modelLabel == "" {
@@ -571,30 +739,34 @@ func (app *App) syncFromPool() {
 			}
 		}
 		th := &threadItem{
-			ID:              sess.ID,
-			ProjectID:       pg.ID,
-			ProjectName:     pg.Name,
-			HostID:          pg.HostID,
-			HostCapsule:     pg.HostCapsule,
-			WorktreeID:      sess.WorktreeID,
-			WorktreeName:    wtName,
-			WorktreePath:    wtPath,
-			BranchName:      branchName,
-			Title:           title,
-			Age:             formatRelativeAge(sess.UpdatedAt),
-			Harness:         sess.Harness,
-			ModelLabel:      modelLabel,
-			AccessMode:      sess.AccessMode,
-			Status:          sess.Status,
-			Capabilities:    sess.Capabilities,
-			SourceContext:   srcCtx,
-			QueuedTurns:     queuedTurns,
-			Additions:       sess.Additions,
-			Deletions:       sess.Deletions,
-			RawPatch:        diffPayload.Patch,
-			PendingApproval: pendingAppr,
-			LastError:       lastErr,
-			Messages:        msgs,
+			ID:                  sess.ID,
+			ProjectID:           pg.ID,
+			ProjectName:         pg.Name,
+			HostID:              pg.HostID,
+			HostCapsule:         pg.HostCapsule,
+			ParentSessionID:     sess.ParentSessionID,
+			WorktreeID:          sess.WorktreeID,
+			WorktreeName:        wtName,
+			WorktreePath:        wtPath,
+			BranchName:          branchName,
+			BaseBranch:          baseBranch,
+			IsMainWorktree:      isMainWT,
+			SharedWorktreeCount: sharedCount,
+			Title:               title,
+			Age:                 formatRelativeAge(sess.UpdatedAt),
+			Harness:             sess.Harness,
+			ModelLabel:          modelLabel,
+			AccessMode:          sess.AccessMode,
+			Status:              sess.Status,
+			Capabilities:        sess.Capabilities,
+			SourceContext:       srcCtx,
+			QueuedTurns:         queuedTurns,
+			Additions:           sess.Additions,
+			Deletions:           sess.Deletions,
+			RawPatch:            diffPayload.Patch,
+			PendingApproval:     pendingAppr,
+			LastError:           lastErr,
+			Messages:            msgs,
 		}
 		if th.Additions == 0 && diffPayload.TotalAdditions > 0 {
 			th.Additions = diffPayload.TotalAdditions
@@ -1282,11 +1454,12 @@ func (app *App) runPoolMergeWorktree(th *threadItem, strategy, commitMsg string)
 	if hostID == "" {
 		hostID = app.activeHostID()
 	}
+	m := app.msgs()
 	params := client.MergeWorktreeParams{
 		ProjectID:     th.ProjectID,
 		WorktreeID:    th.WorktreeID,
 		SourceBranch:  th.BranchName,
-		TargetBranch:  "main",
+		TargetBranch:  app.resolveMergeTargetBranch(th),
 		Strategy:      strategy,
 		CommitMessage: commitMsg,
 	}
@@ -1315,7 +1488,7 @@ func (app *App) runPoolMergeWorktree(th *threadItem, strategy, commitMsg string)
 				app.poolMu.Unlock()
 			} else {
 				app.poolMu.Lock()
-				app.pendingMergeResult = &mergeActionOutcome{ErrText: app.localizeRPCError(err)}
+				app.pendingMergeResult = &mergeActionOutcome{ErrText: localizeRPCErrorWith(m, err)}
 				app.poolMu.Unlock()
 			}
 		} else {

@@ -30,10 +30,11 @@
   "headerToggleSidebar": "Toggle sidebar",
   "headerToggleTerminal": "Toggle terminal drawer",
   "headerToggleRightPanel": "Toggle review panel",
-  "commitPopoverTitle": "Linear Merge ({branch} → main)",
+  "commitPopoverTitle": "Linear Merge ({branch} → {target})",
   "@commitPopoverTitle": {
     "placeholders": {
-      "branch": { "type": "String" }
+      "branch": { "type": "String" },
+      "target": { "type": "String" }
     }
   },
   "commitStrategySquash": "Squash & Commit",
@@ -107,7 +108,7 @@
   "composerAccessAsk": "Ask",
   "composerAccessAutoEdit": "Auto-Edit",
   "composerAccessPlan": "Plan",
-  "branchToolbarContext": "{host} · {worktree} · {branch}",
+  "branchToolbarContext": "{host} · ⊞ {worktree} · ⎇ {branch}",
   "@branchToolbarContext": {
     "placeholders": {
       "host": { "type": "String" },
@@ -958,5 +959,188 @@
   },
   "timelineSearchCloseLabel": "Close timeline search",
   "diffHunkPrevLabel": "Previous diff hunk",
-  "diffHunkNextLabel": "Next diff hunk"
+  "diffHunkNextLabel": "Next diff hunk",
+  "actionDescSwitchHarness": "Switch active thread harness",
+  "actionDescSelectWorktree": "Switch or create thread worktree",
+  "actionDescToggleEnvMode": "Toggle Local / Worktree workspace mode",
+  "actionDescMergeBackSession": "Merge forked child summary back to parent",
+  "settingsSecSessionDefaults": "Session Defaults",
+  "settingsSecSessionDefaultsHint": "Applied when creating new threads across projects.",
+  "settingsRowDefaultHarness": "Default Harness",
+  "settingsRowDefaultHarnessDesc": "Choose which coding agent engine new threads start with, or auto-detect from the host.",
+  "settingsHarnessAuto": "Auto",
+  "settingsRowDefaultEnvMode": "Default Workspace Mode",
+  "settingsRowDefaultEnvModeDesc": "Start new threads in the repository checkout (Local) or an isolated Git worktree.",
+  "envModeLocal": "Local",
+  "envModeWorktree": "Worktree",
+  "branchToolbarEnvModeBtn": "New: {mode}",
+  "@branchToolbarEnvModeBtn": {
+    "placeholders": {
+      "mode": { "type": "String" }
+    }
+  },
+  "branchToolbarContextCompact": "{worktree} · {branch}",
+  "@branchToolbarContextCompact": {
+    "placeholders": {
+      "worktree": { "type": "String" },
+      "branch": { "type": "String" }
+    }
+  },
+  "branchToolbarSwitchWorktreeTooltip": "Switch or create a Git worktree for this thread",
+  "branchToolbarEnvModeTooltip": "Toggle default checkout mode for new threads (Local vs Worktree)",
+  "branchToolbarSharedWorktreeWarning": "{count} threads share this worktree",
+  "@branchToolbarSharedWorktreeWarning": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "branchToolbarSharedWorktreeTooltip": "Shared with: {threads}. Click to switch or isolate worktree.",
+  "@branchToolbarSharedWorktreeTooltip": {
+    "placeholders": {
+      "threads": { "type": "String" }
+    }
+  },
+  "sidebarForkBadge": "fork",
+  "composerSwitchHarnessTooltip": "Switch harness in-place via portable context handoff",
+  "composerMergeBack": "Merge Summary",
+  "composerMergeBackTooltip": "Compile delta summary from this forked child and inject back into parent thread",
+  "mergeBackPopoverTitle": "Merge Summary to Parent",
+  "mergeBackTargetLabel": "Target parent: {parent}",
+  "@mergeBackTargetLabel": {
+    "placeholders": {
+      "parent": { "type": "String" }
+    }
+  },
+  "mergeBackNoteLabel": "Handoff Note (optional)",
+  "mergeBackNotePlaceholder": "Add extra context or next steps for the parent thread…",
+  "mergeBackStartTurnLabel": "Start parent turn immediately",
+  "mergeBackConfirmBtn": "Send Summary",
+  "mergeBackSubmittingBtn": "Merging…",
+  "harnessSwitcherTitle": "Switch Thread Harness",
+  "harnessSwitcherSubtitle": "Switch engines in-place with automatic portable context handoff.",
+  "harnessSwitchingStatus": "Switching harness…",
+  "harnessStatusCurrent": "Current",
+  "harnessStatusAvailable": "Available",
+  "harnessStatusUnavailable": "Unavailable",
+  "harnessHandoffHint": "Portable Handoff",
+  "worktreeSwitcherTitle": "Select Thread Worktree",
+  "worktreeSwitcherSubtitle": "Move this idle thread to another checkout or create a new isolated Git worktree.",
+  "worktreeMovingStatus": "Moving worktree…",
+  "worktreeBadgeMain": "main",
+  "worktreeSharedCount": "{count, plural, one {# thread} other {# threads}}",
+  "@worktreeSharedCount": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "worktreeNewSectionTitle": "+ New Worktree",
+  "worktreeNewBranchPlaceholder": "Branch name (leave blank for auto skein/<hex>)…",
+  "worktreeNewCreateBtn": "Create & Move",
+  "forkModalTitle": "Fork Thread",
+  "forkDefaultTitle": "{title} (fork)",
+  "@forkDefaultTitle": {
+    "placeholders": {
+      "title": { "type": "String" }
+    }
+  },
+  "forkModalSubtitle": "Choose workspace isolation and target harness for the fork of \"{title}\".",
+  "@forkModalSubtitle": {
+    "placeholders": {
+      "title": { "type": "String" }
+    }
+  },
+  "forkTitleLabel": "Fork Title",
+  "forkTitlePlaceholder": "Enter title for forked thread…",
+  "forkDestinationLabel": "Workspace Destination",
+  "forkDestSameCheckout": "Same Checkout",
+  "forkDestSameCheckoutDesc": "Share {worktree} ({branch}) with the parent thread.",
+  "@forkDestSameCheckoutDesc": {
+    "placeholders": {
+      "worktree": { "type": "String" },
+      "branch": { "type": "String" }
+    }
+  },
+  "forkDestSharedCaution": "Tip: New Isolated Worktree is recommended to avoid editing collisions with the parent thread.",
+  "forkDestNewWorktree": "New Isolated Worktree",
+  "forkDestNewWorktreeDesc": "Create a fresh Git worktree branch so parallel edits never clobber the parent checkout.",
+  "forkDestExistingLabel": "Or target an existing worktree",
+  "forkDestExistingSharedCaution": "This worktree already has {count, plural, one {# active thread} other {# active threads}}. Parallel edits may collide.",
+  "@forkDestExistingSharedCaution": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "forkTargetHarnessLabel": "Target Harness",
+  "forkHarnessUnavailableTooltip": "{name} is unavailable on this host.",
+  "@forkHarnessUnavailableTooltip": {
+    "placeholders": {
+      "name": { "type": "String" }
+    }
+  },
+  "forkHarnessNoNativeForkTooltip": "{name} does not support native same-harness fork. Pick another available harness for portable handoff.",
+  "@forkHarnessNoNativeForkTooltip": {
+    "placeholders": {
+      "name": { "type": "String" }
+    }
+  },
+  "forkBadgeNative": "Native Fork",
+  "forkBadgePortableHandoff": "Portable Handoff",
+  "forkSubmitBtn": "Create Fork",
+  "forkSubmittingBtn": "Forking…",
+  "toastHarnessSwitched": "Switched harness to {harness} via portable handoff.",
+  "@toastHarnessSwitched": {
+    "placeholders": {
+      "harness": { "type": "String" }
+    }
+  },
+  "toastWorktreeMoved": "Moved thread to worktree ({branch}).",
+  "@toastWorktreeMoved": {
+    "placeholders": {
+      "branch": { "type": "String" }
+    }
+  },
+  "toastEnvModeChanged": "Default mode for new threads set to {mode}.",
+  "@toastEnvModeChanged": {
+    "placeholders": {
+      "mode": { "type": "String" }
+    }
+  },
+  "toastMergeBackSucceeded": "Merged child progress back into \"{parent}\".",
+  "@toastMergeBackSucceeded": {
+    "placeholders": {
+      "parent": { "type": "String" }
+    }
+  },
+  "toastForkSucceeded": "Forked thread \"{title}\".",
+  "@toastForkSucceeded": {
+    "placeholders": {
+      "title": { "type": "String" }
+    }
+  },
+  "mergeBackOfflineSummary": "Merged progress summary back from forked child `{child}` ({branch}).",
+  "@mergeBackOfflineSummary": {
+    "placeholders": {
+      "child": { "type": "String" },
+      "branch": { "type": "String" }
+    }
+  },
+  "errSessionBusy": "Session is currently running a turn. Wait or stop the turn before switching.",
+  "errHarnessUnavailable": "Harness {harness} is unavailable on this host.",
+  "@errHarnessUnavailable": {
+    "placeholders": {
+      "harness": { "type": "String" }
+    }
+  },
+  "errCapabilityUnsupported": "Operation unsupported by current harness ({capability}).",
+  "@errCapabilityUnsupported": {
+    "placeholders": {
+      "capability": { "type": "String" }
+    }
+  },
+  "errWorktreeNotFound": "Worktree {worktreeId} was not found.",
+  "@errWorktreeNotFound": {
+    "placeholders": {
+      "worktreeId": { "type": "String" }
+    }
+  }
 }

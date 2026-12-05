@@ -23,11 +23,9 @@ const (
 	stderrCrashTailBytes  = 4096
 )
 
-// SessionForker is an optional capability interface exposed by SessionHandles
-// that support native upstream thread forking (`thread/fork`).
-type SessionForker interface {
-	ForkSession(ctx context.Context, targetCwd string) (string, error)
-}
+// SessionForker aliases adapter.SessionForker for backwards compatibility with callers
+// checking native upstream thread forking (`thread/fork`).
+type SessionForker = adapter.SessionForker
 
 type pendingCall struct {
 	ch        chan codexEnvelope
@@ -119,7 +117,7 @@ type Session struct {
 var (
 	_ adapter.SessionHandle       = (*Session)(nil)
 	_ adapter.ResumeTokenProvider = (*Session)(nil)
-	_ SessionForker               = (*Session)(nil)
+	_ adapter.SessionForker       = (*Session)(nil)
 )
 
 func newSession(
@@ -176,7 +174,18 @@ func (s *Session) ResumeToken() string {
 	return s.threadID
 }
 
-func (s *Session) handshake(ctx context.Context, resumeToken string) error {
+func (s *Session) handshake(ctx context.Context, resumeToken, forkSourceToken string) error {
+	trimmedResume := strings.TrimSpace(resumeToken)
+	trimmedFork := strings.TrimSpace(forkSourceToken)
+	if trimmedResume != "" && trimmedFork != "" {
+		return protocol.NewRPCError(
+			protocol.CodeInvalidParams,
+			protocol.ErrInvalidParams,
+			"resume_token and fork_source_token are mutually exclusive",
+			nil,
+		)
+	}
+
 	initParams := initializeParams{
 		ClientInfo: clientInfo{
 			Name:    "skein",
@@ -204,22 +213,31 @@ func (s *Session) handshake(ctx context.Context, resumeToken string) error {
 
 	var rawThreadResp json.RawMessage
 	var err error
-	trimmedResume := strings.TrimSpace(resumeToken)
-	if trimmedResume == "" {
-		rawThreadResp, err = s.callRPCWithHook(ctx, "thread/start", threadStartParams{
+	switch {
+	case trimmedFork != "":
+		rawThreadResp, err = s.callRPCWithHook(ctx, "thread/fork", threadForkParams{
+			ThreadID:          trimmedFork,
 			Cwd:               cwd,
 			Model:             model,
 			ApprovalPolicy:    approvalPolicy,
 			Sandbox:           sandbox,
 			ApprovalsReviewer: "user",
 		}, nil)
-	} else {
+	case trimmedResume != "":
 		rawThreadResp, err = s.callRPCWithHook(ctx, "thread/resume", threadResumeParams{
 			ThreadID:       trimmedResume,
 			Cwd:            cwd,
 			Model:          model,
 			ApprovalPolicy: approvalPolicy,
 			Sandbox:        sandbox,
+		}, nil)
+	default:
+		rawThreadResp, err = s.callRPCWithHook(ctx, "thread/start", threadStartParams{
+			Cwd:               cwd,
+			Model:             model,
+			ApprovalPolicy:    approvalPolicy,
+			Sandbox:           sandbox,
+			ApprovalsReviewer: "user",
 		}, nil)
 	}
 	if err != nil {
@@ -228,15 +246,26 @@ func (s *Session) handshake(ctx context.Context, resumeToken string) error {
 
 	var threadRes threadResponseResult
 	if len(rawThreadResp) > 0 {
-		_ = json.Unmarshal(rawThreadResp, &threadRes)
+		if uErr := json.Unmarshal(rawThreadResp, &threadRes); uErr != nil && trimmedFork != "" {
+			return s.wrapProtocolError(protocol.CodeInternalError, protocol.ErrInternal, "codex thread/fork returned invalid response payload")
+		}
 	}
 
 	threadID := strings.TrimSpace(threadRes.Thread.ID)
-	if threadID == "" {
-		threadID = trimmedResume
-	}
-	if threadID == "" {
-		return s.wrapProtocolError(protocol.CodeInternalError, protocol.ErrInternal, "codex thread handshake returned empty thread.id")
+	if trimmedFork != "" {
+		if threadID == "" {
+			return s.wrapProtocolError(protocol.CodeInternalError, protocol.ErrInternal, "codex thread/fork returned empty thread.id")
+		}
+		if threadID == trimmedFork {
+			return s.wrapProtocolError(protocol.CodeInternalError, protocol.ErrInternal, "codex thread/fork returned parent thread.id instead of a distinct thread.id")
+		}
+	} else {
+		if threadID == "" {
+			threadID = trimmedResume
+		}
+		if threadID == "" {
+			return s.wrapProtocolError(protocol.CodeInternalError, protocol.ErrInternal, "codex thread handshake returned empty thread.id")
+		}
 	}
 
 	s.mu.Lock()
@@ -254,9 +283,28 @@ func (s *Session) handshake(ctx context.Context, resumeToken string) error {
 }
 
 // ForkSession forks the current Codex thread into targetCwd via `thread/fork`,
-// returning the newly created Codex `thread.id`.
+// returning the newly created distinct Codex `thread.id` without mutating this session.
 func (s *Session) ForkSession(ctx context.Context, targetCwd string) (string, error) {
+	if s.closing.Load() {
+		return "", protocol.NewRPCError(
+			protocol.CodeInternalError,
+			protocol.ErrInternal,
+			"codex session is closing",
+			map[string]any{"session_id": s.sessionID},
+		)
+	}
+
 	s.mu.Lock()
+	if s.activeSkeinTurnID != "" || s.activeCodexTurnID != "" || s.pendingTurnStart != nil {
+		sessionID := s.sessionID
+		s.mu.Unlock()
+		return "", protocol.NewRPCError(
+			protocol.CodeConflict,
+			protocol.ErrSessionBusy,
+			"cannot fork codex session while a turn is active",
+			map[string]any{"session_id": sessionID},
+		)
+	}
 	threadID := s.threadID
 	cwd := strings.TrimSpace(targetCwd)
 	if cwd == "" {
@@ -282,10 +330,17 @@ func (s *Session) ForkSession(ctx context.Context, targetCwd string) (string, er
 	}
 
 	var res threadResponseResult
-	if err := json.Unmarshal(rawResp, &res); err != nil || strings.TrimSpace(res.Thread.ID) == "" {
-		return "", s.wrapProtocolError(protocol.CodeInternalError, protocol.ErrInternal, "codex thread/fork returned invalid thread.id")
+	if err := json.Unmarshal(rawResp, &res); err != nil {
+		return "", s.wrapProtocolError(protocol.CodeInternalError, protocol.ErrInternal, "codex thread/fork returned invalid response payload")
 	}
-	return strings.TrimSpace(res.Thread.ID), nil
+	forkedID := strings.TrimSpace(res.Thread.ID)
+	if forkedID == "" {
+		return "", s.wrapProtocolError(protocol.CodeInternalError, protocol.ErrInternal, "codex thread/fork returned empty thread.id")
+	}
+	if forkedID == threadID {
+		return "", s.wrapProtocolError(protocol.CodeInternalError, protocol.ErrInternal, "codex thread/fork returned parent thread.id instead of a distinct thread.id")
+	}
+	return forkedID, nil
 }
 
 // StartTurn begins a new user prompt turn (`turn/start`), mapping ContextAttachments
@@ -600,9 +655,15 @@ func (s *Session) callRPCWithHook(
 			if tail := s.proc.StderrTail(stderrCrashTailBytes); tail != "" {
 				args["stderr_tail"] = tail
 			}
+			code := protocol.CodeInternalError
+			errCode := protocol.ErrInternal
+			if env.Error.Code == protocol.CodeMethodNotFound {
+				code = protocol.CodeCapabilityUnsupported
+				errCode = protocol.ErrCapabilityUnsupported
+			}
 			return nil, protocol.NewRPCError(
-				protocol.CodeInternalError,
-				protocol.ErrInternal,
+				code,
+				errCode,
 				fmt.Sprintf("codex %s failed: %s", method, env.Error.Message),
 				args,
 			)

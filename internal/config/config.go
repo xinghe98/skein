@@ -40,18 +40,20 @@ type Diagnostic struct {
 
 // AppConfig mirrors ~/.skein/config.toml.
 type AppConfig struct {
-	Language      string                   `toml:"language" json:"language"`
-	Theme         string                   `toml:"theme" json:"theme"`
-	Preset        string                   `toml:"preset" json:"preset"`
-	MatchMode     string                   `toml:"match_mode" json:"match_mode"`
-	SubmitFocus   string                   `toml:"submit_focus" json:"submit_focus"`
-	IMEMode       string                   `toml:"ime_mode" json:"ime_mode"`
-	Editor        string                   `toml:"editor" json:"editor"`
-	Layout        LayoutConfig             `toml:"layout" json:"layout"`
-	Daemon        DaemonConfig             `toml:"daemon" json:"daemon"`
-	Notifications NotificationsConfig      `toml:"notifications" json:"notifications"`
-	Approval      ApprovalConfig           `toml:"approval" json:"approval"`
-	Harnesses     map[string]HarnessConfig `toml:"harnesses" json:"harnesses,omitempty"`
+	Language       string                   `toml:"language" json:"language"`
+	Theme          string                   `toml:"theme" json:"theme"`
+	Preset         string                   `toml:"preset" json:"preset"`
+	MatchMode      string                   `toml:"match_mode" json:"match_mode"`
+	SubmitFocus    string                   `toml:"submit_focus" json:"submit_focus"`
+	IMEMode        string                   `toml:"ime_mode" json:"ime_mode"`
+	Editor         string                   `toml:"editor" json:"editor"`
+	DefaultHarness string                   `toml:"default_harness" json:"default_harness,omitempty"`
+	DefaultEnvMode string                   `toml:"default_env_mode" json:"default_env_mode,omitempty"`
+	Layout         LayoutConfig             `toml:"layout" json:"layout"`
+	Daemon         DaemonConfig             `toml:"daemon" json:"daemon"`
+	Notifications  NotificationsConfig      `toml:"notifications" json:"notifications"`
+	Approval       ApprovalConfig           `toml:"approval" json:"approval"`
+	Harnesses      map[string]HarnessConfig `toml:"harnesses" json:"harnesses,omitempty"`
 }
 
 // LayoutConfig configures panel dimensions, view defaults, and chrome visibility.
@@ -98,13 +100,15 @@ type HarnessConfig struct {
 // is absent or omits optional fields.
 func DefaultConfig() AppConfig {
 	return AppConfig{
-		Language:    "auto",
-		Theme:       "T3 Dark",
-		Preset:      "qwerty-hjkl",
-		MatchMode:   "logical",
-		SubmitFocus: "timeline",
-		IMEMode:     "remember",
-		Editor:      "nvim",
+		Language:       "auto",
+		Theme:          "T3 Dark",
+		Preset:         "qwerty-hjkl",
+		MatchMode:      "logical",
+		SubmitFocus:    "timeline",
+		IMEMode:        "remember",
+		Editor:         "nvim",
+		DefaultHarness: "",
+		DefaultEnvMode: "local",
 		Layout: LayoutConfig{
 			SidebarWidth:    248.0,
 			RightPanelWidth: 440.0,
@@ -549,6 +553,32 @@ func validateAppConfig(file, raw string, cfg AppConfig) []Diagnostic {
 			Column:  col,
 			Code:    DiagCodeInvalidEnum,
 			Message: fmt.Sprintf("invalid ime_mode %q (allowed: remember, off_on_normal, always_off)", cfg.IMEMode),
+		})
+	}
+
+	switch strings.TrimSpace(cfg.DefaultHarness) {
+	case "", string(protocol.HarnessCodex), string(protocol.HarnessOMP), string(protocol.HarnessOpenCode), string(protocol.HarnessAntigravity):
+	default:
+		line, col := findKeyLineCol(raw, "", "default_harness")
+		diags = append(diags, Diagnostic{
+			File:    file,
+			Line:    line,
+			Column:  col,
+			Code:    DiagCodeInvalidEnum,
+			Message: fmt.Sprintf("invalid default_harness %q (allowed: empty, codex, omp, opencode, agy)", cfg.DefaultHarness),
+		})
+	}
+
+	switch strings.TrimSpace(cfg.DefaultEnvMode) {
+	case "", "local", "worktree":
+	default:
+		line, col := findKeyLineCol(raw, "", "default_env_mode")
+		diags = append(diags, Diagnostic{
+			File:    file,
+			Line:    line,
+			Column:  col,
+			Code:    DiagCodeInvalidEnum,
+			Message: fmt.Sprintf("invalid default_env_mode %q (allowed: local, worktree)", cfg.DefaultEnvMode),
 		})
 	}
 

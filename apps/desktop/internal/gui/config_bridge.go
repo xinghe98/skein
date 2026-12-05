@@ -14,6 +14,7 @@ import (
 	"github.com/xinghe98/skein/internal/config"
 	"github.com/xinghe98/skein/internal/plugin"
 	"github.com/xinghe98/skein/internal/vim"
+	"github.com/xinghe98/skein/pkg/protocol"
 )
 
 // DiagnosticItem unifies configuration diagnostics emitted by internal/config,
@@ -319,6 +320,15 @@ func (app *App) applyAppConfig(cfg config.AppConfig) {
 		app.editorCmd = strings.TrimSpace(cfg.Editor)
 		app.editorCmdDraft = app.editorCmd
 	}
+
+	dh := strings.TrimSpace(cfg.DefaultHarness)
+	if dh == "" || isStructuredHarness(protocol.HarnessKind(dh)) {
+		app.defaultHarness = dh
+	}
+
+	em := normalizeEnvMode(cfg.DefaultEnvMode)
+	app.defaultEnvMode = em
+	app.envMode = em
 }
 
 func (app *App) setThemeCatalog(list []ThemeSpec) {
@@ -811,6 +821,29 @@ func (app *App) setEditorPreference(cmd string) {
 	app.editorCmdDraft = trimmed
 	app.persistConfigUpdates([]configFieldUpdate{
 		{Section: "", Key: "editor", Value: strconv.Quote(trimmed)},
+	})
+}
+
+func (app *App) setDefaultHarnessPreference(harness string) {
+	trimmed := strings.TrimSpace(harness)
+	if trimmed != "" && !isStructuredHarness(protocol.HarnessKind(trimmed)) {
+		return
+	}
+	app.defaultHarness = trimmed
+	app.preferredHarness = protocol.HarnessKind(trimmed)
+	app.persistConfigUpdates([]configFieldUpdate{
+		{Section: "", Key: "default_harness", Value: strconv.Quote(trimmed)},
+	})
+}
+
+func (app *App) setDefaultEnvModePreference(mode string) {
+	if mode != "local" && mode != "worktree" {
+		return
+	}
+	app.defaultEnvMode = mode
+	app.envMode = mode
+	app.persistConfigUpdates([]configFieldUpdate{
+		{Section: "", Key: "default_env_mode", Value: strconv.Quote(mode)},
 	})
 }
 

@@ -449,7 +449,7 @@ func (app *App) cancelWhichKeyTimer() {
 }
 
 func (app *App) renderWhichKeyOverlay(c *ui.Context, spec ThemeSpec) {
-	if app.pickerOpen || app.remoteModalOpen || app.projectModalOpen || app.handoffModalOpen || app.settingsOpen || app.securityAlert != nil || app.commandOpen || app.isFlashActive() {
+	if app.pickerOpen || app.remoteModalOpen || app.projectModalOpen || app.forkModalOpen || app.harnessSwitcherOpen || app.worktreeSwitcherOpen || app.settingsOpen || app.securityAlert != nil || app.commandOpen || app.isFlashActive() {
 		return
 	}
 	pending := app.vim.PendingSeq()
@@ -705,6 +705,10 @@ func (app *App) executeCommandLine(raw string) {
 	case "reload":
 		app.ReloadConfigs()
 		app.closeCommandBar()
+		return
+	case "fork":
+		app.closeCommandBar()
+		app.openForkModal()
 		return
 	case "handoff":
 		app.closeCommandBar()

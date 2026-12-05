@@ -80,7 +80,10 @@ type Driver struct {
 	testTransportFactory func(ctx context.Context, cfg adapter.SessionConfig, args []string) (sessionTransport, error)
 }
 
-var _ adapter.Driver = (*Driver)(nil)
+var (
+	_ adapter.Driver             = (*Driver)(nil)
+	_ adapter.SessionForkStarter = (*Driver)(nil)
+)
 
 // NewOpenCodeDriver constructs an ACP adapter.Driver for OpenCode (`opencode acp`).
 func NewOpenCodeDriver(binaryOverride string) adapter.Driver {
@@ -199,9 +202,12 @@ func (d *Driver) runVersionProbe(ctx context.Context, binPath string) (string, b
 }
 
 // StartSession spawns an isolated ACP subprocess (or test transport), executes the
-// ACP v1 handshake + session setup/resumption, and returns a live SessionHandle.
+// ACP v1 handshake + session setup/resumption/forking, and returns a live SessionHandle.
 func (d *Driver) StartSession(ctx context.Context, cfg adapter.SessionConfig) (adapter.SessionHandle, error) {
 	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := cfg.ValidateTokens(); err != nil {
 		return nil, err
 	}
 
@@ -244,6 +250,19 @@ func (d *Driver) StartSession(ctx context.Context, cfg adapter.SessionConfig) (a
 		return nil, err
 	}
 	return handle, nil
+}
+
+// StartForkedSession implements adapter.SessionForkStarter by validating
+// cfg.ForkSourceToken and delegating to StartSession so all transport setup and
+// Antigravity compliance gates execute identically.
+func (d *Driver) StartForkedSession(ctx context.Context, cfg adapter.SessionConfig) (adapter.SessionHandle, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := cfg.ValidateForkConfig(); err != nil {
+		return nil, err
+	}
+	return d.StartSession(ctx, cfg)
 }
 
 func (d *Driver) buildSessionArgs(cwd string) ([]string, error) {

@@ -476,13 +476,156 @@ func (app *App) renderProjectGroup(c *ui.Context, spec ThemeSpec, projIdx int, p
 			return
 		}
 
-		// Threads inside Project
+		// Threads inside Project (ordered parent-before-child by rebuildFlatThreads;
+		// ↳ child indentation is strictly limited to Projects view).
+		defaultBr := strings.TrimSpace(pg.DefaultBranch)
+		if defaultBr == "" {
+			defaultBr = "main"
+		}
+		visibleThreads := make([]*threadItem, 0, len(pg.Threads))
 		for _, th := range pg.Threads {
-			th := th
-			if app.indexOfThread(th.ID) < 0 {
-				continue
+			if app.indexOfThread(th.ID) >= 0 {
+				visibleThreads = append(visibleThreads, th)
 			}
-			app.renderSidebarThreadRow(c, spec, th, active)
+		}
+		seenVisible := make(map[string]bool, len(visibleThreads))
+		narrowSidebar := app.sidebarWidth > 0 && app.sidebarWidth < 236
+		for _, th := range visibleThreads {
+			th := th
+			isSelected := active != nil && active.ID == th.ID
+			showIndent := th.ParentSessionID != "" && seenVisible[th.ParentSessionID]
+			isOrphanChild := th.ParentSessionID != "" && !showIndent
+			seenVisible[th.ID] = true
+
+			leftPad := float32(8)
+			if showIndent {
+				depth := threadLineageDepth(pg, th)
+				leftPad = float32(8 + min(max(depth, 1), 2)*8)
+			}
+			moveDiffToSecondLine := (th.Additions > 0 || th.Deletions > 0) && (narrowSidebar || showIndent)
+
+			row := ui.Column(c.Key("thread-" + th.ID)).
+				Role(ui.RoleButton).
+				Label(th.Title).
+				Focusable().
+				TabStop(false).
+				FillWidth().
+				Padding(5, 8, 5, leftPad).
+				Gap(3).
+				Radius(NestedRadius(RadiusCard, Space2)).
+				Cursor(ui.CursorPointer)
+
+			if isSelected {
+				sidebarFocused := app.vim.Mode() == vim.ModeNormal && app.vim.Context() == vim.CtxSidebar
+				if sidebarFocused {
+					row.Background(t.SurfaceHover).Border(1, t.Accent)
+				} else {
+					row.Background(t.SurfaceHover).Border(1, spec.Tokens.HairlineBorder)
+				}
+			} else if row.Hovered() {
+				row.Background(spec.Tokens.TrayBg)
+			}
+			if row.Clicked() {
+				app.returnToNormalFocus(vim.CtxSidebar)
+				app.selectedProjIdx = projIdx
+				app.selectActiveThread(th)
+			}
+
+			row.Children(func() {
+				ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+					if showIndent {
+						ui.Box(c).Width(12).Shrink(0).AlignItems(ui.Center).Children(func() {
+							ui.Text(c, "↳").FontSize(11).TextColor(t.TextMuted)
+						})
+					}
+					dot, dotColor := threadStatusGlyph(spec, th)
+					ui.Text(c, dot).FontSize(12).Bold().Shrink(0).TextColor(dotColor)
+					if app.isFlashActive() && app.vim.FlashQuery() != "" {
+						ui.Box(c).Grow(1).MinWidth(0).Children(func() {
+							app.renderFlashTextLine(c, spec, "thread:"+th.ID, th.Title, 13, t.Text, false)
+						})
+					} else {
+						ui.Text(c, th.Title).
+							FontSize(13).
+							SingleLine().
+							TruncateMiddle().
+							MinWidth(0).
+							Grow(1)
+					}
+					if !moveDiffToSecondLine {
+						if th.Additions > 0 {
+							ui.Text(c, fmt.Sprintf("+%d", th.Additions)).
+								FontSize(11).
+								Shrink(0).
+								TextColor(spec.BadgeAddition)
+						}
+						if th.Deletions > 0 {
+							ui.Text(c, fmt.Sprintf("-%d", th.Deletions)).
+								FontSize(11).
+								Shrink(0).
+								TextColor(spec.BadgeDeletion)
+						}
+					}
+					ui.Text(c, th.Age).FontSize(11).Shrink(0).TextColor(t.TextMuted)
+				})
+
+				branch := th.SourceBranch()
+				showBranch := branch != "" && !th.IsMainWorktree && branch != defaultBr
+				if th.Harness != "" || showBranch || isOrphanChild || moveDiffToSecondLine {
+					metaLeftPad := float32(16)
+					if showIndent {
+						metaLeftPad = 34
+					}
+					ui.Row(c).FillWidth().Padding(0, 0, 0, metaLeftPad).Gap(5).AlignItems(ui.Center).Children(func() {
+						if isOrphanChild {
+							ui.Text(c, m.SidebarForkBadge()).
+								FontSize(10).
+								SingleLine().
+								Shrink(0).
+								TextColor(t.Accent).
+								Background(t.Accent.Alpha(0.14)).
+								Padding(1, 5).
+								Radius(4)
+						}
+						if th.Harness != "" {
+							ui.Text(c, string(th.Harness)).
+								FontSize(10).
+								SingleLine().
+								Shrink(0).
+								TextColor(t.TextMuted).
+								Background(t.Surface).
+								Padding(1, 5).
+								Radius(4)
+						}
+						if showBranch {
+							ui.Text(c, "⎇ "+branch).
+								FontSize(10).
+								SingleLine().
+								TruncateMiddle().
+								MinWidth(0).
+								TextColor(t.Accent).
+								Grow(1)
+						}
+						if moveDiffToSecondLine {
+							if !showBranch {
+								ui.Spacer(c)
+							}
+							if th.Additions > 0 {
+								ui.Text(c, fmt.Sprintf("+%d", th.Additions)).
+									FontSize(11).
+									Shrink(0).
+									TextColor(spec.BadgeAddition)
+							}
+							if th.Deletions > 0 {
+								ui.Text(c, fmt.Sprintf("-%d", th.Deletions)).
+									FontSize(11).
+									Shrink(0).
+									TextColor(spec.BadgeDeletion)
+							}
+						}
+					})
+				}
+			})
 		}
 	})
 }
@@ -525,7 +668,7 @@ func (app *App) renderSidebarThreadRow(c *ui.Context, spec ThemeSpec, th *thread
 	}
 
 	row.Children(func() {
-		// Top line: Status Glyph + Project Monogram Badge + Title + Diff Stats + Age
+		// Top line: Status Glyph + Project Monogram Badge + Fork Badge (Attention view) + Title + Diff Stats + Age
 		ui.Row(c).FillWidth().Gap(SpaceTight).AlignItems(ui.Center).Children(func() {
 			dot, dotColor := threadStatusGlyph(spec, th)
 			ui.Text(c, dot).FontSize(12).Bold().TextColor(dotColor)
@@ -539,6 +682,17 @@ func (app *App) renderSidebarThreadRow(c *ui.Context, spec ThemeSpec, th *thread
 				Border(1, spec.Tokens.HairlineBorder).
 				Padding(1, 4).
 				Radius(NestedRadius(RadiusMD, SpaceHair))
+
+			if th.ParentSessionID != "" {
+				ui.Text(c, app.msgs().SidebarForkBadge()).
+					FontSize(10).
+					SingleLine().
+					Shrink(0).
+					TextColor(t.Accent).
+					Background(t.Accent.Alpha(0.14)).
+					Padding(1, 5).
+					Radius(4)
+			}
 
 			if app.isFlashActive() && app.vim.FlashQuery() != "" {
 				ui.Box(c).Grow(1).MinWidth(0).Children(func() {

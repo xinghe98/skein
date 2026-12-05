@@ -163,7 +163,7 @@ func (app *App) renderChatHeader(c *ui.Context, spec ThemeSpec) {
 				ui.Spacer(c)
 			}
 
-			if th != nil && (th.Additions > 0 || th.Deletions > 0 || app.mergeConflict != nil || app.commitPopoverOpen || (th.SourceBranch() != "" && th.SourceBranch() != "main")) {
+			if th != nil && (th.Additions > 0 || th.Deletions > 0 || app.mergeConflict != nil || app.commitPopoverOpen || (th.SourceBranch() != "" && th.SourceBranch() != app.resolveMergeTargetBranch(th))) {
 				commitFull := m.HeaderCommitSummary(th.Additions, th.Deletions)
 				commitText := commitFull
 				if tightCenter {
@@ -226,7 +226,7 @@ func (app *App) renderCommitPopover(c *ui.Context, spec ThemeSpec, anchor ui.Ele
 			Radius(RadiusCard).
 			Shadow(0, 10, 26, 0, spec.Tokens.ModalShadow).
 			Children(func() {
-				ui.Text(c, m.CommitPopoverTitle(th.SourceBranch())).FontSize(13).Bold()
+				ui.Text(c, m.CommitPopoverTitle(th.SourceBranch(), app.resolveMergeTargetBranch(th))).FontSize(13).Bold()
 
 				ui.Row(c.Key("commit-strategy-group")).Role(ui.RoleRadioGroup).FillWidth().Gap(6).Children(func() {
 					squashBtn := ui.Button(c.Key("btn-strategy-squash"), m.CommitStrategySquash()).
@@ -1664,12 +1664,19 @@ func (app *App) renderFloatingComposer(c *ui.Context, spec ThemeSpec, th *thread
 			Height(editorH).
 			FillWidth()
 
-		// Bottom composer controls: [Model · Access · Handoff · Fork] | [Enter hint · IME · Stop / Queue / Steer / Send]
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Wrap().Gap(Space2).Children(func() {
+		// Bottom composer controls: [Harness · Model · Access · Fork · Merge Summary] | [Enter hint · IME · Stop / Queue / Steer / Send]
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Wrap().Gap(SpaceTight).Children(func() {
+			syncing := app.isActiveHostSyncing()
+			running := app.isThreadRunning(th)
+			hasDraft := strings.TrimSpace(app.composerDraft) != ""
+
 			modelLabel := "codex"
 			accessLabel := m.ComposerAccessAsk()
 			if th != nil {
-				modelLabel = "● " + th.ModelLabel
+				modelLabel = th.ModelLabel
+				if modelLabel == "" {
+					modelLabel = string(th.Harness)
+				}
 				switch th.AccessMode {
 				case protocol.AccessAutoEdit:
 					accessLabel = m.ComposerAccessAutoEdit()
@@ -1681,6 +1688,57 @@ func (app *App) renderFloatingComposer(c *ui.Context, spec ThemeSpec, th *thread
 			}
 
 			ui.Row(c).AlignItems(ui.Center).Gap(SpaceTight).Wrap().MaxWidthPercent(100).Children(func() {
+				if th != nil {
+					harnessName := string(th.Harness)
+					if harnessName == "" {
+						harnessName = string(protocol.HarnessCodex)
+					}
+					harnessDisabled := running || syncing || app.harnessSwitchInFlight
+					dotCol := t.Accent
+					if harnessDisabled {
+						dotCol = t.TextMuted
+					} else if hs, ok := app.hostStateForID(th.HostID); ok && len(hs.Harnesses) > 0 {
+						for _, hi := range hs.Harnesses {
+							if hi.Kind == th.Harness {
+								if hi.Available {
+									dotCol = spec.BadgeSuccess
+								} else {
+									dotCol = t.TextMuted
+								}
+								break
+							}
+						}
+					}
+					lblCol := t.Text
+					if harnessDisabled {
+						lblCol = t.TextMuted
+					}
+					harnessTip := m.ComposerSwitchHarnessTooltip()
+					if syncing {
+						harnessTip = m.TooltipSyncingBlocked()
+					} else if running {
+						harnessTip = m.ErrSessionBusy()
+					} else if app.harnessSwitchInFlight {
+						harnessTip = m.HarnessSwitchingStatus()
+					}
+					harnessBtn := ui.Button(c.Key("btn-switch-harness"), "").
+						Label("● " + harnessName + " ▾").
+						KeepFocus().
+						Disabled(harnessDisabled).
+						Tooltip(harnessTip).
+						Padding(3, Space2).
+						Radius(RadiusMD)
+					harnessBtn.Children(func() {
+						ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
+							ui.Text(c, "●").FontSize(10).TextColor(dotCol)
+							ui.Text(c, harnessName+" ▾").FontSize(12).TextColor(lblCol)
+						})
+					})
+					if harnessBtn.Clicked() && !harnessDisabled {
+						_ = reg.Execute(actionSwitchHarness, nil)
+					}
+				}
+
 				canModelSwitch := th != nil && th.Capabilities.SupportsModelSwitch
 				modelBtn := ui.Button(c.Key("btn-model-switch"), modelLabel).
 					KeepFocus().
@@ -1714,7 +1772,7 @@ func (app *App) renderFloatingComposer(c *ui.Context, spec ThemeSpec, th *thread
 								ctx, cancel := context.WithTimeout(app.bgCtx, 5*time.Second)
 								defer cancel()
 								if err := app.pool.SetSessionAccessMode(ctx, hid, sid, nextMode); err != nil {
-									app.enqueueActionError(err)
+									app.enqueueActionErrorWith(m, err)
 								}
 								app.poolDirty.Store(true)
 								app.invalidateUI()
@@ -1725,16 +1783,8 @@ func (app *App) renderFloatingComposer(c *ui.Context, spec ThemeSpec, th *thread
 					}
 				}
 
+				canFork := th != nil && (th.Capabilities.CanFork || app.hasAlternativeAvailableHarness(th))
 				if th != nil {
-					if ui.Button(c.Key("btn-handoff-session"), m.ComposerHandoff()).
-						KeepFocus().
-						Padding(3, Space2).
-						Radius(RadiusMD).
-						Clicked() {
-						_ = reg.Execute(vim.ActionSessionHandoff, nil)
-					}
-
-					canFork := th.Capabilities.CanFork
 					forkBtn := ui.Button(c.Key("btn-fork-session"), m.ComposerForkSession()).
 						KeepFocus().
 						Disabled(!canFork).
@@ -1747,11 +1797,36 @@ func (app *App) renderFloatingComposer(c *ui.Context, spec ThemeSpec, th *thread
 						_ = reg.Execute(actionForkSession, nil)
 					}
 				}
-			})
 
-			syncing := app.isActiveHostSyncing()
-			running := app.isThreadRunning(th)
-			hasDraft := strings.TrimSpace(app.composerDraft) != ""
+				if th != nil && th.ParentSessionID != "" {
+					mergeDisabled := running || syncing || app.mergeBackInFlight
+					mergeLbl := "↩ " + m.ComposerMergeBack()
+					if app.mergeBackInFlight {
+						mergeLbl = "↩ " + m.MergeBackSubmittingBtn()
+					}
+					mergeTip := m.ComposerMergeBackTooltip()
+					if syncing {
+						mergeTip = m.TooltipSyncingBlocked()
+					} else if running {
+						mergeTip = m.ErrSessionBusy()
+					} else if app.mergeBackInFlight {
+						mergeTip = m.MergeBackSubmittingBtn()
+					}
+					mergeBtn := ui.Button(c.Key("btn-merge-back"), mergeLbl).
+						KeepFocus().
+						Disabled(mergeDisabled).
+						Tooltip(mergeTip).
+						Padding(3, Space2).
+						Radius(RadiusMD)
+					if !mergeDisabled {
+						mergeBtn.Border(1, t.Accent.Alpha(0.75)).TextColor(t.Text)
+					}
+					if mergeBtn.Clicked() && !mergeDisabled {
+						_ = reg.Execute(actionMergeBackSession, nil)
+					}
+					app.renderMergeBackPopover(c, spec, mergeBtn, th)
+				}
+			})
 
 			ui.Row(c).AlignItems(ui.Center).Gap(SpaceTight).Justify(ui.End).Wrap().MaxWidthPercent(100).Children(func() {
 				hideEnterHint := inComposer && (mode == vim.ModeVisual || mode == vim.ModeOpPending || ctrl.buf.Visual() != vim.VisualNone || ctrl.buf.PendingOp() != "")
@@ -1866,23 +1941,125 @@ func (app *App) renderFloatingComposer(c *ui.Context, spec ThemeSpec, th *thread
 func (app *App) renderBranchToolbar(c *ui.Context, spec ThemeSpec, th *threadItem) {
 	t := c.Theme()
 	m := app.msgs()
+	reg := app.vim.Registry()
 	if th == nil {
 		return
 	}
-	fullToolbar := "⬡ " + m.BranchToolbarContext(th.HostCapsule, th.WorktreeName, th.SourceBranch())
+	syncing := app.isActiveHostSyncing()
+	running := app.isThreadRunning(th)
+	wtDisabled := running || syncing || app.worktreeMoveInFlight
+
+	winW, winH := c.Size()
+	compact := winW > 0 && (winW < 1080 || (app.sidebarOpen && app.rightPanelOpen && winW < 1200))
+	compactHeight := winH > 0 && winH < 620
+	btnPadV := float32(4)
+	if compactHeight {
+		btnPadV = 2
+	}
+
+	branch := th.SourceBranch()
+	fullCtx := m.BranchToolbarContext(th.HostCapsule, th.WorktreeName, branch)
+	displayCtx := "⬡ " + fullCtx
+	if compact {
+		displayCtx = m.BranchToolbarContextCompact(th.WorktreeName, branch)
+	}
+
+	isWTMode := normalizeEnvMode(app.envMode) == "worktree"
+	modeName := m.EnvModeLocal()
+	if isWTMode {
+		modeName = m.EnvModeWorktree()
+	}
+	envBtnText := m.BranchToolbarEnvModeBtn(modeName)
+
 	ui.Row(c.Key("branch-toolbar")).
 		FillWidth().
 		Padding(0, SpaceTight).
+		Gap(SpaceTight).
 		AlignItems(ui.Center).
+		Wrap().
 		Children(func() {
-			ui.Text(c, fullToolbar).
-				FontSize(11).
-				SingleLine().
-				TruncateMiddle().
+			wtTip := fullCtx + " — " + m.BranchToolbarSwitchWorktreeTooltip()
+			if syncing {
+				wtTip = m.TooltipSyncingBlocked()
+			} else if running {
+				wtTip = m.ErrSessionBusy()
+			} else if app.worktreeMoveInFlight {
+				wtTip = m.WorktreeMovingStatus()
+			}
+			wtBtn := ui.Button(c.Key("btn-select-worktree"), "").
+				Label(displayCtx + " ▾").
+				KeepFocus().
+				Disabled(wtDisabled).
+				Tooltip(wtTip).
+				MaxWidthPercent(100).
 				MinWidth(0).
-				Tooltip(fullToolbar).
-				TextColor(t.TextMuted).
-				Grow(1)
+				Padding(btnPadV, 8)
+			wtBtn.Children(func() {
+				ui.Row(c).MinWidth(0).MaxWidthPercent(100).AlignItems(ui.Center).Gap(4).Children(func() {
+					ui.Text(c, displayCtx).
+						FontSize(11).
+						SingleLine().
+						TruncateMiddle().
+						MinWidth(0).
+						Grow(1).
+						TextColor(t.TextMuted)
+					ui.Text(c, "▾").
+						FontSize(11).
+						Shrink(0).
+						TextColor(t.TextMuted)
+				})
+			})
+			if wtBtn.Clicked() && !wtDisabled {
+				_ = reg.Execute(actionSelectWorktree, nil)
+			}
+
+			envBtn := ui.Button(c.Key("btn-toggle-env-mode"), envBtnText).
+				Role(ui.RoleSwitch).
+				Checked(isWTMode).
+				KeepFocus().
+				Tooltip(m.BranchToolbarEnvModeTooltip()).
+				Padding(btnPadV, 8)
+			if isWTMode {
+				envBtn.TextColor(t.Accent).
+					Background(t.Accent.Alpha(0.14)).
+					Border(1, t.Accent.Alpha(0.75))
+			} else {
+				envBtn.TextColor(t.Text).
+					Background(t.Surface).
+					Border(1, t.Border)
+			}
+			if envBtn.Clicked() {
+				_ = reg.Execute(actionToggleEnvMode, nil)
+			}
+
+			if !compact && th.SharedWorktreeCount > 1 {
+				ui.Spacer(c)
+			}
+
+			if th.SharedWorktreeCount > 1 {
+				warnTip := m.BranchToolbarSharedWorktreeTooltip(app.sharedWorktreeThreadTitles(th))
+				if syncing {
+					warnTip = m.TooltipSyncingBlocked()
+				} else if running {
+					warnTip = m.ErrSessionBusy()
+				}
+				warnBtn := ui.Button(c.Key("shared-worktree-warning"), "⚠ "+m.BranchToolbarSharedWorktreeWarning(th.SharedWorktreeCount)).
+					KeepFocus().
+					Disabled(wtDisabled).
+					Tooltip(warnTip).
+					FontSize(11).
+					Bold().
+					SingleLine().
+					MaxWidthPercent(100).
+					TextColor(t.Text).
+					Background(spec.BadgeWarning.Alpha(0.14)).
+					Border(1, spec.BadgeWarning.Alpha(0.75)).
+					Padding(3, 8).
+					Radius(999)
+				if warnBtn.Clicked() && !wtDisabled {
+					_ = reg.Execute(actionSelectWorktree, nil)
+				}
+			}
 		})
 }
 

@@ -186,6 +186,47 @@ func (s StateSnapshot) DiffForWorktree(worktreeID string) (protocol.DiffUpdatedP
 	return protocol.DiffUpdatedPayload{}, false
 }
 
+// SessionsInWorktree returns all projected sessions bound to worktreeID,
+// sorted by UpdatedAt descending with ID ascending as tie-breaker.
+func (s StateSnapshot) SessionsInWorktree(worktreeID string) []protocol.Session {
+	if worktreeID == "" {
+		return nil
+	}
+	var out []protocol.Session
+	for _, sess := range s.Sessions {
+		if sess.WorktreeID == worktreeID {
+			out = append(out, sess)
+		}
+	}
+	sortSessionsByUpdatedDesc(out)
+	return out
+}
+
+// ChildSessions returns all projected sessions whose ParentSessionID matches
+// parentSessionID, sorted by UpdatedAt descending with ID ascending as tie-breaker.
+func (s StateSnapshot) ChildSessions(parentSessionID string) []protocol.Session {
+	if parentSessionID == "" {
+		return nil
+	}
+	var out []protocol.Session
+	for _, sess := range s.Sessions {
+		if sess.ParentSessionID == parentSessionID {
+			out = append(out, sess)
+		}
+	}
+	sortSessionsByUpdatedDesc(out)
+	return out
+}
+
+func sortSessionsByUpdatedDesc(list []protocol.Session) {
+	sort.Slice(list, func(i, j int) bool {
+		if list[i].UpdatedAt.Equal(list[j].UpdatedAt) {
+			return list[i].ID < list[j].ID
+		}
+		return list[i].UpdatedAt.After(list[j].UpdatedAt)
+	})
+}
+
 type optimisticRecord struct {
 	hostID      string
 	liveEpoch   uint64
@@ -671,12 +712,13 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 			return
 		}
 		p.Files = slices.Clone(p.Files)
-		key := sid
-		if key == "" {
-			key = p.WorktreeID
+		wtID := strings.TrimSpace(p.WorktreeID)
+		p.WorktreeID = wtID
+		if sid != "" {
+			ps.diffs[sid] = p
 		}
-		if key != "" {
-			ps.diffs[key] = p
+		if wtID != "" {
+			ps.diffs[wtID] = cloneDiffPayload(p)
 		}
 		if sid != "" {
 			ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, func(s *protocol.Session) {

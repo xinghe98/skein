@@ -1189,12 +1189,18 @@ func TestShiftLeftEditablePlanAndGoalDirectedHandoffModal(t *testing.T) {
 		t.Fatal("keys while Handoff modal was open leaked and resolved underlying approval!")
 	}
 
-	// Re-open via composer "Handoff" button, edit goal + prompt, and create linked child thread.
+	// Re-open via unified composer "Fork" button -> "Handoff" mode tab, edit goal + prompt, and create linked child thread.
+	if err := tt.Click("Fork"); err != nil {
+		t.Fatalf("click Fork button: %v", err)
+	}
+	if !app.IsForkModalOpen() {
+		t.Fatal("expected Fork button to open unified Fork/Handoff modal")
+	}
 	if err := tt.Click("Handoff"); err != nil {
-		t.Fatalf("click Handoff button: %v", err)
+		t.Fatalf("click Handoff mode tab in ForkModal: %v", err)
 	}
 	if !app.IsHandoffModalOpen() {
-		t.Fatal("expected Handoff button to open Handoff modal")
+		t.Fatal("expected Handoff mode tab to switch ForkModal to Handoff mode")
 	}
 	tt.Type("Ship deterministic QA suite")
 	accDraft, _ = tt.AccessByRole(ui.RoleTextField, "Editable Handoff Prompt")

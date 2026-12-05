@@ -139,8 +139,12 @@ type threadResumeParams struct {
 }
 
 type threadForkParams struct {
-	ThreadID string `json:"threadId"`
-	Cwd      string `json:"cwd,omitempty"`
+	ThreadID          string `json:"threadId"`
+	Cwd               string `json:"cwd,omitempty"`
+	Model             string `json:"model,omitempty"`
+	ApprovalPolicy    string `json:"approvalPolicy,omitempty"`
+	Sandbox           string `json:"sandbox,omitempty"`
+	ApprovalsReviewer string `json:"approvalsReviewer,omitempty"`
 }
 
 type threadResponseResult struct {

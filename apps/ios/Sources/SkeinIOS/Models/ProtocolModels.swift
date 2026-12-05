@@ -617,6 +617,17 @@ public struct Project: Codable, Sendable, Equatable, Identifiable {
         self.createdAt = createdAt
         self.updatedAt = updatedAt
     }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        hostID = try c.decodeIfPresent(String.self, forKey: .hostID) ?? ""
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? id
+        rootPath = try c.decodeIfPresent(String.self, forKey: .rootPath) ?? ""
+        defaultBranch = try c.decodeIfPresent(String.self, forKey: .defaultBranch) ?? "main"
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? .distantPast
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? .distantPast
+    }
 }
 
 public struct WorktreeInfo: Codable, Sendable, Equatable, Identifiable {
@@ -898,6 +909,189 @@ public struct ContextAttachment: Codable, Sendable, Equatable, Hashable {
         self.startLine = startLine
         self.endLine = endLine
         self.content = content
+    }
+}
+
+public struct ContextHandoffPacket: Codable, Sendable, Equatable {
+    public let sourceSessionID: String
+    public let sourceHarness: HarnessKind?
+    public let targetHarness: HarnessKind?
+    public let mode: String
+    public let fromSeq: UInt64
+    public let toSeq: UInt64
+    public let tokenCap: Int
+    public let estimatedTokens: Int
+    public let includedItems: Int
+    public let omittedItems: Int
+    public let originalRequest: String?
+    public let changedFiles: [String]
+    public let planSteps: [PlanStep]
+    public let promptText: String
+    public let generatedAt: Date
+
+    enum CodingKeys: String, CodingKey {
+        case sourceSessionID = "source_session_id"
+        case sourceHarness = "source_harness"
+        case targetHarness = "target_harness"
+        case mode
+        case fromSeq = "from_seq"
+        case toSeq = "to_seq"
+        case tokenCap = "token_cap"
+        case estimatedTokens = "estimated_tokens"
+        case includedItems = "included_items"
+        case omittedItems = "omitted_items"
+        case originalRequest = "original_request"
+        case changedFiles = "changed_files"
+        case planSteps = "plan_steps"
+        case promptText = "prompt_text"
+        case generatedAt = "generated_at"
+    }
+
+    public init(
+        sourceSessionID: String,
+        sourceHarness: HarnessKind? = nil,
+        targetHarness: HarnessKind? = nil,
+        mode: String = "full",
+        fromSeq: UInt64 = 0,
+        toSeq: UInt64 = 0,
+        tokenCap: Int = 0,
+        estimatedTokens: Int = 0,
+        includedItems: Int = 0,
+        omittedItems: Int = 0,
+        originalRequest: String? = nil,
+        changedFiles: [String] = [],
+        planSteps: [PlanStep] = [],
+        promptText: String = "",
+        generatedAt: Date = Date()
+    ) {
+        self.sourceSessionID = sourceSessionID
+        self.sourceHarness = sourceHarness
+        self.targetHarness = targetHarness
+        self.mode = mode
+        self.fromSeq = fromSeq
+        self.toSeq = toSeq
+        self.tokenCap = tokenCap
+        self.estimatedTokens = estimatedTokens
+        self.includedItems = includedItems
+        self.omittedItems = omittedItems
+        self.originalRequest = originalRequest
+        self.changedFiles = changedFiles
+        self.planSteps = planSteps
+        self.promptText = promptText
+        self.generatedAt = generatedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        sourceSessionID = try c.decodeIfPresent(String.self, forKey: .sourceSessionID) ?? ""
+        sourceHarness = try c.decodeIfPresent(HarnessKind.self, forKey: .sourceHarness)
+        targetHarness = try c.decodeIfPresent(HarnessKind.self, forKey: .targetHarness)
+        mode = try c.decodeIfPresent(String.self, forKey: .mode) ?? ""
+        fromSeq = try c.decodeIfPresent(UInt64.self, forKey: .fromSeq) ?? 0
+        toSeq = try c.decodeIfPresent(UInt64.self, forKey: .toSeq) ?? 0
+        tokenCap = try c.decodeIfPresent(Int.self, forKey: .tokenCap) ?? 0
+        estimatedTokens = try c.decodeIfPresent(Int.self, forKey: .estimatedTokens) ?? 0
+        includedItems = try c.decodeIfPresent(Int.self, forKey: .includedItems) ?? 0
+        omittedItems = try c.decodeIfPresent(Int.self, forKey: .omittedItems) ?? 0
+        originalRequest = try c.decodeIfPresent(String.self, forKey: .originalRequest)
+        changedFiles = try c.decodeIfPresent([String].self, forKey: .changedFiles) ?? []
+        planSteps = try c.decodeIfPresent([PlanStep].self, forKey: .planSteps) ?? []
+        promptText = try c.decodeIfPresent(String.self, forKey: .promptText) ?? ""
+        generatedAt = try c.decodeIfPresent(Date.self, forKey: .generatedAt) ?? .distantPast
+    }
+}
+
+public struct MergeBackSessionResult: Codable, Sendable, Equatable {
+    public let parentSessionID: String
+    public let childSessionID: String
+    public let handoff: ContextHandoffPacket
+    public let turnID: String?
+    public let queuedForNextTurn: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case parentSessionID = "parent_session_id"
+        case childSessionID = "child_session_id"
+        case handoff
+        case turnID = "turn_id"
+        case queuedForNextTurn = "queued_for_next_turn"
+    }
+
+    public init(
+        parentSessionID: String,
+        childSessionID: String,
+        handoff: ContextHandoffPacket,
+        turnID: String? = nil,
+        queuedForNextTurn: Bool = false
+    ) {
+        self.parentSessionID = parentSessionID
+        self.childSessionID = childSessionID
+        self.handoff = handoff
+        self.turnID = turnID
+        self.queuedForNextTurn = queuedForNextTurn
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        parentSessionID = try c.decodeIfPresent(String.self, forKey: .parentSessionID) ?? ""
+        childSessionID = try c.decodeIfPresent(String.self, forKey: .childSessionID) ?? ""
+        handoff = try c.decodeIfPresent(ContextHandoffPacket.self, forKey: .handoff)
+            ?? ContextHandoffPacket(sourceSessionID: childSessionID)
+        turnID = try c.decodeIfPresent(String.self, forKey: .turnID)
+        queuedForNextTurn = try c.decodeIfPresent(Bool.self, forKey: .queuedForNextTurn) ?? false
+    }
+}
+
+public struct MemoryRecord: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public let projectID: String
+    public let sessionID: String?
+    public let scope: String
+    public let key: String
+    public let content: String
+    public let tags: [String]
+    public let updatedAt: Date
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case projectID = "project_id"
+        case sessionID = "session_id"
+        case scope
+        case key
+        case content
+        case tags
+        case updatedAt = "updated_at"
+    }
+
+    public init(
+        id: String,
+        projectID: String,
+        sessionID: String? = nil,
+        scope: String,
+        key: String,
+        content: String,
+        tags: [String] = [],
+        updatedAt: Date = Date()
+    ) {
+        self.id = id
+        self.projectID = projectID
+        self.sessionID = sessionID
+        self.scope = scope
+        self.key = key
+        self.content = content
+        self.tags = tags
+        self.updatedAt = updatedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        projectID = try c.decodeIfPresent(String.self, forKey: .projectID) ?? ""
+        sessionID = try c.decodeIfPresent(String.self, forKey: .sessionID)
+        scope = try c.decodeIfPresent(String.self, forKey: .scope) ?? ""
+        key = try c.decodeIfPresent(String.self, forKey: .key) ?? ""
+        content = try c.decodeIfPresent(String.self, forKey: .content) ?? ""
+        tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? .distantPast
     }
 }
 
@@ -1262,6 +1456,20 @@ public struct DiffFileStat: Codable, Sendable, Equatable, Identifiable {
         case additions
         case deletions
     }
+
+    public init(
+        path: String,
+        oldPath: String? = nil,
+        status: String = "M",
+        additions: Int = 0,
+        deletions: Int = 0
+    ) {
+        self.path = path
+        self.oldPath = oldPath
+        self.status = status
+        self.additions = additions
+        self.deletions = deletions
+    }
 }
 
 public struct DiffUpdatedPayload: Codable, Sendable, Equatable {
@@ -1278,6 +1486,29 @@ public struct DiffUpdatedPayload: Codable, Sendable, Equatable {
         case totalAdditions = "total_additions"
         case totalDeletions = "total_deletions"
     }
+
+    public init(
+        worktreeID: String,
+        patch: String = "",
+        files: [DiffFileStat]? = nil,
+        totalAdditions: Int = 0,
+        totalDeletions: Int = 0
+    ) {
+        self.worktreeID = worktreeID
+        self.patch = patch
+        self.files = files
+        self.totalAdditions = totalAdditions
+        self.totalDeletions = totalDeletions
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        worktreeID = try c.decodeIfPresent(String.self, forKey: .worktreeID) ?? ""
+        patch = try c.decodeIfPresent(String.self, forKey: .patch) ?? ""
+        files = try c.decodeIfPresent([DiffFileStat].self, forKey: .files)
+        totalAdditions = try c.decodeIfPresent(Int.self, forKey: .totalAdditions) ?? 0
+        totalDeletions = try c.decodeIfPresent(Int.self, forKey: .totalDeletions) ?? 0
+    }
 }
 
 public struct PlanStep: Codable, Sendable, Equatable, Identifiable {
@@ -1290,6 +1521,12 @@ public struct PlanStep: Codable, Sendable, Equatable, Identifiable {
         case stepID = "id"
         case title
         case status
+    }
+
+    public init(stepID: String? = nil, title: String, status: String = "pending") {
+        self.stepID = stepID
+        self.title = title
+        self.status = status
     }
 }
 

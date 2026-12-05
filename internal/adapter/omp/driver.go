@@ -21,7 +21,10 @@ type Driver struct {
 	binaryOverride string
 }
 
-var _ adapter.Driver = (*Driver)(nil)
+var (
+	_ adapter.Driver             = (*Driver)(nil)
+	_ adapter.SessionForkStarter = (*Driver)(nil)
+)
 
 // NewDriver constructs an OMP adapter.Driver with an optional binary path override.
 func NewDriver(binaryOverride string) adapter.Driver {
@@ -143,6 +146,10 @@ func (d *Driver) Probe(ctx context.Context) (protocol.HarnessInfo, error) {
 
 // StartSession spawns an isolated `omp --mode rpc` subprocess and completes the Protocol v2 handshake.
 func (d *Driver) StartSession(ctx context.Context, cfg adapter.SessionConfig) (adapter.SessionHandle, error) {
+	if err := cfg.ValidateTokens(); err != nil {
+		return nil, err
+	}
+
 	override := strings.TrimSpace(cfg.BinaryOverride)
 	if override == "" {
 		override = d.binaryOverride
@@ -162,10 +169,19 @@ func (d *Driver) StartSession(ctx context.Context, cfg adapter.SessionConfig) (a
 	}
 
 	h := newSessionHandle(binPath, cfg, mode)
-	if err := h.spawnAndHandshake(ctx, mode, cfg.ResumeToken); err != nil {
+	if err := h.spawnAndHandshake(ctx, mode, cfg.ResumeToken, cfg.ForkSourceToken); err != nil {
 		return nil, err
 	}
 	return h, nil
+}
+
+// StartForkedSession validates ForkSourceToken and spawns an isolated `omp --mode rpc`
+// subprocess that resumes the source session and atomically forks it during handshake.
+func (d *Driver) StartForkedSession(ctx context.Context, cfg adapter.SessionConfig) (adapter.SessionHandle, error) {
+	if err := cfg.ValidateForkConfig(); err != nil {
+		return nil, err
+	}
+	return d.StartSession(ctx, cfg)
 }
 
 func validateAccessMode(mode protocol.AccessMode) error {

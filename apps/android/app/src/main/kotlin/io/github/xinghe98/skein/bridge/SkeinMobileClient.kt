@@ -8,11 +8,15 @@ import io.github.xinghe98.skein.core.mobile.SyncProgressListener
 import io.github.xinghe98.skein.core.mobile.TokenListener
 import io.github.xinghe98.skein.protocol.ApprovalRequest
 import io.github.xinghe98.skein.protocol.Capabilities
+import io.github.xinghe98.skein.protocol.ContextHandoffPacket
+import io.github.xinghe98.skein.protocol.DiffUpdatedPayload
 import io.github.xinghe98.skein.protocol.EventEnvelope
 import io.github.xinghe98.skein.protocol.FileLocation
 import io.github.xinghe98.skein.protocol.HarnessInfo
 import io.github.xinghe98.skein.protocol.HostInfo
 import io.github.xinghe98.skein.protocol.HostState
+import io.github.xinghe98.skein.protocol.MemoryRecord
+import io.github.xinghe98.skein.protocol.MergeBackSessionResult
 import io.github.xinghe98.skein.protocol.OptimisticMessage
 import io.github.xinghe98.skein.protocol.PairingBundle
 import io.github.xinghe98.skein.protocol.Project
@@ -28,6 +32,7 @@ import io.github.xinghe98.skein.protocol.ThoughtBlock
 import io.github.xinghe98.skein.protocol.TimelineMessage
 import io.github.xinghe98.skein.protocol.ToolCallState
 import io.github.xinghe98.skein.protocol.WorkLogPayload
+import io.github.xinghe98.skein.protocol.WorktreeInfo
 import io.github.xinghe98.skein.security.StoredHostRecord
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -40,6 +45,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.time.Instant
 import java.util.UUID
 
@@ -95,6 +104,153 @@ interface SkeinMobileClient {
         decision: String,
         note: String = "",
     ): Result<Unit>
+
+    suspend fun openProject(hostId: String, rootPath: String): Result<Project> =
+        Result.failure(UnsupportedOperationException("openProject is not implemented"))
+
+    suspend fun listWorktrees(hostId: String, projectId: String): Result<List<WorktreeInfo>> =
+        Result.failure(UnsupportedOperationException("listWorktrees is not implemented"))
+
+    suspend fun createWorktree(
+        hostId: String,
+        projectId: String,
+        branch: String = "",
+        baseBranch: String = "",
+    ): Result<WorktreeInfo> =
+        Result.failure(UnsupportedOperationException("createWorktree is not implemented"))
+
+    suspend fun diffWorktree(hostId: String, worktreeId: String): Result<DiffUpdatedPayload> =
+        Result.failure(UnsupportedOperationException("diffWorktree is not implemented"))
+
+    suspend fun mergeWorktreeJSON(
+        hostId: String,
+        projectId: String,
+        worktreeId: String,
+        sourceBranch: String,
+        targetBranch: String,
+        strategy: String,
+        commitMessage: String = "",
+    ): Result<String> =
+        Result.failure(UnsupportedOperationException("mergeWorktreeJSON is not implemented"))
+
+    suspend fun removeWorktree(
+        hostId: String,
+        projectId: String,
+        worktreeId: String,
+        force: Boolean = false,
+    ): Result<Unit> =
+        Result.failure(UnsupportedOperationException("removeWorktree is not implemented"))
+
+    suspend fun createSession(
+        hostId: String,
+        projectId: String,
+        worktreeId: String = "",
+        title: String = "",
+        harness: String = "",
+        model: String = "",
+        accessMode: String = "",
+        createWorktree: Boolean = false,
+    ): Result<Session> =
+        Result.failure(UnsupportedOperationException("createSession is not implemented"))
+
+    suspend fun forkSession(
+        hostId: String,
+        sessionId: String,
+        title: String = "",
+        worktreeId: String = "",
+        targetHarness: String = "",
+        targetModel: String = "",
+        createWorktree: Boolean = false,
+    ): Result<Session> =
+        Result.failure(UnsupportedOperationException("forkSession is not implemented"))
+
+    suspend fun setSessionHarness(
+        hostId: String,
+        sessionId: String,
+        harness: String,
+        model: String = "",
+    ): Result<Session> =
+        Result.failure(UnsupportedOperationException("setSessionHarness is not implemented"))
+
+    suspend fun moveSessionWorktree(
+        hostId: String,
+        sessionId: String,
+        worktreeId: String = "",
+        branch: String = "",
+        baseBranch: String = "",
+        createWorktree: Boolean = false,
+    ): Result<Session> =
+        Result.failure(UnsupportedOperationException("moveSessionWorktree is not implemented"))
+
+    suspend fun mergeBackSession(
+        hostId: String,
+        childSessionId: String,
+        note: String = "",
+        startTurn: Boolean = false,
+    ): Result<MergeBackSessionResult> =
+        Result.failure(UnsupportedOperationException("mergeBackSession is not implemented"))
+
+    suspend fun previewSessionHandoff(
+        hostId: String,
+        sessionId: String,
+        targetHarness: String = "",
+    ): Result<ContextHandoffPacket> =
+        Result.failure(UnsupportedOperationException("previewSessionHandoff is not implemented"))
+
+    suspend fun listChildSessions(
+        hostId: String,
+        parentSessionId: String,
+        includeArchived: Boolean = false,
+    ): Result<List<Session>> =
+        Result.failure(UnsupportedOperationException("listChildSessions is not implemented"))
+
+    suspend fun renameSession(
+        hostId: String,
+        sessionId: String,
+        title: String,
+    ): Result<Session> =
+        Result.failure(UnsupportedOperationException("renameSession is not implemented"))
+
+    suspend fun archiveSession(
+        hostId: String,
+        sessionId: String,
+        archived: Boolean = true,
+    ): Result<Unit> =
+        Result.failure(UnsupportedOperationException("archiveSession is not implemented"))
+
+    suspend fun setSessionModel(
+        hostId: String,
+        sessionId: String,
+        model: String,
+    ): Result<Unit> =
+        Result.failure(UnsupportedOperationException("setSessionModel is not implemented"))
+
+    suspend fun setSessionAccessMode(
+        hostId: String,
+        sessionId: String,
+        mode: String,
+    ): Result<Unit> =
+        Result.failure(UnsupportedOperationException("setSessionAccessMode is not implemented"))
+
+    suspend fun submitAnnotationsJSON(
+        hostId: String,
+        paramsJson: String,
+    ): Result<Unit> =
+        Result.failure(UnsupportedOperationException("submitAnnotationsJSON is not implemented"))
+
+    suspend fun listMemories(
+        hostId: String,
+        projectId: String,
+        sessionId: String = "",
+        scope: String = "",
+    ): Result<List<MemoryRecord>> =
+        Result.failure(UnsupportedOperationException("listMemories is not implemented"))
+
+    suspend fun upsertMemoryJSON(
+        hostId: String,
+        paramsJson: String,
+    ): Result<Unit> =
+        Result.failure(UnsupportedOperationException("upsertMemoryJSON is not implemented"))
 
     fun setLocale(localeTag: String)
     fun parsePairingPreview(rawJson: String): Result<PairingBundle>
@@ -383,6 +539,301 @@ class GomobileBridgeClient(
             }
         }
 
+    override suspend fun openProject(hostId: String, rootPath: String): Result<Project> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = bridge.openProjectJSON(hostId, rootPath)
+                val project = ProtocolJson.decodeFromString<Project>(raw)
+                refreshSnapshotInternal()
+                project
+            }
+        }
+
+    override suspend fun listWorktrees(hostId: String, projectId: String): Result<List<WorktreeInfo>> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = bridge.listWorktreesJSON(hostId, projectId)
+                ProtocolJson.decodeFromString<List<WorktreeInfo>>(raw)
+            }
+        }
+
+    override suspend fun createWorktree(
+        hostId: String,
+        projectId: String,
+        branch: String,
+        baseBranch: String,
+    ): Result<WorktreeInfo> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = bridge.createWorktreeJSON(hostId, projectId, branch, baseBranch)
+                val worktree = ProtocolJson.decodeFromString<WorktreeInfo>(raw)
+                refreshSnapshotInternal()
+                worktree
+            }
+        }
+
+    override suspend fun diffWorktree(hostId: String, worktreeId: String): Result<DiffUpdatedPayload> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = bridge.diffWorktreeJSON(hostId, worktreeId)
+                ProtocolJson.decodeFromString<DiffUpdatedPayload>(raw)
+            }
+        }
+
+    override suspend fun mergeWorktreeJSON(
+        hostId: String,
+        projectId: String,
+        worktreeId: String,
+        sourceBranch: String,
+        targetBranch: String,
+        strategy: String,
+        commitMessage: String,
+    ): Result<String> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = bridge.mergeWorktreeJSON(
+                    hostId,
+                    projectId,
+                    worktreeId,
+                    sourceBranch,
+                    targetBranch,
+                    strategy,
+                    commitMessage,
+                )
+                refreshSnapshotInternal()
+                raw
+            }
+        }
+
+    override suspend fun removeWorktree(
+        hostId: String,
+        projectId: String,
+        worktreeId: String,
+        force: Boolean,
+    ): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                bridge.removeWorktree(hostId, projectId, worktreeId, force)
+                refreshSnapshotInternal()
+            }
+        }
+
+    override suspend fun createSession(
+        hostId: String,
+        projectId: String,
+        worktreeId: String,
+        title: String,
+        harness: String,
+        model: String,
+        accessMode: String,
+        createWorktree: Boolean,
+    ): Result<Session> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = bridge.createSessionJSON(
+                    hostId,
+                    projectId,
+                    worktreeId,
+                    title,
+                    harness,
+                    model,
+                    accessMode,
+                    createWorktree,
+                )
+                val session = ProtocolJson.decodeFromString<Session>(raw)
+                refreshSnapshotInternal()
+                session
+            }
+        }
+
+    override suspend fun forkSession(
+        hostId: String,
+        sessionId: String,
+        title: String,
+        worktreeId: String,
+        targetHarness: String,
+        targetModel: String,
+        createWorktree: Boolean,
+    ): Result<Session> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = bridge.forkSessionJSON(
+                    hostId,
+                    sessionId,
+                    title,
+                    worktreeId,
+                    targetHarness,
+                    targetModel,
+                    createWorktree,
+                )
+                val session = ProtocolJson.decodeFromString<Session>(raw)
+                refreshSnapshotInternal()
+                session
+            }
+        }
+
+    override suspend fun setSessionHarness(
+        hostId: String,
+        sessionId: String,
+        harness: String,
+        model: String,
+    ): Result<Session> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = bridge.setSessionHarnessJSON(hostId, sessionId, harness, model)
+                val session = ProtocolJson.decodeFromString<Session>(raw)
+                refreshSnapshotInternal()
+                session
+            }
+        }
+
+    override suspend fun moveSessionWorktree(
+        hostId: String,
+        sessionId: String,
+        worktreeId: String,
+        branch: String,
+        baseBranch: String,
+        createWorktree: Boolean,
+    ): Result<Session> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = bridge.moveSessionWorktreeJSON(
+                    hostId,
+                    sessionId,
+                    worktreeId,
+                    branch,
+                    baseBranch,
+                    createWorktree,
+                )
+                val session = ProtocolJson.decodeFromString<Session>(raw)
+                refreshSnapshotInternal()
+                session
+            }
+        }
+
+    override suspend fun mergeBackSession(
+        hostId: String,
+        childSessionId: String,
+        note: String,
+        startTurn: Boolean,
+    ): Result<MergeBackSessionResult> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = bridge.mergeBackSessionJSON(hostId, childSessionId, note, startTurn)
+                val result = ProtocolJson.decodeFromString<MergeBackSessionResult>(raw)
+                refreshSnapshotInternal()
+                result
+            }
+        }
+
+    override suspend fun previewSessionHandoff(
+        hostId: String,
+        sessionId: String,
+        targetHarness: String,
+    ): Result<ContextHandoffPacket> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = bridge.previewSessionHandoffJSON(hostId, sessionId, targetHarness)
+                ProtocolJson.decodeFromString<ContextHandoffPacket>(raw)
+            }
+        }
+
+    override suspend fun listChildSessions(
+        hostId: String,
+        parentSessionId: String,
+        includeArchived: Boolean,
+    ): Result<List<Session>> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = bridge.listChildSessionsJSON(hostId, parentSessionId, includeArchived)
+                ProtocolJson.decodeFromString<List<Session>>(raw)
+            }
+        }
+
+    override suspend fun renameSession(
+        hostId: String,
+        sessionId: String,
+        title: String,
+    ): Result<Session> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = bridge.renameSessionJSON(hostId, sessionId, title)
+                val session = ProtocolJson.decodeFromString<Session>(raw)
+                refreshSnapshotInternal()
+                session
+            }
+        }
+
+    override suspend fun archiveSession(
+        hostId: String,
+        sessionId: String,
+        archived: Boolean,
+    ): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                bridge.archiveSession(hostId, sessionId, archived)
+                refreshSnapshotInternal()
+            }
+        }
+
+    override suspend fun setSessionModel(
+        hostId: String,
+        sessionId: String,
+        model: String,
+    ): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                bridge.setSessionModel(hostId, sessionId, model)
+                refreshSnapshotInternal()
+            }
+        }
+
+    override suspend fun setSessionAccessMode(
+        hostId: String,
+        sessionId: String,
+        mode: String,
+    ): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                bridge.setSessionAccessMode(hostId, sessionId, mode)
+                refreshSnapshotInternal()
+            }
+        }
+
+    override suspend fun submitAnnotationsJSON(
+        hostId: String,
+        paramsJson: String,
+    ): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                bridge.submitAnnotationsJSON(hostId, paramsJson)
+                refreshSnapshotInternal()
+            }
+        }
+
+    override suspend fun listMemories(
+        hostId: String,
+        projectId: String,
+        sessionId: String,
+        scope: String,
+    ): Result<List<MemoryRecord>> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = bridge.listMemoriesJSON(hostId, projectId, sessionId, scope)
+                ProtocolJson.decodeFromString<List<MemoryRecord>>(raw)
+            }
+        }
+
+    override suspend fun upsertMemoryJSON(
+        hostId: String,
+        paramsJson: String,
+    ): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                bridge.upsertMemoryJSON(hostId, paramsJson)
+            }
+        }
+
     override fun setLocale(localeTag: String) {
         runCatching { bridge.setLocale(localeTag) }
     }
@@ -442,6 +893,9 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
 
     private val _securityAlerts = MutableSharedFlow<SecurityAlertEvent>(extraBufferCapacity = 8)
     override val securityAlerts: Flow<SecurityAlertEvent> = _securityAlerts.asSharedFlow()
+
+    private val archivedSessionIds = mutableSetOf<String>()
+    private val demoMemories = mutableListOf<MemoryRecord>()
 
     override suspend fun restoreHosts(records: List<StoredHostRecord>) = Unit
 
@@ -698,6 +1152,396 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                 sessions = nextSessions,
             )
             cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
+        }
+    }
+
+    override suspend fun openProject(hostId: String, rootPath: String): Result<Project> = runCatching {
+        val trimmed = rootPath.trim()
+        require(trimmed.isNotEmpty()) { "rootPath is required" }
+        val existing = _state.value.snapshot.projects.firstOrNull {
+            it.hostId == hostId && it.rootPath == trimmed
+        }
+        if (existing != null) return@runCatching existing
+        val now = Instant.now().toString()
+        val name = trimmed.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifBlank { "project" }
+        val project = Project(
+            id = "proj-demo-${UUID.randomUUID().toString().take(8)}",
+            hostId = hostId,
+            name = name,
+            rootPath = trimmed,
+            defaultBranch = "main",
+            createdAt = now,
+            updatedAt = now,
+        )
+        _state.update { cur ->
+            cur.copy(snapshot = cur.snapshot.copy(projects = cur.snapshot.projects + project))
+        }
+        project
+    }
+
+    override suspend fun listWorktrees(hostId: String, projectId: String): Result<List<WorktreeInfo>> = runCatching {
+        _state.value.snapshot.worktrees[projectId].orEmpty()
+    }
+
+    override suspend fun createWorktree(
+        hostId: String,
+        projectId: String,
+        branch: String,
+        baseBranch: String,
+    ): Result<WorktreeInfo> = runCatching {
+        val suffix = UUID.randomUUID().toString().take(6)
+        val resolvedBranch = branch.trim().ifEmpty { "skein/$suffix" }
+        val wt = WorktreeInfo(
+            id = "wt-demo-$suffix",
+            projectId = projectId,
+            name = resolvedBranch,
+            path = "/srv/worktrees/$resolvedBranch",
+            branch = resolvedBranch,
+            baseBranch = baseBranch.trim().ifEmpty { "main" },
+            updatedAt = Instant.now().toString(),
+        )
+        _state.update { cur ->
+            val updated = cur.snapshot.worktrees[projectId].orEmpty() + wt
+            cur.copy(snapshot = cur.snapshot.copy(worktrees = cur.snapshot.worktrees + (projectId to updated)))
+        }
+        wt
+    }
+
+    override suspend fun diffWorktree(hostId: String, worktreeId: String): Result<DiffUpdatedPayload> = runCatching {
+        _state.value.snapshot.diffs[worktreeId] ?: DiffUpdatedPayload(worktreeId = worktreeId)
+    }
+
+    override suspend fun mergeWorktreeJSON(
+        hostId: String,
+        projectId: String,
+        worktreeId: String,
+        sourceBranch: String,
+        targetBranch: String,
+        strategy: String,
+        commitMessage: String,
+    ): Result<String> = runCatching {
+        val resolvedStrategy = strategy.trim().ifEmpty { "squash" }
+        """{"merged":true,"project_id":${ProtocolJson.encodeToString(projectId)},"worktree_id":${ProtocolJson.encodeToString(worktreeId)},"source_branch":${ProtocolJson.encodeToString(sourceBranch)},"target_branch":${ProtocolJson.encodeToString(targetBranch)},"strategy":${ProtocolJson.encodeToString(resolvedStrategy)}}"""
+    }
+
+    override suspend fun removeWorktree(
+        hostId: String,
+        projectId: String,
+        worktreeId: String,
+        force: Boolean,
+    ): Result<Unit> = runCatching {
+        _state.update { cur ->
+            val nextWorktrees = cur.snapshot.worktrees.mapValues { (pid, list) ->
+                if (projectId.isBlank() || pid == projectId) {
+                    list.filterNot { it.id == worktreeId }
+                } else {
+                    list
+                }
+            }
+            cur.copy(snapshot = cur.snapshot.copy(worktrees = nextWorktrees))
+        }
+    }
+
+    override suspend fun createSession(
+        hostId: String,
+        projectId: String,
+        worktreeId: String,
+        title: String,
+        harness: String,
+        model: String,
+        accessMode: String,
+        createWorktree: Boolean,
+    ): Result<Session> = runCatching {
+        val suffix = UUID.randomUUID().toString().take(8)
+        val resolvedWtId = when {
+            worktreeId.isNotBlank() -> worktreeId
+            createWorktree -> createWorktree(hostId, projectId).getOrThrow().id
+            else -> ""
+        }
+        val now = Instant.now().toString()
+        val session = Session(
+            id = "sess-demo-$suffix",
+            projectId = projectId,
+            worktreeId = resolvedWtId,
+            hostId = hostId,
+            title = title.ifBlank { "New Session" },
+            harness = harness.trim().ifEmpty { "codex" },
+            model = model,
+            accessMode = accessMode.trim().ifEmpty { "ask" },
+            status = ProtocolConstants.SESSION_IDLE,
+            capabilities = Capabilities(
+                canSteer = true,
+                canFork = true,
+                canResume = true,
+                supportsThinking = true,
+                supportsApprovals = true,
+                supportsModelSwitch = true,
+                supportsCancel = true,
+            ),
+            createdAt = now,
+            updatedAt = now,
+        )
+        _state.update { cur ->
+            val nextSnap = cur.snapshot.copy(
+                sessions = cur.snapshot.sessions + (session.id to session),
+                timelines = cur.snapshot.timelines + (session.id to SessionTimeline(sessionId = session.id)),
+            )
+            cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
+        }
+        session
+    }
+
+    override suspend fun forkSession(
+        hostId: String,
+        sessionId: String,
+        title: String,
+        worktreeId: String,
+        targetHarness: String,
+        targetModel: String,
+        createWorktree: Boolean,
+    ): Result<Session> = runCatching {
+        val parent = _state.value.snapshot.sessions[sessionId] ?: error("Unknown demo session $sessionId")
+        val suffix = UUID.randomUUID().toString().take(8)
+        val resolvedWtId = when {
+            worktreeId.isNotBlank() -> worktreeId
+            createWorktree -> createWorktree(hostId.ifBlank { parent.hostId }, parent.projectId).getOrThrow().id
+            else -> parent.worktreeId
+        }
+        val now = Instant.now().toString()
+        val child = parent.copy(
+            id = "sess-fork-$suffix",
+            worktreeId = resolvedWtId,
+            parentSessionId = parent.id,
+            title = title.ifBlank { "${parent.title} (fork)" },
+            harness = targetHarness.trim().ifEmpty { parent.harness },
+            model = targetModel.ifBlank { parent.model },
+            status = ProtocolConstants.SESSION_IDLE,
+            unreadApprovals = 0,
+            createdAt = now,
+            updatedAt = now,
+        )
+        _state.update { cur ->
+            val nextSnap = cur.snapshot.copy(
+                sessions = cur.snapshot.sessions + (child.id to child),
+                timelines = cur.snapshot.timelines + (child.id to SessionTimeline(sessionId = child.id)),
+            )
+            cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
+        }
+        child
+    }
+
+    override suspend fun setSessionHarness(
+        hostId: String,
+        sessionId: String,
+        harness: String,
+        model: String,
+    ): Result<Session> = runCatching {
+        val existing = _state.value.snapshot.sessions[sessionId] ?: error("Unknown demo session $sessionId")
+        val updated = existing.copy(
+            harness = harness.trim().ifEmpty { existing.harness },
+            model = model.ifBlank { existing.model },
+            updatedAt = Instant.now().toString(),
+        )
+        _state.update { cur ->
+            val nextSnap = cur.snapshot.copy(sessions = cur.snapshot.sessions + (sessionId to updated))
+            cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
+        }
+        updated
+    }
+
+    override suspend fun moveSessionWorktree(
+        hostId: String,
+        sessionId: String,
+        worktreeId: String,
+        branch: String,
+        baseBranch: String,
+        createWorktree: Boolean,
+    ): Result<Session> = runCatching {
+        val existing = _state.value.snapshot.sessions[sessionId] ?: error("Unknown demo session $sessionId")
+        val resolvedWtId = when {
+            worktreeId.isNotBlank() -> worktreeId
+            createWorktree -> createWorktree(
+                hostId.ifBlank { existing.hostId },
+                existing.projectId,
+                branch,
+                baseBranch,
+            ).getOrThrow().id
+            else -> existing.worktreeId
+        }
+        val updated = existing.copy(worktreeId = resolvedWtId, updatedAt = Instant.now().toString())
+        _state.update { cur ->
+            val nextSnap = cur.snapshot.copy(sessions = cur.snapshot.sessions + (sessionId to updated))
+            cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
+        }
+        updated
+    }
+
+    override suspend fun mergeBackSession(
+        hostId: String,
+        childSessionId: String,
+        note: String,
+        startTurn: Boolean,
+    ): Result<MergeBackSessionResult> = runCatching {
+        val child = _state.value.snapshot.sessions[childSessionId] ?: error("Unknown demo session $childSessionId")
+        val parentId = child.parentSessionId.ifBlank { error("Session $childSessionId has no parent") }
+        val parent = _state.value.snapshot.sessions[parentId]
+        val handoff = ContextHandoffPacket(
+            sourceSessionId = child.id,
+            sourceHarness = child.harness,
+            targetHarness = parent?.harness ?: child.harness,
+            mode = "merge_back",
+            tokenCap = 4000,
+            estimatedTokens = 128,
+            includedItems = 1,
+            promptText = note.ifBlank { "Merged findings from ${child.title}" },
+            generatedAt = Instant.now().toString(),
+        )
+        MergeBackSessionResult(
+            parentSessionId = parentId,
+            childSessionId = child.id,
+            handoff = handoff,
+            turnId = if (startTurn) "turn-mb-${UUID.randomUUID().toString().take(8)}" else "",
+            queuedForNextTurn = !startTurn,
+        )
+    }
+
+    override suspend fun previewSessionHandoff(
+        hostId: String,
+        sessionId: String,
+        targetHarness: String,
+    ): Result<ContextHandoffPacket> = runCatching {
+        val sess = _state.value.snapshot.sessions[sessionId] ?: error("Unknown demo session $sessionId")
+        val resolvedTarget = targetHarness.trim().ifEmpty { sess.harness }
+        ContextHandoffPacket(
+            sourceSessionId = sess.id,
+            sourceHarness = sess.harness,
+            targetHarness = resolvedTarget,
+            mode = "full",
+            fromSeq = 0L,
+            toSeq = sess.lastSeq,
+            tokenCap = 4000,
+            estimatedTokens = 256,
+            includedItems = _state.value.snapshot.timelines[sessionId]?.messages?.size ?: 0,
+            promptText = "Portable handoff preview from ${sess.title} to $resolvedTarget",
+            generatedAt = Instant.now().toString(),
+        )
+    }
+
+    override suspend fun listChildSessions(
+        hostId: String,
+        parentSessionId: String,
+        includeArchived: Boolean,
+    ): Result<List<Session>> = runCatching {
+        _state.value.snapshot.sessions.values.filter { sess ->
+            sess.parentSessionId == parentSessionId &&
+                (hostId.isBlank() || sess.hostId == hostId) &&
+                (includeArchived || sess.id !in archivedSessionIds)
+        }
+    }
+
+    override suspend fun renameSession(
+        hostId: String,
+        sessionId: String,
+        title: String,
+    ): Result<Session> = runCatching {
+        val existing = _state.value.snapshot.sessions[sessionId] ?: error("Unknown demo session $sessionId")
+        val updated = existing.copy(title = title, updatedAt = Instant.now().toString())
+        _state.update { cur ->
+            val nextSnap = cur.snapshot.copy(sessions = cur.snapshot.sessions + (sessionId to updated))
+            cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
+        }
+        updated
+    }
+
+    override suspend fun archiveSession(
+        hostId: String,
+        sessionId: String,
+        archived: Boolean,
+    ): Result<Unit> = runCatching {
+        if (archived) {
+            archivedSessionIds += sessionId
+        } else {
+            archivedSessionIds -= sessionId
+        }
+    }
+
+    override suspend fun setSessionModel(
+        hostId: String,
+        sessionId: String,
+        model: String,
+    ): Result<Unit> = runCatching {
+        val existing = _state.value.snapshot.sessions[sessionId] ?: error("Unknown demo session $sessionId")
+        val updated = existing.copy(model = model, updatedAt = Instant.now().toString())
+        _state.update { cur ->
+            val nextSnap = cur.snapshot.copy(sessions = cur.snapshot.sessions + (sessionId to updated))
+            cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
+        }
+    }
+
+    override suspend fun setSessionAccessMode(
+        hostId: String,
+        sessionId: String,
+        mode: String,
+    ): Result<Unit> = runCatching {
+        val existing = _state.value.snapshot.sessions[sessionId] ?: error("Unknown demo session $sessionId")
+        val updated = existing.copy(
+            accessMode = mode.trim().ifEmpty { existing.accessMode },
+            updatedAt = Instant.now().toString(),
+        )
+        _state.update { cur ->
+            val nextSnap = cur.snapshot.copy(sessions = cur.snapshot.sessions + (sessionId to updated))
+            cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
+        }
+    }
+
+    override suspend fun submitAnnotationsJSON(
+        hostId: String,
+        paramsJson: String,
+    ): Result<Unit> = runCatching {
+        ProtocolJson.parseToJsonElement(paramsJson).jsonObject
+    }
+
+    override suspend fun listMemories(
+        hostId: String,
+        projectId: String,
+        sessionId: String,
+        scope: String,
+    ): Result<List<MemoryRecord>> = runCatching {
+        demoMemories.filter { mem ->
+            (projectId.isBlank() || mem.projectId == projectId) &&
+                (sessionId.isBlank() || mem.sessionId == sessionId) &&
+                (scope.isBlank() || mem.scope == scope)
+        }
+    }
+
+    override suspend fun upsertMemoryJSON(
+        hostId: String,
+        paramsJson: String,
+    ): Result<Unit> = runCatching {
+        val obj = ProtocolJson.parseToJsonElement(paramsJson).jsonObject
+        val projectId = obj["project_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val sessionId = obj["session_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val scope = obj["scope"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { "project" }
+        val key = obj["key"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val content = obj["content"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val tags = (obj["tags"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull } ?: emptyList()
+        val existingIdx = demoMemories.indexOfFirst {
+            it.projectId == projectId && it.sessionId == sessionId && it.scope == scope && it.key == key
+        }
+        val record = MemoryRecord(
+            id = if (existingIdx >= 0) demoMemories[existingIdx].id else "mem-demo-${UUID.randomUUID().toString().take(8)}",
+            projectId = projectId,
+            sessionId = sessionId,
+            scope = scope,
+            key = key,
+            content = content,
+            tags = tags,
+            updatedAt = Instant.now().toString(),
+        )
+        if (existingIdx >= 0) {
+            demoMemories[existingIdx] = record
+        } else {
+            demoMemories += record
         }
     }
 

@@ -328,6 +328,87 @@ func (b *Bridge) ListProjectsJSON(hostID string) (string, error) {
 	return marshalJSONString(list)
 }
 
+// OpenProjectJSON opens or registers a repository root path on hostID and returns
+// the serialized protocol.Project JSON.
+func (b *Bridge) OpenProjectJSON(hostID, rootPath string) (string, error) {
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	proj, err := b.pool.OpenProject(ctx, hostID, rootPath, "")
+	if err != nil {
+		return "", err
+	}
+	return marshalJSONString(proj)
+}
+
+// ListWorktreesJSON returns a JSON array of protocol.WorktreeInfo records belonging
+// to projectID on hostID.
+func (b *Bridge) ListWorktreesJSON(hostID, projectID string) (string, error) {
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	list, err := b.pool.ListWorktrees(ctx, hostID, projectID)
+	if err != nil {
+		return "", err
+	}
+	if list == nil {
+		list = []protocol.WorktreeInfo{}
+	}
+	return marshalJSONString(list)
+}
+
+// CreateWorktreeJSON creates a new isolated Git worktree on hostID (allowing an empty
+// branch so skeind auto-generates skein/<hex>) and returns the serialized protocol.WorktreeInfo JSON.
+func (b *Bridge) CreateWorktreeJSON(hostID, projectID, branch, baseBranch string) (string, error) {
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	wt, err := b.pool.CreateWorktree(ctx, hostID, client.CreateWorktreeParams{
+		ProjectID:  projectID,
+		Branch:     branch,
+		BaseBranch: baseBranch,
+	})
+	if err != nil {
+		return "", err
+	}
+	return marshalJSONString(wt)
+}
+
+// DiffWorktreeJSON fetches the unified patch diff for worktreeID on hostID and returns
+// the serialized protocol.DiffUpdatedPayload JSON.
+func (b *Bridge) DiffWorktreeJSON(hostID, worktreeID string) (string, error) {
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	diff, err := b.pool.DiffWorktree(ctx, hostID, worktreeID)
+	if err != nil {
+		return "", err
+	}
+	return marshalJSONString(diff)
+}
+
+// MergeWorktreeJSON performs a linear squash or rebase+fast-forward merge on hostID
+// and returns the JSON merge result payload reported by skeind.
+func (b *Bridge) MergeWorktreeJSON(hostID, projectID, worktreeID, sourceBranch, targetBranch, strategy, commitMessage string) (string, error) {
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	raw, err := b.pool.MergeWorktreeRaw(ctx, hostID, client.MergeWorktreeParams{
+		ProjectID:     projectID,
+		WorktreeID:    worktreeID,
+		SourceBranch:  sourceBranch,
+		TargetBranch:  targetBranch,
+		Strategy:      strategy,
+		CommitMessage: commitMessage,
+	})
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+// RemoveWorktree removes worktreeID on hostID (deleting its branch when force is true).
+func (b *Bridge) RemoveWorktree(hostID, projectID, worktreeID string, force bool) error {
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	return b.pool.RemoveWorktree(ctx, hostID, projectID, worktreeID, force)
+}
+
 // ListSessionsJSON returns a JSON array of protocol.Session records on hostID.
 func (b *Bridge) ListSessionsJSON(hostID, projectID string) (string, error) {
 	ctx, cancel := b.rpcContext()
@@ -340,6 +421,153 @@ func (b *Bridge) ListSessionsJSON(hostID, projectID string) (string, error) {
 		list = []protocol.Session{}
 	}
 	return marshalJSONString(list)
+}
+
+// CreateSessionJSON creates a new orchestrated agent session on hostID (optionally
+// creating an isolated worktree when createWorktree is true) and returns protocol.Session JSON.
+func (b *Bridge) CreateSessionJSON(hostID, projectID, worktreeID, title, harness, model, accessMode string, createWorktree bool) (string, error) {
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	sess, err := b.pool.CreateSession(ctx, hostID, protocol.CreateSessionParams{
+		ProjectID:      projectID,
+		WorktreeID:     worktreeID,
+		CreateWorktree: createWorktree,
+		Title:          title,
+		Harness:        protocol.HarnessKind(strings.TrimSpace(harness)),
+		Model:          model,
+		AccessMode:     protocol.AccessMode(strings.TrimSpace(accessMode)),
+	})
+	if err != nil {
+		return "", err
+	}
+	return marshalJSONString(sess)
+}
+
+// ForkSessionJSON forks sessionID onto the same, target, or newly created worktree,
+// optionally switching harness/model via a portable context handoff, and returns
+// the serialized child protocol.Session JSON.
+func (b *Bridge) ForkSessionJSON(hostID, sessionID, title, worktreeID, targetHarness, targetModel string, createWorktree bool) (string, error) {
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	sess, err := b.pool.ForkSessionWithOptions(ctx, hostID, protocol.ForkSessionParams{
+		SessionID:      sessionID,
+		WorktreeID:     worktreeID,
+		CreateWorktree: createWorktree,
+		Title:          title,
+		TargetHarness:  protocol.HarnessKind(strings.TrimSpace(targetHarness)),
+		TargetModel:    targetModel,
+	})
+	if err != nil {
+		return "", err
+	}
+	return marshalJSONString(sess)
+}
+
+// SetSessionHarnessJSON switches sessionID's active harness in-place with portable
+// context handoff and returns the updated protocol.Session JSON.
+func (b *Bridge) SetSessionHarnessJSON(hostID, sessionID, harness, model string) (string, error) {
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	sess, err := b.pool.SetSessionHarness(ctx, hostID, sessionID, protocol.HarnessKind(strings.TrimSpace(harness)), model)
+	if err != nil {
+		return "", err
+	}
+	return marshalJSONString(sess)
+}
+
+// MoveSessionWorktreeJSON moves an idle session to an existing or newly created worktree
+// and returns the updated protocol.Session JSON.
+func (b *Bridge) MoveSessionWorktreeJSON(hostID, sessionID, worktreeID, branch, baseBranch string, createWorktree bool) (string, error) {
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	sess, err := b.pool.MoveSessionWorktree(ctx, hostID, protocol.MoveSessionWorktreeParams{
+		SessionID:      sessionID,
+		WorktreeID:     worktreeID,
+		CreateWorktree: createWorktree,
+		Branch:         branch,
+		BaseBranch:     baseBranch,
+	})
+	if err != nil {
+		return "", err
+	}
+	return marshalJSONString(sess)
+}
+
+// MergeBackSessionJSON compiles child-branch delta items and injects the handoff summary
+// back into the parent session, returning the serialized protocol.MergeBackSessionResult JSON.
+func (b *Bridge) MergeBackSessionJSON(hostID, childSessionID, note string, startTurn bool) (string, error) {
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	res, err := b.pool.MergeBackSession(ctx, hostID, protocol.MergeBackSessionParams{
+		ChildSessionID: childSessionID,
+		Note:           note,
+		StartTurn:      startTurn,
+	})
+	if err != nil {
+		return "", err
+	}
+	return marshalJSONString(res)
+}
+
+// PreviewSessionHandoffJSON requests a budgeted portable context handoff preview for
+// sessionID and returns the serialized protocol.ContextHandoffPacket JSON.
+func (b *Bridge) PreviewSessionHandoffJSON(hostID, sessionID, targetHarness string) (string, error) {
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	pkt, err := b.pool.PreviewSessionHandoff(ctx, hostID, protocol.HandoffPreviewParams{
+		SessionID:     sessionID,
+		TargetHarness: protocol.HarnessKind(strings.TrimSpace(targetHarness)),
+	})
+	if err != nil {
+		return "", err
+	}
+	return marshalJSONString(pkt)
+}
+
+// ListChildSessionsJSON lists child sessions forked from parentSessionID on hostID as a JSON array.
+func (b *Bridge) ListChildSessionsJSON(hostID, parentSessionID string, includeArchived bool) (string, error) {
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	list, err := b.pool.ListChildSessions(ctx, hostID, parentSessionID, includeArchived)
+	if err != nil {
+		return "", err
+	}
+	if list == nil {
+		list = []protocol.Session{}
+	}
+	return marshalJSONString(list)
+}
+
+// RenameSessionJSON updates sessionID's display title on hostID and returns the updated protocol.Session JSON.
+func (b *Bridge) RenameSessionJSON(hostID, sessionID, title string) (string, error) {
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	sess, err := b.pool.RenameSession(ctx, hostID, sessionID, title)
+	if err != nil {
+		return "", err
+	}
+	return marshalJSONString(sess)
+}
+
+// ArchiveSession archives or unarchives sessionID on hostID.
+func (b *Bridge) ArchiveSession(hostID, sessionID string, archived bool) error {
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	return b.pool.ArchiveSession(ctx, hostID, sessionID, archived)
+}
+
+// SetSessionModel switches the active model for sessionID on hostID.
+func (b *Bridge) SetSessionModel(hostID, sessionID, model string) error {
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	return b.pool.SetSessionModel(ctx, hostID, sessionID, model)
+}
+
+// SetSessionAccessMode updates the autonomy AccessMode for sessionID on hostID.
+func (b *Bridge) SetSessionAccessMode(hostID, sessionID, mode string) error {
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	return b.pool.SetSessionAccessMode(ctx, hostID, sessionID, protocol.AccessMode(strings.TrimSpace(mode)))
 }
 
 // GetSessionDigestJSON fetches the compact protocol.SessionDigest JSON for sessionID.
@@ -446,6 +674,45 @@ func (b *Bridge) CancelTurn(hostID, sessionID, turnID string) error {
 	ctx, cancel := b.rpcContext()
 	defer cancel()
 	return b.pool.CancelTurn(ctx, hostID, sessionID, turnID)
+}
+
+// SubmitAnnotationsJSON unmarshals a protocol.SubmitAnnotationsParams JSON payload
+// and submits inline Diff review annotations back into the session on hostID.
+func (b *Bridge) SubmitAnnotationsJSON(hostID, paramsJSON string) error {
+	var params protocol.SubmitAnnotationsParams
+	if err := json.Unmarshal([]byte(paramsJSON), &params); err != nil {
+		return err
+	}
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	return b.pool.SubmitAnnotations(ctx, hostID, params)
+}
+
+// ListMemoriesJSON returns a JSON array of backend-persisted protocol.MemoryRecord
+// entries for a project/session on hostID.
+func (b *Bridge) ListMemoriesJSON(hostID, projectID, sessionID, scope string) (string, error) {
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	list, err := b.pool.ListMemories(ctx, hostID, projectID, sessionID, scope)
+	if err != nil {
+		return "", err
+	}
+	if list == nil {
+		list = []protocol.MemoryRecord{}
+	}
+	return marshalJSONString(list)
+}
+
+// UpsertMemoryJSON unmarshals a protocol.MemoryUpsertParams JSON payload and creates
+// or updates a structured memory record on hostID.
+func (b *Bridge) UpsertMemoryJSON(hostID, paramsJSON string) error {
+	var params protocol.MemoryUpsertParams
+	if err := json.Unmarshal([]byte(paramsJSON), &params); err != nil {
+		return err
+	}
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	return b.pool.UpsertMemory(ctx, hostID, params)
 }
 
 // RespondApproval submits an approval decision ("approve_once", "approve_session", or "deny").

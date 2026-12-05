@@ -131,6 +131,14 @@ func TestBuiltinThemesMeetWCAGAAAndQRContrast(t *testing.T) {
 			{"SearchHighlight/Surface", u.Text, gui.BlendOver(spec.SearchHighlightBg, u.Surface)},
 			{"SearchHighlight/Background", u.Text, gui.BlendOver(spec.SearchHighlightBg, u.Background)},
 			{"StatusBarPrimaryCtx/SidebarBg", u.Accent, gui.BlendOver(u.Accent.Alpha(0.14), spec.SidebarBg)},
+			// T3 Code multi-agent UX controls (Branch Toolbar, Fork Modal, Sidebar)
+			{"EnvModeWorktreePill/Accent", u.Accent, gui.BlendOver(u.Accent.Alpha(0.14), u.Background)},
+			{"EnvModeLocal/Text", u.Text, u.Surface},
+			{"SharedWorktreeWarning/Text", u.Text, gui.BlendOver(spec.BadgeWarning.Alpha(0.14), u.Background)},
+			{"SidebarBranchBadge/Accent", u.Accent, spec.SidebarBg},
+			{"SidebarBranchBadgeSelected/Accent", u.Accent, u.SurfaceHover},
+			{"SidebarForkBadge/Accent", u.Accent, gui.BlendOver(u.Accent.Alpha(0.14), spec.SidebarBg)},
+			{"ForkCautionNotice/Text", u.Text, gui.BlendOver(spec.BadgeWarning.Alpha(0.14), u.SurfaceHover)},
 		}
 
 		for idx, chk := range checks {
@@ -144,6 +152,7 @@ func TestBuiltinThemesMeetWCAGAAAndQRContrast(t *testing.T) {
 			}
 		}
 
+		// WCAG 2.1 SC 1.4.11 Non-text Contrast (>= 3.0:1) for UI component borders & indicators.
 		nonTextChecks := []struct {
 			name string
 			fg   ui.Color
@@ -155,13 +164,17 @@ func TestBuiltinThemesMeetWCAGAAAndQRContrast(t *testing.T) {
 			{"StatusVisual/ComposerBg", spec.StatusVisual, spec.ComposerBg},
 			{"StatusTerm/SidebarBg", spec.StatusTerm, spec.SidebarBg},
 			{"StatusCommand/ComposerBg", spec.StatusCommand, spec.ComposerBg},
+			{"EnvModeWorktree/Border", u.Accent.Alpha(0.75), u.Background},
+			{"SharedWorktreeWarning/Border", spec.BadgeWarning.Alpha(0.75), u.Background},
+			{"ModalErrorCard/Border", spec.BadgeDeletion.Alpha(0.75), spec.ComposerBg},
+			{"MergeSummaryBtn/Border", u.Accent.Alpha(0.75), spec.ComposerBg},
 		}
 
 		for _, chk := range nonTextChecks {
 			ratio := gui.ContrastRatio(chk.fg, chk.bg)
 			t.Logf("theme %-10s SC1.4.11 %-26s = %.2f:1", spec.Name, chk.name, ratio)
 			if ratio < minNonText {
-				t.Errorf("theme %q %s failed WCAG SC 1.4.11 non-text contrast: %.2f:1 < %.1f:1 (fg=%+v bg=%+v)",
+				t.Errorf("theme %q %s failed WCAG 2.1 SC 1.4.11 non-text contrast: %.2f:1 < %.1f:1 (fg=%+v bg=%+v)",
 					spec.Name, chk.name, ratio, minNonText, chk.fg, chk.bg)
 			}
 		}
@@ -179,7 +192,6 @@ func TestBuiltinThemesMeetWCAGAAAndQRContrast(t *testing.T) {
 		if spec.Transparent != ui.RGBA(0, 0, 0, 0) {
 			t.Errorf("theme %q Transparent = %+v, want RGBA(0,0,0,0)", spec.Name, spec.Transparent)
 		}
-
 		// Verify MyGo PrimaryButton AccentText meets AA as well.
 		if ratio := gui.ContrastRatio(u.AccentText, u.Accent); ratio < minAA {
 			t.Errorf("theme %q UI.AccentText vs UI.Accent failed WCAG AA: %.2f:1 < %.1f:1 (AccentText=%+v Accent=%+v)",

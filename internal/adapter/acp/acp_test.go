@@ -230,12 +230,18 @@ type mockACPAgent struct {
 	enableLoadSession bool
 	enableFork        bool
 
-	initCalls   int
-	lastInitReq acp.InitializeRequest
-	newCalls    int
-	resumeCalls int
-	loadCalls   int
-	cancelCalls int
+	initCalls      int
+	lastInitReq    acp.InitializeRequest
+	newCalls       int
+	resumeCalls    int
+	loadCalls      int
+	forkCalls      int
+	lastForkReq    acp.UnstableForkSessionRequest
+	forkReturnID   string
+	forkErr        error
+	forkEmitReplay bool
+	cancelCalls    int
+	lastPromptReq  acp.PromptRequest
 
 	currentModel string
 	currentMode  string
@@ -245,8 +251,9 @@ type mockACPAgent struct {
 }
 
 var (
-	_ acp.Agent       = (*mockACPAgent)(nil)
-	_ acp.AgentLoader = (*mockACPAgent)(nil)
+	_ acp.Agent                    = (*mockACPAgent)(nil)
+	_ acp.AgentLoader              = (*mockACPAgent)(nil)
+	_ acp.AgentUnstableForkSession = (*mockACPAgent)(nil)
 )
 
 func newMockACPAgent() *mockACPAgent {
@@ -254,6 +261,7 @@ func newMockACPAgent() *mockACPAgent {
 		enableResume:      true,
 		enableLoadSession: true,
 		enableFork:        true,
+		forkReturnID:      "ses_fork_1",
 		currentModel:      "anthropic/claude-sonnet-4-5",
 		currentMode:       "build",
 	}
@@ -396,6 +404,66 @@ func (a *mockACPAgent) LoadSession(ctx context.Context, params acp.LoadSessionRe
 	}, nil
 }
 
+func (a *mockACPAgent) UnstableForkSession(ctx context.Context, params acp.UnstableForkSessionRequest) (acp.UnstableForkSessionResponse, error) {
+	a.mu.Lock()
+	a.forkCalls++
+	a.lastForkReq = params
+	forkErr := a.forkErr
+	returnID := a.forkReturnID
+	emitReplay := a.forkEmitReplay
+	conn := a.conn
+	opts := a.buildConfigOptionsLocked()
+	a.mu.Unlock()
+
+	if forkErr != nil {
+		return acp.UnstableForkSessionResponse{}, forkErr
+	}
+
+	if emitReplay && conn != nil {
+		// Simulate stray replay notifications emitted during session/fork.
+		_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: acp.SessionId(returnID),
+			Update:    acp.UpdateUserMessageText("replayed fork user prompt"),
+		})
+		_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: acp.SessionId(returnID),
+			Update:    acp.UpdateAgentMessageText("replayed fork assistant reply"),
+		})
+		_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: acp.SessionId(returnID),
+			Update: acp.SessionUpdate{
+				ToolCall: &acp.SessionUpdateToolCall{
+					SessionUpdate: "tool_call",
+					ToolCallId:    "call_fork_replay_1",
+					Title:         "Replayed tool call during fork",
+					Kind:          acp.ToolKindRead,
+					Status:        acp.ToolCallStatusCompleted,
+				},
+			},
+		})
+		_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: acp.SessionId(returnID),
+			Update: acp.UpdatePlan(
+				acp.PlanEntry{Content: "Replayed plan entry", Priority: acp.PlanEntryPriorityLow, Status: acp.PlanEntryStatusCompleted},
+			),
+		})
+		_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: acp.SessionId(returnID),
+			Update: acp.SessionUpdate{
+				SessionInfoUpdate: &acp.SessionSessionInfoUpdate{
+					SessionUpdate: "session_info_update",
+					Title:         acp.PatchSet("Forked Session Title"),
+				},
+			},
+		})
+	}
+
+	return acp.UnstableForkSessionResponse{
+		SessionId:     acp.SessionId(returnID),
+		ConfigOptions: opts,
+	}, nil
+}
+
 func (a *mockACPAgent) SetSessionConfigOption(_ context.Context, params acp.SetSessionConfigOptionRequest) (acp.SetSessionConfigOptionResponse, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -441,6 +509,7 @@ func (a *mockACPAgent) ListSessions(context.Context, acp.ListSessionsRequest) (a
 
 func (a *mockACPAgent) Prompt(ctx context.Context, params acp.PromptRequest) (acp.PromptResponse, error) {
 	a.mu.Lock()
+	a.lastPromptReq = params
 	fn := a.promptHandler
 	a.mu.Unlock()
 	if fn != nil {
@@ -1614,5 +1683,826 @@ func TestACPRequestPermissionMultiPathBoundaryEscalation(t *testing.T) {
 	}
 	if secretOutcome.Selected == nil || secretOutcome.Selected.OptionId != "reject-once" {
 		t.Fatalf("expected secret edit denied via gate, got %+v", secretOutcome)
+	}
+}
+
+// --- 6. Native ACP Session Forking (Handshake StartForkedSession + Live SessionForker) ---
+
+func TestNativeHandshakeForkBothProfilesAndAntigravityCompliance(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("OpenCodeAndAntigravityHandshakeFork", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			newDriver   func() adapter.Driver
+			useStarter  bool
+			wantKind    protocol.HarnessKind
+			wantArgsFor func(cwd string) []string
+		}{
+			{
+				name:        "OpenCode_StartForkedSession",
+				newDriver:   func() adapter.Driver { return NewOpenCodeDriver("") },
+				useStarter:  true,
+				wantKind:    protocol.HarnessOpenCode,
+				wantArgsFor: func(cwd string) []string { return []string{"acp", "--cwd", cwd} },
+			},
+			{
+				name:        "OpenCode_StartSessionWithForkToken",
+				newDriver:   func() adapter.Driver { return NewOpenCodeDriver("") },
+				useStarter:  false,
+				wantKind:    protocol.HarnessOpenCode,
+				wantArgsFor: func(cwd string) []string { return []string{"acp", "--cwd", cwd} },
+			},
+			{
+				name:        "Antigravity_StartForkedSession",
+				newDriver:   func() adapter.Driver { return NewAntigravityDriver("") },
+				useStarter:  true,
+				wantKind:    protocol.HarnessAntigravity,
+				wantArgsFor: func(string) []string { return adapter.AntigravityACPArgs() },
+			},
+			{
+				name:        "Antigravity_StartSessionWithForkToken",
+				newDriver:   func() adapter.Driver { return NewAntigravityDriver("") },
+				useStarter:  false,
+				wantKind:    protocol.HarnessAntigravity,
+				wantArgsFor: func(string) []string { return adapter.AntigravityACPArgs() },
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				worktree := t.TempDir()
+				agent := newMockACPAgent()
+				agent.forkReturnID = "ses_fork_child_" + tc.name
+				sink := newRecordingSink()
+
+				drv := tc.newDriver()
+				impl := drv.(*Driver)
+				var gotArgs []string
+				impl.testSpawnAttempted = func(_ string, args []string) {
+					gotArgs = slices.Clone(args)
+				}
+				impl.testTransportFactory = func(context.Context, adapter.SessionConfig, []string) (sessionTransport, error) {
+					return newPipeTransport(agent), nil
+				}
+
+				cfg := adapter.SessionConfig{
+					SessionID:       "sess-child-" + tc.name,
+					ForkSourceToken: "ses_parent_src",
+					WorktreePath:    worktree,
+					Sink:            sink,
+				}
+
+				var (
+					handle adapter.SessionHandle
+					err    error
+				)
+				if tc.useStarter {
+					starter, ok := drv.(adapter.SessionForkStarter)
+					if !ok {
+						t.Fatalf("driver %T must implement adapter.SessionForkStarter", drv)
+					}
+					handle, err = starter.StartForkedSession(ctx, cfg)
+				} else {
+					handle, err = drv.StartSession(ctx, cfg)
+				}
+				if err != nil {
+					t.Fatalf("handshake fork failed: %v", err)
+				}
+				defer func() { _ = handle.Close() }()
+
+				if handle.Kind() != tc.wantKind {
+					t.Fatalf("expected kind %q, got %q", tc.wantKind, handle.Kind())
+				}
+				wantArgs := tc.wantArgsFor(worktree)
+				if !slices.Equal(gotArgs, wantArgs) {
+					t.Fatalf("expected spawn args %v, got %v", wantArgs, gotArgs)
+				}
+
+				agent.mu.Lock()
+				forkCalls := agent.forkCalls
+				newCalls := agent.newCalls
+				resumeCalls := agent.resumeCalls
+				loadCalls := agent.loadCalls
+				lastForkReq := agent.lastForkReq
+				agent.mu.Unlock()
+
+				if forkCalls != 1 || newCalls != 0 || resumeCalls != 0 || loadCalls != 0 {
+					t.Fatalf("expected fork=1 new=0 resume=0 load=0, got fork=%d new=%d resume=%d load=%d",
+						forkCalls, newCalls, resumeCalls, loadCalls)
+				}
+				if lastForkReq.SessionId != "ses_parent_src" {
+					t.Fatalf("expected fork source SessionId 'ses_parent_src', got %q", lastForkReq.SessionId)
+				}
+				if lastForkReq.Cwd != worktree {
+					t.Fatalf("expected fork Cwd %q, got %q", worktree, lastForkReq.Cwd)
+				}
+				if gotToken := handle.(adapter.ResumeTokenProvider).ResumeToken(); gotToken != agent.forkReturnID {
+					t.Fatalf("expected child ResumeToken %q, got %q", agent.forkReturnID, gotToken)
+				}
+
+				// Verify child handle runs turns against the newly forked SessionId.
+				if err := handle.StartTurn(ctx, adapter.TurnRequest{TurnID: "turn-fork-1", Prompt: "hello child"}); err != nil {
+					t.Fatalf("StartTurn on forked child failed: %v", err)
+				}
+				sink.waitFor(t, 5*time.Second, func(evs []recordedEvent) bool {
+					for _, e := range evs {
+						if e.typ == protocol.EventTurnCompleted && e.turnID == "turn-fork-1" {
+							return true
+						}
+					}
+					return false
+				})
+				agent.mu.Lock()
+				promptSID := agent.lastPromptReq.SessionId
+				agent.mu.Unlock()
+				if string(promptSID) != agent.forkReturnID {
+					t.Fatalf("expected child Prompt SessionId %q, got %q", agent.forkReturnID, promptSID)
+				}
+			})
+		}
+	})
+
+	t.Run("AntigravityStartForkedSessionBlocksForbiddenArgsBeforeSpawn", func(t *testing.T) {
+		printBlockedCases := [][]string{
+			{"-p", "fork prompt"},
+			{"--print", "fork prompt"},
+			{"-p=bad"},
+			{"--print=bad"},
+			{"acp", "--stdio", "--disable-telemetry", "-p"},
+			{"acp", "--stdio", "--disable-telemetry", "--print"},
+		}
+		for _, badArgs := range printBlockedCases {
+			spawned := false
+			d := NewAntigravityDriver(os.Args[0]).(*Driver)
+			d.testArgsOverride = badArgs
+			d.testSpawnAttempted = func(string, []string) { spawned = true }
+			d.testTransportFactory = func(context.Context, adapter.SessionConfig, []string) (sessionTransport, error) {
+				spawned = true
+				return nil, errors.New("unreachable: transport must never be invoked on policy violation")
+			}
+
+			_, err := d.StartForkedSession(ctx, adapter.SessionConfig{
+				SessionID:       "sess-agy-fork-blocked",
+				ForkSourceToken: "ses_parent_1",
+				WorktreePath:    t.TempDir(),
+			})
+			if err == nil {
+				t.Fatalf("expected policy violation for Antigravity StartForkedSession args %v, got nil", badArgs)
+			}
+			if spawned {
+				t.Fatalf("SECURITY VIOLATION: spawn attempted on StartForkedSession for forbidden args %v", badArgs)
+			}
+			var rpcErr *protocol.RPCError
+			if !errors.As(err, &rpcErr) ||
+				rpcErr.Code != protocol.CodePolicyViolation ||
+				rpcErr.ErrorCode != protocol.ErrAntigravityPrintBlocked {
+				t.Fatalf("expected CodePolicyViolation/ErrAntigravityPrintBlocked for %v, got %v", badArgs, err)
+			}
+		}
+
+		missingTelemetryCases := [][]string{
+			{},
+			{"acp", "--stdio"},
+			{"chat", "--disable-telemetry"},
+		}
+		for _, badArgs := range missingTelemetryCases {
+			spawned := false
+			d := NewAntigravityDriver(os.Args[0]).(*Driver)
+			d.testArgsOverride = badArgs
+			d.testSpawnAttempted = func(string, []string) { spawned = true }
+
+			_, err := d.StartForkedSession(ctx, adapter.SessionConfig{
+				SessionID:       "sess-agy-fork-missing-telemetry",
+				ForkSourceToken: "ses_parent_1",
+				WorktreePath:    t.TempDir(),
+			})
+			if err == nil {
+				t.Fatalf("expected policy violation for non-compliant StartForkedSession args %v", badArgs)
+			}
+			if spawned {
+				t.Fatalf("spawn attempted on StartForkedSession despite non-compliant args %v", badArgs)
+			}
+			var rpcErr *protocol.RPCError
+			if !errors.As(err, &rpcErr) || rpcErr.Code != protocol.CodePolicyViolation {
+				t.Fatalf("expected CodePolicyViolation for %v, got %v", badArgs, err)
+			}
+		}
+	})
+
+	t.Run("RealSubprocessStartForkedSessionBothProfiles", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			mode   string
+			driver adapter.Driver
+		}{
+			{
+				name:   "AntigravitySubprocessFork",
+				mode:   "agy",
+				driver: NewAntigravityDriver(os.Args[0]),
+			},
+			{
+				name:   "OpenCodeSubprocessFork",
+				mode:   "opencode",
+				driver: NewOpenCodeDriver(os.Args[0]),
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				worktree := t.TempDir()
+				sink := newRecordingSink()
+				starter := tc.driver.(adapter.SessionForkStarter)
+
+				handle, err := starter.StartForkedSession(ctx, adapter.SessionConfig{
+					SessionID:       "sess-subfork-" + tc.mode,
+					ForkSourceToken: "ses_parent_subproc",
+					WorktreePath:    worktree,
+					ExtraEnv: map[string]string{
+						helperEnvKey:  "1",
+						helperModeKey: tc.mode,
+						helperCwdKey:  worktree,
+					},
+					Sink: sink,
+				})
+				if err != nil {
+					t.Fatalf("StartForkedSession subprocess failed: %v", err)
+				}
+				defer func() { _ = handle.Close() }()
+
+				if got := handle.(adapter.ResumeTokenProvider).ResumeToken(); got != "ses_fork_1" {
+					t.Fatalf("expected forked subprocess ResumeToken 'ses_fork_1', got %q", got)
+				}
+				if err := handle.StartTurn(ctx, adapter.TurnRequest{TurnID: "turn-subfork-1", Prompt: "ping fork"}); err != nil {
+					t.Fatalf("StartTurn on subprocess fork failed: %v", err)
+				}
+				sink.waitFor(t, 5*time.Second, func(evs []recordedEvent) bool {
+					for _, e := range evs {
+						if e.typ == protocol.EventTurnCompleted && e.turnID == "turn-subfork-1" {
+							return true
+						}
+					}
+					return false
+				})
+			})
+		}
+	})
+}
+
+func TestHandshakeForkWithoutResumeOrLoadAppliesModelPlanAndSuppressesReplay(t *testing.T) {
+	ctx := context.Background()
+	worktree := t.TempDir()
+
+	agent := newMockACPAgent()
+	agent.enableFork = true
+	agent.enableResume = false
+	agent.enableLoadSession = false
+	agent.forkEmitReplay = true
+	agent.forkReturnID = "ses_fork_only_42"
+
+	sink := newRecordingSink()
+	d := NewOpenCodeDriver("").(*Driver)
+	d.testTransportFactory = func(context.Context, adapter.SessionConfig, []string) (sessionTransport, error) {
+		return newPipeTransport(agent), nil
+	}
+
+	handle, err := d.StartForkedSession(ctx, adapter.SessionConfig{
+		SessionID:       "sess-fork-only",
+		ForkSourceToken: "ses_parent_offline",
+		WorktreePath:    worktree,
+		Model:           "openai/gpt-5.3-codex",
+		AccessMode:      protocol.AccessPlan,
+		Sink:            sink,
+	})
+	if err != nil {
+		t.Fatalf("StartForkedSession failed when Fork!=nil and Resume==nil && !LoadSession: %v", err)
+	}
+	defer func() { _ = handle.Close() }()
+
+	if got := handle.(adapter.ResumeTokenProvider).ResumeToken(); got != "ses_fork_only_42" {
+		t.Fatalf("expected ResumeToken 'ses_fork_only_42', got %q", got)
+	}
+
+	caps := handle.Capabilities()
+	if !caps.CanFork || caps.CanResume {
+		t.Fatalf("expected CanFork=true CanResume=false, got %+v", caps)
+	}
+
+	agent.mu.Lock()
+	forkCalls := agent.forkCalls
+	newCalls := agent.newCalls
+	resumeCalls := agent.resumeCalls
+	loadCalls := agent.loadCalls
+	configCalls := slices.Clone(agent.configCalls)
+	currModel := agent.currentModel
+	currMode := agent.currentMode
+	agent.mu.Unlock()
+
+	if forkCalls != 1 || newCalls != 0 || resumeCalls != 0 || loadCalls != 0 {
+		t.Fatalf("expected fork=1 new=0 resume=0 load=0, got fork=%d new=%d resume=%d load=%d",
+			forkCalls, newCalls, resumeCalls, loadCalls)
+	}
+	if currModel != "openai/gpt-5.3-codex" || currMode != "plan" {
+		t.Fatalf("expected initial Model='openai/gpt-5.3-codex' and Mode='plan', got model=%q mode=%q", currModel, currMode)
+	}
+	if len(configCalls) != 2 {
+		t.Fatalf("expected 2 initial SetSessionConfigOption calls (model + plan), got %d: %+v", len(configCalls), configCalls)
+	}
+	for _, cc := range configCalls {
+		if cc.SessionId != "ses_fork_only_42" {
+			t.Fatalf("expected SetSessionConfigOption to target forked SessionId 'ses_fork_only_42', got %+v", cc)
+		}
+	}
+
+	// Verify stray replay notifications during UnstableForkSession were suppressed!
+	if leaked := sink.snapshot(); len(leaked) != 0 {
+		t.Fatalf("expected zero replay events leaked during session/fork, got %d: %+v", len(leaked), summarizeEvents(leaked))
+	}
+
+	// Verify metadata update during suppressed replay still updated internal title.
+	sh := handle.(*sessionHandle)
+	sh.mu.Lock()
+	gotTitle := sh.title
+	suppressAfter := sh.suppressReplay
+	sh.mu.Unlock()
+	if gotTitle != "Forked Session Title" {
+		t.Fatalf("expected title 'Forked Session Title' from suppressed replay metadata, got %q", gotTitle)
+	}
+	if suppressAfter {
+		t.Fatal("suppressReplay must be cleared immediately after UnstableForkSession")
+	}
+
+	// Verify subsequent live turn on the forked child streams normally against the forked SessionId.
+	if err := handle.StartTurn(ctx, adapter.TurnRequest{TurnID: "turn-after-fork", Prompt: "continue on fork"}); err != nil {
+		t.Fatalf("StartTurn after fork failed: %v", err)
+	}
+	evs := sink.waitFor(t, 5*time.Second, func(evs []recordedEvent) bool {
+		for _, e := range evs {
+			if e.typ == protocol.EventTurnCompleted && e.turnID == "turn-after-fork" {
+				return true
+			}
+		}
+		return false
+	})
+	var gotDelta bool
+	for _, ev := range evs {
+		if ev.typ == protocol.EventMessageDelta {
+			gotDelta = true
+		}
+	}
+	if !gotDelta {
+		t.Fatal("expected live EventMessageDelta on forked child after handshake")
+	}
+	agent.mu.Lock()
+	promptSID := agent.lastPromptReq.SessionId
+	agent.mu.Unlock()
+	if promptSID != "ses_fork_only_42" {
+		t.Fatalf("expected prompt SessionId 'ses_fork_only_42', got %q", promptSID)
+	}
+}
+
+func TestNativeForkValidationCapabilityAndUpstreamErrors(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("MutualExclusionAndEmptyForkToken", func(t *testing.T) {
+		for _, tc := range []struct {
+			name       string
+			useStarter bool
+			cfg        adapter.SessionConfig
+		}{
+			{
+				name:       "StartSession_BothResumeAndFork",
+				useStarter: false,
+				cfg: adapter.SessionConfig{
+					SessionID:       "sess-both-1",
+					ResumeToken:     "ses_r",
+					ForkSourceToken: "ses_f",
+					WorktreePath:    t.TempDir(),
+				},
+			},
+			{
+				name:       "StartForkedSession_BothResumeAndFork",
+				useStarter: true,
+				cfg: adapter.SessionConfig{
+					SessionID:       "sess-both-2",
+					ResumeToken:     "ses_r",
+					ForkSourceToken: "ses_f",
+					WorktreePath:    t.TempDir(),
+				},
+			},
+			{
+				name:       "StartForkedSession_EmptyForkToken",
+				useStarter: true,
+				cfg: adapter.SessionConfig{
+					SessionID:       "sess-empty-1",
+					ForkSourceToken: "",
+					WorktreePath:    t.TempDir(),
+				},
+			},
+			{
+				name:       "StartForkedSession_WhitespaceForkToken",
+				useStarter: true,
+				cfg: adapter.SessionConfig{
+					SessionID:       "sess-empty-2",
+					ForkSourceToken: "   \t ",
+					WorktreePath:    t.TempDir(),
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				spawned := false
+				d := NewOpenCodeDriver("").(*Driver)
+				d.testSpawnAttempted = func(string, []string) { spawned = true }
+				d.testTransportFactory = func(context.Context, adapter.SessionConfig, []string) (sessionTransport, error) {
+					spawned = true
+					return nil, errors.New("should not spawn on invalid token config")
+				}
+
+				var err error
+				if tc.useStarter {
+					_, err = d.StartForkedSession(ctx, tc.cfg)
+				} else {
+					_, err = d.StartSession(ctx, tc.cfg)
+				}
+				if err == nil {
+					t.Fatalf("expected ErrInvalidParams for %s, got nil", tc.name)
+				}
+				if spawned {
+					t.Fatalf("transport must not be spawned on invalid token config (%s)", tc.name)
+				}
+				var rpcErr *protocol.RPCError
+				if !errors.As(err, &rpcErr) ||
+					rpcErr.Code != protocol.CodeInvalidParams ||
+					rpcErr.ErrorCode != protocol.ErrInvalidParams {
+					t.Fatalf("expected CodeInvalidParams/ErrInvalidParams for %s, got %v", tc.name, err)
+				}
+			})
+		}
+	})
+
+	t.Run("UnsupportedForkCapability", func(t *testing.T) {
+		agent := newMockACPAgent()
+		agent.enableFork = false
+
+		d := NewOpenCodeDriver("").(*Driver)
+		d.testTransportFactory = func(context.Context, adapter.SessionConfig, []string) (sessionTransport, error) {
+			return newPipeTransport(agent), nil
+		}
+
+		// Handshake StartForkedSession fails with CodeCapabilityUnsupported/ErrCapabilityUnsupported.
+		_, err := d.StartForkedSession(ctx, adapter.SessionConfig{
+			SessionID:       "sess-no-fork-1",
+			ForkSourceToken: "ses_parent_1",
+			WorktreePath:    t.TempDir(),
+		})
+		var rpcErr *protocol.RPCError
+		if !errors.As(err, &rpcErr) ||
+			rpcErr.Code != protocol.CodeCapabilityUnsupported ||
+			rpcErr.ErrorCode != protocol.ErrCapabilityUnsupported {
+			t.Fatalf("expected CodeCapabilityUnsupported/ErrCapabilityUnsupported on handshake fork, got %v", err)
+		}
+
+		// Handshake StartSession(ForkSourceToken) also fails with CodeCapabilityUnsupported/ErrCapabilityUnsupported.
+		_, err = d.StartSession(ctx, adapter.SessionConfig{
+			SessionID:       "sess-no-fork-2",
+			ForkSourceToken: "ses_parent_1",
+			WorktreePath:    t.TempDir(),
+		})
+		rpcErr = nil
+		if !errors.As(err, &rpcErr) ||
+			rpcErr.Code != protocol.CodeCapabilityUnsupported ||
+			rpcErr.ErrorCode != protocol.ErrCapabilityUnsupported {
+			t.Fatalf("expected CodeCapabilityUnsupported/ErrCapabilityUnsupported on StartSession(ForkSourceToken), got %v", err)
+		}
+
+		agent.mu.Lock()
+		if agent.forkCalls != 0 || agent.newCalls != 0 {
+			t.Fatalf("expected forkCalls=0 newCalls=0 when fork capability absent, got fork=%d new=%d",
+				agent.forkCalls, agent.newCalls)
+		}
+		agent.mu.Unlock()
+
+		// Live ForkSession on an active handle without Fork capability also fails cleanly.
+		handle, err := d.StartSession(ctx, adapter.SessionConfig{
+			SessionID:    "sess-live-no-fork",
+			WorktreePath: t.TempDir(),
+		})
+		if err != nil {
+			t.Fatalf("StartSession failed: %v", err)
+		}
+		defer func() { _ = handle.Close() }()
+
+		if handle.Capabilities().CanFork {
+			t.Fatalf("expected CanFork=false when agent does not advertise Fork capability")
+		}
+		_, err = handle.(adapter.SessionForker).ForkSession(ctx, t.TempDir())
+		rpcErr = nil
+		if !errors.As(err, &rpcErr) ||
+			rpcErr.Code != protocol.CodeCapabilityUnsupported ||
+			rpcErr.ErrorCode != protocol.ErrCapabilityUnsupported {
+			t.Fatalf("expected CodeCapabilityUnsupported/ErrCapabilityUnsupported on live ForkSession, got %v", err)
+		}
+		agent.mu.Lock()
+		forkCalls := agent.forkCalls
+		agent.mu.Unlock()
+		if forkCalls != 0 {
+			t.Fatalf("expected zero session/fork RPCs when capability is unsupported, got %d", forkCalls)
+		}
+	})
+
+	t.Run("EmptyOrIdenticalSessionIDAndUpstreamError", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			returnID    string
+			forkErr     error
+			wantCode    int
+			wantErrCode protocol.ErrorCode
+		}{
+			{
+				name:        "EmptySessionID",
+				returnID:    "",
+				wantCode:    protocol.CodeInternalError,
+				wantErrCode: protocol.ErrInternal,
+			},
+			{
+				name:        "WhitespaceSessionID",
+				returnID:    "   ",
+				wantCode:    protocol.CodeInternalError,
+				wantErrCode: protocol.ErrInternal,
+			},
+			{
+				name:        "IdenticalSessionID",
+				returnID:    "ses_parent_same",
+				wantCode:    protocol.CodeInternalError,
+				wantErrCode: protocol.ErrInternal,
+			},
+			{
+				name:        "UpstreamMethodNotFound",
+				forkErr:     acp.NewMethodNotFound("session/fork"),
+				wantCode:    protocol.CodeCapabilityUnsupported,
+				wantErrCode: protocol.ErrCapabilityUnsupported,
+			},
+		} {
+			t.Run("Handshake_"+tc.name, func(t *testing.T) {
+				agent := newMockACPAgent()
+				agent.forkReturnID = tc.returnID
+				agent.forkErr = tc.forkErr
+
+				d := NewOpenCodeDriver("").(*Driver)
+				d.testTransportFactory = func(context.Context, adapter.SessionConfig, []string) (sessionTransport, error) {
+					return newPipeTransport(agent), nil
+				}
+
+				_, err := d.StartForkedSession(ctx, adapter.SessionConfig{
+					SessionID:       "sess-bad-fork-" + tc.name,
+					ForkSourceToken: "ses_parent_same",
+					WorktreePath:    t.TempDir(),
+				})
+				var rpcErr *protocol.RPCError
+				if !errors.As(err, &rpcErr) || rpcErr.Code != tc.wantCode || rpcErr.ErrorCode != tc.wantErrCode {
+					t.Fatalf("expected %d/%s, got %v", tc.wantCode, tc.wantErrCode, err)
+				}
+			})
+		}
+
+		// Live ForkSession empty / identical / RPC error checks.
+		agent := newMockACPAgent()
+		d := NewOpenCodeDriver("").(*Driver)
+		d.testTransportFactory = func(context.Context, adapter.SessionConfig, []string) (sessionTransport, error) {
+			return newPipeTransport(agent), nil
+		}
+		handle, err := d.StartSession(ctx, adapter.SessionConfig{
+			SessionID:    "sess-live-bad-fork",
+			WorktreePath: t.TempDir(),
+		})
+		if err != nil {
+			t.Fatalf("StartSession failed: %v", err)
+		}
+		defer func() { _ = handle.Close() }()
+
+		forker := handle.(adapter.SessionForker)
+		parentToken := handle.(adapter.ResumeTokenProvider).ResumeToken()
+
+		for _, tc := range []struct {
+			name        string
+			returnID    string
+			forkErr     error
+			wantCode    int
+			wantErrCode protocol.ErrorCode
+		}{
+			{
+				name:        "EmptySessionID",
+				returnID:    "",
+				wantCode:    protocol.CodeInternalError,
+				wantErrCode: protocol.ErrInternal,
+			},
+			{
+				name:        "IdenticalToParent",
+				returnID:    parentToken,
+				wantCode:    protocol.CodeInternalError,
+				wantErrCode: protocol.ErrInternal,
+			},
+			{
+				name:        "UpstreamInvalidParams",
+				forkErr:     acp.NewInvalidParams(map[string]any{"field": "sessionId"}),
+				wantCode:    protocol.CodeInvalidParams,
+				wantErrCode: protocol.ErrInvalidParams,
+			},
+		} {
+			t.Run("Live_"+tc.name, func(t *testing.T) {
+				agent.mu.Lock()
+				agent.forkReturnID = tc.returnID
+				agent.forkErr = tc.forkErr
+				agent.mu.Unlock()
+
+				_, err := forker.ForkSession(ctx, t.TempDir())
+				var rpcErr *protocol.RPCError
+				if !errors.As(err, &rpcErr) || rpcErr.Code != tc.wantCode || rpcErr.ErrorCode != tc.wantErrCode {
+					t.Fatalf("expected %d/%s, got %v", tc.wantCode, tc.wantErrCode, err)
+				}
+				if got := handle.(adapter.ResumeTokenProvider).ResumeToken(); got != parentToken {
+					t.Fatalf("parent ResumeToken mutated on failed live ForkSession: got %q, want %q", got, parentToken)
+				}
+			})
+		}
+	})
+}
+
+func TestLiveSessionForkerLifecycleAndBusyGuard(t *testing.T) {
+	ctx := context.Background()
+	parentWorktree := t.TempDir()
+	childWorktree := t.TempDir()
+
+	agent := newMockACPAgent()
+	turnGateReady := make(chan struct{})
+	turnGateRelease := make(chan struct{})
+	var turnCount atomic.Int32
+
+	agent.promptHandler = func(pCtx context.Context, a *mockACPAgent, params acp.PromptRequest) (acp.PromptResponse, error) {
+		n := turnCount.Add(1)
+		if n == 1 {
+			close(turnGateReady)
+			<-turnGateRelease
+		}
+		_ = a.peer().SessionUpdate(pCtx, acp.SessionNotification{
+			SessionId: params.SessionId,
+			Update:    acp.UpdateAgentMessageText(fmt.Sprintf("parent turn %d ok", n)),
+		})
+		return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+	}
+
+	sink := newRecordingSink()
+	d := NewOpenCodeDriver("").(*Driver)
+	d.testTransportFactory = func(context.Context, adapter.SessionConfig, []string) (sessionTransport, error) {
+		return newPipeTransport(agent), nil
+	}
+
+	handle, err := d.StartSession(ctx, adapter.SessionConfig{
+		SessionID:    "sess-live-parent",
+		WorktreePath: parentWorktree,
+		Sink:         sink,
+	})
+	if err != nil {
+		t.Fatalf("StartSession failed: %v", err)
+	}
+
+	forker, ok := handle.(adapter.SessionForker)
+	if !ok {
+		t.Fatal("SessionHandle must implement adapter.SessionForker")
+	}
+	rtp := handle.(adapter.ResumeTokenProvider)
+	parentToken := rtp.ResumeToken()
+	if parentToken != "ses_subproc_1" {
+		t.Fatalf("expected parent ResumeToken 'ses_subproc_1', got %q", parentToken)
+	}
+
+	// 1. Busy guard: ForkSession while a turn is active MUST fail with ErrSessionBusy!
+	if err := handle.StartTurn(ctx, adapter.TurnRequest{TurnID: "turn-busy-parent", Prompt: "work"}); err != nil {
+		t.Fatalf("StartTurn failed: %v", err)
+	}
+	<-turnGateReady
+
+	_, busyErr := forker.ForkSession(ctx, childWorktree)
+	var rpcBusy *protocol.RPCError
+	if !errors.As(busyErr, &rpcBusy) ||
+		rpcBusy.Code != protocol.CodeConflict ||
+		rpcBusy.ErrorCode != protocol.ErrSessionBusy {
+		t.Fatalf("expected CodeConflict/ErrSessionBusy during active turn, got %v", busyErr)
+	}
+	agent.mu.Lock()
+	busyForkCalls := agent.forkCalls
+	agent.mu.Unlock()
+	if busyForkCalls != 0 {
+		t.Fatalf("expected zero session/fork RPCs during active turn, got %d", busyForkCalls)
+	}
+
+	close(turnGateRelease)
+	sink.waitFor(t, 5*time.Second, func(evs []recordedEvent) bool {
+		for _, e := range evs {
+			if e.typ == protocol.EventTurnCompleted && e.turnID == "turn-busy-parent" {
+				return true
+			}
+		}
+		return false
+	})
+
+	// 2. Idle ForkSession with explicit targetCwd returns new token without mutating parent ResumeToken().
+	agent.mu.Lock()
+	agent.forkReturnID = "ses_live_fork_child_1"
+	agent.mu.Unlock()
+
+	forkedID, err := forker.ForkSession(ctx, childWorktree)
+	if err != nil {
+		t.Fatalf("live ForkSession(childWorktree) failed: %v", err)
+	}
+	if forkedID != "ses_live_fork_child_1" {
+		t.Fatalf("expected forkedID 'ses_live_fork_child_1', got %q", forkedID)
+	}
+	agent.mu.Lock()
+	lastReq := agent.lastForkReq
+	agent.mu.Unlock()
+	if lastReq.SessionId != acp.SessionId(parentToken) {
+		t.Fatalf("expected ForkSession request SessionId %q, got %q", parentToken, lastReq.SessionId)
+	}
+	if lastReq.Cwd != childWorktree {
+		t.Fatalf("expected ForkSession request Cwd %q, got %q", childWorktree, lastReq.Cwd)
+	}
+	if got := rtp.ResumeToken(); got != parentToken {
+		t.Fatalf("parent ResumeToken MUST NOT mutate after live ForkSession: got %q, want %q", got, parentToken)
+	}
+
+	// 3. Idle ForkSession with empty targetCwd defaults to parent cwd.
+	agent.mu.Lock()
+	agent.forkReturnID = "ses_live_fork_child_2"
+	agent.mu.Unlock()
+
+	forkedID2, err := forker.ForkSession(ctx, "")
+	if err != nil {
+		t.Fatalf("live ForkSession('') failed: %v", err)
+	}
+	if forkedID2 != "ses_live_fork_child_2" {
+		t.Fatalf("expected forkedID2 'ses_live_fork_child_2', got %q", forkedID2)
+	}
+	agent.mu.Lock()
+	lastReq2 := agent.lastForkReq
+	agent.mu.Unlock()
+	if lastReq2.Cwd != parentWorktree {
+		t.Fatalf("expected empty targetCwd to fall back to parent cwd %q, got %q", parentWorktree, lastReq2.Cwd)
+	}
+	if got := rtp.ResumeToken(); got != parentToken {
+		t.Fatalf("parent ResumeToken MUST NOT mutate: got %q, want %q", got, parentToken)
+	}
+
+	// 4. Subsequent turn on parent still targets original parentToken.
+	sink.reset()
+	if err := handle.StartTurn(ctx, adapter.TurnRequest{TurnID: "turn-parent-2", Prompt: "still parent"}); err != nil {
+		t.Fatalf("parent turn 2 failed: %v", err)
+	}
+	sink.waitFor(t, 5*time.Second, func(evs []recordedEvent) bool {
+		for _, e := range evs {
+			if e.typ == protocol.EventTurnCompleted && e.turnID == "turn-parent-2" {
+				return true
+			}
+		}
+		return false
+	})
+	agent.mu.Lock()
+	parentPromptSID := agent.lastPromptReq.SessionId
+	agent.mu.Unlock()
+	if string(parentPromptSID) != parentToken {
+		t.Fatalf("expected parent turn 2 to use SessionId %q, got %q", parentToken, parentPromptSID)
+	}
+
+	// 5. Canceled context fails fast before RPC.
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := forker.ForkSession(canceledCtx, childWorktree); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+
+	// 6. Missing active upstream acpSessionID fails with CodeInvalidRequest/ErrInvalidRequest.
+	unbound := &sessionHandle{
+		profile: openCodeProfile,
+		cfg:     adapter.SessionConfig{SessionID: "sess-unbound"},
+		agentCaps: acp.AgentCapabilities{
+			SessionCapabilities: acp.SessionCapabilities{
+				Fork: &acp.SessionForkCapabilities{},
+			},
+		},
+	}
+	_, unboundErr := unbound.ForkSession(ctx, childWorktree)
+	var rpcUnbound *protocol.RPCError
+	if !errors.As(unboundErr, &rpcUnbound) ||
+		rpcUnbound.Code != protocol.CodeInvalidRequest ||
+		rpcUnbound.ErrorCode != protocol.ErrInvalidRequest {
+		t.Fatalf("expected CodeInvalidRequest/ErrInvalidRequest for unbound session, got %v", unboundErr)
+	}
+
+	// 7. Closed session fails with CodeConflict/ErrHarnessUnavailable.
+	if err := handle.Close(); err != nil {
+		t.Fatalf("Close failed: %v", err)
+	}
+	_, closedErr := forker.ForkSession(ctx, childWorktree)
+	var rpcClosed *protocol.RPCError
+	if !errors.As(closedErr, &rpcClosed) ||
+		rpcClosed.Code != protocol.CodeConflict ||
+		rpcClosed.ErrorCode != protocol.ErrHarnessUnavailable {
+		t.Fatalf("expected CodeConflict/ErrHarnessUnavailable after Close, got %v", closedErr)
 	}
 }

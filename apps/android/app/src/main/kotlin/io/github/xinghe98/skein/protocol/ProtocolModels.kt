@@ -268,6 +268,46 @@ data class ContextAttachment(
 )
 
 @Serializable
+data class ContextHandoffPacket(
+    @SerialName("source_session_id") val sourceSessionId: String = "",
+    @SerialName("source_harness") val sourceHarness: String = "",
+    @SerialName("target_harness") val targetHarness: String = "",
+    val mode: String = "",
+    @SerialName("from_seq") val fromSeq: Long = 0L,
+    @SerialName("to_seq") val toSeq: Long = 0L,
+    @SerialName("token_cap") val tokenCap: Int = 0,
+    @SerialName("estimated_tokens") val estimatedTokens: Int = 0,
+    @SerialName("included_items") val includedItems: Int = 0,
+    @SerialName("omitted_items") val omittedItems: Int = 0,
+    @SerialName("original_request") val originalRequest: String = "",
+    @SerialName("changed_files") val changedFiles: List<String> = emptyList(),
+    @SerialName("plan_steps") val planSteps: List<PlanStep> = emptyList(),
+    @SerialName("prompt_text") val promptText: String = "",
+    @SerialName("generated_at") val generatedAt: String = "",
+)
+
+@Serializable
+data class MergeBackSessionResult(
+    @SerialName("parent_session_id") val parentSessionId: String = "",
+    @SerialName("child_session_id") val childSessionId: String = "",
+    val handoff: ContextHandoffPacket = ContextHandoffPacket(),
+    @SerialName("turn_id") val turnId: String = "",
+    @SerialName("queued_for_next_turn") val queuedForNextTurn: Boolean = false,
+)
+
+@Serializable
+data class MemoryRecord(
+    val id: String = "",
+    @SerialName("project_id") val projectId: String = "",
+    @SerialName("session_id") val sessionId: String = "",
+    val scope: String = "",
+    val key: String = "",
+    val content: String = "",
+    val tags: List<String> = emptyList(),
+    @SerialName("updated_at") val updatedAt: String = "",
+)
+
+@Serializable
 data class InlineAnnotation(
     val id: String = "",
     @SerialName("file_path") val filePath: String = "",

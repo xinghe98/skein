@@ -16,34 +16,39 @@ type projectGroup struct {
 	HostCapsule   string
 	RootPath      string
 	DefaultBranch string
+	Worktrees     []protocol.WorktreeInfo
 	Threads       []*threadItem
 }
 
 type threadItem struct {
-	ID              string
-	ProjectID       string
-	ProjectName     string
-	HostID          string
-	HostCapsule     string
-	WorktreeID      string
-	WorktreeName    string
-	WorktreePath    string
-	BranchName      string
-	Title           string
-	Age             string
-	Harness         protocol.HarnessKind
-	ModelLabel      string
-	AccessMode      protocol.AccessMode
-	Status          protocol.SessionStatus
-	Capabilities    protocol.Capabilities
-	SourceContext   *protocol.SessionSourceContext
-	QueuedTurns     []client.QueuedTurn
-	Additions       int
-	Deletions       int
-	RawPatch        string
-	PendingApproval *protocol.ApprovalRequest
-	LastError       *protocol.SessionErrorPayload
-	Messages        []*timelineMessage
+	ID                  string
+	ProjectID           string
+	ProjectName         string
+	HostID              string
+	HostCapsule         string
+	ParentSessionID     string
+	WorktreeID          string
+	WorktreeName        string
+	WorktreePath        string
+	BranchName          string
+	BaseBranch          string
+	IsMainWorktree      bool
+	SharedWorktreeCount int
+	Title               string
+	Age                 string
+	Harness             protocol.HarnessKind
+	ModelLabel          string
+	AccessMode          protocol.AccessMode
+	Status              protocol.SessionStatus
+	Capabilities        protocol.Capabilities
+	SourceContext       *protocol.SessionSourceContext
+	QueuedTurns         []client.QueuedTurn
+	Additions           int
+	Deletions           int
+	RawPatch            string
+	PendingApproval     *protocol.ApprovalRequest
+	LastError           *protocol.SessionErrorPayload
+	Messages            []*timelineMessage
 }
 
 func (th *threadItem) SourceBranch() string {
@@ -118,20 +123,24 @@ func seedSmokeProjects() ([]*projectGroup, []protocol.DiffFileStat, []protocol.P
 	}
 
 	sshThread := &threadItem{
-		ID:           "sess-ssh-pinning",
-		ProjectID:    "proj-api",
-		ProjectName:  "api-srv",
-		HostID:       "host-devbox",
-		HostCapsule:  "devbox·SSH",
-		WorktreeName: "wt-auth",
-		WorktreePath: "/srv/workspace/api-srv",
-		BranchName:   "feat/wss",
+		ID:                  "sess-ssh-pinning",
+		ProjectID:           "proj-api",
+		ProjectName:         "api-srv",
+		HostID:              "host-devbox",
+		HostCapsule:         "devbox·SSH",
+		WorktreeID:          "wt-api-auth",
+		WorktreeName:        "wt-auth",
+		WorktreePath:        "/srv/workspace/api-srv",
+		BranchName:          "feat/wss",
+		BaseBranch:          "main",
+		IsMainWorktree:      false,
+		SharedWorktreeCount: 1,
 		SourceContext: &protocol.SessionSourceContext{
 			RepoRoot:     "/srv/workspace/api-srv",
 			WorktreePath: "/srv/workspace/api-srv",
 			Branch:       "feat/wss",
 		},
-		Title:        "SSH keepalive & Ed25519 pinning",
+		Title: "SSH keepalive & Ed25519 pinning",
 		Age:          "now",
 		Harness:      protocol.HarnessOMP,
 		ModelLabel:   "omp v19",
@@ -178,20 +187,24 @@ func seedSmokeProjects() ([]*projectGroup, []protocol.DiffFileStat, []protocol.P
 	}
 
 	skeinSmoke := &threadItem{
-		ID:           "sess-mygo-smoke",
-		ProjectID:    "proj-skein",
-		ProjectName:  "skein",
-		HostID:       "host-local",
-		HostCapsule:  "local",
-		WorktreeName: "main",
-		WorktreePath: "~/workspace/skein",
-		BranchName:   "main",
+		ID:                  "sess-mygo-smoke",
+		ProjectID:           "proj-skein",
+		ProjectName:         "skein",
+		HostID:              "host-local",
+		HostCapsule:         "local",
+		WorktreeID:          "wt-skein-main",
+		WorktreeName:        "main",
+		WorktreePath:        "~/workspace/skein",
+		BranchName:          "main",
+		BaseBranch:          "main",
+		IsMainWorktree:      true,
+		SharedWorktreeCount: 1,
 		SourceContext: &protocol.SessionSourceContext{
 			RepoRoot:     "~/workspace/skein",
 			WorktreePath: "~/workspace/skein",
 			Branch:       "main",
 		},
-		Title:        "MyGo D3D11 120Hz smoke check",
+		Title: "MyGo D3D11 120Hz smoke check",
 		Age:          "8m",
 		Harness:      protocol.HarnessCodex,
 		ModelLabel:   "codex app-server",
@@ -221,20 +234,24 @@ func seedSmokeProjects() ([]*projectGroup, []protocol.DiffFileStat, []protocol.P
 	}
 
 	agyThread := &threadItem{
-		ID:           "sess-agy-acp",
-		ProjectID:    "proj-trainer",
-		ProjectName:  "trainer",
-		HostID:       "host-lab",
-		HostCapsule:  "lab·Relay(E2EE)",
-		WorktreeName: "wt-eval",
-		WorktreePath: "/opt/lab/trainer",
-		BranchName:   "feat/acp-driver",
+		ID:                  "sess-agy-acp",
+		ProjectID:           "proj-trainer",
+		ProjectName:         "trainer",
+		HostID:              "host-lab",
+		HostCapsule:         "lab·Relay(E2EE)",
+		WorktreeID:          "wt-trainer-eval",
+		WorktreeName:        "wt-eval",
+		WorktreePath:        "/opt/lab/trainer",
+		BranchName:          "feat/acp-driver",
+		BaseBranch:          "main",
+		IsMainWorktree:      false,
+		SharedWorktreeCount: 1,
 		SourceContext: &protocol.SessionSourceContext{
 			RepoRoot:     "/opt/lab/trainer",
 			WorktreePath: "/opt/lab/trainer",
 			Branch:       "feat/acp-driver",
 		},
-		Title:        "Antigravity ACP stdio adapter",
+		Title: "Antigravity ACP stdio adapter",
 		Age:          "1h",
 		Harness:      protocol.HarnessAntigravity,
 		ModelLabel:   "agy acp",
@@ -267,7 +284,10 @@ func seedSmokeProjects() ([]*projectGroup, []protocol.DiffFileStat, []protocol.P
 			HostCapsule:   "local",
 			RootPath:      "~/workspace/skein",
 			DefaultBranch: "main",
-			Threads:       []*threadItem{skeinSmoke},
+			Worktrees: []protocol.WorktreeInfo{
+				{ID: "wt-skein-main", ProjectID: "proj-skein", Name: "main", Path: "~/workspace/skein", Branch: "main", BaseBranch: "main", IsMain: true},
+			},
+			Threads: []*threadItem{skeinSmoke},
 		},
 		{
 			ID:            "proj-api",
@@ -276,7 +296,11 @@ func seedSmokeProjects() ([]*projectGroup, []protocol.DiffFileStat, []protocol.P
 			HostCapsule:   "devbox·SSH",
 			RootPath:      "/srv/workspace/api-srv",
 			DefaultBranch: "main",
-			Threads:       []*threadItem{sshThread},
+			Worktrees: []protocol.WorktreeInfo{
+				{ID: "wt-api-main", ProjectID: "proj-api", Name: "main", Path: "/srv/workspace/api-srv", Branch: "main", BaseBranch: "main", IsMain: true},
+				{ID: "wt-api-auth", ProjectID: "proj-api", Name: "wt-auth", Path: "/srv/workspace/api-srv/.worktrees/wt-auth", Branch: "feat/wss", BaseBranch: "main", IsMain: false},
+			},
+			Threads: []*threadItem{sshThread},
 		},
 		{
 			ID:            "proj-trainer",
@@ -285,7 +309,11 @@ func seedSmokeProjects() ([]*projectGroup, []protocol.DiffFileStat, []protocol.P
 			HostCapsule:   "lab·Relay(E2EE)",
 			RootPath:      "/opt/lab/trainer",
 			DefaultBranch: "main",
-			Threads:       []*threadItem{agyThread},
+			Worktrees: []protocol.WorktreeInfo{
+				{ID: "wt-trainer-main", ProjectID: "proj-trainer", Name: "main", Path: "/opt/lab/trainer", Branch: "main", BaseBranch: "main", IsMain: true},
+				{ID: "wt-trainer-eval", ProjectID: "proj-trainer", Name: "wt-eval", Path: "/opt/lab/trainer/.worktrees/wt-eval", Branch: "feat/acp-driver", BaseBranch: "main", IsMain: false},
+			},
+			Threads: []*threadItem{agyThread},
 		},
 	}
 

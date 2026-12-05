@@ -198,6 +198,10 @@ type getStateData struct {
 	TodoPhases     []todoPhase  `json:"todoPhases"`
 }
 
+type forkResponseData struct {
+	Cancelled bool `json:"cancelled"`
+}
+
 type messageUpdateFrame struct {
 	Type                  string                `json:"type"`
 	MessageID             string                `json:"messageId"`

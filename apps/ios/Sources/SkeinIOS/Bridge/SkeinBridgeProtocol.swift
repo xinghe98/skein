@@ -54,7 +54,176 @@ public protocol SkeinBridgeClient: Sendable {
         note: String
     ) async throws
 
+    func openProject(hostID: String, rootPath: String) async throws -> Project
+    func listWorktrees(hostID: String, projectID: String) async throws -> [WorktreeInfo]
+    func createWorktree(hostID: String, projectID: String, branch: String, baseBranch: String) async throws -> WorktreeInfo
+    func diffWorktree(hostID: String, worktreeID: String) async throws -> DiffUpdatedPayload
+    func mergeWorktreeJSON(
+        hostID: String,
+        projectID: String,
+        worktreeID: String,
+        sourceBranch: String,
+        targetBranch: String,
+        strategy: String,
+        commitMessage: String
+    ) async throws -> String
+    func removeWorktree(hostID: String, projectID: String, worktreeID: String, force: Bool) async throws
+
+    func createSession(
+        hostID: String,
+        projectID: String,
+        worktreeID: String,
+        title: String,
+        harness: HarnessKind,
+        model: String,
+        accessMode: AccessMode?,
+        createWorktree: Bool
+    ) async throws -> Session
+    func forkSession(
+        hostID: String,
+        sessionID: String,
+        title: String,
+        worktreeID: String,
+        targetHarness: HarnessKind?,
+        targetModel: String,
+        createWorktree: Bool
+    ) async throws -> Session
+    func setSessionHarness(hostID: String, sessionID: String, harness: HarnessKind, model: String) async throws -> Session
+    func moveSessionWorktree(
+        hostID: String,
+        sessionID: String,
+        worktreeID: String,
+        branch: String,
+        baseBranch: String,
+        createWorktree: Bool
+    ) async throws -> Session
+    func mergeBackSession(hostID: String, childSessionID: String, note: String, startTurn: Bool) async throws -> MergeBackSessionResult
+    func previewSessionHandoff(hostID: String, sessionID: String, targetHarness: HarnessKind?) async throws -> ContextHandoffPacket
+    func listChildSessions(hostID: String, parentSessionID: String, includeArchived: Bool) async throws -> [Session]
+    func renameSession(hostID: String, sessionID: String, title: String) async throws -> Session
+    func archiveSession(hostID: String, sessionID: String, archived: Bool) async throws
+    func setSessionModel(hostID: String, sessionID: String, model: String) async throws
+    func setSessionAccessMode(hostID: String, sessionID: String, mode: AccessMode) async throws
+
+    func submitAnnotationsJSON(hostID: String, paramsJSON: String) async throws
+    func listMemories(hostID: String, projectID: String, sessionID: String, scope: String) async throws -> [MemoryRecord]
+    func upsertMemoryJSON(hostID: String, paramsJSON: String) async throws
+
     func close() async
+}
+
+public extension SkeinBridgeClient {
+    func openProject(hostID: String, rootPath: String) async throws -> Project {
+        throw SkeinBridgeError.rpc(RPCError(code: -32601, errorCode: .methodNotFound, message: "openProject is not implemented"))
+    }
+
+    func listWorktrees(hostID: String, projectID: String) async throws -> [WorktreeInfo] {
+        throw SkeinBridgeError.rpc(RPCError(code: -32601, errorCode: .methodNotFound, message: "listWorktrees is not implemented"))
+    }
+
+    func createWorktree(hostID: String, projectID: String, branch: String, baseBranch: String) async throws -> WorktreeInfo {
+        throw SkeinBridgeError.rpc(RPCError(code: -32601, errorCode: .methodNotFound, message: "createWorktree is not implemented"))
+    }
+
+    func diffWorktree(hostID: String, worktreeID: String) async throws -> DiffUpdatedPayload {
+        throw SkeinBridgeError.rpc(RPCError(code: -32601, errorCode: .methodNotFound, message: "diffWorktree is not implemented"))
+    }
+
+    func mergeWorktreeJSON(
+        hostID: String,
+        projectID: String,
+        worktreeID: String,
+        sourceBranch: String,
+        targetBranch: String,
+        strategy: String,
+        commitMessage: String
+    ) async throws -> String {
+        throw SkeinBridgeError.rpc(RPCError(code: -32601, errorCode: .methodNotFound, message: "mergeWorktreeJSON is not implemented"))
+    }
+
+    func removeWorktree(hostID: String, projectID: String, worktreeID: String, force: Bool) async throws {
+        throw SkeinBridgeError.rpc(RPCError(code: -32601, errorCode: .methodNotFound, message: "removeWorktree is not implemented"))
+    }
+
+    func createSession(
+        hostID: String,
+        projectID: String,
+        worktreeID: String,
+        title: String,
+        harness: HarnessKind,
+        model: String,
+        accessMode: AccessMode?,
+        createWorktree: Bool
+    ) async throws -> Session {
+        throw SkeinBridgeError.rpc(RPCError(code: -32601, errorCode: .methodNotFound, message: "createSession is not implemented"))
+    }
+
+    func forkSession(
+        hostID: String,
+        sessionID: String,
+        title: String,
+        worktreeID: String,
+        targetHarness: HarnessKind?,
+        targetModel: String,
+        createWorktree: Bool
+    ) async throws -> Session {
+        throw SkeinBridgeError.rpc(RPCError(code: -32601, errorCode: .methodNotFound, message: "forkSession is not implemented"))
+    }
+
+    func setSessionHarness(hostID: String, sessionID: String, harness: HarnessKind, model: String) async throws -> Session {
+        throw SkeinBridgeError.rpc(RPCError(code: -32601, errorCode: .methodNotFound, message: "setSessionHarness is not implemented"))
+    }
+
+    func moveSessionWorktree(
+        hostID: String,
+        sessionID: String,
+        worktreeID: String,
+        branch: String,
+        baseBranch: String,
+        createWorktree: Bool
+    ) async throws -> Session {
+        throw SkeinBridgeError.rpc(RPCError(code: -32601, errorCode: .methodNotFound, message: "moveSessionWorktree is not implemented"))
+    }
+
+    func mergeBackSession(hostID: String, childSessionID: String, note: String, startTurn: Bool) async throws -> MergeBackSessionResult {
+        throw SkeinBridgeError.rpc(RPCError(code: -32601, errorCode: .methodNotFound, message: "mergeBackSession is not implemented"))
+    }
+
+    func previewSessionHandoff(hostID: String, sessionID: String, targetHarness: HarnessKind?) async throws -> ContextHandoffPacket {
+        throw SkeinBridgeError.rpc(RPCError(code: -32601, errorCode: .methodNotFound, message: "previewSessionHandoff is not implemented"))
+    }
+
+    func listChildSessions(hostID: String, parentSessionID: String, includeArchived: Bool) async throws -> [Session] {
+        throw SkeinBridgeError.rpc(RPCError(code: -32601, errorCode: .methodNotFound, message: "listChildSessions is not implemented"))
+    }
+
+    func renameSession(hostID: String, sessionID: String, title: String) async throws -> Session {
+        throw SkeinBridgeError.rpc(RPCError(code: -32601, errorCode: .methodNotFound, message: "renameSession is not implemented"))
+    }
+
+    func archiveSession(hostID: String, sessionID: String, archived: Bool) async throws {
+        throw SkeinBridgeError.rpc(RPCError(code: -32601, errorCode: .methodNotFound, message: "archiveSession is not implemented"))
+    }
+
+    func setSessionModel(hostID: String, sessionID: String, model: String) async throws {
+        throw SkeinBridgeError.rpc(RPCError(code: -32601, errorCode: .methodNotFound, message: "setSessionModel is not implemented"))
+    }
+
+    func setSessionAccessMode(hostID: String, sessionID: String, mode: AccessMode) async throws {
+        throw SkeinBridgeError.rpc(RPCError(code: -32601, errorCode: .methodNotFound, message: "setSessionAccessMode is not implemented"))
+    }
+
+    func submitAnnotationsJSON(hostID: String, paramsJSON: String) async throws {
+        throw SkeinBridgeError.rpc(RPCError(code: -32601, errorCode: .methodNotFound, message: "submitAnnotationsJSON is not implemented"))
+    }
+
+    func listMemories(hostID: String, projectID: String, sessionID: String, scope: String) async throws -> [MemoryRecord] {
+        throw SkeinBridgeError.rpc(RPCError(code: -32601, errorCode: .methodNotFound, message: "listMemories is not implemented"))
+    }
+
+    func upsertMemoryJSON(hostID: String, paramsJSON: String) async throws {
+        throw SkeinBridgeError.rpc(RPCError(code: -32601, errorCode: .methodNotFound, message: "upsertMemoryJSON is not implemented"))
+    }
 }
 
 public protocol BridgeSimulationCapable: SkeinBridgeClient {

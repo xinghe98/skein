@@ -19,16 +19,24 @@ const (
 	MethodWorktreeMerge      = "worktree.merge"
 	MethodWorktreeRemove     = "worktree.remove"
 
-	MethodSessionList          = "session.list"
-	MethodSessionCreate        = "session.create"
-	MethodSessionGet           = "session.get"
-	MethodSessionDigest        = "session.digest"
-	MethodSessionRename        = "session.rename"
-	MethodSessionArchive       = "session.archive"
-	MethodSessionFork          = "session.fork"
-	MethodSessionHandoff       = "session.handoff"
-	MethodSessionSetModel      = "session.set_model"
-	MethodSessionSetAccessMode = "session.set_access_mode"
+	MethodSessionList           = "session.list"
+	MethodSessionCreate         = "session.create"
+	MethodSessionGet            = "session.get"
+	MethodSessionDigest         = "session.digest"
+	MethodSessionRename         = "session.rename"
+	MethodSessionArchive        = "session.archive"
+	MethodSessionFork           = "session.fork"
+	MethodSessionHandoff        = "session.handoff"
+	MethodSessionSetModel       = "session.set_model"
+	MethodSessionSetAccessMode  = "session.set_access_mode"
+	MethodSessionSetHarness     = "session.set_harness"
+	MethodSessionMoveWorktree   = "session.move_worktree"
+	MethodSessionMergeBack      = "session.merge_back"
+	MethodSessionHandoffPreview = "session.handoff_preview"
+	MethodSessionListChildren   = "session.list_children"
+
+	MethodMemoryList   = "memory.list"
+	MethodMemoryUpsert = "memory.upsert"
 
 	MethodTurnStart             = "turn.start"
 	MethodTurnSteer             = "turn.steer"
@@ -76,13 +84,97 @@ type ReplayEventsResult struct {
 }
 
 // CreateSessionParams creates a new session bound to a project/worktree and harness.
+// When CreateWorktree is true and WorktreeID is empty, skeind creates a new isolated
+// Git worktree (auto-naming the branch skein/<hex> when WorktreeBranch is omitted).
 type CreateSessionParams struct {
-	ProjectID  string      `json:"project_id"`
-	WorktreeID string      `json:"worktree_id,omitempty"`
-	Title      string      `json:"title,omitempty"`
-	Harness    HarnessKind `json:"harness"`
-	Model      string      `json:"model,omitempty"`
-	AccessMode AccessMode  `json:"access_mode,omitempty"`
+	ProjectID      string      `json:"project_id"`
+	WorktreeID     string      `json:"worktree_id,omitempty"`
+	CreateWorktree bool        `json:"create_worktree,omitempty"`
+	WorktreeBranch string      `json:"worktree_branch,omitempty"`
+	BaseBranch     string      `json:"base_branch,omitempty"`
+	Title          string      `json:"title,omitempty"`
+	Harness        HarnessKind `json:"harness"`
+	Model          string      `json:"model,omitempty"`
+	AccessMode     AccessMode  `json:"access_mode,omitempty"`
+}
+
+// ForkSessionParams forks an existing session onto the same or a target worktree,
+// optionally creating a new isolated worktree or switching to another harness via
+// a portable context handoff.
+type ForkSessionParams struct {
+	SessionID      string      `json:"session_id"`
+	WorktreeID     string      `json:"worktree_id,omitempty"`
+	CreateWorktree bool        `json:"create_worktree,omitempty"`
+	WorktreeBranch string      `json:"worktree_branch,omitempty"`
+	BaseBranch     string      `json:"base_branch,omitempty"`
+	Title          string      `json:"title,omitempty"`
+	TargetHarness  HarnessKind `json:"target_harness,omitempty"`
+	TargetModel    string      `json:"target_model,omitempty"`
+}
+
+// SetSessionHarnessParams switches a thread's active harness in-place with portable
+// context handoff (and delta handoff when returning to a previously used harness).
+type SetSessionHarnessParams struct {
+	SessionID string      `json:"session_id"`
+	Harness   HarnessKind `json:"harness"`
+	Model     string      `json:"model,omitempty"`
+}
+
+// MoveSessionWorktreeParams moves an idle session to an existing or newly created worktree.
+type MoveSessionWorktreeParams struct {
+	SessionID      string `json:"session_id"`
+	WorktreeID     string `json:"worktree_id,omitempty"`
+	CreateWorktree bool   `json:"create_worktree,omitempty"`
+	Branch         string `json:"branch,omitempty"`
+	BaseBranch     string `json:"base_branch,omitempty"`
+}
+
+// MergeBackSessionParams compiles eligible child-branch delta items since the fork point
+// (or previous merge-back) and injects the handoff summary back into the parent session.
+type MergeBackSessionParams struct {
+	ChildSessionID string `json:"child_session_id"`
+	Note           string `json:"note,omitempty"`
+	StartTurn      bool   `json:"start_turn,omitempty"`
+}
+
+// MergeBackSessionResult reports the parent merge-back handoff outcome.
+type MergeBackSessionResult struct {
+	ParentSessionID   string               `json:"parent_session_id"`
+	ChildSessionID    string               `json:"child_session_id"`
+	Handoff           ContextHandoffPacket `json:"handoff"`
+	TurnID            string               `json:"turn_id,omitempty"`
+	QueuedForNextTurn bool                 `json:"queued_for_next_turn"`
+}
+
+// HandoffPreviewParams requests a budgeted portable context handoff preview for sessionID.
+type HandoffPreviewParams struct {
+	SessionID     string      `json:"session_id"`
+	TargetHarness HarnessKind `json:"target_harness,omitempty"`
+	AfterSeq      uint64      `json:"after_seq,omitempty"`
+	TokenCap      int         `json:"token_cap,omitempty"`
+}
+
+// ListChildSessionsParams lists child sessions forked from ParentSessionID.
+type ListChildSessionsParams struct {
+	ParentSessionID string `json:"parent_session_id"`
+	IncludeArchived bool   `json:"include_archived,omitempty"`
+}
+
+// MemoryListParams lists user/agent structured memories for a project (excluding internal runtime keys).
+type MemoryListParams struct {
+	ProjectID string `json:"project_id"`
+	SessionID string `json:"session_id,omitempty"`
+	Scope     string `json:"scope,omitempty"`
+}
+
+// MemoryUpsertParams creates or updates a user/agent structured memory entry.
+type MemoryUpsertParams struct {
+	ProjectID string   `json:"project_id"`
+	SessionID string   `json:"session_id,omitempty"`
+	Scope     string   `json:"scope"`
+	Key       string   `json:"key"`
+	Content   string   `json:"content"`
+	Tags      []string `json:"tags,omitempty"`
 }
 
 // StartTurnParams begins a new user turn in an existing session.
@@ -122,11 +214,16 @@ type DequeueTurnParams struct {
 
 // SessionHandoffParams creates a new goal-directed child session with an editable summary prompt.
 type SessionHandoffParams struct {
-	SessionID     string `json:"session_id"`
-	Goal          string `json:"goal,omitempty"`
-	SummaryPrompt string `json:"summary_prompt,omitempty"`
-	Title         string `json:"title,omitempty"`
-	WorktreeID    string `json:"worktree_id,omitempty"`
+	SessionID      string      `json:"session_id"`
+	Goal           string      `json:"goal,omitempty"`
+	SummaryPrompt  string      `json:"summary_prompt,omitempty"`
+	Title          string      `json:"title,omitempty"`
+	WorktreeID     string      `json:"worktree_id,omitempty"`
+	CreateWorktree bool        `json:"create_worktree,omitempty"`
+	WorktreeBranch string      `json:"worktree_branch,omitempty"`
+	BaseBranch     string      `json:"base_branch,omitempty"`
+	TargetHarness  HarnessKind `json:"target_harness,omitempty"`
+	TargetModel    string      `json:"target_model,omitempty"`
 }
 
 // SessionHandoffResult returns the created child session and optional initial TurnID when SummaryPrompt is non-empty.

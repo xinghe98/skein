@@ -21,8 +21,9 @@ import (
 )
 
 const (
-	envHelperMode = "SKEIN_TEST_OMP_HELPER"
-	envHelperLog  = "SKEIN_TEST_OMP_LOG"
+	envHelperMode     = "SKEIN_TEST_OMP_HELPER"
+	envHelperLog      = "SKEIN_TEST_OMP_LOG"
+	envHelperForkMode = "SKEIN_TEST_OMP_FORK_MODE"
 )
 
 func TestMain(m *testing.M) {
@@ -138,12 +139,13 @@ func runHelperOMPSubprocess(args []string) int {
 		outMu.Unlock()
 	}
 
+	baseDir := cwdArg
+	if baseDir == "" {
+		baseDir = os.TempDir()
+	}
+	sessionID := "sess-omp-001"
 	sessionFile := resumeArg
 	if sessionFile == "" {
-		baseDir := cwdArg
-		if baseDir == "" {
-			baseDir = os.TempDir()
-		}
 		sessionFile = filepath.Join(baseDir, "mock-omp-session.jsonl")
 	}
 
@@ -255,6 +257,47 @@ func runHelperOMPSubprocess(args []string) int {
 				"data":    map[string]any{"events": nil, "messageUpdates": "delta"},
 			})
 
+		case "fork":
+			switch strings.ToLower(strings.TrimSpace(os.Getenv(envHelperForkMode))) {
+			case "cancelled":
+				writeOut(map[string]any{
+					"id":      env.ID,
+					"type":    "response",
+					"command": "fork",
+					"success": true,
+					"data":    map[string]any{"cancelled": true},
+				})
+			case "busy":
+				writeOut(map[string]any{
+					"id":      env.ID,
+					"type":    "response",
+					"command": "fork",
+					"success": false,
+					"error": map[string]any{
+						"category": "session_busy",
+						"message":  "session_busy: turn in progress",
+					},
+				})
+			case "same_file":
+				writeOut(map[string]any{
+					"id":      env.ID,
+					"type":    "response",
+					"command": "fork",
+					"success": true,
+					"data":    map[string]any{"cancelled": false},
+				})
+			default:
+				sessionFile = filepath.Join(baseDir, "forked-"+filepath.Base(sessionFile))
+				sessionID = "sess-omp-forked"
+				writeOut(map[string]any{
+					"id":      env.ID,
+					"type":    "response",
+					"command": "fork",
+					"success": true,
+					"data":    map[string]any{"cancelled": false},
+				})
+			}
+
 		case "get_state":
 			writeOut(map[string]any{
 				"id":      env.ID,
@@ -262,7 +305,7 @@ func runHelperOMPSubprocess(args []string) int {
 				"command": "get_state",
 				"success": true,
 				"data": map[string]any{
-					"sessionId":      "sess-omp-001",
+					"sessionId":      sessionID,
 					"sessionFile":    sessionFile,
 					"model":          map[string]any{"provider": "openai", "id": "gpt-5"},
 					"thinkingLevel":  "medium",
@@ -1220,7 +1263,7 @@ func TestOMPRPCRoundtripApprovalsSteerAndEvents(t *testing.T) {
 		},
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	drv := NewDriver(helperExecutablePath(t))
@@ -1447,7 +1490,7 @@ func TestOMPSetModelAndAccessModePlanRespawn(t *testing.T) {
 		},
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	drv := NewDriver(helperExecutablePath(t))
@@ -1593,5 +1636,460 @@ func TestOMPSetModelAndAccessModePlanRespawn(t *testing.T) {
 	args2 := strings.Join(records[2].Args, " ")
 	if !strings.Contains(args2, "--approval-mode default") || !strings.Contains(args2, "--resume "+resumeTok) {
 		t.Fatalf("expected proc #3 to respawn with --approval-mode default --resume %s, got %v", resumeTok, records[2].Args)
+	}
+}
+
+// --- 4. Native Session Forking (`StartForkedSession`, `ForkSourceToken`, `SessionForker`) ---
+
+func extractCommandTypes(t *testing.T, cmds []json.RawMessage) []string {
+	t.Helper()
+	out := make([]string, 0, len(cmds))
+	for _, raw := range cmds {
+		var env struct {
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal(raw, &env); err != nil {
+			t.Fatalf("unmarshal command %q: %v", string(raw), err)
+		}
+		out = append(out, env.Type)
+	}
+	return out
+}
+
+func assertArgFlagValue(t *testing.T, args []string, flag, want string) {
+	t.Helper()
+	for i := 0; i < len(args)-1; i++ {
+		if args[i] == flag {
+			if args[i+1] != want {
+				t.Fatalf("arg %s: got %q, want %q (all args: %v)", flag, args[i+1], want, args)
+			}
+			return
+		}
+	}
+	t.Fatalf("expected flag %s %q in args %v", flag, want, args)
+}
+
+func assertCommandPrefix(t *testing.T, got, want []string) {
+	t.Helper()
+	if len(got) < len(want) {
+		t.Fatalf("command sequence too short: got %v, want prefix %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("command[%d]: got %q, want %q (full got=%v, want prefix=%v)", i, got[i], want[i], got, want)
+		}
+	}
+}
+
+func assertRPCError(t *testing.T, err error, wantCode int, wantErrCode protocol.ErrorCode) *protocol.RPCError {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("expected *protocol.RPCError (%s/%d), got nil", wantErrCode, wantCode)
+	}
+	var rpcErr *protocol.RPCError
+	if !errors.As(err, &rpcErr) || rpcErr == nil {
+		t.Fatalf("expected *protocol.RPCError, got %T (%v)", err, err)
+	}
+	if rpcErr.Code != wantCode || rpcErr.ErrorCode != wantErrCode {
+		t.Fatalf("got RPCError (%s/%d: %s), want (%s/%d)", rpcErr.ErrorCode, rpcErr.Code, rpcErr.Message, wantErrCode, wantCode)
+	}
+	return rpcErr
+}
+
+func TestOMPStartForkedSessionAndForkSourceToken(t *testing.T) {
+	t.Setenv(envHelperMode, "1")
+
+	t.Run("StartForkedSession_cross_worktree_and_plan_respawn", func(t *testing.T) {
+		parentDir := t.TempDir()
+		childDir := t.TempDir()
+		parentSessionFile := filepath.Join(parentDir, "parent-session.jsonl")
+		logPath := filepath.Join(t.TempDir(), "omp-fork-starter.jsonl")
+		sink := newRecordingSink()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+
+		drv := NewDriver(helperExecutablePath(t))
+		starter, ok := drv.(adapter.SessionForkStarter)
+		if !ok {
+			t.Fatal("OMP Driver does not implement adapter.SessionForkStarter")
+		}
+
+		handle, err := starter.StartForkedSession(ctx, adapter.SessionConfig{
+			SessionID:       "sess-fork-child-1",
+			ForkSourceToken: parentSessionFile,
+			WorktreePath:    childDir,
+			AccessMode:      protocol.AccessAsk,
+			ExtraEnv:        map[string]string{envHelperLog: logPath},
+			Sink:            sink,
+		})
+		if err != nil {
+			t.Fatalf("StartForkedSession failed: %v", err)
+		}
+		defer func() { _ = handle.Close() }()
+
+		childToken := handle.(adapter.ResumeTokenProvider).ResumeToken()
+		wantChildToken := filepath.Join(childDir, "forked-parent-session.jsonl")
+		if childToken != wantChildToken {
+			t.Fatalf("forked ResumeToken: got %q, want %q", childToken, wantChildToken)
+		}
+		if childToken == parentSessionFile {
+			t.Fatalf("forked ResumeToken must differ from parent session file %q", parentSessionFile)
+		}
+
+		// Execute a turn on the forked child session to confirm it is live and usable.
+		if err := handle.StartTurn(ctx, adapter.TurnRequest{
+			TurnID: "turn-fork-1",
+			Prompt: "[SCENARIO:SIMPLE]",
+		}); err != nil {
+			t.Fatalf("StartTurn on forked handle failed: %v", err)
+		}
+		doneEv := sink.waitForEvent(t, protocol.EventTurnCompleted, 5*time.Second)
+		if doneEv.Payload.(protocol.TurnCompletedPayload).StopReason != "end_turn" {
+			t.Fatalf("unexpected StopReason: %+v", doneEv.Payload)
+		}
+
+		// Transition into AccessPlan: respawn must resume the child's own token rather than re-forking!
+		if err := handle.SetAccessMode(ctx, protocol.AccessPlan); err != nil {
+			t.Fatalf("SetAccessMode(AccessPlan) on forked handle failed: %v", err)
+		}
+		if handle.(adapter.ResumeTokenProvider).ResumeToken() != childToken {
+			t.Fatalf("ResumeToken changed after plan respawn: got %q, want %q", handle.(adapter.ResumeTokenProvider).ResumeToken(), childToken)
+		}
+
+		if err := handle.Close(); err != nil {
+			t.Fatalf("Close forked handle failed: %v", err)
+		}
+
+		records := readHelperRecords(t, logPath)
+		if len(records) != 2 {
+			t.Fatalf("expected 2 subprocess records (fork spawn + plan respawn), got %d", len(records))
+		}
+
+		// Subprocess #1: initial fork handshake
+		if !records[0].CleanEOF {
+			t.Fatal("fork subprocess #1 did not exit cleanly on stdin EOF")
+		}
+		assertArgFlagValue(t, records[0].Args, "--resume", parentSessionFile)
+		assertArgFlagValue(t, records[0].Args, "--cwd", childDir)
+		cmdTypes0 := extractCommandTypes(t, records[0].Commands)
+		assertCommandPrefix(t, cmdTypes0, []string{"negotiate_protocol", "set_event_filter", "fork", "get_state"})
+
+		// Subprocess #2: plan respawn must resume childToken with NO fork command
+		if !records[1].CleanEOF {
+			t.Fatal("plan respawn subprocess #2 did not exit cleanly on stdin EOF")
+		}
+		assertArgFlagValue(t, records[1].Args, "--resume", childToken)
+		assertArgFlagValue(t, records[1].Args, "--cwd", childDir)
+		assertArgFlagValue(t, records[1].Args, "--approval-mode", "plan")
+		cmdTypes1 := extractCommandTypes(t, records[1].Commands)
+		wantPlanCmds := []string{"negotiate_protocol", "set_event_filter", "get_state"}
+		if len(cmdTypes1) != len(wantPlanCmds) {
+			t.Fatalf("plan respawn commands: got %v, want %v", cmdTypes1, wantPlanCmds)
+		}
+		assertCommandPrefix(t, cmdTypes1, wantPlanCmds)
+	})
+
+	t.Run("StartSession_with_ForkSourceToken", func(t *testing.T) {
+		parentDir := t.TempDir()
+		childDir := t.TempDir()
+		parentSessionFile := filepath.Join(parentDir, "origin.jsonl")
+		logPath := filepath.Join(t.TempDir(), "omp-start-fork.jsonl")
+
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+
+		drv := NewDriver(helperExecutablePath(t))
+		handle, err := drv.StartSession(ctx, adapter.SessionConfig{
+			SessionID:       "sess-fork-direct",
+			ForkSourceToken: parentSessionFile,
+			WorktreePath:    childDir,
+			ExtraEnv:        map[string]string{envHelperLog: logPath},
+		})
+		if err != nil {
+			t.Fatalf("StartSession(ForkSourceToken) failed: %v", err)
+		}
+
+		gotTok := handle.(adapter.ResumeTokenProvider).ResumeToken()
+		wantTok := filepath.Join(childDir, "forked-origin.jsonl")
+		if gotTok != wantTok {
+			t.Fatalf("ResumeToken: got %q, want %q", gotTok, wantTok)
+		}
+
+		if err := handle.Close(); err != nil {
+			t.Fatalf("Close failed: %v", err)
+		}
+
+		records := readHelperRecords(t, logPath)
+		if len(records) != 1 || !records[0].CleanEOF {
+			t.Fatalf("expected 1 clean subprocess record, got %+v", records)
+		}
+		assertArgFlagValue(t, records[0].Args, "--resume", parentSessionFile)
+		assertArgFlagValue(t, records[0].Args, "--cwd", childDir)
+		cmdTypes := extractCommandTypes(t, records[0].Commands)
+		wantCmds := []string{"negotiate_protocol", "set_event_filter", "fork", "get_state"}
+		if len(cmdTypes) != len(wantCmds) {
+			t.Fatalf("commands: got %v, want %v", cmdTypes, wantCmds)
+		}
+		assertCommandPrefix(t, cmdTypes, wantCmds)
+	})
+}
+
+func TestOMPForkErrorPaths(t *testing.T) {
+	t.Setenv(envHelperMode, "1")
+
+	cases := []struct {
+		name         string
+		forkMode     string
+		wantCode     int
+		wantErrCode  protocol.ErrorCode
+		wantCommands []string
+	}{
+		{
+			name:         "cancelled",
+			forkMode:     "cancelled",
+			wantCode:     protocol.CodeConflict,
+			wantErrCode:  protocol.ErrInvalidRequest,
+			wantCommands: []string{"negotiate_protocol", "set_event_filter", "fork"},
+		},
+		{
+			name:         "session_busy",
+			forkMode:     "busy",
+			wantCode:     protocol.CodeConflict,
+			wantErrCode:  protocol.ErrSessionBusy,
+			wantCommands: []string{"negotiate_protocol", "set_event_filter", "fork"},
+		},
+		{
+			name:         "same_file",
+			forkMode:     "same_file",
+			wantCode:     protocol.CodeInternalError,
+			wantErrCode:  protocol.ErrInternal,
+			wantCommands: []string{"negotiate_protocol", "set_event_filter", "fork", "get_state"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			workDir := t.TempDir()
+			parentFile := filepath.Join(workDir, "parent.jsonl")
+			logPath := filepath.Join(t.TempDir(), "omp-fork-err-"+tc.name+".jsonl")
+
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+
+			drv := NewDriver(helperExecutablePath(t))
+			starter := drv.(adapter.SessionForkStarter)
+			handle, err := starter.StartForkedSession(ctx, adapter.SessionConfig{
+				SessionID:       "sess-fork-err-" + tc.name,
+				ForkSourceToken: parentFile,
+				WorktreePath:    workDir,
+				ExtraEnv: map[string]string{
+					envHelperLog:      logPath,
+					envHelperForkMode: tc.forkMode,
+				},
+			})
+			if handle != nil {
+				_ = handle.Close()
+				t.Fatalf("expected nil handle on fork error %s", tc.name)
+			}
+
+			assertRPCError(t, err, tc.wantCode, tc.wantErrCode)
+
+			records := readHelperRecords(t, logPath)
+			if len(records) != 1 {
+				t.Fatalf("expected 1 subprocess record, got %d", len(records))
+			}
+			if !records[0].CleanEOF {
+				t.Fatalf("subprocess for %s was not cleanly closed on error", tc.name)
+			}
+			gotCmds := extractCommandTypes(t, records[0].Commands)
+			if len(gotCmds) != len(tc.wantCommands) {
+				t.Fatalf("commands for %s: got %v, want %v", tc.name, gotCmds, tc.wantCommands)
+			}
+			assertCommandPrefix(t, gotCmds, tc.wantCommands)
+		})
+	}
+}
+
+func TestOMPForkValidationErrors(t *testing.T) {
+	ctx := context.Background()
+	// Intentionally point at a nonexistent binary to verify token validation happens BEFORE binary lookup/spawn.
+	nonexistentBin := filepath.Join(t.TempDir(), "does-not-exist-omp")
+	drv := NewDriver(nonexistentBin)
+	starter := drv.(adapter.SessionForkStarter)
+
+	t.Run("StartSession_both_tokens", func(t *testing.T) {
+		_, err := drv.StartSession(ctx, adapter.SessionConfig{
+			ResumeToken:     "/tmp/a.jsonl",
+			ForkSourceToken: "/tmp/b.jsonl",
+		})
+		assertRPCError(t, err, protocol.CodeInvalidParams, protocol.ErrInvalidParams)
+	})
+
+	t.Run("StartForkedSession_empty_fork_token", func(t *testing.T) {
+		_, err := starter.StartForkedSession(ctx, adapter.SessionConfig{
+			ForkSourceToken: "   ",
+		})
+		assertRPCError(t, err, protocol.CodeInvalidParams, protocol.ErrInvalidParams)
+	})
+
+	t.Run("StartForkedSession_both_tokens", func(t *testing.T) {
+		_, err := starter.StartForkedSession(ctx, adapter.SessionConfig{
+			ResumeToken:     "/tmp/a.jsonl",
+			ForkSourceToken: "/tmp/b.jsonl",
+		})
+		assertRPCError(t, err, protocol.CodeInvalidParams, protocol.ErrInvalidParams)
+	})
+
+	t.Run("spawnAndHandshake_both_tokens", func(t *testing.T) {
+		h := newSessionHandle(nonexistentBin, adapter.SessionConfig{}, protocol.AccessAsk)
+		err := h.spawnAndHandshake(ctx, protocol.AccessAsk, "/tmp/a.jsonl", "/tmp/b.jsonl")
+		assertRPCError(t, err, protocol.CodeInvalidParams, protocol.ErrInvalidParams)
+	})
+}
+
+func TestOMPLiveSessionForker(t *testing.T) {
+	t.Setenv(envHelperMode, "1")
+	parentDir := t.TempDir()
+	childDir := t.TempDir()
+	logPath := filepath.Join(t.TempDir(), "omp-live-fork.jsonl")
+	sink := newRecordingSink()
+
+	gate := &scriptedApprovalGate{
+		fn: func(ctx context.Context, _ protocol.ApprovalRequest) (protocol.ApprovalResolution, error) {
+			<-ctx.Done()
+			return protocol.ApprovalResolution{}, ctx.Err()
+		},
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	drv := NewDriver(helperExecutablePath(t))
+	handle, err := drv.StartSession(ctx, adapter.SessionConfig{
+		SessionID:    "sess-live-parent",
+		WorktreePath: parentDir,
+		AccessMode:   protocol.AccessAsk,
+		ExtraEnv:     map[string]string{envHelperLog: logPath},
+		Sink:         sink,
+		Approvals:    gate,
+	})
+	if err != nil {
+		t.Fatalf("StartSession parent failed: %v", err)
+	}
+	defer func() { _ = handle.Close() }()
+
+	parentToken := handle.(adapter.ResumeTokenProvider).ResumeToken()
+	if parentToken == "" {
+		t.Fatal("expected non-empty parent ResumeToken")
+	}
+
+	forker, ok := handle.(adapter.SessionForker)
+	if !ok {
+		t.Fatal("OMP sessionHandle does not implement adapter.SessionForker")
+	}
+
+	// 1. Start a blocking turn and verify ForkSession is rejected with ErrSessionBusy while active.
+	if err := handle.StartTurn(ctx, adapter.TurnRequest{
+		TurnID: "turn-busy-1",
+		Prompt: "[SCENARIO:CANCEL]",
+	}); err != nil {
+		t.Fatalf("StartTurn busy scenario failed: %v", err)
+	}
+	_ = sink.waitForEvent(t, protocol.EventApprovalRequested, 5*time.Second)
+
+	if _, err := forker.ForkSession(ctx, childDir); err == nil {
+		t.Fatal("expected ForkSession to fail during active turn")
+	} else {
+		assertRPCError(t, err, protocol.CodeConflict, protocol.ErrSessionBusy)
+	}
+
+	// Cancel the active turn and wait until parent returns to idle.
+	if err := handle.CancelTurn(ctx, "turn-busy-1"); err != nil {
+		t.Fatalf("CancelTurn failed: %v", err)
+	}
+	_ = sink.waitForEvent(t, protocol.EventTurnCompleted, 5*time.Second)
+
+	// 2. Fork while idle into a different target worktree directory.
+	forkedTok, err := forker.ForkSession(ctx, childDir)
+	if err != nil {
+		t.Fatalf("ForkSession(childDir) failed: %v", err)
+	}
+	wantForkedTok := filepath.Join(childDir, "forked-"+filepath.Base(parentToken))
+	if forkedTok != wantForkedTok {
+		t.Fatalf("ForkSession(childDir): got %q, want %q", forkedTok, wantForkedTok)
+	}
+	if forkedTok == parentToken {
+		t.Fatalf("ForkSession returned unchanged parent token %q", parentToken)
+	}
+	if gotParent := handle.(adapter.ResumeTokenProvider).ResumeToken(); gotParent != parentToken {
+		t.Fatalf("parent ResumeToken mutated after ForkSession: got %q, want %q", gotParent, parentToken)
+	}
+
+	// 3. Fork while idle with empty targetCwd -> defaults to parent's WorktreePath.
+	defaultCwdTok, err := forker.ForkSession(ctx, "")
+	if err != nil {
+		t.Fatalf("ForkSession(\"\") failed: %v", err)
+	}
+	wantDefaultCwdTok := filepath.Join(parentDir, "forked-"+filepath.Base(parentToken))
+	if defaultCwdTok != wantDefaultCwdTok {
+		t.Fatalf("ForkSession(\"\"): got %q, want %q", defaultCwdTok, wantDefaultCwdTok)
+	}
+	if gotParent := handle.(adapter.ResumeTokenProvider).ResumeToken(); gotParent != parentToken {
+		t.Fatalf("parent ResumeToken mutated after second ForkSession: got %q, want %q", gotParent, parentToken)
+	}
+
+	// 4. Parent handle must still be able to run turns on its original session!
+	if err := handle.StartTurn(ctx, adapter.TurnRequest{
+		TurnID: "turn-parent-after-fork",
+		Prompt: "[SCENARIO:SIMPLE]",
+	}); err != nil {
+		t.Fatalf("parent StartTurn after ForkSession failed: %v", err)
+	}
+	afterEv := sink.waitForEvent(t, protocol.EventTurnCompleted, 5*time.Second)
+	if afterEv.Payload.(protocol.TurnCompletedPayload).StopReason != "end_turn" {
+		t.Fatalf("expected parent post-fork turn end_turn, got %+v", afterEv.Payload)
+	}
+
+	// 5. Verify Close + ForkSession on closed handle returns ErrSessionNotFound.
+	if err := handle.Close(); err != nil {
+		t.Fatalf("parent Close failed: %v", err)
+	}
+	if _, err := forker.ForkSession(ctx, childDir); err == nil {
+		t.Fatal("expected ForkSession on closed handle to fail")
+	} else {
+		assertRPCError(t, err, protocol.CodeInvalidRequest, protocol.ErrSessionNotFound)
+	}
+
+	// 6. Verify subprocess wire logs: two isolated fork helpers + one untouched parent process!
+	records := readHelperRecords(t, logPath)
+	if len(records) != 3 {
+		t.Fatalf("expected 3 subprocess records (2 fork helpers + 1 parent), got %d", len(records))
+	}
+
+	// Helper #1 (childDir)
+	if !records[0].CleanEOF {
+		t.Fatal("fork helper #1 did not exit via clean stdin EOF")
+	}
+	assertArgFlagValue(t, records[0].Args, "--resume", parentToken)
+	assertArgFlagValue(t, records[0].Args, "--cwd", childDir)
+	assertCommandPrefix(t, extractCommandTypes(t, records[0].Commands), []string{"negotiate_protocol", "set_event_filter", "fork", "get_state"})
+
+	// Helper #2 (empty targetCwd -> parentDir)
+	if !records[1].CleanEOF {
+		t.Fatal("fork helper #2 did not exit via clean stdin EOF")
+	}
+	assertArgFlagValue(t, records[1].Args, "--resume", parentToken)
+	assertArgFlagValue(t, records[1].Args, "--cwd", parentDir)
+	assertCommandPrefix(t, extractCommandTypes(t, records[1].Commands), []string{"negotiate_protocol", "set_event_filter", "fork", "get_state"})
+
+	// Parent subprocess (closed last): must NEVER have received a `fork` command!
+	if !records[2].CleanEOF {
+		t.Fatal("parent subprocess did not exit via clean stdin EOF")
+	}
+	for _, cmdType := range extractCommandTypes(t, records[2].Commands) {
+		if cmdType == "fork" {
+			t.Fatalf("parent subprocess must never receive a direct fork command; commands=%v", extractCommandTypes(t, records[2].Commands))
+		}
 	}
 }

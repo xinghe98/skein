@@ -134,13 +134,46 @@ type SessionDigest struct {
 	UpdatedAt       time.Time        `json:"updated_at"`
 }
 
-// ContextAttachment represents an @file, symbol, or diff snippet attached to a turn.
+// ContextAttachment represents an @file, symbol, diff snippet, or portable handoff attached to a turn.
 type ContextAttachment struct {
-	Kind      string `json:"kind"` // "file" | "range" | "diff_annotation"
+	Kind      string `json:"kind"` // "file" | "range" | "diff_annotation" | "handoff"
 	Path      string `json:"path,omitempty"`
 	StartLine int    `json:"start_line,omitempty"`
 	EndLine   int    `json:"end_line,omitempty"`
 	Content   string `json:"content,omitempty"`
+}
+
+// ContextHandoffPacket is a token-budgeted portable context summary produced when
+// switching harnesses in-place, forking across harnesses, or merging a forked child
+// branch back into its parent thread.
+type ContextHandoffPacket struct {
+	SourceSessionID string      `json:"source_session_id"`
+	SourceHarness   HarnessKind `json:"source_harness,omitempty"`
+	TargetHarness   HarnessKind `json:"target_harness,omitempty"`
+	Mode            string      `json:"mode"` // "full" | "delta" | "merge_back"
+	FromSeq         uint64      `json:"from_seq"`
+	ToSeq           uint64      `json:"to_seq"`
+	TokenCap        int         `json:"token_cap"`
+	EstimatedTokens int         `json:"estimated_tokens"`
+	IncludedItems   int         `json:"included_items"`
+	OmittedItems    int         `json:"omitted_items"`
+	OriginalRequest string      `json:"original_request,omitempty"`
+	ChangedFiles    []string    `json:"changed_files,omitempty"`
+	PlanSteps       []PlanStep  `json:"plan_steps,omitempty"`
+	PromptText      string      `json:"prompt_text"`
+	GeneratedAt     time.Time   `json:"generated_at"`
+}
+
+// MemoryRecord represents a backend-persisted structured memory record exposed over RPC.
+type MemoryRecord struct {
+	ID        string    `json:"id"`
+	ProjectID string    `json:"project_id"`
+	SessionID string    `json:"session_id,omitempty"`
+	Scope     string    `json:"scope"`
+	Key       string    `json:"key"`
+	Content   string    `json:"content"`
+	Tags      []string  `json:"tags,omitempty"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 // InlineAnnotation represents a user review note anchored to a Diff line/hunk

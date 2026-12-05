@@ -339,6 +339,322 @@ public final class GomobileBridgeAdapter: SkeinBridgeClient, @unchecked Sendable
         #endif
     }
 
+    public func openProject(hostID: String, rootPath: String) async throws -> Project {
+        #if canImport(SkeinMobile)
+        let raw = try await runBridge { bridge in
+            try bridge.openProjectJSON(hostID, rootPath: rootPath)
+        }
+        return try decodeJSON(Project.self, from: raw)
+        #else
+        throw SkeinBridgeError.xcframeworkNotLinked
+        #endif
+    }
+
+    public func listWorktrees(hostID: String, projectID: String) async throws -> [WorktreeInfo] {
+        #if canImport(SkeinMobile)
+        let raw = try await runBridge { bridge in
+            try bridge.listWorktreesJSON(hostID, projectID: projectID)
+        }
+        return try decodeJSON([WorktreeInfo].self, from: raw)
+        #else
+        throw SkeinBridgeError.xcframeworkNotLinked
+        #endif
+    }
+
+    public func createWorktree(
+        hostID: String,
+        projectID: String,
+        branch: String,
+        baseBranch: String
+    ) async throws -> WorktreeInfo {
+        #if canImport(SkeinMobile)
+        let raw = try await runBridge { bridge in
+            try bridge.createWorktreeJSON(hostID, projectID: projectID, branch: branch, baseBranch: baseBranch)
+        }
+        return try decodeJSON(WorktreeInfo.self, from: raw)
+        #else
+        throw SkeinBridgeError.xcframeworkNotLinked
+        #endif
+    }
+
+    public func diffWorktree(hostID: String, worktreeID: String) async throws -> DiffUpdatedPayload {
+        #if canImport(SkeinMobile)
+        let raw = try await runBridge { bridge in
+            try bridge.diffWorktreeJSON(hostID, worktreeID: worktreeID)
+        }
+        return try decodeJSON(DiffUpdatedPayload.self, from: raw)
+        #else
+        throw SkeinBridgeError.xcframeworkNotLinked
+        #endif
+    }
+
+    public func mergeWorktreeJSON(
+        hostID: String,
+        projectID: String,
+        worktreeID: String,
+        sourceBranch: String,
+        targetBranch: String,
+        strategy: String,
+        commitMessage: String
+    ) async throws -> String {
+        #if canImport(SkeinMobile)
+        return try await runBridge { bridge in
+            try bridge.mergeWorktreeJSON(
+                hostID,
+                projectID: projectID,
+                worktreeID: worktreeID,
+                sourceBranch: sourceBranch,
+                targetBranch: targetBranch,
+                strategy: strategy,
+                commitMessage: commitMessage
+            )
+        }
+        #else
+        throw SkeinBridgeError.xcframeworkNotLinked
+        #endif
+    }
+
+    public func removeWorktree(
+        hostID: String,
+        projectID: String,
+        worktreeID: String,
+        force: Bool
+    ) async throws {
+        #if canImport(SkeinMobile)
+        try await runBridge { bridge in
+            try bridge.removeWorktree(hostID, projectID: projectID, worktreeID: worktreeID, force: force)
+        }
+        #else
+        throw SkeinBridgeError.xcframeworkNotLinked
+        #endif
+    }
+
+    public func createSession(
+        hostID: String,
+        projectID: String,
+        worktreeID: String,
+        title: String,
+        harness: HarnessKind,
+        model: String,
+        accessMode: AccessMode?,
+        createWorktree: Bool
+    ) async throws -> Session {
+        #if canImport(SkeinMobile)
+        let harnessRaw = harness.rawValue
+        let accessModeRaw = accessMode?.rawValue ?? ""
+        let raw = try await runBridge { bridge in
+            try bridge.createSessionJSON(
+                hostID,
+                projectID: projectID,
+                worktreeID: worktreeID,
+                title: title,
+                harness: harnessRaw,
+                model: model,
+                accessMode: accessModeRaw,
+                createWorktree: createWorktree
+            )
+        }
+        return try decodeJSON(Session.self, from: raw)
+        #else
+        throw SkeinBridgeError.xcframeworkNotLinked
+        #endif
+    }
+
+    public func forkSession(
+        hostID: String,
+        sessionID: String,
+        title: String,
+        worktreeID: String,
+        targetHarness: HarnessKind?,
+        targetModel: String,
+        createWorktree: Bool
+    ) async throws -> Session {
+        #if canImport(SkeinMobile)
+        let targetHarnessRaw = targetHarness?.rawValue ?? ""
+        let raw = try await runBridge { bridge in
+            try bridge.forkSessionJSON(
+                hostID,
+                sessionID: sessionID,
+                title: title,
+                worktreeID: worktreeID,
+                targetHarness: targetHarnessRaw,
+                targetModel: targetModel,
+                createWorktree: createWorktree
+            )
+        }
+        return try decodeJSON(Session.self, from: raw)
+        #else
+        throw SkeinBridgeError.xcframeworkNotLinked
+        #endif
+    }
+
+    public func setSessionHarness(
+        hostID: String,
+        sessionID: String,
+        harness: HarnessKind,
+        model: String
+    ) async throws -> Session {
+        #if canImport(SkeinMobile)
+        let harnessRaw = harness.rawValue
+        let raw = try await runBridge { bridge in
+            try bridge.setSessionHarnessJSON(hostID, sessionID: sessionID, harness: harnessRaw, model: model)
+        }
+        return try decodeJSON(Session.self, from: raw)
+        #else
+        throw SkeinBridgeError.xcframeworkNotLinked
+        #endif
+    }
+
+    public func moveSessionWorktree(
+        hostID: String,
+        sessionID: String,
+        worktreeID: String,
+        branch: String,
+        baseBranch: String,
+        createWorktree: Bool
+    ) async throws -> Session {
+        #if canImport(SkeinMobile)
+        let raw = try await runBridge { bridge in
+            try bridge.moveSessionWorktreeJSON(
+                hostID,
+                sessionID: sessionID,
+                worktreeID: worktreeID,
+                branch: branch,
+                baseBranch: baseBranch,
+                createWorktree: createWorktree
+            )
+        }
+        return try decodeJSON(Session.self, from: raw)
+        #else
+        throw SkeinBridgeError.xcframeworkNotLinked
+        #endif
+    }
+
+    public func mergeBackSession(
+        hostID: String,
+        childSessionID: String,
+        note: String,
+        startTurn: Bool
+    ) async throws -> MergeBackSessionResult {
+        #if canImport(SkeinMobile)
+        let raw = try await runBridge { bridge in
+            try bridge.mergeBackSessionJSON(hostID, childSessionID: childSessionID, note: note, startTurn: startTurn)
+        }
+        return try decodeJSON(MergeBackSessionResult.self, from: raw)
+        #else
+        throw SkeinBridgeError.xcframeworkNotLinked
+        #endif
+    }
+
+    public func previewSessionHandoff(
+        hostID: String,
+        sessionID: String,
+        targetHarness: HarnessKind?
+    ) async throws -> ContextHandoffPacket {
+        #if canImport(SkeinMobile)
+        let targetHarnessRaw = targetHarness?.rawValue ?? ""
+        let raw = try await runBridge { bridge in
+            try bridge.previewSessionHandoffJSON(hostID, sessionID: sessionID, targetHarness: targetHarnessRaw)
+        }
+        return try decodeJSON(ContextHandoffPacket.self, from: raw)
+        #else
+        throw SkeinBridgeError.xcframeworkNotLinked
+        #endif
+    }
+
+    public func listChildSessions(
+        hostID: String,
+        parentSessionID: String,
+        includeArchived: Bool
+    ) async throws -> [Session] {
+        #if canImport(SkeinMobile)
+        let raw = try await runBridge { bridge in
+            try bridge.listChildSessionsJSON(hostID, parentSessionID: parentSessionID, includeArchived: includeArchived)
+        }
+        return try decodeJSON([Session].self, from: raw)
+        #else
+        throw SkeinBridgeError.xcframeworkNotLinked
+        #endif
+    }
+
+    public func renameSession(hostID: String, sessionID: String, title: String) async throws -> Session {
+        #if canImport(SkeinMobile)
+        let raw = try await runBridge { bridge in
+            try bridge.renameSessionJSON(hostID, sessionID: sessionID, title: title)
+        }
+        return try decodeJSON(Session.self, from: raw)
+        #else
+        throw SkeinBridgeError.xcframeworkNotLinked
+        #endif
+    }
+
+    public func archiveSession(hostID: String, sessionID: String, archived: Bool) async throws {
+        #if canImport(SkeinMobile)
+        try await runBridge { bridge in
+            try bridge.archiveSession(hostID, sessionID: sessionID, archived: archived)
+        }
+        #else
+        throw SkeinBridgeError.xcframeworkNotLinked
+        #endif
+    }
+
+    public func setSessionModel(hostID: String, sessionID: String, model: String) async throws {
+        #if canImport(SkeinMobile)
+        try await runBridge { bridge in
+            try bridge.setSessionModel(hostID, sessionID: sessionID, model: model)
+        }
+        #else
+        throw SkeinBridgeError.xcframeworkNotLinked
+        #endif
+    }
+
+    public func setSessionAccessMode(hostID: String, sessionID: String, mode: AccessMode) async throws {
+        #if canImport(SkeinMobile)
+        let modeRaw = mode.rawValue
+        try await runBridge { bridge in
+            try bridge.setSessionAccessMode(hostID, sessionID: sessionID, mode: modeRaw)
+        }
+        #else
+        throw SkeinBridgeError.xcframeworkNotLinked
+        #endif
+    }
+
+    public func submitAnnotationsJSON(hostID: String, paramsJSON: String) async throws {
+        #if canImport(SkeinMobile)
+        try await runBridge { bridge in
+            try bridge.submitAnnotationsJSON(hostID, paramsJSON: paramsJSON)
+        }
+        #else
+        throw SkeinBridgeError.xcframeworkNotLinked
+        #endif
+    }
+
+    public func listMemories(
+        hostID: String,
+        projectID: String,
+        sessionID: String,
+        scope: String
+    ) async throws -> [MemoryRecord] {
+        #if canImport(SkeinMobile)
+        let raw = try await runBridge { bridge in
+            try bridge.listMemoriesJSON(hostID, projectID: projectID, sessionID: sessionID, scope: scope)
+        }
+        return try decodeJSON([MemoryRecord].self, from: raw)
+        #else
+        throw SkeinBridgeError.xcframeworkNotLinked
+        #endif
+    }
+
+    public func upsertMemoryJSON(hostID: String, paramsJSON: String) async throws {
+        #if canImport(SkeinMobile)
+        try await runBridge { bridge in
+            try bridge.upsertMemoryJSON(hostID, paramsJSON: paramsJSON)
+        }
+        #else
+        throw SkeinBridgeError.xcframeworkNotLinked
+        #endif
+    }
+
     public func close() async {
         #if canImport(SkeinMobile)
         if let box = bridgeBox {

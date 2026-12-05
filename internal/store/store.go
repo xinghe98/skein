@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -32,6 +33,64 @@ import (
 
 //go:embed migrations/*.sql
 var migrationsFS embed.FS
+
+type migrationFile struct {
+	version int
+	name    string
+	sql     string
+}
+
+// loadMigrations discovers migrations/*.sql from fsys, parses their numeric leading
+// version prefix (e.g. 001_init.sql -> 1, 002_lineage_index.sql -> 2), rejects
+// duplicate version numbers, and returns them sorted in ascending version order.
+func loadMigrations(fsys fs.FS) ([]migrationFile, error) {
+	entries, err := fs.ReadDir(fsys, "migrations")
+	if err != nil {
+		return nil, fmt.Errorf("store: read embedded migrations dir: %w", err)
+	}
+
+	seenVersions := make(map[int]string, len(entries))
+	migrations := make([]migrationFile, 0, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".sql") {
+			continue
+		}
+		prefix, _, ok := strings.Cut(name, "_")
+		if !ok || prefix == "" {
+			return nil, fmt.Errorf("store: invalid migration filename %q (expected NNN_name.sql)", name)
+		}
+		ver, err := strconv.Atoi(prefix)
+		if err != nil || ver <= 0 {
+			return nil, fmt.Errorf("store: invalid migration version prefix in %q", name)
+		}
+		if prev, dup := seenVersions[ver]; dup {
+			return nil, fmt.Errorf("store: duplicate migration version %d (%q and %q)", ver, prev, name)
+		}
+		seenVersions[ver] = name
+
+		raw, err := fs.ReadFile(fsys, path.Join("migrations", name))
+		if err != nil {
+			return nil, fmt.Errorf("store: read migration %q: %w", name, err)
+		}
+		migrations = append(migrations, migrationFile{
+			version: ver,
+			name:    name,
+			sql:     string(raw),
+		})
+	}
+
+	sort.Slice(migrations, func(i, j int) bool {
+		if migrations[i].version != migrations[j].version {
+			return migrations[i].version < migrations[j].version
+		}
+		return migrations[i].name < migrations[j].name
+	})
+	return migrations, nil
+}
 
 const (
 	defaultReplayLimit = 500
@@ -180,50 +239,6 @@ func applyPragmas(ctx context.Context, db *sql.DB, enableWAL bool) error {
 	return nil
 }
 
-type sqlMigration struct {
-	version int
-	name    string
-	sql     string
-}
-
-func loadMigrations() ([]sqlMigration, error) {
-	entries, err := fs.ReadDir(migrationsFS, "migrations")
-	if err != nil {
-		return nil, fmt.Errorf("store: read embedded migrations: %w", err)
-	}
-	seen := make(map[int]string, len(entries))
-	out := make([]sqlMigration, 0, len(entries))
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".sql") {
-			continue
-		}
-		ver, err := parseMigrationVersion(entry.Name())
-		if err != nil {
-			return nil, err
-		}
-		if prev, dup := seen[ver]; dup {
-			return nil, fmt.Errorf("store: duplicate migration version %d (%s and %s)", ver, prev, entry.Name())
-		}
-		seen[ver] = entry.Name()
-		raw, err := fs.ReadFile(migrationsFS, "migrations/"+entry.Name())
-		if err != nil {
-			return nil, fmt.Errorf("store: read migration %s: %w", entry.Name(), err)
-		}
-		out = append(out, sqlMigration{
-			version: ver,
-			name:    entry.Name(),
-			sql:     string(raw),
-		})
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].version != out[j].version {
-			return out[i].version < out[j].version
-		}
-		return out[i].name < out[j].name
-	})
-	return out, nil
-}
-
 func parseMigrationVersion(filename string) (int, error) {
 	prefix, _, ok := strings.Cut(filename, "_")
 	if !ok || prefix == "" {
@@ -244,7 +259,7 @@ func migrate(ctx context.Context, db *sql.DB) error {
 		return fmt.Errorf("store: bootstrap schema_migrations: %w", err)
 	}
 
-	migrations, err := loadMigrations()
+	migrations, err := loadMigrations(migrationsFS)
 	if err != nil {
 		return err
 	}
@@ -270,7 +285,7 @@ func migrate(ctx context.Context, db *sql.DB) error {
 
 		tx, err := db.BeginTx(ctx, nil)
 		if err != nil {
-			return fmt.Errorf("store: begin migration %s tx: %w", m.name, err)
+			return fmt.Errorf("store: begin migration v%d (%s) tx: %w", m.version, m.name, err)
 		}
 		if !skipDDL {
 			if _, err := tx.ExecContext(ctx, m.sql); err != nil {
@@ -280,12 +295,41 @@ func migrate(ctx context.Context, db *sql.DB) error {
 		}
 		if _, err := tx.ExecContext(ctx, "INSERT INTO schema_migrations (version, applied_at_ms) VALUES (?, ?)", m.version, time.Now().UTC().UnixMilli()); err != nil {
 			_ = tx.Rollback()
-			return fmt.Errorf("store: record migration %s (v%d): %w", m.name, m.version, err)
+			return fmt.Errorf("store: record migration v%d (%s): %w", m.version, m.name, err)
 		}
 		if err := tx.Commit(); err != nil {
-			return fmt.Errorf("store: commit migration %s: %w", m.name, err)
+			_ = tx.Rollback()
+			return fmt.Errorf("store: commit migration v%d (%s): %w", m.version, m.name, err)
 		}
 		applied[m.version] = true
+	}
+
+	// Idempotent repair guard: if an existing database already recorded a different
+	// branch's migration as version 2 (before 002_lineage_index.sql was present),
+	// ensure idx_sessions_parent is still created.
+	if err := ensureLineageIndex(ctx, db); err != nil {
+		return err
+	}
+	return nil
+}
+
+func ensureLineageIndex(ctx context.Context, db *sql.DB) error {
+	var count int
+	if err := db.QueryRowContext(ctx, `
+		SELECT COUNT(1)
+		FROM sqlite_master
+		WHERE type = 'index' AND name = 'idx_sessions_parent'
+	`).Scan(&count); err != nil {
+		return fmt.Errorf("store: check idx_sessions_parent: %w", err)
+	}
+	if count > 0 {
+		return nil
+	}
+	if _, err := db.ExecContext(ctx, `
+		CREATE INDEX IF NOT EXISTS idx_sessions_parent
+			ON sessions(parent_session_id, archived, updated_at_ms DESC)
+	`); err != nil {
+		return fmt.Errorf("store: ensure idx_sessions_parent: %w", err)
 	}
 	return nil
 }
@@ -874,6 +918,65 @@ func (s *Store) ListSessions(ctx context.Context, projectID string, includeArchi
 	return out, nil
 }
 
+// ListChildSessions lists sessions forked directly from parentSessionID.
+func (s *Store) ListChildSessions(ctx context.Context, parentSessionID string, includeArchived bool) ([]protocol.Session, error) {
+	parentSessionID = strings.TrimSpace(parentSessionID)
+	if parentSessionID == "" {
+		return nil, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "parent_session_id is required", nil)
+	}
+	var query strings.Builder
+	args := []any{parentSessionID}
+	query.WriteString(`
+		SELECT id, project_id, worktree_id, host_id, parent_session_id,
+		       title, harness, model, access_mode, status, capabilities_json,
+		       source_context_json,
+		       last_seq, unread_approvals, additions, deletions,
+		       created_at_ms, updated_at_ms
+		FROM sessions
+		WHERE parent_session_id = ?
+	`)
+	if !includeArchived {
+		query.WriteString(" AND archived = 0")
+	}
+	query.WriteString(" ORDER BY updated_at_ms DESC, id ASC")
+
+	rows, err := s.readDB.QueryContext(ctx, query.String(), args...)
+	if err != nil {
+		return nil, fmt.Errorf("store: list child sessions: %w", err)
+	}
+	defer rows.Close()
+
+	out := []protocol.Session{}
+	for rows.Next() {
+		var sess protocol.Session
+		var harness, accessMode, status, capsJSON, sourceCtxJSON string
+		var createdMs, updatedMs int64
+		if err := rows.Scan(
+			&sess.ID, &sess.ProjectID, &sess.WorktreeID, &sess.HostID, &sess.ParentSessionID,
+			&sess.Title, &harness, &sess.Model, &accessMode, &status, &capsJSON,
+			&sourceCtxJSON,
+			&sess.LastSeq, &sess.UnreadApprovals, &sess.Additions, &sess.Deletions,
+			&createdMs, &updatedMs,
+		); err != nil {
+			return nil, fmt.Errorf("store: scan child session: %w", err)
+		}
+		sess.Harness = protocol.HarnessKind(harness)
+		sess.AccessMode = protocol.AccessMode(accessMode)
+		sess.Status = protocol.SessionStatus(status)
+		if capsJSON != "" {
+			_ = json.Unmarshal([]byte(capsJSON), &sess.Capabilities)
+		}
+		sess.SourceContext = unmarshalSourceContext(sourceCtxJSON)
+		sess.CreatedAt = time.UnixMilli(createdMs).UTC()
+		sess.UpdatedAt = time.UnixMilli(updatedMs).UTC()
+		out = append(out, sess)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: iterate child sessions: %w", err)
+	}
+	return out, nil
+}
+
 // GetSessionDigest returns a compact state projection without replaying the event log.
 func (s *Store) GetSessionDigest(ctx context.Context, sessionID string) (protocol.SessionDigest, error) {
 	var d protocol.SessionDigest
@@ -1178,6 +1281,172 @@ func (s *Store) ReplayEvents(ctx context.Context, params protocol.ReplayEventsPa
 	}, nil
 }
 
+// CloneSessionEvents copies display-relevant historical events from sourceSessionID (up to
+// upToSeq, or all events when upToSeq == 0) into targetSessionID inside a single transaction
+// so a forked child thread displays inherited pre-fork timeline history immediately while
+// staying idle without resurrected approvals or errors.
+func (s *Store) CloneSessionEvents(
+	ctx context.Context,
+	sourceSessionID string,
+	targetSessionID string,
+	upToSeq uint64,
+) ([]protocol.EventEnvelope, uint64, error) {
+	sourceSessionID = strings.TrimSpace(sourceSessionID)
+	targetSessionID = strings.TrimSpace(targetSessionID)
+	if sourceSessionID == "" || targetSessionID == "" {
+		return nil, 0, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "source and target session IDs are required", nil)
+	}
+
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if upToSeq > 0 {
+		rows, err = s.readDB.QueryContext(ctx, `
+			SELECT turn_id, event_type, payload_json, created_at_ms
+			FROM session_events
+			WHERE session_id = ? AND seq <= ?
+			ORDER BY seq ASC
+		`, sourceSessionID, upToSeq)
+	} else {
+		rows, err = s.readDB.QueryContext(ctx, `
+			SELECT turn_id, event_type, payload_json, created_at_ms
+			FROM session_events
+			WHERE session_id = ?
+			ORDER BY seq ASC
+		`, sourceSessionID)
+	}
+	if err != nil {
+		return nil, 0, fmt.Errorf("store: read source events for clone: %w", err)
+	}
+	defer rows.Close()
+
+	type srcRow struct {
+		turnID    string
+		typ       protocol.EventType
+		payload   string
+		createdMs int64
+	}
+	var toCopy []srcRow
+	for rows.Next() {
+		var r srcRow
+		var typStr string
+		if err := rows.Scan(&r.turnID, &typStr, &r.payload, &r.createdMs); err != nil {
+			return nil, 0, fmt.Errorf("store: scan source event for clone: %w", err)
+		}
+		r.typ = protocol.EventType(typStr)
+		switch r.typ {
+		case protocol.EventTurnStarted,
+			protocol.EventTurnSteered,
+			protocol.EventTurnCompleted,
+			protocol.EventMessageCompleted,
+			protocol.EventWorkLogEntry,
+			protocol.EventToolCallStarted,
+			protocol.EventToolCallUpdated,
+			protocol.EventDiffUpdated,
+			protocol.EventPlanUpdated:
+			toCopy = append(toCopy, r)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("store: iterate source events for clone: %w", err)
+	}
+	if len(toCopy) == 0 {
+		return nil, 0, nil
+	}
+
+	tx, err := s.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, 0, fmt.Errorf("store: begin clone events tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var (
+		curSessionSeq uint64
+		additions     int
+		deletions     int
+		summary       string
+	)
+	if err := tx.QueryRowContext(ctx, `
+		SELECT session_seq, additions, deletions, summary
+		FROM sessions WHERE id = ?
+	`, targetSessionID).Scan(&curSessionSeq, &additions, &deletions, &summary); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, 0, protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrSessionNotFound, "target session not found", map[string]any{"session_id": targetSessionID})
+		}
+		return nil, 0, fmt.Errorf("store: load target session for clone: %w", err)
+	}
+
+	envelopes := make([]protocol.EventEnvelope, 0, len(toCopy))
+	var lastSeq uint64
+	for _, r := range toCopy {
+		curSessionSeq++
+		res, err := tx.ExecContext(ctx, `
+			INSERT INTO session_events (session_id, session_seq, turn_id, event_type, payload_json, created_at_ms)
+			VALUES (?, ?, ?, ?, ?, ?)
+		`, targetSessionID, curSessionSeq, r.turnID, string(r.typ), r.payload, r.createdMs)
+		if err != nil {
+			return nil, 0, fmt.Errorf("store: insert cloned event (%s): %w", r.typ, err)
+		}
+		seqID, err := res.LastInsertId()
+		if err != nil {
+			return nil, 0, fmt.Errorf("store: retrieve cloned seq: %w", err)
+		}
+		seq := uint64(seqID)
+		lastSeq = seq
+
+		switch r.typ {
+		case protocol.EventMessageCompleted:
+			var msg protocol.MessageCompletedPayload
+			if json.Unmarshal([]byte(r.payload), &msg) == nil {
+				if preview := truncateSummary(msg.Content, maxSummaryRunes); preview != "" {
+					summary = preview
+				}
+			}
+		case protocol.EventDiffUpdated:
+			var diff protocol.DiffUpdatedPayload
+			if json.Unmarshal([]byte(r.payload), &diff) == nil {
+				additions = diff.TotalAdditions
+				deletions = diff.TotalDeletions
+			}
+		}
+
+		envelopes = append(envelopes, protocol.EventEnvelope{
+			Seq:        seq,
+			SessionSeq: curSessionSeq,
+			SessionID:  targetSessionID,
+			TurnID:     r.turnID,
+			Timestamp:  time.UnixMilli(r.createdMs).UTC(),
+			Type:       r.typ,
+			Payload:    json.RawMessage(r.payload),
+		})
+	}
+
+	nowMs := time.Now().UTC().UnixMilli()
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE sessions SET
+			status                = ?,
+			last_seq              = ?,
+			session_seq           = ?,
+			unread_approvals      = 0,
+			additions             = ?,
+			deletions             = ?,
+			summary               = ?,
+			active_tool           = '',
+			pending_approval_json = '',
+			updated_at_ms         = ?
+		WHERE id = ?
+	`, string(protocol.SessionIdle), lastSeq, curSessionSeq, additions, deletions, summary, nowMs, targetSessionID); err != nil {
+		return nil, 0, fmt.Errorf("store: update target session digest after clone: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, 0, fmt.Errorf("store: commit clone events: %w", err)
+	}
+	s.advanceCurrentSeq(lastSeq)
+	return envelopes, lastSeq, nil
+}
+
 // UpsertMemory inserts or updates a backend-owned memory record keyed by (project_id, session_id, scope, mem_key).
 func (s *Store) UpsertMemory(ctx context.Context, m MemoryEntry) error {
 	if strings.TrimSpace(m.ProjectID) == "" || strings.TrimSpace(m.Scope) == "" || strings.TrimSpace(m.Key) == "" {
@@ -1270,6 +1539,44 @@ func (s *Store) ListMemories(ctx context.Context, projectID, scope string) ([]Me
 		return nil, fmt.Errorf("store: iterate memories: %w", err)
 	}
 	return out, nil
+}
+
+// GetMemory fetches a single memory entry keyed by (project_id, session_id, scope, mem_key).
+func (s *Store) GetMemory(ctx context.Context, projectID, sessionID, scope, key string) (MemoryEntry, bool, error) {
+	var (
+		m         MemoryEntry
+		tagsJSON  string
+		updatedMs int64
+	)
+	err := s.readDB.QueryRowContext(ctx, `
+		SELECT id, project_id, session_id, scope, mem_key, content, tags_json, updated_at_ms
+		FROM session_memories
+		WHERE project_id = ? AND session_id = ? AND scope = ? AND mem_key = ?
+	`, projectID, sessionID, scope, key).Scan(
+		&m.ID, &m.ProjectID, &m.SessionID, &m.Scope, &m.Key, &m.Content, &tagsJSON, &updatedMs,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return MemoryEntry{}, false, nil
+	}
+	if err != nil {
+		return MemoryEntry{}, false, fmt.Errorf("store: get memory (%s/%s): %w", scope, key, err)
+	}
+	if tagsJSON != "" {
+		_ = json.Unmarshal([]byte(tagsJSON), &m.Tags)
+	}
+	m.UpdatedAt = time.UnixMilli(updatedMs).UTC()
+	return m, true, nil
+}
+
+// DeleteMemory removes a single memory entry keyed by (project_id, session_id, scope, mem_key).
+func (s *Store) DeleteMemory(ctx context.Context, projectID, sessionID, scope, key string) error {
+	if _, err := s.writeDB.ExecContext(ctx, `
+		DELETE FROM session_memories
+		WHERE project_id = ? AND session_id = ? AND scope = ? AND mem_key = ?
+	`, projectID, sessionID, scope, key); err != nil {
+		return fmt.Errorf("store: delete memory (%s/%s): %w", scope, key, err)
+	}
+	return nil
 }
 
 // RecordPairedToken stores the SHA-256 hex digest of an issued remote device token.

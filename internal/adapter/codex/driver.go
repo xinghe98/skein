@@ -20,7 +20,10 @@ type Driver struct {
 	binaryOverride string
 }
 
-var _ adapter.Driver = (*Driver)(nil)
+var (
+	_ adapter.Driver             = (*Driver)(nil)
+	_ adapter.SessionForkStarter = (*Driver)(nil)
+)
 
 // NewDriver constructs an adapter.Driver for `codex app-server` (`protocol.HarnessCodex`).
 func NewDriver(binaryOverride string) adapter.Driver {
@@ -128,8 +131,12 @@ func (d *Driver) Probe(ctx context.Context) (protocol.HarnessInfo, error) {
 }
 
 // StartSession spawns `codex app-server --listen stdio:// -c analytics.enabled=false`
-// and performs the `initialize` -> `initialized` -> `thread/start` (or `thread/resume`) handshake.
+// and performs the `initialize` -> `initialized` -> `thread/start` (or `thread/resume` / `thread/fork`) handshake.
 func (d *Driver) StartSession(ctx context.Context, cfg adapter.SessionConfig) (adapter.SessionHandle, error) {
+	if err := cfg.ValidateTokens(); err != nil {
+		return nil, err
+	}
+
 	override := strings.TrimSpace(cfg.BinaryOverride)
 	if override == "" {
 		override = d.binaryOverride
@@ -165,11 +172,20 @@ func (d *Driver) StartSession(ctx context.Context, cfg adapter.SessionConfig) (a
 	}
 
 	sess := newSession(proc, cfg, mode, approvalPolicy, sandbox)
-	if err := sess.handshake(ctx, cfg.ResumeToken); err != nil {
+	if err := sess.handshake(ctx, cfg.ResumeToken, cfg.ForkSourceToken); err != nil {
 		_ = sess.Close()
 		return nil, err
 	}
 	return sess, nil
+}
+
+// StartForkedSession validates cfg.ForkSourceToken and spawns a fresh `codex app-server`
+// session atomically forked from that upstream thread via `thread/fork`.
+func (d *Driver) StartForkedSession(ctx context.Context, cfg adapter.SessionConfig) (adapter.SessionHandle, error) {
+	if err := cfg.ValidateForkConfig(); err != nil {
+		return nil, err
+	}
+	return d.StartSession(ctx, cfg)
 }
 
 func parseCodexVersion(raw string) string {

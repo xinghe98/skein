@@ -46,3 +46,33 @@ func TestAntigravityACPArgsCompliance(t *testing.T) {
 		}
 	}
 }
+
+func TestSessionConfigForkTokenValidation(t *testing.T) {
+	if err := (adapter.SessionConfig{}).ValidateTokens(); err != nil {
+		t.Fatalf("empty tokens should pass ValidateTokens: %v", err)
+	}
+	if err := (adapter.SessionConfig{ResumeToken: "tok_parent"}).ValidateTokens(); err != nil {
+		t.Fatalf("resume-only should pass ValidateTokens: %v", err)
+	}
+	if err := (adapter.SessionConfig{ForkSourceToken: "tok_parent"}).ValidateTokens(); err != nil {
+		t.Fatalf("fork-only should pass ValidateTokens: %v", err)
+	}
+	if err := (adapter.SessionConfig{ForkSourceToken: "tok_parent"}).ValidateForkConfig(); err != nil {
+		t.Fatalf("fork-only should pass ValidateForkConfig: %v", err)
+	}
+
+	bothErr := (adapter.SessionConfig{
+		ResumeToken:     "tok_a",
+		ForkSourceToken: "tok_b",
+	}).ValidateTokens()
+	var rpcErr *protocol.RPCError
+	if !errors.As(bothErr, &rpcErr) || rpcErr.Code != protocol.CodeInvalidParams || rpcErr.ErrorCode != protocol.ErrInvalidParams {
+		t.Fatalf("expected invalid params RPCError when both tokens set, got %v", bothErr)
+	}
+
+	emptyForkErr := (adapter.SessionConfig{}).ValidateForkConfig()
+	rpcErr = nil
+	if !errors.As(emptyForkErr, &rpcErr) || rpcErr.Code != protocol.CodeInvalidParams || rpcErr.ErrorCode != protocol.ErrInvalidParams {
+		t.Fatalf("expected invalid params RPCError when ForkSourceToken empty, got %v", emptyForkErr)
+	}
+}

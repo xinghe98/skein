@@ -1,6 +1,7 @@
 package io.github.xinghe98.skein.core.mobile
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
@@ -11,6 +12,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -71,7 +73,59 @@ class Bridge internal constructor(
         val connected: Boolean = false,
     )
 
+    private data class StubProject(
+        val id: String,
+        val hostId: String,
+        val name: String,
+        val rootPath: String,
+        val defaultBranch: String = "main",
+        val updatedAt: String = Instant.now().toString(),
+    )
+
+    private data class StubWorktree(
+        val id: String,
+        val hostId: String,
+        val projectId: String,
+        val name: String,
+        val path: String,
+        val branch: String,
+        val baseBranch: String = "main",
+        val updatedAt: String = Instant.now().toString(),
+    )
+
+    private data class StubSession(
+        val id: String,
+        val projectId: String,
+        val worktreeId: String,
+        val hostId: String,
+        val parentSessionId: String = "",
+        val title: String,
+        val harness: String = "codex",
+        val model: String = "",
+        val accessMode: String = "ask",
+        val status: String = "idle",
+        val updatedAt: String = Instant.now().toString(),
+    )
+
+    private data class StubMemory(
+        val id: String,
+        val hostId: String,
+        val projectId: String,
+        val sessionId: String = "",
+        val scope: String = "project",
+        val key: String = "",
+        val content: String = "",
+        val tags: List<String> = emptyList(),
+        val updatedAt: String = Instant.now().toString(),
+    )
+
     private val hosts = ConcurrentHashMap<String, StubHost>()
+    private val projects = ConcurrentHashMap<String, StubProject>()
+    private val worktrees = ConcurrentHashMap<String, StubWorktree>()
+    private val sessions = ConcurrentHashMap<String, StubSession>()
+    private val archivedSessions = ConcurrentHashMap<String, Boolean>()
+    private val memories = ConcurrentHashMap<String, StubMemory>()
+    private val idCounter = AtomicInteger(1)
     private val json = Json { ignoreUnknownKeys = true }
 
     fun setPhaseListener(listener: PhaseEventListener?) {
@@ -206,10 +260,350 @@ class Bridge internal constructor(
         }.toString()
 
     @Throws(Exception::class)
-    fun listProjectsJSON(hostID: String): String = "[]"
+    fun listProjectsJSON(hostID: String): String =
+        buildJsonArray {
+            projects.values
+                .filter { hostID.isBlank() || it.hostId == hostID }
+                .forEach { add(projectToJson(it)) }
+        }.toString()
 
     @Throws(Exception::class)
-    fun listSessionsJSON(hostID: String, projectID: String): String = "[]"
+    fun openProjectJSON(hostID: String, rootPath: String): String {
+        requireConnectedHost(hostID)
+        val trimmed = rootPath.trim()
+        require(trimmed.isNotEmpty()) { "mobile: rootPath is required" }
+        val existing = projects.values.firstOrNull { it.hostId == hostID && it.rootPath == trimmed }
+        if (existing != null) {
+            return projectToJson(existing).toString()
+        }
+        val name = trimmed.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifBlank { "project" }
+        val proj = StubProject(
+            id = "proj-stub-${idCounter.getAndIncrement()}",
+            hostId = hostID,
+            name = name,
+            rootPath = trimmed,
+        )
+        projects[proj.id] = proj
+        return projectToJson(proj).toString()
+    }
+
+    @Throws(Exception::class)
+    fun listWorktreesJSON(hostID: String, projectID: String): String {
+        requireConnectedHost(hostID)
+        return buildJsonArray {
+            worktrees.values
+                .filter { it.hostId == hostID && (projectID.isBlank() || it.projectId == projectID) }
+                .forEach { add(worktreeToJson(it)) }
+        }.toString()
+    }
+
+    @Throws(Exception::class)
+    fun createWorktreeJSON(hostID: String, projectID: String, branch: String, baseBranch: String): String {
+        requireConnectedHost(hostID)
+        val seq = idCounter.getAndIncrement()
+        val resolvedBranch = branch.trim().ifEmpty { "skein/stub$seq" }
+        val resolvedBase = baseBranch.trim().ifEmpty { "main" }
+        val wt = StubWorktree(
+            id = "wt-stub-$seq",
+            hostId = hostID,
+            projectId = projectID,
+            name = resolvedBranch,
+            path = "/tmp/skein/$resolvedBranch",
+            branch = resolvedBranch,
+            baseBranch = resolvedBase,
+        )
+        worktrees[wt.id] = wt
+        return worktreeToJson(wt).toString()
+    }
+
+    @Throws(Exception::class)
+    fun diffWorktreeJSON(hostID: String, worktreeID: String): String {
+        requireConnectedHost(hostID)
+        return buildJsonObject {
+            put("worktree_id", JsonPrimitive(worktreeID))
+            put("patch", JsonPrimitive(""))
+            put("files", buildJsonArray {})
+            put("total_additions", JsonPrimitive(0))
+            put("total_deletions", JsonPrimitive(0))
+        }.toString()
+    }
+
+    @Throws(Exception::class)
+    fun mergeWorktreeJSON(
+        hostID: String,
+        projectID: String,
+        worktreeID: String,
+        sourceBranch: String,
+        targetBranch: String,
+        strategy: String,
+        commitMessage: String,
+    ): String {
+        requireConnectedHost(hostID)
+        return buildJsonObject {
+            put("merged", JsonPrimitive(true))
+            put("project_id", JsonPrimitive(projectID))
+            put("worktree_id", JsonPrimitive(worktreeID))
+            put("source_branch", JsonPrimitive(sourceBranch))
+            put("target_branch", JsonPrimitive(targetBranch))
+            put("strategy", JsonPrimitive(strategy.ifBlank { "squash" }))
+            if (commitMessage.isNotBlank()) {
+                put("commit_message", JsonPrimitive(commitMessage))
+            }
+        }.toString()
+    }
+
+    @Throws(Exception::class)
+    fun removeWorktree(hostID: String, projectID: String, worktreeID: String, force: Boolean) {
+        requireConnectedHost(hostID)
+        worktrees.remove(worktreeID)
+    }
+
+    @Throws(Exception::class)
+    fun listSessionsJSON(hostID: String, projectID: String): String =
+        buildJsonArray {
+            sessions.values
+                .filter {
+                    (hostID.isBlank() || it.hostId == hostID) &&
+                        (projectID.isBlank() || it.projectId == projectID) &&
+                        archivedSessions[it.id] != true
+                }
+                .forEach { add(sessionToJson(it)) }
+        }.toString()
+
+    @Throws(Exception::class)
+    fun createSessionJSON(
+        hostID: String,
+        projectID: String,
+        worktreeID: String,
+        title: String,
+        harness: String,
+        model: String,
+        accessMode: String,
+        createWorktree: Boolean,
+    ): String {
+        requireConnectedHost(hostID)
+        val seq = idCounter.getAndIncrement()
+        val resolvedWtId = when {
+            worktreeID.isNotBlank() -> worktreeID
+            createWorktree -> {
+                val wt = StubWorktree(
+                    id = "wt-sess-stub-$seq",
+                    hostId = hostID,
+                    projectId = projectID,
+                    name = "skein/sess$seq",
+                    path = "/tmp/skein/sess$seq",
+                    branch = "skein/sess$seq",
+                )
+                worktrees[wt.id] = wt
+                wt.id
+            }
+            else -> ""
+        }
+        val sess = StubSession(
+            id = "sess-stub-$seq",
+            projectId = projectID,
+            worktreeId = resolvedWtId,
+            hostId = hostID,
+            title = title.ifBlank { "Session $seq" },
+            harness = harness.trim().ifEmpty { "codex" },
+            model = model,
+            accessMode = accessMode.trim().ifEmpty { "ask" },
+        )
+        sessions[sess.id] = sess
+        return sessionToJson(sess).toString()
+    }
+
+    @Throws(Exception::class)
+    fun forkSessionJSON(
+        hostID: String,
+        sessionID: String,
+        title: String,
+        worktreeID: String,
+        targetHarness: String,
+        targetModel: String,
+        createWorktree: Boolean,
+    ): String {
+        requireConnectedHost(hostID)
+        val parent = sessions[sessionID] ?: throw IllegalStateException("mobile: unknown session $sessionID")
+        val seq = idCounter.getAndIncrement()
+        val resolvedWtId = when {
+            worktreeID.isNotBlank() -> worktreeID
+            createWorktree -> {
+                val wt = StubWorktree(
+                    id = "wt-fork-stub-$seq",
+                    hostId = hostID,
+                    projectId = parent.projectId,
+                    name = "skein/fork$seq",
+                    path = "/tmp/skein/fork$seq",
+                    branch = "skein/fork$seq",
+                )
+                worktrees[wt.id] = wt
+                wt.id
+            }
+            else -> parent.worktreeId
+        }
+        val child = StubSession(
+            id = "sess-fork-stub-$seq",
+            projectId = parent.projectId,
+            worktreeId = resolvedWtId,
+            hostId = hostID,
+            parentSessionId = parent.id,
+            title = title.ifBlank { "${parent.title} (fork)" },
+            harness = targetHarness.trim().ifEmpty { parent.harness },
+            model = targetModel.ifBlank { parent.model },
+            accessMode = parent.accessMode,
+        )
+        sessions[child.id] = child
+        return sessionToJson(child).toString()
+    }
+
+    @Throws(Exception::class)
+    fun setSessionHarnessJSON(hostID: String, sessionID: String, harness: String, model: String): String {
+        requireConnectedHost(hostID)
+        val existing = sessions[sessionID] ?: throw IllegalStateException("mobile: unknown session $sessionID")
+        val updated = existing.copy(
+            harness = harness.trim().ifEmpty { existing.harness },
+            model = model.ifBlank { existing.model },
+            updatedAt = Instant.now().toString(),
+        )
+        sessions[sessionID] = updated
+        return sessionToJson(updated).toString()
+    }
+
+    @Throws(Exception::class)
+    fun moveSessionWorktreeJSON(
+        hostID: String,
+        sessionID: String,
+        worktreeID: String,
+        branch: String,
+        baseBranch: String,
+        createWorktree: Boolean,
+    ): String {
+        requireConnectedHost(hostID)
+        val existing = sessions[sessionID] ?: throw IllegalStateException("mobile: unknown session $sessionID")
+        val resolvedWtId = when {
+            worktreeID.isNotBlank() -> worktreeID
+            createWorktree -> {
+                val seq = idCounter.getAndIncrement()
+                val resolvedBranch = branch.trim().ifEmpty { "skein/move$seq" }
+                val wt = StubWorktree(
+                    id = "wt-move-stub-$seq",
+                    hostId = hostID,
+                    projectId = existing.projectId,
+                    name = resolvedBranch,
+                    path = "/tmp/skein/$resolvedBranch",
+                    branch = resolvedBranch,
+                    baseBranch = baseBranch.trim().ifEmpty { "main" },
+                )
+                worktrees[wt.id] = wt
+                wt.id
+            }
+            else -> existing.worktreeId
+        }
+        val updated = existing.copy(worktreeId = resolvedWtId, updatedAt = Instant.now().toString())
+        sessions[sessionID] = updated
+        return sessionToJson(updated).toString()
+    }
+
+    @Throws(Exception::class)
+    fun mergeBackSessionJSON(hostID: String, childSessionID: String, note: String, startTurn: Boolean): String {
+        requireConnectedHost(hostID)
+        val child = sessions[childSessionID] ?: throw IllegalStateException("mobile: unknown session $childSessionID")
+        val parentId = child.parentSessionId.ifBlank { throw IllegalStateException("mobile: session has no parent") }
+        val handoff = buildJsonObject {
+            put("source_session_id", JsonPrimitive(child.id))
+            put("source_harness", JsonPrimitive(child.harness))
+            put("target_harness", JsonPrimitive(sessions[parentId]?.harness ?: child.harness))
+            put("mode", JsonPrimitive("merge_back"))
+            put("from_seq", JsonPrimitive(0))
+            put("to_seq", JsonPrimitive(0))
+            put("token_cap", JsonPrimitive(4000))
+            put("estimated_tokens", JsonPrimitive(128))
+            put("included_items", JsonPrimitive(1))
+            put("omitted_items", JsonPrimitive(0))
+            put("prompt_text", JsonPrimitive(note.ifBlank { "Merged findings from ${child.title}" }))
+            put("generated_at", JsonPrimitive(Instant.now().toString()))
+        }
+        return buildJsonObject {
+            put("parent_session_id", JsonPrimitive(parentId))
+            put("child_session_id", JsonPrimitive(child.id))
+            put("handoff", handoff)
+            if (startTurn) {
+                put("turn_id", JsonPrimitive("turn-mb-stub-${idCounter.getAndIncrement()}"))
+            }
+            put("queued_for_next_turn", JsonPrimitive(!startTurn))
+        }.toString()
+    }
+
+    @Throws(Exception::class)
+    fun previewSessionHandoffJSON(hostID: String, sessionID: String, targetHarness: String): String {
+        requireConnectedHost(hostID)
+        val sess = sessions[sessionID] ?: throw IllegalStateException("mobile: unknown session $sessionID")
+        val resolvedTarget = targetHarness.trim().ifEmpty { sess.harness }
+        return buildJsonObject {
+            put("source_session_id", JsonPrimitive(sess.id))
+            put("source_harness", JsonPrimitive(sess.harness))
+            put("target_harness", JsonPrimitive(resolvedTarget))
+            put("mode", JsonPrimitive("full"))
+            put("from_seq", JsonPrimitive(0))
+            put("to_seq", JsonPrimitive(0))
+            put("token_cap", JsonPrimitive(4000))
+            put("estimated_tokens", JsonPrimitive(256))
+            put("included_items", JsonPrimitive(1))
+            put("omitted_items", JsonPrimitive(0))
+            put("prompt_text", JsonPrimitive("Handoff preview from ${sess.id} to $resolvedTarget"))
+            put("generated_at", JsonPrimitive(Instant.now().toString()))
+        }.toString()
+    }
+
+    @Throws(Exception::class)
+    fun listChildSessionsJSON(hostID: String, parentSessionID: String, includeArchived: Boolean): String {
+        requireConnectedHost(hostID)
+        return buildJsonArray {
+            sessions.values
+                .filter {
+                    it.hostId == hostID &&
+                        it.parentSessionId == parentSessionID &&
+                        (includeArchived || archivedSessions[it.id] != true)
+                }
+                .forEach { add(sessionToJson(it)) }
+        }.toString()
+    }
+
+    @Throws(Exception::class)
+    fun renameSessionJSON(hostID: String, sessionID: String, title: String): String {
+        requireConnectedHost(hostID)
+        val existing = sessions[sessionID] ?: throw IllegalStateException("mobile: unknown session $sessionID")
+        val updated = existing.copy(title = title, updatedAt = Instant.now().toString())
+        sessions[sessionID] = updated
+        return sessionToJson(updated).toString()
+    }
+
+    @Throws(Exception::class)
+    fun archiveSession(hostID: String, sessionID: String, archived: Boolean) {
+        requireConnectedHost(hostID)
+        if (!sessions.containsKey(sessionID)) {
+            throw IllegalStateException("mobile: unknown session $sessionID")
+        }
+        archivedSessions[sessionID] = archived
+    }
+
+    @Throws(Exception::class)
+    fun setSessionModel(hostID: String, sessionID: String, model: String) {
+        requireConnectedHost(hostID)
+        val existing = sessions[sessionID] ?: throw IllegalStateException("mobile: unknown session $sessionID")
+        sessions[sessionID] = existing.copy(model = model, updatedAt = Instant.now().toString())
+    }
+
+    @Throws(Exception::class)
+    fun setSessionAccessMode(hostID: String, sessionID: String, mode: String) {
+        requireConnectedHost(hostID)
+        val existing = sessions[sessionID] ?: throw IllegalStateException("mobile: unknown session $sessionID")
+        sessions[sessionID] = existing.copy(
+            accessMode = mode.trim().ifEmpty { existing.accessMode },
+            updatedAt = Instant.now().toString(),
+        )
+    }
 
     @Throws(Exception::class)
     fun getSessionDigestJSON(hostID: String, sessionID: String): String =
@@ -236,9 +630,33 @@ class Bridge internal constructor(
                     }
                 },
             )
-            put("projects", buildJsonArray {})
-            put("worktrees", buildJsonObject {})
-            put("sessions", buildJsonObject {})
+            put(
+                "projects",
+                buildJsonArray {
+                    projects.values.forEach { add(projectToJson(it)) }
+                },
+            )
+            put(
+                "worktrees",
+                buildJsonObject {
+                    worktrees.values.groupBy { it.projectId }.forEach { (pid, list) ->
+                        put(
+                            pid,
+                            buildJsonArray {
+                                list.forEach { add(worktreeToJson(it)) }
+                            },
+                        )
+                    }
+                },
+            )
+            put(
+                "sessions",
+                buildJsonObject {
+                    sessions.values
+                        .filter { archivedSessions[it.id] != true }
+                        .forEach { put(it.id, sessionToJson(it)) }
+                },
+            )
             put("timelines", buildJsonObject {})
             put("diffs", buildJsonObject {})
             put("plans", buildJsonObject {})
@@ -338,6 +756,53 @@ class Bridge internal constructor(
     fun cancelTurn(hostID: String, sessionID: String, turnID: String) = Unit
 
     @Throws(Exception::class)
+    fun submitAnnotationsJSON(hostID: String, paramsJSON: String) {
+        requireConnectedHost(hostID)
+        json.parseToJsonElement(paramsJSON).jsonObject
+    }
+
+    @Throws(Exception::class)
+    fun listMemoriesJSON(hostID: String, projectID: String, sessionID: String, scope: String): String {
+        requireConnectedHost(hostID)
+        return buildJsonArray {
+            memories.values
+                .filter {
+                    it.hostId == hostID &&
+                        (projectID.isBlank() || it.projectId == projectID) &&
+                        (sessionID.isBlank() || it.sessionId == sessionID) &&
+                        (scope.isBlank() || it.scope == scope)
+                }
+                .forEach { add(memoryToJson(it)) }
+        }.toString()
+    }
+
+    @Throws(Exception::class)
+    fun upsertMemoryJSON(hostID: String, paramsJSON: String) {
+        requireConnectedHost(hostID)
+        val obj = json.parseToJsonElement(paramsJSON).jsonObject
+        val projectId = obj["project_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val sessionId = obj["session_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val scope = obj["scope"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { "project" }
+        val key = obj["key"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val content = obj["content"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val tags = (obj["tags"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull } ?: emptyList()
+        val existing = memories.values.firstOrNull {
+            it.hostId == hostID && it.projectId == projectId && it.sessionId == sessionId && it.scope == scope && it.key == key
+        }
+        val id = existing?.id ?: "mem-stub-${idCounter.getAndIncrement()}"
+        memories[id] = StubMemory(
+            id = id,
+            hostId = hostID,
+            projectId = projectId,
+            sessionId = sessionId,
+            scope = scope,
+            key = key,
+            content = content,
+            tags = tags,
+        )
+    }
+
+    @Throws(Exception::class)
     fun respondApproval(
         hostID: String,
         sessionID: String,
@@ -349,7 +814,78 @@ class Bridge internal constructor(
     @Throws(Exception::class)
     fun close() {
         hosts.clear()
+        projects.clear()
+        worktrees.clear()
+        sessions.clear()
+        archivedSessions.clear()
+        memories.clear()
     }
+
+    private fun requireConnectedHost(hostID: String): StubHost {
+        val host = hosts[hostID]
+        if (host == null || !host.connected) {
+            throw IllegalStateException("mobile: host disconnected (gomobile stub)")
+        }
+        return host
+    }
+
+    private fun projectToJson(entry: StubProject): JsonObject =
+        buildJsonObject {
+            put("id", JsonPrimitive(entry.id))
+            put("host_id", JsonPrimitive(entry.hostId))
+            put("name", JsonPrimitive(entry.name))
+            put("root_path", JsonPrimitive(entry.rootPath))
+            put("default_branch", JsonPrimitive(entry.defaultBranch))
+            put("created_at", JsonPrimitive(entry.updatedAt))
+            put("updated_at", JsonPrimitive(entry.updatedAt))
+        }
+
+    private fun worktreeToJson(entry: StubWorktree): JsonObject =
+        buildJsonObject {
+            put("id", JsonPrimitive(entry.id))
+            put("project_id", JsonPrimitive(entry.projectId))
+            put("name", JsonPrimitive(entry.name))
+            put("path", JsonPrimitive(entry.path))
+            put("branch", JsonPrimitive(entry.branch))
+            put("base_branch", JsonPrimitive(entry.baseBranch))
+            put("updated_at", JsonPrimitive(entry.updatedAt))
+        }
+
+    private fun sessionToJson(entry: StubSession): JsonObject =
+        buildJsonObject {
+            put("id", JsonPrimitive(entry.id))
+            put("project_id", JsonPrimitive(entry.projectId))
+            put("worktree_id", JsonPrimitive(entry.worktreeId))
+            put("host_id", JsonPrimitive(entry.hostId))
+            if (entry.parentSessionId.isNotEmpty()) {
+                put("parent_session_id", JsonPrimitive(entry.parentSessionId))
+            }
+            put("title", JsonPrimitive(entry.title))
+            put("harness", JsonPrimitive(entry.harness))
+            if (entry.model.isNotEmpty()) {
+                put("model", JsonPrimitive(entry.model))
+            }
+            put("access_mode", JsonPrimitive(entry.accessMode))
+            put("status", JsonPrimitive(entry.status))
+            put("created_at", JsonPrimitive(entry.updatedAt))
+            put("updated_at", JsonPrimitive(entry.updatedAt))
+        }
+
+    private fun memoryToJson(entry: StubMemory): JsonObject =
+        buildJsonObject {
+            put("id", JsonPrimitive(entry.id))
+            put("project_id", JsonPrimitive(entry.projectId))
+            if (entry.sessionId.isNotEmpty()) {
+                put("session_id", JsonPrimitive(entry.sessionId))
+            }
+            put("scope", JsonPrimitive(entry.scope))
+            put("key", JsonPrimitive(entry.key))
+            put("content", JsonPrimitive(entry.content))
+            if (entry.tags.isNotEmpty()) {
+                put("tags", buildJsonArray { entry.tags.forEach { add(JsonPrimitive(it)) } })
+            }
+            put("updated_at", JsonPrimitive(entry.updatedAt))
+        }
 
     private fun hostToJson(entry: StubHost): JsonObject =
         buildJsonObject {

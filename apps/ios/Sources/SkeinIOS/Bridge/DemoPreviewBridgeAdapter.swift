@@ -8,6 +8,8 @@ public actor DemoPreviewBridgeAdapter: BridgeSimulationCapable {
     private var localeTag: String = "en-US"
     private var nextSeq: UInt64 = 200
     private var pendingCodes: [String: String] = [:]
+    private var archivedSessionIDs: Set<String> = []
+    private var memories: [MemoryRecord] = []
     private var syncTask: Task<Void, Never>?
 
     public init() {
@@ -467,6 +469,482 @@ public actor DemoPreviewBridgeAdapter: BridgeSimulationCapable {
         continuation.yield(.event(hostID: resolvedHostID, seq: nextSeq, envelope: env))
     }
 
+    public func openProject(hostID: String, rootPath: String) async throws -> Project {
+        let trimmed = rootPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw SkeinBridgeError.invalidPayload("rootPath is required")
+        }
+        if let existing = state.projects.first(where: { $0.hostID == hostID && $0.rootPath == trimmed }) {
+            return existing
+        }
+        let name = URL(fileURLWithPath: trimmed).lastPathComponent
+        let project = Project(
+            id: "proj-demo-\(UUID().uuidString.prefix(8).lowercased())",
+            hostID: hostID,
+            name: name.isEmpty ? "project" : name,
+            rootPath: trimmed,
+            defaultBranch: "main"
+        )
+        state.projects.append(project)
+        return project
+    }
+
+    public func listWorktrees(hostID: String, projectID: String) async throws -> [WorktreeInfo] {
+        if projectID.isEmpty {
+            return state.worktrees.values.flatMap { $0 }
+        }
+        return state.worktrees[projectID] ?? []
+    }
+
+    public func createWorktree(
+        hostID: String,
+        projectID: String,
+        branch: String,
+        baseBranch: String
+    ) async throws -> WorktreeInfo {
+        let suffix = UUID().uuidString.prefix(6).lowercased()
+        let trimmedBranch = branch.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedBranch = trimmedBranch.isEmpty ? "skein/\(suffix)" : trimmedBranch
+        let trimmedBase = baseBranch.trimmingCharacters(in: .whitespacesAndNewlines)
+        let wt = WorktreeInfo(
+            id: "wt-demo-\(suffix)",
+            projectID: projectID,
+            name: resolvedBranch,
+            path: "/srv/worktrees/\(resolvedBranch)",
+            branch: resolvedBranch,
+            baseBranch: trimmedBase.isEmpty ? "main" : trimmedBase,
+            updatedAt: Date()
+        )
+        var list = state.worktrees[projectID] ?? []
+        list.append(wt)
+        state.worktrees[projectID] = list
+        return wt
+    }
+
+    public func diffWorktree(hostID: String, worktreeID: String) async throws -> DiffUpdatedPayload {
+        state.diffs[worktreeID] ?? DiffUpdatedPayload(worktreeID: worktreeID)
+    }
+
+    public func mergeWorktreeJSON(
+        hostID: String,
+        projectID: String,
+        worktreeID: String,
+        sourceBranch: String,
+        targetBranch: String,
+        strategy: String,
+        commitMessage: String
+    ) async throws -> String {
+        let resolvedStrategy = strategy.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "squash" : strategy
+        var payload: [String: JSONValue] = [
+            "merged": .bool(true),
+            "project_id": .string(projectID),
+            "worktree_id": .string(worktreeID),
+            "source_branch": .string(sourceBranch),
+            "target_branch": .string(targetBranch),
+            "strategy": .string(resolvedStrategy)
+        ]
+        if !commitMessage.isEmpty {
+            payload["commit_message"] = .string(commitMessage)
+        }
+        let data = try SkeinJSONEncoder.make().encode(JSONValue.object(payload))
+        guard let raw = String(data: data, encoding: .utf8) else {
+            throw SkeinBridgeError.invalidPayload("UTF-8 encoding failed for mergeWorktreeJSON")
+        }
+        return raw
+    }
+
+    public func removeWorktree(hostID: String, projectID: String, worktreeID: String, force: Bool) async throws {
+        if projectID.isEmpty {
+            for (pid, var list) in state.worktrees {
+                list.removeAll { $0.id == worktreeID }
+                state.worktrees[pid] = list
+            }
+        } else if var list = state.worktrees[projectID] {
+            list.removeAll { $0.id == worktreeID }
+            state.worktrees[projectID] = list
+        }
+    }
+
+    public func createSession(
+        hostID: String,
+        projectID: String,
+        worktreeID: String,
+        title: String,
+        harness: HarnessKind,
+        model: String,
+        accessMode: AccessMode?,
+        createWorktree: Bool
+    ) async throws -> Session {
+        let resolvedWorktreeID: String
+        if !worktreeID.isEmpty {
+            resolvedWorktreeID = worktreeID
+        } else if createWorktree {
+            resolvedWorktreeID = try await self.createWorktree(
+                hostID: hostID,
+                projectID: projectID,
+                branch: "",
+                baseBranch: "main"
+            ).id
+        } else {
+            resolvedWorktreeID = ""
+        }
+
+        let now = Date()
+        let caps = Self.defaultHarnesses.first(where: { $0.kind == harness })?.capabilities ?? .allEnabled
+        let sess = Session(
+            id: "sess-demo-\(UUID().uuidString.prefix(8).lowercased())",
+            projectID: projectID,
+            worktreeID: resolvedWorktreeID,
+            hostID: hostID,
+            parentSessionID: nil,
+            title: title.isEmpty ? "New Session" : title,
+            harness: harness,
+            model: model.isEmpty ? nil : model,
+            accessMode: accessMode ?? .ask,
+            status: .idle,
+            capabilities: caps,
+            lastSeq: 0,
+            unreadApprovals: 0,
+            additions: 0,
+            deletions: 0,
+            createdAt: now,
+            updatedAt: now
+        )
+        state.sessions[sess.id] = sess
+        state.timelines[sess.id] = SessionTimeline(sessionID: sess.id)
+        return sess
+    }
+
+    public func forkSession(
+        hostID: String,
+        sessionID: String,
+        title: String,
+        worktreeID: String,
+        targetHarness: HarnessKind?,
+        targetModel: String,
+        createWorktree: Bool
+    ) async throws -> Session {
+        guard let parent = state.sessions[sessionID] else {
+            throw SkeinBridgeError.rpc(
+                RPCError(
+                    code: -32004,
+                    errorCode: .sessionNotFound,
+                    message: "session not found",
+                    args: ["session_id": .string(sessionID)]
+                )
+            )
+        }
+
+        let resolvedHostID = hostID.isEmpty ? parent.hostID : hostID
+        let resolvedWorktreeID: String
+        if !worktreeID.isEmpty {
+            resolvedWorktreeID = worktreeID
+        } else if createWorktree {
+            resolvedWorktreeID = try await self.createWorktree(
+                hostID: resolvedHostID,
+                projectID: parent.projectID,
+                branch: "",
+                baseBranch: "main"
+            ).id
+        } else {
+            resolvedWorktreeID = parent.worktreeID
+        }
+
+        let resolvedHarness = targetHarness ?? parent.harness
+        let caps = Self.defaultHarnesses.first(where: { $0.kind == resolvedHarness })?.capabilities ?? parent.capabilities
+        let now = Date()
+        let child = Session(
+            id: "sess-fork-\(UUID().uuidString.prefix(8).lowercased())",
+            projectID: parent.projectID,
+            worktreeID: resolvedWorktreeID,
+            hostID: resolvedHostID,
+            parentSessionID: parent.id,
+            title: title.isEmpty ? "\(parent.title) (fork)" : title,
+            harness: resolvedHarness,
+            model: targetModel.isEmpty ? parent.model : targetModel,
+            accessMode: parent.accessMode,
+            status: .idle,
+            capabilities: caps,
+            lastSeq: 0,
+            unreadApprovals: 0,
+            additions: 0,
+            deletions: 0,
+            createdAt: now,
+            updatedAt: now
+        )
+        state.sessions[child.id] = child
+        state.timelines[child.id] = SessionTimeline(sessionID: child.id)
+        return child
+    }
+
+    public func setSessionHarness(
+        hostID: String,
+        sessionID: String,
+        harness: HarnessKind,
+        model: String
+    ) async throws -> Session {
+        guard var sess = state.sessions[sessionID] else {
+            throw SkeinBridgeError.rpc(
+                RPCError(code: -32004, errorCode: .sessionNotFound, message: "session not found", args: ["session_id": .string(sessionID)])
+            )
+        }
+        sess.harness = harness
+        if !model.isEmpty {
+            sess.model = model
+        }
+        if let harnessInfo = Self.defaultHarnesses.first(where: { $0.kind == harness }) {
+            sess.capabilities = harnessInfo.capabilities
+        }
+        sess.updatedAt = Date()
+        state.sessions[sessionID] = sess
+        return sess
+    }
+
+    public func moveSessionWorktree(
+        hostID: String,
+        sessionID: String,
+        worktreeID: String,
+        branch: String,
+        baseBranch: String,
+        createWorktree: Bool
+    ) async throws -> Session {
+        guard var sess = state.sessions[sessionID] else {
+            throw SkeinBridgeError.rpc(
+                RPCError(code: -32004, errorCode: .sessionNotFound, message: "session not found", args: ["session_id": .string(sessionID)])
+            )
+        }
+        if !worktreeID.isEmpty {
+            sess.worktreeID = worktreeID
+        } else if createWorktree {
+            let created = try await self.createWorktree(
+                hostID: hostID.isEmpty ? sess.hostID : hostID,
+                projectID: sess.projectID,
+                branch: branch,
+                baseBranch: baseBranch
+            )
+            sess.worktreeID = created.id
+        }
+        sess.updatedAt = Date()
+        state.sessions[sessionID] = sess
+        return sess
+    }
+
+    public func mergeBackSession(
+        hostID: String,
+        childSessionID: String,
+        note: String,
+        startTurn: Bool
+    ) async throws -> MergeBackSessionResult {
+        guard let child = state.sessions[childSessionID] else {
+            throw SkeinBridgeError.rpc(
+                RPCError(code: -32004, errorCode: .sessionNotFound, message: "session not found", args: ["session_id": .string(childSessionID)])
+            )
+        }
+        guard let parentID = child.parentSessionID, !parentID.isEmpty else {
+            throw SkeinBridgeError.rpc(
+                RPCError(code: -32602, errorCode: .invalidParams, message: "session has no parent")
+            )
+        }
+        let parentHarness = state.sessions[parentID]?.harness ?? child.harness
+        let handoff = ContextHandoffPacket(
+            sourceSessionID: child.id,
+            sourceHarness: child.harness,
+            targetHarness: parentHarness,
+            mode: "merge_back",
+            fromSeq: 0,
+            toSeq: child.lastSeq,
+            tokenCap: 4000,
+            estimatedTokens: 128,
+            includedItems: 1,
+            omittedItems: 0,
+            promptText: note.isEmpty ? "Merged findings from \(child.title)" : note,
+            generatedAt: Date()
+        )
+        return MergeBackSessionResult(
+            parentSessionID: parentID,
+            childSessionID: child.id,
+            handoff: handoff,
+            turnID: startTurn ? "turn-mb-\(UUID().uuidString.prefix(8).lowercased())" : nil,
+            queuedForNextTurn: !startTurn
+        )
+    }
+
+    public func previewSessionHandoff(
+        hostID: String,
+        sessionID: String,
+        targetHarness: HarnessKind?
+    ) async throws -> ContextHandoffPacket {
+        guard let sess = state.sessions[sessionID] else {
+            throw SkeinBridgeError.rpc(
+                RPCError(code: -32004, errorCode: .sessionNotFound, message: "session not found", args: ["session_id": .string(sessionID)])
+            )
+        }
+        let resolvedTarget = targetHarness ?? sess.harness
+        let msgCount = state.timelines[sessionID]?.messages.count ?? 0
+        return ContextHandoffPacket(
+            sourceSessionID: sess.id,
+            sourceHarness: sess.harness,
+            targetHarness: resolvedTarget,
+            mode: "full",
+            fromSeq: 0,
+            toSeq: sess.lastSeq,
+            tokenCap: 4000,
+            estimatedTokens: 256,
+            includedItems: msgCount,
+            omittedItems: 0,
+            promptText: "Portable handoff preview from \(sess.title) to \(resolvedTarget.rawValue)",
+            generatedAt: Date()
+        )
+    }
+
+    public func listChildSessions(
+        hostID: String,
+        parentSessionID: String,
+        includeArchived: Bool
+    ) async throws -> [Session] {
+        state.sessions.values.filter { sess in
+            sess.parentSessionID == parentSessionID &&
+            (hostID.isEmpty || sess.hostID == hostID) &&
+            (includeArchived || !archivedSessionIDs.contains(sess.id))
+        }
+    }
+
+    public func renameSession(hostID: String, sessionID: String, title: String) async throws -> Session {
+        guard var sess = state.sessions[sessionID] else {
+            throw SkeinBridgeError.rpc(
+                RPCError(code: -32004, errorCode: .sessionNotFound, message: "session not found", args: ["session_id": .string(sessionID)])
+            )
+        }
+        sess.title = title
+        sess.updatedAt = Date()
+        state.sessions[sessionID] = sess
+        return sess
+    }
+
+    public func archiveSession(hostID: String, sessionID: String, archived: Bool) async throws {
+        guard state.sessions[sessionID] != nil else {
+            throw SkeinBridgeError.rpc(
+                RPCError(code: -32004, errorCode: .sessionNotFound, message: "session not found", args: ["session_id": .string(sessionID)])
+            )
+        }
+        if archived {
+            archivedSessionIDs.insert(sessionID)
+        } else {
+            archivedSessionIDs.remove(sessionID)
+        }
+    }
+
+    public func setSessionModel(hostID: String, sessionID: String, model: String) async throws {
+        guard var sess = state.sessions[sessionID] else {
+            throw SkeinBridgeError.rpc(
+                RPCError(code: -32004, errorCode: .sessionNotFound, message: "session not found", args: ["session_id": .string(sessionID)])
+            )
+        }
+        sess.model = model
+        sess.updatedAt = Date()
+        state.sessions[sessionID] = sess
+    }
+
+    public func setSessionAccessMode(hostID: String, sessionID: String, mode: AccessMode) async throws {
+        guard var sess = state.sessions[sessionID] else {
+            throw SkeinBridgeError.rpc(
+                RPCError(code: -32004, errorCode: .sessionNotFound, message: "session not found", args: ["session_id": .string(sessionID)])
+            )
+        }
+        sess.accessMode = mode
+        sess.updatedAt = Date()
+        state.sessions[sessionID] = sess
+    }
+
+    public func submitAnnotationsJSON(hostID: String, paramsJSON: String) async throws {
+        guard let data = paramsJSON.data(using: .utf8) else {
+            throw SkeinBridgeError.invalidPayload("Invalid UTF-8 annotations payload")
+        }
+        do {
+            _ = try SkeinJSONDecoder.make().decode([String: JSONValue].self, from: data)
+        } catch {
+            throw SkeinBridgeError.invalidPayload(error.localizedDescription)
+        }
+    }
+
+    public func listMemories(
+        hostID: String,
+        projectID: String,
+        sessionID: String,
+        scope: String
+    ) async throws -> [MemoryRecord] {
+        memories.filter { rec in
+            (projectID.isEmpty || rec.projectID == projectID) &&
+            (sessionID.isEmpty || rec.sessionID == sessionID) &&
+            (scope.isEmpty || rec.scope == scope)
+        }
+    }
+
+    private struct MemoryUpsertPayload: Decodable, Sendable {
+        let projectID: String?
+        let sessionID: String?
+        let scope: String?
+        let key: String?
+        let content: String?
+        let tags: [String]?
+
+        enum CodingKeys: String, CodingKey {
+            case projectID = "project_id"
+            case sessionID = "session_id"
+            case scope
+            case key
+            case content
+            case tags
+        }
+    }
+
+    public func upsertMemoryJSON(hostID: String, paramsJSON: String) async throws {
+        guard let data = paramsJSON.data(using: .utf8) else {
+            throw SkeinBridgeError.invalidPayload("Invalid UTF-8 memory payload")
+        }
+        let payload: MemoryUpsertPayload
+        do {
+            payload = try SkeinJSONDecoder.make().decode(MemoryUpsertPayload.self, from: data)
+        } catch {
+            throw SkeinBridgeError.invalidPayload(error.localizedDescription)
+        }
+
+        let projectID = payload.projectID ?? ""
+        let sessionID = payload.sessionID
+        let scope = (payload.scope?.isEmpty == false) ? (payload.scope ?? "project") : "project"
+        let key = payload.key ?? ""
+        let content = payload.content ?? ""
+        let tags = payload.tags ?? []
+
+        if let idx = memories.firstIndex(where: {
+            $0.projectID == projectID && $0.sessionID == sessionID && $0.scope == scope && $0.key == key
+        }) {
+            memories[idx] = MemoryRecord(
+                id: memories[idx].id,
+                projectID: projectID,
+                sessionID: sessionID,
+                scope: scope,
+                key: key,
+                content: content,
+                tags: tags,
+                updatedAt: Date()
+            )
+        } else {
+            memories.append(
+                MemoryRecord(
+                    id: "mem-demo-\(UUID().uuidString.prefix(8).lowercased())",
+                    projectID: projectID,
+                    sessionID: sessionID,
+                    scope: scope,
+                    key: key,
+                    content: content,
+                    tags: tags,
+                    updatedAt: Date()
+                )
+            )
+        }
+    }
+
     public func close() async {
         syncTask?.cancel()
         continuation.finish()
@@ -567,6 +1045,8 @@ public actor DemoPreviewBridgeAdapter: BridgeSimulationCapable {
 
     public func resetDemoState() async {
         syncTask?.cancel()
+        archivedSessionIDs.removeAll()
+        memories.removeAll()
         state = Self.buildRichDemoSnapshot()
         for hostState in state.hosts {
             continuation.yield(

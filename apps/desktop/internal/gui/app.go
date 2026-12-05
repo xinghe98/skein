@@ -36,6 +36,10 @@ const (
 	actionRemoteHostsOpen  = "remote.hosts_open"
 	actionOpenInEditor     = "editor.open"
 	actionForkSession      = "session.fork"
+	actionSwitchHarness    = "session.switch_harness"
+	actionSelectWorktree   = "session.select_worktree"
+	actionToggleEnvMode    = "session.toggle_env_mode"
+	actionMergeBackSession = "session.merge_back"
 	actionProjectOpenModal = "app.open_project"
 	actionSettingsOpen     = "app.settings_open"
 	actionSettingsClose    = "app.settings_close"
@@ -108,6 +112,19 @@ type App struct {
 	pendingBrowseDirDone      bool
 	pendingBrowseDirPath      string
 	pendingBrowseDirErr       error
+	pendingForkDone           bool
+	pendingForkSucceeded      bool
+	pendingForkErr            string
+	pendingHarnessDone        bool
+	pendingHarnessSucceeded   bool
+	pendingHarnessErr         string
+	pendingWorktreeDone       bool
+	pendingWorktreeSucceeded  bool
+	pendingWorktreeErr        string
+	pendingMergeBackDone      bool
+	pendingMergeBackSucceeded bool
+	pendingMergeBackErr       string
+	pendingToasts             []pendingToastItem
 	pendingActionErrs         []string
 	pendingRemoteErr          string
 	pendingHandoffDone bool
@@ -147,6 +164,37 @@ type App struct {
 	bootConnecting             bool
 	directoryPicker            DirectoryPickerFunc
 
+	defaultHarness          string
+	preferredHarness        protocol.HarnessKind
+	defaultEnvMode          string
+	envMode                 string
+	harnessSwitcherOpen     bool
+	harnessSwitchInFlight   bool
+	harnessSwitcherErr      string
+	worktreeSwitcherOpen    bool
+	worktreeMoveInFlight    bool
+	worktreeNewBranchDraft  string
+	worktreeSwitcherErr     string
+	mergeBackPopoverOpen    bool
+	mergeBackNoteDraft      string
+	mergeBackNoteHandle     ui.Handle
+	mergeBackNoteWasFocused bool
+	mergeBackStartTurn      bool
+	mergeBackInFlight       bool
+	mergeBackErr            string
+	forkModalOpen           bool
+	forkStrategy            string
+	forkInFlight            bool
+	forkModalErr            string
+	forkSourceSessionID     string
+	forkTitleDraft          string
+	forkTitleHandle         ui.Handle
+	forkTitleFocusPending   bool
+	forkDestMode            string
+	forkExistingWorktreeID  string
+	forkBranchDraft         string
+	forkTargetHarness       protocol.HarnessKind
+
 	settingsOpen          bool
 	settingsPage          string
 	settingsQuery         string
@@ -175,13 +223,10 @@ type App struct {
 	approvalMode               string
 	autoApproveWorkspaceWrites bool
 
-	handoffModalOpen        bool
 	handoffGoalDraft        string
 	handoffPromptDraft      string
 	handoffPromptDirty      bool
 	handoffFocusPending     bool
-	handoffInFlight         bool
-	handoffModalErr         string
 	handoffGoalHandle       ui.Handle
 	handoffPromptHandle     ui.Handle
 	awaitingHandoffThreadID string
@@ -418,6 +463,8 @@ func New(opts Options) *App {
 		imeMode:                    "remember",
 		editorCmd:                  "nvim",
 		editorCmdDraft:             "nvim",
+		defaultEnvMode:             "local",
+		envMode:                    "local",
 		editorLauncher:             opts.EditorLauncher,
 		sidebarOpen:                true,
 		sidebarWidth:               248,
@@ -676,13 +723,22 @@ func (app *App) dismissAllTransientOverlays(keepSecurity bool) {
 	app.commitPopoverOpen = false
 	app.projectModalOpen = false
 	app.openProjModalErr = ""
-	app.handoffModalOpen = false
-	app.handoffModalErr = ""
 	if app.timelineSearchOpen {
 		app.timelineSearchOpen = false
 		app.timelineSearchFocusPending = false
 		app.timelineSearchWasFocused = false
 	}
+	app.harnessSwitcherOpen = false
+	app.harnessSwitcherErr = ""
+	app.worktreeSwitcherOpen = false
+	app.worktreeNewBranchDraft = ""
+	app.worktreeSwitcherErr = ""
+	app.mergeBackPopoverOpen = false
+	app.mergeBackErr = ""
+	app.mergeBackNoteWasFocused = false
+	app.forkModalOpen = false
+	app.forkModalErr = ""
+	app.forkSourceSessionID = ""
 	if !keepSecurity {
 		app.securityAlert = nil
 	}
@@ -726,6 +782,11 @@ func (app *App) selectActiveThread(th *threadItem) {
 		app.planEditOrigDirty = false
 		app.planInputWasFocused = false
 		app.planNewStepDraft = ""
+		app.mergeBackPopoverOpen = false
+		app.mergeBackNoteDraft = ""
+		app.mergeBackNoteWasFocused = false
+		app.mergeBackStartTurn = false
+		app.mergeBackErr = ""
 	}
 	app.vim.SetActiveTarget(th.ID)
 	app.syncActiveThreadPanels(th, app.poolSnapshotOrEmpty())
@@ -971,11 +1032,33 @@ func (app *App) EffectiveLocale() string { return app.effectiveLocale() }
 // IsProjectModalOpen reports whether the strict Open Project modal is open.
 func (app *App) IsProjectModalOpen() bool { return app.projectModalOpen }
 
+// IsForkModalOpen reports whether the strict Fork Destination Chooser modal is open.
+func (app *App) IsForkModalOpen() bool { return app.forkModalOpen }
+
+// IsHarnessSwitcherOpen reports whether the Harness Switcher modal is open.
+func (app *App) IsHarnessSwitcherOpen() bool { return app.harnessSwitcherOpen }
+
+// IsWorktreeSwitcherOpen reports whether the Worktree Switcher modal is open.
+func (app *App) IsWorktreeSwitcherOpen() bool { return app.worktreeSwitcherOpen }
+
+// IsMergeBackPopoverOpen reports whether the Merge Summary confirmation popover is open.
+func (app *App) IsMergeBackPopoverOpen() bool { return app.mergeBackPopoverOpen }
+
+// ActiveThreadSharedWorktreeCount returns how many threads share the active thread's checkout.
+func (app *App) ActiveThreadSharedWorktreeCount() int {
+	if th := app.activeThread(); th != nil {
+		return th.SharedWorktreeCount
+	}
+	return 0
+}
+
 // IsSettingsOpen reports whether the in-place Settings view is open.
 func (app *App) IsSettingsOpen() bool { return app.settingsOpen }
 
-// IsHandoffModalOpen reports whether the goal-directed Handoff modal is open.
-func (app *App) IsHandoffModalOpen() bool { return app.handoffModalOpen }
+// IsHandoffModalOpen reports whether the unified ForkModal is currently open in Goal-Directed Handoff mode.
+func (app *App) IsHandoffModalOpen() bool {
+	return app.forkModalOpen && app.forkStrategy == forkStrategyHandoff
+}
 
 // SoundPlayer returns the notification sound cue player.
 func (app *App) SoundPlayer() *SoundPlayer { return app.sound }
@@ -988,6 +1071,53 @@ func (app *App) InsetCards() bool { return app.insetCards }
 
 // DiffOrderMode returns the active diff file ordering mode ("smart" or "alpha").
 func (app *App) DiffOrderMode() string { return app.diffOrderMode }
+
+// EnvMode returns the active workspace mode ("local" or "worktree") for new threads.
+func (app *App) EnvMode() string { return normalizeEnvMode(app.envMode) }
+
+// DefaultHarness returns the configured default harness preference ("" for auto-detect).
+func (app *App) DefaultHarness() string { return app.defaultHarness }
+
+// ActiveThreadID returns the ID of the currently selected thread (or "").
+func (app *App) ActiveThreadID() string {
+	if th := app.activeThread(); th != nil {
+		return th.ID
+	}
+	return ""
+}
+
+// ActiveThreadHarness returns the harness of the currently selected thread.
+func (app *App) ActiveThreadHarness() protocol.HarnessKind {
+	if th := app.activeThread(); th != nil {
+		return th.Harness
+	}
+	return ""
+}
+
+// ActiveThreadWorktreeID returns the worktree ID of the currently selected thread.
+func (app *App) ActiveThreadWorktreeID() string {
+	if th := app.activeThread(); th != nil {
+		return th.WorktreeID
+	}
+	return ""
+}
+
+// ActiveThreadParentID returns the ParentSessionID of the currently selected thread.
+func (app *App) ActiveThreadParentID() string {
+	if th := app.activeThread(); th != nil {
+		return th.ParentSessionID
+	}
+	return ""
+}
+
+// FlatThreadIDs returns the ordered thread IDs matching sidebar display & j/k navigation.
+func (app *App) FlatThreadIDs() []string {
+	ids := make([]string, len(app.flatThreads))
+	for i, th := range app.flatThreads {
+		ids[i] = th.ID
+	}
+	return ids
+}
 
 // ProjectCount returns the number of currently loaded project groups.
 func (app *App) ProjectCount() int { return len(app.projects) }
@@ -1151,7 +1281,8 @@ func (app *App) rebuildFlatThreads() {
 	q := strings.ToLower(strings.TrimSpace(app.sidebarQuery))
 	var matched []*threadItem
 	for _, pg := range app.projects {
-		if q == "" && app.collapsedProjects[pg.ID] {
+		pg.Threads = orderThreadsByLineage(pg.Threads)
+		if q == "" && app.sidebarView == "projects" && app.collapsedProjects[pg.ID] {
 			continue
 		}
 		for _, th := range pg.Threads {
@@ -2481,8 +2612,64 @@ func (app *App) registerActions() {
 		return app.OpenInEditor(file, line)
 	})
 
-	reg.Register(actionForkSession, "Fork active session thread", func(map[string]string) error {
-		app.forkActiveThread()
+	reg.Register(actionForkSession, "Fork active session thread", func(args map[string]string) error {
+		if args != nil && (args["quick"] == "true" ||
+			strings.TrimSpace(args["worktree_id"]) != "" ||
+			strings.TrimSpace(args["target_harness"]) != "" ||
+			args["create_worktree"] == "true") {
+			app.executeForkSession(forkRequest{
+				WorktreeID:     strings.TrimSpace(args["worktree_id"]),
+				CreateWorktree: args["create_worktree"] == "true",
+				WorktreeBranch: strings.TrimSpace(args["worktree_branch"]),
+				Title:          strings.TrimSpace(args["title"]),
+				TargetHarness:  protocol.HarnessKind(strings.TrimSpace(args["target_harness"])),
+			})
+			return nil
+		}
+		app.openForkModal()
+		return nil
+	})
+
+	reg.Register(actionSwitchHarness, "Switch active thread harness", func(args map[string]string) error {
+		if args != nil {
+			if hk := protocol.HarnessKind(strings.TrimSpace(args["harness"])); hk != "" {
+				app.switchActiveThreadHarness(hk)
+				return nil
+			}
+		}
+		app.openHarnessSwitcher()
+		return nil
+	})
+
+	reg.Register(actionSelectWorktree, "Switch or create thread worktree", func(args map[string]string) error {
+		if args != nil && (strings.TrimSpace(args["worktree_id"]) != "" || args["create_worktree"] == "true") {
+			app.moveActiveThreadWorktree(
+				strings.TrimSpace(args["worktree_id"]),
+				args["create_worktree"] == "true",
+				strings.TrimSpace(args["branch"]),
+			)
+			return nil
+		}
+		app.openWorktreeSwitcher()
+		return nil
+	})
+
+	reg.Register(actionToggleEnvMode, "Toggle Local / Worktree workspace mode", func(map[string]string) error {
+		app.toggleEnvMode()
+		return nil
+	})
+
+	reg.Register(actionMergeBackSession, "Merge forked child summary back to parent", func(args map[string]string) error {
+		if args != nil {
+			_, hasQuick := args["quick"]
+			_, hasNote := args["note"]
+			_, hasStart := args["start_turn"]
+			if (hasQuick && args["quick"] == "true") || hasNote || hasStart {
+				app.mergeBackActiveThread(args["note"], args["start_turn"] == "true")
+				return nil
+			}
+		}
+		app.openMergeBackPopover()
 		return nil
 	})
 
@@ -2757,7 +2944,7 @@ func (app *App) applyLinearMerge() {
 			return
 		}
 	} else if msg == "" {
-		msg = fmt.Sprintf("rebase %s onto main", th.BranchName)
+		msg = fmt.Sprintf("rebase %s onto %s", th.BranchName, app.resolveMergeTargetBranch(th))
 	}
 	app.mergeConflict = nil
 	app.mergeErrText = ""
@@ -2859,79 +3046,6 @@ func (app *App) cycleSessionModel(th *threadItem) {
 	th.ModelLabel = next
 }
 
-func (app *App) forkActiveThread() {
-	th := app.activeThread()
-	if th == nil || !th.Capabilities.CanFork {
-		return
-	}
-	if app.pool != nil {
-		if !app.hasLivePoolHost(th.HostID) {
-			app.showToastError(app.msgs().RemoteHostDisconnectedErr())
-			return
-		}
-		hostID := app.resolvePoolHostID(th.HostID)
-		sessID := th.ID
-		wtID := th.WorktreeID
-		title := th.Title + " (fork)"
-		app.bgWG.Add(1)
-		go func() {
-			defer app.bgWG.Done()
-			ctx, cancel := context.WithTimeout(app.bgCtx, 6*time.Second)
-			defer cancel()
-			forked, err := app.pool.ForkSession(ctx, hostID, sessID, title, wtID)
-			if err != nil {
-				app.enqueueActionError(err)
-			} else if forked.ID != "" {
-				app.poolMu.Lock()
-				app.pendingActiveThreadID = forked.ID
-				app.poolMu.Unlock()
-			}
-			app.poolDirty.Store(true)
-			app.invalidateUI()
-		}()
-		return
-	}
-	var srcCtx *protocol.SessionSourceContext
-	if th.SourceContext != nil {
-		cp := *th.SourceContext
-		srcCtx = &cp
-	} else {
-		srcCtx = &protocol.SessionSourceContext{
-			WorktreePath: th.WorktreePath,
-			Branch:       th.SourceBranch(),
-		}
-	}
-	app.nextMsgID++
-	forked := &threadItem{
-		ID:            fmt.Sprintf("sess-fork-%d", app.nextMsgID),
-		ProjectID:     th.ProjectID,
-		ProjectName:   th.ProjectName,
-		HostID:        th.HostID,
-		HostCapsule:   th.HostCapsule,
-		WorktreeID:    th.WorktreeID,
-		WorktreeName:  th.WorktreeName,
-		WorktreePath:  th.WorktreePath,
-		BranchName:    th.SourceBranch(),
-		Title:         th.Title + " (fork)",
-		Age:           "now",
-		Harness:       th.Harness,
-		ModelLabel:    th.ModelLabel,
-		AccessMode:    th.AccessMode,
-		Status:        protocol.SessionIdle,
-		Capabilities:  th.Capabilities,
-		SourceContext: srcCtx,
-		Messages:      append([]*timelineMessage(nil), th.Messages...),
-	}
-	for _, pg := range app.projects {
-		if pg.ID == th.ProjectID {
-			pg.Threads = append([]*threadItem{forked}, pg.Threads...)
-			break
-		}
-	}
-	app.activeThreadID = forked.ID
-	app.rebuildFlatThreads()
-}
-
 func (app *App) cancelActiveTurn(th *threadItem) {
 	if th == nil || !th.Capabilities.SupportsCancel {
 		return
@@ -2968,6 +3082,9 @@ func (app *App) createNewThread(projIdx int) {
 	}
 	projIdx = max(0, min(projIdx, len(app.projects)-1))
 	pg := app.projects[projIdx]
+	harness := app.resolveNewThreadHarness(pg.HostID)
+	createWT := normalizeEnvMode(app.envMode) == "worktree"
+	baseBranch := strings.TrimSpace(pg.DefaultBranch)
 
 	if app.pool != nil {
 		if !app.hasLivePoolHost(pg.HostID) {
@@ -2976,24 +3093,32 @@ func (app *App) createNewThread(projIdx int) {
 		}
 		hostID := app.resolvePoolHostID(pg.HostID)
 		projID := pg.ID
-		title := app.msgs().SidebarNewThread()
+		m := app.msgs()
+		title := m.SidebarNewThread()
 		app.bgWG.Add(1)
 		go func() {
 			defer app.bgWG.Done()
-			ctx, cancel := context.WithTimeout(app.bgCtx, 6*time.Second)
+			ctx, cancel := context.WithTimeout(app.bgCtx, 8*time.Second)
 			defer cancel()
 			created, err := app.pool.CreateSession(ctx, hostID, protocol.CreateSessionParams{
-				ProjectID:  projID,
-				Title:      title,
-				Harness:    protocol.HarnessCodex,
-				AccessMode: protocol.AccessAsk,
+				ProjectID:      projID,
+				CreateWorktree: createWT,
+				BaseBranch:     baseBranch,
+				Title:          title,
+				Harness:        harness,
+				AccessMode:     protocol.AccessAsk,
 			})
 			if err != nil {
-				app.enqueueActionError(err)
-			} else if created.ID != "" {
-				app.poolMu.Lock()
-				app.pendingActiveThreadID = created.ID
-				app.poolMu.Unlock()
+				app.enqueueActionErrorWith(m, err)
+			} else {
+				if createWT {
+					_, _ = app.pool.ListWorktrees(ctx, hostID, projID)
+				}
+				if created.ID != "" {
+					app.poolMu.Lock()
+					app.pendingActiveThreadID = created.ID
+					app.poolMu.Unlock()
+				}
 			}
 			app.poolDirty.Store(true)
 			app.invalidateUI()
@@ -3006,26 +3131,67 @@ func (app *App) createNewThread(projIdx int) {
 		branch = "main"
 	}
 	app.nextMsgID++
+	wtID := pg.ID + "-main"
+	wtName := "main"
+	wtPath := pg.RootPath
+	branchName := baseBranch
+	if branchName == "" {
+		branchName = "main"
+	}
+	isMainWT := true
+
+	if createWT {
+		wtID = fmt.Sprintf("wt-%d", app.nextMsgID)
+		wtName = fmt.Sprintf("wt-%d", app.nextMsgID)
+		wtPath = ""
+		branchName = fmt.Sprintf("skein/%06x", app.nextMsgID)
+		isMainWT = false
+		pg.Worktrees = append(pg.Worktrees, protocol.WorktreeInfo{
+			ID:         wtID,
+			ProjectID:  pg.ID,
+			Name:       wtName,
+			Branch:     branchName,
+			BaseBranch: baseBranch,
+			IsMain:     false,
+		})
+	} else {
+		for _, wt := range pg.Worktrees {
+			if wt.IsMain {
+				wtID = wt.ID
+				wtName = wt.Name
+				wtPath = wt.Path
+				if wt.Branch != "" {
+					branchName = wt.Branch
+				}
+				break
+			}
+		}
+	}
+
+	hs, hasHost := app.hostStateForID(pg.HostID)
 	nt := &threadItem{
-		ID:           fmt.Sprintf("sess-new-%d", app.nextMsgID),
-		ProjectID:    pg.ID,
-		ProjectName:  pg.Name,
-		HostID:       pg.HostID,
-		HostCapsule:  pg.HostCapsule,
-		WorktreeName: branch,
-		WorktreePath: pg.RootPath,
-		BranchName:   branch,
+		ID:             fmt.Sprintf("sess-new-%d", app.nextMsgID),
+		ProjectID:      pg.ID,
+		ProjectName:    pg.Name,
+		HostID:         pg.HostID,
+		HostCapsule:    pg.HostCapsule,
+		WorktreeID:     wtID,
+		WorktreeName:   wtName,
+		WorktreePath:   wtPath,
+		BranchName:     branchName,
+		BaseBranch:     baseBranch,
+		IsMainWorktree: isMainWT,
 		SourceContext: &protocol.SessionSourceContext{
 			RepoRoot:     pg.RootPath,
-			WorktreePath: pg.RootPath,
-			Branch:       branch,
+			WorktreePath: wtPath,
+			Branch:       branchName,
 		},
-		Title:        app.msgs().SidebarNewThread(),
-		Age:          "now",
-		Harness:      protocol.HarnessCodex,
-		ModelLabel:   "codex app-server",
-		AccessMode:   protocol.AccessAsk,
-		Status:       protocol.SessionIdle,
+		Title:      app.msgs().SidebarNewThread(),
+		Age:        "now",
+		Harness:    harness,
+		ModelLabel: defaultModelLabelForHarness(harness, hs, hasHost),
+		AccessMode: protocol.AccessAsk,
+		Status:     protocol.SessionIdle,
 		Capabilities: protocol.Capabilities{
 			CanSteer:            true,
 			CanFork:             true,
@@ -3037,6 +3203,7 @@ func (app *App) createNewThread(projIdx int) {
 		},
 	}
 	pg.Threads = append([]*threadItem{nt}, pg.Threads...)
+	recomputeProjectWorktreeCounts(pg)
 	app.rebuildFlatThreads()
 	for _, t := range app.flatThreads {
 		if t.ID == nt.ID {
@@ -3432,9 +3599,11 @@ func (app *App) View(c *ui.Context) {
 	app.renderFlashStatusOverlay(c, spec)
 	app.renderCommandBar(c, spec)
 	app.renderPickerModal(c, spec)
+	app.renderHarnessSwitcherModal(c, spec)
+	app.renderWorktreeSwitcherModal(c, spec)
 	app.renderRemoteHostsModal(c, spec)
 	app.renderOpenProjectModal(c, spec)
-	app.renderHandoffModal(c, spec)
+	app.renderForkModal(c, spec)
 	app.renderActionToast(c, spec)
 	app.renderSecurityBlockingModal(c, spec)
 }
@@ -3530,7 +3699,7 @@ func (app *App) renderCenterColumn(c *ui.Context, spec ThemeSpec) {
 }
 
 func (app *App) bindWindowShortcuts(c *ui.Context) {
-	if app.isStrictModalOpen() || app.pickerOpen || app.remoteModalOpen || app.commandOpen || app.timelineSearchOpen {
+	if app.isStrictModalOpen() || app.pickerOpen || app.remoteModalOpen || app.harnessSwitcherOpen || app.worktreeSwitcherOpen || app.commandOpen || app.timelineSearchOpen {
 		return
 	}
 	curMode := app.vim.Mode()
@@ -3647,11 +3816,11 @@ func (app *App) handleRootModalInput(now time.Time, ev ui.InputEvent) bool {
 		return false
 	}
 
-	// Strict Goal-Directed Handoff Modal gate: only <Esc> dismisses; all other modal keys are swallowed.
-	if app.handoffModalOpen {
+	// Strict Unified Fork & Goal-Directed Handoff Modal gate: only <Esc> dismisses; all other modal keys are swallowed.
+	if app.forkModalOpen {
 		if ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyEscape && ev.Mods == 0 {
-			if !app.handoffInFlight {
-				app.closeHandoffModal()
+			if !app.forkInFlight {
+				app.closeForkModal()
 			}
 			return true
 		}

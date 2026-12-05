@@ -70,13 +70,42 @@ func (d *mockDriver) Probe(context.Context) (protocol.HarnessInfo, error) {
 	}, nil
 }
 
+var (
+	_ adapter.Driver             = (*mockDriver)(nil)
+	_ adapter.SessionForkStarter = (*mockDriver)(nil)
+)
+
 func (d *mockDriver) StartSession(_ context.Context, cfg adapter.SessionConfig) (adapter.SessionHandle, error) {
+	if err := cfg.ValidateTokens(); err != nil {
+		return nil, err
+	}
 	sessCtx, cancel := context.WithCancel(context.Background())
 	h := &mockSessionHandle{
 		kind:           d.kind,
 		cfg:            cfg,
 		requireApprove: d.requireApprove,
 		resumeToken:    "rtok_" + cfg.SessionID,
+		model:          cfg.Model,
+		accessMode:     cfg.AccessMode,
+		sessCtx:        sessCtx,
+		cancel:         cancel,
+	}
+	d.mu.Lock()
+	d.handles = append(d.handles, h)
+	d.mu.Unlock()
+	return h, nil
+}
+
+func (d *mockDriver) StartForkedSession(_ context.Context, cfg adapter.SessionConfig) (adapter.SessionHandle, error) {
+	if err := cfg.ValidateForkConfig(); err != nil {
+		return nil, err
+	}
+	sessCtx, cancel := context.WithCancel(context.Background())
+	h := &mockSessionHandle{
+		kind:           d.kind,
+		cfg:            cfg,
+		requireApprove: d.requireApprove,
+		resumeToken:    "rtok_fork_" + cfg.SessionID + "_from_" + strings.TrimSpace(cfg.ForkSourceToken),
 		model:          cfg.Model,
 		accessMode:     cfg.AccessMode,
 		sessCtx:        sessCtx,
@@ -958,6 +987,19 @@ func TestDaemonSessionCRUDAndTurnApprovalReplay(t *testing.T) {
 	}
 	if forked.ParentSessionID != sess.ID || forked.Title != "forked-thread" {
 		t.Fatalf("unexpected session.fork result: %+v", forked)
+	}
+	handles := drv.Handles()
+	if len(handles) != 2 {
+		t.Fatalf("expected 2 handles after session.fork, got %d", len(handles))
+	}
+	parentHandle, forkHandle := handles[0], handles[1]
+	if forkHandle.cfg.SessionID != forked.ID ||
+		forkHandle.cfg.ForkSourceToken != parentHandle.ResumeToken() ||
+		forkHandle.cfg.ResumeToken != "" ||
+		forkHandle.ResumeToken() == "" ||
+		forkHandle.ResumeToken() == parentHandle.ResumeToken() {
+		t.Fatalf("unexpected native fork wiring: parentTok=%q forkCfg=%+v forkTok=%q",
+			parentHandle.ResumeToken(), forkHandle.cfg, forkHandle.ResumeToken())
 	}
 
 	if err := cli.Call(ctx, protocol.MethodSessionArchive, daemon.SessionArchiveParams{

@@ -78,7 +78,7 @@ type ompProc struct {
 	approvalWG sync.WaitGroup
 }
 
-// sessionHandle implements adapter.SessionHandle and adapter.ResumeTokenProvider.
+// sessionHandle implements adapter.SessionHandle, adapter.ResumeTokenProvider, and adapter.SessionForker.
 type sessionHandle struct {
 	binPath string
 	cfg     adapter.SessionConfig
@@ -104,6 +104,7 @@ type sessionHandle struct {
 var (
 	_ adapter.SessionHandle       = (*sessionHandle)(nil)
 	_ adapter.ResumeTokenProvider = (*sessionHandle)(nil)
+	_ adapter.SessionForker       = (*sessionHandle)(nil)
 )
 
 func newSessionHandle(binPath string, cfg adapter.SessionConfig, initialMode protocol.AccessMode) *sessionHandle {
@@ -169,9 +170,26 @@ func (h *sessionHandle) sessionSnapshot() protocol.Session {
 }
 
 // spawnAndHandshake launches a fresh `omp --mode rpc` process, negotiates Protocol v2,
-// enables delta message filtering, and captures initial session state.
-func (h *sessionHandle) spawnAndHandshake(ctx context.Context, mode protocol.AccessMode, resumeToken string) error {
-	args, err := buildOMPRPCArgs(h.cfg.WorktreePath, mode, resumeToken)
+// enables delta message filtering, optionally executes an atomic session fork, and
+// captures initial session state.
+func (h *sessionHandle) spawnAndHandshake(ctx context.Context, mode protocol.AccessMode, resumeToken, forkSourceToken string) error {
+	trimmedResume := strings.TrimSpace(resumeToken)
+	trimmedFork := strings.TrimSpace(forkSourceToken)
+	if trimmedResume != "" && trimmedFork != "" {
+		return protocol.NewRPCError(
+			protocol.CodeInvalidParams,
+			protocol.ErrInvalidParams,
+			"resume_token and fork_source_token are mutually exclusive",
+			nil,
+		)
+	}
+
+	cliResume := trimmedResume
+	if trimmedFork != "" {
+		cliResume = trimmedFork
+	}
+
+	args, err := buildOMPRPCArgs(h.cfg.WorktreePath, mode, cliResume)
 	if err != nil {
 		return err
 	}
@@ -271,6 +289,44 @@ func (h *sessionHandle) spawnAndHandshake(ctx context.Context, mode protocol.Acc
 		return err
 	}
 
+	if trimmedFork != "" {
+		forkResp, err := p.callRPC(hsCtx, "init-fork", simpleCmd{
+			ID:   "init-fork",
+			Type: "fork",
+		}, nil)
+		if err != nil {
+			closeCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+			_ = p.gracefulClose(closeCtx)
+			cancel()
+			return err
+		}
+		var forkData forkResponseData
+		if len(forkResp.Data) > 0 {
+			if err := json.Unmarshal(forkResp.Data, &forkData); err != nil {
+				closeCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+				_ = p.gracefulClose(closeCtx)
+				cancel()
+				return protocol.NewRPCError(
+					protocol.CodeParseError,
+					protocol.ErrParseError,
+					fmt.Sprintf("failed to decode omp fork response: %v", err),
+					map[string]any{"source_session": trimmedFork},
+				)
+			}
+		}
+		if forkData.Cancelled {
+			closeCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+			_ = p.gracefulClose(closeCtx)
+			cancel()
+			return protocol.NewRPCError(
+				protocol.CodeConflict,
+				protocol.ErrInvalidRequest,
+				"omp session fork was cancelled",
+				map[string]any{"source_session": trimmedFork},
+			)
+		}
+	}
+
 	stateResp, err := p.callRPC(hsCtx, "init-state", simpleCmd{
 		ID:   "init-state",
 		Type: "get_state",
@@ -287,6 +343,22 @@ func (h *sessionHandle) spawnAndHandshake(ctx context.Context, mode protocol.Acc
 		_ = json.Unmarshal(stateResp.Data, &state)
 	}
 
+	newToken := strings.TrimSpace(state.SessionFile)
+	if newToken == "" {
+		newToken = strings.TrimSpace(state.SessionID)
+	}
+	if trimmedFork != "" && (newToken == "" || newToken == trimmedFork) {
+		closeCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+		_ = p.gracefulClose(closeCtx)
+		cancel()
+		return protocol.NewRPCError(
+			protocol.CodeInternalError,
+			protocol.ErrInternal,
+			"omp fork did not switch to a distinct session file",
+			map[string]any{"source_session": trimmedFork, "got_session": newToken},
+		)
+	}
+
 	var initialPlan []protocol.PlanStep
 	if len(state.TodoPhases) > 0 {
 		initialPlan = flattenTodoPhases(state.TodoPhases)
@@ -295,10 +367,8 @@ func (h *sessionHandle) spawnAndHandshake(ctx context.Context, mode protocol.Acc
 	h.mu.Lock()
 	h.activeProc = p
 	h.accessMode = mode
-	if state.SessionFile != "" {
-		h.resumeToken = state.SessionFile
-	} else if state.SessionID != "" {
-		h.resumeToken = state.SessionID
+	if newToken != "" {
+		h.resumeToken = newToken
 	}
 	if state.Model != nil {
 		if cid := state.Model.CanonicalID(); cid != "" {
@@ -590,12 +660,81 @@ func (h *sessionHandle) SetAccessMode(ctx context.Context, mode protocol.AccessM
 		return err
 	}
 
-	if err := h.spawnAndHandshake(ctx, mode, resumeTok); err != nil {
+	if err := h.spawnAndHandshake(ctx, mode, resumeTok, ""); err != nil {
 		return err
 	}
 
 	h.emit(ctx, protocol.EventSessionUpdated, "", h.sessionSnapshot())
 	return nil
+}
+
+// ForkSession natively forks the live OMP session into targetCwd via an isolated temporary
+// `omp --mode rpc` subprocess so the parent subprocess and its session binding remain untouched.
+func (h *sessionHandle) ForkSession(ctx context.Context, targetCwd string) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	h.lifecycleMu.Lock()
+	defer h.lifecycleMu.Unlock()
+
+	h.mu.Lock()
+	if h.closed || h.activeProc == nil {
+		h.mu.Unlock()
+		return "", protocol.NewRPCError(
+			protocol.CodeInvalidRequest,
+			protocol.ErrSessionNotFound,
+			"omp session is closed",
+			nil,
+		)
+	}
+	if h.activeTurn != nil {
+		busyTurn := h.activeTurn.turnID
+		h.mu.Unlock()
+		return "", protocol.NewRPCError(
+			protocol.CodeConflict,
+			protocol.ErrSessionBusy,
+			"cannot fork omp session while a turn is active",
+			map[string]any{"turn_id": busyTurn},
+		)
+	}
+	sourceTok := strings.TrimSpace(h.resumeToken)
+	if sourceTok == "" {
+		h.mu.Unlock()
+		return "", protocol.NewRPCError(
+			protocol.CodeInvalidRequest,
+			protocol.ErrInvalidRequest,
+			"omp session has no resume token to fork",
+			nil,
+		)
+	}
+	mode := h.accessMode
+	h.mu.Unlock()
+
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	cwd := strings.TrimSpace(targetCwd)
+	if cwd == "" {
+		cwd = h.cfg.WorktreePath
+	}
+
+	tempCfg := adapter.SessionConfig{
+		WorktreePath:    cwd,
+		ForkSourceToken: sourceTok,
+		AccessMode:      mode,
+		ExtraEnv:        h.cfg.ExtraEnv,
+		Sink:            nil,
+		Approvals:       nil,
+	}
+	helper := newSessionHandle(h.binPath, tempCfg, mode)
+	if err := helper.spawnAndHandshake(ctx, mode, "", sourceTok); err != nil {
+		return "", err
+	}
+	forkedTok := helper.ResumeToken()
+	_ = helper.Close()
+	return forkedTok, nil
 }
 
 // Close executes 3-stage graceful teardown: cancels active approvals, closes stdin while
@@ -860,6 +999,29 @@ func (p *ompProc) readLoop() {
 	}
 }
 
+func mapOMPCommandError(resp rpcResponseFrame, fallbackMsg string) *protocol.RPCError {
+	msg := fallbackMsg
+	if resp.Error != nil && resp.Error.Message != "" {
+		msg = resp.Error.Message
+	}
+	if resp.Error != nil &&
+		(strings.EqualFold(strings.TrimSpace(resp.Error.Category), "session_busy") ||
+			strings.Contains(strings.ToLower(resp.Error.Message), "session_busy")) {
+		return protocol.NewRPCError(
+			protocol.CodeConflict,
+			protocol.ErrSessionBusy,
+			msg,
+			map[string]any{"command": resp.Command},
+		)
+	}
+	return protocol.NewRPCError(
+		protocol.CodeInternalError,
+		protocol.ErrInternal,
+		msg,
+		map[string]any{"command": resp.Command},
+	)
+}
+
 func (p *ompProc) dispatchFrame(frame []byte) {
 	var probe frameTypeProbe
 	if err := json.Unmarshal(frame, &probe); err != nil {
@@ -892,31 +1054,13 @@ func (p *ompProc) dispatchFrame(frame []byte) {
 
 		if !ok {
 			if !resp.Success {
-				msg := "omp command failed"
-				if resp.Error != nil && resp.Error.Message != "" {
-					msg = resp.Error.Message
-				}
-				p.parent.emitProtocolError(protocol.NewRPCError(
-					protocol.CodeInternalError,
-					protocol.ErrInternal,
-					msg,
-					map[string]any{"command": resp.Command},
-				), true)
+				p.parent.emitProtocolError(mapOMPCommandError(resp, "omp command failed"), true)
 			}
 			return
 		}
 
 		if !resp.Success {
-			msg := fmt.Sprintf("omp %s failed", resp.Command)
-			if resp.Error != nil && resp.Error.Message != "" {
-				msg = resp.Error.Message
-			}
-			rpcErr := protocol.NewRPCError(
-				protocol.CodeInternalError,
-				protocol.ErrInternal,
-				msg,
-				map[string]any{"command": resp.Command},
-			)
+			rpcErr := mapOMPCommandError(resp, fmt.Sprintf("omp %s failed", resp.Command))
 			call.ch <- rpcCallResult{resp: resp, err: rpcErr}
 			return
 		}

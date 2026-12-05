@@ -101,6 +101,7 @@ type sessionHandle struct {
 var (
 	_ adapter.SessionHandle       = (*sessionHandle)(nil)
 	_ adapter.ResumeTokenProvider = (*sessionHandle)(nil)
+	_ adapter.SessionForker       = (*sessionHandle)(nil)
 )
 
 func startACPSession(
@@ -220,11 +221,65 @@ func startACPSession(
 }
 
 func (s *sessionHandle) setupOrResumeSession(ctx context.Context) error {
+	if err := s.cfg.ValidateTokens(); err != nil {
+		return err
+	}
+
 	resumeToken := strings.TrimSpace(s.cfg.ResumeToken)
+	forkSourceToken := strings.TrimSpace(s.cfg.ForkSourceToken)
 
 	s.mu.Lock()
 	agentCaps := s.agentCaps
 	s.mu.Unlock()
+
+	if forkSourceToken != "" {
+		if agentCaps.SessionCapabilities.Fork == nil {
+			return protocol.NewRPCError(
+				protocol.CodeCapabilityUnsupported,
+				protocol.ErrCapabilityUnsupported,
+				"ACP agent does not advertise session/fork capability",
+				map[string]any{"harness": string(s.profile.kind)},
+			)
+		}
+
+		s.mu.Lock()
+		s.suppressReplay = true
+		s.mu.Unlock()
+
+		// Omit McpServers (optional/`omitempty` in ACP session/fork): Skein does not
+		// inject client-side MCP servers on session creation/resumption, so omitting
+		// the field avoids overriding any agent-configured MCP servers on the parent.
+		resp, err := s.conn.UnstableForkSession(ctx, acp.UnstableForkSessionRequest{
+			SessionId: acp.SessionId(forkSourceToken),
+			Cwd:       s.cwd,
+		})
+
+		s.mu.Lock()
+		s.suppressReplay = false
+		if err == nil {
+			forkedID := strings.TrimSpace(string(resp.SessionId))
+			if forkedID != "" && forkedID != forkSourceToken {
+				s.acpSessionID = acp.SessionId(forkedID)
+				s.applyConfigStateLocked(resp.ConfigOptions, resp.Modes)
+				s.mu.Unlock()
+				return nil
+			}
+		}
+		s.mu.Unlock()
+
+		if err != nil {
+			return s.wrapHandshakeError("ACP session/fork failed", err)
+		}
+		return protocol.NewRPCError(
+			protocol.CodeInternalError,
+			protocol.ErrInternal,
+			"ACP session/fork did not return a distinct sessionId",
+			map[string]any{
+				"harness":           string(s.profile.kind),
+				"source_session_id": forkSourceToken,
+			},
+		)
+	}
 
 	if resumeToken != "" {
 		targetID := acp.SessionId(resumeToken)
@@ -388,6 +443,94 @@ func (s *sessionHandle) ResumeToken() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return string(s.acpSessionID)
+}
+
+// ForkSession implements adapter.SessionForker by issuing ACP session/fork on
+// the live upstream session without mutating this handle's active session binding.
+func (s *sessionHandle) ForkSession(ctx context.Context, targetCwd string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return "", protocol.NewRPCError(
+			protocol.CodeConflict,
+			protocol.ErrHarnessUnavailable,
+			"ACP session is closed",
+			map[string]any{"session_id": s.cfg.SessionID},
+		)
+	}
+	if s.activeTurn != nil {
+		s.mu.Unlock()
+		return "", protocol.NewRPCError(
+			protocol.CodeConflict,
+			protocol.ErrSessionBusy,
+			"cannot fork ACP session while a prompt turn is active",
+			map[string]any{"session_id": s.cfg.SessionID},
+		)
+	}
+	if s.agentCaps.SessionCapabilities.Fork == nil {
+		s.mu.Unlock()
+		return "", protocol.NewRPCError(
+			protocol.CodeCapabilityUnsupported,
+			protocol.ErrCapabilityUnsupported,
+			"ACP agent does not advertise session/fork capability",
+			map[string]any{"harness": string(s.profile.kind)},
+		)
+	}
+	sourceID := strings.TrimSpace(string(s.acpSessionID))
+	if sourceID == "" {
+		s.mu.Unlock()
+		return "", protocol.NewRPCError(
+			protocol.CodeInvalidRequest,
+			protocol.ErrInvalidRequest,
+			"ACP session has no active upstream sessionId",
+			map[string]any{"session_id": s.cfg.SessionID},
+		)
+	}
+	sid := s.acpSessionID
+	defaultCwd := s.cwd
+	s.mu.Unlock()
+
+	cwd := defaultCwd
+	if strings.TrimSpace(targetCwd) != "" {
+		resolved, err := resolveSessionCwd(targetCwd)
+		if err != nil {
+			return "", protocol.NewRPCError(
+				protocol.CodeInvalidParams,
+				protocol.ErrInvalidParams,
+				"invalid fork target worktree path: "+err.Error(),
+				map[string]any{"worktree_path": targetCwd},
+			)
+		}
+		cwd = resolved
+	}
+
+	// Omit McpServers (optional/`omitempty` in ACP session/fork) so upstream agents
+	// keep their own configured MCP servers instead of receiving a client override.
+	resp, err := s.conn.UnstableForkSession(ctx, acp.UnstableForkSessionRequest{
+		SessionId: sid,
+		Cwd:       cwd,
+	})
+	if err != nil {
+		return "", convertACPError("ACP session/fork failed", err, s.transport.StderrTail(stderrDiagnosticBytes))
+	}
+
+	forkedID := strings.TrimSpace(string(resp.SessionId))
+	if forkedID == "" || forkedID == sourceID {
+		return "", protocol.NewRPCError(
+			protocol.CodeInternalError,
+			protocol.ErrInternal,
+			"ACP session/fork did not return a distinct sessionId",
+			map[string]any{
+				"harness":           string(s.profile.kind),
+				"source_session_id": sourceID,
+			},
+		)
+	}
+	return forkedID, nil
 }
 
 // StartTurn implements adapter.SessionHandle.

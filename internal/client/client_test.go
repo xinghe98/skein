@@ -47,7 +47,9 @@ type mockDaemonServer struct {
 	projects  map[string]protocol.Project
 	worktrees map[string][]protocol.WorktreeInfo
 	sessions  map[string]protocol.Session
+	archived  map[string]bool
 	approvals map[string]protocol.ApprovalRequest
+	memories  []protocol.MemoryRecord
 
 	replayPageMax  int
 	onReplayPage   func(afterSeq uint64)
@@ -65,6 +67,12 @@ type mockDaemonServer struct {
 	ptyCloseErr   *protocol.RPCError
 
 	lastWorktreeCreate client.CreateWorktreeParams
+	lastCreateSession  protocol.CreateSessionParams
+	lastForkParams     protocol.ForkSessionParams
+	lastMoveParams     protocol.MoveSessionWorktreeParams
+	lastMergeBack      protocol.MergeBackSessionParams
+	lastHandoffParams  protocol.HandoffPreviewParams
+	nextForkSeq        int
 }
 
 func newMockDaemonServer(hostID, hostName, token string, pairing *transport.PairingManager) *mockDaemonServer {
@@ -76,6 +84,7 @@ func newMockDaemonServer(hostID, hostName, token string, pairing *transport.Pair
 		projects:    make(map[string]protocol.Project),
 		worktrees:   make(map[string][]protocol.WorktreeInfo),
 		sessions:    make(map[string]protocol.Session),
+		archived:    make(map[string]bool),
 		approvals:   make(map[string]protocol.ApprovalRequest),
 	}
 }
@@ -380,16 +389,24 @@ func (m *mockDaemonServer) dispatch(
 		if wtPath == "" {
 			wtPath = "/tmp/wt-1"
 		}
+		branch := p.Branch
+		if branch == "" {
+			branch = "skein/a1b2c3d4"
+		}
+		wtID := "wt-1"
+		m.mu.Lock()
+		if len(m.worktrees[p.ProjectID]) > 0 {
+			wtID = fmt.Sprintf("wt-%d", len(m.worktrees[p.ProjectID])+1)
+		}
 		wt := protocol.WorktreeInfo{
-			ID:         "wt-1",
+			ID:         wtID,
 			ProjectID:  p.ProjectID,
 			Name:       p.Name,
 			Path:       wtPath,
-			Branch:     p.Branch,
+			Branch:     branch,
 			BaseBranch: p.BaseRef,
 			UpdatedAt:  time.Now().UTC(),
 		}
-		m.mu.Lock()
 		m.lastWorktreeCreate = p
 		m.worktrees[p.ProjectID] = append(m.worktrees[p.ProjectID], wt)
 		m.mu.Unlock()
@@ -406,7 +423,17 @@ func (m *mockDaemonServer) dispatch(
 			TotalAdditions: 1,
 		}, nil, false
 
-	case protocol.MethodWorktreeApplyHunk, protocol.MethodWorktreeRevertHunk, protocol.MethodWorktreeMerge, protocol.MethodWorktreeRemove:
+	case protocol.MethodWorktreeMerge:
+		var p client.MergeWorktreeParams
+		_ = json.Unmarshal(params, &p)
+		return map[string]any{
+			"merged":        true,
+			"source_branch": p.SourceBranch,
+			"target_branch": p.TargetBranch,
+			"strategy":      p.Strategy,
+		}, nil, false
+
+	case protocol.MethodWorktreeApplyHunk, protocol.MethodWorktreeRevertHunk, protocol.MethodWorktreeRemove:
 		return map[string]any{"ok": true}, nil, false
 
 	case protocol.MethodSessionList:
@@ -421,20 +448,34 @@ func (m *mockDaemonServer) dispatch(
 	case protocol.MethodSessionCreate:
 		var p protocol.CreateSessionParams
 		_ = json.Unmarshal(params, &p)
+		wtID := p.WorktreeID
+		if wtID == "" && p.CreateWorktree {
+			wtID = "wt-auto-created"
+		}
 		sess := protocol.Session{
 			ID:         "sess-created",
 			ProjectID:  p.ProjectID,
-			WorktreeID: p.WorktreeID,
+			WorktreeID: wtID,
 			HostID:     m.hostID,
 			Title:      p.Title,
 			Harness:    p.Harness,
 			Model:      p.Model,
 			AccessMode: p.AccessMode,
 			Status:     protocol.SessionIdle,
-			CreatedAt:  time.Now().UTC(),
-			UpdatedAt:  time.Now().UTC(),
+			Capabilities: protocol.Capabilities{
+				CanSteer:            p.Harness == protocol.HarnessAntigravity,
+				CanFork:             true,
+				CanResume:           true,
+				SupportsThinking:    true,
+				SupportsApprovals:   true,
+				SupportsModelSwitch: true,
+				SupportsCancel:      true,
+			},
+			CreatedAt: time.Now().UTC(),
+			UpdatedAt: time.Now().UTC(),
 		}
 		m.mu.Lock()
+		m.lastCreateSession = p
 		m.sessions[sess.ID] = sess
 		m.mu.Unlock()
 		return sess, nil, false
@@ -483,19 +524,54 @@ func (m *mockDaemonServer) dispatch(
 		return s, nil, false
 
 	case protocol.MethodSessionFork:
-		var p struct {
-			SessionID string `json:"session_id"`
-			Title     string `json:"title"`
-		}
+		var p protocol.ForkSessionParams
 		_ = json.Unmarshal(params, &p)
+		m.mu.Lock()
+		m.lastForkParams = p
+		m.nextForkSeq++
+		forkID := "sess-forked"
+		if m.nextForkSeq > 1 {
+			forkID = fmt.Sprintf("sess-forked-%d", m.nextForkSeq)
+		}
+		parent := m.sessions[p.SessionID]
+		wtID := p.WorktreeID
+		if wtID == "" {
+			if p.CreateWorktree {
+				wtID = fmt.Sprintf("wt-fork-%d", m.nextForkSeq)
+			} else {
+				wtID = parent.WorktreeID
+			}
+		}
+		harness := p.TargetHarness
+		if harness == "" {
+			harness = parent.Harness
+		}
+		model := p.TargetModel
+		if model == "" {
+			model = parent.Model
+		}
 		forked := protocol.Session{
-			ID:              "sess-forked",
+			ID:              forkID,
+			ProjectID:       parent.ProjectID,
+			WorktreeID:      wtID,
 			ParentSessionID: p.SessionID,
 			HostID:          m.hostID,
 			Title:           p.Title,
+			Harness:         harness,
+			Model:           model,
+			AccessMode:      parent.AccessMode,
 			Status:          protocol.SessionIdle,
+			Capabilities: protocol.Capabilities{
+				CanSteer:            harness == protocol.HarnessAntigravity,
+				CanFork:             true,
+				CanResume:           true,
+				SupportsModelSwitch: true,
+				SupportsApprovals:   true,
+				SupportsCancel:      true,
+			},
+			CreatedAt: time.Now().UTC(),
+			UpdatedAt: time.Now().UTC(),
 		}
-		m.mu.Lock()
 		m.sessions[forked.ID] = forked
 		m.mu.Unlock()
 		return forked, nil, false
@@ -571,7 +647,196 @@ func (m *mockDaemonServer) dispatch(
 		m.appendEvent(p.SessionID, "", protocol.EventPlanUpdated, payload)
 		return payload, nil, false
 
-	case protocol.MethodSessionArchive, protocol.MethodSessionSetModel, protocol.MethodSessionSetAccessMode:
+	case protocol.MethodSessionSetHarness:
+		var p protocol.SetSessionHarnessParams
+		_ = json.Unmarshal(params, &p)
+		m.mu.Lock()
+		sess, ok := m.sessions[p.SessionID]
+		if !ok {
+			m.mu.Unlock()
+			return nil, protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrSessionNotFound, "session not found", nil), false
+		}
+		sess.Harness = p.Harness
+		if p.Model != "" {
+			sess.Model = p.Model
+		}
+		sess.Capabilities = protocol.Capabilities{
+			CanSteer:            p.Harness == protocol.HarnessAntigravity,
+			CanFork:             true,
+			CanResume:           true,
+			SupportsThinking:    p.Harness != protocol.HarnessPTY,
+			SupportsApprovals:   true,
+			SupportsModelSwitch: p.Harness != protocol.HarnessPTY,
+			SupportsCancel:      true,
+		}
+		sess.UpdatedAt = time.Now().UTC()
+		m.sessions[sess.ID] = sess
+		m.mu.Unlock()
+		return sess, nil, false
+
+	case protocol.MethodSessionMoveWorktree:
+		var p protocol.MoveSessionWorktreeParams
+		_ = json.Unmarshal(params, &p)
+		m.mu.Lock()
+		m.lastMoveParams = p
+		sess, ok := m.sessions[p.SessionID]
+		if !ok {
+			m.mu.Unlock()
+			return nil, protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrSessionNotFound, "session not found", nil), false
+		}
+		wtID := p.WorktreeID
+		if wtID == "" && p.CreateWorktree {
+			wtID = "wt-moved-auto"
+		}
+		sess.WorktreeID = wtID
+		sess.UpdatedAt = time.Now().UTC()
+		m.sessions[sess.ID] = sess
+		m.mu.Unlock()
+		return sess, nil, false
+
+	case protocol.MethodSessionMergeBack:
+		var p protocol.MergeBackSessionParams
+		_ = json.Unmarshal(params, &p)
+		m.mu.Lock()
+		m.lastMergeBack = p
+		child, ok := m.sessions[p.ChildSessionID]
+		m.mu.Unlock()
+		if !ok {
+			return nil, protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrSessionNotFound, "child not found", nil), false
+		}
+		turnID := ""
+		if p.StartTurn {
+			turnID = "turn-merge-back-1"
+		}
+		return protocol.MergeBackSessionResult{
+			ParentSessionID: child.ParentSessionID,
+			ChildSessionID:  child.ID,
+			Handoff: protocol.ContextHandoffPacket{
+				SourceSessionID: child.ID,
+				SourceHarness:   child.Harness,
+				Mode:            "merge_back",
+				FromSeq:         1,
+				ToSeq:           5,
+				TokenCap:        4000,
+				EstimatedTokens: 320,
+				IncludedItems:   3,
+				ChangedFiles:    []string{"internal/client/pool.go"},
+				PromptText:      "Merged child findings: " + p.Note,
+				GeneratedAt:     time.Now().UTC(),
+			},
+			TurnID:            turnID,
+			QueuedForNextTurn: !p.StartTurn,
+		}, nil, false
+
+	case protocol.MethodSessionHandoffPreview:
+		var p protocol.HandoffPreviewParams
+		_ = json.Unmarshal(params, &p)
+		m.mu.Lock()
+		m.lastHandoffParams = p
+		sess := m.sessions[p.SessionID]
+		m.mu.Unlock()
+		capTokens := p.TokenCap
+		if capTokens <= 0 {
+			capTokens = 4000
+		}
+		return protocol.ContextHandoffPacket{
+			SourceSessionID: p.SessionID,
+			SourceHarness:   sess.Harness,
+			TargetHarness:   p.TargetHarness,
+			Mode:            "full",
+			FromSeq:         p.AfterSeq,
+			ToSeq:           12,
+			TokenCap:        capTokens,
+			EstimatedTokens: 640,
+			IncludedItems:   6,
+			OriginalRequest: "Implement cross-harness fork",
+			ChangedFiles:    []string{"internal/client/pool.go", "pkg/mobile/bridge.go"},
+			PlanSteps:       []protocol.PlanStep{{ID: "s1", Title: "Add RPC wrappers", Status: "done"}},
+			PromptText:      "Portable handoff summary for " + string(p.TargetHarness),
+			GeneratedAt:     time.Now().UTC(),
+		}, nil, false
+
+	case protocol.MethodSessionListChildren:
+		var p protocol.ListChildSessionsParams
+		_ = json.Unmarshal(params, &p)
+		m.mu.Lock()
+		var children []protocol.Session
+		for _, s := range m.sessions {
+			if s.ParentSessionID != p.ParentSessionID {
+				continue
+			}
+			if !p.IncludeArchived && m.archived[s.ID] {
+				continue
+			}
+			children = append(children, s)
+		}
+		m.mu.Unlock()
+		return children, nil, false
+
+	case protocol.MethodSessionArchive:
+		var p struct {
+			SessionID string `json:"session_id"`
+			Archived  bool   `json:"archived"`
+		}
+		_ = json.Unmarshal(params, &p)
+		m.mu.Lock()
+		m.archived[p.SessionID] = p.Archived
+		m.mu.Unlock()
+		return map[string]any{"ok": true}, nil, false
+
+	case protocol.MethodSessionSetModel, protocol.MethodSessionSetAccessMode:
+		return map[string]any{"ok": true}, nil, false
+
+	case protocol.MethodMemoryList:
+		var p protocol.MemoryListParams
+		_ = json.Unmarshal(params, &p)
+		m.mu.Lock()
+		var out []protocol.MemoryRecord
+		for _, rec := range m.memories {
+			if p.ProjectID != "" && rec.ProjectID != p.ProjectID {
+				continue
+			}
+			if p.SessionID != "" && rec.SessionID != p.SessionID {
+				continue
+			}
+			if p.Scope != "" && rec.Scope != p.Scope {
+				continue
+			}
+			out = append(out, rec)
+		}
+		m.mu.Unlock()
+		return out, nil, false
+
+	case protocol.MethodMemoryUpsert:
+		var p protocol.MemoryUpsertParams
+		_ = json.Unmarshal(params, &p)
+		m.mu.Lock()
+		updated := false
+		for i := range m.memories {
+			if m.memories[i].ProjectID == p.ProjectID &&
+				m.memories[i].SessionID == p.SessionID &&
+				m.memories[i].Scope == p.Scope &&
+				m.memories[i].Key == p.Key {
+				m.memories[i].Content = p.Content
+				m.memories[i].Tags = append([]string(nil), p.Tags...)
+				m.memories[i].UpdatedAt = time.Now().UTC()
+				updated = true
+				break
+			}
+		}
+		if !updated {
+			m.memories = append(m.memories, protocol.MemoryRecord{
+				ID:        fmt.Sprintf("mem-%d", len(m.memories)+1),
+				ProjectID: p.ProjectID,
+				SessionID: p.SessionID,
+				Scope:     p.Scope,
+				Key:       p.Key,
+				Content:   p.Content,
+				Tags:      append([]string(nil), p.Tags...),
+				UpdatedAt: time.Now().UTC(),
+			})
+		}
+		m.mu.Unlock()
 		return map[string]any{"ok": true}, nil, false
 
 	case protocol.MethodTurnStart:
@@ -2671,6 +2936,420 @@ func TestClientQueueDequeueHandoffAndPlanUpdateProjection(t *testing.T) {
 	waitForCondition(t, 2*time.Second, func() bool {
 		gotSteps := pool.Snapshot().Plans["sess-handoff-1"]
 		return len(gotSteps) == 2 && gotSteps[0].Title == "Audit risk boundaries" && gotSteps[1].Status == "in_progress"
+	})
+}
+
+func TestMultiAgentPoolMethodsAndAutoBranchWorktree(t *testing.T) {
+	token, err := transport.GenerateBearerToken()
+	if err != nil {
+		t.Fatalf("GenerateBearerToken: %v", err)
+	}
+	mock := newMockDaemonServer("host-ma", "multi-agent-box", token, nil)
+	srv := startMockHTTPServer(t, mock)
+	wsAddr := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/ws"
+
+	pool := client.NewPool(client.PoolOptions{DisableAutoReconnect: true})
+	defer pool.Close()
+
+	if err := pool.AddHost(protocol.HostInfo{
+		ID:      "host-ma",
+		Name:    "multi-agent-box",
+		Mode:    protocol.TransportLocal,
+		Address: wsAddr,
+	}, token); err != nil {
+		t.Fatalf("AddHost: %v", err)
+	}
+	if err := pool.ConnectHost(context.Background(), "host-ma"); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+
+	ctx := context.Background()
+	var subNotifies atomic.Int32
+	unsub := pool.Subscribe(func() {
+		subNotifies.Add(1)
+	})
+	defer unsub()
+
+	proj, err := pool.OpenProject(ctx, "host-ma", "/repo/skein", "skein")
+	if err != nil {
+		t.Fatalf("OpenProject: %v", err)
+	}
+
+	// 1. CreateWorktree allows empty Branch so skeind can auto-generate skein/<hex>.
+	autoWT, err := pool.CreateWorktree(ctx, "host-ma", client.CreateWorktreeParams{
+		ProjectID:  proj.ID,
+		BaseBranch: "main",
+	})
+	if err != nil {
+		t.Fatalf("CreateWorktree with empty branch failed: %v", err)
+	}
+	if !strings.HasPrefix(autoWT.Branch, "skein/") {
+		t.Fatalf("expected auto-generated skein/<hex> branch, got %+v", autoWT)
+	}
+	mock.mu.Lock()
+	gotWTReq := mock.lastWorktreeCreate
+	mock.mu.Unlock()
+	if gotWTReq.Branch != "" || gotWTReq.BaseRef != "main" {
+		t.Fatalf("unexpected CreateWorktree wire params: %+v", gotWTReq)
+	}
+
+	// 2. MergeWorktreeRaw returns server JSON payload.
+	mergeRaw, err := pool.MergeWorktreeRaw(ctx, "host-ma", client.MergeWorktreeParams{
+		ProjectID:    proj.ID,
+		WorktreeID:   autoWT.ID,
+		SourceBranch: autoWT.Branch,
+		TargetBranch: "main",
+		Strategy:     "squash",
+	})
+	if err != nil {
+		t.Fatalf("MergeWorktreeRaw: %v", err)
+	}
+	var mergeRes map[string]any
+	if err := json.Unmarshal(mergeRaw, &mergeRes); err != nil || mergeRes["merged"] != true || mergeRes["strategy"] != "squash" {
+		t.Fatalf("unexpected MergeWorktreeRaw JSON: %s (err=%v)", string(mergeRaw), err)
+	}
+
+	// 3. CreateSession with CreateWorktree=true.
+	parent, err := pool.CreateSession(ctx, "host-ma", protocol.CreateSessionParams{
+		ProjectID:      proj.ID,
+		CreateWorktree: true,
+		BaseBranch:     "main",
+		Title:          "Parent Thread",
+		Harness:        protocol.HarnessAntigravity,
+		Model:          "gemini-2.5-pro",
+		AccessMode:     protocol.AccessAutoEdit,
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if parent.WorktreeID != "wt-auto-created" || !parent.Capabilities.CanSteer {
+		t.Fatalf("unexpected created parent session: %+v", parent)
+	}
+
+	// 4. ForkSessionWithOptions (cross-harness + CreateWorktree=true) updates projection + notifies subscribers.
+	beforeForkNotifies := subNotifies.Load()
+	child1, err := pool.ForkSessionWithOptions(ctx, "host-ma", protocol.ForkSessionParams{
+		SessionID:      parent.ID,
+		CreateWorktree: true,
+		WorktreeBranch: "feat/codex-review",
+		BaseBranch:     "main",
+		Title:          "Codex Review Child",
+		TargetHarness:  protocol.HarnessCodex,
+		TargetModel:    "o4-mini",
+	})
+	if err != nil {
+		t.Fatalf("ForkSessionWithOptions: %v", err)
+	}
+	if child1.ParentSessionID != parent.ID || child1.Harness != protocol.HarnessCodex || child1.Model != "o4-mini" || child1.WorktreeID == "" || child1.WorktreeID == parent.WorktreeID {
+		t.Fatalf("unexpected cross-harness forked child: %+v", child1)
+	}
+	if subNotifies.Load() <= beforeForkNotifies {
+		t.Fatalf("expected subscriber notification on ForkSessionWithOptions")
+	}
+	snap := pool.Snapshot()
+	if projChild, ok := snap.Sessions[child1.ID]; !ok || projChild.Harness != protocol.HarnessCodex || snap.Timelines[child1.ID] == nil {
+		t.Fatalf("expected forked child projected with timeline, got %+v", snap.Sessions[child1.ID])
+	}
+	mock.mu.Lock()
+	gotFork := mock.lastForkParams
+	mock.mu.Unlock()
+	if !gotFork.CreateWorktree || gotFork.TargetHarness != protocol.HarnessCodex || gotFork.TargetModel != "o4-mini" || gotFork.WorktreeBranch != "feat/codex-review" {
+		t.Fatalf("unexpected ForkSessionParams wire payload: %+v", gotFork)
+	}
+
+	// Legacy ForkSession delegates cleanly to ForkSessionWithOptions.
+	child2, err := pool.ForkSession(ctx, "host-ma", parent.ID, "Sibling Fork", parent.WorktreeID)
+	if err != nil || child2.ParentSessionID != parent.ID || child2.WorktreeID != parent.WorktreeID {
+		t.Fatalf("legacy ForkSession failed: %v, %+v", err, child2)
+	}
+
+	// 5. SetSessionHarness updates Harness, Model, and Capabilities in projection + notifies subscribers.
+	beforeHarnessNotifies := subNotifies.Load()
+	switched, err := pool.SetSessionHarness(ctx, "host-ma", parent.ID, protocol.HarnessOpenCode, "claude-sonnet-4")
+	if err != nil {
+		t.Fatalf("SetSessionHarness: %v", err)
+	}
+	if switched.Harness != protocol.HarnessOpenCode || switched.Model != "claude-sonnet-4" || switched.Capabilities.CanSteer {
+		t.Fatalf("unexpected SetSessionHarness response: %+v", switched)
+	}
+	if subNotifies.Load() <= beforeHarnessNotifies {
+		t.Fatalf("expected subscriber notification on SetSessionHarness")
+	}
+	projParent := pool.Snapshot().Sessions[parent.ID]
+	if projParent.Harness != protocol.HarnessOpenCode || projParent.Model != "claude-sonnet-4" || projParent.Capabilities.CanSteer {
+		t.Fatalf("expected projection updated with Harness/Model/Capabilities, got %+v", projParent)
+	}
+
+	// 6. MoveSessionWorktree (existing worktree + auto-create worktree) updates projection.
+	beforeMoveNotifies := subNotifies.Load()
+	moved1, err := pool.MoveSessionWorktree(ctx, "host-ma", protocol.MoveSessionWorktreeParams{
+		SessionID:  parent.ID,
+		WorktreeID: autoWT.ID,
+	})
+	if err != nil || moved1.WorktreeID != autoWT.ID {
+		t.Fatalf("MoveSessionWorktree(existing): %v, %+v", err, moved1)
+	}
+	if pool.Snapshot().Sessions[parent.ID].WorktreeID != autoWT.ID || subNotifies.Load() <= beforeMoveNotifies {
+		t.Fatalf("expected projection updated on MoveSessionWorktree, got %+v", pool.Snapshot().Sessions[parent.ID])
+	}
+	moved2, err := pool.MoveSessionWorktree(ctx, "host-ma", protocol.MoveSessionWorktreeParams{
+		SessionID:      parent.ID,
+		CreateWorktree: true,
+		Branch:         "feat/moved-branch",
+		BaseBranch:     "main",
+	})
+	if err != nil || moved2.WorktreeID != "wt-moved-auto" {
+		t.Fatalf("MoveSessionWorktree(create): %v, %+v", err, moved2)
+	}
+	if pool.Snapshot().Sessions[parent.ID].WorktreeID != "wt-moved-auto" {
+		t.Fatalf("expected projection updated to wt-moved-auto, got %+v", pool.Snapshot().Sessions[parent.ID])
+	}
+
+	// 7. PreviewSessionHandoff decodes ContextHandoffPacket.
+	pkt, err := pool.PreviewSessionHandoff(ctx, "host-ma", protocol.HandoffPreviewParams{
+		SessionID:     parent.ID,
+		TargetHarness: protocol.HarnessCodex,
+		AfterSeq:      2,
+		TokenCap:      2048,
+	})
+	if err != nil {
+		t.Fatalf("PreviewSessionHandoff: %v", err)
+	}
+	if pkt.SourceSessionID != parent.ID || pkt.TargetHarness != protocol.HarnessCodex || pkt.TokenCap != 2048 || pkt.Mode != "full" || len(pkt.ChangedFiles) != 2 {
+		t.Fatalf("unexpected ContextHandoffPacket: %+v", pkt)
+	}
+
+	// 8. MergeBackSession (queued and immediate turn).
+	mbQueued, err := pool.MergeBackSession(ctx, "host-ma", protocol.MergeBackSessionParams{
+		ChildSessionID: child1.ID,
+		Note:           "Adopt fixed parser",
+		StartTurn:      false,
+	})
+	if err != nil {
+		t.Fatalf("MergeBackSession(queued): %v", err)
+	}
+	if mbQueued.ParentSessionID != parent.ID || mbQueued.ChildSessionID != child1.ID || !mbQueued.QueuedForNextTurn || mbQueued.TurnID != "" || mbQueued.Handoff.Mode != "merge_back" {
+		t.Fatalf("unexpected MergeBackSession(queued) result: %+v", mbQueued)
+	}
+	mbStart, err := pool.MergeBackSession(ctx, "host-ma", protocol.MergeBackSessionParams{
+		ChildSessionID: child1.ID,
+		Note:           "Apply now",
+		StartTurn:      true,
+	})
+	if err != nil {
+		t.Fatalf("MergeBackSession(start): %v", err)
+	}
+	if mbStart.QueuedForNextTurn || mbStart.TurnID == "" {
+		t.Fatalf("unexpected MergeBackSession(start) result: %+v", mbStart)
+	}
+
+	// 9. ListChildSessions respects includeArchived filter.
+	if err := pool.ArchiveSession(ctx, "host-ma", child2.ID, true); err != nil {
+		t.Fatalf("ArchiveSession(child2): %v", err)
+	}
+	activeChildren, err := pool.ListChildSessions(ctx, "host-ma", parent.ID, false)
+	if err != nil || len(activeChildren) != 1 || activeChildren[0].ID != child1.ID {
+		t.Fatalf("ListChildSessions(includeArchived=false): %v, %+v", err, activeChildren)
+	}
+	allChildren, err := pool.ListChildSessions(ctx, "host-ma", parent.ID, true)
+	if err != nil || len(allChildren) != 2 {
+		t.Fatalf("ListChildSessions(includeArchived=true): %v, %+v", err, allChildren)
+	}
+
+	// 10. UpsertMemory + ListMemories roundtrip (insert, update, filter).
+	if err := pool.UpsertMemory(ctx, "host-ma", protocol.MemoryUpsertParams{
+		ProjectID: proj.ID,
+		Scope:     "project",
+		Key:       "arch.redline",
+		Content:   "Zero mygo imports in internal/client",
+		Tags:      []string{"architecture", "client"},
+	}); err != nil {
+		t.Fatalf("UpsertMemory(project): %v", err)
+	}
+	if err := pool.UpsertMemory(ctx, "host-ma", protocol.MemoryUpsertParams{
+		ProjectID: proj.ID,
+		SessionID: parent.ID,
+		Scope:     "session",
+		Key:       "focus",
+		Content:   "Verify cross-harness fork",
+	}); err != nil {
+		t.Fatalf("UpsertMemory(session): %v", err)
+	}
+	// Update existing key in-place.
+	if err := pool.UpsertMemory(ctx, "host-ma", protocol.MemoryUpsertParams{
+		ProjectID: proj.ID,
+		Scope:     "project",
+		Key:       "arch.redline",
+		Content:   "Zero mygo imports in internal/client and pkg/mobile",
+		Tags:      []string{"architecture", "mobile"},
+	}); err != nil {
+		t.Fatalf("UpsertMemory(update): %v", err)
+	}
+	allMem, err := pool.ListMemories(ctx, "host-ma", proj.ID, "", "")
+	if err != nil || len(allMem) != 2 {
+		t.Fatalf("ListMemories(all): %v, %+v", err, allMem)
+	}
+	projMem, err := pool.ListMemories(ctx, "host-ma", proj.ID, "", "project")
+	if err != nil || len(projMem) != 1 || projMem[0].Content != "Zero mygo imports in internal/client and pkg/mobile" {
+		t.Fatalf("ListMemories(scope=project): %v, %+v", err, projMem)
+	}
+	sessMem, err := pool.ListMemories(ctx, "host-ma", proj.ID, parent.ID, "session")
+	if err != nil || len(sessMem) != 1 || sessMem[0].Key != "focus" {
+		t.Fatalf("ListMemories(session): %v, %+v", err, sessMem)
+	}
+}
+
+func TestProjectionWorktreeSessionsChildrenAndDualDiffCache(t *testing.T) {
+	token, err := transport.GenerateBearerToken()
+	if err != nil {
+		t.Fatalf("GenerateBearerToken: %v", err)
+	}
+	mock := newMockDaemonServer("host-proj", "proj-box", token, nil)
+
+	t1 := time.Date(2026, 4, 1, 10, 0, 0, 0, time.UTC)
+	t2 := t1.Add(1 * time.Minute)
+	t3 := t1.Add(2 * time.Minute)
+
+	// Root sessions and child sessions across two worktrees, including identical UpdatedAt tie-breaker.
+	mock.appendEvent("sess-root", "", protocol.EventSessionCreated, protocol.Session{
+		ID:         "sess-root",
+		ProjectID:  "proj-1",
+		WorktreeID: "wt-shared",
+		HostID:     "host-proj",
+		Title:      "Root",
+		UpdatedAt:  t1,
+	})
+	mock.appendEvent("sess-child-b", "", protocol.EventSessionCreated, protocol.Session{
+		ID:              "sess-child-b",
+		ProjectID:       "proj-1",
+		WorktreeID:      "wt-shared",
+		ParentSessionID: "sess-root",
+		HostID:          "host-proj",
+		Title:           "Child B (tie)",
+		UpdatedAt:       t2,
+	})
+	mock.appendEvent("sess-child-a", "", protocol.EventSessionCreated, protocol.Session{
+		ID:              "sess-child-a",
+		ProjectID:       "proj-1",
+		WorktreeID:      "wt-shared",
+		ParentSessionID: "sess-root",
+		HostID:          "host-proj",
+		Title:           "Child A (tie)",
+		UpdatedAt:       t2,
+	})
+	mock.appendEvent("sess-child-newest", "", protocol.EventSessionCreated, protocol.Session{
+		ID:              "sess-child-newest",
+		ProjectID:       "proj-1",
+		WorktreeID:      "wt-other",
+		ParentSessionID: "sess-root",
+		HostID:          "host-proj",
+		Title:           "Child Newest",
+		UpdatedAt:       t3,
+	})
+
+	srv := startMockHTTPServer(t, mock)
+	wsAddr := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/ws"
+
+	pool := client.NewPool(client.PoolOptions{DisableAutoReconnect: true})
+	defer pool.Close()
+
+	if err := pool.AddHost(protocol.HostInfo{
+		ID:      "host-proj",
+		Name:    "proj-box",
+		Mode:    protocol.TransportLocal,
+		Address: wsAddr,
+	}, token); err != nil {
+		t.Fatalf("AddHost: %v", err)
+	}
+	if err := pool.ConnectHost(context.Background(), "host-proj"); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+
+	snap := pool.Snapshot()
+
+	// Empty queries return nil (must NOT match root sessions with empty ParentSessionID!).
+	if got := snap.SessionsInWorktree(""); len(got) != 0 {
+		t.Fatalf("expected empty SessionsInWorktree(\"\"), got %+v", got)
+	}
+	if got := snap.ChildSessions(""); len(got) != 0 {
+		t.Fatalf("expected empty ChildSessions(\"\"), got %+v", got)
+	}
+
+	// SessionsInWorktree sorted by UpdatedAt desc, ID asc tie-breaker.
+	wtSessions := snap.SessionsInWorktree("wt-shared")
+	if len(wtSessions) != 3 {
+		t.Fatalf("expected 3 sessions in wt-shared, got %d: %+v", len(wtSessions), wtSessions)
+	}
+	wantWT := []string{"sess-child-a", "sess-child-b", "sess-root"}
+	for i, wantID := range wantWT {
+		if wtSessions[i].ID != wantID {
+			t.Fatalf("SessionsInWorktree[%d] = %q, want %q (all=%v)", i, wtSessions[i].ID, wantID, wtSessions)
+		}
+	}
+
+	// ChildSessions sorted by UpdatedAt desc, ID asc tie-breaker.
+	children := snap.ChildSessions("sess-root")
+	if len(children) != 3 {
+		t.Fatalf("expected 3 child sessions of sess-root, got %d: %+v", len(children), children)
+	}
+	wantChildren := []string{"sess-child-newest", "sess-child-a", "sess-child-b"}
+	for i, wantID := range wantChildren {
+		if children[i].ID != wantID {
+			t.Fatalf("ChildSessions[%d] = %q, want %q (all=%v)", i, children[i].ID, wantID, children)
+		}
+	}
+
+	// EventDiffUpdated dual caching: store under BOTH session ID and WorktreeID.
+	mock.appendEvent("sess-child-a", "t1", protocol.EventDiffUpdated, protocol.DiffUpdatedPayload{
+		WorktreeID:     "wt-shared",
+		Patch:          "@@ -1 +1,5 @@",
+		TotalAdditions: 5,
+		TotalDeletions: 1,
+		Files:          []protocol.DiffFileStat{{Path: "a.go", Additions: 5, Deletions: 1}},
+	})
+	waitForCondition(t, 2*time.Second, func() bool {
+		s := pool.Snapshot()
+		return s.Diffs["wt-shared"].TotalAdditions == 5 && s.Diffs["sess-child-a"].TotalAdditions == 5
+	})
+
+	// Sibling session in the same worktree emits a newer diff: wt-shared key & DiffForWorktree MUST update!
+	mock.appendEvent("sess-child-b", "t2", protocol.EventDiffUpdated, protocol.DiffUpdatedPayload{
+		WorktreeID:     "wt-shared",
+		Patch:          "@@ -1 +1,18 @@",
+		TotalAdditions: 18,
+		TotalDeletions: 3,
+		Files:          []protocol.DiffFileStat{{Path: "b.go", Additions: 18, Deletions: 3}},
+	})
+	waitForCondition(t, 2*time.Second, func() bool {
+		s := pool.Snapshot()
+		return s.Diffs["wt-shared"].TotalAdditions == 18 && s.Diffs["sess-child-b"].TotalAdditions == 18
+	})
+
+	snapAfter := pool.Snapshot()
+	wtDiff, ok := snapAfter.DiffForWorktree("wt-shared")
+	if !ok || wtDiff.TotalAdditions != 18 || wtDiff.TotalDeletions != 3 || wtDiff.Patch != "@@ -1 +1,18 @@" {
+		t.Fatalf("expected fresh worktree diff (+18/-3) from DiffForWorktree, got %+v (ok=%v)", wtDiff, ok)
+	}
+	if snapAfter.Diffs["sess-child-a"].TotalAdditions != 5 {
+		t.Fatalf("expected sess-child-a diff still cached under its session key, got %+v", snapAfter.Diffs["sess-child-a"])
+	}
+	if snapAfter.Diffs["sess-child-b"].TotalAdditions != 18 {
+		t.Fatalf("expected sess-child-b diff cached under its session key, got %+v", snapAfter.Diffs["sess-child-b"])
+	}
+
+	// Verify session-only (no WorktreeID) and worktree-only (no SessionID) EventDiffUpdated still cache properly.
+	mock.appendEvent("sess-child-newest", "t3", protocol.EventDiffUpdated, protocol.DiffUpdatedPayload{
+		Patch:          "@@ session-only @@",
+		TotalAdditions: 2,
+	})
+	mock.appendEvent("", "", protocol.EventDiffUpdated, protocol.DiffUpdatedPayload{
+		WorktreeID:     "wt-other",
+		Patch:          "@@ worktree-only @@",
+		TotalAdditions: 7,
+	})
+	waitForCondition(t, 2*time.Second, func() bool {
+		s := pool.Snapshot()
+		return s.Diffs["sess-child-newest"].TotalAdditions == 2 && s.Diffs["wt-other"].TotalAdditions == 7
 	})
 }
 

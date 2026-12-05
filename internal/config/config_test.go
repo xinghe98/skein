@@ -136,11 +136,13 @@ statusbar = "rainbow"
 	if mgr.Current().Config.Language != "zh-CN" || snapAfterEnumErr != snap1 {
 		t.Fatal("expected Manager to retain previous valid Snapshot on semantic validation failure")
 	}
-	// 5. Clean reload with ime_mode = "always_off" succeeds with 0 diagnostics.
+	// 5. Clean reload with ime_mode = "always_off" and valid default_harness/default_env_mode succeeds with 0 diagnostics.
 	alwaysOffTOML := `language = "en-US"
 theme = "T3 Dark"
 preset = "qwerty-hjkl"
 ime_mode = "always_off"
+default_harness = "omp"
+default_env_mode = "worktree"
 `
 	if err := os.WriteFile(cfgPath, []byte(alwaysOffTOML), 0o600); err != nil {
 		t.Fatalf("write always_off config.toml: %v", err)

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -878,6 +879,419 @@ func TestThreeStageCloseWhenProcessIgnoresStdinEOF(t *testing.T) {
 	}
 }
 
+func TestStartForkedSessionAndStartSessionWithForkSourceToken(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	exe := testExecutable(t)
+	drv := codex.NewDriver(exe)
+	forkStarter, ok := drv.(adapter.SessionForkStarter)
+	if !ok {
+		t.Fatal("codex Driver does not implement adapter.SessionForkStarter")
+	}
+
+	t.Run("StartForkedSession_wire_params_and_turn", func(t *testing.T) {
+		workDir := t.TempDir()
+		sink := newRecordingSink()
+
+		sess, err := forkStarter.StartForkedSession(ctx, adapter.SessionConfig{
+			SessionID:       "sess-forked-1",
+			ForkSourceToken: "thr_parent_001",
+			WorktreePath:    workDir,
+			Model:           "gpt-5.4-codex",
+			AccessMode:      protocol.AccessAutoEdit,
+			ExtraEnv: map[string]string{
+				"MOCK_CODEX_SCENARIO":   "fork_simple_turn",
+				"MOCK_EXPECT_FORK_TOK":  "thr_parent_001",
+				"MOCK_EXPECT_CWD":       workDir,
+				"MOCK_EXPECT_MODEL":     "gpt-5.4-codex",
+				"MOCK_EXPECT_POLICY":    "on-request",
+				"MOCK_EXPECT_SANDBOX":   "workspace-write",
+				"MOCK_EXPECT_REVIEWER":  "user",
+				"MOCK_RETURN_THREAD_ID": "thr_forked_child_01",
+			},
+			Sink: sink,
+		})
+		if err != nil {
+			t.Fatalf("StartForkedSession failed: %v", err)
+		}
+		defer func() { _ = sess.Close() }()
+
+		rtp, ok := sess.(adapter.ResumeTokenProvider)
+		if !ok {
+			t.Fatal("SessionHandle does not implement adapter.ResumeTokenProvider")
+		}
+		if got := rtp.ResumeToken(); got != "thr_forked_child_01" {
+			t.Fatalf("expected distinct forked ResumeToken thr_forked_child_01, got %q", got)
+		}
+		if _, ok := sess.(adapter.SessionForker); !ok {
+			t.Fatal("SessionHandle does not implement adapter.SessionForker")
+		}
+		if _, ok := sess.(codex.SessionForker); !ok {
+			t.Fatal("SessionHandle does not implement codex.SessionForker alias")
+		}
+
+		if err := sess.StartTurn(ctx, adapter.TurnRequest{
+			TurnID: "sk-fork-turn-1",
+			Prompt: "Continue work on the forked branch",
+		}); err != nil {
+			t.Fatalf("StartTurn on forked session failed: %v", err)
+		}
+
+		events := sink.waitFor(t, 5*time.Second, func(evs []recordedEvent) bool {
+			for _, ev := range evs {
+				if ev.Type == protocol.EventTurnCompleted && ev.TurnID == "sk-fork-turn-1" {
+					return true
+				}
+			}
+			return false
+		})
+
+		var sawMsg bool
+		for _, ev := range events {
+			if ev.Type == protocol.EventMessageCompleted {
+				p := ev.Payload.(protocol.MessageCompletedPayload)
+				if p.Content == "Forked turn reply." {
+					sawMsg = true
+				}
+			}
+		}
+		if !sawMsg {
+			t.Fatalf("expected message.completed from forked turn, got %v", summarizeEvents(events))
+		}
+	})
+
+	t.Run("StartSession_with_ForkSourceToken", func(t *testing.T) {
+		workDir := t.TempDir()
+		sink := newRecordingSink()
+
+		sess, err := drv.StartSession(ctx, adapter.SessionConfig{
+			SessionID:       "sess-forked-2",
+			ForkSourceToken: "thr_parent_002",
+			WorktreePath:    workDir,
+			Model:           "o4-mini",
+			AccessMode:      protocol.AccessFullAuto,
+			ExtraEnv: map[string]string{
+				"MOCK_CODEX_SCENARIO":   "fork_simple_turn",
+				"MOCK_EXPECT_FORK_TOK":  "thr_parent_002",
+				"MOCK_EXPECT_CWD":       workDir,
+				"MOCK_EXPECT_MODEL":     "o4-mini",
+				"MOCK_EXPECT_POLICY":    "never",
+				"MOCK_EXPECT_SANDBOX":   "danger-full-access",
+				"MOCK_EXPECT_REVIEWER":  "user",
+				"MOCK_RETURN_THREAD_ID": "thr_forked_child_02",
+			},
+			Sink: sink,
+		})
+		if err != nil {
+			t.Fatalf("StartSession(ForkSourceToken) failed: %v", err)
+		}
+		defer func() { _ = sess.Close() }()
+
+		if got := sess.(adapter.ResumeTokenProvider).ResumeToken(); got != "thr_forked_child_02" {
+			t.Fatalf("expected forked ResumeToken thr_forked_child_02, got %q", got)
+		}
+
+		if err := sess.StartTurn(ctx, adapter.TurnRequest{
+			TurnID: "sk-fork-turn-2",
+			Prompt: "Verify forked StartSession turn",
+		}); err != nil {
+			t.Fatalf("StartTurn on StartSession-forked handle failed: %v", err)
+		}
+		sink.waitFor(t, 5*time.Second, func(evs []recordedEvent) bool {
+			for _, ev := range evs {
+				if ev.Type == protocol.EventTurnCompleted && ev.TurnID == "sk-fork-turn-2" {
+					return true
+				}
+			}
+			return false
+		})
+	})
+}
+
+func TestForkTokenValidationAndMutualExclusion(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// Use a missing binary path to verify token validation rejects before resolving/spawning.
+	missingBin := filepath.Join(t.TempDir(), "missing-codex-binary.exe")
+	drv := codex.NewDriver(missingBin)
+	forkStarter := drv.(adapter.SessionForkStarter)
+
+	assertInvalidParams := func(t *testing.T, err error) {
+		t.Helper()
+		if err == nil {
+			t.Fatal("expected invalid params error, got nil")
+		}
+		var rpcErr *protocol.RPCError
+		if !errors.As(err, &rpcErr) {
+			t.Fatalf("expected *protocol.RPCError, got %T: %v", err, err)
+		}
+		if rpcErr.Code != protocol.CodeInvalidParams || rpcErr.ErrorCode != protocol.ErrInvalidParams {
+			t.Fatalf("expected CodeInvalidParams/ErrInvalidParams, got code=%d error_code=%q msg=%q",
+				rpcErr.Code, rpcErr.ErrorCode, rpcErr.Message)
+		}
+	}
+
+	t.Run("StartSession_mutually_exclusive_tokens", func(t *testing.T) {
+		_, err := drv.StartSession(ctx, adapter.SessionConfig{
+			SessionID:       "sess-both",
+			ResumeToken:     "thr_resume_1",
+			ForkSourceToken: "thr_fork_1",
+			WorktreePath:    t.TempDir(),
+		})
+		assertInvalidParams(t, err)
+	})
+
+	t.Run("StartForkedSession_mutually_exclusive_tokens", func(t *testing.T) {
+		_, err := forkStarter.StartForkedSession(ctx, adapter.SessionConfig{
+			SessionID:       "sess-both-fork",
+			ResumeToken:     "thr_resume_1",
+			ForkSourceToken: "thr_fork_1",
+			WorktreePath:    t.TempDir(),
+		})
+		assertInvalidParams(t, err)
+	})
+
+	t.Run("StartForkedSession_empty_fork_source_token", func(t *testing.T) {
+		_, err := forkStarter.StartForkedSession(ctx, adapter.SessionConfig{
+			SessionID:       "sess-empty-fork",
+			ForkSourceToken: "   ",
+			WorktreePath:    t.TempDir(),
+		})
+		assertInvalidParams(t, err)
+	})
+}
+
+func TestHandshakeForkRejectsInvalidThreadIDAndUnsupportedMethod(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	exe := testExecutable(t)
+	drv := codex.NewDriver(exe)
+	forkStarter := drv.(adapter.SessionForkStarter)
+
+	cases := []struct {
+		name        string
+		extraEnv    map[string]string
+		wantCode    int
+		wantErrCode protocol.ErrorCode
+	}{
+		{
+			name: "empty_thread_id",
+			extraEnv: map[string]string{
+				"MOCK_FORK_RETURN_MODE": "empty",
+			},
+			wantCode:    protocol.CodeInternalError,
+			wantErrCode: protocol.ErrInternal,
+		},
+		{
+			name: "identical_parent_thread_id",
+			extraEnv: map[string]string{
+				"MOCK_FORK_RETURN_MODE": "same",
+			},
+			wantCode:    protocol.CodeInternalError,
+			wantErrCode: protocol.ErrInternal,
+		},
+		{
+			name: "method_not_found_32601",
+			extraEnv: map[string]string{
+				"MOCK_FORK_ERROR_CODE": "-32601",
+				"MOCK_FORK_ERROR_MSG":  "Method not found: thread/fork",
+			},
+			wantCode:    protocol.CodeCapabilityUnsupported,
+			wantErrCode: protocol.ErrCapabilityUnsupported,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			workDir := t.TempDir()
+			markerFile := filepath.Join(workDir, "mock-exited.marker")
+
+			env := map[string]string{
+				"MOCK_CODEX_SCENARIO":   "verify_handshake",
+				"MOCK_EXPECT_FORK_TOK":  "thr_parent_bad",
+				"MOCK_EXPECT_CWD":       workDir,
+				"MOCK_EXPECT_REVIEWER":  "user",
+				"MOCK_EXIT_MARKER_FILE": markerFile,
+			}
+			for k, v := range tc.extraEnv {
+				env[k] = v
+			}
+
+			sess, err := forkStarter.StartForkedSession(ctx, adapter.SessionConfig{
+				SessionID:       "sess-bad-fork-" + tc.name,
+				ForkSourceToken: "thr_parent_bad",
+				WorktreePath:    workDir,
+				ExtraEnv:        env,
+			})
+			if err == nil {
+				_ = sess.Close()
+				t.Fatalf("expected error for %s, got nil", tc.name)
+			}
+			if sess != nil {
+				t.Fatalf("expected nil session on failed fork handshake, got %v", sess)
+			}
+
+			var rpcErr *protocol.RPCError
+			if !errors.As(err, &rpcErr) {
+				t.Fatalf("expected *protocol.RPCError, got %T: %v", err, err)
+			}
+			if rpcErr.Code != tc.wantCode || rpcErr.ErrorCode != tc.wantErrCode {
+				t.Fatalf("expected code=%d error_code=%q, got code=%d error_code=%q msg=%q",
+					tc.wantCode, tc.wantErrCode, rpcErr.Code, rpcErr.ErrorCode, rpcErr.Message)
+			}
+
+			// Verify StartSession deterministically tore down the subprocess before returning.
+			data, statErr := os.ReadFile(markerFile)
+			if statErr != nil || strings.TrimSpace(string(data)) != "closed" {
+				t.Fatalf("expected subprocess exit marker %q after failed fork handshake (err=%v, data=%q)",
+					markerFile, statErr, string(data))
+			}
+		})
+	}
+}
+
+func TestLiveForkSessionBusyRejectionIdleSuccessAndValidation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	exe := testExecutable(t)
+	drv := codex.NewDriver(exe)
+
+	t.Run("busy_during_active_turn_then_idle", func(t *testing.T) {
+		workDir := t.TempDir()
+		forkDir := t.TempDir()
+		sink := newRecordingSink()
+
+		sess, err := drv.StartSession(ctx, adapter.SessionConfig{
+			SessionID:    "sess-live-fork",
+			WorktreePath: workDir,
+			ExtraEnv: map[string]string{
+				"MOCK_CODEX_SCENARIO":   "live_fork_busy_then_idle",
+				"MOCK_RETURN_THREAD_ID": "thr_live_parent_1",
+			},
+			Sink: sink,
+		})
+		if err != nil {
+			t.Fatalf("StartSession: %v", err)
+		}
+		defer func() { _ = sess.Close() }()
+
+		rtp := sess.(adapter.ResumeTokenProvider)
+		forker := sess.(adapter.SessionForker)
+
+		if err := sess.StartTurn(ctx, adapter.TurnRequest{
+			TurnID: "sk-turn-live-busy",
+			Prompt: "Hold turn open while attempting fork",
+		}); err != nil {
+			t.Fatalf("StartTurn: %v", err)
+		}
+
+		// Live ForkSession MUST be rejected while a turn is active.
+		_, err = forker.ForkSession(ctx, forkDir)
+		if err == nil {
+			t.Fatal("expected ErrSessionBusy while turn is active, got nil")
+		}
+		var rpcErr *protocol.RPCError
+		if !errors.As(err, &rpcErr) {
+			t.Fatalf("expected *protocol.RPCError, got %T: %v", err, err)
+		}
+		if rpcErr.Code != protocol.CodeConflict || rpcErr.ErrorCode != protocol.ErrSessionBusy {
+			t.Fatalf("expected CodeConflict/ErrSessionBusy, got code=%d error_code=%q msg=%q",
+				rpcErr.Code, rpcErr.ErrorCode, rpcErr.Message)
+		}
+		if gotSessID, _ := rpcErr.Args["session_id"].(string); gotSessID != "sess-live-fork" {
+			t.Fatalf("expected session_id=sess-live-fork in error args, got %+v", rpcErr.Args)
+		}
+
+		// Complete the active turn via SteerTurn trigger.
+		if err := sess.SteerTurn(ctx, adapter.SteerRequest{
+			TurnID:      "sk-turn-live-busy",
+			Instruction: "finish turn now",
+		}); err != nil {
+			t.Fatalf("SteerTurn: %v", err)
+		}
+
+		sink.waitFor(t, 5*time.Second, func(evs []recordedEvent) bool {
+			for _, ev := range evs {
+				if ev.Type == protocol.EventTurnCompleted && ev.TurnID == "sk-turn-live-busy" {
+					return true
+				}
+			}
+			return false
+		})
+
+		// Now idle: ForkSession MUST succeed and MUST NOT mutate parent ResumeToken().
+		forkedID, err := forker.ForkSession(ctx, forkDir)
+		if err != nil {
+			t.Fatalf("ForkSession when idle failed: %v", err)
+		}
+		if forkedID != "thr_forked_from_thr_live_parent_1" {
+			t.Fatalf("unexpected forked thread ID %q", forkedID)
+		}
+		if parentToken := rtp.ResumeToken(); parentToken != "thr_live_parent_1" {
+			t.Fatalf("live ForkSession mutated parent ResumeToken: got %q, want thr_live_parent_1", parentToken)
+		}
+
+		// Calling ForkSession after Close() must fail cleanly.
+		if err := sess.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		if _, err := forker.ForkSession(ctx, forkDir); err == nil {
+			t.Fatal("expected error calling ForkSession after Close()")
+		}
+	})
+
+	t.Run("invalid_or_unsupported_live_fork_responses", func(t *testing.T) {
+		cases := []struct {
+			name        string
+			mode        string
+			wantCode    int
+			wantErrCode protocol.ErrorCode
+		}{
+			{"empty", "empty", protocol.CodeInternalError, protocol.ErrInternal},
+			{"same", "same", protocol.CodeInternalError, protocol.ErrInternal},
+			{"method_not_found", "method_not_found", protocol.CodeCapabilityUnsupported, protocol.ErrCapabilityUnsupported},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				sess, err := drv.StartSession(ctx, adapter.SessionConfig{
+					SessionID:    "sess-live-bad-" + tc.name,
+					WorktreePath: t.TempDir(),
+					ExtraEnv: map[string]string{
+						"MOCK_CODEX_SCENARIO":   "verify_handshake",
+						"MOCK_RETURN_THREAD_ID": "thr_parent_live_" + tc.name,
+						"MOCK_LIVE_FORK_MODE":   tc.mode,
+					},
+				})
+				if err != nil {
+					t.Fatalf("StartSession: %v", err)
+				}
+				defer func() { _ = sess.Close() }()
+
+				_, err = sess.(adapter.SessionForker).ForkSession(ctx, t.TempDir())
+				if err == nil {
+					t.Fatalf("expected error for live fork mode %q", tc.mode)
+				}
+				var rpcErr *protocol.RPCError
+				if !errors.As(err, &rpcErr) {
+					t.Fatalf("expected *protocol.RPCError, got %T: %v", err, err)
+				}
+				if rpcErr.Code != tc.wantCode || rpcErr.ErrorCode != tc.wantErrCode {
+					t.Fatalf("expected code=%d error_code=%q, got code=%d error_code=%q msg=%q",
+						tc.wantCode, tc.wantErrCode, rpcErr.Code, rpcErr.ErrorCode, rpcErr.Message)
+				}
+				if got := sess.(adapter.ResumeTokenProvider).ResumeToken(); got != "thr_parent_live_"+tc.name {
+					t.Fatalf("parent ResumeToken mutated on failed live fork: got %q", got)
+				}
+			})
+		}
+	})
+}
+
 // ============================================================================
 // Mock `codex app-server` Implementation (Runs inside Child Process)
 // ============================================================================
@@ -982,7 +1396,7 @@ func runMockCodexAppServer(args []string) int {
 		return 2
 	}
 
-	// Step 3: Require `thread/start` or `thread/resume`
+	// Step 3: Require `thread/start`, `thread/resume`, or `thread/fork`
 	threadFrame, ok := readFrame()
 	if !ok {
 		return 0
@@ -992,8 +1406,113 @@ func runMockCodexAppServer(args []string) int {
 		activeThreadID = "thr_default_01"
 	}
 
+	writeExitMarker := func() {
+		if marker := os.Getenv("MOCK_EXIT_MARKER_FILE"); marker != "" {
+			_ = os.WriteFile(marker, []byte("closed\n"), 0o600)
+		}
+	}
+
+	expectFork := os.Getenv("MOCK_EXPECT_FORK_TOK")
 	expectResume := os.Getenv("MOCK_EXPECT_RESUME_TOK")
-	if expectResume != "" {
+	switch {
+	case expectFork != "":
+		if threadFrame.Method != "thread/fork" {
+			_, _ = fmt.Fprintf(os.Stderr, "expected thread/fork, got %q\n", threadFrame.Method)
+			return 2
+		}
+		var fp struct {
+			ThreadID          string `json:"threadId"`
+			Cwd               string `json:"cwd"`
+			Model             string `json:"model"`
+			ApprovalPolicy    string `json:"approvalPolicy"`
+			Sandbox           string `json:"sandbox"`
+			ApprovalsReviewer string `json:"approvalsReviewer"`
+		}
+		_ = json.Unmarshal(threadFrame.Params, &fp)
+		if fp.ThreadID != expectFork {
+			_, _ = fmt.Fprintf(os.Stderr, "expected fork threadId %q, got %q\n", expectFork, fp.ThreadID)
+			return 2
+		}
+		if wantCwd := os.Getenv("MOCK_EXPECT_CWD"); wantCwd != "" && fp.Cwd != wantCwd {
+			_, _ = fmt.Fprintf(os.Stderr, "fork cwd mismatch: got %q, want %q\n", fp.Cwd, wantCwd)
+			return 2
+		}
+		if wantModel := os.Getenv("MOCK_EXPECT_MODEL"); wantModel != "" && fp.Model != wantModel {
+			_, _ = fmt.Fprintf(os.Stderr, "fork model mismatch: got %q, want %q\n", fp.Model, wantModel)
+			return 2
+		}
+		if wantP := os.Getenv("MOCK_EXPECT_POLICY"); wantP != "" && fp.ApprovalPolicy != wantP {
+			_, _ = fmt.Fprintf(os.Stderr, "fork approvalPolicy mismatch: got %q, want %q\n", fp.ApprovalPolicy, wantP)
+			return 2
+		}
+		if wantS := os.Getenv("MOCK_EXPECT_SANDBOX"); wantS != "" && fp.Sandbox != wantS {
+			_, _ = fmt.Fprintf(os.Stderr, "fork sandbox mismatch: got %q, want %q\n", fp.Sandbox, wantS)
+			return 2
+		}
+		if wantR := os.Getenv("MOCK_EXPECT_REVIEWER"); wantR != "" && fp.ApprovalsReviewer != wantR {
+			_, _ = fmt.Fprintf(os.Stderr, "fork approvalsReviewer mismatch: got %q, want %q\n", fp.ApprovalsReviewer, wantR)
+			return 2
+		}
+
+		if errCodeStr := os.Getenv("MOCK_FORK_ERROR_CODE"); errCodeStr != "" {
+			code, err := strconv.Atoi(errCodeStr)
+			if err != nil {
+				_, _ = fmt.Fprintf(os.Stderr, "invalid MOCK_FORK_ERROR_CODE %q: %v\n", errCodeStr, err)
+				return 2
+			}
+			msg := os.Getenv("MOCK_FORK_ERROR_MSG")
+			if msg == "" {
+				msg = "thread/fork failed"
+			}
+			sendRaw(map[string]any{
+				"id": threadFrame.ID,
+				"error": map[string]any{
+					"code":    code,
+					"message": msg,
+				},
+			})
+			for {
+				if _, ok := readFrame(); !ok {
+					writeExitMarker()
+					return 0
+				}
+			}
+		}
+
+		switch os.Getenv("MOCK_FORK_RETURN_MODE") {
+		case "empty":
+			sendRaw(map[string]any{
+				"id": threadFrame.ID,
+				"result": map[string]any{
+					"thread": map[string]any{"id": ""},
+				},
+			})
+			for {
+				if _, ok := readFrame(); !ok {
+					writeExitMarker()
+					return 0
+				}
+			}
+		case "same":
+			sendRaw(map[string]any{
+				"id": threadFrame.ID,
+				"result": map[string]any{
+					"thread": map[string]any{"id": fp.ThreadID},
+				},
+			})
+			for {
+				if _, ok := readFrame(); !ok {
+					writeExitMarker()
+					return 0
+				}
+			}
+		default:
+			if os.Getenv("MOCK_RETURN_THREAD_ID") == "" {
+				activeThreadID = "thr_forked_from_" + fp.ThreadID
+			}
+		}
+
+	case expectResume != "":
 		if threadFrame.Method != "thread/resume" {
 			_, _ = fmt.Fprintf(os.Stderr, "expected thread/resume, got %q\n", threadFrame.Method)
 			return 2
@@ -1008,7 +1527,8 @@ func runMockCodexAppServer(args []string) int {
 			return 2
 		}
 		activeThreadID = rp.ThreadID
-	} else {
+
+	default:
 		if threadFrame.Method != "thread/start" {
 			_, _ = fmt.Fprintf(os.Stderr, "expected thread/start, got %q\n", threadFrame.Method)
 			return 2
@@ -1062,16 +1582,43 @@ func runMockCodexAppServer(args []string) int {
 					Cwd      string `json:"cwd"`
 				}
 				_ = json.Unmarshal(f.Params, &fp)
-				sendRaw(map[string]any{
-					"id": f.ID,
-					"result": map[string]any{
-						"thread": map[string]any{
-							"id": "thr_forked_from_" + fp.ThreadID,
+				switch os.Getenv("MOCK_LIVE_FORK_MODE") {
+				case "empty":
+					sendRaw(map[string]any{
+						"id":     f.ID,
+						"result": map[string]any{"thread": map[string]any{"id": ""}},
+					})
+				case "same":
+					sendRaw(map[string]any{
+						"id":     f.ID,
+						"result": map[string]any{"thread": map[string]any{"id": fp.ThreadID}},
+					})
+				case "method_not_found":
+					sendRaw(map[string]any{
+						"id": f.ID,
+						"error": map[string]any{
+							"code":    -32601,
+							"message": "Method not found: thread/fork",
 						},
-					},
-				})
+					})
+				default:
+					sendRaw(map[string]any{
+						"id": f.ID,
+						"result": map[string]any{
+							"thread": map[string]any{
+								"id": "thr_forked_from_" + fp.ThreadID,
+							},
+						},
+					})
+				}
 			}
 		}
+
+	case "fork_simple_turn":
+		return runScenarioForkSimpleTurn(readFrame, sendRaw, activeThreadID)
+
+	case "live_fork_busy_then_idle":
+		return runScenarioLiveForkBusyThenIdle(readFrame, sendRaw, activeThreadID)
 
 	case "full_turn_stream":
 		return runScenarioFullTurnStream(readFrame, sendRaw, activeThreadID)
@@ -1777,6 +2324,160 @@ func runScenarioPermissionsElicitationAndErrors(
 	for {
 		if _, ok := readFrame(); !ok {
 			return 0
+		}
+	}
+}
+
+func runScenarioForkSimpleTurn(
+	readFrame func() (mockInFrame, bool),
+	sendRaw func(map[string]any),
+	threadID string,
+) int {
+	fStart, ok := readFrame()
+	if !ok {
+		return 0
+	}
+	if fStart.Method != "turn/start" {
+		_, _ = fmt.Fprintf(os.Stderr, "expected turn/start on forked thread, got %q\n", fStart.Method)
+		return 2
+	}
+	var ts struct {
+		ThreadID string `json:"threadId"`
+	}
+	_ = json.Unmarshal(fStart.Params, &ts)
+	if ts.ThreadID != threadID {
+		_, _ = fmt.Fprintf(os.Stderr, "forked turn/start threadId mismatch: got %q, want %q\n", ts.ThreadID, threadID)
+		return 2
+	}
+
+	turnID := "codex_fork_turn_01"
+	sendRaw(map[string]any{
+		"id": fStart.ID,
+		"result": map[string]any{
+			"turn": map[string]any{"id": turnID, "status": "inProgress"},
+		},
+	})
+	sendRaw(map[string]any{
+		"method": "turn/started",
+		"params": map[string]any{
+			"threadId": threadID,
+			"turn":     map[string]any{"id": turnID, "status": "inProgress"},
+		},
+	})
+	sendRaw(map[string]any{
+		"method": "item/started",
+		"params": map[string]any{
+			"threadId": threadID,
+			"turnId":   turnID,
+			"item":     map[string]any{"type": "agentMessage", "id": "msg_fork_1", "text": ""},
+		},
+	})
+	sendRaw(map[string]any{
+		"method": "item/agentMessage/delta",
+		"params": map[string]any{
+			"threadId": threadID,
+			"turnId":   turnID,
+			"itemId":   "msg_fork_1",
+			"delta":    "Forked turn reply.",
+		},
+	})
+	sendRaw(map[string]any{
+		"method": "item/completed",
+		"params": map[string]any{
+			"threadId": threadID,
+			"turnId":   turnID,
+			"item":     map[string]any{"type": "agentMessage", "id": "msg_fork_1", "text": "Forked turn reply."},
+		},
+	})
+	sendRaw(map[string]any{
+		"method": "turn/completed",
+		"params": map[string]any{
+			"threadId": threadID,
+			"turn":     map[string]any{"id": turnID, "status": "completed", "durationMs": 42},
+		},
+	})
+
+	for {
+		if _, ok := readFrame(); !ok {
+			return 0
+		}
+	}
+}
+
+func runScenarioLiveForkBusyThenIdle(
+	readFrame func() (mockInFrame, bool),
+	sendRaw func(map[string]any),
+	threadID string,
+) int {
+	fStart, ok := readFrame()
+	if !ok || fStart.Method != "turn/start" {
+		_, _ = fmt.Fprintf(os.Stderr, "expected turn/start, got %+v\n", fStart)
+		return 2
+	}
+	turnID := "codex_busy_turn_1"
+	sendRaw(map[string]any{
+		"id": fStart.ID,
+		"result": map[string]any{
+			"turn": map[string]any{"id": turnID, "status": "inProgress"},
+		},
+	})
+	sendRaw(map[string]any{
+		"method": "turn/started",
+		"params": map[string]any{
+			"threadId": threadID,
+			"turn":     map[string]any{"id": turnID, "status": "inProgress"},
+		},
+	})
+
+	// While turn is active, client MUST NOT send thread/fork; next frame must be turn/steer.
+	fNext, ok := readFrame()
+	if !ok {
+		return 0
+	}
+	if fNext.Method != "turn/steer" {
+		_, _ = fmt.Fprintf(os.Stderr, "expected turn/steer while turn is active (not %q)\n", fNext.Method)
+		return 2
+	}
+	sendRaw(map[string]any{
+		"id":     fNext.ID,
+		"result": map[string]any{"turnId": turnID},
+	})
+	sendRaw(map[string]any{
+		"method": "turn/completed",
+		"params": map[string]any{
+			"threadId": threadID,
+			"turn":     map[string]any{"id": turnID, "status": "completed", "durationMs": 25},
+		},
+	})
+
+	for {
+		f, ok := readFrame()
+		if !ok {
+			return 0
+		}
+		if f.Method == "thread/fork" {
+			var fp struct {
+				ThreadID string `json:"threadId"`
+				Cwd      string `json:"cwd"`
+			}
+			_ = json.Unmarshal(f.Params, &fp)
+			if fp.ThreadID != threadID {
+				_, _ = fmt.Fprintf(os.Stderr, "live thread/fork threadId mismatch: got %q, want %q\n", fp.ThreadID, threadID)
+				return 2
+			}
+			forkedID := "thr_forked_from_" + fp.ThreadID
+			sendRaw(map[string]any{
+				"method": "thread/started",
+				"params": map[string]any{
+					"thread": map[string]any{"id": forkedID},
+				},
+			})
+			sendRaw(map[string]any{
+				"id": f.ID,
+				"result": map[string]any{
+					"thread": map[string]any{"id": forkedID},
+				},
+			})
 		}
 	}
 }

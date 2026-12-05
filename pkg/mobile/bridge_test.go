@@ -1011,3 +1011,594 @@ func TestMobileBridgeRemoveHostAndProjectsApprovalsJSON(t *testing.T) {
 		t.Fatalf("expected HostStateJSON error after RemoveHost")
 	}
 }
+
+func TestMobileBridgeMultiAgentFacadeRoundtrip(t *testing.T) {
+	relayHub := relay.NewHub(16)
+	relaySrv := httptest.NewServer(relay.NewWSHandler(relayHub))
+	t.Cleanup(relaySrv.Close)
+	relayWSURL := "ws://" + strings.TrimPrefix(relaySrv.URL, "http://") + "/v1/route"
+
+	relayID, err := transport.GenerateX25519Identity()
+	if err != nil {
+		t.Fatalf("GenerateX25519Identity: %v", err)
+	}
+
+	var (
+		mu              sync.Mutex
+		sessions        = make(map[string]protocol.Session)
+		archived        = make(map[string]bool)
+		worktrees       = make(map[string][]protocol.WorktreeInfo)
+		memories        []protocol.MemoryRecord
+		lastAnnotations protocol.SubmitAnnotationsParams
+		lastRemovedWT   string
+		lastRemovedDel  bool
+		lastModel       string
+		lastAccessMode  protocol.AccessMode
+		emptyLists      atomic.Bool
+	)
+
+	serveHostStream := func(ctx context.Context, stream transport.Stream) {
+		for {
+			raw, err := stream.ReadFrame(ctx)
+			if err != nil {
+				return
+			}
+			var req protocol.Request
+			if err := json.Unmarshal(raw, &req); err != nil || req.ID == nil {
+				continue
+			}
+			var resp *protocol.Response
+			switch req.Method {
+			case protocol.MethodAuthHandshake:
+				resp, _ = protocol.NewResponse(*req.ID, protocol.AuthHandshakeResponse{
+					HostID:        "host-ma-mobile",
+					HostName:      "ma-mobile",
+					DaemonVersion: "0.1.0",
+					SchemaVersion: protocol.SchemaVersion,
+					CurrentSeq:    0,
+					ZeroTelemetry: true,
+				})
+			case protocol.MethodEventsSubscribe:
+				resp, _ = protocol.NewResponse(*req.ID, map[string]any{"ok": true})
+
+			case protocol.MethodProjectOpen:
+				var p struct {
+					RootPath string `json:"root_path"`
+				}
+				_ = json.Unmarshal(req.Params, &p)
+				resp, _ = protocol.NewResponse(*req.ID, protocol.Project{
+					ID:            "proj-ma",
+					HostID:        "host-ma-mobile",
+					Name:          "skein",
+					RootPath:      p.RootPath,
+					DefaultBranch: "main",
+				})
+
+			case protocol.MethodWorktreeList:
+				if emptyLists.Load() {
+					resp, _ = protocol.NewResponse(*req.ID, nil)
+				} else {
+					var p struct {
+						ProjectID string `json:"project_id"`
+					}
+					_ = json.Unmarshal(req.Params, &p)
+					mu.Lock()
+					list := append([]protocol.WorktreeInfo(nil), worktrees[p.ProjectID]...)
+					mu.Unlock()
+					resp, _ = protocol.NewResponse(*req.ID, list)
+				}
+
+			case protocol.MethodWorktreeCreate:
+				var p struct {
+					ProjectID  string `json:"project_id"`
+					Branch     string `json:"branch"`
+					BaseRef    string `json:"base_ref"`
+					BaseBranch string `json:"base_branch"`
+				}
+				_ = json.Unmarshal(req.Params, &p)
+				branch := p.Branch
+				if branch == "" {
+					branch = "skein/mob01"
+				}
+				base := p.BaseRef
+				if base == "" {
+					base = p.BaseBranch
+				}
+				wt := protocol.WorktreeInfo{
+					ID:         "wt-mob-1",
+					ProjectID:  p.ProjectID,
+					Name:       branch,
+					Path:       "/srv/skein-wt-1",
+					Branch:     branch,
+					BaseBranch: base,
+				}
+				mu.Lock()
+				worktrees[p.ProjectID] = append(worktrees[p.ProjectID], wt)
+				mu.Unlock()
+				resp, _ = protocol.NewResponse(*req.ID, wt)
+
+			case protocol.MethodWorktreeDiff:
+				var p struct {
+					WorktreeID string `json:"worktree_id"`
+				}
+				_ = json.Unmarshal(req.Params, &p)
+				resp, _ = protocol.NewResponse(*req.ID, protocol.DiffUpdatedPayload{
+					WorktreeID:     p.WorktreeID,
+					Patch:          "--- a/bridge.go\n+++ b/bridge.go\n@@ -1 +1,2 @@\n+// ok\n",
+					TotalAdditions: 1,
+				})
+
+			case protocol.MethodWorktreeMerge:
+				var p struct {
+					SourceBranch string `json:"source_branch"`
+					TargetBranch string `json:"target_branch"`
+					Strategy     string `json:"strategy"`
+				}
+				_ = json.Unmarshal(req.Params, &p)
+				resp, _ = protocol.NewResponse(*req.ID, map[string]any{
+					"merged":        true,
+					"source_branch": p.SourceBranch,
+					"target_branch": p.TargetBranch,
+					"strategy":      p.Strategy,
+				})
+
+			case protocol.MethodWorktreeRemove:
+				var p struct {
+					WorktreeID   string `json:"worktree_id"`
+					DeleteBranch bool   `json:"delete_branch"`
+				}
+				_ = json.Unmarshal(req.Params, &p)
+				mu.Lock()
+				lastRemovedWT = p.WorktreeID
+				lastRemovedDel = p.DeleteBranch
+				mu.Unlock()
+				resp, _ = protocol.NewResponse(*req.ID, map[string]any{"ok": true})
+
+			case protocol.MethodSessionCreate:
+				var p protocol.CreateSessionParams
+				_ = json.Unmarshal(req.Params, &p)
+				wtID := p.WorktreeID
+				if wtID == "" && p.CreateWorktree {
+					wtID = "wt-sess-auto"
+				}
+				sess := protocol.Session{
+					ID:         "sess-parent",
+					ProjectID:  p.ProjectID,
+					WorktreeID: wtID,
+					HostID:     "host-ma-mobile",
+					Title:      p.Title,
+					Harness:    p.Harness,
+					Model:      p.Model,
+					AccessMode: p.AccessMode,
+					Status:     protocol.SessionIdle,
+					Capabilities: protocol.Capabilities{
+						CanSteer:            p.Harness == protocol.HarnessAntigravity,
+						CanFork:             true,
+						SupportsModelSwitch: true,
+					},
+				}
+				mu.Lock()
+				sessions[sess.ID] = sess
+				mu.Unlock()
+				resp, _ = protocol.NewResponse(*req.ID, sess)
+
+			case protocol.MethodSessionFork:
+				var p protocol.ForkSessionParams
+				_ = json.Unmarshal(req.Params, &p)
+				wtID := p.WorktreeID
+				if wtID == "" && p.CreateWorktree {
+					wtID = "wt-fork-auto"
+				}
+				child := protocol.Session{
+					ID:              "sess-child",
+					ProjectID:       "proj-ma",
+					WorktreeID:      wtID,
+					ParentSessionID: p.SessionID,
+					HostID:          "host-ma-mobile",
+					Title:           p.Title,
+					Harness:         p.TargetHarness,
+					Model:           p.TargetModel,
+					Status:          protocol.SessionIdle,
+				}
+				mu.Lock()
+				sessions[child.ID] = child
+				mu.Unlock()
+				resp, _ = protocol.NewResponse(*req.ID, child)
+
+			case protocol.MethodSessionSetHarness:
+				var p protocol.SetSessionHarnessParams
+				_ = json.Unmarshal(req.Params, &p)
+				mu.Lock()
+				sess := sessions[p.SessionID]
+				sess.Harness = p.Harness
+				sess.Model = p.Model
+				sess.Capabilities.CanSteer = p.Harness == protocol.HarnessAntigravity
+				sessions[p.SessionID] = sess
+				mu.Unlock()
+				resp, _ = protocol.NewResponse(*req.ID, sess)
+
+			case protocol.MethodSessionMoveWorktree:
+				var p protocol.MoveSessionWorktreeParams
+				_ = json.Unmarshal(req.Params, &p)
+				wtID := p.WorktreeID
+				if wtID == "" && p.CreateWorktree {
+					wtID = "wt-moved-mob"
+				}
+				mu.Lock()
+				sess := sessions[p.SessionID]
+				sess.WorktreeID = wtID
+				sessions[p.SessionID] = sess
+				mu.Unlock()
+				resp, _ = protocol.NewResponse(*req.ID, sess)
+
+			case protocol.MethodSessionMergeBack:
+				var p protocol.MergeBackSessionParams
+				_ = json.Unmarshal(req.Params, &p)
+				resp, _ = protocol.NewResponse(*req.ID, protocol.MergeBackSessionResult{
+					ParentSessionID: "sess-parent",
+					ChildSessionID:  p.ChildSessionID,
+					Handoff: protocol.ContextHandoffPacket{
+						SourceSessionID: p.ChildSessionID,
+						Mode:            "merge_back",
+						PromptText:      "Summary: " + p.Note,
+					},
+					TurnID:            "turn-mb-1",
+					QueuedForNextTurn: !p.StartTurn,
+				})
+
+			case protocol.MethodSessionHandoffPreview:
+				var p protocol.HandoffPreviewParams
+				_ = json.Unmarshal(req.Params, &p)
+				resp, _ = protocol.NewResponse(*req.ID, protocol.ContextHandoffPacket{
+					SourceSessionID: p.SessionID,
+					TargetHarness:   p.TargetHarness,
+					Mode:            "full",
+					TokenCap:        4000,
+					EstimatedTokens: 512,
+					PromptText:      "Preview for " + string(p.TargetHarness),
+				})
+
+			case protocol.MethodSessionListChildren:
+				if emptyLists.Load() {
+					resp, _ = protocol.NewResponse(*req.ID, nil)
+				} else {
+					var p protocol.ListChildSessionsParams
+					_ = json.Unmarshal(req.Params, &p)
+					mu.Lock()
+					var children []protocol.Session
+					for _, s := range sessions {
+						if s.ParentSessionID == p.ParentSessionID && (p.IncludeArchived || !archived[s.ID]) {
+							children = append(children, s)
+						}
+					}
+					mu.Unlock()
+					resp, _ = protocol.NewResponse(*req.ID, children)
+				}
+
+			case protocol.MethodSessionRename:
+				var p struct {
+					SessionID string `json:"session_id"`
+					Title     string `json:"title"`
+				}
+				_ = json.Unmarshal(req.Params, &p)
+				mu.Lock()
+				sess := sessions[p.SessionID]
+				sess.Title = p.Title
+				sessions[p.SessionID] = sess
+				mu.Unlock()
+				resp, _ = protocol.NewResponse(*req.ID, sess)
+
+			case protocol.MethodSessionArchive:
+				var p struct {
+					SessionID string `json:"session_id"`
+					Archived  bool   `json:"archived"`
+				}
+				_ = json.Unmarshal(req.Params, &p)
+				mu.Lock()
+				archived[p.SessionID] = p.Archived
+				mu.Unlock()
+				resp, _ = protocol.NewResponse(*req.ID, map[string]any{"ok": true})
+
+			case protocol.MethodSessionSetModel:
+				var p struct {
+					Model string `json:"model"`
+				}
+				_ = json.Unmarshal(req.Params, &p)
+				mu.Lock()
+				lastModel = p.Model
+				mu.Unlock()
+				resp, _ = protocol.NewResponse(*req.ID, map[string]any{"ok": true})
+
+			case protocol.MethodSessionSetAccessMode:
+				var p struct {
+					AccessMode protocol.AccessMode `json:"access_mode"`
+				}
+				_ = json.Unmarshal(req.Params, &p)
+				mu.Lock()
+				lastAccessMode = p.AccessMode
+				mu.Unlock()
+				resp, _ = protocol.NewResponse(*req.ID, map[string]any{"ok": true})
+
+			case protocol.MethodTurnSubmitAnnotations:
+				var p protocol.SubmitAnnotationsParams
+				_ = json.Unmarshal(req.Params, &p)
+				mu.Lock()
+				lastAnnotations = p
+				mu.Unlock()
+				resp, _ = protocol.NewResponse(*req.ID, map[string]any{"ok": true})
+
+			case protocol.MethodMemoryUpsert:
+				var p protocol.MemoryUpsertParams
+				_ = json.Unmarshal(req.Params, &p)
+				mu.Lock()
+				memories = append(memories, protocol.MemoryRecord{
+					ID:        fmt.Sprintf("mem-%d", len(memories)+1),
+					ProjectID: p.ProjectID,
+					SessionID: p.SessionID,
+					Scope:     p.Scope,
+					Key:       p.Key,
+					Content:   p.Content,
+					Tags:      p.Tags,
+				})
+				mu.Unlock()
+				resp, _ = protocol.NewResponse(*req.ID, map[string]any{"ok": true})
+
+			case protocol.MethodMemoryList:
+				if emptyLists.Load() {
+					resp, _ = protocol.NewResponse(*req.ID, nil)
+				} else {
+					mu.Lock()
+					out := append([]protocol.MemoryRecord(nil), memories...)
+					mu.Unlock()
+					resp, _ = protocol.NewResponse(*req.ID, out)
+				}
+
+			default:
+				resp = protocol.NewErrorResponse(*req.ID, protocol.NewRPCError(protocol.CodeMethodNotFound, protocol.ErrMethodNotFound, req.Method, nil))
+			}
+			out, _ := json.Marshal(resp)
+			_ = stream.WriteFrame(ctx, out)
+		}
+	}
+
+	hostCtx, cancelHost := context.WithCancel(context.Background())
+	t.Cleanup(cancelHost)
+	go func() {
+		for hostCtx.Err() == nil {
+			stream, aErr := transport.AcceptRelayStream(hostCtx, relayWSURL, relayID.RouteID, relayID, nil)
+			if aErr != nil {
+				if hostCtx.Err() != nil {
+					return
+				}
+				time.Sleep(15 * time.Millisecond)
+				continue
+			}
+			serveHostStream(hostCtx, stream)
+			_ = stream.Close()
+		}
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for relayHub.ActiveRoutes() == 0 && time.Now().Before(deadline) {
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	bridge := mobile.NewBridge(&captureListener{})
+	defer bridge.Close()
+
+	host := protocol.HostInfo{
+		ID:                  "host-ma-mobile",
+		Name:                "ma-mobile",
+		Mode:                protocol.TransportRelay,
+		Address:             relayWSURL,
+		RelayURL:            relayWSURL,
+		RelayRouteID:        relayID.RouteID,
+		HostPublicKeyX25519: relayID.PublicKeyX25519,
+	}
+	hostBytes, _ := json.Marshal(host)
+	if err := bridge.AddLocalOrSSHHostJSON(string(hostBytes), "tok-ma"); err != nil {
+		t.Fatalf("AddLocalOrSSHHostJSON: %v", err)
+	}
+	if err := bridge.ConnectHost(host.ID); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+
+	// 1. OpenProjectJSON
+	projJSON, err := bridge.OpenProjectJSON(host.ID, "/srv/skein")
+	if err != nil {
+		t.Fatalf("OpenProjectJSON: %v", err)
+	}
+	var proj protocol.Project
+	if err := json.Unmarshal([]byte(projJSON), &proj); err != nil || proj.ID != "proj-ma" || proj.RootPath != "/srv/skein" {
+		t.Fatalf("unexpected OpenProjectJSON: %s (err=%v)", projJSON, err)
+	}
+
+	// 2. CreateWorktreeJSON (empty branch -> auto skein/<hex>) + ListWorktreesJSON + DiffWorktreeJSON + MergeWorktreeJSON
+	wtJSON, err := bridge.CreateWorktreeJSON(host.ID, proj.ID, "", "main")
+	if err != nil {
+		t.Fatalf("CreateWorktreeJSON: %v", err)
+	}
+	var wt protocol.WorktreeInfo
+	if err := json.Unmarshal([]byte(wtJSON), &wt); err != nil || wt.ID != "wt-mob-1" || wt.Branch != "skein/mob01" {
+		t.Fatalf("unexpected CreateWorktreeJSON: %s (err=%v)", wtJSON, err)
+	}
+	wtsJSON, err := bridge.ListWorktreesJSON(host.ID, proj.ID)
+	if err != nil {
+		t.Fatalf("ListWorktreesJSON: %v", err)
+	}
+	var wts []protocol.WorktreeInfo
+	if err := json.Unmarshal([]byte(wtsJSON), &wts); err != nil || len(wts) != 1 || wts[0].ID != wt.ID {
+		t.Fatalf("unexpected ListWorktreesJSON: %s (err=%v)", wtsJSON, err)
+	}
+	diffJSON, err := bridge.DiffWorktreeJSON(host.ID, wt.ID)
+	if err != nil {
+		t.Fatalf("DiffWorktreeJSON: %v", err)
+	}
+	var diff protocol.DiffUpdatedPayload
+	if err := json.Unmarshal([]byte(diffJSON), &diff); err != nil || diff.WorktreeID != wt.ID || diff.TotalAdditions != 1 {
+		t.Fatalf("unexpected DiffWorktreeJSON: %s (err=%v)", diffJSON, err)
+	}
+	mergeJSON, err := bridge.MergeWorktreeJSON(host.ID, proj.ID, wt.ID, wt.Branch, "main", "squash", "feat: mobile merge")
+	if err != nil {
+		t.Fatalf("MergeWorktreeJSON: %v", err)
+	}
+	var mergeOut map[string]any
+	if err := json.Unmarshal([]byte(mergeJSON), &mergeOut); err != nil || mergeOut["merged"] != true || mergeOut["strategy"] != "squash" {
+		t.Fatalf("unexpected MergeWorktreeJSON: %s (err=%v)", mergeJSON, err)
+	}
+
+	// 3. CreateSessionJSON + ForkSessionJSON + SetSessionHarnessJSON + MoveSessionWorktreeJSON
+	sessJSON, err := bridge.CreateSessionJSON(host.ID, proj.ID, "", "Mobile Root", "agy", "gemini-2.5-pro", "auto_edit", true)
+	if err != nil {
+		t.Fatalf("CreateSessionJSON: %v", err)
+	}
+	var parent protocol.Session
+	if err := json.Unmarshal([]byte(sessJSON), &parent); err != nil || parent.ID != "sess-parent" || parent.WorktreeID != "wt-sess-auto" {
+		t.Fatalf("unexpected CreateSessionJSON: %s (err=%v)", sessJSON, err)
+	}
+
+	forkJSON, err := bridge.ForkSessionJSON(host.ID, parent.ID, "Codex Child", "", "codex", "o4-mini", true)
+	if err != nil {
+		t.Fatalf("ForkSessionJSON: %v", err)
+	}
+	var child protocol.Session
+	if err := json.Unmarshal([]byte(forkJSON), &child); err != nil || child.ID != "sess-child" || child.ParentSessionID != parent.ID || child.Harness != protocol.HarnessCodex || child.WorktreeID != "wt-fork-auto" {
+		t.Fatalf("unexpected ForkSessionJSON: %s (err=%v)", forkJSON, err)
+	}
+
+	harnessJSON, err := bridge.SetSessionHarnessJSON(host.ID, parent.ID, "opencode", "claude-sonnet-4")
+	if err != nil {
+		t.Fatalf("SetSessionHarnessJSON: %v", err)
+	}
+	var switched protocol.Session
+	if err := json.Unmarshal([]byte(harnessJSON), &switched); err != nil || switched.Harness != protocol.HarnessOpenCode || switched.Model != "claude-sonnet-4" {
+		t.Fatalf("unexpected SetSessionHarnessJSON: %s (err=%v)", harnessJSON, err)
+	}
+
+	movedJSON, err := bridge.MoveSessionWorktreeJSON(host.ID, parent.ID, "", "feat/mob-move", "main", true)
+	if err != nil {
+		t.Fatalf("MoveSessionWorktreeJSON: %v", err)
+	}
+	var moved protocol.Session
+	if err := json.Unmarshal([]byte(movedJSON), &moved); err != nil || moved.WorktreeID != "wt-moved-mob" {
+		t.Fatalf("unexpected MoveSessionWorktreeJSON: %s (err=%v)", movedJSON, err)
+	}
+
+	// 4. PreviewSessionHandoffJSON + MergeBackSessionJSON + ListChildSessionsJSON
+	previewJSON, err := bridge.PreviewSessionHandoffJSON(host.ID, parent.ID, "codex")
+	if err != nil {
+		t.Fatalf("PreviewSessionHandoffJSON: %v", err)
+	}
+	var pkt protocol.ContextHandoffPacket
+	if err := json.Unmarshal([]byte(previewJSON), &pkt); err != nil || pkt.SourceSessionID != parent.ID || pkt.TargetHarness != protocol.HarnessCodex {
+		t.Fatalf("unexpected PreviewSessionHandoffJSON: %s (err=%v)", previewJSON, err)
+	}
+
+	mergeBackJSON, err := bridge.MergeBackSessionJSON(host.ID, child.ID, "Done verifying", true)
+	if err != nil {
+		t.Fatalf("MergeBackSessionJSON: %v", err)
+	}
+	var mbRes protocol.MergeBackSessionResult
+	if err := json.Unmarshal([]byte(mergeBackJSON), &mbRes); err != nil || mbRes.ParentSessionID != parent.ID || mbRes.ChildSessionID != child.ID || mbRes.TurnID != "turn-mb-1" {
+		t.Fatalf("unexpected MergeBackSessionJSON: %s (err=%v)", mergeBackJSON, err)
+	}
+
+	childrenJSON, err := bridge.ListChildSessionsJSON(host.ID, parent.ID, false)
+	if err != nil {
+		t.Fatalf("ListChildSessionsJSON: %v", err)
+	}
+	var children []protocol.Session
+	if err := json.Unmarshal([]byte(childrenJSON), &children); err != nil || len(children) != 1 || children[0].ID != child.ID {
+		t.Fatalf("unexpected ListChildSessionsJSON: %s (err=%v)", childrenJSON, err)
+	}
+
+	// 5. RenameSessionJSON + SetSessionModel + SetSessionAccessMode + ArchiveSession
+	renamedJSON, err := bridge.RenameSessionJSON(host.ID, parent.ID, "Renamed Mobile Thread")
+	if err != nil {
+		t.Fatalf("RenameSessionJSON: %v", err)
+	}
+	var renamed protocol.Session
+	if err := json.Unmarshal([]byte(renamedJSON), &renamed); err != nil || renamed.Title != "Renamed Mobile Thread" {
+		t.Fatalf("unexpected RenameSessionJSON: %s (err=%v)", renamedJSON, err)
+	}
+	if err := bridge.SetSessionModel(host.ID, parent.ID, "gpt-5"); err != nil {
+		t.Fatalf("SetSessionModel: %v", err)
+	}
+	if err := bridge.SetSessionAccessMode(host.ID, parent.ID, "full_auto"); err != nil {
+		t.Fatalf("SetSessionAccessMode: %v", err)
+	}
+	if err := bridge.ArchiveSession(host.ID, child.ID, true); err != nil {
+		t.Fatalf("ArchiveSession: %v", err)
+	}
+	mu.Lock()
+	gotModel, gotMode := lastModel, lastAccessMode
+	mu.Unlock()
+	if gotModel != "gpt-5" || gotMode != protocol.AccessFullAuto {
+		t.Fatalf("unexpected SetSessionModel/AccessMode server state: model=%q mode=%q", gotModel, gotMode)
+	}
+
+	// 6. SubmitAnnotationsJSON + UpsertMemoryJSON + ListMemoriesJSON + RemoveWorktree
+	annPayload, _ := json.Marshal(protocol.SubmitAnnotationsParams{
+		SessionID: parent.ID,
+		Prompt:    "Please address review comments",
+		Annotations: []protocol.InlineAnnotation{
+			{ID: "a1", FilePath: "bridge.go", Side: "new", Line: 42, Comment: "Use marshalJSONString"},
+		},
+	})
+	if err := bridge.SubmitAnnotationsJSON(host.ID, string(annPayload)); err != nil {
+		t.Fatalf("SubmitAnnotationsJSON: %v", err)
+	}
+	if err := bridge.SubmitAnnotationsJSON(host.ID, "{bad-json"); err == nil {
+		t.Fatalf("expected error on invalid SubmitAnnotationsJSON payload")
+	}
+	mu.Lock()
+	gotAnn := lastAnnotations
+	mu.Unlock()
+	if gotAnn.SessionID != parent.ID || len(gotAnn.Annotations) != 1 || gotAnn.Annotations[0].ID != "a1" {
+		t.Fatalf("unexpected SubmitAnnotations server payload: %+v", gotAnn)
+	}
+
+	memPayload, _ := json.Marshal(protocol.MemoryUpsertParams{
+		ProjectID: proj.ID,
+		SessionID: parent.ID,
+		Scope:     "project",
+		Key:       "mobile.rule",
+		Content:   "Always return [] not null for JSON arrays",
+		Tags:      []string{"mobile"},
+	})
+	if err := bridge.UpsertMemoryJSON(host.ID, string(memPayload)); err != nil {
+		t.Fatalf("UpsertMemoryJSON: %v", err)
+	}
+	if err := bridge.UpsertMemoryJSON(host.ID, "{bad-json"); err == nil {
+		t.Fatalf("expected error on invalid UpsertMemoryJSON payload")
+	}
+	memsJSON, err := bridge.ListMemoriesJSON(host.ID, proj.ID, "", "project")
+	if err != nil {
+		t.Fatalf("ListMemoriesJSON: %v", err)
+	}
+	var mems []protocol.MemoryRecord
+	if err := json.Unmarshal([]byte(memsJSON), &mems); err != nil || len(mems) != 1 || mems[0].Key != "mobile.rule" {
+		t.Fatalf("unexpected ListMemoriesJSON: %s (err=%v)", memsJSON, err)
+	}
+
+	if err := bridge.RemoveWorktree(host.ID, proj.ID, wt.ID, true); err != nil {
+		t.Fatalf("RemoveWorktree: %v", err)
+	}
+	mu.Lock()
+	gotRemovedWT, gotRemovedDel := lastRemovedWT, lastRemovedDel
+	mu.Unlock()
+	if gotRemovedWT != wt.ID || !gotRemovedDel {
+		t.Fatalf("unexpected RemoveWorktree params: wt=%q delete=%v", gotRemovedWT, gotRemovedDel)
+	}
+
+	// 7. Empty array serialization (`[]`, never `null`) when RPC returns null.
+	emptyLists.Store(true)
+	if out, err := bridge.ListWorktreesJSON(host.ID, proj.ID); err != nil || out != "[]" {
+		t.Fatalf("ListWorktreesJSON(empty) = %q, err=%v; want \"[]\"", out, err)
+	}
+	if out, err := bridge.ListChildSessionsJSON(host.ID, parent.ID, false); err != nil || out != "[]" {
+		t.Fatalf("ListChildSessionsJSON(empty) = %q, err=%v; want \"[]\"", out, err)
+	}
+	if out, err := bridge.ListMemoriesJSON(host.ID, proj.ID, "", ""); err != nil || out != "[]" {
+		t.Fatalf("ListMemoriesJSON(empty) = %q, err=%v; want \"[]\"", out, err)
+	}
+}

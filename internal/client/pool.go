@@ -1,6 +1,7 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -37,11 +38,12 @@ const (
 )
 
 // CreateWorktreeParams configures worktree creation via Pool.CreateWorktree.
+// When Branch is omitted, skeind auto-generates an isolated skein/<hex> branch.
 type CreateWorktreeParams struct {
 	ProjectID   string `json:"project_id"`
 	WorktreeDir string `json:"worktree_dir,omitempty"`
 	Name        string `json:"name,omitempty"`
-	Branch      string `json:"branch"`
+	Branch      string `json:"branch,omitempty"`
 	BaseRef     string `json:"base_ref,omitempty"`
 	BaseBranch  string `json:"base_branch,omitempty"`
 	Path        string `json:"path,omitempty"`
@@ -1765,11 +1767,26 @@ func (p *Pool) RevertHunk(ctx context.Context, hostID, worktreeID, patch string)
 
 // MergeWorktree performs a linear squash or rebase+fast-forward merge on hostID.
 func (p *Pool) MergeWorktree(ctx context.Context, hostID string, params MergeWorktreeParams) error {
+	_, err := p.MergeWorktreeRaw(ctx, hostID, params)
+	return err
+}
+
+// MergeWorktreeRaw performs a linear squash or rebase+fast-forward merge on hostID
+// and returns the raw JSON result object reported by skeind.
+func (p *Pool) MergeWorktreeRaw(ctx context.Context, hostID string, params MergeWorktreeParams) (json.RawMessage, error) {
 	conn, err := p.activeConn(hostID)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return conn.Call(ctx, protocol.MethodWorktreeMerge, params, nil)
+	var raw json.RawMessage
+	if err := conn.Call(ctx, protocol.MethodWorktreeMerge, params, &raw); err != nil {
+		return nil, err
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return json.RawMessage(`{"merged":true}`), nil
+	}
+	return trimmed, nil
 }
 
 // RemoveWorktree removes worktreeID (and optionally deletes its branch) on hostID.
@@ -1962,18 +1979,19 @@ func (p *Pool) ArchiveSession(ctx context.Context, hostID, sessionID string, arc
 
 // ForkSession forks an existing session onto the same or a new worktree.
 func (p *Pool) ForkSession(ctx context.Context, hostID, sessionID, title, worktreeID string) (protocol.Session, error) {
+	return p.ForkSessionWithOptions(ctx, hostID, protocol.ForkSessionParams{
+		SessionID:  sessionID,
+		WorktreeID: strings.TrimSpace(worktreeID),
+		Title:      strings.TrimSpace(title),
+	})
+}
+
+// ForkSessionWithOptions forks an existing session onto the same, target, or newly
+// created worktree, optionally switching harness/model via a portable context handoff.
+func (p *Pool) ForkSessionWithOptions(ctx context.Context, hostID string, params protocol.ForkSessionParams) (protocol.Session, error) {
 	conn, err := p.activeConn(hostID)
 	if err != nil {
 		return protocol.Session{}, err
-	}
-	params := map[string]any{
-		"session_id": sessionID,
-	}
-	if strings.TrimSpace(title) != "" {
-		params["title"] = strings.TrimSpace(title)
-	}
-	if strings.TrimSpace(worktreeID) != "" {
-		params["worktree_id"] = strings.TrimSpace(worktreeID)
 	}
 	var raw json.RawMessage
 	if err := conn.Call(ctx, protocol.MethodSessionFork, params, &raw); err != nil {
@@ -2017,6 +2035,171 @@ func (p *Pool) HandoffSession(ctx context.Context, hostID string, params protoco
 		p.notifySubscribers()
 	}
 	return res, nil
+}
+
+// SetSessionHarness switches a session's active harness in-place with portable context handoff.
+func (p *Pool) SetSessionHarness(ctx context.Context, hostID, sessionID string, harness protocol.HarnessKind, model string) (protocol.Session, error) {
+	conn, err := p.activeConn(hostID)
+	if err != nil {
+		return protocol.Session{}, err
+	}
+	var raw json.RawMessage
+	if err := conn.Call(ctx, protocol.MethodSessionSetHarness, protocol.SetSessionHarnessParams{
+		SessionID: sessionID,
+		Harness:   harness,
+		Model:     model,
+	}, &raw); err != nil {
+		return protocol.Session{}, err
+	}
+	var sess protocol.Session
+	if err := decodeSingleOrWrapped(raw, "session", &sess); err != nil {
+		return protocol.Session{}, err
+	}
+	if sess.HostID == "" {
+		sess.HostID = hostID
+	}
+	updated := false
+	p.mu.Lock()
+	if sess.ID != "" {
+		p.proj.sessions[sess.ID] = cloneSession(sess)
+		p.proj.ensureTimeline(sess.ID)
+		updated = true
+	} else if existing, ok := p.proj.sessions[sessionID]; ok {
+		existing.Harness = harness
+		if model != "" {
+			existing.Model = model
+		}
+		p.proj.sessions[sessionID] = cloneSession(existing)
+		sess = cloneSession(existing)
+		updated = true
+	}
+	p.mu.Unlock()
+	if updated {
+		p.notifySubscribers()
+	}
+	return sess, nil
+}
+
+// MoveSessionWorktree moves an idle session to an existing or newly created worktree.
+func (p *Pool) MoveSessionWorktree(ctx context.Context, hostID string, params protocol.MoveSessionWorktreeParams) (protocol.Session, error) {
+	conn, err := p.activeConn(hostID)
+	if err != nil {
+		return protocol.Session{}, err
+	}
+	var raw json.RawMessage
+	if err := conn.Call(ctx, protocol.MethodSessionMoveWorktree, params, &raw); err != nil {
+		return protocol.Session{}, err
+	}
+	var sess protocol.Session
+	if err := decodeSingleOrWrapped(raw, "session", &sess); err != nil {
+		return protocol.Session{}, err
+	}
+	if sess.HostID == "" {
+		sess.HostID = hostID
+	}
+	updated := false
+	p.mu.Lock()
+	if sess.ID != "" {
+		p.proj.sessions[sess.ID] = cloneSession(sess)
+		p.proj.ensureTimeline(sess.ID)
+		updated = true
+	} else if existing, ok := p.proj.sessions[params.SessionID]; ok && params.WorktreeID != "" {
+		existing.WorktreeID = params.WorktreeID
+		p.proj.sessions[params.SessionID] = cloneSession(existing)
+		sess = cloneSession(existing)
+		updated = true
+	}
+	p.mu.Unlock()
+	if updated {
+		p.notifySubscribers()
+	}
+	return sess, nil
+}
+
+// MergeBackSession compiles eligible child-branch delta items and injects the handoff
+// summary back into the parent session.
+func (p *Pool) MergeBackSession(ctx context.Context, hostID string, params protocol.MergeBackSessionParams) (protocol.MergeBackSessionResult, error) {
+	conn, err := p.activeConn(hostID)
+	if err != nil {
+		return protocol.MergeBackSessionResult{}, err
+	}
+	var raw json.RawMessage
+	if err := conn.Call(ctx, protocol.MethodSessionMergeBack, params, &raw); err != nil {
+		return protocol.MergeBackSessionResult{}, err
+	}
+	var res protocol.MergeBackSessionResult
+	if err := decodeSingleOrWrapped(raw, "result", &res); err != nil {
+		return protocol.MergeBackSessionResult{}, err
+	}
+	return res, nil
+}
+
+// PreviewSessionHandoff requests a budgeted portable context handoff preview for a session.
+func (p *Pool) PreviewSessionHandoff(ctx context.Context, hostID string, params protocol.HandoffPreviewParams) (protocol.ContextHandoffPacket, error) {
+	conn, err := p.activeConn(hostID)
+	if err != nil {
+		return protocol.ContextHandoffPacket{}, err
+	}
+	var raw json.RawMessage
+	if err := conn.Call(ctx, protocol.MethodSessionHandoffPreview, params, &raw); err != nil {
+		return protocol.ContextHandoffPacket{}, err
+	}
+	var pkt protocol.ContextHandoffPacket
+	if err := decodeSingleOrWrapped(raw, "handoff", &pkt); err != nil {
+		return protocol.ContextHandoffPacket{}, err
+	}
+	return pkt, nil
+}
+
+// ListChildSessions lists child sessions forked from parentSessionID on hostID.
+func (p *Pool) ListChildSessions(ctx context.Context, hostID, parentSessionID string, includeArchived bool) ([]protocol.Session, error) {
+	conn, err := p.activeConn(hostID)
+	if err != nil {
+		return nil, err
+	}
+	var raw json.RawMessage
+	if err := conn.Call(ctx, protocol.MethodSessionListChildren, protocol.ListChildSessionsParams{
+		ParentSessionID: parentSessionID,
+		IncludeArchived: includeArchived,
+	}, &raw); err != nil {
+		return nil, err
+	}
+	list, err := decodeSliceOrWrapped[protocol.Session](raw, "sessions")
+	if err != nil {
+		return nil, err
+	}
+	for i := range list {
+		if list[i].HostID == "" {
+			list[i].HostID = hostID
+		}
+	}
+	return list, nil
+}
+
+// ListMemories lists backend-persisted structured memories for a project/session on hostID.
+func (p *Pool) ListMemories(ctx context.Context, hostID, projectID, sessionID, scope string) ([]protocol.MemoryRecord, error) {
+	conn, err := p.activeConn(hostID)
+	if err != nil {
+		return nil, err
+	}
+	var raw json.RawMessage
+	if err := conn.Call(ctx, protocol.MethodMemoryList, protocol.MemoryListParams{
+		ProjectID: projectID,
+		SessionID: sessionID,
+		Scope:     scope,
+	}, &raw); err != nil {
+		return nil, err
+	}
+	return decodeSliceOrWrapped[protocol.MemoryRecord](raw, "memories")
+}
+
+// UpsertMemory creates or updates a user/agent structured memory entry on hostID.
+func (p *Pool) UpsertMemory(ctx context.Context, hostID string, params protocol.MemoryUpsertParams) error {
+	conn, err := p.activeConn(hostID)
+	if err != nil {
+		return err
+	}
+	return conn.Call(ctx, protocol.MethodMemoryUpsert, params, nil)
 }
 
 // SetSessionModel switches the active model for sessionID on hostID.
