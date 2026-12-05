@@ -608,7 +608,7 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 			e.state.Host.DaemonVersion = hsResp.DaemonVersion
 		}
 		e.state.Host.ZeroTelemetry = hsResp.ZeroTelemetry
-		e.state.Harnesses = hsResp.Harnesses
+		e.state.Harnesses = cloneHarnesses(hsResp.Harnesses)
 		e.state.SyncLocalSeq = localLastSeq
 		e.state.SyncTargetSeq = hsResp.CurrentSeq
 	}
@@ -1240,6 +1240,22 @@ func (p *Pool) handleNotification(hostID string, conn *RPCConn, method string, p
 			pty.deliverOutput(data)
 		}
 
+	case protocol.NotifyHarnessesUpdated:
+		var payload protocol.HarnessesUpdatedPayload
+		if err := json.Unmarshal(params, &payload); err != nil {
+			return
+		}
+		updated := false
+		p.mu.Lock()
+		if e, ok := p.hosts[hostID]; ok && e.conn == conn {
+			e.state.Harnesses = cloneHarnesses(payload.Harnesses)
+			updated = true
+		}
+		p.mu.Unlock()
+		if updated {
+			p.notifySubscribers()
+		}
+
 	case protocol.NotifyHeartbeat:
 		// Heartbeat observed; transport stream remains healthy.
 	}
@@ -1641,6 +1657,12 @@ func (p *Pool) RemoveProject(ctx context.Context, hostID, projectID string) erro
 	}
 	p.mu.Lock()
 	delete(p.proj.projects, projectID)
+	if wts, ok := p.proj.worktrees[projectID]; ok {
+		for _, wt := range wts {
+			delete(p.proj.worktreeFiles, wt.ID)
+		}
+	}
+	delete(p.proj.worktreeFiles, worktreeFilesCacheKey(projectID, ""))
 	delete(p.proj.worktrees, projectID)
 	delete(p.proj.branches, projectID)
 	p.mu.Unlock()
@@ -1670,6 +1692,53 @@ func (p *Pool) ListBranches(ctx context.Context, hostID, projectID string) ([]pr
 	p.mu.Unlock()
 	p.notifySubscribers()
 	return list, nil
+}
+
+func worktreeFilesCacheKey(projectID, worktreeID string) string {
+	if wtID := strings.TrimSpace(worktreeID); wtID != "" {
+		return wtID
+	}
+	if projID := strings.TrimSpace(projectID); projID != "" {
+		return "project:" + projID
+	}
+	return ""
+}
+
+// ListWorktreeFiles fetches normalized relative file paths within a project or worktree
+// on hostID for @ file-mention autocomplete. When params.Query is empty (full workspace
+// index fetch), the resulting files are stored in projected WorktreeFiles and subscribers
+// are notified.
+func (p *Pool) ListWorktreeFiles(
+	ctx context.Context,
+	hostID string,
+	params protocol.ListWorktreeFilesParams,
+) (protocol.ListWorktreeFilesResult, error) {
+	conn, err := p.activeConn(hostID)
+	if err != nil {
+		return protocol.ListWorktreeFilesResult{}, err
+	}
+	var res protocol.ListWorktreeFilesResult
+	if err := conn.Call(ctx, protocol.MethodWorktreeFiles, params, &res); err != nil {
+		return protocol.ListWorktreeFilesResult{}, err
+	}
+	if res.WorktreeID == "" {
+		res.WorktreeID = strings.TrimSpace(params.WorktreeID)
+	}
+	if res.Files == nil {
+		res.Files = []string{}
+	}
+
+	if strings.TrimSpace(params.Query) == "" {
+		cacheKey := worktreeFilesCacheKey(params.ProjectID, res.WorktreeID)
+		if cacheKey != "" {
+			p.mu.Lock()
+			p.proj.SetWorktreeFiles(cacheKey, res.Files)
+			p.mu.Unlock()
+			p.notifySubscribers()
+		}
+	}
+	res.Files = slices.Clone(res.Files)
+	return res, nil
 }
 
 func (p *Pool) syncBranchesBestEffort(ctx context.Context, hostID, projectID string) {
@@ -1850,6 +1919,7 @@ func (p *Pool) RemoveWorktree(ctx context.Context, hostID, projectID, worktreeID
 		}
 	}
 	delete(p.proj.diffs, worktreeID)
+	delete(p.proj.worktreeFiles, worktreeID)
 	p.mu.Unlock()
 	p.notifySubscribers()
 	p.syncBranchesBestEffort(ctx, hostID, projectID)
@@ -2010,70 +2080,80 @@ func (p *Pool) ArchiveSession(ctx context.Context, hostID, sessionID string, arc
 	if archived {
 		p.mu.Lock()
 		delete(p.proj.sessions, sessionID)
+		delete(p.proj.sessionCommands, sessionID)
 		p.mu.Unlock()
 		p.notifySubscribers()
 	}
 	return nil
 }
 
-// ForkSession forks an existing session onto the same or a new worktree.
-func (p *Pool) ForkSession(ctx context.Context, hostID, sessionID, title, worktreeID string) (protocol.Session, error) {
-	return p.ForkSessionWithOptions(ctx, hostID, protocol.ForkSessionParams{
-		SessionID:  sessionID,
-		WorktreeID: strings.TrimSpace(worktreeID),
-		Title:      strings.TrimSpace(title),
-	})
-}
-
-// ForkSessionWithOptions forks an existing session onto the same, target, or newly
-// created worktree, optionally switching harness/model via a portable context handoff.
-func (p *Pool) ForkSessionWithOptions(ctx context.Context, hostID string, params protocol.ForkSessionParams) (protocol.Session, error) {
+// ListSessionCommands fetches available agent-native slash commands and workspace skills
+// for sessionID on hostID, updates projected SessionCommands, and notifies subscribers.
+func (p *Pool) ListSessionCommands(
+	ctx context.Context,
+	hostID, sessionID string,
+) ([]protocol.SlashCommand, error) {
 	conn, err := p.activeConn(hostID)
 	if err != nil {
-		return protocol.Session{}, err
+		return nil, err
+	}
+	trimmedSID := strings.TrimSpace(sessionID)
+	var raw json.RawMessage
+	if err := conn.Call(ctx, protocol.MethodSessionCommands, protocol.ListSessionCommandsParams{
+		SessionID: trimmedSID,
+	}, &raw); err != nil {
+		return nil, err
+	}
+	list, err := decodeSliceOrWrapped[protocol.SlashCommand](raw, "commands")
+	if err != nil {
+		return nil, err
+	}
+	cloned := cloneSlashCommands(list)
+	if trimmedSID != "" {
+		p.mu.Lock()
+		p.proj.SetSessionCommands(trimmedSID, cloned)
+		p.mu.Unlock()
+		p.notifySubscribers()
+	}
+	return cloneSlashCommands(cloned), nil
+}
+
+// RefreshHarnessModels triggers a live model catalog refresh on hostID for one harness
+// (or all available discoverable harnesses when harness is empty), updates the host's
+// projected Harnesses snapshot, and notifies subscribers.
+func (p *Pool) RefreshHarnessModels(
+	ctx context.Context,
+	hostID string,
+	harness protocol.HarnessKind,
+	force bool,
+) ([]protocol.HarnessInfo, error) {
+	conn, err := p.activeConn(hostID)
+	if err != nil {
+		return nil, err
 	}
 	var raw json.RawMessage
-	if err := conn.Call(ctx, protocol.MethodSessionFork, params, &raw); err != nil {
-		return protocol.Session{}, err
+	if err := conn.Call(ctx, protocol.MethodHarnessRefreshModels, protocol.RefreshHarnessModelsParams{
+		Harness: harness,
+		Force:   force,
+	}, &raw); err != nil {
+		return nil, err
 	}
-	var sess protocol.Session
-	if err := decodeSingleOrWrapped(raw, "session", &sess); err != nil {
-		return protocol.Session{}, err
-	}
-	if sess.HostID == "" {
-		sess.HostID = hostID
-	}
-	if sess.ID != "" {
-		p.mu.Lock()
-		p.proj.sessions[sess.ID] = cloneSession(sess)
-		p.proj.ensureTimeline(sess.ID)
-		p.mu.Unlock()
-		p.notifySubscribers()
-	}
-	return sess, nil
-}
-
-// HandoffSession creates a fresh goal-directed child session with an optional user-reviewed summary prompt.
-func (p *Pool) HandoffSession(ctx context.Context, hostID string, params protocol.SessionHandoffParams) (protocol.SessionHandoffResult, error) {
-	conn, err := p.activeConn(hostID)
+	list, err := decodeSliceOrWrapped[protocol.HarnessInfo](raw, "harnesses")
 	if err != nil {
-		return protocol.SessionHandoffResult{}, err
+		return nil, err
 	}
-	var res protocol.SessionHandoffResult
-	if err := conn.Call(ctx, protocol.MethodSessionHandoff, params, &res); err != nil {
-		return protocol.SessionHandoffResult{}, err
+	cloned := cloneHarnesses(list)
+	updated := false
+	p.mu.Lock()
+	if e, ok := p.hosts[hostID]; ok && e.conn == conn {
+		e.state.Harnesses = cloneHarnesses(cloned)
+		updated = true
 	}
-	if res.Session.HostID == "" {
-		res.Session.HostID = hostID
-	}
-	if res.Session.ID != "" {
-		p.mu.Lock()
-		p.proj.sessions[res.Session.ID] = cloneSession(res.Session)
-		p.proj.ensureTimeline(res.Session.ID)
-		p.mu.Unlock()
+	p.mu.Unlock()
+	if updated {
 		p.notifySubscribers()
 	}
-	return res, nil
+	return cloned, nil
 }
 
 // SetSessionHarness switches a session's active harness in-place with portable context handoff.
@@ -2171,24 +2251,6 @@ func (p *Pool) MoveSessionWorktree(ctx context.Context, hostID string, params pr
 	return sess, nil
 }
 
-// MergeBackSession compiles eligible child-branch delta items and injects the handoff
-// summary back into the parent session.
-func (p *Pool) MergeBackSession(ctx context.Context, hostID string, params protocol.MergeBackSessionParams) (protocol.MergeBackSessionResult, error) {
-	conn, err := p.activeConn(hostID)
-	if err != nil {
-		return protocol.MergeBackSessionResult{}, err
-	}
-	var raw json.RawMessage
-	if err := conn.Call(ctx, protocol.MethodSessionMergeBack, params, &raw); err != nil {
-		return protocol.MergeBackSessionResult{}, err
-	}
-	var res protocol.MergeBackSessionResult
-	if err := decodeSingleOrWrapped(raw, "result", &res); err != nil {
-		return protocol.MergeBackSessionResult{}, err
-	}
-	return res, nil
-}
-
 // PreviewSessionHandoff requests a budgeted portable context handoff preview for a session.
 func (p *Pool) PreviewSessionHandoff(ctx context.Context, hostID string, params protocol.HandoffPreviewParams) (protocol.ContextHandoffPacket, error) {
 	conn, err := p.activeConn(hostID)
@@ -2204,31 +2266,6 @@ func (p *Pool) PreviewSessionHandoff(ctx context.Context, hostID string, params 
 		return protocol.ContextHandoffPacket{}, err
 	}
 	return pkt, nil
-}
-
-// ListChildSessions lists child sessions forked from parentSessionID on hostID.
-func (p *Pool) ListChildSessions(ctx context.Context, hostID, parentSessionID string, includeArchived bool) ([]protocol.Session, error) {
-	conn, err := p.activeConn(hostID)
-	if err != nil {
-		return nil, err
-	}
-	var raw json.RawMessage
-	if err := conn.Call(ctx, protocol.MethodSessionListChildren, protocol.ListChildSessionsParams{
-		ParentSessionID: parentSessionID,
-		IncludeArchived: includeArchived,
-	}, &raw); err != nil {
-		return nil, err
-	}
-	list, err := decodeSliceOrWrapped[protocol.Session](raw, "sessions")
-	if err != nil {
-		return nil, err
-	}
-	for i := range list {
-		if list[i].HostID == "" {
-			list[i].HostID = hostID
-		}
-	}
-	return list, nil
 }
 
 // ListMemories lists backend-persisted structured memories for a project/session on hostID.

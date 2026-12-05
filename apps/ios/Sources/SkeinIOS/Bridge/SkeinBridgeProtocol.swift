@@ -79,15 +79,6 @@ public protocol SkeinBridgeClient: Sendable {
         accessMode: AccessMode?,
         createWorktree: Bool
     ) async throws -> Session
-    func forkSession(
-        hostID: String,
-        sessionID: String,
-        title: String,
-        worktreeID: String,
-        targetHarness: HarnessKind?,
-        targetModel: String,
-        createWorktree: Bool
-    ) async throws -> Session
     func setSessionHarness(hostID: String, sessionID: String, harness: HarnessKind, model: String) async throws -> Session
     func moveSessionWorktree(
         hostID: String,
@@ -97,9 +88,7 @@ public protocol SkeinBridgeClient: Sendable {
         baseBranch: String,
         createWorktree: Bool
     ) async throws -> Session
-    func mergeBackSession(hostID: String, childSessionID: String, note: String, startTurn: Bool) async throws -> MergeBackSessionResult
     func previewSessionHandoff(hostID: String, sessionID: String, targetHarness: HarnessKind?) async throws -> ContextHandoffPacket
-    func listChildSessions(hostID: String, parentSessionID: String, includeArchived: Bool) async throws -> [Session]
     func renameSession(hostID: String, sessionID: String, title: String) async throws -> Session
     func archiveSession(hostID: String, sessionID: String, archived: Bool) async throws
     func setSessionModel(hostID: String, sessionID: String, model: String) async throws
@@ -158,18 +147,6 @@ public extension SkeinBridgeClient {
         throw SkeinBridgeError.rpc(RPCError(code: -32601, errorCode: .methodNotFound, message: "createSession is not implemented"))
     }
 
-    func forkSession(
-        hostID: String,
-        sessionID: String,
-        title: String,
-        worktreeID: String,
-        targetHarness: HarnessKind?,
-        targetModel: String,
-        createWorktree: Bool
-    ) async throws -> Session {
-        throw SkeinBridgeError.rpc(RPCError(code: -32601, errorCode: .methodNotFound, message: "forkSession is not implemented"))
-    }
-
     func setSessionHarness(hostID: String, sessionID: String, harness: HarnessKind, model: String) async throws -> Session {
         throw SkeinBridgeError.rpc(RPCError(code: -32601, errorCode: .methodNotFound, message: "setSessionHarness is not implemented"))
     }
@@ -185,16 +162,8 @@ public extension SkeinBridgeClient {
         throw SkeinBridgeError.rpc(RPCError(code: -32601, errorCode: .methodNotFound, message: "moveSessionWorktree is not implemented"))
     }
 
-    func mergeBackSession(hostID: String, childSessionID: String, note: String, startTurn: Bool) async throws -> MergeBackSessionResult {
-        throw SkeinBridgeError.rpc(RPCError(code: -32601, errorCode: .methodNotFound, message: "mergeBackSession is not implemented"))
-    }
-
     func previewSessionHandoff(hostID: String, sessionID: String, targetHarness: HarnessKind?) async throws -> ContextHandoffPacket {
         throw SkeinBridgeError.rpc(RPCError(code: -32601, errorCode: .methodNotFound, message: "previewSessionHandoff is not implemented"))
-    }
-
-    func listChildSessions(hostID: String, parentSessionID: String, includeArchived: Bool) async throws -> [Session] {
-        throw SkeinBridgeError.rpc(RPCError(code: -32601, errorCode: .methodNotFound, message: "listChildSessions is not implemented"))
     }
 
     func renameSession(hostID: String, sessionID: String, title: String) async throws -> Session {

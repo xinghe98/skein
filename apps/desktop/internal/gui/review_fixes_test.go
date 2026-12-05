@@ -45,7 +45,6 @@ type reviewMockServer struct {
 	steeredCalls  []protocol.SteerTurnParams
 	queuedCalls   []protocol.QueueTurnParams
 	updatedPlans  []protocol.UpdatePlanParams
-	handoffCalls  []protocol.SessionHandoffParams
 	archivedCalls []string
 
 	// Deterministic hooks for in-flight locks, error banners, and delayed snapshots
@@ -53,11 +52,8 @@ type reviewMockServer struct {
 	planStartedCh chan struct{}
 	planErr       *protocol.RPCError
 
-	handoffBlockCh      chan struct{}
-	handoffStartedCh    chan struct{}
-	handoffErr          *protocol.RPCError
-	handoffDelayAdd     bool
-	handoffCustomChildID string
+	createDelayAdd bool
+	createCustomID string
 }
 
 func newReviewMockServer() *reviewMockServer {
@@ -297,93 +293,45 @@ func (s *reviewMockServer) serve(st *pipeJSONStream) {
 			} else {
 				replyPlan()
 			}
-		case protocol.MethodSessionHandoff:
-			var p protocol.SessionHandoffParams
+		case protocol.MethodSessionCreate:
+			var p protocol.CreateSessionParams
 			_ = json.Unmarshal(req.Params, &p)
 			s.mu.Lock()
-			s.handoffCalls = append(s.handoffCalls, p)
-			callNum := len(s.handoffCalls)
-			blockCh := s.handoffBlockCh
-			startedCh := s.handoffStartedCh
-			handoffErr := s.handoffErr
-			delayAdd := s.handoffDelayAdd
-			customID := s.handoffCustomChildID
-			var parent protocol.Session
-			for _, sess := range s.sessions {
-				if sess.ID == p.SessionID {
-					parent = sess
-					break
-				}
-			}
+			delayAdd := s.createDelayAdd
+			customID := s.createCustomID
 			s.mu.Unlock()
-			if startedCh != nil {
-				select {
-				case startedCh <- struct{}{}:
-				default:
-				}
+			id := customID
+			if id == "" {
+				id = "sess-created-rev"
 			}
-			replyHandoff := func() {
-				if blockCh != nil {
-					<-blockCh
-				}
-				if handoffErr != nil {
-					sendErr(handoffErr)
-					return
-				}
-				childID := customID
-				if childID == "" {
-					childID = fmt.Sprintf("sess-handoff-rev-%d", callNum)
-				}
-				childTitle := strings.TrimSpace(p.Title)
-				if childTitle == "" {
-					childTitle = strings.TrimSpace(p.Goal)
-				}
-				if childTitle == "" {
-					childTitle = parent.Title + " → Handoff"
-				}
-				child := protocol.Session{
-					ID:              childID,
-					ProjectID:       parent.ProjectID,
-					HostID:          s.hostID,
-					WorktreeID:      parent.WorktreeID,
-					ParentSessionID: parent.ID,
-					Title:           childTitle,
-					Harness:         parent.Harness,
-					Model:           parent.Model,
-					AccessMode:      parent.AccessMode,
-					Status:          protocol.SessionIdle,
-					Capabilities:    parent.Capabilities,
-					SourceContext:   parent.SourceContext,
-					CreatedAt:       time.Now().UTC(),
-					UpdatedAt:       time.Now().UTC(),
-				}
-				if !delayAdd {
-					s.mu.Lock()
-					s.sessions = append(s.sessions, child)
-					s.mu.Unlock()
-				}
-				sendOK(protocol.SessionHandoffResult{
-					Session: child,
-					TurnID:  "turn-handoff-rev-1",
-				})
-				if !delayAdd {
-					go func() {
-						s.pushEvent(child.ID, "turn-handoff-rev-1", protocol.EventTurnStarted, protocol.TurnStartedPayload{
-							TurnID: "turn-handoff-rev-1",
-							Prompt: p.SummaryPrompt,
-						})
-						s.pushEvent(child.ID, "turn-handoff-rev-1", protocol.EventTurnCompleted, protocol.TurnCompletedPayload{
-							TurnID:     "turn-handoff-rev-1",
-							StopReason: "end_turn",
-						})
-					}()
-				}
+			title := strings.TrimSpace(p.Title)
+			if title == "" {
+				title = "New thread"
 			}
-			if blockCh != nil {
-				go replyHandoff()
-			} else {
-				replyHandoff()
+			created := protocol.Session{
+				ID:         id,
+				ProjectID:  p.ProjectID,
+				HostID:     s.hostID,
+				WorktreeID: p.WorktreeID,
+				Title:      title,
+				Harness:    p.Harness,
+				Model:      p.Model,
+				AccessMode: p.AccessMode,
+				Status:     protocol.SessionIdle,
+				Capabilities: protocol.Capabilities{
+					CanSteer:            true,
+					SupportsModelSwitch: true,
+					SupportsCancel:      true,
+				},
+				CreatedAt: time.Now().UTC(),
+				UpdatedAt: time.Now().UTC(),
 			}
+			if !delayAdd {
+				s.mu.Lock()
+				s.sessions = append(s.sessions, created)
+				s.mu.Unlock()
+			}
+			sendOK(created)
 		default:
 			sendOK(map[string]any{"ok": true})
 		}
@@ -471,217 +419,6 @@ func splitDividerBounds(t *testing.T, tt *ui.Tester) []ui.Rect {
 }
 
 // -----------------------------------------------------------------------------
-// P0-2: Handoff Modal scroll & clickable footer at minimum 920x580 viewport
-// -----------------------------------------------------------------------------
-func TestMinWindow920x580HandoffModalScrollAndFooterClickable(t *testing.T) {
-	now := time.Now().UTC()
-	srv := newReviewMockServer()
-	srv.projects = []protocol.Project{
-		{ID: "proj-ho", HostID: srv.hostID, Name: "handoff-proj", RootPath: "/ws/handoff", DefaultBranch: "main"},
-	}
-	srv.worktrees["proj-ho"] = []protocol.WorktreeInfo{
-		{ID: "wt-ho", ProjectID: "proj-ho", Name: "feat-handoff", Path: "/ws/handoff", Branch: "feat/handoff-scroll"},
-	}
-	srv.sessions = []protocol.Session{
-		{
-			ID: "sess-ho", ProjectID: "proj-ho", HostID: srv.hostID, WorktreeID: "wt-ho",
-			Title: "Long Handoff Parent Thread", Harness: protocol.HarnessCodex, Status: protocol.SessionIdle,
-			Capabilities: protocol.Capabilities{CanSteer: true, CanFork: true, SupportsCancel: true},
-			SourceContext: &protocol.SessionSourceContext{
-				RepoRoot: "/ws/handoff", WorktreePath: "/ws/handoff", Branch: "feat/handoff-scroll",
-			},
-			CreatedAt: now, UpdatedAt: now,
-		},
-	}
-
-	// Seed 9 diff files and 12 remaining plan steps so buildHandoffDraft produces 25+ lines.
-	var files []struct{ Path, Old, New string }
-	var stats []protocol.DiffFileStat
-	for i := 1; i <= 9; i++ {
-		p := fmt.Sprintf("internal/module_%d.go", i)
-		files = append(files, struct{ Path, Old, New string }{
-			Path: p,
-			Old:  fmt.Sprintf("package internal\nvar M%d = 1\n", i),
-			New:  fmt.Sprintf("package internal\nvar M%d = 2\n", i),
-		})
-		stats = append(stats, protocol.DiffFileStat{Path: p, Status: "M", Additions: 10 + i, Deletions: 2})
-	}
-	srv.diffs["wt-ho"] = protocol.DiffUpdatedPayload{
-		WorktreeID:     "wt-ho",
-		Files:          stats,
-		Patch:          makeUnifiedMultiFilePatch(files),
-		TotalAdditions: 135,
-		TotalDeletions: 18,
-	}
-
-	pool := connectReviewPool(t, srv)
-	srv.pushEvent("sess-ho", "t1", protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
-		MessageID: "m-ho-1",
-		Role:      protocol.RoleAssistant,
-		Content:   "Completed extensive audit across nine modules and compiled a thorough handoff summary for the next thread.",
-	})
-	var manySteps []protocol.PlanStep
-	for i := 1; i <= 12; i++ {
-		manySteps = append(manySteps, protocol.PlanStep{
-			ID:     fmt.Sprintf("p-%d", i),
-			Title:  fmt.Sprintf("Remaining plan item #%d: verify module_%d invariants", i, i),
-			Status: "pending",
-		})
-	}
-	srv.pushEvent("sess-ho", "t1", protocol.EventPlanUpdated, protocol.PlanUpdatedPayload{Steps: manySteps})
-
-	app := gui.New(gui.Options{
-		Headless:      true,
-		InitialLocale: "en-US",
-		Pool:          pool,
-	})
-	defer app.Close()
-
-	tt := ui.NewTester(app.View, 920, 580)
-	waitForCondition(t, tt, 3*time.Second, func() bool {
-		return tt.HasText("Long Handoff Parent Thread") && tt.HasText("Plan · 0/12")
-	}, "handoff source session and 12-step plan synced")
-
-	// Open Handoff modal at minimum 920x580 viewport.
-	tt.Type(" sh")
-	if !app.IsHandoffModalOpen() {
-		t.Fatal("expected Handoff modal open on <Space>sh")
-	}
-
-	draftAcc := requireAccess(t, tt, ui.RoleTextField, "Editable Handoff Prompt")
-	lineCount := strings.Count(draftAcc.Value, "\n") + 1
-	if lineCount < 25 {
-		t.Fatalf("expected >= 25 lines in multi-section handoff draft, got %d:\n%s", lineCount, draftAcc.Value)
-	}
-
-	// Inject an RPC failure to trigger the inline RoleAlert error banner inside handoff-modal-body.
-	srv.mu.Lock()
-	srv.handoffErr = protocol.NewRPCError(protocol.CodeInternalError, protocol.ErrInternal, "handoff rpc failed: daemon busy", nil)
-	srv.mu.Unlock()
-
-	if err := tt.Click("Create Handoff Thread"); err != nil {
-		t.Fatalf("click Create Handoff Thread to trigger error banner: %v", err)
-	}
-	waitForCondition(t, tt, 3*time.Second, func() bool {
-		return tt.HasText("handoff rpc failed: daemon busy")
-	}, "handoff error banner displayed")
-
-	// Verify handoff-modal-panel fits inside 920x580 and footer buttons remain strictly inside panel & viewport.
-	viewport := ui.Rect{X: 0, Y: 0, W: 920, H: 580}
-	panelAcc := requireAccess(t, tt, ui.RoleDialog, "Goal-Directed Handoff")
-	assertRectInside(t, "handoff-modal-panel in 920x580", panelAcc.Bounds, viewport)
-
-	cancelAcc := requireAccess(t, tt, ui.RoleButton, "Cancel")
-	createAcc := requireAccess(t, tt, ui.RoleButton, "Create Handoff Thread")
-	assertRectInside(t, "btn-handoff-cancel in panel", cancelAcc.Bounds, panelAcc.Bounds)
-	assertRectInside(t, "btn-handoff-cancel in viewport", cancelAcc.Bounds, viewport)
-	assertRectInside(t, "btn-handoff-create in panel", createAcc.Bounds, panelAcc.Bounds)
-	assertRectInside(t, "btn-handoff-create in viewport", createAcc.Bounds, viewport)
-
-	// Scroll inside the modal body and verify error banner is reachable while footer stays pinned in panel.
-	bodyCenterX := panelAcc.Bounds.X + panelAcc.Bounds.W/2
-	bodyCenterY := panelAcc.Bounds.Y + panelAcc.Bounds.H/2
-	tt.Wheel(bodyCenterX, bodyCenterY, 0, -240)
-	errRect, foundErr := tt.Find("⚠ handoff rpc failed: daemon busy")
-	if !foundErr || errRect.W <= 0 || errRect.H <= 0 {
-		t.Fatalf("expected scrollable handoff-modal-body to reveal error banner, found=%v rect=%+v", foundErr, errRect)
-	}
-	cancelAfterScroll := requireAccess(t, tt, ui.RoleButton, "Cancel")
-	createAfterScroll := requireAccess(t, tt, ui.RoleButton, "Create Handoff Thread")
-	assertRectInside(t, "btn-handoff-cancel after scroll", cancelAfterScroll.Bounds, panelAcc.Bounds)
-	assertRectInside(t, "btn-handoff-create after scroll", createAfterScroll.Bounds, panelAcc.Bounds)
-
-	// Clicking Cancel must cleanly dismiss the modal.
-	if err := tt.Click("Cancel"); err != nil {
-		t.Fatalf("click Cancel in Handoff modal: %v", err)
-	}
-	if app.IsHandoffModalOpen() {
-		t.Fatal("expected clicking Cancel to close Handoff modal")
-	}
-
-	// Re-open Handoff modal, gate RPC in flight, submit via <Cmd-Enter>, verify "Creating…" label + lock.
-	srv.mu.Lock()
-	srv.handoffErr = nil
-	srv.handoffBlockCh = make(chan struct{})
-	srv.handoffStartedCh = make(chan struct{}, 2)
-	srv.mu.Unlock()
-
-	tt.Type(" sh")
-	if !app.IsHandoffModalOpen() {
-		t.Fatal("expected Handoff modal reopened")
-	}
-	tt.Type("Cmd-Enter Quick Handoff")
-	tt.Key(ui.Cmd, ui.KeyEnter)
-
-	select {
-	case <-srv.handoffStartedCh:
-	case <-time.After(3 * time.Second):
-		t.Fatal("timed out waiting for <Cmd-Enter> session.handoff RPC to start")
-	}
-	tt.Frame()
-
-	creatingAcc := requireAccess(t, tt, ui.RoleButton, "Creating…")
-	if !creatingAcc.Disabled {
-		t.Fatalf("expected 'Creating…' button disabled while handoff RPC in flight: %+v", creatingAcc)
-	}
-	cancelBusy := requireAccess(t, tt, ui.RoleButton, "Cancel")
-	if !cancelBusy.Disabled {
-		t.Fatalf("expected Cancel disabled while handoff RPC in flight: %+v", cancelBusy)
-	}
-	// <Esc> while RPC in flight must NOT dismiss the modal.
-	tt.Key(0, ui.KeyEscape)
-	if !app.IsHandoffModalOpen() {
-		t.Fatal("<Esc> must not close Handoff modal while RPC is in flight")
-	}
-
-	// Unblock RPC -> modal closes and new child thread activates.
-	close(srv.handoffBlockCh)
-	waitForCondition(t, tt, 3*time.Second, func() bool {
-		return !app.IsHandoffModalOpen() && tt.HasText("Cmd-Enter Quick Handoff")
-	}, "handoff modal closed and child activated after RPC unblock")
-
-	// Also verify <Ctrl-Enter> quick-submit from inside Editable Handoff Prompt textarea.
-	srv.mu.Lock()
-	srv.handoffBlockCh = nil
-	srv.handoffStartedCh = nil
-	prevCalls := len(srv.handoffCalls)
-	srv.mu.Unlock()
-
-	tt.Type(" sh")
-	if !app.IsHandoffModalOpen() {
-		t.Fatal("expected Handoff modal open for <Ctrl-Enter> test")
-	}
-	clickByRole(t, tt, ui.RoleTextField, "Editable Handoff Prompt")
-	tt.Key(ui.Cmd, ui.KeyEnd)
-	tt.Key(0, ui.KeyEnter)
-	tt.Type("Submitted via Ctrl-Enter")
-	tt.Key(ui.Ctrl, ui.KeyEnter)
-
-	waitForCondition(t, tt, 3*time.Second, func() bool {
-		srv.mu.Lock()
-		n := len(srv.handoffCalls)
-		srv.mu.Unlock()
-		return n > prevCalls && !app.IsHandoffModalOpen()
-	}, "<Ctrl-Enter> quick-submit inside handoff prompt textarea")
-
-	// Also verify direct click on Create Handoff Thread works cleanly at 920x580.
-	srv.mu.Lock()
-	prevCalls = len(srv.handoffCalls)
-	srv.mu.Unlock()
-	tt.Type(" sh")
-	tt.Type("Direct Click Handoff")
-	if err := tt.Click("Create Handoff Thread"); err != nil {
-		t.Fatalf("direct click Create Handoff Thread at 920x580: %v", err)
-	}
-	waitForCondition(t, tt, 3*time.Second, func() bool {
-		srv.mu.Lock()
-		n := len(srv.handoffCalls)
-		srv.mu.Unlock()
-		return n > prevCalls && !app.IsHandoffModalOpen() && tt.HasText("Direct Click Handoff")
-	}, "direct click Create Handoff Thread at 920x580")
-}
-
-// -----------------------------------------------------------------------------
 // P1-1 & P1-3: Zero horizontal clipping across all 3 panes at 920x580 + enterHint
 // -----------------------------------------------------------------------------
 func TestMinWindow920x580ZeroHorizontalClippingAcrossShell(t *testing.T) {
@@ -699,7 +436,7 @@ func TestMinWindow920x580ZeroHorizontalClippingAcrossShell(t *testing.T) {
 			ID: "sess-clip-steer", ProjectID: "proj-clip", HostID: srv.hostID, WorktreeID: "wt-clip",
 			Title: longTitle, Harness: protocol.HarnessCodex, Status: protocol.SessionRunning,
 			Additions: 42, Deletions: 9,
-			Capabilities: protocol.Capabilities{CanSteer: true, CanFork: true, SupportsModelSwitch: true, SupportsCancel: true},
+			Capabilities: protocol.Capabilities{CanSteer: true, SupportsModelSwitch: true, SupportsCancel: true},
 			SourceContext: &protocol.SessionSourceContext{
 				RepoRoot: "/ws/clip", WorktreePath: "/ws/clip", Branch: "feat/clip-bounds",
 			},
@@ -708,7 +445,7 @@ func TestMinWindow920x580ZeroHorizontalClippingAcrossShell(t *testing.T) {
 		{
 			ID: "sess-clip-nosteer", ProjectID: "proj-clip", HostID: srv.hostID, WorktreeID: "wt-clip",
 			Title: "Running No-Steer Compact Check", Harness: protocol.HarnessCodex, Status: protocol.SessionRunning,
-			Capabilities: protocol.Capabilities{CanSteer: false, CanFork: true, SupportsModelSwitch: true, SupportsCancel: true},
+			Capabilities: protocol.Capabilities{CanSteer: false, SupportsModelSwitch: true, SupportsCancel: true},
 			SourceContext: &protocol.SessionSourceContext{
 				RepoRoot: "/ws/clip", WorktreePath: "/ws/clip", Branch: "feat/clip-bounds",
 			},
@@ -970,7 +707,7 @@ func TestEditablePlanCancelDeleteUnsentBadgeInFlightLockAndTrayShortcut(t *testi
 		{
 			ID: "sess-plan", ProjectID: "proj-p", HostID: srv.hostID, WorktreeID: "wt-p",
 			Title: "Editable Plan Verification", Harness: protocol.HarnessCodex, Status: protocol.SessionIdle,
-			Capabilities: protocol.Capabilities{CanSteer: true, CanFork: true, SupportsCancel: true},
+			Capabilities: protocol.Capabilities{CanSteer: true, SupportsCancel: true},
 			CreatedAt:    now, UpdatedAt: now,
 		},
 	}
@@ -1167,10 +904,10 @@ func TestEditablePlanCancelDeleteUnsentBadgeInFlightLockAndTrayShortcut(t *testi
 }
 
 // -----------------------------------------------------------------------------
-// Non-Visual Bug #2: Live-pool handoff delayed snapshot preserves active thread
+// Non-Visual Bug #2: Live-pool new thread delayed snapshot preserves active thread
 // without resetting to index 0, then auto-switches once target thread arrives
 // -----------------------------------------------------------------------------
-func TestLivePoolHandoffDelayedSnapshotPreservesTargetThread(t *testing.T) {
+func TestLivePoolNewThreadDelayedSnapshotPreservesTargetThread(t *testing.T) {
 	now := time.Now().UTC()
 	srv := newReviewMockServer()
 	srv.projects = []protocol.Project{
@@ -1183,18 +920,18 @@ func TestLivePoolHandoffDelayedSnapshotPreservesTargetThread(t *testing.T) {
 		{
 			ID: "sess-0", ProjectID: "proj-del", HostID: srv.hostID, WorktreeID: "wt-del",
 			Title: "Index Zero Session", Harness: protocol.HarnessCodex, Status: protocol.SessionIdle,
-			Capabilities: protocol.Capabilities{CanSteer: true, CanFork: true, SupportsCancel: true},
+			Capabilities: protocol.Capabilities{CanSteer: true, SupportsCancel: true},
 			CreatedAt:    now, UpdatedAt: now,
 		},
 		{
 			ID: "sess-1", ProjectID: "proj-del", HostID: srv.hostID, WorktreeID: "wt-del",
 			Title: "Index One Source Session", Harness: protocol.HarnessCodex, Status: protocol.SessionIdle,
-			Capabilities: protocol.Capabilities{CanSteer: true, CanFork: true, SupportsCancel: true},
+			Capabilities: protocol.Capabilities{CanSteer: true, SupportsCancel: true},
 			CreatedAt:    now.Add(-1 * time.Minute), UpdatedAt: now,
 		},
 	}
-	srv.handoffDelayAdd = true
-	srv.handoffCustomChildID = "sess-handoff-new"
+	srv.createDelayAdd = true
+	srv.createCustomID = "sess-created-delayed"
 
 	pool := connectReviewPool(t, srv)
 	app := gui.New(gui.Options{
@@ -1217,43 +954,32 @@ func TestLivePoolHandoffDelayedSnapshotPreservesTargetThread(t *testing.T) {
 		t.Fatalf("expected ActiveTarget='sess-1', got %q", app.Vim().ActiveTarget())
 	}
 
-	// Open Handoff modal and submit; mock server returns sess-handoff-new BEFORE adding it to srv.sessions.
-	tt.Type(" sh")
-	if !app.IsHandoffModalOpen() {
-		t.Fatal("expected Handoff modal open")
-	}
-	tt.Type("Delayed Handoff Child")
-	if err := tt.Click("Create Handoff Thread"); err != nil {
-		t.Fatalf("click Create Handoff Thread: %v", err)
+	// Create a new thread; mock server returns sess-created-delayed BEFORE adding it to srv.sessions.
+	if err := app.Vim().Registry().Execute(vim.ActionNewThread, nil); err != nil {
+		t.Fatalf("execute ActionNewThread: %v", err)
 	}
 
-	// Wait until pool.HandoffSession completes RPC (without rendering a frame yet).
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		if _, ok := pool.Snapshot().Sessions["sess-handoff-new"]; ok {
+		if _, ok := pool.Snapshot().Sessions["sess-created-delayed"]; ok {
 			break
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	if _, ok := pool.Snapshot().Sessions["sess-handoff-new"]; !ok {
-		t.Fatal("timed out waiting for session.handoff RPC response")
+	if _, ok := pool.Snapshot().Sessions["sess-created-delayed"]; !ok {
+		t.Fatal("timed out waiting for session.create RPC response")
 	}
 
-	// Simulate delayed snapshot visibility where pool.Snapshot() does not contain sess-handoff-new yet
-	// when drainPendingAsyncState + intermediate syncFromPool ticks run.
-	if err := pool.ArchiveSession(context.Background(), srv.hostID, "sess-handoff-new", true); err != nil {
+	// Simulate delayed snapshot visibility where pool.Snapshot() does not contain sess-created-delayed yet.
+	if err := pool.ArchiveSession(context.Background(), srv.hostID, "sess-created-delayed", true); err != nil {
 		t.Fatalf("simulate delayed snapshot absence: %v", err)
 	}
-	if _, stillThere := pool.Snapshot().Sessions["sess-handoff-new"]; stillThere {
-		t.Fatal("expected sess-handoff-new absent from snapshot during delayed window")
+	if _, stillThere := pool.Snapshot().Sessions["sess-created-delayed"]; stillThere {
+		t.Fatal("expected sess-created-delayed absent from snapshot during delayed window")
 	}
 
-	// Drain pending handoff result (modal closes, awaitingHandoffThreadID="sess-handoff-new" latched).
-	waitForCondition(t, tt, 3*time.Second, func() bool {
-		return !app.IsHandoffModalOpen()
-	}, "handoff modal closed after RPC")
-
 	// Intermediate syncFromPool ticks must NOT reset active selection to index 0 (sess-0)!
+	tt.Frame()
 	if app.Vim().ActiveTarget() != "sess-1" {
 		t.Fatalf("intermediate sync reset active selection to %q (wanted 'sess-1', never 'sess-0')", app.Vim().ActiveTarget())
 	}
@@ -1262,7 +988,6 @@ func TestLivePoolHandoffDelayedSnapshotPreservesTargetThread(t *testing.T) {
 	if app.Vim().ActiveTarget() != "sess-1" {
 		t.Fatalf("second intermediate syncFromPool reset active selection to %q, want 'sess-1'", app.Vim().ActiveTarget())
 	}
-	// Even an unrelated event on sess-0 must keep active selection on sess-1 while awaiting sess-handoff-new.
 	srv.pushEvent("sess-0", "t-bg", protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
 		MessageID: "m-bg", Role: protocol.RoleAssistant, Content: "Background update on index 0",
 	})
@@ -1270,33 +995,32 @@ func TestLivePoolHandoffDelayedSnapshotPreservesTargetThread(t *testing.T) {
 	app.SyncFromPool()
 	tt.Frame()
 	if app.Vim().ActiveTarget() != "sess-1" {
-		t.Fatalf("unrelated event on sess-0 caused reset to %q while awaiting handoff target", app.Vim().ActiveTarget())
+		t.Fatalf("unrelated event on sess-0 caused reset to %q while awaiting new thread target", app.Vim().ActiveTarget())
 	}
 
-	// Now publish sess-handoff-new into srv.sessions and notify/sync pool -> app auto-switches to sess-handoff-new!
-	childSess := protocol.Session{
-		ID:              "sess-handoff-new",
-		ProjectID:       "proj-del",
-		HostID:          srv.hostID,
-		WorktreeID:      "wt-del",
-		ParentSessionID: "sess-1",
-		Title:           "Delayed Handoff Child",
-		Harness:         protocol.HarnessCodex,
-		Status:          protocol.SessionIdle,
-		Capabilities:    protocol.Capabilities{CanSteer: true, CanFork: true, SupportsCancel: true},
-		CreatedAt:       time.Now().UTC(),
-		UpdatedAt:       time.Now().UTC(),
+	// Now publish sess-created-delayed into srv.sessions and sync pool -> app auto-switches to it!
+	newSess := protocol.Session{
+		ID:           "sess-created-delayed",
+		ProjectID:    "proj-del",
+		HostID:       srv.hostID,
+		WorktreeID:   "wt-del",
+		Title:        "Delayed Created Thread",
+		Harness:      protocol.HarnessCodex,
+		Status:       protocol.SessionIdle,
+		Capabilities: protocol.Capabilities{CanSteer: true, SupportsCancel: true},
+		CreatedAt:    time.Now().UTC(),
+		UpdatedAt:    time.Now().UTC(),
 	}
 	srv.mu.Lock()
-	srv.sessions = append(srv.sessions, childSess)
+	srv.sessions = append(srv.sessions, newSess)
 	srv.mu.Unlock()
 	if _, err := pool.ListSessions(context.Background(), srv.hostID, "proj-del", false); err != nil {
-		t.Fatalf("pool.ListSessions with newly published handoff child: %v", err)
+		t.Fatalf("pool.ListSessions with newly published thread: %v", err)
 	}
 
 	waitForCondition(t, tt, 3*time.Second, func() bool {
-		return app.Vim().ActiveTarget() == "sess-handoff-new" && tt.HasText("Delayed Handoff Child")
-	}, "auto-switch to sess-handoff-new once published in snapshot")
+		return app.Vim().ActiveTarget() == "sess-created-delayed" && tt.HasText("Delayed Created Thread")
+	}, "auto-switch to sess-created-delayed once published in snapshot")
 }
 
 // -----------------------------------------------------------------------------
@@ -1477,7 +1201,7 @@ func TestZhCNUnifiedSteerTerminologyAndZeroTelemetry(t *testing.T) {
 		{
 			ID: "sess-zh-steer", ProjectID: "proj-zh", HostID: srv.hostID, WorktreeID: "wt-zh",
 			Title: "中文运行引导验证", Harness: protocol.HarnessCodex, Status: protocol.SessionRunning,
-			Capabilities: protocol.Capabilities{CanSteer: true, CanFork: true, SupportsCancel: true},
+			Capabilities: protocol.Capabilities{CanSteer: true, SupportsCancel: true},
 			CreatedAt:    now, UpdatedAt: now,
 		},
 		{
@@ -1567,13 +1291,13 @@ func TestPlanSaveAcrossSessionSwitchPreservesInFlightLockAndOtherSessionDraft(t 
 		{
 			ID: "sess-plan-a", ProjectID: "proj-plan-race", HostID: srv.hostID, WorktreeID: "wt-race",
 			Title: "Plan Session Alpha", Harness: protocol.HarnessCodex, Status: protocol.SessionIdle,
-			Capabilities: protocol.Capabilities{CanSteer: true, CanFork: true, SupportsCancel: true},
+			Capabilities: protocol.Capabilities{CanSteer: true, SupportsCancel: true},
 			CreatedAt:    now, UpdatedAt: now,
 		},
 		{
 			ID: "sess-plan-b", ProjectID: "proj-plan-race", HostID: srv.hostID, WorktreeID: "wt-race",
 			Title: "Plan Session Beta", Harness: protocol.HarnessCodex, Status: protocol.SessionIdle,
-			Capabilities: protocol.Capabilities{CanSteer: true, CanFork: true, SupportsCancel: true},
+			Capabilities: protocol.Capabilities{CanSteer: true, SupportsCancel: true},
 			CreatedAt:    now.Add(-1 * time.Minute), UpdatedAt: now,
 		},
 	}

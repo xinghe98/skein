@@ -53,7 +53,7 @@ class GomobileStubBridgeTest {
         }
 
     @Test
-    fun `gomobile bridge client forwards all 20 project worktree session handoff and memory methods`() =
+    fun `gomobile bridge client forwards project worktree session handoff and memory methods`() =
         runTest(UnconfinedTestDispatcher()) {
             val dispatcher = UnconfinedTestDispatcher(testScheduler)
             val client = GomobileBridgeClient(ioDispatcher = dispatcher)
@@ -105,19 +105,6 @@ class GomobileStubBridgeTest {
             assertEquals("agy", parent.harness)
             assertTrue(parent.worktreeId.isNotBlank())
 
-            val child = client.forkSession(
-                hostId = host.id,
-                sessionId = parent.id,
-                title = "Codex Fork",
-                targetHarness = "codex",
-                targetModel = "gpt-5-codex",
-                createWorktree = true,
-            ).getOrThrow()
-            assertEquals(parent.id, child.parentSessionId)
-            assertEquals("codex", child.harness)
-            assertEquals("gpt-5-codex", child.model)
-            assertTrue(child.worktreeId.isNotBlank() && child.worktreeId != parent.worktreeId)
-
             val switched = client.setSessionHarness(host.id, parent.id, "opencode", "claude-sonnet-4").getOrThrow()
             assertEquals("opencode", switched.harness)
             assertEquals("claude-sonnet-4", switched.model)
@@ -135,15 +122,6 @@ class GomobileStubBridgeTest {
             assertEquals(parent.id, preview.sourceSessionId)
             assertEquals("codex", preview.targetHarness)
 
-            val mergeBack = client.mergeBackSession(host.id, child.id, "Findings verified", startTurn = true).getOrThrow()
-            assertEquals(parent.id, mergeBack.parentSessionId)
-            assertEquals(child.id, mergeBack.childSessionId)
-            assertTrue(mergeBack.turnId.isNotBlank())
-            assertFalse(mergeBack.queuedForNextTurn)
-
-            val childrenBeforeArchive = client.listChildSessions(host.id, parent.id, includeArchived = false).getOrThrow()
-            assertEquals(listOf(child.id), childrenBeforeArchive.map { it.id })
-
             val renamed = client.renameSession(host.id, parent.id, "Renamed Root").getOrThrow()
             assertEquals("Renamed Root", renamed.title)
 
@@ -152,9 +130,7 @@ class GomobileStubBridgeTest {
             assertEquals("o4-mini", client.state.value.snapshot.sessions[parent.id]?.model)
             assertEquals("full_auto", client.state.value.snapshot.sessions[parent.id]?.accessMode)
 
-            client.archiveSession(host.id, child.id, archived = true).getOrThrow()
-            assertTrue(client.listChildSessions(host.id, parent.id, includeArchived = false).getOrThrow().isEmpty())
-            assertEquals(1, client.listChildSessions(host.id, parent.id, includeArchived = true).getOrThrow().size)
+            client.archiveSession(host.id, parent.id, archived = true).getOrThrow()
 
             client.submitAnnotationsJSON(
                 host.id,
@@ -178,26 +154,14 @@ class GomobileStubBridgeTest {
         }
 
     @Test
-    fun `demo preview bridge client supports session lineage handoff and memory operations`() =
+    fun `demo preview bridge client supports session handoff and memory operations`() =
         runTest(UnconfinedTestDispatcher()) {
             val demo = DemoPreviewBridgeClient()
-            val child = demo.forkSession(
-                hostId = "host-devbox",
-                sessionId = "sess-ssh-pinning",
-                title = "Forked Pinning",
-                targetHarness = "codex",
-                targetModel = "gpt-5-codex",
-                createWorktree = true,
-            ).getOrThrow()
-            assertEquals("sess-ssh-pinning", child.parentSessionId)
-            assertEquals("codex", child.harness)
+            val switched = demo.setSessionHarness("host-devbox", "sess-ssh-pinning", "codex", "gpt-5-codex").getOrThrow()
+            assertEquals("codex", switched.harness)
 
-            val preview = demo.previewSessionHandoff("host-devbox", child.id, "agy").getOrThrow()
+            val preview = demo.previewSessionHandoff("host-devbox", "sess-ssh-pinning", "agy").getOrThrow()
             assertEquals("agy", preview.targetHarness)
-
-            val mb = demo.mergeBackSession("host-devbox", child.id, "Looks good", startTurn = false).getOrThrow()
-            assertEquals("sess-ssh-pinning", mb.parentSessionId)
-            assertTrue(mb.queuedForNextTurn)
 
             demo.upsertMemoryJSON(
                 "host-devbox",

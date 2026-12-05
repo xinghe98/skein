@@ -60,7 +60,6 @@ func (d *mockDriver) Probe(context.Context) (protocol.HarnessInfo, error) {
 		Version:     "mock-1.0.0",
 		Capabilities: protocol.Capabilities{
 			CanSteer:            true,
-			CanFork:             true,
 			CanResume:           true,
 			SupportsThinking:    true,
 			SupportsApprovals:   true,
@@ -70,15 +69,9 @@ func (d *mockDriver) Probe(context.Context) (protocol.HarnessInfo, error) {
 	}, nil
 }
 
-var (
-	_ adapter.Driver             = (*mockDriver)(nil)
-	_ adapter.SessionForkStarter = (*mockDriver)(nil)
-)
+var _ adapter.Driver = (*mockDriver)(nil)
 
 func (d *mockDriver) StartSession(_ context.Context, cfg adapter.SessionConfig) (adapter.SessionHandle, error) {
-	if err := cfg.ValidateTokens(); err != nil {
-		return nil, err
-	}
 	sessCtx, cancel := context.WithCancel(context.Background())
 	h := &mockSessionHandle{
 		kind:           d.kind,
@@ -87,27 +80,6 @@ func (d *mockDriver) StartSession(_ context.Context, cfg adapter.SessionConfig) 
 		resumeToken:    "rtok_" + cfg.SessionID,
 		model:          cfg.Model,
 		effort:         cfg.ReasoningEffort,
-		accessMode:     cfg.AccessMode,
-		sessCtx:        sessCtx,
-		cancel:         cancel,
-	}
-	d.mu.Lock()
-	d.handles = append(d.handles, h)
-	d.mu.Unlock()
-	return h, nil
-}
-
-func (d *mockDriver) StartForkedSession(_ context.Context, cfg adapter.SessionConfig) (adapter.SessionHandle, error) {
-	if err := cfg.ValidateForkConfig(); err != nil {
-		return nil, err
-	}
-	sessCtx, cancel := context.WithCancel(context.Background())
-	h := &mockSessionHandle{
-		kind:           d.kind,
-		cfg:            cfg,
-		requireApprove: d.requireApprove,
-		resumeToken:    "rtok_fork_" + cfg.SessionID + "_from_" + strings.TrimSpace(cfg.ForkSourceToken),
-		model:          cfg.Model,
 		accessMode:     cfg.AccessMode,
 		sessCtx:        sessCtx,
 		cancel:         cancel,
@@ -152,7 +124,6 @@ func (h *mockSessionHandle) Kind() protocol.HarnessKind { return h.kind }
 func (h *mockSessionHandle) Capabilities() protocol.Capabilities {
 	return protocol.Capabilities{
 		CanSteer:            true,
-		CanFork:             true,
 		CanResume:           true,
 		SupportsThinking:    true,
 		SupportsApprovals:   true,
@@ -273,8 +244,9 @@ type testRPCClient struct {
 	pendMu  sync.Mutex
 	pending map[string]chan rpcWireFrame
 
-	eventsCh  chan protocol.EventEnvelope
-	ptyExitCh chan daemon.PTYExitPayload
+	eventsCh    chan protocol.EventEnvelope
+	ptyExitCh   chan daemon.PTYExitPayload
+	harnessesCh chan []protocol.HarnessInfo
 
 	doneCh    chan struct{}
 	closeOnce sync.Once
@@ -282,11 +254,12 @@ type testRPCClient struct {
 
 func newTestRPCClient(stream transport.Stream) *testRPCClient {
 	c := &testRPCClient{
-		stream:    stream,
-		pending:   make(map[string]chan rpcWireFrame),
-		eventsCh:  make(chan protocol.EventEnvelope, 256),
-		ptyExitCh: make(chan daemon.PTYExitPayload, 16),
-		doneCh:    make(chan struct{}),
+		stream:      stream,
+		pending:     make(map[string]chan rpcWireFrame),
+		eventsCh:    make(chan protocol.EventEnvelope, 256),
+		ptyExitCh:   make(chan daemon.PTYExitPayload, 16),
+		harnessesCh: make(chan []protocol.HarnessInfo, 32),
+		doneCh:      make(chan struct{}),
 	}
 	go c.readLoop()
 	return c
@@ -327,6 +300,14 @@ func (c *testRPCClient) readLoop() {
 				if json.Unmarshal(frame.Params, &exit) == nil {
 					select {
 					case c.ptyExitCh <- exit:
+					default:
+					}
+				}
+			case protocol.NotifyHarnessesUpdated:
+				var payload protocol.HarnessesUpdatedPayload
+				if json.Unmarshal(frame.Params, &payload) == nil {
+					select {
+					case c.harnessesCh <- payload.Harnesses:
 					default:
 					}
 				}
@@ -408,6 +389,23 @@ func (c *testRPCClient) WaitForEvent(t *testing.T, timeout time.Duration, pred f
 		case <-timer.C:
 			t.Fatalf("timed out waiting for expected event")
 			return protocol.EventEnvelope{}
+		}
+	}
+}
+
+func (c *testRPCClient) WaitForHarnessesUpdated(t *testing.T, timeout time.Duration, pred func([]protocol.HarnessInfo) bool) []protocol.HarnessInfo {
+	t.Helper()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	for {
+		select {
+		case list := <-c.harnessesCh:
+			if pred(list) {
+				return list
+			}
+		case <-timer.C:
+			t.Fatalf("timed out waiting for expected harnesses.updated notification")
+			return nil
 		}
 	}
 }
@@ -513,6 +511,26 @@ func assertRPCErrorCode(t *testing.T, err error, want protocol.ErrorCode) *proto
 		t.Fatalf("ErrorCode = %q, want %q (msg=%q args=%+v)", rpcErr.ErrorCode, want, rpcErr.Message, rpcErr.Args)
 	}
 	return rpcErr
+}
+
+func assertRPCError(t *testing.T, err error, wantCode int, wantErrCode protocol.ErrorCode) *protocol.RPCError {
+	t.Helper()
+	rpcErr := assertRPCErrorCode(t, err, wantErrCode)
+	if rpcErr.Code != wantCode {
+		t.Fatalf("Code = %d, want %d (error_code=%q msg=%q args=%+v)",
+			rpcErr.Code, wantCode, rpcErr.ErrorCode, rpcErr.Message, rpcErr.Args)
+	}
+	return rpcErr
+}
+
+func openTestStore(t *testing.T) *store.Store {
+	t.Helper()
+	st, err := store.Open(context.Background(), ":memory:")
+	if err != nil {
+		t.Fatalf("store.Open(:memory:): %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	return st
 }
 
 // -----------------------------------------------------------------------------
@@ -851,7 +869,7 @@ func TestDaemonSessionCRUDAndTurnApprovalReplay(t *testing.T) {
 	}, &sess); err != nil {
 		t.Fatalf("session.create: %v", err)
 	}
-	if sess.ID == "" || !sess.Capabilities.CanFork {
+	if sess.ID == "" || !sess.Capabilities.CanResume {
 		t.Fatalf("unexpected session.create result: %+v", sess)
 	}
 
@@ -987,33 +1005,23 @@ func TestDaemonSessionCRUDAndTurnApprovalReplay(t *testing.T) {
 		t.Fatalf("EventTurnCompleted turn_id=%q, want %q", completedEnv.TurnID, turnRes.TurnID)
 	}
 
-	// 5. session.fork & session.archive
-	var forked protocol.Session
-	if err := cli.Call(ctx, protocol.MethodSessionFork, daemon.SessionForkParams{
-		SessionID: sess.ID,
-		Title:     "forked-thread",
-	}, &forked); err != nil {
-		t.Fatalf("session.fork: %v", err)
+	// 5. Second session.create & session.archive filtering.
+	var secondSess protocol.Session
+	if err := cli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID:  openRes.ID,
+		Title:      "archived-thread",
+		Harness:    protocol.HarnessCodex,
+		Model:      "gpt-5-codex",
+		AccessMode: protocol.AccessAsk,
+	}, &secondSess); err != nil {
+		t.Fatalf("session.create(second): %v", err)
 	}
-	if forked.ParentSessionID != sess.ID || forked.Title != "forked-thread" {
-		t.Fatalf("unexpected session.fork result: %+v", forked)
-	}
-	handles := drv.Handles()
-	if len(handles) != 2 {
-		t.Fatalf("expected 2 handles after session.fork, got %d", len(handles))
-	}
-	parentHandle, forkHandle := handles[0], handles[1]
-	if forkHandle.cfg.SessionID != forked.ID ||
-		forkHandle.cfg.ForkSourceToken != parentHandle.ResumeToken() ||
-		forkHandle.cfg.ResumeToken != "" ||
-		forkHandle.ResumeToken() == "" ||
-		forkHandle.ResumeToken() == parentHandle.ResumeToken() {
-		t.Fatalf("unexpected native fork wiring: parentTok=%q forkCfg=%+v forkTok=%q",
-			parentHandle.ResumeToken(), forkHandle.cfg, forkHandle.ResumeToken())
+	if secondSess.ID == "" || secondSess.ID == sess.ID || secondSess.Title != "archived-thread" {
+		t.Fatalf("unexpected second session.create result: %+v", secondSess)
 	}
 
 	if err := cli.Call(ctx, protocol.MethodSessionArchive, daemon.SessionArchiveParams{
-		SessionID: forked.ID,
+		SessionID: secondSess.ID,
 	}, nil); err != nil {
 		t.Fatalf("session.archive: %v", err)
 	}
@@ -1491,7 +1499,6 @@ func (d *faultDriver) Probe(context.Context) (protocol.HarnessInfo, error) {
 		Available:   true,
 		Capabilities: protocol.Capabilities{
 			CanSteer:            true,
-			CanFork:             true,
 			CanResume:           true,
 			SupportsThinking:    true,
 			SupportsApprovals:   true,
@@ -1593,7 +1600,6 @@ func (h *faultSessionHandle) Kind() protocol.HarnessKind { return h.kind }
 func (h *faultSessionHandle) Capabilities() protocol.Capabilities {
 	return protocol.Capabilities{
 		CanSteer:            true,
-		CanFork:             true,
 		CanResume:           true,
 		SupportsThinking:    true,
 		SupportsApprovals:   true,
@@ -2541,7 +2547,6 @@ func (d *controlledDriver) Probe(context.Context) (protocol.HarnessInfo, error) 
 		Available:   true,
 		Capabilities: protocol.Capabilities{
 			CanSteer:            d.canSteer,
-			CanFork:             true,
 			CanResume:           true,
 			SupportsApprovals:   true,
 			SupportsModelSwitch: true,
@@ -2603,7 +2608,6 @@ func (h *controlledHandle) Kind() protocol.HarnessKind { return h.kind }
 func (h *controlledHandle) Capabilities() protocol.Capabilities {
 	return protocol.Capabilities{
 		CanSteer:            h.canSteer,
-		CanFork:             true,
 		CanResume:           true,
 		SupportsApprovals:   true,
 		SupportsModelSwitch: true,
@@ -3165,7 +3169,7 @@ func TestDaemonTurnQueueAutoDrainAndDequeue(t *testing.T) {
 	}
 }
 
-func TestDaemonHandoffSessionAndUpdatePlan(t *testing.T) {
+func TestDaemonUpdatePlan(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
@@ -3183,69 +3187,30 @@ func TestDaemonHandoffSessionAndUpdatePlan(t *testing.T) {
 		t.Fatalf("project.open: %v", err)
 	}
 
-	// 1. Create parent session and run goal-directed handoff with edited summary prompt.
-	var parent protocol.Session
+	// 1. Create idle session for plan.update tests.
+	var sess protocol.Session
 	if err := cli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
 		ProjectID:  openRes.ID,
-		Title:      "Parent Investigation",
+		Title:      "Implement SQLite v2 migration",
 		Harness:    protocol.HarnessCodex,
 		Model:      "gpt-5-codex",
 		AccessMode: protocol.AccessAutoEdit,
-	}, &parent); err != nil {
-		t.Fatalf("session.create parent: %v", err)
+	}, &sess); err != nil {
+		t.Fatalf("session.create: %v", err)
 	}
-
-	var handoffRes protocol.SessionHandoffResult
-	if err := cli.Call(ctx, protocol.MethodSessionHandoff, protocol.SessionHandoffParams{
-		SessionID:     parent.ID,
-		Goal:          "Implement SQLite v2 migration",
-		SummaryPrompt: "Carry forward only schema v2 decisions and write tests.",
-	}, &handoffRes); err != nil {
-		t.Fatalf("session.handoff: %v", err)
-	}
-	child := handoffRes.Session
-	if child.ID == "" || child.ParentSessionID != parent.ID ||
-		child.Title != "Implement SQLite v2 migration" ||
-		child.ProjectID != parent.ProjectID ||
-		child.WorktreeID != parent.WorktreeID ||
-		child.Model != parent.Model ||
-		child.AccessMode != parent.AccessMode ||
-		child.SourceContext == nil ||
-		handoffRes.TurnID == "" {
-		t.Fatalf("unexpected handoff result: %+v", handoffRes)
-	}
-
-	childHandle := drvSteer.HandleForSession(child.ID)
-	if childHandle == nil {
-		t.Fatal("expected child handle for handoff session")
-	}
-	select {
-	case p := <-childHandle.turnStartedCh:
-		if p != "Carry forward only schema v2 decisions and write tests." {
-			t.Fatalf("unexpected handoff summary prompt executed: %q", p)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("timed out waiting for handoff initial turn")
-	}
-
-	// Wait for child's initial turn to complete so we can test idle plan.update.
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		_, active, _ := srv.Orchestrator().SessionStateForTest(child.ID)
-		if !active {
-			break
-		}
-		time.Sleep(15 * time.Millisecond)
+	sessHandle := drvSteer.HandleForSession(sess.ID)
+	if sessHandle == nil {
+		t.Fatal("expected handle for plan session")
 	}
 
 	// 2. UpdatePlan with SendToAgent=false persists EventPlanUpdated without starting a turn.
 	if err := cli.Call(ctx, protocol.MethodEventsSubscribe, protocol.SubscribeEventsParams{
-		SessionIDs: []string{child.ID},
+		SessionIDs: []string{sess.ID},
 	}, nil); err != nil {
 		t.Fatalf("events.subscribe: %v", err)
 	}
 	if err := cli.Call(ctx, protocol.MethodPlanUpdate, protocol.UpdatePlanParams{
-		SessionID: child.ID,
+		SessionID: sess.ID,
 		Steps: []protocol.PlanStep{
 			{Title: "Add schema migration", Status: "done"},
 			{Title: "Write unit tests", Status: "in_progress"},
@@ -3255,7 +3220,7 @@ func TestDaemonHandoffSessionAndUpdatePlan(t *testing.T) {
 		t.Fatalf("plan.update (no send): %v", err)
 	}
 	planEv := cli.WaitForEvent(t, 3*time.Second, func(env protocol.EventEnvelope) bool {
-		return env.Type == protocol.EventPlanUpdated && env.SessionID == child.ID
+		return env.Type == protocol.EventPlanUpdated && env.SessionID == sess.ID
 	})
 	var planPayload protocol.PlanUpdatedPayload
 	if err := json.Unmarshal(planEv.Payload, &planPayload); err != nil {
@@ -3267,7 +3232,7 @@ func TestDaemonHandoffSessionAndUpdatePlan(t *testing.T) {
 
 	// 3. UpdatePlan with SendToAgent=true on idle session starts a turn with the revised plan.
 	if err := cli.Call(ctx, protocol.MethodPlanUpdate, protocol.UpdatePlanParams{
-		SessionID: child.ID,
+		SessionID: sess.ID,
 		Steps: []protocol.PlanStep{
 			{ID: "s1", Title: "Add schema migration", Status: "done"},
 			{ID: "s2", Title: "Verify race detector", Status: "pending"},
@@ -3278,7 +3243,7 @@ func TestDaemonHandoffSessionAndUpdatePlan(t *testing.T) {
 		t.Fatalf("plan.update (send idle): %v", err)
 	}
 	select {
-	case p := <-childHandle.turnStartedCh:
+	case p := <-sessHandle.turnStartedCh:
 		if !strings.Contains(p, "Verify race detector") || !strings.Contains(p, "Prioritize race safety") {
 			t.Fatalf("unexpected plan revision prompt: %q", p)
 		}
@@ -3516,5 +3481,1432 @@ func TestWorktreeBranchesAndReasoningEffortLifecycle(t *testing.T) {
 	persisted, err := srv.Store().GetSession(ctx, sess.ID)
 	if err != nil || persisted.Model != "gpt-5.3-codex" || persisted.ReasoningEffort != "max" {
 		t.Fatalf("persisted session mismatch: %+v err=%v", persisted, err)
+	}
+}
+
+// -----------------------------------------------------------------------------
+// Dynamic ModelCatalogManager, harness.refresh_models, & Live Observer Tests
+// -----------------------------------------------------------------------------
+
+type discoverableTestDriver struct {
+	kind        protocol.HarnessKind
+	displayName string
+	timeout     time.Duration
+
+	available     atomic.Bool
+	probeCalls    atomic.Int32
+	discoverCalls atomic.Int32
+
+	mu                   sync.Mutex
+	fp                   string
+	fpFn                 func(context.Context) (string, error)
+	discoverFn           func(context.Context) (adapter.ModelDiscoveryResult, error)
+	initialSessionModels []protocol.ModelInfo
+	handles              []*observableTestHandle
+}
+
+func newDiscoverableTestDriver(kind protocol.HarnessKind, fp string) *discoverableTestDriver {
+	d := &discoverableTestDriver{
+		kind:        kind,
+		displayName: "Discoverable " + string(kind),
+		timeout:     5 * time.Second,
+		fp:          fp,
+	}
+	d.available.Store(true)
+	return d
+}
+
+var (
+	_ adapter.Driver          = (*discoverableTestDriver)(nil)
+	_ adapter.ModelDiscoverer = (*discoverableTestDriver)(nil)
+)
+
+func (d *discoverableTestDriver) Kind() protocol.HarnessKind { return d.kind }
+
+func (d *discoverableTestDriver) DiscoveryTimeout() time.Duration {
+	if d.timeout <= 0 {
+		return 5 * time.Second
+	}
+	return d.timeout
+}
+
+func (d *discoverableTestDriver) SetFingerprint(fp string) {
+	d.mu.Lock()
+	d.fp = fp
+	d.mu.Unlock()
+}
+
+func (d *discoverableTestDriver) SetDiscoverFn(fn func(context.Context) (adapter.ModelDiscoveryResult, error)) {
+	d.mu.Lock()
+	d.discoverFn = fn
+	d.mu.Unlock()
+}
+
+func (d *discoverableTestDriver) SetInitialSessionModels(models []protocol.ModelInfo) {
+	d.mu.Lock()
+	d.initialSessionModels = slices.Clone(models)
+	d.mu.Unlock()
+}
+
+func (d *discoverableTestDriver) Handles() []*observableTestHandle {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.handles)
+}
+
+func (d *discoverableTestDriver) Probe(context.Context) (protocol.HarnessInfo, error) {
+	d.probeCalls.Add(1)
+	return protocol.HarnessInfo{
+		Kind:        d.kind,
+		DisplayName: d.displayName,
+		Available:   d.available.Load(),
+		Version:     "dyn-1.0.0",
+		Capabilities: protocol.Capabilities{
+			CanSteer:            true,
+			CanResume:           true,
+			SupportsThinking:    true,
+			SupportsApprovals:   true,
+			SupportsModelSwitch: true,
+			SupportsCancel:      true,
+		},
+	}, nil
+}
+
+func (d *discoverableTestDriver) ContextFingerprint(ctx context.Context) (string, error) {
+	d.mu.Lock()
+	fn := d.fpFn
+	fp := d.fp
+	d.mu.Unlock()
+	if fn != nil {
+		return fn(ctx)
+	}
+	return fp, nil
+}
+
+func (d *discoverableTestDriver) DiscoverModels(ctx context.Context) (adapter.ModelDiscoveryResult, error) {
+	d.discoverCalls.Add(1)
+	d.mu.Lock()
+	fn := d.discoverFn
+	fp := d.fp
+	d.mu.Unlock()
+	if fn != nil {
+		return fn(ctx)
+	}
+	return adapter.ModelDiscoveryResult{
+		ContextHash: fp,
+		FetchedAt:   time.Now().UTC(),
+	}, nil
+}
+
+func (d *discoverableTestDriver) StartSession(_ context.Context, cfg adapter.SessionConfig) (adapter.SessionHandle, error) {
+	d.mu.Lock()
+	initial := slices.Clone(d.initialSessionModels)
+	h := &observableTestHandle{
+		kind:        d.kind,
+		cfg:         cfg,
+		resumeToken: "rtok_" + cfg.SessionID,
+		discovered:  initial,
+	}
+	d.handles = append(d.handles, h)
+	d.mu.Unlock()
+	return h, nil
+}
+
+type observableTestHandle struct {
+	kind        protocol.HarnessKind
+	cfg         adapter.SessionConfig
+	resumeToken string
+
+	mu         sync.Mutex
+	discovered []protocol.ModelInfo
+	onChanged  func([]protocol.ModelInfo)
+	closed     atomic.Bool
+}
+
+var (
+	_ adapter.SessionHandle        = (*observableTestHandle)(nil)
+	_ adapter.ResumeTokenProvider  = (*observableTestHandle)(nil)
+	_ adapter.ModelCatalogObserver = (*observableTestHandle)(nil)
+)
+
+func (h *observableTestHandle) Kind() protocol.HarnessKind { return h.kind }
+
+func (h *observableTestHandle) Capabilities() protocol.Capabilities {
+	return protocol.Capabilities{
+		CanSteer:            true,
+		CanResume:           true,
+		SupportsThinking:    true,
+		SupportsApprovals:   true,
+		SupportsModelSwitch: true,
+		SupportsCancel:      true,
+	}
+}
+
+func (h *observableTestHandle) ResumeToken() string { return h.resumeToken }
+
+func (h *observableTestHandle) DiscoveredModels() []protocol.ModelInfo {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.discovered)
+}
+
+func (h *observableTestHandle) SetOnModelsChanged(fn func([]protocol.ModelInfo)) {
+	h.mu.Lock()
+	h.onChanged = fn
+	h.mu.Unlock()
+}
+
+func (h *observableTestHandle) EmitModelsChanged(models []protocol.ModelInfo) {
+	h.mu.Lock()
+	h.discovered = slices.Clone(models)
+	fn := h.onChanged
+	h.mu.Unlock()
+	if fn != nil {
+		fn(slices.Clone(models))
+	}
+}
+
+func (h *observableTestHandle) StartTurn(ctx context.Context, req adapter.TurnRequest) error {
+	_ = h.cfg.Sink.Emit(ctx, protocol.EventTurnCompleted, req.TurnID, protocol.TurnCompletedPayload{
+		TurnID:     req.TurnID,
+		StopReason: "end_turn",
+	})
+	return nil
+}
+
+func (h *observableTestHandle) SteerTurn(context.Context, adapter.SteerRequest) error { return nil }
+func (h *observableTestHandle) CancelTurn(context.Context, string) error        { return nil }
+func (h *observableTestHandle) SetModel(context.Context, string) error          { return nil }
+func (h *observableTestHandle) SetAccessMode(context.Context, protocol.AccessMode) error {
+	return nil
+}
+func (h *observableTestHandle) Close() error {
+	h.closed.Store(true)
+	return nil
+}
+
+func findHarnessInfo(list []protocol.HarnessInfo, kind protocol.HarnessKind) (protocol.HarnessInfo, bool) {
+	for _, h := range list {
+		if h.Kind == kind {
+			return h, true
+		}
+	}
+	return protocol.HarnessInfo{}, false
+}
+
+func TestModelCatalogManager_FastNonBlockingProbeSingleflightAndAsyncPush(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	homeDir := filepath.Join(t.TempDir(), "skein-home")
+	const fpHash = "a1b2c3d4e5f60001"
+	drv := newDiscoverableTestDriver(protocol.HarnessCodex, fpHash)
+
+	discoverStarted := make(chan struct{}, 2)
+	discoverGate := make(chan struct{})
+	wantModels := []protocol.ModelInfo{
+		{ID: "gpt-5.3-codex", DisplayName: "GPT-5.3 Codex", Default: true, Efforts: []string{"low", "medium", "high"}},
+		{ID: "o4-mini", DisplayName: "o4-mini"},
+	}
+	drv.SetDiscoverFn(func(dctx context.Context) (adapter.ModelDiscoveryResult, error) {
+		select {
+		case discoverStarted <- struct{}{}:
+		default:
+		}
+		select {
+		case <-discoverGate:
+		case <-dctx.Done():
+			return adapter.ModelDiscoveryResult{}, dctx.Err()
+		}
+		return adapter.ModelDiscoveryResult{
+			Models:      wantModels,
+			ContextHash: fpHash,
+			FetchedAt:   time.Now().UTC(),
+		}, nil
+	})
+
+	srv, _ := startTestServer(t, daemon.Config{
+		HomeDir:            homeDir,
+		HostID:             "host-catalog-fast",
+		LoopbackListen:     "127.0.0.1:0",
+		Drivers:            []adapter.Driver{drv},
+		SkipCatalogPrewarm: true,
+	})
+
+	// Two concurrent handshakes MUST return immediately with CatalogStatus="loading"
+	// while coalescing into a single background DiscoverModels call.
+	start := time.Now()
+	var (
+		wg  sync.WaitGroup
+		hs1 protocol.AuthHandshakeResponse
+		hs2 protocol.AuthHandshakeResponse
+		c1  *testRPCClient
+		c2  *testRPCClient
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		c1, hs1 = dialAndHandshake(t, ctx, srv, srv.LocalToken())
+	}()
+	go func() {
+		defer wg.Done()
+		c2, hs2 = dialAndHandshake(t, ctx, srv, srv.LocalToken())
+	}()
+	wg.Wait()
+	elapsed := time.Since(start)
+	if elapsed > 1500*time.Millisecond {
+		t.Fatalf("expected fast non-blocking ProbeAll/handshake, took %s", elapsed)
+	}
+
+	for idx, hs := range []protocol.AuthHandshakeResponse{hs1, hs2} {
+		hi, ok := findHarnessInfo(hs.Harnesses, protocol.HarnessCodex)
+		if !ok {
+			t.Fatalf("client %d missing codex harness in handshake: %+v", idx+1, hs.Harnesses)
+		}
+		if !hi.Available || hi.CatalogStatus != daemon.CatalogStatusLoading || len(hi.Models) != 0 {
+			t.Fatalf("client %d expected available + loading + empty models, got %+v", idx+1, hi)
+		}
+	}
+
+	// Ensure background discovery started and deduplicated to exactly 1 subprocess.
+	select {
+	case <-discoverStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for background DiscoverModels start")
+	}
+	if got := drv.discoverCalls.Load(); got != 1 {
+		t.Fatalf("expected singleflight deduplication (1 DiscoverModels call), got %d", got)
+	}
+
+	// Unblock discovery and confirm BOTH connected clients receive NotifyHarnessesUpdated.
+	close(discoverGate)
+	for idx, cli := range []*testRPCClient{c1, c2} {
+		harnesses := cli.WaitForHarnessesUpdated(t, 3*time.Second, func(list []protocol.HarnessInfo) bool {
+			hi, ok := findHarnessInfo(list, protocol.HarnessCodex)
+			return ok && hi.CatalogStatus == daemon.CatalogStatusReady && len(hi.Models) == 2
+		})
+		hi, _ := findHarnessInfo(harnesses, protocol.HarnessCodex)
+		if hi.Models[0].ID != "gpt-5.3-codex" || len(hi.Models[0].Efforts) != 3 || hi.ModelsFetchedAt == nil {
+			t.Fatalf("client %d unexpected pushed HarnessInfo: %+v", idx+1, hi)
+		}
+	}
+
+	// Verify atomic disk cache written to <homeDir>/model-catalogs/<harness>/<hash>.json.
+	cachePath := filepath.Join(homeDir, "model-catalogs", string(protocol.HarnessCodex), fpHash+".json")
+	fi, err := os.Stat(cachePath)
+	if err != nil {
+		t.Fatalf("expected atomic disk cache file at %q: %v", cachePath, err)
+	}
+	if runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
+		t.Fatalf("expected 0600 disk cache permissions, got %o", fi.Mode().Perm())
+	}
+
+	// Subsequent handshake hits fresh memory cache without spawning another DiscoverModels call.
+	_, hs3 := dialAndHandshake(t, ctx, srv, srv.LocalToken())
+	hi3, ok := findHarnessInfo(hs3.Harnesses, protocol.HarnessCodex)
+	if !ok || hi3.CatalogStatus != daemon.CatalogStatusReady || len(hi3.Models) != 2 {
+		t.Fatalf("expected cached ready catalog on subsequent handshake, got %+v", hi3)
+	}
+	if got := drv.discoverCalls.Load(); got != 1 {
+		t.Fatalf("expected fresh cache hit with 0 extra DiscoverModels calls, got %d", got)
+	}
+}
+
+func dialAndHandshake(t *testing.T, ctx context.Context, srv *daemon.Server, token string) (*testRPCClient, protocol.AuthHandshakeResponse) {
+	t.Helper()
+	cli := dialLocalRPC(t, ctx, srv, token)
+	var hs protocol.AuthHandshakeResponse
+	if err := cli.Call(ctx, protocol.MethodAuthHandshake, protocol.AuthHandshakeRequest{
+		Token:         token,
+		ClientName:    "catalog-test",
+		ClientVersion: "1.0.0",
+		SchemaVersion: protocol.SchemaVersion,
+	}, &hs); err != nil {
+		t.Fatalf("auth.handshake: %v", err)
+	}
+	return cli, hs
+}
+
+func TestModelCatalogManager_DiskHydrationFingerprintInvalidationAndCredentialRaceGuard(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	homeDir := filepath.Join(t.TempDir(), "skein-home")
+	drv := newDiscoverableTestDriver(protocol.HarnessCodex, "hash-v1")
+	drv.SetDiscoverFn(func(context.Context) (adapter.ModelDiscoveryResult, error) {
+		return adapter.ModelDiscoveryResult{
+			Models:      []protocol.ModelInfo{{ID: "model-v1", DisplayName: "Model V1"}},
+			ContextHash: "hash-v1",
+			FetchedAt:   time.Now().UTC(),
+		}, nil
+	})
+
+	// 1. First manager populates disk cache under hash-v1.json.
+	mgr1 := daemon.NewModelCatalogManager(homeDir, nil)
+	defer mgr1.Close()
+	snap1, err := mgr1.Refresh(ctx, protocol.HarnessCodex, drv, true)
+	if err != nil {
+		t.Fatalf("mgr1.Refresh: %v", err)
+	}
+	if snap1.Status != daemon.CatalogStatusReady || len(snap1.Models) != 1 || snap1.Models[0].ID != "model-v1" {
+		t.Fatalf("unexpected mgr1 snapshot: %+v", snap1)
+	}
+	hash1File := filepath.Join(homeDir, "model-catalogs", "codex", "hash-v1.json")
+	if _, err := os.Stat(hash1File); err != nil {
+		t.Fatalf("expected hash-v1.json on disk: %v", err)
+	}
+
+	// 2. Cold-start second manager hydrates synchronously from hash-v1.json with ZERO DiscoverModels calls.
+	drv.discoverCalls.Store(0)
+	mgr2 := daemon.NewModelCatalogManager(homeDir, nil)
+	defer mgr2.Close()
+	snap2 := mgr2.SnapshotAndTriggerAsync(ctx, protocol.HarnessCodex, drv)
+	if snap2.Status != daemon.CatalogStatusReady || len(snap2.Models) != 1 || snap2.Models[0].ID != "model-v1" {
+		t.Fatalf("expected instant disk-cache hydration, got %+v", snap2)
+	}
+	if got := drv.discoverCalls.Load(); got != 0 {
+		t.Fatalf("expected 0 DiscoverModels calls on warm disk hit, got %d", got)
+	}
+
+	// 3. Fingerprint change invalidates old models, writes hash-v2.json, and prunes hash-v1.json.
+	drv.SetFingerprint("hash-v2")
+	drv.SetDiscoverFn(func(context.Context) (adapter.ModelDiscoveryResult, error) {
+		return adapter.ModelDiscoveryResult{
+			Models:      []protocol.ModelInfo{{ID: "model-v2", DisplayName: "Model V2"}},
+			ContextHash: "hash-v2",
+			FetchedAt:   time.Now().UTC(),
+		}, nil
+	})
+	snap3, err := mgr2.Refresh(ctx, protocol.HarnessCodex, drv, false)
+	if err != nil {
+		t.Fatalf("mgr2.Refresh(hash-v2): %v", err)
+	}
+	if snap3.Status != daemon.CatalogStatusReady || len(snap3.Models) != 1 || snap3.Models[0].ID != "model-v2" {
+		t.Fatalf("unexpected hash-v2 snapshot: %+v", snap3)
+	}
+	if _, err := os.Stat(hash1File); !os.IsNotExist(err) {
+		t.Fatalf("expected stale hash-v1.json pruned after hash-v2 commit, stat err=%v", err)
+	}
+	hash2File := filepath.Join(homeDir, "model-catalogs", "codex", "hash-v2.json")
+	if _, err := os.Stat(hash2File); err != nil {
+		t.Fatalf("expected hash-v2.json on disk: %v", err)
+	}
+
+	// 4. Credential-race guard: fingerprint changes mid-flight during DiscoverModels -> discard attempt 1 and retry once!
+	drv.SetFingerprint("hash-race-1")
+	drv.discoverCalls.Store(0)
+	var attempt atomic.Int32
+	drv.SetDiscoverFn(func(context.Context) (adapter.ModelDiscoveryResult, error) {
+		n := attempt.Add(1)
+		if n == 1 {
+			// Simulate user switching credentials/auth file while attempt 1 is in flight!
+			drv.SetFingerprint("hash-race-2")
+			return adapter.ModelDiscoveryResult{
+				Models:      []protocol.ModelInfo{{ID: "stale-midflight-model"}},
+				ContextHash: "hash-race-1",
+				FetchedAt:   time.Now().UTC(),
+			}, nil
+		}
+		return adapter.ModelDiscoveryResult{
+			Models:      []protocol.ModelInfo{{ID: "fresh-post-race-model"}},
+			ContextHash: "hash-race-2",
+			FetchedAt:   time.Now().UTC(),
+		}, nil
+	})
+
+	snapRace, err := mgr2.Refresh(ctx, protocol.HarnessCodex, drv, true)
+	if err != nil {
+		t.Fatalf("mgr2.Refresh(credential-race): %v", err)
+	}
+	if drv.discoverCalls.Load() != 2 {
+		t.Fatalf("expected exactly 2 DiscoverModels calls (discard + retry once), got %d", drv.discoverCalls.Load())
+	}
+	if snapRace.Status != daemon.CatalogStatusReady || len(snapRace.Models) != 1 || snapRace.Models[0].ID != "fresh-post-race-model" {
+		t.Fatalf("expected post-race model committed, got %+v", snapRace)
+	}
+	race2File := filepath.Join(homeDir, "model-catalogs", "codex", "hash-race-2.json")
+	if _, err := os.Stat(race2File); err != nil {
+		t.Fatalf("expected hash-race-2.json written on disk: %v", err)
+	}
+	if _, err := os.Stat(hash2File); !os.IsNotExist(err) {
+		t.Fatalf("expected old hash-v2.json pruned, stat err=%v", err)
+	}
+}
+
+func TestModelCatalogManager_StaleRetentionAuthInvalidationAndCooldowns(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	homeDir := filepath.Join(t.TempDir(), "skein-home")
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	var clockMu sync.Mutex
+	getNow := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		now = now.Add(d)
+		clockMu.Unlock()
+	}
+
+	mgr := daemon.NewModelCatalogManager(homeDir, nil)
+	defer mgr.Close()
+	mgr.SetNowFunc(getNow)
+
+	drv := newDiscoverableTestDriver(protocol.HarnessCodex, "fp-auth-1")
+	drv.SetDiscoverFn(func(context.Context) (adapter.ModelDiscoveryResult, error) {
+		return adapter.ModelDiscoveryResult{
+			Models:      []protocol.ModelInfo{{ID: "gpt-5.3-codex", DisplayName: "GPT-5.3 Codex"}},
+			ContextHash: "fp-auth-1",
+			FetchedAt:   getNow(),
+		}, nil
+	})
+
+	// 1. Seed fresh catalog at t0.
+	snap, err := mgr.Refresh(ctx, protocol.HarnessCodex, drv, true)
+	if err != nil || snap.Status != daemon.CatalogStatusReady || len(snap.Models) != 1 {
+		t.Fatalf("initial Refresh failed: snap=%+v err=%v", snap, err)
+	}
+	cacheFile := filepath.Join(homeDir, "model-catalogs", "codex", "fp-auth-1.json")
+	if _, err := os.Stat(cacheFile); err != nil {
+		t.Fatalf("expected cache file %q: %v", cacheFile, err)
+	}
+
+	// 2. Advance past 60s TTL and fail with transient timeout -> preserve stale models + disk cache!
+	advance(65 * time.Second)
+	drv.SetDiscoverFn(func(context.Context) (adapter.ModelDiscoveryResult, error) {
+		return adapter.ModelDiscoveryResult{}, &adapter.CatalogError{
+			Code: adapter.CatalogFailTimeout,
+			Err:  errors.New("codex rpc timed out"),
+		}
+	})
+	staleSnap, _ := mgr.Refresh(ctx, protocol.HarnessCodex, drv, false)
+	if staleSnap.Status != daemon.CatalogStatusStale || len(staleSnap.Models) != 1 || staleSnap.Models[0].ID != "gpt-5.3-codex" {
+		t.Fatalf("expected stale retention on transient timeout, got %+v", staleSnap)
+	}
+	if !strings.Contains(staleSnap.Error, "timed out") {
+		t.Fatalf("expected timeout error captured on stale snapshot, got %+v", staleSnap)
+	}
+	if _, err := os.Stat(cacheFile); err != nil {
+		t.Fatalf("expected disk cache retained on transient failure: %v", err)
+	}
+
+	// 3. Within 10s transient cooldown -> SnapshotAndTriggerAsync must NOT spawn another discovery.
+	callsBeforeCooldown := drv.discoverCalls.Load()
+	advance(5 * time.Second)
+	coolSnap := mgr.SnapshotAndTriggerAsync(ctx, protocol.HarnessCodex, drv)
+	if coolSnap.Status != daemon.CatalogStatusStale || len(coolSnap.Models) != 1 {
+		t.Fatalf("expected stale cached snapshot during 10s cooldown, got %+v", coolSnap)
+	}
+	time.Sleep(40 * time.Millisecond)
+	if drv.discoverCalls.Load() != callsBeforeCooldown {
+		t.Fatalf("expected transient cooldown to suppress discovery; before=%d after=%d", callsBeforeCooldown, drv.discoverCalls.Load())
+	}
+
+	// 4. Advance past 10s transient cooldown and return auth_required -> IMMEDIATELY wipe memory + disk!
+	advance(6 * time.Second)
+	drv.SetDiscoverFn(func(context.Context) (adapter.ModelDiscoveryResult, error) {
+		return adapter.ModelDiscoveryResult{}, &adapter.CatalogError{
+			Code: adapter.CatalogFailAuthRequired,
+			Err:  errors.New("please run codex login"),
+		}
+	})
+	authSnap, _ := mgr.Refresh(ctx, protocol.HarnessCodex, drv, false)
+	if authSnap.Status != daemon.CatalogStatusAuthRequired || len(authSnap.Models) != 0 {
+		t.Fatalf("expected immediate model clear + auth_required status, got %+v", authSnap)
+	}
+	if _, err := os.Stat(cacheFile); !os.IsNotExist(err) {
+		t.Fatalf("expected disk cache immediately deleted on auth_required, stat err=%v", err)
+	}
+
+	// 5. Within 60s permanent cooldown for SAME fingerprint -> suppressed.
+	callsAfterAuthFail := drv.discoverCalls.Load()
+	advance(30 * time.Second)
+	coolAuthSnap := mgr.SnapshotAndTriggerAsync(ctx, protocol.HarnessCodex, drv)
+	if coolAuthSnap.Status != daemon.CatalogStatusAuthRequired || len(coolAuthSnap.Models) != 0 {
+		t.Fatalf("expected auth_required during 60s permanent cooldown, got %+v", coolAuthSnap)
+	}
+	time.Sleep(40 * time.Millisecond)
+	if drv.discoverCalls.Load() != callsAfterAuthFail {
+		t.Fatalf("expected 60s permanent cooldown to suppress discovery; before=%d after=%d", callsAfterAuthFail, drv.discoverCalls.Load())
+	}
+
+	// 6. Fingerprint changes (user logged in!) -> permanent cooldown is bypassed immediately!
+	drv.SetFingerprint("fp-auth-2")
+	drv.SetDiscoverFn(func(context.Context) (adapter.ModelDiscoveryResult, error) {
+		return adapter.ModelDiscoveryResult{
+			Models:      []protocol.ModelInfo{{ID: "gpt-5.4-codex", DisplayName: "GPT-5.4 Codex"}},
+			ContextHash: "fp-auth-2",
+			FetchedAt:   getNow(),
+		}, nil
+	})
+	recoveredSnap, err := mgr.Refresh(ctx, protocol.HarnessCodex, drv, false)
+	if err != nil || recoveredSnap.Status != daemon.CatalogStatusReady || len(recoveredSnap.Models) != 1 || recoveredSnap.Models[0].ID != "gpt-5.4-codex" {
+		t.Fatalf("expected immediate recovery after fingerprint change, got snap=%+v err=%v", recoveredSnap, err)
+	}
+	cacheFile2 := filepath.Join(homeDir, "model-catalogs", "codex", "fp-auth-2.json")
+	if _, err := os.Stat(cacheFile2); err != nil {
+		t.Fatalf("expected cache file %q: %v", cacheFile2, err)
+	}
+
+	// 7. Missing executable also wipes memory + disk immediately with status="error".
+	advance(65 * time.Second)
+	drv.SetDiscoverFn(func(context.Context) (adapter.ModelDiscoveryResult, error) {
+		return adapter.ModelDiscoveryResult{}, &adapter.CatalogError{
+			Code: adapter.CatalogFailMissingExecutable,
+			Err:  errors.New("codex binary missing"),
+		}
+	})
+	missingSnap, _ := mgr.Refresh(ctx, protocol.HarnessCodex, drv, false)
+	if missingSnap.Status != daemon.CatalogStatusError || len(missingSnap.Models) != 0 {
+		t.Fatalf("expected immediate wipe + error status on missing_executable, got %+v", missingSnap)
+	}
+	if _, err := os.Stat(cacheFile2); !os.IsNotExist(err) {
+		t.Fatalf("expected disk cache deleted on missing_executable, stat err=%v", err)
+	}
+}
+
+func TestModelCatalogManager_RefreshRPC_LiveObserverHarvesting_AndPrewarmShutdown(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	repo := initGitRepo(t)
+	homeDir := filepath.Join(t.TempDir(), "skein-home")
+
+	codexDrv := newDiscoverableTestDriver(protocol.HarnessCodex, "fp-codex-rpc")
+	codexDrv.SetDiscoverFn(func(context.Context) (adapter.ModelDiscoveryResult, error) {
+		return adapter.ModelDiscoveryResult{
+			Models:      []protocol.ModelInfo{{ID: "codex-discovered", DisplayName: "Codex Discovered"}},
+			ContextHash: "fp-codex-rpc",
+			FetchedAt:   time.Now().UTC(),
+		}, nil
+	})
+	codexDrv.SetInitialSessionModels([]protocol.ModelInfo{
+		{ID: "codex-live-initial", DisplayName: "Codex Live Initial"},
+	})
+
+	ompGate := make(chan struct{})
+	ompStarted := make(chan struct{}, 2)
+	ompDrv := newDiscoverableTestDriver(protocol.HarnessOMP, "fp-omp-rpc")
+	ompDrv.SetDiscoverFn(func(dctx context.Context) (adapter.ModelDiscoveryResult, error) {
+		select {
+		case ompStarted <- struct{}{}:
+		default:
+		}
+		select {
+		case <-ompGate:
+		case <-dctx.Done():
+			return adapter.ModelDiscoveryResult{}, dctx.Err()
+		}
+		return adapter.ModelDiscoveryResult{
+			Models:      []protocol.ModelInfo{{ID: "omp-discovered", DisplayName: "OMP Discovered"}},
+			ContextHash: "fp-omp-rpc",
+			FetchedAt:   time.Now().UTC(),
+		}, nil
+	})
+	ompDrv.SetInitialSessionModels([]protocol.ModelInfo{
+		{ID: "omp-live-initial", DisplayName: "OMP Live Initial"},
+	})
+
+	srv, _ := startTestServer(t, daemon.Config{
+		HomeDir:            homeDir,
+		HostID:             "host-catalog-rpc",
+		LoopbackListen:     "127.0.0.1:0",
+		Drivers:            []adapter.Driver{codexDrv, ompDrv},
+		SkipCatalogPrewarm: true,
+	})
+
+	cli, _ := dialAndHandshake(t, ctx, srv, srv.LocalToken())
+	// Wait for handshake-triggered async discovery of codex to finish, while omp stays blocked on ompGate.
+	cli.WaitForHarnessesUpdated(t, 3*time.Second, func(list []protocol.HarnessInfo) bool {
+		hi, ok := findHarnessInfo(list, protocol.HarnessCodex)
+		return ok && hi.CatalogStatus == daemon.CatalogStatusReady && len(hi.Models) == 1 && hi.Models[0].ID == "codex-discovered"
+	})
+
+	// 1. harness.refresh_models for single harness with force=true re-queries even within 60s TTL.
+	codexDrv.SetDiscoverFn(func(context.Context) (adapter.ModelDiscoveryResult, error) {
+		return adapter.ModelDiscoveryResult{
+			Models:      []protocol.ModelInfo{{ID: "codex-refreshed", DisplayName: "Codex Refreshed"}},
+			ContextHash: "fp-codex-rpc",
+			FetchedAt:   time.Now().UTC(),
+		}, nil
+	})
+	var refreshedSingle []protocol.HarnessInfo
+	if err := cli.Call(ctx, protocol.MethodHarnessRefreshModels, protocol.RefreshHarnessModelsParams{
+		Harness: protocol.HarnessCodex,
+		Force:   true,
+	}, &refreshedSingle); err != nil {
+		t.Fatalf("harness.refresh_models(codex, force=true): %v", err)
+	}
+	hiCodex, ok := findHarnessInfo(refreshedSingle, protocol.HarnessCodex)
+	if !ok || hiCodex.CatalogStatus != daemon.CatalogStatusReady || len(hiCodex.Models) != 1 || hiCodex.Models[0].ID != "codex-refreshed" {
+		t.Fatalf("unexpected single harness refresh result: %+v", hiCodex)
+	}
+
+	// 2. harness.refresh_models with empty harness refreshes all discoverable harnesses in parallel.
+	<-ompStarted
+	close(ompGate)
+	var refreshedAll []protocol.HarnessInfo
+	if err := cli.Call(ctx, protocol.MethodHarnessRefreshModels, protocol.RefreshHarnessModelsParams{
+		Force: true,
+	}, &refreshedAll); err != nil {
+		t.Fatalf("harness.refresh_models(all, force=true): %v", err)
+	}
+	hiOMP, ok := findHarnessInfo(refreshedAll, protocol.HarnessOMP)
+	if !ok || hiOMP.CatalogStatus != daemon.CatalogStatusReady || len(hiOMP.Models) != 1 || hiOMP.Models[0].ID != "omp-discovered" {
+		t.Fatalf("unexpected all-harness refresh OMP result: %+v", hiOMP)
+	}
+
+	// 3. Invalid harness returns structured ErrInvalidParams.
+	errInvalid := cli.Call(ctx, protocol.MethodHarnessRefreshModels, protocol.RefreshHarnessModelsParams{
+		Harness: protocol.HarnessKind("does-not-exist"),
+		Force:   true,
+	}, nil)
+	assertRPCErrorCode(t, errInvalid, protocol.ErrInvalidParams)
+
+	// 4. Live-session ModelCatalogObserver harvesting on CreateSession, runtime SetOnModelsChanged,
+	// SetHarness, and MoveWorktree!
+	var openRes daemon.ProjectOpenResult
+	if err := cli.Call(ctx, protocol.MethodProjectOpen, daemon.ProjectOpenParams{Path: repo}, &openRes); err != nil {
+		t.Fatalf("project.open: %v", err)
+	}
+
+	var sess protocol.Session
+	if err := cli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID: openRes.ID,
+		Title:     "Live Harvest Session",
+		Harness:   protocol.HarnessCodex,
+	}, &sess); err != nil {
+		t.Fatalf("session.create: %v", err)
+	}
+	// Initial DiscoveredModels() from Codex live session must be harvested & broadcast!
+	cli.WaitForHarnessesUpdated(t, 3*time.Second, func(list []protocol.HarnessInfo) bool {
+		hi, ok := findHarnessInfo(list, protocol.HarnessCodex)
+		return ok && len(hi.Models) == 1 && hi.Models[0].ID == "codex-live-initial"
+	})
+
+	// Runtime SetOnModelsChanged callback from live session must update catalog & broadcast!
+	codexHandles := codexDrv.Handles()
+	if len(codexHandles) != 1 {
+		t.Fatalf("expected 1 codex handle, got %d", len(codexHandles))
+	}
+	codexHandles[0].EmitModelsChanged([]protocol.ModelInfo{
+		{ID: "codex-live-runtime", DisplayName: "Codex Live Runtime"},
+	})
+	cli.WaitForHarnessesUpdated(t, 3*time.Second, func(list []protocol.HarnessInfo) bool {
+		hi, ok := findHarnessInfo(list, protocol.HarnessCodex)
+		return ok && len(hi.Models) == 1 && hi.Models[0].ID == "codex-live-runtime"
+	})
+
+	// SetHarness -> OMP harvests OMP handle's initial DiscoveredModels().
+	var switched protocol.Session
+	if err := cli.Call(ctx, protocol.MethodSessionSetHarness, protocol.SetSessionHarnessParams{
+		SessionID: sess.ID,
+		Harness:   protocol.HarnessOMP,
+	}, &switched); err != nil {
+		t.Fatalf("session.set_harness: %v", err)
+	}
+	cli.WaitForHarnessesUpdated(t, 3*time.Second, func(list []protocol.HarnessInfo) bool {
+		hi, ok := findHarnessInfo(list, protocol.HarnessOMP)
+		return ok && len(hi.Models) == 1 && hi.Models[0].ID == "omp-live-initial"
+	})
+
+	// MoveWorktree creates a new OMP handle and re-attaches SetOnModelsChanged observer.
+	var moved protocol.Session
+	if err := cli.Call(ctx, protocol.MethodSessionMoveWorktree, protocol.MoveSessionWorktreeParams{
+		SessionID:      sess.ID,
+		CreateWorktree: true,
+		BaseBranch:     "main",
+	}, &moved); err != nil {
+		t.Fatalf("session.move_worktree: %v", err)
+	}
+	ompHandles := ompDrv.Handles()
+	if len(ompHandles) < 2 {
+		t.Fatalf("expected new omp handle after move_worktree, got %d", len(ompHandles))
+	}
+	ompHandles[len(ompHandles)-1].EmitModelsChanged([]protocol.ModelInfo{
+		{ID: "omp-live-moved", DisplayName: "OMP Live Moved"},
+	})
+	cli.WaitForHarnessesUpdated(t, 3*time.Second, func(list []protocol.HarnessInfo) bool {
+		hi, ok := findHarnessInfo(list, protocol.HarnessOMP)
+		return ok && len(hi.Models) == 1 && hi.Models[0].ID == "omp-live-moved"
+	})
+
+	// 5. Server.Start background prewarm kicks off automatically and Shutdown cancels in-flight cleanly.
+	prewarmStarted := make(chan struct{}, 1)
+	prewarmCanceled := make(chan struct{}, 1)
+	prewarmDrv := newDiscoverableTestDriver(protocol.HarnessCodex, "fp-prewarm")
+	prewarmDrv.SetDiscoverFn(func(dctx context.Context) (adapter.ModelDiscoveryResult, error) {
+		select {
+		case prewarmStarted <- struct{}{}:
+		default:
+		}
+		<-dctx.Done()
+		select {
+		case prewarmCanceled <- struct{}{}:
+		default:
+		}
+		return adapter.ModelDiscoveryResult{}, dctx.Err()
+	})
+	srv2, err := daemon.NewServer(ctx, daemon.Config{
+		HomeDir:        filepath.Join(t.TempDir(), "skein-prewarm"),
+		HostID:         "host-prewarm",
+		LoopbackListen: "127.0.0.1:0",
+		Drivers:        []adapter.Driver{prewarmDrv},
+	})
+	if err != nil {
+		t.Fatalf("NewServer(prewarm): %v", err)
+	}
+	if err := srv2.Start(ctx); err != nil {
+		t.Fatalf("srv2.Start: %v", err)
+	}
+	select {
+	case <-prewarmStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for Server.Start automatic PrewarmModelCatalogs")
+	}
+	shutStart := time.Now()
+	shutCtx, shutCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer shutCancel()
+	if err := srv2.Shutdown(shutCtx); err != nil {
+		t.Fatalf("srv2.Shutdown with in-flight prewarm: %v", err)
+	}
+	if time.Since(shutStart) > 2*time.Second {
+		t.Fatalf("srv2.Shutdown hung waiting for prewarm discovery (%s)", time.Since(shutStart))
+	}
+	select {
+	case <-prewarmCanceled:
+	case <-time.After(time.Second):
+		t.Fatal("expected in-flight prewarm discovery context to be canceled on Shutdown")
+	}
+}
+
+// -----------------------------------------------------------------------------
+// Wave 2 Slice 2B: worktree.files + session.commands + EventCommandsUpdated
+// -----------------------------------------------------------------------------
+
+type commandTestDriver struct {
+	kind          protocol.HarnessKind
+	discoverCalls atomic.Int32
+
+	mu          sync.Mutex
+	initialCmds []protocol.SlashCommand
+	discoverFn  func(ctx context.Context, cwd string) ([]protocol.SlashCommand, error)
+	handles     []*commandTestHandle
+}
+
+func newCommandTestDriver(kind protocol.HarnessKind) *commandTestDriver {
+	return &commandTestDriver{kind: kind}
+}
+
+var (
+	_ adapter.Driver            = (*commandTestDriver)(nil)
+	_ adapter.CommandDiscoverer = (*commandTestDriver)(nil)
+)
+
+func (d *commandTestDriver) Kind() protocol.HarnessKind { return d.kind }
+
+func (d *commandTestDriver) Probe(context.Context) (protocol.HarnessInfo, error) {
+	return protocol.HarnessInfo{
+		Kind:        d.kind,
+		DisplayName: "Cmd " + string(d.kind),
+		Available:   true,
+		Version:     "cmd-1.0.0",
+		Capabilities: protocol.Capabilities{
+			CanSteer:            true,
+			CanResume:           true,
+			SupportsThinking:    true,
+			SupportsApprovals:   true,
+			SupportsModelSwitch: true,
+			SupportsCancel:      true,
+		},
+	}, nil
+}
+
+func (d *commandTestDriver) SetInitialCommands(cmds []protocol.SlashCommand) {
+	d.mu.Lock()
+	d.initialCmds = adapter.CloneSlashCommands(cmds)
+	d.mu.Unlock()
+}
+
+func (d *commandTestDriver) SetDiscoverFn(fn func(ctx context.Context, cwd string) ([]protocol.SlashCommand, error)) {
+	d.mu.Lock()
+	d.discoverFn = fn
+	d.mu.Unlock()
+}
+
+func (d *commandTestDriver) Handles() []*commandTestHandle {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.handles)
+}
+
+func (d *commandTestDriver) DiscoverCommands(ctx context.Context, cwd string) ([]protocol.SlashCommand, error) {
+	d.discoverCalls.Add(1)
+	d.mu.Lock()
+	fn := d.discoverFn
+	d.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, cwd)
+	}
+	return []protocol.SlashCommand{}, nil
+}
+
+func (d *commandTestDriver) StartSession(_ context.Context, cfg adapter.SessionConfig) (adapter.SessionHandle, error) {
+	d.mu.Lock()
+	initial := adapter.CloneSlashCommands(d.initialCmds)
+	h := &commandTestHandle{
+		kind:        d.kind,
+		cfg:         cfg,
+		resumeToken: "rtok_cmd_" + cfg.SessionID,
+		commands:    initial,
+	}
+	d.handles = append(d.handles, h)
+	d.mu.Unlock()
+	return h, nil
+}
+
+type commandTestHandle struct {
+	kind        protocol.HarnessKind
+	cfg         adapter.SessionConfig
+	resumeToken string
+
+	mu        sync.Mutex
+	commands  []protocol.SlashCommand
+	onChanged func([]protocol.SlashCommand)
+	closed    atomic.Bool
+}
+
+var (
+	_ adapter.SessionHandle          = (*commandTestHandle)(nil)
+	_ adapter.ResumeTokenProvider    = (*commandTestHandle)(nil)
+	_ adapter.CommandCatalogObserver = (*commandTestHandle)(nil)
+)
+
+func (h *commandTestHandle) Kind() protocol.HarnessKind { return h.kind }
+
+func (h *commandTestHandle) Capabilities() protocol.Capabilities {
+	return protocol.Capabilities{
+		CanSteer:            true,
+		CanResume:           true,
+		SupportsThinking:    true,
+		SupportsApprovals:   true,
+		SupportsModelSwitch: true,
+		SupportsCancel:      true,
+	}
+}
+
+func (h *commandTestHandle) ResumeToken() string { return h.resumeToken }
+
+func (h *commandTestHandle) DiscoveredCommands() []protocol.SlashCommand {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return adapter.CloneSlashCommands(h.commands)
+}
+
+func (h *commandTestHandle) SetOnCommandsChanged(fn func([]protocol.SlashCommand)) {
+	h.mu.Lock()
+	h.onChanged = fn
+	h.mu.Unlock()
+}
+
+func (h *commandTestHandle) EmitCommandsChanged(cmds []protocol.SlashCommand) {
+	h.mu.Lock()
+	h.commands = adapter.CloneSlashCommands(cmds)
+	fn := h.onChanged
+	h.mu.Unlock()
+	if fn != nil {
+		fn(adapter.CloneSlashCommands(cmds))
+	}
+}
+
+func (h *commandTestHandle) StartTurn(ctx context.Context, req adapter.TurnRequest) error {
+	_ = h.cfg.Sink.Emit(ctx, protocol.EventTurnCompleted, req.TurnID, protocol.TurnCompletedPayload{
+		TurnID:     req.TurnID,
+		StopReason: "end_turn",
+	})
+	return nil
+}
+
+func (h *commandTestHandle) SteerTurn(context.Context, adapter.SteerRequest) error { return nil }
+func (h *commandTestHandle) CancelTurn(context.Context, string) error              { return nil }
+func (h *commandTestHandle) SetModel(context.Context, string) error                { return nil }
+func (h *commandTestHandle) SetAccessMode(context.Context, protocol.AccessMode) error {
+	return nil
+}
+func (h *commandTestHandle) Close() error {
+	h.closed.Store(true)
+	return nil
+}
+
+func TestWorktreeFilesRPC(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	repo := initGitRepo(t)
+
+	// Add tracked, untracked, and .gitignore-excluded files in main repo.
+	if err := os.MkdirAll(filepath.Join(repo, "cmd", "app"), 0o755); err != nil {
+		t.Fatalf("mkdir cmd/app: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(repo, "docs"), 0o755); err != nil {
+		t.Fatalf("mkdir docs: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("*.log\n"), 0o644); err != nil {
+		t.Fatalf("write .gitignore: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "cmd", "app", "main.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatalf("write main.go: %v", err)
+	}
+	runGitCmd(t, repo, "add", ".gitignore", "cmd/app/main.go")
+	runGitCmd(t, repo, "commit", "-m", "feat: add app files")
+
+	// Untracked non-ignored file + ignored file.
+	if err := os.WriteFile(filepath.Join(repo, "docs", "guide.md"), []byte("# Guide\n"), 0o644); err != nil {
+		t.Fatalf("write docs/guide.md: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "debug.log"), []byte("ignored\n"), 0o644); err != nil {
+		t.Fatalf("write debug.log: %v", err)
+	}
+
+	srv, _ := startTestServer(t, daemon.Config{
+		HostID:             "host-wt-files",
+		LoopbackListen:     "127.0.0.1:0",
+		Drivers:            []adapter.Driver{newMockDriver(protocol.HarnessCodex, false)},
+		SkipCatalogPrewarm: true,
+	})
+	cli, _ := dialAndHandshake(t, ctx, srv, srv.LocalToken())
+
+	var openRes daemon.ProjectOpenResult
+	if err := cli.Call(ctx, protocol.MethodProjectOpen, daemon.ProjectOpenParams{Path: repo}, &openRes); err != nil {
+		t.Fatalf("project.open: %v", err)
+	}
+
+	// 1. Project-scoped query returns tracked + untracked files and excludes ignored files.
+	var projFiles protocol.ListWorktreeFilesResult
+	if err := cli.Call(ctx, protocol.MethodWorktreeFiles, protocol.ListWorktreeFilesParams{
+		ProjectID: openRes.ID,
+	}, &projFiles); err != nil {
+		t.Fatalf("worktree.files(project): %v", err)
+	}
+	if projFiles.WorktreeID != "" {
+		t.Fatalf("expected empty worktree_id for project-scoped listing, got %q", projFiles.WorktreeID)
+	}
+	if projFiles.Truncated {
+		t.Fatalf("expected truncated=false, got true")
+	}
+	for _, want := range []string{"README.md", ".gitignore", "cmd/app/main.go", "docs/guide.md"} {
+		if !slices.Contains(projFiles.Files, want) {
+			t.Fatalf("expected %q in files %v", want, projFiles.Files)
+		}
+	}
+	if slices.Contains(projFiles.Files, "debug.log") {
+		t.Fatalf("expected gitignored debug.log to be excluded from %v", projFiles.Files)
+	}
+
+	// 2. Query + limit + truncation behavior.
+	var queryRes protocol.ListWorktreeFilesResult
+	if err := cli.Call(ctx, protocol.MethodWorktreeFiles, protocol.ListWorktreeFilesParams{
+		ProjectID: openRes.ID,
+		Query:     "main.go",
+		Limit:     10,
+	}, &queryRes); err != nil {
+		t.Fatalf("worktree.files(query): %v", err)
+	}
+	if len(queryRes.Files) != 1 || queryRes.Files[0] != "cmd/app/main.go" || queryRes.Truncated {
+		t.Fatalf("unexpected query result: %+v", queryRes)
+	}
+
+	var limitedRes protocol.ListWorktreeFilesResult
+	if err := cli.Call(ctx, protocol.MethodWorktreeFiles, protocol.ListWorktreeFilesParams{
+		ProjectID: openRes.ID,
+		Limit:     2,
+	}, &limitedRes); err != nil {
+		t.Fatalf("worktree.files(limit): %v", err)
+	}
+	if len(limitedRes.Files) != 2 || !limitedRes.Truncated {
+		t.Fatalf("expected 2 files with truncated=true, got %+v", limitedRes)
+	}
+
+	// 3. Linked worktree resolution strictly via registered Store worktree ID.
+	var wt protocol.WorktreeInfo
+	if err := cli.Call(ctx, protocol.MethodWorktreeCreate, daemon.WorktreeCreateParams{
+		ProjectID: openRes.ID,
+		Branch:    "feat/files-test",
+		BaseRef:   "main",
+	}, &wt); err != nil {
+		t.Fatalf("worktree.create: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(wt.Path, "linked_only.txt"), []byte("hi\n"), 0o644); err != nil {
+		t.Fatalf("write linked_only.txt: %v", err)
+	}
+
+	var wtFiles protocol.ListWorktreeFilesResult
+	if err := cli.Call(ctx, protocol.MethodWorktreeFiles, protocol.ListWorktreeFilesParams{
+		WorktreeID: wt.ID,
+		Query:      "linked_only",
+	}, &wtFiles); err != nil {
+		t.Fatalf("worktree.files(worktree): %v", err)
+	}
+	if wtFiles.WorktreeID != wt.ID || len(wtFiles.Files) != 1 || wtFiles.Files[0] != "linked_only.txt" {
+		t.Fatalf("unexpected linked worktree files result: %+v", wtFiles)
+	}
+
+	// 4. Error handling: missing params, unknown worktree, unknown project.
+	errMissing := cli.Call(ctx, protocol.MethodWorktreeFiles, protocol.ListWorktreeFilesParams{}, nil)
+	assertRPCErrorCode(t, errMissing, protocol.ErrInvalidParams)
+
+	errUnknownWT := cli.Call(ctx, protocol.MethodWorktreeFiles, protocol.ListWorktreeFilesParams{
+		WorktreeID: "wt_does_not_exist",
+	}, nil)
+	assertRPCErrorCode(t, errUnknownWT, protocol.ErrWorktreeNotFound)
+
+	errUnknownProj := cli.Call(ctx, protocol.MethodWorktreeFiles, protocol.ListWorktreeFilesParams{
+		ProjectID: "proj_does_not_exist",
+	}, nil)
+	assertRPCErrorCode(t, errUnknownProj, protocol.ErrProjectNotFound)
+}
+
+func TestSessionCommandsRPC_LiveObserver_DiscovererCacheSingleflight_AndCommandsUpdated(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	repo := initGitRepo(t)
+
+	// Driver 1 (Antigravity): live CommandCatalogObserver with initial commands + dynamic updates.
+	liveDrv := newCommandTestDriver(protocol.HarnessAntigravity)
+	liveDrv.SetInitialCommands([]protocol.SlashCommand{
+		{Name: "init", Description: "Initialize agent context", Source: "agent"},
+	})
+	liveDrv.SetDiscoverFn(func(_ context.Context, _ string) ([]protocol.SlashCommand, error) {
+		return []protocol.SlashCommand{
+			{Name: "fallback-discover", Description: "Should not run when observer populated", Source: "skill"},
+		}, nil
+	})
+
+	// Driver 2 (Codex): CommandDiscoverer without initial live observer commands -> exercises 60s cache + singleflight.
+	discGate := make(chan struct{})
+	discStarted := make(chan struct{}, 4)
+	discDrv := newCommandTestDriver(protocol.HarnessCodex)
+	var discVersion atomic.Int32
+	discVersion.Store(1)
+	discDrv.SetDiscoverFn(func(dctx context.Context, cwd string) ([]protocol.SlashCommand, error) {
+		select {
+		case discStarted <- struct{}{}:
+		default:
+		}
+		select {
+		case <-discGate:
+		case <-dctx.Done():
+			return nil, dctx.Err()
+		}
+		v := discVersion.Load()
+		return []protocol.SlashCommand{
+			{
+				Name:        fmt.Sprintf("skill-v%d", v),
+				Description: "Discovered in " + filepath.Base(cwd),
+				InputHint:   "<arg>",
+				Source:      "skill",
+			},
+		}, nil
+	})
+
+	// Driver 3 (OMP): plain driver without CommandDiscoverer or CommandCatalogObserver.
+	plainDrv := newMockDriver(protocol.HarnessOMP, false)
+
+	srv, _ := startTestServer(t, daemon.Config{
+		HostID:             "host-sess-cmds",
+		LoopbackListen:     "127.0.0.1:0",
+		Drivers:            []adapter.Driver{liveDrv, discDrv, plainDrv},
+		SkipCatalogPrewarm: true,
+	})
+
+	// Deterministic clock for 60s TTL verification.
+	var clockMu sync.Mutex
+	curTime := time.Date(2026, 6, 1, 15, 0, 0, 0, time.UTC)
+	getNow := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return curTime
+	}
+	advanceClock := func(d time.Duration) {
+		clockMu.Lock()
+		curTime = curTime.Add(d)
+		clockMu.Unlock()
+	}
+	srv.Orchestrator().SetCommandNowFunc(getNow)
+
+	cli, _ := dialAndHandshake(t, ctx, srv, srv.LocalToken())
+	var subRes daemon.SubscribeEventsResult
+	if err := cli.Call(ctx, protocol.MethodEventsSubscribe, protocol.SubscribeEventsParams{}, &subRes); err != nil {
+		t.Fatalf("events.subscribe: %v", err)
+	}
+
+	var openRes daemon.ProjectOpenResult
+	if err := cli.Call(ctx, protocol.MethodProjectOpen, daemon.ProjectOpenParams{Path: repo}, &openRes); err != nil {
+		t.Fatalf("project.open: %v", err)
+	}
+
+	// 1. Validation errors on session.commands.
+	assertRPCErrorCode(t, cli.Call(ctx, protocol.MethodSessionCommands, protocol.ListSessionCommandsParams{}, nil), protocol.ErrInvalidParams)
+	assertRPCErrorCode(t, cli.Call(ctx, protocol.MethodSessionCommands, protocol.ListSessionCommandsParams{SessionID: "sess_missing"}, nil), protocol.ErrSessionNotFound)
+
+	// 2. Non-CommandDiscoverer driver returns empty slice without error.
+	var plainSess protocol.Session
+	if err := cli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID: openRes.ID,
+		Title:     "Plain Session",
+		Harness:   protocol.HarnessOMP,
+	}, &plainSess); err != nil {
+		t.Fatalf("session.create(omp): %v", err)
+	}
+	var plainCmds []protocol.SlashCommand
+	if err := cli.Call(ctx, protocol.MethodSessionCommands, protocol.ListSessionCommandsParams{
+		SessionID: plainSess.ID,
+	}, &plainCmds); err != nil {
+		t.Fatalf("session.commands(omp): %v", err)
+	}
+	if len(plainCmds) != 0 {
+		t.Fatalf("expected empty commands for plain driver, got %+v", plainCmds)
+	}
+
+	// 3. Live CommandCatalogObserver: initial DiscoveredCommands harvested immediately + EventCommandsUpdated broadcast.
+	var liveSess protocol.Session
+	if err := cli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID: openRes.ID,
+		Title:     "Live Observer Session",
+		Harness:   protocol.HarnessAntigravity,
+	}, &liveSess); err != nil {
+		t.Fatalf("session.create(antigravity): %v", err)
+	}
+
+	var initialCmds []protocol.SlashCommand
+	if err := cli.Call(ctx, protocol.MethodSessionCommands, protocol.ListSessionCommandsParams{
+		SessionID: liveSess.ID,
+	}, &initialCmds); err != nil {
+		t.Fatalf("session.commands(antigravity initial): %v", err)
+	}
+	if len(initialCmds) != 1 || initialCmds[0].Name != "init" || initialCmds[0].Source != "agent" {
+		t.Fatalf("unexpected initial observer commands: %+v", initialCmds)
+	}
+	if liveDrv.discoverCalls.Load() != 0 {
+		t.Fatalf("expected 0 DiscoverCommands calls when live observer already populated commands, got %d", liveDrv.discoverCalls.Load())
+	}
+
+	evInit := cli.WaitForEvent(t, 3*time.Second, func(env protocol.EventEnvelope) bool {
+		return env.SessionID == liveSess.ID && env.Type == protocol.EventCommandsUpdated
+	})
+	var initPayload protocol.CommandsUpdatedPayload
+	if err := json.Unmarshal(evInit.Payload, &initPayload); err != nil {
+		t.Fatalf("unmarshal initial EventCommandsUpdated: %v", err)
+	}
+	if len(initPayload.Commands) != 1 || initPayload.Commands[0].Name != "init" {
+		t.Fatalf("unexpected initial EventCommandsUpdated payload: %+v", initPayload)
+	}
+
+	// 4. Runtime SetOnCommandsChanged updates sessionCommands and broadcasts EventCommandsUpdated.
+	liveHandles := liveDrv.Handles()
+	if len(liveHandles) != 1 {
+		t.Fatalf("expected 1 live handle, got %d", len(liveHandles))
+	}
+	liveHandles[0].EmitCommandsChanged([]protocol.SlashCommand{
+		{Name: "init", Description: "Initialize agent context", Source: "agent"},
+		{Name: "review", Description: "Review current diff", InputHint: "<path>", Source: "agent"},
+	})
+	evUpdated := cli.WaitForEvent(t, 3*time.Second, func(env protocol.EventEnvelope) bool {
+		if env.SessionID != liveSess.ID || env.Type != protocol.EventCommandsUpdated {
+			return false
+		}
+		var p protocol.CommandsUpdatedPayload
+		return json.Unmarshal(env.Payload, &p) == nil && len(p.Commands) == 2
+	})
+	var updPayload protocol.CommandsUpdatedPayload
+	if err := json.Unmarshal(evUpdated.Payload, &updPayload); err != nil {
+		t.Fatalf("unmarshal updated EventCommandsUpdated: %v", err)
+	}
+	if updPayload.Commands[1].Name != "review" || updPayload.Commands[1].InputHint != "<path>" {
+		t.Fatalf("unexpected updated EventCommandsUpdated payload: %+v", updPayload)
+	}
+
+	var afterUpdateCmds []protocol.SlashCommand
+	if err := cli.Call(ctx, protocol.MethodSessionCommands, protocol.ListSessionCommandsParams{
+		SessionID: liveSess.ID,
+	}, &afterUpdateCmds); err != nil {
+		t.Fatalf("session.commands(antigravity updated): %v", err)
+	}
+	if len(afterUpdateCmds) != 2 || afterUpdateCmds[1].Name != "review" {
+		t.Fatalf("unexpected commands after SetOnCommandsChanged: %+v", afterUpdateCmds)
+	}
+
+	// 5. CommandDiscoverer singleflight dedup + 60s TTL cache across multiple sessions in same (harness, cwd).
+	var sA, sB protocol.Session
+	if err := cli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID: openRes.ID,
+		Title:     "Discover Session A",
+		Harness:   protocol.HarnessCodex,
+	}, &sA); err != nil {
+		t.Fatalf("session.create(codex A): %v", err)
+	}
+	if err := cli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID: openRes.ID,
+		Title:     "Discover Session B",
+		Harness:   protocol.HarnessCodex,
+	}, &sB); err != nil {
+		t.Fatalf("session.create(codex B): %v", err)
+	}
+
+	const concurrentCalls = 5
+	results := make([][]protocol.SlashCommand, concurrentCalls)
+	errs := make([]error, concurrentCalls)
+	var wg sync.WaitGroup
+	for i := 0; i < concurrentCalls; i++ {
+		wg.Add(1)
+		sid := sA.ID
+		if i%2 == 1 {
+			sid = sB.ID
+		}
+		go func(idx int, targetSID string) {
+			defer wg.Done()
+			errs[idx] = cli.Call(ctx, protocol.MethodSessionCommands, protocol.ListSessionCommandsParams{
+				SessionID: targetSID,
+			}, &results[idx])
+		}(i, sid)
+	}
+
+	select {
+	case <-discStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for CommandDiscoverer.DiscoverCommands to start")
+	}
+	// Give sibling RPC goroutines time to hit singleflight wait channel.
+	time.Sleep(60 * time.Millisecond)
+	if got := discDrv.discoverCalls.Load(); got != 1 {
+		t.Fatalf("expected singleflight dedup (1 DiscoverCommands call), got %d", got)
+	}
+
+	close(discGate)
+	wg.Wait()
+	for i := 0; i < concurrentCalls; i++ {
+		if errs[i] != nil {
+			t.Fatalf("concurrent caller %d failed: %v", i, errs[i])
+		}
+		if len(results[i]) != 1 || results[i][0].Name != "skill-v1" {
+			t.Fatalf("concurrent caller %d got unexpected commands: %+v", i, results[i])
+		}
+	}
+	if got := discDrv.discoverCalls.Load(); got != 1 {
+		t.Fatalf("expected exactly 1 DiscoverCommands call after fan-in, got %d", got)
+	}
+
+	// Within 60s TTL -> cached hit, zero extra CLI discovery calls.
+	advanceClock(30 * time.Second)
+	var cachedCmds []protocol.SlashCommand
+	if err := cli.Call(ctx, protocol.MethodSessionCommands, protocol.ListSessionCommandsParams{
+		SessionID: sA.ID,
+	}, &cachedCmds); err != nil {
+		t.Fatalf("session.commands(cached): %v", err)
+	}
+	if len(cachedCmds) != 1 || cachedCmds[0].Name != "skill-v1" || discDrv.discoverCalls.Load() != 1 {
+		t.Fatalf("expected 60s cache hit (calls=%d), got %+v", discDrv.discoverCalls.Load(), cachedCmds)
+	}
+
+	// Past 60s TTL -> expires and re-discovers v2.
+	discVersion.Store(2)
+	advanceClock(35 * time.Second)
+	var refreshedCmds []protocol.SlashCommand
+	if err := cli.Call(ctx, protocol.MethodSessionCommands, protocol.ListSessionCommandsParams{
+		SessionID: sA.ID,
+	}, &refreshedCmds); err != nil {
+		t.Fatalf("session.commands(post-TTL): %v", err)
+	}
+	if len(refreshedCmds) != 1 || refreshedCmds[0].Name != "skill-v2" || discDrv.discoverCalls.Load() != 2 {
+		t.Fatalf("expected post-TTL refresh to skill-v2 (calls=%d), got %+v", discDrv.discoverCalls.Load(), refreshedCmds)
+	}
+
+	// 6. SetHarness clears old live sessionCommands and ignores stale callbacks from the closed handle.
+	var switched protocol.Session
+	if err := cli.Call(ctx, protocol.MethodSessionSetHarness, protocol.SetSessionHarnessParams{
+		SessionID: liveSess.ID,
+		Harness:   protocol.HarnessCodex,
+	}, &switched); err != nil {
+		t.Fatalf("session.set_harness: %v", err)
+	}
+	// Stale callback from old Antigravity handle must NOT overwrite switched session commands!
+	liveHandles[0].EmitCommandsChanged([]protocol.SlashCommand{
+		{Name: "stale-old-harness", Source: "agent"},
+	})
+	var switchedCmds []protocol.SlashCommand
+	if err := cli.Call(ctx, protocol.MethodSessionCommands, protocol.ListSessionCommandsParams{
+		SessionID: liveSess.ID,
+	}, &switchedCmds); err != nil {
+		t.Fatalf("session.commands(after set_harness): %v", err)
+	}
+	if len(switchedCmds) != 1 || switchedCmds[0].Name != "skill-v2" {
+		t.Fatalf("expected switched session to serve Codex commands (not stale Antigravity), got %+v", switchedCmds)
+	}
+
+	// 7. MoveWorktree clears sessionCommands and discovers for the new worktree cwd.
+	var moved protocol.Session
+	if err := cli.Call(ctx, protocol.MethodSessionMoveWorktree, protocol.MoveSessionWorktreeParams{
+		SessionID:      liveSess.ID,
+		CreateWorktree: true,
+		Branch:         "feat/cmd-wt",
+		BaseBranch:     "main",
+	}, &moved); err != nil {
+		t.Fatalf("session.move_worktree: %v", err)
+	}
+	var movedCmds []protocol.SlashCommand
+	if err := cli.Call(ctx, protocol.MethodSessionCommands, protocol.ListSessionCommandsParams{
+		SessionID: liveSess.ID,
+	}, &movedCmds); err != nil {
+		t.Fatalf("session.commands(after move_worktree): %v", err)
+	}
+	if len(movedCmds) != 1 || discDrv.discoverCalls.Load() != 3 {
+		t.Fatalf("expected fresh discovery in moved worktree (calls=%d), got %+v", discDrv.discoverCalls.Load(), movedCmds)
+	}
+
+	// 8. Lazy session resumption (ensureLiveSession) re-attaches CommandCatalogObserver after CloseSession.
+	liveDrv.SetInitialCommands([]protocol.SlashCommand{
+		{Name: "resumed-cmd", Description: "Harvested on lazy resume", Source: "agent"},
+	})
+	var resumeSess protocol.Session
+	if err := cli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID: openRes.ID,
+		Title:     "Resume Observer Session",
+		Harness:   protocol.HarnessAntigravity,
+	}, &resumeSess); err != nil {
+		t.Fatalf("session.create(resume): %v", err)
+	}
+	if err := srv.Orchestrator().CloseSession(resumeSess.ID); err != nil {
+		t.Fatalf("CloseSession: %v", err)
+	}
+	liveDrv.SetInitialCommands([]protocol.SlashCommand{
+		{Name: "resumed-v2", Description: "Harvested after restart", Source: "agent"},
+	})
+	if err := cli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
+		StartTurnParams: protocol.StartTurnParams{
+			SessionID: resumeSess.ID,
+			Prompt:    "wake session",
+		},
+	}, nil); err != nil {
+		t.Fatalf("turn.start(resume): %v", err)
+	}
+	cli.WaitForEvent(t, 3*time.Second, func(env protocol.EventEnvelope) bool {
+		if env.SessionID != resumeSess.ID || env.Type != protocol.EventCommandsUpdated {
+			return false
+		}
+		var p protocol.CommandsUpdatedPayload
+		return json.Unmarshal(env.Payload, &p) == nil && len(p.Commands) == 1 && p.Commands[0].Name == "resumed-v2"
+	})
+	var resumedCmds []protocol.SlashCommand
+	if err := cli.Call(ctx, protocol.MethodSessionCommands, protocol.ListSessionCommandsParams{
+		SessionID: resumeSess.ID,
+	}, &resumedCmds); err != nil {
+		t.Fatalf("session.commands(resumed): %v", err)
+	}
+	if len(resumedCmds) != 1 || resumedCmds[0].Name != "resumed-v2" {
+		t.Fatalf("expected resumed observer commands, got %+v", resumedCmds)
 	}
 }

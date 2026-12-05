@@ -112,7 +112,6 @@ type Session struct {
 	ProjectID       string                `json:"project_id"`
 	WorktreeID      string                `json:"worktree_id"`
 	HostID          string                `json:"host_id"`
-	ParentSessionID string                `json:"parent_session_id,omitempty"`
 	Title           string                `json:"title"`
 	Harness         HarnessKind           `json:"harness"`
 	Model           string                `json:"model,omitempty"`
@@ -154,13 +153,12 @@ type ContextAttachment struct {
 }
 
 // ContextHandoffPacket is a token-budgeted portable context summary produced when
-// switching harnesses in-place, forking across harnesses, or merging a forked child
-// branch back into its parent thread.
+// switching harnesses in-place or migrating a session across worktrees.
 type ContextHandoffPacket struct {
 	SourceSessionID string      `json:"source_session_id"`
 	SourceHarness   HarnessKind `json:"source_harness,omitempty"`
 	TargetHarness   HarnessKind `json:"target_harness,omitempty"`
-	Mode            string      `json:"mode"` // "full" | "delta" | "merge_back"
+	Mode            string      `json:"mode"` // "full" | "delta"
 	FromSeq         uint64      `json:"from_seq"`
 	ToSeq           uint64      `json:"to_seq"`
 	TokenCap        int         `json:"token_cap"`
@@ -196,4 +194,12 @@ type InlineAnnotation struct {
 	HunkIndex int       `json:"hunk_index,omitempty"`
 	Comment   string    `json:"comment"`
 	CreatedAt time.Time `json:"created_at"`
+}
+
+// SlashCommand describes an agent-native slash command or workspace skill.
+type SlashCommand struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	InputHint   string `json:"input_hint,omitempty"`
+	Source      string `json:"source,omitempty"` // "agent" | "skill" | "builtin"
 }

@@ -158,52 +158,55 @@ func (app *App) renderSidebar(c *ui.Context, spec ThemeSpec) {
 					app.rebuildFlatThreads()
 				}
 
-				// Concentric Attention | Projects segmented switcher
+				// Concentric Attention | Projects segmented switcher (ButtonBase avoids default ui.Button face overwrite)
 				segRadius := NestedRadius(RadiusLG, SpaceHair)
+				activeSegBg := t.Accent.Alpha(0.16).Over(spec.Tokens.PopoverBg)
 				ui.Row(c.Key("sidebar-view-switcher")).
 					Role(ui.RoleRadioGroup).
 					FillWidth().
 					Padding(SpaceHair).
 					Gap(SpaceHair).
-					Background(spec.Tokens.TrayBg).
+					Background(spec.Tokens.SliderTrackBg).
 					Border(1, spec.Tokens.HairlineBorder).
 					Radius(RadiusLG).
 					Children(func() {
-						attActive := app.sidebarView == "attention"
-						attBtn := ui.Button(c.Key("btn-sidebar-view-attention"), m.SidebarViewAttention()).
-							Role(ui.RoleRadio).
-							Checked(attActive).
-							KeepFocus().
-							Grow(1).
-							Padding(Space1, Space2).
-							Radius(segRadius).
-							Transition(transitionInteractiveColors())
-						if attActive {
-							attBtn.Background(spec.Tokens.CardBg).Border(1, spec.Tokens.HairlineBorder).TextColor(t.Text)
-						} else {
-							attBtn.TextColor(t.TextMuted)
-						}
-						if attBtn.Clicked() && !attActive {
-							_ = reg.Execute(vim.ActionSidebarViewAttention, nil)
+						renderSeg := func(key, label string, active bool, actionID string) {
+							btn := ui.ButtonBase(c.Key(key)).
+								Role(ui.RoleRadio).
+								Label(label).
+								Checked(active).
+								KeepFocus().
+								Grow(1).
+								MinWidth(0).
+								Padding(Space1, Space2).
+								Radius(segRadius).
+								Cursor(ui.CursorPointer).
+								Transition(transitionInteractiveColors())
+							txtCol := t.TextMuted
+							if active {
+								btn.Background(activeSegBg).
+									Border(1, t.Accent.Alpha(0.75)).
+									Shadow(0, 1, 3, 0, spec.Tokens.ComposerShadow)
+								txtCol = t.Text
+							} else if btn.Hovered() {
+								btn.Background(t.SurfaceHover).Border(1, spec.Transparent)
+								txtCol = t.Text
+							} else {
+								btn.Background(spec.Transparent).Border(1, spec.Transparent)
+							}
+							btn.Children(func() {
+								txt := ui.Text(c, label).FontSize(12).SingleLine().TextColor(txtCol)
+								if active {
+									txt.Bold()
+								}
+							})
+							if btn.Clicked() && !active {
+								_ = reg.Execute(actionID, nil)
+							}
 						}
 
-						projActive := app.sidebarView == "projects"
-						projBtn := ui.Button(c.Key("btn-sidebar-view-projects"), m.SidebarViewProjects()).
-							Role(ui.RoleRadio).
-							Checked(projActive).
-							KeepFocus().
-							Grow(1).
-							Padding(Space1, Space2).
-							Radius(segRadius).
-							Transition(transitionInteractiveColors())
-						if projActive {
-							projBtn.Background(spec.Tokens.CardBg).Border(1, spec.Tokens.HairlineBorder).TextColor(t.Text)
-						} else {
-							projBtn.TextColor(t.TextMuted)
-						}
-						if projBtn.Clicked() && !projActive {
-							_ = reg.Execute(vim.ActionSidebarViewProjects, nil)
-						}
+						renderSeg("btn-sidebar-view-attention", m.SidebarViewAttention(), app.sidebarView == "attention", vim.ActionSidebarViewAttention)
+						renderSeg("btn-sidebar-view-projects", m.SidebarViewProjects(), app.sidebarView == "projects", vim.ActionSidebarViewProjects)
 					})
 
 				// Compact "Next Needs You" attention jump pill when any thread needs action
@@ -756,8 +759,7 @@ func (app *App) renderProjectGroup(c *ui.Context, spec ThemeSpec, projIdx int, p
 			return
 		}
 
-		// Threads inside Project (ordered parent-before-child by rebuildFlatThreads;
-		// ↳ child indentation is strictly limited to Projects view).
+		// Threads inside Project
 		defaultBr := strings.TrimSpace(pg.DefaultBranch)
 		if defaultBr == "" {
 			defaultBr = "main"
@@ -845,21 +847,11 @@ func (app *App) renderProjectGroup(c *ui.Context, spec ThemeSpec, projIdx int, p
 					})
 					return
 				}
-				seenVisible := make(map[string]bool, len(visibleThreads))
 				narrowSidebar := app.sidebarWidth > 0 && app.sidebarWidth < 236
 				for _, th := range visibleThreads {
 					th := th
 					isSelected := active != nil && active.ID == th.ID
-					showIndent := th.ParentSessionID != "" && seenVisible[th.ParentSessionID]
-					isOrphanChild := th.ParentSessionID != "" && !showIndent
-					seenVisible[th.ID] = true
-
-					leftPad := float32(8)
-					if showIndent {
-						depth := threadLineageDepth(pg, th)
-						leftPad = float32(8 + min(max(depth, 1), 2)*8)
-					}
-					moveDiffToSecondLine := (th.Additions > 0 || th.Deletions > 0) && (narrowSidebar || showIndent)
+					moveDiffToSecondLine := (th.Additions > 0 || th.Deletions > 0) && narrowSidebar
 
 					row := ui.Column(c.Key("thread-" + th.ID)).
 						Role(ui.RoleButton).
@@ -867,7 +859,7 @@ func (app *App) renderProjectGroup(c *ui.Context, spec ThemeSpec, projIdx int, p
 						Focusable().
 						TabStop(false).
 						FillWidth().
-						Padding(5, 8, 5, leftPad).
+						Padding(5, 8, 5, 8).
 						Gap(3).
 						Radius(NestedRadius(RadiusCard, Space2)).
 						Cursor(ui.CursorPointer).
@@ -891,11 +883,6 @@ func (app *App) renderProjectGroup(c *ui.Context, spec ThemeSpec, projIdx int, p
 
 					row.Children(func() {
 						ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-							if showIndent {
-								ui.Box(c).Width(12).Shrink(0).AlignItems(ui.Center).Children(func() {
-									ui.Text(c, "↳").FontSize(11).TextColor(t.TextMuted)
-								})
-							}
 							dot, dotColor := threadStatusGlyph(spec, th)
 							ui.Text(c, dot).FontSize(12).Bold().Shrink(0).TextColor(dotColor)
 							if app.isFlashActive() && app.vim.FlashQuery() != "" {
@@ -929,22 +916,8 @@ func (app *App) renderProjectGroup(c *ui.Context, spec ThemeSpec, projIdx int, p
 
 						branch := th.SourceBranch()
 						showBranch := branch != "" && !th.IsMainWorktree && branch != defaultBr
-						if th.Harness != "" || showBranch || isOrphanChild || moveDiffToSecondLine {
-							metaLeftPad := float32(16)
-							if showIndent {
-								metaLeftPad = 34
-							}
-							ui.Row(c).FillWidth().Padding(0, 0, 0, metaLeftPad).Gap(5).AlignItems(ui.Center).Children(func() {
-								if isOrphanChild {
-									ui.Text(c, m.SidebarForkBadge()).
-										FontSize(10).
-										SingleLine().
-										Shrink(0).
-										TextColor(t.Accent).
-										Background(t.Accent.Alpha(0.14)).
-										Padding(1, 5).
-										Radius(4)
-								}
+						if th.Harness != "" || showBranch || moveDiffToSecondLine {
+							ui.Row(c).FillWidth().Padding(0, 0, 0, 16).Gap(5).AlignItems(ui.Center).Children(func() {
 								if th.Harness != "" {
 									ui.Text(c, string(th.Harness)).
 										FontSize(10).
@@ -1028,7 +1001,7 @@ func (app *App) renderSidebarThreadRow(c *ui.Context, spec ThemeSpec, th *thread
 	}
 
 	row.Children(func() {
-		// Top line: Status Glyph + Project Monogram Badge + Fork Badge (Attention view) + Title + Diff Stats + Age
+		// Top line: Status Glyph + Project Monogram Badge + Title + Diff Stats + Age
 		ui.Row(c).FillWidth().Gap(SpaceTight).AlignItems(ui.Center).Children(func() {
 			dot, dotColor := threadStatusGlyph(spec, th)
 			ui.Text(c, dot).FontSize(12).Bold().TextColor(dotColor)
@@ -1042,17 +1015,6 @@ func (app *App) renderSidebarThreadRow(c *ui.Context, spec ThemeSpec, th *thread
 				Border(1, spec.Tokens.HairlineBorder).
 				Padding(1, 4).
 				Radius(NestedRadius(RadiusMD, SpaceHair))
-
-			if th.ParentSessionID != "" {
-				ui.Text(c, app.msgs().SidebarForkBadge()).
-					FontSize(10).
-					SingleLine().
-					Shrink(0).
-					TextColor(t.Accent).
-					Background(t.Accent.Alpha(0.14)).
-					Padding(1, 5).
-					Radius(4)
-			}
 
 			if app.isFlashActive() && app.vim.FlashQuery() != "" {
 				ui.Box(c).Grow(1).MinWidth(0).Children(func() {

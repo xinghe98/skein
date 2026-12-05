@@ -27,7 +27,6 @@ type threadItem struct {
 	ProjectName         string
 	HostID              string
 	HostCapsule         string
-	ParentSessionID     string
 	WorktreeID          string
 	WorktreeName        string
 	WorktreePath        string
@@ -127,7 +126,6 @@ type diffNote struct {
 func seedSmokeProjects() ([]*projectGroup, []protocol.DiffFileStat, []protocol.PlanStep) {
 	capsFull := protocol.Capabilities{
 		CanSteer:            true,
-		CanFork:             true,
 		CanResume:           true,
 		SupportsThinking:    true,
 		SupportsApprovals:   true,
@@ -358,6 +356,54 @@ func seedSmokeProjects() ([]*projectGroup, []protocol.DiffFileStat, []protocol.P
 	}
 
 	return groups, files, plan
+}
+
+// seedOfflineSmokeHarnesses provides demo catalog data ONLY when running in pure
+// offline smoke mode without any attached *client.Pool / daemon host. When a live
+// daemon is connected, ModelPicker exclusively displays models discovered by the daemon.
+func seedOfflineSmokeHarnesses() []protocol.HarnessInfo {
+	return []protocol.HarnessInfo{
+		{
+			Kind:          protocol.HarnessCodex,
+			DisplayName:   "Codex",
+			Available:     true,
+			CatalogStatus: "ready",
+			Models: []protocol.ModelInfo{
+				{ID: "gpt-5.3-codex", DisplayName: "GPT-5.3 Codex", Provider: "OpenAI", ReasoningEffort: "medium", Efforts: []string{"low", "medium", "high", "xhigh"}, Default: true},
+				{ID: "gpt-5.2-codex", DisplayName: "GPT-5.2 Codex", Provider: "OpenAI", ReasoningEffort: "medium", Efforts: []string{"low", "medium", "high"}},
+			},
+		},
+		{
+			Kind:          protocol.HarnessOMP,
+			DisplayName:   "OMP",
+			Available:     true,
+			CatalogStatus: "ready",
+			Models: []protocol.ModelInfo{
+				{ID: "anthropic/claude-opus-4-6", DisplayName: "Claude Opus 4.6", Provider: "Anthropic", ReasoningEffort: "high", Efforts: []string{"off", "minimal", "low", "medium", "high", "xhigh"}, Default: true},
+				{ID: "anthropic/claude-sonnet-4-5", DisplayName: "Claude Sonnet 4.5", Provider: "Anthropic", ReasoningEffort: "medium", Efforts: []string{"off", "minimal", "low", "medium", "high"}},
+			},
+		},
+		{
+			Kind:          protocol.HarnessOpenCode,
+			DisplayName:   "OpenCode",
+			Available:     true,
+			CatalogStatus: "ready",
+			Models: []protocol.ModelInfo{
+				{ID: "anthropic/claude-sonnet-4-5", DisplayName: "Claude Sonnet 4.5", Provider: "Anthropic", ReasoningEffort: "medium", Efforts: []string{"low", "medium", "high"}, Default: true},
+				{ID: "opencode/big-pickle", DisplayName: "Big Pickle", Provider: "OpenCode"},
+			},
+		},
+		{
+			Kind:          protocol.HarnessAntigravity,
+			DisplayName:   "Antigravity",
+			Available:     true,
+			CatalogStatus: "ready",
+			Models: []protocol.ModelInfo{
+				{ID: "gemini-4-neon", DisplayName: "Gemini 4 Neon", Provider: "Google", ReasoningEffort: "high", Efforts: []string{"low", "medium", "high", "xhigh"}, Default: true},
+				{ID: "gemini-4-carbon", DisplayName: "Gemini 4 Carbon", Provider: "Google", ReasoningEffort: "medium", Efforts: []string{"low", "medium", "high"}},
+			},
+		},
+	}
 }
 
 type sampleDiffSource struct {

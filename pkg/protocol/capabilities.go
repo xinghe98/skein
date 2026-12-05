@@ -1,5 +1,7 @@
 package protocol
 
+import "time"
+
 // HarnessKind identifies one of the supported agent harnesses or the PTY escape hatch.
 type HarnessKind string
 
@@ -26,7 +28,6 @@ func (k HarnessKind) Valid() bool {
 // than branching on HarnessKind strings.
 type Capabilities struct {
 	CanSteer            bool `json:"can_steer"`
-	CanFork             bool `json:"can_fork"`
 	CanResume           bool `json:"can_resume"`
 	SupportsThinking    bool `json:"supports_thinking"`
 	SupportsApprovals   bool `json:"supports_approvals"`
@@ -46,11 +47,14 @@ type ModelInfo struct {
 
 // HarnessInfo reports local availability and capabilities for a harness driver.
 type HarnessInfo struct {
-	Kind         HarnessKind  `json:"kind"`
-	DisplayName  string       `json:"display_name"`
-	Available    bool         `json:"available"`
-	Version      string       `json:"version,omitempty"`
-	BinaryPath   string       `json:"binary_path,omitempty"`
-	Capabilities Capabilities `json:"capabilities"`
-	Models       []ModelInfo  `json:"models,omitempty"`
+	Kind            HarnessKind  `json:"kind"`
+	DisplayName     string       `json:"display_name"`
+	Available       bool         `json:"available"`
+	Version         string       `json:"version,omitempty"`
+	BinaryPath      string       `json:"binary_path,omitempty"`
+	Capabilities    Capabilities `json:"capabilities"`
+	Models          []ModelInfo  `json:"models,omitempty"`
+	CatalogStatus   string       `json:"catalog_status,omitempty"` // "ready" | "loading" | "stale" | "auth_required" | "error"
+	CatalogError    string       `json:"catalog_error,omitempty"`
+	ModelsFetchedAt *time.Time   `json:"models_fetched_at,omitempty"`
 }

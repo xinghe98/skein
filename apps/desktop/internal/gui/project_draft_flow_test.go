@@ -35,6 +35,8 @@ type draftFlowMockServer struct {
 	createCalls      []protocol.CreateSessionParams
 	startTurnCalls   []protocol.StartTurnParams
 	setHarnessCalls  []protocol.SetSessionHarnessParams
+	filesCalls       []protocol.ListWorktreeFilesParams
+	workspaceFiles   []string
 
 	seq       atomic.Uint64
 	projSeq   atomic.Int64
@@ -47,10 +49,64 @@ func newDraftFlowMockServer() *draftFlowMockServer {
 		hostID:    "host-local",
 		hostName:  "local",
 		worktrees: make(map[string][]protocol.WorktreeInfo),
+		workspaceFiles: []string{
+			"README.md",
+			"cmd/skeind/main.go",
+			"internal/daemon/router.go",
+			"apps/desktop/internal/gui/composer_autocomplete.go",
+		},
 		harnesses: []protocol.HarnessInfo{
-			{Kind: protocol.HarnessCodex, DisplayName: "Codex CLI", Available: true, Version: "0.172.0"},
-			{Kind: protocol.HarnessOMP, DisplayName: "OMP", Available: true, Version: "omp/19.1.1"},
-			{Kind: protocol.HarnessOpenCode, DisplayName: "OpenCode", Available: true, Version: "1.19.6"},
+			{
+				Kind:          protocol.HarnessCodex,
+				DisplayName:   "Codex CLI",
+				Available:     true,
+				Version:       "0.172.0",
+				CatalogStatus: "ready",
+				Models: []protocol.ModelInfo{
+					{
+						ID:              "gpt-5.3-codex",
+						DisplayName:     "GPT-5.3 Codex",
+						Provider:        "OpenAI",
+						Default:         true,
+						ReasoningEffort: "medium",
+						Efforts:         []string{"low", "medium", "high", "xhigh"},
+					},
+				},
+			},
+			{
+				Kind:          protocol.HarnessOMP,
+				DisplayName:   "OMP",
+				Available:     true,
+				Version:       "omp/19.1.1",
+				CatalogStatus: "ready",
+				Models: []protocol.ModelInfo{
+					{
+						ID:              "anthropic/claude-opus-4-6",
+						DisplayName:     "Claude Opus 4.6",
+						Provider:        "Anthropic",
+						Default:         true,
+						ReasoningEffort: "high",
+						Efforts:         []string{"low", "medium", "high", "xhigh"},
+					},
+				},
+			},
+			{
+				Kind:          protocol.HarnessOpenCode,
+				DisplayName:   "OpenCode",
+				Available:     true,
+				Version:       "1.19.6",
+				CatalogStatus: "ready",
+				Models: []protocol.ModelInfo{
+					{
+						ID:              "anthropic/claude-sonnet-4-5",
+						DisplayName:     "Claude Sonnet 4.5",
+						Provider:        "Anthropic",
+						Default:         true,
+						ReasoningEffort: "medium",
+						Efforts:         []string{"low", "medium", "high"},
+					},
+				},
+			},
 			{Kind: protocol.HarnessAntigravity, DisplayName: "Antigravity", Available: false},
 		},
 	}
@@ -222,6 +278,17 @@ func (s *draftFlowMockServer) serve(st *pipeJSONStream) {
 			sendOK(out)
 		case protocol.MethodWorktreeDiff:
 			sendOK(protocol.DiffUpdatedPayload{})
+		case protocol.MethodWorktreeFiles:
+			var p protocol.ListWorktreeFilesParams
+			_ = json.Unmarshal(req.Params, &p)
+			s.mu.Lock()
+			s.filesCalls = append(s.filesCalls, p)
+			files := append([]string(nil), s.workspaceFiles...)
+			s.mu.Unlock()
+			sendOK(protocol.ListWorktreeFilesResult{
+				WorktreeID: p.WorktreeID,
+				Files:      files,
+			})
 		case protocol.MethodSessionList:
 			var p struct {
 				ProjectID string `json:"project_id"`
@@ -302,7 +369,6 @@ func (s *draftFlowMockServer) serve(st *pipeJSONStream) {
 				Status:          protocol.SessionIdle,
 				Capabilities: protocol.Capabilities{
 					CanSteer:            p.Harness == protocol.HarnessCodex || p.Harness == protocol.HarnessOMP,
-					CanFork:             true,
 					CanResume:           true,
 					SupportsThinking:    true,
 					SupportsApprovals:   true,
@@ -764,5 +830,80 @@ func TestBottomLeftHarnessSelectorAndDraftPromptAutoCreateSession(t *testing.T) 
 	}
 	if !tt.HasText("Host is not connected.") {
 		t.Fatalf("expected disconnected error toast; texts=%v", tt.Texts())
+	}
+}
+
+func TestDraftProjectModeAtFileAutocompleteAndInitialAttachments(t *testing.T) {
+	srv := newDraftFlowMockServer()
+	pool := connectDraftFlowPool(t, srv)
+	repoDir := makeTempGitRepo(t, "draft-ac-repo")
+
+	app := gui.New(gui.Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+		Pool:          pool,
+		DirectoryPicker: func(ctx context.Context, opts gui.DirectoryDialogOptions) (string, error) {
+			return repoDir, nil
+		},
+	})
+	defer app.Close()
+
+	tt := ui.NewTester(app.View, 1380, 860)
+
+	// Open repoDir with 0 existing sessions -> enters draftProjectMode (ActiveThreadID == "").
+	if err := tt.Click("Browse Local Folder…"); err != nil {
+		t.Fatalf("open project: %v", err)
+	}
+	waitForCondition(t, tt, 3*time.Second, func() bool {
+		return !app.IsProjectModalOpen() && app.ProjectCount() == 1 && app.ActiveThreadID() == ""
+	}, "zero-session draft project ready")
+
+	// Enter composer INSERT mode and trigger '@' file autocomplete while th == nil.
+	tt.Type("i")
+	tt.Type("Review @router.go")
+	waitForCondition(t, tt, 2*time.Second, func() bool {
+		return app.IsComposerAutocompleteOpen() &&
+			app.ComposerAutocompleteKind() == "file" &&
+			app.ComposerAutocompleteCount() == 1
+	}, "draft mode @router.go loaded workspace files via worktree.files")
+
+	srv.mu.Lock()
+	filesCallCount := len(srv.filesCalls)
+	var firstFilesCall protocol.ListWorktreeFilesParams
+	if filesCallCount > 0 {
+		firstFilesCall = srv.filesCalls[0]
+	}
+	srv.mu.Unlock()
+	if filesCallCount == 0 {
+		t.Fatal("expected worktree.files RPC to be called in zero-session draft mode")
+	}
+	if firstFilesCall.ProjectID == "" {
+		t.Fatalf("expected non-empty ProjectID in draft mode worktree.files call: %+v", firstFilesCall)
+	}
+
+	// Accept completion via Tab -> inserts @internal/daemon/router.go into draft.
+	tt.Key(0, ui.KeyTab)
+	tt.Frame()
+	if app.IsComposerAutocompleteOpen() {
+		t.Fatal("expected autocomplete closed after Tab acceptance in draft mode")
+	}
+	if got := app.ComposerDraft(); got != "Review @internal/daemon/router.go " {
+		t.Fatalf("expected draft %q, got %q", "Review @internal/daemon/router.go ", got)
+	}
+
+	// Submit first prompt -> auto-creates session AND forwards ContextAttachments to initial StartTurn!
+	tt.Key(0, ui.KeyEnter)
+	waitForCondition(t, tt, 4*time.Second, func() bool {
+		srv.mu.Lock()
+		turns := len(srv.startTurnCalls)
+		srv.mu.Unlock()
+		return app.ActiveThreadID() != "" && turns == 1
+	}, "draft prompt created session and dispatched first turn")
+
+	srv.mu.Lock()
+	gotTurn := srv.startTurnCalls[0]
+	srv.mu.Unlock()
+	if len(gotTurn.Attachments) != 1 || gotTurn.Attachments[0].Kind != "file" || gotTurn.Attachments[0].Path != "internal/daemon/router.go" {
+		t.Fatalf("expected initial StartTurn to receive @file attachment internal/daemon/router.go, got %+v", gotTurn.Attachments)
 	}
 }

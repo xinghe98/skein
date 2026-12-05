@@ -23,10 +23,6 @@ const (
 	stderrCrashTailBytes  = 4096
 )
 
-// SessionForker aliases adapter.SessionForker for backwards compatibility with callers
-// checking native upstream thread forking (`thread/fork`).
-type SessionForker = adapter.SessionForker
-
 type pendingCall struct {
 	ch        chan codexEnvelope
 	onSuccess func(json.RawMessage)
@@ -62,8 +58,9 @@ type cachedItemMeta struct {
 	deletions int
 }
 
-// Session implements adapter.SessionHandle, adapter.ResumeTokenProvider, and SessionForker
-// over a dedicated `codex app-server` stdio subprocess.
+// Session implements adapter.SessionHandle, adapter.ResumeTokenProvider,
+// adapter.ReasoningEffortSetter, adapter.ModelCatalogObserver, and
+// adapter.CommandCatalogObserver over a dedicated `codex app-server` stdio subprocess.
 type Session struct {
 	proc         *adapter.ManagedProcess
 	sink         adapter.EventSink
@@ -91,6 +88,10 @@ type Session struct {
 	overrideApprovalPolicy string
 	overrideSandbox        string
 	status                 protocol.SessionStatus
+	discoveredModels       []protocol.ModelInfo
+	onModelsChanged        func([]protocol.ModelInfo)
+	discoveredCommands     []protocol.SlashCommand
+	onCommandsChanged      func([]protocol.SlashCommand)
 
 	pendingRPC        map[string]*pendingCall
 	pendingApprovals  map[string]*pendingApproval
@@ -117,10 +118,11 @@ type Session struct {
 }
 
 var (
-	_ adapter.SessionHandle         = (*Session)(nil)
-	_ adapter.ResumeTokenProvider   = (*Session)(nil)
-	_ adapter.SessionForker         = (*Session)(nil)
-	_ adapter.ReasoningEffortSetter = (*Session)(nil)
+	_ adapter.SessionHandle          = (*Session)(nil)
+	_ adapter.ResumeTokenProvider    = (*Session)(nil)
+	_ adapter.ReasoningEffortSetter  = (*Session)(nil)
+	_ adapter.ModelCatalogObserver   = (*Session)(nil)
+	_ adapter.CommandCatalogObserver = (*Session)(nil)
 )
 
 func newSession(
@@ -178,17 +180,36 @@ func (s *Session) ResumeToken() string {
 	return s.threadID
 }
 
-func (s *Session) handshake(ctx context.Context, resumeToken, forkSourceToken string) error {
+// DiscoveredModels returns a snapshot of models discovered during session startup.
+func (s *Session) DiscoveredModels() []protocol.ModelInfo {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return adapter.CloneModelInfos(s.discoveredModels)
+}
+
+// SetOnModelsChanged registers a callback invoked when the session updates its discovered model catalog.
+func (s *Session) SetOnModelsChanged(fn func([]protocol.ModelInfo)) {
+	s.mu.Lock()
+	s.onModelsChanged = fn
+	s.mu.Unlock()
+}
+
+// DiscoveredCommands returns a snapshot of slash commands discovered during session startup.
+func (s *Session) DiscoveredCommands() []protocol.SlashCommand {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return adapter.CloneSlashCommands(s.discoveredCommands)
+}
+
+// SetOnCommandsChanged registers a callback invoked when the session updates its discovered command catalog.
+func (s *Session) SetOnCommandsChanged(fn func([]protocol.SlashCommand)) {
+	s.mu.Lock()
+	s.onCommandsChanged = fn
+	s.mu.Unlock()
+}
+
+func (s *Session) handshake(ctx context.Context, resumeToken string) error {
 	trimmedResume := strings.TrimSpace(resumeToken)
-	trimmedFork := strings.TrimSpace(forkSourceToken)
-	if trimmedResume != "" && trimmedFork != "" {
-		return protocol.NewRPCError(
-			protocol.CodeInvalidParams,
-			protocol.ErrInvalidParams,
-			"resume_token and fork_source_token are mutually exclusive",
-			nil,
-		)
-	}
 
 	initParams := initializeParams{
 		ClientInfo: clientInfo{
@@ -217,17 +238,7 @@ func (s *Session) handshake(ctx context.Context, resumeToken, forkSourceToken st
 
 	var rawThreadResp json.RawMessage
 	var err error
-	switch {
-	case trimmedFork != "":
-		rawThreadResp, err = s.callRPCWithHook(ctx, "thread/fork", threadForkParams{
-			ThreadID:          trimmedFork,
-			Cwd:               cwd,
-			Model:             model,
-			ApprovalPolicy:    approvalPolicy,
-			Sandbox:           sandbox,
-			ApprovalsReviewer: "user",
-		}, nil)
-	case trimmedResume != "":
+	if trimmedResume != "" {
 		rawThreadResp, err = s.callRPCWithHook(ctx, "thread/resume", threadResumeParams{
 			ThreadID:       trimmedResume,
 			Cwd:            cwd,
@@ -235,7 +246,7 @@ func (s *Session) handshake(ctx context.Context, resumeToken, forkSourceToken st
 			ApprovalPolicy: approvalPolicy,
 			Sandbox:        sandbox,
 		}, nil)
-	default:
+	} else {
 		rawThreadResp, err = s.callRPCWithHook(ctx, "thread/start", threadStartParams{
 			Cwd:               cwd,
 			Model:             model,
@@ -250,26 +261,15 @@ func (s *Session) handshake(ctx context.Context, resumeToken, forkSourceToken st
 
 	var threadRes threadResponseResult
 	if len(rawThreadResp) > 0 {
-		if uErr := json.Unmarshal(rawThreadResp, &threadRes); uErr != nil && trimmedFork != "" {
-			return s.wrapProtocolError(protocol.CodeInternalError, protocol.ErrInternal, "codex thread/fork returned invalid response payload")
-		}
+		_ = json.Unmarshal(rawThreadResp, &threadRes)
 	}
 
 	threadID := strings.TrimSpace(threadRes.Thread.ID)
-	if trimmedFork != "" {
-		if threadID == "" {
-			return s.wrapProtocolError(protocol.CodeInternalError, protocol.ErrInternal, "codex thread/fork returned empty thread.id")
-		}
-		if threadID == trimmedFork {
-			return s.wrapProtocolError(protocol.CodeInternalError, protocol.ErrInternal, "codex thread/fork returned parent thread.id instead of a distinct thread.id")
-		}
-	} else {
-		if threadID == "" {
-			threadID = trimmedResume
-		}
-		if threadID == "" {
-			return s.wrapProtocolError(protocol.CodeInternalError, protocol.ErrInternal, "codex thread handshake returned empty thread.id")
-		}
+	if threadID == "" {
+		threadID = trimmedResume
+	}
+	if threadID == "" {
+		return s.wrapProtocolError(protocol.CodeInternalError, protocol.ErrInternal, "codex thread handshake returned empty thread.id")
 	}
 
 	s.mu.Lock()
@@ -282,69 +282,111 @@ func (s *Session) handshake(ctx context.Context, resumeToken, forkSourceToken st
 	}
 	s.mu.Unlock()
 
+	// Best-effort live model & command catalog discovery during handshake (non-fatal if unsupported).
+	s.fetchModelsBestEffort(ctx)
+	if !s.readExited.Load() {
+		s.fetchCommandsBestEffort(ctx)
+	}
+	if s.readExited.Load() {
+		s.mu.Lock()
+		exitErr := s.exitRPCError
+		s.mu.Unlock()
+		if exitErr != nil {
+			return exitErr
+		}
+		return s.wrapProtocolError(protocol.CodeInternalError, protocol.ErrInternal, "codex app-server exited during handshake")
+	}
+
 	s.handshakeDone.Store(true)
 	return nil
 }
 
-// ForkSession forks the current Codex thread into targetCwd via `thread/fork`,
-// returning the newly created distinct Codex `thread.id` without mutating this session.
-func (s *Session) ForkSession(ctx context.Context, targetCwd string) (string, error) {
-	if s.closing.Load() {
-		return "", protocol.NewRPCError(
-			protocol.CodeInternalError,
-			protocol.ErrInternal,
-			"codex session is closing",
-			map[string]any{"session_id": s.sessionID},
-		)
+func (s *Session) fetchModelsBestEffort(ctx context.Context) {
+	modelCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+
+	var allEntries []codexModelEntry
+	seenCursors := make(map[string]struct{})
+	cursor := ""
+	for page := 0; page < maxModelListPages; page++ {
+		raw, err := s.callRPCWithHook(modelCtx, "model/list", modelListParams{
+			Limit:         100,
+			Cursor:        cursor,
+			IncludeHidden: false,
+		}, nil)
+		if err != nil {
+			return
+		}
+		var res modelListResult
+		if err := json.Unmarshal(raw, &res); err != nil {
+			return
+		}
+		entries := res.Data
+		if len(entries) == 0 && len(res.Models) > 0 {
+			entries = res.Models
+		}
+		allEntries = append(allEntries, entries...)
+
+		next := strings.TrimSpace(res.NextCursor)
+		if next == "" {
+			break
+		}
+		if _, dup := seenCursors[next]; dup {
+			break
+		}
+		seenCursors[next] = struct{}{}
+		cursor = next
+	}
+
+	parsed := parseCodexModels(allEntries)
+	if len(parsed) == 0 {
+		return
 	}
 
 	s.mu.Lock()
-	if s.activeSkeinTurnID != "" || s.activeCodexTurnID != "" || s.pendingTurnStart != nil {
-		sessionID := s.sessionID
-		s.mu.Unlock()
-		return "", protocol.NewRPCError(
-			protocol.CodeConflict,
-			protocol.ErrSessionBusy,
-			"cannot fork codex session while a turn is active",
-			map[string]any{"session_id": sessionID},
-		)
-	}
-	threadID := s.threadID
-	cwd := strings.TrimSpace(targetCwd)
-	if cwd == "" {
-		cwd = s.worktreePath
-	}
+	s.discoveredModels = parsed
+	cb := s.onModelsChanged
+	snapshot := adapter.CloneModelInfos(parsed)
 	s.mu.Unlock()
 
-	if threadID == "" {
-		return "", protocol.NewRPCError(
-			protocol.CodeInvalidRequest,
-			protocol.ErrInvalidRequest,
-			"cannot fork session before thread initialization",
-			nil,
-		)
+	if cb != nil {
+		cb(snapshot)
+	}
+}
+
+func (s *Session) fetchCommandsBestEffort(ctx context.Context) {
+	cmdCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+
+	s.mu.Lock()
+	cwd := strings.TrimSpace(s.worktreePath)
+	s.mu.Unlock()
+
+	var params skillsListParams
+	if cwd != "" {
+		params.Cwds = []string{cwd}
 	}
 
-	rawResp, err := s.callRPCWithHook(ctx, "thread/fork", threadForkParams{
-		ThreadID: threadID,
-		Cwd:      cwd,
-	}, nil)
-	if err != nil {
-		return "", err
+	var skills []protocol.SlashCommand
+	if raw, err := s.callRPCWithHook(cmdCtx, "skills/list", params, nil); err == nil {
+		if parsed, pErr := parseCodexSkills(raw); pErr == nil && len(parsed) > 0 {
+			skills = parsed
+		}
 	}
+	if len(skills) == 0 {
+		skills = adapter.ScanWorkspaceSkills(cwd, codexUserSkillDirs()...)
+	}
+	merged := adapter.MergeSlashCommands(codexBuiltinCommands(), skills)
 
-	var res threadResponseResult
-	if err := json.Unmarshal(rawResp, &res); err != nil {
-		return "", s.wrapProtocolError(protocol.CodeInternalError, protocol.ErrInternal, "codex thread/fork returned invalid response payload")
+	s.mu.Lock()
+	s.discoveredCommands = merged
+	cb := s.onCommandsChanged
+	snapshot := adapter.CloneSlashCommands(merged)
+	s.mu.Unlock()
+
+	if cb != nil {
+		cb(snapshot)
 	}
-	forkedID := strings.TrimSpace(res.Thread.ID)
-	if forkedID == "" {
-		return "", s.wrapProtocolError(protocol.CodeInternalError, protocol.ErrInternal, "codex thread/fork returned empty thread.id")
-	}
-	if forkedID == threadID {
-		return "", s.wrapProtocolError(protocol.CodeInternalError, protocol.ErrInternal, "codex thread/fork returned parent thread.id instead of a distinct thread.id")
-	}
-	return forkedID, nil
 }
 
 // StartTurn begins a new user prompt turn (`turn/start`), mapping ContextAttachments
@@ -352,6 +394,7 @@ func (s *Session) ForkSession(ctx context.Context, targetCwd string) (string, er
 func (s *Session) StartTurn(ctx context.Context, req adapter.TurnRequest) error {
 	s.mu.Lock()
 	threadID := s.threadID
+	worktreePath := s.worktreePath
 	model := s.overrideModel
 	if model == "" {
 		model = s.model
@@ -386,7 +429,7 @@ func (s *Session) StartTurn(ctx context.Context, req adapter.TurnRequest) error 
 
 	params := turnStartParams{
 		ThreadID:       threadID,
-		Input:          buildTurnInputs(req.Prompt, req.Attachments),
+		Input:          buildTurnInputs(worktreePath, req.Prompt, req.Attachments),
 		Model:          model,
 		Effort:         effort,
 		ApprovalPolicy: approvalPolicy,

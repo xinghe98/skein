@@ -27,14 +27,32 @@ const (
 	resumeTokenKeyPrefix   = "resume_token:"
 	handoffCursorKeyPrefix = "handoff_cursor:"
 	pendingHandoffMemKey   = "pending_handoff"
-	forkBaseSeqMemKey      = "fork_base_seq"
-	mergeBackCursorMemKey  = "merge_back_cursor"
+
+	defaultCommandCacheTTL         = 60 * time.Second
+	defaultCommandDiscoveryTimeout = 12 * time.Second
 )
+
+type cachedCommandEntry struct {
+	commands  []protocol.SlashCommand
+	fetchedAt time.Time
+}
+
+type sessionCommandMeta struct {
+	fromObserver bool
+	fetchedAt    time.Time
+}
+
+type commandDiscoveryFlight struct {
+	done      chan struct{}
+	cmds      []protocol.SlashCommand
+	fetchedAt time.Time
+	err       error
+}
 
 func isInternalMemoryKey(key string) bool {
 	k := strings.TrimSpace(key)
 	switch k {
-	case resumeTokenMemKey, pendingHandoffMemKey, forkBaseSeqMemKey, mergeBackCursorMemKey:
+	case resumeTokenMemKey, pendingHandoffMemKey, "fork_base_seq", "merge_back_cursor":
 		return true
 	}
 	return strings.HasPrefix(k, resumeTokenKeyPrefix) || strings.HasPrefix(k, handoffCursorKeyPrefix)
@@ -95,8 +113,8 @@ type liveSession struct {
 	diffMu sync.Mutex
 }
 
-// Orchestrator manages registered harness drivers, live SessionHandles, per-session
-// event persistence + fanout, lazy ResumeToken restoration, and automatic Git diff refreshes.
+// Orchestrator manages registered harness drivers, dynamic model catalogs, live SessionHandles,
+// per-session event persistence + fanout, lazy ResumeToken restoration, and automatic Git diff refreshes.
 type Orchestrator struct {
 	hostID          string
 	store           *store.Store
@@ -104,15 +122,33 @@ type Orchestrator struct {
 	approvals       *ApprovalQueue
 	worktreeMgr     *worktree.Manager
 	binaryOverrides map[string]string
+	catalogs        *ModelCatalogManager
 
 	driversMu   sync.RWMutex
 	driverOrder []protocol.HarnessKind
 	drivers     map[protocol.HarnessKind]adapter.Driver
 
+	probeMu    sync.RWMutex
+	lastProbed map[protocol.HarnessKind]protocol.HarnessInfo
+
+	onUpdatedMu        sync.RWMutex
+	onHarnessesUpdated func([]protocol.HarnessInfo)
+
 	liveMu  sync.RWMutex
 	live    map[string]*liveSession
 	busyOps map[string]string
 
+	cmdMu           sync.RWMutex
+	sessionCommands map[string][]protocol.SlashCommand
+	sessionCmdMeta  map[string]sessionCommandMeta
+	sessionCmdVer   map[string]uint64
+	cmdCache        map[string]cachedCommandEntry
+	cmdInFlight     map[string]*commandDiscoveryFlight
+	cmdNowFn        func() time.Time
+	cmdEmitMu       sync.Mutex
+
+	bgMu     sync.Mutex
+	closing  bool
 	bgCtx    context.Context
 	bgCancel context.CancelFunc
 	bgWG     sync.WaitGroup
@@ -120,13 +156,15 @@ type Orchestrator struct {
 
 // OrchestratorConfig configures a Session Orchestrator instance.
 type OrchestratorConfig struct {
-	HostID          string
-	Store           *store.Store
-	Hub             *EventHub
-	Approvals       *ApprovalQueue
-	WorktreeMgr     *worktree.Manager
-	Drivers         []adapter.Driver
-	BinaryOverrides map[string]string
+	HomeDir            string
+	HostID             string
+	Store              *store.Store
+	Hub                *EventHub
+	Approvals          *ApprovalQueue
+	WorktreeMgr        *worktree.Manager
+	Drivers            []adapter.Driver
+	BinaryOverrides    map[string]string
+	OnHarnessesUpdated func([]protocol.HarnessInfo)
 }
 
 // NewOrchestrator constructs an Orchestrator and registers all supplied harness drivers.
@@ -139,18 +177,27 @@ func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
 		}
 	}
 	o := &Orchestrator{
-		hostID:          cfg.HostID,
-		store:           cfg.Store,
-		hub:             cfg.Hub,
-		approvals:       cfg.Approvals,
-		worktreeMgr:     cfg.WorktreeMgr,
-		binaryOverrides: overrides,
-		drivers:         make(map[protocol.HarnessKind]adapter.Driver),
-		live:            make(map[string]*liveSession),
-		busyOps:         make(map[string]string),
-		bgCtx:           bgCtx,
-		bgCancel:        bgCancel,
+		hostID:             cfg.HostID,
+		store:              cfg.Store,
+		hub:                cfg.Hub,
+		approvals:          cfg.Approvals,
+		worktreeMgr:        cfg.WorktreeMgr,
+		binaryOverrides:    overrides,
+		drivers:            make(map[protocol.HarnessKind]adapter.Driver),
+		lastProbed:         make(map[protocol.HarnessKind]protocol.HarnessInfo),
+		onHarnessesUpdated: cfg.OnHarnessesUpdated,
+		live:               make(map[string]*liveSession),
+		busyOps:            make(map[string]string),
+		sessionCommands:    make(map[string][]protocol.SlashCommand),
+		sessionCmdMeta:     make(map[string]sessionCommandMeta),
+		sessionCmdVer:      make(map[string]uint64),
+		cmdCache:           make(map[string]cachedCommandEntry),
+		cmdInFlight:        make(map[string]*commandDiscoveryFlight),
+		cmdNowFn:           func() time.Time { return time.Now().UTC() },
+		bgCtx:              bgCtx,
+		bgCancel:           bgCancel,
 	}
+	o.catalogs = NewModelCatalogManager(cfg.HomeDir, o.onCatalogUpdated)
 	for _, d := range cfg.Drivers {
 		o.RegisterDriver(d)
 	}
@@ -163,6 +210,25 @@ func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
 // Approvals returns the ApprovalQueue bound to this Orchestrator.
 func (o *Orchestrator) Approvals() *ApprovalQueue {
 	return o.approvals
+}
+
+// ModelCatalogs returns the ModelCatalogManager bound to this Orchestrator.
+func (o *Orchestrator) ModelCatalogs() *ModelCatalogManager {
+	return o.catalogs
+}
+
+// SetCatalogHomeDir configures the disk cache base directory for dynamic model catalogs.
+func (o *Orchestrator) SetCatalogHomeDir(homeDir string) {
+	if o.catalogs != nil {
+		o.catalogs.SetHomeDir(homeDir)
+	}
+}
+
+// SetOnHarnessesUpdated registers the callback invoked whenever harness model catalogs update.
+func (o *Orchestrator) SetOnHarnessesUpdated(fn func([]protocol.HarnessInfo)) {
+	o.onUpdatedMu.Lock()
+	o.onHarnessesUpdated = fn
+	o.onUpdatedMu.Unlock()
 }
 
 // RegisterDriver installs or replaces a harness Driver by its Kind().
@@ -179,8 +245,9 @@ func (o *Orchestrator) RegisterDriver(d adapter.Driver) {
 	o.driversMu.Unlock()
 }
 
-// ProbeAll probes all registered harness drivers and returns their availability and capability metadata.
-func (o *Orchestrator) ProbeAll(ctx context.Context) []protocol.HarnessInfo {
+const defaultDriverProbeTimeout = 3 * time.Second
+
+func (o *Orchestrator) orderedDrivers() []adapter.Driver {
 	o.driversMu.RLock()
 	ordered := make([]adapter.Driver, 0, len(o.driverOrder))
 	for _, k := range o.driverOrder {
@@ -189,7 +256,67 @@ func (o *Orchestrator) ProbeAll(ctx context.Context) []protocol.HarnessInfo {
 		}
 	}
 	o.driversMu.RUnlock()
+	return ordered
+}
 
+func (o *Orchestrator) getLastProbed(kind protocol.HarnessKind) (protocol.HarnessInfo, bool) {
+	o.probeMu.RLock()
+	info, ok := o.lastProbed[kind]
+	o.probeMu.RUnlock()
+	if !ok {
+		return protocol.HarnessInfo{}, false
+	}
+	return cloneHarnessInfo(info), true
+}
+
+func (o *Orchestrator) setLastProbed(info protocol.HarnessInfo) {
+	o.probeMu.Lock()
+	o.lastProbed[info.Kind] = cloneHarnessInfo(info)
+	o.probeMu.Unlock()
+}
+
+func (o *Orchestrator) probeDrivers(ctx context.Context, drivers []adapter.Driver) []protocol.HarnessInfo {
+	results := make([]protocol.HarnessInfo, len(drivers))
+	var wg sync.WaitGroup
+	for i, drv := range drivers {
+		wg.Add(1)
+		go func(idx int, d adapter.Driver) {
+			defer wg.Done()
+			probeCtx, cancel := context.WithTimeout(ctx, defaultDriverProbeTimeout)
+			defer cancel()
+			info, err := d.Probe(probeCtx)
+			if info.Kind == "" {
+				info.Kind = d.Kind()
+			}
+			if err != nil {
+				info.Available = false
+			}
+			o.setLastProbed(info)
+			results[idx] = cloneHarnessInfo(info)
+		}(i, drv)
+	}
+	wg.Wait()
+	return results
+}
+
+func applyCatalogSnapshot(info *protocol.HarnessInfo, snap CatalogSnapshot) {
+	info.Models = cloneModelInfos(snap.Models)
+	info.CatalogStatus = snap.Status
+	info.CatalogError = snap.Error
+	if snap.FetchedAt != nil {
+		ts := snap.FetchedAt.UTC()
+		info.ModelsFetchedAt = &ts
+	} else {
+		info.ModelsFetchedAt = nil
+	}
+}
+
+// ProbeAll probes all registered harness drivers in parallel (bounded 3s per driver) without
+// blocking on slow model catalog discovery. For available ModelDiscoverer drivers, matching
+// disk caches are hydrated synchronously while missing or expired catalogs refresh in the
+// background and push NotifyHarnessesUpdated upon completion.
+func (o *Orchestrator) ProbeAll(ctx context.Context) []protocol.HarnessInfo {
+	ordered := o.orderedDrivers()
 	if len(ordered) == 0 {
 		return []protocol.HarnessInfo{}
 	}
@@ -200,43 +327,609 @@ func (o *Orchestrator) ProbeAll(ctx context.Context) []protocol.HarnessInfo {
 		wg.Add(1)
 		go func(idx int, d adapter.Driver) {
 			defer wg.Done()
-			probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			defer cancel()
+			probeCtx, cancel := context.WithTimeout(ctx, defaultDriverProbeTimeout)
 			info, err := d.Probe(probeCtx)
+			cancel()
 			if info.Kind == "" {
 				info.Kind = d.Kind()
 			}
 			if err != nil {
 				info.Available = false
 			}
-			results[idx] = info
+			o.setLastProbed(info)
+
+			if disc, isDisc := d.(adapter.ModelDiscoverer); isDisc {
+				if info.Available {
+					snap := o.catalogs.SnapshotAndTriggerAsync(ctx, info.Kind, disc)
+					applyCatalogSnapshot(&info, snap)
+				} else {
+					info.Models = nil
+					info.CatalogStatus = ""
+					info.CatalogError = ""
+					info.ModelsFetchedAt = nil
+				}
+			} else {
+				if liveSnap, hasLive := o.catalogs.CachedSnapshot(info.Kind); hasLive && len(liveSnap.Models) > 0 {
+					applyCatalogSnapshot(&info, liveSnap)
+				} else if len(info.Models) > 0 && info.CatalogStatus == "" {
+					info.CatalogStatus = CatalogStatusReady
+				}
+			}
+			results[idx] = cloneHarnessInfo(info)
 		}(i, drv)
 	}
 	wg.Wait()
 	return results
 }
 
+// PrewarmModelCatalogs triggers a non-blocking background probe and async model catalog warmup
+// bound to the Orchestrator's lifecycle context so Shutdown/Close cleans up with zero leaked goroutines.
+func (o *Orchestrator) PrewarmModelCatalogs() {
+	o.goBg(func() {
+		if o.bgCtx.Err() != nil {
+			return
+		}
+		_ = o.ProbeAll(o.bgCtx)
+	})
+}
+
+// RefreshHarnessModels refreshes dynamic model catalogs for targetKind (or all available
+// discoverable harnesses in parallel when targetKind is empty), broadcasts NotifyHarnessesUpdated
+// to connected clients, and returns the complete updated []protocol.HarnessInfo slice.
+func (o *Orchestrator) RefreshHarnessModels(
+	ctx context.Context,
+	targetKind protocol.HarnessKind,
+	force bool,
+) ([]protocol.HarnessInfo, error) {
+	if targetKind != "" {
+		if !targetKind.Valid() || targetKind == protocol.HarnessPTY {
+			return nil, protocol.NewRPCError(
+				protocol.CodeInvalidParams,
+				protocol.ErrInvalidParams,
+				fmt.Sprintf("unsupported structured harness %q", targetKind),
+				map[string]any{"harness": string(targetKind)},
+			)
+		}
+		if _, ok := o.lookupDriver(targetKind); !ok {
+			return nil, protocol.NewRPCError(
+				protocol.CodeHarnessUnavailable,
+				protocol.ErrHarnessUnavailable,
+				fmt.Sprintf("no driver registered for harness %q", targetKind),
+				map[string]any{"harness": string(targetKind)},
+			)
+		}
+	}
+
+	ordered := o.orderedDrivers()
+	if len(ordered) == 0 {
+		return []protocol.HarnessInfo{}, nil
+	}
+
+	var toProbe []adapter.Driver
+	o.probeMu.RLock()
+	for _, drv := range ordered {
+		_, hasProbed := o.lastProbed[drv.Kind()]
+		if targetKind == "" || drv.Kind() == targetKind || !hasProbed {
+			toProbe = append(toProbe, drv)
+		}
+	}
+	o.probeMu.RUnlock()
+
+	if len(toProbe) > 0 {
+		o.probeDrivers(ctx, toProbe)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+	}
+
+	var (
+		wg       sync.WaitGroup
+		errMu    sync.Mutex
+		firstErr error
+	)
+	for _, drv := range ordered {
+		kind := drv.Kind()
+		if targetKind != "" && kind != targetKind {
+			continue
+		}
+		disc, ok := drv.(adapter.ModelDiscoverer)
+		if !ok {
+			continue
+		}
+		base, hasBase := o.getLastProbed(kind)
+		if !hasBase || !base.Available {
+			continue
+		}
+		wg.Add(1)
+		go func(k protocol.HarnessKind, d adapter.ModelDiscoverer) {
+			defer wg.Done()
+			if _, err := o.catalogs.Refresh(ctx, k, d, force); err != nil {
+				errMu.Lock()
+				if firstErr == nil {
+					firstErr = err
+				}
+				errMu.Unlock()
+			}
+		}(kind, disc)
+	}
+	wg.Wait()
+
+	if firstErr != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+
+	list := o.buildCurrentHarnessesSnapshot()
+	o.emitHarnessesUpdated(list)
+	return list, nil
+}
+
+func (o *Orchestrator) buildCurrentHarnessesSnapshot() []protocol.HarnessInfo {
+	ordered := o.orderedDrivers()
+	if len(ordered) == 0 {
+		return []protocol.HarnessInfo{}
+	}
+	out := make([]protocol.HarnessInfo, len(ordered))
+	for i, drv := range ordered {
+		kind := drv.Kind()
+		info, ok := o.getLastProbed(kind)
+		if !ok {
+			info = protocol.HarnessInfo{
+				Kind:        kind,
+				DisplayName: string(kind),
+				Available:   true,
+			}
+		}
+		if _, isDisc := drv.(adapter.ModelDiscoverer); isDisc {
+			if info.Available {
+				if snap, hasSnap := o.catalogs.CachedSnapshot(kind); hasSnap {
+					applyCatalogSnapshot(&info, snap)
+				} else {
+					info.Models = nil
+					info.CatalogStatus = ""
+					info.CatalogError = ""
+					info.ModelsFetchedAt = nil
+				}
+			} else {
+				info.Models = nil
+				info.CatalogStatus = ""
+				info.CatalogError = ""
+				info.ModelsFetchedAt = nil
+			}
+		} else {
+			if liveSnap, hasSnap := o.catalogs.CachedSnapshot(kind); hasSnap && len(liveSnap.Models) > 0 {
+				applyCatalogSnapshot(&info, liveSnap)
+			} else if len(info.Models) > 0 && info.CatalogStatus == "" {
+				info.CatalogStatus = CatalogStatusReady
+			}
+		}
+		out[i] = cloneHarnessInfo(info)
+	}
+	return out
+}
+
+func (o *Orchestrator) emitHarnessesUpdated(harnesses []protocol.HarnessInfo) {
+	o.onUpdatedMu.RLock()
+	fn := o.onHarnessesUpdated
+	o.onUpdatedMu.RUnlock()
+	if fn != nil {
+		cloned := make([]protocol.HarnessInfo, len(harnesses))
+		for i, h := range harnesses {
+			cloned[i] = cloneHarnessInfo(h)
+		}
+		fn(cloned)
+	}
+}
+
+func (o *Orchestrator) onCatalogUpdated(_ protocol.HarnessKind) {
+	o.goBg(func() {
+		if o.bgCtx.Err() != nil {
+			return
+		}
+		list := o.buildCurrentHarnessesSnapshot()
+		o.emitHarnessesUpdated(list)
+	})
+}
+
+func (o *Orchestrator) goBg(fn func()) bool {
+	o.bgMu.Lock()
+	if o.closing || o.bgCtx.Err() != nil {
+		o.bgMu.Unlock()
+		return false
+	}
+	o.bgWG.Add(1)
+	o.bgMu.Unlock()
+	go func() {
+		defer o.bgWG.Done()
+		fn()
+	}()
+	return true
+}
+
+func (o *Orchestrator) attachModelCatalogObserver(kind protocol.HarnessKind, handle adapter.SessionHandle) {
+	if o.catalogs == nil || handle == nil {
+		return
+	}
+	obs, ok := handle.(adapter.ModelCatalogObserver)
+	if !ok {
+		return
+	}
+	observe := func(ms []protocol.ModelInfo) {
+		if len(ms) == 0 {
+			return
+		}
+		var fp string
+		if drv, ok := o.lookupDriver(kind); ok {
+			if disc, ok := drv.(adapter.ModelDiscoverer); ok {
+				fpCtx, cancel := context.WithTimeout(o.bgCtx, defaultFingerprintTimeout)
+				if h, err := disc.ContextFingerprint(fpCtx); err == nil {
+					fp = strings.TrimSpace(h)
+				}
+				cancel()
+			}
+		}
+		if fp != "" {
+			o.catalogs.ObserveLiveModelsWithHash(kind, fp, ms)
+		} else {
+			o.catalogs.ObserveLiveModels(kind, ms)
+		}
+	}
+	obs.SetOnModelsChanged(observe)
+	if initial := obs.DiscoveredModels(); len(initial) > 0 {
+		observe(initial)
+	}
+}
+
+// SetCommandNowFunc overrides the clock used for slash-command cache TTL checks
+// (primarily for deterministic tests).
+func (o *Orchestrator) SetCommandNowFunc(fn func() time.Time) {
+	o.cmdMu.Lock()
+	if fn == nil {
+		o.cmdNowFn = func() time.Time { return time.Now().UTC() }
+	} else {
+		o.cmdNowFn = fn
+	}
+	o.cmdMu.Unlock()
+}
+
+func (o *Orchestrator) cmdNow() time.Time {
+	o.cmdMu.RLock()
+	fn := o.cmdNowFn
+	o.cmdMu.RUnlock()
+	if fn == nil {
+		return time.Now().UTC()
+	}
+	return fn().UTC()
+}
+
+func commandCacheKey(harness protocol.HarnessKind, cwd string) string {
+	return string(harness) + "|" + filepath.Clean(cwd)
+}
+
+func nonNilSlashCommands(cmds []protocol.SlashCommand) []protocol.SlashCommand {
+	if len(cmds) == 0 {
+		return []protocol.SlashCommand{}
+	}
+	return adapter.CloneSlashCommands(cmds)
+}
+
+func (o *Orchestrator) isCurrentLiveSession(sessionID string, expected *liveSession) bool {
+	if sessionID == "" || expected == nil {
+		return false
+	}
+	o.liveMu.RLock()
+	cur, ok := o.live[sessionID]
+	o.liveMu.RUnlock()
+	return ok && cur == expected
+}
+
+func (o *Orchestrator) clearSessionCommands(sessionID string) {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return
+	}
+	o.cmdMu.Lock()
+	delete(o.sessionCommands, sessionID)
+	delete(o.sessionCmdMeta, sessionID)
+	o.sessionCmdVer[sessionID]++
+	o.cmdMu.Unlock()
+}
+
+func (o *Orchestrator) setLiveSessionCommands(sessionID string, cmds []protocol.SlashCommand) uint64 {
+	now := o.cmdNow()
+	o.cmdMu.Lock()
+	if len(cmds) == 0 {
+		delete(o.sessionCommands, sessionID)
+		delete(o.sessionCmdMeta, sessionID)
+	} else {
+		o.sessionCommands[sessionID] = adapter.CloneSlashCommands(cmds)
+		o.sessionCmdMeta[sessionID] = sessionCommandMeta{
+			fromObserver: true,
+			fetchedAt:    now,
+		}
+	}
+	o.sessionCmdVer[sessionID]++
+	ver := o.sessionCmdVer[sessionID]
+	o.cmdMu.Unlock()
+	return ver
+}
+
+func (o *Orchestrator) currentSessionCmdVer(sessionID string) uint64 {
+	o.cmdMu.RLock()
+	ver := o.sessionCmdVer[sessionID]
+	o.cmdMu.RUnlock()
+	return ver
+}
+
+func (o *Orchestrator) emitCommandsUpdated(ctx context.Context, sessionID string, cmds []protocol.SlashCommand) {
+	if o.store == nil || o.hub == nil || sessionID == "" {
+		return
+	}
+	env, err := o.store.AppendEvent(ctx, sessionID, "", protocol.EventCommandsUpdated, protocol.CommandsUpdatedPayload{
+		Commands: nonNilSlashCommands(cmds),
+	})
+	if err == nil {
+		o.hub.Publish(env)
+	}
+}
+
+func (o *Orchestrator) attachCommandObserver(sessionID string, handle adapter.SessionHandle) {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" || handle == nil {
+		return
+	}
+	obs, ok := handle.(adapter.CommandCatalogObserver)
+	if !ok {
+		return
+	}
+	expectedLS, hasLive := o.getLiveSession(sessionID)
+	if !hasLive || expectedLS == nil {
+		return
+	}
+
+	recordAndEmit := func(cmds []protocol.SlashCommand) {
+		if !o.isCurrentLiveSession(sessionID, expectedLS) {
+			return
+		}
+		cloned := nonNilSlashCommands(cmds)
+		ver := o.setLiveSessionCommands(sessionID, cloned)
+		o.goBg(func() {
+			o.cmdEmitMu.Lock()
+			defer o.cmdEmitMu.Unlock()
+			if o.bgCtx.Err() != nil || !o.isCurrentLiveSession(sessionID, expectedLS) {
+				return
+			}
+			if o.currentSessionCmdVer(sessionID) != ver {
+				return
+			}
+			emitCtx, cancel := context.WithTimeout(o.bgCtx, 5*time.Second)
+			defer cancel()
+			o.emitCommandsUpdated(emitCtx, sessionID, cloned)
+		})
+	}
+
+	obs.SetOnCommandsChanged(recordAndEmit)
+	if initial := obs.DiscoveredCommands(); len(initial) > 0 {
+		recordAndEmit(initial)
+	}
+}
+
+func (o *Orchestrator) lookupSessionCommands(sessionID string, now time.Time) ([]protocol.SlashCommand, bool) {
+	o.cmdMu.RLock()
+	defer o.cmdMu.RUnlock()
+	cmds := o.sessionCommands[sessionID]
+	if len(cmds) == 0 {
+		return nil, false
+	}
+	meta := o.sessionCmdMeta[sessionID]
+	if !meta.fromObserver && (meta.fetchedAt.IsZero() || now.Sub(meta.fetchedAt) >= defaultCommandCacheTTL) {
+		return nil, false
+	}
+	return adapter.CloneSlashCommands(cmds), true
+}
+
+func (o *Orchestrator) resolveSessionCommandCwd(ctx context.Context, sess protocol.Session) (string, error) {
+	if wtID := strings.TrimSpace(sess.WorktreeID); wtID != "" {
+		wt, err := o.store.GetWorktree(ctx, wtID)
+		if err == nil && strings.TrimSpace(wt.Path) != "" {
+			return filepath.Clean(wt.Path), nil
+		}
+	}
+	proj, err := o.store.GetProject(ctx, sess.ProjectID)
+	if err == nil && strings.TrimSpace(proj.RootPath) != "" {
+		return filepath.Clean(proj.RootPath), nil
+	}
+	if ls, ok := o.getLiveSession(sess.ID); ok && strings.TrimSpace(ls.worktreePath) != "" {
+		return filepath.Clean(ls.worktreePath), nil
+	}
+	if sess.SourceContext != nil && strings.TrimSpace(sess.SourceContext.WorktreePath) != "" {
+		return filepath.Clean(sess.SourceContext.WorktreePath), nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return "", nil
+}
+
+// ListSessionCommands returns available agent-native slash commands and workspace skills
+// for sessionID, preferring live observer-captured commands, then a 60s TTL singleflight
+// per-(harness, cwd) cache backed by adapter.CommandDiscoverer.
+func (o *Orchestrator) ListSessionCommands(ctx context.Context, sessionID string) ([]protocol.SlashCommand, error) {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return nil, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "session_id is required", nil)
+	}
+
+	sess, err := o.store.GetSession(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+
+	if cmds, ok := o.lookupSessionCommands(sessionID, o.cmdNow()); ok {
+		return nonNilSlashCommands(cmds), nil
+	}
+
+	cwd, err := o.resolveSessionCommandCwd(ctx, sess)
+	if err != nil {
+		return nil, err
+	}
+
+	drv, ok := o.lookupDriver(sess.Harness)
+	if !ok {
+		return []protocol.SlashCommand{}, nil
+	}
+	disc, ok := drv.(adapter.CommandDiscoverer)
+	if !ok {
+		return []protocol.SlashCommand{}, nil
+	}
+
+	key := commandCacheKey(sess.Harness, cwd)
+
+	for attempt := 0; attempt < 2; attempt++ {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		now := o.cmdNow()
+
+		o.cmdMu.Lock()
+		startVer := o.sessionCmdVer[sessionID]
+		if cmds := o.sessionCommands[sessionID]; len(cmds) > 0 {
+			meta := o.sessionCmdMeta[sessionID]
+			if meta.fromObserver || (!meta.fetchedAt.IsZero() && now.Sub(meta.fetchedAt) < defaultCommandCacheTTL) {
+				cloned := nonNilSlashCommands(cmds)
+				o.cmdMu.Unlock()
+				return cloned, nil
+			}
+		}
+		if entry, cached := o.cmdCache[key]; cached && !entry.fetchedAt.IsZero() && now.Sub(entry.fetchedAt) < defaultCommandCacheTTL {
+			cloned := nonNilSlashCommands(entry.commands)
+			if len(cloned) > 0 && !o.sessionCmdMeta[sessionID].fromObserver {
+				o.sessionCommands[sessionID] = adapter.CloneSlashCommands(cloned)
+				o.sessionCmdMeta[sessionID] = sessionCommandMeta{
+					fromObserver: false,
+					fetchedAt:    entry.fetchedAt,
+				}
+			}
+			o.cmdMu.Unlock()
+			return cloned, nil
+		}
+		if flight, running := o.cmdInFlight[key]; running {
+			o.cmdMu.Unlock()
+			select {
+			case <-flight.done:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			if flight.err == nil {
+				cloned := nonNilSlashCommands(flight.cmds)
+				if len(cloned) > 0 {
+					o.cmdMu.Lock()
+					if o.sessionCmdVer[sessionID] == startVer && !o.sessionCmdMeta[sessionID].fromObserver {
+						o.sessionCommands[sessionID] = adapter.CloneSlashCommands(cloned)
+						o.sessionCmdMeta[sessionID] = sessionCommandMeta{
+							fromObserver: false,
+							fetchedAt:    flight.fetchedAt,
+						}
+					}
+					o.cmdMu.Unlock()
+				}
+				return cloned, nil
+			}
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if (errors.Is(flight.err, context.Canceled) || errors.Is(flight.err, context.DeadlineExceeded)) && attempt == 0 {
+				continue
+			}
+			return nil, toRPCError(flight.err)
+		}
+
+		flight := &commandDiscoveryFlight{
+			done: make(chan struct{}),
+		}
+		o.cmdInFlight[key] = flight
+		o.cmdMu.Unlock()
+
+		discoverCtx, cancel := context.WithTimeout(ctx, defaultCommandDiscoveryTimeout)
+		stopBg := context.AfterFunc(o.bgCtx, cancel)
+
+		var (
+			discovered []protocol.SlashCommand
+			discErr    error
+			completed  bool
+		)
+		func() {
+			defer func() {
+				stopBg()
+				cancel()
+				if !completed {
+					o.cmdMu.Lock()
+					if o.cmdInFlight[key] == flight {
+						delete(o.cmdInFlight, key)
+					}
+					flight.err = errors.New("daemon: command discovery aborted")
+					close(flight.done)
+					o.cmdMu.Unlock()
+				}
+			}()
+			discovered, discErr = disc.DiscoverCommands(discoverCtx, cwd)
+			completed = true
+		}()
+
+		if discErr != nil {
+			o.cmdMu.Lock()
+			if o.cmdInFlight[key] == flight {
+				delete(o.cmdInFlight, key)
+			}
+			flight.err = discErr
+			close(flight.done)
+			o.cmdMu.Unlock()
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, toRPCError(discErr)
+		}
+
+		cloned := nonNilSlashCommands(discovered)
+		fetchedAt := o.cmdNow()
+
+		o.cmdMu.Lock()
+		o.cmdCache[key] = cachedCommandEntry{
+			commands:  adapter.CloneSlashCommands(cloned),
+			fetchedAt: fetchedAt,
+		}
+		if len(cloned) > 0 && o.sessionCmdVer[sessionID] == startVer && !o.sessionCmdMeta[sessionID].fromObserver {
+			o.sessionCommands[sessionID] = adapter.CloneSlashCommands(cloned)
+			o.sessionCmdMeta[sessionID] = sessionCommandMeta{
+				fromObserver: false,
+				fetchedAt:    fetchedAt,
+			}
+		}
+		flight.cmds = adapter.CloneSlashCommands(cloned)
+		flight.fetchedAt = fetchedAt
+		if o.cmdInFlight[key] == flight {
+			delete(o.cmdInFlight, key)
+		}
+		close(flight.done)
+		o.cmdMu.Unlock()
+
+		return cloned, nil
+	}
+
+	return []protocol.SlashCommand{}, nil
+}
+
 type sessionLaunchSpec struct {
-	params             protocol.CreateSessionParams
-	proj               *protocol.Project
-	wtResolved         bool
-	wtID               string
-	wtPath             string
-	wtInfo             *protocol.WorktreeInfo
-	drv                adapter.Driver
-	parentSessionID    string
-	parentResumeToken  string
-	forkStarter        adapter.SessionForkStarter
-	forkSourceToken    string
-	resumeToken        string
-	cloneParentUpToSeq uint64
-	isCrossHarnessFork bool
-	isGoalHandoff      bool
-	portableHandoff    string
+	params     protocol.CreateSessionParams
+	proj       *protocol.Project
+	wtResolved bool
+	wtID       string
+	wtPath     string
+	wtInfo     *protocol.WorktreeInfo
+	drv        adapter.Driver
 }
 
 // beginExclusiveSessionOp atomically guards a session against concurrent exclusive
-// lifecycle operations (fork, set_harness, move_worktree, merge_back) and active turns,
+// lifecycle operations (set_harness, move_worktree) and active turns,
 // maintaining strict lock hierarchy o.liveMu -> ls.mu.
 func (o *Orchestrator) beginExclusiveSessionOp(sessionID, op string) (func(), error) {
 	o.liveMu.Lock()
@@ -423,297 +1116,14 @@ func (o *Orchestrator) CreateSession(ctx context.Context, params protocol.Create
 		spec.wtInfo = &wt
 		spec.drv = drv
 	}
-	sess, err := o.createOrForkSession(ctx, spec)
+	sess, err := o.createSession(ctx, spec)
 	if err != nil && createdAutoWT != nil {
 		o.rollbackAutoWorktree(autoRepoRoot, createdAutoWT)
 	}
 	return sess, err
 }
 
-// ForkSession natively forks an existing session into a new child session with a
-// strictly distinct upstream thread/session identity.
-func (o *Orchestrator) ForkSession(ctx context.Context, parentSessionID, worktreeID, title string) (protocol.Session, error) {
-	return o.ForkSessionWithOptions(ctx, protocol.ForkSessionParams{
-		SessionID:  parentSessionID,
-		WorktreeID: worktreeID,
-		Title:      title,
-	})
-}
-
-// ForkSessionWithOptions forks an existing session into a child thread, supporting
-// same-harness native forking, cross-harness portable context handoff forking,
-// optional isolated worktree auto-creation, and child timeline seeding.
-func (o *Orchestrator) ForkSessionWithOptions(ctx context.Context, params protocol.ForkSessionParams) (retSess protocol.Session, retErr error) {
-	if params.CreateWorktree && strings.TrimSpace(params.WorktreeID) != "" {
-		return protocol.Session{}, protocol.NewRPCError(
-			protocol.CodeInvalidParams,
-			protocol.ErrInvalidParams,
-			"worktree_id and create_worktree are mutually exclusive",
-			nil,
-		)
-	}
-	parent, err := o.store.GetSession(ctx, strings.TrimSpace(params.SessionID))
-	if err != nil {
-		return protocol.Session{}, err
-	}
-
-	targetHarness := params.TargetHarness
-	if targetHarness == "" {
-		targetHarness = parent.Harness
-	}
-	if !targetHarness.Valid() || targetHarness == protocol.HarnessPTY {
-		return protocol.Session{}, protocol.NewRPCError(
-			protocol.CodeInvalidParams,
-			protocol.ErrInvalidParams,
-			fmt.Sprintf("unsupported structured session harness %q", targetHarness),
-			map[string]any{"harness": string(targetHarness)},
-		)
-	}
-
-	targetModel := strings.TrimSpace(params.TargetModel)
-	if targetModel == "" && targetHarness == parent.Harness {
-		targetModel = parent.Model
-	}
-
-	drv, ok := o.lookupDriver(targetHarness)
-	if !ok {
-		return protocol.Session{}, protocol.NewRPCError(
-			protocol.CodeHarnessUnavailable,
-			protocol.ErrHarnessUnavailable,
-			fmt.Sprintf("no driver registered for harness %q", targetHarness),
-			map[string]any{"harness": string(targetHarness)},
-		)
-	}
-
-	release, err := o.beginExclusiveSessionOp(parent.ID, "fork")
-	if err != nil {
-		return protocol.Session{}, err
-	}
-	defer release()
-
-	// Re-read parent after acquiring exclusive lock so LastSeq and metadata are current.
-	parent, err = o.store.GetSession(ctx, parent.ID)
-	if err != nil {
-		return protocol.Session{}, err
-	}
-	parentLastSeq := parent.LastSeq
-
-	proj, err := o.store.GetProject(ctx, parent.ProjectID)
-	if err != nil {
-		return protocol.Session{}, err
-	}
-
-	crossHarness := targetHarness != parent.Harness
-
-	var (
-		parentLive *liveSession
-		isLive     bool
-	)
-	if !crossHarness {
-		parentLive, isLive = o.getLiveSession(parent.ID)
-		canFork := parent.Capabilities.CanFork
-		if isLive && parentLive.handle != nil {
-			canFork = canFork && parentLive.handle.Capabilities().CanFork
-		}
-		if !canFork {
-			return protocol.Session{}, protocol.NewRPCError(
-				protocol.CodeCapabilityUnsupported,
-				protocol.ErrCapabilityUnsupported,
-				"harness session does not support fork",
-				map[string]any{"session_id": parent.ID, "harness": string(parent.Harness)},
-			)
-		}
-	}
-
-	var (
-		targetWT      string
-		targetWtPath  string
-		targetWtInfo  *protocol.WorktreeInfo
-		createdAutoWT *protocol.WorktreeInfo
-	)
-	defer func() {
-		if retErr != nil && createdAutoWT != nil {
-			o.rollbackAutoWorktree(proj.RootPath, createdAutoWT)
-		}
-	}()
-	if params.CreateWorktree {
-		wt, wtErr := o.createAutoWorktree(ctx, proj, params.WorktreeBranch, params.BaseBranch)
-		if wtErr != nil {
-			return protocol.Session{}, wtErr
-		}
-		createdAutoWT = &wt
-		targetWtInfo = &wt
-		targetWT = wt.ID
-		targetWtPath = wt.Path
-	} else {
-		requestedWT := strings.TrimSpace(params.WorktreeID)
-		if requestedWT == "" {
-			requestedWT = parent.WorktreeID
-		}
-		targetWT, targetWtPath, targetWtInfo, err = o.resolveSessionWorktreeInfo(ctx, proj, requestedWT)
-		if err != nil {
-			return protocol.Session{}, err
-		}
-	}
-
-	forkTitle := strings.TrimSpace(params.Title)
-	if forkTitle == "" {
-		forkTitle = parent.Title + " (fork)"
-	}
-	forkEffort := ""
-	if targetHarness == parent.Harness {
-		forkEffort = parent.ReasoningEffort
-	}
-	forkParams := protocol.CreateSessionParams{
-		ProjectID:       parent.ProjectID,
-		WorktreeID:      targetWT,
-		Title:           forkTitle,
-		Harness:         targetHarness,
-		Model:           targetModel,
-		ReasoningEffort: forkEffort,
-		AccessMode:      parent.AccessMode,
-	}
-
-	// Cross-harness portable handoff fork path (does not require parent.Capabilities.CanFork).
-	if crossHarness {
-		packet, hErr := BuildContextHandoff(ctx, o.store, HandoffBuildOptions{
-			SourceSessionID: parent.ID,
-			SourceHarness:   parent.Harness,
-			TargetHarness:   targetHarness,
-			Mode:            HandoffModeFull,
-			AfterSeq:        0,
-		})
-		if hErr != nil {
-			return protocol.Session{}, hErr
-		}
-		return o.createOrForkSession(ctx, sessionLaunchSpec{
-			params:             forkParams,
-			proj:               &proj,
-			wtResolved:         true,
-			wtID:               targetWT,
-			wtPath:             targetWtPath,
-			wtInfo:             targetWtInfo,
-			drv:                drv,
-			parentSessionID:    parent.ID,
-			cloneParentUpToSeq: parentLastSeq,
-			isCrossHarnessFork: true,
-			portableHandoff:    packet.PromptText,
-		})
-	}
-
-	// Same-harness native fork path.
-	var parentResume string
-	if isLive && parentLive.handle != nil {
-		if rtp, ok := parentLive.handle.(adapter.ResumeTokenProvider); ok {
-			parentResume = strings.TrimSpace(rtp.ResumeToken())
-		}
-	}
-	if parentResume == "" {
-		parentResume = o.loadResumeTokenForHarness(ctx, parent.ProjectID, parent.ID, parent.Harness)
-	}
-
-	// Path 1 (Preferred): Driver implements atomic handshake-level SessionForkStarter.
-	if forkStarter, ok := drv.(adapter.SessionForkStarter); ok {
-		if parentResume == "" {
-			return protocol.Session{}, protocol.NewRPCError(
-				protocol.CodeConflict,
-				protocol.ErrInvalidRequest,
-				"parent session has no upstream resume token to fork",
-				map[string]any{"session_id": parent.ID, "harness": string(parent.Harness)},
-			)
-		}
-		return o.createOrForkSession(ctx, sessionLaunchSpec{
-			params:             forkParams,
-			proj:               &proj,
-			wtResolved:         true,
-			wtID:               targetWT,
-			wtPath:             targetWtPath,
-			wtInfo:             targetWtInfo,
-			drv:                drv,
-			parentSessionID:    parent.ID,
-			parentResumeToken:  parentResume,
-			forkStarter:        forkStarter,
-			forkSourceToken:    parentResume,
-			cloneParentUpToSeq: parentLastSeq,
-		})
-	}
-
-	// Path 2 (Fallback): Live SessionHandle implements adapter.SessionForker.
-	if !isLive && parent.Capabilities.CanResume && parentResume != "" {
-		resumedLive, _, err := o.ensureLiveSession(ctx, parent.ID)
-		if err != nil {
-			return protocol.Session{}, err
-		}
-		parentLive = resumedLive
-		isLive = true
-		if parentLive.handle == nil || !parentLive.handle.Capabilities().CanFork {
-			return protocol.Session{}, protocol.NewRPCError(
-				protocol.CodeCapabilityUnsupported,
-				protocol.ErrCapabilityUnsupported,
-				"harness session does not support fork",
-				map[string]any{"session_id": parent.ID, "harness": string(parent.Harness)},
-			)
-		}
-		parentLive.mu.Lock()
-		if parentLive.activeTurn != nil {
-			busyTurn := parentLive.activeTurn.turnID
-			parentLive.mu.Unlock()
-			return protocol.Session{}, protocol.NewRPCError(
-				protocol.CodeConflict,
-				protocol.ErrSessionBusy,
-				"cannot fork session while a turn is active",
-				map[string]any{"session_id": parent.ID, "turn_id": busyTurn},
-			)
-		}
-		parentLive.mu.Unlock()
-		if rtp, ok := parentLive.handle.(adapter.ResumeTokenProvider); ok {
-			if liveTok := strings.TrimSpace(rtp.ResumeToken()); liveTok != "" {
-				parentResume = liveTok
-			}
-		}
-	}
-
-	if parentLive != nil && parentLive.handle != nil {
-		if forker, ok := parentLive.handle.(adapter.SessionForker); ok {
-			forkedToken, err := forker.ForkSession(ctx, targetWtPath)
-			if err != nil {
-				return protocol.Session{}, toRPCError(err)
-			}
-			forkedToken = strings.TrimSpace(forkedToken)
-			if forkedToken == "" || (parentResume != "" && forkedToken == parentResume) {
-				return protocol.Session{}, protocol.NewRPCError(
-					protocol.CodeInternalError,
-					protocol.ErrInternal,
-					"harness fork did not produce a distinct upstream session token",
-					map[string]any{"session_id": parent.ID, "harness": string(parent.Harness)},
-				)
-			}
-			return o.createOrForkSession(ctx, sessionLaunchSpec{
-				params:             forkParams,
-				proj:               &proj,
-				wtResolved:         true,
-				wtID:               targetWT,
-				wtPath:             targetWtPath,
-				wtInfo:             targetWtInfo,
-				drv:                drv,
-				parentSessionID:    parent.ID,
-				parentResumeToken:  parentResume,
-				resumeToken:        forkedToken,
-				cloneParentUpToSeq: parentLastSeq,
-			})
-		}
-	}
-
-	// Path 3 (Unsupported): Driver does not implement native session fork.
-	return protocol.Session{}, protocol.NewRPCError(
-		protocol.CodeCapabilityUnsupported,
-		protocol.ErrCapabilityUnsupported,
-		"harness driver does not implement native session fork",
-		map[string]any{"session_id": parent.ID, "harness": string(parent.Harness)},
-	)
-}
-
-func (o *Orchestrator) createOrForkSession(ctx context.Context, spec sessionLaunchSpec) (protocol.Session, error) {
+func (o *Orchestrator) createSession(ctx context.Context, spec sessionLaunchSpec) (protocol.Session, error) {
 	params := spec.params
 	if strings.TrimSpace(params.ProjectID) == "" {
 		return protocol.Session{}, protocol.NewRPCError(
@@ -815,7 +1225,6 @@ func (o *Orchestrator) createOrForkSession(ctx context.Context, spec sessionLaun
 		ProjectID:       proj.ID,
 		WorktreeID:      wtID,
 		HostID:          o.hostID,
-		ParentSessionID: spec.parentSessionID,
 		Title:           title,
 		Harness:         params.Harness,
 		Model:           strings.TrimSpace(params.Model),
@@ -840,8 +1249,8 @@ func (o *Orchestrator) createOrForkSession(ctx context.Context, spec sessionLaun
 		ls:   ls,
 	}
 
-	// Persist initial session row first so any events emitted during StartSession /
-	// StartForkedSession satisfy the foreign-key constraint on session_events(session_id).
+	// Persist initial session row first so any events emitted during StartSession
+	// satisfy the foreign-key constraint on session_events(session_id).
 	if err := o.store.CreateSession(ctx, sess); err != nil {
 		return protocol.Session{}, err
 	}
@@ -857,16 +1266,7 @@ func (o *Orchestrator) createOrForkSession(ctx context.Context, spec sessionLaun
 		Approvals:       o.approvals,
 	}
 
-	var handle adapter.SessionHandle
-	if spec.forkStarter != nil {
-		cfg.ForkSourceToken = strings.TrimSpace(spec.forkSourceToken)
-		cfg.ResumeToken = ""
-		handle, err = spec.forkStarter.StartForkedSession(ctx, cfg)
-	} else {
-		cfg.ResumeToken = strings.TrimSpace(spec.resumeToken)
-		cfg.ForkSourceToken = ""
-		handle, err = drv.StartSession(ctx, cfg)
-	}
+	handle, err := drv.StartSession(ctx, cfg)
 	if err != nil {
 		o.cleanupFailedSessionCreate(ls, sessID)
 		return protocol.Session{}, toRPCError(err)
@@ -882,24 +1282,6 @@ func (o *Orchestrator) createOrForkSession(ctx context.Context, spec sessionLaun
 	}
 
 	ls.handle = handle
-
-	// Post-spawn distinct-token invariant for same-harness native forked sessions:
-	// parent and child MUST never share the same upstream session/thread identity.
-	if spec.parentSessionID != "" && !spec.isCrossHarnessFork && !spec.isGoalHandoff {
-		var childToken string
-		if rtp, ok := handle.(adapter.ResumeTokenProvider); ok {
-			childToken = strings.TrimSpace(rtp.ResumeToken())
-		}
-		if childToken == "" || (spec.parentResumeToken != "" && childToken == spec.parentResumeToken) {
-			o.cleanupFailedSessionCreate(ls, sessID)
-			return protocol.Session{}, protocol.NewRPCError(
-				protocol.CodeInternalError,
-				protocol.ErrInternal,
-				"forked session did not yield a distinct upstream resume token",
-				map[string]any{"parent_session_id": spec.parentSessionID, "harness": string(params.Harness)},
-			)
-		}
-	}
 
 	sess.Capabilities = handle.Capabilities()
 	if err := o.store.UpdateSession(ctx, sess); err != nil {
@@ -924,27 +1306,13 @@ func (o *Orchestrator) createOrForkSession(ctx context.Context, spec sessionLaun
 	sess.LastSeq = env.Seq
 	o.hub.Publish(env)
 
-	if spec.parentSessionID != "" && !spec.isGoalHandoff {
-		clonedEnvs, lastCopiedSeq, cloneErr := o.store.CloneSessionEvents(ctx, spec.parentSessionID, sessID, spec.cloneParentUpToSeq)
-		if cloneErr == nil {
-			for _, clonedEv := range clonedEnvs {
-				o.hub.Publish(clonedEv)
-			}
-			if lastCopiedSeq > 0 {
-				sess.LastSeq = lastCopiedSeq
-			}
-		}
-		_ = o.saveSeqMemory(ctx, proj.ID, sessID, forkBaseSeqMemKey, sess.LastSeq)
-		_ = o.saveSeqMemory(ctx, proj.ID, sessID, handoffCursorKeyForHarness(sess.Harness), sess.LastSeq)
-		if strings.TrimSpace(spec.portableHandoff) != "" {
-			_ = o.queuePendingHandoff(ctx, proj.ID, sessID, spec.portableHandoff)
-		}
-	}
-
+	o.attachModelCatalogObserver(params.Harness, handle)
+	o.attachCommandObserver(sessID, handle)
 	return sess, nil
 }
 
 func (o *Orchestrator) cleanupFailedSessionCreate(ls *liveSession, sessID string) {
+	o.clearSessionCommands(sessID)
 	if o.approvals != nil {
 		o.approvals.CancelSessionApprovals(sessID)
 	}
@@ -1015,7 +1383,7 @@ func (o *Orchestrator) startTurnOnLive(
 	}
 
 	// Enforce strict lock hierarchy o.liveMu -> ls.mu to eliminate TOCTOU races against
-	// concurrent exclusive lifecycle ops (fork, set_harness, move_worktree, merge_back).
+	// concurrent exclusive lifecycle ops (set_harness, move_worktree).
 	o.liveMu.Lock()
 	if op := o.busyOps[sessionID]; op != "" {
 		o.liveMu.Unlock()
@@ -1239,141 +1607,6 @@ func (o *Orchestrator) DequeueTurn(ctx context.Context, sessionID, queueID strin
 	}
 	o.hub.Publish(env)
 	return nil
-}
-
-// HandoffSession creates a fresh goal-directed child session linked to params.SessionID
-// (supporting optional isolated worktree creation and target harness selection) and
-// optionally starts its first turn with the user-reviewed SummaryPrompt.
-func (o *Orchestrator) HandoffSession(ctx context.Context, params protocol.SessionHandoffParams) (retRes protocol.SessionHandoffResult, retErr error) {
-	if params.CreateWorktree && strings.TrimSpace(params.WorktreeID) != "" {
-		return protocol.SessionHandoffResult{}, protocol.NewRPCError(
-			protocol.CodeInvalidParams,
-			protocol.ErrInvalidParams,
-			"worktree_id and create_worktree are mutually exclusive",
-			nil,
-		)
-	}
-	parentID := strings.TrimSpace(params.SessionID)
-	if parentID == "" {
-		return protocol.SessionHandoffResult{}, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "session_id is required", nil)
-	}
-	parent, err := o.store.GetSession(ctx, parentID)
-	if err != nil {
-		return protocol.SessionHandoffResult{}, err
-	}
-	proj, err := o.store.GetProject(ctx, parent.ProjectID)
-	if err != nil {
-		return protocol.SessionHandoffResult{}, err
-	}
-
-	targetHarness := params.TargetHarness
-	if targetHarness == "" {
-		targetHarness = parent.Harness
-	}
-	if !targetHarness.Valid() || targetHarness == protocol.HarnessPTY {
-		return protocol.SessionHandoffResult{}, protocol.NewRPCError(
-			protocol.CodeInvalidParams,
-			protocol.ErrInvalidParams,
-			fmt.Sprintf("unsupported structured session harness %q", targetHarness),
-			map[string]any{"harness": string(targetHarness)},
-		)
-	}
-	targetModel := strings.TrimSpace(params.TargetModel)
-	if targetModel == "" && targetHarness == parent.Harness {
-		targetModel = parent.Model
-	}
-	drv, ok := o.lookupDriver(targetHarness)
-	if !ok {
-		return protocol.SessionHandoffResult{}, protocol.NewRPCError(
-			protocol.CodeHarnessUnavailable,
-			protocol.ErrHarnessUnavailable,
-			fmt.Sprintf("no driver registered for harness %q", targetHarness),
-			map[string]any{"harness": string(targetHarness)},
-		)
-	}
-
-	var (
-		targetWT      string
-		targetWtPath  string
-		targetWtInfo  *protocol.WorktreeInfo
-		createdAutoWT *protocol.WorktreeInfo
-	)
-	defer func() {
-		if retErr != nil && createdAutoWT != nil {
-			o.rollbackAutoWorktree(proj.RootPath, createdAutoWT)
-		}
-	}()
-	if params.CreateWorktree {
-		wt, wtErr := o.createAutoWorktree(ctx, proj, params.WorktreeBranch, params.BaseBranch)
-		if wtErr != nil {
-			return protocol.SessionHandoffResult{}, wtErr
-		}
-		createdAutoWT = &wt
-		targetWtInfo = &wt
-		targetWT = wt.ID
-		targetWtPath = wt.Path
-	} else {
-		requestedWT := strings.TrimSpace(params.WorktreeID)
-		if requestedWT == "" {
-			requestedWT = parent.WorktreeID
-		}
-		targetWT, targetWtPath, targetWtInfo, err = o.resolveSessionWorktreeInfo(ctx, proj, requestedWT)
-		if err != nil {
-			return protocol.SessionHandoffResult{}, err
-		}
-	}
-
-	title := strings.TrimSpace(params.Title)
-	if title == "" {
-		title = deriveHandoffTitle(params.Goal, parent.Title)
-	}
-
-	handoffEffort := ""
-	if targetHarness == parent.Harness {
-		handoffEffort = parent.ReasoningEffort
-	}
-
-	child, err := o.createOrForkSession(ctx, sessionLaunchSpec{
-		params: protocol.CreateSessionParams{
-			ProjectID:       parent.ProjectID,
-			WorktreeID:      targetWT,
-			Title:           title,
-			Harness:         targetHarness,
-			Model:           targetModel,
-			ReasoningEffort: handoffEffort,
-			AccessMode:      parent.AccessMode,
-		},
-		proj:            &proj,
-		wtResolved:      true,
-		wtID:            targetWT,
-		wtPath:          targetWtPath,
-		wtInfo:          targetWtInfo,
-		drv:             drv,
-		parentSessionID: parent.ID,
-		isGoalHandoff:   true,
-	})
-	if err != nil {
-		return protocol.SessionHandoffResult{}, err
-	}
-
-	var turnID string
-	if strings.TrimSpace(params.SummaryPrompt) != "" {
-		turnID, err = o.StartTurn(ctx, protocol.StartTurnParams{
-			SessionID: child.ID,
-			Prompt:    params.SummaryPrompt,
-		}, "")
-		if err != nil {
-			return protocol.SessionHandoffResult{}, err
-		}
-		if refreshed, getErr := o.store.GetSession(ctx, child.ID); getErr == nil {
-			child = refreshed
-		}
-	}
-
-	return protocol.SessionHandoffResult{
-		Session: child,
-		TurnID:  turnID,
-	}, nil
 }
 
 // UpdatePlan validates and persists human-edited plan steps as EventPlanUpdated, broadcasts
@@ -2015,6 +2248,9 @@ func (o *Orchestrator) SetHarness(ctx context.Context, params protocol.SetSessio
 	o.live[sess.ID] = ls
 	o.liveMu.Unlock()
 
+	o.attachModelCatalogObserver(params.Harness, newHandle)
+	o.attachCommandObserver(sess.ID, newHandle)
+
 	oldCursorSeq := oldLastSeq
 	if packet.PromptText != "" {
 		_ = o.queuePendingHandoff(ctx, sess.ProjectID, sess.ID, packet.PromptText)
@@ -2240,140 +2476,14 @@ func (o *Orchestrator) MoveWorktree(ctx context.Context, params protocol.MoveSes
 	o.live[sess.ID] = ls
 	o.liveMu.Unlock()
 
+	o.attachModelCatalogObserver(sess.Harness, newHandle)
+	o.attachCommandObserver(sess.ID, newHandle)
+
 	if env, evErr := o.store.AppendEvent(ctx, sess.ID, "", protocol.EventSessionUpdated, sess); evErr == nil {
 		sess.LastSeq = env.Seq
 		o.hub.Publish(env)
 	}
 	return sess, nil
-}
-
-// MergeBackChildSession compiles eligible delta events from a forked child thread since
-// its fork point (or previous merge-back cursor) and injects the portable handoff back
-// into the parent thread (queuing for the next turn or immediately starting a turn).
-func (o *Orchestrator) MergeBackChildSession(ctx context.Context, params protocol.MergeBackSessionParams) (protocol.MergeBackSessionResult, error) {
-	childID := strings.TrimSpace(params.ChildSessionID)
-	if childID == "" {
-		return protocol.MergeBackSessionResult{}, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "child_session_id is required", nil)
-	}
-
-	child, err := o.store.GetSession(ctx, childID)
-	if err != nil {
-		return protocol.MergeBackSessionResult{}, err
-	}
-	if strings.TrimSpace(child.ParentSessionID) == "" || child.ParentSessionID == child.ID {
-		return protocol.MergeBackSessionResult{}, protocol.NewRPCError(
-			protocol.CodeInvalidParams,
-			protocol.ErrInvalidParams,
-			"child session has no parent_session_id to merge back into",
-			map[string]any{"child_session_id": child.ID},
-		)
-	}
-
-	parent, err := o.store.GetSession(ctx, child.ParentSessionID)
-	if err != nil {
-		return protocol.MergeBackSessionResult{}, err
-	}
-
-	release, err := o.beginExclusiveSessionOp(child.ID, "merge_back")
-	if err != nil {
-		return protocol.MergeBackSessionResult{}, err
-	}
-	defer release()
-
-	afterSeq := o.loadSeqMemory(ctx, child.ProjectID, child.ID, mergeBackCursorMemKey)
-	if afterSeq == 0 {
-		afterSeq = o.loadSeqMemory(ctx, child.ProjectID, child.ID, forkBaseSeqMemKey)
-	}
-
-	note := strings.TrimSpace(params.Note)
-	packet, err := BuildContextHandoff(ctx, o.store, HandoffBuildOptions{
-		SourceSessionID: child.ID,
-		SourceHarness:   child.Harness,
-		TargetHarness:   parent.Harness,
-		Mode:            HandoffModeMergeBack,
-		AfterSeq:        afterSeq,
-		Note:            note,
-	})
-	if err != nil {
-		return protocol.MergeBackSessionResult{}, err
-	}
-
-	queued := false
-	if packet.PromptText != "" {
-		if err := o.appendPendingHandoff(ctx, parent.ProjectID, parent.ID, packet.PromptText); err != nil {
-			return protocol.MergeBackSessionResult{}, err
-		}
-		queued = true
-	}
-
-	suffix, _ := randomPrefixedID("")
-	if len(suffix) > 8 {
-		suffix = suffix[:8]
-	}
-	summaryParts := fmt.Sprintf("items=%d files=%d seq=%d..%d", packet.IncludedItems, len(packet.ChangedFiles), packet.FromSeq, packet.ToSeq)
-	if note != "" {
-		summaryParts = note + " (" + summaryParts + ")"
-	}
-	wl := protocol.WorkLogPayload{
-		EntryID:   fmt.Sprintf("mergeback-%s-%s", child.ID, suffix),
-		Kind:      "subagent",
-		Title:     "Merged context from child thread: " + child.Title,
-		Summary:   compactHandoffText(summaryParts, handoffCompactMaxRunes),
-		FilePaths: packet.ChangedFiles,
-		Status:    "done",
-	}
-	if wlEnv, wlErr := o.store.AppendEvent(ctx, parent.ID, "", protocol.EventWorkLogEntry, wl); wlErr == nil {
-		o.hub.Publish(wlEnv)
-	}
-
-	memSummary := packet.PromptText
-	if memSummary == "" {
-		memSummary = fmt.Sprintf("Merged context from child thread %s (%s): no new delta items since seq %d", child.Title, child.ID, afterSeq)
-	}
-	_ = o.store.UpsertMemory(ctx, store.MemoryEntry{
-		ProjectID: parent.ProjectID,
-		SessionID: parent.ID,
-		Scope:     "session",
-		Key:       "merge_back:" + child.ID,
-		Content:   memSummary,
-		Tags:      []string{"merge_back", child.ID},
-		UpdatedAt: time.Now().UTC(),
-	})
-
-	if packet.ToSeq > afterSeq {
-		if err := o.saveSeqMemory(ctx, child.ProjectID, child.ID, mergeBackCursorMemKey, packet.ToSeq); err != nil {
-			return protocol.MergeBackSessionResult{}, err
-		}
-	}
-
-	if params.StartTurn {
-		release()
-		turnPrompt := fmt.Sprintf("Review and integrate the merged context from child thread %q (%s).", child.Title, child.ID)
-		if note != "" {
-			turnPrompt += " " + note
-		}
-		turnID, startErr := o.StartTurn(ctx, protocol.StartTurnParams{
-			SessionID: parent.ID,
-			Prompt:    turnPrompt,
-		}, "")
-		if startErr != nil {
-			return protocol.MergeBackSessionResult{}, startErr
-		}
-		return protocol.MergeBackSessionResult{
-			ParentSessionID:   parent.ID,
-			ChildSessionID:    child.ID,
-			Handoff:           packet,
-			TurnID:            turnID,
-			QueuedForNextTurn: false,
-		}, nil
-	}
-
-	return protocol.MergeBackSessionResult{
-		ParentSessionID:   parent.ID,
-		ChildSessionID:    child.ID,
-		Handoff:           packet,
-		QueuedForNextTurn: queued,
-	}, nil
 }
 
 // PreviewHandoff builds a budgeted portable context handoff preview for params.SessionID
@@ -2420,6 +2530,7 @@ func (o *Orchestrator) PreviewHandoff(ctx context.Context, params protocol.Hando
 
 // CloseSession terminates a live SessionHandle (if running) and cancels pending approvals.
 func (o *Orchestrator) CloseSession(sessionID string) error {
+	o.clearSessionCommands(sessionID)
 	o.approvals.CancelSessionApprovals(sessionID)
 
 	o.liveMu.Lock()
@@ -2456,6 +2567,7 @@ func (o *Orchestrator) CloseSessionsInWorktree(_ context.Context, worktreePath s
 
 	var errs []error
 	for _, ls := range matched {
+		o.clearSessionCommands(ls.sessionID)
 		o.approvals.CancelSessionApprovals(ls.sessionID)
 		if ls.handle != nil {
 			if err := ls.handle.Close(); err != nil {
@@ -2489,9 +2601,16 @@ func (o *Orchestrator) NotifyWorktreeMutated(ctx context.Context, worktreeID str
 	}
 }
 
-// Close shuts down background workers and closes all live SessionHandles.
+// Close shuts down background workers, dynamic model catalog discovery, and all live SessionHandles.
 func (o *Orchestrator) Close() error {
+	o.bgMu.Lock()
+	o.closing = true
+	o.bgMu.Unlock()
+
 	o.bgCancel()
+	if o.catalogs != nil {
+		o.catalogs.Close()
+	}
 	o.bgWG.Wait()
 
 	o.liveMu.Lock()
@@ -2501,6 +2620,13 @@ func (o *Orchestrator) Close() error {
 		delete(o.live, id)
 	}
 	o.liveMu.Unlock()
+
+	o.cmdMu.Lock()
+	clear(o.sessionCommands)
+	clear(o.sessionCmdMeta)
+	clear(o.sessionCmdVer)
+	clear(o.cmdCache)
+	o.cmdMu.Unlock()
 
 	var errs []error
 	for _, ls := range all {
@@ -2589,6 +2715,9 @@ func (o *Orchestrator) ensureLiveSession(ctx context.Context, sessionID string) 
 	}
 	o.live[sessionID] = ls
 	o.liveMu.Unlock()
+
+	o.attachModelCatalogObserver(sess.Harness, handle)
+	o.attachCommandObserver(sessionID, handle)
 
 	return ls, sess, nil
 }
@@ -2789,19 +2918,6 @@ func (o *Orchestrator) queuePendingHandoff(ctx context.Context, projectID, sessi
 	})
 }
 
-func (o *Orchestrator) appendPendingHandoff(ctx context.Context, projectID, sessionID, text string) error {
-	trimmed := strings.TrimSpace(text)
-	if trimmed == "" {
-		return nil
-	}
-	existing := o.loadPendingHandoff(ctx, projectID, sessionID)
-	combined := trimmed
-	if existing != "" {
-		combined = existing + "\n\n" + trimmed
-	}
-	return o.queuePendingHandoff(ctx, projectID, sessionID, combined)
-}
-
 func (o *Orchestrator) loadPendingHandoff(ctx context.Context, projectID, sessionID string) string {
 	entry, ok, err := o.store.GetMemory(ctx, projectID, sessionID, "session", pendingHandoffMemKey)
 	if err != nil || !ok {
@@ -2957,12 +3073,7 @@ func (o *Orchestrator) triggerBackgroundDiffRefresh(ls *liveSession, turnID stri
 	if o.worktreeMgr == nil || strings.TrimSpace(ls.worktreePath) == "" {
 		return
 	}
-	if o.bgCtx.Err() != nil {
-		return
-	}
-	o.bgWG.Add(1)
-	go func() {
-		defer o.bgWG.Done()
+	o.goBg(func() {
 		ls.diffMu.Lock()
 		defer ls.diffMu.Unlock()
 
@@ -3045,7 +3156,7 @@ func (o *Orchestrator) triggerBackgroundDiffRefresh(ls *liveSession, turnID stri
 				o.hub.Publish(env)
 			}
 		}
-	}()
+	})
 }
 
 type sessionEventSink struct {
@@ -3278,17 +3389,7 @@ func decodeAs[T any](v any) (T, bool) {
 }
 
 func (o *Orchestrator) triggerQueuedTurnDispatch(ls *liveSession, item queuedTurn) {
-	if o.bgCtx.Err() != nil {
-		ls.mu.Lock()
-		if ls.dispatchingCount > 0 {
-			ls.dispatchingCount--
-		}
-		ls.mu.Unlock()
-		return
-	}
-	o.bgWG.Add(1)
-	go func() {
-		defer o.bgWG.Done()
+	dispatched := o.goBg(func() {
 		released := false
 		releaseOnce := func() {
 			if !released {
@@ -3325,27 +3426,14 @@ func (o *Orchestrator) triggerQueuedTurnDispatch(ls *liveSession, item queuedTur
 			Prompt:      item.prompt,
 			Attachments: item.attachments,
 		}, "", releaseOnce)
-	}()
-}
-
-func deriveHandoffTitle(goal, parentTitle string) string {
-	trimmedGoal := strings.TrimSpace(goal)
-	if trimmedGoal != "" {
-		firstLine := strings.SplitN(trimmedGoal, "\n", 2)[0]
-		firstLine = strings.Join(strings.Fields(firstLine), " ")
-		runes := []rune(firstLine)
-		if len(runes) > 80 {
-			return string(runes[:79]) + "…"
+	})
+	if !dispatched {
+		ls.mu.Lock()
+		if ls.dispatchingCount > 0 {
+			ls.dispatchingCount--
 		}
-		if firstLine != "" {
-			return firstLine
-		}
+		ls.mu.Unlock()
 	}
-	base := strings.TrimSpace(parentTitle)
-	if base == "" {
-		return "Handoff Thread"
-	}
-	return base + " (handoff)"
 }
 
 func formatPlanRevisionPrompt(steps []protocol.PlanStep, note string) string {

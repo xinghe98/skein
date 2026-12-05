@@ -299,6 +299,7 @@ func TestDesignSystemConcentricAndOpticalInvariants(t *testing.T) {
 			t.Errorf("theme %q Tokens.SliderTrackBg alpha = %d, want opaque 255", spec.Name, tok.SliderTrackBg.A)
 		}
 		menuSelSurface := gui.BlendOver(tok.MenuSelectedBg, tok.PopoverBg)
+		activeSegSurface := gui.BlendOver(spec.UI.Accent.Alpha(0.16), tok.PopoverBg)
 		for _, chk := range []struct {
 			label string
 			fg    ui.Color
@@ -308,6 +309,8 @@ func TestDesignSystemConcentricAndOpticalInvariants(t *testing.T) {
 			{"TextMuted/PopoverBg", spec.UI.TextMuted, tok.PopoverBg},
 			{"Text/MenuSelectedBg", spec.UI.Text, menuSelSurface},
 			{"TextMuted/MenuSelectedBg", spec.UI.TextMuted, menuSelSurface},
+			{"Text/ActiveSidebarSegBg", spec.UI.Text, activeSegSurface},
+			{"TextMuted/SliderTrackBg", spec.UI.TextMuted, tok.SliderTrackBg},
 			{"EffortLow/PopoverBg", tok.EffortLow, tok.PopoverBg},
 			{"EffortMedium/PopoverBg", tok.EffortMedium, tok.PopoverBg},
 			{"EffortHigh/PopoverBg", tok.EffortHigh, tok.PopoverBg},

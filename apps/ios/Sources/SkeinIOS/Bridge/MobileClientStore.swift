@@ -587,35 +587,6 @@ public final class MobileClientStore {
     }
 
     @discardableResult
-    public func forkSession(
-        hostID: String,
-        sessionID: String,
-        title: String = "",
-        worktreeID: String = "",
-        targetHarness: HarnessKind? = nil,
-        targetModel: String = "",
-        createWorktree: Bool = false
-    ) async -> Session? {
-        bannerErrorMessage = nil
-        do {
-            let child = try await bridge.forkSession(
-                hostID: hostID,
-                sessionID: sessionID,
-                title: title,
-                worktreeID: worktreeID,
-                targetHarness: targetHarness,
-                targetModel: targetModel,
-                createWorktree: createWorktree
-            )
-            await refreshSnapshot()
-            return child
-        } catch {
-            bannerErrorMessage = formatError(error)
-            return nil
-        }
-    }
-
-    @discardableResult
     public func setSessionHarness(
         hostID: String,
         sessionID: String,
@@ -665,29 +636,6 @@ public final class MobileClientStore {
         }
     }
 
-    @discardableResult
-    public func mergeBackSession(
-        hostID: String,
-        childSessionID: String,
-        note: String = "",
-        startTurn: Bool = false
-    ) async -> MergeBackSessionResult? {
-        bannerErrorMessage = nil
-        do {
-            let result = try await bridge.mergeBackSession(
-                hostID: hostID,
-                childSessionID: childSessionID,
-                note: note,
-                startTurn: startTurn
-            )
-            await refreshSnapshot()
-            return result
-        } catch {
-            bannerErrorMessage = formatError(error)
-            return nil
-        }
-    }
-
     public func previewSessionHandoff(
         hostID: String,
         sessionID: String,
@@ -703,24 +651,6 @@ public final class MobileClientStore {
         } catch {
             bannerErrorMessage = formatError(error)
             return nil
-        }
-    }
-
-    public func listChildSessions(
-        hostID: String,
-        parentSessionID: String,
-        includeArchived: Bool = false
-    ) async -> [Session] {
-        bannerErrorMessage = nil
-        do {
-            return try await bridge.listChildSessions(
-                hostID: hostID,
-                parentSessionID: parentSessionID,
-                includeArchived: includeArchived
-            )
-        } catch {
-            bannerErrorMessage = formatError(error)
-            return []
         }
     }
 

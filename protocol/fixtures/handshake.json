@@ -29,7 +29,6 @@
           "version": "0.3.12",
           "capabilities": {
             "can_steer": false,
-            "can_fork": true,
             "can_resume": true,
             "supports_thinking": true,
             "supports_approvals": true,
@@ -44,7 +43,6 @@
           "version": "2.0.0",
           "capabilities": {
             "can_steer": true,
-            "can_fork": false,
             "can_resume": true,
             "supports_thinking": true,
             "supports_approvals": true,
@@ -59,7 +57,6 @@
           "version": "0.24.0",
           "capabilities": {
             "can_steer": true,
-            "can_fork": true,
             "can_resume": true,
             "supports_thinking": true,
             "supports_approvals": true,
@@ -74,7 +71,6 @@
           "version": "19.2.0",
           "capabilities": {
             "can_steer": true,
-            "can_fork": true,
             "can_resume": true,
             "supports_thinking": true,
             "supports_approvals": true,

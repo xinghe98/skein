@@ -374,3 +374,180 @@ func TestZeronComposerBilingualZhCN(t *testing.T) {
 		t.Fatalf("zh-CN ModelPicker Stage 2 missing 已加星标 tab; access=%+v", tt.AccessAll())
 	}
 }
+
+func TestSidebarViewSwitcherActiveStateAndAlignment(t *testing.T) {
+	app := gui.New(gui.Options{
+		Headless:      true,
+		InitialLocale: "zh-CN",
+	})
+	defer app.Close()
+
+	tt := ui.NewTester(app.View, 1380, 860)
+
+	att1, ok := tt.AccessByRole(ui.RoleRadio, "注意力")
+	if !ok || !att1.Checked {
+		t.Fatalf("expected initial 注意力 RoleRadio checked; ok=%v acc=%+v", ok, att1)
+	}
+	proj1, ok := tt.AccessByRole(ui.RoleRadio, "按项目")
+	if !ok || proj1.Checked {
+		t.Fatalf("expected initial 按项目 RoleRadio unchecked; ok=%v acc=%+v", ok, proj1)
+	}
+	if att1.Bounds.Y != proj1.Bounds.Y || att1.Bounds.H != proj1.Bounds.H {
+		t.Fatalf("expected identical Y/H for active and inactive sidebar tabs; att=%+v proj=%+v", att1.Bounds, proj1.Bounds)
+	}
+
+	if err := tt.Click("按项目"); err != nil {
+		t.Fatalf("click 按项目 tab: %v", err)
+	}
+	if app.SidebarView() != "projects" {
+		t.Fatalf("expected SidebarView=projects after clicking 按项目, got %q", app.SidebarView())
+	}
+	att2, ok := tt.AccessByRole(ui.RoleRadio, "注意力")
+	if !ok || att2.Checked {
+		t.Fatalf("expected 注意力 unchecked after switch; ok=%v acc=%+v", ok, att2)
+	}
+	proj2, ok := tt.AccessByRole(ui.RoleRadio, "按项目")
+	if !ok || !proj2.Checked {
+		t.Fatalf("expected 按项目 checked after switch; ok=%v acc=%+v", ok, proj2)
+	}
+	if att2.Bounds.Y != proj2.Bounds.Y || att2.Bounds.H != proj2.Bounds.H {
+		t.Fatalf("expected zero layout shift after tab switch; att=%+v proj=%+v", att2.Bounds, proj2.Bounds)
+	}
+
+	if err := tt.Click("注意力"); err != nil {
+		t.Fatalf("click 注意力 tab: %v", err)
+	}
+	if app.SidebarView() != "attention" {
+		t.Fatalf("expected SidebarView=attention after clicking 注意力, got %q", app.SidebarView())
+	}
+}
+
+func TestLiveModelCatalogStatesRefreshAndUltraEffort(t *testing.T) {
+	srv := newT3UXMockServer()
+	caps := srv.sessions[0].Capabilities
+	// Start with live dynamic catalog statuses: Codex loading, OMP auth_required, OpenCode error, Agy ready.
+	srv.harnesses = []protocol.HarnessInfo{
+		{Kind: protocol.HarnessCodex, DisplayName: "Codex", Available: true, Capabilities: caps, CatalogStatus: "loading"},
+		{Kind: protocol.HarnessOMP, DisplayName: "OMP", Available: true, Capabilities: caps, CatalogStatus: "auth_required"},
+		{Kind: protocol.HarnessOpenCode, DisplayName: "OpenCode", Available: true, Capabilities: caps, CatalogStatus: "error", CatalogError: "opencode acp timeout"},
+		{Kind: protocol.HarnessAntigravity, DisplayName: "Antigravity", Available: true, Capabilities: caps, CatalogStatus: "ready", Models: []protocol.ModelInfo{
+			{ID: "gemini-4-neon", DisplayName: "Gemini 4 Neon", Provider: "Google", ReasoningEffort: "xhigh", Efforts: []string{"low", "medium", "high", "xhigh"}, Default: true},
+		}},
+	}
+	srv.sessions[0].Model = ""
+
+	app, _, tt := setupT3UXLiveApp(t, srv, "")
+
+	if err := tt.Click("Alpha root session"); err != nil {
+		t.Fatalf("select Alpha root session: %v", err)
+	}
+
+	// Open Stage 2 ModelPicker: Codex tab MUST show live loading state and ZERO hardcoded fallback models!
+	if err := app.Vim().Registry().Execute("session.switch_harness", nil); err != nil {
+		t.Fatalf("open ModelPicker Stage 2: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Loading models…") {
+		t.Fatalf("expected Codex tab to show 'Loading models…'; texts=%v", tt.Texts())
+	}
+	if tt.HasText("GPT-5.3 Codex") || tt.HasText("o4-mini") {
+		t.Fatalf("live ModelPicker must NEVER inject hardcoded static models during loading; texts=%v", tt.Texts())
+	}
+
+	// Switch to OMP tab -> shows auth_required state.
+	accOMP, ok := tt.AccessByRole(ui.RoleTab, "OMP")
+	if !ok {
+		t.Fatal("missing OMP tab")
+	}
+	tt.ClickAt(accOMP.Bounds.X+accOMP.Bounds.W/2, accOMP.Bounds.Y+accOMP.Bounds.H/2)
+	if !tt.HasText("Sign in required") {
+		t.Fatalf("expected OMP tab to show 'Sign in required'; texts=%v", tt.Texts())
+	}
+
+	// Switch to OpenCode tab -> shows error state with CatalogError + Refresh button.
+	accOC, ok := tt.AccessByRole(ui.RoleTab, "OpenCode")
+	if !ok {
+		t.Fatal("missing OpenCode tab")
+	}
+	tt.ClickAt(accOC.Bounds.X+accOC.Bounds.W/2, accOC.Bounds.Y+accOC.Bounds.H/2)
+	if !tt.HasText("Failed to load models") || !tt.HasText("opencode acp timeout") {
+		t.Fatalf("expected OpenCode tab to show error state + error detail; texts=%v", tt.Texts())
+	}
+
+	// Click Refresh button -> dispatches harness.refresh_models RPC with Force=true for opencode!
+	accRefresh, ok := tt.AccessByRole(ui.RoleButton, "Refresh models")
+	if !ok {
+		t.Fatalf("missing Refresh models button; access=%+v", tt.AccessAll())
+	}
+	tt.ClickAt(accRefresh.Bounds.X+accRefresh.Bounds.W/2, accRefresh.Bounds.Y+accRefresh.Bounds.H/2)
+	waitForCondition(t, tt, 3*time.Second, func() bool {
+		srv.mu.Lock()
+		n := len(srv.refreshCalls)
+		srv.mu.Unlock()
+		return n >= 1
+	}, "harness.refresh_models RPC dispatched")
+	srv.mu.Lock()
+	gotRef := srv.refreshCalls[0]
+	srv.mu.Unlock()
+	if gotRef.Harness != protocol.HarnessOpenCode || !gotRef.Force {
+		t.Fatalf("unexpected RefreshHarnessModels params: %+v", gotRef)
+	}
+
+	// Push live harnesses.updated notification with modern Codex model supporting "ultra" effort!
+	srv.pushHarnessesUpdated([]protocol.HarnessInfo{
+		{
+			Kind:          protocol.HarnessCodex,
+			DisplayName:   "Codex",
+			Available:     true,
+			Capabilities:  caps,
+			CatalogStatus: "ready",
+			Models: []protocol.ModelInfo{
+				{ID: "gpt-6.2-sol", DisplayName: "gpt-6.2-sol", Provider: "OpenAI", ReasoningEffort: "medium", Efforts: []string{"low", "medium", "high", "xhigh", "ultra"}, Default: true},
+			},
+		},
+		{
+			Kind:          protocol.HarnessAntigravity,
+			DisplayName:   "Antigravity",
+			Available:     true,
+			Capabilities:  caps,
+			CatalogStatus: "ready",
+			Models: []protocol.ModelInfo{
+				{ID: "gemini-4-neon", DisplayName: "Gemini 4 Neon", Provider: "Google", ReasoningEffort: "xhigh", Efforts: []string{"low", "medium", "high", "xhigh"}, Default: true},
+			},
+		},
+	})
+
+	// Switch back to Codex tab -> live pushed gpt-6.2-sol & Ultra effort stop appear immediately!
+	accCodex, ok := tt.AccessByRole(ui.RoleTab, "Codex")
+	if !ok {
+		t.Fatal("missing Codex tab")
+	}
+	tt.ClickAt(accCodex.Bounds.X+accCodex.Bounds.W/2, accCodex.Bounds.Y+accCodex.Bounds.H/2)
+	waitForCondition(t, tt, 3*time.Second, func() bool {
+		return tt.HasText("gpt-6.2-sol") && tt.HasText("Ultra")
+	}, "live harnesses.updated pushed gpt-6.2-sol and Ultra effort stop into ModelPicker")
+}
+
+func TestForkFeatureCompletelyRemovedFromUIAndActions(t *testing.T) {
+	for _, locale := range []string{"en-US", "zh-CN"} {
+		t.Run(locale, func(t *testing.T) {
+			app := gui.New(gui.Options{
+				Headless:      true,
+				InitialLocale: locale,
+			})
+			defer app.Close()
+
+			tt := ui.NewTester(app.View, 1380, 860)
+			for _, forbidden := range []string{"Fork", "分叉", "Merge Summary", "合回父会话"} {
+				if _, ok := tt.AccessByRole(ui.RoleButton, forbidden); ok {
+					t.Fatalf("[%s] forbidden fork button %q still present in UI", locale, forbidden)
+				}
+			}
+			for _, actionID := range []string{"session.fork", "session.merge_back", "session.handoff"} {
+				if err := app.Vim().Registry().Execute(actionID, nil); err == nil {
+					t.Fatalf("[%s] expected deleted action %q to fail execution, got nil", locale, actionID)
+				}
+			}
+		})
+	}
+}

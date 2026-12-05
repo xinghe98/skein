@@ -48,8 +48,9 @@ type Config struct {
 	Drivers         []adapter.Driver
 	BinaryOverrides map[string]string
 	WorktreeMgr     *worktree.Manager
-	PTYMgr          *pty.Manager
-	ApprovalPolicy  ApprovalBoundaryPolicy
+	PTYMgr             *pty.Manager
+	ApprovalPolicy     ApprovalBoundaryPolicy
+	SkipCatalogPrewarm bool
 }
 
 // Server hosts skeind's orchestration engine across loopback WS, optional TLS 1.3 WSS,
@@ -58,9 +59,10 @@ type Server struct {
 	homeDir       string
 	hostID        string
 	hostName      string
-	daemonVersion string
-	localToken    string
-	writeEndpoint bool
+	daemonVersion      string
+	localToken         string
+	writeEndpoint      bool
+	skipCatalogPrewarm bool
 
 	store       *store.Store
 	ownsStore   bool
@@ -162,6 +164,7 @@ func NewServer(ctx context.Context, cfg Config) (*Server, error) {
 	}
 
 	orch := NewOrchestrator(OrchestratorConfig{
+		HomeDir:         homeDir,
 		HostID:          hostID,
 		Store:           st,
 		Hub:             hub,
@@ -193,27 +196,30 @@ func NewServer(ctx context.Context, cfg Config) (*Server, error) {
 		loopbackListen = "127.0.0.1:0"
 	}
 
-	return &Server{
-		homeDir:           homeDir,
-		hostID:            hostID,
-		hostName:          hostName,
-		daemonVersion:     version,
-		localToken:        localToken,
-		writeEndpoint:     cfg.WriteEndpoint,
-		store:             st,
-		ownsStore:         ownsStore,
-		hub:               hub,
-		approvals:         approvals,
-		worktreeMgr:       wtMgr,
-		ptyMgr:            ptyMgr,
-		orch:              orch,
-		loopbackListenCfg: loopbackListen,
-		wssListenCfg:      strings.TrimSpace(cfg.WSSListen),
-		relayURLCfg:       strings.TrimSpace(cfg.RelayURL),
-		relayAutoBind:     cfg.RelayAutoBind,
-		conns:             make(map[*rpcConn]struct{}),
-		shutdownCh:        make(chan struct{}),
-	}, nil
+	srv := &Server{
+		homeDir:            homeDir,
+		hostID:             hostID,
+		hostName:           hostName,
+		daemonVersion:      version,
+		localToken:         localToken,
+		writeEndpoint:      cfg.WriteEndpoint,
+		skipCatalogPrewarm: cfg.SkipCatalogPrewarm,
+		store:              st,
+		ownsStore:          ownsStore,
+		hub:                hub,
+		approvals:          approvals,
+		worktreeMgr:        wtMgr,
+		ptyMgr:             ptyMgr,
+		orch:               orch,
+		loopbackListenCfg:  loopbackListen,
+		wssListenCfg:       strings.TrimSpace(cfg.WSSListen),
+		relayURLCfg:        strings.TrimSpace(cfg.RelayURL),
+		relayAutoBind:      cfg.RelayAutoBind,
+		conns:              make(map[*rpcConn]struct{}),
+		shutdownCh:         make(chan struct{}),
+	}
+	orch.SetOnHarnessesUpdated(srv.broadcastHarnessesUpdated)
+	return srv, nil
 }
 
 // Start binds the loopback listener, optional TLS 1.3 WSS listener, optional outbound
@@ -319,6 +325,10 @@ func (s *Server) Start(ctx context.Context) error {
 			_ = s.Shutdown(context.Background())
 			return err
 		}
+	}
+
+	if !s.skipCatalogPrewarm {
+		s.orch.PrewarmModelCatalogs()
 	}
 
 	return nil
@@ -579,7 +589,32 @@ func (s *Server) closeAllConns() {
 	}
 }
 
+func (s *Server) broadcastHarnessesUpdated(harnesses []protocol.HarnessInfo) {
+	select {
+	case <-s.shutdownCh:
+		return
+	default:
+	}
+	notif, err := protocol.NewNotification(
+		protocol.NotifyHarnessesUpdated,
+		protocol.HarnessesUpdatedPayload{Harnesses: harnesses},
+	)
+	if err != nil {
+		return
+	}
+	raw, err := json.Marshal(notif)
+	if err != nil {
+		return
+	}
+	s.broadcastNotification(raw)
+}
+
 func (s *Server) broadcastNotification(raw []byte) {
+	select {
+	case <-s.shutdownCh:
+		return
+	default:
+	}
 	s.connsMu.RLock()
 	list := make([]*rpcConn, 0, len(s.conns))
 	for c := range s.conns {

@@ -59,7 +59,7 @@ func (app *App) defaultDirectoryPicker(ctx context.Context, opts DirectoryDialog
 }
 
 func (app *App) isStrictModalOpen() bool {
-	return app.securityAlert != nil || app.projectModalOpen || app.forkModalOpen
+	return app.securityAlert != nil || app.projectModalOpen
 }
 
 func (app *App) openProjectModal(auto bool) {
@@ -94,7 +94,6 @@ func (app *App) openProjectModal(auto bool) {
 	app.commandWasFocused = false
 	app.commandErr = ""
 	app.commitPopoverOpen = false
-	app.forkModalOpen = false
 
 	app.projectModalOpen = true
 	app.openProjModalErr = ""

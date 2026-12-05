@@ -460,34 +460,6 @@ public final class GomobileBridgeAdapter: SkeinBridgeClient, @unchecked Sendable
         #endif
     }
 
-    public func forkSession(
-        hostID: String,
-        sessionID: String,
-        title: String,
-        worktreeID: String,
-        targetHarness: HarnessKind?,
-        targetModel: String,
-        createWorktree: Bool
-    ) async throws -> Session {
-        #if canImport(SkeinMobile)
-        let targetHarnessRaw = targetHarness?.rawValue ?? ""
-        let raw = try await runBridge { bridge in
-            try bridge.forkSessionJSON(
-                hostID,
-                sessionID: sessionID,
-                title: title,
-                worktreeID: worktreeID,
-                targetHarness: targetHarnessRaw,
-                targetModel: targetModel,
-                createWorktree: createWorktree
-            )
-        }
-        return try decodeJSON(Session.self, from: raw)
-        #else
-        throw SkeinBridgeError.xcframeworkNotLinked
-        #endif
-    }
-
     public func setSessionHarness(
         hostID: String,
         sessionID: String,
@@ -530,22 +502,6 @@ public final class GomobileBridgeAdapter: SkeinBridgeClient, @unchecked Sendable
         #endif
     }
 
-    public func mergeBackSession(
-        hostID: String,
-        childSessionID: String,
-        note: String,
-        startTurn: Bool
-    ) async throws -> MergeBackSessionResult {
-        #if canImport(SkeinMobile)
-        let raw = try await runBridge { bridge in
-            try bridge.mergeBackSessionJSON(hostID, childSessionID: childSessionID, note: note, startTurn: startTurn)
-        }
-        return try decodeJSON(MergeBackSessionResult.self, from: raw)
-        #else
-        throw SkeinBridgeError.xcframeworkNotLinked
-        #endif
-    }
-
     public func previewSessionHandoff(
         hostID: String,
         sessionID: String,
@@ -557,21 +513,6 @@ public final class GomobileBridgeAdapter: SkeinBridgeClient, @unchecked Sendable
             try bridge.previewSessionHandoffJSON(hostID, sessionID: sessionID, targetHarness: targetHarnessRaw)
         }
         return try decodeJSON(ContextHandoffPacket.self, from: raw)
-        #else
-        throw SkeinBridgeError.xcframeworkNotLinked
-        #endif
-    }
-
-    public func listChildSessions(
-        hostID: String,
-        parentSessionID: String,
-        includeArchived: Bool
-    ) async throws -> [Session] {
-        #if canImport(SkeinMobile)
-        let raw = try await runBridge { bridge in
-            try bridge.listChildSessionsJSON(hostID, parentSessionID: parentSessionID, includeArchived: includeArchived)
-        }
-        return try decodeJSON([Session].self, from: raw)
         #else
         throw SkeinBridgeError.xcframeworkNotLinked
         #endif

@@ -111,9 +111,6 @@ type SessionArchiveParams struct {
 	Archived  *bool  `json:"archived,omitempty"`
 }
 
-// SessionForkParams aliases protocol.ForkSessionParams for backwards compatibility.
-type SessionForkParams = protocol.ForkSessionParams
-
 // SessionSetModelParams switches the model and/or reasoning effort on a session.
 type SessionSetModelParams struct {
 	SessionID       string `json:"session_id"`
@@ -555,6 +552,13 @@ func (s *Server) routeMethod(ctx context.Context, conn *rpcConn, method string, 
 		}
 		return s.handleWorktreeBranches(ctx, params.ProjectID)
 
+	case protocol.MethodWorktreeFiles:
+		var params protocol.ListWorktreeFilesParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		return s.handleWorktreeFiles(ctx, params)
+
 	case protocol.MethodWorktreeCreate:
 		var params WorktreeCreateParams
 		if err := decodeParams(rawParams, &params, true); err != nil {
@@ -649,20 +653,6 @@ func (s *Server) routeMethod(ctx context.Context, conn *rpcConn, method string, 
 		}
 		return map[string]bool{"ok": true}, nil
 
-	case protocol.MethodSessionFork:
-		var params SessionForkParams
-		if err := decodeParams(rawParams, &params, true); err != nil {
-			return nil, err
-		}
-		return s.orch.ForkSessionWithOptions(ctx, params)
-
-	case protocol.MethodSessionHandoff:
-		var params protocol.SessionHandoffParams
-		if err := decodeParams(rawParams, &params, true); err != nil {
-			return nil, err
-		}
-		return s.orch.HandoffSession(ctx, params)
-
 	case protocol.MethodSessionSetModel:
 		var params SessionSetModelParams
 		if err := decodeParams(rawParams, &params, true); err != nil {
@@ -691,13 +681,6 @@ func (s *Server) routeMethod(ctx context.Context, conn *rpcConn, method string, 
 		}
 		return s.orch.MoveWorktree(ctx, params)
 
-	case protocol.MethodSessionMergeBack:
-		var params protocol.MergeBackSessionParams
-		if err := decodeParams(rawParams, &params, true); err != nil {
-			return nil, err
-		}
-		return s.orch.MergeBackChildSession(ctx, params)
-
 	case protocol.MethodSessionHandoffPreview:
 		var params protocol.HandoffPreviewParams
 		if err := decodeParams(rawParams, &params, true); err != nil {
@@ -705,12 +688,23 @@ func (s *Server) routeMethod(ctx context.Context, conn *rpcConn, method string, 
 		}
 		return s.orch.PreviewHandoff(ctx, params)
 
-	case protocol.MethodSessionListChildren:
-		var params protocol.ListChildSessionsParams
+	case protocol.MethodSessionCommands:
+		var params protocol.ListSessionCommandsParams
 		if err := decodeParams(rawParams, &params, true); err != nil {
 			return nil, err
 		}
-		return s.store.ListChildSessions(ctx, params.ParentSessionID, params.IncludeArchived)
+		sessionID := strings.TrimSpace(params.SessionID)
+		if sessionID == "" {
+			return nil, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "session_id is required", nil)
+		}
+		return s.orch.ListSessionCommands(ctx, sessionID)
+
+	case protocol.MethodHarnessRefreshModels:
+		var params protocol.RefreshHarnessModelsParams
+		if err := decodeParams(rawParams, &params, false); err != nil {
+			return nil, err
+		}
+		return s.orch.RefreshHarnessModels(ctx, params.Harness, params.Force)
 
 	case protocol.MethodMemoryList:
 		var params protocol.MemoryListParams
@@ -988,6 +982,55 @@ func (s *Server) handleWorktreeBranches(ctx context.Context, projectID string) (
 		return nil, err
 	}
 	return s.worktreeMgr.ListBranches(ctx, proj.RootPath)
+}
+
+func (s *Server) handleWorktreeFiles(ctx context.Context, params protocol.ListWorktreeFilesParams) (protocol.ListWorktreeFilesResult, error) {
+	if s.worktreeMgr == nil {
+		return protocol.ListWorktreeFilesResult{}, protocol.NewRPCError(
+			protocol.CodeCapabilityUnsupported,
+			protocol.ErrCapabilityUnsupported,
+			"worktree manager is unavailable",
+			nil,
+		)
+	}
+
+	wtID := strings.TrimSpace(params.WorktreeID)
+	projID := strings.TrimSpace(params.ProjectID)
+
+	var targetDir string
+	if wtID != "" {
+		wt, err := s.store.GetWorktree(ctx, wtID)
+		if err != nil {
+			return protocol.ListWorktreeFilesResult{}, err
+		}
+		targetDir = wt.Path
+	} else if projID != "" {
+		proj, err := s.store.GetProject(ctx, projID)
+		if err != nil {
+			return protocol.ListWorktreeFilesResult{}, err
+		}
+		targetDir = proj.RootPath
+	} else {
+		return protocol.ListWorktreeFilesResult{}, protocol.NewRPCError(
+			protocol.CodeInvalidParams,
+			protocol.ErrInvalidParams,
+			"project_id or worktree_id is required",
+			nil,
+		)
+	}
+
+	files, truncated, err := s.worktreeMgr.ListFiles(ctx, targetDir, params.Query, params.Limit)
+	if err != nil {
+		return protocol.ListWorktreeFilesResult{}, err
+	}
+	if files == nil {
+		files = []string{}
+	}
+	return protocol.ListWorktreeFilesResult{
+		WorktreeID: wtID,
+		Files:      files,
+		Truncated:  truncated,
+	}, nil
 }
 
 func (s *Server) handleWorktreeCreate(ctx context.Context, params WorktreeCreateParams) (protocol.WorktreeInfo, error) {

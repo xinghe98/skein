@@ -35,13 +35,12 @@ const (
 
 	actionRemoteHostsOpen  = "remote.hosts_open"
 	actionOpenInEditor     = "editor.open"
-	actionForkSession      = "session.fork"
 	actionSwitchHarness    = "session.switch_harness"
 	actionSelectModel      = "session.select_model"
 	actionSelectAccess     = "session.select_access"
 	actionSelectWorktree   = "session.select_worktree"
 	actionToggleEnvMode    = "session.toggle_env_mode"
-	actionMergeBackSession = "session.merge_back"
+	actionRefreshModels    = "harness.refresh_models"
 	actionProjectOpenModal = "app.open_project"
 	actionSettingsOpen     = "app.settings_open"
 	actionSettingsClose    = "app.settings_close"
@@ -65,6 +64,11 @@ type pendingPlanResult struct {
 	sessionID string
 	saved     bool
 	errText   string
+}
+
+type pendingACFetchDone struct {
+	key string
+	ok  bool
 }
 
 // App holds thin presentation state for the T3 Code desktop shell.
@@ -117,28 +121,24 @@ type App struct {
 	pendingOpenProjErr        string
 	pendingDraftSessionDone   bool
 	pendingDraftRestoreText   string
+	pendingDraftRestoreFiles  []string
 	pendingBrowseDirDone      bool
-	pendingBrowseDirPath      string
-	pendingBrowseDirErr       error
-	pendingForkDone           bool
-	pendingForkSucceeded      bool
-	pendingForkErr            string
-	pendingHarnessDone        bool
-	pendingHarnessSucceeded   bool
-	pendingHarnessErr         string
-	pendingWorktreeDone       bool
-	pendingWorktreeSucceeded  bool
-	pendingWorktreeErr        string
-	pendingMergeBackDone      bool
-	pendingMergeBackSucceeded bool
-	pendingMergeBackErr       string
-	pendingToasts             []pendingToastItem
-	pendingActionErrs         []string
-	pendingRemoteErr          string
-	pendingHandoffDone bool
-	pendingHandoffErr  string
-	pendingPlanResults []pendingPlanResult
-	pendingHookEvents  []pendingHookEvent
+	pendingBrowseDirPath     string
+	pendingBrowseDirErr      error
+	pendingHarnessDone       bool
+	pendingHarnessSucceeded  bool
+	pendingHarnessErr        string
+	pendingWorktreeDone      bool
+	pendingWorktreeSucceeded bool
+	pendingWorktreeErr       string
+	pendingRefreshModelsDone bool
+	pendingToasts            []pendingToastItem
+	pendingActionErrs        []string
+	pendingRemoteErr         string
+	pendingPlanResults       []pendingPlanResult
+	pendingHookEvents        []pendingHookEvent
+	pendingACFilesDone       []pendingACFetchDone
+	pendingACCommandsDone    []pendingACFetchDone
 
 	pairedClients    []pairmodel.PairedClient
 	activePairBundle *protocol.PairingBundle
@@ -210,25 +210,8 @@ type App struct {
 	modelPickerSearchWasFocused bool
 	harnessSwitchInFlight       bool
 	harnessSwitcherErr          string
-	mergeBackPopoverOpen    bool
-	mergeBackNoteDraft      string
-	mergeBackNoteHandle     ui.Handle
-	mergeBackNoteWasFocused bool
-	mergeBackStartTurn      bool
-	mergeBackInFlight       bool
-	mergeBackErr            string
-	forkModalOpen           bool
-	forkStrategy            string
-	forkInFlight            bool
-	forkModalErr            string
-	forkSourceSessionID     string
-	forkTitleDraft          string
-	forkTitleHandle         ui.Handle
-	forkTitleFocusPending   bool
-	forkDestMode            string
-	forkExistingWorktreeID  string
-	forkBranchDraft         string
-	forkTargetHarness       protocol.HarnessKind
+	refreshModelsInFlight       bool
+	autoRefreshCatalogKeys      map[string]bool
 
 	settingsOpen          bool
 	settingsPage          string
@@ -258,14 +241,8 @@ type App struct {
 	approvalMode               string
 	autoApproveWorkspaceWrites bool
 
-	handoffGoalDraft        string
-	handoffPromptDraft      string
-	handoffPromptDirty      bool
-	handoffFocusPending     bool
-	handoffGoalHandle       ui.Handle
-	handoffPromptHandle     ui.Handle
-	awaitingHandoffThreadID string
-	awaitingHandoffUntil    time.Time
+	awaitingNewThreadID    string
+	awaitingNewThreadUntil time.Time
 
 	securityAlert   *securityAlertState
 	dismissedSecSig string
@@ -388,10 +365,25 @@ type App struct {
 	syncFocusToViewport  bool
 	timelineVisualMsgIdx int
 	timelineVisualCtrl   *vimEditorController
-	composerCtrl         *vimEditorController
-	composerPendingEntry string
-	mdOpts               markdown.Options
-	composerDraft        string
+	composerCtrl            *vimEditorController
+	composerPendingEntry    string
+	mdOpts                  markdown.Options
+	composerDraft           string
+	composerACKind          composerACKind
+	composerACQuery         string
+	composerACStartByte     int
+	composerACEndByte       int
+	composerACIdx           int
+	composerACScrollNeeded  bool
+	composerACDismissed     bool
+	composerACLastText      string
+	composerACLastCursor    int
+	composerACItems         []composerACItem
+	composerACFilesInFlight map[string]bool
+	composerACFilesLoaded   map[string]bool
+	composerACCommandsInFlight map[string]bool
+	composerACCommandsLoaded   map[string]bool
+	composerPickedFiles        map[string]bool
 	nextMsgID            int
 	nextQueueSeq         int
 	streamCounter        int
@@ -485,6 +477,12 @@ func New(opts Options) *App {
 		bgCtx:                      bgCtx,
 		bgCancel:                   bgCancel,
 		hostMap:                    make(map[string]client.HostState),
+		autoRefreshCatalogKeys:     make(map[string]bool),
+		composerACFilesInFlight:    make(map[string]bool),
+		composerACFilesLoaded:      make(map[string]bool),
+		composerACCommandsInFlight: make(map[string]bool),
+		composerACCommandsLoaded:   make(map[string]bool),
+		composerPickedFiles:        make(map[string]bool),
 		thoughtExpanded:            make(map[string]bool),
 		toolsExpanded:              make(map[string]bool),
 		hookSeenSessions:           make(map[string]bool),
@@ -782,12 +780,7 @@ func (app *App) dismissAllTransientOverlays(keepSecurity bool) {
 	app.whereProjectQuery = ""
 	app.whereSearchWasFocused = false
 	app.worktreeSwitcherErr = ""
-	app.mergeBackPopoverOpen = false
-	app.mergeBackErr = ""
-	app.mergeBackNoteWasFocused = false
-	app.forkModalOpen = false
-	app.forkModalErr = ""
-	app.forkSourceSessionID = ""
+	app.resetComposerAutocompleteForContextSwitch()
 	if !keepSecurity {
 		app.securityAlert = nil
 	}
@@ -799,9 +792,9 @@ func (app *App) selectActiveThread(th *threadItem) {
 	}
 	app.draftProjectMode = false
 	switching := th.ID != app.activeThreadID
-	if app.awaitingHandoffThreadID != "" && th.ID != app.awaitingHandoffThreadID {
-		app.awaitingHandoffThreadID = ""
-		app.awaitingHandoffUntil = time.Time{}
+	if app.awaitingNewThreadID != "" && th.ID != app.awaitingNewThreadID {
+		app.awaitingNewThreadID = ""
+		app.awaitingNewThreadUntil = time.Time{}
 	}
 	for i, item := range app.flatThreads {
 		if item.ID == th.ID {
@@ -841,11 +834,6 @@ func (app *App) selectActiveThread(th *threadItem) {
 		app.planEditOrigDirty = false
 		app.planInputWasFocused = false
 		app.planNewStepDraft = ""
-		app.mergeBackPopoverOpen = false
-		app.mergeBackNoteDraft = ""
-		app.mergeBackNoteWasFocused = false
-		app.mergeBackStartTurn = false
-		app.mergeBackErr = ""
 		app.accessPopoverOpen = false
 		app.wherePopoverOpen = false
 		app.whereSubmenu = ""
@@ -858,6 +846,8 @@ func (app *App) selectActiveThread(th *threadItem) {
 		app.modelPickerQuery = ""
 		app.modelPickerSearchWasFocused = false
 		app.harnessSwitcherErr = ""
+		app.resetComposerAutocompleteForContextSwitch()
+		clear(app.composerPickedFiles)
 	}
 	app.vim.SetActiveTarget(th.ID)
 	app.syncActiveThreadPanels(th, app.poolSnapshotOrEmpty())
@@ -1122,9 +1112,6 @@ func (app *App) EffectiveLocale() string { return app.effectiveLocale() }
 // IsProjectModalOpen reports whether the strict Open Project modal is open.
 func (app *App) IsProjectModalOpen() bool { return app.projectModalOpen }
 
-// IsForkModalOpen reports whether the strict Fork Destination Chooser modal is open.
-func (app *App) IsForkModalOpen() bool { return app.forkModalOpen }
-
 // IsHarnessSwitcherOpen reports whether the unified Model & Harness Picker popover is open.
 func (app *App) IsHarnessSwitcherOpen() bool { return app.modelPickerOpen }
 
@@ -1143,8 +1130,31 @@ func (app *App) IsWorktreeSwitcherOpen() bool { return app.wherePopoverOpen }
 // IsWherePopoverOpen reports whether the Zeron Place / Work-in / Branch popover is open.
 func (app *App) IsWherePopoverOpen() bool { return app.wherePopoverOpen }
 
-// IsMergeBackPopoverOpen reports whether the Merge Summary confirmation popover is open.
-func (app *App) IsMergeBackPopoverOpen() bool { return app.mergeBackPopoverOpen }
+// IsComposerAutocompleteOpen reports whether the inline @file or /command autocomplete popover is open.
+func (app *App) IsComposerAutocompleteOpen() bool { return app.isComposerAutocompleteOpen() }
+
+// ComposerAutocompleteKind returns the active autocomplete mode ("file", "command", or "").
+func (app *App) ComposerAutocompleteKind() string {
+	if !app.isComposerAutocompleteOpen() {
+		return ""
+	}
+	switch app.composerACKind {
+	case composerACFiles:
+		return "file"
+	case composerACCommands:
+		return "command"
+	default:
+		return ""
+	}
+}
+
+// ComposerAutocompleteCount returns the number of currently visible autocomplete candidates.
+func (app *App) ComposerAutocompleteCount() int {
+	if !app.isComposerAutocompleteOpen() {
+		return 0
+	}
+	return len(app.composerACItems)
+}
 
 // ActiveThreadSharedWorktreeCount returns how many threads share the active thread's checkout.
 func (app *App) ActiveThreadSharedWorktreeCount() int {
@@ -1156,11 +1166,6 @@ func (app *App) ActiveThreadSharedWorktreeCount() int {
 
 // IsSettingsOpen reports whether the in-place Settings view is open.
 func (app *App) IsSettingsOpen() bool { return app.settingsOpen }
-
-// IsHandoffModalOpen reports whether the unified ForkModal is currently open in Goal-Directed Handoff mode.
-func (app *App) IsHandoffModalOpen() bool {
-	return app.forkModalOpen && app.forkStrategy == forkStrategyHandoff
-}
 
 // SoundPlayer returns the notification sound cue player.
 func (app *App) SoundPlayer() *SoundPlayer { return app.sound }
@@ -1260,14 +1265,6 @@ func (app *App) StarredModels() []string {
 func (app *App) ActiveThreadWorktreeID() string {
 	if th := app.activeThread(); th != nil {
 		return th.WorktreeID
-	}
-	return ""
-}
-
-// ActiveThreadParentID returns the ParentSessionID of the currently selected thread.
-func (app *App) ActiveThreadParentID() string {
-	if th := app.activeThread(); th != nil {
-		return th.ParentSessionID
 	}
 	return ""
 }
@@ -1484,7 +1481,6 @@ func (app *App) selectProject(projIdx int) {
 		app.timelineVisualCtrl = nil
 		app.timelineScroll.Y = 0
 		app.commitPopoverOpen = false
-		app.mergeBackPopoverOpen = false
 		app.accessPopoverOpen = false
 		app.wherePopoverOpen = false
 		app.whereSubmenu = ""
@@ -1496,6 +1492,8 @@ func (app *App) selectProject(projIdx int) {
 		app.draftWorktreeID = ""
 		app.draftWorktreeBranch = ""
 		app.draftCreateWorktree = false
+		app.resetComposerAutocompleteForContextSwitch()
+		clear(app.composerPickedFiles)
 		app.diffFiles = nil
 		app.parsedPatches = nil
 		app.planSteps = nil
@@ -1537,7 +1535,6 @@ func (app *App) rebuildFlatThreads() {
 	q := strings.ToLower(strings.TrimSpace(app.sidebarQuery))
 	var matched []*threadItem
 	for _, pg := range app.projects {
-		pg.Threads = orderThreadsByLineage(pg.Threads)
 		if q == "" && app.sidebarView == "projects" && app.collapsedProjects[pg.ID] {
 			continue
 		}
@@ -2493,11 +2490,6 @@ func (app *App) registerActions() {
 		return nil
 	})
 
-	reg.Register(vim.ActionSessionHandoff, "Open goal-directed session handoff modal", func(map[string]string) error {
-		app.openHandoffModal()
-		return nil
-	})
-
 	reg.Register(vim.ActionPlanEditToggle, "Toggle editable plan mode", func(map[string]string) error {
 		app.togglePlanEditMode()
 		return nil
@@ -2868,24 +2860,6 @@ func (app *App) registerActions() {
 		return app.OpenInEditor(file, line)
 	})
 
-	reg.Register(actionForkSession, "Fork active session thread", func(args map[string]string) error {
-		if args != nil && (args["quick"] == "true" ||
-			strings.TrimSpace(args["worktree_id"]) != "" ||
-			strings.TrimSpace(args["target_harness"]) != "" ||
-			args["create_worktree"] == "true") {
-			app.executeForkSession(forkRequest{
-				WorktreeID:     strings.TrimSpace(args["worktree_id"]),
-				CreateWorktree: args["create_worktree"] == "true",
-				WorktreeBranch: strings.TrimSpace(args["worktree_branch"]),
-				Title:          strings.TrimSpace(args["title"]),
-				TargetHarness:  protocol.HarnessKind(strings.TrimSpace(args["target_harness"])),
-			})
-			return nil
-		}
-		app.openForkModal()
-		return nil
-	})
-
 	reg.Register(actionSwitchHarness, "Switch active thread harness", func(args map[string]string) error {
 		if args != nil {
 			if hk := protocol.HarnessKind(strings.TrimSpace(args["harness"])); hk != "" {
@@ -2945,17 +2919,13 @@ func (app *App) registerActions() {
 		return nil
 	})
 
-	reg.Register(actionMergeBackSession, "Merge forked child summary back to parent", func(args map[string]string) error {
+	reg.Register(actionRefreshModels, "Refresh live model catalogs from harnesses", func(args map[string]string) error {
+		hostID := app.activeHostID()
+		var harness protocol.HarnessKind
 		if args != nil {
-			_, hasQuick := args["quick"]
-			_, hasNote := args["note"]
-			_, hasStart := args["start_turn"]
-			if (hasQuick && args["quick"] == "true") || hasNote || hasStart {
-				app.mergeBackActiveThread(args["note"], args["start_turn"] == "true")
-				return nil
-			}
+			harness = protocol.HarnessKind(strings.TrimSpace(args["harness"]))
 		}
-		app.openMergeBackPopover()
+		app.refreshHostModelsAsync(hostID, harness, true)
 		return nil
 	})
 
@@ -3328,6 +3298,17 @@ func (app *App) createNewThreadWithOptions(
 	customAccess protocol.AccessMode,
 	initialPrompt string,
 ) {
+	app.createNewThreadWithOptionsAndAttachments(projIdx, customTitle, customHarness, customAccess, initialPrompt, nil)
+}
+
+func (app *App) createNewThreadWithOptionsAndAttachments(
+	projIdx int,
+	customTitle string,
+	customHarness protocol.HarnessKind,
+	customAccess protocol.AccessMode,
+	initialPrompt string,
+	initialAttachments []protocol.ContextAttachment,
+) {
 	if len(app.projects) == 0 {
 		return
 	}
@@ -3374,6 +3355,13 @@ func (app *App) createNewThreadWithOptions(
 		title = m.SidebarNewThread()
 	}
 	trimmedPrompt := strings.TrimSpace(initialPrompt)
+	attsCopy := append([]protocol.ContextAttachment(nil), initialAttachments...)
+	var restoreFiles []string
+	for _, att := range attsCopy {
+		if strings.TrimSpace(att.Path) != "" {
+			restoreFiles = append(restoreFiles, strings.TrimSpace(att.Path))
+		}
+	}
 
 	if app.pool != nil {
 		if !app.hasLivePoolHost(pg.HostID) {
@@ -3411,6 +3399,7 @@ func (app *App) createNewThreadWithOptions(
 				app.pendingDraftSessionDone = true
 				if trimmedPrompt != "" {
 					app.pendingDraftRestoreText = trimmedPrompt
+					app.pendingDraftRestoreFiles = restoreFiles
 				}
 				app.poolMu.Unlock()
 				app.poolDirty.Store(true)
@@ -3432,8 +3421,9 @@ func (app *App) createNewThreadWithOptions(
 			if trimmedPrompt != "" && created.ID != "" {
 				turnCtx, turnCancel := context.WithTimeout(app.bgCtx, 25*time.Second)
 				_, turnErr := app.pool.StartTurn(turnCtx, hostID, protocol.StartTurnParams{
-					SessionID: created.ID,
-					Prompt:    trimmedPrompt,
+					SessionID:   created.ID,
+					Prompt:      trimmedPrompt,
+					Attachments: attsCopy,
 				}, "")
 				turnCancel()
 				if turnErr != nil {
@@ -3523,7 +3513,6 @@ func (app *App) createNewThreadWithOptions(
 		Status:     protocol.SessionIdle,
 		Capabilities: protocol.Capabilities{
 			CanSteer:            true,
-			CanFork:             true,
 			CanResume:           true,
 			SupportsThinking:    true,
 			SupportsApprovals:   true,
@@ -3541,7 +3530,7 @@ func (app *App) createNewThreadWithOptions(
 		}
 	}
 	if trimmedPrompt != "" {
-		app.submitPromptText(trimmedPrompt)
+		app.submitPromptTextWithAttachments(trimmedPrompt, attsCopy)
 	}
 }
 
@@ -3577,11 +3566,13 @@ func (app *App) submitPrompt() {
 			app.showToastError(app.msgs().RemoteHostDisconnectedErr())
 			return
 		}
+		atts := app.extractPromptAttachments(nil, text)
+		clear(app.composerPickedFiles)
 		app.composerDraft = ""
 		app.syncComposerFromDraft()
 		projIdx := app.activeProjectIndex()
 		title := deriveSessionTitleFromPrompt(text, app.msgs().SidebarNewThread())
-		app.createNewThreadWithOptions(projIdx, title, app.effectiveComposerHarness(), app.effectiveDraftAccessMode(), text)
+		app.createNewThreadWithOptionsAndAttachments(projIdx, title, app.effectiveComposerHarness(), app.effectiveDraftAccessMode(), text, atts)
 		if app.submitFocus == "composer" && app.composerCtrl != nil {
 			app.composerCtrl.afterComposerSubmit(wasInsert)
 		} else {
@@ -3589,9 +3580,11 @@ func (app *App) submitPrompt() {
 		}
 		return
 	}
+	atts := app.extractPromptAttachments(th, text)
+	clear(app.composerPickedFiles)
 	app.composerDraft = ""
 	app.syncComposerFromDraft()
-	app.submitPromptText(text)
+	app.submitPromptTextWithAttachments(text, atts)
 	if app.submitFocus == "composer" && app.composerCtrl != nil {
 		app.composerCtrl.afterComposerSubmit(wasInsert)
 	} else {
@@ -3615,12 +3608,18 @@ func (app *App) queuePrompt() {
 	if text == "" {
 		return
 	}
+	atts := app.extractPromptAttachments(app.activeThread(), text)
+	clear(app.composerPickedFiles)
 	app.composerDraft = ""
 	app.syncComposerFromDraft()
-	app.queuePromptText(text)
+	app.queuePromptTextWithAttachments(text, atts)
 }
 
 func (app *App) queuePromptText(text string) {
+	app.queuePromptTextWithAttachments(text, nil)
+}
+
+func (app *App) queuePromptTextWithAttachments(text string, atts []protocol.ContextAttachment) {
 	text = strings.TrimSpace(text)
 	th := app.activeThread()
 	if text == "" || th == nil {
@@ -3637,14 +3636,16 @@ func (app *App) queuePromptText(text string) {
 		}
 		hostID := app.resolvePoolHostID(th.HostID)
 		sessID := th.ID
+		attsCopy := append([]protocol.ContextAttachment(nil), atts...)
 		app.bgWG.Add(1)
 		go func() {
 			defer app.bgWG.Done()
 			ctx, cancel := context.WithTimeout(app.bgCtx, 8*time.Second)
 			defer cancel()
 			if _, err := app.pool.QueueTurn(ctx, hostID, protocol.QueueTurnParams{
-				SessionID: sessID,
-				Prompt:    text,
+				SessionID:   sessID,
+				Prompt:      text,
+				Attachments: attsCopy,
 			}); err != nil {
 				app.enqueueActionError(err)
 			}
@@ -3778,6 +3779,10 @@ func (app *App) drainNextQueuedTurn(th *threadItem) {
 }
 
 func (app *App) submitPromptText(text string) {
+	app.submitPromptTextWithAttachments(text, nil)
+}
+
+func (app *App) submitPromptTextWithAttachments(text string, atts []protocol.ContextAttachment) {
 	text = strings.TrimSpace(text)
 	th := app.activeThread()
 	if text == "" || th == nil {
@@ -3792,18 +3797,19 @@ func (app *App) submitPromptText(text string) {
 		return
 	}
 	if app.pool != nil {
-		app.runPoolSubmitPrompt(th, text)
+		app.runPoolSubmitPrompt(th, text, atts)
 		return
 	}
 
 	steered := app.isThreadRunning(th) && th.Capabilities.CanSteer
 	app.nextMsgID++
 	th.Messages = append(th.Messages, &timelineMessage{
-		ID:      app.nextMsgID,
-		Role:    protocol.RoleUser,
-		Content: text,
-		Steered: steered,
-		Done:    true,
+		ID:          app.nextMsgID,
+		Role:        protocol.RoleUser,
+		Attachments: formatContextAttachmentChips(atts),
+		Content:     text,
+		Steered:     steered,
+		Done:        true,
 	})
 
 	app.nextMsgID++
@@ -3969,7 +3975,6 @@ func (app *App) View(c *ui.Context) {
 	app.renderPickerModal(c, spec)
 	app.renderRemoteHostsModal(c, spec)
 	app.renderOpenProjectModal(c, spec)
-	app.renderForkModal(c, spec)
 	app.renderActionToast(c, spec)
 	app.renderSecurityBlockingModal(c, spec)
 	app.hasRenderedFrame = true
@@ -4107,6 +4112,9 @@ func (app *App) bindWindowShortcuts(c *ui.Context) {
 		if !ok {
 			return
 		}
+		if app.isComposerAutocompleteOpen() && (seq == "<C-p>" || seq == "<C-n>" || seq == "<C-e>" || ctrlEquiv == "<C-p>" || ctrlEquiv == "<C-n>" || ctrlEquiv == "<C-e>") {
+			return
+		}
 		if runtime.GOOS != "darwin" && ctrlEquiv != "" {
 			// Do not let a <Cmd-x> window shortcut hijack an explicit <C-x> binding
 			// in the active Mode×Context (e.g. <C-b> page-up in Timeline, <C-j> newline in Composer).
@@ -4176,24 +4184,6 @@ func (app *App) handleRootModalInput(now time.Time, ev ui.InputEvent) bool {
 		if ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyEscape && ev.Mods == 0 {
 			if !app.openProjInFlight && !app.browseDirInFlight {
 				app.closeOpenProjectModal(true)
-			}
-			return true
-		}
-		if ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyTab {
-			return false
-		}
-		if ev.Kind == ui.InputKeyDown || ev.Kind == ui.InputText {
-			return true
-		}
-		return false
-	}
-
-	// Strict Unified Fork & Goal-Directed Handoff Modal gate: <Esc> dismisses, Tab cycles modal controls,
-	// and unhandled root modal keys are swallowed so they never leak to workspace Vim.
-	if app.forkModalOpen {
-		if ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyEscape && ev.Mods == 0 {
-			if !app.forkInFlight {
-				app.closeForkModal()
 			}
 			return true
 		}

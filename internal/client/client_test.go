@@ -69,13 +69,20 @@ type mockDaemonServer struct {
 
 	lastWorktreeCreate client.CreateWorktreeParams
 	lastCreateSession  protocol.CreateSessionParams
-	lastForkParams     protocol.ForkSessionParams
 	lastMoveParams     protocol.MoveSessionWorktreeParams
-	lastMergeBack      protocol.MergeBackSessionParams
 	lastHandoffParams  protocol.HandoffPreviewParams
 	lastSetModelParams map[string]any
 	lastSetHarness     protocol.SetSessionHarnessParams
-	nextForkSeq        int
+	lastRefreshModels  protocol.RefreshHarnessModelsParams
+	createSessSeq      int
+
+	harnesses       []protocol.HarnessInfo
+	onRefreshModels func(protocol.RefreshHarnessModelsParams) ([]protocol.HarnessInfo, *protocol.RPCError)
+
+	onWorktreeFiles     func(protocol.ListWorktreeFilesParams) (protocol.ListWorktreeFilesResult, *protocol.RPCError)
+	onSessionCommands   func(protocol.ListSessionCommandsParams) ([]protocol.SlashCommand, *protocol.RPCError)
+	lastWorktreeFiles   protocol.ListWorktreeFilesParams
+	lastSessionCommands protocol.ListSessionCommandsParams
 }
 
 func newMockDaemonServer(hostID, hostName, token string, pairing *transport.PairingManager) *mockDaemonServer {
@@ -233,15 +240,10 @@ func (m *mockDaemonServer) dispatch(
 		*authenticated = true
 		m.mu.Lock()
 		curSeq := m.nextSeq
+		harnesses := append([]protocol.HarnessInfo(nil), m.harnesses...)
 		m.mu.Unlock()
-		return protocol.AuthHandshakeResponse{
-			HostID:        m.hostID,
-			HostName:      m.hostName,
-			DaemonVersion: "0.1.0-mock",
-			SchemaVersion: protocol.SchemaVersion,
-			CurrentSeq:    curSeq,
-			ZeroTelemetry: true,
-			Harnesses: []protocol.HarnessInfo{
+		if len(harnesses) == 0 {
+			harnesses = []protocol.HarnessInfo{
 				{
 					Kind:        protocol.HarnessAntigravity,
 					DisplayName: "Antigravity",
@@ -254,7 +256,16 @@ func (m *mockDaemonServer) dispatch(
 						SupportsCancel:    true,
 					},
 				},
-			},
+			}
+		}
+		return protocol.AuthHandshakeResponse{
+			HostID:        m.hostID,
+			HostName:      m.hostName,
+			DaemonVersion: "0.1.0-mock",
+			SchemaVersion: protocol.SchemaVersion,
+			CurrentSeq:    curSeq,
+			ZeroTelemetry: true,
+			Harnesses:     harnesses,
 		}, nil, false
 	}
 
@@ -399,6 +410,22 @@ func (m *mockDaemonServer) dispatch(
 		m.mu.Unlock()
 		return list, nil, false
 
+	case protocol.MethodWorktreeFiles:
+		var p protocol.ListWorktreeFilesParams
+		_ = json.Unmarshal(params, &p)
+		m.mu.Lock()
+		m.lastWorktreeFiles = p
+		fn := m.onWorktreeFiles
+		m.mu.Unlock()
+		if fn == nil {
+			return protocol.ListWorktreeFilesResult{
+				WorktreeID: p.WorktreeID,
+				Files:      []string{},
+			}, nil, false
+		}
+		res, rpcErr := fn(p)
+		return res, rpcErr, false
+
 	case protocol.MethodWorktreeCreate:
 		var p client.CreateWorktreeParams
 		_ = json.Unmarshal(params, &p)
@@ -469,19 +496,25 @@ func (m *mockDaemonServer) dispatch(
 		if wtID == "" && p.CreateWorktree {
 			wtID = "wt-auto-created"
 		}
+		m.mu.Lock()
+		m.createSessSeq++
+		sessID := "sess-created"
+		if m.createSessSeq > 1 {
+			sessID = fmt.Sprintf("sess-created-%d", m.createSessSeq)
+		}
 		sess := protocol.Session{
-			ID:         "sess-created",
-			ProjectID:  p.ProjectID,
-			WorktreeID: wtID,
-			HostID:     m.hostID,
-			Title:      p.Title,
-			Harness:    p.Harness,
-			Model:      p.Model,
-			AccessMode: p.AccessMode,
-			Status:     protocol.SessionIdle,
+			ID:              sessID,
+			ProjectID:       p.ProjectID,
+			WorktreeID:      wtID,
+			HostID:          m.hostID,
+			Title:           p.Title,
+			Harness:         p.Harness,
+			Model:           p.Model,
+			ReasoningEffort: p.ReasoningEffort,
+			AccessMode:      p.AccessMode,
+			Status:          protocol.SessionIdle,
 			Capabilities: protocol.Capabilities{
 				CanSteer:            p.Harness == protocol.HarnessAntigravity,
-				CanFork:             true,
 				CanResume:           true,
 				SupportsThinking:    true,
 				SupportsApprovals:   true,
@@ -491,7 +524,6 @@ func (m *mockDaemonServer) dispatch(
 			CreatedAt: time.Now().UTC(),
 			UpdatedAt: time.Now().UTC(),
 		}
-		m.mu.Lock()
 		m.lastCreateSession = p
 		m.sessions[sess.ID] = sess
 		m.mu.Unlock()
@@ -539,95 +571,6 @@ func (m *mockDaemonServer) dispatch(
 		m.sessions[p.SessionID] = s
 		m.mu.Unlock()
 		return s, nil, false
-
-	case protocol.MethodSessionFork:
-		var p protocol.ForkSessionParams
-		_ = json.Unmarshal(params, &p)
-		m.mu.Lock()
-		m.lastForkParams = p
-		m.nextForkSeq++
-		forkID := "sess-forked"
-		if m.nextForkSeq > 1 {
-			forkID = fmt.Sprintf("sess-forked-%d", m.nextForkSeq)
-		}
-		parent := m.sessions[p.SessionID]
-		wtID := p.WorktreeID
-		if wtID == "" {
-			if p.CreateWorktree {
-				wtID = fmt.Sprintf("wt-fork-%d", m.nextForkSeq)
-			} else {
-				wtID = parent.WorktreeID
-			}
-		}
-		harness := p.TargetHarness
-		if harness == "" {
-			harness = parent.Harness
-		}
-		model := p.TargetModel
-		if model == "" {
-			model = parent.Model
-		}
-		forked := protocol.Session{
-			ID:              forkID,
-			ProjectID:       parent.ProjectID,
-			WorktreeID:      wtID,
-			ParentSessionID: p.SessionID,
-			HostID:          m.hostID,
-			Title:           p.Title,
-			Harness:         harness,
-			Model:           model,
-			AccessMode:      parent.AccessMode,
-			Status:          protocol.SessionIdle,
-			Capabilities: protocol.Capabilities{
-				CanSteer:            harness == protocol.HarnessAntigravity,
-				CanFork:             true,
-				CanResume:           true,
-				SupportsModelSwitch: true,
-				SupportsApprovals:   true,
-				SupportsCancel:      true,
-			},
-			CreatedAt: time.Now().UTC(),
-			UpdatedAt: time.Now().UTC(),
-		}
-		m.sessions[forked.ID] = forked
-		m.mu.Unlock()
-		return forked, nil, false
-
-	case protocol.MethodSessionHandoff:
-		var p protocol.SessionHandoffParams
-		_ = json.Unmarshal(params, &p)
-		title := p.Title
-		if title == "" {
-			title = p.Goal
-		}
-		child := protocol.Session{
-			ID:              "sess-handoff-1",
-			ParentSessionID: p.SessionID,
-			HostID:          m.hostID,
-			Title:           title,
-			Harness:         protocol.HarnessAntigravity,
-			Status:          protocol.SessionIdle,
-			SourceContext: &protocol.SessionSourceContext{
-				RepoRoot:     "/workspace/demo",
-				WorktreePath: "/workspace/demo",
-				Branch:       "feat/handoff-origin",
-				HeadSHA:      "deadbeef",
-				CapturedAt:   time.Now().UTC(),
-			},
-			CreatedAt: time.Now().UTC(),
-			UpdatedAt: time.Now().UTC(),
-		}
-		m.mu.Lock()
-		m.sessions[child.ID] = child
-		m.mu.Unlock()
-		turnID := ""
-		if strings.TrimSpace(p.SummaryPrompt) != "" {
-			turnID = "turn-handoff-1"
-		}
-		return protocol.SessionHandoffResult{
-			Session: child,
-			TurnID:  turnID,
-		}, nil, false
 
 	case protocol.MethodTurnQueue:
 		var p protocol.QueueTurnParams
@@ -683,7 +626,6 @@ func (m *mockDaemonServer) dispatch(
 		}
 		sess.Capabilities = protocol.Capabilities{
 			CanSteer:            p.Harness == protocol.HarnessAntigravity,
-			CanFork:             true,
 			CanResume:           true,
 			SupportsThinking:    p.Harness != protocol.HarnessPTY,
 			SupportsApprovals:   true,
@@ -715,40 +657,6 @@ func (m *mockDaemonServer) dispatch(
 		m.mu.Unlock()
 		return sess, nil, false
 
-	case protocol.MethodSessionMergeBack:
-		var p protocol.MergeBackSessionParams
-		_ = json.Unmarshal(params, &p)
-		m.mu.Lock()
-		m.lastMergeBack = p
-		child, ok := m.sessions[p.ChildSessionID]
-		m.mu.Unlock()
-		if !ok {
-			return nil, protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrSessionNotFound, "child not found", nil), false
-		}
-		turnID := ""
-		if p.StartTurn {
-			turnID = "turn-merge-back-1"
-		}
-		return protocol.MergeBackSessionResult{
-			ParentSessionID: child.ParentSessionID,
-			ChildSessionID:  child.ID,
-			Handoff: protocol.ContextHandoffPacket{
-				SourceSessionID: child.ID,
-				SourceHarness:   child.Harness,
-				Mode:            "merge_back",
-				FromSeq:         1,
-				ToSeq:           5,
-				TokenCap:        4000,
-				EstimatedTokens: 320,
-				IncludedItems:   3,
-				ChangedFiles:    []string{"internal/client/pool.go"},
-				PromptText:      "Merged child findings: " + p.Note,
-				GeneratedAt:     time.Now().UTC(),
-			},
-			TurnID:            turnID,
-			QueuedForNextTurn: !p.StartTurn,
-		}, nil, false
-
 	case protocol.MethodSessionHandoffPreview:
 		var p protocol.HandoffPreviewParams
 		_ = json.Unmarshal(params, &p)
@@ -770,29 +678,45 @@ func (m *mockDaemonServer) dispatch(
 			TokenCap:        capTokens,
 			EstimatedTokens: 640,
 			IncludedItems:   6,
-			OriginalRequest: "Implement cross-harness fork",
+			OriginalRequest: "Implement cross-harness handoff",
 			ChangedFiles:    []string{"internal/client/pool.go", "pkg/mobile/bridge.go"},
 			PlanSteps:       []protocol.PlanStep{{ID: "s1", Title: "Add RPC wrappers", Status: "done"}},
 			PromptText:      "Portable handoff summary for " + string(p.TargetHarness),
 			GeneratedAt:     time.Now().UTC(),
 		}, nil, false
 
-	case protocol.MethodSessionListChildren:
-		var p protocol.ListChildSessionsParams
+	case protocol.MethodSessionCommands:
+		var p protocol.ListSessionCommandsParams
 		_ = json.Unmarshal(params, &p)
 		m.mu.Lock()
-		var children []protocol.Session
-		for _, s := range m.sessions {
-			if s.ParentSessionID != p.ParentSessionID {
-				continue
-			}
-			if !p.IncludeArchived && m.archived[s.ID] {
-				continue
-			}
-			children = append(children, s)
-		}
+		m.lastSessionCommands = p
+		fn := m.onSessionCommands
 		m.mu.Unlock()
-		return children, nil, false
+		if fn == nil {
+			return []protocol.SlashCommand{}, nil, false
+		}
+		cmds, rpcErr := fn(p)
+		return cmds, rpcErr, false
+
+	case protocol.MethodHarnessRefreshModels:
+		var p protocol.RefreshHarnessModelsParams
+		_ = json.Unmarshal(params, &p)
+		m.mu.Lock()
+		m.lastRefreshModels = p
+		fn := m.onRefreshModels
+		cur := append([]protocol.HarnessInfo(nil), m.harnesses...)
+		m.mu.Unlock()
+		if fn != nil {
+			res, rpcErr := fn(p)
+			if rpcErr != nil {
+				return nil, rpcErr, false
+			}
+			m.mu.Lock()
+			m.harnesses = append([]protocol.HarnessInfo(nil), res...)
+			m.mu.Unlock()
+			return res, nil, false
+		}
+		return cur, nil, false
 
 	case protocol.MethodSessionArchive:
 		var p struct {
@@ -1906,9 +1830,15 @@ func TestTypedRPCWrappersAndPTYConn(t *testing.T) {
 	if err := pool.SetSessionAccessMode(ctx, "host-local", sess.ID, protocol.AccessAutoEdit); err != nil {
 		t.Fatalf("SetSessionAccessMode: %v", err)
 	}
-	forked, err := pool.ForkSession(ctx, "host-local", sess.ID, "Forked", wt.ID)
-	if err != nil || forked.ParentSessionID != sess.ID {
-		t.Fatalf("ForkSession: %v, %+v", err, forked)
+	secondSess, err := pool.CreateSession(ctx, "host-local", protocol.CreateSessionParams{
+		ProjectID:  proj.ID,
+		WorktreeID: wt.ID,
+		Title:      "Second Thread",
+		Harness:    protocol.HarnessAntigravity,
+		AccessMode: protocol.AccessAsk,
+	})
+	if err != nil || secondSess.ID == "" || secondSess.ID == sess.ID {
+		t.Fatalf("CreateSession (second): %v, %+v", err, secondSess)
 	}
 	sessions, err := pool.ListSessions(ctx, "host-local", proj.ID, false)
 	if err != nil || len(sessions) < 2 {
@@ -1925,7 +1855,7 @@ func TestTypedRPCWrappersAndPTYConn(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("SubmitAnnotations: %v", err)
 	}
-	if err := pool.ArchiveSession(ctx, "host-local", forked.ID, true); err != nil {
+	if err := pool.ArchiveSession(ctx, "host-local", secondSess.ID, true); err != nil {
 		t.Fatalf("ArchiveSession: %v", err)
 	}
 
@@ -2866,7 +2796,7 @@ func TestPTYConnCloseReturnsRemoteRPCError(t *testing.T) {
 	}
 }
 
-func TestClientQueueDequeueHandoffAndPlanUpdateProjection(t *testing.T) {
+func TestClientQueueDequeueAndPlanUpdateProjection(t *testing.T) {
 	token, err := transport.GenerateBearerToken()
 	if err != nil {
 		t.Fatalf("GenerateBearerToken: %v", err)
@@ -2940,24 +2870,31 @@ func TestClientQueueDequeueHandoffAndPlanUpdateProjection(t *testing.T) {
 		return tl != nil && len(tl.QueuedTurns) == 0
 	})
 
-	// 4. HandoffSession projects child session + deep-copied SourceContext.
-	handoffRes, err := pool.HandoffSession(context.Background(), "host-slice-a", protocol.SessionHandoffParams{
-		SessionID:     "sess-q",
-		Goal:          "Handoff goal",
-		SummaryPrompt: "Reviewed handoff prompt",
+	// 4. Projected session SourceContext is deep-cloned on Snapshot().
+	mock.appendEvent("sess-ctx-1", "", protocol.EventSessionCreated, protocol.Session{
+		ID:      "sess-ctx-1",
+		HostID:  "host-slice-a",
+		Title:   "Context Snapshot Thread",
+		Harness: protocol.HarnessAntigravity,
+		Status:  protocol.SessionIdle,
+		SourceContext: &protocol.SessionSourceContext{
+			RepoRoot:     "/workspace/demo",
+			WorktreePath: "/workspace/demo",
+			Branch:       "feat/origin",
+			HeadSHA:      "deadbeef",
+			CapturedAt:   time.Now().UTC(),
+		},
 	})
-	if err != nil {
-		t.Fatalf("HandoffSession: %v", err)
-	}
-	if handoffRes.Session.ID != "sess-handoff-1" || handoffRes.TurnID != "turn-handoff-1" || handoffRes.Session.SourceContext == nil {
-		t.Fatalf("unexpected HandoffSession result: %+v", handoffRes)
-	}
-	// Mutating returned SourceContext must NOT mutate Pool's projected Snapshot!
-	handoffRes.Session.SourceContext.Branch = "mutated-by-caller"
-	snapH := pool.Snapshot()
-	projChild, ok := snapH.Sessions["sess-handoff-1"]
-	if !ok || projChild.SourceContext == nil || projChild.SourceContext.Branch != "feat/handoff-origin" {
-		t.Fatalf("expected immutable SourceContext in snapshot, got %+v", projChild)
+	waitForCondition(t, 2*time.Second, func() bool {
+		_, ok := pool.Snapshot().Sessions["sess-ctx-1"]
+		return ok
+	})
+	snap1 := pool.Snapshot()
+	snap1.Sessions["sess-ctx-1"].SourceContext.Branch = "mutated-by-caller"
+	snap2 := pool.Snapshot()
+	projSess, ok := snap2.Sessions["sess-ctx-1"]
+	if !ok || projSess.SourceContext == nil || projSess.SourceContext.Branch != "feat/origin" {
+		t.Fatalf("expected immutable SourceContext in snapshot, got %+v", projSess)
 	}
 
 	// 5. UpdatePlan persists and projects human-edited PlanSteps.
@@ -2966,7 +2903,7 @@ func TestClientQueueDequeueHandoffAndPlanUpdateProjection(t *testing.T) {
 		{ID: "p2", Title: "Wire FIFO turn queue", Status: "in_progress"},
 	}
 	if err := pool.UpdatePlan(context.Background(), "host-slice-a", protocol.UpdatePlanParams{
-		SessionID:   "sess-handoff-1",
+		SessionID:   "sess-ctx-1",
 		Steps:       steps,
 		SendToAgent: true,
 		Note:        "Keep changes minimal",
@@ -2974,7 +2911,7 @@ func TestClientQueueDequeueHandoffAndPlanUpdateProjection(t *testing.T) {
 		t.Fatalf("UpdatePlan: %v", err)
 	}
 	waitForCondition(t, 2*time.Second, func() bool {
-		gotSteps := pool.Snapshot().Plans["sess-handoff-1"]
+		gotSteps := pool.Snapshot().Plans["sess-ctx-1"]
 		return len(gotSteps) == 2 && gotSteps[0].Title == "Audit risk boundaries" && gotSteps[1].Status == "in_progress"
 	})
 }
@@ -3066,44 +3003,7 @@ func TestMultiAgentPoolMethodsAndAutoBranchWorktree(t *testing.T) {
 		t.Fatalf("unexpected created parent session: %+v", parent)
 	}
 
-	// 4. ForkSessionWithOptions (cross-harness + CreateWorktree=true) updates projection + notifies subscribers.
-	beforeForkNotifies := subNotifies.Load()
-	child1, err := pool.ForkSessionWithOptions(ctx, "host-ma", protocol.ForkSessionParams{
-		SessionID:      parent.ID,
-		CreateWorktree: true,
-		WorktreeBranch: "feat/codex-review",
-		BaseBranch:     "main",
-		Title:          "Codex Review Child",
-		TargetHarness:  protocol.HarnessCodex,
-		TargetModel:    "o4-mini",
-	})
-	if err != nil {
-		t.Fatalf("ForkSessionWithOptions: %v", err)
-	}
-	if child1.ParentSessionID != parent.ID || child1.Harness != protocol.HarnessCodex || child1.Model != "o4-mini" || child1.WorktreeID == "" || child1.WorktreeID == parent.WorktreeID {
-		t.Fatalf("unexpected cross-harness forked child: %+v", child1)
-	}
-	if subNotifies.Load() <= beforeForkNotifies {
-		t.Fatalf("expected subscriber notification on ForkSessionWithOptions")
-	}
-	snap := pool.Snapshot()
-	if projChild, ok := snap.Sessions[child1.ID]; !ok || projChild.Harness != protocol.HarnessCodex || snap.Timelines[child1.ID] == nil {
-		t.Fatalf("expected forked child projected with timeline, got %+v", snap.Sessions[child1.ID])
-	}
-	mock.mu.Lock()
-	gotFork := mock.lastForkParams
-	mock.mu.Unlock()
-	if !gotFork.CreateWorktree || gotFork.TargetHarness != protocol.HarnessCodex || gotFork.TargetModel != "o4-mini" || gotFork.WorktreeBranch != "feat/codex-review" {
-		t.Fatalf("unexpected ForkSessionParams wire payload: %+v", gotFork)
-	}
-
-	// Legacy ForkSession delegates cleanly to ForkSessionWithOptions.
-	child2, err := pool.ForkSession(ctx, "host-ma", parent.ID, "Sibling Fork", parent.WorktreeID)
-	if err != nil || child2.ParentSessionID != parent.ID || child2.WorktreeID != parent.WorktreeID {
-		t.Fatalf("legacy ForkSession failed: %v, %+v", err, child2)
-	}
-
-	// 5. SetSessionHarness updates Harness, Model, and Capabilities in projection + notifies subscribers.
+	// 4. SetSessionHarness updates Harness, Model, and Capabilities in projection + notifies subscribers.
 	beforeHarnessNotifies := subNotifies.Load()
 	switched, err := pool.SetSessionHarness(ctx, "host-ma", parent.ID, protocol.HarnessOpenCode, "claude-sonnet-4")
 	if err != nil {
@@ -3120,7 +3020,7 @@ func TestMultiAgentPoolMethodsAndAutoBranchWorktree(t *testing.T) {
 		t.Fatalf("expected projection updated with Harness/Model/Capabilities, got %+v", projParent)
 	}
 
-	// 6. MoveSessionWorktree (existing worktree + auto-create worktree) updates projection.
+	// 5. MoveSessionWorktree (existing worktree + auto-create worktree) updates projection.
 	beforeMoveNotifies := subNotifies.Load()
 	moved1, err := pool.MoveSessionWorktree(ctx, "host-ma", protocol.MoveSessionWorktreeParams{
 		SessionID:  parent.ID,
@@ -3145,7 +3045,7 @@ func TestMultiAgentPoolMethodsAndAutoBranchWorktree(t *testing.T) {
 		t.Fatalf("expected projection updated to wt-moved-auto, got %+v", pool.Snapshot().Sessions[parent.ID])
 	}
 
-	// 7. PreviewSessionHandoff decodes ContextHandoffPacket.
+	// 6. PreviewSessionHandoff decodes ContextHandoffPacket.
 	pkt, err := pool.PreviewSessionHandoff(ctx, "host-ma", protocol.HandoffPreviewParams{
 		SessionID:     parent.ID,
 		TargetHarness: protocol.HarnessCodex,
@@ -3159,44 +3059,7 @@ func TestMultiAgentPoolMethodsAndAutoBranchWorktree(t *testing.T) {
 		t.Fatalf("unexpected ContextHandoffPacket: %+v", pkt)
 	}
 
-	// 8. MergeBackSession (queued and immediate turn).
-	mbQueued, err := pool.MergeBackSession(ctx, "host-ma", protocol.MergeBackSessionParams{
-		ChildSessionID: child1.ID,
-		Note:           "Adopt fixed parser",
-		StartTurn:      false,
-	})
-	if err != nil {
-		t.Fatalf("MergeBackSession(queued): %v", err)
-	}
-	if mbQueued.ParentSessionID != parent.ID || mbQueued.ChildSessionID != child1.ID || !mbQueued.QueuedForNextTurn || mbQueued.TurnID != "" || mbQueued.Handoff.Mode != "merge_back" {
-		t.Fatalf("unexpected MergeBackSession(queued) result: %+v", mbQueued)
-	}
-	mbStart, err := pool.MergeBackSession(ctx, "host-ma", protocol.MergeBackSessionParams{
-		ChildSessionID: child1.ID,
-		Note:           "Apply now",
-		StartTurn:      true,
-	})
-	if err != nil {
-		t.Fatalf("MergeBackSession(start): %v", err)
-	}
-	if mbStart.QueuedForNextTurn || mbStart.TurnID == "" {
-		t.Fatalf("unexpected MergeBackSession(start) result: %+v", mbStart)
-	}
-
-	// 9. ListChildSessions respects includeArchived filter.
-	if err := pool.ArchiveSession(ctx, "host-ma", child2.ID, true); err != nil {
-		t.Fatalf("ArchiveSession(child2): %v", err)
-	}
-	activeChildren, err := pool.ListChildSessions(ctx, "host-ma", parent.ID, false)
-	if err != nil || len(activeChildren) != 1 || activeChildren[0].ID != child1.ID {
-		t.Fatalf("ListChildSessions(includeArchived=false): %v, %+v", err, activeChildren)
-	}
-	allChildren, err := pool.ListChildSessions(ctx, "host-ma", parent.ID, true)
-	if err != nil || len(allChildren) != 2 {
-		t.Fatalf("ListChildSessions(includeArchived=true): %v, %+v", err, allChildren)
-	}
-
-	// 10. UpsertMemory + ListMemories roundtrip (insert, update, filter).
+	// 7. UpsertMemory + ListMemories roundtrip (insert, update, filter).
 	if err := pool.UpsertMemory(ctx, "host-ma", protocol.MemoryUpsertParams{
 		ProjectID: proj.ID,
 		Scope:     "project",
@@ -3239,7 +3102,7 @@ func TestMultiAgentPoolMethodsAndAutoBranchWorktree(t *testing.T) {
 	}
 }
 
-func TestProjectionWorktreeSessionsChildrenAndDualDiffCache(t *testing.T) {
+func TestProjectionWorktreeSessionsAndDualDiffCache(t *testing.T) {
 	token, err := transport.GenerateBearerToken()
 	if err != nil {
 		t.Fatalf("GenerateBearerToken: %v", err)
@@ -3250,7 +3113,7 @@ func TestProjectionWorktreeSessionsChildrenAndDualDiffCache(t *testing.T) {
 	t2 := t1.Add(1 * time.Minute)
 	t3 := t1.Add(2 * time.Minute)
 
-	// Root sessions and child sessions across two worktrees, including identical UpdatedAt tie-breaker.
+	// Sessions across two worktrees, including identical UpdatedAt tie-breaker.
 	mock.appendEvent("sess-root", "", protocol.EventSessionCreated, protocol.Session{
 		ID:         "sess-root",
 		ProjectID:  "proj-1",
@@ -3260,31 +3123,28 @@ func TestProjectionWorktreeSessionsChildrenAndDualDiffCache(t *testing.T) {
 		UpdatedAt:  t1,
 	})
 	mock.appendEvent("sess-child-b", "", protocol.EventSessionCreated, protocol.Session{
-		ID:              "sess-child-b",
-		ProjectID:       "proj-1",
-		WorktreeID:      "wt-shared",
-		ParentSessionID: "sess-root",
-		HostID:          "host-proj",
-		Title:           "Child B (tie)",
-		UpdatedAt:       t2,
+		ID:         "sess-child-b",
+		ProjectID:  "proj-1",
+		WorktreeID: "wt-shared",
+		HostID:     "host-proj",
+		Title:      "Thread B (tie)",
+		UpdatedAt:  t2,
 	})
 	mock.appendEvent("sess-child-a", "", protocol.EventSessionCreated, protocol.Session{
-		ID:              "sess-child-a",
-		ProjectID:       "proj-1",
-		WorktreeID:      "wt-shared",
-		ParentSessionID: "sess-root",
-		HostID:          "host-proj",
-		Title:           "Child A (tie)",
-		UpdatedAt:       t2,
+		ID:         "sess-child-a",
+		ProjectID:  "proj-1",
+		WorktreeID: "wt-shared",
+		HostID:     "host-proj",
+		Title:      "Thread A (tie)",
+		UpdatedAt:  t2,
 	})
 	mock.appendEvent("sess-child-newest", "", protocol.EventSessionCreated, protocol.Session{
-		ID:              "sess-child-newest",
-		ProjectID:       "proj-1",
-		WorktreeID:      "wt-other",
-		ParentSessionID: "sess-root",
-		HostID:          "host-proj",
-		Title:           "Child Newest",
-		UpdatedAt:       t3,
+		ID:         "sess-child-newest",
+		ProjectID:  "proj-1",
+		WorktreeID: "wt-other",
+		HostID:     "host-proj",
+		Title:      "Thread Newest",
+		UpdatedAt:  t3,
 	})
 
 	srv := startMockHTTPServer(t, mock)
@@ -3307,12 +3167,9 @@ func TestProjectionWorktreeSessionsChildrenAndDualDiffCache(t *testing.T) {
 
 	snap := pool.Snapshot()
 
-	// Empty queries return nil (must NOT match root sessions with empty ParentSessionID!).
+	// Empty query returns nil.
 	if got := snap.SessionsInWorktree(""); len(got) != 0 {
 		t.Fatalf("expected empty SessionsInWorktree(\"\"), got %+v", got)
-	}
-	if got := snap.ChildSessions(""); len(got) != 0 {
-		t.Fatalf("expected empty ChildSessions(\"\"), got %+v", got)
 	}
 
 	// SessionsInWorktree sorted by UpdatedAt desc, ID asc tie-breaker.
@@ -3324,18 +3181,6 @@ func TestProjectionWorktreeSessionsChildrenAndDualDiffCache(t *testing.T) {
 	for i, wantID := range wantWT {
 		if wtSessions[i].ID != wantID {
 			t.Fatalf("SessionsInWorktree[%d] = %q, want %q (all=%v)", i, wtSessions[i].ID, wantID, wtSessions)
-		}
-	}
-
-	// ChildSessions sorted by UpdatedAt desc, ID asc tie-breaker.
-	children := snap.ChildSessions("sess-root")
-	if len(children) != 3 {
-		t.Fatalf("expected 3 child sessions of sess-root, got %d: %+v", len(children), children)
-	}
-	wantChildren := []string{"sess-child-newest", "sess-child-a", "sess-child-b"}
-	for i, wantID := range wantChildren {
-		if children[i].ID != wantID {
-			t.Fatalf("ChildSessions[%d] = %q, want %q (all=%v)", i, children[i].ID, wantID, children)
 		}
 	}
 
@@ -3498,6 +3343,377 @@ func TestPoolBranchesAndReasoningEffortWrappers(t *testing.T) {
 	}
 	if got := pool.Snapshot().Sessions[sess.ID]; got.ReasoningEffort != "max" {
 		t.Fatalf("unexpected projected session after SetSessionHarnessWithEffort: %+v", got)
+	}
+}
+
+func TestPoolHarnessesUpdatedNotificationAndRefreshHarnessModels(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	token, err := transport.GenerateBearerToken()
+	if err != nil {
+		t.Fatalf("GenerateBearerToken: %v", err)
+	}
+	mock := newMockDaemonServer("host-cat", "catalog-box", token, nil)
+	mock.harnesses = []protocol.HarnessInfo{
+		{
+			Kind:          protocol.HarnessCodex,
+			DisplayName:   "Codex",
+			Available:     true,
+			CatalogStatus: "loading",
+		},
+	}
+
+	srv := startMockHTTPServer(t, mock)
+	wsAddr := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/ws"
+
+	pool := client.NewPool(client.PoolOptions{DisableAutoReconnect: true})
+	defer pool.Close()
+
+	if err := pool.AddHost(protocol.HostInfo{
+		ID:      "host-cat",
+		Name:    "catalog-box",
+		Mode:    protocol.TransportLocal,
+		Address: wsAddr,
+	}, token); err != nil {
+		t.Fatalf("AddHost: %v", err)
+	}
+	if err := pool.ConnectHost(ctx, "host-cat"); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+
+	var subNotifies atomic.Int32
+	unsub := pool.Subscribe(func() {
+		subNotifies.Add(1)
+	})
+	defer unsub()
+
+	// 1. Initial handshake populated Hosts[0].Harnesses with CatalogStatus="loading".
+	snapInit := pool.Snapshot()
+	if len(snapInit.Hosts) != 1 || len(snapInit.Hosts[0].Harnesses) != 1 || snapInit.Hosts[0].Harnesses[0].CatalogStatus != "loading" {
+		t.Fatalf("unexpected initial host harnesses: %+v", snapInit.Hosts)
+	}
+
+	// 2. Live NotifyHarnessesUpdated push updates Snapshot().Hosts[0].Harnesses and notifies subscribers!
+	fetchedAt1 := time.Date(2026, 6, 1, 14, 0, 0, 0, time.UTC)
+	beforePush := subNotifies.Load()
+	mock.broadcastNotification(protocol.NotifyHarnessesUpdated, protocol.HarnessesUpdatedPayload{
+		Harnesses: []protocol.HarnessInfo{
+			{
+				Kind:            protocol.HarnessCodex,
+				DisplayName:     "Codex",
+				Available:       true,
+				CatalogStatus:   "ready",
+				ModelsFetchedAt: &fetchedAt1,
+				Models: []protocol.ModelInfo{
+					{ID: "gpt-5.3-codex", DisplayName: "GPT-5.3 Codex", Default: true, Efforts: []string{"low", "high"}},
+				},
+			},
+		},
+	})
+	waitForCondition(t, 2*time.Second, func() bool {
+		snap := pool.Snapshot()
+		return len(snap.Hosts) == 1 &&
+			len(snap.Hosts[0].Harnesses) == 1 &&
+			snap.Hosts[0].Harnesses[0].CatalogStatus == "ready" &&
+			len(snap.Hosts[0].Harnesses[0].Models) == 1
+	})
+	if subNotifies.Load() <= beforePush {
+		t.Fatal("expected subscriber notification on NotifyHarnessesUpdated")
+	}
+
+	// Verify deep-clone immutability on Snapshot().Hosts[0].Harnesses!
+	snapPushed := pool.Snapshot()
+	snapPushed.Hosts[0].Harnesses[0].Models[0].ID = "mutated-model"
+	snapPushed.Hosts[0].Harnesses[0].Models[0].Efforts[0] = "mutated-effort"
+	*snapPushed.Hosts[0].Harnesses[0].ModelsFetchedAt = fetchedAt1.Add(time.Hour)
+	snapCheck := pool.Snapshot()
+	gotH := snapCheck.Hosts[0].Harnesses[0]
+	if gotH.Models[0].ID != "gpt-5.3-codex" || gotH.Models[0].Efforts[0] != "low" || !gotH.ModelsFetchedAt.Equal(fetchedAt1) {
+		t.Fatalf("HostState.Harnesses was not deep-cloned on Snapshot(): %+v", gotH)
+	}
+
+	// 3. RefreshHarnessModels calls harness.refresh_models RPC, updates Pool state, notifies subscribers, and returns deep clone.
+	fetchedAt2 := fetchedAt1.Add(2 * time.Minute)
+	mock.mu.Lock()
+	mock.onRefreshModels = func(p protocol.RefreshHarnessModelsParams) ([]protocol.HarnessInfo, *protocol.RPCError) {
+		return []protocol.HarnessInfo{
+			{
+				Kind:            protocol.HarnessCodex,
+				DisplayName:     "Codex",
+				Available:       true,
+				CatalogStatus:   "ready",
+				ModelsFetchedAt: &fetchedAt2,
+				Models: []protocol.ModelInfo{
+					{ID: "gpt-5.4-codex", DisplayName: "GPT-5.4 Codex", Default: true, Efforts: []string{"medium", "xhigh"}},
+					{ID: "o4-mini", DisplayName: "o4-mini"},
+				},
+			},
+		}, nil
+	}
+	mock.mu.Unlock()
+
+	beforeRefresh := subNotifies.Load()
+	refreshed, err := pool.RefreshHarnessModels(ctx, "host-cat", protocol.HarnessCodex, true)
+	if err != nil {
+		t.Fatalf("RefreshHarnessModels: %v", err)
+	}
+	if subNotifies.Load() <= beforeRefresh {
+		t.Fatal("expected subscriber notification on RefreshHarnessModels")
+	}
+	mock.mu.Lock()
+	gotParams := mock.lastRefreshModels
+	mock.mu.Unlock()
+	if gotParams.Harness != protocol.HarnessCodex || !gotParams.Force {
+		t.Fatalf("unexpected wire RefreshHarnessModelsParams: %+v", gotParams)
+	}
+	if len(refreshed) != 1 || len(refreshed[0].Models) != 2 || refreshed[0].Models[0].ID != "gpt-5.4-codex" {
+		t.Fatalf("unexpected RefreshHarnessModels return value: %+v", refreshed)
+	}
+	// Mutating returned slice must not affect Pool state.
+	refreshed[0].Models[0].ID = "caller-mutated"
+	snapAfterRefresh := pool.Snapshot()
+	if got := snapAfterRefresh.Hosts[0].Harnesses[0]; len(got.Models) != 2 || got.Models[0].ID != "gpt-5.4-codex" || !got.ModelsFetchedAt.Equal(fetchedAt2) {
+		t.Fatalf("unexpected Pool state after RefreshHarnessModels: %+v", got)
+	}
+}
+
+func TestPoolWorktreeFilesAndSnapshotImmutability(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	token, err := transport.GenerateBearerToken()
+	if err != nil {
+		t.Fatalf("GenerateBearerToken: %v", err)
+	}
+	mock := newMockDaemonServer("host-files", "files-box", token, nil)
+	mock.onWorktreeFiles = func(p protocol.ListWorktreeFilesParams) (protocol.ListWorktreeFilesResult, *protocol.RPCError) {
+		if strings.TrimSpace(p.Query) != "" {
+			return protocol.ListWorktreeFilesResult{
+				WorktreeID: p.WorktreeID,
+				Files:      []string{"cmd/app/main.go"},
+				Truncated:  false,
+			}, nil
+		}
+		if p.WorktreeID != "" {
+			return protocol.ListWorktreeFilesResult{
+				WorktreeID: p.WorktreeID,
+				Files:      []string{"README.md", "cmd/app/main.go", "internal/client/pool.go"},
+				Truncated:  false,
+			}, nil
+		}
+		return protocol.ListWorktreeFilesResult{
+			Files:     []string{"README.md", "go.mod"},
+			Truncated: true,
+		}, nil
+	}
+
+	srv := startMockHTTPServer(t, mock)
+	wsAddr := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/ws"
+
+	pool := client.NewPool(client.PoolOptions{DisableAutoReconnect: true})
+	defer pool.Close()
+
+	if err := pool.AddHost(protocol.HostInfo{
+		ID:      "host-files",
+		Name:    "files-box",
+		Mode:    protocol.TransportLocal,
+		Address: wsAddr,
+	}, token); err != nil {
+		t.Fatalf("AddHost: %v", err)
+	}
+	if err := pool.ConnectHost(ctx, "host-files"); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+
+	var subNotifies atomic.Int32
+	unsub := pool.Subscribe(func() {
+		subNotifies.Add(1)
+	})
+	defer unsub()
+
+	// 1. Full worktree index fetch (empty Query) caches under worktreeID and notifies subscribers.
+	beforeWT := subNotifies.Load()
+	wtRes, err := pool.ListWorktreeFiles(ctx, "host-files", protocol.ListWorktreeFilesParams{
+		ProjectID:  "proj-1",
+		WorktreeID: "wt-1",
+		Limit:      200,
+	})
+	if err != nil {
+		t.Fatalf("ListWorktreeFiles(wt): %v", err)
+	}
+	if subNotifies.Load() <= beforeWT {
+		t.Fatal("expected subscriber notification on full ListWorktreeFiles fetch")
+	}
+	if wtRes.WorktreeID != "wt-1" || len(wtRes.Files) != 3 || wtRes.Files[0] != "README.md" {
+		t.Fatalf("unexpected ListWorktreeFiles result: %+v", wtRes)
+	}
+
+	// Verify deep-copy immutability on BOTH return value and StateSnapshot.WorktreeFiles.
+	wtRes.Files[0] = "caller-mutated"
+	snap1 := pool.Snapshot()
+	if got := snap1.WorktreeFiles["wt-1"]; len(got) != 3 || got[0] != "README.md" {
+		t.Fatalf("unexpected projected WorktreeFiles[wt-1]: %+v", got)
+	}
+	snap1.WorktreeFiles["wt-1"][0] = "snapshot-mutated"
+	delete(snap1.WorktreeFiles, "wt-1")
+	snapCheck := pool.Snapshot()
+	if got := snapCheck.WorktreeFiles["wt-1"]; len(got) != 3 || got[0] != "README.md" {
+		t.Fatalf("StateSnapshot.WorktreeFiles was not deep-copied: %+v", got)
+	}
+
+	// 2. Project-only full fetch (empty WorktreeID, empty Query) caches under "project:<projectID>".
+	projRes, err := pool.ListWorktreeFiles(ctx, "host-files", protocol.ListWorktreeFilesParams{
+		ProjectID: "proj-1",
+	})
+	if err != nil {
+		t.Fatalf("ListWorktreeFiles(project): %v", err)
+	}
+	if !projRes.Truncated || len(projRes.Files) != 2 {
+		t.Fatalf("unexpected project-scoped ListWorktreeFiles result: %+v", projRes)
+	}
+	if got := pool.Snapshot().WorktreeFiles["project:proj-1"]; len(got) != 2 || got[1] != "go.mod" {
+		t.Fatalf("expected WorktreeFiles[project:proj-1], got %+v", got)
+	}
+
+	// 3. Filtered query (non-empty Query) returns filtered files WITHOUT clobbering cached full index or notifying subscribers.
+	beforeQuery := subNotifies.Load()
+	qRes, err := pool.ListWorktreeFiles(ctx, "host-files", protocol.ListWorktreeFilesParams{
+		WorktreeID: "wt-1",
+		Query:      "main.go",
+		Limit:      10,
+	})
+	if err != nil {
+		t.Fatalf("ListWorktreeFiles(query): %v", err)
+	}
+	if len(qRes.Files) != 1 || qRes.Files[0] != "cmd/app/main.go" {
+		t.Fatalf("unexpected filtered query result: %+v", qRes)
+	}
+	if subNotifies.Load() != beforeQuery {
+		t.Fatalf("filtered query should not notify subscribers; before=%d after=%d", beforeQuery, subNotifies.Load())
+	}
+	if got := pool.Snapshot().WorktreeFiles["wt-1"]; len(got) != 3 {
+		t.Fatalf("filtered query must not overwrite cached full index, got %+v", got)
+	}
+}
+
+func TestPoolSessionCommandsAndCommandsUpdatedEvent(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	token, err := transport.GenerateBearerToken()
+	if err != nil {
+		t.Fatalf("GenerateBearerToken: %v", err)
+	}
+	mock := newMockDaemonServer("host-cmds", "cmds-box", token, nil)
+	mock.onSessionCommands = func(p protocol.ListSessionCommandsParams) ([]protocol.SlashCommand, *protocol.RPCError) {
+		return []protocol.SlashCommand{
+			{Name: "plan", Description: "Create implementation plan", InputHint: "<goal>", Source: "agent"},
+			{Name: "compact", Description: "Compact conversation context", Source: "builtin"},
+		}, nil
+	}
+
+	srv := startMockHTTPServer(t, mock)
+	wsAddr := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/ws"
+
+	var receivedEvents atomic.Int32
+	pool := client.NewPool(client.PoolOptions{
+		DisableAutoReconnect: true,
+		OnEvent: func(_ string, env protocol.EventEnvelope) {
+			if env.Type == protocol.EventCommandsUpdated {
+				receivedEvents.Add(1)
+			}
+		},
+	})
+	defer pool.Close()
+
+	if err := pool.AddHost(protocol.HostInfo{
+		ID:      "host-cmds",
+		Name:    "cmds-box",
+		Mode:    protocol.TransportLocal,
+		Address: wsAddr,
+	}, token); err != nil {
+		t.Fatalf("AddHost: %v", err)
+	}
+	if err := pool.ConnectHost(ctx, "host-cmds"); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+
+	sess, err := pool.CreateSession(ctx, "host-cmds", protocol.CreateSessionParams{
+		ProjectID: "proj-1",
+		Title:     "Commands Thread",
+		Harness:   protocol.HarnessCodex,
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	var subNotifies atomic.Int32
+	unsub := pool.Subscribe(func() {
+		subNotifies.Add(1)
+	})
+	defer unsub()
+
+	// 1. Pool.ListSessionCommands fetches commands, updates StateSnapshot.SessionCommands, and notifies subscribers.
+	beforeFetch := subNotifies.Load()
+	cmds, err := pool.ListSessionCommands(ctx, "host-cmds", sess.ID)
+	if err != nil {
+		t.Fatalf("ListSessionCommands: %v", err)
+	}
+	if subNotifies.Load() <= beforeFetch {
+		t.Fatal("expected subscriber notification on ListSessionCommands")
+	}
+	if len(cmds) != 2 || cmds[0].Name != "plan" || cmds[0].InputHint != "<goal>" {
+		t.Fatalf("unexpected ListSessionCommands return: %+v", cmds)
+	}
+	mock.mu.Lock()
+	gotWire := mock.lastSessionCommands
+	mock.mu.Unlock()
+	if gotWire.SessionID != sess.ID {
+		t.Fatalf("unexpected wire ListSessionCommandsParams: %+v", gotWire)
+	}
+
+	// Verify deep-copy immutability on return value and StateSnapshot.SessionCommands.
+	cmds[0].Name = "caller-mutated"
+	snap1 := pool.Snapshot()
+	if got := snap1.SessionCommands[sess.ID]; len(got) != 2 || got[0].Name != "plan" {
+		t.Fatalf("unexpected projected SessionCommands: %+v", got)
+	}
+	snap1.SessionCommands[sess.ID][0].Name = "snapshot-mutated"
+	delete(snap1.SessionCommands, sess.ID)
+	if got := pool.Snapshot().SessionCommands[sess.ID]; len(got) != 2 || got[0].Name != "plan" {
+		t.Fatalf("StateSnapshot.SessionCommands was not deep-copied: %+v", got)
+	}
+
+	// 2. Live EventCommandsUpdated push updates StateSnapshot.SessionCommands and notifies subscribers.
+	beforePush := subNotifies.Load()
+	mock.appendEvent(sess.ID, "", protocol.EventCommandsUpdated, protocol.CommandsUpdatedPayload{
+		Commands: []protocol.SlashCommand{
+			{Name: "plan", Description: "Updated plan description", Source: "agent"},
+			{Name: "review", Description: "Review diff hunks", InputHint: "<file>", Source: "skill"},
+			{Name: "ship", Description: "Run verification suite", Source: "skill"},
+		},
+	})
+
+	waitForCondition(t, 2*time.Second, func() bool {
+		got := pool.Snapshot().SessionCommands[sess.ID]
+		return len(got) == 3 && got[1].Name == "review" && got[2].Name == "ship"
+	})
+	if subNotifies.Load() <= beforePush {
+		t.Fatal("expected subscriber notification on live EventCommandsUpdated push")
+	}
+	if receivedEvents.Load() != 1 {
+		t.Fatalf("expected 1 EventCommandsUpdated delivered to OnEvent, got %d", receivedEvents.Load())
+	}
+
+	snapAfterPush := pool.Snapshot()
+	gotPushed := snapAfterPush.SessionCommands[sess.ID]
+	if gotPushed[0].Description != "Updated plan description" || gotPushed[1].InputHint != "<file>" {
+		t.Fatalf("unexpected projected commands after EventCommandsUpdated: %+v", gotPushed)
+	}
+	gotPushed[1].Name = "post-push-mutated"
+	if pool.Snapshot().SessionCommands[sess.ID][1].Name != "review" {
+		t.Fatal("StateSnapshot.SessionCommands after EventCommandsUpdated was not deep-copied")
 	}
 }
 

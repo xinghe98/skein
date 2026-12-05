@@ -400,7 +400,6 @@ public struct HarnessKind: RawRepresentable, Codable, Sendable, Equatable, Hasha
 
 public struct Capabilities: Codable, Sendable, Equatable, Hashable {
     public var canSteer: Bool
-    public var canFork: Bool
     public var canResume: Bool
     public var supportsThinking: Bool
     public var supportsApprovals: Bool
@@ -409,7 +408,6 @@ public struct Capabilities: Codable, Sendable, Equatable, Hashable {
 
     enum CodingKeys: String, CodingKey {
         case canSteer = "can_steer"
-        case canFork = "can_fork"
         case canResume = "can_resume"
         case supportsThinking = "supports_thinking"
         case supportsApprovals = "supports_approvals"
@@ -419,7 +417,6 @@ public struct Capabilities: Codable, Sendable, Equatable, Hashable {
 
     public init(
         canSteer: Bool = false,
-        canFork: Bool = false,
         canResume: Bool = false,
         supportsThinking: Bool = false,
         supportsApprovals: Bool = false,
@@ -427,7 +424,6 @@ public struct Capabilities: Codable, Sendable, Equatable, Hashable {
         supportsCancel: Bool = false
     ) {
         self.canSteer = canSteer
-        self.canFork = canFork
         self.canResume = canResume
         self.supportsThinking = supportsThinking
         self.supportsApprovals = supportsApprovals
@@ -438,7 +434,6 @@ public struct Capabilities: Codable, Sendable, Equatable, Hashable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         canSteer = try c.decodeIfPresent(Bool.self, forKey: .canSteer) ?? false
-        canFork = try c.decodeIfPresent(Bool.self, forKey: .canFork) ?? false
         canResume = try c.decodeIfPresent(Bool.self, forKey: .canResume) ?? false
         supportsThinking = try c.decodeIfPresent(Bool.self, forKey: .supportsThinking) ?? false
         supportsApprovals = try c.decodeIfPresent(Bool.self, forKey: .supportsApprovals) ?? false
@@ -450,7 +445,6 @@ public struct Capabilities: Codable, Sendable, Equatable, Hashable {
 
     public static let allEnabled = Capabilities(
         canSteer: true,
-        canFork: true,
         canResume: true,
         supportsThinking: true,
         supportsApprovals: true,
@@ -729,7 +723,6 @@ public struct Session: Codable, Sendable, Equatable, Identifiable {
     public var projectID: String
     public var worktreeID: String
     public var hostID: String
-    public var parentSessionID: String?
     public var title: String
     public var harness: HarnessKind
     public var model: String?
@@ -748,7 +741,6 @@ public struct Session: Codable, Sendable, Equatable, Identifiable {
         case projectID = "project_id"
         case worktreeID = "worktree_id"
         case hostID = "host_id"
-        case parentSessionID = "parent_session_id"
         case title
         case harness
         case model
@@ -768,7 +760,6 @@ public struct Session: Codable, Sendable, Equatable, Identifiable {
         projectID: String = "",
         worktreeID: String = "",
         hostID: String = "",
-        parentSessionID: String? = nil,
         title: String,
         harness: HarnessKind = .codex,
         model: String? = nil,
@@ -786,7 +777,6 @@ public struct Session: Codable, Sendable, Equatable, Identifiable {
         self.projectID = projectID
         self.worktreeID = worktreeID
         self.hostID = hostID
-        self.parentSessionID = parentSessionID
         self.title = title
         self.harness = harness
         self.model = model
@@ -807,7 +797,6 @@ public struct Session: Codable, Sendable, Equatable, Identifiable {
         projectID = try c.decodeIfPresent(String.self, forKey: .projectID) ?? ""
         worktreeID = try c.decodeIfPresent(String.self, forKey: .worktreeID) ?? ""
         hostID = try c.decodeIfPresent(String.self, forKey: .hostID) ?? ""
-        parentSessionID = try c.decodeIfPresent(String.self, forKey: .parentSessionID)
         title = try c.decodeIfPresent(String.self, forKey: .title) ?? id
         harness = try c.decodeIfPresent(HarnessKind.self, forKey: .harness) ?? .codex
         model = try c.decodeIfPresent(String.self, forKey: .model)
@@ -998,46 +987,6 @@ public struct ContextHandoffPacket: Codable, Sendable, Equatable {
         planSteps = try c.decodeIfPresent([PlanStep].self, forKey: .planSteps) ?? []
         promptText = try c.decodeIfPresent(String.self, forKey: .promptText) ?? ""
         generatedAt = try c.decodeIfPresent(Date.self, forKey: .generatedAt) ?? .distantPast
-    }
-}
-
-public struct MergeBackSessionResult: Codable, Sendable, Equatable {
-    public let parentSessionID: String
-    public let childSessionID: String
-    public let handoff: ContextHandoffPacket
-    public let turnID: String?
-    public let queuedForNextTurn: Bool
-
-    enum CodingKeys: String, CodingKey {
-        case parentSessionID = "parent_session_id"
-        case childSessionID = "child_session_id"
-        case handoff
-        case turnID = "turn_id"
-        case queuedForNextTurn = "queued_for_next_turn"
-    }
-
-    public init(
-        parentSessionID: String,
-        childSessionID: String,
-        handoff: ContextHandoffPacket,
-        turnID: String? = nil,
-        queuedForNextTurn: Bool = false
-    ) {
-        self.parentSessionID = parentSessionID
-        self.childSessionID = childSessionID
-        self.handoff = handoff
-        self.turnID = turnID
-        self.queuedForNextTurn = queuedForNextTurn
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        parentSessionID = try c.decodeIfPresent(String.self, forKey: .parentSessionID) ?? ""
-        childSessionID = try c.decodeIfPresent(String.self, forKey: .childSessionID) ?? ""
-        handoff = try c.decodeIfPresent(ContextHandoffPacket.self, forKey: .handoff)
-            ?? ContextHandoffPacket(sourceSessionID: childSessionID)
-        turnID = try c.decodeIfPresent(String.self, forKey: .turnID)
-        queuedForNextTurn = try c.decodeIfPresent(Bool.self, forKey: .queuedForNextTurn) ?? false
     }
 }
 

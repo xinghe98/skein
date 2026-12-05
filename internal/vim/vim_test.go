@@ -613,7 +613,7 @@ func TestWhichKeyDelayAndPendingHints(t *testing.T) {
 	hints := eng.PendingHints()
 	// Expected keys under <Space> in CtxDiff (with <Leader>l unbound):
 	// a (+approval for <Leader>ay/aa/ad/ap), d (+d for <Leader>do), g (+diff for <Leader>gd),
-	// h, j, k, o (+open for <Leader>ot), p (+picker for <Leader>pe), s (+s for <Leader>sh/<Leader>sv),
+	// h, j, k, o (+open for <Leader>ot), p (+picker for <Leader>pe), s (+s for <Leader>sv),
 	// t (+t for <Leader>tx), z (From Registry).
 	var gotKeys []string
 	hintMap := make(map[string]vim.KeyHint)
@@ -1247,7 +1247,6 @@ func TestUpgradeActionsDispatchAcrossBothPresets(t *testing.T) {
 		vim.ActionJumpNextNeedsYou,
 		vim.ActionDiffToggleOrder,
 		vim.ActionTimelineToggleTools,
-		vim.ActionSessionHandoff,
 		vim.ActionPlanEditToggle,
 		vim.ActionToggleInsetCards,
 		vim.ActionToggleSound,
@@ -1341,7 +1340,7 @@ func TestUpgradeActionsDispatchAcrossBothPresets(t *testing.T) {
 				t.Fatalf("INSERT <S-Enter> = (%q, %v), want %q", act, ok, vim.ActionComposerNewline)
 			}
 
-			// 2. NORMAL global bindings: turn stop, attention triage, sidebar view, handoff, diff order, plan edit.
+			// 2. NORMAL global bindings: turn stop, attention triage, sidebar view, diff order, plan edit.
 			eng.SetMode(vim.ModeNormal)
 			eng.SetContext(vim.CtxChat)
 			globalCases := []struct {
@@ -1351,7 +1350,6 @@ func TestUpgradeActionsDispatchAcrossBothPresets(t *testing.T) {
 				{[]vim.KeyChord{"<Space>", "t", "x"}, vim.ActionTurnStop},
 				{[]vim.KeyChord{"]", "a"}, vim.ActionJumpNextNeedsYou},
 				{[]vim.KeyChord{"<Space>", "s", "v"}, vim.ActionSidebarCycleView},
-				{[]vim.KeyChord{"<Space>", "s", "h"}, vim.ActionSessionHandoff},
 				{[]vim.KeyChord{"<Space>", "d", "o"}, vim.ActionDiffToggleOrder},
 				{[]vim.KeyChord{"<Space>", "p", "e"}, vim.ActionPlanEditToggle},
 				// Existing chords remain conflict-free
@@ -1444,7 +1442,7 @@ func TestUpgradeActionsDispatchAcrossBothPresets(t *testing.T) {
 				t.Fatalf("go outside CtxDiff = (%q, %v), want unhandled", act, ok)
 			}
 
-			// 5. <Space>s which-key group exposes both 'h' (session handoff) and 'v' (sidebar view).
+			// 5. <Space>s which-key group exposes 'v' (sidebar view).
 			_, _ = eng.Dispatch(now, "<Space>")
 			_, _ = eng.Dispatch(now.Add(30*time.Millisecond), "s")
 			sHints := eng.PendingHints()
@@ -1452,8 +1450,8 @@ func TestUpgradeActionsDispatchAcrossBothPresets(t *testing.T) {
 			for _, h := range sHints {
 				sKeys = append(sKeys, h.Key)
 			}
-			if !slices.Equal(sKeys, []string{"h", "v"}) {
-				t.Fatalf("<Space>s which-key hints = %v, want [h v]", sKeys)
+			if !slices.Equal(sKeys, []string{"v"}) {
+				t.Fatalf("<Space>s which-key hints = %v, want [v]", sKeys)
 			}
 			eng.ClearPending()
 
@@ -1597,7 +1595,6 @@ func TestUpgradeActionsTOMLOverrideUnbindAndCustomBind(t *testing.T) {
 		vim.ActionJumpNextNeedsYou,
 		vim.ActionDiffToggleOrder,
 		vim.ActionTimelineToggleTools,
-		vim.ActionSessionHandoff,
 		vim.ActionPlanEditToggle,
 		vim.ActionToggleInsetCards,
 		vim.ActionToggleSound,
@@ -1624,12 +1621,6 @@ unbind = true
 mode = "NORMAL"
 context = "global"
 keys = "]a"
-unbind = true
-
-[[bind]]
-mode = "NORMAL"
-context = "global"
-keys = "<Leader>sh"
 unbind = true
 
 [[bind]]
@@ -1703,12 +1694,7 @@ action = "ui.toggle_sound"
 		t.Fatalf("unbound ']' = (%q, %v), want unhandled", act, ok)
 	}
 
-	// Unbound <Space>sh does not fire, while sibling <Space>sv still works.
-	_, _ = eng.Dispatch(now, "<Space>")
-	_, _ = eng.Dispatch(now, "s")
-	if act, ok := eng.Dispatch(now, "h"); ok || act != "" {
-		t.Fatalf("unbound <Space>sh = (%q, %v), want unhandled", act, ok)
-	}
+	// <Space>sv remains active under <Space>s.
 	_, _ = eng.Dispatch(now, "<Space>")
 	_, _ = eng.Dispatch(now, "s")
 	if act, ok := eng.Dispatch(now, "v"); !ok || act != vim.ActionSidebarCycleView {

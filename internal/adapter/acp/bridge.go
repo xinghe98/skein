@@ -35,10 +35,24 @@ func (b *acpClientBridge) SessionUpdate(ctx context.Context, params acp.SessionN
 	u := params.Update
 
 	var out []queuedEmit
+	var modelsChanged bool
+	var updatedModels []protocol.ModelInfo
+	var onModelsChanged func([]protocol.ModelInfo)
 
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
+		return nil
+	}
+
+	// Capture available_commands_update in BOTH live and LoadSession replay modes.
+	if u.AvailableCommandsUpdate != nil {
+		commandsChanged, updatedCommands := s.applyAvailableCommandsLocked(u.AvailableCommandsUpdate.AvailableCommands)
+		onCommandsChanged := s.onCommandsChanged
+		s.mu.Unlock()
+		if commandsChanged && onCommandsChanged != nil {
+			onCommandsChanged(updatedCommands)
+		}
 		return nil
 	}
 
@@ -53,7 +67,8 @@ func (b *acpClientBridge) SessionUpdate(ctx context.Context, params acp.SessionN
 				s.title = ""
 			}
 		case u.ConfigOptionUpdate != nil:
-			s.applyConfigStateLocked(u.ConfigOptionUpdate.ConfigOptions, nil)
+			modelsChanged, updatedModels = s.applyConfigStateLocked(u.ConfigOptionUpdate.ConfigOptions, nil)
+			onModelsChanged = s.onModelsChanged
 		case u.CurrentModeUpdate != nil:
 			s.currentUpstreamMode = string(u.CurrentModeUpdate.CurrentModeId)
 			if strings.EqualFold(s.currentUpstreamMode, "plan") {
@@ -61,6 +76,9 @@ func (b *acpClientBridge) SessionUpdate(ctx context.Context, params acp.SessionN
 			}
 		}
 		s.mu.Unlock()
+		if modelsChanged && onModelsChanged != nil {
+			onModelsChanged(updatedModels)
+		}
 		return nil
 	}
 
@@ -343,7 +361,8 @@ func (b *acpClientBridge) SessionUpdate(ctx context.Context, params acp.SessionN
 		}
 
 	case u.ConfigOptionUpdate != nil:
-		s.applyConfigStateLocked(u.ConfigOptionUpdate.ConfigOptions, nil)
+		modelsChanged, updatedModels = s.applyConfigStateLocked(u.ConfigOptionUpdate.ConfigOptions, nil)
+		onModelsChanged = s.onModelsChanged
 		out = append(out, queuedEmit{
 			typ:     protocol.EventSessionUpdated,
 			turnID:  "",
@@ -385,7 +404,6 @@ func (b *acpClientBridge) SessionUpdate(ctx context.Context, params acp.SessionN
 		}
 
 	case u.UsageUpdate != nil,
-		u.AvailableCommandsUpdate != nil,
 		u.UserMessageChunk != nil,
 		u.CompactionUpdate != nil,
 		u.CompactionSummaryChunk != nil,
@@ -396,6 +414,9 @@ func (b *acpClientBridge) SessionUpdate(ctx context.Context, params acp.SessionN
 	}
 	s.mu.Unlock()
 
+	if modelsChanged && onModelsChanged != nil {
+		onModelsChanged(updatedModels)
+	}
 	for _, ev := range out {
 		s.emit(ctx, ev.typ, ev.turnID, ev.payload)
 	}

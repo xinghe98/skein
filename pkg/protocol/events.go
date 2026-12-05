@@ -23,6 +23,7 @@ const (
 	EventToolCallUpdated   EventType = "tool.updated"
 	EventDiffUpdated       EventType = "diff.updated"
 	EventPlanUpdated       EventType = "plan.updated"
+	EventCommandsUpdated   EventType = "commands.updated"
 	EventApprovalRequested EventType = "approval.requested"
 	EventApprovalResolved  EventType = "approval.resolved"
 	EventSessionError      EventType = "session.error"
@@ -198,6 +199,11 @@ type PlanStep struct {
 // PlanUpdatedPayload is carried by EventPlanUpdated.
 type PlanUpdatedPayload struct {
 	Steps []PlanStep `json:"steps"`
+}
+
+// CommandsUpdatedPayload is carried by EventCommandsUpdated.
+type CommandsUpdatedPayload struct {
+	Commands []SlashCommand `json:"commands"`
 }
 
 // ApprovalKind categorizes permission gates requested by a harness.

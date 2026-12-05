@@ -354,7 +354,6 @@
       "count": { "type": "int" }
     }
   },
-  "composerForkSession": "Fork",
   "statusPhaseLabel": "{host} · {phase}",
   "@statusPhaseLabel": {
     "placeholders": {
@@ -414,8 +413,6 @@
   "composerSteer": "Steer",
   "composerSteeredBadge": "↳ Steer",
   "tooltipUnsupportedModelSwitch": "This harness does not support switching models.",
-  "tooltipUnsupportedFork": "This harness does not support session forking.",
-  "tooltipForkFallbackHandoff": "Native fork is unavailable for this session; opens Goal-Directed Handoff.",
   "tooltipUnsupportedCancel": "This harness does not support cancelling an active turn.",
   "tooltipUnsupportedSteer": "This harness does not support mid-turn steering; wait for the turn to complete.",
   "tooltipSyncingBlocked": "Syncing missed events; approvals are temporarily locked.",
@@ -469,7 +466,6 @@
   "actionDescNewThread": "Create a new thread in active project",
   "actionDescRemoteHosts": "Open Hosts & Pairing",
   "actionDescOpenEditor": "Open active file in configured $EDITOR",
-  "actionDescForkSession": "Fork active session thread",
   "actionDescToggleFold": "Toggle thought fold in active timeline message",
   "actionDescToggleCommit": "Toggle linear merge commit popover",
   "actionDescDiffAddNote": "Add inline review note to active diff line",
@@ -695,7 +691,6 @@
     }
   },
   "composerQueue": "Queue",
-  "composerHandoff": "Handoff",
   "composerEnterHintSend": "Enter sends · Shift+Enter newline",
   "composerEnterHintSteer": "Enter steers · {queueKey} queues",
   "@composerEnterHintSteer": {
@@ -763,15 +758,6 @@
   "planAddStepBtn": "+ Add",
   "planSendRevisedBtn": "Send Revised Plan",
   "planRevisedToast": "Revised plan saved and sent to agent.",
-  "handoffModalTitle": "Goal-Directed Handoff",
-  "handoffModalSubtitle": "Carry focused context into a fresh thread. Edit the summary prompt before starting.",
-  "handoffGoalLabel": "Next Thread Goal",
-  "handoffGoalPlaceholder": "e.g. Harden Windows IME composition and add regression tests",
-  "handoffDraftLabel": "Editable Handoff Prompt",
-  "handoffRegenerateBtn": "Refresh Draft",
-  "handoffCreateBtn": "Create Handoff Thread",
-  "handoffCreatingBtn": "Creating…",
-  "handoffCancelBtn": "Cancel",
   "settingsRowInsetCards": "Inset Card Shell",
   "settingsRowInsetCardsDesc": "Frame sidebar, timeline, and review panels as concentric inset cards.",
   "settingsRowSidebarView": "Default Sidebar View",
@@ -964,7 +950,7 @@
   "actionDescSwitchHarness": "Switch active thread harness",
   "actionDescSelectWorktree": "Switch or create thread worktree",
   "actionDescToggleEnvMode": "Toggle Local / Worktree workspace mode",
-  "actionDescMergeBackSession": "Merge forked child summary back to parent",
+  "actionDescRefreshModels": "Refresh live model catalogs from harnesses",
   "settingsSecSessionDefaults": "Session Defaults",
   "settingsSecSessionDefaultsHint": "Applied when creating new threads across projects.",
   "settingsRowDefaultHarness": "Default Harness",
@@ -1001,22 +987,7 @@
       "threads": { "type": "String" }
     }
   },
-  "sidebarForkBadge": "fork",
   "composerSwitchHarnessTooltip": "Switch harness in-place via portable context handoff",
-  "composerMergeBack": "Merge Summary",
-  "composerMergeBackTooltip": "Compile delta summary from this forked child and inject back into parent thread",
-  "mergeBackPopoverTitle": "Merge Summary to Parent",
-  "mergeBackTargetLabel": "Target parent: {parent}",
-  "@mergeBackTargetLabel": {
-    "placeholders": {
-      "parent": { "type": "String" }
-    }
-  },
-  "mergeBackNoteLabel": "Handoff Note (optional)",
-  "mergeBackNotePlaceholder": "Add extra context or next steps for the parent thread…",
-  "mergeBackStartTurnLabel": "Start parent turn immediately",
-  "mergeBackConfirmBtn": "Send Summary",
-  "mergeBackSubmittingBtn": "Merging…",
   "harnessSwitcherTitle": "Switch Thread Harness",
   "harnessSwitcherSubtitle": "Switch engines in-place with automatic portable context handoff.",
   "harnessSwitchingStatus": "Switching harness…",
@@ -1037,57 +1008,6 @@
   "worktreeNewSectionTitle": "+ New Worktree",
   "worktreeNewBranchPlaceholder": "Branch name (leave blank for auto skein/<hex>)…",
   "worktreeNewCreateBtn": "Create & Move",
-  "forkModalTitle": "Fork Thread",
-  "forkDefaultTitle": "{title} (fork)",
-  "@forkDefaultTitle": {
-    "placeholders": {
-      "title": { "type": "String" }
-    }
-  },
-  "forkModalSubtitle": "Choose workspace isolation and target harness for the fork of \"{title}\".",
-  "@forkModalSubtitle": {
-    "placeholders": {
-      "title": { "type": "String" }
-    }
-  },
-  "forkTitleLabel": "Fork Title",
-  "forkTitlePlaceholder": "Enter title for forked thread…",
-  "forkDestinationLabel": "Workspace Destination",
-  "forkDestSameCheckout": "Same Checkout",
-  "forkDestSameCheckoutDesc": "Share {worktree} ({branch}) with the parent thread.",
-  "@forkDestSameCheckoutDesc": {
-    "placeholders": {
-      "worktree": { "type": "String" },
-      "branch": { "type": "String" }
-    }
-  },
-  "forkDestSharedCaution": "Tip: New Isolated Worktree is recommended to avoid editing collisions with the parent thread.",
-  "forkDestNewWorktree": "New Isolated Worktree",
-  "forkDestNewWorktreeDesc": "Create a fresh Git worktree branch so parallel edits never clobber the parent checkout.",
-  "forkDestExistingLabel": "Or target an existing worktree",
-  "forkDestExistingSharedCaution": "This worktree already has {count, plural, one {# active thread} other {# active threads}}. Parallel edits may collide.",
-  "@forkDestExistingSharedCaution": {
-    "placeholders": {
-      "count": { "type": "int" }
-    }
-  },
-  "forkTargetHarnessLabel": "Target Harness",
-  "forkHarnessUnavailableTooltip": "{name} is unavailable on this host.",
-  "@forkHarnessUnavailableTooltip": {
-    "placeholders": {
-      "name": { "type": "String" }
-    }
-  },
-  "forkHarnessNoNativeForkTooltip": "{name} does not support native same-harness fork. Pick another available harness for portable handoff.",
-  "@forkHarnessNoNativeForkTooltip": {
-    "placeholders": {
-      "name": { "type": "String" }
-    }
-  },
-  "forkBadgeNative": "Native Fork",
-  "forkBadgePortableHandoff": "Portable Handoff",
-  "forkSubmitBtn": "Create Fork",
-  "forkSubmittingBtn": "Forking…",
   "toastHarnessSwitched": "Switched harness to {harness} via portable handoff.",
   "@toastHarnessSwitched": {
     "placeholders": {
@@ -1104,31 +1024,6 @@
   "@toastEnvModeChanged": {
     "placeholders": {
       "mode": { "type": "String" }
-    }
-  },
-  "toastMergeBackSucceeded": "Merged child progress back into \"{parent}\".",
-  "@toastMergeBackSucceeded": {
-    "placeholders": {
-      "parent": { "type": "String" }
-    }
-  },
-  "toastForkSucceeded": "Forked thread \"{title}\".",
-  "@toastForkSucceeded": {
-    "placeholders": {
-      "title": { "type": "String" }
-    }
-  },
-  "toastHandoffSucceeded": "Created handoff thread \"{title}\".",
-  "@toastHandoffSucceeded": {
-    "placeholders": {
-      "title": { "type": "String" }
-    }
-  },
-  "mergeBackOfflineSummary": "Merged progress summary back from forked child `{child}` ({branch}).",
-  "@mergeBackOfflineSummary": {
-    "placeholders": {
-      "child": { "type": "String" },
-      "branch": { "type": "String" }
     }
   },
   "errSessionBusy": "Session is currently running a turn. Wait or stop the turn before switching.",
@@ -1198,6 +1093,23 @@
   "modelPickerWhereStarred": "starred models",
   "modelPickerWhereModels": "models",
   "modelPickerReasoning": "REASONING",
+  "modelPickerLoading": "Loading models…",
+  "modelPickerLoadingHint": "Querying {agent} for available models",
+  "@modelPickerLoadingHint": {
+    "placeholders": {
+      "agent": { "type": "String" }
+    }
+  },
+  "modelPickerAuthRequired": "Sign in required",
+  "modelPickerAuthRequiredHint": "Sign in to {agent} CLI, then refresh to load models.",
+  "@modelPickerAuthRequiredHint": {
+    "placeholders": {
+      "agent": { "type": "String" }
+    }
+  },
+  "modelPickerLoadError": "Failed to load models",
+  "modelPickerRefresh": "Refresh models",
+  "modelPickerRefreshing": "Refreshing…",
   "effortNone": "None",
   "effortOff": "Off",
   "effortMinimal": "Minimal",
@@ -1206,6 +1118,7 @@
   "effortHigh": "High",
   "effortXHigh": "XHigh",
   "effortMax": "Max",
+  "effortUltra": "Ultra",
   "toastModelSwitched": "Switched model to {model}.",
   "@toastModelSwitched": {
     "placeholders": {
@@ -1288,5 +1201,15 @@
     }
   },
   "composerNoProjectErr": "Open a project first before sending a message.",
-  "headerDraftThread": "New thread"
+  "headerDraftThread": "New thread",
+  "autocompleteFilesTitle": "Files",
+  "autocompleteCommandsTitle": "Commands",
+  "autocompleteLoadingFiles": "Loading workspace files…",
+  "autocompleteLoadingCommands": "Loading commands…",
+  "autocompleteNoFiles": "No matching files",
+  "autocompleteNoCommands": "No matching commands",
+  "autocompleteHintKeys": "↑↓ · Tab/↵ · Esc",
+  "autocompleteBadgeSkill": "skill",
+  "autocompleteBadgeAgent": "cmd",
+  "autocompleteBadgeModified": "modified"
 }

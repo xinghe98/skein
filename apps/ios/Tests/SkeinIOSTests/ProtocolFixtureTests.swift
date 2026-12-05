@@ -141,7 +141,6 @@ final class ProtocolFixtureTests: XCTestCase {
 
         let agy = try XCTUnwrap(harnesses.first { $0.kind == .agy })
         XCTAssertTrue(agy.capabilities.canSteer)
-        XCTAssertFalse(agy.capabilities.canFork)
     }
 
     func testISO8601DateParsingWithAndWithoutFractionalSeconds() throws {

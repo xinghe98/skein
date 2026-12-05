@@ -265,6 +265,7 @@ func (ctrl *vimEditorController) syncBeforeComposerBuild(spec ThemeSpec, placeho
 			app.vim.SetTokenPrefix("")
 		}
 	}
+	app.syncComposerAutocompleteState()
 
 	ctrl.state.Placeholder = placeholder
 	ctrl.state.Label = label
@@ -545,7 +546,7 @@ func (ctrl *vimEditorController) onInput(ev ui.InputEvent) bool {
 		now = app.clockNow()
 	}
 
-	if app.securityAlert != nil || app.projectModalOpen || app.forkModalOpen || app.accessPopoverOpen || app.wherePopoverOpen || app.modelPickerOpen || app.settingsOpen || app.pickerOpen || app.commandOpen || app.remoteModalOpen || app.isFlashActive() {
+	if app.securityAlert != nil || app.projectModalOpen || app.accessPopoverOpen || app.wherePopoverOpen || app.modelPickerOpen || app.settingsOpen || app.pickerOpen || app.commandOpen || app.remoteModalOpen || app.isFlashActive() {
 		return false
 	}
 
@@ -705,6 +706,7 @@ func (ctrl *vimEditorController) onComposerInput(now time.Time, ev ui.InputEvent
 				ctrl.buf.ApplyInsertEntry("i")
 				app.vim.SetContext(vim.CtxComposer)
 				app.vim.SetMode(vim.ModeInsert)
+				app.resetComposerAutocompleteForContextSwitch()
 				ctrl.state.CursorShape = editor.CursorBar
 				ctrl.state.NoInputMethod = !app.vim.InputMethodEnabled()
 				return false
@@ -749,9 +751,13 @@ func (ctrl *vimEditorController) onComposerInsertInput(now time.Time, ev ui.Inpu
 	app.vim.SetContext(vim.CtxComposer)
 	ctrl.syncFromEditorInInsert()
 	app.vim.SetTokenPrefix(ctrl.buf.TokenPrefixAtCursor())
+	app.syncComposerAutocompleteState()
 
 	switch ev.Kind {
 	case ui.InputKeyDown:
+		if app.handleComposerAutocompleteKey(ev) {
+			return true
+		}
 		// Let plain unbound Space arrive via InputText so OS keyboard spacing stays natural.
 		if ev.Key == ui.KeySpace && ev.Mods == 0 {
 			if !app.vim.HasActiveBinding("<Space>") && app.vim.PendingSeq() == "" {
@@ -809,6 +815,7 @@ func (ctrl *vimEditorController) onComposerInsertInput(now time.Time, ev ui.Inpu
 					app.composerDraft = ctrl.buf.Text()
 					ctrl.lastSyncedDraft = app.composerDraft
 					app.vim.SetTokenPrefix(ctrl.buf.TokenPrefixAtCursor())
+					app.syncComposerAutocompleteState()
 					ctrl.syncVimToEditorState()
 				}
 				return true
@@ -817,6 +824,7 @@ func (ctrl *vimEditorController) onComposerInsertInput(now time.Time, ev ui.Inpu
 					app.composerDraft = ctrl.buf.Text()
 					ctrl.lastSyncedDraft = app.composerDraft
 					app.vim.SetTokenPrefix(ctrl.buf.TokenPrefixAtCursor())
+					app.syncComposerAutocompleteState()
 					ctrl.syncVimToEditorState()
 				}
 				return true
@@ -1109,6 +1117,7 @@ func (ctrl *vimEditorController) applyBufferKeyInComposer(chord string) {
 		app.vim.SetContext(vim.CtxComposer)
 		app.vim.SetMode(vim.ModeInsert)
 		app.vim.SetTokenPrefix(ctrl.buf.TokenPrefixAtCursor())
+		app.resetComposerAutocompleteForContextSwitch()
 		ctrl.state.CursorShape = editor.CursorBar
 		ctrl.state.NoInputMethod = !app.vim.InputMethodEnabled()
 

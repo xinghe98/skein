@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/xinghe98/skein/internal/adapter"
 	"github.com/xinghe98/skein/pkg/protocol"
 )
 
@@ -143,6 +144,9 @@ func (m *ompModelRef) CanonicalID() string {
 		return ""
 	}
 	if m.Provider != "" && m.ID != "" {
+		if strings.HasPrefix(m.ID, m.Provider+"/") {
+			return m.ID
+		}
 		return m.Provider + "/" + m.ID
 	}
 	return m.ID
@@ -204,8 +208,130 @@ type getStateData struct {
 	TodoPhases     []todoPhase  `json:"todoPhases"`
 }
 
-type forkResponseData struct {
-	Cancelled bool `json:"cancelled"`
+type ompThinkingSpec struct {
+	Mode         string   `json:"mode,omitempty"`
+	Efforts      []string `json:"efforts,omitempty"`
+	DefaultLevel string   `json:"defaultLevel,omitempty"`
+}
+
+type ompAvailableModelEntry struct {
+	Provider       string           `json:"provider"`
+	ID             string           `json:"id"`
+	Name           string           `json:"name,omitempty"`
+	Reasoning      *bool            `json:"reasoning,omitempty"`
+	Thinking       *ompThinkingSpec `json:"thinking,omitempty"`
+	ThinkingLevels []string         `json:"thinkingLevels,omitempty"`
+	Hidden         bool             `json:"hidden,omitempty"`
+	Deprecated     bool             `json:"deprecated,omitempty"`
+}
+
+type ompAvailableModelsData struct {
+	Models []ompAvailableModelEntry `json:"models"`
+}
+
+func parseOMPAvailableModels(raw json.RawMessage, state getStateData) []protocol.ModelInfo {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+
+	var entries []ompAvailableModelEntry
+	if trimmed[0] == '[' {
+		if err := json.Unmarshal(trimmed, &entries); err != nil {
+			return nil
+		}
+	} else {
+		var data ompAvailableModelsData
+		if err := json.Unmarshal(trimmed, &data); err != nil {
+			return nil
+		}
+		entries = data.Models
+	}
+	if len(entries) == 0 {
+		return nil
+	}
+
+	defaultModelID := ""
+	if state.Model != nil {
+		defaultModelID = strings.TrimSpace(state.Model.CanonicalID())
+	}
+
+	seen := make(map[string]struct{}, len(entries))
+	out := make([]protocol.ModelInfo, 0, len(entries))
+	defaultIdx := -1
+
+	for _, entry := range entries {
+		if entry.Hidden || entry.Deprecated {
+			continue
+		}
+		prov := strings.TrimSpace(entry.Provider)
+		rawID := strings.TrimSpace(entry.ID)
+		if rawID == "" {
+			continue
+		}
+
+		canonicalID := rawID
+		if prov != "" && !strings.HasPrefix(rawID, prov+"/") {
+			canonicalID = prov + "/" + rawID
+		}
+		if _, dup := seen[canonicalID]; dup {
+			continue
+		}
+		seen[canonicalID] = struct{}{}
+
+		displayName := strings.TrimSpace(entry.Name)
+		if displayName == "" {
+			displayName = rawID
+		}
+
+		providerName := adapter.NormalizeProviderName(prov)
+		if providerName == "" {
+			providerName = adapter.InferProviderFromModelID(canonicalID, displayName)
+		}
+
+		var rawEfforts []string
+		switch {
+		case entry.Thinking != nil && len(entry.Thinking.Efforts) > 0:
+			rawEfforts = entry.Thinking.Efforts
+		case len(entry.ThinkingLevels) > 0:
+			rawEfforts = entry.ThinkingLevels
+		case entry.Reasoning == nil || *entry.Reasoning:
+			rawEfforts = state.ThinkingLevels
+		}
+		efforts := adapter.SortEffortLevels(rawEfforts)
+
+		isDefault := false
+		if defaultModelID != "" && defaultIdx < 0 && strings.EqualFold(canonicalID, defaultModelID) {
+			isDefault = true
+			defaultIdx = len(out)
+		}
+
+		defaultEffort := ""
+		if entry.Thinking != nil && strings.TrimSpace(entry.Thinking.DefaultLevel) != "" {
+			defaultEffort = adapter.NormalizeEffortLevel(entry.Thinking.DefaultLevel)
+		} else if isDefault {
+			defaultEffort = adapter.NormalizeEffortLevel(state.ThinkingLevel)
+		}
+
+		out = append(out, protocol.ModelInfo{
+			ID:              canonicalID,
+			DisplayName:     displayName,
+			Provider:        providerName,
+			ReasoningEffort: defaultEffort,
+			Efforts:         efforts,
+			Default:         isDefault,
+		})
+	}
+
+	if defaultIdx > 0 {
+		def := out[defaultIdx]
+		copy(out[1:defaultIdx+1], out[0:defaultIdx])
+		out[0] = def
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 type messageUpdateFrame struct {
@@ -378,7 +504,6 @@ type activeToolCall struct {
 func ompBaselineCapabilities() protocol.Capabilities {
 	return protocol.Capabilities{
 		CanSteer:            true,
-		CanFork:             true,
 		CanResume:           true,
 		SupportsThinking:    true,
 		SupportsApprovals:   true,

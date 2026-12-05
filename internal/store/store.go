@@ -304,33 +304,6 @@ func migrate(ctx context.Context, db *sql.DB) error {
 		applied[m.version] = true
 	}
 
-	// Idempotent repair guard: if an existing database already recorded a different
-	// branch's migration as version 2 (before 002_lineage_index.sql was present),
-	// ensure idx_sessions_parent is still created.
-	if err := ensureLineageIndex(ctx, db); err != nil {
-		return err
-	}
-	return nil
-}
-
-func ensureLineageIndex(ctx context.Context, db *sql.DB) error {
-	var count int
-	if err := db.QueryRowContext(ctx, `
-		SELECT COUNT(1)
-		FROM sqlite_master
-		WHERE type = 'index' AND name = 'idx_sessions_parent'
-	`).Scan(&count); err != nil {
-		return fmt.Errorf("store: check idx_sessions_parent: %w", err)
-	}
-	if count > 0 {
-		return nil
-	}
-	if _, err := db.ExecContext(ctx, `
-		CREATE INDEX IF NOT EXISTS idx_sessions_parent
-			ON sessions(parent_session_id, archived, updated_at_ms DESC)
-	`); err != nil {
-		return fmt.Errorf("store: ensure idx_sessions_parent: %w", err)
-	}
 	return nil
 }
 
@@ -721,13 +694,13 @@ func (s *Store) CreateSession(ctx context.Context, sess protocol.Session) error 
 
 	_, err = s.writeDB.ExecContext(ctx, `
 		INSERT INTO sessions (
-			id, project_id, worktree_id, host_id, parent_session_id,
+			id, project_id, worktree_id, host_id,
 			title, harness, model, reasoning_effort, access_mode, status, capabilities_json,
 			source_context_json,
 			last_seq, unread_approvals, additions, deletions,
 			created_at_ms, updated_at_ms
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, sess.ID, sess.ProjectID, sess.WorktreeID, sess.HostID, sess.ParentSessionID,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, sess.ID, sess.ProjectID, sess.WorktreeID, sess.HostID,
 		sess.Title, string(sess.Harness), sess.Model, sess.ReasoningEffort, string(accessMode), string(status), string(capsBytes),
 		sourceCtxJSON,
 		sess.LastSeq, sess.UnreadApprovals, sess.Additions, sess.Deletions,
@@ -828,14 +801,14 @@ func (s *Store) GetSession(ctx context.Context, sessionID string) (protocol.Sess
 	var createdMs, updatedMs int64
 
 	err := s.readDB.QueryRowContext(ctx, `
-		SELECT id, project_id, worktree_id, host_id, parent_session_id,
+		SELECT id, project_id, worktree_id, host_id,
 		       title, harness, model, reasoning_effort, access_mode, status, capabilities_json,
 		       source_context_json,
 		       last_seq, unread_approvals, additions, deletions,
 		       created_at_ms, updated_at_ms
 		FROM sessions WHERE id = ?
 	`, sessionID).Scan(
-		&sess.ID, &sess.ProjectID, &sess.WorktreeID, &sess.HostID, &sess.ParentSessionID,
+		&sess.ID, &sess.ProjectID, &sess.WorktreeID, &sess.HostID,
 		&sess.Title, &harness, &sess.Model, &sess.ReasoningEffort, &accessMode, &status, &capsJSON,
 		&sourceCtxJSON,
 		&sess.LastSeq, &sess.UnreadApprovals, &sess.Additions, &sess.Deletions,
@@ -865,7 +838,7 @@ func (s *Store) ListSessions(ctx context.Context, projectID string, includeArchi
 	var query strings.Builder
 	var args []any
 	query.WriteString(`
-		SELECT id, project_id, worktree_id, host_id, parent_session_id,
+		SELECT id, project_id, worktree_id, host_id,
 		       title, harness, model, reasoning_effort, access_mode, status, capabilities_json,
 		       source_context_json,
 		       last_seq, unread_approvals, additions, deletions,
@@ -894,7 +867,7 @@ func (s *Store) ListSessions(ctx context.Context, projectID string, includeArchi
 		var harness, accessMode, status, capsJSON, sourceCtxJSON string
 		var createdMs, updatedMs int64
 		if err := rows.Scan(
-			&sess.ID, &sess.ProjectID, &sess.WorktreeID, &sess.HostID, &sess.ParentSessionID,
+			&sess.ID, &sess.ProjectID, &sess.WorktreeID, &sess.HostID,
 			&sess.Title, &harness, &sess.Model, &sess.ReasoningEffort, &accessMode, &status, &capsJSON,
 			&sourceCtxJSON,
 			&sess.LastSeq, &sess.UnreadApprovals, &sess.Additions, &sess.Deletions,
@@ -915,65 +888,6 @@ func (s *Store) ListSessions(ctx context.Context, projectID string, includeArchi
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("store: iterate sessions: %w", err)
-	}
-	return out, nil
-}
-
-// ListChildSessions lists sessions forked directly from parentSessionID.
-func (s *Store) ListChildSessions(ctx context.Context, parentSessionID string, includeArchived bool) ([]protocol.Session, error) {
-	parentSessionID = strings.TrimSpace(parentSessionID)
-	if parentSessionID == "" {
-		return nil, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "parent_session_id is required", nil)
-	}
-	var query strings.Builder
-	args := []any{parentSessionID}
-	query.WriteString(`
-		SELECT id, project_id, worktree_id, host_id, parent_session_id,
-		       title, harness, model, reasoning_effort, access_mode, status, capabilities_json,
-		       source_context_json,
-		       last_seq, unread_approvals, additions, deletions,
-		       created_at_ms, updated_at_ms
-		FROM sessions
-		WHERE parent_session_id = ?
-	`)
-	if !includeArchived {
-		query.WriteString(" AND archived = 0")
-	}
-	query.WriteString(" ORDER BY updated_at_ms DESC, id ASC")
-
-	rows, err := s.readDB.QueryContext(ctx, query.String(), args...)
-	if err != nil {
-		return nil, fmt.Errorf("store: list child sessions: %w", err)
-	}
-	defer rows.Close()
-
-	out := []protocol.Session{}
-	for rows.Next() {
-		var sess protocol.Session
-		var harness, accessMode, status, capsJSON, sourceCtxJSON string
-		var createdMs, updatedMs int64
-		if err := rows.Scan(
-			&sess.ID, &sess.ProjectID, &sess.WorktreeID, &sess.HostID, &sess.ParentSessionID,
-			&sess.Title, &harness, &sess.Model, &sess.ReasoningEffort, &accessMode, &status, &capsJSON,
-			&sourceCtxJSON,
-			&sess.LastSeq, &sess.UnreadApprovals, &sess.Additions, &sess.Deletions,
-			&createdMs, &updatedMs,
-		); err != nil {
-			return nil, fmt.Errorf("store: scan child session: %w", err)
-		}
-		sess.Harness = protocol.HarnessKind(harness)
-		sess.AccessMode = protocol.AccessMode(accessMode)
-		sess.Status = protocol.SessionStatus(status)
-		if capsJSON != "" {
-			_ = json.Unmarshal([]byte(capsJSON), &sess.Capabilities)
-		}
-		sess.SourceContext = unmarshalSourceContext(sourceCtxJSON)
-		sess.CreatedAt = time.UnixMilli(createdMs).UTC()
-		sess.UpdatedAt = time.UnixMilli(updatedMs).UTC()
-		out = append(out, sess)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("store: iterate child sessions: %w", err)
 	}
 	return out, nil
 }
@@ -1280,172 +1194,6 @@ func (s *Store) ReplayEvents(ctx context.Context, params protocol.ReplayEventsPa
 		CurrentSeq: curSeq,
 		HasMore:    hasMore,
 	}, nil
-}
-
-// CloneSessionEvents copies display-relevant historical events from sourceSessionID (up to
-// upToSeq, or all events when upToSeq == 0) into targetSessionID inside a single transaction
-// so a forked child thread displays inherited pre-fork timeline history immediately while
-// staying idle without resurrected approvals or errors.
-func (s *Store) CloneSessionEvents(
-	ctx context.Context,
-	sourceSessionID string,
-	targetSessionID string,
-	upToSeq uint64,
-) ([]protocol.EventEnvelope, uint64, error) {
-	sourceSessionID = strings.TrimSpace(sourceSessionID)
-	targetSessionID = strings.TrimSpace(targetSessionID)
-	if sourceSessionID == "" || targetSessionID == "" {
-		return nil, 0, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "source and target session IDs are required", nil)
-	}
-
-	var (
-		rows *sql.Rows
-		err  error
-	)
-	if upToSeq > 0 {
-		rows, err = s.readDB.QueryContext(ctx, `
-			SELECT turn_id, event_type, payload_json, created_at_ms
-			FROM session_events
-			WHERE session_id = ? AND seq <= ?
-			ORDER BY seq ASC
-		`, sourceSessionID, upToSeq)
-	} else {
-		rows, err = s.readDB.QueryContext(ctx, `
-			SELECT turn_id, event_type, payload_json, created_at_ms
-			FROM session_events
-			WHERE session_id = ?
-			ORDER BY seq ASC
-		`, sourceSessionID)
-	}
-	if err != nil {
-		return nil, 0, fmt.Errorf("store: read source events for clone: %w", err)
-	}
-	defer rows.Close()
-
-	type srcRow struct {
-		turnID    string
-		typ       protocol.EventType
-		payload   string
-		createdMs int64
-	}
-	var toCopy []srcRow
-	for rows.Next() {
-		var r srcRow
-		var typStr string
-		if err := rows.Scan(&r.turnID, &typStr, &r.payload, &r.createdMs); err != nil {
-			return nil, 0, fmt.Errorf("store: scan source event for clone: %w", err)
-		}
-		r.typ = protocol.EventType(typStr)
-		switch r.typ {
-		case protocol.EventTurnStarted,
-			protocol.EventTurnSteered,
-			protocol.EventTurnCompleted,
-			protocol.EventMessageCompleted,
-			protocol.EventWorkLogEntry,
-			protocol.EventToolCallStarted,
-			protocol.EventToolCallUpdated,
-			protocol.EventDiffUpdated,
-			protocol.EventPlanUpdated:
-			toCopy = append(toCopy, r)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, 0, fmt.Errorf("store: iterate source events for clone: %w", err)
-	}
-	if len(toCopy) == 0 {
-		return nil, 0, nil
-	}
-
-	tx, err := s.writeDB.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, 0, fmt.Errorf("store: begin clone events tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	var (
-		curSessionSeq uint64
-		additions     int
-		deletions     int
-		summary       string
-	)
-	if err := tx.QueryRowContext(ctx, `
-		SELECT session_seq, additions, deletions, summary
-		FROM sessions WHERE id = ?
-	`, targetSessionID).Scan(&curSessionSeq, &additions, &deletions, &summary); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, 0, protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrSessionNotFound, "target session not found", map[string]any{"session_id": targetSessionID})
-		}
-		return nil, 0, fmt.Errorf("store: load target session for clone: %w", err)
-	}
-
-	envelopes := make([]protocol.EventEnvelope, 0, len(toCopy))
-	var lastSeq uint64
-	for _, r := range toCopy {
-		curSessionSeq++
-		res, err := tx.ExecContext(ctx, `
-			INSERT INTO session_events (session_id, session_seq, turn_id, event_type, payload_json, created_at_ms)
-			VALUES (?, ?, ?, ?, ?, ?)
-		`, targetSessionID, curSessionSeq, r.turnID, string(r.typ), r.payload, r.createdMs)
-		if err != nil {
-			return nil, 0, fmt.Errorf("store: insert cloned event (%s): %w", r.typ, err)
-		}
-		seqID, err := res.LastInsertId()
-		if err != nil {
-			return nil, 0, fmt.Errorf("store: retrieve cloned seq: %w", err)
-		}
-		seq := uint64(seqID)
-		lastSeq = seq
-
-		switch r.typ {
-		case protocol.EventMessageCompleted:
-			var msg protocol.MessageCompletedPayload
-			if json.Unmarshal([]byte(r.payload), &msg) == nil {
-				if preview := truncateSummary(msg.Content, maxSummaryRunes); preview != "" {
-					summary = preview
-				}
-			}
-		case protocol.EventDiffUpdated:
-			var diff protocol.DiffUpdatedPayload
-			if json.Unmarshal([]byte(r.payload), &diff) == nil {
-				additions = diff.TotalAdditions
-				deletions = diff.TotalDeletions
-			}
-		}
-
-		envelopes = append(envelopes, protocol.EventEnvelope{
-			Seq:        seq,
-			SessionSeq: curSessionSeq,
-			SessionID:  targetSessionID,
-			TurnID:     r.turnID,
-			Timestamp:  time.UnixMilli(r.createdMs).UTC(),
-			Type:       r.typ,
-			Payload:    json.RawMessage(r.payload),
-		})
-	}
-
-	nowMs := time.Now().UTC().UnixMilli()
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE sessions SET
-			status                = ?,
-			last_seq              = ?,
-			session_seq           = ?,
-			unread_approvals      = 0,
-			additions             = ?,
-			deletions             = ?,
-			summary               = ?,
-			active_tool           = '',
-			pending_approval_json = '',
-			updated_at_ms         = ?
-		WHERE id = ?
-	`, string(protocol.SessionIdle), lastSeq, curSessionSeq, additions, deletions, summary, nowMs, targetSessionID); err != nil {
-		return nil, 0, fmt.Errorf("store: update target session digest after clone: %w", err)
-	}
-
-	if err := tx.Commit(); err != nil {
-		return nil, 0, fmt.Errorf("store: commit clone events: %w", err)
-	}
-	s.advanceCurrentSeq(lastSeq)
-	return envelopes, lastSeq, nil
 }
 
 // UpsertMemory inserts or updates a backend-owned memory record keyed by (project_id, session_id, scope, mem_key).

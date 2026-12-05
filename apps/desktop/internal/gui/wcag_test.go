@@ -131,16 +131,12 @@ func TestBuiltinThemesMeetWCAGAAAndQRContrast(t *testing.T) {
 			{"SearchHighlight/Surface", u.Text, gui.BlendOver(spec.SearchHighlightBg, u.Surface)},
 			{"SearchHighlight/Background", u.Text, gui.BlendOver(spec.SearchHighlightBg, u.Background)},
 			{"StatusBarPrimaryCtx/SidebarBg", u.Accent, gui.BlendOver(u.Accent.Alpha(0.14), spec.SidebarBg)},
-			// T3 Code multi-agent UX controls (Branch Toolbar, Fork Modal, Sidebar)
+			// T3 Code multi-agent UX controls (Branch Toolbar, Sidebar)
 			{"EnvModeWorktreePill/Accent", u.Accent, gui.BlendOver(u.Accent.Alpha(0.14), u.Background)},
 			{"EnvModeLocal/Text", u.Text, u.Surface},
 			{"SharedWorktreeWarning/Text", u.Text, gui.BlendOver(spec.BadgeWarning.Alpha(0.14), u.Background)},
 			{"SidebarBranchBadge/Accent", u.Accent, spec.SidebarBg},
 			{"SidebarBranchBadgeSelected/Accent", u.Accent, u.SurfaceHover},
-			{"SidebarForkBadge/Accent", u.Accent, gui.BlendOver(u.Accent.Alpha(0.14), spec.SidebarBg)},
-			{"ForkCautionNotice/Text", u.Text, gui.BlendOver(spec.BadgeWarning.Alpha(0.14), u.SurfaceHover)},
-			{"ForkStrategyTabSelected/Text", u.Text, tok.CardBg},
-			{"ForkStrategyTabInactive/TextMuted", u.TextMuted, tok.TrayBg},
 		}
 
 		for idx, chk := range checks {
@@ -169,8 +165,6 @@ func TestBuiltinThemesMeetWCAGAAAndQRContrast(t *testing.T) {
 			{"EnvModeWorktree/Border", u.Accent.Alpha(0.75), u.Background},
 			{"SharedWorktreeWarning/Border", spec.BadgeWarning.Alpha(0.75), u.Background},
 			{"ModalErrorCard/Border", spec.BadgeDeletion.Alpha(0.75), spec.ComposerBg},
-			{"MergeSummaryBtn/Border", u.Accent.Alpha(0.75), spec.ComposerBg},
-			{"ForkStrategyTabSelected/Border", u.Accent, tok.TrayBg},
 		}
 
 		for _, chk := range nonTextChecks {

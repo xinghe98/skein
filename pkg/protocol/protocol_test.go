@@ -671,3 +671,242 @@ func TestModelInfoBranchRefAndReasoningEffortRoundTrip(t *testing.T) {
 		t.Fatalf("SetSessionHarnessParams roundtrip mismatch: %+v err=%v", decSetH, err)
 	}
 }
+
+func TestHarnessCatalogStatusAndRefreshNotificationRoundTrip(t *testing.T) {
+	if protocol.MethodHarnessRefreshModels != "harness.refresh_models" {
+		t.Fatalf("unexpected MethodHarnessRefreshModels: %q", protocol.MethodHarnessRefreshModels)
+	}
+	if protocol.NotifyHarnessesUpdated != "harnesses.updated" {
+		t.Fatalf("unexpected NotifyHarnessesUpdated: %q", protocol.NotifyHarnessesUpdated)
+	}
+
+	plain := protocol.HarnessInfo{
+		Kind:        protocol.HarnessCodex,
+		DisplayName: "Codex CLI",
+		Available:   true,
+	}
+	rawPlain, err := json.Marshal(plain)
+	if err != nil {
+		t.Fatalf("marshal plain HarnessInfo: %v", err)
+	}
+	if strings.Contains(string(rawPlain), "catalog_status") ||
+		strings.Contains(string(rawPlain), "catalog_error") ||
+		strings.Contains(string(rawPlain), "models_fetched_at") {
+		t.Fatalf("expected catalog status fields omitted when empty/nil, got %s", string(rawPlain))
+	}
+
+	fetchedAt := time.Date(2026, 12, 5, 11, 30, 0, 0, time.UTC)
+	withCatalog := protocol.HarnessInfo{
+		Kind:            protocol.HarnessCodex,
+		DisplayName:     "Codex CLI",
+		Available:       true,
+		CatalogStatus:   "stale",
+		CatalogError:    "rate limited",
+		ModelsFetchedAt: &fetchedAt,
+		Models: []protocol.ModelInfo{{
+			ID:          "gpt-5.3-codex",
+			DisplayName: "GPT-5.3 Codex",
+			Efforts:     []string{"low", "medium", "high", "ultra"},
+			Default:     true,
+		}},
+	}
+	rawCatalog, err := json.Marshal(withCatalog)
+	if err != nil {
+		t.Fatalf("marshal HarnessInfo with catalog status: %v", err)
+	}
+	var decCatalog protocol.HarnessInfo
+	if err := json.Unmarshal(rawCatalog, &decCatalog); err != nil {
+		t.Fatalf("unmarshal HarnessInfo with catalog status: %v", err)
+	}
+	if decCatalog.CatalogStatus != "stale" ||
+		decCatalog.CatalogError != "rate limited" ||
+		decCatalog.ModelsFetchedAt == nil ||
+		!decCatalog.ModelsFetchedAt.Equal(fetchedAt) ||
+		len(decCatalog.Models) != 1 {
+		t.Fatalf("HarnessInfo catalog roundtrip mismatch: %+v", decCatalog)
+	}
+
+	refreshParams := protocol.RefreshHarnessModelsParams{
+		Harness: protocol.HarnessCodex,
+		Force:   true,
+	}
+	rawRefresh, err := json.Marshal(refreshParams)
+	if err != nil {
+		t.Fatalf("marshal RefreshHarnessModelsParams: %v", err)
+	}
+	var decRefresh protocol.RefreshHarnessModelsParams
+	if err := json.Unmarshal(rawRefresh, &decRefresh); err != nil {
+		t.Fatalf("unmarshal RefreshHarnessModelsParams: %v", err)
+	}
+	if decRefresh != refreshParams {
+		t.Fatalf("RefreshHarnessModelsParams roundtrip mismatch: got %+v, want %+v", decRefresh, refreshParams)
+	}
+
+	updatedPayload := protocol.HarnessesUpdatedPayload{
+		Harnesses: []protocol.HarnessInfo{withCatalog},
+	}
+	rawUpdated, err := json.Marshal(updatedPayload)
+	if err != nil {
+		t.Fatalf("marshal HarnessesUpdatedPayload: %v", err)
+	}
+	var decUpdated protocol.HarnessesUpdatedPayload
+	if err := json.Unmarshal(rawUpdated, &decUpdated); err != nil {
+		t.Fatalf("unmarshal HarnessesUpdatedPayload: %v", err)
+	}
+	if len(decUpdated.Harnesses) != 1 ||
+		decUpdated.Harnesses[0].Kind != protocol.HarnessCodex ||
+		decUpdated.Harnesses[0].CatalogStatus != "stale" ||
+		decUpdated.Harnesses[0].ModelsFetchedAt == nil ||
+		!decUpdated.Harnesses[0].ModelsFetchedAt.Equal(fetchedAt) {
+		t.Fatalf("HarnessesUpdatedPayload roundtrip mismatch: %+v", decUpdated)
+	}
+}
+
+func TestAutocompleteProtocolContractsRoundTripAndSchema(t *testing.T) {
+	if protocol.MethodWorktreeFiles != "worktree.files" {
+		t.Fatalf("unexpected MethodWorktreeFiles: %q", protocol.MethodWorktreeFiles)
+	}
+	if protocol.MethodSessionCommands != "session.commands" {
+		t.Fatalf("unexpected MethodSessionCommands: %q", protocol.MethodSessionCommands)
+	}
+	if protocol.EventCommandsUpdated != "commands.updated" {
+		t.Fatalf("unexpected EventCommandsUpdated: %q", protocol.EventCommandsUpdated)
+	}
+
+	// SlashCommand omitempty & full round-trip.
+	minimalCmd := protocol.SlashCommand{Name: "compact"}
+	rawMinCmd, err := json.Marshal(minimalCmd)
+	if err != nil {
+		t.Fatalf("marshal minimal SlashCommand: %v", err)
+	}
+	if strings.Contains(string(rawMinCmd), "description") ||
+		strings.Contains(string(rawMinCmd), "input_hint") ||
+		strings.Contains(string(rawMinCmd), "source") {
+		t.Fatalf("expected optional SlashCommand fields omitted, got %s", string(rawMinCmd))
+	}
+
+	fullCmd := protocol.SlashCommand{
+		Name:        "review",
+		Description: "Review staged changes",
+		InputHint:   "[branch]",
+		Source:      "agent",
+	}
+	rawFullCmd, err := json.Marshal(fullCmd)
+	if err != nil {
+		t.Fatalf("marshal full SlashCommand: %v", err)
+	}
+	var decCmd protocol.SlashCommand
+	if err := json.Unmarshal(rawFullCmd, &decCmd); err != nil {
+		t.Fatalf("unmarshal SlashCommand: %v", err)
+	}
+	if decCmd != fullCmd {
+		t.Fatalf("SlashCommand roundtrip mismatch: got %+v, want %+v", decCmd, fullCmd)
+	}
+
+	// EventCommandsUpdated + CommandsUpdatedPayload via EventEnvelope.
+	now := time.Date(2026, 12, 5, 11, 45, 0, 0, time.UTC)
+	ev, err := protocol.NewEventEnvelope(42, 7, "sess_cmd", "", now, protocol.EventCommandsUpdated, protocol.CommandsUpdatedPayload{
+		Commands: []protocol.SlashCommand{
+			fullCmd,
+			{Name: "plan", Description: "Create a step-by-step plan", Source: "skill"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewEventEnvelope commands.updated: %v", err)
+	}
+	rawEv, err := json.Marshal(ev)
+	if err != nil {
+		t.Fatalf("marshal commands.updated envelope: %v", err)
+	}
+	var decEv protocol.EventEnvelope
+	if err := json.Unmarshal(rawEv, &decEv); err != nil {
+		t.Fatalf("unmarshal commands.updated envelope: %v", err)
+	}
+	if decEv.Type != protocol.EventCommandsUpdated || decEv.Seq != 42 || decEv.SessionID != "sess_cmd" {
+		t.Fatalf("commands.updated envelope mismatch: %+v", decEv)
+	}
+	var decPayload protocol.CommandsUpdatedPayload
+	if err := json.Unmarshal(decEv.Payload, &decPayload); err != nil {
+		t.Fatalf("unmarshal CommandsUpdatedPayload: %v", err)
+	}
+	if len(decPayload.Commands) != 2 || decPayload.Commands[0] != fullCmd || decPayload.Commands[1].Source != "skill" {
+		t.Fatalf("CommandsUpdatedPayload roundtrip mismatch: %+v", decPayload)
+	}
+
+	// ListWorktreeFilesParams & ListWorktreeFilesResult round-trip.
+	filesParams := protocol.ListWorktreeFilesParams{
+		ProjectID:  "proj_1",
+		WorktreeID: "wt_abc",
+		Query:      "vim/buf",
+		Limit:      50,
+	}
+	rawFilesParams, err := json.Marshal(filesParams)
+	if err != nil {
+		t.Fatalf("marshal ListWorktreeFilesParams: %v", err)
+	}
+	var decFilesParams protocol.ListWorktreeFilesParams
+	if err := json.Unmarshal(rawFilesParams, &decFilesParams); err != nil {
+		t.Fatalf("unmarshal ListWorktreeFilesParams: %v", err)
+	}
+	if decFilesParams != filesParams {
+		t.Fatalf("ListWorktreeFilesParams roundtrip mismatch: got %+v, want %+v", decFilesParams, filesParams)
+	}
+
+	filesRes := protocol.ListWorktreeFilesResult{
+		WorktreeID: "wt_abc",
+		Files:      []string{"internal/vim/buffer.go", "internal/vim/buffer_test.go"},
+		Truncated:  true,
+	}
+	rawFilesRes, err := json.Marshal(filesRes)
+	if err != nil {
+		t.Fatalf("marshal ListWorktreeFilesResult: %v", err)
+	}
+	var decFilesRes protocol.ListWorktreeFilesResult
+	if err := json.Unmarshal(rawFilesRes, &decFilesRes); err != nil {
+		t.Fatalf("unmarshal ListWorktreeFilesResult: %v", err)
+	}
+	if decFilesRes.WorktreeID != "wt_abc" || !decFilesRes.Truncated || len(decFilesRes.Files) != 2 || decFilesRes.Files[0] != "internal/vim/buffer.go" {
+		t.Fatalf("ListWorktreeFilesResult roundtrip mismatch: %+v", decFilesRes)
+	}
+
+	// ListSessionCommandsParams round-trip.
+	cmdParams := protocol.ListSessionCommandsParams{SessionID: "sess_cmd"}
+	rawCmdParams, err := json.Marshal(cmdParams)
+	if err != nil {
+		t.Fatalf("marshal ListSessionCommandsParams: %v", err)
+	}
+	var decCmdParams protocol.ListSessionCommandsParams
+	if err := json.Unmarshal(rawCmdParams, &decCmdParams); err != nil {
+		t.Fatalf("unmarshal ListSessionCommandsParams: %v", err)
+	}
+	if decCmdParams != cmdParams {
+		t.Fatalf("ListSessionCommandsParams roundtrip mismatch: got %+v, want %+v", decCmdParams, cmdParams)
+	}
+
+	// Validate events.schema.json is valid JSON and includes "commands.updated".
+	schemaPath := filepath.Join("..", "..", "protocol", "schema", "v1", "events.schema.json")
+	schemaRaw, err := os.ReadFile(schemaPath)
+	if err != nil {
+		t.Fatalf("read events.schema.json: %v", err)
+	}
+	var schemaDoc struct {
+		Properties struct {
+			Type struct {
+				Enum []string `json:"enum"`
+			} `json:"type"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(schemaRaw, &schemaDoc); err != nil {
+		t.Fatalf("parse events.schema.json: %v", err)
+	}
+	foundCommandsUpdated := false
+	for _, item := range schemaDoc.Properties.Type.Enum {
+		if item == string(protocol.EventCommandsUpdated) {
+			foundCommandsUpdated = true
+			break
+		}
+	}
+	if !foundCommandsUpdated {
+		t.Fatalf("events.schema.json missing %q in type.enum: %v", protocol.EventCommandsUpdated, schemaDoc.Properties.Type.Enum)
+	}
+}

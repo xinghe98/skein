@@ -1,9 +1,15 @@
 package codex
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -13,7 +19,12 @@ import (
 	"github.com/xinghe98/skein/pkg/protocol"
 )
 
-const defaultProbeTimeout = 5 * time.Second
+const (
+	defaultProbeTimeout            = 5 * time.Second
+	defaultDiscoveryTimeout        = 20 * time.Second
+	defaultCommandDiscoveryTimeout = 8 * time.Second
+	maxModelListPages              = 100
+)
 
 // Driver probes local availability and spawns isolated Codex app-server sessions.
 type Driver struct {
@@ -21,8 +32,9 @@ type Driver struct {
 }
 
 var (
-	_ adapter.Driver             = (*Driver)(nil)
-	_ adapter.SessionForkStarter = (*Driver)(nil)
+	_ adapter.Driver            = (*Driver)(nil)
+	_ adapter.ModelDiscoverer   = (*Driver)(nil)
+	_ adapter.CommandDiscoverer = (*Driver)(nil)
 )
 
 // NewDriver constructs an adapter.Driver for `codex app-server` (`protocol.HarnessCodex`).
@@ -32,11 +44,10 @@ func NewDriver(binaryOverride string) adapter.Driver {
 	}
 }
 
-// StaticCapabilities returns the canonical Codex capability baseline (all 7 true).
+// StaticCapabilities returns the canonical Codex capability baseline (all 6 true).
 func StaticCapabilities() protocol.Capabilities {
 	return protocol.Capabilities{
 		CanSteer:            true,
-		CanFork:             true,
 		CanResume:           true,
 		SupportsThinking:    true,
 		SupportsApprovals:   true,
@@ -63,7 +74,6 @@ func (d *Driver) Probe(ctx context.Context) (protocol.HarnessInfo, error) {
 		DisplayName:  "Codex CLI",
 		Available:    false,
 		Capabilities: StaticCapabilities(),
-		Models:       defaultCodexModels(),
 	}
 
 	bin, err := adapter.ResolveHarnessBinary(d.binaryOverride, "codex", codexFallbackDirs())
@@ -132,12 +142,8 @@ func (d *Driver) Probe(ctx context.Context) (protocol.HarnessInfo, error) {
 }
 
 // StartSession spawns `codex app-server --listen stdio:// -c analytics.enabled=false`
-// and performs the `initialize` -> `initialized` -> `thread/start` (or `thread/resume` / `thread/fork`) handshake.
+// and performs the `initialize` -> `initialized` -> `thread/start` (or `thread/resume`) handshake.
 func (d *Driver) StartSession(ctx context.Context, cfg adapter.SessionConfig) (adapter.SessionHandle, error) {
-	if err := cfg.ValidateTokens(); err != nil {
-		return nil, err
-	}
-
 	override := strings.TrimSpace(cfg.BinaryOverride)
 	if override == "" {
 		override = d.binaryOverride
@@ -173,54 +179,441 @@ func (d *Driver) StartSession(ctx context.Context, cfg adapter.SessionConfig) (a
 	}
 
 	sess := newSession(proc, cfg, mode, approvalPolicy, sandbox)
-	if err := sess.handshake(ctx, cfg.ResumeToken, cfg.ForkSourceToken); err != nil {
+	if err := sess.handshake(ctx, cfg.ResumeToken); err != nil {
 		_ = sess.Close()
 		return nil, err
 	}
 	return sess, nil
 }
 
-// StartForkedSession validates cfg.ForkSourceToken and spawns a fresh `codex app-server`
-// session atomically forked from that upstream thread via `thread/fork`.
-func (d *Driver) StartForkedSession(ctx context.Context, cfg adapter.SessionConfig) (adapter.SessionHandle, error) {
-	if err := cfg.ValidateForkConfig(); err != nil {
-		return nil, err
-	}
-	return d.StartSession(ctx, cfg)
+// DiscoveryTimeout returns the harness-appropriate timeout for dynamic Codex model discovery.
+func (d *Driver) DiscoveryTimeout() time.Duration {
+	return defaultDiscoveryTimeout
 }
 
-func defaultCodexModels() []protocol.ModelInfo {
-	return []protocol.ModelInfo{
-		{
-			ID:              "gpt-5.3-codex",
-			DisplayName:     "GPT-5.3 Codex",
-			Provider:        "OpenAI",
-			ReasoningEffort: "high",
-			Efforts:         []string{"low", "medium", "high", "xhigh"},
-			Default:         true,
+// ContextFingerprint returns a deterministic SHA-256 digest covering the resolved
+// `codex` binary, `~/.codex/{auth.json,config.toml}` (honoring `CODEX_HOME`), and
+// relevant environment variables (`CODEX_HOME`, `OPENAI_API_KEY`, `OPENAI_BASE_URL`).
+func (d *Driver) ContextFingerprint(ctx context.Context) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	bin, _ := adapter.ResolveHarnessBinary(d.binaryOverride, "codex", codexFallbackDirs())
+	return codexContextFingerprintForBin(bin), nil
+}
+
+func codexContextFingerprintForBin(bin string) string {
+	codexHome := strings.TrimSpace(os.Getenv("CODEX_HOME"))
+	if codexHome == "" {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			codexHome = filepath.Join(home, ".codex")
+		}
+	}
+	var configPaths []string
+	if codexHome != "" {
+		configPaths = append(configPaths,
+			filepath.Join(codexHome, "auth.json"),
+			filepath.Join(codexHome, "config.toml"),
+		)
+	}
+	envKeys := []string{"CODEX_HOME", "OPENAI_API_KEY", "OPENAI_BASE_URL"}
+	return adapter.ComputeContextFingerprint(bin, configPaths, envKeys)
+}
+
+// DiscoverModels spawns `codex app-server --listen stdio:// -c analytics.enabled=false`,
+// runs `initialize` + `initialized`, and paginates `model/list` to return live models.
+func (d *Driver) DiscoverModels(ctx context.Context) (adapter.ModelDiscoveryResult, error) {
+	if err := ctx.Err(); err != nil {
+		return adapter.ModelDiscoveryResult{}, classifyCodexCatalogError(ctx, err, "")
+	}
+
+	discCtx := ctx
+	var cancel context.CancelFunc
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		discCtx, cancel = context.WithTimeout(ctx, d.DiscoveryTimeout())
+		defer cancel()
+	}
+
+	bin, err := adapter.ResolveHarnessBinary(d.binaryOverride, "codex", codexFallbackDirs())
+	if err != nil {
+		return adapter.ModelDiscoveryResult{}, &adapter.CatalogError{
+			Code: adapter.CatalogFailMissingExecutable,
+			Err:  err,
+		}
+	}
+	ctxHash := codexContextFingerprintForBin(bin)
+
+	proc, err := adapter.StartProcess(adapter.ProcessSpec{
+		Binary: bin,
+		Args:   AppServerArgs(),
+		Env:    adapter.BuildHeadlessEnv(nil, nil),
+	})
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, exec.ErrNotFound) {
+			return adapter.ModelDiscoveryResult{}, &adapter.CatalogError{
+				Code: adapter.CatalogFailMissingExecutable,
+				Err:  err,
+			}
+		}
+		return adapter.ModelDiscoveryResult{}, &adapter.CatalogError{
+			Code: adapter.CatalogFailFailed,
+			Err:  fmt.Errorf("failed to spawn codex app-server: %w", err),
+		}
+	}
+
+	respCh := make(chan codexEnvelope, 16)
+	readDone := make(chan struct{})
+	var scanErr error
+	go func() {
+		defer close(readDone)
+		scanner := bufio.NewScanner(proc.Stdout())
+		scanner.Buffer(make([]byte, initialScannerBufSize), maxScannerBufSize)
+		for scanner.Scan() {
+			line := bytes.TrimSpace(scanner.Bytes())
+			if len(line) == 0 {
+				continue
+			}
+			var env codexEnvelope
+			if json.Unmarshal(line, &env) != nil {
+				continue
+			}
+			if hasNonNullID(env.ID) && env.Method == "" {
+				select {
+				case respCh <- env:
+				case <-discCtx.Done():
+					return
+				}
+			}
+		}
+		scanErr = scanner.Err()
+	}()
+
+	defer func() {
+		closeCtx, closeCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer closeCancel()
+		_ = proc.Close(closeCtx)
+		<-readDone
+	}()
+
+	writeFrame := func(msg any) error {
+		raw, mErr := json.Marshal(msg)
+		if mErr != nil {
+			return fmt.Errorf("codex marshal frame: %w", mErr)
+		}
+		trimmed := bytes.TrimSpace(raw)
+		if len(trimmed) == 0 {
+			return nil
+		}
+		frame := append(trimmed, '\n')
+		_, wErr := proc.Stdin().Write(frame)
+		return wErr
+	}
+
+	var nextID int64
+	call := func(method string, params any) (json.RawMessage, error) {
+		nextID++
+		wantKey := fmt.Sprintf("n:%d", nextID)
+		if err := writeFrame(codexClientRequest{
+			ID:     nextID,
+			Method: method,
+			Params: params,
+		}); err != nil {
+			return nil, err
+		}
+
+		for {
+			select {
+			case env := <-respCh:
+				if normalizeIDKey(env.ID) != wantKey {
+					continue
+				}
+				if env.Error != nil {
+					return nil, fmt.Errorf("codex %s failed (%d): %s", method, env.Error.Code, env.Error.Message)
+				}
+				return env.Result, nil
+
+			case <-readDone:
+				// Wait briefly for process exit/stderr flush.
+				select {
+				case <-proc.Done():
+				case <-time.After(100 * time.Millisecond):
+				}
+				if scanErr != nil {
+					return nil, fmt.Errorf("codex stdout read failed: %w", scanErr)
+				}
+				return nil, fmt.Errorf("codex app-server closed stdout during %s", method)
+
+			case <-discCtx.Done():
+				return nil, discCtx.Err()
+			}
+		}
+	}
+
+	initParams := initializeParams{
+		ClientInfo: clientInfo{
+			Name:    "skein",
+			Title:   "Skein",
+			Version: "0.1.0",
 		},
-		{
-			ID:              "gpt-5.2-codex",
-			DisplayName:     "GPT-5.2 Codex",
-			Provider:        "OpenAI",
-			ReasoningEffort: "medium",
-			Efforts:         []string{"low", "medium", "high", "xhigh"},
-		},
-		{
-			ID:              "gpt-5",
-			DisplayName:     "GPT-5",
-			Provider:        "OpenAI",
-			ReasoningEffort: "medium",
-			Efforts:         []string{"minimal", "low", "medium", "high"},
-		},
-		{
-			ID:              "o4-mini",
-			DisplayName:     "o4-mini",
-			Provider:        "OpenAI",
-			ReasoningEffort: "medium",
-			Efforts:         []string{"low", "medium", "high"},
+		Capabilities: clientCapabilities{
+			ExperimentalAPI: true,
 		},
 	}
+	if _, err := call("initialize", initParams); err != nil {
+		return adapter.ModelDiscoveryResult{}, classifyCodexCatalogError(discCtx, err, proc.StderrTail(stderrCrashTailBytes))
+	}
+	if err := writeFrame(codexClientNotification{Method: "initialized"}); err != nil {
+		return adapter.ModelDiscoveryResult{}, classifyCodexCatalogError(discCtx, err, proc.StderrTail(stderrCrashTailBytes))
+	}
+
+	var allEntries []codexModelEntry
+	seenCursors := make(map[string]struct{})
+	cursor := ""
+	for page := 0; page < maxModelListPages; page++ {
+		raw, err := call("model/list", modelListParams{
+			Limit:         100,
+			Cursor:        cursor,
+			IncludeHidden: false,
+		})
+		if err != nil {
+			return adapter.ModelDiscoveryResult{}, classifyCodexCatalogError(discCtx, err, proc.StderrTail(stderrCrashTailBytes))
+		}
+		var res modelListResult
+		if err := json.Unmarshal(raw, &res); err != nil {
+			return adapter.ModelDiscoveryResult{}, &adapter.CatalogError{
+				Code: adapter.CatalogFailFailed,
+				Err:  fmt.Errorf("codex model/list decode failed: %w", err),
+			}
+		}
+		entries := res.Data
+		if len(entries) == 0 && len(res.Models) > 0 {
+			entries = res.Models
+		}
+		allEntries = append(allEntries, entries...)
+
+		next := strings.TrimSpace(res.NextCursor)
+		if next == "" {
+			break
+		}
+		if _, dup := seenCursors[next]; dup {
+			break
+		}
+		seenCursors[next] = struct{}{}
+		cursor = next
+	}
+
+	return adapter.ModelDiscoveryResult{
+		Models:      parseCodexModels(allEntries),
+		ContextHash: ctxHash,
+		FetchedAt:   time.Now().UTC(),
+	}, nil
+}
+
+// DiscoverCommands spawns `codex app-server --listen stdio:// -c analytics.enabled=false`,
+// runs `initialize` -> `initialized` -> `skills/list` (capped to ~8s), and merges
+// returned skills with standard Codex built-in slash commands. On transient RPC failure
+// or empty result, it falls back to scanning workspace and user Codex skill directories.
+func (d *Driver) DiscoverCommands(ctx context.Context, cwd string) ([]protocol.SlashCommand, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	bin, err := adapter.ResolveHarnessBinary(d.binaryOverride, "codex", codexFallbackDirs())
+	if err != nil {
+		return nil, err
+	}
+
+	fallbackCommands := func() []protocol.SlashCommand {
+		return adapter.MergeSlashCommands(
+			codexBuiltinCommands(),
+			adapter.ScanWorkspaceSkills(cwd, codexUserSkillDirs()...),
+		)
+	}
+
+	discCtx, cancel := context.WithTimeout(ctx, defaultCommandDiscoveryTimeout)
+	defer cancel()
+
+	trimmedCwd := strings.TrimSpace(cwd)
+	procDir := ""
+	if trimmedCwd != "" {
+		if info, statErr := os.Stat(trimmedCwd); statErr == nil && info.IsDir() {
+			procDir = trimmedCwd
+		}
+	}
+
+	proc, err := adapter.StartProcess(adapter.ProcessSpec{
+		Binary: bin,
+		Args:   AppServerArgs(),
+		Dir:    procDir,
+		Env:    adapter.BuildHeadlessEnv(nil, nil),
+	})
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, exec.ErrNotFound) {
+			return nil, err
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return fallbackCommands(), nil
+	}
+
+	respCh := make(chan codexEnvelope, 16)
+	readDone := make(chan struct{})
+	var scanErr error
+	go func() {
+		defer close(readDone)
+		scanner := bufio.NewScanner(proc.Stdout())
+		scanner.Buffer(make([]byte, initialScannerBufSize), maxScannerBufSize)
+		for scanner.Scan() {
+			line := bytes.TrimSpace(scanner.Bytes())
+			if len(line) == 0 {
+				continue
+			}
+			var env codexEnvelope
+			if json.Unmarshal(line, &env) != nil {
+				continue
+			}
+			if hasNonNullID(env.ID) && env.Method == "" {
+				select {
+				case respCh <- env:
+				case <-discCtx.Done():
+					return
+				}
+			}
+		}
+		scanErr = scanner.Err()
+	}()
+
+	defer func() {
+		closeCtx, closeCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer closeCancel()
+		_ = proc.Close(closeCtx)
+		<-readDone
+	}()
+
+	writeFrame := func(msg any) error {
+		raw, mErr := json.Marshal(msg)
+		if mErr != nil {
+			return fmt.Errorf("codex marshal frame: %w", mErr)
+		}
+		trimmed := bytes.TrimSpace(raw)
+		if len(trimmed) == 0 {
+			return nil
+		}
+		frame := append(trimmed, '\n')
+		_, wErr := proc.Stdin().Write(frame)
+		return wErr
+	}
+
+	var nextID int64
+	call := func(method string, params any) (json.RawMessage, error) {
+		nextID++
+		wantKey := fmt.Sprintf("n:%d", nextID)
+		if err := writeFrame(codexClientRequest{
+			ID:     nextID,
+			Method: method,
+			Params: params,
+		}); err != nil {
+			return nil, err
+		}
+
+		for {
+			select {
+			case env := <-respCh:
+				if normalizeIDKey(env.ID) != wantKey {
+					continue
+				}
+				if env.Error != nil {
+					return nil, fmt.Errorf("codex %s failed (%d): %s", method, env.Error.Code, env.Error.Message)
+				}
+				return env.Result, nil
+
+			case <-readDone:
+				select {
+				case <-proc.Done():
+				case <-time.After(100 * time.Millisecond):
+				}
+				if scanErr != nil {
+					return nil, fmt.Errorf("codex stdout read failed: %w", scanErr)
+				}
+				return nil, fmt.Errorf("codex app-server closed stdout during %s", method)
+
+			case <-discCtx.Done():
+				return nil, discCtx.Err()
+			}
+		}
+	}
+
+	initParams := initializeParams{
+		ClientInfo: clientInfo{
+			Name:    "skein",
+			Title:   "Skein",
+			Version: "0.1.0",
+		},
+		Capabilities: clientCapabilities{
+			ExperimentalAPI: true,
+		},
+	}
+	if _, err := call("initialize", initParams); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return fallbackCommands(), nil
+	}
+	if err := writeFrame(codexClientNotification{Method: "initialized"}); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return fallbackCommands(), nil
+	}
+
+	var params skillsListParams
+	if trimmedCwd != "" {
+		params.Cwds = []string{trimmedCwd}
+	}
+	raw, err := call("skills/list", params)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return fallbackCommands(), nil
+	}
+
+	skills, err := parseCodexSkills(raw)
+	if err != nil || len(skills) == 0 {
+		return fallbackCommands(), nil
+	}
+	return adapter.MergeSlashCommands(codexBuiltinCommands(), skills), nil
+}
+
+func codexUserSkillDirs() []string {
+	var dirs []string
+	if codexHome := strings.TrimSpace(os.Getenv("CODEX_HOME")); codexHome != "" {
+		dirs = append(dirs, filepath.Join(codexHome, "skills"))
+	} else if home, err := os.UserHomeDir(); err == nil && home != "" {
+		dirs = append(dirs, filepath.Join(home, ".codex", "skills"))
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		dirs = append(dirs, filepath.Join(home, ".agents", "skills"))
+	}
+	return dirs
+}
+
+func classifyCodexCatalogError(ctx context.Context, err error, stderrTail string) error {
+	if err == nil {
+		return nil
+	}
+	var existing *adapter.CatalogError
+	if errors.As(err, &existing) {
+		return existing
+	}
+	if errors.Is(err, context.DeadlineExceeded) || (ctx != nil && errors.Is(ctx.Err(), context.DeadlineExceeded)) {
+		return &adapter.CatalogError{Code: adapter.CatalogFailTimeout, Err: err}
+	}
+	if adapter.IsAuthErrorText(err.Error()) || adapter.IsAuthErrorText(stderrTail) {
+		return &adapter.CatalogError{Code: adapter.CatalogFailAuthRequired, Err: err}
+	}
+	return &adapter.CatalogError{Code: adapter.CatalogFailFailed, Err: err}
 }
 
 func parseCodexVersion(raw string) string {

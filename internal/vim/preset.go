@@ -120,12 +120,11 @@ func BuiltinPresetRules(p Preset) []BindingRule {
 		// Flash jump
 		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "s", ActionID: ActionFlashStart, Description: "Flash jump"},
 
-		// Attention triage, diff ordering, session handoff, and editable plan mode
+		// Attention triage, diff ordering, and editable plan mode
 		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "]a", ActionID: ActionJumpNextNeedsYou, Description: "Jump to next thread needing attention"},
 		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Leader>sv", ActionID: ActionSidebarCycleView, Description: "Cycle sidebar attention/project view"},
 		{Mode: ModeNormal, Context: CtxDiff, Sequence: "go", ActionID: ActionDiffToggleOrder, Description: "Toggle smart/alphabetical diff order"},
 		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Leader>do", ActionID: ActionDiffToggleOrder, Description: "Toggle smart/alphabetical diff order"},
-		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Leader>sh", ActionID: ActionSessionHandoff, Description: "Goal-directed session handoff"},
 		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Leader>pe", ActionID: ActionPlanEditToggle, Description: "Toggle editable plan mode"},
 
 		// Canonical line, document, and command motions across NORMAL / VISUAL / OP-PENDING

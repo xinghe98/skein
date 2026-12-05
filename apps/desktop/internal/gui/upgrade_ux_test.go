@@ -40,6 +40,7 @@ type upgradeMockServer struct {
 
 	seq       atomic.Uint64
 	queueSeq  atomic.Int64
+	pushMu    sync.Mutex
 	activeSrv *pipeJSONStream
 
 	queuedCalls          []protocol.QueueTurnParams
@@ -48,7 +49,6 @@ type upgradeMockServer struct {
 	cancelledSessions    []string
 	submittedAnnotations []protocol.SubmitAnnotationsParams
 	updatedPlans         []protocol.UpdatePlanParams
-	handoffCalls         []protocol.SessionHandoffParams
 }
 
 func newUpgradeMockServer() *upgradeMockServer {
@@ -75,6 +75,8 @@ func (s *upgradeMockServer) Dial(_ context.Context, _ transport.EndpointConfig) 
 }
 
 func (s *upgradeMockServer) pushEvent(sessionID, turnID string, typ protocol.EventType, payload any) {
+	s.pushMu.Lock()
+	defer s.pushMu.Unlock()
 	s.mu.Lock()
 	srv := s.activeSrv
 	s.mu.Unlock()
@@ -272,58 +274,6 @@ func (s *upgradeMockServer) serve(st *pipeJSONStream) {
 			go s.pushEvent(p.SessionID, "", protocol.EventPlanUpdated, protocol.PlanUpdatedPayload{
 				Steps: p.Steps,
 			})
-		case protocol.MethodSessionHandoff:
-			var p protocol.SessionHandoffParams
-			_ = json.Unmarshal(req.Params, &p)
-			s.mu.Lock()
-			s.handoffCalls = append(s.handoffCalls, p)
-			var parent protocol.Session
-			for _, sess := range s.sessions {
-				if sess.ID == p.SessionID {
-					parent = sess
-					break
-				}
-			}
-			childID := fmt.Sprintf("sess-handoff-child-%d", len(s.handoffCalls))
-			childTitle := strings.TrimSpace(p.Title)
-			if childTitle == "" {
-				childTitle = strings.TrimSpace(p.Goal)
-			}
-			if childTitle == "" {
-				childTitle = parent.Title + " → Handoff"
-			}
-			child := protocol.Session{
-				ID:              childID,
-				ProjectID:       parent.ProjectID,
-				HostID:          s.hostID,
-				WorktreeID:      parent.WorktreeID,
-				ParentSessionID: parent.ID,
-				Title:           childTitle,
-				Harness:         parent.Harness,
-				Model:           parent.Model,
-				AccessMode:      parent.AccessMode,
-				Status:          protocol.SessionIdle,
-				Capabilities:    parent.Capabilities,
-				SourceContext:   parent.SourceContext,
-				CreatedAt:       time.Now().UTC(),
-				UpdatedAt:       time.Now().UTC(),
-			}
-			s.sessions = append(s.sessions, child)
-			s.mu.Unlock()
-			sendOK(protocol.SessionHandoffResult{
-				Session: child,
-				TurnID:  "turn-handoff-1",
-			})
-			go func() {
-				s.pushEvent(child.ID, "turn-handoff-1", protocol.EventTurnStarted, protocol.TurnStartedPayload{
-					TurnID: "turn-handoff-1",
-					Prompt: p.SummaryPrompt,
-				})
-				s.pushEvent(child.ID, "turn-handoff-1", protocol.EventTurnCompleted, protocol.TurnCompletedPayload{
-					TurnID:     "turn-handoff-1",
-					StopReason: "end_turn",
-				})
-			}()
 		case protocol.MethodApprovalRespond:
 			var p protocol.RespondApprovalParams
 			_ = json.Unmarshal(req.Params, &p)
@@ -420,7 +370,7 @@ sidebar_view = "attention"
 
 	now := time.Now().UTC()
 	fullCaps := protocol.Capabilities{
-		CanSteer: true, CanFork: true, SupportsApprovals: true, SupportsModelSwitch: true, SupportsCancel: true,
+		CanSteer: true, SupportsApprovals: true, SupportsModelSwitch: true, SupportsCancel: true,
 	}
 
 	srv := newUpgradeMockServer()
@@ -589,7 +539,7 @@ func TestFourVerbComposerQueueSteerStopAndTelescopingPlanTray(t *testing.T) {
 			ID: "sess-nosteer", ProjectID: "proj-run", HostID: srv.hostID, WorktreeID: "wt-run",
 			Title: "Running No-Steer Session", Harness: protocol.HarnessCodex, Status: protocol.SessionRunning,
 			Capabilities: protocol.Capabilities{
-				CanSteer: false, CanFork: true, SupportsApprovals: true, SupportsModelSwitch: true, SupportsCancel: true,
+				CanSteer: false, SupportsApprovals: true, SupportsModelSwitch: true, SupportsCancel: true,
 			},
 			CreatedAt: now, UpdatedAt: now,
 		},
@@ -597,7 +547,7 @@ func TestFourVerbComposerQueueSteerStopAndTelescopingPlanTray(t *testing.T) {
 			ID: "sess-steer", ProjectID: "proj-run", HostID: srv.hostID, WorktreeID: "wt-run",
 			Title: "Running Steerable Session", Harness: protocol.HarnessCodex, Status: protocol.SessionRunning,
 			Capabilities: protocol.Capabilities{
-				CanSteer: true, CanFork: true, SupportsApprovals: true, SupportsModelSwitch: true, SupportsCancel: true,
+				CanSteer: true, SupportsApprovals: true, SupportsModelSwitch: true, SupportsCancel: true,
 			},
 			CreatedAt: now.Add(-1 * time.Minute), UpdatedAt: now,
 		},
@@ -775,7 +725,7 @@ func TestFoldedToolsSubagentChipsAndTurnMinimapRail(t *testing.T) {
 		{
 			ID: "sess-tl", ProjectID: "proj-tl", HostID: srv.hostID, WorktreeID: "wt-tl",
 			Title: "Folded tools & minimap session", Harness: protocol.HarnessCodex, Status: protocol.SessionIdle,
-			Capabilities: protocol.Capabilities{CanSteer: true, CanFork: true, SupportsCancel: true},
+			Capabilities: protocol.Capabilities{CanSteer: true, SupportsCancel: true},
 			CreatedAt: now, UpdatedAt: now,
 		},
 	}
@@ -882,7 +832,7 @@ func TestDiffFirstSmartVsAlphaOrderingAndOriginalIdxFidelity(t *testing.T) {
 		{
 			ID: "sess-diff", ProjectID: "proj-diff", HostID: srv.hostID, WorktreeID: "wt-diff",
 			Title: "Smart diff ordering check", Harness: protocol.HarnessCodex, Status: protocol.SessionIdle,
-			Capabilities: protocol.Capabilities{CanSteer: true, CanFork: true, SupportsCancel: true},
+			Capabilities: protocol.Capabilities{CanSteer: true, SupportsCancel: true},
 			CreatedAt: now, UpdatedAt: now,
 		},
 	}
@@ -1036,22 +986,22 @@ func TestDiffFirstSmartVsAlphaOrderingAndOriginalIdxFidelity(t *testing.T) {
 	}
 }
 
-func TestShiftLeftEditablePlanAndGoalDirectedHandoffModal(t *testing.T) {
+func TestShiftLeftEditablePlanTab(t *testing.T) {
 	now := time.Now().UTC()
 	srv := newUpgradeMockServer()
 	srv.projects = []protocol.Project{
 		{ID: "proj-plan", HostID: srv.hostID, Name: "planner", RootPath: "/ws/planner", DefaultBranch: "main"},
 	}
 	srv.worktrees["proj-plan"] = []protocol.WorktreeInfo{
-		{ID: "wt-plan", ProjectID: "proj-plan", Name: "feat-plan", Path: "/ws/planner", Branch: "feat/plan-handoff"},
+		{ID: "wt-plan", ProjectID: "proj-plan", Name: "feat-plan", Path: "/ws/planner", Branch: "feat/plan-edit"},
 	}
 	srv.sessions = []protocol.Session{
 		{
 			ID: "sess-parent", ProjectID: "proj-plan", HostID: srv.hostID, WorktreeID: "wt-plan",
 			Title: "Parent planning thread", Harness: protocol.HarnessCodex, Status: protocol.SessionWaitingApproval,
-			Capabilities: protocol.Capabilities{CanSteer: true, CanFork: true, SupportsApprovals: true, SupportsCancel: true},
+			Capabilities: protocol.Capabilities{CanSteer: true, SupportsApprovals: true, SupportsCancel: true},
 			SourceContext: &protocol.SessionSourceContext{
-				RepoRoot: "/ws/planner", WorktreePath: "/ws/planner", Branch: "feat/plan-handoff",
+				RepoRoot: "/ws/planner", WorktreePath: "/ws/planner", Branch: "feat/plan-edit",
 			},
 			CreatedAt: now, UpdatedAt: now,
 		},
@@ -1148,91 +1098,6 @@ func TestShiftLeftEditablePlanAndGoalDirectedHandoffModal(t *testing.T) {
 	}
 	if planReq.Steps[0].Status != "done" || planReq.Steps[1].Title != "Finalize revised architecture" || planReq.Steps[2].Title != "Add headless E2E verification" {
 		t.Fatalf("unexpected revised plan steps: %+v", planReq.Steps)
-	}
-
-	// --- Part 2: Goal-Directed Editable Handoff Modal ---
-	tt.Type(" sh") // <Space>sh -> opens strict Handoff modal
-	if !app.IsHandoffModalOpen() || !tt.HasText("Goal-Directed Handoff") {
-		t.Fatalf("expected Handoff modal open on <Space>sh; open=%v texts=%v", app.IsHandoffModalOpen(), tt.Texts())
-	}
-	accDraft, ok := tt.AccessByRole(ui.RoleTextField, "Editable Handoff Prompt")
-	if !ok {
-		t.Fatal("missing Editable Handoff Prompt field")
-	}
-	for _, wantSec := range []string{
-		"## Source Context",
-		"Parent planning thread",
-		"feat/plan-handoff",
-		"## Touched Files",
-		"internal/plan.go",
-		"## Remaining Plan Items",
-		"Finalize revised architecture",
-		"## Latest Summary",
-	} {
-		if !strings.Contains(accDraft.Value, wantSec) {
-			t.Fatalf("pre-populated handoff draft missing %q; got:\n%s", wantSec, accDraft.Value)
-		}
-	}
-
-	// Strict overlay guard: clicking scrim must NOT close modal, and keys must NOT leak to underlying approval 'y'!
-	tt.ClickAt(15, 15)
-	if !app.IsHandoffModalOpen() {
-		t.Fatal("clicking scrim must not close strict Handoff modal")
-	}
-	tt.Type("y") // goes to goal input (or swallowed), MUST NOT resolve parent approval!
-	tt.Key(0, ui.KeyEscape)
-	if app.IsHandoffModalOpen() {
-		t.Fatal("<Esc> must close Handoff modal")
-	}
-	assertNormalIMEOff(t, tt, app, "after-handoff-esc-no-leak")
-	if !tt.HasText("Approve [y]") {
-		t.Fatal("keys while Handoff modal was open leaked and resolved underlying approval!")
-	}
-
-	// Re-open via unified composer "Fork" button -> "Handoff" mode tab, edit goal + prompt, and create linked child thread.
-	if err := tt.Click("Fork"); err != nil {
-		t.Fatalf("click Fork button: %v", err)
-	}
-	if !app.IsForkModalOpen() {
-		t.Fatal("expected Fork button to open unified Fork/Handoff modal")
-	}
-	if err := tt.Click("Handoff"); err != nil {
-		t.Fatalf("click Handoff mode tab in ForkModal: %v", err)
-	}
-	if !app.IsHandoffModalOpen() {
-		t.Fatal("expected Handoff mode tab to switch ForkModal to Handoff mode")
-	}
-	tt.Type("Ship deterministic QA suite")
-	accDraft, _ = tt.AccessByRole(ui.RoleTextField, "Editable Handoff Prompt")
-	if !strings.Contains(accDraft.Value, "## Goal\nShip deterministic QA suite") {
-		t.Fatalf("editing goal did not refresh prompt draft:\n%s", accDraft.Value)
-	}
-
-	clickByRole(t, tt, ui.RoleTextField, "Editable Handoff Prompt")
-	tt.Key(ui.Cmd, ui.KeyEnd)
-	tt.Key(0, ui.KeyEnter)
-	tt.Type("Reviewed by QA engineer.")
-
-	if err := tt.Click("Create Handoff Thread"); err != nil {
-		t.Fatalf("click Create Handoff Thread: %v", err)
-	}
-	waitForCondition(t, tt, 3*time.Second, func() bool {
-		return !app.IsHandoffModalOpen() &&
-			tt.HasText("Ship deterministic QA suite") &&
-			tt.HasText("Reviewed by QA engineer.")
-	}, "handoff child thread spawned and activated")
-
-	assertNormalIMEOff(t, tt, app, "after-handoff-create")
-
-	// Parent thread MUST still exist in sidebar (never deleted by handoff).
-	if !tt.HasText("Parent planning thread") {
-		t.Fatalf("parent thread disappeared after handoff; texts=%v", tt.Texts())
-	}
-	srv.mu.Lock()
-	hCalls := slices.Clone(srv.handoffCalls)
-	srv.mu.Unlock()
-	if len(hCalls) != 1 || hCalls[0].SessionID != "sess-parent" || hCalls[0].Goal != "Ship deterministic QA suite" || !strings.Contains(hCalls[0].SummaryPrompt, "Reviewed by QA engineer.") {
-		t.Fatalf("unexpected session.handoff RPC payload: %+v", hCalls)
 	}
 }
 
@@ -1394,7 +1259,7 @@ func TestThemesCraftSettingsPersistenceSoundAndCopyAuditBilingual(t *testing.T) 
 		{
 			ID: "sess-craft", ProjectID: "proj-craft", HostID: srv.hostID, WorktreeID: "wt-craft",
 			Title: "Craft & Sound Verification", Harness: protocol.HarnessCodex, Status: protocol.SessionRunning,
-			Capabilities: protocol.Capabilities{CanSteer: true, CanFork: true, SupportsApprovals: true, SupportsCancel: true},
+			Capabilities: protocol.Capabilities{CanSteer: true, SupportsApprovals: true, SupportsCancel: true},
 			SourceContext: &protocol.SessionSourceContext{RepoRoot: "/ws/craft", WorktreePath: "/ws/craft", Branch: "feat/craft"},
 			CreatedAt: now, UpdatedAt: now,
 		},
@@ -1474,11 +1339,6 @@ func TestThemesCraftSettingsPersistenceSoundAndCopyAuditBilingual(t *testing.T) 
 		tt.Type(" pe")
 		assertStrictNoTelemetryCopy(t, lang+"-editable-plan", tt.Texts())
 		tt.Type(" pe") // exit edit mode
-
-		// Handoff modal
-		tt.Type(" sh")
-		assertStrictNoTelemetryCopy(t, lang+"-handoff-modal", tt.Texts())
-		tt.Key(0, ui.KeyEscape)
 
 		// Settings: General, Appearance, Shortcuts & Input, Projects, Hosts & Pairing, About
 		tt.Key(ui.Cmd, ui.KeyComma)

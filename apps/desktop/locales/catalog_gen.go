@@ -1334,16 +1334,6 @@ func (msgs Messages) DiffSendAllNotes(count int) string {
 	return Catalog.Format(msgs.locale, "diffSendAllNotes", map[string]any{"count": count})
 }
 
-// ComposerForkSession says "Fork"
-// in the language the app shows.
-func ComposerForkSession() string { return In(i18n.Locale()).ComposerForkSession() }
-
-// ComposerForkSession says "Fork"
-// in the language of msgs.
-func (msgs Messages) ComposerForkSession() string {
-	return Catalog.Format(msgs.locale, "composerForkSession", nil)
-}
-
 // StatusPhaseLabel says "{host} · {phase}"
 // in the language the app shows.
 func StatusPhaseLabel(host string, phase string) string {
@@ -1622,26 +1612,6 @@ func TooltipUnsupportedModelSwitch() string { return In(i18n.Locale()).TooltipUn
 // in the language of msgs.
 func (msgs Messages) TooltipUnsupportedModelSwitch() string {
 	return Catalog.Format(msgs.locale, "tooltipUnsupportedModelSwitch", nil)
-}
-
-// TooltipUnsupportedFork says "This harness does not support session forking."
-// in the language the app shows.
-func TooltipUnsupportedFork() string { return In(i18n.Locale()).TooltipUnsupportedFork() }
-
-// TooltipUnsupportedFork says "This harness does not support session forking."
-// in the language of msgs.
-func (msgs Messages) TooltipUnsupportedFork() string {
-	return Catalog.Format(msgs.locale, "tooltipUnsupportedFork", nil)
-}
-
-// TooltipForkFallbackHandoff says "Native fork is unavailable for this session; opens Goal-Directed Handoff."
-// in the language the app shows.
-func TooltipForkFallbackHandoff() string { return In(i18n.Locale()).TooltipForkFallbackHandoff() }
-
-// TooltipForkFallbackHandoff says "Native fork is unavailable for this session; opens Goal-Directed Handoff."
-// in the language of msgs.
-func (msgs Messages) TooltipForkFallbackHandoff() string {
-	return Catalog.Format(msgs.locale, "tooltipForkFallbackHandoff", nil)
 }
 
 // TooltipUnsupportedCancel says "This harness does not support cancelling an active turn."
@@ -2062,16 +2032,6 @@ func ActionDescOpenEditor() string { return In(i18n.Locale()).ActionDescOpenEdit
 // in the language of msgs.
 func (msgs Messages) ActionDescOpenEditor() string {
 	return Catalog.Format(msgs.locale, "actionDescOpenEditor", nil)
-}
-
-// ActionDescForkSession says "Fork active session thread"
-// in the language the app shows.
-func ActionDescForkSession() string { return In(i18n.Locale()).ActionDescForkSession() }
-
-// ActionDescForkSession says "Fork active session thread"
-// in the language of msgs.
-func (msgs Messages) ActionDescForkSession() string {
-	return Catalog.Format(msgs.locale, "actionDescForkSession", nil)
 }
 
 // ActionDescToggleFold says "Toggle thought fold in active timeline message"
@@ -3574,16 +3534,6 @@ func (msgs Messages) ComposerQueue() string {
 	return Catalog.Format(msgs.locale, "composerQueue", nil)
 }
 
-// ComposerHandoff says "Handoff"
-// in the language the app shows.
-func ComposerHandoff() string { return In(i18n.Locale()).ComposerHandoff() }
-
-// ComposerHandoff says "Handoff"
-// in the language of msgs.
-func (msgs Messages) ComposerHandoff() string {
-	return Catalog.Format(msgs.locale, "composerHandoff", nil)
-}
-
 // ComposerEnterHintSend says "Enter sends · Shift+Enter newline"
 // in the language the app shows.
 func ComposerEnterHintSend() string { return In(i18n.Locale()).ComposerEnterHintSend() }
@@ -3946,96 +3896,6 @@ func PlanRevisedToast() string { return In(i18n.Locale()).PlanRevisedToast() }
 // in the language of msgs.
 func (msgs Messages) PlanRevisedToast() string {
 	return Catalog.Format(msgs.locale, "planRevisedToast", nil)
-}
-
-// HandoffModalTitle says "Goal-Directed Handoff"
-// in the language the app shows.
-func HandoffModalTitle() string { return In(i18n.Locale()).HandoffModalTitle() }
-
-// HandoffModalTitle says "Goal-Directed Handoff"
-// in the language of msgs.
-func (msgs Messages) HandoffModalTitle() string {
-	return Catalog.Format(msgs.locale, "handoffModalTitle", nil)
-}
-
-// HandoffModalSubtitle says "Carry focused context into a fresh thread. Edit the summary prompt before starting."
-// in the language the app shows.
-func HandoffModalSubtitle() string { return In(i18n.Locale()).HandoffModalSubtitle() }
-
-// HandoffModalSubtitle says "Carry focused context into a fresh thread. Edit the summary prompt before starting."
-// in the language of msgs.
-func (msgs Messages) HandoffModalSubtitle() string {
-	return Catalog.Format(msgs.locale, "handoffModalSubtitle", nil)
-}
-
-// HandoffGoalLabel says "Next Thread Goal"
-// in the language the app shows.
-func HandoffGoalLabel() string { return In(i18n.Locale()).HandoffGoalLabel() }
-
-// HandoffGoalLabel says "Next Thread Goal"
-// in the language of msgs.
-func (msgs Messages) HandoffGoalLabel() string {
-	return Catalog.Format(msgs.locale, "handoffGoalLabel", nil)
-}
-
-// HandoffGoalPlaceholder says "e.g. Harden Windows IME composition and add regression tests"
-// in the language the app shows.
-func HandoffGoalPlaceholder() string { return In(i18n.Locale()).HandoffGoalPlaceholder() }
-
-// HandoffGoalPlaceholder says "e.g. Harden Windows IME composition and add regression tests"
-// in the language of msgs.
-func (msgs Messages) HandoffGoalPlaceholder() string {
-	return Catalog.Format(msgs.locale, "handoffGoalPlaceholder", nil)
-}
-
-// HandoffDraftLabel says "Editable Handoff Prompt"
-// in the language the app shows.
-func HandoffDraftLabel() string { return In(i18n.Locale()).HandoffDraftLabel() }
-
-// HandoffDraftLabel says "Editable Handoff Prompt"
-// in the language of msgs.
-func (msgs Messages) HandoffDraftLabel() string {
-	return Catalog.Format(msgs.locale, "handoffDraftLabel", nil)
-}
-
-// HandoffRegenerateBtn says "Refresh Draft"
-// in the language the app shows.
-func HandoffRegenerateBtn() string { return In(i18n.Locale()).HandoffRegenerateBtn() }
-
-// HandoffRegenerateBtn says "Refresh Draft"
-// in the language of msgs.
-func (msgs Messages) HandoffRegenerateBtn() string {
-	return Catalog.Format(msgs.locale, "handoffRegenerateBtn", nil)
-}
-
-// HandoffCreateBtn says "Create Handoff Thread"
-// in the language the app shows.
-func HandoffCreateBtn() string { return In(i18n.Locale()).HandoffCreateBtn() }
-
-// HandoffCreateBtn says "Create Handoff Thread"
-// in the language of msgs.
-func (msgs Messages) HandoffCreateBtn() string {
-	return Catalog.Format(msgs.locale, "handoffCreateBtn", nil)
-}
-
-// HandoffCreatingBtn says "Creating…"
-// in the language the app shows.
-func HandoffCreatingBtn() string { return In(i18n.Locale()).HandoffCreatingBtn() }
-
-// HandoffCreatingBtn says "Creating…"
-// in the language of msgs.
-func (msgs Messages) HandoffCreatingBtn() string {
-	return Catalog.Format(msgs.locale, "handoffCreatingBtn", nil)
-}
-
-// HandoffCancelBtn says "Cancel"
-// in the language the app shows.
-func HandoffCancelBtn() string { return In(i18n.Locale()).HandoffCancelBtn() }
-
-// HandoffCancelBtn says "Cancel"
-// in the language of msgs.
-func (msgs Messages) HandoffCancelBtn() string {
-	return Catalog.Format(msgs.locale, "handoffCancelBtn", nil)
 }
 
 // SettingsRowInsetCards says "Inset Card Shell"
@@ -5354,14 +5214,14 @@ func (msgs Messages) ActionDescToggleEnvMode() string {
 	return Catalog.Format(msgs.locale, "actionDescToggleEnvMode", nil)
 }
 
-// ActionDescMergeBackSession says "Merge forked child summary back to parent"
+// ActionDescRefreshModels says "Refresh live model catalogs from harnesses"
 // in the language the app shows.
-func ActionDescMergeBackSession() string { return In(i18n.Locale()).ActionDescMergeBackSession() }
+func ActionDescRefreshModels() string { return In(i18n.Locale()).ActionDescRefreshModels() }
 
-// ActionDescMergeBackSession says "Merge forked child summary back to parent"
+// ActionDescRefreshModels says "Refresh live model catalogs from harnesses"
 // in the language of msgs.
-func (msgs Messages) ActionDescMergeBackSession() string {
-	return Catalog.Format(msgs.locale, "actionDescMergeBackSession", nil)
+func (msgs Messages) ActionDescRefreshModels() string {
+	return Catalog.Format(msgs.locale, "actionDescRefreshModels", nil)
 }
 
 // SettingsSecSessionDefaults says "Session Defaults"
@@ -5526,16 +5386,6 @@ func (msgs Messages) BranchToolbarSharedWorktreeTooltip(threads string) string {
 	return Catalog.Format(msgs.locale, "branchToolbarSharedWorktreeTooltip", map[string]any{"threads": threads})
 }
 
-// SidebarForkBadge says "fork"
-// in the language the app shows.
-func SidebarForkBadge() string { return In(i18n.Locale()).SidebarForkBadge() }
-
-// SidebarForkBadge says "fork"
-// in the language of msgs.
-func (msgs Messages) SidebarForkBadge() string {
-	return Catalog.Format(msgs.locale, "sidebarForkBadge", nil)
-}
-
 // ComposerSwitchHarnessTooltip says "Switch harness in-place via portable context handoff"
 // in the language the app shows.
 func ComposerSwitchHarnessTooltip() string { return In(i18n.Locale()).ComposerSwitchHarnessTooltip() }
@@ -5544,98 +5394,6 @@ func ComposerSwitchHarnessTooltip() string { return In(i18n.Locale()).ComposerSw
 // in the language of msgs.
 func (msgs Messages) ComposerSwitchHarnessTooltip() string {
 	return Catalog.Format(msgs.locale, "composerSwitchHarnessTooltip", nil)
-}
-
-// ComposerMergeBack says "Merge Summary"
-// in the language the app shows.
-func ComposerMergeBack() string { return In(i18n.Locale()).ComposerMergeBack() }
-
-// ComposerMergeBack says "Merge Summary"
-// in the language of msgs.
-func (msgs Messages) ComposerMergeBack() string {
-	return Catalog.Format(msgs.locale, "composerMergeBack", nil)
-}
-
-// ComposerMergeBackTooltip says "Compile delta summary from this forked child and inject back into parent thread"
-// in the language the app shows.
-func ComposerMergeBackTooltip() string { return In(i18n.Locale()).ComposerMergeBackTooltip() }
-
-// ComposerMergeBackTooltip says "Compile delta summary from this forked child and inject back into parent thread"
-// in the language of msgs.
-func (msgs Messages) ComposerMergeBackTooltip() string {
-	return Catalog.Format(msgs.locale, "composerMergeBackTooltip", nil)
-}
-
-// MergeBackPopoverTitle says "Merge Summary to Parent"
-// in the language the app shows.
-func MergeBackPopoverTitle() string { return In(i18n.Locale()).MergeBackPopoverTitle() }
-
-// MergeBackPopoverTitle says "Merge Summary to Parent"
-// in the language of msgs.
-func (msgs Messages) MergeBackPopoverTitle() string {
-	return Catalog.Format(msgs.locale, "mergeBackPopoverTitle", nil)
-}
-
-// MergeBackTargetLabel says "Target parent: {parent}"
-// in the language the app shows.
-func MergeBackTargetLabel(parent string) string {
-	return In(i18n.Locale()).MergeBackTargetLabel(parent)
-}
-
-// MergeBackTargetLabel says "Target parent: {parent}"
-// in the language of msgs.
-func (msgs Messages) MergeBackTargetLabel(parent string) string {
-	return Catalog.Format(msgs.locale, "mergeBackTargetLabel", map[string]any{"parent": parent})
-}
-
-// MergeBackNoteLabel says "Handoff Note (optional)"
-// in the language the app shows.
-func MergeBackNoteLabel() string { return In(i18n.Locale()).MergeBackNoteLabel() }
-
-// MergeBackNoteLabel says "Handoff Note (optional)"
-// in the language of msgs.
-func (msgs Messages) MergeBackNoteLabel() string {
-	return Catalog.Format(msgs.locale, "mergeBackNoteLabel", nil)
-}
-
-// MergeBackNotePlaceholder says "Add extra context or next steps for the parent thread…"
-// in the language the app shows.
-func MergeBackNotePlaceholder() string { return In(i18n.Locale()).MergeBackNotePlaceholder() }
-
-// MergeBackNotePlaceholder says "Add extra context or next steps for the parent thread…"
-// in the language of msgs.
-func (msgs Messages) MergeBackNotePlaceholder() string {
-	return Catalog.Format(msgs.locale, "mergeBackNotePlaceholder", nil)
-}
-
-// MergeBackStartTurnLabel says "Start parent turn immediately"
-// in the language the app shows.
-func MergeBackStartTurnLabel() string { return In(i18n.Locale()).MergeBackStartTurnLabel() }
-
-// MergeBackStartTurnLabel says "Start parent turn immediately"
-// in the language of msgs.
-func (msgs Messages) MergeBackStartTurnLabel() string {
-	return Catalog.Format(msgs.locale, "mergeBackStartTurnLabel", nil)
-}
-
-// MergeBackConfirmBtn says "Send Summary"
-// in the language the app shows.
-func MergeBackConfirmBtn() string { return In(i18n.Locale()).MergeBackConfirmBtn() }
-
-// MergeBackConfirmBtn says "Send Summary"
-// in the language of msgs.
-func (msgs Messages) MergeBackConfirmBtn() string {
-	return Catalog.Format(msgs.locale, "mergeBackConfirmBtn", nil)
-}
-
-// MergeBackSubmittingBtn says "Merging…"
-// in the language the app shows.
-func MergeBackSubmittingBtn() string { return In(i18n.Locale()).MergeBackSubmittingBtn() }
-
-// MergeBackSubmittingBtn says "Merging…"
-// in the language of msgs.
-func (msgs Messages) MergeBackSubmittingBtn() string {
-	return Catalog.Format(msgs.locale, "mergeBackSubmittingBtn", nil)
 }
 
 // HarnessSwitcherTitle says "Switch Thread Harness"
@@ -5788,214 +5546,6 @@ func (msgs Messages) WorktreeNewCreateBtn() string {
 	return Catalog.Format(msgs.locale, "worktreeNewCreateBtn", nil)
 }
 
-// ForkModalTitle says "Fork Thread"
-// in the language the app shows.
-func ForkModalTitle() string { return In(i18n.Locale()).ForkModalTitle() }
-
-// ForkModalTitle says "Fork Thread"
-// in the language of msgs.
-func (msgs Messages) ForkModalTitle() string {
-	return Catalog.Format(msgs.locale, "forkModalTitle", nil)
-}
-
-// ForkDefaultTitle says "{title} (fork)"
-// in the language the app shows.
-func ForkDefaultTitle(title string) string { return In(i18n.Locale()).ForkDefaultTitle(title) }
-
-// ForkDefaultTitle says "{title} (fork)"
-// in the language of msgs.
-func (msgs Messages) ForkDefaultTitle(title string) string {
-	return Catalog.Format(msgs.locale, "forkDefaultTitle", map[string]any{"title": title})
-}
-
-// ForkModalSubtitle says "Choose workspace isolation and target harness for the fork of \"{title}\"."
-// in the language the app shows.
-func ForkModalSubtitle(title string) string { return In(i18n.Locale()).ForkModalSubtitle(title) }
-
-// ForkModalSubtitle says "Choose workspace isolation and target harness for the fork of \"{title}\"."
-// in the language of msgs.
-func (msgs Messages) ForkModalSubtitle(title string) string {
-	return Catalog.Format(msgs.locale, "forkModalSubtitle", map[string]any{"title": title})
-}
-
-// ForkTitleLabel says "Fork Title"
-// in the language the app shows.
-func ForkTitleLabel() string { return In(i18n.Locale()).ForkTitleLabel() }
-
-// ForkTitleLabel says "Fork Title"
-// in the language of msgs.
-func (msgs Messages) ForkTitleLabel() string {
-	return Catalog.Format(msgs.locale, "forkTitleLabel", nil)
-}
-
-// ForkTitlePlaceholder says "Enter title for forked thread…"
-// in the language the app shows.
-func ForkTitlePlaceholder() string { return In(i18n.Locale()).ForkTitlePlaceholder() }
-
-// ForkTitlePlaceholder says "Enter title for forked thread…"
-// in the language of msgs.
-func (msgs Messages) ForkTitlePlaceholder() string {
-	return Catalog.Format(msgs.locale, "forkTitlePlaceholder", nil)
-}
-
-// ForkDestinationLabel says "Workspace Destination"
-// in the language the app shows.
-func ForkDestinationLabel() string { return In(i18n.Locale()).ForkDestinationLabel() }
-
-// ForkDestinationLabel says "Workspace Destination"
-// in the language of msgs.
-func (msgs Messages) ForkDestinationLabel() string {
-	return Catalog.Format(msgs.locale, "forkDestinationLabel", nil)
-}
-
-// ForkDestSameCheckout says "Same Checkout"
-// in the language the app shows.
-func ForkDestSameCheckout() string { return In(i18n.Locale()).ForkDestSameCheckout() }
-
-// ForkDestSameCheckout says "Same Checkout"
-// in the language of msgs.
-func (msgs Messages) ForkDestSameCheckout() string {
-	return Catalog.Format(msgs.locale, "forkDestSameCheckout", nil)
-}
-
-// ForkDestSameCheckoutDesc says "Share {worktree} ({branch}) with the parent thread."
-// in the language the app shows.
-func ForkDestSameCheckoutDesc(worktree string, branch string) string {
-	return In(i18n.Locale()).ForkDestSameCheckoutDesc(worktree, branch)
-}
-
-// ForkDestSameCheckoutDesc says "Share {worktree} ({branch}) with the parent thread."
-// in the language of msgs.
-func (msgs Messages) ForkDestSameCheckoutDesc(worktree string, branch string) string {
-	return Catalog.Format(msgs.locale, "forkDestSameCheckoutDesc", map[string]any{"worktree": worktree, "branch": branch})
-}
-
-// ForkDestSharedCaution says "Tip: New Isolated Worktree is recommended to avoid editing collisions with the parent thread."
-// in the language the app shows.
-func ForkDestSharedCaution() string { return In(i18n.Locale()).ForkDestSharedCaution() }
-
-// ForkDestSharedCaution says "Tip: New Isolated Worktree is recommended to avoid editing collisions with the parent thread."
-// in the language of msgs.
-func (msgs Messages) ForkDestSharedCaution() string {
-	return Catalog.Format(msgs.locale, "forkDestSharedCaution", nil)
-}
-
-// ForkDestNewWorktree says "New Isolated Worktree"
-// in the language the app shows.
-func ForkDestNewWorktree() string { return In(i18n.Locale()).ForkDestNewWorktree() }
-
-// ForkDestNewWorktree says "New Isolated Worktree"
-// in the language of msgs.
-func (msgs Messages) ForkDestNewWorktree() string {
-	return Catalog.Format(msgs.locale, "forkDestNewWorktree", nil)
-}
-
-// ForkDestNewWorktreeDesc says "Create a fresh Git worktree branch so parallel edits never clobber the parent checkout."
-// in the language the app shows.
-func ForkDestNewWorktreeDesc() string { return In(i18n.Locale()).ForkDestNewWorktreeDesc() }
-
-// ForkDestNewWorktreeDesc says "Create a fresh Git worktree branch so parallel edits never clobber the parent checkout."
-// in the language of msgs.
-func (msgs Messages) ForkDestNewWorktreeDesc() string {
-	return Catalog.Format(msgs.locale, "forkDestNewWorktreeDesc", nil)
-}
-
-// ForkDestExistingLabel says "Or target an existing worktree"
-// in the language the app shows.
-func ForkDestExistingLabel() string { return In(i18n.Locale()).ForkDestExistingLabel() }
-
-// ForkDestExistingLabel says "Or target an existing worktree"
-// in the language of msgs.
-func (msgs Messages) ForkDestExistingLabel() string {
-	return Catalog.Format(msgs.locale, "forkDestExistingLabel", nil)
-}
-
-// ForkDestExistingSharedCaution says "This worktree already has {count, plural, one {# active thread} other {# active threads}}. Parallel edits may collide."
-// in the language the app shows.
-func ForkDestExistingSharedCaution(count int) string {
-	return In(i18n.Locale()).ForkDestExistingSharedCaution(count)
-}
-
-// ForkDestExistingSharedCaution says "This worktree already has {count, plural, one {# active thread} other {# active threads}}. Parallel edits may collide."
-// in the language of msgs.
-func (msgs Messages) ForkDestExistingSharedCaution(count int) string {
-	return Catalog.Format(msgs.locale, "forkDestExistingSharedCaution", map[string]any{"count": count})
-}
-
-// ForkTargetHarnessLabel says "Target Harness"
-// in the language the app shows.
-func ForkTargetHarnessLabel() string { return In(i18n.Locale()).ForkTargetHarnessLabel() }
-
-// ForkTargetHarnessLabel says "Target Harness"
-// in the language of msgs.
-func (msgs Messages) ForkTargetHarnessLabel() string {
-	return Catalog.Format(msgs.locale, "forkTargetHarnessLabel", nil)
-}
-
-// ForkHarnessUnavailableTooltip says "{name} is unavailable on this host."
-// in the language the app shows.
-func ForkHarnessUnavailableTooltip(name string) string {
-	return In(i18n.Locale()).ForkHarnessUnavailableTooltip(name)
-}
-
-// ForkHarnessUnavailableTooltip says "{name} is unavailable on this host."
-// in the language of msgs.
-func (msgs Messages) ForkHarnessUnavailableTooltip(name string) string {
-	return Catalog.Format(msgs.locale, "forkHarnessUnavailableTooltip", map[string]any{"name": name})
-}
-
-// ForkHarnessNoNativeForkTooltip says "{name} does not support native same-harness fork. Pick another available harness for portable handoff."
-// in the language the app shows.
-func ForkHarnessNoNativeForkTooltip(name string) string {
-	return In(i18n.Locale()).ForkHarnessNoNativeForkTooltip(name)
-}
-
-// ForkHarnessNoNativeForkTooltip says "{name} does not support native same-harness fork. Pick another available harness for portable handoff."
-// in the language of msgs.
-func (msgs Messages) ForkHarnessNoNativeForkTooltip(name string) string {
-	return Catalog.Format(msgs.locale, "forkHarnessNoNativeForkTooltip", map[string]any{"name": name})
-}
-
-// ForkBadgeNative says "Native Fork"
-// in the language the app shows.
-func ForkBadgeNative() string { return In(i18n.Locale()).ForkBadgeNative() }
-
-// ForkBadgeNative says "Native Fork"
-// in the language of msgs.
-func (msgs Messages) ForkBadgeNative() string {
-	return Catalog.Format(msgs.locale, "forkBadgeNative", nil)
-}
-
-// ForkBadgePortableHandoff says "Portable Handoff"
-// in the language the app shows.
-func ForkBadgePortableHandoff() string { return In(i18n.Locale()).ForkBadgePortableHandoff() }
-
-// ForkBadgePortableHandoff says "Portable Handoff"
-// in the language of msgs.
-func (msgs Messages) ForkBadgePortableHandoff() string {
-	return Catalog.Format(msgs.locale, "forkBadgePortableHandoff", nil)
-}
-
-// ForkSubmitBtn says "Create Fork"
-// in the language the app shows.
-func ForkSubmitBtn() string { return In(i18n.Locale()).ForkSubmitBtn() }
-
-// ForkSubmitBtn says "Create Fork"
-// in the language of msgs.
-func (msgs Messages) ForkSubmitBtn() string {
-	return Catalog.Format(msgs.locale, "forkSubmitBtn", nil)
-}
-
-// ForkSubmittingBtn says "Forking…"
-// in the language the app shows.
-func ForkSubmittingBtn() string { return In(i18n.Locale()).ForkSubmittingBtn() }
-
-// ForkSubmittingBtn says "Forking…"
-// in the language of msgs.
-func (msgs Messages) ForkSubmittingBtn() string {
-	return Catalog.Format(msgs.locale, "forkSubmittingBtn", nil)
-}
-
 // ToastHarnessSwitched says "Switched harness to {harness} via portable handoff."
 // in the language the app shows.
 func ToastHarnessSwitched(harness string) string {
@@ -6026,52 +5576,6 @@ func ToastEnvModeChanged(mode string) string { return In(i18n.Locale()).ToastEnv
 // in the language of msgs.
 func (msgs Messages) ToastEnvModeChanged(mode string) string {
 	return Catalog.Format(msgs.locale, "toastEnvModeChanged", map[string]any{"mode": mode})
-}
-
-// ToastMergeBackSucceeded says "Merged child progress back into \"{parent}\"."
-// in the language the app shows.
-func ToastMergeBackSucceeded(parent string) string {
-	return In(i18n.Locale()).ToastMergeBackSucceeded(parent)
-}
-
-// ToastMergeBackSucceeded says "Merged child progress back into \"{parent}\"."
-// in the language of msgs.
-func (msgs Messages) ToastMergeBackSucceeded(parent string) string {
-	return Catalog.Format(msgs.locale, "toastMergeBackSucceeded", map[string]any{"parent": parent})
-}
-
-// ToastForkSucceeded says "Forked thread \"{title}\"."
-// in the language the app shows.
-func ToastForkSucceeded(title string) string { return In(i18n.Locale()).ToastForkSucceeded(title) }
-
-// ToastForkSucceeded says "Forked thread \"{title}\"."
-// in the language of msgs.
-func (msgs Messages) ToastForkSucceeded(title string) string {
-	return Catalog.Format(msgs.locale, "toastForkSucceeded", map[string]any{"title": title})
-}
-
-// ToastHandoffSucceeded says "Created handoff thread \"{title}\"."
-// in the language the app shows.
-func ToastHandoffSucceeded(title string) string {
-	return In(i18n.Locale()).ToastHandoffSucceeded(title)
-}
-
-// ToastHandoffSucceeded says "Created handoff thread \"{title}\"."
-// in the language of msgs.
-func (msgs Messages) ToastHandoffSucceeded(title string) string {
-	return Catalog.Format(msgs.locale, "toastHandoffSucceeded", map[string]any{"title": title})
-}
-
-// MergeBackOfflineSummary says "Merged progress summary back from forked child `{child}` ({branch})."
-// in the language the app shows.
-func MergeBackOfflineSummary(child string, branch string) string {
-	return In(i18n.Locale()).MergeBackOfflineSummary(child, branch)
-}
-
-// MergeBackOfflineSummary says "Merged progress summary back from forked child `{child}` ({branch})."
-// in the language of msgs.
-func (msgs Messages) MergeBackOfflineSummary(child string, branch string) string {
-	return Catalog.Format(msgs.locale, "mergeBackOfflineSummary", map[string]any{"child": child, "branch": branch})
 }
 
 // ErrSessionBusy says "Session is currently running a turn. Wait or stop the turn before switching."
@@ -6398,6 +5902,80 @@ func (msgs Messages) ModelPickerReasoning() string {
 	return Catalog.Format(msgs.locale, "modelPickerReasoning", nil)
 }
 
+// ModelPickerLoading says "Loading models…"
+// in the language the app shows.
+func ModelPickerLoading() string { return In(i18n.Locale()).ModelPickerLoading() }
+
+// ModelPickerLoading says "Loading models…"
+// in the language of msgs.
+func (msgs Messages) ModelPickerLoading() string {
+	return Catalog.Format(msgs.locale, "modelPickerLoading", nil)
+}
+
+// ModelPickerLoadingHint says "Querying {agent} for available models"
+// in the language the app shows.
+func ModelPickerLoadingHint(agent string) string {
+	return In(i18n.Locale()).ModelPickerLoadingHint(agent)
+}
+
+// ModelPickerLoadingHint says "Querying {agent} for available models"
+// in the language of msgs.
+func (msgs Messages) ModelPickerLoadingHint(agent string) string {
+	return Catalog.Format(msgs.locale, "modelPickerLoadingHint", map[string]any{"agent": agent})
+}
+
+// ModelPickerAuthRequired says "Sign in required"
+// in the language the app shows.
+func ModelPickerAuthRequired() string { return In(i18n.Locale()).ModelPickerAuthRequired() }
+
+// ModelPickerAuthRequired says "Sign in required"
+// in the language of msgs.
+func (msgs Messages) ModelPickerAuthRequired() string {
+	return Catalog.Format(msgs.locale, "modelPickerAuthRequired", nil)
+}
+
+// ModelPickerAuthRequiredHint says "Sign in to {agent} CLI, then refresh to load models."
+// in the language the app shows.
+func ModelPickerAuthRequiredHint(agent string) string {
+	return In(i18n.Locale()).ModelPickerAuthRequiredHint(agent)
+}
+
+// ModelPickerAuthRequiredHint says "Sign in to {agent} CLI, then refresh to load models."
+// in the language of msgs.
+func (msgs Messages) ModelPickerAuthRequiredHint(agent string) string {
+	return Catalog.Format(msgs.locale, "modelPickerAuthRequiredHint", map[string]any{"agent": agent})
+}
+
+// ModelPickerLoadError says "Failed to load models"
+// in the language the app shows.
+func ModelPickerLoadError() string { return In(i18n.Locale()).ModelPickerLoadError() }
+
+// ModelPickerLoadError says "Failed to load models"
+// in the language of msgs.
+func (msgs Messages) ModelPickerLoadError() string {
+	return Catalog.Format(msgs.locale, "modelPickerLoadError", nil)
+}
+
+// ModelPickerRefresh says "Refresh models"
+// in the language the app shows.
+func ModelPickerRefresh() string { return In(i18n.Locale()).ModelPickerRefresh() }
+
+// ModelPickerRefresh says "Refresh models"
+// in the language of msgs.
+func (msgs Messages) ModelPickerRefresh() string {
+	return Catalog.Format(msgs.locale, "modelPickerRefresh", nil)
+}
+
+// ModelPickerRefreshing says "Refreshing…"
+// in the language the app shows.
+func ModelPickerRefreshing() string { return In(i18n.Locale()).ModelPickerRefreshing() }
+
+// ModelPickerRefreshing says "Refreshing…"
+// in the language of msgs.
+func (msgs Messages) ModelPickerRefreshing() string {
+	return Catalog.Format(msgs.locale, "modelPickerRefreshing", nil)
+}
+
 // EffortNone says "None"
 // in the language the app shows.
 func EffortNone() string { return In(i18n.Locale()).EffortNone() }
@@ -6476,6 +6054,16 @@ func EffortMax() string { return In(i18n.Locale()).EffortMax() }
 // in the language of msgs.
 func (msgs Messages) EffortMax() string {
 	return Catalog.Format(msgs.locale, "effortMax", nil)
+}
+
+// EffortUltra says "Ultra"
+// in the language the app shows.
+func EffortUltra() string { return In(i18n.Locale()).EffortUltra() }
+
+// EffortUltra says "Ultra"
+// in the language of msgs.
+func (msgs Messages) EffortUltra() string {
+	return Catalog.Format(msgs.locale, "effortUltra", nil)
 }
 
 // ToastModelSwitched says "Switched model to {model}."
@@ -6888,4 +6476,104 @@ func HeaderDraftThread() string { return In(i18n.Locale()).HeaderDraftThread() }
 // in the language of msgs.
 func (msgs Messages) HeaderDraftThread() string {
 	return Catalog.Format(msgs.locale, "headerDraftThread", nil)
+}
+
+// AutocompleteFilesTitle says "Files"
+// in the language the app shows.
+func AutocompleteFilesTitle() string { return In(i18n.Locale()).AutocompleteFilesTitle() }
+
+// AutocompleteFilesTitle says "Files"
+// in the language of msgs.
+func (msgs Messages) AutocompleteFilesTitle() string {
+	return Catalog.Format(msgs.locale, "autocompleteFilesTitle", nil)
+}
+
+// AutocompleteCommandsTitle says "Commands"
+// in the language the app shows.
+func AutocompleteCommandsTitle() string { return In(i18n.Locale()).AutocompleteCommandsTitle() }
+
+// AutocompleteCommandsTitle says "Commands"
+// in the language of msgs.
+func (msgs Messages) AutocompleteCommandsTitle() string {
+	return Catalog.Format(msgs.locale, "autocompleteCommandsTitle", nil)
+}
+
+// AutocompleteLoadingFiles says "Loading workspace files…"
+// in the language the app shows.
+func AutocompleteLoadingFiles() string { return In(i18n.Locale()).AutocompleteLoadingFiles() }
+
+// AutocompleteLoadingFiles says "Loading workspace files…"
+// in the language of msgs.
+func (msgs Messages) AutocompleteLoadingFiles() string {
+	return Catalog.Format(msgs.locale, "autocompleteLoadingFiles", nil)
+}
+
+// AutocompleteLoadingCommands says "Loading commands…"
+// in the language the app shows.
+func AutocompleteLoadingCommands() string { return In(i18n.Locale()).AutocompleteLoadingCommands() }
+
+// AutocompleteLoadingCommands says "Loading commands…"
+// in the language of msgs.
+func (msgs Messages) AutocompleteLoadingCommands() string {
+	return Catalog.Format(msgs.locale, "autocompleteLoadingCommands", nil)
+}
+
+// AutocompleteNoFiles says "No matching files"
+// in the language the app shows.
+func AutocompleteNoFiles() string { return In(i18n.Locale()).AutocompleteNoFiles() }
+
+// AutocompleteNoFiles says "No matching files"
+// in the language of msgs.
+func (msgs Messages) AutocompleteNoFiles() string {
+	return Catalog.Format(msgs.locale, "autocompleteNoFiles", nil)
+}
+
+// AutocompleteNoCommands says "No matching commands"
+// in the language the app shows.
+func AutocompleteNoCommands() string { return In(i18n.Locale()).AutocompleteNoCommands() }
+
+// AutocompleteNoCommands says "No matching commands"
+// in the language of msgs.
+func (msgs Messages) AutocompleteNoCommands() string {
+	return Catalog.Format(msgs.locale, "autocompleteNoCommands", nil)
+}
+
+// AutocompleteHintKeys says "↑↓ · Tab/↵ · Esc"
+// in the language the app shows.
+func AutocompleteHintKeys() string { return In(i18n.Locale()).AutocompleteHintKeys() }
+
+// AutocompleteHintKeys says "↑↓ · Tab/↵ · Esc"
+// in the language of msgs.
+func (msgs Messages) AutocompleteHintKeys() string {
+	return Catalog.Format(msgs.locale, "autocompleteHintKeys", nil)
+}
+
+// AutocompleteBadgeSkill says "skill"
+// in the language the app shows.
+func AutocompleteBadgeSkill() string { return In(i18n.Locale()).AutocompleteBadgeSkill() }
+
+// AutocompleteBadgeSkill says "skill"
+// in the language of msgs.
+func (msgs Messages) AutocompleteBadgeSkill() string {
+	return Catalog.Format(msgs.locale, "autocompleteBadgeSkill", nil)
+}
+
+// AutocompleteBadgeAgent says "cmd"
+// in the language the app shows.
+func AutocompleteBadgeAgent() string { return In(i18n.Locale()).AutocompleteBadgeAgent() }
+
+// AutocompleteBadgeAgent says "cmd"
+// in the language of msgs.
+func (msgs Messages) AutocompleteBadgeAgent() string {
+	return Catalog.Format(msgs.locale, "autocompleteBadgeAgent", nil)
+}
+
+// AutocompleteBadgeModified says "modified"
+// in the language the app shows.
+func AutocompleteBadgeModified() string { return In(i18n.Locale()).AutocompleteBadgeModified() }
+
+// AutocompleteBadgeModified says "modified"
+// in the language of msgs.
+func (msgs Messages) AutocompleteBadgeModified() string {
+	return Catalog.Format(msgs.locale, "autocompleteBadgeModified", nil)
 }

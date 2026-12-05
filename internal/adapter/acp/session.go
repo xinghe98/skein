@@ -76,18 +76,28 @@ type sessionHandle struct {
 	agentCaps    acp.AgentCapabilities
 	caps         protocol.Capabilities
 
-	title      string
-	model      string
-	accessMode protocol.AccessMode
-	models     []protocol.ModelInfo
+	title             string
+	model             string
+	reasoningEffort   string
+	accessMode        protocol.AccessMode
+	models            []protocol.ModelInfo
+	onModelsChanged   func([]protocol.ModelInfo)
+	commands          []protocol.SlashCommand
+	onCommandsChanged func([]protocol.SlashCommand)
 
-	configOptions       []acp.SessionConfigOption
-	modelConfigID       acp.SessionConfigId
-	modeConfigID        acp.SessionConfigId
-	modeOptionValues    []string
-	currentUpstreamMode string
-	hasLegacyModes      bool
-	legacyModeValues    []string
+	configOptions        []acp.SessionConfigOption
+	modelConfigID        acp.SessionConfigId
+	thoughtConfigID      acp.SessionConfigId
+	thoughtOptions       []string
+	thoughtWireValues    map[string]string
+	legacyModels         *acpLegacyModels
+	variantByModelEffort map[string]map[string]string
+	variantToBase        map[string]acpCollapsedVariant
+	modeConfigID         acp.SessionConfigId
+	modeOptionValues     []string
+	currentUpstreamMode  string
+	hasLegacyModes       bool
+	legacyModeValues     []string
 
 	prevUsage    acp.Usage
 	hasPrevUsage bool
@@ -99,9 +109,11 @@ type sessionHandle struct {
 }
 
 var (
-	_ adapter.SessionHandle       = (*sessionHandle)(nil)
-	_ adapter.ResumeTokenProvider = (*sessionHandle)(nil)
-	_ adapter.SessionForker       = (*sessionHandle)(nil)
+	_ adapter.SessionHandle          = (*sessionHandle)(nil)
+	_ adapter.ResumeTokenProvider    = (*sessionHandle)(nil)
+	_ adapter.ReasoningEffortSetter  = (*sessionHandle)(nil)
+	_ adapter.ModelCatalogObserver   = (*sessionHandle)(nil)
+	_ adapter.CommandCatalogObserver = (*sessionHandle)(nil)
 )
 
 func startACPSession(
@@ -119,21 +131,30 @@ func startACPSession(
 	}
 
 	s := &sessionHandle{
-		profile:       profile,
-		cfg:           cfg,
-		cwd:           cwd,
-		transport:     transport,
-		sessionCtx:    sessionCtx,
-		sessionCancel: sessionCancel,
-		accessMode:    accessMode,
-		model:         strings.TrimSpace(cfg.Model),
-		caps:          baselineCapabilities(),
-		pendingPerms:  make(map[string]context.CancelFunc),
-		tools:         make(map[string]*trackedToolCall),
-		diffs:         newDiffTracker(cwd),
+		profile:         profile,
+		cfg:             cfg,
+		cwd:             cwd,
+		transport:       transport,
+		sessionCtx:      sessionCtx,
+		sessionCancel:   sessionCancel,
+		accessMode:      accessMode,
+		model:           strings.TrimSpace(cfg.Model),
+		reasoningEffort: strings.TrimSpace(cfg.ReasoningEffort),
+		caps:            baselineCapabilities(),
+		pendingPerms:    make(map[string]context.CancelFunc),
+		tools:           make(map[string]*trackedToolCall),
+		diffs:           newDiffTracker(cwd),
 	}
 	s.bridge = &acpClientBridge{session: s}
-	s.conn = acp.NewClientSideConnection(s.bridge, transport.Stdin(), transport.Stdout())
+	stdoutTee := newACPStdoutTeeReader(transport.Stdout(), func(line []byte) {
+		if legacy := extractLegacyModelsFromLine(line); legacy != nil {
+			s.mu.Lock()
+			s.legacyModels = legacy
+			s.mu.Unlock()
+		}
+	})
+	defer stdoutTee.stopCapturing()
+	s.conn = acp.NewClientSideConnection(s.bridge, transport.Stdin(), stdoutTee)
 	s.conn.SetLogger(slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	handshakeCtx := ctx
@@ -178,21 +199,34 @@ func startACPSession(
 		sessionCancel()
 		return nil, err
 	}
+	stdoutTee.stopCapturing()
 
-	// Apply initial Model selection if requested and supported.
+	desiredEffort := adapter.NormalizeEffortLevel(cfg.ReasoningEffort)
+	if desiredEffort == "" {
+		desiredEffort = strings.TrimSpace(cfg.ReasoningEffort)
+	}
+
+	// Pass 1: Apply initial Model selection first (updates configOptions including
+	// per-model thought_level options on Antigravity 1.5.x).
 	if desiredModel := strings.TrimSpace(cfg.Model); desiredModel != "" {
 		s.mu.Lock()
 		modelCfgID := s.modelConfigID
 		currModel := s.model
 		sid := s.acpSessionID
+		targetVal := desiredModel
+		if s.thoughtConfigID == "" && desiredEffort != "" {
+			if v := s.resolveVariantValueLocked(desiredModel, desiredEffort); v != "" {
+				targetVal = v
+			}
+		}
 		s.mu.Unlock()
 
-		if modelCfgID != "" && currModel != desiredModel {
+		if modelCfgID != "" && !strings.EqualFold(currModel, desiredModel) {
 			resp, err := s.conn.SetSessionConfigOption(handshakeCtx, acp.SetSessionConfigOptionRequest{
 				ValueId: &acp.SetSessionConfigOptionValueId{
 					SessionId: sid,
 					ConfigId:  modelCfgID,
-					Value:     acp.SessionConfigValueId(desiredModel),
+					Value:     acp.SessionConfigValueId(targetVal),
 				},
 			})
 			if err != nil {
@@ -204,6 +238,34 @@ func startACPSession(
 			if s.model == "" {
 				s.model = desiredModel
 			}
+			s.mu.Unlock()
+		}
+	}
+
+	// Pass 2: Apply initial ReasoningEffort second using updated thought_level configOptions.
+	if desiredEffort != "" {
+		s.mu.Lock()
+		thoughtCfgID := s.thoughtConfigID
+		currEffort := s.reasoningEffort
+		sid := s.acpSessionID
+		wireVal, supported := s.resolveThoughtWireValueLocked(desiredEffort)
+		s.mu.Unlock()
+
+		if thoughtCfgID != "" && supported && !strings.EqualFold(currEffort, desiredEffort) {
+			resp, err := s.conn.SetSessionConfigOption(handshakeCtx, acp.SetSessionConfigOptionRequest{
+				ValueId: &acp.SetSessionConfigOptionValueId{
+					SessionId: sid,
+					ConfigId:  thoughtCfgID,
+					Value:     acp.SessionConfigValueId(wireVal),
+				},
+			})
+			if err != nil {
+				sessionCancel()
+				return nil, s.wrapHandshakeError("ACP initial reasoning effort configuration failed", err)
+			}
+			s.mu.Lock()
+			s.applyConfigStateLocked(resp.ConfigOptions, nil)
+			s.reasoningEffort = desiredEffort
 			s.mu.Unlock()
 		}
 	}
@@ -221,65 +283,11 @@ func startACPSession(
 }
 
 func (s *sessionHandle) setupOrResumeSession(ctx context.Context) error {
-	if err := s.cfg.ValidateTokens(); err != nil {
-		return err
-	}
-
 	resumeToken := strings.TrimSpace(s.cfg.ResumeToken)
-	forkSourceToken := strings.TrimSpace(s.cfg.ForkSourceToken)
 
 	s.mu.Lock()
 	agentCaps := s.agentCaps
 	s.mu.Unlock()
-
-	if forkSourceToken != "" {
-		if agentCaps.SessionCapabilities.Fork == nil {
-			return protocol.NewRPCError(
-				protocol.CodeCapabilityUnsupported,
-				protocol.ErrCapabilityUnsupported,
-				"ACP agent does not advertise session/fork capability",
-				map[string]any{"harness": string(s.profile.kind)},
-			)
-		}
-
-		s.mu.Lock()
-		s.suppressReplay = true
-		s.mu.Unlock()
-
-		// Omit McpServers (optional/`omitempty` in ACP session/fork): Skein does not
-		// inject client-side MCP servers on session creation/resumption, so omitting
-		// the field avoids overriding any agent-configured MCP servers on the parent.
-		resp, err := s.conn.UnstableForkSession(ctx, acp.UnstableForkSessionRequest{
-			SessionId: acp.SessionId(forkSourceToken),
-			Cwd:       s.cwd,
-		})
-
-		s.mu.Lock()
-		s.suppressReplay = false
-		if err == nil {
-			forkedID := strings.TrimSpace(string(resp.SessionId))
-			if forkedID != "" && forkedID != forkSourceToken {
-				s.acpSessionID = acp.SessionId(forkedID)
-				s.applyConfigStateLocked(resp.ConfigOptions, resp.Modes)
-				s.mu.Unlock()
-				return nil
-			}
-		}
-		s.mu.Unlock()
-
-		if err != nil {
-			return s.wrapHandshakeError("ACP session/fork failed", err)
-		}
-		return protocol.NewRPCError(
-			protocol.CodeInternalError,
-			protocol.ErrInternal,
-			"ACP session/fork did not return a distinct sessionId",
-			map[string]any{
-				"harness":           string(s.profile.kind),
-				"source_session_id": forkSourceToken,
-			},
-		)
-	}
 
 	if resumeToken != "" {
 		targetID := acp.SessionId(resumeToken)
@@ -340,47 +348,53 @@ func (s *sessionHandle) setupOrResumeSession(ctx context.Context) error {
 	return nil
 }
 
-func (s *sessionHandle) applyConfigStateLocked(opts []acp.SessionConfigOption, modes *acp.SessionModeState) {
+func (s *sessionHandle) applyConfigStateLocked(
+	opts []acp.SessionConfigOption,
+	modes *acp.SessionModeState,
+) (modelsChanged bool, updatedModels []protocol.ModelInfo) {
 	if opts != nil {
 		s.configOptions = opts
-		s.modelConfigID = ""
 		s.modeConfigID = ""
 		s.modeOptionValues = nil
-		s.models = nil
 
 		for _, opt := range opts {
 			sel := opt.Select
 			if sel == nil {
 				continue
 			}
-			flatOpts := flattenSelectOptions(sel.Options)
-			isModel := (sel.Category != nil && *sel.Category == acp.SessionConfigOptionCategoryModel) ||
-				strings.EqualFold(string(sel.Id), "model")
 			isMode := (sel.Category != nil && *sel.Category == acp.SessionConfigOptionCategoryMode) ||
 				strings.EqualFold(string(sel.Id), "mode")
-
-			if isModel {
-				s.modelConfigID = sel.Id
-				if sel.CurrentValue != "" {
-					s.model = string(sel.CurrentValue)
-				}
-				for _, item := range flatOpts {
-					s.models = append(s.models, protocol.ModelInfo{
-						ID:          string(item.Value),
-						DisplayName: item.Name,
-						Default:     item.Value == sel.CurrentValue,
-					})
-				}
-			}
 			if isMode {
 				s.modeConfigID = sel.Id
 				if sel.CurrentValue != "" {
 					s.currentUpstreamMode = string(sel.CurrentValue)
 				}
-				for _, item := range flatOpts {
+				for _, item := range flattenSelectOptions(sel.Options) {
 					s.modeOptionValues = append(s.modeOptionValues, string(item.Value))
 				}
 			}
+		}
+	}
+
+	if opts != nil || (len(s.models) == 0 && s.legacyModels != nil) {
+		extracted := extractACPModels(fromSDKConfigOptions(opts), s.legacyModels, s.profile)
+		s.modelConfigID = extracted.ModelConfigID
+		s.thoughtConfigID = extracted.ThoughtConfigID
+		s.thoughtOptions = extracted.ThoughtOptions
+		s.thoughtWireValues = extracted.ThoughtWireValues
+		s.variantByModelEffort = extracted.VariantByModelEffort
+		s.variantToBase = extracted.VariantToBase
+
+		if extracted.CurrentModel != "" {
+			s.model = extracted.CurrentModel
+		}
+		if extracted.CurrentEffort != "" {
+			s.reasoningEffort = extracted.CurrentEffort
+		}
+		if len(extracted.Models) > 0 && !modelInfosEqual(s.models, extracted.Models) {
+			s.models = extracted.Models
+			modelsChanged = true
+			updatedModels = adapter.CloneModelInfos(s.models)
 		}
 	}
 
@@ -403,13 +417,42 @@ func (s *sessionHandle) applyConfigStateLocked(opts []acp.SessionConfigOption, m
 
 	s.caps = protocol.Capabilities{
 		CanSteer:            false,
-		CanFork:             s.agentCaps.SessionCapabilities.Fork != nil,
 		CanResume:           s.agentCaps.LoadSession || s.agentCaps.SessionCapabilities.Resume != nil,
 		SupportsThinking:    true,
 		SupportsApprovals:   true,
 		SupportsModelSwitch: s.modelConfigID != "",
 		SupportsCancel:      true,
 	}
+	return modelsChanged, updatedModels
+}
+
+func (s *sessionHandle) resolveThoughtWireValueLocked(desiredEffort string) (string, bool) {
+	if len(s.thoughtOptions) == 0 {
+		return desiredEffort, true
+	}
+	if wire, ok := s.thoughtWireValues[desiredEffort]; ok && wire != "" {
+		return wire, true
+	}
+	for _, opt := range s.thoughtOptions {
+		if strings.EqualFold(opt, desiredEffort) {
+			return opt, true
+		}
+	}
+	return "", false
+}
+
+func (s *sessionHandle) resolveVariantValueLocked(baseModel, effort string) string {
+	if len(s.variantByModelEffort) == 0 {
+		return ""
+	}
+	variants := s.variantByModelEffort[strings.ToLower(strings.TrimSpace(baseModel))]
+	if len(variants) == 0 {
+		return ""
+	}
+	if v, ok := variants[effort]; ok {
+		return v
+	}
+	return ""
 }
 
 func flattenSelectOptions(opts acp.SessionConfigSelectOptions) []acp.SessionConfigSelectOption {
@@ -445,92 +488,41 @@ func (s *sessionHandle) ResumeToken() string {
 	return string(s.acpSessionID)
 }
 
-// ForkSession implements adapter.SessionForker by issuing ACP session/fork on
-// the live upstream session without mutating this handle's active session binding.
-func (s *sessionHandle) ForkSession(ctx context.Context, targetCwd string) (string, error) {
-	if err := ctx.Err(); err != nil {
-		return "", err
-	}
-
+// DiscoveredModels implements adapter.ModelCatalogObserver.
+func (s *sessionHandle) DiscoveredModels() []protocol.ModelInfo {
 	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		return "", protocol.NewRPCError(
-			protocol.CodeConflict,
-			protocol.ErrHarnessUnavailable,
-			"ACP session is closed",
-			map[string]any{"session_id": s.cfg.SessionID},
-		)
-	}
-	if s.activeTurn != nil {
-		s.mu.Unlock()
-		return "", protocol.NewRPCError(
-			protocol.CodeConflict,
-			protocol.ErrSessionBusy,
-			"cannot fork ACP session while a prompt turn is active",
-			map[string]any{"session_id": s.cfg.SessionID},
-		)
-	}
-	if s.agentCaps.SessionCapabilities.Fork == nil {
-		s.mu.Unlock()
-		return "", protocol.NewRPCError(
-			protocol.CodeCapabilityUnsupported,
-			protocol.ErrCapabilityUnsupported,
-			"ACP agent does not advertise session/fork capability",
-			map[string]any{"harness": string(s.profile.kind)},
-		)
-	}
-	sourceID := strings.TrimSpace(string(s.acpSessionID))
-	if sourceID == "" {
-		s.mu.Unlock()
-		return "", protocol.NewRPCError(
-			protocol.CodeInvalidRequest,
-			protocol.ErrInvalidRequest,
-			"ACP session has no active upstream sessionId",
-			map[string]any{"session_id": s.cfg.SessionID},
-		)
-	}
-	sid := s.acpSessionID
-	defaultCwd := s.cwd
+	defer s.mu.Unlock()
+	return adapter.CloneModelInfos(s.models)
+}
+
+// SetOnModelsChanged implements adapter.ModelCatalogObserver.
+func (s *sessionHandle) SetOnModelsChanged(fn func([]protocol.ModelInfo)) {
+	s.mu.Lock()
+	s.onModelsChanged = fn
 	s.mu.Unlock()
+}
 
-	cwd := defaultCwd
-	if strings.TrimSpace(targetCwd) != "" {
-		resolved, err := resolveSessionCwd(targetCwd)
-		if err != nil {
-			return "", protocol.NewRPCError(
-				protocol.CodeInvalidParams,
-				protocol.ErrInvalidParams,
-				"invalid fork target worktree path: "+err.Error(),
-				map[string]any{"worktree_path": targetCwd},
-			)
-		}
-		cwd = resolved
-	}
+// DiscoveredCommands implements adapter.CommandCatalogObserver.
+func (s *sessionHandle) DiscoveredCommands() []protocol.SlashCommand {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return adapter.CloneSlashCommands(s.commands)
+}
 
-	// Omit McpServers (optional/`omitempty` in ACP session/fork) so upstream agents
-	// keep their own configured MCP servers instead of receiving a client override.
-	resp, err := s.conn.UnstableForkSession(ctx, acp.UnstableForkSessionRequest{
-		SessionId: sid,
-		Cwd:       cwd,
-	})
-	if err != nil {
-		return "", convertACPError("ACP session/fork failed", err, s.transport.StderrTail(stderrDiagnosticBytes))
-	}
+// SetOnCommandsChanged implements adapter.CommandCatalogObserver.
+func (s *sessionHandle) SetOnCommandsChanged(fn func([]protocol.SlashCommand)) {
+	s.mu.Lock()
+	s.onCommandsChanged = fn
+	s.mu.Unlock()
+}
 
-	forkedID := strings.TrimSpace(string(resp.SessionId))
-	if forkedID == "" || forkedID == sourceID {
-		return "", protocol.NewRPCError(
-			protocol.CodeInternalError,
-			protocol.ErrInternal,
-			"ACP session/fork did not return a distinct sessionId",
-			map[string]any{
-				"harness":           string(s.profile.kind),
-				"source_session_id": sourceID,
-			},
-		)
+func (s *sessionHandle) applyAvailableCommandsLocked(raw []acp.AvailableCommand) (bool, []protocol.SlashCommand) {
+	converted := convertACPAvailableCommands(raw)
+	if slashCommandsEqual(s.commands, converted) {
+		return false, nil
 	}
-	return forkedID, nil
+	s.commands = converted
+	return true, adapter.CloneSlashCommands(s.commands)
 }
 
 // StartTurn implements adapter.SessionHandle.
@@ -764,6 +756,12 @@ func (s *sessionHandle) SetModel(ctx context.Context, modelID string) error {
 	}
 	sid := s.acpSessionID
 	modelCfgID := s.modelConfigID
+	targetVal := modelID
+	if s.thoughtConfigID == "" && s.reasoningEffort != "" {
+		if v := s.resolveVariantValueLocked(modelID, s.reasoningEffort); v != "" {
+			targetVal = v
+		}
+	}
 	s.mu.Unlock()
 
 	if modelCfgID == "" {
@@ -779,7 +777,7 @@ func (s *sessionHandle) SetModel(ctx context.Context, modelID string) error {
 		ValueId: &acp.SetSessionConfigOptionValueId{
 			SessionId: sid,
 			ConfigId:  modelCfgID,
-			Value:     acp.SessionConfigValueId(modelID),
+			Value:     acp.SessionConfigValueId(targetVal),
 		},
 	})
 	if err != nil {
@@ -787,13 +785,115 @@ func (s *sessionHandle) SetModel(ctx context.Context, modelID string) error {
 	}
 
 	s.mu.Lock()
-	s.applyConfigStateLocked(resp.ConfigOptions, nil)
+	modelsChanged, updatedModels := s.applyConfigStateLocked(resp.ConfigOptions, nil)
 	s.model = modelID
 	snap := s.sessionSnapshotLocked()
+	cb := s.onModelsChanged
 	s.mu.Unlock()
 
+	if modelsChanged && cb != nil {
+		cb(updatedModels)
+	}
 	s.emit(ctx, protocol.EventSessionUpdated, "", snap)
 	return nil
+}
+
+// SetReasoningEffort implements adapter.ReasoningEffortSetter by updating the
+// upstream `thought_level` configOption (or collapsed 1.2 model variant) when available.
+func (s *sessionHandle) SetReasoningEffort(ctx context.Context, effort string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	trimmed := strings.TrimSpace(effort)
+	norm := adapter.NormalizeEffortLevel(trimmed)
+	if norm == "" {
+		norm = trimmed
+	}
+
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return protocol.NewRPCError(
+			protocol.CodeConflict,
+			protocol.ErrHarnessUnavailable,
+			"ACP session is closed",
+			nil,
+		)
+	}
+	sid := s.acpSessionID
+	thoughtCfgID := s.thoughtConfigID
+	modelCfgID := s.modelConfigID
+	currModel := s.model
+	wireVal, matched := s.resolveThoughtWireValueLocked(norm)
+	if !matched {
+		wireVal = norm
+	}
+	variant := s.resolveVariantValueLocked(currModel, norm)
+	s.mu.Unlock()
+
+	var (
+		modelsChanged bool
+		updatedModels []protocol.ModelInfo
+	)
+
+	switch {
+	case thoughtCfgID != "" && norm != "":
+		resp, err := s.conn.SetSessionConfigOption(ctx, acp.SetSessionConfigOptionRequest{
+			ValueId: &acp.SetSessionConfigOptionValueId{
+				SessionId: sid,
+				ConfigId:  thoughtCfgID,
+				Value:     acp.SessionConfigValueId(wireVal),
+			},
+		})
+		if err != nil {
+			return convertACPError("failed to set ACP reasoning effort", err, s.transport.StderrTail(stderrDiagnosticBytes))
+		}
+		s.mu.Lock()
+		modelsChanged, updatedModels = s.applyConfigStateLocked(resp.ConfigOptions, nil)
+		s.reasoningEffort = norm
+		snap := s.sessionSnapshotLocked()
+		cb := s.onModelsChanged
+		s.mu.Unlock()
+
+		if modelsChanged && cb != nil {
+			cb(updatedModels)
+		}
+		s.emit(ctx, protocol.EventSessionUpdated, "", snap)
+		return nil
+
+	case thoughtCfgID == "" && modelCfgID != "" && variant != "":
+		resp, err := s.conn.SetSessionConfigOption(ctx, acp.SetSessionConfigOptionRequest{
+			ValueId: &acp.SetSessionConfigOptionValueId{
+				SessionId: sid,
+				ConfigId:  modelCfgID,
+				Value:     acp.SessionConfigValueId(variant),
+			},
+		})
+		if err != nil {
+			return convertACPError("failed to set ACP reasoning effort variant", err, s.transport.StderrTail(stderrDiagnosticBytes))
+		}
+		s.mu.Lock()
+		modelsChanged, updatedModels = s.applyConfigStateLocked(resp.ConfigOptions, nil)
+		s.reasoningEffort = norm
+		snap := s.sessionSnapshotLocked()
+		cb := s.onModelsChanged
+		s.mu.Unlock()
+
+		if modelsChanged && cb != nil {
+			cb(updatedModels)
+		}
+		s.emit(ctx, protocol.EventSessionUpdated, "", snap)
+		return nil
+
+	default:
+		s.mu.Lock()
+		s.reasoningEffort = norm
+		snap := s.sessionSnapshotLocked()
+		s.mu.Unlock()
+
+		s.emit(ctx, protocol.EventSessionUpdated, "", snap)
+		return nil
+	}
 }
 
 // SetAccessMode implements adapter.SessionHandle.
@@ -859,9 +959,14 @@ func (s *sessionHandle) syncUpstreamMode(ctx context.Context, mode protocol.Acce
 				return convertACPError("failed to set ACP mode config option", err, s.transport.StderrTail(stderrDiagnosticBytes))
 			}
 			s.mu.Lock()
-			s.applyConfigStateLocked(resp.ConfigOptions, nil)
+			modelsChanged, updatedModels := s.applyConfigStateLocked(resp.ConfigOptions, nil)
 			s.accessMode = mode
+			cb := s.onModelsChanged
 			s.mu.Unlock()
+
+			if modelsChanged && cb != nil {
+				cb(updatedModels)
+			}
 		}
 		return nil
 	}
@@ -1035,14 +1140,15 @@ func (s *sessionHandle) sessionSnapshotLocked() protocol.Session {
 		status = protocol.SessionRunning
 	}
 	return protocol.Session{
-		ID:           s.cfg.SessionID,
-		Title:        s.title,
-		Harness:      s.profile.kind,
-		Model:        s.model,
-		AccessMode:   s.accessMode,
-		Status:       status,
-		Capabilities: s.caps,
-		UpdatedAt:    time.Now().UTC(),
+		ID:              s.cfg.SessionID,
+		Title:           s.title,
+		Harness:         s.profile.kind,
+		Model:           s.model,
+		ReasoningEffort: s.reasoningEffort,
+		AccessMode:      s.accessMode,
+		Status:          status,
+		Capabilities:    s.caps,
+		UpdatedAt:       time.Now().UTC(),
 	}
 }
 

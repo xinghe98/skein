@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -165,7 +164,6 @@ func TestDriverProbeAvailableAndMissing(t *testing.T) {
 	}
 	wantCaps := protocol.Capabilities{
 		CanSteer:            true,
-		CanFork:             true,
 		CanResume:           true,
 		SupportsThinking:    true,
 		SupportsApprovals:   true,
@@ -173,10 +171,10 @@ func TestDriverProbeAvailableAndMissing(t *testing.T) {
 		SupportsCancel:      true,
 	}
 	if info.Capabilities != wantCaps {
-		t.Fatalf("expected all 7 capabilities true, got %+v", info.Capabilities)
+		t.Fatalf("expected all 6 capabilities true, got %+v", info.Capabilities)
 	}
-	if len(info.Models) == 0 || info.Models[0].ID != "gpt-5.3-codex" || !info.Models[0].Default || info.Models[0].Provider != "OpenAI" || len(info.Models[0].Efforts) == 0 {
-		t.Fatalf("expected curated codex models on Probe, got %+v", info.Models)
+	if len(info.Models) != 0 {
+		t.Fatalf("expected Probe() to return nil/empty Models (no hardcoded lists), got %+v", info.Models)
 	}
 
 	missingPath := filepath.Join(t.TempDir(), "does-not-exist-codex.exe")
@@ -193,7 +191,7 @@ func TestDriverProbeAvailableAndMissing(t *testing.T) {
 	}
 }
 
-func TestHandshakeStartResumeForkAndAccessModes(t *testing.T) {
+func TestHandshakeStartResumeAndAccessModes(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -241,19 +239,6 @@ func TestHandshakeStartResumeForkAndAccessModes(t *testing.T) {
 			}
 			if got := rtp.ResumeToken(); got != "thr_new_"+string(tc.mode) {
 				t.Fatalf("unexpected ResumeToken %q", got)
-			}
-
-			forker, ok := sess.(codex.SessionForker)
-			if !ok {
-				t.Fatal("SessionHandle does not implement codex.SessionForker")
-			}
-			forkDir := t.TempDir()
-			forkedID, err := forker.ForkSession(ctx, forkDir)
-			if err != nil {
-				t.Fatalf("ForkSession failed: %v", err)
-			}
-			if forkedID != "thr_forked_from_thr_new_"+string(tc.mode) {
-				t.Fatalf("unexpected forked thread ID %q", forkedID)
 			}
 		})
 	}
@@ -889,416 +874,466 @@ func TestThreeStageCloseWhenProcessIgnoresStdinEOF(t *testing.T) {
 	}
 }
 
-func TestStartForkedSessionAndStartSessionWithForkSourceToken(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+func TestModelContextHelpersAndFingerprintInvalidation(t *testing.T) {
+	dir := t.TempDir()
+	binFile := filepath.Join(dir, "codex.exe")
+	cfgFile := filepath.Join(dir, "auth.json")
+	if err := os.WriteFile(binFile, []byte("bin-v1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgFile, []byte(`{"token":"aaa"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("OPENAI_API_KEY", "sk-secret-1")
 
-	exe := testExecutable(t)
-	drv := codex.NewDriver(exe)
-	forkStarter, ok := drv.(adapter.SessionForkStarter)
-	if !ok {
-		t.Fatal("codex Driver does not implement adapter.SessionForkStarter")
+	fp1 := adapter.ComputeContextFingerprint(binFile, []string{cfgFile}, []string{"OPENAI_API_KEY", "CODEX_HOME"})
+	fp2 := adapter.ComputeContextFingerprint(binFile, []string{cfgFile}, []string{"CODEX_HOME", "OPENAI_API_KEY"})
+	if fp1 == "" || len(fp1) != 64 {
+		t.Fatalf("expected 64-char SHA-256 hex digest, got %q", fp1)
+	}
+	if fp1 != fp2 {
+		t.Fatalf("expected deterministic fingerprint independent of key order: %q != %q", fp1, fp2)
 	}
 
-	t.Run("StartForkedSession_wire_params_and_turn", func(t *testing.T) {
-		workDir := t.TempDir()
-		sink := newRecordingSink()
-
-		sess, err := forkStarter.StartForkedSession(ctx, adapter.SessionConfig{
-			SessionID:       "sess-forked-1",
-			ForkSourceToken: "thr_parent_001",
-			WorktreePath:    workDir,
-			Model:           "gpt-5.4-codex",
-			AccessMode:      protocol.AccessAutoEdit,
-			ExtraEnv: map[string]string{
-				"MOCK_CODEX_SCENARIO":   "fork_simple_turn",
-				"MOCK_EXPECT_FORK_TOK":  "thr_parent_001",
-				"MOCK_EXPECT_CWD":       workDir,
-				"MOCK_EXPECT_MODEL":     "gpt-5.4-codex",
-				"MOCK_EXPECT_POLICY":    "on-request",
-				"MOCK_EXPECT_SANDBOX":   "workspace-write",
-				"MOCK_EXPECT_REVIEWER":  "user",
-				"MOCK_RETURN_THREAD_ID": "thr_forked_child_01",
-			},
-			Sink: sink,
-		})
-		if err != nil {
-			t.Fatalf("StartForkedSession failed: %v", err)
-		}
-		defer func() { _ = sess.Close() }()
-
-		rtp, ok := sess.(adapter.ResumeTokenProvider)
-		if !ok {
-			t.Fatal("SessionHandle does not implement adapter.ResumeTokenProvider")
-		}
-		if got := rtp.ResumeToken(); got != "thr_forked_child_01" {
-			t.Fatalf("expected distinct forked ResumeToken thr_forked_child_01, got %q", got)
-		}
-		if _, ok := sess.(adapter.SessionForker); !ok {
-			t.Fatal("SessionHandle does not implement adapter.SessionForker")
-		}
-		if _, ok := sess.(codex.SessionForker); !ok {
-			t.Fatal("SessionHandle does not implement codex.SessionForker alias")
-		}
-
-		if err := sess.StartTurn(ctx, adapter.TurnRequest{
-			TurnID: "sk-fork-turn-1",
-			Prompt: "Continue work on the forked branch",
-		}); err != nil {
-			t.Fatalf("StartTurn on forked session failed: %v", err)
-		}
-
-		events := sink.waitFor(t, 5*time.Second, func(evs []recordedEvent) bool {
-			for _, ev := range evs {
-				if ev.Type == protocol.EventTurnCompleted && ev.TurnID == "sk-fork-turn-1" {
-					return true
-				}
-			}
-			return false
-		})
-
-		var sawMsg bool
-		for _, ev := range events {
-			if ev.Type == protocol.EventMessageCompleted {
-				p := ev.Payload.(protocol.MessageCompletedPayload)
-				if p.Content == "Forked turn reply." {
-					sawMsg = true
-				}
-			}
-		}
-		if !sawMsg {
-			t.Fatalf("expected message.completed from forked turn, got %v", summarizeEvents(events))
-		}
-	})
-
-	t.Run("StartSession_with_ForkSourceToken", func(t *testing.T) {
-		workDir := t.TempDir()
-		sink := newRecordingSink()
-
-		sess, err := drv.StartSession(ctx, adapter.SessionConfig{
-			SessionID:       "sess-forked-2",
-			ForkSourceToken: "thr_parent_002",
-			WorktreePath:    workDir,
-			Model:           "o4-mini",
-			AccessMode:      protocol.AccessFullAuto,
-			ExtraEnv: map[string]string{
-				"MOCK_CODEX_SCENARIO":   "fork_simple_turn",
-				"MOCK_EXPECT_FORK_TOK":  "thr_parent_002",
-				"MOCK_EXPECT_CWD":       workDir,
-				"MOCK_EXPECT_MODEL":     "o4-mini",
-				"MOCK_EXPECT_POLICY":    "never",
-				"MOCK_EXPECT_SANDBOX":   "danger-full-access",
-				"MOCK_EXPECT_REVIEWER":  "user",
-				"MOCK_RETURN_THREAD_ID": "thr_forked_child_02",
-			},
-			Sink: sink,
-		})
-		if err != nil {
-			t.Fatalf("StartSession(ForkSourceToken) failed: %v", err)
-		}
-		defer func() { _ = sess.Close() }()
-
-		if got := sess.(adapter.ResumeTokenProvider).ResumeToken(); got != "thr_forked_child_02" {
-			t.Fatalf("expected forked ResumeToken thr_forked_child_02, got %q", got)
-		}
-
-		if err := sess.StartTurn(ctx, adapter.TurnRequest{
-			TurnID: "sk-fork-turn-2",
-			Prompt: "Verify forked StartSession turn",
-		}); err != nil {
-			t.Fatalf("StartTurn on StartSession-forked handle failed: %v", err)
-		}
-		sink.waitFor(t, 5*time.Second, func(evs []recordedEvent) bool {
-			for _, ev := range evs {
-				if ev.Type == protocol.EventTurnCompleted && ev.TurnID == "sk-fork-turn-2" {
-					return true
-				}
-			}
-			return false
-		})
-	})
-}
-
-func TestForkTokenValidationAndMutualExclusion(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	// Use a missing binary path to verify token validation rejects before resolving/spawning.
-	missingBin := filepath.Join(t.TempDir(), "missing-codex-binary.exe")
-	drv := codex.NewDriver(missingBin)
-	forkStarter := drv.(adapter.SessionForkStarter)
-
-	assertInvalidParams := func(t *testing.T, err error) {
-		t.Helper()
-		if err == nil {
-			t.Fatal("expected invalid params error, got nil")
-		}
-		var rpcErr *protocol.RPCError
-		if !errors.As(err, &rpcErr) {
-			t.Fatalf("expected *protocol.RPCError, got %T: %v", err, err)
-		}
-		if rpcErr.Code != protocol.CodeInvalidParams || rpcErr.ErrorCode != protocol.ErrInvalidParams {
-			t.Fatalf("expected CodeInvalidParams/ErrInvalidParams, got code=%d error_code=%q msg=%q",
-				rpcErr.Code, rpcErr.ErrorCode, rpcErr.Message)
-		}
+	// Same-second content edit (identical length!) must invalidate fingerprint via content hash.
+	now := time.Now().Truncate(time.Second)
+	_ = os.Chtimes(cfgFile, now, now)
+	fpBeforeEdit := adapter.ComputeContextFingerprint(binFile, []string{cfgFile}, []string{"OPENAI_API_KEY"})
+	if err := os.WriteFile(cfgFile, []byte(`{"token":"bbb"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chtimes(cfgFile, now, now)
+	fpAfterEdit := adapter.ComputeContextFingerprint(binFile, []string{cfgFile}, []string{"OPENAI_API_KEY"})
+	if fpBeforeEdit == fpAfterEdit {
+		t.Fatal("expected small config content edit with identical mtime/size to invalidate fingerprint")
 	}
 
-	t.Run("StartSession_mutually_exclusive_tokens", func(t *testing.T) {
-		_, err := drv.StartSession(ctx, adapter.SessionConfig{
-			SessionID:       "sess-both",
-			ResumeToken:     "thr_resume_1",
-			ForkSourceToken: "thr_fork_1",
-			WorktreePath:    t.TempDir(),
-		})
-		assertInvalidParams(t, err)
-	})
+	// Env value change must invalidate fingerprint without leaking raw secret.
+	t.Setenv("OPENAI_API_KEY", "sk-secret-2")
+	fpAfterEnv := adapter.ComputeContextFingerprint(binFile, []string{cfgFile}, []string{"OPENAI_API_KEY"})
+	if fpAfterEnv == fpAfterEdit {
+		t.Fatal("expected env value change to invalidate fingerprint")
+	}
+	if strings.Contains(fpAfterEnv, "sk-secret") {
+		t.Fatal("fingerprint must never contain raw secret")
+	}
 
-	t.Run("StartForkedSession_mutually_exclusive_tokens", func(t *testing.T) {
-		_, err := forkStarter.StartForkedSession(ctx, adapter.SessionConfig{
-			SessionID:       "sess-both-fork",
-			ResumeToken:     "thr_resume_1",
-			ForkSourceToken: "thr_fork_1",
-			WorktreePath:    t.TempDir(),
-		})
-		assertInvalidParams(t, err)
-	})
+	// Provider normalization & inference.
+	if got := adapter.NormalizeProviderName("openai-codex"); got != "OpenAI" {
+		t.Fatalf("NormalizeProviderName(openai-codex) = %q, want OpenAI", got)
+	}
+	if got := adapter.NormalizeProviderName("google-gemini"); got != "Google" {
+		t.Fatalf("NormalizeProviderName(google-gemini) = %q, want Google", got)
+	}
+	if got := adapter.NormalizeProviderName("openrouter"); got != "OpenRouter" {
+		t.Fatalf("NormalizeProviderName(openrouter) = %q, want OpenRouter", got)
+	}
+	if got := adapter.NormalizeProviderName("xai"); got != "xAI" {
+		t.Fatalf("NormalizeProviderName(xai) = %q, want xAI", got)
+	}
+	if got := adapter.NormalizeProviderName("deepseek"); got != "DeepSeek" {
+		t.Fatalf("NormalizeProviderName(deepseek) = %q, want DeepSeek", got)
+	}
+	if got := adapter.NormalizeProviderName("magpie"); got != "Magpie" {
+		t.Fatalf("NormalizeProviderName(magpie) = %q, want Magpie", got)
+	}
+	if got := adapter.NormalizeProviderName("custom-labs"); got != "Custom Labs" {
+		t.Fatalf("NormalizeProviderName(custom-labs) = %q, want Custom Labs", got)
+	}
 
-	t.Run("StartForkedSession_empty_fork_source_token", func(t *testing.T) {
-		_, err := forkStarter.StartForkedSession(ctx, adapter.SessionConfig{
-			SessionID:       "sess-empty-fork",
-			ForkSourceToken: "   ",
-			WorktreePath:    t.TempDir(),
-		})
-		assertInvalidParams(t, err)
-	})
-}
-
-func TestHandshakeForkRejectsInvalidThreadIDAndUnsupportedMethod(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	exe := testExecutable(t)
-	drv := codex.NewDriver(exe)
-	forkStarter := drv.(adapter.SessionForkStarter)
-
-	cases := []struct {
-		name        string
-		extraEnv    map[string]string
-		wantCode    int
-		wantErrCode protocol.ErrorCode
+	for _, tc := range []struct {
+		id, name, want string
 	}{
-		{
-			name: "empty_thread_id",
-			extraEnv: map[string]string{
-				"MOCK_FORK_RETURN_MODE": "empty",
-			},
-			wantCode:    protocol.CodeInternalError,
-			wantErrCode: protocol.ErrInternal,
-		},
-		{
-			name: "identical_parent_thread_id",
-			extraEnv: map[string]string{
-				"MOCK_FORK_RETURN_MODE": "same",
-			},
-			wantCode:    protocol.CodeInternalError,
-			wantErrCode: protocol.ErrInternal,
-		},
-		{
-			name: "method_not_found_32601",
-			extraEnv: map[string]string{
-				"MOCK_FORK_ERROR_CODE": "-32601",
-				"MOCK_FORK_ERROR_MSG":  "Method not found: thread/fork",
-			},
-			wantCode:    protocol.CodeCapabilityUnsupported,
-			wantErrCode: protocol.ErrCapabilityUnsupported,
-		},
+		{"anthropic/claude-sonnet-4-5", "Claude Sonnet 4.5", "Anthropic"},
+		{"claude-opus-5-5", "Claude Opus 5.5", "Anthropic"},
+		{"gemini-4-neon", "Gemini 4 Neon", "Google"},
+		{"gemini-pro-orchestrator-v1", "Orchestrator", "Google"},
+		{"gpt-5.4-codex", "GPT-5.4 Codex", "OpenAI"},
+		{"o4-mini", "o4-mini", "OpenAI"},
+		{"grok-4", "Grok 4", "xAI"},
+		{"deepseek-r1", "DeepSeek R1", "DeepSeek"},
+		{"glm-4.5", "GLM 4.5", "Zhipu"},
+	} {
+		if got := adapter.InferProviderFromModelID(tc.id, tc.name); got != tc.want {
+			t.Fatalf("InferProviderFromModelID(%q, %q) = %q, want %q", tc.id, tc.name, got, tc.want)
+		}
 	}
 
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			workDir := t.TempDir()
-			markerFile := filepath.Join(workDir, "mock-exited.marker")
-
-			env := map[string]string{
-				"MOCK_CODEX_SCENARIO":   "verify_handshake",
-				"MOCK_EXPECT_FORK_TOK":  "thr_parent_bad",
-				"MOCK_EXPECT_CWD":       workDir,
-				"MOCK_EXPECT_REVIEWER":  "user",
-				"MOCK_EXIT_MARKER_FILE": markerFile,
-			}
-			for k, v := range tc.extraEnv {
-				env[k] = v
-			}
-
-			sess, err := forkStarter.StartForkedSession(ctx, adapter.SessionConfig{
-				SessionID:       "sess-bad-fork-" + tc.name,
-				ForkSourceToken: "thr_parent_bad",
-				WorktreePath:    workDir,
-				ExtraEnv:        env,
-			})
-			if err == nil {
-				_ = sess.Close()
-				t.Fatalf("expected error for %s, got nil", tc.name)
-			}
-			if sess != nil {
-				t.Fatalf("expected nil session on failed fork handshake, got %v", sess)
-			}
-
-			var rpcErr *protocol.RPCError
-			if !errors.As(err, &rpcErr) {
-				t.Fatalf("expected *protocol.RPCError, got %T: %v", err, err)
-			}
-			if rpcErr.Code != tc.wantCode || rpcErr.ErrorCode != tc.wantErrCode {
-				t.Fatalf("expected code=%d error_code=%q, got code=%d error_code=%q msg=%q",
-					tc.wantCode, tc.wantErrCode, rpcErr.Code, rpcErr.ErrorCode, rpcErr.Message)
-			}
-
-			// Verify StartSession deterministically tore down the subprocess before returning.
-			data, statErr := os.ReadFile(markerFile)
-			if statErr != nil || strings.TrimSpace(string(data)) != "closed" {
-				t.Fatalf("expected subprocess exit marker %q after failed fork handshake (err=%v, data=%q)",
-					markerFile, statErr, string(data))
-			}
-		})
+	for _, tc := range []struct {
+		in, want string
+	}{
+		{"x-high", "xhigh"},
+		{"Extra High", "xhigh"},
+		{"extra", "xhigh"},
+		{"ULTRA", "ultra"},
+		{"minimal", "minimal"},
+		{"none", "none"},
+		{"off", "off"},
+		{"Preview", ""},
+	} {
+		if got := adapter.NormalizeEffortLevel(tc.in); got != tc.want {
+			t.Fatalf("NormalizeEffortLevel(%q) = %q, want %q", tc.in, got, tc.want)
+		}
 	}
 }
 
-func TestLiveForkSessionBusyRejectionIdleSuccessAndValidation(t *testing.T) {
+func TestCodexModelDiscovererPaginationHiddenDefaultHoistingAndUltra(t *testing.T) {
+	codexHome := t.TempDir()
+	authPath := filepath.Join(codexHome, "auth.json")
+	if err := os.WriteFile(authPath, []byte(`{"auth":"v1"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CODEX_HOME", codexHome)
+	t.Setenv("OPENAI_API_KEY", "sk-test-codex-1")
+	t.Setenv("MOCK_CODEX_MODELS_MODE", "paginated")
+
+	drv := codex.NewDriver(testExecutable(t))
+	disc, ok := drv.(adapter.ModelDiscoverer)
+	if !ok {
+		t.Fatal("codex Driver does not implement adapter.ModelDiscoverer")
+	}
+	if disc.DiscoveryTimeout() != 20*time.Second {
+		t.Fatalf("DiscoveryTimeout() = %v, want 20s", disc.DiscoveryTimeout())
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	exe := testExecutable(t)
-	drv := codex.NewDriver(exe)
+	fp1, err := disc.ContextFingerprint(ctx)
+	if err != nil || fp1 == "" {
+		t.Fatalf("ContextFingerprint failed: fp=%q err=%v", fp1, err)
+	}
 
-	t.Run("busy_during_active_turn_then_idle", func(t *testing.T) {
+	res, err := disc.DiscoverModels(ctx)
+	if err != nil {
+		t.Fatalf("DiscoverModels failed: %v", err)
+	}
+	if res.ContextHash != fp1 {
+		t.Fatalf("ContextHash mismatch: got %q, want %q", res.ContextHash, fp1)
+	}
+	if res.FetchedAt.IsZero() {
+		t.Fatal("expected non-zero FetchedAt")
+	}
+
+	// Expect 3 visible deduplicated models:
+	// [0] hoisted default "gpt-5.4-codex" (from page 2!) with ultra effort
+	// [1] "gpt-5.3-codex" (from page 1, model field preferred over id)
+	// [2] "o4-mini" (from page 2, fallback to id)
+	// Hidden model "gpt-internal-hidden" must be skipped; duplicate "gpt-5.3-codex" skipped;
+	// repeated nextCursor "page-2" must not cause infinite loop.
+	if len(res.Models) != 3 {
+		t.Fatalf("expected 3 parsed codex models, got %d: %+v", len(res.Models), res.Models)
+	}
+	if res.Models[0].ID != "gpt-5.4-codex" || !res.Models[0].Default || res.Models[0].DisplayName != "GPT-5.4 Codex" || res.Models[0].Provider != "OpenAI" {
+		t.Fatalf("expected default gpt-5.4-codex hoisted to index 0, got %+v", res.Models[0])
+	}
+	wantUltraEfforts := []string{"low", "medium", "high", "xhigh", "max", "ultra"}
+	if !slices.Equal(res.Models[0].Efforts, wantUltraEfforts) {
+		t.Fatalf("expected efforts %v (including ultra), got %v", wantUltraEfforts, res.Models[0].Efforts)
+	}
+	if res.Models[0].ReasoningEffort != "xhigh" {
+		t.Fatalf("expected ReasoningEffort xhigh, got %q", res.Models[0].ReasoningEffort)
+	}
+	if res.Models[1].ID != "gpt-5.3-codex" || res.Models[1].Default || res.Models[1].Provider != "OpenAI" {
+		t.Fatalf("unexpected model[1]: %+v", res.Models[1])
+	}
+	if res.Models[2].ID != "o4-mini" || res.Models[2].DisplayName != "o4-mini" || res.Models[2].Default {
+		t.Fatalf("unexpected model[2]: %+v", res.Models[2])
+	}
+
+	// Mutate CODEX_HOME/auth.json -> ContextFingerprint must change.
+	if err := os.WriteFile(authPath, []byte(`{"auth":"v2"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fp2, err := disc.ContextFingerprint(ctx)
+	if err != nil || fp2 == fp1 {
+		t.Fatalf("expected ContextFingerprint to change after auth.json edit (fp1=%q fp2=%q err=%v)", fp1, fp2, err)
+	}
+}
+
+func TestCodexModelDiscovererErrorClassifications(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("missing_executable", func(t *testing.T) {
+		missingDrv := codex.NewDriver(filepath.Join(t.TempDir(), "missing-codex.exe")).(adapter.ModelDiscoverer)
+		_, err := missingDrv.DiscoverModels(ctx)
+		var catErr *adapter.CatalogError
+		if !errors.As(err, &catErr) || catErr.Code != adapter.CatalogFailMissingExecutable {
+			t.Fatalf("expected CatalogFailMissingExecutable, got %v", err)
+		}
+		if catErr.AllowsStale() {
+			t.Fatal("missing_executable must not allow stale cache")
+		}
+	})
+
+	t.Run("auth_required", func(t *testing.T) {
+		t.Setenv("MOCK_CODEX_MODELS_MODE", "auth_error")
+		drv := codex.NewDriver(testExecutable(t)).(adapter.ModelDiscoverer)
+		_, err := drv.DiscoverModels(ctx)
+		var catErr *adapter.CatalogError
+		if !errors.As(err, &catErr) || catErr.Code != adapter.CatalogFailAuthRequired {
+			t.Fatalf("expected CatalogFailAuthRequired, got %v", err)
+		}
+		if catErr.AllowsStale() {
+			t.Fatal("auth_required must not allow stale cache")
+		}
+	})
+
+	t.Run("timeout", func(t *testing.T) {
+		t.Setenv("MOCK_CODEX_MODELS_MODE", "hang")
+		drv := codex.NewDriver(testExecutable(t)).(adapter.ModelDiscoverer)
+		timeoutCtx, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+		defer cancel()
+		_, err := drv.DiscoverModels(timeoutCtx)
+		var catErr *adapter.CatalogError
+		if !errors.As(err, &catErr) || catErr.Code != adapter.CatalogFailTimeout {
+			t.Fatalf("expected CatalogFailTimeout, got %v", err)
+		}
+		if !catErr.AllowsStale() {
+			t.Fatal("timeout must allow stale cache retention")
+		}
+	})
+}
+
+func TestCodexLiveSessionModelCatalogObserver(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	drv := codex.NewDriver(testExecutable(t))
+	sess, err := drv.StartSession(ctx, adapter.SessionConfig{
+		SessionID:    "sess-models-obs",
+		WorktreePath: t.TempDir(),
+		ExtraEnv: map[string]string{
+			"MOCK_CODEX_SCENARIO":    "verify_handshake",
+			"MOCK_CODEX_MODELS_MODE": "paginated",
+		},
+	})
+	if err != nil {
+		t.Fatalf("StartSession failed: %v", err)
+	}
+	defer func() { _ = sess.Close() }()
+
+	obs, ok := sess.(adapter.ModelCatalogObserver)
+	if !ok {
+		t.Fatal("codex Session does not implement adapter.ModelCatalogObserver")
+	}
+	models := obs.DiscoveredModels()
+	if len(models) != 3 || models[0].ID != "gpt-5.4-codex" || !models[0].Default {
+		t.Fatalf("expected live session DiscoveredModels() to contain 3 paginated models with gpt-5.4-codex default, got %+v", models)
+	}
+
+	// Mutating returned slice must not mutate session internal state.
+	models[0].ID = "tampered"
+	if got := obs.DiscoveredModels(); got[0].ID != "gpt-5.4-codex" {
+		t.Fatalf("DiscoveredModels did not return defensive clone: got %q", got[0].ID)
+	}
+
+	// Verify SetOnModelsChanged registers cleanly without panicking.
+	obs.SetOnModelsChanged(func([]protocol.ModelInfo) {})
+}
+
+func TestCodexCommandDiscovererAndCommandCatalogObserver(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	t.Run("structured_skills_list_and_builtin_merge", func(t *testing.T) {
 		workDir := t.TempDir()
-		forkDir := t.TempDir()
-		sink := newRecordingSink()
+		t.Setenv("MOCK_CODEX_SKILLS_MODE", "structured")
+		t.Setenv("MOCK_EXPECT_SKILLS_CWD", workDir)
 
+		drv := codex.NewDriver(testExecutable(t))
+		disc, ok := drv.(adapter.CommandDiscoverer)
+		if !ok {
+			t.Fatal("codex Driver does not implement adapter.CommandDiscoverer")
+		}
+
+		cmds, err := disc.DiscoverCommands(ctx, workDir)
+		if err != nil {
+			t.Fatalf("DiscoverCommands failed: %v", err)
+		}
+
+		byName := make(map[string]protocol.SlashCommand, len(cmds))
+		for _, c := range cmds {
+			byName[c.Name] = c
+		}
+
+		// Standard built-ins must be present with Source == "builtin".
+		for _, builtin := range []string{"plan", "review", "compact", "diff", "new"} {
+			got, ok := byName[builtin]
+			if !ok || got.Source != "builtin" || got.Description == "" {
+				t.Fatalf("expected builtin command %q, got %+v", builtin, got)
+			}
+		}
+
+		// Skills from data[].skills[] must be normalized, collapsed, capped <= 160 runes, and enabled-filtered.
+		dep, ok := byName["deploy-release"]
+		if !ok || dep.Source != "skill" || dep.Description != "Run release verification and tag artifacts" {
+			t.Fatalf("unexpected skill deploy-release: %+v", dep)
+		}
+		longSkill, ok := byName["long-doc"]
+		if !ok || longSkill.Source != "skill" || len([]rune(longSkill.Description)) > 160 || !strings.HasSuffix(longSkill.Description, "…") {
+			t.Fatalf("expected long-doc description capped to <=160 runes with ellipsis, got %+v (runes=%d)", longSkill, len([]rune(longSkill.Description)))
+		}
+		if _, exists := byName["disabled-skill"]; exists {
+			t.Fatal("disabled skill must not be returned")
+		}
+	})
+
+	t.Run("flat_skills_list_shape", func(t *testing.T) {
+		t.Setenv("MOCK_CODEX_SKILLS_MODE", "flat")
+		drv := codex.NewDriver(testExecutable(t)).(adapter.CommandDiscoverer)
+		cmds, err := drv.DiscoverCommands(ctx, t.TempDir())
+		if err != nil {
+			t.Fatalf("DiscoverCommands(flat) failed: %v", err)
+		}
+		found := false
+		for _, c := range cmds {
+			if c.Name == "flat-skill" && c.Source == "skill" && c.Description == "Flat format skill" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("expected flat-skill from flat response shape, got %+v", cmds)
+		}
+	})
+
+	t.Run("transient_error_and_empty_fall_back_to_workspace_and_user_skills", func(t *testing.T) {
+		for _, mode := range []string{"error", "empty"} {
+			t.Run(mode, func(t *testing.T) {
+				workDir := t.TempDir()
+				codexHome := t.TempDir()
+				t.Setenv("CODEX_HOME", codexHome)
+				t.Setenv("MOCK_CODEX_SKILLS_MODE", mode)
+
+				wsSkillDir := filepath.Join(workDir, ".agents", "skills", "ws-lint")
+				if err := os.MkdirAll(wsSkillDir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(wsSkillDir, "SKILL.md"), []byte("---\nname: ws-lint\ndescription: Workspace lint helper\n---\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+
+				userSkillDir := filepath.Join(codexHome, "skills", "user-codex-skill")
+				if err := os.MkdirAll(userSkillDir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(userSkillDir, "SKILL.md"), []byte("---\nname: user-codex-skill\ndescription: User CODEX_HOME skill\n---\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+
+				drv := codex.NewDriver(testExecutable(t)).(adapter.CommandDiscoverer)
+				cmds, err := drv.DiscoverCommands(ctx, workDir)
+				if err != nil {
+					t.Fatalf("DiscoverCommands(%s) should fall back without error, got: %v", mode, err)
+				}
+				byName := make(map[string]protocol.SlashCommand, len(cmds))
+				for _, c := range cmds {
+					byName[c.Name] = c
+				}
+				if byName["plan"].Source != "builtin" {
+					t.Fatalf("expected builtin plan in fallback, got %+v", byName["plan"])
+				}
+				if byName["ws-lint"].Source != "skill" || byName["ws-lint"].Description != "Workspace lint helper" {
+					t.Fatalf("expected workspace ws-lint skill in fallback, got %+v", byName["ws-lint"])
+				}
+				if byName["user-codex-skill"].Source != "skill" || byName["user-codex-skill"].Description != "User CODEX_HOME skill" {
+					t.Fatalf("expected user CODEX_HOME skill in fallback, got %+v", byName["user-codex-skill"])
+				}
+			})
+		}
+	})
+
+	t.Run("missing_binary_returns_error", func(t *testing.T) {
+		missingDrv := codex.NewDriver(filepath.Join(t.TempDir(), "missing-codex.exe")).(adapter.CommandDiscoverer)
+		if _, err := missingDrv.DiscoverCommands(ctx, t.TempDir()); err == nil {
+			t.Fatal("expected error when codex binary is missing")
+		}
+	})
+
+	t.Run("live_session_command_catalog_observer", func(t *testing.T) {
+		workDir := t.TempDir()
+		drv := codex.NewDriver(testExecutable(t))
 		sess, err := drv.StartSession(ctx, adapter.SessionConfig{
-			SessionID:    "sess-live-fork",
+			SessionID:    "sess-cmds-obs",
 			WorktreePath: workDir,
 			ExtraEnv: map[string]string{
-				"MOCK_CODEX_SCENARIO":   "live_fork_busy_then_idle",
-				"MOCK_RETURN_THREAD_ID": "thr_live_parent_1",
+				"MOCK_CODEX_SCENARIO":    "verify_handshake",
+				"MOCK_CODEX_SKILLS_MODE": "structured",
+				"MOCK_EXPECT_SKILLS_CWD": workDir,
 			},
-			Sink: sink,
 		})
 		if err != nil {
-			t.Fatalf("StartSession: %v", err)
+			t.Fatalf("StartSession failed: %v", err)
 		}
 		defer func() { _ = sess.Close() }()
 
-		rtp := sess.(adapter.ResumeTokenProvider)
-		forker := sess.(adapter.SessionForker)
-
-		if err := sess.StartTurn(ctx, adapter.TurnRequest{
-			TurnID: "sk-turn-live-busy",
-			Prompt: "Hold turn open while attempting fork",
-		}); err != nil {
-			t.Fatalf("StartTurn: %v", err)
+		obs, ok := sess.(adapter.CommandCatalogObserver)
+		if !ok {
+			t.Fatal("codex Session does not implement adapter.CommandCatalogObserver")
 		}
-
-		// Live ForkSession MUST be rejected while a turn is active.
-		_, err = forker.ForkSession(ctx, forkDir)
-		if err == nil {
-			t.Fatal("expected ErrSessionBusy while turn is active, got nil")
-		}
-		var rpcErr *protocol.RPCError
-		if !errors.As(err, &rpcErr) {
-			t.Fatalf("expected *protocol.RPCError, got %T: %v", err, err)
-		}
-		if rpcErr.Code != protocol.CodeConflict || rpcErr.ErrorCode != protocol.ErrSessionBusy {
-			t.Fatalf("expected CodeConflict/ErrSessionBusy, got code=%d error_code=%q msg=%q",
-				rpcErr.Code, rpcErr.ErrorCode, rpcErr.Message)
-		}
-		if gotSessID, _ := rpcErr.Args["session_id"].(string); gotSessID != "sess-live-fork" {
-			t.Fatalf("expected session_id=sess-live-fork in error args, got %+v", rpcErr.Args)
-		}
-
-		// Complete the active turn via SteerTurn trigger.
-		if err := sess.SteerTurn(ctx, adapter.SteerRequest{
-			TurnID:      "sk-turn-live-busy",
-			Instruction: "finish turn now",
-		}); err != nil {
-			t.Fatalf("SteerTurn: %v", err)
-		}
-
-		sink.waitFor(t, 5*time.Second, func(evs []recordedEvent) bool {
-			for _, ev := range evs {
-				if ev.Type == protocol.EventTurnCompleted && ev.TurnID == "sk-turn-live-busy" {
-					return true
-				}
+		cmds := obs.DiscoveredCommands()
+		hasPlan := false
+		hasDeploy := false
+		for _, c := range cmds {
+			if c.Name == "plan" && c.Source == "builtin" {
+				hasPlan = true
 			}
-			return false
-		})
-
-		// Now idle: ForkSession MUST succeed and MUST NOT mutate parent ResumeToken().
-		forkedID, err := forker.ForkSession(ctx, forkDir)
-		if err != nil {
-			t.Fatalf("ForkSession when idle failed: %v", err)
+			if c.Name == "deploy-release" && c.Source == "skill" {
+				hasDeploy = true
+			}
 		}
-		if forkedID != "thr_forked_from_thr_live_parent_1" {
-			t.Fatalf("unexpected forked thread ID %q", forkedID)
-		}
-		if parentToken := rtp.ResumeToken(); parentToken != "thr_live_parent_1" {
-			t.Fatalf("live ForkSession mutated parent ResumeToken: got %q, want thr_live_parent_1", parentToken)
+		if !hasPlan || !hasDeploy {
+			t.Fatalf("expected live session DiscoveredCommands to include plan + deploy-release, got %+v", cmds)
 		}
 
-		// Calling ForkSession after Close() must fail cleanly.
-		if err := sess.Close(); err != nil {
-			t.Fatalf("Close: %v", err)
+		// Defensive clone check.
+		cmds[0].Name = "tampered"
+		if got := obs.DiscoveredCommands(); got[0].Name == "tampered" {
+			t.Fatal("DiscoveredCommands did not return defensive clone")
 		}
-		if _, err := forker.ForkSession(ctx, forkDir); err == nil {
-			t.Fatal("expected error calling ForkSession after Close()")
-		}
+		obs.SetOnCommandsChanged(func([]protocol.SlashCommand) {})
 	})
+}
 
-	t.Run("invalid_or_unsupported_live_fork_responses", func(t *testing.T) {
-		cases := []struct {
-			name        string
-			mode        string
-			wantCode    int
-			wantErrCode protocol.ErrorCode
-		}{
-			{"empty", "empty", protocol.CodeInternalError, protocol.ErrInternal},
-			{"same", "same", protocol.CodeInternalError, protocol.ErrInternal},
-			{"method_not_found", "method_not_found", protocol.CodeCapabilityUnsupported, protocol.ErrCapabilityUnsupported},
+func TestCodexRelativeAttachmentPathsResolvedAgainstWorktree(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	workDir := t.TempDir()
+	sink := newRecordingSink()
+	drv := codex.NewDriver(testExecutable(t))
+	sess, err := drv.StartSession(ctx, adapter.SessionConfig{
+		SessionID:    "sess-rel-att",
+		WorktreePath: workDir,
+		ExtraEnv: map[string]string{
+			"MOCK_CODEX_SCENARIO": "verify_relative_attachments",
+			"MOCK_EXPECT_CWD":     workDir,
+		},
+		Sink: sink,
+	})
+	if err != nil {
+		t.Fatalf("StartSession failed: %v", err)
+	}
+	defer func() { _ = sess.Close() }()
+
+	if err := sess.StartTurn(ctx, adapter.TurnRequest{
+		TurnID: "turn-rel-1",
+		Prompt: "Inspect relative attachments",
+		Attachments: []protocol.ContextAttachment{
+			{Kind: "file", Path: filepath.Join("assets", "screen.png")},
+			{Kind: "file", Path: filepath.Join("internal", "app.go")},
+		},
+	}); err != nil {
+		t.Fatalf("StartTurn failed: %v", err)
+	}
+
+	sink.waitFor(t, 5*time.Second, func(evs []recordedEvent) bool {
+		for _, ev := range evs {
+			if ev.Type == protocol.EventTurnCompleted {
+				return true
+			}
 		}
-
-		for _, tc := range cases {
-			t.Run(tc.name, func(t *testing.T) {
-				sess, err := drv.StartSession(ctx, adapter.SessionConfig{
-					SessionID:    "sess-live-bad-" + tc.name,
-					WorktreePath: t.TempDir(),
-					ExtraEnv: map[string]string{
-						"MOCK_CODEX_SCENARIO":   "verify_handshake",
-						"MOCK_RETURN_THREAD_ID": "thr_parent_live_" + tc.name,
-						"MOCK_LIVE_FORK_MODE":   tc.mode,
-					},
-				})
-				if err != nil {
-					t.Fatalf("StartSession: %v", err)
-				}
-				defer func() { _ = sess.Close() }()
-
-				_, err = sess.(adapter.SessionForker).ForkSession(ctx, t.TempDir())
-				if err == nil {
-					t.Fatalf("expected error for live fork mode %q", tc.mode)
-				}
-				var rpcErr *protocol.RPCError
-				if !errors.As(err, &rpcErr) {
-					t.Fatalf("expected *protocol.RPCError, got %T: %v", err, err)
-				}
-				if rpcErr.Code != tc.wantCode || rpcErr.ErrorCode != tc.wantErrCode {
-					t.Fatalf("expected code=%d error_code=%q, got code=%d error_code=%q msg=%q",
-						tc.wantCode, tc.wantErrCode, rpcErr.Code, rpcErr.ErrorCode, rpcErr.Message)
-				}
-				if got := sess.(adapter.ResumeTokenProvider).ResumeToken(); got != "thr_parent_live_"+tc.name {
-					t.Fatalf("parent ResumeToken mutated on failed live fork: got %q", got)
-				}
-			})
-		}
+		return false
 	})
 }
 
@@ -1406,123 +1441,267 @@ func runMockCodexAppServer(args []string) int {
 		return 2
 	}
 
-	// Step 3: Require `thread/start`, `thread/resume`, or `thread/fork`
+	handleModelList := func(f mockInFrame) bool {
+		mode := os.Getenv("MOCK_CODEX_MODELS_MODE")
+		switch mode {
+		case "hang":
+			time.Sleep(5 * time.Second)
+			return false
+		case "auth_error":
+			sendRaw(map[string]any{
+				"id": f.ID,
+				"error": map[string]any{
+					"code":    -32000,
+					"message": "Authentication required: please log in to Codex",
+				},
+			})
+			return true
+		case "paginated":
+			var mp struct {
+				Limit         int    `json:"limit"`
+				Cursor        string `json:"cursor"`
+				IncludeHidden bool   `json:"includeHidden"`
+			}
+			_ = json.Unmarshal(f.Params, &mp)
+			if mp.Cursor == "" {
+				sendRaw(map[string]any{
+					"id": f.ID,
+					"result": map[string]any{
+						"data": []map[string]any{
+							{
+								"id":          "internal-hidden-id",
+								"model":       "gpt-internal-hidden",
+								"displayName": "Hidden Internal",
+								"hidden":      true,
+								"isDefault":   true,
+							},
+							{
+								"id":                     "legacy-53-id",
+								"model":                  "gpt-5.3-codex",
+								"displayName":            "GPT-5.3 Codex",
+								"defaultReasoningEffort": "high",
+								"supportedReasoningEfforts": []map[string]any{
+									{"reasoningEffort": "low"},
+									{"reasoningEffort": "medium"},
+									{"reasoningEffort": "high"},
+								},
+							},
+						},
+						"nextCursor": "page-2",
+					},
+				})
+				return true
+			}
+			if mp.Cursor == "page-2" {
+				sendRaw(map[string]any{
+					"id": f.ID,
+					"result": map[string]any{
+						"data": []map[string]any{
+							{
+								"id":          "dup-53",
+								"model":       "gpt-5.3-codex",
+								"displayName": "Duplicate 5.3",
+							},
+							{
+								"id":                     "codex-54-id",
+								"model":                  "gpt-5.4-codex",
+								"displayName":            "GPT-5.4 Codex",
+								"isDefault":              true,
+								"defaultReasoningEffort": "xhigh",
+								"supportedReasoningEfforts": []map[string]any{
+									{"reasoningEffort": "low"},
+									{"reasoningEffort": "medium"},
+									{"reasoningEffort": "high"},
+									{"reasoningEffort": "xhigh"},
+									{"reasoningEffort": "max"},
+									{"reasoningEffort": "ultra"},
+								},
+							},
+							{
+								"id": "o4-mini",
+							},
+						},
+						// Repeat cursor "page-2" to verify seenCursors loop guard!
+						"nextCursor": "page-2",
+					},
+				})
+				return true
+			}
+			sendRaw(map[string]any{
+				"id":     f.ID,
+				"result": map[string]any{"data": []any{}},
+			})
+			return true
+		default:
+			sendRaw(map[string]any{
+				"id": f.ID,
+				"error": map[string]any{
+					"code":    -32601,
+					"message": "Method not found: model/list",
+				},
+			})
+			return true
+		}
+	}
+
+	handleSkillsList := func(f mockInFrame) bool {
+		if wantCwd := os.Getenv("MOCK_EXPECT_SKILLS_CWD"); wantCwd != "" {
+			var sp struct {
+				Cwds []string `json:"cwds"`
+			}
+			_ = json.Unmarshal(f.Params, &sp)
+			if len(sp.Cwds) != 1 || sp.Cwds[0] != wantCwd {
+				_, _ = fmt.Fprintf(os.Stderr, "skills/list cwds mismatch: got %v, want [%q]\n", sp.Cwds, wantCwd)
+				sendRaw(map[string]any{
+					"id": f.ID,
+					"error": map[string]any{
+						"code":    -32602,
+						"message": "unexpected cwds",
+					},
+				})
+				return true
+			}
+		}
+
+		mode := os.Getenv("MOCK_CODEX_SKILLS_MODE")
+		switch mode {
+		case "structured":
+			enabledTrue := true
+			enabledFalse := false
+			sendRaw(map[string]any{
+				"id": f.ID,
+				"result": map[string]any{
+					"data": []map[string]any{
+						{
+							"cwd": os.Getenv("MOCK_EXPECT_SKILLS_CWD"),
+							"skills": []map[string]any{
+								{
+									"name":        "/deploy-release",
+									"description": "Run release\n  verification   and tag artifacts",
+									"path":        "/repo/.agents/skills/deploy-release/SKILL.md",
+									"enabled":     enabledTrue,
+								},
+								{
+									"name":        "long-doc",
+									"description": strings.Repeat("documentation ", 25),
+									"path":        "/repo/.agents/skills/long-doc/SKILL.md",
+								},
+								{
+									"name":        "disabled-skill",
+									"description": "Should be skipped",
+									"enabled":     enabledFalse,
+								},
+							},
+						},
+					},
+				},
+			})
+			return true
+		case "flat":
+			sendRaw(map[string]any{
+				"id": f.ID,
+				"result": map[string]any{
+					"skills": []map[string]any{
+						{
+							"name":        "flat-skill",
+							"description": "Flat format skill",
+						},
+					},
+				},
+			})
+			return true
+		case "empty":
+			sendRaw(map[string]any{
+				"id":     f.ID,
+				"result": map[string]any{"data": []map[string]any{{"skills": []any{}}}},
+			})
+			return true
+		case "error":
+			sendRaw(map[string]any{
+				"id": f.ID,
+				"error": map[string]any{
+					"code":    -32001,
+					"message": "temporary skills backend failure",
+				},
+			})
+			return true
+		case "hang":
+			time.Sleep(5 * time.Second)
+			return false
+		default:
+			sendRaw(map[string]any{
+				"id": f.ID,
+				"error": map[string]any{
+					"code":    -32601,
+					"message": "Method not found: skills/list",
+				},
+			})
+			return true
+		}
+	}
+
+	readFrameHandlingModels := func() (mockInFrame, bool) {
+		for {
+			f, ok := readFrame()
+			if !ok {
+				return mockInFrame{}, false
+			}
+			if f.Method == "model/list" {
+				if !handleModelList(f) {
+					return mockInFrame{}, false
+				}
+				continue
+			}
+			if f.Method == "skills/list" {
+				if !handleSkillsList(f) {
+					return mockInFrame{}, false
+				}
+				continue
+			}
+			return f, true
+		}
+	}
+
+	// Step 3: Handle standalone `model/list` / `skills/list` OR `thread/start` / `thread/resume`
 	threadFrame, ok := readFrame()
 	if !ok {
 		return 0
 	}
+	if threadFrame.Method == "model/list" || threadFrame.Method == "skills/list" {
+		if threadFrame.Method == "model/list" {
+			if !handleModelList(threadFrame) {
+				return 0
+			}
+		} else {
+			if !handleSkillsList(threadFrame) {
+				return 0
+			}
+		}
+		for {
+			f, ok := readFrame()
+			if !ok {
+				return 0
+			}
+			switch f.Method {
+			case "model/list":
+				if !handleModelList(f) {
+					return 0
+				}
+			case "skills/list":
+				if !handleSkillsList(f) {
+					return 0
+				}
+			}
+		}
+	}
+
 	activeThreadID := os.Getenv("MOCK_RETURN_THREAD_ID")
 	if activeThreadID == "" {
 		activeThreadID = "thr_default_01"
 	}
 
-	writeExitMarker := func() {
-		if marker := os.Getenv("MOCK_EXIT_MARKER_FILE"); marker != "" {
-			_ = os.WriteFile(marker, []byte("closed\n"), 0o600)
-		}
-	}
-
-	expectFork := os.Getenv("MOCK_EXPECT_FORK_TOK")
 	expectResume := os.Getenv("MOCK_EXPECT_RESUME_TOK")
-	switch {
-	case expectFork != "":
-		if threadFrame.Method != "thread/fork" {
-			_, _ = fmt.Fprintf(os.Stderr, "expected thread/fork, got %q\n", threadFrame.Method)
-			return 2
-		}
-		var fp struct {
-			ThreadID          string `json:"threadId"`
-			Cwd               string `json:"cwd"`
-			Model             string `json:"model"`
-			ApprovalPolicy    string `json:"approvalPolicy"`
-			Sandbox           string `json:"sandbox"`
-			ApprovalsReviewer string `json:"approvalsReviewer"`
-		}
-		_ = json.Unmarshal(threadFrame.Params, &fp)
-		if fp.ThreadID != expectFork {
-			_, _ = fmt.Fprintf(os.Stderr, "expected fork threadId %q, got %q\n", expectFork, fp.ThreadID)
-			return 2
-		}
-		if wantCwd := os.Getenv("MOCK_EXPECT_CWD"); wantCwd != "" && fp.Cwd != wantCwd {
-			_, _ = fmt.Fprintf(os.Stderr, "fork cwd mismatch: got %q, want %q\n", fp.Cwd, wantCwd)
-			return 2
-		}
-		if wantModel := os.Getenv("MOCK_EXPECT_MODEL"); wantModel != "" && fp.Model != wantModel {
-			_, _ = fmt.Fprintf(os.Stderr, "fork model mismatch: got %q, want %q\n", fp.Model, wantModel)
-			return 2
-		}
-		if wantP := os.Getenv("MOCK_EXPECT_POLICY"); wantP != "" && fp.ApprovalPolicy != wantP {
-			_, _ = fmt.Fprintf(os.Stderr, "fork approvalPolicy mismatch: got %q, want %q\n", fp.ApprovalPolicy, wantP)
-			return 2
-		}
-		if wantS := os.Getenv("MOCK_EXPECT_SANDBOX"); wantS != "" && fp.Sandbox != wantS {
-			_, _ = fmt.Fprintf(os.Stderr, "fork sandbox mismatch: got %q, want %q\n", fp.Sandbox, wantS)
-			return 2
-		}
-		if wantR := os.Getenv("MOCK_EXPECT_REVIEWER"); wantR != "" && fp.ApprovalsReviewer != wantR {
-			_, _ = fmt.Fprintf(os.Stderr, "fork approvalsReviewer mismatch: got %q, want %q\n", fp.ApprovalsReviewer, wantR)
-			return 2
-		}
-
-		if errCodeStr := os.Getenv("MOCK_FORK_ERROR_CODE"); errCodeStr != "" {
-			code, err := strconv.Atoi(errCodeStr)
-			if err != nil {
-				_, _ = fmt.Fprintf(os.Stderr, "invalid MOCK_FORK_ERROR_CODE %q: %v\n", errCodeStr, err)
-				return 2
-			}
-			msg := os.Getenv("MOCK_FORK_ERROR_MSG")
-			if msg == "" {
-				msg = "thread/fork failed"
-			}
-			sendRaw(map[string]any{
-				"id": threadFrame.ID,
-				"error": map[string]any{
-					"code":    code,
-					"message": msg,
-				},
-			})
-			for {
-				if _, ok := readFrame(); !ok {
-					writeExitMarker()
-					return 0
-				}
-			}
-		}
-
-		switch os.Getenv("MOCK_FORK_RETURN_MODE") {
-		case "empty":
-			sendRaw(map[string]any{
-				"id": threadFrame.ID,
-				"result": map[string]any{
-					"thread": map[string]any{"id": ""},
-				},
-			})
-			for {
-				if _, ok := readFrame(); !ok {
-					writeExitMarker()
-					return 0
-				}
-			}
-		case "same":
-			sendRaw(map[string]any{
-				"id": threadFrame.ID,
-				"result": map[string]any{
-					"thread": map[string]any{"id": fp.ThreadID},
-				},
-			})
-			for {
-				if _, ok := readFrame(); !ok {
-					writeExitMarker()
-					return 0
-				}
-			}
-		default:
-			if os.Getenv("MOCK_RETURN_THREAD_ID") == "" {
-				activeThreadID = "thr_forked_from_" + fp.ThreadID
-			}
-		}
-
-	case expectResume != "":
+	if expectResume != "" {
 		if threadFrame.Method != "thread/resume" {
 			_, _ = fmt.Fprintf(os.Stderr, "expected thread/resume, got %q\n", threadFrame.Method)
 			return 2
@@ -1537,8 +1716,7 @@ func runMockCodexAppServer(args []string) int {
 			return 2
 		}
 		activeThreadID = rp.ThreadID
-
-	default:
+	} else {
 		if threadFrame.Method != "thread/start" {
 			_, _ = fmt.Fprintf(os.Stderr, "expected thread/start, got %q\n", threadFrame.Method)
 			return 2
@@ -1582,69 +1760,29 @@ func runMockCodexAppServer(args []string) int {
 	switch scenario {
 	case "verify_handshake":
 		for {
-			f, ok := readFrame()
-			if !ok {
+			if _, ok := readFrameHandlingModels(); !ok {
 				return 0
-			}
-			if f.Method == "thread/fork" {
-				var fp struct {
-					ThreadID string `json:"threadId"`
-					Cwd      string `json:"cwd"`
-				}
-				_ = json.Unmarshal(f.Params, &fp)
-				switch os.Getenv("MOCK_LIVE_FORK_MODE") {
-				case "empty":
-					sendRaw(map[string]any{
-						"id":     f.ID,
-						"result": map[string]any{"thread": map[string]any{"id": ""}},
-					})
-				case "same":
-					sendRaw(map[string]any{
-						"id":     f.ID,
-						"result": map[string]any{"thread": map[string]any{"id": fp.ThreadID}},
-					})
-				case "method_not_found":
-					sendRaw(map[string]any{
-						"id": f.ID,
-						"error": map[string]any{
-							"code":    -32601,
-							"message": "Method not found: thread/fork",
-						},
-					})
-				default:
-					sendRaw(map[string]any{
-						"id": f.ID,
-						"result": map[string]any{
-							"thread": map[string]any{
-								"id": "thr_forked_from_" + fp.ThreadID,
-							},
-						},
-					})
-				}
 			}
 		}
 
-	case "fork_simple_turn":
-		return runScenarioForkSimpleTurn(readFrame, sendRaw, activeThreadID)
-
-	case "live_fork_busy_then_idle":
-		return runScenarioLiveForkBusyThenIdle(readFrame, sendRaw, activeThreadID)
-
 	case "full_turn_stream":
-		return runScenarioFullTurnStream(readFrame, sendRaw, activeThreadID)
+		return runScenarioFullTurnStream(readFrameHandlingModels, sendRaw, activeThreadID)
 
 	case "steer_and_cancel":
-		return runScenarioSteerAndCancel(readFrame, sendRaw, activeThreadID)
+		return runScenarioSteerAndCancel(readFrameHandlingModels, sendRaw, activeThreadID)
 
 	case "large_frame_then_crash":
-		return runScenarioLargeFrameThenCrash(readFrame, sendRaw, activeThreadID)
+		return runScenarioLargeFrameThenCrash(readFrameHandlingModels, sendRaw, activeThreadID)
 
 	case "permissions_elicitation_and_errors":
-		return runScenarioPermissionsElicitationAndErrors(readFrame, sendRaw, activeThreadID)
+		return runScenarioPermissionsElicitationAndErrors(readFrameHandlingModels, sendRaw, activeThreadID)
+
+	case "verify_relative_attachments":
+		return runScenarioVerifyRelativeAttachments(readFrameHandlingModels, sendRaw, activeThreadID, os.Getenv("MOCK_EXPECT_CWD"))
 
 	case "ignore_stdin_eof":
 		for {
-			if _, ok := readFrame(); !ok {
+			if _, ok := readFrameHandlingModels(); !ok {
 				// Deliberately ignore stdin EOF so Close() exercises Stage 2/3 process termination.
 				time.Sleep(10 * time.Second)
 				return 0
@@ -1653,7 +1791,7 @@ func runMockCodexAppServer(args []string) int {
 
 	default:
 		for {
-			if _, ok := readFrame(); !ok {
+			if _, ok := readFrameHandlingModels(); !ok {
 				return 0
 			}
 		}
@@ -2339,156 +2477,55 @@ func runScenarioPermissionsElicitationAndErrors(
 	}
 }
 
-func runScenarioForkSimpleTurn(
+func runScenarioVerifyRelativeAttachments(
 	readFrame func() (mockInFrame, bool),
 	sendRaw func(map[string]any),
 	threadID string,
+	workDir string,
 ) int {
-	fStart, ok := readFrame()
-	if !ok {
-		return 0
-	}
-	if fStart.Method != "turn/start" {
-		_, _ = fmt.Fprintf(os.Stderr, "expected turn/start on forked thread, got %q\n", fStart.Method)
+	f, ok := readFrame()
+	if !ok || f.Method != "turn/start" {
 		return 2
 	}
 	var ts struct {
-		ThreadID string `json:"threadId"`
+		Input []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+			Path string `json:"path"`
+			Name string `json:"name"`
+		} `json:"input"`
 	}
-	_ = json.Unmarshal(fStart.Params, &ts)
-	if ts.ThreadID != threadID {
-		_, _ = fmt.Fprintf(os.Stderr, "forked turn/start threadId mismatch: got %q, want %q\n", ts.ThreadID, threadID)
+	_ = json.Unmarshal(f.Params, &ts)
+	if len(ts.Input) != 3 {
+		_, _ = fmt.Fprintf(os.Stderr, "expected 3 inputs, got %d: %+v\n", len(ts.Input), ts.Input)
 		return 2
 	}
-
-	turnID := "codex_fork_turn_01"
+	wantImg := filepath.Join(workDir, "assets", "screen.png")
+	wantFile := filepath.Join(workDir, "internal", "app.go")
+	if ts.Input[1].Type != "localImage" || ts.Input[1].Path != wantImg {
+		_, _ = fmt.Fprintf(os.Stderr, "localImage path mismatch: got %+v, want %q\n", ts.Input[1], wantImg)
+		return 2
+	}
+	if ts.Input[2].Type != "mention" || ts.Input[2].Path != wantFile || ts.Input[2].Name != "app.go" {
+		_, _ = fmt.Fprintf(os.Stderr, "mention mismatch: got %+v, want path=%q name=app.go\n", ts.Input[2], wantFile)
+		return 2
+	}
 	sendRaw(map[string]any{
-		"id": fStart.ID,
+		"id": f.ID,
 		"result": map[string]any{
-			"turn": map[string]any{"id": turnID, "status": "inProgress"},
-		},
-	})
-	sendRaw(map[string]any{
-		"method": "turn/started",
-		"params": map[string]any{
-			"threadId": threadID,
-			"turn":     map[string]any{"id": turnID, "status": "inProgress"},
-		},
-	})
-	sendRaw(map[string]any{
-		"method": "item/started",
-		"params": map[string]any{
-			"threadId": threadID,
-			"turnId":   turnID,
-			"item":     map[string]any{"type": "agentMessage", "id": "msg_fork_1", "text": ""},
-		},
-	})
-	sendRaw(map[string]any{
-		"method": "item/agentMessage/delta",
-		"params": map[string]any{
-			"threadId": threadID,
-			"turnId":   turnID,
-			"itemId":   "msg_fork_1",
-			"delta":    "Forked turn reply.",
-		},
-	})
-	sendRaw(map[string]any{
-		"method": "item/completed",
-		"params": map[string]any{
-			"threadId": threadID,
-			"turnId":   turnID,
-			"item":     map[string]any{"type": "agentMessage", "id": "msg_fork_1", "text": "Forked turn reply."},
+			"turn": map[string]any{"id": "turn_rel_ok", "status": "inProgress"},
 		},
 	})
 	sendRaw(map[string]any{
 		"method": "turn/completed",
 		"params": map[string]any{
 			"threadId": threadID,
-			"turn":     map[string]any{"id": turnID, "status": "completed", "durationMs": 42},
+			"turn":     map[string]any{"id": "turn_rel_ok", "status": "completed", "durationMs": 10},
 		},
 	})
-
 	for {
 		if _, ok := readFrame(); !ok {
 			return 0
-		}
-	}
-}
-
-func runScenarioLiveForkBusyThenIdle(
-	readFrame func() (mockInFrame, bool),
-	sendRaw func(map[string]any),
-	threadID string,
-) int {
-	fStart, ok := readFrame()
-	if !ok || fStart.Method != "turn/start" {
-		_, _ = fmt.Fprintf(os.Stderr, "expected turn/start, got %+v\n", fStart)
-		return 2
-	}
-	turnID := "codex_busy_turn_1"
-	sendRaw(map[string]any{
-		"id": fStart.ID,
-		"result": map[string]any{
-			"turn": map[string]any{"id": turnID, "status": "inProgress"},
-		},
-	})
-	sendRaw(map[string]any{
-		"method": "turn/started",
-		"params": map[string]any{
-			"threadId": threadID,
-			"turn":     map[string]any{"id": turnID, "status": "inProgress"},
-		},
-	})
-
-	// While turn is active, client MUST NOT send thread/fork; next frame must be turn/steer.
-	fNext, ok := readFrame()
-	if !ok {
-		return 0
-	}
-	if fNext.Method != "turn/steer" {
-		_, _ = fmt.Fprintf(os.Stderr, "expected turn/steer while turn is active (not %q)\n", fNext.Method)
-		return 2
-	}
-	sendRaw(map[string]any{
-		"id":     fNext.ID,
-		"result": map[string]any{"turnId": turnID},
-	})
-	sendRaw(map[string]any{
-		"method": "turn/completed",
-		"params": map[string]any{
-			"threadId": threadID,
-			"turn":     map[string]any{"id": turnID, "status": "completed", "durationMs": 25},
-		},
-	})
-
-	for {
-		f, ok := readFrame()
-		if !ok {
-			return 0
-		}
-		if f.Method == "thread/fork" {
-			var fp struct {
-				ThreadID string `json:"threadId"`
-				Cwd      string `json:"cwd"`
-			}
-			_ = json.Unmarshal(f.Params, &fp)
-			if fp.ThreadID != threadID {
-				_, _ = fmt.Fprintf(os.Stderr, "live thread/fork threadId mismatch: got %q, want %q\n", fp.ThreadID, threadID)
-				return 2
-			}
-			forkedID := "thr_forked_from_" + fp.ThreadID
-			sendRaw(map[string]any{
-				"method": "thread/started",
-				"params": map[string]any{
-					"thread": map[string]any{"id": forkedID},
-				},
-			})
-			sendRaw(map[string]any{
-				"id": f.ID,
-				"result": map[string]any{
-					"thread": map[string]any{"id": forkedID},
-				},
-			})
 		}
 	}
 }

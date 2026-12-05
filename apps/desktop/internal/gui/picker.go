@@ -739,8 +739,6 @@ func (app *App) localizedActionDesc(actionID, fallback string) string {
 		return m.ActionDescSettingsClose()
 	case actionOpenInEditor:
 		return m.ActionDescOpenEditor()
-	case actionForkSession:
-		return m.ActionDescForkSession()
 	case actionSwitchHarness:
 		return m.ActionDescSwitchHarness()
 	case actionSelectModel:
@@ -751,8 +749,8 @@ func (app *App) localizedActionDesc(actionID, fallback string) string {
 		return m.ActionDescSelectWorktree()
 	case actionToggleEnvMode:
 		return m.ActionDescToggleEnvMode()
-	case actionMergeBackSession:
-		return m.ActionDescMergeBackSession()
+	case actionRefreshModels:
+		return m.ActionDescRefreshModels()
 	case vim.ActionTimelineToggleFold:
 		return m.ActionDescToggleFold()
 	case vim.ActionTimelineScrollDown:
@@ -871,8 +869,6 @@ func (app *App) localizedActionDesc(actionID, fallback string) string {
 		return m.SettingsRowDiffOrder()
 	case vim.ActionTimelineToggleTools:
 		return m.ActionDescToggleFold()
-	case vim.ActionSessionHandoff:
-		return m.HandoffModalTitle()
 	case vim.ActionPlanEditToggle:
 		return m.PlanEditBtn()
 	case vim.ActionToggleInsetCards:

@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/xinghe98/skein/internal/adapter"
 	"github.com/xinghe98/skein/pkg/protocol"
 )
 
@@ -138,13 +139,205 @@ type threadResumeParams struct {
 	Sandbox        string `json:"sandbox,omitempty"`
 }
 
-type threadForkParams struct {
-	ThreadID          string `json:"threadId"`
-	Cwd               string `json:"cwd,omitempty"`
-	Model             string `json:"model,omitempty"`
-	ApprovalPolicy    string `json:"approvalPolicy,omitempty"`
-	Sandbox           string `json:"sandbox,omitempty"`
-	ApprovalsReviewer string `json:"approvalsReviewer,omitempty"`
+type modelListParams struct {
+	Limit         int    `json:"limit,omitempty"`
+	Cursor        string `json:"cursor,omitempty"`
+	IncludeHidden bool   `json:"includeHidden"`
+}
+
+type codexReasoningEffortOption struct {
+	ReasoningEffort string `json:"reasoningEffort"`
+	Description     string `json:"description,omitempty"`
+}
+
+func (o *codexReasoningEffortOption) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		*o = codexReasoningEffortOption{}
+		return nil
+	}
+	if trimmed[0] == '"' {
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err != nil {
+			return err
+		}
+		*o = codexReasoningEffortOption{ReasoningEffort: s}
+		return nil
+	}
+	type plain codexReasoningEffortOption
+	var p plain
+	if err := json.Unmarshal(trimmed, &p); err != nil {
+		return err
+	}
+	*o = codexReasoningEffortOption(p)
+	return nil
+}
+
+type codexModelEntry struct {
+	ID                        string                       `json:"id"`
+	Model                     string                       `json:"model,omitempty"`
+	DisplayName               string                       `json:"displayName,omitempty"`
+	Description               string                       `json:"description,omitempty"`
+	Hidden                    bool                         `json:"hidden,omitempty"`
+	IsDefault                 bool                         `json:"isDefault,omitempty"`
+	DefaultReasoningEffort    string                       `json:"defaultReasoningEffort,omitempty"`
+	SupportedReasoningEfforts []codexReasoningEffortOption `json:"supportedReasoningEfforts,omitempty"`
+}
+
+type modelListResult struct {
+	Data       []codexModelEntry `json:"data"`
+	Models     []codexModelEntry `json:"models,omitempty"`
+	NextCursor string            `json:"nextCursor,omitempty"`
+}
+
+func parseCodexModels(entries []codexModelEntry) []protocol.ModelInfo {
+	if len(entries) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(entries))
+	out := make([]protocol.ModelInfo, 0, len(entries))
+	defaultIdx := -1
+
+	for _, entry := range entries {
+		if entry.Hidden {
+			continue
+		}
+		id := strings.TrimSpace(entry.Model)
+		if id == "" {
+			id = strings.TrimSpace(entry.ID)
+		}
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+
+		displayName := strings.TrimSpace(entry.DisplayName)
+		if displayName == "" {
+			displayName = id
+		}
+
+		rawEfforts := make([]string, 0, len(entry.SupportedReasoningEfforts))
+		for _, opt := range entry.SupportedReasoningEfforts {
+			if s := strings.TrimSpace(opt.ReasoningEffort); s != "" {
+				rawEfforts = append(rawEfforts, s)
+			}
+		}
+		efforts := adapter.SortEffortLevels(rawEfforts)
+		defaultEffort := adapter.NormalizeEffortLevel(entry.DefaultReasoningEffort)
+
+		isDefault := false
+		if entry.IsDefault && defaultIdx < 0 {
+			isDefault = true
+			defaultIdx = len(out)
+		}
+
+		out = append(out, protocol.ModelInfo{
+			ID:              id,
+			DisplayName:     displayName,
+			Provider:        "OpenAI",
+			ReasoningEffort: defaultEffort,
+			Efforts:         efforts,
+			Default:         isDefault,
+		})
+	}
+
+	if defaultIdx > 0 {
+		def := out[defaultIdx]
+		copy(out[1:defaultIdx+1], out[0:defaultIdx])
+		out[0] = def
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+const maxCodexCommandDescriptionRunes = 160
+
+type skillsListParams struct {
+	Cwds []string `json:"cwds,omitempty"`
+}
+
+type codexSkillEntry struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	ShortDesc   string `json:"shortDescription,omitempty"`
+	Path        string `json:"path,omitempty"`
+	Enabled     *bool  `json:"enabled,omitempty"`
+}
+
+type codexSkillsBucket struct {
+	Cwd    string            `json:"cwd,omitempty"`
+	Skills []codexSkillEntry `json:"skills,omitempty"`
+}
+
+type skillsListResult struct {
+	Data   []codexSkillsBucket `json:"data,omitempty"`
+	Skills []codexSkillEntry   `json:"skills,omitempty"`
+}
+
+func codexBuiltinCommands() []protocol.SlashCommand {
+	return []protocol.SlashCommand{
+		{Name: "plan", Description: "Switch to plan mode / propose a plan before editing", Source: "builtin"},
+		{Name: "review", Description: "Review current workspace changes and diff", Source: "builtin"},
+		{Name: "compact", Description: "Summarize conversation history to free context window", Source: "builtin"},
+		{Name: "diff", Description: "Inspect current git diff", Source: "builtin"},
+		{Name: "new", Description: "Start a fresh conversation", Source: "builtin"},
+	}
+}
+
+func normalizeCodexCommandDescription(raw string) string {
+	fields := strings.Fields(raw)
+	if len(fields) == 0 {
+		return ""
+	}
+	collapsed := strings.Join(fields, " ")
+	runes := []rune(collapsed)
+	if len(runes) > maxCodexCommandDescriptionRunes {
+		return strings.TrimSpace(string(runes[:maxCodexCommandDescriptionRunes-1])) + "…"
+	}
+	return collapsed
+}
+
+func parseCodexSkills(raw json.RawMessage) ([]protocol.SlashCommand, error) {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil, nil
+	}
+	var res skillsListResult
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return nil, err
+	}
+	entries := make([]codexSkillEntry, 0, len(res.Skills))
+	for _, bucket := range res.Data {
+		entries = append(entries, bucket.Skills...)
+	}
+	entries = append(entries, res.Skills...)
+	if len(entries) == 0 {
+		return nil, nil
+	}
+	out := make([]protocol.SlashCommand, 0, len(entries))
+	for _, entry := range entries {
+		if entry.Enabled != nil && !*entry.Enabled {
+			continue
+		}
+		name := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(entry.Name), "/"))
+		if name == "" {
+			continue
+		}
+		desc := entry.Description
+		if strings.TrimSpace(desc) == "" {
+			desc = entry.ShortDesc
+		}
+		out = append(out, protocol.SlashCommand{
+			Name:        name,
+			Description: normalizeCodexCommandDescription(desc),
+			Source:      "skill",
+		})
+	}
+	return adapter.MergeSlashCommands(out), nil
 }
 
 type threadResponseResult struct {
@@ -484,24 +677,29 @@ func isImageExtension(path string) bool {
 
 // buildTurnInputs maps a TurnRequest's Prompt and ContextAttachments into Codex v2 input items
 // per docs/harness-protocols.md Section 2.3.
-func buildTurnInputs(prompt string, attachments []protocol.ContextAttachment) []codexUserInput {
+func buildTurnInputs(worktreePath, prompt string, attachments []protocol.ContextAttachment) []codexUserInput {
 	var contextBlocks []string
 	var structured []codexUserInput
+	trimmedWorktree := strings.TrimSpace(worktreePath)
 
 	for _, att := range attachments {
 		hasRange := att.StartLine > 0 || att.EndLine > 0
 		if att.Kind == "file" && !hasRange && att.Path != "" {
+			resolvedPath := att.Path
+			if !filepath.IsAbs(resolvedPath) && trimmedWorktree != "" {
+				resolvedPath = filepath.Join(trimmedWorktree, resolvedPath)
+			}
 			if isImageExtension(att.Path) {
 				structured = append(structured, codexUserInput{
 					Type: "localImage",
-					Path: att.Path,
+					Path: resolvedPath,
 				})
 				continue
 			}
 			structured = append(structured, codexUserInput{
 				Type: "mention",
 				Name: filepath.Base(att.Path),
-				Path: att.Path,
+				Path: resolvedPath,
 			})
 			if att.Content != "" {
 				contextBlocks = append(contextBlocks, formatContextAttachmentXML(att))

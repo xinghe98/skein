@@ -1173,7 +1173,6 @@ func TestMobileBridgeMultiAgentFacadeRoundtrip(t *testing.T) {
 					Status:     protocol.SessionIdle,
 					Capabilities: protocol.Capabilities{
 						CanSteer:            p.Harness == protocol.HarnessAntigravity,
-						CanFork:             true,
 						SupportsModelSwitch: true,
 					},
 				}
@@ -1181,29 +1180,6 @@ func TestMobileBridgeMultiAgentFacadeRoundtrip(t *testing.T) {
 				sessions[sess.ID] = sess
 				mu.Unlock()
 				resp, _ = protocol.NewResponse(*req.ID, sess)
-
-			case protocol.MethodSessionFork:
-				var p protocol.ForkSessionParams
-				_ = json.Unmarshal(req.Params, &p)
-				wtID := p.WorktreeID
-				if wtID == "" && p.CreateWorktree {
-					wtID = "wt-fork-auto"
-				}
-				child := protocol.Session{
-					ID:              "sess-child",
-					ProjectID:       "proj-ma",
-					WorktreeID:      wtID,
-					ParentSessionID: p.SessionID,
-					HostID:          "host-ma-mobile",
-					Title:           p.Title,
-					Harness:         p.TargetHarness,
-					Model:           p.TargetModel,
-					Status:          protocol.SessionIdle,
-				}
-				mu.Lock()
-				sessions[child.ID] = child
-				mu.Unlock()
-				resp, _ = protocol.NewResponse(*req.ID, child)
 
 			case protocol.MethodSessionSetHarness:
 				var p protocol.SetSessionHarnessParams
@@ -1231,21 +1207,6 @@ func TestMobileBridgeMultiAgentFacadeRoundtrip(t *testing.T) {
 				mu.Unlock()
 				resp, _ = protocol.NewResponse(*req.ID, sess)
 
-			case protocol.MethodSessionMergeBack:
-				var p protocol.MergeBackSessionParams
-				_ = json.Unmarshal(req.Params, &p)
-				resp, _ = protocol.NewResponse(*req.ID, protocol.MergeBackSessionResult{
-					ParentSessionID: "sess-parent",
-					ChildSessionID:  p.ChildSessionID,
-					Handoff: protocol.ContextHandoffPacket{
-						SourceSessionID: p.ChildSessionID,
-						Mode:            "merge_back",
-						PromptText:      "Summary: " + p.Note,
-					},
-					TurnID:            "turn-mb-1",
-					QueuedForNextTurn: !p.StartTurn,
-				})
-
 			case protocol.MethodSessionHandoffPreview:
 				var p protocol.HandoffPreviewParams
 				_ = json.Unmarshal(req.Params, &p)
@@ -1257,23 +1218,6 @@ func TestMobileBridgeMultiAgentFacadeRoundtrip(t *testing.T) {
 					EstimatedTokens: 512,
 					PromptText:      "Preview for " + string(p.TargetHarness),
 				})
-
-			case protocol.MethodSessionListChildren:
-				if emptyLists.Load() {
-					resp, _ = protocol.NewResponse(*req.ID, nil)
-				} else {
-					var p protocol.ListChildSessionsParams
-					_ = json.Unmarshal(req.Params, &p)
-					mu.Lock()
-					var children []protocol.Session
-					for _, s := range sessions {
-						if s.ParentSessionID == p.ParentSessionID && (p.IncludeArchived || !archived[s.ID]) {
-							children = append(children, s)
-						}
-					}
-					mu.Unlock()
-					resp, _ = protocol.NewResponse(*req.ID, children)
-				}
 
 			case protocol.MethodSessionRename:
 				var p struct {
@@ -1446,7 +1390,7 @@ func TestMobileBridgeMultiAgentFacadeRoundtrip(t *testing.T) {
 		t.Fatalf("unexpected MergeWorktreeJSON: %s (err=%v)", mergeJSON, err)
 	}
 
-	// 3. CreateSessionJSON + ForkSessionJSON + SetSessionHarnessJSON + MoveSessionWorktreeJSON
+	// 3. CreateSessionJSON + SetSessionHarnessJSON + MoveSessionWorktreeJSON
 	sessJSON, err := bridge.CreateSessionJSON(host.ID, proj.ID, "", "Mobile Root", "agy", "gemini-2.5-pro", "auto_edit", true)
 	if err != nil {
 		t.Fatalf("CreateSessionJSON: %v", err)
@@ -1454,15 +1398,6 @@ func TestMobileBridgeMultiAgentFacadeRoundtrip(t *testing.T) {
 	var parent protocol.Session
 	if err := json.Unmarshal([]byte(sessJSON), &parent); err != nil || parent.ID != "sess-parent" || parent.WorktreeID != "wt-sess-auto" {
 		t.Fatalf("unexpected CreateSessionJSON: %s (err=%v)", sessJSON, err)
-	}
-
-	forkJSON, err := bridge.ForkSessionJSON(host.ID, parent.ID, "Codex Child", "", "codex", "o4-mini", true)
-	if err != nil {
-		t.Fatalf("ForkSessionJSON: %v", err)
-	}
-	var child protocol.Session
-	if err := json.Unmarshal([]byte(forkJSON), &child); err != nil || child.ID != "sess-child" || child.ParentSessionID != parent.ID || child.Harness != protocol.HarnessCodex || child.WorktreeID != "wt-fork-auto" {
-		t.Fatalf("unexpected ForkSessionJSON: %s (err=%v)", forkJSON, err)
 	}
 
 	harnessJSON, err := bridge.SetSessionHarnessJSON(host.ID, parent.ID, "opencode", "claude-sonnet-4")
@@ -1483,7 +1418,7 @@ func TestMobileBridgeMultiAgentFacadeRoundtrip(t *testing.T) {
 		t.Fatalf("unexpected MoveSessionWorktreeJSON: %s (err=%v)", movedJSON, err)
 	}
 
-	// 4. PreviewSessionHandoffJSON + MergeBackSessionJSON + ListChildSessionsJSON
+	// 4. PreviewSessionHandoffJSON
 	previewJSON, err := bridge.PreviewSessionHandoffJSON(host.ID, parent.ID, "codex")
 	if err != nil {
 		t.Fatalf("PreviewSessionHandoffJSON: %v", err)
@@ -1491,24 +1426,6 @@ func TestMobileBridgeMultiAgentFacadeRoundtrip(t *testing.T) {
 	var pkt protocol.ContextHandoffPacket
 	if err := json.Unmarshal([]byte(previewJSON), &pkt); err != nil || pkt.SourceSessionID != parent.ID || pkt.TargetHarness != protocol.HarnessCodex {
 		t.Fatalf("unexpected PreviewSessionHandoffJSON: %s (err=%v)", previewJSON, err)
-	}
-
-	mergeBackJSON, err := bridge.MergeBackSessionJSON(host.ID, child.ID, "Done verifying", true)
-	if err != nil {
-		t.Fatalf("MergeBackSessionJSON: %v", err)
-	}
-	var mbRes protocol.MergeBackSessionResult
-	if err := json.Unmarshal([]byte(mergeBackJSON), &mbRes); err != nil || mbRes.ParentSessionID != parent.ID || mbRes.ChildSessionID != child.ID || mbRes.TurnID != "turn-mb-1" {
-		t.Fatalf("unexpected MergeBackSessionJSON: %s (err=%v)", mergeBackJSON, err)
-	}
-
-	childrenJSON, err := bridge.ListChildSessionsJSON(host.ID, parent.ID, false)
-	if err != nil {
-		t.Fatalf("ListChildSessionsJSON: %v", err)
-	}
-	var children []protocol.Session
-	if err := json.Unmarshal([]byte(childrenJSON), &children); err != nil || len(children) != 1 || children[0].ID != child.ID {
-		t.Fatalf("unexpected ListChildSessionsJSON: %s (err=%v)", childrenJSON, err)
 	}
 
 	// 5. RenameSessionJSON + SetSessionModel + SetSessionAccessMode + ArchiveSession
@@ -1526,14 +1443,14 @@ func TestMobileBridgeMultiAgentFacadeRoundtrip(t *testing.T) {
 	if err := bridge.SetSessionAccessMode(host.ID, parent.ID, "full_auto"); err != nil {
 		t.Fatalf("SetSessionAccessMode: %v", err)
 	}
-	if err := bridge.ArchiveSession(host.ID, child.ID, true); err != nil {
+	if err := bridge.ArchiveSession(host.ID, parent.ID, true); err != nil {
 		t.Fatalf("ArchiveSession: %v", err)
 	}
 	mu.Lock()
-	gotModel, gotMode := lastModel, lastAccessMode
+	gotModel, gotMode, gotArchived := lastModel, lastAccessMode, archived[parent.ID]
 	mu.Unlock()
-	if gotModel != "gpt-5" || gotMode != protocol.AccessFullAuto {
-		t.Fatalf("unexpected SetSessionModel/AccessMode server state: model=%q mode=%q", gotModel, gotMode)
+	if gotModel != "gpt-5" || gotMode != protocol.AccessFullAuto || !gotArchived {
+		t.Fatalf("unexpected SetSessionModel/AccessMode/Archive server state: model=%q mode=%q archived=%v", gotModel, gotMode, gotArchived)
 	}
 
 	// 6. SubmitAnnotationsJSON + UpsertMemoryJSON + ListMemoriesJSON + RemoveWorktree
@@ -1594,9 +1511,6 @@ func TestMobileBridgeMultiAgentFacadeRoundtrip(t *testing.T) {
 	emptyLists.Store(true)
 	if out, err := bridge.ListWorktreesJSON(host.ID, proj.ID); err != nil || out != "[]" {
 		t.Fatalf("ListWorktreesJSON(empty) = %q, err=%v; want \"[]\"", out, err)
-	}
-	if out, err := bridge.ListChildSessionsJSON(host.ID, parent.ID, false); err != nil || out != "[]" {
-		t.Fatalf("ListChildSessionsJSON(empty) = %q, err=%v; want \"[]\"", out, err)
 	}
 	if out, err := bridge.ListMemoriesJSON(host.ID, proj.ID, "", ""); err != nil || out != "[]" {
 		t.Fatalf("ListMemoriesJSON(empty) = %q, err=%v; want \"[]\"", out, err)

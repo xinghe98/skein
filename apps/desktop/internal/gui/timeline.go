@@ -1809,57 +1809,12 @@ func (app *App) renderFloatingComposer(c *ui.Context, spec ThemeSpec, th *thread
 			app.enterComposerInsert("i")
 		}
 
-		// Bottom composer controls: quiet leading thread actions [Fork · Merge Summary] | trailing [Enter hint · IME · Stop / Queue / Steer / Send]
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Wrap().Gap(SpaceTight).Children(func() {
+		// Bottom composer controls: trailing [Enter hint · IME · Stop / Queue / Steer / Send]
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.End).Wrap().Gap(SpaceTight).Children(func() {
 			syncing := app.isActiveHostSyncing()
 			running := app.isThreadRunning(th)
 			starting := app.sessionCreateInFlight
 			hasDraft := strings.TrimSpace(app.composerDraft) != ""
-
-			ui.Row(c).AlignItems(ui.Center).Gap(SpaceTight).Wrap().MaxWidthPercent(100).Children(func() {
-				canFork := th != nil && (th.Capabilities.CanFork || app.hasAlternativeAvailableHarness(th))
-				if th != nil {
-					forkBtn := ui.Button(c.Key("btn-fork-session"), m.ComposerForkSession()).
-						KeepFocus().
-						Padding(3, Space2).
-						Radius(RadiusMD)
-					if !canFork {
-						forkBtn.Tooltip(m.TooltipForkFallbackHandoff())
-					}
-					if forkBtn.Clicked() {
-						_ = reg.Execute(actionForkSession, nil)
-					}
-				}
-
-				if th != nil && th.ParentSessionID != "" {
-					mergeDisabled := running || syncing || app.mergeBackInFlight
-					mergeLbl := "↩ " + m.ComposerMergeBack()
-					if app.mergeBackInFlight {
-						mergeLbl = "↩ " + m.MergeBackSubmittingBtn()
-					}
-					mergeTip := m.ComposerMergeBackTooltip()
-					if syncing {
-						mergeTip = m.TooltipSyncingBlocked()
-					} else if running {
-						mergeTip = m.ErrSessionBusy()
-					} else if app.mergeBackInFlight {
-						mergeTip = m.MergeBackSubmittingBtn()
-					}
-					mergeBtn := ui.Button(c.Key("btn-merge-back"), mergeLbl).
-						KeepFocus().
-						Disabled(mergeDisabled).
-						Tooltip(mergeTip).
-						Padding(3, Space2).
-						Radius(RadiusMD)
-					if !mergeDisabled {
-						mergeBtn.Border(1, t.Accent.Alpha(0.75)).TextColor(t.Text)
-					}
-					if mergeBtn.Clicked() && !mergeDisabled {
-						_ = reg.Execute(actionMergeBackSession, nil)
-					}
-					app.renderMergeBackPopover(c, spec, mergeBtn, th)
-				}
-			})
 
 			ui.Row(c).AlignItems(ui.Center).Gap(SpaceTight).Justify(ui.End).Wrap().MaxWidthPercent(100).Children(func() {
 				hideEnterHint := inComposer && (mode == vim.ModeVisual || mode == vim.ModeOpPending || ctrl.buf.Visual() != vim.VisualNone || ctrl.buf.PendingOp() != "")
@@ -1976,6 +1931,8 @@ func (app *App) renderFloatingComposer(c *ui.Context, spec ThemeSpec, th *thread
 			})
 		})
 	})
+
+	app.renderComposerAutocompleteOverlay(c, spec, card, th, dockW)
 }
 // renderComposerFooter renders Zeron's quiet single-row footer bar beneath the composer pill:
 // Left: [Access + Plan] [Host › Project › Branch (Place)] [optional shared warning] | Right: [Provider · Model · Effort]

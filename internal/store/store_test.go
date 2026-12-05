@@ -834,7 +834,7 @@ VALUES ('sess_forked', 'proj_fork', 'wt_fork', 'local', 'sess_root', 'Existing F
 		_ = st.Close()
 		t.Fatalf("GetSession existing forked session: %v", err)
 	}
-	if existing.ParentSessionID != "sess_root" || existing.SourceContext != nil {
+	if existing.Title != "Existing Forked Session" || existing.SourceContext != nil {
 		_ = st.Close()
 		t.Fatalf("unexpected existing session after v3 migration: %+v", existing)
 	}
@@ -946,13 +946,12 @@ func TestStoreReasoningEffortPersistence(t *testing.T) {
 		ReasoningEffort: "high",
 		AccessMode:      protocol.AccessAsk,
 	}
-	child := protocol.Session{
-		ID:              "sess_eff_child",
+	second := protocol.Session{
+		ID:              "sess_eff_second",
 		ProjectID:       proj.ID,
 		WorktreeID:      "wt_1",
 		HostID:          "local",
-		ParentSessionID: parent.ID,
-		Title:           "Child Effort",
+		Title:           "Second Effort",
 		Harness:         protocol.HarnessCodex,
 		Model:           "gpt-5.3-codex",
 		ReasoningEffort: "xhigh",
@@ -962,9 +961,9 @@ func TestStoreReasoningEffortPersistence(t *testing.T) {
 		_ = st.Close()
 		t.Fatalf("CreateSession parent: %v", err)
 	}
-	if err := st.CreateSession(ctx, child); err != nil {
+	if err := st.CreateSession(ctx, second); err != nil {
 		_ = st.Close()
-		t.Fatalf("CreateSession child: %v", err)
+		t.Fatalf("CreateSession second: %v", err)
 	}
 
 	got, err := st.GetSession(ctx, parent.ID)
@@ -988,15 +987,9 @@ func TestStoreReasoningEffortPersistence(t *testing.T) {
 	for _, s := range listed {
 		efforts[s.ID] = s.ReasoningEffort
 	}
-	if efforts[parent.ID] != "medium" || efforts[child.ID] != "xhigh" {
+	if efforts[parent.ID] != "medium" || efforts[second.ID] != "xhigh" {
 		_ = st.Close()
 		t.Fatalf("ListSessions reasoning_effort mismatch: %+v", efforts)
-	}
-
-	children, err := st.ListChildSessions(ctx, parent.ID, false)
-	if err != nil || len(children) != 1 || children[0].ReasoningEffort != "xhigh" {
-		_ = st.Close()
-		t.Fatalf("ListChildSessions reasoning_effort mismatch: %+v err=%v", children, err)
 	}
 
 	if err := st.Close(); err != nil {
@@ -1014,7 +1007,7 @@ func TestStoreReasoningEffortPersistence(t *testing.T) {
 	}
 }
 
-func TestStoreChildLineageCloneEventsAndMemoryHelpers(t *testing.T) {
+func TestStoreMemoryHelpers(t *testing.T) {
 	ctx := context.Background()
 	st, err := store.Open(ctx, ":memory:")
 	if err != nil {
@@ -1023,81 +1016,34 @@ func TestStoreChildLineageCloneEventsAndMemoryHelpers(t *testing.T) {
 	defer func() { _ = st.Close() }()
 
 	now := time.Now().UTC()
-	proj := protocol.Project{ID: "proj_lin", HostID: "h1", Name: "lin", RootPath: "/tmp/lin", CreatedAt: now, UpdatedAt: now}
+	proj := protocol.Project{ID: "proj_mem", HostID: "h1", Name: "mem", RootPath: "/tmp/mem", CreatedAt: now, UpdatedAt: now}
 	if err := st.UpsertProject(ctx, proj); err != nil {
 		t.Fatalf("UpsertProject: %v", err)
 	}
 
-	parent := protocol.Session{ID: "sess_parent", ProjectID: proj.ID, WorktreeID: "wt_1", HostID: "h1", Title: "Parent", Harness: protocol.HarnessCodex, AccessMode: protocol.AccessAsk, Status: protocol.SessionIdle, CreatedAt: now, UpdatedAt: now}
-	child := protocol.Session{ID: "sess_child", ProjectID: proj.ID, WorktreeID: "wt_2", HostID: "h1", ParentSessionID: parent.ID, Title: "Child", Harness: protocol.HarnessOMP, AccessMode: protocol.AccessAsk, Status: protocol.SessionIdle, CreatedAt: now, UpdatedAt: now}
-	if err := st.CreateSession(ctx, parent); err != nil {
-		t.Fatalf("CreateSession(parent): %v", err)
-	}
-	if err := st.CreateSession(ctx, child); err != nil {
-		t.Fatalf("CreateSession(child): %v", err)
-	}
-
-	// Append mixed event types to parent (including non-cloneable deltas/approvals/errors).
-	_, _ = st.AppendEvent(ctx, parent.ID, "", protocol.EventSessionCreated, parent)
-	_, _ = st.AppendEvent(ctx, parent.ID, "t1", protocol.EventTurnStarted, protocol.TurnStartedPayload{TurnID: "t1", Prompt: "Fix auth"})
-	_, _ = st.AppendEvent(ctx, parent.ID, "t1", protocol.EventThoughtDelta, protocol.ThoughtDeltaPayload{ThoughtID: "th1", Delta: "private thought"})
-	_, _ = st.AppendEvent(ctx, parent.ID, "t1", protocol.EventMessageDelta, protocol.MessageDeltaPayload{MessageID: "m1", Role: protocol.RoleAssistant, Delta: "Done"})
-	_, _ = st.AppendEvent(ctx, parent.ID, "t1", protocol.EventApprovalRequested, protocol.ApprovalRequest{ApprovalID: "a1", SessionID: parent.ID, Kind: protocol.ApprovalCommand, Command: "go test"})
-	_, _ = st.AppendEvent(ctx, parent.ID, "t1", protocol.EventMessageCompleted, protocol.MessageCompletedPayload{MessageID: "m1", Role: protocol.RoleAssistant, Content: "Auth fixed cleanly."})
-	_, _ = st.AppendEvent(ctx, parent.ID, "t1", protocol.EventDiffUpdated, protocol.DiffUpdatedPayload{WorktreeID: "wt_1", Patch: "+ok", TotalAdditions: 5, TotalDeletions: 2})
-	envDone, err := st.AppendEvent(ctx, parent.ID, "t1", protocol.EventTurnCompleted, protocol.TurnCompletedPayload{TurnID: "t1", StopReason: "end_turn"})
-	if err != nil {
-		t.Fatalf("AppendEvent turn completed: %v", err)
-	}
-
-	cloned, lastSeq, err := st.CloneSessionEvents(ctx, parent.ID, child.ID, envDone.Seq)
-	if err != nil {
-		t.Fatalf("CloneSessionEvents: %v", err)
-	}
-	// Should copy only turn.started, message.completed, diff.updated, turn.completed (4 events).
-	if len(cloned) != 4 || lastSeq == 0 {
-		t.Fatalf("expected 4 cloned events with non-zero lastSeq, got len=%d lastSeq=%d", len(cloned), lastSeq)
-	}
-	for _, ev := range cloned {
-		if ev.SessionID != child.ID {
-			t.Fatalf("cloned event has wrong session_id %q", ev.SessionID)
-		}
-		if ev.Type == protocol.EventThoughtDelta || ev.Type == protocol.EventMessageDelta || ev.Type == protocol.EventApprovalRequested || ev.Type == protocol.EventSessionCreated {
-			t.Fatalf("unexpected non-cloneable event copied: %s", ev.Type)
-		}
-	}
-
-	childLoaded, err := st.GetSession(ctx, child.ID)
-	if err != nil {
-		t.Fatalf("GetSession(child): %v", err)
-	}
-	if childLoaded.Status != protocol.SessionIdle || childLoaded.UnreadApprovals != 0 || childLoaded.Additions != 5 || childLoaded.Deletions != 2 {
-		t.Fatalf("unexpected child digest after clone: %+v", childLoaded)
-	}
-
-	children, err := st.ListChildSessions(ctx, parent.ID, false)
-	if err != nil || len(children) != 1 || children[0].ID != child.ID {
-		t.Fatalf("ListChildSessions got %+v, err=%v", children, err)
+	sess := protocol.Session{ID: "sess_mem", ProjectID: proj.ID, WorktreeID: "wt_1", HostID: "h1", Title: "Memory Session", Harness: protocol.HarnessOMP, AccessMode: protocol.AccessAsk, Status: protocol.SessionIdle, CreatedAt: now, UpdatedAt: now}
+	if err := st.CreateSession(ctx, sess); err != nil {
+		t.Fatalf("CreateSession: %v", err)
 	}
 
 	// GetMemory & DeleteMemory
 	if err := st.UpsertMemory(ctx, store.MemoryEntry{
 		ProjectID: proj.ID,
-		SessionID: child.ID,
+		SessionID: sess.ID,
 		Scope:     "session",
-		Key:       "fork_base_seq",
+		Key:       "handoff_cursor",
 		Content:   "42",
 	}); err != nil {
 		t.Fatalf("UpsertMemory: %v", err)
 	}
-	got, ok, err := st.GetMemory(ctx, proj.ID, child.ID, "session", "fork_base_seq")
+	got, ok, err := st.GetMemory(ctx, proj.ID, sess.ID, "session", "handoff_cursor")
 	if err != nil || !ok || got.Content != "42" {
 		t.Fatalf("GetMemory got (%+v, %v, %v)", got, ok, err)
 	}
-	if err := st.DeleteMemory(ctx, proj.ID, child.ID, "session", "fork_base_seq"); err != nil {
+	if err := st.DeleteMemory(ctx, proj.ID, sess.ID, "session", "handoff_cursor"); err != nil {
 		t.Fatalf("DeleteMemory: %v", err)
 	}
-	if _, ok, err := st.GetMemory(ctx, proj.ID, child.ID, "session", "fork_base_seq"); err != nil || ok {
+	if _, ok, err := st.GetMemory(ctx, proj.ID, sess.ID, "session", "handoff_cursor"); err != nil || ok {
 		t.Fatalf("expected memory deleted, got ok=%v err=%v", ok, err)
 	}
 }

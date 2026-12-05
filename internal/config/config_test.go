@@ -505,7 +505,7 @@ starred_models = [" gpt-5.3-codex ", "", "anthropic/claude-opus-4-6", "gpt-5.3-c
 	}
 
 	// Verify all documented effort enum values pass validation.
-	for _, eff := range []string{"", "off", "none", "minimal", "low", "medium", "high", "xhigh", "max"} {
+	for _, eff := range []string{"", "off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"} {
 		body := "default_effort = \"" + eff + "\"\n"
 		if err := os.WriteFile(cfgPath, []byte(body), 0o600); err != nil {
 			t.Fatalf("write effort %q: %v", eff, err)

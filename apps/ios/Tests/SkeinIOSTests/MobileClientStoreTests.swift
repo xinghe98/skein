@@ -497,20 +497,6 @@ final class MobileClientStoreTests: XCTestCase {
         XCTAssertEqual(parent.harness, .agy)
         XCTAssertFalse(parent.worktreeID.isEmpty)
 
-        let forkedChild = await store.forkSession(
-            hostID: hostID,
-            sessionID: parent.id,
-            title: "Codex Child",
-            targetHarness: .codex,
-            targetModel: "gpt-5-codex",
-            createWorktree: true
-        )
-        let child = try XCTUnwrap(forkedChild)
-        XCTAssertEqual(child.parentSessionID, parent.id)
-        XCTAssertEqual(child.harness, .codex)
-        XCTAssertEqual(child.model, "gpt-5-codex")
-        XCTAssertNotEqual(child.worktreeID, parent.worktreeID)
-
         let switchedSession = await store.setSessionHarness(
             hostID: hostID,
             sessionID: parent.id,
@@ -537,21 +523,6 @@ final class MobileClientStoreTests: XCTestCase {
         XCTAssertEqual(handoff.sourceSessionID, parent.id)
         XCTAssertEqual(handoff.targetHarness, .codex)
 
-        let mergeBackResult = await store.mergeBackSession(
-            hostID: hostID,
-            childSessionID: child.id,
-            note: "Verified on iOS",
-            startTurn: true
-        )
-        let mergeBack = try XCTUnwrap(mergeBackResult)
-        XCTAssertEqual(mergeBack.parentSessionID, parent.id)
-        XCTAssertEqual(mergeBack.childSessionID, child.id)
-        XCTAssertNotNil(mergeBack.turnID)
-        XCTAssertFalse(mergeBack.queuedForNextTurn)
-
-        let childrenBeforeArchive = await store.listChildSessions(hostID: hostID, parentSessionID: parent.id, includeArchived: false)
-        XCTAssertEqual(childrenBeforeArchive.map(\.id), [child.id])
-
         let renamedSession = await store.renameSession(hostID: hostID, sessionID: parent.id, title: "Renamed Root")
         let renamed = try XCTUnwrap(renamedSession)
         XCTAssertEqual(renamed.title, "Renamed Root")
@@ -563,12 +534,8 @@ final class MobileClientStoreTests: XCTestCase {
         XCTAssertEqual(store.snapshot.sessions[parent.id]?.model, "o4-mini")
         XCTAssertEqual(store.snapshot.sessions[parent.id]?.accessMode, .fullAuto)
 
-        let archivedOK = await store.archiveSession(hostID: hostID, sessionID: child.id, archived: true)
+        let archivedOK = await store.archiveSession(hostID: hostID, sessionID: parent.id, archived: true)
         XCTAssertTrue(archivedOK)
-        let visibleChildren = await store.listChildSessions(hostID: hostID, parentSessionID: parent.id, includeArchived: false)
-        XCTAssertTrue(visibleChildren.isEmpty)
-        let allChildren = await store.listChildSessions(hostID: hostID, parentSessionID: parent.id, includeArchived: true)
-        XCTAssertEqual(allChildren.count, 1)
 
         let annOK = await store.submitAnnotationsJSON(
             hostID: hostID,
@@ -593,42 +560,34 @@ final class MobileClientStoreTests: XCTestCase {
         XCTAssertFalse(remainingWTs.contains(where: { $0.id == wt.id }))
     }
 
-    func testDecodeHandoffMergeBackAndMemoryDTOs() throws {
+    func testDecodeHandoffAndMemoryDTOs() throws {
         let decoder = SkeinJSONDecoder.make()
 
-        let mergeBackRaw = """
+        let handoffRaw = """
         {
-          "parent_session_id": "sess-parent",
-          "child_session_id": "sess-child",
-          "handoff": {
-            "source_session_id": "sess-child",
-            "source_harness": "codex",
-            "target_harness": "agy",
-            "mode": "merge_back",
-            "from_seq": 10,
-            "to_seq": 24,
-            "token_cap": 4000,
-            "estimated_tokens": 310,
-            "included_items": 4,
-            "omitted_items": 1,
-            "changed_files": null,
-            "plan_steps": null,
-            "prompt_text": "Summary of child findings",
-            "generated_at": "2026-12-04T15:00:00Z"
-          },
-          "turn_id": "turn-mb-1",
-          "queued_for_next_turn": false
+          "source_session_id": "sess-main",
+          "source_harness": "codex",
+          "target_harness": "agy",
+          "mode": "full",
+          "from_seq": 10,
+          "to_seq": 24,
+          "token_cap": 4000,
+          "estimated_tokens": 310,
+          "included_items": 4,
+          "omitted_items": 1,
+          "changed_files": null,
+          "plan_steps": null,
+          "prompt_text": "Summary for harness switch",
+          "generated_at": "2026-12-04T15:00:00Z"
         }
         """
-        let mergeBack = try decoder.decode(MergeBackSessionResult.self, from: Data(mergeBackRaw.utf8))
-        XCTAssertEqual(mergeBack.parentSessionID, "sess-parent")
-        XCTAssertEqual(mergeBack.childSessionID, "sess-child")
-        XCTAssertEqual(mergeBack.handoff.sourceHarness, .codex)
-        XCTAssertEqual(mergeBack.handoff.targetHarness, .agy)
-        XCTAssertEqual(mergeBack.handoff.changedFiles, [])
-        XCTAssertEqual(mergeBack.handoff.planSteps, [])
-        XCTAssertEqual(mergeBack.turnID, "turn-mb-1")
-        XCTAssertFalse(mergeBack.queuedForNextTurn)
+        let handoff = try decoder.decode(ContextHandoffPacket.self, from: Data(handoffRaw.utf8))
+        XCTAssertEqual(handoff.sourceSessionID, "sess-main")
+        XCTAssertEqual(handoff.sourceHarness, .codex)
+        XCTAssertEqual(handoff.targetHarness, .agy)
+        XCTAssertEqual(handoff.mode, "full")
+        XCTAssertEqual(handoff.changedFiles, [])
+        XCTAssertEqual(handoff.planSteps, [])
 
         let memoryRaw = """
         [

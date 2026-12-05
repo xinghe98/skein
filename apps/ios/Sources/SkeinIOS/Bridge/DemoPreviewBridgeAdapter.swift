@@ -596,7 +596,6 @@ public actor DemoPreviewBridgeAdapter: BridgeSimulationCapable {
             projectID: projectID,
             worktreeID: resolvedWorktreeID,
             hostID: hostID,
-            parentSessionID: nil,
             title: title.isEmpty ? "New Session" : title,
             harness: harness,
             model: model.isEmpty ? nil : model,
@@ -613,68 +612,6 @@ public actor DemoPreviewBridgeAdapter: BridgeSimulationCapable {
         state.sessions[sess.id] = sess
         state.timelines[sess.id] = SessionTimeline(sessionID: sess.id)
         return sess
-    }
-
-    public func forkSession(
-        hostID: String,
-        sessionID: String,
-        title: String,
-        worktreeID: String,
-        targetHarness: HarnessKind?,
-        targetModel: String,
-        createWorktree: Bool
-    ) async throws -> Session {
-        guard let parent = state.sessions[sessionID] else {
-            throw SkeinBridgeError.rpc(
-                RPCError(
-                    code: -32004,
-                    errorCode: .sessionNotFound,
-                    message: "session not found",
-                    args: ["session_id": .string(sessionID)]
-                )
-            )
-        }
-
-        let resolvedHostID = hostID.isEmpty ? parent.hostID : hostID
-        let resolvedWorktreeID: String
-        if !worktreeID.isEmpty {
-            resolvedWorktreeID = worktreeID
-        } else if createWorktree {
-            resolvedWorktreeID = try await self.createWorktree(
-                hostID: resolvedHostID,
-                projectID: parent.projectID,
-                branch: "",
-                baseBranch: "main"
-            ).id
-        } else {
-            resolvedWorktreeID = parent.worktreeID
-        }
-
-        let resolvedHarness = targetHarness ?? parent.harness
-        let caps = Self.defaultHarnesses.first(where: { $0.kind == resolvedHarness })?.capabilities ?? parent.capabilities
-        let now = Date()
-        let child = Session(
-            id: "sess-fork-\(UUID().uuidString.prefix(8).lowercased())",
-            projectID: parent.projectID,
-            worktreeID: resolvedWorktreeID,
-            hostID: resolvedHostID,
-            parentSessionID: parent.id,
-            title: title.isEmpty ? "\(parent.title) (fork)" : title,
-            harness: resolvedHarness,
-            model: targetModel.isEmpty ? parent.model : targetModel,
-            accessMode: parent.accessMode,
-            status: .idle,
-            capabilities: caps,
-            lastSeq: 0,
-            unreadApprovals: 0,
-            additions: 0,
-            deletions: 0,
-            createdAt: now,
-            updatedAt: now
-        )
-        state.sessions[child.id] = child
-        state.timelines[child.id] = SessionTimeline(sessionID: child.id)
-        return child
     }
 
     public func setSessionHarness(
@@ -729,46 +666,6 @@ public actor DemoPreviewBridgeAdapter: BridgeSimulationCapable {
         return sess
     }
 
-    public func mergeBackSession(
-        hostID: String,
-        childSessionID: String,
-        note: String,
-        startTurn: Bool
-    ) async throws -> MergeBackSessionResult {
-        guard let child = state.sessions[childSessionID] else {
-            throw SkeinBridgeError.rpc(
-                RPCError(code: -32004, errorCode: .sessionNotFound, message: "session not found", args: ["session_id": .string(childSessionID)])
-            )
-        }
-        guard let parentID = child.parentSessionID, !parentID.isEmpty else {
-            throw SkeinBridgeError.rpc(
-                RPCError(code: -32602, errorCode: .invalidParams, message: "session has no parent")
-            )
-        }
-        let parentHarness = state.sessions[parentID]?.harness ?? child.harness
-        let handoff = ContextHandoffPacket(
-            sourceSessionID: child.id,
-            sourceHarness: child.harness,
-            targetHarness: parentHarness,
-            mode: "merge_back",
-            fromSeq: 0,
-            toSeq: child.lastSeq,
-            tokenCap: 4000,
-            estimatedTokens: 128,
-            includedItems: 1,
-            omittedItems: 0,
-            promptText: note.isEmpty ? "Merged findings from \(child.title)" : note,
-            generatedAt: Date()
-        )
-        return MergeBackSessionResult(
-            parentSessionID: parentID,
-            childSessionID: child.id,
-            handoff: handoff,
-            turnID: startTurn ? "turn-mb-\(UUID().uuidString.prefix(8).lowercased())" : nil,
-            queuedForNextTurn: !startTurn
-        )
-    }
-
     public func previewSessionHandoff(
         hostID: String,
         sessionID: String,
@@ -795,18 +692,6 @@ public actor DemoPreviewBridgeAdapter: BridgeSimulationCapable {
             promptText: "Portable handoff preview from \(sess.title) to \(resolvedTarget.rawValue)",
             generatedAt: Date()
         )
-    }
-
-    public func listChildSessions(
-        hostID: String,
-        parentSessionID: String,
-        includeArchived: Bool
-    ) async throws -> [Session] {
-        state.sessions.values.filter { sess in
-            sess.parentSessionID == parentSessionID &&
-            (hostID.isEmpty || sess.hostID == hostID) &&
-            (includeArchived || !archivedSessionIDs.contains(sess.id))
-        }
     }
 
     public func renameSession(hostID: String, sessionID: String, title: String) async throws -> Session {
@@ -1088,7 +973,6 @@ public actor DemoPreviewBridgeAdapter: BridgeSimulationCapable {
             version: "2.0.0",
             capabilities: Capabilities(
                 canSteer: true,
-                canFork: false,
                 canResume: true,
                 supportsThinking: true,
                 supportsApprovals: true,
@@ -1103,7 +987,6 @@ public actor DemoPreviewBridgeAdapter: BridgeSimulationCapable {
             version: "0.3.12",
             capabilities: Capabilities(
                 canSteer: false,
-                canFork: true,
                 canResume: true,
                 supportsThinking: true,
                 supportsApprovals: true,
@@ -1118,7 +1001,6 @@ public actor DemoPreviewBridgeAdapter: BridgeSimulationCapable {
             version: "19.2.0",
             capabilities: Capabilities(
                 canSteer: true,
-                canFork: true,
                 canResume: true,
                 supportsThinking: true,
                 supportsApprovals: true,

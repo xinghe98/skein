@@ -180,22 +180,17 @@ type handoffRecordingDriver struct {
 	rejectResume bool
 	seq          int
 	startCalls   []adapter.SessionConfig
-	forkCalls    []adapter.SessionConfig
 	handles      []*handoffRecordingHandle
 	onTurnStart  func(*handoffRecordingHandle, adapter.TurnRequest)
 }
 
-var (
-	_ adapter.Driver             = (*handoffRecordingDriver)(nil)
-	_ adapter.SessionForkStarter = (*handoffRecordingDriver)(nil)
-)
+var _ adapter.Driver = (*handoffRecordingDriver)(nil)
 
-func newHandoffRecordingDriver(kind protocol.HarnessKind, canFork bool) *handoffRecordingDriver {
+func newHandoffRecordingDriver(kind protocol.HarnessKind) *handoffRecordingDriver {
 	return &handoffRecordingDriver{
 		kind: kind,
 		caps: protocol.Capabilities{
 			CanSteer:            true,
-			CanFork:             canFork,
 			CanResume:           true,
 			SupportsThinking:    true,
 			SupportsApprovals:   true,
@@ -238,9 +233,6 @@ func (d *handoffRecordingDriver) SetOnTurnStart(fn func(*handoffRecordingHandle,
 }
 
 func (d *handoffRecordingDriver) StartSession(_ context.Context, cfg adapter.SessionConfig) (adapter.SessionHandle, error) {
-	if err := cfg.ValidateTokens(); err != nil {
-		return nil, err
-	}
 	d.mu.Lock()
 	d.startCalls = append(d.startCalls, cfg)
 	if d.startErr != nil {
@@ -263,29 +255,10 @@ func (d *handoffRecordingDriver) StartSession(_ context.Context, cfg adapter.Ses
 	return h, nil
 }
 
-func (d *handoffRecordingDriver) StartForkedSession(_ context.Context, cfg adapter.SessionConfig) (adapter.SessionHandle, error) {
-	if err := cfg.ValidateForkConfig(); err != nil {
-		return nil, err
-	}
-	d.mu.Lock()
-	d.forkCalls = append(d.forkCalls, cfg)
-	if d.startErr != nil {
-		err := d.startErr
-		d.mu.Unlock()
-		return nil, err
-	}
-	d.seq++
-	tok := fmt.Sprintf("rtok_fork_%s_%d_%s", d.kind, d.seq, cfg.SessionID)
-	h := newHandoffRecordingHandle(d.kind, cfg, d.caps, tok, string(d.kind), d.onTurnStart)
-	d.handles = append(d.handles, h)
-	d.mu.Unlock()
-	return h, nil
-}
-
-func (d *handoffRecordingDriver) Snapshot() (startCalls, forkCalls []adapter.SessionConfig, handles []*handoffRecordingHandle) {
+func (d *handoffRecordingDriver) Snapshot() (startCalls []adapter.SessionConfig, handles []*handoffRecordingHandle) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return slices.Clone(d.startCalls), slices.Clone(d.forkCalls), slices.Clone(d.handles)
+	return slices.Clone(d.startCalls), slices.Clone(d.handles)
 }
 
 func waitForTurnCompletedEvent(t *testing.T, ctx context.Context, srv *daemon.Server, sessionID, turnID string) {
@@ -349,7 +322,7 @@ func TestContextHandoffService_TokenBudgetAndExtraction(t *testing.T) {
 	// 1b. Canonical 6-item extraction, noise filtering, 240-char compactness, budget clamping & delta mode.
 	t.Run("extract_filter_budget_and_delta", func(t *testing.T) {
 		ctx := context.Background()
-		st := openTestForkStore(t)
+		st := openTestStore(t)
 
 		proj := protocol.Project{ID: "proj_hf", HostID: "local", Name: "skein", RootPath: t.TempDir()}
 		if err := st.UpsertProject(ctx, proj); err != nil {
@@ -585,8 +558,8 @@ func TestSessionSetHarness_FullAndDeltaHandoffWithNativeResume(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	drvA := newHandoffRecordingDriver(protocol.HarnessCodex, true)
-	drvB := newHandoffRecordingDriver(protocol.HarnessOMP, false)
+	drvA := newHandoffRecordingDriver(protocol.HarnessCodex)
+	drvB := newHandoffRecordingDriver(protocol.HarnessOMP)
 
 	srv, _ := startTestServer(t, daemon.Config{
 		Drivers: []adapter.Driver{drvA, drvB},
@@ -609,7 +582,7 @@ func TestSessionSetHarness_FullAndDeltaHandoffWithNativeResume(t *testing.T) {
 	}, &sess); err != nil {
 		t.Fatalf("session.create: %v", err)
 	}
-	_, _, handlesA := drvA.Snapshot()
+	_, handlesA := drvA.Snapshot()
 	if len(handlesA) != 1 {
 		t.Fatalf("expected 1 handle on drvA, got %d", len(handlesA))
 	}
@@ -644,7 +617,7 @@ func TestSessionSetHarness_FullAndDeltaHandoffWithNativeResume(t *testing.T) {
 	}
 
 	// Verify B received a fresh start (no ResumeToken) and worklog handoff boundary was persisted.
-	startCallsB, _, handlesB := drvB.Snapshot()
+	startCallsB, handlesB := drvB.Snapshot()
 	if len(startCallsB) != 1 || startCallsB[0].ResumeToken != "" {
 		t.Fatalf("expected fresh StartSession on B with empty ResumeToken, got %+v", startCallsB)
 	}
@@ -740,7 +713,7 @@ func TestSessionSetHarness_FullAndDeltaHandoffWithNativeResume(t *testing.T) {
 		t.Fatalf("expected harness back on codex, got %q", switchedBackA.Harness)
 	}
 
-	startCallsA, _, handlesA := drvA.Snapshot()
+	startCallsA, handlesA := drvA.Snapshot()
 	if len(startCallsA) != 2 || startCallsA[1].ResumeToken != origTokenA {
 		t.Fatalf("expected A restored with original ResumeToken %q, got calls=%+v", origTokenA, startCallsA)
 	}
@@ -820,26 +793,24 @@ func TestSessionSetHarness_FullAndDeltaHandoffWithNativeResume(t *testing.T) {
 	}
 	waitForTurnCompletedEvent(t, ctx, srv, sess.ID, t4.TurnID)
 
-	startCallsA, _, _ = drvA.Snapshot()
+	startCallsA, _ = drvA.Snapshot()
 	if len(startCallsA) != 3 || startCallsA[2].ResumeToken != origTokenA {
 		t.Fatalf("expected lazy resume of A with %q after rollback, got %+v", origTokenA, startCallsA)
 	}
 }
 
 // -----------------------------------------------------------------------------
-// 3. Cross-Harness Fork, Auto-Worktree (skein/<hex>), Timeline Seeding & ListChildren
+// 3. Auto-Worktree Branch Creation (skein/<hex>) on worktree.create & session.create
 // -----------------------------------------------------------------------------
 
-func TestCrossHarnessForkAutoWorktreeAndTimelineSeeding(t *testing.T) {
+func TestAutoWorktreeBranchCreation(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	// Parent driver explicitly sets CanFork=false to verify cross-harness fork does NOT require native CanFork!
-	drvCodex := newHandoffRecordingDriver(protocol.HarnessCodex, false)
-	drvOMP := newHandoffRecordingDriver(protocol.HarnessOMP, true)
+	drvCodex := newHandoffRecordingDriver(protocol.HarnessCodex)
 
 	srv, _ := startTestServer(t, daemon.Config{
-		Drivers: []adapter.Driver{drvCodex, drvOMP},
+		Drivers: []adapter.Driver{drvCodex},
 	})
 	cli := dialLocalRPC(t, ctx, srv, srv.LocalToken())
 	repo := initGitRepo(t)
@@ -863,169 +834,31 @@ func TestCrossHarnessForkAutoWorktreeAndTimelineSeeding(t *testing.T) {
 	}
 
 	// 3b. session.create with CreateWorktree: true auto-creates a skein/<8-hex> worktree.
-	var parent protocol.Session
+	var sess protocol.Session
 	if err := cli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
 		ProjectID:      openRes.ID,
 		CreateWorktree: true,
-		Title:          "parent-auto-wt",
+		Title:          "auto-wt-thread",
 		Harness:        protocol.HarnessCodex,
-	}, &parent); err != nil {
+	}, &sess); err != nil {
 		t.Fatalf("session.create(CreateWorktree): %v", err)
 	}
-	if parent.WorktreeID == "" || parent.Capabilities.CanFork {
-		t.Fatalf("unexpected parent session: %+v", parent)
+	if sess.WorktreeID == "" {
+		t.Fatalf("unexpected session without WorktreeID: %+v", sess)
 	}
-	parentWT, err := srv.Store().GetWorktree(ctx, parent.WorktreeID)
+	sessWT, err := srv.Store().GetWorktree(ctx, sess.WorktreeID)
 	if err != nil {
-		t.Fatalf("GetWorktree(parent): %v", err)
+		t.Fatalf("GetWorktree(session): %v", err)
 	}
-	if !skeinBranchRE.MatchString(parentWT.Branch) {
-		t.Fatalf("session.create auto worktree branch = %q, want skein/<8-hex>", parentWT.Branch)
+	if !skeinBranchRE.MatchString(sessWT.Branch) {
+		t.Fatalf("session.create auto worktree branch = %q, want skein/<8-hex>", sessWT.Branch)
 	}
-
-	// Run a turn on parent so there is real timeline history to clone and hand off.
-	var t1 daemon.StartTurnRPCResult
-	if err := cli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
-		StartTurnParams: protocol.StartTurnParams{
-			SessionID: parent.ID,
-			Prompt:    "PARENT_DESIGN_SPEC_PROMPT",
-		},
-	}, &t1); err != nil {
-		t.Fatalf("parent turn.start: %v", err)
+	if _, statErr := os.Stat(sessWT.Path); statErr != nil {
+		t.Fatalf("expected session worktree path %q to exist on disk: %v", sessWT.Path, statErr)
 	}
-	waitForTurnCompletedEvent(t, ctx, srv, parent.ID, t1.TurnID)
-
-	// Invalid TargetHarness values must be explicitly rejected with CodeInvalidParams/ErrInvalidParams.
-	for _, badHarness := range []protocol.HarnessKind{"unknown_harness", protocol.HarnessPTY} {
-		badErr := cli.Call(ctx, protocol.MethodSessionFork, protocol.ForkSessionParams{
-			SessionID:     parent.ID,
-			TargetHarness: badHarness,
-		}, nil)
-		assertRPCError(t, badErr, protocol.CodeInvalidParams, protocol.ErrInvalidParams)
-	}
-
-	// Subscribe to live events before forking to assert live EventHub delivery of cloned events!
-	var subRes daemon.SubscribeEventsResult
-	if err := cli.Call(ctx, protocol.MethodEventsSubscribe, protocol.SubscribeEventsParams{}, &subRes); err != nil {
-		t.Fatalf("events.subscribe: %v", err)
-	}
-
-	// 3c. Cross-harness fork (Codex[CanFork=false] -> OMP) with CreateWorktree: true!
-	var child protocol.Session
-	if err := cli.Call(ctx, protocol.MethodSessionFork, protocol.ForkSessionParams{
-		SessionID:      parent.ID,
-		CreateWorktree: true,
-		Title:          "child-omp-fork",
-		TargetHarness:  protocol.HarnessOMP,
-		TargetModel:    "claude-sonnet-4",
-	}, &child); err != nil {
-		t.Fatalf("cross-harness session.fork: %v", err)
-	}
-	if child.ParentSessionID != parent.ID || child.Harness != protocol.HarnessOMP || child.Model != "claude-sonnet-4" {
-		t.Fatalf("unexpected child session: %+v", child)
-	}
-	if child.WorktreeID == "" || child.WorktreeID == parent.WorktreeID {
-		t.Fatalf("expected distinct new worktree for child, got %q (parent=%q)", child.WorktreeID, parent.WorktreeID)
-	}
-	childWT, err := srv.Store().GetWorktree(ctx, child.WorktreeID)
-	if err != nil {
-		t.Fatalf("GetWorktree(child): %v", err)
-	}
-	if !skeinBranchRE.MatchString(childWT.Branch) {
-		t.Fatalf("fork auto worktree branch = %q, want skein/<8-hex>", childWT.Branch)
-	}
-	if _, statErr := os.Stat(childWT.Path); statErr != nil {
-		t.Fatalf("expected child worktree path %q to exist on disk: %v", childWT.Path, statErr)
-	}
-
-	// Verify OMP driver received childWT.Path during StartSession!
-	ompCalls, _, ompHandles := drvOMP.Snapshot()
-	if len(ompCalls) != 1 || ompCalls[0].WorktreePath != childWT.Path {
-		t.Fatalf("OMP StartSession WorktreePath mismatch: calls=%+v want=%q", ompCalls, childWT.Path)
-	}
-
-	// Verify cloned parent events were delivered live over EventHub for child!
-	sawChildCreated := false
-	sawClonedTurnStarted := false
-	sawClonedAssistant := false
-	deadline := time.After(4 * time.Second)
-	for !(sawChildCreated && sawClonedTurnStarted && sawClonedAssistant) {
-		select {
-		case env := <-cli.eventsCh:
-			if env.SessionID != child.ID {
-				continue
-			}
-			switch env.Type {
-			case protocol.EventSessionCreated:
-				sawChildCreated = true
-			case protocol.EventTurnStarted:
-				var p protocol.TurnStartedPayload
-				if json.Unmarshal(env.Payload, &p) == nil && p.Prompt == "PARENT_DESIGN_SPEC_PROMPT" {
-					sawClonedTurnStarted = true
-				}
-			case protocol.EventMessageCompleted:
-				sawClonedAssistant = true
-			}
-		case <-deadline:
-			t.Fatalf("timed out waiting for cloned child events over hub: created=%v turnStarted=%v assistant=%v",
-				sawChildCreated, sawClonedTurnStarted, sawClonedAssistant)
-		}
-	}
-
-	// Verify child's first turn receives parent's portable handoff preamble + untruncated user prompt!
-	var childTurn daemon.StartTurnRPCResult
-	if err := cli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
-		StartTurnParams: protocol.StartTurnParams{
-			SessionID: child.ID,
-			Prompt:    "CHILD_FIRST_PROMPT_UNTRUNCATED",
-		},
-	}, &childTurn); err != nil {
-		t.Fatalf("child turn.start: %v", err)
-	}
-	waitForTurnCompletedEvent(t, ctx, srv, child.ID, childTurn.TurnID)
-
-	ompPrompts := ompHandles[0].ReceivedPrompts()
-	if len(ompPrompts) != 1 ||
-		!strings.Contains(ompPrompts[0], `mode="full"`) ||
-		!strings.Contains(ompPrompts[0], "PARENT_DESIGN_SPEC_PROMPT") ||
-		!strings.HasSuffix(ompPrompts[0], "\n\nCHILD_FIRST_PROMPT_UNTRUNCATED") {
-		t.Fatalf("unexpected child handoff prompt:\n%v", ompPrompts)
-	}
-
-	// Verify session.list_children returns the forked child.
-	var children []protocol.Session
-	if err := cli.Call(ctx, protocol.MethodSessionListChildren, protocol.ListChildSessionsParams{
-		ParentSessionID: parent.ID,
-	}, &children); err != nil {
-		t.Fatalf("session.list_children: %v", err)
-	}
-	if len(children) != 1 || children[0].ID != child.ID {
-		t.Fatalf("unexpected session.list_children result: %+v", children)
-	}
-
-	// 3d. Same-harness native fork with CreateWorktree: true creates worktree BEFORE StartForkedSession
-	// and passes the new worktree path to the fork driver.
-	var grandChild protocol.Session
-	if err := cli.Call(ctx, protocol.MethodSessionFork, protocol.ForkSessionParams{
-		SessionID:      child.ID,
-		CreateWorktree: true,
-		Title:          "grandchild-same-harness-autowt",
-	}, &grandChild); err != nil {
-		t.Fatalf("same-harness session.fork(CreateWorktree): %v", err)
-	}
-	if grandChild.WorktreeID == "" || grandChild.WorktreeID == child.WorktreeID {
-		t.Fatalf("expected distinct worktree on same-harness fork, got %q", grandChild.WorktreeID)
-	}
-	gcWT, err := srv.Store().GetWorktree(ctx, grandChild.WorktreeID)
-	if err != nil {
-		t.Fatalf("GetWorktree(grandChild): %v", err)
-	}
-	if !skeinBranchRE.MatchString(gcWT.Branch) {
-		t.Fatalf("same-harness fork auto branch = %q, want skein/<8-hex>", gcWT.Branch)
-	}
-	_, ompForkCalls, _ := drvOMP.Snapshot()
-	if len(ompForkCalls) != 1 || ompForkCalls[0].WorktreePath != gcWT.Path {
-		t.Fatalf("StartForkedSession did not receive newly created worktree path %q: %+v", gcWT.Path, ompForkCalls)
+	startCalls, _ := drvCodex.Snapshot()
+	if len(startCalls) != 1 || startCalls[0].WorktreePath != sessWT.Path {
+		t.Fatalf("StartSession WorktreePath mismatch: calls=%+v want=%q", startCalls, sessWT.Path)
 	}
 }
 
@@ -1037,7 +870,7 @@ func TestSessionMoveWorktree_MainToNewAndBetweenWorktrees(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	drv := newHandoffRecordingDriver(protocol.HarnessCodex, true)
+	drv := newHandoffRecordingDriver(protocol.HarnessCodex)
 	srv, _ := startTestServer(t, daemon.Config{
 		Drivers: []adapter.Driver{drv},
 	})
@@ -1071,7 +904,7 @@ func TestSessionMoveWorktree_MainToNewAndBetweenWorktrees(t *testing.T) {
 	}
 	waitForTurnCompletedEvent(t, ctx, srv, sess.ID, t1.TurnID)
 
-	_, _, handles := drv.Snapshot()
+	_, handles := drv.Snapshot()
 	origToken := handles[0].ResumeToken()
 
 	// Move 1: Main checkout -> newly auto-created worktree (native ResumeToken migration succeeds).
@@ -1090,7 +923,7 @@ func TestSessionMoveWorktree_MainToNewAndBetweenWorktrees(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetWorktree(wt1): %v", err)
 	}
-	startCalls, _, handles := drv.Snapshot()
+	startCalls, handles := drv.Snapshot()
 	if len(startCalls) != 2 || startCalls[1].WorktreePath != wt1.Path || startCalls[1].ResumeToken != origToken {
 		t.Fatalf("expected native resume in wt1 %q with token %q, got %+v", wt1.Path, origToken, startCalls)
 	}
@@ -1130,7 +963,7 @@ func TestSessionMoveWorktree_MainToNewAndBetweenWorktrees(t *testing.T) {
 	}
 	waitForTurnCompletedEvent(t, ctx, srv, sess.ID, t2.TurnID)
 
-	_, _, handles = drv.Snapshot()
+	_, handles = drv.Snapshot()
 	latestHandle := handles[len(handles)-1]
 	prompts := latestHandle.ReceivedPrompts()
 	if len(prompts) != 1 ||
@@ -1161,231 +994,7 @@ func TestSessionMoveWorktree_MainToNewAndBetweenWorktrees(t *testing.T) {
 }
 
 // -----------------------------------------------------------------------------
-// 5. Child-to-Parent Merge-Back (Delta Since fork_base_seq, Worklog, Idempotency)
-// -----------------------------------------------------------------------------
-
-func TestSessionMergeBack_DeltaCursorAndIdempotency(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-
-	drvCodex := newHandoffRecordingDriver(protocol.HarnessCodex, true)
-	drvOMP := newHandoffRecordingDriver(protocol.HarnessOMP, true)
-
-	srv, _ := startTestServer(t, daemon.Config{
-		Drivers: []adapter.Driver{drvCodex, drvOMP},
-	})
-	cli := dialLocalRPC(t, ctx, srv, srv.LocalToken())
-	repo := initGitRepo(t)
-
-	var openRes daemon.ProjectOpenResult
-	if err := cli.Call(ctx, protocol.MethodProjectOpen, daemon.ProjectOpenParams{Path: repo}, &openRes); err != nil {
-		t.Fatalf("project.open: %v", err)
-	}
-
-	// Parent runs Turn 1.
-	var parent protocol.Session
-	if err := cli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
-		ProjectID: openRes.ID,
-		Title:     "parent-main-thread",
-		Harness:   protocol.HarnessCodex,
-	}, &parent); err != nil {
-		t.Fatalf("session.create(parent): %v", err)
-	}
-	var pTurn1 daemon.StartTurnRPCResult
-	if err := cli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
-		StartTurnParams: protocol.StartTurnParams{
-			SessionID: parent.ID,
-			Prompt:    "PARENT_PRE_FORK_WORK",
-		},
-	}, &pTurn1); err != nil {
-		t.Fatalf("parent turn.start: %v", err)
-	}
-	waitForTurnCompletedEvent(t, ctx, srv, parent.ID, pTurn1.TurnID)
-
-	// Root session cannot be merged back.
-	rootErr := cli.Call(ctx, protocol.MethodSessionMergeBack, protocol.MergeBackSessionParams{
-		ChildSessionID: parent.ID,
-	}, nil)
-	assertRPCError(t, rootErr, protocol.CodeInvalidParams, protocol.ErrInvalidParams)
-
-	// Fork parent -> child on OMP.
-	var child protocol.Session
-	if err := cli.Call(ctx, protocol.MethodSessionFork, protocol.ForkSessionParams{
-		SessionID:     parent.ID,
-		Title:         "child-research-branch",
-		TargetHarness: protocol.HarnessOMP,
-	}, &child); err != nil {
-		t.Fatalf("session.fork(child): %v", err)
-	}
-
-	// Child runs post-fork Turn 2 and emits an edit worklog.
-	var cTurn1 daemon.StartTurnRPCResult
-	if err := cli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
-		StartTurnParams: protocol.StartTurnParams{
-			SessionID: child.ID,
-			Prompt:    "CHILD_POST_FORK_DISCOVERY_1",
-		},
-	}, &cTurn1); err != nil {
-		t.Fatalf("child turn.start #1: %v", err)
-	}
-	waitForTurnCompletedEvent(t, ctx, srv, child.ID, cTurn1.TurnID)
-	if _, err := srv.Store().AppendEvent(ctx, child.ID, cTurn1.TurnID, protocol.EventWorkLogEntry, protocol.WorkLogPayload{
-		EntryID:   "wl_child_edit_1",
-		Kind:      "edit",
-		Title:     "Implemented cache",
-		FilePaths: []string{"internal/cache/cache.go"},
-		Additions: 30,
-		Deletions: 2,
-		Status:    "done",
-	}); err != nil {
-		t.Fatalf("append child worklog: %v", err)
-	}
-
-	// Merge back (queued for parent's next turn).
-	var mb1 protocol.MergeBackSessionResult
-	if err := cli.Call(ctx, protocol.MethodSessionMergeBack, protocol.MergeBackSessionParams{
-		ChildSessionID: child.ID,
-		Note:           "Ready for parent review",
-		StartTurn:      false,
-	}, &mb1); err != nil {
-		t.Fatalf("session.merge_back #1: %v", err)
-	}
-	if mb1.ParentSessionID != parent.ID || mb1.ChildSessionID != child.ID || !mb1.QueuedForNextTurn || mb1.TurnID != "" {
-		t.Fatalf("unexpected merge_back #1 result: %+v", mb1)
-	}
-	if mb1.Handoff.Mode != daemon.HandoffModeMergeBack ||
-		!strings.Contains(mb1.Handoff.PromptText, "CHILD_POST_FORK_DISCOVERY_1") ||
-		!strings.Contains(mb1.Handoff.PromptText, "Ready for parent review") ||
-		!slices.Contains(mb1.Handoff.ChangedFiles, "internal/cache/cache.go") ||
-		strings.Contains(mb1.Handoff.PromptText, "[user] PARENT_PRE_FORK_WORK") {
-		t.Fatalf("unexpected merge_back #1 handoff packet:\n%+v", mb1.Handoff)
-	}
-
-	// Verify parent worklog entry & merge_back:<childID> memory record.
-	repParent, err := srv.Store().ReplayEvents(ctx, protocol.ReplayEventsParams{SessionID: parent.ID, Limit: 500})
-	if err != nil {
-		t.Fatalf("ReplayEvents(parent): %v", err)
-	}
-	foundMergeWL := false
-	for _, ev := range repParent.Events {
-		if ev.Type == protocol.EventWorkLogEntry {
-			var wl protocol.WorkLogPayload
-			_ = json.Unmarshal(ev.Payload, &wl)
-			if wl.Kind == "subagent" && strings.HasPrefix(wl.EntryID, "mergeback-"+child.ID+"-") &&
-				strings.Contains(wl.Title, child.Title) {
-				foundMergeWL = true
-			}
-		}
-	}
-	if !foundMergeWL {
-		t.Fatal("expected subagent mergeback EventWorkLogEntry on parent")
-	}
-
-	var parentMems []protocol.MemoryRecord
-	if err := cli.Call(ctx, protocol.MethodMemoryList, protocol.MemoryListParams{
-		ProjectID: openRes.ID,
-		SessionID: parent.ID,
-		Scope:     "session",
-	}, &parentMems); err != nil {
-		t.Fatalf("memory.list(parent): %v", err)
-	}
-	foundMergeMem := false
-	for _, m := range parentMems {
-		if m.Key == "merge_back:"+child.ID {
-			foundMergeMem = true
-		}
-	}
-	if !foundMergeMem {
-		t.Fatalf("expected merge_back:%s in memory.list, got %+v", child.ID, parentMems)
-	}
-
-	// Parent's next turn consumes the queued merge-back handoff.
-	var pTurn2 daemon.StartTurnRPCResult
-	if err := cli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
-		StartTurnParams: protocol.StartTurnParams{
-			SessionID: parent.ID,
-			Prompt:    "PARENT_INTEGRATE_PROMPT",
-		},
-	}, &pTurn2); err != nil {
-		t.Fatalf("parent turn.start #2: %v", err)
-	}
-	waitForTurnCompletedEvent(t, ctx, srv, parent.ID, pTurn2.TurnID)
-
-	_, _, parentHandles := drvCodex.Snapshot()
-	parentPrompts := parentHandles[0].ReceivedPrompts()
-	if len(parentPrompts) != 2 ||
-		!strings.Contains(parentPrompts[1], `mode="merge_back"`) ||
-		!strings.Contains(parentPrompts[1], "CHILD_POST_FORK_DISCOVERY_1") ||
-		!strings.HasSuffix(parentPrompts[1], "\n\nPARENT_INTEGRATE_PROMPT") {
-		t.Fatalf("parent turn #2 did not consume merge_back handoff properly:\n%v", parentPrompts)
-	}
-
-	// Second immediate merge_back with no new child events -> idempotent cursor (0 items, empty PromptText).
-	var mb2 protocol.MergeBackSessionResult
-	if err := cli.Call(ctx, protocol.MethodSessionMergeBack, protocol.MergeBackSessionParams{
-		ChildSessionID: child.ID,
-	}, &mb2); err != nil {
-		t.Fatalf("session.merge_back #2 (idempotent): %v", err)
-	}
-	if mb2.Handoff.IncludedItems != 0 || mb2.Handoff.PromptText != "" || mb2.QueuedForNextTurn {
-		t.Fatalf("expected empty idempotent merge_back #2, got %+v", mb2)
-	}
-
-	// Child runs Turn 3, then merge_back with StartTurn: true -> starts parent turn immediately with ONLY Turn 3 delta!
-	var cTurn2 daemon.StartTurnRPCResult
-	if err := cli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
-		StartTurnParams: protocol.StartTurnParams{
-			SessionID: child.ID,
-			Prompt:    "CHILD_POST_FORK_DISCOVERY_2",
-		},
-	}, &cTurn2); err != nil {
-		t.Fatalf("child turn.start #2: %v", err)
-	}
-	waitForTurnCompletedEvent(t, ctx, srv, child.ID, cTurn2.TurnID)
-
-	var mb3 protocol.MergeBackSessionResult
-	if err := cli.Call(ctx, protocol.MethodSessionMergeBack, protocol.MergeBackSessionParams{
-		ChildSessionID: child.ID,
-		Note:           "Second delta",
-		StartTurn:      true,
-	}, &mb3); err != nil {
-		t.Fatalf("session.merge_back #3 (StartTurn=true): %v", err)
-	}
-	if mb3.TurnID == "" || mb3.QueuedForNextTurn {
-		t.Fatalf("expected immediate turn on parent for StartTurn=true, got %+v", mb3)
-	}
-	waitForTurnCompletedEvent(t, ctx, srv, parent.ID, mb3.TurnID)
-
-	parentPrompts = parentHandles[0].ReceivedPrompts()
-	if len(parentPrompts) != 3 ||
-		!strings.Contains(parentPrompts[2], "CHILD_POST_FORK_DISCOVERY_2") ||
-		strings.Contains(parentPrompts[2], "CHILD_POST_FORK_DISCOVERY_1") {
-		t.Fatalf("expected third merge_back turn to include ONLY Turn 3 delta, got:\n%s", parentPrompts[2])
-	}
-
-	// Active-turn guard on child blocks merge_back with ErrSessionBusy.
-	_, _, childHandles := drvOMP.Snapshot()
-	childHandles[0].SetHoldTurn(true)
-	var heldChild daemon.StartTurnRPCResult
-	if err := cli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
-		StartTurnParams: protocol.StartTurnParams{
-			SessionID: child.ID,
-			Prompt:    "busy child turn",
-		},
-	}, &heldChild); err != nil {
-		t.Fatalf("held child turn.start: %v", err)
-	}
-	busyErr := cli.Call(ctx, protocol.MethodSessionMergeBack, protocol.MergeBackSessionParams{
-		ChildSessionID: child.ID,
-	}, nil)
-	assertRPCError(t, busyErr, protocol.CodeConflict, protocol.ErrSessionBusy)
-	childHandles[0].ReleaseTurn(heldChild.TurnID)
-	childHandles[0].SetHoldTurn(false)
-	waitForTurnCompletedEvent(t, ctx, srv, child.ID, heldChild.TurnID)
-}
-
-// -----------------------------------------------------------------------------
-// 6. Shared-Worktree Diff Fan-Out Across Sibling Sessions
+// 5. Shared-Worktree Diff Fan-Out Across Sibling Sessions
 // -----------------------------------------------------------------------------
 
 func TestSharedWorktreeDiffFanOut(t *testing.T) {
@@ -1394,7 +1003,7 @@ func TestSharedWorktreeDiffFanOut(t *testing.T) {
 
 	repo := initGitRepo(t)
 	wtMgr := worktree.NewManager("")
-	drv := newHandoffRecordingDriver(protocol.HarnessCodex, true)
+	drv := newHandoffRecordingDriver(protocol.HarnessCodex)
 	drv.SetOnTurnStart(func(h *handoffRecordingHandle, _ adapter.TurnRequest) {
 		// Mutate README.md in the session's worktree before EventTurnCompleted triggers background diff refresh.
 		readmePath := filepath.Join(h.cfg.WorktreePath, "README.md")
@@ -1534,8 +1143,8 @@ func TestMemoryRPCsAndHandoffPreview(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	drvCodex := newHandoffRecordingDriver(protocol.HarnessCodex, true)
-	drvOMP := newHandoffRecordingDriver(protocol.HarnessOMP, true)
+	drvCodex := newHandoffRecordingDriver(protocol.HarnessCodex)
+	drvOMP := newHandoffRecordingDriver(protocol.HarnessOMP)
 
 	srv, _ := startTestServer(t, daemon.Config{
 		Drivers: []adapter.Driver{drvCodex, drvOMP},

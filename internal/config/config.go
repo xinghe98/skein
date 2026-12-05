@@ -599,7 +599,7 @@ func validateAppConfig(file, raw string, cfg AppConfig) []Diagnostic {
 	}
 
 	switch strings.ToLower(strings.TrimSpace(cfg.DefaultEffort)) {
-	case "", "off", "none", "minimal", "low", "medium", "high", "xhigh", "max":
+	case "", "off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra":
 	default:
 		line, col := findKeyLineCol(raw, "", "default_effort")
 		diags = append(diags, Diagnostic{
@@ -607,7 +607,7 @@ func validateAppConfig(file, raw string, cfg AppConfig) []Diagnostic {
 			Line:    line,
 			Column:  col,
 			Code:    DiagCodeInvalidEnum,
-			Message: fmt.Sprintf("invalid default_effort %q (allowed: empty, off, none, minimal, low, medium, high, xhigh, max)", cfg.DefaultEffort),
+			Message: fmt.Sprintf("invalid default_effort %q (allowed: empty, off, none, minimal, low, medium, high, xhigh, max, ultra)", cfg.DefaultEffort),
 		})
 	}
 

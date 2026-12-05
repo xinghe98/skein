@@ -10,25 +10,34 @@ package acp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
+	acp "github.com/coder/acp-go-sdk"
 	"github.com/xinghe98/skein/internal/adapter"
 	"github.com/xinghe98/skein/pkg/protocol"
 )
 
 const (
-	defaultProbeTimeout     = 3 * time.Second
-	defaultHandshakeTimeout = 15 * time.Second
-	defaultCloseTimeout     = 4 * time.Second
-	probeMaxOutputBytes     = 8 * 1024
-	stderrDiagnosticBytes   = 4 * 1024
+	defaultProbeTimeout         = 3 * time.Second
+	defaultHandshakeTimeout     = 15 * time.Second
+	defaultCloseTimeout         = 4 * time.Second
+	openCodeDiscoveryTimeout    = 25 * time.Second
+	antigravityDiscoveryTimeout = 90 * time.Second
+	defaultCommandWaitTimeout   = 1500 * time.Millisecond
+	probeMaxOutputBytes         = 8 * 1024
+	stderrDiagnosticBytes       = 4 * 1024
 )
 
 type harnessProfile struct {
@@ -76,13 +85,15 @@ type Driver struct {
 	// transport or subprocess is created, even when test hooks are configured.
 	testArgsOverride     []string
 	testProbeEnv         map[string]string
+	testDiscoverEnv      map[string]string
 	testSpawnAttempted   func(binary string, args []string)
 	testTransportFactory func(ctx context.Context, cfg adapter.SessionConfig, args []string) (sessionTransport, error)
 }
 
 var (
-	_ adapter.Driver             = (*Driver)(nil)
-	_ adapter.SessionForkStarter = (*Driver)(nil)
+	_ adapter.Driver            = (*Driver)(nil)
+	_ adapter.ModelDiscoverer   = (*Driver)(nil)
+	_ adapter.CommandDiscoverer = (*Driver)(nil)
 )
 
 // NewOpenCodeDriver constructs an ACP adapter.Driver for OpenCode (`opencode acp`).
@@ -114,7 +125,6 @@ func (d *Driver) Probe(ctx context.Context) (protocol.HarnessInfo, error) {
 		DisplayName:  d.profile.displayName,
 		Available:    false,
 		Capabilities: baselineCapabilities(),
-		Models:       defaultModelsFor(d.profile.kind),
 	}
 	if err := ctx.Err(); err != nil {
 		return info, err
@@ -203,12 +213,9 @@ func (d *Driver) runVersionProbe(ctx context.Context, binPath string) (string, b
 }
 
 // StartSession spawns an isolated ACP subprocess (or test transport), executes the
-// ACP v1 handshake + session setup/resumption/forking, and returns a live SessionHandle.
+// ACP v1 handshake + session setup/resumption, and returns a live SessionHandle.
 func (d *Driver) StartSession(ctx context.Context, cfg adapter.SessionConfig) (adapter.SessionHandle, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if err := cfg.ValidateTokens(); err != nil {
 		return nil, err
 	}
 
@@ -253,17 +260,405 @@ func (d *Driver) StartSession(ctx context.Context, cfg adapter.SessionConfig) (a
 	return handle, nil
 }
 
-// StartForkedSession implements adapter.SessionForkStarter by validating
-// cfg.ForkSourceToken and delegating to StartSession so all transport setup and
-// Antigravity compliance gates execute identically.
-func (d *Driver) StartForkedSession(ctx context.Context, cfg adapter.SessionConfig) (adapter.SessionHandle, error) {
+// DiscoveryTimeout returns the harness-appropriate timeout for dynamic ACP model discovery.
+func (d *Driver) DiscoveryTimeout() time.Duration {
+	if d.profile.kind == protocol.HarnessAntigravity {
+		return antigravityDiscoveryTimeout
+	}
+	return openCodeDiscoveryTimeout
+}
+
+// ContextFingerprint returns a deterministic SHA-256 hash covering the resolved binary,
+// harness config/auth files, and relevant environment variables.
+func (d *Driver) ContextFingerprint(ctx context.Context) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	binPath, _ := adapter.ResolveHarnessBinary(d.binaryOverride, d.profile.baseName, fallbackDirsFor(d.profile.kind))
+	return d.contextFingerprintForBin(binPath), nil
+}
+
+func (d *Driver) contextFingerprintForBin(binPath string) string {
+	home, _ := os.UserHomeDir()
+	appData := os.Getenv("APPDATA")
+	localAppData := os.Getenv("LOCALAPPDATA")
+
+	var configPaths []string
+	var envKeys []string
+
+	switch d.profile.kind {
+	case protocol.HarnessOpenCode:
+		if home != "" {
+			configPaths = append(configPaths,
+				filepath.Join(home, ".config", "opencode", "opencode.json"),
+				filepath.Join(home, ".config", "opencode", "opencode.jsonc"),
+				filepath.Join(home, ".local", "share", "opencode", "auth.json"),
+			)
+		}
+		if xdgCfg := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); xdgCfg != "" {
+			configPaths = append(configPaths, filepath.Join(xdgCfg, "opencode", "opencode.json"))
+		}
+		if xdgData := strings.TrimSpace(os.Getenv("XDG_DATA_HOME")); xdgData != "" {
+			configPaths = append(configPaths, filepath.Join(xdgData, "opencode", "auth.json"))
+		}
+		if ocCfg := strings.TrimSpace(os.Getenv("OPENCODE_CONFIG")); ocCfg != "" {
+			configPaths = append(configPaths, ocCfg)
+		}
+		if runtime.GOOS == "windows" {
+			if appData != "" {
+				configPaths = append(configPaths, filepath.Join(appData, "opencode", "opencode.json"))
+			}
+			if localAppData != "" {
+				configPaths = append(configPaths, filepath.Join(localAppData, "opencode", "auth.json"))
+			}
+		}
+		envKeys = []string{
+			"OPENCODE_CONFIG",
+			"OPENCODE_CONFIG_CONTENT",
+			"OPENCODE_API_KEY",
+			"ANTHROPIC_API_KEY",
+			"OPENAI_API_KEY",
+			"GEMINI_API_KEY",
+			"OPENROUTER_API_KEY",
+			"XAI_API_KEY",
+			"DEEPSEEK_API_KEY",
+		}
+
+	case protocol.HarnessAntigravity:
+		if home != "" {
+			configPaths = append(configPaths,
+				filepath.Join(home, ".gemini", "settings.json"),
+				filepath.Join(home, ".gemini", "oauth_creds.json"),
+				filepath.Join(home, ".gemini", "google_accounts.json"),
+				filepath.Join(home, ".config", "agy", "config.json"),
+				filepath.Join(home, ".config", "agy", "auth.json"),
+				filepath.Join(home, ".config", "antigravity", "config.json"),
+			)
+		}
+		if runtime.GOOS == "windows" {
+			if appData != "" {
+				configPaths = append(configPaths, filepath.Join(appData, "agy", "config.json"))
+			}
+			if localAppData != "" {
+				configPaths = append(configPaths, filepath.Join(localAppData, "agy", "config.json"))
+			}
+		}
+		envKeys = []string{
+			"GEMINI_API_KEY",
+			"GOOGLE_API_KEY",
+			"GOOGLE_APPLICATION_CREDENTIALS",
+			"AGY_CONFIG",
+			"AGY_HOME",
+			"ANTHROPIC_API_KEY",
+			"OPENAI_API_KEY",
+		}
+	}
+
+	return adapter.ComputeContextFingerprint(binPath, configPaths, envKeys)
+}
+
+// DiscoverModels queries the real upstream ACP harness (`opencode acp` or
+// `agy acp --stdio --disable-telemetry`) using raw JSON-RPC requests so BOTH
+// `configOptions` AND legacy `models.availableModels` are preserved.
+func (d *Driver) DiscoverModels(ctx context.Context) (adapter.ModelDiscoveryResult, error) {
+	if err := ctx.Err(); err != nil {
+		return adapter.ModelDiscoveryResult{}, classifyACPCatalogError(ctx, err, "")
+	}
+
+	discCtx := ctx
+	var cancel context.CancelFunc
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		discCtx, cancel = context.WithTimeout(ctx, d.DiscoveryTimeout())
+		defer cancel()
+	}
+
+	cwd, err := resolveSessionCwd("")
+	if err != nil {
+		cwd = os.TempDir()
+	}
+
+	// Enforces Antigravity compliance gate (#1) before any binary resolution or spawn!
+	args, err := d.buildSessionArgs(cwd)
+	if err != nil {
+		return adapter.ModelDiscoveryResult{}, &adapter.CatalogError{
+			Code: adapter.CatalogFailFailed,
+			Err:  err,
+		}
+	}
+
+	var (
+		transport sessionTransport
+		binPath   string
+	)
+	if d.testTransportFactory != nil {
+		if d.testSpawnAttempted != nil {
+			d.testSpawnAttempted("in-memory-pipe", slices.Clone(args))
+		}
+		transport, err = d.testTransportFactory(discCtx, adapter.SessionConfig{WorktreePath: cwd}, slices.Clone(args))
+		if err != nil {
+			return adapter.ModelDiscoveryResult{}, classifyACPCatalogError(discCtx, err, "")
+		}
+	} else {
+		// Re-enforce Antigravity compliance gate (#2) prior to binary resolution & spawn.
+		if d.profile.kind == protocol.HarnessAntigravity {
+			if err := adapter.ValidateAntigravityArgs(args); err != nil {
+				return adapter.ModelDiscoveryResult{}, &adapter.CatalogError{
+					Code: adapter.CatalogFailFailed,
+					Err:  err,
+				}
+			}
+		}
+
+		binPath, err = adapter.ResolveHarnessBinary(d.binaryOverride, d.profile.baseName, fallbackDirsFor(d.profile.kind))
+		if err != nil {
+			return adapter.ModelDiscoveryResult{}, &adapter.CatalogError{
+				Code: adapter.CatalogFailMissingExecutable,
+				Err:  err,
+			}
+		}
+
+		transport, err = d.spawnSubprocessTransport(adapter.SessionConfig{
+			WorktreePath: cwd,
+			ExtraEnv:     d.testDiscoverEnv,
+		}, cwd, args)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) || errors.Is(err, exec.ErrNotFound) {
+				return adapter.ModelDiscoveryResult{}, &adapter.CatalogError{
+					Code: adapter.CatalogFailMissingExecutable,
+					Err:  err,
+				}
+			}
+			return adapter.ModelDiscoveryResult{}, classifyACPCatalogError(discCtx, err, "")
+		}
+	}
+
+	defer func() {
+		closeCtx, closeCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer closeCancel()
+		_ = transport.Close(closeCtx)
+	}()
+
+	ctxHash := d.contextFingerprintForBin(binPath)
+
+	conn := acp.NewConnection(nil, transport.Stdin(), transport.Stdout())
+	conn.SetLogger(slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	initResp, err := acp.SendRequest[acpRawInitResponse](conn, discCtx, "initialize", acp.InitializeRequest{
+		ProtocolVersion: acp.ProtocolVersionNumber,
+		ClientInfo: &acp.Implementation{
+			Name:    "skein",
+			Title:   acp.Ptr("Skein"),
+			Version: "0.1.0",
+		},
+		ClientCapabilities: acp.ClientCapabilities{
+			Fs:       acp.FileSystemCapabilities{ReadTextFile: false, WriteTextFile: false},
+			Terminal: false,
+		},
+	})
+	if err != nil {
+		return adapter.ModelDiscoveryResult{}, classifyACPCatalogError(discCtx, err, transport.StderrTail(stderrDiagnosticBytes))
+	}
+
+	var rawResp acpRawSessionResponse
+	usedOptions := false
+	if initResp.AgentCapabilities.SessionCapabilities.Options != nil {
+		resp, optErr := acp.SendRequest[acpRawSessionResponse](conn, discCtx, "session/options", map[string]any{
+			"cwd": cwd,
+		})
+		if optErr == nil {
+			rawResp = resp
+			usedOptions = true
+		} else {
+			var reqErr *acp.RequestError
+			if !errors.As(optErr, &reqErr) || reqErr.Code != protocol.CodeMethodNotFound {
+				return adapter.ModelDiscoveryResult{}, classifyACPCatalogError(discCtx, optErr, transport.StderrTail(stderrDiagnosticBytes))
+			}
+		}
+	}
+
+	if !usedOptions {
+		resp, newErr := acp.SendRequest[acpRawSessionResponse](conn, discCtx, "session/new", map[string]any{
+			"cwd":        cwd,
+			"mcpServers": []any{},
+		})
+		if newErr != nil {
+			return adapter.ModelDiscoveryResult{}, classifyACPCatalogError(discCtx, newErr, transport.StderrTail(stderrDiagnosticBytes))
+		}
+		rawResp = resp
+
+		if initResp.AgentCapabilities.SessionCapabilities.Close != nil && strings.TrimSpace(string(rawResp.SessionId)) != "" {
+			closeSessCtx, closeSessCancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+			_, _ = acp.SendRequest[json.RawMessage](conn, closeSessCtx, "session/close", map[string]any{
+				"sessionId": string(rawResp.SessionId),
+			})
+			closeSessCancel()
+		}
+	}
+
+	extracted := extractACPModels(parseRawConfigOptions(rawResp.ConfigOptions), rawResp.Models, d.profile)
+	return adapter.ModelDiscoveryResult{
+		Models:      extracted.Models,
+		ContextHash: ctxHash,
+		FetchedAt:   time.Now().UTC(),
+	}, nil
+}
+
+// DiscoverCommands spawns the ACP harness (`opencode acp --cwd <cwd>` or
+// `agy acp --stdio --disable-telemetry`), initializes a short-lived session,
+// captures `session/update` `available_commands_update` notifications, sends
+// best-effort `session/close`, and returns normalized deduplicated slash commands.
+func (d *Driver) DiscoverCommands(ctx context.Context, cwd string) ([]protocol.SlashCommand, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if err := cfg.ValidateForkConfig(); err != nil {
+
+	discCtx := ctx
+	var cancel context.CancelFunc
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		discCtx, cancel = context.WithTimeout(ctx, d.DiscoveryTimeout())
+		defer cancel()
+	}
+
+	resolvedCwd, err := resolveSessionCwd(cwd)
+	if err != nil {
+		resolvedCwd = os.TempDir()
+	}
+
+	// Enforces Antigravity compliance gate (#1) before any binary resolution or spawn.
+	args, err := d.buildSessionArgs(resolvedCwd)
+	if err != nil {
 		return nil, err
 	}
-	return d.StartSession(ctx, cfg)
+
+	var transport sessionTransport
+	if d.testTransportFactory != nil {
+		if d.testSpawnAttempted != nil {
+			d.testSpawnAttempted("in-memory-pipe", slices.Clone(args))
+		}
+		transport, err = d.testTransportFactory(discCtx, adapter.SessionConfig{WorktreePath: resolvedCwd}, slices.Clone(args))
+		if err != nil {
+			return nil, convertACPError("ACP command discovery failed", err, "")
+		}
+	} else {
+		// Re-enforce Antigravity compliance gate (#2) prior to binary resolution & spawn.
+		if d.profile.kind == protocol.HarnessAntigravity {
+			if err := adapter.ValidateAntigravityArgs(args); err != nil {
+				return nil, err
+			}
+		}
+		transport, err = d.spawnSubprocessTransport(adapter.SessionConfig{
+			WorktreePath: resolvedCwd,
+			ExtraEnv:     d.testDiscoverEnv,
+		}, resolvedCwd, args)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	defer func() {
+		closeCtx, closeCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer closeCancel()
+		_ = transport.Close(closeCtx)
+	}()
+
+	var (
+		cmdMu        sync.Mutex
+		capturedCmds []protocol.SlashCommand
+		gotCmdsOnce  sync.Once
+		gotCmdsCh    = make(chan struct{})
+	)
+	handler := func(_ context.Context, method string, params json.RawMessage) (any, *acp.RequestError) {
+		if method != "session/update" {
+			return nil, nil
+		}
+		cmds, ok := parseAvailableCommandsNotification(params)
+		if !ok {
+			return nil, nil
+		}
+		cmdMu.Lock()
+		capturedCmds = cmds
+		cmdMu.Unlock()
+		if len(cmds) > 0 {
+			gotCmdsOnce.Do(func() { close(gotCmdsCh) })
+		}
+		return nil, nil
+	}
+
+	conn := acp.NewConnection(handler, transport.Stdin(), transport.Stdout())
+	conn.SetLogger(slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	initResp, err := acp.SendRequest[acpRawInitResponse](conn, discCtx, "initialize", acp.InitializeRequest{
+		ProtocolVersion: acp.ProtocolVersionNumber,
+		ClientInfo: &acp.Implementation{
+			Name:    "skein",
+			Title:   acp.Ptr("Skein"),
+			Version: "0.1.0",
+		},
+		ClientCapabilities: acp.ClientCapabilities{
+			Fs:       acp.FileSystemCapabilities{ReadTextFile: false, WriteTextFile: false},
+			Terminal: false,
+		},
+	})
+	if err != nil {
+		return nil, convertACPError("ACP command discovery initialize failed", err, transport.StderrTail(stderrDiagnosticBytes))
+	}
+
+	rawResp, err := acp.SendRequest[acpRawSessionResponse](conn, discCtx, "session/new", map[string]any{
+		"cwd":        resolvedCwd,
+		"mcpServers": []any{},
+	})
+	if err != nil {
+		return nil, convertACPError("ACP command discovery session/new failed", err, transport.StderrTail(stderrDiagnosticBytes))
+	}
+
+	waitTimer := time.NewTimer(defaultCommandWaitTimeout)
+	select {
+	case <-gotCmdsCh:
+	case <-waitTimer.C:
+	case <-conn.Done():
+	case <-discCtx.Done():
+	}
+	waitTimer.Stop()
+
+	if initResp.AgentCapabilities.SessionCapabilities.Close != nil && strings.TrimSpace(string(rawResp.SessionId)) != "" {
+		closeSessCtx, closeSessCancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		_, _ = acp.SendRequest[json.RawMessage](conn, closeSessCtx, "session/close", map[string]any{
+			"sessionId": string(rawResp.SessionId),
+		})
+		closeSessCancel()
+	}
+
+	cmdMu.Lock()
+	result := adapter.MergeSlashCommands(capturedCmds)
+	cmdMu.Unlock()
+
+	if len(result) == 0 && discCtx.Err() != nil {
+		return nil, discCtx.Err()
+	}
+	return result, nil
+}
+
+func classifyACPCatalogError(ctx context.Context, err error, stderrTail string) error {
+	if err == nil {
+		return nil
+	}
+	var existing *adapter.CatalogError
+	if errors.As(err, &existing) {
+		return existing
+	}
+	if errors.Is(err, context.DeadlineExceeded) || (ctx != nil && errors.Is(ctx.Err(), context.DeadlineExceeded)) {
+		return &adapter.CatalogError{Code: adapter.CatalogFailTimeout, Err: err}
+	}
+	var reqErr *acp.RequestError
+	if errors.As(err, &reqErr) {
+		if reqErr.Code == -32000 || adapter.IsAuthErrorText(reqErr.Message) || adapter.IsAuthErrorText(string(reqErr.Data)) {
+			return &adapter.CatalogError{Code: adapter.CatalogFailAuthRequired, Err: err}
+		}
+	}
+	if adapter.IsAuthErrorText(err.Error()) || adapter.IsAuthErrorText(stderrTail) {
+		return &adapter.CatalogError{Code: adapter.CatalogFailAuthRequired, Err: err}
+	}
+	return &adapter.CatalogError{Code: adapter.CatalogFailFailed, Err: fmt.Errorf("ACP model discovery failed: %w", err)}
 }
 
 func (d *Driver) buildSessionArgs(cwd string) ([]string, error) {
@@ -340,74 +735,11 @@ func (d *Driver) spawnSubprocessTransport(cfg adapter.SessionConfig, cwd string,
 func baselineCapabilities() protocol.Capabilities {
 	return protocol.Capabilities{
 		CanSteer:            false,
-		CanFork:             true,
 		CanResume:           true,
 		SupportsThinking:    true,
 		SupportsApprovals:   true,
 		SupportsModelSwitch: true,
 		SupportsCancel:      true,
-	}
-}
-
-func defaultModelsFor(kind protocol.HarnessKind) []protocol.ModelInfo {
-	switch kind {
-	case protocol.HarnessOpenCode:
-		return []protocol.ModelInfo{
-			{
-				ID:              "anthropic/claude-sonnet-4-5",
-				DisplayName:     "Claude Sonnet 4.5",
-				Provider:        "Anthropic",
-				ReasoningEffort: "medium",
-				Efforts:         []string{"low", "medium", "high"},
-				Default:         true,
-			},
-			{
-				ID:              "anthropic/claude-opus-4-6",
-				DisplayName:     "Claude Opus 4.6",
-				Provider:        "Anthropic",
-				ReasoningEffort: "high",
-				Efforts:         []string{"low", "medium", "high", "max"},
-			},
-			{
-				ID:              "openai/gpt-5.3-codex",
-				DisplayName:     "GPT-5.3 Codex",
-				Provider:        "OpenAI",
-				ReasoningEffort: "high",
-				Efforts:         []string{"low", "medium", "high", "xhigh"},
-			},
-			{
-				ID:          "opencode/big-pickle",
-				DisplayName: "Big Pickle",
-				Provider:    "OpenCode",
-			},
-		}
-	case protocol.HarnessAntigravity:
-		return []protocol.ModelInfo{
-			{
-				ID:              "gemini-4-neon",
-				DisplayName:     "Gemini 4 Neon",
-				Provider:        "Google",
-				ReasoningEffort: "high",
-				Efforts:         []string{"low", "medium", "high", "xhigh"},
-				Default:         true,
-			},
-			{
-				ID:              "gemini-4-carbon",
-				DisplayName:     "Gemini 4 Carbon",
-				Provider:        "Google",
-				ReasoningEffort: "high",
-				Efforts:         []string{"low", "medium", "high"},
-			},
-			{
-				ID:              "claude-sonnet-4-6",
-				DisplayName:     "Claude Sonnet 4.6",
-				Provider:        "Anthropic",
-				ReasoningEffort: "medium",
-				Efforts:         []string{"low", "medium", "high"},
-			},
-		}
-	default:
-		return nil
 	}
 }
 

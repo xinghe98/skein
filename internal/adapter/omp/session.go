@@ -78,7 +78,8 @@ type ompProc struct {
 	approvalWG sync.WaitGroup
 }
 
-// sessionHandle implements adapter.SessionHandle, adapter.ResumeTokenProvider, and adapter.SessionForker.
+// sessionHandle implements adapter.SessionHandle, adapter.ResumeTokenProvider,
+// adapter.ReasoningEffortSetter, and adapter.ModelCatalogObserver.
 type sessionHandle struct {
 	binPath string
 	cfg     adapter.SessionConfig
@@ -98,6 +99,8 @@ type sessionHandle struct {
 	closed           bool
 	activeTurn       *activeTurnState
 	pendingApprovals map[string]*pendingApproval
+	discoveredModels []protocol.ModelInfo
+	onModelsChanged  func([]protocol.ModelInfo)
 
 	seq atomic.Uint64
 }
@@ -105,8 +108,8 @@ type sessionHandle struct {
 var (
 	_ adapter.SessionHandle         = (*sessionHandle)(nil)
 	_ adapter.ResumeTokenProvider   = (*sessionHandle)(nil)
-	_ adapter.SessionForker         = (*sessionHandle)(nil)
 	_ adapter.ReasoningEffortSetter = (*sessionHandle)(nil)
+	_ adapter.ModelCatalogObserver  = (*sessionHandle)(nil)
 )
 
 func newSessionHandle(binPath string, cfg adapter.SessionConfig, initialMode protocol.AccessMode) *sessionHandle {
@@ -137,6 +140,18 @@ func (h *sessionHandle) ResumeToken() string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.resumeToken
+}
+
+func (h *sessionHandle) DiscoveredModels() []protocol.ModelInfo {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return adapter.CloneModelInfos(h.discoveredModels)
+}
+
+func (h *sessionHandle) SetOnModelsChanged(fn func([]protocol.ModelInfo)) {
+	h.mu.Lock()
+	h.onModelsChanged = fn
+	h.mu.Unlock()
 }
 
 func (h *sessionHandle) nextID(prefix string) string {
@@ -174,26 +189,12 @@ func (h *sessionHandle) sessionSnapshot() protocol.Session {
 }
 
 // spawnAndHandshake launches a fresh `omp --mode rpc` process, negotiates Protocol v2,
-// enables delta message filtering, optionally executes an atomic session fork, and
-// captures initial session state.
-func (h *sessionHandle) spawnAndHandshake(ctx context.Context, mode protocol.AccessMode, resumeToken, forkSourceToken string) error {
+// enables delta message filtering, captures initial session state, and best-effort
+// fetches available models for the catalog observer.
+func (h *sessionHandle) spawnAndHandshake(ctx context.Context, mode protocol.AccessMode, resumeToken string) error {
 	trimmedResume := strings.TrimSpace(resumeToken)
-	trimmedFork := strings.TrimSpace(forkSourceToken)
-	if trimmedResume != "" && trimmedFork != "" {
-		return protocol.NewRPCError(
-			protocol.CodeInvalidParams,
-			protocol.ErrInvalidParams,
-			"resume_token and fork_source_token are mutually exclusive",
-			nil,
-		)
-	}
 
-	cliResume := trimmedResume
-	if trimmedFork != "" {
-		cliResume = trimmedFork
-	}
-
-	args, err := buildOMPRPCArgs(h.cfg.WorktreePath, mode, cliResume)
+	args, err := buildOMPRPCArgs(h.cfg.WorktreePath, mode, trimmedResume)
 	if err != nil {
 		return err
 	}
@@ -293,44 +294,6 @@ func (h *sessionHandle) spawnAndHandshake(ctx context.Context, mode protocol.Acc
 		return err
 	}
 
-	if trimmedFork != "" {
-		forkResp, err := p.callRPC(hsCtx, "init-fork", simpleCmd{
-			ID:   "init-fork",
-			Type: "fork",
-		}, nil)
-		if err != nil {
-			closeCtx, cancel := context.WithTimeout(context.Background(), time.Second)
-			_ = p.gracefulClose(closeCtx)
-			cancel()
-			return err
-		}
-		var forkData forkResponseData
-		if len(forkResp.Data) > 0 {
-			if err := json.Unmarshal(forkResp.Data, &forkData); err != nil {
-				closeCtx, cancel := context.WithTimeout(context.Background(), time.Second)
-				_ = p.gracefulClose(closeCtx)
-				cancel()
-				return protocol.NewRPCError(
-					protocol.CodeParseError,
-					protocol.ErrParseError,
-					fmt.Sprintf("failed to decode omp fork response: %v", err),
-					map[string]any{"source_session": trimmedFork},
-				)
-			}
-		}
-		if forkData.Cancelled {
-			closeCtx, cancel := context.WithTimeout(context.Background(), time.Second)
-			_ = p.gracefulClose(closeCtx)
-			cancel()
-			return protocol.NewRPCError(
-				protocol.CodeConflict,
-				protocol.ErrInvalidRequest,
-				"omp session fork was cancelled",
-				map[string]any{"source_session": trimmedFork},
-			)
-		}
-	}
-
 	stateResp, err := p.callRPC(hsCtx, "init-state", simpleCmd{
 		ID:   "init-state",
 		Type: "get_state",
@@ -347,26 +310,30 @@ func (h *sessionHandle) spawnAndHandshake(ctx context.Context, mode protocol.Acc
 		_ = json.Unmarshal(stateResp.Data, &state)
 	}
 
+	// Best-effort query of live available models right after `get_state` (non-fatal if unsupported).
+	var parsedModels []protocol.ModelInfo
+	modelCtx, modelCancel := context.WithTimeout(hsCtx, 3*time.Second)
+	modelsResp, modelsErr := p.callRPC(modelCtx, "init-models", simpleCmd{
+		ID:   "init-models",
+		Type: "get_available_models",
+	}, nil)
+	modelCancel()
+	if modelsErr == nil && len(modelsResp.Data) > 0 {
+		parsedModels = parseOMPAvailableModels(modelsResp.Data, state)
+	}
+
 	newToken := strings.TrimSpace(state.SessionFile)
 	if newToken == "" {
 		newToken = strings.TrimSpace(state.SessionID)
-	}
-	if trimmedFork != "" && (newToken == "" || newToken == trimmedFork) {
-		closeCtx, cancel := context.WithTimeout(context.Background(), time.Second)
-		_ = p.gracefulClose(closeCtx)
-		cancel()
-		return protocol.NewRPCError(
-			protocol.CodeInternalError,
-			protocol.ErrInternal,
-			"omp fork did not switch to a distinct session file",
-			map[string]any{"source_session": trimmedFork, "got_session": newToken},
-		)
 	}
 
 	var initialPlan []protocol.PlanStep
 	if len(state.TodoPhases) > 0 {
 		initialPlan = flattenTodoPhases(state.TodoPhases)
 	}
+
+	var onModelsChanged func([]protocol.ModelInfo)
+	var modelsSnap []protocol.ModelInfo
 
 	h.mu.Lock()
 	h.activeProc = p
@@ -383,7 +350,16 @@ func (h *sessionHandle) spawnAndHandshake(ctx context.Context, mode protocol.Acc
 	if desiredEffort == "" {
 		h.reasoningEffort = strings.TrimSpace(state.ThinkingLevel)
 	}
+	if len(parsedModels) > 0 {
+		h.discoveredModels = parsedModels
+		onModelsChanged = h.onModelsChanged
+		modelsSnap = adapter.CloneModelInfos(parsedModels)
+	}
 	h.mu.Unlock()
+
+	if onModelsChanged != nil && len(modelsSnap) > 0 {
+		onModelsChanged(modelsSnap)
+	}
 
 	if desiredEffort != "" && !strings.EqualFold(desiredEffort, strings.TrimSpace(state.ThinkingLevel)) {
 		cmdID := h.nextID("effort")
@@ -713,75 +689,6 @@ func (h *sessionHandle) SetAccessMode(ctx context.Context, mode protocol.AccessM
 	return nil
 }
 
-// ForkSession natively forks the live OMP session into targetCwd via an isolated temporary
-// `omp --mode rpc` subprocess so the parent subprocess and its session binding remain untouched.
-func (h *sessionHandle) ForkSession(ctx context.Context, targetCwd string) (string, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-
-	h.lifecycleMu.Lock()
-	defer h.lifecycleMu.Unlock()
-
-	h.mu.Lock()
-	if h.closed || h.activeProc == nil {
-		h.mu.Unlock()
-		return "", protocol.NewRPCError(
-			protocol.CodeInvalidRequest,
-			protocol.ErrSessionNotFound,
-			"omp session is closed",
-			nil,
-		)
-	}
-	if h.activeTurn != nil {
-		busyTurn := h.activeTurn.turnID
-		h.mu.Unlock()
-		return "", protocol.NewRPCError(
-			protocol.CodeConflict,
-			protocol.ErrSessionBusy,
-			"cannot fork omp session while a turn is active",
-			map[string]any{"turn_id": busyTurn},
-		)
-	}
-	sourceTok := strings.TrimSpace(h.resumeToken)
-	if sourceTok == "" {
-		h.mu.Unlock()
-		return "", protocol.NewRPCError(
-			protocol.CodeInvalidRequest,
-			protocol.ErrInvalidRequest,
-			"omp session has no resume token to fork",
-			nil,
-		)
-	}
-	mode := h.accessMode
-	h.mu.Unlock()
-
-	if err := ctx.Err(); err != nil {
-		return "", err
-	}
-
-	cwd := strings.TrimSpace(targetCwd)
-	if cwd == "" {
-		cwd = h.cfg.WorktreePath
-	}
-
-	tempCfg := adapter.SessionConfig{
-		WorktreePath:    cwd,
-		ForkSourceToken: sourceTok,
-		AccessMode:      mode,
-		ExtraEnv:        h.cfg.ExtraEnv,
-		Sink:            nil,
-		Approvals:       nil,
-	}
-	helper := newSessionHandle(h.binPath, tempCfg, mode)
-	if err := helper.spawnAndHandshake(ctx, mode, "", sourceTok); err != nil {
-		return "", err
-	}
-	forkedTok := helper.ResumeToken()
-	_ = helper.Close()
-	return forkedTok, nil
-}
-
 // Close executes 3-stage graceful teardown: cancels active approvals, closes stdin while
 // keeping stdout draining until io.EOF, and completes ManagedProcess.Close.
 func (h *sessionHandle) Close() error {
@@ -1013,7 +920,7 @@ func (p *ompProc) readLoop() {
 		}
 		p.failAllPending(failErr)
 
-		if !p.closing.Load() {
+		if !p.closing.Load() && p.parent != nil {
 			p.parent.handleUnexpectedDisconnect(p, eofErr)
 		}
 	}()
@@ -1026,7 +933,7 @@ func (p *ompProc) readLoop() {
 				return
 			}
 			loopErr = err
-			if !p.closing.Load() {
+			if !p.closing.Load() && p.parent != nil {
 				p.parent.emitProtocolError(err, true)
 			}
 			return
@@ -1034,7 +941,9 @@ func (p *ompProc) readLoop() {
 
 		frame, ready, chunkErr := p.reassembler.FeedLine(line)
 		if chunkErr != nil {
-			p.parent.emitProtocolError(chunkErr, true)
+			if p.parent != nil {
+				p.parent.emitProtocolError(chunkErr, true)
+			}
 			continue
 		}
 		if !ready {
@@ -1098,7 +1007,7 @@ func (p *ompProc) dispatchFrame(frame []byte) {
 		p.pendingMu.Unlock()
 
 		if !ok {
-			if !resp.Success {
+			if !resp.Success && p.parent != nil {
 				p.parent.emitProtocolError(mapOMPCommandError(resp, "omp command failed"), true)
 			}
 			return
@@ -1115,99 +1024,105 @@ func (p *ompProc) dispatchFrame(frame []byte) {
 		}
 		call.ch <- rpcCallResult{resp: resp}
 
-	case "message_update":
-		var f messageUpdateFrame
-		if err := json.Unmarshal(frame, &f); err == nil {
-			p.parent.onMessageUpdate(f)
+	default:
+		if p.parent == nil {
+			return
 		}
-
-	case "message_end":
-		var f messageEndFrame
-		if err := json.Unmarshal(frame, &f); err == nil {
-			p.parent.onMessageEnd(f)
-		}
-
-	case "tool_execution_start":
-		var f toolExecutionStartFrame
-		if err := json.Unmarshal(frame, &f); err == nil {
-			p.parent.onToolExecutionStart(f)
-		}
-
-	case "tool_execution_update":
-		var f toolExecutionUpdateFrame
-		if err := json.Unmarshal(frame, &f); err == nil {
-			p.parent.onToolExecutionUpdate(f)
-		}
-
-	case "tool_stream_update":
-		var f toolStreamUpdateFrame
-		if err := json.Unmarshal(frame, &f); err == nil {
-			p.parent.onToolStreamUpdate(f)
-		}
-
-	case "tool_execution_end":
-		var f toolExecutionEndFrame
-		if err := json.Unmarshal(frame, &f); err == nil {
-			p.parent.onToolExecutionEnd(f)
-		}
-
-	case "subagent_lifecycle":
-		var f subagentLifecycleFrame
-		if err := json.Unmarshal(frame, &f); err == nil {
-			p.parent.onSubagentLifecycle(f)
-		}
-
-	case "extension_ui_request":
-		var f extensionUIRequestFrame
-		if err := json.Unmarshal(frame, &f); err == nil {
-			p.parent.onExtensionUIRequest(p, f)
-		}
-
-	case "prompt_result":
-		var f promptResultFrame
-		if err := json.Unmarshal(frame, &f); err == nil {
-			p.parent.onPromptResult(f)
-		}
-
-	case "session_settled":
-		p.parent.onSessionSettled()
-
-	case "extension_error":
-		var f extensionErrorFrame
-		if err := json.Unmarshal(frame, &f); err == nil {
-			msg := "omp extension error"
-			if f.Error != nil && f.Error.Message != "" {
-				msg = f.Error.Message
+		switch probe.Type {
+		case "message_update":
+			var f messageUpdateFrame
+			if err := json.Unmarshal(frame, &f); err == nil {
+				p.parent.onMessageUpdate(f)
 			}
-			p.parent.emitProtocolError(protocol.NewRPCError(
-				protocol.CodeInternalError,
-				protocol.ErrInternal,
-				msg,
-				map[string]any{"extension": f.ExtensionPath, "event": f.Event},
-			), true)
-		}
 
-	case "notice":
-		var f noticeFrame
-		if err := json.Unmarshal(frame, &f); err == nil {
-			lvl := strings.ToLower(strings.TrimSpace(f.Level))
-			if lvl == "" {
-				lvl = strings.ToLower(strings.TrimSpace(f.Severity))
+		case "message_end":
+			var f messageEndFrame
+			if err := json.Unmarshal(frame, &f); err == nil {
+				p.parent.onMessageEnd(f)
 			}
-			if lvl == "error" {
-				msg := f.Message
-				if msg == "" {
-					msg = f.Title
-				}
-				if msg == "" {
-					msg = "omp error notice"
+
+		case "tool_execution_start":
+			var f toolExecutionStartFrame
+			if err := json.Unmarshal(frame, &f); err == nil {
+				p.parent.onToolExecutionStart(f)
+			}
+
+		case "tool_execution_update":
+			var f toolExecutionUpdateFrame
+			if err := json.Unmarshal(frame, &f); err == nil {
+				p.parent.onToolExecutionUpdate(f)
+			}
+
+		case "tool_stream_update":
+			var f toolStreamUpdateFrame
+			if err := json.Unmarshal(frame, &f); err == nil {
+				p.parent.onToolStreamUpdate(f)
+			}
+
+		case "tool_execution_end":
+			var f toolExecutionEndFrame
+			if err := json.Unmarshal(frame, &f); err == nil {
+				p.parent.onToolExecutionEnd(f)
+			}
+
+		case "subagent_lifecycle":
+			var f subagentLifecycleFrame
+			if err := json.Unmarshal(frame, &f); err == nil {
+				p.parent.onSubagentLifecycle(f)
+			}
+
+		case "extension_ui_request":
+			var f extensionUIRequestFrame
+			if err := json.Unmarshal(frame, &f); err == nil {
+				p.parent.onExtensionUIRequest(p, f)
+			}
+
+		case "prompt_result":
+			var f promptResultFrame
+			if err := json.Unmarshal(frame, &f); err == nil {
+				p.parent.onPromptResult(f)
+			}
+
+		case "session_settled":
+			p.parent.onSessionSettled()
+
+		case "extension_error":
+			var f extensionErrorFrame
+			if err := json.Unmarshal(frame, &f); err == nil {
+				msg := "omp extension error"
+				if f.Error != nil && f.Error.Message != "" {
+					msg = f.Error.Message
 				}
 				p.parent.emitProtocolError(protocol.NewRPCError(
 					protocol.CodeInternalError,
 					protocol.ErrInternal,
 					msg,
-					nil,
+					map[string]any{"extension": f.ExtensionPath, "event": f.Event},
 				), true)
+			}
+
+		case "notice":
+			var f noticeFrame
+			if err := json.Unmarshal(frame, &f); err == nil {
+				lvl := strings.ToLower(strings.TrimSpace(f.Level))
+				if lvl == "" {
+					lvl = strings.ToLower(strings.TrimSpace(f.Severity))
+				}
+				if lvl == "error" {
+					msg := f.Message
+					if msg == "" {
+						msg = f.Title
+					}
+					if msg == "" {
+						msg = "omp error notice"
+					}
+					p.parent.emitProtocolError(protocol.NewRPCError(
+						protocol.CodeInternalError,
+						protocol.ErrInternal,
+						msg,
+						nil,
+					), true)
+				}
 			}
 		}
 	}

@@ -293,10 +293,10 @@ func (b *Buffer) LastYank() string {
 	return b.lastYank
 }
 
-// TokenPrefixAtCursor scans backward from Cursor() to the nearest preceding
-// whitespace rune and returns the contiguous token prefix before the caret
-// (used for @file and /cmd ASCII Guard detection).
-func (b *Buffer) TokenPrefixAtCursor() string {
+// TokenRangeAtCursor scans backward from Cursor() to the nearest preceding
+// whitespace rune and returns the half-open UTF-8 byte range [start, end)
+// along with the contiguous token prefix before the caret.
+func (b *Buffer) TokenRangeAtCursor() (start, end int, prefix string) {
 	cur := clampRuneBoundary(b.text, b.cursor)
 	i := cur
 	for i > 0 {
@@ -306,7 +306,45 @@ func (b *Buffer) TokenPrefixAtCursor() string {
 		}
 		i -= sz
 	}
-	return b.text[i:cur]
+	return i, cur, b.text[i:cur]
+}
+
+// TokenPrefixAtCursor scans backward from Cursor() to the nearest preceding
+// whitespace rune and returns the contiguous token prefix before the caret
+// (used for @file and /cmd ASCII Guard detection).
+func (b *Buffer) TokenPrefixAtCursor() string {
+	_, _, prefix := b.TokenRangeAtCursor()
+	return prefix
+}
+
+// ReplaceRange replaces the half-open UTF-8 byte span [start, end) with
+// replacement, clamping bounds to valid UTF-8 rune boundaries in [0, len(b.text)]
+// with start <= end. It records undo cleanly, cancels visual selection, and
+// places the cursor immediately after replacement. Returns false if readOnly.
+func (b *Buffer) ReplaceRange(start, end int, replacement string) bool {
+	if b.readOnly {
+		return false
+	}
+	start = clampRuneBoundary(b.text, start)
+	end = clampRuneBoundary(b.text, end)
+	if start > end {
+		start, end = end, start
+	}
+	if b.inInsertTx {
+		if len(b.undoStack) == 0 {
+			b.pushUndo()
+		}
+	} else {
+		b.pushUndo()
+	}
+	b.visual = VisualNone
+	b.visualChords = nil
+	b.clearPending()
+	b.text = b.text[:start] + replacement + b.text[end:]
+	b.cursor = start + len(replacement)
+	b.anchor = b.cursor
+	b.desiredCol = runeColInLine(b.text, b.cursor)
+	return true
 }
 
 // ApplyInsertEntry positions the cursor (and opens a line for "o"/"O") to enter

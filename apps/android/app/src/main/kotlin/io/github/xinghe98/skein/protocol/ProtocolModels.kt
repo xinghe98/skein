@@ -143,7 +143,6 @@ data class HostInfo(
 @Serializable
 data class Capabilities(
     @SerialName("can_steer") val canSteer: Boolean = false,
-    @SerialName("can_fork") val canFork: Boolean = false,
     @SerialName("can_resume") val canResume: Boolean = false,
     @SerialName("supports_thinking") val supportsThinking: Boolean = false,
     @SerialName("supports_approvals") val supportsApprovals: Boolean = false,
@@ -229,7 +228,6 @@ data class Session(
     @SerialName("project_id") val projectId: String = "",
     @SerialName("worktree_id") val worktreeId: String = "",
     @SerialName("host_id") val hostId: String = "",
-    @SerialName("parent_session_id") val parentSessionId: String = "",
     val title: String = "",
     val harness: String = "",
     val model: String = "",
@@ -284,15 +282,6 @@ data class ContextHandoffPacket(
     @SerialName("plan_steps") val planSteps: List<PlanStep> = emptyList(),
     @SerialName("prompt_text") val promptText: String = "",
     @SerialName("generated_at") val generatedAt: String = "",
-)
-
-@Serializable
-data class MergeBackSessionResult(
-    @SerialName("parent_session_id") val parentSessionId: String = "",
-    @SerialName("child_session_id") val childSessionId: String = "",
-    val handoff: ContextHandoffPacket = ContextHandoffPacket(),
-    @SerialName("turn_id") val turnId: String = "",
-    @SerialName("queued_for_next_turn") val queuedForNextTurn: Boolean = false,
 )
 
 @Serializable

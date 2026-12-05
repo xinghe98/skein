@@ -443,26 +443,6 @@ func (b *Bridge) CreateSessionJSON(hostID, projectID, worktreeID, title, harness
 	return marshalJSONString(sess)
 }
 
-// ForkSessionJSON forks sessionID onto the same, target, or newly created worktree,
-// optionally switching harness/model via a portable context handoff, and returns
-// the serialized child protocol.Session JSON.
-func (b *Bridge) ForkSessionJSON(hostID, sessionID, title, worktreeID, targetHarness, targetModel string, createWorktree bool) (string, error) {
-	ctx, cancel := b.rpcContext()
-	defer cancel()
-	sess, err := b.pool.ForkSessionWithOptions(ctx, hostID, protocol.ForkSessionParams{
-		SessionID:      sessionID,
-		WorktreeID:     worktreeID,
-		CreateWorktree: createWorktree,
-		Title:          title,
-		TargetHarness:  protocol.HarnessKind(strings.TrimSpace(targetHarness)),
-		TargetModel:    targetModel,
-	})
-	if err != nil {
-		return "", err
-	}
-	return marshalJSONString(sess)
-}
-
 // SetSessionHarnessJSON switches sessionID's active harness in-place with portable
 // context handoff and returns the updated protocol.Session JSON.
 func (b *Bridge) SetSessionHarnessJSON(hostID, sessionID, harness, model string) (string, error) {
@@ -493,22 +473,6 @@ func (b *Bridge) MoveSessionWorktreeJSON(hostID, sessionID, worktreeID, branch, 
 	return marshalJSONString(sess)
 }
 
-// MergeBackSessionJSON compiles child-branch delta items and injects the handoff summary
-// back into the parent session, returning the serialized protocol.MergeBackSessionResult JSON.
-func (b *Bridge) MergeBackSessionJSON(hostID, childSessionID, note string, startTurn bool) (string, error) {
-	ctx, cancel := b.rpcContext()
-	defer cancel()
-	res, err := b.pool.MergeBackSession(ctx, hostID, protocol.MergeBackSessionParams{
-		ChildSessionID: childSessionID,
-		Note:           note,
-		StartTurn:      startTurn,
-	})
-	if err != nil {
-		return "", err
-	}
-	return marshalJSONString(res)
-}
-
 // PreviewSessionHandoffJSON requests a budgeted portable context handoff preview for
 // sessionID and returns the serialized protocol.ContextHandoffPacket JSON.
 func (b *Bridge) PreviewSessionHandoffJSON(hostID, sessionID, targetHarness string) (string, error) {
@@ -522,20 +486,6 @@ func (b *Bridge) PreviewSessionHandoffJSON(hostID, sessionID, targetHarness stri
 		return "", err
 	}
 	return marshalJSONString(pkt)
-}
-
-// ListChildSessionsJSON lists child sessions forked from parentSessionID on hostID as a JSON array.
-func (b *Bridge) ListChildSessionsJSON(hostID, parentSessionID string, includeArchived bool) (string, error) {
-	ctx, cancel := b.rpcContext()
-	defer cancel()
-	list, err := b.pool.ListChildSessions(ctx, hostID, parentSessionID, includeArchived)
-	if err != nil {
-		return "", err
-	}
-	if list == nil {
-		list = []protocol.Session{}
-	}
-	return marshalJSONString(list)
 }
 
 // RenameSessionJSON updates sessionID's display title on hostID and returns the updated protocol.Session JSON.

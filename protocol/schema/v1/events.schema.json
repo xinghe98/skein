@@ -27,6 +27,7 @@
         "tool.updated",
         "diff.updated",
         "plan.updated",
+        "commands.updated",
         "approval.requested",
         "approval.resolved",
         "session.error"
@@ -39,7 +40,6 @@
       "type": "object",
       "required": [
         "can_steer",
-        "can_fork",
         "can_resume",
         "supports_thinking",
         "supports_approvals",
@@ -49,7 +49,6 @@
       "additionalProperties": false,
       "properties": {
         "can_steer": { "type": "boolean" },
-        "can_fork": { "type": "boolean" },
         "can_resume": { "type": "boolean" },
         "supports_thinking": { "type": "boolean" },
         "supports_approvals": { "type": "boolean" },

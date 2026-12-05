@@ -98,7 +98,6 @@ class Bridge internal constructor(
         val projectId: String,
         val worktreeId: String,
         val hostId: String,
-        val parentSessionId: String = "",
         val title: String,
         val harness: String = "codex",
         val model: String = "",
@@ -414,50 +413,6 @@ class Bridge internal constructor(
     }
 
     @Throws(Exception::class)
-    fun forkSessionJSON(
-        hostID: String,
-        sessionID: String,
-        title: String,
-        worktreeID: String,
-        targetHarness: String,
-        targetModel: String,
-        createWorktree: Boolean,
-    ): String {
-        requireConnectedHost(hostID)
-        val parent = sessions[sessionID] ?: throw IllegalStateException("mobile: unknown session $sessionID")
-        val seq = idCounter.getAndIncrement()
-        val resolvedWtId = when {
-            worktreeID.isNotBlank() -> worktreeID
-            createWorktree -> {
-                val wt = StubWorktree(
-                    id = "wt-fork-stub-$seq",
-                    hostId = hostID,
-                    projectId = parent.projectId,
-                    name = "skein/fork$seq",
-                    path = "/tmp/skein/fork$seq",
-                    branch = "skein/fork$seq",
-                )
-                worktrees[wt.id] = wt
-                wt.id
-            }
-            else -> parent.worktreeId
-        }
-        val child = StubSession(
-            id = "sess-fork-stub-$seq",
-            projectId = parent.projectId,
-            worktreeId = resolvedWtId,
-            hostId = hostID,
-            parentSessionId = parent.id,
-            title = title.ifBlank { "${parent.title} (fork)" },
-            harness = targetHarness.trim().ifEmpty { parent.harness },
-            model = targetModel.ifBlank { parent.model },
-            accessMode = parent.accessMode,
-        )
-        sessions[child.id] = child
-        return sessionToJson(child).toString()
-    }
-
-    @Throws(Exception::class)
     fun setSessionHarnessJSON(hostID: String, sessionID: String, harness: String, model: String): String {
         requireConnectedHost(hostID)
         val existing = sessions[sessionID] ?: throw IllegalStateException("mobile: unknown session $sessionID")
@@ -506,36 +461,6 @@ class Bridge internal constructor(
     }
 
     @Throws(Exception::class)
-    fun mergeBackSessionJSON(hostID: String, childSessionID: String, note: String, startTurn: Boolean): String {
-        requireConnectedHost(hostID)
-        val child = sessions[childSessionID] ?: throw IllegalStateException("mobile: unknown session $childSessionID")
-        val parentId = child.parentSessionId.ifBlank { throw IllegalStateException("mobile: session has no parent") }
-        val handoff = buildJsonObject {
-            put("source_session_id", JsonPrimitive(child.id))
-            put("source_harness", JsonPrimitive(child.harness))
-            put("target_harness", JsonPrimitive(sessions[parentId]?.harness ?: child.harness))
-            put("mode", JsonPrimitive("merge_back"))
-            put("from_seq", JsonPrimitive(0))
-            put("to_seq", JsonPrimitive(0))
-            put("token_cap", JsonPrimitive(4000))
-            put("estimated_tokens", JsonPrimitive(128))
-            put("included_items", JsonPrimitive(1))
-            put("omitted_items", JsonPrimitive(0))
-            put("prompt_text", JsonPrimitive(note.ifBlank { "Merged findings from ${child.title}" }))
-            put("generated_at", JsonPrimitive(Instant.now().toString()))
-        }
-        return buildJsonObject {
-            put("parent_session_id", JsonPrimitive(parentId))
-            put("child_session_id", JsonPrimitive(child.id))
-            put("handoff", handoff)
-            if (startTurn) {
-                put("turn_id", JsonPrimitive("turn-mb-stub-${idCounter.getAndIncrement()}"))
-            }
-            put("queued_for_next_turn", JsonPrimitive(!startTurn))
-        }.toString()
-    }
-
-    @Throws(Exception::class)
     fun previewSessionHandoffJSON(hostID: String, sessionID: String, targetHarness: String): String {
         requireConnectedHost(hostID)
         val sess = sessions[sessionID] ?: throw IllegalStateException("mobile: unknown session $sessionID")
@@ -553,20 +478,6 @@ class Bridge internal constructor(
             put("omitted_items", JsonPrimitive(0))
             put("prompt_text", JsonPrimitive("Handoff preview from ${sess.id} to $resolvedTarget"))
             put("generated_at", JsonPrimitive(Instant.now().toString()))
-        }.toString()
-    }
-
-    @Throws(Exception::class)
-    fun listChildSessionsJSON(hostID: String, parentSessionID: String, includeArchived: Boolean): String {
-        requireConnectedHost(hostID)
-        return buildJsonArray {
-            sessions.values
-                .filter {
-                    it.hostId == hostID &&
-                        it.parentSessionId == parentSessionID &&
-                        (includeArchived || archivedSessions[it.id] != true)
-                }
-                .forEach { add(sessionToJson(it)) }
         }.toString()
     }
 
@@ -857,9 +768,6 @@ class Bridge internal constructor(
             put("project_id", JsonPrimitive(entry.projectId))
             put("worktree_id", JsonPrimitive(entry.worktreeId))
             put("host_id", JsonPrimitive(entry.hostId))
-            if (entry.parentSessionId.isNotEmpty()) {
-                put("parent_session_id", JsonPrimitive(entry.parentSessionId))
-            }
             put("title", JsonPrimitive(entry.title))
             put("harness", JsonPrimitive(entry.harness))
             if (entry.model.isNotEmpty()) {

@@ -36,42 +36,13 @@ func harnessMarkAndShortName(kind protocol.HarnessKind) (mark, shortName string)
 	}
 }
 
-func curatedModelsForHarness(kind protocol.HarnessKind) []protocol.ModelInfo {
-	switch kind {
-	case protocol.HarnessCodex:
-		return []protocol.ModelInfo{
-			{ID: "gpt-5.3-codex", DisplayName: "GPT-5.3 Codex", Provider: "OpenAI", ReasoningEffort: "medium", Efforts: []string{"low", "medium", "high", "xhigh"}, Default: true},
-			{ID: "gpt-5.2-codex", DisplayName: "GPT-5.2 Codex", Provider: "OpenAI", ReasoningEffort: "medium", Efforts: []string{"low", "medium", "high"}},
-			{ID: "gpt-5", DisplayName: "GPT-5", Provider: "OpenAI", ReasoningEffort: "medium", Efforts: []string{"minimal", "low", "medium", "high"}},
-			{ID: "o4-mini", DisplayName: "o4-mini", Provider: "OpenAI", ReasoningEffort: "medium", Efforts: []string{"low", "medium", "high"}},
-		}
-	case protocol.HarnessOMP:
-		return []protocol.ModelInfo{
-			{ID: "anthropic/claude-opus-4-6", DisplayName: "Claude Opus 4.6", Provider: "Anthropic", ReasoningEffort: "high", Efforts: []string{"off", "minimal", "low", "medium", "high", "xhigh"}, Default: true},
-			{ID: "anthropic/claude-sonnet-4-5", DisplayName: "Claude Sonnet 4.5", Provider: "Anthropic", ReasoningEffort: "medium", Efforts: []string{"off", "minimal", "low", "medium", "high"}},
-			{ID: "openai/gpt-5.3-codex", DisplayName: "GPT-5.3 Codex", Provider: "OpenAI", ReasoningEffort: "medium", Efforts: []string{"low", "medium", "high", "xhigh"}},
-			{ID: "google/gemini-3-pro", DisplayName: "Gemini 3 Pro", Provider: "Google", ReasoningEffort: "medium", Efforts: []string{"low", "medium", "high"}},
-		}
-	case protocol.HarnessOpenCode:
-		return []protocol.ModelInfo{
-			{ID: "anthropic/claude-sonnet-4-5", DisplayName: "Claude Sonnet 4.5", Provider: "Anthropic", ReasoningEffort: "medium", Efforts: []string{"low", "medium", "high"}, Default: true},
-			{ID: "anthropic/claude-opus-4-6", DisplayName: "Claude Opus 4.6", Provider: "Anthropic", ReasoningEffort: "high", Efforts: []string{"low", "medium", "high", "max"}},
-			{ID: "openai/gpt-5.3-codex", DisplayName: "GPT-5.3 Codex", Provider: "OpenAI", ReasoningEffort: "medium", Efforts: []string{"low", "medium", "high"}},
-			{ID: "opencode/big-pickle", DisplayName: "Big Pickle", Provider: "OpenCode"},
-		}
-	case protocol.HarnessAntigravity:
-		return []protocol.ModelInfo{
-			{ID: "gemini-4-neon", DisplayName: "Gemini 4 Neon", Provider: "Google", ReasoningEffort: "high", Efforts: []string{"low", "medium", "high", "xhigh"}, Default: true},
-			{ID: "gemini-4-carbon", DisplayName: "Gemini 4 Carbon", Provider: "Google", ReasoningEffort: "medium", Efforts: []string{"low", "medium", "high"}},
-			{ID: "claude-sonnet-4-6", DisplayName: "Claude Sonnet 4.6", Provider: "Anthropic", ReasoningEffort: "medium", Efforts: []string{"low", "medium", "high"}},
-		}
-	default:
-		return nil
-	}
-}
-
 func (app *App) harnessCatalogForHost(hostID string) []protocol.HarnessInfo {
 	hs, hasHost := app.hostStateForID(hostID)
+	// Pure offline smoke mode (no pool attached and no host records): use demo fixtures.
+	if app.pool == nil && !hasHost && len(app.hosts) == 0 {
+		return seedOfflineSmokeHarnesses()
+	}
+
 	byKind := make(map[protocol.HarnessKind]protocol.HarnessInfo, len(structuredHarnesses))
 	if hasHost && len(hs.Harnesses) > 0 {
 		for _, hi := range hs.Harnesses {
@@ -88,21 +59,57 @@ func (app *App) harnessCatalogForHost(hostID string) []protocol.HarnessInfo {
 			if strings.TrimSpace(hi.DisplayName) == "" {
 				hi.DisplayName = shortName
 			}
-			if len(hi.Models) == 0 {
-				hi.Models = curatedModelsForHarness(hk)
-			}
 			out = append(out, hi)
 			continue
 		}
-		available := !hasHost || len(hs.Harnesses) == 0
 		out = append(out, protocol.HarnessInfo{
 			Kind:        hk,
 			DisplayName: shortName,
-			Available:   available,
-			Models:      curatedModelsForHarness(hk),
+			Available:   false,
 		})
 	}
 	return out
+}
+
+func (app *App) refreshHostModelsAsync(hostID string, harness protocol.HarnessKind, force bool) {
+	if app.pool == nil {
+		return
+	}
+	if !app.hasLivePoolHost(hostID) {
+		if force {
+			errMsg := app.msgs().RemoteHostDisconnectedErr()
+			if app.modelPickerOpen {
+				app.harnessSwitcherErr = errMsg
+			} else {
+				app.showToastError(errMsg)
+			}
+		}
+		return
+	}
+	if app.refreshModelsInFlight {
+		return
+	}
+	resolvedHostID := app.resolvePoolHostID(hostID)
+	m := app.msgs()
+	if force {
+		app.harnessSwitcherErr = ""
+	}
+	app.refreshModelsInFlight = true
+	app.bgWG.Add(1)
+	go func() {
+		defer app.bgWG.Done()
+		ctx, cancel := context.WithTimeout(app.bgCtx, 35*time.Second)
+		defer cancel()
+		_, err := app.pool.RefreshHarnessModels(ctx, resolvedHostID, harness, force)
+		app.poolMu.Lock()
+		app.pendingRefreshModelsDone = true
+		if err != nil && force {
+			app.pendingHarnessErr = localizeRPCErrorWith(m, err)
+		}
+		app.poolMu.Unlock()
+		app.poolDirty.Store(true)
+		app.invalidateUI()
+	}()
 }
 
 func (app *App) resolveNewThreadModel(hostID string, harness protocol.HarnessKind) string {
@@ -190,8 +197,7 @@ func (app *App) resolveActiveModelInfo(th *threadItem) (protocol.HarnessInfo, pr
 		activeHI = protocol.HarnessInfo{
 			Kind:        harness,
 			DisplayName: shortName,
-			Available:   true,
-			Models:      curatedModelsForHarness(harness),
+			Available:   app.pool == nil,
 		}
 	}
 
@@ -200,7 +206,7 @@ func (app *App) resolveActiveModelInfo(th *threadItem) (protocol.HarnessInfo, pr
 			return activeHI, mod
 		}
 	}
-	if target != "" {
+	if target != "" && !strings.EqualFold(target, string(harness)) {
 		// Preserve unknown/custom model ID reported by a daemon or test while keeping default efforts if any.
 		return activeHI, protocol.ModelInfo{
 			ID:          target,
@@ -286,6 +292,8 @@ func (app *App) effortDisplayName(level string) string {
 		return m.EffortXHigh()
 	case "max":
 		return m.EffortMax()
+	case "ultra":
+		return m.EffortUltra()
 	default:
 		return strings.TrimSpace(level)
 	}
@@ -299,7 +307,7 @@ func effortLevelColor(spec ThemeSpec, level string) ui.Color {
 		return spec.Tokens.EffortMedium
 	case "high":
 		return spec.Tokens.EffortHigh
-	case "xhigh", "max":
+	case "xhigh", "max", "ultra":
 		return spec.Tokens.EffortMax
 	default:
 		return spec.Tokens.EffortMedium
@@ -613,7 +621,7 @@ func matchesModelQuery(mod protocol.ModelInfo, query string) (matched bool, word
 	return matched, false
 }
 
-func (app *App) filteredModelsForPickerTab(th *threadItem, catalog []protocol.HarnessInfo, tab, query string) (entries []modelCatalogEntry, tabAvailable bool, tabLabel string) {
+func (app *App) filteredModelsForPickerTab(th *threadItem, catalog []protocol.HarnessInfo, tab, query string) (entries []modelCatalogEntry, tabInfo protocol.HarnessInfo, tabAvailable bool, tabLabel string) {
 	m := app.msgs()
 	if tab == "starred" {
 		tabAvailable = true
@@ -642,7 +650,7 @@ func (app *App) filteredModelsForPickerTab(th *threadItem, catalog []protocol.Ha
 				}
 			}
 		}
-		return append(startHits, subHits...), tabAvailable, tabLabel
+		return append(startHits, subHits...), protocol.HarnessInfo{Available: true, CatalogStatus: "ready"}, tabAvailable, tabLabel
 	}
 
 	targetKind := protocol.HarnessKind(tab)
@@ -671,9 +679,9 @@ func (app *App) filteredModelsForPickerTab(th *threadItem, catalog []protocol.Ha
 				subHits = append(subHits, entry)
 			}
 		}
-		return append(startHits, subHits...), tabAvailable, tabLabel
+		return append(startHits, subHits...), hi, tabAvailable, tabLabel
 	}
-	return nil, false, tab
+	return nil, protocol.HarnessInfo{Kind: targetKind}, false, tab
 }
 
 func (app *App) renderModelPickerChipAndPopover(c *ui.Context, spec ThemeSpec, th *threadItem, compact, ultraCompact bool) {
@@ -931,7 +939,27 @@ func (app *App) renderModelPickerStage2(c *ui.Context, spec ThemeSpec, th *threa
 	if app.modelPickerTab == "" {
 		app.modelPickerTab = string(curHarness)
 	}
-	entries, tabAvailable, tabLabel := app.filteredModelsForPickerTab(th, catalog, app.modelPickerTab, app.modelPickerQuery)
+	entries, tabInfo, tabAvailable, tabLabel := app.filteredModelsForPickerTab(th, catalog, app.modelPickerTab, app.modelPickerQuery)
+
+	// Automatically trigger a non-forced live catalog fetch once per host+harness
+	// when the user views an available harness whose catalog has not been populated yet.
+	if app.pool != nil && app.modelPickerTab != "starred" && tabAvailable &&
+		len(tabInfo.Models) == 0 && tabInfo.CatalogStatus == "" && !app.refreshModelsInFlight {
+		autoKey := app.resolvePoolHostID(hostID) + ":" + string(tabInfo.Kind)
+		if app.autoRefreshCatalogKeys == nil {
+			app.autoRefreshCatalogKeys = make(map[string]bool)
+		}
+		if !app.autoRefreshCatalogKeys[autoKey] {
+			app.autoRefreshCatalogKeys[autoKey] = true
+			app.refreshHostModelsAsync(hostID, tabInfo.Kind, false)
+		}
+	}
+
+	var refreshTarget protocol.HarnessKind
+	if app.modelPickerTab != "starred" {
+		refreshTarget = protocol.HarnessKind(app.modelPickerTab)
+	}
+	refreshBusy := app.refreshModelsInFlight || tabInfo.CatalogStatus == "loading"
 
 	ui.Column(c.Key("model-picker-stage2")).
 		Width(308).
@@ -1028,17 +1056,18 @@ func (app *App) renderModelPickerStage2(c *ui.Context, spec ThemeSpec, th *threa
 
 			ui.Box(c).FillWidth().Height(1).Background(spec.Tokens.HairlineBorder)
 
-			// 2. Live Search Box
+			// 2. Live Search Box + Live Catalog Refresh Button
 			placeholder := m.ModelPickerSearchAgent(tabLabel)
 			if app.modelPickerTab == "starred" {
 				placeholder = m.ModelPickerSearchStarred()
 			}
-			ui.Box(c).FillWidth().Padding(Space1, Space1, SpaceHair, Space1).Children(func() {
+			ui.Row(c).FillWidth().Padding(Space1, Space1, SpaceHair, Space1).Gap(Space1).AlignItems(ui.Center).Children(func() {
 				searchInp := ui.TextInput(c.Key("model-picker-search"), &app.modelPickerQuery).
 					Bind(&app.modelPickerSearchHandle).
 					Placeholder(placeholder).
 					Label(placeholder).
-					FillWidth().
+					Grow(1).
+					MinWidth(0).
 					ReadOnly(busy).
 					OnTextKey(func(k ui.TextKey) bool {
 						if k.Key == ui.KeyEscape && k.Mods == 0 {
@@ -1072,6 +1101,47 @@ func (app *App) renderModelPickerStage2(c *ui.Context, spec ThemeSpec, th *threa
 				if searchInp.Changed() {
 					app.harnessSwitcherErr = ""
 				}
+
+				if app.pool != nil {
+					refreshDisabled := busy || refreshBusy
+					refreshLabel := m.ModelPickerRefresh()
+					if refreshBusy {
+						refreshLabel = m.ModelPickerRefreshing()
+					}
+					refreshBtn := ui.ButtonBase(c.Key("model-picker-refresh")).
+						Role(ui.RoleButton).
+						Label(refreshLabel).
+						Tooltip(refreshLabel).
+						KeepFocus().
+						Disabled(refreshDisabled).
+						Size(26, 26).
+						Radius(RadiusSM).
+						Center().
+						Shrink(0)
+					if !refreshDisabled {
+						refreshBtn.Cursor(ui.CursorPointer)
+						if refreshBtn.Hovered() {
+							refreshBtn.Background(t.SurfaceHover)
+						}
+					}
+					refreshBtn.Children(func() {
+						glyph := "↻"
+						col := t.TextMuted
+						if refreshBusy {
+							glyph = "…"
+							col = t.Accent
+						} else if refreshBtn.Hovered() && !refreshDisabled {
+							col = t.Text
+						}
+						ui.Text(c, glyph).FontSize(13).SingleLine().TextColor(col)
+					})
+					if refreshBtn.Clicked() && !refreshDisabled {
+						if refreshTarget != "" && app.autoRefreshCatalogKeys != nil {
+							delete(app.autoRefreshCatalogKeys, app.resolvePoolHostID(hostID)+":"+string(refreshTarget))
+						}
+						app.refreshHostModelsAsync(hostID, refreshTarget, true)
+					}
+				}
 			})
 
 			// 3. Scrollable Model List
@@ -1080,12 +1150,69 @@ func (app *App) renderModelPickerStage2(c *ui.Context, spec ThemeSpec, th *threa
 				MaxHeight(220).
 				Children(func() {
 					ui.Column(c).FillWidth().Gap(SpaceHair).Children(func() {
-						if app.modelPickerTab != "starred" && !tabAvailable {
+						if app.modelPickerTab != "starred" && !tabAvailable && tabInfo.CatalogStatus != "auth_required" {
 							ui.Column(c).FillWidth().Padding(Space4, Space2).Gap(Space1).AlignItems(ui.Center).Children(func() {
 								ui.Text(c, m.HarnessStatusUnavailable()).FontSize(11).Bold().TextColor(t.TextMuted)
 								ui.Text(c, m.ModelPickerAgentUnavailable(tabLabel)).FontSize(11).TextColor(t.TextMuted)
 							})
 							return
+						}
+						if app.modelPickerTab != "starred" && len(entries) == 0 && strings.TrimSpace(app.modelPickerQuery) == "" {
+							switch tabInfo.CatalogStatus {
+							case "loading":
+								ui.Column(c.Key("model-picker-loading-state")).
+									FillWidth().
+									Padding(Space4, Space2).
+									Gap(Space1).
+									AlignItems(ui.Center).
+									Children(func() {
+										ui.Text(c, m.ModelPickerLoading()).FontSize(11).Bold().TextColor(t.Accent)
+										ui.Text(c, m.ModelPickerLoadingHint(tabLabel)).FontSize(11).TextColor(t.TextMuted)
+									})
+								return
+							case "auth_required":
+								ui.Column(c.Key("model-picker-auth-state")).
+									Role(ui.RoleAlert).
+									FillWidth().
+									Padding(Space4, Space2).
+									Gap(Space1).
+									AlignItems(ui.Center).
+									Children(func() {
+										ui.Text(c, m.ModelPickerAuthRequired()).FontSize(11).Bold().TextColor(spec.BadgeWarning)
+										ui.Text(c, m.ModelPickerAuthRequiredHint(tabLabel)).FontSize(11).TextColor(t.TextMuted)
+										if app.pool != nil {
+											if ui.Button(c.Key("model-picker-auth-refresh"), m.ModelPickerRefresh()).
+												Disabled(busy || refreshBusy).
+												Padding(SpaceHair, Space2).
+												Clicked() && !busy && !refreshBusy {
+												app.refreshHostModelsAsync(hostID, tabInfo.Kind, true)
+											}
+										}
+									})
+								return
+							case "error":
+								ui.Column(c.Key("model-picker-error-state")).
+									Role(ui.RoleAlert).
+									FillWidth().
+									Padding(Space4, Space2).
+									Gap(Space1).
+									AlignItems(ui.Center).
+									Children(func() {
+										ui.Text(c, m.ModelPickerLoadError()).FontSize(11).Bold().TextColor(spec.BadgeDeletion)
+										if strings.TrimSpace(tabInfo.CatalogError) != "" {
+											ui.Text(c, tabInfo.CatalogError).FontSize(10).TextColor(t.TextMuted)
+										}
+										if app.pool != nil {
+											if ui.Button(c.Key("model-picker-err-refresh"), m.ModelPickerRefresh()).
+												Disabled(busy || refreshBusy).
+												Padding(SpaceHair, Space2).
+												Clicked() && !busy && !refreshBusy {
+												app.refreshHostModelsAsync(hostID, tabInfo.Kind, true)
+											}
+										}
+									})
+								return
+							}
 						}
 						if len(entries) == 0 {
 							ui.Column(c).FillWidth().Padding(Space4, Space2).Gap(Space1).AlignItems(ui.Center).Children(func() {
@@ -1100,12 +1227,32 @@ func (app *App) renderModelPickerStage2(c *ui.Context, spec ThemeSpec, th *threa
 								} else if app.modelPickerTab == "starred" {
 									ui.Text(c, m.ModelPickerNoStarred()).FontSize(11).Bold().TextColor(t.TextMuted)
 									ui.Text(c, m.ModelPickerNoStarredHint()).FontSize(11).TextColor(t.TextMuted)
+								} else if refreshBusy {
+									ui.Text(c, m.ModelPickerLoading()).FontSize(11).Bold().TextColor(t.Accent)
+									ui.Text(c, m.ModelPickerLoadingHint(tabLabel)).FontSize(11).TextColor(t.TextMuted)
 								} else {
 									ui.Text(c, m.ModelPickerNoModels()).FontSize(11).Bold().TextColor(t.TextMuted)
 									ui.Text(c, m.ModelPickerNoneToOffer(tabLabel)).FontSize(11).TextColor(t.TextMuted)
 								}
 							})
 							return
+						}
+						if app.modelPickerTab != "starred" && tabInfo.CatalogStatus == "error" && strings.TrimSpace(tabInfo.CatalogError) != "" {
+							ui.Row(c.Key("model-picker-stale-warning")).
+								Role(ui.RoleStatus).
+								FillWidth().
+								Padding(SpaceHair, Space2).
+								Background(spec.BadgeWarning.Alpha(0.10)).
+								Radius(RadiusSM).
+								Children(func() {
+									ui.Text(c, "⚠ "+tabInfo.CatalogError).
+										FontSize(10).
+										TextColor(spec.BadgeWarning).
+										SingleLine().
+										TruncateMiddle().
+										Grow(1).
+										MinWidth(0)
+								})
 						}
 
 						for _, entry := range entries {

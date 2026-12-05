@@ -225,29 +225,7 @@ func TestIMENormalGateAcrossContextsAndModalCloseRecovery(t *testing.T) {
 	}
 	assertNormalIMEOff(t, tt, app, "after-settings-from-insert-back")
 
-	// 7. Handoff Modal (<Space>sh) -> edit goal, close with <Esc>, then reopen & close with Cancel.
-	tt.Type(" sh")
-	if !app.IsHandoffModalOpen() {
-		t.Fatal("expected Handoff modal open after <Space>sh")
-	}
-	assertOSIMEEnabled(t, tt, "handoff-modal-goal-focused")
-	tt.Type("draft goal")
-	tt.Key(0, ui.KeyEscape)
-	if app.IsHandoffModalOpen() {
-		t.Fatal("expected Handoff modal closed on <Esc>")
-	}
-	assertNormalIMEOff(t, tt, app, "after-handoff-esc")
-
-	tt.Type(" sh")
-	if err := tt.Click("Cancel"); err != nil {
-		t.Fatalf("click Handoff Cancel: %v", err)
-	}
-	if app.IsHandoffModalOpen() {
-		t.Fatal("expected Handoff modal closed on Cancel")
-	}
-	assertNormalIMEOff(t, tt, app, "after-handoff-cancel")
-
-	// 8. PTY Drawer -> leave with <C-\><C-n>, <Esc><Esc>, and close button ✕.
+	// 7. PTY Drawer -> leave with <C-\><C-n>, <Esc><Esc>, and close button ✕.
 	tt.Type(" ot") // <Space>ot -> open terminal
 	if app.Vim().Mode() != vim.ModeTerminal {
 		t.Fatalf("expected ModeTerminal after <Space>ot, got %s", app.Vim().Mode())
@@ -406,42 +384,6 @@ func TestIMEInsertCJKUTF8PreservationAcrossAllInputs(t *testing.T) {
 		t.Fatalf("expected revised CJK plan steps in timeline; texts=%v", tt.Texts())
 	}
 	assertValidUTF8Texts(t, "after-plan-cjk-submit", tt.Texts())
-
-	// 5. Goal-Directed Handoff modal goal & prompt draft inputs: IME enabled + preserves CJK goal and prompt.
-	tt.Type(" sh") // <Space>sh -> Handoff modal
-	if !app.IsHandoffModalOpen() {
-		t.Fatal("expected Handoff modal open after <Space>sh")
-	}
-	assertOSIMEEnabled(t, tt, "handoff-goal-cjk")
-	cjkGoal := zh + "：目标交接"
-	tt.Type(cjkGoal)
-	accPrompt, ok := tt.AccessByRole(ui.RoleTextField, "Editable Handoff Prompt")
-	if !ok || !strings.Contains(accPrompt.Value, cjkGoal) {
-		t.Fatalf("expected auto-generated handoff draft to include CJK goal %q, ok=%v val=%q", cjkGoal, ok, accPrompt.Value)
-	}
-
-	clickByRole(t, tt, ui.RoleTextField, "Editable Handoff Prompt")
-	assertOSIMEEnabled(t, tt, "handoff-prompt-cjk")
-	tt.Key(ui.Cmd, ui.KeyEnd)
-	tt.Key(0, ui.KeyEnter)
-	cjkPromptExtra := ja + " / " + ko
-	tt.Type(cjkPromptExtra)
-
-	accPromptAfter, ok := tt.AccessByRole(ui.RoleTextField, "Editable Handoff Prompt")
-	if !ok || !strings.Contains(accPromptAfter.Value, cjkGoal) || !strings.Contains(accPromptAfter.Value, cjkPromptExtra) {
-		t.Fatalf("expected edited handoff prompt to preserve all CJK strings, ok=%v val=%q", ok, accPromptAfter.Value)
-	}
-	if err := tt.Click("Create Handoff Thread"); err != nil {
-		t.Fatalf("click Create Handoff Thread: %v", err)
-	}
-	if app.IsHandoffModalOpen() {
-		t.Fatal("expected Handoff modal closed after creating thread")
-	}
-	assertNormalIMEOff(t, tt, app, "after-handoff-cjk-create")
-	if !tt.HasText(cjkGoal) || !tt.HasText(cjkPromptExtra) {
-		t.Fatalf("expected spawned handoff child thread to render CJK goal %q & prompt %q; texts=%v", cjkGoal, cjkPromptExtra, tt.Texts())
-	}
-	assertValidUTF8Texts(t, "after-handoff-cjk-create", tt.Texts())
 }
 
 func TestIMEASCIITriggerGuardAndRestoration(t *testing.T) {

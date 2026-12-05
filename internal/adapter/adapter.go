@@ -10,7 +10,9 @@ package adapter
 
 import (
 	"context"
+	"fmt"
 	"strings"
+	"time"
 
 	"github.com/xinghe98/skein/pkg/protocol"
 )
@@ -26,12 +28,10 @@ type ApprovalGate interface {
 	RequestApproval(ctx context.Context, req protocol.ApprovalRequest) (protocol.ApprovalResolution, error)
 }
 
-// SessionConfig configures a newly spawned, resumed, or natively forked harness session.
-// ResumeToken and ForkSourceToken are mutually exclusive.
+// SessionConfig configures a newly spawned or resumed harness session.
 type SessionConfig struct {
 	SessionID       string
 	ResumeToken     string
-	ForkSourceToken string
 	WorktreePath    string
 	Model           string
 	ReasoningEffort string
@@ -40,35 +40,6 @@ type SessionConfig struct {
 	BinaryOverride  string
 	Sink            EventSink
 	Approvals       ApprovalGate
-}
-
-// ValidateTokens enforces that ResumeToken and ForkSourceToken are never set simultaneously.
-func (c SessionConfig) ValidateTokens() error {
-	if strings.TrimSpace(c.ResumeToken) != "" && strings.TrimSpace(c.ForkSourceToken) != "" {
-		return protocol.NewRPCError(
-			protocol.CodeInvalidParams,
-			protocol.ErrInvalidParams,
-			"resume_token and fork_source_token are mutually exclusive",
-			nil,
-		)
-	}
-	return nil
-}
-
-// ValidateForkConfig validates that ForkSourceToken is non-empty and ResumeToken is empty.
-func (c SessionConfig) ValidateForkConfig() error {
-	if err := c.ValidateTokens(); err != nil {
-		return err
-	}
-	if strings.TrimSpace(c.ForkSourceToken) == "" {
-		return protocol.NewRPCError(
-			protocol.CodeInvalidParams,
-			protocol.ErrInvalidParams,
-			"fork_source_token is required",
-			nil,
-		)
-	}
-	return nil
 }
 
 // TurnRequest describes a user prompt turn submitted to a running SessionHandle.
@@ -111,21 +82,94 @@ type ReasoningEffortSetter interface {
 	SetReasoningEffort(ctx context.Context, effort string) error
 }
 
-// SessionForker is an optional extension implemented by live SessionHandles
-// that support natively forking their upstream thread/session into targetCwd
-// and returning a new, distinct upstream resume token without mutating the
-// parent handle's active session binding.
-type SessionForker interface {
-	ForkSession(ctx context.Context, targetCwd string) (string, error)
+// ModelCatalogFailureCode classifies dynamic model catalog discovery failures so
+// callers know whether cached models may be preserved (transient errors) or must
+// be invalidated immediately (auth_required / missing_executable).
+type ModelCatalogFailureCode string
+
+const (
+	CatalogFailTimeout           ModelCatalogFailureCode = "timeout"
+	CatalogFailFailed            ModelCatalogFailureCode = "failed"
+	CatalogFailMissingExecutable ModelCatalogFailureCode = "missing_executable"
+	CatalogFailAuthRequired      ModelCatalogFailureCode = "auth_required"
+)
+
+// CatalogError wraps a dynamic model discovery failure with a machine-readable code.
+type CatalogError struct {
+	Code ModelCatalogFailureCode
+	Err  error
 }
 
-// SessionForkStarter is an optional extension implemented by Drivers that
-// support atomic handshake-level session forking from SessionConfig.ForkSourceToken
-// into a brand-new independent child SessionHandle. This works for both live and
-// offline parent sessions without disturbing the parent subprocess or requiring
-// upstream Resume support.
-type SessionForkStarter interface {
-	StartForkedSession(ctx context.Context, cfg SessionConfig) (SessionHandle, error)
+func (e *CatalogError) Error() string {
+	if e == nil {
+		return ""
+	}
+	if e.Err == nil {
+		return string(e.Code)
+	}
+	return fmt.Sprintf("%s: %v", e.Code, e.Err)
+}
+
+func (e *CatalogError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
+
+// AllowsStale reports whether a previously discovered catalog may be retained as
+// stale after this failure. Auth and missing-binary failures invalidate stale data.
+func (e *CatalogError) AllowsStale() bool {
+	if e == nil {
+		return true
+	}
+	switch e.Code {
+	case CatalogFailAuthRequired, CatalogFailMissingExecutable:
+		return false
+	default:
+		return true
+	}
+}
+
+// ModelDiscoveryResult carries the live model list returned by an upstream harness
+// along with the context fingerprint under which it was fetched.
+type ModelDiscoveryResult struct {
+	Models      []protocol.ModelInfo
+	ContextHash string
+	FetchedAt   time.Time
+}
+
+// ModelDiscoverer is an optional extension implemented by Drivers that dynamically
+// query their installed CLI/ACP/RPC harness for live available models.
+type ModelDiscoverer interface {
+	// ContextFingerprint returns a cheap, deterministic SHA-256 hash covering the
+	// resolved binary metadata, harness auth/config files, and relevant env vars.
+	ContextFingerprint(ctx context.Context) (string, error)
+	// DiscoverModels queries the real upstream harness for live available models.
+	DiscoverModels(ctx context.Context) (ModelDiscoveryResult, error)
+	// DiscoveryTimeout returns the harness-appropriate discovery timeout.
+	DiscoveryTimeout() time.Duration
+}
+
+// ModelCatalogObserver is an optional extension implemented by live SessionHandles
+// so models discovered during session startup or upstream config updates flow
+// immediately into the daemon's ModelCatalogManager.
+type ModelCatalogObserver interface {
+	DiscoveredModels() []protocol.ModelInfo
+	SetOnModelsChanged(fn func([]protocol.ModelInfo))
+}
+
+// CommandDiscoverer is an optional interface implemented by Drivers that can
+// enumerate agent-native slash commands and workspace skills for a working directory.
+type CommandDiscoverer interface {
+	DiscoverCommands(ctx context.Context, cwd string) ([]protocol.SlashCommand, error)
+}
+
+// CommandCatalogObserver is an optional interface implemented by live SessionHandles
+// that observe session-scoped slash commands dynamically (e.g. ACP available_commands_update).
+type CommandCatalogObserver interface {
+	DiscoveredCommands() []protocol.SlashCommand
+	SetOnCommandsChanged(fn func([]protocol.SlashCommand))
 }
 
 // Driver probes availability and spawns isolated SessionHandles for a HarnessKind.

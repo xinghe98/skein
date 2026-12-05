@@ -322,12 +322,11 @@ All actions below are exposed in `internal/vim/mode.go`, wired into `apps/deskto
 | `app.settings_open` | Open/toggle in-place Settings view (desktop default) | `<Cmd-,>` |
 | `app.settings_close` | Close Settings and return to workspace | — |
 | `thread.new` | Create a new thread in active project | `<Cmd-n>` |
-| `session.handoff` | Open Goal-Directed Handoff modal with editable summary prompt (`NORMAL` / `global`) | `<Space>sh` |
-| `session.fork` | Fork the active session thread | — |
+| `harness.refresh_models` | Refresh live model catalogs from connected harnesses | — |
 | `remote.hosts_open` | Open Hosts & Pairing settings page | — |
 | `editor.open` | Open active file or config in configured `$EDITOR` | — |
 
-> **Note:** All default bindings for the 13 new canonical actions (`<Cmd-S-Enter>`, `<A-Enter>`, `<Cmd-Enter>`, `<Leader>tx`, `]a`, `<Leader>sv`, `go`, `<Leader>do`, `zT`, `<Leader>sh`, `<Leader>pe`) are non-conflicting and identical in both `qwerty-hjkl` and `colemak-neui` (`timeline.toggle_tools` uses `zT` while lowercase `zt` performs `timeline.top_align` alongside `zz`/`zb`); `sidebar.view_attention`, `sidebar.view_projects`, `ui.toggle_inset_cards`, and `ui.toggle_sound` are registered unbound by default for custom bindings, Picker, or `:command`. Every default binding — including desktop defaults `<Cmd-,>` and `<Cmd-o>` — can be remapped or suppressed via `unbind = true` in `keymap.toml` or `skein.keymap.del(...)` in Lua.
+> **Note:** All default bindings for canonical workspace actions (`<Cmd-S-Enter>`, `<A-Enter>`, `<Cmd-Enter>`, `<Leader>tx`, `]a`, `<Leader>sv`, `go`, `<Leader>do`, `zT`, `<Leader>pe`) are non-conflicting and identical in both `qwerty-hjkl` and `colemak-neui` (`timeline.toggle_tools` uses `zT` while lowercase `zt` performs `timeline.top_align` alongside `zz`/`zb`); `sidebar.view_attention`, `sidebar.view_projects`, `ui.toggle_inset_cards`, and `ui.toggle_sound` are registered unbound by default for custom bindings, Picker, or `:command`. Every default binding — including desktop defaults `<Cmd-,>` and `<Cmd-o>` — can be remapped or suppressed via `unbind = true` in `keymap.toml` or `skein.keymap.del(...)` in Lua.
 
 ---
 

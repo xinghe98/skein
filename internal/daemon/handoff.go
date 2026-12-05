@@ -22,9 +22,8 @@ const (
 	MaxHandoffTokenCap     = 64000
 	EnvHandoffTokenCap     = "SKEIN_CONTEXT_HANDOFF_TOKEN_CAP"
 
-	HandoffModeFull      = "full"
-	HandoffModeDelta     = "delta"
-	HandoffModeMergeBack = "merge_back"
+	HandoffModeFull  = "full"
+	HandoffModeDelta = "delta"
 
 	handoffCompactMaxRunes = 240
 	handoffReplayPageSize  = 500
@@ -37,7 +36,7 @@ type HandoffBuildOptions struct {
 	SourceSessionID string
 	SourceHarness   protocol.HarnessKind
 	TargetHarness   protocol.HarnessKind
-	Mode            string // "full" | "delta" | "merge_back"
+	Mode            string // "full" | "delta"
 	AfterSeq        uint64
 	TokenCap        int
 	Note            string

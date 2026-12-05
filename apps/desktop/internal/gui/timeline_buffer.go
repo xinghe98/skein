@@ -59,6 +59,7 @@ func (app *App) enterComposerInsert(entryKind string) {
 	app.vim.SetContext(vim.CtxComposer)
 	app.vim.SetMode(vim.ModeInsert)
 	app.vim.SetTokenPrefix(ctrl.buf.TokenPrefixAtCursor())
+	app.resetComposerAutocompleteForContextSwitch()
 
 	ctrl.syncVimToEditorState()
 	ctrl.state.CursorShape = editor.CursorBar
@@ -84,6 +85,7 @@ func (app *App) enterComposerNormal() {
 	app.recordPaneTransition(vim.CtxComposer)
 	app.vim.SetContext(vim.CtxComposer)
 	app.vim.SetMode(vim.ModeNormal)
+	app.resetComposerAutocompleteForContextSwitch()
 	ctrl.syncVimToEditorState()
 	ctrl.state.CursorShape = editor.CursorBlock
 	ctrl.state.NoInputMethod = true
@@ -123,6 +125,7 @@ func (app *App) focusComposerNormal() {
 	app.recordPaneTransition(vim.CtxComposer)
 	app.vim.SetContext(vim.CtxComposer)
 	app.vim.SetMode(vim.ModeNormal)
+	app.resetComposerAutocompleteForContextSwitch()
 	ctrl.syncVimToEditorState()
 	ctrl.state.CursorShape = editor.CursorBlock
 	ctrl.state.NoInputMethod = true
@@ -165,6 +168,10 @@ func (app *App) syncComposerFromDraft() {
 		app.vim.SetTokenPrefix(ctrl.buf.TokenPrefixAtCursor())
 	} else {
 		app.vim.SetTokenPrefix("")
+	}
+	if app.composerDraft == "" {
+		clear(app.composerPickedFiles)
+		app.resetComposerAutocompleteForContextSwitch()
 	}
 }
 

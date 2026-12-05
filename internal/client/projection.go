@@ -134,15 +134,17 @@ type SessionTimeline struct {
 // StateSnapshot is an immutable, deep-copied projection across all hosts & sessions,
 // safe for lock-free reads from 120fps render loops and mobile UI threads.
 type StateSnapshot struct {
-	Hosts     []HostState                            `json:"hosts"`
-	Projects  []protocol.Project                     `json:"projects"`
-	Worktrees map[string][]protocol.WorktreeInfo     `json:"worktrees"`
-	Branches  map[string][]protocol.BranchRef        `json:"branches"`
-	Sessions  map[string]protocol.Session            `json:"sessions"`
-	Timelines map[string]*SessionTimeline            `json:"timelines"`
-	Diffs     map[string]protocol.DiffUpdatedPayload `json:"diffs"`
-	Plans     map[string][]protocol.PlanStep         `json:"plans"`
-	Approvals map[string][]protocol.ApprovalRequest  `json:"approvals"`
+	Hosts           []HostState                            `json:"hosts"`
+	Projects        []protocol.Project                     `json:"projects"`
+	Worktrees       map[string][]protocol.WorktreeInfo     `json:"worktrees"`
+	Branches        map[string][]protocol.BranchRef        `json:"branches"`
+	WorktreeFiles   map[string][]string                    `json:"worktree_files"`
+	Sessions        map[string]protocol.Session            `json:"sessions"`
+	SessionCommands map[string][]protocol.SlashCommand     `json:"session_commands"`
+	Timelines       map[string]*SessionTimeline            `json:"timelines"`
+	Diffs           map[string]protocol.DiffUpdatedPayload `json:"diffs"`
+	Plans           map[string][]protocol.PlanStep         `json:"plans"`
+	Approvals       map[string][]protocol.ApprovalRequest  `json:"approvals"`
 }
 
 // AllApprovals returns a flattened Global Approval Queue across all hosts and sessions
@@ -203,22 +205,6 @@ func (s StateSnapshot) SessionsInWorktree(worktreeID string) []protocol.Session 
 	return out
 }
 
-// ChildSessions returns all projected sessions whose ParentSessionID matches
-// parentSessionID, sorted by UpdatedAt descending with ID ascending as tie-breaker.
-func (s StateSnapshot) ChildSessions(parentSessionID string) []protocol.Session {
-	if parentSessionID == "" {
-		return nil
-	}
-	var out []protocol.Session
-	for _, sess := range s.Sessions {
-		if sess.ParentSessionID == parentSessionID {
-			out = append(out, sess)
-		}
-	}
-	sortSessionsByUpdatedDesc(out)
-	return out
-}
-
 func sortSessionsByUpdatedDesc(list []protocol.Session) {
 	sort.Slice(list, func(i, j int) bool {
 		if list[i].UpdatedAt.Equal(list[j].UpdatedAt) {
@@ -237,31 +223,55 @@ type optimisticRecord struct {
 }
 
 type projectionStore struct {
-	projects      map[string]protocol.Project
-	worktrees     map[string][]protocol.WorktreeInfo
-	branches      map[string][]protocol.BranchRef
-	sessions      map[string]protocol.Session
-	timelines     map[string]*SessionTimeline
-	diffs         map[string]protocol.DiffUpdatedPayload
-	plans         map[string][]protocol.PlanStep
-	approvals     map[string][]protocol.ApprovalRequest
-	approvalHosts map[string]string
-	optimistic    map[string]*optimisticRecord
+	projects        map[string]protocol.Project
+	worktrees       map[string][]protocol.WorktreeInfo
+	branches        map[string][]protocol.BranchRef
+	worktreeFiles   map[string][]string
+	sessions        map[string]protocol.Session
+	sessionCommands map[string][]protocol.SlashCommand
+	timelines       map[string]*SessionTimeline
+	diffs           map[string]protocol.DiffUpdatedPayload
+	plans           map[string][]protocol.PlanStep
+	approvals       map[string][]protocol.ApprovalRequest
+	approvalHosts   map[string]string
+	optimistic      map[string]*optimisticRecord
 }
 
 func newProjectionStore() *projectionStore {
 	return &projectionStore{
-		projects:      make(map[string]protocol.Project),
-		worktrees:     make(map[string][]protocol.WorktreeInfo),
-		branches:      make(map[string][]protocol.BranchRef),
-		sessions:      make(map[string]protocol.Session),
-		timelines:     make(map[string]*SessionTimeline),
-		diffs:         make(map[string]protocol.DiffUpdatedPayload),
-		plans:         make(map[string][]protocol.PlanStep),
-		approvals:     make(map[string][]protocol.ApprovalRequest),
-		approvalHosts: make(map[string]string),
-		optimistic:    make(map[string]*optimisticRecord),
+		projects:        make(map[string]protocol.Project),
+		worktrees:       make(map[string][]protocol.WorktreeInfo),
+		branches:        make(map[string][]protocol.BranchRef),
+		worktreeFiles:   make(map[string][]string),
+		sessions:        make(map[string]protocol.Session),
+		sessionCommands: make(map[string][]protocol.SlashCommand),
+		timelines:       make(map[string]*SessionTimeline),
+		diffs:           make(map[string]protocol.DiffUpdatedPayload),
+		plans:           make(map[string][]protocol.PlanStep),
+		approvals:       make(map[string][]protocol.ApprovalRequest),
+		approvalHosts:   make(map[string]string),
+		optimistic:      make(map[string]*optimisticRecord),
 	}
+}
+
+func (ps *projectionStore) SetWorktreeFiles(key string, files []string) {
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return
+	}
+	if files == nil {
+		ps.worktreeFiles[key] = []string{}
+		return
+	}
+	ps.worktreeFiles[key] = slices.Clone(files)
+}
+
+func (ps *projectionStore) SetSessionCommands(sessionID string, cmds []protocol.SlashCommand) {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return
+	}
+	ps.sessionCommands[sessionID] = cloneSlashCommands(cmds)
 }
 
 func (ps *projectionStore) ensureTimeline(sessionID string) *SessionTimeline {
@@ -738,6 +748,14 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 		ps.plans[sid] = slices.Clone(p.Steps)
 		ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, nil)
 
+	case protocol.EventCommandsUpdated:
+		var p protocol.CommandsUpdatedPayload
+		if err := json.Unmarshal(ev.Payload, &p); err != nil || sid == "" {
+			return
+		}
+		ps.SetSessionCommands(sid, p.Commands)
+		ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, nil)
+
 	case protocol.EventApprovalRequested:
 		var req protocol.ApprovalRequest
 		if err := json.Unmarshal(ev.Payload, &req); err != nil {
@@ -991,9 +1009,23 @@ func (ps *projectionStore) snapshot(hosts []HostState) StateSnapshot {
 		branches[pid] = slices.Clone(list)
 	}
 
+	worktreeFiles := make(map[string][]string, len(ps.worktreeFiles))
+	for k, files := range ps.worktreeFiles {
+		if files == nil {
+			worktreeFiles[k] = []string{}
+		} else {
+			worktreeFiles[k] = slices.Clone(files)
+		}
+	}
+
 	sessions := make(map[string]protocol.Session, len(ps.sessions))
 	for sid, s := range ps.sessions {
 		sessions[sid] = cloneSession(s)
+	}
+
+	sessionCommands := make(map[string][]protocol.SlashCommand, len(ps.sessionCommands))
+	for sid, cmds := range ps.sessionCommands {
+		sessionCommands[sid] = cloneSlashCommands(cmds)
 	}
 
 	timelines := make(map[string]*SessionTimeline, len(ps.timelines))
@@ -1021,15 +1053,17 @@ func (ps *projectionStore) snapshot(hosts []HostState) StateSnapshot {
 	}
 
 	return StateSnapshot{
-		Hosts:     clonedHosts,
-		Projects:  projects,
-		Worktrees: worktrees,
-		Branches:  branches,
-		Sessions:  sessions,
-		Timelines: timelines,
-		Diffs:     diffs,
-		Plans:     plans,
-		Approvals: approvals,
+		Hosts:           clonedHosts,
+		Projects:        projects,
+		Worktrees:       worktrees,
+		Branches:        branches,
+		WorktreeFiles:   worktreeFiles,
+		Sessions:        sessions,
+		SessionCommands: sessionCommands,
+		Timelines:       timelines,
+		Diffs:           diffs,
+		Plans:           plans,
+		Approvals:       approvals,
 	}
 }
 
@@ -1044,24 +1078,34 @@ func cloneRPCError(err *protocol.RPCError) *protocol.RPCError {
 	return &cp
 }
 
+func cloneHarnesses(in []protocol.HarnessInfo) []protocol.HarnessInfo {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]protocol.HarnessInfo, len(in))
+	for i, h := range in {
+		hCopy := h
+		if len(h.Models) > 0 {
+			hCopy.Models = make([]protocol.ModelInfo, len(h.Models))
+			for j, m := range h.Models {
+				mCopy := m
+				mCopy.Efforts = slices.Clone(m.Efforts)
+				hCopy.Models[j] = mCopy
+			}
+		}
+		if h.ModelsFetchedAt != nil {
+			ts := *h.ModelsFetchedAt
+			hCopy.ModelsFetchedAt = &ts
+		}
+		out[i] = hCopy
+	}
+	return out
+}
+
 func cloneHostState(hs HostState) HostState {
 	cp := hs
 	cp.LastError = cloneRPCError(hs.LastError)
-	if len(hs.Harnesses) > 0 {
-		cp.Harnesses = make([]protocol.HarnessInfo, len(hs.Harnesses))
-		for i, h := range hs.Harnesses {
-			hCopy := h
-			if len(h.Models) > 0 {
-				hCopy.Models = make([]protocol.ModelInfo, len(h.Models))
-				for j, m := range h.Models {
-					mCopy := m
-					mCopy.Efforts = slices.Clone(m.Efforts)
-					hCopy.Models[j] = mCopy
-				}
-			}
-			cp.Harnesses[i] = hCopy
-		}
-	}
+	cp.Harnesses = cloneHarnesses(hs.Harnesses)
 	return cp
 }
 
@@ -1142,6 +1186,15 @@ func cloneApprovalRequest(a protocol.ApprovalRequest) protocol.ApprovalRequest {
 	cp := a
 	cp.Options = slices.Clone(a.Options)
 	return cp
+}
+
+func cloneSlashCommands(in []protocol.SlashCommand) []protocol.SlashCommand {
+	if len(in) == 0 {
+		return []protocol.SlashCommand{}
+	}
+	out := make([]protocol.SlashCommand, len(in))
+	copy(out, in)
+	return out
 }
 
 func decodeSingleOrWrapped[T any](raw json.RawMessage, field string, out *T) error {

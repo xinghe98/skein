@@ -16,7 +16,6 @@ import io.github.xinghe98.skein.protocol.HarnessInfo
 import io.github.xinghe98.skein.protocol.HostInfo
 import io.github.xinghe98.skein.protocol.HostState
 import io.github.xinghe98.skein.protocol.MemoryRecord
-import io.github.xinghe98.skein.protocol.MergeBackSessionResult
 import io.github.xinghe98.skein.protocol.OptimisticMessage
 import io.github.xinghe98.skein.protocol.PairingBundle
 import io.github.xinghe98.skein.protocol.Project
@@ -153,17 +152,6 @@ interface SkeinMobileClient {
     ): Result<Session> =
         Result.failure(UnsupportedOperationException("createSession is not implemented"))
 
-    suspend fun forkSession(
-        hostId: String,
-        sessionId: String,
-        title: String = "",
-        worktreeId: String = "",
-        targetHarness: String = "",
-        targetModel: String = "",
-        createWorktree: Boolean = false,
-    ): Result<Session> =
-        Result.failure(UnsupportedOperationException("forkSession is not implemented"))
-
     suspend fun setSessionHarness(
         hostId: String,
         sessionId: String,
@@ -182,27 +170,12 @@ interface SkeinMobileClient {
     ): Result<Session> =
         Result.failure(UnsupportedOperationException("moveSessionWorktree is not implemented"))
 
-    suspend fun mergeBackSession(
-        hostId: String,
-        childSessionId: String,
-        note: String = "",
-        startTurn: Boolean = false,
-    ): Result<MergeBackSessionResult> =
-        Result.failure(UnsupportedOperationException("mergeBackSession is not implemented"))
-
     suspend fun previewSessionHandoff(
         hostId: String,
         sessionId: String,
         targetHarness: String = "",
     ): Result<ContextHandoffPacket> =
         Result.failure(UnsupportedOperationException("previewSessionHandoff is not implemented"))
-
-    suspend fun listChildSessions(
-        hostId: String,
-        parentSessionId: String,
-        includeArchived: Boolean = false,
-    ): Result<List<Session>> =
-        Result.failure(UnsupportedOperationException("listChildSessions is not implemented"))
 
     suspend fun renameSession(
         hostId: String,
@@ -646,32 +619,6 @@ class GomobileBridgeClient(
             }
         }
 
-    override suspend fun forkSession(
-        hostId: String,
-        sessionId: String,
-        title: String,
-        worktreeId: String,
-        targetHarness: String,
-        targetModel: String,
-        createWorktree: Boolean,
-    ): Result<Session> =
-        withContext(ioDispatcher) {
-            runCatching {
-                val raw = bridge.forkSessionJSON(
-                    hostId,
-                    sessionId,
-                    title,
-                    worktreeId,
-                    targetHarness,
-                    targetModel,
-                    createWorktree,
-                )
-                val session = ProtocolJson.decodeFromString<Session>(raw)
-                refreshSnapshotInternal()
-                session
-            }
-        }
-
     override suspend fun setSessionHarness(
         hostId: String,
         sessionId: String,
@@ -711,21 +658,6 @@ class GomobileBridgeClient(
             }
         }
 
-    override suspend fun mergeBackSession(
-        hostId: String,
-        childSessionId: String,
-        note: String,
-        startTurn: Boolean,
-    ): Result<MergeBackSessionResult> =
-        withContext(ioDispatcher) {
-            runCatching {
-                val raw = bridge.mergeBackSessionJSON(hostId, childSessionId, note, startTurn)
-                val result = ProtocolJson.decodeFromString<MergeBackSessionResult>(raw)
-                refreshSnapshotInternal()
-                result
-            }
-        }
-
     override suspend fun previewSessionHandoff(
         hostId: String,
         sessionId: String,
@@ -735,18 +667,6 @@ class GomobileBridgeClient(
             runCatching {
                 val raw = bridge.previewSessionHandoffJSON(hostId, sessionId, targetHarness)
                 ProtocolJson.decodeFromString<ContextHandoffPacket>(raw)
-            }
-        }
-
-    override suspend fun listChildSessions(
-        hostId: String,
-        parentSessionId: String,
-        includeArchived: Boolean,
-    ): Result<List<Session>> =
-        withContext(ioDispatcher) {
-            runCatching {
-                val raw = bridge.listChildSessionsJSON(hostId, parentSessionId, includeArchived)
-                ProtocolJson.decodeFromString<List<Session>>(raw)
             }
         }
 
@@ -1271,7 +1191,6 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
             status = ProtocolConstants.SESSION_IDLE,
             capabilities = Capabilities(
                 canSteer = true,
-                canFork = true,
                 canResume = true,
                 supportsThinking = true,
                 supportsApprovals = true,
@@ -1289,45 +1208,6 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
             cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
         }
         session
-    }
-
-    override suspend fun forkSession(
-        hostId: String,
-        sessionId: String,
-        title: String,
-        worktreeId: String,
-        targetHarness: String,
-        targetModel: String,
-        createWorktree: Boolean,
-    ): Result<Session> = runCatching {
-        val parent = _state.value.snapshot.sessions[sessionId] ?: error("Unknown demo session $sessionId")
-        val suffix = UUID.randomUUID().toString().take(8)
-        val resolvedWtId = when {
-            worktreeId.isNotBlank() -> worktreeId
-            createWorktree -> createWorktree(hostId.ifBlank { parent.hostId }, parent.projectId).getOrThrow().id
-            else -> parent.worktreeId
-        }
-        val now = Instant.now().toString()
-        val child = parent.copy(
-            id = "sess-fork-$suffix",
-            worktreeId = resolvedWtId,
-            parentSessionId = parent.id,
-            title = title.ifBlank { "${parent.title} (fork)" },
-            harness = targetHarness.trim().ifEmpty { parent.harness },
-            model = targetModel.ifBlank { parent.model },
-            status = ProtocolConstants.SESSION_IDLE,
-            unreadApprovals = 0,
-            createdAt = now,
-            updatedAt = now,
-        )
-        _state.update { cur ->
-            val nextSnap = cur.snapshot.copy(
-                sessions = cur.snapshot.sessions + (child.id to child),
-                timelines = cur.snapshot.timelines + (child.id to SessionTimeline(sessionId = child.id)),
-            )
-            cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
-        }
-        child
     }
 
     override suspend fun setSessionHarness(
@@ -1376,35 +1256,6 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
         updated
     }
 
-    override suspend fun mergeBackSession(
-        hostId: String,
-        childSessionId: String,
-        note: String,
-        startTurn: Boolean,
-    ): Result<MergeBackSessionResult> = runCatching {
-        val child = _state.value.snapshot.sessions[childSessionId] ?: error("Unknown demo session $childSessionId")
-        val parentId = child.parentSessionId.ifBlank { error("Session $childSessionId has no parent") }
-        val parent = _state.value.snapshot.sessions[parentId]
-        val handoff = ContextHandoffPacket(
-            sourceSessionId = child.id,
-            sourceHarness = child.harness,
-            targetHarness = parent?.harness ?: child.harness,
-            mode = "merge_back",
-            tokenCap = 4000,
-            estimatedTokens = 128,
-            includedItems = 1,
-            promptText = note.ifBlank { "Merged findings from ${child.title}" },
-            generatedAt = Instant.now().toString(),
-        )
-        MergeBackSessionResult(
-            parentSessionId = parentId,
-            childSessionId = child.id,
-            handoff = handoff,
-            turnId = if (startTurn) "turn-mb-${UUID.randomUUID().toString().take(8)}" else "",
-            queuedForNextTurn = !startTurn,
-        )
-    }
-
     override suspend fun previewSessionHandoff(
         hostId: String,
         sessionId: String,
@@ -1425,18 +1276,6 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
             promptText = "Portable handoff preview from ${sess.title} to $resolvedTarget",
             generatedAt = Instant.now().toString(),
         )
-    }
-
-    override suspend fun listChildSessions(
-        hostId: String,
-        parentSessionId: String,
-        includeArchived: Boolean,
-    ): Result<List<Session>> = runCatching {
-        _state.value.snapshot.sessions.values.filter { sess ->
-            sess.parentSessionId == parentSessionId &&
-                (hostId.isBlank() || sess.hostId == hostId) &&
-                (includeArchived || sess.id !in archivedSessionIds)
-        }
     }
 
     override suspend fun renameSession(
@@ -1642,7 +1481,6 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                             version = "19.2.0",
                             capabilities = Capabilities(
                                 canSteer = true,
-                                canFork = true,
                                 canResume = true,
                                 supportsThinking = true,
                                 supportsApprovals = true,
@@ -1657,7 +1495,6 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                             version = "0.3.12",
                             capabilities = Capabilities(
                                 canSteer = false,
-                                canFork = true,
                                 canResume = true,
                                 supportsThinking = true,
                                 supportsApprovals = true,
@@ -1705,7 +1542,6 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                 status = ProtocolConstants.SESSION_WAITING_APPROVAL,
                 capabilities = Capabilities(
                     canSteer = true,
-                    canFork = true,
                     canResume = true,
                     supportsThinking = true,
                     supportsApprovals = true,
@@ -1730,7 +1566,6 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                 status = ProtocolConstants.SESSION_RUNNING,
                 capabilities = Capabilities(
                     canSteer = false,
-                    canFork = true,
                     canResume = true,
                     supportsThinking = true,
                     supportsApprovals = true,
@@ -1755,7 +1590,6 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                 status = ProtocolConstants.SESSION_IDLE,
                 capabilities = Capabilities(
                     canSteer = true,
-                    canFork = false,
                     canResume = true,
                     supportsThinking = true,
                     supportsApprovals = true,

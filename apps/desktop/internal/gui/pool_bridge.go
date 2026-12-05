@@ -211,18 +211,14 @@ func (app *App) drainPendingAsyncState() {
 	app.pendingDraftSessionDone = false
 	draftRestoreText := app.pendingDraftRestoreText
 	app.pendingDraftRestoreText = ""
+	draftRestoreFiles := app.pendingDraftRestoreFiles
+	app.pendingDraftRestoreFiles = nil
 	browseDirDone := app.pendingBrowseDirDone
 	app.pendingBrowseDirDone = false
 	browseDirPath := app.pendingBrowseDirPath
 	app.pendingBrowseDirPath = ""
 	browseDirErr := app.pendingBrowseDirErr
 	app.pendingBrowseDirErr = nil
-	forkDone := app.pendingForkDone
-	app.pendingForkDone = false
-	forkSucceeded := app.pendingForkSucceeded
-	app.pendingForkSucceeded = false
-	forkErr := app.pendingForkErr
-	app.pendingForkErr = ""
 	harnessDone := app.pendingHarnessDone
 	app.pendingHarnessDone = false
 	harnessSucceeded := app.pendingHarnessSucceeded
@@ -235,27 +231,42 @@ func (app *App) drainPendingAsyncState() {
 	app.pendingWorktreeSucceeded = false
 	worktreeErr := app.pendingWorktreeErr
 	app.pendingWorktreeErr = ""
-	mergeBackDone := app.pendingMergeBackDone
-	app.pendingMergeBackDone = false
-	mergeBackSucceeded := app.pendingMergeBackSucceeded
-	app.pendingMergeBackSucceeded = false
-	mergeBackErr := app.pendingMergeBackErr
-	app.pendingMergeBackErr = ""
+	refreshModelsDone := app.pendingRefreshModelsDone
+	app.pendingRefreshModelsDone = false
 	toasts := app.pendingToasts
 	app.pendingToasts = nil
 	remoteErr := app.pendingRemoteErr
 	app.pendingRemoteErr = ""
-	handoffDone := app.pendingHandoffDone
-	app.pendingHandoffDone = false
-	handoffErr := app.pendingHandoffErr
-	app.pendingHandoffErr = ""
 	planResults := app.pendingPlanResults
 	app.pendingPlanResults = nil
 	errs := app.pendingActionErrs
 	app.pendingActionErrs = nil
 	hooks := app.pendingHookEvents
 	app.pendingHookEvents = nil
+	acFilesDone := app.pendingACFilesDone
+	app.pendingACFilesDone = nil
+	acCommandsDone := app.pendingACCommandsDone
+	app.pendingACCommandsDone = nil
 	app.poolMu.Unlock()
+
+	for _, d := range acFilesDone {
+		delete(app.composerACFilesInFlight, d.key)
+		if d.ok {
+			if app.composerACFilesLoaded == nil {
+				app.composerACFilesLoaded = make(map[string]bool)
+			}
+			app.composerACFilesLoaded[d.key] = true
+		}
+	}
+	for _, d := range acCommandsDone {
+		delete(app.composerACCommandsInFlight, d.key)
+		if d.ok {
+			if app.composerACCommandsLoaded == nil {
+				app.composerACCommandsLoaded = make(map[string]bool)
+			}
+			app.composerACCommandsLoaded[d.key] = true
+		}
+	}
 
 	if clearNotes {
 		app.diffNotes = nil
@@ -308,6 +319,14 @@ func (app *App) drainPendingAsyncState() {
 			app.composerDraft = draftRestoreText
 			app.syncComposerFromDraft()
 		}
+		if len(draftRestoreFiles) > 0 {
+			if app.composerPickedFiles == nil {
+				app.composerPickedFiles = make(map[string]bool, len(draftRestoreFiles))
+			}
+			for _, fp := range draftRestoreFiles {
+				app.composerPickedFiles[fp] = true
+			}
+		}
 	}
 	if openProjErr != "" {
 		if app.projectModalOpen {
@@ -329,25 +348,6 @@ func (app *App) drainPendingAsyncState() {
 			clean := filepath.Clean(strings.TrimSpace(browseDirPath))
 			app.openProjDraft = clean
 			app.submitOpenProject(clean)
-		}
-	}
-	if forkDone {
-		app.forkInFlight = false
-	}
-	if forkSucceeded {
-		app.forkModalErr = ""
-		app.forkBranchDraft = ""
-		app.forkSourceSessionID = ""
-		if app.forkModalOpen {
-			app.forkModalOpen = false
-			app.returnToNormalFocus(vim.CtxChat)
-		}
-	}
-	if forkErr != "" {
-		if app.forkModalOpen {
-			app.forkModalErr = forkErr
-		} else {
-			app.showToastError(forkErr)
 		}
 	}
 	if harnessDone {
@@ -390,46 +390,11 @@ func (app *App) drainPendingAsyncState() {
 			app.showToastError(worktreeErr)
 		}
 	}
-	if mergeBackDone {
-		app.mergeBackInFlight = false
-	}
-	if mergeBackSucceeded {
-		app.mergeBackErr = ""
-		app.mergeBackNoteDraft = ""
-		app.mergeBackStartTurn = false
-		app.mergeBackNoteWasFocused = false
-		if app.mergeBackPopoverOpen {
-			app.mergeBackPopoverOpen = false
-			app.returnToNormalFocus(vim.CtxChat)
-		}
-	}
-	if mergeBackErr != "" {
-		if app.mergeBackPopoverOpen {
-			app.mergeBackErr = mergeBackErr
-		} else {
-			app.showToastError(mergeBackErr)
-		}
+	if refreshModelsDone {
+		app.refreshModelsInFlight = false
 	}
 	if remoteErr != "" {
 		app.remoteModalErr = remoteErr
-	}
-	if handoffDone {
-		app.forkInFlight = false
-		if handoffErr != "" {
-			if app.forkModalOpen {
-				app.forkModalErr = handoffErr
-			} else {
-				app.showToastError(handoffErr)
-			}
-		} else {
-			app.forkModalErr = ""
-			app.forkBranchDraft = ""
-			app.forkSourceSessionID = ""
-			if app.forkModalOpen {
-				app.forkModalOpen = false
-				app.returnToNormalFocus(vim.CtxChat)
-			}
-		}
 	}
 	for _, pr := range planResults {
 		if app.planSavingSessionID == "" || app.planSavingSessionID == pr.sessionID {
@@ -456,14 +421,14 @@ func (app *App) drainPendingAsyncState() {
 	}
 	if activeTID != "" {
 		app.draftProjectMode = false
-		app.awaitingHandoffThreadID = activeTID
-		app.awaitingHandoffUntil = app.clockNow().Add(10 * time.Second)
+		app.awaitingNewThreadID = activeTID
+		app.awaitingNewThreadUntil = app.clockNow().Add(10 * time.Second)
 		app.rebuildFlatThreads()
 		for _, th := range app.flatThreads {
 			if th.ID == activeTID {
 				app.selectActiveThread(th)
-				app.awaitingHandoffThreadID = ""
-				app.awaitingHandoffUntil = time.Time{}
+				app.awaitingNewThreadID = ""
+				app.awaitingNewThreadUntil = time.Time{}
 				break
 			}
 		}
@@ -782,7 +747,6 @@ func (app *App) syncFromPool() {
 			ProjectName:         pg.Name,
 			HostID:              pg.HostID,
 			HostCapsule:         pg.HostCapsule,
-			ParentSessionID:     sess.ParentSessionID,
 			WorktreeID:          sess.WorktreeID,
 			WorktreeName:        wtName,
 			WorktreePath:        wtPath,
@@ -849,7 +813,7 @@ func (app *App) syncFromPool() {
 				if pg.ID == app.selectedProjectID {
 					app.selectedProjIdx = i
 					matchedProj = true
-					if app.draftProjectMode && len(pg.Threads) > 0 && app.awaitingHandoffThreadID == "" {
+					if app.draftProjectMode && len(pg.Threads) > 0 && app.awaitingNewThreadID == "" {
 						app.draftProjectMode = false
 					}
 					break
@@ -870,11 +834,11 @@ func (app *App) syncFromPool() {
 		app.draftProjectMode = false
 	}
 	switchedAwaiting := false
-	if app.awaitingHandoffThreadID != "" {
+	if app.awaitingNewThreadID != "" {
 		foundAwaiting := false
 		for _, pg := range groups {
 			for _, th := range pg.Threads {
-				if th.ID == app.awaitingHandoffThreadID {
+				if th.ID == app.awaitingNewThreadID {
 					foundAwaiting = true
 					break
 				}
@@ -884,14 +848,14 @@ func (app *App) syncFromPool() {
 			}
 		}
 		if foundAwaiting {
-			switchedAwaiting = app.awaitingHandoffThreadID != prevActiveID
-			prevActiveID = app.awaitingHandoffThreadID
+			switchedAwaiting = app.awaitingNewThreadID != prevActiveID
+			prevActiveID = app.awaitingNewThreadID
 			app.draftProjectMode = false
-			app.awaitingHandoffThreadID = ""
-			app.awaitingHandoffUntil = time.Time{}
-		} else if !app.awaitingHandoffUntil.IsZero() && app.clockNow().After(app.awaitingHandoffUntil) {
-			app.awaitingHandoffThreadID = ""
-			app.awaitingHandoffUntil = time.Time{}
+			app.awaitingNewThreadID = ""
+			app.awaitingNewThreadUntil = time.Time{}
+		} else if !app.awaitingNewThreadUntil.IsZero() && app.clockNow().After(app.awaitingNewThreadUntil) {
+			app.awaitingNewThreadID = ""
+			app.awaitingNewThreadUntil = time.Time{}
 		}
 	}
 	if switchedAwaiting {
@@ -1495,7 +1459,7 @@ func formatRelativeAge(ts time.Time) string {
 	return fmt.Sprintf("%dd", int(d.Hours()/24))
 }
 
-func (app *App) runPoolSubmitPrompt(th *threadItem, text string) {
+func (app *App) runPoolSubmitPrompt(th *threadItem, text string, attachments []protocol.ContextAttachment) {
 	if app.pool == nil || th == nil {
 		return
 	}
@@ -1505,6 +1469,7 @@ func (app *App) runPoolSubmitPrompt(th *threadItem, text string) {
 	}
 	isSteer := app.isThreadRunning(th) && th.Capabilities.CanSteer
 	sessionID := th.ID
+	attsCopy := append([]protocol.ContextAttachment(nil), attachments...)
 
 	app.bgWG.Add(1)
 	go func() {
@@ -1519,8 +1484,9 @@ func (app *App) runPoolSubmitPrompt(th *threadItem, text string) {
 			}, "")
 		} else {
 			_, err = app.pool.StartTurn(ctx, hostID, protocol.StartTurnParams{
-				SessionID: sessionID,
-				Prompt:    text,
+				SessionID:   sessionID,
+				Prompt:      text,
+				Attachments: attsCopy,
 			}, "")
 		}
 		if err != nil {

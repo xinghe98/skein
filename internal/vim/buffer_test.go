@@ -531,3 +531,149 @@ func TestBufferPendingDisplayAndReset(t *testing.T) {
 		t.Fatalf("after 'rX' PendingDisplay() = %q, want empty", got)
 	}
 }
+
+func TestBufferTokenRangeAtCursorAndReplaceRange(t *testing.T) {
+	// 1. ASCII mid-sentence @mention replacement + Undo/Redo.
+	b := vim.NewBuffer("please check @vim/buf and explain", false)
+	caretAfterToken := len("please check @vim/buf")
+	b.SetSelection(caretAfterToken, caretAfterToken)
+	start, end, prefix := b.TokenRangeAtCursor()
+	if start != len("please check ") || end != caretAfterToken || prefix != "@vim/buf" {
+		t.Fatalf("ASCII TokenRangeAtCursor = (%d, %d, %q), want (%d, %d, '@vim/buf')", start, end, prefix, len("please check "), caretAfterToken)
+	}
+	if got := b.TokenPrefixAtCursor(); got != prefix {
+		t.Fatalf("TokenPrefixAtCursor = %q, want %q", got, prefix)
+	}
+	if !b.ReplaceRange(start, end, "@internal/vim/buffer.go ") {
+		t.Fatal("ReplaceRange returned false on writable buffer")
+	}
+	wantText := "please check @internal/vim/buffer.go  and explain"
+	wantCur := len("please check @internal/vim/buffer.go ")
+	if b.Text() != wantText || b.Cursor() != wantCur {
+		t.Fatalf("after ASCII ReplaceRange: text=%q cur=%d, want %q cur=%d", b.Text(), b.Cursor(), wantText, wantCur)
+	}
+	if a, h := b.Selection(); a != wantCur || h != wantCur || b.Visual() != vim.VisualNone {
+		t.Fatalf("unexpected selection after ReplaceRange: (%d, %d) visual=%v", a, h, b.Visual())
+	}
+	if !b.Undo() || b.Text() != "please check @vim/buf and explain" {
+		t.Fatalf("Undo did not restore pre-replacement text: got %q", b.Text())
+	}
+	if !b.Redo() || b.Text() != wantText {
+		t.Fatalf("Redo did not re-apply replacement: got %q", b.Text())
+	}
+
+	// 2. CJK UTF-8 multibyte text before @ and / tokens.
+	cjk := "请检查 @vim/buf 以及 /rev 逻辑"
+	b = vim.NewBuffer(cjk, false)
+	atEnd := strings.Index(cjk, " 以及")
+	b.SetSelection(atEnd, atEnd)
+	start, end, prefix = b.TokenRangeAtCursor()
+	wantStart := len("请检查 ") // 3*3 + 1 = 10 bytes
+	if start != wantStart || end != atEnd || prefix != "@vim/buf" {
+		t.Fatalf("CJK @ TokenRangeAtCursor = (%d, %d, %q), want (%d, %d, '@vim/buf')", start, end, prefix, wantStart, atEnd)
+	}
+	if !b.ReplaceRange(start, end, "@internal/vim/buffer.go") {
+		t.Fatal("CJK @ ReplaceRange returned false")
+	}
+	wantCJKAt := "请检查 @internal/vim/buffer.go 以及 /rev 逻辑"
+	if b.Text() != wantCJKAt || b.Cursor() != wantStart+len("@internal/vim/buffer.go") {
+		t.Fatalf("after CJK @ ReplaceRange: text=%q cur=%d", b.Text(), b.Cursor())
+	}
+	// Verify desiredCol updated in rune columns (not bytes) by moving down onto a second line.
+	b.SetText("你好 @buf\n第一二三四五六七八九十")
+	b.SetSelection(len("你好 @buf"), len("你好 @buf"))
+	s, e, p := b.TokenRangeAtCursor()
+	if p != "@buf" {
+		t.Fatalf("expected '@buf', got %q", p)
+	}
+	b.ReplaceRange(s, e, "@abc")
+	// Line 0 is "你好 @abc" (7 runes); cursor is at end (rune col 7). Moving down in Normal mode uses desiredCol.
+	b.HandleKey("j", 1, vim.PresetQwertyHJKL)
+	// Line 1 has 11 CJK runes; rune col 7 is the 8th rune '七' (index 7: 第0 一1 二2 三3 四4 五5 六6 七7).
+	line1Start := len("你好 @abc\n")
+	if b.Cursor() != line1Start+7*3 {
+		t.Fatalf("after ReplaceRange + j, cursor=%d, want %d ('七')", b.Cursor(), line1Start+7*3)
+	}
+
+	// CJK before /slash command (including full-width ideographic space).
+	slashCJK := "请执行　/rev 测试"
+	b = vim.NewBuffer(slashCJK, false)
+	slashEnd := strings.Index(slashCJK, " 测试")
+	b.SetSelection(slashEnd, slashEnd)
+	s, e, p = b.TokenRangeAtCursor()
+	if p != "/rev" || s != len("请执行　") || e != slashEnd {
+		t.Fatalf("CJK / TokenRangeAtCursor = (%d, %d, %q), want (%d, %d, '/rev')", s, e, p, len("请执行　"), slashEnd)
+	}
+	b.ReplaceRange(s, e, "/review ")
+	if b.Text() != "请执行　/review  测试" {
+		t.Fatalf("after CJK / ReplaceRange: text=%q", b.Text())
+	}
+
+	// 3. Start-of-buffer replacement for /command and empty buffer.
+	b = vim.NewBuffer("/co", false)
+	b.SetSelection(len("/co"), len("/co"))
+	s, e, p = b.TokenRangeAtCursor()
+	if s != 0 || e != 3 || p != "/co" {
+		t.Fatalf("start-of-buffer TokenRangeAtCursor = (%d, %d, %q), want (0, 3, '/co')", s, e, p)
+	}
+	b.ReplaceRange(s, e, "/compact ")
+	if b.Text() != "/compact " || b.Cursor() != len("/compact ") {
+		t.Fatalf("after start-of-buffer ReplaceRange: text=%q cur=%d", b.Text(), b.Cursor())
+	}
+	if !b.Undo() || b.Text() != "/co" {
+		t.Fatalf("start-of-buffer Undo got %q, want '/co'", b.Text())
+	}
+
+	empty := vim.NewBuffer("", false)
+	if es, ee, ep := empty.TokenRangeAtCursor(); es != 0 || ee != 0 || ep != "" {
+		t.Fatalf("empty buffer TokenRangeAtCursor = (%d, %d, %q), want (0, 0, '')", es, ee, ep)
+	}
+
+	// 4. Visual mode cancellation, UTF-8 boundary clamping, inverted range, and read-only rejection.
+	b = vim.NewBuffer("甲乙丙丁", false)
+	b.SetSelection(0, 6) // enters VisualChar
+	if b.Visual() != vim.VisualChar {
+		t.Fatalf("expected VisualChar before ReplaceRange, got %v", b.Visual())
+	}
+	// Pass mid-rune byte offsets (4 -> clamps to 3 '乙', 1 -> clamps to 0 '甲'; swapped to [0, 3)).
+	if !b.ReplaceRange(4, 1, "X") {
+		t.Fatal("ReplaceRange with mid-rune/inverted bounds failed")
+	}
+	if b.Visual() != vim.VisualNone || b.Text() != "X乙丙丁" || b.Cursor() != 1 {
+		t.Fatalf("after clamped ReplaceRange: visual=%v text=%q cur=%d", b.Visual(), b.Text(), b.Cursor())
+	}
+	// Out-of-bounds clamping.
+	if !b.ReplaceRange(-50, 999, "reset") || b.Text() != "reset" || b.Cursor() != 5 {
+		t.Fatalf("out-of-bounds ReplaceRange: text=%q cur=%d", b.Text(), b.Cursor())
+	}
+
+	ro := vim.NewBuffer("readonly @buf", true)
+	ro.SetSelection(len("readonly @buf"), len("readonly @buf"))
+	if ro.ReplaceRange(9, 13, "@file.go") {
+		t.Fatal("ReplaceRange must return false on read-only buffer")
+	}
+	if ro.Text() != "readonly @buf" {
+		t.Fatalf("read-only buffer mutated to %q", ro.Text())
+	}
+
+	// 5. Inside an Insert transaction: ReplaceRange participates in the insert tx cleanly.
+	b = vim.NewBuffer("hello ", false)
+	if !b.ApplyInsertEntry("A") {
+		t.Fatal("ApplyInsertEntry('A') failed")
+	}
+	b.InsertText("@buf")
+	s, e, p = b.TokenRangeAtCursor()
+	if p != "@buf" {
+		t.Fatalf("insert tx TokenRangeAtCursor prefix = %q, want '@buf'", p)
+	}
+	if !b.ReplaceRange(s, e, "@buffer.go ") {
+		t.Fatal("ReplaceRange inside insert tx failed")
+	}
+	b.ExitInsert()
+	if b.Text() != "hello @buffer.go " {
+		t.Fatalf("insert tx ReplaceRange text = %q, want 'hello @buffer.go '", b.Text())
+	}
+	if !b.Undo() || b.Text() != "hello " {
+		t.Fatalf("insert tx Undo text = %q, want 'hello '", b.Text())
+	}
+}

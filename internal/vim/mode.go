@@ -189,7 +189,6 @@ const (
 	ActionTimelineToggleFold  = "timeline.toggle_fold"
 	ActionTimelineToggleTools = "timeline.toggle_tools"
 	ActionToggleCommitPopover = "worktree.toggle_commit_popover"
-	ActionSessionHandoff      = "session.handoff"
 	ActionPlanEditToggle      = "plan.toggle_edit"
 	ActionToggleInsetCards    = "ui.toggle_inset_cards"
 	ActionToggleSound         = "ui.toggle_sound"

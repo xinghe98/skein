@@ -128,8 +128,8 @@ func TestMotionModalEnterExitSettlesCleanly(t *testing.T) {
 		t.Fatal("expected initial boot frame to stay idle without startup motion spin")
 	}
 
-	// Open Fork modal -> backdrop fade + panel spring entrance must activate.
-	app.openForkModal()
+	// Open Project modal -> backdrop fade + panel spring entrance must activate.
+	app.openProjectModal(false)
 	tt.Frame()
 	if !tt.FramePending() {
 		t.Fatal("expected active enter animation frame pending immediately after opening modal")
@@ -149,8 +149,8 @@ func TestMotionModalEnterExitSettlesCleanly(t *testing.T) {
 
 	// Dismiss modal with Escape -> backdrop exit fade must run and clean up completely.
 	tt.Key(0, ui.KeyEscape)
-	if app.forkModalOpen {
-		t.Fatal("expected Escape to close fork modal")
+	if app.projectModalOpen {
+		t.Fatal("expected Escape to close project modal")
 	}
 	if !tt.FramePending() {
 		t.Fatal("expected exit fade animation pending right after dismissing modal")
@@ -360,19 +360,19 @@ func TestMotionReduceMotionDisablesSpatialTravelAndKeepsControlsClickable(t *tes
 		t.Fatal("expected initial frame idle under ReduceMotion")
 	}
 
-	// Open Handoff modal at minimum 920x580 viewport under ReduceMotion.
-	app.openHandoffModal()
+	// Open Project modal at minimum 920x580 viewport under ReduceMotion.
+	app.openProjectModal(false)
 	tt.Frame()
 
-	initialRect, ok := tt.Find(app.msgs().HandoffModalTitle())
+	initialRect, ok := tt.Find(app.msgs().ProjectModalTitle())
 	if !ok {
-		t.Fatal("expected handoff modal title visible immediately under ReduceMotion")
+		t.Fatal("expected project modal title visible immediately under ReduceMotion")
 	}
 
 	tt.Advance(450 * time.Millisecond)
-	settledRect, ok := tt.Find(app.msgs().HandoffModalTitle())
+	settledRect, ok := tt.Find(app.msgs().ProjectModalTitle())
 	if !ok {
-		t.Fatal("expected handoff modal title visible after settling under ReduceMotion")
+		t.Fatal("expected project modal title visible after settling under ReduceMotion")
 	}
 	if initialRect != settledRect {
 		t.Fatalf("under ReduceMotion, modal spatial bounds must not shift: initial=%+v settled=%+v", initialRect, settledRect)
@@ -385,8 +385,8 @@ func TestMotionReduceMotionDisablesSpatialTravelAndKeepsControlsClickable(t *tes
 	if err := tt.Click(app.msgs().CommonCancel()); err != nil {
 		t.Fatalf("click Cancel under ReduceMotion at 920x580: %v", err)
 	}
-	if app.forkModalOpen {
-		t.Fatal("expected Cancel click to close handoff modal")
+	if app.projectModalOpen {
+		t.Fatal("expected Cancel click to close project modal")
 	}
 	tt.Advance(450 * time.Millisecond)
 	if tt.FramePending() {
