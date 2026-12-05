@@ -1103,10 +1103,15 @@ func (app *App) buildTimelineFromSnapshot(
 
 	usedThoughtTurns := make(map[string]bool)
 	usedToolTurns := make(map[string]bool)
+	harnessByTurn := make(map[string]protocol.HarnessKind)
 	lastAssistantIdx := -1
 	lastUserTurnID := ""
 	var lastUserTimestamp time.Time
+	var lastUserHarness protocol.HarnessKind
 	for _, m := range tl.Messages {
+		if m.TurnID != "" && m.Harness != "" {
+			harnessByTurn[m.TurnID] = m.Harness
+		}
 		key := m.ID
 		if key == "" {
 			key = fmt.Sprintf("%s-%d", sess.ID, m.Seq)
@@ -1149,9 +1154,10 @@ func (app *App) buildTimelineFromSnapshot(
 		if m.Role == protocol.RoleUser && !m.Steered {
 			lastUserTurnID = m.TurnID
 			lastUserTimestamp = m.Timestamp
+			lastUserHarness = m.Harness
 		}
 		if m.Role == protocol.RoleAssistant {
-			tm.Harness = sess.Harness
+			tm.Harness = resolveTimelineHarness(m.Harness, sess.Harness)
 			if m.TurnID != "" && !usedThoughtTurns[m.TurnID] {
 				if agg, ok := thoughtByTurn[m.TurnID]; ok && agg.hasAny {
 					usedThoughtTurns[m.TurnID] = true
@@ -1205,7 +1211,7 @@ func (app *App) buildTimelineFromSnapshot(
 			ID:          stableIntID(key),
 			MsgKey:      key,
 			Role:        protocol.RoleAssistant,
-			Harness:     sess.Harness,
+			Harness:     resolveTimelineHarness(harnessByTurn[turnID], sess.Harness),
 			ThoughtOpen: app.thoughtExpanded[key],
 			ToolCalls:   append([]client.ToolCallState(nil), tcs...),
 		}
@@ -1262,7 +1268,7 @@ func (app *App) buildTimelineFromSnapshot(
 			ID:      stableIntID(key),
 			MsgKey:  key,
 			Role:    protocol.RoleAssistant,
-			Harness: sess.Harness,
+			Harness: resolveTimelineHarness(lastUserHarness, sess.Harness),
 			Done:    sess.Status != protocol.SessionRunning,
 		})
 	}
@@ -1318,6 +1324,7 @@ func (app *App) buildTimelineFromSnapshot(
 		if !steered && !opt.DeliveryFailed {
 			lastUserTurnID = ""
 			lastUserTimestamp = opt.CreatedAt
+			lastUserHarness = ""
 		}
 	}
 
@@ -1338,7 +1345,7 @@ func (app *App) buildTimelineFromSnapshot(
 				ID:               stableIntID(key),
 				MsgKey:           key,
 				Role:             protocol.RoleAssistant,
-				Harness:          sess.Harness,
+				Harness:          resolveTimelineHarness(lastUserHarness, sess.Harness),
 				ThoughtOpen:      app.thoughtExpanded[key],
 				ThoughtStreaming: true,
 				ThoughtStartedAt: startedAt,
@@ -1347,6 +1354,13 @@ func (app *App) buildTimelineFromSnapshot(
 		}
 	}
 	return out
+}
+
+func resolveTimelineHarness(msgHarness, sessHarness protocol.HarnessKind) protocol.HarnessKind {
+	if msgHarness != "" {
+		return msgHarness
+	}
+	return sessHarness
 }
 
 func lookupPoolHostState(candidate string, hostMap map[string]client.HostState, hosts []client.HostState) (client.HostState, bool) {

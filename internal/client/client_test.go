@@ -3776,3 +3776,142 @@ func containsSubsequence(haystack, needle []client.ConnectionPhase) bool {
 	}
 	return false
 }
+
+func TestProjectionPerTurnHarnessAcrossSwitchAndLegacyEvents(t *testing.T) {
+	token, _ := transport.GenerateBearerToken()
+	mock := newMockDaemonServer("host-harness", "harness-box", token, nil)
+
+	mock.appendEvent("sess-h", "", protocol.EventSessionCreated, protocol.Session{
+		ID:      "sess-h",
+		HostID:  "host-harness",
+		Title:   "Harness switch history",
+		Harness: protocol.HarnessCodex,
+		Status:  protocol.SessionIdle,
+	})
+
+	// Turn 1: Legacy EventTurnStarted WITHOUT harness -> user & assistant messages must leave Harness empty.
+	mock.appendEvent("sess-h", "t0-legacy", protocol.EventTurnStarted, protocol.TurnStartedPayload{
+		TurnID: "t0-legacy",
+		Prompt: "Legacy prompt",
+	})
+	mock.appendEvent("sess-h", "t0-legacy", protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
+		MessageID: "a0",
+		Role:      protocol.RoleAssistant,
+		Content:   "Legacy answer",
+	})
+	mock.appendEvent("sess-h", "t0-legacy", protocol.EventTurnCompleted, protocol.TurnCompletedPayload{
+		TurnID:     "t0-legacy",
+		StopReason: "end_turn",
+	})
+
+	// Turn 2: Recorded with Codex harness, streamed via EventMessageDelta + EventMessageCompleted.
+	mock.appendEvent("sess-h", "t1-codex", protocol.EventTurnStarted, protocol.TurnStartedPayload{
+		TurnID:  "t1-codex",
+		Prompt:  "First modern turn",
+		Harness: protocol.HarnessCodex,
+	})
+	mock.appendEvent("sess-h", "t1-codex", protocol.EventTurnSteered, protocol.TurnSteeredPayload{
+		TurnID:      "t1-codex",
+		Instruction: "Keep it brief",
+	})
+	mock.appendEvent("sess-h", "t1-codex", protocol.EventMessageDelta, protocol.MessageDeltaPayload{
+		MessageID: "a1",
+		Role:      protocol.RoleAssistant,
+		Delta:     "Codex ",
+	})
+	mock.appendEvent("sess-h", "t1-codex", protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
+		MessageID: "a1",
+		Role:      protocol.RoleAssistant,
+		Content:   "Codex answer",
+	})
+	mock.appendEvent("sess-h", "t1-codex", protocol.EventTurnCompleted, protocol.TurnCompletedPayload{
+		TurnID:     "t1-codex",
+		StopReason: "end_turn",
+	})
+
+	// Mid-session switch to Antigravity.
+	mock.appendEvent("sess-h", "", protocol.EventSessionUpdated, protocol.Session{
+		ID:      "sess-h",
+		HostID:  "host-harness",
+		Title:   "Harness switch history",
+		Harness: protocol.HarnessAntigravity,
+		Status:  protocol.SessionIdle,
+	})
+
+	// Turn 3: Recorded with Antigravity harness, direct EventMessageCompleted without deltas.
+	mock.appendEvent("sess-h", "t2-agy", protocol.EventTurnStarted, protocol.TurnStartedPayload{
+		TurnID:  "t2-agy",
+		Prompt:  "Second modern turn",
+		Harness: protocol.HarnessAntigravity,
+	})
+	mock.appendEvent("sess-h", "t2-agy", protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
+		MessageID: "a2",
+		Role:      protocol.RoleAssistant,
+		Content:   "Antigravity answer",
+	})
+	mock.appendEvent("sess-h", "t2-agy", protocol.EventTurnCompleted, protocol.TurnCompletedPayload{
+		TurnID:     "t2-agy",
+		StopReason: "end_turn",
+	})
+
+	// Turn 4: Another legacy turn without harness after a modern turn -> must NOT leak t2-agy's harness.
+	mock.appendEvent("sess-h", "t3-no-harness", protocol.EventTurnStarted, protocol.TurnStartedPayload{
+		TurnID: "t3-no-harness",
+		Prompt: "Unlabelled turn",
+	})
+	mock.appendEvent("sess-h", "t3-no-harness", protocol.EventMessageDelta, protocol.MessageDeltaPayload{
+		MessageID: "a3",
+		Role:      protocol.RoleAssistant,
+		Delta:     "Unlabelled answer",
+	})
+
+	srv := startMockHTTPServer(t, mock)
+	wsAddr := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/ws"
+
+	pool := client.NewPool(client.PoolOptions{DisableAutoReconnect: true})
+	defer pool.Close()
+
+	if err := pool.AddHost(protocol.HostInfo{
+		ID:      "host-harness",
+		Name:    "harness-box",
+		Mode:    protocol.TransportLocal,
+		Address: wsAddr,
+	}, token); err != nil {
+		t.Fatalf("AddHost: %v", err)
+	}
+	if err := pool.ConnectHost(context.Background(), "host-harness"); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+
+	waitForCondition(t, 2*time.Second, func() bool {
+		tl := pool.Snapshot().Timelines["sess-h"]
+		return tl != nil && len(tl.Messages) == 9
+	})
+
+	snap := pool.Snapshot()
+	tl := snap.Timelines["sess-h"]
+	if snap.Sessions["sess-h"].Harness != protocol.HarnessAntigravity {
+		t.Fatalf("expected active session harness antigravity, got %q", snap.Sessions["sess-h"].Harness)
+	}
+
+	byID := make(map[string]client.TimelineMessage, len(tl.Messages))
+	for _, m := range tl.Messages {
+		byID[m.ID] = m
+	}
+
+	if byID["a0"].Harness != "" {
+		t.Fatalf("legacy Turn 0 assistant harness = %q, want empty", byID["a0"].Harness)
+	}
+	if rawLegacy, err := json.Marshal(byID["a0"]); err != nil || strings.Contains(string(rawLegacy), `"harness"`) {
+		t.Fatalf("expected empty TimelineMessage.Harness omitted from JSON, got %s (err=%v)", rawLegacy, err)
+	}
+	if byID["a1"].Harness != protocol.HarnessCodex {
+		t.Fatalf("Turn 1 assistant harness = %q, want %q (must survive switch to antigravity)", byID["a1"].Harness, protocol.HarnessCodex)
+	}
+	if byID["a2"].Harness != protocol.HarnessAntigravity {
+		t.Fatalf("Turn 2 assistant harness = %q, want %q", byID["a2"].Harness, protocol.HarnessAntigravity)
+	}
+	if byID["a3"].Harness != "" {
+		t.Fatalf("Turn 3 unlabelled assistant harness = %q, want empty (no cross-turn leak)", byID["a3"].Harness)
+	}
+}

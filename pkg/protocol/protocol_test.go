@@ -910,3 +910,48 @@ func TestAutocompleteProtocolContractsRoundTripAndSchema(t *testing.T) {
 		t.Fatalf("events.schema.json missing %q in type.enum: %v", protocol.EventCommandsUpdated, schemaDoc.Properties.Type.Enum)
 	}
 }
+
+func TestTurnStartedPayloadHarnessBackwardCompatibility(t *testing.T) {
+	// 1. Empty Harness must be omitted in JSON (backward compatible with older consumers/fixtures).
+	legacy := protocol.TurnStartedPayload{
+		TurnID: "turn-legacy",
+		Prompt: "hello",
+	}
+	rawLegacy, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatalf("marshal legacy TurnStartedPayload: %v", err)
+	}
+	if strings.Contains(string(rawLegacy), `"harness"`) {
+		t.Fatalf("expected empty Harness to be omitted from JSON, got %s", rawLegacy)
+	}
+
+	// 2. Old JSON without "harness" unmarshals cleanly with empty Harness.
+	var decodedLegacy protocol.TurnStartedPayload
+	if err := json.Unmarshal([]byte(`{"turn_id":"turn-old","prompt":"old prompt"}`), &decodedLegacy); err != nil {
+		t.Fatalf("unmarshal legacy JSON: %v", err)
+	}
+	if decodedLegacy.Harness != "" || decodedLegacy.TurnID != "turn-old" || decodedLegacy.Prompt != "old prompt" {
+		t.Fatalf("unexpected legacy decode: %+v", decodedLegacy)
+	}
+
+	// 3. Populated Harness round-trips cleanly.
+	withHarness := protocol.TurnStartedPayload{
+		TurnID:  "turn-2",
+		Prompt:  "switch check",
+		Harness: protocol.HarnessAntigravity,
+	}
+	rawWith, err := json.Marshal(withHarness)
+	if err != nil {
+		t.Fatalf("marshal TurnStartedPayload with harness: %v", err)
+	}
+	if !strings.Contains(string(rawWith), `"harness":"`+string(protocol.HarnessAntigravity)+`"`) {
+		t.Fatalf("expected harness field in JSON, got %s", rawWith)
+	}
+	var decodedWith protocol.TurnStartedPayload
+	if err := json.Unmarshal(rawWith, &decodedWith); err != nil {
+		t.Fatalf("unmarshal TurnStartedPayload with harness: %v", err)
+	}
+	if decodedWith.Harness != protocol.HarnessAntigravity || decodedWith.TurnID != "turn-2" {
+		t.Fatalf("round-trip mismatch: %+v", decodedWith)
+	}
+}

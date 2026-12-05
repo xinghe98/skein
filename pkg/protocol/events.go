@@ -75,6 +75,7 @@ type TurnStartedPayload struct {
 	TurnID      string              `json:"turn_id"`
 	Prompt      string              `json:"prompt"`
 	Attachments []ContextAttachment `json:"attachments,omitempty"`
+	Harness     HarnessKind         `json:"harness,omitempty"`
 }
 
 // TurnSteeredPayload is carried by EventTurnSteered.

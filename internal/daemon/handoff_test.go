@@ -1289,3 +1289,120 @@ func TestMemoryRPCsAndHandoffPreview(t *testing.T) {
 		t.Fatalf("unexpected delta preview packet: %+v", deltaPreview)
 	}
 }
+
+func TestLogTurnStartedRecordsPerTurnHarnessAcrossSwitchAndPaths(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	// drvA (codex): emits EventTurnStarted directly from the adapter (customPayload without Harness).
+	drvA := newHandoffRecordingDriver(protocol.HarnessCodex)
+	drvA.SetOnTurnStart(func(h *handoffRecordingHandle, req adapter.TurnRequest) {
+		_ = h.cfg.Sink.Emit(h.sessCtx, protocol.EventTurnStarted, req.TurnID, protocol.TurnStartedPayload{
+			TurnID:      req.TurnID,
+			Prompt:      req.Prompt,
+			Attachments: req.Attachments,
+		})
+	})
+	// drvB (omp): on Turn 2a (with handoff) emits EventTurnStarted with echoed handoff XML so
+	// logTurnStarted rewrites it; on Turn 2b uses daemon default payload.
+	var ompEmitCustom atomic.Bool
+	ompEmitCustom.Store(true)
+	drvB := newHandoffRecordingDriver(protocol.HarnessOMP)
+	drvB.SetOnTurnStart(func(h *handoffRecordingHandle, req adapter.TurnRequest) {
+		if ompEmitCustom.Load() {
+			_ = h.cfg.Sink.Emit(h.sessCtx, protocol.EventTurnStarted, req.TurnID, protocol.TurnStartedPayload{
+				TurnID:      req.TurnID,
+				Prompt:      req.Prompt,
+				Attachments: req.Attachments,
+			})
+		}
+	})
+
+	srv, _ := startTestServer(t, daemon.Config{
+		Drivers: []adapter.Driver{drvA, drvB},
+	})
+	cli := dialLocalRPC(t, ctx, srv, srv.LocalToken())
+	repo := initGitRepo(t)
+
+	var openRes daemon.ProjectOpenResult
+	if err := cli.Call(ctx, protocol.MethodProjectOpen, daemon.ProjectOpenParams{Path: repo}, &openRes); err != nil {
+		t.Fatalf("project.open: %v", err)
+	}
+
+	var sess protocol.Session
+	if err := cli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID: openRes.ID,
+		Title:     "per-turn-harness-test",
+		Harness:   protocol.HarnessCodex,
+		Model:     "gpt-5-codex",
+	}, &sess); err != nil {
+		t.Fatalf("session.create: %v", err)
+	}
+
+	// Turn 1 on codex (adapter-emitted non-handoff custom payload).
+	var t1 daemon.StartTurnRPCResult
+	if err := cli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
+		StartTurnParams: protocol.StartTurnParams{SessionID: sess.ID, Prompt: "turn-1-codex"},
+	}, &t1); err != nil {
+		t.Fatalf("turn.start #1: %v", err)
+	}
+	waitForTurnCompletedEvent(t, ctx, srv, sess.ID, t1.TurnID)
+
+	// Switch codex -> omp.
+	if err := cli.Call(ctx, protocol.MethodSessionSetHarness, protocol.SetSessionHarnessParams{
+		SessionID: sess.ID,
+		Harness:   protocol.HarnessOMP,
+		Model:     "claude-sonnet-4",
+	}, nil); err != nil {
+		t.Fatalf("session.set_harness: %v", err)
+	}
+
+	// Turn 2a on omp (handoff-rewritten custom payload).
+	var t2a daemon.StartTurnRPCResult
+	if err := cli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
+		StartTurnParams: protocol.StartTurnParams{SessionID: sess.ID, Prompt: "turn-2a-omp-handoff"},
+	}, &t2a); err != nil {
+		t.Fatalf("turn.start #2a: %v", err)
+	}
+	waitForTurnCompletedEvent(t, ctx, srv, sess.ID, t2a.TurnID)
+
+	// Turn 2b on omp (daemon default payload).
+	ompEmitCustom.Store(false)
+	var t2b daemon.StartTurnRPCResult
+	if err := cli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
+		StartTurnParams: protocol.StartTurnParams{SessionID: sess.ID, Prompt: "turn-2b-omp-default"},
+	}, &t2b); err != nil {
+		t.Fatalf("turn.start #2b: %v", err)
+	}
+	waitForTurnCompletedEvent(t, ctx, srv, sess.ID, t2b.TurnID)
+
+	rep, err := srv.Store().ReplayEvents(ctx, protocol.ReplayEventsParams{SessionID: sess.ID, Limit: 200})
+	if err != nil {
+		t.Fatalf("ReplayEvents: %v", err)
+	}
+
+	harnessByTurn := make(map[string]protocol.HarnessKind)
+	promptByTurn := make(map[string]string)
+	for _, ev := range rep.Events {
+		if ev.Type != protocol.EventTurnStarted {
+			continue
+		}
+		var p protocol.TurnStartedPayload
+		if err := json.Unmarshal(ev.Payload, &p); err != nil {
+			t.Fatalf("unmarshal EventTurnStarted (%s): %v", ev.TurnID, err)
+		}
+		harnessByTurn[ev.TurnID] = p.Harness
+		promptByTurn[ev.TurnID] = p.Prompt
+	}
+
+	if harnessByTurn[t1.TurnID] != protocol.HarnessCodex {
+		t.Fatalf("Turn 1 (adapter-emitted non-handoff) harness = %q, want %q", harnessByTurn[t1.TurnID], protocol.HarnessCodex)
+	}
+	if harnessByTurn[t2a.TurnID] != protocol.HarnessOMP || promptByTurn[t2a.TurnID] != "turn-2a-omp-handoff" {
+		t.Fatalf("Turn 2a (handoff rewritten) harness=%q prompt=%q, want omp / turn-2a-omp-handoff",
+			harnessByTurn[t2a.TurnID], promptByTurn[t2a.TurnID])
+	}
+	if harnessByTurn[t2b.TurnID] != protocol.HarnessOMP {
+		t.Fatalf("Turn 2b (daemon default payload) harness = %q, want %q", harnessByTurn[t2b.TurnID], protocol.HarnessOMP)
+	}
+}

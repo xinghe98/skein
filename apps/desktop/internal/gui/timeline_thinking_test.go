@@ -590,3 +590,87 @@ func TestTimelineApplySnapshotTurn2StreamingLifecycle(t *testing.T) {
 		t.Fatalf("Stage 3 expected Turn 2 expanded state preserved across pending->assistant transition; texts=%v", tt.Texts())
 	}
 }
+
+func TestBuildTimelineFromSnapshotPreservesPerTurnHarnessAndFallsBackToSession(t *testing.T) {
+	app := New(Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+	})
+	defer app.Close()
+
+	t0 := time.Date(2026, 6, 1, 14, 0, 0, 0, time.UTC)
+	sess := protocol.Session{
+		ID:        "sess-switch",
+		Harness:   protocol.HarnessAntigravity, // Current active harness after mid-session switch.
+		Status:    protocol.SessionRunning,
+		UpdatedAt: t0.Add(6 * time.Second),
+	}
+
+	// 1. Multi-turn timeline after switching harness:
+	//    - Legacy Turn 0 (empty message Harness) falls back to sess.Harness.
+	//    - Turn 1 (assistant message carries HarnessCodex) preserves Codex.
+	//    - Turn 2 (assistant message carries HarnessOMP) preserves OMP.
+	//    - Turn 3 (live running user turn awaiting first chunk) uses Turn 3's recorded Harness.
+	tl := &client.SessionTimeline{
+		SessionID: sess.ID,
+		Messages: []client.TimelineMessage{
+			{ID: "u0", Seq: 1, TurnID: "t0", Role: protocol.RoleUser, Content: "Legacy turn", Timestamp: t0},
+			{ID: "a0", Seq: 2, TurnID: "t0", Role: protocol.RoleAssistant, Content: "Legacy reply", Timestamp: t0.Add(time.Second)},
+
+			{ID: "u1", Seq: 3, TurnID: "t1", Role: protocol.RoleUser, Harness: protocol.HarnessCodex, Content: "Codex turn", Timestamp: t0.Add(2 * time.Second)},
+			{ID: "a1", Seq: 4, TurnID: "t1", Role: protocol.RoleAssistant, Harness: protocol.HarnessCodex, Content: "Codex reply", Timestamp: t0.Add(3 * time.Second)},
+
+			{ID: "u2", Seq: 5, TurnID: "t2", Role: protocol.RoleUser, Harness: protocol.HarnessOMP, Content: "OMP turn", Timestamp: t0.Add(4 * time.Second)},
+			{ID: "a2", Seq: 6, TurnID: "t2", Role: protocol.RoleAssistant, Harness: protocol.HarnessOMP, Content: "OMP reply", Timestamp: t0.Add(5 * time.Second)},
+
+			{ID: "u3", Seq: 7, TurnID: "t3", Role: protocol.RoleUser, Harness: protocol.HarnessOpenCode, Content: "Live opencode turn", Timestamp: t0.Add(6 * time.Second)},
+		},
+	}
+
+	msgs := app.buildTimelineFromSnapshot(sess, tl, protocol.DiffUpdatedPayload{})
+	byKey := make(map[string]*timelineMessage, len(msgs))
+	for _, m := range msgs {
+		byKey[m.MsgKey] = m
+	}
+
+	if got := byKey["a0"].Harness; got != protocol.HarnessAntigravity {
+		t.Fatalf("legacy Turn 0 assistant harness = %q, want fallback %q", got, protocol.HarnessAntigravity)
+	}
+	if got := byKey["a1"].Harness; got != protocol.HarnessCodex {
+		t.Fatalf("Turn 1 assistant harness = %q, want preserved %q", got, protocol.HarnessCodex)
+	}
+	if got := byKey["a2"].Harness; got != protocol.HarnessOMP {
+		t.Fatalf("Turn 2 assistant harness = %q, want preserved %q", got, protocol.HarnessOMP)
+	}
+	if liveCard := byKey[pendingTurnMsgKey(sess.ID, "t3")]; liveCard == nil || liveCard.Harness != protocol.HarnessOpenCode || !liveCard.ThoughtStreaming {
+		t.Fatalf("Turn 3 live pending card = %+v, want streaming harness %q", liveCard, protocol.HarnessOpenCode)
+	}
+
+	// 2. Assistant message with empty Harness strictly falls back to sess.Harness even if user msg had a harness.
+	tlMsgFallback := &client.SessionTimeline{
+		SessionID: sess.ID,
+		Messages: []client.TimelineMessage{
+			{ID: "u-fb", Seq: 1, TurnID: "t-fb", Role: protocol.RoleUser, Harness: protocol.HarnessCodex, Content: "User", Timestamp: t0},
+			{ID: "a-fb", Seq: 2, TurnID: "t-fb", Role: protocol.RoleAssistant, Content: "Assistant without harness", Timestamp: t0.Add(time.Second)},
+		},
+	}
+	fbMsgs := app.buildTimelineFromSnapshot(sess, tlMsgFallback, protocol.DiffUpdatedPayload{})
+	if len(fbMsgs) != 2 || fbMsgs[1].Harness != protocol.HarnessAntigravity {
+		t.Fatalf("assistant with empty Harness should fall back to sess.Harness (%q), got %+v", protocol.HarnessAntigravity, fbMsgs)
+	}
+
+	// 3. Tool-only historical turn (unattached tool card) preserves its turn's recorded harness after switch.
+	tlToolOnly := &client.SessionTimeline{
+		SessionID: sess.ID,
+		Messages: []client.TimelineMessage{
+			{ID: "u-tool", Seq: 1, TurnID: "t-tool", Role: protocol.RoleUser, Harness: protocol.HarnessOMP, Content: "Run command", Timestamp: t0},
+		},
+		ToolCalls: []client.ToolCallState{
+			{ToolCallID: "tc-omp", Seq: 2, TurnID: "t-tool", Name: "bash", Kind: "command", Status: "done", Timestamp: t0.Add(200 * time.Millisecond)},
+		},
+	}
+	toolMsgs := app.buildTimelineFromSnapshot(sess, tlToolOnly, protocol.DiffUpdatedPayload{})
+	if len(toolMsgs) != 2 || toolMsgs[1].Harness != protocol.HarnessOMP {
+		t.Fatalf("tool-only turn card should preserve %q, got %+v", protocol.HarnessOMP, toolMsgs)
+	}
+}

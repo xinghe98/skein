@@ -63,6 +63,7 @@ type TimelineMessage struct {
 	Seq         uint64                       `json:"seq"`
 	TurnID      string                       `json:"turn_id,omitempty"`
 	Role        protocol.MessageRole         `json:"role"`
+	Harness     protocol.HarnessKind         `json:"harness,omitempty"`
 	Content     string                       `json:"content"`
 	Attachments []protocol.ContextAttachment `json:"attachments,omitempty"`
 	Annotations []protocol.InlineAnnotation  `json:"annotations,omitempty"`
@@ -407,6 +408,7 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 				Seq:         ev.Seq,
 				TurnID:      turnID,
 				Role:        protocol.RoleUser,
+				Harness:     p.Harness,
 				Content:     p.Prompt,
 				Attachments: slices.Clone(p.Attachments),
 				ClientMsgID: p.ClientMsgID,
@@ -552,12 +554,24 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 		if idx >= 0 {
 			tl.Messages[idx].Content += p.Delta
 			tl.Messages[idx].Streaming = true
+			if tl.Messages[idx].Role == protocol.RoleAssistant && tl.Messages[idx].Harness == "" {
+				tid := tl.Messages[idx].TurnID
+				if tid == "" {
+					tid = ev.TurnID
+				}
+				tl.Messages[idx].Harness = turnHarnessForTimeline(tl, tid)
+			}
 		} else {
+			var msgHarness protocol.HarnessKind
+			if role == protocol.RoleAssistant {
+				msgHarness = turnHarnessForTimeline(tl, ev.TurnID)
+			}
 			tl.Messages = append(tl.Messages, TimelineMessage{
 				ID:        msgID,
 				Seq:       ev.Seq,
 				TurnID:    ev.TurnID,
 				Role:      role,
+				Harness:   msgHarness,
 				Content:   p.Delta,
 				Streaming: true,
 				Timestamp: ev.Timestamp,
@@ -587,12 +601,24 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 				tl.Messages[idx].Content = p.Content
 			}
 			tl.Messages[idx].Streaming = false
+			if tl.Messages[idx].Role == protocol.RoleAssistant && tl.Messages[idx].Harness == "" {
+				tid := tl.Messages[idx].TurnID
+				if tid == "" {
+					tid = ev.TurnID
+				}
+				tl.Messages[idx].Harness = turnHarnessForTimeline(tl, tid)
+			}
 		} else {
+			var msgHarness protocol.HarnessKind
+			if role == protocol.RoleAssistant {
+				msgHarness = turnHarnessForTimeline(tl, ev.TurnID)
+			}
 			tl.Messages = append(tl.Messages, TimelineMessage{
 				ID:        msgID,
 				Seq:       ev.Seq,
 				TurnID:    ev.TurnID,
 				Role:      role,
+				Harness:   msgHarness,
 				Content:   p.Content,
 				Streaming: false,
 				Timestamp: ev.Timestamp,
@@ -1116,6 +1142,18 @@ func cloneSession(s protocol.Session) protocol.Session {
 		cp.SourceContext = &sc
 	}
 	return cp
+}
+
+func turnHarnessForTimeline(tl *SessionTimeline, turnID string) protocol.HarnessKind {
+	if tl == nil || turnID == "" {
+		return ""
+	}
+	for i := len(tl.Messages) - 1; i >= 0; i-- {
+		if tl.Messages[i].TurnID == turnID && tl.Messages[i].Harness != "" {
+			return tl.Messages[i].Harness
+		}
+	}
+	return ""
 }
 
 func cloneTimeline(tl *SessionTimeline) *SessionTimeline {

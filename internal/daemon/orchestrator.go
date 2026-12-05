@@ -2965,12 +2965,14 @@ func (o *Orchestrator) logTurnStarted(
 	if turnID == "" {
 		turnID = ts.turnID
 	}
+	harness := ls.harness
 	payload := customPayload
 	if useDefaultPayload {
 		payload = protocol.TurnStartedPayload{
 			TurnID:      ts.turnID,
 			Prompt:      ts.prompt,
 			Attachments: ts.attachments,
+			Harness:     harness,
 		}
 	} else if ts.hadPendingHandoff {
 		// Ensure adapters that echo req.Prompt into EventTurnStarted still record the
@@ -2980,12 +2982,22 @@ func (o *Orchestrator) logTurnStarted(
 			if p.TurnID == "" {
 				p.TurnID = ts.turnID
 			}
+			if harness != "" {
+				p.Harness = harness
+			}
 			payload = p
 		}
 	}
 	clientMsgID := ts.clientMsgID
 	ls.mu.Unlock()
 
+	if !useDefaultPayload && harness != "" {
+		var err error
+		payload, err = withOptionalTurnHarness(payload, harness)
+		if err != nil {
+			return err
+		}
+	}
 	enriched, err := withOptionalClientMsgID(payload, clientMsgID)
 	if err != nil {
 		return err
@@ -3195,9 +3207,15 @@ func (s *sessionEventSink) Emit(ctx context.Context, typ protocol.EventType, tur
 		if s.ls.activeTurn != nil && (turnID == "" || s.ls.activeTurn.turnID == turnID) {
 			ts = s.ls.activeTurn
 		}
+		harness := s.ls.harness
 		s.ls.mu.Unlock()
 		if ts != nil {
 			return s.orch.logTurnStarted(ctx, s.ls, ts, turnID, payload, false)
+		}
+		if harness != "" {
+			if enriched, err := withOptionalTurnHarness(outPayload, harness); err == nil {
+				outPayload = enriched
+			}
 		}
 
 	case protocol.EventTurnSteered:
@@ -3341,6 +3359,52 @@ func (s *sessionEventSink) Emit(ctx context.Context, typ protocol.EventType, tur
 	}
 
 	return nil
+}
+
+func withOptionalTurnHarness(payload any, harness protocol.HarnessKind) (any, error) {
+	if harness == "" {
+		return payload, nil
+	}
+	switch p := payload.(type) {
+	case protocol.TurnStartedPayload:
+		if p.Harness == "" {
+			p.Harness = harness
+		}
+		return p, nil
+	case *protocol.TurnStartedPayload:
+		if p == nil {
+			return payload, nil
+		}
+		cp := *p
+		if cp.Harness == "" {
+			cp.Harness = harness
+		}
+		return cp, nil
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return nil, fmt.Errorf("daemon: marshal turn payload: %w", err)
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return payload, nil
+	}
+	if obj == nil {
+		obj = make(map[string]json.RawMessage)
+	}
+	trimmed := strings.TrimSpace(string(obj["harness"]))
+	if trimmed == "" || trimmed == `""` || trimmed == "null" {
+		hBytes, err := json.Marshal(harness)
+		if err != nil {
+			return nil, err
+		}
+		obj["harness"] = json.RawMessage(hBytes)
+	}
+	merged, err := json.Marshal(obj)
+	if err != nil {
+		return nil, err
+	}
+	return json.RawMessage(merged), nil
 }
 
 func withOptionalClientMsgID(payload any, clientMsgID string) (any, error) {
