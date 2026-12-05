@@ -233,33 +233,36 @@ func TestComposerSteerButtonAndHintsBilingual(t *testing.T) {
 	cases := []struct {
 		locale       string
 		steerBtn     string
+		queueBtn     string
 		sendBtn      string
 		steerTooltip string
+		queueTooltip string
 		sendTooltip  string
-		runningHint  string
 		idleHint     string
 		noSteerTitle string
 		idleTitle    string
 	}{
 		{
 			locale:       "en-US",
-			steerBtn:     "Steer Ctrl+↵",
+			steerBtn:     "Steer",
+			queueBtn:     "Queue",
 			sendBtn:      "Send ↵",
-			steerTooltip: "Ctrl+Enter",
-			sendTooltip:  "Ctrl+Enter",
-			runningHint:  "Ctrl+Enter steers ·",
-			idleHint:     "Enter sends · Ctrl+Enter steers · Shift+Enter newline",
+			steerTooltip: "Steer the active turn",
+			queueTooltip: "Queue for after this turn",
+			sendTooltip:  "Enter",
+			idleHint:     "Enter to send · Shift+Enter for newline",
 			noSteerTitle: "Running No-Steer Thread",
 			idleTitle:    "Idle Thread",
 		},
 		{
 			locale:       "zh-CN",
-			steerBtn:     "引导 Ctrl+↵",
+			steerBtn:     "引导",
+			queueBtn:     "排队",
 			sendBtn:      "发送 ↵",
-			steerTooltip: "引导（插话）",
-			sendTooltip:  "Ctrl+Enter",
-			runningHint:  "Ctrl+Enter 引导 ·",
-			idleHint:     "Enter 发送 · Ctrl+Enter 引导 · Shift+Enter 换行",
+			steerTooltip: "引导当前轮次",
+			queueTooltip: "排队，本轮结束后发送",
+			sendTooltip:  "Enter",
+			idleHint:     "Enter 发送 · Shift+Enter 换行",
 			noSteerTitle: "Running No-Steer Thread",
 			idleTitle:    "Idle Thread",
 		},
@@ -279,19 +282,23 @@ func TestComposerSteerButtonAndHintsBilingual(t *testing.T) {
 
 			tt := ui.NewTester(app.View, 1440, 900)
 
-			// Running steerable thread: btn-send-turn shows Ctrl+↵, tooltip mentions Ctrl+Enter steer, hint shows Ctrl+Enter.
-			if !tt.HasText(tc.runningHint) {
-				t.Fatalf("[%s] expected running hint %q; texts=%v", tc.locale, tc.runningHint, tt.Texts())
+			// S6: Running hides bottom enter hint; Steer button embeds dynamic keycap and Queue tooltip surfaces dynamic keycap.
+			if tt.HasText(tc.idleHint) {
+				t.Fatalf("[%s] expected enter hint hidden while running; texts=%v", tc.locale, tt.Texts())
 			}
 			steerAcc := requireAccess(t, tt, ui.RoleButton, tc.steerBtn)
 			if !steerAcc.Disabled {
 				t.Fatalf("[%s] expected %q disabled when draft is empty: %+v", tc.locale, tc.steerBtn, steerAcc)
 			}
-			if !strings.Contains(steerAcc.Description, tc.steerTooltip) || !strings.Contains(steerAcc.Description, "Ctrl+Enter") {
-				t.Fatalf("[%s] expected steer tooltip containing %q and Ctrl+Enter, got %q", tc.locale, tc.steerTooltip, steerAcc.Description)
+			if !strings.Contains(steerAcc.Description, tc.steerTooltip) || !strings.Contains(steerAcc.Description, "↵") {
+				t.Fatalf("[%s] expected steer tooltip containing %q and dynamic keycap, got %q", tc.locale, tc.steerTooltip, steerAcc.Description)
+			}
+			queueAcc := requireAccess(t, tt, ui.RoleButton, tc.queueBtn)
+			if !strings.Contains(queueAcc.Description, tc.queueTooltip) || !strings.Contains(queueAcc.Description, "↵") {
+				t.Fatalf("[%s] expected queue tooltip containing %q and dynamic keycap, got %q", tc.locale, tc.queueTooltip, queueAcc.Description)
 			}
 
-			// Typing draft enables btn-send-turn with Ctrl+↵ label.
+			// Typing draft enables btn-send-turn.
 			tt.Type("i")
 			tt.Type("draft")
 			steerAcc = requireAccess(t, tt, ui.RoleButton, tc.steerBtn)
@@ -302,7 +309,7 @@ func TestComposerSteerButtonAndHintsBilingual(t *testing.T) {
 			tt.Type("dd")
 			tt.Type(" k")
 
-			// Running non-steerable thread: btn-send-turn still displays Ctrl+↵ and stays disabled.
+			// Running non-steerable thread: btn-send-turn stays disabled.
 			if err := tt.Click(tc.noSteerTitle); err != nil {
 				t.Fatalf("[%s] click %q: %v", tc.locale, tc.noSteerTitle, err)
 			}
@@ -311,7 +318,7 @@ func TestComposerSteerButtonAndHintsBilingual(t *testing.T) {
 				t.Fatalf("[%s] expected %q disabled when CanSteer=false: %+v", tc.locale, tc.steerBtn, noSteerAcc)
 			}
 
-			// Idle thread: btn-send-turn displays Send ↵ / 发送 ↵, tooltip & hint surface Ctrl+Enter steer.
+			// Idle thread: btn-send-turn displays Send ↵ / 发送 ↵ and clean idle enter hint.
 			if err := tt.Click(tc.idleTitle); err != nil {
 				t.Fatalf("[%s] click %q: %v", tc.locale, tc.idleTitle, err)
 			}

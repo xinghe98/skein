@@ -746,8 +746,8 @@ func TestInPlaceHarnessSwitchWorktreeMoveAndEnvModeToggle(t *testing.T) {
 		t.Fatalf("missing Zeron Worktree chip containing feat/beta-ui; access=%+v", tt.AccessAll())
 	}
 	tt.ClickAt(accWhereChip.Bounds.X+accWhereChip.Bounds.W/2, accWhereChip.Bounds.Y+accWhereChip.Bounds.H/2)
-	if !app.IsWherePopoverOpen() || !tt.HasText("Select Thread Worktree") || !tt.HasText("Current") {
-		t.Fatalf("expected simplified Worktree popover with title & Current badge; open=%v texts=%v", app.IsWherePopoverOpen(), tt.Texts())
+	if !app.IsWherePopoverOpen() || !tt.HasText("Select Thread Worktree") || !tt.HasText("✓") {
+		t.Fatalf("expected simplified Worktree popover with title & current checkmark; open=%v texts=%v", app.IsWherePopoverOpen(), tt.Texts())
 	}
 	if err := tt.Click("New isolated worktree"); err != nil {
 		t.Fatalf("click New isolated worktree in Worktree popover: %v", err)
@@ -836,7 +836,7 @@ func TestSharedWorktreeWarningAndDynamicMergeTargetBranch(t *testing.T) {
 	}
 
 	// 2. Dynamic merge target branch: proj-beta has DefaultBranch="develop" (NOT hardcoded "main"!).
-	if err := tt.Click("+24 -3 Commit"); err != nil {
+	if err := tt.Click("Commit"); err != nil {
 		t.Fatalf("click Commit popover button: %v", err)
 	}
 	if !tt.HasText("Linear Merge (feat/beta-ui → develop)") {
@@ -1140,8 +1140,8 @@ func TestEmptyWorktreeSharedCountAndInFlightGuards(t *testing.T) {
 		tt.Type("feat/dup")
 		_ = tt.Alerts() // drain any prior screen reader alerts
 
-		if err := tt.Click(`Create worktree "feat/dup"`); err != nil {
-			t.Fatalf("click Create worktree feat/dup: %v", err)
+		if err := tt.Click("New \u201cfeat/dup\u201d"); err != nil {
+			t.Fatalf("click New feat/dup: %v", err)
 		}
 		if !app.IsWherePopoverOpen() || !tt.HasText("Moving worktree…") {
 			t.Fatalf("expected Zeron Place popover open showing 'Moving worktree…'; open=%v texts=%v", app.IsWherePopoverOpen(), tt.Texts())

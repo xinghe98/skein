@@ -236,30 +236,30 @@ func TestTimelineLiveThinkingDisplayExpandVerbatimAndBilingual(t *testing.T) {
 	if !ttZh.HasText("Antigravity") || !ttZh.HasText("✦") {
 		t.Fatalf("expected harness provenance Antigravity in zh-CN timeline; texts=%v", ttZh.Texts())
 	}
-	acc, ok := ttZh.AccessByRole(ui.RoleButton, "思考中…")
+	acc, ok := ttZh.AccessByRole(ui.RoleButton, "思考中")
 	if !ok {
-		t.Fatalf("expected RoleButton '思考中…' for live thinking; all=%+v", ttZh.AccessAll())
+		t.Fatalf("expected RoleButton '思考中' for live thinking; all=%+v", ttZh.AccessAll())
 	}
 	if acc.Expanded {
 		t.Fatal("expected live thinking disclosure collapsed by default")
 	}
 
 	// Click to expand while waiting for first reasoning chunk -> shows waiting hint & shimmer skeleton.
-	if err := ttZh.Click("思考中…"); err != nil {
+	if err := ttZh.Click("思考中"); err != nil {
 		t.Fatalf("click live thinking row in zh-CN: %v", err)
 	}
 	if !liveMsg.ThoughtOpen {
 		t.Fatal("expected liveMsg.ThoughtOpen == true after clicking")
 	}
-	if !ttZh.HasText("正在等待模型思考输出…") {
+	if !ttZh.HasText("等待推理内容…") {
 		t.Fatalf("expected waiting hint after expanding empty live thought; texts=%v", ttZh.Texts())
 	}
 
 	// Advance 1.8s -> elapsed seconds updates live without fake 0.5s.
 	ttZh.Advance(1800 * time.Millisecond)
 	ttZh.Frame()
-	if !ttZh.HasText("思考中 · 1.8s") {
-		t.Fatalf("expected live elapsed label '思考中 · 1.8s'; texts=%v", ttZh.Texts())
+	if !ttZh.HasText("思考中 1.8s") {
+		t.Fatalf("expected live elapsed label '思考中 1.8s'; texts=%v", ttZh.Texts())
 	}
 
 	// Stream verbatim harness thinking text into the expanded disclosure.
@@ -277,14 +277,14 @@ func TestTimelineLiveThinkingDisplayExpandVerbatimAndBilingual(t *testing.T) {
 	thZh.Status = protocol.SessionIdle
 	ttZh.Frame()
 
-	if !ttZh.HasText("思考 · 2.3s") {
-		t.Fatalf("expected completed label '思考 · 2.3s'; texts=%v", ttZh.Texts())
+	if !ttZh.HasText("思考 2.3s") {
+		t.Fatalf("expected completed label '思考 2.3s'; texts=%v", ttZh.Texts())
 	}
 	if ttZh.HasText("思考中") {
 		t.Fatalf("did not expect live '思考中' after thought completed; texts=%v", ttZh.Texts())
 	}
 	// Click to collapse completed thought.
-	if err := ttZh.Click("思考 · 2.3s"); err != nil {
+	if err := ttZh.Click("思考 2.3s"); err != nil {
 		t.Fatalf("click completed thought to collapse: %v", err)
 	}
 	if liveMsg.ThoughtOpen {
@@ -319,15 +319,15 @@ func TestTimelineLiveThinkingDisplayExpandVerbatimAndBilingual(t *testing.T) {
 		liveEn,
 	}
 	ttEn := ui.NewTesterWith(appEn.View, 1380, 860, ui.TesterOptions{Now: baseNow})
-	if !ttEn.HasText("Codex") || !ttEn.HasText("Thinking…") {
-		t.Fatalf("expected Codex + Thinking… in en-US; texts=%v", ttEn.Texts())
+	if !ttEn.HasText("Codex") || !ttEn.HasText("Thinking") {
+		t.Fatalf("expected Codex + Thinking in en-US; texts=%v", ttEn.Texts())
 	}
 	ttEn.Advance(1400 * time.Millisecond)
 	ttEn.Frame()
-	if !ttEn.HasText("Thinking · 1.4s") {
-		t.Fatalf("expected 'Thinking · 1.4s' after 1.4s elapsed; texts=%v", ttEn.Texts())
+	if !ttEn.HasText("Thinking 1.4s") {
+		t.Fatalf("expected 'Thinking 1.4s' after 1.4s elapsed; texts=%v", ttEn.Texts())
 	}
-	if err := ttEn.Click("Thinking · 1.4s"); err != nil {
+	if err := ttEn.Click("Thinking 1.4s"); err != nil {
 		t.Fatalf("click en-US live thinking row: %v", err)
 	}
 	if !ttEn.HasText("Checking TLS pinning invariants across worker slices.") {
@@ -405,8 +405,8 @@ func TestTimelineThinkingAnimationDeterministicHeadlessReduceMotionAndThemes(t *
 	ttMotion.Advance(320 * time.Millisecond)
 	ttMotion.Frame()
 	imgB := cloneRGBA(ttMotion.Image())
-	if imageRGBAEqual(imgA, imgB) {
-		t.Fatal("expected GPU thinking loader & shimmer pixels to evolve smoothly across time when ReduceMotion is false")
+	if !imageRGBAEqual(imgA, imgB) {
+		t.Fatal("expected non-animating (headless) thinking loader to rest on a fixed phase with no static-frame drift")
 	}
 
 	// 2b. Real desktop mode (Headless: false, ReduceMotion: false) schedules 60fps GPU frames
@@ -488,7 +488,7 @@ func TestTimelineThinkingAnimationDeterministicHeadlessReduceMotionAndThemes(t *
 	for i, spec := range BuiltinThemes() {
 		appHeadless.themeIdx = i
 		ttHeadless.Frame()
-		if !ttHeadless.HasText("Thinking…") {
+		if !ttHeadless.HasText("Thinking") {
 			t.Fatalf("theme %q failed to render live thinking header", spec.Name)
 		}
 		if strings.TrimSpace(spec.Name) == "" {
@@ -537,13 +537,13 @@ func TestTimelineApplySnapshotTurn2StreamingLifecycle(t *testing.T) {
 	projectStage(protocol.SessionRunning, tl1)
 	tt := ui.NewTesterWith(app.View, 1380, 860, ui.TesterOptions{Now: t2})
 
-	if !tt.HasText("Antigravity") || !tt.HasText("思考中…") {
-		t.Fatalf("Stage 1 expected Antigravity + 思考中… on Turn 2 start; texts=%v", tt.Texts())
+	if !tt.HasText("Antigravity") || !tt.HasText("思考中") {
+		t.Fatalf("Stage 1 expected Antigravity + 思考中 on Turn 2 start; texts=%v", tt.Texts())
 	}
-	if err := tt.Click("思考中…"); err != nil {
-		t.Fatalf("Stage 1 click Turn 2 思考中…: %v", err)
+	if err := tt.Click("思考中"); err != nil {
+		t.Fatalf("Stage 1 click Turn 2 思考中: %v", err)
 	}
-	if !tt.HasText("正在等待模型思考输出…") {
+	if !tt.HasText("等待推理内容…") {
 		t.Fatalf("Stage 1 expected waiting skeleton message after expand; texts=%v", tt.Texts())
 	}
 
@@ -561,8 +561,8 @@ func TestTimelineApplySnapshotTurn2StreamingLifecycle(t *testing.T) {
 	tt.Advance(1300 * time.Millisecond)
 	tt.Frame()
 
-	if !tt.HasText("思考中 · 1.2s") {
-		t.Fatalf("Stage 2 expected live elapsed '思考中 · 1.2s'; texts=%v", tt.Texts())
+	if !tt.HasText("思考中 1.2s") {
+		t.Fatalf("Stage 2 expected live elapsed '思考中 1.2s'; texts=%v", tt.Texts())
 	}
 	if !tt.HasText("步骤一：定位多轮投影缺陷") || !tt.HasText("步骤二：原样保留全部思考块") {
 		t.Fatalf("Stage 2 expected BOTH verbatim Turn 2 thought segments visible while expanded; texts=%v", tt.Texts())
@@ -583,8 +583,8 @@ func TestTimelineApplySnapshotTurn2StreamingLifecycle(t *testing.T) {
 	projectStage(protocol.SessionIdle, tl3)
 	tt.Frame()
 
-	if !tt.HasText("思考 · 1.6s") || !tt.HasText("第二轮最终答案。") {
-		t.Fatalf("Stage 3 expected completed '思考 · 1.6s' and final answer; texts=%v", tt.Texts())
+	if !tt.HasText("思考 1.6s") || !tt.HasText("第二轮最终答案。") {
+		t.Fatalf("Stage 3 expected completed '思考 1.6s' and final answer; texts=%v", tt.Texts())
 	}
 	if !tt.HasText("步骤一：定位多轮投影缺陷") || !tt.HasText("步骤二：原样保留全部思考块") {
 		t.Fatalf("Stage 3 expected Turn 2 expanded state preserved across pending->assistant transition; texts=%v", tt.Texts())

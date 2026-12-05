@@ -209,6 +209,85 @@ func TestApplyDebugDockIcon(t *testing.T) {
 	})
 }
 
+func TestDerivedDebugIconsDecodeAndKeepOriginal(t *testing.T) {
+	// icon-256: pre-scaled 256x256 window icon.
+	img256, err := png.Decode(bytes.NewReader(windowIconPNG))
+	if err != nil {
+		t.Fatalf("decode embedded windowIconPNG: %v", err)
+	}
+	if b := img256.Bounds(); b.Dx() != 256 || b.Dy() != 256 {
+		t.Fatalf("expected 256x256 window icon, got %dx%d", b.Dx(), b.Dy())
+	}
+	// icon-macos: 1024 transparent canvas with an opaque squircle body.
+	rawMac, err := os.ReadFile(filepath.Join("resources", "icon-macos.png"))
+	if err != nil {
+		t.Fatalf("read icon-macos.png: %v", err)
+	}
+	mac, err := png.Decode(bytes.NewReader(rawMac))
+	if err != nil {
+		t.Fatalf("decode icon-macos.png: %v", err)
+	}
+	if b := mac.Bounds(); b.Dx() != 1024 || b.Dy() != 1024 {
+		t.Fatalf("expected 1024x1024 macOS icon, got %dx%d", b.Dx(), b.Dy())
+	}
+	if _, _, _, a := mac.At(4, 4).RGBA(); a != 0 {
+		t.Fatalf("expected transparent macOS icon corner, alpha=%d", a)
+	}
+	if _, _, _, a := mac.At(512, 512).RGBA(); a != 0xffff {
+		t.Fatalf("expected opaque macOS icon body, alpha=%d", a)
+	}
+	// The original illustration stays the packaged icon and the non-darwin Dock icon.
+	if runtime.GOOS != "darwin" && !bytes.Equal(dockIconPNG, appIconPNG) {
+		t.Fatal("expected Windows/Linux Dock icon to stay the original icon.png")
+	}
+	if runtime.GOOS == "darwin" && !bytes.Equal(dockIconPNG, rawMac) {
+		t.Fatal("expected macOS Dock icon to use resources/icon-macos.png")
+	}
+}
+
+func TestApplyDebugWindowIcon(t *testing.T) {
+	t.Run("unpackaged sets pre-scaled 256px icon", func(t *testing.T) {
+		var got []byte
+		calls := 0
+		applyDebugWindowIconWith(
+			func() bool { return false },
+			windowIconPNG,
+			func(data []byte) error { calls++; got = data; return nil },
+			func(string, ...any) { t.Fatal("unexpected log on success") },
+		)
+		if calls != 1 || !bytes.Equal(got, windowIconPNG) {
+			t.Fatalf("expected one SetIcon call with windowIconPNG, calls=%d", calls)
+		}
+	})
+	t.Run("packaged keeps bundle icon", func(t *testing.T) {
+		calls := 0
+		applyDebugWindowIconWith(
+			func() bool { return true },
+			windowIconPNG,
+			func([]byte) error { calls++; return nil },
+			nil,
+		)
+		if calls != 0 {
+			t.Fatalf("expected no SetIcon when packaged, got %d", calls)
+		}
+	})
+	t.Run("setter error is logged", func(t *testing.T) {
+		var logs []string
+		applyDebugWindowIconWith(
+			func() bool { return false },
+			windowIconPNG,
+			func([]byte) error { return errors.New("hicon failed") },
+			func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) },
+		)
+		if len(logs) != 1 || !strings.Contains(logs[0], "hicon failed") || !strings.Contains(logs[0], "window icon") {
+			t.Fatalf("expected one window-icon warning, got %v", logs)
+		}
+	})
+	t.Run("nil window is a safe no-op", func(t *testing.T) {
+		applyDebugWindowIcon(nil)
+	})
+}
+
 func TestApplyDebugAppName(t *testing.T) {
 	t.Run("unpackaged sets app name to skein", func(t *testing.T) {
 		var got string

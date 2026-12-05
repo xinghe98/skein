@@ -449,14 +449,13 @@ sidebar_view = "attention"
 	}
 	waitForCondition(t, tt, 3*time.Second, func() bool {
 		return tt.HasText("Working") &&
-			tt.HasText("Settled") &&
-			tt.HasText("▸ Next Needs You (2)") &&
+			tt.HasText("2 need you") &&
 			tt.HasText("⚠ Approval") &&
 			tt.HasText("◌ Working") &&
 			tt.HasText("✕ Error") &&
-			tt.HasText("⎇ feat/live-worker") &&
-			tt.HasText("⎇ fix/err-branch")
-	}, "T3 Code sidebar cards, semantic status badges, and Working/Settled sections")
+			tt.HasText("feat/live-worker") &&
+			tt.HasText("fix/err-branch")
+	}, "T3 Code sidebar cards, semantic status badges, and Working section")
 
 	// 2. Session.SourceContext (feat/pinned-alpha) is preserved even though wt-alpha moved to feat/moved-checkout.
 	if err := tt.Click("Alpha approval task"); err != nil {
@@ -496,7 +495,7 @@ sidebar_view = "attention"
 	}
 
 	tt.Type(" sv") // <Space>sv -> attention
-	if app.SidebarView() != "attention" || !tt.HasText("Working") || !tt.HasText("Settled") {
+	if app.SidebarView() != "attention" || !tt.HasText("Working") || !tt.HasText("2 need you") {
 		t.Fatalf("expected <Space>sv to cycle back to attention view, view=%q texts=%v", app.SidebarView(), tt.Texts())
 	}
 	tt.Type(" sv") // <Space>sv -> projects
@@ -568,14 +567,14 @@ func TestFourVerbComposerQueueSteerStopAndTelescopingPlanTray(t *testing.T) {
 	if err := tt.Click("Running No-Steer Session"); err != nil {
 		t.Fatalf("select no-steer session: %v", err)
 	}
-	if !tt.HasText("■ Stop") {
-		t.Fatalf("expected '■ Stop' button on running session; texts=%v", tt.Texts())
+	if _, ok := tt.AccessByRole(ui.RoleButton, "Stop"); !ok {
+		t.Fatalf("expected 'Stop' button on running session; texts=%v", tt.Texts())
 	}
-	if !tt.HasText("Ctrl+Enter steers · Ctrl+Shift+Enter queues") {
-		t.Fatalf("expected running Enter semantics hint; texts=%v", tt.Texts())
+	if tt.HasText("Enter to send") {
+		t.Fatalf("expected enter hint hidden on running session; texts=%v", tt.Texts())
 	}
-	if accSteer, ok := tt.AccessByRole(ui.RoleButton, "Steer Ctrl+↵"); !ok || !accSteer.Disabled {
-		t.Fatalf("expected Steer Ctrl+↵ disabled when CanSteer=false, ok=%v acc=%+v", ok, accSteer)
+	if accSteer, ok := tt.AccessByRole(ui.RoleButton, "Steer"); !ok || !accSteer.Disabled {
+		t.Fatalf("expected Steer disabled when CanSteer=false, ok=%v acc=%+v", ok, accSteer)
 	}
 
 	// Queue via <Cmd-S-Enter> while CanSteer == false.
@@ -690,7 +689,7 @@ func TestFourVerbComposerQueueSteerStopAndTelescopingPlanTray(t *testing.T) {
 	// and in_progress plan glyph honestly switches from '●' to '◎'!
 	tt.Type(" tx")
 	waitForCondition(t, tt, 3*time.Second, func() bool {
-		return tt.HasText("Enter sends · Ctrl+Enter steers · Shift+Enter newline") && tt.HasText("◎")
+		return tt.HasText("Enter to send · Shift+Enter for newline") && tt.HasText("◎")
 	}, "<Space>tx Stop transitions session to idle with idle hint and ◎ glyph")
 
 	srv.mu.Lock()
@@ -794,29 +793,43 @@ func TestFoldedToolsSubagentChipsAndTurnMinimapRail(t *testing.T) {
 		t.Fatal("expected second 'zT' to collapse tool call details")
 	}
 
-	// Also verify clicking the collapsed summary pill expands it.
-	if err := tt.Click("Edited diff.go (+12 -3) · 3 tool calls"); err != nil {
-		t.Fatalf("click collapsed worklog summary pill: %v", err)
+	// Also verify clicking the collapsed summary row expands it (S5: no (+N -M) duplication).
+	if err := tt.Click("Edited diff.go · 3 tool calls"); err != nil {
+		t.Fatalf("click collapsed worklog summary row: %v", err)
 	}
 	if !tt.HasText("ripgrep_search") {
-		t.Fatal("expected clicking worklog summary pill to expand completed tool calls")
+		t.Fatal("expected clicking worklog summary row to expand completed tool calls")
 	}
 
-	// 3. Turn Minimap Rail renders ticks for all 4 messages and clicking a tick focuses CtxTimeline cleanly.
-	if _, ok := tt.AccessByRole(ui.RoleButton, "Turn 1 of 4"); !ok {
-		t.Fatalf("expected Turn Minimap Rail tick 'Turn 1 of 4'; access=%+v", tt.AccessAll())
+	// 3. S3: Turn Minimap Rail is hidden for short (<6 msg) conversations, and appears on the
+	//    right side once there are >= 6 scrollable messages.
+	if _, ok := tt.AccessByRole(ui.RoleButton, "Turn 1 of 4"); ok {
+		t.Fatal("expected Turn Minimap Rail hidden when conversation has < 6 messages")
 	}
-	if _, ok := tt.AccessByRole(ui.RoleButton, "Turn 4 of 4"); !ok {
-		t.Fatalf("expected Turn Minimap Rail tick 'Turn 4 of 4'")
+	longBody := strings.Repeat("Long assistant explanation line to guarantee scrollable timeline overflow.\n", 8)
+	for i := 3; i <= 5; i++ {
+		tid := fmt.Sprintf("t%d", i)
+		srv.pushEvent("sess-tl", tid, protocol.EventTurnStarted, protocol.TurnStartedPayload{TurnID: tid, Prompt: fmt.Sprintf("User prompt %d", i)})
+		srv.pushEvent("sess-tl", tid, protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
+			MessageID: fmt.Sprintf("m%d", i), Role: protocol.RoleAssistant, Content: fmt.Sprintf("Reply %d\n%s", i, longBody),
+		})
+		srv.pushEvent("sess-tl", tid, protocol.EventTurnCompleted, protocol.TurnCompletedPayload{TurnID: tid, StopReason: "end_turn"})
 	}
-	clickByRole(t, tt, ui.RoleButton, "Turn 1 of 4")
+	waitForCondition(t, tt, 3*time.Second, func() bool {
+		_, ok := tt.AccessByRole(ui.RoleButton, "Turn 1 of 10")
+		return ok
+	}, "Turn Minimap Rail appears for >= 6 scrollable messages")
+	if _, ok := tt.AccessByRole(ui.RoleButton, "Turn 10 of 10"); !ok {
+		t.Fatalf("expected Turn Minimap Rail tick 'Turn 10 of 10'")
+	}
+	clickByRole(t, tt, ui.RoleButton, "Turn 1 of 10")
 	if app.Vim().Mode() != vim.ModeNormal || app.Vim().Context() != vim.CtxTimeline {
 		t.Fatalf("expected clicking Turn Minimap Rail tick to focus NORMAL/CtxTimeline, got mode=%s ctx=%s",
 			app.Vim().Mode(), app.Vim().Context())
 	}
-	clickByRole(t, tt, ui.RoleButton, "Turn 4 of 4")
+	clickByRole(t, tt, ui.RoleButton, "Turn 10 of 10")
 	if app.Vim().Mode() != vim.ModeNormal || app.Vim().Context() != vim.CtxTimeline {
-		t.Fatalf("expected clicking Turn 4 of 4 tick to preserve NORMAL/CtxTimeline")
+		t.Fatalf("expected clicking Turn 10 of 10 tick to preserve NORMAL/CtxTimeline")
 	}
 }
 

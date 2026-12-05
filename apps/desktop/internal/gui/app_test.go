@@ -159,7 +159,7 @@ func TestFocusRecoveryContextNavInlineNoteIMEGuardAndLinearMerge(t *testing.T) {
 	tt := ui.NewTester(app.View, 1380, 860)
 
 	// 1. P2-5: Thought row exposes RoleButton A11y metadata and folds/unfolds with 'za' in CtxTimeline.
-	if _, ok := tt.AccessByRole(ui.RoleButton, "Thought · 1.4s"); !ok {
+	if _, ok := tt.AccessByRole(ui.RoleButton, "Thought 1.4s"); !ok {
 		t.Fatalf("expected A11y RoleButton for Thought row")
 	}
 	tt.Type(" k") // <Space>k -> pane.focus_up -> CtxTimeline
@@ -283,7 +283,7 @@ func TestFocusRecoveryContextNavInlineNoteIMEGuardAndLinearMerge(t *testing.T) {
 	tt.Key(0, ui.KeyEscape)
 
 	// 7. P0-4: Linear Merge Popover validates against bare "Merge branch" and submits valid Squash commit.
-	if err := tt.Click("+138 -7 Commit"); err != nil {
+	if err := tt.Click("Commit"); err != nil {
 		t.Fatalf("click Commit summary button: %v", err)
 	}
 	if !tt.HasText("Linear Merge (feat/wss → main)") {
@@ -308,7 +308,7 @@ func TestFocusRecoveryContextNavInlineNoteIMEGuardAndLinearMerge(t *testing.T) {
 
 	// 8. P2-3: Narrow 920px window keeps slimmed header clean without compact Options clutter.
 	tt.SetSize(920, 580)
-	if tt.HasText("⚙ Options") || !tt.HasText("+138 -7 Commit") || !tt.HasText("nvim") {
+	if tt.HasText("⚙ Options") || !tt.HasText("Commit") || !tt.HasText("nvim") {
 		t.Fatalf("expected slimmed 920px header without Options menu; texts=%v", tt.Texts())
 	}
 }
@@ -1734,17 +1734,17 @@ action = "mode.normal"
 	defer app.Close()
 
 	tt := ui.NewTester(app.View, 920, 580) // Also verify P0-7 minimum 920x580 frame!
-	if !tt.HasText("Stop") || !tt.HasText("Steer Ctrl+↵") || !tt.HasText("Open in nvim") {
-		t.Fatalf("expected Stop + Steer Ctrl+↵ + Open in nvim at 920x580; texts=%v", tt.Texts())
+	if !tt.HasText("Stop") || !tt.HasText("Steer") || !tt.HasText("Open in nvim") {
+		t.Fatalf("expected Stop + Steer + Open in nvim at 920x580; texts=%v", tt.Texts())
 	}
 
-	// P1-3: Entering INSERT & pressing <Enter> while CanSteer=false must block submission & keep draft!
+	// S6: Entering INSERT & pressing explicit <Ctrl+Enter> while CanSteer=false shows unsupported-steer toast & keeps draft!
 	tt.Type("i")
 	tt.Type("Blocked steer draft")
-	tt.Key(0, ui.KeyEnter)
+	tt.Key(ui.Ctrl, ui.KeyEnter)
 	tt.Frame()
 	if !tt.HasText("does not support mid-turn steering") {
-		t.Fatalf("expected steer lockout toast; texts=%v", tt.Texts())
+		t.Fatalf("expected steer lockout toast on explicit Ctrl+Enter; texts=%v", tt.Texts())
 	}
 	accComposer, ok := tt.AccessByRole(ui.RoleTextField, "Send")
 	if !ok || !strings.Contains(accComposer.Value, "Blocked steer draft") {

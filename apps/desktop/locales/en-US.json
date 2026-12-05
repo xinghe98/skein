@@ -51,18 +51,16 @@
       "message": { "type": "String" }
     }
   },
-  "timelineThought": "Thought · {seconds}s",
+  "timelineThought": "Thought {seconds}",
   "@timelineThought": {
     "placeholders": {
       "seconds": { "type": "String" }
     }
   },
-  "timelineEditedSummary": "Edited {files} (+{additions} -{deletions})",
+  "timelineEditedSummary": "Edited {files}",
   "@timelineEditedSummary": {
     "placeholders": {
-      "files": { "type": "String" },
-      "additions": { "type": "int" },
-      "deletions": { "type": "int" }
+      "files": { "type": "String" }
     }
   },
   "timelineFilesChangedChip": "{count, plural, one {# file changed} other {# files changed}} +{additions} -{deletions} →",
@@ -697,15 +695,26 @@
     }
   },
   "composerQueue": "Queue",
-  "composerEnterHintSend": "Enter sends · Ctrl+Enter steers · Shift+Enter newline",
+  "composerEnterHintSend": "Enter to send · Shift+Enter for newline",
   "composerEnterHintSteer": "Ctrl+Enter steers · {queueKey} queues",
   "@composerEnterHintSteer": {
     "placeholders": {
       "queueKey": { "type": "String" }
     }
   },
-  "composerSendTooltip": "Send prompt (Enter) · Steer active turn (Ctrl+Enter)",
-  "composerSteerTooltip": "Steer / interject active turn (Ctrl+Enter)",
+  "composerSendTooltip": "Send prompt (Enter)",
+  "composerSteerTooltip": "Steer the active turn ({key})",
+  "@composerSteerTooltip": {
+    "placeholders": {
+      "key": { "type": "String" }
+    }
+  },
+  "composerQueueTooltip": "Queue for after this turn ({key})",
+  "@composerQueueTooltip": {
+    "placeholders": {
+      "key": { "type": "String" }
+    }
+  },
   "queueTrayTitle": "Queued ({count})",
   "@queueTrayTitle": {
     "placeholders": {
@@ -1161,7 +1170,7 @@
   },
   "whereBranchNone": "No branches",
   "whereBranchNoneHint": "No branches or worktrees found in this project.",
-  "whereCreateNamedWorktree": "Create worktree \"{branch}\"",
+  "whereCreateNamedWorktree": "New \u201c{branch}\u201d",
   "@whereCreateNamedWorktree": {
     "placeholders": {
       "branch": { "type": "String" }
@@ -1240,14 +1249,14 @@
   "approvalApproveSessionStandard": "Always",
   "approvalDenyStandard": "Deny",
   "terminalHintStandard": "Click outside or toggle terminal button to leave",
-  "timelineThinkingLive": "Thinking…",
-  "timelineThinkingLiveElapsed": "Thinking · {seconds}s",
+  "timelineThinkingLive": "Thinking",
+  "timelineThinkingLiveElapsed": "Thinking {seconds}",
   "@timelineThinkingLiveElapsed": {
     "placeholders": {
       "seconds": { "type": "String" }
     }
   },
-  "timelineThinkingWaiting": "Waiting for reasoning stream…",
+  "timelineThinkingWaiting": "Waiting for reasoning…",
   "timelineThoughtCompleted": "Thought",
   "sidebarSearchShort": "Search",
   "sidebarSearchClear": "Clear search",
@@ -1257,5 +1266,23 @@
   "sidebarBadgeError": "Error",
   "sidebarBadgeWorking": "Working",
   "sidebarBadgeDone": "Done",
-  "sidebarNoProject": "No project"
+  "sidebarNoProject": "No project",
+  "sidebarNeedsYouCount": "{count, plural, one {# needs you} other {# need you}}",
+  "@sidebarNeedsYouCount": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "modelPickerEffortOtherTabHint": "Pick a model to adjust its reasoning effort",
+  "modelPickerInUseDot": "In use by this thread",
+  "modelPickerReasoningFor": "Reasoning · {model}",
+  "@modelPickerReasoningFor": {
+    "placeholders": {
+      "model": { "type": "String" }
+    }
+  },
+  "whereCreateArmedHint": "Press Enter again to create",
+  "whereGroupFromBranch": "Create from branch",
+  "whereBranchNewTag": "New",
+  "headerCommitButton": "Commit"
 }

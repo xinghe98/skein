@@ -273,15 +273,20 @@ func TestZeronPlacePopoverWorkInProjectCheckoutBranchesAndCreate(t *testing.T) {
 		t.Fatal("expected Zeron Place popover open")
 	}
 
-	// Verify simplified Worktree popover: current worktree header + merged Worktrees + Git Branches list, NO Host/Project/Checkout clutter.
-	waitForCondition(t, tt, 3*time.Second, func() bool {
-		return tt.HasText("feat/untracked-branch")
-	}, "async worktree.branches sync into Place popover")
-	for _, want := range []string{"Select Thread Worktree", "Current", "feat/beta-ui", "develop", "feat/untracked-branch"} {
+	// Verify simplified Worktree popover: empty query shows existing worktrees only; typing reveals un-checked-out branches under "Create from branch".
+	for _, want := range []string{"Select Thread Worktree", "✓", "feat/beta-ui", "develop"} {
 		if !tt.HasText(want) {
 			t.Fatalf("Worktree popover missing %q; texts=%v", want, tt.Texts())
 		}
 	}
+	if tt.HasText("feat/untracked-branch") {
+		t.Fatalf("un-checked-out branch must stay hidden on empty query; texts=%v", tt.Texts())
+	}
+	focusTextFieldByLabel(t, tt, "Search branches…")
+	tt.Type("untracked")
+	waitForCondition(t, tt, 3*time.Second, func() bool {
+		return tt.HasText("feat/untracked-branch") && tt.HasText("Create from branch")
+	}, "async worktree.branches sync into Place popover when searching")
 	wtPanel, hasPanel := tt.AccessByRole(ui.RolePopup, "Select Thread Worktree")
 	if !hasPanel {
 		t.Fatalf("missing Worktree RolePopup; access=%+v", tt.AccessAll())
@@ -354,7 +359,7 @@ func TestZeronComposerBilingualZhCN(t *testing.T) {
 		t.Fatalf("missing zh-CN Place chip; access=%+v", tt.AccessAll())
 	}
 	tt.ClickAt(accWhere.Bounds.X+accWhere.Bounds.W/2, accWhere.Bounds.Y+accWhere.Bounds.H/2)
-	for _, want := range []string{"选择会话工作树", "当前", "feat/wss", "新建隔离工作树"} {
+	for _, want := range []string{"选择会话工作树", "✓", "feat/wss", "新建隔离工作树"} {
 		if !tt.HasText(want) {
 			t.Fatalf("zh-CN Worktree popover missing %q; texts=%v", want, tt.Texts())
 		}
@@ -541,7 +546,11 @@ func TestLiveModelCatalogStatesRefreshAndUltraEffort(t *testing.T) {
 		},
 	})
 
-	// Switch back to Codex tab -> live pushed gpt-6.2-sol & Ultra effort stop appear immediately!
+	// Wait for live harnesses.updated to reach the UI (popover height changes when efforts arrive)
+	// before locating & clicking the Codex tab.
+	waitForCondition(t, tt, 3*time.Second, func() bool {
+		return tt.HasText("GPT 6.2 Sol")
+	}, "live harnesses.updated synced into chip")
 	accCodex, ok := tt.AccessByRole(ui.RoleTab, "Codex")
 	if !ok {
 		t.Fatal("missing Codex tab")

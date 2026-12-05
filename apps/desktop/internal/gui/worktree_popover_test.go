@@ -108,11 +108,10 @@ func TestWorktreeAndAccessPopoversSymmetricHorizontalCentering(t *testing.T) {
 				t.Fatalf("missing RolePopup %q; access=%+v", tc.popupLabel, tt.AccessAll())
 			}
 
-			curCard, ok := findRoleAccessContaining(tt, ui.RoleGroup, tc.currentPrefix)
-			if !ok {
-				t.Fatalf("missing current worktree summary RoleGroup (%q); access=%+v", tc.currentPrefix, tt.AccessAll())
+			// S4: standalone "Current:" preview card is removed; current worktree is top option with ✓.
+			if _, ok := findRoleAccessContaining(tt, ui.RoleGroup, tc.currentPrefix); ok {
+				t.Fatalf("unexpected legacy current worktree RoleGroup (%q) still present", tc.currentPrefix)
 			}
-			assertSymmetricHorizontalInsets(t, "worktree-current-card", wtPanel.Bounds, curCard.Bounds, 2.0)
 
 			searchField, ok := tt.AccessByRole(ui.RoleTextField, tc.searchLabel)
 			if !ok {
@@ -182,20 +181,20 @@ func TestWorktreePopoverSimplifiedNoClutterAndSwitchingBilingual(t *testing.T) {
 		{
 			locale:           "en-US",
 			title:            "Select Thread Worktree",
-			currentBadge:     "Current",
+			currentBadge:     "✓",
 			searchLabel:      "Search branches…",
 			createAutoLabel:  "New isolated worktree",
-			createNamedFmt:   `Create worktree "%s"`,
+			createNamedFmt:   "New \u201c%s\u201d",
 			forbiddenGlobal:  []string{"Work in", "Checkout", "Local checkout"},
 			forbiddenInPopup: []string{"Work in", "Host", "Project", "Checkout", "Local checkout"},
 		},
 		{
 			locale:           "zh-CN",
 			title:            "选择会话工作树",
-			currentBadge:     "当前",
+			currentBadge:     "✓",
 			searchLabel:      "搜索分支…",
 			createAutoLabel:  "新建隔离工作树",
-			createNamedFmt:   `创建工作树 “%s”`,
+			createNamedFmt:   "新建「%s」",
 			forbiddenGlobal:  []string{"工作位置", "检出", "本地检出"},
 			forbiddenInPopup: []string{"工作位置", "主机", "项目", "检出", "本地检出"},
 		},
@@ -235,16 +234,26 @@ func TestWorktreePopoverSimplifiedNoClutterAndSwitchingBilingual(t *testing.T) {
 				t.Fatal("expected worktree popover open")
 			}
 
-			waitForCondition(t, tt, 3*time.Second, func() bool {
-				return tt.HasText("feat/isolated-new")
-			}, "async branch list synced")
-
-			// 1. Current worktree header and worktree switching list are displayed cleanly.
-			for _, want := range []string{tc.title, tc.currentBadge, "feat/beta-ui", "develop", "feat/isolated-new", tc.createAutoLabel} {
+			// S4: Empty query shows ONLY existing worktrees (never un-checked-out branches) + auto create.
+			for _, want := range []string{tc.title, tc.currentBadge, "feat/beta-ui", "develop", tc.createAutoLabel} {
 				if !tt.HasText(want) {
 					t.Fatalf("[%s] worktree popover missing %q; texts=%v", tc.locale, want, tt.Texts())
 				}
 			}
+			if tt.HasText("feat/isolated-new") {
+				t.Fatalf("[%s] un-checked-out branch must NOT appear on empty query; texts=%v", tc.locale, tt.Texts())
+			}
+			// Typing a query reveals the un-checked-out branch under "Create from branch".
+			focusTextFieldByLabel(t, tt, tc.searchLabel)
+			tt.Type("isolated")
+			waitForCondition(t, tt, 3*time.Second, func() bool {
+				return tt.HasText("feat/isolated-new")
+			}, "async branch list synced when searching")
+			// Clear search to return to existing worktree list.
+			tt.Key(ui.Cmd, ui.KeyA)
+			tt.Key(0, ui.KeyBackspace)
+			tt.Frame()
+
 			curOpt, ok := tt.AccessByRole(ui.RoleOption, "feat/beta-ui")
 			if !ok || !curOpt.Selected {
 				t.Fatalf("[%s] expected feat/beta-ui RoleOption selected; ok=%v acc=%+v", tc.locale, ok, curOpt)
@@ -291,7 +300,7 @@ func TestWorktreePopoverSimplifiedNoClutterAndSwitchingBilingual(t *testing.T) {
 				t.Fatalf("[%s] expected MoveSessionWorktree(CreateWorktree=false, WorktreeID=wt-beta-main), got %+v", tc.locale, firstMove)
 			}
 
-			// 4. Re-open popover -> current worktree header reflects "develop", then create a named isolated worktree.
+			// 4. Re-open popover -> develop is now checked, then create a named isolated worktree.
 			accDevChip, ok := findRoleAccessContaining(tt, ui.RoleButton, "develop")
 			if !ok {
 				t.Fatalf("[%s] missing updated worktree chip for develop; access=%+v", tc.locale, tt.AccessAll())
@@ -300,8 +309,8 @@ func TestWorktreePopoverSimplifiedNoClutterAndSwitchingBilingual(t *testing.T) {
 			if !app.IsWherePopoverOpen() {
 				t.Fatalf("[%s] expected worktree popover reopened", tc.locale)
 			}
-			if _, ok := tt.AccessByRole(ui.RoleGroup, tc.currentBadge+": develop"); !ok {
-				t.Fatalf("[%s] expected current worktree card updated to %q; access=%+v", tc.locale, tc.currentBadge+": develop", tt.AccessAll())
+			if devChecked, ok := tt.AccessByRole(ui.RoleOption, "develop"); !ok || !devChecked.Selected {
+				t.Fatalf("[%s] expected develop RoleOption selected after switch; ok=%v acc=%+v", tc.locale, ok, devChecked)
 			}
 
 			focusTextFieldByLabel(t, tt, tc.searchLabel)
@@ -329,18 +338,14 @@ func TestWorktreePopoverSimplifiedNoClutterAndSwitchingBilingual(t *testing.T) {
 
 func TestWorktreePopoverOverflowScrollbarGutter(t *testing.T) {
 	srv := newT3UXMockServer()
-	manyBranches := make([]protocol.BranchRef, 0, 10)
-	manyBranches = append(manyBranches,
-		protocol.BranchRef{Name: "feat/beta-ui", Current: true, WorktreeID: "wt-beta-feat"},
-		protocol.BranchRef{Name: "develop", IsDefault: true, WorktreeID: "wt-beta-main"},
-	)
 	for i := 1; i <= 8; i++ {
-		manyBranches = append(manyBranches, protocol.BranchRef{
-			Name: fmt.Sprintf("feat/extra-branch-%02d", i),
+		srv.worktrees["proj-beta"] = append(srv.worktrees["proj-beta"], protocol.WorktreeInfo{
+			ID:        fmt.Sprintf("wt-beta-extra-%02d", i),
+			ProjectID: "proj-beta",
+			Name:      fmt.Sprintf("wt-extra-%02d", i),
+			Path:      fmt.Sprintf("/ws/beta-extra-%02d", i),
+			Branch:    fmt.Sprintf("feat/extra-branch-%02d", i),
 		})
-	}
-	srv.branches = map[string][]protocol.BranchRef{
-		"proj-beta": manyBranches,
 	}
 
 	app, _, tt := setupT3UXLiveApp(t, srv, "")
@@ -354,7 +359,7 @@ func TestWorktreePopoverOverflowScrollbarGutter(t *testing.T) {
 
 	waitForCondition(t, tt, 3*time.Second, func() bool {
 		return tt.HasText("feat/extra-branch-01")
-	}, "overflow branch entries synced")
+	}, "overflow worktree entries synced")
 
 	wtPanel, ok := tt.AccessByRole(ui.RolePopup, "Select Thread Worktree")
 	if !ok {

@@ -113,6 +113,9 @@ type timelineMessage struct {
 	Content          string
 	Done             bool
 	ShowFilesChip    bool
+	FilesChanged     int // per-message diff snapshot (pool_bridge), rendered by the inline Diff summary
+	DiffAdd          int
+	DiffDel          int
 	IsOptimistic     bool
 	ClientMsgID      string
 	DeliveryFailed   bool
@@ -120,11 +123,11 @@ type timelineMessage struct {
 }
 
 type diffNote struct {
-	ID       int
-	FileIdx  int
-	Side     editor.DiffSide
-	Line     int
-	Text     string
+	ID      int
+	FileIdx int
+	Side    editor.DiffSide
+	Line    int
+	Text    string
 }
 
 func seedSmokeProjects() ([]*projectGroup, []protocol.DiffFileStat, []protocol.PlanStep) {
@@ -161,10 +164,10 @@ func seedSmokeProjects() ([]*projectGroup, []protocol.DiffFileStat, []protocol.P
 		ModelLabel:      "anthropic/claude-opus-4-6",
 		ReasoningEffort: "high",
 		AccessMode:      protocol.AccessAsk,
-		Status:       protocol.SessionWaitingApproval,
-		Capabilities: capsFull,
-		Additions:    138,
-		Deletions:    7,
+		Status:          protocol.SessionWaitingApproval,
+		Capabilities:    capsFull,
+		Additions:       138,
+		Deletions:       7,
 		PendingApproval: &protocol.ApprovalRequest{
 			ApprovalID: "appr-01",
 			SessionID:  "sess-ssh-pinning",
@@ -195,6 +198,9 @@ func seedSmokeProjects() ([]*projectGroup, []protocol.DiffFileStat, []protocol.P
 				WorkLogDel:    7,
 				Done:          true,
 				ShowFilesChip: true,
+				FilesChanged:  2,
+				DiffAdd:       138,
+				DiffDel:       7,
 				Content: "Completed self-signed **Ed25519** fingerprint pinning and SSH tunnel keepalive:\n\n" +
 					"- Verified peer certificate `SHA-256` digest during TLS handshake (pinned Ed25519 SPKI digest).\n" +
 					"- Added 15s SSH keepalive probes; 3 consecutive timeouts trigger automatic reconnect + `after_seq` cursor replay.\n\n" +
@@ -227,10 +233,10 @@ func seedSmokeProjects() ([]*projectGroup, []protocol.DiffFileStat, []protocol.P
 		ModelLabel:      "gpt-5.3-codex",
 		ReasoningEffort: "medium",
 		AccessMode:      protocol.AccessAutoEdit,
-		Status:       protocol.SessionIdle,
-		Capabilities: capsFull,
-		Additions:    64,
-		Deletions:    0,
+		Status:          protocol.SessionIdle,
+		Capabilities:    capsFull,
+		Additions:       64,
+		Deletions:       0,
 		Messages: []*timelineMessage{
 			{
 				ID:      10,
@@ -276,10 +282,10 @@ func seedSmokeProjects() ([]*projectGroup, []protocol.DiffFileStat, []protocol.P
 		ModelLabel:      "gemini-4-neon",
 		ReasoningEffort: "high",
 		AccessMode:      protocol.AccessPlan,
-		Status:       protocol.SessionIdle,
-		Capabilities: capsFull,
-		Additions:    42,
-		Deletions:    3,
+		Status:          protocol.SessionIdle,
+		Capabilities:    capsFull,
+		Additions:       42,
+		Deletions:       3,
 		Messages: []*timelineMessage{
 			{
 				ID:      20,

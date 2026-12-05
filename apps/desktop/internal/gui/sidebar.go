@@ -43,9 +43,10 @@ func (app *App) renderSidebar(c *ui.Context, spec ThemeSpec) {
 	// Persistent local UI state for bottom collapsible drawers (no App struct churn).
 	workingExpanded := ui.Local(col, "sidebar-working-expanded", func() bool { return true })
 	settledExpanded := ui.Local(col, "sidebar-settled-expanded", func() bool { return false })
+	rowHover, _ := sidebarRowStateBg(spec, app.insetCards)
 
 	col.Children(func() {
-		// 1. Top Brand Header Bar (44px): [◧] sk skein (matching T3 Code header)
+		// 1. Top Brand Header Bar (44px): [panel-left] skein word mark (T3 Code ◧ T3 Code parity)
 		headerBorderW := float32(1)
 		headerBorderCol := spec.Tokens.HairlineBorder
 		if sidebarFocused && !app.insetCards {
@@ -78,28 +79,19 @@ func (app *App) renderSidebar(c *ui.Context, spec ThemeSpec) {
 					Transition(transitionInteractiveColors())
 				collapseIconCol := t.TextMuted
 				if collapseBtn.Hovered() {
-					collapseBtn.Background(t.SurfaceHover)
+					collapseBtn.Background(rowHover)
 					collapseIconCol = t.Text
 				}
 				collapseBtn.Children(func() {
-					ui.Text(c, "◧").FontSize(14).TextColor(collapseIconCol)
+					ui.Icon(c, iconPanelLeft).Size(16, 16).TextColor(collapseIconCol)
 				})
 				if collapseBtn.Clicked() {
 					_ = reg.Execute(vim.ActionToggleSidebar, nil)
 				}
 
-				ui.Text(c, "sk").
-					FontSize(11).
-					Bold().
-					SingleLine().
-					Shrink(0).
-					TextColor(t.AccentText).
-					Background(t.Accent).
-					Padding(2, 5).
-					Radius(RadiusSM)
 				ui.Text(c, "skein").
 					FontSize(14).
-					Bold().
+					FontWeight(600).
 					SingleLine().
 					TruncateMiddle().
 					MinWidth(0).
@@ -107,7 +99,7 @@ func (app *App) renderSidebar(c *ui.Context, spec ThemeSpec) {
 				ui.Spacer(c)
 			})
 
-		// 2. Search + 3 Compact Action Icons Row: ⌕ Search   ☰  ⊞  ✎
+		// 2. Search + 3 compact action icons row: [search] Search   [list-filter] [folder-plus] [square-pen]
 		searchRowPadH := SpaceSnug
 		searchRowGap := Space1
 		iconBtnSize := float32(26)
@@ -143,10 +135,10 @@ func (app *App) renderSidebar(c *ui.Context, spec ThemeSpec) {
 					Radius(RadiusMD).
 					Transition(transitionInteractiveColors())
 				if searchFocused {
-					searchBox.Background(spec.Tokens.TrayBg).
+					searchBox.Background(rowHover).
 						Border(1, t.Accent.Alpha(0.65))
 				} else if searchBox.Hovered() {
-					searchBox.Background(spec.Tokens.TrayBg.Alpha(0.75)).
+					searchBox.Background(rowHover).
 						Border(1, spec.Transparent)
 				} else {
 					searchBox.Background(spec.Transparent).
@@ -157,7 +149,7 @@ func (app *App) renderSidebar(c *ui.Context, spec ThemeSpec) {
 					if searchFocused {
 						iconCol = t.Text
 					}
-					ui.Text(c, "⌕").FontSize(13).Shrink(0).TextColor(iconCol)
+					ui.Icon(c, iconSearch).Size(14, 14).Shrink(0).TextColor(iconCol)
 
 					search := ui.TextInputBase(c.Key("sidebar-search"), &app.sidebarQuery).
 						Bind(&app.searchHandle).
@@ -227,7 +219,7 @@ func (app *App) renderSidebar(c *ui.Context, spec ThemeSpec) {
 							Cursor(ui.CursorPointer)
 						clearCol := t.TextMuted
 						if clearBtn.Hovered() {
-							clearBtn.Background(t.SurfaceHover)
+							clearBtn.Background(rowHover)
 							clearCol = t.Text
 						}
 						clearBtn.Children(func() {
@@ -240,7 +232,7 @@ func (app *App) renderSidebar(c *ui.Context, spec ThemeSpec) {
 					}
 				})
 
-				renderCompactActionIcon := func(key, glyph, label, tooltip string, disabled bool, onClick func()) {
+				renderCompactActionIcon := func(key string, icon *ui.SVG, label, tooltip string, disabled bool, onClick func()) {
 					btn := ui.ButtonBase(c.Key(key)).
 						Label(label).
 						Tooltip(tooltip).
@@ -249,17 +241,18 @@ func (app *App) renderSidebar(c *ui.Context, spec ThemeSpec) {
 						Shrink(0).
 						Size(iconBtnSize, iconBtnSize).
 						Radius(RadiusMD).
+						Center().
 						Cursor(ui.CursorPointer).
 						Transition(transitionInteractiveColors())
 					glyphCol := t.TextMuted
 					if disabled {
 						glyphCol = t.TextMuted.Alpha(0.45)
 					} else if btn.Hovered() {
-						btn.Background(t.SurfaceHover)
+						btn.Background(rowHover)
 						glyphCol = t.Text
 					}
 					btn.Children(func() {
-						ui.Text(c, glyph).FontSize(13).TextColor(glyphCol)
+						ui.Icon(c, icon).Size(15, 15).TextColor(glyphCol)
 					})
 					if btn.Clicked() && !disabled {
 						onClick()
@@ -268,7 +261,7 @@ func (app *App) renderSidebar(c *ui.Context, spec ThemeSpec) {
 
 				renderCompactActionIcon(
 					"btn-open-picker",
-					"☰",
+					iconListFilter,
 					m.SidebarPickerButton(),
 					m.SidebarPickerButton()+" ("+pickerShortcut+")",
 					false,
@@ -276,7 +269,7 @@ func (app *App) renderSidebar(c *ui.Context, spec ThemeSpec) {
 				)
 				renderCompactActionIcon(
 					"btn-sidebar-open-project",
-					"⊞",
+					iconFolderPlus,
 					m.SidebarOpenProject(),
 					m.SidebarOpenProject()+" ("+openProjShortcut+")",
 					false,
@@ -284,7 +277,7 @@ func (app *App) renderSidebar(c *ui.Context, spec ThemeSpec) {
 				)
 				renderCompactActionIcon(
 					"btn-sidebar-new-thread",
-					"✎",
+					iconSquarePen,
 					m.SidebarNewThread(),
 					m.SidebarNewThread()+" ("+newThreadShortcut+")",
 					len(app.projects) == 0 || app.sessionCreateInFlight,
@@ -295,17 +288,7 @@ func (app *App) renderSidebar(c *ui.Context, spec ThemeSpec) {
 		// Classify threads for T3 Code main list vs bottom pinned Working / Settled drawers.
 		hasQuery := strings.TrimSpace(app.sidebarQuery) != ""
 		active := app.activeThread()
-		var workingThreads, mainThreads, settledThreads []*threadItem
-		for _, th := range app.flatThreads {
-			if isSidebarWorkingThread(app, th) {
-				workingThreads = append(workingThreads, th)
-			} else {
-				mainThreads = append(mainThreads, th)
-				if !th.NeedsAttention() {
-					settledThreads = append(settledThreads, th)
-				}
-			}
-		}
+		workingThreads, mainThreads, settledThreads := classifySidebarThreads(app, app.flatThreads)
 
 		// 3. Main Scrollable Thread List (T3 Code 3-line thread cards)
 		ui.Scroll(c.Key("sidebar-scroll")).Grow(1).FillWidth().Padding(Space1, SpaceTight).Children(func() {
@@ -413,46 +396,17 @@ func (app *App) renderSidebar(c *ui.Context, spec ThemeSpec) {
 				BorderWidth(1, 0, 0, 0).
 				BorderColor(spec.Tokens.HairlineBorder).
 				Children(func() {
-					if needsYouCount > 0 {
-						jumpText := fmt.Sprintf("▸ %s (%d)", m.SidebarJumpNeedsYou(), needsYouCount)
-						jumpBtn := ui.ButtonBase(c.Key("btn-sidebar-next-needs-you")).
-							Label(m.SidebarJumpNeedsYou()).
-							Tooltip(m.SidebarJumpNeedsYou()).
-							KeepFocus().
-							FillWidth().
-							Padding(3, Space2).
-							Radius(RadiusMD).
-							Background(spec.Tokens.StatusApproval.Alpha(0.14)).
-							Border(1, spec.Tokens.StatusApproval.Alpha(0.32)).
-							Cursor(ui.CursorPointer).
-							Transition(transitionInlineTray())
-						if jumpBtn.Hovered() {
-							jumpBtn.Background(spec.Tokens.StatusApproval.Alpha(0.20))
-						}
-						jumpBtn.Children(func() {
-							ui.Text(c.Key("sidebar-next-needs-you-text"), jumpText).
-								FontSize(11).
-								Bold().
-								SingleLine().
-								TruncateMiddle().
-								MinWidth(0).
-								TextColor(spec.Tokens.StatusApproval).
-								ContentTransition(contentTransitionNumeric())
-						})
-						if jumpBtn.Clicked() {
-							_ = reg.Execute(vim.ActionJumpNextNeedsYou, nil)
-						}
-					}
-
 					if len(workingThreads) > 0 {
 						renderSidebarSectionHeader(
 							c,
 							spec,
+							rowHover,
 							"btn-sidebar-working-toggle",
 							m.SidebarSectionWorking(),
 							len(workingThreads),
 							*workingExpanded,
 							func() { *workingExpanded = !*workingExpanded },
+							func() { app.renderSidebarNeedsYouCount(c, spec, rowHover, needsYouCount) },
 						)
 						if *workingExpanded {
 							ui.Scroll(c.Key("sidebar-working-scroll")).
@@ -471,17 +425,24 @@ func (app *App) renderSidebar(c *ui.Context, spec ThemeSpec) {
 										})
 								})
 						}
+					} else if needsYouCount > 0 {
+						ui.Row(c.Key("sidebar-needs-you-row")).FillWidth().Padding(0, Space1).AlignItems(ui.Center).Children(func() {
+							ui.Spacer(c)
+							app.renderSidebarNeedsYouCount(c, spec, rowHover, needsYouCount)
+						})
 					}
 
 					if len(settledThreads) > 0 {
 						renderSidebarSectionHeader(
 							c,
 							spec,
+							rowHover,
 							"btn-sidebar-settled-toggle",
 							m.SidebarSectionSettled(),
 							len(settledThreads),
 							*settledExpanded,
 							func() { *settledExpanded = !*settledExpanded },
+							nil,
 						)
 						if *settledExpanded {
 							ui.Scroll(c.Key("sidebar-settled-scroll")).
@@ -504,7 +465,7 @@ func (app *App) renderSidebar(c *ui.Context, spec ThemeSpec) {
 				})
 		}
 
-		// 5. Bottom Compact Icon Footer Bar: [⚙] [⬡]        Ctrl+,
+		// 5. Bottom compact icon footer bar: [settings] [monitor-smartphone] (shortcut lives in tooltips)
 		footerPadH := SpaceSnug
 		if compactHeader {
 			footerPadH = Space2
@@ -520,12 +481,13 @@ func (app *App) renderSidebar(c *ui.Context, spec ThemeSpec) {
 			Children(func() {
 				settingsBtn := ui.ButtonBase(c.Key("btn-sidebar-settings")).
 					Label(m.SidebarSettings()).
-					Tooltip(m.SidebarSettings()+" ("+settingsKeyHint+")").
+					Tooltip(m.SidebarSettings() + " (" + settingsKeyHint + ")").
 					KeepFocus().
 					Shrink(0).
 					Gap(Space1).
 					Radius(RadiusMD).
 					AlignItems(ui.Center).
+					Justify(ui.Center).
 					Cursor(ui.CursorPointer).
 					Transition(transitionInteractiveColors())
 				if len(app.diagnostics) > 0 {
@@ -535,11 +497,11 @@ func (app *App) renderSidebar(c *ui.Context, spec ThemeSpec) {
 				}
 				settingsCol := t.TextMuted
 				if settingsBtn.Hovered() {
-					settingsBtn.Background(t.SurfaceHover)
+					settingsBtn.Background(rowHover)
 					settingsCol = t.Text
 				}
 				settingsBtn.Children(func() {
-					ui.Text(c, "⚙").FontSize(14).TextColor(settingsCol)
+					ui.Icon(c, iconSettings).Size(16, 16).TextColor(settingsCol)
 					if len(app.diagnostics) > 0 {
 						ui.Box(c).Size(6, 6).Radius(RadiusPill).Background(spec.Tokens.StatusApproval)
 					}
@@ -555,28 +517,22 @@ func (app *App) renderSidebar(c *ui.Context, spec ThemeSpec) {
 					Shrink(0).
 					Size(28, 28).
 					Radius(RadiusMD).
-					AlignItems(ui.Center).
+					Center().
 					Cursor(ui.CursorPointer).
 					Transition(transitionInteractiveColors())
 				hostsCol := t.TextMuted
 				if hostsBtn.Hovered() {
-					hostsBtn.Background(t.SurfaceHover)
+					hostsBtn.Background(rowHover)
 					hostsCol = t.Text
 				}
 				hostsBtn.Children(func() {
-					ui.Text(c, "⬡").FontSize(14).TextColor(hostsCol)
+					ui.Icon(c, iconMonitorSmartphone).Size(16, 16).TextColor(hostsCol)
 				})
 				if hostsBtn.Clicked() {
 					_ = reg.Execute(actionRemoteHostsOpen, nil)
 				}
 
 				ui.Spacer(c)
-
-				ui.Text(c, settingsKeyHint).
-					FontSize(11).
-					SingleLine().
-					Shrink(0).
-					TextColor(t.TextMuted)
 			})
 	})
 }
@@ -590,59 +546,136 @@ func isSidebarWorkingThread(app *App, th *threadItem) bool {
 		th.Status == protocol.SessionWaitingApproval
 }
 
-func renderSidebarSectionHeader(
-	c *ui.Context,
-	spec ThemeSpec,
-	key string,
-	title string,
-	count int,
-	expanded bool,
-	onToggle func(),
-) {
-	t := c.Theme()
-	chevron := "›"
-	if expanded {
-		chevron = "▾"
+// sidebarMainSettledLimit caps how many settled (idle, no-attention) threads
+// the main list shows; older settled threads move into the "Settled" drawer.
+const sidebarMainSettledLimit = 12
+
+// classifySidebarThreads splits threads into the pinned Working drawer, the
+// main list, and the Settled drawer. The Settled drawer only holds older
+// settled threads that are NOT already in the main list, so no thread is
+// ever rendered twice outside a search.
+func classifySidebarThreads(app *App, threads []*threadItem) (working, main, settled []*threadItem) {
+	settledShown := 0
+	for _, th := range threads {
+		switch {
+		case isSidebarWorkingThread(app, th):
+			working = append(working, th)
+		case th.NeedsAttention():
+			main = append(main, th)
+		case settledShown < sidebarMainSettledLimit:
+			main = append(main, th)
+			settledShown++
+		default:
+			settled = append(settled, th)
+		}
 	}
-	hdr := ui.ButtonBase(c.Key(key)).
-		Label(title).
+	return working, main, settled
+}
+
+// renderSidebarNeedsYouCount renders the quiet amber dot + "N need you" count
+// that replaced the loud "Next Needs You" banner. Clicking it still runs
+// ActionJumpNextNeedsYou so the keyboard and pointer paths stay identical.
+func (app *App) renderSidebarNeedsYouCount(c *ui.Context, spec ThemeSpec, hoverBg ui.Color, count int) {
+	if count <= 0 {
+		return
+	}
+	t := c.Theme()
+	m := app.msgs()
+	reg := app.vim.Registry()
+	label := m.SidebarNeedsYouCount(count)
+	btn := ui.ButtonBase(c.Key("btn-sidebar-next-needs-you")).
+		Label(m.SidebarJumpNeedsYou()).
+		Tooltip(m.SidebarJumpNeedsYou()).
 		KeepFocus().
-		FillWidth().
-		Padding(Space1, Space2).
+		Shrink(0).
+		Padding(SpaceHair, SpaceTight).
 		Gap(Space1).
 		Radius(RadiusMD).
 		AlignItems(ui.Center).
 		Cursor(ui.CursorPointer).
 		Transition(transitionInteractiveColors())
 	txtCol := t.TextMuted
-	if hdr.Hovered() {
-		hdr.Background(t.SurfaceHover)
+	if btn.Hovered() {
+		btn.Background(hoverBg)
 		txtCol = t.Text
 	}
-	hdr.Children(func() {
-		ui.Text(c, title).
+	btn.Children(func() {
+		ui.Box(c).Size(6, 6).Radius(RadiusPill).Background(spec.Tokens.StatusApproval)
+		ui.Text(c.Key("sidebar-next-needs-you-text"), label).
 			FontSize(11).
-			Bold().
+			FontFeatures("tnum").
 			SingleLine().
-			TruncateMiddle().
-			MinWidth(0).
-			TextColor(txtCol)
-		ui.Spacer(c)
-		ui.Text(c.Key(key+"-count"), fmt.Sprintf("%d", count)).
-			FontSize(11).
-			SingleLine().
-			Shrink(0).
 			TextColor(txtCol).
 			ContentTransition(contentTransitionNumeric())
-		ui.Text(c, chevron).
-			FontSize(11).
-			SingleLine().
-			Shrink(0).
-			TextColor(txtCol)
 	})
-	if hdr.Clicked() {
-		onToggle()
+	if btn.Clicked() {
+		_ = reg.Execute(vim.ActionJumpNextNeedsYou, nil)
 	}
+}
+
+func renderSidebarSectionHeader(
+	c *ui.Context,
+	spec ThemeSpec,
+	hoverBg ui.Color,
+	key string,
+	title string,
+	count int,
+	expanded bool,
+	onToggle func(),
+	trailing func(),
+) {
+	t := c.Theme()
+	chevron := "›"
+	if expanded {
+		chevron = "⌄"
+	}
+	ui.Row(c.Key(key + "-row")).FillWidth().Gap(Space1).AlignItems(ui.Center).Children(func() {
+		hdr := ui.ButtonBase(c.Key(key)).
+			Label(title).
+			KeepFocus().
+			Grow(1).
+			MinWidth(0).
+			Padding(Space1, Space2).
+			Gap(Space1).
+			Radius(RadiusMD).
+			AlignItems(ui.Center).
+			Cursor(ui.CursorPointer).
+			Transition(transitionInteractiveColors())
+		txtCol := t.TextMuted
+		if hdr.Hovered() {
+			hdr.Background(hoverBg)
+			txtCol = t.Text
+		}
+		hdr.Children(func() {
+			ui.Text(c, chevron).
+				FontSize(11).
+				SingleLine().
+				Shrink(0).
+				Width(10).
+				TextColor(txtCol)
+			ui.Text(c, title).
+				FontSize(11).
+				FontWeight(600).
+				SingleLine().
+				TruncateMiddle().
+				MinWidth(0).
+				TextColor(txtCol)
+			ui.Text(c.Key(key+"-count"), fmt.Sprintf("%d", count)).
+				FontSize(11).
+				FontFeatures("tnum").
+				SingleLine().
+				Shrink(0).
+				TextColor(t.TextMuted).
+				ContentTransition(contentTransitionNumeric())
+			ui.Spacer(c)
+		})
+		if hdr.Clicked() {
+			onToggle()
+		}
+		if trailing != nil {
+			trailing()
+		}
+	})
 }
 
 func (app *App) renderT3ThreadRow(
@@ -655,10 +688,10 @@ func (app *App) renderT3ThreadRow(
 	t := c.Theme()
 	m := app.msgs()
 	isSelected := active != nil && active.ID == th.ID
-	sidebarFocused := app.vimEnabled && app.vim.Mode() == vim.ModeNormal && app.vim.Context() == vim.CtxSidebar
 	rowRadius := NestedRadius(RadiusCard, SpaceTight)
+	rowHover, rowSelected := sidebarRowStateBg(spec, app.insetCards)
 
-	row := ui.Column(c.Key("thread-" + th.ID)).
+	row := ui.Column(c.Key("thread-"+th.ID)).
 		Role(ui.RoleButton).
 		Label(th.Title).
 		Focusable().
@@ -670,23 +703,15 @@ func (app *App) renderT3ThreadRow(
 		Cursor(ui.CursorPointer).
 		Transition(transitionInteractiveColors())
 
+	// Selection and the Working drawer are expressed by the derived S1 ramp
+	// alone (signoff D5-B): no hard rectangular borders on any card state.
 	switch {
-	case isSelected && sidebarFocused:
-		row.Background(t.SurfaceHover).Border(1, t.Accent)
-	case isSelected && highlightedCard:
-		row.Background(t.SurfaceHover).Border(1, spec.Tokens.ActiveBorder.Alpha(0.55))
 	case isSelected:
-		row.Background(t.SurfaceHover).Border(1, spec.Tokens.HairlineBorder)
+		row.Background(rowSelected)
 	case row.Hovered():
-		if highlightedCard {
-			row.Background(t.SurfaceHover).Border(1, spec.Tokens.HairlineBorder)
-		} else {
-			row.Background(spec.Tokens.TrayBg).Border(1, spec.Transparent)
-		}
-	case highlightedCard:
-		row.Background(t.Surface).Border(1, spec.Tokens.HairlineBorder)
+		row.Background(rowHover)
 	default:
-		row.Background(spec.Transparent).Border(1, spec.Transparent)
+		row.Background(spec.Transparent)
 	}
 
 	if row.Clicked() {
@@ -757,17 +782,17 @@ func (app *App) renderT3ThreadRow(
 				TextColor(t.Text)
 		}
 
-		// Line 3: Branch/worktree path + optional colored +N -M diff stats + right-aligned harness mark
+		// Line 3: fixed 14px worktree icon slot + branch + optional +N -M + right-aligned harness mark.
+		// The slot keeps "main" and isolated branch names starting at the same x.
 		ui.Row(c).FillWidth().Gap(Space1).AlignItems(ui.Center).Children(func() {
 			branch := th.SourceBranch()
 			if branch == "" {
 				branch = "main"
 			}
-			branchDisplay := branch
-			if !th.IsMainWorktree {
-				branchDisplay = "⎇ " + branch
-			}
-			ui.Text(c, branchDisplay).
+			ui.Box(c).Size(14, 14).Shrink(0).Center().Children(func() {
+				ui.Icon(c, worktreeIcon(th.IsMainWorktree)).Size(12, 12).TextColor(t.TextMuted)
+			})
+			ui.Text(c, branch).
 				FontSize(11).
 				SingleLine().
 				TruncateMiddle().
@@ -778,6 +803,7 @@ func (app *App) renderT3ThreadRow(
 			if th.Additions > 0 {
 				ui.Text(c, fmt.Sprintf("+%d", th.Additions)).
 					FontSize(10).
+					FontFeatures("tnum").
 					SingleLine().
 					Shrink(0).
 					TextColor(spec.BadgeAddition)
@@ -785,6 +811,7 @@ func (app *App) renderT3ThreadRow(
 			if th.Deletions > 0 {
 				ui.Text(c, fmt.Sprintf("-%d", th.Deletions)).
 					FontSize(10).
+					FontFeatures("tnum").
 					SingleLine().
 					Shrink(0).
 					TextColor(spec.BadgeDeletion)
@@ -805,6 +832,19 @@ func (app *App) renderThreadLine1StatusOrAge(c *ui.Context, spec ThemeSpec, th *
 	t := c.Theme()
 	m := app.msgs()
 
+	// Status labels are glyph + colored text only (no tinted pill background).
+	statusText := func(text, tip string, col ui.Color) {
+		el := ui.Text(c, text).
+			FontSize(10).
+			FontWeight(500).
+			SingleLine().
+			Shrink(0).
+			TextColor(col)
+		if tip != "" {
+			el.Tooltip(tip)
+		}
+	}
+
 	switch {
 	case th.PendingApproval != nil || th.Status == protocol.SessionWaitingApproval:
 		tip := m.SidebarBadgeApproval()
@@ -817,16 +857,7 @@ func (app *App) renderThreadLine1StatusOrAge(c *ui.Context, spec ThemeSpec, th *
 				tip = m.SidebarSubtitleApproval(cmd)
 			}
 		}
-		ui.Text(c, "⚠ "+m.SidebarBadgeApproval()).
-			FontSize(10).
-			Bold().
-			SingleLine().
-			Shrink(0).
-			Tooltip(tip).
-			TextColor(spec.Tokens.StatusApproval).
-			Background(spec.Tokens.StatusApproval.Alpha(0.14)).
-			Padding(1, 5).
-			Radius(RadiusSM)
+		statusText("⚠ "+m.SidebarBadgeApproval(), tip, spec.Tokens.StatusApproval)
 	case th.Status == protocol.SessionError:
 		tip := m.SidebarBadgeError()
 		if th.LastError != nil {
@@ -835,38 +866,18 @@ func (app *App) renderThreadLine1StatusOrAge(c *ui.Context, spec ThemeSpec, th *
 				tip = m.SidebarSubtitleError(localized)
 			}
 		}
-		ui.Text(c, "✕ "+m.SidebarBadgeError()).
-			FontSize(10).
-			Bold().
-			SingleLine().
-			Shrink(0).
-			Tooltip(tip).
-			TextColor(spec.Tokens.StatusFailed).
-			Background(spec.Tokens.StatusFailed.Alpha(0.14)).
-			Padding(1, 5).
-			Radius(RadiusSM)
+		statusText("✕ "+m.SidebarBadgeError(), tip, spec.Tokens.StatusFailed)
 	case app.isThreadRunning(th):
-		ui.Text(c, "◌ "+m.SidebarBadgeWorking()).
-			FontSize(10).
-			Bold().
-			SingleLine().
-			Shrink(0).
-			TextColor(spec.Tokens.StatusWorking).
-			Background(spec.Tokens.StatusWorking.Alpha(0.14)).
-			Padding(1, 5).
-			Radius(RadiusSM)
+		statusText("◌ "+m.SidebarBadgeWorking(), "", spec.Tokens.StatusWorking)
 	case strings.TrimSpace(th.Age) != "":
 		ui.Text(c, th.Age).
 			FontSize(11).
+			FontFeatures("tnum").
 			SingleLine().
 			Shrink(0).
 			TextColor(t.TextMuted)
 	default:
-		ui.Text(c, "✓ "+m.SidebarBadgeDone()).
-			FontSize(10).
-			SingleLine().
-			Shrink(0).
-			TextColor(spec.Tokens.StatusDone)
+		statusText("✓ "+m.SidebarBadgeDone(), "", spec.Tokens.StatusDone)
 	}
 }
 
@@ -878,8 +889,9 @@ func (app *App) renderSettledCompactRow(
 ) {
 	t := c.Theme()
 	isSelected := active != nil && active.ID == th.ID
+	rowHover, rowSelected := sidebarRowStateBg(spec, app.insetCards)
 
-	row := ui.Row(c.Key("settled-item-" + th.ID)).
+	row := ui.Row(c.Key("settled-item-"+th.ID)).
 		Role(ui.RoleButton).
 		Label(th.Title).
 		Focusable().
@@ -892,9 +904,9 @@ func (app *App) renderSettledCompactRow(
 		Cursor(ui.CursorPointer).
 		Transition(transitionInteractiveColors())
 	if isSelected {
-		row.Background(t.SurfaceHover)
+		row.Background(rowSelected)
 	} else if row.Hovered() {
-		row.Background(spec.Tokens.TrayBg)
+		row.Background(rowHover)
 	}
 	if row.Clicked() {
 		app.returnToNormalFocus(vim.CtxSidebar)
@@ -931,6 +943,7 @@ func (app *App) renderSettledCompactRow(
 		if strings.TrimSpace(th.Age) != "" {
 			ui.Text(c, th.Age).
 				FontSize(10).
+				FontFeatures("tnum").
 				SingleLine().
 				Shrink(0).
 				TextColor(t.TextMuted)
@@ -943,6 +956,7 @@ func (app *App) renderProjectGroup(c *ui.Context, spec ThemeSpec, projIdx int, p
 	m := app.msgs()
 	active := app.activeThread()
 	hasQuery := strings.TrimSpace(app.sidebarQuery) != ""
+	rowHover, rowSelected := sidebarRowStateBg(spec, app.insetCards)
 
 	if hasQuery {
 		matched := false
@@ -966,7 +980,7 @@ func (app *App) renderProjectGroup(c *ui.Context, spec ThemeSpec, projIdx int, p
 	ui.Column(c.Key("proj-" + pg.ID)).FillWidth().Gap(Space1).Children(func() {
 		isSelectedProj := active == nil && projIdx == app.activeProjectIndex()
 		ui.Row(c).FillWidth().Padding(SpaceHair, Space1).AlignItems(ui.Center).Gap(Space1).Children(func() {
-			hdrRow := ui.Row(c.Key("proj-toggle-" + pg.ID)).
+			hdrRow := ui.Row(c.Key("proj-toggle-"+pg.ID)).
 				Role(ui.RoleButton).
 				Label(pg.Name).
 				Focusable().
@@ -980,9 +994,9 @@ func (app *App) renderProjectGroup(c *ui.Context, spec ThemeSpec, projIdx int, p
 				Cursor(ui.CursorPointer).
 				Transition(transitionInteractiveColors())
 			if isSelectedProj {
-				hdrRow.Background(t.SurfaceHover).Border(1, t.Accent)
+				hdrRow.Background(rowSelected)
 			} else if hdrRow.Hovered() {
-				hdrRow.Background(spec.Tokens.TrayBg)
+				hdrRow.Background(rowHover)
 			}
 			if hdrRow.Clicked() {
 				if app.collapsedProjects == nil {
@@ -1019,7 +1033,7 @@ func (app *App) renderProjectGroup(c *ui.Context, spec ThemeSpec, projIdx int, p
 					TextColor(hdrTextCol).
 					Grow(1)
 			})
-			newBtn := ui.ButtonBase(c.Key("new-thread-" + pg.ID)).
+			newBtn := ui.ButtonBase(c.Key("new-thread-"+pg.ID)).
 				Label(m.SidebarNewThread()).
 				Tooltip(m.SidebarNewThread()).
 				KeepFocus().
@@ -1030,7 +1044,7 @@ func (app *App) renderProjectGroup(c *ui.Context, spec ThemeSpec, projIdx int, p
 				Cursor(ui.CursorPointer)
 			newCol := t.TextMuted
 			if newBtn.Hovered() {
-				newBtn.Background(t.SurfaceHover)
+				newBtn.Background(rowHover)
 				newCol = t.Text
 			}
 			newBtn.Children(func() {
@@ -1112,33 +1126,23 @@ func projectBadgeCode(name string) string {
 	return string(out)
 }
 
+// projectBadgeTint picks a stable identity color for a project from the
+// dedicated low-chroma IdentityPalette, never from Status* tokens.
 func projectBadgeTint(spec ThemeSpec, projectKey string) (bg, fg ui.Color) {
-	palette := []ui.Color{
-		spec.Tokens.StatusPlan,
-		spec.Tokens.StatusFailed,
-		spec.Tokens.StatusApproval,
-		spec.Tokens.StatusDone,
-		spec.Tokens.StatusWorking,
-	}
+	palette := spec.Tokens.IdentityPalette
 	h := fnv.New32a()
 	_, _ = h.Write([]byte(strings.ToLower(strings.TrimSpace(projectKey))))
-	tint := palette[int(h.Sum32())%len(palette)]
+	tint := palette[int(h.Sum32()%uint32(len(palette)))]
+	if tint.A == 0 {
+		tint = spec.UI.TextMuted
+	}
 	return tint.Alpha(0.16), tint
 }
 
-func sidebarHarnessTint(spec ThemeSpec, kind protocol.HarnessKind) ui.Color {
-	switch kind {
-	case protocol.HarnessCodex:
-		return spec.Tokens.StatusDone
-	case protocol.HarnessOMP:
-		return spec.Tokens.StatusApproval
-	case protocol.HarnessOpenCode:
-		return spec.Tokens.StatusWorking
-	case protocol.HarnessAntigravity:
-		return spec.Tokens.StatusPlan
-	default:
-		return spec.UI.TextMuted
-	}
+// sidebarHarnessTint keeps the harness glyph a quiet provenance mark: the
+// glyph shape alone identifies the harness, color stays neutral.
+func sidebarHarnessTint(spec ThemeSpec, _ protocol.HarnessKind) ui.Color {
+	return spec.UI.TextMuted
 }
 
 func (app *App) countNeedsAttentionThreads() int {

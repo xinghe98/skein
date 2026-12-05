@@ -66,6 +66,7 @@ func main() {
 			MinHeight: 580,
 			Content:   ui.View(app.View),
 		})
+		applyDebugWindowIcon(win)
 		app.BindWindow(win)
 		mygo.App.OnLocaleChanged(func(string) {
 			win.SetTitle(locales.AppTitle())

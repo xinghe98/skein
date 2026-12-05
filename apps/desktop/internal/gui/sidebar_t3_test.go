@@ -2,6 +2,7 @@ package gui_test
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -91,17 +92,21 @@ func TestT3SidebarThreeLineCardsNoProjectsOverviewAndBilingual(t *testing.T) {
 			//    Line 3: main (plain) or ⎇ branch (worktree) + diff stats + harness mark (◈/◆/✦)
 			for _, want := range []string{
 				"SK", "skein", "8m", "MyGo D3D11 120Hz smoke check", "main", "+64", "◈",
-				"TR", "trainer", "1h", "Antigravity ACP stdio adapter", "⎇ feat/acp-driver", "+42", "-3", "✦",
-				"AP", "api-srv", tc.wantApproval, "SSH keepalive & Ed25519 pinning", "⎇ feat/wss", "+138", "-7", "◆",
-				tc.wantWorkingHdr, tc.wantSettledHdr,
+				"TR", "trainer", "1h", "Antigravity ACP stdio adapter", "feat/acp-driver", "+42", "-3", "✦",
+				"AP", "api-srv", tc.wantApproval, "SSH keepalive & Ed25519 pinning", "feat/wss", "+138", "-7", "◆",
+				tc.wantWorkingHdr,
 			} {
 				if !tt.HasText(want) {
 					t.Fatalf("[%s] T3 sidebar missing %q; texts=%v", tc.locale, want, texts)
 				}
 			}
-			// Main worktree must render plain "main" without isolated worktree glyph prefix.
-			if tt.HasText("⎇ main") {
-				t.Fatalf("[%s] main worktree thread should display plain 'main' without '⎇ '; texts=%v", tc.locale, texts)
+			// S2: Settled drawer is hidden when all settled threads fit in the main list (no duplication).
+			if tt.HasText(tc.wantSettledHdr) {
+				t.Fatalf("[%s] Settled drawer must be hidden when no overflow settled threads exist; texts=%v", tc.locale, texts)
+			}
+			// S0: Worktree icons use Lucide SVGs, never legacy "⎇" text prefix.
+			if tt.HasText("⎇") {
+				t.Fatalf("[%s] legacy '⎇' text glyph must not appear in sidebar; texts=%v", tc.locale, texts)
 			}
 
 			assertStrictNoTelemetryCopy(t, "sidebar-t3-"+tc.locale, texts)
@@ -145,6 +150,14 @@ func TestT3SidebarWorkingAndSettledCollapsibleSections(t *testing.T) {
 			CreatedAt: now.Add(-45 * time.Minute), UpdatedAt: now,
 		},
 	}
+	// S2: Settled drawer only holds older settled threads beyond the 12-item main list cap (zero duplication).
+	for i := 3; i <= 14; i++ {
+		srv.sessions = append(srv.sessions, protocol.Session{
+			ID: fmt.Sprintf("sess-settled-%02d", i), ProjectID: "proj-t3code", HostID: srv.hostID, WorktreeID: "wt-t3-main",
+			Title: fmt.Sprintf("Older Settled Thread %02d", i), Harness: protocol.HarnessCodex, Status: protocol.SessionIdle,
+			CreatedAt: now.Add(-time.Duration(50+i) * time.Minute), UpdatedAt: now,
+		})
+	}
 
 	pool := connectUpgradePool(t, srv)
 	app := gui.New(gui.Options{
@@ -185,7 +198,7 @@ func TestT3SidebarWorkingAndSettledCollapsibleSections(t *testing.T) {
 		t.Fatalf("expected Working drawer re-expanded after second click; texts=%v", tt.Texts())
 	}
 
-	// 2. Settled section starts collapsed (main list settled threads stay visible above!).
+	// 2. Settled section starts collapsed and contains ONLY overflow threads (not in main list!).
 	countButtonsNamed := func(name string) int {
 		n := 0
 		for _, a := range tt.AccessAll() {
@@ -196,21 +209,27 @@ func TestT3SidebarWorkingAndSettledCollapsibleSections(t *testing.T) {
 		return n
 	}
 	if n := countButtonsNamed("Built-in Screenshot Cropping"); n != 1 {
-		t.Fatalf("expected Settled collapsed by default (1 button in main list), got %d", n)
+		t.Fatalf("expected main settled thread rendered once, got %d", n)
+	}
+	if n := countButtonsNamed("Older Settled Thread 14"); n != 0 {
+		t.Fatalf("expected overflow settled thread hidden while Settled collapsed, got %d", n)
 	}
 
-	// Click Settled header -> expands compact settled quick-jump list while keeping main list intact!
+	// Click Settled header -> expands overflow settled threads with ZERO duplication of main list!
 	settledBtn := requireAccess(t, tt, ui.RoleButton, "Settled")
 	tt.ClickAt(settledBtn.Bounds.X+settledBtn.Bounds.W/2, settledBtn.Bounds.Y+settledBtn.Bounds.H/2)
-	if n := countButtonsNamed("Built-in Screenshot Cropping"); n != 2 {
-		t.Fatalf("expected Settled drawer expanded (main row + settled compact row = 2), got %d", n)
+	if n := countButtonsNamed("Built-in Screenshot Cropping"); n != 1 {
+		t.Fatalf("expected main thread NOT duplicated in Settled drawer (still 1), got %d", n)
+	}
+	if n := countButtonsNamed("Older Settled Thread 14"); n != 1 {
+		t.Fatalf("expected overflow settled thread shown once after expanding Settled drawer, got %d", n)
 	}
 
-	// Click Settled header again -> collapses cleanly back to 1.
+	// Click Settled header again -> collapses cleanly back to 0.
 	settledBtn = requireAccess(t, tt, ui.RoleButton, "Settled")
 	tt.ClickAt(settledBtn.Bounds.X+settledBtn.Bounds.W/2, settledBtn.Bounds.Y+settledBtn.Bounds.H/2)
-	if n := countButtonsNamed("Built-in Screenshot Cropping"); n != 1 {
-		t.Fatalf("expected Settled drawer collapsed again (1 button in main list), got %d", n)
+	if n := countButtonsNamed("Older Settled Thread 14"); n != 0 {
+		t.Fatalf("expected overflow settled thread hidden after collapsing Settled drawer, got %d", n)
 	}
 }
 
@@ -255,7 +274,6 @@ func TestT3SidebarBoundsZeroOverflowAt920x580And1380x860(t *testing.T) {
 					"Antigravity ACP stdio adapter",
 					"SSH keepalive & Ed25519 pinning",
 					"运行中",
-					"已就绪",
 					"设置",
 					"主机与配对",
 				}
@@ -270,7 +288,6 @@ func TestT3SidebarBoundsZeroOverflowAt920x580And1380x860(t *testing.T) {
 					"Antigravity ACP stdio adapter",
 					"SSH keepalive & Ed25519 pinning",
 					"Working",
-					"Settled",
 					"Settings",
 					"Hosts & Pairing",
 				}

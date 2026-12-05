@@ -17,22 +17,22 @@ import (
 // ThemeSpec bundles a named MyGo *ui.Theme alongside semantic surface tokens
 // used by T3 Code layout chrome (sidebar, floating composer, status bar).
 type ThemeSpec struct {
-	Name           string
-	Dark           bool
-	UI             *ui.Theme
-	Tokens         SurfaceTokens
-	SidebarBg      ui.Color
-	HeaderBg       ui.Color
-	ComposerBg     ui.Color
-	StatusNormal   ui.Color
-	StatusInsert   ui.Color
-	StatusTerm     ui.Color
-	StatusVisual   ui.Color
-	StatusCommand  ui.Color
-	StatusOverlay  ui.Color
-	StatusPillText ui.Color
-	FlashLabelBg   ui.Color
-	FlashLabelFg   ui.Color
+	Name              string
+	Dark              bool
+	UI                *ui.Theme
+	Tokens            SurfaceTokens
+	SidebarBg         ui.Color
+	HeaderBg          ui.Color
+	ComposerBg        ui.Color
+	StatusNormal      ui.Color
+	StatusInsert      ui.Color
+	StatusTerm        ui.Color
+	StatusVisual      ui.Color
+	StatusCommand     ui.Color
+	StatusOverlay     ui.Color
+	StatusPillText    ui.Color
+	FlashLabelBg      ui.Color
+	FlashLabelFg      ui.Color
 	BadgeSuccess      ui.Color
 	BadgeWarning      ui.Color
 	BadgeAddition     ui.Color
@@ -70,6 +70,8 @@ type tomlThemeDoc struct {
 	BadgeDeletion     string `toml:"badge_deletion"`
 	FocusNormal       string `toml:"focus_normal"`
 	SearchHighlightBg string `toml:"search_highlight_bg"`
+	SidebarHoverBg    string `toml:"sidebar_hover_bg"`
+	SidebarSelectedBg string `toml:"sidebar_selected_bg"`
 }
 
 // LoadCustomThemes loads every *.toml file in themesDir, validates TOML syntax
@@ -227,6 +229,10 @@ func parseThemeTOML(filePath, raw string) (ThemeSpec, []DiagnosticItem) {
 	applyColor("badge_addition", doc.BadgeAddition, &spec.BadgeAddition)
 	applyColor("badge_deletion", doc.BadgeDeletion, &spec.BadgeDeletion)
 	applyColor("search_highlight_bg", doc.SearchHighlightBg, &spec.SearchHighlightBg)
+	// Optional flat-sidebar row state overrides; inset cards always derive.
+	var sidebarHoverOverride, sidebarSelectedOverride ui.Color
+	applyColor("sidebar_hover_bg", doc.SidebarHoverBg, &sidebarHoverOverride)
+	applyColor("sidebar_selected_bg", doc.SidebarSelectedBg, &sidebarSelectedOverride)
 
 	if strings.TrimSpace(doc.FocusNormal) != "" {
 		applyColor("focus_normal", doc.FocusNormal, &spec.FocusNormal)
@@ -243,7 +249,10 @@ func parseThemeTOML(filePath, raw string) (ThemeSpec, []DiagnosticItem) {
 	// Reset SurfaceTokens so finalizeThemeSpec derives all semantic tokens
 	// (including popover, menu selection, slider track, and effort ramp)
 	// cleanly from the resolved dark/light base and custom TOML overrides.
-	spec.Tokens = SurfaceTokens{}
+	spec.Tokens = SurfaceTokens{
+		SidebarHoverBg:    sidebarHoverOverride,
+		SidebarSelectedBg: sidebarSelectedOverride,
+	}
 	return finalizeThemeSpec(spec), nil
 }
 
@@ -553,6 +562,35 @@ func finalizeThemeSpec(spec ThemeSpec) ThemeSpec {
 	if tok.GlyphStroke <= 0 {
 		tok.GlyphStroke = GlyphStrokeWeight(spec.Dark)
 	}
+
+	// Sidebar row state ramp: flat rows sit on SidebarBg, inset rows on CardBg.
+	flatSidebar := spec.SidebarBg
+	if flatSidebar.A == 0 {
+		flatSidebar = u.Background
+	}
+	flatHover, flatSelected := deriveSidebarRowState(flatSidebar, u.Text)
+	if tok.SidebarHoverBg.A == 0 {
+		tok.SidebarHoverBg = flatHover
+	}
+	if tok.SidebarSelectedBg.A == 0 {
+		tok.SidebarSelectedBg = flatSelected
+	}
+	if tok.InsetSidebarHoverBg.A == 0 || tok.InsetSidebarSelectedBg.A == 0 {
+		insetHover, insetSelected := deriveSidebarRowState(tok.CardBg, u.Text)
+		if tok.InsetSidebarHoverBg.A == 0 {
+			tok.InsetSidebarHoverBg = insetHover
+		}
+		if tok.InsetSidebarSelectedBg.A == 0 {
+			tok.InsetSidebarSelectedBg = insetSelected
+		}
+	}
+
+	if tok.IdentityPalette[0].A == 0 {
+		tok.IdentityPalette = deriveIdentityPalette(spec.Dark, []ui.Color{
+			flatSidebar.SRGB().Alpha(1.0),
+			tok.CardBg.SRGB().Alpha(1.0),
+		})
+	}
 	if spec.FocusNormal.A == 0 {
 		spec.FocusNormal = u.Accent
 	}
@@ -563,6 +601,55 @@ func finalizeThemeSpec(spec ThemeSpec) ThemeSpec {
 
 	spec.Tokens = tok
 	return spec
+}
+
+// deriveSidebarRowState pushes the actual sidebar surface toward Text in Oklab
+// until each step reaches its WCAG contrast target. Light themes therefore
+// darken and dark themes lighten, both steps in the same direction.
+func deriveSidebarRowState(surface, text ui.Color) (hover, selected ui.Color) {
+	base := surface.SRGB().Alpha(1.0)
+	hover = mixTowardContrast(base, text, sidebarHoverContrastTarget)
+	selected = mixTowardContrast(base, text, sidebarSelectedContrastTarget)
+	return hover, selected
+}
+
+func mixTowardContrast(base, toward ui.Color, target float64) ui.Color {
+	towardOpaque := toward.SRGB().Alpha(1.0)
+	const steps = 400
+	for i := 1; i <= steps; i++ {
+		cand := base.MixOklab(towardOpaque, float32(i)/steps).SRGB().Alpha(1.0)
+		if ContrastRatio(cand, base) >= target {
+			return cand
+		}
+	}
+	return towardOpaque
+}
+
+// sidebarRowStateBg returns the (hover, selected) row backgrounds for the
+// sidebar layout currently in use.
+func sidebarRowStateBg(spec ThemeSpec, insetCards bool) (hover, selected ui.Color) {
+	if insetCards {
+		return spec.Tokens.InsetSidebarHoverBg, spec.Tokens.InsetSidebarSelectedBg
+	}
+	return spec.Tokens.SidebarHoverBg, spec.Tokens.SidebarSelectedBg
+}
+
+// identityHues are six evenly spread categorical hues (rose, sand, sage,
+// teal, slate, mauve) rendered at low Oklch chroma so project badges read as
+// quiet identity marks instead of status signals.
+var identityHues = [identityPaletteSize]float32{20, 75, 145, 195, 255, 310}
+
+func deriveIdentityPalette(dark bool, surfaces []ui.Color) [identityPaletteSize]ui.Color {
+	var out [identityPaletteSize]ui.Color
+	lightness, chroma := float32(0.52), float32(0.055)
+	if dark {
+		lightness, chroma = 0.76, 0.05
+	}
+	for i, h := range identityHues {
+		col := ui.Oklch(lightness, chroma, h).SRGB().Alpha(1.0)
+		out[i] = ensureContrastOnSurfaces(col, surfaces, dark, wcagAAMinContrast, false)
+	}
+	return out
 }
 
 func deriveOpticalTextMutedForSurfaces(primary ui.Color, surfaces []ui.Color, dark bool) ui.Color {
@@ -698,18 +785,18 @@ func buildT3Dark() ThemeSpec {
 			EffortHigh:     ui.Hex("#f5b942"),
 			EffortMax:      ui.Hex("#f07c65"),
 		},
-		SidebarBg:      ui.Hex("#0b0d11"),
-		HeaderBg:       ui.Hex("#12151c"),
-		ComposerBg:     ui.Hex("#171a23"),
-		StatusNormal:   ui.Hex("#4f46e5"),
-		StatusInsert:   ui.Hex("#10b981"),
-		StatusTerm:     ui.Hex("#f59e0b"),
-		StatusVisual:   ui.Hex("#c084fc"),
-		StatusCommand:  ui.Hex("#22d3ee"),
-		StatusOverlay:  ui.Hex("#60a5fa"),
-		StatusPillText: ui.Hex("#ffffff"),
-		FlashLabelBg:   ui.Hex("#f59e0b"),
-		FlashLabelFg:   ui.Hex("#0b0d11"),
+		SidebarBg:         ui.Hex("#0b0d11"),
+		HeaderBg:          ui.Hex("#12151c"),
+		ComposerBg:        ui.Hex("#171a23"),
+		StatusNormal:      ui.Hex("#4f46e5"),
+		StatusInsert:      ui.Hex("#10b981"),
+		StatusTerm:        ui.Hex("#f59e0b"),
+		StatusVisual:      ui.Hex("#c084fc"),
+		StatusCommand:     ui.Hex("#22d3ee"),
+		StatusOverlay:     ui.Hex("#60a5fa"),
+		StatusPillText:    ui.Hex("#ffffff"),
+		FlashLabelBg:      ui.Hex("#f59e0b"),
+		FlashLabelFg:      ui.Hex("#0b0d11"),
 		BadgeSuccess:      ui.Hex("#4ade80"),
 		BadgeWarning:      ui.Hex("#fbbf24"),
 		BadgeAddition:     ui.Hex("#34d399"),

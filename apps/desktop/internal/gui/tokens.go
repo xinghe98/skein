@@ -74,7 +74,30 @@ type SurfaceTokens struct {
 	EffortHigh       ui.Color
 	EffortMax        ui.Color
 	GlyphStroke      float32
+
+	// Sidebar row state ramp (signoff 1A). Derived from the sidebar surface the
+	// rows actually sit on: SidebarBg for the flat layout, CardBg for inset
+	// cards. Both steps move toward Text in the same direction so hover and
+	// selected never invert; selected rows carry no hard border.
+	SidebarHoverBg         ui.Color
+	SidebarSelectedBg      ui.Color
+	InsetSidebarHoverBg    ui.Color
+	InsetSidebarSelectedBg ui.Color
+
+	// IdentityPalette is a six-hue low-chroma categorical palette for project
+	// identity badges. It is deliberately decoupled from Status* tokens so a
+	// project badge can never be mistaken for a running/approval/error state.
+	IdentityPalette [identityPaletteSize]ui.Color
 }
+
+const identityPaletteSize = 6
+
+// Sidebar row state contrast targets (WCAG ratio against the sidebar surface).
+// Acceptance windows: hover 1.08–1.15, selected 1.17–1.35, selected-hover ≥ 0.07.
+const (
+	sidebarHoverContrastTarget    = 1.105
+	sidebarSelectedContrastTarget = 1.235
+)
 
 // NestedRadius enforces Zeron's concentric corner invariant:
 // inner radius = max(0, outer - inset); pills stay pills.

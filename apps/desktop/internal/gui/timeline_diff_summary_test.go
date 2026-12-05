@@ -91,7 +91,19 @@ func TestTimelineDiffSummaryCompactColoredInlineAndBilingual(t *testing.T) {
 			}
 			th.Additions = 1499
 			th.Deletions = 7
-			files := make([]protocol.DiffFileStat, 21)
+			var chipMsg *timelineMessage
+			for _, msg := range th.Messages {
+				if msg.ShowFilesChip {
+					chipMsg = msg
+				}
+			}
+			if chipMsg == nil {
+				t.Fatal("expected smoke assistant message with ShowFilesChip")
+			}
+			// The summary reads the message's own diff snapshot (S5): a different
+			// live app.diffFiles (another worktree) must not leak into it.
+			chipMsg.FilesChanged, chipMsg.DiffAdd, chipMsg.DiffDel = 21, 1499, 7
+			files := make([]protocol.DiffFileStat, 3)
 			for i := range files {
 				files[i] = protocol.DiffFileStat{
 					Path:      fmt.Sprintf("internal/pkg/file_%02d.go", i+1),
@@ -201,15 +213,24 @@ func TestTimelineDiffSummaryZeroFilesGraceful(t *testing.T) {
 	th.Additions = 1499
 	th.Deletions = 0
 	app.diffFiles = nil
+	for _, msg := range th.Messages {
+		if msg.ShowFilesChip {
+			msg.FilesChanged, msg.DiffAdd, msg.DiffDel = 0, 1499, 0
+		}
+	}
 
 	tt := ui.NewTester(app.View, 1380, 860)
 
-	for _, want := range []string{"0 files changed", "+1,499", "-0", "›"} {
+	for _, want := range []string{"0 files changed", "+1,499", "›"} {
 		if !tt.HasText(want) {
 			t.Fatalf("zero-file summary missing %q; texts=%v", want, tt.Texts())
 		}
 	}
-	wantLabel := locales.In("en-US").TimelineFilesChangedChip(0, 1499, 0)
+	// A zero side is omitted entirely (no "-0").
+	if tt.HasText("-0") {
+		t.Fatalf("zero deletions must be omitted from the diff summary; texts=%v", tt.Texts())
+	}
+	wantLabel := "0 files changed +1,499 →"
 	if _, ok := tt.AccessByRole(ui.RoleButton, wantLabel); !ok {
 		t.Fatalf("missing accessible RoleButton %q when diffFiles is empty", wantLabel)
 	}

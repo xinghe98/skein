@@ -1289,6 +1289,14 @@ func (app *App) buildTimelineFromSnapshot(
 		}
 		if len(diff.Files) > 0 {
 			asst.ShowFilesChip = true
+			// Snapshot the diff stats onto the message so the inline summary never
+			// reads app.diffFiles, which follows whatever worktree is active now.
+			asst.FilesChanged = len(diff.Files)
+			asst.DiffAdd, asst.DiffDel = 0, 0
+			for _, f := range diff.Files {
+				asst.DiffAdd += max(0, f.Additions)
+				asst.DiffDel += max(0, f.Deletions)
+			}
 		}
 	}
 

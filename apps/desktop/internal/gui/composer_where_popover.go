@@ -11,15 +11,41 @@ import (
 )
 
 type whereBranchEntry struct {
+	Key         string
+	Name        string
+	Secondary   string
+	WorktreeID  string
+	IsCurrent   bool
+	IsDefault   bool
+	IsWorktree  bool
+	IsMainWT    bool
+	SharedCount int
+}
+
+// whereRowKind classifies a selectable row in the Worktree popover. Only
+// whereRowWorktree switches immediately; the two "new" kinds create a
+// worktree and therefore need a second keyboard Enter (signoff §3).
+type whereRowKind int
+
+const (
+	whereRowWorktree whereRowKind = iota
+	whereRowBranch
+	whereRowCreate
+)
+
+type whereRow struct {
 	Key          string
-	Name         string
-	Secondary    string
-	WorktreeID   string
-	IsCurrent    bool
-	IsDefault    bool
-	IsWorktree   bool
-	IsMainWT     bool
-	SharedCount  int
+	Kind         whereRowKind
+	Entry        whereBranchEntry
+	Label        string
+	CreateBranch string
+}
+
+func (r whereRow) createsWorktree() bool { return r.Kind != whereRowWorktree }
+
+func (app *App) resetWhereKeyboardState() {
+	app.whereArmedCreateKey = ""
+	app.whereHighlightKey = ""
 }
 
 func (app *App) openWherePopover() {
@@ -54,6 +80,8 @@ func (app *App) openWherePopover() {
 	app.whereBranchQuery = ""
 	app.whereProjectQuery = ""
 	app.whereSearchWasFocused = false
+	app.whereSearchFocusPending = true
+	app.resetWhereKeyboardState()
 	app.worktreeSwitcherErr = ""
 	app.vim.SetMode(vim.ModeOverlay)
 	app.vim.SetContext(vim.CtxOverlay)
@@ -73,6 +101,8 @@ func (app *App) closeWherePopover() {
 	app.whereBranchQuery = ""
 	app.whereProjectQuery = ""
 	app.whereSearchWasFocused = false
+	app.whereSearchFocusPending = false
+	app.resetWhereKeyboardState()
 	app.worktreeSwitcherErr = ""
 	app.returnFocusFromComposerPopover()
 }
@@ -94,23 +124,25 @@ func (app *App) refreshProjectBranchesAsync(hostID, projectID string) {
 	}()
 }
 
-func (app *App) buildWhereBranchEntries(th *threadItem) []whereBranchEntry {
+// buildWhereBranchEntries strictly separates existing worktrees (switchable
+// right away) from branches that are not checked out anywhere (which can only
+// seed a NEW worktree). Worktrees come back current-first, main checkout
+// second, then the rest in daemon order.
+func (app *App) buildWhereBranchEntries(th *threadItem) (worktrees, branches []whereBranchEntry) {
 	var pg *projectGroup
 	var projectID string
 	var wts []protocol.WorktreeInfo
 	var curWTKey string
-	var curBranch string
 
 	if th != nil {
 		projectID = th.ProjectID
 		pg = app.projectByID(th.ProjectID)
 		wts = app.projectWorktreesForThread(th)
 		curWTKey = canonicalWorktreeKey(th.ProjectID, th.WorktreeID, wts)
-		curBranch = th.SourceBranch()
 	} else {
 		pg = app.activeProject()
 		if pg == nil {
-			return nil
+			return nil, nil
 		}
 		projectID = pg.ID
 		wts = append(wts, pg.Worktrees...)
@@ -124,10 +156,6 @@ func (app *App) buildWhereBranchEntries(th *threadItem) []whereBranchEntry {
 				}
 			}
 		}
-		curBranch = strings.TrimSpace(app.draftWorktreeBranch)
-		if curBranch == "" {
-			curBranch = strings.TrimSpace(pg.DefaultBranch)
-		}
 	}
 
 	defaultBranch := ""
@@ -135,9 +163,9 @@ func (app *App) buildWhereBranchEntries(th *threadItem) []whereBranchEntry {
 		defaultBranch = strings.TrimSpace(pg.DefaultBranch)
 	}
 
-	entries := make([]whereBranchEntry, 0, len(wts)+4)
 	seenBranches := make(map[string]bool, len(wts)+4)
 	seenWTs := make(map[string]bool, len(wts))
+	var current, mainWT, rest []whereBranchEntry
 
 	for _, wt := range wts {
 		if seenWTs[wt.ID] {
@@ -157,20 +185,27 @@ func (app *App) buildWhereBranchEntries(th *threadItem) []whereBranchEntry {
 		if b := strings.TrimSpace(wt.Branch); b != "" {
 			seenBranches[b] = true
 		}
-		isCurrent := curWTKey != "" && canonicalWorktreeKey(projectID, wt.ID, wts) == curWTKey
-		isDef := wt.IsMain || (defaultBranch != "" && name == defaultBranch)
-		entries = append(entries, whereBranchEntry{
+		entry := whereBranchEntry{
 			Key:         "wt-" + wt.ID,
 			Name:        name,
 			Secondary:   secondary,
 			WorktreeID:  wt.ID,
-			IsCurrent:   isCurrent,
-			IsDefault:   isDef,
+			IsCurrent:   curWTKey != "" && canonicalWorktreeKey(projectID, wt.ID, wts) == curWTKey,
+			IsDefault:   wt.IsMain || (defaultBranch != "" && name == defaultBranch),
 			IsWorktree:  !wt.IsMain,
 			IsMainWT:    wt.IsMain,
 			SharedCount: app.worktreeSessionCount(projectID, wt.ID),
-		})
+		}
+		switch {
+		case entry.IsCurrent:
+			current = append(current, entry)
+		case entry.IsMainWT:
+			mainWT = append(mainWT, entry)
+		default:
+			rest = append(rest, entry)
+		}
 	}
+	worktrees = append(append(current, mainWT...), rest...)
 
 	if pg != nil {
 		for _, br := range pg.Branches {
@@ -178,28 +213,158 @@ func (app *App) buildWhereBranchEntries(th *threadItem) []whereBranchEntry {
 			if name == "" || seenBranches[name] {
 				continue
 			}
-			if br.WorktreeID != "" && seenWTs[br.WorktreeID] {
+			if br.WorktreeID != "" {
+				// Checked out in a worktree the list above already covers (or one
+				// the daemon has not reported yet): never offer it as "new".
 				continue
 			}
 			seenBranches[name] = true
-			isCurrent := (th != nil && br.Current && curBranch == name) || (th == nil && app.draftCreateWorktree && app.draftWorktreeBranch == name)
-			entries = append(entries, whereBranchEntry{
-				Key:        "br-" + name,
-				Name:       name,
-				WorktreeID: br.WorktreeID,
-				IsCurrent:  isCurrent,
-				IsDefault:  br.IsDefault || (defaultBranch != "" && name == defaultBranch),
-				IsWorktree: br.WorktreeID != "",
+			branches = append(branches, whereBranchEntry{
+				Key:       "br-" + name,
+				Name:      name,
+				IsDefault: br.IsDefault || (defaultBranch != "" && name == defaultBranch),
 			})
 		}
 	}
-
-	return entries
+	return worktrees, branches
 }
 
-func (app *App) formatWhereChipSegments(th *threadItem, compact, ultraCompact bool) (icon, display, full string) {
+func whereEntryMatches(e whereBranchEntry, qLower string) bool {
+	if qLower == "" {
+		return true
+	}
+	return strings.Contains(strings.ToLower(e.Name), qLower) || strings.Contains(strings.ToLower(e.Secondary), qLower)
+}
+
+// buildWhereRows turns entries plus the current query into the ordered list
+// of selectable rows. Empty query: worktrees only + "new isolated worktree".
+// With a query: matching worktrees, then matching not-checked-out branches
+// (group "Create from branch"), then "+ New “query”" unless an exact name
+// already exists among worktrees or branches.
+func (app *App) buildWhereRows(worktrees, branches []whereBranchEntry, query string) (rows []whereRow, branchGroupStart int) {
 	m := app.msgs()
-	var isMain bool
+	query = strings.TrimSpace(query)
+	qLower := strings.ToLower(query)
+	branchGroupStart = -1
+	exact := false
+	for _, e := range worktrees {
+		if !whereEntryMatches(e, qLower) {
+			continue
+		}
+		if query != "" && strings.EqualFold(e.Name, query) {
+			exact = true
+		}
+		rows = append(rows, whereRow{Key: e.Key, Kind: whereRowWorktree, Entry: e, Label: e.Name})
+	}
+	if query != "" {
+		for _, e := range branches {
+			if !whereEntryMatches(e, qLower) {
+				continue
+			}
+			if strings.EqualFold(e.Name, query) {
+				exact = true
+			}
+			if branchGroupStart < 0 {
+				branchGroupStart = len(rows)
+			}
+			rows = append(rows, whereRow{Key: e.Key, Kind: whereRowBranch, Entry: e, Label: e.Name, CreateBranch: e.Name})
+		}
+	}
+	switch {
+	case query == "":
+		rows = append(rows, whereRow{Key: "create-auto", Kind: whereRowCreate, Label: m.WhereCreateAutoWorktree()})
+	case !exact:
+		rows = append(rows, whereRow{Key: "create-named", Kind: whereRowCreate, Label: m.WhereCreateNamedWorktree(query), CreateBranch: query})
+	}
+	return rows, branchGroupStart
+}
+
+// whereDefaultHighlight picks the first worktree match, else the first
+// branch match, else the bottom "new" row.
+func whereDefaultHighlight(rows []whereRow) string {
+	for _, r := range rows {
+		if r.Kind == whereRowWorktree {
+			return r.Key
+		}
+	}
+	for _, r := range rows {
+		if r.Kind == whereRowBranch {
+			return r.Key
+		}
+	}
+	if len(rows) > 0 {
+		return rows[len(rows)-1].Key
+	}
+	return ""
+}
+
+func whereRowIndex(rows []whereRow, key string) int {
+	for i, r := range rows {
+		if r.Key == key {
+			return i
+		}
+	}
+	return -1
+}
+
+// activateWhereRow performs a row's action. fromKeyboard routes "new" rows
+// through the two-step armed confirmation; pointer clicks act at once.
+func (app *App) activateWhereRow(r whereRow, fromKeyboard bool) {
+	if r.createsWorktree() && fromKeyboard && app.whereArmedCreateKey != r.Key {
+		app.whereArmedCreateKey = r.Key
+		app.whereHighlightKey = r.Key
+		return
+	}
+	app.whereArmedCreateKey = ""
+	switch r.Kind {
+	case whereRowWorktree:
+		app.moveActiveThreadWorktree(r.Entry.WorktreeID, false, "")
+	default:
+		app.moveActiveThreadWorktree("", true, r.CreateBranch)
+	}
+}
+
+// handleWhereKey implements the Worktree popover keyboard state machine.
+// It returns true when the key was consumed.
+func (app *App) handleWhereKey(key ui.Key, rows []whereRow, busy bool) bool {
+	cur := whereRowIndex(rows, app.whereHighlightKey)
+	if cur < 0 {
+		cur = whereRowIndex(rows, whereDefaultHighlight(rows))
+	}
+	switch key {
+	case ui.KeyEscape:
+		if app.whereArmedCreateKey != "" {
+			app.whereArmedCreateKey = ""
+			return true
+		}
+		if !busy {
+			app.closeWherePopover()
+		}
+		return true
+	case ui.KeyDown, ui.KeyUp:
+		app.whereArmedCreateKey = ""
+		if len(rows) == 0 {
+			return true
+		}
+		if key == ui.KeyDown {
+			cur = min(len(rows)-1, cur+1)
+		} else {
+			cur = max(0, cur-1)
+		}
+		app.whereHighlightKey = rows[cur].Key
+		return true
+	case ui.KeyEnter:
+		if busy || cur < 0 || cur >= len(rows) {
+			return true
+		}
+		app.activateWhereRow(rows[cur], true)
+		return true
+	}
+	return false
+}
+
+func (app *App) formatWhereChipSegments(th *threadItem, compact, ultraCompact bool) (isMain bool, display, full string) {
+	m := app.msgs()
 	var branch, proj, host string
 
 	if th != nil {
@@ -242,10 +407,6 @@ func (app *App) formatWhereChipSegments(th *threadItem, compact, ultraCompact bo
 		host = strings.TrimSpace(pg.HostCapsule)
 	}
 
-	icon = "⊞"
-	if !isMain {
-		icon = "⎇"
-	}
 	if branch == "" {
 		branch = m.WhereBranchNoRef()
 	}
@@ -273,7 +434,7 @@ func (app *App) formatWhereChipSegments(th *threadItem, compact, ultraCompact bo
 	default:
 		display = full
 	}
-	return icon, display, full
+	return isMain, display, full
 }
 
 func (app *App) renderWhereChipAndPopover(c *ui.Context, spec ThemeSpec, th *threadItem, centerW float32, compact, ultraCompact bool) {
@@ -288,7 +449,7 @@ func (app *App) renderWhereChipAndPopover(c *ui.Context, spec ThemeSpec, th *thr
 	starting := app.sessionCreateInFlight
 	wtDisabled := running || syncing || app.worktreeMoveInFlight || starting
 
-	icon, display, full := app.formatWhereChipSegments(th, compact, ultraCompact)
+	isMainWT, display, full := app.formatWhereChipSegments(th, compact, ultraCompact)
 
 	wtTip := full + " — " + m.BranchToolbarSwitchWorktreeTooltip()
 	if syncing {
@@ -338,7 +499,6 @@ func (app *App) renderWhereChipAndPopover(c *ui.Context, spec ThemeSpec, th *thr
 		trigger.Background(t.SurfaceHover)
 	}
 
-	isMainWT := icon == "⊞"
 	iconCol := t.TextMuted
 	textCol := t.TextMuted
 	if !wtDisabled {
@@ -354,7 +514,7 @@ func (app *App) renderWhereChipAndPopover(c *ui.Context, spec ThemeSpec, th *thr
 	}
 
 	trigger.Children(func() {
-		ui.Text(c, icon).FontSize(12).SingleLine().Shrink(0).TextColor(iconCol)
+		ui.Icon(c, worktreeIcon(isMainWT)).Size(14, 14).Shrink(0).TextColor(iconCol)
 		ui.Text(c, display).
 			FontSize(12).
 			SingleLine().
@@ -383,7 +543,7 @@ func (app *App) renderWhereChipAndPopover(c *ui.Context, spec ThemeSpec, th *thr
 		}
 		warnBtn := ui.ButtonBase(c.Key("shared-worktree-warning")).
 			Role(ui.RoleButton).
-			Label("⚠ " + warnFull).
+			Label("⚠ "+warnFull).
 			Tooltip(warnTip).
 			KeepFocus().
 			Disabled(wtDisabled).
@@ -408,6 +568,7 @@ func (app *App) renderWhereChipAndPopover(c *ui.Context, spec ThemeSpec, th *thr
 		return
 	}
 
+	disarmedByEsc := false
 	pop := ui.PopoverBase(c, trigger, &app.wherePopoverOpen, func(panel ui.Element) {
 		panel.Key("composer-where-popover").
 			Label(m.WorktreeSwitcherTitle()).
@@ -419,6 +580,11 @@ func (app *App) renderWhereChipAndPopover(c *ui.Context, spec ThemeSpec, th *thr
 			Radius(RadiusXL).
 			Shadow(0, 10, 28, 0, spec.Tokens.ModalShadow)
 
+		if app.whereArmedCreateKey != "" && panel.OverlayShortcut(0, ui.KeyEscape) {
+			app.whereArmedCreateKey = ""
+			disarmedByEsc = true
+		}
+
 		app.renderWhereRootMenu(c, spec, th)
 	})
 
@@ -426,13 +592,15 @@ func (app *App) renderWhereChipAndPopover(c *ui.Context, spec ThemeSpec, th *thr
 		pop.Transition(transitionPopover())
 	}
 	if pop.Dismissed() {
-		if app.worktreeMoveInFlight {
+		if app.worktreeMoveInFlight || disarmedByEsc {
 			app.wherePopoverOpen = true
 		} else {
 			app.whereSubmenu = ""
 			app.whereBranchQuery = ""
 			app.whereProjectQuery = ""
 			app.whereSearchWasFocused = false
+			app.whereSearchFocusPending = false
+			app.resetWhereKeyboardState()
 			app.worktreeSwitcherErr = ""
 			app.returnFocusFromComposerPopover()
 		}
@@ -453,81 +621,7 @@ func clampedPopoverWidth(c *ui.Context, ideal float32) float32 {
 	return popW
 }
 
-func (app *App) resolveCurrentWorktreeSummary(th *threadItem, entries []whereBranchEntry) (icon, name, secondary string) {
-	m := app.msgs()
-	for _, e := range entries {
-		if !e.IsCurrent {
-			continue
-		}
-		icon = "⎇"
-		if e.IsMainWT {
-			icon = "⊞"
-		}
-		name = e.Name
-		secondary = e.Secondary
-		if secondary == "" {
-			if e.IsMainWT {
-				secondary = m.WorktreeBadgeMain()
-			} else if e.IsWorktree {
-				secondary = m.WhereBranchWorktree()
-			}
-		}
-		return icon, name, secondary
-	}
-
-	if th != nil {
-		icon = "⎇"
-		if th.IsMainWorktree {
-			icon = "⊞"
-		}
-		name = strings.TrimSpace(th.SourceBranch())
-		if name == "" {
-			name = strings.TrimSpace(th.WorktreeName)
-		}
-		if name == "" {
-			name = m.WhereBranchNoRef()
-		}
-		if wtName := strings.TrimSpace(th.WorktreeName); wtName != "" && wtName != name {
-			secondary = wtName
-		} else if th.IsMainWorktree {
-			secondary = m.WorktreeBadgeMain()
-		} else {
-			secondary = m.WhereBranchWorktree()
-		}
-		return icon, name, secondary
-	}
-
-	if pg := app.activeProject(); pg != nil {
-		if app.draftCreateWorktree {
-			icon = "⎇"
-			name = strings.TrimSpace(app.draftWorktreeBranch)
-			if name == "" {
-				name = m.WhereCreateAutoWorktree()
-			}
-			secondary = m.WhereBranchWorktree()
-			return icon, name, secondary
-		}
-		icon = "⊞"
-		if normalizeEnvMode(app.envMode) == "worktree" {
-			icon = "⎇"
-		}
-		name = strings.TrimSpace(pg.DefaultBranch)
-		if name == "" {
-			name = strings.TrimSpace(pg.Name)
-		}
-		if name == "" {
-			name = m.WhereBranchNoRef()
-		}
-		if icon == "⊞" {
-			secondary = m.WorktreeBadgeMain()
-		} else {
-			secondary = m.WhereBranchWorktree()
-		}
-		return icon, name, secondary
-	}
-
-	return "", "", ""
-}
+const whereListMaxH float32 = 232
 
 func (app *App) renderWhereRootMenu(c *ui.Context, spec ThemeSpec, th *threadItem) {
 	t := c.Theme()
@@ -537,41 +631,127 @@ func (app *App) renderWhereRootMenu(c *ui.Context, spec ThemeSpec, th *threadIte
 	padV, padH := EvenInset(Space2)
 	itemRadius := NestedRadius(RadiusXL, Space2)
 
-	entries := app.buildWhereBranchEntries(th)
-	curIcon, curName, curSecondary := app.resolveCurrentWorktreeSummary(th, entries)
-
+	worktrees, branches := app.buildWhereBranchEntries(th)
 	query := strings.TrimSpace(app.whereBranchQuery)
-	qLower := strings.ToLower(query)
-	filtered := make([]whereBranchEntry, 0, len(entries))
-	exactMatch := false
-	for _, e := range entries {
-		if qLower != "" {
-			if !strings.Contains(strings.ToLower(e.Name), qLower) && !strings.Contains(strings.ToLower(e.Secondary), qLower) {
-				continue
-			}
-		}
-		if query != "" && strings.EqualFold(e.Name, query) {
-			exactMatch = true
-		}
-		filtered = append(filtered, e)
+	rows, branchGroupStart := app.buildWhereRows(worktrees, branches, query)
+
+	// The bottom create row lives outside the scroll area; everything above
+	// it scrolls. Overflow is a pure function of the fixed 32px row count.
+	listRows := rows
+	var createRow *whereRow
+	if n := len(rows); n > 0 && rows[n-1].Kind == whereRowCreate {
+		listRows = rows[:n-1]
+		createRow = &rows[n-1]
+	}
+	listCount := len(listRows)
+	if branchGroupStart >= 0 {
+		listCount++ // group header row has the same fixed height
+	}
+	overflow := fixedListOverflows(listCount, popoverListRowH, popoverListGap, whereListMaxH)
+	listRightPad := popoverListRightInset(overflow)
+
+	if whereRowIndex(rows, app.whereHighlightKey) < 0 {
+		app.whereHighlightKey = whereDefaultHighlight(rows)
+	}
+	if app.whereArmedCreateKey != "" && whereRowIndex(rows, app.whereArmedCreateKey) < 0 {
+		app.whereArmedCreateKey = ""
 	}
 
-	// Reserve right gutter for the slim overlay scrollbar only when the list
-	// can overflow MaxHeight(200), keeping short lists flush & centered.
-	estListH := SpaceHair * 2
-	for i, item := range filtered {
-		if i > 0 {
-			estListH += SpaceHair
-		}
-		if item.Secondary != "" {
-			estListH += 44
+	renderRow := func(r whereRow) {
+		highlighted := r.Key == app.whereHighlightKey
+		armed := r.Key == app.whereArmedCreateKey
+		row := ui.Row(c.Key("where-item-"+r.Key)).
+			Label(r.Label).
+			Disabled(busy).
+			Focusable().
+			FillWidth().
+			Height(popoverListRowH).
+			Padding(0, Space2).
+			Gap(Space2).
+			Radius(itemRadius).
+			AlignItems(ui.Center).
+			Transition(transitionInteractiveColors())
+		if r.Kind == whereRowCreate {
+			row.Role(ui.RoleButton)
 		} else {
-			estListH += 32
+			row.Role(ui.RoleOption).Checked(r.Entry.IsCurrent)
 		}
-	}
-	listRightPad := float32(0)
-	if estListH > 196 {
-		listRightPad = SpaceSnug
+		if !busy {
+			row.Cursor(ui.CursorPointer)
+		}
+		switch {
+		case armed:
+			row.Background(spec.Tokens.MenuSelectedBg).Border(1, t.Accent)
+		case highlighted || (row.Hovered() && !busy):
+			row.Background(spec.Tokens.MenuSelectedBg).Border(1, spec.Transparent)
+		default:
+			row.Border(1, spec.Transparent)
+		}
+		if row.Hovered() && !busy && !armed {
+			app.whereHighlightKey = r.Key
+		}
+		if row.Clicked() && !busy {
+			app.activateWhereRow(r, false)
+		}
+		row.Children(func() {
+			slotCol := t.TextMuted
+			if r.Entry.IsCurrent {
+				slotCol = t.Accent
+			}
+			// Fixed 16px leading slot: ✓ for the current worktree, otherwise the
+			// row's single-meaning icon (folder-git-2 / git-fork / git-branch / +).
+			ui.Box(c).Size(16, 16).Shrink(0).Center().Children(func() {
+				switch {
+				case r.Kind == whereRowCreate:
+					ui.Text(c, "+").FontSize(14).SingleLine().TextColor(t.Accent)
+				case r.Entry.IsCurrent:
+					ui.Text(c, "✓").FontSize(12).Bold().SingleLine().TextColor(t.Accent)
+				case r.Kind == whereRowBranch:
+					ui.Icon(c, iconGitBranch).Size(14, 14).TextColor(slotCol)
+				default:
+					ui.Icon(c, worktreeIcon(r.Entry.IsMainWT)).Size(14, 14).TextColor(slotCol)
+				}
+			})
+			ui.Text(c, r.Label).
+				FontSize(12).
+				SingleLine().
+				TruncateMiddle().
+				MinWidth(0).
+				Grow(1).
+				TextColor(t.Text)
+			switch {
+			case armed:
+				ui.Text(c.Key("where-armed-hint-"+r.Key), m.WhereCreateArmedHint()).
+					FontSize(11).
+					SingleLine().
+					Shrink(0).
+					TextColor(t.Accent)
+			case r.Kind == whereRowBranch:
+				ui.Text(c, m.WhereBranchNewTag()).FontSize(11).SingleLine().Shrink(0).TextColor(t.TextMuted)
+			case r.Kind == whereRowWorktree:
+				if r.Entry.SharedCount > 1 {
+					ui.Text(c, m.WorktreeSharedCount(r.Entry.SharedCount)).
+						FontSize(11).
+						FontFeatures("tnum").
+						SingleLine().
+						Shrink(0).
+						TextColor(t.TextMuted)
+				}
+				trailing := r.Entry.Secondary
+				if trailing == "" && r.Entry.IsDefault {
+					trailing = m.WhereBranchDefault()
+				}
+				if trailing != "" {
+					ui.Text(c, trailing).
+						FontSize(11).
+						SingleLine().
+						TruncateMiddle().
+						MinWidth(0).
+						MaxWidth(110).
+						TextColor(t.TextMuted)
+				}
+			}
+		})
 	}
 
 	ui.Column(c.Key("composer-where-root")).
@@ -579,98 +759,53 @@ func (app *App) renderWhereRootMenu(c *ui.Context, spec ThemeSpec, th *threadIte
 		Padding(padV, padH).
 		Gap(SpaceTight).
 		Children(func() {
-			// 1. Header + Current worktree summary card
-			ui.Column(c.Key("where-header-section")).
+			ui.Row(c.Key("where-title-row")).
 				FillWidth().
-				Gap(Space1).
+				Padding(SpaceHair, Space1, 0, Space1).
+				AlignItems(ui.Center).
 				Children(func() {
-					ui.Row(c.Key("where-title-row")).
-						FillWidth().
-						Padding(SpaceHair, Space1, 0, Space1).
-						AlignItems(ui.Center).
-						Children(func() {
-							ui.Text(c, m.WorktreeSwitcherTitle()).
-								FontSize(11).
-								Bold().
-								SingleLine().
-								TextColor(t.TextMuted)
-						})
-
-					if curName != "" {
-						ui.Row(c.Key("where-current-worktree")).
-							Role(ui.RoleGroup).
-							Label(m.WhereBranchCurrent() + ": " + curName).
-							FillWidth().
-							Padding(SpaceTight, Space2).
-							Gap(SpaceTight).
-							Radius(itemRadius).
-							Background(spec.Tokens.MenuSelectedBg).
-							Border(1, spec.Tokens.HairlineBorder).
-							AlignItems(ui.Center).
-							Children(func() {
-								ui.Text(c, curIcon).FontSize(12).Shrink(0).TextColor(t.Accent)
-								ui.Column(c).Grow(1).MinWidth(0).Gap(0).Children(func() {
-									ui.Text(c, curName).
-										FontSize(12).
-										Bold().
-										SingleLine().
-										TruncateMiddle().
-										MinWidth(0).
-										TextColor(t.Text)
-									if curSecondary != "" && curSecondary != curName {
-										ui.Text(c, curSecondary).
-											FontSize(10).
-											SingleLine().
-											TruncateMiddle().
-											MinWidth(0).
-											TextColor(t.TextMuted)
-									}
-								})
-								ui.Text(c, m.WhereBranchCurrent()).
-									FontSize(10).
-									Bold().
-									SingleLine().
-									Shrink(0).
-									TextColor(t.Text).
-									Background(t.Surface).
-									Padding(1, SpaceTight).
-									Radius(RadiusSM)
-							})
-					}
+					ui.Text(c, m.WorktreeSwitcherTitle()).
+						FontSize(11).
+						FontWeight(600).
+						SingleLine().
+						TextColor(t.TextMuted)
 				})
 
-			// 2. Branch & Worktree search field
+			// Search field: 12px, 28px tall, left inset Space2 so the caret lines
+			// up with the 16px icon slot of the rows below.
 			searchInp := ui.TextInput(c.Key("where-branch-search"), &app.whereBranchQuery).
 				Bind(&app.whereBranchSearchHandle).
 				Placeholder(m.WhereBranchSearch()).
 				Label(m.WhereBranchSearch()).
 				FillWidth().
+				FontSize(12).
+				Height(28).
+				Padding(0, Space2).
 				ReadOnly(busy).
 				OnTextKey(func(k ui.TextKey) bool {
-					if k.Key == ui.KeyEscape && k.Mods == 0 {
-						if !busy {
-							app.closeWherePopover()
-						}
-						return true
+					if k.Mods != 0 {
+						return false
 					}
-					if k.Key == ui.KeyEnter && k.Mods == 0 {
-						if !busy {
+					switch k.Key {
+					case ui.KeyEnter, ui.KeyEscape, ui.KeyUp, ui.KeyDown:
+						if k.Key == ui.KeyEnter && strings.TrimSpace(k.Text()) != query {
+							// Enter before the frame caught up with typing: rebuild rows
+							// against the live text so the action matches what is shown.
 							app.whereBranchQuery = k.Text()
-							trimmed := strings.TrimSpace(app.whereBranchQuery)
-							if trimmed != "" {
-								for _, item := range filtered {
-									if strings.EqualFold(item.Name, trimmed) && item.WorktreeID != "" {
-										app.moveActiveThreadWorktree(item.WorktreeID, false, "")
-										return true
-									}
-								}
-								app.moveActiveThreadWorktree("", true, trimmed)
+							liveRows, _ := app.buildWhereRows(worktrees, branches, app.whereBranchQuery)
+							if whereRowIndex(liveRows, app.whereHighlightKey) < 0 {
+								app.whereHighlightKey = whereDefaultHighlight(liveRows)
 							}
+							return app.handleWhereKey(k.Key, liveRows, busy)
 						}
-						return true
+						return app.handleWhereKey(k.Key, rows, busy)
 					}
 					return false
 				})
+			if app.whereSearchFocusPending {
+				app.whereSearchFocusPending = false
+				app.whereBranchSearchHandle.Focus(c)
+			}
 			focused := app.whereBranchSearchHandle.Focused(c)
 			if searchInp.PressedInside() || (focused && !app.whereSearchWasFocused) {
 				app.vim.SetMode(vim.ModeInsert)
@@ -679,129 +814,48 @@ func (app *App) renderWhereRootMenu(c *ui.Context, spec ThemeSpec, th *threadIte
 			app.whereSearchWasFocused = focused
 			if searchInp.Changed() {
 				app.worktreeSwitcherErr = ""
+				// Any typing disarms a pending create and re-targets the highlight.
+				app.whereArmedCreateKey = ""
+				app.whereHighlightKey = ""
 			}
 
-			// 3. Scrollable Worktree & Branch switching list
 			ui.Scroll(c.Key("where-branch-scroll")).
 				FillWidth().
-				MaxHeight(200).
-				ScrollbarStyle(ui.ScrollbarStyle{
-					TrackWidth: 8,
-					ThumbWidth: 4,
-					MinLength:  24,
-					Thumb:      t.TextMuted.Alpha(0.32),
-					Hover:      t.TextMuted.Alpha(0.55),
-					Active:     t.TextMuted.Alpha(0.75),
-				}).
+				MaxHeight(whereListMaxH).
+				ScrollbarStyle(popoverScrollbarStyle(t)).
 				Children(func() {
 					ui.Column(c).
 						FillWidth().
-						Padding(SpaceHair, listRightPad, SpaceHair, 0).
-						Gap(SpaceHair).
+						Padding(0, listRightPad, 0, 0).
+						Gap(popoverListGap).
 						Children(func() {
-							if len(filtered) == 0 {
+							if len(listRows) == 0 && createRow == nil {
 								ui.Column(c).FillWidth().Padding(Space3, Space2).Gap(SpaceHair).AlignItems(ui.Center).Children(func() {
-									if query != "" {
-										ui.Text(c, m.WhereBranchNoMatches()).FontSize(11).Bold().TextColor(t.TextMuted)
-										ui.Text(c, m.WhereBranchNoMatchesHint(query)).FontSize(11).TextColor(t.TextMuted)
-									} else {
-										ui.Text(c, m.WhereBranchNone()).FontSize(11).Bold().TextColor(t.TextMuted)
-										ui.Text(c, m.WhereBranchNoneHint()).FontSize(11).TextColor(t.TextMuted)
-									}
+									ui.Text(c, m.WhereBranchNone()).FontSize(11).Bold().TextColor(t.TextMuted)
+									ui.Text(c, m.WhereBranchNoneHint()).FontSize(11).TextColor(t.TextMuted)
 								})
 								return
 							}
-
-							for _, item := range filtered {
-								item := item
-								row := ui.Row(c.Key("where-item-"+item.Key)).
-									Role(ui.RoleOption).
-									Label(item.Name).
-									Checked(item.IsCurrent).
-									Disabled(busy).
-									Focusable().
-									FillWidth().
-									Padding(SpaceTight, Space2).
-									Gap(SpaceTight).
-									Radius(itemRadius).
-									AlignItems(ui.Center).
-									Transition(transitionInteractiveColors())
-								if !busy {
-									row.Cursor(ui.CursorPointer)
-								}
-								if item.IsCurrent {
-									row.Background(spec.Tokens.MenuSelectedBg)
-								} else if row.Hovered() && !busy {
-									row.Background(t.SurfaceHover)
-								}
-								if row.Clicked() && !busy {
-									if item.WorktreeID != "" {
-										app.moveActiveThreadWorktree(item.WorktreeID, false, "")
-									} else {
-										app.moveActiveThreadWorktree("", true, item.Name)
-									}
-								}
-								row.Children(func() {
-									glyph := "⎇"
-									gCol := t.TextMuted
-									if item.IsMainWT {
-										glyph = "⊞"
-									}
-									if item.IsCurrent {
-										gCol = t.Accent
-									}
-									ui.Text(c, glyph).FontSize(11).Shrink(0).TextColor(gCol)
-									ui.Column(c).Grow(1).MinWidth(0).Gap(0).Children(func() {
-										ui.Text(c, item.Name).
-											FontSize(12).
-											SingleLine().
-											TruncateMiddle().
-											MinWidth(0).
-											TextColor(t.Text)
-										if item.Secondary != "" {
-											ui.Text(c, item.Secondary).
-												FontSize(10).
+							for i, r := range listRows {
+								if i == branchGroupStart {
+									ui.Row(c.Key("where-group-from-branch")).
+										FillWidth().
+										Height(popoverListRowH).
+										Padding(0, Space2).
+										AlignItems(ui.End).
+										Children(func() {
+											ui.Text(c, m.WhereGroupFromBranch()).
+												FontSize(11).
 												SingleLine().
-												TruncateMiddle().
-												MinWidth(0).
+												Padding(0, 0, SpaceTight, 0).
 												TextColor(t.TextMuted)
-										}
-									})
-									if item.IsWorktree {
-										ui.Text(c, m.WhereBranchWorktree()).
-											FontSize(10).
-											SingleLine().
-											Shrink(0).
-											TextColor(t.TextMuted).
-											Background(t.Surface).
-											Padding(1, 5).
-											Radius(RadiusSM)
-									} else if item.IsDefault {
-										ui.Text(c, m.WhereBranchDefault()).
-											FontSize(10).
-											SingleLine().
-											Shrink(0).
-											TextColor(t.TextMuted).
-											Background(t.Surface).
-											Padding(1, 5).
-											Radius(RadiusSM)
-									}
-									if item.SharedCount > 1 {
-										ui.Text(c, m.WorktreeSharedCount(item.SharedCount)).
-											FontSize(10).
-											SingleLine().
-											Shrink(0).
-											TextColor(t.TextMuted)
-									}
-									if item.IsCurrent {
-										ui.Text(c, "✓").FontSize(12).Bold().Shrink(0).TextColor(t.Accent)
-									}
-								})
+										})
+								}
+								renderRow(r)
 							}
 						})
 				})
 
-			// 4. Inline moving status / error card
 			if busy {
 				ui.Row(c.Key("where-moving-status")).
 					Role(ui.RoleStatus).
@@ -835,43 +889,10 @@ func (app *App) renderWhereRootMenu(c *ui.Context, spec ThemeSpec, th *threadIte
 					})
 			}
 
-			// 5. Divider + Create isolated worktree action
-			if !exactMatch || query == "" {
+			if createRow != nil {
 				ui.Box(c).FillWidth().Height(1).Background(spec.Tokens.HairlineBorder)
-				createLabel := m.WhereCreateAutoWorktree()
-				createBranch := ""
-				if query != "" {
-					createLabel = m.WhereCreateNamedWorktree(query)
-					createBranch = query
-				}
-				createRow := ui.Row(c.Key("btn-where-create-worktree")).
-					Role(ui.RoleButton).
-					Label(createLabel).
-					Disabled(busy).
-					Focusable().
-					FillWidth().
-					Padding(SpaceTight, Space2).
-					Gap(SpaceTight).
-					Radius(itemRadius).
-					AlignItems(ui.Center).
-					Transition(transitionInteractiveColors())
-				if !busy {
-					createRow.Cursor(ui.CursorPointer)
-					if createRow.Hovered() {
-						createRow.Background(t.SurfaceHover)
-					}
-				}
-				if createRow.Clicked() && !busy {
-					app.moveActiveThreadWorktree("", true, createBranch)
-				}
-				createRow.Children(func() {
-					ui.Text(c, "+").FontSize(13).Bold().Shrink(0).TextColor(t.Accent)
-					ui.Text(c, createLabel).
-						FontSize(12).
-						SingleLine().
-						TruncateMiddle().
-						MinWidth(0).
-						TextColor(t.Text)
+				ui.Column(c).FillWidth().Padding(0, listRightPad, 0, 0).Children(func() {
+					renderRow(*createRow)
 				})
 			}
 		})

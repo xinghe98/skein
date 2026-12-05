@@ -1062,6 +1062,8 @@ func TestDraftWorktreePreservedOnEarlyReturnAndRestoredOnCreateSessionError(t *t
 	if err := tt.Click("wt-rollback-repo › feat/auth"); err != nil {
 		t.Fatalf("re-open Where popover: %v", err)
 	}
+	// S4: un-checked-out branches appear only when searching, under "Create from branch".
+	tt.Type("rollback")
 	if err := tt.Click("feat/rollback-branch"); err != nil {
 		t.Fatalf("select untracked branch feat/rollback-branch: %v", err)
 	}

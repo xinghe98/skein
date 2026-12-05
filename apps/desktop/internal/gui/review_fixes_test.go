@@ -543,7 +543,7 @@ func TestMinWindow920x580ZeroHorizontalClippingAcrossShell(t *testing.T) {
 	toggleRightBtn := requireAccess(t, tt, ui.RoleButton, "Toggle review panel")
 	toggleTermBtn := requireAccess(t, tt, ui.RoleButton, "Toggle terminal drawer")
 	openEditorBtn := requireAccess(t, tt, ui.RoleButton, "Open in nvim")
-	commitSummaryBtn := requireAccess(t, tt, ui.RoleButton, "+42 -9 Commit")
+	commitSummaryBtn := requireAccess(t, tt, ui.RoleButton, "Commit")
 	assertRectInside(t, "btn-toggle-right inside center", toggleRightBtn.Bounds, centerRect)
 	assertRectInside(t, "btn-toggle-terminal inside center", toggleTermBtn.Bounds, centerRect)
 	assertRectInside(t, "btn-open-editor inside center", openEditorBtn.Bounds, centerRect)
@@ -567,9 +567,9 @@ func TestMinWindow920x580ZeroHorizontalClippingAcrossShell(t *testing.T) {
 		W: min(centerRect.X+centerRect.W, composerInput.Bounds.X+composerInput.Bounds.W+16) - max(centerRect.X, composerInput.Bounds.X-16),
 		H: centerRect.H,
 	}
-	stopBtn := requireAccess(t, tt, ui.RoleButton, "■ Stop")
+	stopBtn := requireAccess(t, tt, ui.RoleButton, "Stop")
 	queueBtn := requireAccess(t, tt, ui.RoleButton, "Queue")
-	steerBtn := requireAccess(t, tt, ui.RoleButton, "Steer Ctrl+↵")
+	steerBtn := requireAccess(t, tt, ui.RoleButton, "Steer")
 	assertRectInside(t, "btn-stop-turn inside center", stopBtn.Bounds, centerRect)
 	assertRectInside(t, "btn-queue-turn inside center", queueBtn.Bounds, centerRect)
 	assertRectInside(t, "btn-send-turn inside center", steerBtn.Bounds, centerRect)
@@ -577,31 +577,28 @@ func TestMinWindow920x580ZeroHorizontalClippingAcrossShell(t *testing.T) {
 	assertRectInside(t, "btn-queue-turn inside composer", queueBtn.Bounds, composerHorizEnvelope)
 	assertRectInside(t, "btn-send-turn inside composer", steerBtn.Bounds, composerHorizEnvelope)
 
-	hasEnterHint := func() bool {
+	// S6: running threads hide the bottom enterHint at all widths.
+	hasRunningEnterHint := func() bool {
 		for _, txt := range tt.Texts() {
-			if strings.Contains(txt, "Enter steers ·") {
+			if strings.Contains(txt, "Enter to send") || strings.Contains(txt, "Enter steers") {
 				return true
 			}
 		}
 		return false
 	}
-	if hasEnterHint() {
-		t.Fatalf("expected enterHint hidden at 920x580; texts=%v", tt.Texts())
-	}
-	tt.SetSize(1280, 800)
-	if hasEnterHint() {
-		t.Fatalf("expected enterHint hidden at 1280x800 (centerW < 660); texts=%v", tt.Texts())
+	if hasRunningEnterHint() {
+		t.Fatalf("expected enterHint hidden while running at 920x580; texts=%v", tt.Texts())
 	}
 	tt.SetSize(1380, 860)
-	if !hasEnterHint() {
-		t.Fatalf("expected enterHint visible at 1380x860; texts=%v", tt.Texts())
+	if hasRunningEnterHint() {
+		t.Fatalf("expected enterHint hidden while running at 1380x860; texts=%v", tt.Texts())
 	}
 	tt.SetSize(1440, 900)
-	if !hasEnterHint() {
-		t.Fatalf("expected enterHint visible at 1440x900; texts=%v", tt.Texts())
+	if hasRunningEnterHint() {
+		t.Fatalf("expected enterHint hidden while running at 1440x900; texts=%v", tt.Texts())
 	}
 
-	// 5) At 920x580 on running && !canSteer thread: Queue is enabled & actionable while Steer ↵ is disabled.
+	// 5) At 920x580 on running && !canSteer thread: Queue is enabled & actionable while Steer is disabled.
 	tt.SetSize(920, 580)
 	if err := tt.Click("Running No-Steer Compact Check"); err != nil {
 		t.Fatalf("select no-steer thread: %v", err)
@@ -612,12 +609,12 @@ func TestMinWindow920x580ZeroHorizontalClippingAcrossShell(t *testing.T) {
 	tt.Key(0, ui.KeyEscape)
 
 	queueNoSteer := requireAccess(t, tt, ui.RoleButton, "Queue")
-	steerNoSteer := requireAccess(t, tt, ui.RoleButton, "Steer Ctrl+↵")
+	steerNoSteer := requireAccess(t, tt, ui.RoleButton, "Steer")
 	if queueNoSteer.Disabled {
 		t.Fatalf("expected btn-queue-turn enabled when running && !canSteer: %+v", queueNoSteer)
 	}
 	if !steerNoSteer.Disabled {
-		t.Fatalf("expected btn-send-turn (Steer Ctrl+↵) disabled when running && !canSteer: %+v", steerNoSteer)
+		t.Fatalf("expected btn-send-turn (Steer) disabled when running && !canSteer: %+v", steerNoSteer)
 	}
 	if err := tt.Click("Queue"); err != nil {
 		t.Fatalf("click Queue on running && !canSteer thread: %v", err)
@@ -1064,7 +1061,8 @@ func TestUnifiedRunningStateMatchesStreamingMessageWithoutRunningStatus(t *testi
 		tt := ui.NewTester(app.View, 1380, 860)
 		waitForCondition(t, tt, 3*time.Second, func() bool {
 			tl := pool.Snapshot().Timelines["sess-u-nosteer"]
-			return tl != nil && len(tl.Messages) > 0 && tl.Messages[0].Streaming && tt.HasText("■ Stop")
+			_, hasStop := tt.AccessByRole(ui.RoleButton, "Stop")
+			return tl != nil && len(tl.Messages) > 0 && tl.Messages[0].Streaming && hasStop
 		}, "streaming message delta projected into running UI")
 		// Advance Tester clock so markdown.Stream ByWord reveal finishes rendering the streaming text.
 		tt.Advance(2 * time.Second)
@@ -1080,32 +1078,36 @@ func TestUnifiedRunningStateMatchesStreamingMessageWithoutRunningStatus(t *testi
 			t.Fatalf("expected sidebar Working section and ◌ Working badge to match unified running state; texts=%v", tt.Texts())
 		}
 
-		// UI must reflect running state: ■ Stop, Queue, and disabled Steer ↵.
-		stopAcc := requireAccess(t, tt, ui.RoleButton, "■ Stop")
+		// UI must reflect running state: Stop, Queue, and disabled Steer.
+		stopAcc := requireAccess(t, tt, ui.RoleButton, "Stop")
 		if stopAcc.Disabled {
-			t.Fatalf("expected ■ Stop enabled on streaming thread: %+v", stopAcc)
+			t.Fatalf("expected Stop enabled on streaming thread: %+v", stopAcc)
 		}
 		requireAccess(t, tt, ui.RoleButton, "Queue")
-		steerAcc := requireAccess(t, tt, ui.RoleButton, "Steer Ctrl+↵")
+		steerAcc := requireAccess(t, tt, ui.RoleButton, "Steer")
 		if !steerAcc.Disabled {
-			t.Fatalf("expected Steer Ctrl+↵ disabled when streaming && !CanSteer: %+v", steerAcc)
+			t.Fatalf("expected Steer disabled when streaming && !CanSteer: %+v", steerAcc)
 		}
 
-		// ActionComposerSubmit (<Enter>) must agree 100% with UI: block with unsupported-steer toast, NOT send turn.start!
+		// S6: Explicit Ctrl+Enter steer chord shows unsupported-steer toast; plain Enter queues instead of sending turn.start!
 		tt.Type("i")
-		tt.Type("Should be blocked by unified running check")
-		tt.Key(0, ui.KeyEnter)
+		tt.Type("Should queue on plain Enter")
+		tt.Key(ui.Ctrl, ui.KeyEnter)
 		tt.Frame()
 
 		if !tt.HasText("This harness does not support mid-turn steering") {
-			t.Fatalf("expected unsupported-steer toast on submit during streaming; texts=%v", tt.Texts())
+			t.Fatalf("expected unsupported-steer toast on explicit steer during streaming; texts=%v", tt.Texts())
 		}
+		tt.Key(0, ui.KeyEnter)
+		waitForCondition(t, tt, 3*time.Second, func() bool {
+			return tt.HasText("Queued (1)") && tt.HasText("Should queue on plain Enter")
+		}, "plain Enter during streaming && !CanSteer queues prompt instead of turn.start")
 		srv.mu.Lock()
 		starts := len(srv.startedTurns)
 		steers := len(srv.steeredCalls)
 		srv.mu.Unlock()
 		if starts != 0 || steers != 0 {
-			t.Fatalf("expected 0 turn.start and 0 turn.steer calls when blocked, got start=%d steer=%d", starts, steers)
+			t.Fatalf("expected 0 turn.start and 0 turn.steer calls when !CanSteer, got start=%d steer=%d", starts, steers)
 		}
 	})
 
@@ -1144,7 +1146,8 @@ func TestUnifiedRunningStateMatchesStreamingMessageWithoutRunningStatus(t *testi
 		tt := ui.NewTester(app.View, 1380, 860)
 		waitForCondition(t, tt, 3*time.Second, func() bool {
 			tl := pool.Snapshot().Timelines["sess-u-steer"]
-			return tl != nil && len(tl.Messages) > 0 && tl.Messages[0].Streaming && tt.HasText("■ Stop")
+			_, hasStop := tt.AccessByRole(ui.RoleButton, "Stop")
+			return tl != nil && len(tl.Messages) > 0 && tl.Messages[0].Streaming && hasStop
 		}, "steerable streaming delta projected into running UI")
 		tt.Advance(2 * time.Second)
 		if !tt.HasText("Steerable live stream tokens…") {
@@ -1155,12 +1158,12 @@ func TestUnifiedRunningStateMatchesStreamingMessageWithoutRunningStatus(t *testi
 			t.Fatalf("precondition failed: expected Status=SessionIdle")
 		}
 
-		// Type draft -> Steer Ctrl+↵ is enabled; <Enter> submits as turn.steer (NOT turn.start)!
+		// Type draft -> Steer is enabled; <Enter> submits as turn.steer (NOT turn.start)!
 		tt.Type("i")
 		tt.Type("Steer during transient idle snapshot")
-		steerAcc := requireAccess(t, tt, ui.RoleButton, "Steer Ctrl+↵")
+		steerAcc := requireAccess(t, tt, ui.RoleButton, "Steer")
 		if steerAcc.Disabled {
-			t.Fatalf("expected Steer Ctrl+↵ enabled when streaming && CanSteer: %+v", steerAcc)
+			t.Fatalf("expected Steer enabled when streaming && CanSteer: %+v", steerAcc)
 		}
 		tt.Key(0, ui.KeyEnter)
 
@@ -1247,10 +1250,14 @@ func TestZhCNUnifiedSteerTerminologyAndZeroTelemetry(t *testing.T) {
 
 	texts := tt.Texts()
 	joined := strings.Join(texts, "\n")
-	for _, want := range []string{"引导", "立即引导", "Enter 引导"} {
+	for _, want := range []string{"引导", "立即引导"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("zh-CN running view missing unified steer term %q; texts=%v", want, texts)
 		}
+	}
+	steerZhAcc := requireAccess(t, tt, ui.RoleButton, "引导")
+	if !strings.Contains(steerZhAcc.Description, "引导当前轮次") {
+		t.Fatalf("expected zh-CN steer tooltip with '引导当前轮次', got %q", steerZhAcc.Description)
 	}
 	checkNoZhuanXiangAndNoTelemetry("zh-CN-running-queued")
 
@@ -1264,13 +1271,13 @@ func TestZhCNUnifiedSteerTerminologyAndZeroTelemetry(t *testing.T) {
 	tt.Key(0, ui.KeyEscape)
 	checkNoZhuanXiangAndNoTelemetry("zh-CN-after-steer")
 
-	// Also verify unsupported-steer error toast on non-steerable session uses "中途引导" (never "转向").
+	// Also verify unsupported-steer error toast on non-steerable session (explicit Ctrl+Enter) uses "中途引导" (never "转向").
 	if err := tt.Click("中文禁止引导提示"); err != nil {
 		t.Fatalf("select zh no-steer session: %v", err)
 	}
 	tt.Type("i")
 	tt.Type("触发不支持引导提示")
-	tt.Key(0, ui.KeyEnter)
+	tt.Key(ui.Ctrl, ui.KeyEnter)
 	tt.Frame()
 	if !tt.HasText("不支持中途引导") {
 		t.Fatalf("expected zh-CN unsupported-steer toast with '不支持中途引导'; texts=%v", tt.Texts())

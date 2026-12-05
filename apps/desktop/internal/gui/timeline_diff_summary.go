@@ -8,30 +8,37 @@ import (
 )
 
 // renderTimelineDiffSummary renders a compact, borderless Codex Desktop–style
-// inline diff summary ("21 files changed  +1,499  -0  ›") beneath an assistant
-// timeline message. Clicking it opens the right review panel to the Diff tab.
-func (app *App) renderTimelineDiffSummary(c *ui.Context, spec ThemeSpec, th *threadItem) {
-	if th == nil {
+// inline diff summary ("21 files changed  +1,499  ›") beneath an assistant
+// timeline message. Counts come from the message's own diff snapshot (set in
+// pool_bridge when the reply was projected), never from the live app.diffFiles
+// of whatever worktree is active now. Clicking opens the Diff tab.
+func (app *App) renderTimelineDiffSummary(c *ui.Context, spec ThemeSpec, th *threadItem, msg *timelineMessage) {
+	if th == nil || msg == nil {
 		return
 	}
 	t := c.Theme()
 	m := app.msgs()
 
-	fileCount := len(app.diffFiles)
-	additions := max(0, th.Additions)
-	deletions := max(0, th.Deletions)
+	fileCount, additions, deletions := msg.FilesChanged, msg.DiffAdd, msg.DiffDel
+	if fileCount == 0 && additions == 0 && deletions == 0 {
+		// Legacy snapshot without per-message stats: fall back to thread totals.
+		additions, deletions = th.Additions, th.Deletions
+	}
+	additions = max(0, additions)
+	deletions = max(0, deletions)
 
 	countText := m.TimelineFilesChangedCount(fileCount)
-	addText := "+" + formatDiffCountWithCommas(additions)
-	delText := "-" + formatDiffCountWithCommas(deletions)
+	a11yLabel := formatDiffSummaryA11yLabel(countText, additions, deletions)
 
 	ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
 		btn := ui.ButtonBase(c.Key("chip-files-changed")).
 			Role(ui.RoleButton).
-			Label(m.TimelineFilesChangedChip(fileCount, additions, deletions)).
+			Label(a11yLabel).
 			KeepFocus().
 			TabStop(false).
-			Padding(SpaceHair+1, SpaceTight).
+			Height(assistantMetaRowH+Space1).
+			Padding(0, SpaceTight).
+			Margin(0, 0, 0, -SpaceTight).
 			Radius(RadiusSM).
 			Gap(SpaceTight).
 			AlignItems(ui.Center).
@@ -39,34 +46,41 @@ func (app *App) renderTimelineDiffSummary(c *ui.Context, spec ThemeSpec, th *thr
 			Transition(transitionInteractiveColors())
 
 		hovered := btn.Hovered()
-		bg := spec.Transparent
 		labelCol := t.TextMuted
-		if hovered {
-			bg = t.SurfaceHover
+		switch {
+		case btn.Pressed():
+			btn.Background(spec.Tokens.MenuSelectedBg)
 			labelCol = t.Text
+		case hovered:
+			btn.Background(t.SurfaceHover)
+			labelCol = t.Text
+		default:
+			btn.Background(spec.Transparent)
 		}
-		btn.Background(bg)
 
 		btn.Children(func() {
-			countEl := ui.Text(c, countText).
+			ui.Text(c, countText).
 				FontSize(12).
+				FontFeatures("tnum").
 				SingleLine().
 				TextColor(labelCol)
-			if hovered {
-				countEl.Underline()
+			// Either side is omitted when it is zero ("+64" alone, no "-0").
+			if additions > 0 {
+				ui.Text(c, "+"+formatDiffCountWithCommas(additions)).
+					FontSize(12).
+					FontFeatures("tnum").
+					SingleLine().
+					Shrink(0).
+					TextColor(spec.BadgeAddition)
 			}
-			ui.Text(c, addText).
-				FontSize(12).
-				Bold().
-				SingleLine().
-				Shrink(0).
-				TextColor(spec.BadgeAddition)
-			ui.Text(c, delText).
-				FontSize(12).
-				Bold().
-				SingleLine().
-				Shrink(0).
-				TextColor(spec.BadgeDeletion)
+			if deletions > 0 {
+				ui.Text(c, "-"+formatDiffCountWithCommas(deletions)).
+					FontSize(12).
+					FontFeatures("tnum").
+					SingleLine().
+					Shrink(0).
+					TextColor(spec.BadgeDeletion)
+			}
 			ui.Text(c, "›").
 				FontSize(12).
 				SingleLine().
@@ -79,6 +93,21 @@ func (app *App) renderTimelineDiffSummary(c *ui.Context, spec ThemeSpec, th *thr
 			app.rightTab = rightTabDiff
 		}
 	})
+}
+
+// formatDiffSummaryA11yLabel builds the accessible label for the diff summary
+// button, omitting any zero side so screen readers match the visible text.
+func formatDiffSummaryA11yLabel(countText string, additions, deletions int) string {
+	parts := make([]string, 0, 4)
+	parts = append(parts, countText)
+	if additions > 0 {
+		parts = append(parts, "+"+formatDiffCountWithCommas(additions))
+	}
+	if deletions > 0 {
+		parts = append(parts, "-"+formatDiffCountWithCommas(deletions))
+	}
+	parts = append(parts, "→")
+	return strings.Join(parts, " ")
 }
 
 // formatDiffCountWithCommas formats a non-negative integer with ASCII comma

@@ -100,25 +100,25 @@ type App struct {
 	thoughtExpanded    map[string]bool
 	toolsExpanded      map[string]bool
 
-	pendingMergeResult        *mergeActionOutcome
-	mergeConflict             *mergeConflictState
-	mergeErrText              string
-	pendingPairedClients      []pairmodel.PairedClient
-	hasPendingPairedClients   bool
-	pendingPairBundle         *protocol.PairingBundle
-	pendingPairBundleErr      string
-	hasPendingPairBundle      bool
-	pendingActiveThreadID     string
-	pendingClearAllNotes      bool
-	pendingRemovedNoteIDs     []int
-	pendingSendingNotesDone   bool
-	pendingApprovalDone       bool
-	pendingOpenProjDone       bool
-	pendingOpenProjSucceeded  bool
-	pendingOpenProjClearDraft bool
-	pendingOpenProjID         string
-	pendingFocusProjectID     string
-	pendingOpenProjErr        string
+	pendingMergeResult          *mergeActionOutcome
+	mergeConflict               *mergeConflictState
+	mergeErrText                string
+	pendingPairedClients        []pairmodel.PairedClient
+	hasPendingPairedClients     bool
+	pendingPairBundle           *protocol.PairingBundle
+	pendingPairBundleErr        string
+	hasPendingPairBundle        bool
+	pendingActiveThreadID       string
+	pendingClearAllNotes        bool
+	pendingRemovedNoteIDs       []int
+	pendingSendingNotesDone     bool
+	pendingApprovalDone         bool
+	pendingOpenProjDone         bool
+	pendingOpenProjSucceeded    bool
+	pendingOpenProjClearDraft   bool
+	pendingOpenProjID           string
+	pendingFocusProjectID       string
+	pendingOpenProjErr          string
 	pendingDraftSessionDone     bool
 	pendingDraftRestoreText     string
 	pendingDraftRestoreFiles    []string
@@ -127,23 +127,23 @@ type App struct {
 	pendingDraftRestoreWTID     string
 	pendingDraftRestoreWTBranch string
 	pendingDraftRestoreCreateWT bool
-	pendingBrowseDirDone      bool
-	pendingBrowseDirPath     string
-	pendingBrowseDirErr      error
-	pendingHarnessDone       bool
-	pendingHarnessSucceeded  bool
-	pendingHarnessErr        string
-	pendingWorktreeDone      bool
-	pendingWorktreeSucceeded bool
-	pendingWorktreeErr       string
-	pendingRefreshModelsDone bool
-	pendingToasts            []pendingToastItem
-	pendingActionErrs        []string
-	pendingRemoteErr         string
-	pendingPlanResults       []pendingPlanResult
-	pendingHookEvents        []pendingHookEvent
-	pendingACFilesDone       []pendingACFetchDone
-	pendingACCommandsDone    []pendingACFetchDone
+	pendingBrowseDirDone        bool
+	pendingBrowseDirPath        string
+	pendingBrowseDirErr         error
+	pendingHarnessDone          bool
+	pendingHarnessSucceeded     bool
+	pendingHarnessErr           string
+	pendingWorktreeDone         bool
+	pendingWorktreeSucceeded    bool
+	pendingWorktreeErr          string
+	pendingRefreshModelsDone    bool
+	pendingToasts               []pendingToastItem
+	pendingActionErrs           []string
+	pendingRemoteErr            string
+	pendingPlanResults          []pendingPlanResult
+	pendingHookEvents           []pendingHookEvent
+	pendingACFilesDone          []pendingACFetchDone
+	pendingACCommandsDone       []pendingACFetchDone
 
 	pairedClients    []pairmodel.PairedClient
 	activePairBundle *protocol.PairingBundle
@@ -205,6 +205,10 @@ type App struct {
 	whereBranchSearchHandle     ui.Handle
 	whereProjectSearchHandle    ui.Handle
 	whereSearchWasFocused       bool
+	whereSearchFocusPending     bool
+	whereArmedCreateKey         string                    // keyboard-armed "new worktree" row awaiting a second Enter
+	whereHighlightKey           string                    // keyboard/pointer highlighted row in the Worktree popover
+	metaFade                    map[string]*metaFadeState // thread ID -> fading "· Thinking Xs ›" placeholder fragment
 	worktreeMoveInFlight        bool
 	worktreeSwitcherErr         string
 	modelPickerOpen             bool
@@ -286,18 +290,18 @@ type App struct {
 	vim                    *vim.Engine
 	vimEnabled             bool
 	standardWorkspaceReady bool
-	pluginMgr         *plugin.Manager
-	uiServices        ui.Services
-	fallbackClipboard string
-	submitFocus       string
-	prevPaneCtx       vim.Context
-	prevCtxBeforeOvl  vim.Context
-	timeoutMu         sync.Mutex
-	timeoutTimer      *time.Timer
-	lastKeyDownCode   ui.KeyCode
-	lastKeyDownMods   ui.Modifiers
-	lastKeyDownAt     time.Time
-	dropNextAltText   bool
+	pluginMgr              *plugin.Manager
+	uiServices             ui.Services
+	fallbackClipboard      string
+	submitFocus            string
+	prevPaneCtx            vim.Context
+	prevCtxBeforeOvl       vim.Context
+	timeoutMu              sync.Mutex
+	timeoutTimer           *time.Timer
+	lastKeyDownCode        ui.KeyCode
+	lastKeyDownMods        ui.Modifiers
+	lastKeyDownAt          time.Time
+	dropNextAltText        bool
 
 	// Focus handles
 	modalRootHandle       ui.Handle
@@ -367,35 +371,35 @@ type App struct {
 	commitMsgDraft    string
 
 	// Timeline & composer modal buffers
-	timelineList         ui.ListState
-	timelineScroll       ui.ScrollState
-	syncFocusToViewport  bool
-	timelineVisualMsgIdx int
-	timelineVisualCtrl   *vimEditorController
-	composerCtrl            *vimEditorController
-	composerPendingEntry    string
-	mdOpts                  markdown.Options
-	composerDraft           string
-	composerACKind          composerACKind
-	composerACQuery         string
-	composerACStartByte     int
-	composerACEndByte       int
-	composerACIdx           int
-	composerACScrollNeeded  bool
-	composerACDismissed     bool
-	composerACLastText      string
-	composerACLastCursor    int
-	composerACItems         []composerACItem
-	composerACFilesInFlight map[string]bool
-	composerACFilesLoaded   map[string]bool
+	timelineList               ui.ListState
+	timelineScroll             ui.ScrollState
+	syncFocusToViewport        bool
+	timelineVisualMsgIdx       int
+	timelineVisualCtrl         *vimEditorController
+	composerCtrl               *vimEditorController
+	composerPendingEntry       string
+	mdOpts                     markdown.Options
+	composerDraft              string
+	composerACKind             composerACKind
+	composerACQuery            string
+	composerACStartByte        int
+	composerACEndByte          int
+	composerACIdx              int
+	composerACScrollNeeded     bool
+	composerACDismissed        bool
+	composerACLastText         string
+	composerACLastCursor       int
+	composerACItems            []composerACItem
+	composerACFilesInFlight    map[string]bool
+	composerACFilesLoaded      map[string]bool
 	composerACCommandsInFlight map[string]bool
 	composerACCommandsLoaded   map[string]bool
 	composerPickedFiles        map[string]bool
-	nextMsgID            int
-	nextQueueSeq         int
-	streamCounter        int
-	planTrayExpanded     bool
-	planTrayShowAll      bool
+	nextMsgID                  int
+	nextQueueSeq               int
+	streamCounter              int
+	planTrayExpanded           bool
+	planTrayShowAll            bool
 
 	// Right panel Diff / Files / Plan & Settings scroll/inspector state
 	diffFiles           []protocol.DiffFileStat
@@ -423,16 +427,16 @@ type App struct {
 	keymapFilterHandle  ui.Handle
 
 	// Bottom Ghostty PTY drawer state
-	term                 *terminal.Terminal
-	remotePTY            *client.PTYConn
-	ptyRawSink           func([]byte)
-	termErr              string
-	ptyEscMu             sync.Mutex
-	ptyEscTimer          *time.Timer
-	ptyEscDeadline       time.Time
-	ptyEscExpected       string
-	dropNextSpaceText    bool
-	nonModalTextFocused  bool
+	term                *terminal.Terminal
+	remotePTY           *client.PTYConn
+	ptyRawSink          func([]byte)
+	termErr             string
+	ptyEscMu            sync.Mutex
+	ptyEscTimer         *time.Timer
+	ptyEscDeadline      time.Time
+	ptyEscExpected      string
+	dropNextSpaceText   bool
+	nonModalTextFocused bool
 }
 
 // New constructs a new App and wires all interactive capabilities into ActionRegistry.
@@ -3828,7 +3832,7 @@ func (app *App) createNewThreadWithOptionsAndAttachments(
 		ModelLabel:      resolvedModel,
 		ReasoningEffort: effort,
 		AccessMode:      accessMode,
-		Status:     protocol.SessionIdle,
+		Status:          protocol.SessionIdle,
 		Capabilities: protocol.Capabilities{
 			CanSteer:            true,
 			CanResume:           true,
@@ -3869,7 +3873,10 @@ func (app *App) submitPrompt() {
 		return
 	}
 	if app.isSteerBlocked(th) {
-		app.showToastError(app.msgs().TooltipUnsupportedSteer())
+		// The harness cannot steer a running turn: Enter queues the prompt for
+		// after the turn (the primary button in this state is "Queue" too)
+		// instead of raising an error toast. Running + CanSteer is unchanged.
+		app.queuePrompt()
 		return
 	}
 	text := strings.TrimSpace(app.composerDraft)
@@ -3925,6 +3932,15 @@ func (app *App) submitPrompt() {
 }
 
 func (app *App) steerPrompt() {
+	// An explicit steer chord on a harness that cannot steer stays an error:
+	// only plain Enter falls back to queueing.
+	if th := app.activeThread(); app.isSteerBlocked(th) {
+		if app.composerCtrl != nil && (!app.vimEnabled || (app.vim.Context() == vim.CtxComposer && app.vim.Mode() == vim.ModeInsert)) {
+			app.composerCtrl.syncFromEditorInInsert()
+		}
+		app.showToastError(app.msgs().TooltipUnsupportedSteer())
+		return
+	}
 	app.submitPrompt()
 }
 

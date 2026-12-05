@@ -244,26 +244,26 @@ func (msgs Messages) CommitAppliedMessage(strategy string, message string) strin
 	return Catalog.Format(msgs.locale, "commitAppliedMessage", map[string]any{"strategy": strategy, "message": message})
 }
 
-// TimelineThought says "Thought · {seconds}s"
+// TimelineThought says "Thought {seconds}"
 // in the language the app shows.
 func TimelineThought(seconds string) string { return In(i18n.Locale()).TimelineThought(seconds) }
 
-// TimelineThought says "Thought · {seconds}s"
+// TimelineThought says "Thought {seconds}"
 // in the language of msgs.
 func (msgs Messages) TimelineThought(seconds string) string {
 	return Catalog.Format(msgs.locale, "timelineThought", map[string]any{"seconds": seconds})
 }
 
-// TimelineEditedSummary says "Edited {files} (+{additions} -{deletions})"
+// TimelineEditedSummary says "Edited {files}"
 // in the language the app shows.
-func TimelineEditedSummary(files string, additions int, deletions int) string {
-	return In(i18n.Locale()).TimelineEditedSummary(files, additions, deletions)
+func TimelineEditedSummary(files string) string {
+	return In(i18n.Locale()).TimelineEditedSummary(files)
 }
 
-// TimelineEditedSummary says "Edited {files} (+{additions} -{deletions})"
+// TimelineEditedSummary says "Edited {files}"
 // in the language of msgs.
-func (msgs Messages) TimelineEditedSummary(files string, additions int, deletions int) string {
-	return Catalog.Format(msgs.locale, "timelineEditedSummary", map[string]any{"files": files, "additions": additions, "deletions": deletions})
+func (msgs Messages) TimelineEditedSummary(files string) string {
+	return Catalog.Format(msgs.locale, "timelineEditedSummary", map[string]any{"files": files})
 }
 
 // TimelineFilesChangedChip says "{count, plural, one {# file changed} other {# files changed}} +{additions} -{deletions} →"
@@ -3546,11 +3546,11 @@ func (msgs Messages) ComposerQueue() string {
 	return Catalog.Format(msgs.locale, "composerQueue", nil)
 }
 
-// ComposerEnterHintSend says "Enter sends · Ctrl+Enter steers · Shift+Enter newline"
+// ComposerEnterHintSend says "Enter to send · Shift+Enter for newline"
 // in the language the app shows.
 func ComposerEnterHintSend() string { return In(i18n.Locale()).ComposerEnterHintSend() }
 
-// ComposerEnterHintSend says "Enter sends · Ctrl+Enter steers · Shift+Enter newline"
+// ComposerEnterHintSend says "Enter to send · Shift+Enter for newline"
 // in the language of msgs.
 func (msgs Messages) ComposerEnterHintSend() string {
 	return Catalog.Format(msgs.locale, "composerEnterHintSend", nil)
@@ -3568,24 +3568,34 @@ func (msgs Messages) ComposerEnterHintSteer(queueKey string) string {
 	return Catalog.Format(msgs.locale, "composerEnterHintSteer", map[string]any{"queueKey": queueKey})
 }
 
-// ComposerSendTooltip says "Send prompt (Enter) · Steer active turn (Ctrl+Enter)"
+// ComposerSendTooltip says "Send prompt (Enter)"
 // in the language the app shows.
 func ComposerSendTooltip() string { return In(i18n.Locale()).ComposerSendTooltip() }
 
-// ComposerSendTooltip says "Send prompt (Enter) · Steer active turn (Ctrl+Enter)"
+// ComposerSendTooltip says "Send prompt (Enter)"
 // in the language of msgs.
 func (msgs Messages) ComposerSendTooltip() string {
 	return Catalog.Format(msgs.locale, "composerSendTooltip", nil)
 }
 
-// ComposerSteerTooltip says "Steer / interject active turn (Ctrl+Enter)"
+// ComposerSteerTooltip says "Steer the active turn ({key})"
 // in the language the app shows.
-func ComposerSteerTooltip() string { return In(i18n.Locale()).ComposerSteerTooltip() }
+func ComposerSteerTooltip(key string) string { return In(i18n.Locale()).ComposerSteerTooltip(key) }
 
-// ComposerSteerTooltip says "Steer / interject active turn (Ctrl+Enter)"
+// ComposerSteerTooltip says "Steer the active turn ({key})"
 // in the language of msgs.
-func (msgs Messages) ComposerSteerTooltip() string {
-	return Catalog.Format(msgs.locale, "composerSteerTooltip", nil)
+func (msgs Messages) ComposerSteerTooltip(key string) string {
+	return Catalog.Format(msgs.locale, "composerSteerTooltip", map[string]any{"key": key})
+}
+
+// ComposerQueueTooltip says "Queue for after this turn ({key})"
+// in the language the app shows.
+func ComposerQueueTooltip(key string) string { return In(i18n.Locale()).ComposerQueueTooltip(key) }
+
+// ComposerQueueTooltip says "Queue for after this turn ({key})"
+// in the language of msgs.
+func (msgs Messages) ComposerQueueTooltip(key string) string {
+	return Catalog.Format(msgs.locale, "composerQueueTooltip", map[string]any{"key": key})
 }
 
 // QueueTrayTitle says "Queued ({count})"
@@ -6340,13 +6350,13 @@ func (msgs Messages) WhereBranchNoneHint() string {
 	return Catalog.Format(msgs.locale, "whereBranchNoneHint", nil)
 }
 
-// WhereCreateNamedWorktree says "Create worktree \"{branch}\""
+// WhereCreateNamedWorktree says "New “{branch}”"
 // in the language the app shows.
 func WhereCreateNamedWorktree(branch string) string {
 	return In(i18n.Locale()).WhereCreateNamedWorktree(branch)
 }
 
-// WhereCreateNamedWorktree says "Create worktree \"{branch}\""
+// WhereCreateNamedWorktree says "New “{branch}”"
 // in the language of msgs.
 func (msgs Messages) WhereCreateNamedWorktree(branch string) string {
 	return Catalog.Format(msgs.locale, "whereCreateNamedWorktree", map[string]any{"branch": branch})
@@ -6744,33 +6754,33 @@ func (msgs Messages) TerminalHintStandard() string {
 	return Catalog.Format(msgs.locale, "terminalHintStandard", nil)
 }
 
-// TimelineThinkingLive says "Thinking…"
+// TimelineThinkingLive says "Thinking"
 // in the language the app shows.
 func TimelineThinkingLive() string { return In(i18n.Locale()).TimelineThinkingLive() }
 
-// TimelineThinkingLive says "Thinking…"
+// TimelineThinkingLive says "Thinking"
 // in the language of msgs.
 func (msgs Messages) TimelineThinkingLive() string {
 	return Catalog.Format(msgs.locale, "timelineThinkingLive", nil)
 }
 
-// TimelineThinkingLiveElapsed says "Thinking · {seconds}s"
+// TimelineThinkingLiveElapsed says "Thinking {seconds}"
 // in the language the app shows.
 func TimelineThinkingLiveElapsed(seconds string) string {
 	return In(i18n.Locale()).TimelineThinkingLiveElapsed(seconds)
 }
 
-// TimelineThinkingLiveElapsed says "Thinking · {seconds}s"
+// TimelineThinkingLiveElapsed says "Thinking {seconds}"
 // in the language of msgs.
 func (msgs Messages) TimelineThinkingLiveElapsed(seconds string) string {
 	return Catalog.Format(msgs.locale, "timelineThinkingLiveElapsed", map[string]any{"seconds": seconds})
 }
 
-// TimelineThinkingWaiting says "Waiting for reasoning stream…"
+// TimelineThinkingWaiting says "Waiting for reasoning…"
 // in the language the app shows.
 func TimelineThinkingWaiting() string { return In(i18n.Locale()).TimelineThinkingWaiting() }
 
-// TimelineThinkingWaiting says "Waiting for reasoning stream…"
+// TimelineThinkingWaiting says "Waiting for reasoning…"
 // in the language of msgs.
 func (msgs Messages) TimelineThinkingWaiting() string {
 	return Catalog.Format(msgs.locale, "timelineThinkingWaiting", nil)
@@ -6874,4 +6884,86 @@ func SidebarNoProject() string { return In(i18n.Locale()).SidebarNoProject() }
 // in the language of msgs.
 func (msgs Messages) SidebarNoProject() string {
 	return Catalog.Format(msgs.locale, "sidebarNoProject", nil)
+}
+
+// SidebarNeedsYouCount says "{count, plural, one {# needs you} other {# need you}}"
+// in the language the app shows.
+func SidebarNeedsYouCount(count int) string { return In(i18n.Locale()).SidebarNeedsYouCount(count) }
+
+// SidebarNeedsYouCount says "{count, plural, one {# needs you} other {# need you}}"
+// in the language of msgs.
+func (msgs Messages) SidebarNeedsYouCount(count int) string {
+	return Catalog.Format(msgs.locale, "sidebarNeedsYouCount", map[string]any{"count": count})
+}
+
+// ModelPickerEffortOtherTabHint says "Pick a model to adjust its reasoning effort"
+// in the language the app shows.
+func ModelPickerEffortOtherTabHint() string { return In(i18n.Locale()).ModelPickerEffortOtherTabHint() }
+
+// ModelPickerEffortOtherTabHint says "Pick a model to adjust its reasoning effort"
+// in the language of msgs.
+func (msgs Messages) ModelPickerEffortOtherTabHint() string {
+	return Catalog.Format(msgs.locale, "modelPickerEffortOtherTabHint", nil)
+}
+
+// ModelPickerInUseDot says "In use by this thread"
+// in the language the app shows.
+func ModelPickerInUseDot() string { return In(i18n.Locale()).ModelPickerInUseDot() }
+
+// ModelPickerInUseDot says "In use by this thread"
+// in the language of msgs.
+func (msgs Messages) ModelPickerInUseDot() string {
+	return Catalog.Format(msgs.locale, "modelPickerInUseDot", nil)
+}
+
+// ModelPickerReasoningFor says "Reasoning · {model}"
+// in the language the app shows.
+func ModelPickerReasoningFor(model string) string {
+	return In(i18n.Locale()).ModelPickerReasoningFor(model)
+}
+
+// ModelPickerReasoningFor says "Reasoning · {model}"
+// in the language of msgs.
+func (msgs Messages) ModelPickerReasoningFor(model string) string {
+	return Catalog.Format(msgs.locale, "modelPickerReasoningFor", map[string]any{"model": model})
+}
+
+// WhereCreateArmedHint says "Press Enter again to create"
+// in the language the app shows.
+func WhereCreateArmedHint() string { return In(i18n.Locale()).WhereCreateArmedHint() }
+
+// WhereCreateArmedHint says "Press Enter again to create"
+// in the language of msgs.
+func (msgs Messages) WhereCreateArmedHint() string {
+	return Catalog.Format(msgs.locale, "whereCreateArmedHint", nil)
+}
+
+// WhereGroupFromBranch says "Create from branch"
+// in the language the app shows.
+func WhereGroupFromBranch() string { return In(i18n.Locale()).WhereGroupFromBranch() }
+
+// WhereGroupFromBranch says "Create from branch"
+// in the language of msgs.
+func (msgs Messages) WhereGroupFromBranch() string {
+	return Catalog.Format(msgs.locale, "whereGroupFromBranch", nil)
+}
+
+// WhereBranchNewTag says "New"
+// in the language the app shows.
+func WhereBranchNewTag() string { return In(i18n.Locale()).WhereBranchNewTag() }
+
+// WhereBranchNewTag says "New"
+// in the language of msgs.
+func (msgs Messages) WhereBranchNewTag() string {
+	return Catalog.Format(msgs.locale, "whereBranchNewTag", nil)
+}
+
+// HeaderCommitButton says "Commit"
+// in the language the app shows.
+func HeaderCommitButton() string { return In(i18n.Locale()).HeaderCommitButton() }
+
+// HeaderCommitButton says "Commit"
+// in the language of msgs.
+func (msgs Messages) HeaderCommitButton() string {
+	return Catalog.Format(msgs.locale, "headerCommitButton", nil)
 }

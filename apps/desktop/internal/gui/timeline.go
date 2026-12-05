@@ -56,10 +56,13 @@ func (app *App) renderChatHeader(c *ui.Context, spec ThemeSpec) {
 		BorderColor(borderCol).
 		Children(func() {
 			if !app.sidebarOpen {
-				if ui.Button(c.Key("btn-expand-sidebar"), "◧").
+				if ui.Button(c.Key("btn-expand-sidebar"), "").
 					Label(m.HeaderToggleSidebar()).
 					KeepFocus().
 					Padding(Space1, btnPadH).
+					Children(func() {
+						ui.Icon(c, iconPanelLeft).Size(16, 16)
+					}).
 					Clicked() {
 					_ = reg.Execute(vim.ActionToggleSidebar, nil)
 				}
@@ -240,16 +243,31 @@ func (app *App) renderChatHeader(c *ui.Context, spec ThemeSpec) {
 			}
 
 			if th != nil && (th.Additions > 0 || th.Deletions > 0 || app.mergeConflict != nil || app.commitPopoverOpen || (th.SourceBranch() != "" && th.SourceBranch() != app.resolveMergeTargetBranch(th))) {
+				// "Commit" + changed-file count badge; the +N -M totals moved to the
+				// tooltip so the header no longer repeats the timeline diff summary.
 				commitFull := m.HeaderCommitSummary(th.Additions, th.Deletions)
-				commitText := commitFull
-				if tightCenter {
-					commitText = "±"
-				}
-				commitBtn := ui.Button(c.Key("btn-commit-summary"), commitText).
-					Label(commitFull).
+				fileCount := len(app.diffFiles)
+				commitBtn := ui.Button(c.Key("btn-commit-summary"), "").
+					Label(m.HeaderCommitButton()).
 					Tooltip(commitFull).
 					KeepFocus().
-					Padding(Space1, btnPadH)
+					Gap(SpaceTight).
+					AlignItems(ui.Center).
+					Padding(Space1, btnPadH).
+					Children(func() {
+						ui.Text(c, m.HeaderCommitButton()).FontSize(12).SingleLine()
+						if fileCount > 0 && !tightCenter {
+							ui.Text(c.Key("btn-commit-file-count"), fmt.Sprintf("%d", fileCount)).
+								FontSize(10).
+								FontFeatures("tnum").
+								SingleLine().
+								Tooltip(m.TimelineFilesChangedCount(fileCount)).
+								TextColor(t.TextMuted).
+								Background(t.TextMuted.Alpha(0.14)).
+								Padding(0, 5).
+								Radius(RadiusPill)
+						}
+					})
 				if commitBtn.Clicked() {
 					_ = reg.Execute(vim.ActionToggleCommitPopover, nil)
 				}
@@ -533,78 +551,6 @@ func (app *App) renderChatPane(c *ui.Context, spec ThemeSpec) {
 		app.timelineList.FollowAnimation = &ui.Smooth
 
 		ui.Row(c).Grow(1).FillWidth().Children(func() {
-			if len(msgs) > 1 {
-				railGap := Space1
-				baseTickH := float32(8)
-				asstTickH := float32(10)
-				curTickH := float32(14)
-				if len(msgs) > 60 {
-					railGap = 1
-					baseTickH = 3
-					asstTickH = 4
-					curTickH = 6
-				} else if len(msgs) > 24 {
-					railGap = SpaceHair
-					baseTickH = 4
-					asstTickH = 6
-					curTickH = 8
-				}
-				ui.Column(c.Key("timeline-turn-rail")).
-					Width(14).
-					FillHeight().
-					Clip().
-					Padding(Space4, SpaceHair).
-					Gap(railGap).
-					AlignItems(ui.Center).
-					Justify(ui.Center).
-					Children(func() {
-						activeMsgIdx := app.focusedMsgIdx
-						if activeMsgIdx < 0 || activeMsgIdx >= len(msgs) {
-							activeMsgIdx = len(msgs) - 1
-						}
-						for i, msg := range msgs {
-							i, msg := i, msg
-							isCurrent := i == activeMsgIdx
-							tickW := float32(3)
-							tickH := baseTickH
-							tickCol := spec.Tokens.HairlineBorder
-							if msg.Role == protocol.RoleAssistant {
-								tickH = asstTickH
-								if msg.Done {
-									tickCol = spec.Tokens.StatusDone.Alpha(0.75)
-								} else {
-									tickCol = spec.Tokens.StatusWorking
-								}
-							}
-							if isCurrent {
-								tickW = 4
-								tickH = curTickH
-								tickCol = t.Accent
-							}
-							lbl := m.TimelineTurnRailLabel(i+1, len(msgs))
-							tick := ui.Box(c.Key(fmt.Sprintf("turn-rail-tick-%d", i))).
-								Role(ui.RoleButton).
-								Label(lbl).
-								Tooltip(lbl).
-								Focusable().
-								TabStop(false).
-								Size(tickW, tickH).
-								Radius(RadiusPill).
-								Background(tickCol).
-								Cursor(ui.CursorPointer)
-							if tick.Clicked() {
-								app.focusedMsgIdx = i
-								app.timelineList.ScrollIntoView(i)
-								if !app.vimEnabled {
-									app.blurWorkspaceRootFocus(vim.CtxTimeline)
-								} else {
-									app.returnToNormalFocus(vim.CtxTimeline)
-								}
-							}
-						}
-					})
-			}
-
 			listEl := ui.List(c.Key("messages-timeline"), &app.timelineList, len(msgs), func(i int) {
 				app.renderTimelineMessage(c, spec, th, i, msgs[i])
 			}).TrackScroll(&app.timelineScroll).Role(ui.RoleLog).Grow(1).FillHeight().Padding(18, 24).Gap(Space4).Children(func() {
@@ -685,6 +631,11 @@ func (app *App) renderChatPane(c *ui.Context, spec ThemeSpec) {
 					}
 					app.syncFocusToViewport = false
 				}
+			}
+			// Long-conversation turn rail: right side, hugging the scrollbar track,
+			// only when the conversation is long enough to scroll (signoff D8-B).
+			if timelineShowsTurnRail(len(msgs), app.timelineScroll.MaxY) {
+				app.renderTimelineTurnRail(c, spec, msgs)
 			}
 			if listEl.PressedInside() && app.timelineVisualMsgIdx < 0 &&
 				(app.vim.Mode() == vim.ModeTerminal ||
@@ -859,9 +810,12 @@ func (app *App) renderTimelineMessage(c *ui.Context, spec ThemeSpec, th *threadI
 	m := app.msgs()
 
 	isVisualCard := app.vimEnabled && msgIdx == app.timelineVisualMsgIdx && app.timelineVisualCtrl != nil
+	// The focus marker only exists while the timeline itself owns modal focus
+	// (Normal / Visual / OpPending in CtxTimeline); CtxChat and the composer
+	// never show it (signoff 5.2).
 	isFocusedCard := app.vimEnabled && (isVisualCard ||
 		((app.vim.Mode() == vim.ModeNormal || app.vim.Mode() == vim.ModeVisual || app.vim.Mode() == vim.ModeOpPending) &&
-			(app.vim.Context() == vim.CtxTimeline || app.vim.Context() == vim.CtxChat) &&
+			app.vim.Context() == vim.CtxTimeline &&
 			msgIdx == app.focusedMsgIdx))
 
 	hasFocusedCode := false
@@ -871,20 +825,27 @@ func (app *App) renderTimelineMessage(c *ui.Context, spec ThemeSpec, th *threadI
 	}
 
 	ui.Row(c).FillWidth().Justify(ui.Center).Children(func() {
-		borderCol := spec.Transparent
+		// Focus marker: a 3x16 Accent@0.6 tick inside the 8px left slot, aligned
+		// with the message's first line, instead of a full-height left border
+		// (which ran parallel to the expanded thinking rail).
+		tickCol := spec.Transparent
 		if isFocusedCard {
-			borderCol = t.Accent
+			tickCol = t.Accent.Alpha(0.6)
 			if isVisualCard {
-				borderCol = spec.StatusVisual
+				tickCol = spec.StatusVisual.Alpha(0.8)
 			}
 		}
-		col := ui.Column(c).
+		tickY := timelineFocusTickOffset(msg.Role)
+		col := ui.Column(c.Key(fmt.Sprintf("timeline-msg-col-%d", msg.ID))).
 			Grow(1).
 			MaxWidth(760).
 			Gap(8).
-			Padding(0, 0, 0, 8).
-			BorderWidth(0, 0, 0, 2).
-			BorderColor(borderCol)
+			Padding(0, 0, 0, timelineFocusSlotW)
+		if isFocusedCard {
+			col.Draw(func(p *ui.Painter, r ui.Rect) {
+				p.Fill(ui.Rect{X: r.X, Y: r.Y + tickY, W: timelineFocusTickW, H: timelineFocusTickH}, tickCol, timelineFocusTickW/2)
+			})
+		}
 		col.Children(func() {
 			if msg.Role == protocol.RoleUser {
 				ui.Row(c).FillWidth().Children(func() {
@@ -975,32 +936,15 @@ func (app *App) renderTimelineMessage(c *ui.Context, spec ThemeSpec, th *threadI
 				toolCount := len(msg.ToolCalls) + len(msg.WorkLogEntries)
 				summaryText := ""
 				if msg.WorkLogFiles != "" {
-					summaryText = m.TimelineEditedSummary(msg.WorkLogFiles, msg.WorkLogAdd, msg.WorkLogDel)
+					// The +N -M totals live only in the Diff summary below the reply.
+					summaryText = m.TimelineEditedSummary(msg.WorkLogFiles)
 					if toolCount > 0 {
 						summaryText = fmt.Sprintf("%s · %s", summaryText, m.TimelineWorkSummary(toolCount))
 					}
 				} else {
 					summaryText = m.TimelineWorkSummary(toolCount)
 				}
-				arrow := "▸"
-				if expanded {
-					arrow = "▾"
-				}
-				worklogRow := ui.Row(c.Key(fmt.Sprintf("worklog-row-%d", msg.ID))).
-					Role(ui.RoleButton).
-					Expanded(expanded).
-					Label(summaryText).
-					Focusable().
-					KeepFocus().
-					TabStop(false).
-					Gap(Space2).
-					AlignItems(ui.Center).
-					Padding(Space1+1, SpaceSnug).
-					Radius(NestedRadius(RadiusCard, Space2)).
-					Background(spec.Tokens.TrayBg).
-					Border(1, spec.Tokens.HairlineBorder).
-					Cursor(ui.CursorPointer)
-				if worklogRow.Clicked() {
+				if app.renderInlineDisclosure(c, spec, fmt.Sprintf("worklog-row-%d", msg.ID), summaryText, expanded, true) {
 					if hasChildItems {
 						key := msg.toolFoldKey()
 						app.toolsExpanded[key] = !expanded
@@ -1009,11 +953,6 @@ func (app *App) renderTimelineMessage(c *ui.Context, spec ThemeSpec, th *threadI
 						app.rightTab = rightTabDiff
 					}
 				}
-				worklogRow.Children(func() {
-					ui.Text(c, arrow+" "+summaryText).
-						FontSize(12).
-						TextColor(t.TextMuted)
-				})
 
 				// Always surface Zeron-style subagent chips cleanly even when tool details are folded
 				var subagents []protocol.WorkLogPayload
@@ -1147,7 +1086,7 @@ func (app *App) renderTimelineMessage(c *ui.Context, spec ThemeSpec, th *threadI
 			}
 
 			if msg.ShowFilesChip && th != nil {
-				app.renderTimelineDiffSummary(c, spec, th)
+				app.renderTimelineDiffSummary(c, spec, th, msg)
 			}
 		})
 	})
@@ -1651,11 +1590,160 @@ func (app *App) renderApprovalBanner(c *ui.Context, spec ThemeSpec, th *threadIt
 		})
 }
 
-func composerQueueHintKey() string {
-	if runtime.GOOS == "darwin" {
-		return "⌘+Shift+Enter"
+// actionKeycap reverse-looks-up the live keymap binding for actionID through
+// the ActionRegistry engine (so user keymap overrides are honored) and
+// formats it for the current platform, e.g. "⌘↵" on macOS or "Ctrl+↵" on
+// Windows/Linux. It returns "" when the action has no single-chord binding.
+func actionKeycap(app *App, actionID string) string {
+	if app == nil || app.vim == nil {
+		return ""
 	}
-	return "Ctrl+Shift+Enter"
+	return pickActionKeycap(app.vim.BindingsForAction(actionID), runtime.GOOS)
+}
+
+// pickActionKeycap chooses the most platform-idiomatic chord among bindings
+// (Cmd chords on macOS, Ctrl chords elsewhere; Alt-only chords last).
+func pickActionKeycap(bindings []string, goos string) string {
+	var chords []string
+	for _, b := range bindings {
+		b = strings.TrimSpace(b)
+		if len(b) > 2 && strings.HasPrefix(b, "<") && strings.HasSuffix(b, ">") && strings.Count(b, "<") == 1 {
+			chords = append(chords, b)
+		}
+	}
+	if len(chords) == 0 {
+		return ""
+	}
+	score := func(seq string) int {
+		mods, _ := splitChord(seq)
+		hasCmd, hasCtrl, hasAlt := false, false, false
+		for _, md := range mods {
+			switch md {
+			case "cmd":
+				hasCmd = true
+			case "ctrl":
+				hasCtrl = true
+			case "alt":
+				hasAlt = true
+			}
+		}
+		s := 0
+		if goos == "darwin" {
+			if hasCmd {
+				s += 4
+			} else if hasCtrl {
+				s += 2
+			}
+		} else {
+			if hasCtrl {
+				s += 4
+			} else if hasCmd {
+				s += 3
+			}
+		}
+		if hasAlt {
+			s--
+		}
+		return s
+	}
+	best := chords[0]
+	for _, ch := range chords[1:] {
+		if score(ch) > score(best) {
+			best = ch
+		}
+	}
+	return formatChordKeycap(best, goos)
+}
+
+// splitChord parses "<Cmd-S-Enter>" into normalized modifiers and the key.
+func splitChord(seq string) (mods []string, key string) {
+	inner := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(seq), "<"), ">")
+	parts := strings.Split(inner, "-")
+	if len(parts) == 0 {
+		return nil, ""
+	}
+	key = parts[len(parts)-1]
+	if key == "" && len(parts) >= 2 { // "<C-->" style minus key
+		key = "-"
+		parts = parts[:len(parts)-1]
+	}
+	for _, p := range parts[:len(parts)-1] {
+		switch strings.ToLower(p) {
+		case "c", "ctrl":
+			mods = append(mods, "ctrl")
+		case "cmd", "d":
+			mods = append(mods, "cmd")
+		case "s", "shift":
+			mods = append(mods, "shift")
+		case "a", "m", "alt", "meta":
+			mods = append(mods, "alt")
+		}
+	}
+	return mods, key
+}
+
+func formatChordKeycap(seq, goos string) string {
+	mods, key := splitChord(seq)
+	switch strings.ToLower(key) {
+	case "enter", "cr", "return":
+		key = "↵"
+	case "space":
+		key = "Space"
+	case "esc":
+		key = "Esc"
+	default:
+		if len(key) == 1 {
+			key = strings.ToUpper(key)
+		}
+	}
+	has := func(name string) bool {
+		for _, md := range mods {
+			if md == name {
+				return true
+			}
+		}
+		return false
+	}
+	if goos == "darwin" {
+		var b strings.Builder
+		if has("cmd") {
+			b.WriteString("⌘")
+		}
+		if has("ctrl") {
+			b.WriteString("⌃")
+		}
+		if has("alt") {
+			b.WriteString("⌥")
+		}
+		if has("shift") {
+			b.WriteString("⇧")
+		}
+		b.WriteString(key)
+		return b.String()
+	}
+	var parts []string
+	if has("ctrl") || has("cmd") {
+		parts = append(parts, "Ctrl")
+	}
+	if has("alt") {
+		parts = append(parts, "Alt")
+	}
+	if has("shift") {
+		parts = append(parts, "Shift")
+	}
+	return strings.Join(append(parts, key), "+")
+}
+
+// composerControlH is the single height shared by the Stop / Queue / Steer /
+// Send controls in the composer's trailing row.
+const composerControlH float32 = 30
+
+// styleComposerPrimary keeps a disabled primary control legible on light and
+// dark themes: Surface background + TextMuted ink instead of a faded accent.
+func styleComposerPrimary(btn ui.Element, spec ThemeSpec, t *ui.Theme, disabled bool) {
+	if disabled {
+		btn.Background(t.Surface).TextColor(t.TextMuted).Border(1, spec.Tokens.HairlineBorder)
+	}
 }
 
 func (app *App) renderFloatingComposer(c *ui.Context, spec ThemeSpec, th *threadItem) {
@@ -1823,12 +1911,10 @@ func (app *App) renderFloatingComposer(c *ui.Context, spec ThemeSpec, th *thread
 
 			ui.Row(c).AlignItems(ui.Center).Gap(SpaceTight).Justify(ui.End).Wrap().MaxWidthPercent(100).Children(func() {
 				hideEnterHint := app.vimEnabled && inComposer && (mode == vim.ModeVisual || mode == vim.ModeOpPending || ctrl.buf.Visual() != vim.VisualNone || ctrl.buf.PendingOp() != "")
-				if !hideEnterHint && (centerW == 0 || centerW >= 660) {
-					enterHint := m.ComposerEnterHintSend()
-					if running {
-						enterHint = m.ComposerEnterHintSteer(composerQueueHintKey())
-					}
-					ui.Text(c, enterHint).
+				// While a turn runs, the controls carry their own keycap/tooltips, so
+				// the footer hint is hidden; idle shows only the plain send/newline hint.
+				if !hideEnterHint && !running && (centerW == 0 || centerW >= 660) {
+					ui.Text(c, m.ComposerEnterHintSend()).
 						FontSize(11).
 						SingleLine().
 						TextColor(t.TextMuted)
@@ -1846,87 +1932,134 @@ func (app *App) renderFloatingComposer(c *ui.Context, spec ThemeSpec, th *thread
 				}
 				if running && th != nil {
 					canCancel := th.Capabilities.SupportsCancel
-					stopBtn := ui.Button(c.Key("btn-stop-turn"), "■ "+m.ComposerStop()).
+					stopEnabled := canCancel && !syncing
+					// Stop: neutral square icon button; it only turns red on hover.
+					stopBtn := ui.ButtonBase(c.Key("btn-stop-turn")).
+						Role(ui.RoleButton).
+						Label(m.ComposerStop()).
 						KeepFocus().
-						Disabled(!canCancel || syncing).
-						Padding(5, Space3).
-						Radius(RadiusMD)
-					if canCancel && !syncing {
-						stopBtn.TextColor(spec.Tokens.StatusFailed).
-							Border(1, spec.Tokens.StatusFailed.Alpha(0.45))
+						Disabled(!stopEnabled).
+						Size(composerControlH, composerControlH).
+						Shrink(0).
+						Radius(RadiusMD).
+						Border(1, spec.Tokens.HairlineBorder).
+						Center().
+						Transition(transitionInteractiveColors())
+					stopIconCol := t.TextMuted
+					if !stopEnabled {
+						stopIconCol = t.TextMuted.Alpha(0.5)
+					} else {
+						stopBtn.Cursor(ui.CursorPointer)
+						if stopBtn.Hovered() {
+							stopIconCol = spec.Tokens.StatusFailed
+							stopBtn.Background(spec.Tokens.StatusFailed.Alpha(0.10)).Border(1, spec.Tokens.StatusFailed.Alpha(0.45))
+						}
 					}
-					if syncing {
+					stopBtn.Children(func() {
+						ui.Icon(c, iconSquareFilled).Size(12, 12).TextColor(stopIconCol)
+					})
+					switch {
+					case syncing:
 						stopBtn.Tooltip(m.TooltipSyncingBlocked())
-					} else if !canCancel {
+					case !canCancel:
 						stopBtn.Tooltip(m.TooltipUnsupportedCancel())
+					default:
+						stopBtn.Tooltip(m.ComposerStop())
 					}
-					if stopBtn.Clicked() && canCancel && !syncing {
+					if stopBtn.Clicked() && stopEnabled {
 						_ = reg.Execute(vim.ActionTurnStop, nil)
 					}
 
 					canSteer := th.Capabilities.CanSteer
-					steerLbl := m.ComposerSteer() + " Ctrl+↵"
+					steerKey := actionKeycap(app, vim.ActionComposerSteer)
+					queueKey := actionKeycap(app, vim.ActionComposerQueue)
+					queueTip := m.ComposerQueue()
+					if queueKey != "" {
+						queueTip = m.ComposerQueueTooltip(queueKey)
+					}
+					queueDisabled := !hasDraft || syncing
+					var queueBtn ui.Element
 					if !canSteer {
-						queueBtn := ui.PrimaryButton(c.Key("btn-queue-turn"), m.ComposerQueue()).
-							KeepFocus().
-							Disabled(!hasDraft || syncing).
-							Padding(5, Space3).
-							Radius(RadiusMD)
-						if syncing {
-							queueBtn.Tooltip(m.TooltipSyncingBlocked())
-						}
-						if queueBtn.Clicked() && hasDraft && !syncing {
-							_ = reg.Execute(vim.ActionComposerQueue, nil)
-						}
-
-						steerBtn := ui.Button(c.Key("btn-send-turn"), steerLbl).
-							KeepFocus().
-							Disabled(true).
-							Padding(5, Space3).
-							Radius(RadiusMD).
-							TextColor(t.TextMuted)
-						if syncing {
-							steerBtn.Tooltip(m.TooltipSyncingBlocked())
-						} else {
-							steerBtn.Tooltip(m.TooltipUnsupportedSteer())
-						}
+						// No steering: queueing is the primary action (Enter queues too).
+						queueBtn = ui.PrimaryButton(c.Key("btn-queue-turn"), m.ComposerQueue())
+						styleComposerPrimary(queueBtn, spec, t, queueDisabled)
 					} else {
-						queueBtn := ui.Button(c.Key("btn-queue-turn"), m.ComposerQueue()).
-							KeepFocus().
-							Disabled(!hasDraft || syncing).
-							Padding(5, Space3).
-							Radius(RadiusMD)
-						if syncing {
-							queueBtn.Tooltip(m.TooltipSyncingBlocked())
-						}
-						if queueBtn.Clicked() && hasDraft && !syncing {
-							_ = reg.Execute(vim.ActionComposerQueue, nil)
-						}
+						queueBtn = ui.Button(c.Key("btn-queue-turn"), m.ComposerQueue())
+					}
+					queueBtn.KeepFocus().
+						Disabled(queueDisabled).
+						Height(composerControlH).
+						Padding(0, Space3).
+						Radius(RadiusMD)
+					if syncing {
+						queueBtn.Tooltip(m.TooltipSyncingBlocked())
+					} else {
+						queueBtn.Tooltip(queueTip)
+					}
+					if queueBtn.Clicked() && !queueDisabled {
+						_ = reg.Execute(vim.ActionComposerQueue, nil)
+					}
 
-						steerBtn := ui.PrimaryButton(c.Key("btn-send-turn"), steerLbl).
-							KeepFocus().
-							Disabled(!hasDraft || syncing).
-							Padding(5, Space3).
-							Radius(RadiusMD)
-						if syncing {
-							steerBtn.Tooltip(m.TooltipSyncingBlocked())
-						} else {
-							steerBtn.Tooltip(m.ComposerSteerTooltip())
+					steerDisabled := !canSteer || !hasDraft || syncing
+					var steerBtn ui.Element
+					if canSteer {
+						steerBtn = ui.PrimaryButton(c.Key("btn-send-turn"), "")
+						styleComposerPrimary(steerBtn, spec, t, steerDisabled)
+					} else {
+						steerBtn = ui.Button(c.Key("btn-send-turn"), "").TextColor(t.TextMuted)
+					}
+					steerBtn.Label(m.ComposerSteer()).
+						KeepFocus().
+						Disabled(steerDisabled).
+						Height(composerControlH).
+						Padding(0, SpaceSnug, 0, Space3).
+						Gap(SpaceTight).
+						AlignItems(ui.Center).
+						Radius(RadiusMD)
+					keycapFg := t.AccentText.Alpha(0.78)
+					keycapBg := t.AccentText.Alpha(0.16)
+					if steerDisabled {
+						keycapFg = t.TextMuted
+						keycapBg = t.TextMuted.Alpha(0.12)
+					}
+					steerBtn.Children(func() {
+						ui.Text(c, m.ComposerSteer()).FontSize(12).SingleLine()
+						// The one keycap in this row lives on the primary action.
+						if steerKey != "" {
+							ui.Text(c.Key("btn-send-turn-keycap"), steerKey).
+								FontSize(10.5).
+								SingleLine().
+								Shrink(0).
+								TextColor(keycapFg).
+								Background(keycapBg).
+								Padding(1, 5).
+								Radius(RadiusSM)
 						}
-						if steerBtn.Clicked() && hasDraft && !syncing {
-							_ = reg.Execute(vim.ActionComposerSteer, nil)
-						}
+					})
+					switch {
+					case syncing:
+						steerBtn.Tooltip(m.TooltipSyncingBlocked())
+					case !canSteer:
+						steerBtn.Tooltip(m.TooltipUnsupportedSteer())
+					default:
+						steerBtn.Tooltip(m.ComposerSteerTooltip(steerKey))
+					}
+					if steerBtn.Clicked() && !steerDisabled {
+						_ = reg.Execute(vim.ActionComposerSteer, nil)
 					}
 				} else {
 					sendLbl := m.ComposerSend() + " ↵"
 					if starting {
 						sendLbl = m.ComposerStartingSession(string(app.effectiveComposerHarness()))
 					}
+					sendDisabled := !hasDraft || syncing || starting
 					sendBtn := ui.PrimaryButton(c.Key("btn-send-turn"), sendLbl).
 						KeepFocus().
-						Disabled(!hasDraft || syncing || starting).
-						Padding(5, 14).
+						Disabled(sendDisabled).
+						Height(composerControlH).
+						Padding(0, 14).
 						Radius(RadiusMD)
+					styleComposerPrimary(sendBtn, spec, t, sendDisabled)
 					if syncing {
 						sendBtn.Tooltip(m.TooltipSyncingBlocked())
 					} else if starting {
@@ -1944,6 +2077,7 @@ func (app *App) renderFloatingComposer(c *ui.Context, spec ThemeSpec, th *thread
 
 	app.renderComposerAutocompleteOverlay(c, spec, card, th, dockW)
 }
+
 // renderComposerFooter renders Zeron's quiet single-row footer bar beneath the composer pill:
 // Left: [Access + Plan] [Host › Project › Branch (Place)] [optional shared warning] | Right: [Provider · Model · Effort]
 func (app *App) renderComposerFooter(c *ui.Context, spec ThemeSpec, th *threadItem) {
@@ -2235,4 +2369,147 @@ func displayColumns(line string) int {
 		}
 	}
 	return cols
+}
+
+// Timeline focus marker geometry (signoff 5.2): a short tick in the 8px left
+// slot of each message column, aligned with the message's first line.
+const (
+	timelineFocusSlotW float32 = 8
+	timelineFocusTickW float32 = 3
+	timelineFocusTickH float32 = 16
+	// timelineTurnRailMinMsgs is the minimum conversation length before the
+	// right-side turn rail appears (and only when the list can scroll).
+	timelineTurnRailMinMsgs = 6
+)
+
+// timelineFocusTickOffset returns the tick's Y offset inside the message
+// column: assistant replies start with the fixed 20px meta row, user bubbles
+// with a 10px top padding before their first text line.
+func timelineFocusTickOffset(role protocol.MessageRole) float32 {
+	if role == protocol.RoleUser {
+		return 10 + 1
+	}
+	return (assistantMetaRowH - timelineFocusTickH) / 2
+}
+
+func timelineShowsTurnRail(msgCount int, scrollMaxY float32) bool {
+	return msgCount >= timelineTurnRailMinMsgs && scrollMaxY > 0
+}
+
+// renderTimelineTurnRail draws the long-conversation minimap on the right,
+// next to the scrollbar track. Ticks are monochrome; only the current turn
+// uses Accent.
+func (app *App) renderTimelineTurnRail(c *ui.Context, spec ThemeSpec, msgs []*timelineMessage) {
+	t := c.Theme()
+	m := app.msgs()
+	railGap := Space1
+	baseTickH := float32(6)
+	asstTickH := float32(9)
+	curTickH := float32(14)
+	switch {
+	case len(msgs) > 60:
+		railGap, baseTickH, asstTickH, curTickH = 1, 2, 3, 6
+	case len(msgs) > 24:
+		railGap, baseTickH, asstTickH, curTickH = SpaceHair, 3, 5, 8
+	}
+	idle := t.TextMuted.Alpha(0.38)
+	ui.Column(c.Key("timeline-turn-rail")).
+		Width(12).
+		FillHeight().
+		Clip().
+		Padding(Space4, SpaceHair, Space4, 0).
+		Gap(railGap).
+		AlignItems(ui.Center).
+		Justify(ui.Center).
+		Children(func() {
+			activeMsgIdx := app.focusedMsgIdx
+			if activeMsgIdx < 0 || activeMsgIdx >= len(msgs) {
+				activeMsgIdx = len(msgs) - 1
+			}
+			for i, msg := range msgs {
+				i, msg := i, msg
+				isCurrent := i == activeMsgIdx
+				tickW := float32(2)
+				tickH := baseTickH
+				tickCol := idle
+				if msg.Role == protocol.RoleAssistant {
+					tickH = asstTickH
+				}
+				if isCurrent {
+					tickW = 3
+					tickH = curTickH
+					tickCol = t.Accent
+				}
+				lbl := m.TimelineTurnRailLabel(i+1, len(msgs))
+				tick := ui.Box(c.Key(fmt.Sprintf("turn-rail-tick-%d", i))).
+					Role(ui.RoleButton).
+					Label(lbl).
+					Tooltip(lbl).
+					Focusable().
+					TabStop(false).
+					Size(tickW, tickH).
+					Radius(RadiusPill).
+					Background(tickCol).
+					Cursor(ui.CursorPointer)
+				if tick.Clicked() {
+					app.focusedMsgIdx = i
+					app.timelineList.ScrollIntoView(i)
+					if !app.vimEnabled {
+						app.blurWorkspaceRootFocus(vim.CtxTimeline)
+					} else {
+						app.returnToNormalFocus(vim.CtxTimeline)
+					}
+				}
+			}
+		})
+}
+
+// renderInlineDisclosure is the shared quiet disclosure primitive used by the
+// work-log summary (and mirrored by the thinking meta row): 12px muted text
+// ending in › / ⌄, its text optically flush with the reply body (the hover
+// background bleeds left through a negative margin). It returns true when
+// clicked.
+func (app *App) renderInlineDisclosure(c *ui.Context, spec ThemeSpec, key, label string, expanded, clickable bool) bool {
+	t := c.Theme()
+	arrow := "›"
+	if expanded {
+		arrow = "⌄"
+	}
+	row := ui.Row(c.Key(key)).
+		Label(label).
+		Height(assistantMetaRowH).
+		Padding(0, SpaceTight).
+		Margin(0, 0, 0, -SpaceTight).
+		Gap(Space1).
+		Radius(RadiusSM).
+		AlignItems(ui.Center).
+		AlignSelf(ui.Start).
+		Transition(transitionInteractiveColors())
+	if clickable {
+		row.Role(ui.RoleButton).
+			Expanded(expanded).
+			Focusable().
+			KeepFocus().
+			TabStop(false).
+			Cursor(ui.CursorPointer)
+		switch {
+		case row.Pressed():
+			row.Background(spec.Tokens.MenuSelectedBg)
+		case row.Hovered():
+			row.Background(t.SurfaceHover)
+		}
+	}
+	row.Children(func() {
+		ui.Text(c, label).
+			FontSize(12).
+			FontFeatures("tnum").
+			SingleLine().
+			TruncateMiddle().
+			MinWidth(0).
+			TextColor(t.TextMuted)
+		if clickable {
+			ui.Text(c, arrow).FontSize(12).SingleLine().Shrink(0).TextColor(t.TextMuted)
+		}
+	})
+	return clickable && row.Clicked()
 }

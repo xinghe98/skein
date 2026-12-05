@@ -140,18 +140,18 @@ func (app *App) setSessionPlanMode(th *threadItem, on bool) {
 	app.applySessionAccessMode(th, app.effectiveBaseAccess(th))
 }
 
-func accessGlyphAndTitle(m interface {
+func accessIconAndTitle(m interface {
 	ComposerAccessSupervised() string
 	ComposerAccessEdits() string
 	ComposerAccessFull() string
-}, mode protocol.AccessMode) (glyph, title string) {
+}, mode protocol.AccessMode) (icon *ui.SVG, title string) {
 	switch mode {
 	case protocol.AccessAutoEdit:
-		return "✎", m.ComposerAccessEdits()
+		return iconPencilLine, m.ComposerAccessEdits()
 	case protocol.AccessFullAuto:
-		return "✦", m.ComposerAccessFull()
+		return iconShieldOff, m.ComposerAccessFull()
 	default:
-		return "◎", m.ComposerAccessSupervised()
+		return iconShieldCheck, m.ComposerAccessSupervised()
 	}
 }
 
@@ -170,7 +170,7 @@ func (app *App) renderAccessChipAndPopover(c *ui.Context, spec ThemeSpec, th *th
 		curAccess = th.AccessMode
 	}
 	planOn := curAccess == protocol.AccessPlan
-	glyph, title := accessGlyphAndTitle(m, baseMode)
+	glyph, title := accessIconAndTitle(m, baseMode)
 
 	chipLabel := title
 	if planOn {
@@ -222,12 +222,12 @@ func (app *App) renderAccessChipAndPopover(c *ui.Context, spec ThemeSpec, th *th
 	}
 
 	trigger.Children(func() {
-		ui.Text(c, glyph).FontSize(12).SingleLine().Shrink(0).TextColor(iconCol)
+		ui.Icon(c, glyph).Size(14, 14).Shrink(0).TextColor(iconCol)
 		ui.Text(c, title).FontSize(12).SingleLine().TextColor(textCol)
 		if planOn {
 			ui.Text(c, m.ComposerPlanShort()).
 				FontSize(11).
-				Bold().
+				FontWeight(600).
 				SingleLine().
 				Shrink(0).
 				TextColor(t.Accent).
@@ -263,28 +263,28 @@ func (app *App) renderAccessChipAndPopover(c *ui.Context, spec ThemeSpec, th *th
 		options := []struct {
 			key   string
 			mode  protocol.AccessMode
-			glyph string
+			glyph *ui.SVG
 			title string
 			hint  string
 		}{
 			{
 				key:   "access-opt-supervised",
 				mode:  protocol.AccessAsk,
-				glyph: "◎",
+				glyph: iconShieldCheck,
 				title: m.ComposerAccessSupervised(),
 				hint:  m.ComposerAccessSupervisedHint(),
 			},
 			{
 				key:   "access-opt-edits",
 				mode:  protocol.AccessAutoEdit,
-				glyph: "✎",
+				glyph: iconPencilLine,
 				title: m.ComposerAccessEdits(),
 				hint:  m.ComposerAccessEditsHint(),
 			},
 			{
 				key:   "access-opt-full",
 				mode:  protocol.AccessFullAuto,
-				glyph: "✦",
+				glyph: iconShieldOff,
 				title: m.ComposerAccessFull(),
 				hint:  m.ComposerAccessFullHint(),
 			},
@@ -324,13 +324,17 @@ func (app *App) renderAccessChipAndPopover(c *ui.Context, spec ThemeSpec, th *th
 						if selected {
 							gCol = t.Accent
 						}
-						ui.Text(c, opt.glyph).FontSize(13).SingleLine().Shrink(0).Padding(1, 0, 0, 0).TextColor(gCol)
+						ui.Box(c).Size(16, 18).Shrink(0).Center().Children(func() {
+							ui.Icon(c, opt.glyph).Size(15, 15).TextColor(gCol)
+						})
 						ui.Column(c).Grow(1).MinWidth(0).Gap(SpaceHair).Children(func() {
-							ui.Text(c, opt.title).FontSize(13).Bold().TextColor(t.Text)
+							ui.Text(c, opt.title).FontSize(12).FontWeight(600).TextColor(t.Text)
 							ui.Text(c, opt.hint).FontSize(11).TextColor(t.TextMuted)
 						})
 						if selected {
-							ui.Text(c, "✓").FontSize(12).Bold().Shrink(0).Padding(1, 0, 0, 0).TextColor(t.Accent)
+							ui.Box(c).Size(16, 18).Shrink(0).Center().Children(func() {
+								ui.Text(c, "✓").FontSize(12).Bold().TextColor(t.Accent)
+							})
 						}
 					})
 				}
@@ -356,9 +360,11 @@ func (app *App) renderAccessChipAndPopover(c *ui.Context, spec ThemeSpec, th *th
 					if planOn {
 						gCol = t.Accent
 					}
-					ui.Text(c, "▤").FontSize(13).SingleLine().Shrink(0).TextColor(gCol)
+					ui.Box(c).Size(16, 16).Shrink(0).Center().Children(func() {
+						ui.Icon(c, iconListChecks).Size(15, 15).TextColor(gCol)
+					})
 					ui.Column(c).Grow(1).MinWidth(0).Gap(SpaceHair).Children(func() {
-						ui.Text(c, m.ComposerPlanMode()).FontSize(13).Bold().TextColor(t.Text)
+						ui.Text(c, m.ComposerPlanMode()).FontSize(12).FontWeight(600).TextColor(t.Text)
 						ui.Text(c, m.ComposerPlanModeHint()).FontSize(11).TextColor(t.TextMuted)
 					})
 					sw := ui.Switch(c.Key("switch-plan-mode"), &planVal).

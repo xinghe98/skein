@@ -97,11 +97,11 @@ func TestIMENormalGateAcrossContextsAndModalCloseRecovery(t *testing.T) {
 	assertNormalIMEOff(t, tt, app, "restored-CtxChat")
 
 	// Clicking interactive NORMAL-mode toggles (Thought, WorkLog, Plan Tray) must NOT steal keyboard focus or break IME-off.
-	if err := tt.Click("Thought · 1.4s"); err != nil {
+	if err := tt.Click("Thought 1.4s"); err != nil {
 		t.Fatalf("click Thought row: %v", err)
 	}
 	assertNormalIMEOff(t, tt, app, "after-click-thought-row")
-	if err := tt.Click("Edited ssh.go & tls.go (+138 -7)"); err != nil {
+	if err := tt.Click("Edited ssh.go & tls.go"); err != nil {
 		t.Fatalf("click WorkLog row: %v", err)
 	}
 	assertNormalIMEOff(t, tt, app, "after-click-worklog-row")

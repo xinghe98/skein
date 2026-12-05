@@ -3,6 +3,8 @@ package gui
 import (
 	"fmt"
 	"math"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -11,14 +13,24 @@ import (
 
 const (
 	thinkingWeavePeriodSec = 1.65
-	thinkingRailPeriodSec  = 1.55
-	thinkingSkelPeriodSec  = 1.45
-	thinkingLoaderW        = float32(24)
-	thinkingLoaderH        = float32(16)
 	thinkingStaticPhase    = math.Pi / 6.0
+	// assistantMetaRowH is the fixed height of the per-reply meta row
+	// ([slot] Harness · Thinking 3s ›) that heads every assistant reply.
+	assistantMetaRowH = float32(20)
+	// assistantMetaSlot is the single 14px leading slot shared by the live
+	// loader and the harness glyph, so the row never changes width.
+	assistantMetaSlot = float32(14)
+	// thinkingMetaFade is how long the "· Thinking Xs ›" fragment fades out when
+	// a no-thinking harness turns its placeholder into the actual reply.
+	thinkingMetaFade = 120 * time.Millisecond
+	// thinkingLoaderFPS caps the loader; after thinkingLoaderSlowAfter it
+	// drops to thinkingLoaderSlowFPS to save power on long thoughts.
+	thinkingLoaderFPS       = 30
+	thinkingLoaderSlowFPS   = 15
+	thinkingLoaderSlowAfter = 30 * time.Second
 )
 
-// shouldAnimateThinking gates 60fps GPU repaint requests so headless tests
+// shouldAnimateThinking gates GPU repaint requests so headless tests
 // terminate deterministically and OS ReduceMotion renders a calm static state.
 func (app *App) shouldAnimateThinking(c *ui.Context) bool {
 	return app.motionEnabled && !app.headless && !c.Instant() && !c.Preferences().ReduceMotion
@@ -46,182 +58,266 @@ func clamp01f(v float32) float32 {
 	return v
 }
 
+// formatThinkingElapsed renders a thinking duration: one decimal below 10s,
+// whole seconds below a minute, "1m 12s" from a minute on.
+func formatThinkingElapsed(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	switch {
+	case d < 10*time.Second:
+		return fmt.Sprintf("%.1fs", d.Seconds())
+	case d < time.Minute:
+		return fmt.Sprintf("%ds", int(d.Seconds()))
+	default:
+		total := int(d.Seconds())
+		return fmt.Sprintf("%dm %ds", total/60, total%60)
+	}
+}
+
+// formatThoughtSeconds converts the projected ThoughtSec string ("1.4") to the
+// same display format as the live timer; unparsable values pass through.
+func formatThoughtSeconds(sec string) string {
+	sec = strings.TrimSpace(sec)
+	if sec == "" {
+		return ""
+	}
+	v, err := strconv.ParseFloat(strings.TrimSuffix(sec, "s"), 64)
+	if err != nil || v < 0 {
+		return sec
+	}
+	return formatThinkingElapsed(time.Duration(v * float64(time.Second)))
+}
+
 func (app *App) formatThoughtHeaderLabel(now time.Time, msg *timelineMessage) string {
 	m := app.msgs()
 	if msg.ThoughtStreaming {
 		if !msg.ThoughtStartedAt.IsZero() && !now.IsZero() {
 			elapsed := now.Sub(msg.ThoughtStartedAt)
 			if elapsed >= 100*time.Millisecond && elapsed < 24*time.Hour {
-				return m.TimelineThinkingLiveElapsed(fmt.Sprintf("%.1f", elapsed.Seconds()))
+				return m.TimelineThinkingLiveElapsed(formatThinkingElapsed(elapsed))
 			}
 		}
 		return m.TimelineThinkingLive()
 	}
 	if msg.ThoughtSec != "" {
-		return m.TimelineThought(msg.ThoughtSec)
+		return m.TimelineThought(formatThoughtSeconds(msg.ThoughtSec))
 	}
 	return m.TimelineThoughtCompleted()
 }
 
-// renderAssistantHarnessAndThought renders the quiet harness provenance header
-// (原样搬运 harness) and interactive thinking disclosure (live GPU animation +
-// collapsible verbatim thinking body) above an assistant reply.
+// assistantMetaState classifies the four meta-row states (signoff §2).
+type assistantMetaState int
+
+const (
+	metaNoThought      assistantMetaState = iota // ◆ OMP
+	metaStreaming                                // [loader] OMP · Thinking 3s ›
+	metaThoughtDone                              // ◆ OMP · Thought 1.4s ›
+	metaThoughtNoTimer                           // ◆ OMP · Thought (no body, not clickable)
+)
+
+func assistantMetaStateFor(msg *timelineMessage) assistantMetaState {
+	switch {
+	case msg.ThoughtStreaming:
+		return metaStreaming
+	case msg.ThoughtText != "":
+		return metaThoughtDone
+	case msg.ThoughtSec != "":
+		return metaThoughtNoTimer
+	default:
+		return metaNoThought
+	}
+}
+
+// metaFadeState remembers the last live placeholder label per thread so the
+// fragment can fade out in place when a no-thinking harness starts replying.
+type metaFadeState struct {
+	label     string
+	fadeStart time.Time
+}
+
+// renderAssistantHarnessAndThought renders the fixed 20px meta row that heads
+// every assistant reply plus, when expanded, the verbatim thinking body.
 func (app *App) renderAssistantHarnessAndThought(c *ui.Context, spec ThemeSpec, th *threadItem, msg *timelineMessage) {
 	if msg == nil {
 		return
 	}
 	t := c.Theme()
+	now := c.Now()
 
-	// 1. Harness provenance header (e.g. ✦ Antigravity, ◈ Codex, ◆ OMP, ◎ OpenCode).
 	harnessKind := msg.Harness
 	if harnessKind == "" && th != nil {
 		harnessKind = th.Harness
 	}
-	if harnessKind != "" {
-		mark, displayName := harnessMarkAndShortName(harnessKind)
-		ui.Row(c.Key(fmt.Sprintf("asst-harness-%d", msg.ID))).
-			Gap(Space1).
-			AlignItems(ui.Center).
-			Children(func() {
-				ui.Text(c, mark).
-					FontSize(11).
-					TextColor(t.Accent)
-				ui.Text(c, displayName).
-					FontSize(11).
-					Bold().
-					TextColor(t.TextMuted)
-			})
-	}
-
-	// 2. Interactive thinking disclosure (shown while streaming or when thought data exists).
-	if !msg.ThoughtStreaming && msg.ThoughtSec == "" && msg.ThoughtText == "" {
-		return
-	}
-
-	labelText := app.formatThoughtHeaderLabel(c.Now(), msg)
-	canToggle := msg.ThoughtStreaming || msg.ThoughtText != ""
+	mark, displayName := harnessMarkAndShortName(harnessKind)
+	state := assistantMetaStateFor(msg)
+	labelText := app.formatThoughtHeaderLabel(now, msg)
+	canToggle := state == metaStreaming || state == metaThoughtDone
 	animate := app.shouldAnimateThinking(c)
 	reduceMotion := c.Preferences().ReduceMotion
 	tickElapsedOnly := !animate && !app.headless && !c.Instant() && !msg.ThoughtStartedAt.IsZero()
-	arrow := "▸"
-	if msg.ThoughtOpen {
-		arrow = "▾"
-	}
+	slowLoader := !msg.ThoughtStartedAt.IsZero() && now.Sub(msg.ThoughtStartedAt) > thinkingLoaderSlowAfter
 
-	thoughtRow := ui.Row(c.Key(fmt.Sprintf("thought-row-%d", msg.ID))).
-		Role(ui.RoleButton).
-		Expanded(msg.ThoughtOpen).
-		Label(labelText).
-		Focusable().
-		KeepFocus().
-		TabStop(false).
-		Gap(SpaceTight).
-		AlignItems(ui.Center).
-		Transition(transitionInteractiveColors())
-	if canToggle {
-		thoughtRow.Cursor(ui.CursorPointer)
+	// Placeholder fade bookkeeping (latest assistant reply of the thread only).
+	threadKey := ""
+	isLatest := false
+	if th != nil && len(th.Messages) > 0 && th.Messages[len(th.Messages)-1] == msg {
+		threadKey = th.ID
+		isLatest = true
 	}
-
-	if msg.ThoughtStreaming {
-		borderCol := spec.Tokens.HairlineBorder
-		if thoughtRow.Hovered() || msg.ThoughtOpen {
-			borderCol = spec.Tokens.ActiveBorder
+	var fadeLabel string
+	var fadeAlpha float32
+	if isLatest {
+		if app.metaFade == nil {
+			app.metaFade = make(map[string]*metaFadeState)
 		}
-		bgCol := spec.Tokens.TrayBg
-		if thoughtRow.Hovered() {
-			bgCol = t.SurfaceHover
-		}
-		thoughtRow.
-			Padding(Space1, SpaceSnug).
-			Radius(RadiusLG).
-			Background(bgCol).
-			Border(1, borderCol)
-	} else {
-		thoughtRow.
-			Padding(2, Space1).
-			Radius(RadiusSM)
-		if canToggle && thoughtRow.Hovered() {
-			thoughtRow.Background(t.SurfaceHover)
-		}
-	}
-
-	if thoughtRow.Clicked() && canToggle {
-		msg.ThoughtOpen = !msg.ThoughtOpen
-		if msg.MsgKey != "" {
-			app.thoughtExpanded[msg.MsgKey] = msg.ThoughtOpen
-		}
-	}
-
-	thoughtRow.Children(func() {
-		if msg.ThoughtStreaming {
-			loaderBox := ui.Box(c.Key(fmt.Sprintf("thought-loader-%d", msg.ID))).
-				Size(thinkingLoaderW, thinkingLoaderH)
-			accent := t.Accent
-			working := spec.Tokens.StatusWorking
-			muted := t.TextMuted
-			strokeW := GlyphStrokeWeight(spec.Dark)
-			loaderBox.Draw(func(p *ui.Painter, r ui.Rect) {
-				drawThinkingWeaveLoader(p, r, accent, working, muted, strokeW, animate, reduceMotion)
-				if tickElapsedOnly {
-					p.After(250 * time.Millisecond)
+		switch {
+		case state == metaStreaming && msg.ThoughtText == "":
+			app.metaFade[threadKey] = &metaFadeState{label: labelText}
+		case state == metaNoThought:
+			if fs := app.metaFade[threadKey]; fs != nil {
+				if !animate || now.IsZero() {
+					delete(app.metaFade, threadKey)
+					break
 				}
-			})
-			ui.Text(c, labelText).
-				FontSize(12).
-				Bold().
-				TextColor(t.Text)
-			ui.Text(c, arrow).
-				FontSize(11).
-				TextColor(t.TextMuted)
-			return
+				if fs.fadeStart.IsZero() {
+					fs.fadeStart = now
+				}
+				fadeAlpha = 1 - float32(now.Sub(fs.fadeStart))/float32(thinkingMetaFade)
+				if fadeAlpha <= 0 {
+					delete(app.metaFade, threadKey)
+					fadeAlpha = 0
+				} else {
+					fadeLabel = fs.label
+				}
+			}
+		default:
+			delete(app.metaFade, threadKey)
 		}
-		ui.Text(c, arrow+" "+labelText).
-			FontSize(12).
-			TextColor(t.TextMuted)
-	})
+	}
 
-	if !msg.ThoughtOpen || (!msg.ThoughtStreaming && msg.ThoughtText == "") {
+	arrow := "›"
+	if msg.ThoughtOpen {
+		arrow = "⌄"
+	}
+
+	ui.Row(c.Key(fmt.Sprintf("asst-meta-%d", msg.ID))).
+		Height(assistantMetaRowH).
+		AlignItems(ui.Center).
+		Gap(Space1).
+		Children(func() {
+			// 1. Shared 14px slot: live loader while thinking, harness glyph otherwise.
+			slot := ui.Box(c.Key(fmt.Sprintf("asst-meta-slot-%d", msg.ID))).
+				Size(assistantMetaSlot, assistantMetaSlot).
+				Shrink(0).
+				Center()
+			if state == metaStreaming {
+				accent := t.Accent
+				muted := t.TextMuted
+				strokeW := GlyphStrokeWeight(spec.Dark)
+				slot.Draw(func(p *ui.Painter, r ui.Rect) {
+					drawThinkingWeaveLoader(p, r, accent, muted, strokeW, animate, reduceMotion, slowLoader)
+					if tickElapsedOnly {
+						// Reduce Motion: keep the timer honest at 1Hz, no motion.
+						p.After(time.Second)
+					}
+				})
+			} else {
+				slot.Children(func() {
+					ui.Text(c, mark).FontSize(11).SingleLine().TextColor(t.TextMuted)
+				})
+			}
+
+			// 2. Harness name (quiet provenance; never Accent).
+			ui.Text(c.Key(fmt.Sprintf("asst-harness-%d", msg.ID)), displayName).
+				FontSize(12).
+				SingleLine().
+				Shrink(0).
+				TextColor(t.TextMuted)
+
+			// 3. Thinking fragment.
+			if state == metaNoThought {
+				if fadeLabel != "" && fadeAlpha > 0 {
+					ui.Row(c.Key(fmt.Sprintf("asst-meta-fade-%d", msg.ID))).
+						Gap(Space1).
+						AlignItems(ui.Center).
+						Opacity(fadeAlpha).
+						Draw(func(p *ui.Painter, r ui.Rect) { p.After(16 * time.Millisecond) }).
+						Children(func() {
+							ui.Text(c, "·").FontSize(12).SingleLine().TextColor(t.TextMuted)
+							ui.Text(c, fadeLabel+" ›").FontSize(12).FontFeatures("tnum").SingleLine().TextColor(t.TextMuted)
+						})
+				}
+				return
+			}
+			ui.Text(c, "·").FontSize(12).SingleLine().Shrink(0).TextColor(t.TextMuted)
+			labelCol := t.TextMuted
+			if state == metaStreaming {
+				labelCol = t.Text
+			}
+			if !canToggle {
+				ui.Text(c, labelText).FontSize(12).FontFeatures("tnum").SingleLine().TextColor(labelCol)
+				return
+			}
+			// Click target is the label + SpaceTight padding only (never the full row);
+			// the negative margin keeps the text optically glued to the separator.
+			btn := ui.Row(c.Key(fmt.Sprintf("thought-row-%d", msg.ID))).
+				Role(ui.RoleButton).
+				Expanded(msg.ThoughtOpen).
+				Label(labelText).
+				Focusable().
+				KeepFocus().
+				TabStop(false).
+				Height(assistantMetaRowH).
+				Padding(0, SpaceTight).
+				Margin(0, 0, 0, -SpaceTight).
+				Gap(Space1).
+				Radius(RadiusSM).
+				AlignItems(ui.Center).
+				Cursor(ui.CursorPointer).
+				Transition(transitionInteractiveColors())
+			switch {
+			case btn.Pressed():
+				btn.Background(spec.Tokens.MenuSelectedBg)
+			case btn.Hovered():
+				btn.Background(t.SurfaceHover)
+			}
+			if btn.Clicked() {
+				msg.ThoughtOpen = !msg.ThoughtOpen
+				if msg.MsgKey != "" {
+					app.thoughtExpanded[msg.MsgKey] = msg.ThoughtOpen
+				}
+			}
+			btn.Children(func() {
+				ui.Text(c, labelText).FontSize(12).FontFeatures("tnum").SingleLine().TextColor(labelCol)
+				ui.Text(c, arrow).FontSize(12).SingleLine().TextColor(t.TextMuted)
+			})
+		})
+
+	if !msg.ThoughtOpen || !canToggle {
 		return
 	}
-
-	app.renderExpandedThoughtBody(c, spec, msg, animate, reduceMotion)
+	app.renderExpandedThoughtBody(c, spec, msg, animate)
 }
 
-func (app *App) renderExpandedThoughtBody(
-	c *ui.Context,
-	spec ThemeSpec,
-	msg *timelineMessage,
-	animate bool,
-	reduceMotion bool,
-) {
+// renderExpandedThoughtBody shows the verbatim reasoning with a static 1px
+// hairline rail. No streaming border box, no shimmer, no skeleton.
+func (app *App) renderExpandedThoughtBody(c *ui.Context, spec ThemeSpec, msg *timelineMessage, animate bool) {
 	t := c.Theme()
 	m := app.msgs()
 
 	bodyCol := ui.Column(c.Key(fmt.Sprintf("thought-body-%d", msg.ID))).
 		FillWidth().
 		Gap(SpaceTight).
-		Padding(SpaceTight, SpaceSnug, SpaceTight, Space3).
+		Padding(Space1, SpaceSnug, Space1, Space3).
 		Transition(transitionDisclosureBody())
 
-	borderCol := t.Border
-	accent := t.Accent
-	working := spec.Tokens.StatusWorking
-	streaming := msg.ThoughtStreaming
+	railCol := spec.Tokens.HairlineBorder
 	bodyCol.Draw(func(p *ui.Painter, r ui.Rect) {
-		if r.W <= 0 || r.H <= 6 {
+		if r.W <= 0 || r.H <= 4 {
 			return
 		}
-		rail := ui.Rect{
-			X: r.X + 1,
-			Y: r.Y + 3,
-			W: 2.5,
-			H: r.H - 6,
-		}
-		if streaming {
-			drawThinkingShimmerRail(p, rail, borderCol, accent, working, animate, reduceMotion)
-		} else {
-			p.Fill(rail, borderCol, 1.25)
-		}
+		p.Fill(ui.Rect{X: r.X, Y: r.Y + 2, W: 1, H: r.H - 4}, railCol, 0)
 	})
 
 	mdOpts := ui.Local(bodyCol, "skein-thought-md-opts", func() markdown.Options {
@@ -242,21 +338,9 @@ func (app *App) renderExpandedThoughtBody(
 			}
 			return
 		}
-
-		// Waiting for the first reasoning token: quiet prompt + staggered shimmer skeleton.
 		ui.Text(c, m.TimelineThinkingWaiting()).
-			FontSize(11).
+			FontSize(12).
 			TextColor(t.TextMuted)
-		skel := ui.Box(c.Key(fmt.Sprintf("thought-skeleton-%d", msg.ID))).
-			FillWidth().
-			MaxWidth(360).
-			Height(34)
-		skelBorder := t.Border
-		skelAccent := t.Accent
-		skelMuted := t.TextMuted
-		skel.Draw(func(p *ui.Painter, r ui.Rect) {
-			drawThinkingSkeleton(p, r, skelBorder, skelAccent, skelMuted, animate, reduceMotion)
-		})
 	})
 }
 
@@ -281,247 +365,66 @@ func syncThoughtMarkdownTheme(dst *markdown.Theme, t *ui.Theme, spec ThemeSpec) 
 	dst.ItemSpacing = 0.2
 }
 
-type weaveBead struct {
-	x, y  float32
-	z     float64
-	color ui.Color
+// thinkingLoaderPhase returns the loader phase: time-driven only while the
+// loader actually animates, a fixed resting phase otherwise, so static frames
+// (headless, Instant, Reduce Motion) never drift between repaints.
+func thinkingLoaderPhase(animate bool, now time.Time) float64 {
+	if !animate {
+		return thinkingStaticPhase
+	}
+	return (thinkingAnimSeconds(now) / thinkingWeavePeriodSec) * 2.0 * math.Pi
 }
 
-// drawThinkingWeaveLoader paints Skein's signature harmonic braided-thread loader:
-// twin tapered sine ribbons enclosing three depth-sorted Oklab luminous beads gliding
-// along a figure-8 lemniscate weave with soft radial glows.
+// drawThinkingWeaveLoader paints Skein's minimal braided-thread loader in a
+// 14px slot: one thin sine trajectory plus up to three crisp Oklab beads
+// gliding along it. No halos and no status-color mixing; capped at 30fps
+// (15fps after 30s of thinking).
 func drawThinkingWeaveLoader(
 	p *ui.Painter,
 	r ui.Rect,
-	accent, working, muted ui.Color,
+	accent, muted ui.Color,
 	strokeW float32,
-	animate, reduceMotion bool,
+	animate, reduceMotion, slow bool,
 ) {
 	if r.W <= 2 || r.H <= 2 {
 		return
 	}
 	if animate {
-		p.AnimationFrameRate(60)
+		if slow {
+			p.AnimationFrameRate(thinkingLoaderSlowFPS)
+		} else {
+			p.AnimationFrameRate(thinkingLoaderFPS)
+		}
 	}
+	phase := thinkingLoaderPhase(animate && !reduceMotion, p.Now())
 
-	phase := thinkingStaticPhase
-	if !reduceMotion {
-		sec := thinkingAnimSeconds(p.Now())
-		phase = (sec / thinkingWeavePeriodSec) * 2.0 * math.Pi
-	}
-
-	padX := float32(2)
+	padX := float32(1)
 	spanW := r.W - 2*padX
-	if spanW < 4 {
-		spanW = r.W
-		padX = 0
-	}
-	cx := r.X + r.W*0.5
 	cy := r.Y + r.H*0.5
-	amp := r.H * 0.28
+	amp := r.H * 0.26
 
-	// 1. Twin tapered harmonic sine threads forming a delicate skein spindle.
-	const samples = 15
-	var strandA [samples][2]float32
-	var strandB [samples][2]float32
+	const samples = 13
+	var strand [samples][2]float32
 	for i := 0; i < samples; i++ {
 		u := float64(i) / float64(samples-1)
 		env := math.Sin(u * math.Pi)
 		x := r.X + padX + spanW*float32(u)
-		yA := cy + amp*float32(env*math.Sin(u*2.0*math.Pi-phase))
-		yB := cy - amp*float32(env*math.Sin(u*2.0*math.Pi-phase+0.55))
-		strandA[i] = [2]float32{x, yA}
-		strandB[i] = [2]float32{x, yB}
+		y := cy + amp*float32(env*math.Sin(u*2.0*math.Pi-phase))
+		strand[i] = [2]float32{x, y}
 	}
-	strandStroke := strokeW * 0.85
-	if strandStroke < 0.9 {
-		strandStroke = 0.9
-	}
-	p.StrokePolyline(strandA[:], strandStroke, accent.Alpha(0.32))
-	p.StrokePolyline(strandB[:], strandStroke*0.85, working.MixOklab(muted, 0.35).Alpha(0.26))
+	lineW := max(float32(0.9), strokeW*0.8)
+	p.StrokePolyline(strand[:], lineW, accent.MixOklab(muted, 0.45).Alpha(0.55))
 
-	// 2. Three phase-offset luminous beads orbiting along an infinity braid (lemniscate).
-	var beads [3]weaveBead
-	rx := spanW * 0.40
-	ry := r.H * 0.27
 	for k := 0; k < 3; k++ {
-		theta := phase + float64(k)*(2.0*math.Pi/3.0)
-		bx := cx + rx*float32(math.Sin(theta))
-		by := cy + ry*float32(math.Sin(2.0*theta))
-		z := 0.5 + 0.5*math.Cos(theta) // 0 = far/back strand, 1 = near/front strand
-		col := accent.MixOklab(working, float32(k)*0.35)
-		if reduceMotion {
-			// Calm balanced resting triad with gentle harmonic spacing.
-			uStatic := 0.18 + 0.32*float32(k)
-			bx = r.X + padX + spanW*uStatic
-			by = cy
-			if k == 1 {
-				z = 0.92
-			} else {
-				z = 0.55
-			}
+		u := math.Mod(phase/(2.0*math.Pi)+float64(k)/3.0, 1.0)
+		if u < 0 {
+			u += 1
 		}
-		beads[k] = weaveBead{x: bx, y: by, z: z, color: col}
-	}
-
-	// Sort 3 beads back-to-front by z so front beads cleanly weave over back beads.
-	if beads[0].z > beads[1].z {
-		beads[0], beads[1] = beads[1], beads[0]
-	}
-	if beads[1].z > beads[2].z {
-		beads[1], beads[2] = beads[2], beads[1]
-	}
-	if beads[0].z > beads[1].z {
-		beads[0], beads[1] = beads[1], beads[0]
-	}
-
-	for _, b := range beads {
-		zf := float32(b.z)
-		coreD := 2.4 + 1.5*zf
-		haloD := coreD + 3.6
-		haloRect := ui.Rect{
-			X: b.x - haloD*0.5,
-			Y: b.y - haloD*0.5,
-			W: haloD,
-			H: haloD,
-		}
-		haloAlpha := 0.14 + 0.22*zf
-		if reduceMotion {
-			haloAlpha = 0.16
-		}
-		p.FillRadialGradient(haloRect, ui.RadialGradient{
-			Center: ui.Point{X: 0.5, Y: 0.5},
-			Radius: haloD * 0.5,
-			Oklab:  true,
-			Stops: []ui.GradientStop{
-				{Color: b.color.Alpha(haloAlpha), At: 0},
-				{Color: b.color.Alpha(0), At: 1},
-			},
-		}, haloD*0.5)
-
-		coreRect := ui.Rect{
-			X: b.x - coreD*0.5,
-			Y: b.y - coreD*0.5,
-			W: coreD,
-			H: coreD,
-		}
-		p.Fill(coreRect, b.color.Alpha(0.50+0.50*zf), coreD*0.5)
-	}
-}
-
-// drawThinkingShimmerRail renders the expanded live thinking vertical rail:
-// a quiet hairline track with a smooth luminous highlight gliding top-to-bottom.
-func drawThinkingShimmerRail(
-	p *ui.Painter,
-	rail ui.Rect,
-	borderCol, accent, working ui.Color,
-	animate, reduceMotion bool,
-) {
-	if rail.W <= 0 || rail.H <= 0 {
-		return
-	}
-	if animate {
-		p.AnimationFrameRate(60)
-	}
-	radius := rail.W * 0.5
-	p.Fill(rail, borderCol.Alpha(0.55), radius)
-
-	if reduceMotion {
-		p.FillGradient(rail, ui.LinearGradient{
-			Angle: 180,
-			Oklab: true,
-			Stops: []ui.GradientStop{
-				{Color: accent.Alpha(0.25), At: 0},
-				{Color: accent.Alpha(0.65), At: 0.5},
-				{Color: accent.Alpha(0.25), At: 1},
-			},
-		}, radius)
-		return
-	}
-
-	sec := thinkingAnimSeconds(p.Now())
-	// Smooth cycle from -0.25 to 1.25 so the pulse enters and exits gracefully.
-	cycle := math.Mod(sec/thinkingRailPeriodSec, 1.0)
-	head := float32(-0.25 + cycle*1.50)
-
-	s0 := clamp01f(head - 0.24)
-	s1 := clamp01f(head - 0.05)
-	s2 := clamp01f(head + 0.04)
-	s3 := clamp01f(head + 0.22)
-	if s3 <= s0 {
-		return
-	}
-	p.FillGradient(rail, ui.LinearGradient{
-		Angle: 180,
-		Oklab: true,
-		Stops: []ui.GradientStop{
-			{Color: working.Alpha(0), At: s0},
-			{Color: working.Alpha(0.70), At: s1},
-			{Color: accent.Alpha(0.95), At: s2},
-			{Color: accent.Alpha(0), At: s3},
-		},
-	}, radius)
-}
-
-// drawThinkingSkeleton paints three staggered rounded shimmer bars when the user
-// expands the live thinking drawer before the harness emits its first reasoning token.
-func drawThinkingSkeleton(
-	p *ui.Painter,
-	r ui.Rect,
-	borderCol, accent, muted ui.Color,
-	animate, reduceMotion bool,
-) {
-	if r.W <= 8 || r.H <= 8 {
-		return
-	}
-	if animate {
-		p.AnimationFrameRate(60)
-	}
-
-	widths := [3]float32{0.88, 0.70, 0.48}
-	barH := float32(6)
-	gapY := float32(7)
-	baseCol := borderCol.Alpha(0.45)
-	shimmerTint := accent.MixOklab(muted, 0.45)
-
-	var sweep float32
-	if !reduceMotion {
-		sec := thinkingAnimSeconds(p.Now())
-		sweep = float32(math.Mod(sec/thinkingSkelPeriodSec, 1.0))
-	}
-
-	for i, wf := range widths {
-		y := r.Y + float32(i)*(barH+gapY)
-		if y+barH > r.Y+r.H+1 {
-			break
-		}
-		bar := ui.Rect{
-			X: r.X,
-			Y: y,
-			W: r.W * wf,
-			H: barH,
-		}
-		p.Fill(bar, baseCol, barH*0.5)
-		if reduceMotion {
-			continue
-		}
-		// Stagger the horizontal shimmer band slightly per line for an organic wave.
-		lineSweep := float32(math.Mod(float64(sweep)+float64(i)*0.14, 1.0))
-		center := -0.25 + lineSweep*1.50
-		s0 := clamp01f(center - 0.24)
-		s1 := clamp01f(center)
-		s2 := clamp01f(center + 0.24)
-		if s2 <= s0 {
-			continue
-		}
-		p.FillGradient(bar, ui.LinearGradient{
-			Angle: 90,
-			Oklab: true,
-			Stops: []ui.GradientStop{
-				{Color: shimmerTint.Alpha(0), At: s0},
-				{Color: shimmerTint.Alpha(0.36), At: s1},
-				{Color: shimmerTint.Alpha(0), At: s2},
-			},
-		}, barH*0.5)
+		env := math.Sin(u * math.Pi)
+		bx := r.X + padX + spanW*float32(u)
+		by := cy + amp*float32(env*math.Sin(u*2.0*math.Pi-phase))
+		d := 2.0 + 1.2*float32(env)
+		col := accent.MixOklab(muted, float32(k)*0.22)
+		p.Fill(ui.Rect{X: bx - d/2, Y: by - d/2, W: d, H: d}, col.Alpha(0.55+0.45*float32(env)), d/2)
 	}
 }

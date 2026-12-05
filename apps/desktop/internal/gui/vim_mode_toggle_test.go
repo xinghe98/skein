@@ -180,7 +180,7 @@ theme = "T3 Dark"
 		t.Fatalf("click timeline message: %v", err)
 	}
 	tt.Type("s:tt ")
-	if app.Vim().Mode() == vim.ModeCommand || tt.HasText("Flash jump") || !tt.HasText("Settled") {
+	if app.Vim().Mode() == vim.ModeCommand || tt.HasText("Flash jump") || !tt.HasText("Working") {
 		t.Fatalf("Standard mode must ignore Vim single-letter chords (s, :, tt, Space); mode=%s texts=%v", app.Vim().Mode(), tt.Texts())
 	}
 
@@ -557,7 +557,7 @@ func TestStandardModeZeronPopoverIsolationSelectionEscAndChipSwitch(t *testing.T
 
 	// Open Commit popover while Composer has selection -> background typing ignored and first <Esc> closes Commit popover.
 	tt.Key(ui.Cmd, ui.KeyA)
-	if err := tt.Click("+24 -3 Commit"); err != nil {
+	if err := tt.Click("Commit"); err != nil {
 		t.Fatalf("open Commit popover: %v", err)
 	}
 	if !tt.HasText("Linear Merge (feat/beta-ui → develop)") {
@@ -691,8 +691,8 @@ func TestStandardModeAutoFocusAcrossLiveBootModalsPickerAndSidebar(t *testing.T)
 		t.Fatalf("cycle sidebar back to default T3 Code view: %v", err)
 	}
 	tt.Frame()
-	if err := tt.Click("Settled"); err != nil {
-		t.Fatalf("click Settled section in sidebar for non-Composer focus: %v", err)
+	if err := tt.Click("Alpha root session"); err != nil {
+		t.Fatalf("click thread in sidebar for non-Composer focus: %v", err)
 	}
 	tt.Key(ui.Cmd, ui.KeyP)
 	if !tt.HasText("Quick Picker") {
