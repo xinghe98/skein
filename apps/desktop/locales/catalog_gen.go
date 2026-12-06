@@ -7909,3 +7909,583 @@ func ActionDescSidebarCycleView() string { return In(i18n.Locale()).ActionDescSi
 func (msgs Messages) ActionDescSidebarCycleView() string {
 	return Catalog.Format(msgs.locale, "actionDescSidebarCycleView", nil)
 }
+
+// ActionDescWhichKeyShow says "Show which-key popup"
+// in the language the app shows.
+func ActionDescWhichKeyShow() string { return In(i18n.Locale()).ActionDescWhichKeyShow() }
+
+// ActionDescWhichKeyShow says "Show which-key popup"
+// in the language of msgs.
+func (msgs Messages) ActionDescWhichKeyShow() string {
+	return Catalog.Format(msgs.locale, "actionDescWhichKeyShow", nil)
+}
+
+// ActionDescShortcutsOpen says "Open Keyboard Shortcuts"
+// in the language the app shows.
+func ActionDescShortcutsOpen() string { return In(i18n.Locale()).ActionDescShortcutsOpen() }
+
+// ActionDescShortcutsOpen says "Open Keyboard Shortcuts"
+// in the language of msgs.
+func (msgs Messages) ActionDescShortcutsOpen() string {
+	return Catalog.Format(msgs.locale, "actionDescShortcutsOpen", nil)
+}
+
+// SettingsSecPlugins says "Ported & Lua Plugins"
+// in the language the app shows.
+func SettingsSecPlugins() string { return In(i18n.Locale()).SettingsSecPlugins() }
+
+// SettingsSecPlugins says "Ported & Lua Plugins"
+// in the language of msgs.
+func (msgs Messages) SettingsSecPlugins() string {
+	return Catalog.Format(msgs.locale, "settingsSecPlugins", nil)
+}
+
+// SettingsSecPluginsDesc says "Built-in ported plugins live in plugins/ and can be toggled or overridden under ~/.skein/plugins/."
+// in the language the app shows.
+func SettingsSecPluginsDesc() string { return In(i18n.Locale()).SettingsSecPluginsDesc() }
+
+// SettingsSecPluginsDesc says "Built-in ported plugins live in plugins/ and can be toggled or overridden under ~/.skein/plugins/."
+// in the language of msgs.
+func (msgs Messages) SettingsSecPluginsDesc() string {
+	return Catalog.Format(msgs.locale, "settingsSecPluginsDesc", nil)
+}
+
+// SettingsPluginStatusBuiltin says "Built-in"
+// in the language the app shows.
+func SettingsPluginStatusBuiltin() string { return In(i18n.Locale()).SettingsPluginStatusBuiltin() }
+
+// SettingsPluginStatusBuiltin says "Built-in"
+// in the language of msgs.
+func (msgs Messages) SettingsPluginStatusBuiltin() string {
+	return Catalog.Format(msgs.locale, "settingsPluginStatusBuiltin", nil)
+}
+
+// SettingsPluginStatusDisabled says "Disabled"
+// in the language the app shows.
+func SettingsPluginStatusDisabled() string { return In(i18n.Locale()).SettingsPluginStatusDisabled() }
+
+// SettingsPluginStatusDisabled says "Disabled"
+// in the language of msgs.
+func (msgs Messages) SettingsPluginStatusDisabled() string {
+	return Catalog.Format(msgs.locale, "settingsPluginStatusDisabled", nil)
+}
+
+// SettingsPluginStatusOverridden says "Overridden"
+// in the language the app shows.
+func SettingsPluginStatusOverridden() string {
+	return In(i18n.Locale()).SettingsPluginStatusOverridden()
+}
+
+// SettingsPluginStatusOverridden says "Overridden"
+// in the language of msgs.
+func (msgs Messages) SettingsPluginStatusOverridden() string {
+	return Catalog.Format(msgs.locale, "settingsPluginStatusOverridden", nil)
+}
+
+// SettingsPluginStatusUser says "User Plugin"
+// in the language the app shows.
+func SettingsPluginStatusUser() string { return In(i18n.Locale()).SettingsPluginStatusUser() }
+
+// SettingsPluginStatusUser says "User Plugin"
+// in the language of msgs.
+func (msgs Messages) SettingsPluginStatusUser() string {
+	return Catalog.Format(msgs.locale, "settingsPluginStatusUser", nil)
+}
+
+// SettingsPluginCustomizeBtn says "Customize"
+// in the language the app shows.
+func SettingsPluginCustomizeBtn() string { return In(i18n.Locale()).SettingsPluginCustomizeBtn() }
+
+// SettingsPluginCustomizeBtn says "Customize"
+// in the language of msgs.
+func (msgs Messages) SettingsPluginCustomizeBtn() string {
+	return Catalog.Format(msgs.locale, "settingsPluginCustomizeBtn", nil)
+}
+
+// SettingsPluginOpenScriptBtn says "Open Script"
+// in the language the app shows.
+func SettingsPluginOpenScriptBtn() string { return In(i18n.Locale()).SettingsPluginOpenScriptBtn() }
+
+// SettingsPluginOpenScriptBtn says "Open Script"
+// in the language of msgs.
+func (msgs Messages) SettingsPluginOpenScriptBtn() string {
+	return Catalog.Format(msgs.locale, "settingsPluginOpenScriptBtn", nil)
+}
+
+// SettingsPluginSourceLabel says "Ported from {source}"
+// in the language the app shows.
+func SettingsPluginSourceLabel(source string) string {
+	return In(i18n.Locale()).SettingsPluginSourceLabel(source)
+}
+
+// SettingsPluginSourceLabel says "Ported from {source}"
+// in the language of msgs.
+func (msgs Messages) SettingsPluginSourceLabel(source string) string {
+	return Catalog.Format(msgs.locale, "settingsPluginSourceLabel", map[string]any{"source": source})
+}
+
+// SettingsPluginUserPathLabel says "Loaded from {path}"
+// in the language the app shows.
+func SettingsPluginUserPathLabel(path string) string {
+	return In(i18n.Locale()).SettingsPluginUserPathLabel(path)
+}
+
+// SettingsPluginUserPathLabel says "Loaded from {path}"
+// in the language of msgs.
+func (msgs Messages) SettingsPluginUserPathLabel(path string) string {
+	return Catalog.Format(msgs.locale, "settingsPluginUserPathLabel", map[string]any{"path": path})
+}
+
+// SettingsPluginActionsCount says "{count, plural, one {# action} other {# actions}}"
+// in the language the app shows.
+func SettingsPluginActionsCount(count int) string {
+	return In(i18n.Locale()).SettingsPluginActionsCount(count)
+}
+
+// SettingsPluginActionsCount says "{count, plural, one {# action} other {# actions}}"
+// in the language of msgs.
+func (msgs Messages) SettingsPluginActionsCount(count int) string {
+	return Catalog.Format(msgs.locale, "settingsPluginActionsCount", map[string]any{"count": count})
+}
+
+// SettingsPluginEmpty says "No plugins discovered."
+// in the language the app shows.
+func SettingsPluginEmpty() string { return In(i18n.Locale()).SettingsPluginEmpty() }
+
+// SettingsPluginEmpty says "No plugins discovered."
+// in the language of msgs.
+func (msgs Messages) SettingsPluginEmpty() string {
+	return Catalog.Format(msgs.locale, "settingsPluginEmpty", nil)
+}
+
+// SettingsSecKeymapEditor says "Keyboard Shortcuts"
+// in the language the app shows.
+func SettingsSecKeymapEditor() string { return In(i18n.Locale()).SettingsSecKeymapEditor() }
+
+// SettingsSecKeymapEditor says "Keyboard Shortcuts"
+// in the language of msgs.
+func (msgs Messages) SettingsSecKeymapEditor() string {
+	return Catalog.Format(msgs.locale, "settingsSecKeymapEditor", nil)
+}
+
+// SettingsKeymapEditorDesc says "Browse and customize every action shortcut (including unbound actions). Edits save directly to ~/.skein/keymap.toml."
+// in the language the app shows.
+func SettingsKeymapEditorDesc() string { return In(i18n.Locale()).SettingsKeymapEditorDesc() }
+
+// SettingsKeymapEditorDesc says "Browse and customize every action shortcut (including unbound actions). Edits save directly to ~/.skein/keymap.toml."
+// in the language of msgs.
+func (msgs Messages) SettingsKeymapEditorDesc() string {
+	return Catalog.Format(msgs.locale, "settingsKeymapEditorDesc", nil)
+}
+
+// SettingsKeymapFilterAll says "All ({count})"
+// in the language the app shows.
+func SettingsKeymapFilterAll(count int) string {
+	return In(i18n.Locale()).SettingsKeymapFilterAll(count)
+}
+
+// SettingsKeymapFilterAll says "All ({count})"
+// in the language of msgs.
+func (msgs Messages) SettingsKeymapFilterAll(count int) string {
+	return Catalog.Format(msgs.locale, "settingsKeymapFilterAll", map[string]any{"count": count})
+}
+
+// SettingsKeymapFilterBound says "Bound ({count})"
+// in the language the app shows.
+func SettingsKeymapFilterBound(count int) string {
+	return In(i18n.Locale()).SettingsKeymapFilterBound(count)
+}
+
+// SettingsKeymapFilterBound says "Bound ({count})"
+// in the language of msgs.
+func (msgs Messages) SettingsKeymapFilterBound(count int) string {
+	return Catalog.Format(msgs.locale, "settingsKeymapFilterBound", map[string]any{"count": count})
+}
+
+// SettingsKeymapFilterUnbound says "Unbound ({count})"
+// in the language the app shows.
+func SettingsKeymapFilterUnbound(count int) string {
+	return In(i18n.Locale()).SettingsKeymapFilterUnbound(count)
+}
+
+// SettingsKeymapFilterUnbound says "Unbound ({count})"
+// in the language of msgs.
+func (msgs Messages) SettingsKeymapFilterUnbound(count int) string {
+	return Catalog.Format(msgs.locale, "settingsKeymapFilterUnbound", map[string]any{"count": count})
+}
+
+// SettingsKeymapFilterCustom says "Custom ({count})"
+// in the language the app shows.
+func SettingsKeymapFilterCustom(count int) string {
+	return In(i18n.Locale()).SettingsKeymapFilterCustom(count)
+}
+
+// SettingsKeymapFilterCustom says "Custom ({count})"
+// in the language of msgs.
+func (msgs Messages) SettingsKeymapFilterCustom(count int) string {
+	return Catalog.Format(msgs.locale, "settingsKeymapFilterCustom", map[string]any{"count": count})
+}
+
+// SettingsKeymapFilterConflict says "Conflicts ({count})"
+// in the language the app shows.
+func SettingsKeymapFilterConflict(count int) string {
+	return In(i18n.Locale()).SettingsKeymapFilterConflict(count)
+}
+
+// SettingsKeymapFilterConflict says "Conflicts ({count})"
+// in the language of msgs.
+func (msgs Messages) SettingsKeymapFilterConflict(count int) string {
+	return Catalog.Format(msgs.locale, "settingsKeymapFilterConflict", map[string]any{"count": count})
+}
+
+// SettingsKeymapSourceBuiltinPlugin says "Built-in Plugin"
+// in the language the app shows.
+func SettingsKeymapSourceBuiltinPlugin() string {
+	return In(i18n.Locale()).SettingsKeymapSourceBuiltinPlugin()
+}
+
+// SettingsKeymapSourceBuiltinPlugin says "Built-in Plugin"
+// in the language of msgs.
+func (msgs Messages) SettingsKeymapSourceBuiltinPlugin() string {
+	return Catalog.Format(msgs.locale, "settingsKeymapSourceBuiltinPlugin", nil)
+}
+
+// SettingsKeymapSourceUnbound says "Unbound"
+// in the language the app shows.
+func SettingsKeymapSourceUnbound() string { return In(i18n.Locale()).SettingsKeymapSourceUnbound() }
+
+// SettingsKeymapSourceUnbound says "Unbound"
+// in the language of msgs.
+func (msgs Messages) SettingsKeymapSourceUnbound() string {
+	return Catalog.Format(msgs.locale, "settingsKeymapSourceUnbound", nil)
+}
+
+// SettingsKeymapUnboundDash says "Not set"
+// in the language the app shows.
+func SettingsKeymapUnboundDash() string { return In(i18n.Locale()).SettingsKeymapUnboundDash() }
+
+// SettingsKeymapUnboundDash says "Not set"
+// in the language of msgs.
+func (msgs Messages) SettingsKeymapUnboundDash() string {
+	return Catalog.Format(msgs.locale, "settingsKeymapUnboundDash", nil)
+}
+
+// SettingsKeymapColActions says "Edit"
+// in the language the app shows.
+func SettingsKeymapColActions() string { return In(i18n.Locale()).SettingsKeymapColActions() }
+
+// SettingsKeymapColActions says "Edit"
+// in the language of msgs.
+func (msgs Messages) SettingsKeymapColActions() string {
+	return Catalog.Format(msgs.locale, "settingsKeymapColActions", nil)
+}
+
+// SettingsKeymapBtnSet says "Set"
+// in the language the app shows.
+func SettingsKeymapBtnSet() string { return In(i18n.Locale()).SettingsKeymapBtnSet() }
+
+// SettingsKeymapBtnSet says "Set"
+// in the language of msgs.
+func (msgs Messages) SettingsKeymapBtnSet() string {
+	return Catalog.Format(msgs.locale, "settingsKeymapBtnSet", nil)
+}
+
+// SettingsKeymapBtnEdit says "Edit"
+// in the language the app shows.
+func SettingsKeymapBtnEdit() string { return In(i18n.Locale()).SettingsKeymapBtnEdit() }
+
+// SettingsKeymapBtnEdit says "Edit"
+// in the language of msgs.
+func (msgs Messages) SettingsKeymapBtnEdit() string {
+	return Catalog.Format(msgs.locale, "settingsKeymapBtnEdit", nil)
+}
+
+// SettingsKeymapBtnAdd says "+ Add"
+// in the language the app shows.
+func SettingsKeymapBtnAdd() string { return In(i18n.Locale()).SettingsKeymapBtnAdd() }
+
+// SettingsKeymapBtnAdd says "+ Add"
+// in the language of msgs.
+func (msgs Messages) SettingsKeymapBtnAdd() string {
+	return Catalog.Format(msgs.locale, "settingsKeymapBtnAdd", nil)
+}
+
+// SettingsKeymapBtnRemove says "Unbind"
+// in the language the app shows.
+func SettingsKeymapBtnRemove() string { return In(i18n.Locale()).SettingsKeymapBtnRemove() }
+
+// SettingsKeymapBtnRemove says "Unbind"
+// in the language of msgs.
+func (msgs Messages) SettingsKeymapBtnRemove() string {
+	return Catalog.Format(msgs.locale, "settingsKeymapBtnRemove", nil)
+}
+
+// SettingsKeymapBtnReset says "Reset"
+// in the language the app shows.
+func SettingsKeymapBtnReset() string { return In(i18n.Locale()).SettingsKeymapBtnReset() }
+
+// SettingsKeymapBtnReset says "Reset"
+// in the language of msgs.
+func (msgs Messages) SettingsKeymapBtnReset() string {
+	return Catalog.Format(msgs.locale, "settingsKeymapBtnReset", nil)
+}
+
+// SettingsKeymapBtnResetAll says "Reset All"
+// in the language the app shows.
+func SettingsKeymapBtnResetAll() string { return In(i18n.Locale()).SettingsKeymapBtnResetAll() }
+
+// SettingsKeymapBtnResetAll says "Reset All"
+// in the language of msgs.
+func (msgs Messages) SettingsKeymapBtnResetAll() string {
+	return Catalog.Format(msgs.locale, "settingsKeymapBtnResetAll", nil)
+}
+
+// SettingsKeymapBtnOpenTOML says "Open keymap.toml"
+// in the language the app shows.
+func SettingsKeymapBtnOpenTOML() string { return In(i18n.Locale()).SettingsKeymapBtnOpenTOML() }
+
+// SettingsKeymapBtnOpenTOML says "Open keymap.toml"
+// in the language of msgs.
+func (msgs Messages) SettingsKeymapBtnOpenTOML() string {
+	return Catalog.Format(msgs.locale, "settingsKeymapBtnOpenTOML", nil)
+}
+
+// SettingsKeymapRecorderTitle says "Edit Shortcut · {action}"
+// in the language the app shows.
+func SettingsKeymapRecorderTitle(action string) string {
+	return In(i18n.Locale()).SettingsKeymapRecorderTitle(action)
+}
+
+// SettingsKeymapRecorderTitle says "Edit Shortcut · {action}"
+// in the language of msgs.
+func (msgs Messages) SettingsKeymapRecorderTitle(action string) string {
+	return Catalog.Format(msgs.locale, "settingsKeymapRecorderTitle", map[string]any{"action": action})
+}
+
+// SettingsKeymapRecorderAddTitle says "Add Shortcut · {action}"
+// in the language the app shows.
+func SettingsKeymapRecorderAddTitle(action string) string {
+	return In(i18n.Locale()).SettingsKeymapRecorderAddTitle(action)
+}
+
+// SettingsKeymapRecorderAddTitle says "Add Shortcut · {action}"
+// in the language of msgs.
+func (msgs Messages) SettingsKeymapRecorderAddTitle(action string) string {
+	return Catalog.Format(msgs.locale, "settingsKeymapRecorderAddTitle", map[string]any{"action": action})
+}
+
+// SettingsKeymapRecorderHint says "Press desired key combination (supports multi-key chords), or type the sequence below."
+// in the language the app shows.
+func SettingsKeymapRecorderHint() string { return In(i18n.Locale()).SettingsKeymapRecorderHint() }
+
+// SettingsKeymapRecorderHint says "Press desired key combination (supports multi-key chords), or type the sequence below."
+// in the language of msgs.
+func (msgs Messages) SettingsKeymapRecorderHint() string {
+	return Catalog.Format(msgs.locale, "settingsKeymapRecorderHint", nil)
+}
+
+// SettingsKeymapRecorderListening says "Listening for keys…"
+// in the language the app shows.
+func SettingsKeymapRecorderListening() string {
+	return In(i18n.Locale()).SettingsKeymapRecorderListening()
+}
+
+// SettingsKeymapRecorderListening says "Listening for keys…"
+// in the language of msgs.
+func (msgs Messages) SettingsKeymapRecorderListening() string {
+	return Catalog.Format(msgs.locale, "settingsKeymapRecorderListening", nil)
+}
+
+// SettingsKeymapRecorderStartBtn says "Record Keys"
+// in the language the app shows.
+func SettingsKeymapRecorderStartBtn() string {
+	return In(i18n.Locale()).SettingsKeymapRecorderStartBtn()
+}
+
+// SettingsKeymapRecorderStartBtn says "Record Keys"
+// in the language of msgs.
+func (msgs Messages) SettingsKeymapRecorderStartBtn() string {
+	return Catalog.Format(msgs.locale, "settingsKeymapRecorderStartBtn", nil)
+}
+
+// SettingsKeymapRecorderStopBtn says "Stop Recording"
+// in the language the app shows.
+func SettingsKeymapRecorderStopBtn() string { return In(i18n.Locale()).SettingsKeymapRecorderStopBtn() }
+
+// SettingsKeymapRecorderStopBtn says "Stop Recording"
+// in the language of msgs.
+func (msgs Messages) SettingsKeymapRecorderStopBtn() string {
+	return Catalog.Format(msgs.locale, "settingsKeymapRecorderStopBtn", nil)
+}
+
+// SettingsKeymapRecorderClearBtn says "Clear"
+// in the language the app shows.
+func SettingsKeymapRecorderClearBtn() string {
+	return In(i18n.Locale()).SettingsKeymapRecorderClearBtn()
+}
+
+// SettingsKeymapRecorderClearBtn says "Clear"
+// in the language of msgs.
+func (msgs Messages) SettingsKeymapRecorderClearBtn() string {
+	return Catalog.Format(msgs.locale, "settingsKeymapRecorderClearBtn", nil)
+}
+
+// SettingsKeymapRecorderSeqLabel says "Key Sequence"
+// in the language the app shows.
+func SettingsKeymapRecorderSeqLabel() string {
+	return In(i18n.Locale()).SettingsKeymapRecorderSeqLabel()
+}
+
+// SettingsKeymapRecorderSeqLabel says "Key Sequence"
+// in the language of msgs.
+func (msgs Messages) SettingsKeymapRecorderSeqLabel() string {
+	return Catalog.Format(msgs.locale, "settingsKeymapRecorderSeqLabel", nil)
+}
+
+// SettingsKeymapRecorderSeqPlaceholder says "e.g. <Cmd-S-m>, <Leader>sm, gd…"
+// in the language the app shows.
+func SettingsKeymapRecorderSeqPlaceholder() string {
+	return In(i18n.Locale()).SettingsKeymapRecorderSeqPlaceholder()
+}
+
+// SettingsKeymapRecorderSeqPlaceholder says "e.g. <Cmd-S-m>, <Leader>sm, gd…"
+// in the language of msgs.
+func (msgs Messages) SettingsKeymapRecorderSeqPlaceholder() string {
+	return Catalog.Format(msgs.locale, "settingsKeymapRecorderSeqPlaceholder", nil)
+}
+
+// SettingsKeymapRecorderModeLabel says "Mode"
+// in the language the app shows.
+func SettingsKeymapRecorderModeLabel() string {
+	return In(i18n.Locale()).SettingsKeymapRecorderModeLabel()
+}
+
+// SettingsKeymapRecorderModeLabel says "Mode"
+// in the language of msgs.
+func (msgs Messages) SettingsKeymapRecorderModeLabel() string {
+	return Catalog.Format(msgs.locale, "settingsKeymapRecorderModeLabel", nil)
+}
+
+// SettingsKeymapRecorderContextLabel says "Scope"
+// in the language the app shows.
+func SettingsKeymapRecorderContextLabel() string {
+	return In(i18n.Locale()).SettingsKeymapRecorderContextLabel()
+}
+
+// SettingsKeymapRecorderContextLabel says "Scope"
+// in the language of msgs.
+func (msgs Messages) SettingsKeymapRecorderContextLabel() string {
+	return Catalog.Format(msgs.locale, "settingsKeymapRecorderContextLabel", nil)
+}
+
+// SettingsKeymapRecorderBothModes says "NORMAL + INSERT"
+// in the language the app shows.
+func SettingsKeymapRecorderBothModes() string {
+	return In(i18n.Locale()).SettingsKeymapRecorderBothModes()
+}
+
+// SettingsKeymapRecorderBothModes says "NORMAL + INSERT"
+// in the language of msgs.
+func (msgs Messages) SettingsKeymapRecorderBothModes() string {
+	return Catalog.Format(msgs.locale, "settingsKeymapRecorderBothModes", nil)
+}
+
+// SettingsKeymapRecorderSaveBtn says "Save to keymap.toml"
+// in the language the app shows.
+func SettingsKeymapRecorderSaveBtn() string { return In(i18n.Locale()).SettingsKeymapRecorderSaveBtn() }
+
+// SettingsKeymapRecorderSaveBtn says "Save to keymap.toml"
+// in the language of msgs.
+func (msgs Messages) SettingsKeymapRecorderSaveBtn() string {
+	return Catalog.Format(msgs.locale, "settingsKeymapRecorderSaveBtn", nil)
+}
+
+// SettingsKeymapConflictWarning says "{count, plural, one {Conflicts with # existing binding: {names}} other {Conflicts with # existing bindings: {names}}}"
+// in the language the app shows.
+func SettingsKeymapConflictWarning(count int, names string) string {
+	return In(i18n.Locale()).SettingsKeymapConflictWarning(count, names)
+}
+
+// SettingsKeymapConflictWarning says "{count, plural, one {Conflicts with # existing binding: {names}} other {Conflicts with # existing bindings: {names}}}"
+// in the language of msgs.
+func (msgs Messages) SettingsKeymapConflictWarning(count int, names string) string {
+	return Catalog.Format(msgs.locale, "settingsKeymapConflictWarning", map[string]any{"count": count, "names": names})
+}
+
+// SettingsKeymapSavedToast says "Saved shortcut {seq} → {action} to keymap.toml."
+// in the language the app shows.
+func SettingsKeymapSavedToast(seq string, action string) string {
+	return In(i18n.Locale()).SettingsKeymapSavedToast(seq, action)
+}
+
+// SettingsKeymapSavedToast says "Saved shortcut {seq} → {action} to keymap.toml."
+// in the language of msgs.
+func (msgs Messages) SettingsKeymapSavedToast(seq string, action string) string {
+	return Catalog.Format(msgs.locale, "settingsKeymapSavedToast", map[string]any{"seq": seq, "action": action})
+}
+
+// SettingsKeymapRemovedToast says "Removed shortcut {seq} for {action}."
+// in the language the app shows.
+func SettingsKeymapRemovedToast(seq string, action string) string {
+	return In(i18n.Locale()).SettingsKeymapRemovedToast(seq, action)
+}
+
+// SettingsKeymapRemovedToast says "Removed shortcut {seq} for {action}."
+// in the language of msgs.
+func (msgs Messages) SettingsKeymapRemovedToast(seq string, action string) string {
+	return Catalog.Format(msgs.locale, "settingsKeymapRemovedToast", map[string]any{"seq": seq, "action": action})
+}
+
+// SettingsKeymapResetToast says "Reset shortcuts for {action} to default."
+// in the language the app shows.
+func SettingsKeymapResetToast(action string) string {
+	return In(i18n.Locale()).SettingsKeymapResetToast(action)
+}
+
+// SettingsKeymapResetToast says "Reset shortcuts for {action} to default."
+// in the language of msgs.
+func (msgs Messages) SettingsKeymapResetToast(action string) string {
+	return Catalog.Format(msgs.locale, "settingsKeymapResetToast", map[string]any{"action": action})
+}
+
+// SettingsKeymapResetAllToast says "Reset all custom shortcuts in keymap.toml."
+// in the language the app shows.
+func SettingsKeymapResetAllToast() string { return In(i18n.Locale()).SettingsKeymapResetAllToast() }
+
+// SettingsKeymapResetAllToast says "Reset all custom shortcuts in keymap.toml."
+// in the language of msgs.
+func (msgs Messages) SettingsKeymapResetAllToast() string {
+	return Catalog.Format(msgs.locale, "settingsKeymapResetAllToast", nil)
+}
+
+// SettingsKeymapBrokenTOMLHint says "keymap.toml has syntax errors; fix it before saving shortcut edits."
+// in the language the app shows.
+func SettingsKeymapBrokenTOMLHint() string { return In(i18n.Locale()).SettingsKeymapBrokenTOMLHint() }
+
+// SettingsKeymapBrokenTOMLHint says "keymap.toml has syntax errors; fix it before saving shortcut edits."
+// in the language of msgs.
+func (msgs Messages) SettingsKeymapBrokenTOMLHint() string {
+	return Catalog.Format(msgs.locale, "settingsKeymapBrokenTOMLHint", nil)
+}
+
+// SettingsKeymapErrEmptySeq says "Please record or enter a key sequence."
+// in the language the app shows.
+func SettingsKeymapErrEmptySeq() string { return In(i18n.Locale()).SettingsKeymapErrEmptySeq() }
+
+// SettingsKeymapErrEmptySeq says "Please record or enter a key sequence."
+// in the language of msgs.
+func (msgs Messages) SettingsKeymapErrEmptySeq() string {
+	return Catalog.Format(msgs.locale, "settingsKeymapErrEmptySeq", nil)
+}
+
+// SettingsKeymapAllActionsSummary says "{total, plural, one {# action} other {# actions}} · {bound} bound · {unbound} unbound"
+// in the language the app shows.
+func SettingsKeymapAllActionsSummary(total int, bound int, unbound int) string {
+	return In(i18n.Locale()).SettingsKeymapAllActionsSummary(total, bound, unbound)
+}
+
+// SettingsKeymapAllActionsSummary says "{total, plural, one {# action} other {# actions}} · {bound} bound · {unbound} unbound"
+// in the language of msgs.
+func (msgs Messages) SettingsKeymapAllActionsSummary(total int, bound int, unbound int) string {
+	return Catalog.Format(msgs.locale, "settingsKeymapAllActionsSummary", map[string]any{"total": total, "bound": bound, "unbound": unbound})
+}

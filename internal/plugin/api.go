@@ -3,12 +3,16 @@ package plugin
 import (
 	"errors"
 	"fmt"
+	"math"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/xinghe98/skein/internal/config"
 	"github.com/xinghe98/skein/internal/vim"
+	"github.com/xinghe98/skein/plugins/flash"
+	whichkey "github.com/xinghe98/skein/plugins/which-key"
 	lua "github.com/yuin/gopher-lua"
 )
 
@@ -38,12 +42,24 @@ type vmRuntime struct {
 	closed      bool
 	activeCalls int
 
-	nextKeymapSeq int
-	rules         []vim.BindingRule
-	ruleLocs      []ruleSourceLoc
-	actions       map[string]luaActionEntry
-	actionOrder   []string
-	hooks         []luaHookEntry
+	inBuiltinPlugin bool
+	currentPluginID string
+
+	nextKeymapSeq   int
+	builtinRules    []vim.BindingRule
+	builtinRuleLocs []ruleSourceLoc
+	rules           []vim.BindingRule
+	ruleLocs        []ruleSourceLoc
+	actions         map[string]luaActionEntry
+	actionOrder     []string
+	actionOwners    map[string]string
+	hooks           []luaHookEntry
+
+	flashEnabled    bool
+	whichKeyEnabled bool
+	flashConfigs    []flash.Config
+	whichKeyConfigs []whichkey.Config
+	statuses        []PluginStatus
 
 	diags              []config.Diagnostic
 	requireSyntaxDiags map[string]config.Diagnostic
@@ -57,6 +73,9 @@ func newVMRuntime(mgr *Manager, L *lua.LState) *vmRuntime {
 		L:                  L,
 		loading:            true,
 		actions:            make(map[string]luaActionEntry),
+		actionOwners:       make(map[string]string),
+		flashEnabled:       true,
+		whichKeyEnabled:    true,
 		requireSyntaxDiags: make(map[string]config.Diagnostic),
 		executedFiles:      make(map[string]bool),
 		kvStage:            make(map[string]any),
@@ -99,6 +118,14 @@ func registerSkeinAPI(vm *vmRuntime) {
 	L.SetField(skeinTbl, "kv", kvTbl)
 
 	L.SetField(skeinTbl, "clock", L.NewFunction(vm.luaClock))
+
+	flashTbl := L.NewTable()
+	L.SetField(flashTbl, "configure", L.NewFunction(vm.luaFlashConfigure))
+	L.SetField(skeinTbl, "flash", flashTbl)
+
+	whichKeyTbl := L.NewTable()
+	L.SetField(whichKeyTbl, "configure", L.NewFunction(vm.luaWhichKeyConfigure))
+	L.SetField(skeinTbl, "whichkey", whichKeyTbl)
 
 	L.SetGlobal("skein", skeinTbl)
 }
@@ -256,11 +283,18 @@ func (vm *vmRuntime) registerActionEntry(id, desc string, fn *lua.LFunction) {
 }
 
 func (vm *vmRuntime) appendBindings(rules []vim.BindingRule, locs []ruleSourceLoc) string {
+	if vm.loading && vm.inBuiltinPlugin {
+		vm.builtinRules = append(vm.builtinRules, rules...)
+		vm.builtinRuleLocs = append(vm.builtinRuleLocs, locs...)
+		return ""
+	}
 	if !vm.loading {
-		candRules := make([]vim.BindingRule, 0, len(vm.rules)+len(rules))
+		candRules := make([]vim.BindingRule, 0, len(vm.builtinRules)+len(vm.rules)+len(rules))
+		candRules = append(candRules, vm.builtinRules...)
 		candRules = append(candRules, vm.rules...)
 		candRules = append(candRules, rules...)
-		candLocs := make([]ruleSourceLoc, 0, len(vm.ruleLocs)+len(locs))
+		candLocs := make([]ruleSourceLoc, 0, len(vm.builtinRuleLocs)+len(vm.ruleLocs)+len(locs))
+		candLocs = append(candLocs, vm.builtinRuleLocs...)
 		candLocs = append(candLocs, vm.ruleLocs...)
 		candLocs = append(candLocs, locs...)
 		if diags := detectLuaRemapCycles(candRules, candLocs, vm.mgr.engine.Leader()); len(diags) > 0 {
@@ -299,6 +333,9 @@ func (vm *vmRuntime) luaActionRegister(L *lua.LState) int {
 	}
 
 	vm.registerActionEntry(id, desc, fn)
+	if vm.currentPluginID != "" {
+		vm.actionOwners[id] = vm.currentPluginID
+	}
 	L.Push(lua.LTrue)
 	return 1
 }
@@ -634,6 +671,189 @@ func (vm *vmRuntime) luaClock(L *lua.LState) int {
 	L.Push(lua.LNumber(wallMono))
 	L.Push(lua.LNumber(elapsed.Seconds()))
 	return 2
+}
+
+func (vm *vmRuntime) luaFlashConfigure(L *lua.LState) int {
+	tbl, ok := L.Get(1).(*lua.LTable)
+	if !ok {
+		return vm.recordInvalidAPI(L, "flash.configure expects a table")
+	}
+
+	keys, err := sortedStringTableKeys(tbl, "flash.configure")
+	if err != nil {
+		return vm.recordInvalidAPI(L, err.Error())
+	}
+
+	var patch flash.Config
+	for _, k := range keys {
+		v := tbl.RawGetString(k)
+		switch k {
+		case "labels_qwerty":
+			s, ok := v.(lua.LString)
+			if !ok {
+				return vm.recordInvalidAPI(L, "flash.configure labels_qwerty must be a string")
+			}
+			patch.LabelsQwerty = string(s)
+		case "labels_colemak":
+			s, ok := v.(lua.LString)
+			if !ok {
+				return vm.recordInvalidAPI(L, "flash.configure labels_colemak must be a string")
+			}
+			patch.LabelsColemak = string(s)
+		case "smartcase":
+			b, ok := v.(lua.LBool)
+			if !ok {
+				return vm.recordInvalidAPI(L, "flash.configure smartcase must be a boolean")
+			}
+			val := bool(b)
+			patch.SmartCase = &val
+		default:
+			return vm.recordInvalidAPI(L, fmt.Sprintf("flash.configure unknown key %q", k))
+		}
+	}
+
+	vm.flashConfigs = append(vm.flashConfigs, patch)
+	if !vm.loading && vm.mgr.flashRuntime != nil {
+		vm.mgr.vmMu.Lock()
+		active := !vm.mgr.closed && vm.mgr.active == vm && !vm.closed
+		vm.mgr.vmMu.Unlock()
+		if active {
+			vm.mgr.flashRuntime.Configure(patch)
+		}
+	}
+
+	L.Push(lua.LTrue)
+	return 1
+}
+
+func (vm *vmRuntime) luaWhichKeyConfigure(L *lua.LState) int {
+	tbl, ok := L.Get(1).(*lua.LTable)
+	if !ok {
+		return vm.recordInvalidAPI(L, "whichkey.configure expects a table")
+	}
+
+	keys, err := sortedStringTableKeys(tbl, "whichkey.configure")
+	if err != nil {
+		return vm.recordInvalidAPI(L, err.Error())
+	}
+
+	var patch whichkey.Config
+	for _, k := range keys {
+		v := tbl.RawGetString(k)
+		switch k {
+		case "delay_ms":
+			num, ok := v.(lua.LNumber)
+			if !ok {
+				return vm.recordInvalidAPI(L, "whichkey.configure delay_ms must be a non-negative integer")
+			}
+			f := float64(num)
+			if math.IsNaN(f) || math.IsInf(f, 0) || f < 0 || math.Trunc(f) != f || f > float64(math.MaxInt32) {
+				return vm.recordInvalidAPI(L, "whichkey.configure delay_ms must be a non-negative integer")
+			}
+			d := int(f)
+			patch.DelayMS = &d
+		case "groups":
+			groupsTbl, ok := v.(*lua.LTable)
+			if !ok {
+				return vm.recordInvalidAPI(L, "whichkey.configure groups must be a table")
+			}
+			groups, gErr := parseWhichKeyGroups(groupsTbl)
+			if gErr != nil {
+				return vm.recordInvalidAPI(L, gErr.Error())
+			}
+			patch.Groups = groups
+		default:
+			return vm.recordInvalidAPI(L, fmt.Sprintf("whichkey.configure unknown key %q", k))
+		}
+	}
+
+	vm.whichKeyConfigs = append(vm.whichKeyConfigs, patch)
+	if !vm.loading && vm.mgr.whichKeyRuntime != nil {
+		vm.mgr.vmMu.Lock()
+		active := !vm.mgr.closed && vm.mgr.active == vm && !vm.closed
+		vm.mgr.vmMu.Unlock()
+		if active {
+			vm.mgr.whichKeyRuntime.Configure(patch)
+		}
+	}
+
+	L.Push(lua.LTrue)
+	return 1
+}
+
+func sortedStringTableKeys(tbl *lua.LTable, apiName string) ([]string, error) {
+	var keys []string
+	var keyErr error
+	tbl.ForEach(func(k, _ lua.LValue) {
+		if keyErr != nil {
+			return
+		}
+		ks, ok := k.(lua.LString)
+		if !ok {
+			keyErr = fmt.Errorf("%s keys must be strings", apiName)
+			return
+		}
+		keys = append(keys, string(ks))
+	})
+	if keyErr != nil {
+		return nil, keyErr
+	}
+	sort.Strings(keys)
+	return keys, nil
+}
+
+func parseWhichKeyGroups(tbl *lua.LTable) (map[string]whichkey.GroupSpec, error) {
+	keys, err := sortedStringTableKeys(tbl, "whichkey.configure groups")
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]whichkey.GroupSpec, len(keys))
+	for _, seq := range keys {
+		if strings.TrimSpace(seq) == "" {
+			return nil, errors.New("whichkey.configure groups keys must be non-empty strings")
+		}
+		val := tbl.RawGetString(seq)
+		switch gv := val.(type) {
+		case lua.LString:
+			label := string(gv)
+			if strings.TrimSpace(label) == "" {
+				return nil, fmt.Errorf("whichkey.configure group %q label must be a non-empty string", seq)
+			}
+			out[seq] = whichkey.GroupSpec{Label: label}
+		case *lua.LTable:
+			fieldKeys, fErr := sortedStringTableKeys(gv, fmt.Sprintf("whichkey.configure group %q", seq))
+			if fErr != nil {
+				return nil, fErr
+			}
+			var spec whichkey.GroupSpec
+			for _, fk := range fieldKeys {
+				fv := gv.RawGetString(fk)
+				switch fk {
+				case "id":
+					s, ok := fv.(lua.LString)
+					if !ok {
+						return nil, fmt.Errorf("whichkey.configure group %q id must be a string", seq)
+					}
+					spec.ID = string(s)
+				case "label":
+					s, ok := fv.(lua.LString)
+					if !ok {
+						return nil, fmt.Errorf("whichkey.configure group %q label must be a string", seq)
+					}
+					spec.Label = string(s)
+				default:
+					return nil, fmt.Errorf("whichkey.configure group %q has unknown key %q", seq, fk)
+				}
+			}
+			if strings.TrimSpace(spec.ID) == "" && strings.TrimSpace(spec.Label) == "" {
+				return nil, fmt.Errorf("whichkey.configure group %q must specify id or label", seq)
+			}
+			out[seq] = spec
+		default:
+			return nil, fmt.Errorf("whichkey.configure group %q must be a string label or {id, label} table", seq)
+		}
+	}
+	return out, nil
 }
 
 type parsedKeymapOpts struct {

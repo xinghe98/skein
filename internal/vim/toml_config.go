@@ -63,9 +63,10 @@ func (e *Engine) LoadTOMLNamed(keymapFile string, keymapBytes []byte, hooksFile 
 	candPreset := e.preset
 	candLeader := e.leader
 	candDelay := e.whichKeyDelay
+	candDelaySet := e.whichKeyDelaySet
 	candTimeoutLen := e.timeoutLen
 	candMatchMode := e.matchMode
-	candCustomRules := cloneRulesWithMeta(e.customRules)
+	candTOMLRules := cloneRulesWithMeta(e.tomlRules)
 	candHooks := e.Hooks()
 
 	var diags []Diagnostic
@@ -73,9 +74,10 @@ func (e *Engine) LoadTOMLNamed(keymapFile string, keymapBytes []byte, hooksFile 
 	if keymapBytes != nil {
 		candLeader = defaultLeaderKey
 		candDelay = 250 * time.Millisecond
+		candDelaySet = false
 		candTimeoutLen = defaultTimeoutLen
 		candMatchMode = MatchLogical
-		candCustomRules = nil
+		candTOMLRules = nil
 
 		loc := scanTOMLLocations(keymapBytes)
 		var doc tomlKeymapDoc
@@ -137,6 +139,7 @@ func (e *Engine) LoadTOMLNamed(keymapFile string, keymapBytes []byte, hooksFile 
 					})
 				} else {
 					candDelay = time.Duration(*doc.WhichKeyDelayMS) * time.Millisecond
+					candDelaySet = true
 				}
 			}
 
@@ -249,7 +252,7 @@ func (e *Engine) LoadTOMLNamed(keymapFile string, keymapBytes []byte, hooksFile 
 					}
 				}
 
-				candCustomRules = append(candCustomRules, bindingRuleWithMeta{
+				candTOMLRules = append(candTOMLRules, bindingRuleWithMeta{
 					rule: BindingRule{
 						Mode:        mode,
 						Context:     ctx,
@@ -373,7 +376,7 @@ func (e *Engine) LoadTOMLNamed(keymapFile string, keymapBytes []byte, hooksFile 
 	var candBaseTable *bindingTable
 	if len(diags) == 0 {
 		candBaseTable = buildBaseCanonicalTable(candPreset, candLeader)
-		candActiveTable = buildBindingTable(candPreset, candLeader, candCustomRules, e.pluginRules)
+		candActiveTable = buildBindingTable(candPreset, candLeader, e.builtinPluginRules, e.appRules, candTOMLRules, e.pluginRules)
 		cycleDiags := detectRemapCycles(candActiveTable, keymapFile)
 		if len(cycleDiags) > 0 {
 			diags = append(diags, cycleDiags...)
@@ -389,9 +392,10 @@ func (e *Engine) LoadTOMLNamed(keymapFile string, keymapBytes []byte, hooksFile 
 	e.preset = candPreset
 	e.leader = candLeader
 	e.whichKeyDelay = candDelay
+	e.whichKeyDelaySet = candDelaySet
 	e.timeoutLen = candTimeoutLen
 	e.matchMode = candMatchMode
-	e.customRules = candCustomRules
+	e.tomlRules = candTOMLRules
 	e.baseTable = candBaseTable
 	e.activeTable = candActiveTable
 	e.hooks = candHooks

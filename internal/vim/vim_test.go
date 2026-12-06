@@ -580,146 +580,6 @@ func TestMatchLogicalVsPhysicalDispatchEvent(t *testing.T) {
 	}
 }
 
-func TestWhichKeyDelayAndPendingHints(t *testing.T) {
-	reg := vim.NewActionRegistry()
-	reg.Register("custom.reg_desc", "From Registry", nil)
-
-	eng := vim.NewEngine(reg)
-	eng.BindRule(vim.BindingRule{
-		Mode:     vim.ModeNormal,
-		Context:  vim.CtxDiff,
-		Sequence: "<Leader>z",
-		ActionID: "custom.reg_desc",
-	})
-	eng.Unbind(vim.ModeNormal, vim.CtxGlobal, "<Leader>l")
-
-	t0 := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
-	if eng.WhichKeyDelay() != 250*time.Millisecond {
-		t.Fatalf("default WhichKeyDelay = %v, want 250ms", eng.WhichKeyDelay())
-	}
-	if eng.ShouldShowWhichKey(t0) || eng.PendingHints() != nil {
-		t.Fatal("which-key should be inactive when no prefix is pending")
-	}
-
-	eng.SetContext(vim.CtxDiff)
-	_, _ = eng.Dispatch(t0, "<Space>")
-	if eng.ShouldShowWhichKey(t0.Add(249 * time.Millisecond)) {
-		t.Fatal("ShouldShowWhichKey should be false at 249ms")
-	}
-	if !eng.ShouldShowWhichKey(t0.Add(250 * time.Millisecond)) {
-		t.Fatal("ShouldShowWhichKey should be true at 250ms")
-	}
-
-	hints := eng.PendingHints()
-	// Expected keys under <Space> in CtxDiff (with <Leader>l unbound):
-	// a (+approval for <Leader>ay/aa/ad/ap), d (+d for <Leader>do), g (+diff for <Leader>gd),
-	// h, j, k, o (+open for <Leader>ot), p (+picker for <Leader>pe), s (+s for <Leader>sv),
-	// t (+t for <Leader>tx), z (From Registry).
-	var gotKeys []string
-	hintMap := make(map[string]vim.KeyHint)
-	for _, h := range hints {
-		gotKeys = append(gotKeys, h.Key)
-		hintMap[h.Key] = h
-	}
-	wantKeys := []string{"a", "d", "g", "h", "j", "k", "o", "p", "s", "t", "z"}
-	if !slices.Equal(gotKeys, wantKeys) {
-		t.Fatalf("PendingHints keys = %v, want sorted %v", gotKeys, wantKeys)
-	}
-	for _, groupKey := range []string{"a", "d", "g", "o", "p", "s", "t"} {
-		if !hintMap[groupKey].IsGroup {
-			t.Fatalf("expected %q to have IsGroup=true: %+v", groupKey, hintMap[groupKey])
-		}
-	}
-	if hintMap["h"].IsGroup || hintMap["h"].ActionID != vim.ActionPaneLeft {
-		t.Fatalf("unexpected h hint: %+v", hintMap["h"])
-	}
-	if hintMap["z"].Label != "From Registry" {
-		t.Fatalf("expected registry fallback label 'From Registry', got %q", hintMap["z"].Label)
-	}
-}
-
-func TestFlashJumpSmartcaseConflictFreeLabelsAndInteractiveSession(t *testing.T) {
-	sources := []vim.FlashSource{
-		{ID: "s1", Text: "sha and shr and shx"},
-		{ID: "s2", Text: "ShaUpper"},
-	}
-
-	if got := vim.ComputeFlashTargets(sources, "", vim.PresetColemakNEUI); got != nil {
-		t.Fatalf("empty query targets = %+v, want nil", got)
-	}
-
-	// Lowercase query "sh" uses smartcase (case-insensitive) -> matches 4 occurrences!
-	// Next chars after "sh" are 'a', 'r', 'x', 'a' -> 'a', 'r', 'x' MUST be skipped in Colemak pool ("arstdhneio...")!
-	targets := vim.ComputeFlashTargets(sources, "sh", vim.PresetColemakNEUI)
-	if len(targets) != 4 {
-		t.Fatalf("smartcase lowercase 'sh' count = %d, want 4", len(targets))
-	}
-	for _, tgt := range targets {
-		if tgt.Label == "a" || tgt.Label == "r" || tgt.Label == "x" {
-			t.Fatalf("conflict-free invariant violated: label %q collides with next char in %+v", tgt.Label, targets)
-		}
-	}
-	if targets[0].Label != "s" || targets[1].Label != "t" || targets[2].Label != "d" || targets[3].Label != "h" {
-		t.Fatalf("unexpected Colemak labels after skipping a/r: %+v", targets)
-	}
-
-	// Uppercase rune in query ("Sh") activates case-sensitive smartcase -> matches only "ShaUpper".
-	csTargets := vim.ComputeFlashTargets(sources, "Sh", vim.PresetQwertyHJKL)
-	if len(csTargets) != 1 || csTargets[0].SourceID != "s2" || csTargets[0].ByteOffset != 0 || csTargets[0].MatchLen != 2 {
-		t.Fatalf("smartcase uppercase 'Sh' = %+v, want single match in s2", csTargets)
-	}
-	// Next char in "ShaUpper" after "Sh" is 'a' -> Qwerty pool ("asdf...") skips 'a' and assigns 's'!
-	if csTargets[0].Label != "s" {
-		t.Fatalf("expected Qwerty label 's' (skipping 'a'), got %q", csTargets[0].Label)
-	}
-
-	// Interactive StartFlash & HandleFlashKey session.
-	eng := vim.NewEngine(nil)
-	eng.SetPreset(vim.PresetColemakNEUI)
-	var jumpedTo *vim.FlashTarget
-	eng.StartFlash(sources, func(ft vim.FlashTarget) {
-		jumpedTo = &ft
-	})
-	if eng.Mode() != vim.ModeOverlay || eng.FlashQuery() != "" {
-		t.Fatalf("after StartFlash: mode=%s query=%q", eng.Mode(), eng.FlashQuery())
-	}
-
-	_, active := eng.HandleFlashKey("s")
-	if !active || eng.FlashQuery() != "s" {
-		t.Fatalf("after 's': active=%v query=%q", active, eng.FlashQuery())
-	}
-	_, active = eng.HandleFlashKey("h")
-	if !active || eng.FlashQuery() != "sh" || len(eng.FlashTargets()) != 4 {
-		t.Fatalf("after 'sh': active=%v query=%q targets=%d", active, eng.FlashQuery(), len(eng.FlashTargets()))
-	}
-
-	// Typing 'r' (the continuation of "shr") MUST refine query to "shr", NOT jump!
-	hit, active := eng.HandleFlashKey("r")
-	if hit != nil || !active || eng.FlashQuery() != "shr" || len(eng.FlashTargets()) != 1 {
-		t.Fatalf("typing continuation 'r' = (hit=%+v, active=%v, query=%q, targets=%d)", hit, active, eng.FlashQuery(), len(eng.FlashTargets()))
-	}
-
-	// <Backspace> restores query to "sh" with 4 targets.
-	_, active = eng.HandleFlashKey("<Backspace>")
-	if !active || eng.FlashQuery() != "sh" || len(eng.FlashTargets()) != 4 {
-		t.Fatalf("after <Backspace>: query=%q targets=%d", eng.FlashQuery(), len(eng.FlashTargets()))
-	}
-
-	// Pressing label "t" jumps to 2nd match ("shr" at ByteOffset=8 in s1) and returns to ModeNormal.
-	hit, active = eng.HandleFlashKey("t")
-	if active || hit == nil || jumpedTo == nil || hit.ByteOffset != 8 || eng.Mode() != vim.ModeNormal {
-		t.Fatalf("jump 't' = (hit=%+v, jumpedTo=%+v, active=%v, mode=%s)", hit, jumpedTo, active, eng.Mode())
-	}
-
-	// Starting Flash again and pressing <Esc> cancels cleanly back to ModeNormal.
-	eng.StartFlash(sources, nil)
-	_, _ = eng.HandleFlashKey("s")
-	hit, active = eng.HandleFlashKey("<Esc>")
-	if hit != nil || active || eng.Mode() != vim.ModeNormal || eng.FlashQuery() != "" {
-		t.Fatalf("after <Esc>: hit=%+v active=%v mode=%s query=%q", hit, active, eng.Mode(), eng.FlashQuery())
-	}
-}
-
 func TestLifecycleHooksAndModeChangedEventBus(t *testing.T) {
 	reg := vim.NewActionRegistry()
 	var events []string
@@ -929,7 +789,7 @@ pipeline = [{ action = "ui.notify_approval" }]
 	}
 }
 
-func TestWhichKeyReadingPastChordTimeoutInsertShortcutsAndAlwaysOffIME(t *testing.T) {
+func TestPrefixKeepAlivePastChordTimeoutInsertShortcutsAndAlwaysOffIME(t *testing.T) {
 	reg := vim.NewActionRegistry()
 	var approvedOnce, denied, focusedRight, openedPicker int
 	reg.Register(vim.ActionApprovalOnce, "Approve once", func(map[string]string) error {
@@ -952,20 +812,33 @@ func TestWhichKeyReadingPastChordTimeoutInsertShortcutsAndAlwaysOffIME(t *testin
 	eng := vim.NewEngine(reg)
 	t0 := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 
-	// 1. P0-2: After <Space> opens which-key (250ms), waiting 1.5s (> 900ms chordTimeout)
-	// in CtxApproval must NOT silently expire into top-level NORMAL keys such as 'y'
-	// (approval.approve_once) or 'd' (approval.deny).
+	// Without SetPrefixKeepAlive, waiting past chordTimeout (900ms) expires the pending prefix.
 	eng.SetContext(vim.CtxApproval)
 	_, _ = eng.Dispatch(t0, "<Space>")
+	if !eng.PendingSince().Equal(t0) {
+		t.Fatalf("PendingSince = %v, want %v", eng.PendingSince(), t0)
+	}
 	later := t0.Add(1500 * time.Millisecond)
-	if !eng.ShouldShowWhichKey(later) {
-		t.Fatal("expected which-key to remain visible while user reads hints")
+	if act, handled := eng.Dispatch(later, "y"); !handled || act != vim.ActionApprovalOnce || approvedOnce != 1 {
+		t.Fatalf("without prefixKeepAlive, expired <Space> + y should fall through to approval.approve_once: act=%q handled=%v count=%d", act, handled, approvedOnce)
 	}
+	approvedOnce = 0
+
+	// 1. P0-2: With SetPrefixKeepAlive registered (e.g. by plugins/which-key), waiting 1.5s
+	// (> 900ms chordTimeout) in CtxApproval must NOT silently expire into top-level NORMAL keys
+	// such as 'y' (approval.approve_once) or 'd' (approval.deny).
+	eng.SetPrefixKeepAlive(func(now time.Time) bool {
+		return eng.Mode() != vim.ModeTerminal &&
+			eng.PendingSeq() != "" &&
+			!eng.PendingSince().IsZero() &&
+			now.Sub(eng.PendingSince()) >= eng.WhichKeyDelay()
+	})
+	_, _ = eng.Dispatch(t0, "<Space>")
 	if act, handled := eng.Dispatch(later, "y"); handled || act != "" || approvedOnce != 0 {
-		t.Fatalf("pressing unbound 'y' after which-key wait must cancel prefix without firing approval.approve_once: act=%q handled=%v approvedOnce=%d", act, handled, approvedOnce)
+		t.Fatalf("pressing unbound 'y' while prefixKeepAlive is active must cancel prefix without firing approval.approve_once: act=%q handled=%v approvedOnce=%d", act, handled, approvedOnce)
 	}
-	if eng.PendingSeq() != "" {
-		t.Fatalf("expected pendingSeq cleared after invalid suffix, got %q", eng.PendingSeq())
+	if eng.PendingSeq() != "" || !eng.PendingSince().IsZero() {
+		t.Fatalf("expected pendingSeq & pendingSince cleared after invalid suffix, got seq=%q since=%v", eng.PendingSeq(), eng.PendingSince())
 	}
 
 	// Pressing 'd' enters nested <Space>d group (for <Space>do) without firing approval.deny,
@@ -997,8 +870,8 @@ func TestWhichKeyReadingPastChordTimeoutInsertShortcutsAndAlwaysOffIME(t *testin
 		t.Fatalf("<Cmd-p> in INSERT mode = (%q, %v, %d), want ActionPickerOpen", act, ok, openedPicker)
 	}
 	eng.SetMode(vim.ModeTerminal)
-	if eng.HasActiveBinding("<Cmd-\\>") || eng.ShouldShowWhichKey(later) {
-		t.Fatal("expected <Cmd-\\> and which-key disabled in TERMINAL mode")
+	if eng.HasActiveBinding("<Cmd-\\>") {
+		t.Fatal("expected <Cmd-\\> disabled in TERMINAL mode")
 	}
 
 	// 3. P2-5: SetDefaultSessionIME(false) implements ime_mode = "always_off" unless toggled per-session.
@@ -1357,7 +1230,6 @@ func TestUpgradeActionsDispatchAcrossBothPresets(t *testing.T) {
 				{[]vim.KeyChord{"t", "t"}, vim.ActionToggleSidebar},
 				{[]vim.KeyChord{"<Space>", "o", "t"}, vim.ActionToggleTerminal},
 				{[]vim.KeyChord{"<Space>", "g", "d"}, vim.ActionToggleRightPanel},
-				{[]vim.KeyChord{"s"}, vim.ActionFlashStart},
 				{[]vim.KeyChord{"<Space>", "a", "y"}, vim.ActionApprovalOnce},
 				{[]vim.KeyChord{"<Space>", "a", "a"}, vim.ActionApprovalSession},
 				{[]vim.KeyChord{"<Space>", "a", "d"}, vim.ActionApprovalDeny},
@@ -1373,6 +1245,11 @@ func TestUpgradeActionsDispatchAcrossBothPresets(t *testing.T) {
 					t.Fatalf("%v in CtxChat = (%q, %v), want %q", tc.chords, act, ok, tc.want)
 				}
 			}
+			// Flash 's' is hosted by plugins/flash (Layer 2 BuiltinPlugin), not hardcoded in preset rules.
+			if eng.HasActiveBinding("s") {
+				t.Fatalf("preset %s should not hardcode 's' without plugins/flash loaded", preset)
+			}
+
 			// Single-key y/a/d are scoped strictly to CtxApproval.
 			eng.SetContext(vim.CtxApproval)
 			for _, tc := range []struct {
@@ -1388,7 +1265,7 @@ func TestUpgradeActionsDispatchAcrossBothPresets(t *testing.T) {
 				}
 			}
 
-			// 3. CtxTimeline z-prefix chords: za, zT (toggle_tools), and zt/zz/zb (viewport align) coexist + which-key hints under 'z'.
+			// 3. CtxTimeline z-prefix chords: za, zT (toggle_tools), and zt/zz/zb (viewport align) coexist in ActiveBindingsInScope.
 			eng.SetContext(vim.CtxTimeline)
 			if act, ok := dispatchSeq(t, eng, now, "z", "a"); !ok || act != vim.ActionTimelineToggleFold {
 				t.Fatalf("za in CtxTimeline = (%q, %v), want %q", act, ok, vim.ActionTimelineToggleFold)
@@ -1405,18 +1282,17 @@ func TestUpgradeActionsDispatchAcrossBothPresets(t *testing.T) {
 			if act, ok := dispatchSeq(t, eng, now, "z", "b"); !ok || act != vim.ActionTimelineBotAlign {
 				t.Fatalf("zb in CtxTimeline = (%q, %v), want %q", act, ok, vim.ActionTimelineBotAlign)
 			}
-			_, _ = eng.Dispatch(now, "z")
-			zHints := eng.PendingHints()
 			var zKeys []string
-			for _, h := range zHints {
-				zKeys = append(zKeys, h.Key)
+			for _, eb := range eng.ActiveBindingsInScope(vim.ModeNormal, vim.CtxTimeline) {
+				if len(eb.Tokens) == 2 && eb.Tokens[0] == "z" {
+					zKeys = append(zKeys, eb.Tokens[1])
+				}
 			}
 			if !slices.Equal(zKeys, []string{"T", "a", "b", "t", "z"}) {
-				t.Fatalf("CtxTimeline 'z' which-key hints = %v, want [T a b t z]", zKeys)
+				t.Fatalf("CtxTimeline 'z' bindings = %v, want [T a b t z]", zKeys)
 			}
-			eng.ClearPending()
 
-			// 4. CtxDiff g-prefix chords (gg, go, ga, gr, gn, gS) + which-key hints under 'g'; 'go' scoped to CtxDiff.
+			// 4. CtxDiff g-prefix chords (gg, go, ga, gr, gn, gS); 'go' scoped to CtxDiff.
 			eng.SetContext(vim.CtxDiff)
 			if act, ok := dispatchSeq(t, eng, now, "g", "o"); !ok || act != vim.ActionDiffToggleOrder {
 				t.Fatalf("go in CtxDiff = (%q, %v), want %q", act, ok, vim.ActionDiffToggleOrder)
@@ -1424,16 +1300,15 @@ func TestUpgradeActionsDispatchAcrossBothPresets(t *testing.T) {
 			if act, ok := dispatchSeq(t, eng, now, "g", "g"); !ok || act != vim.ActionNavTop {
 				t.Fatalf("gg in CtxDiff = (%q, %v), want %q", act, ok, vim.ActionNavTop)
 			}
-			_, _ = eng.Dispatch(now, "g")
-			gHints := eng.PendingHints()
 			var gKeys []string
-			for _, h := range gHints {
-				gKeys = append(gKeys, h.Key)
+			for _, eb := range eng.ActiveBindingsInScope(vim.ModeNormal, vim.CtxDiff) {
+				if len(eb.Tokens) == 2 && eb.Tokens[0] == "g" {
+					gKeys = append(gKeys, eb.Tokens[1])
+				}
 			}
 			if !slices.Equal(gKeys, []string{"S", "a", "g", "n", "o", "r"}) {
-				t.Fatalf("CtxDiff 'g' which-key hints = %v, want [S a g n o r]", gKeys)
+				t.Fatalf("CtxDiff 'g' bindings = %v, want [S a g n o r]", gKeys)
 			}
-			eng.ClearPending()
 
 			// Outside CtxDiff, 'go' must not trigger ActionDiffToggleOrder.
 			eng.SetContext(vim.CtxChat)
@@ -1442,18 +1317,16 @@ func TestUpgradeActionsDispatchAcrossBothPresets(t *testing.T) {
 				t.Fatalf("go outside CtxDiff = (%q, %v), want unhandled", act, ok)
 			}
 
-			// 5. <Space>s which-key group exposes 'v' (sidebar view).
-			_, _ = eng.Dispatch(now, "<Space>")
-			_, _ = eng.Dispatch(now.Add(30*time.Millisecond), "s")
-			sHints := eng.PendingHints()
+			// 5. <Space>s scope exposes 'v' (sidebar view).
 			var sKeys []string
-			for _, h := range sHints {
-				sKeys = append(sKeys, h.Key)
+			for _, eb := range eng.ActiveBindingsInScope(vim.ModeNormal, vim.CtxChat) {
+				if len(eb.Tokens) == 3 && eb.Tokens[0] == "<Space>" && eb.Tokens[1] == "s" {
+					sKeys = append(sKeys, eb.Tokens[2])
+				}
 			}
 			if !slices.Equal(sKeys, []string{"v"}) {
-				t.Fatalf("<Space>s which-key hints = %v, want [v]", sKeys)
+				t.Fatalf("<Space>s bindings = %v, want [v]", sKeys)
 			}
-			eng.ClearPending()
 
 			// 6. Preset-specific directional & pane focus bindings stay intact.
 			if preset == vim.PresetColemakNEUI {
@@ -2160,156 +2033,6 @@ pipeline = [{ action = "hook.alias_act" }]
 	}
 }
 
-func TestWhichKeyGroupIDAndCustomDesc(t *testing.T) {
-	reg := vim.NewActionRegistry()
-	reg.Register("custom.toml_desc", "Registry Desc Ignored By Custom", nil)
-	reg.Register("custom.toml_no_desc", "Registry Fallback Desc", nil)
-	reg.Register("custom.plugin_desc", "Plugin Registry Desc", nil)
-	reg.Register("custom.sub_group", "Sub Group Leaf", nil)
-	reg.Register(vim.ActionPickerOpen, "Open picker", nil)
-
-	eng := vim.NewEngine(reg)
-	keymapTOML := []byte(`
-preset = "qwerty-hjkl"
-leader = "<Space>"
-
-[[bind]]
-mode = "NORMAL"
-context = "diff"
-keys = "<Leader>c"
-action = "custom.toml_desc"
-desc = "User Authored Label"
-
-[[bind]]
-mode = "NORMAL"
-context = "diff"
-keys = "<Leader>n"
-action = "custom.toml_no_desc"
-
-[[bind]]
-mode = "NORMAL"
-context = "diff"
-keys = "<Leader>pa"
-action = "picker.open"
-
-[[bind]]
-mode = "NORMAL"
-context = "diff"
-keys = "<Leader>x1"
-action = "custom.sub_group"
-
-[[bind]]
-mode = "NORMAL"
-context = "diff"
-keys = "<Leader>m"
-action = "custom.toml_no_desc"
-
-[[bind]]
-mode = "NORMAL"
-context = "diff"
-keys = "<Leader>m1"
-action = "custom.sub_group"
-`)
-	if diags, err := eng.LoadTOML(keymapTOML, nil); err != nil || len(diags) != 0 {
-		t.Fatalf("LoadTOML failed: err=%v diags=%+v", err, diags)
-	}
-	eng.SetPluginBindings([]vim.BindingRule{
-		{
-			Mode:        vim.ModeNormal,
-			Context:     vim.CtxDiff,
-			Sequence:    "<Leader>u",
-			ActionID:    "custom.plugin_desc",
-			Description: "Plugin Custom Label",
-		},
-	})
-
-	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
-	eng.SetContext(vim.CtxDiff)
-	_, _ = eng.Dispatch(now, "<Space>")
-
-	hints := eng.PendingHints()
-	byKey := make(map[string]vim.KeyHint, len(hints))
-	for _, h := range hints {
-		byKey[h.Key] = h
-	}
-
-	// Leader semantic groups: a -> approval, g -> diff, o -> open, p -> picker
-	for _, want := range []struct {
-		key     string
-		groupID string
-		label   string
-	}{
-		{"a", "approval", "+approval"},
-		{"g", "diff", "+diff"},
-		{"o", "open", "+open"},
-		{"p", "picker", "+picker"},
-		{"x", "", "+x"},
-	} {
-		h, ok := byKey[want.key]
-		if !ok || !h.IsGroup || h.GroupID != want.groupID || h.Label != want.label || h.CustomDesc {
-			t.Fatalf("leader group %q = %+v (ok=%v), want IsGroup=true GroupID=%q Label=%q CustomDesc=false",
-				want.key, h, ok, want.groupID, want.label)
-		}
-	}
-
-	// Preset leaf binding ("h" -> pane.focus_left) has CustomDesc == false
-	if h, ok := byKey["h"]; !ok || h.IsGroup || h.CustomDesc || h.ActionID != vim.ActionPaneLeft {
-		t.Fatalf("preset leaf 'h' = %+v (ok=%v), want ActionPaneLeft & CustomDesc=false", h, ok)
-	}
-
-	// TOML leaf WITHOUT desc has CustomDesc == false; TOML leaf WITH desc has CustomDesc == true
-	if h, ok := byKey["n"]; !ok || h.CustomDesc || h.Label != "Registry Fallback Desc" {
-		t.Fatalf("TOML leaf 'n' (no desc) = %+v (ok=%v), want CustomDesc=false", h, ok)
-	}
-	if h, ok := byKey["c"]; !ok || !h.CustomDesc || h.Label != "User Authored Label" {
-		t.Fatalf("TOML leaf 'c' (with desc) = %+v (ok=%v), want CustomDesc=true Label='User Authored Label'", h, ok)
-	}
-
-	// Plugin leaf WITH Description has CustomDesc == true
-	if h, ok := byKey["u"]; !ok || !h.CustomDesc || h.Label != "Plugin Custom Label" {
-		t.Fatalf("Plugin leaf 'u' (with desc) = %+v (ok=%v), want CustomDesc=true Label='Plugin Custom Label'", h, ok)
-	}
-
-	// Key that is BOTH a leaf action AND a prefix group ("m") keeps ActionID and leaves GroupID == ""
-	if h, ok := byKey["m"]; !ok || !h.IsGroup || h.ActionID != "custom.toml_no_desc" || h.GroupID != "" {
-		t.Fatalf("dual leaf+group 'm' = %+v (ok=%v), want IsGroup=true ActionID='custom.toml_no_desc' GroupID=''", h, ok)
-	}
-
-	// Verify general prefix groups ([ -> prev, ] -> next, z -> fold_view, y -> yank, <C-w> -> window)
-	_, _ = eng.Dispatch(now, "<Esc>")
-	for _, sub := range []string{"[", "]", "z", "y", "<C-w>"} {
-		eng.BindRule(vim.BindingRule{
-			Mode:     vim.ModeNormal,
-			Context:  vim.CtxDiff,
-			Sequence: "<Leader>q" + sub + "x",
-			ActionID: "custom.sub_group",
-		})
-	}
-	_, _ = eng.Dispatch(now, "<Space>")
-	_, _ = eng.Dispatch(now, "q")
-	qHints := eng.PendingHints()
-	qMap := make(map[string]vim.KeyHint, len(qHints))
-	for _, h := range qHints {
-		qMap[h.Key] = h
-	}
-	for _, want := range []struct {
-		key     string
-		groupID string
-		label   string
-	}{
-		{"[", "prev", "+prev"},
-		{"]", "next", "+next"},
-		{"z", "fold_view", "+fold/view"},
-		{"y", "yank", "+yank"},
-		{"<C-w>", "window", "+window"},
-	} {
-		h, ok := qMap[want.key]
-		if !ok || !h.IsGroup || h.GroupID != want.groupID || h.Label != want.label {
-			t.Fatalf("general group %q = %+v (ok=%v), want GroupID=%q Label=%q", want.key, h, ok, want.groupID, want.label)
-		}
-	}
-}
-
 func TestRegistryListActiveBindingsAndBindRulePluginPrecedence(t *testing.T) {
 	reg := vim.NewActionRegistry()
 	reg.Register("z.act", "Z action", func(map[string]string) error { return nil })
@@ -2497,5 +2220,306 @@ context = "*"
 	}
 	if !slices.Equal(fired, want) {
 		t.Fatalf("peer hook fired = %v, want %v", fired, want)
+	}
+}
+
+func TestFiveLayerPrecedenceDefaultsTOMLRulesAndWhichKeyDelayConfig(t *testing.T) {
+	reg := vim.NewActionRegistry()
+	for _, id := range []string{
+		vim.ActionToggleSidebar,
+		vim.ActionFlashStart,
+		vim.ActionWhichKeyShow,
+		vim.ActionShortcutsOpen,
+		"layer.builtin",
+		"layer.app",
+		"layer.toml",
+		"layer.toml_no_desc",
+		"layer.plugin",
+	} {
+		reg.Register(id, "RegDesc:"+id, func(map[string]string) error { return nil })
+	}
+
+	eng := vim.NewEngine(reg)
+	now := time.Date(2026, 12, 6, 14, 0, 0, 0, time.UTC)
+
+	if eng.HasConfigWhichKeyDelay() {
+		t.Fatal("expected HasConfigWhichKeyDelay() == false initially")
+	}
+
+	// Layer 1 (Preset): "tt" -> panel.toggle_sidebar
+	if act, ok := eng.Dispatch(now, "t"); !ok || act != "" {
+		t.Fatalf("preset prefix t = (%q, %v)", act, ok)
+	}
+	if act, ok := eng.Dispatch(now, "t"); !ok || act != vim.ActionToggleSidebar {
+		t.Fatalf("Layer 1 preset tt = (%q, %v), want %q", act, ok, vim.ActionToggleSidebar)
+	}
+
+	// Layer 2 (BuiltinPlugin): overrides Preset "tt" and adds "s" -> nav.flash
+	eng.SetBuiltinPluginBindings([]vim.BindingRule{
+		{Mode: vim.ModeNormal, Context: vim.CtxGlobal, Sequence: "tt", ActionID: "layer.builtin", Description: "Builtin Override"},
+		{Mode: vim.ModeNormal, Context: vim.CtxGlobal, Sequence: "s", ActionID: vim.ActionFlashStart, Description: "Flash jump"},
+	})
+	_, _ = eng.Dispatch(now, "t")
+	if act, ok := eng.Dispatch(now, "t"); !ok || act != "layer.builtin" {
+		t.Fatalf("Layer 2 builtin plugin tt = (%q, %v), want layer.builtin", act, ok)
+	}
+	if act, ok := eng.Dispatch(now, "s"); !ok || act != vim.ActionFlashStart {
+		t.Fatalf("Layer 2 builtin plugin s = (%q, %v), want %q", act, ok, vim.ActionFlashStart)
+	}
+
+	// Layer 3 (App): overrides BuiltinPlugin "tt" and adds "<Cmd-/>" -> app.shortcuts_open
+	eng.SetAppBindings([]vim.BindingRule{
+		{Mode: vim.ModeNormal, Context: vim.CtxGlobal, Sequence: "tt", ActionID: "layer.app", Description: "App Override"},
+		{Mode: vim.ModeNormal, Context: vim.CtxGlobal, Sequence: "<Cmd-/>", ActionID: vim.ActionShortcutsOpen, Description: "Open shortcuts"},
+	})
+	_, _ = eng.Dispatch(now, "t")
+	if act, ok := eng.Dispatch(now, "t"); !ok || act != "layer.app" {
+		t.Fatalf("Layer 3 app tt = (%q, %v), want layer.app", act, ok)
+	}
+
+	// Layer 4 (TOML): overrides App "tt", unbinds "s", sets custom desc & non-custom desc, and sets which_key_delay_ms
+	tomlData := []byte(`
+preset = "qwerty-hjkl"
+which_key_delay_ms = 160
+
+[[bind]]
+mode = "NORMAL"
+context = "global"
+keys = "tt"
+action = "layer.toml"
+desc = "User TOML Label"
+args = { k = "v" }
+
+[[bind]]
+mode = "NORMAL"
+context = "global"
+keys = "<Leader>nd"
+action = "layer.toml_no_desc"
+
+[[bind]]
+mode = "NORMAL"
+context = "global"
+keys = "s"
+unbind = true
+`)
+	if diags, err := eng.LoadTOML(tomlData, nil); err != nil || len(diags) != 0 {
+		t.Fatalf("LoadTOML failed: err=%v diags=%+v", err, diags)
+	}
+	if !eng.HasConfigWhichKeyDelay() || eng.WhichKeyDelay() != 160*time.Millisecond {
+		t.Fatalf("whichKeyDelay config = (%v, set=%v), want (160ms, true)", eng.WhichKeyDelay(), eng.HasConfigWhichKeyDelay())
+	}
+	_, _ = eng.Dispatch(now, "t")
+	if act, ok := eng.Dispatch(now, "t"); !ok || act != "layer.toml" {
+		t.Fatalf("Layer 4 TOML tt = (%q, %v), want layer.toml", act, ok)
+	}
+	if eng.HasActiveBinding("s") {
+		t.Fatal("Layer 4 TOML unbind should mask Layer 2 's'")
+	}
+	// Layer 3 "<Cmd-/>" survived LoadTOML because Layer 4 only replaces tomlRules!
+	if act, ok := eng.Dispatch(now, "<Cmd-/>"); !ok || act != vim.ActionShortcutsOpen {
+		t.Fatalf("Layer 3 <Cmd-/> after LoadTOML = (%q, %v), want %q", act, ok, vim.ActionShortcutsOpen)
+	}
+
+	// BindRule appends to Layer 3 (appRules) and MUST remain below Layer 4 (TOML)!
+	eng.BindRule(vim.BindingRule{
+		Mode:     vim.ModeNormal,
+		Context:  vim.CtxGlobal,
+		Sequence: "tt",
+		ActionID: "layer.app",
+	})
+	_, _ = eng.Dispatch(now, "t")
+	if act, ok := eng.Dispatch(now, "t"); !ok || act != "layer.toml" {
+		t.Fatalf("BindRule must stay below TOML: tt = (%q, %v), want layer.toml", act, ok)
+	}
+
+	// Layer 5 (UserPlugin): overrides Layer 4 TOML "tt"!
+	eng.SetPluginBindings([]vim.BindingRule{
+		{Mode: vim.ModeNormal, Context: vim.CtxGlobal, Sequence: "tt", ActionID: "layer.plugin", Description: "Plugin Label"},
+	})
+	_, _ = eng.Dispatch(now, "t")
+	if act, ok := eng.Dispatch(now, "t"); !ok || act != "layer.plugin" {
+		t.Fatalf("Layer 5 plugin tt = (%q, %v), want layer.plugin", act, ok)
+	}
+
+	// Check EffectiveBindings metadata: Source, Tokens, CustomDesc.
+	effBySeq := make(map[string]vim.EffectiveBinding)
+	for _, eb := range eng.EffectiveBindings() {
+		if eb.Mode == vim.ModeNormal && eb.Context == vim.CtxGlobal {
+			effBySeq[eb.Sequence] = eb
+		}
+	}
+	if eb := effBySeq["tt"]; eb.Source != vim.SourcePlugin || !eb.CustomDesc || !slices.Equal(eb.Tokens, []string{"t", "t"}) {
+		t.Fatalf("EffectiveBinding(tt) = %+v, want SourcePlugin, CustomDesc=true, Tokens=[t t]", eb)
+	}
+	if eb := effBySeq["<Space>nd"]; eb.Source != vim.SourceTOML || eb.CustomDesc || eb.Description != "RegDesc:layer.toml_no_desc" {
+		t.Fatalf("EffectiveBinding(<Space>nd) = %+v, want SourceTOML, CustomDesc=false, Registry fallback desc", eb)
+	}
+	if eb := effBySeq["<Cmd-/>"]; eb.Source != vim.SourceApp || eb.CustomDesc {
+		t.Fatalf("EffectiveBinding(<Cmd-/>) = %+v, want SourceApp, CustomDesc=false", eb)
+	}
+
+	// DefaultBindings() returns Layers 1+2+3 ONLY (excludes Layer 4 TOML unbind/binds & Layer 5 plugin!).
+	defBySeq := make(map[string]vim.EffectiveBinding)
+	for _, eb := range eng.DefaultBindings() {
+		if eb.Mode == vim.ModeNormal && eb.Context == vim.CtxGlobal {
+			defBySeq[eb.Sequence] = eb
+		}
+	}
+	if eb, ok := defBySeq["tt"]; !ok || eb.ActionID != "layer.app" || eb.Source != vim.SourceApp {
+		t.Fatalf("DefaultBindings(tt) = (%+v, %v), want layer.app from SourceApp", eb, ok)
+	}
+	if eb, ok := defBySeq["s"]; !ok || eb.ActionID != vim.ActionFlashStart || eb.Source != vim.SourceBuiltinPlugin {
+		t.Fatalf("DefaultBindings(s) = (%+v, %v), want ActionFlashStart from SourceBuiltinPlugin", eb, ok)
+	}
+	if _, exists := defBySeq["<Space>nd"]; exists {
+		t.Fatal("DefaultBindings() must exclude Layer 4 TOML rules")
+	}
+
+	// TOMLRules() returns deep-cloned Layer 4 rules including Unbind: true rules.
+	tomlRules := eng.TOMLRules()
+	if len(tomlRules) != 3 {
+		t.Fatalf("TOMLRules() len = %d, want 3 (%+v)", len(tomlRules), tomlRules)
+	}
+	if !tomlRules[2].Unbind || tomlRules[2].Sequence != "s" {
+		t.Fatalf("TOMLRules()[2] = %+v, want unbind for 's'", tomlRules[2])
+	}
+	tomlRules[0].Args["k"] = "mutated"
+	if again := eng.TOMLRules(); again[0].Args["k"] != "v" {
+		t.Fatalf("TOMLRules() must return deep copy, got %+v", again[0].Args)
+	}
+
+	// Reloading keymap.toml WITHOUT which_key_delay_ms resets HasConfigWhichKeyDelay() to false.
+	if diags, err := eng.LoadTOML([]byte(`preset = "qwerty-hjkl"`), nil); err != nil || len(diags) != 0 {
+		t.Fatalf("LoadTOML without delay failed: err=%v diags=%+v", err, diags)
+	}
+	if eng.HasConfigWhichKeyDelay() || eng.WhichKeyDelay() != 250*time.Millisecond {
+		t.Fatalf("after omitting which_key_delay_ms: (%v, set=%v), want (250ms, false)", eng.WhichKeyDelay(), eng.HasConfigWhichKeyDelay())
+	}
+}
+
+func TestActiveBindingsInScopeFindConflictsAndHelpers(t *testing.T) {
+	reg := vim.NewActionRegistry()
+	reg.Register("act.reg_only", "From Action Registry", nil)
+	reg.Register("act.pipe1", "Pipeline Step One", nil)
+
+	eng := vim.NewEngine(reg)
+	eng.SetAppBindings([]vim.BindingRule{
+		{Mode: vim.ModeNormal, Context: vim.CtxChat, Sequence: "<Leader>cx", ActionID: "act.reg_only"},
+		{Mode: vim.ModeNormal, Context: vim.CtxTimeline, Sequence: "j", Unbind: true}, // masks global 'j' in CtxTimeline
+	})
+
+	// ActiveBindingsInScope(ModeNormal, CtxTimeline):
+	// - includes CtxChat compat binding "<Space>cx"
+	// - excludes unbound "j" (masked in CtxTimeline)
+	// - deduplicates "za" (present in both CtxTimeline and CtxChat)
+	// - sorted strictly by Sequence
+	inScope := eng.ActiveBindingsInScope(vim.ModeNormal, vim.CtxTimeline)
+	var seenZA int
+	var sawCX, sawJ bool
+	for i, eb := range inScope {
+		if i > 0 && inScope[i-1].Sequence >= eb.Sequence {
+			t.Fatalf("ActiveBindingsInScope not strictly sorted & deduplicated: %q >= %q", inScope[i-1].Sequence, eb.Sequence)
+		}
+		if eb.Sequence == "za" {
+			seenZA++
+		}
+		if eb.Sequence == "<Space>cx" {
+			sawCX = true
+		}
+		if eb.Sequence == "j" {
+			sawJ = true
+		}
+	}
+	if seenZA != 1 || !sawCX || sawJ {
+		t.Fatalf("ActiveBindingsInScope(Timeline): seenZA=%d sawCX=%v sawJ=%v", seenZA, sawCX, sawJ)
+	}
+
+	// HasContextOverlap checks
+	if !vim.HasContextOverlap(vim.CtxDiff, vim.CtxDiff) ||
+		!vim.HasContextOverlap(vim.CtxGlobal, vim.CtxDiff) ||
+		!vim.HasContextOverlap(vim.CtxDiff, vim.CtxGlobal) ||
+		!vim.HasContextOverlap(vim.CtxChat, vim.CtxTimeline) ||
+		!vim.HasContextOverlap(vim.CtxTimeline, vim.CtxChat) {
+		t.Fatal("expected overlapping contexts to return true")
+	}
+	if vim.HasContextOverlap(vim.CtxDiff, vim.CtxSidebar) || vim.HasContextOverlap(vim.CtxComposer, vim.CtxTimeline) {
+		t.Fatal("expected disjoint contexts to return false")
+	}
+
+	// FindConflicts: exact, prefix, super-sequence, leader normalization, context & mode filtering
+	gConflicts := eng.FindConflicts(vim.ModeNormal, vim.CtxDiff, "g")
+	var gSeqs []string
+	for _, c := range gConflicts {
+		gSeqs = append(gSeqs, c.Sequence)
+	}
+	for _, want := range []string{"gg", "go", "ga", "gr", "gn", "gS"} {
+		if !slices.Contains(gSeqs, want) {
+			t.Fatalf("FindConflicts(NORMAL, diff, 'g') missing %q in %v", want, gSeqs)
+		}
+	}
+
+	// Super-sequence "ggs" conflicts with "gg"
+	ggsConflicts := eng.FindConflicts(vim.ModeNormal, vim.CtxSidebar, "ggs")
+	if len(ggsConflicts) != 1 || ggsConflicts[0].Sequence != "gg" {
+		t.Fatalf("FindConflicts(NORMAL, sidebar, 'ggs') = %+v, want [gg]", ggsConflicts)
+	}
+
+	// Disjoint context: "go" is only in CtxDiff, so CtxSidebar has zero conflicts!
+	if sidebarGo := eng.FindConflicts(vim.ModeNormal, vim.CtxSidebar, "go"); len(sidebarGo) != 0 {
+		t.Fatalf("FindConflicts(NORMAL, sidebar, 'go') = %+v, want nil", sidebarGo)
+	}
+
+	// Compat context: "<Leader>cx" in CtxChat conflicts with CtxTimeline!
+	tlCX := eng.FindConflicts(vim.ModeNormal, vim.CtxTimeline, "<leader>cx")
+	if len(tlCX) != 1 || tlCX[0].Sequence != "<Space>cx" {
+		t.Fatalf("FindConflicts(NORMAL, timeline, '<leader>cx') = %+v, want [<Space>cx]", tlCX)
+	}
+
+	// NormalizeSequence, SplitSequence, CanonicalizeToken, ResolveEntryDescription
+	if got := eng.NormalizeSequence("<leader><c-x>"); got != "<Space><C-x>" {
+		t.Fatalf("NormalizeSequence = %q, want <Space><C-x>", got)
+	}
+	if got := vim.SplitSequence("<Leader><C-w>k"); !slices.Equal(got, []string{"<Leader>", "<C-w>", "k"}) {
+		t.Fatalf("SplitSequence = %v, want [<Leader> <C-w> k]", got)
+	}
+	if got := vim.CanonicalizeToken("<esc>"); got != "<Esc>" {
+		t.Fatalf("CanonicalizeToken(<esc>) = %q, want <Esc>", got)
+	}
+	if got := eng.ResolveEntryDescription(vim.EffectiveBinding{Description: "Explicit"}); got != "Explicit" {
+		t.Fatalf("ResolveEntryDescription(explicit) = %q", got)
+	}
+	if got := eng.ResolveEntryDescription(vim.EffectiveBinding{ActionID: "act.reg_only"}); got != "From Action Registry" {
+		t.Fatalf("ResolveEntryDescription(registry) = %q", got)
+	}
+	if got := eng.ResolveEntryDescription(vim.EffectiveBinding{Pipeline: []vim.ActionStep{{Action: "act.pipe1"}}}); got != "Pipeline Step One" {
+		t.Fatalf("ResolveEntryDescription(pipeline) = %q", got)
+	}
+	if got := eng.ResolveEntryDescription(vim.EffectiveBinding{ActionID: "unregistered.act"}); got != "unregistered.act" {
+		t.Fatalf("ResolveEntryDescription(action fallback) = %q", got)
+	}
+	if got := eng.ResolveEntryDescription(vim.EffectiveBinding{RHS: "5j"}); got != "→ 5j" {
+		t.Fatalf("ResolveEntryDescription(rhs) = %q", got)
+	}
+
+	// NormalizeChordEvent in MatchLogical vs MatchPhysical
+	eng.SetMatchMode(vim.MatchLogical)
+	if got := eng.NormalizeChordEvent(vim.KeyEvent{LogicalKey: "e", PhysicalKey: "k"}); got != "e" {
+		t.Fatalf("NormalizeChordEvent(logical) = %q, want e", got)
+	}
+	if got := eng.NormalizeChordEvent(vim.KeyEvent{LogicalKey: "Enter", Ctrl: true}); got != "<C-Enter>" {
+		t.Fatalf("NormalizeChordEvent(Ctrl+Enter) = %q, want <C-Enter>", got)
+	}
+	eng.SetMatchMode(vim.MatchPhysical)
+	if got := eng.NormalizeChordEvent(vim.KeyEvent{LogicalKey: "e", PhysicalKey: "KeyK"}); got != "k" {
+		t.Fatalf("NormalizeChordEvent(physical KeyK) = %q, want k", got)
+	}
+	if got := eng.NormalizeChordEvent(vim.KeyEvent{LogicalKey: "4", PhysicalKey: "Digit4", Shift: true}); got != "$" {
+		t.Fatalf("NormalizeChordEvent(physical Shift+Digit4) = %q, want $", got)
+	}
+	if got := eng.NormalizeChordEvent(vim.KeyEvent{LogicalKey: "o", PhysicalKey: "Semicolon", Shift: true}); got != ":" {
+		t.Fatalf("NormalizeChordEvent(physical Shift+Semicolon) = %q, want :", got)
+	}
+	if got := eng.NormalizeChordEvent(vim.KeyEvent{LogicalKey: "j", PhysicalKey: ""}); got != "j" {
+		t.Fatalf("NormalizeChordEvent(physical fallback) = %q, want j", got)
 	}
 }

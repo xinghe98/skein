@@ -16,6 +16,9 @@ import (
 
 	"github.com/xinghe98/skein/internal/config"
 	"github.com/xinghe98/skein/internal/vim"
+	"github.com/xinghe98/skein/plugins"
+	"github.com/xinghe98/skein/plugins/flash"
+	whichkey "github.com/xinghe98/skein/plugins/which-key"
 	lua "github.com/yuin/gopher-lua"
 	"github.com/yuin/gopher-lua/parse"
 )
@@ -40,27 +43,52 @@ type ConfigProvider interface {
 
 // Options configures a Lua plugin Manager.
 type Options struct {
-	HomeDir           string
-	Engine            *vim.Engine
-	ConfigProvider    ConfigProvider
-	WorkspaceSnapshot func() map[string]any
-	LoadTimeout       time.Duration
-	CallbackTimeout   time.Duration
-	OnNotify          func(level, message string)
-	OnDiagnostics     func([]config.Diagnostic)
+	HomeDir              string
+	DisableDiskDiscovery bool
+	Engine               *vim.Engine
+	ConfigProvider       ConfigProvider
+	WorkspaceSnapshot    func() map[string]any
+	FlashRuntime         *flash.Runtime
+	WhichKeyRuntime      *whichkey.Runtime
+	DisabledPlugins      func() []string
+	LoadTimeout          time.Duration
+	CallbackTimeout      time.Duration
+	OnNotify             func(level, message string)
+	OnDiagnostics        func([]config.Diagnostic)
+}
+
+// PluginStatus describes the discovery, enablement, and override state of a
+// built-in or user-installed Lua plugin.
+type PluginStatus struct {
+	ID              string
+	Name            string
+	NameZh          string
+	Version         string
+	Source          string
+	Description     string
+	DescriptionZh   string
+	ScriptPath      string
+	Builtin         bool
+	Enabled         bool
+	Overridden      bool
+	ProvidesActions []string
 }
 
 // Manager owns the sandboxed gopher-lua VM lifecycle, atomic hot-reload with
 // rollback on validation/runtime failure, and re-entrant callback execution.
 type Manager struct {
-	homeDir           string
-	engine            *vim.Engine
-	configProvider    ConfigProvider
-	workspaceSnapshot func() map[string]any
-	loadTimeout       time.Duration
-	callbackTimeout   time.Duration
-	onNotify          func(level, message string)
-	onDiagnostics     func([]config.Diagnostic)
+	homeDir              string
+	disableDiskDiscovery bool
+	engine               *vim.Engine
+	configProvider       ConfigProvider
+	workspaceSnapshot    func() map[string]any
+	flashRuntime         *flash.Runtime
+	whichKeyRuntime      *whichkey.Runtime
+	disabledPlugins      func() []string
+	loadTimeout          time.Duration
+	callbackTimeout      time.Duration
+	onNotify             func(level, message string)
+	onDiagnostics        func([]config.Diagnostic)
 
 	startTime     time.Time
 	startWallNano int64
@@ -101,26 +129,32 @@ func NewManager(opts Options) *Manager {
 
 	now := time.Now()
 	return &Manager{
-		homeDir:           homeDir,
-		engine:            eng,
-		configProvider:    opts.ConfigProvider,
-		workspaceSnapshot: opts.WorkspaceSnapshot,
-		loadTimeout:       loadTimeout,
-		callbackTimeout:   callbackTimeout,
-		onNotify:          opts.OnNotify,
-		onDiagnostics:     opts.OnDiagnostics,
-		startTime:         now,
-		startWallNano:     now.UnixNano(),
-		vmMu:              newReentrantMutex(),
-		shadowedActions:   make(map[string]vim.ActionSpec),
-		kv:                make(map[string]any),
+		homeDir:              homeDir,
+		disableDiskDiscovery: opts.DisableDiskDiscovery,
+		engine:               eng,
+		configProvider:       opts.ConfigProvider,
+		workspaceSnapshot:    opts.WorkspaceSnapshot,
+		flashRuntime:         opts.FlashRuntime,
+		whichKeyRuntime:      opts.WhichKeyRuntime,
+		disabledPlugins:      opts.DisabledPlugins,
+		loadTimeout:          loadTimeout,
+		callbackTimeout:      callbackTimeout,
+		onNotify:             opts.OnNotify,
+		onDiagnostics:        opts.OnDiagnostics,
+		startTime:            now,
+		startWallNano:        now.UnixNano(),
+		vmMu:                 newReentrantMutex(),
+		shadowedActions:      make(map[string]vim.ActionSpec),
+		kv:                   make(map[string]any),
 	}
 }
 
-// Reload discovers <HomeDir>/init.lua and lexicographically sorted
-// <HomeDir>/plugins/*.lua, executing them inside a fresh isolated candidate VM.
-// On any syntax, runtime, timeout, IO, or API validation error, the previous
-// live VM, actions, keybindings, and hooks remain completely untouched.
+// Reload executes enabled built-in embedded plugins plus (unless disk discovery
+// is disabled or HomeDir is empty) <HomeDir>/init.lua and deterministically
+// sorted <HomeDir>/plugins/*.lua and <HomeDir>/plugins/<dir>/init.lua scripts
+// inside a fresh isolated candidate VM. On any syntax, runtime, timeout, IO, or
+// API validation error, the previous live VM, actions, keybindings, hooks, and
+// built-in plugin runtimes remain completely untouched.
 func (m *Manager) Reload() ([]config.Diagnostic, error) {
 	m.reloadMu.Lock()
 	defer m.reloadMu.Unlock()
@@ -132,10 +166,10 @@ func (m *Manager) Reload() ([]config.Diagnostic, error) {
 		return nil, errors.New("plugin: manager is closed")
 	}
 
-	homeDir, err := m.resolveHomeDir()
+	builtins, err := plugins.BuiltinPlugins()
 	if err != nil {
 		diags := []config.Diagnostic{{
-			File:    "init.lua",
+			File:    "builtin://plugins",
 			Line:    1,
 			Column:  1,
 			Code:    DiagCodeLuaIO,
@@ -145,15 +179,48 @@ func (m *Manager) Reload() ([]config.Diagnostic, error) {
 		return diags, err
 	}
 
-	scripts, ioDiags := discoverScripts(homeDir)
-	if len(ioDiags) > 0 {
-		m.emitDiagnostics(ioDiags)
-		return ioDiags, fmt.Errorf("plugin: %s (%s)", ioDiags[0].Code, ioDiags[0].Message)
+	homeDir := ""
+	if !m.disableDiskDiscovery {
+		homeDir = m.configuredHomeDir()
+	}
+
+	var initScript *discoveredScript
+	var userPluginScripts []discoveredScript
+	if homeDir != "" {
+		scripts, ioDiags := discoverScripts(homeDir)
+		if len(ioDiags) > 0 {
+			m.emitDiagnostics(ioDiags)
+			return ioDiags, fmt.Errorf("plugin: %s (%s)", ioDiags[0].Code, ioDiags[0].Message)
+		}
+		for _, s := range scripts {
+			if s.isInitLua {
+				cp := s
+				initScript = &cp
+			} else {
+				userPluginScripts = append(userPluginScripts, s)
+			}
+		}
+	}
+
+	disabledSet := m.disabledPluginSet()
+
+	userScriptsByID := make(map[string][]discoveredScript, len(userPluginScripts))
+	for _, s := range userPluginScripts {
+		key := strings.ToLower(s.pluginID)
+		userScriptsByID[key] = append(userScriptsByID[key], s)
+	}
+
+	builtinByID := make(map[string]plugins.BuiltinPlugin, len(builtins))
+	for _, bp := range builtins {
+		builtinByID[strings.ToLower(bp.Manifest.ID)] = bp
 	}
 
 	L := newSandboxedState()
 	cand := newVMRuntime(m, L)
-	pluginsDir := filepath.Join(homeDir, "plugins")
+	pluginsDir := ""
+	if homeDir != "" {
+		pluginsDir = filepath.Join(homeDir, "plugins")
+	}
 	installJailedRequire(
 		L,
 		pluginsDir,
@@ -169,16 +236,133 @@ func (m *Manager) Reload() ([]config.Diagnostic, error) {
 	registerSkeinAPI(cand)
 
 	var execDiags []config.Diagnostic
-	for _, script := range scripts {
+	cand.flashEnabled = !disabledSet[flash.PluginID]
+	cand.whichKeyEnabled = !disabledSet[whichkey.PluginID]
+
+	// 1. Built-in embedded plugins (Layer 2 bindings when not overridden/disabled).
+	for _, bp := range builtins {
+		idLower := strings.ToLower(bp.Manifest.ID)
+		status := PluginStatus{
+			ID:              bp.Manifest.ID,
+			Name:            bp.Manifest.Name,
+			NameZh:          bp.Manifest.NameZh,
+			Version:         bp.Manifest.Version,
+			Source:          bp.Manifest.Source,
+			Description:     bp.Manifest.Description,
+			DescriptionZh:   bp.Manifest.DescriptionZh,
+			ScriptPath:      bp.ScriptPath,
+			Builtin:         true,
+			Enabled:         true,
+			Overridden:      false,
+			ProvidesActions: append([]string(nil), bp.Manifest.ProvidesActions...),
+		}
+
+		if disabledSet[idLower] {
+			status.Enabled = false
+			status.Overridden = false
+			cand.statuses = append(cand.statuses, status)
+			continue
+		}
+
+		for _, act := range bp.Manifest.ProvidesActions {
+			if act != "" {
+				cand.actionOwners[act] = bp.Manifest.ID
+			}
+		}
+
+		if overrides := userScriptsByID[idLower]; len(overrides) > 0 {
+			status.Enabled = true
+			status.Overridden = true
+			status.ScriptPath = overrides[len(overrides)-1].path
+			cand.statuses = append(cand.statuses, status)
+			continue
+		}
+
+		cand.statuses = append(cand.statuses, status)
+		if len(execDiags) == 0 {
+			cand.inBuiltinPlugin = true
+			cand.currentPluginID = bp.Manifest.ID
+			if diag := m.runScriptSource(cand, bp.ScriptPath, []byte(bp.Script)); diag != nil {
+				execDiags = append(execDiags, *diag)
+			}
+			cand.inBuiltinPlugin = false
+			cand.currentPluginID = ""
+		}
+	}
+
+	// 2. User <homeDir>/init.lua (Layer 5 bindings).
+	if len(execDiags) == 0 && initScript != nil {
+		if initScript.realPath == "" || !cand.executedFiles[initScript.realPath] {
+			cand.inBuiltinPlugin = false
+			cand.currentPluginID = ""
+			if diag := m.runScript(cand, *initScript); diag != nil {
+				execDiags = append(execDiags, *diag)
+			} else if initScript.realPath != "" {
+				cand.executedFiles[initScript.realPath] = true
+			}
+		}
+	}
+
+	// 3. Discovered user plugins (<homeDir>/plugins/*.lua and <homeDir>/plugins/<dir>/init.lua).
+	userOnlyStatusIdx := make(map[string]int)
+	for _, script := range userPluginScripts {
+		idLower := strings.ToLower(script.pluginID)
+		bp, isBuiltin := builtinByID[idLower]
+		isDisabled := disabledSet[idLower]
+
+		if !isBuiltin {
+			if idx, exists := userOnlyStatusIdx[idLower]; exists {
+				cand.statuses[idx].ScriptPath = script.path
+			} else {
+				userOnlyStatusIdx[idLower] = len(cand.statuses)
+				cand.statuses = append(cand.statuses, PluginStatus{
+					ID:         script.pluginID,
+					Name:       script.pluginID,
+					ScriptPath: script.path,
+					Builtin:    false,
+					Enabled:    !isDisabled,
+					Overridden: false,
+				})
+			}
+		}
+
+		if isDisabled || len(execDiags) > 0 {
+			continue
+		}
 		if script.realPath != "" && cand.executedFiles[script.realPath] {
 			continue
 		}
+
+		ownerID := script.pluginID
+		if isBuiltin {
+			ownerID = bp.Manifest.ID
+		}
+		cand.inBuiltinPlugin = false
+		cand.currentPluginID = ownerID
 		if diag := m.runScript(cand, script); diag != nil {
 			execDiags = append(execDiags, *diag)
-			break
-		}
-		if script.realPath != "" {
+		} else if script.realPath != "" {
 			cand.executedFiles[script.realPath] = true
+		}
+		cand.currentPluginID = ""
+	}
+
+	// Attach actions registered via skein.action.register during named plugins to statuses.
+	statusByID := make(map[string]int, len(cand.statuses))
+	for i, st := range cand.statuses {
+		statusByID[strings.ToLower(st.ID)] = i
+	}
+	for _, actID := range cand.actionOrder {
+		owner := cand.actionOwners[actID]
+		if owner == "" {
+			continue
+		}
+		idx, ok := statusByID[strings.ToLower(owner)]
+		if !ok {
+			continue
+		}
+		if !stringSliceContains(cand.statuses[idx].ProvidesActions, actID) {
+			cand.statuses[idx].ProvidesActions = append(cand.statuses[idx].ProvidesActions, actID)
 		}
 	}
 
@@ -187,7 +371,13 @@ func (m *Manager) Reload() ([]config.Diagnostic, error) {
 	allDiags = append(allDiags, execDiags...)
 
 	if len(allDiags) == 0 {
-		if cycleDiags := detectLuaRemapCycles(cand.rules, cand.ruleLocs, m.engine.Leader()); len(cycleDiags) > 0 {
+		combinedRules := make([]vim.BindingRule, 0, len(cand.builtinRules)+len(cand.rules))
+		combinedRules = append(combinedRules, cand.builtinRules...)
+		combinedRules = append(combinedRules, cand.rules...)
+		combinedLocs := make([]ruleSourceLoc, 0, len(cand.builtinRuleLocs)+len(cand.ruleLocs))
+		combinedLocs = append(combinedLocs, cand.builtinRuleLocs...)
+		combinedLocs = append(combinedLocs, cand.ruleLocs...)
+		if cycleDiags := detectLuaRemapCycles(combinedRules, combinedLocs, m.engine.Leader()); len(cycleDiags) > 0 {
 			allDiags = append(allDiags, cycleDiags...)
 		}
 	}
@@ -201,7 +391,7 @@ func (m *Manager) Reload() ([]config.Diagnostic, error) {
 
 	cand.loading = false
 
-	// Atomic commit of candidate snapshot onto Engine and Manager.
+	// Atomic commit of candidate snapshot onto Engine, runtimes, and Manager.
 	m.vmMu.Lock()
 	if m.closed {
 		m.vmMu.Unlock()
@@ -228,6 +418,7 @@ func (m *Manager) Reload() ([]config.Diagnostic, error) {
 		m.registerPluginActionLocked(reg, cand, entry.id, entry.description, entry.fn, wasOwnedByOld)
 	}
 
+	m.engine.SetBuiltinPluginBindings(cand.builtinRules)
 	m.engine.SetPluginBindings(cand.rules)
 	if len(cand.hooks) > 0 {
 		m.engine.AddHookListener(luaHookListenerID, m.makeHookListener(cand))
@@ -254,14 +445,38 @@ func (m *Manager) Reload() ([]config.Diagnostic, error) {
 			old.L.Close()
 		}
 	}
+
+	if m.flashRuntime != nil {
+		if !cand.flashEnabled {
+			m.flashRuntime.SetEnabled(false)
+		} else {
+			m.flashRuntime.ResetConfig()
+			for _, cfg := range cand.flashConfigs {
+				m.flashRuntime.Configure(cfg)
+			}
+			m.flashRuntime.SetEnabled(true)
+		}
+	}
+	if m.whichKeyRuntime != nil {
+		if !cand.whichKeyEnabled {
+			m.whichKeyRuntime.SetEnabled(false)
+		} else {
+			m.whichKeyRuntime.ResetConfig()
+			for _, cfg := range cand.whichKeyConfigs {
+				m.whichKeyRuntime.Configure(cfg)
+			}
+			m.whichKeyRuntime.SetEnabled(true)
+		}
+	}
+
 	m.vmMu.Unlock()
 
 	m.emitDiagnostics(nil)
 	return nil, nil
 }
 
-// Close tears down all Lua hook listeners, plugin keybindings, registered Lua
-// actions, and the underlying gopher-lua VM cleanly.
+// Close tears down all Lua hook listeners, built-in & user plugin keybindings,
+// registered Lua actions, and the underlying gopher-lua VM cleanly.
 func (m *Manager) Close() {
 	m.reloadMu.Lock()
 	defer m.reloadMu.Unlock()
@@ -283,6 +498,7 @@ func (m *Manager) Close() {
 		}
 	}
 	clear(m.shadowedActions)
+	m.engine.SetBuiltinPluginBindings(nil)
 	m.engine.SetPluginBindings(nil)
 	m.engine.RemoveHookListener(luaHookListenerID)
 
@@ -295,21 +511,153 @@ func (m *Manager) Close() {
 	m.vmMu.Unlock()
 }
 
-type discoveredScript struct {
-	path     string
-	realPath string
+// PluginStatuses returns a defensive copy of active plugin statuses (built-in
+// plugins first in canonical order, followed by user-only plugins sorted by ID).
+func (m *Manager) PluginStatuses() []PluginStatus {
+	m.vmMu.Lock()
+	defer m.vmMu.Unlock()
+
+	if m.active == nil || len(m.active.statuses) == 0 {
+		return nil
+	}
+	out := make([]PluginStatus, len(m.active.statuses))
+	for i, st := range m.active.statuses {
+		cp := st
+		if len(st.ProvidesActions) > 0 {
+			cp.ProvidesActions = make([]string, len(st.ProvidesActions))
+			copy(cp.ProvidesActions, st.ProvidesActions)
+		}
+		out[i] = cp
+	}
+	return out
 }
 
-func (m *Manager) resolveHomeDir() (string, error) {
-	if m.homeDir != "" {
-		return m.homeDir, nil
+// ActionOwnerPlugin returns the owning plugin ID when actionID is provided by
+// an enabled built-in plugin's ProvidesActions or was registered via
+// skein.action.register during a named plugin script; returns "" otherwise.
+func (m *Manager) ActionOwnerPlugin(actionID string) string {
+	id := strings.TrimSpace(actionID)
+	if id == "" {
+		return ""
 	}
-	resolved, err := config.ResolveHomeDir()
+	m.vmMu.Lock()
+	defer m.vmMu.Unlock()
+
+	if m.active == nil {
+		return ""
+	}
+	return m.active.actionOwners[id]
+}
+
+// EnsurePluginOverrideScript ensures <homeDir>/plugins/<id>/init.lua exists for
+// a built-in plugin ID (such as "flash" or "which-key"), seeding it with the
+// embedded script only when absent (never overwriting an existing user file),
+// and returns its absolute path.
+func (m *Manager) EnsurePluginOverrideScript(id string) (string, error) {
+	bp, ok := plugins.LookupBuiltin(id)
+	if !ok {
+		return "", fmt.Errorf("plugin: unknown built-in plugin %q", id)
+	}
+
+	homeDir, err := m.resolveHomeDirForWrite()
 	if err != nil {
 		return "", err
 	}
-	m.homeDir = resolved
-	return resolved, nil
+
+	pluginDir := filepath.Join(homeDir, "plugins", bp.Manifest.ID)
+	if err := os.MkdirAll(pluginDir, 0o700); err != nil {
+		return "", fmt.Errorf("plugin: create override dir %q: %w", pluginDir, err)
+	}
+
+	scriptPath := filepath.Join(pluginDir, "init.lua")
+	absPath, err := filepath.Abs(scriptPath)
+	if err != nil {
+		return "", fmt.Errorf("plugin: resolve override path %q: %w", scriptPath, err)
+	}
+
+	f, err := os.OpenFile(absPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		if errors.Is(err, os.ErrExist) {
+			st, stErr := os.Stat(absPath)
+			if stErr != nil {
+				return "", fmt.Errorf("plugin: stat override script %q: %w", absPath, stErr)
+			}
+			if st.IsDir() {
+				return "", fmt.Errorf("plugin: override script path %q is a directory", absPath)
+			}
+			return absPath, nil
+		}
+		return "", fmt.Errorf("plugin: create override script %q: %w", absPath, err)
+	}
+
+	_, writeErr := f.WriteString(bp.Script)
+	closeErr := f.Close()
+	if writeErr != nil {
+		return "", fmt.Errorf("plugin: write override script %q: %w", absPath, writeErr)
+	}
+	if closeErr != nil {
+		return "", fmt.Errorf("plugin: close override script %q: %w", absPath, closeErr)
+	}
+	return absPath, nil
+}
+
+type discoveredScript struct {
+	pluginID  string
+	isDir     bool
+	isInitLua bool
+	path      string
+	realPath  string
+}
+
+func (m *Manager) configuredHomeDir() string {
+	if m.homeDir != "" {
+		return m.homeDir
+	}
+	if m.configProvider != nil {
+		if snap := m.configProvider.Current(); snap != nil {
+			if dir := strings.TrimSpace(snap.HomeDir); dir != "" {
+				return filepath.Clean(dir)
+			}
+		}
+	}
+	return ""
+}
+
+func (m *Manager) resolveHomeDirForWrite() (string, error) {
+	if dir := m.configuredHomeDir(); dir != "" {
+		return dir, nil
+	}
+	return config.ResolveHomeDir()
+}
+
+func (m *Manager) disabledPluginSet() map[string]bool {
+	var raw []string
+	if m.disabledPlugins != nil {
+		raw = m.disabledPlugins()
+	} else if m.configProvider != nil {
+		if snap := m.configProvider.Current(); snap != nil {
+			raw = snap.Config.Plugins.Disabled
+		}
+	}
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make(map[string]bool, len(raw))
+	for _, item := range raw {
+		if norm := strings.ToLower(strings.TrimSpace(item)); norm != "" {
+			out[norm] = true
+		}
+	}
+	return out
+}
+
+func stringSliceContains(items []string, target string) bool {
+	for _, item := range items {
+		if item == target {
+			return true
+		}
+	}
+	return false
 }
 
 func discoverScripts(homeDir string) ([]discoveredScript, []config.Diagnostic) {
@@ -341,8 +689,9 @@ func discoverScripts(homeDir string) ([]discoveredScript, []config.Diagnostic) {
 			realInit = initPath
 		}
 		scripts = append(scripts, discoveredScript{
-			path:     initPath,
-			realPath: realInit,
+			isInitLua: true,
+			path:      initPath,
+			realPath:  realInit,
 		})
 	}
 
@@ -366,18 +715,59 @@ func discoverScripts(homeDir string) ([]discoveredScript, []config.Diagnostic) {
 		baseReal = filepath.Clean(pluginsDir)
 	}
 
-	var names []string
+	var pluginScripts []discoveredScript
 	for _, entry := range entries {
-		if strings.HasSuffix(entry.Name(), ".lua") {
-			names = append(names, entry.Name())
-		}
-	}
-	sort.Strings(names)
-
-	for _, name := range names {
+		name := entry.Name()
 		full := filepath.Join(pluginsDir, name)
+
+		if strings.HasSuffix(name, ".lua") {
+			st, stErr := os.Stat(full)
+			if stErr != nil {
+				return nil, []config.Diagnostic{{
+					File:    full,
+					Line:    1,
+					Column:  1,
+					Code:    DiagCodeLuaIO,
+					Message: stErr.Error(),
+				}}
+			}
+			if st.IsDir() {
+				continue
+			}
+			realFile, realErr := filepath.EvalSymlinks(full)
+			if realErr != nil {
+				return nil, []config.Diagnostic{{
+					File:    full,
+					Line:    1,
+					Column:  1,
+					Code:    DiagCodeLuaIO,
+					Message: realErr.Error(),
+				}}
+			}
+			rel, relErr := filepath.Rel(baseReal, realFile)
+			if relErr != nil || !isSubPathRel(rel) {
+				return nil, []config.Diagnostic{{
+					File:    full,
+					Line:    1,
+					Column:  1,
+					Code:    DiagCodeLuaIO,
+					Message: fmt.Sprintf("plugin symlink %q escapes plugins directory", full),
+				}}
+			}
+			pluginScripts = append(pluginScripts, discoveredScript{
+				pluginID: strings.TrimSuffix(name, ".lua"),
+				isDir:    false,
+				path:     full,
+				realPath: realFile,
+			})
+			continue
+		}
+
 		st, stErr := os.Stat(full)
 		if stErr != nil {
+			if errors.Is(stErr, os.ErrNotExist) {
+				continue
+			}
 			return nil, []config.Diagnostic{{
 				File:    full,
 				Line:    1,
@@ -386,35 +776,100 @@ func discoverScripts(homeDir string) ([]discoveredScript, []config.Diagnostic) {
 				Message: stErr.Error(),
 			}}
 		}
-		if st.IsDir() {
+		if !st.IsDir() {
 			continue
 		}
-		realFile, realErr := filepath.EvalSymlinks(full)
-		if realErr != nil {
+
+		dirInit := filepath.Join(full, "init.lua")
+		initSt, initErr := os.Stat(dirInit)
+		if initErr != nil {
+			if errors.Is(initErr, os.ErrNotExist) {
+				continue
+			}
+			return nil, []config.Diagnostic{{
+				File:    dirInit,
+				Line:    1,
+				Column:  1,
+				Code:    DiagCodeLuaIO,
+				Message: initErr.Error(),
+			}}
+		}
+		if initSt.IsDir() {
+			return nil, []config.Diagnostic{{
+				File:    dirInit,
+				Line:    1,
+				Column:  1,
+				Code:    DiagCodeLuaIO,
+				Message: fmt.Sprintf("%s is a directory", dirInit),
+			}}
+		}
+
+		realDir, realDirErr := filepath.EvalSymlinks(full)
+		if realDirErr != nil {
 			return nil, []config.Diagnostic{{
 				File:    full,
 				Line:    1,
 				Column:  1,
 				Code:    DiagCodeLuaIO,
-				Message: realErr.Error(),
+				Message: realDirErr.Error(),
 			}}
 		}
-		rel, relErr := filepath.Rel(baseReal, realFile)
-		if relErr != nil || !isSubPathRel(rel) {
+		dirRel, dirRelErr := filepath.Rel(baseReal, realDir)
+		if dirRelErr != nil || !isSubPathRel(dirRel) {
 			return nil, []config.Diagnostic{{
-				File:    full,
+				File:    dirInit,
 				Line:    1,
 				Column:  1,
 				Code:    DiagCodeLuaIO,
-				Message: fmt.Sprintf("plugin symlink %q escapes plugins directory", full),
+				Message: fmt.Sprintf("plugin symlink %q escapes plugins directory", dirInit),
 			}}
 		}
-		scripts = append(scripts, discoveredScript{
-			path:     full,
-			realPath: realFile,
+
+		realInit, realInitErr := filepath.EvalSymlinks(dirInit)
+		if realInitErr != nil {
+			return nil, []config.Diagnostic{{
+				File:    dirInit,
+				Line:    1,
+				Column:  1,
+				Code:    DiagCodeLuaIO,
+				Message: realInitErr.Error(),
+			}}
+		}
+		initRel, initRelErr := filepath.Rel(baseReal, realInit)
+		if initRelErr != nil || !isSubPathRel(initRel) {
+			return nil, []config.Diagnostic{{
+				File:    dirInit,
+				Line:    1,
+				Column:  1,
+				Code:    DiagCodeLuaIO,
+				Message: fmt.Sprintf("plugin symlink %q escapes plugins directory", dirInit),
+			}}
+		}
+
+		pluginScripts = append(pluginScripts, discoveredScript{
+			pluginID: name,
+			isDir:    true,
+			path:     dirInit,
+			realPath: realInit,
 		})
 	}
 
+	sort.Slice(pluginScripts, func(i, j int) bool {
+		li := strings.ToLower(pluginScripts[i].pluginID)
+		lj := strings.ToLower(pluginScripts[j].pluginID)
+		if li != lj {
+			return li < lj
+		}
+		if pluginScripts[i].pluginID != pluginScripts[j].pluginID {
+			return pluginScripts[i].pluginID < pluginScripts[j].pluginID
+		}
+		if pluginScripts[i].isDir != pluginScripts[j].isDir {
+			return !pluginScripts[i].isDir
+		}
+		return pluginScripts[i].path < pluginScripts[j].path
+	})
+
+	scripts = append(scripts, pluginScripts...)
 	return scripts, nil
 }
 
@@ -429,14 +884,17 @@ func (m *Manager) runScript(cand *vmRuntime, script discoveredScript) *config.Di
 			Message: err.Error(),
 		}
 	}
+	return m.runScriptSource(cand, script.path, data)
+}
 
-	fn, err := cand.L.Load(bytes.NewReader(data), script.path)
+func (m *Manager) runScriptSource(cand *vmRuntime, sourceName string, data []byte) *config.Diagnostic {
+	fn, err := cand.L.Load(bytes.NewReader(data), sourceName)
 	if err != nil {
-		if diag, ok := syntaxErrorDiagnostic(script.path, data, err); ok {
+		if diag, ok := syntaxErrorDiagnostic(sourceName, data, err); ok {
 			return &diag
 		}
 		return &config.Diagnostic{
-			File:    script.path,
+			File:    sourceName,
 			Line:    1,
 			Column:  1,
 			Code:    DiagCodeLuaSyntax,
@@ -461,7 +919,7 @@ func (m *Manager) runScript(cand *vmRuntime, script discoveredScript) *config.Di
 	}
 
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(runErr, context.DeadlineExceeded) {
-		file, line := extractRuntimeDiagnosticLocation(runErr, script.path)
+		file, line := extractRuntimeDiagnosticLocation(runErr, sourceName)
 		return &config.Diagnostic{
 			File:    file,
 			Line:    line,
@@ -475,7 +933,7 @@ func (m *Manager) runScript(cand *vmRuntime, script discoveredScript) *config.Di
 		return &diag
 	}
 
-	diag := runtimeErrorDiagnostic(script.path, runErr)
+	diag := runtimeErrorDiagnostic(sourceName, runErr)
 	return &diag
 }
 

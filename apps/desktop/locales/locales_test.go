@@ -422,6 +422,185 @@ func TestGeneratedCatalogSwitching(t *testing.T) {
 			t.Fatalf("ActionDescSidebar* unexpectedly empty: %q / %q", pair[0], pair[1])
 		}
 	}
+
+	// Verify which-key / shortcuts actions, ported & Lua plugins section, and VS Code-style Keyboard Shortcuts editor strings.
+	if got := en.ActionDescWhichKeyShow(); got != "Show which-key popup" || zh.ActionDescWhichKeyShow() != "显示 Which-Key 键位提示" {
+		t.Fatalf("ActionDescWhichKeyShow unexpected: en=%q zh=%q", en.ActionDescWhichKeyShow(), zh.ActionDescWhichKeyShow())
+	}
+	if got := en.ActionDescShortcutsOpen(); got != "Open Keyboard Shortcuts" || zh.ActionDescShortcutsOpen() != "打开快捷键设置" {
+		t.Fatalf("ActionDescShortcutsOpen unexpected: en=%q zh=%q", en.ActionDescShortcutsOpen(), zh.ActionDescShortcutsOpen())
+	}
+	if got := en.SettingsSecPlugins(); got != "Ported & Lua Plugins" || zh.SettingsSecPlugins() != "移植插件与扩展" {
+		t.Fatalf("SettingsSecPlugins unexpected: en=%q zh=%q", en.SettingsSecPlugins(), zh.SettingsSecPlugins())
+	}
+	if got := en.SettingsSecPluginsDesc(); !strings.Contains(got, "~/.skein/plugins/") || !strings.Contains(zh.SettingsSecPluginsDesc(), "~/.skein/plugins/") {
+		t.Fatalf("SettingsSecPluginsDesc unexpected: en=%q zh=%q", en.SettingsSecPluginsDesc(), zh.SettingsSecPluginsDesc())
+	}
+	if got := en.SettingsPluginStatusBuiltin(); got != "Built-in" || zh.SettingsPluginStatusBuiltin() != "内置已启用" {
+		t.Fatalf("SettingsPluginStatusBuiltin unexpected: en=%q zh=%q", en.SettingsPluginStatusBuiltin(), zh.SettingsPluginStatusBuiltin())
+	}
+	if got := en.SettingsPluginStatusDisabled(); got != "Disabled" || zh.SettingsPluginStatusDisabled() != "已禁用" {
+		t.Fatalf("SettingsPluginStatusDisabled unexpected: en=%q zh=%q", en.SettingsPluginStatusDisabled(), zh.SettingsPluginStatusDisabled())
+	}
+	if got := en.SettingsPluginStatusOverridden(); got != "Overridden" || zh.SettingsPluginStatusOverridden() != "用户覆盖" {
+		t.Fatalf("SettingsPluginStatusOverridden unexpected: en=%q zh=%q", en.SettingsPluginStatusOverridden(), zh.SettingsPluginStatusOverridden())
+	}
+	if got := en.SettingsPluginStatusUser(); got != "User Plugin" || zh.SettingsPluginStatusUser() != "用户插件" {
+		t.Fatalf("SettingsPluginStatusUser unexpected: en=%q zh=%q", en.SettingsPluginStatusUser(), zh.SettingsPluginStatusUser())
+	}
+	if got := en.SettingsPluginCustomizeBtn(); got != "Customize" || zh.SettingsPluginCustomizeBtn() != "自定义脚本" {
+		t.Fatalf("SettingsPluginCustomizeBtn unexpected: en=%q zh=%q", en.SettingsPluginCustomizeBtn(), zh.SettingsPluginCustomizeBtn())
+	}
+	if got := en.SettingsPluginOpenScriptBtn(); got != "Open Script" || zh.SettingsPluginOpenScriptBtn() != "打开脚本" {
+		t.Fatalf("SettingsPluginOpenScriptBtn unexpected: en=%q zh=%q", en.SettingsPluginOpenScriptBtn(), zh.SettingsPluginOpenScriptBtn())
+	}
+	if got := en.SettingsPluginSourceLabel("which-key.nvim"); got != "Ported from which-key.nvim" {
+		t.Fatalf("en-US SettingsPluginSourceLabel = %q", got)
+	}
+	if got := zh.SettingsPluginSourceLabel("which-key.nvim"); got != "移植自 which-key.nvim" {
+		t.Fatalf("zh-CN SettingsPluginSourceLabel = %q", got)
+	}
+	if got := en.SettingsPluginUserPathLabel("~/.skein/plugins/custom.lua"); got != "Loaded from ~/.skein/plugins/custom.lua" {
+		t.Fatalf("en-US SettingsPluginUserPathLabel = %q", got)
+	}
+	if got := zh.SettingsPluginUserPathLabel("~/.skein/plugins/custom.lua"); got != "加载自 ~/.skein/plugins/custom.lua" {
+		t.Fatalf("zh-CN SettingsPluginUserPathLabel = %q", got)
+	}
+	if got := en.SettingsPluginActionsCount(1); got != "1 action" {
+		t.Fatalf("en-US SettingsPluginActionsCount(1) = %q", got)
+	}
+	if got := en.SettingsPluginActionsCount(5); got != "5 actions" {
+		t.Fatalf("en-US SettingsPluginActionsCount(5) = %q", got)
+	}
+	if got := zh.SettingsPluginActionsCount(5); got != "5 个动作" {
+		t.Fatalf("zh-CN SettingsPluginActionsCount(5) = %q", got)
+	}
+	if got := en.SettingsPluginEmpty(); got != "No plugins discovered." || zh.SettingsPluginEmpty() != "未发现已加载插件。" {
+		t.Fatalf("SettingsPluginEmpty unexpected: en=%q zh=%q", en.SettingsPluginEmpty(), zh.SettingsPluginEmpty())
+	}
+
+	if got := en.SettingsSecKeymapEditor(); got != "Keyboard Shortcuts" || zh.SettingsSecKeymapEditor() != "快捷键配置" {
+		t.Fatalf("SettingsSecKeymapEditor unexpected: en=%q zh=%q", en.SettingsSecKeymapEditor(), zh.SettingsSecKeymapEditor())
+	}
+	if got := en.SettingsKeymapEditorDesc(); !strings.Contains(got, "keymap.toml") || !strings.Contains(zh.SettingsKeymapEditorDesc(), "keymap.toml") {
+		t.Fatalf("SettingsKeymapEditorDesc unexpected: en=%q zh=%q", en.SettingsKeymapEditorDesc(), zh.SettingsKeymapEditorDesc())
+	}
+	if got := en.SettingsKeymapFilterAll(42); got != "All (42)" || zh.SettingsKeymapFilterAll(42) != "全部 (42)" {
+		t.Fatalf("SettingsKeymapFilterAll unexpected: en=%q zh=%q", en.SettingsKeymapFilterAll(42), zh.SettingsKeymapFilterAll(42))
+	}
+	if got := en.SettingsKeymapFilterBound(30); got != "Bound (30)" || zh.SettingsKeymapFilterBound(30) != "已绑定 (30)" {
+		t.Fatalf("SettingsKeymapFilterBound unexpected: en=%q zh=%q", en.SettingsKeymapFilterBound(30), zh.SettingsKeymapFilterBound(30))
+	}
+	if got := en.SettingsKeymapFilterUnbound(12); got != "Unbound (12)" || zh.SettingsKeymapFilterUnbound(12) != "未绑定 (12)" {
+		t.Fatalf("SettingsKeymapFilterUnbound unexpected: en=%q zh=%q", en.SettingsKeymapFilterUnbound(12), zh.SettingsKeymapFilterUnbound(12))
+	}
+	if got := en.SettingsKeymapFilterCustom(3); got != "Custom (3)" || zh.SettingsKeymapFilterCustom(3) != "已自定义 (3)" {
+		t.Fatalf("SettingsKeymapFilterCustom unexpected: en=%q zh=%q", en.SettingsKeymapFilterCustom(3), zh.SettingsKeymapFilterCustom(3))
+	}
+	if got := en.SettingsKeymapFilterConflict(2); got != "Conflicts (2)" || zh.SettingsKeymapFilterConflict(2) != "冲突 (2)" {
+		t.Fatalf("SettingsKeymapFilterConflict unexpected: en=%q zh=%q", en.SettingsKeymapFilterConflict(2), zh.SettingsKeymapFilterConflict(2))
+	}
+	if got := en.SettingsKeymapSourceBuiltinPlugin(); got != "Built-in Plugin" || zh.SettingsKeymapSourceBuiltinPlugin() != "内置插件" {
+		t.Fatalf("SettingsKeymapSourceBuiltinPlugin unexpected: en=%q zh=%q", en.SettingsKeymapSourceBuiltinPlugin(), zh.SettingsKeymapSourceBuiltinPlugin())
+	}
+	if got := en.SettingsKeymapSourceUnbound(); got != "Unbound" || zh.SettingsKeymapSourceUnbound() != "未绑定" {
+		t.Fatalf("SettingsKeymapSourceUnbound unexpected: en=%q zh=%q", en.SettingsKeymapSourceUnbound(), zh.SettingsKeymapSourceUnbound())
+	}
+	if got := en.SettingsKeymapUnboundDash(); got != "Not set" || zh.SettingsKeymapUnboundDash() != "未设置" {
+		t.Fatalf("SettingsKeymapUnboundDash unexpected: en=%q zh=%q", en.SettingsKeymapUnboundDash(), zh.SettingsKeymapUnboundDash())
+	}
+	if got := en.SettingsKeymapColActions(); got != "Edit" || zh.SettingsKeymapColActions() != "操作" {
+		t.Fatalf("SettingsKeymapColActions unexpected: en=%q zh=%q", en.SettingsKeymapColActions(), zh.SettingsKeymapColActions())
+	}
+	if got := en.SettingsKeymapBtnSet(); got != "Set" || zh.SettingsKeymapBtnSet() != "设置" {
+		t.Fatalf("SettingsKeymapBtnSet unexpected: en=%q zh=%q", en.SettingsKeymapBtnSet(), zh.SettingsKeymapBtnSet())
+	}
+	if got := en.SettingsKeymapBtnEdit(); got != "Edit" || zh.SettingsKeymapBtnEdit() != "修改" {
+		t.Fatalf("SettingsKeymapBtnEdit unexpected: en=%q zh=%q", en.SettingsKeymapBtnEdit(), zh.SettingsKeymapBtnEdit())
+	}
+	if got := en.SettingsKeymapBtnAdd(); got != "+ Add" || zh.SettingsKeymapBtnAdd() != "+ 新增" {
+		t.Fatalf("SettingsKeymapBtnAdd unexpected: en=%q zh=%q", en.SettingsKeymapBtnAdd(), zh.SettingsKeymapBtnAdd())
+	}
+	if got := en.SettingsKeymapBtnRemove(); got != "Unbind" || zh.SettingsKeymapBtnRemove() != "解绑" {
+		t.Fatalf("SettingsKeymapBtnRemove unexpected: en=%q zh=%q", en.SettingsKeymapBtnRemove(), zh.SettingsKeymapBtnRemove())
+	}
+	if got := en.SettingsKeymapBtnReset(); got != "Reset" || zh.SettingsKeymapBtnReset() != "重置" {
+		t.Fatalf("SettingsKeymapBtnReset unexpected: en=%q zh=%q", en.SettingsKeymapBtnReset(), zh.SettingsKeymapBtnReset())
+	}
+	if got := en.SettingsKeymapBtnResetAll(); got != "Reset All" || zh.SettingsKeymapBtnResetAll() != "恢复全部默认" {
+		t.Fatalf("SettingsKeymapBtnResetAll unexpected: en=%q zh=%q", en.SettingsKeymapBtnResetAll(), zh.SettingsKeymapBtnResetAll())
+	}
+	if got := en.SettingsKeymapBtnOpenTOML(); got != "Open keymap.toml" || zh.SettingsKeymapBtnOpenTOML() != "打开 keymap.toml" {
+		t.Fatalf("SettingsKeymapBtnOpenTOML unexpected: en=%q zh=%q", en.SettingsKeymapBtnOpenTOML(), zh.SettingsKeymapBtnOpenTOML())
+	}
+	if got := en.SettingsKeymapRecorderTitle("picker.open"); got != "Edit Shortcut · picker.open" {
+		t.Fatalf("en-US SettingsKeymapRecorderTitle = %q", got)
+	}
+	if got := zh.SettingsKeymapRecorderTitle("picker.open"); got != "设置快捷键 · picker.open" {
+		t.Fatalf("zh-CN SettingsKeymapRecorderTitle = %q", got)
+	}
+	if got := en.SettingsKeymapRecorderAddTitle("picker.open"); got != "Add Shortcut · picker.open" {
+		t.Fatalf("en-US SettingsKeymapRecorderAddTitle = %q", got)
+	}
+	if got := zh.SettingsKeymapRecorderAddTitle("picker.open"); got != "新增快捷键 · picker.open" {
+		t.Fatalf("zh-CN SettingsKeymapRecorderAddTitle = %q", got)
+	}
+	for _, pair := range [][2]string{
+		{en.SettingsKeymapRecorderHint(), zh.SettingsKeymapRecorderHint()},
+		{en.SettingsKeymapRecorderListening(), zh.SettingsKeymapRecorderListening()},
+		{en.SettingsKeymapRecorderStartBtn(), zh.SettingsKeymapRecorderStartBtn()},
+		{en.SettingsKeymapRecorderStopBtn(), zh.SettingsKeymapRecorderStopBtn()},
+		{en.SettingsKeymapRecorderClearBtn(), zh.SettingsKeymapRecorderClearBtn()},
+		{en.SettingsKeymapRecorderSeqLabel(), zh.SettingsKeymapRecorderSeqLabel()},
+		{en.SettingsKeymapRecorderSeqPlaceholder(), zh.SettingsKeymapRecorderSeqPlaceholder()},
+		{en.SettingsKeymapRecorderModeLabel(), zh.SettingsKeymapRecorderModeLabel()},
+		{en.SettingsKeymapRecorderContextLabel(), zh.SettingsKeymapRecorderContextLabel()},
+		{en.SettingsKeymapRecorderBothModes(), zh.SettingsKeymapRecorderBothModes()},
+		{en.SettingsKeymapRecorderSaveBtn(), zh.SettingsKeymapRecorderSaveBtn()},
+		{en.SettingsKeymapResetAllToast(), zh.SettingsKeymapResetAllToast()},
+		{en.SettingsKeymapBrokenTOMLHint(), zh.SettingsKeymapBrokenTOMLHint()},
+		{en.SettingsKeymapErrEmptySeq(), zh.SettingsKeymapErrEmptySeq()},
+	} {
+		if pair[0] == "" || pair[1] == "" {
+			t.Fatalf("SettingsKeymap* unexpectedly empty: %q / %q", pair[0], pair[1])
+		}
+	}
+	if got := en.SettingsKeymapConflictWarning(1, "picker.open"); got != "Conflicts with 1 existing binding: picker.open" {
+		t.Fatalf("en-US SettingsKeymapConflictWarning(1) = %q", got)
+	}
+	if got := en.SettingsKeymapConflictWarning(2, "picker.open, command.open"); got != "Conflicts with 2 existing bindings: picker.open, command.open" {
+		t.Fatalf("en-US SettingsKeymapConflictWarning(2) = %q", got)
+	}
+	if got := zh.SettingsKeymapConflictWarning(2, "picker.open, command.open"); got != "与 2 个现有键位冲突：picker.open, command.open" {
+		t.Fatalf("zh-CN SettingsKeymapConflictWarning(2) = %q", got)
+	}
+	if got := en.SettingsKeymapSavedToast("<Leader>sm", "picker.open"); got != "Saved shortcut <Leader>sm → picker.open to keymap.toml." {
+		t.Fatalf("en-US SettingsKeymapSavedToast = %q", got)
+	}
+	if got := zh.SettingsKeymapSavedToast("<Leader>sm", "picker.open"); got != "已保存快捷键 <Leader>sm → picker.open 至 keymap.toml。" {
+		t.Fatalf("zh-CN SettingsKeymapSavedToast = %q", got)
+	}
+	if got := en.SettingsKeymapRemovedToast("<Leader>sm", "picker.open"); got != "Removed shortcut <Leader>sm for picker.open." {
+		t.Fatalf("en-US SettingsKeymapRemovedToast = %q", got)
+	}
+	if got := zh.SettingsKeymapRemovedToast("<Leader>sm", "picker.open"); got != "已解绑 picker.open 的快捷键 <Leader>sm。" {
+		t.Fatalf("zh-CN SettingsKeymapRemovedToast = %q", got)
+	}
+	if got := en.SettingsKeymapResetToast("picker.open"); got != "Reset shortcuts for picker.open to default." {
+		t.Fatalf("en-US SettingsKeymapResetToast = %q", got)
+	}
+	if got := zh.SettingsKeymapResetToast("picker.open"); got != "已将 picker.open 的快捷键恢复默认。" {
+		t.Fatalf("zh-CN SettingsKeymapResetToast = %q", got)
+	}
+	if got := en.SettingsKeymapAllActionsSummary(1, 1, 0); got != "1 action · 1 bound · 0 unbound" {
+		t.Fatalf("en-US SettingsKeymapAllActionsSummary(1,1,0) = %q", got)
+	}
+	if got := en.SettingsKeymapAllActionsSummary(42, 30, 12); got != "42 actions · 30 bound · 12 unbound" {
+		t.Fatalf("en-US SettingsKeymapAllActionsSummary(42,30,12) = %q", got)
+	}
+	if got := zh.SettingsKeymapAllActionsSummary(42, 30, 12); got != "共 42 个动作 · 30 已绑定 · 12 未绑定" {
+		t.Fatalf("zh-CN SettingsKeymapAllActionsSummary(42,30,12) = %q", got)
+	}
 }
 
 func TestCatalogContainsNoTelemetryMarketingCopy(t *testing.T) {

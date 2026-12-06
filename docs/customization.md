@@ -1,8 +1,8 @@
 # Customizing `skein` (`~/.skein/*.toml`)
 
-`skein` separates every desktop interaction, theme token, layout dimension, and lifecycle reaction behind declarative TOML configuration files and a sandboxed pure-Go Lua plugin runtime. Desktop UI panels never hardcode keybindings, colors, or personal navigation habits; everything flows through `internal/config`, `internal/vim.ActionRegistry`, `internal/plugin`, and `themes/*.toml`.
+`skein` separates every desktop interaction, theme token, layout dimension, and lifecycle reaction behind declarative TOML configuration files, embedded ported Neovim plugins (`plugins/`), and a sandboxed pure-Go Lua plugin runtime. Desktop UI panels never hardcode keybindings, colors, or personal navigation habits; everything flows through `internal/config`, `internal/vim.ActionRegistry`, `plugins/`, `internal/plugin`, and `themes/*.toml`.
 
-> **Desktop-Only Modal & Plugin Isolation:** `internal/vim` and `internal/plugin` are **desktop-exclusive (`apps/desktop`)** headless packages. The unified KMP mobile companion (`apps/mobile` for Android/iOS and the `pkg/mobile` `gomobile` bridge) **permanently disables and physically isolates Vim mode and Lua plugins**, using pure native touch gestures and iOS Dynamic Island while reusing only `internal/client` + `pkg/protocol` (enforced by `TestMobileStrictlyForbidsVimAndPlugin`, `scripts/check-cross-compile.ps1`, and `scripts/check-parity.ps1`).
+> **Desktop-Only Modal & Plugin Isolation:** `internal/vim`, `internal/plugin`, and `plugins/` (`plugins/flash`, `plugins/which-key`) are **desktop-exclusive (`apps/desktop`)** headless packages with zero `mygo` dependencies. The unified KMP mobile companion (`apps/mobile` for Android/iOS and the `pkg/mobile` `gomobile` bridge) **permanently disables and physically isolates Vim mode, ported plugins, and Lua plugins**, using pure native touch gestures and iOS Dynamic Island while reusing only `internal/client` + `pkg/protocol` (enforced by `TestMobileStrictlyForbidsVimAndPlugin`, `scripts/check-cross-compile.ps1`, and `scripts/check-parity.ps1`).
 
 ---
 
@@ -12,13 +12,15 @@ Set `$SKEIN_HOME` to override the default configuration root (`~/.skein`):
 
 ```text
 ~/.skein/
-├── config.toml          # Language, theme, preset, match_mode, submit_focus, IME policy, $EDITOR, layout, notifications, approvals, daemon/relay
-├── keymap.toml          # Mode × Context bindings, remaps, pipelines, unbind masks, timeoutlen_ms, match_mode, which-key
+├── config.toml          # Language, theme, vim_mode, preset, match_mode, submit_focus, IME policy, $EDITOR, layout, notifications, approvals, [plugins], daemon/relay
+├── keymap.toml          # Mode × Context bindings, remaps, pipelines, unbind masks, timeoutlen_ms, match_mode, which-key (also written atomically by the Shortcuts Editor)
 ├── hooks.toml           # Lifecycle EventBus triggers → sequential ActionRegistry pipelines
 ├── init.lua             # Optional Lua plugin entrypoint (sandboxed gopher-lua VM)
 ├── daemon.json          # Local daemon endpoint & loopback token (0600 permissions)
 ├── plugins/
-│   └── *.lua            # Auto-loaded Lua plugins & require()-able sub-modules
+│   ├── *.lua            # Single-file user Lua plugins & require()-able sub-modules
+│   └── <id>/
+│       └── init.lua     # Directory-layout user plugins & clean overrides for built-in ported plugins (e.g. flash/, which-key/)
 └── themes/
     └── my-theme.toml    # Custom color themes appended alongside built-in palettes
 ```
@@ -43,6 +45,9 @@ language = "auto"
 
 # Built-in ("T3 Dark", "Everforest", "Gruvbox", "T3 Light", "Zeron Dark", "Zeron Light") or custom themes/*.toml
 theme = "T3 Dark"
+
+# Modal Vim engine toggle: true (Vim mode) | false (Standard mode)
+vim_mode = true
 
 # Built-in keymap preset: "qwerty-hjkl" | "colemak-neui"
 preset = "qwerty-hjkl"
@@ -94,6 +99,11 @@ mode = "boundary"
 # Auto-approve workspace-contained file edits (workspace_write) in boundary / Auto-Edit / Full-Auto sessions.
 # Outside-workspace writes, network access, secrets, destructive Git/RM, and general commands ALWAYS escalate.
 auto_approve_workspace_writes = true
+
+[plugins]
+# Built-in ported or user plugin IDs to disable (e.g. ["flash", "which-key"])
+# Toggling switches in Settings → Shortcuts & Input → Ported & Lua Plugins updates this list live.
+disabled = []
 
 [daemon]
 loopback_listen = "127.0.0.1:0"
@@ -277,7 +287,8 @@ All actions below are exposed in `internal/vim/mode.go`, wired into `apps/deskto
 | `nav.line_end` | Jump to end of line or last item | `$` (`I` in `colemak-neui`) |
 | `nav.top` | Jump to top item in pane/timeline | `gg` |
 | `nav.bottom` | Jump to bottom item in pane/timeline | `G` |
-| `nav.flash` | Start interactive Flash jump overlay | `s` |
+| `nav.flash` | Start interactive Flash jump overlay (`plugins/flash`) | `s` (Layer 2 built-in plugin default) |
+| `whichkey.show` | Reveal which-key popup immediately for pending prefix (`plugins/which-key`) | — (activates automatically after `delay_ms`; bindable e.g. to `<Leader>?`) |
 | `nav.next_needs_you` | Jump to next thread in `Needs You` attention bucket (`NORMAL` / `global`) | `]a` |
 | `pane.focus_left` | Focus sidebar pane | `<Leader>h`, `<C-w>h` (`<Leader>n`, `<C-w>n` in `colemak-neui`) |
 | `pane.focus_down` | Focus composer / bottom Ghostty PTY drawer | `<Leader>j`, `<C-w>j` (`<Leader>e`, `<C-w>e` in `colemak-neui`) |
@@ -319,24 +330,66 @@ All actions below are exposed in `internal/vim/mode.go`, wired into `apps/deskto
 | `app.cycle_theme` | Cycle built-in (6) and custom `themes/*.toml` | `<Cmd-t>` |
 | `app.toggle_locale` | Switch between `en-US` and `zh-CN` | `<Cmd-l>` |
 | `app.toggle_preset` | Switch between `qwerty-hjkl` and `colemak-neui` | `<Cmd-m>` |
+| `mode.toggle_vim` | Switch between Vim modal mode and Standard mode | — (available for custom bind) |
 | `app.open_project` | Open local/remote project modal (desktop default) | `<Cmd-o>` |
 | `app.settings_open` | Open/toggle in-place Settings view (desktop default) | `<Cmd-,>` |
 | `app.settings_close` | Close Settings and return to workspace | — |
+| `app.shortcuts_open` | Open VS Code-style Keyboard Shortcuts Editor (`Settings → Shortcuts & Input`, desktop default) | `<Cmd-S-k>` |
 | `thread.new` | Create a new thread in active project | `<Cmd-n>` |
 | `harness.refresh_models` | Refresh live model catalogs from connected harnesses | — |
 | `remote.hosts_open` | Open Hosts & Pairing settings page | — |
 | `editor.open` | Open active file or config in configured `$EDITOR` | — |
 
-> **Note:** All default bindings for canonical workspace actions (`<Cmd-S-Enter>`, `<A-Enter>`, `<Cmd-Enter>`, `<Leader>tx`, `]a`, `<Leader>sv`, `go`, `<Leader>do`, `zT`, `<Leader>pe`) are non-conflicting and identical in both `qwerty-hjkl` and `colemak-neui` (`timeline.toggle_tools` uses `zT` while lowercase `zt` performs `timeline.top_align` alongside `zz`/`zb`); `sidebar.view_attention`, `sidebar.view_projects`, `ui.toggle_inset_cards`, and `ui.toggle_sound` are registered unbound by default for custom bindings, Picker, or `:command`. Every default binding — including desktop defaults `<Cmd-,>` and `<Cmd-o>` — can be remapped or suppressed via `unbind = true` in `keymap.toml` or `skein.keymap.del(...)` in Lua.
+> **Note:** All default bindings for canonical workspace actions (`<Cmd-S-Enter>`, `<A-Enter>`, `<Cmd-Enter>`, `<Leader>tx`, `]a`, `<Leader>sv`, `go`, `<Leader>do`, `zT`, `<Leader>pe`) are non-conflicting and identical in both `qwerty-hjkl` and `colemak-neui` (`timeline.toggle_tools` uses `zT` while lowercase `zt` performs `timeline.top_align` alongside `zz`/`zb`); `sidebar.view_attention`, `sidebar.view_projects`, `ui.toggle_inset_cards`, `ui.toggle_sound`, `mode.toggle_vim`, and `whichkey.show` are registered unbound by default for custom bindings (via the Keyboard Shortcuts Editor, `keymap.toml`, or Lua), Picker, or `:command`. Every default binding — including Layer 2 built-in plugin defaults (`s` → `nav.flash`) and Layer 3 desktop defaults (`<Cmd-,>`, `<Cmd-o>`, `<Cmd-S-k>`) — can be remapped or suppressed via `unbind = true` in `keymap.toml` or `skein.keymap.del(...)` in Lua.
 
 ---
 
-## 6. Declarative Keymaps (`keymap.toml`)
+## 6. Declarative Keymaps (`keymap.toml`), 5-Layer Precedence & Shortcuts Editor
+
+### 5-Layer Binding Precedence
+
+Key bindings merge deterministically across **5 ordered layers** (lowest → highest priority; higher layers override or `unbind` lower layers on the same `(Mode, Context, Sequence)` slot):
+
+| Layer | `BindingSource` | Origin | Notes |
+| :---: | :--- | :--- | :--- |
+| **L1** | `preset` | Built-in `qwerty-hjkl` or `colemak-neui` preset | Base directional motions, pane focus, timeline, diff, approval, and composer rules |
+| **L2** | `builtin_plugin` | Embedded ported plugins (`plugins/<id>/init.lua`) | e.g. `plugins/flash/init.lua` binding `s` → `nav.flash` (skipped when disabled or overridden by user) |
+| **L3** | `app` | Desktop application defaults (`apps/desktop`) | `<Cmd-,>` (`app.settings_open`), `<Cmd-o>` (`app.open_project`), `<Cmd-S-k>` (`app.shortcuts_open`) |
+| **L4** | `toml` | `~/.skein/keymap.toml` | User declarative `[[bind]]` / `unbind = true` rules and all edits saved from the Shortcuts Editor |
+| **L5** | `plugin` | User Lua scripts (`~/.skein/init.lua`, `~/.skein/plugins/**`) | Highest-priority dynamic `skein.keymap.set` / `skein.keymap.del` rules (including user overrides of built-in plugins) |
+
+Layers **L1–L3** form the immutable default baseline (`DefaultBindings()`): unbinding a default-layer chord in the UI writes an `unbind = true` mask to **L4** (`keymap.toml`), and resetting restores L1–L3 cleanly.
+
+### VS Code-Style Keyboard Shortcuts Editor (`Settings → Shortcuts & Input`)
+
+Open the interactive Keyboard Shortcuts Editor via **`Settings → Shortcuts & Input`**, the direct shortcut **`<Cmd-S-k>`** (`Cmd+Shift+K` on macOS, `Ctrl+Shift+K` on Windows/Linux), or the `:` command bar (**`:shortcuts`**, **`:keymap`**, or **`:keymaps`**).
+
+- **Available in Both Vim Mode and Standard Mode**: Works identically whether `vim_mode = true` or `vim_mode = false`, listing **every registered action** in `ActionRegistry` (both bound and unbound) with five columns: Action & Description (plus plugin/conflict badges), Keybinding pill, Scope (`Mode · Context`), Source badge, and Row Actions.
+- **Filter Tabs & Smart Search Tokens**:
+  - Switch between **`All`**, **`Bound`**, **`Unbound`**, **`Custom`**, and **`Conflicts`** (shown automatically when overlapping bindings exist).
+  - Type smart search tokens directly into the search bar (combinable with free-text queries matching action IDs, localized descriptions, keys, scopes, sources, or plugin owners):
+    - `@unbound` (alias `@unset`) — registered actions with no active keybinding
+    - `@bound` — active bindings
+    - `@custom` (aliases `@source:user`, `@toml`) — bindings customized in `keymap.toml` or user Lua plugins (including actions with unbound defaults)
+    - `@conflict` (alias `@conflicts`) — bindings sharing an exact or prefix-overlapping sequence with another action in the same mode and overlapping context
+    - `@plugin` (alias `@plugins`) — bindings or actions provided by built-in ported plugins or user Lua plugins
+- **Live Key Recording & Manual Sequence Input**:
+  - Click any row's keycap pill, unbound dash, **`Edit`**, **`Set`**, or **`+`** button to open the **Keybinding Recorder** modal.
+  - **Live Recording** starts immediately on open and captures both single chords and multi-key sequences (auto-normalizing a leading leader key to `<Leader>` in Vim mode, and normalizing `Ctrl+key` to portable `<Cmd-...>` for Standard/global bindings on Windows/Linux). Press `<Backspace>` to pop the last chord token, `<Enter>` to save, or `<Esc>` to cancel.
+  - **Manual Sequence Input**: Click into the sequence field to edit any chord string directly (e.g. `<Leader>pf`, `<C-w>k`, `<Cmd-S-k>`), and pick the target **Mode** (`NORMAL`, `INSERT`, `Both (NORMAL + INSERT)`, `VISUAL`, `TERMINAL`, `OVERLAY`) and **Context** (`global`, `timeline`, `composer`, `sidebar`, `diff`, `approval`, `pty`, `overlay`).
+- **Real-Time Conflict Detection**: Evaluates exact and prefix overlaps (`vim.Engine.FindConflicts`) across the selected mode(s) and overlapping contexts as you record or edit, surfacing an inline `⚠` conflict banner before saving and a `!` tooltip badge on conflicting rows.
+- **`+` Additional Binding, Unbind & Reset**:
+  - **`+`**: Add an extra chord binding to an already-bound action without replacing its existing shortcut.
+  - **Unbind / Remove**: Removing a custom `keymap.toml` entry deletes that `[[bind]]` block; removing a default-layer binding (L1–L3) writes an `unbind = true` mask to `keymap.toml`.
+  - **Reset / Reset All**: Per-action **`Reset`** removes that action's custom binds and default-slot unbind masks from `keymap.toml`; **`Reset All`** strips all `[[bind]]` overrides while preserving top-level header fields (`preset`, `leader`, `match_mode`, `timeoutlen_ms`, `which_key_delay_ms`) and comments.
+- **Atomic Comment-Preserving Writeback**: Every UI change patches `~/.skein/keymap.toml` in place (preserving your hand-written comments and unrelated rules), dry-run validates the candidate TOML in an isolated `vim.Engine`, writes atomically via temp file + rename, and hot-reloads live. If `keymap.toml` currently has a syntax diagnostic, UI edits refuse to overwrite it until you fix the error via **`Open keymap.toml`** (`$EDITOR`).
+
+### `keymap.toml` Format Reference
 
 ```toml
 preset = "qwerty-hjkl"     # "qwerty-hjkl" | "colemak-neui"
 leader = "<Space>"         # Normalized <Leader> expansion
-which_key_delay_ms = 250   # Delay before bottom-right which-key hints appear
+which_key_delay_ms = 250   # Delay before bottom-right which-key hints appear (overrides plugins/which-key delay_ms)
 timeoutlen_ms = 500        # Multi-key chord sequence timeout in milliseconds
 match_mode = "logical"     # "logical" (OS translated runes) | "physical" (ANSI/HID scan codes)
 ```
@@ -402,9 +455,9 @@ Each `[[bind]]` entry supports four mutually complementary mechanisms:
 
 ### Interactive Overlays & `:command` Bar
 
-- **`which-key` (`<Space>` / `<Leader>`)**: Waiting `which_key_delay_ms` (default `250ms`) after any prefix chord pops up a bottom-right card listing immediate next keys and nested `+group` hints.
-- **`Flash` (`s`)**: Press `s`, type any search prefix, and watch `skein` dim non-matching blocks (`0.38` alpha) while placing a high-contrast label badge (`[a]`, `[s]`, …) immediately **after** each matched word across the sidebar and timeline. Type the badge character to jump straight to that thread or message.
-- **Command Bar (`:`)**: Built-in verbs include `:hosts`, `:pair`, `:picker`, `:files`, `:threads`, `:theme <name>`, `:locale <zh-CN|en-US>`, `:preset <name>`, `:reload`, `:q`, or any canonical `ActionID` (e.g. `:worktree.toggle_commit_popover`).
+- **`which-key` (`plugins/which-key`)**: Waiting `which_key_delay_ms` (default `250ms`) after any prefix chord (such as `<Space>` / `<Leader>`, `<C-w>`, `z`, `[`, `]`) pops up a bottom-right card listing immediate next keys and nested `+group` hints. You can also bind the `whichkey.show` action (e.g. to `<Leader>?`) to reveal the popup immediately.
+- **`Flash` (`plugins/flash`, default `s`)**: Press `s`, type any search prefix, and watch `skein` dim non-matching blocks (`0.38` alpha) while placing a high-contrast label badge (`[a]`, `[s]`, …) immediately **after** each matched word across the sidebar, timeline, and Files tree. Type the badge character to jump straight to that thread, message, or file.
+- **Command Bar (`:`)**: Built-in verbs include `:settings`, `:shortcuts` / `:keymap` / `:keymaps`, `:hosts`, `:pair`, `:open`, `:picker`, `:files`, `:threads`, `:theme <name>`, `:locale <zh-CN|en-US>`, `:preset <name>`, `:reload`, `:q`, or any canonical `ActionID` (e.g. `:worktree.toggle_commit_popover`, `:whichkey.show`).
 
 ---
 
@@ -597,24 +650,68 @@ badge_deletion = "#f28b8d"
 
 ---
 
-## 10. Lua Plugin Layer (`~/.skein/init.lua` & `plugins/*.lua`)
+## 10. Ported Plugins (`plugins/`) & Lua Plugin Layer (`~/.skein/init.lua` & `plugins/`)
 
-Beyond declarative TOML files, `skein` embeds a pure-Go, zero-CGo `gopher-lua` runtime (`internal/plugin`) for programmable keymaps, custom actions, dynamic lifecycle hooks, and lightweight local state.
+Beyond declarative TOML files, `skein` ships embedded ported Neovim plugins in the top-level `plugins/` directory and embeds a pure-Go, zero-CGo `gopher-lua` runtime (`internal/plugin`) for programmable keymaps, custom actions, dynamic lifecycle hooks, and lightweight local state.
 
-### Directory Layout & Deterministic Load Order
+### Built-in Ported Plugins Directory (`plugins/`)
+
+Built-in ported plugins live in repo top-level `plugins/<id>/`, have zero `mygo` dependencies (audited by `scripts/check-cross-compile.ps1`), are physically isolated from mobile (`pkg/mobile` and `apps/mobile`), and are embedded into the desktop binary via `//go:embed` (`plugins/plugins.go`):
+
+```text
+plugins/
+├── plugins.go               # //go:embed loader, Manifest parser, BuiltinPlugins() / LookupBuiltin()
+├── flash/                   # Ported from folke/flash.nvim
+│   ├── plugin.toml          # Bilingual manifest (id = "flash", provides_actions = ["nav.flash"])
+│   ├── init.lua             # Default skein.flash.configure(...) + Layer 2 binding: s → nav.flash
+│   └── flash.go             # Headless smartcase matcher, continuation-safe labeler & overlay Runtime
+└── which-key/               # Ported from folke/which-key.nvim
+    ├── plugin.toml          # Bilingual manifest (id = "which-key", provides_actions = ["whichkey.show"])
+    ├── init.lua             # Default skein.whichkey.configure({ delay_ms = 250, groups = { ... } })
+    └── whichkey.go          # Headless pending prefix hint engine, group resolver & keep-alive Runtime
+```
+
+- **`plugins/flash/`** (ported from `folke/flash.nvim`):
+  - Configures `skein.flash.configure({ labels_qwerty, labels_colemak, smartcase })` and registers the Layer 2 (`builtin_plugin`) default binding `s` → `nav.flash` in `NORMAL` / `global`.
+  - Preserves the `flash.nvim` continuation-character invariant so jump labels never collide with characters immediately following any match.
+- **`plugins/which-key/`** (ported from `folke/which-key.nvim`):
+  - Configures `skein.whichkey.configure({ delay_ms, groups })` with `delay_ms = 250` and 9 semantic prefix groups (`<Leader>a`, `<Leader>g`, `<Leader>o`, `<Leader>p`, `[`, `]`, `z`, `y`, `<C-w>`).
+  - Provides the `whichkey.show` action (the popup appears automatically after `delay_ms` on any incomplete prefix, and `whichkey.show` can be bound manually—for example to `<Leader>?`—via the Shortcuts Editor, `keymap.toml`, or a `~/.skein/plugins/which-key/init.lua` override).
+
+### User Plugins Directory Layout, Overrides & Enablement
+
+User scripts in `~/.skein/` support **both directory layout and single-file layout**:
 
 ```text
 ~/.skein/
-├── init.lua             # Optional entrypoint loaded first on startup / hot-reload
+├── init.lua                 # Optional entrypoint loaded first among user scripts (Layer 5)
 └── plugins/
-    ├── 01_maps.lua      # Auto-loaded in lexicographical filename order after init.lua
-    ├── helpers.lua      # Loadable via require("helpers") (executed once & cached per VM)
-    └── sub/
-        └── mod.lua      # Subdirectory modules loadable via require("sub.mod")
+    ├── flash/
+    │   └── init.lua         # Clean user override for embedded built-in `flash` plugin
+    ├── which-key/
+    │   └── init.lua         # Clean user override for embedded built-in `which-key` plugin
+    ├── my-tool/
+    │   ├── init.lua         # Directory-layout user plugin (supports require("my-tool.helper"))
+    │   └── helper.lua
+    ├── 01_maps.lua          # Single-file user plugin (auto-loaded in deterministic ID order)
+    └── helpers.lua          # Loadable via require("helpers") (executed once & cached per VM)
 ```
 
-- Missing `init.lua` or `plugins/` directories are completely valid: reloading an empty directory cleanly clears prior Lua actions, keymaps, and hooks without error.
-- **Binding Precedence**: `builtin preset` → `keymap.toml` → `Lua plugins`. Reloading `keymap.toml` preserves active Lua plugin bindings on top, and unloading/clearing Lua scripts restores underlying TOML and preset bindings intact.
+- **Overriding a Built-in Ported Plugin**:
+  - Drop `~/.skein/plugins/flash/init.lua` (or `~/.skein/plugins/which-key/init.lua`), or click **`Customize`** next to any built-in plugin in **`Settings → Shortcuts & Input → Ported & Lua Plugins`**. Clicking **`Customize`** seeds `~/.skein/plugins/<id>/init.lua` with the embedded script (never overwriting an existing file) and opens it in `$EDITOR`.
+  - When a user override exists for a built-in plugin ID, `skein` skips the embedded Layer 2 script, marks the plugin **`Overridden`** in Settings, and runs your override script cleanly in Layer 5 (`plugin`). Deleting the override file restores the embedded built-in default on hot-reload.
+- **Enabling & Disabling Plugins (`config.toml` `[plugins]`)**:
+  - Toggle any built-in ported or user plugin live via the switch in **`Settings → Shortcuts & Input → Ported & Lua Plugins`**, or edit `~/.skein/config.toml` directly:
+    ```toml
+    [plugins]
+    disabled = ["flash", "which-key"]
+    ```
+  - Disabling a built-in plugin turns off its runtime (`flashRuntime` / `whichKeyRuntime`) and omits its Layer 2 keybindings cleanly without editing `keymap.toml`.
+- **Deterministic Load Order & 5-Layer Precedence**:
+  1. Enabled, non-overridden embedded built-in plugins (`plugins/<id>/init.lua`) run in sorted ID order, contributing **L2 (`builtin_plugin`)** bindings.
+  2. `~/.skein/init.lua` runs next, followed by discovered user plugins (`~/.skein/plugins/*.lua` and `~/.skein/plugins/<id>/init.lua`) in deterministic case-insensitive ID order, contributing **L5 (`plugin`)** bindings.
+  - Missing `init.lua` or `~/.skein/plugins/` directories are completely valid: reloading an empty user directory keeps enabled built-in ported plugins active while clearing prior user Lua actions, keymaps, and hooks without error.
+  - **5-Layer Binding Precedence**: `Preset` (**L1**) < `Built-in Ported Plugin` (**L2**) < `App Defaults` (**L3**) < `keymap.toml` (**L4**) < `User Lua Plugin` (**L5**). Reloading `keymap.toml` preserves active L5 user Lua bindings on top, and unloading/clearing user Lua scripts restores L1–L4 bindings intact.
 
 ### `skein.*` API Reference
 
@@ -675,13 +772,44 @@ end)
 - **`skein.kv.get(key)`** & **`skein.kv.set(key, value)`**: Safe VM-isolated KV store supporting `nil` (delete), booleans, numbers, strings, and non-cyclic tables; writes staged during reload roll back atomically if loading fails.
 - **`skein.clock()`**: Returns monotonic wall-anchored timestamp seconds (and elapsed monotonic seconds as a second return value) without exposing `os`.
 
+#### 5. Ported Plugin Configuration (`skein.flash` & `skein.whichkey`)
+
+- **`skein.flash.configure(opts)`**:
+  - `labels_qwerty` (string): home-row-first label alphabet used under `qwerty-hjkl` (default `"asdfghjklqwertyuiopzxcvbnm"`).
+  - `labels_colemak` (string): home-row-first label alphabet used under `colemak-neui` (default `"arstdhneioqwfpgjluyzxcvbkm"`).
+  - `smartcase` (boolean): case-insensitive search until an uppercase rune is typed (default `true`).
+  - Unknown keys fail validation with `ERR_LUA_INVALID_API` and roll back atomically.
+- **`skein.whichkey.configure(opts)`**:
+  - `delay_ms` (non-negative integer): hold delay in milliseconds before the popup appears (default `250`; an explicit `which_key_delay_ms` in `keymap.toml` takes precedence).
+  - `groups` (table): maps prefix chord strings (e.g. `"<Leader>a"`, `"<C-w>"`, `"z"`) to either a display string (`"+git"`) or `{ id = "...", label = "..." }`.
+
+```lua
+-- Example ~/.skein/plugins/flash/init.lua override
+skein.flash.configure({
+  labels_qwerty = "asdfghjklqwertyuiopzxcvbnm",
+  labels_colemak = "arstdhneioqwfpgjluyzxcvbkm",
+  smartcase = true,
+})
+skein.keymap.set("n", "f", "nav.flash", { context = "global", desc = "Flash jump" })
+
+-- Example ~/.skein/plugins/which-key/init.lua override
+skein.whichkey.configure({
+  delay_ms = 180,
+  groups = {
+    ["<Leader>g"] = { id = "diff", label = "+git/diff" },
+    ["<Leader>f"] = "+find",
+  },
+})
+skein.keymap.set("n", "<Leader>?", "whichkey.show", { context = "global", desc = "Show which-key popup" })
+```
+
 ### Sandbox Boundaries & Execution Timeouts
 
 To keep plugins deterministic, fast, and free of host-escape or CGo hazards:
 
 - **Restricted VM**: Uses `gopher-lua` with `SkipOpenLibs: true`, opening **only** `base`, `table`, `string`, and `math` (`CallStackSize = 120`, `RegistrySize = 4096`).
 - **Blocked Libraries & Globals**: `os`, `io`, `package`, `debug`, `channel`, `coroutine`, `dofile`, `loadfile`, `load`, `loadstring`, and `module` are never loaded or are explicitly stripped (`nil`).
-- **Jailed `require(mod)`**: Resolves only `.lua` modules strictly inside `~/.skein/plugins/` using `filepath.Clean`, `filepath.Rel`, and `filepath.EvalSymlinks` verification—blocking `..` traversals, absolute/drive paths, circular loads, and symlinks escaping `plugins/`.
+- **Jailed `require(mod)`**: Resolves `.lua` files (`<mod>.lua`) or directory modules (`<mod>/init.lua`) strictly inside `~/.skein/plugins/` using `filepath.Clean`, `filepath.Rel`, and `filepath.EvalSymlinks` verification—blocking `..` traversals, absolute/drive paths, circular loads, and symlinks escaping `plugins/`.
 - **Execution Timeouts**: Each script executes under a `1s` load timeout (`LoadTimeout`), and every runtime action or hook callback runs under a `250ms` timeout (`CallbackTimeout`) enforced via `LState.SetContext`.
 
 ### Atomic Hot-Reload & Structured Diagnostics

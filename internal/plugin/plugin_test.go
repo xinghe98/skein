@@ -12,6 +12,9 @@ import (
 
 	"github.com/xinghe98/skein/internal/config"
 	"github.com/xinghe98/skein/internal/vim"
+	"github.com/xinghe98/skein/plugins"
+	"github.com/xinghe98/skein/plugins/flash"
+	whichkey "github.com/xinghe98/skein/plugins/which-key"
 	lua "github.com/yuin/gopher-lua"
 )
 
@@ -1058,5 +1061,520 @@ skein.action.register("custom.gamma", "Plugin-only gamma", function() end)
 	}
 	if err := reg.Execute(vim.ActionTimelineYankMsg, nil); err != nil || builtinYankHits != 2 {
 		t.Fatalf("restored timeline.yank_msg after Close() failed: err=%v builtinYankHits=%d", err, builtinYankHits)
+	}
+}
+
+func findEffectiveBinding(bindings []vim.EffectiveBinding, mode vim.Mode, ctx vim.Context, seq string) (vim.EffectiveBinding, bool) {
+	for _, b := range bindings {
+		if b.Mode == mode && b.Context == ctx && b.Sequence == seq {
+			return b, true
+		}
+	}
+	return vim.EffectiveBinding{}, false
+}
+
+func TestBuiltinPluginsLoadHeadlessAndTOMLPrecedence(t *testing.T) {
+	// Even if a disk dir has broken init.lua, DisableDiskDiscovery: true must skip disk and still load embedded built-ins.
+	brokenHome := t.TempDir()
+	writeTestFile(t, filepath.Join(brokenHome, "init.lua"), "local broken = (\n")
+
+	reg := vim.NewActionRegistry()
+	var flashHits, customHits int
+	reg.Register(vim.ActionFlashStart, "Flash jump", func(map[string]string) error {
+		flashHits++
+		return nil
+	})
+	reg.Register("custom.s_override", "Custom S", func(map[string]string) error {
+		customHits++
+		return nil
+	})
+
+	eng := vim.NewEngine(reg)
+	flashRT := flash.NewRuntime(eng)
+	wkRT := whichkey.NewRuntime(eng)
+
+	// Pre-mutate runtimes to prove Reload resets and applies embedded scripts cleanly.
+	scFalse := false
+	flashRT.Configure(flash.Config{LabelsQwerty: "xyz", SmartCase: &scFalse})
+	zeroDelay := 0
+	wkRT.Configure(whichkey.Config{DelayMS: &zeroDelay})
+
+	mgr := NewManager(Options{
+		HomeDir:              brokenHome,
+		DisableDiskDiscovery: true,
+		Engine:               eng,
+		FlashRuntime:         flashRT,
+		WhichKeyRuntime:      wkRT,
+	})
+	defer mgr.Close()
+
+	if diags, err := mgr.Reload(); err != nil || len(diags) != 0 {
+		t.Fatalf("headless Reload() failed: err=%v diags=%+v", err, diags)
+	}
+
+	// Verify embedded flash keybinding lives at Layer 2 SourceBuiltinPlugin.
+	eb, ok := findEffectiveBinding(eng.EffectiveBindings(), vim.ModeNormal, vim.CtxGlobal, "s")
+	if !ok {
+		t.Fatal("expected 's' binding from embedded flash/init.lua")
+	}
+	if eb.ActionID != vim.ActionFlashStart || eb.Source != vim.SourceBuiltinPlugin {
+		t.Fatalf("'s' binding = %+v, want ActionID=%q Source=%q", eb, vim.ActionFlashStart, vim.SourceBuiltinPlugin)
+	}
+
+	// Verify FlashRuntime and WhichKeyRuntime received embedded config values.
+	if !flashRT.Enabled() {
+		t.Fatal("expected flashRuntime enabled")
+	}
+	fcfg := flashRT.Config()
+	if fcfg.LabelsQwerty != flash.DefaultLabelsQwerty || fcfg.LabelsColemak != flash.DefaultLabelsColemak || fcfg.SmartCase == nil || !*fcfg.SmartCase {
+		t.Fatalf("unexpected flash config after embedded reload: %+v", fcfg)
+	}
+	if !wkRT.Enabled() || wkRT.Delay() != 250*time.Millisecond {
+		t.Fatalf("unexpected which-key runtime state: enabled=%v delay=%v", wkRT.Enabled(), wkRT.Delay())
+	}
+	wkCfg := wkRT.Config()
+	if spec, exists := wkCfg.Groups["<Leader>a"]; !exists || spec.ID != "approval" || spec.Label != "+approval" {
+		t.Fatalf("unexpected which-key <Leader>a group: exists=%v spec=%+v", exists, spec)
+	}
+
+	// Verify PluginStatuses and ActionOwnerPlugin.
+	statuses := mgr.PluginStatuses()
+	if len(statuses) != 2 || statuses[0].ID != "flash" || statuses[1].ID != "which-key" {
+		t.Fatalf("PluginStatuses() = %+v, want [flash, which-key]", statuses)
+	}
+	for _, st := range statuses {
+		if !st.Builtin || !st.Enabled || st.Overridden {
+			t.Fatalf("unexpected built-in status: %+v", st)
+		}
+		if st.Name == "" || st.NameZh == "" || st.Description == "" || st.DescriptionZh == "" {
+			t.Fatalf("missing bilingual metadata on status: %+v", st)
+		}
+	}
+	if got := mgr.ActionOwnerPlugin(vim.ActionFlashStart); got != "flash" {
+		t.Fatalf("ActionOwnerPlugin(nav.flash) = %q, want flash", got)
+	}
+	if got := mgr.ActionOwnerPlugin(vim.ActionWhichKeyShow); got != "which-key" {
+		t.Fatalf("ActionOwnerPlugin(whichkey.show) = %q, want which-key", got)
+	}
+	if got := mgr.ActionOwnerPlugin(vim.ActionNavDown); got != "" {
+		t.Fatalf("ActionOwnerPlugin(nav.down) = %q, want empty", got)
+	}
+
+	// Precedence: keymap.toml (Layer 4 SourceTOML) overrides embedded plugins/flash/init.lua (Layer 2).
+	if diags, err := eng.LoadTOML([]byte(`
+[[bind]]
+mode = "n"
+context = "global"
+keys = "s"
+action = "custom.s_override"
+desc = "Override s from TOML"
+`), nil); err != nil || len(diags) != 0 {
+		t.Fatalf("LoadTOML override failed: err=%v diags=%+v", err, diags)
+	}
+	// Reloading plugins again must keep Layer 4 TOML winning over Layer 2 built-in plugin!
+	if diags, err := mgr.Reload(); err != nil || len(diags) != 0 {
+		t.Fatalf("second Reload() after LoadTOML failed: err=%v diags=%+v", err, diags)
+	}
+	eb, ok = findEffectiveBinding(eng.EffectiveBindings(), vim.ModeNormal, vim.CtxGlobal, "s")
+	if !ok || eb.ActionID != "custom.s_override" || eb.Source != vim.SourceTOML {
+		t.Fatalf("'s' after TOML override = (%+v, %v), want custom.s_override / SourceTOML", eb, ok)
+	}
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	if act, dispatched := eng.Dispatch(now, "s"); !dispatched || act != "custom.s_override" || customHits != 1 || flashHits != 0 {
+		t.Fatalf("Dispatch('s') = (%q, %v) customHits=%d flashHits=%d", act, dispatched, customHits, flashHits)
+	}
+
+	// Precedence: keymap.toml unbind = true removes built-in plugin binding cleanly.
+	if diags, err := eng.LoadTOML([]byte(`
+[[bind]]
+mode = "n"
+context = "global"
+keys = "s"
+unbind = true
+`), nil); err != nil || len(diags) != 0 {
+		t.Fatalf("LoadTOML unbind failed: err=%v diags=%+v", err, diags)
+	}
+	if diags, err := mgr.Reload(); err != nil || len(diags) != 0 {
+		t.Fatalf("Reload() after TOML unbind failed: err=%v diags=%+v", err, diags)
+	}
+	if _, exists := findEffectiveBinding(eng.EffectiveBindings(), vim.ModeNormal, vim.CtxGlobal, "s"); exists {
+		t.Fatal("expected 's' to remain unbound via TOML Layer 4")
+	}
+
+	// Empty HomeDir without DisableDiskDiscovery also runs headless without touching OS ~/.skein.
+	headlessEng := vim.NewEngine(nil)
+	headlessMgr := NewManager(Options{Engine: headlessEng})
+	defer headlessMgr.Close()
+	if diags, err := headlessMgr.Reload(); err != nil || len(diags) != 0 {
+		t.Fatalf("empty HomeDir Reload() failed: err=%v diags=%+v", err, diags)
+	}
+	if _, exists := findEffectiveBinding(headlessEng.EffectiveBindings(), vim.ModeNormal, vim.CtxGlobal, "s"); !exists {
+		t.Fatal("expected embedded flash binding with empty HomeDir")
+	}
+	headlessMgr.Close()
+	if _, exists := findEffectiveBinding(headlessEng.EffectiveBindings(), vim.ModeNormal, vim.CtxGlobal, "s"); exists {
+		t.Fatal("expected built-in plugin bindings cleared after Close()")
+	}
+}
+
+func TestDisableBuiltinAndUserPlugins(t *testing.T) {
+	home := t.TempDir()
+	eng := vim.NewEngine(nil)
+	flashRT := flash.NewRuntime(eng)
+	wkRT := whichkey.NewRuntime(eng)
+
+	writeTestFile(t, filepath.Join(home, "plugins", "my_helper.lua"), `
+skein.action.register("my_helper.ping", "Ping", function() end)
+skein.keymap.set("n", "<Leader>mp", "my_helper.ping")
+`)
+
+	var disabledMu sync.Mutex
+	disabledList := []string{"flash", "which-key", "my_helper"}
+
+	mgr := NewManager(Options{
+		HomeDir:         home,
+		Engine:          eng,
+		FlashRuntime:    flashRT,
+		WhichKeyRuntime: wkRT,
+		DisabledPlugins: func() []string {
+			disabledMu.Lock()
+			defer disabledMu.Unlock()
+			return slices.Clone(disabledList)
+		},
+	})
+	defer mgr.Close()
+
+	if diags, err := mgr.Reload(); err != nil || len(diags) != 0 {
+		t.Fatalf("Reload with disabled plugins failed: err=%v diags=%+v", err, diags)
+	}
+
+	if _, exists := findEffectiveBinding(eng.EffectiveBindings(), vim.ModeNormal, vim.CtxGlobal, "s"); exists {
+		t.Fatal("expected 's' binding absent when flash is disabled")
+	}
+	if flashRT.Enabled() {
+		t.Fatal("expected flashRuntime.Enabled() == false when flash is disabled")
+	}
+	if wkRT.Enabled() {
+		t.Fatal("expected whichKeyRuntime.Enabled() == false when which-key is disabled")
+	}
+	if eng.Registry().Has("my_helper.ping") {
+		t.Fatal("expected disabled user plugin action not registered")
+	}
+	if got := mgr.ActionOwnerPlugin(vim.ActionFlashStart); got != "" {
+		t.Fatalf("ActionOwnerPlugin(nav.flash) while disabled = %q, want empty", got)
+	}
+	if got := mgr.ActionOwnerPlugin(vim.ActionWhichKeyShow); got != "" {
+		t.Fatalf("ActionOwnerPlugin(whichkey.show) while disabled = %q, want empty", got)
+	}
+	if got := mgr.ActionOwnerPlugin("my_helper.ping"); got != "" {
+		t.Fatalf("ActionOwnerPlugin(my_helper.ping) while disabled = %q, want empty", got)
+	}
+
+	statuses := mgr.PluginStatuses()
+	if len(statuses) != 3 {
+		t.Fatalf("len(PluginStatuses) = %d, want 3 (%+v)", len(statuses), statuses)
+	}
+	if statuses[0].ID != "flash" || statuses[0].Enabled || statuses[0].Overridden {
+		t.Fatalf("flash status = %+v, want Enabled=false Overridden=false", statuses[0])
+	}
+	if statuses[1].ID != "which-key" || statuses[1].Enabled || statuses[1].Overridden {
+		t.Fatalf("which-key status = %+v, want Enabled=false Overridden=false", statuses[1])
+	}
+	if statuses[2].ID != "my_helper" || statuses[2].Builtin || statuses[2].Enabled {
+		t.Fatalf("my_helper status = %+v, want Builtin=false Enabled=false", statuses[2])
+	}
+
+	// Re-enable all plugins via ConfigProvider fallback (testing ConfigProvider.Current().Config.Plugins.Disabled).
+	cfgSnap := &config.Snapshot{
+		HomeDir: home,
+		Config:  config.DefaultConfig(),
+	}
+	cfgSnap.Config.Plugins.Disabled = []string{"FLASH"}
+	mgrCfg := NewManager(Options{
+		HomeDir:         home,
+		Engine:          eng,
+		ConfigProvider:  staticConfigProvider{snap: cfgSnap},
+		FlashRuntime:    flashRT,
+		WhichKeyRuntime: wkRT,
+	})
+	defer mgrCfg.Close()
+
+	if diags, err := mgrCfg.Reload(); err != nil || len(diags) != 0 {
+		t.Fatalf("Reload with ConfigProvider disabled failed: err=%v diags=%+v", err, diags)
+	}
+	if flashRT.Enabled() {
+		t.Fatal("expected flash disabled via ConfigProvider (case-insensitive)")
+	}
+	if !wkRT.Enabled() {
+		t.Fatal("expected which-key enabled when only flash is in Config.Plugins.Disabled")
+	}
+	if got := mgrCfg.ActionOwnerPlugin("my_helper.ping"); got != "my_helper" {
+		t.Fatalf("ActionOwnerPlugin(my_helper.ping) = %q, want my_helper", got)
+	}
+}
+
+func TestUserDirectoryOverrideAtomicRollbackAndDirectoryRequire(t *testing.T) {
+	home := t.TempDir()
+	reg := vim.NewActionRegistry()
+	eng := vim.NewEngine(reg)
+	flashRT := flash.NewRuntime(eng)
+	wkRT := whichkey.NewRuntime(eng)
+
+	// User directory override for flash + user directory override for which-key + helper dir module required via require().
+	flashOverridePath := filepath.Join(home, "plugins", "flash", "init.lua")
+	writeTestFile(t, flashOverridePath, `
+skein.flash.configure({
+	labels_qwerty = "qwertasdfg",
+	smartcase = false,
+})
+skein.keymap.set("n", "gs", "nav.flash", { context = "global", desc = "Custom Flash jump" })
+`)
+	writeTestFile(t, filepath.Join(home, "plugins", "which-key", "init.lua"), `
+skein.whichkey.configure({
+	delay_ms = 120,
+	groups = {
+		["<Leader>x"] = "+custom",
+		["<Leader>z"] = { id = "zen", label = "+zen" },
+	},
+})
+`)
+	writeTestFile(t, filepath.Join(home, "plugins", "dirmod", "init.lua"), `
+skein.action.register("dirmod.hello", "Hello from dirmod", function() end)
+return { tag = "dirmod-ok" }
+`)
+	writeTestFile(t, filepath.Join(home, "init.lua"), `
+local dm = require("dirmod")
+assert(dm.tag == "dirmod-ok", "directory module require() must resolve plugins/<name>/init.lua")
+`)
+
+	mgr := NewManager(Options{
+		HomeDir:         home,
+		Engine:          eng,
+		FlashRuntime:    flashRT,
+		WhichKeyRuntime: wkRT,
+	})
+	defer mgr.Close()
+
+	if diags, err := mgr.Reload(); err != nil || len(diags) != 0 {
+		t.Fatalf("override Reload() failed: err=%v diags=%+v", err, diags)
+	}
+
+	// Embedded 's' binding must NOT exist because embedded flash/init.lua was skipped!
+	if _, exists := findEffectiveBinding(eng.EffectiveBindings(), vim.ModeNormal, vim.CtxGlobal, "s"); exists {
+		t.Fatal("expected embedded 's' binding skipped when user plugins/flash/init.lua overrides flash")
+	}
+	// User's 'gs' binding must exist at Layer 5 SourcePlugin!
+	eb, ok := findEffectiveBinding(eng.EffectiveBindings(), vim.ModeNormal, vim.CtxGlobal, "gs")
+	if !ok || eb.ActionID != vim.ActionFlashStart || eb.Source != vim.SourcePlugin {
+		t.Fatalf("'gs' override binding = (%+v, %v), want nav.flash / SourcePlugin", eb, ok)
+	}
+	fcfg := flashRT.Config()
+	if fcfg.LabelsQwerty != "qwertasdfg" || fcfg.LabelsColemak != flash.DefaultLabelsColemak || fcfg.SmartCase == nil || *fcfg.SmartCase {
+		t.Fatalf("flash config after user override = %+v", fcfg)
+	}
+	if !flashRT.Enabled() {
+		t.Fatal("expected flashRuntime enabled under user override")
+	}
+	if wkRT.Delay() != 120*time.Millisecond {
+		t.Fatalf("which-key delay = %v, want 120ms", wkRT.Delay())
+	}
+	wkCfg := wkRT.Config()
+	if wkCfg.Groups["<Leader>x"].Label != "+custom" {
+		t.Fatalf("<Leader>x group = %+v, want +custom", wkCfg.Groups["<Leader>x"])
+	}
+	if wkCfg.Groups["<Leader>z"] != (whichkey.GroupSpec{ID: "zen", Label: "+zen"}) {
+		t.Fatalf("<Leader>z group = %+v, want {ID:zen Label:+zen}", wkCfg.Groups["<Leader>z"])
+	}
+
+	// Verify PluginStatuses marks flash & which-key as Overridden=true and lists dirmod as user-only.
+	statuses := mgr.PluginStatuses()
+	if len(statuses) != 3 || statuses[0].ID != "flash" || statuses[1].ID != "which-key" || statuses[2].ID != "dirmod" {
+		t.Fatalf("PluginStatuses() = %+v", statuses)
+	}
+	if !statuses[0].Builtin || !statuses[0].Enabled || !statuses[0].Overridden || statuses[0].ScriptPath != flashOverridePath {
+		t.Fatalf("flash override status = %+v", statuses[0])
+	}
+	if !statuses[1].Builtin || !statuses[1].Enabled || !statuses[1].Overridden {
+		t.Fatalf("which-key override status = %+v", statuses[1])
+	}
+	if statuses[2].Builtin || !statuses[2].Enabled || statuses[2].Overridden {
+		t.Fatalf("dirmod status = %+v", statuses[2])
+	}
+
+	// Atomic rollback 1: syntax error in plugins/flash/init.lua preserves previous FlashRuntime config & bindings!
+	writeTestFile(t, flashOverridePath, "skein.flash.configure({\n")
+	diags, err := mgr.Reload()
+	if err == nil || len(diags) == 0 || diags[0].Code != DiagCodeLuaSyntax {
+		t.Fatalf("syntax error Reload = (diags=%+v, err=%v), want ERR_LUA_SYNTAX", diags, err)
+	}
+	if got := flashRT.Config(); got.LabelsQwerty != "qwertasdfg" || got.SmartCase == nil || *got.SmartCase {
+		t.Fatalf("flash config mutated on syntax rollback: %+v", got)
+	}
+	if eb, exists := findEffectiveBinding(eng.EffectiveBindings(), vim.ModeNormal, vim.CtxGlobal, "gs"); !exists || eb.ActionID != vim.ActionFlashStart {
+		t.Fatalf("'gs' binding lost on syntax rollback: (%+v, %v)", eb, exists)
+	}
+
+	// Atomic rollback 2: ERR_LUA_INVALID_API in flash.configure and whichkey.configure preserves prior state!
+	writeTestFile(t, flashOverridePath, `
+skein.flash.configure({ labels_qwerty = "should_not_commit", bogus_key = 123 })
+skein.whichkey.configure({ delay_ms = -5 })
+`)
+	diags, err = mgr.Reload()
+	if err == nil || len(diags) != 2 || diags[0].Code != DiagCodeLuaInvalidAPI || diags[1].Code != DiagCodeLuaInvalidAPI {
+		t.Fatalf("invalid API Reload = (diags=%+v, err=%v), want 2x ERR_LUA_INVALID_API", diags, err)
+	}
+	if got := flashRT.Config(); got.LabelsQwerty != "qwertasdfg" {
+		t.Fatalf("flash config mutated on invalid API rollback: %+v", got)
+	}
+	if wkRT.Delay() != 120*time.Millisecond {
+		t.Fatalf("which-key delay mutated on invalid API rollback: %v", wkRT.Delay())
+	}
+	if eb, exists := findEffectiveBinding(eng.EffectiveBindings(), vim.ModeNormal, vim.CtxGlobal, "gs"); !exists || eb.ActionID != vim.ActionFlashStart {
+		t.Fatalf("'gs' binding lost on invalid API rollback: (%+v, %v)", eb, exists)
+	}
+}
+
+func TestEnsurePluginOverrideScriptNoClobber(t *testing.T) {
+	home := t.TempDir()
+	mgr := NewManager(Options{HomeDir: home})
+	defer mgr.Close()
+
+	// Unknown plugin ID must return error.
+	if _, err := mgr.EnsurePluginOverrideScript("does-not-exist"); err == nil {
+		t.Fatal("expected error for unknown built-in plugin ID")
+	}
+
+	// First call materializes <home>/plugins/flash/init.lua with embedded script contents.
+	gotPath, err := mgr.EnsurePluginOverrideScript("FLASH")
+	if err != nil {
+		t.Fatalf("EnsurePluginOverrideScript(FLASH) error: %v", err)
+	}
+	wantPath, err := filepath.Abs(filepath.Join(home, "plugins", "flash", "init.lua"))
+	if err != nil {
+		t.Fatalf("filepath.Abs: %v", err)
+	}
+	if gotPath != wantPath {
+		t.Fatalf("override path = %q, want %q", gotPath, wantPath)
+	}
+
+	raw, err := os.ReadFile(gotPath)
+	if err != nil {
+		t.Fatalf("ReadFile(%s): %v", gotPath, err)
+	}
+	bp, ok := plugins.LookupBuiltin("flash")
+	if !ok {
+		t.Fatal("LookupBuiltin(flash) failed")
+	}
+	if string(raw) != bp.Script {
+		t.Fatalf("materialized script mismatch:\ngot:\n%s\nwant:\n%s", string(raw), bp.Script)
+	}
+
+	// Customize file and invoke EnsurePluginOverrideScript again: MUST NOT overwrite!
+	customContent := "-- user custom flash override\nskein.flash.configure({ smartcase = false })\n"
+	writeTestFile(t, gotPath, customContent)
+
+	gotPath2, err := mgr.EnsurePluginOverrideScript("flash")
+	if err != nil {
+		t.Fatalf("second EnsurePluginOverrideScript(flash) error: %v", err)
+	}
+	if gotPath2 != wantPath {
+		t.Fatalf("second override path = %q, want %q", gotPath2, wantPath)
+	}
+	raw2, err := os.ReadFile(gotPath2)
+	if err != nil {
+		t.Fatalf("ReadFile after second call: %v", err)
+	}
+	if string(raw2) != customContent {
+		t.Fatalf("EnsurePluginOverrideScript overwrote existing user customization: got %q", string(raw2))
+	}
+}
+
+func TestFlashWhichKeyConfigureValidationAndDirPluginOwnership(t *testing.T) {
+	home := t.TempDir()
+	eng := vim.NewEngine(nil)
+	flashRT := flash.NewRuntime(eng)
+	wkRT := whichkey.NewRuntime(eng)
+
+	writeTestFile(t, filepath.Join(home, "plugins", "dir_ext", "init.lua"), `
+local sub = require("dir_ext.sub")
+skein.action.register("dir_ext.run", "Run dir_ext", function()
+	skein.kv.set("dir_ext_tag", sub.tag)
+end)
+`)
+	writeTestFile(t, filepath.Join(home, "plugins", "dir_ext", "sub.lua"), `
+return { tag = "sub-ok" }
+`)
+
+	mgr := NewManager(Options{
+		HomeDir:         home,
+		Engine:          eng,
+		FlashRuntime:    flashRT,
+		WhichKeyRuntime: wkRT,
+	})
+	defer mgr.Close()
+
+	if diags, err := mgr.Reload(); err != nil || len(diags) != 0 {
+		t.Fatalf("Reload with dir_ext failed: err=%v diags=%+v", err, diags)
+	}
+	if got := mgr.ActionOwnerPlugin("dir_ext.run"); got != "dir_ext" {
+		t.Fatalf("ActionOwnerPlugin(dir_ext.run) = %q, want dir_ext", got)
+	}
+	statuses := mgr.PluginStatuses()
+	if len(statuses) != 3 || statuses[2].ID != "dir_ext" || !slices.Equal(statuses[2].ProvidesActions, []string{"dir_ext.run"}) {
+		t.Fatalf("dir_ext status = %+v", statuses)
+	}
+
+	// Verify comprehensive ERR_LUA_INVALID_API validation for skein.flash.configure and skein.whichkey.configure.
+	invalidScripts := []struct {
+		name string
+		code string
+	}{
+		{name: "flash_non_table", code: `skein.flash.configure("nope")`},
+		{name: "flash_bad_qwerty", code: `skein.flash.configure({ labels_qwerty = 42 })`},
+		{name: "flash_bad_colemak", code: `skein.flash.configure({ labels_colemak = false })`},
+		{name: "flash_bad_smartcase", code: `skein.flash.configure({ smartcase = "true" })`},
+		{name: "flash_unknown_key", code: `skein.flash.configure({ extra = true })`},
+		{name: "wk_non_table", code: `skein.whichkey.configure(123)`},
+		{name: "wk_float_delay", code: `skein.whichkey.configure({ delay_ms = 12.5 })`},
+		{name: "wk_negative_delay", code: `skein.whichkey.configure({ delay_ms = -1 })`},
+		{name: "wk_bad_groups_type", code: `skein.whichkey.configure({ groups = "nope" })`},
+		{name: "wk_empty_group_key", code: `skein.whichkey.configure({ groups = { [""] = "+x" } })`},
+		{name: "wk_empty_group_tbl", code: `skein.whichkey.configure({ groups = { ["<Leader>x"] = {} } })`},
+		{name: "wk_group_unknown_key", code: `skein.whichkey.configure({ groups = { ["<Leader>x"] = { foo = "bar" } } })`},
+		{name: "wk_group_bad_val", code: `skein.whichkey.configure({ groups = { ["<Leader>x"] = 99 } })`},
+		{name: "wk_unknown_key", code: `skein.whichkey.configure({ extra = 1 })`},
+	}
+
+	initPath := filepath.Join(home, "init.lua")
+	for _, tc := range invalidScripts {
+		writeTestFile(t, initPath, tc.code+"\n")
+		diags, err := mgr.Reload()
+		if err == nil || len(diags) == 0 || diags[0].Code != DiagCodeLuaInvalidAPI {
+			t.Fatalf("%s: Reload = (diags=%+v, err=%v), want ERR_LUA_INVALID_API", tc.name, diags, err)
+		}
+	}
+
+	// Clean up init.lua and verify reload recovers cleanly.
+	_ = os.Remove(initPath)
+	if diags, err := mgr.Reload(); err != nil || len(diags) != 0 {
+		t.Fatalf("recovery Reload failed: err=%v diags=%+v", err, diags)
+	}
+
+	// If OS permits symlinks, verify directory plugin symlink escape is rejected by discoverScripts and jailed require.
+	outsideDir := t.TempDir()
+	writeTestFile(t, filepath.Join(outsideDir, "init.lua"), `return { escaped = true }`)
+	escapeDirLink := filepath.Join(home, "plugins", "escape_dir")
+	if err := os.Symlink(outsideDir, escapeDirLink); err == nil {
+		defer func() { _ = os.Remove(escapeDirLink) }()
+		diags, reloadErr := mgr.Reload()
+		if reloadErr == nil || len(diags) == 0 || diags[0].Code != DiagCodeLuaIO {
+			t.Fatalf("expected ERR_LUA_IO for symlinked plugin dir escaping jail, got diags=%+v err=%v", diags, reloadErr)
+		}
+		L := newSandboxedState()
+		defer L.Close()
+		installJailedRequire(L, filepath.Join(home, "plugins"), nil, nil)
+		if reqErr := L.DoString(`require("escape_dir")`); reqErr == nil || !strings.Contains(reqErr.Error(), "escapes") {
+			t.Fatalf("expected jailed require escape error for dir symlink, got %v", reqErr)
+		}
 	}
 }

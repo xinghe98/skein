@@ -50,8 +50,6 @@ func (app *App) ReloadConfigs() {
 
 func (app *App) reloadConfigsLocked() {
 	var allDiags []DiagnosticItem
-	var keymapBytesLoaded []byte
-	keymapReloadSucceeded := false
 
 	// 1. Reload config.toml via config.Manager (retains last known-good Snapshot on error).
 	if app.configMgr == nil && strings.TrimSpace(app.homeDir) != "" {
@@ -120,42 +118,38 @@ func (app *App) reloadConfigsLocked() {
 				})
 			}
 			if len(vimDiags) == 0 {
-				keymapBytesLoaded = keymapBytes
-				keymapReloadSucceeded = true
+				// Valid TOML committed atomically into Layer 4 (SourceTOML).
 			}
 		}
 	}
 
-	// MF-2: Re-inject desktop default shortcuts (<Cmd-,>, <Cmd-o>) cleanly after LoadTOMLNamed,
-	// guarded so any explicit user bind/unbind in keymap.toml always wins.
-	if keymapReloadSucceeded {
-		app.defaultShortcutsBound = nil
-		app.ensureDefaultShortcuts(keymapBytesLoaded)
-	} else if homeDir == "" {
-		app.ensureDefaultShortcuts(nil)
-	}
+	// Inject desktop default shortcuts in Layer 3 (SourceApp) strictly below keymap.toml (Layer 4).
+	app.ensureDefaultShortcuts()
 
-	// 4. Reload ~/.skein/init.lua & plugins/*.lua via sandboxed gopher-lua Manager.
-	if homeDir != "" {
-		if app.pluginMgr == nil {
-			app.pluginMgr = plugin.NewManager(plugin.Options{
-				HomeDir:           homeDir,
-				Engine:            app.vim,
-				ConfigProvider:    appConfigProvider{app: app},
-				WorkspaceSnapshot: app.luaWorkspaceSnapshot,
-				OnNotify:          app.onLuaNotify,
-			})
-		}
-		luaDiags, _ := app.pluginMgr.Reload()
-		for _, d := range luaDiags {
-			allDiags = append(allDiags, DiagnosticItem{
-				File:    d.File,
-				Line:    max(1, d.Line),
-				Column:  max(1, d.Column),
-				Code:    d.Code,
-				Message: d.Message,
-			})
-		}
+	// 4. Reload embedded ported plugins (plugins/flash, plugins/which-key -> Layer 2)
+	// and user Lua scripts (~/.skein/init.lua & ~/.skein/plugins/** -> Layer 5).
+	if app.pluginMgr == nil {
+		app.pluginMgr = plugin.NewManager(plugin.Options{
+			HomeDir:              homeDir,
+			DisableDiskDiscovery: homeDir == "",
+			Engine:               app.vim,
+			ConfigProvider:       appConfigProvider{app: app},
+			FlashRuntime:         app.flashRuntime,
+			WhichKeyRuntime:      app.whichKeyRuntime,
+			DisabledPlugins:      app.currentDisabledPlugins,
+			WorkspaceSnapshot:    app.luaWorkspaceSnapshot,
+			OnNotify:             app.onLuaNotify,
+		})
+	}
+	luaDiags, _ := app.pluginMgr.Reload()
+	for _, d := range luaDiags {
+		allDiags = append(allDiags, DiagnosticItem{
+			File:    d.File,
+			Line:    max(1, d.Line),
+			Column:  max(1, d.Column),
+			Code:    d.Code,
+			Message: d.Message,
+		})
 	}
 
 	// Re-apply configured theme after custom themes + keymap load.
@@ -370,6 +364,8 @@ func (app *App) applyAppConfig(cfg config.AppConfig) {
 	em := normalizeEnvMode(cfg.DefaultEnvMode)
 	app.defaultEnvMode = em
 	app.envMode = em
+
+	app.disabledPlugins = append([]string(nil), cfg.Plugins.Disabled...)
 
 	if app.vimEnabled != cfg.VimMode {
 		app.applyVimMode(cfg.VimMode)
@@ -592,76 +588,70 @@ func clampFloat32(v, lo, hi float32) float32 {
 }
 
 // -----------------------------------------------------------------------------
-// MF-2: Idempotent Desktop Default Shortcut Injection with User-Override Guard
+// Desktop Default Shortcuts (Layer 3: SourceApp, below keymap.toml Layer 4)
 // -----------------------------------------------------------------------------
 
-type keymapBindDecl struct {
-	Mode   string `toml:"mode"`
-	Keys   string `toml:"keys"`
-	Action string `toml:"action"`
-	Unbind bool   `toml:"unbind"`
-}
-
-type keymapDeclDoc struct {
-	Binds []keymapBindDecl `toml:"bind"`
-}
-
-func normalizeShortcutDeclKey(mode vim.Mode, keys string) string {
-	return string(mode) + "|" + strings.ToLower(strings.TrimSpace(keys))
-}
-
-func parseUserDeclaredShortcutKeys(keymapBytes []byte) map[string]bool {
-	declared := make(map[string]bool)
-	if len(keymapBytes) == 0 {
-		return declared
-	}
-	var doc keymapDeclDoc
-	if _, err := toml.Decode(string(keymapBytes), &doc); err != nil {
-		return declared
-	}
-	for _, b := range doc.Binds {
-		mode := vim.Mode(strings.TrimSpace(b.Mode))
-		keys := strings.TrimSpace(b.Keys)
-		if mode == "" || keys == "" {
-			continue
-		}
-		declared[normalizeShortcutDeclKey(mode, keys)] = true
-	}
-	return declared
-}
-
-// ensureDefaultShortcuts idempotently injects desktop default shortcuts (<Cmd-,>, <Cmd-o>)
-// into vim.Engine unless the user's keymap.toml explicitly declares (binds or unbinds) them.
-func (app *App) ensureDefaultShortcuts(keymapBytes []byte) {
+// ensureDefaultShortcuts registers desktop default shortcuts in Layer 3 (SourceApp)
+// via Engine.SetAppBindings so any user override or unbind in keymap.toml (Layer 4)
+// takes precedence automatically.
+func (app *App) ensureDefaultShortcuts() {
 	if app.vim == nil {
 		return
 	}
-	if keymapBytes == nil && strings.TrimSpace(app.homeDir) != "" {
-		if raw, diag := readOptionalTOML(filepath.Join(app.homeDir, "keymap.toml")); diag == nil {
-			keymapBytes = raw
-		}
-	}
-	declared := parseUserDeclaredShortcutKeys(keymapBytes)
-	if app.defaultShortcutsBound == nil {
-		app.defaultShortcutsBound = make(map[string]bool)
-	}
-
-	defaults := []vim.BindingRule{
+	app.vim.SetAppBindings([]vim.BindingRule{
 		{Mode: vim.ModeNormal, Context: vim.CtxGlobal, Sequence: "<Cmd-,>", ActionID: actionSettingsOpen, Description: "Open Settings"},
 		{Mode: vim.ModeInsert, Context: vim.CtxGlobal, Sequence: "<Cmd-,>", ActionID: actionSettingsOpen, Description: "Open Settings"},
 		{Mode: vim.ModeOverlay, Context: vim.CtxGlobal, Sequence: "<Cmd-,>", ActionID: actionSettingsOpen, Description: "Toggle Settings"},
 		{Mode: vim.ModeNormal, Context: vim.CtxGlobal, Sequence: "<Cmd-o>", ActionID: actionProjectOpenModal, Description: "Open Project"},
 		{Mode: vim.ModeInsert, Context: vim.CtxGlobal, Sequence: "<Cmd-o>", ActionID: actionProjectOpenModal, Description: "Open Project"},
-	}
+		{Mode: vim.ModeNormal, Context: vim.CtxGlobal, Sequence: "<Cmd-S-k>", ActionID: vim.ActionShortcutsOpen, Description: "Open Keyboard Shortcuts"},
+		{Mode: vim.ModeInsert, Context: vim.CtxGlobal, Sequence: "<Cmd-S-k>", ActionID: vim.ActionShortcutsOpen, Description: "Open Keyboard Shortcuts"},
+	})
+}
 
-	for _, rule := range defaults {
-		dk := normalizeShortcutDeclKey(rule.Mode, rule.Sequence)
-		if declared[dk] || app.defaultShortcutsBound[dk] {
+func (app *App) currentDisabledPlugins() []string {
+	if len(app.disabledPlugins) == 0 {
+		return nil
+	}
+	out := make([]string, len(app.disabledPlugins))
+	copy(out, app.disabledPlugins)
+	return out
+}
+
+func (app *App) setPluginEnabledPreference(pluginID string, enabled bool) {
+	id := strings.ToLower(strings.TrimSpace(pluginID))
+	if id == "" {
+		return
+	}
+	next := make([]string, 0, len(app.disabledPlugins)+1)
+	seen := false
+	for _, existing := range app.disabledPlugins {
+		norm := strings.ToLower(strings.TrimSpace(existing))
+		if norm == "" {
 			continue
 		}
-		app.vim.BindRule(rule)
-		app.defaultShortcutsBound[dk] = true
+		if norm == id {
+			seen = true
+			if !enabled {
+				next = append(next, norm)
+			}
+			continue
+		}
+		next = append(next, norm)
 	}
+	if !enabled && !seen {
+		next = append(next, id)
+	}
+	app.disabledPlugins = next
+
+	quoted := make([]string, len(next))
+	for i, item := range next {
+		quoted[i] = strconv.Quote(item)
+	}
+	app.persistConfigUpdates([]configFieldUpdate{
+		{Section: "plugins", Key: "disabled", Value: "[" + strings.Join(quoted, ", ") + "]"},
+	})
+	app.ReloadConfigs()
 }
 
 // -----------------------------------------------------------------------------

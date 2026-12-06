@@ -15,6 +15,7 @@ import (
 	"github.com/xinghe98/skein/internal/client"
 	"github.com/xinghe98/skein/internal/vim"
 	"github.com/xinghe98/skein/pkg/protocol"
+	"github.com/xinghe98/skein/plugins/flash"
 )
 
 // -----------------------------------------------------------------------------
@@ -105,7 +106,7 @@ func (app *App) renderDiagnosticBanner(c *ui.Context, spec ThemeSpec) {
 // -----------------------------------------------------------------------------
 
 func (app *App) isFlashActive() bool {
-	return app.vimEnabled && app.flashActive && app.vim.Mode() == vim.ModeOverlay
+	return app.vimEnabled && app.flashActive && app.flashRuntime != nil && app.flashRuntime.Active() && app.vim.Mode() == vim.ModeOverlay
 }
 
 func flashPlainMarkdown(s string) string {
@@ -148,29 +149,31 @@ func (app *App) restoredOverlayContext() vim.Context {
 }
 
 func (app *App) startFlashMode() {
-	if !app.vimEnabled {
+	if !app.vimEnabled || app.flashRuntime == nil || !app.flashRuntime.Enabled() {
 		return
 	}
 	app.capturePrevOverlayContext()
 	app.dismissAllTransientOverlays(true)
 	sources := app.collectFlashSources()
-	app.flashActive = true
-	app.vim.StartFlash(sources, func(hit vim.FlashTarget) {
+	if !app.flashRuntime.Start(sources, func(hit flash.Target) {
 		app.jumpToFlashTarget(hit)
-	})
+	}) {
+		return
+	}
+	app.flashActive = true
 	app.vim.SetContext(vim.CtxOverlay)
 	app.modalRootHandle.Focus()
 }
 
-func (app *App) collectFlashSources() []vim.FlashSource {
-	var sources []vim.FlashSource
+func (app *App) collectFlashSources() []flash.Source {
+	var sources []flash.Source
 	if app.sidebarOpen {
 		for _, pg := range app.projects {
 			for _, th := range pg.Threads {
 				if app.indexOfThread(th.ID) < 0 {
 					continue
 				}
-				sources = append(sources, vim.FlashSource{
+				sources = append(sources, flash.Source{
 					ID:   "thread:" + th.ID,
 					Text: th.Title,
 				})
@@ -183,7 +186,7 @@ func (app *App) collectFlashSources() []vim.FlashSource {
 			if plain == "" {
 				continue
 			}
-			sources = append(sources, vim.FlashSource{
+			sources = append(sources, flash.Source{
 				ID:   fmt.Sprintf("msg:%d", idx),
 				Text: plain,
 			})
@@ -191,7 +194,7 @@ func (app *App) collectFlashSources() []vim.FlashSource {
 	}
 	if app.rightPanelOpen && app.rightTab == rightTabFiles {
 		for i, f := range app.diffFiles {
-			sources = append(sources, vim.FlashSource{
+			sources = append(sources, flash.Source{
 				ID:   fmt.Sprintf("file:%d", i),
 				Text: f.Path,
 			})
@@ -200,7 +203,7 @@ func (app *App) collectFlashSources() []vim.FlashSource {
 	return sources
 }
 
-func (app *App) jumpToFlashTarget(hit vim.FlashTarget) {
+func (app *App) jumpToFlashTarget(hit flash.Target) {
 	app.flashActive = false
 	switch {
 	case strings.HasPrefix(hit.SourceID, "thread:"):
@@ -248,12 +251,12 @@ func (app *App) jumpToFlashTarget(hit vim.FlashTarget) {
 	}
 }
 
-func (app *App) flashTargetsForSource(sourceID string) []vim.FlashTarget {
-	if !app.isFlashActive() || app.vim.FlashQuery() == "" {
+func (app *App) flashTargetsForSource(sourceID string) []flash.Target {
+	if !app.isFlashActive() || app.flashRuntime == nil || app.flashRuntime.Query() == "" {
 		return nil
 	}
-	all := app.vim.FlashTargets()
-	var matched []vim.FlashTarget
+	all := app.flashRuntime.Targets()
+	var matched []flash.Target
 	for _, tgt := range all {
 		if tgt.SourceID == sourceID {
 			matched = append(matched, tgt)
@@ -274,7 +277,7 @@ func (app *App) renderFlashTextLine(
 	baseColor ui.Color,
 	bold bool,
 ) {
-	if !app.isFlashActive() || app.vim.FlashQuery() == "" {
+	if !app.isFlashActive() || app.flashRuntime == nil || app.flashRuntime.Query() == "" {
 		el := ui.Text(c, text).FontSize(fontSize).SingleLine().TextColor(baseColor)
 		if bold {
 			el.Bold()
@@ -328,7 +331,7 @@ func (app *App) renderFlashTextLine(
 }
 
 func (app *App) renderFlashHighlightedRich(c *ui.Context, spec ThemeSpec, sourceID, text string, baseColor ui.Color) bool {
-	if !app.isFlashActive() || app.vim.FlashQuery() == "" {
+	if !app.isFlashActive() || app.flashRuntime == nil || app.flashRuntime.Query() == "" {
 		return false
 	}
 	plain := flashPlainMarkdown(text)
@@ -383,13 +386,13 @@ func (app *App) renderFlashHighlightedRich(c *ui.Context, spec ThemeSpec, source
 }
 
 func (app *App) renderFlashStatusOverlay(c *ui.Context, spec ThemeSpec) {
-	if !app.vimEnabled || !app.isFlashActive() {
+	if !app.vimEnabled || !app.isFlashActive() || app.flashRuntime == nil {
 		return
 	}
 	t := c.Theme()
 	m := app.msgs()
-	query := app.vim.FlashQuery()
-	targets := app.vim.FlashTargets()
+	query := app.flashRuntime.Query()
+	targets := app.flashRuntime.Targets()
 	borderCol := spec.FlashLabelBg
 	if query != "" && len(targets) == 0 {
 		borderCol = spec.BadgeDeletion
@@ -438,10 +441,10 @@ func (app *App) ShowWhichKeyNow() {
 
 func (app *App) scheduleWhichKeyWakeup() {
 	app.cancelWhichKeyTimer()
-	if app.win == nil || app.headless {
+	if app.win == nil || app.headless || app.whichKeyRuntime == nil || !app.whichKeyRuntime.Enabled() {
 		return
 	}
-	delay := app.vim.WhichKeyDelay() + 10*time.Millisecond
+	delay := app.whichKeyRuntime.Delay() + 10*time.Millisecond
 	app.whichKeyMu.Lock()
 	app.whichKeyTimer = time.AfterFunc(delay, func() {
 		app.whichKeyMu.Lock()
@@ -464,7 +467,7 @@ func (app *App) cancelWhichKeyTimer() {
 }
 
 func (app *App) renderWhichKeyOverlay(c *ui.Context, spec ThemeSpec) {
-	if !app.vimEnabled {
+	if !app.vimEnabled || app.whichKeyRuntime == nil || !app.whichKeyRuntime.Enabled() {
 		return
 	}
 	if app.pickerOpen || app.remoteModalOpen || app.projectModalOpen || app.accessPopoverOpen || app.wherePopoverOpen || app.modelPickerOpen || app.sidebarGroupMenuOpen || app.settingsOpen || app.securityAlert != nil || app.commandOpen || app.isFlashActive() {
@@ -475,10 +478,10 @@ func (app *App) renderWhichKeyOverlay(c *ui.Context, spec ThemeSpec) {
 		app.forceWhichKey = false
 		return
 	}
-	if !app.forceWhichKey && !app.vim.ShouldShowWhichKey(c.Now()) {
+	if !app.forceWhichKey && !app.whichKeyRuntime.ShouldShow(c.Now()) {
 		return
 	}
-	hints := app.vim.PendingHints()
+	hints := app.whichKeyRuntime.PendingHints()
 	if len(hints) == 0 {
 		return
 	}
@@ -621,6 +624,8 @@ func (app *App) commandCompletionCandidates(seed string) []string {
 	prefix := strings.ToLower(strings.TrimSpace(trimmed))
 	builtins := []string{
 		"settings",
+		"shortcuts",
+		"keymap",
 		"hosts",
 		"open",
 		"picker",
@@ -723,6 +728,10 @@ func (app *App) executeCommandLine(raw string) {
 	case "settings", "prefs", "preferences":
 		app.closeCommandBar()
 		app.openSettings(settingsPageGeneral)
+		return
+	case "shortcuts", "keymap", "keymaps":
+		app.closeCommandBar()
+		app.openSettings(settingsPageShortcuts)
 		return
 	case "hosts", "remote", "pair":
 		app.closeCommandBar()

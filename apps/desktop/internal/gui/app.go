@@ -26,6 +26,8 @@ import (
 	"github.com/xinghe98/skein/internal/transport/pairmodel"
 	"github.com/xinghe98/skein/internal/vim"
 	"github.com/xinghe98/skein/pkg/protocol"
+	"github.com/xinghe98/skein/plugins/flash"
+	whichkey "github.com/xinghe98/skein/plugins/which-key"
 )
 
 const (
@@ -237,9 +239,9 @@ type App struct {
 	settingsSearchHandle  ui.Handle
 	prevCtxBeforeSettings vim.Context
 	editorCmdDraft        string
-	configWriteMu         sync.Mutex
-	configSaveNotice      string
-	defaultShortcutsBound map[string]bool
+	configWriteMu    sync.Mutex
+	configSaveNotice string
+	disabledPlugins  []string
 
 	toastMu      sync.Mutex
 	toastText    string
@@ -305,10 +307,12 @@ type App struct {
 	localeOverride     string
 	localePinnedByUser bool
 
-	// Modal & ActionRegistry engine (zero UI dependency) + Lua plugin manager
+	// Modal & ActionRegistry engine (zero UI dependency) + ported/Lua plugin host
 	vim                    *vim.Engine
 	vimEnabled             bool
 	standardWorkspaceReady bool
+	flashRuntime           *flash.Runtime
+	whichKeyRuntime        *whichkey.Runtime
 	pluginMgr              *plugin.Manager
 	uiServices             ui.Services
 	fallbackClipboard      string
@@ -451,8 +455,21 @@ type App struct {
 	filesListScroll     ui.ScrollState
 	planListScroll      ui.ScrollState
 	settingsScroll      ui.ScrollState
+	keymapRowsScroll    ui.ScrollState
 	keymapFilter        string
 	keymapFilterHandle  ui.Handle
+	keymapFilterMode    string
+	keymapEditOpen      bool
+	keymapEditActionID  string
+	keymapEditIsAdd     bool
+	keymapEditOrigSlot  *vim.BindingSlot
+	keymapEditOrigIsDefault bool
+	keymapEditModeChoice    string
+	keymapEditContext       vim.Context
+	keymapEditSeq           string
+	keymapEditRecording     bool
+	keymapEditErr           string
+	keymapEditSeqHandle     ui.Handle
 
 	// Bottom Ghostty PTY drawer state
 	term                *terminal.Terminal
@@ -491,6 +508,8 @@ func New(opts Options) *App {
 	eng := vim.NewEngine(reg)
 	eng.SetContext(vim.CtxTimeline)
 	eng.SetCtrlCmdFallback(runtime.GOOS != "darwin")
+	flashRT := flash.NewRuntime(eng)
+	wkRT := whichkey.NewRuntime(eng)
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 
 	homeDir := strings.TrimSpace(opts.HomeDir)
@@ -567,6 +586,9 @@ func New(opts Options) *App {
 		localeOverride:             opts.InitialLocale,
 		vim:                        eng,
 		vimEnabled:                 true,
+		flashRuntime:               flashRT,
+		whichKeyRuntime:            wkRT,
+		keymapFilterMode:           keymapFilterAll,
 		submitFocus:                "timeline",
 		prevPaneCtx:                vim.CtxTimeline,
 		prevCtxBeforeOvl:           vim.CtxTimeline,
@@ -618,9 +640,9 @@ func New(opts Options) *App {
 	app.initDiffView()
 	app.registerActions()
 
-	if app.configMgr != nil || app.homeDir != "" {
-		app.ReloadConfigs()
-	}
+	// Always run ReloadConfigs on boot so embedded ported plugins (plugins/flash,
+	// plugins/which-key) and Layer-3 app defaults load cleanly even in headless mode.
+	app.ReloadConfigs()
 
 	if app.pool != nil {
 		app.poolUnsub = app.pool.Subscribe(func() {
@@ -636,6 +658,24 @@ func New(opts Options) *App {
 	}
 
 	return app
+}
+
+// FlashRuntime returns the ported Flash jump plugin runtime (plugins/flash).
+func (app *App) FlashRuntime() *flash.Runtime {
+	return app.flashRuntime
+}
+
+// WhichKeyRuntime returns the ported Which-Key plugin runtime (plugins/which-key).
+func (app *App) WhichKeyRuntime() *whichkey.Runtime {
+	return app.whichKeyRuntime
+}
+
+// PluginStatuses returns the active status list of built-in ported and user Lua plugins.
+func (app *App) PluginStatuses() []plugin.PluginStatus {
+	if app.pluginMgr == nil {
+		return nil
+	}
+	return app.pluginMgr.PluginStatuses()
 }
 
 // SetEditorLauncher overrides the external $EDITOR command launcher (useful for testing).
@@ -985,10 +1025,10 @@ func (app *App) applyVimMode(enabled bool) {
 	inBlockingContext := app.isComposerInputBlocked() || app.vim.Mode() == vim.ModeTerminal
 
 	if !enabled {
+		if app.flashRuntime != nil && app.flashActive {
+			_, _ = app.flashRuntime.HandleKey("<Esc>")
+		}
 		if app.vim != nil {
-			if app.flashActive {
-				_, _ = app.vim.HandleFlashKey("<Esc>")
-			}
 			app.vim.ClearPending()
 		}
 		app.cancelWhichKeyTimer()
@@ -1060,9 +1100,9 @@ func (app *App) dismissAllTransientOverlays(keepSecurity bool) {
 	app.forceWhichKey = false
 	if app.vim != nil {
 		app.vim.ClearPending()
-		if app.flashActive {
-			_, _ = app.vim.HandleFlashKey("<Esc>")
-		}
+	}
+	if app.flashRuntime != nil && app.flashActive {
+		_, _ = app.flashRuntime.HandleKey("<Esc>")
 	}
 	app.flashActive = false
 	app.pickerOpen = false
@@ -3501,9 +3541,21 @@ func (app *App) registerActions() {
 		return nil
 	})
 
-	// MF-2: Inject default desktop shortcuts (<Cmd-,>, <Cmd-o>) cleanly through vim.Engine.
-	app.defaultShortcutsBound = nil
-	app.ensureDefaultShortcuts(nil)
+	reg.Register(vim.ActionWhichKeyShow, "Show which-key popup", func(map[string]string) error {
+		if app.whichKeyRuntime != nil && app.whichKeyRuntime.Enabled() {
+			app.forceWhichKey = true
+		}
+		return nil
+	})
+
+	reg.Register(vim.ActionShortcutsOpen, "Open Keyboard Shortcuts", func(map[string]string) error {
+		app.openSettings(settingsPageShortcuts)
+		return nil
+	})
+
+	// Inject default desktop shortcuts cleanly in Layer 3 (SourceApp) so keymap.toml (Layer 4)
+	// overrides and unbinds always take precedence.
+	app.ensureDefaultShortcuts()
 }
 
 func (app *App) toggleTerminal(open bool) {
@@ -4651,6 +4703,7 @@ func (app *App) View(c *ui.Context) {
 	app.renderPickerModal(c, spec)
 	app.renderRemoteHostsModal(c, spec)
 	app.renderOpenProjectModal(c, spec)
+	app.renderKeymapRecorderModal(c, spec)
 	app.renderActionToast(c, spec)
 	app.renderSecurityBlockingModal(c, spec)
 	app.hasRenderedFrame = true
@@ -4749,7 +4802,7 @@ func (app *App) renderCenterColumn(c *ui.Context, spec ThemeSpec) {
 }
 
 func (app *App) bindWindowShortcuts(c *ui.Context) {
-	if app.isStrictModalOpen() || app.pickerOpen || app.remoteModalOpen || app.hasComposerNonModalPopoverOpen() || app.commandOpen || app.timelineSearchOpen {
+	if app.isStrictModalOpen() || app.pickerOpen || app.remoteModalOpen || app.hasComposerNonModalPopoverOpen() || app.commandOpen || app.timelineSearchOpen || app.keymapEditOpen {
 		return
 	}
 	if app.composerCtrl != nil && app.vim.Context() == vim.CtxComposer && (!app.vimEnabled || app.vim.Mode() == vim.ModeInsert) {
@@ -4894,9 +4947,13 @@ func (app *App) handleRootModalInput(now time.Time, ev ui.InputEvent) bool {
 		return false
 	}
 
-	// In-place Settings gate: <Esc> exits back to workspace; when no text input
-	// inside Settings is focused, [/], j/k, C-d/C-u, /, and : navigate Settings.
+	// In-place Settings gate: shortcut recorder takes priority over Settings navigation;
+	// <Esc> exits back to workspace; when no text input inside Settings is focused,
+	// [/], j/k, C-d/C-u, /, and : navigate Settings.
 	if app.settingsOpen && !app.commandOpen && !app.pickerOpen && !app.isFlashActive() {
+		if app.keymapEditOpen {
+			return app.handleKeymapRecorderInput(now, ev)
+		}
 		if ev.Kind == ui.InputKeyDown {
 			if ev.Key == ui.KeyEscape && ev.Mods == 0 {
 				app.closeSettings()
@@ -4973,14 +5030,14 @@ func (app *App) handleRootModalInput(now time.Time, ev ui.InputEvent) bool {
 		return false
 	}
 
-	// P1-1 Flash Jump Overlay input routing.
-	if app.isFlashActive() {
+	// P1-1 Flash Jump Overlay input routing (delegated to plugins/flash.Runtime).
+	if app.isFlashActive() && app.flashRuntime != nil {
 		switch ev.Kind {
 		case ui.InputKeyDown:
 			switch ev.Key {
 			case ui.KeyEscape:
 				app.dropNextSpaceText = false
-				_, active := app.vim.HandleFlashKey("<Esc>")
+				_, active := app.flashRuntime.HandleKey("<Esc>")
 				app.flashActive = active
 				if !active {
 					app.returnToNormalFocus(app.restoredOverlayContext())
@@ -4988,13 +5045,13 @@ func (app *App) handleRootModalInput(now time.Time, ev ui.InputEvent) bool {
 				return true
 			case ui.KeyBackspace:
 				app.dropNextSpaceText = false
-				_, active := app.vim.HandleFlashKey("<Backspace>")
+				_, active := app.flashRuntime.HandleKey("<Backspace>")
 				app.flashActive = active
 				return true
 			case ui.KeySpace:
 				if ev.Mods == 0 {
 					app.dropNextSpaceText = true
-					_, active := app.vim.HandleFlashKey("<Space>")
+					_, active := app.flashRuntime.HandleKey("<Space>")
 					app.flashActive = active
 					return true
 				}
@@ -5015,7 +5072,7 @@ func (app *App) handleRootModalInput(now time.Time, ev ui.InputEvent) bool {
 				} else {
 					chord = vim.KeyChord(r)
 				}
-				_, active := app.vim.HandleFlashKey(chord)
+				_, active := app.flashRuntime.HandleKey(chord)
 				app.flashActive = active
 				if !active {
 					break

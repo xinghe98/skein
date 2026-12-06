@@ -146,6 +146,7 @@ func TestMobileStrictlyForbidsVimAndPlugin(t *testing.T) {
 	forbiddenPrefixes := []string{
 		"github.com/xinghe98/skein/internal/vim",
 		"github.com/xinghe98/skein/internal/plugin",
+		"github.com/xinghe98/skein/plugins",
 		"github.com/egoist/mygo",
 	}
 	for _, rawLine := range strings.Split(string(out), "\n") {

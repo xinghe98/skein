@@ -816,7 +816,7 @@ func (app *App) renderT3ThreadRow(
 			// Clean 2-line T3 Code card inside a Project folder:
 			// Line 1: Bold primary Thread Title (with Flash jump highlight) + right-aligned Status or Age
 			ui.Row(c).FillWidth().Gap(Space1).AlignItems(ui.Center).Children(func() {
-				if app.isFlashActive() && app.vim.FlashQuery() != "" {
+				if app.isFlashActive() && app.flashRuntime != nil && app.flashRuntime.Query() != "" {
 					ui.Box(c).Grow(1).MinWidth(0).Children(func() {
 						app.renderFlashTextLine(c, spec, "thread:"+th.ID, th.Title, 13, t.Text, true)
 					})
@@ -874,7 +874,7 @@ func (app *App) renderT3ThreadRow(
 			})
 
 			// Line 2: Bold primary Thread Title (with Flash jump highlight support)
-			if app.isFlashActive() && app.vim.FlashQuery() != "" {
+			if app.isFlashActive() && app.flashRuntime != nil && app.flashRuntime.Query() != "" {
 				ui.Box(c).FillWidth().MinWidth(0).Children(func() {
 					app.renderFlashTextLine(c, spec, "thread:"+th.ID, th.Title, 13, t.Text, true)
 				})

@@ -12,7 +12,7 @@ New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 
 Write-Host "==> Auditing headless & mobile dependency graph (must have 0 mygo dependencies outside apps/desktop)..." -ForegroundColor Cyan
 $env:GOTOOLCHAIN = "auto"
-$headlessPkgs = @("./cmd/skeind", "./pkg/...", "./internal/...")
+$headlessPkgs = @("./cmd/skeind", "./pkg/...", "./internal/...", "./plugins/...")
 $deps = go list -deps @headlessPkgs
 if ($LASTEXITCODE -ne 0) {
     throw "go list -deps failed"
@@ -21,16 +21,16 @@ $forbidden = $deps | Where-Object { $_ -match "github\.com/egoist/mygo" }
 if ($forbidden) {
     throw "Architecture violation: non-desktop package depends on mygo: $($forbidden -join ', ')"
 }
-Write-Host "  [OK] skeind, pkg/*, and internal/* have zero mygo dependencies." -ForegroundColor Green
+Write-Host "  [OK] skeind, pkg/*, internal/*, and plugins/* have zero mygo dependencies." -ForegroundColor Green
 
-Write-Host "==> Auditing mobile physical isolation (pkg/mobile and apps/mobile must never reference desktop vim/plugin/mygo/WebView)..." -ForegroundColor Cyan
+Write-Host "==> Auditing mobile physical isolation (pkg/mobile and apps/mobile must never reference desktop vim/plugin/plugins/mygo/WebView)..." -ForegroundColor Cyan
 $mobileDeps = go list -deps ./pkg/mobile/...
 if ($LASTEXITCODE -ne 0) {
     throw "go list -deps ./pkg/mobile/... failed"
 }
-$forbiddenMobileDeps = $mobileDeps | Where-Object { $_ -match "(^|/)internal/(vim|plugin)(/|$)" }
+$forbiddenMobileDeps = $mobileDeps | Where-Object { $_ -match "(^|/)internal/(vim|plugin)(/|$)|github\.com/xinghe98/skein/plugins(/|$)" }
 if ($forbiddenMobileDeps) {
-    throw "Architecture violation: mobile layer must never depend on desktop-only vim/plugin packages ($($forbiddenMobileDeps -join ', '))"
+    throw "Architecture violation: mobile layer must never depend on desktop-only vim/plugin/plugins packages ($($forbiddenMobileDeps -join ', '))"
 }
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
@@ -44,10 +44,10 @@ foreach ($mobileRel in @("apps\mobile")) {
                 $_.Extension -in @(".kt", ".kts", ".java", ".swift", ".m", ".mm", ".h", ".c", ".go", ".gradle", ".plist", ".pbxproj", ".xml", ".json", ".toml", ".yaml", ".yml")
             }
         if ($sourceFiles) {
-            $vimMatches = Select-String -Path $sourceFiles.FullName -Pattern "internal/(vim|plugin)"
+            $vimMatches = Select-String -Path $sourceFiles.FullName -Pattern 'internal/(vim|plugin)|github\.com/xinghe98/skein/plugins(/|["''\s]|$)'
             if ($vimMatches) {
                 $hits = ($vimMatches | ForEach-Object { "$($_.Path):$($_.LineNumber)" }) -join ", "
-                throw "Architecture violation: mobile source in $mobileRel references desktop-only internal/vim or internal/plugin ($hits)"
+                throw "Architecture violation: mobile source in $mobileRel references desktop-only internal/vim, internal/plugin, or plugins ($hits)"
             }
             $webViewMatches = Select-String -Path $sourceFiles.FullName -Pattern "android\.webkit\.WebView|import\s+WebKit|\bWKWebView\b"
             if ($webViewMatches) {
@@ -57,7 +57,7 @@ foreach ($mobileRel in @("apps\mobile")) {
         }
     }
 }
-Write-Host "  [OK] pkg/mobile and apps/mobile have zero desktop vim/plugin/WebView dependencies." -ForegroundColor Green
+Write-Host "  [OK] pkg/mobile and apps/mobile have zero desktop vim/plugin/plugins/WebView dependencies." -ForegroundColor Green
 
 foreach ($t in $targets) {
     $goos = $t.GOOS

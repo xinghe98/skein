@@ -99,10 +99,11 @@ func (r *ActionRegistry) List() []ActionSpec {
 type BindingSource string
 
 const (
-	SourcePreset BindingSource = "preset"
-	SourceTOML   BindingSource = "toml"
-	SourcePlugin BindingSource = "plugin"
-	SourceApp    BindingSource = "app"
+	SourcePreset        BindingSource = "preset"
+	SourceBuiltinPlugin BindingSource = "builtin_plugin"
+	SourceApp           BindingSource = "app"
+	SourceTOML          BindingSource = "toml"
+	SourcePlugin        BindingSource = "plugin"
 )
 
 // EffectiveBinding describes a resolved, non-unbound keybinding in Engine's active table.
@@ -110,12 +111,14 @@ type EffectiveBinding struct {
 	Mode        Mode
 	Context     Context
 	Sequence    string
+	Tokens      []string
 	ActionID    string
 	Args        map[string]string
 	Pipeline    []ActionStep
 	RHS         string
 	Remap       bool
 	Description string
+	CustomDesc  bool
 	Source      BindingSource
 }
 
@@ -139,14 +142,6 @@ type Diagnostic struct {
 	Column  int
 	Code    string
 	Message string
-}
-
-// FlashTarget represents a single Flash jump match and its conflict-free label.
-type FlashTarget struct {
-	SourceID   string
-	ByteOffset int
-	MatchLen   int
-	Label      string
 }
 
 // KeyChord represents a normalized single key token such as "i", "E", "<Enter>",
@@ -363,19 +358,21 @@ func newBindingTable() *bindingTable {
 	}
 }
 
-func buildBindingTable(preset Preset, leader string, custom, plugin []bindingRuleWithMeta) *bindingTable {
+func buildBindingTable(preset Preset, leader string, builtinPlugin, app, toml, userPlugin []bindingRuleWithMeta) *bindingTable {
 	t := newBindingTable()
 	for _, rule := range BuiltinPresetRules(preset) {
 		t.apply(rule, leader, sourceMeta{}, SourcePreset)
 	}
-	for _, item := range custom {
-		src := item.source
-		if src == "" {
-			src = SourceApp
-		}
-		t.apply(item.rule, leader, item.meta, src)
+	for _, item := range builtinPlugin {
+		t.apply(item.rule, leader, item.meta, SourceBuiltinPlugin)
 	}
-	for _, item := range plugin {
+	for _, item := range app {
+		t.apply(item.rule, leader, item.meta, SourceApp)
+	}
+	for _, item := range toml {
+		t.apply(item.rule, leader, item.meta, SourceTOML)
+	}
+	for _, item := range userPlugin {
 		t.apply(item.rule, leader, item.meta, SourcePlugin)
 	}
 	return t
@@ -408,6 +405,25 @@ func contextInScope(entryCtx, activeCtx Context) bool {
 		return true
 	}
 	if compat := compatContext(activeCtx); compat != "" && entryCtx == compat {
+		return true
+	}
+	return false
+}
+
+// HasContextOverlap reports whether bindings declared in contexts a and b can
+// simultaneously apply to the same UI focus scope (accounting for CtxGlobal and
+// CtxChat <-> CtxTimeline compatibility).
+func HasContextOverlap(a, b Context) bool {
+	if a == "" {
+		a = CtxGlobal
+	}
+	if b == "" {
+		b = CtxGlobal
+	}
+	if a == b || a == CtxGlobal || b == CtxGlobal {
+		return true
+	}
+	if compat := compatContext(a); compat != "" && compat == b {
 		return true
 	}
 	return false
@@ -703,8 +719,8 @@ func pickCycleMeta(t *bindingTable, mode Mode, ctx Context, cycleNodes []string,
 	return best
 }
 
-// Engine manages modal state, layered presets/custom bindings, counts, remaps,
-// pipelines, which-key hints, Flash jump, lifecycle hooks, and IME policy.
+// Engine manages modal state, 5-layer preset/plugin/app/TOML bindings, counts,
+// remaps, pipelines, lifecycle hooks, and IME policy.
 type Engine struct {
 	registry              *ActionRegistry
 	mode                  Mode
@@ -714,11 +730,15 @@ type Engine struct {
 	matchMode             MatchMode
 	ctrlCmdFallback       bool
 	whichKeyDelay         time.Duration
+	whichKeyDelaySet      bool
 	timeoutLen            time.Duration
 	chordTimeout          time.Duration
+	prefixKeepAlive       func(now time.Time) bool
 	activeTable           *bindingTable
 	baseTable             *bindingTable
-	customRules           []bindingRuleWithMeta
+	builtinPluginRules    []bindingRuleWithMeta
+	appRules              []bindingRuleWithMeta
+	tomlRules             []bindingRuleWithMeta
 	pluginRules           []bindingRuleWithMeta
 	pendingSeq            string
 	pendingCount          int
@@ -734,10 +754,6 @@ type Engine struct {
 	tokenPrefix           string
 	diagnostics           []Diagnostic
 	onDiagnostics         func([]Diagnostic)
-	flashQuery            string
-	flashTargets          []FlashTarget
-	flashSources          []FlashSource
-	flashOnJump           func(FlashTarget)
 	hooks                 []HookRule
 	hookListeners         []hookListenerEntry
 	hookDepth             int
@@ -884,6 +900,61 @@ func (e *Engine) PendingSeq() string { return e.pendingSeq }
 // PendingCount returns the currently accumulated numeric count prefix (0 if none).
 func (e *Engine) PendingCount() int { return e.pendingCount }
 
+// PendingSince returns the timestamp when the current pending chord prefix
+// began buffering, or the zero time.Time when no prefix is pending.
+func (e *Engine) PendingSince() time.Time { return e.pendingSince }
+
+// SetPrefixKeepAlive registers an optional host hook (e.g. from plugins/which-key)
+// that keeps an active chord prefix alive past chordTimeout while returning true.
+func (e *Engine) SetPrefixKeepAlive(fn func(now time.Time) bool) {
+	e.prefixKeepAlive = fn
+}
+
+// WhichKeyDelay returns the configured delay before which-key hints activate
+// (default 250ms, overridden by keymap.toml's which_key_delay_ms).
+func (e *Engine) WhichKeyDelay() time.Duration {
+	return e.whichKeyDelay
+}
+
+// SetWhichKeyDelay updates the delay before which-key hints activate.
+func (e *Engine) SetWhichKeyDelay(d time.Duration) {
+	if d < 0 {
+		d = 0
+	}
+	e.whichKeyDelay = d
+}
+
+// HasConfigWhichKeyDelay reports whether keymap.toml explicitly specified which_key_delay_ms.
+func (e *Engine) HasConfigWhichKeyDelay() bool {
+	return e.whichKeyDelaySet
+}
+
+// NormalizeSequence expands <Leader> and canonicalizes all chord tokens in seq
+// using the Engine's active leader key.
+func (e *Engine) NormalizeSequence(seq string) string {
+	leader := e.leader
+	if leader == "" {
+		leader = defaultLeaderKey
+	}
+	tokens := normalizeChordTokens(splitChordSequence(seq), leader)
+	if len(tokens) == 0 {
+		return ""
+	}
+	return strings.Join(tokens, "")
+}
+
+// SplitSequence splits a key chord sequence into raw tokens (such as "<Leader>",
+// "<C-w>", "g", "g") without expanding <Leader>.
+func SplitSequence(seq string) []string {
+	return splitChordSequence(seq)
+}
+
+// CanonicalizeToken normalizes a single chord token (such as "<esc>", "<c-n>",
+// "<S-j>", or " ") into canonical KeyChord notation.
+func CanonicalizeToken(tok string) string {
+	return canonicalizeSpecialToken(tok)
+}
+
 // ClearPending resets any incomplete buffered chord sequence and numeric count.
 func (e *Engine) ClearPending() {
 	e.clearPendingState()
@@ -901,7 +972,7 @@ func (e *Engine) SetLeader(leader string) {
 	e.leader = norm
 	e.clearPendingState()
 	e.baseTable = buildBaseCanonicalTable(e.preset, e.leader)
-	e.activeTable = buildBindingTable(e.preset, e.leader, e.customRules, e.pluginRules)
+	e.activeTable = buildBindingTable(e.preset, e.leader, e.builtinPluginRules, e.appRules, e.tomlRules, e.pluginRules)
 }
 
 // MatchMode returns the active KeyEvent matching mode (MatchLogical or MatchPhysical).
@@ -917,57 +988,107 @@ func (e *Engine) SetMatchMode(m MatchMode) {
 	}
 }
 
-// BindRule layers a programmatic BindingRule (action, pipeline, noremap/remap RHS,
-// or unbind) onto the custom/app rule layer while preserving pluginRules precedence
-// (preset -> customRules/app -> pluginRules).
-func (e *Engine) BindRule(rule BindingRule) {
-	item := bindingRuleWithMeta{rule: rule, source: SourceApp}
-	e.customRules = append(e.customRules, item)
-	if e.activeTable == nil || len(e.pluginRules) > 0 {
-		e.activeTable = buildBindingTable(e.preset, e.leader, e.customRules, e.pluginRules)
-		return
+func makeBindingRulesWithMeta(rules []BindingRule, file string, source BindingSource) []bindingRuleWithMeta {
+	if len(rules) == 0 {
+		return nil
 	}
-	e.activeTable.apply(rule, e.leader, sourceMeta{}, SourceApp)
-}
-
-// SetPluginBindings replaces the plugin binding layer cleanly while preserving
-// customRules from keymap.toml (preset -> customRules -> pluginRules).
-// If the candidate plugin rules introduce any remap cycle, they are rejected and
-// ERR_REMAP_CYCLE diagnostics are recorded without mutating activeTable.
-func (e *Engine) SetPluginBindings(rules []BindingRule) {
-	var candPluginRules []bindingRuleWithMeta
-	if len(rules) > 0 {
-		candPluginRules = make([]bindingRuleWithMeta, len(rules))
-		for i, r := range rules {
-			ctx := r.Context
-			if ctx == "" {
-				ctx = CtxGlobal
-			}
-			candPluginRules[i] = bindingRuleWithMeta{
-				rule: BindingRule{
-					Mode:        r.Mode,
-					Context:     ctx,
-					Sequence:    r.Sequence,
-					ActionID:    r.ActionID,
-					Args:        cloneStringMap(r.Args),
-					Pipeline:    clonePipeline(r.Pipeline),
-					RHS:         r.RHS,
-					Remap:       r.Remap,
-					Unbind:      r.Unbind,
-					Description: r.Description,
-				},
-				meta:   sourceMeta{file: "plugin", line: i + 1, col: 1},
-				source: SourcePlugin,
-			}
+	out := make([]bindingRuleWithMeta, len(rules))
+	for i, r := range rules {
+		cloned := cloneBindingRule(r)
+		if cloned.Context == "" {
+			cloned.Context = CtxGlobal
+		}
+		out[i] = bindingRuleWithMeta{
+			rule:   cloned,
+			meta:   sourceMeta{file: file, line: i + 1, col: 1},
+			source: source,
 		}
 	}
+	return out
+}
+
+// SetBuiltinPluginBindings replaces Layer 2 (built-in ported plugin defaults,
+// e.g. plugins/flash and plugins/which-key) strictly above Preset (Layer 1) and
+// below App (Layer 3), TOML (Layer 4), and User Plugins (Layer 5).
+// Candidate rules that introduce a remap cycle are rejected atomically.
+func (e *Engine) SetBuiltinPluginBindings(rules []BindingRule) {
+	candRules := makeBindingRulesWithMeta(rules, "builtin_plugin", SourceBuiltinPlugin)
 	if e.leader == "" {
 		e.leader = defaultLeaderKey
 	}
 	if e.baseTable == nil {
 		e.baseTable = buildBaseCanonicalTable(e.preset, e.leader)
 	}
-	candActive := buildBindingTable(e.preset, e.leader, e.customRules, candPluginRules)
+	candActive := buildBindingTable(e.preset, e.leader, candRules, e.appRules, e.tomlRules, e.pluginRules)
+	if cycleDiags := detectRemapCycles(candActive, "builtin_plugin"); len(cycleDiags) > 0 {
+		e.SetDiagnostics(cycleDiags)
+		return
+	}
+	e.builtinPluginRules = candRules
+	e.clearPendingState()
+	e.activeTable = candActive
+	if len(e.diagnostics) > 0 && e.diagnostics[0].File == "builtin_plugin" {
+		e.SetDiagnostics(nil)
+	}
+}
+
+// SetAppBindings replaces Layer 3 (application default bindings) cleanly while
+// preserving Preset (Layer 1), Built-in Plugins (Layer 2), TOML (Layer 4), and
+// User Plugins (Layer 5). Candidate rules that introduce a remap cycle are
+// rejected atomically.
+func (e *Engine) SetAppBindings(rules []BindingRule) {
+	candRules := makeBindingRulesWithMeta(rules, "app", SourceApp)
+	if e.leader == "" {
+		e.leader = defaultLeaderKey
+	}
+	if e.baseTable == nil {
+		e.baseTable = buildBaseCanonicalTable(e.preset, e.leader)
+	}
+	candActive := buildBindingTable(e.preset, e.leader, e.builtinPluginRules, candRules, e.tomlRules, e.pluginRules)
+	if cycleDiags := detectRemapCycles(candActive, "app"); len(cycleDiags) > 0 {
+		e.SetDiagnostics(cycleDiags)
+		return
+	}
+	e.appRules = candRules
+	e.clearPendingState()
+	e.activeTable = candActive
+	if len(e.diagnostics) > 0 && e.diagnostics[0].File == "app" {
+		e.SetDiagnostics(nil)
+	}
+}
+
+// BindRule appends a programmatic BindingRule to Layer 3 (appRules) while
+// preserving the 5-layer precedence stack (Preset < BuiltinPlugin < App < TOML < Plugin).
+func (e *Engine) BindRule(rule BindingRule) {
+	cloned := cloneBindingRule(rule)
+	if cloned.Context == "" {
+		cloned.Context = CtxGlobal
+	}
+	if e.leader == "" {
+		e.leader = defaultLeaderKey
+	}
+	item := bindingRuleWithMeta{rule: cloned, source: SourceApp}
+	e.appRules = append(e.appRules, item)
+	if e.activeTable == nil || len(e.tomlRules) > 0 || len(e.pluginRules) > 0 {
+		e.activeTable = buildBindingTable(e.preset, e.leader, e.builtinPluginRules, e.appRules, e.tomlRules, e.pluginRules)
+		return
+	}
+	e.activeTable.apply(cloned, e.leader, sourceMeta{}, SourceApp)
+}
+
+// SetPluginBindings replaces Layer 5 (user Lua plugin bindings) cleanly while
+// preserving Layers 1..4 (Preset < BuiltinPlugin < App < TOML < Plugin).
+// If the candidate plugin rules introduce any remap cycle, they are rejected and
+// ERR_REMAP_CYCLE diagnostics are recorded without mutating activeTable.
+func (e *Engine) SetPluginBindings(rules []BindingRule) {
+	candPluginRules := makeBindingRulesWithMeta(rules, "plugin", SourcePlugin)
+	if e.leader == "" {
+		e.leader = defaultLeaderKey
+	}
+	if e.baseTable == nil {
+		e.baseTable = buildBaseCanonicalTable(e.preset, e.leader)
+	}
+	candActive := buildBindingTable(e.preset, e.leader, e.builtinPluginRules, e.appRules, e.tomlRules, candPluginRules)
 	if cycleDiags := detectRemapCycles(candActive, "plugin"); len(cycleDiags) > 0 {
 		e.SetDiagnostics(cycleDiags)
 		return
@@ -980,35 +1101,47 @@ func (e *Engine) SetPluginBindings(rules []BindingRule) {
 	}
 }
 
-// EffectiveBindings returns all active (non-unbound) bindings in Engine's active
-// table sorted deterministically by Mode, Context, and Sequence.
-func (e *Engine) EffectiveBindings() []EffectiveBinding {
-	if e.activeTable == nil {
+func (e *Engine) compiledToEffective(entry compiledBinding) EffectiveBinding {
+	desc := entry.description
+	if desc == "" && e.registry != nil {
+		if actID := entry.primaryActionID(); actID != "" {
+			desc = e.registry.Description(actID)
+		}
+	}
+	var tokens []string
+	if len(entry.tokens) > 0 {
+		tokens = make([]string, len(entry.tokens))
+		copy(tokens, entry.tokens)
+	}
+	return EffectiveBinding{
+		Mode:        entry.mode,
+		Context:     entry.context,
+		Sequence:    entry.seq,
+		Tokens:      tokens,
+		ActionID:    entry.actionID,
+		Args:        cloneStringMap(entry.args),
+		Pipeline:    clonePipeline(entry.pipeline),
+		RHS:         entry.rhs,
+		Remap:       entry.remap,
+		Description: desc,
+		CustomDesc:  entry.description != "" && (entry.source == SourceTOML || entry.source == SourcePlugin),
+		Source:      entry.source,
+	}
+}
+
+func (e *Engine) effectiveBindingsFromTable(table *bindingTable) []EffectiveBinding {
+	if table == nil {
 		return nil
 	}
-	out := make([]EffectiveBinding, 0, len(e.activeTable.entries))
-	for _, entry := range e.activeTable.entries {
+	out := make([]EffectiveBinding, 0, len(table.entries))
+	for _, entry := range table.entries {
 		if entry.unbound {
 			continue
 		}
-		desc := entry.description
-		if desc == "" && e.registry != nil {
-			if actID := entry.primaryActionID(); actID != "" {
-				desc = e.registry.Description(actID)
-			}
-		}
-		out = append(out, EffectiveBinding{
-			Mode:        entry.mode,
-			Context:     entry.context,
-			Sequence:    entry.seq,
-			ActionID:    entry.actionID,
-			Args:        cloneStringMap(entry.args),
-			Pipeline:    clonePipeline(entry.pipeline),
-			RHS:         entry.rhs,
-			Remap:       entry.remap,
-			Description: desc,
-			Source:      entry.source,
-		})
+		out = append(out, e.compiledToEffective(entry))
+	}
+	if len(out) == 0 {
+		return nil
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Mode != out[j].Mode {
@@ -1020,6 +1153,138 @@ func (e *Engine) EffectiveBindings() []EffectiveBinding {
 		return out[i].Sequence < out[j].Sequence
 	})
 	return out
+}
+
+// EffectiveBindings returns all active (non-unbound) bindings in Engine's active
+// table sorted deterministically by Mode, Context, and Sequence.
+func (e *Engine) EffectiveBindings() []EffectiveBinding {
+	return e.effectiveBindingsFromTable(e.activeTable)
+}
+
+// DefaultBindings returns all active (non-unbound) bindings built from Layers
+// 1+2+3 ONLY (Preset + BuiltinPlugin + App, excluding TOML and user plugins),
+// sorted deterministically by Mode, Context, and Sequence.
+func (e *Engine) DefaultBindings() []EffectiveBinding {
+	leader := e.leader
+	if leader == "" {
+		leader = defaultLeaderKey
+	}
+	t := buildBindingTable(e.preset, leader, e.builtinPluginRules, e.appRules, nil, nil)
+	return e.effectiveBindingsFromTable(t)
+}
+
+// TOMLRules returns a deep-cloned slice of the user keymap.toml rules loaded in
+// Layer 4 (including explicit Unbind: true rules).
+func (e *Engine) TOMLRules() []BindingRule {
+	if len(e.tomlRules) == 0 {
+		return nil
+	}
+	out := make([]BindingRule, len(e.tomlRules))
+	for i, item := range e.tomlRules {
+		out[i] = cloneBindingRule(item.rule)
+	}
+	return out
+}
+
+// ActiveBindingsInScope returns deduplicated active (non-unbound) bindings
+// visible in (mode, ctx) by resolving ctx -> compatContext(ctx) -> CtxGlobal,
+// sorted deterministically by Sequence.
+func (e *Engine) ActiveBindingsInScope(mode Mode, ctx Context) []EffectiveBinding {
+	if e.activeTable == nil {
+		return nil
+	}
+	if ctx == "" {
+		ctx = CtxGlobal
+	}
+	keys := e.activeTable.byMode[mode]
+	if len(keys) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(keys))
+	out := make([]EffectiveBinding, 0, len(keys))
+	for _, k := range keys {
+		if !contextInScope(k.context, ctx) {
+			continue
+		}
+		if _, dup := seen[k.seq]; dup {
+			continue
+		}
+		seen[k.seq] = struct{}{}
+		entry, ok := e.activeTable.lookup(mode, ctx, k.seq)
+		if !ok {
+			continue
+		}
+		out = append(out, e.compiledToEffective(entry))
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].Sequence < out[j].Sequence
+	})
+	return out
+}
+
+// FindConflicts returns all active effective bindings in mode whose context
+// overlaps ctx (HasContextOverlap(eb.Context, ctx)) and whose normalized token
+// sequence equals, is a strict prefix of, or has seq as a strict prefix.
+func (e *Engine) FindConflicts(mode Mode, ctx Context, seq string) []EffectiveBinding {
+	if e.activeTable == nil {
+		return nil
+	}
+	leader := e.leader
+	if leader == "" {
+		leader = defaultLeaderKey
+	}
+	normTokens := normalizeChordTokens(splitChordSequence(seq), leader)
+	if len(normTokens) == 0 {
+		return nil
+	}
+	if ctx == "" {
+		ctx = CtxGlobal
+	}
+	all := e.EffectiveBindings()
+	var conflicts []EffectiveBinding
+	for _, eb := range all {
+		if eb.Mode != mode || len(eb.Tokens) == 0 {
+			continue
+		}
+		if !HasContextOverlap(eb.Context, ctx) {
+			continue
+		}
+		if tokensHavePrefix(eb.Tokens, normTokens) || tokensHavePrefix(normTokens, eb.Tokens) {
+			conflicts = append(conflicts, eb)
+		}
+	}
+	if len(conflicts) == 0 {
+		return nil
+	}
+	return conflicts
+}
+
+// ResolveEntryDescription resolves a human-readable label for eb using the
+// binding's own Description, falling back to ActionRegistry.Description(primaryAction),
+// then primaryAction, then "→ " + eb.RHS.
+func (e *Engine) ResolveEntryDescription(eb EffectiveBinding) string {
+	if eb.Description != "" {
+		return eb.Description
+	}
+	primaryAction := eb.ActionID
+	if primaryAction == "" && len(eb.Pipeline) > 0 {
+		primaryAction = eb.Pipeline[0].Action
+	}
+	if primaryAction != "" && e.registry != nil {
+		if desc := e.registry.Description(primaryAction); desc != "" {
+			return desc
+		}
+	}
+	if primaryAction != "" {
+		return primaryAction
+	}
+	if eb.RHS != "" {
+		return "→ " + eb.RHS
+	}
+	return ""
 }
 
 // BindingsForAction returns the deduplicated list of human-readable key sequences
@@ -1125,7 +1390,7 @@ func (e *Engine) SetContext(ctx Context) {
 func (e *Engine) Preset() Preset { return e.preset }
 
 // SetPreset loads the declarative bindings for p (`qwerty-hjkl` or `colemak-neui`),
-// preserving any custom rules layered on top.
+// preserving any layered built-in plugin, app, TOML, and user plugin rules on top.
 func (e *Engine) SetPreset(p Preset) {
 	e.preset = p
 	e.clearPendingState()
@@ -1133,7 +1398,7 @@ func (e *Engine) SetPreset(p Preset) {
 		e.leader = defaultLeaderKey
 	}
 	e.baseTable = buildBaseCanonicalTable(p, e.leader)
-	e.activeTable = buildBindingTable(p, e.leader, e.customRules, e.pluginRules)
+	e.activeTable = buildBindingTable(p, e.leader, e.builtinPluginRules, e.appRules, e.tomlRules, e.pluginRules)
 }
 
 // TogglePreset flips between qwerty-hjkl and colemak-neui.
@@ -1292,10 +1557,11 @@ func (e *Engine) NavHintKeys() string {
 	return "h/j/k/l"
 }
 
-// DispatchEvent selects PhysicalKey (falling back to LogicalKey if empty) when
-// MatchPhysical is active, or LogicalKey when MatchLogical is active, normalizes
-// modifiers into a KeyChord, and dispatches it.
-func (e *Engine) DispatchEvent(now time.Time, ev KeyEvent) (string, bool) {
+// NormalizeChordEvent selects PhysicalKey (falling back to LogicalKey if empty)
+// when MatchPhysical is active, or LogicalKey when MatchLogical is active,
+// resolves shifted ANSI punctuation in physical mode, and normalizes modifiers
+// into a canonical KeyChord.
+func (e *Engine) NormalizeChordEvent(ev KeyEvent) KeyChord {
 	rawKey := ev.LogicalKey
 	shift := ev.Shift
 	if e.matchMode == MatchPhysical && ev.PhysicalKey != "" {
@@ -1313,8 +1579,14 @@ func (e *Engine) DispatchEvent(now time.Time, ev KeyEvent) (string, bool) {
 	} else if rawKey == "" {
 		rawKey = ev.PhysicalKey
 	}
-	chord := NormalizeKeyWithCtrl(rawKey, shift, ev.Ctrl, ev.Alt, ev.Cmd)
-	return e.Dispatch(now, chord)
+	return NormalizeKeyWithCtrl(rawKey, shift, ev.Ctrl, ev.Alt, ev.Cmd)
+}
+
+// DispatchEvent selects PhysicalKey (falling back to LogicalKey if empty) when
+// MatchPhysical is active, or LogicalKey when MatchLogical is active, normalizes
+// modifiers into a KeyChord, and dispatches it.
+func (e *Engine) DispatchEvent(now time.Time, ev KeyEvent) (string, bool) {
+	return e.Dispatch(now, e.NormalizeChordEvent(ev))
 }
 
 // ExecutePipeline executes steps sequentially, cloning each step's Args map so
@@ -1400,10 +1672,12 @@ func (e *Engine) Dispatch(now time.Time, chord KeyChord) (actionID string, handl
 	}
 	normChord := strings.Join(tokens, "")
 
-	// Keep active which-key prefixes alive while the popup is visible, and never
-	// silently drop pendingExact or ModeInsert buffered literals before FlushExpiredPending.
+	// Keep active prefixes alive while a host keep-alive hook (e.g. which-key popup)
+	// is active, and never silently drop pendingExact or ModeInsert buffered literals
+	// before FlushExpiredPending.
 	if e.pendingSeq != "" && e.pendingExact == nil && e.mode != ModeInsert &&
-		!e.pendingSince.IsZero() && now.Sub(e.pendingSince) > e.chordTimeout && !e.ShouldShowWhichKey(now) {
+		!e.pendingSince.IsZero() && now.Sub(e.pendingSince) > e.chordTimeout &&
+		!(e.prefixKeepAlive != nil && e.prefixKeepAlive(now)) {
 		e.clearPendingState()
 	}
 
@@ -1842,6 +2116,21 @@ func tokensHavePrefix(tokens, prefix []string) bool {
 		}
 	}
 	return true
+}
+
+func cloneBindingRule(r BindingRule) BindingRule {
+	return BindingRule{
+		Mode:        r.Mode,
+		Context:     r.Context,
+		Sequence:    r.Sequence,
+		ActionID:    r.ActionID,
+		Args:        cloneStringMap(r.Args),
+		Pipeline:    clonePipeline(r.Pipeline),
+		RHS:         r.RHS,
+		Remap:       r.Remap,
+		Unbind:      r.Unbind,
+		Description: r.Description,
+	}
 }
 
 func cloneStringMap(m map[string]string) map[string]string {

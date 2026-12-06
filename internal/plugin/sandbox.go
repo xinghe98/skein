@@ -68,8 +68,12 @@ func installJailedRequire(
 	onExecuted func(realPath string),
 	onSyntaxErr func(diag config.Diagnostic) string,
 ) {
+	cleanDir := strings.TrimSpace(pluginsDir)
+	if cleanDir != "" {
+		cleanDir = filepath.Clean(cleanDir)
+	}
 	loader := &jailedRequireLoader{
-		pluginsDir:  filepath.Clean(pluginsDir),
+		pluginsDir:  cleanDir,
 		cache:       make(map[string]lua.LValue),
 		loading:     make(map[string]bool),
 		onExecuted:  onExecuted,
@@ -137,6 +141,9 @@ func (j *jailedRequireLoader) luaRequire(L *lua.LState) int {
 }
 
 func resolvePluginModule(pluginsDir, mod string) (normKey, targetPath, realPath string, err error) {
+	if strings.TrimSpace(pluginsDir) == "" {
+		return "", "", "", fmt.Errorf("module %q not found: disk plugin discovery is disabled", mod)
+	}
 	if mod == "" || strings.TrimSpace(mod) != mod || strings.ContainsRune(mod, 0) {
 		return "", "", "", fmt.Errorf("invalid module name %q", mod)
 	}
@@ -159,14 +166,21 @@ func resolvePluginModule(pluginsDir, mod string) (normKey, targetPath, realPath 
 	}
 
 	normKey = strings.Join(parts, ".")
-	pathParts := make([]string, len(parts))
-	copy(pathParts, parts)
-	pathParts[len(pathParts)-1] += ".lua"
-
 	baseClean := filepath.Clean(pluginsDir)
-	candidate := filepath.Clean(filepath.Join(append([]string{baseClean}, pathParts...)...))
-	relCheck, relErr := filepath.Rel(baseClean, candidate)
+
+	fileParts := make([]string, len(parts))
+	copy(fileParts, parts)
+	fileParts[len(fileParts)-1] += ".lua"
+	fileCandidate := filepath.Clean(filepath.Join(append([]string{baseClean}, fileParts...)...))
+	relCheck, relErr := filepath.Rel(baseClean, fileCandidate)
 	if relErr != nil || !isSubPathRel(relCheck) {
+		return "", "", "", fmt.Errorf("module %q escapes plugins directory", mod)
+	}
+
+	dirPath := filepath.Clean(filepath.Join(append([]string{baseClean}, parts...)...))
+	dirInitCandidate := filepath.Clean(filepath.Join(dirPath, "init.lua"))
+	dirRelCheck, dirRelErr := filepath.Rel(baseClean, dirInitCandidate)
+	if dirRelErr != nil || !isSubPathRel(dirRelCheck) {
 		return "", "", "", fmt.Errorf("module %q escapes plugins directory", mod)
 	}
 
@@ -174,21 +188,47 @@ func resolvePluginModule(pluginsDir, mod string) (normKey, targetPath, realPath 
 	if err != nil {
 		return "", "", "", fmt.Errorf("module %q not found: %w", mod, err)
 	}
-	targetReal, err := filepath.EvalSymlinks(candidate)
-	if err != nil {
-		return "", "", "", fmt.Errorf("module %q not found: %w", mod, err)
+
+	// 1. Prefer direct file module <pluginsDir>/<a>/<b>.lua inside symlink jail.
+	if targetReal, evalErr := filepath.EvalSymlinks(fileCandidate); evalErr == nil {
+		realRel, realErr := filepath.Rel(baseReal, targetReal)
+		if realErr != nil || !isSubPathRel(realRel) {
+			return "", "", "", fmt.Errorf("module %q symlink escapes plugins directory", mod)
+		}
+		info, statErr := os.Stat(targetReal)
+		if statErr != nil || info.IsDir() {
+			return "", "", "", errors.New("module is not a readable lua file")
+		}
+		return normKey, fileCandidate, targetReal, nil
+	} else if !errors.Is(evalErr, os.ErrNotExist) {
+		return "", "", "", fmt.Errorf("module %q not found: %w", mod, evalErr)
 	}
-	realRel, realErr := filepath.Rel(baseReal, targetReal)
-	if realErr != nil || !isSubPathRel(realRel) {
+
+	// 2. Fall back to directory module <pluginsDir>/<a>/<b>/init.lua inside symlink jail.
+	dirReal, dirEvalErr := filepath.EvalSymlinks(dirPath)
+	if dirEvalErr != nil {
+		return "", "", "", fmt.Errorf("module %q not found: %w", mod, dirEvalErr)
+	}
+	dirRealRel, dirRealErr := filepath.Rel(baseReal, dirReal)
+	if dirRealErr != nil || !isSubPathRel(dirRealRel) {
 		return "", "", "", fmt.Errorf("module %q symlink escapes plugins directory", mod)
 	}
 
-	info, statErr := os.Stat(targetReal)
+	initReal, initEvalErr := filepath.EvalSymlinks(dirInitCandidate)
+	if initEvalErr != nil {
+		return "", "", "", fmt.Errorf("module %q not found: %w", mod, initEvalErr)
+	}
+	initRealRel, initRealErr := filepath.Rel(baseReal, initReal)
+	if initRealErr != nil || !isSubPathRel(initRealRel) {
+		return "", "", "", fmt.Errorf("module %q symlink escapes plugins directory", mod)
+	}
+
+	info, statErr := os.Stat(initReal)
 	if statErr != nil || info.IsDir() {
 		return "", "", "", errors.New("module is not a readable lua file")
 	}
 
-	return normKey, candidate, targetReal, nil
+	return normKey, dirInitCandidate, initReal, nil
 }
 
 func isSubPathRel(rel string) bool {

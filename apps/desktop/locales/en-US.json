@@ -1504,5 +1504,138 @@
   "actionDescSidebarSortUpdated": "Sort sidebar sessions by last updated",
   "actionDescSidebarSortCreated": "Sort sidebar sessions by created time",
   "actionDescSidebarToggleGroupMenu": "Toggle sidebar group and sort menu",
-  "actionDescSidebarCycleView": "Cycle sidebar grouping mode"
+  "actionDescSidebarCycleView": "Cycle sidebar grouping mode",
+  "actionDescWhichKeyShow": "Show which-key popup",
+  "actionDescShortcutsOpen": "Open Keyboard Shortcuts",
+  "settingsSecPlugins": "Ported & Lua Plugins",
+  "settingsSecPluginsDesc": "Built-in ported plugins live in plugins/ and can be toggled or overridden under ~/.skein/plugins/.",
+  "settingsPluginStatusBuiltin": "Built-in",
+  "settingsPluginStatusDisabled": "Disabled",
+  "settingsPluginStatusOverridden": "Overridden",
+  "settingsPluginStatusUser": "User Plugin",
+  "settingsPluginCustomizeBtn": "Customize",
+  "settingsPluginOpenScriptBtn": "Open Script",
+  "settingsPluginSourceLabel": "Ported from {source}",
+  "@settingsPluginSourceLabel": {
+    "placeholders": {
+      "source": { "type": "String" }
+    }
+  },
+  "settingsPluginUserPathLabel": "Loaded from {path}",
+  "@settingsPluginUserPathLabel": {
+    "placeholders": {
+      "path": { "type": "String" }
+    }
+  },
+  "settingsPluginActionsCount": "{count, plural, one {# action} other {# actions}}",
+  "@settingsPluginActionsCount": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "settingsPluginEmpty": "No plugins discovered.",
+  "settingsSecKeymapEditor": "Keyboard Shortcuts",
+  "settingsKeymapEditorDesc": "Browse and customize every action shortcut (including unbound actions). Edits save directly to ~/.skein/keymap.toml.",
+  "settingsKeymapFilterAll": "All ({count})",
+  "@settingsKeymapFilterAll": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "settingsKeymapFilterBound": "Bound ({count})",
+  "@settingsKeymapFilterBound": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "settingsKeymapFilterUnbound": "Unbound ({count})",
+  "@settingsKeymapFilterUnbound": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "settingsKeymapFilterCustom": "Custom ({count})",
+  "@settingsKeymapFilterCustom": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "settingsKeymapFilterConflict": "Conflicts ({count})",
+  "@settingsKeymapFilterConflict": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "settingsKeymapSourceBuiltinPlugin": "Built-in Plugin",
+  "settingsKeymapSourceUnbound": "Unbound",
+  "settingsKeymapUnboundDash": "Not set",
+  "settingsKeymapColActions": "Edit",
+  "settingsKeymapBtnSet": "Set",
+  "settingsKeymapBtnEdit": "Edit",
+  "settingsKeymapBtnAdd": "+ Add",
+  "settingsKeymapBtnRemove": "Unbind",
+  "settingsKeymapBtnReset": "Reset",
+  "settingsKeymapBtnResetAll": "Reset All",
+  "settingsKeymapBtnOpenTOML": "Open keymap.toml",
+  "settingsKeymapRecorderTitle": "Edit Shortcut · {action}",
+  "@settingsKeymapRecorderTitle": {
+    "placeholders": {
+      "action": { "type": "String" }
+    }
+  },
+  "settingsKeymapRecorderAddTitle": "Add Shortcut · {action}",
+  "@settingsKeymapRecorderAddTitle": {
+    "placeholders": {
+      "action": { "type": "String" }
+    }
+  },
+  "settingsKeymapRecorderHint": "Press desired key combination (supports multi-key chords), or type the sequence below.",
+  "settingsKeymapRecorderListening": "Listening for keys…",
+  "settingsKeymapRecorderStartBtn": "Record Keys",
+  "settingsKeymapRecorderStopBtn": "Stop Recording",
+  "settingsKeymapRecorderClearBtn": "Clear",
+  "settingsKeymapRecorderSeqLabel": "Key Sequence",
+  "settingsKeymapRecorderSeqPlaceholder": "e.g. <Cmd-S-m>, <Leader>sm, gd…",
+  "settingsKeymapRecorderModeLabel": "Mode",
+  "settingsKeymapRecorderContextLabel": "Scope",
+  "settingsKeymapRecorderBothModes": "NORMAL + INSERT",
+  "settingsKeymapRecorderSaveBtn": "Save to keymap.toml",
+  "settingsKeymapConflictWarning": "{count, plural, one {Conflicts with # existing binding: {names}} other {Conflicts with # existing bindings: {names}}}",
+  "@settingsKeymapConflictWarning": {
+    "placeholders": {
+      "count": { "type": "int" },
+      "names": { "type": "String" }
+    }
+  },
+  "settingsKeymapSavedToast": "Saved shortcut {seq} → {action} to keymap.toml.",
+  "@settingsKeymapSavedToast": {
+    "placeholders": {
+      "seq": { "type": "String" },
+      "action": { "type": "String" }
+    }
+  },
+  "settingsKeymapRemovedToast": "Removed shortcut {seq} for {action}.",
+  "@settingsKeymapRemovedToast": {
+    "placeholders": {
+      "seq": { "type": "String" },
+      "action": { "type": "String" }
+    }
+  },
+  "settingsKeymapResetToast": "Reset shortcuts for {action} to default.",
+  "@settingsKeymapResetToast": {
+    "placeholders": {
+      "action": { "type": "String" }
+    }
+  },
+  "settingsKeymapResetAllToast": "Reset all custom shortcuts in keymap.toml.",
+  "settingsKeymapBrokenTOMLHint": "keymap.toml has syntax errors; fix it before saving shortcut edits.",
+  "settingsKeymapErrEmptySeq": "Please record or enter a key sequence.",
+  "settingsKeymapAllActionsSummary": "{total, plural, one {# action} other {# actions}} · {bound} bound · {unbound} unbound",
+  "@settingsKeymapAllActionsSummary": {
+    "placeholders": {
+      "total": { "type": "int" },
+      "bound": { "type": "int" },
+      "unbound": { "type": "int" }
+    }
+  }
 }

@@ -271,6 +271,22 @@
       ]
     },
     {
+      "id": "ported_neovim_plugins",
+      "reason": "Physical architecture isolation: desktop-only ported Neovim plugins (plugins/flash, plugins/which-key) built on internal/vim and Lua runtime, permanently disabled on mobile",
+      "paths": [
+        "plugins",
+        "plugins/flash",
+        "plugins/which-key"
+      ]
+    },
+    {
+      "id": "desktop_keyboard_shortcuts_editor",
+      "reason": "Physical keyboard shortcut binding, live key recorder, and ported/Lua plugin manager are desktop-only exemptions",
+      "paths": [
+        "apps/desktop/internal/gui/keymap_editor.go"
+      ]
+    },
+    {
       "id": "external_local_editor",
       "reason": "Mobile sandbox has no local $EDITOR process spawning",
       "paths": [

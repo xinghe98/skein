@@ -721,6 +721,10 @@ func (app *App) localizedActionDesc(actionID, fallback string) string {
 		return m.ActionDescComposerNewline()
 	case vim.ActionFlashStart:
 		return m.ActionDescFlashStart()
+	case vim.ActionWhichKeyShow:
+		return m.ActionDescWhichKeyShow()
+	case vim.ActionShortcutsOpen:
+		return m.ActionDescShortcutsOpen()
 	case vim.ActionCycleTheme:
 		return m.ActionDescCycleTheme()
 	case vim.ActionToggleLocale:

@@ -59,7 +59,13 @@ type AppConfig struct {
 	Notifications  NotificationsConfig      `toml:"notifications" json:"notifications"`
 	Approval       ApprovalConfig           `toml:"approval" json:"approval"`
 	Peer           PeerConfig               `toml:"peer" json:"peer"`
+	Plugins        PluginsConfig            `toml:"plugins" json:"plugins"`
 	Harnesses      map[string]HarnessConfig `toml:"harnesses" json:"harnesses,omitempty"`
+}
+
+// PluginsConfig configures built-in and user plugin enablement.
+type PluginsConfig struct {
+	Disabled []string `toml:"disabled" json:"disabled,omitempty"`
 }
 
 // LayoutConfig configures panel dimensions, view defaults, and chrome visibility.
@@ -255,6 +261,29 @@ func normalizeStarredModels(models []string) []string {
 	return out
 }
 
+func normalizeDisabledPlugins(names []string) []string {
+	if len(names) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(names))
+	out := make([]string, 0, len(names))
+	for _, raw := range names {
+		norm := strings.ToLower(strings.TrimSpace(raw))
+		if norm == "" {
+			continue
+		}
+		if _, dup := seen[norm]; dup {
+			continue
+		}
+		seen[norm] = struct{}{}
+		out = append(out, norm)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 // DefaultConfigTOML returns a starter ~/.skein/config.toml template with concise
 // bilingual (zh-CN / en-US) comments that parses cleanly without diagnostics.
 func DefaultConfigTOML() string {
@@ -307,6 +336,10 @@ steer_on_conflict = false
 max_hop_depth = 4
 token_cap = 400
 wake_cooldown_sec = 5
+
+# 可选插件开关 / Optional built-in or user plugins to disable:
+# [plugins]
+# disabled = ["flash", "which-key"]
 
 # 可选 Harness 可执行文件路径覆盖 / Optional harness binary overrides:
 # [harnesses.agy]
@@ -488,6 +521,7 @@ func (m *Manager) Reload() (*Snapshot, []Diagnostic, error) {
 	cfg.DefaultModel = strings.TrimSpace(cfg.DefaultModel)
 	cfg.DefaultEffort = strings.ToLower(strings.TrimSpace(cfg.DefaultEffort))
 	cfg.StarredModels = normalizeStarredModels(cfg.StarredModels)
+	cfg.Plugins.Disabled = normalizeDisabledPlugins(cfg.Plugins.Disabled)
 
 	diags := validateUndecodedKeys(cfgPath, raw, md)
 	diags = append(diags, validateAppConfig(cfgPath, raw, cfg)...)
@@ -864,7 +898,7 @@ func isAllowedKnownContainerKey(md toml.MetaData, k toml.Key) bool {
 	}
 	if len(k) == 1 {
 		switch k[0] {
-		case "layout", "daemon", "notifications", "approval", "peer", "harnesses":
+		case "layout", "daemon", "notifications", "approval", "peer", "plugins", "harnesses":
 			return true
 		}
 	}

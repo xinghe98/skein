@@ -1,0 +1,10 @@
+id = "which-key"
+name = "Which-Key"
+name_zh = "Which-Key 键位提示"
+version = "1.0.0"
+source = "folke/which-key.nvim"
+description = "Floating next-key popup for incomplete Leader and chord prefixes with semantic group names."
+description_zh = "在按下不完整前导键或组合键前缀后自动弹出后续键位与语义分组提示。"
+default_enabled = true
+entry = "init.lua"
+provides_actions = ["whichkey.show"]

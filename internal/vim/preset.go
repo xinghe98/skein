@@ -120,9 +120,6 @@ func BuiltinPresetRules(p Preset) []BindingRule {
 		{Mode: ModeNormal, Context: CtxDiff, Sequence: "gn", ActionID: ActionDiffAddNote, Description: "Add diff note"},
 		{Mode: ModeNormal, Context: CtxDiff, Sequence: "gS", ActionID: ActionDiffSendAllNotes, Description: "Send all diff notes"},
 
-		// Flash jump
-		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "s", ActionID: ActionFlashStart, Description: "Flash jump"},
-
 		// Attention triage, diff ordering, and editable plan mode
 		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "]a", ActionID: ActionJumpNextNeedsYou, Description: "Jump to next thread needing attention"},
 		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Leader>sv", ActionID: ActionSidebarCycleView, Description: "Cycle sidebar attention/project view"},

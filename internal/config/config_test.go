@@ -740,6 +740,77 @@ foo = "bar"
 	}
 }
 
+func TestPluginsConfigParsingNormalizationAndDefaultTemplate(t *testing.T) {
+	home := t.TempDir()
+	cfgPath := filepath.Join(home, config.ConfigFileName)
+
+	// 1. DefaultConfigTOML includes commented [plugins] example and loads with 0 diagnostics.
+	tpl := config.DefaultConfigTOML()
+	if !containsAll(tpl, "# [plugins]", "# disabled =") {
+		t.Fatalf("DefaultConfigTOML missing commented [plugins] example:\n%s", tpl)
+	}
+	if err := os.WriteFile(cfgPath, []byte(tpl), 0o600); err != nil {
+		t.Fatalf("write DefaultConfigTOML: %v", err)
+	}
+	mgr, diags, err := config.NewManager(home)
+	if err != nil || len(diags) != 0 {
+		t.Fatalf("NewManager(DefaultConfigTOML): err=%v diags=%+v", err, diags)
+	}
+	if len(mgr.Current().Config.Plugins.Disabled) != 0 {
+		t.Fatalf("expected empty default Plugins.Disabled, got %#v", mgr.Current().Config.Plugins.Disabled)
+	}
+
+	// 2. Empty [plugins] section is allowed without DiagCodeUnknownKey.
+	if err := os.WriteFile(cfgPath, []byte("[plugins]\n"), 0o600); err != nil {
+		t.Fatalf("write empty [plugins]: %v", err)
+	}
+	if snap, diags, err := mgr.Reload(); err != nil || len(diags) != 0 || len(snap.Config.Plugins.Disabled) != 0 {
+		t.Fatalf("Reload empty [plugins] failed: err=%v diags=%+v disabled=%#v", err, diags, snap.Config.Plugins.Disabled)
+	}
+
+	// 3. [plugins] disabled normalizes: trim, lowercase, deduplicate, drop empty entries.
+	pluginsTOML := `[plugins]
+disabled = [" Flash ", "", "WHICH-KEY", "  ", "flash", "which-key", "Custom_Plugin "]
+`
+	if err := os.WriteFile(cfgPath, []byte(pluginsTOML), 0o600); err != nil {
+		t.Fatalf("write pluginsTOML: %v", err)
+	}
+	snap, diags, err := mgr.Reload()
+	if err != nil || len(diags) != 0 {
+		t.Fatalf("Reload pluginsTOML failed: err=%v diags=%+v", err, diags)
+	}
+	want := []string{"flash", "which-key", "custom_plugin"}
+	if len(snap.Config.Plugins.Disabled) != len(want) {
+		t.Fatalf("Plugins.Disabled = %#v, want %#v", snap.Config.Plugins.Disabled, want)
+	}
+	for i := range want {
+		if snap.Config.Plugins.Disabled[i] != want[i] {
+			t.Fatalf("Plugins.Disabled[%d] = %q, want %q (all=%#v)", i, snap.Config.Plugins.Disabled[i], want[i], snap.Config.Plugins.Disabled)
+		}
+	}
+
+	// 4. All-empty disabled entries normalize to nil.
+	if err := os.WriteFile(cfgPath, []byte("[plugins]\ndisabled = [\"\", \"   \"]\n"), 0o600); err != nil {
+		t.Fatalf("write blank disabled: %v", err)
+	}
+	if snapBlank, diags, err := mgr.Reload(); err != nil || len(diags) != 0 || snapBlank.Config.Plugins.Disabled != nil {
+		t.Fatalf("Reload blank disabled failed: err=%v diags=%+v disabled=%#v", err, diags, snapBlank.Config.Plugins.Disabled)
+	}
+
+	// 5. Unknown key inside [plugins] triggers DiagCodeUnknownKey and preserves previous snapshot.
+	prevSnap := mgr.Current()
+	if err := os.WriteFile(cfgPath, []byte("[plugins]\nunknown_opt = true\n"), 0o600); err != nil {
+		t.Fatalf("write unknown [plugins] key: %v", err)
+	}
+	gotSnap, diags, err := mgr.Reload()
+	if err == nil || len(diags) != 1 || diags[0].Code != config.DiagCodeUnknownKey || diags[0].Line != 2 {
+		t.Fatalf("expected DiagCodeUnknownKey at line 2 for [plugins].unknown_opt, got err=%v diags=%+v", err, diags)
+	}
+	if gotSnap != prevSnap || mgr.Current() != prevSnap {
+		t.Fatal("expected atomic rollback on unknown [plugins] key")
+	}
+}
+
 func containsAll(haystack string, needles ...string) bool {
 	for _, n := range needles {
 		found := false

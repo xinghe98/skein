@@ -388,7 +388,7 @@ func TestDualColumnFuzzyPickerFlashAndWhichKey(t *testing.T) {
 		t.Fatalf("expected ModeOverlay in Flash mode, got %s", app.Vim().Mode())
 	}
 	tt.Type("Ed25519")
-	targets := app.Vim().FlashTargets()
+	targets := app.FlashRuntime().Targets()
 	if len(targets) < 2 {
 		t.Fatalf("expected >= 2 Flash targets for Ed25519, got %d", len(targets))
 	}
@@ -418,14 +418,14 @@ func TestDualColumnFuzzyPickerFlashAndWhichKey(t *testing.T) {
 	tt.Type("s")
 	tt.Type("keepalive")
 	msgTargetLabel := ""
-	for _, tgt := range app.Vim().FlashTargets() {
+	for _, tgt := range app.FlashRuntime().Targets() {
 		if strings.HasPrefix(tgt.SourceID, "msg:") && tgt.Label != "" {
 			msgTargetLabel = tgt.Label
 			break
 		}
 	}
 	if msgTargetLabel == "" {
-		t.Fatalf("expected a msg: Flash target for keepalive; targets=%+v", app.Vim().FlashTargets())
+		t.Fatalf("expected a msg: Flash target for keepalive; targets=%+v", app.FlashRuntime().Targets())
 	}
 	tt.Type(msgTargetLabel)
 	if app.Vim().Mode() != vim.ModeNormal || app.Vim().Context() != vim.CtxTimeline {

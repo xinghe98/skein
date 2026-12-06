@@ -73,6 +73,10 @@ func (app *App) closeSettings() {
 	if !app.settingsOpen {
 		return
 	}
+	app.keymapEditOpen = false
+	app.keymapEditRecording = false
+	app.keymapEditErr = ""
+	app.keymapEditOrigSlot = nil
 	app.settingsOpen = false
 	app.settingsQuery = ""
 	app.stopPairingTicker()
@@ -265,7 +269,7 @@ func (app *App) renderSettingsShell(c *ui.Context, spec ThemeSpec) {
 		navWidth = 196
 	}
 	tb := computeTitleBarClearance(c.TitleBar())
-	if !app.isStrictModalOpen() && !app.pickerOpen && !app.commandOpen && !app.isFlashActive() {
+	if !app.isStrictModalOpen() && !app.pickerOpen && !app.commandOpen && !app.isFlashActive() && !app.keymapEditOpen {
 		c.OnWindowShortcut(0, ui.KeyEscape, func() {
 			app.closeSettings()
 		})
@@ -667,6 +671,20 @@ func (app *App) settingsSearchCatalog() []settingsSearchEntry {
 			Page:     m.SettingsPageShortcuts(),
 			Keywords: m.SettingsPageShortcuts() + " " + m.SettingsRowHotReload() + " " + m.SettingsRowConfigFiles() + " config.toml keymap.toml hooks.toml init.lua lua reload diagnostics 配置 重载 诊断 插件",
 			Render:   app.renderSettingRowHotReload,
+		},
+		{
+			ID:       "plugins",
+			Page:     m.SettingsPageShortcuts(),
+			Keywords: m.SettingsPageShortcuts() + " " + m.SettingsSecPlugins() + " " + m.SettingsSecPluginsDesc() + " plugin plugins flash which-key lua 移植 插件",
+			Render: func(c *ui.Context, spec ThemeSpec) {
+				renderSettingsRow(c, "search-plugins", m.SettingsSecPlugins(), m.SettingsSecPluginsDesc(), func() {
+					if ui.Button(c.Key("btn-search-goto-plugins"), m.SettingsPageShortcuts()+" →").
+						Padding(5, 12).
+						Clicked() {
+						app.selectSettingsPage(settingsPageShortcuts)
+					}
+				})
+			},
 		},
 		{
 			ID:       "keymap-inspector",
@@ -1370,13 +1388,19 @@ func (app *App) renderSettingsShortcutsPage(c *ui.Context, spec ThemeSpec) {
 		})
 	})
 
-	if app.vimEnabled {
-		renderSettingsSection(c, "keymap-inspector", m.SettingsSecKeymapInspector(), "", func() {
-			renderSettingsGroup(c, "keymap-inspector", func() {
-				app.renderSettingBlockKeymapInspector(c, spec)
-			})
+	// VS Code-style Keyboard Shortcuts editor: always available in both Vim & Standard modes,
+	// listing every registered action (bound & unbound) with live recording and keymap.toml persistence.
+	renderSettingsSection(c, "keymap-inspector", m.SettingsSecKeymapInspector(), "", func() {
+		renderSettingsGroup(c, "keymap-inspector", func() {
+			app.renderSettingBlockKeymapInspector(c, spec)
 		})
-	}
+	})
+
+	renderSettingsSection(c, "plugins", m.SettingsSecPlugins(), m.SettingsSecPluginsDesc(), func() {
+		renderSettingsGroup(c, "plugins", func() {
+			app.renderSettingBlockPlugins(c, spec)
+		})
+	})
 }
 
 func (app *App) renderSettingRowVimMode(c *ui.Context, _ ThemeSpec) {
@@ -1507,240 +1531,6 @@ func formatBindingTarget(eb vim.EffectiveBinding) string {
 		return "→ " + eb.RHS
 	}
 	return "—"
-}
-
-func (app *App) keymapSourceBadge(spec ThemeSpec, src vim.BindingSource) (string, ui.Color) {
-	m := app.msgs()
-	switch src {
-	case vim.SourcePreset:
-		return m.SettingsKeymapSourcePreset(), spec.UI.TextMuted
-	case vim.SourceTOML:
-		return m.SettingsKeymapSourceTOML(), spec.BadgeSuccess
-	case vim.SourcePlugin:
-		return m.SettingsKeymapSourcePlugin(), spec.StatusVisual
-	case vim.SourceApp:
-		return m.SettingsKeymapSourceApp(), spec.UI.Accent
-	default:
-		return m.SettingsKeymapSourceApp(), spec.UI.Accent
-	}
-}
-
-func (app *App) renderSettingBlockKeymapInspector(c *ui.Context, spec ThemeSpec) {
-	t := c.Theme()
-	m := app.msgs()
-
-	allBindings := app.vim.EffectiveBindings()
-	tokens := strings.Fields(strings.ToLower(strings.TrimSpace(app.keymapFilter)))
-
-	type inspectorRow struct {
-		eb      vim.EffectiveBinding
-		scope   string
-		target  string
-		desc    string
-		srcText string
-		srcCol  ui.Color
-	}
-
-	filtered := make([]inspectorRow, 0, len(allBindings))
-	for _, eb := range allBindings {
-		ctxLocalized := app.localizedContextName(eb.Context)
-		scope := fmt.Sprintf("%s · %s", eb.Mode, ctxLocalized)
-		target := formatBindingTarget(eb)
-		desc := eb.Description
-		if eb.ActionID != "" {
-			desc = app.localizedActionDesc(eb.ActionID, eb.Description)
-		}
-		srcText, srcCol := app.keymapSourceBadge(spec, eb.Source)
-
-		if len(tokens) > 0 {
-			haystack := strings.ToLower(strings.Join([]string{
-				string(eb.Mode),
-				string(eb.Context),
-				ctxLocalized,
-				eb.Sequence,
-				eb.ActionID,
-				target,
-				eb.RHS,
-				eb.Description,
-				desc,
-				string(eb.Source),
-				srcText,
-			}, " "))
-			matched := true
-			for _, tok := range tokens {
-				if !strings.Contains(haystack, tok) {
-					matched = false
-					break
-				}
-			}
-			if !matched {
-				continue
-			}
-		}
-
-		filtered = append(filtered, inspectorRow{
-			eb:      eb,
-			scope:   scope,
-			target:  target,
-			desc:    desc,
-			srcText: srcText,
-			srcCol:  srcCol,
-		})
-	}
-
-	ui.Column(c.Key("settings-keymap-inspector-block")).FillWidth().Children(func() {
-		// Top Filter Input Row
-		ui.Row(c.Key("settings-keymap-filter-row")).
-			FillWidth().
-			Padding(10, 14).
-			Gap(8).
-			AlignItems(ui.Center).
-			Children(func() {
-				ui.TextInput(c.Key("settings-keymap-filter"), &app.keymapFilter).
-					Bind(&app.keymapFilterHandle).
-					Placeholder(m.SettingsKeymapFilterPlaceholder()).
-					Label(m.SettingsKeymapFilterPlaceholder()).
-					Grow(1).
-					OnTextKey(func(k ui.TextKey) bool {
-						if k.Key == ui.KeyEscape && k.Mods == 0 {
-							if strings.TrimSpace(app.keymapFilter) != "" {
-								app.keymapFilter = ""
-								k.SetText("")
-							} else {
-								app.modalRootHandle.Focus(c)
-							}
-							return true
-						}
-						return false
-					})
-				if strings.TrimSpace(app.keymapFilter) != "" {
-					if ui.Button(c.Key("btn-keymap-filter-clear"), "✕").
-						Label(m.SettingsSearchClear()).
-						KeepFocus().
-						Padding(3, 6).
-						Clicked() {
-						app.keymapFilter = ""
-					}
-				}
-			})
-
-		renderSettingsRule(c)
-
-		// Four-Column Header
-		ui.Row(c.Key("settings-keymap-header")).
-			FillWidth().
-			Padding(8, 14).
-			Gap(10).
-			AlignItems(ui.Center).
-			Background(spec.SidebarBg).
-			Children(func() {
-				ui.Text(c, m.SettingsKeymapColContext()).
-					FontSize(11).
-					Bold().
-					Width(152).
-					SingleLine().
-					TextColor(t.TextMuted)
-				ui.Text(c, m.SettingsKeymapColKeys()).
-					FontSize(11).
-					Bold().
-					Width(124).
-					SingleLine().
-					TextColor(t.TextMuted)
-				ui.Text(c, m.SettingsKeymapColAction()).
-					FontSize(11).
-					Bold().
-					Grow(1).
-					MinWidth(0).
-					SingleLine().
-					TextColor(t.TextMuted)
-				ui.Text(c, m.SettingsKeymapColSource()).
-					FontSize(11).
-					Bold().
-					Width(92).
-					SingleLine().
-					TextColor(t.TextMuted)
-			})
-
-		if len(filtered) == 0 {
-			renderSettingsRule(c)
-			ui.Column(c.Key("settings-keymap-empty")).
-				FillWidth().
-				Center().
-				Padding(20, 14).
-				Children(func() {
-					ui.Text(c, m.SettingsSearchEmpty(app.keymapFilter)).
-						FontSize(12).
-						TextColor(t.TextMuted)
-				})
-			return
-		}
-
-		for i, r := range filtered {
-			renderSettingsRule(c)
-			rowKey := fmt.Sprintf("keymap-row-%d-%s-%s-%s", i, r.eb.Mode, r.eb.Context, r.eb.Sequence)
-			ui.Row(c.Key(rowKey)).
-				FillWidth().
-				Padding(7, 14).
-				Gap(10).
-				AlignItems(ui.Center).
-				Children(func() {
-					// Column 1: Scope (Mode · Context)
-					ui.Box(c).Width(152).MinWidth(0).Children(func() {
-						ui.Text(c, r.scope).
-							FontSize(11).
-							SingleLine().
-							TruncateMiddle().
-							TextColor(t.TextMuted)
-					})
-
-					// Column 2: Keys
-					ui.Row(c).Width(124).MinWidth(0).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, r.eb.Sequence).
-							FontSize(11).
-							Bold().
-							SingleLine().
-							TruncateMiddle().
-							Tooltip(r.eb.Sequence).
-							TextColor(t.Accent).
-							Background(t.Accent.Alpha(0.14)).
-							Padding(2, 6).
-							Radius(4)
-					})
-
-					// Column 3: Action / Target + Description
-					ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-						ui.Text(c, r.target).
-							FontSize(12).
-							Bold().
-							SingleLine().
-							TruncateMiddle().
-							Tooltip(r.target).
-							TextColor(t.Text)
-						if r.desc != "" && r.desc != r.target {
-							ui.Text(c, r.desc).
-								FontSize(11).
-								SingleLine().
-								TruncateMiddle().
-								TextColor(t.TextMuted)
-						}
-					})
-
-					// Column 4: Source Badge
-					ui.Row(c).Width(92).MinWidth(0).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, r.srcText).
-							FontSize(10).
-							Bold().
-							SingleLine().
-							TruncateMiddle().
-							TextColor(r.srcCol).
-							Background(spec.SidebarBg).
-							Border(1, t.Border).
-							Padding(2, 7).
-							Radius(999)
-					})
-				})
-		}
-	})
 }
 
 func (app *App) renderSettingBlockDiagnostics(c *ui.Context, spec ThemeSpec) {

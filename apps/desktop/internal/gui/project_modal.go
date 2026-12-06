@@ -84,9 +84,9 @@ func (app *App) openProjectModal(auto bool) {
 	app.forceWhichKey = false
 	if app.vim != nil {
 		app.vim.ClearPending()
-		if app.flashActive {
-			_, _ = app.vim.HandleFlashKey("<Esc>")
-		}
+	}
+	if app.flashRuntime != nil && app.flashActive {
+		_, _ = app.flashRuntime.HandleKey("<Esc>")
 	}
 	app.flashActive = false
 	app.pickerOpen = false

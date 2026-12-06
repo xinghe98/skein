@@ -5,7 +5,8 @@
 // It manages the core ActionRegistry, Mode×Context dispatch, timeoutlen chord
 // disambiguation, IME state policy, modal Buffer editing/selection, built-in
 // qwerty-hjkl / colemak-neui presets, TOML hot-reload, remaps/counts,
-// pipelines, lifecycle hooks, which-key hints, and Flash jump.
+// pipelines, and lifecycle hooks. Interactive features such as Flash jump and
+// which-key hints are hosted as ported plugins in top-level plugins/.
 package vim
 
 import "strings"
@@ -194,6 +195,8 @@ const (
 	ActionNewThread           = "thread.new"
 	ActionToggleIME           = "composer.toggle_ime"
 	ActionFlashStart          = "nav.flash"
+	ActionWhichKeyShow        = "whichkey.show"
+	ActionShortcutsOpen       = "app.shortcuts_open"
 	ActionTimelineToggleFold  = "timeline.toggle_fold"
 	ActionTimelineToggleTools = "timeline.toggle_tools"
 	ActionToggleCommitPopover = "worktree.toggle_commit_popover"

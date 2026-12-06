@@ -1,0 +1,10 @@
+id = "flash"
+name = "Flash Jump"
+name_zh = "Flash 快速跳转"
+version = "1.0.0"
+source = "folke/flash.nvim"
+description = "Label-based jump across visible threads, messages, and files (smartcase + conflict-free home-row labels)."
+description_zh = "在可见会话、消息与文件间通过无冲突主行标签快速跳转（智能大小写）。"
+default_enabled = true
+entry = "init.lua"
+provides_actions = ["nav.flash"]

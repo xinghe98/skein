@@ -635,7 +635,7 @@ func (app *App) renderOrderedDiffFileRow(c *ui.Context, spec ThemeSpec, item Ord
 			statusCol = spec.Tokens.MutedFileText
 		}
 		ui.Text(c, f.Status).FontSize(12).Bold().TextColor(statusCol)
-		if app.isFlashActive() && app.vim.FlashQuery() != "" {
+		if app.isFlashActive() && app.flashRuntime != nil && app.flashRuntime.Query() != "" {
 			ui.Box(c).Grow(1).MinWidth(0).Children(func() {
 				app.renderFlashTextLine(c, spec, fmt.Sprintf("file:%d", i), f.Path, 12, nameCol, false)
 			})
