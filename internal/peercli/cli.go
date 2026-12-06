@@ -1,0 +1,885 @@
+package peercli
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/xinghe98/skein/pkg/protocol"
+)
+
+// RunOptions configures IO streams, environment lookup, and optional dialer injection.
+type RunOptions struct {
+	Stdout    io.Writer
+	Stderr    io.Writer
+	LookupEnv func(string) (string, bool)
+	Dial      func(ctx context.Context, creds Credentials) (*Client, error)
+}
+
+type stringSliceFlag []string
+
+func (s *stringSliceFlag) String() string {
+	return strings.Join(*s, ",")
+}
+
+func (s *stringSliceFlag) Set(v string) error {
+	trimmed := strings.TrimSpace(v)
+	if trimmed != "" {
+		*s = append(*s, trimmed)
+	}
+	return nil
+}
+
+type usageError struct {
+	msg string
+}
+
+func (e *usageError) Error() string { return e.msg }
+
+// Run executes a `skeind peer <subcommand>` invocation and returns the process exit code.
+func Run(ctx context.Context, args []string, opts RunOptions) int {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	stdout := opts.Stdout
+	if stdout == nil {
+		stdout = os.Stdout
+	}
+	stderr := opts.Stderr
+	if stderr == nil {
+		stderr = os.Stderr
+	}
+	lookupEnv := opts.LookupEnv
+	if lookupEnv == nil {
+		lookupEnv = os.LookupEnv
+	}
+	dialFn := opts.Dial
+	if dialFn == nil {
+		dialFn = Dial
+	}
+
+	if len(args) == 0 {
+		writeRootUsage(stdout)
+		return 0
+	}
+
+	subcmd := strings.TrimSpace(args[0])
+	subArgs := args[1:]
+	switch subcmd {
+	case "help", "-h", "--help", "-help":
+		writeRootUsage(stdout)
+		return 0
+	}
+
+	jsonOut := hasJSONFlag(subArgs)
+
+	var (
+		result any
+		format func(io.Writer)
+		err    error
+	)
+
+	switch subcmd {
+	case "list":
+		result, jsonOut, format, err = runList(ctx, subArgs, lookupEnv, dialFn)
+	case "read":
+		result, jsonOut, format, err = runRead(ctx, subArgs, lookupEnv, dialFn)
+	case "diff":
+		result, jsonOut, format, err = runDiff(ctx, subArgs, lookupEnv, dialFn)
+	case "send":
+		result, jsonOut, format, err = runSend(ctx, subArgs, lookupEnv, dialFn)
+	case "messages":
+		result, jsonOut, format, err = runMessages(ctx, subArgs, lookupEnv, dialFn)
+	case "ask":
+		result, jsonOut, format, err = runAsk(ctx, subArgs, lookupEnv, dialFn)
+	case "wait":
+		result, jsonOut, format, err = runWait(ctx, subArgs, lookupEnv, dialFn)
+	case "claim":
+		result, jsonOut, format, err = runClaim(ctx, subArgs, lookupEnv, dialFn)
+	default:
+		err = &usageError{msg: fmt.Sprintf("unknown peer subcommand %q (expected list|read|diff|send|messages|ask|wait|claim)", subcmd)}
+	}
+
+	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			writeSubcommandUsage(stdout, subcmd)
+			return 0
+		}
+		writeError(stderr, err, jsonOut)
+		var uErr *usageError
+		if errors.As(err, &uErr) {
+			return 2
+		}
+		return 1
+	}
+
+	if jsonOut {
+		if err := writeJSON(stdout, result); err != nil {
+			writeError(stderr, err, true)
+			return 1
+		}
+		return 0
+	}
+	if format != nil {
+		format(stdout)
+	}
+	return 0
+}
+
+func connectClient(
+	ctx context.Context,
+	lookupEnv func(string) (string, bool),
+	dialFn func(context.Context, Credentials) (*Client, error),
+) (*Client, error) {
+	creds, err := DiscoverCredentials(lookupEnv)
+	if err != nil {
+		return nil, err
+	}
+	return dialFn(ctx, creds)
+}
+
+func runList(
+	ctx context.Context,
+	args []string,
+	lookupEnv func(string) (string, bool),
+	dialFn func(context.Context, Credentials) (*Client, error),
+) (any, bool, func(io.Writer), error) {
+	var (
+		jsonOut     bool
+		includeSelf bool
+		projectID   string
+	)
+	fs := newFlagSet("list")
+	fs.BoolVar(&jsonOut, "json", false, "output structured JSON")
+	fs.BoolVar(&includeSelf, "include-self", false, "include caller session in peer list")
+	fs.StringVar(&projectID, "project", "", "override target project ID")
+
+	pos, err := parseInterspersedFlags(fs, args)
+	if err != nil {
+		return nil, jsonOut, nil, wrapFlagErr(err)
+	}
+	if len(pos) > 0 {
+		return nil, jsonOut, nil, &usageError{msg: "list does not accept positional arguments"}
+	}
+
+	client, err := connectClient(ctx, lookupEnv, dialFn)
+	if err != nil {
+		return nil, jsonOut, nil, err
+	}
+	defer func() { _ = client.Close() }()
+
+	res, err := client.List(ctx, protocol.PeerListParams{
+		ProjectID:   strings.TrimSpace(projectID),
+		IncludeSelf: includeSelf,
+	})
+	if err != nil {
+		return nil, jsonOut, nil, err
+	}
+	return res, jsonOut, func(w io.Writer) { formatPeerList(w, res) }, nil
+}
+
+func runRead(
+	ctx context.Context,
+	args []string,
+	lookupEnv func(string) (string, bool),
+	dialFn func(context.Context, Credentials) (*Client, error),
+) (any, bool, func(io.Writer), error) {
+	var (
+		jsonOut  bool
+		full     bool
+		delta    bool
+		afterSeq uint64
+		tokenCap int
+	)
+	fs := newFlagSet("read")
+	fs.BoolVar(&jsonOut, "json", false, "output structured JSON")
+	fs.BoolVar(&full, "full", false, "request full digest")
+	fs.BoolVar(&delta, "delta", false, "request delta digest")
+	fs.Uint64Var(&afterSeq, "after-seq", 0, "fetch digest events after sequence number")
+	fs.IntVar(&tokenCap, "token-cap", 0, "maximum token budget for digest")
+
+	pos, err := parseInterspersedFlags(fs, args)
+	if err != nil {
+		return nil, jsonOut, nil, wrapFlagErr(err)
+	}
+	if len(pos) != 1 || strings.TrimSpace(pos[0]) == "" {
+		return nil, jsonOut, nil, &usageError{msg: "usage: skeind peer read <session-id> [--full|--delta] [--after-seq N] [--token-cap N] [--json]"}
+	}
+	if full && delta {
+		return nil, jsonOut, nil, &usageError{msg: "--full and --delta cannot be combined"}
+	}
+	if tokenCap < 0 {
+		return nil, jsonOut, nil, &usageError{msg: "--token-cap must be >= 0"}
+	}
+
+	mode := ""
+	if full {
+		mode = "full"
+	} else if delta {
+		mode = "delta"
+	}
+
+	client, err := connectClient(ctx, lookupEnv, dialFn)
+	if err != nil {
+		return nil, jsonOut, nil, err
+	}
+	defer func() { _ = client.Close() }()
+
+	res, err := client.Digest(ctx, protocol.PeerDigestParams{
+		TargetSessionID: strings.TrimSpace(pos[0]),
+		Mode:            mode,
+		AfterSeq:        afterSeq,
+		TokenCap:        tokenCap,
+	})
+	if err != nil {
+		return nil, jsonOut, nil, err
+	}
+	return res, jsonOut, func(w io.Writer) { formatPeerDigest(w, res) }, nil
+}
+
+func runDiff(
+	ctx context.Context,
+	args []string,
+	lookupEnv func(string) (string, bool),
+	dialFn func(context.Context, Credentials) (*Client, error),
+) (any, bool, func(io.Writer), error) {
+	var (
+		jsonOut  bool
+		maxBytes int
+	)
+	fs := newFlagSet("diff")
+	fs.BoolVar(&jsonOut, "json", false, "output structured JSON")
+	fs.IntVar(&maxBytes, "max-bytes", 0, "maximum patch byte size")
+
+	pos, err := parseInterspersedFlags(fs, args)
+	if err != nil {
+		return nil, jsonOut, nil, wrapFlagErr(err)
+	}
+	if len(pos) != 1 || strings.TrimSpace(pos[0]) == "" {
+		return nil, jsonOut, nil, &usageError{msg: "usage: skeind peer diff <session-id> [--max-bytes N] [--json]"}
+	}
+	if maxBytes < 0 {
+		return nil, jsonOut, nil, &usageError{msg: "--max-bytes must be >= 0"}
+	}
+
+	client, err := connectClient(ctx, lookupEnv, dialFn)
+	if err != nil {
+		return nil, jsonOut, nil, err
+	}
+	defer func() { _ = client.Close() }()
+
+	res, err := client.Diff(ctx, protocol.PeerDiffParams{
+		TargetSessionID: strings.TrimSpace(pos[0]),
+		MaxBytes:        maxBytes,
+	})
+	if err != nil {
+		return nil, jsonOut, nil, err
+	}
+	return res, jsonOut, func(w io.Writer) { formatPeerDiff(w, res) }, nil
+}
+
+func runSend(
+	ctx context.Context,
+	args []string,
+	lookupEnv func(string) (string, bool),
+	dialFn func(context.Context, Credentials) (*Client, error),
+) (any, bool, func(io.Writer), error) {
+	var (
+		jsonOut   bool
+		wake      bool
+		steer     bool
+		kindStr   string
+		replyTo   string
+		artifacts stringSliceFlag
+	)
+	fs := newFlagSet("send")
+	fs.BoolVar(&jsonOut, "json", false, "output structured JSON")
+	fs.BoolVar(&wake, "wake", false, "wake target peer session")
+	fs.BoolVar(&steer, "steer", false, "steer active target turn if supported")
+	fs.StringVar(&kindStr, "kind", string(protocol.PeerMsgInfo), "message kind: info|question|answer|alert|handoff|claim")
+	fs.StringVar(&replyTo, "reply-to", "", "message ID being replied to")
+	fs.Var(&artifacts, "artifact", "attach artifact path (repeatable)")
+
+	pos, err := parseInterspersedFlags(fs, args)
+	if err != nil {
+		return nil, jsonOut, nil, wrapFlagErr(err)
+	}
+	if len(pos) != 2 || strings.TrimSpace(pos[0]) == "" || strings.TrimSpace(pos[1]) == "" {
+		return nil, jsonOut, nil, &usageError{msg: "usage: skeind peer send <session-id> \"<msg>\" [--wake] [--steer] [--kind info|question|answer|alert|handoff|claim] [--reply-to <id>] [--artifact <path>]... [--json]"}
+	}
+
+	kind := protocol.PeerMessageKind(strings.TrimSpace(kindStr))
+	if kind == "" {
+		kind = protocol.PeerMsgInfo
+	}
+	if !kind.Valid() {
+		return nil, jsonOut, nil, &usageError{msg: fmt.Sprintf("invalid --kind %q (expected info|question|answer|alert|handoff|claim)", kindStr)}
+	}
+
+	client, err := connectClient(ctx, lookupEnv, dialFn)
+	if err != nil {
+		return nil, jsonOut, nil, err
+	}
+	defer func() { _ = client.Close() }()
+
+	res, err := client.Send(ctx, protocol.PeerSendParams{
+		ToSessionID: strings.TrimSpace(pos[0]),
+		Kind:        kind,
+		Body:        pos[1],
+		ReplyToID:   strings.TrimSpace(replyTo),
+		Artifacts:   []string(artifacts),
+		Wake:        wake,
+		Steer:       steer,
+	})
+	if err != nil {
+		return nil, jsonOut, nil, err
+	}
+	return res, jsonOut, func(w io.Writer) { formatPeerSend(w, res) }, nil
+}
+
+func runMessages(
+	ctx context.Context,
+	args []string,
+	lookupEnv func(string) (string, bool),
+	dialFn func(context.Context, Credentials) (*Client, error),
+) (any, bool, func(io.Writer), error) {
+	var (
+		jsonOut  bool
+		unread   bool
+		markRead bool
+		limit    int
+	)
+	fs := newFlagSet("messages")
+	fs.BoolVar(&jsonOut, "json", false, "output structured JSON")
+	fs.BoolVar(&unread, "unread", false, "return only unread messages")
+	fs.BoolVar(&markRead, "mark-read", false, "mark returned messages as read")
+	fs.IntVar(&limit, "limit", 0, "maximum number of messages to return")
+
+	pos, err := parseInterspersedFlags(fs, args)
+	if err != nil {
+		return nil, jsonOut, nil, wrapFlagErr(err)
+	}
+	if len(pos) > 0 {
+		return nil, jsonOut, nil, &usageError{msg: "messages does not accept positional arguments"}
+	}
+	if limit < 0 {
+		return nil, jsonOut, nil, &usageError{msg: "--limit must be >= 0"}
+	}
+
+	client, err := connectClient(ctx, lookupEnv, dialFn)
+	if err != nil {
+		return nil, jsonOut, nil, err
+	}
+	defer func() { _ = client.Close() }()
+
+	res, err := client.Messages(ctx, protocol.PeerMessagesParams{
+		UnreadOnly: unread,
+		MarkRead:   markRead,
+		Limit:      limit,
+	})
+	if err != nil {
+		return nil, jsonOut, nil, err
+	}
+	return res, jsonOut, func(w io.Writer) { formatPeerMessages(w, res) }, nil
+}
+
+func runAsk(
+	ctx context.Context,
+	args []string,
+	lookupEnv func(string) (string, bool),
+	dialFn func(context.Context, Credentials) (*Client, error),
+) (any, bool, func(io.Writer), error) {
+	var (
+		jsonOut    bool
+		timeoutStr string
+		artifacts  stringSliceFlag
+	)
+	fs := newFlagSet("ask")
+	fs.BoolVar(&jsonOut, "json", false, "output structured JSON")
+	fs.StringVar(&timeoutStr, "timeout", "60s", "wait timeout duration (e.g. 60s, 2m)")
+	fs.Var(&artifacts, "artifact", "attach artifact path (repeatable)")
+
+	pos, err := parseInterspersedFlags(fs, args)
+	if err != nil {
+		return nil, jsonOut, nil, wrapFlagErr(err)
+	}
+	if len(pos) != 2 || strings.TrimSpace(pos[0]) == "" || strings.TrimSpace(pos[1]) == "" {
+		return nil, jsonOut, nil, &usageError{msg: "usage: skeind peer ask <session-id> \"<msg>\" [--timeout 60s] [--json]"}
+	}
+	timeout, err := parsePositiveDuration("--timeout", timeoutStr)
+	if err != nil {
+		return nil, jsonOut, nil, err
+	}
+
+	client, err := connectClient(ctx, lookupEnv, dialFn)
+	if err != nil {
+		return nil, jsonOut, nil, err
+	}
+	defer func() { _ = client.Close() }()
+
+	res, err := client.Ask(ctx, AskParams{
+		TargetSessionID: strings.TrimSpace(pos[0]),
+		Body:            pos[1],
+		Artifacts:       []string(artifacts),
+		Timeout:         timeout,
+	})
+	if err != nil {
+		return nil, jsonOut, nil, err
+	}
+	return res, jsonOut, func(w io.Writer) { formatPeerAsk(w, res) }, nil
+}
+
+func runWait(
+	ctx context.Context,
+	args []string,
+	lookupEnv func(string) (string, bool),
+	dialFn func(context.Context, Credentials) (*Client, error),
+) (any, bool, func(io.Writer), error) {
+	var (
+		jsonOut    bool
+		until      string
+		replyTo    string
+		timeoutStr string
+	)
+	fs := newFlagSet("wait")
+	fs.BoolVar(&jsonOut, "json", false, "output structured JSON")
+	fs.StringVar(&until, "until", "", "condition: idle|reply|waiting_approval|turn_completed|any")
+	fs.StringVar(&replyTo, "reply-to", "", "wait for reply to this message ID")
+	fs.StringVar(&timeoutStr, "timeout", "60s", "wait timeout duration (e.g. 60s, 2m)")
+
+	pos, err := parseInterspersedFlags(fs, args)
+	if err != nil {
+		return nil, jsonOut, nil, wrapFlagErr(err)
+	}
+	if len(pos) > 1 {
+		return nil, jsonOut, nil, &usageError{msg: "usage: skeind peer wait <session-id> [--until idle|reply|waiting_approval] [--reply-to <id>] [--timeout 60s] [--json]"}
+	}
+
+	targetSessionID := ""
+	if len(pos) == 1 {
+		targetSessionID = strings.TrimSpace(pos[0])
+	}
+	replyTo = strings.TrimSpace(replyTo)
+	if targetSessionID == "" && replyTo == "" {
+		return nil, jsonOut, nil, &usageError{msg: "usage: skeind peer wait <session-id> [--until idle|reply|waiting_approval] [--reply-to <id>] [--timeout 60s] [--json]"}
+	}
+
+	until = strings.TrimSpace(until)
+	if until == "" {
+		if replyTo != "" {
+			until = "reply"
+		} else {
+			until = "idle"
+		}
+	}
+	switch until {
+	case "idle", "reply", "waiting_approval", "turn_completed", "any":
+	default:
+		return nil, jsonOut, nil, &usageError{msg: fmt.Sprintf("invalid --until %q (expected idle|reply|waiting_approval|turn_completed|any)", until)}
+	}
+
+	timeout, err := parsePositiveDuration("--timeout", timeoutStr)
+	if err != nil {
+		return nil, jsonOut, nil, err
+	}
+
+	client, err := connectClient(ctx, lookupEnv, dialFn)
+	if err != nil {
+		return nil, jsonOut, nil, err
+	}
+	defer func() { _ = client.Close() }()
+
+	res, err := client.Wait(ctx, protocol.PeerWaitParams{
+		TargetSessionID: targetSessionID,
+		ReplyToID:       replyTo,
+		Until:           until,
+		TimeoutMS:       int(timeout.Milliseconds()),
+	})
+	if err != nil {
+		return nil, jsonOut, nil, err
+	}
+	return res, jsonOut, func(w io.Writer) { formatPeerWait(w, res) }, nil
+}
+
+func runClaim(
+	ctx context.Context,
+	args []string,
+	lookupEnv func(string) (string, bool),
+	dialFn func(context.Context, Credentials) (*Client, error),
+) (any, bool, func(io.Writer), error) {
+	var (
+		jsonOut bool
+		note    string
+		release bool
+	)
+	fs := newFlagSet("claim")
+	fs.BoolVar(&jsonOut, "json", false, "output structured JSON")
+	fs.StringVar(&note, "note", "", "advisory note explaining the file claim")
+	fs.BoolVar(&release, "release", false, "release matching claims (or all session claims if no paths given)")
+
+	pos, err := parseInterspersedFlags(fs, args)
+	if err != nil {
+		return nil, jsonOut, nil, wrapFlagErr(err)
+	}
+	paths := make([]string, 0, len(pos))
+	for _, p := range pos {
+		if trimmed := strings.TrimSpace(p); trimmed != "" {
+			paths = append(paths, trimmed)
+		}
+	}
+	if !release && len(paths) == 0 {
+		return nil, jsonOut, nil, &usageError{msg: "usage: skeind peer claim <path...> [--note \"...\"] [--release] [--json]"}
+	}
+
+	client, err := connectClient(ctx, lookupEnv, dialFn)
+	if err != nil {
+		return nil, jsonOut, nil, err
+	}
+	defer func() { _ = client.Close() }()
+
+	res, err := client.Claim(ctx, protocol.PeerClaimParams{
+		Paths:   paths,
+		Note:    strings.TrimSpace(note),
+		Release: release,
+	})
+	if err != nil {
+		return nil, jsonOut, nil, err
+	}
+	return res, jsonOut, func(w io.Writer) { formatPeerClaim(w, res, release) }, nil
+}
+
+// --- Flag & Error Helpers ---
+
+func newFlagSet(name string) *flag.FlagSet {
+	fs := flag.NewFlagSet("skeind peer "+name, flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	return fs
+}
+
+func parseInterspersedFlags(fs *flag.FlagSet, args []string) ([]string, error) {
+	isBool := make(map[string]bool)
+	known := make(map[string]bool)
+	fs.VisitAll(func(f *flag.Flag) {
+		known[f.Name] = true
+		if bf, ok := f.Value.(interface{ IsBoolFlag() bool }); ok && bf.IsBoolFlag() {
+			isBool[f.Name] = true
+		}
+	})
+
+	var flagArgs []string
+	var positionals []string
+
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			positionals = append(positionals, args[i+1:]...)
+			break
+		}
+		if arg == "-h" || arg == "--help" || arg == "-help" {
+			return nil, flag.ErrHelp
+		}
+		if strings.HasPrefix(arg, "-") && arg != "-" {
+			trimmed := strings.TrimLeft(arg, "-")
+			name, _, hasEq := strings.Cut(trimmed, "=")
+			flagArgs = append(flagArgs, arg)
+			if known[name] && !hasEq && !isBool[name] {
+				if i+1 < len(args) {
+					i++
+					flagArgs = append(flagArgs, args[i])
+				}
+			}
+			continue
+		}
+		positionals = append(positionals, arg)
+	}
+
+	if err := fs.Parse(flagArgs); err != nil {
+		return nil, err
+	}
+	return positionals, nil
+}
+
+func hasJSONFlag(args []string) bool {
+	for _, arg := range args {
+		if arg == "--" {
+			break
+		}
+		if arg == "--json" || arg == "-json" || arg == "--json=true" || arg == "-json=true" {
+			return true
+		}
+	}
+	return false
+}
+
+func parsePositiveDuration(flagName, raw string) (time.Duration, error) {
+	d, err := time.ParseDuration(strings.TrimSpace(raw))
+	if err != nil || d <= 0 {
+		return 0, &usageError{msg: fmt.Sprintf("invalid %s %q: must be a positive duration (e.g. 60s)", flagName, raw)}
+	}
+	return d, nil
+}
+
+func wrapFlagErr(err error) error {
+	if errors.Is(err, flag.ErrHelp) {
+		return err
+	}
+	return &usageError{msg: err.Error()}
+}
+
+func writeJSON(w io.Writer, v any) error {
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(w, string(b))
+	return err
+}
+
+func writeError(w io.Writer, err error, jsonOut bool) {
+	var rpcErr *protocol.RPCError
+	if !errors.As(err, &rpcErr) || rpcErr == nil {
+		var uErr *usageError
+		if errors.As(err, &uErr) {
+			rpcErr = protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, err.Error(), nil)
+		} else {
+			rpcErr = protocol.NewRPCError(protocol.CodeInternalError, protocol.ErrInternal, err.Error(), nil)
+		}
+	}
+
+	if jsonOut {
+		_ = writeJSON(w, rpcErr)
+		return
+	}
+	if rpcErr.ErrorCode != "" {
+		_, _ = fmt.Fprintf(w, "error [%s]: %s\n", rpcErr.ErrorCode, rpcErr.Message)
+		return
+	}
+	_, _ = fmt.Fprintf(w, "error: %s\n", rpcErr.Message)
+}
+
+// --- Compact Human & Agent-Friendly Formatters ---
+
+func writeRootUsage(w io.Writer) {
+	_, _ = fmt.Fprintln(w, `Usage: skeind peer <subcommand> [args] [flags]
+
+Subcommands:
+  list                                  List sibling sessions, overlaps, and claims
+  read <session-id>                     Read a token-budgeted digest of a peer session
+  diff <session-id>                     Read a peer session's working-tree unified diff
+  send <session-id> "<msg>"             Send a peer message (optionally --wake/--steer)
+  messages                              Read peer mailbox messages
+  ask <session-id> "<msg>"              Send a question with --wake and wait for a reply
+  wait <session-id>                     Wait for a peer state transition or reply
+  claim <path...>                       Declare or release advisory file/glob claims
+
+Use --json on any subcommand for machine-readable output.`)
+}
+
+func writeSubcommandUsage(w io.Writer, subcmd string) {
+	switch subcmd {
+	case "list":
+		_, _ = fmt.Fprintln(w, "Usage: skeind peer list [--include-self] [--project <id>] [--json]")
+	case "read":
+		_, _ = fmt.Fprintln(w, "Usage: skeind peer read <session-id> [--full|--delta] [--after-seq N] [--token-cap N] [--json]")
+	case "diff":
+		_, _ = fmt.Fprintln(w, "Usage: skeind peer diff <session-id> [--max-bytes N] [--json]")
+	case "send":
+		_, _ = fmt.Fprintln(w, "Usage: skeind peer send <session-id> \"<msg>\" [--wake] [--steer] [--kind info|question|answer|alert|handoff|claim] [--reply-to <id>] [--artifact <path>]... [--json]")
+	case "messages":
+		_, _ = fmt.Fprintln(w, "Usage: skeind peer messages [--unread] [--mark-read] [--limit N] [--json]")
+	case "ask":
+		_, _ = fmt.Fprintln(w, "Usage: skeind peer ask <session-id> \"<msg>\" [--timeout 60s] [--artifact <path>]... [--json]")
+	case "wait":
+		_, _ = fmt.Fprintln(w, "Usage: skeind peer wait <session-id> [--until idle|reply|waiting_approval] [--reply-to <id>] [--timeout 60s] [--json]")
+	case "claim":
+		_, _ = fmt.Fprintln(w, "Usage: skeind peer claim <path...> [--note \"...\"] [--release] [--json]")
+	default:
+		writeRootUsage(w)
+	}
+}
+
+func formatPeerList(w io.Writer, res protocol.PeerListResult) {
+	_, _ = fmt.Fprintf(w, "peers (%d) project=%s policy=%s ambient=%s\n",
+		len(res.Peers), fallbackDash(res.ProjectID), fallbackDash(string(res.Policy.Policy)), fallbackDash(string(res.Policy.Ambient)))
+	for _, p := range res.Peers {
+		line := fmt.Sprintf("- %s [%s] %s branch=%s seq=%d",
+			p.SessionID, fallbackDash(string(p.Status)), fallbackDash(string(p.Harness)), fallbackDash(p.Branch), p.LastSeq)
+		if p.Title != "" {
+			line += fmt.Sprintf(" title=%q", p.Title)
+		}
+		if len(p.TouchedFiles) > 0 {
+			line += fmt.Sprintf(" files=%d", len(p.TouchedFiles))
+		}
+		if p.ActiveTool != "" {
+			line += fmt.Sprintf(" tool=%s", p.ActiveTool)
+		}
+		if p.CurrentIntent != "" {
+			line += fmt.Sprintf(" intent=%q", p.CurrentIntent)
+		}
+		_, _ = fmt.Fprintln(w, line)
+	}
+	if len(res.Overlaps) > 0 {
+		_, _ = fmt.Fprintf(w, "overlaps (%d):\n", len(res.Overlaps))
+		for _, o := range res.Overlaps {
+			_, _ = fmt.Fprintf(w, "- %s sessions=[%s] same_worktree=%v\n",
+				o.FilePath, strings.Join(o.SessionIDs, ","), o.SameWorktree)
+		}
+	}
+	if len(res.Claims) > 0 {
+		_, _ = fmt.Fprintf(w, "claims (%d):\n", len(res.Claims))
+		for _, c := range res.Claims {
+			line := fmt.Sprintf("- %s by %s", c.PathGlob, c.SessionID)
+			if c.Note != "" {
+				line += fmt.Sprintf(" (%s)", c.Note)
+			}
+			_, _ = fmt.Fprintln(w, line)
+		}
+	}
+}
+
+func formatPeerDigest(w io.Writer, res protocol.PeerDigestResult) {
+	_, _ = fmt.Fprintf(w, "session %s [%s] %s branch=%s mode=%s seq=%d..%d (~%d tokens)\n",
+		res.SessionID, fallbackDash(string(res.Status)), fallbackDash(string(res.Harness)),
+		fallbackDash(res.Branch), fallbackDash(res.Mode), res.FromSeq, res.ToSeq, res.EstimatedTokens)
+	if strings.TrimSpace(res.DigestText) != "" {
+		_, _ = fmt.Fprintln(w, strings.TrimRight(res.DigestText, "\n"))
+		return
+	}
+	if res.Summary != "" {
+		_, _ = fmt.Fprintf(w, "summary: %s\n", res.Summary)
+	}
+	if len(res.TouchedFiles) > 0 {
+		_, _ = fmt.Fprintf(w, "files: %s\n", strings.Join(res.TouchedFiles, ", "))
+	}
+	for _, step := range res.PlanSteps {
+		_, _ = fmt.Fprintf(w, "- [%s] %s\n", step.Status, step.Title)
+	}
+}
+
+func formatPeerDiff(w io.Writer, res protocol.PeerDiffResult) {
+	trunc := ""
+	if res.Truncated {
+		trunc = " [truncated]"
+	}
+	_, _ = fmt.Fprintf(w, "diff %s branch=%s (+%d -%d, %d files)%s\n",
+		res.SessionID, fallbackDash(res.Branch), res.TotalAdditions, res.TotalDeletions, len(res.Files), trunc)
+	if strings.TrimSpace(res.Patch) != "" {
+		_, _ = fmt.Fprintln(w, strings.TrimRight(res.Patch, "\n"))
+		return
+	}
+	if len(res.Files) == 0 {
+		_, _ = fmt.Fprintln(w, "(no changes)")
+		return
+	}
+	for _, f := range res.Files {
+		_, _ = fmt.Fprintf(w, "- %s %s (+%d -%d)\n", f.Status, f.Path, f.Additions, f.Deletions)
+	}
+}
+
+func formatPeerSend(w io.Writer, res protocol.PeerSendResult) {
+	to := res.Message.ToSessionID
+	if to == "" {
+		to = "project"
+	}
+	var tags []string
+	if res.Woke {
+		tags = append(tags, "woke")
+	}
+	if res.Queued {
+		tags = append(tags, "queued")
+	}
+	if res.Steered {
+		tags = append(tags, "steered")
+	}
+	if res.ApprovalID != "" {
+		tags = append(tags, "approval="+res.ApprovalID)
+	}
+	suffix := ""
+	if len(tags) > 0 {
+		suffix = " [" + strings.Join(tags, ",") + "]"
+	}
+	_, _ = fmt.Fprintf(w, "sent %s to %s kind=%s%s\n", res.Message.ID, to, res.Message.Kind, suffix)
+}
+
+func formatPeerMessages(w io.Writer, res protocol.PeerMessagesResult) {
+	_, _ = fmt.Fprintf(w, "messages (%d, unread=%d)\n", len(res.Messages), res.UnreadCount)
+	for _, m := range res.Messages {
+		state := "unread"
+		if m.ReadAt != nil {
+			state = "read"
+		}
+		header := fmt.Sprintf("- %s [%s/%s] from=%s", m.ID, m.Kind, state, m.FromSessionID)
+		if m.ReplyToID != "" {
+			header += " reply_to=" + m.ReplyToID
+		}
+		_, _ = fmt.Fprintf(w, "%s: %s\n", header, m.Body)
+		if len(m.Artifacts) > 0 {
+			_, _ = fmt.Fprintf(w, "  artifacts: %s\n", strings.Join(m.Artifacts, ", "))
+		}
+	}
+}
+
+func formatPeerAsk(w io.Writer, res AskResult) {
+	if res.Wait.Reply != nil {
+		_, _ = fmt.Fprintf(w, "reply %s (to %s) from %s: %s\n",
+			res.Wait.Reply.ID, res.Sent.Message.ID, res.Wait.Reply.FromSessionID, res.Wait.Reply.Body)
+		return
+	}
+	if res.Wait.TimedOut {
+		_, _ = fmt.Fprintf(w, "timed out waiting for reply to %s (reason=%s)\n",
+			res.Sent.Message.ID, fallbackDash(res.Wait.Reason))
+		return
+	}
+	_, _ = fmt.Fprintf(w, "ask %s finished (matched=%v reason=%s)\n",
+		res.Sent.Message.ID, res.Wait.Matched, fallbackDash(res.Wait.Reason))
+}
+
+func formatPeerWait(w io.Writer, res protocol.PeerWaitResult) {
+	if res.Reply != nil {
+		_, _ = fmt.Fprintf(w, "matched reply %s from %s: %s\n",
+			res.Reply.ID, res.Reply.FromSessionID, res.Reply.Body)
+		return
+	}
+	if res.TimedOut {
+		_, _ = fmt.Fprintf(w, "timed out (reason=%s)\n", fallbackDash(res.Reason))
+		return
+	}
+	line := fmt.Sprintf("wait matched=%v reason=%s", res.Matched, fallbackDash(res.Reason))
+	if res.Presence != nil {
+		line += fmt.Sprintf(" session=%s status=%s seq=%d",
+			res.Presence.SessionID, res.Presence.Status, res.Presence.LastSeq)
+	}
+	_, _ = fmt.Fprintln(w, line)
+}
+
+func formatPeerClaim(w io.Writer, res protocol.PeerClaimResult, released bool) {
+	verb := "claimed"
+	if released {
+		verb = "released"
+	}
+	_, _ = fmt.Fprintf(w, "%s (active claims=%d, overlaps=%d)\n", verb, len(res.Claims), len(res.Overlaps))
+	for _, c := range res.Claims {
+		line := fmt.Sprintf("- %s by %s", c.PathGlob, c.SessionID)
+		if c.Note != "" {
+			line += fmt.Sprintf(" (%s)", c.Note)
+		}
+		_, _ = fmt.Fprintln(w, line)
+	}
+	for _, o := range res.Overlaps {
+		_, _ = fmt.Fprintf(w, "! overlap %s sessions=[%s] same_worktree=%v\n",
+			o.FilePath, strings.Join(o.SessionIDs, ","), o.SameWorktree)
+	}
+}
+
+func fallbackDash(s string) string {
+	if strings.TrimSpace(s) == "" {
+		return "-"
+	}
+	return s
+}

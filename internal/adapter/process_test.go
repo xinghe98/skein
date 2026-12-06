@@ -94,3 +94,51 @@ func TestManagedProcessLifecycle(t *testing.T) {
 		t.Fatalf("expected stderr 'warn', got %q", proc.StderrTail(1024))
 	}
 }
+
+func TestBuildHeadlessEnvSkipsEmptyAndMalformedKeys(t *testing.T) {
+	env := BuildHeadlessEnv(
+		map[string]string{
+			"":              "bad-default",
+			"   ":           "blank-default",
+			"BAD=DEFAULT":   "bad-eq",
+			"BAD\x00KEY":    "bad-nul",
+			"SKEIN_DEFAULT": "from-default",
+			"SKEIN_SHARED":  "default-val",
+		},
+		map[string]string{
+			"":                     "bad-extra",
+			"\t":                   "blank-extra",
+			"BAD=EXTRA":            "bad-eq-extra",
+			"SKEIN_SHARED":         "extra-val",
+			"SKEIN_PEER_CRED_FILE": "/tmp/peer-cred.json",
+		},
+	)
+
+	found := make(map[string]string, len(env))
+	for _, entry := range env {
+		k, v, ok := strings.Cut(entry, "=")
+		if !ok {
+			t.Fatalf("env entry missing '=': %q", entry)
+		}
+		if strings.TrimSpace(k) == "" {
+			t.Fatalf("BuildHeadlessEnv emitted empty/blank key entry: %q", entry)
+		}
+		if strings.ContainsAny(k, "=\x00") {
+			t.Fatalf("BuildHeadlessEnv emitted malformed key: %q", entry)
+		}
+		found[k] = v
+	}
+
+	if found["NO_COLOR"] != "1" || found["TERM"] != "dumb" {
+		t.Fatalf("expected deterministic NO_COLOR=1 and TERM=dumb, got NO_COLOR=%q TERM=%q", found["NO_COLOR"], found["TERM"])
+	}
+	if found["SKEIN_DEFAULT"] != "from-default" {
+		t.Fatalf("expected SKEIN_DEFAULT=from-default, got %q", found["SKEIN_DEFAULT"])
+	}
+	if found["SKEIN_SHARED"] != "extra-val" {
+		t.Fatalf("expected extra to override default for SKEIN_SHARED, got %q", found["SKEIN_SHARED"])
+	}
+	if found["SKEIN_PEER_CRED_FILE"] != "/tmp/peer-cred.json" {
+		t.Fatalf("expected SKEIN_PEER_CRED_FILE propagated, got %q", found["SKEIN_PEER_CRED_FILE"])
+	}
+}

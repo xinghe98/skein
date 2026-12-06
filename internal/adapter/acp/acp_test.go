@@ -58,6 +58,16 @@ func runHelperACPProcess() {
 		_, _ = fmt.Fprintf(os.Stderr, "missing headless env hygiene: NO_COLOR=%q TERM=%q\n", os.Getenv("NO_COLOR"), os.Getenv("TERM"))
 		os.Exit(2)
 	}
+	if wantCred := os.Getenv("SKEIN_TEST_EXPECT_CRED_FILE"); wantCred != "" {
+		if got := os.Getenv("SKEIN_PEER_CRED_FILE"); got != wantCred {
+			_, _ = fmt.Fprintf(os.Stderr, "peer cred env mismatch: got %q, want %q\n", got, wantCred)
+			os.Exit(6)
+		}
+		if got := os.Getenv("SKEIN_SESSION_ID"); got != "sess-peer-test" {
+			_, _ = fmt.Fprintf(os.Stderr, "session id env mismatch: got %q\n", got)
+			os.Exit(7)
+		}
+	}
 
 	switch mode {
 	case "agy":
@@ -2857,4 +2867,146 @@ func TestACPCommandDiscovererAndAntigravityCompliance(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestBuildPromptBlocksNonFileAttachmentsPreserveXML(t *testing.T) {
+	workDir := t.TempDir()
+	samplePath := filepath.Join(workDir, "sample.go")
+	if err := os.WriteFile(samplePath, []byte("package main\nfunc Hello() {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	req := adapter.TurnRequest{
+		TurnID: "turn-peer",
+		Prompt: "Coordinate with sibling worker.",
+		Attachments: []protocol.ContextAttachment{
+			{
+				Kind:    "peer_awareness",
+				Content: "<skein_workspace_peers><peer id=\"sess-b\"/></skein_workspace_peers>",
+			},
+			{
+				Kind:    "handoff",
+				Content: "Prior harness completed step 1.",
+			},
+			{
+				Kind:    "handoff",
+				Path:    "notes.md",
+				Content: "Handoff with path metadata.",
+			},
+			{
+				Kind:    "file",
+				Path:    "",
+				Content: "Inline snippet without path.",
+			},
+			{
+				Kind:      "range",
+				Path:      "sample.go",
+				StartLine: 2,
+				EndLine:   2,
+			},
+		},
+	}
+
+	for _, embedded := range []bool{true, false} {
+		t.Run(fmt.Sprintf("EmbeddedContext=%v", embedded), func(t *testing.T) {
+			blocks := buildPromptBlocks(workDir, acp.PromptCapabilities{
+				EmbeddedContext: embedded,
+				Image:           true,
+			}, req)
+
+			if len(blocks) != 6 {
+				t.Fatalf("expected 6 blocks (5 attachments + prompt), got %d", len(blocks))
+			}
+
+			// 0: peer_awareness must ALWAYS be XML TextBlock, never fake ResourceBlock file:///context.
+			if blocks[0].Resource != nil || blocks[0].ResourceLink != nil || blocks[0].Text == nil {
+				t.Fatalf("peer_awareness must be TextBlock (EmbeddedContext=%v), got %+v", embedded, blocks[0])
+			}
+			if !strings.Contains(blocks[0].Text.Text, `<context_attachment kind="peer_awareness">`) ||
+				!strings.Contains(blocks[0].Text.Text, `<skein_workspace_peers><peer id="sess-b"/></skein_workspace_peers>`) {
+				t.Fatalf("unexpected peer_awareness XML block: %q", blocks[0].Text.Text)
+			}
+
+			// 1: handoff without path must ALWAYS be XML TextBlock preserving kind="handoff".
+			if blocks[1].Resource != nil || blocks[1].Text == nil {
+				t.Fatalf("handoff must be TextBlock (EmbeddedContext=%v), got %+v", embedded, blocks[1])
+			}
+			if !strings.Contains(blocks[1].Text.Text, `<context_attachment kind="handoff">`) ||
+				!strings.Contains(blocks[1].Text.Text, "Prior harness completed step 1.") {
+				t.Fatalf("unexpected handoff XML block: %q", blocks[1].Text.Text)
+			}
+
+			// 2: handoff even WITH a path must still emit XML TextBlock so kind="handoff" is preserved.
+			if blocks[2].Resource != nil || blocks[2].Text == nil {
+				t.Fatalf("handoff with path must be TextBlock (EmbeddedContext=%v), got %+v", embedded, blocks[2])
+			}
+			if !strings.Contains(blocks[2].Text.Text, `kind="handoff"`) || !strings.Contains(blocks[2].Text.Text, `path="notes.md"`) {
+				t.Fatalf("unexpected handoff+path XML block: %q", blocks[2].Text.Text)
+			}
+
+			// 3: file attachment with empty Path must NOT emit fake ResourceBlock file:///context.
+			if blocks[3].Resource != nil || blocks[3].Text == nil {
+				t.Fatalf("empty-path file attachment must be TextBlock (EmbeddedContext=%v), got %+v", embedded, blocks[3])
+			}
+			if !strings.Contains(blocks[3].Text.Text, "Inline snippet without path.") {
+				t.Fatalf("unexpected empty-path attachment block: %q", blocks[3].Text.Text)
+			}
+
+			// 4: genuine range attachment uses ResourceBlock when EmbeddedContext=true, XML TextBlock when false.
+			if embedded {
+				if blocks[4].Resource == nil || blocks[4].Resource.Resource.TextResourceContents == nil {
+					t.Fatalf("expected ResourceBlock for range attachment when EmbeddedContext=true, got %+v", blocks[4])
+				}
+				if !strings.Contains(blocks[4].Resource.Resource.TextResourceContents.Text, "func Hello()") {
+					t.Fatalf("unexpected ResourceBlock content: %q", blocks[4].Resource.Resource.TextResourceContents.Text)
+				}
+			} else {
+				if blocks[4].Text == nil || !strings.Contains(blocks[4].Text.Text, `kind="range"`) || !strings.Contains(blocks[4].Text.Text, "func Hello()") {
+					t.Fatalf("expected XML TextBlock for range attachment when EmbeddedContext=false, got %+v", blocks[4])
+				}
+			}
+
+			// 5: prompt text block.
+			if blocks[5].Text == nil || blocks[5].Text.Text != "Coordinate with sibling worker." {
+				t.Fatalf("unexpected prompt block: %+v", blocks[5])
+			}
+		})
+	}
+}
+
+func TestACPSubprocessPropagatesPeerExtraEnv(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	workDir := t.TempDir()
+	credPath := filepath.Join(workDir, "peer-cred.json")
+
+	for _, tc := range []struct {
+		name   string
+		driver adapter.Driver
+		mode   string
+	}{
+		{name: "opencode", driver: NewOpenCodeDriver(os.Args[0]), mode: "opencode"},
+		{name: "antigravity", driver: NewAntigravityDriver(os.Args[0]), mode: "agy"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handle, err := tc.driver.StartSession(ctx, adapter.SessionConfig{
+				SessionID:    "sess-peer-test",
+				WorktreePath: workDir,
+				ExtraEnv: map[string]string{
+					"":                            "ignored-empty-key",
+					helperEnvKey:                  "1",
+					helperModeKey:                 tc.mode,
+					helperCwdKey:                  workDir,
+					"SKEIN_TEST_EXPECT_CRED_FILE": credPath,
+					"SKEIN_PEER_CRED_FILE":        credPath,
+					"SKEIN_SESSION_ID":            "sess-peer-test",
+				},
+			})
+			if err != nil {
+				t.Fatalf("StartSession(%s) with peer ExtraEnv failed: %v", tc.name, err)
+			}
+			_ = handle.Close()
+		})
+	}
 }

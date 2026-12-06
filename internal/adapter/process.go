@@ -233,6 +233,9 @@ func BuildHeadlessEnv(defaults, extra map[string]string) []string {
 	merged := make(map[string]string, 64)
 	var keys []string
 	put := func(k, v string) {
+		if k == "" || strings.TrimSpace(k) == "" || strings.ContainsAny(k, "=\x00") {
+			return
+		}
 		normKey := k
 		if runtime.GOOS == "windows" {
 			normKey = strings.ToUpper(k)
@@ -250,9 +253,15 @@ func BuildHeadlessEnv(defaults, extra map[string]string) []string {
 	put("NO_COLOR", "1")
 	put("TERM", "dumb")
 	for k, v := range defaults {
+		if k == "" {
+			continue
+		}
 		put(k, v)
 	}
 	for k, v := range extra {
+		if k == "" {
+			continue
+		}
 		put(k, v)
 	}
 	out := make([]string, 0, len(keys))

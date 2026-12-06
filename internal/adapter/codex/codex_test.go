@@ -1780,6 +1780,9 @@ func runMockCodexAppServer(args []string) int {
 	case "verify_relative_attachments":
 		return runScenarioVerifyRelativeAttachments(readFrameHandlingModels, sendRaw, activeThreadID, os.Getenv("MOCK_EXPECT_CWD"))
 
+	case "verify_peer_awareness_and_env":
+		return runScenarioVerifyPeerAwarenessAndEnv(readFrameHandlingModels, sendRaw, activeThreadID)
+
 	case "ignore_stdin_eof":
 		for {
 			if _, ok := readFrameHandlingModels(); !ok {
@@ -2521,6 +2524,113 @@ func runScenarioVerifyRelativeAttachments(
 		"params": map[string]any{
 			"threadId": threadID,
 			"turn":     map[string]any{"id": "turn_rel_ok", "status": "completed", "durationMs": 10},
+		},
+	})
+	for {
+		if _, ok := readFrame(); !ok {
+			return 0
+		}
+	}
+}
+
+func TestCodexPeerAwarenessAttachmentAndExtraEnv(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	workDir := t.TempDir()
+	credPath := filepath.Join(workDir, "peer.json")
+	sink := newRecordingSink()
+
+	drv := codex.NewDriver(testExecutable(t))
+	sess, err := drv.StartSession(ctx, adapter.SessionConfig{
+		SessionID:    "sess-codex-peer",
+		WorktreePath: workDir,
+		ExtraEnv: map[string]string{
+			"":                     "ignored-empty-key",
+			"MOCK_CODEX_SCENARIO":  "verify_peer_awareness_and_env",
+			"MOCK_EXPECT_CRED":     credPath,
+			"SKEIN_PEER_CRED_FILE": credPath,
+			"SKEIN_SESSION_ID":     "sess-codex-peer",
+		},
+		Sink: sink,
+	})
+	if err != nil {
+		t.Fatalf("StartSession failed: %v", err)
+	}
+	defer func() { _ = sess.Close() }()
+
+	if err := sess.StartTurn(ctx, adapter.TurnRequest{
+		TurnID: "turn-peer-codex",
+		Prompt: "Continue API refactor",
+		Attachments: []protocol.ContextAttachment{
+			{
+				Kind:    "peer_awareness",
+				Content: "<skein_workspace_peers><peer id=\"sess-b\" status=\"running\"/></skein_workspace_peers>",
+			},
+		},
+	}); err != nil {
+		t.Fatalf("StartTurn with peer_awareness failed: %v", err)
+	}
+
+	sink.waitFor(t, 5*time.Second, func(evs []recordedEvent) bool {
+		for _, ev := range evs {
+			if ev.Type == protocol.EventTurnCompleted {
+				if p, ok := ev.Payload.(protocol.TurnCompletedPayload); ok && p.StopReason == "end_turn" {
+					return true
+				}
+			}
+		}
+		return false
+	})
+}
+
+func runScenarioVerifyPeerAwarenessAndEnv(
+	readFrame func() (mockInFrame, bool),
+	sendRaw func(map[string]any),
+	threadID string,
+) int {
+	if got, want := os.Getenv("SKEIN_PEER_CRED_FILE"), os.Getenv("MOCK_EXPECT_CRED"); got != want {
+		_, _ = fmt.Fprintf(os.Stderr, "codex SKEIN_PEER_CRED_FILE mismatch: got %q, want %q\n", got, want)
+		return 2
+	}
+	if got := os.Getenv("SKEIN_SESSION_ID"); got != "sess-codex-peer" {
+		_, _ = fmt.Fprintf(os.Stderr, "codex SKEIN_SESSION_ID mismatch: got %q\n", got)
+		return 2
+	}
+
+	f, ok := readFrame()
+	if !ok || f.Method != "turn/start" {
+		return 2
+	}
+	var ts struct {
+		Input []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"input"`
+	}
+	_ = json.Unmarshal(f.Params, &ts)
+	if len(ts.Input) != 1 || ts.Input[0].Type != "text" {
+		_, _ = fmt.Fprintf(os.Stderr, "expected single text input, got %+v\n", ts.Input)
+		return 2
+	}
+	text := ts.Input[0].Text
+	if !strings.Contains(text, `<context_attachment kind="peer_awareness">`) ||
+		!strings.Contains(text, `<skein_workspace_peers><peer id="sess-b" status="running"/></skein_workspace_peers>`) ||
+		!strings.Contains(text, "Continue API refactor") {
+		_, _ = fmt.Fprintf(os.Stderr, "unexpected peer_awareness turn text: %q\n", text)
+		return 2
+	}
+	sendRaw(map[string]any{
+		"id": f.ID,
+		"result": map[string]any{
+			"turn": map[string]any{"id": "turn_peer_ok", "status": "inProgress"},
+		},
+	})
+	sendRaw(map[string]any{
+		"method": "turn/completed",
+		"params": map[string]any{
+			"threadId": threadID,
+			"turn":     map[string]any{"id": "turn_peer_ok", "status": "completed", "durationMs": 10},
 		},
 	})
 	for {
