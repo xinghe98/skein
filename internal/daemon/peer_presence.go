@@ -1,0 +1,1774 @@
+package daemon
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"path"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/xinghe98/skein/internal/store"
+	"github.com/xinghe98/skein/pkg/protocol"
+)
+
+const (
+	peerEmitQueueSize      = 256
+	peerMaxAmbientMessages = 12
+)
+
+// PeerPolicyResolver returns the effective PeerPolicy for projectID.
+type PeerPolicyResolver func(ctx context.Context, projectID string) protocol.PeerPolicy
+
+// PeerOverlapCallback is invoked asynchronously whenever a project's detected FileOverlaps change.
+type PeerOverlapCallback func(projectID string, overlaps []protocol.FileOverlap)
+
+// PeerPresenceConfig configures a PeerPresenceTracker.
+type PeerPresenceConfig struct {
+	Store            *store.Store
+	Hub              *EventHub
+	PolicyResolver   PeerPolicyResolver
+	OnOverlapUpdated PeerOverlapCallback
+}
+
+type peerSessionRecord struct {
+	presence         protocol.PeerPresence
+	diffFiles        []string
+	toolTouchedFiles []string
+	toolKinds        map[string]string
+	claimedPaths     []string
+}
+
+type peerWorktreeMeta struct {
+	id     string
+	path   string
+	branch string
+}
+
+type peerEmitJob struct {
+	anchorSessionID string
+	eventType       protocol.EventType
+	payload         any
+	overlapProject  string
+	overlaps        []protocol.FileOverlap
+}
+
+// PeerPresenceTracker maintains real-time in-memory sibling session presence, file overlap
+// detection, unread peer message counters, and delta-only <skein_workspace_peers> compilation
+// by consuming EventHub events on a single non-blocking goroutine.
+type PeerPresenceTracker struct {
+	store *store.Store
+	hub   *EventHub
+
+	hooksMu          sync.RWMutex
+	policyResolver   PeerPolicyResolver
+	onOverlapUpdated PeerOverlapCallback
+
+	mu                 sync.RWMutex
+	sessions           map[string]*peerSessionRecord         // sessionID -> state
+	projectSessions    map[string]map[string]struct{}        // projectID -> set(sessionID)
+	projectRoots       map[string]string                     // projectID -> rootPath
+	worktrees          map[string]peerWorktreeMeta           // worktreeID -> meta
+	claimsByProject    map[string][]protocol.PeerClaim       // projectID -> claims
+	overlapsByProject  map[string][]protocol.FileOverlap     // projectID -> overlaps
+	overlapCountBySess map[string]int                        // sessionID -> overlap count
+	unreadCountBySess  map[string]int                        // sessionID -> unread peer message count
+	cursors            map[string]string                     // sessionID -> last ambient fingerprint
+	deliveredUnreadIDs map[string]map[string]struct{}        // sessionID -> set(messageID) already injected
+
+	sub       *Subscription
+	subCancel func()
+
+	syncCh      chan chan struct{}
+	rehydrateCh chan struct{}
+	emitCh      chan peerEmitJob
+
+	bgCtx     context.Context
+	bgCancel  context.CancelFunc
+	closeOnce sync.Once
+	wg        sync.WaitGroup
+}
+
+// NewPeerPresenceTracker hydrates initial workspace state from cfg.Store, subscribes to
+// cfg.Hub, and starts the single consumer goroutine plus asynchronous rehydrator and emitter.
+func NewPeerPresenceTracker(ctx context.Context, cfg PeerPresenceConfig) *PeerPresenceTracker {
+	bgCtx, bgCancel := context.WithCancel(context.Background())
+	t := &PeerPresenceTracker{
+		store:              cfg.Store,
+		hub:                cfg.Hub,
+		policyResolver:     cfg.PolicyResolver,
+		onOverlapUpdated:   cfg.OnOverlapUpdated,
+		sessions:           make(map[string]*peerSessionRecord),
+		projectSessions:    make(map[string]map[string]struct{}),
+		projectRoots:       make(map[string]string),
+		worktrees:          make(map[string]peerWorktreeMeta),
+		claimsByProject:    make(map[string][]protocol.PeerClaim),
+		overlapsByProject:  make(map[string][]protocol.FileOverlap),
+		overlapCountBySess: make(map[string]int),
+		unreadCountBySess:  make(map[string]int),
+		cursors:            make(map[string]string),
+		deliveredUnreadIDs: make(map[string]map[string]struct{}),
+		syncCh:             make(chan chan struct{}, 32),
+		rehydrateCh:        make(chan struct{}, 1),
+		emitCh:             make(chan peerEmitJob, peerEmitQueueSize),
+		bgCtx:              bgCtx,
+		bgCancel:           bgCancel,
+	}
+
+	// Subscribe BEFORE initial hydration so no events emitted concurrently with hydration are missed.
+	if cfg.Hub != nil {
+		t.sub, t.subCancel = cfg.Hub.Subscribe(nil)
+	}
+
+	if cfg.Store != nil {
+		initCtx := ctx
+		if initCtx == nil {
+			initCtx = bgCtx
+		}
+		_ = t.rehydrateAll(initCtx, false)
+	}
+
+	t.wg.Add(2)
+	go t.runRehydrator()
+	go t.runEmitter()
+
+	if t.sub != nil {
+		t.wg.Add(1)
+		go t.runConsumer()
+	}
+
+	return t
+}
+
+// SetPolicyResolver installs or replaces the effective PeerPolicy resolver.
+func (t *PeerPresenceTracker) SetPolicyResolver(fn PeerPolicyResolver) {
+	if t == nil {
+		return
+	}
+	t.hooksMu.Lock()
+	t.policyResolver = fn
+	t.hooksMu.Unlock()
+}
+
+// SetOnOverlapUpdated installs or replaces the asynchronous file-overlap change callback.
+func (t *PeerPresenceTracker) SetOnOverlapUpdated(fn PeerOverlapCallback) {
+	if t == nil {
+		return
+	}
+	t.hooksMu.Lock()
+	t.onOverlapUpdated = fn
+	t.hooksMu.Unlock()
+}
+
+// Close shuts down the EventHub subscription, consumer, rehydrator, and emitter cleanly.
+func (t *PeerPresenceTracker) Close() {
+	if t == nil {
+		return
+	}
+	t.closeOnce.Do(func() {
+		t.bgCancel()
+		if t.subCancel != nil {
+			t.subCancel()
+		}
+		t.wg.Wait()
+	})
+}
+
+// Sync waits for all EventHub events currently buffered for this tracker to be applied.
+func (t *PeerPresenceTracker) Sync(ctx context.Context) {
+	if t == nil || t.sub == nil {
+		return
+	}
+	done := make(chan struct{})
+	select {
+	case t.syncCh <- done:
+	case <-t.bgCtx.Done():
+		return
+	case <-ctx.Done():
+		return
+	}
+	select {
+	case <-done:
+	case <-t.bgCtx.Done():
+	case <-ctx.Done():
+	}
+}
+
+func (t *PeerPresenceTracker) runConsumer() {
+	defer t.wg.Done()
+	var lastDropped uint64
+
+	checkDropped := func() {
+		if t.sub == nil {
+			return
+		}
+		if d := t.sub.Dropped(); d > lastDropped {
+			lastDropped = d
+			t.triggerAsyncRehydrate()
+		}
+	}
+
+	for {
+		select {
+		case <-t.bgCtx.Done():
+			return
+		case env, ok := <-t.sub.Events():
+			if !ok {
+				return
+			}
+			checkDropped()
+			t.applyEvent(env)
+		case done := <-t.syncCh:
+			// Drain all currently buffered events before acknowledging the sync barrier.
+		drainLoop:
+			for {
+				select {
+				case env, ok := <-t.sub.Events():
+					if !ok {
+						close(done)
+						return
+					}
+					checkDropped()
+					t.applyEvent(env)
+				default:
+					break drainLoop
+				}
+			}
+			checkDropped()
+			close(done)
+		}
+	}
+}
+
+func (t *PeerPresenceTracker) triggerAsyncRehydrate() {
+	select {
+	case t.rehydrateCh <- struct{}{}:
+	default:
+	}
+}
+
+func (t *PeerPresenceTracker) runRehydrator() {
+	defer t.wg.Done()
+	for {
+		select {
+		case <-t.bgCtx.Done():
+			return
+		case <-t.rehydrateCh:
+			if t.store == nil || t.bgCtx.Err() != nil {
+				continue
+			}
+			reCtx, cancel := context.WithTimeout(t.bgCtx, 5*time.Second)
+			_ = t.rehydrateAll(reCtx, true)
+			cancel()
+		}
+	}
+}
+
+func (t *PeerPresenceTracker) runEmitter() {
+	defer t.wg.Done()
+	for {
+		select {
+		case <-t.bgCtx.Done():
+			return
+		case job := <-t.emitCh:
+			t.dispatchEmitJob(job)
+		}
+	}
+}
+
+func (t *PeerPresenceTracker) enqueueEmit(job peerEmitJob) {
+	select {
+	case t.emitCh <- job:
+	case <-t.bgCtx.Done():
+	default:
+		// Never block the EventHub consumer hot path even if the emitter queue is saturated.
+	}
+}
+
+func (t *PeerPresenceTracker) dispatchEmitJob(job peerEmitJob) {
+	if t.bgCtx.Err() != nil {
+		return
+	}
+	if job.eventType != "" && t.hub != nil {
+		var emitted bool
+		if t.store != nil && strings.TrimSpace(job.anchorSessionID) != "" {
+			emitCtx, cancel := context.WithTimeout(t.bgCtx, 3*time.Second)
+			env, err := t.store.AppendEvent(emitCtx, job.anchorSessionID, "", job.eventType, job.payload)
+			cancel()
+			if err == nil {
+				t.hub.Publish(env)
+				emitted = true
+			}
+		}
+		if !emitted {
+			if raw, err := json.Marshal(job.payload); err == nil {
+				t.hub.Publish(protocol.EventEnvelope{
+					Seq:       0,
+					SessionID: job.anchorSessionID,
+					Timestamp: time.Now().UTC(),
+					Type:      job.eventType,
+					Payload:   raw,
+				})
+			}
+		}
+	}
+	if job.overlapProject != "" {
+		t.hooksMu.RLock()
+		cb := t.onOverlapUpdated
+		t.hooksMu.RUnlock()
+		if cb != nil {
+			cb(job.overlapProject, cloneFileOverlaps(job.overlaps))
+		}
+	}
+}
+
+func (t *PeerPresenceTracker) rehydrateAll(ctx context.Context, emitChanges bool) error {
+	if t.store == nil {
+		return nil
+	}
+	projects, err := t.store.ListProjects(ctx)
+	if err != nil {
+		return err
+	}
+
+	type hydratedProj struct {
+		project      protocol.Project
+		worktrees    []protocol.WorktreeInfo
+		sessions     []protocol.Session
+		digests      map[string]protocol.SessionDigest
+		claims       []protocol.PeerClaim
+		unreadCounts map[string]int
+	}
+
+	loaded := make([]hydratedProj, 0, len(projects))
+	for _, proj := range projects {
+		wts, _ := t.store.ListWorktrees(ctx, proj.ID)
+		sessions, _ := t.store.ListSessions(ctx, proj.ID, false)
+		claims, _ := t.store.ListPeerClaims(ctx, proj.ID, "")
+		digests := make(map[string]protocol.SessionDigest, len(sessions))
+		unread := make(map[string]int, len(sessions))
+		for _, sess := range sessions {
+			if d, dErr := t.store.GetSessionDigest(ctx, sess.ID); dErr == nil {
+				digests[sess.ID] = d
+			}
+			if cnt, cErr := t.store.CountUnreadPeerMessages(ctx, proj.ID, sess.ID); cErr == nil {
+				unread[sess.ID] = cnt
+			}
+		}
+		loaded = append(loaded, hydratedProj{
+			project:      proj,
+			worktrees:    wts,
+			sessions:     sessions,
+			digests:      digests,
+			claims:       claims,
+			unreadCounts: unread,
+		})
+	}
+
+	var jobs []peerEmitJob
+
+	t.mu.Lock()
+	activeSessSet := make(map[string]struct{})
+	for _, hp := range loaded {
+		projID := hp.project.ID
+		t.projectRoots[projID] = hp.project.RootPath
+		for _, wt := range hp.worktrees {
+			t.worktrees[wt.ID] = peerWorktreeMeta{
+				id:     wt.ID,
+				path:   wt.Path,
+				branch: wt.Branch,
+			}
+		}
+
+		claimsBySess := make(map[string][]string)
+		for _, cl := range hp.claims {
+			if p := normalizePeerPath(cl.PathGlob, "", hp.project.RootPath); p != "" {
+				claimsBySess[cl.SessionID] = appendUniqueSorted(claimsBySess[cl.SessionID], p)
+			}
+		}
+		t.claimsByProject[projID] = clonePeerClaims(hp.claims)
+
+		if t.projectSessions[projID] == nil {
+			t.projectSessions[projID] = make(map[string]struct{})
+		} else {
+			clear(t.projectSessions[projID])
+		}
+
+		var anchorID string
+		for _, sess := range hp.sessions {
+			activeSessSet[sess.ID] = struct{}{}
+			t.projectSessions[projID][sess.ID] = struct{}{}
+			if anchorID == "" {
+				anchorID = sess.ID
+			}
+
+			rec := t.sessions[sess.ID]
+			if rec == nil {
+				rec = &peerSessionRecord{
+					toolKinds: make(map[string]string),
+				}
+				t.sessions[sess.ID] = rec
+			}
+			t.populateSessionMetaLocked(rec, sess)
+			if d, ok := hp.digests[sess.ID]; ok {
+				rec.presence.Status = d.Status
+				rec.presence.ActiveTool = d.ActiveTool
+				if rec.presence.CurrentIntent == "" && strings.TrimSpace(d.Summary) != "" {
+					rec.presence.CurrentIntent = compactHandoffText(d.Summary, 140)
+				}
+				if d.LastSeq > rec.presence.LastSeq {
+					rec.presence.LastSeq = d.LastSeq
+				}
+				if d.UpdatedAt.After(rec.presence.UpdatedAt) {
+					rec.presence.UpdatedAt = d.UpdatedAt
+				}
+			}
+			rec.claimedPaths = slices.Clone(claimsBySess[sess.ID])
+			rec.presence.ClaimedPaths = slices.Clone(rec.claimedPaths)
+			t.unreadCountBySess[sess.ID] = hp.unreadCounts[sess.ID]
+		}
+
+		overlaps, overlapsChanged := t.recomputeProjectOverlapsLocked(projID)
+		if emitChanges && anchorID != "" {
+			peers := t.buildProjectPeersLocked(projID)
+			jobs = append(jobs, peerEmitJob{
+				anchorSessionID: anchorID,
+				eventType:       protocol.EventPeerPresenceUpdated,
+				payload: protocol.PeerPresenceUpdatedPayload{
+					ProjectID: projID,
+					Peers:     peers,
+					Claims:    clonePeerClaims(t.claimsByProject[projID]),
+				},
+			})
+			if overlapsChanged {
+				jobs = append(jobs, peerEmitJob{
+					anchorSessionID: anchorID,
+					eventType:       protocol.EventPeerOverlapUpdated,
+					payload: protocol.PeerOverlapUpdatedPayload{
+						ProjectID: projID,
+						Overlaps:  cloneFileOverlaps(overlaps),
+					},
+					overlapProject: projID,
+					overlaps:       cloneFileOverlaps(overlaps),
+				})
+			}
+		}
+	}
+
+	// Evict sessions no longer active/present in Store.
+	for sid, rec := range t.sessions {
+		if _, ok := activeSessSet[sid]; !ok {
+			if projSet := t.projectSessions[rec.presence.ProjectID]; projSet != nil {
+				delete(projSet, sid)
+			}
+			delete(t.sessions, sid)
+			delete(t.overlapCountBySess, sid)
+			delete(t.unreadCountBySess, sid)
+			delete(t.cursors, sid)
+			delete(t.deliveredUnreadIDs, sid)
+		}
+	}
+	t.mu.Unlock()
+
+	for _, job := range jobs {
+		t.enqueueEmit(job)
+	}
+	return nil
+}
+
+func (t *PeerPresenceTracker) populateSessionMetaLocked(rec *peerSessionRecord, sess protocol.Session) {
+	rec.presence.SessionID = sess.ID
+	rec.presence.ProjectID = sess.ProjectID
+	rec.presence.Title = sess.Title
+	rec.presence.Harness = sess.Harness
+	rec.presence.Model = sess.Model
+	rec.presence.WorktreeID = sess.WorktreeID
+	if sess.Status != "" {
+		rec.presence.Status = sess.Status
+	} else if rec.presence.Status == "" {
+		rec.presence.Status = protocol.SessionIdle
+	}
+	if sess.LastSeq > rec.presence.LastSeq {
+		rec.presence.LastSeq = sess.LastSeq
+	}
+	if !sess.UpdatedAt.IsZero() && sess.UpdatedAt.After(rec.presence.UpdatedAt) {
+		rec.presence.UpdatedAt = sess.UpdatedAt.UTC()
+	}
+
+	if wt, ok := t.worktrees[sess.WorktreeID]; ok {
+		if wt.branch != "" {
+			rec.presence.Branch = wt.branch
+		}
+		if wt.path != "" {
+			rec.presence.WorktreePath = wt.path
+		}
+	}
+	if sess.SourceContext != nil {
+		if rec.presence.Branch == "" && strings.TrimSpace(sess.SourceContext.Branch) != "" {
+			rec.presence.Branch = strings.TrimSpace(sess.SourceContext.Branch)
+		}
+		if rec.presence.WorktreePath == "" && strings.TrimSpace(sess.SourceContext.WorktreePath) != "" {
+			rec.presence.WorktreePath = strings.TrimSpace(sess.SourceContext.WorktreePath)
+		}
+		if t.projectRoots[sess.ProjectID] == "" && strings.TrimSpace(sess.SourceContext.RepoRoot) != "" {
+			t.projectRoots[sess.ProjectID] = strings.TrimSpace(sess.SourceContext.RepoRoot)
+		}
+	}
+}
+
+func (t *PeerPresenceTracker) applyEvent(env protocol.EventEnvelope) {
+	switch env.Type {
+	case protocol.EventPeerPresenceUpdated, protocol.EventPeerOverlapUpdated, protocol.EventPeerPolicyUpdated:
+		// Never self-trigger on peer projection events.
+		return
+	}
+
+	if env.Type == protocol.EventPeerMessage {
+		t.applyPeerMessageEvent(env)
+		return
+	}
+
+	var jobs []peerEmitJob
+
+	t.mu.Lock()
+	rec := t.sessions[env.SessionID]
+	if rec == nil {
+		if env.Type != protocol.EventSessionCreated {
+			t.mu.Unlock()
+			t.triggerAsyncRehydrate()
+			return
+		}
+		var sess protocol.Session
+		if json.Unmarshal(env.Payload, &sess) != nil || strings.TrimSpace(sess.ID) == "" {
+			t.mu.Unlock()
+			return
+		}
+		rec = &peerSessionRecord{
+			toolKinds: make(map[string]string),
+		}
+		t.populateSessionMetaLocked(rec, sess)
+		if env.Seq > rec.presence.LastSeq {
+			rec.presence.LastSeq = env.Seq
+		}
+		if !env.Timestamp.IsZero() {
+			rec.presence.UpdatedAt = env.Timestamp.UTC()
+		}
+		t.sessions[sess.ID] = rec
+		if t.projectSessions[sess.ProjectID] == nil {
+			t.projectSessions[sess.ProjectID] = make(map[string]struct{})
+		}
+		t.projectSessions[sess.ProjectID][sess.ID] = struct{}{}
+
+		projID := sess.ProjectID
+		peers := t.buildProjectPeersLocked(projID)
+		claims := clonePeerClaims(t.claimsByProject[projID])
+		t.mu.Unlock()
+
+		t.enqueueEmit(peerEmitJob{
+			anchorSessionID: sess.ID,
+			eventType:       protocol.EventPeerPresenceUpdated,
+			payload: protocol.PeerPresenceUpdatedPayload{
+				ProjectID: projID,
+				Peers:     peers,
+				Claims:    claims,
+			},
+		})
+		return
+	}
+
+	if env.Seq > rec.presence.LastSeq {
+		rec.presence.LastSeq = env.Seq
+	}
+	if !env.Timestamp.IsZero() {
+		rec.presence.UpdatedAt = env.Timestamp.UTC()
+	}
+
+	presenceChanged := false
+	filesChanged := false
+	projID := rec.presence.ProjectID
+	wtPath := rec.presence.WorktreePath
+	projRoot := t.projectRoots[projID]
+
+	switch env.Type {
+	case protocol.EventMessageDelta, protocol.EventThoughtDelta:
+		// Streaming deltas only advance LastSeq/UpdatedAt in memory without emitting presence churn.
+		t.mu.Unlock()
+		return
+
+	case protocol.EventSessionCreated, protocol.EventSessionUpdated:
+		var sess protocol.Session
+		if json.Unmarshal(env.Payload, &sess) == nil && sess.ID != "" {
+			prev := rec.presence
+			t.populateSessionMetaLocked(rec, sess)
+			if prev.Title != rec.presence.Title ||
+				prev.Harness != rec.presence.Harness ||
+				prev.Model != rec.presence.Model ||
+				prev.WorktreeID != rec.presence.WorktreeID ||
+				prev.Branch != rec.presence.Branch ||
+				prev.Status != rec.presence.Status {
+				presenceChanged = true
+			}
+			if prev.WorktreeID != rec.presence.WorktreeID || prev.WorktreePath != rec.presence.WorktreePath {
+				filesChanged = true
+			}
+		}
+
+	case protocol.EventTurnStarted:
+		var p protocol.TurnStartedPayload
+		if json.Unmarshal(env.Payload, &p) == nil {
+			intent := compactHandoffText(p.Prompt, 140)
+			if rec.presence.Status != protocol.SessionRunning || rec.presence.ActiveTool != "" || (intent != "" && rec.presence.CurrentIntent != intent) {
+				presenceChanged = true
+			}
+			rec.presence.Status = protocol.SessionRunning
+			rec.presence.ActiveTool = ""
+			if intent != "" {
+				rec.presence.CurrentIntent = intent
+			}
+		}
+
+	case protocol.EventTurnCompleted:
+		if rec.presence.Status != protocol.SessionIdle || rec.presence.ActiveTool != "" {
+			presenceChanged = true
+		}
+		rec.presence.Status = protocol.SessionIdle
+		rec.presence.ActiveTool = ""
+
+	case protocol.EventApprovalRequested:
+		if rec.presence.Status != protocol.SessionWaitingApproval {
+			presenceChanged = true
+		}
+		rec.presence.Status = protocol.SessionWaitingApproval
+
+	case protocol.EventApprovalResolved:
+		if rec.presence.Status != protocol.SessionRunning {
+			presenceChanged = true
+		}
+		rec.presence.Status = protocol.SessionRunning
+
+	case protocol.EventSessionError:
+		if rec.presence.Status != protocol.SessionError || rec.presence.ActiveTool != "" {
+			presenceChanged = true
+		}
+		rec.presence.Status = protocol.SessionError
+		rec.presence.ActiveTool = ""
+
+	case protocol.EventToolCallStarted:
+		var p protocol.ToolCallPayload
+		if json.Unmarshal(env.Payload, &p) == nil {
+			kind := strings.ToLower(strings.TrimSpace(p.Kind))
+			if p.ToolCallID != "" {
+				rec.toolKinds[p.ToolCallID] = kind
+			}
+			if name := strings.TrimSpace(p.Name); name != "" && rec.presence.ActiveTool != name {
+				rec.presence.ActiveTool = name
+				presenceChanged = true
+			}
+			if isFileMutatingTool(kind, p.Name) {
+				before := slices.Clone(rec.presence.TouchedFiles)
+				for _, loc := range p.Locations {
+					if norm := normalizePeerPath(loc.Path, wtPath, projRoot); norm != "" {
+						rec.toolTouchedFiles = appendUniqueSorted(rec.toolTouchedFiles, norm)
+					}
+				}
+				for _, inputPath := range extractPathsFromToolInput(p.Input) {
+					if norm := normalizePeerPath(inputPath, wtPath, projRoot); norm != "" {
+						rec.toolTouchedFiles = appendUniqueSorted(rec.toolTouchedFiles, norm)
+					}
+				}
+				rec.presence.TouchedFiles = mergeSortedStrings(rec.diffFiles, rec.toolTouchedFiles)
+				if !slices.Equal(before, rec.presence.TouchedFiles) {
+					filesChanged = true
+					presenceChanged = true
+				}
+			}
+		}
+
+	case protocol.EventToolCallUpdated:
+		var p protocol.ToolCallUpdatePayload
+		if json.Unmarshal(env.Payload, &p) == nil {
+			status := strings.ToLower(strings.TrimSpace(p.Status))
+			if (status == "done" || status == "failed") && rec.presence.ActiveTool != "" {
+				rec.presence.ActiveTool = ""
+				presenceChanged = true
+			}
+			kind := rec.toolKinds[p.ToolCallID]
+			if p.Additions > 0 || p.Deletions > 0 || isFileMutatingTool(kind, "") {
+				before := slices.Clone(rec.presence.TouchedFiles)
+				for _, loc := range p.Locations {
+					if norm := normalizePeerPath(loc.Path, wtPath, projRoot); norm != "" {
+						rec.toolTouchedFiles = appendUniqueSorted(rec.toolTouchedFiles, norm)
+					}
+				}
+				rec.presence.TouchedFiles = mergeSortedStrings(rec.diffFiles, rec.toolTouchedFiles)
+				if !slices.Equal(before, rec.presence.TouchedFiles) {
+					filesChanged = true
+					presenceChanged = true
+				}
+			}
+			if status == "done" || status == "failed" {
+				delete(rec.toolKinds, p.ToolCallID)
+			}
+		}
+
+	case protocol.EventWorkLogEntry:
+		var p protocol.WorkLogPayload
+		if json.Unmarshal(env.Payload, &p) == nil {
+			if strings.EqualFold(strings.TrimSpace(p.Kind), "edit") && len(p.FilePaths) > 0 {
+				before := slices.Clone(rec.presence.TouchedFiles)
+				for _, fp := range p.FilePaths {
+					if norm := normalizePeerPath(fp, wtPath, projRoot); norm != "" {
+						rec.toolTouchedFiles = appendUniqueSorted(rec.toolTouchedFiles, norm)
+					}
+				}
+				rec.presence.TouchedFiles = mergeSortedStrings(rec.diffFiles, rec.toolTouchedFiles)
+				if !slices.Equal(before, rec.presence.TouchedFiles) {
+					filesChanged = true
+					presenceChanged = true
+				}
+			}
+		}
+
+	case protocol.EventDiffUpdated:
+		var p protocol.DiffUpdatedPayload
+		if json.Unmarshal(env.Payload, &p) == nil {
+			before := slices.Clone(rec.presence.TouchedFiles)
+			nextDiff := make([]string, 0, len(p.Files))
+			for _, f := range p.Files {
+				if norm := normalizePeerPath(f.Path, wtPath, projRoot); norm != "" {
+					nextDiff = appendUniqueSorted(nextDiff, norm)
+				}
+			}
+			rec.diffFiles = nextDiff
+			// EventDiffUpdated is the authoritative working tree snapshot, so clear stale tool guesses.
+			rec.toolTouchedFiles = nil
+			rec.presence.TouchedFiles = slices.Clone(rec.diffFiles)
+			if !slices.Equal(before, rec.presence.TouchedFiles) {
+				filesChanged = true
+				presenceChanged = true
+			}
+		}
+	}
+
+	if presenceChanged {
+		jobs = append(jobs, peerEmitJob{
+			anchorSessionID: env.SessionID,
+			eventType:       protocol.EventPeerPresenceUpdated,
+			payload: protocol.PeerPresenceUpdatedPayload{
+				ProjectID: projID,
+				Peers:     t.buildProjectPeersLocked(projID),
+				Claims:    clonePeerClaims(t.claimsByProject[projID]),
+			},
+		})
+	}
+	if filesChanged {
+		overlaps, overlapsChanged := t.recomputeProjectOverlapsLocked(projID)
+		if overlapsChanged {
+			jobs = append(jobs, peerEmitJob{
+				anchorSessionID: env.SessionID,
+				eventType:       protocol.EventPeerOverlapUpdated,
+				payload: protocol.PeerOverlapUpdatedPayload{
+					ProjectID: projID,
+					Overlaps:  cloneFileOverlaps(overlaps),
+				},
+				overlapProject: projID,
+				overlaps:       cloneFileOverlaps(overlaps),
+			})
+		}
+	}
+	t.mu.Unlock()
+
+	for _, job := range jobs {
+		t.enqueueEmit(job)
+	}
+}
+
+func (t *PeerPresenceTracker) applyPeerMessageEvent(env protocol.EventEnvelope) {
+	var p protocol.PeerMessagePayload
+	if json.Unmarshal(env.Payload, &p) != nil {
+		return
+	}
+	msg := p.Message
+	if msg.ReadAt != nil && !msg.ReadAt.IsZero() {
+		return
+	}
+
+	t.mu.Lock()
+	if msg.ToSessionID != "" {
+		t.unreadCountBySess[msg.ToSessionID]++
+	} else if msg.ProjectID != "" {
+		for sid := range t.projectSessions[msg.ProjectID] {
+			if sid != msg.FromSessionID {
+				t.unreadCountBySess[sid]++
+			}
+		}
+	}
+	t.mu.Unlock()
+}
+
+// SyncClaims reloads peer_claims for projectID from Store, updates in-memory ClaimedPaths,
+// recomputes overlaps, and emits PeerPresenceUpdated / PeerOverlapUpdated when changed.
+func (t *PeerPresenceTracker) SyncClaims(ctx context.Context, projectID, anchorSessionID string) []protocol.FileOverlap {
+	if t == nil {
+		return nil
+	}
+	projectID = strings.TrimSpace(projectID)
+	if projectID == "" {
+		return nil
+	}
+
+	var claims []protocol.PeerClaim
+	if t.store != nil {
+		var err error
+		claims, err = t.store.ListPeerClaims(ctx, projectID, "")
+		if err != nil {
+			return t.OverlapsForProject(projectID)
+		}
+	}
+
+	var jobs []peerEmitJob
+
+	t.mu.Lock()
+	projRoot := t.projectRoots[projectID]
+	t.claimsByProject[projectID] = clonePeerClaims(claims)
+
+	claimsBySess := make(map[string][]string)
+	for _, cl := range claims {
+		if norm := normalizePeerPath(cl.PathGlob, "", projRoot); norm != "" {
+			claimsBySess[cl.SessionID] = appendUniqueSorted(claimsBySess[cl.SessionID], norm)
+		}
+	}
+
+	if anchorSessionID == "" {
+		for sid := range t.projectSessions[projectID] {
+			anchorSessionID = sid
+			break
+		}
+	}
+
+	for sid := range t.projectSessions[projectID] {
+		if rec := t.sessions[sid]; rec != nil {
+			rec.claimedPaths = slices.Clone(claimsBySess[sid])
+			rec.presence.ClaimedPaths = slices.Clone(rec.claimedPaths)
+		}
+	}
+
+	overlaps, overlapsChanged := t.recomputeProjectOverlapsLocked(projectID)
+	peers := t.buildProjectPeersLocked(projectID)
+	if anchorSessionID != "" {
+		jobs = append(jobs, peerEmitJob{
+			anchorSessionID: anchorSessionID,
+			eventType:       protocol.EventPeerPresenceUpdated,
+			payload: protocol.PeerPresenceUpdatedPayload{
+				ProjectID: projectID,
+				Peers:     peers,
+				Claims:    clonePeerClaims(claims),
+			},
+		})
+		if overlapsChanged {
+			jobs = append(jobs, peerEmitJob{
+				anchorSessionID: anchorSessionID,
+				eventType:       protocol.EventPeerOverlapUpdated,
+				payload: protocol.PeerOverlapUpdatedPayload{
+					ProjectID: projectID,
+					Overlaps:  cloneFileOverlaps(overlaps),
+				},
+				overlapProject: projectID,
+				overlaps:       cloneFileOverlaps(overlaps),
+			})
+		}
+	}
+	out := cloneFileOverlaps(overlaps)
+	t.mu.Unlock()
+
+	for _, job := range jobs {
+		t.enqueueEmit(job)
+	}
+	return out
+}
+
+// NotifySessionRemoved removes an archived or deleted session from live presence and recomputes overlaps.
+func (t *PeerPresenceTracker) NotifySessionRemoved(sessionID string) {
+	if t == nil {
+		return
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return
+	}
+
+	var jobs []peerEmitJob
+
+	t.mu.Lock()
+	rec, ok := t.sessions[sessionID]
+	if !ok {
+		delete(t.cursors, sessionID)
+		delete(t.deliveredUnreadIDs, sessionID)
+		delete(t.unreadCountBySess, sessionID)
+		delete(t.overlapCountBySess, sessionID)
+		t.mu.Unlock()
+		return
+	}
+	projID := rec.presence.ProjectID
+	delete(t.sessions, sessionID)
+	delete(t.cursors, sessionID)
+	delete(t.deliveredUnreadIDs, sessionID)
+	delete(t.unreadCountBySess, sessionID)
+	delete(t.overlapCountBySess, sessionID)
+	if projSet := t.projectSessions[projID]; projSet != nil {
+		delete(projSet, sessionID)
+	}
+
+	var anchorID string
+	for sid := range t.projectSessions[projID] {
+		anchorID = sid
+		break
+	}
+	overlaps, overlapsChanged := t.recomputeProjectOverlapsLocked(projID)
+	if anchorID != "" {
+		jobs = append(jobs, peerEmitJob{
+			anchorSessionID: anchorID,
+			eventType:       protocol.EventPeerPresenceUpdated,
+			payload: protocol.PeerPresenceUpdatedPayload{
+				ProjectID: projID,
+				Peers:     t.buildProjectPeersLocked(projID),
+				Claims:    clonePeerClaims(t.claimsByProject[projID]),
+			},
+		})
+		if overlapsChanged {
+			jobs = append(jobs, peerEmitJob{
+				anchorSessionID: anchorID,
+				eventType:       protocol.EventPeerOverlapUpdated,
+				payload: protocol.PeerOverlapUpdatedPayload{
+					ProjectID: projID,
+					Overlaps:  cloneFileOverlaps(overlaps),
+				},
+				overlapProject: projID,
+				overlaps:       cloneFileOverlaps(overlaps),
+			})
+		}
+	}
+	t.mu.Unlock()
+
+	for _, job := range jobs {
+		t.enqueueEmit(job)
+	}
+}
+
+// RefreshSession reloads a single session from Store (for example after unarchiving).
+func (t *PeerPresenceTracker) RefreshSession(ctx context.Context, sessionID string) {
+	if t == nil || t.store == nil || strings.TrimSpace(sessionID) == "" {
+		return
+	}
+	sess, err := t.store.GetSession(ctx, sessionID)
+	if err != nil {
+		return
+	}
+	unread, _ := t.store.CountUnreadPeerMessages(ctx, sess.ProjectID, sess.ID)
+
+	t.mu.Lock()
+	rec := t.sessions[sess.ID]
+	if rec == nil {
+		rec = &peerSessionRecord{toolKinds: make(map[string]string)}
+		t.sessions[sess.ID] = rec
+	}
+	t.populateSessionMetaLocked(rec, sess)
+	if t.projectSessions[sess.ProjectID] == nil {
+		t.projectSessions[sess.ProjectID] = make(map[string]struct{})
+	}
+	t.projectSessions[sess.ProjectID][sess.ID] = struct{}{}
+	t.unreadCountBySess[sess.ID] = unread
+	t.recomputeProjectOverlapsLocked(sess.ProjectID)
+	t.mu.Unlock()
+}
+
+// SetUnreadCount updates the cached unread peer message count for sessionID.
+func (t *PeerPresenceTracker) SetUnreadCount(sessionID string, count int) {
+	if t == nil || strings.TrimSpace(sessionID) == "" {
+		return
+	}
+	if count < 0 {
+		count = 0
+	}
+	t.mu.Lock()
+	t.unreadCountBySess[sessionID] = count
+	t.mu.Unlock()
+}
+
+// EnrichSessionDigest populates OverlapCount and UnreadPeerCount on digest in O(1) without DB I/O.
+func (t *PeerPresenceTracker) EnrichSessionDigest(digest *protocol.SessionDigest) {
+	if t == nil || digest == nil || strings.TrimSpace(digest.SessionID) == "" {
+		return
+	}
+	t.mu.RLock()
+	digest.OverlapCount = t.overlapCountBySess[digest.SessionID]
+	digest.UnreadPeerCount = t.unreadCountBySess[digest.SessionID]
+	t.mu.RUnlock()
+}
+
+// Snapshot returns cloned presence, overlap, and claim slices for projectID.
+func (t *PeerPresenceTracker) Snapshot(projectID string) ([]protocol.PeerPresence, []protocol.FileOverlap, []protocol.PeerClaim) {
+	if t == nil {
+		return []protocol.PeerPresence{}, nil, nil
+	}
+	projectID = strings.TrimSpace(projectID)
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+
+	if projectID == "" {
+		var (
+			allPeers    = []protocol.PeerPresence{}
+			allOverlaps []protocol.FileOverlap
+			allClaims   []protocol.PeerClaim
+		)
+		for _, rec := range t.sessions {
+			allPeers = append(allPeers, clonePeerPresence(rec.presence))
+		}
+		sort.Slice(allPeers, func(i, j int) bool {
+			return allPeers[i].SessionID < allPeers[j].SessionID
+		})
+		for _, ovs := range t.overlapsByProject {
+			allOverlaps = append(allOverlaps, cloneFileOverlaps(ovs)...)
+		}
+		for _, cls := range t.claimsByProject {
+			allClaims = append(allClaims, clonePeerClaims(cls)...)
+		}
+		return allPeers, allOverlaps, allClaims
+	}
+
+	return t.buildProjectPeersLocked(projectID),
+		cloneFileOverlaps(t.overlapsByProject[projectID]),
+		clonePeerClaims(t.claimsByProject[projectID])
+}
+
+// OverlapsForProject returns the current detected overlaps for projectID.
+func (t *PeerPresenceTracker) OverlapsForProject(projectID string) []protocol.FileOverlap {
+	if t == nil {
+		return nil
+	}
+	t.mu.RLock()
+	out := cloneFileOverlaps(t.overlapsByProject[strings.TrimSpace(projectID)])
+	t.mu.RUnlock()
+	return out
+}
+
+// GetSessionPresence returns a copy of sessionID's tracked PeerPresence if present.
+func (t *PeerPresenceTracker) GetSessionPresence(sessionID string) (protocol.PeerPresence, bool) {
+	if t == nil {
+		return protocol.PeerPresence{}, false
+	}
+	t.mu.RLock()
+	rec, ok := t.sessions[strings.TrimSpace(sessionID)]
+	if !ok || rec == nil {
+		t.mu.RUnlock()
+		return protocol.PeerPresence{}, false
+	}
+	cp := clonePeerPresence(rec.presence)
+	t.mu.RUnlock()
+	return cp, true
+}
+
+// BuildAmbientPreamble compiles a compact, sanitized, token-bounded `<skein_workspace_peers>`
+// delta XML block for sessionID, returning "" when policy/ambient is off or nothing changed
+// since sessionID's last awareness cursor. Advances the cursor on non-empty return.
+func (t *PeerPresenceTracker) BuildAmbientPreamble(ctx context.Context, sessionID, projectID string, tokenCap int) string {
+	xml, commit := t.prepareAmbientPreamble(ctx, sessionID, projectID, tokenCap)
+	if xml != "" && commit != nil {
+		commit()
+	}
+	return xml
+}
+
+func (t *PeerPresenceTracker) prepareAmbientPreamble(ctx context.Context, sessionID, projectID string, tokenCap int) (string, func()) {
+	if t == nil {
+		return "", nil
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	projectID = strings.TrimSpace(projectID)
+	if sessionID == "" || projectID == "" {
+		return "", nil
+	}
+
+	// Drain any recently published EventHub events so ambient awareness is immediately up-to-date.
+	t.Sync(ctx)
+
+	policy := t.resolvePolicy(ctx, projectID)
+	if policy.Policy == protocol.PeerPolicyOff || policy.Ambient == protocol.PeerAmbientOff {
+		return "", nil
+	}
+
+	effectiveCap := tokenCap
+	if effectiveCap <= 0 {
+		effectiveCap = policy.TokenCap
+	}
+	if effectiveCap <= 0 {
+		effectiveCap = protocol.PeerDefaultTokenCap
+	}
+
+	var unreadMsgs []protocol.PeerMessage
+	if t.store != nil {
+		if msgs, err := t.store.ListPeerMessages(ctx, store.PeerMessageFilter{
+			ProjectID:  projectID,
+			SessionID:  sessionID,
+			UnreadOnly: true,
+			Limit:      peerMaxAmbientMessages,
+		}); err == nil {
+			unreadMsgs = msgs
+		}
+	}
+
+	t.mu.RLock()
+	allPeers := t.buildProjectPeersLocked(projectID)
+	allOverlaps := cloneFileOverlaps(t.overlapsByProject[projectID])
+	prevCursor := t.cursors[sessionID]
+	prevDelivered := t.deliveredUnreadIDs[sessionID]
+	deliveredCopy := make(map[string]struct{}, len(prevDelivered))
+	for id := range prevDelivered {
+		deliveredCopy[id] = struct{}{}
+	}
+	t.mu.RUnlock()
+
+	siblings := make([]protocol.PeerPresence, 0, len(allPeers))
+	for _, p := range allPeers {
+		if p.SessionID == sessionID {
+			continue
+		}
+		siblings = append(siblings, p)
+	}
+
+	// Filter unread messages to those not yet delivered in a previous ambient block,
+	// while still including all current unread IDs in the fingerprint.
+	freshUnread := make([]protocol.PeerMessage, 0, len(unreadMsgs))
+	for _, m := range unreadMsgs {
+		if _, seen := deliveredCopy[m.ID]; !seen {
+			freshUnread = append(freshUnread, m)
+		}
+	}
+
+	// Zero token waste for solo sessions with no peers, no overlaps, and no unread messages.
+	if len(siblings) == 0 && len(allOverlaps) == 0 && len(freshUnread) == 0 {
+		return "", nil
+	}
+
+	fingerprint := computePeerAwarenessFingerprint(siblings, allOverlaps, unreadMsgs)
+	if fingerprint == prevCursor {
+		return "", nil
+	}
+
+	xml := renderAmbientPeersXML(projectID, sessionID, siblings, allOverlaps, freshUnread, effectiveCap)
+	if xml == "" {
+		return "", nil
+	}
+
+	newDeliveredIDs := make([]string, 0, len(freshUnread))
+	for _, m := range freshUnread {
+		newDeliveredIDs = append(newDeliveredIDs, m.ID)
+	}
+
+	commit := func() {
+		t.mu.Lock()
+		t.cursors[sessionID] = fingerprint
+		if len(newDeliveredIDs) > 0 {
+			if t.deliveredUnreadIDs[sessionID] == nil {
+				t.deliveredUnreadIDs[sessionID] = make(map[string]struct{}, len(newDeliveredIDs))
+			}
+			for _, id := range newDeliveredIDs {
+				t.deliveredUnreadIDs[sessionID][id] = struct{}{}
+			}
+		}
+		t.mu.Unlock()
+	}
+	return xml, commit
+}
+
+func (t *PeerPresenceTracker) resolvePolicy(ctx context.Context, projectID string) protocol.PeerPolicy {
+	t.hooksMu.RLock()
+	fn := t.policyResolver
+	t.hooksMu.RUnlock()
+	if fn != nil {
+		return fn(ctx, projectID)
+	}
+	return protocol.DefaultPeerPolicy()
+}
+
+func (t *PeerPresenceTracker) buildProjectPeersLocked(projectID string) []protocol.PeerPresence {
+	sessSet := t.projectSessions[projectID]
+	if len(sessSet) == 0 {
+		return []protocol.PeerPresence{}
+	}
+	out := make([]protocol.PeerPresence, 0, len(sessSet))
+	for sid := range sessSet {
+		if rec := t.sessions[sid]; rec != nil {
+			out = append(out, clonePeerPresence(rec.presence))
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].SessionID < out[j].SessionID
+	})
+	return out
+}
+
+func (t *PeerPresenceTracker) recomputeProjectOverlapsLocked(projectID string) ([]protocol.FileOverlap, bool) {
+	sessSet := t.projectSessions[projectID]
+	prevOverlaps := t.overlapsByProject[projectID]
+
+	// Preserve original DetectedAt timestamps for ongoing overlaps.
+	prevDetected := make(map[string]time.Time, len(prevOverlaps))
+	for _, ov := range prevOverlaps {
+		prevDetected[overlapIdentityKey(ov)] = ov.DetectedAt
+	}
+
+	recs := make([]*peerSessionRecord, 0, len(sessSet))
+	for sid := range sessSet {
+		if rec := t.sessions[sid]; rec != nil {
+			recs = append(recs, rec)
+		}
+	}
+	sort.Slice(recs, func(i, j int) bool {
+		return recs[i].presence.SessionID < recs[j].presence.SessionID
+	})
+
+	// Collect all concrete touched files and all claimed globs.
+	touchedSet := make(map[string]struct{})
+	claimSet := make(map[string]struct{})
+	for _, rec := range recs {
+		for _, f := range rec.presence.TouchedFiles {
+			touchedSet[f] = struct{}{}
+		}
+		for _, c := range rec.presence.ClaimedPaths {
+			claimSet[c] = struct{}{}
+		}
+	}
+
+	now := time.Now().UTC()
+	overlapMap := make(map[string]protocol.FileOverlap)
+
+	buildOverlap := func(filePath string, involved []*peerSessionRecord) protocol.FileOverlap {
+		sids := make([]string, 0, len(involved))
+		titles := make([]string, 0, len(involved))
+		branches := make([]string, 0, len(involved))
+		wtSeen := make(map[string]struct{}, len(involved))
+		sameWT := false
+
+		for _, rec := range involved {
+			sids = append(sids, rec.presence.SessionID)
+			titles = append(titles, rec.presence.Title)
+			branches = append(branches, rec.presence.Branch)
+			wtKey := strings.TrimSpace(rec.presence.WorktreeID)
+			if wtKey == "" && strings.TrimSpace(rec.presence.WorktreePath) != "" {
+				wtKey = normalizeComparePath(rec.presence.WorktreePath)
+			}
+			if wtKey != "" {
+				if _, dup := wtSeen[wtKey]; dup {
+					sameWT = true
+				}
+				wtSeen[wtKey] = struct{}{}
+			}
+		}
+
+		ov := protocol.FileOverlap{
+			ProjectID:     projectID,
+			FilePath:      filePath,
+			SessionIDs:    sids,
+			SessionTitles: titles,
+			Branches:      branches,
+			SameWorktree:  sameWT,
+			DetectedAt:    now,
+		}
+		if prevTS, ok := prevDetected[overlapIdentityKey(ov)]; ok && !prevTS.IsZero() {
+			ov.DetectedAt = prevTS
+		}
+		return ov
+	}
+
+	// 1. Concrete touched files: any session touching f OR holding a claim matching f.
+	for f := range touchedSet {
+		var involved []*peerSessionRecord
+		for _, rec := range recs {
+			matched := slices.Contains(rec.presence.TouchedFiles, f)
+			if !matched {
+				for _, pat := range rec.presence.ClaimedPaths {
+					if matchPeerGlob(pat, f) {
+						matched = true
+						break
+					}
+				}
+			}
+			if matched {
+				involved = append(involved, rec)
+			}
+		}
+		if len(involved) >= 2 {
+			overlapMap[f] = buildOverlap(f, involved)
+		}
+	}
+
+	// 2. Claim-vs-claim overlaps (when two sessions claim the same or overlapping glob even before editing).
+	// Concrete touched-vs-claim overlaps are already emitted with exact file paths in pass 1.
+	for pat := range claimSet {
+		if _, exists := overlapMap[pat]; exists {
+			continue
+		}
+		var involved []*peerSessionRecord
+		for _, rec := range recs {
+			matched := false
+			for _, p := range rec.presence.ClaimedPaths {
+				if p == pat || matchPeerGlob(p, pat) || matchPeerGlob(pat, p) {
+					matched = true
+					break
+				}
+			}
+			if matched {
+				involved = append(involved, rec)
+			}
+		}
+		if len(involved) >= 2 {
+			overlapMap[pat] = buildOverlap(pat, involved)
+		}
+	}
+
+	nextOverlaps := make([]protocol.FileOverlap, 0, len(overlapMap))
+	for _, ov := range overlapMap {
+		nextOverlaps = append(nextOverlaps, ov)
+	}
+	sort.Slice(nextOverlaps, func(i, j int) bool {
+		return nextOverlaps[i].FilePath < nextOverlaps[j].FilePath
+	})
+
+	changed := !equalFileOverlaps(prevOverlaps, nextOverlaps)
+	if len(nextOverlaps) == 0 {
+		delete(t.overlapsByProject, projectID)
+	} else {
+		t.overlapsByProject[projectID] = nextOverlaps
+	}
+
+	// Refresh per-session overlap counts for O(1) SessionDigest enrichment.
+	for sid := range sessSet {
+		t.overlapCountBySess[sid] = 0
+	}
+	for _, ov := range nextOverlaps {
+		for _, sid := range ov.SessionIDs {
+			t.overlapCountBySess[sid]++
+		}
+	}
+
+	return nextOverlaps, changed
+}
+
+func computePeerAwarenessFingerprint(
+	siblings []protocol.PeerPresence,
+	overlaps []protocol.FileOverlap,
+	unread []protocol.PeerMessage,
+) string {
+	h := sha256.New()
+	for _, p := range siblings {
+		_, _ = fmt.Fprintf(h, "P|%s|%s|%s|%s|%s|%s|%s|%s|%s\n",
+			p.SessionID, p.Title, p.Harness, p.Branch, p.Status, p.ActiveTool,
+			p.CurrentIntent, strings.Join(p.TouchedFiles, ","), strings.Join(p.ClaimedPaths, ","))
+	}
+	for _, ov := range overlaps {
+		_, _ = fmt.Fprintf(h, "O|%s|%s|%t\n", ov.FilePath, strings.Join(ov.SessionIDs, ","), ov.SameWorktree)
+	}
+	for _, m := range unread {
+		_, _ = fmt.Fprintf(h, "M|%s|%s|%s|%s\n", m.ID, m.FromSessionID, m.Kind, m.Body)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func renderAmbientPeersXML(
+	projectID string,
+	selfSessionID string,
+	siblings []protocol.PeerPresence,
+	overlaps []protocol.FileOverlap,
+	unread []protocol.PeerMessage,
+	tokenCap int,
+) string {
+	maxBytes := tokenCap * 4
+	if maxBytes < 128 {
+		maxBytes = 128
+	}
+
+	openTag := fmt.Sprintf("<skein_workspace_peers project=%q mode=\"delta\">\n", sanitizeXMLAttr(projectID))
+	closeTag := "</skein_workspace_peers>"
+	if len(openTag)+len(closeTag) >= maxBytes {
+		return ""
+	}
+
+	var body strings.Builder
+	remaining := maxBytes - len(openTag) - len(closeTag)
+
+	// Prioritize overlaps involving selfSessionID first, then remaining project overlaps.
+	orderedOverlaps := make([]protocol.FileOverlap, 0, len(overlaps))
+	for _, ov := range overlaps {
+		if slices.Contains(ov.SessionIDs, selfSessionID) {
+			orderedOverlaps = append(orderedOverlaps, ov)
+		}
+	}
+	for _, ov := range overlaps {
+		if !slices.Contains(ov.SessionIDs, selfSessionID) {
+			orderedOverlaps = append(orderedOverlaps, ov)
+		}
+	}
+
+	appendSection := func(tag string, lines []string) {
+		if len(lines) == 0 || remaining <= 0 {
+			return
+		}
+		header := fmt.Sprintf("<%s count=\"%d\">\n", tag, len(lines))
+		footer := fmt.Sprintf("</%s>\n", tag)
+		if len(header)+len(footer) >= remaining {
+			return
+		}
+		var sec strings.Builder
+		sec.WriteString(header)
+		avail := remaining - len(header) - len(footer)
+		written := 0
+		for i, line := range lines {
+			lineNL := line + "\n"
+			if len(lineNL) <= avail {
+				sec.WriteString(lineNL)
+				avail -= len(lineNL)
+				written++
+				continue
+			}
+			if written == 0 && avail > 16 {
+				trunc := truncateUTF8Bytes(line, avail-1) + "\n"
+				sec.WriteString(trunc)
+				avail -= len(trunc)
+				written++
+			} else if om := len(lines) - i; om > 0 {
+				omLine := fmt.Sprintf("- ... (+%d more)\n", om)
+				if len(omLine) <= avail {
+					sec.WriteString(omLine)
+				}
+			}
+			break
+		}
+		if written == 0 {
+			return
+		}
+		sec.WriteString(footer)
+		s := sec.String()
+		body.WriteString(s)
+		remaining -= len(s)
+	}
+
+	// 1. Overlaps (highest priority for conflict avoidance)
+	if len(orderedOverlaps) > 0 {
+		lines := make([]string, 0, len(orderedOverlaps))
+		for _, ov := range orderedOverlaps {
+			fp := compactHandoffText(ov.FilePath, 100)
+			line := fmt.Sprintf("- %s peers=[%s]", fp, strings.Join(ov.SessionIDs, ","))
+			if ov.SameWorktree {
+				line += " same_worktree=true"
+			}
+			lines = append(lines, line)
+		}
+		appendSection("overlaps", lines)
+	}
+
+	// 2. Unread peer messages
+	if len(unread) > 0 {
+		lines := make([]string, 0, len(unread))
+		for _, m := range unread {
+			msgBody := compactHandoffText(m.Body, 140)
+			fromLabel := m.FromSessionID
+			if t := compactHandoffText(m.FromTitle, 32); t != "" {
+				fromLabel = fmt.Sprintf("%s(%s)", m.FromSessionID, t)
+			}
+			lines = append(lines, fmt.Sprintf("- %s from=%s kind=%s: %s", m.ID, fromLabel, m.Kind, msgBody))
+		}
+		appendSection("unread_messages", lines)
+	}
+
+	// 3. Sibling presence summaries
+	if len(siblings) > 0 {
+		lines := make([]string, 0, len(siblings))
+		for _, p := range siblings {
+			var parts []string
+			title := compactHandoffText(p.Title, 40)
+			parts = append(parts, fmt.Sprintf("- %s %q", p.SessionID, title))
+
+			meta := []string{string(p.Harness)}
+			if b := compactHandoffText(p.Branch, 40); b != "" {
+				meta = append(meta, "branch="+b)
+			}
+			meta = append(meta, "status="+string(p.Status))
+			if tool := compactHandoffText(p.ActiveTool, 32); tool != "" {
+				meta = append(meta, "tool="+tool)
+			}
+			parts = append(parts, "["+strings.Join(meta, " ")+"]")
+
+			if intent := compactHandoffText(p.CurrentIntent, 80); intent != "" {
+				parts = append(parts, fmt.Sprintf("intent=%q", intent))
+			}
+			if len(p.TouchedFiles) > 0 {
+				shown := p.TouchedFiles
+				suffix := ""
+				if len(shown) > 5 {
+					suffix = fmt.Sprintf(",+%d", len(shown)-5)
+					shown = shown[:5]
+				}
+				parts = append(parts, "files=["+strings.Join(shown, ",")+suffix+"]")
+			}
+			if len(p.ClaimedPaths) > 0 {
+				shown := p.ClaimedPaths
+				suffix := ""
+				if len(shown) > 4 {
+					suffix = fmt.Sprintf(",+%d", len(shown)-4)
+					shown = shown[:4]
+				}
+				parts = append(parts, "claims=["+strings.Join(shown, ",")+suffix+"]")
+			}
+			lines = append(lines, strings.Join(parts, " "))
+		}
+		appendSection("peers", lines)
+	}
+
+	if body.Len() == 0 {
+		return ""
+	}
+
+	out := openTag + body.String() + closeTag
+	if len(out) > maxBytes {
+		innerMax := maxBytes - len(openTag) - len(closeTag) - 1
+		if innerMax <= 0 {
+			return ""
+		}
+		out = openTag + truncateUTF8Bytes(body.String(), innerMax) + "\n" + closeTag
+	}
+	return out
+}
+
+func sanitizeXMLAttr(s string) string {
+	return compactHandoffText(s, 120)
+}
+
+func isFileMutatingTool(kind, name string) bool {
+	k := strings.ToLower(strings.TrimSpace(kind))
+	if k == "edit" || k == "write" || k == "patch" || k == "delete" || k == "file_edit" {
+		return true
+	}
+	n := strings.ToLower(strings.TrimSpace(name))
+	switch n {
+	case "edit", "write", "edit_file", "write_file", "apply_patch", "replace_file_content",
+		"multi_replace_file_content", "create_file", "delete_file", "str_replace_editor", "patch":
+		return true
+	}
+	return false
+}
+
+func extractPathsFromToolInput(raw json.RawMessage) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	var obj map[string]any
+	if json.Unmarshal(raw, &obj) != nil || len(obj) == 0 {
+		return nil
+	}
+	var out []string
+	for _, key := range []string{"path", "file_path", "Path", "TargetFile", "filename", "file"} {
+		if v, ok := obj[key].(string); ok && strings.TrimSpace(v) != "" {
+			out = append(out, v)
+		}
+	}
+	for _, key := range []string{"paths", "files", "file_paths"} {
+		if arr, ok := obj[key].([]any); ok {
+			for _, item := range arr {
+				if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+					out = append(out, s)
+				}
+			}
+		}
+	}
+	return out
+}
+
+func normalizePeerPath(raw, worktreePath, projectRoot string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	slashed := strings.ReplaceAll(trimmed, `\`, "/")
+
+	// Strip matching worktreePath or projectRoot prefix so sibling worktrees compare repo-relative paths.
+	for _, base := range []string{worktreePath, projectRoot} {
+		if strings.TrimSpace(base) == "" {
+			continue
+		}
+		if rel, ok := trimPathPrefixRelative(trimmed, base); ok {
+			slashed = strings.ReplaceAll(rel, `\`, "/")
+			break
+		}
+	}
+
+	slashed = strings.TrimPrefix(slashed, "./")
+	for strings.Contains(slashed, "//") {
+		slashed = strings.ReplaceAll(slashed, "//", "/")
+	}
+	slashed = strings.TrimSuffix(slashed, "/")
+	if slashed == "." || slashed == "" {
+		return ""
+	}
+	return slashed
+}
+
+func trimPathPrefixRelative(candidate, root string) (string, bool) {
+	if strings.TrimSpace(candidate) == "" || strings.TrimSpace(root) == "" {
+		return "", false
+	}
+	if !filepath.IsAbs(candidate) && !(len(candidate) >= 2 && candidate[1] == ':') {
+		return "", false
+	}
+	normCand := filepath.Clean(candidate)
+	normRoot := filepath.Clean(root)
+	if runtime.GOOS == "windows" {
+		lowCand := strings.ToLower(normCand)
+		lowRoot := strings.ToLower(normRoot)
+		rel, err := filepath.Rel(lowRoot, lowCand)
+		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return "", false
+		}
+		// Preserve original case suffix from normCand where length matches.
+		prefixLen := len(normRoot)
+		if len(normCand) > prefixLen && (normCand[prefixLen] == '\\' || normCand[prefixLen] == '/') {
+			return normCand[prefixLen+1:], true
+		}
+		return rel, true
+	}
+	rel, err := filepath.Rel(normRoot, normCand)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", false
+	}
+	return rel, true
+}
+
+// matchPeerGlob matches a repo-relative path against a pattern supporting *, ?, [...], and **.
+func matchPeerGlob(pattern, target string) bool {
+	pattern = strings.Trim(strings.ReplaceAll(strings.TrimSpace(pattern), `\`, "/"), "/")
+	target = strings.Trim(strings.ReplaceAll(strings.TrimSpace(target), `\`, "/"), "/")
+	if pattern == "" || target == "" {
+		return false
+	}
+	if pattern == target {
+		return true
+	}
+	if !strings.Contains(pattern, "**") {
+		if ok, err := path.Match(pattern, target); err == nil && ok {
+			return true
+		}
+		// Directory prefix match when pattern has no glob wildcards (e.g. "internal/daemon" matches "internal/daemon/router.go").
+		if !strings.ContainsAny(pattern, "*?[") && strings.HasPrefix(target, pattern+"/") {
+			return true
+		}
+		return false
+	}
+	return matchDoublestarSegments(strings.Split(pattern, "/"), strings.Split(target, "/"))
+}
+
+func matchDoublestarSegments(patSegs, targetSegs []string) bool {
+	if len(patSegs) == 0 {
+		return len(targetSegs) == 0
+	}
+	if patSegs[0] == "**" {
+		// "**" matches zero or more path segments.
+		if matchDoublestarSegments(patSegs[1:], targetSegs) {
+			return true
+		}
+		if len(targetSegs) > 0 {
+			return matchDoublestarSegments(patSegs, targetSegs[1:])
+		}
+		return false
+	}
+	if len(targetSegs) == 0 {
+		return false
+	}
+	ok, err := path.Match(patSegs[0], targetSegs[0])
+	if err != nil || !ok {
+		return false
+	}
+	return matchDoublestarSegments(patSegs[1:], targetSegs[1:])
+}
+
+func appendUniqueSorted(slice []string, item string) []string {
+	idx, found := slices.BinarySearch(slice, item)
+	if found {
+		return slice
+	}
+	return slices.Insert(slice, idx, item)
+}
+
+func mergeSortedStrings(a, b []string) []string {
+	if len(a) == 0 && len(b) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(a)+len(b))
+	for _, s := range a {
+		out = appendUniqueSorted(out, s)
+	}
+	for _, s := range b {
+		out = appendUniqueSorted(out, s)
+	}
+	return out
+}
+
+func overlapIdentityKey(ov protocol.FileOverlap) string {
+	return ov.FilePath + "|" + strings.Join(ov.SessionIDs, ",")
+}
+
+func equalFileOverlaps(a, b []protocol.FileOverlap) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].ProjectID != b[i].ProjectID ||
+			a[i].FilePath != b[i].FilePath ||
+			a[i].SameWorktree != b[i].SameWorktree ||
+			!slices.Equal(a[i].SessionIDs, b[i].SessionIDs) ||
+			!slices.Equal(a[i].SessionTitles, b[i].SessionTitles) ||
+			!slices.Equal(a[i].Branches, b[i].Branches) {
+			return false
+		}
+	}
+	return true
+}
+
+func clonePeerPresence(p protocol.PeerPresence) protocol.PeerPresence {
+	cp := p
+	if len(p.TouchedFiles) > 0 {
+		cp.TouchedFiles = slices.Clone(p.TouchedFiles)
+	}
+	if len(p.ClaimedPaths) > 0 {
+		cp.ClaimedPaths = slices.Clone(p.ClaimedPaths)
+	}
+	return cp
+}
+
+func cloneFileOverlaps(list []protocol.FileOverlap) []protocol.FileOverlap {
+	if len(list) == 0 {
+		return nil
+	}
+	out := make([]protocol.FileOverlap, len(list))
+	for i, ov := range list {
+		cp := ov
+		cp.SessionIDs = slices.Clone(ov.SessionIDs)
+		cp.SessionTitles = slices.Clone(ov.SessionTitles)
+		cp.Branches = slices.Clone(ov.Branches)
+		out[i] = cp
+	}
+	return out
+}
+
+func clonePeerClaims(list []protocol.PeerClaim) []protocol.PeerClaim {
+	if len(list) == 0 {
+		return nil
+	}
+	return slices.Clone(list)
+}

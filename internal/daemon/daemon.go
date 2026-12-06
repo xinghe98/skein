@@ -47,9 +47,10 @@ type Config struct {
 	Store           *store.Store
 	Drivers         []adapter.Driver
 	BinaryOverrides map[string]string
-	WorktreeMgr     *worktree.Manager
+	WorktreeMgr        *worktree.Manager
 	PTYMgr             *pty.Manager
 	ApprovalPolicy     ApprovalBoundaryPolicy
+	PeerPolicy         *protocol.PeerPolicy
 	SkipCatalogPrewarm bool
 }
 
@@ -69,15 +70,19 @@ type Server struct {
 	hub         *EventHub
 	approvals   *ApprovalQueue
 	worktreeMgr *worktree.Manager
-	ptyMgr      *pty.Manager
-	orch        *Orchestrator
-	pairingMgr  *transport.PairingManager
+	ptyMgr       *pty.Manager
+	orch         *Orchestrator
+	pairingMgr   *transport.PairingManager
+	peerAuth     *PeerAuthManager
+	peerPresence *PeerPresenceTracker
+	peerCoord    *PeerCoordinator
 
 	loopbackListenCfg string
 	wssListenCfg      string
 	relayURLCfg       string
 	relayAutoBind     bool
 
+	addrMu      sync.RWMutex
 	loopbackLn  net.Listener
 	loopbackSrv *http.Server
 	wssLn       net.Listener
@@ -196,6 +201,8 @@ func NewServer(ctx context.Context, cfg Config) (*Server, error) {
 		loopbackListen = "127.0.0.1:0"
 	}
 
+	defaultPeerPolicy := resolveDefaultPeerPolicy(homeDir, cfg.PeerPolicy)
+
 	srv := &Server{
 		homeDir:            homeDir,
 		hostID:             hostID,
@@ -218,6 +225,47 @@ func NewServer(ctx context.Context, cfg Config) (*Server, error) {
 		conns:              make(map[*rpcConn]struct{}),
 		shutdownCh:         make(chan struct{}),
 	}
+
+	srv.peerAuth = NewPeerAuthManager(homeDir, func() (string, string) {
+		addr := srv.LoopbackAddr()
+		if addr == "" {
+			return "", ""
+		}
+		return "http://" + addr, "ws://" + addr + "/ws"
+	})
+	srv.peerPresence = NewPeerPresenceTracker(ctx, PeerPresenceConfig{
+		Store: st,
+		Hub:   hub,
+	})
+	srv.peerCoord = NewPeerCoordinator(PeerCoordinatorConfig{
+		Store:         st,
+		Hub:           hub,
+		Orch:          orch,
+		Approvals:     approvals,
+		WorktreeMgr:   wtMgr,
+		Presence:      srv.peerPresence,
+		DefaultPolicy: defaultPeerPolicy,
+	})
+	srv.peerPresence.SetPolicyResolver(srv.peerCoord.ResolveEffectivePolicy)
+	srv.peerPresence.SetOnOverlapUpdated(func(projectID string, overlaps []protocol.FileOverlap) {
+		orch.goBg(func() {
+			if orch.bgCtx.Err() != nil {
+				return
+			}
+			polCtx, cancel := context.WithTimeout(orch.bgCtx, 3*time.Second)
+			pol := srv.peerCoord.ResolveEffectivePolicy(polCtx, projectID)
+			orch.HandlePeerOverlapsUpdated(polCtx, projectID, overlaps, pol)
+			cancel()
+		})
+	})
+
+	orch.SetSessionEnvBuilder(srv.peerAuth.BuildSessionEnv)
+	orch.SetPeerAwarenessProvider(srv.peerPresence)
+	orch.SetOnSessionClosed(func(sessionID string) {
+		srv.peerAuth.RevokeSession(sessionID)
+		srv.closePeerConnsForSession(sessionID)
+		srv.peerCoord.ClearSessionState(sessionID)
+	})
 	orch.SetOnHarnessesUpdated(srv.broadcastHarnessesUpdated)
 	return srv, nil
 }
@@ -229,7 +277,9 @@ func (s *Server) Start(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("daemon: listen loopback %q: %w", s.loopbackListenCfg, err)
 	}
+	s.addrMu.Lock()
 	s.loopbackLn = loopbackLn
+	s.addrMu.Unlock()
 
 	var wssURL string
 	if s.wssListenCfg != "" {
@@ -336,10 +386,13 @@ func (s *Server) Start(ctx context.Context) error {
 
 // LoopbackAddr returns the bound TCP address of the loopback listener (`host:port`).
 func (s *Server) LoopbackAddr() string {
-	if s.loopbackLn == nil {
+	s.addrMu.RLock()
+	ln := s.loopbackLn
+	s.addrMu.RUnlock()
+	if ln == nil {
 		return ""
 	}
-	return s.loopbackLn.Addr().String()
+	return ln.Addr().String()
 }
 
 // LoopbackWSURL returns the full `ws://<host>:<port>/ws` URL of the loopback listener.
@@ -392,6 +445,18 @@ func (s *Server) Store() *store.Store { return s.store }
 // Orchestrator returns the Session Orchestrator.
 func (s *Server) Orchestrator() *Orchestrator { return s.orch }
 
+// EventHub returns the daemon EventHub.
+func (s *Server) EventHub() *EventHub { return s.hub }
+
+// PeerAuth returns the session-scoped peer credential manager.
+func (s *Server) PeerAuth() *PeerAuthManager { return s.peerAuth }
+
+// PeerPresence returns the real-time peer presence and overlap tracker.
+func (s *Server) PeerPresence() *PeerPresenceTracker { return s.peerPresence }
+
+// PeerCoordinator returns the peer collaboration business-logic coordinator.
+func (s *Server) PeerCoordinator() *PeerCoordinator { return s.peerCoord }
+
 // Shutdown gracefully stops all listeners, active RPC streams, harness subprocesses,
 // PTY sessions, and removes <HomeDir>/daemon.json if written by this Server.
 func (s *Server) Shutdown(ctx context.Context) error {
@@ -428,6 +493,13 @@ func (s *Server) Shutdown(ctx context.Context) error {
 			errs = append(errs, err)
 		}
 
+		if s.peerPresence != nil {
+			s.peerPresence.Close()
+		}
+		if s.peerAuth != nil {
+			s.peerAuth.RevokeAll()
+		}
+
 		s.bgWG.Wait()
 
 		if s.ownsStore && s.store != nil {
@@ -461,13 +533,14 @@ func (s *Server) buildHTTPMux(mode protocol.TransportMode) *http.ServeMux {
 }
 
 func (s *Server) handleRPCWebSocket(w http.ResponseWriter, r *http.Request, mode protocol.TransportMode) {
-	preAuthed := false
+	var prePrincipal authPrincipal
 	if hdrToken := transport.ExtractBearerToken(r); hdrToken != "" {
-		if err := s.verifyBearerOrPairedToken(r.Context(), hdrToken); err != nil {
+		p, err := s.verifyConnectionToken(r.Context(), mode, hdrToken)
+		if err != nil {
 			writeHTTPJSONError(w, http.StatusUnauthorized, err)
 			return
 		}
-		preAuthed = true
+		prePrincipal = p
 	}
 
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
@@ -479,7 +552,7 @@ func (s *Server) handleRPCWebSocket(w http.ResponseWriter, r *http.Request, mode
 	stream := transport.NewWSStream(conn, mode, nil)
 	defer func() { _ = stream.Close() }()
 
-	s.serveRPCStream(r.Context(), stream, preAuthed)
+	s.serveRPCStream(r.Context(), stream, prePrincipal)
 }
 
 func (s *Server) serveOutboundRelayLoop(ctx context.Context) {
@@ -513,9 +586,32 @@ func (s *Server) serveOutboundRelayLoop(ctx context.Context) {
 
 		// Serve the active E2EE Relay stream until closed, then immediately re-bind
 		// the host route on skein-relay for subsequent client connections.
-		s.serveRPCStream(ctx, stream, false)
+		s.serveRPCStream(ctx, stream, authPrincipal{})
 		_ = stream.Close()
 	}
+}
+
+func (s *Server) verifyConnectionToken(ctx context.Context, mode protocol.TransportMode, candidate string) (authPrincipal, error) {
+	trimmed := strings.TrimSpace(candidate)
+	if trimmed == "" {
+		return authPrincipal{}, protocol.NewRPCError(protocol.CodeUnauthorized, protocol.ErrUnauthorized, "missing bearer token", nil)
+	}
+	if err := s.verifyBearerOrPairedToken(ctx, trimmed); err == nil {
+		return authPrincipal{role: authRoleAdmin}, nil
+	}
+	// Security invariant: SKEIN_PEER_TOKEN is strictly restricted to TransportLocal loopback.
+	// TransportWSS and TransportRelay MUST always reject peer tokens.
+	if mode == protocol.TransportLocal && s.peerAuth != nil {
+		if pp, ok := s.peerAuth.VerifyPeerToken(trimmed); ok {
+			return authPrincipal{
+				role:      authRolePeer,
+				sessionID: pp.SessionID,
+				projectID: pp.ProjectID,
+				token:     trimmed,
+			}, nil
+		}
+	}
+	return authPrincipal{}, protocol.NewRPCError(protocol.CodeUnauthorized, protocol.ErrUnauthorized, "invalid or revoked bearer token", nil)
 }
 
 func (s *Server) verifyBearerOrPairedToken(ctx context.Context, candidate string) error {
@@ -589,6 +685,44 @@ func (s *Server) closeAllConns() {
 	}
 }
 
+func (s *Server) closePeerConnsForSession(sessionID string) {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return
+	}
+	s.connsMu.RLock()
+	var matched []*rpcConn
+	for c := range s.conns {
+		p := c.getPrincipal()
+		if p.isPeer() && p.sessionID == sessionID {
+			matched = append(matched, c)
+		}
+	}
+	s.connsMu.RUnlock()
+
+	for _, c := range matched {
+		_ = c.stream.Close()
+	}
+}
+
+func resolveDefaultPeerPolicy(homeDir string, explicit *protocol.PeerPolicy) protocol.PeerPolicy {
+	if explicit != nil && explicit.Validate() == nil {
+		return *explicit
+	}
+	if trimmed := strings.TrimSpace(homeDir); trimmed != "" {
+		cfgPath := filepath.Join(trimmed, config.ConfigFileName)
+		if _, err := os.Stat(cfgPath); err == nil {
+			if mgr, _, loadErr := config.NewManager(trimmed); mgr != nil && loadErr == nil {
+				pol := mgr.Current().Config.Peer.ToProtocol()
+				if pol.Validate() == nil {
+					return pol
+				}
+			}
+		}
+	}
+	return config.DefaultConfig().Peer.ToProtocol()
+}
+
 func (s *Server) broadcastHarnessesUpdated(harnesses []protocol.HarnessInfo) {
 	select {
 	case <-s.shutdownCh:
@@ -618,7 +752,7 @@ func (s *Server) broadcastNotification(raw []byte) {
 	s.connsMu.RLock()
 	list := make([]*rpcConn, 0, len(s.conns))
 	for c := range s.conns {
-		if c.isAuthenticated() {
+		if c.isAdmin() {
 			list = append(list, c)
 		}
 	}

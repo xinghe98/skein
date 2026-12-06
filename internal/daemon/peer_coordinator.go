@@ -1,0 +1,1468 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/xinghe98/skein/internal/store"
+	"github.com/xinghe98/skein/internal/worktree"
+	"github.com/xinghe98/skein/pkg/protocol"
+)
+
+const (
+	defaultPeerDiffMaxBytes = 64 * 1024
+	hardPeerDiffMaxBytes    = 256 * 1024
+	defaultPeerWaitTimeout  = 30 * time.Second
+	maxPeerWaitTimeout      = 5 * time.Minute
+)
+
+// PeerCaller carries the authenticated caller identity into PeerCoordinator methods.
+// For peer-scoped connections (IsAdmin == false), SessionID and ProjectID are strictly
+// bound by the daemon from the verified SKEIN_PEER_TOKEN.
+type PeerCaller struct {
+	IsAdmin   bool
+	SessionID string
+	ProjectID string
+}
+
+// PeerCoordinatorConfig configures a PeerCoordinator.
+type PeerCoordinatorConfig struct {
+	Store         *store.Store
+	Hub           *EventHub
+	Orch          *Orchestrator
+	Approvals     *ApprovalQueue
+	WorktreeMgr   *worktree.Manager
+	Presence      *PeerPresenceTracker
+	DefaultPolicy protocol.PeerPolicy
+}
+
+type peerWakePair struct {
+	fromSessionID string
+	toSessionID   string
+}
+
+// PeerCoordinator implements all peer.* RPC business logic, project-scope isolation,
+// policy enforcement, hop-depth circuit breaking, wake cooldown rate limiting,
+// caller-anchored ask_on_wake approvals, and zero-polling reactive peer.wait.
+type PeerCoordinator struct {
+	store         *store.Store
+	hub           *EventHub
+	orch          *Orchestrator
+	approvals     *ApprovalQueue
+	worktreeMgr   *worktree.Manager
+	presence      *PeerPresenceTracker
+	defaultPolicy protocol.PeerPolicy
+
+	mu         sync.Mutex
+	lastWake   map[peerWakePair]time.Time
+	wakeGrants map[peerWakePair]bool
+	nowFn      func() time.Time
+}
+
+// NewPeerCoordinator constructs a PeerCoordinator.
+func NewPeerCoordinator(cfg PeerCoordinatorConfig) *PeerCoordinator {
+	defPol := cfg.DefaultPolicy
+	if err := defPol.Validate(); err != nil {
+		defPol = protocol.DefaultPeerPolicy()
+	}
+	return &PeerCoordinator{
+		store:         cfg.Store,
+		hub:           cfg.Hub,
+		orch:          cfg.Orch,
+		approvals:     cfg.Approvals,
+		worktreeMgr:   cfg.WorktreeMgr,
+		presence:      cfg.Presence,
+		defaultPolicy: defPol,
+		lastWake:      make(map[peerWakePair]time.Time),
+		wakeGrants:    make(map[peerWakePair]bool),
+		nowFn:         func() time.Time { return time.Now().UTC() },
+	}
+}
+
+func (c *PeerCoordinator) now() time.Time {
+	c.mu.Lock()
+	fn := c.nowFn
+	c.mu.Unlock()
+	if fn == nil {
+		return time.Now().UTC()
+	}
+	return fn().UTC()
+}
+
+// ClearSessionState drops cached wake grants and cooldown entries involving sessionID.
+func (c *PeerCoordinator) ClearSessionState(sessionID string) {
+	if c == nil {
+		return
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return
+	}
+	c.mu.Lock()
+	for pair := range c.wakeGrants {
+		if pair.fromSessionID == sessionID || pair.toSessionID == sessionID {
+			delete(c.wakeGrants, pair)
+		}
+	}
+	for pair := range c.lastWake {
+		if pair.fromSessionID == sessionID || pair.toSessionID == sessionID {
+			delete(c.lastWake, pair)
+		}
+	}
+	c.mu.Unlock()
+}
+
+// EffectivePolicy resolves the effective PeerPolicy for projectID using precedence:
+// project override (Store.GetPeerPolicy(projectID)) -> host override (Store.GetPeerPolicy("")) -> config default.
+func (c *PeerCoordinator) EffectivePolicy(ctx context.Context, projectID string) (protocol.PeerPolicy, bool, error) {
+	projectID = strings.TrimSpace(projectID)
+	effective := c.defaultPolicy
+	if err := effective.Validate(); err != nil {
+		effective = protocol.DefaultPeerPolicy()
+	}
+	inherited := true
+
+	if c.store == nil {
+		return effective, inherited, nil
+	}
+
+	hostPol, hasHost, err := c.store.GetPeerPolicy(ctx, "")
+	if err != nil {
+		return protocol.PeerPolicy{}, false, err
+	}
+	if hasHost && hostPol.Validate() == nil {
+		effective = hostPol
+		if projectID == "" {
+			inherited = false
+		}
+	}
+
+	if projectID != "" {
+		projPol, hasProj, err := c.store.GetPeerPolicy(ctx, projectID)
+		if err != nil {
+			return protocol.PeerPolicy{}, false, err
+		}
+		if hasProj && projPol.Validate() == nil {
+			effective = projPol
+			inherited = false
+		}
+	}
+
+	return effective, inherited, nil
+}
+
+// ResolveEffectivePolicy satisfies PeerPolicyResolver for PeerPresenceTracker.
+func (c *PeerCoordinator) ResolveEffectivePolicy(ctx context.Context, projectID string) protocol.PeerPolicy {
+	pol, _, err := c.EffectivePolicy(ctx, projectID)
+	if err != nil {
+		return c.defaultPolicy
+	}
+	return pol
+}
+
+// ListPeers returns live sibling presence, file overlaps, active claims, and effective policy
+// for the resolved project scope.
+func (c *PeerCoordinator) ListPeers(ctx context.Context, caller PeerCaller, params protocol.PeerListParams) (protocol.PeerListResult, error) {
+	if c.presence != nil {
+		c.presence.Sync(ctx)
+	}
+
+	var (
+		projectID       string
+		callerSessionID string
+	)
+	if !caller.IsAdmin {
+		projectID = strings.TrimSpace(caller.ProjectID)
+		callerSessionID = strings.TrimSpace(caller.SessionID)
+		if reqProj := strings.TrimSpace(params.ProjectID); reqProj != "" && reqProj != projectID {
+			return protocol.PeerListResult{}, protocol.NewPeerScopeDeniedError(
+				"peer cannot list sessions in another project",
+				map[string]any{"caller_project_id": projectID, "project_id": reqProj},
+			)
+		}
+	} else {
+		projectID = strings.TrimSpace(params.ProjectID)
+		callerSessionID = strings.TrimSpace(params.CallerSessionID)
+		if projectID == "" && callerSessionID != "" {
+			sess, err := c.store.GetSession(ctx, callerSessionID)
+			if err != nil {
+				return protocol.PeerListResult{}, err
+			}
+			projectID = sess.ProjectID
+		}
+	}
+
+	policy, _, err := c.EffectivePolicy(ctx, projectID)
+	if err != nil {
+		return protocol.PeerListResult{}, err
+	}
+
+	if policy.Policy == protocol.PeerPolicyOff && !caller.IsAdmin {
+		return protocol.PeerListResult{
+			ProjectID: projectID,
+			Peers:     []protocol.PeerPresence{},
+			Policy:    policy,
+		}, nil
+	}
+
+	var (
+		peers    []protocol.PeerPresence
+		overlaps []protocol.FileOverlap
+		claims   []protocol.PeerClaim
+	)
+	if c.presence != nil {
+		peers, overlaps, claims = c.presence.Snapshot(projectID)
+	} else {
+		peers = []protocol.PeerPresence{}
+	}
+
+	if !params.IncludeSelf && callerSessionID != "" {
+		filtered := make([]protocol.PeerPresence, 0, len(peers))
+		for _, p := range peers {
+			if p.SessionID == callerSessionID {
+				continue
+			}
+			filtered = append(filtered, p)
+		}
+		peers = filtered
+	}
+
+	return protocol.PeerListResult{
+		ProjectID: projectID,
+		Peers:     peers,
+		Overlaps:  overlaps,
+		Claims:    claims,
+		Policy:    policy,
+	}, nil
+}
+
+// ReadPeerDigest returns a sanitized, token-budgeted digest of a sibling session in the same project,
+// reusing BuildContextHandoff from handoff.go.
+func (c *PeerCoordinator) ReadPeerDigest(ctx context.Context, caller PeerCaller, params protocol.PeerDigestParams) (protocol.PeerDigestResult, error) {
+	if c.presence != nil {
+		c.presence.Sync(ctx)
+	}
+
+	targetID := strings.TrimSpace(params.TargetSessionID)
+	if targetID == "" {
+		return protocol.PeerDigestResult{}, protocol.NewRPCError(
+			protocol.CodeInvalidParams,
+			protocol.ErrInvalidParams,
+			"target_session_id is required",
+			nil,
+		)
+	}
+
+	targetSess, err := c.store.GetSession(ctx, targetID)
+	if err != nil {
+		return protocol.PeerDigestResult{}, err
+	}
+
+	callerProjectID, err := c.resolveCallerProject(ctx, caller, params.CallerSessionID)
+	if err != nil {
+		return protocol.PeerDigestResult{}, err
+	}
+	if callerProjectID != "" && targetSess.ProjectID != callerProjectID {
+		return protocol.PeerDigestResult{}, protocol.NewPeerScopeDeniedError(
+			"cannot read peer digest across projects",
+			map[string]any{
+				"caller_project_id": callerProjectID,
+				"target_project_id": targetSess.ProjectID,
+				"target_session_id": targetSess.ID,
+			},
+		)
+	}
+
+	policy, _, err := c.EffectivePolicy(ctx, targetSess.ProjectID)
+	if err != nil {
+		return protocol.PeerDigestResult{}, err
+	}
+	if policy.Policy == protocol.PeerPolicyOff && !caller.IsAdmin {
+		return protocol.PeerDigestResult{}, protocol.NewPeerDisabledError(
+			"peer collaboration is disabled by policy",
+			map[string]any{"project_id": targetSess.ProjectID},
+		)
+	}
+
+	mode := strings.ToLower(strings.TrimSpace(params.Mode))
+	if mode != "" && mode != HandoffModeFull && mode != HandoffModeDelta {
+		return protocol.PeerDigestResult{}, protocol.NewRPCError(
+			protocol.CodeInvalidParams,
+			protocol.ErrInvalidParams,
+			fmt.Sprintf("invalid digest mode %q", params.Mode),
+			map[string]any{"mode": params.Mode},
+		)
+	}
+	if mode == "" {
+		if params.AfterSeq > 0 {
+			mode = HandoffModeDelta
+		} else {
+			mode = HandoffModeFull
+		}
+	}
+
+	tokenCap := params.TokenCap
+	if tokenCap <= 0 {
+		tokenCap = policy.TokenCap
+	}
+
+	packet, err := BuildContextHandoff(ctx, c.store, HandoffBuildOptions{
+		SourceSessionID: targetSess.ID,
+		SourceHarness:   targetSess.Harness,
+		TargetHarness:   targetSess.Harness,
+		Mode:            mode,
+		AfterSeq:        params.AfterSeq,
+		TokenCap:        tokenCap,
+	})
+	if err != nil {
+		return protocol.PeerDigestResult{}, err
+	}
+
+	var (
+		branch       string
+		status       = targetSess.Status
+		summary      string
+		touchedFiles = slices.Clone(packet.ChangedFiles)
+	)
+	if c.presence != nil {
+		if pres, ok := c.presence.GetSessionPresence(targetSess.ID); ok {
+			branch = pres.Branch
+			if pres.Status != "" {
+				status = pres.Status
+			}
+			for _, f := range pres.TouchedFiles {
+				touchedFiles = appendUniqueSorted(touchedFiles, f)
+			}
+		}
+	}
+	if branch == "" && targetSess.SourceContext != nil {
+		branch = strings.TrimSpace(targetSess.SourceContext.Branch)
+	}
+	if branch == "" && targetSess.WorktreeID != "" {
+		if wt, wtErr := c.store.GetWorktree(ctx, targetSess.WorktreeID); wtErr == nil {
+			branch = wt.Branch
+		}
+	}
+	if digest, dErr := c.store.GetSessionDigest(ctx, targetSess.ID); dErr == nil {
+		if strings.TrimSpace(digest.Summary) != "" {
+			summary = sanitizeHandoffText(digest.Summary)
+		}
+	}
+	if summary == "" {
+		summary = packet.OriginalRequest
+	}
+
+	return protocol.PeerDigestResult{
+		SessionID:       targetSess.ID,
+		ProjectID:       targetSess.ProjectID,
+		Title:           targetSess.Title,
+		Harness:         targetSess.Harness,
+		Branch:          branch,
+		Status:          status,
+		Mode:            packet.Mode,
+		FromSeq:         packet.FromSeq,
+		ToSeq:           packet.ToSeq,
+		TokenCap:        packet.TokenCap,
+		EstimatedTokens: packet.EstimatedTokens,
+		Summary:         summary,
+		TouchedFiles:    touchedFiles,
+		PlanSteps:       packet.PlanSteps,
+		DigestText:      packet.PromptText,
+		GeneratedAt:     packet.GeneratedAt,
+	}, nil
+}
+
+// ReadPeerDiff returns a sibling session's structured diff summary and size-capped unified patch,
+// enforcing same-project scope isolation.
+func (c *PeerCoordinator) ReadPeerDiff(ctx context.Context, caller PeerCaller, params protocol.PeerDiffParams) (protocol.PeerDiffResult, error) {
+	targetID := strings.TrimSpace(params.TargetSessionID)
+	if targetID == "" {
+		return protocol.PeerDiffResult{}, protocol.NewRPCError(
+			protocol.CodeInvalidParams,
+			protocol.ErrInvalidParams,
+			"target_session_id is required",
+			nil,
+		)
+	}
+
+	targetSess, err := c.store.GetSession(ctx, targetID)
+	if err != nil {
+		return protocol.PeerDiffResult{}, err
+	}
+
+	callerProjectID, err := c.resolveCallerProject(ctx, caller, params.CallerSessionID)
+	if err != nil {
+		return protocol.PeerDiffResult{}, err
+	}
+	if callerProjectID != "" && targetSess.ProjectID != callerProjectID {
+		return protocol.PeerDiffResult{}, protocol.NewPeerScopeDeniedError(
+			"cannot read peer diff across projects",
+			map[string]any{
+				"caller_project_id": callerProjectID,
+				"target_project_id": targetSess.ProjectID,
+				"target_session_id": targetSess.ID,
+			},
+		)
+	}
+
+	policy, _, err := c.EffectivePolicy(ctx, targetSess.ProjectID)
+	if err != nil {
+		return protocol.PeerDiffResult{}, err
+	}
+	if policy.Policy == protocol.PeerPolicyOff && !caller.IsAdmin {
+		return protocol.PeerDiffResult{}, protocol.NewPeerDisabledError(
+			"peer collaboration is disabled by policy",
+			map[string]any{"project_id": targetSess.ProjectID},
+		)
+	}
+
+	if c.worktreeMgr == nil {
+		return protocol.PeerDiffResult{}, protocol.NewRPCError(
+			protocol.CodeCapabilityUnsupported,
+			protocol.ErrCapabilityUnsupported,
+			"worktree manager is unavailable",
+			nil,
+		)
+	}
+
+	wtPath, branch, err := c.resolveSessionWorktreePathAndBranch(ctx, targetSess)
+	if err != nil {
+		return protocol.PeerDiffResult{}, err
+	}
+
+	diff, err := c.worktreeMgr.Diff(ctx, wtPath)
+	if err != nil {
+		return protocol.PeerDiffResult{}, err
+	}
+
+	maxBytes := params.MaxBytes
+	if maxBytes <= 0 {
+		maxBytes = defaultPeerDiffMaxBytes
+	}
+	if maxBytes > hardPeerDiffMaxBytes {
+		maxBytes = hardPeerDiffMaxBytes
+	}
+
+	patch := diff.Patch
+	truncated := false
+	if len(patch) > maxBytes {
+		patch = truncateUTF8Bytes(patch, maxBytes)
+		truncated = true
+	}
+
+	wtID := targetSess.WorktreeID
+	if wtID == "" {
+		wtID = diff.WorktreeID
+	}
+
+	return protocol.PeerDiffResult{
+		SessionID:      targetSess.ID,
+		WorktreeID:     wtID,
+		Branch:         branch,
+		Patch:          patch,
+		Files:          diff.Files,
+		TotalAdditions: diff.TotalAdditions,
+		TotalDeletions: diff.TotalDeletions,
+		Truncated:      truncated,
+	}, nil
+}
+
+// SendPeerMessage validates policy, project scope, hop depth, wake cooldown, and optional
+// ask_on_wake approval (anchored on the caller session), persists the mailbox message,
+// emits EventPeerMessage, and optionally wakes/queues/steers the target session.
+func (c *PeerCoordinator) SendPeerMessage(ctx context.Context, caller PeerCaller, params protocol.PeerSendParams) (protocol.PeerSendResult, error) {
+	body := strings.TrimSpace(params.Body)
+	if body == "" {
+		return protocol.PeerSendResult{}, protocol.NewRPCError(
+			protocol.CodeInvalidParams,
+			protocol.ErrInvalidParams,
+			"body is required",
+			nil,
+		)
+	}
+
+	kind := params.Kind
+	if kind == "" {
+		kind = protocol.PeerMsgInfo
+	} else if !kind.Valid() {
+		return protocol.PeerSendResult{}, protocol.NewRPCError(
+			protocol.CodeInvalidParams,
+			protocol.ErrInvalidParams,
+			fmt.Sprintf("invalid peer message kind %q", params.Kind),
+			map[string]any{"kind": string(params.Kind)},
+		)
+	}
+
+	var (
+		fromSessionID string
+		projectID     string
+		fromSess      protocol.Session
+		hasFromSess   bool
+	)
+	if !caller.IsAdmin {
+		// Strictly bind sender identity from the verified peer token; ignore any forged FromSessionID.
+		fromSessionID = strings.TrimSpace(caller.SessionID)
+		projectID = strings.TrimSpace(caller.ProjectID)
+		if reqProj := strings.TrimSpace(params.ProjectID); reqProj != "" && reqProj != projectID {
+			return protocol.PeerSendResult{}, protocol.NewPeerScopeDeniedError(
+				"cannot send peer message outside caller project",
+				map[string]any{"caller_project_id": projectID, "project_id": reqProj},
+			)
+		}
+		if s, err := c.store.GetSession(ctx, fromSessionID); err == nil {
+			fromSess = s
+			hasFromSess = true
+		}
+	} else {
+		fromSessionID = strings.TrimSpace(params.FromSessionID)
+		projectID = strings.TrimSpace(params.ProjectID)
+		if fromSessionID != "" {
+			s, err := c.store.GetSession(ctx, fromSessionID)
+			if err != nil {
+				return protocol.PeerSendResult{}, err
+			}
+			fromSess = s
+			hasFromSess = true
+			if projectID == "" {
+				projectID = s.ProjectID
+			} else if s.ProjectID != projectID {
+				return protocol.PeerSendResult{}, protocol.NewPeerScopeDeniedError(
+					"from_session_id does not belong to project_id",
+					map[string]any{"from_session_id": fromSessionID, "project_id": projectID},
+				)
+			}
+		}
+	}
+
+	toSessionID := strings.TrimSpace(params.ToSessionID)
+	var (
+		targetSess    protocol.Session
+		hasTargetSess bool
+	)
+	if toSessionID != "" {
+		s, err := c.store.GetSession(ctx, toSessionID)
+		if err != nil {
+			return protocol.PeerSendResult{}, err
+		}
+		targetSess = s
+		hasTargetSess = true
+		if projectID == "" {
+			projectID = s.ProjectID
+		} else if s.ProjectID != projectID {
+			return protocol.PeerSendResult{}, protocol.NewPeerScopeDeniedError(
+				"cannot send peer message across projects",
+				map[string]any{
+					"caller_project_id": projectID,
+					"target_project_id": s.ProjectID,
+					"to_session_id":     toSessionID,
+				},
+			)
+		}
+		if params.Wake && fromSessionID != "" && toSessionID == fromSessionID {
+			return protocol.PeerSendResult{}, protocol.NewRPCError(
+				protocol.CodeInvalidParams,
+				protocol.ErrInvalidParams,
+				"cannot wake self session",
+				map[string]any{"session_id": fromSessionID},
+			)
+		}
+	}
+
+	if projectID == "" || fromSessionID == "" {
+		return protocol.PeerSendResult{}, protocol.NewRPCError(
+			protocol.CodeInvalidParams,
+			protocol.ErrInvalidParams,
+			"project_id and from_session_id are required",
+			nil,
+		)
+	}
+
+	policy, _, err := c.EffectivePolicy(ctx, projectID)
+	if err != nil {
+		return protocol.PeerSendResult{}, err
+	}
+
+	if policy.Policy == protocol.PeerPolicyOff {
+		return protocol.PeerSendResult{}, protocol.NewPeerDisabledError(
+			"peer collaboration is disabled by policy",
+			map[string]any{"project_id": projectID},
+		)
+	}
+
+	// Under ambient_read, silent mailbox messages are allowed, while wake requests are rejected.
+	if params.Wake && policy.Policy == protocol.PeerPolicyAmbientRead {
+		return protocol.PeerSendResult{}, protocol.NewPeerDisabledError(
+			"peer wake is disabled under ambient_read policy",
+			map[string]any{"project_id": projectID, "policy": string(policy.Policy)},
+		)
+	}
+
+	// Enforce hop-depth circuit breaker.
+	callerHop := 0
+	if c.orch != nil {
+		callerHop = c.orch.ActiveTurnHopDepth(fromSessionID)
+	}
+	nextHop := callerHop + 1
+	if nextHop > policy.MaxHopDepth {
+		return protocol.PeerSendResult{}, protocol.NewPeerHopLimitError(policy.MaxHopDepth, nextHop)
+	}
+
+	// Broadcast (ToSessionID == "") never auto-wakes idle sessions.
+	wantWake := params.Wake && toSessionID != ""
+
+	// Enforce per-(from, to) wake cooldown rate limit before requesting approval or waking.
+	pair := peerWakePair{fromSessionID: fromSessionID, toSessionID: toSessionID}
+	if wantWake && policy.WakeCooldownSec > 0 {
+		cooldown := time.Duration(policy.WakeCooldownSec) * time.Second
+		c.mu.Lock()
+		last, hasLast := c.lastWake[pair]
+		c.mu.Unlock()
+		if hasLast {
+			if elapsed := c.now().Sub(last); elapsed < cooldown {
+				retryAfter := int(math.Ceil((cooldown - elapsed).Seconds()))
+				if retryAfter < 1 {
+					retryAfter = 1
+				}
+				return protocol.PeerSendResult{}, protocol.NewPeerRateLimitedError(retryAfter, map[string]any{
+					"from_session_id": fromSessionID,
+					"to_session_id":   toSessionID,
+				})
+			}
+		}
+	}
+
+	// Under ask_on_wake, check session-level grant cache and anchor approval on callerSessionID.
+	var approvalID string
+	if wantWake && policy.Policy == protocol.PeerPolicyAskOnWake {
+		c.mu.Lock()
+		granted := c.wakeGrants[pair]
+		c.mu.Unlock()
+
+		if !granted {
+			if c.approvals == nil {
+				return protocol.PeerSendResult{}, protocol.NewPeerDisabledError(
+					"approval queue unavailable for ask_on_wake policy",
+					map[string]any{"from_session_id": fromSessionID, "to_session_id": toSessionID},
+				)
+			}
+			var callerTurnID string
+			if c.orch != nil {
+				callerTurnID = c.orch.ActiveTurnID(fromSessionID)
+			}
+			targetLabel := toSessionID
+			if hasTargetSess && strings.TrimSpace(targetSess.Title) != "" {
+				targetLabel = fmt.Sprintf("%s (%s)", targetSess.Title, toSessionID)
+			}
+			aprRes, aprErr := c.approvals.RequestApproval(ctx, protocol.ApprovalRequest{
+				SessionID:  fromSessionID, // MUST anchor on callerSessionID, never on targetSessionID!
+				TurnID:     callerTurnID,
+				Kind:       protocol.ApprovalCommand,
+				Boundary:   protocol.BoundaryPeerWake,
+				Command:    fmt.Sprintf("peer.wake %s -> %s: %s", fromSessionID, targetLabel, compactHandoffText(body, 120)),
+				ReasonCode: "peer_wake",
+				Options: []protocol.ApprovalDecision{
+					protocol.DecisionApproveOnce,
+					protocol.DecisionApproveSession,
+					protocol.DecisionDeny,
+				},
+			})
+			if aprErr != nil {
+				return protocol.PeerSendResult{}, aprErr
+			}
+			approvalID = aprRes.ApprovalID
+			switch aprRes.Decision {
+			case protocol.DecisionApproveSession:
+				c.mu.Lock()
+				c.wakeGrants[pair] = true
+				c.mu.Unlock()
+			case protocol.DecisionApproveOnce:
+			default:
+				return protocol.PeerSendResult{}, protocol.NewPeerDisabledError(
+					"peer wake denied by user",
+					map[string]any{
+						"approval_id":     approvalID,
+						"from_session_id": fromSessionID,
+						"to_session_id":   toSessionID,
+					},
+				)
+			}
+		}
+	}
+
+	msg := protocol.PeerMessage{
+		ProjectID:     projectID,
+		FromSessionID: fromSessionID,
+		ToSessionID:   toSessionID,
+		Kind:          kind,
+		ReplyToID:     strings.TrimSpace(params.ReplyToID),
+		Body:          body,
+		Artifacts:     slices.Clone(params.Artifacts),
+		HopDepth:      nextHop,
+	}
+	if hasFromSess {
+		msg.FromTitle = fromSess.Title
+		msg.FromHarness = fromSess.Harness
+		if fromSess.SourceContext != nil {
+			msg.FromBranch = strings.TrimSpace(fromSess.SourceContext.Branch)
+		}
+	}
+	if msg.FromBranch == "" && c.presence != nil {
+		if p, ok := c.presence.GetSessionPresence(fromSessionID); ok {
+			msg.FromBranch = p.Branch
+		}
+	}
+	if hasTargetSess {
+		msg.ToTitle = targetSess.Title
+	}
+
+	persisted, err := c.store.InsertPeerMessage(ctx, msg)
+	if err != nil {
+		return protocol.PeerSendResult{}, err
+	}
+	persisted.FromTitle = msg.FromTitle
+	persisted.FromHarness = msg.FromHarness
+	persisted.FromBranch = msg.FromBranch
+	persisted.ToTitle = msg.ToTitle
+
+	// Persist & fan out EventPeerMessage over EventHub.
+	anchorSessionID := toSessionID
+	if anchorSessionID == "" {
+		anchorSessionID = fromSessionID
+	}
+	if anchorSessionID != "" && c.hub != nil {
+		if env, evErr := c.store.AppendEvent(ctx, anchorSessionID, "", protocol.EventPeerMessage, protocol.PeerMessagePayload{
+			Message: persisted,
+		}); evErr == nil {
+			persisted.DeliveredSeq = env.Seq
+			c.hub.Publish(env)
+		}
+	}
+
+	if params.MarkRead && persisted.ReplyToID != "" {
+		_, _ = c.store.MarkPeerMessagesRead(ctx, projectID, fromSessionID, []string{persisted.ReplyToID})
+		if cnt, cErr := c.store.CountUnreadPeerMessages(ctx, projectID, fromSessionID); cErr == nil && c.presence != nil {
+			c.presence.SetUnreadCount(fromSessionID, cnt)
+		}
+	}
+
+	result := protocol.PeerSendResult{
+		Message:    persisted,
+		ApprovalID: approvalID,
+	}
+
+	if wantWake && c.orch != nil {
+		peerPrompt := formatPeerMessagePrompt(persisted)
+		running := c.orch.IsSessionRunning(toSessionID)
+		dispatched := false
+
+		if running && params.Steer && hasTargetSess && targetSess.Capabilities.CanSteer {
+			if _, steerErr := c.orch.SteerPeerTurn(ctx, protocol.SteerTurnParams{
+				SessionID:   toSessionID,
+				Instruction: peerPrompt,
+			}, nextHop); steerErr == nil {
+				result.Steered = true
+				dispatched = true
+			}
+		}
+
+		if !dispatched && running {
+			qRes, qErr := c.orch.QueuePeerTurn(ctx, protocol.QueueTurnParams{
+				SessionID: toSessionID,
+				Prompt:    peerPrompt,
+			}, nextHop)
+			if qErr != nil {
+				return result, qErr
+			}
+			if qRes.Position == 0 {
+				result.Woke = true
+			} else {
+				result.Queued = true
+			}
+			dispatched = true
+		}
+
+		if !dispatched {
+			if _, startErr := c.orch.StartPeerTurn(ctx, protocol.StartTurnParams{
+				SessionID: toSessionID,
+				Prompt:    peerPrompt,
+			}, nextHop); startErr != nil {
+				var rpcErr *protocol.RPCError
+				if errors.As(startErr, &rpcErr) && rpcErr.ErrorCode == protocol.ErrSessionBusy {
+					qRes, qErr := c.orch.QueuePeerTurn(ctx, protocol.QueueTurnParams{
+						SessionID: toSessionID,
+						Prompt:    peerPrompt,
+					}, nextHop)
+					if qErr != nil {
+						return result, qErr
+					}
+					if qRes.Position == 0 {
+						result.Woke = true
+					} else {
+						result.Queued = true
+					}
+					dispatched = true
+				} else {
+					return result, startErr
+				}
+			} else {
+				result.Woke = true
+				dispatched = true
+			}
+		}
+
+		if dispatched && policy.WakeCooldownSec > 0 {
+			now := c.now()
+			c.mu.Lock()
+			c.lastWake[pair] = now
+			c.mu.Unlock()
+		}
+	}
+
+	return result, nil
+}
+
+// ListPeerMessages lists persisted mailbox messages for a session/project and optionally marks them read.
+func (c *PeerCoordinator) ListPeerMessages(ctx context.Context, caller PeerCaller, params protocol.PeerMessagesParams) (protocol.PeerMessagesResult, error) {
+	var (
+		projectID string
+		sessionID string
+	)
+	if !caller.IsAdmin {
+		projectID = strings.TrimSpace(caller.ProjectID)
+		sessionID = strings.TrimSpace(caller.SessionID)
+		if reqProj := strings.TrimSpace(params.ProjectID); reqProj != "" && reqProj != projectID {
+			return protocol.PeerMessagesResult{}, protocol.NewPeerScopeDeniedError(
+				"cannot read peer messages from another project",
+				map[string]any{"caller_project_id": projectID, "project_id": reqProj},
+			)
+		}
+		policy, _, err := c.EffectivePolicy(ctx, projectID)
+		if err != nil {
+			return protocol.PeerMessagesResult{}, err
+		}
+		if policy.Policy == protocol.PeerPolicyOff {
+			return protocol.PeerMessagesResult{}, protocol.NewPeerDisabledError(
+				"peer collaboration is disabled by policy",
+				map[string]any{"project_id": projectID},
+			)
+		}
+	} else {
+		projectID = strings.TrimSpace(params.ProjectID)
+		sessionID = strings.TrimSpace(params.SessionID)
+		if projectID == "" && sessionID != "" {
+			sess, err := c.store.GetSession(ctx, sessionID)
+			if err != nil {
+				return protocol.PeerMessagesResult{}, err
+			}
+			projectID = sess.ProjectID
+		}
+	}
+
+	msgs, err := c.store.ListPeerMessages(ctx, store.PeerMessageFilter{
+		ProjectID:  projectID,
+		SessionID:  sessionID,
+		UnreadOnly: params.UnreadOnly,
+		Limit:      params.Limit,
+	})
+	if err != nil {
+		return protocol.PeerMessagesResult{}, err
+	}
+
+	if params.MarkRead {
+		ids := params.MessageIDs
+		if len(ids) == 0 && len(msgs) > 0 {
+			ids = make([]string, 0, len(msgs))
+			for _, m := range msgs {
+				if m.ReadAt == nil {
+					ids = append(ids, m.ID)
+				}
+			}
+		}
+		if len(ids) > 0 || sessionID != "" {
+			_, _ = c.store.MarkPeerMessagesRead(ctx, projectID, sessionID, ids)
+		}
+	}
+
+	unreadCount := 0
+	if sessionID != "" {
+		if cnt, cErr := c.store.CountUnreadPeerMessages(ctx, projectID, sessionID); cErr == nil {
+			unreadCount = cnt
+			if c.presence != nil {
+				c.presence.SetUnreadCount(sessionID, cnt)
+			}
+		}
+	}
+
+	return protocol.PeerMessagesResult{
+		Messages:    msgs,
+		UnreadCount: unreadCount,
+	}, nil
+}
+
+// WaitForPeer reactively blocks via EventHub until targetSession enters idle/waiting_approval,
+// completes a turn, receives a matching ReplyToID message, or TimeoutMS elapses (zero polling).
+func (c *PeerCoordinator) WaitForPeer(ctx context.Context, caller PeerCaller, params protocol.PeerWaitParams) (protocol.PeerWaitResult, error) {
+	var (
+		callerSessionID string
+		callerProjectID string
+	)
+	if !caller.IsAdmin {
+		callerSessionID = strings.TrimSpace(caller.SessionID)
+		callerProjectID = strings.TrimSpace(caller.ProjectID)
+	} else {
+		callerSessionID = strings.TrimSpace(params.CallerSessionID)
+		if callerSessionID != "" {
+			if s, err := c.store.GetSession(ctx, callerSessionID); err == nil {
+				callerProjectID = s.ProjectID
+			}
+		}
+	}
+
+	targetID := strings.TrimSpace(params.TargetSessionID)
+	replyToID := strings.TrimSpace(params.ReplyToID)
+	if targetID == "" && replyToID == "" {
+		return protocol.PeerWaitResult{}, protocol.NewRPCError(
+			protocol.CodeInvalidParams,
+			protocol.ErrInvalidParams,
+			"target_session_id or reply_to_id is required",
+			nil,
+		)
+	}
+
+	if targetID != "" {
+		targetSess, err := c.store.GetSession(ctx, targetID)
+		if err != nil {
+			return protocol.PeerWaitResult{}, err
+		}
+		if callerProjectID != "" && targetSess.ProjectID != callerProjectID {
+			return protocol.PeerWaitResult{}, protocol.NewPeerScopeDeniedError(
+				"cannot wait on peer session across projects",
+				map[string]any{
+					"caller_project_id": callerProjectID,
+					"target_project_id": targetSess.ProjectID,
+					"target_session_id": targetID,
+				},
+			)
+		}
+		if callerProjectID == "" {
+			callerProjectID = targetSess.ProjectID
+		}
+	}
+
+	if callerProjectID != "" && !caller.IsAdmin {
+		policy, _, err := c.EffectivePolicy(ctx, callerProjectID)
+		if err != nil {
+			return protocol.PeerWaitResult{}, err
+		}
+		if policy.Policy == protocol.PeerPolicyOff {
+			return protocol.PeerWaitResult{}, protocol.NewPeerDisabledError(
+				"peer collaboration is disabled by policy",
+				map[string]any{"project_id": callerProjectID},
+			)
+		}
+	}
+
+	until := strings.ToLower(strings.TrimSpace(params.Until))
+	if until == "" {
+		if replyToID != "" {
+			until = "reply"
+		} else {
+			until = "idle"
+		}
+	}
+	switch until {
+	case "idle", "reply", "turn_completed", "any":
+	default:
+		return protocol.PeerWaitResult{}, protocol.NewRPCError(
+			protocol.CodeInvalidParams,
+			protocol.ErrInvalidParams,
+			fmt.Sprintf("invalid peer.wait until condition %q", params.Until),
+			map[string]any{"until": params.Until},
+		)
+	}
+
+	timeout := defaultPeerWaitTimeout
+	if params.TimeoutMS > 0 {
+		timeout = time.Duration(params.TimeoutMS) * time.Millisecond
+		if timeout > maxPeerWaitTimeout {
+			timeout = maxPeerWaitTimeout
+		}
+	}
+
+	// Subscribe to EventHub BEFORE checking initial state to avoid lost wakeups.
+	sub, cancelSub := c.hub.Subscribe(nil)
+	defer cancelSub()
+
+	// Check already-persisted matching reply.
+	if replyToID != "" && (until == "reply" || until == "any") {
+		if replies, err := c.store.ListPeerMessages(ctx, store.PeerMessageFilter{
+			ProjectID: callerProjectID,
+			ReplyToID: replyToID,
+			Limit:     10,
+		}); err == nil {
+			for i := range replies {
+				m := replies[i]
+				if targetID != "" && m.FromSessionID != targetID {
+					continue
+				}
+				return protocol.PeerWaitResult{
+					Matched: true,
+					Reason:  "reply",
+					Reply:   &m,
+				}, nil
+			}
+		}
+	}
+
+	// Check if target is already in a waiting/idle state.
+	if targetID != "" && (until == "idle" || until == "any") {
+		if c.presence != nil {
+			c.presence.Sync(ctx)
+		}
+		running := c.orch != nil && c.orch.IsSessionRunning(targetID)
+		pres := c.snapshotSessionPresence(ctx, targetID, "")
+		if pres.Status == protocol.SessionWaitingApproval {
+			return protocol.PeerWaitResult{
+				Matched:  true,
+				Reason:   string(protocol.SessionWaitingApproval),
+				Presence: &pres,
+			}, nil
+		}
+		if !running && (pres.Status == protocol.SessionIdle || pres.Status == protocol.SessionStopped) {
+			return protocol.PeerWaitResult{
+				Matched:  true,
+				Reason:   string(pres.Status),
+				Presence: &pres,
+			}, nil
+		}
+	}
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return protocol.PeerWaitResult{}, ctx.Err()
+
+		case <-timer.C:
+			var presPtr *protocol.PeerPresence
+			if targetID != "" {
+				p := c.snapshotSessionPresence(ctx, targetID, "")
+				presPtr = &p
+			}
+			return protocol.PeerWaitResult{
+				Matched:  false,
+				TimedOut: true,
+				Reason:   "timeout",
+				Presence: presPtr,
+			}, nil
+
+		case env, ok := <-sub.Events():
+			if !ok {
+				return protocol.PeerWaitResult{
+					Matched: false,
+					Reason:  "hub_closed",
+				}, nil
+			}
+
+			// 1. Match incoming peer reply message.
+			if env.Type == protocol.EventPeerMessage && (until == "reply" || until == "any") {
+				var p protocol.PeerMessagePayload
+				if json.Unmarshal(env.Payload, &p) == nil {
+					msg := p.Message
+					if callerProjectID != "" && msg.ProjectID != callerProjectID {
+						continue
+					}
+					if targetID != "" && msg.FromSessionID != targetID {
+						continue
+					}
+					matched := false
+					if replyToID != "" {
+						matched = msg.ReplyToID == replyToID
+					} else if targetID != "" {
+						matched = callerSessionID == "" || msg.ToSessionID == callerSessionID || msg.ToSessionID == ""
+					}
+					if matched {
+						return protocol.PeerWaitResult{
+							Matched: true,
+							Reason:  "reply",
+							Reply:   &msg,
+						}, nil
+					}
+				}
+			}
+
+			// 2. Match target session lifecycle transition.
+			if targetID != "" && env.SessionID == targetID {
+				switch env.Type {
+				case protocol.EventTurnCompleted:
+					if until == "turn_completed" || until == "idle" || until == "any" {
+						p := c.snapshotSessionPresence(ctx, targetID, protocol.SessionIdle)
+						reason := "turn_completed"
+						if until == "idle" {
+							reason = string(protocol.SessionIdle)
+						}
+						return protocol.PeerWaitResult{
+							Matched:  true,
+							Reason:   reason,
+							Presence: &p,
+						}, nil
+					}
+
+				case protocol.EventApprovalRequested:
+					if until == "idle" || until == "any" {
+						p := c.snapshotSessionPresence(ctx, targetID, protocol.SessionWaitingApproval)
+						return protocol.PeerWaitResult{
+							Matched:  true,
+							Reason:   string(protocol.SessionWaitingApproval),
+							Presence: &p,
+						}, nil
+					}
+
+				case protocol.EventSessionError:
+					if until == "idle" || until == "any" || until == "turn_completed" {
+						p := c.snapshotSessionPresence(ctx, targetID, protocol.SessionError)
+						return protocol.PeerWaitResult{
+							Matched:  true,
+							Reason:   string(protocol.SessionError),
+							Presence: &p,
+						}, nil
+					}
+				}
+			}
+		}
+	}
+}
+
+// UpdatePeerClaim declares or releases advisory file/glob claims for a session and
+// immediately recomputes project file overlaps.
+func (c *PeerCoordinator) UpdatePeerClaim(ctx context.Context, caller PeerCaller, params protocol.PeerClaimParams) (protocol.PeerClaimResult, error) {
+	var (
+		sessionID string
+		projectID string
+	)
+	if !caller.IsAdmin {
+		sessionID = strings.TrimSpace(caller.SessionID)
+		projectID = strings.TrimSpace(caller.ProjectID)
+		if reqProj := strings.TrimSpace(params.ProjectID); reqProj != "" && reqProj != projectID {
+			return protocol.PeerClaimResult{}, protocol.NewPeerScopeDeniedError(
+				"cannot update peer claims in another project",
+				map[string]any{"caller_project_id": projectID, "project_id": reqProj},
+			)
+		}
+	} else {
+		sessionID = strings.TrimSpace(params.SessionID)
+		projectID = strings.TrimSpace(params.ProjectID)
+		if sessionID == "" {
+			return protocol.PeerClaimResult{}, protocol.NewRPCError(
+				protocol.CodeInvalidParams,
+				protocol.ErrInvalidParams,
+				"session_id is required",
+				nil,
+			)
+		}
+		sess, err := c.store.GetSession(ctx, sessionID)
+		if err != nil {
+			return protocol.PeerClaimResult{}, err
+		}
+		if projectID == "" {
+			projectID = sess.ProjectID
+		} else if sess.ProjectID != projectID {
+			return protocol.PeerClaimResult{}, protocol.NewPeerScopeDeniedError(
+				"session does not belong to project",
+				map[string]any{"session_id": sessionID, "project_id": projectID},
+			)
+		}
+	}
+
+	policy, _, err := c.EffectivePolicy(ctx, projectID)
+	if err != nil {
+		return protocol.PeerClaimResult{}, err
+	}
+	if policy.Policy == protocol.PeerPolicyOff && !caller.IsAdmin {
+		return protocol.PeerClaimResult{}, protocol.NewPeerDisabledError(
+			"peer collaboration is disabled by policy",
+			map[string]any{"project_id": projectID},
+		)
+	}
+
+	if params.Release {
+		if _, err := c.store.ReleasePeerClaims(ctx, projectID, sessionID, params.Paths); err != nil {
+			return protocol.PeerClaimResult{}, err
+		}
+	} else {
+		if len(params.Paths) == 0 {
+			return protocol.PeerClaimResult{}, protocol.NewRPCError(
+				protocol.CodeInvalidParams,
+				protocol.ErrInvalidParams,
+				"paths must not be empty when declaring peer claims",
+				nil,
+			)
+		}
+		for _, p := range params.Paths {
+			if strings.TrimSpace(p) == "" {
+				continue
+			}
+			if _, err := c.store.UpsertPeerClaim(ctx, protocol.PeerClaim{
+				ProjectID: projectID,
+				SessionID: sessionID,
+				PathGlob:  p,
+				Note:      params.Note,
+			}); err != nil {
+				return protocol.PeerClaimResult{}, err
+			}
+		}
+	}
+
+	var overlaps []protocol.FileOverlap
+	if c.presence != nil {
+		c.presence.Sync(ctx)
+		overlaps = c.presence.SyncClaims(ctx, projectID, sessionID)
+	}
+
+	claims, err := c.store.ListPeerClaims(ctx, projectID, "")
+	if err != nil {
+		return protocol.PeerClaimResult{}, err
+	}
+
+	return protocol.PeerClaimResult{
+		Claims:   claims,
+		Overlaps: overlaps,
+	}, nil
+}
+
+// GetPeerPolicy returns the effective peer policy for params.ProjectID (or host default).
+func (c *PeerCoordinator) GetPeerPolicy(ctx context.Context, caller PeerCaller, params protocol.PeerPolicyGetParams) (protocol.PeerPolicyGetResult, error) {
+	projectID := strings.TrimSpace(params.ProjectID)
+	if !caller.IsAdmin {
+		if projectID != "" && projectID != caller.ProjectID {
+			return protocol.PeerPolicyGetResult{}, protocol.NewPeerScopeDeniedError(
+				"cannot read peer policy for another project",
+				map[string]any{"caller_project_id": caller.ProjectID, "project_id": projectID},
+			)
+		}
+		if projectID == "" {
+			projectID = caller.ProjectID
+		}
+	}
+
+	pol, inherited, err := c.EffectivePolicy(ctx, projectID)
+	if err != nil {
+		return protocol.PeerPolicyGetResult{}, err
+	}
+	return protocol.PeerPolicyGetResult{
+		ProjectID: projectID,
+		Policy:    pol,
+		Inherited: inherited,
+	}, nil
+}
+
+// SetPeerPolicy validates and persists host- or project-level peer policy overrides
+// and emits EventPeerPolicyUpdated. Admin-only.
+func (c *PeerCoordinator) SetPeerPolicy(ctx context.Context, caller PeerCaller, params protocol.PeerPolicySetParams) (protocol.PeerPolicySetResult, error) {
+	if !caller.IsAdmin {
+		return protocol.PeerPolicySetResult{}, protocol.NewRPCError(
+			protocol.CodeUnauthorized,
+			protocol.ErrUnauthorized,
+			"peer connections are not permitted to modify peer policy",
+			nil,
+		)
+	}
+
+	projectID := strings.TrimSpace(params.ProjectID)
+	if projectID != "" {
+		if _, err := c.store.GetProject(ctx, projectID); err != nil {
+			return protocol.PeerPolicySetResult{}, err
+		}
+	}
+
+	cur, _, err := c.EffectivePolicy(ctx, projectID)
+	if err != nil {
+		return protocol.PeerPolicySetResult{}, err
+	}
+
+	if params.Policy != nil {
+		cur.Policy = *params.Policy
+	}
+	if params.Ambient != nil {
+		cur.Ambient = *params.Ambient
+	}
+	if params.SteerOnConflict != nil {
+		cur.SteerOnConflict = *params.SteerOnConflict
+	}
+	if params.MaxHopDepth != nil {
+		cur.MaxHopDepth = *params.MaxHopDepth
+	}
+	if params.TokenCap != nil {
+		cur.TokenCap = *params.TokenCap
+	}
+	if params.WakeCooldownSec != nil {
+		cur.WakeCooldownSec = *params.WakeCooldownSec
+	}
+
+	if err := cur.Validate(); err != nil {
+		return protocol.PeerPolicySetResult{}, err
+	}
+
+	if err := c.store.UpsertPeerPolicy(ctx, projectID, cur); err != nil {
+		return protocol.PeerPolicySetResult{}, err
+	}
+
+	// Emit EventPeerPolicyUpdated over EventHub (anchored on a live/stored session if one exists).
+	payload := protocol.PeerPolicyUpdatedPayload{
+		ProjectID: projectID,
+		Policy:    cur,
+	}
+	c.emitProjectOrHostEvent(ctx, projectID, protocol.EventPeerPolicyUpdated, payload)
+
+	return protocol.PeerPolicySetResult{
+		ProjectID: projectID,
+		Policy:    cur,
+	}, nil
+}
+
+func (c *PeerCoordinator) emitProjectOrHostEvent(ctx context.Context, projectID string, typ protocol.EventType, payload any) {
+	if c.hub == nil {
+		return
+	}
+	var anchorSessionID string
+	if c.store != nil {
+		if sessions, err := c.store.ListSessions(ctx, projectID, false); err == nil && len(sessions) > 0 {
+			anchorSessionID = sessions[0].ID
+		} else if projectID != "" {
+			if sessions, err := c.store.ListSessions(ctx, "", false); err == nil && len(sessions) > 0 {
+				anchorSessionID = sessions[0].ID
+			}
+		}
+	}
+	if anchorSessionID != "" && c.store != nil {
+		if env, err := c.store.AppendEvent(ctx, anchorSessionID, "", typ, payload); err == nil {
+			c.hub.Publish(env)
+			return
+		}
+	}
+	if raw, err := json.Marshal(payload); err == nil {
+		c.hub.Publish(protocol.EventEnvelope{
+			Seq:       0,
+			SessionID: anchorSessionID,
+			Timestamp: time.Now().UTC(),
+			Type:      typ,
+			Payload:   raw,
+		})
+	}
+}
+
+func (c *PeerCoordinator) resolveCallerProject(ctx context.Context, caller PeerCaller, callerSessionID string) (string, error) {
+	if !caller.IsAdmin {
+		return strings.TrimSpace(caller.ProjectID), nil
+	}
+	sid := strings.TrimSpace(callerSessionID)
+	if sid == "" {
+		return "", nil
+	}
+	sess, err := c.store.GetSession(ctx, sid)
+	if err != nil {
+		return "", err
+	}
+	return sess.ProjectID, nil
+}
+
+func (c *PeerCoordinator) resolveSessionWorktreePathAndBranch(ctx context.Context, sess protocol.Session) (string, string, error) {
+	var wtPath, branch string
+	if strings.TrimSpace(sess.WorktreeID) != "" {
+		if wt, err := c.store.GetWorktree(ctx, sess.WorktreeID); err == nil {
+			wtPath = strings.TrimSpace(wt.Path)
+			branch = strings.TrimSpace(wt.Branch)
+		}
+	}
+	if sess.SourceContext != nil {
+		if wtPath == "" {
+			wtPath = strings.TrimSpace(sess.SourceContext.WorktreePath)
+		}
+		if branch == "" {
+			branch = strings.TrimSpace(sess.SourceContext.Branch)
+		}
+	}
+	if wtPath == "" {
+		proj, err := c.store.GetProject(ctx, sess.ProjectID)
+		if err != nil {
+			return "", "", err
+		}
+		wtPath = strings.TrimSpace(proj.RootPath)
+		if branch == "" {
+			branch = strings.TrimSpace(proj.DefaultBranch)
+		}
+	}
+	return wtPath, branch, nil
+}
+
+func (c *PeerCoordinator) snapshotSessionPresence(ctx context.Context, sessionID string, overrideStatus protocol.SessionStatus) protocol.PeerPresence {
+	if c.presence != nil {
+		if p, ok := c.presence.GetSessionPresence(sessionID); ok {
+			if overrideStatus != "" {
+				p.Status = overrideStatus
+			}
+			return p
+		}
+	}
+	p := protocol.PeerPresence{SessionID: sessionID, Status: overrideStatus}
+	if c.store != nil {
+		if sess, err := c.store.GetSession(ctx, sessionID); err == nil {
+			p.ProjectID = sess.ProjectID
+			p.Title = sess.Title
+			p.Harness = sess.Harness
+			p.Model = sess.Model
+			p.WorktreeID = sess.WorktreeID
+			if p.Status == "" {
+				p.Status = sess.Status
+			}
+			p.LastSeq = sess.LastSeq
+			p.UpdatedAt = sess.UpdatedAt
+			if sess.SourceContext != nil {
+				p.Branch = sess.SourceContext.Branch
+				p.WorktreePath = sess.SourceContext.WorktreePath
+			}
+		}
+	}
+	return p
+}
+
+func formatPeerMessagePrompt(msg protocol.PeerMessage) string {
+	var b strings.Builder
+	attrs := []string{
+		fmt.Sprintf("id=%q", sanitizeXMLAttr(msg.ID)),
+		fmt.Sprintf("from=%q", sanitizeXMLAttr(msg.FromSessionID)),
+	}
+	if t := sanitizeXMLAttr(msg.FromTitle); t != "" {
+		attrs = append(attrs, fmt.Sprintf("from_title=%q", t))
+	}
+	if msg.FromHarness != "" {
+		attrs = append(attrs, fmt.Sprintf("from_harness=%q", string(msg.FromHarness)))
+	}
+	attrs = append(attrs, fmt.Sprintf("kind=%q", string(msg.Kind)))
+	if msg.ReplyToID != "" {
+		attrs = append(attrs, fmt.Sprintf("reply_to=%q", sanitizeXMLAttr(msg.ReplyToID)))
+	}
+	if msg.HopDepth > 0 {
+		attrs = append(attrs, fmt.Sprintf("hop_depth=\"%d\"", msg.HopDepth))
+	}
+	b.WriteString("<skein_peer_message ")
+	b.WriteString(strings.Join(attrs, " "))
+	b.WriteString(">\n")
+	b.WriteString(sanitizeHandoffText(msg.Body))
+	if len(msg.Artifacts) > 0 {
+		b.WriteString("\n<artifacts>")
+		b.WriteString(sanitizeHandoffText(strings.Join(msg.Artifacts, ", ")))
+		b.WriteString("</artifacts>")
+	}
+	b.WriteString("\n</skein_peer_message>")
+	return b.String()
+}

@@ -191,14 +191,41 @@ type PairedRevokeParams struct {
 	ID       string `json:"id,omitempty"`
 }
 
+type authRole uint8
+
+const (
+	authRoleNone authRole = iota
+	authRoleAdmin
+	authRolePeer
+)
+
+type authPrincipal struct {
+	role      authRole
+	sessionID string
+	projectID string
+	token     string
+}
+
+func (p authPrincipal) isAuthenticated() bool { return p.role != authRoleNone }
+func (p authPrincipal) isAdmin() bool         { return p.role == authRoleAdmin }
+func (p authPrincipal) isPeer() bool          { return p.role == authRolePeer }
+
+func (p authPrincipal) peerCaller() PeerCaller {
+	return PeerCaller{
+		IsAdmin:   p.role == authRoleAdmin,
+		SessionID: p.sessionID,
+		ProjectID: p.projectID,
+	}
+}
+
 type rpcConn struct {
 	srv    *Server
 	stream transport.Stream
 
 	writeMu sync.Mutex
 
-	authMu        sync.RWMutex
-	authenticated bool
+	authMu    sync.RWMutex
+	principal authPrincipal
 
 	subMu       sync.Mutex
 	subCancel   func()
@@ -206,25 +233,55 @@ type rpcConn struct {
 	lastSentSeq uint64
 }
 
-func newRPCConn(srv *Server, stream transport.Stream, preAuthenticated bool) *rpcConn {
+func newRPCConn(srv *Server, stream transport.Stream, initial authPrincipal) *rpcConn {
 	return &rpcConn{
-		srv:           srv,
-		stream:        stream,
-		authenticated: preAuthenticated,
+		srv:       srv,
+		stream:    stream,
+		principal: initial,
 	}
 }
 
-func (c *rpcConn) isAuthenticated() bool {
+func (c *rpcConn) getPrincipal() authPrincipal {
 	c.authMu.RLock()
-	ok := c.authenticated
+	p := c.principal
 	c.authMu.RUnlock()
-	return ok
+	return p
 }
 
-func (c *rpcConn) setAuthenticated(v bool) {
+func (c *rpcConn) setPrincipal(p authPrincipal) {
 	c.authMu.Lock()
-	c.authenticated = v
+	c.principal = p
 	c.authMu.Unlock()
+}
+
+func (c *rpcConn) isAuthenticated() bool {
+	return c.getPrincipal().isAuthenticated()
+}
+
+func (c *rpcConn) isAdmin() bool {
+	return c.getPrincipal().isAdmin()
+}
+
+func (c *rpcConn) isPeer() bool {
+	return c.getPrincipal().isPeer()
+}
+
+func isPeerAllowedMethod(method string) bool {
+	switch method {
+	case protocol.MethodDaemonPing,
+		protocol.MethodAuthHandshake,
+		protocol.MethodPeerList,
+		protocol.MethodPeerDigest,
+		protocol.MethodPeerDiff,
+		protocol.MethodPeerSend,
+		protocol.MethodPeerMessages,
+		protocol.MethodPeerWait,
+		protocol.MethodPeerClaim,
+		protocol.MethodPeerPolicyGet:
+		return true
+	default:
+		return false
+	}
 }
 
 func (c *rpcConn) writeRaw(ctx context.Context, frame []byte) error {
@@ -312,13 +369,15 @@ func (c *rpcConn) subscribeEvents(ctx context.Context, params protocol.Subscribe
 	go func() {
 		defer close(done)
 		pushEnv := func(env protocol.EventEnvelope) bool {
-			c.subMu.Lock()
-			if env.Seq <= c.lastSentSeq {
+			if env.Seq > 0 {
+				c.subMu.Lock()
+				if env.Seq <= c.lastSentSeq {
+					c.subMu.Unlock()
+					return true
+				}
+				c.lastSentSeq = env.Seq
 				c.subMu.Unlock()
-				return true
 			}
-			c.lastSentSeq = env.Seq
-			c.subMu.Unlock()
 
 			notif, err := protocol.NewNotification(protocol.NotifyEvent, env)
 			if err != nil {
@@ -340,7 +399,7 @@ func (c *rpcConn) subscribeEvents(ctx context.Context, params protocol.Subscribe
 			}
 		}
 		for env := range sub.Events() {
-			if params.AfterSeq > 0 && env.Seq <= params.AfterSeq {
+			if env.Seq > 0 && params.AfterSeq > 0 && env.Seq <= params.AfterSeq {
 				continue
 			}
 			if !pushEnv(env) {
@@ -355,11 +414,11 @@ func (c *rpcConn) subscribeEvents(ctx context.Context, params protocol.Subscribe
 	}, nil
 }
 
-func (s *Server) serveRPCStream(parentCtx context.Context, stream transport.Stream, preAuthenticated bool) {
+func (s *Server) serveRPCStream(parentCtx context.Context, stream transport.Stream, prePrincipal authPrincipal) {
 	connCtx, cancelConn := context.WithCancel(parentCtx)
 	defer cancelConn()
 
-	conn := newRPCConn(s, stream, preAuthenticated)
+	conn := newRPCConn(s, stream, prePrincipal)
 	s.registerConn(conn)
 	defer func() {
 		conn.closeSubscription()
@@ -439,7 +498,8 @@ func (s *Server) dispatchAndRespond(ctx context.Context, conn *rpcConn, req prot
 }
 
 func (s *Server) routeMethod(ctx context.Context, conn *rpcConn, method string, rawParams json.RawMessage) (any, error) {
-	if !conn.isAuthenticated() {
+	principal := conn.getPrincipal()
+	if !principal.isAuthenticated() {
 		switch method {
 		case protocol.MethodAuthHandshake, protocol.MethodAuthPair:
 		default:
@@ -448,6 +508,23 @@ func (s *Server) routeMethod(ctx context.Context, conn *rpcConn, method string, 
 				protocol.ErrUnauthorized,
 				"connection must authenticate via auth.handshake or auth.pair first",
 				nil,
+			)
+		}
+	} else if principal.isPeer() {
+		if s.peerAuth == nil || !s.peerAuth.IsTokenValidForSession(principal.token, principal.sessionID) {
+			return nil, protocol.NewRPCError(
+				protocol.CodeUnauthorized,
+				protocol.ErrUnauthorized,
+				"peer token has been revoked",
+				nil,
+			)
+		}
+		if !isPeerAllowedMethod(method) {
+			return nil, protocol.NewRPCError(
+				protocol.CodeUnauthorized,
+				protocol.ErrUnauthorized,
+				fmt.Sprintf("peer connection is not permitted to invoke %q", method),
+				map[string]any{"method": method},
 			)
 		}
 	}
@@ -469,12 +546,18 @@ func (s *Server) routeMethod(ctx context.Context, conn *rpcConn, method string, 
 			return nil, err
 		}
 		if strings.TrimSpace(params.Token) != "" {
-			if err := s.verifyBearerOrPairedToken(ctx, params.Token); err != nil {
+			p, err := s.verifyConnectionToken(ctx, conn.stream.Mode(), params.Token)
+			if err != nil {
 				return nil, err
 			}
-			conn.setAuthenticated(true)
-		} else if !conn.isAuthenticated() {
+			conn.setPrincipal(p)
+			principal = p
+		} else if !principal.isAuthenticated() {
 			return nil, protocol.NewRPCError(protocol.CodeUnauthorized, protocol.ErrUnauthorized, "missing bearer token in auth.handshake", nil)
+		}
+		var harnesses []protocol.HarnessInfo
+		if principal.isAdmin() {
+			harnesses = s.orch.ProbeAll(ctx)
 		}
 		return protocol.AuthHandshakeResponse{
 			HostID:        s.hostID,
@@ -482,7 +565,7 @@ func (s *Server) routeMethod(ctx context.Context, conn *rpcConn, method string, 
 			DaemonVersion: s.daemonVersion,
 			SchemaVersion: protocol.SchemaVersion,
 			CurrentSeq:    s.store.CurrentSeq(),
-			Harnesses:     s.orch.ProbeAll(ctx),
+			Harnesses:     harnesses,
 			ZeroTelemetry: true,
 		}, nil
 
@@ -495,7 +578,7 @@ func (s *Server) routeMethod(ctx context.Context, conn *rpcConn, method string, 
 		if err != nil {
 			return nil, err
 		}
-		conn.setAuthenticated(true)
+		conn.setPrincipal(authPrincipal{role: authRoleAdmin})
 		return resp, nil
 
 	case MethodAuthPairInvite:
@@ -627,7 +710,14 @@ func (s *Server) routeMethod(ctx context.Context, conn *rpcConn, method string, 
 		if err := decodeParams(rawParams, &params, true); err != nil {
 			return nil, err
 		}
-		return s.store.GetSessionDigest(ctx, params.SessionID)
+		digest, err := s.store.GetSessionDigest(ctx, params.SessionID)
+		if err != nil {
+			return nil, err
+		}
+		if s.peerPresence != nil {
+			s.peerPresence.EnrichSessionDigest(&digest)
+		}
+		return digest, nil
 
 	case protocol.MethodSessionRename:
 		var params SessionRenameParams
@@ -647,9 +737,23 @@ func (s *Server) routeMethod(ctx context.Context, conn *rpcConn, method string, 
 		}
 		if archived {
 			_ = s.orch.CloseSession(params.SessionID)
+			if s.peerAuth != nil {
+				s.peerAuth.RevokeSession(params.SessionID)
+			}
+			s.closePeerConnsForSession(params.SessionID)
+			if s.peerCoord != nil {
+				s.peerCoord.ClearSessionState(params.SessionID)
+			}
 		}
 		if err := s.store.ArchiveSession(ctx, params.SessionID, archived); err != nil {
 			return nil, err
+		}
+		if s.peerPresence != nil {
+			if archived {
+				s.peerPresence.NotifySessionRemoved(params.SessionID)
+			} else {
+				s.peerPresence.RefreshSession(ctx, params.SessionID)
+			}
 		}
 		return map[string]bool{"ok": true}, nil
 
@@ -719,6 +823,69 @@ func (s *Server) routeMethod(ctx context.Context, conn *rpcConn, method string, 
 			return nil, err
 		}
 		return s.handleMemoryUpsert(ctx, params)
+
+	case protocol.MethodPeerList:
+		var params protocol.PeerListParams
+		if err := decodeParams(rawParams, &params, false); err != nil {
+			return nil, err
+		}
+		return s.peerCoord.ListPeers(ctx, principal.peerCaller(), params)
+
+	case protocol.MethodPeerDigest:
+		var params protocol.PeerDigestParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		return s.peerCoord.ReadPeerDigest(ctx, principal.peerCaller(), params)
+
+	case protocol.MethodPeerDiff:
+		var params protocol.PeerDiffParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		return s.peerCoord.ReadPeerDiff(ctx, principal.peerCaller(), params)
+
+	case protocol.MethodPeerSend:
+		var params protocol.PeerSendParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		return s.peerCoord.SendPeerMessage(ctx, principal.peerCaller(), params)
+
+	case protocol.MethodPeerMessages:
+		var params protocol.PeerMessagesParams
+		if err := decodeParams(rawParams, &params, false); err != nil {
+			return nil, err
+		}
+		return s.peerCoord.ListPeerMessages(ctx, principal.peerCaller(), params)
+
+	case protocol.MethodPeerWait:
+		var params protocol.PeerWaitParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		return s.peerCoord.WaitForPeer(ctx, principal.peerCaller(), params)
+
+	case protocol.MethodPeerClaim:
+		var params protocol.PeerClaimParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		return s.peerCoord.UpdatePeerClaim(ctx, principal.peerCaller(), params)
+
+	case protocol.MethodPeerPolicyGet:
+		var params protocol.PeerPolicyGetParams
+		if err := decodeParams(rawParams, &params, false); err != nil {
+			return nil, err
+		}
+		return s.peerCoord.GetPeerPolicy(ctx, principal.peerCaller(), params)
+
+	case protocol.MethodPeerPolicySet:
+		var params protocol.PeerPolicySetParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		return s.peerCoord.SetPeerPolicy(ctx, principal.peerCaller(), params)
 
 	case protocol.MethodTurnStart:
 		var params StartTurnRPCParams
@@ -933,6 +1100,7 @@ func (s *Server) handleProjectRemove(ctx context.Context, projectID string) (any
 	if err != nil {
 		return nil, err
 	}
+	sessions, _ := s.store.ListSessions(ctx, proj.ID, true)
 	wts, _ := s.store.ListWorktrees(ctx, proj.ID)
 	for _, wt := range wts {
 		_ = s.orch.CloseSessionsInWorktree(ctx, wt.Path)
@@ -940,6 +1108,19 @@ func (s *Server) handleProjectRemove(ctx context.Context, projectID string) (any
 	}
 	_ = s.orch.CloseSessionsInWorktree(ctx, proj.RootPath)
 	_ = s.ptyMgr.CloseByPathPrefix(proj.RootPath)
+
+	for _, sess := range sessions {
+		if s.peerAuth != nil {
+			s.peerAuth.RevokeSession(sess.ID)
+		}
+		s.closePeerConnsForSession(sess.ID)
+		if s.peerCoord != nil {
+			s.peerCoord.ClearSessionState(sess.ID)
+		}
+		if s.peerPresence != nil {
+			s.peerPresence.NotifySessionRemoved(sess.ID)
+		}
+	}
 
 	if err := s.store.DeleteProject(ctx, proj.ID); err != nil {
 		return nil, err
