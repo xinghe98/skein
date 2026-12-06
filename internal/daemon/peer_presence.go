@@ -932,28 +932,26 @@ func (t *PeerPresenceTracker) NotifySessionRemoved(sessionID string) {
 		break
 	}
 	overlaps, overlapsChanged := t.recomputeProjectOverlapsLocked(projID)
-	if anchorID != "" {
+	jobs = append(jobs, peerEmitJob{
+		anchorSessionID: anchorID,
+		eventType:       protocol.EventPeerPresenceUpdated,
+		payload: protocol.PeerPresenceUpdatedPayload{
+			ProjectID: projID,
+			Peers:     t.buildProjectPeersLocked(projID),
+			Claims:    clonePeerClaims(t.claimsByProject[projID]),
+		},
+	})
+	if overlapsChanged {
 		jobs = append(jobs, peerEmitJob{
 			anchorSessionID: anchorID,
-			eventType:       protocol.EventPeerPresenceUpdated,
-			payload: protocol.PeerPresenceUpdatedPayload{
+			eventType:       protocol.EventPeerOverlapUpdated,
+			payload: protocol.PeerOverlapUpdatedPayload{
 				ProjectID: projID,
-				Peers:     t.buildProjectPeersLocked(projID),
-				Claims:    clonePeerClaims(t.claimsByProject[projID]),
+				Overlaps:  cloneFileOverlaps(overlaps),
 			},
+			overlapProject: projID,
+			overlaps:       cloneFileOverlaps(overlaps),
 		})
-		if overlapsChanged {
-			jobs = append(jobs, peerEmitJob{
-				anchorSessionID: anchorID,
-				eventType:       protocol.EventPeerOverlapUpdated,
-				payload: protocol.PeerOverlapUpdatedPayload{
-					ProjectID: projID,
-					Overlaps:  cloneFileOverlaps(overlaps),
-				},
-				overlapProject: projID,
-				overlaps:       cloneFileOverlaps(overlaps),
-			})
-		}
 	}
 	t.mu.Unlock()
 

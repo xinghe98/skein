@@ -978,7 +978,7 @@ func (c *PeerCoordinator) WaitForPeer(ctx context.Context, caller PeerCaller, pa
 		}
 	}
 	switch until {
-	case "idle", "reply", "turn_completed", "any":
+	case "idle", "reply", "waiting_approval", "turn_completed", "any":
 	default:
 		return protocol.PeerWaitResult{}, protocol.NewRPCError(
 			protocol.CodeInvalidParams,
@@ -1022,7 +1022,7 @@ func (c *PeerCoordinator) WaitForPeer(ctx context.Context, caller PeerCaller, pa
 	}
 
 	// Check if target is already in a waiting/idle state.
-	if targetID != "" && (until == "idle" || until == "any") {
+	if targetID != "" && (until == "idle" || until == "waiting_approval" || until == "any") {
 		if c.presence != nil {
 			c.presence.Sync(ctx)
 		}
@@ -1035,7 +1035,7 @@ func (c *PeerCoordinator) WaitForPeer(ctx context.Context, caller PeerCaller, pa
 				Presence: &pres,
 			}, nil
 		}
-		if !running && (pres.Status == protocol.SessionIdle || pres.Status == protocol.SessionStopped) {
+		if (until == "idle" || until == "any") && !running && (pres.Status == protocol.SessionIdle || pres.Status == protocol.SessionStopped) {
 			return protocol.PeerWaitResult{
 				Matched:  true,
 				Reason:   string(pres.Status),
@@ -1118,7 +1118,7 @@ func (c *PeerCoordinator) WaitForPeer(ctx context.Context, caller PeerCaller, pa
 					}
 
 				case protocol.EventApprovalRequested:
-					if until == "idle" || until == "any" {
+					if until == "idle" || until == "waiting_approval" || until == "any" {
 						p := c.snapshotSessionPresence(ctx, targetID, protocol.SessionWaitingApproval)
 						return protocol.PeerWaitResult{
 							Matched:  true,

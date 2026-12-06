@@ -288,8 +288,9 @@ type optimisticRecord struct {
 }
 
 type projectionStore struct {
-	projects        map[string]protocol.Project
-	worktrees       map[string][]protocol.WorktreeInfo
+	projects           map[string]protocol.Project
+	projectHosts       map[string]string
+	worktrees          map[string][]protocol.WorktreeInfo
 	branches        map[string][]protocol.BranchRef
 	worktreeFiles   map[string][]string
 	sessions        map[string]protocol.Session
@@ -300,15 +301,17 @@ type projectionStore struct {
 	approvals       map[string][]protocol.ApprovalRequest
 	approvalHosts   map[string]string
 	optimistic      map[string]*optimisticRecord
-	peerOverlaps    map[string][]protocol.FileOverlap
-	peerPresences   map[string]protocol.PeerPresence
-	peerPolicies    map[string]protocol.PeerPolicy
+	peerOverlaps       map[string][]protocol.FileOverlap
+	peerPresences      map[string]protocol.PeerPresence
+	peerPolicies       map[string]protocol.PeerPolicy
+	peerPolicyExplicit map[string]bool
 }
 
 func newProjectionStore() *projectionStore {
 	return &projectionStore{
-		projects:        make(map[string]protocol.Project),
-		worktrees:       make(map[string][]protocol.WorktreeInfo),
+		projects:           make(map[string]protocol.Project),
+		projectHosts:       make(map[string]string),
+		worktrees:          make(map[string][]protocol.WorktreeInfo),
 		branches:        make(map[string][]protocol.BranchRef),
 		worktreeFiles:   make(map[string][]string),
 		sessions:        make(map[string]protocol.Session),
@@ -319,9 +322,10 @@ func newProjectionStore() *projectionStore {
 		approvals:       make(map[string][]protocol.ApprovalRequest),
 		approvalHosts:   make(map[string]string),
 		optimistic:      make(map[string]*optimisticRecord),
-		peerOverlaps:    make(map[string][]protocol.FileOverlap),
-		peerPresences:   make(map[string]protocol.PeerPresence),
-		peerPolicies:    make(map[string]protocol.PeerPolicy),
+		peerOverlaps:       make(map[string][]protocol.FileOverlap),
+		peerPresences:      make(map[string]protocol.PeerPresence),
+		peerPolicies:       make(map[string]protocol.PeerPolicy),
+		peerPolicyExplicit: make(map[string]bool),
 	}
 }
 
@@ -1065,15 +1069,72 @@ func (ps *projectionStore) setPeerOverlaps(projectID string, overlaps []protocol
 	ps.peerOverlaps[projID] = cloned
 }
 
-func (ps *projectionStore) setPeerPolicy(hostID, projectID string, policy protocol.PeerPolicy) {
-	key := strings.TrimSpace(projectID)
-	if key == "" {
-		key = strings.TrimSpace(hostID)
+func (ps *projectionStore) projectBelongsToHost(projectID, hostID string) bool {
+	pid := strings.TrimSpace(projectID)
+	hid := strings.TrimSpace(hostID)
+	if pid == "" || hid == "" {
+		return false
 	}
-	if key == "" {
+	if owner := strings.TrimSpace(ps.projectHosts[pid]); owner != "" {
+		return owner == hid
+	}
+	if pr, ok := ps.projects[pid]; ok {
+		return strings.TrimSpace(pr.HostID) == hid
+	}
+	return false
+}
+
+func (ps *projectionStore) setPeerPolicy(hostID, projectID string, policy protocol.PeerPolicy) {
+	projKey := strings.TrimSpace(projectID)
+	hostKey := strings.TrimSpace(hostID)
+	if projKey == "" {
+		if hostKey == "" {
+			return
+		}
+		ps.peerPolicies[hostKey] = policy
+		for pid := range ps.projects {
+			if ps.projectBelongsToHost(pid, hostKey) && !ps.peerPolicyExplicit[pid] {
+				if _, exists := ps.peerPolicies[pid]; exists {
+					ps.peerPolicies[pid] = policy
+				}
+			}
+		}
+		for pid, owner := range ps.projectHosts {
+			if owner == hostKey && !ps.peerPolicyExplicit[pid] {
+				if _, exists := ps.peerPolicies[pid]; exists {
+					ps.peerPolicies[pid] = policy
+				}
+			}
+		}
 		return
 	}
-	ps.peerPolicies[key] = policy
+	ps.peerPolicies[projKey] = policy
+	ps.peerPolicyExplicit[projKey] = true
+}
+
+func (ps *projectionStore) setQueriedPeerPolicy(hostID, projectID string, policy protocol.PeerPolicy, inherited bool) {
+	projKey := strings.TrimSpace(projectID)
+	if projKey == "" {
+		ps.setPeerPolicy(hostID, "", policy)
+		return
+	}
+	ps.peerPolicies[projKey] = policy
+	ps.peerPolicyExplicit[projKey] = !inherited
+}
+
+func (ps *projectionStore) setListedPeerPolicy(hostID, projectID string, policy protocol.PeerPolicy) {
+	projKey := strings.TrimSpace(projectID)
+	hostKey := strings.TrimSpace(hostID)
+	if projKey == "" {
+		ps.setPeerPolicy(hostKey, "", policy)
+		return
+	}
+	ps.peerPolicies[projKey] = policy
+	if hostKey != "" {
+		if hostPol, ok := ps.peerPolicies[hostKey]; ok && policy != hostPol {
+			ps.peerPolicyExplicit[projKey] = true
+		}
+	}
 }
 
 func (ps *projectionStore) cleanupProjectPeerState(projectID string) {
@@ -1083,6 +1144,7 @@ func (ps *projectionStore) cleanupProjectPeerState(projectID string) {
 	}
 	delete(ps.peerOverlaps, projID)
 	delete(ps.peerPolicies, projID)
+	delete(ps.peerPolicyExplicit, projID)
 	for sid, pres := range ps.peerPresences {
 		if strings.TrimSpace(pres.ProjectID) == projID {
 			delete(ps.peerPresences, sid)

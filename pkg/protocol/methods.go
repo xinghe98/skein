@@ -378,7 +378,7 @@ type PeerWaitParams struct {
 	CallerSessionID string `json:"caller_session_id,omitempty"`
 	TargetSessionID string `json:"target_session_id,omitempty"`
 	ReplyToID       string `json:"reply_to_id,omitempty"`
-	Until           string `json:"until,omitempty"` // "idle" | "reply" | "turn_completed" | "any"
+	Until           string `json:"until,omitempty"` // "idle" | "reply" | "waiting_approval" | "turn_completed" | "any"
 	TimeoutMS       int    `json:"timeout_ms,omitempty"`
 }
 

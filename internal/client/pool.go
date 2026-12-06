@@ -1271,6 +1271,11 @@ func (p *Pool) applyContiguousLocked(
 	}
 	sorted := sortEventsBySeq(events)
 	for i, ev := range sorted {
+		if ev.Seq == 0 {
+			p.proj.applyEvent(hostID, ev)
+			delivered = append(delivered, ev)
+			continue
+		}
 		if ev.Seq <= e.localLastSeq {
 			continue
 		}
@@ -1519,9 +1524,16 @@ func (p *Pool) RemoveHost(hostID string) error {
 		}
 	}
 	delete(p.proj.peerPolicies, strings.TrimSpace(hostID))
-	for pid, pr := range p.proj.projects {
-		if pr.HostID == hostID {
+	for pid := range p.proj.projects {
+		if p.proj.projectBelongsToHost(pid, hostID) {
 			p.proj.cleanupProjectPeerState(pid)
+			delete(p.proj.projectHosts, pid)
+		}
+	}
+	for pid, owner := range p.proj.projectHosts {
+		if owner == strings.TrimSpace(hostID) {
+			p.proj.cleanupProjectPeerState(pid)
+			delete(p.proj.projectHosts, pid)
 		}
 	}
 	p.mu.Unlock()
@@ -1609,16 +1621,18 @@ func (p *Pool) ListProjects(ctx context.Context, hostID string) ([]protocol.Proj
 	}
 
 	p.mu.Lock()
-	for pid, existing := range p.proj.projects {
-		if existing.HostID == hostID {
+	for pid := range p.proj.projects {
+		if p.proj.projectBelongsToHost(pid, hostID) {
 			delete(p.proj.projects, pid)
 			if _, stillPresent := newIDs[pid]; !stillPresent {
+				delete(p.proj.projectHosts, pid)
 				p.proj.cleanupProjectPeerState(pid)
 			}
 		}
 	}
 	for i := range list {
 		p.proj.projects[list[i].ID] = list[i]
+		p.proj.projectHosts[list[i].ID] = strings.TrimSpace(hostID)
 	}
 	p.mu.Unlock()
 	p.notifySubscribers()
@@ -1656,6 +1670,7 @@ func (p *Pool) OpenProject(ctx context.Context, hostID, rootPath, name string) (
 	if proj.ID != "" {
 		p.mu.Lock()
 		p.proj.projects[proj.ID] = proj
+		p.proj.projectHosts[proj.ID] = strings.TrimSpace(hostID)
 		p.mu.Unlock()
 		p.notifySubscribers()
 		p.syncBranchesBestEffort(ctx, hostID, proj.ID)
@@ -1678,6 +1693,7 @@ func (p *Pool) RemoveProject(ctx context.Context, hostID, projectID string) erro
 	}
 	p.mu.Lock()
 	delete(p.proj.projects, projectID)
+	delete(p.proj.projectHosts, projectID)
 	if wts, ok := p.proj.worktrees[projectID]; ok {
 		for _, wt := range wts {
 			delete(p.proj.worktreeFiles, wt.ID)
@@ -2339,12 +2355,15 @@ func (p *Pool) ListPeers(ctx context.Context, hostID string, params protocol.Pee
 	}
 
 	p.mu.Lock()
+	if projID != "" && strings.TrimSpace(hostID) != "" {
+		p.proj.projectHosts[projID] = strings.TrimSpace(hostID)
+	}
 	p.proj.setPeerPresences(projID, res.Peers)
 	if projID != "" {
 		p.proj.setPeerOverlaps(projID, res.Overlaps)
 	}
 	if res.Policy.Policy != "" {
-		p.proj.setPeerPolicy(hostID, projID, res.Policy)
+		p.proj.setListedPeerPolicy(hostID, projID, res.Policy)
 	}
 	p.mu.Unlock()
 	p.notifySubscribers()
@@ -2392,7 +2411,7 @@ func (p *Pool) GetPeerPolicy(ctx context.Context, hostID, projectID string) (pro
 	}, &raw); err != nil {
 		return protocol.PeerPolicy{}, err
 	}
-	pol, resProjID, _, err := decodePeerPolicyResponse(raw)
+	pol, resProjID, inherited, err := decodePeerPolicyResponse(raw)
 	if err != nil {
 		return protocol.PeerPolicy{}, err
 	}
@@ -2402,7 +2421,7 @@ func (p *Pool) GetPeerPolicy(ctx context.Context, hostID, projectID string) (pro
 	}
 
 	p.mu.Lock()
-	p.proj.setPeerPolicy(hostID, keyProjID, pol)
+	p.proj.setQueriedPeerPolicy(hostID, keyProjID, pol, inherited)
 	p.mu.Unlock()
 	p.notifySubscribers()
 	return pol, nil
@@ -2446,8 +2465,8 @@ func (p *Pool) RefreshHostPeers(ctx context.Context, hostID string) {
 
 	p.mu.RLock()
 	var projectIDs []string
-	for pid, pr := range p.proj.projects {
-		if pr.HostID == hostID && strings.TrimSpace(pid) != "" {
+	for pid := range p.proj.projects {
+		if p.proj.projectBelongsToHost(pid, hostID) && strings.TrimSpace(pid) != "" {
 			projectIDs = append(projectIDs, pid)
 		}
 	}
