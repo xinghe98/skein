@@ -1516,3 +1516,299 @@ func TestMobileBridgeMultiAgentFacadeRoundtrip(t *testing.T) {
 		t.Fatalf("ListMemoriesJSON(empty) = %q, err=%v; want \"[]\"", out, err)
 	}
 }
+
+func TestMobileBridgePeerFacadeSnapshotAndEventsJSON(t *testing.T) {
+	relayHub := relay.NewHub(16)
+	relaySrv := httptest.NewServer(relay.NewWSHandler(relayHub))
+	t.Cleanup(relaySrv.Close)
+	relayWSURL := "ws://" + strings.TrimPrefix(relaySrv.URL, "http://") + "/v1/route"
+
+	relayID, err := transport.GenerateX25519Identity()
+	if err != nil {
+		t.Fatalf("GenerateX25519Identity: %v", err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	seedPeerEv1, _ := protocol.NewEventEnvelope(1, 1, "sess-m1", "", now, protocol.EventPeerMessage, protocol.PeerMessagePayload{
+		Message: protocol.PeerMessage{
+			ID:            "pmsg-mob-1",
+			ProjectID:     "proj-mob",
+			FromSessionID: "sess-m2",
+			ToSessionID:   "sess-m1",
+			Kind:          protocol.PeerMsgInfo,
+			Body:          "Mobile peer check",
+			CreatedAt:     now,
+		},
+	})
+	seedPeerEv2, _ := protocol.NewEventEnvelope(2, 2, "", "", now, protocol.EventPeerPresenceUpdated, protocol.PeerPresenceUpdatedPayload{
+		ProjectID: "proj-mob",
+		Peers: []protocol.PeerPresence{
+			{SessionID: "sess-m1", ProjectID: "proj-mob", Title: "Mobile 1", Status: protocol.SessionRunning, TouchedFiles: []string{"main.go"}},
+			{SessionID: "sess-m2", ProjectID: "proj-mob", Title: "Mobile 2", Status: protocol.SessionIdle, TouchedFiles: []string{"main.go"}},
+		},
+	})
+	seedPeerEv3, _ := protocol.NewEventEnvelope(3, 3, "", "", now, protocol.EventPeerOverlapUpdated, protocol.PeerOverlapUpdatedPayload{
+		ProjectID: "proj-mob",
+		Overlaps: []protocol.FileOverlap{
+			{ProjectID: "proj-mob", FilePath: "main.go", SessionIDs: []string{"sess-m1", "sess-m2"}, SameWorktree: true, DetectedAt: now},
+		},
+	})
+	seedPeerEv4, _ := protocol.NewEventEnvelope(4, 4, "", "", now, protocol.EventPeerPolicyUpdated, protocol.PeerPolicyUpdatedPayload{
+		ProjectID: "proj-mob",
+		Policy:    protocol.DefaultPeerPolicy(),
+	})
+
+	var (
+		mu         sync.Mutex
+		policyByID = map[string]protocol.PeerPolicy{
+			"":         protocol.DefaultPeerPolicy(),
+			"proj-mob": protocol.DefaultPeerPolicy(),
+		}
+	)
+
+	serveHostStream := func(ctx context.Context, stream transport.Stream) {
+		for {
+			raw, err := stream.ReadFrame(ctx)
+			if err != nil {
+				return
+			}
+			var req protocol.Request
+			if err := json.Unmarshal(raw, &req); err != nil || req.ID == nil {
+				continue
+			}
+			var resp *protocol.Response
+			switch req.Method {
+			case protocol.MethodAuthHandshake:
+				resp, _ = protocol.NewResponse(*req.ID, protocol.AuthHandshakeResponse{
+					HostID:        "host-peer-mob",
+					HostName:      "peer-mob",
+					DaemonVersion: "0.1.0",
+					SchemaVersion: protocol.SchemaVersion,
+					CurrentSeq:    4,
+					ZeroTelemetry: true,
+				})
+			case protocol.MethodEventsReplay:
+				resp, _ = protocol.NewResponse(*req.ID, protocol.ReplayEventsResult{
+					Events:     []protocol.EventEnvelope{*seedPeerEv1, *seedPeerEv2, *seedPeerEv3, *seedPeerEv4},
+					CurrentSeq: 4,
+					HasMore:    false,
+				})
+			case protocol.MethodEventsSubscribe:
+				resp, _ = protocol.NewResponse(*req.ID, map[string]any{"ok": true})
+			case protocol.MethodPeerPolicyGet:
+				var p protocol.PeerPolicyGetParams
+				_ = json.Unmarshal(req.Params, &p)
+				mu.Lock()
+				pol, ok := policyByID[p.ProjectID]
+				if !ok {
+					pol = policyByID[""]
+				}
+				mu.Unlock()
+				resp, _ = protocol.NewResponse(*req.ID, protocol.PeerPolicyGetResult{
+					ProjectID: p.ProjectID,
+					Policy:    pol,
+					Inherited: !ok,
+				})
+			case protocol.MethodPeerPolicySet:
+				var p protocol.PeerPolicySetParams
+				_ = json.Unmarshal(req.Params, &p)
+				mu.Lock()
+				pol := policyByID[p.ProjectID]
+				if pol.Policy == "" {
+					pol = protocol.DefaultPeerPolicy()
+				}
+				if p.Policy != nil {
+					pol.Policy = *p.Policy
+				}
+				if p.SteerOnConflict != nil {
+					pol.SteerOnConflict = *p.SteerOnConflict
+				}
+				if p.TokenCap != nil {
+					pol.TokenCap = *p.TokenCap
+				}
+				policyByID[p.ProjectID] = pol
+				mu.Unlock()
+				resp, _ = protocol.NewResponse(*req.ID, protocol.PeerPolicySetResult{
+					ProjectID: p.ProjectID,
+					Policy:    pol,
+				})
+			case protocol.MethodPeerList:
+				var p protocol.PeerListParams
+				_ = json.Unmarshal(req.Params, &p)
+				mu.Lock()
+				pol := policyByID[p.ProjectID]
+				mu.Unlock()
+				resp, _ = protocol.NewResponse(*req.ID, protocol.PeerListResult{
+					ProjectID: p.ProjectID,
+					Peers: []protocol.PeerPresence{
+						{SessionID: "sess-m1", ProjectID: p.ProjectID, Title: "Mobile 1", Status: protocol.SessionRunning},
+					},
+					Overlaps: []protocol.FileOverlap{
+						{ProjectID: p.ProjectID, FilePath: "main.go", SessionIDs: []string{"sess-m1", "sess-m2"}, SameWorktree: true, DetectedAt: now},
+					},
+					Policy: pol,
+				})
+			case protocol.MethodPeerMessages:
+				resp, _ = protocol.NewResponse(*req.ID, protocol.PeerMessagesResult{
+					Messages: []protocol.PeerMessage{
+						{
+							ID:            "pmsg-mob-1",
+							ProjectID:     "proj-mob",
+							FromSessionID: "sess-m2",
+							ToSessionID:   "sess-m1",
+							Kind:          protocol.PeerMsgInfo,
+							Body:          "Mobile peer check",
+							CreatedAt:     now,
+						},
+					},
+					UnreadCount: 1,
+				})
+			default:
+				resp = protocol.NewErrorResponse(*req.ID, protocol.NewRPCError(protocol.CodeMethodNotFound, protocol.ErrMethodNotFound, req.Method, nil))
+			}
+			out, _ := json.Marshal(resp)
+			_ = stream.WriteFrame(ctx, out)
+		}
+	}
+
+	hostCtx, cancelHost := context.WithCancel(context.Background())
+	t.Cleanup(cancelHost)
+	go func() {
+		for hostCtx.Err() == nil {
+			stream, aErr := transport.AcceptRelayStream(hostCtx, relayWSURL, relayID.RouteID, relayID, nil)
+			if aErr != nil {
+				if hostCtx.Err() != nil {
+					return
+				}
+				time.Sleep(15 * time.Millisecond)
+				continue
+			}
+			serveHostStream(hostCtx, stream)
+			_ = stream.Close()
+		}
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for relayHub.ActiveRoutes() == 0 && time.Now().Before(deadline) {
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	listener := &captureListener{}
+	bridge := mobile.NewBridge(listener)
+	defer bridge.Close()
+
+	host := protocol.HostInfo{
+		ID:                  "host-peer-mob",
+		Name:                "peer-mob",
+		Mode:                protocol.TransportRelay,
+		Address:             relayWSURL,
+		RelayURL:            relayWSURL,
+		RelayRouteID:        relayID.RouteID,
+		HostPublicKeyX25519: relayID.PublicKeyX25519,
+	}
+	hostBytes, _ := json.Marshal(host)
+	if err := bridge.AddLocalOrSSHHostJSON(string(hostBytes), "tok-peer-mob"); err != nil {
+		t.Fatalf("AddLocalOrSSHHostJSON: %v", err)
+	}
+	if err := bridge.ConnectHost(host.ID); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+
+	// 1. Verify EventListener.OnEventJSON surfaced all 4 EventPeer* envelopes.
+	listener.mu.Lock()
+	events := append([]string(nil), listener.events...)
+	listener.mu.Unlock()
+	if len(events) != 4 {
+		t.Fatalf("expected 4 replayed peer events in OnEventJSON, got %d: %v", len(events), events)
+	}
+	seenTypes := map[protocol.EventType]bool{}
+	for _, rawEv := range events {
+		var env protocol.EventEnvelope
+		if err := json.Unmarshal([]byte(rawEv), &env); err != nil {
+			t.Fatalf("unmarshal OnEventJSON: %v", err)
+		}
+		seenTypes[env.Type] = true
+	}
+	for _, want := range []protocol.EventType{
+		protocol.EventPeerMessage,
+		protocol.EventPeerPresenceUpdated,
+		protocol.EventPeerOverlapUpdated,
+		protocol.EventPeerPolicyUpdated,
+	} {
+		if !seenTypes[want] {
+			t.Fatalf("missing event type %q in OnEventJSON: %+v", want, seenTypes)
+		}
+	}
+
+	// 2. Verify SnapshotJSON exposes peer_overlaps, peer_presences, peer_policies, and timelines.peer_messages.
+	snapJSON, err := bridge.SnapshotJSON()
+	if err != nil {
+		t.Fatalf("SnapshotJSON: %v", err)
+	}
+	var snapObj map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(snapJSON), &snapObj); err != nil {
+		t.Fatalf("unmarshal SnapshotJSON: %v", err)
+	}
+	for _, key := range []string{"peer_overlaps", "peer_presences", "peer_policies"} {
+		if _, ok := snapObj[key]; !ok {
+			t.Fatalf("SnapshotJSON missing %q field: %s", key, snapJSON)
+		}
+	}
+	if !strings.Contains(snapJSON, "pmsg-mob-1") || !strings.Contains(snapJSON, `"file_path":"main.go"`) {
+		t.Fatalf("SnapshotJSON missing projected peer data: %s", snapJSON)
+	}
+
+	// 3. Verify GetPeerPolicyJSON & SetPeerPolicyJSON roundtrip + invalid JSON error.
+	polJSON, err := bridge.GetPeerPolicyJSON(host.ID, "proj-mob")
+	if err != nil {
+		t.Fatalf("GetPeerPolicyJSON: %v", err)
+	}
+	var pol protocol.PeerPolicy
+	if err := json.Unmarshal([]byte(polJSON), &pol); err != nil || pol.Policy != protocol.PeerPolicyAmbientRead {
+		t.Fatalf("unexpected GetPeerPolicyJSON: %s (err=%v)", polJSON, err)
+	}
+
+	newMode := protocol.PeerPolicyAskOnWake
+	steer := true
+	capTokens := 600
+	setParams, _ := json.Marshal(protocol.PeerPolicySetParams{
+		ProjectID:       "proj-mob",
+		Policy:          &newMode,
+		SteerOnConflict: &steer,
+		TokenCap:        &capTokens,
+	})
+	if err := bridge.SetPeerPolicyJSON(host.ID, string(setParams)); err != nil {
+		t.Fatalf("SetPeerPolicyJSON: %v", err)
+	}
+	if err := bridge.SetPeerPolicyJSON(host.ID, "{invalid-json"); err == nil {
+		t.Fatal("expected error on invalid SetPeerPolicyJSON payload")
+	}
+
+	polAfterJSON, err := bridge.GetPeerPolicyJSON(host.ID, "proj-mob")
+	if err != nil {
+		t.Fatalf("GetPeerPolicyJSON(after set): %v", err)
+	}
+	var polAfter protocol.PeerPolicy
+	if err := json.Unmarshal([]byte(polAfterJSON), &polAfter); err != nil ||
+		polAfter.Policy != protocol.PeerPolicyAskOnWake || !polAfter.SteerOnConflict || polAfter.TokenCap != 600 {
+		t.Fatalf("unexpected updated GetPeerPolicyJSON: %s (err=%v)", polAfterJSON, err)
+	}
+
+	// 4. Verify ListPeersJSON & ListPeerMessagesJSON.
+	peersJSON, err := bridge.ListPeersJSON(host.ID, "proj-mob")
+	if err != nil {
+		t.Fatalf("ListPeersJSON: %v", err)
+	}
+	var peersRes protocol.PeerListResult
+	if err := json.Unmarshal([]byte(peersJSON), &peersRes); err != nil || len(peersRes.Peers) != 1 || len(peersRes.Overlaps) != 1 {
+		t.Fatalf("unexpected ListPeersJSON: %s (err=%v)", peersJSON, err)
+	}
+
+	msgsJSON, err := bridge.ListPeerMessagesJSON(host.ID, "sess-m1", 20)
+	if err != nil {
+		t.Fatalf("ListPeerMessagesJSON: %v", err)
+	}
+	var msgsRes protocol.PeerMessagesResult
+	if err := json.Unmarshal([]byte(msgsJSON), &msgsRes); err != nil || len(msgsRes.Messages) != 1 || msgsRes.Messages[0].ID != "pmsg-mob-1" {
+		t.Fatalf("unexpected ListPeerMessagesJSON: %s (err=%v)", msgsJSON, err)
+	}
+}

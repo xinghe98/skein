@@ -1,0 +1,688 @@
+package daemon_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/xinghe98/skein/internal/adapter"
+	"github.com/xinghe98/skein/internal/client"
+	"github.com/xinghe98/skein/internal/daemon"
+	"github.com/xinghe98/skein/internal/peercli"
+	"github.com/xinghe98/skein/internal/transport"
+	"github.com/xinghe98/skein/pkg/mobile"
+	"github.com/xinghe98/skein/pkg/protocol"
+)
+
+type mobileEventRecorder struct {
+	mu     sync.Mutex
+	events []protocol.EventEnvelope
+}
+
+func (r *mobileEventRecorder) OnEventJSON(_ string, _ int64, eventJSON string) {
+	var env protocol.EventEnvelope
+	if json.Unmarshal([]byte(eventJSON), &env) != nil {
+		return
+	}
+	r.mu.Lock()
+	r.events = append(r.events, env)
+	r.mu.Unlock()
+}
+
+func (r *mobileEventRecorder) OnConnectionState(string, string, bool, string) {}
+
+func (r *mobileEventRecorder) HasEventType(typ protocol.EventType) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, ev := range r.events {
+		if ev.Type == typ {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *mobileEventRecorder) CountEventType(typ protocol.EventType) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := 0
+	for _, ev := range r.events {
+		if ev.Type == typ {
+			n++
+		}
+	}
+	return n
+}
+
+func runPeerCLIJSON[T any](
+	t *testing.T,
+	ctx context.Context,
+	env map[string]string,
+	args ...string,
+) T {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	code := peercli.Run(ctx, args, peercli.RunOptions{
+		Stdout: &stdout,
+		Stderr: &stderr,
+		LookupEnv: func(k string) (string, bool) {
+			v, ok := env[k]
+			return v, ok
+		},
+	})
+	if code != 0 {
+		t.Fatalf("peercli %v failed (exit=%d): stderr=%s stdout=%s", args, code, stderr.String(), stdout.String())
+	}
+	var out T
+	if err := json.Unmarshal(stdout.Bytes(), &out); err != nil {
+		t.Fatalf("decode peercli %v JSON failed: %v\nraw=%s", args, err, stdout.String())
+	}
+	return out
+}
+
+func waitUntil(t *testing.T, timeout time.Duration, desc string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", desc)
+}
+
+func TestPeerCLIToRealDaemonEndToEndAndSecurity(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+
+	homeDir := filepath.Join(t.TempDir(), "skein-home")
+	repoRoot := initGitRepo(t)
+	drv := newPeerTestDriver(protocol.HarnessCodex, true)
+
+	autoPol := protocol.DefaultPeerPolicy()
+	autoPol.Policy = protocol.PeerPolicyAutoCollaborate
+	autoPol.WakeCooldownSec = 0
+
+	srv, _ := startTestServer(t, daemon.Config{
+		HomeDir:            homeDir,
+		HostID:             "host-peer-e2e",
+		HostName:           "peer-e2e-box",
+		LoopbackListen:     "127.0.0.1:0",
+		WSSListen:          "127.0.0.1:0",
+		WriteEndpoint:      true,
+		Drivers:            []adapter.Driver{drv},
+		PeerPolicy:         &autoPol,
+		SkipCatalogPrewarm: true,
+	})
+
+	adminPool := client.NewPool(client.PoolOptions{HomeDir: homeDir, DisableAutoReconnect: true})
+	defer adminPool.Close()
+
+	hs, err := adminPool.ConnectLocal(ctx, homeDir, false, nil)
+	if err != nil {
+		t.Fatalf("ConnectLocal: %v", err)
+	}
+	proj, err := adminPool.OpenProject(ctx, hs.Host.ID, repoRoot, "peer-e2e-repo")
+	if err != nil {
+		t.Fatalf("OpenProject: %v", err)
+	}
+
+	wtBDir := filepath.Join(t.TempDir(), "wt-peer-b")
+	wtB, err := adminPool.CreateWorktree(ctx, hs.Host.ID, client.CreateWorktreeParams{
+		ProjectID: proj.ID,
+		Name:      "peer-b",
+		Branch:    "feat/peer-b",
+		Path:      wtBDir,
+	})
+	if err != nil {
+		t.Fatalf("CreateWorktree: %v", err)
+	}
+
+	sessA, err := adminPool.CreateSession(ctx, hs.Host.ID, protocol.CreateSessionParams{
+		ProjectID:  proj.ID,
+		Title:      "Peer Alpha",
+		Harness:    protocol.HarnessCodex,
+		AccessMode: protocol.AccessAsk,
+	})
+	if err != nil {
+		t.Fatalf("CreateSession(A): %v", err)
+	}
+	sessB, err := adminPool.CreateSession(ctx, hs.Host.ID, protocol.CreateSessionParams{
+		ProjectID:  proj.ID,
+		WorktreeID: wtB.ID,
+		Title:      "Peer Beta",
+		Harness:    protocol.HarnessCodex,
+		AccessMode: protocol.AccessAsk,
+	})
+	if err != nil {
+		t.Fatalf("CreateSession(B): %v", err)
+	}
+
+	handleA := drv.HandleForSession(sessA.ID)
+	handleB := drv.HandleForSession(sessB.ID)
+	if handleA == nil || handleB == nil {
+		t.Fatalf("expected live handles for sessA and sessB")
+	}
+
+	// 1. Verify ExtraEnv & real 0600 credential file match peercli.DiscoverCredentials.
+	for _, tc := range []struct {
+		name string
+		sess protocol.Session
+		env  map[string]string
+	}{
+		{"sessA", sessA, handleA.extraEnv},
+		{"sessB", sessB, handleB.extraEnv},
+	} {
+		for _, key := range []string{
+			peercli.EnvCredFile,
+			peercli.EnvAddr,
+			peercli.EnvToken,
+			peercli.EnvSessionID,
+			peercli.EnvProjectID,
+		} {
+			if strings.TrimSpace(tc.env[key]) == "" {
+				t.Fatalf("%s missing required env %s: %+v", tc.name, key, tc.env)
+			}
+		}
+		credPath := tc.env[peercli.EnvCredFile]
+		info, statErr := os.Stat(credPath)
+		if statErr != nil {
+			t.Fatalf("%s cred file %q missing: %v", tc.name, credPath, statErr)
+		}
+		if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+			t.Fatalf("%s cred file mode=%#o want 0600", tc.name, info.Mode().Perm())
+		}
+		credsFromFile, err := peercli.DiscoverCredentials(func(k string) (string, bool) {
+			if k == peercli.EnvCredFile {
+				return credPath, true
+			}
+			return "", false
+		})
+		if err != nil {
+			t.Fatalf("%s DiscoverCredentials(cred file): %v", tc.name, err)
+		}
+		if credsFromFile.SessionID != tc.sess.ID || credsFromFile.ProjectID != proj.ID || credsFromFile.WSURL != srv.LoopbackWSURL() {
+			t.Fatalf("%s unexpected cred file values: %+v (want ws=%s)", tc.name, credsFromFile, srv.LoopbackWSURL())
+		}
+	}
+
+	// 2. Verify fallback env discovery (SKEIN_PEER_ADDR http://... -> ws://.../ws without SKEIN_PEER_CRED_FILE).
+	envAFallback := map[string]string{
+		peercli.EnvAddr:      handleA.extraEnv[peercli.EnvAddr],
+		peercli.EnvToken:     handleA.extraEnv[peercli.EnvToken],
+		peercli.EnvSessionID: handleA.extraEnv[peercli.EnvSessionID],
+		peercli.EnvProjectID: handleA.extraEnv[peercli.EnvProjectID],
+	}
+	listViaFallback := runPeerCLIJSON[protocol.PeerListResult](t, ctx, envAFallback, "list", "--json")
+	if listViaFallback.ProjectID != proj.ID || len(listViaFallback.Peers) != 1 || listViaFallback.Peers[0].SessionID != sessB.ID {
+		t.Fatalf("peercli list (fallback env) = %+v", listViaFallback)
+	}
+
+	// From here on use cred-file-only env to exercise SKEIN_PEER_CRED_FILE end-to-end.
+	envA := map[string]string{peercli.EnvCredFile: handleA.extraEnv[peercli.EnvCredFile]}
+	envB := map[string]string{peercli.EnvCredFile: handleB.extraEnv[peercli.EnvCredFile]}
+
+	listWithSelf := runPeerCLIJSON[protocol.PeerListResult](t, ctx, envA, "list", "--include-self", "--json")
+	if len(listWithSelf.Peers) != 2 {
+		t.Fatalf("peercli list --include-self expected 2 peers, got %+v", listWithSelf.Peers)
+	}
+
+	// 3. peercli claim on both sessions -> verify overlap detection.
+	claimA := runPeerCLIJSON[protocol.PeerClaimResult](t, ctx, envA, "claim", "README.md", "--note", "alpha docs", "--json")
+	if len(claimA.Claims) != 1 {
+		t.Fatalf("claimA expected 1 claim, got %+v", claimA)
+	}
+	claimB := runPeerCLIJSON[protocol.PeerClaimResult](t, ctx, envB, "claim", "README.md", "--note", "beta docs", "--json")
+	if len(claimB.Overlaps) != 1 || claimB.Overlaps[0].FilePath != "README.md" {
+		t.Fatalf("claimB expected README.md overlap, got %+v", claimB.Overlaps)
+	}
+
+	// 4. peercli send & messages (--unread --mark-read).
+	sentQ := runPeerCLIJSON[protocol.PeerSendResult](t, ctx, envA,
+		"send", sessB.ID, "Can you check README.md?", "--kind", "question", "--json")
+	if sentQ.Message.ID == "" || sentQ.Message.FromSessionID != sessA.ID || sentQ.Message.ToSessionID != sessB.ID {
+		t.Fatalf("unexpected sentQ: %+v", sentQ)
+	}
+
+	inboxB := runPeerCLIJSON[protocol.PeerMessagesResult](t, ctx, envB, "messages", "--unread", "--mark-read", "--json")
+	if len(inboxB.Messages) != 1 || inboxB.Messages[0].ID != sentQ.Message.ID || inboxB.UnreadCount != 0 {
+		t.Fatalf("unexpected inboxB: %+v", inboxB)
+	}
+
+	// 5. peercli read (full digest) after running a real turn on sessB.
+	if _, err := adminPool.StartTurn(ctx, hs.Host.ID, protocol.StartTurnParams{
+		SessionID: sessB.ID,
+		Prompt:    "Summarize README updates for peer alpha",
+	}, "cmsg-peer-b-1"); err != nil {
+		t.Fatalf("StartTurn(B): %v", err)
+	}
+	waitUntil(t, 5*time.Second, "sessB turn completed", func() bool {
+		snap := adminPool.Snapshot()
+		return snap.Sessions[sessB.ID].Status == protocol.SessionIdle &&
+			snap.Timelines[sessB.ID] != nil && len(snap.Timelines[sessB.ID].Messages) >= 2
+	})
+
+	digestB := runPeerCLIJSON[protocol.PeerDigestResult](t, ctx, envA, "read", sessB.ID, "--full", "--json")
+	if digestB.SessionID != sessB.ID || !strings.Contains(digestB.DigestText, "Summarize README updates") {
+		t.Fatalf("unexpected peercli read digestB: %+v", digestB)
+	}
+
+	// 6. peercli diff against real modified file in sessB's worktree.
+	readmeB := filepath.Join(wtB.Path, "README.md")
+	if err := os.WriteFile(readmeB, []byte("# skein\nupdated by peer beta\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile(README.md): %v", err)
+	}
+	diffB := runPeerCLIJSON[protocol.PeerDiffResult](t, ctx, envA, "diff", sessB.ID, "--json")
+	if diffB.SessionID != sessB.ID || diffB.TotalAdditions == 0 || !strings.Contains(diffB.Patch, "updated by peer beta") {
+		t.Fatalf("unexpected peercli diffB: %+v", diffB)
+	}
+
+	// 7. peercli wait: (a) idle immediate, (b) reactive reply, (c) reactive waiting_approval.
+	waitIdle := runPeerCLIJSON[protocol.PeerWaitResult](t, ctx, envA, "wait", sessB.ID, "--until", "idle", "--timeout", "2s", "--json")
+	if !waitIdle.Matched || waitIdle.Reason != string(protocol.SessionIdle) {
+		t.Fatalf("expected immediate idle wait match, got %+v", waitIdle)
+	}
+
+	// (b) Reactive wait --until reply.
+	replyWaitCh := make(chan protocol.PeerWaitResult, 1)
+	go func() {
+		replyWaitCh <- runPeerCLIJSON[protocol.PeerWaitResult](t, ctx, envA,
+			"wait", sessB.ID, "--until", "reply", "--reply-to", sentQ.Message.ID, "--timeout", "5s", "--json")
+	}()
+	time.Sleep(120 * time.Millisecond)
+	sentReply := runPeerCLIJSON[protocol.PeerSendResult](t, ctx, envB,
+		"send", sessA.ID, "Reviewed and updated README.md", "--kind", "answer", "--reply-to", sentQ.Message.ID, "--json")
+	select {
+	case wRes := <-replyWaitCh:
+		if !wRes.Matched || wRes.Reply == nil || wRes.Reply.ID != sentReply.Message.ID {
+			t.Fatalf("unexpected wait reply result: %+v", wRes)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for peercli wait --until reply")
+	}
+
+	// (c) Reactive wait --until waiting_approval (cross-slice B1<->B2 seam fix).
+	handleB.SetHoldTurns(true)
+	if _, err := adminPool.StartTurn(ctx, hs.Host.ID, protocol.StartTurnParams{
+		SessionID: sessB.ID,
+		Prompt:    "Hold turn to trigger approval",
+	}, "cmsg-peer-b-hold"); err != nil {
+		t.Fatalf("StartTurn(B hold): %v", err)
+	}
+	waitUntil(t, 3*time.Second, "sessB running", func() bool {
+		return srv.Orchestrator().IsSessionRunning(sessB.ID)
+	})
+
+	aprWaitCh := make(chan protocol.PeerWaitResult, 1)
+	go func() {
+		aprWaitCh <- runPeerCLIJSON[protocol.PeerWaitResult](t, ctx, envA,
+			"wait", sessB.ID, "--until", "waiting_approval", "--timeout", "5s", "--json")
+	}()
+	time.Sleep(120 * time.Millisecond)
+
+	aprCtx, cancelApr := context.WithCancel(ctx)
+	defer cancelApr()
+	go func() {
+		_, _ = srv.Orchestrator().Approvals().RequestApproval(aprCtx, protocol.ApprovalRequest{
+			SessionID: sessB.ID,
+			Kind:      protocol.ApprovalCommand,
+			Command:   "git status",
+			Options:   []protocol.ApprovalDecision{protocol.DecisionApproveOnce, protocol.DecisionDeny},
+		})
+	}()
+	select {
+	case wRes := <-aprWaitCh:
+		if !wRes.Matched || wRes.Reason != string(protocol.SessionWaitingApproval) {
+			t.Fatalf("unexpected wait waiting_approval result: %+v", wRes)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for peercli wait --until waiting_approval")
+	}
+	cancelApr()
+	handleB.SetHoldTurns(false)
+	handleB.ReleaseAllTurns()
+
+	// Release claims cleanly: sessB still touches README.md in its worktree diff, so releasing
+	// sessB's claim keeps the overlap against sessA's claim until sessA also releases its claim.
+	_ = runPeerCLIJSON[protocol.PeerClaimResult](t, ctx, envB, "claim", "--release", "--json")
+	released := runPeerCLIJSON[protocol.PeerClaimResult](t, ctx, envA, "claim", "--release", "--json")
+	if len(released.Overlaps) != 0 {
+		t.Fatalf("expected 0 overlaps after both claims released, got %+v", released.Overlaps)
+	}
+
+	// 8. Security RBAC: peer token calling admin RPC methods must fail with CodeUnauthorized.
+	credsA, err := peercli.DiscoverCredentials(func(k string) (string, bool) {
+		v, ok := envA[k]
+		return v, ok
+	})
+	if err != nil {
+		t.Fatalf("DiscoverCredentials(A): %v", err)
+	}
+	pClient, err := peercli.Dial(ctx, credsA)
+	if err != nil {
+		t.Fatalf("peercli.Dial(A): %v", err)
+	}
+	defer pClient.Close()
+
+	for _, adminCall := range []struct {
+		method string
+		params any
+	}{
+		{protocol.MethodPeerPolicySet, protocol.PeerPolicySetParams{ProjectID: proj.ID, Policy: ptrMode(protocol.PeerPolicyOff)}},
+		{protocol.MethodSessionCreate, protocol.CreateSessionParams{ProjectID: proj.ID, Harness: protocol.HarnessCodex}},
+		{protocol.MethodProjectRemove, map[string]any{"project_id": proj.ID}},
+	} {
+		err := pClient.Call(ctx, adminCall.method, adminCall.params, nil)
+		var rpcErr *protocol.RPCError
+		if !errors.As(err, &rpcErr) || rpcErr.Code != protocol.CodeUnauthorized || rpcErr.ErrorCode != protocol.ErrUnauthorized {
+			t.Fatalf("expected CodeUnauthorized for peer calling %s, got %v", adminCall.method, err)
+		}
+	}
+
+	// 9. Security transport gate: peer token MUST be rejected on TransportWSS (non-loopback transport).
+	wssDialer := transport.NewWSSDialer()
+	_, wssPeerErr := wssDialer.Dial(ctx, transport.EndpointConfig{
+		HostID:                "host-peer-e2e",
+		PrimaryMode:           protocol.TransportWSS,
+		Address:               srv.WSSURL(),
+		Token:                 credsA.Token,
+		CertFingerprintSHA256: srv.CertFingerprintSHA256(),
+	})
+	var wssRPCErr *protocol.RPCError
+	if !errors.As(wssPeerErr, &wssRPCErr) || wssRPCErr.Code != protocol.CodeUnauthorized {
+		t.Fatalf("expected peer token rejected with CodeUnauthorized over TransportWSS, got %v", wssPeerErr)
+	}
+	// Sanity check: admin token DOES succeed over the exact same TransportWSS listener.
+	adminWSSStream, err := wssDialer.Dial(ctx, transport.EndpointConfig{
+		HostID:                "host-peer-e2e",
+		PrimaryMode:           protocol.TransportWSS,
+		Address:               srv.WSSURL(),
+		Token:                 srv.LocalToken(),
+		CertFingerprintSHA256: srv.CertFingerprintSHA256(),
+	})
+	if err != nil {
+		t.Fatalf("expected admin token to succeed over TransportWSS, got %v", err)
+	}
+	_ = adminWSSStream.Close()
+}
+
+func TestPeerDaemonToClientPoolAndMobileBridgeEndToEnd(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+
+	homeDir := filepath.Join(t.TempDir(), "skein-home")
+	repoRoot := initGitRepo(t)
+	drv := newPeerTestDriver(protocol.HarnessCodex, true)
+
+	srv, _ := startTestServer(t, daemon.Config{
+		HomeDir:            homeDir,
+		HostID:             "host-peer-bridge",
+		HostName:           "peer-bridge-box",
+		LoopbackListen:     "127.0.0.1:0",
+		WriteEndpoint:      true,
+		Drivers:            []adapter.Driver{drv},
+		SkipCatalogPrewarm: true,
+	})
+
+	// Connect client.Pool via local discovery.
+	pool := client.NewPool(client.PoolOptions{HomeDir: homeDir, DisableAutoReconnect: true})
+	defer pool.Close()
+
+	hs, err := pool.ConnectLocal(ctx, homeDir, false, nil)
+	if err != nil {
+		t.Fatalf("ConnectLocal: %v", err)
+	}
+	hostID := hs.Host.ID
+
+	// Connect a real pkg/mobile.Bridge to the same real daemon.Server over loopback WS.
+	rec := &mobileEventRecorder{}
+	bridge := mobile.NewBridge(rec)
+	defer bridge.Close()
+
+	mobileHostID := "host-mobile-peer"
+	hostJSONBytes, err := json.Marshal(protocol.HostInfo{
+		ID:      mobileHostID,
+		Name:    "peer-bridge-box",
+		Mode:    protocol.TransportLocal,
+		Address: srv.LoopbackWSURL(),
+	})
+	if err != nil {
+		t.Fatalf("marshal mobile HostInfo: %v", err)
+	}
+	if err := bridge.AddLocalOrSSHHostJSON(string(hostJSONBytes), srv.LocalToken()); err != nil {
+		t.Fatalf("AddLocalOrSSHHostJSON: %v", err)
+	}
+	if err := bridge.ConnectHost(mobileHostID); err != nil {
+		t.Fatalf("bridge.ConnectHost: %v", err)
+	}
+
+	// 1. Ephemeral Seq==0 EventPeerPolicyUpdated (0 sessions exist yet) MUST reach BOTH Pool and Mobile Bridge!
+	if _, err := pool.SetPeerPolicy(ctx, hostID, protocol.PeerPolicySetParams{
+		Policy: ptrMode(protocol.PeerPolicyAskOnWake),
+	}); err != nil {
+		t.Fatalf("SetPeerPolicy(host ask_on_wake): %v", err)
+	}
+	waitUntil(t, 3*time.Second, "mobile bridge receives Seq=0 EventPeerPolicyUpdated", func() bool {
+		if !rec.HasEventType(protocol.EventPeerPolicyUpdated) {
+			return false
+		}
+		rawSnap, snapErr := bridge.SnapshotJSON()
+		if snapErr != nil {
+			return false
+		}
+		var snap client.StateSnapshot
+		if json.Unmarshal([]byte(rawSnap), &snap) != nil {
+			return false
+		}
+		pol, ok := snap.PeerPolicies[mobileHostID]
+		return ok && pol.Policy == protocol.PeerPolicyAskOnWake
+	})
+
+	// 2. OpenProject + ListProjects + RefreshHostPeers hydrate project peer policy,
+	//    and inherited project policy tracks subsequent host-level updates until explicitly overridden.
+	proj, err := pool.OpenProject(ctx, hostID, repoRoot, "bridge-peer-repo")
+	if err != nil {
+		t.Fatalf("OpenProject: %v", err)
+	}
+	if _, err := pool.ListProjects(ctx, hostID); err != nil {
+		t.Fatalf("ListProjects: %v", err)
+	}
+	pool.RefreshHostPeers(ctx, hostID)
+	if pol, ok := pool.Snapshot().PeerPolicyForProject(hostID, proj.ID); !ok || pol.Policy != protocol.PeerPolicyAskOnWake {
+		t.Fatalf("expected hydrated inherited ask_on_wake policy, got %+v ok=%v", pol, ok)
+	}
+
+	// Update host-level policy via Mobile Bridge -> Pool's inherited project policy MUST update automatically.
+	autoBody, _ := json.Marshal(protocol.PeerPolicySetParams{
+		Policy: ptrMode(protocol.PeerPolicyAutoCollaborate),
+	})
+	if err := bridge.SetPeerPolicyJSON(mobileHostID, string(autoBody)); err != nil {
+		t.Fatalf("bridge.SetPeerPolicyJSON(host auto): %v", err)
+	}
+	waitUntil(t, 3*time.Second, "Pool inherited project policy propagates host auto_collaborate", func() bool {
+		snap := pool.Snapshot()
+		pol, ok := snap.PeerPolicyForProject(hostID, proj.ID)
+		return ok && pol.Policy == protocol.PeerPolicyAutoCollaborate &&
+			snap.PeerPolicies[hostID].Policy == protocol.PeerPolicyAutoCollaborate
+	})
+
+	// Set explicit project-level override (ambient_read), then change host default -> explicit project override stays!
+	if _, err := pool.SetPeerPolicy(ctx, hostID, protocol.PeerPolicySetParams{
+		ProjectID: proj.ID,
+		Policy:    ptrMode(protocol.PeerPolicyAmbientRead),
+	}); err != nil {
+		t.Fatalf("SetPeerPolicy(project ambient_read): %v", err)
+	}
+	if _, err := pool.SetPeerPolicy(ctx, hostID, protocol.PeerPolicySetParams{
+		Policy: ptrMode(protocol.PeerPolicyAskOnWake),
+	}); err != nil {
+		t.Fatalf("SetPeerPolicy(host ask_on_wake again): %v", err)
+	}
+	if pol, ok := pool.Snapshot().PeerPolicyForProject(hostID, proj.ID); !ok || pol.Policy != protocol.PeerPolicyAmbientRead {
+		t.Fatalf("explicit project override should not be overwritten by host update, got %+v ok=%v", pol, ok)
+	}
+
+	// Verify mobile GetPeerPolicyJSON returns the explicit project override.
+	mobProjPolRaw, err := bridge.GetPeerPolicyJSON(mobileHostID, proj.ID)
+	if err != nil {
+		t.Fatalf("bridge.GetPeerPolicyJSON: %v", err)
+	}
+	var mobProjPol protocol.PeerPolicy
+	if err := json.Unmarshal([]byte(mobProjPolRaw), &mobProjPol); err != nil || mobProjPol.Policy != protocol.PeerPolicyAmbientRead {
+		t.Fatalf("unexpected mobile project policy JSON=%s err=%v", mobProjPolRaw, err)
+	}
+
+	// Switch project policy to auto_collaborate for live peer collaboration tests.
+	if _, err := pool.SetPeerPolicy(ctx, hostID, protocol.PeerPolicySetParams{
+		ProjectID: proj.ID,
+		Policy:    ptrMode(protocol.PeerPolicyAutoCollaborate),
+	}); err != nil {
+		t.Fatalf("SetPeerPolicy(project auto): %v", err)
+	}
+
+	// 3. Create two sessions, create overlap via peercli claim, send a peer message,
+	//    and verify live projection on BOTH client.Pool and pkg/mobile.Bridge.
+	sessA, err := pool.CreateSession(ctx, hostID, protocol.CreateSessionParams{
+		ProjectID: proj.ID,
+		Title:     "Bridge Alpha",
+		Harness:   protocol.HarnessCodex,
+	})
+	if err != nil {
+		t.Fatalf("CreateSession(A): %v", err)
+	}
+	sessB, err := pool.CreateSession(ctx, hostID, protocol.CreateSessionParams{
+		ProjectID: proj.ID,
+		Title:     "Bridge Beta",
+		Harness:   protocol.HarnessCodex,
+	})
+	if err != nil {
+		t.Fatalf("CreateSession(B): %v", err)
+	}
+	handleA := drv.HandleForSession(sessA.ID)
+	handleB := drv.HandleForSession(sessB.ID)
+	envA := map[string]string{peercli.EnvCredFile: handleA.extraEnv[peercli.EnvCredFile]}
+	envB := map[string]string{peercli.EnvCredFile: handleB.extraEnv[peercli.EnvCredFile]}
+
+	_ = runPeerCLIJSON[protocol.PeerClaimResult](t, ctx, envA, "claim", "internal/api.go", "--note", "A owns api", "--json")
+	_ = runPeerCLIJSON[protocol.PeerClaimResult](t, ctx, envB, "claim", "internal/api.go", "--note", "B touches api", "--json")
+	sentMsg := runPeerCLIJSON[protocol.PeerSendResult](t, ctx, envB,
+		"send", sessA.ID, "Heads up: I also need internal/api.go", "--kind", "alert", "--json")
+
+	waitUntil(t, 5*time.Second, "Pool projects PeerPresences, PeerOverlaps, OverlapsForSession, and PeerMessages", func() bool {
+		snap := pool.Snapshot()
+		if len(snap.PeerPresences) < 2 {
+			return false
+		}
+		if _, ok := snap.PeerPresences[sessA.ID]; !ok {
+			return false
+		}
+		if _, ok := snap.PeerPresences[sessB.ID]; !ok {
+			return false
+		}
+		ovs := snap.OverlapsForSession(sessA.ID)
+		if len(ovs) != 1 || ovs[0].FilePath != "internal/api.go" {
+			return false
+		}
+		tlA := snap.Timelines[sessA.ID]
+		tlB := snap.Timelines[sessB.ID]
+		return tlA != nil && len(tlA.PeerMessages) == 1 && tlA.PeerMessages[0].ID == sentMsg.Message.ID &&
+			tlB != nil && len(tlB.PeerMessages) == 1 && tlB.PeerMessages[0].ID == sentMsg.Message.ID
+	})
+
+	// Verify Mobile Bridge received all live peer events and JSON facades match daemon state.
+	waitUntil(t, 5*time.Second, "Mobile Bridge receives live peer presence, overlap, and message events", func() bool {
+		return rec.HasEventType(protocol.EventPeerPresenceUpdated) &&
+			rec.HasEventType(protocol.EventPeerOverlapUpdated) &&
+			rec.HasEventType(protocol.EventPeerMessage)
+	})
+
+	mobPeersRaw, err := bridge.ListPeersJSON(mobileHostID, proj.ID)
+	if err != nil {
+		t.Fatalf("bridge.ListPeersJSON: %v", err)
+	}
+	var mobPeers protocol.PeerListResult
+	if err := json.Unmarshal([]byte(mobPeersRaw), &mobPeers); err != nil {
+		t.Fatalf("unmarshal ListPeersJSON: %v", err)
+	}
+	if len(mobPeers.Peers) != 2 || len(mobPeers.Overlaps) != 1 || mobPeers.Overlaps[0].FilePath != "internal/api.go" {
+		t.Fatalf("unexpected mobile ListPeersJSON: %+v", mobPeers)
+	}
+
+	mobMsgsRaw, err := bridge.ListPeerMessagesJSON(mobileHostID, sessA.ID, 20)
+	if err != nil {
+		t.Fatalf("bridge.ListPeerMessagesJSON: %v", err)
+	}
+	var mobMsgs protocol.PeerMessagesResult
+	if err := json.Unmarshal([]byte(mobMsgsRaw), &mobMsgs); err != nil {
+		t.Fatalf("unmarshal ListPeerMessagesJSON: %v", err)
+	}
+	if len(mobMsgs.Messages) != 1 || mobMsgs.Messages[0].ID != sentMsg.Message.ID {
+		t.Fatalf("unexpected mobile ListPeerMessagesJSON: %+v", mobMsgs)
+	}
+
+	// 4. B2<->B1<->B3 ambient injection + EventTurnStarted sanitization end-to-end:
+	//    Start a turn on sessA with a user attachment; verify harness receives peer_awareness
+	//    at index 0 while Pool's projected timeline stays completely clean.
+	userAtt := protocol.ContextAttachment{Kind: "file", Path: "README.md", Content: "# skein"}
+	if _, err := pool.StartTurn(ctx, hostID, protocol.StartTurnParams{
+		SessionID:   sessA.ID,
+		Prompt:      "Coordinate on internal/api.go",
+		Attachments: []protocol.ContextAttachment{userAtt},
+	}, "cmsg-clean-1"); err != nil {
+		t.Fatalf("StartTurn(A): %v", err)
+	}
+	waitUntil(t, 5*time.Second, "sessA turn completed and projected cleanly", func() bool {
+		snap := pool.Snapshot()
+		tl := snap.Timelines[sessA.ID]
+		return snap.Sessions[sessA.ID].Status == protocol.SessionIdle && tl != nil && len(tl.Messages) >= 2
+	})
+
+	reqsA := handleA.TurnRequests()
+	if len(reqsA) != 1 {
+		t.Fatalf("expected 1 TurnRequest on handleA, got %d", len(reqsA))
+	}
+	if len(reqsA[0].Attachments) != 2 ||
+		reqsA[0].Attachments[0].Kind != "peer_awareness" ||
+		!strings.Contains(reqsA[0].Attachments[0].Content, "<skein_workspace_peers") ||
+		reqsA[0].Attachments[1].Path != "README.md" {
+		t.Fatalf("expected harness TurnRequest to contain peer_awareness + README.md, got %+v", reqsA[0].Attachments)
+	}
+
+	tlA := pool.Snapshot().Timelines[sessA.ID]
+	userMsg := tlA.Messages[0]
+	if userMsg.Role != protocol.RoleUser || userMsg.Content != "Coordinate on internal/api.go" {
+		t.Fatalf("unexpected projected user message: %+v", userMsg)
+	}
+	if len(userMsg.Attachments) != 1 || userMsg.Attachments[0].Kind != "file" || userMsg.Attachments[0].Path != "README.md" {
+		t.Fatalf("expected peer_awareness stripped from projected EventTurnStarted attachments, got %+v", userMsg.Attachments)
+	}
+
+	// 5. Archiving ALL sessions emits final EventPeerPresenceUpdated (Seq=0) clearing PeerPresences
+	//    on the independent Mobile Bridge client!
+	if err := pool.ArchiveSession(ctx, hostID, sessA.ID, true); err != nil {
+		t.Fatalf("ArchiveSession(A): %v", err)
+	}
+	if err := pool.ArchiveSession(ctx, hostID, sessB.ID, true); err != nil {
+		t.Fatalf("ArchiveSession(B): %v", err)
+	}
+	waitUntil(t, 5*time.Second, "Mobile Bridge clears PeerPresences after last session archived", func() bool {
+		rawSnap, snapErr := bridge.SnapshotJSON()
+		if snapErr != nil {
+			return false
+		}
+		var snap client.StateSnapshot
+		if json.Unmarshal([]byte(rawSnap), &snap) != nil {
+			return false
+		}
+		return len(snap.PeerPresences) == 0 && len(snap.PeerOverlaps) == 0
+	})
+}

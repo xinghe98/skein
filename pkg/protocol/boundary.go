@@ -6,6 +6,25 @@ import (
 	"strings"
 )
 
+// BoundaryPeerWake gates cross-session peer wake requests (for example under
+// peer policy "ask_on_wake"). It is never auto-approved, even under AccessFullAuto.
+const BoundaryPeerWake ApprovalBoundary = "peer_wake"
+
+// ShouldAutoApproveBoundary reports whether boundary may be auto-approved without
+// interactive user confirmation under the given workspace root, workspace-write policy,
+// and session AccessMode. Only BoundaryWorkspaceWrite inside a non-empty workspaceRoot
+// is ever eligible; BoundaryPeerWake and all other high-risk boundaries never auto-approve,
+// even when accessMode is AccessFullAuto.
+func ShouldAutoApproveBoundary(boundary ApprovalBoundary, workspaceRoot string, autoApproveWorkspaceWrites bool, accessMode AccessMode) bool {
+	if strings.TrimSpace(workspaceRoot) == "" {
+		return false
+	}
+	if boundary != BoundaryWorkspaceWrite {
+		return false
+	}
+	return autoApproveWorkspaceWrites || accessMode == AccessAutoEdit || accessMode == AccessFullAuto
+}
+
 // ClassifyApprovalBoundary assigns a canonical risk boundary to req given the
 // session's workspaceRoot. If req.Boundary is already set it is returned verbatim.
 func ClassifyApprovalBoundary(req ApprovalRequest, workspaceRoot string) ApprovalBoundary {

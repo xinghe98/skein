@@ -1250,14 +1250,16 @@ func buildPromptBlocks(cwd string, caps acp.PromptCapabilities, req adapter.Turn
 	blocks := make([]acp.ContentBlock, 0, len(req.Attachments)+1)
 
 	for _, att := range req.Attachments {
-		if mimeType, ok := imageMimeType(att.Path); ok && caps.Image {
-			if b64, ok := loadAttachmentBase64(cwd, att); ok {
-				blocks = append(blocks, acp.ImageBlock(b64, mimeType))
-				continue
+		if isImageAttachment(att) && caps.Image {
+			if mimeType, ok := imageMimeType(att.Path); ok {
+				if b64, ok := loadAttachmentBase64(cwd, att); ok {
+					blocks = append(blocks, acp.ImageBlock(b64, mimeType))
+					continue
+				}
 			}
 		}
 
-		if caps.EmbeddedContext {
+		if caps.EmbeddedContext && isEmbeddedResourceAttachment(att) {
 			uri := filePathToURI(cwd, att.Path, att.StartLine, att.EndLine)
 			text := resolveAttachmentText(cwd, att)
 			if text != "" {
@@ -1269,11 +1271,9 @@ func buildPromptBlocks(cwd string, caps acp.PromptCapabilities, req adapter.Turn
 				}))
 				continue
 			}
-			if strings.TrimSpace(att.Path) != "" {
-				name := filepath.Base(att.Path)
-				blocks = append(blocks, acp.ResourceLinkBlock(name, uri))
-				continue
-			}
+			name := filepath.Base(att.Path)
+			blocks = append(blocks, acp.ResourceLinkBlock(name, uri))
+			continue
 		}
 
 		blocks = append(blocks, acp.TextBlock(formatFallbackAttachmentXML(cwd, att)))
@@ -1283,6 +1283,30 @@ func buildPromptBlocks(cwd string, caps acp.PromptCapabilities, req adapter.Turn
 		blocks = append(blocks, acp.TextBlock(req.Prompt))
 	}
 	return blocks
+}
+
+func isImageAttachment(att protocol.ContextAttachment) bool {
+	if strings.TrimSpace(att.Path) == "" {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(att.Kind)) {
+	case "", "file", "image":
+		return true
+	default:
+		return false
+	}
+}
+
+func isEmbeddedResourceAttachment(att protocol.ContextAttachment) bool {
+	if strings.TrimSpace(att.Path) == "" {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(att.Kind)) {
+	case "", "file", "range":
+		return true
+	default:
+		return false
+	}
 }
 
 func imageMimeType(path string) (string, bool) {

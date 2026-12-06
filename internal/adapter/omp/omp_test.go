@@ -47,12 +47,14 @@ func TestHelperOMPProcess(t *testing.T) {
 // --- Mock `omp` Subprocess Implementation ---
 
 type helperProcessRecord struct {
-	PID         int               `json:"pid"`
-	Args        []string          `json:"args"`
-	PINoTitle   string            `json:"pi_no_title"`
-	Commands    []json.RawMessage `json:"commands"`
-	UIResponses []json.RawMessage `json:"ui_responses"`
-	CleanEOF    bool              `json:"clean_eof"`
+	PID          int               `json:"pid"`
+	Args         []string          `json:"args"`
+	PINoTitle    string            `json:"pi_no_title"`
+	PeerCredFile string            `json:"peer_cred_file,omitempty"`
+	SessionIDEnv string            `json:"session_id_env,omitempty"`
+	Commands     []json.RawMessage `json:"commands"`
+	UIResponses  []json.RawMessage `json:"ui_responses"`
+	CleanEOF     bool              `json:"clean_eof"`
 }
 
 func appendHelperRecord(logPath string, rec helperProcessRecord) {
@@ -137,9 +139,11 @@ func runHelperOMPSubprocess(args []string) int {
 
 	var recMu sync.Mutex
 	rec := helperProcessRecord{
-		PID:       os.Getpid(),
-		Args:      append([]string(nil), args...),
-		PINoTitle: os.Getenv("PI_NO_TITLE"),
+		PID:          os.Getpid(),
+		Args:         append([]string(nil), args...),
+		PINoTitle:    os.Getenv("PI_NO_TITLE"),
+		PeerCredFile: os.Getenv("SKEIN_PEER_CRED_FILE"),
+		SessionIDEnv: os.Getenv("SKEIN_SESSION_ID"),
 	}
 
 	var outMu sync.Mutex
@@ -2361,5 +2365,94 @@ func TestOMPCommandDiscovererBuiltinsAndSkills(t *testing.T) {
 	cancel()
 	if _, err := disc.DiscoverCommands(cCtx, workDir); !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+}
+
+func TestOMPPeerAwarenessAttachmentAndExtraEnv(t *testing.T) {
+	// 1. Unit check of formatPromptAndAttachments for peer_awareness.
+	formatted, images := formatPromptAndAttachments(t.TempDir(), "Check sibling diff", []protocol.ContextAttachment{
+		{
+			Kind:    "peer_awareness",
+			Content: "<skein_workspace_peers><peer id=\"sess-b\"/></skein_workspace_peers>",
+		},
+	})
+	if len(images) != 0 {
+		t.Fatalf("expected 0 images, got %d", len(images))
+	}
+	if !strings.Contains(formatted, `<context_attachment kind="peer_awareness">`) ||
+		!strings.Contains(formatted, `<skein_workspace_peers><peer id="sess-b"/></skein_workspace_peers>`) ||
+		!strings.Contains(formatted, "Check sibling diff") {
+		t.Fatalf("unexpected OMP peer_awareness prompt formatting: %q", formatted)
+	}
+
+	// 2. End-to-end subprocess check verifying ExtraEnv propagation + prompt delivery.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	workDir := t.TempDir()
+	logPath := filepath.Join(t.TempDir(), "omp-peer.jsonl")
+	credPath := filepath.Join(workDir, "peer.json")
+	sink := newRecordingSink()
+
+	drv := NewDriver(helperExecutablePath(t))
+	handle, err := drv.StartSession(ctx, adapter.SessionConfig{
+		SessionID:    "sess-omp-peer",
+		WorktreePath: workDir,
+		AccessMode:   protocol.AccessAsk,
+		ExtraEnv: map[string]string{
+			"":                     "ignored-empty-key",
+			envHelperMode:          "1",
+			envHelperLog:           logPath,
+			"SKEIN_PEER_CRED_FILE": credPath,
+			"SKEIN_SESSION_ID":     "sess-omp-peer",
+		},
+		Sink: sink,
+	})
+	if err != nil {
+		t.Fatalf("StartSession failed: %v", err)
+	}
+	defer func() { _ = handle.Close() }()
+
+	if err := handle.StartTurn(ctx, adapter.TurnRequest{
+		TurnID: "turn-omp-peer",
+		Prompt: "Proceed with worker sync",
+		Attachments: []protocol.ContextAttachment{
+			{
+				Kind:    "peer_awareness",
+				Content: "<skein_workspace_peers><peer id=\"sess-b\"/></skein_workspace_peers>",
+			},
+		},
+	}); err != nil {
+		t.Fatalf("StartTurn failed: %v", err)
+	}
+	sink.waitForEvent(t, protocol.EventTurnCompleted, 5*time.Second)
+	if err := handle.Close(); err != nil {
+		t.Fatalf("Close failed: %v", err)
+	}
+
+	recs := readHelperRecords(t, logPath)
+	if len(recs) != 1 {
+		t.Fatalf("expected 1 subprocess record, got %d", len(recs))
+	}
+	rec := recs[0]
+	if rec.PeerCredFile != credPath || rec.SessionIDEnv != "sess-omp-peer" {
+		t.Fatalf("expected peer ExtraEnv propagated to OMP subprocess, got cred=%q session=%q", rec.PeerCredFile, rec.SessionIDEnv)
+	}
+	foundPrompt := false
+	for _, cmdRaw := range rec.Commands {
+		var pc struct {
+			Type    string `json:"type"`
+			Message string `json:"message"`
+		}
+		if json.Unmarshal(cmdRaw, &pc) == nil && pc.Type == "prompt" {
+			if strings.Contains(pc.Message, `<context_attachment kind="peer_awareness">`) &&
+				strings.Contains(pc.Message, `<skein_workspace_peers><peer id="sess-b"/></skein_workspace_peers>`) &&
+				strings.Contains(pc.Message, "Proceed with worker sync") {
+				foundPrompt = true
+			}
+		}
+	}
+	if !foundPrompt {
+		t.Fatalf("expected peer_awareness XML in OMP prompt command, got %d commands", len(rec.Commands))
 	}
 }

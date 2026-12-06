@@ -665,6 +665,66 @@ func (b *Bridge) UpsertMemoryJSON(hostID, paramsJSON string) error {
 	return b.pool.UpsertMemory(ctx, hostID, params)
 }
 
+// GetPeerPolicyJSON fetches the effective protocol.PeerPolicy JSON for projectID
+// (or the host-level default when projectID is empty) on hostID.
+func (b *Bridge) GetPeerPolicyJSON(hostID, projectID string) (string, error) {
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	policy, err := b.pool.GetPeerPolicy(ctx, hostID, projectID)
+	if err != nil {
+		return "", err
+	}
+	return marshalJSONString(policy)
+}
+
+// SetPeerPolicyJSON unmarshals a protocol.PeerPolicySetParams JSON payload and updates
+// the host-level or project-level peer collaboration policy on hostID.
+func (b *Bridge) SetPeerPolicyJSON(hostID, paramsJSON string) error {
+	var params protocol.PeerPolicySetParams
+	if err := json.Unmarshal([]byte(paramsJSON), &params); err != nil {
+		return err
+	}
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	_, err := b.pool.SetPeerPolicy(ctx, hostID, params)
+	return err
+}
+
+// ListPeersJSON fetches the protocol.PeerListResult JSON (sibling peer presences,
+// detected file overlaps, active claims, and policy) for projectID on hostID.
+func (b *Bridge) ListPeersJSON(hostID, projectID string) (string, error) {
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	res, err := b.pool.ListPeers(ctx, hostID, protocol.PeerListParams{
+		ProjectID:   projectID,
+		IncludeSelf: true,
+	})
+	if err != nil {
+		return "", err
+	}
+	if res.Peers == nil {
+		res.Peers = []protocol.PeerPresence{}
+	}
+	return marshalJSONString(res)
+}
+
+// ListPeerMessagesJSON fetches the protocol.PeerMessagesResult JSON for sessionID on hostID.
+func (b *Bridge) ListPeerMessagesJSON(hostID, sessionID string, limit int) (string, error) {
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	res, err := b.pool.ListPeerMessages(ctx, hostID, protocol.PeerMessagesParams{
+		SessionID: sessionID,
+		Limit:     limit,
+	})
+	if err != nil {
+		return "", err
+	}
+	if res.Messages == nil {
+		res.Messages = []protocol.PeerMessage{}
+	}
+	return marshalJSONString(res)
+}
+
 // RespondApproval submits an approval decision ("approve_once", "approve_session", or "deny").
 func (b *Bridge) RespondApproval(hostID, sessionID, approvalID, decision, note string) error {
 	dec := protocol.ApprovalDecision(strings.TrimSpace(decision))

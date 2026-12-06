@@ -1,0 +1,349 @@
+package daemon
+
+import (
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+)
+
+const (
+	peerTokenPrefix = "skp_"
+	peerTokenBytes  = 32 // 256-bit random secret -> 64 hex chars
+	peerTokenLength = len(peerTokenPrefix) + peerTokenBytes*2
+)
+
+// peerPrincipal is the verified identity bound to a scoped SKEIN_PEER_TOKEN.
+type peerPrincipal struct {
+	SessionID string
+	ProjectID string
+}
+
+// peerCredFile mirrors the 0600 JSON credential file written at <HomeDir>/run/peer_<sessionID>.json.
+type peerCredFile struct {
+	Addr      string `json:"addr"`
+	WSURL     string `json:"ws_url"`
+	Token     string `json:"token"`
+	SessionID string `json:"session_id"`
+	ProjectID string `json:"project_id"`
+}
+
+type peerCredential struct {
+	token     string
+	sessionID string
+	projectID string
+	addr      string
+	wsURL     string
+	credPath  string
+}
+
+// PeerAuthManager mints, persists (0600), verifies in constant time, and revokes
+// per-session loopback-only peer credentials (`skp_<64-hex>`).
+type PeerAuthManager struct {
+	homeDir      string
+	addrProvider func() (addr string, wsURL string)
+
+	mu        sync.RWMutex
+	bySession map[string]*peerCredential
+}
+
+// NewPeerAuthManager creates a scoped peer credential manager rooted at homeDir.
+func NewPeerAuthManager(homeDir string, addrProvider func() (addr string, wsURL string)) *PeerAuthManager {
+	return &PeerAuthManager{
+		homeDir:      strings.TrimSpace(homeDir),
+		addrProvider: addrProvider,
+		bySession:    make(map[string]*peerCredential),
+	}
+}
+
+// IssueForSession ensures a scoped 256-bit `skp_<64-hex>` token exists for (sessionID, projectID)
+// and writes the 0600 credential file to <HomeDir>/run/peer_<sessionID>.json.
+func (m *PeerAuthManager) IssueForSession(sessionID, projectID string) (peerCredFile, string, error) {
+	sessionID = strings.TrimSpace(sessionID)
+	projectID = strings.TrimSpace(projectID)
+	if sessionID == "" || projectID == "" {
+		return peerCredFile{}, "", fmt.Errorf("daemon: peer auth requires non-empty session_id and project_id")
+	}
+	if !isSafePeerCredSessionID(sessionID) {
+		return peerCredFile{}, "", fmt.Errorf("daemon: invalid session_id %q for peer credential", sessionID)
+	}
+
+	addr, wsURL := m.resolveAddrs()
+
+	m.mu.Lock()
+	existing := m.bySession[sessionID]
+	var cred *peerCredential
+	needWrite := false
+	if existing != nil && existing.projectID == projectID {
+		cred = &peerCredential{
+			token:     existing.token,
+			sessionID: existing.sessionID,
+			projectID: existing.projectID,
+			addr:      addr,
+			wsURL:     wsURL,
+			credPath:  existing.credPath,
+		}
+		if existing.addr != addr || existing.wsURL != wsURL {
+			existing.addr = addr
+			existing.wsURL = wsURL
+			needWrite = true
+		} else if existing.credPath != "" {
+			if _, statErr := os.Stat(existing.credPath); statErr != nil {
+				needWrite = true
+			}
+		}
+	} else {
+		tok, err := generatePeerToken()
+		if err != nil {
+			m.mu.Unlock()
+			return peerCredFile{}, "", err
+		}
+		credPath := m.credPathForSession(sessionID)
+		cred = &peerCredential{
+			token:     tok,
+			sessionID: sessionID,
+			projectID: projectID,
+			addr:      addr,
+			wsURL:     wsURL,
+			credPath:  credPath,
+		}
+		m.bySession[sessionID] = cred
+		needWrite = true
+	}
+	fileData := peerCredFile{
+		Addr:      cred.addr,
+		WSURL:     cred.wsURL,
+		Token:     cred.token,
+		SessionID: cred.sessionID,
+		ProjectID: cred.projectID,
+	}
+	credPath := cred.credPath
+	m.mu.Unlock()
+
+	if needWrite && credPath != "" {
+		if err := writePeerCredFile(credPath, fileData); err != nil {
+			return peerCredFile{}, "", err
+		}
+	}
+	return fileData, credPath, nil
+}
+
+// BuildSessionEnv issues (or reuses) the session's scoped peer token, writes its 0600
+// credential file, and returns the 5 canonical SKEIN_* environment variables for the harness.
+func (m *PeerAuthManager) BuildSessionEnv(sessionID, projectID string) map[string]string {
+	if m == nil {
+		return nil
+	}
+	cred, credPath, err := m.IssueForSession(sessionID, projectID)
+	if err != nil {
+		return nil
+	}
+	env := map[string]string{
+		"SKEIN_PEER_CRED_FILE": credPath,
+		"SKEIN_PEER_ADDR":      cred.Addr,
+		"SKEIN_SESSION_ID":     cred.SessionID,
+		"SKEIN_PROJECT_ID":     cred.ProjectID,
+		"SKEIN_PEER_TOKEN":     cred.Token,
+	}
+	return env
+}
+
+// VerifyPeerToken compares tok against all active session-scoped peer tokens in constant time
+// and returns the bound (sessionID, projectID) principal when valid.
+func (m *PeerAuthManager) VerifyPeerToken(tok string) (peerPrincipal, bool) {
+	if m == nil {
+		return peerPrincipal{}, false
+	}
+	candidate := strings.TrimSpace(tok)
+	if len(candidate) != peerTokenLength || !strings.HasPrefix(candidate, peerTokenPrefix) {
+		return peerPrincipal{}, false
+	}
+	candidateBytes := []byte(candidate)
+
+	m.mu.RLock()
+	var (
+		matched   peerPrincipal
+		found     bool
+	)
+	// Scan all active credentials with ConstantTimeCompare to avoid early-exit timing leaks.
+	for _, cred := range m.bySession {
+		if subtle.ConstantTimeCompare([]byte(cred.token), candidateBytes) == 1 {
+			matched = peerPrincipal{
+				SessionID: cred.sessionID,
+				ProjectID: cred.projectID,
+			}
+			found = true
+		}
+	}
+	m.mu.RUnlock()
+	return matched, found
+}
+
+// IsTokenValidForSession reports whether tok is still the active scoped peer token for sessionID.
+func (m *PeerAuthManager) IsTokenValidForSession(tok, sessionID string) bool {
+	if m == nil {
+		return false
+	}
+	candidate := strings.TrimSpace(tok)
+	sessionID = strings.TrimSpace(sessionID)
+	if candidate == "" || sessionID == "" {
+		return false
+	}
+	m.mu.RLock()
+	cred := m.bySession[sessionID]
+	var stored string
+	if cred != nil {
+		stored = cred.token
+	}
+	m.mu.RUnlock()
+	if stored == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(stored), []byte(candidate)) == 1
+}
+
+// RevokeSession invalidates sessionID's scoped peer token and removes its credential file.
+func (m *PeerAuthManager) RevokeSession(sessionID string) {
+	if m == nil {
+		return
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return
+	}
+
+	m.mu.Lock()
+	cred, ok := m.bySession[sessionID]
+	delete(m.bySession, sessionID)
+	m.mu.Unlock()
+
+	var credPath string
+	if ok && cred != nil && cred.credPath != "" {
+		credPath = cred.credPath
+	} else if isSafePeerCredSessionID(sessionID) {
+		credPath = m.credPathForSession(sessionID)
+	}
+	if credPath != "" {
+		_ = os.Remove(credPath)
+	}
+}
+
+// RevokeAll invalidates every active scoped peer token and deletes all credential files.
+func (m *PeerAuthManager) RevokeAll() {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	paths := make([]string, 0, len(m.bySession))
+	for id, cred := range m.bySession {
+		if cred != nil && cred.credPath != "" {
+			paths = append(paths, cred.credPath)
+		}
+		delete(m.bySession, id)
+	}
+	m.mu.Unlock()
+
+	for _, p := range paths {
+		_ = os.Remove(p)
+	}
+}
+
+// CredPathForSession returns the expected credential file path for sessionID (or "" if homeDir is unset).
+func (m *PeerAuthManager) CredPathForSession(sessionID string) string {
+	if m == nil || !isSafePeerCredSessionID(strings.TrimSpace(sessionID)) {
+		return ""
+	}
+	return m.credPathForSession(strings.TrimSpace(sessionID))
+}
+
+func (m *PeerAuthManager) credPathForSession(sessionID string) string {
+	if m.homeDir == "" {
+		return ""
+	}
+	return filepath.Join(m.homeDir, "run", "peer_"+sessionID+".json")
+}
+
+func (m *PeerAuthManager) resolveAddrs() (string, string) {
+	if m.addrProvider == nil {
+		return "", ""
+	}
+	return m.addrProvider()
+}
+
+func generatePeerToken() (string, error) {
+	var buf [peerTokenBytes]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return "", fmt.Errorf("daemon: generate peer token: %w", err)
+	}
+	return peerTokenPrefix + hex.EncodeToString(buf[:]), nil
+}
+
+func isSafePeerCredSessionID(sessionID string) bool {
+	if sessionID == "" || sessionID == "." || sessionID == ".." {
+		return false
+	}
+	if strings.ContainsAny(sessionID, `/\:`) || strings.Contains(sessionID, "..") {
+		return false
+	}
+	return true
+}
+
+func writePeerCredFile(dstPath string, data peerCredFile) error {
+	runDir := filepath.Dir(dstPath)
+	if err := os.MkdirAll(runDir, 0o700); err != nil {
+		return fmt.Errorf("daemon: create peer run dir %q: %w", runDir, err)
+	}
+	if runtime.GOOS != "windows" {
+		_ = os.Chmod(runDir, 0o700)
+	}
+
+	raw, err := json.Marshal(data)
+	if err != nil {
+		return fmt.Errorf("daemon: marshal peer cred file: %w", err)
+	}
+	raw = append(raw, '\n')
+
+	tmpFile, err := os.CreateTemp(runDir, ".peer-cred.tmp-*")
+	if err != nil {
+		return fmt.Errorf("daemon: create temp peer cred file: %w", err)
+	}
+	tmpPath := tmpFile.Name()
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if err := os.Chmod(tmpPath, 0o600); err != nil {
+		_ = tmpFile.Close()
+		return fmt.Errorf("daemon: chmod temp peer cred file: %w", err)
+	}
+	if _, err := tmpFile.Write(raw); err != nil {
+		_ = tmpFile.Close()
+		return fmt.Errorf("daemon: write temp peer cred file: %w", err)
+	}
+	if err := tmpFile.Sync(); err != nil {
+		_ = tmpFile.Close()
+		return fmt.Errorf("daemon: sync temp peer cred file: %w", err)
+	}
+	if err := tmpFile.Close(); err != nil {
+		return fmt.Errorf("daemon: close temp peer cred file: %w", err)
+	}
+
+	if err := os.Rename(tmpPath, dstPath); err != nil {
+		return fmt.Errorf("daemon: rename peer cred file to %q: %w", dstPath, err)
+	}
+	cleanupTmp = false
+
+	if err := os.Chmod(dstPath, 0o600); err != nil {
+		return fmt.Errorf("daemon: enforce 0600 on %q: %w", dstPath, err)
+	}
+	return nil
+}

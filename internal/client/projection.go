@@ -119,17 +119,18 @@ type QueuedTurn struct {
 }
 
 // SessionTimeline holds the projected transcript, thoughts, worklog, tool calls,
-// queued follow-up prompts, and unconfirmed optimistic bubbles for a session.
+// peer messages, queued follow-up prompts, and unconfirmed optimistic bubbles for a session.
 type SessionTimeline struct {
-	SessionID   string                        `json:"session_id"`
-	Messages    []TimelineMessage             `json:"messages"`
-	Thoughts    []ThoughtBlock                `json:"thoughts"`
-	WorkLog     []protocol.WorkLogPayload     `json:"work_log"`
-	ToolCalls   []ToolCallState               `json:"tool_calls"`
-	QueuedTurns []QueuedTurn                  `json:"queued_turns,omitempty"`
-	Optimistic  []OptimisticMessage           `json:"optimistic"`
-	Turns       map[string]TurnSummary        `json:"turns,omitempty"`
-	LastError   *protocol.SessionErrorPayload `json:"last_error,omitempty"`
+	SessionID    string                        `json:"session_id"`
+	Messages     []TimelineMessage             `json:"messages"`
+	Thoughts     []ThoughtBlock                `json:"thoughts"`
+	WorkLog      []protocol.WorkLogPayload     `json:"work_log"`
+	ToolCalls    []ToolCallState               `json:"tool_calls"`
+	PeerMessages []protocol.PeerMessage        `json:"peer_messages,omitempty"`
+	QueuedTurns  []QueuedTurn                  `json:"queued_turns,omitempty"`
+	Optimistic   []OptimisticMessage           `json:"optimistic"`
+	Turns        map[string]TurnSummary        `json:"turns,omitempty"`
+	LastError    *protocol.SessionErrorPayload `json:"last_error,omitempty"`
 }
 
 // StateSnapshot is an immutable, deep-copied projection across all hosts & sessions,
@@ -146,6 +147,9 @@ type StateSnapshot struct {
 	Diffs           map[string]protocol.DiffUpdatedPayload `json:"diffs"`
 	Plans           map[string][]protocol.PlanStep         `json:"plans"`
 	Approvals       map[string][]protocol.ApprovalRequest  `json:"approvals"`
+	PeerOverlaps    map[string][]protocol.FileOverlap      `json:"peer_overlaps"`
+	PeerPresences   map[string]protocol.PeerPresence       `json:"peer_presences"`
+	PeerPolicies    map[string]protocol.PeerPolicy         `json:"peer_policies"`
 }
 
 // AllApprovals returns a flattened Global Approval Queue across all hosts and sessions
@@ -206,6 +210,67 @@ func (s StateSnapshot) SessionsInWorktree(worktreeID string) []protocol.Session 
 	return out
 }
 
+// OverlapsForSession returns deep-copied FileOverlap records involving sessionID
+// within its project (falling back across projected projects if session metadata
+// is not yet hydrated), ordered deterministically to avoid UI jitter.
+func (s StateSnapshot) OverlapsForSession(sessionID string) []protocol.FileOverlap {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" || len(s.PeerOverlaps) == 0 {
+		return nil
+	}
+
+	var projectID string
+	if sess, ok := s.Sessions[sid]; ok {
+		projectID = strings.TrimSpace(sess.ProjectID)
+	}
+	if projectID == "" {
+		if pres, ok := s.PeerPresences[sid]; ok {
+			projectID = strings.TrimSpace(pres.ProjectID)
+		}
+	}
+
+	var out []protocol.FileOverlap
+	appendMatching := func(list []protocol.FileOverlap) {
+		for _, ov := range list {
+			if slices.Contains(ov.SessionIDs, sid) {
+				out = append(out, cloneFileOverlap(ov))
+			}
+		}
+	}
+
+	if projectID != "" {
+		appendMatching(s.PeerOverlaps[projectID])
+	} else {
+		projectIDs := make([]string, 0, len(s.PeerOverlaps))
+		for pid := range s.PeerOverlaps {
+			projectIDs = append(projectIDs, pid)
+		}
+		sort.Strings(projectIDs)
+		for _, pid := range projectIDs {
+			appendMatching(s.PeerOverlaps[pid])
+		}
+	}
+
+	sortFileOverlaps(out)
+	return out
+}
+
+// PeerPolicyForProject looks up the effective PeerPolicy for projectID, falling back
+// to the host-level policy keyed by hostID when no project override is projected.
+func (s StateSnapshot) PeerPolicyForProject(hostID, projectID string) (protocol.PeerPolicy, bool) {
+	if pid := strings.TrimSpace(projectID); pid != "" {
+		if pol, ok := s.PeerPolicies[pid]; ok {
+			return pol, true
+		}
+	}
+	if hid := strings.TrimSpace(hostID); hid != "" {
+		if pol, ok := s.PeerPolicies[hid]; ok {
+			return pol, true
+		}
+	}
+	return protocol.PeerPolicy{}, false
+}
+
 func sortSessionsByUpdatedDesc(list []protocol.Session) {
 	sort.Slice(list, func(i, j int) bool {
 		if list[i].UpdatedAt.Equal(list[j].UpdatedAt) {
@@ -224,8 +289,9 @@ type optimisticRecord struct {
 }
 
 type projectionStore struct {
-	projects        map[string]protocol.Project
-	worktrees       map[string][]protocol.WorktreeInfo
+	projects           map[string]protocol.Project
+	projectHosts       map[string]string
+	worktrees          map[string][]protocol.WorktreeInfo
 	branches        map[string][]protocol.BranchRef
 	worktreeFiles   map[string][]string
 	sessions        map[string]protocol.Session
@@ -236,12 +302,17 @@ type projectionStore struct {
 	approvals       map[string][]protocol.ApprovalRequest
 	approvalHosts   map[string]string
 	optimistic      map[string]*optimisticRecord
+	peerOverlaps       map[string][]protocol.FileOverlap
+	peerPresences      map[string]protocol.PeerPresence
+	peerPolicies       map[string]protocol.PeerPolicy
+	peerPolicyExplicit map[string]bool
 }
 
 func newProjectionStore() *projectionStore {
 	return &projectionStore{
-		projects:        make(map[string]protocol.Project),
-		worktrees:       make(map[string][]protocol.WorktreeInfo),
+		projects:           make(map[string]protocol.Project),
+		projectHosts:       make(map[string]string),
+		worktrees:          make(map[string][]protocol.WorktreeInfo),
 		branches:        make(map[string][]protocol.BranchRef),
 		worktreeFiles:   make(map[string][]string),
 		sessions:        make(map[string]protocol.Session),
@@ -252,6 +323,10 @@ func newProjectionStore() *projectionStore {
 		approvals:       make(map[string][]protocol.ApprovalRequest),
 		approvalHosts:   make(map[string]string),
 		optimistic:      make(map[string]*optimisticRecord),
+		peerOverlaps:       make(map[string][]protocol.FileOverlap),
+		peerPresences:      make(map[string]protocol.PeerPresence),
+		peerPolicies:       make(map[string]protocol.PeerPolicy),
+		peerPolicyExplicit: make(map[string]bool),
 	}
 }
 
@@ -367,7 +442,7 @@ func (ps *projectionStore) markUnconfirmedOptimisticFailed(hostID string, newLiv
 	return changed
 }
 
-// applyEvent projects one of the 16 canonical protocol.EventType envelopes into ps.
+// applyEvent projects one of the canonical protocol.EventType envelopes into ps.
 func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) {
 	sid := strings.TrimSpace(ev.SessionID)
 
@@ -851,7 +926,315 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 				s.Status = protocol.SessionError
 			}
 		})
+
+	case protocol.EventPeerMessage:
+		var msg protocol.PeerMessage
+		if err := decodeSingleOrWrapped(ev.Payload, "message", &msg); err != nil {
+			return
+		}
+		if strings.TrimSpace(msg.ID) == "" && strings.TrimSpace(msg.Body) == "" {
+			return
+		}
+		if strings.TrimSpace(msg.ID) == "" && ev.Seq > 0 {
+			msg.ID = fmt.Sprintf("pmsg-%d", ev.Seq)
+		}
+		if msg.DeliveredSeq == 0 && ev.Seq > 0 {
+			msg.DeliveredSeq = ev.Seq
+		}
+		if msg.CreatedAt.IsZero() && !ev.Timestamp.IsZero() {
+			msg.CreatedAt = ev.Timestamp
+		}
+		ps.projectPeerMessage(sid, msg)
+		if sid != "" {
+			if _, exists := ps.sessions[sid]; exists {
+				ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, nil)
+			}
+		}
+
+	case protocol.EventPeerPresenceUpdated:
+		var p protocol.PeerPresenceUpdatedPayload
+		if err := json.Unmarshal(ev.Payload, &p); err != nil {
+			return
+		}
+		ps.setPeerPresences(p.ProjectID, p.Peers)
+
+	case protocol.EventPeerOverlapUpdated:
+		var p protocol.PeerOverlapUpdatedPayload
+		if err := json.Unmarshal(ev.Payload, &p); err != nil {
+			return
+		}
+		projID := strings.TrimSpace(p.ProjectID)
+		if projID == "" && len(p.Overlaps) > 0 {
+			projID = strings.TrimSpace(p.Overlaps[0].ProjectID)
+		}
+		if projID == "" && sid != "" {
+			if sess, ok := ps.sessions[sid]; ok {
+				projID = strings.TrimSpace(sess.ProjectID)
+			}
+		}
+		ps.setPeerOverlaps(projID, p.Overlaps)
+
+	case protocol.EventPeerPolicyUpdated:
+		var p protocol.PeerPolicyUpdatedPayload
+		if err := json.Unmarshal(ev.Payload, &p); err != nil {
+			return
+		}
+		ps.setPeerPolicy(hostID, p.ProjectID, p.Policy)
 	}
+}
+
+func (ps *projectionStore) projectPeerMessage(envelopeSessionID string, msg protocol.PeerMessage) {
+	cp := clonePeerMessage(msg)
+	cp.ID = strings.TrimSpace(cp.ID)
+	cp.ProjectID = strings.TrimSpace(cp.ProjectID)
+	cp.FromSessionID = strings.TrimSpace(cp.FromSessionID)
+	cp.ToSessionID = strings.TrimSpace(cp.ToSessionID)
+
+	targets := make(map[string]struct{}, 4)
+	addTarget := func(sessionID string) {
+		id := strings.TrimSpace(sessionID)
+		if id != "" {
+			targets[id] = struct{}{}
+		}
+	}
+	addTarget(envelopeSessionID)
+	addTarget(cp.ToSessionID)
+	addTarget(cp.FromSessionID)
+
+	// Project broadcasts (empty ToSessionID) also project into all known sessions in the project.
+	if cp.ToSessionID == "" && cp.ProjectID != "" {
+		for sid, sess := range ps.sessions {
+			if strings.TrimSpace(sess.ProjectID) == cp.ProjectID {
+				addTarget(sid)
+			}
+		}
+		for sid, pres := range ps.peerPresences {
+			if strings.TrimSpace(pres.ProjectID) == cp.ProjectID {
+				addTarget(sid)
+			}
+		}
+	}
+
+	for targetSID := range targets {
+		tl := ps.ensureTimeline(targetSID)
+		upsertPeerMessage(tl, cp)
+	}
+}
+
+func upsertPeerMessage(tl *SessionTimeline, msg protocol.PeerMessage) {
+	cp := clonePeerMessage(msg)
+	if cp.ID != "" {
+		if idx := slices.IndexFunc(tl.PeerMessages, func(existing protocol.PeerMessage) bool {
+			return existing.ID == cp.ID
+		}); idx >= 0 {
+			tl.PeerMessages[idx] = cp
+			sortPeerMessages(tl.PeerMessages)
+			return
+		}
+	}
+	tl.PeerMessages = append(tl.PeerMessages, cp)
+	sortPeerMessages(tl.PeerMessages)
+}
+
+func sortPeerMessages(list []protocol.PeerMessage) {
+	if len(list) <= 1 {
+		return
+	}
+	sort.SliceStable(list, func(i, j int) bool {
+		if !list[i].CreatedAt.Equal(list[j].CreatedAt) {
+			return list[i].CreatedAt.Before(list[j].CreatedAt)
+		}
+		if list[i].DeliveredSeq != list[j].DeliveredSeq {
+			return list[i].DeliveredSeq < list[j].DeliveredSeq
+		}
+		return list[i].ID < list[j].ID
+	})
+}
+
+func (ps *projectionStore) setPeerPresences(projectID string, peers []protocol.PeerPresence) {
+	projID := strings.TrimSpace(projectID)
+	if projID != "" {
+		for sid, existing := range ps.peerPresences {
+			if strings.TrimSpace(existing.ProjectID) == projID {
+				delete(ps.peerPresences, sid)
+			}
+		}
+	}
+	for _, peer := range peers {
+		psid := strings.TrimSpace(peer.SessionID)
+		if psid == "" {
+			continue
+		}
+		cp := clonePeerPresence(peer)
+		cp.SessionID = psid
+		if strings.TrimSpace(cp.ProjectID) == "" {
+			cp.ProjectID = projID
+		}
+		ps.peerPresences[psid] = cp
+	}
+}
+
+func (ps *projectionStore) setPeerOverlaps(projectID string, overlaps []protocol.FileOverlap) {
+	projID := strings.TrimSpace(projectID)
+	if projID == "" {
+		return
+	}
+	if len(overlaps) == 0 {
+		delete(ps.peerOverlaps, projID)
+		return
+	}
+	cloned := make([]protocol.FileOverlap, len(overlaps))
+	for i, ov := range overlaps {
+		cp := cloneFileOverlap(ov)
+		if strings.TrimSpace(cp.ProjectID) == "" {
+			cp.ProjectID = projID
+		}
+		cloned[i] = cp
+	}
+	sortFileOverlaps(cloned)
+	ps.peerOverlaps[projID] = cloned
+}
+
+func (ps *projectionStore) projectBelongsToHost(projectID, hostID string) bool {
+	pid := strings.TrimSpace(projectID)
+	hid := strings.TrimSpace(hostID)
+	if pid == "" || hid == "" {
+		return false
+	}
+	if owner := strings.TrimSpace(ps.projectHosts[pid]); owner != "" {
+		return owner == hid
+	}
+	if pr, ok := ps.projects[pid]; ok {
+		return strings.TrimSpace(pr.HostID) == hid
+	}
+	return false
+}
+
+func (ps *projectionStore) setPeerPolicy(hostID, projectID string, policy protocol.PeerPolicy) {
+	projKey := strings.TrimSpace(projectID)
+	hostKey := strings.TrimSpace(hostID)
+	if projKey == "" {
+		if hostKey == "" {
+			return
+		}
+		ps.peerPolicies[hostKey] = policy
+		for pid := range ps.projects {
+			if ps.projectBelongsToHost(pid, hostKey) && !ps.peerPolicyExplicit[pid] {
+				if _, exists := ps.peerPolicies[pid]; exists {
+					ps.peerPolicies[pid] = policy
+				}
+			}
+		}
+		for pid, owner := range ps.projectHosts {
+			if owner == hostKey && !ps.peerPolicyExplicit[pid] {
+				if _, exists := ps.peerPolicies[pid]; exists {
+					ps.peerPolicies[pid] = policy
+				}
+			}
+		}
+		return
+	}
+	ps.peerPolicies[projKey] = policy
+	ps.peerPolicyExplicit[projKey] = true
+}
+
+func (ps *projectionStore) setQueriedPeerPolicy(hostID, projectID string, policy protocol.PeerPolicy, inherited bool) {
+	projKey := strings.TrimSpace(projectID)
+	if projKey == "" {
+		ps.setPeerPolicy(hostID, "", policy)
+		return
+	}
+	ps.peerPolicies[projKey] = policy
+	ps.peerPolicyExplicit[projKey] = !inherited
+}
+
+func (ps *projectionStore) setListedPeerPolicy(hostID, projectID string, policy protocol.PeerPolicy) {
+	projKey := strings.TrimSpace(projectID)
+	hostKey := strings.TrimSpace(hostID)
+	if projKey == "" {
+		ps.setPeerPolicy(hostKey, "", policy)
+		return
+	}
+	ps.peerPolicies[projKey] = policy
+	if hostKey != "" {
+		if hostPol, ok := ps.peerPolicies[hostKey]; ok && policy != hostPol {
+			ps.peerPolicyExplicit[projKey] = true
+		}
+	}
+}
+
+func (ps *projectionStore) cleanupProjectPeerState(projectID string) {
+	projID := strings.TrimSpace(projectID)
+	if projID == "" {
+		return
+	}
+	delete(ps.peerOverlaps, projID)
+	delete(ps.peerPolicies, projID)
+	delete(ps.peerPolicyExplicit, projID)
+	for sid, pres := range ps.peerPresences {
+		if strings.TrimSpace(pres.ProjectID) == projID {
+			delete(ps.peerPresences, sid)
+		}
+	}
+}
+
+func (ps *projectionStore) cleanupSessionPeerState(sessionID string) {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return
+	}
+	delete(ps.peerPresences, sid)
+	for projID, list := range ps.peerOverlaps {
+		updated := make([]protocol.FileOverlap, 0, len(list))
+		changed := false
+		for _, ov := range list {
+			idx := slices.Index(ov.SessionIDs, sid)
+			if idx < 0 {
+				updated = append(updated, ov)
+				continue
+			}
+			changed = true
+			cp := cloneFileOverlap(ov)
+			origLen := len(cp.SessionIDs)
+			cp.SessionIDs = slices.Delete(cp.SessionIDs, idx, idx+1)
+			if len(cp.SessionTitles) == origLen && idx < len(cp.SessionTitles) {
+				cp.SessionTitles = slices.Delete(cp.SessionTitles, idx, idx+1)
+			}
+			if len(cp.Branches) == origLen && idx < len(cp.Branches) {
+				cp.Branches = slices.Delete(cp.Branches, idx, idx+1)
+			}
+			if len(cp.SessionIDs) >= 2 {
+				updated = append(updated, cp)
+			}
+		}
+		if !changed {
+			continue
+		}
+		if len(updated) == 0 {
+			delete(ps.peerOverlaps, projID)
+		} else {
+			sortFileOverlaps(updated)
+			ps.peerOverlaps[projID] = updated
+		}
+	}
+}
+
+func sortFileOverlaps(list []protocol.FileOverlap) {
+	if len(list) <= 1 {
+		return
+	}
+	sort.SliceStable(list, func(i, j int) bool {
+		if list[i].FilePath != list[j].FilePath {
+			return list[i].FilePath < list[j].FilePath
+		}
+		if list[i].ProjectID != list[j].ProjectID {
+			return list[i].ProjectID < list[j].ProjectID
+		}
+		if !list[i].DetectedAt.Equal(list[j].DetectedAt) {
+			return list[i].DetectedAt.Before(list[j].DetectedAt)
+		}
+		return strings.Join(list[i].SessionIDs, ",") < strings.Join(list[j].SessionIDs, ",")
+	})
 }
 
 func (ps *projectionStore) removeApprovalByID(sessionID, approvalID string) {
@@ -1078,6 +1461,21 @@ func (ps *projectionStore) snapshot(hosts []HostState) StateSnapshot {
 		approvals[sid] = cp
 	}
 
+	peerOverlaps := make(map[string][]protocol.FileOverlap, len(ps.peerOverlaps))
+	for pid, list := range ps.peerOverlaps {
+		peerOverlaps[pid] = cloneFileOverlaps(list)
+	}
+
+	peerPresences := make(map[string]protocol.PeerPresence, len(ps.peerPresences))
+	for sid, pres := range ps.peerPresences {
+		peerPresences[sid] = clonePeerPresence(pres)
+	}
+
+	peerPolicies := make(map[string]protocol.PeerPolicy, len(ps.peerPolicies))
+	for k, pol := range ps.peerPolicies {
+		peerPolicies[k] = pol
+	}
+
 	return StateSnapshot{
 		Hosts:           clonedHosts,
 		Projects:        projects,
@@ -1090,6 +1488,9 @@ func (ps *projectionStore) snapshot(hosts []HostState) StateSnapshot {
 		Diffs:           diffs,
 		Plans:           plans,
 		Approvals:       approvals,
+		PeerOverlaps:    peerOverlaps,
+		PeerPresences:   peerPresences,
+		PeerPolicies:    peerPolicies,
 	}
 }
 
@@ -1168,6 +1569,12 @@ func cloneTimeline(tl *SessionTimeline) *SessionTimeline {
 		ToolCalls:  make([]ToolCallState, len(tl.ToolCalls)),
 		Optimistic: slices.Clone(tl.Optimistic),
 	}
+	if len(tl.PeerMessages) > 0 {
+		cp.PeerMessages = make([]protocol.PeerMessage, len(tl.PeerMessages))
+		for i, pm := range tl.PeerMessages {
+			cp.PeerMessages[i] = clonePeerMessage(pm)
+		}
+	}
 	if len(tl.QueuedTurns) > 0 {
 		cp.QueuedTurns = make([]QueuedTurn, len(tl.QueuedTurns))
 		for i, q := range tl.QueuedTurns {
@@ -1232,6 +1639,42 @@ func cloneSlashCommands(in []protocol.SlashCommand) []protocol.SlashCommand {
 	}
 	out := make([]protocol.SlashCommand, len(in))
 	copy(out, in)
+	return out
+}
+
+func clonePeerMessage(m protocol.PeerMessage) protocol.PeerMessage {
+	cp := m
+	cp.Artifacts = slices.Clone(m.Artifacts)
+	if m.ReadAt != nil {
+		ts := *m.ReadAt
+		cp.ReadAt = &ts
+	}
+	return cp
+}
+
+func clonePeerPresence(p protocol.PeerPresence) protocol.PeerPresence {
+	cp := p
+	cp.TouchedFiles = slices.Clone(p.TouchedFiles)
+	cp.ClaimedPaths = slices.Clone(p.ClaimedPaths)
+	return cp
+}
+
+func cloneFileOverlap(o protocol.FileOverlap) protocol.FileOverlap {
+	cp := o
+	cp.SessionIDs = slices.Clone(o.SessionIDs)
+	cp.SessionTitles = slices.Clone(o.SessionTitles)
+	cp.Branches = slices.Clone(o.Branches)
+	return cp
+}
+
+func cloneFileOverlaps(in []protocol.FileOverlap) []protocol.FileOverlap {
+	if len(in) == 0 {
+		return []protocol.FileOverlap{}
+	}
+	out := make([]protocol.FileOverlap, len(in))
+	for i, o := range in {
+		out[i] = cloneFileOverlap(o)
+	}
 	return out
 }
 

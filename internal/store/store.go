@@ -785,6 +785,9 @@ func (s *Store) DeleteSession(ctx context.Context, sessionID string) error {
 	if _, err := tx.ExecContext(ctx, "DELETE FROM session_memories WHERE session_id = ?", sessionID); err != nil {
 		return fmt.Errorf("store: delete session memories %q: %w", sessionID, err)
 	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM peer_claims WHERE session_id = ?", sessionID); err != nil {
+		return fmt.Errorf("store: delete peer claims %q: %w", sessionID, err)
+	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM sessions WHERE id = ?", sessionID); err != nil {
 		return fmt.Errorf("store: delete session %q: %w", sessionID, err)
 	}

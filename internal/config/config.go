@@ -22,10 +22,11 @@ const (
 
 	DiagCodeTOMLSyntax  = "ERR_CONFIG_TOML_SYNTAX"
 	DiagCodeTOMLDecode  = "ERR_CONFIG_TOML_DECODE"
-	DiagCodeUnknownKey  = "ERR_CONFIG_UNKNOWN_KEY"
-	DiagCodeInvalidEnum = "ERR_CONFIG_INVALID_ENUM"
-	DiagCodeInvalidDim  = "ERR_CONFIG_INVALID_DIMENSION"
-	DiagCodeIO          = "ERR_CONFIG_IO"
+	DiagCodeUnknownKey   = "ERR_CONFIG_UNKNOWN_KEY"
+	DiagCodeInvalidEnum  = "ERR_CONFIG_INVALID_ENUM"
+	DiagCodeInvalidDim   = "ERR_CONFIG_INVALID_DIMENSION"
+	DiagCodeInvalidRange = "ERR_CONFIG_INVALID_RANGE"
+	DiagCodeIO           = "ERR_CONFIG_IO"
 )
 
 // Diagnostic describes a syntax or semantic configuration issue with 1-based
@@ -57,6 +58,7 @@ type AppConfig struct {
 	Daemon         DaemonConfig             `toml:"daemon" json:"daemon"`
 	Notifications  NotificationsConfig      `toml:"notifications" json:"notifications"`
 	Approval       ApprovalConfig           `toml:"approval" json:"approval"`
+	Peer           PeerConfig               `toml:"peer" json:"peer"`
 	Harnesses      map[string]HarnessConfig `toml:"harnesses" json:"harnesses,omitempty"`
 }
 
@@ -84,6 +86,28 @@ type NotificationsConfig struct {
 type ApprovalConfig struct {
 	Mode                       string `toml:"mode" json:"mode"`
 	AutoApproveWorkspaceWrites bool   `toml:"auto_approve_workspace_writes" json:"auto_approve_workspace_writes"`
+}
+
+// PeerConfig configures workspace peer awareness, collision handling, and messaging guardrails.
+type PeerConfig struct {
+	Policy          string `toml:"policy" json:"policy"`                       // "off" | "ambient_read" | "ask_on_wake" | "auto_collaborate"
+	Ambient         string `toml:"ambient" json:"ambient"`                     // "off" | "delta"
+	SteerOnConflict bool   `toml:"steer_on_conflict" json:"steer_on_conflict"`
+	MaxHopDepth     int    `toml:"max_hop_depth" json:"max_hop_depth"`         // default 4, range [1, 8]
+	TokenCap        int    `toml:"token_cap" json:"token_cap"`                 // default 400, range [128, 2000]
+	WakeCooldownSec int    `toml:"wake_cooldown_sec" json:"wake_cooldown_sec"` // default 5, range [0, 300]
+}
+
+// ToProtocol converts PeerConfig into its canonical protocol.PeerPolicy representation.
+func (c PeerConfig) ToProtocol() protocol.PeerPolicy {
+	return protocol.PeerPolicy{
+		Policy:          protocol.PeerPolicyMode(c.Policy),
+		Ambient:         protocol.PeerAmbientMode(c.Ambient),
+		SteerOnConflict: c.SteerOnConflict,
+		MaxHopDepth:     c.MaxHopDepth,
+		TokenCap:        c.TokenCap,
+		WakeCooldownSec: c.WakeCooldownSec,
+	}
 }
 
 // DaemonConfig configures local loopback, optional direct WSS, and E2EE Relay.
@@ -139,6 +163,14 @@ func DefaultConfig() AppConfig {
 		Approval: ApprovalConfig{
 			Mode:                       "boundary",
 			AutoApproveWorkspaceWrites: true,
+		},
+		Peer: PeerConfig{
+			Policy:          string(protocol.PeerPolicyAmbientRead),
+			Ambient:         string(protocol.PeerAmbientDelta),
+			SteerOnConflict: false,
+			MaxHopDepth:     protocol.PeerDefaultMaxHopDepth,
+			TokenCap:        protocol.PeerDefaultTokenCap,
+			WakeCooldownSec: protocol.PeerDefaultWakeCooldownSec,
 		},
 		Harnesses: map[string]HarnessConfig{},
 	}
@@ -261,6 +293,16 @@ wss_listen = ""
 relay_url = ""
 relay_auto_bind = false
 
+[peer]
+# 多会话协作策略 / Peer collaboration policy: "off" | "ambient_read" | "ask_on_wake" | "auto_collaborate"
+policy = "ambient_read"
+# 无感态势注入 / Ambient workspace peer context: "off" | "delta"
+ambient = "delta"
+steer_on_conflict = false
+max_hop_depth = 4
+token_cap = 400
+wake_cooldown_sec = 5
+
 # 可选 Harness 可执行文件路径覆盖 / Optional harness binary overrides:
 # [harnesses.agy]
 # binary = "agy" # Antigravity args are locked to: acp --stdio --disable-telemetry
@@ -305,7 +347,7 @@ match_mode = "logical"
 // bilingual (zh-CN / en-US) comments for on-demand desktop initialization.
 func DefaultHooksTOML() string {
 	return `# skein lifecycle hooks (~/.skein/hooks.toml)
-# 支持事件 / Events: SessionCreated, TurnStarted, TurnCompleted, ApprovalRequested, DiffUpdated, ModeChanged
+# 支持事件 / Events: SessionCreated, TurnStarted, TurnCompleted, ApprovalRequested, DiffUpdated, ModeChanged, PeerMessageReceived, FileOverlapDetected
 #
 # 示例：Diff 更新时在 NORMAL 模式下自动展开右侧面板
 # Example: Toggle right panel when DiffUpdated fires in NORMAL mode
@@ -681,6 +723,64 @@ func validateAppConfig(file, raw string, cfg AppConfig) []Diagnostic {
 		})
 	}
 
+	if !protocol.PeerPolicyMode(cfg.Peer.Policy).Valid() {
+		line, col := findKeyLineCol(raw, "peer", "policy")
+		diags = append(diags, Diagnostic{
+			File:    file,
+			Line:    line,
+			Column:  col,
+			Code:    DiagCodeInvalidEnum,
+			Message: fmt.Sprintf("invalid peer.policy %q (allowed: off, ambient_read, ask_on_wake, auto_collaborate)", cfg.Peer.Policy),
+		})
+	}
+
+	if !protocol.PeerAmbientMode(cfg.Peer.Ambient).Valid() {
+		line, col := findKeyLineCol(raw, "peer", "ambient")
+		diags = append(diags, Diagnostic{
+			File:    file,
+			Line:    line,
+			Column:  col,
+			Code:    DiagCodeInvalidEnum,
+			Message: fmt.Sprintf("invalid peer.ambient %q (allowed: off, delta)", cfg.Peer.Ambient),
+		})
+	}
+
+	if cfg.Peer.MaxHopDepth < protocol.PeerMinMaxHopDepth || cfg.Peer.MaxHopDepth > protocol.PeerMaxMaxHopDepth {
+		line, col := findKeyLineCol(raw, "peer", "max_hop_depth")
+		diags = append(diags, Diagnostic{
+			File:    file,
+			Line:    line,
+			Column:  col,
+			Code:    DiagCodeInvalidRange,
+			Message: fmt.Sprintf("peer.max_hop_depth must be within [%d, %d], got %d",
+				protocol.PeerMinMaxHopDepth, protocol.PeerMaxMaxHopDepth, cfg.Peer.MaxHopDepth),
+		})
+	}
+
+	if cfg.Peer.TokenCap < protocol.PeerMinTokenCap || cfg.Peer.TokenCap > protocol.PeerMaxTokenCap {
+		line, col := findKeyLineCol(raw, "peer", "token_cap")
+		diags = append(diags, Diagnostic{
+			File:    file,
+			Line:    line,
+			Column:  col,
+			Code:    DiagCodeInvalidRange,
+			Message: fmt.Sprintf("peer.token_cap must be within [%d, %d], got %d",
+				protocol.PeerMinTokenCap, protocol.PeerMaxTokenCap, cfg.Peer.TokenCap),
+		})
+	}
+
+	if cfg.Peer.WakeCooldownSec < protocol.PeerMinWakeCooldownSec || cfg.Peer.WakeCooldownSec > protocol.PeerMaxWakeCooldownSec {
+		line, col := findKeyLineCol(raw, "peer", "wake_cooldown_sec")
+		diags = append(diags, Diagnostic{
+			File:    file,
+			Line:    line,
+			Column:  col,
+			Code:    DiagCodeInvalidRange,
+			Message: fmt.Sprintf("peer.wake_cooldown_sec must be within [%d, %d], got %d",
+				protocol.PeerMinWakeCooldownSec, protocol.PeerMaxWakeCooldownSec, cfg.Peer.WakeCooldownSec),
+		})
+	}
+
 	if cfg.Layout.SidebarWidth <= 0 {
 		line, col := findKeyLineCol(raw, "layout", "sidebar_width")
 		diags = append(diags, Diagnostic{
@@ -743,7 +843,7 @@ func isAllowedKnownContainerKey(md toml.MetaData, k toml.Key) bool {
 	}
 	if len(k) == 1 {
 		switch k[0] {
-		case "layout", "daemon", "notifications", "approval", "harnesses":
+		case "layout", "daemon", "notifications", "approval", "peer", "harnesses":
 			return true
 		}
 	}
@@ -847,7 +947,24 @@ func findKeyLineCol(raw, section, key string) (int, int) {
 			continue
 		}
 		if currentSection != section {
-			continue
+			if section == "" || currentSection != "" {
+				continue
+			}
+			eqIdx := strings.IndexByte(origLine, '=')
+			if eqIdx < 0 {
+				continue
+			}
+			lhs := normalizeDottedTOMLPath(origLine[:eqIdx])
+			if lhs != section+"."+key {
+				continue
+			}
+			rhs := origLine[eqIdx+1:]
+			leadingSpaces := len(rhs) - len(strings.TrimLeft(rhs, " \t"))
+			col := eqIdx + 1 + leadingSpaces + 1
+			if col < 1 {
+				col = 1
+			}
+			return lineNo, col
 		}
 		eqIdx := strings.IndexByte(origLine, '=')
 		if eqIdx < 0 {
