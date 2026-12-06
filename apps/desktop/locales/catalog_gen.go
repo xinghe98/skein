@@ -6967,3 +6967,307 @@ func HeaderCommitButton() string { return In(i18n.Locale()).HeaderCommitButton()
 func (msgs Messages) HeaderCommitButton() string {
 	return Catalog.Format(msgs.locale, "headerCommitButton", nil)
 }
+
+// ErrPeerDisabled says "Peer collaboration is disabled by the current policy."
+// in the language the app shows.
+func ErrPeerDisabled() string { return In(i18n.Locale()).ErrPeerDisabled() }
+
+// ErrPeerDisabled says "Peer collaboration is disabled by the current policy."
+// in the language of msgs.
+func (msgs Messages) ErrPeerDisabled() string {
+	return Catalog.Format(msgs.locale, "errPeerDisabled", nil)
+}
+
+// ErrPeerHopLimitExceeded says "Peer collaboration hop limit exceeded ({hopDepth}/{maxHopDepth})."
+// in the language the app shows.
+func ErrPeerHopLimitExceeded(hopDepth int, maxHopDepth int) string {
+	return In(i18n.Locale()).ErrPeerHopLimitExceeded(hopDepth, maxHopDepth)
+}
+
+// ErrPeerHopLimitExceeded says "Peer collaboration hop limit exceeded ({hopDepth}/{maxHopDepth})."
+// in the language of msgs.
+func (msgs Messages) ErrPeerHopLimitExceeded(hopDepth int, maxHopDepth int) string {
+	return Catalog.Format(msgs.locale, "errPeerHopLimitExceeded", map[string]any{"hopDepth": hopDepth, "maxHopDepth": maxHopDepth})
+}
+
+// ErrPeerRateLimited says "Peer wake rate limited; retry after {retryAfterSec}s."
+// in the language the app shows.
+func ErrPeerRateLimited(retryAfterSec int) string {
+	return In(i18n.Locale()).ErrPeerRateLimited(retryAfterSec)
+}
+
+// ErrPeerRateLimited says "Peer wake rate limited; retry after {retryAfterSec}s."
+// in the language of msgs.
+func (msgs Messages) ErrPeerRateLimited(retryAfterSec int) string {
+	return Catalog.Format(msgs.locale, "errPeerRateLimited", map[string]any{"retryAfterSec": retryAfterSec})
+}
+
+// ErrPeerScopeDenied says "Peer access denied outside the permitted project or session scope."
+// in the language the app shows.
+func ErrPeerScopeDenied() string { return In(i18n.Locale()).ErrPeerScopeDenied() }
+
+// ErrPeerScopeDenied says "Peer access denied outside the permitted project or session scope."
+// in the language of msgs.
+func (msgs Messages) ErrPeerScopeDenied() string {
+	return Catalog.Format(msgs.locale, "errPeerScopeDenied", nil)
+}
+
+// SidebarOverlapTooltip says "{count, plural, one {# file overlap} other {# file overlaps}}: {files} ({peers})"
+// in the language the app shows.
+func SidebarOverlapTooltip(count int, files string, peers string) string {
+	return In(i18n.Locale()).SidebarOverlapTooltip(count, files, peers)
+}
+
+// SidebarOverlapTooltip says "{count, plural, one {# file overlap} other {# file overlaps}}: {files} ({peers})"
+// in the language of msgs.
+func (msgs Messages) SidebarOverlapTooltip(count int, files string, peers string) string {
+	return Catalog.Format(msgs.locale, "sidebarOverlapTooltip", map[string]any{"count": count, "files": files, "peers": peers})
+}
+
+// SidebarOverlapTooltipNoPeers says "{count, plural, one {# file overlap} other {# file overlaps}}: {files}"
+// in the language the app shows.
+func SidebarOverlapTooltipNoPeers(count int, files string) string {
+	return In(i18n.Locale()).SidebarOverlapTooltipNoPeers(count, files)
+}
+
+// SidebarOverlapTooltipNoPeers says "{count, plural, one {# file overlap} other {# file overlaps}}: {files}"
+// in the language of msgs.
+func (msgs Messages) SidebarOverlapTooltipNoPeers(count int, files string) string {
+	return Catalog.Format(msgs.locale, "sidebarOverlapTooltipNoPeers", map[string]any{"count": count, "files": files})
+}
+
+// PeerKindInfo says "info"
+// in the language the app shows.
+func PeerKindInfo() string { return In(i18n.Locale()).PeerKindInfo() }
+
+// PeerKindInfo says "info"
+// in the language of msgs.
+func (msgs Messages) PeerKindInfo() string {
+	return Catalog.Format(msgs.locale, "peerKindInfo", nil)
+}
+
+// PeerKindQuestion says "question"
+// in the language the app shows.
+func PeerKindQuestion() string { return In(i18n.Locale()).PeerKindQuestion() }
+
+// PeerKindQuestion says "question"
+// in the language of msgs.
+func (msgs Messages) PeerKindQuestion() string {
+	return Catalog.Format(msgs.locale, "peerKindQuestion", nil)
+}
+
+// PeerKindAnswer says "answer"
+// in the language the app shows.
+func PeerKindAnswer() string { return In(i18n.Locale()).PeerKindAnswer() }
+
+// PeerKindAnswer says "answer"
+// in the language of msgs.
+func (msgs Messages) PeerKindAnswer() string {
+	return Catalog.Format(msgs.locale, "peerKindAnswer", nil)
+}
+
+// PeerKindAlert says "alert"
+// in the language the app shows.
+func PeerKindAlert() string { return In(i18n.Locale()).PeerKindAlert() }
+
+// PeerKindAlert says "alert"
+// in the language of msgs.
+func (msgs Messages) PeerKindAlert() string {
+	return Catalog.Format(msgs.locale, "peerKindAlert", nil)
+}
+
+// PeerKindHandoff says "handoff"
+// in the language the app shows.
+func PeerKindHandoff() string { return In(i18n.Locale()).PeerKindHandoff() }
+
+// PeerKindHandoff says "handoff"
+// in the language of msgs.
+func (msgs Messages) PeerKindHandoff() string {
+	return Catalog.Format(msgs.locale, "peerKindHandoff", nil)
+}
+
+// PeerKindClaim says "claim"
+// in the language the app shows.
+func PeerKindClaim() string { return In(i18n.Locale()).PeerKindClaim() }
+
+// PeerKindClaim says "claim"
+// in the language of msgs.
+func (msgs Messages) PeerKindClaim() string {
+	return Catalog.Format(msgs.locale, "peerKindClaim", nil)
+}
+
+// PeerSenderFallback says "Peer"
+// in the language the app shows.
+func PeerSenderFallback() string { return In(i18n.Locale()).PeerSenderFallback() }
+
+// PeerSenderFallback says "Peer"
+// in the language of msgs.
+func (msgs Messages) PeerSenderFallback() string {
+	return Catalog.Format(msgs.locale, "peerSenderFallback", nil)
+}
+
+// PeerCardArtifactsLabel says "Artifacts"
+// in the language the app shows.
+func PeerCardArtifactsLabel() string { return In(i18n.Locale()).PeerCardArtifactsLabel() }
+
+// PeerCardArtifactsLabel says "Artifacts"
+// in the language of msgs.
+func (msgs Messages) PeerCardArtifactsLabel() string {
+	return Catalog.Format(msgs.locale, "peerCardArtifactsLabel", nil)
+}
+
+// PeerCardJumpToThread says "Jump to thread"
+// in the language the app shows.
+func PeerCardJumpToThread() string { return In(i18n.Locale()).PeerCardJumpToThread() }
+
+// PeerCardJumpToThread says "Jump to thread"
+// in the language of msgs.
+func (msgs Messages) PeerCardJumpToThread() string {
+	return Catalog.Format(msgs.locale, "peerCardJumpToThread", nil)
+}
+
+// PeerCardExpandLabel says "Expand peer message from {sender}"
+// in the language the app shows.
+func PeerCardExpandLabel(sender string) string { return In(i18n.Locale()).PeerCardExpandLabel(sender) }
+
+// PeerCardExpandLabel says "Expand peer message from {sender}"
+// in the language of msgs.
+func (msgs Messages) PeerCardExpandLabel(sender string) string {
+	return Catalog.Format(msgs.locale, "peerCardExpandLabel", map[string]any{"sender": sender})
+}
+
+// PeerCardCollapseLabel says "Collapse peer message from {sender}"
+// in the language the app shows.
+func PeerCardCollapseLabel(sender string) string {
+	return In(i18n.Locale()).PeerCardCollapseLabel(sender)
+}
+
+// PeerCardCollapseLabel says "Collapse peer message from {sender}"
+// in the language of msgs.
+func (msgs Messages) PeerCardCollapseLabel(sender string) string {
+	return Catalog.Format(msgs.locale, "peerCardCollapseLabel", map[string]any{"sender": sender})
+}
+
+// SettingsSecPeerCollaboration says "Peer Collaboration"
+// in the language the app shows.
+func SettingsSecPeerCollaboration() string { return In(i18n.Locale()).SettingsSecPeerCollaboration() }
+
+// SettingsSecPeerCollaboration says "Peer Collaboration"
+// in the language of msgs.
+func (msgs Messages) SettingsSecPeerCollaboration() string {
+	return Catalog.Format(msgs.locale, "settingsSecPeerCollaboration", nil)
+}
+
+// SettingsSecPeerCollaborationHint says "Control how sibling sessions in the same project observe overlaps and collaborate."
+// in the language the app shows.
+func SettingsSecPeerCollaborationHint() string {
+	return In(i18n.Locale()).SettingsSecPeerCollaborationHint()
+}
+
+// SettingsSecPeerCollaborationHint says "Control how sibling sessions in the same project observe overlaps and collaborate."
+// in the language of msgs.
+func (msgs Messages) SettingsSecPeerCollaborationHint() string {
+	return Catalog.Format(msgs.locale, "settingsSecPeerCollaborationHint", nil)
+}
+
+// SettingsRowPeerPolicy says "Collaboration Policy"
+// in the language the app shows.
+func SettingsRowPeerPolicy() string { return In(i18n.Locale()).SettingsRowPeerPolicy() }
+
+// SettingsRowPeerPolicy says "Collaboration Policy"
+// in the language of msgs.
+func (msgs Messages) SettingsRowPeerPolicy() string {
+	return Catalog.Format(msgs.locale, "settingsRowPeerPolicy", nil)
+}
+
+// SettingsRowPeerPolicyDesc says "Applies immediately to the active host and updates local config.toml defaults."
+// in the language the app shows.
+func SettingsRowPeerPolicyDesc() string { return In(i18n.Locale()).SettingsRowPeerPolicyDesc() }
+
+// SettingsRowPeerPolicyDesc says "Applies immediately to the active host and updates local config.toml defaults."
+// in the language of msgs.
+func (msgs Messages) SettingsRowPeerPolicyDesc() string {
+	return Catalog.Format(msgs.locale, "settingsRowPeerPolicyDesc", nil)
+}
+
+// SettingsPeerPolicyOff says "Off"
+// in the language the app shows.
+func SettingsPeerPolicyOff() string { return In(i18n.Locale()).SettingsPeerPolicyOff() }
+
+// SettingsPeerPolicyOff says "Off"
+// in the language of msgs.
+func (msgs Messages) SettingsPeerPolicyOff() string {
+	return Catalog.Format(msgs.locale, "settingsPeerPolicyOff", nil)
+}
+
+// SettingsPeerPolicyAmbientRead says "Ambient Read"
+// in the language the app shows.
+func SettingsPeerPolicyAmbientRead() string { return In(i18n.Locale()).SettingsPeerPolicyAmbientRead() }
+
+// SettingsPeerPolicyAmbientRead says "Ambient Read"
+// in the language of msgs.
+func (msgs Messages) SettingsPeerPolicyAmbientRead() string {
+	return Catalog.Format(msgs.locale, "settingsPeerPolicyAmbientRead", nil)
+}
+
+// SettingsPeerPolicyAskOnWake says "Ask on Wake"
+// in the language the app shows.
+func SettingsPeerPolicyAskOnWake() string { return In(i18n.Locale()).SettingsPeerPolicyAskOnWake() }
+
+// SettingsPeerPolicyAskOnWake says "Ask on Wake"
+// in the language of msgs.
+func (msgs Messages) SettingsPeerPolicyAskOnWake() string {
+	return Catalog.Format(msgs.locale, "settingsPeerPolicyAskOnWake", nil)
+}
+
+// SettingsPeerPolicyAutoCollaborate says "Auto Collaborate"
+// in the language the app shows.
+func SettingsPeerPolicyAutoCollaborate() string {
+	return In(i18n.Locale()).SettingsPeerPolicyAutoCollaborate()
+}
+
+// SettingsPeerPolicyAutoCollaborate says "Auto Collaborate"
+// in the language of msgs.
+func (msgs Messages) SettingsPeerPolicyAutoCollaborate() string {
+	return Catalog.Format(msgs.locale, "settingsPeerPolicyAutoCollaborate", nil)
+}
+
+// SettingsRowPeerAmbient says "Delta Ambient Injection"
+// in the language the app shows.
+func SettingsRowPeerAmbient() string { return In(i18n.Locale()).SettingsRowPeerAmbient() }
+
+// SettingsRowPeerAmbient says "Delta Ambient Injection"
+// in the language of msgs.
+func (msgs Messages) SettingsRowPeerAmbient() string {
+	return Catalog.Format(msgs.locale, "settingsRowPeerAmbient", nil)
+}
+
+// SettingsRowPeerAmbientDesc says "Inject compact delta summaries of sibling branches and file overlaps into agent turns."
+// in the language the app shows.
+func SettingsRowPeerAmbientDesc() string { return In(i18n.Locale()).SettingsRowPeerAmbientDesc() }
+
+// SettingsRowPeerAmbientDesc says "Inject compact delta summaries of sibling branches and file overlaps into agent turns."
+// in the language of msgs.
+func (msgs Messages) SettingsRowPeerAmbientDesc() string {
+	return Catalog.Format(msgs.locale, "settingsRowPeerAmbientDesc", nil)
+}
+
+// ActionDescPeerSetPolicy says "Update peer collaboration policy"
+// in the language the app shows.
+func ActionDescPeerSetPolicy() string { return In(i18n.Locale()).ActionDescPeerSetPolicy() }
+
+// ActionDescPeerSetPolicy says "Update peer collaboration policy"
+// in the language of msgs.
+func (msgs Messages) ActionDescPeerSetPolicy() string {
+	return Catalog.Format(msgs.locale, "actionDescPeerSetPolicy", nil)
+}
+
+// ActionDescPeerJumpToThread says "Jump to sibling peer thread"
+// in the language the app shows.
+func ActionDescPeerJumpToThread() string { return In(i18n.Locale()).ActionDescPeerJumpToThread() }
+
+// ActionDescPeerJumpToThread says "Jump to sibling peer thread"
+// in the language of msgs.
+func (msgs Messages) ActionDescPeerJumpToThread() string {
+	return Catalog.Format(msgs.locale, "actionDescPeerJumpToThread", nil)
+}

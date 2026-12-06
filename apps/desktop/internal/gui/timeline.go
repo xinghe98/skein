@@ -503,6 +503,26 @@ func (app *App) hasToolsExplicitToggle(msg *timelineMessage) bool {
 	return ok
 }
 
+func (msg *timelineMessage) peerFoldKey() string {
+	if msg == nil {
+		return ""
+	}
+	if msg.PeerCard != nil && strings.TrimSpace(msg.PeerCard.MessageID) != "" {
+		return "peer-" + strings.TrimSpace(msg.PeerCard.MessageID)
+	}
+	if msg.MsgKey != "" {
+		return msg.MsgKey
+	}
+	return fmt.Sprintf("peer-msg-%d", msg.ID)
+}
+
+func (app *App) isPeerCardExpanded(msg *timelineMessage) bool {
+	if msg == nil || app.peerCardExpanded == nil {
+		return false
+	}
+	return app.peerCardExpanded[msg.peerFoldKey()]
+}
+
 func isToolCallActive(status string) bool {
 	switch strings.ToLower(strings.TrimSpace(status)) {
 	case "running", "in_progress", "pending":
@@ -847,6 +867,10 @@ func (app *App) renderTimelineMessage(c *ui.Context, spec ThemeSpec, th *threadI
 			})
 		}
 		col.Children(func() {
+			if msg.PeerCard != nil {
+				app.renderTimelinePeerCard(c, spec, th, msgIdx, msg)
+				return
+			}
 			if msg.Role == protocol.RoleUser {
 				ui.Row(c).FillWidth().Children(func() {
 					ui.Spacer(c)
@@ -1090,6 +1114,212 @@ func (app *App) renderTimelineMessage(c *ui.Context, spec ThemeSpec, th *threadI
 			}
 		})
 	})
+}
+
+func (app *App) peerKindBadge(spec ThemeSpec, kind protocol.PeerMessageKind) (string, ui.Color) {
+	m := app.msgs()
+	switch kind {
+	case protocol.PeerMsgQuestion:
+		return m.PeerKindQuestion(), spec.Tokens.StatusWorking
+	case protocol.PeerMsgAnswer:
+		return m.PeerKindAnswer(), spec.Tokens.StatusDone
+	case protocol.PeerMsgAlert:
+		return m.PeerKindAlert(), spec.Tokens.StatusApproval
+	case protocol.PeerMsgHandoff:
+		return m.PeerKindHandoff(), spec.Tokens.StatusPlan
+	case protocol.PeerMsgClaim:
+		return m.PeerKindClaim(), spec.Tokens.StatusMuted
+	default:
+		return m.PeerKindInfo(), spec.UI.Accent
+	}
+}
+
+func (app *App) formatPeerSenderTag(pc *timelinePeerCard) string {
+	if pc == nil {
+		return "[" + app.msgs().PeerSenderFallback() + "]"
+	}
+	harness := strings.TrimSpace(string(pc.FromHarness))
+	branch := strings.TrimSpace(pc.FromBranch)
+	switch {
+	case harness != "" && branch != "":
+		return fmt.Sprintf("[%s · %s]", harness, branch)
+	case harness != "":
+		return fmt.Sprintf("[%s]", harness)
+	case branch != "":
+		return fmt.Sprintf("[%s]", branch)
+	case strings.TrimSpace(pc.FromTitle) != "":
+		return fmt.Sprintf("[%s]", strings.TrimSpace(pc.FromTitle))
+	case strings.TrimSpace(pc.FromSessionID) != "":
+		return fmt.Sprintf("[%s]", strings.TrimSpace(pc.FromSessionID))
+	default:
+		return "[" + app.msgs().PeerSenderFallback() + "]"
+	}
+}
+
+func (app *App) renderTimelinePeerCard(c *ui.Context, spec ThemeSpec, th *threadItem, msgIdx int, msg *timelineMessage) {
+	if msg == nil || msg.PeerCard == nil {
+		return
+	}
+	t := c.Theme()
+	m := app.msgs()
+	reg := app.vim.Registry()
+	pc := msg.PeerCard
+
+	expanded := app.isPeerCardExpanded(msg)
+	arrow := "▸"
+	if expanded {
+		arrow = "▾"
+	}
+	senderTag := app.formatPeerSenderTag(pc)
+	kindLabel, kindCol := app.peerKindBadge(spec, pc.Kind)
+	toggleLabel := m.PeerCardExpandLabel(senderTag)
+	if expanded {
+		toggleLabel = m.PeerCardCollapseLabel(senderTag)
+	}
+	summary := pc.Summary
+	if summary == "" {
+		summary = summarizePeerBody(pc.Body)
+	}
+
+	ui.Column(c.Key(fmt.Sprintf("peer-card-%d", msg.ID))).
+		FillWidth().
+		Gap(Space1).
+		Children(func() {
+			headerRow := ui.Row(c.Key(fmt.Sprintf("peer-card-toggle-%d", msg.ID))).
+				Role(ui.RoleButton).
+				Expanded(expanded).
+				Label(toggleLabel).
+				Focusable().
+				KeepFocus().
+				TabStop(false).
+				FillWidth().
+				Gap(Space2).
+				AlignItems(ui.Center).
+				Padding(Space1+1, SpaceSnug).
+				Radius(NestedRadius(RadiusCard, Space2)).
+				Background(spec.Tokens.TrayBg).
+				Border(1, spec.Tokens.HairlineBorder).
+				Cursor(ui.CursorPointer).
+				Transition(transitionInteractiveColors())
+			if headerRow.Clicked() {
+				if app.peerCardExpanded == nil {
+					app.peerCardExpanded = make(map[string]bool)
+				}
+				app.peerCardExpanded[msg.peerFoldKey()] = !expanded
+			}
+			headerRow.Children(func() {
+				ui.Text(c, arrow).
+					FontSize(11).
+					Shrink(0).
+					TextColor(t.TextMuted)
+				ui.Text(c, senderTag).
+					FontSize(11).
+					Bold().
+					SingleLine().
+					Shrink(0).
+					TextColor(t.Text)
+				ui.Text(c, kindLabel).
+					Key(fmt.Sprintf("peer-card-kind-%d", msg.ID)).
+					FontSize(10).
+					Bold().
+					SingleLine().
+					Shrink(0).
+					TextColor(kindCol).
+					Background(kindCol.Alpha(0.14)).
+					Border(1, kindCol.Alpha(0.35)).
+					Padding(1, SpaceTight).
+					Radius(RadiusSM)
+				if summary != "" {
+					ui.Text(c, summary).
+						FontSize(12).
+						SingleLine().
+						TruncateMiddle().
+						MinWidth(0).
+						TextColor(t.TextMuted).
+						Grow(1)
+				}
+			})
+
+			if expanded {
+				targetHostID := ""
+				if th != nil {
+					targetHostID = th.HostID
+				}
+				targetSID := strings.TrimSpace(pc.FromSessionID)
+				if th != nil && targetSID == th.ID && strings.TrimSpace(pc.ToSessionID) != "" {
+					targetSID = strings.TrimSpace(pc.ToSessionID)
+				}
+				canJump := targetSID != "" && (th == nil || targetSID != th.ID)
+
+				ui.Column(c.Key(fmt.Sprintf("peer-card-body-%d", msg.ID))).
+					FillWidth().
+					Padding(Space2, Space3).
+					Gap(Space2).
+					Radius(NestedRadius(RadiusCard, Space2)).
+					Background(spec.Tokens.CardBg).
+					Border(1, spec.Tokens.HairlineBorder).
+					Transition(transitionDisclosureBody()).
+					Children(func() {
+						if pc.FromTitle != "" {
+							metaLine := pc.FromTitle
+							if pc.ToTitle != "" {
+								metaLine = pc.FromTitle + " → " + pc.ToTitle
+							}
+							ui.Text(c, metaLine).
+								FontSize(11).
+								SingleLine().
+								TruncateMiddle().
+								MinWidth(0).
+								TextColor(t.TextMuted)
+						}
+						if strings.TrimSpace(pc.Body) != "" {
+							if !app.renderFlashHighlightedRich(c, spec, fmt.Sprintf("msg:%d", msgIdx), pc.Body, t.Text) {
+								if q := app.activeTimelineSearchQuery(); q == "" || !renderSearchHighlightedRich(c, spec, pc.Body, q, t.Text) {
+									ui.Text(c, pc.Body).
+										Selectable().
+										FontSize(12).
+										TextColor(t.Text)
+								}
+							}
+						}
+						if len(pc.Artifacts) > 0 {
+							ui.Column(c).FillWidth().Gap(Space1).Children(func() {
+								ui.Text(c, m.PeerCardArtifactsLabel()).
+									FontSize(11).
+									Bold().
+									TextColor(t.TextMuted)
+								ui.Row(c).FillWidth().Gap(SpaceTight).Wrap().Children(func() {
+									for ai, art := range pc.Artifacts {
+										ui.Text(c, art).
+											Key(fmt.Sprintf("peer-artifact-%d-%d", msg.ID, ai)).
+											FontSize(11).
+											SingleLine().
+											TextColor(t.TextMuted).
+											Background(spec.Tokens.TrayBg).
+											Border(1, spec.Tokens.HairlineBorder).
+											Padding(1, SpaceTight).
+											Radius(RadiusSM)
+									}
+								})
+							})
+						}
+						if canJump {
+							ui.Row(c).FillWidth().Justify(ui.End).AlignItems(ui.Center).Children(func() {
+								if ui.Button(c.Key(fmt.Sprintf("btn-peer-jump-%d", msg.ID)), m.PeerCardJumpToThread()).
+									KeepFocus().
+									Padding(Space1, Space2).
+									Radius(RadiusSM).
+									Clicked() {
+									_ = reg.Execute(actionPeerJumpToThread, map[string]string{
+										"host_id":    targetHostID,
+										"session_id": targetSID,
+									})
+								}
+							})
+						}
+					})
+			}
+		})
 }
 
 func (app *App) renderTimelineVisualCardBody(c *ui.Context, spec ThemeSpec, msg *timelineMessage) {

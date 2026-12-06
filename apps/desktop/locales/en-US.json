@@ -1284,5 +1284,68 @@
   "whereCreateArmedHint": "Press Enter again to create",
   "whereGroupFromBranch": "Create from branch",
   "whereBranchNewTag": "New",
-  "headerCommitButton": "Commit"
+  "headerCommitButton": "Commit",
+  "errPeerDisabled": "Peer collaboration is disabled by the current policy.",
+  "errPeerHopLimitExceeded": "Peer collaboration hop limit exceeded ({hopDepth}/{maxHopDepth}).",
+  "@errPeerHopLimitExceeded": {
+    "placeholders": {
+      "hopDepth": { "type": "int" },
+      "maxHopDepth": { "type": "int" }
+    }
+  },
+  "errPeerRateLimited": "Peer wake rate limited; retry after {retryAfterSec}s.",
+  "@errPeerRateLimited": {
+    "placeholders": {
+      "retryAfterSec": { "type": "int" }
+    }
+  },
+  "errPeerScopeDenied": "Peer access denied outside the permitted project or session scope.",
+  "sidebarOverlapTooltip": "{count, plural, one {# file overlap} other {# file overlaps}}: {files} ({peers})",
+  "@sidebarOverlapTooltip": {
+    "placeholders": {
+      "count": { "type": "int" },
+      "files": { "type": "String" },
+      "peers": { "type": "String" }
+    }
+  },
+  "sidebarOverlapTooltipNoPeers": "{count, plural, one {# file overlap} other {# file overlaps}}: {files}",
+  "@sidebarOverlapTooltipNoPeers": {
+    "placeholders": {
+      "count": { "type": "int" },
+      "files": { "type": "String" }
+    }
+  },
+  "peerKindInfo": "info",
+  "peerKindQuestion": "question",
+  "peerKindAnswer": "answer",
+  "peerKindAlert": "alert",
+  "peerKindHandoff": "handoff",
+  "peerKindClaim": "claim",
+  "peerSenderFallback": "Peer",
+  "peerCardArtifactsLabel": "Artifacts",
+  "peerCardJumpToThread": "Jump to thread",
+  "peerCardExpandLabel": "Expand peer message from {sender}",
+  "@peerCardExpandLabel": {
+    "placeholders": {
+      "sender": { "type": "String" }
+    }
+  },
+  "peerCardCollapseLabel": "Collapse peer message from {sender}",
+  "@peerCardCollapseLabel": {
+    "placeholders": {
+      "sender": { "type": "String" }
+    }
+  },
+  "settingsSecPeerCollaboration": "Peer Collaboration",
+  "settingsSecPeerCollaborationHint": "Control how sibling sessions in the same project observe overlaps and collaborate.",
+  "settingsRowPeerPolicy": "Collaboration Policy",
+  "settingsRowPeerPolicyDesc": "Applies immediately to the active host and updates local config.toml defaults.",
+  "settingsPeerPolicyOff": "Off",
+  "settingsPeerPolicyAmbientRead": "Ambient Read",
+  "settingsPeerPolicyAskOnWake": "Ask on Wake",
+  "settingsPeerPolicyAutoCollaborate": "Auto Collaborate",
+  "settingsRowPeerAmbient": "Delta Ambient Injection",
+  "settingsRowPeerAmbientDesc": "Inject compact delta summaries of sibling branches and file overlaps into agent turns.",
+  "actionDescPeerSetPolicy": "Update peer collaboration policy",
+  "actionDescPeerJumpToThread": "Jump to sibling peer thread"
 }

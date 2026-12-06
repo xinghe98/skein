@@ -44,6 +44,8 @@ const (
 	actionProjectOpenModal = "app.open_project"
 	actionSettingsOpen     = "app.settings_open"
 	actionSettingsClose    = "app.settings_close"
+	actionPeerSetPolicy    = "peer.set_policy"
+	actionPeerJumpToThread = "peer.jump_to_thread"
 )
 
 // Options configures an App instance for either a real OS window or headless ui.Tester.
@@ -99,6 +101,7 @@ type App struct {
 	lastSyncedThreadID string
 	thoughtExpanded    map[string]bool
 	toolsExpanded      map[string]bool
+	peerCardExpanded   map[string]bool
 
 	pendingMergeResult          *mergeActionOutcome
 	mergeConflict               *mergeConflictState
@@ -137,6 +140,7 @@ type App struct {
 	pendingWorktreeSucceeded    bool
 	pendingWorktreeErr          string
 	pendingRefreshModelsDone    bool
+	pendingPeerPolicyDone       bool
 	pendingToasts               []pendingToastItem
 	pendingActionErrs           []string
 	pendingRemoteErr            string
@@ -244,6 +248,13 @@ type App struct {
 	hookHostDisconnected map[string]bool
 	hookSeenApprovals    map[string]string
 	hookDiffPatches      map[string]string
+	hookSeenPeerMsgs     map[string]bool
+	hookLastPeerMsgSeq   map[string]uint64
+	hookSeenOverlaps     map[string]bool
+
+	peerPolicyMode     protocol.PeerPolicyMode
+	peerAmbientMode    protocol.PeerAmbientMode
+	peerPolicyInFlight bool
 
 	soundConfig                SoundConfig
 	sound                      *SoundPlayer
@@ -496,12 +507,18 @@ func New(opts Options) *App {
 		composerPickedFiles:        make(map[string]bool),
 		thoughtExpanded:            make(map[string]bool),
 		toolsExpanded:              make(map[string]bool),
+		peerCardExpanded:           make(map[string]bool),
 		hookSeenSessions:           make(map[string]bool),
 		hookSessionRunning:         make(map[string]bool),
 		hookSessionError:           make(map[string]bool),
 		hookHostDisconnected:       make(map[string]bool),
 		hookSeenApprovals:          make(map[string]string),
 		hookDiffPatches:            make(map[string]string),
+		hookSeenPeerMsgs:           make(map[string]bool),
+		hookLastPeerMsgSeq:         make(map[string]uint64),
+		hookSeenOverlaps:           make(map[string]bool),
+		peerPolicyMode:             protocol.PeerPolicyAmbientRead,
+		peerAmbientMode:            protocol.PeerAmbientDelta,
 		soundConfig:                defaultSound,
 		sound:                      NewSoundPlayer(defaultSound, opts.Headless),
 		approvalMode:               "boundary",
@@ -2174,6 +2191,14 @@ func (app *App) toggleActiveThoughtFold() {
 	}
 	if app.focusedMsgIdx >= 0 && app.focusedMsgIdx < len(th.Messages) {
 		msg := th.Messages[app.focusedMsgIdx]
+		if msg.PeerCard != nil {
+			key := msg.peerFoldKey()
+			if app.peerCardExpanded == nil {
+				app.peerCardExpanded = make(map[string]bool)
+			}
+			app.peerCardExpanded[key] = !app.peerCardExpanded[key]
+			return
+		}
 		if msg.ThoughtText != "" {
 			msg.ThoughtOpen = !msg.ThoughtOpen
 			if msg.MsgKey != "" {
@@ -3195,6 +3220,33 @@ func (app *App) registerActions() {
 			harness = protocol.HarnessKind(strings.TrimSpace(args["harness"]))
 		}
 		app.refreshHostModelsAsync(hostID, harness, true)
+		return nil
+	})
+
+	reg.Register(actionPeerSetPolicy, "Update peer collaboration policy", func(args map[string]string) error {
+		policy := app.PeerPolicyMode()
+		ambient := app.PeerAmbientMode()
+		if args != nil {
+			if raw := strings.TrimSpace(args["policy"]); raw != "" {
+				if candidate := protocol.PeerPolicyMode(raw); candidate.Valid() {
+					policy = candidate
+				}
+			}
+			if raw := strings.TrimSpace(args["ambient"]); raw != "" {
+				if candidate := protocol.PeerAmbientMode(raw); candidate.Valid() {
+					ambient = candidate
+				}
+			}
+		}
+		app.SetPeerPolicy(policy, ambient)
+		return nil
+	})
+
+	reg.Register(actionPeerJumpToThread, "Jump to sibling peer thread", func(args map[string]string) error {
+		if args == nil {
+			return nil
+		}
+		app.JumpToThread(strings.TrimSpace(args["host_id"]), strings.TrimSpace(args["session_id"]))
 		return nil
 	})
 

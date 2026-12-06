@@ -556,6 +556,18 @@ func (app *App) settingsSearchCatalog() []settingsSearchEntry {
 			Render:   app.renderSettingRowApprovalPolicy,
 		},
 		{
+			ID:       "peer-policy",
+			Page:     m.SettingsPageGeneral(),
+			Keywords: m.SettingsPageGeneral() + " " + m.SettingsSecPeerCollaboration() + " " + m.SettingsRowPeerPolicy() + " " + m.SettingsRowPeerPolicyDesc() + " peer collaboration policy off ambient read ask wake auto 多会话 协同 协作 策略 唤醒",
+			Render:   app.renderSettingRowPeerPolicy,
+		},
+		{
+			ID:       "peer-ambient",
+			Page:     m.SettingsPageGeneral(),
+			Keywords: m.SettingsPageGeneral() + " " + m.SettingsSecPeerCollaboration() + " " + m.SettingsRowPeerAmbient() + " " + m.SettingsRowPeerAmbientDesc() + " peer ambient delta injection awareness 无感 感知 增量 注入 态势",
+			Render:   app.renderSettingRowPeerAmbient,
+		},
+		{
 			ID:       "theme",
 			Page:     m.SettingsPageAppearance(),
 			Keywords: m.SettingsPageAppearance() + " " + m.SettingsSecTheme() + " theme dark light zeron everforest gruvbox color 主题 外观",
@@ -771,6 +783,47 @@ func (app *App) renderSettingsGeneralPage(c *ui.Context, spec ThemeSpec) {
 			renderSettingsRule(c)
 			app.renderSettingRowApprovalPolicy(c, spec)
 		})
+	})
+
+	renderSettingsSection(c, "peer-collaboration", m.SettingsSecPeerCollaboration(), m.SettingsSecPeerCollaborationHint(), func() {
+		renderSettingsGroup(c, "peer-collaboration", func() {
+			app.renderSettingRowPeerPolicy(c, spec)
+			renderSettingsRule(c)
+			app.renderSettingRowPeerAmbient(c, spec)
+		})
+	})
+}
+
+func (app *App) renderSettingRowPeerPolicy(c *ui.Context, _ ThemeSpec) {
+	m := app.msgs()
+	reg := app.vim.Registry()
+	selected := string(app.PeerPolicyMode())
+	renderSettingsRow(c, "peer-policy", m.SettingsRowPeerPolicy(), m.SettingsRowPeerPolicyDesc(), func() {
+		renderSegmentedControl(c, "peer-policy", []segmentedOption{
+			{ID: string(protocol.PeerPolicyOff), Label: m.SettingsPeerPolicyOff()},
+			{ID: string(protocol.PeerPolicyAmbientRead), Label: m.SettingsPeerPolicyAmbientRead()},
+			{ID: string(protocol.PeerPolicyAskOnWake), Label: m.SettingsPeerPolicyAskOnWake()},
+			{ID: string(protocol.PeerPolicyAutoCollaborate), Label: m.SettingsPeerPolicyAutoCollaborate()},
+		}, selected, func(next string) {
+			_ = reg.Execute(actionPeerSetPolicy, map[string]string{"policy": next})
+		})
+	})
+}
+
+func (app *App) renderSettingRowPeerAmbient(c *ui.Context, _ ThemeSpec) {
+	m := app.msgs()
+	reg := app.vim.Registry()
+	val := app.PeerAmbientMode() == protocol.PeerAmbientDelta
+	renderSettingsRow(c, "peer-ambient", m.SettingsRowPeerAmbient(), m.SettingsRowPeerAmbientDesc(), func() {
+		sw := ui.Switch(c.Key("switch-settings-peer-ambient"), &val).
+			Label(m.SettingsRowPeerAmbient())
+		if sw.Changed() {
+			next := string(protocol.PeerAmbientOff)
+			if val {
+				next = string(protocol.PeerAmbientDelta)
+			}
+			_ = reg.Execute(actionPeerSetPolicy, map[string]string{"ambient": next})
+		}
 	})
 }
 

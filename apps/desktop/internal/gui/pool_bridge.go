@@ -7,6 +7,7 @@ import (
 	"hash/fnv"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -160,6 +161,17 @@ func localizeRPCErrorWith(m locales.Messages, err error) string {
 			return m.ErrWorktreeDirty(extractRPCStringArg(rpcErr.Args, "path"))
 		case protocol.ErrAntigravityPrintBlocked:
 			return m.ErrAntigravityPrintBlocked()
+		case protocol.ErrPeerDisabled:
+			return m.ErrPeerDisabled()
+		case protocol.ErrPeerHopLimitExceeded:
+			return m.ErrPeerHopLimitExceeded(
+				extractRPCIntArg(rpcErr.Args, "hop_depth", "hopDepth"),
+				extractRPCIntArg(rpcErr.Args, "max_hop_depth", "maxHopDepth"),
+			)
+		case protocol.ErrPeerRateLimited:
+			return m.ErrPeerRateLimited(extractRPCIntArg(rpcErr.Args, "retry_after_sec", "retryAfterSec"))
+		case protocol.ErrPeerScopeDenied:
+			return m.ErrPeerScopeDenied()
 		}
 		if strings.TrimSpace(rpcErr.Message) != "" {
 			return rpcErr.Message
@@ -243,6 +255,8 @@ func (app *App) drainPendingAsyncState() {
 	app.pendingWorktreeErr = ""
 	refreshModelsDone := app.pendingRefreshModelsDone
 	app.pendingRefreshModelsDone = false
+	peerPolicyDone := app.pendingPeerPolicyDone
+	app.pendingPeerPolicyDone = false
 	toasts := app.pendingToasts
 	app.pendingToasts = nil
 	remoteErr := app.pendingRemoteErr
@@ -414,6 +428,9 @@ func (app *App) drainPendingAsyncState() {
 	if refreshModelsDone {
 		app.refreshModelsInFlight = false
 	}
+	if peerPolicyDone {
+		app.peerPolicyInFlight = false
+	}
 	if remoteErr != "" {
 		app.remoteModalErr = remoteErr
 	}
@@ -527,6 +544,15 @@ func (app *App) refreshHostWorkspace(ctx context.Context, hostID string) {
 		_, _ = app.pool.ListSessions(callCtx, hostID, "", false)
 	}
 	_, _ = app.pool.ListApprovals(callCtx, hostID, "")
+	app.pool.RefreshHostPeers(callCtx, hostID)
+	if err == nil {
+		for _, proj := range projects {
+			_, _ = app.pool.ListPeerMessages(callCtx, hostID, protocol.PeerMessagesParams{
+				ProjectID: proj.ID,
+				Limit:     100,
+			})
+		}
+	}
 	app.poolDirty.Store(true)
 	if app.win != nil {
 		app.win.Invalidate()
@@ -584,6 +610,7 @@ func (app *App) syncFromPool() {
 	if !app.usingLivePool && len(snap.Projects) == 0 && len(snap.Sessions) == 0 {
 		return
 	}
+	app.syncPeerPolicyFromSnapshot(snap)
 	if len(snap.Projects) == 0 && len(snap.Sessions) == 0 {
 		app.projects = nil
 		app.flatThreads = nil
@@ -756,7 +783,14 @@ func (app *App) syncFromPool() {
 			}
 		}
 
-		msgs := app.buildTimelineFromSnapshot(sess, tl, diffPayload)
+		overlaps := snap.OverlapsForSession(sess.ID)
+		var presence *protocol.PeerPresence
+		if pres, ok := snap.PeerPresences[sess.ID]; ok {
+			cpPres := pres
+			presence = &cpPres
+		}
+
+		msgs := app.buildTimelineFromSnapshot(sess, tl, diffPayload, snap)
 		title := sess.Title
 		if app.titleEditActive && app.activeThreadID == sess.ID {
 			if cur := app.activeThread(); cur != nil && cur.ID == sess.ID && strings.TrimSpace(cur.Title) != "" {
@@ -791,6 +825,9 @@ func (app *App) syncFromPool() {
 			RawPatch:            diffPayload.Patch,
 			PendingApproval:     pendingAppr,
 			LastError:           lastErr,
+			OverlapCount:        len(overlaps),
+			PeerOverlaps:        overlaps,
+			PeerPresence:        presence,
 			Messages:            msgs,
 		}
 		if th.Additions == 0 && diffPayload.TotalAdditions > 0 {
@@ -897,7 +934,49 @@ func (app *App) syncFromPool() {
 	if switchedAwaiting {
 		app.focusStandardComposerIfReady()
 	}
+	app.syncPeerPolicyFromSnapshot(snap)
 	app.emitLifecycleHooksFromSnapshot(snap)
+}
+
+func (app *App) syncPeerPolicyFromSnapshot(snap client.StateSnapshot) {
+	if app.peerPolicyInFlight || len(snap.PeerPolicies) == 0 {
+		return
+	}
+	hostID := app.activeHostID()
+	projectID := ""
+	if th := app.activeThread(); th != nil {
+		if th.HostID != "" {
+			hostID = app.resolvePoolHostID(th.HostID)
+		}
+		projectID = th.ProjectID
+	} else if pg := app.activeProject(); pg != nil {
+		if pg.HostID != "" {
+			hostID = app.resolvePoolHostID(pg.HostID)
+		}
+		projectID = pg.ID
+	}
+	pol, ok := snap.PeerPolicyForProject(hostID, projectID)
+	if !ok && hostID != "" {
+		pol, ok = snap.PeerPolicyForProject(hostID, "")
+	}
+	if !ok {
+		for _, hs := range snap.Hosts {
+			if p, found := snap.PeerPolicyForProject(hs.Host.ID, ""); found {
+				pol = p
+				ok = true
+				break
+			}
+		}
+	}
+	if !ok {
+		return
+	}
+	if pol.Policy.Valid() {
+		app.peerPolicyMode = pol.Policy
+	}
+	if pol.Ambient.Valid() {
+		app.peerAmbientMode = pol.Ambient
+	}
 }
 
 func (app *App) emitLifecycleHooksFromSnapshot(snap client.StateSnapshot) {
@@ -982,6 +1061,211 @@ func (app *App) emitLifecycleHooksFromSnapshot(snap client.StateSnapshot) {
 	app.hookDiffPatches = nextPatches
 	app.hookSessionError = nextErrors
 	app.hookHostDisconnected = nextHostDisc
+
+	app.emitPeerLifecycleHooks(snap, initialized)
+}
+
+type peerHookCandidate struct {
+	key        string
+	sessionID  string
+	msg        protocol.PeerMessage
+	isReceiver bool
+}
+
+func peerMessageHookKey(sessionID string, pm protocol.PeerMessage) string {
+	if id := strings.TrimSpace(pm.ID); id != "" {
+		return "id:" + id
+	}
+	return fmt.Sprintf("anon:%s|%d|%s|%s",
+		strings.TrimSpace(sessionID),
+		pm.DeliveredSeq,
+		pm.CreatedAt.UTC().Format(time.RFC3339Nano),
+		strings.TrimSpace(pm.Body),
+	)
+}
+
+func overlapHookKey(projectID string, ov protocol.FileOverlap) string {
+	pid := strings.TrimSpace(ov.ProjectID)
+	if pid == "" {
+		pid = strings.TrimSpace(projectID)
+	}
+	sids := append([]string(nil), ov.SessionIDs...)
+	sort.Strings(sids)
+	return pid + "|" + strings.TrimSpace(ov.FilePath) + "|" + strings.Join(sids, ",")
+}
+
+func (app *App) emitPeerLifecycleHooks(snap client.StateSnapshot, initialized bool) {
+	if app.hookSeenPeerMsgs == nil {
+		app.hookSeenPeerMsgs = make(map[string]bool)
+	}
+	if app.hookLastPeerMsgSeq == nil {
+		app.hookLastPeerMsgSeq = make(map[string]uint64)
+	}
+
+	// 1. PeerMessageReceived: deduplicated by message ID (and seq/timestamp fallback),
+	// preferring the receiving session so direct messages projected on both sender &
+	// recipient timelines emit exactly once and never re-fire on history/ReadAt syncs.
+	tlSessionIDs := make([]string, 0, len(snap.Timelines))
+	for sid := range snap.Timelines {
+		tlSessionIDs = append(tlSessionIDs, sid)
+	}
+	sort.Strings(tlSessionIDs)
+
+	candidatesByKey := make(map[string]peerHookCandidate)
+	for _, sid := range tlSessionIDs {
+		tl := snap.Timelines[sid]
+		if tl == nil || len(tl.PeerMessages) == 0 {
+			continue
+		}
+		for _, pm := range tl.PeerMessages {
+			key := peerMessageHookKey(sid, pm)
+			isRecv := strings.TrimSpace(pm.ToSessionID) == sid ||
+				(strings.TrimSpace(pm.ToSessionID) == "" && strings.TrimSpace(pm.FromSessionID) != sid)
+			cand := peerHookCandidate{
+				key:        key,
+				sessionID:  sid,
+				msg:        pm,
+				isReceiver: isRecv,
+			}
+			if prev, exists := candidatesByKey[key]; !exists || (!prev.isReceiver && cand.isReceiver) {
+				candidatesByKey[key] = cand
+			}
+		}
+	}
+
+	orderedMsgs := make([]peerHookCandidate, 0, len(candidatesByKey))
+	for _, cand := range candidatesByKey {
+		orderedMsgs = append(orderedMsgs, cand)
+	}
+	sort.SliceStable(orderedMsgs, func(i, j int) bool {
+		a, b := orderedMsgs[i].msg, orderedMsgs[j].msg
+		if !a.CreatedAt.Equal(b.CreatedAt) {
+			return a.CreatedAt.Before(b.CreatedAt)
+		}
+		if a.DeliveredSeq != b.DeliveredSeq {
+			return a.DeliveredSeq < b.DeliveredSeq
+		}
+		return orderedMsgs[i].key < orderedMsgs[j].key
+	})
+
+	for _, cand := range orderedMsgs {
+		pm := cand.msg
+		targetSID := strings.TrimSpace(pm.ToSessionID)
+		if targetSID == "" {
+			targetSID = cand.sessionID
+		}
+		alreadySeen := app.hookSeenPeerMsgs[cand.key]
+		if !alreadySeen && strings.TrimSpace(pm.ID) == "" && pm.DeliveredSeq > 0 && pm.DeliveredSeq <= app.hookLastPeerMsgSeq[targetSID] {
+			alreadySeen = true
+		}
+		app.hookSeenPeerMsgs[cand.key] = true
+		if pm.DeliveredSeq > app.hookLastPeerMsgSeq[targetSID] {
+			app.hookLastPeerMsgSeq[targetSID] = pm.DeliveredSeq
+		}
+		if !initialized || alreadySeen {
+			continue
+		}
+		harness := ""
+		if sess, ok := snap.Sessions[targetSID]; ok {
+			harness = string(sess.Harness)
+		} else if pm.FromHarness != "" {
+			harness = string(pm.FromHarness)
+		}
+		meta := map[string]string{
+			"harness":         harness,
+			"session_id":      targetSID,
+			"project_id":      strings.TrimSpace(pm.ProjectID),
+			"message_id":      strings.TrimSpace(pm.ID),
+			"from_session_id": strings.TrimSpace(pm.FromSessionID),
+			"to_session_id":   strings.TrimSpace(pm.ToSessionID),
+			"from_branch":     strings.TrimSpace(pm.FromBranch),
+			"kind":            string(pm.Kind),
+		}
+		_ = app.vim.EmitHook(vim.HookPeerMessageReceived, meta)
+	}
+
+	// 2. FileOverlapDetected: edge-triggered via hookSeenOverlaps; fires only when a
+	// new (project, file_path, sessions) collision appears.
+	projIDs := make([]string, 0, len(snap.PeerOverlaps))
+	for pid := range snap.PeerOverlaps {
+		projIDs = append(projIDs, pid)
+	}
+	sort.Strings(projIDs)
+
+	nextOverlaps := make(map[string]bool)
+	for _, pid := range projIDs {
+		for _, ov := range snap.PeerOverlaps[pid] {
+			key := overlapHookKey(pid, ov)
+			nextOverlaps[key] = true
+			if !initialized || app.hookSeenOverlaps[key] {
+				continue
+			}
+			sids := append([]string(nil), ov.SessionIDs...)
+			sort.Strings(sids)
+			primarySID := ""
+			if len(sids) > 0 {
+				primarySID = sids[0]
+			}
+			harness := ""
+			if primarySID != "" {
+				if sess, ok := snap.Sessions[primarySID]; ok {
+					harness = string(sess.Harness)
+				}
+			}
+			ovProjID := strings.TrimSpace(ov.ProjectID)
+			if ovProjID == "" {
+				ovProjID = pid
+			}
+			meta := map[string]string{
+				"harness":       harness,
+				"session_id":    primarySID,
+				"project_id":    ovProjID,
+				"file_path":     strings.TrimSpace(ov.FilePath),
+				"session_ids":   strings.Join(sids, ","),
+				"branches":      strings.Join(ov.Branches, ","),
+				"same_worktree": strconv.FormatBool(ov.SameWorktree),
+			}
+			_ = app.vim.EmitHook(vim.HookFileOverlapDetected, meta)
+		}
+	}
+	app.hookSeenOverlaps = nextOverlaps
+}
+
+type timelineBuildEntry struct {
+	msg *timelineMessage
+	seq uint64
+	ts  time.Time
+}
+
+func peerBeforeNormal(pSeq uint64, pTS time.Time, nSeq uint64, nTS time.Time) bool {
+	if !pTS.IsZero() && !nTS.IsZero() && !pTS.Equal(nTS) {
+		return pTS.Before(nTS)
+	}
+	if pSeq > 0 && nSeq > 0 && pSeq != nSeq {
+		return pSeq < nSeq
+	}
+	return false
+}
+
+func summarizePeerBody(body string) string {
+	trimmed := strings.TrimSpace(body)
+	if trimmed == "" {
+		return ""
+	}
+	firstLine := trimmed
+	if idx := strings.IndexAny(trimmed, "\r\n"); idx >= 0 {
+		firstLine = trimmed[:idx]
+	}
+	compact := collapseInlineWhitespace(firstLine)
+	if compact == "" {
+		compact = collapseInlineWhitespace(trimmed)
+	}
+	runes := []rune(compact)
+	const maxRunes = 96
+	if len(runes) > maxRunes {
+		return strings.TrimSpace(string(runes[:maxRunes-1])) + "…"
+	}
+	return compact
 }
 
 type aggregatedThought struct {
@@ -1062,11 +1346,12 @@ func (app *App) buildTimelineFromSnapshot(
 	sess protocol.Session,
 	tl *client.SessionTimeline,
 	diff protocol.DiffUpdatedPayload,
+	snap client.StateSnapshot,
 ) []*timelineMessage {
 	if tl == nil {
 		return nil
 	}
-	var out []*timelineMessage
+	var normalEntries []timelineBuildEntry
 
 	// Aggregate all thought blocks per turnID in chronological order so multi-segment
 	// reasoning (e.g., think -> tool -> think -> answer) is preserved verbatim.
@@ -1104,7 +1389,7 @@ func (app *App) buildTimelineFromSnapshot(
 	usedThoughtTurns := make(map[string]bool)
 	usedToolTurns := make(map[string]bool)
 	harnessByTurn := make(map[string]protocol.HarnessKind)
-	lastAssistantIdx := -1
+	var lastAssistant *timelineMessage
 	lastUserTurnID := ""
 	var lastUserTimestamp time.Time
 	var lastUserHarness protocol.HarnessKind
@@ -1176,9 +1461,13 @@ func (app *App) buildTimelineFromSnapshot(
 					}
 				}
 			}
-			lastAssistantIdx = len(out)
+			lastAssistant = tm
 		}
-		out = append(out, tm)
+		normalEntries = append(normalEntries, timelineBuildEntry{
+			msg: tm,
+			seq: m.Seq,
+			ts:  m.Timestamp,
+		})
 	}
 
 	// Always project unattached thoughts and tool calls into a live assistant card,
@@ -1226,12 +1515,27 @@ func (app *App) buildTimelineFromSnapshot(
 			}
 		}
 		pendingCard.Done = !pendingCard.ThoughtStreaming && !hasActiveToolCall(pendingCard.ToolCalls) && sess.Status != protocol.SessionRunning
-		lastAssistantIdx = len(out)
-		out = append(out, pendingCard)
+		var pendingSeq uint64
+		var pendingTS time.Time
+		if agg != nil && agg.hasAny && !agg.startedAt.IsZero() {
+			pendingTS = agg.startedAt
+		}
+		if len(tcs) > 0 {
+			pendingSeq = tcs[0].Seq
+			if pendingTS.IsZero() {
+				pendingTS = tcs[0].Timestamp
+			}
+		}
+		lastAssistant = pendingCard
+		normalEntries = append(normalEntries, timelineBuildEntry{
+			msg: pendingCard,
+			seq: pendingSeq,
+			ts:  pendingTS,
+		})
 	}
 
 	if unkeyedThought.hasAny || len(unkeyedTools) > 0 {
-		key := fmt.Sprintf("turn-pending-%s-%d", sess.ID, len(out))
+		key := fmt.Sprintf("turn-pending-%s-%d", sess.ID, len(normalEntries))
 		if unkeyedThought.firstThoughtID != "" {
 			key = "thought-" + unkeyedThought.firstThoughtID
 		} else if len(unkeyedTools) > 0 && unkeyedTools[0].ToolCallID != "" {
@@ -1256,24 +1560,40 @@ func (app *App) buildTimelineFromSnapshot(
 			}
 		}
 		pendingCard.Done = !pendingCard.ThoughtStreaming && !hasActiveToolCall(pendingCard.ToolCalls) && sess.Status != protocol.SessionRunning
-		lastAssistantIdx = len(out)
-		out = append(out, pendingCard)
+		var pendingSeq uint64
+		var pendingTS time.Time
+		if unkeyedThought.hasAny && !unkeyedThought.startedAt.IsZero() {
+			pendingTS = unkeyedThought.startedAt
+		}
+		if len(unkeyedTools) > 0 {
+			pendingSeq = unkeyedTools[0].Seq
+			if pendingTS.IsZero() {
+				pendingTS = unkeyedTools[0].Timestamp
+			}
+		}
+		lastAssistant = pendingCard
+		normalEntries = append(normalEntries, timelineBuildEntry{
+			msg: pendingCard,
+			seq: pendingSeq,
+			ts:  pendingTS,
+		})
 	}
 
 	// Attach worklogs and diff chip to latest assistant entry.
-	if lastAssistantIdx == -1 && len(tl.WorkLog) > 0 {
-		lastAssistantIdx = len(out)
+	if lastAssistant == nil && len(tl.WorkLog) > 0 {
 		key := fmt.Sprintf("worklog-%s-%d", sess.ID, len(tl.WorkLog))
-		out = append(out, &timelineMessage{
+		wlMsg := &timelineMessage{
 			ID:      stableIntID(key),
 			MsgKey:  key,
 			Role:    protocol.RoleAssistant,
 			Harness: resolveTimelineHarness(lastUserHarness, sess.Harness),
 			Done:    sess.Status != protocol.SessionRunning,
-		})
+		}
+		lastAssistant = wlMsg
+		normalEntries = append(normalEntries, timelineBuildEntry{msg: wlMsg})
 	}
-	if lastAssistantIdx >= 0 {
-		asst := out[lastAssistantIdx]
+	if lastAssistant != nil {
+		asst := lastAssistant
 		if len(tl.WorkLog) > 0 {
 			asst.WorkLogEntries = append([]protocol.WorkLogPayload(nil), tl.WorkLog...)
 			var files []string
@@ -1304,6 +1624,92 @@ func (app *App) buildTimelineFromSnapshot(
 				asst.DiffDel += max(0, f.Deletions)
 			}
 		}
+	}
+
+	// Build collapsible peer collaboration cards from tl.PeerMessages and interleave
+	// chronologically / by sequence with normal timeline messages.
+	var peerEntries []timelineBuildEntry
+	for idx, pm := range tl.PeerMessages {
+		fromHarness := pm.FromHarness
+		fromBranch := strings.TrimSpace(pm.FromBranch)
+		fromTitle := strings.TrimSpace(pm.FromTitle)
+		if pres, ok := snap.PeerPresences[pm.FromSessionID]; ok {
+			if fromHarness == "" {
+				fromHarness = pres.Harness
+			}
+			if fromBranch == "" {
+				fromBranch = strings.TrimSpace(pres.Branch)
+			}
+			if fromTitle == "" {
+				fromTitle = strings.TrimSpace(pres.Title)
+			}
+		}
+		if fromSess, ok := snap.Sessions[pm.FromSessionID]; ok {
+			if fromHarness == "" {
+				fromHarness = fromSess.Harness
+			}
+			if fromBranch == "" && fromSess.SourceContext != nil {
+				fromBranch = strings.TrimSpace(fromSess.SourceContext.Branch)
+			}
+			if fromTitle == "" {
+				fromTitle = strings.TrimSpace(fromSess.Title)
+			}
+		}
+
+		key := "peer-" + strings.TrimSpace(pm.ID)
+		if key == "peer-" {
+			key = fmt.Sprintf("peer-%s-%d-%d", sess.ID, pm.DeliveredSeq, idx)
+		}
+		kind := pm.Kind
+		if !kind.Valid() {
+			kind = protocol.PeerMsgInfo
+		}
+		card := &timelinePeerCard{
+			MessageID:     pm.ID,
+			ProjectID:     pm.ProjectID,
+			FromSessionID: pm.FromSessionID,
+			FromTitle:     fromTitle,
+			FromHarness:   fromHarness,
+			FromBranch:    fromBranch,
+			ToSessionID:   pm.ToSessionID,
+			ToTitle:       strings.TrimSpace(pm.ToTitle),
+			Kind:          kind,
+			Body:          pm.Body,
+			Summary:       summarizePeerBody(pm.Body),
+			Artifacts:     append([]string(nil), pm.Artifacts...),
+			DeliveredSeq:  pm.DeliveredSeq,
+			CreatedAt:     pm.CreatedAt,
+		}
+		peerEntries = append(peerEntries, timelineBuildEntry{
+			msg: &timelineMessage{
+				ID:       stableIntID(key),
+				MsgKey:   key,
+				Role:     protocol.RoleSystem,
+				PeerCard: card,
+				Content:  pm.Body,
+				Done:     true,
+			},
+			seq: pm.DeliveredSeq,
+			ts:  pm.CreatedAt,
+		})
+	}
+
+	out := make([]*timelineMessage, 0, len(normalEntries)+len(peerEntries)+len(tl.Optimistic))
+	ni, pi := 0, 0
+	for ni < len(normalEntries) && pi < len(peerEntries) {
+		if peerBeforeNormal(peerEntries[pi].seq, peerEntries[pi].ts, normalEntries[ni].seq, normalEntries[ni].ts) {
+			out = append(out, peerEntries[pi].msg)
+			pi++
+		} else {
+			out = append(out, normalEntries[ni].msg)
+			ni++
+		}
+	}
+	for ; ni < len(normalEntries); ni++ {
+		out = append(out, normalEntries[ni].msg)
+	}
+	for ; pi < len(peerEntries); pi++ {
+		out = append(out, peerEntries[pi].msg)
 	}
 
 	// Append optimistic bubbles immediately (P1-6).
@@ -1885,6 +2291,148 @@ type mergeActionOutcome struct {
 	Message  string
 	Conflict *mergeConflictState
 	ErrText  string
+}
+
+// LocalizeRPCError formats a structured protocol.RPCError using the active desktop locale.
+func (app *App) LocalizeRPCError(err error) string {
+	return app.localizeRPCError(err)
+}
+
+// PeerPolicyMode returns the active peer collaboration policy mode.
+func (app *App) PeerPolicyMode() protocol.PeerPolicyMode {
+	if !app.peerPolicyMode.Valid() {
+		return protocol.PeerPolicyAmbientRead
+	}
+	return app.peerPolicyMode
+}
+
+// PeerAmbientMode returns the active ambient peer awareness injection mode.
+func (app *App) PeerAmbientMode() protocol.PeerAmbientMode {
+	if !app.peerAmbientMode.Valid() {
+		return protocol.PeerAmbientDelta
+	}
+	return app.peerAmbientMode
+}
+
+// SetPeerPolicy applies peer collaboration policy and ambient injection mode to the
+// active live host via client.Pool.SetPeerPolicy and persists local config.toml defaults.
+func (app *App) SetPeerPolicy(policy protocol.PeerPolicyMode, ambient protocol.PeerAmbientMode) {
+	nextPolicy := app.PeerPolicyMode()
+	if policy.Valid() {
+		nextPolicy = policy
+	}
+	nextAmbient := app.PeerAmbientMode()
+	if ambient.Valid() {
+		nextAmbient = ambient
+	}
+	app.peerPolicyMode = nextPolicy
+	app.peerAmbientMode = nextAmbient
+
+	app.persistConfigUpdates([]configFieldUpdate{
+		{Section: "peer", Key: "policy", Value: strconv.Quote(string(nextPolicy))},
+		{Section: "peer", Key: "ambient", Value: strconv.Quote(string(nextAmbient))},
+	})
+
+	if app.pool == nil {
+		return
+	}
+	hostID := app.activeHostID()
+	if !app.hasLivePoolHost(hostID) {
+		hostID = ""
+		for _, hs := range app.hosts {
+			if hs.Phase == client.PhaseLive && hs.Host.ID != "" {
+				hostID = hs.Host.ID
+				break
+			}
+		}
+	}
+	if hostID == "" {
+		return
+	}
+
+	pVal := nextPolicy
+	aVal := nextAmbient
+	app.peerPolicyInFlight = true
+	app.bgWG.Add(1)
+	go func() {
+		defer app.bgWG.Done()
+		ctx, cancel := context.WithTimeout(app.bgCtx, 8*time.Second)
+		defer cancel()
+		_, err := app.pool.SetPeerPolicy(ctx, hostID, protocol.PeerPolicySetParams{
+			Policy:  &pVal,
+			Ambient: &aVal,
+		})
+		app.poolMu.Lock()
+		app.pendingPeerPolicyDone = true
+		app.poolMu.Unlock()
+		if err != nil {
+			app.enqueueActionError(err)
+		}
+		app.poolDirty.Store(true)
+		app.invalidateUI()
+	}()
+}
+
+// JumpToThread selects and focuses the sibling session identified by (hostID, sessionID).
+func (app *App) JumpToThread(hostID, sessionID string) bool {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return false
+	}
+	wantHost := strings.TrimSpace(hostID)
+	if wantHost != "" {
+		wantHost = app.resolvePoolHostID(wantHost)
+	}
+
+	var matchedProjIdx = -1
+	var matchedProj *projectGroup
+	var matchedThread *threadItem
+	for pi, pg := range app.projects {
+		for _, th := range pg.Threads {
+			if th.ID != sid {
+				continue
+			}
+			if wantHost != "" && app.resolvePoolHostID(th.HostID) == wantHost {
+				matchedProjIdx = pi
+				matchedProj = pg
+				matchedThread = th
+				break
+			}
+			if matchedThread == nil {
+				matchedProjIdx = pi
+				matchedProj = pg
+				matchedThread = th
+			}
+		}
+		if matchedThread != nil && (wantHost == "" || app.resolvePoolHostID(matchedThread.HostID) == wantHost) {
+			break
+		}
+	}
+	if matchedThread == nil {
+		return false
+	}
+
+	if app.settingsOpen {
+		app.settingsOpen = false
+		app.settingsQuery = ""
+		app.stopPairingTicker()
+	}
+	app.dismissAllTransientOverlays(true)
+	if matchedProj != nil {
+		if app.collapsedProjects == nil {
+			app.collapsedProjects = make(map[string]bool)
+		}
+		app.collapsedProjects[matchedProj.ID] = false
+		app.selectedProjIdx = matchedProjIdx
+		app.selectedProjectID = matchedProj.ID
+	}
+	if strings.TrimSpace(app.sidebarQuery) != "" && app.indexOfThread(matchedThread.ID) < 0 {
+		app.sidebarQuery = ""
+	}
+	app.rebuildFlatThreads()
+	app.selectActiveThread(matchedThread)
+	app.returnToNormalFocus(vim.CtxTimeline)
+	return true
 }
 
 var _ = ([]pairmodel.PairedClient)(nil)

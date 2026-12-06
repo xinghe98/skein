@@ -243,6 +243,41 @@ func TestGeneratedCatalogSwitching(t *testing.T) {
 	if got := en.DiffHunkNextLabel(); got != "Next diff hunk" || zh.DiffHunkNextLabel() != "下一个变更块" {
 		t.Fatalf("DiffHunkNextLabel unexpected: en=%q zh=%q", en.DiffHunkNextLabel(), zh.DiffHunkNextLabel())
 	}
+
+	// Verify peer collaboration labels and ERR_PEER_* bilingual mappings.
+	if got := en.ErrPeerDisabled(); !strings.Contains(got, "disabled") {
+		t.Fatalf("en-US ErrPeerDisabled = %q", got)
+	}
+	if got := zh.ErrPeerDisabled(); !strings.Contains(got, "多会话协同") {
+		t.Fatalf("zh-CN ErrPeerDisabled = %q", got)
+	}
+	if got := en.ErrPeerHopLimitExceeded(5, 4); !strings.Contains(got, "5/4") {
+		t.Fatalf("en-US ErrPeerHopLimitExceeded = %q", got)
+	}
+	if got := zh.ErrPeerHopLimitExceeded(5, 4); !strings.Contains(got, "5/4") {
+		t.Fatalf("zh-CN ErrPeerHopLimitExceeded = %q", got)
+	}
+	if got := en.ErrPeerRateLimited(15); !strings.Contains(got, "15s") {
+		t.Fatalf("en-US ErrPeerRateLimited = %q", got)
+	}
+	if got := zh.ErrPeerRateLimited(15); !strings.Contains(got, "15 秒") {
+		t.Fatalf("zh-CN ErrPeerRateLimited = %q", got)
+	}
+	if got := en.ErrPeerScopeDenied(); !strings.Contains(got, "scope") {
+		t.Fatalf("en-US ErrPeerScopeDenied = %q", got)
+	}
+	if got := zh.ErrPeerScopeDenied(); !strings.Contains(got, "越权") {
+		t.Fatalf("zh-CN ErrPeerScopeDenied = %q", got)
+	}
+	if got := en.PeerCardJumpToThread(); got != "Jump to thread" || zh.PeerCardJumpToThread() != "跳转到对话" {
+		t.Fatalf("PeerCardJumpToThread unexpected: en=%q zh=%q", en.PeerCardJumpToThread(), zh.PeerCardJumpToThread())
+	}
+	if got := en.SidebarOverlapTooltip(1, "router.go", "feat/b"); !strings.Contains(got, "1 file overlap") || !strings.Contains(got, "router.go") {
+		t.Fatalf("en-US SidebarOverlapTooltip = %q", got)
+	}
+	if got := zh.SidebarOverlapTooltip(2, "router.go", "feat/b"); !strings.Contains(got, "2 个文件碰撞") || !strings.Contains(got, "router.go") {
+		t.Fatalf("zh-CN SidebarOverlapTooltip = %q", got)
+	}
 }
 
 func TestCatalogContainsNoTelemetryMarketingCopy(t *testing.T) {

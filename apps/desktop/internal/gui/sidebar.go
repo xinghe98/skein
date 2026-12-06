@@ -800,6 +800,8 @@ func (app *App) renderT3ThreadRow(
 				TextColor(t.TextMuted).
 				Grow(1)
 
+			app.renderSidebarOverlapPill(c, spec, th)
+
 			if th.Additions > 0 {
 				ui.Text(c, fmt.Sprintf("+%d", th.Additions)).
 					FontSize(10).
@@ -1244,4 +1246,78 @@ func (app *App) indexOfThread(id string) int {
 		}
 	}
 	return -1
+}
+func (app *App) renderSidebarOverlapPill(c *ui.Context, spec ThemeSpec, th *threadItem) {
+	if th == nil || th.OverlapCount <= 0 {
+		return
+	}
+	warnCol := spec.Tokens.StatusApproval
+	badgeText := fmt.Sprintf("⚠ %d", th.OverlapCount)
+	tip := app.formatSidebarOverlapTooltip(th)
+	a11yLabel := badgeText
+	if tip != "" {
+		a11yLabel = badgeText + " · " + tip
+	}
+	ui.Text(c, badgeText).
+		Key("overlap-badge-"+th.ID).
+		Role(ui.RoleStatus).
+		Label(a11yLabel).
+		Tooltip(tip).
+		FontSize(10).
+		Bold().
+		SingleLine().
+		Shrink(0).
+		TextColor(warnCol).
+		Background(warnCol.Alpha(0.14)).
+		Border(1, warnCol.Alpha(0.35)).
+		Padding(1, Space1).
+		Radius(RadiusSM)
+}
+
+func (app *App) formatSidebarOverlapTooltip(th *threadItem) string {
+	m := app.msgs()
+	if th == nil || th.OverlapCount <= 0 {
+		return ""
+	}
+	const maxFiles = 3
+	seenFiles := make(map[string]bool, len(th.PeerOverlaps))
+	var files []string
+	seenPeers := make(map[string]bool)
+	var peers []string
+
+	for _, ov := range th.PeerOverlaps {
+		fp := strings.TrimSpace(ov.FilePath)
+		if fp != "" && !seenFiles[fp] {
+			seenFiles[fp] = true
+			files = append(files, fp)
+		}
+		for i, sid := range ov.SessionIDs {
+			if sid == th.ID {
+				continue
+			}
+			peerLabel := ""
+			if i < len(ov.Branches) && strings.TrimSpace(ov.Branches[i]) != "" {
+				peerLabel = strings.TrimSpace(ov.Branches[i])
+			} else if i < len(ov.SessionTitles) && strings.TrimSpace(ov.SessionTitles[i]) != "" {
+				peerLabel = strings.TrimSpace(ov.SessionTitles[i])
+			} else if strings.TrimSpace(sid) != "" {
+				peerLabel = strings.TrimSpace(sid)
+			}
+			if peerLabel != "" && !seenPeers[peerLabel] {
+				seenPeers[peerLabel] = true
+				peers = append(peers, peerLabel)
+			}
+		}
+	}
+
+	fileSummary := ""
+	if len(files) > maxFiles {
+		fileSummary = fmt.Sprintf("%s +%d", strings.Join(files[:maxFiles], ", "), len(files)-maxFiles)
+	} else {
+		fileSummary = strings.Join(files, ", ")
+	}
+	if len(peers) > 0 {
+		return m.SidebarOverlapTooltip(th.OverlapCount, fileSummary, strings.Join(peers, ", "))
+	}
+	return m.SidebarOverlapTooltipNoPeers(th.OverlapCount, fileSummary)
 }

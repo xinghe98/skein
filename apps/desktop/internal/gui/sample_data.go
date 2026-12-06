@@ -50,6 +50,9 @@ type threadItem struct {
 	RawPatch            string
 	PendingApproval     *protocol.ApprovalRequest
 	LastError           *protocol.SessionErrorPayload
+	OverlapCount        int
+	PeerOverlaps        []protocol.FileOverlap
+	PeerPresence        *protocol.PeerPresence
 	Messages            []*timelineMessage
 }
 
@@ -94,6 +97,23 @@ func (pg *projectGroup) ProjectMonogram() string {
 	return "S"
 }
 
+type timelinePeerCard struct {
+	MessageID     string
+	ProjectID     string
+	FromSessionID string
+	FromTitle     string
+	FromHarness   protocol.HarnessKind
+	FromBranch    string
+	ToSessionID   string
+	ToTitle       string
+	Kind          protocol.PeerMessageKind
+	Body          string
+	Summary       string
+	Artifacts     []string
+	DeliveredSeq  uint64
+	CreatedAt     time.Time
+}
+
 type timelineMessage struct {
 	ID               int
 	MsgKey           string
@@ -110,6 +130,7 @@ type timelineMessage struct {
 	WorkLogDel       int
 	WorkLogEntries   []protocol.WorkLogPayload
 	ToolCalls        []client.ToolCallState
+	PeerCard         *timelinePeerCard
 	Content          string
 	Done             bool
 	ShowFilesChip    bool

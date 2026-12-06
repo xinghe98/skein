@@ -753,6 +753,10 @@ func (app *App) localizedActionDesc(actionID, fallback string) string {
 		return m.ActionDescToggleEnvMode()
 	case actionRefreshModels:
 		return m.ActionDescRefreshModels()
+	case actionPeerSetPolicy:
+		return m.ActionDescPeerSetPolicy()
+	case actionPeerJumpToThread:
+		return m.ActionDescPeerJumpToThread()
 	case vim.ActionTimelineToggleFold:
 		return m.ActionDescToggleFold()
 	case vim.ActionTimelineScrollDown:

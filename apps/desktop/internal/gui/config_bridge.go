@@ -267,6 +267,17 @@ func (app *App) applyAppConfig(cfg config.AppConfig) {
 	}
 	app.autoApproveWorkspaceWrites = cfg.Approval.AutoApproveWorkspaceWrites
 
+	if pol := protocol.PeerPolicyMode(strings.TrimSpace(cfg.Peer.Policy)); pol.Valid() {
+		app.peerPolicyMode = pol
+	} else {
+		app.peerPolicyMode = protocol.PeerPolicyAmbientRead
+	}
+	if amb := protocol.PeerAmbientMode(strings.TrimSpace(cfg.Peer.Ambient)); amb.Valid() {
+		app.peerAmbientMode = amb
+	} else {
+		app.peerAmbientMode = protocol.PeerAmbientDelta
+	}
+
 	switch cfg.Language {
 	case "zh-CN", "en-US":
 		app.localeOverride = cfg.Language
