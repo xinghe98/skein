@@ -3480,3 +3480,143 @@ func TestMobileBridgePresenterSnapshotProjections(t *testing.T) {
 		t.Fatalf("unexpected LiveActivitySnapshot approval/running counts: %+v", live)
 	}
 }
+
+func TestMobileBridgeSessionActivitySummaryJSON(t *testing.T) {
+	relayHub := relay.NewHub(16)
+	relaySrv := httptest.NewServer(relay.NewWSHandler(relayHub))
+	t.Cleanup(relaySrv.Close)
+	relayWSURL := "ws://" + strings.TrimPrefix(relaySrv.URL, "http://") + "/v1/route"
+
+	relayID, err := transport.GenerateX25519Identity()
+	if err != nil {
+		t.Fatalf("GenerateX25519Identity: %v", err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	ev1, _ := protocol.NewEventEnvelope(1, 1, "sess-act-mob", "turn-1", now, protocol.EventToolCallStarted, protocol.ToolCallPayload{
+		ToolCallID: "call-1",
+		Name:       "bash",
+		Kind:       "execute",
+		Input:      json.RawMessage(`{"command":"go test ./..."}`),
+		Status:     "running",
+	})
+	ev2, _ := protocol.NewEventEnvelope(2, 2, "sess-act-mob", "turn-1", now.Add(300*time.Millisecond), protocol.EventToolCallUpdated, protocol.ToolCallUpdatePayload{
+		ToolCallID:  "call-1",
+		Status:      "done",
+		OutputDelta: "PASS",
+	})
+	ev3, _ := protocol.NewEventEnvelope(3, 3, "sess-act-mob", "turn-1", now.Add(310*time.Millisecond), protocol.EventWorkLogEntry, protocol.WorkLogPayload{
+		EntryID: "call-1",
+		Kind:    "command",
+		Title:   "go test ./...",
+		Status:  "done",
+	})
+	ev4, _ := protocol.NewEventEnvelope(4, 4, "sess-act-mob", "turn-1", now.Add(400*time.Millisecond), protocol.EventWorkLogEntry, protocol.WorkLogPayload{
+		EntryID:   "edit-1",
+		Kind:      "edit",
+		Title:     "Edited bridge.go",
+		FilePaths: []string{"pkg/mobile/bridge.go"},
+		Additions: 16,
+		Status:    "done",
+	})
+	replayed := []protocol.EventEnvelope{*ev1, *ev2, *ev3, *ev4}
+
+	serveHostStream := func(ctx context.Context, stream transport.Stream) {
+		for {
+			raw, err := stream.ReadFrame(ctx)
+			if err != nil {
+				return
+			}
+			var req protocol.Request
+			if err := json.Unmarshal(raw, &req); err != nil || req.ID == nil {
+				continue
+			}
+			var resp *protocol.Response
+			switch req.Method {
+			case protocol.MethodAuthHandshake:
+				resp, _ = protocol.NewResponse(*req.ID, protocol.AuthHandshakeResponse{
+					HostID:        "host-act-mob",
+					HostName:      "act-mob",
+					DaemonVersion: "0.1.0",
+					SchemaVersion: protocol.SchemaVersion,
+					CurrentSeq:    4,
+					ZeroTelemetry: true,
+				})
+			case protocol.MethodEventsReplay:
+				resp, _ = protocol.NewResponse(*req.ID, protocol.ReplayEventsResult{
+					Events:     replayed,
+					CurrentSeq: 4,
+					HasMore:    false,
+				})
+			case protocol.MethodEventsSubscribe:
+				resp, _ = protocol.NewResponse(*req.ID, map[string]any{"ok": true})
+			default:
+				resp, _ = protocol.NewResponse(*req.ID, map[string]any{"ok": true})
+			}
+			out, _ := json.Marshal(resp)
+			_ = stream.WriteFrame(ctx, out)
+		}
+	}
+
+	hostCtx, cancelHost := context.WithCancel(context.Background())
+	t.Cleanup(cancelHost)
+	go func() {
+		for hostCtx.Err() == nil {
+			stream, aErr := transport.AcceptRelayStream(hostCtx, relayWSURL, relayID.RouteID, relayID, nil)
+			if aErr != nil {
+				if hostCtx.Err() != nil {
+					return
+				}
+				time.Sleep(15 * time.Millisecond)
+				continue
+			}
+			serveHostStream(hostCtx, stream)
+			_ = stream.Close()
+		}
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for relayHub.ActiveRoutes() == 0 && time.Now().Before(deadline) {
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	bridge := mobile.NewBridge(&captureListener{})
+	defer bridge.Close()
+
+	host := protocol.HostInfo{
+		ID:                  "host-act-mob",
+		Name:                "act-mob",
+		Mode:                protocol.TransportRelay,
+		Address:             relayWSURL,
+		RelayURL:            relayWSURL,
+		RelayRouteID:        relayID.RouteID,
+		HostPublicKeyX25519: relayID.PublicKeyX25519,
+	}
+	hostBytes, _ := json.Marshal(host)
+	if err := bridge.AddLocalOrSSHHostJSON(string(hostBytes), "tok-act"); err != nil {
+		t.Fatalf("AddLocalOrSSHHostJSON: %v", err)
+	}
+	if err := bridge.ConnectHost(host.ID); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+
+	sumJSON, err := bridge.SessionActivitySummaryJSON("sess-act-mob")
+	if err != nil {
+		t.Fatalf("SessionActivitySummaryJSON: %v", err)
+	}
+	var sum client.ActivitySummary
+	if err := json.Unmarshal([]byte(sumJSON), &sum); err != nil {
+		t.Fatalf("unmarshal SessionActivitySummaryJSON: %v", err)
+	}
+	if sum.CommandCount != 1 || sum.EditedFileCount != 1 || sum.TotalCount != 2 {
+		t.Fatalf("unexpected SessionActivitySummaryJSON: %+v", sum)
+	}
+
+	emptyJSON, err := bridge.SessionActivitySummaryJSON("nonexistent-session")
+	if err != nil {
+		t.Fatalf("SessionActivitySummaryJSON(empty): %v", err)
+	}
+	var emptySum client.ActivitySummary
+	if err := json.Unmarshal([]byte(emptyJSON), &emptySum); err != nil || emptySum.TotalCount != 0 {
+		t.Fatalf("expected empty summary for unknown session, got %q (err=%v)", emptyJSON, err)
+	}
+}

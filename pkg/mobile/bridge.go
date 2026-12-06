@@ -825,6 +825,22 @@ func (b *Bridge) SnapshotJSON() (string, error) {
 	return string(out), nil
 }
 
+// SessionActivitySummaryJSON returns the serialized client.ActivitySummary JSON
+// for sessionID, merging and deduplicating its projected tool calls and worklog
+// entries into categorized command/tool/edited-file counts and detail items.
+func (b *Bridge) SessionActivitySummaryJSON(sessionID string) (string, error) {
+	sid := strings.TrimSpace(sessionID)
+	snap := b.pool.Snapshot()
+	tl := snap.Timelines[sid]
+	if tl == nil {
+		return marshalJSONString(client.ActivitySummary{})
+	}
+	if tl.ActivitySummary != nil {
+		return marshalJSONString(tl.ActivitySummary)
+	}
+	return marshalJSONString(client.SummarizeActivity(tl.ToolCalls, tl.WorkLog))
+}
+
 // ListApprovalsJSON returns a JSON array of pending protocol.ApprovalRequest records
 // on hostID (optionally filtered by sessionID).
 func (b *Bridge) ListApprovalsJSON(hostID, sessionID string) (string, error) {

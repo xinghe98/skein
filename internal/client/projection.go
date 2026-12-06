@@ -98,6 +98,7 @@ type ToolCallState struct {
 	Deletions  int                     `json:"deletions,omitempty"`
 	Status     string                  `json:"status"`
 	Timestamp  time.Time               `json:"timestamp"`
+	UpdatedAt  time.Time               `json:"updated_at,omitempty"`
 }
 
 // TurnSummary records completion status and optional token usage for a turn.
@@ -121,16 +122,17 @@ type QueuedTurn struct {
 // SessionTimeline holds the projected transcript, thoughts, worklog, tool calls,
 // peer messages, queued follow-up prompts, and unconfirmed optimistic bubbles for a session.
 type SessionTimeline struct {
-	SessionID    string                        `json:"session_id"`
-	Messages     []TimelineMessage             `json:"messages"`
-	Thoughts     []ThoughtBlock                `json:"thoughts"`
-	WorkLog      []protocol.WorkLogPayload     `json:"work_log"`
-	ToolCalls    []ToolCallState               `json:"tool_calls"`
-	PeerMessages []protocol.PeerMessage        `json:"peer_messages,omitempty"`
-	QueuedTurns  []QueuedTurn                  `json:"queued_turns,omitempty"`
-	Optimistic   []OptimisticMessage           `json:"optimistic"`
-	Turns        map[string]TurnSummary        `json:"turns,omitempty"`
-	LastError    *protocol.SessionErrorPayload `json:"last_error,omitempty"`
+	SessionID       string                        `json:"session_id"`
+	Messages        []TimelineMessage             `json:"messages"`
+	Thoughts        []ThoughtBlock                `json:"thoughts"`
+	WorkLog         []protocol.WorkLogPayload     `json:"work_log"`
+	ToolCalls       []ToolCallState               `json:"tool_calls"`
+	ActivitySummary *ActivitySummary              `json:"activity_summary,omitempty"`
+	PeerMessages    []protocol.PeerMessage        `json:"peer_messages,omitempty"`
+	QueuedTurns     []QueuedTurn                  `json:"queued_turns,omitempty"`
+	Optimistic      []OptimisticMessage           `json:"optimistic"`
+	Turns           map[string]TurnSummary        `json:"turns,omitempty"`
+	LastError       *protocol.SessionErrorPayload `json:"last_error,omitempty"`
 }
 
 // StateSnapshot is an immutable, deep-copied projection across all hosts & sessions,
@@ -739,6 +741,9 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 		if err := json.Unmarshal(ev.Payload, &p); err != nil || sid == "" {
 			return
 		}
+		if strings.TrimSpace(p.TurnID) == "" && strings.TrimSpace(ev.TurnID) != "" {
+			p.TurnID = strings.TrimSpace(ev.TurnID)
+		}
 		p.FilePaths = slices.Clone(p.FilePaths)
 		tl := ps.ensureTimeline(sid)
 		if p.EntryID != "" {
@@ -746,6 +751,9 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 				return w.EntryID == p.EntryID
 			})
 			if idx >= 0 {
+				if p.TurnID == "" {
+					p.TurnID = tl.WorkLog[idx].TurnID
+				}
 				tl.WorkLog[idx] = p
 				ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, nil)
 				return
@@ -804,6 +812,9 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 			if p.Deletions != 0 {
 				tl.ToolCalls[idx].Deletions = p.Deletions
 			}
+			if !ev.Timestamp.IsZero() {
+				tl.ToolCalls[idx].UpdatedAt = ev.Timestamp
+			}
 		} else {
 			tl.ToolCalls = append(tl.ToolCalls, ToolCallState{
 				ToolCallID: p.ToolCallID,
@@ -815,6 +826,7 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 				Deletions:  p.Deletions,
 				Status:     p.Status,
 				Timestamp:  ev.Timestamp,
+				UpdatedAt:  ev.Timestamp,
 			})
 		}
 		ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, nil)
@@ -1721,6 +1733,12 @@ func cloneTimeline(tl *SessionTimeline) *SessionTimeline {
 		tcCopy.Input = bytes.Clone(tc.Input)
 		tcCopy.Locations = slices.Clone(tc.Locations)
 		cp.ToolCalls[i] = tcCopy
+	}
+	if len(cp.ToolCalls) > 0 || len(cp.WorkLog) > 0 {
+		sum := SummarizeActivity(cp.ToolCalls, cp.WorkLog)
+		cp.ActivitySummary = &sum
+	} else if tl.ActivitySummary != nil {
+		cp.ActivitySummary = cloneActivitySummary(tl.ActivitySummary)
 	}
 	if len(tl.Turns) > 0 {
 		cp.Turns = make(map[string]TurnSummary, len(tl.Turns))

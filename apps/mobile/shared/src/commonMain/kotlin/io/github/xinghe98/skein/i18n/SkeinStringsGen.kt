@@ -462,6 +462,35 @@ enum class SkeinStringKey(val id: String) {
     TIMELINE_ACTION_SEND("timeline_action_send"),
     TIMELINE_ACTION_STEER("timeline_action_steer"),
     TIMELINE_ACTION_STOP("timeline_action_stop"),
+    TIMELINE_ACTIVITY_ACTIVE_BADGE("timeline_activity_active_badge"),
+    TIMELINE_ACTIVITY_CMD_EDIT("timeline_activity_cmd_edit"),
+    TIMELINE_ACTIVITY_CMD_TOOL("timeline_activity_cmd_tool"),
+    TIMELINE_ACTIVITY_CMD_TOOL_EDIT("timeline_activity_cmd_tool_edit"),
+    TIMELINE_ACTIVITY_COLLAPSE_CD("timeline_activity_collapse_cd"),
+    TIMELINE_ACTIVITY_COMMANDS_NOUN_ONE("timeline_activity_commands_noun_one"),
+    TIMELINE_ACTIVITY_COMMANDS_NOUN_OTHER("timeline_activity_commands_noun_other"),
+    TIMELINE_ACTIVITY_DETAIL_COMMAND("timeline_activity_detail_command"),
+    TIMELINE_ACTIVITY_DETAIL_FILES("timeline_activity_detail_files"),
+    TIMELINE_ACTIVITY_DETAIL_INPUT("timeline_activity_detail_input"),
+    TIMELINE_ACTIVITY_DETAIL_OUTPUT("timeline_activity_detail_output"),
+    TIMELINE_ACTIVITY_DETAIL_SUMMARY("timeline_activity_detail_summary"),
+    TIMELINE_ACTIVITY_EDITED_FILES("timeline_activity_edited_files"),
+    TIMELINE_ACTIVITY_EXPAND_CD("timeline_activity_expand_cd"),
+    TIMELINE_ACTIVITY_FAILED_BADGE("timeline_activity_failed_badge"),
+    TIMELINE_ACTIVITY_FALLBACK_CALL_SINGLE("timeline_activity_fallback_call_single"),
+    TIMELINE_ACTIVITY_FALLBACK_CALLS("timeline_activity_fallback_calls"),
+    TIMELINE_ACTIVITY_FILES_NOUN_ONE("timeline_activity_files_noun_one"),
+    TIMELINE_ACTIVITY_FILES_NOUN_OTHER("timeline_activity_files_noun_other"),
+    TIMELINE_ACTIVITY_OUTPUT_TRUNCATED("timeline_activity_output_truncated"),
+    TIMELINE_ACTIVITY_RAN_COMMANDS("timeline_activity_ran_commands"),
+    TIMELINE_ACTIVITY_RAN_SUBAGENTS("timeline_activity_ran_subagents"),
+    TIMELINE_ACTIVITY_RUNNING_STATUS("timeline_activity_running_status"),
+    TIMELINE_ACTIVITY_SUBAGENTS_NOUN_ONE("timeline_activity_subagents_noun_one"),
+    TIMELINE_ACTIVITY_SUBAGENTS_NOUN_OTHER("timeline_activity_subagents_noun_other"),
+    TIMELINE_ACTIVITY_TOOL_EDIT("timeline_activity_tool_edit"),
+    TIMELINE_ACTIVITY_TOOLS_NOUN_ONE("timeline_activity_tools_noun_one"),
+    TIMELINE_ACTIVITY_TOOLS_NOUN_OTHER("timeline_activity_tools_noun_other"),
+    TIMELINE_ACTIVITY_USED_TOOLS("timeline_activity_used_tools"),
     TIMELINE_CAPABILITY_NO_STEER("timeline_capability_no_steer"),
     TIMELINE_COMPOSER_PLACEHOLDER("timeline_composer_placeholder"),
     TIMELINE_COMPOSER_STEER_PLACEHOLDER("timeline_composer_steer_placeholder"),
@@ -481,6 +510,7 @@ enum class SkeinStringKey(val id: String) {
     TIMELINE_TOOL_DONE("timeline_tool_done"),
     TIMELINE_TOOL_FAILED("timeline_tool_failed"),
     TIMELINE_TOOL_HEADER("timeline_tool_header"),
+    TIMELINE_TOOL_PENDING("timeline_tool_pending"),
     TIMELINE_TOOL_RUNNING("timeline_tool_running"),
     TIMELINE_WORKLOG_HEADER("timeline_worklog_header"),
     TRANSPORT_LOCAL("transport_local"),
@@ -976,6 +1006,35 @@ object SkeinStr {
     const val timeline_action_send: String = "timeline_action_send"
     const val timeline_action_steer: String = "timeline_action_steer"
     const val timeline_action_stop: String = "timeline_action_stop"
+    const val timeline_activity_active_badge: String = "timeline_activity_active_badge"
+    const val timeline_activity_cmd_edit: String = "timeline_activity_cmd_edit"
+    const val timeline_activity_cmd_tool: String = "timeline_activity_cmd_tool"
+    const val timeline_activity_cmd_tool_edit: String = "timeline_activity_cmd_tool_edit"
+    const val timeline_activity_collapse_cd: String = "timeline_activity_collapse_cd"
+    const val timeline_activity_commands_noun_one: String = "timeline_activity_commands_noun_one"
+    const val timeline_activity_commands_noun_other: String = "timeline_activity_commands_noun_other"
+    const val timeline_activity_detail_command: String = "timeline_activity_detail_command"
+    const val timeline_activity_detail_files: String = "timeline_activity_detail_files"
+    const val timeline_activity_detail_input: String = "timeline_activity_detail_input"
+    const val timeline_activity_detail_output: String = "timeline_activity_detail_output"
+    const val timeline_activity_detail_summary: String = "timeline_activity_detail_summary"
+    const val timeline_activity_edited_files: String = "timeline_activity_edited_files"
+    const val timeline_activity_expand_cd: String = "timeline_activity_expand_cd"
+    const val timeline_activity_failed_badge: String = "timeline_activity_failed_badge"
+    const val timeline_activity_fallback_call_single: String = "timeline_activity_fallback_call_single"
+    const val timeline_activity_fallback_calls: String = "timeline_activity_fallback_calls"
+    const val timeline_activity_files_noun_one: String = "timeline_activity_files_noun_one"
+    const val timeline_activity_files_noun_other: String = "timeline_activity_files_noun_other"
+    const val timeline_activity_output_truncated: String = "timeline_activity_output_truncated"
+    const val timeline_activity_ran_commands: String = "timeline_activity_ran_commands"
+    const val timeline_activity_ran_subagents: String = "timeline_activity_ran_subagents"
+    const val timeline_activity_running_status: String = "timeline_activity_running_status"
+    const val timeline_activity_subagents_noun_one: String = "timeline_activity_subagents_noun_one"
+    const val timeline_activity_subagents_noun_other: String = "timeline_activity_subagents_noun_other"
+    const val timeline_activity_tool_edit: String = "timeline_activity_tool_edit"
+    const val timeline_activity_tools_noun_one: String = "timeline_activity_tools_noun_one"
+    const val timeline_activity_tools_noun_other: String = "timeline_activity_tools_noun_other"
+    const val timeline_activity_used_tools: String = "timeline_activity_used_tools"
     const val timeline_capability_no_steer: String = "timeline_capability_no_steer"
     const val timeline_composer_placeholder: String = "timeline_composer_placeholder"
     const val timeline_composer_steer_placeholder: String = "timeline_composer_steer_placeholder"
@@ -995,6 +1054,7 @@ object SkeinStr {
     const val timeline_tool_done: String = "timeline_tool_done"
     const val timeline_tool_failed: String = "timeline_tool_failed"
     const val timeline_tool_header: String = "timeline_tool_header"
+    const val timeline_tool_pending: String = "timeline_tool_pending"
     const val timeline_tool_running: String = "timeline_tool_running"
     const val timeline_worklog_header: String = "timeline_worklog_header"
     const val transport_local: String = "transport_local"
@@ -1110,7 +1170,7 @@ object SkeinStringCatalog {
         return out.toString()
     }
 
-    private fun buildEnUs(): Map<String, String> = buildMap(502) {
+    private fun buildEnUs(): Map<String, String> = buildMap(532) {
         put("access_mode_ask", "Supervised")
         put("access_mode_ask_hint", "Ask before commands and file changes.")
         put("access_mode_auto_edit", "Auto-accept edits")
@@ -1569,6 +1629,35 @@ object SkeinStringCatalog {
         put("timeline_action_send", "Send")
         put("timeline_action_steer", "Steer")
         put("timeline_action_stop", "Stop")
+        put("timeline_activity_active_badge", "%1\$d running")
+        put("timeline_activity_cmd_edit", "Ran %1\$s and edited %2\$s")
+        put("timeline_activity_cmd_tool", "Ran %1\$s and used %2\$s")
+        put("timeline_activity_cmd_tool_edit", "Ran %1\$s, used %2\$s, and edited %3\$s")
+        put("timeline_activity_collapse_cd", "Collapse activity details")
+        put("timeline_activity_commands_noun_one", "%1\$d command")
+        put("timeline_activity_commands_noun_other", "%1\$d commands")
+        put("timeline_activity_detail_command", "Command")
+        put("timeline_activity_detail_files", "Files")
+        put("timeline_activity_detail_input", "Input")
+        put("timeline_activity_detail_output", "Output")
+        put("timeline_activity_detail_summary", "Summary")
+        put("timeline_activity_edited_files", "Edited %1\$s")
+        put("timeline_activity_expand_cd", "Expand activity details")
+        put("timeline_activity_failed_badge", "%1\$d failed")
+        put("timeline_activity_fallback_call_single", "1 tool call")
+        put("timeline_activity_fallback_calls", "%1\$d tool calls")
+        put("timeline_activity_files_noun_one", "%1\$d file")
+        put("timeline_activity_files_noun_other", "%1\$d files")
+        put("timeline_activity_output_truncated", "(truncated, showing first %1\$d chars)")
+        put("timeline_activity_ran_commands", "Ran %1\$s")
+        put("timeline_activity_ran_subagents", "Ran %1\$s")
+        put("timeline_activity_running_status", "Running")
+        put("timeline_activity_subagents_noun_one", "%1\$d subagent")
+        put("timeline_activity_subagents_noun_other", "%1\$d subagents")
+        put("timeline_activity_tool_edit", "Used %1\$s and edited %2\$s")
+        put("timeline_activity_tools_noun_one", "%1\$d tool")
+        put("timeline_activity_tools_noun_other", "%1\$d tools")
+        put("timeline_activity_used_tools", "Used %1\$s")
         put("timeline_capability_no_steer", "Harness does not support mid-turn steering")
         put("timeline_composer_placeholder", "Send prompt or attach context…")
         put("timeline_composer_steer_placeholder", "Steer active turn…")
@@ -1588,6 +1677,7 @@ object SkeinStringCatalog {
         put("timeline_tool_done", "done")
         put("timeline_tool_failed", "failed")
         put("timeline_tool_header", "Tools (%1\$d)")
+        put("timeline_tool_pending", "pending")
         put("timeline_tool_running", "running")
         put("timeline_worklog_header", "WorkLog (%1\$d)")
         put("transport_local", "Local")
@@ -1615,7 +1705,7 @@ object SkeinStringCatalog {
         put("where_sheet_title", "Work in")
     }
 
-    private fun buildZhCn(): Map<String, String> = buildMap(502) {
+    private fun buildZhCn(): Map<String, String> = buildMap(532) {
         put("access_mode_ask", "需批准")
         put("access_mode_ask_hint", "运行命令和更改文件前先询问。")
         put("access_mode_auto_edit", "自动接受编辑")
@@ -2074,6 +2164,35 @@ object SkeinStringCatalog {
         put("timeline_action_send", "发送")
         put("timeline_action_steer", "引导")
         put("timeline_action_stop", "停止")
+        put("timeline_activity_active_badge", "%1\$d 处理中")
+        put("timeline_activity_cmd_edit", "已运行 %1\$s并已编辑 %2\$s")
+        put("timeline_activity_cmd_tool", "已运行 %1\$s并已使用 %2\$s")
+        put("timeline_activity_cmd_tool_edit", "已运行 %1\$s、已使用 %2\$s并已编辑 %3\$s")
+        put("timeline_activity_collapse_cd", "收起活动详情")
+        put("timeline_activity_commands_noun_one", "%1\$d 条命令")
+        put("timeline_activity_commands_noun_other", "%1\$d 条命令")
+        put("timeline_activity_detail_command", "命令")
+        put("timeline_activity_detail_files", "文件")
+        put("timeline_activity_detail_input", "参数")
+        put("timeline_activity_detail_output", "输出")
+        put("timeline_activity_detail_summary", "摘要")
+        put("timeline_activity_edited_files", "已编辑 %1\$s")
+        put("timeline_activity_expand_cd", "展开活动详情")
+        put("timeline_activity_failed_badge", "%1\$d 失败")
+        put("timeline_activity_fallback_call_single", "已执行 1 次工具调用")
+        put("timeline_activity_fallback_calls", "已执行 %1\$d 次工具调用")
+        put("timeline_activity_files_noun_one", "%1\$d 个文件")
+        put("timeline_activity_files_noun_other", "%1\$d 个文件")
+        put("timeline_activity_output_truncated", "（输出过长，已显示前 %1\$d 字符）")
+        put("timeline_activity_ran_commands", "已运行 %1\$s")
+        put("timeline_activity_ran_subagents", "已调用 %1\$s")
+        put("timeline_activity_running_status", "处理中")
+        put("timeline_activity_subagents_noun_one", "%1\$d 个子代理")
+        put("timeline_activity_subagents_noun_other", "%1\$d 个子代理")
+        put("timeline_activity_tool_edit", "已使用 %1\$s并已编辑 %2\$s")
+        put("timeline_activity_tools_noun_one", "%1\$d 个工具")
+        put("timeline_activity_tools_noun_other", "%1\$d 个工具")
+        put("timeline_activity_used_tools", "已使用 %1\$s")
         put("timeline_capability_no_steer", "当前 Harness 不支持中途引导")
         put("timeline_composer_placeholder", "发送指令或附加上下文…")
         put("timeline_composer_steer_placeholder", "向运行中的轮次发送引导…")
@@ -2093,6 +2212,7 @@ object SkeinStringCatalog {
         put("timeline_tool_done", "已完成")
         put("timeline_tool_failed", "失败")
         put("timeline_tool_header", "工具调用 (%1\$d)")
+        put("timeline_tool_pending", "等待中")
         put("timeline_tool_running", "执行中")
         put("timeline_worklog_header", "工作日志 (%1\$d)")
         put("transport_local", "本机")

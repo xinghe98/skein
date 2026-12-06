@@ -61,7 +61,7 @@ class GomobileStubBridgeTest {
     }
 
     @Test
-    fun `kotlin gomobile stub matches 100 percent of mobile_contract_gen json interfaces constructor and all 94 bridge methods`() {
+    fun `kotlin gomobile stub matches 100 percent of mobile_contract_gen json interfaces constructor and all 95 bridge methods`() {
         val contractFile = locateRepoFile("protocol/mobile_contract_gen.json")
         val root = Json.parseToJsonElement(contractFile.readText(Charsets.UTF_8)).jsonObject
 
@@ -99,9 +99,9 @@ class GomobileStubBridgeTest {
         }
         assertNotNull("Missing Mobile.newBridge(EventListener?)", newBridgeMethod)
 
-        // 3. Verify ALL 94 Bridge methods match exact Kotlin name and parameter types
+        // 3. Verify ALL Bridge methods in mobile_contract_gen.json (95 total, including sessionActivitySummaryJSON)
         val bridgeMethods = root.getValue("bridge_methods").jsonArray
-        assertTrue("Expected at least 94 bridge methods in contract, got ${bridgeMethods.size}", bridgeMethods.size >= 94)
+        assertTrue("Expected at least 95 bridge methods in contract, got ${bridgeMethods.size}", bridgeMethods.size >= 95)
 
         val missing = mutableListOf<String>()
         bridgeMethods.forEach { methodElem ->
@@ -121,6 +121,12 @@ class GomobileStubBridgeTest {
             "Bridge stub is missing ${missing.size} contract methods:\n${missing.joinToString("\n")}",
             missing.isEmpty(),
         )
+
+        val activitySummaryMethod = Bridge::class.java.methods.firstOrNull { m ->
+            m.name == "sessionActivitySummaryJSON" &&
+                m.parameterTypes.map { it.name } == listOf("java.lang.String")
+        }
+        assertNotNull("Missing Bridge.sessionActivitySummaryJSON(String)", activitySummaryMethod)
     }
 
     @Test
@@ -357,11 +363,15 @@ class GomobileStubBridgeTest {
             client.removeWorktree(host.id, proj.id, wt.id, force = true).getOrThrow()
             assertFalse(client.listWorktrees(host.id, proj.id).getOrThrow().any { it.id == wt.id })
 
+            val stubActivity = client.sessionActivitySummary(parent.id).getOrThrow()
+            assertEquals(0, stubActivity.totalCount)
+            assertFalse(stubActivity.hasActivity)
+
             client.close()
         }
 
     @Test
-    fun `demo preview bridge client supports session handoff and memory operations`() =
+    fun `demo preview bridge client supports session handoff memory and activity summary operations`() =
         runTest(UnconfinedTestDispatcher()) {
             val demo = DemoPreviewBridgeClient()
             val switched = demo.setSessionHarness("host-devbox", "sess-ssh-pinning", "codex", "gpt-5-codex").getOrThrow()
@@ -401,6 +411,24 @@ class GomobileStubBridgeTest {
             assertTrue(
                 (demo.state.value.snapshot.timelines["sess-relay-bench"]?.messages?.size ?: 0) > beforeIdleCount,
             )
+
+            // Activity summary roundtrip on DemoPreviewBridgeClient (deduplicated counts + active item + subagent chip)
+            val summary = demo.sessionActivitySummary("sess-ssh-pinning").getOrThrow()
+            assertTrue(summary.hasActivity)
+            assertEquals(2, summary.commandCount)
+            assertEquals(1, summary.toolCount)
+            assertEquals(2, summary.editedFileCount)
+            assertEquals(1, summary.subagentCount)
+            assertEquals(1, summary.activeCount)
+            assertEquals(1, summary.activeCommandCount)
+            assertEquals(0, summary.failedCount)
+            assertEquals(5, summary.totalCount)
+            assertEquals(listOf("tc-test-01"), summary.activeItems().map { it.id })
+            assertEquals(listOf("wl-02"), summary.subagentItems().map { it.id })
+
+            val unknownSummary = demo.sessionActivitySummary("nonexistent-session").getOrThrow()
+            assertFalse(unknownSummary.hasActivity)
+            assertEquals(0, unknownSummary.totalCount)
 
             demo.close()
         }

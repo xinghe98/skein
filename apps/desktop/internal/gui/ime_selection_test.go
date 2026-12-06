@@ -101,7 +101,7 @@ func TestIMENormalGateAcrossContextsAndModalCloseRecovery(t *testing.T) {
 		t.Fatalf("click Thought row: %v", err)
 	}
 	assertNormalIMEOff(t, tt, app, "after-click-thought-row")
-	if err := tt.Click("Edited ssh.go & tls.go"); err != nil {
+	if err := tt.Click("Ran 1 command, used 1 tool, and edited 2 files"); err != nil {
 		t.Fatalf("click WorkLog row: %v", err)
 	}
 	assertNormalIMEOff(t, tt, app, "after-click-worklog-row")

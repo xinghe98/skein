@@ -1,0 +1,635 @@
+package io.github.xinghe98.skein.protocol
+
+import io.github.xinghe98.skein.platform.IsoTimeParser
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+
+private const val DEFAULT_INPUT_PREVIEW_MAX_CHARS = 1600
+private const val DEFAULT_TITLE_MAX_CHARS = 160
+private const val GO_ZERO_TIMESTAMP_PREFIX = "0001-01-01"
+
+private val PrettyActivityJson = Json {
+    prettyPrint = true
+}
+
+/**
+ * Pure Kotlin Multiplatform fallback mirror of Go `internal/client/activity_summary.go`
+ * (`SummarizeActivity`). Zero `java.*` or Android platform imports so both Android JVM
+ * and iOS Kotlin/Native compile cleanly.
+ *
+ * Live sessions prefer Go's canonical `SessionTimeline.activitySummary` directly; this
+ * fallback computes identical deduplicated counts and items for demo mode, stubs, legacy
+ * fixtures, and per-turn projections.
+ */
+object ActivitySummaryFallback {
+
+    fun resolve(timeline: SessionTimeline): ActivitySummary =
+        timeline.activitySummary ?: summarize(timeline.toolCalls, timeline.workLog)
+
+    /**
+     * Resolves a turn-scoped [ActivitySummary] for an assistant turn block.
+     *
+     * Prefers Go's canonical [canonicalTimelineSummary] when it covers the turn (single
+     * activity turn or matching `turn_id` items), and otherwise summarizes [turnToolCalls]
+     * and [turnWorkLogs] directly.
+     */
+    fun resolveForTurn(
+        canonicalTimelineSummary: ActivitySummary?,
+        turnId: String,
+        turnToolCalls: List<ToolCallState>,
+        turnWorkLogs: List<WorkLogPayload>,
+        isSoleActivityTurn: Boolean,
+    ): ActivitySummary {
+        val cleanTurnId = turnId.trim()
+        val hasRaw = turnToolCalls.isNotEmpty() || turnWorkLogs.isNotEmpty()
+
+        if (canonicalTimelineSummary != null && canonicalTimelineSummary.hasActivity) {
+            if (isSoleActivityTurn) {
+                val otherTurnPresent = cleanTurnId.isNotEmpty() &&
+                    canonicalTimelineSummary.items.any { it.turnId.isNotBlank() && it.turnId != cleanTurnId }
+                if (!otherTurnPresent) {
+                    return canonicalTimelineSummary
+                }
+            }
+            if (cleanTurnId.isNotEmpty() && canonicalTimelineSummary.items.isNotEmpty()) {
+                val turnScopedItems = canonicalTimelineSummary.items.filter { it.turnId == cleanTurnId }
+                if (turnScopedItems.isNotEmpty()) {
+                    val expectedRawIds = buildSet {
+                        turnToolCalls.forEach { tc -> tc.toolCallId.trim().takeIf { it.isNotEmpty() }?.let(::add) }
+                        turnWorkLogs.forEach { wl -> wl.entryId.trim().takeIf { it.isNotEmpty() }?.let(::add) }
+                    }
+                    val coveredIds = turnScopedItems.mapTo(HashSet()) { it.id }
+                    if (expectedRawIds.isEmpty() || expectedRawIds.all { it in coveredIds }) {
+                        return fromItems(turnScopedItems)
+                    }
+                }
+            }
+        }
+
+        return if (hasRaw) {
+            summarize(turnToolCalls, turnWorkLogs)
+        } else {
+            ActivitySummary()
+        }
+    }
+
+    fun summarize(
+        toolCalls: List<ToolCallState>,
+        workLog: List<WorkLogPayload>,
+    ): ActivitySummary {
+        if (toolCalls.isEmpty() && workLog.isEmpty()) {
+            return ActivitySummary()
+        }
+
+        val items = ArrayList<ActivityItem>(toolCalls.size + workLog.size)
+        val indexById = HashMap<String, Int>(toolCalls.size + workLog.size)
+
+        toolCalls.forEachIndexed { idx, tc ->
+            val id = tc.toolCallId.trim().ifEmpty { "tc-${tc.seq}-$idx" }
+            val category = classifyCategory(tc.kind, tc.name)
+            val status = normalizeStatus(tc.status)
+            val cmd = if (category == ProtocolConstants.ACTIVITY_CATEGORY_COMMAND) {
+                extractCommandFromInput(tc.input)
+            } else {
+                ""
+            }
+            val (locs, paths) = mergeLocationsAndPaths(tc.locations, emptyList())
+            val title = buildToolCallTitle(category, tc.name, cmd, tc.input, locs, paths)
+            val inputPreview = formatInputPreview(tc.input, DEFAULT_INPUT_PREVIEW_MAX_CHARS)
+            val durationMs = computeDurationMs(tc.timestamp, tc.updatedAt)
+
+            val item = ActivityItem(
+                id = id,
+                turnId = tc.turnId.trim(),
+                seq = tc.seq,
+                category = category,
+                kind = normalizeActivityKind(tc.kind, category),
+                name = tc.name.trim(),
+                title = title,
+                command = cmd,
+                inputText = inputPreview,
+                output = tc.output,
+                locations = locs,
+                filePaths = paths,
+                additions = tc.additions.coerceAtLeast(0),
+                deletions = tc.deletions.coerceAtLeast(0),
+                status = status,
+                active = isStatusActive(status),
+                startedAt = tc.timestamp,
+                updatedAt = tc.updatedAt,
+                durationMs = durationMs,
+            )
+
+            val existingIdx = indexById[id]
+            if (existingIdx != null) {
+                items[existingIdx] = mergeActivityItems(items[existingIdx], item)
+            } else {
+                indexById[id] = items.size
+                items.add(item)
+            }
+        }
+
+        workLog.forEachIndexed { idx, wl ->
+            val rawId = wl.entryId.trim()
+            val matchedIdx = if (rawId.isNotEmpty()) indexById[rawId] else null
+            val id = rawId.ifEmpty { "wl-$idx" }
+
+            val wlCat = classifyCategory(wl.kind, wl.title)
+            val wlStatus = normalizeStatus(wl.status)
+            val wlTitle = cleanSingleLine(wl.title, DEFAULT_TITLE_MAX_CHARS)
+            val wlSummary = cleanSingleLine(wl.summary, DEFAULT_TITLE_MAX_CHARS)
+
+            if (matchedIdx != null) {
+                var existing = items[matchedIdx]
+                if (existing.turnId.isEmpty() && wl.turnId.trim().isNotEmpty()) {
+                    existing = existing.copy(turnId = wl.turnId.trim())
+                }
+                if (wlCat == ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT ||
+                    (existing.category == ProtocolConstants.ACTIVITY_CATEGORY_TOOL && wlCat != ProtocolConstants.ACTIVITY_CATEGORY_TOOL)
+                ) {
+                    existing = existing.copy(
+                        category = wlCat,
+                        kind = normalizeActivityKind(wl.kind, wlCat),
+                    )
+                }
+                val (locs, paths) = mergeLocationsAndPaths(existing.locations, wl.filePaths)
+                val mergedCommand = if (existing.category == ProtocolConstants.ACTIVITY_CATEGORY_COMMAND &&
+                    existing.command.isEmpty() &&
+                    wlTitle.isNotEmpty() &&
+                    !isGenericCommandTitle(wlTitle)
+                ) {
+                    wl.title.trim()
+                } else {
+                    existing.command
+                }
+                val mergedSummary = if (wlSummary.isNotEmpty() && existing.summary.isEmpty()) wlSummary else existing.summary
+                val mergedStatus = mergeActivityStatus(existing.status, wlStatus)
+                val withCommand = existing.copy(
+                    locations = locs,
+                    filePaths = paths,
+                    additions = maxOf(existing.additions, wl.additions),
+                    deletions = maxOf(existing.deletions, wl.deletions),
+                    summary = mergedSummary,
+                    command = mergedCommand,
+                )
+                items[matchedIdx] = withCommand.copy(
+                    title = choosePreferredTitle(withCommand, wlTitle),
+                    status = mergedStatus,
+                    active = isStatusActive(mergedStatus),
+                )
+                return@forEachIndexed
+            }
+
+            val (locs, paths) = mergeLocationsAndPaths(emptyList(), wl.filePaths)
+            val cmd = if (wlCat == ProtocolConstants.ACTIVITY_CATEGORY_COMMAND &&
+                wlTitle.isNotEmpty() &&
+                !isGenericCommandTitle(wlTitle)
+            ) {
+                wl.title.trim()
+            } else {
+                ""
+            }
+            val title = wlTitle
+                .ifEmpty { formatFallbackFilesTitle(paths, wl.kind.trim()) }
+                .ifEmpty { id }
+
+            val item = ActivityItem(
+                id = id,
+                turnId = wl.turnId.trim(),
+                category = wlCat,
+                kind = normalizeActivityKind(wl.kind, wlCat),
+                title = title,
+                command = cmd,
+                summary = wlSummary,
+                locations = locs,
+                filePaths = paths,
+                additions = wl.additions.coerceAtLeast(0),
+                deletions = wl.deletions.coerceAtLeast(0),
+                status = wlStatus,
+                active = isStatusActive(wlStatus),
+            )
+            if (rawId.isNotEmpty()) {
+                indexById[rawId] = items.size
+            }
+            items.add(item)
+        }
+
+        return fromItems(items)
+    }
+
+    fun fromItems(items: List<ActivityItem>): ActivitySummary {
+        if (items.isEmpty()) return ActivitySummary()
+
+        var commandCount = 0
+        var toolCount = 0
+        var subagentCount = 0
+        var activeCount = 0
+        var activeCommandCount = 0
+        var failedCount = 0
+        val editedFiles = ArrayList<String>()
+        val seenEdited = HashSet<String>()
+        var unkeyedEdits = 0
+
+        for (it in items) {
+            if (it.active) {
+                activeCount++
+                if (it.category == ProtocolConstants.ACTIVITY_CATEGORY_COMMAND) {
+                    activeCommandCount++
+                }
+            }
+            if (it.status == "failed") {
+                failedCount++
+            }
+            when (it.category) {
+                ProtocolConstants.ACTIVITY_CATEGORY_COMMAND -> commandCount++
+                ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT -> subagentCount++
+                ProtocolConstants.ACTIVITY_CATEGORY_EDIT -> {
+                    var addedAnyPath = false
+                    for (fp in it.filePaths) {
+                        val norm = normalizeActivityPathKey(fp)
+                        if (norm.isEmpty()) continue
+                        addedAnyPath = true
+                        if (seenEdited.add(norm)) {
+                            editedFiles.add(fp)
+                        }
+                    }
+                    if (!addedAnyPath) {
+                        unkeyedEdits++
+                    }
+                }
+                else -> toolCount++
+            }
+        }
+
+        return ActivitySummary(
+            commandCount = commandCount,
+            toolCount = toolCount,
+            editedFileCount = editedFiles.size + unkeyedEdits,
+            subagentCount = subagentCount,
+            totalCount = items.size,
+            activeCount = activeCount,
+            activeCommandCount = activeCommandCount,
+            failedCount = failedCount,
+            editedFiles = editedFiles,
+            items = items,
+        )
+    }
+
+    fun classifyCategory(kind: String, name: String): String {
+        when (kind.trim().lowercase()) {
+            "subagent", "agent", "collab_agent" -> return ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT
+            "command", "execute", "shell", "bash", "terminal" -> return ProtocolConstants.ACTIVITY_CATEGORY_COMMAND
+            "edit", "write", "patch", "delete", "create", "file_edit", "file_change" -> return ProtocolConstants.ACTIVITY_CATEGORY_EDIT
+            "read", "search", "mcp", "web_search", "fetch", "think", "handoff" -> return ProtocolConstants.ACTIVITY_CATEGORY_TOOL
+        }
+
+        return when (normalizeToolBaseName(name)) {
+            "bash", "shell", "sh", "zsh", "pwsh", "powershell", "cmd",
+            "exec", "execute", "run_command", "run_shell_command", "terminal", "run_tests",
+            -> ProtocolConstants.ACTIVITY_CATEGORY_COMMAND
+
+            "edit", "edit_file", "write", "write_file", "write_to_file",
+            "apply_patch", "patch", "str_replace", "replace_file_content",
+            "multi_replace_file_content", "create_file", "delete_file", "remove_file",
+            -> ProtocolConstants.ACTIVITY_CATEGORY_EDIT
+
+            "subagent", "invoke_subagent", "spawn_agent" -> ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT
+            else -> ProtocolConstants.ACTIVITY_CATEGORY_TOOL
+        }
+    }
+
+    fun isStatusActive(status: String): Boolean =
+        when (status.trim().lowercase()) {
+            "running", "in_progress", "pending" -> true
+            else -> false
+        }
+
+    fun normalizeStatus(status: String): String =
+        when (val lower = status.trim().lowercase()) {
+            "", "running", "in_progress" -> "running"
+            "pending", "queued" -> "pending"
+            "done", "completed", "ok", "succeeded", "success" -> "done"
+            "failed", "error", "cancelled", "canceled", "aborted", "denied" -> "failed"
+            else -> lower
+        }
+
+    fun parseNonZeroEpochMillis(raw: String): Long? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || trimmed.startsWith(GO_ZERO_TIMESTAMP_PREFIX)) return null
+        return IsoTimeParser.parseEpochMillis(trimmed)
+    }
+
+    private fun normalizeToolBaseName(name: String): String {
+        val s = name.trim().lowercase()
+        val idx = s.lastIndexOfAny(charArrayOf(':', '/', '\\'))
+        return if (idx >= 0 && idx + 1 < s.length) s.substring(idx + 1) else s
+    }
+
+    private fun normalizeActivityKind(rawKind: String, category: String): String {
+        val k = rawKind.trim().lowercase()
+        if (k.isEmpty()) return category
+        if (k == "execute") return "command"
+        return k
+    }
+
+    private fun isGenericCommandTitle(title: String): Boolean =
+        normalizeToolBaseName(title) in setOf(
+            "", "bash", "shell", "sh", "zsh", "cmd", "pwsh", "powershell",
+            "command", "execute", "run_command", "terminal",
+        )
+
+    private fun isGenericEditTitle(title: String): Boolean =
+        normalizeToolBaseName(title) in setOf(
+            "", "edit", "edit_file", "write", "write_file",
+            "apply_patch", "patch", "file_edit", "file_change",
+        )
+
+    private fun extractCommandFromInput(input: JsonElement?): String {
+        val obj = input as? JsonObject ?: return ""
+        for (key in listOf("command", "cmd", "CommandLine", "command_line", "script")) {
+            val prim = obj[key] as? JsonPrimitive
+            if (prim != null && prim.isString) {
+                val clean = prim.contentOrNull?.trim().orEmpty()
+                if (clean.isNotEmpty()) return clean
+            }
+        }
+        val argv = obj["argv"] as? JsonArray
+        if (argv != null && argv.isNotEmpty()) {
+            val parts = argv.mapNotNull { elem ->
+                val prim = elem as? JsonPrimitive
+                if (prim != null && prim.isString) prim.contentOrNull?.trim()?.takeIf { it.isNotEmpty() } else null
+            }
+            if (parts.isNotEmpty()) return parts.joinToString(" ")
+        }
+        return ""
+    }
+
+    private fun extractSearchQuery(input: JsonElement?): String {
+        val obj = input as? JsonObject ?: return ""
+        for (key in listOf("query", "Query", "pattern", "regex", "search")) {
+            val prim = obj[key] as? JsonPrimitive
+            if (prim != null && prim.isString) {
+                val clean = prim.contentOrNull?.trim().orEmpty()
+                if (clean.isNotEmpty()) return clean
+            }
+        }
+        return ""
+    }
+
+    private fun formatInputPreview(input: JsonElement?, maxChars: Int): String {
+        if (input == null || input is JsonNull) return ""
+        if (input is JsonObject && input.isEmpty()) return ""
+        val formatted = runCatching {
+            PrettyActivityJson.encodeToString(JsonElement.serializer(), input)
+        }.getOrElse { input.toString() }.trim()
+        if (formatted.isEmpty() || formatted == "null" || formatted == "{}") return ""
+        return if (maxChars > 0 && formatted.length > maxChars) {
+            formatted.take(maxChars).trimEnd() + "…"
+        } else {
+            formatted
+        }
+    }
+
+    private fun buildToolCallTitle(
+        category: String,
+        name: String,
+        cmd: String,
+        rawInput: JsonElement?,
+        locs: List<FileLocation>,
+        paths: List<String>,
+    ): String {
+        val cleanName = name.trim()
+        when (category) {
+            ProtocolConstants.ACTIVITY_CATEGORY_COMMAND -> {
+                if (cmd.isNotEmpty()) return cleanSingleLine(cmd, DEFAULT_TITLE_MAX_CHARS)
+            }
+            ProtocolConstants.ACTIVITY_CATEGORY_EDIT -> {
+                if (paths.isNotEmpty() && isGenericEditTitle(cleanName)) {
+                    return formatFallbackFilesTitle(paths, cleanName)
+                }
+            }
+            else -> {
+                val q = extractSearchQuery(rawInput)
+                if (q.isNotEmpty() && cleanName.isNotEmpty()) {
+                    return cleanSingleLine("$cleanName · $q", DEFAULT_TITLE_MAX_CHARS)
+                }
+            }
+        }
+        if (cleanName.isNotEmpty()) return cleanSingleLine(cleanName, DEFAULT_TITLE_MAX_CHARS)
+        val firstLocPath = locs.firstOrNull()?.path?.trim().orEmpty()
+        if (firstLocPath.isNotEmpty()) return pathBaseClean(firstLocPath)
+        return category
+    }
+
+    private fun choosePreferredTitle(existing: ActivityItem, wlTitle: String): String {
+        if (wlTitle.isEmpty() || wlTitle == existing.id) return existing.title
+        return when (existing.category) {
+            ProtocolConstants.ACTIVITY_CATEGORY_COMMAND -> {
+                when {
+                    existing.command.isNotEmpty() -> cleanSingleLine(existing.command, DEFAULT_TITLE_MAX_CHARS)
+                    !isGenericCommandTitle(wlTitle) -> wlTitle
+                    else -> existing.title
+                }
+            }
+            ProtocolConstants.ACTIVITY_CATEGORY_EDIT -> {
+                if (!isGenericEditTitle(wlTitle)) wlTitle else existing.title
+            }
+            else -> {
+                if (wlTitle.equals(existing.name, ignoreCase = true)) existing.title else wlTitle
+            }
+        }
+    }
+
+    private fun formatFallbackFilesTitle(paths: List<String>, fallback: String): String {
+        if (paths.isEmpty()) return fallback
+        val bases = paths.mapNotNull { p -> pathBaseClean(p).takeIf { it.isNotEmpty() } }.take(3)
+        if (bases.isEmpty()) return fallback
+        return if (paths.size > bases.size) {
+            "${bases.joinToString(", ")} +${paths.size - bases.size}"
+        } else {
+            bases.joinToString(", ")
+        }
+    }
+
+    private fun pathBaseClean(rawPath: String): String {
+        val clean = rawPath.replace('\\', '/').trim().trimEnd('/')
+        if (clean.isEmpty()) return ""
+        return clean.substringAfterLast('/')
+    }
+
+    private fun normalizeActivityPathKey(rawPath: String): String {
+        val replaced = rawPath.replace('\\', '/').trim()
+        if (replaced.isEmpty()) return ""
+        val cleaned = cleanPosixPath(replaced)
+        if (cleaned == "." || cleaned == "/") return ""
+        return cleaned.removePrefix("./")
+    }
+
+    private fun cleanPosixPath(path: String): String {
+        val isAbsolute = path.startsWith("/")
+        val parts = ArrayDeque<String>()
+        for (segment in path.split('/')) {
+            when {
+                segment.isEmpty() || segment == "." -> Unit
+                segment == ".." -> {
+                    if (parts.isNotEmpty() && parts.last() != "..") {
+                        parts.removeLast()
+                    } else if (!isAbsolute) {
+                        parts.addLast("..")
+                    }
+                }
+                else -> parts.addLast(segment)
+            }
+        }
+        val joined = parts.joinToString("/")
+        return when {
+            isAbsolute && joined.isEmpty() -> "/"
+            isAbsolute -> "/$joined"
+            joined.isEmpty() -> "."
+            else -> joined
+        }
+    }
+
+    private fun mergeLocationsAndPaths(
+        locs: List<FileLocation>,
+        extraPaths: List<String>,
+    ): Pair<List<FileLocation>, List<String>> {
+        val outLocs = ArrayList<FileLocation>()
+        val outPaths = ArrayList<String>()
+        val seenLoc = HashSet<String>()
+        val seenPath = HashSet<String>()
+
+        for (loc in locs) {
+            val p = loc.path.trim()
+            if (p.isEmpty()) continue
+            val norm = normalizeActivityPathKey(p)
+            val locKey = "$norm:${loc.startLine}:${loc.endLine}"
+            if (seenLoc.add(locKey)) {
+                outLocs.add(FileLocation(path = p, startLine = loc.startLine, endLine = loc.endLine))
+            }
+            if (norm.isNotEmpty() && seenPath.add(norm)) {
+                outPaths.add(p)
+            }
+        }
+
+        for (rawP in extraPaths) {
+            val p = rawP.trim()
+            val norm = normalizeActivityPathKey(p)
+            if (norm.isEmpty() || !seenPath.add(norm)) continue
+            outPaths.add(p)
+        }
+
+        return outLocs to outPaths
+    }
+
+    private fun mergeActivityStatus(a: String, b: String): String {
+        val na = normalizeStatus(a)
+        val nb = normalizeStatus(b)
+        if (na == "failed" || nb == "failed") return "failed"
+        if (na == "done" || nb == "done") return "done"
+        if (na == "running" || nb == "running") return "running"
+        return nb.ifEmpty { na }
+    }
+
+    private fun mergeActivityItems(base: ActivityItem, incoming: ActivityItem): ActivityItem {
+        val (locs, paths) = mergeLocationsAndPaths(base.locations + incoming.locations, base.filePaths + incoming.filePaths)
+        val mergedStatus = mergeActivityStatus(base.status, incoming.status)
+        val startedAt = pickEarlierTimestamp(base.startedAt, incoming.startedAt)
+        val updatedAt = pickLaterTimestamp(base.updatedAt, incoming.updatedAt)
+        val computedDur = computeDurationMs(startedAt, updatedAt)
+        return base.copy(
+            turnId = base.turnId.ifEmpty { incoming.turnId },
+            seq = if (base.seq == 0L) incoming.seq else base.seq,
+            name = base.name.ifEmpty { incoming.name },
+            command = base.command.ifEmpty { incoming.command },
+            summary = base.summary.ifEmpty { incoming.summary },
+            inputText = base.inputText.ifEmpty { incoming.inputText },
+            output = incoming.output.ifEmpty { base.output },
+            title = if (incoming.title.isNotEmpty() && (base.title.isEmpty() || base.title == base.id)) {
+                incoming.title
+            } else {
+                base.title
+            },
+            locations = locs,
+            filePaths = paths,
+            additions = maxOf(base.additions, incoming.additions),
+            deletions = maxOf(base.deletions, incoming.deletions),
+            status = mergedStatus,
+            active = isStatusActive(mergedStatus),
+            startedAt = startedAt,
+            updatedAt = updatedAt,
+            durationMs = if (computedDur > 0L) computedDur else maxOf(base.durationMs, incoming.durationMs),
+        )
+    }
+
+    private fun computeDurationMs(startedAt: String, updatedAt: String): Long {
+        val start = parseNonZeroEpochMillis(startedAt) ?: return 0L
+        val end = parseNonZeroEpochMillis(updatedAt) ?: return 0L
+        return if (end > start) end - start else 0L
+    }
+
+    private fun pickEarlierTimestamp(a: String, b: String): String {
+        val ma = parseNonZeroEpochMillis(a)
+        val mb = parseNonZeroEpochMillis(b)
+        return when {
+            ma == null -> b
+            mb == null -> a
+            mb < ma -> b
+            else -> a
+        }
+    }
+
+    private fun pickLaterTimestamp(a: String, b: String): String {
+        val ma = parseNonZeroEpochMillis(a)
+        val mb = parseNonZeroEpochMillis(b)
+        return when {
+            ma == null -> b
+            mb == null -> a
+            mb > ma -> b
+            else -> a
+        }
+    }
+
+    private fun cleanSingleLine(raw: String, maxChars: Int): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        val sb = StringBuilder(trimmed.length)
+        var inSpace = false
+        for (ch in trimmed) {
+            if (ch == '\r' || ch == '\n' || ch == '\t' || ch == ' ') {
+                if (!inSpace) {
+                    sb.append(' ')
+                    inSpace = true
+                }
+            } else {
+                inSpace = false
+                sb.append(ch)
+            }
+        }
+        val out = sb.toString().trim()
+        return if (maxChars > 0 && out.length > maxChars) {
+            out.take(maxChars - 1).trimEnd() + "…"
+        } else {
+            out
+        }
+    }
+}
+
+internal fun summarizeActivityFallback(
+    toolCalls: List<ToolCallState>,
+    workLog: List<WorkLogPayload>,
+): ActivitySummary = ActivitySummaryFallback.summarize(toolCalls, workLog)
+
+internal fun classifyActivityCategory(kind: String, name: String): String =
+    ActivitySummaryFallback.classifyCategory(kind, name)
+
+internal fun isActivityStatusActive(status: String): Boolean =
+    ActivitySummaryFallback.isStatusActive(status)
+
+internal fun normalizeActivityStatus(status: String): String =
+    ActivitySummaryFallback.normalizeStatus(status)

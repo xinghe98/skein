@@ -804,8 +804,8 @@ func TestFoldedToolsSubagentChipsAndTurnMinimapRail(t *testing.T) {
 	if tt.HasText("ripgrep_search") {
 		t.Fatal("completed tool call 'ripgrep_search' must be collapsed by default")
 	}
-	if !tt.HasText("3 tool calls") {
-		t.Fatalf("expected collapsed summary pill reporting 3 tool calls; texts=%v", tt.Texts())
+	if !tt.HasText("Used 1 tool and edited 1 file") {
+		t.Fatalf("expected collapsed summary bar reporting Orca activity summary; texts=%v", tt.Texts())
 	}
 
 	// 2. Lowercase 'zt' must NOT expand tools (kept free for Vim vim_style scroll-to-top).
@@ -825,7 +825,7 @@ func TestFoldedToolsSubagentChipsAndTurnMinimapRail(t *testing.T) {
 	}
 
 	// Also verify clicking the collapsed summary row expands it (S5: no (+N -M) duplication).
-	if err := tt.Click("Edited diff.go · 3 tool calls"); err != nil {
+	if err := tt.Click("Used 1 tool and edited 1 file"); err != nil {
 		t.Fatalf("click collapsed worklog summary row: %v", err)
 	}
 	if !tt.HasText("ripgrep_search") {

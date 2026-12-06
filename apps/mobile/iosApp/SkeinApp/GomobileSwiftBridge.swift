@@ -217,7 +217,7 @@ extension SkeinSnapshotListenerAdapter: MobileSnapshotListenerProtocol {}
 extension SkeinPTYListenerAdapter: MobilePTYListenerProtocol {}
 #endif
 
-// MARK: - GomobileSwiftBridge (94/94 Bridge Methods + 6/6 Callback Interfaces)
+// MARK: - GomobileSwiftBridge (95/95 Bridge Methods + 6/6 Callback Interfaces)
 
 /// Native Swift bridge binding `pkg/mobile` (`SkeinCore.xcframework` / `Mobile`) to KMP's
 /// `IosNativeBridgeDelegate` JSON RPC dispatch surface.
@@ -232,7 +232,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
         "TokenListener"
     ]
 
-    /// Complete registry of all 94 Go `*Bridge` methods from `protocol/mobile_contract_gen.json`.
+    /// Complete registry of all 95 Go `*Bridge` methods from `protocol/mobile_contract_gen.json`.
     public static let supportedBridgeMethods: Set<String> = [
         "AddLocalOrSSHHostJSON",
         "AllApprovalsJSON",
@@ -303,6 +303,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
         "RevertHunk",
         "RevokePairedClient",
         "SchemaVersion",
+        "SessionActivitySummaryJSON",
         "SetLocale",
         "SetPTYListener",
         "SetPeerPolicyJSON",
@@ -863,6 +864,9 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
 
             case "SchemaVersion":
                 return encodeResult(bridge.schemaVersion())
+
+            case "SessionActivitySummaryJSON":
+                return encodeResult(try bridge.sessionActivitySummaryJSON(stringArg(args, 0)))
 
             case "SetLocale":
                 bridge.setLocale(stringArg(args, 0))

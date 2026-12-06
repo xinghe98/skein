@@ -4,6 +4,7 @@ import io.github.xinghe98.skein.IosLiveActivityDriver
 import io.github.xinghe98.skein.IosNativeBridgeDelegate
 import io.github.xinghe98.skein.IosNativeEventSink
 import io.github.xinghe98.skein.platform.PureBase64
+import io.github.xinghe98.skein.protocol.ActivitySummary
 import io.github.xinghe98.skein.protocol.ApprovalRequest
 import io.github.xinghe98.skein.protocol.AttentionBucketsDto
 import io.github.xinghe98.skein.protocol.BranchRef
@@ -355,6 +356,14 @@ class IosBridgeClient(
                 val digest = ProtocolJson.decodeFromString<SessionDigest>(raw)
                 _state.update { cur -> cur.copy(digests = cur.digests + (sessionId to digest)) }
                 digest
+            }
+        }
+
+    override suspend fun sessionActivitySummary(sessionId: String): Result<ActivitySummary> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = invokeString("SessionActivitySummaryJSON", arg(sessionId))
+                ProtocolJson.decodeFromString<ActivitySummary>(raw)
             }
         }
 

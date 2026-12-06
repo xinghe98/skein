@@ -21,7 +21,8 @@
       "apps/desktop/locales/zh-CN.json",
       "pkg/mobile/bridge.go",
       "pkg/mobile/pty.go",
-      "internal/client/presenter.go"
+      "internal/client/presenter.go",
+      "internal/client/activity_summary.go"
     ],
     "generator": "cmd/skein-gen",
     "generated_artifacts": [
@@ -109,22 +110,27 @@
     },
     {
       "id": "thread_timeline_peer_and_subagents",
-      "summary": "Multi-turn interleaved timeline, per-turn harness badge, synthetic placeholder, subagent pinning, Peer overlap/messages, memories, handoff",
+      "summary": "Multi-turn interleaved timeline, per-turn harness badge, Orca-style aggregated activity summary with 250ms dwell and expandable details, synthetic placeholder, subagent pinning, Peer overlap/messages, memories, handoff",
       "shared_go": [
         "internal/client/presenter.go",
+        "internal/client/activity_summary.go",
         "internal/client/pool.go",
         "pkg/mobile/bridge.go"
       ],
       "desktop": [
         "apps/desktop/internal/gui/timeline.go",
+        "apps/desktop/internal/gui/timeline_activity.go",
         "apps/desktop/internal/gui/timeline_thinking.go",
         "apps/desktop/internal/gui/timeline_diff_summary.go",
         "apps/desktop/internal/gui/overlays.go"
       ],
       "mobile": [
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/protocol/ActivitySummaryFallback.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/ActivitySummaryCard.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/ThreadTimelineScreen.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/PeerCard.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SessionModals.kt",
+        "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/ActivitySummaryTest.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/ThreadWorkspaceParityTest.kt"
       ]
     },

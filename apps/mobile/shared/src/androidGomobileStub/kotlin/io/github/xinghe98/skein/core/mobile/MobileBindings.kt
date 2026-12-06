@@ -1,6 +1,7 @@
 package io.github.xinghe98.skein.core.mobile
 
 import io.github.xinghe98.skein.bridge.LocalPresenterRules
+import io.github.xinghe98.skein.protocol.ActivitySummary
 import io.github.xinghe98.skein.protocol.PlanStep
 import io.github.xinghe98.skein.protocol.ProtocolJson
 import io.github.xinghe98.skein.protocol.StateSnapshot
@@ -1097,6 +1098,13 @@ class Bridge internal constructor(
                 },
             )
         }.toString()
+
+    @Throws(Exception::class)
+    fun sessionActivitySummaryJSON(sessionID: String): String {
+        val snap = ProtocolJson.decodeFromString<StateSnapshot>(snapshotJSON())
+        val summary = snap.timelines[sessionID.trim()]?.resolvedActivitySummary() ?: ActivitySummary()
+        return ProtocolJson.encodeToString(summary)
+    }
 
     @Throws(Exception::class)
     fun allApprovalsJSON(): String = "[]"

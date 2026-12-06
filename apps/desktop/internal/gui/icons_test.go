@@ -15,6 +15,7 @@ func TestLucideIconsParseAndCoverDictionary(t *testing.T) {
 		"settings", "monitor-smartphone", "folder-git-2", "git-fork", "git-branch",
 		"shield-check", "pencil-line", "shield-off", "list-checks", "refresh-cw",
 		"star", "star-filled", "square", "arrow-up",
+		"wrench", "terminal", "file-pen",
 	}
 	if len(iconFiles) != len(want) {
 		t.Fatalf("icon table has %d entries, want %d", len(iconFiles), len(want))

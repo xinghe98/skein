@@ -7367,3 +7367,197 @@ func ActionDescPeerJumpToThread() string { return In(i18n.Locale()).ActionDescPe
 func (msgs Messages) ActionDescPeerJumpToThread() string {
 	return Catalog.Format(msgs.locale, "actionDescPeerJumpToThread", nil)
 }
+
+// TimelineActivityRanCommands says "{count, plural, one {Ran # command} other {Ran # commands}}"
+// in the language the app shows.
+func TimelineActivityRanCommands(count int) string {
+	return In(i18n.Locale()).TimelineActivityRanCommands(count)
+}
+
+// TimelineActivityRanCommands says "{count, plural, one {Ran # command} other {Ran # commands}}"
+// in the language of msgs.
+func (msgs Messages) TimelineActivityRanCommands(count int) string {
+	return Catalog.Format(msgs.locale, "timelineActivityRanCommands", map[string]any{"count": count})
+}
+
+// TimelineActivityUsedTools says "{count, plural, one {Used # tool} other {Used # tools}}"
+// in the language the app shows.
+func TimelineActivityUsedTools(count int) string {
+	return In(i18n.Locale()).TimelineActivityUsedTools(count)
+}
+
+// TimelineActivityUsedTools says "{count, plural, one {Used # tool} other {Used # tools}}"
+// in the language of msgs.
+func (msgs Messages) TimelineActivityUsedTools(count int) string {
+	return Catalog.Format(msgs.locale, "timelineActivityUsedTools", map[string]any{"count": count})
+}
+
+// TimelineActivityEditedFiles says "{count, plural, one {Edited # file} other {Edited # files}}"
+// in the language the app shows.
+func TimelineActivityEditedFiles(count int) string {
+	return In(i18n.Locale()).TimelineActivityEditedFiles(count)
+}
+
+// TimelineActivityEditedFiles says "{count, plural, one {Edited # file} other {Edited # files}}"
+// in the language of msgs.
+func (msgs Messages) TimelineActivityEditedFiles(count int) string {
+	return Catalog.Format(msgs.locale, "timelineActivityEditedFiles", map[string]any{"count": count})
+}
+
+// TimelineActivitySummaryCmdTool says "{cmdCount, plural, one {Ran # command} other {Ran # commands}} and {toolCount, plural, one {used # tool} other {used …"
+// in the language the app shows.
+func TimelineActivitySummaryCmdTool(cmdCount int, toolCount int) string {
+	return In(i18n.Locale()).TimelineActivitySummaryCmdTool(cmdCount, toolCount)
+}
+
+// TimelineActivitySummaryCmdTool says "{cmdCount, plural, one {Ran # command} other {Ran # commands}} and {toolCount, plural, one {used # tool} other {used …"
+// in the language of msgs.
+func (msgs Messages) TimelineActivitySummaryCmdTool(cmdCount int, toolCount int) string {
+	return Catalog.Format(msgs.locale, "timelineActivitySummaryCmdTool", map[string]any{"cmdCount": cmdCount, "toolCount": toolCount})
+}
+
+// TimelineActivitySummaryCmdEdit says "{cmdCount, plural, one {Ran # command} other {Ran # commands}} and {fileCount, plural, one {edited # file} other {edi…"
+// in the language the app shows.
+func TimelineActivitySummaryCmdEdit(cmdCount int, fileCount int) string {
+	return In(i18n.Locale()).TimelineActivitySummaryCmdEdit(cmdCount, fileCount)
+}
+
+// TimelineActivitySummaryCmdEdit says "{cmdCount, plural, one {Ran # command} other {Ran # commands}} and {fileCount, plural, one {edited # file} other {edi…"
+// in the language of msgs.
+func (msgs Messages) TimelineActivitySummaryCmdEdit(cmdCount int, fileCount int) string {
+	return Catalog.Format(msgs.locale, "timelineActivitySummaryCmdEdit", map[string]any{"cmdCount": cmdCount, "fileCount": fileCount})
+}
+
+// TimelineActivitySummaryToolEdit says "{toolCount, plural, one {Used # tool} other {Used # tools}} and {fileCount, plural, one {edited # file} other {edited…"
+// in the language the app shows.
+func TimelineActivitySummaryToolEdit(toolCount int, fileCount int) string {
+	return In(i18n.Locale()).TimelineActivitySummaryToolEdit(toolCount, fileCount)
+}
+
+// TimelineActivitySummaryToolEdit says "{toolCount, plural, one {Used # tool} other {Used # tools}} and {fileCount, plural, one {edited # file} other {edited…"
+// in the language of msgs.
+func (msgs Messages) TimelineActivitySummaryToolEdit(toolCount int, fileCount int) string {
+	return Catalog.Format(msgs.locale, "timelineActivitySummaryToolEdit", map[string]any{"toolCount": toolCount, "fileCount": fileCount})
+}
+
+// TimelineActivitySummaryAll says "{cmdCount, plural, one {Ran # command} other {Ran # commands}}, {toolCount, plural, one {used # tool} other {used # t…"
+// in the language the app shows.
+func TimelineActivitySummaryAll(cmdCount int, toolCount int, fileCount int) string {
+	return In(i18n.Locale()).TimelineActivitySummaryAll(cmdCount, toolCount, fileCount)
+}
+
+// TimelineActivitySummaryAll says "{cmdCount, plural, one {Ran # command} other {Ran # commands}}, {toolCount, plural, one {used # tool} other {used # t…"
+// in the language of msgs.
+func (msgs Messages) TimelineActivitySummaryAll(cmdCount int, toolCount int, fileCount int) string {
+	return Catalog.Format(msgs.locale, "timelineActivitySummaryAll", map[string]any{"cmdCount": cmdCount, "toolCount": toolCount, "fileCount": fileCount})
+}
+
+// TimelineActivityRunningStatus says "Running"
+// in the language the app shows.
+func TimelineActivityRunningStatus() string { return In(i18n.Locale()).TimelineActivityRunningStatus() }
+
+// TimelineActivityRunningStatus says "Running"
+// in the language of msgs.
+func (msgs Messages) TimelineActivityRunningStatus() string {
+	return Catalog.Format(msgs.locale, "timelineActivityRunningStatus", nil)
+}
+
+// TimelineActivityActiveBadge says "{count} running"
+// in the language the app shows.
+func TimelineActivityActiveBadge(count int) string {
+	return In(i18n.Locale()).TimelineActivityActiveBadge(count)
+}
+
+// TimelineActivityActiveBadge says "{count} running"
+// in the language of msgs.
+func (msgs Messages) TimelineActivityActiveBadge(count int) string {
+	return Catalog.Format(msgs.locale, "timelineActivityActiveBadge", map[string]any{"count": count})
+}
+
+// TimelineActivityFailedBadge says "{count} failed"
+// in the language the app shows.
+func TimelineActivityFailedBadge(count int) string {
+	return In(i18n.Locale()).TimelineActivityFailedBadge(count)
+}
+
+// TimelineActivityFailedBadge says "{count} failed"
+// in the language of msgs.
+func (msgs Messages) TimelineActivityFailedBadge(count int) string {
+	return Catalog.Format(msgs.locale, "timelineActivityFailedBadge", map[string]any{"count": count})
+}
+
+// TimelineActivityExpandLabel says "Expand activity details: {summary}"
+// in the language the app shows.
+func TimelineActivityExpandLabel(summary string) string {
+	return In(i18n.Locale()).TimelineActivityExpandLabel(summary)
+}
+
+// TimelineActivityExpandLabel says "Expand activity details: {summary}"
+// in the language of msgs.
+func (msgs Messages) TimelineActivityExpandLabel(summary string) string {
+	return Catalog.Format(msgs.locale, "timelineActivityExpandLabel", map[string]any{"summary": summary})
+}
+
+// TimelineActivityCollapseLabel says "Collapse activity details: {summary}"
+// in the language the app shows.
+func TimelineActivityCollapseLabel(summary string) string {
+	return In(i18n.Locale()).TimelineActivityCollapseLabel(summary)
+}
+
+// TimelineActivityCollapseLabel says "Collapse activity details: {summary}"
+// in the language of msgs.
+func (msgs Messages) TimelineActivityCollapseLabel(summary string) string {
+	return Catalog.Format(msgs.locale, "timelineActivityCollapseLabel", map[string]any{"summary": summary})
+}
+
+// TimelineActivityDetailCommand says "Command"
+// in the language the app shows.
+func TimelineActivityDetailCommand() string { return In(i18n.Locale()).TimelineActivityDetailCommand() }
+
+// TimelineActivityDetailCommand says "Command"
+// in the language of msgs.
+func (msgs Messages) TimelineActivityDetailCommand() string {
+	return Catalog.Format(msgs.locale, "timelineActivityDetailCommand", nil)
+}
+
+// TimelineActivityDetailInput says "Input"
+// in the language the app shows.
+func TimelineActivityDetailInput() string { return In(i18n.Locale()).TimelineActivityDetailInput() }
+
+// TimelineActivityDetailInput says "Input"
+// in the language of msgs.
+func (msgs Messages) TimelineActivityDetailInput() string {
+	return Catalog.Format(msgs.locale, "timelineActivityDetailInput", nil)
+}
+
+// TimelineActivityDetailFiles says "Files"
+// in the language the app shows.
+func TimelineActivityDetailFiles() string { return In(i18n.Locale()).TimelineActivityDetailFiles() }
+
+// TimelineActivityDetailFiles says "Files"
+// in the language of msgs.
+func (msgs Messages) TimelineActivityDetailFiles() string {
+	return Catalog.Format(msgs.locale, "timelineActivityDetailFiles", nil)
+}
+
+// TimelineActivityDetailOutput says "Output"
+// in the language the app shows.
+func TimelineActivityDetailOutput() string { return In(i18n.Locale()).TimelineActivityDetailOutput() }
+
+// TimelineActivityDetailOutput says "Output"
+// in the language of msgs.
+func (msgs Messages) TimelineActivityDetailOutput() string {
+	return Catalog.Format(msgs.locale, "timelineActivityDetailOutput", nil)
+}
+
+// TimelineActivityOutputTruncated says "(truncated, showing first {chars} chars)"
+// in the language the app shows.
+func TimelineActivityOutputTruncated(chars int) string {
+	return In(i18n.Locale()).TimelineActivityOutputTruncated(chars)
+}
+
+// TimelineActivityOutputTruncated says "(truncated, showing first {chars} chars)"
+// in the language of msgs.
+func (msgs Messages) TimelineActivityOutputTruncated(chars int) string {
+	return Catalog.Format(msgs.locale, "timelineActivityOutputTruncated", map[string]any{"chars": chars})
+}

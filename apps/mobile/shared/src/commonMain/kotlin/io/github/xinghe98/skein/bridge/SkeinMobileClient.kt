@@ -1,5 +1,7 @@
 package io.github.xinghe98.skein.bridge
 
+import io.github.xinghe98.skein.protocol.ActivitySummary
+import io.github.xinghe98.skein.protocol.ActivitySummaryFallback
 import io.github.xinghe98.skein.protocol.ApprovalRequest
 import io.github.xinghe98.skein.protocol.AttentionBucketsDto
 import io.github.xinghe98.skein.protocol.BranchRef
@@ -81,6 +83,11 @@ interface SkeinMobileClient {
     suspend fun removeHost(hostId: String): Result<Unit>
     suspend fun refreshSnapshot(): Result<Unit>
     suspend fun fetchSessionDigest(hostId: String, sessionId: String): Result<SessionDigest>
+    suspend fun sessionActivitySummary(sessionId: String): Result<ActivitySummary> =
+        Result.success(
+            state.value.snapshot.timelines[sessionId.trim()]?.let(ActivitySummaryFallback::resolve)
+                ?: ActivitySummary(),
+        )
     suspend fun startTurn(hostId: String, sessionId: String, prompt: String, clientMsgId: String = ""): Result<String>
     suspend fun steerTurn(
         hostId: String,

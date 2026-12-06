@@ -8,6 +8,7 @@ import io.github.xinghe98.skein.core.mobile.PhaseEventListener
 import io.github.xinghe98.skein.core.mobile.SnapshotListener
 import io.github.xinghe98.skein.core.mobile.SyncProgressListener
 import io.github.xinghe98.skein.core.mobile.TokenListener
+import io.github.xinghe98.skein.protocol.ActivitySummary
 import io.github.xinghe98.skein.protocol.ApprovalRequest
 import io.github.xinghe98.skein.protocol.AttentionBucketsDto
 import io.github.xinghe98.skein.protocol.BranchRef
@@ -377,6 +378,14 @@ class GomobileBridgeClient(
                     cur.copy(digests = cur.digests + (sessionId to digest))
                 }
                 digest
+            }
+        }
+
+    override suspend fun sessionActivitySummary(sessionId: String): Result<ActivitySummary> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = bridge.sessionActivitySummaryJSON(sessionId)
+                ProtocolJson.decodeFromString<ActivitySummary>(raw)
             }
         }
 

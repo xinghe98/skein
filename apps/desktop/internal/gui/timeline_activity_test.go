@@ -1,0 +1,466 @@
+package gui
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/xinghe98/skein/apps/desktop/locales"
+	"github.com/xinghe98/skein/internal/client"
+	"github.com/xinghe98/skein/pkg/protocol"
+)
+
+func TestFormatActivitySummaryTextAllCombinationsBilingual(t *testing.T) {
+	en := locales.In("en-US")
+	zh := locales.In("zh-CN")
+
+	cases := []struct {
+		name     string
+		sum      client.ActivitySummary
+		fallback string
+		wantEn   string
+		wantZh   string
+	}{
+		{
+			name:   "cmd-only-singular",
+			sum:    client.ActivitySummary{CommandCount: 1, TotalCount: 1},
+			wantEn: "Ran 1 command",
+			wantZh: "已运行 1 条命令",
+		},
+		{
+			name:   "cmd-only-plural",
+			sum:    client.ActivitySummary{CommandCount: 3, TotalCount: 3},
+			wantEn: "Ran 3 commands",
+			wantZh: "已运行 3 条命令",
+		},
+		{
+			name:   "tool-only-singular",
+			sum:    client.ActivitySummary{ToolCount: 1, TotalCount: 1},
+			wantEn: "Used 1 tool",
+			wantZh: "已使用 1 个工具",
+		},
+		{
+			name:   "tool-only-plural",
+			sum:    client.ActivitySummary{ToolCount: 4, TotalCount: 4},
+			wantEn: "Used 4 tools",
+			wantZh: "已使用 4 个工具",
+		},
+		{
+			name:   "edit-only-singular",
+			sum:    client.ActivitySummary{EditedFileCount: 1, TotalCount: 1},
+			wantEn: "Edited 1 file",
+			wantZh: "已编辑 1 个文件",
+		},
+		{
+			name:   "edit-only-plural",
+			sum:    client.ActivitySummary{EditedFileCount: 2, TotalCount: 2},
+			wantEn: "Edited 2 files",
+			wantZh: "已编辑 2 个文件",
+		},
+		{
+			name:   "cmd-and-tool",
+			sum:    client.ActivitySummary{CommandCount: 2, ToolCount: 1, TotalCount: 3},
+			wantEn: "Ran 2 commands and used 1 tool",
+			wantZh: "已运行 2 条命令并已使用 1 个工具",
+		},
+		{
+			name:   "cmd-and-edit",
+			sum:    client.ActivitySummary{CommandCount: 1, EditedFileCount: 3, TotalCount: 4},
+			wantEn: "Ran 1 command and edited 3 files",
+			wantZh: "已运行 1 条命令并已编辑 3 个文件",
+		},
+		{
+			name:   "tool-and-edit",
+			sum:    client.ActivitySummary{ToolCount: 2, EditedFileCount: 1, TotalCount: 3},
+			wantEn: "Used 2 tools and edited 1 file",
+			wantZh: "已使用 2 个工具并已编辑 1 个文件",
+		},
+		{
+			name:   "all-three",
+			sum:    client.ActivitySummary{CommandCount: 2, ToolCount: 5, EditedFileCount: 3, TotalCount: 10},
+			wantEn: "Ran 2 commands, used 5 tools, and edited 3 files",
+			wantZh: "已运行 2 条命令、已使用 5 个工具并已编辑 3 个文件",
+		},
+		{
+			name:   "subagent-only-fallback",
+			sum:    client.ActivitySummary{SubagentCount: 2, TotalCount: 2},
+			wantEn: "2 tool calls",
+			wantZh: "已执行 2 次工具调用",
+		},
+		{
+			name:     "legacy-worklog-files-fallback",
+			sum:      client.ActivitySummary{},
+			fallback: "ssh.go & tls.go",
+			wantEn:   "Edited ssh.go & tls.go",
+			wantZh:   "已编辑 ssh.go & tls.go",
+		},
+		{
+			name:   "empty",
+			sum:    client.ActivitySummary{},
+			wantEn: "",
+			wantZh: "",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := formatActivitySummaryText(en, tc.sum, tc.fallback); got != tc.wantEn {
+				t.Errorf("en-US = %q, want %q", got, tc.wantEn)
+			}
+			if got := formatActivitySummaryText(zh, tc.sum, tc.fallback); got != tc.wantZh {
+				t.Errorf("zh-CN = %q, want %q", got, tc.wantZh)
+			}
+		})
+	}
+}
+
+func TestVisibleLiveActivityItemsAntiFlickerDwell(t *testing.T) {
+	now := time.Date(2026, 4, 1, 12, 0, 1, 0, time.UTC)
+
+	fast := client.ActivityItem{
+		ID:        "tc-fast",
+		Category:  client.ActivityCategoryCommand,
+		Title:     "echo hi",
+		Active:    true,
+		StartedAt: now.Add(-100 * time.Millisecond), // 100ms < 250ms dwell
+	}
+	veryFast := client.ActivityItem{
+		ID:        "tc-very-fast",
+		Category:  client.ActivityCategoryTool,
+		Title:     "read_file",
+		Active:    true,
+		StartedAt: now.Add(-200 * time.Millisecond), // 50ms remaining
+	}
+	slow := client.ActivityItem{
+		ID:        "tc-slow",
+		Category:  client.ActivityCategoryCommand,
+		Title:     "go test ./...",
+		Active:    true,
+		StartedAt: now.Add(-400 * time.Millisecond), // >= 250ms dwell
+	}
+	done := client.ActivityItem{
+		ID:        "tc-done",
+		Category:  client.ActivityCategoryCommand,
+		Title:     "ls",
+		Active:    false,
+		StartedAt: now.Add(-2 * time.Second),
+	}
+	noTS := client.ActivityItem{
+		ID:       "tc-no-ts",
+		Category: client.ActivityCategoryCommand,
+		Title:    "git status",
+		Active:   true,
+	}
+
+	// 1. Sub-250ms fast call is suppressed with accurate wakeup remaining.
+	vis, wake := visibleLiveActivityItems([]client.ActivityItem{fast, done}, now, false)
+	if len(vis) != 0 {
+		t.Fatalf("expected fast <250ms call suppressed, got %+v", vis)
+	}
+	if wake != 150*time.Millisecond {
+		t.Fatalf("expected nextWakeup=150ms, got %v", wake)
+	}
+
+	// 2. Mixed calls: >=250ms reveals immediately, smallest remaining dwell is returned for fast calls.
+	vis, wake = visibleLiveActivityItems([]client.ActivityItem{fast, veryFast, slow, done}, now, false)
+	if len(vis) != 1 || vis[0].ID != "tc-slow" {
+		t.Fatalf("expected only tc-slow visible, got %+v", vis)
+	}
+	if wake != 50*time.Millisecond {
+		t.Fatalf("expected smallest remaining dwell 50ms, got %v", wake)
+	}
+
+	// 3. Advancing past dwell reveals all active items with zero wakeup.
+	later := now.Add(200 * time.Millisecond)
+	vis, wake = visibleLiveActivityItems([]client.ActivityItem{fast, veryFast, slow, done}, later, false)
+	if len(vis) != 3 || wake != 0 {
+		t.Fatalf("expected all 3 active items visible with wakeup=0 after dwell, got len=%d wake=%v", len(vis), wake)
+	}
+
+	// 4. Instant/headless mode reveals active calls immediately without waiting for dwell.
+	vis, wake = visibleLiveActivityItems([]client.ActivityItem{fast, done}, now, true)
+	if len(vis) != 1 || vis[0].ID != "tc-fast" || wake != 0 {
+		t.Fatalf("expected instant mode to reveal tc-fast immediately, got vis=%+v wake=%v", vis, wake)
+	}
+
+	// 5. Missing StartedAt reveals immediately so legacy events without timestamps aren't stuck hidden.
+	vis, wake = visibleLiveActivityItems([]client.ActivityItem{noTS}, now, false)
+	if len(vis) != 1 || vis[0].ID != "tc-no-ts" || wake != 0 {
+		t.Fatalf("expected zero-timestamp active item visible immediately, got vis=%+v wake=%v", vis, wake)
+	}
+}
+
+func TestBuildTimelinePerTurnWorkLogScopingAndDeduplication(t *testing.T) {
+	app := New(Options{Headless: true, InitialLocale: "en-US"})
+	defer app.Close()
+
+	t0 := time.Date(2026, 4, 1, 9, 0, 0, 0, time.UTC)
+	sess := protocol.Session{
+		ID:      "sess-scope",
+		Harness: protocol.HarnessCodex,
+		Status:  protocol.SessionIdle,
+	}
+	tl := &client.SessionTimeline{
+		SessionID: sess.ID,
+		Messages: []client.TimelineMessage{
+			{ID: "u1", Seq: 1, TurnID: "t1", Role: protocol.RoleUser, Content: "Turn 1 prompt", Timestamp: t0},
+			{ID: "a1", Seq: 4, TurnID: "t1", Role: protocol.RoleAssistant, Content: "Turn 1 reply", Timestamp: t0.Add(2 * time.Second)},
+			{ID: "u2", Seq: 5, TurnID: "t2", Role: protocol.RoleUser, Content: "Turn 2 prompt", Timestamp: t0.Add(3 * time.Second)},
+			{ID: "a2", Seq: 8, TurnID: "t2", Role: protocol.RoleAssistant, Content: "Turn 2 reply", Timestamp: t0.Add(5 * time.Second)},
+		},
+		ToolCalls: []client.ToolCallState{
+			// Turn 1: tc-shared matches wl-shared (same ID) -> must deduplicate to 1 edit!
+			{
+				ToolCallID: "tc-shared",
+				Seq:        2,
+				TurnID:     "t1",
+				Name:       "edit_file",
+				Kind:       "edit",
+				Locations:  []protocol.FileLocation{{Path: "pkg/a.go", StartLine: 10}},
+				Status:     "done",
+				Timestamp:  t0.Add(500 * time.Millisecond),
+				UpdatedAt:  t0.Add(800 * time.Millisecond),
+			},
+			// Turn 2: bash command
+			{
+				ToolCallID: "tc-cmd-2",
+				Seq:        6,
+				TurnID:     "t2",
+				Name:       "bash",
+				Kind:       "execute",
+				Input:      json.RawMessage(`{"command":"go test ./pkg/..."}`),
+				Status:     "done",
+				Timestamp:  t0.Add(4 * time.Second),
+				UpdatedAt:  t0.Add(4500 * time.Millisecond),
+			},
+		},
+		WorkLog: []protocol.WorkLogPayload{
+			// Empty TurnID, matched via EntryID == ToolCallID ("tc-shared") -> scopes to Turn 1 & merges!
+			{
+				EntryID:   "tc-shared",
+				Kind:      "edit",
+				Title:     "Updated pkg/a.go",
+				FilePaths: []string{"pkg/a.go"},
+				Additions: 15,
+				Deletions: 2,
+				Status:    "done",
+			},
+			// Explicit TurnID t1 edit touching pkg/a.go again -> EditedFileCount stays 1 (deduplicated file)!
+			{
+				EntryID:   "wl-t1-second-edit",
+				TurnID:    "t1",
+				Kind:      "edit",
+				Title:     "Cleaned imports in pkg/a.go",
+				FilePaths: []string{"pkg/a.go"},
+				Additions: 1,
+				Deletions: 1,
+				Status:    "done",
+			},
+			// Explicit TurnID t2 worklog
+			{
+				EntryID: "wl-t2-search",
+				TurnID:  "t2",
+				Kind:    "search",
+				Title:   "Searched symbols",
+				Status:  "done",
+			},
+		},
+	}
+
+	msgs := app.buildTimelineFromSnapshot(sess, tl, protocol.DiffUpdatedPayload{})
+	if len(msgs) != 4 {
+		t.Fatalf("expected 4 projected messages, got %d", len(msgs))
+	}
+
+	a1 := msgs[1]
+	a2 := msgs[3]
+	if a1.MsgKey != "a1" || a2.MsgKey != "a2" {
+		t.Fatalf("unexpected assistant ordering: %q, %q", a1.MsgKey, a2.MsgKey)
+	}
+	// Turn 1: 2 deduplicated items (tc-shared merged + wl-t1-second-edit), 1 unique edited file ("pkg/a.go")
+	if a1.Activity.TotalCount != 2 || a1.Activity.EditedFileCount != 1 || a1.Activity.CommandCount != 0 || a1.Activity.ToolCount != 0 {
+		t.Fatalf("Turn 1 activity unexpected: %+v", a1.Activity)
+	}
+	if a1.WorkLogFiles != "a.go" {
+		t.Fatalf("Turn 1 deduplicated WorkLogFiles = %q, want %q", a1.WorkLogFiles, "a.go")
+	}
+	// Turn 2: 1 command + 1 tool, zero edits leaked from Turn 1!
+	if a2.Activity.TotalCount != 2 || a2.Activity.CommandCount != 1 || a2.Activity.ToolCount != 1 || a2.Activity.EditedFileCount != 0 {
+		t.Fatalf("Turn 2 activity unexpected (leaked worklogs?): %+v", a2.Activity)
+	}
+}
+
+func TestTimelineActivityHeadlessExpandDetailsAndLiveRunningRow(t *testing.T) {
+	app := New(Options{Headless: true, InitialLocale: "en-US"})
+	defer app.Close()
+
+	th := app.activeThread()
+	if th == nil {
+		t.Fatal("expected active smoke thread")
+	}
+
+	baseTS := time.Date(2026, 4, 1, 14, 0, 0, 0, time.UTC)
+	longOutput := strings.Repeat("PASS line output\n", 220) // > 2400 runes -> triggers truncation notice
+
+	// Build a realistic message with:
+	// - one ToolCall + matching WorkLog entry sharing ID "tc-dup-cmd" (must deduplicate to 1 command!)
+	// - one read_file tool call with JSON input & output
+	// - one edit worklog touching 2 files
+	// - one actively running command so the live Orca running row renders!
+	tcs := []client.ToolCallState{
+		{
+			ToolCallID: "tc-dup-cmd",
+			Seq:        1,
+			TurnID:     "t-act",
+			Name:       "bash",
+			Kind:       "execute",
+			Input:      json.RawMessage(`{"command":"go test -v ./apps/desktop/..."}`),
+			Output:     longOutput,
+			Status:     "done",
+			Timestamp:  baseTS,
+			UpdatedAt:  baseTS.Add(1500 * time.Millisecond),
+		},
+		{
+			ToolCallID: "tc-read-1",
+			Seq:        2,
+			TurnID:     "t-act",
+			Name:       "read_file",
+			Kind:       "read",
+			Input:      json.RawMessage(`{"path":"apps/desktop/internal/gui/timeline.go","start_line":1}`),
+			Output:     "package gui\n// timeline content",
+			Locations:  []protocol.FileLocation{{Path: "apps/desktop/internal/gui/timeline.go", StartLine: 1, EndLine: 25}},
+			Status:     "done",
+			Timestamp:  baseTS.Add(2 * time.Second),
+			UpdatedAt:  baseTS.Add(2120 * time.Millisecond),
+		},
+		{
+			ToolCallID: "tc-live-cmd",
+			Seq:        3,
+			TurnID:     "t-act",
+			Name:       "bash",
+			Kind:       "execute",
+			Input:      json.RawMessage(`{"command":"go vet ./apps/desktop/..."}`),
+			Output:     "analyzing packages...",
+			Locations:  []protocol.FileLocation{{Path: "apps/desktop/internal/gui/timeline_activity.go", StartLine: 12}},
+			Status:     "running",
+			Timestamp:  baseTS.Add(3 * time.Second),
+		},
+	}
+	wls := []protocol.WorkLogPayload{
+		// Same ID as tc-dup-cmd -> MUST merge, not double-count!
+		{
+			EntryID: "tc-dup-cmd",
+			TurnID:  "t-act",
+			Kind:    "command",
+			Title:   "go test -v ./apps/desktop/...",
+			Summary: "Desktop test suite completed",
+			Status:  "done",
+		},
+		{
+			EntryID:   "wl-edit-1",
+			TurnID:    "t-act",
+			Kind:      "edit",
+			Title:     "Refactored timeline activity bar",
+			FilePaths: []string{"apps/desktop/internal/gui/timeline.go", "apps/desktop/internal/gui/timeline_activity.go"},
+			Additions: 42,
+			Deletions: 9,
+			Status:    "done",
+		},
+	}
+
+	msg := &timelineMessage{
+		ID:             501,
+		MsgKey:         "msg-activity-e2e",
+		Role:           protocol.RoleAssistant,
+		Harness:        protocol.HarnessOMP,
+		ToolCalls:      tcs,
+		WorkLogEntries: wls,
+		Content:        "Upgraded timeline activity display.",
+		Done:           false,
+	}
+	populateMessageActivity(msg)
+
+	if msg.Activity.TotalCount != 4 || msg.Activity.CommandCount != 2 || msg.Activity.ToolCount != 1 || msg.Activity.EditedFileCount != 2 || msg.Activity.ActiveCount != 1 {
+		t.Fatalf("unexpected deduplicated ActivitySummary: %+v", msg.Activity)
+	}
+
+	th.PendingApproval = nil
+	th.Messages = []*timelineMessage{
+		{ID: 500, MsgKey: "u-act", Role: protocol.RoleUser, Content: "Upgrade timeline activity UI", Done: true},
+		msg,
+	}
+	app.focusedMsgIdx = 1
+
+	tt := ui.NewTester(app.View, 1380, 860)
+
+	// 1. Default collapsed horizontal summary bar + active badge + live running row!
+	wantSummary := "Ran 2 commands, used 1 tool, and edited 2 files"
+	if !tt.HasText(wantSummary) {
+		t.Fatalf("expected Orca summary bar %q; texts=%v", wantSummary, tt.Texts())
+	}
+	if !tt.HasText("1 running") {
+		t.Fatalf("expected active badge '1 running' on collapsed summary bar; texts=%v", tt.Texts())
+	}
+	if !tt.HasText("go vet ./apps/desktop/...") || !tt.HasText("Running") || !tt.HasText("timeline_activity.go:L12") {
+		t.Fatalf("expected steady live running row visible in headless mode; texts=%v", tt.Texts())
+	}
+	// Historical items stay collapsed until expanded.
+	if tt.HasText("Refactored timeline activity bar") || tt.HasText("read_file") {
+		t.Fatalf("expected completed activity items folded by default; texts=%v", tt.Texts())
+	}
+
+	// 2. Clicking the live running row expands the activity block AND opens that item's detail drawer!
+	if err := tt.Click("go vet ./apps/desktop/..."); err != nil {
+		t.Fatalf("click live running row: %v", err)
+	}
+	if !tt.HasText("Refactored timeline activity bar") || !tt.HasText("read_file") {
+		t.Fatalf("expected clicking live running row to expand activity panel; texts=%v", tt.Texts())
+	}
+	if !tt.HasText("Command") || !tt.HasText("analyzing packages...") {
+		t.Fatalf("expected clicking live running row to open its command/output detail drawer; texts=%v", tt.Texts())
+	}
+
+	// 3. Clicking the deduplicated command item expands its detail drawer with truncated output notice.
+	if err := tt.Click("go test -v ./apps/desktop/..."); err != nil {
+		t.Fatalf("click completed command row: %v", err)
+	}
+	if !tt.HasText("Desktop test suite completed") || !tt.HasText("Output") || !tt.HasText("(truncated, showing first 2,400 chars)") {
+		t.Fatalf("expected expanded command drawer with summary and truncated output indicator; texts=%v", tt.Texts())
+	}
+
+	// 4. Clicking the read_file tool item expands its JSON Input and Files pills.
+	if err := tt.Click("read_file"); err != nil {
+		t.Fatalf("click read_file row: %v", err)
+	}
+	if !tt.HasText("Input") || !tt.HasText("Files") || !tt.HasText("apps/desktop/internal/gui/timeline.go:L1-25") {
+		t.Fatalf("expected expanded tool drawer with Input and Files; texts=%v", tt.Texts())
+	}
+
+	// 5. Clicking read_file again collapses its detail drawer cleanly.
+	if err := tt.Click("read_file"); err != nil {
+		t.Fatalf("collapse read_file row: %v", err)
+	}
+	if tt.HasText("apps/desktop/internal/gui/timeline.go:L1-25") {
+		t.Fatalf("expected read_file detail drawer collapsed after second click; texts=%v", tt.Texts())
+	}
+
+	// 6. Clicking the horizontal summary bar collapses the entire activity panel (and respects explicit collapse!).
+	if err := tt.Click(wantSummary); err != nil {
+		t.Fatalf("collapse activity summary bar: %v", err)
+	}
+	if tt.HasText("Refactored timeline activity bar") || tt.HasText("read_file") {
+		t.Fatalf("expected expanded activity panel collapsed after clicking summary bar; texts=%v", tt.Texts())
+	}
+
+	// 7. Switching to zh-CN renders localized Orca summary & running status.
+	app.localeOverride = "zh-CN"
+	// Reset explicit toggle so live row renders in zh-CN too.
+	delete(app.toolsExpanded, msg.toolFoldKey())
+	tt.Frame()
+	wantZhSummary := "已运行 2 条命令、已使用 1 个工具并已编辑 2 个文件"
+	if !tt.HasText(wantZhSummary) || !tt.HasText("1 处理中") || !tt.HasText("处理中") {
+		t.Fatalf("expected zh-CN Orca summary %q and '处理中' badges; texts=%v", wantZhSummary, tt.Texts())
+	}
+}

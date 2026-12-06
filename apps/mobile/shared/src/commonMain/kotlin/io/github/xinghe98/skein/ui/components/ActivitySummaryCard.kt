@@ -1,0 +1,751 @@
+package io.github.xinghe98.skein.ui.components
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AccountTree
+import androidx.compose.material.icons.outlined.Build
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import io.github.xinghe98.skein.i18n.LocalSkeinLocale
+import io.github.xinghe98.skein.i18n.SkeinStr
+import io.github.xinghe98.skein.i18n.SkeinStringCatalog
+import io.github.xinghe98.skein.i18n.skeinString
+import io.github.xinghe98.skein.platform.IsoTimeParser
+import io.github.xinghe98.skein.platform.currentEpochMillis
+import io.github.xinghe98.skein.protocol.ActivityItem
+import io.github.xinghe98.skein.protocol.ActivitySummary
+import io.github.xinghe98.skein.protocol.ActivitySummaryFallback
+import io.github.xinghe98.skein.protocol.ProtocolConstants
+import io.github.xinghe98.skein.ui.theme.BraidedThinkingIndicator
+import io.github.xinghe98.skein.ui.theme.ContentMs
+import io.github.xinghe98.skein.ui.theme.RadiusCard
+import io.github.xinghe98.skein.ui.theme.RadiusMD
+import io.github.xinghe98.skein.ui.theme.RadiusPill
+import io.github.xinghe98.skein.ui.theme.RadiusSM
+import io.github.xinghe98.skein.ui.theme.SkeinTheme
+import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
+import io.github.xinghe98.skein.ui.theme.Space1
+import io.github.xinghe98.skein.ui.theme.Space2
+import io.github.xinghe98.skein.ui.theme.Space3
+import io.github.xinghe98.skein.ui.theme.SpaceHair
+import io.github.xinghe98.skein.ui.theme.SpaceTight
+import io.github.xinghe98.skein.ui.theme.effectiveDuration
+import io.github.xinghe98.skein.ui.theme.nestedRadius
+import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
+import kotlinx.coroutines.delay
+
+/**
+ * Anti-flicker dwell window mirroring desktop `liveActivityDwell = 250ms`.
+ * Rapid sub-250ms micro-calls fold straight into the summary bar without flashing
+ * a standalone running row in and out.
+ */
+const val LIVE_ACTIVITY_DWELL_MS: Long = 250L
+
+const val ACTIVITY_OUTPUT_PREVIEW_MAX_CHARS: Int = 2400
+
+data class LiveActivityDwellResult(
+    val visibleItems: List<ActivityItem>,
+    val nextWakeupDelayMs: Long,
+)
+
+/**
+ * Pure KMP anti-flicker dwell filter for live running activity rows.
+ *
+ * - Subagents are excluded because they remain surfaced as pinned chips.
+ * - When [instant] is true, or when an item has no valid [ActivityItem.startedAt]
+ *   timestamp or [nowEpochMs] <= 0, the active item surfaces immediately.
+ * - Otherwise, items must remain active for at least [dwellMs] before surfacing, and
+ *   [LiveActivityDwellResult.nextWakeupDelayMs] reports the shortest remaining dwell delay.
+ */
+fun filterVisibleLiveActivityItems(
+    items: List<ActivityItem>,
+    nowEpochMs: Long,
+    instant: Boolean = false,
+    dwellMs: Long = LIVE_ACTIVITY_DWELL_MS,
+): LiveActivityDwellResult {
+    val visible = ArrayList<ActivityItem>()
+    var nextWakeup = 0L
+    for (item in items) {
+        if (!item.active || item.category == ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT) {
+            continue
+        }
+        val startedMs = ActivitySummaryFallback.parseNonZeroEpochMillis(item.startedAt)
+        if (instant || startedMs == null || nowEpochMs <= 0L) {
+            visible.add(item)
+            continue
+        }
+        val elapsed = nowEpochMs - startedMs
+        if (elapsed >= dwellMs) {
+            visible.add(item)
+            continue
+        }
+        val remaining = (dwellMs - elapsed.coerceAtLeast(0L)).coerceAtLeast(1L)
+        if (nextWakeup == 0L || remaining < nextWakeup) {
+            nextWakeup = remaining
+        }
+    }
+    return LiveActivityDwellResult(
+        visibleItems = visible,
+        nextWakeupDelayMs = nextWakeup,
+    )
+}
+
+/**
+ * Formats the Orca-style activity summary across all 7 non-empty combinations of
+ * `(commandCount, toolCount, editedFileCount)`, falling back to subagent-only and
+ * generic total counts when needed, in both `en-US` and `zh-CN`.
+ */
+fun formatActivitySummaryText(
+    summary: ActivitySummary,
+    localeTag: String,
+): String {
+    val hasCmd = summary.commandCount > 0
+    val hasTool = summary.toolCount > 0
+    val hasEdit = summary.editedFileCount > 0
+
+    val cmdNoun = if (hasCmd) {
+        val key = if (summary.commandCount == 1) {
+            SkeinStr.timeline_activity_commands_noun_one
+        } else {
+            SkeinStr.timeline_activity_commands_noun_other
+        }
+        SkeinStringCatalog.resolve(localeTag, key, summary.commandCount)
+    } else {
+        ""
+    }
+    val toolNoun = if (hasTool) {
+        val key = if (summary.toolCount == 1) {
+            SkeinStr.timeline_activity_tools_noun_one
+        } else {
+            SkeinStr.timeline_activity_tools_noun_other
+        }
+        SkeinStringCatalog.resolve(localeTag, key, summary.toolCount)
+    } else {
+        ""
+    }
+    val editNoun = if (hasEdit) {
+        val key = if (summary.editedFileCount == 1) {
+            SkeinStr.timeline_activity_files_noun_one
+        } else {
+            SkeinStr.timeline_activity_files_noun_other
+        }
+        SkeinStringCatalog.resolve(localeTag, key, summary.editedFileCount)
+    } else {
+        ""
+    }
+
+    return when {
+        hasCmd && hasTool && hasEdit ->
+            SkeinStringCatalog.resolve(localeTag, SkeinStr.timeline_activity_cmd_tool_edit, cmdNoun, toolNoun, editNoun)
+        hasCmd && hasTool ->
+            SkeinStringCatalog.resolve(localeTag, SkeinStr.timeline_activity_cmd_tool, cmdNoun, toolNoun)
+        hasCmd && hasEdit ->
+            SkeinStringCatalog.resolve(localeTag, SkeinStr.timeline_activity_cmd_edit, cmdNoun, editNoun)
+        hasTool && hasEdit ->
+            SkeinStringCatalog.resolve(localeTag, SkeinStr.timeline_activity_tool_edit, toolNoun, editNoun)
+        hasCmd ->
+            SkeinStringCatalog.resolve(localeTag, SkeinStr.timeline_activity_ran_commands, cmdNoun)
+        hasTool ->
+            SkeinStringCatalog.resolve(localeTag, SkeinStr.timeline_activity_used_tools, toolNoun)
+        hasEdit ->
+            SkeinStringCatalog.resolve(localeTag, SkeinStr.timeline_activity_edited_files, editNoun)
+        summary.subagentCount > 0 -> {
+            val key = if (summary.subagentCount == 1) {
+                SkeinStr.timeline_activity_subagents_noun_one
+            } else {
+                SkeinStr.timeline_activity_subagents_noun_other
+            }
+            val subNoun = SkeinStringCatalog.resolve(localeTag, key, summary.subagentCount)
+            SkeinStringCatalog.resolve(localeTag, SkeinStr.timeline_activity_ran_subagents, subNoun)
+        }
+        else -> {
+            val total = maxOf(summary.totalCount, summary.items.size)
+            when {
+                total <= 0 -> ""
+                total == 1 -> SkeinStringCatalog.resolve(localeTag, SkeinStr.timeline_activity_fallback_call_single)
+                else -> SkeinStringCatalog.resolve(localeTag, SkeinStr.timeline_activity_fallback_calls, total)
+            }
+        }
+    }
+}
+
+fun formatActivityDuration(durationMs: Long): String {
+    if (durationMs <= 0L) return ""
+    return when {
+        durationMs < 1_000L -> "${durationMs}ms"
+        durationMs < 10_000L -> "${IsoTimeParser.formatOneDecimal(durationMs / 1000.0)}s"
+        durationMs < 60_000L -> "${durationMs / 1000L}s"
+        else -> {
+            val sec = durationMs / 1000L
+            "${sec / 60L}m ${sec % 60L}s"
+        }
+    }
+}
+
+fun buildActivityDetailFileLines(item: ActivityItem): List<String> {
+    val lines = ArrayList<String>(item.locations.size + item.filePaths.size)
+    val coveredPaths = HashSet<String>()
+    item.locations.forEach { loc ->
+        val p = loc.path.trim()
+        if (p.isNotEmpty()) {
+            coveredPaths.add(p.replace('\\', '/'))
+            lines.add(
+                when {
+                    loc.startLine > 0 && loc.endLine > loc.startLine -> "$p:L${loc.startLine}-L${loc.endLine}"
+                    loc.startLine > 0 -> "$p:L${loc.startLine}"
+                    else -> p
+                },
+            )
+        }
+    }
+    item.filePaths.forEach { raw ->
+        val p = raw.trim()
+        if (p.isNotEmpty() && coveredPaths.add(p.replace('\\', '/'))) {
+            lines.add(p)
+        }
+    }
+    return lines
+}
+
+fun truncateActivityOutput(
+    raw: String,
+    maxChars: Int = ACTIVITY_OUTPUT_PREVIEW_MAX_CHARS,
+): Triple<String, Boolean, Int> {
+    val trimmed = raw.trimEnd('\r', '\n')
+    if (maxChars > 0 && trimmed.length > maxChars) {
+        return Triple(trimmed.take(maxChars).trimEnd() + "…", true, maxChars)
+    }
+    return Triple(trimmed, false, trimmed.length)
+}
+
+/**
+ * Orca-style collapsible activity summary card shared across Android & iOS via KMP Compose:
+ * - Sleek horizontal bordered summary bar ("横框") with wrench icon and categorized counts.
+ * - Preserved subagent chips visible while folded.
+ * - Steady 250ms dwell-filtered live running rows so rapid micro-calls do not flicker.
+ * - Click-to-expand per-item command / summary / files / input / output detail drawer.
+ * - `>= 48.dp` touch targets on all interactive rows and chips, strictly using theme tokens.
+ */
+@Composable
+fun ActivitySummaryCard(
+    summary: ActivitySummary,
+    expanded: Boolean,
+    expandedItemIds: Map<String, Boolean>,
+    onToggleExpanded: () -> Unit,
+    onToggleItem: (String) -> Unit,
+    onInspectActiveItem: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    nowEpochMsProvider: () -> Long = ::currentEpochMillis,
+) {
+    if (!summary.hasActivity) return
+
+    val colors = SkeinTheme.colors
+    val tokens = SkeinTheme.tokens
+    val localeTag = LocalSkeinLocale.current
+    val reducedMotion = rememberReducedMotion()
+    val summaryText = remember(summary, localeTag) {
+        formatActivitySummaryText(summary, localeTag)
+    }
+    if (summaryText.isBlank()) return
+
+    var dwellTick by remember(summary.items) { mutableIntStateOf(0) }
+    val dwellResult = remember(summary.items, expanded, dwellTick) {
+        if (expanded || summary.activeCount <= 0) {
+            LiveActivityDwellResult(visibleItems = emptyList(), nextWakeupDelayMs = 0L)
+        } else {
+            filterVisibleLiveActivityItems(
+                items = summary.items,
+                nowEpochMs = nowEpochMsProvider(),
+            )
+        }
+    }
+
+    LaunchedEffect(summary.items, expanded, dwellTick, dwellResult.nextWakeupDelayMs) {
+        if (!expanded && dwellResult.nextWakeupDelayMs > 0L) {
+            delay(dwellResult.nextWakeupDelayMs)
+            dwellTick++
+        }
+    }
+
+    val subagents = remember(summary) { summary.subagentItems() }
+    val barRadius = nestedRadius(RadiusCard, Space1)
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(SpaceTight),
+    ) {
+        // 1. Horizontal bordered summary bar ("横框") + expandable per-item list
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(barRadius),
+            color = tokens.trayBg,
+            border = BorderStroke(1.dp, tokens.hairlineBorder),
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clickable(role = Role.Button, onClick = onToggleExpanded)
+                        .padding(horizontal = Space3, vertical = Space2),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Space2),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Build,
+                        contentDescription = null,
+                        tint = if (summary.activeCount > 0) tokens.statusWorking else colors.textMuted,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = summaryText,
+                        color = colors.text,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (!expanded && summary.activeCount > 0) {
+                        SkeinPill(
+                            label = skeinString(SkeinStr.timeline_activity_active_badge, summary.activeCount),
+                            accentColor = tokens.statusWorking,
+                        )
+                    }
+                    if (!expanded && summary.failedCount > 0) {
+                        SkeinPill(
+                            label = skeinString(SkeinStr.timeline_activity_failed_badge, summary.failedCount),
+                            accentColor = tokens.statusFailed,
+                        )
+                    }
+                    Icon(
+                        imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                        contentDescription = skeinString(
+                            if (expanded) SkeinStr.timeline_activity_collapse_cd else SkeinStr.timeline_activity_expand_cd,
+                        ),
+                        tint = colors.textMuted,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+
+                AnimatedVisibility(
+                    visible = expanded && summary.items.isNotEmpty(),
+                    enter = expandVertically(tween(effectiveDuration(ContentMs, reducedMotion))) +
+                        fadeIn(tween(effectiveDuration(ContentMs, reducedMotion))),
+                    exit = shrinkVertically(tween(effectiveDuration(ContentMs, reducedMotion))) +
+                        fadeOut(tween(effectiveDuration(ContentMs, reducedMotion))),
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        summary.items.forEach { item ->
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(1.dp)
+                                    .background(tokens.hairlineBorder),
+                            )
+                            ActivityDetailRow(
+                                item = item,
+                                expanded = expandedItemIds[item.id] ?: false,
+                                onToggle = { onToggleItem(item.id) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Preserved subagent chips stay surfaced while folded (tap to inspect in drawer)
+        if (!expanded && subagents.isNotEmpty()) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(SpaceTight),
+                verticalArrangement = Arrangement.spacedBy(Space1),
+            ) {
+                subagents.forEach { sa ->
+                    Box(
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clip(RoundedCornerShape(RadiusPill))
+                            .clickable(role = Role.Button, onClick = { onInspectActiveItem(sa.id) }),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(RadiusPill),
+                            color = lerp(colors.surfaceInset, tokens.statusPlan, 0.14f),
+                            border = BorderStroke(0.5.dp, tokens.statusPlan.copy(alpha = 0.45f)),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = Space2, vertical = SpaceTight),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(Space1),
+                            ) {
+                                if (sa.active) {
+                                    BraidedThinkingIndicator(
+                                        color = tokens.statusPlan,
+                                        modifier = Modifier.size(width = 14.dp, height = 10.dp),
+                                    )
+                                }
+                                Text(
+                                    text = "${skeinString(SkeinStr.thread_subagent_badge)} · ${sa.title.ifBlank { sa.name }}",
+                                    color = tokens.statusPlan,
+                                    style = SkeinTypographyTokens.monoSmall,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Anti-flicker 250ms dwell-filtered live running rows when folded
+        if (!expanded && dwellResult.visibleItems.isNotEmpty()) {
+            dwellResult.visibleItems.takeLast(2).forEach { activeItem ->
+                ActiveActivityCompactRow(
+                    item = activeItem,
+                    onClick = { onInspectActiveItem(activeItem.id) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActiveActivityCompactRow(
+    item: ActivityItem,
+    onClick: () -> Unit,
+) {
+    val colors = SkeinTheme.colors
+    val tokens = SkeinTheme.tokens
+    val headline = item.command
+        .ifBlank { item.title }
+        .ifBlank { item.name }
+        .ifBlank { item.kind }
+
+    Surface(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(RadiusMD),
+        color = colors.surfaceInset,
+        border = BorderStroke(1.dp, tokens.statusWorking.copy(alpha = 0.45f)),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 48.dp)
+                .padding(horizontal = Space3, vertical = Space2),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Space2),
+        ) {
+            Icon(
+                imageVector = activityCategoryIcon(item.category),
+                contentDescription = null,
+                tint = tokens.statusWorking,
+                modifier = Modifier.size(16.dp),
+            )
+            BraidedThinkingIndicator(
+                color = tokens.statusWorking,
+                modifier = Modifier.size(width = 16.dp, height = 12.dp),
+            )
+            Text(
+                text = headline,
+                color = colors.text,
+                style = if (item.category == ProtocolConstants.ACTIVITY_CATEGORY_COMMAND) {
+                    SkeinTypographyTokens.monoMedium
+                } else {
+                    MaterialTheme.typography.bodySmall
+                },
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            SkeinPill(
+                label = skeinString(SkeinStr.timeline_activity_running_status),
+                accentColor = tokens.statusWorking,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ActivityDetailRow(
+    item: ActivityItem,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+) {
+    val colors = SkeinTheme.colors
+    val tokens = SkeinTheme.tokens
+    val reducedMotion = rememberReducedMotion()
+    val normalizedStatus = ActivitySummaryFallback.normalizeStatus(item.status)
+    val statusTint = when {
+        normalizedStatus == "failed" -> tokens.statusFailed
+        normalizedStatus == "done" -> tokens.statusDone
+        normalizedStatus == "pending" -> tokens.statusApproval
+        item.active || normalizedStatus == "running" -> tokens.statusWorking
+        else -> tokens.statusApproval
+    }
+    val statusLabel = when {
+        normalizedStatus == "failed" -> skeinString(SkeinStr.timeline_tool_failed)
+        normalizedStatus == "done" -> skeinString(SkeinStr.timeline_tool_done)
+        normalizedStatus == "pending" -> skeinString(SkeinStr.timeline_tool_pending)
+        else -> skeinString(SkeinStr.timeline_activity_running_status)
+    }
+    val iconTint = when {
+        normalizedStatus == "failed" -> tokens.statusFailed
+        item.active || normalizedStatus == "running" -> tokens.statusWorking
+        item.category == ProtocolConstants.ACTIVITY_CATEGORY_EDIT -> colors.badgeAddition
+        item.category == ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT -> tokens.statusPlan
+        else -> colors.textMuted
+    }
+    val displayTitle = item.title
+        .ifBlank { item.command }
+        .ifBlank { item.name }
+        .ifBlank { item.kind }
+    val locationSubtitle = when {
+        item.locations.isNotEmpty() -> item.locations.joinToString(" · ") { it.formatCompact() }
+        item.filePaths.isNotEmpty() -> item.filePaths.joinToString(" · ")
+        item.summary.isNotBlank() -> item.summary
+        else -> ""
+    }
+    val subtitleIsFile = item.locations.isNotEmpty() || item.filePaths.isNotEmpty()
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 48.dp)
+                .clickable(role = Role.Button, onClick = onToggle)
+                .padding(horizontal = Space3, vertical = Space2),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Space2),
+        ) {
+            Icon(
+                imageVector = activityCategoryIcon(item.category),
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(16.dp),
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(SpaceHair),
+            ) {
+                Text(
+                    text = displayTitle,
+                    color = colors.text,
+                    style = if (item.category == ProtocolConstants.ACTIVITY_CATEGORY_COMMAND) {
+                        SkeinTypographyTokens.monoMedium
+                    } else {
+                        MaterialTheme.typography.bodySmall
+                    },
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (locationSubtitle.isNotBlank()) {
+                    Text(
+                        text = locationSubtitle,
+                        color = if (subtitleIsFile) colors.accent else colors.textMuted,
+                        style = SkeinTypographyTokens.monoSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(SpaceTight),
+            ) {
+                if (item.additions > 0 || item.deletions > 0) {
+                    DiffStatsText(additions = item.additions, deletions = item.deletions)
+                }
+                SkeinPill(label = statusLabel, accentColor = statusTint, monospace = true)
+                Icon(
+                    imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                    contentDescription = null,
+                    tint = colors.textMuted,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically(tween(effectiveDuration(ContentMs, reducedMotion))) +
+                fadeIn(tween(effectiveDuration(ContentMs, reducedMotion))),
+            exit = shrinkVertically(tween(effectiveDuration(ContentMs, reducedMotion))) +
+                fadeOut(tween(effectiveDuration(ContentMs, reducedMotion))),
+        ) {
+            ActivityItemDetailPanel(item = item)
+        }
+    }
+}
+
+@Composable
+private fun ActivityItemDetailPanel(item: ActivityItem) {
+    val colors = SkeinTheme.colors
+    val tokens = SkeinTheme.tokens
+    val detailFiles = remember(item.locations, item.filePaths) {
+        buildActivityDetailFileLines(item)
+    }
+    val hasCommand = item.command.isNotBlank()
+    val hasSummary = item.summary.isNotBlank() && item.summary != item.command
+    val hasInput = item.inputText.isNotBlank()
+    val hasFiles = detailFiles.isNotEmpty()
+    val hasOutput = item.output.isNotBlank()
+    val (outputPreview, outputTruncated, outputShownChars) = remember(item.output) {
+        truncateActivityOutput(item.output, ACTIVITY_OUTPUT_PREVIEW_MAX_CHARS)
+    }
+    val durationLabel = remember(item.durationMs) { formatActivityDuration(item.durationMs) }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = Space3, end = Space3, bottom = Space2),
+        shape = RoundedCornerShape(RadiusSM),
+        color = colors.surfaceInset,
+        border = BorderStroke(1.dp, tokens.hairlineBorder),
+    ) {
+        SelectionContainer {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(Space2),
+                verticalArrangement = Arrangement.spacedBy(Space2),
+            ) {
+                if (hasCommand) {
+                    ActivityDetailSection(
+                        label = skeinString(SkeinStr.timeline_activity_detail_command),
+                        body = item.command,
+                    )
+                }
+                if (hasSummary) {
+                    ActivityDetailSection(
+                        label = skeinString(SkeinStr.timeline_activity_detail_summary),
+                        body = item.summary,
+                        bodyColor = colors.textMuted,
+                    )
+                }
+                if (hasFiles) {
+                    ActivityDetailSection(
+                        label = skeinString(SkeinStr.timeline_activity_detail_files),
+                        body = detailFiles.joinToString("\n"),
+                        bodyColor = colors.accent,
+                    )
+                }
+                if (hasInput) {
+                    ActivityDetailSection(
+                        label = skeinString(SkeinStr.timeline_activity_detail_input),
+                        body = item.inputText,
+                    )
+                }
+                if (hasOutput) {
+                    val outputHeader = if (outputTruncated) {
+                        "${skeinString(SkeinStr.timeline_activity_detail_output)} ${
+                            skeinString(SkeinStr.timeline_activity_output_truncated, outputShownChars)
+                        }"
+                    } else {
+                        skeinString(SkeinStr.timeline_activity_detail_output)
+                    }
+                    ActivityDetailSection(
+                        label = outputHeader,
+                        body = outputPreview,
+                    )
+                }
+                if (!hasCommand && !hasSummary && !hasInput && !hasFiles && !hasOutput) {
+                    val fallbackText = listOf(item.name, item.title, item.kind)
+                        .firstOrNull { it.isNotBlank() }
+                        .orEmpty()
+                    if (fallbackText.isNotBlank()) {
+                        Text(
+                            text = fallbackText,
+                            color = colors.textMuted,
+                            style = SkeinTypographyTokens.monoSmall,
+                        )
+                    }
+                }
+                if (durationLabel.isNotBlank()) {
+                    Text(
+                        text = if (item.kind.isNotBlank()) "${item.kind} · $durationLabel" else durationLabel,
+                        color = colors.textMuted,
+                        style = SkeinTypographyTokens.monoSmall,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActivityDetailSection(
+    label: String,
+    body: String,
+    bodyColor: Color = SkeinTheme.colors.text,
+) {
+    val colors = SkeinTheme.colors
+    Column(verticalArrangement = Arrangement.spacedBy(SpaceHair)) {
+        Text(
+            text = label,
+            color = colors.textMuted,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+            text = body,
+            color = bodyColor,
+            style = SkeinTypographyTokens.monoSmall,
+        )
+    }
+}
+
+private fun activityCategoryIcon(category: String): ImageVector =
+    when (category) {
+        ProtocolConstants.ACTIVITY_CATEGORY_COMMAND -> Icons.Outlined.Terminal
+        ProtocolConstants.ACTIVITY_CATEGORY_EDIT -> Icons.Outlined.Edit
+        ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT -> Icons.Outlined.AccountTree
+        else -> Icons.Outlined.Build
+    }

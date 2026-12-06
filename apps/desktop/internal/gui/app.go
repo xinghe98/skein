@@ -97,11 +97,12 @@ type App struct {
 	localConnectErr    string
 	hosts              []client.HostState
 	hostMap            map[string]client.HostState
-	lastSyncedPatch    string
-	lastSyncedThreadID string
-	thoughtExpanded    map[string]bool
-	toolsExpanded      map[string]bool
-	peerCardExpanded   map[string]bool
+	lastSyncedPatch      string
+	lastSyncedThreadID   string
+	thoughtExpanded      map[string]bool
+	toolsExpanded        map[string]bool
+	activityItemExpanded map[string]bool
+	peerCardExpanded     map[string]bool
 
 	pendingMergeResult          *mergeActionOutcome
 	mergeConflict               *mergeConflictState
@@ -520,6 +521,7 @@ func New(opts Options) *App {
 		composerPickedFiles:        make(map[string]bool),
 		thoughtExpanded:            make(map[string]bool),
 		toolsExpanded:              make(map[string]bool),
+		activityItemExpanded:       make(map[string]bool),
 		peerCardExpanded:           make(map[string]bool),
 		hookSeenSessions:           make(map[string]bool),
 		hookSessionRunning:         make(map[string]bool),
@@ -2324,7 +2326,7 @@ func (app *App) toggleActiveToolsFold() {
 		return
 	}
 	hasWork := func(msg *timelineMessage) bool {
-		return msg != nil && (msg.WorkLogFiles != "" || len(msg.WorkLogEntries) > 0 || len(msg.ToolCalls) > 0)
+		return msg != nil && (msg.Activity.HasActivity() || msg.WorkLogFiles != "" || len(msg.WorkLogEntries) > 0 || len(msg.ToolCalls) > 0)
 	}
 	if app.focusedMsgIdx >= 0 && app.focusedMsgIdx < len(th.Messages) {
 		msg := th.Messages[app.focusedMsgIdx]

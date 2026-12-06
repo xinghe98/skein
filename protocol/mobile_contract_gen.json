@@ -1829,6 +1829,24 @@
       "throws": false
     },
     {
+      "go_name": "SessionActivitySummaryJSON",
+      "kotlin_name": "sessionActivitySummaryJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "sessionID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
       "go_name": "SetLocale",
       "kotlin_name": "setLocale",
       "source_file": "pkg/mobile/bridge.go",

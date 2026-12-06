@@ -1,6 +1,7 @@
 package gui
 
 import (
+	"encoding/json"
 	"strings"
 	"time"
 	"unicode"
@@ -130,6 +131,7 @@ type timelineMessage struct {
 	WorkLogDel       int
 	WorkLogEntries   []protocol.WorkLogPayload
 	ToolCalls        []client.ToolCallState
+	Activity         client.ActivitySummary
 	PeerCard         *timelinePeerCard
 	Content          string
 	Done             bool
@@ -160,6 +162,49 @@ func seedSmokeProjects() ([]*projectGroup, []protocol.DiffFileStat, []protocol.P
 		SupportsModelSwitch: true,
 		SupportsCancel:      true,
 	}
+
+	smokeBaseTime := time.Date(2026, 4, 1, 10, 0, 0, 0, time.UTC)
+	sshToolCalls := []client.ToolCallState{
+		{
+			ToolCallID: "smoke-tc-read",
+			Seq:        1,
+			TurnID:     "smoke-turn-1",
+			Name:       "read_file",
+			Kind:       "read",
+			Input:      json.RawMessage(`{"path":"internal/transport/tls.go","start_line":1,"end_line":40}`),
+			Output:     "Read 40 lines from internal/transport/tls.go",
+			Locations:  []protocol.FileLocation{{Path: "internal/transport/tls.go", StartLine: 1, EndLine: 40}},
+			Status:     "done",
+			Timestamp:  smokeBaseTime,
+			UpdatedAt:  smokeBaseTime.Add(180 * time.Millisecond),
+		},
+		{
+			ToolCallID: "smoke-tc-cmd",
+			Seq:        2,
+			TurnID:     "smoke-turn-1",
+			Name:       "bash",
+			Kind:       "execute",
+			Input:      json.RawMessage(`{"command":"go test -race ./internal/transport/..."}`),
+			Output:     "ok  \tgithub.com/xinghe98/skein/internal/transport\t1.412s",
+			Status:     "done",
+			Timestamp:  smokeBaseTime.Add(300 * time.Millisecond),
+			UpdatedAt:  smokeBaseTime.Add(1710 * time.Millisecond),
+		},
+	}
+	sshWorkLogs := []protocol.WorkLogPayload{
+		{
+			EntryID:   "smoke-wl-edit",
+			TurnID:    "smoke-turn-1",
+			Kind:      "edit",
+			Title:     "Implemented Ed25519 pinning & SSH keepalive",
+			Summary:   "Added VerifyConnection SHA-256 check and 15s keepalive loop",
+			FilePaths: []string{"internal/transport/ssh.go", "internal/transport/tls.go"},
+			Additions: 138,
+			Deletions: 7,
+			Status:    "done",
+		},
+	}
+	sshActivity := client.SummarizeActivity(sshToolCalls, sshWorkLogs)
 
 	sshThread := &threadItem{
 		ID:                  "sess-ssh-pinning",
@@ -209,19 +254,22 @@ func seedSmokeProjects() ([]*projectGroup, []protocol.DiffFileStat, []protocol.P
 				Done:        true,
 			},
 			{
-				ID:            2,
-				Role:          protocol.RoleAssistant,
-				Harness:       protocol.HarnessOMP,
-				ThoughtSec:    "1.4",
-				ThoughtText:   "Verifying SHA-256 SPKI digest inside tls.Config.VerifyConnection and scheduling 15s SSH keepalive requests before triggering after_seq catch-up.",
-				WorkLogFiles:  "ssh.go & tls.go",
-				WorkLogAdd:    138,
-				WorkLogDel:    7,
-				Done:          true,
-				ShowFilesChip: true,
-				FilesChanged:  2,
-				DiffAdd:       138,
-				DiffDel:       7,
+				ID:             2,
+				Role:           protocol.RoleAssistant,
+				Harness:        protocol.HarnessOMP,
+				ThoughtSec:     "1.4",
+				ThoughtText:    "Verifying SHA-256 SPKI digest inside tls.Config.VerifyConnection and scheduling 15s SSH keepalive requests before triggering after_seq catch-up.",
+				WorkLogFiles:   "ssh.go, tls.go",
+				WorkLogAdd:     138,
+				WorkLogDel:     7,
+				WorkLogEntries: sshWorkLogs,
+				ToolCalls:      sshToolCalls,
+				Activity:       sshActivity,
+				Done:           true,
+				ShowFilesChip:  true,
+				FilesChanged:   2,
+				DiffAdd:        138,
+				DiffDel:        7,
 				Content: "Completed self-signed **Ed25519** fingerprint pinning and SSH tunnel keepalive:\n\n" +
 					"- Verified peer certificate `SHA-256` digest during TLS handshake (pinned Ed25519 SPKI digest).\n" +
 					"- Added 15s SSH keepalive probes; 3 consecutive timeouts trigger automatic reconnect + `after_seq` cursor replay.\n\n" +

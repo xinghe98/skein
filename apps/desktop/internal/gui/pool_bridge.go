@@ -1430,6 +1430,7 @@ func (app *App) buildTimelineFromSnapshotWithState(
 	}
 
 	toolsByTurn := make(map[string][]client.ToolCallState)
+	toolTurnByID := make(map[string]string, len(tl.ToolCalls))
 	var toolTurnOrder []string
 	var unkeyedTools []client.ToolCallState
 	for _, tc := range tl.ToolCalls {
@@ -1438,13 +1439,37 @@ func (app *App) buildTimelineFromSnapshotWithState(
 				toolTurnOrder = append(toolTurnOrder, tc.TurnID)
 			}
 			toolsByTurn[tc.TurnID] = append(toolsByTurn[tc.TurnID], tc)
+			if tcID := strings.TrimSpace(tc.ToolCallID); tcID != "" {
+				toolTurnByID[tcID] = tc.TurnID
+			}
 		} else {
 			unkeyedTools = append(unkeyedTools, tc)
 		}
 	}
 
+	workLogByTurn := make(map[string][]protocol.WorkLogPayload)
+	var workLogTurnOrder []string
+	var unkeyedWorkLogs []protocol.WorkLogPayload
+	for _, wl := range tl.WorkLog {
+		turnID := strings.TrimSpace(wl.TurnID)
+		if turnID == "" {
+			if entryID := strings.TrimSpace(wl.EntryID); entryID != "" {
+				turnID = toolTurnByID[entryID]
+			}
+		}
+		if turnID != "" {
+			if _, ok := workLogByTurn[turnID]; !ok {
+				workLogTurnOrder = append(workLogTurnOrder, turnID)
+			}
+			workLogByTurn[turnID] = append(workLogByTurn[turnID], wl)
+		} else {
+			unkeyedWorkLogs = append(unkeyedWorkLogs, wl)
+		}
+	}
+
 	usedThoughtTurns := make(map[string]bool)
 	usedToolTurns := make(map[string]bool)
+	usedWorkLogTurns := make(map[string]bool)
 	harnessByTurn := make(map[string]protocol.HarnessKind)
 	var lastAssistant *timelineMessage
 	lastUserTurnID := ""
@@ -1480,6 +1505,27 @@ func (app *App) buildTimelineFromSnapshotWithState(
 			if open, exists := app.thoughtExpanded[pendingKey]; exists {
 				thoughtOpen = open
 				app.thoughtExpanded[key] = open
+			}
+		}
+		if m.Role == protocol.RoleAssistant && m.TurnID != "" {
+			pendingKey := pendingTurnMsgKey(sess.ID, m.TurnID)
+			if _, exists := app.toolsExpanded[key]; !exists {
+				if open, hadPending := app.toolsExpanded[pendingKey]; hadPending {
+					app.toolsExpanded[key] = open
+				}
+			}
+			pendingPrefix := pendingKey + "|"
+			var migratedDetails []string
+			for detailKey, open := range app.activityItemExpanded {
+				if open && strings.HasPrefix(detailKey, pendingPrefix) {
+					nextDetailKey := key + "|" + strings.TrimPrefix(detailKey, pendingPrefix)
+					if _, exists := app.activityItemExpanded[nextDetailKey]; !exists {
+						migratedDetails = append(migratedDetails, nextDetailKey)
+					}
+				}
+			}
+			for _, nextDetailKey := range migratedDetails {
+				app.activityItemExpanded[nextDetailKey] = true
 			}
 		}
 
@@ -1518,6 +1564,12 @@ func (app *App) buildTimelineFromSnapshotWithState(
 					}
 				}
 			}
+			if m.TurnID != "" && !usedWorkLogTurns[m.TurnID] {
+				if wls := workLogByTurn[m.TurnID]; len(wls) > 0 {
+					usedWorkLogTurns[m.TurnID] = true
+					tm.WorkLogEntries = append([]protocol.WorkLogPayload(nil), wls...)
+				}
+			}
 			lastAssistant = tm
 		}
 		normalEntries = append(normalEntries, timelineBuildEntry{
@@ -1543,6 +1595,12 @@ func (app *App) buildTimelineFromSnapshotWithState(
 			unattachedTurnOrder = append(unattachedTurnOrder, turnID)
 		}
 	}
+	for _, turnID := range workLogTurnOrder {
+		if !usedWorkLogTurns[turnID] && !seenUnattachedTurn[turnID] {
+			seenUnattachedTurn[turnID] = true
+			unattachedTurnOrder = append(unattachedTurnOrder, turnID)
+		}
+	}
 	for _, turnID := range unattachedTurnOrder {
 		var agg *aggregatedThought
 		if !usedThoughtTurns[turnID] {
@@ -1552,14 +1610,22 @@ func (app *App) buildTimelineFromSnapshotWithState(
 		if !usedToolTurns[turnID] {
 			tcs = toolsByTurn[turnID]
 		}
+		var wls []protocol.WorkLogPayload
+		if !usedWorkLogTurns[turnID] {
+			wls = workLogByTurn[turnID]
+			if len(wls) > 0 {
+				usedWorkLogTurns[turnID] = true
+			}
+		}
 		key := pendingTurnMsgKey(sess.ID, turnID)
 		pendingCard := &timelineMessage{
-			ID:          stableIntID(key),
-			MsgKey:      key,
-			Role:        protocol.RoleAssistant,
-			Harness:     resolveTimelineHarness(harnessByTurn[turnID], sess.Harness),
-			ThoughtOpen: app.thoughtExpanded[key],
-			ToolCalls:   append([]client.ToolCallState(nil), tcs...),
+			ID:             stableIntID(key),
+			MsgKey:         key,
+			Role:           protocol.RoleAssistant,
+			Harness:        resolveTimelineHarness(harnessByTurn[turnID], sess.Harness),
+			ThoughtOpen:    app.thoughtExpanded[key],
+			ToolCalls:      append([]client.ToolCallState(nil), tcs...),
+			WorkLogEntries: append([]protocol.WorkLogPayload(nil), wls...),
 		}
 		if agg != nil && agg.hasAny {
 			applyAggregatedThought(pendingCard, agg)
@@ -1636,9 +1702,9 @@ func (app *App) buildTimelineFromSnapshotWithState(
 		})
 	}
 
-	// Attach worklogs and diff chip to latest assistant entry.
-	if lastAssistant == nil && len(tl.WorkLog) > 0 {
-		key := fmt.Sprintf("worklog-%s-%d", sess.ID, len(tl.WorkLog))
+	// Attach truly unkeyed worklogs and the session diff chip to the latest assistant entry.
+	if lastAssistant == nil && len(unkeyedWorkLogs) > 0 {
+		key := fmt.Sprintf("worklog-%s-%d", sess.ID, len(unkeyedWorkLogs))
 		wlMsg := &timelineMessage{
 			ID:      stableIntID(key),
 			MsgKey:  key,
@@ -1651,24 +1717,8 @@ func (app *App) buildTimelineFromSnapshotWithState(
 	}
 	if lastAssistant != nil {
 		asst := lastAssistant
-		if len(tl.WorkLog) > 0 {
-			asst.WorkLogEntries = append([]protocol.WorkLogPayload(nil), tl.WorkLog...)
-			var files []string
-			addSum, delSum := 0, 0
-			for _, wl := range tl.WorkLog {
-				for _, fp := range wl.FilePaths {
-					files = append(files, filepath.Base(fp))
-				}
-				addSum += wl.Additions
-				delSum += wl.Deletions
-			}
-			if len(files) > 0 {
-				asst.WorkLogFiles = strings.Join(files, " & ")
-			} else {
-				asst.WorkLogFiles = tl.WorkLog[len(tl.WorkLog)-1].Title
-			}
-			asst.WorkLogAdd = addSum
-			asst.WorkLogDel = delSum
+		if len(unkeyedWorkLogs) > 0 {
+			asst.WorkLogEntries = append(asst.WorkLogEntries, unkeyedWorkLogs...)
 		}
 		if len(diff.Files) > 0 {
 			asst.ShowFilesChip = true
@@ -1680,6 +1730,11 @@ func (app *App) buildTimelineFromSnapshotWithState(
 				asst.DiffAdd += max(0, f.Additions)
 				asst.DiffDel += max(0, f.Deletions)
 			}
+		}
+	}
+	for _, entry := range normalEntries {
+		if entry.msg != nil && entry.msg.Role == protocol.RoleAssistant {
+			populateMessageActivity(entry.msg)
 		}
 	}
 

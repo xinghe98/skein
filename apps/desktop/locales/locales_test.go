@@ -312,6 +312,32 @@ func TestGeneratedCatalogSwitching(t *testing.T) {
 	if got := zh.QueueTrayAutoSteerHint(); got != "本轮结束后自动引导" {
 		t.Fatalf("zh-CN QueueTrayAutoSteerHint = %q", got)
 	}
+
+	// Verify Orca-style activity summary and detail bilingual strings.
+	if got := en.TimelineActivityRanCommands(1); got != "Ran 1 command" {
+		t.Fatalf("en-US TimelineActivityRanCommands(1) = %q", got)
+	}
+	if got := en.TimelineActivityRanCommands(3); got != "Ran 3 commands" {
+		t.Fatalf("en-US TimelineActivityRanCommands(3) = %q", got)
+	}
+	if got := zh.TimelineActivityRanCommands(3); got != "已运行 3 条命令" {
+		t.Fatalf("zh-CN TimelineActivityRanCommands(3) = %q", got)
+	}
+	if got := en.TimelineActivitySummaryAll(1, 2, 1); got != "Ran 1 command, used 2 tools, and edited 1 file" {
+		t.Fatalf("en-US TimelineActivitySummaryAll = %q", got)
+	}
+	if got := zh.TimelineActivitySummaryAll(1, 2, 1); got != "已运行 1 条命令、已使用 2 个工具并已编辑 1 个文件" {
+		t.Fatalf("zh-CN TimelineActivitySummaryAll = %q", got)
+	}
+	if got := en.TimelineActivityRunningStatus(); got != "Running" || zh.TimelineActivityRunningStatus() != "处理中" {
+		t.Fatalf("TimelineActivityRunningStatus unexpected: en=%q zh=%q", en.TimelineActivityRunningStatus(), zh.TimelineActivityRunningStatus())
+	}
+	if got := en.TimelineActivityOutputTruncated(2400); got != "(truncated, showing first 2,400 chars)" {
+		t.Fatalf("en-US TimelineActivityOutputTruncated = %q", got)
+	}
+	if got := zh.TimelineActivityOutputTruncated(2400); !strings.Contains(got, "输出过长") || (!strings.Contains(got, "2,400") && !strings.Contains(got, "2400")) {
+		t.Fatalf("zh-CN TimelineActivityOutputTruncated = %q", got)
+	}
 }
 
 func TestCatalogContainsNoTelemetryMarketingCopy(t *testing.T) {

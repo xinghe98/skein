@@ -714,5 +714,22 @@
   "settingsRowPeerAmbient": "变更上下文同步",
   "settingsRowPeerAmbientDesc": "仅在兄弟分支或碰撞文件变化时，为当前对话补充精简背景摘要。",
   "actionDescPeerSetPolicy": "更新多会话协同策略",
-  "actionDescPeerJumpToThread": "跳转到同伴会话"
+  "actionDescPeerJumpToThread": "跳转到同伴会话",
+  "timelineActivityRanCommands": "已运行 {count} 条命令",
+  "timelineActivityUsedTools": "已使用 {count} 个工具",
+  "timelineActivityEditedFiles": "已编辑 {count} 个文件",
+  "timelineActivitySummaryCmdTool": "已运行 {cmdCount} 条命令并已使用 {toolCount} 个工具",
+  "timelineActivitySummaryCmdEdit": "已运行 {cmdCount} 条命令并已编辑 {fileCount} 个文件",
+  "timelineActivitySummaryToolEdit": "已使用 {toolCount} 个工具并已编辑 {fileCount} 个文件",
+  "timelineActivitySummaryAll": "已运行 {cmdCount} 条命令、已使用 {toolCount} 个工具并已编辑 {fileCount} 个文件",
+  "timelineActivityRunningStatus": "处理中",
+  "timelineActivityActiveBadge": "{count} 处理中",
+  "timelineActivityFailedBadge": "{count} 失败",
+  "timelineActivityExpandLabel": "展开活动详情：{summary}",
+  "timelineActivityCollapseLabel": "收起活动详情：{summary}",
+  "timelineActivityDetailCommand": "命令",
+  "timelineActivityDetailInput": "参数",
+  "timelineActivityDetailFiles": "文件",
+  "timelineActivityDetailOutput": "输出",
+  "timelineActivityOutputTruncated": "（输出过长，已显示前 {chars} 字符）"
 }

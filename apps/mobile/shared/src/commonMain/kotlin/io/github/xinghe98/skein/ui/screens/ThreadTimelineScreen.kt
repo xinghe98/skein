@@ -49,8 +49,6 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.ExpandLess
-import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
@@ -104,6 +102,8 @@ import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.skeinString
 import io.github.xinghe98.skein.platform.IsoTimeParser
 import io.github.xinghe98.skein.platform.rememberPlatformClipboard
+import io.github.xinghe98.skein.protocol.ActivitySummary
+import io.github.xinghe98.skein.protocol.ActivitySummaryFallback
 import io.github.xinghe98.skein.protocol.ApprovalRequest
 import io.github.xinghe98.skein.protocol.ContextAttachment
 import io.github.xinghe98.skein.protocol.DiffUpdatedPayload
@@ -122,6 +122,7 @@ import io.github.xinghe98.skein.state.SkeinThemeId
 import io.github.xinghe98.skein.state.SkeinUiActions
 import io.github.xinghe98.skein.state.SkeinUiState
 import io.github.xinghe98.skein.ui.components.AccessAndPlanSheet
+import io.github.xinghe98.skein.ui.components.ActivitySummaryCard
 import io.github.xinghe98.skein.ui.components.AutocompleteKind
 import io.github.xinghe98.skein.ui.components.ComposerAutocompleteTray
 import io.github.xinghe98.skein.ui.components.DiffStatsText
@@ -191,6 +192,7 @@ internal sealed class TimelineDisplayItem {
         val toolCalls: List<ToolCallState>,
         val pinnedSubagents: List<WorkLogPayload>,
         val regularWorkLogs: List<WorkLogPayload>,
+        val activitySummary: ActivitySummary = ActivitySummary(),
         val isStreaming: Boolean,
         val isSyntheticPlaceholder: Boolean,
         val showDiffSummary: Boolean,
@@ -311,6 +313,16 @@ internal fun buildInterleavedTimelineItems(
         }
     }
 
+    val workLogsByTurn = LinkedHashMap<String, MutableList<WorkLogPayload>>()
+    val unkeyedWorkLogs = mutableListOf<WorkLogPayload>()
+    timeline.workLog.forEach { wl ->
+        if (wl.turnId.isNotBlank()) {
+            workLogsByTurn.getOrPut(wl.turnId) { mutableListOf() }.add(wl)
+        } else {
+            unkeyedWorkLogs.add(wl)
+        }
+    }
+
     val harnessByTurn = mutableMapOf<String, String>()
     orderedMessages.forEach { msg ->
         if (msg.turnId.isNotBlank() && msg.harness.isNotBlank()) {
@@ -320,6 +332,7 @@ internal fun buildInterleavedTimelineItems(
 
     val usedThoughtTurns = mutableSetOf<String>()
     val usedToolTurns = mutableSetOf<String>()
+    val usedWorkLogTurns = mutableSetOf<String>()
     val normalEntries = mutableListOf<IndexedTimelineEntry>()
     var lastAssistantIdx = -1
     var lastUserIdx = -1
@@ -338,11 +351,19 @@ internal fun buildInterleavedTimelineItems(
         } else {
             emptyList()
         }
-        if (turnThoughts.isEmpty() && turnTools.isEmpty()) return
+        val turnWorkLogs = if (turnId !in usedWorkLogTurns) {
+            workLogsByTurn[turnId].orEmpty().also { if (it.isNotEmpty()) usedWorkLogTurns += turnId }
+        } else {
+            emptyList()
+        }
+        if (turnThoughts.isEmpty() && turnTools.isEmpty() && turnWorkLogs.isEmpty()) return
 
+        val turnSubagents = turnWorkLogs.filter { it.kind.equals("subagent", ignoreCase = true) }
+        val turnRegularLogs = turnWorkLogs.filterNot { it.kind.equals("subagent", ignoreCase = true) }
         val resolvedHarness = harnessByTurn[turnId].orEmpty().ifBlank { sessionHarness }
         val streaming = turnThoughts.any { !it.completed } ||
             turnTools.any { isToolCallActive(it.status) } ||
+            turnWorkLogs.any { isToolCallActive(it.status) } ||
             isSessionRunning
         val seq = listOfNotNull(
             turnThoughts.firstOrNull()?.seq?.takeIf { it > 0L },
@@ -360,8 +381,8 @@ internal fun buildInterleavedTimelineItems(
             message = null,
             thoughts = turnThoughts,
             toolCalls = turnTools,
-            pinnedSubagents = emptyList(),
-            regularWorkLogs = emptyList(),
+            pinnedSubagents = turnSubagents,
+            regularWorkLogs = turnRegularLogs,
             isStreaming = streaming,
             isSyntheticPlaceholder = true,
             showDiffSummary = false,
@@ -428,6 +449,14 @@ internal fun buildInterleavedTimelineItems(
                 } else {
                     emptyList()
                 }
+                val turnWorkLogs = if (turnId.isNotBlank() && turnId !in usedWorkLogTurns) {
+                    usedWorkLogTurns += turnId
+                    workLogsByTurn[turnId].orEmpty()
+                } else {
+                    emptyList()
+                }
+                val turnSubagents = turnWorkLogs.filter { it.kind.equals("subagent", ignoreCase = true) }
+                val turnRegularLogs = turnWorkLogs.filterNot { it.kind.equals("subagent", ignoreCase = true) }
                 if (turnId.isNotBlank() && turnId == pendingUserTurnId) {
                     pendingUserTurnId = ""
                 }
@@ -436,7 +465,8 @@ internal fun buildInterleavedTimelineItems(
                 }.ifBlank { sessionHarness }
                 val streaming = msg.streaming ||
                     turnThoughts.any { !it.completed } ||
-                    turnTools.any { isToolCallActive(it.status) }
+                    turnTools.any { isToolCallActive(it.status) } ||
+                    turnWorkLogs.any { isToolCallActive(it.status) }
 
                 val block = TimelineDisplayItem.AssistantTurnBlock(
                     key = "a-$stableMsgKey-${msg.seq}",
@@ -445,8 +475,8 @@ internal fun buildInterleavedTimelineItems(
                     message = msg,
                     thoughts = turnThoughts,
                     toolCalls = turnTools,
-                    pinnedSubagents = emptyList(),
-                    regularWorkLogs = emptyList(),
+                    pinnedSubagents = turnSubagents,
+                    regularWorkLogs = turnRegularLogs,
                     isStreaming = streaming,
                     isSyntheticPlaceholder = false,
                     showDiffSummary = false,
@@ -460,11 +490,12 @@ internal fun buildInterleavedTimelineItems(
         }
     }
 
-    // Flush any remaining unattached thoughts/tools by turnId into synthetic AssistantTurnBlocks
+    // Flush any remaining unattached thoughts/tools/worklogs by turnId into synthetic AssistantTurnBlocks
     // (critical for Turn 2+ before assistant message.delta arrives!)
     val unattachedTurns = LinkedHashSet<String>()
     thoughtsByTurn.keys.filter { it !in usedThoughtTurns }.forEach { unattachedTurns += it }
     toolsByTurn.keys.filter { it !in usedToolTurns }.forEach { unattachedTurns += it }
+    workLogsByTurn.keys.filter { it !in usedWorkLogTurns }.forEach { unattachedTurns += it }
     unattachedTurns.forEach { turnId ->
         emitSyntheticAssistantForTurn(turnId)
     }
@@ -505,40 +536,104 @@ internal fun buildInterleavedTimelineItems(
         normalEntries.add(IndexedTimelineEntry(block, seq, tsMs))
     }
 
-    // Attach WorkLog entries (separating pinned subagents from regular worklogs).
+    // Attach unkeyed WorkLog entries (separating pinned subagents from regular worklogs).
     // If a trailing user turn has arrived with worklog activity and no assistant block after it yet,
     // synthesize a streaming AssistantTurnBlock so worklogs never attach back onto a previous turn.
-    val subagents = timeline.workLog.filter { it.kind.equals("subagent", ignoreCase = true) }
-    val regularLogs = timeline.workLog.filterNot { it.kind.equals("subagent", ignoreCase = true) }
-    if (timeline.workLog.isNotEmpty() && (lastAssistantIdx < 0 || lastUserIdx > lastAssistantIdx)) {
-        val turnKey = lastUserTurnId.ifBlank { "wl-${timeline.workLog.size}" }
-        val synthBlock = TimelineDisplayItem.AssistantTurnBlock(
-            key = "asst-worklog-${timeline.sessionId}-$turnKey",
-            turnId = lastUserTurnId,
-            harness = lastUserHarness.ifBlank { sessionHarness },
-            message = null,
-            thoughts = emptyList(),
-            toolCalls = emptyList(),
-            pinnedSubagents = subagents,
-            regularWorkLogs = regularLogs,
-            isStreaming = isSessionRunning || timeline.workLog.any { isToolCallActive(it.status) },
-            isSyntheticPlaceholder = true,
-            showDiffSummary = false,
-            diffFilesCount = 0,
-            diffAdditions = 0,
-            diffDeletions = 0,
-        )
-        lastAssistantIdx = normalEntries.size
-        normalEntries.add(IndexedTimelineEntry(synthBlock, 0L, 0L))
-    } else if (lastAssistantIdx >= 0 && timeline.workLog.isNotEmpty()) {
-        val existingEntry = normalEntries[lastAssistantIdx]
-        val existingBlock = existingEntry.item as TimelineDisplayItem.AssistantTurnBlock
-        normalEntries[lastAssistantIdx] = existingEntry.copy(
-            item = existingBlock.copy(
+    if (unkeyedWorkLogs.isNotEmpty()) {
+        val subagents = unkeyedWorkLogs.filter { it.kind.equals("subagent", ignoreCase = true) }
+        val regularLogs = unkeyedWorkLogs.filterNot { it.kind.equals("subagent", ignoreCase = true) }
+        if (lastAssistantIdx < 0 || lastUserIdx > lastAssistantIdx) {
+            val turnKey = lastUserTurnId.ifBlank { "wl-${unkeyedWorkLogs.size}" }
+            val synthBlock = TimelineDisplayItem.AssistantTurnBlock(
+                key = "asst-worklog-${timeline.sessionId}-$turnKey",
+                turnId = lastUserTurnId,
+                harness = lastUserHarness.ifBlank { sessionHarness },
+                message = null,
+                thoughts = emptyList(),
+                toolCalls = emptyList(),
                 pinnedSubagents = subagents,
                 regularWorkLogs = regularLogs,
-            ),
-        )
+                isStreaming = isSessionRunning || unkeyedWorkLogs.any { isToolCallActive(it.status) },
+                isSyntheticPlaceholder = true,
+                showDiffSummary = false,
+                diffFilesCount = 0,
+                diffAdditions = 0,
+                diffDeletions = 0,
+            )
+            lastAssistantIdx = normalEntries.size
+            normalEntries.add(IndexedTimelineEntry(synthBlock, 0L, 0L))
+        } else {
+            val existingEntry = normalEntries[lastAssistantIdx]
+            val existingBlock = existingEntry.item as TimelineDisplayItem.AssistantTurnBlock
+            normalEntries[lastAssistantIdx] = existingEntry.copy(
+                item = existingBlock.copy(
+                    pinnedSubagents = existingBlock.pinnedSubagents + subagents,
+                    regularWorkLogs = existingBlock.regularWorkLogs + regularLogs,
+                    isStreaming = existingBlock.isStreaming || unkeyedWorkLogs.any { isToolCallActive(it.status) },
+                ),
+            )
+        }
+    }
+
+    // Populate per-turn canonical/deduplicated ActivitySummary on every AssistantTurnBlock.
+    val assistantIndices = normalEntries.indices.filter {
+        normalEntries[it].item is TimelineDisplayItem.AssistantTurnBlock
+    }
+    val blocksWithRawActivity = assistantIndices.count { idx ->
+        val blk = normalEntries[idx].item as TimelineDisplayItem.AssistantTurnBlock
+        blk.toolCalls.isNotEmpty() || blk.pinnedSubagents.isNotEmpty() || blk.regularWorkLogs.isNotEmpty()
+    }
+    val canonicalSummary = timeline.activitySummary
+    if (blocksWithRawActivity == 0 && canonicalSummary != null && canonicalSummary.hasActivity) {
+        if (lastAssistantIdx < 0 || lastUserIdx > lastAssistantIdx) {
+            val turnKey = lastUserTurnId.ifBlank { "act-${canonicalSummary.totalCount}" }
+            val synthBlock = TimelineDisplayItem.AssistantTurnBlock(
+                key = "asst-activity-${timeline.sessionId}-$turnKey",
+                turnId = lastUserTurnId,
+                harness = lastUserHarness.ifBlank { sessionHarness },
+                message = null,
+                thoughts = emptyList(),
+                toolCalls = emptyList(),
+                pinnedSubagents = emptyList(),
+                regularWorkLogs = emptyList(),
+                activitySummary = canonicalSummary,
+                isStreaming = isSessionRunning || canonicalSummary.activeCount > 0,
+                isSyntheticPlaceholder = true,
+                showDiffSummary = false,
+                diffFilesCount = 0,
+                diffAdditions = 0,
+                diffDeletions = 0,
+            )
+            lastAssistantIdx = normalEntries.size
+            normalEntries.add(IndexedTimelineEntry(synthBlock, 0L, 0L))
+        } else {
+            val existingEntry = normalEntries[lastAssistantIdx]
+            val existingBlock = existingEntry.item as TimelineDisplayItem.AssistantTurnBlock
+            normalEntries[lastAssistantIdx] = existingEntry.copy(
+                item = existingBlock.copy(
+                    activitySummary = canonicalSummary,
+                    isStreaming = existingBlock.isStreaming || canonicalSummary.activeCount > 0,
+                ),
+            )
+        }
+    } else {
+        assistantIndices.forEach { idx ->
+            val existingEntry = normalEntries[idx]
+            val blk = existingEntry.item as TimelineDisplayItem.AssistantTurnBlock
+            val turnWorkLogs = blk.pinnedSubagents + blk.regularWorkLogs
+            val summary = ActivitySummaryFallback.resolveForTurn(
+                canonicalTimelineSummary = canonicalSummary,
+                turnId = blk.turnId,
+                turnToolCalls = blk.toolCalls,
+                turnWorkLogs = turnWorkLogs,
+                isSoleActivityTurn = blocksWithRawActivity == 1 && (blk.toolCalls.isNotEmpty() || turnWorkLogs.isNotEmpty()),
+            )
+            if (summary.hasActivity) {
+                normalEntries[idx] = existingEntry.copy(
+                    item = blk.copy(activitySummary = summary),
+                )
+            }
+        }
     }
 
     // Attach inline diff summary chip to the latest assistant turn block
@@ -978,6 +1073,7 @@ fun ThreadWorkspaceScreen(
                     ThreadPane.CHAT -> {
                         val expandedThoughts = remember(sid) { mutableStateMapOf<String, Boolean>() }
                         val expandedTools = remember(sid) { mutableStateMapOf<String, Boolean>() }
+                        val expandedActivityItems = remember(sid) { mutableStateMapOf<String, Boolean>() }
 
                         Column(modifier = Modifier.fillMaxSize()) {
                             LazyColumn(
@@ -1013,13 +1109,25 @@ fun ThreadWorkspaceScreen(
                                             val thoughtKey = item.key
                                             val thoughtExpanded = expandedThoughts[thoughtKey] ?: false
                                             val toolsExpanded = expandedTools[thoughtKey] ?: false
+                                            val turnItemExpandedMap = item.activitySummary.items.associate { actItem ->
+                                                actItem.id to (expandedActivityItems["$thoughtKey|${actItem.id}"] ?: false)
+                                            }
                                             AssistantTurnCard(
                                                 block = item,
                                                 thoughtExpanded = thoughtExpanded,
                                                 toolsExpanded = toolsExpanded,
+                                                expandedActivityItemIds = turnItemExpandedMap,
                                                 searchQuery = searchQuery,
                                                 onToggleThought = { expandedThoughts[thoughtKey] = !thoughtExpanded },
                                                 onToggleTools = { expandedTools[thoughtKey] = !toolsExpanded },
+                                                onToggleActivityItem = { itemId ->
+                                                    val key = "$thoughtKey|$itemId"
+                                                    expandedActivityItems[key] = !(expandedActivityItems[key] ?: false)
+                                                },
+                                                onInspectActivityItem = { itemId ->
+                                                    expandedTools[thoughtKey] = true
+                                                    expandedActivityItems["$thoughtKey|$itemId"] = true
+                                                },
                                                 onOpenDiff = { activePane = ThreadPane.DIFF },
                                             )
                                         }
@@ -2233,9 +2341,12 @@ private fun AssistantTurnCard(
     block: TimelineDisplayItem.AssistantTurnBlock,
     thoughtExpanded: Boolean,
     toolsExpanded: Boolean,
+    expandedActivityItemIds: Map<String, Boolean>,
     searchQuery: String,
     onToggleThought: () -> Unit,
     onToggleTools: () -> Unit,
+    onToggleActivityItem: (String) -> Unit,
+    onInspectActivityItem: (String) -> Unit,
     onOpenDiff: () -> Unit,
 ) {
     val colors = SkeinTheme.colors
@@ -2264,8 +2375,6 @@ private fun AssistantTurnCard(
         }
         else -> ""
     }
-
-    val totalToolCount = block.toolCalls.size + block.pinnedSubagents.size + block.regularWorkLogs.size
 
     SkeinOutlinedCard(
         modifier = Modifier.fillMaxWidth(),
@@ -2380,127 +2489,17 @@ private fun AssistantTurnCard(
             }
         }
 
-        // 2. Tools & WorkLog Section (Subagents + Active Tools ALWAYS visible even when collapsed!)
-        if (totalToolCount > 0) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = 36.dp)
-                    .clip(RoundedCornerShape(RadiusMD))
-                    .clickable(role = Role.Button, onClick = onToggleTools)
-                    .padding(horizontal = Space1, vertical = Space1),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(SpaceTight),
-            ) {
-                Text(
-                    text = skeinString(SkeinStr.thread_work_summary, totalToolCount),
-                    color = colors.textMuted,
-                    style = SkeinTypographyTokens.monoSmall,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.weight(1f),
-                )
-                Icon(
-                    imageVector = if (toolsExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                    contentDescription = null,
-                    tint = colors.textMuted,
-                    modifier = Modifier.size(16.dp),
-                )
-            }
-
-            // Pinned Subagent chips remain visible even when regular tool group is folded
-            if (block.pinnedSubagents.isNotEmpty()) {
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(SpaceTight),
-                    verticalArrangement = Arrangement.spacedBy(Space1),
-                ) {
-                    block.pinnedSubagents.forEach { sa ->
-                        Surface(
-                            shape = RoundedCornerShape(RadiusPill),
-                            color = lerp(colors.surfaceInset, tokens.statusPlan, 0.14f),
-                            border = BorderStroke(0.5.dp, tokens.statusPlan.copy(alpha = 0.45f)),
-                        ) {
-                            Text(
-                                text = "${skeinString(SkeinStr.thread_subagent_badge)} · ${sa.title}",
-                                color = tokens.statusPlan,
-                                style = SkeinTypographyTokens.monoSmall,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = Space2, vertical = Space1),
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Active running/pending tool calls remain visible live when folded
-            if (!toolsExpanded && block.activeToolCalls.isNotEmpty()) {
-                Column(verticalArrangement = Arrangement.spacedBy(Space1)) {
-                    block.activeToolCalls.forEach { tc ->
-                        ToolCallItemRow(toolCall = tc)
-                    }
-                }
-            }
-
-            // Expanded full WorkLog + ToolCalls details
-            AnimatedVisibility(
-                visible = toolsExpanded,
-                enter = expandVertically(tween(effectiveDuration(ContentMs, reducedMotion))) +
-                    fadeIn(tween(effectiveDuration(ContentMs, reducedMotion))),
-                exit = shrinkVertically(tween(effectiveDuration(ContentMs, reducedMotion))) +
-                    fadeOut(tween(effectiveDuration(ContentMs, reducedMotion))),
-            ) {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(Space1),
-                ) {
-                    block.regularWorkLogs.forEach { wl ->
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(RadiusSM),
-                            color = colors.surfaceInset,
-                            border = BorderStroke(0.5.dp, tokens.hairlineBorder),
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(Space2),
-                                verticalArrangement = Arrangement.spacedBy(SpaceHair),
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(Space2),
-                                ) {
-                                    Text(
-                                        text = wl.title,
-                                        color = colors.text,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    if (wl.additions > 0 || wl.deletions > 0) {
-                                        DiffStatsText(additions = wl.additions, deletions = wl.deletions)
-                                    }
-                                }
-                                if (wl.filePaths.isNotEmpty()) {
-                                    Text(
-                                        text = wl.filePaths.joinToString(" · "),
-                                        color = colors.textMuted,
-                                        style = SkeinTypographyTokens.monoSmall,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    block.toolCalls.forEach { tc ->
-                        ToolCallItemRow(toolCall = tc)
-                    }
-                }
-            }
+        // 2. Orca-style Collapsible Activity Summary Bar (deduplicated counts, 250ms anti-flicker
+        //    live running rows, preserved subagent chips, and click-to-expand item detail drawer).
+        if (block.activitySummary.hasActivity) {
+            ActivitySummaryCard(
+                summary = block.activitySummary,
+                expanded = toolsExpanded,
+                expandedItemIds = expandedActivityItemIds,
+                onToggleExpanded = onToggleTools,
+                onToggleItem = onToggleActivityItem,
+                onInspectActiveItem = onInspectActivityItem,
+            )
         }
 
         // 3. Assistant Markdown Body (+ search match snippet pill if active)
@@ -2570,68 +2569,6 @@ private fun AssistantTurnCard(
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ToolCallItemRow(toolCall: ToolCallState) {
-    val colors = SkeinTheme.colors
-    val tokens = SkeinTheme.tokens
-    val active = isToolCallActive(toolCall.status)
-    val (statusLabel, statusTint) = when (toolCall.status.trim().lowercase()) {
-        "done", "completed", "ok" -> skeinString(SkeinStr.timeline_tool_done) to tokens.statusDone
-        "failed", "error" -> skeinString(SkeinStr.timeline_tool_failed) to tokens.statusFailed
-        else -> skeinString(SkeinStr.timeline_tool_running) to tokens.statusWorking
-    }
-
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(RadiusMD),
-        color = colors.surfaceInset,
-        border = BorderStroke(
-            width = 0.5.dp,
-            color = if (active) tokens.statusWorking.copy(alpha = 0.55f) else tokens.hairlineBorder,
-        ),
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = Space2, vertical = SpaceTight),
-            verticalArrangement = Arrangement.spacedBy(SpaceHair),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(SpaceTight),
-            ) {
-                if (active) {
-                    BraidedThinkingIndicator(
-                        color = tokens.statusWorking,
-                        modifier = Modifier.size(width = 16.dp, height = 12.dp),
-                    )
-                }
-                Text(
-                    text = toolCall.name.ifBlank { toolCall.kind },
-                    color = colors.text,
-                    style = SkeinTypographyTokens.monoMedium,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                if (toolCall.additions > 0 || toolCall.deletions > 0) {
-                    DiffStatsText(additions = toolCall.additions, deletions = toolCall.deletions)
-                }
-                SkeinPill(label = statusLabel, accentColor = statusTint, monospace = true)
-            }
-            if (toolCall.locations.isNotEmpty()) {
-                Text(
-                    text = toolCall.locations.joinToString(" · ") { it.formatCompact() },
-                    color = colors.accent,
-                    style = SkeinTypographyTokens.monoSmall,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
             }
         }
     }
@@ -3431,7 +3368,14 @@ private fun timelineItemMatchesQuery(item: TimelineDisplayItem, query: String): 
                 item.thoughts.any { it.content.contains(query, ignoreCase = true) } ||
                 item.toolCalls.any { it.name.contains(query, ignoreCase = true) || it.output.contains(query, ignoreCase = true) } ||
                 item.pinnedSubagents.any { it.title.contains(query, ignoreCase = true) } ||
-                item.regularWorkLogs.any { it.title.contains(query, ignoreCase = true) }
+                item.regularWorkLogs.any { it.title.contains(query, ignoreCase = true) } ||
+                item.activitySummary.items.any { act ->
+                    act.title.contains(query, ignoreCase = true) ||
+                        act.command.contains(query, ignoreCase = true) ||
+                        act.summary.contains(query, ignoreCase = true) ||
+                        act.output.contains(query, ignoreCase = true) ||
+                        act.filePaths.any { it.contains(query, ignoreCase = true) }
+                }
         }
         is TimelineDisplayItem.PeerMessageItem -> {
             item.peerMessage.body.contains(query, ignoreCase = true) ||
@@ -3470,6 +3414,7 @@ fun ThreadTimelineScreen(
     val colors = SkeinTheme.colors
     val expandedThoughts = remember(session?.id) { mutableStateMapOf<String, Boolean>() }
     val expandedTools = remember(session?.id) { mutableStateMapOf<String, Boolean>() }
+    val expandedActivityItems = remember(session?.id) { mutableStateMapOf<String, Boolean>() }
     var draftText by rememberSaveable(session?.id) { mutableStateOf("") }
 
     val subtitle = listOfNotNull(
@@ -3542,13 +3487,25 @@ fun ThreadTimelineScreen(
                     is TimelineDisplayItem.AssistantTurnBlock -> {
                         val tExp = expandedThoughts[item.key] ?: false
                         val toolExp = expandedTools[item.key] ?: false
+                        val turnItemExpandedMap = item.activitySummary.items.associate { actItem ->
+                            actItem.id to (expandedActivityItems["${item.key}|${actItem.id}"] ?: false)
+                        }
                         AssistantTurnCard(
                             block = item,
                             thoughtExpanded = tExp,
                             toolsExpanded = toolExp,
+                            expandedActivityItemIds = turnItemExpandedMap,
                             searchQuery = "",
                             onToggleThought = { expandedThoughts[item.key] = !tExp },
                             onToggleTools = { expandedTools[item.key] = !toolExp },
+                            onToggleActivityItem = { itemId ->
+                                val key = "${item.key}|$itemId"
+                                expandedActivityItems[key] = !(expandedActivityItems[key] ?: false)
+                            },
+                            onInspectActivityItem = { itemId ->
+                                expandedTools[item.key] = true
+                                expandedActivityItems["${item.key}|$itemId"] = true
+                            },
                             onOpenDiff = {},
                         )
                     }

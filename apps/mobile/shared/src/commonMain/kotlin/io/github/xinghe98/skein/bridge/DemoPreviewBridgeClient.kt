@@ -5,6 +5,8 @@ import io.github.xinghe98.skein.platform.PlatformLock
 import io.github.xinghe98.skein.platform.currentEpochMillis
 import io.github.xinghe98.skein.platform.currentIsoTimestamp
 import io.github.xinghe98.skein.platform.randomUuidString
+import io.github.xinghe98.skein.protocol.ActivitySummary
+import io.github.xinghe98.skein.protocol.ActivitySummaryFallback
 import io.github.xinghe98.skein.protocol.ApprovalRequest
 import io.github.xinghe98.skein.protocol.BranchRef
 import io.github.xinghe98.skein.protocol.Capabilities
@@ -60,6 +62,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -235,6 +239,12 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
     override suspend fun fetchSessionDigest(hostId: String, sessionId: String): Result<SessionDigest> =
         runCatching {
             _state.value.digests[sessionId] ?: error("Unknown demo session $sessionId")
+        }
+
+    override suspend fun sessionActivitySummary(sessionId: String): Result<ActivitySummary> =
+        runCatching {
+            val tl = _state.value.snapshot.timelines[sessionId.trim()]
+            if (tl != null) ActivitySummaryFallback.resolve(tl) else ActivitySummary()
         }
 
     override suspend fun startTurn(
@@ -1756,16 +1766,27 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                 ),
                 workLog = listOf(
                     WorkLogPayload(
-                        entryId = "wl-01",
+                        entryId = "tc-edit-01",
+                        turnId = "turn-01",
                         kind = "edit",
-                        title = "Edited ssh.go & tls.go",
+                        title = "Updated SSH keepalive & TLS pinning",
+                        summary = "internal/transport",
                         filePaths = listOf("internal/transport/ssh.go", "internal/transport/tls.go"),
                         additions = 138,
                         deletions = 7,
                         status = "done",
                     ),
                     WorkLogPayload(
+                        entryId = "tc-vet-01",
+                        turnId = "turn-01",
+                        kind = "command",
+                        title = "go vet ./internal/transport/...",
+                        summary = "/srv/worktrees/wt-auth",
+                        status = "done",
+                    ),
+                    WorkLogPayload(
                         entryId = "wl-02",
+                        turnId = "turn-01",
                         kind = "subagent",
                         title = "Security reviewer verified constant-time digest compare",
                         summary = "Checked subtle.ConstantTimeCompare across wss & relay handshake",
@@ -1775,24 +1796,71 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                 ),
                 toolCalls = listOf(
                     ToolCallState(
+                        toolCallId = "tc-read-01",
+                        seq = 102L,
+                        turnId = "turn-01",
+                        name = "read_file",
+                        kind = "read",
+                        input = buildJsonObject {
+                            put("path", JsonPrimitive("internal/transport/tls.go"))
+                            put("start_line", JsonPrimitive(1))
+                            put("end_line", JsonPrimitive(96))
+                        },
+                        output = "Loaded 96 lines from internal/transport/tls.go (VerifyConnection hook at L42).",
+                        locations = listOf(FileLocation("internal/transport/tls.go", startLine = 1, endLine = 96)),
+                        status = "done",
+                        timestamp = "2026-12-03T03:45:01Z",
+                        updatedAt = "2026-12-03T03:45:01.180Z",
+                    ),
+                    ToolCallState(
                         toolCallId = "tc-edit-01",
                         seq = 103L,
                         turnId = "turn-01",
                         name = "apply_patch",
                         kind = "edit",
-                        locations = listOf(FileLocation("internal/transport/ssh.go", startLine = 42)),
+                        input = buildJsonObject {
+                            put("file", JsonPrimitive("internal/transport/ssh.go"))
+                            put("summary", JsonPrimitive("Add 15s keepAliveLoop and strict VerifyConnection pin check"))
+                        },
+                        output = "Patched internal/transport/ssh.go (+94 -5) and internal/transport/tls.go (+44 -2)",
+                        locations = listOf(
+                            FileLocation("internal/transport/ssh.go", startLine = 42, endLine = 96),
+                            FileLocation("internal/transport/tls.go", startLine = 18, endLine = 64),
+                        ),
                         additions = 138,
                         deletions = 7,
                         status = "done",
+                        timestamp = "2026-12-03T03:45:02Z",
+                        updatedAt = "2026-12-03T03:45:02.420Z",
+                    ),
+                    ToolCallState(
+                        toolCallId = "tc-vet-01",
+                        seq = 104L,
+                        turnId = "turn-01",
+                        name = "bash",
+                        kind = "execute",
+                        input = buildJsonObject {
+                            put("command", JsonPrimitive("go vet ./internal/transport/..."))
+                        },
+                        output = "go vet: 0 issues reported",
+                        status = "done",
+                        timestamp = "2026-12-03T03:45:03Z",
+                        updatedAt = "2026-12-03T03:45:03.650Z",
                     ),
                     ToolCallState(
                         toolCallId = "tc-test-01",
-                        seq = 104L,
+                        seq = 105L,
                         turnId = "turn-01",
                         name = "run_tests",
                         kind = "execute",
+                        input = buildJsonObject {
+                            put("command", JsonPrimitive("go test -race ./internal/transport/..."))
+                            put("cwd", JsonPrimitive("/srv/worktrees/wt-auth"))
+                        },
+                        output = "=== RUN   TestWSSPairingFingerprintPinning\n--- PASS: TestWSSPairingFingerprintPinning (0.14s)\n=== RUN   TestSSHKeepaliveReconnect",
                         locations = listOf(FileLocation("internal/transport/wss_pairing_test.go", startLine = 18)),
                         status = "running",
+                        timestamp = "2026-12-03T03:45:04Z",
                     ),
                 ),
                 optimistic = listOf(
@@ -1814,7 +1882,7 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                         createdAt = "2026-12-03T03:45:06Z",
                     ),
                 ),
-            )
+            ).let { it.copy(activitySummary = it.resolvedActivitySummary()) }
 
             val tlEval = SessionTimeline(
                 sessionId = "sess-eval-export",
@@ -1846,11 +1914,16 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                         turnId = "turn-eval",
                         name = "export_parquet",
                         kind = "execute",
+                        input = buildJsonObject {
+                            put("command", JsonPrimitive("python eval/export.py --precision fp8 --out /data/ml/trainer/out/fp8.parquet"))
+                        },
+                        output = "Exporting shard 3/8 (128 MB written)...",
                         locations = listOf(FileLocation("eval/export.py", startLine = 84)),
                         status = "running",
+                        timestamp = "2026-12-03T03:44:15Z",
                     ),
                 ),
-            )
+            ).let { it.copy(activitySummary = it.resolvedActivitySummary()) }
 
             val tlIdle = SessionTimeline(
                 sessionId = "sess-relay-bench",

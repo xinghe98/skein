@@ -117,6 +117,12 @@ object ProtocolConstants {
     const val OPTIMISTIC_TURN_START = "turn.start"
     const val OPTIMISTIC_TURN_STEER = "turn.steer"
 
+    // Activity categories (internal/client/activity_summary.go)
+    const val ACTIVITY_CATEGORY_COMMAND = "command"
+    const val ACTIVITY_CATEGORY_EDIT = "edit"
+    const val ACTIVITY_CATEGORY_TOOL = "tool"
+    const val ACTIVITY_CATEGORY_SUBAGENT = "subagent"
+
     // Layer 1 Shared Presenter constants (internal/client/presenter.go)
     const val TIMELINE_KIND_USER = "user"
     const val TIMELINE_KIND_ASSISTANT_TURN = "assistant_turn"
@@ -463,6 +469,7 @@ data class ThoughtBlock(
 @Serializable
 data class WorkLogPayload(
     @SerialName("entry_id") val entryId: String = "",
+    @SerialName("turn_id") val turnId: String = "",
     val kind: String = "",
     val title: String = "",
     val summary: String = "",
@@ -496,7 +503,59 @@ data class ToolCallState(
     val deletions: Int = 0,
     val status: String = "",
     val timestamp: String = "",
+    @SerialName("updated_at") val updatedAt: String = "",
 )
+
+@Serializable
+data class ActivityItem(
+    val id: String = "",
+    @SerialName("turn_id") val turnId: String = "",
+    val seq: Long = 0L,
+    val category: String = ProtocolConstants.ACTIVITY_CATEGORY_TOOL,
+    val kind: String = "",
+    val name: String = "",
+    val title: String = "",
+    val command: String = "",
+    val summary: String = "",
+    @SerialName("input_text") val inputText: String = "",
+    val output: String = "",
+    val locations: List<FileLocation> = emptyList(),
+    @SerialName("file_paths") val filePaths: List<String> = emptyList(),
+    val additions: Int = 0,
+    val deletions: Int = 0,
+    val status: String = "",
+    val active: Boolean = false,
+    @SerialName("started_at") val startedAt: String = "",
+    @SerialName("updated_at") val updatedAt: String = "",
+    @SerialName("duration_ms") val durationMs: Long = 0L,
+)
+
+@Serializable
+data class ActivitySummary(
+    @SerialName("command_count") val commandCount: Int = 0,
+    @SerialName("tool_count") val toolCount: Int = 0,
+    @SerialName("edited_file_count") val editedFileCount: Int = 0,
+    @SerialName("subagent_count") val subagentCount: Int = 0,
+    @SerialName("total_count") val totalCount: Int = 0,
+    @SerialName("active_count") val activeCount: Int = 0,
+    @SerialName("active_command_count") val activeCommandCount: Int = 0,
+    @SerialName("failed_count") val failedCount: Int = 0,
+    @SerialName("edited_files") val editedFiles: List<String> = emptyList(),
+    val items: List<ActivityItem> = emptyList(),
+) {
+    val hasActivity: Boolean
+        get() = totalCount > 0 || items.isNotEmpty()
+
+    fun activeItems(): List<ActivityItem> =
+        if (activeCount == 0 || items.isEmpty()) emptyList() else items.filter { it.active }
+
+    fun subagentItems(): List<ActivityItem> =
+        if (subagentCount == 0 || items.isEmpty()) {
+            emptyList()
+        } else {
+            items.filter { it.category == ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT }
+        }
+}
 
 @Serializable
 data class TurnSummary(
@@ -867,12 +926,16 @@ data class SessionTimeline(
     val thoughts: List<ThoughtBlock> = emptyList(),
     @SerialName("work_log") val workLog: List<WorkLogPayload> = emptyList(),
     @SerialName("tool_calls") val toolCalls: List<ToolCallState> = emptyList(),
+    @SerialName("activity_summary") val activitySummary: ActivitySummary? = null,
     val optimistic: List<OptimisticMessage> = emptyList(),
     val turns: Map<String, TurnSummary> = emptyMap(),
     @SerialName("last_error") val lastError: SessionErrorPayload? = null,
     @SerialName("peer_messages") val peerMessages: List<PeerMessage> = emptyList(),
     @SerialName("queued_turns") val queuedTurns: List<QueuedTurn> = emptyList(),
-)
+) {
+    fun resolvedActivitySummary(): ActivitySummary =
+        ActivitySummaryFallback.resolve(this)
+}
 
 @Serializable
 data class StateSnapshot(

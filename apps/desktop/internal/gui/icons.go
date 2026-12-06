@@ -39,6 +39,9 @@ var iconFiles = []struct {
 	{"star-filled.svg", &iconStarFilled},
 	{"square.svg", &iconSquareFilled},
 	{"arrow-up.svg", &iconArrowUp},
+	{"wrench.svg", &iconWrench},
+	{"terminal.svg", &iconTerminal},
+	{"file-pen.svg", &iconFilePen},
 }
 
 var (
@@ -61,6 +64,9 @@ var (
 	iconStarFilled        *ui.SVG // starred
 	iconSquareFilled      *ui.SVG // stop active turn
 	iconArrowUp           *ui.SVG // send / steer / queue prompt
+	iconWrench            *ui.SVG // activity summary bar & generic tool calls
+	iconTerminal          *ui.SVG // command / shell execution rows
+	iconFilePen           *ui.SVG // file edit rows
 )
 
 func init() {

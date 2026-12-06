@@ -3,7 +3,6 @@ package gui
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -11,7 +10,6 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
-	"github.com/xinghe98/skein/internal/client"
 	"github.com/xinghe98/skein/internal/vim"
 	"github.com/xinghe98/skein/pkg/protocol"
 )
@@ -521,15 +519,6 @@ func (app *App) isPeerCardExpanded(msg *timelineMessage) bool {
 		return false
 	}
 	return app.peerCardExpanded[msg.peerFoldKey()]
-}
-
-func isToolCallActive(status string) bool {
-	switch strings.ToLower(strings.TrimSpace(status)) {
-	case "running", "in_progress", "pending":
-		return true
-	default:
-		return false
-	}
 }
 
 func planStepGlyphAndColor(spec ThemeSpec, status string, threadRunning bool) (string, ui.Color) {
@@ -1054,137 +1043,9 @@ func (app *App) renderTimelineMessage(c *ui.Context, spec ThemeSpec, th *threadI
 				return
 			}
 
-			// Assistant: Harness provenance + Thinking disclosure + WorkLog + ToolCalls + Content + Files Changed Chip
+			// Assistant: Harness provenance + Thinking disclosure + Activity summary & details + Content + Files Changed Chip
 			app.renderAssistantHarnessAndThought(c, spec, th, msg)
-
-			// Folded Tools / WorkLog Summary + Zeron Subagent Chips (Less Noise default)
-			hasChildItems := len(msg.WorkLogEntries) > 0 || len(msg.ToolCalls) > 0
-			if msg.WorkLogFiles != "" || hasChildItems {
-				expanded := app.isToolsExpanded(msg)
-				toolCount := len(msg.ToolCalls) + len(msg.WorkLogEntries)
-				summaryText := ""
-				if msg.WorkLogFiles != "" {
-					// The +N -M totals live only in the Diff summary below the reply.
-					summaryText = m.TimelineEditedSummary(msg.WorkLogFiles)
-					if toolCount > 0 {
-						summaryText = fmt.Sprintf("%s · %s", summaryText, m.TimelineWorkSummary(toolCount))
-					}
-				} else {
-					summaryText = m.TimelineWorkSummary(toolCount)
-				}
-				if app.renderInlineDisclosure(c, spec, fmt.Sprintf("worklog-row-%d", msg.ID), summaryText, expanded, true) {
-					if hasChildItems {
-						key := msg.toolFoldKey()
-						app.toolsExpanded[key] = !expanded
-					} else {
-						app.rightPanelOpen = true
-						app.rightTab = rightTabDiff
-					}
-				}
-
-				// Always surface Zeron-style subagent chips cleanly even when tool details are folded
-				var subagents []protocol.WorkLogPayload
-				for _, wl := range msg.WorkLogEntries {
-					if strings.EqualFold(wl.Kind, "subagent") {
-						subagents = append(subagents, wl)
-					}
-				}
-				if len(subagents) > 0 && !expanded {
-					ui.Row(c).FillWidth().Gap(SpaceTight).Wrap().Children(func() {
-						for si, sa := range subagents {
-							ui.Row(c.Key(fmt.Sprintf("subagent-chip-%d-%d", msg.ID, si))).
-								Padding(SpaceHair+1, Space2).
-								Gap(Space1).
-								AlignItems(ui.Center).
-								Background(spec.Tokens.StatusPlan.Alpha(0.14)).
-								Border(1, spec.Tokens.StatusPlan.Alpha(0.35)).
-								Radius(RadiusPill).
-								Children(func() {
-									ui.Text(c, "🤖 "+m.TimelineSubagentBadge()+" · "+sa.Title).
-										FontSize(11).
-										Bold().
-										SingleLine().
-										TextColor(spec.Tokens.StatusPlan)
-								})
-						}
-					})
-				}
-
-				if expanded {
-					ui.Column(c.Key(fmt.Sprintf("tools-body-%d", msg.ID))).
-						FillWidth().
-						Gap(Space2).
-						Transition(transitionDisclosureBody()).
-						Children(func() {
-							if len(msg.WorkLogEntries) > 0 {
-								ui.Column(c).FillWidth().Gap(Space1).Children(func() {
-									for wi, wl := range msg.WorkLogEntries {
-										if strings.EqualFold(wl.Kind, "subagent") {
-											ui.Row(c.Key(fmt.Sprintf("wl-item-%d-%d", msg.ID, wi))).
-												FillWidth().
-												Padding(Space1, Space2).
-												Gap(SpaceTight).
-												AlignItems(ui.Center).
-												Background(spec.Tokens.StatusPlan.Alpha(0.12)).
-												Border(1, spec.Tokens.StatusPlan.Alpha(0.30)).
-												Radius(NestedRadius(RadiusCard, Space2)).
-												Children(func() {
-													ui.Text(c, "🤖 "+m.TimelineSubagentBadge()).FontSize(10).Bold().TextColor(spec.Tokens.StatusPlan)
-													ui.Text(c, wl.Title).FontSize(11).TextColor(t.Text).Grow(1).SingleLine()
-												})
-											continue
-										}
-										fileSummary := ""
-										if len(wl.FilePaths) > 0 {
-											fileSummary = filepath.Base(wl.FilePaths[0])
-										}
-										ui.Row(c.Key(fmt.Sprintf("wl-item-%d-%d", msg.ID, wi))).
-											FillWidth().
-											Padding(3, Space2).
-											Gap(SpaceTight).
-											Background(spec.Tokens.TrayBg).
-											Radius(RadiusSM).
-											Children(func() {
-												ui.Text(c, "["+wl.Kind+"]").FontSize(10).Bold().TextColor(t.Accent)
-												ui.Text(c, wl.Title).FontSize(11).TextColor(t.TextMuted).Grow(1).SingleLine()
-												if fileSummary != "" {
-													ui.Text(c, fileSummary).FontSize(11).TextColor(t.TextMuted)
-												}
-											})
-									}
-								})
-							}
-							if len(msg.ToolCalls) > 0 {
-								ui.Column(c).FillWidth().Gap(Space1).Children(func() {
-									for ti, tc := range msg.ToolCalls {
-										app.renderToolCallCard(c, spec, msg.ID, ti, tc)
-									}
-								})
-							}
-						})
-				} else if !app.hasToolsExplicitToggle(msg) && len(msg.ToolCalls) > 0 {
-					// Keep actively running tool calls visible live while historical/done tools remain folded
-					var activeCalls []struct {
-						idx int
-						tc  client.ToolCallState
-					}
-					for ti, tc := range msg.ToolCalls {
-						if isToolCallActive(tc.Status) {
-							activeCalls = append(activeCalls, struct {
-								idx int
-								tc  client.ToolCallState
-							}{ti, tc})
-						}
-					}
-					if len(activeCalls) > 0 {
-						ui.Column(c).FillWidth().Gap(Space1).Children(func() {
-							for _, item := range activeCalls {
-								app.renderToolCallCard(c, spec, msg.ID, item.idx, item.tc)
-							}
-						})
-					}
-				}
-			}
+			app.renderTimelineActivitySection(c, spec, msg)
 
 			if isVisualCard {
 				ui.Column(c.Key(fmt.Sprintf("timeline-visual-card-%d", msg.ID))).
@@ -1523,69 +1384,6 @@ func (app *App) renderTimelineCodeFocusedPill(c *ui.Context, msgID int) {
 			Padding(2, 8).
 			Radius(999)
 	})
-}
-
-func (app *App) renderToolCallCard(c *ui.Context, spec ThemeSpec, msgID, idx int, tc client.ToolCallState) {
-	t := c.Theme()
-	m := app.msgs()
-	statusLabel := m.ToolCallRunning()
-	statusCol := spec.Tokens.StatusWorking
-	switch tc.Status {
-	case "done", "completed", "ok":
-		statusLabel = m.ToolCallDone()
-		statusCol = spec.Tokens.StatusDone
-	case "failed", "error":
-		statusLabel = m.ToolCallFailed()
-		statusCol = spec.Tokens.StatusFailed
-	}
-	locText := ""
-	if len(tc.Locations) > 0 {
-		loc := tc.Locations[0]
-		locText = filepath.Base(loc.Path)
-		if loc.StartLine > 0 {
-			locText = fmt.Sprintf("%s:L%d", locText, loc.StartLine)
-		}
-	}
-	ui.Row(c.Key(fmt.Sprintf("tc-item-%d-%d", msgID, idx))).
-		FillWidth().
-		Padding(4, 8).
-		Gap(8).
-		AlignItems(ui.Center).
-		Background(t.Surface).
-		Border(1, t.Border).
-		Radius(6).
-		Children(func() {
-			ui.Text(c, statusLabel).
-				FontSize(10).
-				Bold().
-				TextColor(statusCol).
-				Background(statusCol.Alpha(0.14)).
-				Padding(1, 5).
-				Radius(4)
-			ui.Text(c, tc.Name).
-				FontSize(11).
-				Bold().
-				TextColor(t.Text).
-				SingleLine().
-				TruncateMiddle().
-				MinWidth(0).
-				Grow(1)
-			if locText != "" {
-				ui.Text(c, locText).FontSize(11).TextColor(t.TextMuted).SingleLine()
-			}
-			if tc.Additions > 0 || tc.Deletions > 0 {
-				ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, fmt.Sprintf("+%d", tc.Additions)).
-						FontSize(10).
-						SingleLine().
-						TextColor(spec.BadgeAddition)
-					ui.Text(c, fmt.Sprintf("-%d", tc.Deletions)).
-						FontSize(10).
-						SingleLine().
-						TextColor(spec.BadgeDeletion)
-				})
-			}
-		})
 }
 
 func (app *App) renderPlanTray(c *ui.Context, spec ThemeSpec, th *threadItem, maxW float32) {
@@ -3043,54 +2841,4 @@ func (app *App) renderTimelineTurnRail(c *ui.Context, spec ThemeSpec, msgs []*ti
 				}
 			}
 		})
-}
-
-// renderInlineDisclosure is the shared quiet disclosure primitive used by the
-// work-log summary (and mirrored by the thinking meta row): 12px muted text
-// ending in › / ⌄, its text optically flush with the reply body (the hover
-// background bleeds left through a negative margin). It returns true when
-// clicked.
-func (app *App) renderInlineDisclosure(c *ui.Context, spec ThemeSpec, key, label string, expanded, clickable bool) bool {
-	t := c.Theme()
-	arrow := "›"
-	if expanded {
-		arrow = "⌄"
-	}
-	row := ui.Row(c.Key(key)).
-		Label(label).
-		Height(assistantMetaRowH).
-		Padding(0, SpaceTight).
-		Margin(0, 0, 0, -SpaceTight).
-		Gap(Space1).
-		Radius(RadiusSM).
-		AlignItems(ui.Center).
-		AlignSelf(ui.Start).
-		Transition(transitionInteractiveColors())
-	if clickable {
-		row.Role(ui.RoleButton).
-			Expanded(expanded).
-			Focusable().
-			KeepFocus().
-			TabStop(false).
-			Cursor(ui.CursorPointer)
-		switch {
-		case row.Pressed():
-			row.Background(spec.Tokens.MenuSelectedBg)
-		case row.Hovered():
-			row.Background(t.SurfaceHover)
-		}
-	}
-	row.Children(func() {
-		ui.Text(c, label).
-			FontSize(12).
-			FontFeatures("tnum").
-			SingleLine().
-			TruncateMiddle().
-			MinWidth(0).
-			TextColor(t.TextMuted)
-		if clickable {
-			ui.Text(c, arrow).FontSize(12).SingleLine().Shrink(0).TextColor(t.TextMuted)
-		}
-	})
-	return clickable && row.Clicked()
 }
