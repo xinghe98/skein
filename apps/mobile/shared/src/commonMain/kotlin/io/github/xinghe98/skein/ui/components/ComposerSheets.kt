@@ -1,11 +1,14 @@
 package io.github.xinghe98.skein.ui.components
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,8 +26,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -33,14 +35,15 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.GppGood
 import androidx.compose.material.icons.outlined.GppMaybe
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.StarBorder
+import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -48,7 +51,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -61,8 +63,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -71,6 +76,9 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.skeinString
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -81,26 +89,17 @@ import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.Session
 import io.github.xinghe98.skein.protocol.SlashCommand
 import io.github.xinghe98.skein.protocol.WorktreeInfo
-import io.github.xinghe98.skein.ui.theme.RadiusCard
-import io.github.xinghe98.skein.ui.theme.RadiusComposer
-import io.github.xinghe98.skein.ui.theme.RadiusLG
-import io.github.xinghe98.skein.ui.theme.RadiusMD
-import io.github.xinghe98.skein.ui.theme.RadiusPill
-import io.github.xinghe98.skein.ui.theme.RadiusSM
-import io.github.xinghe98.skein.ui.theme.RadiusXL
+import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.SkeinSurfaceTokens
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
 import io.github.xinghe98.skein.ui.theme.Space1
 import io.github.xinghe98.skein.ui.theme.Space2
 import io.github.xinghe98.skein.ui.theme.Space3
-import io.github.xinghe98.skein.ui.theme.Space4
 import io.github.xinghe98.skein.ui.theme.SpaceHair
 import io.github.xinghe98.skein.ui.theme.SpaceTight
-import io.github.xinghe98.skein.ui.theme.StandardMs
-import io.github.xinghe98.skein.ui.theme.effectiveDuration
-import io.github.xinghe98.skein.ui.theme.nestedRadius
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
+import io.github.xinghe98.skein.ui.theme.zeronPressScale
 
 private val STRUCTURED_HARNESSES = listOf(
     ProtocolConstants.HARNESS_CODEX,
@@ -129,98 +128,103 @@ fun AccessAndPlanSheet(
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
+    val reducedMotion = rememberReducedMotion()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val itemRadius = nestedRadius(RadiusXL, Space2)
+
+    val modeOptions = listOf(
+        Triple(ProtocolConstants.ACCESS_ASK, SkeinStr.access_mode_ask to SkeinStr.access_mode_ask_hint, Icons.Outlined.GppGood),
+        Triple(ProtocolConstants.ACCESS_AUTO_EDIT, SkeinStr.access_mode_auto_edit to SkeinStr.access_mode_auto_edit_hint, Icons.Outlined.Edit),
+        Triple(ProtocolConstants.ACCESS_FULL_AUTO, SkeinStr.access_mode_full_auto to SkeinStr.access_mode_full_auto_hint, Icons.Outlined.GppMaybe),
+    )
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = RadiusComposer, topEnd = RadiusComposer),
-        containerColor = tokens.popoverBg,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = SkeinTheme.zeronSheetBg,
         contentColor = colors.text,
         scrimColor = tokens.backdropScrim,
-        dragHandle = { BottomSheetDefaults.DragHandle(color = colors.borderControl) },
+        dragHandle = { BottomSheetDefaults.DragHandle(color = colors.borderControl.copy(alpha = 0.7f)) },
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = Space4, vertical = Space2),
-            verticalArrangement = Arrangement.spacedBy(Space2),
+                .padding(horizontal = 20.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            // Expressive Zeron sheet header
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
                     text = skeinString(SkeinStr.access_sheet_title),
                     color = colors.text,
-                    style = MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.headlineSmall,
+                    modifier = Modifier.weight(1f),
                 )
-                IconButton(
+                ZeronTonalCircleButton(
+                    icon = Icons.Outlined.Close,
+                    contentDescription = skeinString(SkeinStr.common_close),
                     onClick = onDismiss,
-                    modifier = Modifier.size(40.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Close,
-                        contentDescription = skeinString(SkeinStr.common_close),
-                        tint = colors.textMuted,
-                    )
-                }
+                    size = 40.dp,
+                    iconSize = 20.dp,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    contentColor = colors.text,
+                )
             }
 
-            AccessModeRadioOption(
-                title = skeinString(SkeinStr.access_mode_ask),
-                hint = skeinString(SkeinStr.access_mode_ask_hint),
-                icon = Icons.Outlined.GppGood,
-                selected = effectiveBaseMode == ProtocolConstants.ACCESS_ASK,
-                radius = itemRadius,
-                onClick = { onSelectBaseMode(ProtocolConstants.ACCESS_ASK) },
-            )
-            AccessModeRadioOption(
-                title = skeinString(SkeinStr.access_mode_auto_edit),
-                hint = skeinString(SkeinStr.access_mode_auto_edit_hint),
-                icon = Icons.Outlined.Edit,
-                selected = effectiveBaseMode == ProtocolConstants.ACCESS_AUTO_EDIT,
-                radius = itemRadius,
-                onClick = { onSelectBaseMode(ProtocolConstants.ACCESS_AUTO_EDIT) },
-            )
-            AccessModeRadioOption(
-                title = skeinString(SkeinStr.access_mode_full_auto),
-                hint = skeinString(SkeinStr.access_mode_full_auto_hint),
-                icon = Icons.Outlined.GppMaybe,
-                selected = effectiveBaseMode == ProtocolConstants.ACCESS_FULL_AUTO,
-                radius = itemRadius,
-                onClick = { onSelectBaseMode(ProtocolConstants.ACCESS_FULL_AUTO) },
-            )
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = Space1)
-                    .height(1.dp)
-                    .background(tokens.hairlineBorder),
-            )
+            // Segmented Access options (outer = 22.dp, inner = 6.dp, 2.dp gap)
+            ZeronSegmentedGroup(
+                count = modeOptions.size,
+                horizontalPadding = 0.dp,
+                outerRadius = 22.dp,
+                innerRadius = 6.dp,
+            ) { idx, shape ->
+                val (mode, keys, icon) = modeOptions[idx]
+                AccessModeRadioOption(
+                    title = skeinString(keys.first),
+                    hint = skeinString(keys.second),
+                    icon = icon,
+                    isSelected = effectiveBaseMode == mode,
+                    shape = shape,
+                    onClick = { onSelectBaseMode(mode) },
+                )
+            }
 
             // Orthogonal Plan Mode switch — NEVER auto-dismisses the sheet
+            val planCardBg by animateColorAsState(
+                targetValue = if (isPlanMode) {
+                    lerp(SkeinTheme.zeronCardBg, tokens.statusPlan, 0.14f)
+                } else {
+                    SkeinTheme.zeronCardBg
+                },
+                animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+                label = "plan-toggle-bg",
+            )
+            val planInteraction = remember { MutableInteractionSource() }
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(itemRadius))
-                    .clickable(role = Role.Switch) { onTogglePlanMode() },
-                shape = RoundedCornerShape(itemRadius),
-                color = if (isPlanMode) tokens.menuSelectedBg else Color.Transparent,
-                border = BorderStroke(
-                    width = 1.dp,
-                    color = if (isPlanMode) tokens.statusPlan.copy(alpha = 0.55f) else tokens.hairlineBorder,
-                ),
+                    .zeronPressScale(planInteraction, pressedScale = 0.985f)
+                    .clip(RoundedCornerShape(22.dp))
+                    .clickable(
+                        interactionSource = planInteraction,
+                        indication = null,
+                        role = Role.Switch,
+                    ) { onTogglePlanMode() },
+                shape = RoundedCornerShape(22.dp),
+                color = planCardBg,
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .defaultMinSize(minHeight = 56.dp)
-                        .padding(horizontal = Space3, vertical = Space2),
+                        .defaultMinSize(minHeight = 60.dp)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(Space3),
                 ) {
@@ -235,7 +239,7 @@ fun AccessAndPlanSheet(
                             Text(
                                 text = skeinString(SkeinStr.access_plan_mode),
                                 color = colors.text,
-                                style = MaterialTheme.typography.titleSmall,
+                                style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold,
                             )
                             if (isPlanMode) {
@@ -258,14 +262,14 @@ fun AccessAndPlanSheet(
                             checkedThumbColor = colors.accentText,
                             checkedTrackColor = tokens.statusPlan,
                             uncheckedThumbColor = colors.textMuted,
-                            uncheckedTrackColor = colors.surfaceInset,
-                            uncheckedBorderColor = colors.borderControl,
+                            uncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            uncheckedBorderColor = Color.Transparent,
                         ),
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(Space2))
+            Spacer(modifier = Modifier.height(8.dp))
         }
     }
 }
@@ -275,47 +279,70 @@ private fun AccessModeRadioOption(
     title: String,
     hint: String,
     icon: ImageVector,
-    selected: Boolean,
-    radius: androidx.compose.ui.unit.Dp,
+    isSelected: Boolean,
+    shape: Shape,
     onClick: () -> Unit,
 ) {
     val colors = SkeinTheme.colors
-    val tokens = SkeinTheme.tokens
+    val reducedMotion = rememberReducedMotion()
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val bg by animateColorAsState(
+        targetValue = when {
+            isSelected -> lerp(SkeinTheme.zeronCardBg, colors.accent, 0.14f)
+            pressed -> lerp(SkeinTheme.zeronCardBg, colors.text, 0.06f)
+            else -> SkeinTheme.zeronCardBg
+        },
+        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+        label = "access-row-bg",
+    )
+    val checkAlpha by animateFloatAsState(
+        targetValue = if (isSelected) 1f else 0f,
+        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+        label = "access-row-check",
+    )
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(radius))
-            .clickable(role = Role.RadioButton, onClick = onClick),
-        shape = RoundedCornerShape(radius),
-        color = if (selected) tokens.menuSelectedBg else Color.Transparent,
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (selected) tokens.activeBorder else tokens.hairlineBorder,
-        ),
+            .zeronPressScale(interaction, pressedScale = 0.985f)
+            .clip(shape)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                role = Role.RadioButton,
+                onClick = onClick,
+            )
+            .semantics {
+                role = Role.RadioButton
+                selected = isSelected
+            },
+        shape = shape,
+        color = bg,
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .defaultMinSize(minHeight = 52.dp)
-                .padding(horizontal = Space3, vertical = Space2),
+                .defaultMinSize(minHeight = 58.dp)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Space3),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = if (selected) colors.accent else colors.textMuted,
-                modifier = Modifier.size(20.dp),
+            ZeronIconTile(
+                icon = icon,
+                tint = if (isSelected) colors.accent else colors.textMuted,
+                size = 38.dp,
+                iconSize = 19.dp,
+                cornerRadius = 13.dp,
             )
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(SpaceHair),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 Text(
                     text = title,
                     color = colors.text,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                 )
                 Text(
                     text = hint,
@@ -323,14 +350,14 @@ private fun AccessModeRadioOption(
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
-            if (selected) {
-                Icon(
-                    imageVector = Icons.Outlined.Check,
-                    contentDescription = null,
-                    tint = colors.accent,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
+            Icon(
+                imageVector = Icons.Outlined.Check,
+                contentDescription = null,
+                tint = colors.accent,
+                modifier = Modifier
+                    .size(20.dp)
+                    .alpha(checkAlpha),
+            )
         }
     }
 }
@@ -438,54 +465,72 @@ fun WhereWorktreeSheet(
             unCheckedOutBranches.any { it.name.equals(trimmedQuery, ignoreCase = true) }
         )
 
+    val reducedMotion = rememberReducedMotion()
+    val branchChevronRotation by animateFloatAsState(
+        targetValue = if (showBranchesList) 180f else 0f,
+        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+        label = "where-branch-chevron",
+    )
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = RadiusComposer, topEnd = RadiusComposer),
-        containerColor = tokens.popoverBg,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = SkeinTheme.zeronSheetBg,
         contentColor = colors.text,
         scrimColor = tokens.backdropScrim,
-        dragHandle = { BottomSheetDefaults.DragHandle(color = colors.borderControl) },
+        dragHandle = { BottomSheetDefaults.DragHandle(color = colors.borderControl.copy(alpha = 0.7f)) },
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = Space4, vertical = Space2),
-            verticalArrangement = Arrangement.spacedBy(Space2),
+                .padding(horizontal = 20.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(Space2),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = skeinString(SkeinStr.where_sheet_title),
                         color = colors.text,
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.headlineSmall,
                     )
                     val meta = listOf(hostName, projectName).filter { it.isNotBlank() }.joinToString(" · ")
                     if (meta.isNotEmpty()) {
+                        Spacer(Modifier.height(2.dp))
                         Text(
                             text = meta,
                             color = colors.textMuted,
-                            style = SkeinTypographyTokens.monoSmall,
+                            style = MaterialTheme.typography.bodyMedium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
-                IconButton(
+                ZeronTonalCircleButton(
+                    icon = Icons.Outlined.Refresh,
+                    contentDescription = skeinString(SkeinStr.common_refresh),
                     onClick = onRefresh,
-                    modifier = Modifier.size(40.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Refresh,
-                        contentDescription = skeinString(SkeinStr.common_refresh),
-                        tint = colors.textMuted,
-                    )
-                }
+                    size = 40.dp,
+                    iconSize = 19.dp,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    contentColor = colors.text,
+                )
+                ZeronTonalCircleButton(
+                    icon = Icons.Outlined.Close,
+                    contentDescription = skeinString(SkeinStr.common_close),
+                    onClick = onDismiss,
+                    size = 40.dp,
+                    iconSize = 20.dp,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    contentColor = colors.text,
+                )
             }
 
             SheetSearchBar(
@@ -508,17 +553,23 @@ fun WhereWorktreeSheet(
                         Text(
                             text = skeinString(SkeinStr.where_branch_none),
                             color = colors.textMuted,
-                            style = MaterialTheme.typography.bodySmall,
+                            style = MaterialTheme.typography.bodyMedium,
                         )
                     }
                 } else {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.spacedBy(Space1),
+                        verticalArrangement = Arrangement.spacedBy(ZeronSegmentedGap),
                     ) {
-                        items(filteredWorktrees, key = { "wt-${it.worktree.id}" }) { row ->
+                        itemsIndexed(filteredWorktrees, key = { _, it -> "wt-${it.worktree.id}" }) { idx, row ->
                             WhereWorktreeItemRow(
                                 row = row,
+                                shape = zeronSegmentShape(
+                                    index = idx,
+                                    count = filteredWorktrees.size,
+                                    outer = 22.dp,
+                                    inner = 6.dp,
+                                ),
                                 onClick = {
                                     onSelectWorktree(row.worktree)
                                     onDismiss()
@@ -531,63 +582,60 @@ fun WhereWorktreeSheet(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .padding(top = 10.dp, bottom = 4.dp)
                                         .defaultMinSize(minHeight = 40.dp)
-                                        .clip(RoundedCornerShape(RadiusMD))
+                                        .clip(CircleShape)
                                         .clickable(role = Role.Button) {
                                             if (trimmedQuery.isEmpty()) {
                                                 branchesExpanded = !branchesExpanded
                                             }
                                         }
-                                        .padding(horizontal = Space2, vertical = Space1),
+                                        .padding(horizontal = 10.dp, vertical = Space1),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(SpaceTight),
                                 ) {
                                     Text(
                                         text = skeinString(SkeinStr.where_branch_from_branch),
-                                        color = colors.textMuted,
-                                        style = SkeinTypographyTokens.monoSmall,
-                                        fontWeight = FontWeight.SemiBold,
+                                        color = colors.accent,
+                                        style = MaterialTheme.typography.titleSmall,
                                         modifier = Modifier.weight(1f),
                                     )
                                     Text(
                                         text = "${filteredBranches.size}",
                                         color = colors.textMuted,
-                                        style = SkeinTypographyTokens.monoSmall,
+                                        style = MaterialTheme.typography.labelLarge,
                                     )
                                     if (trimmedQuery.isEmpty()) {
                                         Icon(
-                                            imageVector = if (showBranchesList) {
-                                                Icons.Outlined.ExpandLess
-                                            } else {
-                                                Icons.Outlined.ExpandMore
-                                            },
+                                            imageVector = Icons.Outlined.ExpandMore,
                                             contentDescription = null,
                                             tint = colors.textMuted,
-                                            modifier = Modifier.size(16.dp),
+                                            modifier = Modifier
+                                                .size(18.dp)
+                                                .rotate(branchChevronRotation),
                                         )
                                     }
                                 }
                             }
 
                             if (showBranchesList) {
-                                items(filteredBranches, key = { "br-${it.name}" }) { br ->
-                                    Surface(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(RadiusMD))
-                                            .clickable(role = Role.Button) {
-                                                onCreateFromBranch(br.name)
-                                                onDismiss()
-                                            },
-                                        shape = RoundedCornerShape(RadiusMD),
-                                        color = Color.Transparent,
-                                        border = BorderStroke(0.5.dp, tokens.hairlineBorder),
+                                itemsIndexed(filteredBranches, key = { _, it -> "br-${it.name}" }) { idx, br ->
+                                    val shape = zeronSegmentShape(
+                                        index = idx,
+                                        count = filteredBranches.size,
+                                        outer = 22.dp,
+                                        inner = 6.dp,
+                                    )
+                                    ZeronSegmentedRow(
+                                        shape = shape,
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                                        onClick = {
+                                            onCreateFromBranch(br.name)
+                                            onDismiss()
+                                        },
                                     ) {
                                         Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .defaultMinSize(minHeight = 48.dp)
-                                                .padding(horizontal = Space3, vertical = Space2),
+                                            modifier = Modifier.fillMaxWidth(),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(Space2),
                                         ) {
@@ -618,73 +666,86 @@ fun WhereWorktreeSheet(
                 }
             }
 
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(1.dp)
-                    .background(tokens.hairlineBorder),
-            )
-
-            // Fixed bottom create actions
+            // Fixed bottom create actions (Zeron CircleShape pills)
             Column(
                 modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(SpaceTight),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (trimmedQuery.isNotEmpty() && !hasExactMatch) {
-                    OutlinedButton(
+                    val namedInteraction = remember { MutableInteractionSource() }
+                    Surface(
                         onClick = {
                             onCreateIsolatedWorktree(trimmedQuery)
                             onDismiss()
                         },
+                        interactionSource = namedInteraction,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .defaultMinSize(minHeight = 48.dp),
-                        shape = RoundedCornerShape(RadiusLG),
-                        border = BorderStroke(1.dp, colors.accent),
-                        colors = skeinOutlinedButtonColors(contentColor = colors.accent),
+                            .defaultMinSize(minHeight = 48.dp)
+                            .zeronPressScale(namedInteraction, pressedScale = 0.985f),
+                        shape = CircleShape,
+                        color = colors.accent,
+                        contentColor = colors.accentText,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Add,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = skeinString(SkeinStr.where_create_named_worktree, trimmedQuery),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+
+                val autoInteraction = remember { MutableInteractionSource() }
+                Surface(
+                    onClick = {
+                        onCreateIsolatedWorktree("")
+                        onDismiss()
+                    },
+                    interactionSource = autoInteraction,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .zeronPressScale(autoInteraction, pressedScale = 0.985f),
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    contentColor = colors.text,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Add,
                             contentDescription = null,
-                            modifier = Modifier.size(16.dp),
+                            modifier = Modifier.size(18.dp),
                         )
-                        Spacer(modifier = Modifier.width(Space1))
+                        Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = skeinString(SkeinStr.where_create_named_worktree, trimmedQuery),
-                            style = MaterialTheme.typography.labelMedium,
+                            text = skeinString(SkeinStr.where_create_auto_worktree),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
-
-                OutlinedButton(
-                    onClick = {
-                        onCreateIsolatedWorktree("")
-                        onDismiss()
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 48.dp),
-                    shape = RoundedCornerShape(RadiusLG),
-                    border = BorderStroke(1.dp, colors.borderControl),
-                    colors = skeinOutlinedButtonColors(contentColor = colors.text),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Add,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(modifier = Modifier.width(Space1))
-                    Text(
-                        text = skeinString(SkeinStr.where_create_auto_worktree),
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
             }
-            Spacer(modifier = Modifier.height(Space1))
+            Spacer(modifier = Modifier.height(6.dp))
         }
     }
 }
@@ -692,28 +753,43 @@ fun WhereWorktreeSheet(
 @Composable
 private fun WhereWorktreeItemRow(
     row: WhereWorktreeRowModel,
+    shape: Shape,
     onClick: () -> Unit,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
+    val reducedMotion = rememberReducedMotion()
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val bg by animateColorAsState(
+        targetValue = when {
+            row.isCurrent -> lerp(SkeinTheme.zeronCardBg, colors.accent, 0.14f)
+            pressed -> lerp(SkeinTheme.zeronCardBg, colors.text, 0.06f)
+            else -> SkeinTheme.zeronCardBg
+        },
+        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+        label = "where-row-bg",
+    )
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(RadiusMD))
-            .clickable(role = Role.Button, onClick = onClick),
-        shape = RoundedCornerShape(RadiusMD),
-        color = if (row.isCurrent) tokens.menuSelectedBg else Color.Transparent,
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (row.isCurrent) tokens.activeBorder else tokens.hairlineBorder,
-        ),
+            .zeronPressScale(interaction, pressedScale = 0.985f)
+            .clip(shape)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            ),
+        shape = shape,
+        color = bg,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .defaultMinSize(minHeight = 48.dp)
-                .padding(horizontal = Space3, vertical = Space2),
-            verticalArrangement = Arrangement.spacedBy(Space1),
+                .defaultMinSize(minHeight = 52.dp)
+                .padding(horizontal = 14.dp, vertical = 11.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -724,7 +800,7 @@ private fun WhereWorktreeItemRow(
                     text = "⎇ ${row.displayBranch}",
                     color = colors.text,
                     style = SkeinTypographyTokens.monoMedium,
-                    fontWeight = if (row.isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                    fontWeight = if (row.isCurrent) FontWeight.SemiBold else FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
@@ -844,6 +920,7 @@ fun ModelEffortHarnessSheet(
     onToggleStarredModel: (modelKey: String) -> Unit,
     onRefreshModels: (harness: String) -> Unit,
     onDismiss: () -> Unit,
+    hostName: String = "",
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -883,57 +960,118 @@ fun ModelEffortHarnessSheet(
         mutableStateOf(activeEfforts.size <= 1)
     }
     var selectedTab by remember(normalizedHarness) { mutableStateOf(normalizedHarness) }
+    var lastHarnessTab by remember(normalizedHarness) { mutableStateOf(normalizedHarness) }
     var searchQuery by remember { mutableStateOf("") }
+
+    val subtitleText = remember(normalizedHarness, hostName) {
+        listOf(
+            "${harnessGlyph(normalizedHarness)} ${harnessShortName(normalizedHarness)}",
+            hostName.takeIf { it.isNotBlank() },
+        ).filterNotNull().joinToString(" · ")
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = RadiusComposer, topEnd = RadiusComposer),
-        containerColor = tokens.popoverBg,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = SkeinTheme.zeronSheetBg,
         contentColor = colors.text,
         scrimColor = tokens.backdropScrim,
-        dragHandle = { BottomSheetDefaults.DragHandle(color = colors.borderControl) },
+        dragHandle = { BottomSheetDefaults.DragHandle(color = colors.borderControl.copy(alpha = 0.7f)) },
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .animateContentSize(animationSpec = tween(effectiveDuration(StandardMs, reducedMotion)))
-                .padding(horizontal = Space4, vertical = Space2),
-            verticalArrangement = Arrangement.spacedBy(Space2),
+                .animateContentSize(animationSpec = SkeinMotion.intSizeSpatialSpec(reducedMotion))
+                .padding(horizontal = 20.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            // Expressive Zeron Sheet Header (matching Zeron ModelPicker.kt:170-197)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = skeinString(SkeinStr.model_sheet_title),
+                        color = colors.text,
+                        style = MaterialTheme.typography.headlineSmall,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = subtitleText,
+                        color = colors.textMuted,
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (expandedCatalog) {
+                    ZeronTonalCircleButton(
+                        icon = Icons.Outlined.Refresh,
+                        contentDescription = skeinString(SkeinStr.model_refresh_btn),
+                        onClick = {
+                            val targetHarness = if (selectedTab == TAB_STARRED) "" else selectedTab
+                            onRefreshModels(targetHarness)
+                        },
+                        size = 40.dp,
+                        iconSize = 19.dp,
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        contentColor = colors.text,
+                    )
+                }
+                ZeronTonalCircleButton(
+                    icon = Icons.Outlined.Close,
+                    contentDescription = skeinString(SkeinStr.common_close),
+                    onClick = onDismiss,
+                    size = 40.dp,
+                    iconSize = 20.dp,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    contentColor = colors.text,
+                )
+            }
+
             if (!expandedCatalog) {
-                // Stage 1: Compact model summary header + 74dp Effort Slider
+                // Stage 1: Compact Zeron active model card + 74dp Effort Slider
+                val compactInteraction = remember { MutableInteractionSource() }
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(RadiusLG))
-                        .clickable(role = Role.Button) { expandedCatalog = true },
-                    shape = RoundedCornerShape(RadiusLG),
-                    color = colors.surfaceInset,
-                    border = BorderStroke(1.dp, tokens.hairlineBorder),
+                        .zeronPressScale(compactInteraction, pressedScale = 0.985f)
+                        .clip(RoundedCornerShape(22.dp))
+                        .clickable(
+                            interactionSource = compactInteraction,
+                            indication = null,
+                            role = Role.Button,
+                        ) { expandedCatalog = true },
+                    shape = RoundedCornerShape(22.dp),
+                    color = SkeinTheme.zeronCardBg,
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .defaultMinSize(minHeight = 52.dp)
-                            .padding(horizontal = Space3, vertical = Space2),
+                            .defaultMinSize(minHeight = 62.dp)
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(Space2),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Text(
-                            text = harnessGlyph(normalizedHarness),
-                            color = colors.accent,
-                            style = SkeinTypographyTokens.monoLarge,
+                        ZeronHarnessTile(
+                            harness = normalizedHarness,
+                            projectName = activeModel.displayName.ifBlank { activeModel.id },
+                            size = 42.dp,
                         )
                         Column(
                             modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(SpaceHair),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
                             Text(
                                 text = activeModel.displayName.ifBlank { activeModel.id },
                                 color = colors.text,
-                                style = MaterialTheme.typography.titleSmall,
+                                style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -941,17 +1079,23 @@ fun ModelEffortHarnessSheet(
                             Text(
                                 text = harnessShortName(normalizedHarness),
                                 color = colors.textMuted,
-                                style = SkeinTypographyTokens.monoSmall,
+                                style = MaterialTheme.typography.bodySmall,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        Text(
-                            text = "${skeinString(SkeinStr.common_edit)} ▸",
-                            color = colors.accent,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                        )
+                        Surface(
+                            shape = CircleShape,
+                            color = SkeinTheme.zeronChipBg,
+                        ) {
+                            Text(
+                                text = "${skeinString(SkeinStr.common_edit)} ›",
+                                color = colors.accent,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            )
+                        }
                     }
                 }
 
@@ -961,219 +1105,222 @@ fun ModelEffortHarnessSheet(
                     onSelectEffort = onSelectEffort,
                 )
             } else {
-                // Stage 2: Full Catalog (Starred + 4 Harness Tabs + Search + 280dp list + 74dp Effort bar)
+                // Stage 2: Full Catalog with ZeronSlidingPillBar Provider Switcher
+                val harnessLabels = catalog.map { localizedHarnessTabName(it.kind) }
+                val harnessGlyphs = catalog.map { harnessGlyph(it.kind) }
+                val currentHarnessIdx = catalog.indexOfFirst {
+                    it.kind == (if (selectedTab == TAB_STARRED) lastHarnessTab else selectedTab)
+                }.coerceAtLeast(0)
+
+                ZeronSlidingPillBar(
+                    labels = harnessLabels,
+                    selectedIndex = currentHarnessIdx,
+                    onSelect = { idx ->
+                        val picked = catalog[idx].kind
+                        lastHarnessTab = picked
+                        selectedTab = picked
+                    },
+                    leadingGlyphs = harnessGlyphs,
+                    height = 44.dp,
+                    modifier = Modifier.alpha(if (selectedTab == TAB_STARRED) 0.55f else 1f),
+                )
+
+                // Borderless CircleShape Search Bar + Starred toggle pill
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(
-                        text = skeinString(SkeinStr.model_sheet_title),
-                        color = colors.text,
-                        style = MaterialTheme.typography.titleMedium,
+                    SheetSearchBar(
+                        query = searchQuery,
+                        placeholder = skeinString(SkeinStr.model_search_placeholder),
+                        onQueryChanged = { searchQuery = it },
+                        modifier = Modifier.weight(1f),
                     )
-                    IconButton(
+                    ZeronPill(
+                        label = skeinString(SkeinStr.model_tab_starred),
+                        selected = selectedTab == TAB_STARRED,
+                        icon = if (selectedTab == TAB_STARRED) Icons.Filled.Star else Icons.Outlined.StarBorder,
                         onClick = {
-                            val targetHarness = if (selectedTab == TAB_STARRED) "" else selectedTab
-                            onRefreshModels(targetHarness)
+                            selectedTab = if (selectedTab == TAB_STARRED) lastHarnessTab else TAB_STARRED
                         },
-                        modifier = Modifier.size(40.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Refresh,
-                            contentDescription = skeinString(SkeinStr.model_refresh_btn),
-                            tint = colors.textMuted,
-                        )
-                    }
-                }
-
-                // Tabs row: Starred + 4 Harnesses; 4dp in-use dot separated from active browse underline
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(Space1),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    ModelCatalogTab(
-                        label = "★ ${skeinString(SkeinStr.model_tab_starred)}",
-                        browsingSelected = selectedTab == TAB_STARRED,
-                        isInUseHarness = false,
-                        onClick = { selectedTab = TAB_STARRED },
                     )
-                    catalog.forEach { hi ->
-                        ModelCatalogTab(
-                            label = "${harnessGlyph(hi.kind)} ${localizedHarnessTabName(hi.kind)}",
-                            browsingSelected = selectedTab == hi.kind,
-                            isInUseHarness = hi.kind == normalizedHarness,
-                            onClick = { selectedTab = hi.kind },
-                        )
-                    }
                 }
-
-                SheetSearchBar(
-                    query = searchQuery,
-                    placeholder = skeinString(SkeinStr.model_search_placeholder),
-                    onQueryChanged = { searchQuery = it },
-                )
 
                 val trimmedQ = searchQuery.trim()
-                val viewingHarness = catalog.firstOrNull { it.kind == selectedTab }
+                val tabOrder = remember(catalog) { listOf(TAB_STARRED) + catalog.map { it.kind } }
 
-                // Fixed 280dp height catalog list prevents sheet height bounce
+                // Fixed deterministic 280dp height catalog list prevents sheet height bounce
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(MODEL_LIST_HEIGHT),
                 ) {
-                    if (selectedTab == TAB_STARRED) {
-                        val starredEntries = remember(catalog, starredModels, trimmedQ) {
-                            catalog.flatMap { hi ->
-                                hi.models.filter { mod ->
-                                    val compoundKey = "${hi.kind}:${mod.id}"
-                                    (compoundKey in starredModels || mod.id in starredModels) &&
-                                        matchesModelSearch(mod, hi.kind, trimmedQ)
-                                }.map { mod -> ModelCatalogEntry(hi.kind, mod, hi.available) }
-                            }
-                        }
-                        if (starredEntries.isEmpty()) {
-                            Column(
-                                modifier = Modifier.fillMaxSize(),
-                                verticalArrangement = Arrangement.Center,
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                            ) {
-                                Text(
-                                    text = skeinString(SkeinStr.model_no_starred),
-                                    color = colors.text,
-                                    style = MaterialTheme.typography.titleSmall,
-                                )
-                                Spacer(modifier = Modifier.height(Space1))
-                                Text(
-                                    text = skeinString(SkeinStr.model_no_starred_hint),
-                                    color = colors.textMuted,
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
-                            }
-                        } else {
-                            LazyColumn(
-                                modifier = Modifier.fillMaxSize(),
-                                verticalArrangement = Arrangement.spacedBy(Space1),
-                            ) {
-                                items(
-                                    items = starredEntries,
-                                    key = { "star-${it.harnessKind}-${it.model.id}" },
-                                ) { entry ->
-                                    val isInUse = entry.harnessKind == normalizedHarness &&
-                                        entry.model.id == activeModel.id
-                                    val starKey = "${entry.harnessKind}:${entry.model.id}"
-                                    ModelCatalogRow(
-                                        harnessKind = entry.harnessKind,
-                                        model = entry.model,
-                                        showHarnessBadge = true,
-                                        isInUse = isInUse,
-                                        isStarred = true,
-                                        onToggleStar = { onToggleStarredModel(starKey) },
-                                        onSelect = {
-                                            val nextEffort = resolveEffectiveEffortLevel(currentEffort, entry.model)
-                                            onSelectModel(entry.harnessKind, entry.model.id, nextEffort)
-                                            onDismiss()
-                                        },
-                                    )
+                    AnimatedContent(
+                        targetState = selectedTab,
+                        transitionSpec = {
+                            val fromIdx = tabOrder.indexOf(initialState)
+                            val toIdx = tabOrder.indexOf(targetState)
+                            SkeinMotion.tabSwitchTransition(
+                                direction = toIdx - fromIdx,
+                                reducedMotion = reducedMotion,
+                            )
+                        },
+                        label = "model-catalog-tab",
+                    ) { activeTab ->
+                        if (activeTab == TAB_STARRED) {
+                            val starredEntries = remember(catalog, starredModels, trimmedQ) {
+                                catalog.flatMap { hi ->
+                                    hi.models.filter { mod ->
+                                        val compoundKey = "${hi.kind}:${mod.id}"
+                                        (compoundKey in starredModels || mod.id in starredModels) &&
+                                            matchesModelSearch(mod, hi.kind, trimmedQ)
+                                    }.map { mod -> ModelCatalogEntry(hi.kind, mod, hi.available) }
                                 }
                             }
-                        }
-                    } else if (viewingHarness != null) {
-                        val status = viewingHarness.catalogStatus.trim().lowercase()
-                        val filteredModels = remember(viewingHarness, trimmedQ) {
-                            viewingHarness.models.filter { matchesModelSearch(it, viewingHarness.kind, trimmedQ) }
-                        }
-                        when {
-                            status == "loading" && filteredModels.isEmpty() -> {
+                            if (starredEntries.isEmpty()) {
                                 Column(
                                     modifier = Modifier.fillMaxSize(),
                                     verticalArrangement = Arrangement.Center,
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                 ) {
-                                    LinearProgressIndicator(
-                                        modifier = Modifier
-                                            .fillMaxWidth(0.6f)
-                                            .height(4.dp),
-                                        color = colors.accent,
-                                        trackColor = tokens.hairlineBorder,
-                                    )
-                                    Spacer(modifier = Modifier.height(Space2))
                                     Text(
-                                        text = skeinString(SkeinStr.common_loading),
+                                        text = skeinString(SkeinStr.model_no_starred),
+                                        color = colors.text,
+                                        style = MaterialTheme.typography.titleMedium,
+                                    )
+                                    Spacer(modifier = Modifier.height(Space1))
+                                    Text(
+                                        text = skeinString(SkeinStr.model_no_starred_hint),
                                         color = colors.textMuted,
                                         style = MaterialTheme.typography.bodySmall,
                                     )
                                 }
-                            }
-                            status == "auth_required" && filteredModels.isEmpty() -> {
-                                CatalogStatusPlaceholder(
-                                    message = skeinString(SkeinStr.model_auth_required),
-                                    detail = viewingHarness.catalogError,
-                                    accentColor = tokens.statusApproval,
-                                    onRefresh = { onRefreshModels(viewingHarness.kind) },
-                                )
-                            }
-                            status == "error" && filteredModels.isEmpty() -> {
-                                CatalogStatusPlaceholder(
-                                    message = skeinString(SkeinStr.model_load_error),
-                                    detail = viewingHarness.catalogError,
-                                    accentColor = tokens.statusFailed,
-                                    onRefresh = { onRefreshModels(viewingHarness.kind) },
-                                )
-                            }
-                            !viewingHarness.available && filteredModels.isEmpty() -> {
-                                CatalogStatusPlaceholder(
-                                    message = skeinString(
-                                        SkeinStr.model_agent_unavailable,
-                                        localizedHarnessTabName(viewingHarness.kind),
-                                    ),
-                                    detail = viewingHarness.catalogError,
-                                    accentColor = colors.textMuted,
-                                    onRefresh = { onRefreshModels(viewingHarness.kind) },
-                                )
-                            }
-                            filteredModels.isEmpty() -> {
-                                Box(
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = skeinString(SkeinStr.model_no_models),
-                                        color = colors.textMuted,
-                                        style = MaterialTheme.typography.bodySmall,
-                                    )
-                                }
-                            }
-                            else -> {
+                            } else {
                                 LazyColumn(
                                     modifier = Modifier.fillMaxSize(),
-                                    verticalArrangement = Arrangement.spacedBy(Space1),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
                                 ) {
-                                    items(
-                                        items = filteredModels,
-                                        key = { "${viewingHarness.kind}-${it.id}" },
-                                    ) { model ->
-                                        val starKey = "${viewingHarness.kind}:${model.id}"
-                                        val isStarred = starKey in starredModels || model.id in starredModels
-                                        val isInUse = viewingHarness.kind == normalizedHarness &&
-                                            model.id == activeModel.id
+                                    itemsIndexed(
+                                        items = starredEntries,
+                                        key = { _, it -> "star-${it.harnessKind}-${it.model.id}" },
+                                    ) { _, entry ->
+                                        val isInUse = entry.harnessKind == normalizedHarness &&
+                                            entry.model.id == activeModel.id
+                                        val starKey = "${entry.harnessKind}:${entry.model.id}"
                                         ModelCatalogRow(
-                                            harnessKind = viewingHarness.kind,
-                                            model = model,
-                                            showHarnessBadge = false,
+                                            harnessKind = entry.harnessKind,
+                                            model = entry.model,
+                                            showHarnessBadge = true,
                                             isInUse = isInUse,
-                                            isStarred = isStarred,
+                                            isStarred = true,
                                             onToggleStar = { onToggleStarredModel(starKey) },
                                             onSelect = {
-                                                val nextEffort = resolveEffectiveEffortLevel(currentEffort, model)
-                                                onSelectModel(viewingHarness.kind, model.id, nextEffort)
+                                                val nextEffort = resolveEffectiveEffortLevel(currentEffort, entry.model)
+                                                onSelectModel(entry.harnessKind, entry.model.id, nextEffort)
                                                 onDismiss()
                                             },
                                         )
+                                    }
+                                }
+                            }
+                        } else {
+                            val viewingHarness = catalog.firstOrNull { it.kind == activeTab }
+                            if (viewingHarness != null) {
+                                val status = viewingHarness.catalogStatus.trim().lowercase()
+                                val filteredModels = remember(viewingHarness, trimmedQ) {
+                                    viewingHarness.models.filter { matchesModelSearch(it, viewingHarness.kind, trimmedQ) }
+                                }
+                                when {
+                                    status == "loading" && filteredModels.isEmpty() -> {
+                                        Column(
+                                            modifier = Modifier.fillMaxSize(),
+                                            verticalArrangement = Arrangement.Center,
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                        ) {
+                                            LinearProgressIndicator(
+                                                modifier = Modifier
+                                                    .fillMaxWidth(0.55f)
+                                                    .height(4.dp)
+                                                    .clip(CircleShape),
+                                                color = colors.accent,
+                                                trackColor = tokens.hairlineBorder,
+                                            )
+                                            Spacer(modifier = Modifier.height(Space2))
+                                            Text(
+                                                text = skeinString(SkeinStr.common_loading),
+                                                color = colors.textMuted,
+                                                style = MaterialTheme.typography.bodySmall,
+                                            )
+                                        }
+                                    }
+                                    status == "auth_required" && filteredModels.isEmpty() -> {
+                                        CatalogStatusPlaceholder(
+                                            message = skeinString(SkeinStr.model_auth_required),
+                                            detail = viewingHarness.catalogError,
+                                            accentColor = tokens.statusApproval,
+                                            onRefresh = { onRefreshModels(viewingHarness.kind) },
+                                        )
+                                    }
+                                    status == "error" && filteredModels.isEmpty() -> {
+                                        CatalogStatusPlaceholder(
+                                            message = skeinString(SkeinStr.model_load_error),
+                                            detail = viewingHarness.catalogError,
+                                            accentColor = tokens.statusFailed,
+                                            onRefresh = { onRefreshModels(viewingHarness.kind) },
+                                        )
+                                    }
+                                    !viewingHarness.available && filteredModels.isEmpty() -> {
+                                        CatalogStatusPlaceholder(
+                                            message = skeinString(
+                                                SkeinStr.model_agent_unavailable,
+                                                localizedHarnessTabName(viewingHarness.kind),
+                                            ),
+                                            detail = viewingHarness.catalogError,
+                                            accentColor = colors.textMuted,
+                                            onRefresh = { onRefreshModels(viewingHarness.kind) },
+                                        )
+                                    }
+                                    filteredModels.isEmpty() -> {
+                                        Box(
+                                            modifier = Modifier.fillMaxSize(),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = skeinString(SkeinStr.model_no_models),
+                                                color = colors.textMuted,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                            )
+                                        }
+                                    }
+                                    else -> {
+                                        LazyColumn(
+                                            modifier = Modifier.fillMaxSize(),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                        ) {
+                                            itemsIndexed(
+                                                items = filteredModels,
+                                                key = { _, it -> "${viewingHarness.kind}-${it.id}" },
+                                            ) { _, model ->
+                                                val starKey = "${viewingHarness.kind}:${model.id}"
+                                                val isStarred = starKey in starredModels || model.id in starredModels
+                                                val isInUse = viewingHarness.kind == normalizedHarness &&
+                                                    model.id == activeModel.id
+                                                ModelCatalogRow(
+                                                    harnessKind = viewingHarness.kind,
+                                                    model = model,
+                                                    showHarnessBadge = false,
+                                                    isInUse = isInUse,
+                                                    isStarred = isStarred,
+                                                    onToggleStar = { onToggleStarredModel(starKey) },
+                                                    onSelect = {
+                                                        val nextEffort = resolveEffectiveEffortLevel(currentEffort, model)
+                                                        onSelectModel(viewingHarness.kind, model.id, nextEffort)
+                                                        onDismiss()
+                                                    },
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1207,59 +1354,15 @@ fun ModelEffortHarnessSheet(
                     }
                 }
             }
-            Spacer(modifier = Modifier.height(Space1))
+            Spacer(modifier = Modifier.height(6.dp))
         }
     }
 }
 
-@Composable
-private fun ModelCatalogTab(
-    label: String,
-    browsingSelected: Boolean,
-    isInUseHarness: Boolean,
-    onClick: () -> Unit,
-) {
-    val colors = SkeinTheme.colors
-    Column(
-        modifier = Modifier
-            .defaultMinSize(minHeight = 40.dp)
-            .clip(RoundedCornerShape(topStart = RadiusMD, topEnd = RadiusMD))
-            .clickable(role = Role.Tab, onClick = onClick)
-            .padding(horizontal = Space2),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Row(
-            modifier = Modifier.padding(vertical = Space2),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Space1),
-        ) {
-            Text(
-                text = label,
-                color = if (browsingSelected) colors.text else colors.textMuted,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = if (browsingSelected) FontWeight.SemiBold else FontWeight.Normal,
-                maxLines = 1,
-                softWrap = false,
-            )
-            if (isInUseHarness) {
-                Box(
-                    modifier = Modifier
-                        .size(4.dp)
-                        .clip(CircleShape)
-                        .background(colors.accent),
-                )
-            }
-        }
-        Box(
-            modifier = Modifier
-                .width(36.dp)
-                .height(2.dp)
-                .background(if (browsingSelected) colors.accent else Color.Transparent),
-        )
-    }
-}
-
+/**
+ * Exact Zeron ModelRow craft (`RoundedCornerShape(18.dp)`, animated 0.14f primary plate,
+ * `zeronPressScale(0.985f)`, and animated check alpha).
+ */
 @Composable
 private fun ModelCatalogRow(
     harnessKind: String,
@@ -1271,30 +1374,48 @@ private fun ModelCatalogRow(
     onSelect: () -> Unit,
 ) {
     val colors = SkeinTheme.colors
-    val tokens = SkeinTheme.tokens
+    val reducedMotion = rememberReducedMotion()
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val plate by animateColorAsState(
+        targetValue = when {
+            isInUse -> colors.accent.copy(alpha = 0.14f)
+            pressed -> colors.text.copy(alpha = 0.08f)
+            else -> Color.Transparent
+        },
+        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+        label = "model-row-plate",
+    )
+    val checkAlpha by animateFloatAsState(
+        targetValue = if (isInUse) 1f else 0f,
+        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+        label = "model-row-check",
+    )
+
     Surface(
+        onClick = onSelect,
+        interactionSource = interaction,
+        shape = RoundedCornerShape(18.dp),
+        color = plate,
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(RadiusMD))
-            .clickable(role = Role.Button, onClick = onSelect),
-        shape = RoundedCornerShape(RadiusMD),
-        color = if (isInUse) tokens.menuSelectedBg else Color.Transparent,
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (isInUse) tokens.activeBorder else tokens.hairlineBorder,
-        ),
+            .zeronPressScale(interaction, pressedScale = 0.985f)
+            .semantics {
+                role = Role.RadioButton
+                selected = isInUse
+            },
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .defaultMinSize(minHeight = 48.dp)
-                .padding(start = Space1, end = Space3, top = Space1, bottom = Space1),
+                .defaultMinSize(minHeight = 54.dp)
+                .padding(start = 4.dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Space1),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             IconButton(
                 onClick = onToggleStar,
-                modifier = Modifier.size(44.dp),
+                modifier = Modifier.size(40.dp),
             ) {
                 Icon(
                     imageVector = if (isStarred) Icons.Filled.Star else Icons.Outlined.StarBorder,
@@ -1307,13 +1428,13 @@ private fun ModelCatalogRow(
             }
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(SpaceHair),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 Text(
                     text = model.displayName.ifBlank { model.id },
                     color = colors.text,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = if (isInUse) FontWeight.SemiBold else FontWeight.Normal,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = if (isInUse) FontWeight.SemiBold else FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -1332,12 +1453,15 @@ private fun ModelCatalogRow(
                     )
                 }
             }
-            if (isInUse) {
-                SkeinPill(
-                    label = skeinString(SkeinStr.model_in_use_badge),
-                    accentColor = colors.accent,
-                )
-            }
+            Spacer(modifier = Modifier.width(6.dp))
+            Icon(
+                imageVector = Icons.Outlined.Check,
+                contentDescription = null,
+                tint = colors.accent,
+                modifier = Modifier
+                    .size(20.dp)
+                    .alpha(checkAlpha),
+            )
         }
     }
 }
@@ -1350,6 +1474,7 @@ private fun CatalogStatusPlaceholder(
     onRefresh: () -> Unit,
 ) {
     val colors = SkeinTheme.colors
+    val refreshInteraction = remember { MutableInteractionSource() }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1360,7 +1485,7 @@ private fun CatalogStatusPlaceholder(
         Text(
             text = message,
             color = accentColor,
-            style = MaterialTheme.typography.titleSmall,
+            style = MaterialTheme.typography.titleMedium,
         )
         if (detail.isNotBlank()) {
             Spacer(modifier = Modifier.height(Space1))
@@ -1373,17 +1498,25 @@ private fun CatalogStatusPlaceholder(
             )
         }
         Spacer(modifier = Modifier.height(Space2))
-        OutlinedButton(
+        Surface(
             onClick = onRefresh,
-            modifier = Modifier.defaultMinSize(minHeight = 44.dp),
-            shape = RoundedCornerShape(RadiusMD),
-            border = BorderStroke(1.dp, colors.borderControl),
-            colors = skeinOutlinedButtonColors(contentColor = colors.text),
+            interactionSource = refreshInteraction,
+            modifier = Modifier
+                .defaultMinSize(minHeight = 42.dp)
+                .zeronPressScale(refreshInteraction, pressedScale = 0.96f),
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+            contentColor = colors.text,
         ) {
-            Text(
-                text = skeinString(SkeinStr.model_refresh_btn),
-                style = MaterialTheme.typography.labelMedium,
-            )
+            Box(
+                modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = skeinString(SkeinStr.model_refresh_btn),
+                    style = MaterialTheme.typography.labelLarge,
+                )
+            }
         }
     }
 }
@@ -1396,6 +1529,7 @@ private fun EffortSliderSection(
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
+    val reducedMotion = rememberReducedMotion()
     val haptics = LocalHapticFeedback.current
     val activeColor = effortLevelColor(selectedEffort, tokens)
 
@@ -1413,7 +1547,7 @@ private fun EffortSliderSection(
             Text(
                 text = skeinString(SkeinStr.model_reasoning_label),
                 color = colors.textMuted,
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.labelLarge,
             )
             if (selectedEffort.isNotBlank()) {
                 SkeinPill(
@@ -1424,42 +1558,49 @@ private fun EffortSliderSection(
             }
         }
 
-        // Opaque sliderTrackBg track with crisp tactile effort segments
+        // Opaque sliderTrackBg track with tactile CircleShape effort pills (zero jump)
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(42.dp),
-            shape = RoundedCornerShape(RadiusLG),
+            shape = CircleShape,
             color = tokens.sliderTrackBg,
-            border = BorderStroke(1.dp, tokens.hairlineBorder),
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(Space1),
-                horizontalArrangement = Arrangement.spacedBy(Space1),
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 efforts.forEach { level ->
                     val isSelected = level.equals(selectedEffort, ignoreCase = true)
                     val levelTint = effortLevelColor(level, tokens)
-                    val segmentBg = if (isSelected) {
-                        lerp(tokens.sliderTrackBg, levelTint, 0.22f)
-                    } else {
-                        Color.Transparent
-                    }
+                    val segmentBg by animateColorAsState(
+                        targetValue = if (isSelected) {
+                            lerp(tokens.sliderTrackBg, levelTint, 0.24f)
+                        } else {
+                            Color.Transparent
+                        },
+                        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+                        label = "effort-seg-bg",
+                    )
+                    val segmentFg by animateColorAsState(
+                        targetValue = if (isSelected) levelTint else colors.textMuted,
+                        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+                        label = "effort-seg-fg",
+                    )
                     Surface(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
-                            .clip(RoundedCornerShape(RadiusMD))
+                            .clip(CircleShape)
                             .clickable(role = Role.RadioButton) {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onSelectEffort(level)
                             },
-                        shape = RoundedCornerShape(RadiusMD),
+                        shape = CircleShape,
                         color = segmentBg,
-                        border = if (isSelected) BorderStroke(1.dp, levelTint) else null,
                     ) {
                         Box(
                             modifier = Modifier.fillMaxSize(),
@@ -1467,7 +1608,7 @@ private fun EffortSliderSection(
                         ) {
                             Text(
                                 text = localizedEffortLabel(level),
-                                color = if (isSelected) levelTint else colors.textMuted,
+                                color = segmentFg,
                                 style = SkeinTypographyTokens.monoSmall,
                                 fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                                 maxLines = 1,
@@ -1498,26 +1639,25 @@ internal fun SheetSearchBar(
     modifier: Modifier = Modifier,
 ) {
     val colors = SkeinTheme.colors
-    val tokens = SkeinTheme.tokens
+    // Zeron CircleShape borderless tonal search bar (surfaceContainerHighest)
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(RadiusLG),
-        color = colors.surfaceInset,
-        border = BorderStroke(1.dp, tokens.hairlineBorder),
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surfaceContainerHighest,
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .defaultMinSize(minHeight = 42.dp)
-                .padding(horizontal = Space2),
+                .defaultMinSize(minHeight = 44.dp)
+                .padding(start = 14.dp, end = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(SpaceTight),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Icon(
                 imageVector = Icons.Outlined.Search,
                 contentDescription = null,
                 tint = colors.textMuted,
-                modifier = Modifier.size(16.dp),
+                modifier = Modifier.size(18.dp),
             )
             Box(
                 modifier = Modifier.weight(1f),
@@ -1527,7 +1667,7 @@ internal fun SheetSearchBar(
                     Text(
                         text = placeholder,
                         color = colors.textMuted,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.bodyMedium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1536,7 +1676,7 @@ internal fun SheetSearchBar(
                     value = query,
                     onValueChange = onQueryChanged,
                     singleLine = true,
-                    textStyle = MaterialTheme.typography.bodySmall.copy(color = colors.text),
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.text),
                     cursorBrush = SolidColor(colors.accent),
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -1544,13 +1684,13 @@ internal fun SheetSearchBar(
             if (query.isNotEmpty()) {
                 IconButton(
                     onClick = { onQueryChanged("") },
-                    modifier = Modifier.size(32.dp),
+                    modifier = Modifier.size(34.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Close,
                         contentDescription = skeinString(SkeinStr.common_clear),
                         tint = colors.textMuted,
-                        modifier = Modifier.size(14.dp),
+                        modifier = Modifier.size(16.dp),
                     )
                 }
             }
@@ -1662,202 +1802,227 @@ fun ComposerAutocompleteTray(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    if (trigger.kind == AutocompleteKind.NONE) return
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
+    val reducedMotion = rememberReducedMotion()
+    var lastActiveTrigger by remember { mutableStateOf(trigger) }
+    if (trigger.kind != AutocompleteKind.NONE) {
+        lastActiveTrigger = trigger
+    }
+    val shownTrigger = if (trigger.kind != AutocompleteKind.NONE) trigger else lastActiveTrigger
 
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = Space3),
-        shape = RoundedCornerShape(RadiusCard),
-        color = tokens.popoverBg,
-        border = BorderStroke(1.dp, tokens.hairlineBorder),
+    AnimatedVisibility(
+        visible = trigger.kind != AutocompleteKind.NONE,
+        enter = SkeinMotion.expandEnter(reducedMotion),
+        exit = SkeinMotion.collapseExit(reducedMotion),
+        modifier = modifier,
     ) {
-        Column(
+        Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = Space1),
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+            shape = RoundedCornerShape(24.dp),
+            color = SkeinTheme.zeronComposerBg,
+            border = BorderStroke(1.dp, colors.borderSubtle.copy(alpha = 0.65f)),
         ) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = Space3, vertical = Space1),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
             ) {
-                Text(
-                    text = skeinString(
-                        if (trigger.kind == AutocompleteKind.FILES) {
-                            SkeinStr.autocomplete_files_title
-                        } else {
-                            SkeinStr.autocomplete_commands_title
-                        },
-                    ),
-                    color = colors.textMuted,
-                    style = SkeinTypographyTokens.monoSmall,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.size(28.dp),
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 10.dp, end = 4.dp, top = 2.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Close,
-                        contentDescription = skeinString(SkeinStr.common_close),
-                        tint = colors.textMuted,
-                        modifier = Modifier.size(14.dp),
+                    Text(
+                        text = skeinString(
+                            if (shownTrigger.kind == AutocompleteKind.FILES) {
+                                SkeinStr.autocomplete_files_title
+                            } else {
+                                SkeinStr.autocomplete_commands_title
+                            },
+                        ),
+                        color = colors.accent,
+                        style = MaterialTheme.typography.titleSmall,
                     )
-                }
-            }
-
-            when (trigger.kind) {
-                AutocompleteKind.FILES -> {
-                    val matches = remember(worktreeFiles, modifiedFiles, trigger.query) {
-                        rankFileAutocompleteCandidates(worktreeFiles, modifiedFiles, trigger.query)
-                    }
-                    if (matches.isEmpty()) {
-                        Text(
-                            text = skeinString(SkeinStr.autocomplete_no_files),
-                            color = colors.textMuted,
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(horizontal = Space3, vertical = Space2),
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.size(30.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = skeinString(SkeinStr.common_close),
+                            tint = colors.textMuted,
+                            modifier = Modifier.size(16.dp),
                         )
-                    } else {
-                        LazyColumn(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 180.dp),
-                            contentPadding = PaddingValues(horizontal = Space2, vertical = Space1),
-                            verticalArrangement = Arrangement.spacedBy(SpaceHair),
-                        ) {
-                            items(matches, key = { "ac-file-${it.path}" }) { item ->
-                                val base = item.path.substringAfterLast('/')
-                                val dir = item.path.substringBeforeLast('/', "")
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .defaultMinSize(minHeight = 44.dp)
-                                        .clip(RoundedCornerShape(RadiusSM))
-                                        .clickable(role = Role.Button) { onSelectFile(item.path) }
-                                        .padding(horizontal = Space2, vertical = Space1),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(Space2),
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = base,
-                                            color = colors.text,
-                                            style = SkeinTypographyTokens.monoMedium,
-                                            fontWeight = FontWeight.Medium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        if (dir.isNotEmpty()) {
-                                            Text(
-                                                text = dir,
-                                                color = colors.textMuted,
-                                                style = SkeinTypographyTokens.monoSmall,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
+                    }
+                }
+
+                when (shownTrigger.kind) {
+                    AutocompleteKind.FILES -> {
+                        val matches = remember(worktreeFiles, modifiedFiles, shownTrigger.query) {
+                            rankFileAutocompleteCandidates(worktreeFiles, modifiedFiles, shownTrigger.query)
+                        }
+                        if (matches.isEmpty()) {
+                            Text(
+                                text = skeinString(SkeinStr.autocomplete_no_files),
+                                color = colors.textMuted,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = Space2),
+                            )
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 196.dp),
+                                contentPadding = PaddingValues(bottom = 4.dp),
+                                verticalArrangement = Arrangement.spacedBy(ZeronSegmentedGap),
+                            ) {
+                                itemsIndexed(matches, key = { _, it -> "ac-file-${it.path}" }) { idx, item ->
+                                    val base = item.path.substringAfterLast('/')
+                                    val dir = item.path.substringBeforeLast('/', "")
+                                    ZeronSegmentedRow(
+                                        shape = zeronSegmentShape(idx, matches.size, outer = 18.dp, inner = 6.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
+                                        onClick = { onSelectFile(item.path) },
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Description,
+                                                contentDescription = null,
+                                                tint = colors.textMuted,
+                                                modifier = Modifier.size(17.dp),
                                             )
-                                        }
-                                    }
-                                    if (item.modified) {
-                                        SkeinPill(
-                                            label = skeinString(SkeinStr.autocomplete_badge_modified),
-                                            accentColor = tokens.statusApproval,
-                                            monospace = true,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                AutocompleteKind.COMMANDS -> {
-                    val q = trigger.query.trim()
-                    val matches = remember(commands, q) {
-                        if (q.isEmpty()) commands
-                        else commands.filter { cmd ->
-                            cmd.name.contains(q, ignoreCase = true) ||
-                                cmd.description.contains(q, ignoreCase = true)
-                        }
-                    }
-                    if (matches.isEmpty()) {
-                        Text(
-                            text = skeinString(SkeinStr.autocomplete_no_commands),
-                            color = colors.textMuted,
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(horizontal = Space3, vertical = Space2),
-                        )
-                    } else {
-                        LazyColumn(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 180.dp),
-                            contentPadding = PaddingValues(horizontal = Space2, vertical = Space1),
-                            verticalArrangement = Arrangement.spacedBy(SpaceHair),
-                        ) {
-                            items(matches, key = { "ac-cmd-${it.name}-${it.source}" }) { cmd ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .defaultMinSize(minHeight = 44.dp)
-                                        .clip(RoundedCornerShape(RadiusSM))
-                                        .clickable(role = Role.Button) { onSelectCommand(cmd) }
-                                        .padding(horizontal = Space2, vertical = Space1),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(Space2),
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = buildString {
-                                                append('/')
-                                                append(cmd.name)
-                                                if (cmd.inputHint.isNotBlank()) {
-                                                    append(' ')
-                                                    append(cmd.inputHint)
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = base,
+                                                    color = colors.text,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = FontWeight.Medium,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                if (dir.isNotEmpty()) {
+                                                    Text(
+                                                        text = dir,
+                                                        color = colors.textMuted,
+                                                        style = SkeinTypographyTokens.monoSmall,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
                                                 }
-                                            },
-                                            color = colors.accent,
-                                            style = SkeinTypographyTokens.monoMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        if (cmd.description.isNotBlank()) {
-                                            Text(
-                                                text = cmd.description,
-                                                color = colors.textMuted,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
+                                            }
+                                            if (item.modified) {
+                                                SkeinPill(
+                                                    label = skeinString(SkeinStr.autocomplete_badge_modified),
+                                                    accentColor = tokens.statusApproval,
+                                                    monospace = true,
+                                                )
+                                            }
                                         }
                                     }
-                                    val badgeRes = if (cmd.source.equals("skill", ignoreCase = true)) {
-                                        SkeinStr.autocomplete_badge_skill
-                                    } else {
-                                        SkeinStr.autocomplete_badge_agent
-                                    }
-                                    SkeinPill(
-                                        label = skeinString(badgeRes),
-                                        accentColor = if (cmd.source.equals("skill", ignoreCase = true)) {
-                                            tokens.statusPlan
-                                        } else {
-                                            colors.textMuted
-                                        },
-                                        monospace = true,
-                                    )
                                 }
                             }
                         }
                     }
-                }
 
-                AutocompleteKind.NONE -> Unit
+                    AutocompleteKind.COMMANDS -> {
+                        val q = shownTrigger.query.trim()
+                        val matches = remember(commands, q) {
+                            if (q.isEmpty()) commands
+                            else commands.filter { cmd ->
+                                cmd.name.contains(q, ignoreCase = true) ||
+                                    cmd.description.contains(q, ignoreCase = true)
+                            }
+                        }
+                        if (matches.isEmpty()) {
+                            Text(
+                                text = skeinString(SkeinStr.autocomplete_no_commands),
+                                color = colors.textMuted,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = Space2),
+                            )
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 196.dp),
+                                contentPadding = PaddingValues(bottom = 4.dp),
+                                verticalArrangement = Arrangement.spacedBy(ZeronSegmentedGap),
+                            ) {
+                                itemsIndexed(matches, key = { _, it -> "ac-cmd-${it.name}-${it.source}" }) { idx, cmd ->
+                                    ZeronSegmentedRow(
+                                        shape = zeronSegmentShape(idx, matches.size, outer = 18.dp, inner = 6.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
+                                        onClick = { onSelectCommand(cmd) },
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Terminal,
+                                                contentDescription = null,
+                                                tint = colors.accent,
+                                                modifier = Modifier.size(17.dp),
+                                            )
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = buildString {
+                                                        append('/')
+                                                        append(cmd.name)
+                                                        if (cmd.inputHint.isNotBlank()) {
+                                                            append(' ')
+                                                            append(cmd.inputHint)
+                                                        }
+                                                    },
+                                                    color = colors.accent,
+                                                    style = SkeinTypographyTokens.monoMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                if (cmd.description.isNotBlank()) {
+                                                    Text(
+                                                        text = cmd.description,
+                                                        color = colors.textMuted,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                            }
+                                            val badgeRes = if (cmd.source.equals("skill", ignoreCase = true)) {
+                                                SkeinStr.autocomplete_badge_skill
+                                            } else {
+                                                SkeinStr.autocomplete_badge_agent
+                                            }
+                                            SkeinPill(
+                                                label = skeinString(badgeRes),
+                                                accentColor = if (cmd.source.equals("skill", ignoreCase = true)) {
+                                                    tokens.statusPlan
+                                                } else {
+                                                    colors.textMuted
+                                                },
+                                                monospace = true,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    AutocompleteKind.NONE -> Unit
+                }
             }
         }
     }

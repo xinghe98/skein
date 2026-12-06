@@ -1,39 +1,45 @@
 package io.github.xinghe98.skein.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.CallMade
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import io.github.xinghe98.skein.i18n.SkeinStr
@@ -49,18 +55,14 @@ import io.github.xinghe98.skein.protocol.PeerMessage
 import io.github.xinghe98.skein.protocol.PeerPresence
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.Session
-import io.github.xinghe98.skein.ui.theme.ContentMs
-import io.github.xinghe98.skein.ui.theme.RadiusCard
-import io.github.xinghe98.skein.ui.theme.RadiusMD
-import io.github.xinghe98.skein.ui.theme.RadiusSM
+import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
 import io.github.xinghe98.skein.ui.theme.Space1
 import io.github.xinghe98.skein.ui.theme.Space2
-import io.github.xinghe98.skein.ui.theme.Space3
 import io.github.xinghe98.skein.ui.theme.SpaceTight
-import io.github.xinghe98.skein.ui.theme.effectiveDuration
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
+import io.github.xinghe98.skein.ui.theme.zeronPressScale
 
 private val INLINE_WHITESPACE_REGEX = Regex("\\s+")
 
@@ -166,7 +168,6 @@ fun PeerCard(
     initialExpanded: Boolean = false,
 ) {
     val colors = SkeinTheme.colors
-    val tokens = SkeinTheme.tokens
     val reducedMotion = rememberReducedMotion()
     var expanded by rememberSaveable(message.id, message.deliveredSeq) { mutableStateOf(initialExpanded) }
 
@@ -205,15 +206,22 @@ fun PeerCard(
     } else {
         null
     }
-    val highlightBg = lerp(tokens.trayBg, colors.accent, 0.24f)
+    val highlightBg = lerp(SkeinTheme.zeronCardBg, colors.accent, 0.24f)
+    val subtleBorder = colors.text.copy(alpha = if (colors.isDark) 0.08f else 0.09f)
+    val headerInteraction = remember { MutableInteractionSource() }
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+        label = "peer-card-chevron",
+    )
 
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(RadiusCard),
-        color = tokens.trayBg,
+        shape = RoundedCornerShape(18.dp),
+        color = SkeinTheme.zeronCardBg,
         border = BorderStroke(
-            width = 1.dp,
-            color = if (searchSnippet != null) colors.accent else tokens.hairlineBorder,
+            width = if (searchSnippet != null) 1.dp else 0.5.dp,
+            color = if (searchSnippet != null) colors.accent else subtleBorder,
         ),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -221,17 +229,22 @@ fun PeerCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .defaultMinSize(minHeight = 44.dp)
-                    .clickable(role = Role.Button) { expanded = !expanded }
-                    .padding(horizontal = Space3, vertical = Space2),
+                    .defaultMinSize(minHeight = 46.dp)
+                    .zeronPressScale(headerInteraction, pressedScale = 0.99f)
+                    .clickable(
+                        interactionSource = headerInteraction,
+                        indication = null,
+                        role = Role.Button,
+                    ) { expanded = !expanded }
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(SpaceTight),
             ) {
-                Text(
-                    text = if (expanded) "▾" else "▸",
-                    color = colors.textMuted,
-                    style = SkeinTypographyTokens.monoSmall,
-                    fontWeight = FontWeight.SemiBold,
+                Box(
+                    modifier = Modifier
+                        .size(width = 3.dp, height = 16.dp)
+                        .clip(CircleShape)
+                        .background(kindTint.copy(alpha = 0.7f)),
                 )
                 Text(
                     text = senderTag,
@@ -258,16 +271,23 @@ fun PeerCard(
                 } else {
                     Spacer(modifier = Modifier.weight(1f))
                 }
+                Icon(
+                    imageVector = Icons.Outlined.ExpandMore,
+                    contentDescription = null,
+                    tint = colors.textMuted,
+                    modifier = Modifier
+                        .size(18.dp)
+                        .rotate(chevronRotation),
+                )
             }
 
             if (!expanded && searchSnippet != null) {
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = Space3, end = Space3, bottom = Space2),
-                    shape = RoundedCornerShape(RadiusSM),
-                    color = colors.surfaceInset,
-                    border = BorderStroke(0.5.dp, colors.accent.copy(alpha = 0.45f)),
+                        .padding(start = 14.dp, end = 14.dp, bottom = 10.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
                 ) {
                     Text(
                         text = buildSearchHighlightedText(
@@ -280,134 +300,149 @@ fun PeerCard(
                         style = MaterialTheme.typography.bodySmall,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = Space2, vertical = Space1),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                     )
                 }
             }
 
             AnimatedVisibility(
                 visible = expanded,
-                enter = expandVertically(tween(effectiveDuration(ContentMs, reducedMotion))) +
-                    fadeIn(tween(effectiveDuration(ContentMs, reducedMotion))),
-                exit = shrinkVertically(tween(effectiveDuration(ContentMs, reducedMotion))) +
-                    fadeOut(tween(effectiveDuration(ContentMs, reducedMotion))),
+                enter = SkeinMotion.expandEnter(reducedMotion),
+                exit = SkeinMotion.collapseExit(reducedMotion),
             ) {
-                Column(
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = Space3, end = Space3, bottom = Space3),
-                    verticalArrangement = Arrangement.spacedBy(Space2),
+                        .height(IntrinsicSize.Min)
+                        .padding(start = 16.dp, end = 14.dp, bottom = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    // Route line: FromTitle -> ToTitle
-                    Text(
-                        text = "$fromTitle → $toTitle",
-                        color = colors.textMuted,
-                        style = SkeinTypographyTokens.monoSmall,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
+                    // Zeron 2.dp vertical accent rail
+                    Box(
+                        modifier = Modifier
+                            .width(2.dp)
+                            .fillMaxHeight()
+                            .clip(CircleShape)
+                            .background(kindTint.copy(alpha = 0.45f)),
                     )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(Space2),
+                    ) {
+                        // Route line: FromTitle -> ToTitle
+                        Text(
+                            text = "$fromTitle → $toTitle",
+                            color = colors.textMuted,
+                            style = SkeinTypographyTokens.monoSmall,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
 
-                    if (message.body.isNotBlank()) {
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(RadiusMD),
-                            color = colors.surfaceInset,
-                            border = BorderStroke(0.5.dp, tokens.hairlineBorder),
-                        ) {
-                            SelectionContainer {
-                                Text(
-                                    text = if (searchQuery.isNotBlank()) {
-                                        buildSearchHighlightedText(
-                                            text = message.body.trim(),
-                                            query = searchQuery,
-                                            highlightBg = highlightBg,
-                                            highlightFg = colors.text,
-                                        )
-                                    } else {
-                                        AnnotatedString(message.body.trim())
-                                    },
-                                    color = colors.text,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    modifier = Modifier.padding(Space2),
-                                )
+                        if (message.body.isNotBlank()) {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                            ) {
+                                SelectionContainer {
+                                    Text(
+                                        text = if (searchQuery.isNotBlank()) {
+                                            buildSearchHighlightedText(
+                                                text = message.body.trim(),
+                                                query = searchQuery,
+                                                highlightBg = highlightBg,
+                                                highlightFg = colors.text,
+                                            )
+                                        } else {
+                                            AnnotatedString(message.body.trim())
+                                        },
+                                        color = colors.text,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    )
+                                }
                             }
                         }
-                    }
 
-                    if (message.artifacts.isNotEmpty()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(Space1)) {
-                            Text(
-                                text = skeinString(SkeinStr.peer_artifacts_label),
-                                color = colors.textMuted,
-                                style = SkeinTypographyTokens.monoSmall,
-                            )
-                            FlowRow(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(SpaceTight),
-                                verticalArrangement = Arrangement.spacedBy(Space1),
-                            ) {
-                                message.artifacts.forEach { artifact ->
-                                    Surface(
-                                        shape = RoundedCornerShape(RadiusSM),
-                                        color = tokens.cardBg,
-                                        border = BorderStroke(0.5.dp, tokens.hairlineBorder),
-                                    ) {
-                                        Text(
-                                            text = artifact,
-                                            color = colors.accent,
-                                            style = SkeinTypographyTokens.monoSmall,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.padding(horizontal = SpaceTight, vertical = 3.dp),
-                                        )
+                        if (message.artifacts.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(Space1)) {
+                                Text(
+                                    text = skeinString(SkeinStr.peer_artifacts_label),
+                                    color = colors.textMuted,
+                                    style = SkeinTypographyTokens.monoSmall,
+                                )
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(SpaceTight),
+                                    verticalArrangement = Arrangement.spacedBy(Space1),
+                                ) {
+                                    message.artifacts.forEach { artifact ->
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = SkeinTheme.zeronChipBg,
+                                        ) {
+                                            Text(
+                                                text = artifact,
+                                                color = colors.accent,
+                                                style = SkeinTypographyTokens.monoSmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(Space2),
-                    ) {
-                        OutlinedButton(
-                            onClick = { if (targetExists) onJumpToSession(jumpTargetId) },
-                            enabled = targetExists,
-                            modifier = Modifier.defaultMinSize(minHeight = 44.dp),
-                            shape = RoundedCornerShape(RadiusMD),
-                            border = BorderStroke(
-                                1.dp,
-                                if (targetExists) colors.borderControl else tokens.hairlineBorder,
-                            ),
-                            contentPadding = PaddingValues(horizontal = Space3, vertical = Space2),
-                            colors = skeinOutlinedButtonColors(contentColor = colors.accent),
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(Space2),
                         ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Outlined.CallMade,
-                                contentDescription = null,
-                                modifier = Modifier.size(15.dp),
-                            )
-                            Spacer(modifier = Modifier.size(Space1))
-                            Text(
-                                text = skeinString(SkeinStr.peer_jump_to_thread),
-                                style = MaterialTheme.typography.labelMedium,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
+                            val jumpInteraction = remember { MutableInteractionSource() }
+                            Surface(
+                                onClick = { if (targetExists) onJumpToSession(jumpTargetId) },
+                                enabled = targetExists,
+                                interactionSource = jumpInteraction,
+                                shape = CircleShape,
+                                color = if (targetExists) SkeinTheme.zeronChipBg else SkeinTheme.zeronChipBg.copy(alpha = 0.5f),
+                                contentColor = if (targetExists) colors.accent else colors.textMuted,
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 40.dp)
+                                    .zeronPressScale(jumpInteraction, pressedScale = 0.96f),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Outlined.CallMade,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                    Text(
+                                        text = skeinString(SkeinStr.peer_jump_to_thread),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
 
-                        if (!targetExists) {
-                            Text(
-                                text = skeinString(SkeinStr.peer_jump_target_closed),
-                                color = colors.textMuted,
-                                style = MaterialTheme.typography.bodySmall,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
+                            if (!targetExists) {
+                                Text(
+                                    text = skeinString(SkeinStr.peer_jump_target_closed),
+                                    color = colors.textMuted,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
                         }
                     }
                 }

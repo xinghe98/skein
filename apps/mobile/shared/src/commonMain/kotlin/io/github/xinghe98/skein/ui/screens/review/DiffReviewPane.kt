@@ -1,9 +1,11 @@
 package io.github.xinghe98.skein.ui.screens.review
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,12 +39,12 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -50,37 +52,47 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
-import io.github.xinghe98.skein.i18n.SkeinStr
-import io.github.xinghe98.skein.i18n.skeinString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.github.xinghe98.skein.i18n.SkeinStr
+import io.github.xinghe98.skein.i18n.skeinString
 import io.github.xinghe98.skein.protocol.InlineAnnotation
 import io.github.xinghe98.skein.protocol.ParsedDiffFile
 import io.github.xinghe98.skein.protocol.ParsedDiffHunk
 import io.github.xinghe98.skein.protocol.ParsedDiffLine
 import io.github.xinghe98.skein.protocol.ProtocolConstants
+import io.github.xinghe98.skein.state.DiffOrderMode
 import io.github.xinghe98.skein.state.SkeinUiActions
 import io.github.xinghe98.skein.state.SkeinUiState
 import io.github.xinghe98.skein.ui.components.DiffStatsText
-import io.github.xinghe98.skein.ui.components.SkeinOutlinedCard
 import io.github.xinghe98.skein.ui.components.SkeinPill
-import io.github.xinghe98.skein.ui.components.skeinOutlinedButtonColors
+import io.github.xinghe98.skein.ui.components.ZeronEmptyState
+import io.github.xinghe98.skein.ui.components.ZeronPill
+import io.github.xinghe98.skein.ui.components.ZeronSlidingPillBar
+import io.github.xinghe98.skein.ui.components.ZeronTonalCircleButton
 import io.github.xinghe98.skein.ui.components.skeinPrimaryButtonColors
+import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.SkeinTokens
 import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
+import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
+import io.github.xinghe98.skein.ui.theme.zeronPressScale
 
 private data class ActiveNoteTarget(
     val filePath: String,
@@ -100,7 +112,6 @@ fun DiffReviewPane(
     modifier: Modifier = Modifier,
 ) {
     val colors = SkeinTheme.colors
-    val tokens = SkeinTheme.tokens
     val haptics = LocalHapticFeedback.current
 
     val session = remember(uiState.sessions, sessionId) {
@@ -153,6 +164,7 @@ fun DiffReviewPane(
     var activeNoteTarget by remember(sessionId) { mutableStateOf<ActiveNoteTarget?>(null) }
     var noteDraftText by rememberSaveable(sessionId) { mutableStateOf("") }
     var batchPromptText by rememberSaveable(sessionId) { mutableStateOf("") }
+    val collapsedFiles = remember(sessionId) { mutableStateMapOf<String, Boolean>() }
 
     val activeSelectedPath = remember(selectedFilePath, parsedFiles) {
         selectedFilePath?.takeIf { target -> parsedFiles.any { it.path == target } }
@@ -184,18 +196,19 @@ fun DiffReviewPane(
             .fillMaxSize()
             .background(colors.background),
     ) {
-        // Top summary & file switcher bar
+        // Summary, Smart | A-Z sliding sort bar, and horizontal file switcher pills
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(colors.surface),
+                .padding(top = 4.dp, bottom = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = SkeinTokens.Space3, vertical = SkeinTokens.Space2),
+                    .padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(SkeinTokens.Space2),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (parsedFiles.isNotEmpty()) {
                     Text(
@@ -216,110 +229,92 @@ fun DiffReviewPane(
                     Text(
                         text = skeinString(SkeinStr.thread_tab_diff),
                         color = colors.text,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
+                        style = MaterialTheme.typography.titleMedium,
                         modifier = Modifier.weight(1f),
                     )
                 }
 
-                IconButton(
+                ZeronTonalCircleButton(
+                    icon = Icons.Outlined.Refresh,
+                    contentDescription = skeinString(SkeinStr.common_refresh),
                     onClick = {
                         if (canMutateWorktree) {
                             actions.onRefreshDiff(hostId, worktreeId)
                         }
                     },
                     enabled = canMutateWorktree,
-                    modifier = Modifier.defaultMinSize(minWidth = 44.dp, minHeight = 44.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Refresh,
-                        contentDescription = skeinString(SkeinStr.common_refresh),
-                        tint = if (canMutateWorktree) colors.text else colors.textMuted,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
+                    size = 38.dp,
+                    iconSize = 18.dp,
+                )
             }
 
             if (parsedFiles.isNotEmpty()) {
-                LazyRow(
-                    state = chipRowState,
+                val orderModes = listOf(DiffOrderMode.SMART, DiffOrderMode.ALPHA)
+                ZeronSlidingPillBar(
+                    labels = listOf(
+                        skeinString(SkeinStr.diff_order_smart),
+                        skeinString(SkeinStr.diff_order_alpha),
+                    ),
+                    selectedIndex = orderModes.indexOf(uiState.diffOrder).coerceAtLeast(0),
+                    onSelect = { idx -> actions.onSetDiffOrder(orderModes[idx]) },
+                    height = 36.dp,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = SkeinTokens.Space2),
-                    contentPadding = PaddingValues(horizontal = SkeinTokens.Space3),
-                    horizontalArrangement = Arrangement.spacedBy(SkeinTokens.SpaceTight),
+                        .padding(horizontal = 14.dp),
+                )
+
+                LazyRow(
+                    state = chipRowState,
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     item(key = "all-files") {
-                        DiffFileFilterChip(
-                            label = "${skeinString(SkeinStr.picker_tab_all)} (${parsedFiles.size})",
-                            status = null,
-                            annotationCount = pendingAnnotations.size,
+                        ZeronPill(
+                            label = skeinString(SkeinStr.picker_tab_all),
                             selected = activeSelectedPath == null,
+                            count = parsedFiles.size,
                             onClick = { onSelectFilePath(null) },
                         )
                     }
                     items(parsedFiles, key = { it.path }) { file ->
                         val noteCount = annotationsByFile[file.path].orEmpty().size
-                        DiffFileFilterChip(
+                        ZeronPill(
                             label = fileBasename(file.path),
-                            status = file.status,
-                            annotationCount = noteCount,
                             selected = activeSelectedPath == file.path,
+                            count = if (noteCount > 0) noteCount else null,
                             onClick = { onSelectFilePath(file.path) },
                         )
                     }
                 }
             }
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(1.dp)
-                    .background(tokens.hairlineBorder),
-            )
         }
 
         if (parsedFiles.isEmpty()) {
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth()
-                    .padding(SkeinTokens.Space4),
+                    .fillMaxWidth(),
                 contentAlignment = Alignment.Center,
             ) {
-                SkeinOutlinedCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    containerColor = tokens.cardBg,
-                    borderColor = tokens.hairlineBorder,
-                ) {
-                    Text(
-                        text = skeinString(SkeinStr.diff_empty_hint),
-                        color = colors.textMuted,
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    if (canMutateWorktree) {
-                        OutlinedButton(
-                            onClick = { actions.onRefreshDiff(hostId, worktreeId) },
-                            modifier = Modifier.defaultMinSize(minHeight = 44.dp),
-                            shape = RoundedCornerShape(SkeinTokens.RadiusLG),
-                            border = BorderStroke(1.dp, colors.borderControl),
-                            colors = skeinOutlinedButtonColors(contentColor = colors.text),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Refresh,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Spacer(modifier = Modifier.width(SkeinTokens.SpaceTight))
-                            Text(
-                                text = skeinString(SkeinStr.common_refresh),
-                                style = MaterialTheme.typography.labelMedium,
-                                maxLines = 1,
-                                softWrap = false,
+                ZeronEmptyState(
+                    icon = Icons.Outlined.Description,
+                    title = skeinString(SkeinStr.thread_tab_diff),
+                    body = skeinString(SkeinStr.diff_empty_hint),
+                    action = if (canMutateWorktree) {
+                        {
+                            DiffPillChipButton(
+                                label = skeinString(SkeinStr.common_refresh),
+                                icon = Icons.Outlined.Refresh,
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                contentColor = colors.text,
+                                onClick = { actions.onRefreshDiff(hostId, worktreeId) },
                             )
                         }
-                    }
-                }
+                    } else {
+                        null
+                    },
+                )
             }
         } else {
             LazyColumn(
@@ -327,12 +322,15 @@ fun DiffReviewPane(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
-                contentPadding = PaddingValues(SkeinTokens.Space3),
-                verticalArrangement = Arrangement.spacedBy(SkeinTokens.Space3),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 items(displayedFiles, key = { it.path }) { file ->
+                    val expanded = collapsedFiles[file.path] != true
                     DiffFileCard(
                         file = file,
+                        expanded = expanded,
+                        onToggleExpanded = { collapsedFiles[file.path] = expanded },
                         canMutateWorktree = canMutateWorktree,
                         fileAnnotations = annotationsByFile[file.path].orEmpty(),
                         activeNoteTarget = activeNoteTarget?.takeIf { it.filePath == file.path },
@@ -380,6 +378,7 @@ fun DiffReviewPane(
                                 actions.onRevertDiffHunk(hostId, worktreeId, file, hunkIndex)
                             }
                         },
+                        modifier = Modifier.animateItem(),
                     )
                 }
             }
@@ -402,62 +401,10 @@ fun DiffReviewPane(
 }
 
 @Composable
-private fun DiffFileFilterChip(
-    label: String,
-    status: String?,
-    annotationCount: Int,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    val colors = SkeinTheme.colors
-    val tokens = SkeinTheme.tokens
-    val fill = if (selected) lerp(colors.surface, colors.accent, 0.14f) else colors.surfaceInset
-    val borderColor = if (selected) colors.accent else tokens.hairlineBorder
-
-    Surface(
-        onClick = onClick,
-        modifier = Modifier.defaultMinSize(minHeight = 44.dp),
-        shape = RoundedCornerShape(SkeinTokens.RadiusLG),
-        color = fill,
-        border = BorderStroke(1.dp, borderColor),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = SkeinTokens.SpaceSnug, vertical = SkeinTokens.Space2),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(SkeinTokens.SpaceTight),
-        ) {
-            if (!status.isNullOrBlank()) {
-                DiffStatusBadge(status = status)
-            }
-            Text(
-                text = label,
-                color = if (selected) colors.accent else colors.text,
-                style = SkeinTypographyTokens.monoSmall,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (annotationCount > 0) {
-                Surface(
-                    shape = CircleShape,
-                    color = lerp(colors.surfaceInset, colors.accent, 0.18f),
-                ) {
-                    Text(
-                        text = annotationCount.toString(),
-                        color = colors.accent,
-                        style = SkeinTypographyTokens.monoSmall,
-                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun DiffFileCard(
     file: ParsedDiffFile,
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit,
     canMutateWorktree: Boolean,
     fileAnnotations: List<InlineAnnotation>,
     activeNoteTarget: ActiveNoteTarget?,
@@ -469,11 +416,18 @@ private fun DiffFileCard(
     onRemoveAnnotation: (String) -> Unit,
     onKeepHunk: (Int) -> Unit,
     onRevertHunk: (Int) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = SkeinTheme.colors
-    val tokens = SkeinTheme.tokens
+    val reducedMotion = rememberReducedMotion()
     val baseName = remember(file.path) { fileBasename(file.path) }
     val dirPath = remember(file.path) { fileDirectory(file.path) }
+
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 0f else -90f,
+        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+        label = "diff-file-chevron",
+    )
 
     val matchedAnnotationIds = remember(file, fileAnnotations) {
         val ids = mutableSetOf<String>()
@@ -492,94 +446,114 @@ private fun DiffFileCard(
         fileAnnotations.filterNot { it.id in matchedAnnotationIds }
     }
 
-    SkeinOutlinedCard(
-        modifier = Modifier.fillMaxWidth(),
-        containerColor = tokens.cardBg,
-        borderColor = tokens.hairlineBorder,
-        contentSpacing = SkeinTokens.Space2,
-        contentPadding = PaddingValues(0.dp),
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        color = SkeinTheme.zeronCardBg,
     ) {
-        // File header: status badge + basename bold + middle-truncated directory + diff stats
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(colors.surface)
-                .padding(horizontal = SkeinTokens.Space3, vertical = SkeinTokens.SpaceSnug),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(SkeinTokens.Space2),
-        ) {
-            DiffStatusBadge(status = file.status)
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(SkeinTokens.SpaceHair),
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // Collapsible Zeron file header
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onToggleExpanded)
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text(
-                    text = baseName,
-                    color = colors.text,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (dirPath.isNotEmpty()) {
+                DiffStatusBadge(status = file.status)
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
                     Text(
-                        text = truncatePathMiddle(dirPath, maxChars = 42),
-                        color = colors.textMuted,
-                        style = SkeinTypographyTokens.monoSmall,
+                        text = baseName,
+                        color = colors.text,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (dirPath.isNotEmpty()) {
+                        Text(
+                            text = truncatePathMiddle(dirPath, maxChars = 42),
+                            color = colors.textMuted,
+                            style = SkeinTypographyTokens.monoSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
-            }
-            DiffStatsText(additions = file.additions, deletions = file.deletions)
-        }
-
-        if (file.hunks.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(1.dp)
-                    .background(tokens.hairlineBorder),
-            )
-            Text(
-                text = file.path,
-                color = colors.textMuted,
-                style = SkeinTypographyTokens.monoSmall,
-                modifier = Modifier.padding(horizontal = SkeinTokens.Space3, vertical = SkeinTokens.Space2),
-            )
-        } else {
-            file.hunks.forEach { hunk ->
-                DiffHunkSection(
-                    filePath = file.path,
-                    hunk = hunk,
-                    totalHunks = file.hunks.size,
-                    canMutateWorktree = canMutateWorktree,
-                    fileAnnotations = fileAnnotations,
-                    activeNoteTarget = activeNoteTarget?.takeIf { it.hunkIndex == hunk.index },
-                    noteDraftText = noteDraftText,
-                    onNoteDraftChanged = onNoteDraftChanged,
-                    onOpenNoteComposer = onOpenNoteComposer,
-                    onCancelNoteComposer = onCancelNoteComposer,
-                    onSaveNote = onSaveNote,
-                    onRemoveAnnotation = onRemoveAnnotation,
-                    onKeepHunk = { onKeepHunk(hunk.index) },
-                    onRevertHunk = { onRevertHunk(hunk.index) },
+                DiffStatsText(additions = file.additions, deletions = file.deletions)
+                Icon(
+                    imageVector = Icons.Outlined.ExpandMore,
+                    contentDescription = null,
+                    tint = colors.textMuted,
+                    modifier = Modifier
+                        .size(20.dp)
+                        .rotate(chevronRotation),
                 )
             }
-        }
 
-        if (unmatchedAnnotations.isNotEmpty()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = SkeinTokens.Space3, vertical = SkeinTokens.Space2),
-                verticalArrangement = Arrangement.spacedBy(SkeinTokens.SpaceTight),
+            AnimatedVisibility(
+                visible = expanded,
+                enter = SkeinMotion.expandEnter(reducedMotion),
+                exit = SkeinMotion.collapseExit(reducedMotion),
             ) {
-                unmatchedAnnotations.forEach { ann ->
-                    StagedAnnotationCard(
-                        annotation = ann,
-                        onRemove = { onRemoveAnnotation(ann.id) },
-                    )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (file.hunks.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(colors.surfaceInset)
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                        ) {
+                            Text(
+                                text = file.path,
+                                color = colors.textMuted,
+                                style = SkeinTypographyTokens.monoSmall,
+                            )
+                        }
+                    } else {
+                        file.hunks.forEach { hunk ->
+                            DiffHunkSection(
+                                filePath = file.path,
+                                hunk = hunk,
+                                totalHunks = file.hunks.size,
+                                canMutateWorktree = canMutateWorktree,
+                                fileAnnotations = fileAnnotations,
+                                activeNoteTarget = activeNoteTarget?.takeIf { it.hunkIndex == hunk.index },
+                                noteDraftText = noteDraftText,
+                                onNoteDraftChanged = onNoteDraftChanged,
+                                onOpenNoteComposer = onOpenNoteComposer,
+                                onCancelNoteComposer = onCancelNoteComposer,
+                                onSaveNote = onSaveNote,
+                                onRemoveAnnotation = onRemoveAnnotation,
+                                onKeepHunk = { onKeepHunk(hunk.index) },
+                                onRevertHunk = { onRevertHunk(hunk.index) },
+                            )
+                        }
+                    }
+
+                    if (unmatchedAnnotations.isNotEmpty()) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            unmatchedAnnotations.forEach { ann ->
+                                StagedAnnotationCard(
+                                    annotation = ann,
+                                    onRemove = { onRemoveAnnotation(ann.id) },
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -605,7 +579,6 @@ private fun DiffHunkSection(
     onRevertHunk: () -> Unit,
 ) {
     val colors = SkeinTheme.colors
-    val tokens = SkeinTheme.tokens
 
     val defaultNoteTarget = remember(filePath, hunk) {
         val preferredIdx = hunk.lines.indexOfFirst {
@@ -629,26 +602,21 @@ private fun DiffHunkSection(
         )
     }
 
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(1.dp)
-                .background(tokens.hairlineBorder),
-        )
-
-        // Hunk header bar with Keep / Revert / + Add Note controls
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        // Hunk metadata & pill Keep / Revert / Annotate actions
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(tokens.trayBg)
-                .padding(horizontal = SkeinTokens.Space3, vertical = SkeinTokens.Space2),
-            verticalArrangement = Arrangement.spacedBy(SkeinTokens.SpaceTight),
+                .padding(horizontal = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(SkeinTokens.Space2),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 SkeinPill(
                     label = skeinString(SkeinStr.diff_hunk_position, hunk.index + 1, totalHunks),
@@ -667,84 +635,32 @@ private fun DiffHunkSection(
 
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(SkeinTokens.SpaceTight),
-                verticalArrangement = Arrangement.spacedBy(SkeinTokens.SpaceTight),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                OutlinedButton(
+                DiffPillChipButton(
+                    label = skeinString(SkeinStr.diff_hunk_keep),
+                    icon = Icons.Outlined.Check,
+                    enabled = canMutateWorktree,
+                    containerColor = lerp(colors.surfaceInset, colors.badgeAddition, 0.14f),
+                    contentColor = colors.badgeAddition,
                     onClick = onKeepHunk,
+                )
+                DiffPillChipButton(
+                    label = skeinString(SkeinStr.diff_hunk_revert),
+                    icon = Icons.AutoMirrored.Outlined.Undo,
                     enabled = canMutateWorktree,
-                    modifier = Modifier.defaultMinSize(minHeight = 44.dp),
-                    shape = RoundedCornerShape(SkeinTokens.RadiusLG),
-                    border = BorderStroke(
-                        1.dp,
-                        if (canMutateWorktree) colors.badgeAddition.copy(alpha = 0.65f) else tokens.hairlineBorder,
-                    ),
-                    contentPadding = PaddingValues(horizontal = SkeinTokens.SpaceSnug, vertical = SkeinTokens.Space2),
-                    colors = skeinOutlinedButtonColors(contentColor = colors.badgeAddition),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Check,
-                        contentDescription = null,
-                        modifier = Modifier.size(15.dp),
-                    )
-                    Spacer(modifier = Modifier.width(SkeinTokens.Space1))
-                    Text(
-                        text = skeinString(SkeinStr.diff_hunk_keep),
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                }
-
-                OutlinedButton(
+                    containerColor = lerp(colors.surfaceInset, colors.badgeDeletion, 0.14f),
+                    contentColor = colors.badgeDeletion,
                     onClick = onRevertHunk,
-                    enabled = canMutateWorktree,
-                    modifier = Modifier.defaultMinSize(minHeight = 44.dp),
-                    shape = RoundedCornerShape(SkeinTokens.RadiusLG),
-                    border = BorderStroke(
-                        1.dp,
-                        if (canMutateWorktree) colors.badgeDeletion.copy(alpha = 0.65f) else tokens.hairlineBorder,
-                    ),
-                    contentPadding = PaddingValues(horizontal = SkeinTokens.SpaceSnug, vertical = SkeinTokens.Space2),
-                    colors = skeinOutlinedButtonColors(contentColor = colors.badgeDeletion),
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Outlined.Undo,
-                        contentDescription = null,
-                        modifier = Modifier.size(15.dp),
-                    )
-                    Spacer(modifier = Modifier.width(SkeinTokens.Space1))
-                    Text(
-                        text = skeinString(SkeinStr.diff_hunk_revert),
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                }
-
-                OutlinedButton(
+                )
+                DiffPillChipButton(
+                    label = skeinString(SkeinStr.diff_add_annotation),
+                    icon = Icons.Outlined.Add,
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = colors.accent,
                     onClick = { onOpenNoteComposer(defaultNoteTarget) },
-                    modifier = Modifier.defaultMinSize(minHeight = 44.dp),
-                    shape = RoundedCornerShape(SkeinTokens.RadiusLG),
-                    border = BorderStroke(1.dp, colors.borderControl),
-                    contentPadding = PaddingValues(horizontal = SkeinTokens.SpaceSnug, vertical = SkeinTokens.Space2),
-                    colors = skeinOutlinedButtonColors(contentColor = colors.accent),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Add,
-                        contentDescription = null,
-                        modifier = Modifier.size(15.dp),
-                    )
-                    Spacer(modifier = Modifier.width(SkeinTokens.Space1))
-                    Text(
-                        text = skeinString(SkeinStr.diff_add_annotation),
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                }
+                )
             }
         }
 
@@ -777,10 +693,13 @@ private fun DiffHunkSection(
             out
         }
 
+        // Rounded 14.dp surfaceInset code well
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(colors.surfaceInset),
+                .clip(RoundedCornerShape(14.dp))
+                .background(colors.surfaceInset)
+                .padding(vertical = 4.dp),
         ) {
             segments.forEach { range ->
                 val hScroll = rememberScrollState()
@@ -832,9 +751,8 @@ private fun DiffHunkSection(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(colors.surface)
-                            .padding(horizontal = SkeinTokens.Space3, vertical = SkeinTokens.Space2),
-                        verticalArrangement = Arrangement.spacedBy(SkeinTokens.Space2),
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         anchored.forEach { ann ->
                             StagedAnnotationCard(
@@ -860,8 +778,7 @@ private fun DiffHunkSection(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(colors.surface)
-                        .padding(horizontal = SkeinTokens.Space3, vertical = SkeinTokens.Space2),
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
                 ) {
                     InlineAnnotationComposerCard(
                         target = activeNoteTarget,
@@ -877,6 +794,50 @@ private fun DiffHunkSection(
 }
 
 @Composable
+private fun DiffPillChipButton(
+    label: String,
+    icon: ImageVector,
+    containerColor: Color,
+    contentColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        interactionSource = interactionSource,
+        shape = CircleShape,
+        color = containerColor,
+        contentColor = contentColor,
+        modifier = modifier
+            .defaultMinSize(minHeight = 38.dp)
+            .alpha(if (enabled) 1f else 0.45f)
+            .zeronPressScale(interactionSource, pressedScale = 0.95f),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                modifier = Modifier.size(15.dp),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+    }
+}
+
+@Composable
 private fun DiffCodeLineRow(
     line: ParsedDiffLine,
     hasNotes: Boolean,
@@ -885,9 +846,15 @@ private fun DiffCodeLineRow(
 ) {
     val colors = SkeinTheme.colors
     val rowBg = when {
-        isSelected -> lerp(colors.surfaceInset, colors.accent, 0.16f)
-        line.kind == ProtocolConstants.DIFF_LINE_ADD -> lerp(colors.surfaceInset, colors.badgeAddition, 0.12f)
-        line.kind == ProtocolConstants.DIFF_LINE_DEL -> lerp(colors.surfaceInset, colors.badgeDeletion, 0.12f)
+        isSelected -> colors.accent.copy(alpha = 0.14f)
+        line.kind == ProtocolConstants.DIFF_LINE_ADD -> colors.badgeAddition.copy(alpha = 0.08f)
+        line.kind == ProtocolConstants.DIFF_LINE_DEL -> colors.badgeDeletion.copy(alpha = 0.08f)
+        else -> Color.Transparent
+    }
+    val gutterColor = when {
+        hasNotes || isSelected -> colors.accent
+        line.kind == ProtocolConstants.DIFF_LINE_ADD -> colors.badgeAddition.copy(alpha = 0.65f)
+        line.kind == ProtocolConstants.DIFF_LINE_DEL -> colors.badgeDeletion.copy(alpha = 0.65f)
         else -> Color.Transparent
     }
     val signChar = when (line.kind) {
@@ -913,17 +880,17 @@ private fun DiffCodeLineRow(
                 enabled = line.kind != ProtocolConstants.DIFF_LINE_NO_NEWLINE,
                 onClick = onClick,
             )
-            .padding(horizontal = SkeinTokens.Space2, vertical = 3.dp),
+            .padding(end = 16.dp, top = 3.dp, bottom = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        // 2.dp crisp leading indicator strip
         Box(
             modifier = Modifier
-                .width(3.dp)
+                .width(2.dp)
                 .height(16.dp)
-                .clip(CircleShape)
-                .background(if (hasNotes || isSelected) colors.accent else Color.Transparent),
+                .background(gutterColor),
         )
-        Spacer(modifier = Modifier.width(SkeinTokens.Space1))
+        Spacer(modifier = Modifier.width(6.dp))
         Text(
             text = "$oldNo $newNo ",
             color = colors.textMuted,
@@ -946,7 +913,6 @@ private fun DiffCodeLineRow(
             softWrap = false,
             maxLines = 1,
         )
-        Spacer(modifier = Modifier.width(SkeinTokens.Space4))
     }
 }
 
@@ -959,21 +925,22 @@ private fun InlineAnnotationComposerCard(
     onSave: () -> Unit,
 ) {
     val colors = SkeinTheme.colors
-    val tokens = SkeinTheme.tokens
+    val cancelInteraction = remember { MutableInteractionSource() }
+    val saveInteraction = remember { MutableInteractionSource() }
+
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(SkeinTokens.RadiusLG),
-        color = tokens.popoverBg,
-        border = BorderStroke(1.dp, tokens.activeBorder),
+        shape = RoundedCornerShape(16.dp),
+        color = SkeinTheme.zeronElevatedBg,
     ) {
         Column(
-            modifier = Modifier.padding(SkeinTokens.SpaceSnug),
-            verticalArrangement = Arrangement.spacedBy(SkeinTokens.Space2),
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(SkeinTokens.Space2),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Outlined.Comment,
@@ -984,7 +951,7 @@ private fun InlineAnnotationComposerCard(
                 Text(
                     text = skeinString(SkeinStr.diff_annotation_title, target.lineNo),
                     color = colors.accent,
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f),
                 )
@@ -993,17 +960,13 @@ private fun InlineAnnotationComposerCard(
                     accentColor = colors.textMuted,
                     monospace = true,
                 )
-                IconButton(
+                ZeronTonalCircleButton(
+                    icon = Icons.Outlined.Close,
+                    contentDescription = skeinString(SkeinStr.common_cancel),
                     onClick = onCancel,
-                    modifier = Modifier.defaultMinSize(minWidth = 44.dp, minHeight = 44.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Close,
-                        contentDescription = skeinString(SkeinStr.common_cancel),
-                        tint = colors.textMuted,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
+                    size = 34.dp,
+                    iconSize = 16.dp,
+                )
             }
 
             OutlinedTextField(
@@ -1020,10 +983,10 @@ private fun InlineAnnotationComposerCard(
                     )
                 },
                 textStyle = MaterialTheme.typography.bodySmall.copy(color = colors.text),
-                shape = RoundedCornerShape(SkeinTokens.RadiusMD),
+                shape = RoundedCornerShape(14.dp),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = colors.accent,
-                    unfocusedBorderColor = colors.borderControl,
+                    unfocusedBorderColor = Color.Transparent,
                     focusedContainerColor = colors.surfaceInset,
                     unfocusedContainerColor = colors.surfaceInset,
                 ),
@@ -1031,27 +994,38 @@ private fun InlineAnnotationComposerCard(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(SkeinTokens.Space2, Alignment.End),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
             ) {
-                OutlinedButton(
+                Surface(
                     onClick = onCancel,
-                    modifier = Modifier.defaultMinSize(minHeight = 44.dp),
-                    shape = RoundedCornerShape(SkeinTokens.RadiusLG),
-                    border = BorderStroke(1.dp, colors.borderControl),
-                    colors = skeinOutlinedButtonColors(contentColor = colors.text),
+                    interactionSource = cancelInteraction,
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    contentColor = colors.text,
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 40.dp)
+                        .zeronPressScale(cancelInteraction, pressedScale = 0.96f),
                 ) {
-                    Text(
-                        text = skeinString(SkeinStr.common_cancel),
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
+                    Box(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = skeinString(SkeinStr.common_cancel),
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
                 }
                 Button(
                     onClick = onSave,
                     enabled = draft.isNotBlank(),
-                    modifier = Modifier.defaultMinSize(minHeight = 44.dp),
-                    shape = RoundedCornerShape(SkeinTokens.RadiusLG),
+                    interactionSource = saveInteraction,
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 40.dp)
+                        .zeronPressScale(saveInteraction, pressedScale = 0.96f),
+                    shape = CircleShape,
                     colors = skeinPrimaryButtonColors(),
                 ) {
                     Text(
@@ -1073,27 +1047,25 @@ private fun StagedAnnotationCard(
     onRemove: () -> Unit,
 ) {
     val colors = SkeinTheme.colors
-    val tokens = SkeinTheme.tokens
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(SkeinTokens.RadiusLG),
-        color = lerp(tokens.cardBg, colors.accent, 0.08f),
-        border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.45f)),
+        shape = RoundedCornerShape(14.dp),
+        color = lerp(SkeinTheme.zeronCardBg, colors.accent, 0.10f),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = SkeinTokens.SpaceSnug, top = SkeinTokens.SpaceTight, bottom = SkeinTokens.SpaceTight, end = SkeinTokens.Space1),
+                .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(SkeinTokens.Space2),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(SkeinTokens.SpaceHair),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(SkeinTokens.SpaceTight),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Text(
                         text = skeinString(SkeinStr.diff_annotation_title, annotation.line),
@@ -1113,17 +1085,15 @@ private fun StagedAnnotationCard(
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
-            IconButton(
+            ZeronTonalCircleButton(
+                icon = Icons.Outlined.Delete,
+                contentDescription = skeinString(SkeinStr.common_remove),
                 onClick = onRemove,
-                modifier = Modifier.defaultMinSize(minWidth = 44.dp, minHeight = 44.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Delete,
-                    contentDescription = skeinString(SkeinStr.common_remove),
-                    tint = colors.badgeDeletion,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
+                size = 36.dp,
+                iconSize = 16.dp,
+                containerColor = lerp(colors.surfaceInset, colors.badgeDeletion, 0.14f),
+                contentColor = colors.badgeDeletion,
+            )
         }
     }
 }
@@ -1136,26 +1106,20 @@ private fun PendingAnnotationsSendBar(
     onSendAll: () -> Unit,
 ) {
     val colors = SkeinTheme.colors
-    val tokens = SkeinTheme.tokens
+    val sendInteraction = remember { MutableInteractionSource() }
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(tokens.popoverBg)
-            .navigationBarsPadding()
-            .imePadding(),
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        color = SkeinTheme.zeronSheetBg,
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(1.dp)
-                .background(tokens.hairlineBorder),
-        )
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = SkeinTokens.Space3, vertical = SkeinTokens.Space2),
-            verticalArrangement = Arrangement.spacedBy(SkeinTokens.Space2),
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             OutlinedTextField(
                 value = notePrompt,
@@ -1172,20 +1136,22 @@ private fun PendingAnnotationsSendBar(
                     )
                 },
                 textStyle = MaterialTheme.typography.bodySmall.copy(color = colors.text),
-                shape = RoundedCornerShape(SkeinTokens.RadiusLG),
+                shape = CircleShape,
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = colors.accent,
-                    unfocusedBorderColor = colors.borderControl,
+                    unfocusedBorderColor = Color.Transparent,
                     focusedContainerColor = colors.surfaceInset,
                     unfocusedContainerColor = colors.surfaceInset,
                 ),
             )
             Button(
                 onClick = onSendAll,
+                interactionSource = sendInteraction,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .defaultMinSize(minHeight = 48.dp),
-                shape = RoundedCornerShape(SkeinTokens.RadiusLG),
+                    .defaultMinSize(minHeight = 48.dp)
+                    .zeronPressScale(sendInteraction, pressedScale = 0.97f),
+                shape = CircleShape,
                 colors = skeinPrimaryButtonColors(),
             ) {
                 Icon(

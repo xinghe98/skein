@@ -1,47 +1,29 @@
 package io.github.xinghe98.skein.ui.screens.review
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.unit.dp
 import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.skeinString
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.state.SkeinUiActions
 import io.github.xinghe98.skein.state.SkeinUiState
+import io.github.xinghe98.skein.ui.components.ZeronSlidingPillBar
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
-import io.github.xinghe98.skein.ui.theme.SkeinTokens
-import io.github.xinghe98.skein.ui.theme.effectiveDuration
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
 
 private enum class ReviewPanelTab {
@@ -58,9 +40,7 @@ fun ReviewPanelContainer(
     modifier: Modifier = Modifier,
 ) {
     val colors = SkeinTheme.colors
-    val tokens = SkeinTheme.tokens
     val reducedMotion = rememberReducedMotion()
-    val transitionDurationMs = effectiveDuration(SkeinMotion.MicroMs, reducedMotion)
 
     var activeTab by rememberSaveable(sessionId) { mutableStateOf(ReviewPanelTab.DIFF) }
     var selectedFilePath by rememberSaveable(sessionId) { mutableStateOf<String?>(null) }
@@ -81,9 +61,18 @@ fun ReviewPanelContainer(
     val pendingNotesCount = uiState.pendingAnnotationsBySession[sessionId].orEmpty().size
 
     val containerShape = if (uiState.insetCards) {
-        RoundedCornerShape(SkeinTokens.RadiusCard)
+        RoundedCornerShape(24.dp)
     } else {
         RoundedCornerShape(0.dp)
+    }
+
+    val diffLabel = skeinString(SkeinStr.thread_tab_diff)
+    val filesLabel = skeinString(SkeinStr.thread_tab_files)
+    val planBase = skeinString(SkeinStr.thread_tab_plan)
+    val planLabel = if (planSteps.isNotEmpty()) {
+        "$planBase $planDoneCount/${planSteps.size}"
+    } else {
+        planBase
     }
 
     Surface(
@@ -91,54 +80,19 @@ fun ReviewPanelContainer(
             .fillMaxSize()
             .clip(containerShape),
         shape = containerShape,
-        color = if (uiState.insetCards) tokens.cardBg else colors.background,
-        border = if (uiState.insetCards) BorderStroke(1.dp, tokens.hairlineBorder) else null,
+        color = if (uiState.insetCards) SkeinTheme.zeronCardBg else colors.background,
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // 3-segment top bar: [Diff | Files(N) | Plan(done/total)]
-            Row(
+            ZeronSlidingPillBar(
+                labels = listOf(diffLabel, filesLabel, planLabel),
+                selectedIndex = activeTab.ordinal,
+                onSelect = { idx ->
+                    activeTab = ReviewPanelTab.entries.getOrElse(idx) { ReviewPanelTab.DIFF }
+                },
+                badgeCounts = listOf(pendingNotesCount, filesCount, 0),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(colors.headerBg)
-                    .padding(horizontal = SkeinTokens.Space2, vertical = SkeinTokens.SpaceTight),
-                horizontalArrangement = Arrangement.spacedBy(SkeinTokens.SpaceTight),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                val diffBase = skeinString(SkeinStr.thread_tab_diff)
-                val diffLabel = if (pendingNotesCount > 0) "$diffBase ($pendingNotesCount)" else diffBase
-                val filesLabel = "${skeinString(SkeinStr.thread_tab_files)} ($filesCount)"
-                val planBase = skeinString(SkeinStr.thread_tab_plan)
-                val planLabel = if (planSteps.isNotEmpty()) {
-                    "$planBase ($planDoneCount/${planSteps.size})"
-                } else {
-                    planBase
-                }
-
-                ReviewSegmentButton(
-                    label = diffLabel,
-                    selected = activeTab == ReviewPanelTab.DIFF,
-                    onClick = { activeTab = ReviewPanelTab.DIFF },
-                    modifier = Modifier.weight(1f),
-                )
-                ReviewSegmentButton(
-                    label = filesLabel,
-                    selected = activeTab == ReviewPanelTab.FILES,
-                    onClick = { activeTab = ReviewPanelTab.FILES },
-                    modifier = Modifier.weight(1f),
-                )
-                ReviewSegmentButton(
-                    label = planLabel,
-                    selected = activeTab == ReviewPanelTab.PLAN,
-                    onClick = { activeTab = ReviewPanelTab.PLAN },
-                    modifier = Modifier.weight(1f),
-                )
-            }
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(1.dp)
-                    .background(tokens.hairlineBorder),
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
             )
 
             AnimatedContent(
@@ -147,8 +101,10 @@ fun ReviewPanelContainer(
                     .weight(1f)
                     .fillMaxWidth(),
                 transitionSpec = {
-                    fadeIn(animationSpec = tween(durationMillis = transitionDurationMs)) togetherWith
-                        fadeOut(animationSpec = tween(durationMillis = transitionDurationMs))
+                    SkeinMotion.tabSwitchTransition(
+                        direction = targetState.ordinal - initialState.ordinal,
+                        reducedMotion = reducedMotion,
+                    )
                 },
                 label = "review-panel-tab-content",
             ) { tab ->
@@ -179,39 +135,6 @@ fun ReviewPanelContainer(
                     )
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun ReviewSegmentButton(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = SkeinTheme.colors
-    val tokens = SkeinTheme.tokens
-    Surface(
-        onClick = onClick,
-        modifier = modifier.defaultMinSize(minHeight = 44.dp),
-        shape = RoundedCornerShape(SkeinTokens.RadiusLG),
-        color = if (selected) lerp(colors.surface, colors.accent, 0.14f) else colors.surface,
-        border = BorderStroke(1.dp, if (selected) colors.accent else tokens.hairlineBorder),
-    ) {
-        Box(
-            modifier = Modifier.padding(horizontal = SkeinTokens.Space2, vertical = SkeinTokens.Space2),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = label,
-                color = if (selected) colors.accent else colors.textMuted,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
     }
 }

@@ -58,21 +58,21 @@ fun SkeinTopBar(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(colors.headerBg),
+            .background(colors.background),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .heightIn(min = 56.dp)
+                .heightIn(min = 60.dp)
                 .padding(
-                    start = if (navigationIcon != null) 4.dp else 16.dp,
+                    start = if (navigationIcon != null) 10.dp else 20.dp,
                     end = 16.dp,
-                    top = 4.dp,
-                    bottom = 4.dp,
+                    top = 6.dp,
+                    bottom = 6.dp,
                 ),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             if (navigationIcon != null) {
                 navigationIcon()
@@ -92,7 +92,7 @@ fun SkeinTopBar(
                         style = if (subtitle != null) {
                             MaterialTheme.typography.titleMedium
                         } else {
-                            MaterialTheme.typography.titleLarge
+                            MaterialTheme.typography.headlineSmall
                         },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -106,7 +106,7 @@ fun SkeinTopBar(
                     Text(
                         text = subtitle,
                         color = colors.textMuted,
-                        style = SkeinTypographyTokens.monoSmall,
+                        style = MaterialTheme.typography.bodySmall,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -121,34 +121,28 @@ fun SkeinTopBar(
                 )
             }
         }
-
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(1.dp)
-                .background(colors.borderSubtle),
-        )
     }
 }
 
 @Composable
 fun SkeinOutlinedCard(
     modifier: Modifier = Modifier,
-    containerColor: Color = SkeinTheme.colors.surface,
-    borderColor: Color = SkeinTheme.colors.borderSubtle,
+    containerColor: Color = SkeinTheme.zeronCardBg,
+    borderColor: Color = Color.Transparent,
     contentSpacing: Dp = 8.dp,
-    contentPadding: PaddingValues = PaddingValues(12.dp),
+    contentPadding: PaddingValues = PaddingValues(16.dp),
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(22.dp)
+    val stroke = if (borderColor.alpha > 0f) BorderStroke(1.dp, borderColor) else null
     if (onClick != null) {
         Surface(
             onClick = onClick,
             modifier = modifier,
             shape = shape,
             color = containerColor,
-            border = BorderStroke(1.dp, borderColor),
+            border = stroke,
         ) {
             Column(
                 modifier = Modifier.padding(contentPadding),
@@ -161,7 +155,7 @@ fun SkeinOutlinedCard(
             modifier = modifier,
             shape = shape,
             color = containerColor,
-            border = BorderStroke(1.dp, borderColor),
+            border = stroke,
         ) {
             Column(
                 modifier = Modifier.padding(contentPadding),
@@ -211,7 +205,6 @@ fun SkeinPill(
         modifier = modifier,
         shape = CircleShape,
         color = fill,
-        border = BorderStroke(0.5.dp, accentColor.copy(alpha = 0.30f)),
     ) {
         Text(
             text = label,
@@ -219,13 +212,13 @@ fun SkeinPill(
             style = if (monospace) {
                 SkeinTypographyTokens.monoSmall
             } else {
-                MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.SansSerif)
+                MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.SansSerif)
             },
             fontWeight = FontWeight.Medium,
             maxLines = 1,
             softWrap = false,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
         )
     }
 }

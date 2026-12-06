@@ -2,24 +2,30 @@ package io.github.xinghe98.skein.ui.screens
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -41,21 +47,24 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
-import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AlternateEmail
 import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.StopCircle
 import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Unarchive
@@ -66,34 +75,45 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.xinghe98.skein.bridge.DemoPreviewBridgeClient
@@ -128,47 +148,39 @@ import io.github.xinghe98.skein.ui.components.DiffStatsText
 import io.github.xinghe98.skein.ui.components.MarkdownText
 import io.github.xinghe98.skein.ui.components.ModelEffortHarnessSheet
 import io.github.xinghe98.skein.ui.components.PeerCard
-import io.github.xinghe98.skein.ui.components.ProjectIdentityBadge
 import io.github.xinghe98.skein.ui.components.SessionErrorTrayCard
-import io.github.xinghe98.skein.ui.components.SkeinOutlinedCard
 import io.github.xinghe98.skein.ui.components.SkeinPill
-import io.github.xinghe98.skein.ui.components.SkeinTopBar
 import io.github.xinghe98.skein.ui.components.TelescopingTraysStack
 import io.github.xinghe98.skein.ui.components.WhereWorktreeSheet
+import io.github.xinghe98.skein.ui.components.ZeronBottomGradientScrim
+import io.github.xinghe98.skein.ui.components.ZeronEmptyState
+import io.github.xinghe98.skein.ui.components.ZeronHarnessTile
+import io.github.xinghe98.skein.ui.components.ZeronSlidingPillBar
+import io.github.xinghe98.skein.ui.components.ZeronTonalCircleButton
 import io.github.xinghe98.skein.ui.components.buildSearchHighlightedText
 import io.github.xinghe98.skein.ui.components.detectAutocompleteTrigger
 import io.github.xinghe98.skein.ui.components.extractSearchSnippet
 import io.github.xinghe98.skein.ui.components.harnessGlyph
 import io.github.xinghe98.skein.ui.components.harnessShortName
 import io.github.xinghe98.skein.ui.components.localizedEffortLabel
-import io.github.xinghe98.skein.ui.components.skeinOutlinedButtonColors
 import io.github.xinghe98.skein.ui.components.skeinPrimaryButtonColors
 import io.github.xinghe98.skein.ui.screens.review.DiffReviewPane
 import io.github.xinghe98.skein.ui.screens.review.EditablePlanPane
 import io.github.xinghe98.skein.ui.screens.review.FilesTreePane
 import io.github.xinghe98.skein.ui.theme.BraidedThinkingIndicator
-import io.github.xinghe98.skein.ui.theme.ContentMs
-import io.github.xinghe98.skein.ui.theme.MicroMs
-import io.github.xinghe98.skein.ui.theme.RadiusCard
-import io.github.xinghe98.skein.ui.theme.RadiusComposer
-import io.github.xinghe98.skein.ui.theme.RadiusLG
-import io.github.xinghe98.skein.ui.theme.RadiusMD
-import io.github.xinghe98.skein.ui.theme.RadiusPill
-import io.github.xinghe98.skein.ui.theme.RadiusSM
+import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.SkeinThemeProvider
 import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
 import io.github.xinghe98.skein.ui.theme.Space1
 import io.github.xinghe98.skein.ui.theme.Space2
-import io.github.xinghe98.skein.ui.theme.Space3
-import io.github.xinghe98.skein.ui.theme.Space4
-import io.github.xinghe98.skein.ui.theme.SpaceHair
 import io.github.xinghe98.skein.ui.theme.SpaceTight
 import io.github.xinghe98.skein.ui.theme.borderEmphasisWidth
-import io.github.xinghe98.skein.ui.theme.effectiveDuration
 import io.github.xinghe98.skein.ui.theme.glyphStrokeWeight
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
+import io.github.xinghe98.skein.ui.theme.zeronPressScale
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import org.jetbrains.compose.ui.tooling.preview.Preview
 
 // -----------------------------------------------------------------------------
@@ -750,7 +762,6 @@ fun ThreadWorkspaceScreen(
     showReviewTabs: Boolean = true,
 ) {
     val colors = SkeinTheme.colors
-    val tokens = SkeinTheme.tokens
     val focusManager = LocalFocusManager.current
     val reducedMotion = rememberReducedMotion()
 
@@ -902,6 +913,24 @@ fun ThreadWorkspaceScreen(
         }
     }
     val listState = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
+    val density = LocalDensity.current
+
+    val isHeaderScrolled by remember(listState, activePane) {
+        derivedStateOf {
+            activePane == ThreadPane.CHAT &&
+                (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 4)
+        }
+    }
+    val headerBgColor by animateColorAsState(
+        targetValue = if (isHeaderScrolled) {
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        } else {
+            colors.background
+        },
+        animationSpec = SkeinMotion.defaultEffectsSpec(reducedMotion),
+        label = "thread-header-bg",
+    )
 
     LaunchedEffect(searchMatchedIndices, searchMatchCursor) {
         if (searchMatchedIndices.isNotEmpty()) {
@@ -927,7 +956,7 @@ fun ThreadWorkspaceScreen(
             .fillMaxSize()
             .background(colors.background),
     ) {
-        // Dual-Layer Compact Header
+        // Zeron Scroll-Reactive Header
         ThreadDualLayerHeader(
             session = session,
             projectName = projectName,
@@ -939,6 +968,8 @@ fun ThreadWorkspaceScreen(
             totalAdditions = totalAdditions,
             totalDeletions = totalDeletions,
             hasCommitConflicts = uiState.commitConflictFiles.isNotEmpty(),
+            headerColor = headerBgColor,
+            searchOpen = searchOpen,
             showBackButton = showBackButton,
             showCommitButton = showCommitButton,
             renamingActive = renamingActive,
@@ -1011,15 +1042,14 @@ fun ThreadWorkspaceScreen(
         // Inline Timeline Search Bar
         AnimatedVisibility(
             visible = searchOpen && session != null,
-            enter = expandVertically(tween(effectiveDuration(MicroMs, reducedMotion))) +
-                fadeIn(tween(effectiveDuration(MicroMs, reducedMotion))),
-            exit = shrinkVertically(tween(effectiveDuration(MicroMs, reducedMotion))) +
-                fadeOut(tween(effectiveDuration(MicroMs, reducedMotion))),
+            enter = SkeinMotion.expandEnter(reducedMotion),
+            exit = SkeinMotion.collapseExit(reducedMotion),
         ) {
             ThreadSearchStrip(
                 query = searchQuery,
                 matchCount = searchMatchedIndices.size,
                 activeMatchIndex = searchMatchCursor,
+                containerColor = headerBgColor,
                 onQueryChanged = {
                     searchQuery = it
                     searchMatchCursor = 0
@@ -1043,27 +1073,45 @@ fun ThreadWorkspaceScreen(
             )
         }
 
-        // 4-Segment View Bar: [Chat] [Diff (+A -D)] [Files (N)] [Plan (done/total)]
+        // Zeron Physics-Animated Sliding Workspace Bar: [Chat | Diff | Files | Plan]
         if (showReviewTabs && session != null) {
-            val planDone = planSteps.count { it.status == ProtocolConstants.PLAN_DONE }
-            ThreadFourSegmentBar(
-                activePane = activePane,
-                additions = totalAdditions,
-                deletions = totalDeletions,
-                filesCount = diffFilesCount,
-                planDone = planDone,
-                planTotal = planSteps.size,
-                onSelectPane = { activePane = it },
-            )
+            val diffBadge = if (totalAdditions > 0 || totalDeletions > 0) {
+                diffFilesCount.coerceAtLeast(1)
+            } else {
+                0
+            }
+            Surface(
+                color = headerBgColor,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                ZeronSlidingPillBar(
+                    labels = listOf(
+                        skeinString(SkeinStr.thread_tab_chat),
+                        skeinString(SkeinStr.thread_tab_diff),
+                        skeinString(SkeinStr.thread_tab_files),
+                        skeinString(SkeinStr.thread_tab_plan),
+                    ),
+                    selectedIndex = activePane.ordinal,
+                    onSelect = { idx ->
+                        activePane = ThreadPane.entries[idx.coerceIn(0, ThreadPane.entries.lastIndex)]
+                    },
+                    badgeCounts = listOf(0, diffBadge, diffFilesCount, planSteps.size),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                )
+            }
         }
 
-        // Main Workspace Content (Fade AnimatedContent — strictly NO outer HorizontalPager!)
+        // Main Workspace Content (Directional Tab AnimatedContent — strictly NO outer HorizontalPager!)
         if (session != null) {
             val sid = session.id
-            val fadeSpec = tween<Float>(durationMillis = effectiveDuration(MicroMs, reducedMotion))
             AnimatedContent(
                 targetState = if (showReviewTabs) activePane else ThreadPane.CHAT,
-                transitionSpec = { fadeIn(fadeSpec) togetherWith fadeOut(fadeSpec) },
+                transitionSpec = {
+                    SkeinMotion.tabSwitchTransition(
+                        direction = targetState.ordinal - initialState.ordinal,
+                        reducedMotion = reducedMotion,
+                    )
+                },
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
@@ -1074,25 +1122,39 @@ fun ThreadWorkspaceScreen(
                         val expandedThoughts = remember(sid) { mutableStateMapOf<String, Boolean>() }
                         val expandedTools = remember(sid) { mutableStateMapOf<String, Boolean>() }
                         val expandedActivityItems = remember(sid) { mutableStateMapOf<String, Boolean>() }
+                        var composerDockHeight by remember { mutableStateOf(132.dp) }
 
-                        Column(modifier = Modifier.fillMaxSize()) {
+                        val showJumpToBottom by remember(listState, renderableTimelineItems.size) {
+                            derivedStateOf {
+                                val layout = listState.layoutInfo
+                                val total = layout.totalItemsCount
+                                if (total <= 1) {
+                                    false
+                                } else {
+                                    val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: 0
+                                    lastVisible < total - 1
+                                }
+                            }
+                        }
+
+                        Box(modifier = Modifier.fillMaxSize()) {
                             LazyColumn(
                                 state = listState,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxWidth(),
-                                contentPadding = PaddingValues(horizontal = Space4, vertical = Space3),
-                                verticalArrangement = Arrangement.spacedBy(Space2),
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(
+                                    start = 16.dp,
+                                    end = 16.dp,
+                                    top = 12.dp,
+                                    bottom = composerDockHeight + 28.dp,
+                                ),
+                                verticalArrangement = Arrangement.spacedBy(16.dp),
                             ) {
                                 if (renderableTimelineItems.isEmpty() && timeline?.queuedTurns.orEmpty().isEmpty()) {
                                     item(key = "empty-timeline") {
-                                        SkeinOutlinedCard(modifier = Modifier.fillMaxWidth()) {
-                                            Text(
-                                                text = skeinString(SkeinStr.timeline_empty),
-                                                color = colors.textMuted,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                            )
-                                        }
+                                        ZeronEmptyState(
+                                            icon = Icons.Outlined.Forum,
+                                            title = skeinString(SkeinStr.timeline_empty),
+                                        )
                                     }
                                 }
 
@@ -1162,7 +1224,50 @@ fun ThreadWorkspaceScreen(
                                 }
                             }
 
-                            // Telescoping Trays + Floating 4-Verb Composer Dock
+                            // Zeron Soft Bottom Gradient Scrim (melts transcript cleanly under composer)
+                            ZeronBottomGradientScrim(
+                                height = composerDockHeight,
+                                fadeHeight = 44.dp,
+                                color = colors.background,
+                            )
+
+                            // Zeron Jump-to-Latest Circular FAB
+                            androidx.compose.animation.AnimatedVisibility(
+                                visible = showJumpToBottom,
+                                enter = if (reducedMotion) {
+                                    fadeIn(snap())
+                                } else {
+                                    fadeIn(SkeinMotion.fastEffectsSpec(false)) +
+                                        scaleIn(SkeinMotion.fastSpatialSpring(false), initialScale = 0.84f)
+                                },
+                                exit = if (reducedMotion) {
+                                    fadeOut(snap())
+                                } else {
+                                    fadeOut(SkeinMotion.fastEffectsSpec(false)) +
+                                        scaleOut(SkeinMotion.fastEffectsSpec(false), targetScale = 0.84f)
+                                },
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .padding(bottom = composerDockHeight + 12.dp),
+                            ) {
+                                ZeronTonalCircleButton(
+                                    icon = Icons.Outlined.ArrowDownward,
+                                    contentDescription = null,
+                                    onClick = {
+                                        if (renderableTimelineItems.isNotEmpty()) {
+                                            coroutineScope.launch {
+                                                listState.animateScrollToItem(renderableTimelineItems.lastIndex)
+                                            }
+                                        }
+                                    },
+                                    size = 42.dp,
+                                    iconSize = 20.dp,
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    contentColor = colors.text,
+                                )
+                            }
+
+                            // Telescoping Trays + Autocomplete + Floating Zeron Composer Dock
                             val rawTrigger = remember(composerText) { detectAutocompleteTrigger(composerText) }
                             val activeTrigger = if (dismissedAutocompleteText == composerText) {
                                 rawTrigger.copy(kind = AutocompleteKind.NONE)
@@ -1187,11 +1292,12 @@ fun ThreadWorkspaceScreen(
 
                             Column(
                                 modifier = Modifier
+                                    .align(Alignment.BottomCenter)
                                     .fillMaxWidth()
-                                    .navigationBarsPadding()
+                                    .onSizeChanged { composerDockHeight = with(density) { it.height.toDp() } }
                                     .imePadding()
-                                    .padding(top = Space1, bottom = Space2),
-                                verticalArrangement = Arrangement.spacedBy(SpaceTight),
+                                    .navigationBarsPadding()
+                                    .padding(bottom = 8.dp),
                             ) {
                                 TelescopingTraysStack(
                                     planSteps = planSteps,
@@ -1574,6 +1680,7 @@ fun ThreadWorkspaceScreen(
                     }
                 },
                 onDismiss = { activeSheet = ActiveComposerSheet.NONE },
+                hostName = hostName,
             )
         }
 
@@ -1694,6 +1801,8 @@ private fun ThreadDualLayerHeader(
     totalAdditions: Int,
     totalDeletions: Int,
     hasCommitConflicts: Boolean,
+    headerColor: Color,
+    searchOpen: Boolean,
     showBackButton: Boolean,
     showCommitButton: Boolean,
     renamingActive: Boolean,
@@ -1715,322 +1824,327 @@ private fun ThreadDualLayerHeader(
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
+    val scheme = MaterialTheme.colorScheme
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(colors.headerBg),
+    val subtitleText = remember(projectName, hostName) {
+        when {
+            projectName.isNotBlank() && hostName.isNotBlank() -> "$projectName @ $hostName"
+            projectName.isNotBlank() -> projectName
+            hostName.isNotBlank() -> hostName
+            else -> ""
+        }
+    }
+    val hasBranchDrift = sourceSnapshotBranch.isNotBlank() &&
+        liveBranch.isNotBlank() &&
+        sourceSnapshotBranch != liveBranch
+    val hostTint = when (hostPhase) {
+        ProtocolConstants.PHASE_LIVE -> tokens.statusDone
+        ProtocolConstants.PHASE_SYNCING_SEQ -> tokens.statusApproval
+        ProtocolConstants.PHASE_DISCONNECTED -> colors.textMuted
+        else -> null
+    }
+
+    // Zeron Scroll-Reactive Session Header (matching Zeron SessionScreen.kt:259-315)
+    Surface(
+        color = headerColor,
+        modifier = Modifier.fillMaxWidth(),
     ) {
-        // Row 1: Navigation + Inline Rename Title + Commit + Search + Overflow
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .heightIn(min = 52.dp)
-                .padding(
-                    start = if (showBackButton) Space1 else Space4,
-                    end = Space2,
-                    top = Space1,
-                    bottom = SpaceHair,
-                ),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Space1),
-        ) {
-            if (showBackButton) {
-                IconButton(
-                    onClick = onBack,
-                    modifier = Modifier.size(44.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (showBackButton) {
+                    ZeronTonalCircleButton(
+                        icon = Icons.AutoMirrored.Outlined.ArrowBack,
                         contentDescription = skeinString(SkeinStr.nav_back),
-                        tint = colors.text,
+                        onClick = onBack,
+                        size = 42.dp,
+                        iconSize = 20.dp,
+                        containerColor = scheme.surfaceContainerHighest,
+                        contentColor = colors.text,
                     )
                 }
-            }
 
-            if (session != null && renamingActive) {
-                Surface(
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(RadiusMD),
-                    color = colors.surfaceInset,
-                    border = BorderStroke(1.dp, tokens.activeBorder),
-                ) {
-                    BasicTextField(
-                        value = renameDraft,
-                        onValueChange = onRenameDraftChange,
-                        singleLine = true,
-                        textStyle = MaterialTheme.typography.titleSmall.copy(color = colors.text),
-                        cursorBrush = SolidColor(colors.accent),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = Space2, vertical = Space2),
-                    )
-                }
-                IconButton(
-                    onClick = onCommitRename,
-                    modifier = Modifier.size(40.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Check,
-                        contentDescription = skeinString(SkeinStr.thread_rename_save),
-                        tint = tokens.statusDone,
-                    )
-                }
-                IconButton(
-                    onClick = onCancelRename,
-                    modifier = Modifier.size(40.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Close,
-                        contentDescription = skeinString(SkeinStr.common_cancel),
-                        tint = colors.textMuted,
-                    )
-                }
-            } else {
-                val titleText = session?.title?.ifBlank { session.id }
-                    ?: skeinString(SkeinStr.draft_thread_title)
-                Text(
-                    text = titleText,
-                    color = colors.text,
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(RadiusSM))
-                        .then(
-                            if (session != null) {
-                                Modifier.clickable(role = Role.Button, onClick = onStartRename)
-                            } else {
-                                Modifier
-                            },
-                        )
-                        .padding(horizontal = Space1, vertical = Space1),
-                )
-
-                if (showCommitButton) {
+                if (session != null && renamingActive) {
                     Surface(
-                        onClick = onOpenCommitSheet,
-                        shape = RoundedCornerShape(RadiusPill),
-                        color = if (hasCommitConflicts) {
-                            lerp(colors.surfaceInset, tokens.statusFailed, 0.16f)
-                        } else {
-                            colors.surfaceInset
-                        },
-                        border = BorderStroke(
-                            1.dp,
-                            if (hasCommitConflicts) tokens.statusFailed else tokens.hairlineBorder,
-                        ),
+                        modifier = Modifier.weight(1f),
+                        shape = CircleShape,
+                        color = scheme.surfaceContainerHighest,
                     ) {
-                        Row(
+                        BasicTextField(
+                            value = renameDraft,
+                            onValueChange = onRenameDraftChange,
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.titleMedium.copy(color = colors.text),
+                            cursorBrush = SolidColor(colors.accent),
                             modifier = Modifier
-                                .defaultMinSize(minHeight = 36.dp)
-                                .padding(horizontal = Space2, vertical = Space1),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(SpaceTight),
-                        ) {
-                            Text(
-                                text = skeinString(SkeinStr.thread_action_commit),
-                                color = if (hasCommitConflicts) tokens.statusFailed else colors.text,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                softWrap = false,
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                        )
+                    }
+                    ZeronTonalCircleButton(
+                        icon = Icons.Outlined.Check,
+                        contentDescription = skeinString(SkeinStr.thread_rename_save),
+                        onClick = onCommitRename,
+                        size = 38.dp,
+                        iconSize = 19.dp,
+                        containerColor = lerp(scheme.surfaceContainerHighest, tokens.statusDone, 0.2f),
+                        contentColor = tokens.statusDone,
+                    )
+                    ZeronTonalCircleButton(
+                        icon = Icons.Outlined.Close,
+                        contentDescription = skeinString(SkeinStr.common_cancel),
+                        onClick = onCancelRename,
+                        size = 38.dp,
+                        iconSize = 19.dp,
+                        containerColor = scheme.surfaceContainerHighest,
+                        contentColor = colors.textMuted,
+                    )
+                } else {
+                    val titleText = session?.title?.ifBlank { session.id }
+                        ?: skeinString(SkeinStr.draft_thread_title)
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .then(
+                                if (session != null) {
+                                    Modifier.clickable(role = Role.Button, onClick = onStartRename)
+                                } else {
+                                    Modifier
+                                },
                             )
-                            if (totalAdditions > 0 || totalDeletions > 0) {
-                                DiffStatsText(additions = totalAdditions, deletions = totalDeletions)
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(
+                            text = titleText,
+                            color = colors.text,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (subtitleText.isNotEmpty()) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                if (hostTint != null) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(hostTint),
+                                    )
+                                }
+                                Text(
+                                    text = subtitleText,
+                                    color = colors.textMuted,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+
+                    if (showCommitButton) {
+                        val commitInteraction = remember { MutableInteractionSource() }
+                        Surface(
+                            onClick = onOpenCommitSheet,
+                            interactionSource = commitInteraction,
+                            shape = CircleShape,
+                            color = if (hasCommitConflicts) {
+                                lerp(scheme.surfaceContainerHighest, tokens.statusFailed, 0.22f)
+                            } else {
+                                scheme.surfaceContainerHighest
+                            },
+                            modifier = Modifier.zeronPressScale(commitInteraction, pressedScale = 0.95f),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 38.dp)
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(SpaceTight),
+                            ) {
+                                Text(
+                                    text = skeinString(SkeinStr.thread_action_commit),
+                                    color = if (hasCommitConflicts) tokens.statusFailed else colors.text,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                                if (totalAdditions > 0 || totalDeletions > 0) {
+                                    DiffStatsText(additions = totalAdditions, deletions = totalDeletions)
+                                }
+                            }
+                        }
+                    }
+
+                    if (session != null) {
+                        ZeronTonalCircleButton(
+                            icon = Icons.Outlined.Search,
+                            contentDescription = skeinString(SkeinStr.thread_action_search),
+                            onClick = onToggleSearch,
+                            size = 42.dp,
+                            iconSize = 20.dp,
+                            containerColor = if (searchOpen) {
+                                scheme.secondaryContainer
+                            } else {
+                                scheme.surfaceContainerHighest
+                            },
+                            contentColor = if (searchOpen) colors.accent else colors.text,
+                        )
+
+                        Box {
+                            ZeronTonalCircleButton(
+                                icon = Icons.Outlined.MoreVert,
+                                contentDescription = skeinString(SkeinStr.thread_action_more),
+                                onClick = { onToggleOverflow(true) },
+                                size = 42.dp,
+                                iconSize = 20.dp,
+                                containerColor = scheme.surfaceContainerHighest,
+                                contentColor = colors.text,
+                            )
+                            DropdownMenu(
+                                expanded = overflowExpanded,
+                                onDismissRequest = { onToggleOverflow(false) },
+                                shape = RoundedCornerShape(22.dp),
+                                containerColor = SkeinTheme.zeronSheetBg,
+                            ) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = skeinString(SkeinStr.thread_action_rename),
+                                            color = colors.text,
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(Icons.Outlined.Edit, contentDescription = null, tint = colors.textMuted)
+                                    },
+                                    onClick = {
+                                        onToggleOverflow(false)
+                                        onStartRename()
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = skeinString(SkeinStr.thread_action_handoff),
+                                            color = colors.text,
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(Icons.Outlined.SwapHoriz, contentDescription = null, tint = colors.textMuted)
+                                    },
+                                    onClick = onOpenHandoff,
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = skeinString(SkeinStr.settings_peer_section),
+                                            color = colors.text,
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(Icons.Outlined.Groups, contentDescription = null, tint = colors.textMuted)
+                                    },
+                                    onClick = onOpenPeers,
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = skeinString(SkeinStr.thread_action_memories),
+                                            color = colors.text,
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(Icons.Outlined.Memory, contentDescription = null, tint = colors.textMuted)
+                                    },
+                                    onClick = onOpenMemories,
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = skeinString(SkeinStr.thread_action_terminal),
+                                            color = colors.text,
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(Icons.Outlined.Terminal, contentDescription = null, tint = colors.textMuted)
+                                    },
+                                    onClick = onOpenPty,
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = skeinString(
+                                                if (session.archived) {
+                                                    SkeinStr.thread_action_unarchive
+                                                } else {
+                                                    SkeinStr.thread_action_archive
+                                                },
+                                            ),
+                                            color = colors.text,
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = if (session.archived) {
+                                                Icons.Outlined.Unarchive
+                                            } else {
+                                                Icons.Outlined.Archive
+                                            },
+                                            contentDescription = null,
+                                            tint = colors.textMuted,
+                                        )
+                                    },
+                                    onClick = onToggleArchive,
+                                )
                             }
                         }
                     }
                 }
+            }
 
-                if (session != null) {
-                    IconButton(
-                        onClick = onToggleSearch,
-                        modifier = Modifier.size(40.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Search,
-                            contentDescription = skeinString(SkeinStr.thread_action_search),
-                            tint = colors.textMuted,
-                            modifier = Modifier.size(20.dp),
+            // Conditional alert pills ONLY when branch drift or peer overlap is active
+            if (hasBranchDrift || overlapCount > 0) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(start = 16.dp, end = 16.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(SpaceTight),
+                ) {
+                    if (hasBranchDrift) {
+                        SkeinPill(
+                            label = "⎇ $sourceSnapshotBranch → $liveBranch",
+                            accentColor = tokens.statusApproval,
+                            monospace = true,
                         )
                     }
-
-                    Box {
-                        IconButton(
-                            onClick = { onToggleOverflow(true) },
-                            modifier = Modifier.size(40.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.MoreVert,
-                                contentDescription = skeinString(SkeinStr.thread_action_more),
-                                tint = colors.textMuted,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                        DropdownMenu(
-                            expanded = overflowExpanded,
-                            onDismissRequest = { onToggleOverflow(false) },
-                            containerColor = tokens.popoverBg,
-                        ) {
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = skeinString(SkeinStr.thread_action_rename),
-                                        color = colors.text,
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(Icons.Outlined.Edit, contentDescription = null, tint = colors.textMuted)
-                                },
-                                onClick = {
-                                    onToggleOverflow(false)
-                                    onStartRename()
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = skeinString(SkeinStr.thread_action_handoff),
-                                        color = colors.text,
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(Icons.Outlined.SwapHoriz, contentDescription = null, tint = colors.textMuted)
-                                },
-                                onClick = onOpenHandoff,
-                            )
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = skeinString(SkeinStr.settings_peer_section),
-                                        color = colors.text,
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(Icons.Outlined.Groups, contentDescription = null, tint = colors.textMuted)
-                                },
-                                onClick = onOpenPeers,
-                            )
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = skeinString(SkeinStr.thread_action_memories),
-                                        color = colors.text,
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(Icons.Outlined.Memory, contentDescription = null, tint = colors.textMuted)
-                                },
-                                onClick = onOpenMemories,
-                            )
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = skeinString(SkeinStr.thread_action_terminal),
-                                        color = colors.text,
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(Icons.Outlined.Terminal, contentDescription = null, tint = colors.textMuted)
-                                },
-                                onClick = onOpenPty,
-                            )
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = skeinString(
-                                            if (session.archived) {
-                                                SkeinStr.thread_action_unarchive
-                                            } else {
-                                                SkeinStr.thread_action_archive
-                                            },
-                                        ),
-                                        color = colors.text,
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = if (session.archived) {
-                                            Icons.Outlined.Unarchive
-                                        } else {
-                                            Icons.Outlined.Archive
-                                        },
-                                        contentDescription = null,
-                                        tint = colors.textMuted,
-                                    )
-                                },
-                                onClick = onToggleArchive,
-                            )
-                        }
+                    if (overlapCount > 0) {
+                        SkeinPill(
+                            label = skeinString(SkeinStr.sidebar_overlap_badge, overlapCount),
+                            accentColor = tokens.statusApproval,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable(role = Role.Button, onClick = onOpenPeers),
+                        )
                     }
                 }
             }
         }
-
-        // Row 2: Compact Horizontal Capsule Strip (Project, HostCapsule, Branch/Drift, PeerOverlap)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = Space4, vertical = SpaceTight),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(SpaceTight),
-        ) {
-            if (projectName.isNotBlank()) {
-                ProjectIdentityBadge(name = projectName)
-            }
-            if (hostName.isNotBlank()) {
-                val hostTint = when (hostPhase) {
-                    ProtocolConstants.PHASE_LIVE -> tokens.statusDone
-                    ProtocolConstants.PHASE_SYNCING_SEQ -> tokens.statusApproval
-                    ProtocolConstants.PHASE_DISCONNECTED -> colors.textMuted
-                    else -> colors.accent
-                }
-                SkeinPill(
-                    label = hostName,
-                    accentColor = hostTint,
-                    monospace = true,
-                )
-            }
-
-            // Branch capsule with drift alert when live branch != sourceContext.branch
-            val hasBranchDrift = sourceSnapshotBranch.isNotBlank() &&
-                liveBranch.isNotBlank() &&
-                sourceSnapshotBranch != liveBranch
-            if (hasBranchDrift) {
-                SkeinPill(
-                    label = "⎇ $sourceSnapshotBranch → $liveBranch",
-                    accentColor = tokens.statusApproval,
-                    monospace = true,
-                )
-            } else if (liveBranch.isNotBlank()) {
-                SkeinPill(
-                    label = "⎇ $liveBranch",
-                    accentColor = colors.textMuted,
-                    monospace = true,
-                )
-            }
-
-            if (overlapCount > 0) {
-                SkeinPill(
-                    label = skeinString(SkeinStr.sidebar_overlap_badge, overlapCount),
-                    accentColor = tokens.statusApproval,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(RadiusPill))
-                        .clickable(role = Role.Button, onClick = onOpenPeers),
-                )
-            }
-        }
-
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(1.dp)
-                .background(tokens.hairlineBorder),
-        )
     }
 }
 
@@ -2039,6 +2153,7 @@ private fun ThreadSearchStrip(
     query: String,
     matchCount: Int,
     activeMatchIndex: Int,
+    containerColor: Color,
     onQueryChanged: (String) -> Unit,
     onPrevMatch: () -> Unit,
     onNextMatch: () -> Unit,
@@ -2048,223 +2163,110 @@ private fun ThreadSearchStrip(
     val tokens = SkeinTheme.tokens
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        color = tokens.trayBg,
-    ) {
-        Column {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = Space3, vertical = SpaceTight),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(Space1),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Search,
-                    contentDescription = null,
-                    tint = colors.textMuted,
-                    modifier = Modifier.size(16.dp),
-                )
-                Box(
-                    modifier = Modifier.weight(1f),
-                    contentAlignment = Alignment.CenterStart,
-                ) {
-                    if (query.isEmpty()) {
-                        Text(
-                            text = skeinString(SkeinStr.thread_search_placeholder),
-                            color = colors.textMuted,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                    BasicTextField(
-                        value = query,
-                        onValueChange = onQueryChanged,
-                        singleLine = true,
-                        textStyle = MaterialTheme.typography.bodySmall.copy(color = colors.text),
-                        cursorBrush = SolidColor(colors.accent),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-                if (query.isNotBlank()) {
-                    if (matchCount > 0) {
-                        SkeinPill(
-                            label = skeinString(
-                                SkeinStr.thread_search_matches,
-                                (activeMatchIndex + 1).coerceIn(1, matchCount),
-                                matchCount,
-                            ),
-                            accentColor = colors.accent,
-                            monospace = true,
-                        )
-                    } else {
-                        Text(
-                            text = skeinString(SkeinStr.thread_search_no_match),
-                            color = tokens.statusFailed,
-                            style = SkeinTypographyTokens.monoSmall,
-                        )
-                    }
-                }
-                IconButton(
-                    onClick = onPrevMatch,
-                    enabled = matchCount > 0,
-                    modifier = Modifier.size(36.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.KeyboardArrowUp,
-                        contentDescription = skeinString(SkeinStr.thread_search_prev),
-                        tint = if (matchCount > 0) colors.text else colors.textMuted,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-                IconButton(
-                    onClick = onNextMatch,
-                    enabled = matchCount > 0,
-                    modifier = Modifier.size(36.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.KeyboardArrowDown,
-                        contentDescription = skeinString(SkeinStr.thread_search_next),
-                        tint = if (matchCount > 0) colors.text else colors.textMuted,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-                IconButton(
-                    onClick = onClose,
-                    modifier = Modifier.size(36.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Close,
-                        contentDescription = skeinString(SkeinStr.common_close),
-                        tint = colors.textMuted,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(1.dp)
-                    .background(tokens.hairlineBorder),
-            )
-        }
-    }
-}
-
-@Composable
-private fun ThreadFourSegmentBar(
-    activePane: ThreadPane,
-    additions: Int,
-    deletions: Int,
-    filesCount: Int,
-    planDone: Int,
-    planTotal: Int,
-    onSelectPane: (ThreadPane) -> Unit,
-) {
-    val colors = SkeinTheme.colors
-    val tokens = SkeinTheme.tokens
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(colors.headerBg),
+        color = containerColor,
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = Space3, vertical = SpaceTight),
-            horizontalArrangement = Arrangement.spacedBy(Space1),
-        ) {
-            SegmentTabButton(
-                label = skeinString(SkeinStr.thread_tab_chat),
-                badge = null,
-                selected = activePane == ThreadPane.CHAT,
-                onClick = { onSelectPane(ThreadPane.CHAT) },
-                modifier = Modifier.weight(1f),
-            )
-            SegmentTabButton(
-                label = skeinString(SkeinStr.thread_tab_diff),
-                badge = if (additions > 0 || deletions > 0) "+$additions/-$deletions" else null,
-                selected = activePane == ThreadPane.DIFF,
-                onClick = { onSelectPane(ThreadPane.DIFF) },
-                modifier = Modifier.weight(1f),
-            )
-            SegmentTabButton(
-                label = skeinString(SkeinStr.thread_tab_files),
-                badge = if (filesCount > 0) "$filesCount" else null,
-                selected = activePane == ThreadPane.FILES,
-                onClick = { onSelectPane(ThreadPane.FILES) },
-                modifier = Modifier.weight(1f),
-            )
-            SegmentTabButton(
-                label = skeinString(SkeinStr.thread_tab_plan),
-                badge = if (planTotal > 0) "$planDone/$planTotal" else null,
-                selected = activePane == ThreadPane.PLAN,
-                onClick = { onSelectPane(ThreadPane.PLAN) },
-                modifier = Modifier.weight(1f),
-            )
-        }
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(1.dp)
-                .background(tokens.hairlineBorder),
-        )
-    }
-}
-
-@Composable
-private fun SegmentTabButton(
-    label: String,
-    badge: String?,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = SkeinTheme.colors
-    val tokens = SkeinTheme.tokens
-    Surface(
-        modifier = modifier
-            .defaultMinSize(minHeight = 40.dp)
-            .clip(RoundedCornerShape(RadiusMD))
-            .clickable(role = Role.Tab, onClick = onClick),
-        shape = RoundedCornerShape(RadiusMD),
-        color = if (selected) tokens.menuSelectedBg else Color.Transparent,
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (selected) tokens.activeBorder else tokens.hairlineBorder,
-        ),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = Space1, vertical = Space1),
-            horizontalArrangement = Arrangement.Center,
+                .padding(horizontal = 16.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Text(
-                text = label,
-                color = if (selected) colors.text else colors.textMuted,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (!badge.isNullOrBlank()) {
-                Spacer(modifier = Modifier.width(SpaceHair))
-                Text(
-                    text = badge,
-                    color = if (selected) colors.accent else colors.textMuted,
-                    style = SkeinTypographyTokens.monoSmall,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            Surface(
+                modifier = Modifier.weight(1f),
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 40.dp)
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Search,
+                        contentDescription = null,
+                        tint = colors.textMuted,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Box(
+                        modifier = Modifier.weight(1f),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        if (query.isEmpty()) {
+                            Text(
+                                text = skeinString(SkeinStr.thread_search_placeholder),
+                                color = colors.textMuted,
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        BasicTextField(
+                            value = query,
+                            onValueChange = onQueryChanged,
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.text),
+                            cursorBrush = SolidColor(colors.accent),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    if (query.isNotBlank()) {
+                        if (matchCount > 0) {
+                            SkeinPill(
+                                label = skeinString(
+                                    SkeinStr.thread_search_matches,
+                                    (activeMatchIndex + 1).coerceIn(1, matchCount),
+                                    matchCount,
+                                ),
+                                accentColor = colors.accent,
+                                monospace = true,
+                            )
+                        } else {
+                            Text(
+                                text = skeinString(SkeinStr.thread_search_no_match),
+                                color = tokens.statusFailed,
+                                style = SkeinTypographyTokens.monoSmall,
+                            )
+                        }
+                    }
+                }
             }
+            ZeronTonalCircleButton(
+                icon = Icons.Outlined.KeyboardArrowUp,
+                contentDescription = skeinString(SkeinStr.thread_search_prev),
+                onClick = onPrevMatch,
+                enabled = matchCount > 0,
+                size = 38.dp,
+                iconSize = 19.dp,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+            )
+            ZeronTonalCircleButton(
+                icon = Icons.Outlined.KeyboardArrowDown,
+                contentDescription = skeinString(SkeinStr.thread_search_next),
+                onClick = onNextMatch,
+                enabled = matchCount > 0,
+                size = 38.dp,
+                iconSize = 19.dp,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+            )
+            ZeronTonalCircleButton(
+                icon = Icons.Outlined.Close,
+                contentDescription = skeinString(SkeinStr.common_close),
+                onClick = onClose,
+                size = 38.dp,
+                iconSize = 18.dp,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                contentColor = colors.textMuted,
+            )
         }
     }
 }
 
 // -----------------------------------------------------------------------------
-// Timeline Item Cards
+// Zeron Editorial Transcript Item Views
 // -----------------------------------------------------------------------------
 
 @Composable
@@ -2274,64 +2276,64 @@ private fun UserTurnBubbleCard(
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
-    val highlightBg = lerp(colors.composerBg, colors.accent, 0.28f)
+    val bubbleBg = MaterialTheme.colorScheme.surfaceContainerHigh
+    val highlightBg = lerp(bubbleBg, colors.accent, 0.28f)
 
-    SkeinOutlinedCard(
-        modifier = Modifier.fillMaxWidth(),
-        containerColor = colors.composerBg,
-        borderColor = colors.accent.copy(alpha = 0.45f),
+    // Right-aligned soft tonal bubble matching Zeron USER_BUBBLE (zero boxy 1px border!)
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 40.dp),
+        contentAlignment = Alignment.CenterEnd,
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(SpaceTight),
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = bubbleBg,
         ) {
-            Text(
-                text = skeinString(SkeinStr.timeline_role_user),
-                color = colors.accent,
-                style = SkeinTypographyTokens.monoSmall,
-                fontWeight = FontWeight.SemiBold,
-            )
-            if (message.steered) {
-                SkeinPill(
-                    label = skeinString(SkeinStr.timeline_steered_badge),
-                    accentColor = colors.statusSteer,
-                )
-            }
-        }
-
-        if (message.attachments.isNotEmpty() || message.annotations.isNotEmpty()) {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(SpaceTight),
-                verticalArrangement = Arrangement.spacedBy(Space1),
+            Column(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                message.attachments.forEach { att ->
-                    val base = att.path.substringAfterLast('/').ifBlank { att.path }
-                    val label = if (att.startLine > 0) "@$base:L${att.startLine}" else "@$base"
-                    SkeinPill(label = label, accentColor = colors.accent, monospace = true)
+                if (message.steered || message.attachments.isNotEmpty() || message.annotations.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(SpaceTight),
+                        verticalArrangement = Arrangement.spacedBy(Space1),
+                    ) {
+                        if (message.steered) {
+                            SkeinPill(
+                                label = skeinString(SkeinStr.timeline_steered_badge),
+                                accentColor = colors.statusSteer,
+                            )
+                        }
+                        message.attachments.forEach { att ->
+                            val base = att.path.substringAfterLast('/').ifBlank { att.path }
+                            val label = if (att.startLine > 0) "@$base:L${att.startLine}" else "@$base"
+                            SkeinPill(label = label, accentColor = colors.accent, monospace = true)
+                        }
+                        message.annotations.forEach { ann ->
+                            val base = ann.filePath.substringAfterLast('/').ifBlank { ann.filePath }
+                            SkeinPill(label = "@$base:L${ann.line}", accentColor = tokens.statusPlan, monospace = true)
+                        }
+                    }
                 }
-                message.annotations.forEach { ann ->
-                    val base = ann.filePath.substringAfterLast('/').ifBlank { ann.filePath }
-                    SkeinPill(label = "@$base:L${ann.line}", accentColor = tokens.statusPlan, monospace = true)
+
+                SelectionContainer {
+                    Text(
+                        text = if (searchQuery.isNotBlank()) {
+                            buildSearchHighlightedText(
+                                text = message.content,
+                                query = searchQuery,
+                                highlightBg = highlightBg,
+                                highlightFg = colors.text,
+                            )
+                        } else {
+                            AnnotatedString(message.content)
+                        },
+                        color = colors.text,
+                        style = MaterialTheme.typography.bodyLarge,
+                    )
                 }
             }
-        }
-
-        SelectionContainer {
-            Text(
-                text = if (searchQuery.isNotBlank()) {
-                    buildSearchHighlightedText(
-                        text = message.content,
-                        query = searchQuery,
-                        highlightBg = highlightBg,
-                        highlightFg = colors.text,
-                    )
-                } else {
-                    AnnotatedString(message.content)
-                },
-                color = colors.text,
-                style = MaterialTheme.typography.bodyMedium,
-            )
         }
     }
 }
@@ -2375,33 +2377,41 @@ private fun AssistantTurnCard(
         }
         else -> ""
     }
+    val thoughtChevronDeg by animateFloatAsState(
+        targetValue = if (thoughtExpanded) 180f else 0f,
+        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+        label = "thought-chevron",
+    )
 
-    SkeinOutlinedCard(
+    // Open Zeron editorial flow directly on colors.background (ZERO outer bordered box!)
+    Column(
         modifier = Modifier.fillMaxWidth(),
-        containerColor = tokens.cardBg,
-        borderColor = tokens.hairlineBorder,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // 1. Per-turn Harness Provenance + 3-Bead Braided Thinking Meta Row
+        // 1. Crisp compact per-turn harness monogram eyebrow + thinking toggle
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .defaultMinSize(minHeight = 28.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(SpaceTight),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Box(
-                modifier = Modifier.size(width = 18.dp, height = 14.dp),
+                modifier = Modifier
+                    .size(22.dp)
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(SkeinTheme.zeronChipBg),
                 contentAlignment = Alignment.Center,
             ) {
                 if (showBraidedLoader) {
                     BraidedThinkingIndicator(
                         color = colors.accent,
-                        modifier = Modifier.size(width = 18.dp, height = 14.dp),
+                        modifier = Modifier.size(width = 16.dp, height = 12.dp),
                     )
                 } else {
                     Text(
                         text = harnessGlyph(block.harness),
-                        color = colors.textMuted,
+                        color = colors.text,
                         style = SkeinTypographyTokens.monoSmall,
                     )
                 }
@@ -2410,28 +2420,42 @@ private fun AssistantTurnCard(
             Text(
                 text = harnessShortName(block.harness),
                 color = colors.textMuted,
-                style = SkeinTypographyTokens.monoSmall,
+                style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 softWrap = false,
             )
 
             if (thoughtLabel.isNotEmpty()) {
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(RadiusSM))
-                        .clickable(role = Role.Button, onClick = onToggleThought)
-                        .padding(horizontal = Space1, vertical = SpaceHair),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(Space1),
+                val thoughtInteraction = remember { MutableInteractionSource() }
+                Surface(
+                    onClick = onToggleThought,
+                    interactionSource = thoughtInteraction,
+                    shape = CircleShape,
+                    color = SkeinTheme.zeronChipBg,
+                    modifier = Modifier.zeronPressScale(thoughtInteraction, pressedScale = 0.96f),
                 ) {
-                    Text(
-                        text = "· $thoughtLabel ${if (thoughtExpanded) "⌄" else "›"}",
-                        color = colors.textMuted,
-                        style = SkeinTypographyTokens.monoSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Row(
+                        modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 3.dp, bottom = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Text(
+                            text = thoughtLabel,
+                            color = colors.textMuted,
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Icon(
+                            imageVector = Icons.Outlined.ExpandMore,
+                            contentDescription = null,
+                            tint = colors.textMuted,
+                            modifier = Modifier
+                                .size(15.dp)
+                                .rotate(thoughtChevronDeg),
+                        )
+                    }
                 }
             }
 
@@ -2457,40 +2481,51 @@ private fun AssistantTurnCard(
                             if (copiedMsg) SkeinStr.common_copied else SkeinStr.common_copy,
                         ),
                         tint = if (copiedMsg) tokens.statusDone else colors.textMuted,
-                        modifier = Modifier.size(14.dp),
+                        modifier = Modifier.size(15.dp),
                     )
                 }
             }
         }
 
-        // Expanded verbatim thoughts
+        // Expanded verbatim thoughts with subtle Zeron 2.dp vertical rail
         AnimatedVisibility(
             visible = thoughtExpanded && block.thoughts.any { it.content.isNotBlank() },
-            enter = expandVertically(tween(effectiveDuration(ContentMs, reducedMotion))) +
-                fadeIn(tween(effectiveDuration(ContentMs, reducedMotion))),
-            exit = shrinkVertically(tween(effectiveDuration(ContentMs, reducedMotion))) +
-                fadeOut(tween(effectiveDuration(ContentMs, reducedMotion))),
+            enter = SkeinMotion.expandEnter(reducedMotion),
+            exit = SkeinMotion.collapseExit(reducedMotion),
         ) {
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(RadiusMD),
-                color = colors.surfaceInset,
-                border = BorderStroke(0.5.dp, tokens.hairlineBorder),
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min)
+                    .padding(start = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                SelectionContainer {
-                    Text(
-                        text = block.thoughts.mapNotNull { it.content.takeIf { c -> c.isNotBlank() } }
-                            .joinToString("\n\n"),
-                        color = colors.textMuted,
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(Space2),
-                    )
+                Box(
+                    modifier = Modifier
+                        .width(2.dp)
+                        .fillMaxHeight()
+                        .clip(CircleShape)
+                        .background(colors.text.copy(alpha = if (colors.isDark) 0.14f else 0.16f)),
+                )
+                Surface(
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                ) {
+                    SelectionContainer {
+                        Text(
+                            text = block.thoughts.mapNotNull { it.content.takeIf { c -> c.isNotBlank() } }
+                                .joinToString("\n\n"),
+                            color = colors.textMuted,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        )
+                    }
                 }
             }
         }
 
-        // 2. Orca-style Collapsible Activity Summary Bar (deduplicated counts, 250ms anti-flicker
-        //    live running rows, preserved subagent chips, and click-to-expand item detail drawer).
+        // 2. Collapsible Activity Summary Card
         if (block.activitySummary.hasActivity) {
             ActivitySummaryCard(
                 summary = block.activitySummary,
@@ -2502,27 +2537,26 @@ private fun AssistantTurnCard(
             )
         }
 
-        // 3. Assistant Markdown Body (+ search match snippet pill if active)
+        // 3. Open Editorial Assistant Markdown Body (+ search match snippet if active)
         val content = block.message?.content.orEmpty()
         if (content.isNotBlank()) {
             val snippet = if (searchQuery.isNotBlank()) extractSearchSnippet(content, searchQuery) else null
             if (snippet != null) {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(RadiusSM),
-                    color = colors.surfaceInset,
-                    border = BorderStroke(0.5.dp, colors.accent.copy(alpha = 0.5f)),
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
                 ) {
                     Text(
                         text = buildSearchHighlightedText(
                             text = snippet,
                             query = searchQuery,
-                            highlightBg = lerp(colors.surfaceInset, colors.accent, 0.25f),
+                            highlightBg = lerp(MaterialTheme.colorScheme.surfaceContainerLow, colors.accent, 0.25f),
                             highlightFg = colors.text,
                         ),
                         color = colors.textMuted,
                         style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(horizontal = Space2, vertical = Space1),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                     )
                 }
             }
@@ -2532,19 +2566,21 @@ private fun AssistantTurnCard(
             )
         }
 
-        // 4. Turn Diff Summary Chip
+        // 4. Tail Diff Summary Pill
         if (block.showDiffSummary) {
+            val diffInteraction = remember { MutableInteractionSource() }
             Surface(
                 onClick = onOpenDiff,
-                shape = RoundedCornerShape(RadiusMD),
-                color = tokens.trayBg,
-                border = BorderStroke(1.dp, tokens.hairlineBorder),
+                interactionSource = diffInteraction,
+                shape = RoundedCornerShape(18.dp),
+                color = SkeinTheme.zeronCardBg,
+                modifier = Modifier.zeronPressScale(diffInteraction, pressedScale = 0.985f),
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .defaultMinSize(minHeight = 40.dp)
-                        .padding(horizontal = Space3, vertical = Space2),
+                        .defaultMinSize(minHeight = 44.dp)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
@@ -2565,7 +2601,7 @@ private fun AssistantTurnCard(
                     Text(
                         text = skeinString(SkeinStr.thread_tab_diff) + " ›",
                         color = colors.accent,
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
@@ -2577,19 +2613,23 @@ private fun AssistantTurnCard(
 @Composable
 private fun SystemTurnCard(message: TimelineMessage) {
     val colors = SkeinTheme.colors
-    val tokens = SkeinTheme.tokens
-    SkeinOutlinedCard(
+    Surface(
         modifier = Modifier.fillMaxWidth(),
-        containerColor = colors.surfaceInset,
-        borderColor = tokens.hairlineBorder,
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
-        Text(
-            text = skeinString(SkeinStr.timeline_role_system),
-            color = colors.textMuted,
-            style = SkeinTypographyTokens.monoSmall,
-            fontWeight = FontWeight.SemiBold,
-        )
-        MarkdownText(markdown = message.content, modifier = Modifier.fillMaxWidth())
+        Column(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = skeinString(SkeinStr.timeline_role_system),
+                color = colors.textMuted,
+                style = SkeinTypographyTokens.monoSmall,
+                fontWeight = FontWeight.SemiBold,
+            )
+            MarkdownText(markdown = message.content, modifier = Modifier.fillMaxWidth())
+        }
     }
 }
 
@@ -2601,63 +2641,82 @@ private fun OptimisticBubbleCard(
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
-    val borderColor = if (message.deliveryFailed) tokens.statusFailed else colors.accent.copy(alpha = 0.5f)
-    Surface(
+    val bubbleBg = MaterialTheme.colorScheme.surfaceContainerHigh
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .then(
+            .padding(start = 40.dp),
+        contentAlignment = Alignment.CenterEnd,
+    ) {
+        Surface(
+            modifier = Modifier.then(
                 if (message.deliveryFailed) {
                     Modifier.clickable(role = Role.Button, onClick = onRetry)
                 } else {
                     Modifier
                 },
             ),
-        shape = RoundedCornerShape(RadiusCard),
-        color = colors.composerBg,
-        border = BorderStroke(1.dp, borderColor),
-    ) {
-        Column(
-            modifier = Modifier.padding(Space3),
-            verticalArrangement = Arrangement.spacedBy(SpaceTight),
+            shape = RoundedCornerShape(22.dp),
+            color = if (message.deliveryFailed) {
+                lerp(bubbleBg, tokens.statusFailed, 0.14f)
+            } else {
+                bubbleBg.copy(alpha = 0.78f)
+            },
+            border = if (message.deliveryFailed) {
+                BorderStroke(1.dp, tokens.statusFailed.copy(alpha = 0.65f))
+            } else {
+                null
+            },
         ) {
-            Text(
-                text = message.text,
-                color = colors.text,
-                style = MaterialTheme.typography.bodyMedium,
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(Space2),
+            Column(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp),
+                verticalArrangement = Arrangement.spacedBy(SpaceTight),
             ) {
                 Text(
-                    text = skeinString(
-                        if (message.deliveryFailed) {
-                            SkeinStr.timeline_optimistic_failed
-                        } else {
-                            SkeinStr.timeline_optimistic_pending
-                        },
-                    ),
-                    color = if (message.deliveryFailed) tokens.statusFailed else colors.textMuted,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.weight(1f),
+                    text = message.text,
+                    color = colors.text,
+                    style = MaterialTheme.typography.bodyLarge,
                 )
-                if (message.deliveryFailed) {
-                    OutlinedButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 44.dp),
-                        shape = RoundedCornerShape(RadiusLG),
-                        border = BorderStroke(1.dp, colors.borderControl),
-                        contentPadding = PaddingValues(horizontal = Space3, vertical = Space2),
-                        colors = skeinOutlinedButtonColors(contentColor = colors.text),
-                    ) {
-                        Text(
-                            text = skeinString(SkeinStr.timeline_optimistic_dismiss),
-                            style = MaterialTheme.typography.labelMedium,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Space2),
+                ) {
+                    Text(
+                        text = skeinString(
+                            if (message.deliveryFailed) {
+                                SkeinStr.timeline_optimistic_failed
+                            } else {
+                                SkeinStr.timeline_optimistic_pending
+                            },
+                        ),
+                        color = if (message.deliveryFailed) tokens.statusFailed else colors.textMuted,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    if (message.deliveryFailed) {
+                        val dismissInteraction = remember { MutableInteractionSource() }
+                        Surface(
+                            onClick = onDismiss,
+                            interactionSource = dismissInteraction,
+                            shape = CircleShape,
+                            color = SkeinTheme.zeronChipBg,
+                            contentColor = colors.text,
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 36.dp)
+                                .zeronPressScale(dismissInteraction, pressedScale = 0.95f),
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = skeinString(SkeinStr.timeline_optimistic_dismiss),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -2702,90 +2761,114 @@ private fun DraftWorkspaceContent(
     } else {
         accessMode
     }
+    val density = LocalDensity.current
+    var dockHeight by remember { mutableStateOf(132.dp) }
 
-    Column(modifier = modifier) {
+    Box(modifier = modifier) {
         Box(
             modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .padding(Space4),
+                .fillMaxSize()
+                .padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = dockHeight + 24.dp),
             contentAlignment = Alignment.Center,
         ) {
             if (!hasProjects) {
-                SkeinOutlinedCard(modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        text = skeinString(SkeinStr.project_empty_landing_title),
-                        color = colors.text,
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                    Text(
-                        text = skeinString(SkeinStr.project_empty_landing_body),
-                        color = colors.textMuted,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    Button(
-                        onClick = onOpenProjectModal,
-                        modifier = Modifier.defaultMinSize(minHeight = 44.dp),
-                        shape = RoundedCornerShape(RadiusLG),
-                        colors = skeinPrimaryButtonColors(),
-                    ) {
-                        Text(text = skeinString(SkeinStr.sidebar_open_project))
-                    }
-                }
-            } else {
-                SkeinOutlinedCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    containerColor = tokens.cardBg,
-                    borderColor = tokens.hairlineBorder,
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(Space2),
-                    ) {
-                        if (projectName.isNotBlank()) {
-                            ProjectIdentityBadge(name = projectName)
-                        }
-                        Text(
-                            text = skeinString(SkeinStr.draft_thread_title),
-                            color = colors.text,
-                            style = MaterialTheme.typography.titleMedium,
-                        )
-                    }
-                    if (draft?.isSubmitting == true) {
-                        Text(
-                            text = skeinString(SkeinStr.draft_starting_session, harnessShortName(harness)),
-                            color = colors.accent,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                        LinearProgressIndicator(
+                ZeronEmptyState(
+                    icon = Icons.Outlined.FolderOpen,
+                    title = skeinString(SkeinStr.project_empty_landing_title),
+                    body = skeinString(SkeinStr.project_empty_landing_body),
+                    action = {
+                        val openInteraction = remember { MutableInteractionSource() }
+                        Button(
+                            onClick = onOpenProjectModal,
+                            interactionSource = openInteraction,
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .height(4.dp),
-                            color = colors.accent,
-                            trackColor = tokens.hairlineBorder,
-                        )
-                    } else {
-                        Text(
-                            text = skeinString(
-                                SkeinStr.draft_ready_hint,
-                                projectName.ifBlank { skeinString(SkeinStr.sidebar_no_project) },
-                                branchLabel.ifBlank { "main" },
-                                harnessShortName(harness),
-                            ),
-                            color = colors.textMuted,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                    if (hostName.isNotBlank()) {
-                        Text(
-                            text = "${skeinString(SkeinStr.where_host_label)}: $hostName",
-                            color = colors.textMuted,
-                            style = SkeinTypographyTokens.monoSmall,
-                        )
+                                .defaultMinSize(minHeight = 46.dp)
+                                .zeronPressScale(openInteraction, pressedScale = 0.96f),
+                            shape = CircleShape,
+                            colors = skeinPrimaryButtonColors(),
+                        ) {
+                            Text(
+                                text = skeinString(SkeinStr.sidebar_open_project),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    },
+                )
+            } else {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(24.dp),
+                    color = SkeinTheme.zeronCardBg,
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            ZeronHarnessTile(
+                                harness = harness,
+                                projectName = projectName.ifBlank { harnessShortName(harness) },
+                                size = 44.dp,
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = skeinString(SkeinStr.draft_thread_title),
+                                    color = colors.text,
+                                    style = MaterialTheme.typography.titleLarge,
+                                )
+                                if (hostName.isNotBlank()) {
+                                    Text(
+                                        text = "${skeinString(SkeinStr.where_host_label)}: $hostName",
+                                        color = colors.textMuted,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                        if (draft?.isSubmitting == true) {
+                            Text(
+                                text = skeinString(SkeinStr.draft_starting_session, harnessShortName(harness)),
+                                color = colors.accent,
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            LinearProgressIndicator(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(4.dp)
+                                    .clip(CircleShape),
+                                color = colors.accent,
+                                trackColor = tokens.hairlineBorder,
+                            )
+                        } else {
+                            Text(
+                                text = skeinString(
+                                    SkeinStr.draft_ready_hint,
+                                    projectName.ifBlank { skeinString(SkeinStr.sidebar_no_project) },
+                                    branchLabel.ifBlank { "main" },
+                                    harnessShortName(harness),
+                                ),
+                                color = colors.textMuted,
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
                     }
                 }
             }
         }
+
+        ZeronBottomGradientScrim(
+            height = dockHeight,
+            fadeHeight = 44.dp,
+            color = colors.background,
+        )
 
         val rawTrigger = remember(composerText) { detectAutocompleteTrigger(composerText) }
         val activeTrigger = if (dismissedAutocompleteText == composerText || rawTrigger.kind == AutocompleteKind.COMMANDS) {
@@ -2796,11 +2879,12 @@ private fun DraftWorkspaceContent(
 
         Column(
             modifier = Modifier
+                .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .navigationBarsPadding()
+                .onSizeChanged { dockHeight = with(density) { it.height.toDp() } }
                 .imePadding()
-                .padding(bottom = Space2),
-            verticalArrangement = Arrangement.spacedBy(SpaceTight),
+                .navigationBarsPadding()
+                .padding(bottom = 8.dp),
         ) {
             ComposerAutocompleteTray(
                 trigger = activeTrigger,
@@ -2890,6 +2974,14 @@ internal fun resolveComposerActionPresentation(
     )
 }
 
+private enum class ComposerButtonVisual {
+    STARTING,
+    STOP,
+    QUEUE,
+    STEER,
+    SEND,
+}
+
 @Composable
 private fun ExplicitFourVerbComposer(
     text: String,
@@ -2919,48 +3011,73 @@ private fun ExplicitFourVerbComposer(
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
+    val reducedMotion = rememberReducedMotion()
     var inputFocused by remember { mutableStateOf(false) }
+    var quickMenuOpen by remember { mutableStateOf(false) }
+    var preferQueueWhileRunning by remember(isRunning, canSteer) { mutableStateOf(false) }
 
     val canSubmitText = text.isNotBlank() && !isSubmittingDraft
     val presentation = resolveComposerActionPresentation(isRunning = isRunning, canSteer = canSteer)
-    val placeholder = skeinString(presentation.placeholderKey)
+    val effectiveQueueMode = isRunning && (!canSteer || preferQueueWhileRunning)
+    val placeholder = if (isRunning && canSteer && preferQueueWhileRunning) {
+        skeinString(SkeinStr.composer_placeholder_queue)
+    } else {
+        skeinString(presentation.placeholderKey)
+    }
 
+    val buttonVisual = when {
+        isSubmittingDraft -> ComposerButtonVisual.STARTING
+        isRunning && text.isBlank() -> ComposerButtonVisual.STOP
+        isRunning && effectiveQueueMode -> ComposerButtonVisual.QUEUE
+        isRunning -> ComposerButtonVisual.STEER
+        else -> ComposerButtonVisual.SEND
+    }
+    val maskColor = colors.text.copy(alpha = 1f)
+
+    // Zeron Floating ComposerSurface (RoundedCornerShape(28.dp), animateContentSize, BlendMode.DstIn chips fade)
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = Space3),
-        shape = RoundedCornerShape(RadiusComposer),
-        color = colors.composerBg,
+            .padding(horizontal = 12.dp),
+        shape = RoundedCornerShape(28.dp),
+        color = SkeinTheme.zeronComposerBg,
         border = BorderStroke(
             width = borderEmphasisWidth(colors.isDark, inputFocused),
-            color = if (inputFocused) tokens.activeBorder else tokens.hairlineBorder,
+            color = if (inputFocused) {
+                tokens.activeBorder.copy(alpha = 0.7f)
+            } else {
+                colors.borderSubtle.copy(alpha = 0.6f)
+            },
         ),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = Space3, vertical = Space2),
-            verticalArrangement = Arrangement.spacedBy(Space2),
+                .animateContentSize(animationSpec = SkeinMotion.intSizeSpatialSpec(reducedMotion)),
         ) {
-            if (attachments.isNotEmpty()) {
+            AnimatedVisibility(
+                visible = attachments.isNotEmpty(),
+                enter = SkeinMotion.expandEnter(reducedMotion),
+                exit = SkeinMotion.collapseExit(reducedMotion),
+            ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
+                        .horizontalScroll(rememberScrollState())
+                        .padding(start = 14.dp, end = 14.dp, top = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(SpaceTight),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     attachments.forEach { att ->
                         val base = att.path.substringAfterLast('/').ifBlank { att.path }
                         Surface(
-                            shape = RoundedCornerShape(RadiusPill),
-                            color = lerp(colors.surfaceInset, colors.accent, 0.14f),
-                            border = BorderStroke(0.5.dp, colors.accent.copy(alpha = 0.45f)),
+                            shape = CircleShape,
+                            color = lerp(SkeinTheme.zeronChipBg, colors.accent, 0.16f),
                         ) {
                             Row(
-                                modifier = Modifier.padding(start = Space2, end = Space1, top = SpaceHair, bottom = SpaceHair),
+                                modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(Space1),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 Text(
                                     text = "@$base",
@@ -2976,7 +3093,7 @@ private fun ExplicitFourVerbComposer(
                                         imageVector = Icons.Outlined.Close,
                                         contentDescription = skeinString(SkeinStr.common_remove),
                                         tint = colors.accent,
-                                        modifier = Modifier.size(12.dp),
+                                        modifier = Modifier.size(13.dp),
                                     )
                                 }
                             }
@@ -2985,29 +3102,39 @@ private fun ExplicitFourVerbComposer(
                 }
             }
 
-            if (presentation.showAutoSteerHint && text.isNotBlank()) {
+            AnimatedVisibility(
+                visible = (presentation.showAutoSteerHint && text.isNotBlank()) || isSubmittingDraft,
+                enter = SkeinMotion.expandEnter(reducedMotion),
+                exit = SkeinMotion.collapseExit(reducedMotion),
+            ) {
+                val hintText = if (isSubmittingDraft) {
+                    skeinString(SkeinStr.draft_starting_session, harnessShortName(harness))
+                } else {
+                    skeinString(SkeinStr.queue_tray_auto_steer_hint)
+                }
                 Text(
-                    text = skeinString(SkeinStr.queue_tray_auto_steer_hint),
+                    text = hintText,
                     color = colors.textMuted,
                     style = SkeinTypographyTokens.monoSmall,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 10.dp),
                 )
             }
 
-            // Text Input Box
+            // Text Input Area (Zeron airy bodyLarge)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 44.dp)
-                    .padding(vertical = Space1),
+                    .heightIn(min = 52.dp)
+                    .padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 6.dp),
                 contentAlignment = Alignment.CenterStart,
             ) {
                 if (text.isEmpty()) {
                     Text(
                         text = placeholder,
                         color = colors.textMuted,
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.bodyLarge,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -3019,88 +3146,283 @@ private fun ExplicitFourVerbComposer(
                     modifier = Modifier
                         .fillMaxWidth()
                         .onFocusChanged { inputFocused = it.isFocused },
-                    maxLines = 5,
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.text),
+                    maxLines = 6,
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.text),
                     cursorBrush = SolidColor(colors.accent),
                 )
             }
 
-            // Action Toolbar: @ / triggers + Zeron Monochrome Composer Controls
-            // (Idle: circular arrow-up Send; Starting: visible status pill + circular loader;
-            //  Running empty draft: circular Stop square; Running with draft: quiet secondary
-            //  Stop circle + optional Queue pill + primary monochrome Steer/Queue pill).
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(SpaceTight),
-            ) {
-                IconButton(
-                    onClick = onInsertAtMention,
-                    modifier = Modifier.size(40.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.AlternateEmail,
-                        contentDescription = skeinString(SkeinStr.composer_attach_file),
-                        tint = colors.textMuted,
-                        modifier = Modifier.size(18.dp),
-                    )
+            // Bottom Zeron Controls Row: [+ / @ / /] + Fading ContextChips + Animated 40.dp Monochrome Action
+            val accessTitle = when (baseAccessMode) {
+                ProtocolConstants.ACCESS_AUTO_EDIT -> skeinString(SkeinStr.access_mode_auto_edit)
+                ProtocolConstants.ACCESS_FULL_AUTO -> skeinString(SkeinStr.access_mode_full_auto)
+                else -> skeinString(SkeinStr.access_mode_ask)
+            }
+            val accessChipLabel = if (isPlanMode) {
+                "$accessTitle · ${skeinString(SkeinStr.access_plan_short)}"
+            } else {
+                accessTitle
+            }
+            val whereChipLabel = buildString {
+                append(branchLabel.ifBlank { "main" })
+                if (isNewWorktreeDraft) {
+                    append(" · ")
+                    append(skeinString(SkeinStr.where_branch_new_tag))
                 }
-                if (!isDraftMode) {
-                    Surface(
-                        onClick = onInsertSlashCommand,
-                        shape = RoundedCornerShape(RadiusMD),
-                        color = Color.Transparent,
-                        border = BorderStroke(0.5.dp, tokens.hairlineBorder),
+            }
+            val modelChipLabel = buildString {
+                append(modelLabel.ifBlank { harnessShortName(harness) })
+                if (effort.isNotBlank()) {
+                    append(" · ")
+                    append(localizedEffortLabel(effort))
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 6.dp, end = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                // Left `+` / `@` / `/` quick trigger button
+                Box {
+                    val triggerInteraction = remember { MutableInteractionSource() }
+                    IconButton(
+                        onClick = {
+                            if (isDraftMode) {
+                                onInsertAtMention()
+                            } else {
+                                quickMenuOpen = true
+                            }
+                        },
+                        interactionSource = triggerInteraction,
+                        modifier = Modifier
+                            .size(38.dp)
+                            .zeronPressScale(triggerInteraction, pressedScale = 0.92f),
                     ) {
-                        Box(
-                            modifier = Modifier.size(width = 36.dp, height = 36.dp),
-                            contentAlignment = Alignment.Center,
+                        Icon(
+                            imageVector = if (isDraftMode) Icons.Outlined.AlternateEmail else Icons.Outlined.Add,
+                            contentDescription = skeinString(SkeinStr.composer_attach_file),
+                            tint = colors.textMuted,
+                            modifier = Modifier.size(21.dp),
+                        )
+                    }
+                    if (!isDraftMode) {
+                        DropdownMenu(
+                            expanded = quickMenuOpen,
+                            onDismissRequest = { quickMenuOpen = false },
+                            shape = RoundedCornerShape(20.dp),
+                            containerColor = SkeinTheme.zeronSheetBg,
                         ) {
-                            Text(
-                                text = "/",
-                                color = colors.textMuted,
-                                style = SkeinTypographyTokens.monoMedium,
-                                fontWeight = FontWeight.SemiBold,
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = skeinString(SkeinStr.composer_attach_file),
+                                        color = colors.text,
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Outlined.AlternateEmail,
+                                        contentDescription = null,
+                                        tint = colors.textMuted,
+                                    )
+                                },
+                                onClick = {
+                                    quickMenuOpen = false
+                                    onInsertAtMention()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = skeinString(SkeinStr.composer_slash_commands),
+                                        color = colors.text,
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Terminal,
+                                        contentDescription = null,
+                                        tint = colors.textMuted,
+                                    )
+                                },
+                                onClick = {
+                                    quickMenuOpen = false
+                                    onInsertSlashCommand()
+                                },
                             )
                         }
                     }
                 }
 
-                if (isSubmittingDraft) {
-                    Surface(
-                        shape = RoundedCornerShape(RadiusPill),
-                        color = tokens.secondaryBtnBg,
+                // Horizontal scrolling Zeron ContextChip strip with right-edge DstIn fade mask
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                        .drawWithContent {
+                            drawContent()
+                            val fade = 22.dp.toPx().coerceAtMost(size.width * 0.35f)
+                            if (fade > 0f) {
+                                drawRect(
+                                    brush = Brush.horizontalGradient(
+                                        colors = listOf(maskColor, Color.Transparent),
+                                        startX = size.width - fade,
+                                        endX = size.width,
+                                    ),
+                                    topLeft = Offset(size.width - fade, 0f),
+                                    blendMode = BlendMode.DstIn,
+                                )
+                            }
+                        }
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (isRunning && !isDraftMode) {
+                        val deliveryLabel = if (effectiveQueueMode) {
+                            skeinString(SkeinStr.composer_action_queue)
+                        } else {
+                            skeinString(SkeinStr.timeline_action_steer)
+                        }
+                        ZeronContextChip(
+                            label = deliveryLabel,
+                            leadingGlyph = null,
+                            leadingIcon = Icons.AutoMirrored.Outlined.PlaylistAdd,
+                            tint = if (effectiveQueueMode) colors.accent else colors.statusSteer,
+                            containerColor = lerp(
+                                SkeinTheme.zeronChipBg,
+                                if (effectiveQueueMode) colors.accent else colors.statusSteer,
+                                0.14f,
+                            ),
+                            onClick = {
+                                if (canSteer) {
+                                    preferQueueWhileRunning = !preferQueueWhileRunning
+                                }
+                            },
+                        )
+                    }
+                    ZeronContextChip(
+                        label = modelChipLabel,
+                        leadingGlyph = harnessGlyph(harness),
+                        tint = colors.text,
+                        onClick = onOpenModelSheet,
+                    )
+                    ZeronContextChip(
+                        label = accessChipLabel,
+                        leadingGlyph = if (isPlanMode) "◐" else null,
+                        tint = if (isPlanMode) tokens.statusPlan else colors.textMuted,
+                        containerColor = if (isPlanMode) {
+                            lerp(SkeinTheme.zeronChipBg, tokens.statusPlan, 0.14f)
+                        } else {
+                            SkeinTheme.zeronChipBg
+                        },
+                        onClick = onOpenAccessSheet,
+                    )
+                    ZeronContextChip(
+                        label = whereChipLabel,
+                        leadingGlyph = "⎇",
+                        tint = if (isNewWorktreeDraft) colors.accent else colors.textMuted,
+                        onClick = onOpenWhereSheet,
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                }
+
+                // Quiet secondary Stop circle while running with a non-empty draft
+                AnimatedVisibility(
+                    visible = isRunning && text.isNotBlank() && supportsCancel && !isSubmittingDraft,
+                    enter = if (reducedMotion) fadeIn(snap()) else fadeIn(SkeinMotion.fastEffectsSpec(false)) + scaleIn(SkeinMotion.fastSpatialSpring(false), initialScale = 0.8f),
+                    exit = if (reducedMotion) fadeOut(snap()) else fadeOut(SkeinMotion.fastEffectsSpec(false)) + scaleOut(SkeinMotion.fastEffectsSpec(false), targetScale = 0.8f),
+                ) {
+                    val stopDesc = skeinString(SkeinStr.timeline_action_stop)
+                    val secStopInteraction = remember { MutableInteractionSource() }
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .zeronPressScale(secStopInteraction, pressedScale = 0.92f)
+                            .clip(CircleShape)
+                            .background(tokens.secondaryBtnBg)
+                            .clickable(
+                                interactionSource = secStopInteraction,
+                                indication = null,
+                                role = Role.Button,
+                                onClick = onStopTurn,
+                            )
+                            .semantics { contentDescription = stopDesc },
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Text(
-                            text = skeinString(SkeinStr.draft_starting_session, harnessShortName(harness)),
-                            color = colors.textMuted,
-                            style = MaterialTheme.typography.labelSmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = Space2, vertical = Space1),
+                        Box(
+                            modifier = Modifier
+                                .size(11.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(colors.text),
                         )
                     }
                 }
 
-                Spacer(modifier = Modifier.weight(1f))
+                // Animated Circular 40.dp Monochrome Action Button (Send / Queue / Steer / Interrupt Stop / Starting)
+                val actionInteraction = remember { MutableInteractionSource() }
+                val actionEnabled = when (buttonVisual) {
+                    ComposerButtonVisual.STARTING -> false
+                    ComposerButtonVisual.STOP -> supportsCancel
+                    ComposerButtonVisual.QUEUE, ComposerButtonVisual.STEER, ComposerButtonVisual.SEND -> canSubmitText
+                }
+                val actionDescription = when (buttonVisual) {
+                    ComposerButtonVisual.STARTING -> skeinString(SkeinStr.draft_starting_session, harnessShortName(harness))
+                    ComposerButtonVisual.STOP -> skeinString(SkeinStr.timeline_action_stop)
+                    ComposerButtonVisual.QUEUE -> skeinString(SkeinStr.composer_action_queue)
+                    ComposerButtonVisual.STEER -> skeinString(SkeinStr.timeline_action_steer)
+                    ComposerButtonVisual.SEND -> skeinString(SkeinStr.timeline_action_send)
+                }
 
-                when {
-                    isSubmittingDraft -> {
-                        val startingDesc = skeinString(SkeinStr.draft_starting_session, harnessShortName(harness))
-                        Box(
-                            modifier = Modifier
-                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                                .semantics { contentDescription = startingDesc },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .alpha(0.4f)
-                                    .clip(CircleShape)
-                                    .background(tokens.primaryBtnBg),
-                                contentAlignment = Alignment.Center,
-                            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .zeronPressScale(actionInteraction, pressedScale = 0.92f)
+                        .alpha(if (actionEnabled) 1f else 0.4f)
+                        .clip(CircleShape)
+                        .background(tokens.primaryBtnBg)
+                        .clickable(
+                            enabled = actionEnabled,
+                            interactionSource = actionInteraction,
+                            indication = null,
+                            role = Role.Button,
+                            onClick = {
+                                when (buttonVisual) {
+                                    ComposerButtonVisual.STARTING -> Unit
+                                    ComposerButtonVisual.STOP -> onStopTurn()
+                                    ComposerButtonVisual.QUEUE -> {
+                                        if (canSteer) onQueueTurn() else onSendOrSteer()
+                                        preferQueueWhileRunning = false
+                                    }
+                                    ComposerButtonVisual.STEER, ComposerButtonVisual.SEND -> {
+                                        onSendOrSteer()
+                                        preferQueueWhileRunning = false
+                                    }
+                                }
+                            },
+                        )
+                        .semantics { contentDescription = actionDescription },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AnimatedContent(
+                        targetState = buttonVisual,
+                        transitionSpec = {
+                            if (reducedMotion) {
+                                fadeIn(snap()) togetherWith fadeOut(snap())
+                            } else {
+                                (scaleIn(SkeinMotion.fastSpatialSpring(false), initialScale = 0.78f) +
+                                    fadeIn(SkeinMotion.fastEffectsSpec(false))) togetherWith
+                                    (scaleOut(SkeinMotion.fastEffectsSpec(false), targetScale = 0.78f) +
+                                        fadeOut(SkeinMotion.fastEffectsSpec(false)))
+                            }
+                        },
+                        label = "composer-action-btn",
+                    ) { state ->
+                        when (state) {
+                            ComposerButtonVisual.STARTING -> {
                                 BraidedThinkingIndicator(
                                     color = tokens.primaryBtnText,
                                     mutedColor = tokens.primaryBtnText.copy(alpha = 0.55f),
@@ -3108,27 +3430,7 @@ private fun ExplicitFourVerbComposer(
                                     modifier = Modifier.size(width = 18.dp, height = 14.dp),
                                 )
                             }
-                        }
-                    }
-
-                    isRunning && text.isBlank() -> {
-                        val stopDesc = skeinString(SkeinStr.timeline_action_stop)
-                        Box(
-                            modifier = Modifier
-                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                                .clip(CircleShape)
-                                .clickable(enabled = supportsCancel, role = Role.Button, onClick = onStopTurn)
-                                .semantics { contentDescription = stopDesc },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .alpha(if (supportsCancel) 1f else 0.4f)
-                                    .clip(CircleShape)
-                                    .background(tokens.primaryBtnBg),
-                                contentAlignment = Alignment.Center,
-                            ) {
+                            ComposerButtonVisual.STOP -> {
                                 Box(
                                     modifier = Modifier
                                         .size(12.dp)
@@ -3136,226 +3438,77 @@ private fun ExplicitFourVerbComposer(
                                         .background(tokens.primaryBtnText),
                                 )
                             }
-                        }
-                    }
-
-                    isRunning -> {
-                        if (supportsCancel) {
-                            val stopDesc = skeinString(SkeinStr.timeline_action_stop)
-                            Box(
-                                modifier = Modifier
-                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                                    .clip(CircleShape)
-                                    .clickable(role = Role.Button, onClick = onStopTurn)
-                                    .semantics { contentDescription = stopDesc },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .clip(CircleShape)
-                                        .background(tokens.secondaryBtnBg),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(11.dp)
-                                            .clip(RoundedCornerShape(3.dp))
-                                            .background(colors.text),
-                                    )
-                                }
-                            }
-                        }
-
-                        if (presentation.showSecondaryQueueAction) {
-                            Box(
-                                modifier = Modifier
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .clip(RoundedCornerShape(RadiusPill))
-                                    .clickable(enabled = canSubmitText, role = Role.Button, onClick = onQueueTurn),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .height(36.dp)
-                                        .alpha(if (canSubmitText) 1f else 0.4f)
-                                        .clip(RoundedCornerShape(RadiusPill))
-                                        .background(tokens.secondaryBtnBg)
-                                        .padding(horizontal = Space3),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(Space1),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Outlined.PlaylistAdd,
-                                        contentDescription = null,
-                                        tint = colors.text,
-                                        modifier = Modifier.size(15.dp),
-                                    )
-                                    Text(
-                                        text = skeinString(SkeinStr.composer_action_queue),
-                                        color = colors.text,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                    )
-                                }
-                            }
-                        }
-
-                        val primaryVerbLabel = skeinString(presentation.primaryLabelKey)
-                        Box(
-                            modifier = Modifier
-                                .defaultMinSize(minHeight = 48.dp)
-                                .clip(RoundedCornerShape(RadiusPill))
-                                .clickable(enabled = canSubmitText, role = Role.Button, onClick = onSendOrSteer),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .height(36.dp)
-                                    .alpha(if (canSubmitText) 1f else 0.4f)
-                                    .clip(RoundedCornerShape(RadiusPill))
-                                    .background(tokens.primaryBtnBg)
-                                    .padding(horizontal = Space3),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(Space1),
-                            ) {
-                                Text(
-                                    text = primaryVerbLabel,
-                                    color = tokens.primaryBtnText,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    softWrap = false,
+                            ComposerButtonVisual.QUEUE -> {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Outlined.PlaylistAdd,
+                                    contentDescription = null,
+                                    tint = tokens.primaryBtnText,
+                                    modifier = Modifier.size(20.dp),
                                 )
+                            }
+                            ComposerButtonVisual.STEER, ComposerButtonVisual.SEND -> {
                                 Icon(
                                     imageVector = Icons.Outlined.ArrowUpward,
                                     contentDescription = null,
                                     tint = tokens.primaryBtnText,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            }
-                        }
-                    }
-
-                    else -> {
-                        val sendDesc = skeinString(SkeinStr.timeline_action_send)
-                        Box(
-                            modifier = Modifier
-                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                                .clip(CircleShape)
-                                .clickable(enabled = canSubmitText, role = Role.Button, onClick = onSendOrSteer)
-                                .semantics { contentDescription = sendDesc },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .alpha(if (canSubmitText) 1f else 0.4f)
-                                    .clip(CircleShape)
-                                    .background(tokens.primaryBtnBg),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.ArrowUpward,
-                                    contentDescription = null,
-                                    tint = tokens.primaryBtnText,
-                                    modifier = Modifier.size(18.dp),
+                                    modifier = Modifier.size(20.dp),
                                 )
                             }
                         }
                     }
                 }
-            }
-
-            // Bottom 3 Zero-Bounce Sheet Trigger Chips: [Access·Plan▾] [Where·Branch▾] [Harness·Model·Effort▾]
-            val accessTitle = when (baseAccessMode) {
-                ProtocolConstants.ACCESS_AUTO_EDIT -> skeinString(SkeinStr.access_mode_auto_edit)
-                ProtocolConstants.ACCESS_FULL_AUTO -> skeinString(SkeinStr.access_mode_full_auto)
-                else -> skeinString(SkeinStr.access_mode_ask)
-            }
-            val accessChipLabel = if (isPlanMode) {
-                "$accessTitle · ${skeinString(SkeinStr.access_plan_short)} ▾"
-            } else {
-                "$accessTitle ▾"
-            }
-            val whereChipLabel = buildString {
-                append("⎇ ")
-                append(branchLabel.ifBlank { "main" })
-                if (isNewWorktreeDraft) {
-                    append(" · ")
-                    append(skeinString(SkeinStr.where_branch_new_tag))
-                }
-                append(" ▾")
-            }
-            val modelChipLabel = buildString {
-                append(harnessGlyph(harness))
-                append(' ')
-                append(modelLabel.ifBlank { harnessShortName(harness) })
-                if (effort.isNotBlank()) {
-                    append(" · ")
-                    append(localizedEffortLabel(effort))
-                }
-                append(" ▾")
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(SpaceTight),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                ComposerSheetTriggerChip(
-                    label = accessChipLabel,
-                    highlighted = isPlanMode,
-                    onClick = onOpenAccessSheet,
-                )
-                ComposerSheetTriggerChip(
-                    label = whereChipLabel,
-                    highlighted = isNewWorktreeDraft,
-                    onClick = onOpenWhereSheet,
-                )
-                ComposerSheetTriggerChip(
-                    label = modelChipLabel,
-                    highlighted = false,
-                    onClick = onOpenModelSheet,
-                )
             }
         }
     }
 }
 
 @Composable
-private fun ComposerSheetTriggerChip(
+private fun ZeronContextChip(
     label: String,
-    highlighted: Boolean,
+    leadingGlyph: String?,
     onClick: () -> Unit,
+    leadingIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+    tint: Color = SkeinTheme.colors.textMuted,
+    containerColor: Color = SkeinTheme.zeronChipBg,
 ) {
-    val colors = SkeinTheme.colors
-    val tokens = SkeinTheme.tokens
+    val interaction = remember { MutableInteractionSource() }
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(RadiusLG),
-        color = if (highlighted) tokens.menuSelectedBg else colors.surfaceInset,
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (highlighted) tokens.statusPlan.copy(alpha = 0.65f) else tokens.hairlineBorder,
-        ),
+        interactionSource = interaction,
+        shape = CircleShape,
+        color = containerColor,
+        contentColor = tint,
+        modifier = Modifier.zeronPressScale(interaction, pressedScale = 0.96f),
     ) {
-        Text(
-            text = label,
-            color = if (highlighted) tokens.statusPlan else colors.textMuted,
-            style = SkeinTypographyTokens.monoSmall,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis,
+        Row(
             modifier = Modifier
-                .defaultMinSize(minHeight = 32.dp)
-                .padding(horizontal = Space2, vertical = SpaceTight),
-        )
+                .heightIn(min = 34.dp)
+                .padding(start = 10.dp, end = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            if (leadingIcon != null) {
+                Icon(
+                    imageVector = leadingIcon,
+                    contentDescription = null,
+                    modifier = Modifier.size(15.dp),
+                )
+            } else if (!leadingGlyph.isNullOrBlank()) {
+                Text(
+                    text = leadingGlyph,
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
@@ -3412,10 +3565,22 @@ fun ThreadTimelineScreen(
     onDequeueTurn: (String) -> Unit = {},
 ) {
     val colors = SkeinTheme.colors
+    val reducedMotion = rememberReducedMotion()
+    val density = LocalDensity.current
     val expandedThoughts = remember(session?.id) { mutableStateMapOf<String, Boolean>() }
     val expandedTools = remember(session?.id) { mutableStateMapOf<String, Boolean>() }
     val expandedActivityItems = remember(session?.id) { mutableStateMapOf<String, Boolean>() }
     var draftText by rememberSaveable(session?.id) { mutableStateOf("") }
+    var dockHeight by remember { mutableStateOf(132.dp) }
+    val listState = rememberLazyListState()
+    val scrolled by remember(listState) {
+        derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 4 }
+    }
+    val headerBg by animateColorAsState(
+        targetValue = if (scrolled) MaterialTheme.colorScheme.surfaceContainerHigh else colors.background,
+        animationSpec = SkeinMotion.defaultEffectsSpec(reducedMotion),
+        label = "legacy-header-bg",
+    )
 
     val subtitle = listOfNotNull(
         hostLabel.takeIf { it.isNotBlank() },
@@ -3439,175 +3604,212 @@ fun ThreadTimelineScreen(
             .fillMaxSize()
             .background(colors.background),
     ) {
-        SkeinTopBar(
-            title = session?.title?.ifBlank { session.id } ?: skeinString(SkeinStr.sessions_title),
-            subtitle = subtitle.takeIf { it.isNotBlank() },
-            navigationIcon = {
-                IconButton(onClick = onBack) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                        contentDescription = skeinString(SkeinStr.nav_back),
-                        tint = colors.text,
+        Surface(color = headerBg, modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ZeronTonalCircleButton(
+                    icon = Icons.AutoMirrored.Outlined.ArrowBack,
+                    contentDescription = skeinString(SkeinStr.nav_back),
+                    onClick = onBack,
+                    size = 42.dp,
+                    iconSize = 20.dp,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        text = session?.title?.ifBlank { session.id } ?: skeinString(SkeinStr.sessions_title),
+                        color = colors.text,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                }
-            },
-            actions = if (session != null) {
-                {
-                    DiffStatsText(additions = session.additions, deletions = session.deletions)
-                }
-            } else {
-                null
-            },
-        )
-
-        LazyColumn(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-            contentPadding = PaddingValues(Space4),
-            verticalArrangement = Arrangement.spacedBy(Space2),
-        ) {
-            if (items.isEmpty() && queuedTurns.isEmpty()) {
-                item(key = "legacy-empty") {
-                    SkeinOutlinedCard(modifier = Modifier.fillMaxWidth()) {
+                    if (subtitle.isNotBlank()) {
                         Text(
-                            text = skeinString(SkeinStr.timeline_empty),
+                            text = subtitle,
                             color = colors.textMuted,
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
-            }
-
-            items(items, key = { it.key }) { item ->
-                when (item) {
-                    is TimelineDisplayItem.UserTurnItem -> {
-                        UserTurnBubbleCard(message = item.message, searchQuery = "")
-                    }
-                    is TimelineDisplayItem.AssistantTurnBlock -> {
-                        val tExp = expandedThoughts[item.key] ?: false
-                        val toolExp = expandedTools[item.key] ?: false
-                        val turnItemExpandedMap = item.activitySummary.items.associate { actItem ->
-                            actItem.id to (expandedActivityItems["${item.key}|${actItem.id}"] ?: false)
-                        }
-                        AssistantTurnCard(
-                            block = item,
-                            thoughtExpanded = tExp,
-                            toolsExpanded = toolExp,
-                            expandedActivityItemIds = turnItemExpandedMap,
-                            searchQuery = "",
-                            onToggleThought = { expandedThoughts[item.key] = !tExp },
-                            onToggleTools = { expandedTools[item.key] = !toolExp },
-                            onToggleActivityItem = { itemId ->
-                                val key = "${item.key}|$itemId"
-                                expandedActivityItems[key] = !(expandedActivityItems[key] ?: false)
-                            },
-                            onInspectActivityItem = { itemId ->
-                                expandedTools[item.key] = true
-                                expandedActivityItems["${item.key}|$itemId"] = true
-                            },
-                            onOpenDiff = {},
-                        )
-                    }
-                    is TimelineDisplayItem.SystemMessageItem -> SystemTurnCard(item.message)
-                    is TimelineDisplayItem.PeerMessageItem -> {
-                        PeerCard(
-                            message = item.peerMessage,
-                            currentSessionId = session?.id.orEmpty(),
-                            sessions = listOfNotNull(session),
-                            peerPresences = emptyMap(),
-                            onJumpToSession = {},
-                        )
-                    }
-                    is TimelineDisplayItem.OptimisticTurnItem -> {
-                        OptimisticBubbleCard(
-                            message = item.optimistic,
-                            onRetry = { onRetryOptimistic(item.optimistic.clientMsgId) },
-                            onDismiss = { onDismissOptimistic(item.optimistic.clientMsgId) },
-                        )
-                    }
-                    is TimelineDisplayItem.SessionErrorItem -> {
-                        SessionErrorTrayCard(payload = item.payload)
-                    }
+                if (session != null) {
+                    DiffStatsText(additions = session.additions, deletions = session.deletions)
                 }
             }
         }
 
-        val pending = pendingApprovals.firstOrNull()
-        if (pending != null || queuedTurns.isNotEmpty() || session != null) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(colors.headerBg)
-                    .navigationBarsPadding()
-                    .imePadding()
-                    .padding(vertical = Space2),
-                verticalArrangement = Arrangement.spacedBy(SpaceTight),
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+        ) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = 12.dp,
+                    bottom = dockHeight + 28.dp,
+                ),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                if (pending != null || queuedTurns.isNotEmpty()) {
-                    TelescopingTraysStack(
-                        planSteps = emptyList(),
-                        queuedTurns = queuedTurns,
-                        lastError = null,
-                        pendingApproval = pending,
-                        approvalBoundary = pending?.boundary?.ifBlank { ProtocolConstants.BOUNDARY_COMMAND }.orEmpty(),
-                        isHostSyncing = isHostSyncing,
-                        syncProgressLabel = syncProgressLabel,
-                        syncProgress = syncProgress,
-                        canSteer = session?.capabilities?.canSteer == true,
-                        isRunning = isRunning,
-                        onOpenPlanTab = {},
-                        onPromoteQueuedTurn = onPromoteQueuedTurn,
-                        onDequeueTurn = onDequeueTurn,
-                        onApproveOnce = { onRespondApproval(it, ProtocolConstants.DECISION_APPROVE_ONCE) },
-                        onApproveSession = { onRespondApproval(it, ProtocolConstants.DECISION_APPROVE_SESSION) },
-                        onDenyApproval = { onRespondApproval(it, ProtocolConstants.DECISION_DENY) },
-                    )
+                if (items.isEmpty() && queuedTurns.isEmpty()) {
+                    item(key = "legacy-empty") {
+                        ZeronEmptyState(
+                            icon = Icons.Outlined.Forum,
+                            title = skeinString(SkeinStr.timeline_empty),
+                        )
+                    }
                 }
 
-                if (session != null) {
-                    ExplicitFourVerbComposer(
-                        text = draftText,
-                        attachments = emptyList(),
-                        isRunning = isRunning,
-                        canSteer = session.capabilities.canSteer,
-                        supportsCancel = session.capabilities.supportsCancel,
-                        isSubmittingDraft = false,
-                        isDraftMode = false,
-                        baseAccessMode = session.accessMode.ifBlank { ProtocolConstants.ACCESS_ASK },
-                        isPlanMode = session.accessMode == ProtocolConstants.ACCESS_PLAN,
-                        branchLabel = session.worktreeId.ifBlank { "main" },
-                        isNewWorktreeDraft = false,
-                        harness = session.harness,
-                        modelLabel = session.model,
-                        effort = session.reasoningEffort,
-                        onTextChanged = { draftText = it },
-                        onRemoveAttachment = {},
-                        onInsertAtMention = {},
-                        onInsertSlashCommand = {},
-                        onSendOrSteer = {
-                            val toSend = draftText.trim()
-                            if (toSend.isNotEmpty()) {
-                                if (isRunning && !session.capabilities.canSteer) {
-                                    onQueueTurn(toSend)
-                                } else {
-                                    onSendOrSteer(toSend)
+                items(items, key = { it.key }) { item ->
+                    when (item) {
+                        is TimelineDisplayItem.UserTurnItem -> {
+                            UserTurnBubbleCard(message = item.message, searchQuery = "")
+                        }
+                        is TimelineDisplayItem.AssistantTurnBlock -> {
+                            val tExp = expandedThoughts[item.key] ?: false
+                            val toolExp = expandedTools[item.key] ?: false
+                            val turnItemExpandedMap = item.activitySummary.items.associate { actItem ->
+                                actItem.id to (expandedActivityItems["${item.key}|${actItem.id}"] ?: false)
+                            }
+                            AssistantTurnCard(
+                                block = item,
+                                thoughtExpanded = tExp,
+                                toolsExpanded = toolExp,
+                                expandedActivityItemIds = turnItemExpandedMap,
+                                searchQuery = "",
+                                onToggleThought = { expandedThoughts[item.key] = !tExp },
+                                onToggleTools = { expandedTools[item.key] = !toolExp },
+                                onToggleActivityItem = { itemId ->
+                                    val key = "${item.key}|$itemId"
+                                    expandedActivityItems[key] = !(expandedActivityItems[key] ?: false)
+                                },
+                                onInspectActivityItem = { itemId ->
+                                    expandedTools[item.key] = true
+                                    expandedActivityItems["${item.key}|$itemId"] = true
+                                },
+                                onOpenDiff = {},
+                            )
+                        }
+                        is TimelineDisplayItem.SystemMessageItem -> SystemTurnCard(item.message)
+                        is TimelineDisplayItem.PeerMessageItem -> {
+                            PeerCard(
+                                message = item.peerMessage,
+                                currentSessionId = session?.id.orEmpty(),
+                                sessions = listOfNotNull(session),
+                                peerPresences = emptyMap(),
+                                onJumpToSession = {},
+                            )
+                        }
+                        is TimelineDisplayItem.OptimisticTurnItem -> {
+                            OptimisticBubbleCard(
+                                message = item.optimistic,
+                                onRetry = { onRetryOptimistic(item.optimistic.clientMsgId) },
+                                onDismiss = { onDismissOptimistic(item.optimistic.clientMsgId) },
+                            )
+                        }
+                        is TimelineDisplayItem.SessionErrorItem -> {
+                            SessionErrorTrayCard(payload = item.payload)
+                        }
+                    }
+                }
+            }
+
+            val pending = pendingApprovals.firstOrNull()
+            if (pending != null || queuedTurns.isNotEmpty() || session != null) {
+                ZeronBottomGradientScrim(
+                    height = dockHeight,
+                    fadeHeight = 44.dp,
+                    color = colors.background,
+                )
+
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .onSizeChanged { dockHeight = with(density) { it.height.toDp() } }
+                        .imePadding()
+                        .navigationBarsPadding()
+                        .padding(bottom = 8.dp),
+                ) {
+                    if (pending != null || queuedTurns.isNotEmpty()) {
+                        TelescopingTraysStack(
+                            planSteps = emptyList(),
+                            queuedTurns = queuedTurns,
+                            lastError = null,
+                            pendingApproval = pending,
+                            approvalBoundary = pending?.boundary?.ifBlank { ProtocolConstants.BOUNDARY_COMMAND }.orEmpty(),
+                            isHostSyncing = isHostSyncing,
+                            syncProgressLabel = syncProgressLabel,
+                            syncProgress = syncProgress,
+                            canSteer = session?.capabilities?.canSteer == true,
+                            isRunning = isRunning,
+                            onOpenPlanTab = {},
+                            onPromoteQueuedTurn = onPromoteQueuedTurn,
+                            onDequeueTurn = onDequeueTurn,
+                            onApproveOnce = { onRespondApproval(it, ProtocolConstants.DECISION_APPROVE_ONCE) },
+                            onApproveSession = { onRespondApproval(it, ProtocolConstants.DECISION_APPROVE_SESSION) },
+                            onDenyApproval = { onRespondApproval(it, ProtocolConstants.DECISION_DENY) },
+                        )
+                    }
+
+                    if (session != null) {
+                        ExplicitFourVerbComposer(
+                            text = draftText,
+                            attachments = emptyList(),
+                            isRunning = isRunning,
+                            canSteer = session.capabilities.canSteer,
+                            supportsCancel = session.capabilities.supportsCancel,
+                            isSubmittingDraft = false,
+                            isDraftMode = false,
+                            baseAccessMode = session.accessMode.ifBlank { ProtocolConstants.ACCESS_ASK },
+                            isPlanMode = session.accessMode == ProtocolConstants.ACCESS_PLAN,
+                            branchLabel = session.worktreeId.ifBlank { "main" },
+                            isNewWorktreeDraft = false,
+                            harness = session.harness,
+                            modelLabel = session.model,
+                            effort = session.reasoningEffort,
+                            onTextChanged = { draftText = it },
+                            onRemoveAttachment = {},
+                            onInsertAtMention = {},
+                            onInsertSlashCommand = {},
+                            onSendOrSteer = {
+                                val toSend = draftText.trim()
+                                if (toSend.isNotEmpty()) {
+                                    if (isRunning && !session.capabilities.canSteer) {
+                                        onQueueTurn(toSend)
+                                    } else {
+                                        onSendOrSteer(toSend)
+                                    }
+                                    draftText = ""
                                 }
-                                draftText = ""
-                            }
-                        },
-                        onQueueTurn = {
-                            val toSend = draftText.trim()
-                            if (toSend.isNotEmpty()) {
-                                onQueueTurn(toSend)
-                                draftText = ""
-                            }
-                        },
-                        onStopTurn = onCancelTurn,
-                        onOpenAccessSheet = {},
-                        onOpenWhereSheet = {},
-                        onOpenModelSheet = {},
-                    )
+                            },
+                            onQueueTurn = {
+                                val toSend = draftText.trim()
+                                if (toSend.isNotEmpty()) {
+                                    onQueueTurn(toSend)
+                                    draftText = ""
+                                }
+                            },
+                            onStopTurn = onCancelTurn,
+                            onOpenAccessSheet = {},
+                            onOpenWhereSheet = {},
+                            onOpenModelSheet = {},
+                        )
+                    }
                 }
             }
         }

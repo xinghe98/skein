@@ -1,5 +1,6 @@
 package io.github.xinghe98.skein.ui.theme
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -7,6 +8,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
@@ -439,7 +441,7 @@ object SkeinTypographyTokens {
     )
 }
 
-val LocalSkeinColors = staticCompositionLocalOf { T3DarkColors }
+val LocalSkeinColors = staticCompositionLocalOf { ZeronDarkColors }
 
 object SkeinTheme {
     val colors: SkeinColors
@@ -447,6 +449,35 @@ object SkeinTheme {
 
     val tokens: SkeinSurfaceTokens
         @Composable get() = LocalSkeinColors.current.tokens
+
+    /** Zeron elevated card surface inside segmented groups (borderless tonal depth). */
+    val zeronCardBg: Color
+        @Composable get() {
+            val scheme = MaterialTheme.colorScheme
+            return if (colors.isDark) scheme.surfaceContainer else scheme.surfaceContainerLowest
+        }
+
+    /** Zeron floating pill / search bar / floating nav bar container. */
+    val zeronElevatedBg: Color
+        @Composable get() = MaterialTheme.colorScheme.surfaceContainerHigh
+
+    /** Zeron compact chip container inside composer and toolbars. */
+    val zeronChipBg: Color
+        @Composable get() {
+            val scheme = MaterialTheme.colorScheme
+            return if (colors.isDark) scheme.surfaceContainerHighest else scheme.surfaceContainer
+        }
+
+    /** Zeron floating rounded composer container. */
+    val zeronComposerBg: Color
+        @Composable get() {
+            val scheme = MaterialTheme.colorScheme
+            return if (colors.isDark) scheme.surfaceContainerHigh else scheme.surfaceContainerLowest
+        }
+
+    /** Zeron opaque bottom sheet / drawer container. */
+    val zeronSheetBg: Color
+        @Composable get() = tokens.popoverBg
 }
 
 fun skeinColorsFor(themeId: SkeinThemeId): SkeinColors =
@@ -459,92 +490,209 @@ fun skeinColorsFor(themeId: SkeinThemeId): SkeinColors =
         SkeinThemeId.ZERON_LIGHT -> ZeronLightColors
     }
 
+// Zeron mobile expressive typography scale: crisp tight display/headline tracking + airy body rhythm.
 private val SkeinTypography = Typography(
+    displaySmall = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 30.sp,
+        lineHeight = 36.sp,
+        letterSpacing = (-0.8).sp,
+    ),
+    headlineLarge = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 26.sp,
+        lineHeight = 32.sp,
+        letterSpacing = (-0.6).sp,
+    ),
+    headlineMedium = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 23.sp,
+        lineHeight = 29.sp,
+        letterSpacing = (-0.45).sp,
+    ),
     headlineSmall = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.SemiBold,
         fontSize = 20.sp,
         lineHeight = 26.sp,
+        letterSpacing = (-0.3).sp,
     ),
     titleLarge = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.SemiBold,
         fontSize = 18.sp,
         lineHeight = 24.sp,
+        letterSpacing = (-0.2).sp,
     ),
     titleMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 15.sp,
+        fontSize = 15.5.sp,
         lineHeight = 21.sp,
+        letterSpacing = 0.sp,
     ),
     titleSmall = TextStyle(
         fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Medium,
-        fontSize = 13.sp,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 13.5.sp,
         lineHeight = 18.sp,
+        letterSpacing = 0.sp,
+    ),
+    bodyLarge = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Normal,
+        fontSize = 16.sp,
+        lineHeight = 23.sp,
+        letterSpacing = 0.sp,
     ),
     bodyMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Normal,
         fontSize = 14.sp,
         lineHeight = 20.sp,
+        letterSpacing = 0.sp,
     ),
     bodySmall = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Normal,
-        fontSize = 12.sp,
+        fontSize = 12.5.sp,
         lineHeight = 17.sp,
+        letterSpacing = 0.sp,
+    ),
+    labelLarge = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Medium,
+        fontSize = 13.5.sp,
+        lineHeight = 18.sp,
+        letterSpacing = 0.sp,
     ),
     labelMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Medium,
         fontSize = 12.sp,
         lineHeight = 16.sp,
+        letterSpacing = 0.sp,
     ),
     labelSmall = TextStyle(
         fontFamily = FontFamily.Monospace,
         fontWeight = FontWeight.Medium,
         fontSize = 11.sp,
         lineHeight = 15.sp,
+        letterSpacing = 0.sp,
     ),
 )
 
 @Composable
 fun SkeinThemeProvider(
-    themeId: SkeinThemeId = SkeinThemeId.T3_DARK,
+    themeId: SkeinThemeId = SkeinThemeId.ZERON_DARK,
     content: @Composable () -> Unit,
 ) {
     val palette = skeinColorsFor(themeId)
+    val reducedMotion = rememberReducedMotion()
+    val themeAnimSpec = SkeinMotion.defaultEffectsSpec<Color>(reducedMotion)
+
+    val animBg by animateColorAsState(palette.background, themeAnimSpec, label = "theme-bg")
+    val animSurface by animateColorAsState(palette.surface, themeAnimSpec, label = "theme-surface")
+    val animSurfaceHover by animateColorAsState(palette.surfaceHover, themeAnimSpec, label = "theme-hover")
+    val animSurfaceInset by animateColorAsState(palette.surfaceInset, themeAnimSpec, label = "theme-inset")
+    val animAccent by animateColorAsState(palette.accent, themeAnimSpec, label = "theme-accent")
+    val animText by animateColorAsState(palette.text, themeAnimSpec, label = "theme-text")
+    val animTextMuted by animateColorAsState(palette.textMuted, themeAnimSpec, label = "theme-muted")
+
+    val primaryContainer = mixOklab(animSurface, animAccent, if (palette.isDark) 0.22f else 0.14f)
+    val onPrimaryContainer = if (palette.isDark) animText else mixOklab(animText, animAccent, 0.25f)
+    val secondaryContainer = mixOklab(animSurface, animAccent, if (palette.isDark) 0.14f else 0.10f)
+    val onSecondaryContainer = animText
+    val tertiaryContainer = mixOklab(animSurface, palette.statusRelay, if (palette.isDark) 0.18f else 0.12f)
+    val errorContainer = mixOklab(animSurface, palette.badgeDeletion, if (palette.isDark) 0.20f else 0.12f)
+
+    // Complete Zeron tonal container ramp (eliminates stock Material 3 purple fallback containers).
+    val containerLowest = if (palette.isDark) animSurfaceInset else animSurface
+    val containerLow = if (palette.isDark) mixOklab(animBg, animSurface, 0.50f) else mixOklab(animSurface, animBg, 0.35f)
+    val containerBase = if (palette.isDark) animSurface else mixOklab(animBg, animSurfaceHover, 0.35f)
+    val containerHigh = if (palette.isDark) mixOklab(animSurface, animSurfaceHover, 0.65f) else animSurfaceHover
+    val containerHighest = if (palette.isDark) animSurfaceHover else mixOklab(animSurfaceHover, palette.borderSubtle, 0.35f)
+    val surfaceBright = if (palette.isDark) mixOklab(animSurfaceHover, animText, 0.08f) else animSurface
+    val surfaceDim = if (palette.isDark) animBg else mixOklab(animBg, palette.borderSubtle, 0.30f)
+
     val colorScheme = if (palette.isDark) {
         darkColorScheme(
-            primary = palette.accent,
+            primary = animAccent,
             onPrimary = palette.accentText,
-            background = palette.background,
-            onBackground = palette.text,
-            surface = palette.surface,
-            onSurface = palette.text,
-            surfaceVariant = palette.surfaceHover,
-            onSurfaceVariant = palette.textMuted,
+            primaryContainer = primaryContainer,
+            onPrimaryContainer = onPrimaryContainer,
+            secondary = animTextMuted,
+            onSecondary = animBg,
+            secondaryContainer = secondaryContainer,
+            onSecondaryContainer = onSecondaryContainer,
+            tertiary = palette.statusRelay,
+            onTertiary = palette.accentText,
+            tertiaryContainer = tertiaryContainer,
+            onTertiaryContainer = animText,
+            background = animBg,
+            onBackground = animText,
+            surface = animSurface,
+            onSurface = animText,
+            surfaceVariant = containerHigh,
+            onSurfaceVariant = animTextMuted,
+            surfaceTint = animAccent,
+            surfaceBright = surfaceBright,
+            surfaceDim = surfaceDim,
+            surfaceContainerLowest = containerLowest,
+            surfaceContainerLow = containerLow,
+            surfaceContainer = containerBase,
+            surfaceContainerHigh = containerHigh,
+            surfaceContainerHighest = containerHighest,
             outline = palette.borderControl,
             outlineVariant = palette.borderSubtle,
             error = palette.badgeDeletion,
             onError = palette.accentText,
+            errorContainer = errorContainer,
+            onErrorContainer = animText,
+            inverseSurface = animText,
+            inverseOnSurface = animBg,
+            scrim = palette.tokens.backdropScrim.copy(alpha = 1f),
         )
     } else {
         lightColorScheme(
-            primary = palette.accent,
+            primary = animAccent,
             onPrimary = palette.accentText,
-            background = palette.background,
-            onBackground = palette.text,
-            surface = palette.surface,
-            onSurface = palette.text,
-            surfaceVariant = palette.surfaceHover,
-            onSurfaceVariant = palette.textMuted,
+            primaryContainer = primaryContainer,
+            onPrimaryContainer = onPrimaryContainer,
+            secondary = animTextMuted,
+            onSecondary = animSurface,
+            secondaryContainer = secondaryContainer,
+            onSecondaryContainer = onSecondaryContainer,
+            tertiary = palette.statusRelay,
+            onTertiary = palette.accentText,
+            tertiaryContainer = tertiaryContainer,
+            onTertiaryContainer = animText,
+            background = animBg,
+            onBackground = animText,
+            surface = animSurface,
+            onSurface = animText,
+            surfaceVariant = containerHigh,
+            onSurfaceVariant = animTextMuted,
+            surfaceTint = animAccent,
+            surfaceBright = surfaceBright,
+            surfaceDim = surfaceDim,
+            surfaceContainerLowest = containerLowest,
+            surfaceContainerLow = containerLow,
+            surfaceContainer = containerBase,
+            surfaceContainerHigh = containerHigh,
+            surfaceContainerHighest = containerHighest,
             outline = palette.borderControl,
             outlineVariant = palette.borderSubtle,
             error = palette.badgeDeletion,
             onError = palette.accentText,
+            errorContainer = errorContainer,
+            onErrorContainer = animText,
+            inverseSurface = animText,
+            inverseOnSurface = animSurface,
+            scrim = palette.tokens.backdropScrim.copy(alpha = 1f),
         )
     }
 

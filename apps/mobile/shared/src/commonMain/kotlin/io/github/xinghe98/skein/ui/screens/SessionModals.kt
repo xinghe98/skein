@@ -1,8 +1,11 @@
 package io.github.xinghe98.skein.ui.screens
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,7 +24,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -37,11 +42,9 @@ import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -55,10 +58,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -75,23 +76,25 @@ import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.Session
 import io.github.xinghe98.skein.ui.components.PeerCard
 import io.github.xinghe98.skein.ui.components.SkeinPill
+import io.github.xinghe98.skein.ui.components.ZeronHarnessTile
+import io.github.xinghe98.skein.ui.components.ZeronSegmentedGap
+import io.github.xinghe98.skein.ui.components.ZeronSegmentedRow
+import io.github.xinghe98.skein.ui.components.ZeronSlidingPillBar
+import io.github.xinghe98.skein.ui.components.ZeronTonalCircleButton
 import io.github.xinghe98.skein.ui.components.harnessGlyph
 import io.github.xinghe98.skein.ui.components.harnessShortName
-import io.github.xinghe98.skein.ui.components.skeinOutlinedButtonColors
 import io.github.xinghe98.skein.ui.components.skeinPrimaryButtonColors
-import io.github.xinghe98.skein.ui.theme.RadiusCard
-import io.github.xinghe98.skein.ui.theme.RadiusComposer
-import io.github.xinghe98.skein.ui.theme.RadiusLG
-import io.github.xinghe98.skein.ui.theme.RadiusMD
-import io.github.xinghe98.skein.ui.theme.RadiusSM
+import io.github.xinghe98.skein.ui.components.zeronSegmentShape
+import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
 import io.github.xinghe98.skein.ui.theme.Space1
 import io.github.xinghe98.skein.ui.theme.Space2
 import io.github.xinghe98.skein.ui.theme.Space3
-import io.github.xinghe98.skein.ui.theme.Space4
 import io.github.xinghe98.skein.ui.theme.SpaceHair
 import io.github.xinghe98.skein.ui.theme.SpaceTight
+import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
+import io.github.xinghe98.skein.ui.theme.zeronPressScale
 import kotlinx.coroutines.delay
 
 private val HANDOFF_HARNESS_OPTIONS = listOf(
@@ -117,6 +120,7 @@ fun HandoffPreviewSheet(
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
+    val reducedMotion = rememberReducedMotion()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val clipboard = rememberPlatformClipboard()
 
@@ -142,298 +146,285 @@ fun HandoffPreviewSheet(
     val targetHarnessInfo = harnesses.firstOrNull { it.kind.equals(targetHarness, ignoreCase = true) }
     val targetDefaultModel = targetHarnessInfo?.models?.firstOrNull { it.default }
         ?: targetHarnessInfo?.models?.firstOrNull()
+    val selectedHarnessIdx = HANDOFF_HARNESS_OPTIONS.indexOfFirst {
+        it.equals(targetHarness, ignoreCase = true)
+    }.coerceAtLeast(0)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = RadiusComposer, topEnd = RadiusComposer),
-        containerColor = tokens.popoverBg,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = SkeinTheme.zeronSheetBg,
         contentColor = colors.text,
         scrimColor = tokens.backdropScrim,
-        dragHandle = { BottomSheetDefaults.DragHandle(color = colors.borderControl) },
+        dragHandle = { BottomSheetDefaults.DragHandle(color = colors.borderControl.copy(alpha = 0.7f)) },
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = Space4, vertical = Space2),
-            verticalArrangement = Arrangement.spacedBy(Space3),
+                .padding(horizontal = 20.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = skeinString(SkeinStr.handoff_title),
                         color = colors.text,
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.headlineSmall,
                     )
+                    Spacer(Modifier.height(2.dp))
                     Text(
                         text = skeinString(SkeinStr.handoff_subtitle),
                         color = colors.textMuted,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.bodyMedium,
                     )
                 }
-                IconButton(
+                ZeronTonalCircleButton(
+                    icon = Icons.Outlined.Close,
+                    contentDescription = skeinString(SkeinStr.common_close),
                     onClick = onDismiss,
-                    modifier = Modifier.size(40.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Close,
-                        contentDescription = skeinString(SkeinStr.common_close),
-                        tint = colors.textMuted,
-                    )
-                }
+                    size = 40.dp,
+                    iconSize = 20.dp,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    contentColor = colors.text,
+                )
             }
 
-            // Target harness chips
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(Space2),
-            ) {
-                HANDOFF_HARNESS_OPTIONS.forEach { kind ->
-                    val selected = kind.equals(targetHarness, ignoreCase = true)
-                    val isCurrent = kind.equals(session.harness, ignoreCase = true)
-                    Surface(
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 40.dp)
-                            .clip(RoundedCornerShape(RadiusMD))
-                            .clickable(role = Role.RadioButton) { targetHarness = kind },
-                        shape = RoundedCornerShape(RadiusMD),
-                        color = if (selected) tokens.menuSelectedBg else Color.Transparent,
-                        border = BorderStroke(
-                            1.dp,
-                            if (selected) tokens.activeBorder else tokens.hairlineBorder,
-                        ),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = Space3, vertical = Space2),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(Space1),
-                        ) {
-                            Text(
-                                text = harnessGlyph(kind),
-                                color = if (selected) colors.accent else colors.textMuted,
-                                style = SkeinTypographyTokens.monoSmall,
-                            )
-                            Text(
-                                text = harnessShortName(kind),
-                                color = if (selected) colors.text else colors.textMuted,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                            )
-                            if (isCurrent) {
-                                SkeinPill(
-                                    label = skeinString(SkeinStr.model_in_use_badge),
-                                    accentColor = colors.textMuted,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
+            // Zeron gliding spring pill switcher for target harness
+            ZeronSlidingPillBar(
+                labels = HANDOFF_HARNESS_OPTIONS.map { harnessShortName(it) },
+                selectedIndex = selectedHarnessIdx,
+                onSelect = { idx -> targetHarness = HANDOFF_HARNESS_OPTIONS[idx] },
+                leadingGlyphs = HANDOFF_HARNESS_OPTIONS.map { harnessGlyph(it) },
+                height = 44.dp,
+            )
 
-            if (preview == null) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = Space4),
-                    verticalArrangement = Arrangement.spacedBy(Space2),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    LinearProgressIndicator(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(4.dp),
-                        color = colors.accent,
-                        trackColor = tokens.hairlineBorder,
-                    )
-                    Text(
-                        text = skeinString(SkeinStr.common_loading),
-                        color = colors.textMuted,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-            } else {
-                // Source -> Target + token/item budget card
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(RadiusLG),
-                    color = colors.surfaceInset,
-                    border = BorderStroke(1.dp, tokens.hairlineBorder),
-                ) {
+            AnimatedContent(
+                targetState = preview,
+                transitionSpec = {
+                    fadeIn(SkeinMotion.fastEffectsSpec(reducedMotion)) togetherWith
+                        fadeOut(SkeinMotion.fastEffectsSpec(reducedMotion))
+                },
+                label = "handoff-preview-state",
+            ) { currentPreview ->
+                if (currentPreview == null) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(Space3),
-                        verticalArrangement = Arrangement.spacedBy(Space1),
+                            .padding(vertical = 24.dp),
+                        verticalArrangement = Arrangement.spacedBy(Space2),
+                        horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        val src = preview.sourceHarness.ifBlank { session.harness }
-                        val dst = preview.targetHarness.ifBlank { targetHarness }
-                        Text(
-                            text = "${harnessGlyph(src)} ${harnessShortName(src)} → ${harnessGlyph(dst)} ${harnessShortName(dst)}",
-                            color = colors.text,
-                            style = SkeinTypographyTokens.monoMedium,
-                            fontWeight = FontWeight.SemiBold,
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth(0.6f)
+                                .height(4.dp)
+                                .clip(CircleShape),
+                            color = colors.accent,
+                            trackColor = tokens.hairlineBorder,
                         )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(Space2),
-                        ) {
-                            SkeinPill(
-                                label = skeinString(
-                                    SkeinStr.handoff_tokens_summary,
-                                    preview.estimatedTokens,
-                                    preview.tokenCap,
-                                    preview.includedItems,
-                                ),
-                                accentColor = colors.accent,
-                                monospace = true,
-                            )
-                            if (preview.omittedItems > 0) {
-                                Text(
-                                    text = "-${preview.omittedItems}",
-                                    color = colors.textMuted,
-                                    style = SkeinTypographyTokens.monoSmall,
-                                )
-                            }
-                        }
-                    }
-                }
-
-                if (preview.changedFiles.isNotEmpty()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(Space1)) {
                         Text(
-                            text = skeinString(SkeinStr.handoff_changed_files_label),
+                            text = skeinString(SkeinStr.common_loading),
                             color = colors.textMuted,
-                            style = SkeinTypographyTokens.monoSmall,
-                            fontWeight = FontWeight.SemiBold,
+                            style = MaterialTheme.typography.bodySmall,
                         )
-                        FlowRow(
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        // Source -> Target + token/item budget card
+                        Surface(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(SpaceTight),
-                            verticalArrangement = Arrangement.spacedBy(Space1),
+                            shape = RoundedCornerShape(22.dp),
+                            color = SkeinTheme.zeronCardBg,
                         ) {
-                            preview.changedFiles.forEach { file ->
-                                Surface(
-                                    shape = RoundedCornerShape(RadiusSM),
-                                    color = colors.surfaceInset,
-                                    border = BorderStroke(0.5.dp, tokens.hairlineBorder),
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                val src = currentPreview.sourceHarness.ifBlank { session.harness }
+                                val dst = currentPreview.targetHarness.ifBlank { targetHarness }
+                                Text(
+                                    text = "${harnessGlyph(src)} ${harnessShortName(src)} → ${harnessGlyph(dst)} ${harnessShortName(dst)}",
+                                    color = colors.text,
+                                    style = SkeinTypographyTokens.monoMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(Space2),
                                 ) {
-                                    Text(
-                                        text = file,
-                                        color = colors.text,
-                                        style = SkeinTypographyTokens.monoSmall,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(horizontal = SpaceTight, vertical = 3.dp),
+                                    SkeinPill(
+                                        label = skeinString(
+                                            SkeinStr.handoff_tokens_summary,
+                                            currentPreview.estimatedTokens,
+                                            currentPreview.tokenCap,
+                                            currentPreview.includedItems,
+                                        ),
+                                        accentColor = colors.accent,
+                                        monospace = true,
                                     )
+                                    if (currentPreview.omittedItems > 0) {
+                                        Text(
+                                            text = "-${currentPreview.omittedItems}",
+                                            color = colors.textMuted,
+                                            style = SkeinTypographyTokens.monoSmall,
+                                        )
+                                    }
                                 }
                             }
                         }
-                    }
-                }
 
-                Column(verticalArrangement = Arrangement.spacedBy(Space1)) {
-                    Text(
-                        text = skeinString(SkeinStr.handoff_prompt_preview_label),
-                        color = colors.textMuted,
-                        style = SkeinTypographyTokens.monoSmall,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 110.dp, max = 210.dp),
-                        shape = RoundedCornerShape(RadiusLG),
-                        color = colors.surfaceInset,
-                        border = BorderStroke(1.dp, tokens.hairlineBorder),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .verticalScroll(rememberScrollState())
-                                .padding(Space3),
-                        ) {
-                            SelectionContainer {
+                        if (currentPreview.changedFiles.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(
-                                    text = preview.promptText.ifBlank { preview.originalRequest },
-                                    color = colors.text,
-                                    style = SkeinTypographyTokens.monoSmall,
+                                    text = skeinString(SkeinStr.handoff_changed_files_label),
+                                    color = colors.accent,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    modifier = Modifier.padding(horizontal = 4.dp),
+                                )
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(SpaceTight),
+                                    verticalArrangement = Arrangement.spacedBy(Space1),
+                                ) {
+                                    currentPreview.changedFiles.forEach { file ->
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = SkeinTheme.zeronChipBg,
+                                        ) {
+                                            Text(
+                                                text = file,
+                                                color = colors.text,
+                                                style = SkeinTypographyTokens.monoSmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = skeinString(SkeinStr.handoff_prompt_preview_label),
+                                color = colors.accent,
+                                style = MaterialTheme.typography.titleSmall,
+                                modifier = Modifier.padding(horizontal = 4.dp),
+                            )
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 110.dp, max = 210.dp),
+                                shape = RoundedCornerShape(20.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .verticalScroll(rememberScrollState())
+                                        .padding(14.dp),
+                                ) {
+                                    SelectionContainer {
+                                        Text(
+                                            text = currentPreview.promptText.ifBlank { currentPreview.originalRequest },
+                                            color = colors.text,
+                                            style = SkeinTypographyTokens.monoSmall,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            val copyInteraction = remember { MutableInteractionSource() }
+                            Surface(
+                                onClick = {
+                                    val textToCopy = currentPreview.promptText.ifBlank { currentPreview.originalRequest }
+                                    clipboard.copyText("handoff", textToCopy)
+                                    copied = true
+                                },
+                                interactionSource = copyInteraction,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .zeronPressScale(copyInteraction, pressedScale = 0.97f),
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                contentColor = if (copied) tokens.statusDone else colors.text,
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = skeinString(if (copied) SkeinStr.common_copied else SkeinStr.common_copy),
+                                        style = MaterialTheme.typography.labelLarge,
+                                    )
+                                }
+                            }
+
+                            val canSwitch = !targetHarness.equals(session.harness, ignoreCase = true)
+                            val switchInteraction = remember { MutableInteractionSource() }
+                            Button(
+                                onClick = {
+                                    onSwitchHarness(
+                                        targetHarness,
+                                        targetDefaultModel?.id.orEmpty(),
+                                        targetDefaultModel?.reasoningEffort.orEmpty(),
+                                    )
+                                    onDismiss()
+                                },
+                                enabled = canSwitch,
+                                interactionSource = switchInteraction,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .zeronPressScale(switchInteraction, pressedScale = 0.97f),
+                                shape = CircleShape,
+                                colors = skeinPrimaryButtonColors(
+                                    containerColor = colors.accent,
+                                    contentColor = colors.accentText,
+                                ),
+                            ) {
+                                Text(
+                                    text = skeinString(SkeinStr.handoff_apply_switch),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(Space2),
-                ) {
-                    OutlinedButton(
-                        onClick = {
-                            val textToCopy = preview.promptText.ifBlank { preview.originalRequest }
-                            clipboard.copyText("handoff", textToCopy)
-                            copied = true
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .defaultMinSize(minHeight = 48.dp),
-                        shape = RoundedCornerShape(RadiusLG),
-                        border = BorderStroke(1.dp, colors.borderControl),
-                        colors = skeinOutlinedButtonColors(
-                            contentColor = if (copied) tokens.statusDone else colors.text,
-                        ),
-                    ) {
-                        Icon(
-                            imageVector = if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Spacer(modifier = Modifier.width(Space1))
-                        Text(
-                            text = skeinString(if (copied) SkeinStr.common_copied else SkeinStr.common_copy),
-                            style = MaterialTheme.typography.labelMedium,
-                        )
-                    }
-
-                    val canSwitch = !targetHarness.equals(session.harness, ignoreCase = true)
-                    Button(
-                        onClick = {
-                            onSwitchHarness(
-                                targetHarness,
-                                targetDefaultModel?.id.orEmpty(),
-                                targetDefaultModel?.reasoningEffort.orEmpty(),
-                            )
-                            onDismiss()
-                        },
-                        enabled = canSwitch,
-                        modifier = Modifier
-                            .weight(1f)
-                            .defaultMinSize(minHeight = 48.dp),
-                        shape = RoundedCornerShape(RadiusLG),
-                        colors = skeinPrimaryButtonColors(
-                            containerColor = colors.accent,
-                            contentColor = colors.accentText,
-                        ),
-                    ) {
-                        Text(
-                            text = skeinString(SkeinStr.handoff_apply_switch),
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(Space1))
+            Spacer(modifier = Modifier.height(6.dp))
         }
     }
 }
@@ -471,71 +462,73 @@ fun PeerPresenceSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = RadiusComposer, topEnd = RadiusComposer),
-        containerColor = tokens.popoverBg,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = SkeinTheme.zeronSheetBg,
         contentColor = colors.text,
         scrimColor = tokens.backdropScrim,
-        dragHandle = { BottomSheetDefaults.DragHandle(color = colors.borderControl) },
+        dragHandle = { BottomSheetDefaults.DragHandle(color = colors.borderControl.copy(alpha = 0.7f)) },
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = Space4, vertical = Space2),
-            verticalArrangement = Arrangement.spacedBy(Space2),
+                .padding(horizontal = 20.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(Space2),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
                     text = skeinString(SkeinStr.settings_peer_section),
                     color = colors.text,
-                    style = MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.headlineSmall,
                     modifier = Modifier.weight(1f),
                 )
-                IconButton(
+                ZeronTonalCircleButton(
+                    icon = Icons.Outlined.Refresh,
+                    contentDescription = skeinString(SkeinStr.common_refresh),
                     onClick = onRefresh,
-                    modifier = Modifier.size(40.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Refresh,
-                        contentDescription = skeinString(SkeinStr.common_refresh),
-                        tint = colors.textMuted,
-                    )
-                }
-                IconButton(
+                    size = 40.dp,
+                    iconSize = 19.dp,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    contentColor = colors.text,
+                )
+                ZeronTonalCircleButton(
+                    icon = Icons.Outlined.Close,
+                    contentDescription = skeinString(SkeinStr.common_close),
                     onClick = onDismiss,
-                    modifier = Modifier.size(40.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Close,
-                        contentDescription = skeinString(SkeinStr.common_close),
-                        tint = colors.textMuted,
-                    )
-                }
+                    size = 40.dp,
+                    iconSize = 20.dp,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    contentColor = colors.text,
+                )
             }
 
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 200.dp, max = 440.dp),
-                verticalArrangement = Arrangement.spacedBy(Space2),
+                    .heightIn(min = 200.dp, max = 460.dp),
+                verticalArrangement = Arrangement.spacedBy(ZeronSegmentedGap),
                 contentPadding = PaddingValues(bottom = Space3),
             ) {
                 if (peerOverlaps.isNotEmpty()) {
                     items(peerOverlaps, key = { "ov-${it.filePath}-${it.detectedAt}" }) { overlap ->
                         Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(RadiusCard),
-                            color = lerp(tokens.cardBg, tokens.statusApproval, 0.10f),
-                            border = BorderStroke(1.dp, tokens.statusApproval),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 8.dp),
+                            shape = RoundedCornerShape(22.dp),
+                            color = lerp(SkeinTheme.zeronCardBg, tokens.statusApproval, 0.12f),
+                            border = BorderStroke(1.dp, tokens.statusApproval.copy(alpha = 0.55f)),
                         ) {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(Space3),
+                                    .padding(14.dp),
                                 verticalArrangement = Arrangement.spacedBy(SpaceTight),
                             ) {
                                 Row(
@@ -574,7 +567,8 @@ fun PeerPresenceSheet(
                                                 ?: peerPresences[sid]?.title
                                                 ?: sid
                                             val canJump = sessions.any { it.id == sid }
-                                            OutlinedButton(
+                                            val jumpInteraction = remember { MutableInteractionSource() }
+                                            Surface(
                                                 onClick = {
                                                     if (canJump) {
                                                         onJumpToSession(sid)
@@ -582,24 +576,31 @@ fun PeerPresenceSheet(
                                                     }
                                                 },
                                                 enabled = canJump,
-                                                modifier = Modifier.defaultMinSize(minHeight = 36.dp),
-                                                shape = RoundedCornerShape(RadiusMD),
-                                                border = BorderStroke(1.dp, colors.borderControl),
-                                                contentPadding = PaddingValues(horizontal = Space2, vertical = Space1),
-                                                colors = skeinOutlinedButtonColors(contentColor = colors.accent),
+                                                interactionSource = jumpInteraction,
+                                                shape = CircleShape,
+                                                color = SkeinTheme.zeronChipBg,
+                                                contentColor = if (canJump) colors.accent else colors.textMuted,
+                                                modifier = Modifier
+                                                    .defaultMinSize(minHeight = 36.dp)
+                                                    .zeronPressScale(jumpInteraction, pressedScale = 0.96f),
                                             ) {
-                                                Icon(
-                                                    imageVector = Icons.AutoMirrored.Outlined.CallMade,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(14.dp),
-                                                )
-                                                Spacer(modifier = Modifier.width(Space1))
-                                                Text(
-                                                    text = title,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.AutoMirrored.Outlined.CallMade,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(14.dp),
+                                                    )
+                                                    Text(
+                                                        text = title,
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -612,57 +613,54 @@ fun PeerPresenceSheet(
                 item(key = "peers-header") {
                     Text(
                         text = skeinString(SkeinStr.peer_presence_section),
-                        color = colors.textMuted,
-                        style = SkeinTypographyTokens.monoSmall,
-                        fontWeight = FontWeight.SemiBold,
+                        color = colors.accent,
+                        style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.padding(start = 4.dp, top = 4.dp, bottom = 6.dp),
                     )
                 }
 
-                items(projectPeers, key = { "peer-pres-${it.sessionId}" }) { peer ->
+                itemsIndexed(projectPeers, key = { _, it -> "peer-pres-${it.sessionId}" }) { idx, peer ->
                     val isSelf = peer.sessionId == session.id
                     val canJump = !isSelf && sessions.any { it.id == peer.sessionId }
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(RadiusLG))
-                            .then(
-                                if (canJump) {
-                                    Modifier.clickable(role = Role.Button) {
-                                        onJumpToSession(peer.sessionId)
-                                        onDismiss()
-                                    }
-                                } else {
-                                    Modifier
-                                },
-                            ),
-                        shape = RoundedCornerShape(RadiusLG),
-                        color = if (isSelf) tokens.menuSelectedBg else colors.surfaceInset,
-                        border = BorderStroke(
-                            1.dp,
-                            if (isSelf) tokens.activeBorder else tokens.hairlineBorder,
-                        ),
+                    val shape = zeronSegmentShape(
+                        index = idx,
+                        count = projectPeers.size,
+                        outer = 22.dp,
+                        inner = 6.dp,
+                    )
+                    ZeronSegmentedRow(
+                        shape = shape,
+                        selected = isSelf,
+                        selectedContainerColor = lerp(SkeinTheme.zeronCardBg, colors.accent, 0.14f),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                        onClick = if (canJump) {
+                            {
+                                onJumpToSession(peer.sessionId)
+                                onDismiss()
+                            }
+                        } else {
+                            null
+                        },
                     ) {
                         Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(Space3),
-                            verticalArrangement = Arrangement.spacedBy(Space1),
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(SpaceTight),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                Text(
-                                    text = harnessGlyph(peer.harness),
-                                    color = colors.accent,
-                                    style = SkeinTypographyTokens.monoSmall,
+                                ZeronHarnessTile(
+                                    harness = peer.harness,
+                                    projectName = peer.title.ifBlank { peer.sessionId },
+                                    size = 36.dp,
                                 )
                                 Text(
                                     text = peer.title.ifBlank { peer.sessionId },
                                     color = colors.text,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Medium,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = if (isSelf) FontWeight.SemiBold else FontWeight.Medium,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
@@ -709,22 +707,24 @@ fun PeerPresenceSheet(
                     item(key = "peer-msgs-header") {
                         Text(
                             text = skeinString(SkeinStr.peer_card_title),
-                            color = colors.textMuted,
-                            style = SkeinTypographyTokens.monoSmall,
-                            fontWeight = FontWeight.SemiBold,
+                            color = colors.accent,
+                            style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.padding(start = 4.dp, top = 14.dp, bottom = 6.dp),
                         )
                     }
                     items(peerMessages, key = { "pm-sheet-${it.id}-${it.deliveredSeq}" }) { pm ->
-                        PeerCard(
-                            message = pm,
-                            currentSessionId = session.id,
-                            sessions = sessions,
-                            peerPresences = peerPresences,
-                            onJumpToSession = { targetSid ->
-                                onJumpToSession(targetSid)
-                                onDismiss()
-                            },
-                        )
+                        Box(modifier = Modifier.padding(bottom = 6.dp)) {
+                            PeerCard(
+                                message = pm,
+                                currentSessionId = session.id,
+                                sessions = sessions,
+                                peerPresences = peerPresences,
+                                onJumpToSession = { targetSid ->
+                                    onJumpToSession(targetSid)
+                                    onDismiss()
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -747,6 +747,7 @@ fun MemoriesSheet(
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
+    val reducedMotion = rememberReducedMotion()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     var activeScope by rememberSaveable(session.id) { mutableStateOf("project") }
@@ -758,172 +759,170 @@ fun MemoriesSheet(
         onRefresh(activeScope)
     }
 
-    val filteredMemories = remember(memories, activeScope, session.id) {
-        memories.filter { rec ->
-            when (activeScope) {
-                "session" -> rec.scope.equals("session", ignoreCase = true) &&
-                    (rec.sessionId.isBlank() || rec.sessionId == session.id)
-                else -> rec.scope.isBlank() || rec.scope.equals("project", ignoreCase = true)
-            }
-        }
-    }
-
     val canSave = draftKey.trim().isNotEmpty() && draftContent.trim().isNotEmpty()
+    val scopeIndex = if (activeScope == "project") 0 else 1
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = RadiusComposer, topEnd = RadiusComposer),
-        containerColor = tokens.popoverBg,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = SkeinTheme.zeronSheetBg,
         contentColor = colors.text,
         scrimColor = tokens.backdropScrim,
-        dragHandle = { BottomSheetDefaults.DragHandle(color = colors.borderControl) },
+        dragHandle = { BottomSheetDefaults.DragHandle(color = colors.borderControl.copy(alpha = 0.7f)) },
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = Space4, vertical = Space2),
-            verticalArrangement = Arrangement.spacedBy(Space2),
+                .padding(horizontal = 20.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(Space2),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
                     text = skeinString(SkeinStr.memories_title),
                     color = colors.text,
-                    style = MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.headlineSmall,
                     modifier = Modifier.weight(1f),
                 )
-                IconButton(
+                ZeronTonalCircleButton(
+                    icon = Icons.Outlined.Refresh,
+                    contentDescription = skeinString(SkeinStr.common_refresh),
                     onClick = { onRefresh(activeScope) },
-                    modifier = Modifier.size(40.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Refresh,
-                        contentDescription = skeinString(SkeinStr.common_refresh),
-                        tint = colors.textMuted,
-                    )
-                }
-                IconButton(
+                    size = 40.dp,
+                    iconSize = 19.dp,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    contentColor = colors.text,
+                )
+                ZeronTonalCircleButton(
+                    icon = Icons.Outlined.Close,
+                    contentDescription = skeinString(SkeinStr.common_close),
                     onClick = onDismiss,
-                    modifier = Modifier.size(40.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Close,
-                        contentDescription = skeinString(SkeinStr.common_close),
-                        tint = colors.textMuted,
-                    )
-                }
-            }
-
-            // Scope filter segmented toggle
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(Space2),
-            ) {
-                MemoryScopeChip(
-                    label = skeinString(SkeinStr.memories_scope_project),
-                    selected = activeScope == "project",
-                    onClick = { activeScope = "project" },
-                    modifier = Modifier.weight(1f),
-                )
-                MemoryScopeChip(
-                    label = skeinString(SkeinStr.memories_scope_session),
-                    selected = activeScope == "session",
-                    onClick = { activeScope = "session" },
-                    modifier = Modifier.weight(1f),
+                    size = 40.dp,
+                    iconSize = 20.dp,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    contentColor = colors.text,
                 )
             }
 
-            // Fixed-height 220dp memory list
+            // Zeron gliding spring pill switcher for Project / Session scope
+            ZeronSlidingPillBar(
+                labels = listOf(
+                    skeinString(SkeinStr.memories_scope_project),
+                    skeinString(SkeinStr.memories_scope_session),
+                ),
+                selectedIndex = scopeIndex,
+                onSelect = { idx -> activeScope = if (idx == 0) "project" else "session" },
+                height = 42.dp,
+            )
+
+            // Fixed-height 220dp memory list with directional crossfade
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(220.dp),
             ) {
-                if (filteredMemories.isEmpty()) {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = skeinString(SkeinStr.memories_empty),
-                            color = colors.textMuted,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
+                AnimatedContent(
+                    targetState = activeScope,
+                    transitionSpec = {
+                        val dir = if (targetState == "session") 1 else -1
+                        SkeinMotion.tabSwitchTransition(direction = dir, reducedMotion = reducedMotion)
+                    },
+                    label = "memories-scope-tab",
+                ) { scope ->
+                    val scopeMemories = remember(memories, scope, session.id) {
+                        memories.filter { rec ->
+                            when (scope) {
+                                "session" -> rec.scope.equals("session", ignoreCase = true) &&
+                                    (rec.sessionId.isBlank() || rec.sessionId == session.id)
+                                else -> rec.scope.isBlank() || rec.scope.equals("project", ignoreCase = true)
+                            }
+                        }
                     }
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.spacedBy(SpaceTight),
-                    ) {
-                        items(filteredMemories, key = { it.id.ifBlank { "${it.scope}:${it.key}" } }) { rec ->
-                            Surface(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(RadiusLG))
-                                    .clickable {
+                    if (scopeMemories.isEmpty()) {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = skeinString(SkeinStr.memories_empty),
+                                color = colors.textMuted,
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            verticalArrangement = Arrangement.spacedBy(ZeronSegmentedGap),
+                        ) {
+                            itemsIndexed(
+                                items = scopeMemories,
+                                key = { _, it -> it.id.ifBlank { "${it.scope}:${it.key}" } },
+                            ) { idx, rec ->
+                                ZeronSegmentedRow(
+                                    shape = zeronSegmentShape(idx, scopeMemories.size, outer = 22.dp, inner = 6.dp),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                                    onClick = {
                                         draftKey = rec.key
                                         draftContent = rec.content
                                         draftTags = rec.tags.joinToString(", ")
                                     },
-                                shape = RoundedCornerShape(RadiusLG),
-                                color = colors.surfaceInset,
-                                border = BorderStroke(1.dp, tokens.hairlineBorder),
-                            ) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(Space3),
-                                    verticalArrangement = Arrangement.spacedBy(Space1),
                                 ) {
-                                    Row(
+                                    Column(
                                         modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(SpaceTight),
+                                        verticalArrangement = Arrangement.spacedBy(Space1),
                                     ) {
-                                        Text(
-                                            text = rec.key,
-                                            color = colors.accent,
-                                            style = SkeinTypographyTokens.monoSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        SkeinPill(
-                                            label = skeinString(
-                                                if (rec.scope.equals("session", ignoreCase = true)) {
-                                                    SkeinStr.memories_scope_session
-                                                } else {
-                                                    SkeinStr.memories_scope_project
-                                                },
-                                            ),
-                                            accentColor = colors.textMuted,
-                                        )
-                                    }
-                                    SelectionContainer {
-                                        Text(
-                                            text = rec.content,
-                                            color = colors.text,
-                                            style = MaterialTheme.typography.bodySmall,
-                                        )
-                                    }
-                                    if (rec.tags.isNotEmpty()) {
-                                        FlowRow(
-                                            horizontalArrangement = Arrangement.spacedBy(Space1),
-                                            verticalArrangement = Arrangement.spacedBy(SpaceHair),
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(SpaceTight),
                                         ) {
-                                            rec.tags.forEach { tag ->
-                                                SkeinPill(
-                                                    label = "#$tag",
-                                                    accentColor = colors.textMuted,
-                                                    monospace = true,
-                                                )
+                                            Text(
+                                                text = rec.key,
+                                                color = colors.accent,
+                                                style = SkeinTypographyTokens.monoSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            SkeinPill(
+                                                label = skeinString(
+                                                    if (rec.scope.equals("session", ignoreCase = true)) {
+                                                        SkeinStr.memories_scope_session
+                                                    } else {
+                                                        SkeinStr.memories_scope_project
+                                                    },
+                                                ),
+                                                accentColor = colors.textMuted,
+                                            )
+                                        }
+                                        SelectionContainer {
+                                            Text(
+                                                text = rec.content,
+                                                color = colors.text,
+                                                style = MaterialTheme.typography.bodySmall,
+                                            )
+                                        }
+                                        if (rec.tags.isNotEmpty()) {
+                                            FlowRow(
+                                                horizontalArrangement = Arrangement.spacedBy(Space1),
+                                                verticalArrangement = Arrangement.spacedBy(SpaceHair),
+                                            ) {
+                                                rec.tags.forEach { tag ->
+                                                    SkeinPill(
+                                                        label = "#$tag",
+                                                        accentColor = colors.textMuted,
+                                                        monospace = true,
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -934,23 +933,22 @@ fun MemoriesSheet(
                 }
             }
 
-            // Inline upsert form
+            // Inline upsert form (Zeron rounded card + borderless tonal inputs + CircleShape CTA)
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(RadiusCard),
-                color = colors.surfaceInset,
-                border = BorderStroke(1.dp, tokens.hairlineBorder),
+                shape = RoundedCornerShape(24.dp),
+                color = SkeinTheme.zeronCardBg,
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(Space3),
-                    verticalArrangement = Arrangement.spacedBy(Space2),
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text(
                         text = skeinString(SkeinStr.memories_add_title),
                         color = colors.text,
-                        style = MaterialTheme.typography.titleSmall,
+                        style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                     )
                     MemoryTextField(
@@ -964,7 +962,7 @@ fun MemoriesSheet(
                         onValueChange = { draftContent = it },
                         placeholder = skeinString(SkeinStr.memories_content_placeholder),
                         singleLine = false,
-                        minHeight = 64.dp,
+                        minHeight = 68.dp,
                     )
                     MemoryTextField(
                         value = draftTags,
@@ -972,6 +970,7 @@ fun MemoriesSheet(
                         placeholder = skeinString(SkeinStr.memories_tags_placeholder),
                         singleLine = true,
                     )
+                    val saveInteraction = remember { MutableInteractionSource() }
                     Button(
                         onClick = {
                             val parsedTags = draftTags
@@ -985,10 +984,12 @@ fun MemoriesSheet(
                             draftTags = ""
                         },
                         enabled = canSave,
+                        interactionSource = saveInteraction,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .defaultMinSize(minHeight = 44.dp),
-                        shape = RoundedCornerShape(RadiusLG),
+                            .defaultMinSize(minHeight = 46.dp)
+                            .zeronPressScale(saveInteraction, pressedScale = 0.98f),
+                        shape = CircleShape,
                         colors = skeinPrimaryButtonColors(
                             containerColor = colors.accent,
                             contentColor = colors.accentText,
@@ -996,51 +997,14 @@ fun MemoriesSheet(
                     ) {
                         Text(
                             text = skeinString(SkeinStr.memories_save_btn),
-                            style = MaterialTheme.typography.labelMedium,
+                            style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold,
                         )
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(Space1))
-        }
-    }
-}
-
-@Composable
-private fun MemoryScopeChip(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = SkeinTheme.colors
-    val tokens = SkeinTheme.tokens
-    Surface(
-        modifier = modifier
-            .defaultMinSize(minHeight = 40.dp)
-            .clip(RoundedCornerShape(RadiusMD))
-            .clickable(role = Role.Tab, onClick = onClick),
-        shape = RoundedCornerShape(RadiusMD),
-        color = if (selected) tokens.menuSelectedBg else Color.Transparent,
-        border = BorderStroke(
-            1.dp,
-            if (selected) tokens.activeBorder else tokens.hairlineBorder,
-        ),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = Space2),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = label,
-                color = if (selected) colors.accent else colors.textMuted,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-            )
+            Spacer(modifier = Modifier.height(6.dp))
         }
     }
 }
@@ -1051,28 +1015,26 @@ private fun MemoryTextField(
     onValueChange: (String) -> Unit,
     placeholder: String,
     singleLine: Boolean,
-    minHeight: androidx.compose.ui.unit.Dp = 42.dp,
+    minHeight: androidx.compose.ui.unit.Dp = 44.dp,
 ) {
     val colors = SkeinTheme.colors
-    val tokens = SkeinTheme.tokens
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(RadiusMD),
-        color = tokens.cardBg,
-        border = BorderStroke(1.dp, tokens.hairlineBorder),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHighest,
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = minHeight)
-                .padding(horizontal = Space2, vertical = Space2),
+                .padding(horizontal = 14.dp, vertical = 10.dp),
             contentAlignment = Alignment.TopStart,
         ) {
             if (value.isEmpty()) {
                 Text(
                     text = placeholder,
                     color = colors.textMuted,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodyMedium,
                 )
             }
             BasicTextField(
@@ -1080,7 +1042,7 @@ private fun MemoryTextField(
                 onValueChange = onValueChange,
                 singleLine = singleLine,
                 maxLines = if (singleLine) 1 else 4,
-                textStyle = MaterialTheme.typography.bodySmall.copy(color = colors.text),
+                textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.text),
                 cursorBrush = SolidColor(colors.accent),
                 modifier = Modifier.fillMaxWidth(),
             )

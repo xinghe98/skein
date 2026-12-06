@@ -1,52 +1,59 @@
 package io.github.xinghe98.skein.ui.screens
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.skeinString
 import io.github.xinghe98.skein.protocol.HostState
@@ -55,19 +62,21 @@ import io.github.xinghe98.skein.state.MainTab
 import io.github.xinghe98.skein.state.SkeinUiActions
 import io.github.xinghe98.skein.state.SkeinUiState
 import io.github.xinghe98.skein.ui.components.ConnectionPhaseBadge
-import io.github.xinghe98.skein.ui.components.ProjectIdentityBadge
 import io.github.xinghe98.skein.ui.components.SkeinPill
 import io.github.xinghe98.skein.ui.components.TransportPill
-import io.github.xinghe98.skein.ui.components.harnessGlyph
+import io.github.xinghe98.skein.ui.components.ZeronEmptyState
+import io.github.xinghe98.skein.ui.components.ZeronHarnessTile
+import io.github.xinghe98.skein.ui.components.ZeronIconTile
+import io.github.xinghe98.skein.ui.components.ZeronPill
+import io.github.xinghe98.skein.ui.components.ZeronProjectTile
+import io.github.xinghe98.skein.ui.components.ZeronSectionHeader
+import io.github.xinghe98.skein.ui.components.ZeronSegmentedGap
+import io.github.xinghe98.skein.ui.components.ZeronSegmentedRow
+import io.github.xinghe98.skein.ui.components.ZeronTonalCircleButton
 import io.github.xinghe98.skein.ui.components.harnessShortName
-import io.github.xinghe98.skein.ui.theme.RadiusCard
-import io.github.xinghe98.skein.ui.theme.RadiusLG
-import io.github.xinghe98.skein.ui.theme.RadiusPill
+import io.github.xinghe98.skein.ui.components.zeronSegmentShape
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
-import io.github.xinghe98.skein.ui.theme.Space2
-import io.github.xinghe98.skein.ui.theme.Space3
-import io.github.xinghe98.skein.ui.theme.Space4
 
 private enum class QuickPickerCategory {
     ALL,
@@ -106,15 +115,28 @@ private sealed class PickerEntry {
     ) : PickerEntry()
 }
 
+private data class PickerSections(
+    val threads: List<PickerEntry.ThreadEntry>,
+    val files: List<PickerEntry.FileEntry>,
+    val hosts: List<PickerEntry.HostEntry>,
+) {
+    val totalCount: Int get() = threads.size + files.size + hosts.size
+}
+
 @Composable
 fun QuickPickerModal(
     uiState: SkeinUiState,
     actions: SkeinUiActions,
 ) {
     val colors = SkeinTheme.colors
-    val tokens = SkeinTheme.tokens
+    val focusManager = LocalFocusManager.current
+    val focusRequester = remember { FocusRequester() }
     var query by remember { mutableStateOf("") }
     var category by remember { mutableStateOf(QuickPickerCategory.ALL) }
+
+    LaunchedEffect(Unit) {
+        focusRequester.requestFocus()
+    }
 
     val projectMap = remember(uiState.projects) { uiState.projects.associateBy { it.id } }
     val worktreeProjectMap = remember(uiState.worktrees) {
@@ -126,9 +148,8 @@ fun QuickPickerModal(
     }
     val noProjectLabel = skeinString(SkeinStr.sidebar_no_project)
 
-    val entries = remember(
+    val allSections = remember(
         query,
-        category,
         uiState.sessions,
         uiState.projects,
         uiState.worktrees,
@@ -138,297 +159,351 @@ fun QuickPickerModal(
         noProjectLabel,
     ) {
         val trimmedQuery = query.trim()
-        val result = mutableListOf<PickerEntry>()
 
-        if (category == QuickPickerCategory.ALL || category == QuickPickerCategory.THREADS) {
-            uiState.sessions.forEach { sess ->
-                val projName = projectMap[sess.projectId]?.name?.ifBlank { noProjectLabel } ?: noProjectLabel
-                val branch = sess.sourceContext?.branch?.ifBlank { "" }
-                    ?: uiState.worktreeForSession(sess.id)?.branch.orEmpty()
-                val haystack = "${sess.title} $projName $branch ${sess.harness} ${sess.model} ${sess.id}"
-                val score = fuzzyMatchScore(trimmedQuery, haystack)
-                if (score != null) {
-                    result += PickerEntry.ThreadEntry(
-                        key = "thread:${sess.id}",
-                        score = score + 20,
-                        session = sess,
-                        projectName = projName,
-                        branch = branch,
-                    )
-                }
+        val threads = mutableListOf<PickerEntry.ThreadEntry>()
+        uiState.sessions.forEach { sess ->
+            val projName = projectMap[sess.projectId]?.name?.ifBlank { noProjectLabel } ?: noProjectLabel
+            val branch = sess.sourceContext?.branch?.ifBlank { "" }
+                ?: uiState.worktreeForSession(sess.id)?.branch.orEmpty()
+            val haystack = "${sess.title} $projName $branch ${sess.harness} ${sess.model} ${sess.id}"
+            val score = fuzzyMatchScore(trimmedQuery, haystack)
+            if (score != null) {
+                threads += PickerEntry.ThreadEntry(
+                    key = "thread:${sess.id}",
+                    score = score + 20,
+                    session = sess,
+                    projectName = projName,
+                    branch = branch,
+                )
             }
         }
 
-        if (category == QuickPickerCategory.ALL || category == QuickPickerCategory.FILES) {
-            val seenFiles = HashSet<String>()
-            val modifiedKeys = HashSet<String>()
-            uiState.diffs.forEach { (wtId, diffPayload) ->
-                val resolvedWtId = diffPayload.worktreeId.ifBlank { wtId }
-                val pid = worktreeProjectMap[resolvedWtId].orEmpty()
-                val proj = projectMap[pid]
-                val projName = proj?.name?.ifBlank { noProjectLabel } ?: noProjectLabel
-                val hostId = proj?.hostId.orEmpty()
-                diffPayload.files.forEach { stat ->
-                    if (stat.path.isBlank()) return@forEach
-                    val dedupKey = "$resolvedWtId::${stat.path}"
-                    modifiedKeys += dedupKey
-                    if (seenFiles.add(dedupKey)) {
-                        val score = fuzzyMatchScore(trimmedQuery, "${stat.path} $projName")
-                        if (score != null) {
-                            result += PickerEntry.FileEntry(
-                                key = "file:$dedupKey",
-                                score = score + 15,
-                                path = stat.path,
-                                worktreeId = resolvedWtId,
-                                projectId = pid,
-                                hostId = hostId,
-                                projectName = projName,
-                                modified = true,
-                            )
-                        }
-                    }
-                }
-            }
-            uiState.worktreeFiles.forEach { (wtId, files) ->
-                val pid = worktreeProjectMap[wtId].orEmpty()
-                val proj = projectMap[pid]
-                val projName = proj?.name?.ifBlank { noProjectLabel } ?: noProjectLabel
-                val hostId = proj?.hostId.orEmpty()
-                for (path in files) {
-                    if (path.isBlank()) continue
-                    val dedupKey = "$wtId::$path"
-                    if (!seenFiles.add(dedupKey)) continue
-                    val score = fuzzyMatchScore(trimmedQuery, "$path $projName")
+        val files = mutableListOf<PickerEntry.FileEntry>()
+        val seenFiles = HashSet<String>()
+        val modifiedKeys = HashSet<String>()
+        uiState.diffs.forEach { (wtId, diffPayload) ->
+            val resolvedWtId = diffPayload.worktreeId.ifBlank { wtId }
+            val pid = worktreeProjectMap[resolvedWtId].orEmpty()
+            val proj = projectMap[pid]
+            val projName = proj?.name?.ifBlank { noProjectLabel } ?: noProjectLabel
+            val hostId = proj?.hostId.orEmpty()
+            diffPayload.files.forEach { stat ->
+                if (stat.path.isBlank()) return@forEach
+                val dedupKey = "$resolvedWtId::${stat.path}"
+                modifiedKeys += dedupKey
+                if (seenFiles.add(dedupKey)) {
+                    val score = fuzzyMatchScore(trimmedQuery, "${stat.path} $projName")
                     if (score != null) {
-                        result += PickerEntry.FileEntry(
+                        files += PickerEntry.FileEntry(
                             key = "file:$dedupKey",
-                            score = score,
-                            path = path,
-                            worktreeId = wtId,
+                            score = score + 15,
+                            path = stat.path,
+                            worktreeId = resolvedWtId,
                             projectId = pid,
                             hostId = hostId,
                             projectName = projName,
-                            modified = dedupKey in modifiedKeys,
+                            modified = true,
                         )
                     }
                 }
             }
         }
-
-        if (category == QuickPickerCategory.ALL || category == QuickPickerCategory.HOSTS) {
-            uiState.hosts.forEach { hs ->
-                val haystack = "${hs.host.name} ${hs.host.address} ${hs.effectiveMode} ${hs.phase} ${hs.host.id}"
-                val score = fuzzyMatchScore(trimmedQuery, haystack)
+        uiState.worktreeFiles.forEach { (wtId, pathList) ->
+            val pid = worktreeProjectMap[wtId].orEmpty()
+            val proj = projectMap[pid]
+            val projName = proj?.name?.ifBlank { noProjectLabel } ?: noProjectLabel
+            val hostId = proj?.hostId.orEmpty()
+            for (path in pathList) {
+                if (path.isBlank()) continue
+                val dedupKey = "$wtId::$path"
+                if (!seenFiles.add(dedupKey)) continue
+                val score = fuzzyMatchScore(trimmedQuery, "$path $projName")
                 if (score != null) {
-                    result += PickerEntry.HostEntry(
-                        key = "host:${hs.host.id}",
-                        score = score + 10,
-                        hostState = hs,
+                    files += PickerEntry.FileEntry(
+                        key = "file:$dedupKey",
+                        score = score,
+                        path = path,
+                        worktreeId = wtId,
+                        projectId = pid,
+                        hostId = hostId,
+                        projectName = projName,
+                        modified = dedupKey in modifiedKeys,
                     )
                 }
+            }
+        }
+
+        val hosts = mutableListOf<PickerEntry.HostEntry>()
+        uiState.hosts.forEach { hs ->
+            val haystack = "${hs.host.name} ${hs.host.address} ${hs.effectiveMode} ${hs.phase} ${hs.host.id}"
+            val score = fuzzyMatchScore(trimmedQuery, haystack)
+            if (score != null) {
+                hosts += PickerEntry.HostEntry(
+                    key = "host:${hs.host.id}",
+                    score = score + 10,
+                    hostState = hs,
+                )
             }
         }
 
         if (trimmedQuery.isNotEmpty()) {
-            result.sortByDescending { it.score }
+            threads.sortByDescending { it.score }
+            files.sortByDescending { it.score }
+            hosts.sortByDescending { it.score }
         }
-        result.take(150)
+
+        PickerSections(
+            threads = threads.take(60),
+            files = files.take(60),
+            hosts = hosts.take(30),
+        )
     }
 
-    Dialog(
-        onDismissRequest = actions.onCloseQuickPicker,
-        properties = DialogProperties(
-            dismissOnBackPress = true,
-            dismissOnClickOutside = true,
-            usePlatformDefaultWidth = false,
-        ),
+    val visibleThreads = if (category == QuickPickerCategory.ALL || category == QuickPickerCategory.THREADS) {
+        allSections.threads
+    } else {
+        emptyList()
+    }
+    val visibleFiles = if (category == QuickPickerCategory.ALL || category == QuickPickerCategory.FILES) {
+        allSections.files
+    } else {
+        emptyList()
+    }
+    val visibleHosts = if (category == QuickPickerCategory.ALL || category == QuickPickerCategory.HOSTS) {
+        allSections.hosts
+    } else {
+        emptyList()
+    }
+    val hasResults = visibleThreads.isNotEmpty() || visibleFiles.isNotEmpty() || visibleHosts.isNotEmpty()
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.background)
+            .pointerInput(Unit) {
+                detectTapGestures { focusManager.clearFocus() }
+            }
+            .imePadding(),
+        contentAlignment = Alignment.TopCenter,
     ) {
-        Box(
+        Column(
             modifier = Modifier
-                .fillMaxSize()
-                .background(tokens.backdropScrim)
-                .clickable(onClick = actions.onCloseQuickPicker)
-                .imePadding()
-                .padding(horizontal = Space4, vertical = Space4),
-            contentAlignment = Alignment.TopCenter,
+                .widthIn(max = 720.dp)
+                .fillMaxSize(),
         ) {
-            Surface(
+            // Zeron SearchScreen Top Bar: Tonal Back Circle + 54.dp CircleShape Search Input Pill
+            Row(
                 modifier = Modifier
-                    .widthIn(max = 640.dp)
                     .fillMaxWidth()
-                    .heightIn(max = 620.dp)
-                    .clickable(enabled = false, onClick = {}),
-                shape = RoundedCornerShape(RadiusCard),
-                color = tokens.popoverBg,
-                border = BorderStroke(1.dp, tokens.hairlineBorder),
-                shadowElevation = 8.dp,
+                    .statusBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    // Header
+                ZeronTonalCircleButton(
+                    icon = Icons.AutoMirrored.Outlined.ArrowBack,
+                    contentDescription = skeinString(SkeinStr.nav_back),
+                    onClick = actions.onCloseQuickPicker,
+                    size = 48.dp,
+                )
+                Spacer(Modifier.width(10.dp))
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.weight(1f),
+                ) {
                     Row(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = Space4, end = Space2, top = Space3, bottom = Space2),
+                            .heightIn(min = 54.dp)
+                            .padding(start = 18.dp, end = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(Space2),
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Search,
                             contentDescription = null,
-                            tint = colors.accent,
+                            tint = colors.textMuted,
                             modifier = Modifier.size(20.dp),
                         )
-                        Text(
-                            text = skeinString(SkeinStr.picker_title),
-                            color = colors.text,
-                            style = MaterialTheme.typography.titleMedium,
-                            modifier = Modifier.weight(1f),
-                        )
-                        IconButton(onClick = actions.onCloseQuickPicker) {
-                            Icon(
-                                imageVector = Icons.Outlined.Close,
-                                contentDescription = skeinString(SkeinStr.common_close),
-                                tint = colors.textMuted,
-                            )
-                        }
-                    }
-
-                    // Search field
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = Space4),
-                        singleLine = true,
-                        placeholder = {
-                            Text(
-                                text = skeinString(SkeinStr.picker_placeholder),
-                                color = colors.textMuted,
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
-                        },
-                        trailingIcon = if (query.isNotEmpty()) {
-                            {
-                                IconButton(onClick = { query = "" }) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Close,
-                                        contentDescription = skeinString(SkeinStr.common_clear),
-                                        tint = colors.textMuted,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                            }
-                        } else {
-                            null
-                        },
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.text),
-                        shape = RoundedCornerShape(RadiusLG),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = tokens.activeBorder,
-                            unfocusedBorderColor = tokens.hairlineBorder,
-                            focusedContainerColor = colors.surfaceInset,
-                            unfocusedContainerColor = colors.surfaceInset,
-                        ),
-                    )
-
-                    // 4 Category Chips (All / Threads / Files / Hosts — strictly no Vim actions)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = Space4, vertical = Space3),
-                        horizontalArrangement = Arrangement.spacedBy(Space2),
-                    ) {
-                        PickerCategoryChip(
-                            label = skeinString(SkeinStr.picker_tab_all),
-                            selected = category == QuickPickerCategory.ALL,
-                            onClick = { category = QuickPickerCategory.ALL },
-                        )
-                        PickerCategoryChip(
-                            label = skeinString(SkeinStr.picker_tab_threads),
-                            selected = category == QuickPickerCategory.THREADS,
-                            onClick = { category = QuickPickerCategory.THREADS },
-                        )
-                        PickerCategoryChip(
-                            label = skeinString(SkeinStr.picker_tab_files),
-                            selected = category == QuickPickerCategory.FILES,
-                            onClick = { category = QuickPickerCategory.FILES },
-                        )
-                        PickerCategoryChip(
-                            label = skeinString(SkeinStr.picker_tab_hosts),
-                            selected = category == QuickPickerCategory.HOSTS,
-                            onClick = { category = QuickPickerCategory.HOSTS },
-                        )
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(1.dp)
-                            .background(tokens.hairlineBorder),
-                    )
-
-                    if (entries.isEmpty()) {
+                        Spacer(Modifier.width(12.dp))
                         Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = Space4, vertical = 32.dp),
-                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.weight(1f),
+                            contentAlignment = Alignment.CenterStart,
                         ) {
-                            Text(
-                                text = skeinString(SkeinStr.picker_empty, query.trim()),
-                                color = colors.textMuted,
-                                style = MaterialTheme.typography.bodyMedium,
+                            if (query.isEmpty()) {
+                                Text(
+                                    text = skeinString(SkeinStr.picker_placeholder),
+                                    color = colors.textMuted,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            BasicTextField(
+                                value = query,
+                                onValueChange = { query = it },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.text),
+                                cursorBrush = SolidColor(colors.accent),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(focusRequester),
                             )
                         }
-                    } else {
-                        LazyColumn(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f, fill = false),
-                            contentPadding = PaddingValues(vertical = Space2, horizontal = Space2),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            items(entries, key = { it.key }) { entry ->
-                                when (entry) {
-                                    is PickerEntry.ThreadEntry -> PickerThreadRow(
-                                        entry = entry,
-                                        onClick = {
-                                            actions.onOpenThread(entry.session.id)
-                                            actions.onCloseQuickPicker()
-                                        },
-                                    )
+                        if (query.isNotEmpty()) {
+                            ZeronTonalCircleButton(
+                                icon = Icons.Outlined.Close,
+                                contentDescription = skeinString(SkeinStr.common_clear),
+                                onClick = { query = "" },
+                                size = 36.dp,
+                                iconSize = 18.dp,
+                                containerColor = Color.Transparent,
+                                contentColor = colors.textMuted,
+                            )
+                        }
+                    }
+                }
+            }
 
-                                    is PickerEntry.FileEntry -> PickerFileRow(
-                                        entry = entry,
-                                        onClick = {
-                                            val targetSession = uiState.sessions.firstOrNull {
-                                                entry.worktreeId.isNotBlank() && it.worktreeId == entry.worktreeId
-                                            } ?: uiState.sessions.firstOrNull {
-                                                entry.projectId.isNotBlank() && it.projectId == entry.projectId
-                                            }
-                                            if (targetSession != null) {
-                                                actions.onOpenThread(targetSession.id)
-                                            } else if (entry.projectId.isNotBlank()) {
-                                                actions.onStartDraftSession(
-                                                    entry.hostId,
-                                                    entry.projectId,
-                                                    entry.worktreeId,
-                                                )
-                                            }
-                                            actions.onCloseQuickPicker()
-                                        },
-                                    )
+            // Category Filter Pills (All / Threads / Files / Hosts — strictly no Vim actions)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ZeronPill(
+                    label = skeinString(SkeinStr.picker_tab_all),
+                    selected = category == QuickPickerCategory.ALL,
+                    onClick = { category = QuickPickerCategory.ALL },
+                    count = if (query.isNotBlank()) allSections.totalCount else null,
+                )
+                ZeronPill(
+                    label = skeinString(SkeinStr.picker_tab_threads),
+                    selected = category == QuickPickerCategory.THREADS,
+                    onClick = { category = QuickPickerCategory.THREADS },
+                    count = allSections.threads.size,
+                )
+                ZeronPill(
+                    label = skeinString(SkeinStr.picker_tab_files),
+                    selected = category == QuickPickerCategory.FILES,
+                    onClick = { category = QuickPickerCategory.FILES },
+                    count = allSections.files.size,
+                )
+                ZeronPill(
+                    label = skeinString(SkeinStr.picker_tab_hosts),
+                    selected = category == QuickPickerCategory.HOSTS,
+                    onClick = { category = QuickPickerCategory.HOSTS },
+                    count = allSections.hosts.size,
+                )
+            }
 
-                                    is PickerEntry.HostEntry -> PickerHostRow(
-                                        entry = entry,
-                                        onClick = {
-                                            actions.onSelectTab(MainTab.HOSTS)
-                                            actions.onCloseQuickPicker()
-                                        },
-                                    )
-                                }
+            // Segmented Search Results
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentPadding = PaddingValues(top = 4.dp, bottom = 32.dp + navBottom),
+            ) {
+                if (!hasResults) {
+                    item(key = "picker-empty") {
+                        ZeronEmptyState(
+                            icon = Icons.Outlined.Search,
+                            title = skeinString(SkeinStr.picker_empty, query.trim()),
+                        )
+                    }
+                } else {
+                    if (visibleThreads.isNotEmpty()) {
+                        item(key = "sec-threads") {
+                            ZeronSectionHeader(
+                                title = skeinString(SkeinStr.picker_tab_threads),
+                                count = visibleThreads.size,
+                                modifier = Modifier.animateItem(),
+                            )
+                        }
+                        itemsIndexed(visibleThreads, key = { _, e -> e.key }) { idx, entry ->
+                            Box(
+                                modifier = Modifier
+                                    .animateItem()
+                                    .padding(horizontal = 16.dp)
+                                    .padding(bottom = ZeronSegmentedGap),
+                            ) {
+                                PickerThreadRow(
+                                    entry = entry,
+                                    shape = zeronSegmentShape(idx, visibleThreads.size),
+                                    onClick = {
+                                        actions.onOpenThread(entry.session.id)
+                                        actions.onCloseQuickPicker()
+                                    },
+                                )
+                            }
+                        }
+                    }
+
+                    if (visibleFiles.isNotEmpty()) {
+                        item(key = "sec-files") {
+                            ZeronSectionHeader(
+                                title = skeinString(SkeinStr.picker_tab_files),
+                                count = visibleFiles.size,
+                                modifier = Modifier.animateItem(),
+                            )
+                        }
+                        itemsIndexed(visibleFiles, key = { _, e -> e.key }) { idx, entry ->
+                            Box(
+                                modifier = Modifier
+                                    .animateItem()
+                                    .padding(horizontal = 16.dp)
+                                    .padding(bottom = ZeronSegmentedGap),
+                            ) {
+                                PickerFileRow(
+                                    entry = entry,
+                                    shape = zeronSegmentShape(idx, visibleFiles.size),
+                                    onClick = {
+                                        val targetSession = uiState.sessions.firstOrNull {
+                                            entry.worktreeId.isNotBlank() && it.worktreeId == entry.worktreeId
+                                        } ?: uiState.sessions.firstOrNull {
+                                            entry.projectId.isNotBlank() && it.projectId == entry.projectId
+                                        }
+                                        if (targetSession != null) {
+                                            actions.onOpenThread(targetSession.id)
+                                        } else if (entry.projectId.isNotBlank()) {
+                                            actions.onStartDraftSession(
+                                                entry.hostId,
+                                                entry.projectId,
+                                                entry.worktreeId,
+                                            )
+                                        }
+                                        actions.onCloseQuickPicker()
+                                    },
+                                )
+                            }
+                        }
+                    }
+
+                    if (visibleHosts.isNotEmpty()) {
+                        item(key = "sec-hosts") {
+                            ZeronSectionHeader(
+                                title = skeinString(SkeinStr.picker_tab_hosts),
+                                count = visibleHosts.size,
+                                modifier = Modifier.animateItem(),
+                            )
+                        }
+                        itemsIndexed(visibleHosts, key = { _, e -> e.key }) { idx, entry ->
+                            Box(
+                                modifier = Modifier
+                                    .animateItem()
+                                    .padding(horizontal = 16.dp)
+                                    .padding(bottom = ZeronSegmentedGap),
+                            ) {
+                                PickerHostRow(
+                                    entry = entry,
+                                    shape = zeronSegmentShape(idx, visibleHosts.size),
+                                    onClick = {
+                                        actions.onSelectTab(MainTab.HOSTS)
+                                        actions.onCloseQuickPicker()
+                                    },
+                                )
                             }
                         }
                     }
@@ -439,32 +514,72 @@ fun QuickPickerModal(
 }
 
 @Composable
-private fun PickerCategoryChip(
-    label: String,
-    selected: Boolean,
+private fun PickerThreadRow(
+    entry: PickerEntry.ThreadEntry,
+    shape: Shape,
     onClick: () -> Unit,
 ) {
     val colors = SkeinTheme.colors
-    val tokens = SkeinTheme.tokens
-    Surface(
+    ZeronSegmentedRow(
+        shape = shape,
         onClick = onClick,
-        modifier = Modifier.defaultMinSize(minHeight = 40.dp),
-        shape = RoundedCornerShape(RadiusPill),
-        color = if (selected) tokens.menuSelectedBg else Color.Transparent,
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (selected) tokens.activeBorder else tokens.hairlineBorder,
-        ),
     ) {
-        Box(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-            contentAlignment = Alignment.Center,
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            ZeronHarnessTile(
+                harness = entry.session.harness,
+                projectName = entry.projectName,
+                size = 44.dp,
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Text(
+                    text = entry.session.title.ifBlank { entry.session.id },
+                    color = colors.text,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    ZeronProjectTile(name = entry.projectName, size = 16.dp)
+                    Text(
+                        text = entry.projectName,
+                        color = colors.textMuted,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (entry.branch.isNotBlank()) {
+                        Icon(
+                            imageVector = Icons.Outlined.AccountTree,
+                            contentDescription = null,
+                            tint = colors.textMuted.copy(alpha = 0.72f),
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Text(
+                            text = entry.branch,
+                            color = colors.textMuted.copy(alpha = 0.8f),
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                    }
+                }
+            }
             Text(
-                text = label,
-                color = if (selected) colors.accent else colors.textMuted,
+                text = harnessShortName(entry.session.harness),
+                color = colors.textMuted,
                 style = MaterialTheme.typography.labelMedium,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 1,
                 softWrap = false,
             )
@@ -473,82 +588,26 @@ private fun PickerCategoryChip(
 }
 
 @Composable
-private fun PickerThreadRow(
-    entry: PickerEntry.ThreadEntry,
-    onClick: () -> Unit,
-) {
-    val colors = SkeinTheme.colors
-    val tokens = SkeinTheme.tokens
-    Surface(
-        onClick = onClick,
-        modifier = Modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = 52.dp),
-        shape = RoundedCornerShape(RadiusLG),
-        color = Color.Transparent,
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = Space3, vertical = Space2),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Space2),
-        ) {
-            ProjectIdentityBadge(name = entry.projectName)
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                Text(
-                    text = entry.session.title.ifBlank { entry.session.id },
-                    color = colors.text,
-                    style = MaterialTheme.typography.titleSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                val subtitle = listOf(entry.projectName, entry.branch, harnessShortName(entry.session.harness))
-                    .filter { it.isNotBlank() }
-                    .joinToString(" · ")
-                Text(
-                    text = subtitle,
-                    color = tokens.mutedFileText,
-                    style = SkeinTypographyTokens.monoSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Text(
-                text = harnessGlyph(entry.session.harness),
-                color = colors.textMuted,
-                style = SkeinTypographyTokens.monoMedium,
-            )
-        }
-    }
-}
-
-@Composable
 private fun PickerFileRow(
     entry: PickerEntry.FileEntry,
+    shape: Shape,
     onClick: () -> Unit,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
-    Surface(
+    ZeronSegmentedRow(
+        shape = shape,
         onClick = onClick,
-        modifier = Modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = 52.dp),
-        shape = RoundedCornerShape(RadiusLG),
-        color = Color.Transparent,
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = Space3, vertical = Space2),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Space2),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Icon(
-                imageVector = Icons.Outlined.Description,
-                contentDescription = null,
-                tint = colors.textMuted,
-                modifier = Modifier.size(18.dp),
+            ZeronIconTile(
+                icon = Icons.Outlined.Description,
+                tint = if (entry.modified) tokens.statusWorking else colors.textMuted,
+                size = 42.dp,
             )
             Column(
                 modifier = Modifier.weight(1f),
@@ -561,13 +620,19 @@ private fun PickerFileRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Text(
-                    text = entry.projectName,
-                    color = tokens.mutedFileText,
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    ZeronProjectTile(name = entry.projectName, size = 15.dp)
+                    Text(
+                        text = entry.projectName,
+                        color = tokens.mutedFileText,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
             if (entry.modified) {
                 SkeinPill(
@@ -583,29 +648,25 @@ private fun PickerFileRow(
 @Composable
 private fun PickerHostRow(
     entry: PickerEntry.HostEntry,
+    shape: Shape,
     onClick: () -> Unit,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
     val host = entry.hostState.host
-    Surface(
+    ZeronSegmentedRow(
+        shape = shape,
         onClick = onClick,
-        modifier = Modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = 52.dp),
-        shape = RoundedCornerShape(RadiusLG),
-        color = Color.Transparent,
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = Space3, vertical = Space2),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Space2),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Icon(
-                imageVector = Icons.Outlined.Dns,
-                contentDescription = null,
+            ZeronIconTile(
+                icon = Icons.Outlined.Dns,
                 tint = colors.accent,
-                modifier = Modifier.size(18.dp),
+                size = 42.dp,
             )
             Column(
                 modifier = Modifier.weight(1f),
@@ -614,7 +675,7 @@ private fun PickerHostRow(
                 Text(
                     text = host.name.ifBlank { host.id },
                     color = colors.text,
-                    style = MaterialTheme.typography.titleSmall,
+                    style = MaterialTheme.typography.titleMedium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -628,8 +689,13 @@ private fun PickerHostRow(
                     )
                 }
             }
-            TransportPill(mode = entry.hostState.effectiveMode)
-            ConnectionPhaseBadge(phase = entry.hostState.phase)
+            Column(
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                ConnectionPhaseBadge(phase = entry.hostState.phase)
+                TransportPill(mode = entry.hostState.effectiveMode)
+            }
         }
     }
 }

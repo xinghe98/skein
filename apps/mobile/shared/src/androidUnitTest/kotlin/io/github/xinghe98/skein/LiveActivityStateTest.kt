@@ -298,7 +298,7 @@ class LiveActivityStateTest {
             assertTrue(vm.uiState.value.liveActivitySnapshot.active)
             assertEquals(1, bridge.syncCalls.size)
             assertEquals("sess-live-1", bridge.syncCalls.last().snapshot.sessionId)
-            assertEquals(SkeinThemeId.T3_DARK.id, bridge.syncCalls.last().themeId)
+            assertEquals(SkeinThemeId.ZERON_DARK.id, bridge.syncCalls.last().themeId)
             assertEquals(0, bridge.endCount)
 
             // Theme change resyncs active Live Activity with new palette

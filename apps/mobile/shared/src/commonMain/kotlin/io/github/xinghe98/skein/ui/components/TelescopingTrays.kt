@@ -1,14 +1,12 @@
 package io.github.xinghe98.skein.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -21,11 +19,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Button
@@ -33,16 +32,18 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -59,10 +60,7 @@ import io.github.xinghe98.skein.protocol.PlanStep
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.QueuedTurn
 import io.github.xinghe98.skein.protocol.SessionErrorPayload
-import io.github.xinghe98.skein.ui.theme.ContentMs
-import io.github.xinghe98.skein.ui.theme.RadiusCard
-import io.github.xinghe98.skein.ui.theme.RadiusLG
-import io.github.xinghe98.skein.ui.theme.RadiusMD
+import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
 import io.github.xinghe98.skein.ui.theme.Space1
@@ -70,8 +68,8 @@ import io.github.xinghe98.skein.ui.theme.Space2
 import io.github.xinghe98.skein.ui.theme.Space3
 import io.github.xinghe98.skein.ui.theme.SpaceTight
 import io.github.xinghe98.skein.ui.theme.controlTrayWidth
-import io.github.xinghe98.skein.ui.theme.effectiveDuration
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
+import io.github.xinghe98.skein.ui.theme.zeronPressScale
 
 /**
  * Pure helper implementing the Plan Tray windowing invariant: when [steps] has more than
@@ -141,11 +139,15 @@ fun TelescopingTraysStack(
     onDenyApproval: (ApprovalRequest) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val hasAny = planSteps.isNotEmpty() ||
-        queuedTurns.isNotEmpty() ||
-        lastError != null ||
-        pendingApproval != null
-    if (!hasAny) return
+    val reducedMotion = rememberReducedMotion()
+    var lastPlanSteps by remember { mutableStateOf(planSteps) }
+    if (planSteps.isNotEmpty()) lastPlanSteps = planSteps
+    var lastQueuedTurns by remember { mutableStateOf(queuedTurns) }
+    if (queuedTurns.isNotEmpty()) lastQueuedTurns = queuedTurns
+    var lastErrorSnapshot by remember { mutableStateOf(lastError) }
+    if (lastError != null) lastErrorSnapshot = lastError
+    var lastApprovalSnapshot by remember { mutableStateOf(pendingApproval) }
+    if (pendingApproval != null) lastApprovalSnapshot = pendingApproval
 
     BoxWithConstraints(
         modifier = modifier
@@ -160,51 +162,80 @@ fun TelescopingTraysStack(
         Column(
             modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(SpaceTight),
         ) {
-            if (planSteps.isNotEmpty()) {
+            AnimatedVisibility(
+                visible = planSteps.isNotEmpty(),
+                enter = SkeinMotion.expandEnter(reducedMotion),
+                exit = SkeinMotion.collapseExit(reducedMotion),
+            ) {
                 PlanTelescopingTray(
-                    steps = planSteps,
+                    steps = if (planSteps.isNotEmpty()) planSteps else lastPlanSteps,
                     onEditPlan = onOpenPlanTab,
-                    modifier = Modifier.width(step2W),
+                    modifier = Modifier
+                        .width(step2W)
+                        .padding(bottom = SpaceTight),
                 )
             }
 
-            if (queuedTurns.isNotEmpty()) {
+            AnimatedVisibility(
+                visible = queuedTurns.isNotEmpty(),
+                enter = SkeinMotion.expandEnter(reducedMotion),
+                exit = SkeinMotion.collapseExit(reducedMotion),
+            ) {
                 val queuePresentation = resolveQueueTrayPresentation(
                     isRunning = isRunning,
                     canSteer = canSteer,
                     isHostSyncing = isHostSyncing,
                 )
                 QueueTelescopingTray(
-                    queuedTurns = queuedTurns,
+                    queuedTurns = if (queuedTurns.isNotEmpty()) queuedTurns else lastQueuedTurns,
                     presentation = queuePresentation,
                     isHostSyncing = isHostSyncing,
                     onPromote = onPromoteQueuedTurn,
                     onRemove = onDequeueTurn,
-                    modifier = Modifier.width(step1W),
+                    modifier = Modifier
+                        .width(step1W)
+                        .padding(bottom = SpaceTight),
                 )
             }
 
-            if (lastError != null) {
-                SessionErrorTrayCard(
-                    payload = lastError,
-                    modifier = Modifier.width(step1W),
-                )
+            AnimatedVisibility(
+                visible = lastError != null,
+                enter = SkeinMotion.expandEnter(reducedMotion),
+                exit = SkeinMotion.collapseExit(reducedMotion),
+            ) {
+                val errPayload = lastError ?: lastErrorSnapshot
+                if (errPayload != null) {
+                    SessionErrorTrayCard(
+                        payload = errPayload,
+                        modifier = Modifier
+                            .width(step1W)
+                            .padding(bottom = SpaceTight),
+                    )
+                }
             }
 
-            if (pendingApproval != null) {
-                ApprovalTelescopingBanner(
-                    approval = pendingApproval,
-                    boundary = approvalBoundary,
-                    isSyncing = isHostSyncing,
-                    syncProgressLabel = syncProgressLabel,
-                    syncProgress = syncProgress,
-                    onApproveOnce = { onApproveOnce(pendingApproval) },
-                    onApproveSession = { onApproveSession(pendingApproval) },
-                    onDeny = { onDenyApproval(pendingApproval) },
-                    modifier = Modifier.width(step1W),
-                )
+            AnimatedVisibility(
+                visible = pendingApproval != null,
+                enter = SkeinMotion.expandEnter(reducedMotion),
+                exit = SkeinMotion.collapseExit(reducedMotion),
+            ) {
+                val activeApproval = pendingApproval ?: lastApprovalSnapshot
+                if (activeApproval != null) {
+                    ApprovalTelescopingBanner(
+                        approval = activeApproval,
+                        boundary = approvalBoundary,
+                        isSyncing = isHostSyncing,
+                        syncProgressLabel = syncProgressLabel,
+                        syncProgress = syncProgress,
+                        onApproveOnce = { onApproveOnce(activeApproval) },
+                        onApproveSession = { onApproveSession(activeApproval) },
+                        onDeny = { onDenyApproval(activeApproval) },
+                        modifier = Modifier
+                            .width(step1W)
+                            .padding(bottom = SpaceTight),
+                    )
+                }
             }
         }
     }
@@ -220,6 +251,11 @@ private fun PlanTelescopingTray(
     val tokens = SkeinTheme.tokens
     val reducedMotion = rememberReducedMotion()
     var expanded by rememberSaveable { mutableStateOf(false) }
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+        label = "plan-tray-chevron",
+    )
 
     val doneCount = steps.count { it.status == ProtocolConstants.PLAN_DONE }
     val allDone = doneCount == steps.size && steps.isNotEmpty()
@@ -233,12 +269,13 @@ private fun PlanTelescopingTray(
         val curTitle = current?.title?.trim().orEmpty()
         if (curTitle.isNotEmpty()) "$base · $curTitle" else base
     }
+    val editInteraction = remember { MutableInteractionSource() }
 
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(topStart = RadiusCard, topEnd = RadiusCard, bottomStart = RadiusLG, bottomEnd = RadiusLG),
-        color = tokens.trayBg,
-        border = BorderStroke(1.dp, tokens.hairlineBorder),
+        shape = RoundedCornerShape(22.dp),
+        color = SkeinTheme.zeronComposerBg,
+        border = BorderStroke(1.dp, colors.borderSubtle.copy(alpha = 0.65f)),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
@@ -246,7 +283,7 @@ private fun PlanTelescopingTray(
                     .fillMaxWidth()
                     .defaultMinSize(minHeight = 44.dp)
                     .clickable(role = Role.Button) { expanded = !expanded }
-                    .padding(start = Space3, end = Space1, top = Space1, bottom = Space1),
+                    .padding(start = 14.dp, end = 8.dp, top = Space1, bottom = Space1),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(SpaceTight),
             ) {
@@ -265,42 +302,48 @@ private fun PlanTelescopingTray(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                OutlinedButton(
+                Surface(
                     onClick = onEditPlan,
-                    modifier = Modifier.defaultMinSize(minHeight = 36.dp),
-                    shape = RoundedCornerShape(RadiusMD),
-                    border = BorderStroke(1.dp, tokens.hairlineBorder),
-                    contentPadding = PaddingValues(horizontal = Space2, vertical = Space1),
-                    colors = skeinOutlinedButtonColors(contentColor = colors.accent),
+                    interactionSource = editInteraction,
+                    shape = CircleShape,
+                    color = SkeinTheme.zeronChipBg,
+                    contentColor = colors.accent,
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 32.dp)
+                        .zeronPressScale(editInteraction, pressedScale = 0.95f),
                 ) {
-                    Text(
-                        text = skeinString(SkeinStr.plan_tray_edit),
-                        style = MaterialTheme.typography.labelSmall,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
+                    Box(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = skeinString(SkeinStr.plan_tray_edit),
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
                 }
                 Icon(
-                    imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                    imageVector = Icons.Outlined.ExpandMore,
                     contentDescription = null,
                     tint = colors.textMuted,
                     modifier = Modifier
                         .padding(end = Space1)
-                        .size(18.dp),
+                        .size(18.dp)
+                        .rotate(chevronRotation),
                 )
             }
 
             AnimatedVisibility(
                 visible = expanded,
-                enter = expandVertically(tween(effectiveDuration(ContentMs, reducedMotion))) +
-                    fadeIn(tween(effectiveDuration(ContentMs, reducedMotion))),
-                exit = shrinkVertically(tween(effectiveDuration(ContentMs, reducedMotion))) +
-                    fadeOut(tween(effectiveDuration(ContentMs, reducedMotion))),
+                enter = SkeinMotion.expandEnter(reducedMotion),
+                exit = SkeinMotion.collapseExit(reducedMotion),
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = Space3, end = Space3, bottom = Space2),
+                        .padding(start = 14.dp, end = 14.dp, bottom = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(Space1),
                 ) {
                     visibleSteps.forEach { step ->
@@ -353,126 +396,140 @@ private fun QueueTelescopingTray(
     modifier: Modifier = Modifier,
 ) {
     val colors = SkeinTheme.colors
-    val tokens = SkeinTheme.tokens
 
-    Surface(
+    // Zeron QueuePanel aesthetic: compact eyebrow + segmented 20.dp/6.dp cards separated by 2.dp gaps
+    Column(
         modifier = modifier,
-        shape = RoundedCornerShape(RadiusCard),
-        color = tokens.trayBg,
-        border = BorderStroke(1.dp, tokens.hairlineBorder),
+        verticalArrangement = Arrangement.spacedBy(Space1),
     ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(SpaceTight),
+        ) {
+            Text(
+                text = skeinString(SkeinStr.queue_tray_title, queuedTurns.size),
+                color = colors.textMuted,
+                style = SkeinTypographyTokens.monoSmall,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false,
+            )
+            if (presentation.showAutoSteerHint) {
+                Text(
+                    text = "· ${skeinString(SkeinStr.queue_tray_auto_steer_hint)}",
+                    color = colors.textMuted,
+                    style = SkeinTypographyTokens.monoSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = Space3, vertical = Space2),
-            verticalArrangement = Arrangement.spacedBy(SpaceTight),
+                .heightIn(max = 188.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(ZeronSegmentedGap),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(SpaceTight),
-            ) {
-                Text(
-                    text = skeinString(SkeinStr.queue_tray_title, queuedTurns.size),
-                    color = colors.textMuted,
-                    style = SkeinTypographyTokens.monoSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    softWrap = false,
+            queuedTurns.forEachIndexed { idx, turn ->
+                val singleLinePreview = turn.prompt
+                    .replace("\r\n", " ")
+                    .replace('\n', ' ')
+                    .trim()
+                val shape = zeronSegmentShape(
+                    index = idx,
+                    count = queuedTurns.size,
+                    outer = 20.dp,
+                    inner = 6.dp,
                 )
-                if (presentation.showAutoSteerHint) {
-                    Text(
-                        text = "· ${skeinString(SkeinStr.queue_tray_auto_steer_hint)}",
-                        color = colors.textMuted,
-                        style = SkeinTypographyTokens.monoSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 180.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(SpaceTight),
-            ) {
-                queuedTurns.forEachIndexed { idx, turn ->
-                    val singleLinePreview = turn.prompt
-                        .replace("\r\n", " ")
-                        .replace('\n', ' ')
-                        .trim()
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(RadiusMD),
-                        color = colors.surfaceInset,
-                        border = BorderStroke(0.5.dp, tokens.hairlineBorder),
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = shape,
+                    color = SkeinTheme.zeronComposerBg,
+                    border = BorderStroke(1.dp, colors.borderSubtle.copy(alpha = 0.65f)),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = Space2, end = Space1, top = Space1, bottom = Space1),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(SpaceTight),
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.PlaylistAdd,
+                            contentDescription = null,
+                            tint = colors.accent,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(1.dp),
                         ) {
+                            Text(
+                                text = singleLinePreview,
+                                color = colors.text,
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                             Text(
                                 text = "#${idx + 1}",
                                 color = colors.textMuted,
                                 style = SkeinTypographyTokens.monoSmall,
                             )
-                            Text(
-                                text = singleLinePreview,
-                                color = colors.text,
-                                style = MaterialTheme.typography.bodySmall,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (presentation.showSteerNowAction) {
-                                val steerEnabled = presentation.steerNowEnabled && !isHostSyncing
-                                OutlinedButton(
-                                    onClick = { onPromote(turn.queueId) },
-                                    enabled = steerEnabled,
-                                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
-                                    shape = RoundedCornerShape(RadiusMD),
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (steerEnabled) {
-                                            colors.statusSteer.copy(alpha = 0.7f)
-                                        } else {
-                                            tokens.hairlineBorder
-                                        },
-                                    ),
-                                    contentPadding = PaddingValues(horizontal = Space2, vertical = Space2),
-                                    colors = skeinOutlinedButtonColors(contentColor = colors.statusSteer),
+                        }
+                        if (presentation.showSteerNowAction) {
+                            val steerEnabled = presentation.steerNowEnabled && !isHostSyncing
+                            val steerInteraction = remember { MutableInteractionSource() }
+                            Surface(
+                                onClick = { onPromote(turn.queueId) },
+                                enabled = steerEnabled,
+                                interactionSource = steerInteraction,
+                                shape = CircleShape,
+                                color = if (steerEnabled) {
+                                    lerp(SkeinTheme.zeronChipBg, colors.statusSteer, 0.16f)
+                                } else {
+                                    SkeinTheme.zeronChipBg.copy(alpha = 0.5f)
+                                },
+                                contentColor = if (steerEnabled) colors.statusSteer else colors.textMuted,
+                                modifier = Modifier
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 36.dp)
+                                    .zeronPressScale(steerInteraction, pressedScale = 0.95f),
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                    contentAlignment = Alignment.Center,
                                 ) {
                                     Text(
                                         text = skeinString(SkeinStr.queue_tray_steer_now),
-                                        style = MaterialTheme.typography.labelSmall,
+                                        style = MaterialTheme.typography.labelMedium,
                                         maxLines = 1,
                                         softWrap = false,
                                     )
                                 }
                             }
-                            val removeEnabled = presentation.removeEnabled && !isHostSyncing
-                            IconButton(
-                                onClick = { onRemove(turn.queueId) },
-                                enabled = removeEnabled,
-                                modifier = Modifier.size(48.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Close,
-                                    contentDescription = skeinString(SkeinStr.queue_tray_remove),
-                                    tint = if (removeEnabled) {
-                                        colors.textMuted
-                                    } else {
-                                        colors.textMuted.copy(alpha = 0.4f)
-                                    },
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            }
+                        }
+                        val removeEnabled = presentation.removeEnabled && !isHostSyncing
+                        IconButton(
+                            onClick = { onRemove(turn.queueId) },
+                            enabled = removeEnabled,
+                            modifier = Modifier.size(44.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = skeinString(SkeinStr.queue_tray_remove),
+                                tint = if (removeEnabled) {
+                                    colors.textMuted
+                                } else {
+                                    colors.textMuted.copy(alpha = 0.4f)
+                                },
+                                modifier = Modifier.size(18.dp),
+                            )
                         }
                     }
                 }
@@ -491,14 +548,14 @@ internal fun SessionErrorTrayCard(
 
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(RadiusCard),
-        color = lerp(tokens.trayBg, tokens.statusFailed, 0.12f),
-        border = BorderStroke(1.dp, tokens.statusFailed),
+        shape = RoundedCornerShape(20.dp),
+        color = lerp(SkeinTheme.zeronComposerBg, tokens.statusFailed, 0.13f),
+        border = BorderStroke(1.dp, tokens.statusFailed.copy(alpha = 0.55f)),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = Space3, vertical = Space2),
+                .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(Space1),
         ) {
             Row(
@@ -514,7 +571,7 @@ internal fun SessionErrorTrayCard(
                 Text(
                     text = skeinString(SkeinStr.timeline_session_error_title),
                     color = tokens.statusFailed,
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
                 )
             }
@@ -546,18 +603,18 @@ private fun ApprovalTelescopingBanner(
 
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(RadiusCard),
-        color = tokens.cardBg,
+        shape = RoundedCornerShape(22.dp),
+        color = SkeinTheme.zeronComposerBg,
         border = BorderStroke(
             width = 1.dp,
-            color = if (isSyncing) tokens.hairlineBorder else tokens.statusApproval,
+            color = if (isSyncing) colors.borderSubtle.copy(alpha = 0.65f) else tokens.statusApproval.copy(alpha = 0.85f),
         ),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = Space3, vertical = Space2),
-            verticalArrangement = Arrangement.spacedBy(SpaceTight),
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(Space2),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -606,7 +663,8 @@ private fun ApprovalTelescopingBanner(
                             progress = { syncProgress },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(4.dp),
+                                .height(4.dp)
+                                .clip(CircleShape),
                             color = tokens.statusApproval,
                             trackColor = tokens.hairlineBorder,
                         )
@@ -614,7 +672,8 @@ private fun ApprovalTelescopingBanner(
                         LinearProgressIndicator(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(4.dp),
+                                .height(4.dp)
+                                .clip(CircleShape),
                             color = tokens.statusApproval,
                             trackColor = tokens.hairlineBorder,
                         )
@@ -626,16 +685,19 @@ private fun ApprovalTelescopingBanner(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(Space2),
             ) {
+                val approveOnceInteraction = remember { MutableInteractionSource() }
                 Button(
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         onApproveOnce()
                     },
                     enabled = !isSyncing,
+                    interactionSource = approveOnceInteraction,
                     modifier = Modifier
                         .weight(1f)
-                        .defaultMinSize(minHeight = 44.dp),
-                    shape = RoundedCornerShape(RadiusLG),
+                        .defaultMinSize(minHeight = 44.dp)
+                        .zeronPressScale(approveOnceInteraction, pressedScale = 0.96f),
+                    shape = CircleShape,
                     contentPadding = PaddingValues(horizontal = Space2, vertical = Space2),
                     colors = skeinPrimaryButtonColors(
                         containerColor = tokens.statusDone,
@@ -644,62 +706,77 @@ private fun ApprovalTelescopingBanner(
                 ) {
                     Text(
                         text = skeinString(SkeinStr.approvals_approve_once),
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                OutlinedButton(
+
+                val approveSessionInteraction = remember { MutableInteractionSource() }
+                Surface(
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         onApproveSession()
                     },
                     enabled = !isSyncing,
+                    interactionSource = approveSessionInteraction,
                     modifier = Modifier
                         .weight(1f)
-                        .defaultMinSize(minHeight = 44.dp),
-                    shape = RoundedCornerShape(RadiusLG),
-                    border = BorderStroke(
-                        1.dp,
-                        if (isSyncing) tokens.hairlineBorder else colors.borderControl,
-                    ),
-                    contentPadding = PaddingValues(horizontal = Space2, vertical = Space2),
-                    colors = skeinOutlinedButtonColors(contentColor = colors.text),
+                        .defaultMinSize(minHeight = 44.dp)
+                        .zeronPressScale(approveSessionInteraction, pressedScale = 0.96f),
+                    shape = CircleShape,
+                    color = SkeinTheme.zeronChipBg,
+                    contentColor = if (isSyncing) colors.textMuted else colors.text,
                 ) {
-                    Text(
-                        text = skeinString(SkeinStr.approvals_approve_session),
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Box(
+                        modifier = Modifier.padding(horizontal = Space2, vertical = Space2),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = skeinString(SkeinStr.approvals_approve_session),
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
-                OutlinedButton(
+
+                val denyInteraction = remember { MutableInteractionSource() }
+                Surface(
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         onDeny()
                     },
                     enabled = !isSyncing,
+                    interactionSource = denyInteraction,
                     modifier = Modifier
                         .weight(1f)
-                        .defaultMinSize(minHeight = 44.dp),
-                    shape = RoundedCornerShape(RadiusLG),
-                    border = BorderStroke(
-                        1.dp,
-                        if (isSyncing) tokens.hairlineBorder else tokens.statusFailed.copy(alpha = 0.75f),
-                    ),
-                    contentPadding = PaddingValues(horizontal = Space2, vertical = Space2),
-                    colors = skeinOutlinedButtonColors(contentColor = tokens.statusFailed),
+                        .defaultMinSize(minHeight = 44.dp)
+                        .zeronPressScale(denyInteraction, pressedScale = 0.96f),
+                    shape = CircleShape,
+                    color = if (isSyncing) {
+                        SkeinTheme.zeronChipBg.copy(alpha = 0.5f)
+                    } else {
+                        lerp(SkeinTheme.zeronChipBg, tokens.statusFailed, 0.14f)
+                    },
+                    contentColor = if (isSyncing) colors.textMuted else tokens.statusFailed,
                 ) {
-                    Text(
-                        text = skeinString(SkeinStr.approvals_deny),
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Box(
+                        modifier = Modifier.padding(horizontal = Space2, vertical = Space2),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = skeinString(SkeinStr.approvals_deny),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }
