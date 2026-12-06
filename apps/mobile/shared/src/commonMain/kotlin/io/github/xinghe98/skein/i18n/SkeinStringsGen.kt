@@ -469,6 +469,8 @@ enum class SkeinStringKey(val id: String) {
     TIMELINE_ACTIVITY_COLLAPSE_CD("timeline_activity_collapse_cd"),
     TIMELINE_ACTIVITY_COMMANDS_NOUN_ONE("timeline_activity_commands_noun_one"),
     TIMELINE_ACTIVITY_COMMANDS_NOUN_OTHER("timeline_activity_commands_noun_other"),
+    TIMELINE_ACTIVITY_COPIED_DETAIL("timeline_activity_copied_detail"),
+    TIMELINE_ACTIVITY_COPY_DETAIL("timeline_activity_copy_detail"),
     TIMELINE_ACTIVITY_DETAIL_COMMAND("timeline_activity_detail_command"),
     TIMELINE_ACTIVITY_DETAIL_FILES("timeline_activity_detail_files"),
     TIMELINE_ACTIVITY_DETAIL_INPUT("timeline_activity_detail_input"),
@@ -1013,6 +1015,8 @@ object SkeinStr {
     const val timeline_activity_collapse_cd: String = "timeline_activity_collapse_cd"
     const val timeline_activity_commands_noun_one: String = "timeline_activity_commands_noun_one"
     const val timeline_activity_commands_noun_other: String = "timeline_activity_commands_noun_other"
+    const val timeline_activity_copied_detail: String = "timeline_activity_copied_detail"
+    const val timeline_activity_copy_detail: String = "timeline_activity_copy_detail"
     const val timeline_activity_detail_command: String = "timeline_activity_detail_command"
     const val timeline_activity_detail_files: String = "timeline_activity_detail_files"
     const val timeline_activity_detail_input: String = "timeline_activity_detail_input"
@@ -1170,7 +1174,7 @@ object SkeinStringCatalog {
         return out.toString()
     }
 
-    private fun buildEnUs(): Map<String, String> = buildMap(532) {
+    private fun buildEnUs(): Map<String, String> = buildMap(534) {
         put("access_mode_ask", "Supervised")
         put("access_mode_ask_hint", "Ask before commands and file changes.")
         put("access_mode_auto_edit", "Auto-accept edits")
@@ -1636,6 +1640,8 @@ object SkeinStringCatalog {
         put("timeline_activity_collapse_cd", "Collapse activity details")
         put("timeline_activity_commands_noun_one", "%1\$d command")
         put("timeline_activity_commands_noun_other", "%1\$d commands")
+        put("timeline_activity_copied_detail", "Copied")
+        put("timeline_activity_copy_detail", "Copy")
         put("timeline_activity_detail_command", "Command")
         put("timeline_activity_detail_files", "Files")
         put("timeline_activity_detail_input", "Input")
@@ -1705,7 +1711,7 @@ object SkeinStringCatalog {
         put("where_sheet_title", "Work in")
     }
 
-    private fun buildZhCn(): Map<String, String> = buildMap(532) {
+    private fun buildZhCn(): Map<String, String> = buildMap(534) {
         put("access_mode_ask", "需批准")
         put("access_mode_ask_hint", "运行命令和更改文件前先询问。")
         put("access_mode_auto_edit", "自动接受编辑")
@@ -2171,6 +2177,8 @@ object SkeinStringCatalog {
         put("timeline_activity_collapse_cd", "收起活动详情")
         put("timeline_activity_commands_noun_one", "%1\$d 条命令")
         put("timeline_activity_commands_noun_other", "%1\$d 条命令")
+        put("timeline_activity_copied_detail", "已复制")
+        put("timeline_activity_copy_detail", "复制")
         put("timeline_activity_detail_command", "命令")
         put("timeline_activity_detail_files", "文件")
         put("timeline_activity_detail_input", "参数")

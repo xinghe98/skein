@@ -115,6 +115,8 @@
   "timeline_activity_fallback_call_single": "已执行 1 次工具调用",
   "timeline_activity_expand_cd": "展开活动详情",
   "timeline_activity_collapse_cd": "收起活动详情",
+  "timeline_activity_copy_detail": "复制",
+  "timeline_activity_copied_detail": "已复制",
   "timeline_session_error_title": "会话错误",
   "timeline_optimistic_pending": "发送中…",
   "timeline_optimistic_failed": "! 未送达 · 点击重发",

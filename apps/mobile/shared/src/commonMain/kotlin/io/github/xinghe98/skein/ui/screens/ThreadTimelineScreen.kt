@@ -60,7 +60,6 @@ import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Unarchive
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -167,6 +166,7 @@ import io.github.xinghe98.skein.ui.theme.SpaceHair
 import io.github.xinghe98.skein.ui.theme.SpaceTight
 import io.github.xinghe98.skein.ui.theme.borderEmphasisWidth
 import io.github.xinghe98.skein.ui.theme.effectiveDuration
+import io.github.xinghe98.skein.ui.theme.glyphStrokeWeight
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
 import kotlinx.coroutines.delay
 import org.jetbrains.compose.ui.tooling.preview.Preview
@@ -2852,7 +2852,7 @@ private fun DraftWorkspaceContent(
 internal enum class ComposerPrimaryAction {
     SEND,
     STEER,
-    QUEUE_AFTER_TURN,
+    QUEUE,
 }
 
 internal data class ComposerActionPresentation(
@@ -2875,8 +2875,8 @@ internal fun resolveComposerActionPresentation(
         showAutoSteerHint = false,
     )
     isRunning && !canSteer -> ComposerActionPresentation(
-        mode = ComposerPrimaryAction.QUEUE_AFTER_TURN,
-        primaryLabelKey = SkeinStr.timeline_action_send,
+        mode = ComposerPrimaryAction.QUEUE,
+        primaryLabelKey = SkeinStr.composer_action_queue,
         placeholderKey = SkeinStr.composer_placeholder_auto_steer,
         showSecondaryQueueAction = false,
         showAutoSteerHint = true,
@@ -3101,40 +3101,40 @@ private fun ExplicitFourVerbComposer(
                                     .background(tokens.primaryBtnBg),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
+                                BraidedThinkingIndicator(
                                     color = tokens.primaryBtnText,
-                                    strokeWidth = 2.dp,
+                                    mutedColor = tokens.primaryBtnText.copy(alpha = 0.55f),
+                                    strokeWidthDp = glyphStrokeWeight(!colors.isDark),
+                                    modifier = Modifier.size(width = 18.dp, height = 14.dp),
                                 )
                             }
                         }
                     }
 
                     isRunning && text.isBlank() -> {
-                        if (supportsCancel) {
-                            val stopDesc = skeinString(SkeinStr.timeline_action_stop)
+                        val stopDesc = skeinString(SkeinStr.timeline_action_stop)
+                        Box(
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .clip(CircleShape)
+                                .clickable(enabled = supportsCancel, role = Role.Button, onClick = onStopTurn)
+                                .semantics { contentDescription = stopDesc },
+                            contentAlignment = Alignment.Center,
+                        ) {
                             Box(
                                 modifier = Modifier
-                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    .size(36.dp)
+                                    .alpha(if (supportsCancel) 1f else 0.4f)
                                     .clip(CircleShape)
-                                    .clickable(role = Role.Button, onClick = onStopTurn)
-                                    .semantics { contentDescription = stopDesc },
+                                    .background(tokens.primaryBtnBg),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(36.dp)
-                                        .clip(CircleShape)
-                                        .background(tokens.primaryBtnBg),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(12.dp)
-                                            .clip(RoundedCornerShape(3.dp))
-                                            .background(tokens.primaryBtnText),
-                                    )
-                                }
+                                        .size(12.dp)
+                                        .clip(RoundedCornerShape(3.dp))
+                                        .background(tokens.primaryBtnText),
+                                )
                             }
                         }
                     }

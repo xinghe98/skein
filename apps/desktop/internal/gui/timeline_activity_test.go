@@ -84,8 +84,20 @@ func TestFormatActivitySummaryTextAllCombinationsBilingual(t *testing.T) {
 			wantZh: "已运行 2 条命令、已使用 5 个工具并已编辑 3 个文件",
 		},
 		{
-			name:   "subagent-only-fallback",
+			name:   "subagent-only-singular",
+			sum:    client.ActivitySummary{SubagentCount: 1, TotalCount: 1},
+			wantEn: "Ran 1 subagent",
+			wantZh: "已运行 1 个子代理",
+		},
+		{
+			name:   "subagent-only-plural",
 			sum:    client.ActivitySummary{SubagentCount: 2, TotalCount: 2},
+			wantEn: "Ran 2 subagents",
+			wantZh: "已运行 2 个子代理",
+		},
+		{
+			name:   "generic-total-fallback",
+			sum:    client.ActivitySummary{TotalCount: 2},
 			wantEn: "2 tool calls",
 			wantZh: "已执行 2 次工具调用",
 		},
@@ -189,6 +201,39 @@ func TestVisibleLiveActivityItemsAntiFlickerDwell(t *testing.T) {
 	vis, wake = visibleLiveActivityItems([]client.ActivityItem{noTS}, now, false)
 	if len(vis) != 1 || vis[0].ID != "tc-no-ts" || wake != 0 {
 		t.Fatalf("expected zero-timestamp active item visible immediately, got vis=%+v wake=%v", vis, wake)
+	}
+
+	// 6. Remote host clock skew (StartedAt > 50ms in the future) reveals immediately instead of stalling.
+	futureSkewed := client.ActivityItem{
+		ID:        "tc-future-skew",
+		Category:  client.ActivityCategoryCommand,
+		Title:     "cargo test",
+		Active:    true,
+		StartedAt: now.Add(2 * time.Second),
+	}
+	futureEdge := client.ActivityItem{
+		ID:        "tc-future-edge",
+		Category:  client.ActivityCategoryCommand,
+		Title:     "go build ./...",
+		Active:    true,
+		StartedAt: now.Add(60 * time.Millisecond),
+	}
+	vis, wake = visibleLiveActivityItems([]client.ActivityItem{futureSkewed, futureEdge}, now, false)
+	if len(vis) != 2 || vis[0].ID != "tc-future-skew" || vis[1].ID != "tc-future-edge" || wake != 0 {
+		t.Fatalf("expected future-skewed (>50ms) active items visible immediately, got vis=%+v wake=%v", vis, wake)
+	}
+
+	// 7. Minor clock jitter within the 50ms grace window still waits up to liveActivityDwell.
+	minorJitter := client.ActivityItem{
+		ID:        "tc-minor-jitter",
+		Category:  client.ActivityCategoryTool,
+		Title:     "grep_files",
+		Active:    true,
+		StartedAt: now.Add(30 * time.Millisecond),
+	}
+	vis, wake = visibleLiveActivityItems([]client.ActivityItem{minorJitter}, now, false)
+	if len(vis) != 0 || wake != liveActivityDwell {
+		t.Fatalf("expected minor 30ms jitter suppressed with full dwell wakeup=%v, got vis=%+v wake=%v", liveActivityDwell, vis, wake)
 	}
 }
 
@@ -347,6 +392,18 @@ func TestTimelineActivityHeadlessExpandDetailsAndLiveRunningRow(t *testing.T) {
 			Status:     "running",
 			Timestamp:  baseTS.Add(3 * time.Second),
 		},
+		{
+			ToolCallID: "tc-failed-cmd",
+			Seq:        4,
+			TurnID:     "t-act",
+			Name:       "bash",
+			Kind:       "execute",
+			Input:      json.RawMessage(`{"command":"golangci-lint run"}`),
+			Output:     "exit status 1",
+			Status:     "failed",
+			Timestamp:  baseTS.Add(3500 * time.Millisecond),
+			UpdatedAt:  baseTS.Add(3900 * time.Millisecond),
+		},
 	}
 	wls := []protocol.WorkLogPayload{
 		// Same ID as tc-dup-cmd -> MUST merge, not double-count!
@@ -382,7 +439,7 @@ func TestTimelineActivityHeadlessExpandDetailsAndLiveRunningRow(t *testing.T) {
 	}
 	populateMessageActivity(msg)
 
-	if msg.Activity.TotalCount != 4 || msg.Activity.CommandCount != 2 || msg.Activity.ToolCount != 1 || msg.Activity.EditedFileCount != 2 || msg.Activity.ActiveCount != 1 {
+	if msg.Activity.TotalCount != 5 || msg.Activity.CommandCount != 3 || msg.Activity.ToolCount != 1 || msg.Activity.EditedFileCount != 2 || msg.Activity.ActiveCount != 1 || msg.Activity.FailedCount != 1 {
 		t.Fatalf("unexpected deduplicated ActivitySummary: %+v", msg.Activity)
 	}
 
@@ -395,13 +452,16 @@ func TestTimelineActivityHeadlessExpandDetailsAndLiveRunningRow(t *testing.T) {
 
 	tt := ui.NewTester(app.View, 1380, 860)
 
-	// 1. Default collapsed horizontal summary bar + active badge + live running row!
-	wantSummary := "Ran 2 commands, used 1 tool, and edited 2 files"
+	// 1. Default collapsed horizontal summary bar + BOTH active & failed badges + live running row!
+	wantSummary := "Ran 3 commands, used 1 tool, and edited 2 files"
 	if !tt.HasText(wantSummary) {
 		t.Fatalf("expected Orca summary bar %q; texts=%v", wantSummary, tt.Texts())
 	}
 	if !tt.HasText("1 running") {
 		t.Fatalf("expected active badge '1 running' on collapsed summary bar; texts=%v", tt.Texts())
+	}
+	if !tt.HasText("1 failed") {
+		t.Fatalf("expected failed badge '1 failed' alongside active badge on collapsed summary bar; texts=%v", tt.Texts())
 	}
 	if !tt.HasText("go vet ./apps/desktop/...") || !tt.HasText("Running") || !tt.HasText("timeline_activity.go:L12") {
 		t.Fatalf("expected steady live running row visible in headless mode; texts=%v", tt.Texts())
@@ -421,6 +481,10 @@ func TestTimelineActivityHeadlessExpandDetailsAndLiveRunningRow(t *testing.T) {
 	if !tt.HasText("Command") || !tt.HasText("analyzing packages...") {
 		t.Fatalf("expected clicking live running row to open its command/output detail drawer; texts=%v", tt.Texts())
 	}
+	// Collapse live row drawer before inspecting the next item so each drawer's Copy action is unambiguous.
+	if err := tt.Click("go vet ./apps/desktop/..."); err != nil {
+		t.Fatalf("collapse live running row detail: %v", err)
+	}
 
 	// 3. Clicking the deduplicated command item expands its detail drawer with truncated output notice.
 	if err := tt.Click("go test -v ./apps/desktop/..."); err != nil {
@@ -429,20 +493,36 @@ func TestTimelineActivityHeadlessExpandDetailsAndLiveRunningRow(t *testing.T) {
 	if !tt.HasText("Desktop test suite completed") || !tt.HasText("Output") || !tt.HasText("(truncated, showing first 2,400 chars)") {
 		t.Fatalf("expected expanded command drawer with summary and truncated output indicator; texts=%v", tt.Texts())
 	}
+	if err := tt.Click("go test -v ./apps/desktop/..."); err != nil {
+		t.Fatalf("collapse completed command row detail: %v", err)
+	}
 
-	// 4. Clicking the read_file tool item expands its JSON Input and Files pills.
+	// 4. Clicking the read_file tool item expands its JSON Input and Files pills (:L1-L25) with 1-tap Copy.
 	if err := tt.Click("read_file"); err != nil {
 		t.Fatalf("click read_file row: %v", err)
 	}
-	if !tt.HasText("Input") || !tt.HasText("Files") || !tt.HasText("apps/desktop/internal/gui/timeline.go:L1-25") {
-		t.Fatalf("expected expanded tool drawer with Input and Files; texts=%v", tt.Texts())
+	if !tt.HasText("Input") || !tt.HasText("Files") || !tt.HasText("apps/desktop/internal/gui/timeline.go:L1-L25") {
+		t.Fatalf("expected expanded tool drawer with Input and Files (:L1-L25); texts=%v", tt.Texts())
+	}
+	if !tt.HasText("Copy") {
+		t.Fatalf("expected 1-tap Copy button inside expanded activity detail drawer; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Copy"); err != nil {
+		t.Fatalf("click 1-tap Copy button: %v", err)
+	}
+	if !tt.HasText("Copied") {
+		t.Fatalf("expected Copied feedback after clicking 1-tap Copy button; texts=%v", tt.Texts())
+	}
+	copiedText := app.readClipboardText()
+	if !strings.Contains(copiedText, "Files:\napps/desktop/internal/gui/timeline.go:L1-L25") || !strings.Contains(copiedText, "Input:\n") || !strings.Contains(copiedText, "Output:\npackage gui") {
+		t.Fatalf("expected formatted read_file activity detail text copied to clipboard, got %q", copiedText)
 	}
 
 	// 5. Clicking read_file again collapses its detail drawer cleanly.
 	if err := tt.Click("read_file"); err != nil {
 		t.Fatalf("collapse read_file row: %v", err)
 	}
-	if tt.HasText("apps/desktop/internal/gui/timeline.go:L1-25") {
+	if tt.HasText("apps/desktop/internal/gui/timeline.go:L1-L25") {
 		t.Fatalf("expected read_file detail drawer collapsed after second click; texts=%v", tt.Texts())
 	}
 
@@ -454,13 +534,29 @@ func TestTimelineActivityHeadlessExpandDetailsAndLiveRunningRow(t *testing.T) {
 		t.Fatalf("expected expanded activity panel collapsed after clicking summary bar; texts=%v", tt.Texts())
 	}
 
-	// 7. Switching to zh-CN renders localized Orca summary & running status.
+	// 7. Switching to zh-CN renders localized Orca summary, running+failed badges, and 1-tap 复制/已复制.
 	app.localeOverride = "zh-CN"
 	// Reset explicit toggle so live row renders in zh-CN too.
 	delete(app.toolsExpanded, msg.toolFoldKey())
 	tt.Frame()
-	wantZhSummary := "已运行 2 条命令、已使用 1 个工具并已编辑 2 个文件"
-	if !tt.HasText(wantZhSummary) || !tt.HasText("1 处理中") || !tt.HasText("处理中") {
-		t.Fatalf("expected zh-CN Orca summary %q and '处理中' badges; texts=%v", wantZhSummary, tt.Texts())
+	wantZhSummary := "已运行 3 条命令、已使用 1 个工具并已编辑 2 个文件"
+	if !tt.HasText(wantZhSummary) || !tt.HasText("1 处理中") || !tt.HasText("1 失败") || !tt.HasText("处理中") {
+		t.Fatalf("expected zh-CN Orca summary %q and '处理中'/'失败' badges; texts=%v", wantZhSummary, tt.Texts())
+	}
+	if err := tt.Click("go vet ./apps/desktop/..."); err != nil {
+		t.Fatalf("click live row in zh-CN: %v", err)
+	}
+	if !tt.HasText("复制") {
+		t.Fatalf("expected zh-CN 1-tap 复制 button inside detail drawer; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("复制"); err != nil {
+		t.Fatalf("click zh-CN 复制 button: %v", err)
+	}
+	if !tt.HasText("已复制") {
+		t.Fatalf("expected zh-CN 已复制 feedback after clicking 复制; texts=%v", tt.Texts())
+	}
+	zhCopied := app.readClipboardText()
+	if !strings.Contains(zhCopied, "命令:") || !strings.Contains(zhCopied, "go vet ./apps/desktop/...") || !strings.Contains(zhCopied, "输出:") {
+		t.Fatalf("expected formatted zh-CN activity detail in clipboard, got %q", zhCopied)
 	}
 }

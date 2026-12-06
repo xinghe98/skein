@@ -14,7 +14,7 @@ func TestLucideIconsParseAndCoverDictionary(t *testing.T) {
 		"panel-left", "search", "list-filter", "folder-plus", "square-pen",
 		"settings", "monitor-smartphone", "folder-git-2", "git-fork", "git-branch",
 		"shield-check", "pencil-line", "shield-off", "list-checks", "refresh-cw",
-		"star", "star-filled", "square", "arrow-up",
+		"star", "star-filled", "arrow-up",
 		"wrench", "terminal", "file-pen",
 	}
 	if len(iconFiles) != len(want) {

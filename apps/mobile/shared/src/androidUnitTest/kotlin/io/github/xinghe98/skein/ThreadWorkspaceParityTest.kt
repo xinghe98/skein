@@ -267,16 +267,18 @@ class ThreadWorkspaceParityTest {
     }
 
     @Test
-    fun `queue tray and composer auto-queue rules hide steer now and use direct send on running non-steerable sessions`() {
-        // Running + !canSteer: hide disabled Steer now button, show auto-steer hint, single enabled Send verb
+    fun `queue tray and composer auto-queue rules hide steer now and use queue verb on running non-steerable sessions`() {
+        // Running + !canSteer: hide Steer now button, show auto-steer hint, unified Queue primary verb
         val noSteerTray = resolveQueueTrayPresentation(isRunning = true, canSteer = false)
         assertFalse(noSteerTray.canPromote)
         assertFalse(noSteerTray.showSteerNowAction)
         assertTrue(noSteerTray.showAutoSteerHint)
+        assertFalse(noSteerTray.steerNowEnabled)
+        assertTrue(noSteerTray.removeEnabled)
 
         val noSteerComposer = resolveComposerActionPresentation(isRunning = true, canSteer = false)
-        assertEquals(ComposerPrimaryAction.QUEUE_AFTER_TURN, noSteerComposer.mode)
-        assertEquals(SkeinStr.timeline_action_send, noSteerComposer.primaryLabelKey)
+        assertEquals(ComposerPrimaryAction.QUEUE, noSteerComposer.mode)
+        assertEquals(SkeinStr.composer_action_queue, noSteerComposer.primaryLabelKey)
         assertEquals(SkeinStr.composer_placeholder_auto_steer, noSteerComposer.placeholderKey)
         assertFalse(noSteerComposer.showSecondaryQueueAction)
         assertTrue(noSteerComposer.showAutoSteerHint)
@@ -286,6 +288,8 @@ class ThreadWorkspaceParityTest {
         assertTrue(steerTray.canPromote)
         assertTrue(steerTray.showSteerNowAction)
         assertFalse(steerTray.showAutoSteerHint)
+        assertTrue(steerTray.steerNowEnabled)
+        assertTrue(steerTray.removeEnabled)
 
         val steerComposer = resolveComposerActionPresentation(isRunning = true, canSteer = true)
         assertEquals(ComposerPrimaryAction.STEER, steerComposer.mode)
@@ -299,6 +303,8 @@ class ThreadWorkspaceParityTest {
         assertTrue(idleTray.canPromote)
         assertTrue(idleTray.showSteerNowAction)
         assertFalse(idleTray.showAutoSteerHint)
+        assertTrue(idleTray.steerNowEnabled)
+        assertTrue(idleTray.removeEnabled)
 
         val idleComposer = resolveComposerActionPresentation(isRunning = false, canSteer = false)
         assertEquals(ComposerPrimaryAction.SEND, idleComposer.mode)
@@ -306,5 +312,36 @@ class ThreadWorkspaceParityTest {
         assertEquals(SkeinStr.timeline_composer_placeholder, idleComposer.placeholderKey)
         assertFalse(idleComposer.showSecondaryQueueAction)
         assertFalse(idleComposer.showAutoSteerHint)
+    }
+
+    @Test
+    fun `queue tray sync lockout disables both steer now and remove actions`() {
+        val syncingSteerTray = resolveQueueTrayPresentation(
+            isRunning = true,
+            canSteer = true,
+            isHostSyncing = true,
+        )
+        assertTrue(syncingSteerTray.showSteerNowAction)
+        assertFalse(syncingSteerTray.steerNowEnabled)
+        assertFalse(syncingSteerTray.removeEnabled)
+
+        val syncingNoSteerTray = resolveQueueTrayPresentation(
+            isRunning = true,
+            canSteer = false,
+            isHostSyncing = true,
+        )
+        assertFalse(syncingNoSteerTray.showSteerNowAction)
+        assertTrue(syncingNoSteerTray.showAutoSteerHint)
+        assertFalse(syncingNoSteerTray.steerNowEnabled)
+        assertFalse(syncingNoSteerTray.removeEnabled)
+
+        val syncingIdleTray = resolveQueueTrayPresentation(
+            isRunning = false,
+            canSteer = false,
+            isHostSyncing = true,
+        )
+        assertTrue(syncingIdleTray.showSteerNowAction)
+        assertFalse(syncingIdleTray.steerNowEnabled)
+        assertFalse(syncingIdleTray.removeEnabled)
     }
 }

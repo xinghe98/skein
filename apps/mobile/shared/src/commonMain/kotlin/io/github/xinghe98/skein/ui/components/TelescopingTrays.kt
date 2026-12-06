@@ -102,17 +102,22 @@ internal data class QueueTrayPresentation(
     val canPromote: Boolean,
     val showSteerNowAction: Boolean,
     val showAutoSteerHint: Boolean,
+    val steerNowEnabled: Boolean,
+    val removeEnabled: Boolean,
 )
 
 internal fun resolveQueueTrayPresentation(
     isRunning: Boolean,
     canSteer: Boolean,
+    isHostSyncing: Boolean = false,
 ): QueueTrayPresentation {
     val canPromote = !isRunning || canSteer
     return QueueTrayPresentation(
         canPromote = canPromote,
         showSteerNowAction = canPromote,
         showAutoSteerHint = !canPromote,
+        steerNowEnabled = canPromote && !isHostSyncing,
+        removeEnabled = !isHostSyncing,
     )
 }
 
@@ -169,10 +174,12 @@ fun TelescopingTraysStack(
                 val queuePresentation = resolveQueueTrayPresentation(
                     isRunning = isRunning,
                     canSteer = canSteer,
+                    isHostSyncing = isHostSyncing,
                 )
                 QueueTelescopingTray(
                     queuedTurns = queuedTurns,
                     presentation = queuePresentation,
+                    isHostSyncing = isHostSyncing,
                     onPromote = onPromoteQueuedTurn,
                     onRemove = onDequeueTurn,
                     modifier = Modifier.width(step1W),
@@ -340,6 +347,7 @@ private fun PlanTelescopingTray(
 private fun QueueTelescopingTray(
     queuedTurns: List<QueuedTurn>,
     presentation: QueueTrayPresentation,
+    isHostSyncing: Boolean,
     onPromote: (String) -> Unit,
     onRemove: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -423,11 +431,20 @@ private fun QueueTelescopingTray(
                                 modifier = Modifier.weight(1f),
                             )
                             if (presentation.showSteerNowAction) {
+                                val steerEnabled = presentation.steerNowEnabled && !isHostSyncing
                                 OutlinedButton(
                                     onClick = { onPromote(turn.queueId) },
+                                    enabled = steerEnabled,
                                     modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
                                     shape = RoundedCornerShape(RadiusMD),
-                                    border = BorderStroke(1.dp, colors.statusSteer.copy(alpha = 0.7f)),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (steerEnabled) {
+                                            colors.statusSteer.copy(alpha = 0.7f)
+                                        } else {
+                                            tokens.hairlineBorder
+                                        },
+                                    ),
                                     contentPadding = PaddingValues(horizontal = Space2, vertical = Space2),
                                     colors = skeinOutlinedButtonColors(contentColor = colors.statusSteer),
                                 ) {
@@ -439,14 +456,20 @@ private fun QueueTelescopingTray(
                                     )
                                 }
                             }
+                            val removeEnabled = presentation.removeEnabled && !isHostSyncing
                             IconButton(
                                 onClick = { onRemove(turn.queueId) },
+                                enabled = removeEnabled,
                                 modifier = Modifier.size(48.dp),
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.Close,
                                     contentDescription = skeinString(SkeinStr.queue_tray_remove),
-                                    tint = colors.textMuted,
+                                    tint = if (removeEnabled) {
+                                        colors.textMuted
+                                    } else {
+                                        colors.textMuted.copy(alpha = 0.4f)
+                                    },
                                     modifier = Modifier.size(16.dp),
                                 )
                             }

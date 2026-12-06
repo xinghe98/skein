@@ -1580,42 +1580,60 @@ func (app *App) renderQueueTray(c *ui.Context, spec ThemeSpec, th *threadItem, m
 							TextColor(t.TextMuted)
 					}
 				})
-			for _, q := range th.QueuedTurns {
-				q := q
-				ui.Row(c.Key("queue-item-"+q.QueueID)).
-					FillWidth().
-					Padding(Space1, Space2).
-					Gap(Space2).
-					AlignItems(ui.Center).
-					Background(spec.Tokens.CardBg).
-					Border(1, spec.Tokens.HairlineBorder).
-					Radius(NestedRadius(RadiusXL, Space2)).
-					Children(func() {
-						ui.Text(c, q.Prompt).
-							FontSize(12).
-							SingleLine().
-							TruncateMiddle().
-							MinWidth(0).
-							TextColor(t.Text).
-							Grow(1)
-						if !steerBlocked {
-							steerBtn := ui.Button(c.Key("btn-queue-steer-"+q.QueueID), m.QueueTraySteerNow()).
-								KeepFocus().
-								Disabled(syncing).
-								Padding(SpaceHair+1, Space2)
-							if steerBtn.Clicked() && !syncing {
-								app.promoteQueuedTurn(q.QueueID)
+			ui.Scroll(c.Key("composer-queue-tray-scroll")).
+				FillWidth().
+				MaxHeight(180).
+				Clip().
+				Children(func() {
+					ui.Column(c).
+						FillWidth().
+						Gap(SpaceTight).
+						Children(func() {
+							for idx, q := range th.QueuedTurns {
+								q := q
+								preview := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(q.Prompt, "\r\n", " "), "\n", " "))
+								ui.Row(c.Key("queue-item-"+q.QueueID)).
+									FillWidth().
+									Padding(Space1, Space2).
+									Gap(Space2).
+									AlignItems(ui.Center).
+									Background(spec.Tokens.CardBg).
+									Border(1, spec.Tokens.HairlineBorder).
+									Radius(NestedRadius(RadiusXL, Space2)).
+									Children(func() {
+										ui.Text(c, fmt.Sprintf("#%d", idx+1)).
+											FontSize(11).
+											FontFeatures("tnum").
+											SingleLine().
+											Shrink(0).
+											TextColor(t.TextMuted)
+										ui.Text(c, preview).
+											FontSize(12).
+											SingleLine().
+											TruncateMiddle().
+											MinWidth(0).
+											TextColor(t.Text).
+											Grow(1)
+										if !steerBlocked {
+											steerBtn := ui.Button(c.Key("btn-queue-steer-"+q.QueueID), m.QueueTraySteerNow()).
+												KeepFocus().
+												Disabled(syncing).
+												Padding(SpaceHair+1, Space2)
+											if steerBtn.Clicked() && !syncing {
+												app.promoteQueuedTurn(q.QueueID)
+											}
+										}
+										if ui.Button(c.Key("btn-queue-remove-"+q.QueueID), m.QueueTrayRemove()).
+											KeepFocus().
+											Disabled(syncing).
+											Padding(SpaceHair+1, Space2).
+											Clicked() && !syncing {
+											app.removeQueuedTurn(q.QueueID)
+										}
+									})
 							}
-						}
-						if ui.Button(c.Key("btn-queue-remove-"+q.QueueID), m.QueueTrayRemove()).
-							KeepFocus().
-							Disabled(syncing).
-							Padding(SpaceHair+1, Space2).
-							Clicked() && !syncing {
-							app.removeQueuedTurn(q.QueueID)
-						}
-					})
-			}
+						})
+				})
 		})
 }
 
@@ -2060,7 +2078,10 @@ func zeronComposerSecondaryCircle(
 	} else {
 		btn.Cursor(ui.CursorPointer)
 		switch {
-		case dangerHover && (btn.Hovered() || btn.Pressed()):
+		case dangerHover && btn.Pressed():
+			bg = spec.Tokens.StatusFailed.Alpha(0.22)
+			ink = spec.Tokens.StatusFailed
+		case dangerHover && btn.Hovered():
 			bg = spec.Tokens.StatusFailed.Alpha(0.14)
 			ink = spec.Tokens.StatusFailed
 		case btn.Pressed():
@@ -2193,8 +2214,8 @@ func (app *App) renderFloatingComposer(c *ui.Context, spec ThemeSpec, th *thread
 	cardPadH := float32(14)
 	cardGap := Space2
 	if winH > 0 && winH < 620 {
-		cardPadV = SpaceTight
-		cardPadH = Space3
+		cardPadV = Space2
+		cardPadH = SpaceSnug
 		cardGap = SpaceTight
 	}
 
@@ -2308,10 +2329,19 @@ func (app *App) renderFloatingComposer(c *ui.Context, spec ThemeSpec, th *thread
 						Background(t.Accent.Alpha(0.14)).
 						Padding(SpaceHair, Space2).
 						Radius(RadiusPill)
+				} else if running && th != nil && !th.Capabilities.CanSteer && hasDraft {
+					ui.Text(c, m.QueueTrayAutoSteerHint()).
+						Key("composer-auto-steer-hint").
+						FontSize(11).
+						SingleLine().
+						Ellipsis("…").
+						MinWidth(0).
+						TextColor(t.TextMuted)
 				} else if !hideEnterHint && !running && (centerW == 0 || centerW >= 660) {
 					ui.Text(c, m.ComposerEnterHintSend()).
 						FontSize(11).
 						SingleLine().
+						Ellipsis("…").
 						MinWidth(0).
 						TextColor(t.TextMuted)
 				}
@@ -2396,7 +2426,11 @@ func (app *App) renderFloatingComposer(c *ui.Context, spec ThemeSpec, th *thread
 						}
 					} else {
 						queueDisabled := syncing
-						sendAfterTurnTip := m.ComposerSendAfterTurnTooltip("Enter")
+						submitKey := actionKeycap(app, vim.ActionComposerSubmit)
+						sendAfterTurnTip := m.QueueTrayAutoSteerHint()
+						if submitKey != "" {
+							sendAfterTurnTip = m.ComposerSendAfterTurnTooltip(submitKey)
+						}
 						if syncing {
 							sendAfterTurnTip = m.TooltipSyncingBlocked()
 						}

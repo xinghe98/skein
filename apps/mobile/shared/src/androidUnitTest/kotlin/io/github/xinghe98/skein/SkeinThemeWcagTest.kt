@@ -185,6 +185,17 @@ class SkeinThemeWcagTest {
         assertContrastAtLeast("$name ZeronPrimaryBtn/Rest", tok.primaryBtnText, tok.primaryBtnBg, 4.5)
         assertContrastAtLeast("$name ZeronPrimaryBtn/Hover", tok.primaryBtnText, tok.primaryBtnHoverBg, 4.5)
         assertContrastAtLeast("$name ZeronPrimaryBtn/Active", tok.primaryBtnText, tok.primaryBtnActiveBg, 4.5)
+        assertContrastAtLeast("$name primaryBtnBg/composerBg", tok.primaryBtnBg, colors.composerBg, 3.0)
+        // Secondary Stop circle (rest / danger hover) and Secondary Pill (rest / hover / active) over composerBg
+        val secondaryRestBg = blendOver(tok.secondaryBtnBg, colors.composerBg)
+        val secondaryHoverBg = blendOver(tok.secondaryBtnHover, colors.composerBg)
+        val secondaryActiveBg = blendOver(tok.secondaryBtnActive, colors.composerBg)
+        val secondaryDangerHoverBg = blendOver(tok.statusFailed.copy(alpha = 0.14f), colors.composerBg)
+        assertContrastAtLeast("$name secondaryStop/Rest", colors.text, secondaryRestBg, 4.5)
+        assertContrastAtLeast("$name secondaryStop/DangerHover", tok.statusFailed, secondaryDangerHoverBg, 4.5)
+        assertContrastAtLeast("$name secondaryPill/Rest", colors.text, secondaryRestBg, 4.5)
+        assertContrastAtLeast("$name secondaryPill/Hover", colors.text, secondaryHoverBg, 4.5)
+        assertContrastAtLeast("$name secondaryPill/Active", colors.text, secondaryActiveBg, 4.5)
 
         assertContrastAtLeast("$name borderControl/surface", colors.borderControl, colors.surface, 3.0)
         assertContrastAtLeast("$name borderControl/background", colors.borderControl, colors.background, 3.0)

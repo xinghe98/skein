@@ -51,6 +51,7 @@ type reviewMockServer struct {
 	planBlockCh   chan struct{}
 	planStartedCh chan struct{}
 	planErr       *protocol.RPCError
+	replayGate    chan struct{}
 
 	createDelayAdd bool
 	createCustomID string
@@ -145,6 +146,12 @@ func (s *reviewMockServer) serve(st *pipeJSONStream) {
 				ZeroTelemetry: true,
 			})
 		case protocol.MethodEventsReplay:
+			s.mu.Lock()
+			gate := s.replayGate
+			s.mu.Unlock()
+			if gate != nil {
+				<-gate
+			}
 			sendOK(protocol.ReplayEventsResult{
 				Events:     nil,
 				CurrentSeq: s.seq.Load(),
@@ -454,6 +461,47 @@ func TestMinWindow920x580ZeroHorizontalClippingAcrossShell(t *testing.T) {
 	}
 
 	pool := connectReviewPool(t, srv)
+	srv.pushEvent("sess-clip-steer", "t1", protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
+		MessageID: "u-clip-1",
+		Role:      protocol.RoleUser,
+		Content:   "Audit narrow viewport activity layout bounds.",
+	})
+	longLivePath := "packages/extremely-long-monorepo-workspace-segment/internal/deeply/nested/timeline_activity_overflow_regression_guard_live_file.go"
+	longDetailPath := "packages/extremely-long-monorepo-workspace-segment/internal/deeply/nested/second_super_long_path_component_for_pill_truncation_audit.go"
+	longSubagentTitle := "Deep Architecture Reviewer Examining Extremely Long Narrow Viewport Subagent Chip Middle Truncation Bounds"
+	srv.pushEvent("sess-clip-steer", "t1", protocol.EventToolCallStarted, protocol.ToolCallPayload{
+		ToolCallID: "tc-clip-live",
+		Name:       "bash",
+		Kind:       "execute",
+		Input:      json.RawMessage(`{"command":"go test -v ./apps/desktop/internal/gui/..."}`),
+		Locations:  []protocol.FileLocation{{Path: longLivePath, StartLine: 142, EndLine: 289}},
+		Status:     "running",
+	})
+	srv.pushEvent("sess-clip-steer", "t1", protocol.EventToolCallStarted, protocol.ToolCallPayload{
+		ToolCallID: "tc-clip-read",
+		Name:       "read_file",
+		Kind:       "read",
+		Input:      json.RawMessage(`{"path":"` + longDetailPath + `"}`),
+		Locations:  []protocol.FileLocation{{Path: longDetailPath, StartLine: 10, EndLine: 88}},
+		Status:     "running",
+	})
+	srv.pushEvent("sess-clip-steer", "t1", protocol.EventToolCallUpdated, protocol.ToolCallUpdatePayload{
+		ToolCallID:  "tc-clip-read",
+		Status:      "done",
+		OutputDelta: "package gui\n// long path audit detail output",
+	})
+	srv.pushEvent("sess-clip-steer", "t1", protocol.EventWorkLogEntry, protocol.WorkLogPayload{
+		EntryID: "wl-clip-subagent",
+		TurnID:  "t1",
+		Kind:    "subagent",
+		Title:   longSubagentTitle,
+		Status:  "done",
+	})
+	srv.pushEvent("sess-clip-steer", "t1", protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
+		MessageID: "a-clip-1",
+		Role:      protocol.RoleAssistant,
+		Content:   "Verified narrow viewport activity summary and detail bounds.",
+	})
 	srv.pushEvent("sess-clip-steer", "t1", protocol.EventPlanUpdated, protocol.PlanUpdatedPayload{
 		Steps: []protocol.PlanStep{
 			{ID: "p1", Title: "Audit sidebar header", Status: "done"},
@@ -471,8 +519,8 @@ func TestMinWindow920x580ZeroHorizontalClippingAcrossShell(t *testing.T) {
 	// Mount at minimum 920x580 with ALL 3 panes open (sidebarOpen=true, rightPanelOpen=true).
 	tt := ui.NewTester(app.View, 920, 580)
 	waitForCondition(t, tt, 3*time.Second, func() bool {
-		return tt.HasText(longTitle) && tt.HasText("Plan · 1/2")
-	}, "running session with long title and plan synced")
+		return tt.HasText(longTitle) && tt.HasText("Plan · 1/2") && tt.HasText("Ran 1 command and used 1 tool")
+	}, "running session with long title, plan, and activity summary synced")
 
 	// Open Editable Plan in right panel so Send Revised Plan + Cancel + Done all render.
 	tt.Type(" pe")
@@ -557,6 +605,45 @@ func TestMinWindow920x580ZeroHorizontalClippingAcrossShell(t *testing.T) {
 	assertRectInside(t, "btn-plan-cancel inside right panel", planCancelBtn.Bounds, rightRect)
 	assertRectInside(t, "btn-plan-edit-toggle inside right panel", planDoneBtn.Bounds, rightRect)
 
+	// 3b) P1-2: Activity summary bar, long-titled subagent chip, live running row with long locText,
+	// and expanded detail drawer (including tc-file pill & 1-tap Copy) must all stay inside centerRect at 920x580.
+	activitySummaryBtn := requireAccess(t, tt, ui.RoleButton, "Expand activity details: Ran 1 command and used 1 tool")
+	assertRectInside(t, "activity summary bar inside center at 920x580", activitySummaryBtn.Bounds, centerRect)
+
+	subagentChipRect, okChip := tt.Find("🤖 Agent · " + longSubagentTitle)
+	if !okChip {
+		t.Fatalf("expected long-titled subagent chip rendered at 920x580; texts=%v", tt.Texts())
+	}
+	assertRectInside(t, "long subagent chip inside center at 920x580", subagentChipRect, centerRect)
+
+	liveRowBtn := requireAccess(t, tt, ui.RoleButton, "go test -v ./apps/desktop/internal/gui/... · Running")
+	assertRectInside(t, "live activity row inside center at 920x580", liveRowBtn.Bounds, centerRect)
+	if liveLocRect, okLoc := tt.Find("timeline_activity_overflow_regression_guard_live_file.go:L142"); okLoc {
+		assertRectInside(t, "live activity locText inside center at 920x580", liveLocRect, centerRect)
+	}
+
+	// Click live running row -> expands activity panel and opens its detail drawer with tc-file pill & Copy button.
+	tt.ClickAt(liveRowBtn.Bounds.X+liveRowBtn.Bounds.W/2, liveRowBtn.Bounds.Y+liveRowBtn.Bounds.H/2)
+	expandedSummaryBtn := requireAccess(t, tt, ui.RoleButton, "Collapse activity details: Ran 1 command and used 1 tool")
+	assertRectInside(t, "expanded activity summary bar inside center at 920x580", expandedSummaryBtn.Bounds, centerRect)
+	expandedCmdRow := requireAccess(t, tt, ui.RoleButton, "go test -v ./apps/desktop/internal/gui/...")
+	assertRectInside(t, "expanded command row inside center at 920x580", expandedCmdRow.Bounds, centerRect)
+	expandedReadRow := requireAccess(t, tt, ui.RoleButton, "read_file")
+	assertRectInside(t, "expanded read_file row inside center at 920x580", expandedReadRow.Bounds, centerRect)
+	if expandedLocRect, okLoc := tt.Find("second_super_long_path_component_for_pill_truncation_audit.go:L10"); okLoc {
+		assertRectInside(t, "expanded read_file locText inside center at 920x580", expandedLocRect, centerRect)
+	}
+	if filePillRect, okPill := tt.Find(longLivePath + ":L142-L289"); okPill {
+		assertRectInside(t, "tc-file pill inside center at 920x580", filePillRect, centerRect)
+	} else {
+		t.Fatalf("expected tc-file pill %q in expanded detail drawer at 920x580; texts=%v", longLivePath+":L142-L289", tt.Texts())
+	}
+	copyDetailBtn := requireAccess(t, tt, ui.RoleButton, "Copy")
+	assertRectInside(t, "activity detail Copy button inside center at 920x580", copyDetailBtn.Bounds, centerRect)
+
+	// Collapse activity panel back before composer checks so viewport stays clean.
+	tt.ClickAt(expandedSummaryBtn.Bounds.X+expandedSummaryBtn.Bounds.W/2, expandedSummaryBtn.Bounds.Y+expandedSummaryBtn.Bounds.H/2)
+
 	// 4) Composer 4-verb buttons stay inside chat-composer & center bounds, and enterHint responsiveness.
 	composerInput := requireAccess(t, tt, ui.RoleTextField, "Send")
 	assertRectInside(t, "composer-input inside center", composerInput.Bounds, centerRect)
@@ -625,8 +712,14 @@ func TestMinWindow920x580ZeroHorizontalClippingAcrossShell(t *testing.T) {
 	if queueNoSteer.Disabled {
 		t.Fatalf("expected btn-queue-turn enabled when running && !canSteer: %+v", queueNoSteer)
 	}
-	if !strings.Contains(queueNoSteer.Description, "automatically steers after this turn") {
-		t.Fatalf("expected auto-steer tooltip on Queue pill, got %q", queueNoSteer.Description)
+	if !strings.Contains(queueNoSteer.Description, "automatically steers after this turn") || !strings.Contains(queueNoSteer.Description, "↵") {
+		t.Fatalf("expected auto-steer tooltip with dynamic keycap on Queue pill, got %q", queueNoSteer.Description)
+	}
+	if autoHintRect, okHint := tt.Find("Auto-steers after this turn"); !okHint {
+		t.Fatalf("expected muted 'Auto-steers after this turn' cue while typing draft on !canSteer at 920x580; texts=%v", tt.Texts())
+	} else {
+		assertRectInside(t, "no-steer composer auto-steer hint inside center", autoHintRect, centerRect)
+		assertRectInside(t, "no-steer composer auto-steer hint inside composer", autoHintRect, composerHorizEnvelope)
 	}
 	assertRectInside(t, "no-steer btn-stop-turn inside center", stopNoSteer.Bounds, centerRect)
 	assertRectInside(t, "no-steer btn-queue-turn inside center", queueNoSteer.Bounds, centerRect)
@@ -634,8 +727,8 @@ func TestMinWindow920x580ZeroHorizontalClippingAcrossShell(t *testing.T) {
 	assertRectInside(t, "no-steer btn-queue-turn inside composer", queueNoSteer.Bounds, composerHorizEnvelope)
 	tt.ClickAt(queueNoSteer.Bounds.X+queueNoSteer.Bounds.W/2, queueNoSteer.Bounds.Y+queueNoSteer.Bounds.H/2)
 	waitForCondition(t, tt, 3*time.Second, func() bool {
-		return tt.HasText("Queued (1)") && tt.HasText("Auto-steers after this turn") && tt.HasText("Queue while steer unsupported")
-	}, "Queue button auto-queues when running && !canSteer at 920x580")
+		return tt.HasText("Queued (1)") && tt.HasText("Auto-steers after this turn") && tt.HasText("#1") && tt.HasText("Queue while steer unsupported")
+	}, "Queue button auto-queues with #1 numbering when running && !canSteer at 920x580")
 	if tt.HasText("does not support mid-turn steering") {
 		t.Fatalf("unexpected unsupported-steer text at 920x580; texts=%v", tt.Texts())
 	}

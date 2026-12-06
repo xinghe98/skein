@@ -354,4 +354,7 @@ func TestS6ActionKeycapPerPlatformAndDynamicOverride(t *testing.T) {
 	if got := actionKeycap(app, vim.ActionComposerQueue); got == "" {
 		t.Fatal("expected non-empty dynamic keycap for ActionComposerQueue")
 	}
+	if got := actionKeycap(app, vim.ActionComposerSubmit); got != "↵" {
+		t.Fatalf("expected ActionComposerSubmit keycap '↵', got %q", got)
+	}
 }

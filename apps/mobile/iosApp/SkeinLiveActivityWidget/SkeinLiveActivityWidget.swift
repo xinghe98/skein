@@ -21,7 +21,7 @@ private struct LiveActivityCopy: Sendable {
     func statusLabel(for status: String) -> String {
         switch status {
         case "waiting_approval":
-            return isChinese ? "待审批" : "Approval"
+            return isChinese ? "待审批" : "Needs Approval"
         case "running":
             return isChinese ? "运行中" : "Running"
         case "error":
@@ -34,30 +34,30 @@ private struct LiveActivityCopy: Sendable {
     func boundaryLabel(for boundary: String) -> String {
         switch boundary {
         case "destructive_git":
-            return isChinese ? "破坏性 Git" : "Destructive Git"
+            return isChinese ? "高危 Git/文件操作" : "Destructive Git/FS"
         case "secrets":
-            return isChinese ? "敏感凭据" : "Secrets"
+            return isChinese ? "敏感凭证" : "Sensitive Credentials"
         case "outside_workspace":
-            return isChinese ? "越界写入" : "Outside Repo"
+            return isChinese ? "越出工作区" : "Outside Workspace"
         case "network":
-            return isChinese ? "网络访问" : "Network"
+            return isChinese ? "外网访问" : "Network Access"
         case "peer_wake":
-            return isChinese ? "跨会话唤醒" : "Peer Wake"
+            return isChinese ? "同伴唤醒" : "Peer Wake"
         case "workspace_write":
-            return isChinese ? "工作区写入" : "Workspace"
+            return isChinese ? "工作区写入" : "Workspace Write"
         case "command":
             return isChinese ? "命令执行" : "Command"
         default:
-            return isChinese ? "权限审批" : "Approval"
+            return isChinese ? "审批" : "Approval"
         }
     }
 
     var approvalActionHint: String {
-        isChinese ? "点击前往审批" : "Tap to review approval"
+        isChinese ? "轻点查看并审批" : "Tap to review & approve"
     }
 
     var fallbackSessionTitle: String {
-        isChinese ? "运行中的会话" : "Active Session"
+        isChinese ? "Skein 智能体动态" : "Skein Agent Activity"
     }
 
     var fallbackProjectName: String {
@@ -65,15 +65,26 @@ private struct LiveActivityCopy: Sendable {
     }
 
     var workingHint: String {
-        isChinese ? "执行中" : "Working"
+        isChinese ? "运行中" : "Working"
+    }
+
+    func statusDetailHint(for status: String) -> String {
+        switch status {
+        case "error":
+            return isChinese ? "需要关注" : "Attention needed"
+        case "idle":
+            return isChinese ? "本轮已完成" : "Turn completed"
+        default:
+            return workingHint
+        }
     }
 
     func runningBadgeText(count: Int) -> String {
-        isChinese ? "\(count) 运行中" : "\(count) active"
+        isChinese ? "\(count) 运行中" : "\(count) running"
     }
 
     func pendingBadgeText(count: Int) -> String {
-        isChinese ? "\(count) 待审" : "\(count) pending"
+        isChinese ? "\(count) 待审批" : "\(count) pending"
     }
 }
 
@@ -268,7 +279,7 @@ private struct PlanProgressBarView: View {
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
                     Capsule(style: .continuous)
-                        .fill(palette.sliderTrackBg)
+                        .fill(palette.borderSubtle)
                     Capsule(style: .continuous)
                         .fill(fillColor)
                         .frame(width: max(SkeinWidgetTokens.space1, geo.size.width * ratio))
@@ -310,11 +321,13 @@ private struct SkeinLockScreenBannerView: View {
                         .font(.system(.caption2, design: .monospaced).weight(.semibold))
                         .monospacedDigit()
                         .foregroundStyle(palette.badgeWarning)
+                        .lineLimit(1)
                 } else if state.runningSessionCount > 1 {
                     Text(copy.runningBadgeText(count: state.runningSessionCount))
                         .font(.system(.caption2, design: .monospaced).weight(.medium))
                         .monospacedDigit()
                         .foregroundStyle(palette.textMuted)
+                        .lineLimit(1)
                 }
 
                 StatusPillView(status: state.status, copy: copy, palette: palette)
@@ -364,6 +377,7 @@ private struct SkeinLockScreenBannerView: View {
                     Text(copy.approvalActionHint)
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(palette.badgeWarning)
+                        .lineLimit(1)
                     Spacer(minLength: 0)
                     Image(systemName: "chevron.right")
                         .font(.caption2.weight(.semibold))
@@ -426,6 +440,7 @@ public struct SkeinLiveActivityWidget: Widget {
                                 .font(.system(.caption2, design: .monospaced))
                                 .monospacedDigit()
                                 .foregroundStyle(palette.textMuted)
+                                .lineLimit(1)
                         }
                     }
                     .padding(.trailing, SkeinWidgetTokens.space1)
@@ -484,6 +499,7 @@ public struct SkeinLiveActivityWidget: Widget {
                                 Text(copy.approvalActionHint)
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(palette.badgeWarning)
+                                    .lineLimit(1)
                                 Spacer(minLength: 0)
                                 if state.pendingApprovalCount > 0 {
                                     Text("\(state.pendingApprovalCount)")
@@ -513,7 +529,7 @@ public struct SkeinLiveActivityWidget: Widget {
                                 Circle()
                                     .fill(statusTint)
                                     .frame(width: SkeinWidgetTokens.spaceTight, height: SkeinWidgetTokens.spaceTight)
-                                Text(state.activeTool.isEmpty ? copy.workingHint : state.activeTool)
+                                Text(state.activeTool.isEmpty ? copy.statusDetailHint(for: state.status) : state.activeTool)
                                     .font(.caption2)
                                     .foregroundStyle(palette.textMuted)
                                     .lineLimit(1)

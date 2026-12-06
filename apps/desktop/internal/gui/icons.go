@@ -37,7 +37,6 @@ var iconFiles = []struct {
 	{"refresh-cw.svg", &iconRefreshCw},
 	{"star.svg", &iconStar},
 	{"star-filled.svg", &iconStarFilled},
-	{"square.svg", &iconSquareFilled},
 	{"arrow-up.svg", &iconArrowUp},
 	{"wrench.svg", &iconWrench},
 	{"terminal.svg", &iconTerminal},
@@ -62,7 +61,6 @@ var (
 	iconRefreshCw         *ui.SVG // refresh model catalog
 	iconStar              *ui.SVG // not starred
 	iconStarFilled        *ui.SVG // starred
-	iconSquareFilled      *ui.SVG // stop active turn
 	iconArrowUp           *ui.SVG // send / steer / queue prompt
 	iconWrench            *ui.SVG // activity summary bar & generic tool calls
 	iconTerminal          *ui.SVG // command / shell execution rows

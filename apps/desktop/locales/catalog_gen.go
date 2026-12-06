@@ -7561,3 +7561,59 @@ func TimelineActivityOutputTruncated(chars int) string {
 func (msgs Messages) TimelineActivityOutputTruncated(chars int) string {
 	return Catalog.Format(msgs.locale, "timelineActivityOutputTruncated", map[string]any{"chars": chars})
 }
+
+// TimelineActivityCopyDetail says "Copy"
+// in the language the app shows.
+func TimelineActivityCopyDetail() string { return In(i18n.Locale()).TimelineActivityCopyDetail() }
+
+// TimelineActivityCopyDetail says "Copy"
+// in the language of msgs.
+func (msgs Messages) TimelineActivityCopyDetail() string {
+	return Catalog.Format(msgs.locale, "timelineActivityCopyDetail", nil)
+}
+
+// TimelineActivityCopiedDetail says "Copied"
+// in the language the app shows.
+func TimelineActivityCopiedDetail() string { return In(i18n.Locale()).TimelineActivityCopiedDetail() }
+
+// TimelineActivityCopiedDetail says "Copied"
+// in the language of msgs.
+func (msgs Messages) TimelineActivityCopiedDetail() string {
+	return Catalog.Format(msgs.locale, "timelineActivityCopiedDetail", nil)
+}
+
+// TimelineActivitySubagentsNounOne says "subagent"
+// in the language the app shows.
+func TimelineActivitySubagentsNounOne() string {
+	return In(i18n.Locale()).TimelineActivitySubagentsNounOne()
+}
+
+// TimelineActivitySubagentsNounOne says "subagent"
+// in the language of msgs.
+func (msgs Messages) TimelineActivitySubagentsNounOne() string {
+	return Catalog.Format(msgs.locale, "timelineActivitySubagentsNounOne", nil)
+}
+
+// TimelineActivitySubagentsNounOther says "subagents"
+// in the language the app shows.
+func TimelineActivitySubagentsNounOther() string {
+	return In(i18n.Locale()).TimelineActivitySubagentsNounOther()
+}
+
+// TimelineActivitySubagentsNounOther says "subagents"
+// in the language of msgs.
+func (msgs Messages) TimelineActivitySubagentsNounOther() string {
+	return Catalog.Format(msgs.locale, "timelineActivitySubagentsNounOther", nil)
+}
+
+// TimelineActivityRanSubagents says "Ran {count} {subagents}"
+// in the language the app shows.
+func TimelineActivityRanSubagents(count int, subagents string) string {
+	return In(i18n.Locale()).TimelineActivityRanSubagents(count, subagents)
+}
+
+// TimelineActivityRanSubagents says "Ran {count} {subagents}"
+// in the language of msgs.
+func (msgs Messages) TimelineActivityRanSubagents(count int, subagents string) string {
+	return Catalog.Format(msgs.locale, "timelineActivityRanSubagents", map[string]any{"count": count, "subagents": subagents})
+}

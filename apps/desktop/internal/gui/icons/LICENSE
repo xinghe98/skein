@@ -19,5 +19,6 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 The SVG files in this directory are unmodified Lucide icon paths
 (https://lucide.dev), re-exported at 16px with stroke-width 1.5 and
-stroke="currentColor". star-filled.svg and square.svg add fill="currentColor"
-to the original Lucide "star" and "square" paths.
+stroke="currentColor". star-filled.svg adds fill="currentColor" to the
+original Lucide "star" path, and arrow-up.svg uses stroke-width="2.2"
+for 1x-display crispness inside the 28px composer send pill.

@@ -286,6 +286,13 @@ func TestDesignSystemConcentricAndOpticalInvariants(t *testing.T) {
 			{"EffortMedium", tok.EffortMedium},
 			{"EffortHigh", tok.EffortHigh},
 			{"EffortMax", tok.EffortMax},
+			{"PrimaryBtnBg", tok.PrimaryBtnBg},
+			{"PrimaryBtnHoverBg", tok.PrimaryBtnHoverBg},
+			{"PrimaryBtnActiveBg", tok.PrimaryBtnActiveBg},
+			{"PrimaryBtnText", tok.PrimaryBtnText},
+			{"SecondaryBtnBg", tok.SecondaryBtnBg},
+			{"SecondaryBtnHover", tok.SecondaryBtnHover},
+			{"SecondaryBtnActive", tok.SecondaryBtnActive},
 		}
 		for _, c := range colors {
 			if c.col.A == 0 {
@@ -357,6 +364,13 @@ func TestDesignSystemConcentricAndOpticalInvariants(t *testing.T) {
 			{"EffortMedium", tok.EffortMedium},
 			{"EffortHigh", tok.EffortHigh},
 			{"EffortMax", tok.EffortMax},
+			{"PrimaryBtnBg", tok.PrimaryBtnBg},
+			{"PrimaryBtnHoverBg", tok.PrimaryBtnHoverBg},
+			{"PrimaryBtnActiveBg", tok.PrimaryBtnActiveBg},
+			{"PrimaryBtnText", tok.PrimaryBtnText},
+			{"SecondaryBtnBg", tok.SecondaryBtnBg},
+			{"SecondaryBtnHover", tok.SecondaryBtnHover},
+			{"SecondaryBtnActive", tok.SecondaryBtnActive},
 		} {
 			if c.col.A == 0 {
 				t.Errorf("custom theme %q Tokens.%s has zero alpha (uninitialized)", spec.Name, c.field)

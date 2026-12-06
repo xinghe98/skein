@@ -115,6 +115,8 @@
   "timeline_activity_fallback_call_single": "1 tool call",
   "timeline_activity_expand_cd": "Expand activity details",
   "timeline_activity_collapse_cd": "Collapse activity details",
+  "timeline_activity_copy_detail": "Copy",
+  "timeline_activity_copied_detail": "Copied",
   "timeline_session_error_title": "Session Error",
   "timeline_optimistic_pending": "Sending…",
   "timeline_optimistic_failed": "! Not delivered · Tap to retry",

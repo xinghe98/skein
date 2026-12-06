@@ -1,6 +1,8 @@
 package gui_test
 
 import (
+	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -449,8 +451,11 @@ func TestComposerSteerButtonAndHintsBilingual(t *testing.T) {
 			if !tt.HasText(tc.queueBtn) {
 				t.Fatalf("[%s] expected visible Queue text %q on primary pill without hovering; texts=%v", tc.locale, tc.queueBtn, tt.Texts())
 			}
-			if !strings.Contains(noSteerQueue.Description, tc.sendAfterTurnTooltip) || !strings.Contains(noSteerQueue.Description, "Enter") {
-				t.Fatalf("[%s] expected auto-steer tooltip containing %q and Enter, got %q", tc.locale, tc.sendAfterTurnTooltip, noSteerQueue.Description)
+			if !strings.Contains(noSteerQueue.Description, tc.sendAfterTurnTooltip) || !strings.Contains(noSteerQueue.Description, "↵") {
+				t.Fatalf("[%s] expected auto-steer tooltip containing %q and dynamic keycap, got %q", tc.locale, tc.sendAfterTurnTooltip, noSteerQueue.Description)
+			}
+			if !tt.HasText(tc.autoSteerHint) {
+				t.Fatalf("[%s] expected subtle muted %q cue while typing draft on !CanSteer; texts=%v", tc.locale, tc.autoSteerHint, tt.Texts())
 			}
 			if strings.Contains(noSteerQueue.Description, tc.forbiddenUnsupported) || tt.HasText(tc.forbiddenUnsupported) {
 				t.Fatalf("[%s] forbidden unsupported-steer copy rendered: desc=%q texts=%v", tc.locale, noSteerQueue.Description, tt.Texts())
@@ -459,7 +464,7 @@ func TestComposerSteerButtonAndHintsBilingual(t *testing.T) {
 				t.Fatalf("[%s] expected no disabled %q button when CanSteer=false with draft", tc.locale, tc.steerBtn)
 			}
 
-			// Clicking Queue pill sends via turn.queue and shows auto-steer Queue Tray (omitting Steer now).
+			// Clicking Queue pill sends via turn.queue and shows auto-steer Queue Tray (with #1 numbering, omitting Steer now).
 			if err := tt.Click(tc.queueBtn); err != nil {
 				t.Fatalf("[%s] click %q on !CanSteer thread: %v", tc.locale, tc.queueBtn, err)
 			}
@@ -467,8 +472,8 @@ func TestComposerSteerButtonAndHintsBilingual(t *testing.T) {
 				srv.mu.Lock()
 				n := len(srv.queuedCalls)
 				srv.mu.Unlock()
-				return n == 1 && tt.HasText(tc.autoSteerHint) && tt.HasText("follow up")
-			}, "clicking Queue pill on running !CanSteer queues with auto-steer hint")
+				return n == 1 && tt.HasText(tc.autoSteerHint) && tt.HasText("#1") && tt.HasText("follow up")
+			}, "clicking Queue pill on running !CanSteer queues with auto-steer hint and #1 numbering")
 
 			if _, ok := tt.AccessByRole(ui.RoleButton, tc.steerNowBtn); ok {
 				t.Fatalf("[%s] expected no %q button in Queue Tray when CanSteer=false", tc.locale, tc.steerNowBtn)
@@ -512,5 +517,84 @@ func TestComposerSteerButtonAndHintsBilingual(t *testing.T) {
 			}
 			assertZeronCircle(t, tc.locale, tc.sendBtn, sendAcc.Bounds)
 		})
+	}
+}
+
+func TestQueueTrayNumberingBoundedScrollAndSyncLockout(t *testing.T) {
+	srv, _ := newComposerSteerTestFixtures(t)
+	pool := connectReviewPool(t, srv)
+
+	app := gui.New(gui.Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+		Pool:          pool,
+	})
+	defer app.Close()
+
+	tt := ui.NewTester(app.View, 1280, 760)
+	// Push 8 queued turns onto the running steerable session to verify #1/#2 numbering and bounded 180px scroll height.
+	for i := 1; i <= 8; i++ {
+		srv.pushEvent("sess-steer-running", "", protocol.EventTurnQueued, protocol.TurnQueuedPayload{
+			QueueID:   fmt.Sprintf("q-bound-%d", i),
+			SessionID: "sess-steer-running",
+			Prompt:    fmt.Sprintf("Queued follow-up task %d", i),
+			Action:    "queued",
+			Position:  i,
+		})
+	}
+	waitForCondition(t, tt, 3*time.Second, func() bool {
+		return tt.HasText("Queued (8)") && tt.HasText("#1") && tt.HasText("#2")
+	}, "8 queued turns rendered with #1/#2 numbering")
+
+	headerRect, okHdr := tt.Find("Queued (8)")
+	if !okHdr {
+		t.Fatalf("missing Queue Tray header 'Queued (8)'; texts=%v", tt.Texts())
+	}
+	composerInput := requireAccess(t, tt, ui.RoleTextField, "Send")
+	// Tray header + bounded 180px scroll container + padding must stay compact above composer (<= 240px total).
+	trayHeight := composerInput.Bounds.Y - headerRect.Y
+	if trayHeight > 260 {
+		t.Fatalf("expected Queue Tray bounded by MaxHeight(180) scroll container, got header-to-composer span %.1fpx (>260px)", trayHeight)
+	}
+
+	// Verify Steer now and Remove buttons are enabled while live.
+	steerNowAcc := requireAccess(t, tt, ui.RoleButton, "Steer now")
+	removeAcc := requireAccess(t, tt, ui.RoleButton, "Remove")
+	if steerNowAcc.Disabled || removeAcc.Disabled {
+		t.Fatalf("expected Steer now and Remove enabled when live; steer=%+v remove=%+v", steerNowAcc, removeAcc)
+	}
+
+	// Simulate reconnect with server ahead while events.replay blocks -> PhaseSyncingSeq disables Steer now & Remove.
+	gate := make(chan struct{})
+	srv.mu.Lock()
+	srv.replayGate = gate
+	srv.mu.Unlock()
+	srv.seq.Add(5)
+	_ = pool.DisconnectHost(srv.hostID)
+	reconnDone := make(chan error, 1)
+	go func() {
+		reconnDone <- pool.ConnectHost(context.Background(), srv.hostID)
+	}()
+	waitForCondition(t, tt, 3*time.Second, func() bool {
+		return pool.IsSyncing(srv.hostID)
+	}, "host entered PhaseSyncingSeq")
+	tt.Frame()
+	steerSync := requireAccess(t, tt, ui.RoleButton, "Steer now")
+	remSync := requireAccess(t, tt, ui.RoleButton, "Remove")
+	if !steerSync.Disabled || !remSync.Disabled {
+		t.Fatalf("expected Steer now and Remove disabled while host syncing; steer=%+v remove=%+v", steerSync, remSync)
+	}
+
+	// Release replay gate -> reconnect completes and buttons unlock cleanly.
+	close(gate)
+	if err := <-reconnDone; err != nil {
+		t.Fatalf("reconnect after replay gate: %v", err)
+	}
+	waitForCondition(t, tt, 3*time.Second, func() bool {
+		return !pool.IsSyncing(srv.hostID)
+	}, "host returned to live after replay")
+	tt.Frame()
+	if acc := requireAccess(t, tt, ui.RoleButton, "Steer now"); acc.Disabled {
+		t.Fatalf("expected Steer now unlocked after sync completes: %+v", acc)
 	}
 }

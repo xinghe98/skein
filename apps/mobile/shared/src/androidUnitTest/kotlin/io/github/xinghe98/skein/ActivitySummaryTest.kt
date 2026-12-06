@@ -9,8 +9,12 @@ import io.github.xinghe98.skein.protocol.SessionTimeline
 import io.github.xinghe98.skein.protocol.TimelineMessage
 import io.github.xinghe98.skein.protocol.ToolCallState
 import io.github.xinghe98.skein.protocol.WorkLogPayload
+import io.github.xinghe98.skein.ui.components.ACTIVITY_OUTPUT_PREVIEW_MAX_CHARS
+import io.github.xinghe98.skein.ui.components.LIVE_ACTIVITY_CLOCK_SKEW_TOLERANCE_MS
 import io.github.xinghe98.skein.ui.components.LIVE_ACTIVITY_DWELL_MS
 import io.github.xinghe98.skein.ui.components.buildActivityDetailFileLines
+import io.github.xinghe98.skein.ui.components.buildActivityDetailPreview
+import io.github.xinghe98.skein.ui.components.buildActivityItemCopyText
 import io.github.xinghe98.skein.ui.components.filterVisibleLiveActivityItems
 import io.github.xinghe98.skein.ui.components.formatActivityDuration
 import io.github.xinghe98.skein.ui.components.formatActivitySummaryText
@@ -434,6 +438,119 @@ class ActivitySummaryTest {
     }
 
     @Test
+    fun `filterVisibleLiveActivityItems surfaces remote future clock skew immediately while minor drift still dwells`() {
+        assertEquals(50L, LIVE_ACTIVITY_CLOCK_SKEW_TOLERANCE_MS)
+        val startedAt = "2026-12-06T12:00:00.000Z"
+        val t0 = io.github.xinghe98.skein.platform.IsoTimeParser.parseEpochMillis(startedAt)!!
+        val runningItem = listOf(
+            ActivityItem(
+                id = "cmd-remote",
+                category = ProtocolConstants.ACTIVITY_CATEGORY_COMMAND,
+                command = "go test ./...",
+                status = "running",
+                active = true,
+                startedAt = startedAt,
+            ),
+        )
+
+        // Remote host clock ahead by 500ms or 5000ms (> 50ms tolerance): surface immediately instead of stalling.
+        val skew500 = filterVisibleLiveActivityItems(runningItem, nowEpochMs = t0 - 500L)
+        assertEquals(listOf("cmd-remote"), skew500.visibleItems.map { it.id })
+        assertEquals(0L, skew500.nextWakeupDelayMs)
+
+        val skew5000 = filterVisibleLiveActivityItems(runningItem, nowEpochMs = t0 - 5000L)
+        assertEquals(listOf("cmd-remote"), skew5000.visibleItems.map { it.id })
+        assertEquals(0L, skew5000.nextWakeupDelayMs)
+
+        val skewJustOver = filterVisibleLiveActivityItems(runningItem, nowEpochMs = t0 - 51L)
+        assertEquals(listOf("cmd-remote"), skewJustOver.visibleItems.map { it.id })
+        assertEquals(0L, skewJustOver.nextWakeupDelayMs)
+
+        // Within 50ms negative tolerance (-50ms, -10ms) or +100ms elapsed: still waits for 250ms dwell.
+        val atTolerance = filterVisibleLiveActivityItems(runningItem, nowEpochMs = t0 - 50L)
+        assertTrue(atTolerance.visibleItems.isEmpty())
+        assertEquals(250L, atTolerance.nextWakeupDelayMs)
+
+        val tinyNegative = filterVisibleLiveActivityItems(runningItem, nowEpochMs = t0 - 10L)
+        assertTrue(tinyNegative.visibleItems.isEmpty())
+        assertEquals(250L, tinyNegative.nextWakeupDelayMs)
+
+        val midDwell = filterVisibleLiveActivityItems(runningItem, nowEpochMs = t0 + 100L)
+        assertTrue(midDwell.visibleItems.isEmpty())
+        assertEquals(150L, midDwell.nextWakeupDelayMs)
+    }
+
+    @Test
+    fun `buildActivityDetailPreview truncates oversized inputText and output while preserving short payloads`() {
+        val longInput = "a".repeat(ACTIVITY_OUTPUT_PREVIEW_MAX_CHARS + 120)
+        val longOutput = "b".repeat(ACTIVITY_OUTPUT_PREVIEW_MAX_CHARS + 80)
+        val oversized = ActivityItem(
+            id = "call-huge",
+            inputText = longInput,
+            output = longOutput,
+        )
+        val preview = buildActivityDetailPreview(oversized)
+        assertTrue(preview.inputTruncated)
+        assertEquals(ACTIVITY_OUTPUT_PREVIEW_MAX_CHARS, preview.inputShownChars)
+        assertEquals("a".repeat(ACTIVITY_OUTPUT_PREVIEW_MAX_CHARS) + "…", preview.inputPreview)
+        assertTrue(preview.outputTruncated)
+        assertEquals(ACTIVITY_OUTPUT_PREVIEW_MAX_CHARS, preview.outputShownChars)
+        assertEquals("b".repeat(ACTIVITY_OUTPUT_PREVIEW_MAX_CHARS) + "…", preview.outputPreview)
+
+        val compact = ActivityItem(
+            id = "call-small",
+            inputText = "{\"path\":\"a.go\"}\n",
+            output = "OK\r\n",
+        )
+        val compactPreview = buildActivityDetailPreview(compact, maxChars = 64)
+        assertFalse(compactPreview.inputTruncated)
+        assertEquals("{\"path\":\"a.go\"}", compactPreview.inputPreview)
+        assertEquals(15, compactPreview.inputShownChars)
+        assertFalse(compactPreview.outputTruncated)
+        assertEquals("OK", compactPreview.outputPreview)
+        assertEquals(2, compactPreview.outputShownChars)
+    }
+
+    @Test
+    fun `buildActivityItemCopyText formats command summary files full input and output cleanly`() {
+        val longInput = "x".repeat(ACTIVITY_OUTPUT_PREVIEW_MAX_CHARS + 32)
+        val longOutput = "y".repeat(ACTIVITY_OUTPUT_PREVIEW_MAX_CHARS + 48)
+        val rich = ActivityItem(
+            id = "call-rich",
+            command = "go test ./...",
+            summary = "Run repository unit tests",
+            locations = listOf(FileLocation("pkg/mobile/bridge.go", startLine = 10, endLine = 25)),
+            filePaths = listOf("""pkg\mobile\bridge.go""", "apps/mobile/README.md"),
+            inputText = "$longInput\n",
+            output = "$longOutput\r\n",
+        )
+        val copied = buildActivityItemCopyText(rich)
+        assertEquals(
+            listOf(
+                "Command:\ngo test ./...",
+                "Summary:\nRun repository unit tests",
+                "Files:\npkg/mobile/bridge.go:L10-L25\napps/mobile/README.md",
+                "Input:\n$longInput",
+                "Output:\n$longOutput",
+            ).joinToString("\n\n"),
+            copied,
+        )
+
+        // Duplicate summary equal to command is omitted.
+        val dupSummary = ActivityItem(
+            id = "call-dup",
+            command = "git status",
+            summary = "git status",
+        )
+        assertEquals("Command:\ngit status", buildActivityItemCopyText(dupSummary))
+
+        // Fallback when all detail fields are blank.
+        val fallbackItem = ActivityItem(id = "call-min", name = "bash", title = "Shell")
+        assertEquals("bash", buildActivityItemCopyText(fallbackItem))
+        assertEquals("", buildActivityItemCopyText(ActivityItem(id = "call-empty")))
+    }
+
+    @Test
     fun `activity detail helpers format duration deduplicate file lines and truncate long output`() {
         assertEquals("", formatActivityDuration(0L))
         assertEquals("420ms", formatActivityDuration(420L))
@@ -607,6 +724,8 @@ class ActivitySummaryTest {
             "timeline_activity_fallback_call_single",
             "timeline_activity_expand_cd",
             "timeline_activity_collapse_cd",
+            "timeline_activity_copy_detail",
+            "timeline_activity_copied_detail",
         )
         val placeholderRegex = Regex("""%\d+\$[ds]""")
         requiredKeys.forEach { key ->
@@ -620,6 +739,10 @@ class ActivitySummaryTest {
                 placeholderRegex.findAll(zhVal!!).map { it.value }.sorted().toList(),
             )
         }
+        assertEquals("Copy", enJson["timeline_activity_copy_detail"]?.jsonPrimitive?.content)
+        assertEquals("复制", zhJson["timeline_activity_copy_detail"]?.jsonPrimitive?.content)
+        assertEquals("Copied", enJson["timeline_activity_copied_detail"]?.jsonPrimitive?.content)
+        assertEquals("已复制", zhJson["timeline_activity_copied_detail"]?.jsonPrimitive?.content)
 
         val uiFiles = listOf(
             locateRepoFile("apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/ActivitySummaryCard.kt"),

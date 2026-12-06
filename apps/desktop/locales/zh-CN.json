@@ -731,5 +731,10 @@
   "timelineActivityDetailInput": "参数",
   "timelineActivityDetailFiles": "文件",
   "timelineActivityDetailOutput": "输出",
-  "timelineActivityOutputTruncated": "（输出过长，已显示前 {chars} 字符）"
+  "timelineActivityOutputTruncated": "（输出过长，已显示前 {chars} 字符）",
+  "timelineActivityCopyDetail": "复制",
+  "timelineActivityCopiedDetail": "已复制",
+  "timelineActivitySubagentsNounOne": "个子代理",
+  "timelineActivitySubagentsNounOther": "个子代理",
+  "timelineActivityRanSubagents": "已运行 {count} {subagents}"
 }

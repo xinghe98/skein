@@ -16,13 +16,34 @@ func TestBuiltinThemesMeetWCAGAAAndQRContrast(t *testing.T) {
 	)
 
 	builtins := gui.BuiltinThemes()
+	genThemes := gui.GeneratedOrderedThemes()
 	wantOrder := []string{"T3 Dark", "Everforest", "Gruvbox", "T3 Light", "Zeron Dark", "Zeron Light"}
 	if len(builtins) != len(wantOrder) {
 		t.Fatalf("BuiltinThemes() len = %d, want %d", len(builtins), len(wantOrder))
 	}
+	if len(genThemes) != len(builtins) {
+		t.Fatalf("GeneratedOrderedThemes() len = %d, want %d", len(genThemes), len(builtins))
+	}
 	for i, wantName := range wantOrder {
 		if builtins[i].Name != wantName {
 			t.Fatalf("BuiltinThemes()[%d].Name = %q, want %q", i, builtins[i].Name, wantName)
+		}
+		gp := genThemes[i]
+		spec := builtins[i]
+		if spec.UI.Background != ui.Hex(gp.Background) ||
+			spec.UI.Surface != ui.Hex(gp.Surface) ||
+			spec.UI.SurfaceHover != ui.Hex(gp.SurfaceHover) ||
+			spec.UI.Text != ui.Hex(gp.Text) ||
+			spec.UI.TextMuted != ui.Hex(gp.TextMuted) ||
+			spec.UI.Accent != ui.Hex(gp.Accent) ||
+			spec.SidebarBg != ui.Hex(gp.SurfaceInset) ||
+			spec.HeaderBg != ui.Hex(gp.HeaderBg) ||
+			spec.ComposerBg != ui.Hex(gp.ComposerBg) ||
+			spec.BadgeSuccess != ui.Hex(gp.BadgeSuccess) ||
+			spec.BadgeWarning != ui.Hex(gp.BadgeWarning) ||
+			spec.BadgeAddition != ui.Hex(gp.BadgeAddition) ||
+			spec.BadgeDeletion != ui.Hex(gp.BadgeDeletion) {
+			t.Errorf("theme %q base colors drifted from design/tokens.json (%s)", spec.Name, gp.ID)
 		}
 	}
 
@@ -82,6 +103,13 @@ func TestBuiltinThemesMeetWCAGAAAndQRContrast(t *testing.T) {
 			{"ZeronPrimaryBtn/Rest", tok.PrimaryBtnText, tok.PrimaryBtnBg},
 			{"ZeronPrimaryBtn/Hover", tok.PrimaryBtnText, tok.PrimaryBtnHoverBg},
 			{"ZeronPrimaryBtn/Active", tok.PrimaryBtnText, tok.PrimaryBtnActiveBg},
+			// Zeron monochrome secondary composer controls (Stop circle & Queue pill) over ComposerBg
+			{"SecondaryStop/Rest", u.TextMuted, gui.BlendOver(tok.SecondaryBtnBg, spec.ComposerBg)},
+			{"SecondaryStop/DangerHover", tok.StatusFailed, gui.BlendOver(tok.StatusFailed.Alpha(0.14), spec.ComposerBg)},
+			{"SecondaryStop/DangerPressed", tok.StatusFailed, gui.BlendOver(tok.StatusFailed.Alpha(0.22), spec.ComposerBg)},
+			{"SecondaryPill/Rest", u.Text, gui.BlendOver(tok.SecondaryBtnBg, spec.ComposerBg)},
+			{"SecondaryPill/Hover", u.Text, gui.BlendOver(tok.SecondaryBtnHover, spec.ComposerBg)},
+			{"SecondaryPill/Active", u.Text, gui.BlendOver(tok.SecondaryBtnActive, spec.ComposerBg)},
 			// SurfaceTokens semantic status contrast pairs (solid surfaces + 0.14 alpha pills)
 			{"StatusWorking/CardBg", tok.StatusWorking, tok.CardBg},
 			{"StatusWorking/TrayBg", tok.StatusWorking, tok.TrayBg},
@@ -183,6 +211,7 @@ func TestBuiltinThemesMeetWCAGAAAndQRContrast(t *testing.T) {
 			fg   ui.Color
 			bg   ui.Color
 		}{
+			{"PrimaryBtnBg/ComposerBg", tok.PrimaryBtnBg, spec.ComposerBg},
 			{"FocusNormal/ComposerBg", spec.FocusNormal, spec.ComposerBg},
 			{"FocusNormal/Background", spec.FocusNormal, u.Background},
 			{"StatusInsert/ComposerBg", spec.StatusInsert, spec.ComposerBg},
@@ -302,6 +331,12 @@ text = "#eceff4"
 		{"ActivityDetail/StatusWorking/CardPill", tok.StatusWorking, gui.BlendOver(tok.StatusWorking.Alpha(0.14), tok.CardBg)},
 		{"ActivityDetail/StatusDone/CardPill", tok.StatusDone, gui.BlendOver(tok.StatusDone.Alpha(0.14), tok.CardBg)},
 		{"ActivityDetail/StatusFailed/CardPill", tok.StatusFailed, gui.BlendOver(tok.StatusFailed.Alpha(0.14), tok.CardBg)},
+		{"SecondaryStop/Rest", u.TextMuted, gui.BlendOver(tok.SecondaryBtnBg, spec.ComposerBg)},
+		{"SecondaryStop/DangerHover", tok.StatusFailed, gui.BlendOver(tok.StatusFailed.Alpha(0.14), spec.ComposerBg)},
+		{"SecondaryStop/DangerPressed", tok.StatusFailed, gui.BlendOver(tok.StatusFailed.Alpha(0.22), spec.ComposerBg)},
+		{"SecondaryPill/Rest", u.Text, gui.BlendOver(tok.SecondaryBtnBg, spec.ComposerBg)},
+		{"SecondaryPill/Hover", u.Text, gui.BlendOver(tok.SecondaryBtnHover, spec.ComposerBg)},
+		{"SecondaryPill/Active", u.Text, gui.BlendOver(tok.SecondaryBtnActive, spec.ComposerBg)},
 		{"ToolCallCard/StatusWorking", tok.StatusWorking, gui.BlendOver(tok.StatusWorking.Alpha(0.14), u.Surface)},
 		{"ToolCallCard/StatusDone", tok.StatusDone, gui.BlendOver(tok.StatusDone.Alpha(0.14), u.Surface)},
 		{"ToolCallCard/StatusFailed", tok.StatusFailed, gui.BlendOver(tok.StatusFailed.Alpha(0.14), u.Surface)},

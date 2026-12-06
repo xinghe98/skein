@@ -1459,5 +1459,16 @@
     "placeholders": {
       "chars": { "type": "int" }
     }
+  },
+  "timelineActivityCopyDetail": "Copy",
+  "timelineActivityCopiedDetail": "Copied",
+  "timelineActivitySubagentsNounOne": "subagent",
+  "timelineActivitySubagentsNounOther": "subagents",
+  "timelineActivityRanSubagents": "Ran {count} {subagents}",
+  "@timelineActivityRanSubagents": {
+    "placeholders": {
+      "count": { "type": "int" },
+      "subagents": { "type": "String" }
+    }
   }
 }

@@ -61,11 +61,12 @@ fun rememberReducedMotion(): Boolean = rememberPlatformReduceMotion()
 fun BraidedThinkingIndicator(
     color: Color,
     modifier: Modifier = Modifier,
+    mutedColor: Color = SkeinTheme.colors.textMuted,
+    strokeWidthDp: Float = SkeinTheme.tokens.glyphStroke,
 ) {
     val reducedMotion = rememberReducedMotion()
-    val colors = SkeinTheme.colors
-    val muted = colors.textMuted
-    val glyphStroke = colors.tokens.glyphStroke
+    val muted = mutedColor
+    val glyphStroke = strokeWidthDp
 
     var phase by remember { mutableFloatStateOf(SkeinMotion.ThinkingStaticPhase) }
 

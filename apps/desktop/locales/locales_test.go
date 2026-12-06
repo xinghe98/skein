@@ -338,6 +338,24 @@ func TestGeneratedCatalogSwitching(t *testing.T) {
 	if got := zh.TimelineActivityOutputTruncated(2400); !strings.Contains(got, "输出过长") || (!strings.Contains(got, "2,400") && !strings.Contains(got, "2400")) {
 		t.Fatalf("zh-CN TimelineActivityOutputTruncated = %q", got)
 	}
+	if got := en.TimelineActivityCopyDetail(); got != "Copy" || zh.TimelineActivityCopyDetail() != "复制" {
+		t.Fatalf("TimelineActivityCopyDetail unexpected: en=%q zh=%q", en.TimelineActivityCopyDetail(), zh.TimelineActivityCopyDetail())
+	}
+	if got := en.TimelineActivityCopiedDetail(); got != "Copied" || zh.TimelineActivityCopiedDetail() != "已复制" {
+		t.Fatalf("TimelineActivityCopiedDetail unexpected: en=%q zh=%q", en.TimelineActivityCopiedDetail(), zh.TimelineActivityCopiedDetail())
+	}
+	if got := en.TimelineActivityRanSubagents(1, en.TimelineActivitySubagentsNounOne()); got != "Ran 1 subagent" {
+		t.Fatalf("en-US TimelineActivityRanSubagents(1) = %q", got)
+	}
+	if got := en.TimelineActivityRanSubagents(3, en.TimelineActivitySubagentsNounOther()); got != "Ran 3 subagents" {
+		t.Fatalf("en-US TimelineActivityRanSubagents(3) = %q", got)
+	}
+	if got := zh.TimelineActivityRanSubagents(1, zh.TimelineActivitySubagentsNounOne()); got != "已运行 1 个子代理" {
+		t.Fatalf("zh-CN TimelineActivityRanSubagents(1) = %q", got)
+	}
+	if got := zh.TimelineActivityRanSubagents(3, zh.TimelineActivitySubagentsNounOther()); got != "已运行 3 个子代理" {
+		t.Fatalf("zh-CN TimelineActivityRanSubagents(3) = %q", got)
+	}
 }
 
 func TestCatalogContainsNoTelemetryMarketingCopy(t *testing.T) {

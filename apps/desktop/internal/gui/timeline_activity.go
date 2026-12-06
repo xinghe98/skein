@@ -18,6 +18,11 @@ const (
 	// without flashing in and vanishing.
 	liveActivityDwell = 250 * time.Millisecond
 
+	// liveActivityClockSkewGrace tolerates minor (<50ms) clock jitter while
+	// immediately surfacing live items whose remote StartedAt timestamp lies
+	// more than 50ms ahead of the local clock.
+	liveActivityClockSkewGrace = 50 * time.Millisecond
+
 	// activityOutputPreviewMaxRunes bounds expanded output previews in detail
 	// drawers so large command logs stay fast and responsive.
 	activityOutputPreviewMaxRunes = 2400
@@ -101,6 +106,12 @@ func formatActivitySummaryText(m locales.Messages, sum client.ActivitySummary, f
 		return m.TimelineActivityUsedTools(tool)
 	case edit > 0:
 		return m.TimelineActivityEditedFiles(edit)
+	case sum.SubagentCount > 0:
+		noun := m.TimelineActivitySubagentsNounOther()
+		if sum.SubagentCount == 1 {
+			noun = m.TimelineActivitySubagentsNounOne()
+		}
+		return m.TimelineActivityRanSubagents(sum.SubagentCount, noun)
 	case sum.TotalCount > 0:
 		return m.TimelineWorkSummary(sum.TotalCount)
 	case strings.TrimSpace(fallbackFiles) != "":
@@ -125,9 +136,12 @@ func visibleLiveActivityItems(items []client.ActivityItem, now time.Time, instan
 			continue
 		}
 		elapsed := now.Sub(it.StartedAt)
-		if elapsed >= liveActivityDwell {
+		if elapsed >= liveActivityDwell || elapsed < -liveActivityClockSkewGrace {
 			visible = append(visible, it)
 			continue
+		}
+		if elapsed < 0 {
+			elapsed = 0
 		}
 		rem := liveActivityDwell - elapsed
 		if rem <= 0 {
@@ -218,7 +232,7 @@ func formatActivityFileEntries(item client.ActivityItem) []activityFileDisplay {
 		lbl := raw
 		if loc.StartLine > 0 {
 			if loc.EndLine > loc.StartLine {
-				lbl = fmt.Sprintf("%s:L%d-%d", raw, loc.StartLine, loc.EndLine)
+				lbl = fmt.Sprintf("%s:L%d-L%d", raw, loc.StartLine, loc.EndLine)
 			} else {
 				lbl = fmt.Sprintf("%s:L%d", raw, loc.StartLine)
 			}
@@ -265,6 +279,33 @@ func truncateActivityOutput(raw string, maxRunes int) (preview string, truncated
 		return strings.TrimRight(string(runes[:maxRunes]), " \t\r\n"), true, maxRunes
 	}
 	return trimmed, false, count
+}
+
+func formatActivityDetailCopyText(m locales.Messages, item client.ActivityItem) string {
+	var sections []string
+	if cmd := strings.TrimSpace(item.Command); cmd != "" {
+		sections = append(sections, m.TimelineActivityDetailCommand()+":\n"+cmd)
+	}
+	if summary := strings.TrimSpace(item.Summary); summary != "" {
+		sections = append(sections, summary)
+	}
+	if files := formatActivityFileEntries(item); len(files) > 0 {
+		labels := make([]string, 0, len(files))
+		for _, f := range files {
+			labels = append(labels, f.label)
+		}
+		sections = append(sections, m.TimelineActivityDetailFiles()+":\n"+strings.Join(labels, "\n"))
+	}
+	if inputText := strings.TrimSpace(item.InputText); inputText != "" && strings.TrimSpace(item.Command) == "" {
+		sections = append(sections, m.TimelineActivityDetailInput()+":\n"+inputText)
+	}
+	if output := strings.TrimRight(item.Output, "\r\n"); strings.TrimSpace(output) != "" {
+		sections = append(sections, m.TimelineActivityDetailOutput()+":\n"+output)
+	}
+	if len(sections) == 0 {
+		return strings.TrimSpace(item.Title)
+	}
+	return strings.Join(sections, "\n\n")
 }
 
 func activityItemStatusBadge(m locales.Messages, spec ThemeSpec, status string) (string, ui.Color) {
@@ -398,7 +439,8 @@ func (app *App) renderTimelineActivitySection(c *ui.Context, spec ThemeSpec, msg
 						Background(spec.Tokens.StatusWorking.Alpha(0.14)).
 						Padding(1, SpaceTight).
 						Radius(RadiusPill)
-				} else if sum.FailedCount > 0 {
+				}
+				if sum.FailedCount > 0 {
 					ui.Text(c.Key(fmt.Sprintf("activity-failed-badge-%d", msg.ID)), m.TimelineActivityFailedBadge(sum.FailedCount)).
 						FontSize(10).
 						Bold().
@@ -440,6 +482,9 @@ func (app *App) renderTimelineActivitySection(c *ui.Context, spec ThemeSpec, msg
 								FontSize(11).
 								Bold().
 								SingleLine().
+								MinWidth(0).
+								TruncateMiddle().
+								MaxWidth(220).
 								TextColor(spec.Tokens.StatusPlan)
 						})
 				}
@@ -536,7 +581,9 @@ func (app *App) renderLiveActivityRow(
 			ui.Text(c, locText).
 				FontSize(11).
 				SingleLine().
-				Shrink(0).
+				MaxWidth(130).
+				TruncateMiddle().
+				MinWidth(0).
 				TextColor(t.TextMuted)
 		}
 
@@ -688,7 +735,9 @@ func (app *App) renderExpandedActivityPanel(
 						ui.Text(c, locText).
 							FontSize(11).
 							SingleLine().
-							Shrink(0).
+							MaxWidth(130).
+							TruncateMiddle().
+							MinWidth(0).
 							TextColor(t.TextMuted)
 					}
 
@@ -757,19 +806,70 @@ func (app *App) renderActivityDetailDrawer(
 		Radius(RadiusSM).
 		Transition(transitionDisclosureBody()).
 		Children(func() {
-			if name := strings.TrimSpace(item.Name); name != "" && !strings.EqualFold(name, strings.TrimSpace(item.Title)) {
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-					ui.Text(c, name).
-						FontSize(10).
-						Bold().
-						SingleLine().
-						TextColor(t.TextMuted).
-						Background(spec.Tokens.CardBg).
-						Border(1, spec.Tokens.HairlineBorder).
-						Padding(1, SpaceTight).
-						Radius(RadiusSM)
-				})
+			copyTarget := fmt.Sprintf("activity-detail-%d-%d", msgID, idx)
+			copied := app.pairCopyTarget == copyTarget && c.Now().Before(app.pairCopyUntil)
+			copyLabel := m.TimelineActivityCopyDetail()
+			if copied {
+				copyLabel = m.TimelineActivityCopiedDetail()
 			}
+			ui.Row(c.Key(fmt.Sprintf("tc-detail-hdr-%d-%d", msgID, idx))).
+				FillWidth().
+				Gap(Space2).
+				AlignItems(ui.Center).
+				Children(func() {
+					if name := strings.TrimSpace(item.Name); name != "" && !strings.EqualFold(name, strings.TrimSpace(item.Title)) {
+						ui.Text(c, name).
+							FontSize(10).
+							Bold().
+							SingleLine().
+							TruncateMiddle().
+							MinWidth(0).
+							MaxWidth(160).
+							TextColor(t.TextMuted).
+							Background(spec.Tokens.CardBg).
+							Border(1, spec.Tokens.HairlineBorder).
+							Padding(1, SpaceTight).
+							Radius(RadiusSM)
+					}
+					ui.Spacer(c)
+					copyBtn := ui.ButtonBase(c.Key(fmt.Sprintf("btn-tc-copy-%d-%d", msgID, idx))).
+						Role(ui.RoleButton).
+						Label(copyLabel).
+						KeepFocus().
+						TabStop(false).
+						Shrink(0).
+						Padding(SpaceHair, SpaceTight).
+						Radius(RadiusSM).
+						Cursor(ui.CursorPointer).
+						Transition(transitionInteractiveColors())
+					copyTextCol := t.TextMuted
+					switch {
+					case copied:
+						copyBtn.Background(spec.Tokens.StatusDone.Alpha(0.14)).Border(1, spec.Tokens.StatusDone.Alpha(0.35))
+						copyTextCol = spec.Tokens.StatusDone
+					case copyBtn.Pressed():
+						copyBtn.Background(spec.Tokens.MenuSelectedBg).Border(1, spec.Tokens.HairlineBorder)
+						copyTextCol = t.Text
+					case copyBtn.Hovered():
+						copyBtn.Background(t.SurfaceHover).Border(1, spec.Tokens.HairlineBorder)
+						copyTextCol = t.Text
+					default:
+						copyBtn.Background(spec.Tokens.CardBg).Border(1, spec.Tokens.HairlineBorder)
+					}
+					if copyBtn.Clicked() {
+						if copyText := formatActivityDetailCopyText(m, item); copyText != "" {
+							app.writeClipboardText(copyText)
+							app.markCopiedFeedback(copyTarget)
+						}
+					}
+					copyBtn.Children(func() {
+						ui.Text(c, copyLabel).
+							FontSize(10).
+							Bold().
+							SingleLine().
+							TextColor(copyTextCol)
+					})
+				})
 
 			if cmd := strings.TrimSpace(item.Command); cmd != "" {
 				ui.Column(c).FillWidth().Gap(SpaceHair).Children(func() {
@@ -805,7 +905,7 @@ func (app *App) renderActivityDetailDrawer(
 								SingleLine().
 								TruncateMiddle().
 								MinWidth(0).
-								MaxWidth(320).
+								MaxWidth(220).
 								Tooltip(f.tooltip).
 								TextColor(t.Text).
 								Background(spec.Tokens.CardBg).
