@@ -203,7 +203,6 @@ skein/
 │   ├── build-daemon-linux.ps1      # 交叉编译远端 Linux amd64/arm64 零依赖 skeind 与 skein-relay
 │   └── check-cross-compile.ps1     # 静态审计（非 desktop 零 mygo 依赖 + 移动端零 vim/plugin 物理隔离）+ 三平台 CGO_ENABLED=0 编译矩阵校验
 └── docs/
-    ├── wave1-design.md             # Wave 1 详细技术架构、SQLite DDL、E2EE Relay 握手与跨切片接口规范
     ├── harness-protocols.md        # Wave 1A 实测的四家协议字段校准表
     ├── remote-setup.md             # SSH / Tailscale WSS / 自托管 E2EE Relay 远端部署与配对手册
     └── customization.md            # Action Registry、keymap.toml、hooks 与主题定制手册

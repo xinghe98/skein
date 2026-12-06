@@ -6,3 +6,4 @@ libs/*.jar
 *.apk
 *.aab
 .idea/
+.kotlin/
