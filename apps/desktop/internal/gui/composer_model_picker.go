@@ -695,12 +695,12 @@ func (app *App) renderModelPickerChipAndPopover(c *ui.Context, spec ThemeSpec, t
 	starting := app.sessionCreateInFlight
 	disabled := running || syncing || app.harnessSwitchInFlight || starting
 
-	activeHI, activeModel := app.resolveActiveModelInfo(th)
+	_, activeModel := app.resolveActiveModelInfo(th)
 	curHarness := app.effectiveComposerHarness()
 	if th != nil && th.Harness != "" {
 		curHarness = th.Harness
 	}
-	mark, harnessShort := harnessMarkAndShortName(curHarness)
+	_, harnessShort := harnessMarkAndShortName(curHarness)
 	displayName := strings.TrimSpace(activeModel.DisplayName)
 	if displayName == "" && th != nil {
 		displayName = strings.TrimSpace(th.ModelLabel)
@@ -766,19 +766,17 @@ func (app *App) renderModelPickerChipAndPopover(c *ui.Context, spec ThemeSpec, t
 		trigger.Background(t.SurfaceHover)
 	}
 
-	markCol := t.TextMuted
 	textCol := t.TextMuted
-	if !disabled {
-		if activeHI.Available {
-			markCol = t.Accent
-		}
-		if app.modelPickerOpen || trigger.Hovered() {
-			textCol = t.Text
-		}
+	if !disabled && (app.modelPickerOpen || trigger.Hovered()) {
+		textCol = t.Text
 	}
 
+	chipBrand := protocol.ResolveModelBrand(activeModel.ID, activeModel.DisplayName, activeModel.Provider, curHarness)
 	trigger.Children(func() {
-		ui.Text(c, mark).FontSize(12).SingleLine().Shrink(0).TextColor(markCol)
+		logo := renderBrandLogo(c, chipBrand, 14)
+		if disabled {
+			logo.Opacity(0.45)
+		}
 		ui.Text(c, displayName).
 			FontSize(12).
 			SingleLine().
@@ -865,7 +863,7 @@ func (app *App) renderModelPickerStage1(c *ui.Context, spec ThemeSpec, th *threa
 	if th != nil && th.Harness != "" {
 		curHarness = th.Harness
 	}
-	mark, harnessShort := harnessMarkAndShortName(curHarness)
+	_, harnessShort := harnessMarkAndShortName(curHarness)
 
 	ui.Column(c.Key("model-picker-stage1")).
 		Width(popoverW).
@@ -896,7 +894,7 @@ func (app *App) renderModelPickerStage1(c *ui.Context, spec ThemeSpec, th *threa
 				app.modelPickerQuery = ""
 			}
 			curRow.Children(func() {
-				ui.Text(c, mark).FontSize(13).Shrink(0).TextColor(t.Accent)
+				renderBrandLogo(c, protocol.ResolveModelBrand(activeModel.ID, activeModel.DisplayName, activeModel.Provider, curHarness), 16)
 				ui.Column(c).Grow(1).MinWidth(0).Gap(0).Children(func() {
 					ui.Text(c, activeModel.DisplayName).FontSize(13).Bold().SingleLine().TruncateMiddle().TextColor(t.Text)
 					sub := harnessShort
@@ -986,11 +984,9 @@ func (app *App) renderModelPickerStage2(c *ui.Context, spec ThemeSpec, th *threa
 	}
 	listPadRight := popoverListRightInset(fixedListOverflows(listCount, rowH, popoverListGap, modelPickerListMaxH))
 
-	tabFontSize := float32(12)
-	tabPadH := SpaceTight
+	tabPadH := Space2
 	if popoverW < 340 {
-		tabFontSize = 11
-		tabPadH = Space1
+		tabPadH = SpaceTight
 	}
 
 	ui.Column(c.Key("model-picker-stage2")).
@@ -1013,9 +1009,11 @@ func (app *App) renderModelPickerStage2(c *ui.Context, spec ThemeSpec, th *threa
 						starTab := ui.Column(c.Key("model-tab-starred")).
 							Role(ui.RoleTab).
 							Label(m.ModelPickerStarred()).
+							Tooltip(m.ModelPickerStarred()).
 							Checked(starActive).
 							Focusable().
 							Shrink(0).
+							MinWidth(36).
 							AlignItems(ui.Center).
 							Padding(Space1, tabPadH, 0, tabPadH).
 							Gap(Space1).
@@ -1033,12 +1031,12 @@ func (app *App) renderModelPickerStage2(c *ui.Context, spec ThemeSpec, th *threa
 							if starActive {
 								col = t.Accent
 							}
-							ui.Row(c).Height(18).AlignItems(ui.Center).Children(func() {
+							ui.Row(c).Height(22).AlignItems(ui.Center).Children(func() {
 								tabStar := iconStar
 								if starActive {
 									tabStar = iconStarFilled
 								}
-								ui.Icon(c, tabStar).Size(13, 13).TextColor(col)
+								ui.Icon(c, tabStar).Size(14, 14).TextColor(col)
 							})
 							indCol := spec.Transparent
 							if starActive {
@@ -1055,9 +1053,11 @@ func (app *App) renderModelPickerStage2(c *ui.Context, spec ThemeSpec, th *threa
 							tab := ui.Column(c.Key("model-tab-"+tabID)).
 								Role(ui.RoleTab).
 								Label(shortName).
+								Tooltip(shortName).
 								Checked(isActive).
 								Focusable().
 								Shrink(0).
+								MinWidth(36).
 								AlignItems(ui.Center).
 								Padding(Space1, tabPadH, 0, tabPadH).
 								Gap(Space1).
@@ -1071,16 +1071,10 @@ func (app *App) renderModelPickerStage2(c *ui.Context, spec ThemeSpec, th *threa
 								app.modelPickerQuery = ""
 							}
 							tab.Children(func() {
-								col := t.TextMuted
-								if isActive {
-									col = t.Text
-								} else if !hi.Available {
-									col = spec.Tokens.StatusMuted
-								}
-								ui.Row(c).Height(18).AlignItems(ui.Center).Gap(Space1).Children(func() {
-									lbl := ui.Text(c, shortName).FontSize(tabFontSize).SingleLine().TextColor(col)
-									if isActive {
-										lbl.Bold()
+								ui.Row(c).Height(22).AlignItems(ui.Center).Gap(Space1).Children(func() {
+									logo := renderBrandLogo(c, protocol.ResolveHarnessBrand(hi.Kind), 16)
+									if !hi.Available && !isActive {
+										logo.Opacity(0.42)
 									}
 									// "In use" dot: the session's current harness. The underline
 									// below means "browsing"; both may show at once (signoff 1B).
@@ -1373,9 +1367,9 @@ func (app *App) renderModelPickerStage2(c *ui.Context, spec ThemeSpec, th *threa
 											ui.Text(c, "✓").FontSize(12).Bold().SingleLine().TextColor(t.Accent)
 										}
 									})
-									if app.modelPickerTab == "starred" {
-										mk, _ := harnessMarkAndShortName(entry.Harness)
-										ui.Text(c, mk).FontSize(11).Shrink(0).TextColor(t.TextMuted)
+									logo := renderBrandLogo(c, protocol.ResolveModelBrand(entry.Model.ID, entry.Model.DisplayName, entry.Model.Provider, entry.Harness), 15)
+									if rowDisabled {
+										logo.Opacity(0.45)
 									}
 									ui.Column(c).Grow(1).MinWidth(0).Gap(0).Children(func() {
 										nameCol := t.Text

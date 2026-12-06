@@ -47,7 +47,9 @@ func (app *App) renderSidebar(c *ui.Context, spec ThemeSpec) {
 	rowHover, _ := sidebarRowStateBg(spec, app.insetCards)
 
 	col.Children(func() {
-		// 1. Top Brand Header Bar (44px): [panel-left] skein word mark (T3 Code ◧ T3 Code parity)
+		// 1. Top Integrated Brand Header Bar (44px): Orca-style [traffic lights] skein [panel-left]
+		tb := computeTitleBarClearance(c.TitleBar())
+		shellPad := app.shellOuterInsets(tb)
 		headerBorderW := float32(1)
 		headerBorderCol := spec.Tokens.HairlineBorder
 		if sidebarFocused && !app.insetCards {
@@ -60,15 +62,25 @@ func (app *App) renderSidebar(c *ui.Context, spec ThemeSpec) {
 			headerPadH = Space2
 			headerGap = SpaceTight
 		}
+		padLeft := titleBarEdgePad(headerPadH, tb.Left, shellPad.Left)
 		ui.Row(c.Key("sidebar-header")).
-			Height(44).
+			Height(tb.Height).
 			FillWidth().
-			Padding(0, headerPadH).
+			Padding(0, headerPadH, 0, padLeft).
 			Gap(headerGap).
 			AlignItems(ui.Center).
 			BorderWidth(0, 0, headerBorderW, 0).
 			BorderColor(headerBorderCol).
+			DragWindow().
 			Children(func() {
+				ui.Text(c, "skein").
+					FontSize(14).
+					FontWeight(600).
+					SingleLine().
+					TruncateMiddle().
+					MinWidth(0).
+					TextColor(t.Text)
+
 				collapseBtn := ui.ButtonBase(c.Key("btn-collapse-sidebar")).
 					Label(m.HeaderToggleSidebar()).
 					Tooltip(m.HeaderToggleSidebar()).
@@ -90,13 +102,6 @@ func (app *App) renderSidebar(c *ui.Context, spec ThemeSpec) {
 					_ = reg.Execute(vim.ActionToggleSidebar, nil)
 				}
 
-				ui.Text(c, "skein").
-					FontSize(14).
-					FontWeight(600).
-					SingleLine().
-					TruncateMiddle().
-					MinWidth(0).
-					TextColor(t.Text)
 				ui.Spacer(c)
 				app.renderSidebarGroupMenuTriggerAndPopover(c, spec, rowHover, compactHeader)
 			})
@@ -922,13 +927,10 @@ func (app *App) renderT3ThreadRow(
 					TextColor(spec.BadgeDeletion)
 			}
 
-			mark, shortName := harnessMarkAndShortName(th.Harness)
-			ui.Text(c, mark).
-				FontSize(12).
-				SingleLine().
-				Shrink(0).
-				Tooltip(shortName).
-				TextColor(sidebarHarnessTint(spec, th.Harness))
+			_, shortName := harnessMarkAndShortName(th.Harness)
+			renderBrandLogo(c, protocol.ResolveHarnessBrand(th.Harness), 13).
+				Label(shortName).
+				Tooltip(shortName)
 		})
 	})
 }

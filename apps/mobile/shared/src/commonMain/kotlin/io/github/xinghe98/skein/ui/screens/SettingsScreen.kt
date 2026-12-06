@@ -91,6 +91,7 @@ import io.github.xinghe98.skein.state.MainTab
 import io.github.xinghe98.skein.state.SkeinThemeId
 import io.github.xinghe98.skein.state.SkeinUiActions
 import io.github.xinghe98.skein.state.SkeinUiState
+import io.github.xinghe98.skein.ui.components.BrandLogo
 import io.github.xinghe98.skein.ui.components.SkeinPill
 import io.github.xinghe98.skein.ui.components.ZeronFloatingChromeBottomPadding
 import io.github.xinghe98.skein.ui.components.ZeronIconTile
@@ -103,12 +104,13 @@ import io.github.xinghe98.skein.ui.components.ZeronSegmentedRow
 import io.github.xinghe98.skein.ui.components.ZeronSlidingPillBar
 import io.github.xinghe98.skein.ui.components.ZeronStatusBarScrim
 import io.github.xinghe98.skein.ui.components.ZeronTonalCircleButton
-import io.github.xinghe98.skein.ui.components.harnessGlyph
 import io.github.xinghe98.skein.ui.components.harnessShortName
+import io.github.xinghe98.skein.ui.components.resolveHarnessBrand
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.SkeinThemeProvider
 import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
+import io.github.xinghe98.skein.ui.theme.Space1
 import io.github.xinghe98.skein.ui.theme.Space2
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
 import io.github.xinghe98.skein.ui.theme.skeinColorsFor
@@ -295,12 +297,27 @@ fun SettingsScreen(
                     ApprovalPolicyMode.ASK_ALL to skeinString(SkeinStr.settings_approval_policy_ask_all),
                 )
                 val peerOptions = listOf(
-                    ProtocolConstants.PEER_POLICY_OFF to skeinString(SkeinStr.settings_peer_policy_off),
-                    ProtocolConstants.PEER_POLICY_AMBIENT_READ to skeinString(SkeinStr.settings_peer_policy_ambient_read),
-                    ProtocolConstants.PEER_POLICY_ASK_ON_WAKE to skeinString(SkeinStr.settings_peer_policy_ask_on_wake),
-                    ProtocolConstants.PEER_POLICY_AUTO_COLLABORATE to skeinString(SkeinStr.settings_peer_policy_auto_collaborate),
+                    Triple(
+                        ProtocolConstants.PEER_POLICY_OFF,
+                        skeinString(SkeinStr.settings_peer_policy_off),
+                        skeinString(SkeinStr.settings_peer_policy_off_desc),
+                    ),
+                    Triple(
+                        ProtocolConstants.PEER_POLICY_AMBIENT_READ,
+                        skeinString(SkeinStr.settings_peer_policy_ambient_read),
+                        skeinString(SkeinStr.settings_peer_policy_ambient_read_desc),
+                    ),
+                    Triple(
+                        ProtocolConstants.PEER_POLICY_ASK_ON_WAKE,
+                        skeinString(SkeinStr.settings_peer_policy_ask_on_wake),
+                        skeinString(SkeinStr.settings_peer_policy_ask_on_wake_desc),
+                    ),
+                    Triple(
+                        ProtocolConstants.PEER_POLICY_AUTO_COLLABORATE,
+                        skeinString(SkeinStr.settings_peer_policy_auto_collaborate),
+                        skeinString(SkeinStr.settings_peer_policy_auto_collaborate_desc),
+                    ),
                 )
-                val selectedPeerIdx = peerOptions.indexOfFirst { it.first == currentPeerPolicy.policy }.coerceAtLeast(0)
 
                 ZeronSegmentedGroup(count = 7) { idx, shape ->
                     when (idx) {
@@ -367,9 +384,15 @@ fun SettingsScreen(
                                         ProtocolConstants.HARNESS_AGY to SkeinStr.harness_agy,
                                     ).forEach { (kind, labelKey) ->
                                         ZeronPill(
-                                            label = "${harnessGlyph(kind)} ${skeinString(labelKey)}",
+                                            label = skeinString(labelKey),
                                             selected = uiState.defaultHarness == kind,
                                             onClick = { actions.onSetDefaultHarness(kind) },
+                                            leadingContent = {
+                                                BrandLogo(
+                                                    brand = resolveHarnessBrand(kind),
+                                                    size = 15.dp,
+                                                )
+                                            },
                                         )
                                     }
                                 }
@@ -521,7 +544,7 @@ fun SettingsScreen(
                             }
                         }
 
-                        // 1F. Peer Collaboration Policy (4-way Sliding Pill Bar)
+                        // 1F. Peer Collaboration Policy (4-way Zeron radio cards with detailed bilingual descriptions)
                         5 -> ZeronSegmentedRow(shape = shape) {
                             Column(
                                 modifier = Modifier.alpha(if (targetPeerHostId.isNotBlank()) 1f else 0.5f),
@@ -551,24 +574,83 @@ fun SettingsScreen(
                                         )
                                     }
                                 }
-                                ZeronSlidingPillBar(
-                                    labels = peerOptions.map { it.second },
-                                    selectedIndex = selectedPeerIdx,
-                                    onSelect = { chosen ->
-                                        if (targetPeerHostId.isNotBlank()) {
-                                            actions.onUpdatePeerPolicy(
-                                                targetPeerHostId,
-                                                "",
-                                                currentPeerPolicy.copy(policy = peerOptions[chosen].first),
-                                            )
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    peerOptions.forEach { (policyValue, labelText, descText) ->
+                                        val isSelected = currentPeerPolicy.policy == policyValue
+                                        val radioInteraction = remember { MutableInteractionSource() }
+                                        val radioBg by animateColorAsState(
+                                            targetValue = if (isSelected) {
+                                                colors.accent.copy(alpha = 0.14f)
+                                            } else {
+                                                MaterialTheme.colorScheme.surfaceContainerHigh
+                                            },
+                                            animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+                                            label = "peer-policy-card-bg",
+                                        )
+                                        Surface(
+                                            onClick = {
+                                                if (targetPeerHostId.isNotBlank()) {
+                                                    actions.onUpdatePeerPolicy(
+                                                        targetPeerHostId,
+                                                        "",
+                                                        currentPeerPolicy.copy(policy = policyValue),
+                                                    )
+                                                }
+                                            },
+                                            enabled = targetPeerHostId.isNotBlank(),
+                                            interactionSource = radioInteraction,
+                                            shape = RoundedCornerShape(16.dp),
+                                            color = radioBg,
+                                            border = if (isSelected) {
+                                                BorderStroke(1.dp, colors.accent.copy(alpha = 0.65f))
+                                            } else {
+                                                null
+                                            },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .defaultMinSize(minHeight = 48.dp)
+                                                .zeronPressScale(radioInteraction, pressedScale = 0.985f),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.weight(1f),
+                                                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                                                ) {
+                                                    Text(
+                                                        text = labelText,
+                                                        color = if (isSelected) colors.accent else colors.text,
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                    Text(
+                                                        text = descText,
+                                                        color = colors.textMuted,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                    )
+                                                }
+                                                if (isSelected) {
+                                                    Icon(
+                                                        imageVector = Icons.Outlined.Check,
+                                                        contentDescription = null,
+                                                        tint = colors.accent,
+                                                        modifier = Modifier.size(18.dp),
+                                                    )
+                                                }
+                                            }
                                         }
-                                    },
-                                )
-                                Text(
-                                    text = "${skeinString(SkeinStr.settings_peer_policy_label)}: ${peerOptions[selectedPeerIdx].second}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = colors.accent,
-                                )
+                                    }
+                                }
                             }
                         }
 
@@ -1273,11 +1355,30 @@ fun SettingsScreen(
                                         verticalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
                                         detectedHarnesses.forEach { kind ->
-                                            SkeinPill(
-                                                label = "${harnessGlyph(kind)} ${harnessShortName(kind)}",
-                                                accentColor = colors.accent,
-                                                monospace = true,
-                                            )
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = lerp(colors.surfaceInset, colors.accent, 0.14f),
+                                                border = BorderStroke(0.5.dp, colors.accent.copy(alpha = 0.45f)),
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = Space2, vertical = Space1),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(Space1),
+                                                ) {
+                                                    BrandLogo(
+                                                        brand = resolveHarnessBrand(kind),
+                                                        size = 13.dp,
+                                                    )
+                                                    Text(
+                                                        text = harnessShortName(kind),
+                                                        color = colors.accent,
+                                                        style = SkeinTypographyTokens.monoSmall,
+                                                        fontWeight = FontWeight.Medium,
+                                                        maxLines = 1,
+                                                        softWrap = false,
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }

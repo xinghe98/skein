@@ -965,7 +965,7 @@ fun ModelEffortHarnessSheet(
 
     val subtitleText = remember(normalizedHarness, hostName) {
         listOf(
-            "${harnessGlyph(normalizedHarness)} ${harnessShortName(normalizedHarness)}",
+            harnessShortName(normalizedHarness),
             hostName.takeIf { it.isNotBlank() },
         ).filterNotNull().joinToString(" · ")
     }
@@ -1063,6 +1063,12 @@ fun ModelEffortHarnessSheet(
                             harness = normalizedHarness,
                             projectName = activeModel.displayName.ifBlank { activeModel.id },
                             size = 42.dp,
+                            brand = resolveModelBrand(
+                                modelId = activeModel.id,
+                                displayName = activeModel.displayName,
+                                provider = activeModel.provider,
+                                harness = normalizedHarness,
+                            ),
                         )
                         Column(
                             modifier = Modifier.weight(1f),
@@ -1105,9 +1111,9 @@ fun ModelEffortHarnessSheet(
                     onSelectEffort = onSelectEffort,
                 )
             } else {
-                // Stage 2: Full Catalog with ZeronSlidingPillBar Provider Switcher
+                // Stage 2: Full Catalog with Icon-Only Brand ZeronSlidingPillBar Provider Switcher
                 val harnessLabels = catalog.map { localizedHarnessTabName(it.kind) }
-                val harnessGlyphs = catalog.map { harnessGlyph(it.kind) }
+                val inUseHarnessIdx = catalog.indexOfFirst { it.kind == normalizedHarness }
                 val currentHarnessIdx = catalog.indexOfFirst {
                     it.kind == (if (selectedTab == TAB_STARRED) lastHarnessTab else selectedTab)
                 }.coerceAtLeast(0)
@@ -1120,7 +1126,19 @@ fun ModelEffortHarnessSheet(
                         lastHarnessTab = picked
                         selectedTab = picked
                     },
-                    leadingGlyphs = harnessGlyphs,
+                    leadingIcons = catalog.map { hi ->
+                        val isTabSelected = selectedTab == hi.kind
+                        val isInUse = hi.kind == normalizedHarness
+                        {
+                            BrandLogo(
+                                brand = resolveHarnessBrand(hi.kind),
+                                size = 18.dp,
+                                alpha = if (isTabSelected || isInUse) 1f else 0.72f,
+                            )
+                        }
+                    },
+                    iconOnly = true,
+                    inUseIndex = inUseHarnessIdx,
                     height = 44.dp,
                     modifier = Modifier.alpha(if (selectedTab == TAB_STARRED) 0.55f else 1f),
                 )
@@ -1344,13 +1362,27 @@ fun ModelEffortHarnessSheet(
                             .height(EFFORT_SECTION_HEIGHT),
                         contentAlignment = Alignment.CenterStart,
                     ) {
-                        Text(
-                            text = "${harnessGlyph(normalizedHarness)} ${activeModel.displayName.ifBlank { activeModel.id }}",
-                            color = colors.textMuted,
-                            style = SkeinTypographyTokens.monoSmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(SpaceTight),
+                        ) {
+                            BrandLogo(
+                                brand = resolveModelBrand(
+                                    modelId = activeModel.id,
+                                    displayName = activeModel.displayName,
+                                    provider = activeModel.provider,
+                                    harness = normalizedHarness,
+                                ),
+                                size = 14.dp,
+                            )
+                            Text(
+                                text = activeModel.displayName.ifBlank { activeModel.id },
+                                color = colors.textMuted,
+                                style = SkeinTypographyTokens.monoSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }
@@ -1426,6 +1458,16 @@ private fun ModelCatalogRow(
                     modifier = Modifier.size(18.dp),
                 )
             }
+            BrandLogo(
+                brand = resolveModelBrand(
+                    modelId = model.id,
+                    displayName = model.displayName,
+                    provider = model.provider,
+                    harness = harnessKind,
+                ),
+                size = 16.dp,
+            )
+            Spacer(modifier = Modifier.width(Space1))
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(2.dp),

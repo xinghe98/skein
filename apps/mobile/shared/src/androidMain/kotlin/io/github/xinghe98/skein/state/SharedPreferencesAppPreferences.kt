@@ -79,9 +79,9 @@ class SharedPreferencesAppPreferences(
     }
 
     override fun getDefaultAccessMode(): String =
-        prefs.getString(KEY_DEFAULT_ACCESS_MODE, ProtocolConstants.ACCESS_ASK)
-            ?.ifBlank { ProtocolConstants.ACCESS_ASK }
-            ?: ProtocolConstants.ACCESS_ASK
+        prefs.getString(KEY_DEFAULT_ACCESS_MODE, ProtocolConstants.ACCESS_FULL_AUTO)
+            ?.ifBlank { ProtocolConstants.ACCESS_FULL_AUTO }
+            ?: ProtocolConstants.ACCESS_FULL_AUTO
 
     override fun setDefaultAccessMode(mode: String) {
         prefs.edit().putString(KEY_DEFAULT_ACCESS_MODE, mode).apply()

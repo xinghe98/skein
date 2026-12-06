@@ -163,8 +163,8 @@ data class DraftSessionState(
     val harness: String = ProtocolConstants.HARNESS_CODEX,
     val model: String = "",
     val reasoningEffort: String = "",
-    val accessMode: String = ProtocolConstants.ACCESS_ASK,
-    val nonPlanAccessMode: String = ProtocolConstants.ACCESS_ASK,
+    val accessMode: String = ProtocolConstants.ACCESS_FULL_AUTO,
+    val nonPlanAccessMode: String = ProtocolConstants.ACCESS_FULL_AUTO,
     val prompt: String = "",
     val attachments: List<ContextAttachment> = emptyList(),
     val isSubmitting: Boolean = false,
@@ -249,7 +249,7 @@ data class SkeinUiState(
     val projectOpenModalVisible: Boolean = false,
     val projectModalDismissedEmpty: Boolean = false,
     val defaultHarness: String = ProtocolConstants.HARNESS_CODEX,
-    val defaultAccessMode: String = ProtocolConstants.ACCESS_ASK,
+    val defaultAccessMode: String = ProtocolConstants.ACCESS_FULL_AUTO,
     val approvalPolicy: ApprovalPolicyMode = ApprovalPolicyMode.BOUNDARY,
     val starredModels: Set<String> = emptySet(),
     val soundPrefs: NotificationSoundPrefs = NotificationSoundPrefs(),
@@ -385,7 +385,7 @@ interface AppPreferences {
     fun setDiffOrder(mode: DiffOrderMode) = Unit
     fun getDefaultHarness(): String = ProtocolConstants.HARNESS_CODEX
     fun setDefaultHarness(harness: String) = Unit
-    fun getDefaultAccessMode(): String = ProtocolConstants.ACCESS_ASK
+    fun getDefaultAccessMode(): String = ProtocolConstants.ACCESS_FULL_AUTO
     fun setDefaultAccessMode(mode: String) = Unit
     fun getApprovalPolicy(): ApprovalPolicyMode = ApprovalPolicyMode.BOUNDARY
     fun setApprovalPolicy(mode: ApprovalPolicyMode) = Unit
@@ -405,7 +405,7 @@ class InMemoryAppPreferences(
     private var insetCards: Boolean = true,
     private var diffOrder: DiffOrderMode = DiffOrderMode.SMART,
     private var defaultHarness: String = ProtocolConstants.HARNESS_CODEX,
-    private var defaultAccessMode: String = ProtocolConstants.ACCESS_ASK,
+    private var defaultAccessMode: String = ProtocolConstants.ACCESS_FULL_AUTO,
     private var approvalPolicy: ApprovalPolicyMode = ApprovalPolicyMode.BOUNDARY,
     private var starredModels: Set<String> = emptySet(),
     private var soundPrefs: NotificationSoundPrefs = NotificationSoundPrefs(),
@@ -976,7 +976,7 @@ class SkeinAppViewModel(
     }
 
     fun setDefaultAccessMode(mode: String) {
-        val trimmed = mode.trim().ifEmpty { ProtocolConstants.ACCESS_ASK }
+        val trimmed = mode.trim().ifEmpty { ProtocolConstants.ACCESS_FULL_AUTO }
         preferences.setDefaultAccessMode(trimmed)
         _uiState.update { it.copy(defaultAccessMode = trimmed) }
     }
@@ -1277,8 +1277,8 @@ class SkeinAppViewModel(
             ?: hostHarnesses.firstOrNull { it.available }
         val defaultModel = matchingHarness?.models?.firstOrNull { it.default }
             ?: matchingHarness?.models?.firstOrNull()
-        val baseAccess = state.defaultAccessMode.takeIf { it != ProtocolConstants.ACCESS_PLAN }
-            ?: ProtocolConstants.ACCESS_ASK
+        val baseAccess = state.defaultAccessMode.takeIf { it.isNotBlank() && it != ProtocolConstants.ACCESS_PLAN }
+            ?: ProtocolConstants.ACCESS_FULL_AUTO
 
         _uiState.update {
             it.copy(
@@ -1292,7 +1292,7 @@ class SkeinAppViewModel(
                     harness = matchingHarness?.kind ?: defaultHarness,
                     model = defaultModel?.id.orEmpty(),
                     reasoningEffort = defaultModel?.reasoningEffort.orEmpty(),
-                    accessMode = state.defaultAccessMode.ifBlank { ProtocolConstants.ACCESS_ASK },
+                    accessMode = state.defaultAccessMode.ifBlank { ProtocolConstants.ACCESS_FULL_AUTO },
                     nonPlanAccessMode = baseAccess,
                 ),
             )
@@ -1322,11 +1322,11 @@ class SkeinAppViewModel(
             val nextDraft = if (draft.accessMode == ProtocolConstants.ACCESS_PLAN) {
                 val restored = draft.nonPlanAccessMode
                     .takeIf { it.isNotBlank() && it != ProtocolConstants.ACCESS_PLAN }
-                    ?: ProtocolConstants.ACCESS_ASK
+                    ?: ProtocolConstants.ACCESS_FULL_AUTO
                 draft.copy(accessMode = restored)
             } else {
                 draft.copy(
-                    nonPlanAccessMode = draft.accessMode.ifBlank { ProtocolConstants.ACCESS_ASK },
+                    nonPlanAccessMode = draft.accessMode.ifBlank { ProtocolConstants.ACCESS_FULL_AUTO },
                     accessMode = ProtocolConstants.ACCESS_PLAN,
                 )
             }
@@ -1508,10 +1508,10 @@ class SkeinAppViewModel(
                 ?.takeIf { it.isNotBlank() && it != ProtocolConstants.ACCESS_PLAN }
                 ?: _uiState.value.defaultAccessMode
                     .takeIf { it.isNotBlank() && it != ProtocolConstants.ACCESS_PLAN }
-                ?: ProtocolConstants.ACCESS_ASK
+                ?: ProtocolConstants.ACCESS_FULL_AUTO
             setSessionAccessMode(sessionId, restored)
         } else {
-            val prevMode = session.accessMode.ifBlank { ProtocolConstants.ACCESS_ASK }
+            val prevMode = session.accessMode.ifBlank { ProtocolConstants.ACCESS_FULL_AUTO }
             _uiState.update { cur ->
                 cur.copy(nonPlanAccessModeBySession = cur.nonPlanAccessModeBySession + (sessionId to prevMode))
             }

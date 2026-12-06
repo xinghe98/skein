@@ -31,21 +31,28 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import io.github.xinghe98.skein.platform.rememberPlatformReduceMotion
+import io.github.xinghe98.skein.protocol.ProtocolConstants
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.sin
 import kotlin.time.TimeSource
 
@@ -317,6 +324,352 @@ fun BraidedThinkingIndicator(
                 radius = diameterPx / 2f,
                 center = Offset(bx, by),
             )
+        }
+    }
+}
+
+/**
+ * Gentle 3-dot breathing ellipsis indicator for optimistic message delivery,
+ * honoring OS Reduced Motion with a calm static 3-dot fallback.
+ */
+@Composable
+fun GentleEllipsisIndicator(
+    color: Color,
+    modifier: Modifier = Modifier,
+    contentDescription: String? = null,
+) {
+    val reducedMotion = rememberReducedMotion()
+    var phase by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(reducedMotion) {
+        if (reducedMotion) {
+            phase = 0f
+            return@LaunchedEffect
+        }
+        val startMark = TimeSource.Monotonic.markNow()
+        val periodSec = 1.40
+        while (isActive) {
+            val elapsedNs = startMark.elapsedNow().inWholeNanoseconds % 3_600_000_000_000L
+            val elapsedSec = elapsedNs / 1_000_000_000.0
+            phase = ((elapsedSec / periodSec) * 2.0 * PI).toFloat()
+            delay(SkeinMotion.ThinkingFrameIntervalMs)
+        }
+    }
+
+    val semanticsModifier = if (contentDescription != null) {
+        modifier.semantics { this.contentDescription = contentDescription }
+    } else {
+        modifier
+    }
+
+    Canvas(
+        modifier = semanticsModifier.defaultMinSize(minWidth = 22.dp, minHeight = 14.dp),
+    ) {
+        if (size.width <= 2f || size.height <= 2f) return@Canvas
+
+        val padX = 3.dp.toPx()
+        val spanW = (size.width - 2f * padX).coerceAtLeast(1f)
+        val cy = size.height * 0.5f
+        val positions = floatArrayOf(0.15f, 0.50f, 0.85f)
+
+        if (reducedMotion) {
+            val dotRadius = 1.75.dp.toPx()
+            for (k in 0 until 3) {
+                drawCircle(
+                    color = color.copy(alpha = 0.72f),
+                    radius = dotRadius,
+                    center = Offset(padX + spanW * positions[k], cy),
+                )
+            }
+            return@Canvas
+        }
+
+        val liftMax = 0.9.dp.toPx()
+        for (k in 0 until 3) {
+            val wave = (0.5 + 0.5 * sin(phase.toDouble() - k * 1.15)).toFloat()
+            val dotAlpha = 0.28f + 0.67f * wave
+            val dotRadius = (1.50f + 0.60f * wave).dp.toPx()
+            val bx = padX + spanW * positions[k]
+            val by = cy - liftMax * wave
+            drawCircle(
+                color = color.copy(alpha = dotAlpha),
+                radius = dotRadius,
+                center = Offset(bx, by),
+            )
+        }
+    }
+}
+
+enum class ActivityLoaderKind {
+    COMMAND,
+    SCAN,
+    EDIT,
+    SUBAGENT,
+    TOOL,
+}
+
+fun classifyActivityLoaderKind(
+    category: String,
+    kind: String = "",
+    name: String = "",
+): ActivityLoaderKind {
+    val cat = category.trim().lowercase()
+    val k = kind.trim().lowercase()
+    val n = name.trim().lowercase()
+
+    when (cat) {
+        ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT -> return ActivityLoaderKind.SUBAGENT
+        ProtocolConstants.ACTIVITY_CATEGORY_COMMAND -> return ActivityLoaderKind.COMMAND
+        ProtocolConstants.ACTIVITY_CATEGORY_EDIT -> return ActivityLoaderKind.EDIT
+    }
+
+    val combined = "$k $n"
+    if (matchesAnyToken(combined, SCAN_LOADER_KEYWORDS)) {
+        return ActivityLoaderKind.SCAN
+    }
+    if (matchesAnyToken(combined, COMMAND_LOADER_KEYWORDS)) {
+        return ActivityLoaderKind.COMMAND
+    }
+    if (matchesAnyToken(combined, EDIT_LOADER_KEYWORDS)) {
+        return ActivityLoaderKind.EDIT
+    }
+    if (matchesAnyToken(combined, SUBAGENT_LOADER_KEYWORDS)) {
+        return ActivityLoaderKind.SUBAGENT
+    }
+    return ActivityLoaderKind.TOOL
+}
+
+private val SCAN_LOADER_KEYWORDS = listOf(
+    "read", "search", "grep", "ripgrep", "glob", "find", "list", "ls",
+    "fetch", "web", "browse", "inspect", "view", "scan", "query", "lookup",
+)
+private val COMMAND_LOADER_KEYWORDS = listOf(
+    "command", "cmd", "exec", "shell", "bash", "terminal", "pwsh", "powershell", "run_command",
+)
+private val EDIT_LOADER_KEYWORDS = listOf(
+    "edit", "write", "patch", "replace", "apply", "create_file", "delete_file", "refactor",
+)
+private val SUBAGENT_LOADER_KEYWORDS = listOf(
+    "subagent", "agent", "delegate", "swarm", "spawn", "task",
+)
+
+private fun matchesAnyToken(haystack: String, keywords: List<String>): Boolean {
+    if (haystack.isBlank()) return false
+    val tokens = haystack.split(Regex("[^a-z0-9_]+")).filter { it.isNotEmpty() }
+    for (kw in keywords) {
+        if (kw.contains('_')) {
+            if (haystack.contains(kw)) return true
+        } else {
+            for (tok in tokens) {
+                if (tok == kw || tok.startsWith(kw)) return true
+            }
+        }
+    }
+    return false
+}
+
+/**
+ * Distinct non-thinking Canvas activity loaders matching activity semantics:
+ * - COMMAND: rhythmic 3-bar equalizer
+ * - SCAN (read/search/grep/fetch): rotating sweep arc
+ * - EDIT: shimmering code lines
+ * - SUBAGENT: dual-node relay pulse
+ * - TOOL / MCP: orbiting beads around an anchor
+ *
+ * All animations throttle to 30fps and degrade to clear static emblems under OS Reduced Motion.
+ */
+@Composable
+fun ActivityCategoryLoader(
+    category: String,
+    kind: String = "",
+    name: String = "",
+    color: Color = SkeinTheme.tokens.statusWorking,
+    modifier: Modifier = Modifier,
+    mutedColor: Color = SkeinTheme.colors.textMuted,
+    strokeWidthDp: Float = SkeinTheme.tokens.glyphStroke,
+) {
+    val loaderKind = remember(category, kind, name) {
+        classifyActivityLoaderKind(category = category, kind = kind, name = name)
+    }
+    val reducedMotion = rememberReducedMotion()
+    var phase by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(reducedMotion, loaderKind) {
+        if (reducedMotion) {
+            phase = 0f
+            return@LaunchedEffect
+        }
+        val startMark = TimeSource.Monotonic.markNow()
+        val periodSec = when (loaderKind) {
+            ActivityLoaderKind.COMMAND -> 1.15
+            ActivityLoaderKind.SCAN -> 1.35
+            ActivityLoaderKind.EDIT -> 1.50
+            ActivityLoaderKind.SUBAGENT -> 1.45
+            ActivityLoaderKind.TOOL -> 1.60
+        }
+        while (isActive) {
+            val elapsedNs = startMark.elapsedNow().inWholeNanoseconds % 3_600_000_000_000L
+            val elapsedSec = elapsedNs / 1_000_000_000.0
+            phase = ((elapsedSec / periodSec) * 2.0 * PI).toFloat()
+            delay(SkeinMotion.ThinkingFrameIntervalMs)
+        }
+    }
+
+    Canvas(
+        modifier = modifier.defaultMinSize(minWidth = 16.dp, minHeight = 16.dp),
+    ) {
+        if (size.width <= 2f || size.height <= 2f) return@Canvas
+
+        val w = size.width
+        val h = size.height
+        val minDim = min(w, h)
+        val strokePx = max(1.0f, strokeWidthDp * 0.95f).dp.toPx()
+
+        when (loaderKind) {
+            ActivityLoaderKind.COMMAND -> {
+                val barW = max(1.6.dp.toPx(), minDim * 0.16f)
+                val xs = floatArrayOf(w * 0.22f, w * 0.50f, w * 0.78f)
+                val staticRatios = floatArrayOf(0.46f, 0.78f, 0.56f)
+                val maxH = h * 0.80f
+                val corner = CornerRadius(barW / 2f, barW / 2f)
+                for (k in 0 until 3) {
+                    val ratio = if (reducedMotion) {
+                        staticRatios[k]
+                    } else {
+                        val s = (0.5 + 0.5 * sin(phase.toDouble() + k * 1.45)).toFloat()
+                        0.28f + 0.54f * s
+                    }
+                    val barH = (maxH * ratio).coerceAtLeast(barW)
+                    val topY = (h - barH) * 0.5f
+                    val tint = mixOklab(color, mutedColor, k * 0.12f).copy(alpha = 0.72f + 0.28f * ratio)
+                    drawRoundRect(
+                        color = tint,
+                        topLeft = Offset(xs[k] - barW / 2f, topY),
+                        size = Size(barW, barH),
+                        cornerRadius = corner,
+                    )
+                }
+            }
+
+            ActivityLoaderKind.SCAN -> {
+                val radius = minDim * 0.36f
+                val cx = w * 0.5f
+                val cy = h * 0.5f
+                val topLeft = Offset(cx - radius, cy - radius)
+                val arcSize = Size(radius * 2f, radius * 2f)
+                drawCircle(
+                    color = mutedColor.copy(alpha = 0.28f),
+                    radius = radius,
+                    center = Offset(cx, cy),
+                    style = Stroke(width = strokePx),
+                )
+                val startDeg = if (reducedMotion) -60f else ((phase / (2.0 * PI)) * 360.0).toFloat()
+                val sweepDeg = 115f
+                drawArc(
+                    color = color,
+                    startAngle = startDeg,
+                    sweepAngle = sweepDeg,
+                    useCenter = false,
+                    topLeft = topLeft,
+                    size = arcSize,
+                    style = Stroke(width = strokePx * 1.15f, cap = StrokeCap.Round),
+                )
+                val tipRad = ((startDeg + sweepDeg) * PI / 180.0)
+                val tipX = cx + radius * cos(tipRad).toFloat()
+                val tipY = cy + radius * sin(tipRad).toFloat()
+                drawCircle(
+                    color = color,
+                    radius = max(1.1.dp.toPx(), strokePx * 0.85f),
+                    center = Offset(tipX, tipY),
+                )
+            }
+
+            ActivityLoaderKind.EDIT -> {
+                val padX = w * 0.12f
+                val usableW = (w - 2f * padX).coerceAtLeast(2f)
+                val lineH = max(1.5.dp.toPx(), h * 0.13f)
+                val ys = floatArrayOf(h * 0.24f, h * 0.50f, h * 0.76f)
+                val widths = floatArrayOf(0.84f, 0.58f, 0.72f)
+                val corner = CornerRadius(lineH / 2f, lineH / 2f)
+                for (k in 0 until 3) {
+                    val weight = if (reducedMotion) {
+                        if (k == 0) 0.90f else 0.42f
+                    } else {
+                        (0.5 + 0.5 * sin(phase.toDouble() - k * 1.25)).toFloat()
+                    }
+                    val barColor = mixOklab(mutedColor, color, 0.25f + 0.75f * weight)
+                        .copy(alpha = 0.45f + 0.55f * weight)
+                    drawRoundRect(
+                        color = barColor,
+                        topLeft = Offset(padX, ys[k] - lineH / 2f),
+                        size = Size(usableW * widths[k], lineH),
+                        cornerRadius = corner,
+                    )
+                }
+            }
+
+            ActivityLoaderKind.SUBAGENT -> {
+                val leftX = w * 0.22f
+                val rightX = w * 0.78f
+                val cy = h * 0.5f
+                val nodeR = max(1.7.dp.toPx(), minDim * 0.14f)
+                drawLine(
+                    color = mutedColor.copy(alpha = 0.38f),
+                    start = Offset(leftX, cy),
+                    end = Offset(rightX, cy),
+                    strokeWidth = strokePx,
+                    cap = StrokeCap.Round,
+                )
+                val t = if (reducedMotion) 0.5f else (0.5 - 0.5 * cos(phase.toDouble())).toFloat()
+                val leftPulse = 1f - t
+                val rightPulse = t
+                drawCircle(
+                    color = mixOklab(mutedColor, color, 0.35f + 0.65f * leftPulse),
+                    radius = nodeR * (0.85f + 0.25f * leftPulse),
+                    center = Offset(leftX, cy),
+                )
+                drawCircle(
+                    color = mixOklab(mutedColor, color, 0.35f + 0.65f * rightPulse),
+                    radius = nodeR * (0.85f + 0.25f * rightPulse),
+                    center = Offset(rightX, cy),
+                )
+                val pulseX = leftX + (rightX - leftX) * t
+                drawCircle(
+                    color = color,
+                    radius = nodeR * 0.72f,
+                    center = Offset(pulseX, cy),
+                )
+            }
+
+            ActivityLoaderKind.TOOL -> {
+                val cx = w * 0.5f
+                val cy = h * 0.5f
+                val orbitR = minDim * 0.33f
+                drawCircle(
+                    color = mutedColor.copy(alpha = 0.22f),
+                    radius = orbitR,
+                    center = Offset(cx, cy),
+                    style = Stroke(width = strokePx * 0.85f),
+                )
+                drawCircle(
+                    color = mutedColor.copy(alpha = 0.55f),
+                    radius = max(1.2.dp.toPx(), minDim * 0.10f),
+                    center = Offset(cx, cy),
+                )
+                val baseAngle = if (reducedMotion) -PI / 4.0 else phase.toDouble()
+                val beadR = max(1.5.dp.toPx(), minDim * 0.13f)
+                for (k in 0 until 2) {
+                    val ang = baseAngle + k * PI
+                    val bx = cx + orbitR * cos(ang).toFloat()
+                    val by = cy + orbitR * sin(ang).toFloat()
+                    val beadColor = if (k == 0) color else mixOklab(color, mutedColor, 0.35f)
+                    drawCircle(
+                        color = beadColor,
+                        radius = beadR,
+                        center = Offset(bx, by),
+                    )
+                }
+            }
         }
     }
 }

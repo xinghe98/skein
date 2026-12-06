@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none">
+  <defs>
+    <linearGradient id="anthropic-grad" x1="3" y1="3" x2="21" y2="21" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E28463"/>
+      <stop offset="100%" stop-color="#C96442"/>
+    </linearGradient>
+  </defs>
+  <g stroke="url(#anthropic-grad)" stroke-width="2.05" stroke-linecap="round">
+    <line x1="12" y1="2.4" x2="12" y2="21.6"/>
+    <line x1="12" y1="3.4" x2="12" y2="20.6" transform="rotate(36 12 12)"/>
+    <line x1="12" y1="2.6" x2="12" y2="21.4" transform="rotate(72 12 12)"/>
+    <line x1="12" y1="3.4" x2="12" y2="20.6" transform="rotate(108 12 12)"/>
+    <line x1="12" y1="2.6" x2="12" y2="21.4" transform="rotate(144 12 12)"/>
+  </g>
+  <circle cx="12" cy="12" r="2.8" fill="url(#anthropic-grad)"/>
+</svg>

@@ -377,7 +377,7 @@ func (s *draftFlowMockServer) serve(st *pipeJSONStream) {
 			}
 			access := p.AccessMode
 			if access == "" {
-				access = protocol.AccessAsk
+				access = protocol.AccessFullAuto
 			}
 			model := strings.TrimSpace(p.Model)
 			if model == "" {
@@ -652,7 +652,7 @@ func TestOpenProjectSidebarShowsProjectInfoNeverEmptySearch(t *testing.T) {
 	centerRect := ui.Rect{X: divs[0].X, Y: 0, W: divs[1].X - divs[0].X, H: 580}
 	emptyNewBtn := requireAccess(t, tt, ui.RoleButton, "+ 新建会话")
 	assertRectInside(t, "sidebar empty new-thread button inside 920x580 sidebar", emptyNewBtn.Bounds, sidebarRect)
-	accessChip := requireAccess(t, tt, ui.RoleButton, "需批准")
+	accessChip := requireAccess(t, tt, ui.RoleButton, "完全访问")
 	assertRectInside(t, "draft access chip inside 920x580 center", accessChip.Bounds, centerRect)
 	modelChip := requireAccess(t, tt, ui.RoleButton, "Codex · GPT-5.3 Codex · 中")
 	assertRectInside(t, "draft model/harness chip inside 920x580 center", modelChip.Bounds, centerRect)
@@ -714,7 +714,7 @@ func TestBottomLeftHarnessSelectorAndDraftPromptAutoCreateSession(t *testing.T) 
 	}
 
 	// 2. Access popover & Place/Checkout popover also work in draft state BEFORE sending first message.
-	if err := tt.Click("Supervised"); err != nil {
+	if err := tt.Click("Full access"); err != nil {
 		t.Fatalf("open draft access popover: %v", err)
 	}
 	if !app.IsAccessPopoverOpen() {

@@ -8,6 +8,7 @@ import (
 	"flag"
 	"log"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -58,14 +59,20 @@ func main() {
 		if *initLocale != "" {
 			mygo.App.SetLocale(*initLocale)
 		}
-		win := mygo.NewWindow(mygo.WindowOptions{
-			Title:     locales.AppTitle(),
-			Width:     1380,
-			Height:    860,
-			MinWidth:  920,
-			MinHeight: 580,
-			Content:   ui.View(app.View),
-		})
+		winOpts := mygo.WindowOptions{
+			Title:          locales.AppTitle(),
+			Width:          1380,
+			Height:         860,
+			MinWidth:       920,
+			MinHeight:      580,
+			TitleBarStyle:  mygo.TitleBarHidden,
+			TitleBarHeight: 44,
+			Content:        ui.View(app.View),
+		}
+		if runtime.GOOS == "darwin" {
+			winOpts.TrafficLightPosition = &mygo.Point{X: 16, Y: 16}
+		}
+		win := mygo.NewWindow(winOpts)
 		applyDebugWindowIcon(win)
 		app.BindWindow(win)
 		mygo.App.OnLocaleChanged(func(string) {

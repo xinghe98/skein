@@ -359,10 +359,14 @@ enum class SkeinStringKey(val id: String) {
     SETTINGS_PEER_AMBIENT_DESC("settings_peer_ambient_desc"),
     SETTINGS_PEER_AMBIENT_LABEL("settings_peer_ambient_label"),
     SETTINGS_PEER_POLICY_AMBIENT_READ("settings_peer_policy_ambient_read"),
+    SETTINGS_PEER_POLICY_AMBIENT_READ_DESC("settings_peer_policy_ambient_read_desc"),
     SETTINGS_PEER_POLICY_ASK_ON_WAKE("settings_peer_policy_ask_on_wake"),
+    SETTINGS_PEER_POLICY_ASK_ON_WAKE_DESC("settings_peer_policy_ask_on_wake_desc"),
     SETTINGS_PEER_POLICY_AUTO_COLLABORATE("settings_peer_policy_auto_collaborate"),
+    SETTINGS_PEER_POLICY_AUTO_COLLABORATE_DESC("settings_peer_policy_auto_collaborate_desc"),
     SETTINGS_PEER_POLICY_LABEL("settings_peer_policy_label"),
     SETTINGS_PEER_POLICY_OFF("settings_peer_policy_off"),
+    SETTINGS_PEER_POLICY_OFF_DESC("settings_peer_policy_off_desc"),
     SETTINGS_PEER_SECTION("settings_peer_section"),
     SETTINGS_PEER_SECTION_HINT("settings_peer_section_hint"),
     SETTINGS_PROJECTS_ADD_BTN("settings_projects_add_btn"),
@@ -921,10 +925,14 @@ object SkeinStr {
     const val settings_peer_ambient_desc: String = "settings_peer_ambient_desc"
     const val settings_peer_ambient_label: String = "settings_peer_ambient_label"
     const val settings_peer_policy_ambient_read: String = "settings_peer_policy_ambient_read"
+    const val settings_peer_policy_ambient_read_desc: String = "settings_peer_policy_ambient_read_desc"
     const val settings_peer_policy_ask_on_wake: String = "settings_peer_policy_ask_on_wake"
+    const val settings_peer_policy_ask_on_wake_desc: String = "settings_peer_policy_ask_on_wake_desc"
     const val settings_peer_policy_auto_collaborate: String = "settings_peer_policy_auto_collaborate"
+    const val settings_peer_policy_auto_collaborate_desc: String = "settings_peer_policy_auto_collaborate_desc"
     const val settings_peer_policy_label: String = "settings_peer_policy_label"
     const val settings_peer_policy_off: String = "settings_peer_policy_off"
+    const val settings_peer_policy_off_desc: String = "settings_peer_policy_off_desc"
     const val settings_peer_section: String = "settings_peer_section"
     const val settings_peer_section_hint: String = "settings_peer_section_hint"
     const val settings_projects_add_btn: String = "settings_projects_add_btn"
@@ -1206,7 +1214,7 @@ object SkeinStringCatalog {
         return out.toString()
     }
 
-    private fun buildEnUs(): Map<String, String> = buildMap(550) {
+    private fun buildEnUs(): Map<String, String> = buildMap(554) {
         put("access_mode_ask", "Supervised")
         put("access_mode_ask_hint", "Ask before commands and file changes.")
         put("access_mode_auto_edit", "Auto-accept edits")
@@ -1562,10 +1570,14 @@ object SkeinStringCatalog {
         put("settings_peer_ambient_desc", "Share brief updates on sibling branches and overlapping files only when they change.")
         put("settings_peer_ambient_label", "Sibling Context Updates")
         put("settings_peer_policy_ambient_read", "Ambient Read")
+        put("settings_peer_policy_ambient_read_desc", "Read-only awareness. Sessions see sibling activity and file overlaps to avoid conflicts, without waking each other.")
         put("settings_peer_policy_ask_on_wake", "Ask on Wake")
+        put("settings_peer_policy_ask_on_wake_desc", "Ask before waking a peer. A session can request help from another session, but you approve each wake first.")
         put("settings_peer_policy_auto_collaborate", "Auto Collaborate")
+        put("settings_peer_policy_auto_collaborate_desc", "Autonomous peer handshakes. Sibling sessions automatically notify, wake, and coordinate on shared files.")
         put("settings_peer_policy_label", "Collaboration Policy")
         put("settings_peer_policy_off", "Off")
+        put("settings_peer_policy_off_desc", "Completely isolated. Sibling sessions do not share file-overlap alerts, context updates, or peer messages.")
         put("settings_peer_section", "Peer Collaboration")
         put("settings_peer_section_hint", "Control how sibling sessions in the same project observe overlaps and collaborate.")
         put("settings_projects_add_btn", "Open Project")
@@ -1759,7 +1771,7 @@ object SkeinStringCatalog {
         put("where_sheet_title", "Work in")
     }
 
-    private fun buildZhCn(): Map<String, String> = buildMap(550) {
+    private fun buildZhCn(): Map<String, String> = buildMap(554) {
         put("access_mode_ask", "需批准")
         put("access_mode_ask_hint", "运行命令和更改文件前先询问。")
         put("access_mode_auto_edit", "自动接受编辑")
@@ -2115,10 +2127,14 @@ object SkeinStringCatalog {
         put("settings_peer_ambient_desc", "仅在兄弟分支或碰撞文件变化时，为当前对话补充精简背景摘要。")
         put("settings_peer_ambient_label", "变更上下文同步")
         put("settings_peer_policy_ambient_read", "无感感知")
+        put("settings_peer_policy_ambient_read_desc", "只读感知。会话能看到同项目其他会话正在改哪些文件以避免冲突，但不会主动唤醒对方。")
         put("settings_peer_policy_ask_on_wake", "唤醒审批")
+        put("settings_peer_policy_ask_on_wake_desc", "唤醒前先经你批准。会话可以向同项目其他会话发起协作请求，但每次唤醒对方前都会弹窗确认。")
         put("settings_peer_policy_auto_collaborate", "自动协同")
+        put("settings_peer_policy_auto_collaborate_desc", "全自动协同。同项目会话会自动互相通知、按需唤醒并分工协调对同一文件的改动。")
         put("settings_peer_policy_label", "协作策略")
         put("settings_peer_policy_off", "关闭")
+        put("settings_peer_policy_off_desc", "完全隔离。同项目其他会话之间不共享文件修改提醒、上下文增量，也不互发协同消息。")
         put("settings_peer_section", "多会话协同")
         put("settings_peer_section_hint", "控制同项目多个并行会话如何感知文件碰撞与彼此协作。")
         put("settings_projects_add_btn", "打开项目")

@@ -547,7 +547,7 @@ func New(opts Options) *App {
 		editorCmdDraft:             "nvim",
 		defaultEnvMode:             "local",
 		envMode:                    "local",
-		draftAccessMode:            protocol.AccessAsk,
+		draftAccessMode:            protocol.AccessFullAuto,
 		editorLauncher:             opts.EditorLauncher,
 		sidebarOpen:                true,
 		sidebarWidth:               248,
@@ -647,11 +647,13 @@ func (app *App) SetEditorLauncher(fn func(bin string, args []string) error) {
 func (app *App) BindWindow(win *mygo.Window) {
 	app.win = win
 	if win != nil {
-		if app.currentTheme().Dark {
+		spec := app.currentTheme()
+		if spec.Dark {
 			mygo.Theme.SetSource(mygo.ThemeDark)
 		} else {
 			mygo.Theme.SetSource(mygo.ThemeLight)
 		}
+		syncWindowButtonsTheme(win, spec.Dark)
 		if app.localeOverride != "" {
 			mygo.App.SetLocale(app.localeOverride)
 		}
@@ -1876,7 +1878,7 @@ func (app *App) effectiveDraftAccessMode() protocol.AccessMode {
 	case protocol.AccessAsk, protocol.AccessAutoEdit, protocol.AccessFullAuto, protocol.AccessPlan:
 		return app.draftAccessMode
 	default:
-		return protocol.AccessAsk
+		return protocol.AccessFullAuto
 	}
 }
 
@@ -4590,9 +4592,11 @@ func (app *App) View(c *ui.Context) {
 			IgnoreInput(strictModal).
 			AccessHidden(strictModal).
 			Children(func() {
+				tb := computeTitleBarClearance(c.TitleBar())
+				shellPad := app.shellOuterInsets(tb)
 				shellBox := ui.Box(c.Key("skein-shell-stage")).Grow(1).FillWidth()
 				if app.insetCards && !app.settingsOpen {
-					shellBox.Padding(EvenInset(Space1)).Background(spec.Tokens.InsetFrameBg)
+					shellBox.Padding(shellPad.Top, shellPad.Right, shellPad.Bottom, shellPad.Left).Background(spec.Tokens.InsetFrameBg)
 				}
 				shellBox.Children(func() {
 					if app.settingsOpen {
@@ -4690,8 +4694,8 @@ func (app *App) renderWorkspaceArea(c *ui.Context, spec ThemeSpec) {
 
 	renderCenterContent := func() {
 		wrapCenterCard(func() {
-			app.renderTabline(c, spec)
 			app.renderChatHeader(c, spec)
+			app.renderTabline(c, spec)
 			app.renderDiagnosticBanner(c, spec)
 			ui.Box(c).Grow(1).FillWidth().Children(func() {
 				app.renderCenterColumn(c, spec)

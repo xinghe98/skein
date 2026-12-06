@@ -181,11 +181,13 @@ func (app *App) reloadConfigsLocked() {
 	}
 
 	if app.win != nil {
-		if app.currentTheme().Dark {
+		spec := app.currentTheme()
+		if spec.Dark {
 			mygo.Theme.SetSource(mygo.ThemeDark)
 		} else {
 			mygo.Theme.SetSource(mygo.ThemeLight)
 		}
+		syncWindowButtonsTheme(app.win, spec.Dark)
 		app.win.SetTitle(app.msgs().AppTitle())
 		app.win.Invalidate()
 	}
@@ -706,11 +708,13 @@ func (app *App) setThemePreference(name string) {
 	}
 	app.pendingThemeName = app.currentTheme().Name
 	if app.win != nil {
-		if app.currentTheme().Dark {
+		spec := app.currentTheme()
+		if spec.Dark {
 			mygo.Theme.SetSource(mygo.ThemeDark)
 		} else {
 			mygo.Theme.SetSource(mygo.ThemeLight)
 		}
+		syncWindowButtonsTheme(app.win, spec.Dark)
 	}
 	app.persistConfigUpdates([]configFieldUpdate{
 		{Section: "", Key: "theme", Value: strconv.Quote(app.currentTheme().Name)},

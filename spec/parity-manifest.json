@@ -125,6 +125,7 @@
       "desktop": [
         "apps/desktop/internal/gui/timeline.go",
         "apps/desktop/internal/gui/timeline_activity.go",
+        "apps/desktop/internal/gui/timeline_loaders.go",
         "apps/desktop/internal/gui/timeline_thinking.go",
         "apps/desktop/internal/gui/timeline_diff_summary.go",
         "apps/desktop/internal/gui/overlays.go"
@@ -143,10 +144,12 @@
       "id": "composer_telescoping_trays_and_pickers",
       "summary": "Telescoping control trays, 4-verb Composer (Send/Steer/Queue/Interrupt), @file & /command autocomplete, 3 zero-jump popovers/sheets (Access+Plan, Where/Worktree, Model+Effort+Harness)",
       "shared_go": [
+        "pkg/protocol/brand.go",
         "internal/client/presenter.go",
         "pkg/mobile/bridge.go"
       ],
       "desktop": [
+        "apps/desktop/internal/gui/brand_logos.go",
         "apps/desktop/internal/gui/session_controls.go",
         "apps/desktop/internal/gui/composer_autocomplete.go",
         "apps/desktop/internal/gui/composer_access_popover.go",
@@ -155,6 +158,7 @@
         "apps/desktop/internal/gui/popover_list.go"
       ],
       "mobile": [
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/BrandIcons.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/TelescopingTrays.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/ComposerSheets.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/ThreadTimelineScreen.kt"

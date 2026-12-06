@@ -43,15 +43,27 @@ func (app *App) renderChatHeader(c *ui.Context, spec ThemeSpec) {
 		btnPadH = SpaceTight
 	}
 
+	tb := computeTitleBarClearance(c.TitleBar())
+	shellPad := app.shellOuterInsets(tb)
+	padLeft := headerPadH
+	if !app.sidebarOpen {
+		padLeft = titleBarEdgePad(headerPadH, tb.Left, shellPad.Left)
+	}
+	padRight := headerPadH
+	if !app.rightPanelOpen {
+		padRight = titleBarEdgePad(headerPadH, tb.Right, shellPad.Right)
+	}
+
 	ui.Row(c.Key("chat-header")).
-		Height(44).
+		Height(tb.Height).
 		FillWidth().
-		Padding(0, headerPadH).
+		Padding(0, padRight, 0, padLeft).
 		Gap(headerGap).
 		AlignItems(ui.Center).
 		Background(spec.HeaderBg).
 		BorderWidth(0, 0, borderW, 0).
 		BorderColor(borderCol).
+		DragWindow().
 		Children(func() {
 			if !app.sidebarOpen {
 				if ui.Button(c.Key("btn-expand-sidebar"), "").
@@ -273,17 +285,6 @@ func (app *App) renderChatHeader(c *ui.Context, spec ThemeSpec) {
 			}
 
 			if th != nil || app.activeProject() != nil {
-				editorName := app.EditorDisplayName()
-				editorLabel := m.HeaderOpenEditor(editorName)
-				if ui.Button(c.Key("btn-open-editor"), editorName).
-					Label(editorLabel).
-					Tooltip(editorLabel).
-					KeepFocus().
-					Padding(Space1, btnPadH).
-					Clicked() {
-					_ = reg.Execute(actionOpenInEditor, nil)
-				}
-
 				if ui.Button(c.Key("btn-toggle-terminal"), "⌨").
 					Label(m.HeaderToggleTerminal()).
 					KeepFocus().
@@ -700,7 +701,9 @@ func (app *App) renderChatPane(c *ui.Context, spec ThemeSpec) {
 										Border(1, t.Border).
 										Children(func() {
 											ui.Text(c, app.draftPendingPrompt).Selectable()
-											ui.Text(c, m.OptimisticPending()).Role(ui.RoleStatus).FontSize(11).TextColor(t.TextMuted)
+											ui.Row(c).FillWidth().Justify(ui.End).AlignItems(ui.Center).Children(func() {
+												renderGentleEllipsisLoader(c, "draft-sending-dots", t.TextMuted, m.OptimisticPending(), app.shouldAnimateThinking(c), c.Preferences().ReduceMotion)
+											})
 										})
 								})
 							}
@@ -1035,7 +1038,9 @@ func (app *App) renderTimelineMessage(c *ui.Context, spec ThemeSpec, th *threadI
 									}
 								})
 							} else {
-								ui.Text(c, m.OptimisticPending()).Role(ui.RoleStatus).FontSize(11).TextColor(t.TextMuted)
+								ui.Row(c).FillWidth().Justify(ui.End).AlignItems(ui.Center).Children(func() {
+									renderGentleEllipsisLoader(c, fmt.Sprintf("optimistic-dots-%d", msg.ID), t.TextMuted, m.OptimisticPending(), app.shouldAnimateThinking(c), c.Preferences().ReduceMotion)
+								})
 							}
 						}
 					})
@@ -1066,7 +1071,7 @@ func (app *App) renderTimelineMessage(c *ui.Context, spec ThemeSpec, th *threadI
 					if q := app.activeTimelineSearchQuery(); q != "" {
 						app.renderAssistantSearchSnippetPill(c, spec, msg, q)
 					}
-					if msg.Done {
+					if msg.Done || !app.shouldAnimateThinking(c) {
 						markdown.View(c, msg.Content, &app.mdOpts)
 					} else {
 						markdown.Stream(c, msg.Content, &app.mdOpts)

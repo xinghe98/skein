@@ -245,7 +245,7 @@ class SkeinAppViewModelTest {
                 title = title.ifBlank { "New" },
                 harness = harness,
                 model = model,
-                accessMode = accessMode.ifBlank { ProtocolConstants.ACCESS_ASK },
+                accessMode = accessMode.ifBlank { ProtocolConstants.ACCESS_FULL_AUTO },
                 reasoningEffort = reasoningEffort,
             )
             _state.update { cur ->

@@ -68,7 +68,7 @@ import io.github.xinghe98.skein.protocol.ActivityItem
 import io.github.xinghe98.skein.protocol.ActivitySummary
 import io.github.xinghe98.skein.protocol.ActivitySummaryFallback
 import io.github.xinghe98.skein.protocol.ProtocolConstants
-import io.github.xinghe98.skein.ui.theme.BraidedThinkingIndicator
+import io.github.xinghe98.skein.ui.theme.ActivityCategoryLoader
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
@@ -417,6 +417,7 @@ fun ActivitySummaryCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    val leadActive = summary.items.lastOrNull { it.active }
                     Box(
                         modifier = Modifier
                             .size(26.dp)
@@ -430,12 +431,22 @@ fun ActivitySummaryCard(
                             ),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Build,
-                            contentDescription = null,
-                            tint = if (summary.activeCount > 0) tokens.statusWorking else colors.textMuted,
-                            modifier = Modifier.size(14.dp),
-                        )
+                        if (summary.activeCount > 0) {
+                            ActivityCategoryLoader(
+                                category = leadActive?.category.orEmpty(),
+                                kind = leadActive?.kind.orEmpty(),
+                                name = leadActive?.name.orEmpty(),
+                                color = tokens.statusWorking,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Outlined.Build,
+                                contentDescription = null,
+                                tint = colors.textMuted,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
                     }
                     Text(
                         text = summaryText,
@@ -535,9 +546,12 @@ fun ActivitySummaryCard(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 if (sa.active) {
-                                    BraidedThinkingIndicator(
+                                    ActivityCategoryLoader(
+                                        category = ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT,
+                                        kind = sa.kind,
+                                        name = sa.name,
                                         color = tokens.statusPlan,
-                                        modifier = Modifier.size(width = 14.dp, height = 10.dp),
+                                        modifier = Modifier.size(14.dp),
                                     )
                                 }
                                 Text(
@@ -615,15 +629,12 @@ private fun ActiveActivityCompactRow(
                     .clip(CircleShape)
                     .background(tokens.statusWorking.copy(alpha = 0.65f)),
             )
-            Icon(
-                imageVector = activityCategoryIcon(item.category),
-                contentDescription = null,
-                tint = tokens.statusWorking,
-                modifier = Modifier.size(16.dp),
-            )
-            BraidedThinkingIndicator(
+            ActivityCategoryLoader(
+                category = item.category,
+                kind = item.kind,
+                name = item.name,
                 color = tokens.statusWorking,
-                modifier = Modifier.size(width = 16.dp, height = 12.dp),
+                modifier = Modifier.size(16.dp),
             )
             Text(
                 text = headline,
@@ -703,12 +714,22 @@ private fun ActivityDetailRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Icon(
-                imageVector = activityCategoryIcon(item.category),
-                contentDescription = null,
-                tint = iconTint,
-                modifier = Modifier.size(16.dp),
-            )
+            if (item.active) {
+                ActivityCategoryLoader(
+                    category = item.category,
+                    kind = item.kind,
+                    name = item.name,
+                    color = iconTint,
+                    modifier = Modifier.size(16.dp),
+                )
+            } else {
+                Icon(
+                    imageVector = activityCategoryIcon(item.category),
+                    contentDescription = null,
+                    tint = iconTint,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(SpaceHair),

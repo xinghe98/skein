@@ -24,7 +24,7 @@ func (app *App) effectiveBaseAccess(th *threadItem) protocol.AccessMode {
 	if app.defaultBaseAccess != "" && app.defaultBaseAccess != protocol.AccessPlan {
 		return app.defaultBaseAccess
 	}
-	return protocol.AccessAsk
+	return protocol.AccessFullAuto
 }
 
 func (app *App) rememberBaseAccess(th *threadItem, mode protocol.AccessMode) {
@@ -146,12 +146,12 @@ func accessIconAndTitle(m interface {
 	ComposerAccessFull() string
 }, mode protocol.AccessMode) (icon *ui.SVG, title string) {
 	switch mode {
+	case protocol.AccessAsk:
+		return iconShieldCheck, m.ComposerAccessSupervised()
 	case protocol.AccessAutoEdit:
 		return iconPencilLine, m.ComposerAccessEdits()
-	case protocol.AccessFullAuto:
-		return iconShieldOff, m.ComposerAccessFull()
 	default:
-		return iconShieldCheck, m.ComposerAccessSupervised()
+		return iconShieldOff, m.ComposerAccessFull()
 	}
 }
 

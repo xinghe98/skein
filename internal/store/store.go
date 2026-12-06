@@ -685,7 +685,7 @@ func (s *Store) CreateSession(ctx context.Context, sess protocol.Session) error 
 	}
 	accessMode := sess.AccessMode
 	if accessMode == "" {
-		accessMode = protocol.AccessAsk
+		accessMode = protocol.AccessFullAuto
 	}
 	status := sess.Status
 	if status == "" {

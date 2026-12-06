@@ -365,7 +365,7 @@ data class Session(
     val title: String = "",
     val harness: String = "",
     val model: String = "",
-    @SerialName("access_mode") val accessMode: String = ProtocolConstants.ACCESS_ASK,
+    @SerialName("access_mode") val accessMode: String = ProtocolConstants.ACCESS_FULL_AUTO,
     val status: String = ProtocolConstants.SESSION_IDLE,
     val capabilities: Capabilities = Capabilities(),
     @SerialName("last_seq") val lastSeq: Long = 0L,

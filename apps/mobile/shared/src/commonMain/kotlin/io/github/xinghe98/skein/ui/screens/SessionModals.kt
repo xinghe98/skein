@@ -74,6 +74,7 @@ import io.github.xinghe98.skein.protocol.PeerMessage
 import io.github.xinghe98.skein.protocol.PeerPresence
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.Session
+import io.github.xinghe98.skein.ui.components.BrandLogo
 import io.github.xinghe98.skein.ui.components.PeerCard
 import io.github.xinghe98.skein.ui.components.SkeinPill
 import io.github.xinghe98.skein.ui.components.ZeronHarnessTile
@@ -81,8 +82,8 @@ import io.github.xinghe98.skein.ui.components.ZeronSegmentedGap
 import io.github.xinghe98.skein.ui.components.ZeronSegmentedRow
 import io.github.xinghe98.skein.ui.components.ZeronSlidingPillBar
 import io.github.xinghe98.skein.ui.components.ZeronTonalCircleButton
-import io.github.xinghe98.skein.ui.components.harnessGlyph
 import io.github.xinghe98.skein.ui.components.harnessShortName
+import io.github.xinghe98.skein.ui.components.resolveHarnessBrand
 import io.github.xinghe98.skein.ui.components.skeinPrimaryButtonColors
 import io.github.xinghe98.skein.ui.components.zeronSegmentShape
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
@@ -198,12 +199,19 @@ fun HandoffPreviewSheet(
                 )
             }
 
-            // Zeron gliding spring pill switcher for target harness
+            // Zeron gliding spring pill switcher for target harness with colored brand logos
             ZeronSlidingPillBar(
                 labels = HANDOFF_HARNESS_OPTIONS.map { harnessShortName(it) },
                 selectedIndex = selectedHarnessIdx,
                 onSelect = { idx -> targetHarness = HANDOFF_HARNESS_OPTIONS[idx] },
-                leadingGlyphs = HANDOFF_HARNESS_OPTIONS.map { harnessGlyph(it) },
+                leadingIcons = HANDOFF_HARNESS_OPTIONS.map { kind ->
+                    {
+                        BrandLogo(
+                            brand = resolveHarnessBrand(kind),
+                            size = 15.dp,
+                        )
+                    }
+                },
                 height = 44.dp,
             )
 
@@ -256,12 +264,36 @@ fun HandoffPreviewSheet(
                             ) {
                                 val src = currentPreview.sourceHarness.ifBlank { session.harness }
                                 val dst = currentPreview.targetHarness.ifBlank { targetHarness }
-                                Text(
-                                    text = "${harnessGlyph(src)} ${harnessShortName(src)} → ${harnessGlyph(dst)} ${harnessShortName(dst)}",
-                                    color = colors.text,
-                                    style = SkeinTypographyTokens.monoMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(Space1),
+                                ) {
+                                    BrandLogo(
+                                        brand = resolveHarnessBrand(src),
+                                        size = 15.dp,
+                                    )
+                                    Text(
+                                        text = harnessShortName(src),
+                                        color = colors.text,
+                                        style = SkeinTypographyTokens.monoMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text(
+                                        text = "→",
+                                        color = colors.textMuted,
+                                        style = SkeinTypographyTokens.monoMedium,
+                                    )
+                                    BrandLogo(
+                                        brand = resolveHarnessBrand(dst),
+                                        size = 15.dp,
+                                    )
+                                    Text(
+                                        text = harnessShortName(dst),
+                                        color = colors.text,
+                                        style = SkeinTypographyTokens.monoMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(Space2),

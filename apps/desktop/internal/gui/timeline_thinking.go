@@ -9,6 +9,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
+	"github.com/xinghe98/skein/pkg/protocol"
 )
 
 const (
@@ -149,7 +150,7 @@ func (app *App) renderAssistantHarnessAndThought(c *ui.Context, spec ThemeSpec, 
 	if harnessKind == "" && th != nil {
 		harnessKind = th.Harness
 	}
-	mark, displayName := harnessMarkAndShortName(harnessKind)
+	_, displayName := harnessMarkAndShortName(harnessKind)
 	state := assistantMetaStateFor(msg)
 	labelText := app.formatThoughtHeaderLabel(now, msg)
 	canToggle := state == metaStreaming || state == metaThoughtDone
@@ -206,7 +207,7 @@ func (app *App) renderAssistantHarnessAndThought(c *ui.Context, spec ThemeSpec, 
 		AlignItems(ui.Center).
 		Gap(Space1).
 		Children(func() {
-			// 1. Shared 14px slot: live loader while thinking, harness glyph otherwise.
+			// 1. Shared 14px slot: live loader while thinking/running tools/streaming, colored harness brand logo otherwise.
 			slot := ui.Box(c.Key(fmt.Sprintf("asst-meta-slot-%d", msg.ID))).
 				Size(assistantMetaSlot, assistantMetaSlot).
 				Shrink(0).
@@ -222,9 +223,32 @@ func (app *App) renderAssistantHarnessAndThought(c *ui.Context, spec ThemeSpec, 
 						p.After(time.Second)
 					}
 				})
+			} else if sum := resolveMessageActivity(msg); sum.ActiveCount > 0 {
+				if domItem, ok := dominantActiveActivityItem(sum); ok {
+					loaderKind := activityLoaderKindFor(domItem.Category, domItem.Kind, domItem.Name)
+					loaderAccent := activityLoaderAccentColor(spec, loaderKind)
+					muted := t.TextMuted
+					strokeW := GlyphStrokeWeight(spec.Dark)
+					slowItem := !domItem.StartedAt.IsZero() && !now.IsZero() && now.Sub(domItem.StartedAt) > thinkingLoaderSlowAfter
+					slot.Draw(func(p *ui.Painter, r ui.Rect) {
+						drawActivityLoader(p, r, loaderKind, loaderAccent, muted, strokeW, animate, reduceMotion, slowItem)
+					})
+				} else {
+					slot.Children(func() {
+						renderBrandLogo(c, protocol.ResolveHarnessBrand(harnessKind), assistantMetaSlot).
+							Label(displayName)
+					})
+				}
+			} else if !msg.Done && strings.TrimSpace(msg.Content) != "" {
+				accent := t.Accent
+				muted := t.TextMuted
+				slot.Draw(func(p *ui.Painter, r ui.Rect) {
+					drawStreamingCursorLoader(p, r, accent, muted, animate, reduceMotion, false)
+				})
 			} else {
 				slot.Children(func() {
-					ui.Text(c, mark).FontSize(11).SingleLine().TextColor(t.TextMuted)
+					renderBrandLogo(c, protocol.ResolveHarnessBrand(harnessKind), assistantMetaSlot).
+						Label(displayName)
 				})
 			}
 

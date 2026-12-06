@@ -196,10 +196,19 @@ func TestTimelineHarnessProvenanceAllFourHarnesses(t *testing.T) {
 		{ID: 504, MsgKey: "m-oc", Role: protocol.RoleAssistant, Harness: protocol.HarnessOpenCode, Content: "From OpenCode", Done: true},
 	}
 
+	app.planSteps = nil
 	tt := ui.NewTester(app.View, 1380, 900)
-	for _, want := range []string{"✦", "Antigravity", "◈", "Codex", "◆", "OMP", "◎", "OpenCode"} {
+	for _, want := range []string{"Antigravity", "Codex", "OMP", "OpenCode"} {
 		if !tt.HasText(want) {
 			t.Fatalf("expected harness provenance token %q rendered in timeline; texts=%v", want, tt.Texts())
+		}
+		if _, ok := tt.AccessByRole(ui.RoleImage, want); !ok {
+			t.Fatalf("expected colored brand logo %q in timeline meta row; access=%+v", want, tt.AccessAll())
+		}
+	}
+	for _, legacy := range []string{"✦", "◈", "◆", "◎"} {
+		if tt.HasText(legacy) {
+			t.Fatalf("legacy monochrome harness glyph %q must be replaced by colored brand logo; texts=%v", legacy, tt.Texts())
 		}
 	}
 }
@@ -233,7 +242,7 @@ func TestTimelineLiveThinkingDisplayExpandVerbatimAndBilingual(t *testing.T) {
 
 	ttZh := ui.NewTesterWith(appZh.View, 1380, 860, ui.TesterOptions{Now: baseNow})
 
-	if !ttZh.HasText("Antigravity") || !ttZh.HasText("✦") {
+	if !ttZh.HasText("Antigravity") {
 		t.Fatalf("expected harness provenance Antigravity in zh-CN timeline; texts=%v", ttZh.Texts())
 	}
 	acc, ok := ttZh.AccessByRole(ui.RoleButton, "思考中")

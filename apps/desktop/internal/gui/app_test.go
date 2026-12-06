@@ -326,10 +326,10 @@ func TestFocusRecoveryContextNavInlineNoteIMEGuardAndLinearMerge(t *testing.T) {
 		t.Fatalf("expected linear merge confirmation message in timeline")
 	}
 
-	// 8. P2-3: Narrow 920px window keeps slimmed header clean without compact Options clutter.
+	// 8. P2-3: Narrow 920px window keeps slimmed header clean without compact Options or Open-in-editor clutter.
 	tt.SetSize(920, 580)
-	if tt.HasText("⚙ Options") || !tt.HasText("Commit") || !tt.HasText("nvim") {
-		t.Fatalf("expected slimmed 920px header without Options menu; texts=%v", tt.Texts())
+	if tt.HasText("⚙ Options") || !tt.HasText("Commit") || tt.HasText("Open in nvim") {
+		t.Fatalf("expected slimmed 920px header without Options or Open-in-editor button; texts=%v", tt.Texts())
 	}
 }
 
@@ -1793,8 +1793,8 @@ action = "mode.normal"
 	defer app.Close()
 
 	tt := ui.NewTester(app.View, 920, 580) // Also verify P0-7 minimum 920x580 frame!
-	if !tt.HasText("Stop") || !tt.HasText("Open in nvim") {
-		t.Fatalf("expected Stop + Open in nvim at 920x580; texts=%v", tt.Texts())
+	if !tt.HasText("Stop") || tt.HasText("Open in nvim") {
+		t.Fatalf("expected Stop without Open in nvim at 920x580; texts=%v", tt.Texts())
 	}
 	if _, ok := tt.AccessByRole(ui.RoleButton, "Steer"); ok {
 		t.Fatalf("expected no disabled Steer button when CanSteer=false; texts=%v", tt.Texts())

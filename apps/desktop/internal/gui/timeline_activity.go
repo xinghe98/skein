@@ -409,14 +409,31 @@ func (app *App) renderTimelineActivitySection(c *ui.Context, spec ThemeSpec, msg
 			}
 		}
 		summaryRow.Children(func() {
-			iconCol := t.TextMuted
 			if sum.ActiveCount > 0 {
-				iconCol = spec.Tokens.StatusWorking
+				if domItem, ok := dominantActiveActivityItem(sum); ok {
+					kind := activityLoaderKindFor(domItem.Category, domItem.Kind, domItem.Name)
+					loaderAccent := activityLoaderAccentColor(spec, kind)
+					loaderMuted := t.TextMuted
+					strokeW := GlyphStrokeWeight(spec.Dark)
+					slowSummary := !domItem.StartedAt.IsZero() && !now.IsZero() && now.Sub(domItem.StartedAt) > thinkingLoaderSlowAfter
+					ui.Box(c.Key(fmt.Sprintf("activity-summary-loader-%d", msg.ID))).
+						Size(14, 14).
+						Shrink(0).
+						Draw(func(p *ui.Painter, r ui.Rect) {
+							drawActivityLoader(p, r, kind, loaderAccent, loaderMuted, strokeW, animate, reduceMotion, slowSummary)
+						})
+				} else {
+					ui.Icon(c, iconWrench).
+						Size(14, 14).
+						Shrink(0).
+						TextColor(spec.Tokens.StatusWorking)
+				}
+			} else {
+				ui.Icon(c, iconWrench).
+					Size(14, 14).
+					Shrink(0).
+					TextColor(t.TextMuted)
 			}
-			ui.Icon(c, iconWrench).
-				Size(14, 14).
-				Shrink(0).
-				TextColor(iconCol)
 
 			ui.Text(c, summaryText).
 				FontSize(12).
@@ -468,8 +485,11 @@ func (app *App) renderTimelineActivitySection(c *ui.Context, spec ThemeSpec, msg
 		// 2. Zeron subagent chips remain visible while details are folded.
 		subagents := sum.SubagentItems()
 		if len(subagents) > 0 && !expanded {
+			strokeW := GlyphStrokeWeight(spec.Dark)
 			ui.Row(c).FillWidth().Gap(SpaceTight).Wrap().Children(func() {
 				for si, sa := range subagents {
+					si, sa := si, sa
+					slowSub := !sa.StartedAt.IsZero() && !now.IsZero() && now.Sub(sa.StartedAt) > thinkingLoaderSlowAfter
 					ui.Row(c.Key(fmt.Sprintf("subagent-chip-%d-%d", msg.ID, si))).
 						Padding(SpaceHair+1, Space2).
 						Gap(Space1).
@@ -478,6 +498,16 @@ func (app *App) renderTimelineActivitySection(c *ui.Context, spec ThemeSpec, msg
 						Border(1, spec.Tokens.StatusPlan.Alpha(0.35)).
 						Radius(RadiusPill).
 						Children(func() {
+							if sa.Active {
+								subAccent := activityLoaderAccentColor(spec, activityLoaderSubagent)
+								subMuted := t.TextMuted
+								ui.Box(c.Key(fmt.Sprintf("subagent-chip-loader-%d-%d", msg.ID, si))).
+									Size(12, 12).
+									Shrink(0).
+									Draw(func(p *ui.Painter, r ui.Rect) {
+										drawSubagentRelayLoader(p, r, subAccent, subMuted, strokeW, animate, reduceMotion, slowSub)
+									})
+							}
 							ui.Text(c, "🤖 "+m.TimelineSubagentBadge()+" · "+sa.Title).
 								FontSize(11).
 								Bold().
@@ -559,14 +589,15 @@ func (app *App) renderLiveActivityRow(
 			Shrink(0).
 			TextColor(t.TextMuted)
 
-		loaderAccent := spec.Tokens.StatusWorking
+		kind := activityLoaderKindFor(item.Category, item.Kind, item.Name)
+		loaderAccent := activityLoaderAccentColor(spec, kind)
 		loaderMuted := t.TextMuted
 		strokeW := GlyphStrokeWeight(spec.Dark)
 		ui.Box(c.Key(fmt.Sprintf("activity-live-loader-%d-%s", msg.ID, item.ID))).
 			Size(12, 12).
 			Shrink(0).
 			Draw(func(p *ui.Painter, r ui.Rect) {
-				drawThinkingWeaveLoader(p, r, loaderAccent, loaderMuted, strokeW, animate, reduceMotion, slowLoader)
+				drawActivityLoader(p, r, kind, loaderAccent, loaderMuted, strokeW, animate, reduceMotion, slowLoader)
 			})
 
 		ui.Text(c, item.Title).
@@ -604,6 +635,10 @@ func (app *App) renderExpandedActivityPanel(
 ) {
 	t := c.Theme()
 	m := app.msgs()
+	animate := app.shouldAnimateThinking(c)
+	reduceMotion := c.Preferences().ReduceMotion
+	now := c.Now()
+	strokeW := GlyphStrokeWeight(spec.Dark)
 
 	ui.Column(c.Key(fmt.Sprintf("tools-body-%d", msg.ID))).
 		FillWidth().
@@ -615,10 +650,11 @@ func (app *App) renderExpandedActivityPanel(
 		Transition(transitionDisclosureBody()).
 		Children(func() {
 			for idx, item := range items {
-				item := item
+				idx, item := idx, item
 				hasDetails := activityItemHasDetails(item)
 				detailKey := activityDetailKey(foldKey, item.ID)
 				itemExpanded := hasDetails && app.isActivityItemExpanded(detailKey)
+				slowItem := !item.StartedAt.IsZero() && !now.IsZero() && now.Sub(item.StartedAt) > thinkingLoaderSlowAfter
 
 				if item.Category == client.ActivityCategorySubagent {
 					subRow := ui.Row(c.Key(fmt.Sprintf("tc-item-%d-%d", msg.ID, idx))).
@@ -652,6 +688,16 @@ func (app *App) renderExpandedActivityPanel(
 							}
 							ui.Text(c, chev).FontSize(10).Shrink(0).TextColor(spec.Tokens.StatusPlan)
 						}
+						if item.Active {
+							subAccent := activityLoaderAccentColor(spec, activityLoaderSubagent)
+							subMuted := t.TextMuted
+							ui.Box(c.Key(fmt.Sprintf("tc-subagent-loader-%d-%d", msg.ID, idx))).
+								Size(12, 12).
+								Shrink(0).
+								Draw(func(p *ui.Painter, r ui.Rect) {
+									drawSubagentRelayLoader(p, r, subAccent, subMuted, strokeW, animate, reduceMotion, slowItem)
+								})
+						}
 						ui.Text(c, "🤖 "+m.TimelineSubagentBadge()).
 							FontSize(10).
 							Bold().
@@ -665,6 +711,18 @@ func (app *App) renderExpandedActivityPanel(
 							MinWidth(0).
 							Grow(1).
 							TextColor(t.Text)
+						if item.Active {
+							statusCol := spec.Tokens.StatusWorking
+							ui.Text(c, m.ToolCallRunning()).
+								FontSize(10).
+								Bold().
+								SingleLine().
+								Shrink(0).
+								TextColor(statusCol).
+								Background(statusCol.Alpha(0.14)).
+								Padding(1, 5).
+								Radius(RadiusSM)
+						}
 					})
 					if itemExpanded {
 						app.renderActivityDetailDrawer(c, spec, msg.ID, idx, item)
@@ -718,10 +776,22 @@ func (app *App) renderExpandedActivityPanel(
 							TextColor(t.TextMuted)
 					}
 
-					ui.Icon(c, activityItemIcon(item.Category)).
-						Size(13, 13).
-						Shrink(0).
-						TextColor(t.TextMuted)
+					if item.Active {
+						kind := activityLoaderKindFor(item.Category, item.Kind, item.Name)
+						loaderAccent := activityLoaderAccentColor(spec, kind)
+						loaderMuted := t.TextMuted
+						ui.Box(c.Key(fmt.Sprintf("tc-item-loader-%d-%d", msg.ID, idx))).
+							Size(13, 13).
+							Shrink(0).
+							Draw(func(p *ui.Painter, r ui.Rect) {
+								drawActivityLoader(p, r, kind, loaderAccent, loaderMuted, strokeW, animate, reduceMotion, slowItem)
+							})
+					} else {
+						ui.Icon(c, activityItemIcon(item.Category)).
+							Size(13, 13).
+							Shrink(0).
+							TextColor(t.TextMuted)
+					}
 
 					ui.Text(c, item.Title).
 						FontSize(12).

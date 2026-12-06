@@ -128,7 +128,7 @@ class Bridge internal constructor(
         val harness: String = "codex",
         val model: String = "",
         val reasoningEffort: String = "",
-        val accessMode: String = "ask",
+        val accessMode: String = "full_auto",
         val status: String = "idle",
         val createdAt: String = Instant.now().toString(),
         val updatedAt: String = Instant.now().toString(),
@@ -703,7 +703,7 @@ class Bridge internal constructor(
             harness = harness.trim().ifEmpty { "codex" },
             model = model,
             reasoningEffort = reasoningEffort,
-            accessMode = accessMode.trim().ifEmpty { "ask" },
+            accessMode = accessMode.trim().ifEmpty { "full_auto" },
         )
         sessions[sess.id] = sess
         notifySnapshotUpdated(true)
@@ -824,7 +824,7 @@ class Bridge internal constructor(
             title = title.ifBlank { "Session $seq" },
             harness = harness.trim().ifEmpty { "codex" },
             model = model,
-            accessMode = accessMode.trim().ifEmpty { "ask" },
+            accessMode = accessMode.trim().ifEmpty { "full_auto" },
         )
         sessions[sess.id] = sess
         return sessionToJson(sess).toString()

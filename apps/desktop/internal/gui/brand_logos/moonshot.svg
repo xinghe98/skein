@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none">
+  <defs>
+    <linearGradient id="moonshot-moon" x1="3" y1="4" x2="19" y2="20" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0284C7"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+    <linearGradient id="moonshot-star" x1="14" y1="4" x2="21" y2="11" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7DD3FC"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+  </defs>
+  <path d="M 10.97 4.41 A 8.2 8.2 0 1 0 19.22 15.08 A 6.8 6.8 0 0 1 10.97 4.41 Z" fill="url(#moonshot-moon)"/>
+  <path d="M 17.4 4.0 C 17.7 6.3 18.4 7.0 20.7 7.3 C 18.4 7.6 17.7 8.3 17.4 10.6 C 17.1 8.3 16.4 7.6 14.1 7.3 C 16.4 7.0 17.1 6.3 17.4 4.0 Z" fill="url(#moonshot-star)"/>
+</svg>

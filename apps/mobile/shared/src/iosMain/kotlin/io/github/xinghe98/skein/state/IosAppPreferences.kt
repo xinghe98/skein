@@ -79,8 +79,8 @@ class IosAppPreferences(
     }
 
     override fun getDefaultAccessMode(): String =
-        defaults.stringForKey(KEY_DEFAULT_ACCESS_MODE)?.ifBlank { ProtocolConstants.ACCESS_ASK }
-            ?: ProtocolConstants.ACCESS_ASK
+        defaults.stringForKey(KEY_DEFAULT_ACCESS_MODE)?.ifBlank { ProtocolConstants.ACCESS_FULL_AUTO }
+            ?: ProtocolConstants.ACCESS_FULL_AUTO
 
     override fun setDefaultAccessMode(mode: String) {
         defaults.setObject(mode, forKey = KEY_DEFAULT_ACCESS_MODE)

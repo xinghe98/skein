@@ -100,12 +100,22 @@ func TestT3SidebarThreeLineCardsNoProjectsOverviewAndBilingual(t *testing.T) {
 			// 3. Default Projects view: collapsible project folders + clean 2-line child thread cards, no bottom Working/Settled drawers.
 			for _, want := range []string{
 				tc.wantProjectsLbl,
-				"SK", "▾ skein", "8m", "MyGo D3D11 120Hz smoke check", "main", "+64", "◈",
-				"TR", "▾ trainer", "1h", "Antigravity ACP stdio adapter", "feat/acp-driver", "+42", "-3", "✦",
-				"AP", "▾ api-srv", tc.wantApproval, "SSH keepalive & Ed25519 pinning", "feat/wss", "+138", "-7", "◆",
+				"SK", "▾ skein", "8m", "MyGo D3D11 120Hz smoke check", "main", "+64",
+				"TR", "▾ trainer", "1h", "Antigravity ACP stdio adapter", "feat/acp-driver", "+42", "-3",
+				"AP", "▾ api-srv", tc.wantApproval, "SSH keepalive & Ed25519 pinning", "feat/wss", "+138", "-7",
 			} {
 				if !tt.HasText(want) {
 					t.Fatalf("[%s] default Projects sidebar missing %q; texts=%v", tc.locale, want, texts)
+				}
+			}
+			for _, brand := range []string{"Codex", "Antigravity", "OMP"} {
+				if !tt.HasText(brand) {
+					t.Fatalf("[%s] default Projects sidebar missing colored brand logo %q; texts=%v", tc.locale, brand, texts)
+				}
+			}
+			for _, legacyGlyph := range []string{"◈", "◆", "✦"} {
+				if tt.HasText(legacyGlyph) {
+					t.Fatalf("[%s] legacy monochrome diamond glyph %q must be replaced by colored brand logo in Projects view; texts=%v", tc.locale, legacyGlyph, texts)
 				}
 			}
 			if tt.HasText(tc.wantWorkingHdr) || tt.HasText(tc.wantSettledHdr) {
@@ -113,19 +123,32 @@ func TestT3SidebarThreeLineCardsNoProjectsOverviewAndBilingual(t *testing.T) {
 			}
 
 			// 4. Attention (T3 Code V2 Inbox) view: 3-line thread cards + Working drawer + hidden Settled drawer.
+			//    Line 1: 2-char project badge (SK/AP/TR) + project name + age or semantic status badge
+			//    Line 2: Thread title
+			//    Line 3: main (plain) or worktree branch + diff stats + colored brand logo (zero legacy diamond runes)
 			if err := app.Vim().Registry().Execute(vim.ActionSidebarViewAttention, nil); err != nil {
 				t.Fatalf("[%s] switch to attention view: %v", tc.locale, err)
 			}
 			tt.Frame()
 			texts = tt.Texts()
 			for _, want := range []string{
-				"SK", "skein", "8m", "MyGo D3D11 120Hz smoke check", "main", "+64", "◈",
-				"TR", "trainer", "1h", "Antigravity ACP stdio adapter", "feat/acp-driver", "+42", "-3", "✦",
-				"AP", "api-srv", tc.wantApproval, "SSH keepalive & Ed25519 pinning", "feat/wss", "+138", "-7", "◆",
+				"SK", "skein", "8m", "MyGo D3D11 120Hz smoke check", "main", "+64",
+				"TR", "trainer", "1h", "Antigravity ACP stdio adapter", "feat/acp-driver", "+42", "-3",
+				"AP", "api-srv", tc.wantApproval, "SSH keepalive & Ed25519 pinning", "feat/wss", "+138", "-7",
 				tc.wantWorkingHdr,
 			} {
 				if !tt.HasText(want) {
 					t.Fatalf("[%s] T3 Attention sidebar missing %q; texts=%v", tc.locale, want, texts)
+				}
+			}
+			for _, brand := range []string{"Codex", "Antigravity", "OMP"} {
+				if !tt.HasText(brand) {
+					t.Fatalf("[%s] T3 sidebar missing colored brand logo %q; texts=%v", tc.locale, brand, texts)
+				}
+			}
+			for _, legacyGlyph := range []string{"◈", "◆", "✦"} {
+				if tt.HasText(legacyGlyph) {
+					t.Fatalf("[%s] legacy monochrome diamond glyph %q must be replaced by colored brand logo; texts=%v", tc.locale, legacyGlyph, texts)
 				}
 			}
 			// S2: Settled drawer is hidden when all settled threads fit in the main list (no duplication).
@@ -206,10 +229,20 @@ func TestT3SidebarWorkingAndSettledCollapsibleSections(t *testing.T) {
 			tt.HasText("Dark Mode Dashboard Polish")
 	}, "all mock sessions hydrated into T3 sidebar")
 
-	// Verify semantic badges & harness marks for all 4 harnesses (◈/◆/◎/✦).
-	for _, want := range []string{"◌ Working", "✕ Error", "◈", "◆", "◎", "✦", "PO", "T3"} {
+	// Verify semantic badges & colored harness brand logos for all 4 harnesses.
+	for _, want := range []string{"◌ Working", "✕ Error", "PO", "T3"} {
 		if !tt.HasText(want) {
 			t.Fatalf("missing expected T3 card element %q; texts=%v", want, tt.Texts())
+		}
+	}
+	for _, brand := range []string{"Codex", "OMP", "OpenCode", "Antigravity"} {
+		if !tt.HasText(brand) {
+			t.Fatalf("missing colored harness logo %q in sidebar; texts=%v", brand, tt.Texts())
+		}
+	}
+	for _, legacyGlyph := range []string{"◈", "◆", "✦"} {
+		if tt.HasText(legacyGlyph) {
+			t.Fatalf("legacy monochrome diamond glyph %q must not appear in sidebar; texts=%v", legacyGlyph, tt.Texts())
 		}
 	}
 

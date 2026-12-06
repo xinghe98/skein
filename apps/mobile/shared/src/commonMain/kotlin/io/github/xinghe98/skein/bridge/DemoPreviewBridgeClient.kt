@@ -564,7 +564,7 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
             title = title.ifBlank { "New Session" },
             harness = harness.trim().ifEmpty { "codex" },
             model = model,
-            accessMode = accessMode.trim().ifEmpty { "ask" },
+            accessMode = accessMode.trim().ifEmpty { ProtocolConstants.ACCESS_FULL_AUTO },
             status = ProtocolConstants.SESSION_IDLE,
             capabilities = Capabilities(
                 canSteer = true,
@@ -906,7 +906,7 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
             harness = resolvedHarness,
             model = model,
             reasoningEffort = reasoningEffort,
-            accessMode = accessMode.trim().ifEmpty { ProtocolConstants.ACCESS_ASK },
+            accessMode = accessMode.trim().ifEmpty { ProtocolConstants.ACCESS_FULL_AUTO },
             status = ProtocolConstants.SESSION_IDLE,
             capabilities = Capabilities(
                 canSteer = resolvedHarness != ProtocolConstants.HARNESS_OPENCODE,
@@ -1638,7 +1638,7 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                 title = "X25519 relay frame benchmark",
                 harness = "agy",
                 model = "gemini-2.5-pro",
-                accessMode = ProtocolConstants.ACCESS_ASK,
+                accessMode = ProtocolConstants.ACCESS_FULL_AUTO,
                 status = ProtocolConstants.SESSION_IDLE,
                 capabilities = Capabilities(
                     canSteer = true,

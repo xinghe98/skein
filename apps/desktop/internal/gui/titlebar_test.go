@@ -1,0 +1,342 @@
+package gui
+
+import (
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+)
+
+func TestComputeTitleBarClearanceAndEdgePad(t *testing.T) {
+	t.Run("computeTitleBarClearance", func(t *testing.T) {
+		cases := []struct {
+			name string
+			in   ui.TitleBar
+			want titleBarClearance
+		}{
+			{
+				name: "headless-zero",
+				in:   ui.TitleBar{},
+				want: titleBarClearance{Height: integratedTitleBarH, Integrated: false},
+			},
+			{
+				name: "negative-clamped",
+				in:   ui.TitleBar{Height: -10, Left: -4, Right: -8, Bottom: -2},
+				want: titleBarClearance{Height: integratedTitleBarH, Integrated: false},
+			},
+			{
+				name: "macos-left-78",
+				in:   ui.TitleBar{Height: 44, Left: 78, Bottom: 28},
+				want: titleBarClearance{Height: 44, Left: 78, Right: 0, Bottom: 28, Integrated: true},
+			},
+			{
+				name: "windows-right-138",
+				in:   ui.TitleBar{Height: 44, Right: 138, Bottom: 44},
+				want: titleBarClearance{Height: 44, Left: 0, Right: 138, Bottom: 44, Integrated: true},
+			},
+			{
+				name: "linux-split-left-40-right-80",
+				in:   ui.TitleBar{Height: 44, Left: 40, Right: 80, Bottom: 44},
+				want: titleBarClearance{Height: 44, Left: 40, Right: 80, Bottom: 44, Integrated: true},
+			},
+			{
+				name: "custom-taller-height-52",
+				in:   ui.TitleBar{Height: 52, Right: 138, Bottom: 52},
+				want: titleBarClearance{Height: 52, Left: 0, Right: 138, Bottom: 52, Integrated: true},
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				got := computeTitleBarClearance(tc.in)
+				if got != tc.want {
+					t.Fatalf("computeTitleBarClearance(%+v) = %+v, want %+v", tc.in, got, tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("titleBarEdgePad", func(t *testing.T) {
+		cases := []struct {
+			name       string
+			basePad    float32
+			buttonSpan float32
+			outerInset float32
+			want       float32
+		}{
+			{
+				name:       "headless-zero",
+				basePad:    Space3,
+				buttonSpan: 0,
+				outerInset: Space1,
+				want:       Space3,
+			},
+			{
+				name:       "negative-span-falls-back",
+				basePad:    SpaceSnug,
+				buttonSpan: -4,
+				outerInset: Space1,
+				want:       SpaceSnug,
+			},
+			{
+				name:       "macos-left-78-inset",
+				basePad:    Space3,
+				buttonSpan: 78,
+				outerInset: Space1,
+				want:       78 - Space1 + Space2,
+			},
+			{
+				name:       "macos-left-78-flat",
+				basePad:    Space3,
+				buttonSpan: 78,
+				outerInset: 0,
+				want:       78 + Space2,
+			},
+			{
+				name:       "windows-right-138-inset",
+				basePad:    SpaceSnug,
+				buttonSpan: 138,
+				outerInset: Space1,
+				want:       138 - Space1 + Space2,
+			},
+			{
+				name:       "linux-left-40-inset",
+				basePad:    Space3,
+				buttonSpan: 40,
+				outerInset: Space1,
+				want:       40 - Space1 + Space2,
+			},
+			{
+				name:       "linux-right-80-inset",
+				basePad:    SpaceSnug,
+				buttonSpan: 80,
+				outerInset: Space1,
+				want:       80 - Space1 + Space2,
+			},
+			{
+				name:       "base-pad-wins-when-larger",
+				basePad:    Space4,
+				buttonSpan: 6,
+				outerInset: Space1,
+				want:       Space4,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				got := titleBarEdgePad(tc.basePad, tc.buttonSpan, tc.outerInset)
+				if got != tc.want {
+					t.Fatalf("titleBarEdgePad(%.1f, %.1f, %.1f) = %.1f, want %.1f",
+						tc.basePad, tc.buttonSpan, tc.outerInset, got, tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("shellOuterInsets", func(t *testing.T) {
+		app := &App{insetCards: true}
+		if got := app.shellOuterInsets(titleBarClearance{Height: integratedTitleBarH, Integrated: false}); got != (edgeInsets{Top: Space1, Right: Space1, Bottom: Space1, Left: Space1}) {
+			t.Fatalf("non-integrated insetCards shellOuterInsets = %+v, want all Space1", got)
+		}
+		if got := app.shellOuterInsets(titleBarClearance{Height: integratedTitleBarH, Left: 78, Integrated: true}); got != (edgeInsets{Top: 0, Right: Space1, Bottom: Space1, Left: Space1}) {
+			t.Fatalf("integrated insetCards shellOuterInsets = %+v, want top=0 and sides/bottom=Space1", got)
+		}
+		app.settingsOpen = true
+		if got := app.shellOuterInsets(titleBarClearance{Height: integratedTitleBarH, Left: 78, Integrated: true}); got != (edgeInsets{}) {
+			t.Fatalf("settingsOpen shellOuterInsets = %+v, want zero", got)
+		}
+		app.settingsOpen = false
+		app.insetCards = false
+		if got := app.shellOuterInsets(titleBarClearance{Height: integratedTitleBarH, Right: 138, Integrated: true}); got != (edgeInsets{}) {
+			t.Fatalf("flat shellOuterInsets = %+v, want zero", got)
+		}
+	})
+
+	t.Run("syncWindowButtonsThemeNilSafe", func(t *testing.T) {
+		syncWindowButtonsTheme(nil, true)
+		syncWindowButtonsTheme(nil, false)
+	})
+}
+
+func requireTitleBarButton(t *testing.T, tt *ui.Tester, name string) ui.AccessInfo {
+	t.Helper()
+	acc, ok := tt.AccessByRole(ui.RoleButton, name)
+	if !ok {
+		t.Fatalf("missing RoleButton %q; access=%+v", name, tt.AccessAll())
+	}
+	if acc.Bounds.W <= 0 || acc.Bounds.H <= 0 {
+		t.Fatalf("RoleButton %q has empty bounds: %+v", name, acc.Bounds)
+	}
+	return acc
+}
+
+func TestIntegratedTitleBarClearanceLayouts(t *testing.T) {
+	const winW = float32(1380)
+	const winH = float32(860)
+
+	newTestApp := func(t *testing.T) (*App, *ui.Tester) {
+		t.Helper()
+		app := New(Options{
+			Headless:      true,
+			InitialLocale: "en-US",
+		})
+		t.Cleanup(app.Close)
+		tt := ui.NewTester(app.View, int(winW), int(winH))
+		return app, tt
+	}
+
+	t.Run("macOS", func(t *testing.T) {
+		bar := ui.TitleBar{Height: 44, Left: 78, Bottom: 28}
+		for _, inset := range []bool{true, false} {
+			mode := "flat"
+			if inset {
+				mode = "inset"
+			}
+			t.Run(mode, func(t *testing.T) {
+				app, tt := newTestApp(t)
+				app.insetCards = inset
+				tt.SetTitleBar(bar)
+				m := app.msgs()
+
+				// 1. sidebarOpen: btn-collapse-sidebar clears macOS traffic lights (Left=78).
+				collapseBtn := requireTitleBarButton(t, tt, m.HeaderToggleSidebar())
+				if collapseBtn.Bounds.X < bar.Left {
+					t.Fatalf("macOS (%s) btn-collapse-sidebar overlaps traffic lights: X=%.2f < Left=%.2f (bounds=%+v)",
+						mode, collapseBtn.Bounds.X, bar.Left, collapseBtn.Bounds)
+				}
+
+				// 2. !sidebarOpen: btn-expand-sidebar clears macOS traffic lights (Left=78).
+				app.sidebarOpen = false
+				tt.Frame()
+				expandBtn := requireTitleBarButton(t, tt, m.HeaderToggleSidebar())
+				if expandBtn.Bounds.X < bar.Left {
+					t.Fatalf("macOS (%s) btn-expand-sidebar overlaps traffic lights: X=%.2f < Left=%.2f (bounds=%+v)",
+						mode, expandBtn.Bounds.X, bar.Left, expandBtn.Bounds)
+				}
+
+				// 3. settingsOpen: btn-settings-back clears macOS traffic-light rect (0, 0, Left=78, Bottom=28).
+				app.openSettings(settingsPageGeneral)
+				tt.Frame()
+				backBtn := requireTitleBarButton(t, tt, m.SettingsNavBack())
+				if backBtn.Bounds.X < bar.Left && backBtn.Bounds.Y < bar.Bottom {
+					t.Fatalf("macOS (%s) btn-settings-back overlaps traffic lights (0,0,%.0f,%.0f): bounds=%+v",
+						mode, bar.Left, bar.Bottom, backBtn.Bounds)
+				}
+			})
+		}
+	})
+
+	t.Run("Windows", func(t *testing.T) {
+		bar := ui.TitleBar{Height: 44, Right: 138, Bottom: 44}
+		for _, inset := range []bool{true, false} {
+			mode := "flat"
+			if inset {
+				mode = "inset"
+			}
+			t.Run(mode, func(t *testing.T) {
+				app, tt := newTestApp(t)
+				app.insetCards = inset
+				app.rightPanelOpen = false
+				tt.SetTitleBar(bar)
+				m := app.msgs()
+
+				// 1. !rightPanelOpen: btn-toggle-right stays left of Windows caption buttons (winW - 138).
+				toggleRight := requireTitleBarButton(t, tt, m.HeaderToggleRightPanel())
+				if rightEdge := toggleRight.Bounds.X + toggleRight.Bounds.W; rightEdge > winW-bar.Right {
+					t.Fatalf("Windows (%s) btn-toggle-right overlaps caption buttons: rightEdge=%.2f > %.2f (bounds=%+v)",
+						mode, rightEdge, winW-bar.Right, toggleRight.Bounds)
+				}
+
+				// 2. rightPanelOpen: btn-close-right stays left of Windows caption buttons and within top header band.
+				app.rightPanelOpen = true
+				tt.Frame()
+				closeRight := requireTitleBarButton(t, tt, m.RightClose())
+				if rightEdge := closeRight.Bounds.X + closeRight.Bounds.W; rightEdge > winW-bar.Right {
+					t.Fatalf("Windows (%s) btn-close-right overlaps caption buttons: rightEdge=%.2f > %.2f (bounds=%+v)",
+						mode, rightEdge, winW-bar.Right, closeRight.Bounds)
+				}
+				if bottomEdge := closeRight.Bounds.Y + closeRight.Bounds.H; bottomEdge > bar.Height+2 {
+					t.Fatalf("Windows (%s) btn-close-right outside 44px top header band: bottomEdge=%.2f > %.2f (bounds=%+v)",
+						mode, bottomEdge, bar.Height+2, closeRight.Bounds)
+				}
+			})
+		}
+	})
+
+	t.Run("LinuxSplitControls", func(t *testing.T) {
+		bar := ui.TitleBar{Height: 44, Left: 40, Right: 80, Bottom: 44}
+		app, tt := newTestApp(t)
+		app.rightPanelOpen = false
+		tt.SetTitleBar(bar)
+		m := app.msgs()
+
+		// Both sidebar collapse button (left) and right-panel toggle button (right) stay clear.
+		collapseBtn := requireTitleBarButton(t, tt, m.HeaderToggleSidebar())
+		if collapseBtn.Bounds.X < bar.Left {
+			t.Fatalf("Linux split btn-collapse-sidebar overlaps left controls: X=%.2f < Left=%.2f (bounds=%+v)",
+				collapseBtn.Bounds.X, bar.Left, collapseBtn.Bounds)
+		}
+		toggleRight := requireTitleBarButton(t, tt, m.HeaderToggleRightPanel())
+		if rightEdge := toggleRight.Bounds.X + toggleRight.Bounds.W; rightEdge > winW-bar.Right {
+			t.Fatalf("Linux split btn-toggle-right overlaps right controls: rightEdge=%.2f > %.2f (bounds=%+v)",
+				rightEdge, winW-bar.Right, toggleRight.Bounds)
+		}
+
+		// With sidebar collapsed and right panel open, expand button (left) and close button (right) stay clear.
+		app.sidebarOpen = false
+		app.rightPanelOpen = true
+		tt.Frame()
+		expandBtn := requireTitleBarButton(t, tt, m.HeaderToggleSidebar())
+		if expandBtn.Bounds.X < bar.Left {
+			t.Fatalf("Linux split btn-expand-sidebar overlaps left controls: X=%.2f < Left=%.2f (bounds=%+v)",
+				expandBtn.Bounds.X, bar.Left, expandBtn.Bounds)
+		}
+		closeRight := requireTitleBarButton(t, tt, m.RightClose())
+		if rightEdge := closeRight.Bounds.X + closeRight.Bounds.W; rightEdge > winW-bar.Right {
+			t.Fatalf("Linux split btn-close-right overlaps right controls: rightEdge=%.2f > %.2f (bounds=%+v)",
+				rightEdge, winW-bar.Right, closeRight.Bounds)
+		}
+
+		// Settings back button also clears left controls.
+		app.openSettings(settingsPageGeneral)
+		tt.Frame()
+		backBtn := requireTitleBarButton(t, tt, m.SettingsNavBack())
+		if backBtn.Bounds.X < bar.Left && backBtn.Bounds.Y < bar.Bottom {
+			t.Fatalf("Linux split btn-settings-back overlaps left controls (0,0,%.0f,%.0f): bounds=%+v",
+				bar.Left, bar.Bottom, backBtn.Bounds)
+		}
+	})
+
+	t.Run("TablineRendersBelowChatHeader", func(t *testing.T) {
+		bar := ui.TitleBar{Height: 44, Right: 138, Bottom: 44}
+		app, tt := newTestApp(t)
+		app.showTabline = true
+		app.rightPanelOpen = false
+		tt.SetTitleBar(bar)
+		m := app.msgs()
+
+		toggleRight := requireTitleBarButton(t, tt, m.HeaderToggleRightPanel())
+		if bottomEdge := toggleRight.Bounds.Y + toggleRight.Bounds.H; bottomEdge > bar.Height+2 {
+			t.Fatalf("chat-header button pushed below top 44px band when showTabline=true: bounds=%+v", toggleRight.Bounds)
+		}
+
+		var firstTab *threadItem
+		for _, pg := range app.projects {
+			for _, th := range pg.Threads {
+				if app.indexOfThread(th.ID) >= 0 {
+					firstTab = th
+					break
+				}
+			}
+			if firstTab != nil {
+				break
+			}
+		}
+		if firstTab == nil {
+			t.Fatal("expected at least one thread for tabline check")
+		}
+		tabBtn := requireTitleBarButton(t, tt, m.TablinePrefix(1, firstTab.Title))
+		if tabBtn.Bounds.Y < integratedTitleBarH {
+			t.Fatalf("expected tabline button below 44px chat-header, got Y=%.2f (bounds=%+v)", tabBtn.Bounds.Y, tabBtn.Bounds)
+		}
+	})
+}

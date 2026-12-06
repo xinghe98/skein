@@ -25,6 +25,8 @@ func (app *App) clockNow() time.Time {
 func (app *App) renderRightPanel(c *ui.Context, spec ThemeSpec) {
 	m := app.msgs()
 	reg := app.vim.Registry()
+	tb := computeTitleBarClearance(c.TitleBar())
+	shellPad := app.shellOuterInsets(tb)
 	diffFocused := app.vimEnabled && app.vim.Mode() == vim.ModeNormal && app.vim.Context() == vim.CtxDiff
 
 	col := ui.Column(c.Key("right-panel")).
@@ -54,10 +56,12 @@ func (app *App) renderRightPanel(c *ui.Context, spec ThemeSpec) {
 			tabBorderW = BorderEmphasisWidth(spec.Dark, true)
 			tabBorderCol = spec.Tokens.ActiveBorder
 		}
-		ui.Row(c).
-			Height(40).
+		padRight := titleBarEdgePad(SpaceSnug, tb.Right, shellPad.Right)
+		ui.Row(c.Key("right-panel-header")).
+			Height(tb.Height).
 			FillWidth().
-			Padding(0, SpaceSnug).
+			DragWindow().
+			Padding(0, padRight, 0, SpaceSnug).
 			Gap(SpaceTight).
 			AlignItems(ui.Center).
 			BorderWidth(0, 0, tabBorderW, 0).

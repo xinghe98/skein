@@ -7316,6 +7316,16 @@ func (msgs Messages) SettingsPeerPolicyOff() string {
 	return Catalog.Format(msgs.locale, "settingsPeerPolicyOff", nil)
 }
 
+// SettingsPeerPolicyOffDesc says "Completely isolated. Sibling sessions do not share file-overlap alerts, context updates, or peer messages."
+// in the language the app shows.
+func SettingsPeerPolicyOffDesc() string { return In(i18n.Locale()).SettingsPeerPolicyOffDesc() }
+
+// SettingsPeerPolicyOffDesc says "Completely isolated. Sibling sessions do not share file-overlap alerts, context updates, or peer messages."
+// in the language of msgs.
+func (msgs Messages) SettingsPeerPolicyOffDesc() string {
+	return Catalog.Format(msgs.locale, "settingsPeerPolicyOffDesc", nil)
+}
+
 // SettingsPeerPolicyAmbientRead says "Ambient Read"
 // in the language the app shows.
 func SettingsPeerPolicyAmbientRead() string { return In(i18n.Locale()).SettingsPeerPolicyAmbientRead() }
@@ -7324,6 +7334,18 @@ func SettingsPeerPolicyAmbientRead() string { return In(i18n.Locale()).SettingsP
 // in the language of msgs.
 func (msgs Messages) SettingsPeerPolicyAmbientRead() string {
 	return Catalog.Format(msgs.locale, "settingsPeerPolicyAmbientRead", nil)
+}
+
+// SettingsPeerPolicyAmbientReadDesc says "Read-only awareness. Sessions see sibling activity and file overlaps to avoid conflicts, without waking each other."
+// in the language the app shows.
+func SettingsPeerPolicyAmbientReadDesc() string {
+	return In(i18n.Locale()).SettingsPeerPolicyAmbientReadDesc()
+}
+
+// SettingsPeerPolicyAmbientReadDesc says "Read-only awareness. Sessions see sibling activity and file overlaps to avoid conflicts, without waking each other."
+// in the language of msgs.
+func (msgs Messages) SettingsPeerPolicyAmbientReadDesc() string {
+	return Catalog.Format(msgs.locale, "settingsPeerPolicyAmbientReadDesc", nil)
 }
 
 // SettingsPeerPolicyAskOnWake says "Ask on Wake"
@@ -7336,6 +7358,18 @@ func (msgs Messages) SettingsPeerPolicyAskOnWake() string {
 	return Catalog.Format(msgs.locale, "settingsPeerPolicyAskOnWake", nil)
 }
 
+// SettingsPeerPolicyAskOnWakeDesc says "Ask before waking a peer. A session can request help from another session, but you approve each wake first."
+// in the language the app shows.
+func SettingsPeerPolicyAskOnWakeDesc() string {
+	return In(i18n.Locale()).SettingsPeerPolicyAskOnWakeDesc()
+}
+
+// SettingsPeerPolicyAskOnWakeDesc says "Ask before waking a peer. A session can request help from another session, but you approve each wake first."
+// in the language of msgs.
+func (msgs Messages) SettingsPeerPolicyAskOnWakeDesc() string {
+	return Catalog.Format(msgs.locale, "settingsPeerPolicyAskOnWakeDesc", nil)
+}
+
 // SettingsPeerPolicyAutoCollaborate says "Auto"
 // in the language the app shows.
 func SettingsPeerPolicyAutoCollaborate() string {
@@ -7346,6 +7380,18 @@ func SettingsPeerPolicyAutoCollaborate() string {
 // in the language of msgs.
 func (msgs Messages) SettingsPeerPolicyAutoCollaborate() string {
 	return Catalog.Format(msgs.locale, "settingsPeerPolicyAutoCollaborate", nil)
+}
+
+// SettingsPeerPolicyAutoCollaborateDesc says "Autonomous peer handshakes. Sibling sessions automatically notify, wake, and coordinate on shared files."
+// in the language the app shows.
+func SettingsPeerPolicyAutoCollaborateDesc() string {
+	return In(i18n.Locale()).SettingsPeerPolicyAutoCollaborateDesc()
+}
+
+// SettingsPeerPolicyAutoCollaborateDesc says "Autonomous peer handshakes. Sibling sessions automatically notify, wake, and coordinate on shared files."
+// in the language of msgs.
+func (msgs Messages) SettingsPeerPolicyAutoCollaborateDesc() string {
+	return Catalog.Format(msgs.locale, "settingsPeerPolicyAutoCollaborateDesc", nil)
 }
 
 // SettingsRowPeerAmbient says "Sibling Context Updates"

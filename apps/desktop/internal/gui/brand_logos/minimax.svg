@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none">
+  <defs>
+    <linearGradient id="minimax-grad" x1="3" y1="4" x2="21" y2="20" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F43F5E"/>
+      <stop offset="100%" stop-color="#FB7185"/>
+    </linearGradient>
+  </defs>
+  <rect x="2.8" y="6.8" width="2.8" height="10.8" rx="1.4" fill="url(#minimax-grad)"/>
+  <rect x="6.7" y="4.0" width="2.8" height="14.6" rx="1.4" fill="url(#minimax-grad)"/>
+  <rect x="10.6" y="8.4" width="2.8" height="11.6" rx="1.4" fill="url(#minimax-grad)"/>
+  <rect x="14.5" y="4.0" width="2.8" height="14.6" rx="1.4" fill="url(#minimax-grad)"/>
+  <rect x="18.4" y="6.8" width="2.8" height="10.8" rx="1.4" fill="url(#minimax-grad)"/>
+</svg>

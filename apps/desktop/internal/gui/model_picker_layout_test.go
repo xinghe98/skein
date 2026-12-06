@@ -1,6 +1,7 @@
 package gui_test
 
 import (
+	"fmt"
 	"math"
 	"strings"
 	"testing"
@@ -184,13 +185,53 @@ func TestModelPickerStage1AndStage2SymmetricMargins(t *testing.T) {
 	})
 }
 
+func countExactTextOccurrences(texts []string, target string) int {
+	n := 0
+	for _, s := range texts {
+		if s == target {
+			n++
+		}
+	}
+	return n
+}
+
+func countColoredPixelsInRect(tt *ui.Tester, rect ui.Rect) int {
+	img := tt.Image()
+	if img == nil {
+		return 0
+	}
+	b := img.Bounds()
+	x0 := max(b.Min.X, int(math.Floor(float64(rect.X))))
+	x1 := min(b.Max.X, int(math.Ceil(float64(rect.X+rect.W))))
+	// Exclude the bottom 3px active underline so we sample the brand logo icon band.
+	y0 := max(b.Min.Y, int(math.Floor(float64(rect.Y+2))))
+	y1 := min(b.Max.Y, int(math.Ceil(float64(rect.Y+rect.H-4))))
+	colored := 0
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x1; x++ {
+			px := img.RGBAAt(x, y)
+			if px.A == 0 {
+				continue
+			}
+			hi := max(px.R, max(px.G, px.B))
+			lo := min(px.R, min(px.G, px.B))
+			if hi-lo >= 24 {
+				colored++
+			}
+		}
+	}
+	return colored
+}
+
 func TestModelPickerAllFiveHarnessTabsFullNamesNoOverlap(t *testing.T) {
 	for _, tc := range []struct {
-		locale      string
-		starredName string
+		locale            string
+		starredName       string
+		searchAgentFmt    string
+		searchStarredText string
 	}{
-		{"en-US", "Starred"},
-		{"zh-CN", "已加星标"},
+		{"en-US", "Starred", "Search %s models…", "Search starred models…"},
+		{"zh-CN", "已加星标", "搜索 %s 模型…", "搜索已加星标的模型…"},
 	} {
 		t.Run(tc.locale, func(t *testing.T) {
 			app := gui.New(gui.Options{
@@ -200,20 +241,37 @@ func TestModelPickerAllFiveHarnessTabsFullNamesNoOverlap(t *testing.T) {
 			defer app.Close()
 
 			tt := ui.NewTester(app.View, 1380, 860)
+
+			providerNames := []string{"Codex", "OMP", "OpenCode", "Antigravity"}
+			beforeCounts := make(map[string]int, len(providerNames))
+			beforeTexts := tt.Texts()
+			for _, name := range providerNames {
+				beforeCounts[name] = countExactTextOccurrences(beforeTexts, name)
+			}
+
 			if err := app.Vim().Registry().Execute("session.switch_harness", nil); err != nil {
 				t.Fatalf("open ModelPicker Stage 2: %v", err)
 			}
 			tt.Frame()
 
 			if tt.HasText("Agy") {
-				t.Fatalf("[%s] Antigravity tab must render full name, not abbreviated 'Agy'; texts=%v", tc.locale, tt.Texts())
+				t.Fatalf("[%s] Antigravity tab must not render abbreviated 'Agy'; texts=%v", tc.locale, tt.Texts())
 			}
 
-			fullTextNames := []string{"Codex", "OMP", "OpenCode", "Antigravity"}
-			for _, name := range fullTextNames {
-				if !tt.HasText(name) {
-					t.Fatalf("[%s] missing full harness tab text %q; texts=%v", tc.locale, name, tt.Texts())
+			// Each provider tab exposes its accessible Label(shortName) once in tt.Texts()
+			// without rendering a duplicate inner ui.Text(shortName) child inside tab bounds.
+			afterTexts := tt.Texts()
+			for _, name := range providerNames {
+				delta := countExactTextOccurrences(afterTexts, name) - beforeCounts[name]
+				if delta != 1 {
+					t.Fatalf("[%s] provider tab %q added %d exact text/label nodes, want 1 (accessible Label only, no rendered text label); texts=%v",
+						tc.locale, name, delta, afterTexts)
 				}
+			}
+
+			longNameW := measureUnconstrainedSingleLineTextWidth("Antigravity", 12, false)
+			if longNameW <= 0 {
+				t.Fatal("failed to measure unconstrained text width for Antigravity")
 			}
 
 			tabOrder := []string{tc.starredName, "Codex", "OMP", "OpenCode", "Antigravity"}
@@ -221,14 +279,20 @@ func TestModelPickerAllFiveHarnessTabsFullNamesNoOverlap(t *testing.T) {
 
 			verifyTabs := func(activeTab string) {
 				t.Helper()
+				tabList := findRoleInsideRect(t, tt, ui.RoleTabList, popRect)
+				assertSymmetricHorizontalMargins(t, tc.locale+"/"+activeTab+"/tab-list", popRect, tabList.Bounds.X, tabList.Bounds.X+tabList.Bounds.W)
+
 				tabs := make([]ui.AccessInfo, 0, len(tabOrder))
 				for _, label := range tabOrder {
 					acc, ok := tt.AccessByRole(ui.RoleTab, label)
 					if !ok || acc.Offscreen || acc.Bounds.W <= 0 || acc.Bounds.H <= 0 {
 						t.Fatalf("[%s active=%s] missing visible RoleTab %q; ok=%v acc=%+v", tc.locale, activeTab, label, ok, acc)
 					}
-					if acc.Bounds.X < popRect.X-0.5 || acc.Bounds.X+acc.Bounds.W > popRect.X+popRect.W+0.5 {
-						t.Fatalf("[%s active=%s] tab %q bounds %+v escape popover %+v", tc.locale, activeTab, label, acc.Bounds, popRect)
+					if acc.Bounds.W < 24 {
+						t.Fatalf("[%s active=%s] tab %q width %.1f < 24px comfortable hit width", tc.locale, activeTab, label, acc.Bounds.W)
+					}
+					if acc.Bounds.X < tabList.Bounds.X-0.5 || acc.Bounds.X+acc.Bounds.W > tabList.Bounds.X+tabList.Bounds.W+0.5 {
+						t.Fatalf("[%s active=%s] tab %q bounds %+v escape tab list %+v", tc.locale, activeTab, label, acc.Bounds, tabList.Bounds)
 					}
 					if acc.Bounds.Y < popRect.Y-0.5 || acc.Bounds.Y+acc.Bounds.H > popRect.Y+popRect.H+0.5 {
 						t.Fatalf("[%s active=%s] tab %q vertical bounds %+v escape popover %+v", tc.locale, activeTab, label, acc.Bounds, popRect)
@@ -249,38 +313,43 @@ func TestModelPickerAllFiveHarnessTabsFullNamesNoOverlap(t *testing.T) {
 					}
 				}
 
-				for _, name := range fullTextNames {
+				for _, name := range providerNames {
 					tabAcc, _ := tt.AccessByRole(ui.RoleTab, name)
-					minTextW := measureUnconstrainedSingleLineTextWidth(name, 12, name == activeTab)
-					if minTextW <= 0 {
-						t.Fatalf("failed to measure unconstrained text width for %q", name)
+					if tabAcc.Bounds.W >= longNameW {
+						t.Fatalf("[%s active=%s] icon-only tab %q width %.1f >= full 'Antigravity' text width %.1f",
+							tc.locale, activeTab, name, tabAcc.Bounds.W, longNameW)
 					}
-					if tabAcc.Bounds.W < minTextW {
-						t.Fatalf("[%s active=%s] tab %q width %.1f < unconstrained text width %.1f (truncated!)",
-							tc.locale, activeTab, name, tabAcc.Bounds.W, minTextW)
-					}
-					if txtRect, ok := tt.Find(name); ok &&
-						txtRect.X >= popRect.X-1 && txtRect.X+txtRect.W <= popRect.X+popRect.W+1 &&
-						txtRect.Y >= popRect.Y-1 && txtRect.Y+txtRect.H <= popRect.Y+popRect.H+1 {
-						if txtRect.X < tabAcc.Bounds.X-0.5 || txtRect.X+txtRect.W > tabAcc.Bounds.X+tabAcc.Bounds.W+0.5 {
-							t.Fatalf("[%s active=%s] tab %q text rect %+v overflows tab bounds %+v",
-								tc.locale, activeTab, name, txtRect, tabAcc.Bounds)
-						}
+					if colored := countColoredPixelsInRect(tt, tabAcc.Bounds); colored < 15 {
+						t.Fatalf("[%s active=%s] provider tab %q rendered only %d colored pixels inside %+v; expected colored brand logo",
+							tc.locale, activeTab, name, colored, tabAcc.Bounds)
 					}
 				}
 			}
 
 			verifyTabs("initial")
 
-			// Click through every tab (especially Antigravity bold state) and verify zero overflow or overlap.
-			for _, label := range []string{"Antigravity", "OpenCode", "Codex", tc.starredName} {
-				acc, ok := tt.AccessByRole(ui.RoleTab, label)
+			// Click through every RoleTab and verify tabs stay aligned and search placeholder updates.
+			for _, step := range []struct {
+				label       string
+				placeholder string
+			}{
+				{"Antigravity", fmt.Sprintf(tc.searchAgentFmt, "Antigravity")},
+				{"OpenCode", fmt.Sprintf(tc.searchAgentFmt, "OpenCode")},
+				{"Codex", fmt.Sprintf(tc.searchAgentFmt, "Codex")},
+				{"OMP", fmt.Sprintf(tc.searchAgentFmt, "OMP")},
+				{tc.starredName, tc.searchStarredText},
+			} {
+				acc, ok := tt.AccessByRole(ui.RoleTab, step.label)
 				if !ok {
-					t.Fatalf("missing tab %q", label)
+					t.Fatalf("[%s] missing tab %q", tc.locale, step.label)
 				}
 				tt.ClickAt(acc.Bounds.X+acc.Bounds.W/2, acc.Bounds.Y+acc.Bounds.H/2)
 				popRect = findModelPickerPopup(t, tt)
-				verifyTabs(label)
+				verifyTabs(step.label)
+				if _, ok := tt.AccessByRole(ui.RoleTextField, step.placeholder); !ok {
+					t.Fatalf("[%s active=%s] missing search field with placeholder %q; access=%+v",
+						tc.locale, step.label, step.placeholder, tt.AccessAll())
+				}
 			}
 		})
 	}

@@ -143,6 +143,7 @@ import io.github.xinghe98.skein.state.SkeinUiState
 import io.github.xinghe98.skein.ui.components.AccessAndPlanSheet
 import io.github.xinghe98.skein.ui.components.ActivitySummaryCard
 import io.github.xinghe98.skein.ui.components.AutocompleteKind
+import io.github.xinghe98.skein.ui.components.BrandLogo
 import io.github.xinghe98.skein.ui.components.ComposerAutocompleteTray
 import io.github.xinghe98.skein.ui.components.DiffStatsText
 import io.github.xinghe98.skein.ui.components.MarkdownText
@@ -160,14 +161,16 @@ import io.github.xinghe98.skein.ui.components.ZeronTonalCircleButton
 import io.github.xinghe98.skein.ui.components.buildSearchHighlightedText
 import io.github.xinghe98.skein.ui.components.detectAutocompleteTrigger
 import io.github.xinghe98.skein.ui.components.extractSearchSnippet
-import io.github.xinghe98.skein.ui.components.harnessGlyph
 import io.github.xinghe98.skein.ui.components.harnessShortName
 import io.github.xinghe98.skein.ui.components.localizedEffortLabel
+import io.github.xinghe98.skein.ui.components.resolveHarnessBrand
+import io.github.xinghe98.skein.ui.components.resolveModelBrand
 import io.github.xinghe98.skein.ui.components.skeinPrimaryButtonColors
 import io.github.xinghe98.skein.ui.screens.review.DiffReviewPane
 import io.github.xinghe98.skein.ui.screens.review.EditablePlanPane
 import io.github.xinghe98.skein.ui.screens.review.FilesTreePane
 import io.github.xinghe98.skein.ui.theme.BraidedThinkingIndicator
+import io.github.xinghe98.skein.ui.theme.GentleEllipsisIndicator
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.SkeinThemeProvider
@@ -1284,10 +1287,10 @@ fun ThreadWorkspaceScreen(
                             val effectiveBaseAccess = if (isPlanMode) {
                                 uiState.nonPlanAccessModeBySession[sid]
                                     ?.takeIf { it.isNotBlank() && it != ProtocolConstants.ACCESS_PLAN }
-                                    ?: uiState.defaultAccessMode.takeIf { it != ProtocolConstants.ACCESS_PLAN }
-                                    ?: ProtocolConstants.ACCESS_ASK
+                                    ?: uiState.defaultAccessMode.takeIf { it.isNotBlank() && it != ProtocolConstants.ACCESS_PLAN }
+                                    ?: ProtocolConstants.ACCESS_FULL_AUTO
                             } else {
-                                session.accessMode.ifBlank { ProtocolConstants.ACCESS_ASK }
+                                session.accessMode.ifBlank { ProtocolConstants.ACCESS_FULL_AUTO }
                             }
 
                             Column(
@@ -1544,14 +1547,14 @@ fun ThreadWorkspaceScreen(
                 if (session != null) {
                     uiState.nonPlanAccessModeBySession[session.id]
                         ?.takeIf { it.isNotBlank() && it != ProtocolConstants.ACCESS_PLAN }
-                        ?: uiState.defaultAccessMode.takeIf { it != ProtocolConstants.ACCESS_PLAN }
-                        ?: ProtocolConstants.ACCESS_ASK
+                        ?: uiState.defaultAccessMode.takeIf { it.isNotBlank() && it != ProtocolConstants.ACCESS_PLAN }
+                        ?: ProtocolConstants.ACCESS_FULL_AUTO
                 } else {
                     draft?.nonPlanAccessMode?.takeIf { it.isNotBlank() && it != ProtocolConstants.ACCESS_PLAN }
-                        ?: ProtocolConstants.ACCESS_ASK
+                        ?: ProtocolConstants.ACCESS_FULL_AUTO
                 }
             } else {
-                currentMode.ifBlank { ProtocolConstants.ACCESS_ASK }
+                currentMode.ifBlank { ProtocolConstants.ACCESS_FULL_AUTO }
             }
 
             AccessAndPlanSheet(
@@ -2409,10 +2412,9 @@ private fun AssistantTurnCard(
                         modifier = Modifier.size(width = 16.dp, height = 12.dp),
                     )
                 } else {
-                    Text(
-                        text = harnessGlyph(block.harness),
-                        color = colors.text,
-                        style = SkeinTypographyTokens.monoSmall,
+                    BrandLogo(
+                        brand = resolveHarnessBrand(block.harness),
+                        size = 14.dp,
                     )
                 }
             }
@@ -2681,19 +2683,13 @@ private fun OptimisticBubbleCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(Space2),
                 ) {
-                    Text(
-                        text = skeinString(
-                            if (message.deliveryFailed) {
-                                SkeinStr.timeline_optimistic_failed
-                            } else {
-                                SkeinStr.timeline_optimistic_pending
-                            },
-                        ),
-                        color = if (message.deliveryFailed) tokens.statusFailed else colors.textMuted,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Medium,
-                    )
                     if (message.deliveryFailed) {
+                        Text(
+                            text = skeinString(SkeinStr.timeline_optimistic_failed),
+                            color = tokens.statusFailed,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                        )
                         val dismissInteraction = remember { MutableInteractionSource() }
                         Surface(
                             onClick = onDismiss,
@@ -2717,6 +2713,12 @@ private fun OptimisticBubbleCard(
                                 )
                             }
                         }
+                    } else {
+                        GentleEllipsisIndicator(
+                            color = colors.textMuted,
+                            contentDescription = skeinString(SkeinStr.timeline_optimistic_pending),
+                            modifier = Modifier.size(width = 24.dp, height = 14.dp),
+                        )
                     }
                 }
             }
@@ -2754,12 +2756,13 @@ private fun DraftWorkspaceContent(
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
     val harness = draft?.harness ?: ProtocolConstants.HARNESS_CODEX
-    val accessMode = draft?.accessMode ?: ProtocolConstants.ACCESS_ASK
+    val accessMode = draft?.accessMode ?: ProtocolConstants.ACCESS_FULL_AUTO
     val isPlan = accessMode == ProtocolConstants.ACCESS_PLAN
     val baseAccess = if (isPlan) {
-        draft?.nonPlanAccessMode?.takeIf { it != ProtocolConstants.ACCESS_PLAN } ?: ProtocolConstants.ACCESS_ASK
+        draft?.nonPlanAccessMode?.takeIf { it.isNotBlank() && it != ProtocolConstants.ACCESS_PLAN }
+            ?: ProtocolConstants.ACCESS_FULL_AUTO
     } else {
-        accessMode
+        accessMode.ifBlank { ProtocolConstants.ACCESS_FULL_AUTO }
     }
     val density = LocalDensity.current
     var dockHeight by remember { mutableStateOf(132.dp) }
@@ -3154,9 +3157,9 @@ private fun ExplicitFourVerbComposer(
 
             // Bottom Zeron Controls Row: [+ / @ / /] + Fading ContextChips + Animated 40.dp Monochrome Action
             val accessTitle = when (baseAccessMode) {
+                ProtocolConstants.ACCESS_ASK -> skeinString(SkeinStr.access_mode_ask)
                 ProtocolConstants.ACCESS_AUTO_EDIT -> skeinString(SkeinStr.access_mode_auto_edit)
-                ProtocolConstants.ACCESS_FULL_AUTO -> skeinString(SkeinStr.access_mode_full_auto)
-                else -> skeinString(SkeinStr.access_mode_ask)
+                else -> skeinString(SkeinStr.access_mode_full_auto)
             }
             val accessChipLabel = if (isPlanMode) {
                 "$accessTitle · ${skeinString(SkeinStr.access_plan_short)}"
@@ -3306,7 +3309,18 @@ private fun ExplicitFourVerbComposer(
                     }
                     ZeronContextChip(
                         label = modelChipLabel,
-                        leadingGlyph = harnessGlyph(harness),
+                        leadingGlyph = null,
+                        leadingContent = {
+                            BrandLogo(
+                                brand = resolveModelBrand(
+                                    modelId = modelLabel,
+                                    displayName = modelLabel,
+                                    provider = "",
+                                    harness = harness,
+                                ),
+                                size = 14.dp,
+                            )
+                        },
                         tint = colors.text,
                         onClick = onOpenModelSheet,
                     )
@@ -3468,6 +3482,7 @@ private fun ZeronContextChip(
     leadingGlyph: String?,
     onClick: () -> Unit,
     leadingIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+    leadingContent: (@Composable () -> Unit)? = null,
     tint: Color = SkeinTheme.colors.textMuted,
     containerColor: Color = SkeinTheme.zeronChipBg,
 ) {
@@ -3487,7 +3502,9 @@ private fun ZeronContextChip(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            if (leadingIcon != null) {
+            if (leadingContent != null) {
+                leadingContent()
+            } else if (leadingIcon != null) {
                 Icon(
                     imageVector = leadingIcon,
                     contentDescription = null,
@@ -3775,7 +3792,7 @@ fun ThreadTimelineScreen(
                             supportsCancel = session.capabilities.supportsCancel,
                             isSubmittingDraft = false,
                             isDraftMode = false,
-                            baseAccessMode = session.accessMode.ifBlank { ProtocolConstants.ACCESS_ASK },
+                            baseAccessMode = session.accessMode.ifBlank { ProtocolConstants.ACCESS_FULL_AUTO },
                             isPlanMode = session.accessMode == ProtocolConstants.ACCESS_PLAN,
                             branchLabel = session.worktreeId.ifBlank { "main" },
                             isNewWorktreeDraft = false,

@@ -706,7 +706,18 @@ func TestPeerSettingsPolicyAndDeltaToggleLiveAndPersisted(t *testing.T) {
 	tt.Type("peer")
 	tt.Frame()
 
-	for _, want := range []string{"Collaboration Policy", "Off", "Ambient Read", "Ask on Wake", "Auto", "Sibling Context Updates"} {
+	for _, want := range []string{
+		"Collaboration Policy",
+		"Off",
+		"Completely isolated. Sibling sessions do not share file-overlap alerts, context updates, or peer messages.",
+		"Ambient Read",
+		"Read-only awareness. Sessions see sibling activity and file overlaps to avoid conflicts, without waking each other.",
+		"Ask on Wake",
+		"Ask before waking a peer. A session can request help from another session, but you approve each wake first.",
+		"Auto",
+		"Autonomous peer handshakes. Sibling sessions automatically notify, wake, and coordinate on shared files.",
+		"Sibling Context Updates",
+	} {
 		if !tt.HasText(want) {
 			t.Fatalf("expected Peer Collaboration settings row text %q; texts=%v", want, tt.Texts())
 		}
@@ -1317,5 +1328,44 @@ func TestPeerSettingsOffDisablesSwitchAndRPCFailureRollsBack(t *testing.T) {
 	}
 	if strings.Contains(string(cfgBytes), `auto_collaborate`) || !strings.Contains(string(cfgBytes), `policy = "off"`) {
 		t.Fatalf("config.toml must NOT persist failed policy change; got:\n%s", string(cfgBytes))
+	}
+}
+
+func TestPeerSettingsPolicyDetailedSubtitlesZhCN(t *testing.T) {
+	mock := newPeerMockDaemon("host-local")
+	pool := connectPeerMockPool(t, mock)
+	defer pool.Close()
+	hydratePeerWorkspace(t, pool, "host-local")
+
+	app := gui.New(gui.Options{
+		Headless:      true,
+		InitialLocale: "zh-CN",
+		Pool:          pool,
+	})
+	defer app.Close()
+
+	tt := ui.NewTester(app.View, 1380, 960)
+	app.SyncFromPool()
+	tt.Frame()
+
+	if err := app.Vim().Registry().Execute("peer.set_policy", nil); err != nil {
+		t.Fatalf("open peer settings: %v", err)
+	}
+	tt.Frame()
+
+	for _, want := range []string{
+		"协作策略",
+		"关闭",
+		"完全隔离。同项目其他会话之间不共享文件修改提醒、上下文增量，也不互发协同消息。",
+		"无感感知",
+		"只读感知。会话能看到同项目其他会话正在改哪些文件以避免冲突，但不会主动唤醒对方。",
+		"唤醒审批",
+		"唤醒前先经你批准。会话可以向同项目其他会话发起协作请求，但每次唤醒对方前都会弹窗确认。",
+		"自动协同",
+		"全自动协同。同项目会话会自动互相通知、按需唤醒并分工协调对同一文件的改动。",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected zh-CN Peer Collaboration settings subtitle %q; texts=%v", want, tt.Texts())
+		}
 	}
 }

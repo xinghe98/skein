@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none">
+  <defs>
+    <linearGradient id="xai-bg" x1="2" y1="2" x2="22" y2="22" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E293B"/>
+      <stop offset="100%" stop-color="#0F172A"/>
+    </linearGradient>
+    <linearGradient id="xai-ring" x1="6" y1="7" x2="18" y2="18" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#818CF8"/>
+    </linearGradient>
+    <linearGradient id="xai-slash" x1="7" y1="17" x2="17" y2="7" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F97316"/>
+      <stop offset="100%" stop-color="#FBBF24"/>
+    </linearGradient>
+  </defs>
+  <rect x="1.5" y="1.5" width="21" height="21" rx="5.5" fill="url(#xai-bg)" stroke="#475569" stroke-width="0.9"/>
+  <path d="M 15.8 8.6 A 5.3 5.3 0 1 0 16.9 14.3" stroke="url(#xai-ring)" stroke-width="2.1" stroke-linecap="round"/>
+  <line x1="7.3" y1="17.1" x2="17.2" y2="6.8" stroke="url(#xai-slash)" stroke-width="2.3" stroke-linecap="round"/>
+</svg>

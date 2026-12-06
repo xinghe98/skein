@@ -1305,7 +1305,7 @@ func (o *Orchestrator) createSession(ctx context.Context, spec sessionLaunchSpec
 	}
 	accessMode := params.AccessMode
 	if accessMode == "" {
-		accessMode = protocol.AccessAsk
+		accessMode = protocol.AccessFullAuto
 	}
 	title := strings.TrimSpace(params.Title)
 	if title == "" {

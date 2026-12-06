@@ -233,7 +233,7 @@ func seedSmokeProjects() ([]*projectGroup, []protocol.DiffFileStat, []protocol.P
 		Harness:         protocol.HarnessOMP,
 		ModelLabel:      "anthropic/claude-opus-4-6",
 		ReasoningEffort: "high",
-		AccessMode:      protocol.AccessAsk,
+		AccessMode:      protocol.AccessFullAuto,
 		Status:          protocol.SessionWaitingApproval,
 		Capabilities:    capsFull,
 		Additions:       138,

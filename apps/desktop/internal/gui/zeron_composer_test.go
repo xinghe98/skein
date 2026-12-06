@@ -336,14 +336,14 @@ func TestZeronComposerBilingualZhCN(t *testing.T) {
 	tt := ui.NewTester(app.View, 1380, 860)
 
 	// Verify footer chips render in Simplified Chinese.
-	for _, want := range []string{"需批准", "Claude Opus 4.6", "高"} {
+	for _, want := range []string{"完全访问", "Claude Opus 4.6", "高"} {
 		if !tt.HasText(want) {
 			t.Fatalf("zh-CN composer footer missing %q; texts=%v", want, tt.Texts())
 		}
 	}
 
 	// 1. Access & Plan popover in zh-CN
-	if err := tt.Click("需批准"); err != nil {
+	if err := tt.Click("完全访问"); err != nil {
 		t.Fatalf("open zh-CN Access popover: %v", err)
 	}
 	for _, want := range []string{"需批准", "自动接受编辑", "完全访问", "计划模式"} {

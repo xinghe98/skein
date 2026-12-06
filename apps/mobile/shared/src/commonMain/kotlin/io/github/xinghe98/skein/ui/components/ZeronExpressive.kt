@@ -57,6 +57,7 @@ import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -423,6 +424,7 @@ fun ZeronHarnessTile(
     projectName: String,
     modifier: Modifier = Modifier,
     size: Dp = 46.dp,
+    brand: SkeinBrandId? = null,
 ) {
     val colors = SkeinTheme.colors
     val palette = SkeinTheme.tokens.identityPalette
@@ -432,6 +434,7 @@ fun ZeronHarnessTile(
         colors.accent
     }
     val washAlpha = if (colors.isDark) 0.18f else 0.12f
+    val logoSize = (size.value * 0.48f).coerceAtLeast(14f).dp
     Box(
         modifier = modifier
             .size(size)
@@ -439,13 +442,10 @@ fun ZeronHarnessTile(
             .background(tone.copy(alpha = washAlpha)),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = harnessGlyph(harness),
-            color = colors.text,
-            fontSize = 18.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            softWrap = false,
+        BrandLogo(
+            brand = brand ?: resolveHarnessBrand(harness),
+            size = logoSize,
+            contentDescription = harnessShortName(harness),
         )
     }
 }
@@ -497,6 +497,7 @@ fun ZeronPill(
     modifier: Modifier = Modifier,
     count: Int? = null,
     icon: ImageVector? = null,
+    leadingContent: (@Composable () -> Unit)? = null,
 ) {
     val colors = SkeinTheme.colors
     val reducedMotion = rememberReducedMotion()
@@ -526,7 +527,9 @@ fun ZeronPill(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            if (icon != null) {
+            if (leadingContent != null) {
+                leadingContent()
+            } else if (icon != null) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
@@ -579,6 +582,9 @@ fun ZeronSlidingPillBar(
     height: Dp = 42.dp,
     badgeCounts: List<Int> = emptyList(),
     leadingGlyphs: List<String?> = emptyList(),
+    leadingIcons: List<(@Composable () -> Unit)?> = emptyList(),
+    iconOnly: Boolean = false,
+    inUseIndex: Int = -1,
 ) {
     if (labels.isEmpty()) return
     val clampedIndex = selectedIndex.coerceIn(0, labels.lastIndex)
@@ -631,15 +637,19 @@ fun ZeronSlidingPillBar(
                 val fg = lerp(colors.textMuted, colors.text, emphasis)
                 val badge = badgeCounts.getOrNull(idx) ?: 0
                 val glyph = leadingGlyphs.getOrNull(idx)
+                val iconSlot = leadingIcons.getOrNull(idx)
                 Row(
                     modifier = Modifier
                         .weight(1f)
                         .padding(horizontal = 4.dp)
                         .onGloballyPositioned { coords -> bounds[idx] = coords.boundsInParent() }
                         .clip(CircleShape)
-                        .semantics {
+                        .semantics(mergeDescendants = true) {
                             role = Role.Tab
                             selected = idx == clampedIndex
+                            if (iconOnly) {
+                                this.contentDescription = label
+                            }
                         }
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
@@ -649,7 +659,12 @@ fun ZeronSlidingPillBar(
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (!glyph.isNullOrBlank()) {
+                    if (iconSlot != null) {
+                        iconSlot()
+                        if (!iconOnly) {
+                            Spacer(Modifier.width(5.dp))
+                        }
+                    } else if (!glyph.isNullOrBlank()) {
                         Text(
                             text = glyph,
                             color = fg,
@@ -657,17 +672,30 @@ fun ZeronSlidingPillBar(
                             maxLines = 1,
                             softWrap = false,
                         )
-                        Spacer(Modifier.width(5.dp))
+                        if (!iconOnly) {
+                            Spacer(Modifier.width(5.dp))
+                        }
                     }
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = if (emphasis > 0.5f) FontWeight.SemiBold else FontWeight.Medium,
-                        color = fg,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    if (!iconOnly) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (emphasis > 0.5f) FontWeight.SemiBold else FontWeight.Medium,
+                            color = fg,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (inUseIndex == idx) {
+                        Spacer(Modifier.width(4.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(5.dp)
+                                .clip(CircleShape)
+                                .background(colors.accent),
+                        )
+                    }
                     if (badge > 0) {
                         Spacer(Modifier.width(5.dp))
                         Box(

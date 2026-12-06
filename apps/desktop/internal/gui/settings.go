@@ -264,6 +264,7 @@ func (app *App) renderSettingsShell(c *ui.Context, spec ThemeSpec) {
 	if winW > 0 && winW < 1020 {
 		navWidth = 196
 	}
+	tb := computeTitleBarClearance(c.TitleBar())
 	if !app.isStrictModalOpen() && !app.pickerOpen && !app.commandOpen && !app.isFlashActive() {
 		c.OnWindowShortcut(0, ui.KeyEscape, func() {
 			app.closeSettings()
@@ -276,16 +277,26 @@ func (app *App) renderSettingsShell(c *ui.Context, spec ThemeSpec) {
 		Transition(transitionShellFade()).
 		Children(func() {
 			// Left Settings Navigation Column
-			ui.Column(c.Key("settings-nav")).
+			navCol := ui.Column(c.Key("settings-nav")).
 				Width(navWidth).
 				FillHeight().
-				Padding(12, 10).
 				Gap(8).
 				Background(spec.SidebarBg).
 				BorderWidth(0, 1, 0, 0).
-				BorderColor(t.Border).
-				Children(func() {
-					// Top Lead: ← Back
+				BorderColor(t.Border)
+			if tb.Integrated {
+				navCol.Padding(0, 10, 12, 10)
+			} else {
+				navCol.Padding(12, 10)
+			}
+			navCol.Children(func() {
+				if tb.Integrated {
+					ui.Row(c.Key("settings-nav-titlebar")).
+						Height(tb.Height).
+						FillWidth().
+						DragWindow()
+				}
+				// Top Lead: ← Back
 					backRow := ui.Row(c.Key("btn-settings-back")).
 						Role(ui.RoleButton).
 						Label(m.SettingsNavBack()).
@@ -365,13 +376,24 @@ func (app *App) renderSettingsShell(c *ui.Context, spec ThemeSpec) {
 				})
 
 			// Right Centered Scrollable Content Area (max_w 720 DIP)
-			ui.Scroll(c.Key("settings-page-scroll")).
-				TrackScroll(&app.settingsScroll).
+			ui.Column(c.Key("settings-content-col")).
 				Grow(1).
 				FillHeight().
 				Background(t.Background).
 				Children(func() {
-					ui.Row(c).FillWidth().Justify(ui.Center).Padding(24, 24, 40, 24).Children(func() {
+					if tb.Integrated {
+						ui.Row(c.Key("settings-content-titlebar")).
+							Height(tb.Height).
+							FillWidth().
+							DragWindow()
+					}
+					ui.Scroll(c.Key("settings-page-scroll")).
+						TrackScroll(&app.settingsScroll).
+						Grow(1).
+						FillWidth().
+						Background(t.Background).
+						Children(func() {
+							ui.Row(c).FillWidth().Justify(ui.Center).Padding(24, 24, 40, 24).Children(func() {
 						ui.Column(c.Key("settings-page-content")).
 							Grow(1).
 							MaxWidth(720).
@@ -432,6 +454,7 @@ func (app *App) renderSettingsShell(c *ui.Context, spec ThemeSpec) {
 							})
 					})
 				})
+			})
 		})
 }
 
@@ -800,20 +823,115 @@ func (app *App) renderSettingsGeneralPage(c *ui.Context, spec ThemeSpec) {
 	})
 }
 
-func (app *App) renderSettingRowPeerPolicy(c *ui.Context, _ ThemeSpec) {
+func (app *App) renderSettingRowPeerPolicy(c *ui.Context, spec ThemeSpec) {
+	t := c.Theme()
 	m := app.msgs()
 	reg := app.vim.Registry()
 	selected := string(app.PeerPolicyMode())
-	renderSettingsRow(c, "peer-policy", m.SettingsRowPeerPolicy(), m.SettingsRowPeerPolicyDesc(), func() {
-		renderSegmentedControl(c, "peer-policy", []segmentedOption{
-			{ID: string(protocol.PeerPolicyOff), Label: m.SettingsPeerPolicyOff()},
-			{ID: string(protocol.PeerPolicyAmbientRead), Label: m.SettingsPeerPolicyAmbientRead()},
-			{ID: string(protocol.PeerPolicyAskOnWake), Label: m.SettingsPeerPolicyAskOnWake()},
-			{ID: string(protocol.PeerPolicyAutoCollaborate), Label: m.SettingsPeerPolicyAutoCollaborate()},
-		}, selected, func(next string) {
-			_ = reg.Execute(actionPeerSetPolicy, map[string]string{"policy": next})
+	options := []struct {
+		ID    string
+		Label string
+		Desc  string
+	}{
+		{
+			ID:    string(protocol.PeerPolicyOff),
+			Label: m.SettingsPeerPolicyOff(),
+			Desc:  m.SettingsPeerPolicyOffDesc(),
+		},
+		{
+			ID:    string(protocol.PeerPolicyAmbientRead),
+			Label: m.SettingsPeerPolicyAmbientRead(),
+			Desc:  m.SettingsPeerPolicyAmbientReadDesc(),
+		},
+		{
+			ID:    string(protocol.PeerPolicyAskOnWake),
+			Label: m.SettingsPeerPolicyAskOnWake(),
+			Desc:  m.SettingsPeerPolicyAskOnWakeDesc(),
+		},
+		{
+			ID:    string(protocol.PeerPolicyAutoCollaborate),
+			Label: m.SettingsPeerPolicyAutoCollaborate(),
+			Desc:  m.SettingsPeerPolicyAutoCollaborateDesc(),
+		},
+	}
+
+	ui.Column(c.Key("settings-row-peer-policy")).
+		FillWidth().
+		Padding(Space3, Space4).
+		Gap(SpaceSnug).
+		Children(func() {
+			ui.Column(c).FillWidth().Gap(SpaceHair).Children(func() {
+				ui.Text(c, m.SettingsRowPeerPolicy()).FontSize(13).Bold().TextColor(t.Text)
+				ui.Text(c, m.SettingsRowPeerPolicyDesc()).FontSize(12).TextColor(t.TextMuted)
+			})
+			ui.Column(c.Key("seg-peer-policy")).
+				Role(ui.RoleRadioGroup).
+				Label(m.SettingsRowPeerPolicy()).
+				FillWidth().
+				Gap(SpaceTight).
+				Children(func() {
+					for _, opt := range options {
+						opt := opt
+						active := opt.ID == selected
+						card := ui.Row(c.Key("seg-peer-policy-"+opt.ID)).
+							Role(ui.RoleRadio).
+							Checked(active).
+							Label(opt.Label).
+							Focusable().
+							FillWidth().
+							AlignItems(ui.Start).
+							Padding(SpaceSnug, Space3).
+							Gap(SpaceSnug).
+							Radius(RadiusLG).
+							Cursor(ui.CursorPointer).
+							Transition(transitionInteractiveColors())
+						if active {
+							card.Background(t.SurfaceHover).Border(1, t.Accent)
+						} else if card.Hovered() {
+							card.Background(t.SurfaceHover.Alpha(0.55)).Border(1, t.Border)
+						} else {
+							card.Background(t.Background).Border(1, spec.Tokens.HairlineBorder)
+						}
+						if card.Clicked() && !active {
+							_ = reg.Execute(actionPeerSetPolicy, map[string]string{"policy": opt.ID})
+						}
+						card.Children(func() {
+							ui.Box(c).Size(16, 18).Shrink(0).Center().AccessHidden(true).Children(func() {
+								dot := ui.Box(c).
+									Size(14, 14).
+									Radius(RadiusPill).
+									Center().
+									AccessHidden(true)
+								if active {
+									dot.Border(1.5, t.Accent)
+								} else {
+									dot.Border(1.25, t.TextMuted.Alpha(0.55))
+								}
+								dot.Children(func() {
+									if active {
+										ui.Box(c).
+											Size(6, 6).
+											Radius(RadiusPill).
+											Background(t.Accent).
+											AccessHidden(true)
+									}
+								})
+							})
+							ui.Column(c).Grow(1).MinWidth(0).Gap(SpaceHair).Children(func() {
+								title := ui.Text(c, opt.Label).
+									FontSize(13).
+									TextColor(t.Text)
+								if active {
+									title.Bold()
+								}
+								ui.Text(c, opt.Desc).
+									FontSize(11.5).
+									TextColor(t.TextMuted)
+							})
+						})
+					}
+				})
 		})
-	})
 }
 
 func (app *App) renderSettingRowPeerAmbient(c *ui.Context, _ ThemeSpec) {

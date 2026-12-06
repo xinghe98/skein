@@ -311,7 +311,7 @@ func TestS5ThinkingDurationFormatAndFourMetaStates(t *testing.T) {
 		t.Fatal("expected metaNoThought")
 	}
 
-	// Plain assistant reply without thought renders fixed meta row ("◆ OMP") with NO disclosure button.
+	// Plain assistant reply without thought renders fixed meta row ([OMP logo] OMP) with NO disclosure button.
 	app := New(Options{Headless: true, InitialLocale: "en-US"})
 	defer app.Close()
 	th := app.activeThread()
@@ -320,8 +320,11 @@ func TestS5ThinkingDurationFormatAndFourMetaStates(t *testing.T) {
 		{ID: 2, MsgKey: "a1", Role: protocol.RoleAssistant, Harness: protocol.HarnessOMP, Content: "Plain answer.", Done: true},
 	}
 	tt := ui.NewTester(app.View, 1280, 760)
-	if !tt.HasText("◆") || !tt.HasText("OMP") {
+	if !tt.HasText("OMP") {
 		t.Fatalf("expected harness provenance in meta row; texts=%v", tt.Texts())
+	}
+	if _, ok := tt.AccessByRole(ui.RoleImage, "OMP"); !ok {
+		t.Fatalf("expected colored OMP logo in meta row; access=%+v", tt.AccessAll())
 	}
 	if _, ok := tt.AccessByRole(ui.RoleButton, "Thought"); ok {
 		t.Fatal("no-thought reply must not expose a clickable Thought disclosure button")

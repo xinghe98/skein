@@ -114,6 +114,7 @@ import io.github.xinghe98.skein.state.SessionFilter
 import io.github.xinghe98.skein.state.SkeinThemeId
 import io.github.xinghe98.skein.state.SkeinUiActions
 import io.github.xinghe98.skein.state.SkeinUiState
+import io.github.xinghe98.skein.ui.components.BrandLogo
 import io.github.xinghe98.skein.ui.components.DiffStatsText
 import io.github.xinghe98.skein.ui.components.RiskBoundaryBadge
 import io.github.xinghe98.skein.ui.components.SkeinOutlinedCard
@@ -129,8 +130,8 @@ import io.github.xinghe98.skein.ui.components.ZeronSegmentedGap
 import io.github.xinghe98.skein.ui.components.ZeronSegmentedRow
 import io.github.xinghe98.skein.ui.components.ZeronStatusBarScrim
 import io.github.xinghe98.skein.ui.components.ZeronTonalCircleButton
-import io.github.xinghe98.skein.ui.components.harnessGlyph
 import io.github.xinghe98.skein.ui.components.harnessShortName
+import io.github.xinghe98.skein.ui.components.resolveHarnessBrand
 import io.github.xinghe98.skein.ui.components.skeinOutlinedButtonColors
 import io.github.xinghe98.skein.ui.components.skeinPrimaryButtonColors
 import io.github.xinghe98.skein.ui.components.stripMarkdownForPreview
@@ -809,7 +810,12 @@ fun SessionsScreen(
                                             count = groupSessions.size,
                                             collapsed = isCollapsed,
                                             onToggle = { actions.onToggleGroupCollapsed(group.key) },
-                                            leadingGlyph = harnessGlyph(harnessKey),
+                                            leadingIcon = {
+                                                BrandLogo(
+                                                    brand = resolveHarnessBrand(harnessKey),
+                                                    size = 16.dp,
+                                                )
+                                            },
                                             modifier = Modifier.animateItem(),
                                         )
                                     }
@@ -1249,7 +1255,7 @@ private fun ZeronClassifiedGroupHeader(
     subtitlePill: String = "",
     accentColor: Color = SkeinTheme.colors.accent,
     statusDotColor: Color? = null,
-    leadingGlyph: String = "",
+    leadingIcon: (@Composable () -> Unit)? = null,
 ) {
     val colors = SkeinTheme.colors
     val reducedMotion = rememberReducedMotion()
@@ -1276,13 +1282,8 @@ private fun ZeronClassifiedGroupHeader(
                     .background(statusDotColor),
             )
         }
-        if (leadingGlyph.isNotEmpty()) {
-            Text(
-                text = leadingGlyph,
-                color = accentColor,
-                style = SkeinTypographyTokens.monoMedium,
-                fontWeight = FontWeight.SemiBold,
-            )
+        if (leadingIcon != null) {
+            leadingIcon()
         }
         Text(
             text = title,

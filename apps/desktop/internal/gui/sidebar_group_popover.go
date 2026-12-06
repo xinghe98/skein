@@ -609,11 +609,7 @@ func (app *App) renderSidebarCollapsibleGroup(
 			}
 
 			if g.Badge != "" && g.BadgeIsHarness {
-				ui.Text(c, g.Badge).
-					FontSize(12).
-					SingleLine().
-					Shrink(0).
-					TextColor(txtCol)
+				renderBrandLogo(c, protocol.ResolveHarnessBrand(protocol.HarnessKind(g.Key)), 13)
 			}
 
 			ui.Text(c, g.Title).

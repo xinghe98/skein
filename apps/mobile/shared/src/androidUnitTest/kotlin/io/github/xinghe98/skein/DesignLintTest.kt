@@ -20,6 +20,7 @@ class DesignLintTest {
         "SkeinTheme.kt",
         "SkeinTokens.kt",
         "QrCodeRenderer.kt",
+        "BrandIcons.kt",
     )
 
     private val rawColorCtorRegex = Regex("""\bColor\s*\(""")
@@ -258,6 +259,7 @@ class DesignLintTest {
         assertTrue(auditKotlinFile("SkeinTheme.kt", sampleScreen).isEmpty())
         assertTrue(auditKotlinFile("SkeinTokens.kt", sampleScreen).isEmpty())
         assertTrue(auditKotlinFile("QrCodeRenderer.kt", sampleScreen).isEmpty())
+        assertTrue(auditKotlinFile("BrandIcons.kt", sampleScreen).isEmpty())
 
         // Telemetry marketing phrase detection across English & Chinese variants
         val badStrings = """

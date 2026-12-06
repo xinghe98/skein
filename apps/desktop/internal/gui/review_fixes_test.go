@@ -590,11 +590,12 @@ func TestMinWindow920x580ZeroHorizontalClippingAcrossShell(t *testing.T) {
 
 	toggleRightBtn := requireAccess(t, tt, ui.RoleButton, "Toggle review panel")
 	toggleTermBtn := requireAccess(t, tt, ui.RoleButton, "Toggle terminal drawer")
-	openEditorBtn := requireAccess(t, tt, ui.RoleButton, "Open in nvim")
+	if _, ok := tt.AccessByRole(ui.RoleButton, "Open in nvim"); ok {
+		t.Fatal("expected Open in nvim header button to be removed")
+	}
 	commitSummaryBtn := requireAccess(t, tt, ui.RoleButton, "Commit")
 	assertRectInside(t, "btn-toggle-right inside center", toggleRightBtn.Bounds, centerRect)
 	assertRectInside(t, "btn-toggle-terminal inside center", toggleTermBtn.Bounds, centerRect)
-	assertRectInside(t, "btn-open-editor inside center", openEditorBtn.Bounds, centerRect)
 	assertRectInside(t, "btn-commit-summary inside center", commitSummaryBtn.Bounds, centerRect)
 
 	// 3) Plan header action buttons stay strictly inside right-panel bounds (X+W <= 920).
