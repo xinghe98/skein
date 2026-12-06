@@ -2364,3 +2364,72 @@ func TestRegistryListActiveBindingsAndBindRulePluginPrecedence(t *testing.T) {
 		t.Fatalf("expected LastError() cleared after succeeding dispatch, got err=%v", eng.LastError())
 	}
 }
+
+func TestPeerLifecycleHookEventsValidationAndTOML(t *testing.T) {
+	// 1. Canonical enum check: AllHookEvents includes both new peer lifecycle events
+	// and every entry passes IsValidHookEvent with no duplicates.
+	all := vim.AllHookEvents()
+	if len(all) != 8 {
+		t.Fatalf("AllHookEvents() len = %d, want 8 (%v)", len(all), all)
+	}
+	seen := make(map[vim.HookEvent]bool, len(all))
+	for _, ev := range all {
+		if !vim.IsValidHookEvent(ev) {
+			t.Fatalf("AllHookEvents() entry %q failed IsValidHookEvent", ev)
+		}
+		if seen[ev] {
+			t.Fatalf("duplicate hook event %q in AllHookEvents()", ev)
+		}
+		seen[ev] = true
+	}
+	if !seen[vim.HookPeerMessageReceived] || !seen[vim.HookFileOverlapDetected] {
+		t.Fatalf("AllHookEvents() missing peer events: %v", all)
+	}
+	if vim.HookPeerMessageReceived != "PeerMessageReceived" || vim.HookFileOverlapDetected != "FileOverlapDetected" {
+		t.Fatalf("unexpected peer hook constant values: %q, %q", vim.HookPeerMessageReceived, vim.HookFileOverlapDetected)
+	}
+	if vim.IsValidHookEvent(vim.HookEvent("UnknownPeerEvent")) {
+		t.Fatal("expected IsValidHookEvent(UnknownPeerEvent) = false")
+	}
+
+	// 2. Declarative hooks.toml accepts PeerMessageReceived and FileOverlapDetected and emits cleanly.
+	reg := vim.NewActionRegistry()
+	var fired []string
+	reg.Register("peer.notify_msg", "notify peer msg", func(args map[string]string) error {
+		fired = append(fired, "msg:"+args["event"]+":"+args["from_session"])
+		return nil
+	})
+	reg.Register("peer.notify_overlap", "notify overlap", func(args map[string]string) error {
+		fired = append(fired, "overlap:"+args["event"]+":"+args["file_path"])
+		return nil
+	})
+
+	eng := vim.NewEngine(reg)
+	hooksTOML := []byte(`
+[[hook]]
+event = "PeerMessageReceived"
+pipeline = [{ action = "peer.notify_msg" }]
+
+[[hook]]
+event = "FileOverlapDetected"
+pipeline = [{ action = "peer.notify_overlap" }]
+[hook.filter]
+context = "*"
+`)
+	if diags, err := eng.LoadTOML(nil, hooksTOML); err != nil || len(diags) != 0 {
+		t.Fatalf("LoadTOML(peer hooks) failed: err=%v diags=%+v", err, diags)
+	}
+	if err := eng.EmitHook(vim.HookPeerMessageReceived, map[string]string{"from_session": "sess-a"}); err != nil {
+		t.Fatalf("EmitHook(HookPeerMessageReceived): %v", err)
+	}
+	if err := eng.EmitHook(vim.HookFileOverlapDetected, map[string]string{"file_path": "internal/client/pool.go"}); err != nil {
+		t.Fatalf("EmitHook(HookFileOverlapDetected): %v", err)
+	}
+	want := []string{
+		"msg:PeerMessageReceived:sess-a",
+		"overlap:FileOverlapDetected:internal/client/pool.go",
+	}
+	if !slices.Equal(fired, want) {
+		t.Fatalf("peer hook fired = %v, want %v", fired, want)
+	}
+}

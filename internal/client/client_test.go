@@ -83,6 +83,11 @@ type mockDaemonServer struct {
 	onSessionCommands   func(protocol.ListSessionCommandsParams) ([]protocol.SlashCommand, *protocol.RPCError)
 	lastWorktreeFiles   protocol.ListWorktreeFilesParams
 	lastSessionCommands protocol.ListSessionCommandsParams
+
+	onPeerList      func(protocol.PeerListParams) (protocol.PeerListResult, *protocol.RPCError)
+	onPeerMessages  func(protocol.PeerMessagesParams) (protocol.PeerMessagesResult, *protocol.RPCError)
+	onPeerPolicyGet func(protocol.PeerPolicyGetParams) (any, *protocol.RPCError)
+	onPeerPolicySet func(protocol.PeerPolicySetParams) (any, *protocol.RPCError)
 }
 
 func newMockDaemonServer(hostID, hostName, token string, pairing *transport.PairingManager) *mockDaemonServer {
@@ -928,6 +933,54 @@ func (m *mockDaemonServer) dispatch(
 			return nil, m.ptyCloseErr, false
 		}
 		return map[string]any{"ok": true}, nil, false
+
+	case protocol.MethodPeerList:
+		var p protocol.PeerListParams
+		_ = json.Unmarshal(params, &p)
+		m.mu.Lock()
+		fn := m.onPeerList
+		m.mu.Unlock()
+		if fn == nil {
+			return nil, protocol.NewRPCError(protocol.CodeMethodNotFound, protocol.ErrMethodNotFound, "peer.list unsupported", nil), false
+		}
+		res, rpcErr := fn(p)
+		return res, rpcErr, false
+
+	case protocol.MethodPeerMessages:
+		var p protocol.PeerMessagesParams
+		_ = json.Unmarshal(params, &p)
+		m.mu.Lock()
+		fn := m.onPeerMessages
+		m.mu.Unlock()
+		if fn == nil {
+			return nil, protocol.NewRPCError(protocol.CodeMethodNotFound, protocol.ErrMethodNotFound, "peer.messages unsupported", nil), false
+		}
+		res, rpcErr := fn(p)
+		return res, rpcErr, false
+
+	case protocol.MethodPeerPolicyGet:
+		var p protocol.PeerPolicyGetParams
+		_ = json.Unmarshal(params, &p)
+		m.mu.Lock()
+		fn := m.onPeerPolicyGet
+		m.mu.Unlock()
+		if fn == nil {
+			return nil, protocol.NewRPCError(protocol.CodeMethodNotFound, protocol.ErrMethodNotFound, "peer.policy_get unsupported", nil), false
+		}
+		res, rpcErr := fn(p)
+		return res, rpcErr, false
+
+	case protocol.MethodPeerPolicySet:
+		var p protocol.PeerPolicySetParams
+		_ = json.Unmarshal(params, &p)
+		m.mu.Lock()
+		fn := m.onPeerPolicySet
+		m.mu.Unlock()
+		if fn == nil {
+			return nil, protocol.NewRPCError(protocol.CodeMethodNotFound, protocol.ErrMethodNotFound, "peer.policy_set unsupported", nil), false
+		}
+		res, rpcErr := fn(p)
+		return res, rpcErr, false
 
 	default:
 		return nil, protocol.NewRPCError(protocol.CodeMethodNotFound, protocol.ErrMethodNotFound, "unknown method: "+method, nil), false

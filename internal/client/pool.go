@@ -1518,6 +1518,12 @@ func (p *Pool) RemoveHost(hostID string) error {
 			break
 		}
 	}
+	delete(p.proj.peerPolicies, strings.TrimSpace(hostID))
+	for pid, pr := range p.proj.projects {
+		if pr.HostID == hostID {
+			p.proj.cleanupProjectPeerState(pid)
+		}
+	}
 	p.mu.Unlock()
 	p.notifySubscribers()
 	return nil
@@ -1592,20 +1598,34 @@ func (p *Pool) ListProjects(ctx context.Context, hostID string) ([]protocol.Proj
 		return nil, err
 	}
 
-	p.mu.Lock()
-	for pid, existing := range p.proj.projects {
-		if existing.HostID == hostID {
-			delete(p.proj.projects, pid)
-		}
-	}
+	newIDs := make(map[string]struct{}, len(list))
 	for i := range list {
 		if list[i].HostID == "" {
 			list[i].HostID = hostID
 		}
+		if list[i].ID != "" {
+			newIDs[list[i].ID] = struct{}{}
+		}
+	}
+
+	p.mu.Lock()
+	for pid, existing := range p.proj.projects {
+		if existing.HostID == hostID {
+			delete(p.proj.projects, pid)
+			if _, stillPresent := newIDs[pid]; !stillPresent {
+				p.proj.cleanupProjectPeerState(pid)
+			}
+		}
+	}
+	for i := range list {
 		p.proj.projects[list[i].ID] = list[i]
 	}
 	p.mu.Unlock()
 	p.notifySubscribers()
+	p.syncHostPeerPolicyBestEffort(ctx, hostID)
+	for _, proj := range list {
+		p.syncProjectPeersBestEffort(ctx, hostID, proj.ID)
+	}
 	return list, nil
 }
 
@@ -1639,6 +1659,7 @@ func (p *Pool) OpenProject(ctx context.Context, hostID, rootPath, name string) (
 		p.mu.Unlock()
 		p.notifySubscribers()
 		p.syncBranchesBestEffort(ctx, hostID, proj.ID)
+		p.syncProjectPeersBestEffort(ctx, hostID, proj.ID)
 	}
 	return proj, nil
 }
@@ -1665,6 +1686,7 @@ func (p *Pool) RemoveProject(ctx context.Context, hostID, projectID string) erro
 	delete(p.proj.worktreeFiles, worktreeFilesCacheKey(projectID, ""))
 	delete(p.proj.worktrees, projectID)
 	delete(p.proj.branches, projectID)
+	p.proj.cleanupProjectPeerState(projectID)
 	p.mu.Unlock()
 	p.notifySubscribers()
 	return nil
@@ -2081,6 +2103,7 @@ func (p *Pool) ArchiveSession(ctx context.Context, hostID, sessionID string, arc
 		p.mu.Lock()
 		delete(p.proj.sessions, sessionID)
 		delete(p.proj.sessionCommands, sessionID)
+		p.proj.cleanupSessionPeerState(sessionID)
 		p.mu.Unlock()
 		p.notifySubscribers()
 	}
@@ -2292,6 +2315,229 @@ func (p *Pool) UpsertMemory(ctx context.Context, hostID string, params protocol.
 		return err
 	}
 	return conn.Call(ctx, protocol.MethodMemoryUpsert, params, nil)
+}
+
+// ListPeers fetches live sibling session presences, detected file overlaps, active claims,
+// and effective peer policy for a project on hostID, synchronizing projected Peer* state.
+func (p *Pool) ListPeers(ctx context.Context, hostID string, params protocol.PeerListParams) (protocol.PeerListResult, error) {
+	conn, err := p.activeConn(hostID)
+	if err != nil {
+		return protocol.PeerListResult{}, err
+	}
+	var res protocol.PeerListResult
+	if err := conn.Call(ctx, protocol.MethodPeerList, params, &res); err != nil {
+		return protocol.PeerListResult{}, err
+	}
+
+	projID := strings.TrimSpace(res.ProjectID)
+	if projID == "" {
+		projID = strings.TrimSpace(params.ProjectID)
+	}
+	res.ProjectID = projID
+	if res.Peers == nil {
+		res.Peers = []protocol.PeerPresence{}
+	}
+
+	p.mu.Lock()
+	p.proj.setPeerPresences(projID, res.Peers)
+	if projID != "" {
+		p.proj.setPeerOverlaps(projID, res.Overlaps)
+	}
+	if res.Policy.Policy != "" {
+		p.proj.setPeerPolicy(hostID, projID, res.Policy)
+	}
+	p.mu.Unlock()
+	p.notifySubscribers()
+
+	return clonePeerListResult(res), nil
+}
+
+// ListPeerMessages fetches persisted peer mailbox messages on hostID and projects them
+// into the corresponding SessionTimeline.PeerMessages slices deduplicated by message ID.
+func (p *Pool) ListPeerMessages(ctx context.Context, hostID string, params protocol.PeerMessagesParams) (protocol.PeerMessagesResult, error) {
+	conn, err := p.activeConn(hostID)
+	if err != nil {
+		return protocol.PeerMessagesResult{}, err
+	}
+	var res protocol.PeerMessagesResult
+	if err := conn.Call(ctx, protocol.MethodPeerMessages, params, &res); err != nil {
+		return protocol.PeerMessagesResult{}, err
+	}
+	if res.Messages == nil {
+		res.Messages = []protocol.PeerMessage{}
+	}
+
+	if len(res.Messages) > 0 {
+		p.mu.Lock()
+		for _, msg := range res.Messages {
+			p.proj.projectPeerMessage(params.SessionID, msg)
+		}
+		p.mu.Unlock()
+		p.notifySubscribers()
+	}
+	return clonePeerMessagesResult(res), nil
+}
+
+// GetPeerPolicy fetches the effective peer collaboration policy for projectID (or host default
+// when projectID is empty) on hostID and updates projected PeerPolicies.
+func (p *Pool) GetPeerPolicy(ctx context.Context, hostID, projectID string) (protocol.PeerPolicy, error) {
+	conn, err := p.activeConn(hostID)
+	if err != nil {
+		return protocol.PeerPolicy{}, err
+	}
+	trimmedProj := strings.TrimSpace(projectID)
+	var raw json.RawMessage
+	if err := conn.Call(ctx, protocol.MethodPeerPolicyGet, protocol.PeerPolicyGetParams{
+		ProjectID: trimmedProj,
+	}, &raw); err != nil {
+		return protocol.PeerPolicy{}, err
+	}
+	pol, resProjID, _, err := decodePeerPolicyResponse(raw)
+	if err != nil {
+		return protocol.PeerPolicy{}, err
+	}
+	keyProjID := trimmedProj
+	if keyProjID == "" {
+		keyProjID = strings.TrimSpace(resProjID)
+	}
+
+	p.mu.Lock()
+	p.proj.setPeerPolicy(hostID, keyProjID, pol)
+	p.mu.Unlock()
+	p.notifySubscribers()
+	return pol, nil
+}
+
+// SetPeerPolicy updates host-level (empty params.ProjectID) or project-level peer collaboration
+// policy on hostID and updates projected PeerPolicies.
+func (p *Pool) SetPeerPolicy(ctx context.Context, hostID string, params protocol.PeerPolicySetParams) (protocol.PeerPolicy, error) {
+	conn, err := p.activeConn(hostID)
+	if err != nil {
+		return protocol.PeerPolicy{}, err
+	}
+	var raw json.RawMessage
+	if err := conn.Call(ctx, protocol.MethodPeerPolicySet, params, &raw); err != nil {
+		return protocol.PeerPolicy{}, err
+	}
+	pol, resProjID, _, err := decodePeerPolicyResponse(raw)
+	if err != nil {
+		return protocol.PeerPolicy{}, err
+	}
+	keyProjID := strings.TrimSpace(params.ProjectID)
+	if keyProjID == "" {
+		keyProjID = strings.TrimSpace(resProjID)
+	}
+
+	p.mu.Lock()
+	p.proj.setPeerPolicy(hostID, keyProjID, pol)
+	p.mu.Unlock()
+	p.notifySubscribers()
+	return pol, nil
+}
+
+// RefreshHostPeers opportunistically hydrates host-level peer policy and per-project
+// peer presences, overlaps, and policies for all projected projects on hostID.
+// Older daemons that do not implement peer.* RPC methods degrade gracefully.
+func (p *Pool) RefreshHostPeers(ctx context.Context, hostID string) {
+	if strings.TrimSpace(hostID) == "" {
+		return
+	}
+	p.syncHostPeerPolicyBestEffort(ctx, hostID)
+
+	p.mu.RLock()
+	var projectIDs []string
+	for pid, pr := range p.proj.projects {
+		if pr.HostID == hostID && strings.TrimSpace(pid) != "" {
+			projectIDs = append(projectIDs, pid)
+		}
+	}
+	p.mu.RUnlock()
+	sort.Strings(projectIDs)
+
+	for _, pid := range projectIDs {
+		p.syncProjectPeersBestEffort(ctx, hostID, pid)
+	}
+}
+
+func (p *Pool) syncHostPeerPolicyBestEffort(ctx context.Context, hostID string) {
+	if strings.TrimSpace(hostID) == "" {
+		return
+	}
+	if _, err := p.GetPeerPolicy(ctx, hostID, ""); err != nil {
+		// Opportunistic sync: ignore MethodNotFound / unsupported / transient errors cleanly.
+		_ = err
+	}
+}
+
+func (p *Pool) syncProjectPeersBestEffort(ctx context.Context, hostID, projectID string) {
+	pid := strings.TrimSpace(projectID)
+	if strings.TrimSpace(hostID) == "" || pid == "" {
+		return
+	}
+	if _, err := p.ListPeers(ctx, hostID, protocol.PeerListParams{
+		ProjectID:   pid,
+		IncludeSelf: true,
+	}); err != nil {
+		// Opportunistic sync: ignore MethodNotFound / unsupported / transient errors cleanly.
+		_ = err
+	}
+}
+
+func decodePeerPolicyResponse(raw json.RawMessage) (policy protocol.PeerPolicy, projectID string, inherited bool, err error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return protocol.PeerPolicy{}, "", false, nil
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &obj); err == nil {
+		if inner, ok := obj["policy"]; ok {
+			innerTrim := bytes.TrimSpace(inner)
+			if len(innerTrim) > 0 && innerTrim[0] == '{' {
+				var wrapped protocol.PeerPolicyGetResult
+				if err := json.Unmarshal(trimmed, &wrapped); err != nil {
+					return protocol.PeerPolicy{}, "", false, err
+				}
+				return wrapped.Policy, wrapped.ProjectID, wrapped.Inherited, nil
+			}
+		}
+	}
+	var bare protocol.PeerPolicy
+	if err := json.Unmarshal(trimmed, &bare); err != nil {
+		return protocol.PeerPolicy{}, "", false, err
+	}
+	return bare, "", false, nil
+}
+
+func clonePeerListResult(res protocol.PeerListResult) protocol.PeerListResult {
+	cp := res
+	if res.Peers == nil {
+		cp.Peers = []protocol.PeerPresence{}
+	} else {
+		cp.Peers = make([]protocol.PeerPresence, len(res.Peers))
+		for i, peer := range res.Peers {
+			cp.Peers[i] = clonePeerPresence(peer)
+		}
+	}
+	if len(res.Overlaps) > 0 {
+		cp.Overlaps = cloneFileOverlaps(res.Overlaps)
+	}
+	if len(res.Claims) > 0 {
+		cp.Claims = slices.Clone(res.Claims)
+	}
+	return cp
+}
+
+func clonePeerMessagesResult(res protocol.PeerMessagesResult) protocol.PeerMessagesResult {
+	cp := res
+	if res.Messages == nil {
+		cp.Messages = []protocol.PeerMessage{}
+	} else {
+		cp.Messages = make([]protocol.PeerMessage, len(res.Messages))
+		for i, msg := range res.Messages {
+			cp.Messages[i] = clonePeerMessage(msg)
+		}
+	}
+	return cp
 }
 
 // SetSessionModel switches the active model for sessionID on hostID.

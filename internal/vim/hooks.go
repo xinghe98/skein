@@ -6,19 +6,36 @@ import "fmt"
 type HookEvent string
 
 const (
-	HookSessionCreated    HookEvent = "SessionCreated"
-	HookTurnStarted       HookEvent = "TurnStarted"
-	HookTurnCompleted     HookEvent = "TurnCompleted"
-	HookApprovalRequested HookEvent = "ApprovalRequested"
-	HookDiffUpdated       HookEvent = "DiffUpdated"
-	HookModeChanged       HookEvent = "ModeChanged"
+	HookSessionCreated      HookEvent = "SessionCreated"
+	HookTurnStarted         HookEvent = "TurnStarted"
+	HookTurnCompleted       HookEvent = "TurnCompleted"
+	HookApprovalRequested   HookEvent = "ApprovalRequested"
+	HookDiffUpdated         HookEvent = "DiffUpdated"
+	HookModeChanged         HookEvent = "ModeChanged"
+	HookPeerMessageReceived HookEvent = "PeerMessageReceived"
+	HookFileOverlapDetected HookEvent = "FileOverlapDetected"
 )
 
-// IsValidHookEvent reports whether ev is one of the 6 canonical lifecycle events.
+// AllHookEvents returns all canonical lifecycle HookEvents in deterministic order.
+func AllHookEvents() []HookEvent {
+	return []HookEvent{
+		HookSessionCreated,
+		HookTurnStarted,
+		HookTurnCompleted,
+		HookApprovalRequested,
+		HookDiffUpdated,
+		HookModeChanged,
+		HookPeerMessageReceived,
+		HookFileOverlapDetected,
+	}
+}
+
+// IsValidHookEvent reports whether ev is one of the 8 canonical lifecycle events.
 func IsValidHookEvent(ev HookEvent) bool {
 	switch ev {
 	case HookSessionCreated, HookTurnStarted, HookTurnCompleted,
-		HookApprovalRequested, HookDiffUpdated, HookModeChanged:
+		HookApprovalRequested, HookDiffUpdated, HookModeChanged,
+		HookPeerMessageReceived, HookFileOverlapDetected:
 		return true
 	default:
 		return false
