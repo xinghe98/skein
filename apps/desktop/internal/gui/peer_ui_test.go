@@ -509,8 +509,8 @@ func TestPeerHydrationSidebarOverlapAndZeroNoise(t *testing.T) {
 	}
 
 	// Switch to Projects sidebar view and confirm badge parity + zero noise.
-	if err := tt.Click("Projects"); err != nil {
-		t.Fatalf("click Projects view: %v", err)
+	if err := app.Vim().Registry().Execute(vim.ActionSidebarViewProjects, nil); err != nil {
+		t.Fatalf("switch to Projects view: %v", err)
 	}
 	tt.Frame()
 	if !tt.HasText(wantAlphaTip) {

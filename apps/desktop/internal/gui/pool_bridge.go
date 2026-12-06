@@ -812,7 +812,7 @@ func (app *App) syncFromPool() {
 			presence = &cpPres
 		}
 
-		msgs := app.buildTimelineFromSnapshot(sess, tl, diffPayload, snap)
+		msgs := app.buildTimelineFromSnapshotWithState(sess, tl, diffPayload, snap)
 		title := sess.Title
 		if app.titleEditActive && app.activeThreadID == sess.ID {
 			if cur := app.activeThread(); cur != nil && cur.ID == sess.ID && strings.TrimSpace(cur.Title) != "" {
@@ -1365,6 +1365,14 @@ func hasActiveToolCall(tcs []client.ToolCallState) bool {
 }
 
 func (app *App) buildTimelineFromSnapshot(
+	sess protocol.Session,
+	tl *client.SessionTimeline,
+	diff protocol.DiffUpdatedPayload,
+) []*timelineMessage {
+	return app.buildTimelineFromSnapshotWithState(sess, tl, diff, client.StateSnapshot{})
+}
+
+func (app *App) buildTimelineFromSnapshotWithState(
 	sess protocol.Session,
 	tl *client.SessionTimeline,
 	diff protocol.DiffUpdatedPayload,
