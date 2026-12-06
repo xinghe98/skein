@@ -431,23 +431,18 @@ func TestSidebarViewSwitcherActiveStateAndAlignment(t *testing.T) {
 			pickerBtn.Bounds, openBtn.Bounds, newBtn.Bounds)
 	}
 
-	// ActionSidebarCycleView (<Space>sv) still toggles between attention and projects views cleanly.
-	if app.SidebarView() != "attention" {
-		t.Fatalf("expected default SidebarView=attention, got %q", app.SidebarView())
-	}
-	if err := app.Vim().Registry().Execute(vim.ActionSidebarCycleView, nil); err != nil {
-		t.Fatalf("cycle sidebar view -> projects: %v", err)
-	}
-	tt.Frame()
+	// ActionSidebarCycleView (<Space>sv) defaults to projects and cycles cleanly across all 6 modes.
 	if app.SidebarView() != "projects" {
-		t.Fatalf("expected SidebarView=projects after ActionSidebarCycleView, got %q", app.SidebarView())
+		t.Fatalf("expected default SidebarView=projects, got %q", app.SidebarView())
 	}
-	if err := app.Vim().Registry().Execute(vim.ActionSidebarCycleView, nil); err != nil {
-		t.Fatalf("cycle sidebar view -> attention: %v", err)
-	}
-	tt.Frame()
-	if app.SidebarView() != "attention" {
-		t.Fatalf("expected SidebarView=attention after second ActionSidebarCycleView, got %q", app.SidebarView())
+	for _, want := range []string{"attention", "status", "host", "harness", "recent", "projects"} {
+		if err := app.Vim().Registry().Execute(vim.ActionSidebarCycleView, nil); err != nil {
+			t.Fatalf("cycle sidebar view -> %s: %v", want, err)
+		}
+		tt.Frame()
+		if app.SidebarView() != want {
+			t.Fatalf("expected SidebarView=%s after ActionSidebarCycleView, got %q", want, app.SidebarView())
+		}
 	}
 }
 

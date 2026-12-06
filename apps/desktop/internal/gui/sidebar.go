@@ -8,6 +8,7 @@ import (
 	"unicode"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/xinghe98/skein/internal/client"
 	"github.com/xinghe98/skein/internal/vim"
 	"github.com/xinghe98/skein/pkg/protocol"
 )
@@ -97,6 +98,7 @@ func (app *App) renderSidebar(c *ui.Context, spec ThemeSpec) {
 					MinWidth(0).
 					TextColor(t.Text)
 				ui.Spacer(c)
+				app.renderSidebarGroupMenuTriggerAndPopover(c, spec, rowHover, compactHeader)
 			})
 
 		// 2. Search + 3 compact action icons row: [search] Search   [list-filter] [folder-plus] [square-pen]
@@ -285,12 +287,38 @@ func (app *App) renderSidebar(c *ui.Context, spec ThemeSpec) {
 				)
 			})
 
-		// Classify threads for T3 Code main list vs bottom pinned Working / Settled drawers.
+		// Classify threads for active sidebar view and T3 Code V2 Inbox drawers.
 		hasQuery := strings.TrimSpace(app.sidebarQuery) != ""
 		active := app.activeThread()
-		workingThreads, mainThreads, settledThreads := classifySidebarThreads(app, app.flatThreads)
+		viewMode := client.NormalizeSidebarGroupMode(app.sidebarView)
+		sortOrder := client.NormalizeSidebarSortOrder(app.sidebarSort)
+		var workingThreads, mainThreads, settledThreads []*threadItem
+		if viewMode == client.SidebarGroupAttention {
+			workingThreads, mainThreads, settledThreads = classifySidebarThreads(app, app.flatThreads)
+		}
 
-		// 3. Main Scrollable Thread List (T3 Code 3-line thread cards)
+		renderEmptyThreadsCue := func() {
+			ui.Column(c.Key("sidebar-empty-threads")).
+				FillWidth().
+				Center().
+				Padding(Space5, SpaceSnug).
+				Gap(Space2).
+				Children(func() {
+					ui.Text(c, m.SidebarProjectEmptyThreads()).
+						FontSize(12).
+						TextColor(t.TextMuted)
+					if ui.Button(c.Key("btn-sidebar-empty-new-thread"), "+ "+m.SidebarNewThread()).
+						KeepFocus().
+						Disabled(app.sessionCreateInFlight).
+						Padding(4, SpaceSnug).
+						Radius(RadiusMD).
+						Clicked() && !app.sessionCreateInFlight {
+						app.createNewThread(app.activeProjectIndex())
+					}
+				})
+		}
+
+		// 3. Main Scrollable Thread List (6 classification modes)
 		ui.Scroll(c.Key("sidebar-scroll")).Grow(1).FillWidth().Padding(Space1, SpaceTight).Children(func() {
 			if len(app.projects) == 0 {
 				ui.Column(c.Key("sidebar-empty-projects")).
@@ -323,7 +351,9 @@ func (app *App) renderSidebar(c *ui.Context, spec ThemeSpec) {
 					})
 				return
 			}
-			if app.sidebarView == "projects" {
+
+			switch viewMode {
+			case client.SidebarGroupProjects:
 				ui.Column(c.Key("sidebar-view-projects")).
 					FillWidth().
 					Gap(Space2).
@@ -334,51 +364,101 @@ func (app *App) renderSidebar(c *ui.Context, spec ThemeSpec) {
 							app.renderProjectGroup(c, spec, pIdx, pg)
 						}
 					})
-				return
-			}
-			if len(app.flatThreads) == 0 {
-				ui.Column(c.Key("sidebar-empty-threads")).
+
+			case client.SidebarGroupAttention:
+				if len(app.flatThreads) == 0 {
+					renderEmptyThreadsCue()
+					return
+				}
+				ui.Column(c.Key("sidebar-view-attention")).
 					FillWidth().
-					Center().
-					Padding(Space5, SpaceSnug).
-					Gap(Space2).
+					Gap(Space1).
+					Transition(transitionViewCrossfade()).
 					Children(func() {
-						ui.Text(c, m.SidebarProjectEmptyThreads()).
-							FontSize(12).
-							TextColor(t.TextMuted)
-						if ui.Button(c.Key("btn-sidebar-empty-new-thread"), "+ "+m.SidebarNewThread()).
-							KeepFocus().
-							Disabled(app.sessionCreateInFlight).
-							Padding(4, SpaceSnug).
-							Radius(RadiusMD).
-							Clicked() && !app.sessionCreateInFlight {
-							app.createNewThread(app.activeProjectIndex())
+						list := mainThreads
+						if hasQuery {
+							list = app.flatThreads
+						}
+						for _, th := range list {
+							th := th
+							app.renderT3ThreadRow(c, spec, th, active, false, false)
 						}
 					})
-				return
-			}
 
-			ui.Column(c.Key("sidebar-view-attention")).
-				FillWidth().
-				Gap(Space1).
-				Transition(transitionViewCrossfade()).
-				Children(func() {
-					list := mainThreads
-					if hasQuery {
-						list = app.flatThreads
-					}
-					for _, th := range list {
-						th := th
-						app.renderT3ThreadRow(c, spec, th, active, false)
-					}
-				})
+			case client.SidebarGroupStatus:
+				allMatched := app.collectSidebarMatchedThreads()
+				if len(allMatched) == 0 {
+					renderEmptyThreadsCue()
+					return
+				}
+				groups := app.buildStatusGroups(allMatched, sortOrder)
+				ui.Column(c.Key("sidebar-view-status")).
+					FillWidth().
+					Gap(Space2).
+					Transition(transitionViewCrossfade()).
+					Children(func() {
+						for _, g := range groups {
+							app.renderSidebarCollapsibleGroup(c, spec, g, active, hasQuery)
+						}
+					})
+
+			case client.SidebarGroupHost:
+				allMatched := app.collectSidebarMatchedThreads()
+				if len(allMatched) == 0 {
+					renderEmptyThreadsCue()
+					return
+				}
+				groups := app.buildHostGroups(allMatched, sortOrder)
+				ui.Column(c.Key("sidebar-view-host")).
+					FillWidth().
+					Gap(Space2).
+					Transition(transitionViewCrossfade()).
+					Children(func() {
+						for _, g := range groups {
+							app.renderSidebarCollapsibleGroup(c, spec, g, active, hasQuery)
+						}
+					})
+
+			case client.SidebarGroupHarness:
+				allMatched := app.collectSidebarMatchedThreads()
+				if len(allMatched) == 0 {
+					renderEmptyThreadsCue()
+					return
+				}
+				groups := app.buildHarnessGroups(allMatched, sortOrder)
+				ui.Column(c.Key("sidebar-view-harness")).
+					FillWidth().
+					Gap(Space2).
+					Transition(transitionViewCrossfade()).
+					Children(func() {
+						for _, g := range groups {
+							app.renderSidebarCollapsibleGroup(c, spec, g, active, hasQuery)
+						}
+					})
+
+			case client.SidebarGroupRecent:
+				if len(app.flatThreads) == 0 {
+					renderEmptyThreadsCue()
+					return
+				}
+				ui.Column(c.Key("sidebar-view-recent")).
+					FillWidth().
+					Gap(Space1).
+					Transition(transitionViewCrossfade()).
+					Children(func() {
+						for _, th := range app.flatThreads {
+							th := th
+							app.renderT3ThreadRow(c, spec, th, active, false, false)
+						}
+					})
+			}
 		})
 
-		// 4. Bottom Pinned Collapsible Working & Settled Summary Sections (T3 Code style)
+		// 4. Bottom Pinned Collapsible Working & Settled Summary Sections (T3 Code V2 Inbox only)
 		needsYouCount := app.countNeedsAttentionThreads()
 		showBottomSections := len(app.projects) > 0 &&
 			!hasQuery &&
-			app.sidebarView != "projects" &&
+			viewMode == client.SidebarGroupAttention &&
 			(needsYouCount > 0 || len(workingThreads) > 0 || len(settledThreads) > 0)
 
 		if showBottomSections {
@@ -420,7 +500,7 @@ func (app *App) renderSidebar(c *ui.Context, spec ThemeSpec) {
 										Children(func() {
 											for _, th := range workingThreads {
 												th := th
-												app.renderT3ThreadRow(c, spec, th, active, true)
+												app.renderT3ThreadRow(c, spec, th, active, true, false)
 											}
 										})
 								})
@@ -684,6 +764,7 @@ func (app *App) renderT3ThreadRow(
 	th *threadItem,
 	active *threadItem,
 	highlightedCard bool,
+	omitProjectLine bool,
 ) {
 	t := c.Theme()
 	m := app.msgs()
@@ -726,60 +807,82 @@ func (app *App) renderT3ThreadRow(
 	}
 
 	row.Children(func() {
-		// Line 1: 2-char tinted project badge + Project Name + right-aligned Age or semantic status pill
-		ui.Row(c).FillWidth().Gap(Space1).AlignItems(ui.Center).Children(func() {
-			projName := strings.TrimSpace(th.ProjectName)
-			if projName != "" {
-				badgeCode := projectBadgeCode(projName)
-				badgeBg, badgeFg := projectBadgeTint(spec, th.ProjectID+"|"+projName)
-				ui.Text(c, badgeCode).
-					FontSize(9).
-					Bold().
-					SingleLine().
-					Shrink(0).
-					TextColor(badgeFg).
-					Background(badgeBg).
-					Padding(1, 4).
-					Radius(RadiusSM)
-				ui.Text(c, projName).
-					FontSize(11).
-					SingleLine().
-					TruncateMiddle().
-					MinWidth(0).
-					TextColor(t.TextMuted).
-					Grow(1)
-			} else {
-				ui.Text(c, "◌").
-					FontSize(10).
-					SingleLine().
-					Shrink(0).
-					TextColor(t.TextMuted)
-				ui.Text(c, m.SidebarNoProject()).
-					FontSize(11).
-					SingleLine().
-					TruncateMiddle().
-					MinWidth(0).
-					TextColor(t.TextMuted).
-					Grow(1)
-			}
-
-			app.renderThreadLine1StatusOrAge(c, spec, th)
-		})
-
-		// Line 2: Bold primary Thread Title (with Flash jump highlight support)
-		if app.isFlashActive() && app.vim.FlashQuery() != "" {
-			ui.Box(c).FillWidth().MinWidth(0).Children(func() {
-				app.renderFlashTextLine(c, spec, "thread:"+th.ID, th.Title, 13, t.Text, true)
+		if omitProjectLine {
+			// Clean 2-line T3 Code card inside a Project folder:
+			// Line 1: Bold primary Thread Title (with Flash jump highlight) + right-aligned Status or Age
+			ui.Row(c).FillWidth().Gap(Space1).AlignItems(ui.Center).Children(func() {
+				if app.isFlashActive() && app.vim.FlashQuery() != "" {
+					ui.Box(c).Grow(1).MinWidth(0).Children(func() {
+						app.renderFlashTextLine(c, spec, "thread:"+th.ID, th.Title, 13, t.Text, true)
+					})
+				} else {
+					ui.Text(c, th.Title).
+						FontSize(13).
+						Bold().
+						SingleLine().
+						TruncateMiddle().
+						MinWidth(0).
+						Grow(1).
+						TextColor(t.Text)
+				}
+				app.renderThreadLine1StatusOrAge(c, spec, th)
 			})
 		} else {
-			ui.Text(c, th.Title).
-				FontSize(13).
-				Bold().
-				SingleLine().
-				TruncateMiddle().
-				MinWidth(0).
-				FillWidth().
-				TextColor(t.Text)
+			// Line 1: 2-char tinted project badge + Project Name + right-aligned Age or semantic status pill
+			ui.Row(c).FillWidth().Gap(Space1).AlignItems(ui.Center).Children(func() {
+				projName := strings.TrimSpace(th.ProjectName)
+				if projName != "" {
+					badgeCode := projectBadgeCode(projName)
+					badgeBg, badgeFg := projectBadgeTint(spec, th.ProjectID+"|"+projName)
+					ui.Text(c, badgeCode).
+						FontSize(9).
+						Bold().
+						SingleLine().
+						Shrink(0).
+						TextColor(badgeFg).
+						Background(badgeBg).
+						Padding(1, 4).
+						Radius(RadiusSM)
+					ui.Text(c, projName).
+						FontSize(11).
+						SingleLine().
+						TruncateMiddle().
+						MinWidth(0).
+						TextColor(t.TextMuted).
+						Grow(1)
+				} else {
+					ui.Text(c, "◌").
+						FontSize(10).
+						SingleLine().
+						Shrink(0).
+						TextColor(t.TextMuted)
+					ui.Text(c, m.SidebarNoProject()).
+						FontSize(11).
+						SingleLine().
+						TruncateMiddle().
+						MinWidth(0).
+						TextColor(t.TextMuted).
+						Grow(1)
+				}
+
+				app.renderThreadLine1StatusOrAge(c, spec, th)
+			})
+
+			// Line 2: Bold primary Thread Title (with Flash jump highlight support)
+			if app.isFlashActive() && app.vim.FlashQuery() != "" {
+				ui.Box(c).FillWidth().MinWidth(0).Children(func() {
+					app.renderFlashTextLine(c, spec, "thread:"+th.ID, th.Title, 13, t.Text, true)
+				})
+			} else {
+				ui.Text(c, th.Title).
+					FontSize(13).
+					Bold().
+					SingleLine().
+					TruncateMiddle().
+					MinWidth(0).
+					FillWidth().
+					TextColor(t.Text)
+			}
 		}
 
 		// Line 3: fixed 14px worktree icon slot + branch + optional +N -M + right-aligned harness mark.
@@ -960,20 +1063,22 @@ func (app *App) renderProjectGroup(c *ui.Context, spec ThemeSpec, projIdx int, p
 	hasQuery := strings.TrimSpace(app.sidebarQuery) != ""
 	rowHover, rowSelected := sidebarRowStateBg(spec, app.insetCards)
 
-	if hasQuery {
-		matched := false
-		for _, th := range pg.Threads {
-			if app.indexOfThread(th.ID) >= 0 {
-				matched = true
-				break
-			}
-		}
-		if !matched {
-			return
+	sortedThreads := app.sortedThreadsForProject(pg)
+	visibleThreads := make([]*threadItem, 0, len(sortedThreads))
+	for _, th := range sortedThreads {
+		if !hasQuery || app.indexOfThread(th.ID) >= 0 {
+			visibleThreads = append(visibleThreads, th)
 		}
 	}
+	if hasQuery && len(visibleThreads) == 0 {
+		return
+	}
+	threadCount := len(pg.Threads)
+	if hasQuery {
+		threadCount = len(visibleThreads)
+	}
 
-	collapsed := app.collapsedProjects[pg.ID]
+	collapsed := !hasQuery && app.collapsedProjects[pg.ID]
 	foldGlyph := "▾ "
 	if collapsed {
 		foldGlyph = "▸ "
@@ -1034,6 +1139,13 @@ func (app *App) renderProjectGroup(c *ui.Context, spec ThemeSpec, projIdx int, p
 					MinWidth(0).
 					TextColor(hdrTextCol).
 					Grow(1)
+				ui.Text(c.Key("proj-count-"+pg.ID), fmt.Sprintf("%d", threadCount)).
+					FontSize(11).
+					FontFeatures("tnum").
+					SingleLine().
+					Shrink(0).
+					TextColor(t.TextMuted).
+					ContentTransition(contentTransitionNumeric())
 			})
 			newBtn := ui.ButtonBase(c.Key("new-thread-"+pg.ID)).
 				Label(m.SidebarNewThread()).
@@ -1060,7 +1172,7 @@ func (app *App) renderProjectGroup(c *ui.Context, spec ThemeSpec, projIdx int, p
 			}
 		})
 
-		if collapsed && app.sidebarQuery == "" {
+		if collapsed {
 			return
 		}
 
@@ -1069,12 +1181,6 @@ func (app *App) renderProjectGroup(c *ui.Context, spec ThemeSpec, projIdx int, p
 			Gap(Space1).
 			Transition(transitionDisclosureBody()).
 			Children(func() {
-				visibleThreads := make([]*threadItem, 0, len(pg.Threads))
-				for _, th := range pg.Threads {
-					if app.indexOfThread(th.ID) >= 0 {
-						visibleThreads = append(visibleThreads, th)
-					}
-				}
 				if len(visibleThreads) == 0 && !hasQuery {
 					ui.Row(c.Key("proj-empty-"+pg.ID)).
 						FillWidth().
@@ -1094,7 +1200,7 @@ func (app *App) renderProjectGroup(c *ui.Context, spec ThemeSpec, projIdx int, p
 				}
 				for _, th := range visibleThreads {
 					th := th
-					app.renderT3ThreadRow(c, spec, th, active, false)
+					app.renderT3ThreadRow(c, spec, th, active, false, true)
 				}
 			})
 	})

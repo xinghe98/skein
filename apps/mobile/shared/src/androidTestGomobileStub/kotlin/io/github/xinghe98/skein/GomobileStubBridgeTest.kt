@@ -15,6 +15,9 @@ import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.ProtocolJson
 import io.github.xinghe98.skein.protocol.PtyClosedEvent
 import io.github.xinghe98.skein.protocol.PtyOutputEvent
+import io.github.xinghe98.skein.protocol.SessionGroupMode
+import io.github.xinghe98.skein.protocol.SessionSortOrder
+import io.github.xinghe98.skein.protocol.SidebarGroup
 import io.github.xinghe98.skein.security.StoredHostRecord
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
@@ -61,7 +64,7 @@ class GomobileStubBridgeTest {
     }
 
     @Test
-    fun `kotlin gomobile stub matches 100 percent of mobile_contract_gen json interfaces constructor and all 95 bridge methods`() {
+    fun `kotlin gomobile stub matches 100 percent of mobile_contract_gen json interfaces constructor and all 96 bridge methods`() {
         val contractFile = locateRepoFile("protocol/mobile_contract_gen.json")
         val root = Json.parseToJsonElement(contractFile.readText(Charsets.UTF_8)).jsonObject
 
@@ -99,9 +102,9 @@ class GomobileStubBridgeTest {
         }
         assertNotNull("Missing Mobile.newBridge(EventListener?)", newBridgeMethod)
 
-        // 3. Verify ALL Bridge methods in mobile_contract_gen.json (95 total, including sessionActivitySummaryJSON)
+        // 3. Verify ALL Bridge methods in mobile_contract_gen.json (96 total, including groupedSessionsJSON)
         val bridgeMethods = root.getValue("bridge_methods").jsonArray
-        assertTrue("Expected at least 95 bridge methods in contract, got ${bridgeMethods.size}", bridgeMethods.size >= 95)
+        assertTrue("Expected at least 96 bridge methods in contract, got ${bridgeMethods.size}", bridgeMethods.size >= 96)
 
         val missing = mutableListOf<String>()
         bridgeMethods.forEach { methodElem ->
@@ -127,6 +130,12 @@ class GomobileStubBridgeTest {
                 m.parameterTypes.map { it.name } == listOf("java.lang.String")
         }
         assertNotNull("Missing Bridge.sessionActivitySummaryJSON(String)", activitySummaryMethod)
+
+        val groupedSessionsMethod = Bridge::class.java.methods.firstOrNull { m ->
+            m.name == "groupedSessionsJSON" &&
+                m.parameterTypes.map { it.name } == listOf("java.lang.String", "java.lang.String", "java.lang.String")
+        }
+        assertNotNull("Missing Bridge.groupedSessionsJSON(String, String, String)", groupedSessionsMethod)
     }
 
     @Test
@@ -205,6 +214,17 @@ class GomobileStubBridgeTest {
             val live = client.computeLiveActivityState()
             assertNotNull(live)
             assertTrue(live.status.isNotBlank())
+
+            // 7. groupedSessions & groupedSessionsJSON
+            val projectGroups = client.groupedSessions(SessionGroupMode.PROJECTS, SessionSortOrder.UPDATED, "")
+            assertEquals(1, projectGroups.size)
+            assertEquals("project:${proj.id}", projectGroups.first().key)
+            assertEquals(listOf(sess.id), projectGroups.first().sessionIds)
+
+            val groupedRaw = client.groupedSessionsJSON("harness", "created", "")
+            val decodedGroups = ProtocolJson.decodeFromString<List<SidebarGroup>>(groupedRaw)
+            assertEquals(1, decodedGroups.size)
+            assertEquals("harness:codex", decodedGroups.first().key)
 
             client.close()
         }
@@ -429,6 +449,14 @@ class GomobileStubBridgeTest {
             val unknownSummary = demo.sessionActivitySummary("nonexistent-session").getOrThrow()
             assertFalse(unknownSummary.hasActivity)
             assertEquals(0, unknownSummary.totalCount)
+
+            // Demo sessions have distinct createdAt vs updatedAt so sort order flips cleanly.
+            val demoUpdatedRecent = demo.groupedSessions(SessionGroupMode.RECENT, SessionSortOrder.UPDATED, "")
+            val demoCreatedRecent = demo.groupedSessions(SessionGroupMode.RECENT, SessionSortOrder.CREATED, "")
+            assertEquals(1, demoUpdatedRecent.size)
+            assertEquals(1, demoCreatedRecent.size)
+            assertEquals("sess-ssh-pinning", demoUpdatedRecent.first().sessionIds.first())
+            assertEquals("sess-relay-bench", demoCreatedRecent.first().sessionIds.first())
 
             demo.close()
         }

@@ -356,6 +356,72 @@ func TestGeneratedCatalogSwitching(t *testing.T) {
 	if got := zh.TimelineActivityRanSubagents(3, zh.TimelineActivitySubagentsNounOther()); got != "已运行 3 个子代理" {
 		t.Fatalf("zh-CN TimelineActivityRanSubagents(3) = %q", got)
 	}
+
+	// Verify T3 6-mode sidebar classification, 2-sort order, popover, and action descriptions.
+	if got := en.SettingsRowSidebarSort(); got != "Sidebar Thread Sort" || zh.SettingsRowSidebarSort() != "侧栏会话排序" {
+		t.Fatalf("SettingsRowSidebarSort unexpected: en=%q zh=%q", en.SettingsRowSidebarSort(), zh.SettingsRowSidebarSort())
+	}
+	if got := en.SettingsRowSidebarViewDesc(); !strings.Contains(got, "harness") || !strings.Contains(zh.SettingsRowSidebarViewDesc(), "引擎") {
+		t.Fatalf("SettingsRowSidebarViewDesc unexpected: en=%q zh=%q", en.SettingsRowSidebarViewDesc(), zh.SettingsRowSidebarViewDesc())
+	}
+	if got := en.SettingsRowSidebarSortDesc(); !strings.Contains(got, "creation time") || !strings.Contains(zh.SettingsRowSidebarSortDesc(), "创建时间") {
+		t.Fatalf("SettingsRowSidebarSortDesc unexpected: en=%q zh=%q", en.SettingsRowSidebarSortDesc(), zh.SettingsRowSidebarSortDesc())
+	}
+	if got := en.SidebarViewStatus(); got != "Status" || zh.SidebarViewStatus() != "按状态" {
+		t.Fatalf("SidebarViewStatus unexpected: en=%q zh=%q", en.SidebarViewStatus(), zh.SidebarViewStatus())
+	}
+	if got := en.SidebarViewHost(); got != "Host" || zh.SidebarViewHost() != "按主机" {
+		t.Fatalf("SidebarViewHost unexpected: en=%q zh=%q", en.SidebarViewHost(), zh.SidebarViewHost())
+	}
+	if got := en.SidebarViewHarness(); got != "Harness" || zh.SidebarViewHarness() != "按引擎" {
+		t.Fatalf("SidebarViewHarness unexpected: en=%q zh=%q", en.SidebarViewHarness(), zh.SidebarViewHarness())
+	}
+	if got := en.SidebarViewRecent(); got != "Recent" || zh.SidebarViewRecent() != "最近" {
+		t.Fatalf("SidebarViewRecent unexpected: en=%q zh=%q", en.SidebarViewRecent(), zh.SidebarViewRecent())
+	}
+	if got := en.SidebarSortUpdated(); got != "Last updated" || zh.SidebarSortUpdated() != "最近更新" {
+		t.Fatalf("SidebarSortUpdated unexpected: en=%q zh=%q", en.SidebarSortUpdated(), zh.SidebarSortUpdated())
+	}
+	if got := en.SidebarSortCreated(); got != "Created" || zh.SidebarSortCreated() != "创建时间" {
+		t.Fatalf("SidebarSortCreated unexpected: en=%q zh=%q", en.SidebarSortCreated(), zh.SidebarSortCreated())
+	}
+	if got := en.SidebarGroupMenuLabel(); got != "Group & sort sessions" || zh.SidebarGroupMenuLabel() != "会话分组与排序" {
+		t.Fatalf("SidebarGroupMenuLabel unexpected: en=%q zh=%q", en.SidebarGroupMenuLabel(), zh.SidebarGroupMenuLabel())
+	}
+	if got := en.SidebarGroupMenuTooltip("Projects", "Last updated"); got != "Group: Projects · Sort: Last updated" {
+		t.Fatalf("en-US SidebarGroupMenuTooltip = %q", got)
+	}
+	if got := zh.SidebarGroupMenuTooltip("按项目", "最近更新"); got != "分组：按项目 · 排序：最近更新" {
+		t.Fatalf("zh-CN SidebarGroupMenuTooltip = %q", got)
+	}
+	if got := en.SidebarGroupByLabel(); got != "Group by" || zh.SidebarGroupByLabel() != "分组方式" {
+		t.Fatalf("SidebarGroupByLabel unexpected: en=%q zh=%q", en.SidebarGroupByLabel(), zh.SidebarGroupByLabel())
+	}
+	if got := en.SidebarSortByLabel(); got != "Sort by" || zh.SidebarSortByLabel() != "排序方式" {
+		t.Fatalf("SidebarSortByLabel unexpected: en=%q zh=%q", en.SidebarSortByLabel(), zh.SidebarSortByLabel())
+	}
+	if got := en.SidebarSectionNeedsYou(); got != "Needs You" || zh.SidebarSectionNeedsYou() != "待你处理" {
+		t.Fatalf("SidebarSectionNeedsYou unexpected: en=%q zh=%q", en.SidebarSectionNeedsYou(), zh.SidebarSectionNeedsYou())
+	}
+	if got := en.SidebarHostLocal(); got != "Local" || zh.SidebarHostLocal() != "本机" {
+		t.Fatalf("SidebarHostLocal unexpected: en=%q zh=%q", en.SidebarHostLocal(), zh.SidebarHostLocal())
+	}
+	for _, pair := range [][2]string{
+		{en.ActionDescSidebarViewProjects(), zh.ActionDescSidebarViewProjects()},
+		{en.ActionDescSidebarViewAttention(), zh.ActionDescSidebarViewAttention()},
+		{en.ActionDescSidebarViewStatus(), zh.ActionDescSidebarViewStatus()},
+		{en.ActionDescSidebarViewHost(), zh.ActionDescSidebarViewHost()},
+		{en.ActionDescSidebarViewHarness(), zh.ActionDescSidebarViewHarness()},
+		{en.ActionDescSidebarViewRecent(), zh.ActionDescSidebarViewRecent()},
+		{en.ActionDescSidebarSortUpdated(), zh.ActionDescSidebarSortUpdated()},
+		{en.ActionDescSidebarSortCreated(), zh.ActionDescSidebarSortCreated()},
+		{en.ActionDescSidebarToggleGroupMenu(), zh.ActionDescSidebarToggleGroupMenu()},
+		{en.ActionDescSidebarCycleView(), zh.ActionDescSidebarCycleView()},
+	} {
+		if pair[0] == "" || pair[1] == "" {
+			t.Fatalf("ActionDescSidebar* unexpectedly empty: %q / %q", pair[0], pair[1])
+		}
+	}
 }
 
 func TestCatalogContainsNoTelemetryMarketingCopy(t *testing.T) {

@@ -374,6 +374,8 @@ enum class SkeinStringKey(val id: String) {
     SETTINGS_SECTION_COLLABORATION("settings_section_collaboration"),
     SETTINGS_SECTION_GENERAL("settings_section_general"),
     SETTINGS_SECTION_PROJECTS("settings_section_projects"),
+    SETTINGS_SIDEBAR_SORT_DESC("settings_sidebar_sort_desc"),
+    SETTINGS_SIDEBAR_SORT_LABEL("settings_sidebar_sort_label"),
     SETTINGS_SIDEBAR_VIEW_DESC("settings_sidebar_view_desc"),
     SETTINGS_SIDEBAR_VIEW_LABEL("settings_sidebar_view_label"),
     SETTINGS_SOUND_MASTER("settings_sound_master"),
@@ -407,6 +409,10 @@ enum class SkeinStringKey(val id: String) {
     SIDEBAR_BUCKET_READY("sidebar_bucket_ready"),
     SIDEBAR_BUCKET_SETTLED("sidebar_bucket_settled"),
     SIDEBAR_BUCKET_WORKING("sidebar_bucket_working"),
+    SIDEBAR_GROUP_BY_LABEL("sidebar_group_by_label"),
+    SIDEBAR_GROUP_MENU_LABEL("sidebar_group_menu_label"),
+    SIDEBAR_HARNESS_UNKNOWN("sidebar_harness_unknown"),
+    SIDEBAR_HOST_LOCAL("sidebar_host_local"),
     SIDEBAR_JUMP_NEEDS_YOU("sidebar_jump_needs_you"),
     SIDEBAR_NEEDS_YOU_COUNT("sidebar_needs_you_count"),
     SIDEBAR_NEW_THREAD("sidebar_new_thread"),
@@ -420,13 +426,23 @@ enum class SkeinStringKey(val id: String) {
     SIDEBAR_SEARCH_CLEAR("sidebar_search_clear"),
     SIDEBAR_SEARCH_EMPTY("sidebar_search_empty"),
     SIDEBAR_SEARCH_PLACEHOLDER("sidebar_search_placeholder"),
+    SIDEBAR_SECTION_NEEDS_YOU("sidebar_section_needs_you"),
+    SIDEBAR_SECTION_SETTLED("sidebar_section_settled"),
+    SIDEBAR_SECTION_WORKING("sidebar_section_working"),
     SIDEBAR_SHOW_ARCHIVED("sidebar_show_archived"),
+    SIDEBAR_SORT_BY_LABEL("sidebar_sort_by_label"),
+    SIDEBAR_SORT_CREATED("sidebar_sort_created"),
+    SIDEBAR_SORT_UPDATED("sidebar_sort_updated"),
     SIDEBAR_SUBTITLE_APPROVAL("sidebar_subtitle_approval"),
     SIDEBAR_SUBTITLE_ERROR("sidebar_subtitle_error"),
     SIDEBAR_SUBTITLE_READY("sidebar_subtitle_ready"),
     SIDEBAR_SUBTITLE_WORKING("sidebar_subtitle_working"),
     SIDEBAR_VIEW_ATTENTION("sidebar_view_attention"),
+    SIDEBAR_VIEW_HARNESS("sidebar_view_harness"),
+    SIDEBAR_VIEW_HOST("sidebar_view_host"),
     SIDEBAR_VIEW_PROJECTS("sidebar_view_projects"),
+    SIDEBAR_VIEW_RECENT("sidebar_view_recent"),
+    SIDEBAR_VIEW_STATUS("sidebar_view_status"),
     STATUS_ERROR("status_error"),
     STATUS_IDLE("status_idle"),
     STATUS_RUNNING("status_running"),
@@ -920,6 +936,8 @@ object SkeinStr {
     const val settings_section_collaboration: String = "settings_section_collaboration"
     const val settings_section_general: String = "settings_section_general"
     const val settings_section_projects: String = "settings_section_projects"
+    const val settings_sidebar_sort_desc: String = "settings_sidebar_sort_desc"
+    const val settings_sidebar_sort_label: String = "settings_sidebar_sort_label"
     const val settings_sidebar_view_desc: String = "settings_sidebar_view_desc"
     const val settings_sidebar_view_label: String = "settings_sidebar_view_label"
     const val settings_sound_master: String = "settings_sound_master"
@@ -953,6 +971,10 @@ object SkeinStr {
     const val sidebar_bucket_ready: String = "sidebar_bucket_ready"
     const val sidebar_bucket_settled: String = "sidebar_bucket_settled"
     const val sidebar_bucket_working: String = "sidebar_bucket_working"
+    const val sidebar_group_by_label: String = "sidebar_group_by_label"
+    const val sidebar_group_menu_label: String = "sidebar_group_menu_label"
+    const val sidebar_harness_unknown: String = "sidebar_harness_unknown"
+    const val sidebar_host_local: String = "sidebar_host_local"
     const val sidebar_jump_needs_you: String = "sidebar_jump_needs_you"
     const val sidebar_needs_you_count: String = "sidebar_needs_you_count"
     const val sidebar_new_thread: String = "sidebar_new_thread"
@@ -966,13 +988,23 @@ object SkeinStr {
     const val sidebar_search_clear: String = "sidebar_search_clear"
     const val sidebar_search_empty: String = "sidebar_search_empty"
     const val sidebar_search_placeholder: String = "sidebar_search_placeholder"
+    const val sidebar_section_needs_you: String = "sidebar_section_needs_you"
+    const val sidebar_section_settled: String = "sidebar_section_settled"
+    const val sidebar_section_working: String = "sidebar_section_working"
     const val sidebar_show_archived: String = "sidebar_show_archived"
+    const val sidebar_sort_by_label: String = "sidebar_sort_by_label"
+    const val sidebar_sort_created: String = "sidebar_sort_created"
+    const val sidebar_sort_updated: String = "sidebar_sort_updated"
     const val sidebar_subtitle_approval: String = "sidebar_subtitle_approval"
     const val sidebar_subtitle_error: String = "sidebar_subtitle_error"
     const val sidebar_subtitle_ready: String = "sidebar_subtitle_ready"
     const val sidebar_subtitle_working: String = "sidebar_subtitle_working"
     const val sidebar_view_attention: String = "sidebar_view_attention"
+    const val sidebar_view_harness: String = "sidebar_view_harness"
+    const val sidebar_view_host: String = "sidebar_view_host"
     const val sidebar_view_projects: String = "sidebar_view_projects"
+    const val sidebar_view_recent: String = "sidebar_view_recent"
+    const val sidebar_view_status: String = "sidebar_view_status"
     const val status_error: String = "status_error"
     const val status_idle: String = "status_idle"
     const val status_running: String = "status_running"
@@ -1174,7 +1206,7 @@ object SkeinStringCatalog {
         return out.toString()
     }
 
-    private fun buildEnUs(): Map<String, String> = buildMap(534) {
+    private fun buildEnUs(): Map<String, String> = buildMap(550) {
         put("access_mode_ask", "Supervised")
         put("access_mode_ask_hint", "Ask before commands and file changes.")
         put("access_mode_auto_edit", "Auto-accept edits")
@@ -1545,7 +1577,9 @@ object SkeinStringCatalog {
         put("settings_section_collaboration", "Collaboration & Safety")
         put("settings_section_general", "General")
         put("settings_section_projects", "Projects")
-        put("settings_sidebar_view_desc", "Group threads by attention priority or by project.")
+        put("settings_sidebar_sort_desc", "Order sessions within groups by last activity or creation time.")
+        put("settings_sidebar_sort_label", "Default Thread Sort")
+        put("settings_sidebar_view_desc", "Group threads by project, attention, status, host, harness, or recent activity.")
         put("settings_sidebar_view_label", "Default Threads View")
         put("settings_sound_master", "Enable Synthesized Cues")
         put("settings_sound_master_desc", "Play restrained synthesized chimes on turn completion, input requests, or errors.")
@@ -1578,6 +1612,10 @@ object SkeinStringCatalog {
         put("sidebar_bucket_ready", "Ready (%1\$d)")
         put("sidebar_bucket_settled", "Settled (%1\$d)")
         put("sidebar_bucket_working", "Working (%1\$d)")
+        put("sidebar_group_by_label", "Group by")
+        put("sidebar_group_menu_label", "Group & sort sessions")
+        put("sidebar_harness_unknown", "Other")
+        put("sidebar_host_local", "Local")
         put("sidebar_jump_needs_you", "Next Needs You")
         put("sidebar_needs_you_count", "%1\$d needs you")
         put("sidebar_new_thread", "New thread")
@@ -1591,13 +1629,23 @@ object SkeinStringCatalog {
         put("sidebar_search_clear", "Clear search")
         put("sidebar_search_empty", "No threads matching “%1\$s”.")
         put("sidebar_search_placeholder", "Search threads & files…")
+        put("sidebar_section_needs_you", "Needs You")
+        put("sidebar_section_settled", "Settled")
+        put("sidebar_section_working", "Working")
         put("sidebar_show_archived", "Show archived")
+        put("sidebar_sort_by_label", "Sort by")
+        put("sidebar_sort_created", "Created")
+        put("sidebar_sort_updated", "Last updated")
         put("sidebar_subtitle_approval", "Approval: %1\$s")
         put("sidebar_subtitle_error", "Error: %1\$s")
         put("sidebar_subtitle_ready", "%1\$s · %2\$s")
         put("sidebar_subtitle_working", "Running · %1\$s")
         put("sidebar_view_attention", "Attention")
+        put("sidebar_view_harness", "Harness")
+        put("sidebar_view_host", "Host")
         put("sidebar_view_projects", "Projects")
+        put("sidebar_view_recent", "Recent")
+        put("sidebar_view_status", "Status")
         put("status_error", "Error")
         put("status_idle", "Idle")
         put("status_running", "Running")
@@ -1711,7 +1759,7 @@ object SkeinStringCatalog {
         put("where_sheet_title", "Work in")
     }
 
-    private fun buildZhCn(): Map<String, String> = buildMap(534) {
+    private fun buildZhCn(): Map<String, String> = buildMap(550) {
         put("access_mode_ask", "需批准")
         put("access_mode_ask_hint", "运行命令和更改文件前先询问。")
         put("access_mode_auto_edit", "自动接受编辑")
@@ -2082,7 +2130,9 @@ object SkeinStringCatalog {
         put("settings_section_collaboration", "协同与安全")
         put("settings_section_general", "通用")
         put("settings_section_projects", "项目")
-        put("settings_sidebar_view_desc", "按注意力优先级或按项目分组显示会话。")
+        put("settings_sidebar_sort_desc", "控制分组内会话按最近更新时间或创建时间排序。")
+        put("settings_sidebar_sort_label", "默认会话排序")
+        put("settings_sidebar_view_desc", "按项目、注意力、状态、主机、引擎或最近活动分组显示会话。")
         put("settings_sidebar_view_label", "默认会话视图")
         put("settings_sound_master", "启用合成提示音")
         put("settings_sound_master_desc", "在任务完成、需要确认或报错时播放克制的合成提示音。")
@@ -2115,6 +2165,10 @@ object SkeinStringCatalog {
         put("sidebar_bucket_ready", "就绪 (%1\$d)")
         put("sidebar_bucket_settled", "已就绪 (%1\$d)")
         put("sidebar_bucket_working", "运行中 (%1\$d)")
+        put("sidebar_group_by_label", "分组方式")
+        put("sidebar_group_menu_label", "会话分组与排序")
+        put("sidebar_harness_unknown", "其他")
+        put("sidebar_host_local", "本机")
         put("sidebar_jump_needs_you", "下一待办")
         put("sidebar_needs_you_count", "%1\$d 项需要你")
         put("sidebar_new_thread", "新建会话")
@@ -2128,13 +2182,23 @@ object SkeinStringCatalog {
         put("sidebar_search_clear", "清空搜索")
         put("sidebar_search_empty", "未找到匹配“%1\$s”的会话。")
         put("sidebar_search_placeholder", "搜索会话与文件…")
+        put("sidebar_section_needs_you", "待你处理")
+        put("sidebar_section_settled", "已就绪")
+        put("sidebar_section_working", "运行中")
         put("sidebar_show_archived", "显示已归档")
+        put("sidebar_sort_by_label", "排序方式")
+        put("sidebar_sort_created", "创建时间")
+        put("sidebar_sort_updated", "最近更新")
         put("sidebar_subtitle_approval", "等待审批: %1\$s")
         put("sidebar_subtitle_error", "错误: %1\$s")
         put("sidebar_subtitle_ready", "%1\$s · %2\$s")
         put("sidebar_subtitle_working", "运行中 · %1\$s")
         put("sidebar_view_attention", "注意力")
+        put("sidebar_view_harness", "按引擎")
+        put("sidebar_view_host", "按主机")
         put("sidebar_view_projects", "按项目")
+        put("sidebar_view_recent", "最近")
+        put("sidebar_view_status", "按状态")
         put("status_error", "异常")
         put("status_idle", "空闲")
         put("status_running", "运行中")

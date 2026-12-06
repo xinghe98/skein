@@ -3619,4 +3619,13 @@ func TestMobileBridgeSessionActivitySummaryJSON(t *testing.T) {
 	if err := json.Unmarshal([]byte(emptyJSON), &emptySum); err != nil || emptySum.TotalCount != 0 {
 		t.Fatalf("expected empty summary for unknown session, got %q (err=%v)", emptyJSON, err)
 	}
+
+	groupedJSON, err := bridge.GroupedSessionsJSON("projects", "updated", "")
+	if err != nil {
+		t.Fatalf("GroupedSessionsJSON: %v", err)
+	}
+	var groups []client.SidebarGroup
+	if err := json.Unmarshal([]byte(groupedJSON), &groups); err != nil {
+		t.Fatalf("unmarshal GroupedSessionsJSON: %v (raw=%s)", err, groupedJSON)
+	}
 }

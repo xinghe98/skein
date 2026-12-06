@@ -857,6 +857,8 @@ func (app *App) syncFromPool() {
 			SharedWorktreeCount: sharedCount,
 			Title:               title,
 			Age:                 formatRelativeAge(sess.UpdatedAt),
+			CreatedAt:           sess.CreatedAt,
+			UpdatedAt:           sess.UpdatedAt,
 			Harness:             sess.Harness,
 			ModelLabel:          modelLabel,
 			ReasoningEffort:     sess.ReasoningEffort,

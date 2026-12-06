@@ -180,7 +180,7 @@ theme = "T3 Dark"
 		t.Fatalf("click timeline message: %v", err)
 	}
 	tt.Type("s:tt ")
-	if app.Vim().Mode() == vim.ModeCommand || tt.HasText("Flash jump") || !tt.HasText("Working") {
+	if app.Vim().Mode() == vim.ModeCommand || tt.HasText("Flash jump") || !tt.HasText("▾ skein") {
 		t.Fatalf("Standard mode must ignore Vim single-letter chords (s, :, tt, Space); mode=%s texts=%v", app.Vim().Mode(), tt.Texts())
 	}
 

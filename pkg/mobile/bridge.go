@@ -841,6 +841,21 @@ func (b *Bridge) SessionActivitySummaryJSON(sessionID string) (string, error) {
 	return marshalJSONString(client.SummarizeActivity(tl.ToolCalls, tl.WorkLog))
 }
 
+// GroupedSessionsJSON returns a serialized JSON array of client.SidebarGroup
+// entries classifying all projected sessions by groupMode ("projects" default,
+// "attention", "status", "host", "harness", "recent") and sortOrder ("updated"
+// default, "created"), optionally filtered by query.
+func (b *Bridge) GroupedSessionsJSON(groupMode, sortOrder, query string) (string, error) {
+	snap := b.pool.Snapshot()
+	groups := client.GroupSessions(
+		snap,
+		client.NormalizeSidebarGroupMode(groupMode),
+		client.NormalizeSidebarSortOrder(sortOrder),
+		query,
+	)
+	return marshalJSONString(groups)
+}
+
 // ListApprovalsJSON returns a JSON array of pending protocol.ApprovalRequest records
 // on hostID (optionally filtered by sessionID).
 func (b *Bridge) ListApprovalsJSON(hostID, sessionID string) (string, error) {

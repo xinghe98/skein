@@ -9,6 +9,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/xinghe98/skein/apps/desktop/internal/gui"
+	"github.com/xinghe98/skein/internal/vim"
 	"github.com/xinghe98/skein/pkg/protocol"
 )
 
@@ -18,6 +19,8 @@ func TestT3SidebarThreeLineCardsNoProjectsOverviewAndBilingual(t *testing.T) {
 		wantApproval    string
 		wantWorkingHdr  string
 		wantSettledHdr  string
+		wantGroupMenu   string
+		wantProjectsLbl string
 		wantPicker      string
 		wantOpenProject string
 		wantNewThread   string
@@ -31,6 +34,8 @@ func TestT3SidebarThreeLineCardsNoProjectsOverviewAndBilingual(t *testing.T) {
 			wantApproval:    "⚠ Approval",
 			wantWorkingHdr:  "Working",
 			wantSettledHdr:  "Settled",
+			wantGroupMenu:   "Group & sort sessions",
+			wantProjectsLbl: "Projects",
 			wantPicker:      "Picker",
 			wantOpenProject: "Open project",
 			wantNewThread:   "New thread",
@@ -44,6 +49,8 @@ func TestT3SidebarThreeLineCardsNoProjectsOverviewAndBilingual(t *testing.T) {
 			wantApproval:    "⚠ 审批",
 			wantWorkingHdr:  "运行中",
 			wantSettledHdr:  "已就绪",
+			wantGroupMenu:   "会话分组与排序",
+			wantProjectsLbl: "按项目",
 			wantPicker:      "快速跳转",
 			wantOpenProject: "打开项目",
 			wantNewThread:   "新建会话",
@@ -65,7 +72,10 @@ func TestT3SidebarThreeLineCardsNoProjectsOverviewAndBilingual(t *testing.T) {
 			tt := ui.NewTester(app.View, 1380, 860)
 			texts := tt.Texts()
 
-			// 1. Must NEVER render removed "Projects (N)" / "已打开项目" overview or Attention/Projects radio bar.
+			// 1. Default view is By Project ("projects"); must NEVER render removed "Projects (N)" / "已打开项目" overview or Attention/Projects radio bar.
+			if app.SidebarView() != "projects" {
+				t.Fatalf("[%s] expected default SidebarView='projects', got %q", tc.locale, app.SidebarView())
+			}
 			for _, forbidden := range []string{"Projects (3)", "已打开项目 (3)", "已打开项目"} {
 				if tt.HasText(forbidden) {
 					t.Fatalf("[%s] removed opened-projects copy %q still rendered; texts=%v", tc.locale, forbidden, texts)
@@ -77,8 +87,9 @@ func TestT3SidebarThreeLineCardsNoProjectsOverviewAndBilingual(t *testing.T) {
 				}
 			}
 
-			// 2. Top header + Search + 3 compact action icons + bottom icon footer exist with accessible roles.
+			// 2. Top header (with compact group/sort trigger) + Search + 3 compact action icons + bottom icon footer exist with accessible roles.
 			requireAccess(t, tt, ui.RoleButton, tc.wantToggle)
+			requireAccess(t, tt, ui.RoleButton, tc.wantGroupMenu)
 			requireAccess(t, tt, ui.RoleTextField, tc.wantSearchLabel)
 			requireAccess(t, tt, ui.RoleButton, tc.wantPicker)
 			requireAccess(t, tt, ui.RoleButton, tc.wantOpenProject)
@@ -86,10 +97,27 @@ func TestT3SidebarThreeLineCardsNoProjectsOverviewAndBilingual(t *testing.T) {
 			requireAccess(t, tt, ui.RoleButton, tc.wantSettings)
 			requireAccess(t, tt, ui.RoleButton, tc.wantHosts)
 
-			// 3. T3 Code 3-line thread card content:
-			//    Line 1: 2-char project badge (SK/AP/TR) + project name + age or semantic status badge
-			//    Line 2: Thread title
-			//    Line 3: main (plain) or ⎇ branch (worktree) + diff stats + harness mark (◈/◆/✦)
+			// 3. Default Projects view: collapsible project folders + clean 2-line child thread cards, no bottom Working/Settled drawers.
+			for _, want := range []string{
+				tc.wantProjectsLbl,
+				"SK", "▾ skein", "8m", "MyGo D3D11 120Hz smoke check", "main", "+64", "◈",
+				"TR", "▾ trainer", "1h", "Antigravity ACP stdio adapter", "feat/acp-driver", "+42", "-3", "✦",
+				"AP", "▾ api-srv", tc.wantApproval, "SSH keepalive & Ed25519 pinning", "feat/wss", "+138", "-7", "◆",
+			} {
+				if !tt.HasText(want) {
+					t.Fatalf("[%s] default Projects sidebar missing %q; texts=%v", tc.locale, want, texts)
+				}
+			}
+			if tt.HasText(tc.wantWorkingHdr) || tt.HasText(tc.wantSettledHdr) {
+				t.Fatalf("[%s] default Projects view must not render bottom Working/Settled drawers; texts=%v", tc.locale, texts)
+			}
+
+			// 4. Attention (T3 Code V2 Inbox) view: 3-line thread cards + Working drawer + hidden Settled drawer.
+			if err := app.Vim().Registry().Execute(vim.ActionSidebarViewAttention, nil); err != nil {
+				t.Fatalf("[%s] switch to attention view: %v", tc.locale, err)
+			}
+			tt.Frame()
+			texts = tt.Texts()
 			for _, want := range []string{
 				"SK", "skein", "8m", "MyGo D3D11 120Hz smoke check", "main", "+64", "◈",
 				"TR", "trainer", "1h", "Antigravity ACP stdio adapter", "feat/acp-driver", "+42", "-3", "✦",
@@ -97,7 +125,7 @@ func TestT3SidebarThreeLineCardsNoProjectsOverviewAndBilingual(t *testing.T) {
 				tc.wantWorkingHdr,
 			} {
 				if !tt.HasText(want) {
-					t.Fatalf("[%s] T3 sidebar missing %q; texts=%v", tc.locale, want, texts)
+					t.Fatalf("[%s] T3 Attention sidebar missing %q; texts=%v", tc.locale, want, texts)
 				}
 			}
 			// S2: Settled drawer is hidden when all settled threads fit in the main list (no duplication).
@@ -168,6 +196,10 @@ func TestT3SidebarWorkingAndSettledCollapsibleSections(t *testing.T) {
 	defer app.Close()
 
 	tt := ui.NewTester(app.View, 1380, 860)
+	if err := app.Vim().Registry().Execute(vim.ActionSidebarViewAttention, nil); err != nil {
+		t.Fatalf("switch to attention view: %v", err)
+	}
+	tt.Frame()
 	waitForCondition(t, tt, 3*time.Second, func() bool {
 		return tt.HasText("Add Expiring Draft Share Links") &&
 			tt.HasText("Built-in Screenshot Cropping") &&
@@ -261,48 +293,59 @@ func TestT3SidebarBoundsZeroOverflowAt920x580And1380x860(t *testing.T) {
 			}
 			sidebarRect := ui.Rect{X: 0, Y: 0, W: divs[0].X, H: float32(vp.h)}
 
-			var btnNames []string
+			var projectsBtns []string
+			var attentionExtraBtn string
 			var searchName string
 			if vp.locale == "zh-CN" {
 				searchName = "搜索会话与文件…"
-				btnNames = []string{
+				projectsBtns = []string{
 					"切换左侧栏",
+					"会话分组与排序",
 					"快速跳转",
 					"打开项目",
 					"新建会话",
 					"MyGo D3D11 120Hz smoke check",
 					"Antigravity ACP stdio adapter",
 					"SSH keepalive & Ed25519 pinning",
-					"运行中",
 					"设置",
 					"主机与配对",
 				}
+				attentionExtraBtn = "运行中"
 			} else {
 				searchName = "Search threads & files…"
-				btnNames = []string{
+				projectsBtns = []string{
 					"Toggle sidebar",
+					"Group & sort sessions",
 					"Picker",
 					"Open project",
 					"New thread",
 					"MyGo D3D11 120Hz smoke check",
 					"Antigravity ACP stdio adapter",
 					"SSH keepalive & Ed25519 pinning",
-					"Working",
 					"Settings",
 					"Hosts & Pairing",
 				}
+				attentionExtraBtn = "Working"
 			}
 
 			searchAcc := requireAccess(t, tt, ui.RoleTextField, searchName)
 			assertRectInside(t, vp.name+" search input inside sidebar", searchAcc.Bounds, sidebarRect)
 
-			for _, name := range btnNames {
+			for _, name := range projectsBtns {
 				acc := requireAccess(t, tt, ui.RoleButton, name)
 				if acc.Offscreen {
 					t.Fatalf("[%s] sidebar button %q is offscreen: %+v", vp.name, name, acc)
 				}
 				assertRectInside(t, vp.name+" button "+name+" inside sidebar", acc.Bounds, sidebarRect)
 			}
+
+			// Switch to Attention view and verify Working drawer header also fits cleanly inside sidebar.
+			if err := app.Vim().Registry().Execute(vim.ActionSidebarViewAttention, nil); err != nil {
+				t.Fatalf("[%s] switch to attention view: %v", vp.name, err)
+			}
+			tt.Frame()
+			workAcc := requireAccess(t, tt, ui.RoleButton, attentionExtraBtn)
+			assertRectInside(t, vp.name+" Working drawer header inside sidebar", workAcc.Bounds, sidebarRect)
 
 			// Verify bottom footer Hosts & Pairing icon opens Settings -> Hosts cleanly.
 			hostsName := "Hosts & Pairing"
@@ -350,7 +393,15 @@ func TestT3SidebarZeroThreadsOpenedProjectMinimalEmptyState(t *testing.T) {
 			t.Fatalf("empty query must never render empty-search message; found %q in %v", txt, texts)
 		}
 	}
+	if !tt.HasText("▾ empty-t3-repo") || !tt.HasText("暂无会话") {
+		t.Fatalf("expected empty opened project retained in default Projects view with 暂无会话 cue; texts=%v", texts)
+	}
+	if err := app.Vim().Registry().Execute(vim.ActionSidebarViewAttention, nil); err != nil {
+		t.Fatalf("switch to attention view: %v", err)
+	}
+	tt.Frame()
+	texts = tt.Texts()
 	if !tt.HasText("暂无会话") || !tt.HasText("+ 新建会话") {
-		t.Fatalf("expected minimal empty-threads cue and + 新建会话 CTA; texts=%v", texts)
+		t.Fatalf("expected minimal empty-threads cue and + 新建会话 CTA in Attention view; texts=%v", texts)
 	}
 }

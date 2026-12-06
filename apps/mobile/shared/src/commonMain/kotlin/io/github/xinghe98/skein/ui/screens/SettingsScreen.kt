@@ -63,11 +63,12 @@ import io.github.xinghe98.skein.i18n.skeinString
 import io.github.xinghe98.skein.platform.PlatformBuildInfo
 import io.github.xinghe98.skein.platform.rememberPlatformClipboard
 import io.github.xinghe98.skein.protocol.ProtocolConstants
+import io.github.xinghe98.skein.protocol.SessionGroupMode
+import io.github.xinghe98.skein.protocol.SessionSortOrder
 import io.github.xinghe98.skein.state.AppLanguage
 import io.github.xinghe98.skein.state.ApprovalPolicyMode
 import io.github.xinghe98.skein.state.DiffOrderMode
 import io.github.xinghe98.skein.state.MainTab
-import io.github.xinghe98.skein.state.SidebarViewMode
 import io.github.xinghe98.skein.state.SkeinThemeId
 import io.github.xinghe98.skein.state.SkeinUiActions
 import io.github.xinghe98.skein.state.SkeinUiState
@@ -488,20 +489,54 @@ fun SettingsScreen(
                     color = colors.textMuted,
                     style = MaterialTheme.typography.bodySmall,
                 )
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(Space2),
+                    verticalArrangement = Arrangement.spacedBy(Space2),
+                ) {
+                    listOf(
+                        SessionGroupMode.PROJECTS to SkeinStr.sidebar_view_projects,
+                        SessionGroupMode.ATTENTION to SkeinStr.sidebar_view_attention,
+                        SessionGroupMode.STATUS to SkeinStr.sidebar_view_status,
+                        SessionGroupMode.HOST to SkeinStr.sidebar_view_host,
+                        SessionGroupMode.HARNESS to SkeinStr.sidebar_view_harness,
+                        SessionGroupMode.RECENT to SkeinStr.sidebar_view_recent,
+                    ).forEach { (mode, labelKey) ->
+                        SettingsSelectChip(
+                            label = skeinString(labelKey),
+                            selected = uiState.groupMode == mode,
+                            onClick = { actions.onSetGroupMode(mode) },
+                        )
+                    }
+                }
+
+                SettingsHairlineDivider()
+
+                Text(
+                    text = skeinString(SkeinStr.settings_sidebar_sort_label),
+                    color = colors.text,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Medium,
+                )
+                Text(
+                    text = skeinString(SkeinStr.settings_sidebar_sort_desc),
+                    color = colors.textMuted,
+                    style = MaterialTheme.typography.bodySmall,
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(Space2),
                 ) {
                     SettingsSelectChip(
-                        label = skeinString(SkeinStr.sidebar_view_attention),
-                        selected = uiState.sidebarView == SidebarViewMode.ATTENTION,
-                        onClick = { actions.onSetSidebarView(SidebarViewMode.ATTENTION) },
+                        label = skeinString(SkeinStr.sidebar_sort_updated),
+                        selected = uiState.sortOrder == SessionSortOrder.UPDATED,
+                        onClick = { actions.onSetSortOrder(SessionSortOrder.UPDATED) },
                         modifier = Modifier.weight(1f),
                     )
                     SettingsSelectChip(
-                        label = skeinString(SkeinStr.sidebar_view_projects),
-                        selected = uiState.sidebarView == SidebarViewMode.PROJECTS,
-                        onClick = { actions.onSetSidebarView(SidebarViewMode.PROJECTS) },
+                        label = skeinString(SkeinStr.sidebar_sort_created),
+                        selected = uiState.sortOrder == SessionSortOrder.CREATED,
+                        onClick = { actions.onSetSortOrder(SessionSortOrder.CREATED) },
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -638,7 +673,7 @@ fun SettingsScreen(
                                         }
                                         OutlinedButton(
                                             onClick = {
-                                                actions.onSetSidebarView(SidebarViewMode.PROJECTS)
+                                                actions.onSetGroupMode(SessionGroupMode.PROJECTS)
                                                 actions.onSelectTab(MainTab.SESSIONS)
                                             },
                                             modifier = Modifier
@@ -923,7 +958,8 @@ private fun buildRedactedDiagnosticsJson(uiState: SkeinUiState): String {
         put("theme", JsonPrimitive(uiState.theme.id))
         put("language", JsonPrimitive(uiState.language.tag))
         put("inset_cards", JsonPrimitive(uiState.insetCards))
-        put("sidebar_view", JsonPrimitive(uiState.sidebarView.id))
+        put("sidebar_view", JsonPrimitive(uiState.groupMode.wireValue))
+        put("sidebar_sort", JsonPrimitive(uiState.sortOrder.wireValue))
         put("diff_order", JsonPrimitive(uiState.diffOrder.id))
         put("approval_policy", JsonPrimitive(uiState.approvalPolicy.id))
         put("default_harness", JsonPrimitive(uiState.defaultHarness))

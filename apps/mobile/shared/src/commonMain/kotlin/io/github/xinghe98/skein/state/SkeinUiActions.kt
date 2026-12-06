@@ -10,6 +10,9 @@ import io.github.xinghe98.skein.protocol.ParsedDiffFile
 import io.github.xinghe98.skein.protocol.PeerPolicy
 import io.github.xinghe98.skein.protocol.PlanStep
 import io.github.xinghe98.skein.protocol.ProtocolConstants
+import io.github.xinghe98.skein.protocol.SessionGroupMode
+import io.github.xinghe98.skein.protocol.SessionSortOrder
+import io.github.xinghe98.skein.protocol.SidebarGroup
 
 /**
  * Aggregated, UI-layer-agnostic callback contract decoupling Compose screens from SkeinAppViewModel.
@@ -22,6 +25,10 @@ data class SkeinUiActions(
     val onOpenPairing: () -> Unit = {},
     val onCloseDetail: () -> Unit = {},
     val onSelectSessionFilter: (SessionFilter) -> Unit = {},
+    val onSetGroupMode: (SessionGroupMode) -> Unit = {},
+    val onSetSortOrder: (SessionSortOrder) -> Unit = {},
+    val onToggleGroupCollapsed: (String) -> Unit = {},
+    val groupedSessions: ((SessionGroupMode, SessionSortOrder, String) -> List<SidebarGroup>)? = null,
     val onSetSidebarView: (SidebarViewMode) -> Unit = {},
     val onSetInsetCards: (Boolean) -> Unit = {},
     val onSetDiffOrder: (DiffOrderMode) -> Unit = {},
@@ -178,6 +185,10 @@ fun SkeinAppViewModel.toUiActions(): SkeinUiActions =
         onOpenPairing = ::openPairing,
         onCloseDetail = ::closeDetail,
         onSelectSessionFilter = ::setSessionFilter,
+        onSetGroupMode = ::setGroupMode,
+        onSetSortOrder = ::setSortOrder,
+        onToggleGroupCollapsed = ::toggleGroupCollapsed,
+        groupedSessions = ::groupedSessions,
         onSetSidebarView = ::setSidebarView,
         onSetInsetCards = ::setInsetCards,
         onSetDiffOrder = ::setDiffOrder,

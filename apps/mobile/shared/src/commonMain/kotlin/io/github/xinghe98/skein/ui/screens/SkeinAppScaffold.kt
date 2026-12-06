@@ -390,10 +390,18 @@ private fun ExpandedZeronShell(
     val inset = uiState.insetCards
 
     val isDraftMode = uiState.draftSession != null
+    val visibleIds = remember(uiState.visibleSessions) {
+        uiState.visibleSessions.mapTo(HashSet()) { it.id }
+    }
+    val firstGroupedSessionId = uiState.groupedSessions
+        .asSequence()
+        .flatMap { it.sessionIds.asSequence() }
+        .firstOrNull { it in visibleIds }
     val activeSessionId: String? = if (isDraftMode) {
         null
     } else {
         (uiState.detailRoute as? DetailRoute.ThreadTimeline)?.sessionId
+            ?: firstGroupedSessionId
             ?: uiState.visibleSessions.firstOrNull()?.id
     }
     val canShowReviewPane = uiState.currentTab == MainTab.SESSIONS &&

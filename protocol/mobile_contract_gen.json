@@ -781,6 +781,34 @@
       "throws": true
     },
     {
+      "go_name": "GroupedSessionsJSON",
+      "kotlin_name": "groupedSessionsJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "groupMode",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "sortOrder",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "query",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
       "go_name": "HostStateJSON",
       "kotlin_name": "hostStateJSON",
       "source_file": "pkg/mobile/bridge.go",

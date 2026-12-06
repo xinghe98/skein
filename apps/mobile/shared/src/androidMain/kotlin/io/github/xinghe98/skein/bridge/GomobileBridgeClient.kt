@@ -42,6 +42,10 @@ import io.github.xinghe98.skein.protocol.RPCError
 import io.github.xinghe98.skein.protocol.RankedFileCandidateDto
 import io.github.xinghe98.skein.protocol.Session
 import io.github.xinghe98.skein.protocol.SessionDigest
+import io.github.xinghe98.skein.protocol.SessionGroupMode
+import io.github.xinghe98.skein.protocol.SessionSortOrder
+import io.github.xinghe98.skein.protocol.SidebarGroup
+import io.github.xinghe98.skein.protocol.SidebarGroupingFallback
 import io.github.xinghe98.skein.protocol.SlashCommand
 import io.github.xinghe98.skein.protocol.StateSnapshot
 import io.github.xinghe98.skein.protocol.TimelineRenderItemDto
@@ -386,6 +390,38 @@ class GomobileBridgeClient(
             runCatching {
                 val raw = bridge.sessionActivitySummaryJSON(sessionId)
                 ProtocolJson.decodeFromString<ActivitySummary>(raw)
+            }
+        }
+
+    override fun groupedSessions(
+        groupMode: SessionGroupMode,
+        sortOrder: SessionSortOrder,
+        query: String,
+    ): List<SidebarGroup> =
+        runCatching {
+            val raw = bridge.groupedSessionsJSON(groupMode.wireValue, sortOrder.wireValue, query)
+            ProtocolJson.decodeFromString<List<SidebarGroup>>(raw)
+        }.getOrElse {
+            SidebarGroupingFallback.groupSessions(state.value.snapshot, groupMode, sortOrder, query)
+        }
+
+    override suspend fun groupedSessionsJSON(
+        groupMode: String,
+        sortOrder: String,
+        query: String,
+    ): String =
+        withContext(ioDispatcher) {
+            runCatching {
+                bridge.groupedSessionsJSON(groupMode, sortOrder, query)
+            }.getOrElse {
+                ProtocolJson.encodeToString(
+                    SidebarGroupingFallback.groupSessions(
+                        snap = state.value.snapshot,
+                        mode = groupMode,
+                        sortOrder = sortOrder,
+                        query = query,
+                    ),
+                )
             }
         }
 

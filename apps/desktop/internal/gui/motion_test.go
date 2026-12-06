@@ -255,7 +255,7 @@ func TestMotionToastShellSettingsPanelsAndDrawersSettleIdle(t *testing.T) {
 		t.Fatal("expected right panel tab crossfade settled idle")
 	}
 
-	app.sidebarView = "projects"
+	app.sidebarView = "attention"
 	tt.Frame()
 	if !tt.FramePending() {
 		t.Fatal("expected sidebar view crossfade pending")

@@ -38,6 +38,8 @@ type threadItem struct {
 	SharedWorktreeCount int
 	Title               string
 	Age                 string
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
 	Harness             protocol.HarnessKind
 	ModelLabel          string
 	ReasoningEffort     string
@@ -226,6 +228,8 @@ func seedSmokeProjects() ([]*projectGroup, []protocol.DiffFileStat, []protocol.P
 		},
 		Title:           "SSH keepalive & Ed25519 pinning",
 		Age:             "now",
+		CreatedAt:       smokeBaseTime.Add(-3 * time.Hour),
+		UpdatedAt:       smokeBaseTime.Add(-1 * time.Minute),
 		Harness:         protocol.HarnessOMP,
 		ModelLabel:      "anthropic/claude-opus-4-6",
 		ReasoningEffort: "high",
@@ -298,6 +302,8 @@ func seedSmokeProjects() ([]*projectGroup, []protocol.DiffFileStat, []protocol.P
 		},
 		Title:           "MyGo D3D11 120Hz smoke check",
 		Age:             "8m",
+		CreatedAt:       smokeBaseTime.Add(-20 * time.Minute),
+		UpdatedAt:       smokeBaseTime.Add(-8 * time.Minute),
 		Harness:         protocol.HarnessCodex,
 		ModelLabel:      "gpt-5.3-codex",
 		ReasoningEffort: "medium",
@@ -347,6 +353,8 @@ func seedSmokeProjects() ([]*projectGroup, []protocol.DiffFileStat, []protocol.P
 		},
 		Title:           "Antigravity ACP stdio adapter",
 		Age:             "1h",
+		CreatedAt:       smokeBaseTime.Add(-2 * time.Hour),
+		UpdatedAt:       smokeBaseTime.Add(-1 * time.Hour),
 		Harness:         protocol.HarnessAntigravity,
 		ModelLabel:      "gemini-4-neon",
 		ReasoningEffort: "high",

@@ -44,7 +44,11 @@ import io.github.xinghe98.skein.protocol.RelayEndpoint
 import io.github.xinghe98.skein.protocol.Session
 import io.github.xinghe98.skein.protocol.SessionDigest
 import io.github.xinghe98.skein.protocol.SessionErrorPayload
+import io.github.xinghe98.skein.protocol.SessionGroupMode
+import io.github.xinghe98.skein.protocol.SessionSortOrder
 import io.github.xinghe98.skein.protocol.SessionTimeline
+import io.github.xinghe98.skein.protocol.SidebarGroup
+import io.github.xinghe98.skein.protocol.SidebarGroupingFallback
 import io.github.xinghe98.skein.protocol.SlashCommand
 import io.github.xinghe98.skein.protocol.StateSnapshot
 import io.github.xinghe98.skein.protocol.ThoughtBlock
@@ -246,6 +250,32 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
             val tl = _state.value.snapshot.timelines[sessionId.trim()]
             if (tl != null) ActivitySummaryFallback.resolve(tl) else ActivitySummary()
         }
+
+    override fun groupedSessions(
+        groupMode: SessionGroupMode,
+        sortOrder: SessionSortOrder,
+        query: String,
+    ): List<SidebarGroup> =
+        SidebarGroupingFallback.groupSessions(
+            snap = _state.value.snapshot,
+            mode = groupMode,
+            sortOrder = sortOrder,
+            query = query,
+        )
+
+    override suspend fun groupedSessionsJSON(
+        groupMode: String,
+        sortOrder: String,
+        query: String,
+    ): String =
+        ProtocolJson.encodeToString(
+            SidebarGroupingFallback.groupSessions(
+                snap = _state.value.snapshot,
+                mode = groupMode,
+                sortOrder = sortOrder,
+                query = query,
+            ),
+        )
 
     override suspend fun startTurn(
         hostId: String,
@@ -1570,6 +1600,7 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                 unreadApprovals = 3,
                 additions = 138,
                 deletions = 7,
+                createdAt = "2026-12-03T01:00:00Z",
                 updatedAt = "2026-12-03T03:45:04Z",
                 reasoningEffort = "high",
             )
@@ -1595,6 +1626,7 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                 unreadApprovals = 0,
                 additions = 54,
                 deletions = 12,
+                createdAt = "2026-12-03T02:00:00Z",
                 updatedAt = "2026-12-03T03:44:20Z",
                 reasoningEffort = "medium",
             )
@@ -1620,6 +1652,7 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                 unreadApprovals = 0,
                 additions = 42,
                 deletions = 9,
+                createdAt = "2026-12-03T03:05:00Z",
                 updatedAt = "2026-12-03T03:10:00Z",
                 reasoningEffort = "high",
             )

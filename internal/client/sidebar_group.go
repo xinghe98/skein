@@ -1,0 +1,475 @@
+package client
+
+import (
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/xinghe98/skein/pkg/protocol"
+)
+
+// SidebarGroupMode defines the canonical T3 Code–aligned session classification
+// modes shared across desktop and mobile clients.
+type SidebarGroupMode string
+
+const (
+	SidebarGroupProjects  SidebarGroupMode = "projects"  // Default: collapsible project groups
+	SidebarGroupAttention SidebarGroupMode = "attention" // T3 Code V2 Inbox (active + Working/Settled shelves)
+	SidebarGroupStatus    SidebarGroupMode = "status"    // Needs You / Working / Settled buckets
+	SidebarGroupHost      SidebarGroupMode = "host"      // Grouped by host / environment
+	SidebarGroupHarness   SidebarGroupMode = "harness"   // Grouped by agent provider / harness
+	SidebarGroupRecent    SidebarGroupMode = "recent"    // Flat chronological list
+)
+
+// SidebarSortOrder controls thread ordering within sidebar groups and flat lists
+// (mirroring T3 Code's sidebarThreadSortOrder: updated_at vs created_at).
+type SidebarSortOrder string
+
+const (
+	SidebarSortUpdated SidebarSortOrder = "updated" // Default: recent activity (UpdatedAt desc)
+	SidebarSortCreated SidebarSortOrder = "created" // Stable creation order (CreatedAt desc)
+)
+
+// AllSidebarGroupModes returns all supported classification modes in canonical display order.
+func AllSidebarGroupModes() []SidebarGroupMode {
+	return []SidebarGroupMode{
+		SidebarGroupProjects,
+		SidebarGroupAttention,
+		SidebarGroupStatus,
+		SidebarGroupHost,
+		SidebarGroupHarness,
+		SidebarGroupRecent,
+	}
+}
+
+// AllSidebarSortOrders returns all supported sort orders in canonical display order.
+func AllSidebarSortOrders() []SidebarSortOrder {
+	return []SidebarSortOrder{
+		SidebarSortUpdated,
+		SidebarSortCreated,
+	}
+}
+
+// IsValidSidebarGroupMode reports whether raw is a recognized classification mode.
+func IsValidSidebarGroupMode(raw string) bool {
+	switch SidebarGroupMode(strings.ToLower(strings.TrimSpace(raw))) {
+	case SidebarGroupProjects,
+		SidebarGroupAttention,
+		SidebarGroupStatus,
+		SidebarGroupHost,
+		SidebarGroupHarness,
+		SidebarGroupRecent:
+		return true
+	default:
+		return false
+	}
+}
+
+// NormalizeSidebarGroupMode returns a valid SidebarGroupMode, defaulting to projects.
+func NormalizeSidebarGroupMode(raw string) SidebarGroupMode {
+	mode := SidebarGroupMode(strings.ToLower(strings.TrimSpace(raw)))
+	if IsValidSidebarGroupMode(string(mode)) {
+		return mode
+	}
+	return SidebarGroupProjects
+}
+
+// NextSidebarGroupMode cycles cleanly across all classification modes.
+func NextSidebarGroupMode(current string) SidebarGroupMode {
+	cur := NormalizeSidebarGroupMode(current)
+	all := AllSidebarGroupModes()
+	for i, m := range all {
+		if m == cur {
+			return all[(i+1)%len(all)]
+		}
+	}
+	return SidebarGroupProjects
+}
+
+// IsValidSidebarSortOrder reports whether raw is a recognized sort order.
+func IsValidSidebarSortOrder(raw string) bool {
+	switch SidebarSortOrder(strings.ToLower(strings.TrimSpace(raw))) {
+	case SidebarSortUpdated, SidebarSortCreated:
+		return true
+	default:
+		return false
+	}
+}
+
+// NormalizeSidebarSortOrder returns a valid SidebarSortOrder, defaulting to updated.
+func NormalizeSidebarSortOrder(raw string) SidebarSortOrder {
+	order := SidebarSortOrder(strings.ToLower(strings.TrimSpace(raw)))
+	if IsValidSidebarSortOrder(string(order)) {
+		return order
+	}
+	return SidebarSortUpdated
+}
+
+// SessionStatusBucket classifies a session into the three canonical attention/status tiers:
+// "needs_you", "working", or "settled".
+func SessionStatusBucket(status protocol.SessionStatus, hasPendingApproval bool) string {
+	if hasPendingApproval || status == protocol.SessionWaitingApproval || status == protocol.SessionError {
+		return "needs_you"
+	}
+	if status == protocol.SessionRunning {
+		return "working"
+	}
+	return "settled"
+}
+
+// SidebarGroup represents one collapsible or flat group of sessions returned by GroupSessions.
+type SidebarGroup struct {
+	Key        string               `json:"key"`
+	Kind       string               `json:"kind"` // "project" | "status" | "host" | "harness" | "recent"
+	Label      string               `json:"label"`
+	Subtitle   string               `json:"subtitle,omitempty"`
+	ProjectID  string               `json:"project_id,omitempty"`
+	HostID     string               `json:"host_id,omitempty"`
+	Harness    protocol.HarnessKind `json:"harness,omitempty"`
+	SessionIDs []string             `json:"session_ids"`
+	TotalCount int                  `json:"total_count"`
+}
+
+// GroupSessions classifies and sorts projected sessions from snap according to
+// mode, sortOrder, and optional case-insensitive substring query.
+func GroupSessions(snap StateSnapshot, mode SidebarGroupMode, sortOrder SidebarSortOrder, query string) []SidebarGroup {
+	mode = NormalizeSidebarGroupMode(string(mode))
+	sortOrder = NormalizeSidebarSortOrder(string(sortOrder))
+	q := strings.ToLower(strings.TrimSpace(query))
+
+	projectByID := make(map[string]protocol.Project, len(snap.Projects))
+	for _, p := range snap.Projects {
+		projectByID[p.ID] = p
+	}
+	hostByID := make(map[string]HostState, len(snap.Hosts))
+	for _, hs := range snap.Hosts {
+		hostByID[hs.Host.ID] = hs
+	}
+
+	sessions := make([]protocol.Session, 0, len(snap.Sessions))
+	for _, sess := range snap.Sessions {
+		if q != "" && !sessionMatchesSidebarQuery(sess, projectByID[sess.ProjectID], hostByID[sess.HostID], q) {
+			continue
+		}
+		sessions = append(sessions, sess)
+	}
+	sortSessionsForSidebar(sessions, sortOrder)
+
+	switch mode {
+	case SidebarGroupProjects:
+		return groupSessionsByProject(snap, sessions, projectByID, hostByID, q)
+	case SidebarGroupAttention:
+		return groupSessionsForAttention(snap, sessions)
+	case SidebarGroupStatus:
+		return groupSessionsByStatus(snap, sessions)
+	case SidebarGroupHost:
+		return groupSessionsByHost(sessions, hostByID)
+	case SidebarGroupHarness:
+		return groupSessionsByHarness(sessions)
+	case SidebarGroupRecent:
+		ids := extractSessionIDs(sessions)
+		if len(ids) == 0 {
+			return []SidebarGroup{}
+		}
+		return []SidebarGroup{{
+			Key:        "recent",
+			Kind:       "recent",
+			Label:      "recent",
+			SessionIDs: ids,
+			TotalCount: len(ids),
+		}}
+	default:
+		return groupSessionsByProject(snap, sessions, projectByID, hostByID, q)
+	}
+}
+
+func groupSessionsByProject(
+	snap StateSnapshot,
+	sessions []protocol.Session,
+	projectByID map[string]protocol.Project,
+	hostByID map[string]HostState,
+	query string,
+) []SidebarGroup {
+	byProj := make(map[string][]protocol.Session)
+	for _, sess := range sessions {
+		pid := strings.TrimSpace(sess.ProjectID)
+		if pid == "" {
+			pid = "unassigned"
+		}
+		byProj[pid] = append(byProj[pid], sess)
+	}
+
+	var out []SidebarGroup
+	seen := make(map[string]bool, len(snap.Projects))
+	for _, proj := range snap.Projects {
+		seen[proj.ID] = true
+		list := byProj[proj.ID]
+		if query != "" && len(list) == 0 {
+			continue
+		}
+		hostLabel := proj.HostID
+		if hs, ok := hostByID[proj.HostID]; ok && strings.TrimSpace(hs.Host.Name) != "" {
+			hostLabel = hs.Host.Name
+		}
+		ids := extractSessionIDs(list)
+		out = append(out, SidebarGroup{
+			Key:        "project:" + proj.ID,
+			Kind:       "project",
+			Label:      nonEmptyString(proj.Name, proj.ID),
+			Subtitle:   hostLabel,
+			ProjectID:  proj.ID,
+			HostID:     proj.HostID,
+			SessionIDs: ids,
+			TotalCount: len(ids),
+		})
+	}
+
+	var orphanIDs []string
+	for pid := range byProj {
+		if !seen[pid] {
+			orphanIDs = append(orphanIDs, pid)
+		}
+	}
+	sort.Strings(orphanIDs)
+	for _, pid := range orphanIDs {
+		list := byProj[pid]
+		ids := extractSessionIDs(list)
+		label := pid
+		if p, ok := projectByID[pid]; ok && strings.TrimSpace(p.Name) != "" {
+			label = p.Name
+		}
+		out = append(out, SidebarGroup{
+			Key:        "project:" + pid,
+			Kind:       "project",
+			Label:      label,
+			ProjectID:  pid,
+			SessionIDs: ids,
+			TotalCount: len(ids),
+		})
+	}
+	if out == nil {
+		return []SidebarGroup{}
+	}
+	return out
+}
+
+func groupSessionsForAttention(snap StateSnapshot, sessions []protocol.Session) []SidebarGroup {
+	var needsYou, working, settled []string
+	for _, sess := range sessions {
+		hasAppr := len(snap.Approvals[sess.ID]) > 0 || sess.UnreadApprovals > 0
+		switch SessionStatusBucket(sess.Status, hasAppr) {
+		case "needs_you":
+			needsYou = append(needsYou, sess.ID)
+		case "working":
+			working = append(working, sess.ID)
+		default:
+			settled = append(settled, sess.ID)
+		}
+	}
+	ordered := make([]string, 0, len(sessions))
+	ordered = append(ordered, needsYou...)
+	ordered = append(ordered, working...)
+	ordered = append(ordered, settled...)
+	if len(ordered) == 0 {
+		return []SidebarGroup{}
+	}
+	return []SidebarGroup{{
+		Key:        "attention",
+		Kind:       "attention",
+		Label:      "attention",
+		SessionIDs: ordered,
+		TotalCount: len(ordered),
+	}}
+}
+
+func groupSessionsByStatus(snap StateSnapshot, sessions []protocol.Session) []SidebarGroup {
+	buckets := map[string][]string{
+		"needs_you": nil,
+		"working":   nil,
+		"settled":   nil,
+	}
+	for _, sess := range sessions {
+		hasAppr := len(snap.Approvals[sess.ID]) > 0 || sess.UnreadApprovals > 0
+		b := SessionStatusBucket(sess.Status, hasAppr)
+		buckets[b] = append(buckets[b], sess.ID)
+	}
+	order := []string{"needs_you", "working", "settled"}
+	out := make([]SidebarGroup, 0, len(order))
+	for _, key := range order {
+		ids := buckets[key]
+		if len(ids) == 0 {
+			continue
+		}
+		out = append(out, SidebarGroup{
+			Key:        "status:" + key,
+			Kind:       "status",
+			Label:      key,
+			SessionIDs: ids,
+			TotalCount: len(ids),
+		})
+	}
+	return out
+}
+
+func groupSessionsByHost(sessions []protocol.Session, hostByID map[string]HostState) []SidebarGroup {
+	byHost := make(map[string][]protocol.Session)
+	var keys []string
+	for _, sess := range sessions {
+		hid := strings.TrimSpace(sess.HostID)
+		if hid == "" {
+			hid = "local"
+		}
+		if _, exists := byHost[hid]; !exists {
+			keys = append(keys, hid)
+		}
+		byHost[hid] = append(byHost[hid], sess)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		// Keep local host first when present.
+		iLocal := keys[i] == "host-local" || keys[i] == "local"
+		jLocal := keys[j] == "host-local" || keys[j] == "local"
+		if iLocal != jLocal {
+			return iLocal
+		}
+		return keys[i] < keys[j]
+	})
+
+	out := make([]SidebarGroup, 0, len(keys))
+	for _, hid := range keys {
+		list := byHost[hid]
+		label := hid
+		subtitle := ""
+		if hs, ok := hostByID[hid]; ok {
+			if strings.TrimSpace(hs.Host.Name) != "" {
+				label = hs.Host.Name
+			}
+			subtitle = string(hs.ActiveMode)
+			if subtitle == "" {
+				subtitle = string(hs.Host.Mode)
+			}
+		}
+		ids := extractSessionIDs(list)
+		out = append(out, SidebarGroup{
+			Key:        "host:" + hid,
+			Kind:       "host",
+			Label:      label,
+			Subtitle:   subtitle,
+			HostID:     hid,
+			SessionIDs: ids,
+			TotalCount: len(ids),
+		})
+	}
+	return out
+}
+
+func groupSessionsByHarness(sessions []protocol.Session) []SidebarGroup {
+	byHarness := make(map[protocol.HarnessKind][]protocol.Session)
+	for _, sess := range sessions {
+		h := sess.Harness
+		byHarness[h] = append(byHarness[h], sess)
+	}
+
+	canonicalOrder := []protocol.HarnessKind{
+		protocol.HarnessCodex,
+		protocol.HarnessOMP,
+		protocol.HarnessOpenCode,
+		protocol.HarnessAntigravity,
+	}
+	seen := make(map[protocol.HarnessKind]bool, len(canonicalOrder))
+	orderedKinds := make([]protocol.HarnessKind, 0, len(byHarness))
+	for _, h := range canonicalOrder {
+		if len(byHarness[h]) > 0 {
+			seen[h] = true
+			orderedKinds = append(orderedKinds, h)
+		}
+	}
+	var extras []string
+	for h := range byHarness {
+		if !seen[h] {
+			extras = append(extras, string(h))
+		}
+	}
+	sort.Strings(extras)
+	for _, raw := range extras {
+		orderedKinds = append(orderedKinds, protocol.HarnessKind(raw))
+	}
+
+	out := make([]SidebarGroup, 0, len(orderedKinds))
+	for _, h := range orderedKinds {
+		ids := extractSessionIDs(byHarness[h])
+		key := string(h)
+		if key == "" {
+			key = "unknown"
+		}
+		out = append(out, SidebarGroup{
+			Key:        "harness:" + key,
+			Kind:       "harness",
+			Label:      key,
+			Harness:    h,
+			SessionIDs: ids,
+			TotalCount: len(ids),
+		})
+	}
+	return out
+}
+
+func sortSessionsForSidebar(list []protocol.Session, order SidebarSortOrder) {
+	sort.Slice(list, func(i, j int) bool {
+		a, b := list[i], list[j]
+		var ta, tb time.Time
+		if order == SidebarSortCreated {
+			ta, tb = a.CreatedAt, b.CreatedAt
+			if ta.IsZero() {
+				ta = a.UpdatedAt
+			}
+			if tb.IsZero() {
+				tb = b.UpdatedAt
+			}
+		} else {
+			ta, tb = a.UpdatedAt, b.UpdatedAt
+			if ta.IsZero() {
+				ta = a.CreatedAt
+			}
+			if tb.IsZero() {
+				tb = b.CreatedAt
+			}
+		}
+		if !ta.Equal(tb) {
+			return ta.After(tb)
+		}
+		return a.ID < b.ID
+	})
+}
+
+func sessionMatchesSidebarQuery(sess protocol.Session, proj protocol.Project, hs HostState, q string) bool {
+	if strings.Contains(strings.ToLower(sess.Title), q) ||
+		strings.Contains(strings.ToLower(proj.Name), q) ||
+		strings.Contains(strings.ToLower(string(sess.Harness)), q) ||
+		strings.Contains(strings.ToLower(hs.Host.Name), q) {
+		return true
+	}
+	if sess.SourceContext != nil && strings.Contains(strings.ToLower(sess.SourceContext.Branch), q) {
+		return true
+	}
+	return false
+}
+
+func extractSessionIDs(list []protocol.Session) []string {
+	if len(list) == 0 {
+		return []string{}
+	}
+	ids := make([]string, len(list))
+	for i, s := range list {
+		ids[i] = s.ID
+	}
+	return ids
+}
+
+func nonEmptyString(vals ...string) string {
+	for _, v := range vals {
+		if t := strings.TrimSpace(v); t != "" {
+			return t
+		}
+	}
+	return ""
+}

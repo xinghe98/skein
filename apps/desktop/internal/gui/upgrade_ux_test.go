@@ -481,47 +481,55 @@ sidebar_view = "attention"
 		}
 	}
 
-	// 4. Switch between attention & projects via <Space>sv (ActionSidebarCycleView).
-	tt.Type(" sv") // <Space>sv -> ActionSidebarCycleView -> projects
-	if app.SidebarView() != "projects" {
-		t.Fatalf("expected sidebarView 'projects' after <Space>sv, got %q", app.SidebarView())
-	}
-	if !tt.HasText("▾ alpha") || !tt.HasText("▾ beta") || slices.Contains(tt.Texts(), "Settled") {
-		t.Fatalf("expected project groups without bottom Working/Settled drawers in projects view; texts=%v", tt.Texts())
-	}
-	// Tabline order must remain identical in projects view.
-	if !tt.HasText("2. Alpha running worker") || !tt.HasText("3. Beta failed build") {
-		t.Fatalf("expected stable tabline order in projects view; texts=%v", tt.Texts())
-	}
-
-	tt.Type(" sv") // <Space>sv -> attention
-	if app.SidebarView() != "attention" || !tt.HasText("Working") || !tt.HasText("2 need you") {
-		t.Fatalf("expected <Space>sv to cycle back to attention view, view=%q texts=%v", app.SidebarView(), tt.Texts())
-	}
-	tt.Type(" sv") // <Space>sv -> projects
-	if app.SidebarView() != "projects" {
-		t.Fatalf("expected second <Space>sv to cycle to projects, got %q", app.SidebarView())
-	}
-	tt.Type(" sv") // <Space>sv -> attention
-	if app.SidebarView() != "attention" {
-		t.Fatalf("expected third <Space>sv to restore attention view, got %q", app.SidebarView())
+	// 4. Cycle across all 6 classification modes via <Space>sv (ActionSidebarCycleView).
+	// Starting from config-pinned "attention": attention -> status -> host -> harness -> recent -> projects -> attention.
+	wantCycle := []string{"status", "host", "harness", "recent", "projects", "attention"}
+	for _, want := range wantCycle {
+		tt.Type(" sv")
+		if app.SidebarView() != want {
+			t.Fatalf("expected sidebarView %q after <Space>sv, got %q", want, app.SidebarView())
+		}
+		if want == "projects" {
+			if !tt.HasText("▾ alpha") || !tt.HasText("▾ beta") || slices.Contains(tt.Texts(), "Settled") {
+				t.Fatalf("expected project groups without bottom Working/Settled drawers in projects view; texts=%v", tt.Texts())
+			}
+			// Tabline order must remain identical in projects view.
+			if !tt.HasText("2. Alpha running worker") || !tt.HasText("3. Beta failed build") {
+				t.Fatalf("expected stable tabline order in projects view; texts=%v", tt.Texts())
+			}
+		}
+		if want == "attention" {
+			if !tt.HasText("Working") || !tt.HasText("2 need you") {
+				t.Fatalf("expected <Space>sv to cycle back to attention view, view=%q texts=%v", app.SidebarView(), tt.Texts())
+			}
+		}
 	}
 
-	// 5. ]a (ActionJumpNextNeedsYou) deterministically cycles across Needs You threads only.
+	// 5. ]a (ActionJumpNextNeedsYou) deterministically cycles across Needs You threads only
+	//    in current FlatThreadIDs order (sess-appr & sess-err, skipping sess-work & sess-ready).
 	if err := tt.Click("Beta ready docs"); err != nil {
 		t.Fatalf("select Beta ready docs: %v", err)
 	}
-	tt.Type("]a")
-	if app.Vim().ActiveTarget() != "sess-appr" {
-		t.Fatalf("expected first ]a from Ready thread to jump to sess-appr, got %q", app.Vim().ActiveTarget())
+	var wantNeedsYou []string
+	for _, id := range app.FlatThreadIDs() {
+		if id == "sess-appr" || id == "sess-err" {
+			wantNeedsYou = append(wantNeedsYou, id)
+		}
+	}
+	if len(wantNeedsYou) != 2 {
+		t.Fatalf("expected exactly 2 Needs You threads in FlatThreadIDs, got %v", wantNeedsYou)
 	}
 	tt.Type("]a")
-	if app.Vim().ActiveTarget() != "sess-err" {
-		t.Fatalf("expected second ]a to cycle to sess-err, got %q", app.Vim().ActiveTarget())
+	if app.Vim().ActiveTarget() != wantNeedsYou[0] {
+		t.Fatalf("expected first ]a from Ready thread to jump to %q, got %q", wantNeedsYou[0], app.Vim().ActiveTarget())
 	}
 	tt.Type("]a")
-	if app.Vim().ActiveTarget() != "sess-appr" {
-		t.Fatalf("expected third ]a to wrap back to sess-appr, got %q", app.Vim().ActiveTarget())
+	if app.Vim().ActiveTarget() != wantNeedsYou[1] {
+		t.Fatalf("expected second ]a to cycle to %q, got %q", wantNeedsYou[1], app.Vim().ActiveTarget())
+	}
+	tt.Type("]a")
+	if app.Vim().ActiveTarget() != wantNeedsYou[0] {
+		t.Fatalf("expected third ]a to wrap back to %q, got %q", wantNeedsYou[0], app.Vim().ActiveTarget())
 	}
 }
 

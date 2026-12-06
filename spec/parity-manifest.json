@@ -22,7 +22,8 @@
       "pkg/mobile/bridge.go",
       "pkg/mobile/pty.go",
       "internal/client/presenter.go",
-      "internal/client/activity_summary.go"
+      "internal/client/activity_summary.go",
+      "internal/client/sidebar_group.go"
     ],
     "generator": "cmd/skein-gen",
     "generated_artifacts": [
@@ -92,20 +93,24 @@
     },
     {
       "id": "attention_triage_and_projects_sidebar",
-      "summary": "Attention (Needs You / Working / Ready / Settled) + Projects grouping + Draft Project Mode + Open Project modal",
+      "summary": "T3 Code 6-mode session classification (Projects default, Attention, Status, Host, Harness, Recent), 2-order sorting (Updated default, Created), collapsible groups, Draft Project Mode, and Open Project modal",
       "shared_go": [
         "internal/client/presenter.go",
+        "internal/client/sidebar_group.go",
         "internal/client/pool_hydrate.go",
         "pkg/mobile/bridge.go"
       ],
       "desktop": [
         "apps/desktop/internal/gui/sidebar.go",
+        "apps/desktop/internal/gui/sidebar_group_popover.go",
         "apps/desktop/internal/gui/project_modal.go"
       ],
       "mobile": [
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/protocol/SidebarGroupingFallback.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SkeinAppScaffold.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SessionsScreen.kt",
-        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/ProjectOpenSheet.kt"
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/ProjectOpenSheet.kt",
+        "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/SidebarGroupingTest.kt"
       ]
     },
     {

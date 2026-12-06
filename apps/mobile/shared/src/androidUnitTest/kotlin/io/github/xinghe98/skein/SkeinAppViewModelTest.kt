@@ -28,6 +28,8 @@ import io.github.xinghe98.skein.protocol.QueuedTurn
 import io.github.xinghe98.skein.protocol.RPCError
 import io.github.xinghe98.skein.protocol.Session
 import io.github.xinghe98.skein.protocol.SessionErrorPayload
+import io.github.xinghe98.skein.protocol.SessionGroupMode
+import io.github.xinghe98.skein.protocol.SessionSortOrder
 import io.github.xinghe98.skein.protocol.SessionTimeline
 import io.github.xinghe98.skein.protocol.StateSnapshot
 import io.github.xinghe98.skein.protocol.TimelineMessage
@@ -1038,6 +1040,57 @@ class SkeinAppViewModelTest {
             assertTrue(vm.uiState.value.quickPickerOpen)
             actions.onCloseQuickPicker()
             assertFalse(vm.uiState.value.quickPickerOpen)
+            vm.close()
+        }
+
+    @Test
+    fun `sidebar group mode, sort order, and collapse state default to PROJECTS + UPDATED and persist cleanly`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val prefs = InMemoryAppPreferences()
+            val vm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = prefs,
+                liveClientFactory = { DemoPreviewBridgeClient() },
+                scope = this,
+            )
+
+            assertEquals(SessionGroupMode.PROJECTS, vm.uiState.value.groupMode)
+            assertEquals(SessionSortOrder.UPDATED, vm.uiState.value.sortOrder)
+            assertTrue(vm.uiState.value.collapsedGroupKeys.isEmpty())
+            assertTrue(vm.uiState.value.groupedSessions.isNotEmpty())
+            assertEquals("project:proj-skein", vm.uiState.value.groupedSessions.first().key)
+
+            val actions = vm.toUiActions()
+            actions.onSetGroupMode(SessionGroupMode.HARNESS)
+            assertEquals(SessionGroupMode.HARNESS, vm.uiState.value.groupMode)
+            assertEquals(SessionGroupMode.HARNESS, prefs.getSessionGroupMode())
+            assertEquals(
+                listOf("omp", "opencode", "antigravity"),
+                vm.uiState.value.groupedSessions.map { it.harness },
+            )
+
+            actions.onSetGroupMode(SessionGroupMode.RECENT)
+            actions.onSetSortOrder(SessionSortOrder.CREATED)
+            assertEquals(SessionSortOrder.CREATED, vm.uiState.value.sortOrder)
+            assertEquals(SessionSortOrder.CREATED, prefs.getSessionSortOrder())
+            assertEquals(
+                "sess-relay-bench",
+                vm.uiState.value.groupedSessions.first().sessionIds.first(),
+            )
+
+            actions.onToggleGroupCollapsed("project:proj-skein")
+            assertTrue("project:proj-skein" in vm.uiState.value.collapsedGroupKeys)
+            actions.onToggleGroupCollapsed("project:proj-skein")
+            assertFalse("project:proj-skein" in vm.uiState.value.collapsedGroupKeys)
+
+            val filtered = actions.groupedSessions?.invoke(
+                SessionGroupMode.PROJECTS,
+                SessionSortOrder.UPDATED,
+                "pinning",
+            ).orEmpty()
+            assertEquals(1, filtered.size)
+            assertEquals(listOf("sess-ssh-pinning"), filtered.first().sessionIds)
+
             vm.close()
         }
 }

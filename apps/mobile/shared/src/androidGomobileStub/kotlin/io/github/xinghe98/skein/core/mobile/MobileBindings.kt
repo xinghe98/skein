@@ -4,6 +4,7 @@ import io.github.xinghe98.skein.bridge.LocalPresenterRules
 import io.github.xinghe98.skein.protocol.ActivitySummary
 import io.github.xinghe98.skein.protocol.PlanStep
 import io.github.xinghe98.skein.protocol.ProtocolJson
+import io.github.xinghe98.skein.protocol.SidebarGroupingFallback
 import io.github.xinghe98.skein.protocol.StateSnapshot
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -129,6 +130,7 @@ class Bridge internal constructor(
         val reasoningEffort: String = "",
         val accessMode: String = "ask",
         val status: String = "idle",
+        val createdAt: String = Instant.now().toString(),
         val updatedAt: String = Instant.now().toString(),
     )
 
@@ -1770,7 +1772,7 @@ class Bridge internal constructor(
             put("access_mode", JsonPrimitive(entry.accessMode))
             put("status", JsonPrimitive(entry.status))
             put("archived", JsonPrimitive(archivedSessions[entry.id] == true))
-            put("created_at", JsonPrimitive(entry.updatedAt))
+            put("created_at", JsonPrimitive(entry.createdAt))
             put("updated_at", JsonPrimitive(entry.updatedAt))
         }
 
@@ -2341,5 +2343,17 @@ class Bridge internal constructor(
         val snap = ProtocolJson.decodeFromString<StateSnapshot>(snapshotJSON())
         val state = LocalPresenterRules.computeLiveActivityState(snap)
         return ProtocolJson.encodeToString(state)
+    }
+
+    @Throws(Exception::class)
+    fun groupedSessionsJSON(groupMode: String, sortOrder: String, query: String): String {
+        val snap = ProtocolJson.decodeFromString<StateSnapshot>(snapshotJSON())
+        val groups = SidebarGroupingFallback.groupSessions(
+            snap = snap,
+            mode = groupMode,
+            sortOrder = sortOrder,
+            query = query,
+        )
+        return ProtocolJson.encodeToString(groups)
     }
 }

@@ -11,6 +11,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 	"github.com/egoist/mygo"
+	"github.com/xinghe98/skein/internal/client"
 	"github.com/xinghe98/skein/internal/config"
 	"github.com/xinghe98/skein/internal/plugin"
 	"github.com/xinghe98/skein/internal/vim"
@@ -230,17 +231,29 @@ func (app *App) applyAppConfig(cfg config.AppConfig) {
 	}
 	app.showTabline = cfg.Layout.ShowTabline
 	app.insetCards = cfg.Layout.InsetCards
-	switch cfg.Layout.SidebarView {
-	case "attention", "projects":
-		if app.sidebarView != cfg.Layout.SidebarView {
-			app.sidebarView = cfg.Layout.SidebarView
-			app.rebuildFlatThreads()
+	sidebarChanged := false
+	if client.IsValidSidebarGroupMode(cfg.Layout.SidebarView) {
+		nextView := string(client.NormalizeSidebarGroupMode(cfg.Layout.SidebarView))
+		if app.sidebarView != nextView {
+			app.sidebarView = nextView
+			sidebarChanged = true
 		}
-	default:
-		if app.sidebarView == "" {
-			app.sidebarView = "attention"
-			app.rebuildFlatThreads()
+	} else if !client.IsValidSidebarGroupMode(app.sidebarView) {
+		app.sidebarView = string(client.SidebarGroupProjects)
+		sidebarChanged = true
+	}
+	if client.IsValidSidebarSortOrder(cfg.Layout.SidebarSort) {
+		nextSort := string(client.NormalizeSidebarSortOrder(cfg.Layout.SidebarSort))
+		if app.sidebarSort != nextSort {
+			app.sidebarSort = nextSort
+			sidebarChanged = true
 		}
+	} else if !client.IsValidSidebarSortOrder(app.sidebarSort) {
+		app.sidebarSort = string(client.SidebarSortUpdated)
+		sidebarChanged = true
+	}
+	if sidebarChanged {
+		app.rebuildFlatThreads()
 	}
 	switch cfg.Layout.DiffOrder {
 	case DiffOrderSmart, DiffOrderAlpha:
@@ -1021,13 +1034,26 @@ func (app *App) setInsetCardsPreference(enabled bool) {
 }
 
 func (app *App) setSidebarViewPreference(view string) {
-	if view != "attention" && view != "projects" {
+	if !client.IsValidSidebarGroupMode(view) {
 		return
 	}
-	app.sidebarView = view
+	norm := string(client.NormalizeSidebarGroupMode(view))
+	app.sidebarView = norm
 	app.rebuildFlatThreads()
 	app.persistConfigUpdates([]configFieldUpdate{
-		{Section: "layout", Key: "sidebar_view", Value: strconv.Quote(view)},
+		{Section: "layout", Key: "sidebar_view", Value: strconv.Quote(norm)},
+	})
+}
+
+func (app *App) setSidebarSortPreference(sortOrder string) {
+	if !client.IsValidSidebarSortOrder(sortOrder) {
+		return
+	}
+	norm := string(client.NormalizeSidebarSortOrder(sortOrder))
+	app.sidebarSort = norm
+	app.rebuildFlatThreads()
+	app.persistConfigUpdates([]configFieldUpdate{
+		{Section: "layout", Key: "sidebar_sort", Value: strconv.Quote(norm)},
 	})
 }
 

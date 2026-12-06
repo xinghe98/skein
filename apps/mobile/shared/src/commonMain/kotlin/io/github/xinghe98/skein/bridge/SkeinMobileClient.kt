@@ -34,6 +34,10 @@ import io.github.xinghe98.skein.protocol.QueueTurnResult
 import io.github.xinghe98.skein.protocol.RankedFileCandidateDto
 import io.github.xinghe98.skein.protocol.Session
 import io.github.xinghe98.skein.protocol.SessionDigest
+import io.github.xinghe98.skein.protocol.SessionGroupMode
+import io.github.xinghe98.skein.protocol.SessionSortOrder
+import io.github.xinghe98.skein.protocol.SidebarGroup
+import io.github.xinghe98.skein.protocol.SidebarGroupingFallback
 import io.github.xinghe98.skein.protocol.SlashCommand
 import io.github.xinghe98.skein.protocol.StateSnapshot
 import io.github.xinghe98.skein.protocol.TimelineRenderItemDto
@@ -42,6 +46,7 @@ import io.github.xinghe98.skein.security.StoredHostRecord
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.serialization.encodeToString
 
 data class IssuedTokenEvent(
     val hostId: String,
@@ -87,6 +92,31 @@ interface SkeinMobileClient {
         Result.success(
             state.value.snapshot.timelines[sessionId.trim()]?.let(ActivitySummaryFallback::resolve)
                 ?: ActivitySummary(),
+        )
+
+    fun groupedSessions(
+        groupMode: SessionGroupMode = SessionGroupMode.PROJECTS,
+        sortOrder: SessionSortOrder = SessionSortOrder.UPDATED,
+        query: String = "",
+    ): List<SidebarGroup> =
+        SidebarGroupingFallback.groupSessions(
+            snap = state.value.snapshot,
+            mode = groupMode,
+            sortOrder = sortOrder,
+            query = query,
+        )
+
+    suspend fun groupedSessionsJSON(
+        groupMode: String,
+        sortOrder: String,
+        query: String = "",
+    ): String =
+        io.github.xinghe98.skein.protocol.ProtocolJson.encodeToString(
+            groupedSessions(
+                groupMode = SessionGroupMode.fromWireValue(groupMode),
+                sortOrder = SessionSortOrder.fromWireValue(sortOrder),
+                query = query,
+            ),
         )
     suspend fun startTurn(hostId: String, sessionId: String, prompt: String, clientMsgId: String = ""): Result<String>
     suspend fun steerTurn(

@@ -3992,14 +3992,34 @@ func (msgs Messages) SettingsRowSidebarView() string {
 	return Catalog.Format(msgs.locale, "settingsRowSidebarView", nil)
 }
 
-// SettingsRowSidebarViewDesc says "Group threads by attention priority (Needs You / Working) or by project."
+// SettingsRowSidebarViewDesc says "Group sidebar sessions by project, attention, status, host, harness, or recent activity."
 // in the language the app shows.
 func SettingsRowSidebarViewDesc() string { return In(i18n.Locale()).SettingsRowSidebarViewDesc() }
 
-// SettingsRowSidebarViewDesc says "Group threads by attention priority (Needs You / Working) or by project."
+// SettingsRowSidebarViewDesc says "Group sidebar sessions by project, attention, status, host, harness, or recent activity."
 // in the language of msgs.
 func (msgs Messages) SettingsRowSidebarViewDesc() string {
 	return Catalog.Format(msgs.locale, "settingsRowSidebarViewDesc", nil)
+}
+
+// SettingsRowSidebarSort says "Sidebar Thread Sort"
+// in the language the app shows.
+func SettingsRowSidebarSort() string { return In(i18n.Locale()).SettingsRowSidebarSort() }
+
+// SettingsRowSidebarSort says "Sidebar Thread Sort"
+// in the language of msgs.
+func (msgs Messages) SettingsRowSidebarSort() string {
+	return Catalog.Format(msgs.locale, "settingsRowSidebarSort", nil)
+}
+
+// SettingsRowSidebarSortDesc says "Order sessions inside sidebar groups and lists by last updated time or creation time."
+// in the language the app shows.
+func SettingsRowSidebarSortDesc() string { return In(i18n.Locale()).SettingsRowSidebarSortDesc() }
+
+// SettingsRowSidebarSortDesc says "Order sessions inside sidebar groups and lists by last updated time or creation time."
+// in the language of msgs.
+func (msgs Messages) SettingsRowSidebarSortDesc() string {
+	return Catalog.Format(msgs.locale, "settingsRowSidebarSortDesc", nil)
 }
 
 // SettingsRowDiffOrder says "Diff File Ordering"
@@ -7616,4 +7636,230 @@ func TimelineActivityRanSubagents(count int, subagents string) string {
 // in the language of msgs.
 func (msgs Messages) TimelineActivityRanSubagents(count int, subagents string) string {
 	return Catalog.Format(msgs.locale, "timelineActivityRanSubagents", map[string]any{"count": count, "subagents": subagents})
+}
+
+// SidebarViewStatus says "Status"
+// in the language the app shows.
+func SidebarViewStatus() string { return In(i18n.Locale()).SidebarViewStatus() }
+
+// SidebarViewStatus says "Status"
+// in the language of msgs.
+func (msgs Messages) SidebarViewStatus() string {
+	return Catalog.Format(msgs.locale, "sidebarViewStatus", nil)
+}
+
+// SidebarViewHost says "Host"
+// in the language the app shows.
+func SidebarViewHost() string { return In(i18n.Locale()).SidebarViewHost() }
+
+// SidebarViewHost says "Host"
+// in the language of msgs.
+func (msgs Messages) SidebarViewHost() string {
+	return Catalog.Format(msgs.locale, "sidebarViewHost", nil)
+}
+
+// SidebarViewHarness says "Harness"
+// in the language the app shows.
+func SidebarViewHarness() string { return In(i18n.Locale()).SidebarViewHarness() }
+
+// SidebarViewHarness says "Harness"
+// in the language of msgs.
+func (msgs Messages) SidebarViewHarness() string {
+	return Catalog.Format(msgs.locale, "sidebarViewHarness", nil)
+}
+
+// SidebarViewRecent says "Recent"
+// in the language the app shows.
+func SidebarViewRecent() string { return In(i18n.Locale()).SidebarViewRecent() }
+
+// SidebarViewRecent says "Recent"
+// in the language of msgs.
+func (msgs Messages) SidebarViewRecent() string {
+	return Catalog.Format(msgs.locale, "sidebarViewRecent", nil)
+}
+
+// SidebarSortUpdated says "Last updated"
+// in the language the app shows.
+func SidebarSortUpdated() string { return In(i18n.Locale()).SidebarSortUpdated() }
+
+// SidebarSortUpdated says "Last updated"
+// in the language of msgs.
+func (msgs Messages) SidebarSortUpdated() string {
+	return Catalog.Format(msgs.locale, "sidebarSortUpdated", nil)
+}
+
+// SidebarSortCreated says "Created"
+// in the language the app shows.
+func SidebarSortCreated() string { return In(i18n.Locale()).SidebarSortCreated() }
+
+// SidebarSortCreated says "Created"
+// in the language of msgs.
+func (msgs Messages) SidebarSortCreated() string {
+	return Catalog.Format(msgs.locale, "sidebarSortCreated", nil)
+}
+
+// SidebarGroupMenuLabel says "Group & sort sessions"
+// in the language the app shows.
+func SidebarGroupMenuLabel() string { return In(i18n.Locale()).SidebarGroupMenuLabel() }
+
+// SidebarGroupMenuLabel says "Group & sort sessions"
+// in the language of msgs.
+func (msgs Messages) SidebarGroupMenuLabel() string {
+	return Catalog.Format(msgs.locale, "sidebarGroupMenuLabel", nil)
+}
+
+// SidebarGroupMenuTooltip says "Group: {group} · Sort: {sort}"
+// in the language the app shows.
+func SidebarGroupMenuTooltip(group string, sort string) string {
+	return In(i18n.Locale()).SidebarGroupMenuTooltip(group, sort)
+}
+
+// SidebarGroupMenuTooltip says "Group: {group} · Sort: {sort}"
+// in the language of msgs.
+func (msgs Messages) SidebarGroupMenuTooltip(group string, sort string) string {
+	return Catalog.Format(msgs.locale, "sidebarGroupMenuTooltip", map[string]any{"group": group, "sort": sort})
+}
+
+// SidebarGroupByLabel says "Group by"
+// in the language the app shows.
+func SidebarGroupByLabel() string { return In(i18n.Locale()).SidebarGroupByLabel() }
+
+// SidebarGroupByLabel says "Group by"
+// in the language of msgs.
+func (msgs Messages) SidebarGroupByLabel() string {
+	return Catalog.Format(msgs.locale, "sidebarGroupByLabel", nil)
+}
+
+// SidebarSortByLabel says "Sort by"
+// in the language the app shows.
+func SidebarSortByLabel() string { return In(i18n.Locale()).SidebarSortByLabel() }
+
+// SidebarSortByLabel says "Sort by"
+// in the language of msgs.
+func (msgs Messages) SidebarSortByLabel() string {
+	return Catalog.Format(msgs.locale, "sidebarSortByLabel", nil)
+}
+
+// SidebarSectionNeedsYou says "Needs You"
+// in the language the app shows.
+func SidebarSectionNeedsYou() string { return In(i18n.Locale()).SidebarSectionNeedsYou() }
+
+// SidebarSectionNeedsYou says "Needs You"
+// in the language of msgs.
+func (msgs Messages) SidebarSectionNeedsYou() string {
+	return Catalog.Format(msgs.locale, "sidebarSectionNeedsYou", nil)
+}
+
+// SidebarHostLocal says "Local"
+// in the language the app shows.
+func SidebarHostLocal() string { return In(i18n.Locale()).SidebarHostLocal() }
+
+// SidebarHostLocal says "Local"
+// in the language of msgs.
+func (msgs Messages) SidebarHostLocal() string {
+	return Catalog.Format(msgs.locale, "sidebarHostLocal", nil)
+}
+
+// ActionDescSidebarViewProjects says "Group sidebar sessions by project"
+// in the language the app shows.
+func ActionDescSidebarViewProjects() string { return In(i18n.Locale()).ActionDescSidebarViewProjects() }
+
+// ActionDescSidebarViewProjects says "Group sidebar sessions by project"
+// in the language of msgs.
+func (msgs Messages) ActionDescSidebarViewProjects() string {
+	return Catalog.Format(msgs.locale, "actionDescSidebarViewProjects", nil)
+}
+
+// ActionDescSidebarViewAttention says "Group sidebar sessions by attention"
+// in the language the app shows.
+func ActionDescSidebarViewAttention() string {
+	return In(i18n.Locale()).ActionDescSidebarViewAttention()
+}
+
+// ActionDescSidebarViewAttention says "Group sidebar sessions by attention"
+// in the language of msgs.
+func (msgs Messages) ActionDescSidebarViewAttention() string {
+	return Catalog.Format(msgs.locale, "actionDescSidebarViewAttention", nil)
+}
+
+// ActionDescSidebarViewStatus says "Group sidebar sessions by status"
+// in the language the app shows.
+func ActionDescSidebarViewStatus() string { return In(i18n.Locale()).ActionDescSidebarViewStatus() }
+
+// ActionDescSidebarViewStatus says "Group sidebar sessions by status"
+// in the language of msgs.
+func (msgs Messages) ActionDescSidebarViewStatus() string {
+	return Catalog.Format(msgs.locale, "actionDescSidebarViewStatus", nil)
+}
+
+// ActionDescSidebarViewHost says "Group sidebar sessions by host"
+// in the language the app shows.
+func ActionDescSidebarViewHost() string { return In(i18n.Locale()).ActionDescSidebarViewHost() }
+
+// ActionDescSidebarViewHost says "Group sidebar sessions by host"
+// in the language of msgs.
+func (msgs Messages) ActionDescSidebarViewHost() string {
+	return Catalog.Format(msgs.locale, "actionDescSidebarViewHost", nil)
+}
+
+// ActionDescSidebarViewHarness says "Group sidebar sessions by harness"
+// in the language the app shows.
+func ActionDescSidebarViewHarness() string { return In(i18n.Locale()).ActionDescSidebarViewHarness() }
+
+// ActionDescSidebarViewHarness says "Group sidebar sessions by harness"
+// in the language of msgs.
+func (msgs Messages) ActionDescSidebarViewHarness() string {
+	return Catalog.Format(msgs.locale, "actionDescSidebarViewHarness", nil)
+}
+
+// ActionDescSidebarViewRecent says "Show sidebar sessions as flat recent list"
+// in the language the app shows.
+func ActionDescSidebarViewRecent() string { return In(i18n.Locale()).ActionDescSidebarViewRecent() }
+
+// ActionDescSidebarViewRecent says "Show sidebar sessions as flat recent list"
+// in the language of msgs.
+func (msgs Messages) ActionDescSidebarViewRecent() string {
+	return Catalog.Format(msgs.locale, "actionDescSidebarViewRecent", nil)
+}
+
+// ActionDescSidebarSortUpdated says "Sort sidebar sessions by last updated"
+// in the language the app shows.
+func ActionDescSidebarSortUpdated() string { return In(i18n.Locale()).ActionDescSidebarSortUpdated() }
+
+// ActionDescSidebarSortUpdated says "Sort sidebar sessions by last updated"
+// in the language of msgs.
+func (msgs Messages) ActionDescSidebarSortUpdated() string {
+	return Catalog.Format(msgs.locale, "actionDescSidebarSortUpdated", nil)
+}
+
+// ActionDescSidebarSortCreated says "Sort sidebar sessions by created time"
+// in the language the app shows.
+func ActionDescSidebarSortCreated() string { return In(i18n.Locale()).ActionDescSidebarSortCreated() }
+
+// ActionDescSidebarSortCreated says "Sort sidebar sessions by created time"
+// in the language of msgs.
+func (msgs Messages) ActionDescSidebarSortCreated() string {
+	return Catalog.Format(msgs.locale, "actionDescSidebarSortCreated", nil)
+}
+
+// ActionDescSidebarToggleGroupMenu says "Toggle sidebar group and sort menu"
+// in the language the app shows.
+func ActionDescSidebarToggleGroupMenu() string {
+	return In(i18n.Locale()).ActionDescSidebarToggleGroupMenu()
+}
+
+// ActionDescSidebarToggleGroupMenu says "Toggle sidebar group and sort menu"
+// in the language of msgs.
+func (msgs Messages) ActionDescSidebarToggleGroupMenu() string {
+	return Catalog.Format(msgs.locale, "actionDescSidebarToggleGroupMenu", nil)
+}
+
+// ActionDescSidebarCycleView says "Cycle sidebar grouping mode"
+// in the language the app shows.
+func ActionDescSidebarCycleView() string { return In(i18n.Locale()).ActionDescSidebarCycleView() }
+
+// ActionDescSidebarCycleView says "Cycle sidebar grouping mode"
+// in the language of msgs.
+func (msgs Messages) ActionDescSidebarCycleView() string {
+	return Catalog.Format(msgs.locale, "actionDescSidebarCycleView", nil)
 }

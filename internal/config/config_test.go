@@ -217,7 +217,8 @@ func TestLayoutNotificationsAndApprovalConfigDefaultsAndValidation(t *testing.T)
 
 	def := mgr.Current().Config
 	if !def.Layout.InsetCards ||
-		def.Layout.SidebarView != "attention" ||
+		def.Layout.SidebarView != "projects" ||
+		def.Layout.SidebarSort != "updated" ||
 		def.Layout.DiffOrder != "smart" ||
 		!def.Notifications.SoundEnabled ||
 		!def.Notifications.SoundOnDone ||
@@ -248,7 +249,8 @@ statusbar = "minimal"
 		t.Fatalf("Reload legacy config failed: err=%v diags=%+v", err, diags)
 	}
 	if !snapLegacy.Config.Layout.InsetCards ||
-		snapLegacy.Config.Layout.SidebarView != "attention" ||
+		snapLegacy.Config.Layout.SidebarView != "projects" ||
+		snapLegacy.Config.Layout.SidebarSort != "updated" ||
 		snapLegacy.Config.Layout.DiffOrder != "smart" ||
 		!snapLegacy.Config.Notifications.SoundEnabled ||
 		snapLegacy.Config.Approval.Mode != "boundary" ||
@@ -256,13 +258,46 @@ statusbar = "minimal"
 		t.Fatalf("legacy config lost new defaults: %+v", snapLegacy.Config)
 	}
 
-	// Valid explicit overrides for all new sections & fields.
+	// Valid explicit overrides for all new sections & fields (including T3 Code sidebar classification & sort).
+	for _, view := range []string{"projects", "attention", "status", "host", "harness", "recent"} {
+		customTOML := `language = "zh-CN"
+preset = "qwerty-hjkl"
+
+[layout]
+inset_cards = false
+sidebar_view = "` + view + `"
+sidebar_sort = "created"
+diff_order = "alpha"
+
+[notifications]
+sound_enabled = true
+sound_on_done = false
+sound_on_input = true
+sound_on_attention = false
+
+[approval]
+mode = "ask_all"
+auto_approve_workspace_writes = false
+`
+		if err := os.WriteFile(cfgPath, []byte(customTOML), 0o600); err != nil {
+			t.Fatalf("write custom config (%s): %v", view, err)
+		}
+		snapMode, modeDiags, modeErr := mgr.Reload()
+		if modeErr != nil || len(modeDiags) != 0 {
+			t.Fatalf("Reload custom config (%s) failed: err=%v diags=%+v", view, modeErr, modeDiags)
+		}
+		if snapMode.Config.Layout.SidebarView != view || snapMode.Config.Layout.SidebarSort != "created" {
+			t.Fatalf("unexpected sidebar config for %s: %+v", view, snapMode.Config.Layout)
+		}
+	}
+
 	customTOML := `language = "zh-CN"
 preset = "qwerty-hjkl"
 
 [layout]
 inset_cards = false
-sidebar_view = "projects"
+sidebar_view = "attention"
+sidebar_sort = "created"
 diff_order = "alpha"
 
 [notifications]
@@ -283,7 +318,8 @@ auto_approve_workspace_writes = false
 		t.Fatalf("Reload custom config failed: err=%v diags=%+v", err, diags)
 	}
 	if snapCustom.Config.Layout.InsetCards ||
-		snapCustom.Config.Layout.SidebarView != "projects" ||
+		snapCustom.Config.Layout.SidebarView != "attention" ||
+		snapCustom.Config.Layout.SidebarSort != "created" ||
 		snapCustom.Config.Layout.DiffOrder != "alpha" ||
 		!snapCustom.Config.Notifications.SoundEnabled ||
 		snapCustom.Config.Notifications.SoundOnDone ||
@@ -294,11 +330,12 @@ auto_approve_workspace_writes = false
 		t.Fatalf("unexpected custom config values: %+v", snapCustom.Config)
 	}
 
-	// Invalid enum values for sidebar_view, diff_order, and approval.mode fail validation & retain snapCustom.
+	// Invalid enum values for sidebar_view, sidebar_sort, diff_order, and approval.mode fail validation & retain snapCustom.
 	invalidTOML := `language = "en-US"
 
 [layout]
 sidebar_view = "kanban"
+sidebar_sort = "alphabetical"
 diff_order = "random"
 
 [approval]
@@ -311,12 +348,13 @@ mode = "yolo"
 	if err == nil {
 		t.Fatal("expected validation error for invalid layout/approval enums")
 	}
-	if len(diags) != 3 {
-		t.Fatalf("expected 3 enum diagnostics, got %d (%+v)", len(diags), diags)
+	if len(diags) != 4 {
+		t.Fatalf("expected 4 enum diagnostics, got %d (%+v)", len(diags), diags)
 	}
 	if diags[0].Line != 4 || diags[0].Code != config.DiagCodeInvalidEnum ||
 		diags[1].Line != 5 || diags[1].Code != config.DiagCodeInvalidEnum ||
-		diags[2].Line != 8 || diags[2].Code != config.DiagCodeInvalidEnum {
+		diags[2].Line != 6 || diags[2].Code != config.DiagCodeInvalidEnum ||
+		diags[3].Line != 9 || diags[3].Code != config.DiagCodeInvalidEnum {
 		t.Fatalf("unexpected enum diagnostic coordinates: %+v", diags)
 	}
 	if snapAfterInvalid != snapCustom || mgr.Current() != snapCustom {

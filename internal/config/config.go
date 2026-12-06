@@ -71,6 +71,7 @@ type LayoutConfig struct {
 	ShowTabline     bool    `toml:"show_tabline" json:"show_tabline"`
 	InsetCards      bool    `toml:"inset_cards" json:"inset_cards"`
 	SidebarView     string  `toml:"sidebar_view" json:"sidebar_view"`
+	SidebarSort     string  `toml:"sidebar_sort" json:"sidebar_sort"`
 	DiffOrder       string  `toml:"diff_order" json:"diff_order"`
 }
 
@@ -145,7 +146,8 @@ func DefaultConfig() AppConfig {
 			Statusbar:       "minimal",
 			ShowTabline:     false,
 			InsetCards:      true,
-			SidebarView:     "attention",
+			SidebarView:     "projects",
+			SidebarSort:     "updated",
 			DiffOrder:       "smart",
 		},
 		Daemon: DaemonConfig{
@@ -685,7 +687,7 @@ func validateAppConfig(file, raw string, cfg AppConfig) []Diagnostic {
 	}
 
 	switch cfg.Layout.SidebarView {
-	case "attention", "projects":
+	case "projects", "attention", "status", "host", "harness", "recent":
 	default:
 		line, col := findKeyLineCol(raw, "layout", "sidebar_view")
 		diags = append(diags, Diagnostic{
@@ -693,7 +695,23 @@ func validateAppConfig(file, raw string, cfg AppConfig) []Diagnostic {
 			Line:    line,
 			Column:  col,
 			Code:    DiagCodeInvalidEnum,
-			Message: fmt.Sprintf("invalid layout.sidebar_view %q (allowed: attention, projects)", cfg.Layout.SidebarView),
+			Message: fmt.Sprintf("invalid layout.sidebar_view %q (allowed: projects, attention, status, host, harness, recent)", cfg.Layout.SidebarView),
+		})
+	}
+
+	switch cfg.Layout.SidebarSort {
+	case "", "updated", "created":
+		if cfg.Layout.SidebarSort == "" {
+			cfg.Layout.SidebarSort = "updated"
+		}
+	default:
+		line, col := findKeyLineCol(raw, "layout", "sidebar_sort")
+		diags = append(diags, Diagnostic{
+			File:    file,
+			Line:    line,
+			Column:  col,
+			Code:    DiagCodeInvalidEnum,
+			Message: fmt.Sprintf("invalid layout.sidebar_sort %q (allowed: updated, created)", cfg.Layout.SidebarSort),
 		})
 	}
 

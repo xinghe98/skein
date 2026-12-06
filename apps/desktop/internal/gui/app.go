@@ -288,6 +288,8 @@ type App struct {
 	sidebarWidth             float32
 	preferredSidebarWidth    float32
 	sidebarView              string
+	sidebarSort              string
+	sidebarGroupMenuOpen     bool
 	insetCards               bool
 	diffOrderMode            string
 	rightPanelOpen           bool
@@ -374,6 +376,7 @@ type App struct {
 	// Projected workspace/session view state
 	sidebarQuery      string
 	collapsedProjects map[string]bool
+	collapsedGroups   map[string]bool
 	selectedProjIdx   int
 	selectedProjectID string
 	projects          []*projectGroup
@@ -549,7 +552,8 @@ func New(opts Options) *App {
 		sidebarOpen:                true,
 		sidebarWidth:               248,
 		preferredSidebarWidth:      248,
-		sidebarView:                "attention",
+		sidebarView:                string(client.SidebarGroupProjects),
+		sidebarSort:                string(client.SidebarSortUpdated),
 		insetCards:                 true,
 		diffOrderMode:              DiffOrderSmart,
 		rightPanelOpen:             false,
@@ -567,6 +571,7 @@ func New(opts Options) *App {
 		prevPaneCtx:                vim.CtxTimeline,
 		prevCtxBeforeOvl:           vim.CtxTimeline,
 		collapsedProjects:          make(map[string]bool),
+		collapsedGroups:            make(map[string]bool),
 		noteHandles:                make(map[int]ui.Handle),
 		noteWasFocused:             make(map[int]bool),
 		planStepHandles:            make(map[int]ui.Handle),
@@ -1067,6 +1072,7 @@ func (app *App) dismissAllTransientOverlays(keepSecurity bool) {
 	app.remoteModalWasOpen = false
 	app.projectModalOpen = false
 	app.openProjModalErr = ""
+	app.sidebarGroupMenuOpen = false
 	if app.timelineSearchOpen {
 		app.timelineSearchOpen = false
 		app.timelineSearchFocusPending = false
@@ -1128,6 +1134,7 @@ func (app *App) selectActiveThread(th *threadItem) {
 		app.planInputWasFocused = false
 		app.planNewStepDraft = ""
 		app.accessPopoverOpen = false
+		app.sidebarGroupMenuOpen = false
 		app.wherePopoverOpen = false
 		app.whereSubmenu = ""
 		app.resetWhereCreateState()
@@ -1496,8 +1503,15 @@ func (app *App) IsSettingsOpen() bool { return app.settingsOpen }
 // SoundPlayer returns the notification sound cue player.
 func (app *App) SoundPlayer() *SoundPlayer { return app.sound }
 
-// SidebarView returns the active sidebar grouping mode ("attention" or "projects").
+// SidebarView returns the active sidebar classification mode
+// ("projects", "attention", "status", "host", "harness", or "recent").
 func (app *App) SidebarView() string { return app.sidebarView }
+
+// SidebarSort returns the active sidebar thread sort order ("updated" or "created").
+func (app *App) SidebarSort() string { return app.sidebarSort }
+
+// IsSidebarGroupMenuOpen reports whether the sidebar classification & sort popover is open.
+func (app *App) IsSidebarGroupMenuOpen() bool { return app.sidebarGroupMenuOpen }
 
 // InsetCards reports whether Zeron v3 inset card framing is enabled.
 func (app *App) InsetCards() bool { return app.insetCards }
@@ -1807,10 +1821,16 @@ func (app *App) selectProject(projIdx int) {
 	if app.collapsedProjects != nil {
 		app.collapsedProjects[pg.ID] = false
 	}
+	app.sidebarGroupMenuOpen = false
 	if len(pg.Threads) > 0 {
 		app.draftProjectMode = false
 		app.rebuildFlatThreads()
-		app.selectActiveThread(pg.Threads[0])
+		sorted := app.sortedThreadsForProject(pg)
+		if len(sorted) > 0 {
+			app.selectActiveThread(sorted[0])
+		} else {
+			app.selectActiveThread(pg.Threads[0])
+		}
 	} else {
 		app.draftProjectMode = true
 		app.activeThreadID = ""
@@ -1821,6 +1841,7 @@ func (app *App) selectProject(projIdx int) {
 		app.resetTimelineViewportForSwitch(false)
 		app.commitPopoverOpen = false
 		app.accessPopoverOpen = false
+		app.sidebarGroupMenuOpen = false
 		app.wherePopoverOpen = false
 		app.whereSubmenu = ""
 		app.resetWhereCreateState()
@@ -1878,22 +1899,44 @@ func deriveSessionTitleFromPrompt(prompt string, fallback string) string {
 func (app *App) rebuildFlatThreads() {
 	app.flatThreads = app.flatThreads[:0]
 	q := strings.ToLower(strings.TrimSpace(app.sidebarQuery))
+	mode := client.NormalizeSidebarGroupMode(app.sidebarView)
+	sortOrder := client.NormalizeSidebarSortOrder(app.sidebarSort)
+
+	matchesQuery := func(pg *projectGroup, th *threadItem) bool {
+		if q == "" {
+			return true
+		}
+		return strings.Contains(strings.ToLower(th.Title), q) ||
+			strings.Contains(strings.ToLower(pg.Name), q) ||
+			strings.Contains(strings.ToLower(th.SourceBranch()), q)
+	}
+
 	var matched []*threadItem
 	for _, pg := range app.projects {
-		if q == "" && app.sidebarView == "projects" && app.collapsedProjects[pg.ID] {
-			continue
-		}
 		for _, th := range pg.Threads {
-			if q != "" &&
-				!strings.Contains(strings.ToLower(th.Title), q) &&
-				!strings.Contains(strings.ToLower(pg.Name), q) &&
-				!strings.Contains(strings.ToLower(th.SourceBranch()), q) {
-				continue
+			if matchesQuery(pg, th) {
+				matched = append(matched, th)
 			}
-			matched = append(matched, th)
 		}
 	}
-	if app.sidebarView == "attention" {
+
+	switch mode {
+	case client.SidebarGroupProjects:
+		for _, pg := range app.projects {
+			if q == "" && app.collapsedProjects[pg.ID] {
+				continue
+			}
+			projMatched := make([]*threadItem, 0, len(pg.Threads))
+			for _, th := range pg.Threads {
+				if matchesQuery(pg, th) {
+					projMatched = append(projMatched, th)
+				}
+			}
+			sortThreadsByOrder(projMatched, sortOrder)
+			app.flatThreads = append(app.flatThreads, projMatched...)
+		}
+
+	case client.SidebarGroupAttention:
 		var needsYou, working, ready []*threadItem
 		for _, th := range matched {
 			switch {
@@ -1905,12 +1948,42 @@ func (app *App) rebuildFlatThreads() {
 				ready = append(ready, th)
 			}
 		}
+		sortThreadsByOrder(needsYou, sortOrder)
+		sortThreadsByOrder(working, sortOrder)
+		sortThreadsByOrder(ready, sortOrder)
 		app.flatThreads = append(app.flatThreads, needsYou...)
 		app.flatThreads = append(app.flatThreads, working...)
 		app.flatThreads = append(app.flatThreads, ready...)
-	} else {
+
+	case client.SidebarGroupStatus:
+		for _, g := range app.buildStatusGroups(matched, sortOrder) {
+			if q == "" && app.collapsedGroups[g.CollapseKey] {
+				continue
+			}
+			app.flatThreads = append(app.flatThreads, g.Threads...)
+		}
+
+	case client.SidebarGroupHost:
+		for _, g := range app.buildHostGroups(matched, sortOrder) {
+			if q == "" && app.collapsedGroups[g.CollapseKey] {
+				continue
+			}
+			app.flatThreads = append(app.flatThreads, g.Threads...)
+		}
+
+	case client.SidebarGroupHarness:
+		for _, g := range app.buildHarnessGroups(matched, sortOrder) {
+			if q == "" && app.collapsedGroups[g.CollapseKey] {
+				continue
+			}
+			app.flatThreads = append(app.flatThreads, g.Threads...)
+		}
+
+	case client.SidebarGroupRecent:
+		sortThreadsByOrder(matched, sortOrder)
 		app.flatThreads = append(app.flatThreads, matched...)
 	}
+
 	if app.activeThreadID != "" {
 		for i, th := range app.flatThreads {
 			if th.ID == app.activeThreadID {
@@ -1918,10 +1991,25 @@ func (app *App) rebuildFlatThreads() {
 				return
 			}
 		}
+		if !app.hasThreadInProjects(app.activeThreadID) {
+			app.activeIdx = 0
+			return
+		}
 	}
 	if app.activeIdx >= len(app.flatThreads) {
 		app.activeIdx = max(0, len(app.flatThreads)-1)
 	}
+}
+
+func (app *App) hasThreadInProjects(threadID string) bool {
+	for _, pg := range app.projects {
+		for _, th := range pg.Threads {
+			if th.ID == threadID {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (app *App) initDiffView() {
@@ -2840,20 +2928,52 @@ func (app *App) registerActions() {
 	})
 
 	reg.Register(vim.ActionSidebarViewAttention, "Switch sidebar to Attention view", func(map[string]string) error {
-		app.setSidebarViewPreference("attention")
+		app.setSidebarViewPreference(string(client.SidebarGroupAttention))
 		return nil
 	})
 
 	reg.Register(vim.ActionSidebarViewProjects, "Switch sidebar to Projects view", func(map[string]string) error {
-		app.setSidebarViewPreference("projects")
+		app.setSidebarViewPreference(string(client.SidebarGroupProjects))
 		return nil
 	})
 
-	reg.Register(vim.ActionSidebarCycleView, "Cycle sidebar Attention/Projects view", func(map[string]string) error {
-		next := "projects"
-		if app.sidebarView == "projects" {
-			next = "attention"
-		}
+	reg.Register(vim.ActionSidebarViewStatus, "Switch sidebar to Status view", func(map[string]string) error {
+		app.setSidebarViewPreference(string(client.SidebarGroupStatus))
+		return nil
+	})
+
+	reg.Register(vim.ActionSidebarViewHost, "Switch sidebar to Host view", func(map[string]string) error {
+		app.setSidebarViewPreference(string(client.SidebarGroupHost))
+		return nil
+	})
+
+	reg.Register(vim.ActionSidebarViewHarness, "Switch sidebar to Harness view", func(map[string]string) error {
+		app.setSidebarViewPreference(string(client.SidebarGroupHarness))
+		return nil
+	})
+
+	reg.Register(vim.ActionSidebarViewRecent, "Switch sidebar to Recent view", func(map[string]string) error {
+		app.setSidebarViewPreference(string(client.SidebarGroupRecent))
+		return nil
+	})
+
+	reg.Register(vim.ActionSidebarSortUpdated, "Sort sidebar threads by last updated", func(map[string]string) error {
+		app.setSidebarSortPreference(string(client.SidebarSortUpdated))
+		return nil
+	})
+
+	reg.Register(vim.ActionSidebarSortCreated, "Sort sidebar threads by created time", func(map[string]string) error {
+		app.setSidebarSortPreference(string(client.SidebarSortCreated))
+		return nil
+	})
+
+	reg.Register(vim.ActionSidebarToggleGroupMenu, "Toggle sidebar classification and sort menu", func(map[string]string) error {
+		app.toggleSidebarGroupMenu()
+		return nil
+	})
+
+	reg.Register(vim.ActionSidebarCycleView, "Cycle sidebar classification mode", func(map[string]string) error {
+		next := string(client.NextSidebarGroupMode(app.sidebarView))
 		app.setSidebarViewPreference(next)
 		return nil
 	})
@@ -3990,6 +4110,7 @@ func (app *App) createNewThreadWithOptionsAndAttachments(
 	if resolvedModel == "" {
 		resolvedModel = defaultModelLabelForHarness(harness, hs, hasHost)
 	}
+	now := app.clockNow()
 	nt := &threadItem{
 		ID:             fmt.Sprintf("sess-new-%d", app.nextMsgID),
 		ProjectID:      pg.ID,
@@ -4009,6 +4130,8 @@ func (app *App) createNewThreadWithOptionsAndAttachments(
 		},
 		Title:           title,
 		Age:             "now",
+		CreatedAt:       now,
+		UpdatedAt:       now,
 		Harness:         harness,
 		ModelLabel:      resolvedModel,
 		ReasoningEffort: effort,
@@ -4942,6 +5065,11 @@ func (app *App) handleRootModalInput(now time.Time, ev ui.InputEvent) bool {
 			return app.ptyRawSink != nil
 		}
 		return false
+	}
+
+	if app.sidebarGroupMenuOpen && ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyEscape && ev.Mods == 0 {
+		app.closeSidebarGroupMenu()
+		return true
 	}
 
 	if app.vim.Mode() == vim.ModePicker || app.vim.Mode() == vim.ModeDiffNote || app.vim.Mode() == vim.ModeCommand || app.vim.Mode() == vim.ModeOverlay {

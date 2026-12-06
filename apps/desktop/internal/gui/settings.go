@@ -594,8 +594,14 @@ func (app *App) settingsSearchCatalog() []settingsSearchEntry {
 		{
 			ID:       "sidebar-view",
 			Page:     m.SettingsPageAppearance(),
-			Keywords: m.SettingsPageAppearance() + " " + m.SettingsRowSidebarView() + " " + m.SettingsRowSidebarViewDesc() + " sidebar attention projects triage 侧栏 待办 项目",
+			Keywords: m.SettingsPageAppearance() + " " + m.SettingsRowSidebarView() + " " + m.SettingsRowSidebarViewDesc() + " sidebar attention inbox projects status host harness recent group triage 侧栏 待办 项目 状态 主机 引擎 最近 分组",
 			Render:   app.renderSettingRowSidebarView,
+		},
+		{
+			ID:       "sidebar-sort",
+			Page:     m.SettingsPageAppearance(),
+			Keywords: m.SettingsPageAppearance() + " " + m.SettingsRowSidebarSort() + " " + m.SettingsRowSidebarSortDesc() + " sidebar sort updated created order 侧栏 排序 更新 创建",
+			Render:   app.renderSettingRowSidebarSort,
 		},
 		{
 			ID:       "diff-order",
@@ -986,6 +992,8 @@ func (app *App) renderSettingsAppearancePage(c *ui.Context, spec ThemeSpec) {
 			renderSettingsRule(c)
 			app.renderSettingRowSidebarView(c, spec)
 			renderSettingsRule(c)
+			app.renderSettingRowSidebarSort(c, spec)
+			renderSettingsRule(c)
 			app.renderSettingRowDiffOrder(c, spec)
 		})
 	})
@@ -1133,12 +1141,34 @@ func (app *App) renderSettingRowInsetCards(c *ui.Context, _ ThemeSpec) {
 
 func (app *App) renderSettingRowSidebarView(c *ui.Context, _ ThemeSpec) {
 	m := app.msgs()
+	modes := client.AllSidebarGroupModes()
+	opts := make([]segmentedOption, 0, len(modes))
+	for _, mode := range modes {
+		opts = append(opts, segmentedOption{
+			ID:    string(mode),
+			Label: app.localizedSidebarGroupMode(mode),
+		})
+	}
 	renderSettingsRow(c, "sidebar-view", m.SettingsRowSidebarView(), m.SettingsRowSidebarViewDesc(), func() {
-		renderSegmentedControl(c, "sidebar-view", []segmentedOption{
-			{ID: "attention", Label: m.SidebarViewAttention()},
-			{ID: "projects", Label: m.SidebarViewProjects()},
-		}, app.sidebarView, func(next string) {
+		renderSegmentedControl(c, "sidebar-view", opts, string(client.NormalizeSidebarGroupMode(app.sidebarView)), func(next string) {
 			app.setSidebarViewPreference(next)
+		})
+	})
+}
+
+func (app *App) renderSettingRowSidebarSort(c *ui.Context, _ ThemeSpec) {
+	m := app.msgs()
+	orders := client.AllSidebarSortOrders()
+	opts := make([]segmentedOption, 0, len(orders))
+	for _, order := range orders {
+		opts = append(opts, segmentedOption{
+			ID:    string(order),
+			Label: app.localizedSidebarSortOrder(order),
+		})
+	}
+	renderSettingsRow(c, "sidebar-sort", m.SettingsRowSidebarSort(), m.SettingsRowSidebarSortDesc(), func() {
+		renderSegmentedControl(c, "sidebar-sort", opts, string(client.NormalizeSidebarSortOrder(app.sidebarSort)), func(next string) {
+			app.setSidebarSortPreference(next)
 		})
 	})
 }

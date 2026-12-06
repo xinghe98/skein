@@ -785,7 +785,9 @@
   "settingsRowInsetCards": "Inset Card Shell",
   "settingsRowInsetCardsDesc": "Frame sidebar, timeline, and review panels as concentric inset cards.",
   "settingsRowSidebarView": "Default Sidebar View",
-  "settingsRowSidebarViewDesc": "Group threads by attention priority (Needs You / Working) or by project.",
+  "settingsRowSidebarViewDesc": "Group sidebar sessions by project, attention, status, host, harness, or recent activity.",
+  "settingsRowSidebarSort": "Sidebar Thread Sort",
+  "settingsRowSidebarSortDesc": "Order sessions inside sidebar groups and lists by last updated time or creation time.",
   "settingsRowDiffOrder": "Diff File Ordering",
   "settingsRowDiffOrderDesc": "Smart order places core logic files first and mutes tests and generated files.",
   "settingsSecNotifications": "Notifications & Approval Boundaries",
@@ -1470,5 +1472,33 @@
       "count": { "type": "int" },
       "subagents": { "type": "String" }
     }
-  }
+  },
+  "sidebarViewStatus": "Status",
+  "sidebarViewHost": "Host",
+  "sidebarViewHarness": "Harness",
+  "sidebarViewRecent": "Recent",
+  "sidebarSortUpdated": "Last updated",
+  "sidebarSortCreated": "Created",
+  "sidebarGroupMenuLabel": "Group & sort sessions",
+  "sidebarGroupMenuTooltip": "Group: {group} · Sort: {sort}",
+  "@sidebarGroupMenuTooltip": {
+    "placeholders": {
+      "group": { "type": "String" },
+      "sort": { "type": "String" }
+    }
+  },
+  "sidebarGroupByLabel": "Group by",
+  "sidebarSortByLabel": "Sort by",
+  "sidebarSectionNeedsYou": "Needs You",
+  "sidebarHostLocal": "Local",
+  "actionDescSidebarViewProjects": "Group sidebar sessions by project",
+  "actionDescSidebarViewAttention": "Group sidebar sessions by attention",
+  "actionDescSidebarViewStatus": "Group sidebar sessions by status",
+  "actionDescSidebarViewHost": "Group sidebar sessions by host",
+  "actionDescSidebarViewHarness": "Group sidebar sessions by harness",
+  "actionDescSidebarViewRecent": "Show sidebar sessions as flat recent list",
+  "actionDescSidebarSortUpdated": "Sort sidebar sessions by last updated",
+  "actionDescSidebarSortCreated": "Sort sidebar sessions by created time",
+  "actionDescSidebarToggleGroupMenu": "Toggle sidebar group and sort menu",
+  "actionDescSidebarCycleView": "Cycle sidebar grouping mode"
 }

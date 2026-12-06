@@ -467,7 +467,7 @@ func (app *App) renderWhichKeyOverlay(c *ui.Context, spec ThemeSpec) {
 	if !app.vimEnabled {
 		return
 	}
-	if app.pickerOpen || app.remoteModalOpen || app.projectModalOpen || app.accessPopoverOpen || app.wherePopoverOpen || app.modelPickerOpen || app.settingsOpen || app.securityAlert != nil || app.commandOpen || app.isFlashActive() {
+	if app.pickerOpen || app.remoteModalOpen || app.projectModalOpen || app.accessPopoverOpen || app.wherePopoverOpen || app.modelPickerOpen || app.sidebarGroupMenuOpen || app.settingsOpen || app.securityAlert != nil || app.commandOpen || app.isFlashActive() {
 		return
 	}
 	pending := app.vim.PendingSeq()
@@ -625,6 +625,15 @@ func (app *App) commandCompletionCandidates(seed string) []string {
 		"open",
 		"picker",
 		"reload",
+		"projects",
+		"attention",
+		"inbox",
+		"status",
+		"host",
+		"harness",
+		"recent",
+		"sort-updated",
+		"sort-created",
 		"theme",
 		"locale",
 		"preset",
@@ -731,12 +740,36 @@ func (app *App) executeCommandLine(raw string) {
 		app.ReloadConfigs()
 		app.closeCommandBar()
 		return
-	case "attention":
-		app.setSidebarViewPreference("attention")
+	case "attention", "inbox":
+		app.setSidebarViewPreference(string(client.SidebarGroupAttention))
 		app.closeCommandBar()
 		return
 	case "projects":
-		app.setSidebarViewPreference("projects")
+		app.setSidebarViewPreference(string(client.SidebarGroupProjects))
+		app.closeCommandBar()
+		return
+	case "status":
+		app.setSidebarViewPreference(string(client.SidebarGroupStatus))
+		app.closeCommandBar()
+		return
+	case "host":
+		app.setSidebarViewPreference(string(client.SidebarGroupHost))
+		app.closeCommandBar()
+		return
+	case "harness":
+		app.setSidebarViewPreference(string(client.SidebarGroupHarness))
+		app.closeCommandBar()
+		return
+	case "recent":
+		app.setSidebarViewPreference(string(client.SidebarGroupRecent))
+		app.closeCommandBar()
+		return
+	case "sort-updated":
+		app.setSidebarSortPreference(string(client.SidebarSortUpdated))
+		app.closeCommandBar()
+		return
+	case "sort-created":
+		app.setSidebarSortPreference(string(client.SidebarSortCreated))
 		app.closeCommandBar()
 		return
 	case "difforder":

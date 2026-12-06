@@ -46,8 +46,13 @@ import io.github.xinghe98.skein.protocol.ProtocolJson
 import io.github.xinghe98.skein.protocol.RankedFileCandidateDto
 import io.github.xinghe98.skein.protocol.Session
 import io.github.xinghe98.skein.protocol.SessionDigest
+import io.github.xinghe98.skein.protocol.SessionGroupMode
+import io.github.xinghe98.skein.protocol.SessionSortOrder
 import io.github.xinghe98.skein.protocol.SessionTimeline
+import io.github.xinghe98.skein.protocol.SidebarGroup
+import io.github.xinghe98.skein.protocol.SidebarGroupingFallback
 import io.github.xinghe98.skein.protocol.SlashCommand
+import io.github.xinghe98.skein.protocol.StateSnapshot
 import io.github.xinghe98.skein.protocol.TimelineRenderItemDto
 import io.github.xinghe98.skein.protocol.WorktreeInfo
 import io.github.xinghe98.skein.security.TokenStore
@@ -121,7 +126,10 @@ enum class SidebarViewMode(val id: String) {
 
     companion object {
         fun fromId(raw: String?): SidebarViewMode =
-            entries.firstOrNull { it.id.equals(raw, ignoreCase = true) } ?: ATTENTION
+            entries.firstOrNull { it.id.equals(raw, ignoreCase = true) } ?: PROJECTS
+
+        fun fromGroupMode(mode: SessionGroupMode): SidebarViewMode =
+            if (mode == SessionGroupMode.ATTENTION) ATTENTION else PROJECTS
     }
 }
 
@@ -213,7 +221,11 @@ data class SkeinUiState(
     val demoMode: Boolean = false,
     val schemaVersion: String = ProtocolConstants.SCHEMA_VERSION,
     val bannerMessage: UiMessageSpec? = null,
-    val sidebarView: SidebarViewMode = SidebarViewMode.ATTENTION,
+    val groupMode: SessionGroupMode = SessionGroupMode.PROJECTS,
+    val sortOrder: SessionSortOrder = SessionSortOrder.UPDATED,
+    val collapsedGroupKeys: Set<String> = emptySet(),
+    val groupedSessions: List<SidebarGroup> = emptyList(),
+    val sidebarView: SidebarViewMode = SidebarViewMode.fromGroupMode(groupMode),
     val insetCards: Boolean = true,
     val diffOrder: DiffOrderMode = DiffOrderMode.SMART,
     val showArchivedSessions: Boolean = false,
@@ -341,6 +353,15 @@ data class SkeinUiState(
             syncingHosts.any { it.host.id == sessionHostId } || isAnyHostSyncing
         }
     }
+
+    fun toGroupingSnapshot(): StateSnapshot =
+        StateSnapshot(
+            hosts = hosts,
+            projects = projects,
+            worktrees = worktrees,
+            sessions = sessions.associateBy { it.id },
+            approvals = approvals.groupBy { it.sessionId },
+        )
 }
 
 interface AppPreferences {
@@ -350,8 +371,14 @@ interface AppPreferences {
     fun setLanguage(language: AppLanguage)
     fun isDemoMode(): Boolean
     fun setDemoMode(enabled: Boolean)
-    fun getSidebarView(): SidebarViewMode = SidebarViewMode.ATTENTION
-    fun setSidebarView(mode: SidebarViewMode) = Unit
+    fun getSessionGroupMode(): SessionGroupMode = SessionGroupMode.PROJECTS
+    fun setSessionGroupMode(mode: SessionGroupMode) = Unit
+    fun getSessionSortOrder(): SessionSortOrder = SessionSortOrder.UPDATED
+    fun setSessionSortOrder(order: SessionSortOrder) = Unit
+    fun getSidebarView(): SidebarViewMode = SidebarViewMode.fromGroupMode(getSessionGroupMode())
+    fun setSidebarView(mode: SidebarViewMode) {
+        setSessionGroupMode(if (mode == SidebarViewMode.ATTENTION) SessionGroupMode.ATTENTION else SessionGroupMode.PROJECTS)
+    }
     fun isInsetCards(): Boolean = true
     fun setInsetCards(enabled: Boolean) = Unit
     fun getDiffOrder(): DiffOrderMode = DiffOrderMode.SMART
@@ -372,7 +399,9 @@ class InMemoryAppPreferences(
     private var theme: SkeinThemeId = SkeinThemeId.T3_DARK,
     private var language: AppLanguage = AppLanguage.AUTO,
     private var demoMode: Boolean = false,
-    private var sidebarView: SidebarViewMode = SidebarViewMode.ATTENTION,
+    private var groupMode: SessionGroupMode = SessionGroupMode.PROJECTS,
+    private var sortOrder: SessionSortOrder = SessionSortOrder.UPDATED,
+    private var sidebarView: SidebarViewMode = SidebarViewMode.fromGroupMode(groupMode),
     private var insetCards: Boolean = true,
     private var diffOrder: DiffOrderMode = DiffOrderMode.SMART,
     private var defaultHarness: String = ProtocolConstants.HARNESS_CODEX,
@@ -396,9 +425,21 @@ class InMemoryAppPreferences(
         this.demoMode = enabled
     }
 
+    override fun getSessionGroupMode(): SessionGroupMode = groupMode
+    override fun setSessionGroupMode(mode: SessionGroupMode) {
+        this.groupMode = mode
+        this.sidebarView = SidebarViewMode.fromGroupMode(mode)
+    }
+
+    override fun getSessionSortOrder(): SessionSortOrder = sortOrder
+    override fun setSessionSortOrder(order: SessionSortOrder) {
+        this.sortOrder = order
+    }
+
     override fun getSidebarView(): SidebarViewMode = sidebarView
     override fun setSidebarView(mode: SidebarViewMode) {
         this.sidebarView = mode
+        this.groupMode = if (mode == SidebarViewMode.ATTENTION) SessionGroupMode.ATTENTION else SessionGroupMode.PROJECTS
     }
 
     override fun isInsetCards(): Boolean = insetCards
@@ -461,7 +502,9 @@ class SkeinAppViewModel(
             theme = preferences.getThemeId(),
             language = preferences.getLanguage(),
             demoMode = preferences.isDemoMode(),
-            sidebarView = preferences.getSidebarView(),
+            groupMode = preferences.getSessionGroupMode(),
+            sortOrder = preferences.getSessionSortOrder(),
+            sidebarView = SidebarViewMode.fromGroupMode(preferences.getSessionGroupMode()),
             insetCards = preferences.isInsetCards(),
             diffOrder = preferences.getDiffOrder(),
             defaultHarness = preferences.getDefaultHarness(),
@@ -843,9 +886,73 @@ class SkeinAppViewModel(
 
     // --- Sidebar, Preferences & Modals ---
 
+    fun setGroupMode(mode: SessionGroupMode) {
+        preferences.setSessionGroupMode(mode)
+        _uiState.update { cur ->
+            val recomputed = computeGroupedSessions(mode, cur.sortOrder, "", cur)
+            cur.copy(
+                groupMode = mode,
+                sidebarView = SidebarViewMode.fromGroupMode(mode),
+                groupedSessions = recomputed,
+            )
+        }
+    }
+
+    fun setSortOrder(order: SessionSortOrder) {
+        preferences.setSessionSortOrder(order)
+        _uiState.update { cur ->
+            val recomputed = computeGroupedSessions(cur.groupMode, order, "", cur)
+            cur.copy(
+                sortOrder = order,
+                groupedSessions = recomputed,
+            )
+        }
+    }
+
+    fun toggleGroupCollapsed(groupKey: String) {
+        val key = groupKey.trim()
+        if (key.isEmpty()) return
+        _uiState.update { cur ->
+            val next = if (key in cur.collapsedGroupKeys) {
+                cur.collapsedGroupKeys - key
+            } else {
+                cur.collapsedGroupKeys + key
+            }
+            cur.copy(collapsedGroupKeys = next)
+        }
+    }
+
+    fun groupedSessions(
+        groupMode: SessionGroupMode = _uiState.value.groupMode,
+        sortOrder: SessionSortOrder = _uiState.value.sortOrder,
+        query: String = "",
+    ): List<SidebarGroup> = computeGroupedSessions(groupMode, sortOrder, query, _uiState.value)
+
+    private fun computeGroupedSessions(
+        groupMode: SessionGroupMode,
+        sortOrder: SessionSortOrder,
+        query: String,
+        state: SkeinUiState,
+    ): List<SidebarGroup> {
+        val client = activeClient
+        if (client != null) {
+            return runCatching {
+                client.groupedSessions(groupMode, sortOrder, query)
+            }.getOrElse {
+                SidebarGroupingFallback.groupSessions(state.toGroupingSnapshot(), groupMode, sortOrder, query)
+            }
+        }
+        return SidebarGroupingFallback.groupSessions(state.toGroupingSnapshot(), groupMode, sortOrder, query)
+    }
+
     fun setSidebarView(mode: SidebarViewMode) {
-        preferences.setSidebarView(mode)
-        _uiState.update { it.copy(sidebarView = mode) }
+        setGroupMode(
+            if (mode == SidebarViewMode.ATTENTION) {
+                SessionGroupMode.ATTENTION
+            } else {
+                SessionGroupMode.PROJECTS
+            },
+        )
     }
 
     fun setInsetCards(enabled: Boolean) {
@@ -1492,7 +1599,15 @@ class SkeinAppViewModel(
                             .thenByDescending { it.status == ProtocolConstants.SESSION_RUNNING }
                             .thenByDescending { it.updatedAt },
                     )
-                    cur.copy(sessions = ordered)
+                    val updatedState = cur.copy(sessions = ordered)
+                    updatedState.copy(
+                        groupedSessions = SidebarGroupingFallback.groupSessions(
+                            snap = updatedState.toGroupingSnapshot(),
+                            mode = updatedState.groupMode,
+                            sortOrder = updatedState.sortOrder,
+                            query = "",
+                        ),
+                    )
                 }
             }
         }
@@ -2249,10 +2364,23 @@ class SkeinAppViewModel(
             ?: LocalPresenterRules.computeLiveActivityState(snap)
 
         val optKeys = mapLock.withLock { optimisticPeerPolicyKeys.toSet() }
+        val curMode = _uiState.value.groupMode
+        val curSort = _uiState.value.sortOrder
+        val computedGroups = runCatching {
+            activeClient?.groupedSessions(curMode, curSort, "")
+        }.getOrNull() ?: SidebarGroupingFallback.groupSessions(snap, curMode, curSort, "")
+
         _uiState.update { cur ->
             val mergedPeerPolicies = snap.peerPolicies.toMutableMap()
             optKeys.forEach { key ->
                 cur.peerPolicies[key]?.let { mergedPeerPolicies[key] = it }
+            }
+            val groupsForState = if (cur.groupMode == curMode && cur.sortOrder == curSort) {
+                computedGroups
+            } else {
+                runCatching {
+                    activeClient?.groupedSessions(cur.groupMode, cur.sortOrder, "")
+                }.getOrNull() ?: SidebarGroupingFallback.groupSessions(snap, cur.groupMode, cur.sortOrder, "")
             }
             cur.copy(
                 hosts = snap.hosts,
@@ -2261,6 +2389,7 @@ class SkeinAppViewModel(
                 branches = snap.branches,
                 worktreeFiles = snap.worktreeFiles,
                 sessions = orderedSessions,
+                groupedSessions = groupsForState,
                 sessionCommands = snap.sessionCommands,
                 timelines = snap.timelines,
                 diffs = snap.diffs,

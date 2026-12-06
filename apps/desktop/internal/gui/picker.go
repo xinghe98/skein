@@ -864,11 +864,25 @@ func (app *App) localizedActionDesc(actionID, fallback string) string {
 	case vim.ActionTurnStop:
 		return m.ComposerStop()
 	case vim.ActionSidebarViewAttention:
-		return m.SidebarViewAttention()
+		return m.ActionDescSidebarViewAttention()
 	case vim.ActionSidebarViewProjects:
-		return m.SidebarViewProjects()
+		return m.ActionDescSidebarViewProjects()
+	case vim.ActionSidebarViewStatus:
+		return m.ActionDescSidebarViewStatus()
+	case vim.ActionSidebarViewHost:
+		return m.ActionDescSidebarViewHost()
+	case vim.ActionSidebarViewHarness:
+		return m.ActionDescSidebarViewHarness()
+	case vim.ActionSidebarViewRecent:
+		return m.ActionDescSidebarViewRecent()
+	case vim.ActionSidebarSortUpdated:
+		return m.ActionDescSidebarSortUpdated()
+	case vim.ActionSidebarSortCreated:
+		return m.ActionDescSidebarSortCreated()
+	case vim.ActionSidebarToggleGroupMenu:
+		return m.ActionDescSidebarToggleGroupMenu()
 	case vim.ActionSidebarCycleView:
-		return m.SettingsRowSidebarView()
+		return m.ActionDescSidebarCycleView()
 	case vim.ActionJumpNextNeedsYou:
 		return m.SidebarJumpNeedsYou()
 	case vim.ActionDiffToggleOrder:

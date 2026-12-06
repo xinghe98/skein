@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.SharedPreferences
 import io.github.xinghe98.skein.audio.NotificationSoundPrefs
 import io.github.xinghe98.skein.protocol.ProtocolConstants
+import io.github.xinghe98.skein.protocol.SessionGroupMode
+import io.github.xinghe98.skein.protocol.SessionSortOrder
 
 class SharedPreferencesAppPreferences(
     context: Context,
@@ -32,11 +34,25 @@ class SharedPreferencesAppPreferences(
         prefs.edit().putBoolean(KEY_DEMO_MODE, enabled).apply()
     }
 
+    override fun getSessionGroupMode(): SessionGroupMode =
+        SessionGroupMode.fromWireValue(prefs.getString(KEY_SIDEBAR_VIEW, null))
+
+    override fun setSessionGroupMode(mode: SessionGroupMode) {
+        prefs.edit().putString(KEY_SIDEBAR_VIEW, mode.wireValue).apply()
+    }
+
+    override fun getSessionSortOrder(): SessionSortOrder =
+        SessionSortOrder.fromWireValue(prefs.getString(KEY_SIDEBAR_SORT, null))
+
+    override fun setSessionSortOrder(order: SessionSortOrder) {
+        prefs.edit().putString(KEY_SIDEBAR_SORT, order.wireValue).apply()
+    }
+
     override fun getSidebarView(): SidebarViewMode =
-        SidebarViewMode.fromId(prefs.getString(KEY_SIDEBAR_VIEW, null))
+        SidebarViewMode.fromGroupMode(getSessionGroupMode())
 
     override fun setSidebarView(mode: SidebarViewMode) {
-        prefs.edit().putString(KEY_SIDEBAR_VIEW, mode.id).apply()
+        setSessionGroupMode(if (mode == SidebarViewMode.ATTENTION) SessionGroupMode.ATTENTION else SessionGroupMode.PROJECTS)
     }
 
     override fun isInsetCards(): Boolean =
@@ -108,6 +124,7 @@ class SharedPreferencesAppPreferences(
         private const val KEY_LANGUAGE = "language_tag"
         private const val KEY_DEMO_MODE = "demo_mode"
         private const val KEY_SIDEBAR_VIEW = "sidebar_view"
+        private const val KEY_SIDEBAR_SORT = "sidebar_sort"
         private const val KEY_INSET_CARDS = "inset_cards"
         private const val KEY_DIFF_ORDER = "diff_order"
         private const val KEY_DEFAULT_HARNESS = "default_harness"

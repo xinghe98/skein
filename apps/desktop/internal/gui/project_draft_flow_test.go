@@ -538,9 +538,10 @@ func TestOpenProjectSidebarShowsProjectInfoNeverEmptySearch(t *testing.T) {
 		return !app.IsProjectModalOpen() && app.ProjectCount() == 1
 	}, "live OpenProject succeeds with 0 sessions")
 
-	// 1. Default T3 Code sidebar view: must NEVER show "Projects (1)" overview or broken "No threads matching \"\"."!
-	if app.SidebarView() != "attention" {
-		t.Fatalf("expected default sidebar view 'attention', got %q", app.SidebarView())
+	// 1. Default sidebar view is now By Project ("projects"): shows collapsible project folder & empty cue,
+	//    never "Projects (1)" overview or broken "No threads matching \"\"."!
+	if app.SidebarView() != "projects" {
+		t.Fatalf("expected default sidebar view 'projects', got %q", app.SidebarView())
 	}
 	if tt.HasText(`No threads matching "".`) {
 		t.Fatalf("broken empty-search message rendered after opening project: texts=%v", tt.Texts())
@@ -548,28 +549,14 @@ func TestOpenProjectSidebarShowsProjectInfoNeverEmptySearch(t *testing.T) {
 	if tt.HasText("Projects (1)") || tt.HasText("已打开项目") {
 		t.Fatalf("sidebar must not render removed Projects overview section; texts=%v", tt.Texts())
 	}
-	for _, want := range []string{"No threads yet", "+ New thread"} {
-		if !tt.HasText(want) {
-			t.Fatalf("expected clean empty-threads cue %q in T3 sidebar; texts=%v", want, tt.Texts())
-		}
+	if !tt.HasText("▾ aurora-repo") || !tt.HasText("No threads yet") {
+		t.Fatalf("expected project group header & empty cue in default Projects view; texts=%v", tt.Texts())
 	}
 	// Chat header must also display active project context instead of blank bar.
 	if !tt.HasText("aurora-repo /") {
 		t.Fatalf("expected active project name in chat header during draft state; texts=%v", tt.Texts())
 	}
 	assertStrictNoTelemetryCopy(t, "sidebar-draft-en", tt.Texts())
-
-	// 2. Projects view (reachable via <Space>sv): shows collapsible project group & empty cue even with 0 threads.
-	tt.Type(" sv")
-	if app.SidebarView() != "projects" {
-		t.Fatalf("expected projects view after <Space>sv, got %q", app.SidebarView())
-	}
-	if !tt.HasText("▾ aurora-repo") || !tt.HasText("No threads yet") {
-		t.Fatalf("expected project group header & empty cue in Projects view; texts=%v", tt.Texts())
-	}
-	if tt.HasText(`No threads matching "".`) {
-		t.Fatalf("unexpected empty-search message in Projects view; texts=%v", tt.Texts())
-	}
 
 	// Collapsing the sole project must keep its header visible so user can re-expand it!
 	if err := tt.Click("▾ aurora-repo"); err != nil {
@@ -589,7 +576,22 @@ func TestOpenProjectSidebarShowsProjectInfoNeverEmptySearch(t *testing.T) {
 		t.Fatalf("expected project header expanded again; texts=%v", tt.Texts())
 	}
 
+	// 2. Attention view (reachable via <Space>sv from projects): shows minimal empty cue & "+ New thread".
+	tt.Type(" sv")
+	if app.SidebarView() != "attention" {
+		t.Fatalf("expected attention view after <Space>sv from projects, got %q", app.SidebarView())
+	}
+	for _, want := range []string{"No threads yet", "+ New thread"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected clean empty-threads cue %q in Attention sidebar; texts=%v", want, tt.Texts())
+		}
+	}
+
 	// 3. Explicit non-matching sidebar search query STILL renders SidebarSearchEmpty(query).
+	if err := app.Vim().Registry().Execute(vim.ActionSidebarViewProjects, nil); err != nil {
+		t.Fatalf("switch back to projects view: %v", err)
+	}
+	tt.Frame()
 	if err := tt.Click("Search threads & files…"); err != nil {
 		t.Fatalf("focus sidebar search: %v", err)
 	}
@@ -604,11 +606,11 @@ func TestOpenProjectSidebarShowsProjectInfoNeverEmptySearch(t *testing.T) {
 		t.Fatalf("expected project restored after clearing search query; texts=%v", tt.Texts())
 	}
 
-	// 4. zh-CN localization renders redesigned T3 sidebar cleanly without Projects overview or telemetry copy.
+	// 4. zh-CN localization renders redesigned sidebar cleanly without Projects overview or telemetry copy.
 	if err := app.Vim().Registry().Execute("app.toggle_locale", nil); err != nil {
 		t.Fatalf("toggle locale to zh-CN: %v", err)
 	}
-	tt.Type(" sv") // back to default attention (T3 Code) view
+	tt.Type(" sv") // projects -> attention (T3 Code Inbox)
 	tt.Frame()
 	if tt.HasText("已打开项目") {
 		t.Fatalf("zh-CN T3 sidebar must not show 已打开项目 section; texts=%v", tt.Texts())
@@ -1054,9 +1056,8 @@ func TestDraftWorktreePreservedOnEarlyReturnAndRestoredOnCreateSessionError(t *t
 	tt.Frame()
 
 	// Direct createNewThread early-return while disconnected must NOT clear DraftWorktreeID!
-	if err := tt.Click("+ New thread"); err != nil {
-		t.Fatalf("click + New thread while disconnected: %v", err)
-	}
+	newThreadBtn := requireAccess(t, tt, ui.RoleButton, "New thread")
+	tt.ClickAt(newThreadBtn.Bounds.X+newThreadBtn.Bounds.W/2, newThreadBtn.Bounds.Y+newThreadBtn.Bounds.H/2)
 	if app.DraftWorktreeID() != "wt-feat-auth" || app.DraftCreateWorktree() {
 		t.Fatalf("synchronous early return in createNewThread wiped draft worktree: id=%q create=%v",
 			app.DraftWorktreeID(), app.DraftCreateWorktree())

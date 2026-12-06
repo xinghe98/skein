@@ -134,6 +134,21 @@ object ProtocolConstants {
     const val ATTENTION_REASON_APPROVAL = "approval"
     const val ATTENTION_REASON_ERROR = "error"
 
+    // Sidebar session classification & sort (internal/client/sidebar_group.go)
+    const val SIDEBAR_GROUP_PROJECTS = "projects"
+    const val SIDEBAR_GROUP_ATTENTION = "attention"
+    const val SIDEBAR_GROUP_STATUS = "status"
+    const val SIDEBAR_GROUP_HOST = "host"
+    const val SIDEBAR_GROUP_HARNESS = "harness"
+    const val SIDEBAR_GROUP_RECENT = "recent"
+
+    const val SIDEBAR_SORT_UPDATED = "updated"
+    const val SIDEBAR_SORT_CREATED = "created"
+
+    const val SIDEBAR_STATUS_NEEDS_YOU = "needs_you"
+    const val SIDEBAR_STATUS_WORKING = "working"
+    const val SIDEBAR_STATUS_SETTLED = "settled"
+
     const val MERGE_STRATEGY_SQUASH = "squash"
     const val MERGE_STRATEGY_REBASE_FF = "rebase_ff"
     const val MERGE_ERR_NONE = ""
@@ -856,6 +871,69 @@ data class AttentionBucketsDto(
     val working: List<AttentionEntryDto> = emptyList(),
     val ready: List<AttentionEntryDto> = emptyList(),
     val settled: List<AttentionEntryDto> = emptyList(),
+)
+
+/**
+ * Canonical T3 Code-aligned session classification modes shared across desktop & mobile
+ * (mirrors Go `client.SidebarGroupMode` in `internal/client/sidebar_group.go`).
+ */
+enum class SessionGroupMode(val wireValue: String) {
+    PROJECTS(ProtocolConstants.SIDEBAR_GROUP_PROJECTS),
+    ATTENTION(ProtocolConstants.SIDEBAR_GROUP_ATTENTION),
+    STATUS(ProtocolConstants.SIDEBAR_GROUP_STATUS),
+    HOST(ProtocolConstants.SIDEBAR_GROUP_HOST),
+    HARNESS(ProtocolConstants.SIDEBAR_GROUP_HARNESS),
+    RECENT(ProtocolConstants.SIDEBAR_GROUP_RECENT);
+
+    companion object {
+        fun fromWireValue(raw: String?): SessionGroupMode {
+            val normalized = raw?.trim()?.lowercase().orEmpty()
+            return entries.firstOrNull { it.wireValue == normalized } ?: PROJECTS
+        }
+
+        fun isValid(raw: String?): Boolean {
+            val normalized = raw?.trim()?.lowercase().orEmpty()
+            return entries.any { it.wireValue == normalized }
+        }
+    }
+}
+
+/**
+ * Thread ordering within sidebar groups and flat lists
+ * (mirrors Go `client.SidebarSortOrder` in `internal/client/sidebar_group.go`).
+ */
+enum class SessionSortOrder(val wireValue: String) {
+    UPDATED(ProtocolConstants.SIDEBAR_SORT_UPDATED),
+    CREATED(ProtocolConstants.SIDEBAR_SORT_CREATED);
+
+    companion object {
+        fun fromWireValue(raw: String?): SessionSortOrder {
+            val normalized = raw?.trim()?.lowercase().orEmpty()
+            return entries.firstOrNull { it.wireValue == normalized } ?: UPDATED
+        }
+
+        fun isValid(raw: String?): Boolean {
+            val normalized = raw?.trim()?.lowercase().orEmpty()
+            return entries.any { it.wireValue == normalized }
+        }
+    }
+}
+
+/**
+ * One collapsible or flat group of sessions returned by `Bridge.GroupedSessionsJSON`
+ * (mirrors Go `client.SidebarGroup` in `internal/client/sidebar_group.go`).
+ */
+@Serializable
+data class SidebarGroup(
+    val key: String = "",
+    val kind: String = "",
+    val label: String = "",
+    val subtitle: String = "",
+    @SerialName("project_id") val projectId: String = "",
+    @SerialName("host_id") val hostId: String = "",
+    val harness: String = "",
+    @SerialName("session_ids") val sessionIds: List<String> = emptyList(),
+    @SerialName("total_count") val totalCount: Int = 0,
 )
 
 @Serializable

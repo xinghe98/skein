@@ -2,6 +2,8 @@ package io.github.xinghe98.skein.state
 
 import io.github.xinghe98.skein.audio.NotificationSoundPrefs
 import io.github.xinghe98.skein.protocol.ProtocolConstants
+import io.github.xinghe98.skein.protocol.SessionGroupMode
+import io.github.xinghe98.skein.protocol.SessionSortOrder
 import platform.Foundation.NSUserDefaults
 
 /**
@@ -34,11 +36,25 @@ class IosAppPreferences(
         defaults.setBool(enabled, forKey = KEY_DEMO_MODE)
     }
 
+    override fun getSessionGroupMode(): SessionGroupMode =
+        SessionGroupMode.fromWireValue(defaults.stringForKey(KEY_SIDEBAR_VIEW))
+
+    override fun setSessionGroupMode(mode: SessionGroupMode) {
+        defaults.setObject(mode.wireValue, forKey = KEY_SIDEBAR_VIEW)
+    }
+
+    override fun getSessionSortOrder(): SessionSortOrder =
+        SessionSortOrder.fromWireValue(defaults.stringForKey(KEY_SIDEBAR_SORT))
+
+    override fun setSessionSortOrder(order: SessionSortOrder) {
+        defaults.setObject(order.wireValue, forKey = KEY_SIDEBAR_SORT)
+    }
+
     override fun getSidebarView(): SidebarViewMode =
-        SidebarViewMode.fromId(defaults.stringForKey(KEY_SIDEBAR_VIEW))
+        SidebarViewMode.fromGroupMode(getSessionGroupMode())
 
     override fun setSidebarView(mode: SidebarViewMode) {
-        defaults.setObject(mode.id, forKey = KEY_SIDEBAR_VIEW)
+        setSessionGroupMode(if (mode == SidebarViewMode.ATTENTION) SessionGroupMode.ATTENTION else SessionGroupMode.PROJECTS)
     }
 
     override fun isInsetCards(): Boolean = readBool(KEY_INSET_CARDS, true)
@@ -109,6 +125,7 @@ class IosAppPreferences(
         private const val KEY_LANGUAGE = "skein.ui.language_tag"
         private const val KEY_DEMO_MODE = "skein.ui.demo_mode"
         private const val KEY_SIDEBAR_VIEW = "skein.ui.sidebar_view"
+        private const val KEY_SIDEBAR_SORT = "skein.ui.sidebar_sort"
         private const val KEY_INSET_CARDS = "skein.ui.inset_cards"
         private const val KEY_DIFF_ORDER = "skein.ui.diff_order"
         private const val KEY_DEFAULT_HARNESS = "skein.ui.default_harness"
