@@ -1,5 +1,6 @@
 package io.github.xinghe98.skein
 
+import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.protocol.PeerMessage
 import io.github.xinghe98.skein.protocol.PlanStep
 import io.github.xinghe98.skein.protocol.ProtocolConstants
@@ -11,13 +12,16 @@ import io.github.xinghe98.skein.protocol.WorkLogPayload
 import io.github.xinghe98.skein.ui.components.AutocompleteKind
 import io.github.xinghe98.skein.ui.components.detectAutocompleteTrigger
 import io.github.xinghe98.skein.ui.components.rankFileAutocompleteCandidates
+import io.github.xinghe98.skein.ui.components.resolveQueueTrayPresentation
 import io.github.xinghe98.skein.ui.components.windowedPlanSteps
 import io.github.xinghe98.skein.ui.screens.CommitValidationError
+import io.github.xinghe98.skein.ui.screens.ComposerPrimaryAction
 import io.github.xinghe98.skein.ui.screens.MERGE_STRATEGY_REBASE_FF
 import io.github.xinghe98.skein.ui.screens.MERGE_STRATEGY_SQUASH
 import io.github.xinghe98.skein.ui.screens.TimelineDisplayItem
 import io.github.xinghe98.skein.ui.screens.buildInterleavedTimelineItems
 import io.github.xinghe98.skein.ui.screens.defaultSquashCommitMessage
+import io.github.xinghe98.skein.ui.screens.resolveComposerActionPresentation
 import io.github.xinghe98.skein.ui.screens.validateLinearMergeMessage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -260,5 +264,47 @@ class ThreadWorkspaceParityTest {
             validateLinearMergeMessage(MERGE_STRATEGY_REBASE_FF, ""),
         )
         assertEquals("feat(skein): Fix timeline", defaultSquashCommitMessage("skein", "Fix timeline"))
+    }
+
+    @Test
+    fun `queue tray and composer auto-queue rules hide steer now and use direct send on running non-steerable sessions`() {
+        // Running + !canSteer: hide disabled Steer now button, show auto-steer hint, single enabled Send verb
+        val noSteerTray = resolveQueueTrayPresentation(isRunning = true, canSteer = false)
+        assertFalse(noSteerTray.canPromote)
+        assertFalse(noSteerTray.showSteerNowAction)
+        assertTrue(noSteerTray.showAutoSteerHint)
+
+        val noSteerComposer = resolveComposerActionPresentation(isRunning = true, canSteer = false)
+        assertEquals(ComposerPrimaryAction.QUEUE_AFTER_TURN, noSteerComposer.mode)
+        assertEquals(SkeinStr.timeline_action_send, noSteerComposer.primaryLabelKey)
+        assertEquals(SkeinStr.composer_placeholder_auto_steer, noSteerComposer.placeholderKey)
+        assertFalse(noSteerComposer.showSecondaryQueueAction)
+        assertTrue(noSteerComposer.showAutoSteerHint)
+
+        // Running + canSteer: show Steer now in tray, no auto-steer hint, Steer primary + Queue secondary
+        val steerTray = resolveQueueTrayPresentation(isRunning = true, canSteer = true)
+        assertTrue(steerTray.canPromote)
+        assertTrue(steerTray.showSteerNowAction)
+        assertFalse(steerTray.showAutoSteerHint)
+
+        val steerComposer = resolveComposerActionPresentation(isRunning = true, canSteer = true)
+        assertEquals(ComposerPrimaryAction.STEER, steerComposer.mode)
+        assertEquals(SkeinStr.timeline_action_steer, steerComposer.primaryLabelKey)
+        assertEquals(SkeinStr.timeline_composer_steer_placeholder, steerComposer.placeholderKey)
+        assertTrue(steerComposer.showSecondaryQueueAction)
+        assertFalse(steerComposer.showAutoSteerHint)
+
+        // Idle + !canSteer: standard Send mode and promote allowed
+        val idleTray = resolveQueueTrayPresentation(isRunning = false, canSteer = false)
+        assertTrue(idleTray.canPromote)
+        assertTrue(idleTray.showSteerNowAction)
+        assertFalse(idleTray.showAutoSteerHint)
+
+        val idleComposer = resolveComposerActionPresentation(isRunning = false, canSteer = false)
+        assertEquals(ComposerPrimaryAction.SEND, idleComposer.mode)
+        assertEquals(SkeinStr.timeline_action_send, idleComposer.primaryLabelKey)
+        assertEquals(SkeinStr.timeline_composer_placeholder, idleComposer.placeholderKey)
+        assertFalse(idleComposer.showSecondaryQueueAction)
+        assertFalse(idleComposer.showAutoSteerHint)
     }
 }

@@ -4052,9 +4052,8 @@ func (app *App) submitPrompt() {
 		return
 	}
 	if app.isSteerBlocked(th) {
-		// The harness cannot steer a running turn: Enter queues the prompt for
-		// after the turn (the primary button in this state is "Queue" too)
-		// instead of raising an error toast. Running + CanSteer is unchanged.
+		// The harness cannot steer a running turn: send directly queues the prompt
+		// to auto-steer once the active turn finishes. Running + CanSteer is unchanged.
 		app.queuePrompt()
 		return
 	}
@@ -4113,15 +4112,6 @@ func (app *App) submitPrompt() {
 }
 
 func (app *App) steerPrompt() {
-	// An explicit steer chord on a harness that cannot steer stays an error:
-	// only plain Enter falls back to queueing.
-	if th := app.activeThread(); app.isSteerBlocked(th) {
-		if app.composerCtrl != nil && (!app.vimEnabled || (app.vim.Context() == vim.CtxComposer && app.vim.Mode() == vim.ModeInsert)) {
-			app.composerCtrl.syncFromEditorInInsert()
-		}
-		app.showToastError(app.msgs().TooltipUnsupportedSteer())
-		return
-	}
 	app.submitPrompt()
 }
 
@@ -4129,19 +4119,36 @@ func (app *App) queuePrompt() {
 	if app.composerCtrl != nil && (!app.vimEnabled || (app.vim.Context() == vim.CtxComposer && app.vim.Mode() == vim.ModeInsert)) {
 		app.composerCtrl.syncFromEditorInInsert()
 	}
+	wasInsert := !app.vimEnabled || (app.vim.Context() == vim.CtxComposer && app.vim.Mode() == vim.ModeInsert)
 	if app.isActiveHostSyncing() {
 		app.showToastError(app.msgs().TooltipSyncingBlocked())
+		return
+	}
+	th := app.activeThread()
+	if th == nil {
+		app.submitPrompt()
 		return
 	}
 	text := strings.TrimSpace(app.composerDraft)
 	if text == "" {
 		return
 	}
-	atts := app.extractPromptAttachments(app.activeThread(), text)
+	atts := app.extractPromptAttachments(th, text)
 	clear(app.composerPickedFiles)
 	app.composerDraft = ""
 	app.syncComposerFromDraft()
 	app.queuePromptTextWithAttachments(text, atts)
+	app.scrollTimelineToLatestOnSend()
+	if !app.vimEnabled {
+		if app.composerCtrl != nil {
+			app.composerCtrl.afterComposerSubmit(true)
+		} else {
+			app.enterComposerInsert("i")
+		}
+	} else if wasInsert {
+		app.enterComposerInsert("i")
+		app.syncComposerFromDraft()
+	}
 }
 
 func (app *App) queuePromptText(text string) {
@@ -4202,7 +4209,7 @@ func (app *App) promoteQueuedTurn(queueID string) {
 		return
 	}
 	if app.isSteerBlocked(th) {
-		app.showToastError(app.msgs().TooltipUnsupportedSteer())
+		app.showToast(app.msgs().QueueTrayAutoSteerHint(), false)
 		return
 	}
 	var found *client.QueuedTurn
@@ -4323,7 +4330,8 @@ func (app *App) submitPromptTextWithAttachments(text string, atts []protocol.Con
 		return
 	}
 	if app.isSteerBlocked(th) {
-		app.showToastError(app.msgs().TooltipUnsupportedSteer())
+		app.queuePromptTextWithAttachments(text, atts)
+		app.scrollTimelineToLatestOnSend()
 		return
 	}
 	if app.pool != nil {

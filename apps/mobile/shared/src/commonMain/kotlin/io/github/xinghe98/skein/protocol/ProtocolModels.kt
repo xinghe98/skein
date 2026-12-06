@@ -10,6 +10,7 @@ import kotlinx.serialization.json.jsonPrimitive
 
 val ProtocolJson: Json = Json {
     ignoreUnknownKeys = true
+    coerceInputValues = true
     encodeDefaults = true
     explicitNulls = false
 }
@@ -946,6 +947,16 @@ data class TurnStartedPayload(
     val attachments: List<ContextAttachment> = emptyList(),
     @SerialName("client_msg_id") val clientMsgId: String = "",
     val harness: String = "",
+)
+
+@Serializable
+data class TurnQueuedPayload(
+    @SerialName("queue_id") val queueId: String = "",
+    @SerialName("session_id") val sessionId: String = "",
+    val prompt: String = "",
+    val attachments: List<ContextAttachment> = emptyList(),
+    val action: String = "",
+    val position: Int = 0,
 )
 
 @Serializable

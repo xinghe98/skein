@@ -147,6 +147,7 @@ class Bridge internal constructor(
         val queueId: String,
         val sessionId: String,
         val prompt: String,
+        val attachments: JsonArray? = null,
         val createdAt: String = Instant.now().toString(),
     )
 
@@ -1230,9 +1231,17 @@ class Bridge internal constructor(
         val obj = json.parseToJsonElement(paramsJSON).jsonObject
         val sessionId = obj["session_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val prompt = obj["prompt"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val attachments = obj["attachments"] as? JsonArray
         val queueId = "q-stub-${idCounter.getAndIncrement()}"
         val list = queuedTurns.computeIfAbsent(sessionId) { CopyOnWriteArrayList() }
-        list.add(StubQueuedTurn(queueId = queueId, sessionId = sessionId, prompt = prompt))
+        list.add(
+            StubQueuedTurn(
+                queueId = queueId,
+                sessionId = sessionId,
+                prompt = prompt,
+                attachments = attachments,
+            ),
+        )
         notifySnapshotUpdated(true)
         return buildJsonObject {
             put("queue_id", JsonPrimitive(queueId))
@@ -1244,7 +1253,9 @@ class Bridge internal constructor(
     @Throws(Exception::class)
     fun dequeueTurn(hostID: String, sessionID: String, queueID: String) {
         requireConnectedHost(hostID)
-        queuedTurns[sessionID]?.removeIf { it.queueId == queueID }
+        val trimmedQueueId = queueID.trim()
+        if (trimmedQueueId.isEmpty()) return
+        queuedTurns[sessionID]?.removeIf { it.queueId == trimmedQueueId }
         notifySnapshotUpdated(true)
     }
 
@@ -1760,6 +1771,9 @@ class Bridge internal constructor(
             put("queue_id", JsonPrimitive(entry.queueId))
             put("session_id", JsonPrimitive(entry.sessionId))
             put("prompt", JsonPrimitive(entry.prompt))
+            if (entry.attachments != null && entry.attachments.isNotEmpty()) {
+                put("attachments", entry.attachments)
+            }
             put("created_at", JsonPrimitive(entry.createdAt))
         }
 

@@ -1027,6 +1027,11 @@ func TestMobileBridgeMultiAgentFacadeRoundtrip(t *testing.T) {
 
 	var (
 		mu              sync.Mutex
+		writeMu         sync.Mutex
+		activeStream    transport.Stream
+		nextSeq         uint64
+		queueSeq        int
+		queuedTurns     []protocol.TurnQueuedPayload
 		sessions        = make(map[string]protocol.Session)
 		archived        = make(map[string]bool)
 		worktrees       = make(map[string][]protocol.WorktreeInfo)
@@ -1039,7 +1044,49 @@ func TestMobileBridgeMultiAgentFacadeRoundtrip(t *testing.T) {
 		emptyLists      atomic.Bool
 	)
 
+	writeFrame := func(ctx context.Context, stream transport.Stream, raw []byte) error {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		return stream.WriteFrame(ctx, raw)
+	}
+
+	pushEvent := func(ctx context.Context, sessionID string, typ protocol.EventType, payload any) error {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		mu.Lock()
+		stream := activeStream
+		mu.Unlock()
+		if stream == nil {
+			return errors.New("no active host stream")
+		}
+		nextSeq++
+		seq := nextSeq
+		env, err := protocol.NewEventEnvelope(seq, seq, sessionID, "", time.Now().UTC(), typ, payload)
+		if err != nil {
+			return err
+		}
+		notif, err := protocol.NewNotification(protocol.NotifyEvent, env)
+		if err != nil {
+			return err
+		}
+		raw, err := json.Marshal(notif)
+		if err != nil {
+			return err
+		}
+		return stream.WriteFrame(ctx, raw)
+	}
+
 	serveHostStream := func(ctx context.Context, stream transport.Stream) {
+		mu.Lock()
+		activeStream = stream
+		mu.Unlock()
+		defer func() {
+			mu.Lock()
+			if activeStream == stream {
+				activeStream = nil
+			}
+			mu.Unlock()
+		}()
 		for {
 			raw, err := stream.ReadFrame(ctx)
 			if err != nil {
@@ -1273,6 +1320,54 @@ func TestMobileBridgeMultiAgentFacadeRoundtrip(t *testing.T) {
 				mu.Unlock()
 				resp, _ = protocol.NewResponse(*req.ID, map[string]any{"ok": true})
 
+			case protocol.MethodTurnQueue:
+				var p protocol.QueueTurnParams
+				_ = json.Unmarshal(req.Params, &p)
+				mu.Lock()
+				queueSeq++
+				qID := fmt.Sprintf("q-mob-%d", queueSeq)
+				queuedTurns = append(queuedTurns, protocol.TurnQueuedPayload{
+					QueueID:     qID,
+					SessionID:   p.SessionID,
+					Prompt:      p.Prompt,
+					Attachments: p.Attachments,
+					Action:      "queued",
+				})
+				pos := len(queuedTurns)
+				mu.Unlock()
+				_ = pushEvent(ctx, p.SessionID, protocol.EventTurnQueued, protocol.TurnQueuedPayload{
+					QueueID:     qID,
+					SessionID:   p.SessionID,
+					Prompt:      p.Prompt,
+					Attachments: p.Attachments,
+					Action:      "queued",
+					Position:    pos,
+				})
+				resp, _ = protocol.NewResponse(*req.ID, protocol.QueueTurnResult{
+					QueueID:   qID,
+					SessionID: p.SessionID,
+					Position:  pos,
+				})
+
+			case protocol.MethodTurnDequeue:
+				var p protocol.DequeueTurnParams
+				_ = json.Unmarshal(req.Params, &p)
+				mu.Lock()
+				for i := range queuedTurns {
+					if queuedTurns[i].QueueID == p.QueueID {
+						queuedTurns = append(queuedTurns[:i], queuedTurns[i+1:]...)
+						break
+					}
+				}
+				mu.Unlock()
+				_ = pushEvent(ctx, p.SessionID, protocol.EventTurnQueued, protocol.TurnQueuedPayload{
+					QueueID:   p.QueueID,
+					SessionID: p.SessionID,
+					Action:    "dequeued",
+					Position:  0,
+				})
+				resp, _ = protocol.NewResponse(*req.ID, map[string]any{"ok": true})
+
 			case protocol.MethodMemoryUpsert:
 				var p protocol.MemoryUpsertParams
 				_ = json.Unmarshal(req.Params, &p)
@@ -1303,7 +1398,7 @@ func TestMobileBridgeMultiAgentFacadeRoundtrip(t *testing.T) {
 				resp = protocol.NewErrorResponse(*req.ID, protocol.NewRPCError(protocol.CodeMethodNotFound, protocol.ErrMethodNotFound, req.Method, nil))
 			}
 			out, _ := json.Marshal(resp)
-			_ = stream.WriteFrame(ctx, out)
+			_ = writeFrame(ctx, stream, out)
 		}
 	}
 
@@ -1429,6 +1524,90 @@ func TestMobileBridgeMultiAgentFacadeRoundtrip(t *testing.T) {
 	if err := json.Unmarshal([]byte(previewJSON), &pkt); err != nil || pkt.SourceSessionID != parent.ID || pkt.TargetHarness != protocol.HarnessCodex {
 		t.Fatalf("unexpected PreviewSessionHandoffJSON: %s (err=%v)", previewJSON, err)
 	}
+
+	// 4.5. QueueTurnJSON + SnapshotJSON queued_turns + DequeueTurn + EventTurnQueued(dispatched)
+	type projectedQueuedTurn struct {
+		QueueID   string `json:"queue_id"`
+		SessionID string `json:"session_id"`
+		Prompt    string `json:"prompt"`
+	}
+	readQueuedTurns := func(sessionID string) (string, []projectedQueuedTurn) {
+		snapJSON, sErr := bridge.SnapshotJSON()
+		if sErr != nil {
+			t.Fatalf("SnapshotJSON: %v", sErr)
+		}
+		var snap struct {
+			Timelines map[string]struct {
+				QueuedTurns []projectedQueuedTurn `json:"queued_turns"`
+			} `json:"timelines"`
+		}
+		if err := json.Unmarshal([]byte(snapJSON), &snap); err != nil {
+			t.Fatalf("unmarshal SnapshotJSON: %v", err)
+		}
+		return snapJSON, snap.Timelines[sessionID].QueuedTurns
+	}
+	waitQueuedTurns := func(sessionID string, cond func([]projectedQueuedTurn) bool, desc string) (string, []projectedQueuedTurn) {
+		dl := time.Now().Add(2 * time.Second)
+		for {
+			snapJSON, list := readQueuedTurns(sessionID)
+			if cond(list) {
+				return snapJSON, list
+			}
+			if time.Now().After(dl) {
+				t.Fatalf("timed out waiting for %s; last queued_turns=%+v snap=%s", desc, list, snapJSON)
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+	}
+
+	q1Params, _ := json.Marshal(protocol.QueueTurnParams{SessionID: parent.ID, Prompt: "first queued follow-up"})
+	q1JSON, err := bridge.QueueTurnJSON(host.ID, string(q1Params))
+	if err != nil {
+		t.Fatalf("QueueTurnJSON 1: %v", err)
+	}
+	var q1 protocol.QueueTurnResult
+	if err := json.Unmarshal([]byte(q1JSON), &q1); err != nil || q1.QueueID == "" || q1.SessionID != parent.ID || q1.Position != 1 {
+		t.Fatalf("unexpected QueueTurnJSON 1: %s (err=%v)", q1JSON, err)
+	}
+
+	q2Params, _ := json.Marshal(protocol.QueueTurnParams{SessionID: parent.ID, Prompt: "second queued follow-up"})
+	q2JSON, err := bridge.QueueTurnJSON(host.ID, string(q2Params))
+	if err != nil {
+		t.Fatalf("QueueTurnJSON 2: %v", err)
+	}
+	var q2 protocol.QueueTurnResult
+	if err := json.Unmarshal([]byte(q2JSON), &q2); err != nil || q2.QueueID == "" || q2.SessionID != parent.ID || q2.Position != 2 {
+		t.Fatalf("unexpected QueueTurnJSON 2: %s (err=%v)", q2JSON, err)
+	}
+
+	snapQueued, qList := waitQueuedTurns(parent.ID, func(list []projectedQueuedTurn) bool {
+		return len(list) == 2
+	}, "2 queued turns in SnapshotJSON")
+	if !strings.Contains(snapQueued, `"queued_turns"`) ||
+		qList[0].QueueID != q1.QueueID || qList[0].Prompt != "first queued follow-up" ||
+		qList[1].QueueID != q2.QueueID || qList[1].Prompt != "second queued follow-up" {
+		t.Fatalf("unexpected projected queued_turns: %+v (snap=%s)", qList, snapQueued)
+	}
+
+	if err := bridge.DequeueTurn(host.ID, parent.ID, q1.QueueID); err != nil {
+		t.Fatalf("DequeueTurn: %v", err)
+	}
+	waitQueuedTurns(parent.ID, func(list []projectedQueuedTurn) bool {
+		return len(list) == 1 && list[0].QueueID == q2.QueueID
+	}, "DequeueTurn removing q1")
+
+	if err := pushEvent(hostCtx, parent.ID, protocol.EventTurnQueued, protocol.TurnQueuedPayload{
+		QueueID:   q2.QueueID,
+		SessionID: parent.ID,
+		Prompt:    "second queued follow-up",
+		Action:    "dispatched",
+		Position:  0,
+	}); err != nil {
+		t.Fatalf("pushEvent dispatched: %v", err)
+	}
+	waitQueuedTurns(parent.ID, func(list []projectedQueuedTurn) bool {
+		return len(list) == 0
+	}, "EventTurnQueued(dispatched) clearing queued_turns")
 
 	// 5. RenameSessionJSON + SetSessionModel + SetSessionAccessMode + ArchiveSession
 	renamedJSON, err := bridge.RenameSessionJSON(host.ID, parent.ID, "Renamed Mobile Thread")

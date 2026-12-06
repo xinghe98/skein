@@ -703,6 +703,12 @@
     }
   },
   "composerSendTooltip": "Send prompt (Enter)",
+  "composerSendAfterTurnTooltip": "Send now; automatically steers after this turn ({key})",
+  "@composerSendAfterTurnTooltip": {
+    "placeholders": {
+      "key": { "type": "String" }
+    }
+  },
   "composerSteerTooltip": "Steer the active turn ({key})",
   "@composerSteerTooltip": {
     "placeholders": {
@@ -721,6 +727,7 @@
       "count": { "type": "int" }
     }
   },
+  "queueTrayAutoSteerHint": "Auto-steers after this turn",
   "queueTraySteerNow": "Steer now",
   "queueTrayRemove": "Remove",
   "planTraySummary": "Plan · {done}/{total}",

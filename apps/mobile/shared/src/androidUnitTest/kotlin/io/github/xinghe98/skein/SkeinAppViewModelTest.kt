@@ -77,8 +77,10 @@ class SkeinAppViewModelTest {
         val startedTurns = mutableListOf<Pair<String, String>>()
         val steeredTurns = mutableListOf<Pair<String, String>>()
         val queuedTurns = mutableListOf<Pair<String, String>>()
+        val queuedAttachments = mutableListOf<List<ContextAttachment>>()
         val dequeuedTurns = mutableListOf<Pair<String, String>>()
         val cancelledTurns = mutableListOf<String>()
+        var dequeueFailure: Throwable? = null
         val retriedOptimistic = mutableListOf<String>()
         val dismissedOptimistic = mutableListOf<String>()
         val respondedApprovals = mutableListOf<Pair<String, String>>()
@@ -191,11 +193,17 @@ class SkeinAppViewModelTest {
             attachments: List<ContextAttachment>,
         ): Result<QueueTurnResult> {
             queuedTurns += sessionId to prompt
+            queuedAttachments += attachments
             val qid = "q-${queuedTurns.size}"
             _state.update { cur ->
                 val tl = cur.snapshot.timelines[sessionId] ?: SessionTimeline(sessionId = sessionId)
                 val nextTl = tl.copy(
-                    queuedTurns = tl.queuedTurns + QueuedTurn(queueId = qid, sessionId = sessionId, prompt = prompt),
+                    queuedTurns = tl.queuedTurns + QueuedTurn(
+                        queueId = qid,
+                        sessionId = sessionId,
+                        prompt = prompt,
+                        attachments = attachments,
+                    ),
                 )
                 cur.copy(snapshot = cur.snapshot.copy(timelines = cur.snapshot.timelines + (sessionId to nextTl)))
             }
@@ -203,6 +211,7 @@ class SkeinAppViewModelTest {
         }
 
         override suspend fun dequeueTurn(hostId: String, sessionId: String, queueId: String): Result<Unit> {
+            dequeueFailure?.let { return Result.failure(it) }
             dequeuedTurns += sessionId to queueId
             _state.update { cur ->
                 val tl = cur.snapshot.timelines[sessionId] ?: return@update cur
@@ -499,7 +508,7 @@ class SkeinAppViewModelTest {
         }
 
     @Test
-    fun `capability gating controls steer and cancel and optimistic retry dismiss`() =
+    fun `capability gating queues running no-steer turns steers capable turns blocks unsupported cancel and dequeues`() =
         runTest(UnconfinedTestDispatcher()) {
             val noSteerRunning = Session(
                 id = "sess-nosteer",
@@ -513,12 +522,19 @@ class SkeinAppViewModelTest {
                 status = ProtocolConstants.SESSION_RUNNING,
                 capabilities = Capabilities(canSteer = true, supportsCancel = true),
             )
+            val idleSession = Session(
+                id = "sess-idle",
+                hostId = "host-1",
+                status = ProtocolConstants.SESSION_IDLE,
+                capabilities = Capabilities(canSteer = false, supportsCancel = false),
+            )
             val client = FakeMobileClient(
                 ClientBridgeState(
                     snapshot = StateSnapshot(
                         sessions = mapOf(
                             noSteerRunning.id to noSteerRunning,
                             steerCapableRunning.id to steerCapableRunning,
+                            idleSession.id to idleSession,
                         ),
                         timelines = mapOf(
                             steerCapableRunning.id to SessionTimeline(
@@ -536,19 +552,44 @@ class SkeinAppViewModelTest {
                 scope = this,
             )
 
+            // Running no-steer session sends directly via queueTurn with zero error banner
             vm.sendOrSteerMessage("sess-nosteer", "Keep it short")
             assertTrue(client.steeredTurns.isEmpty())
+            assertTrue(client.startedTurns.isEmpty())
+            assertEquals(listOf("sess-nosteer" to "Keep it short"), client.queuedTurns)
+            assertNull(vm.uiState.value.bannerMessage)
+            assertEquals(1, vm.uiState.value.timelines["sess-nosteer"]?.queuedTurns?.size)
+
+            // Dequeue removes queued turn cleanly via bridge with zero error banner
+            vm.dequeueTurn("sess-nosteer", "q-1")
+            assertEquals(listOf("sess-nosteer" to "q-1"), client.dequeuedTurns)
+            assertNull(vm.uiState.value.bannerMessage)
+            assertTrue(vm.uiState.value.timelines["sess-nosteer"]?.queuedTurns.orEmpty().isEmpty())
+
+            // Idle session still starts turn directly
+            vm.sendOrSteerMessage("sess-idle", "Start fresh")
+            assertEquals(listOf("sess-idle" to "Start fresh"), client.startedTurns)
+
+            // No-cancel session still refuses cancel with ERR_CAPABILITY_UNSUPPORTED
+            vm.cancelActiveTurn("sess-nosteer")
+            assertTrue(client.cancelledTurns.isEmpty())
             val capErr = vm.uiState.value.bannerMessage as? UiMessageSpec.StringKeySpec
             assertEquals(SkeinStr.err_capability_unsupported, capErr?.key)
 
-            vm.cancelActiveTurn("sess-nosteer")
-            assertTrue(client.cancelledTurns.isEmpty())
-
+            // Steer-capable + cancel-capable session still steers & cancels directly
             vm.sendOrSteerMessage("sess-steer", "Focus on tests")
             assertEquals(listOf("sess-steer" to "Focus on tests"), client.steeredTurns)
+            assertEquals(1, client.queuedTurns.size)
 
             vm.cancelActiveTurn("sess-steer")
             assertEquals(listOf("sess-steer"), client.cancelledTurns)
+
+            // Dequeue failure surfaces localized error banner
+            vm.dismissBanner()
+            client.dequeueFailure = IllegalStateException(ProtocolConstants.ERR_SESSION_NOT_FOUND)
+            vm.dequeueTurn("sess-nosteer", "q-missing")
+            val deqErr = vm.uiState.value.bannerMessage as? UiMessageSpec.StringKeySpec
+            assertEquals(SkeinStr.err_session_not_found, deqErr?.key)
 
             vm.retryOptimisticMessage("cmsg-fail-1")
             vm.dismissOptimisticMessage("cmsg-fail-1")
@@ -757,9 +798,19 @@ class SkeinAppViewModelTest {
                 scope = this,
             )
 
-            vm.submitComposerMessage(noSteer.id, "Run lint after build")
+            val att = ContextAttachment(kind = "file", path = "pkg/mobile/bridge.go")
+            vm.submitComposerMessage(noSteer.id, "Run lint after build", listOf(att))
             assertEquals(listOf(noSteer.id to "Run lint after build"), client.queuedTurns)
+            assertEquals(listOf(listOf(att)), client.queuedAttachments)
             assertTrue(client.steeredTurns.isEmpty())
+            assertNull(vm.uiState.value.bannerMessage)
+
+            val noSteerQueued = vm.uiState.value.timelines[noSteer.id]?.queuedTurns?.firstOrNull()
+            assertNotNull(noSteerQueued)
+            assertEquals(listOf(att), noSteerQueued!!.attachments)
+            vm.dequeueTurn(noSteer.id, noSteerQueued.queueId)
+            assertTrue(vm.uiState.value.timelines[noSteer.id]?.queuedTurns.orEmpty().isEmpty())
+            assertNull(vm.uiState.value.bannerMessage)
 
             vm.submitComposerMessage(canSteer.id, "Check edge case")
             assertEquals(listOf(canSteer.id to "Check edge case"), client.steeredTurns)
@@ -770,6 +821,33 @@ class SkeinAppViewModelTest {
             vm.promoteQueuedTurn(canSteer.id, qid!!)
             assertTrue(client.steeredTurns.any { it == (canSteer.id to "Second check") })
             assertTrue(client.dequeuedTurns.any { it == (canSteer.id to qid) })
+            vm.close()
+        }
+
+    @Test
+    fun `demo preview viewModel auto-queues and dequeues on running non-steering session without error`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val vm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = InMemoryAppPreferences(demoMode = true),
+                demoClientFactory = { DemoPreviewBridgeClient() },
+                scope = this,
+            )
+
+            val openCodeSession = vm.uiState.value.sessions.firstOrNull { it.id == "sess-eval-export" }
+            assertNotNull(openCodeSession)
+            assertEquals(ProtocolConstants.SESSION_RUNNING, openCodeSession!!.status)
+            assertFalse(openCodeSession.capabilities.canSteer)
+
+            vm.submitComposerMessage("sess-eval-export", "Continue after capability scan")
+            assertNull(vm.uiState.value.bannerMessage)
+            val queued = vm.uiState.value.timelines["sess-eval-export"]?.queuedTurns.orEmpty()
+            assertEquals(1, queued.size)
+            assertEquals("Continue after capability scan", queued.first().prompt)
+
+            vm.dequeueTurn("sess-eval-export", queued.first().queueId)
+            assertNull(vm.uiState.value.bannerMessage)
+            assertTrue(vm.uiState.value.timelines["sess-eval-export"]?.queuedTurns.orEmpty().isEmpty())
             vm.close()
         }
 

@@ -320,6 +320,23 @@ class GomobileStubBridgeTest {
             assertEquals("o4-mini", client.state.value.snapshot.sessions[parent.id]?.model)
             assertEquals("full_auto", client.state.value.snapshot.sessions[parent.id]?.accessMode)
 
+            val queuedAtt = ContextAttachment(kind = "file", path = "pkg/mobile/bridge.go", startLine = 10, endLine = 20)
+            val queued = client.queueTurn(
+                host.id,
+                parent.id,
+                "Auto-steer follow-up",
+                listOf(queuedAtt),
+            ).getOrThrow()
+            assertTrue(queued.queueId.isNotBlank())
+            assertEquals(parent.id, queued.sessionId)
+            assertEquals(1, queued.position)
+            val projectedQueued = client.state.value.snapshot.timelines[parent.id]?.queuedTurns.orEmpty()
+            assertEquals(listOf("Auto-steer follow-up"), projectedQueued.map { it.prompt })
+            assertEquals(listOf(queuedAtt), projectedQueued.first().attachments)
+
+            client.dequeueTurn(host.id, parent.id, queued.queueId).getOrThrow()
+            assertTrue(client.state.value.snapshot.timelines[parent.id]?.queuedTurns.orEmpty().isEmpty())
+
             client.archiveSession(host.id, parent.id, archived = true).getOrThrow()
 
             client.submitAnnotationsJSON(
@@ -358,6 +375,33 @@ class GomobileStubBridgeTest {
                 """{"project_id":"proj-skein","scope":"project","key":"rule","content":"keep thin"}""",
             ).getOrThrow()
             assertEquals(1, demo.listMemories("host-devbox", "proj-skein").getOrThrow().size)
+
+            // Running non-steerable demo session queues follow-up prompt (preserving attachments) and supports dequeue
+            val demoAtt = ContextAttachment(kind = "file", path = "eval/export.py")
+            val qRes = demo.queueTurn(
+                "host-lab-gpu-01",
+                "sess-eval-export",
+                "Run full FP8 sanity check",
+                listOf(demoAtt),
+            ).getOrThrow()
+            assertTrue(qRes.queueId.isNotBlank())
+            assertEquals("sess-eval-export", qRes.sessionId)
+            assertEquals(1, qRes.position)
+            val demoQueued = demo.state.value.snapshot.timelines["sess-eval-export"]?.queuedTurns.orEmpty()
+            assertEquals(listOf("Run full FP8 sanity check"), demoQueued.map { it.prompt })
+            assertEquals(listOf(demoAtt), demoQueued.first().attachments)
+
+            demo.dequeueTurn("host-lab-gpu-01", "sess-eval-export", qRes.queueId).getOrThrow()
+            assertTrue(demo.state.value.snapshot.timelines["sess-eval-export"]?.queuedTurns.orEmpty().isEmpty())
+
+            // Idle demo session starts turn immediately (position == 0)
+            val beforeIdleCount = demo.state.value.snapshot.timelines["sess-relay-bench"]?.messages?.size ?: 0
+            val idleRes = demo.queueTurn("host-lab-gpu-01", "sess-relay-bench", "Run bench again").getOrThrow()
+            assertEquals(0, idleRes.position)
+            assertTrue(
+                (demo.state.value.snapshot.timelines["sess-relay-bench"]?.messages?.size ?: 0) > beforeIdleCount,
+            )
+
             demo.close()
         }
 

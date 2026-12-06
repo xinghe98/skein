@@ -162,11 +162,11 @@ type SubmitAnnotationsRPCParams struct {
 	ClientMsgID string `json:"client_msg_id,omitempty"`
 }
 
-// SubmitAnnotationsRPCResult reports whether inline annotations steered an active turn or started a new one.
+// SubmitAnnotationsRPCResult reports whether inline annotations steered an active turn, started a new turn, or were queued.
 type SubmitAnnotationsRPCResult struct {
 	TurnID    string `json:"turn_id"`
 	SessionID string `json:"session_id"`
-	Mode      string `json:"mode"` // "steered" | "started"
+	Mode      string `json:"mode"` // "steered" | "started" | "queued"
 }
 
 // ApprovalListParams lists pending approval requests optionally scoped to SessionID.

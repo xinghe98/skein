@@ -607,7 +607,7 @@ func TestMinWindow920x580ZeroHorizontalClippingAcrossShell(t *testing.T) {
 		t.Fatalf("expected enterHint hidden while running at 1440x900; texts=%v", tt.Texts())
 	}
 
-	// 5) At 920x580 on running && !canSteer thread: Queue is enabled & actionable while Steer is disabled.
+	// 5) At 920x580 on running && !canSteer thread: secondary Stop circle + enabled primary Queue pill (no disabled Steer) stay inside bounds and auto-queue.
 	tt.SetSize(920, 580)
 	if err := tt.Click("Running No-Steer Compact Check"); err != nil {
 		t.Fatalf("select no-steer thread: %v", err)
@@ -617,17 +617,33 @@ func TestMinWindow920x580ZeroHorizontalClippingAcrossShell(t *testing.T) {
 	tt.Type("Queue while steer unsupported")
 	tt.Key(0, ui.KeyEscape)
 
+	if _, hasSteer := tt.AccessByRole(ui.RoleButton, "Steer"); hasSteer {
+		t.Fatalf("expected Steer button omitted when running && !canSteer (Zeron primary pill becomes Queue)")
+	}
+	stopNoSteer := requireAccess(t, tt, ui.RoleButton, "Stop")
 	queueNoSteer := requireAccess(t, tt, ui.RoleButton, "Queue")
 	if queueNoSteer.Disabled {
 		t.Fatalf("expected btn-queue-turn enabled when running && !canSteer: %+v", queueNoSteer)
 	}
-	if _, hasSteer := tt.AccessByRole(ui.RoleButton, "Steer"); hasSteer {
-		t.Fatalf("expected Steer button omitted when running && !canSteer (Zeron primary circle becomes Queue)")
+	if !strings.Contains(queueNoSteer.Description, "automatically steers after this turn") {
+		t.Fatalf("expected auto-steer tooltip on Queue pill, got %q", queueNoSteer.Description)
 	}
+	assertRectInside(t, "no-steer btn-stop-turn inside center", stopNoSteer.Bounds, centerRect)
+	assertRectInside(t, "no-steer btn-queue-turn inside center", queueNoSteer.Bounds, centerRect)
+	assertRectInside(t, "no-steer btn-stop-turn inside composer", stopNoSteer.Bounds, composerHorizEnvelope)
+	assertRectInside(t, "no-steer btn-queue-turn inside composer", queueNoSteer.Bounds, composerHorizEnvelope)
 	tt.ClickAt(queueNoSteer.Bounds.X+queueNoSteer.Bounds.W/2, queueNoSteer.Bounds.Y+queueNoSteer.Bounds.H/2)
 	waitForCondition(t, tt, 3*time.Second, func() bool {
-		return tt.HasText("Queued (1)") && tt.HasText("Queue while steer unsupported")
-	}, "Queue button actionable when running && !canSteer at 920x580")
+		return tt.HasText("Queued (1)") && tt.HasText("Auto-steers after this turn") && tt.HasText("Queue while steer unsupported")
+	}, "Queue button auto-queues when running && !canSteer at 920x580")
+	if tt.HasText("does not support mid-turn steering") {
+		t.Fatalf("unexpected unsupported-steer text at 920x580; texts=%v", tt.Texts())
+	}
+	if _, ok := tt.AccessByRole(ui.RoleButton, "Steer now"); ok {
+		t.Fatalf("expected no disabled Steer now button on !canSteer Queue Tray at 920x580")
+	}
+	removeBtn := requireAccess(t, tt, ui.RoleButton, "Remove")
+	assertRectInside(t, "queue tray Remove inside center at 920x580", removeBtn.Bounds, centerRect)
 }
 
 // -----------------------------------------------------------------------------
@@ -1088,7 +1104,7 @@ func TestUnifiedRunningStateMatchesStreamingMessageWithoutRunningStatus(t *testi
 			t.Fatalf("expected sidebar Working section and ◌ Working badge to match unified running state; texts=%v", tt.Texts())
 		}
 
-		// UI must reflect running state: empty draft shows Zeron circular Stop button; typing reveals Queue circle (and no Steer when !CanSteer).
+		// UI must reflect running state: empty draft shows Zeron circular Stop button; typing reveals primary Queue pill (and no Steer when !CanSteer).
 		stopAcc := requireAccess(t, tt, ui.RoleButton, "Stop")
 		if stopAcc.Disabled {
 			t.Fatalf("expected Stop enabled on streaming thread: %+v", stopAcc)
@@ -1096,30 +1112,40 @@ func TestUnifiedRunningStateMatchesStreamingMessageWithoutRunningStatus(t *testi
 		if _, hasSteer := tt.AccessByRole(ui.RoleButton, "Steer"); hasSteer {
 			t.Fatalf("expected no Steer button when streaming && !CanSteer")
 		}
+		if _, hasQueue := tt.AccessByRole(ui.RoleButton, "Queue"); hasQueue {
+			t.Fatalf("expected Queue hidden while draft empty when streaming && !CanSteer")
+		}
 
-		// S6: Explicit Ctrl+Enter steer chord shows unsupported-steer toast; plain Enter queues instead of sending turn.start!
+		// Both Ctrl+Enter and plain Enter queue directly via turn.queue instead of turn.start or unsupported-steer error!
 		tt.Type("i")
-		tt.Type("Should queue on plain Enter")
+		tt.Type("Should auto-steer on Ctrl+Enter")
 		queueAcc := requireAccess(t, tt, ui.RoleButton, "Queue")
-		if queueAcc.Disabled {
-			t.Fatalf("expected Queue circular button enabled when streaming && !CanSteer with draft: %+v", queueAcc)
+		if queueAcc.Disabled || !strings.Contains(queueAcc.Description, "automatically steers after this turn") {
+			t.Fatalf("expected Queue primary pill enabled with auto-steer tooltip when streaming && !CanSteer with draft: %+v", queueAcc)
 		}
 		tt.Key(ui.Ctrl, ui.KeyEnter)
-		tt.Frame()
-
-		if !tt.HasText("This harness does not support mid-turn steering") {
-			t.Fatalf("expected unsupported-steer toast on explicit steer during streaming; texts=%v", tt.Texts())
+		waitForCondition(t, tt, 3*time.Second, func() bool {
+			return tt.HasText("Queued (1)") && tt.HasText("Auto-steers after this turn") && tt.HasText("Should auto-steer on Ctrl+Enter")
+		}, "Ctrl+Enter during streaming && !CanSteer queues prompt instead of error or turn.start")
+		if tt.HasText("does not support mid-turn steering") {
+			t.Fatalf("unexpected unsupported-steer text during streaming; texts=%v", tt.Texts())
 		}
+		if _, ok := tt.AccessByRole(ui.RoleButton, "Steer now"); ok {
+			t.Fatalf("expected no Steer now button in Queue Tray while streaming && !CanSteer")
+		}
+
+		tt.Type("Should queue on plain Enter")
 		tt.Key(0, ui.KeyEnter)
 		waitForCondition(t, tt, 3*time.Second, func() bool {
-			return tt.HasText("Queued (1)") && tt.HasText("Should queue on plain Enter")
+			return tt.HasText("Queued (2)") && tt.HasText("Should queue on plain Enter")
 		}, "plain Enter during streaming && !CanSteer queues prompt instead of turn.start")
 		srv.mu.Lock()
 		starts := len(srv.startedTurns)
 		steers := len(srv.steeredCalls)
+		queued := len(srv.queuedCalls)
 		srv.mu.Unlock()
-		if starts != 0 || steers != 0 {
-			t.Fatalf("expected 0 turn.start and 0 turn.steer calls when !CanSteer, got start=%d steer=%d", starts, steers)
+		if starts != 0 || steers != 0 || queued != 2 {
+			t.Fatalf("expected 0 turn.start, 0 turn.steer, and 2 turn.queue calls when !CanSteer, got start=%d steer=%d queue=%d", starts, steers, queued)
 		}
 	})
 
@@ -1282,18 +1308,34 @@ func TestZhCNUnifiedSteerTerminologyAndZeroTelemetry(t *testing.T) {
 	tt.Key(0, ui.KeyEscape)
 	checkNoZhuanXiangAndNoTelemetry("zh-CN-after-steer")
 
-	// Also verify unsupported-steer error toast on non-steerable session (explicit Ctrl+Enter) uses "中途引导" (never "转向").
+	// Also verify zh-CN auto-steer queue experience on non-steerable session uses unified "引导" (never "转向" or "不支持中途引导").
 	if err := tt.Click("中文禁止引导提示"); err != nil {
 		t.Fatalf("select zh no-steer session: %v", err)
 	}
-	tt.Type("i")
-	tt.Type("触发不支持引导提示")
-	tt.Key(ui.Ctrl, ui.KeyEnter)
-	tt.Frame()
-	if !tt.HasText("不支持中途引导") {
-		t.Fatalf("expected zh-CN unsupported-steer toast with '不支持中途引导'; texts=%v", tt.Texts())
+	if _, ok := tt.AccessByRole(ui.RoleButton, "引导"); ok {
+		t.Fatalf("expected no disabled '引导' button on zh-CN !CanSteer session")
 	}
-	checkNoZhuanXiangAndNoTelemetry("zh-CN-unsupported-steer-toast")
+	tt.Type("i")
+	tt.Type("直接发送等待自动引导")
+	queueZhAcc := requireAccess(t, tt, ui.RoleButton, "排队")
+	if queueZhAcc.Disabled || !strings.Contains(queueZhAcc.Description, "本轮结束后自动引导") {
+		t.Fatalf("expected enabled zh-CN '排队' pill with '本轮结束后自动引导' tooltip, got %+v", queueZhAcc)
+	}
+	if _, ok := tt.AccessByRole(ui.RoleButton, "引导"); ok {
+		t.Fatalf("expected no disabled '引导' button on zh-CN !CanSteer session with draft")
+	}
+	tt.Key(ui.Ctrl, ui.KeyEnter)
+	waitForCondition(t, tt, 3*time.Second, func() bool {
+		return tt.HasText("排队消息 (1)") && tt.HasText("本轮结束后自动引导") && tt.HasText("直接发送等待自动引导")
+	}, "zh-CN auto-steer queue tray rendered on Ctrl+Enter")
+	if tt.HasText("不支持中途引导") {
+		t.Fatalf("unexpected zh-CN unsupported-steer text; texts=%v", tt.Texts())
+	}
+	if _, ok := tt.AccessByRole(ui.RoleButton, "立即引导"); ok {
+		t.Fatalf("expected no disabled '立即引导' button on zh-CN !CanSteer queue tray")
+	}
+	requireAccess(t, tt, ui.RoleButton, "移除")
+	checkNoZhuanXiangAndNoTelemetry("zh-CN-auto-steer-queue")
 }
 
 func TestPlanSaveAcrossSessionSwitchPreservesInFlightLockAndOtherSessionDraft(t *testing.T) {

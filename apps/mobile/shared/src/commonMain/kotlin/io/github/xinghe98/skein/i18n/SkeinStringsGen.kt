@@ -79,6 +79,7 @@ enum class SkeinStringKey(val id: String) {
     COMMON_SENDING("common_sending"),
     COMPOSER_ACTION_QUEUE("composer_action_queue"),
     COMPOSER_ATTACH_FILE("composer_attach_file"),
+    COMPOSER_PLACEHOLDER_AUTO_STEER("composer_placeholder_auto_steer"),
     COMPOSER_PLACEHOLDER_QUEUE("composer_placeholder_queue"),
     COMPOSER_SLASH_COMMANDS("composer_slash_commands"),
     DIFF_ADD_ANNOTATION("diff_add_annotation"),
@@ -308,6 +309,7 @@ enum class SkeinStringKey(val id: String) {
     PTY_KEY_TAB("pty_key_tab"),
     PTY_KEY_UP("pty_key_up"),
     PTY_TITLE("pty_title"),
+    QUEUE_TRAY_AUTO_STEER_HINT("queue_tray_auto_steer_hint"),
     QUEUE_TRAY_REMOVE("queue_tray_remove"),
     QUEUE_TRAY_STEER_NOW("queue_tray_steer_now"),
     QUEUE_TRAY_TITLE("queue_tray_title"),
@@ -591,6 +593,7 @@ object SkeinStr {
     const val common_sending: String = "common_sending"
     const val composer_action_queue: String = "composer_action_queue"
     const val composer_attach_file: String = "composer_attach_file"
+    const val composer_placeholder_auto_steer: String = "composer_placeholder_auto_steer"
     const val composer_placeholder_queue: String = "composer_placeholder_queue"
     const val composer_slash_commands: String = "composer_slash_commands"
     const val diff_add_annotation: String = "diff_add_annotation"
@@ -820,6 +823,7 @@ object SkeinStr {
     const val pty_key_tab: String = "pty_key_tab"
     const val pty_key_up: String = "pty_key_up"
     const val pty_title: String = "pty_title"
+    const val queue_tray_auto_steer_hint: String = "queue_tray_auto_steer_hint"
     const val queue_tray_remove: String = "queue_tray_remove"
     const val queue_tray_steer_now: String = "queue_tray_steer_now"
     const val queue_tray_title: String = "queue_tray_title"
@@ -1106,7 +1110,7 @@ object SkeinStringCatalog {
         return out.toString()
     }
 
-    private fun buildEnUs(): Map<String, String> = buildMap(500) {
+    private fun buildEnUs(): Map<String, String> = buildMap(502) {
         put("access_mode_ask", "Supervised")
         put("access_mode_ask_hint", "Ask before commands and file changes.")
         put("access_mode_auto_edit", "Auto-accept edits")
@@ -1182,6 +1186,7 @@ object SkeinStringCatalog {
         put("common_sending", "Sending…")
         put("composer_action_queue", "Queue")
         put("composer_attach_file", "Attach @file")
+        put("composer_placeholder_auto_steer", "Send message (auto-steers after this turn)…")
         put("composer_placeholder_queue", "Queue follow-up prompt after this turn…")
         put("composer_slash_commands", "Slash commands")
         put("diff_add_annotation", "Add inline note")
@@ -1411,6 +1416,7 @@ object SkeinStringCatalog {
         put("pty_key_tab", "Tab")
         put("pty_key_up", "↑")
         put("pty_title", "Remote PTY")
+        put("queue_tray_auto_steer_hint", "Auto-steers after this turn")
         put("queue_tray_remove", "Remove")
         put("queue_tray_steer_now", "Steer now")
         put("queue_tray_title", "Queued (%1\$d)")
@@ -1609,7 +1615,7 @@ object SkeinStringCatalog {
         put("where_sheet_title", "Work in")
     }
 
-    private fun buildZhCn(): Map<String, String> = buildMap(500) {
+    private fun buildZhCn(): Map<String, String> = buildMap(502) {
         put("access_mode_ask", "需批准")
         put("access_mode_ask_hint", "运行命令和更改文件前先询问。")
         put("access_mode_auto_edit", "自动接受编辑")
@@ -1685,6 +1691,7 @@ object SkeinStringCatalog {
         put("common_sending", "发送中…")
         put("composer_action_queue", "排队")
         put("composer_attach_file", "引用 @文件")
+        put("composer_placeholder_auto_steer", "直接发送，本轮结束后自动引导…")
         put("composer_placeholder_queue", "排队，本轮结束后自动发送…")
         put("composer_slash_commands", "斜杠命令")
         put("diff_add_annotation", "添加行内批注")
@@ -1914,6 +1921,7 @@ object SkeinStringCatalog {
         put("pty_key_tab", "Tab")
         put("pty_key_up", "↑")
         put("pty_title", "远端 PTY 终端")
+        put("queue_tray_auto_steer_hint", "本轮结束后自动引导")
         put("queue_tray_remove", "移除")
         put("queue_tray_steer_now", "立即引导")
         put("queue_tray_title", "排队消息 (%1\$d)")

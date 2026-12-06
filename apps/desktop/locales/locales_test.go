@@ -298,6 +298,20 @@ func TestGeneratedCatalogSwitching(t *testing.T) {
 	if got := en.WhereCreateInvalidNameErr(); got == "" || zh.WhereCreateInvalidNameErr() == "" {
 		t.Fatalf("WhereCreateInvalidNameErr unexpectedly empty")
 	}
+
+	// Verify auto-steer after turn tooltips and queue tray hint bilingual strings.
+	if got := en.ComposerSendAfterTurnTooltip("Enter"); got != "Send now; automatically steers after this turn (Enter)" {
+		t.Fatalf("en-US ComposerSendAfterTurnTooltip = %q", got)
+	}
+	if got := zh.ComposerSendAfterTurnTooltip("Enter"); got != "直接发送，本轮结束后自动引导（Enter）" {
+		t.Fatalf("zh-CN ComposerSendAfterTurnTooltip = %q", got)
+	}
+	if got := en.QueueTrayAutoSteerHint(); got != "Auto-steers after this turn" {
+		t.Fatalf("en-US QueueTrayAutoSteerHint = %q", got)
+	}
+	if got := zh.QueueTrayAutoSteerHint(); got != "本轮结束后自动引导" {
+		t.Fatalf("zh-CN QueueTrayAutoSteerHint = %q", got)
+	}
 }
 
 func TestCatalogContainsNoTelemetryMarketingCopy(t *testing.T) {

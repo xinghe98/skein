@@ -1023,6 +1023,24 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
         prompt: String,
         attachments: List<ContextAttachment>,
     ): Result<QueueTurnResult> = runCatching {
+        val trimmed = prompt.trim()
+        require(trimmed.isNotEmpty() || attachments.isNotEmpty()) {
+            "ERR_INVALID_PARAMS: prompt or attachments must not be empty"
+        }
+        val curSnap = _state.value.snapshot
+        val session = curSnap.sessions[sessionId]
+        val existingQueue = curSnap.timelines[sessionId]?.queuedTurns.orEmpty()
+        val isBusy = session?.status == ProtocolConstants.SESSION_RUNNING ||
+            session?.status == ProtocolConstants.SESSION_WAITING_APPROVAL ||
+            existingQueue.isNotEmpty()
+        if (session != null && !isBusy) {
+            startTurnWithAttachments(hostId, sessionId, trimmed, attachments).getOrThrow()
+            return@runCatching QueueTurnResult(
+                queueId = "",
+                sessionId = sessionId,
+                position = 0,
+            )
+        }
         val queueId = "q-demo-${randomUuidString().take(8)}"
         var position = 1
         _state.update { cur ->
@@ -1030,7 +1048,7 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
             val item = QueuedTurn(
                 queueId = queueId,
                 sessionId = sessionId,
-                prompt = prompt,
+                prompt = trimmed,
                 attachments = attachments,
                 createdAt = currentIsoTimestamp(),
             )
@@ -1046,9 +1064,12 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
 
     override suspend fun dequeueTurn(hostId: String, sessionId: String, queueId: String): Result<Unit> =
         runCatching {
+            val trimmedQueueId = queueId.trim()
+            if (trimmedQueueId.isEmpty()) return@runCatching
             _state.update { cur ->
                 val tl = cur.snapshot.timelines[sessionId] ?: return@update cur
-                val nextQueued = tl.queuedTurns.filterNot { it.queueId == queueId }
+                val nextQueued = tl.queuedTurns.filterNot { it.queueId == trimmedQueueId }
+                if (nextQueued.size == tl.queuedTurns.size) return@update cur
                 val nextSnap = cur.snapshot.copy(
                     timelines = cur.snapshot.timelines + (sessionId to tl.copy(queuedTurns = nextQueued)),
                 )

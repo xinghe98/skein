@@ -16,10 +16,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ExpandLess
@@ -95,6 +98,24 @@ internal fun activePlanStep(steps: List<PlanStep>): PlanStep? =
         ?: steps.firstOrNull { it.status == ProtocolConstants.PLAN_PENDING }
         ?: steps.lastOrNull()
 
+internal data class QueueTrayPresentation(
+    val canPromote: Boolean,
+    val showSteerNowAction: Boolean,
+    val showAutoSteerHint: Boolean,
+)
+
+internal fun resolveQueueTrayPresentation(
+    isRunning: Boolean,
+    canSteer: Boolean,
+): QueueTrayPresentation {
+    val canPromote = !isRunning || canSteer
+    return QueueTrayPresentation(
+        canPromote = canPromote,
+        showSteerNowAction = canPromote,
+        showAutoSteerHint = !canPromote,
+    )
+}
+
 @Composable
 fun TelescopingTraysStack(
     planSteps: List<PlanStep>,
@@ -145,9 +166,13 @@ fun TelescopingTraysStack(
             }
 
             if (queuedTurns.isNotEmpty()) {
+                val queuePresentation = resolveQueueTrayPresentation(
+                    isRunning = isRunning,
+                    canSteer = canSteer,
+                )
                 QueueTelescopingTray(
                     queuedTurns = queuedTurns,
-                    canPromote = !isRunning || canSteer,
+                    presentation = queuePresentation,
                     onPromote = onPromoteQueuedTurn,
                     onRemove = onDequeueTurn,
                     modifier = Modifier.width(step1W),
@@ -314,7 +339,7 @@ private fun PlanTelescopingTray(
 @Composable
 private fun QueueTelescopingTray(
     queuedTurns: List<QueuedTurn>,
-    canPromote: Boolean,
+    presentation: QueueTrayPresentation,
     onPromote: (String) -> Unit,
     onRemove: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -334,69 +359,97 @@ private fun QueueTelescopingTray(
                 .padding(horizontal = Space3, vertical = Space2),
             verticalArrangement = Arrangement.spacedBy(SpaceTight),
         ) {
-            Text(
-                text = skeinString(SkeinStr.queue_tray_title, queuedTurns.size),
-                color = colors.textMuted,
-                style = SkeinTypographyTokens.monoSmall,
-                fontWeight = FontWeight.SemiBold,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(SpaceTight),
+            ) {
+                Text(
+                    text = skeinString(SkeinStr.queue_tray_title, queuedTurns.size),
+                    color = colors.textMuted,
+                    style = SkeinTypographyTokens.monoSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+                if (presentation.showAutoSteerHint) {
+                    Text(
+                        text = "· ${skeinString(SkeinStr.queue_tray_auto_steer_hint)}",
+                        color = colors.textMuted,
+                        style = SkeinTypographyTokens.monoSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
 
-            queuedTurns.forEachIndexed { idx, turn ->
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(RadiusMD),
-                    color = colors.surfaceInset,
-                    border = BorderStroke(0.5.dp, tokens.hairlineBorder),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = Space2, end = Space1, top = Space1, bottom = Space1),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(SpaceTight),
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 180.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(SpaceTight),
+            ) {
+                queuedTurns.forEachIndexed { idx, turn ->
+                    val singleLinePreview = turn.prompt
+                        .replace("\r\n", " ")
+                        .replace('\n', ' ')
+                        .trim()
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(RadiusMD),
+                        color = colors.surfaceInset,
+                        border = BorderStroke(0.5.dp, tokens.hairlineBorder),
                     ) {
-                        Text(
-                            text = "#${idx + 1}",
-                            color = colors.textMuted,
-                            style = SkeinTypographyTokens.monoSmall,
-                        )
-                        Text(
-                            text = turn.prompt,
-                            color = colors.text,
-                            style = MaterialTheme.typography.bodySmall,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        OutlinedButton(
-                            onClick = { onPromote(turn.queueId) },
-                            enabled = canPromote,
-                            modifier = Modifier.defaultMinSize(minHeight = 36.dp),
-                            shape = RoundedCornerShape(RadiusMD),
-                            border = BorderStroke(
-                                1.dp,
-                                if (canPromote) colors.statusSteer.copy(alpha = 0.7f) else tokens.hairlineBorder,
-                            ),
-                            contentPadding = PaddingValues(horizontal = Space2, vertical = Space1),
-                            colors = skeinOutlinedButtonColors(contentColor = colors.statusSteer),
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = Space2, end = Space1, top = Space1, bottom = Space1),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(SpaceTight),
                         ) {
                             Text(
-                                text = skeinString(SkeinStr.queue_tray_steer_now),
-                                style = MaterialTheme.typography.labelSmall,
-                                maxLines = 1,
-                                softWrap = false,
+                                text = "#${idx + 1}",
+                                color = colors.textMuted,
+                                style = SkeinTypographyTokens.monoSmall,
                             )
-                        }
-                        IconButton(
-                            onClick = { onRemove(turn.queueId) },
-                            modifier = Modifier.size(36.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Close,
-                                contentDescription = skeinString(SkeinStr.queue_tray_remove),
-                                tint = colors.textMuted,
-                                modifier = Modifier.size(16.dp),
+                            Text(
+                                text = singleLinePreview,
+                                color = colors.text,
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
                             )
+                            if (presentation.showSteerNowAction) {
+                                OutlinedButton(
+                                    onClick = { onPromote(turn.queueId) },
+                                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+                                    shape = RoundedCornerShape(RadiusMD),
+                                    border = BorderStroke(1.dp, colors.statusSteer.copy(alpha = 0.7f)),
+                                    contentPadding = PaddingValues(horizontal = Space2, vertical = Space2),
+                                    colors = skeinOutlinedButtonColors(contentColor = colors.statusSteer),
+                                ) {
+                                    Text(
+                                        text = skeinString(SkeinStr.queue_tray_steer_now),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = { onRemove(turn.queueId) },
+                                modifier = Modifier.size(48.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = skeinString(SkeinStr.queue_tray_remove),
+                                    tint = colors.textMuted,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
                         }
                     }
                 }

@@ -1762,10 +1762,26 @@ func (app *App) renderQueueTray(c *ui.Context, spec ThemeSpec, th *threadItem, m
 		Border(1, spec.Tokens.HairlineBorder).
 		Transition(transitionInlineTray()).
 		Children(func() {
-			ui.Text(c, m.QueueTrayTitle(len(th.QueuedTurns))).
-				FontSize(11).
-				Bold().
-				TextColor(t.TextMuted)
+			ui.Row(c.Key("composer-queue-tray-header")).
+				FillWidth().
+				AlignItems(ui.Center).
+				Gap(SpaceTight).
+				Children(func() {
+					ui.Text(c, m.QueueTrayTitle(len(th.QueuedTurns))).
+						FontSize(11).
+						Bold().
+						SingleLine().
+						Shrink(0).
+						TextColor(t.TextMuted)
+					if steerBlocked {
+						ui.Text(c, "· "+m.QueueTrayAutoSteerHint()).
+							FontSize(11).
+							SingleLine().
+							TruncateMiddle().
+							MinWidth(0).
+							TextColor(t.TextMuted)
+					}
+				})
 			for _, q := range th.QueuedTurns {
 				q := q
 				ui.Row(c.Key("queue-item-"+q.QueueID)).
@@ -1784,15 +1800,14 @@ func (app *App) renderQueueTray(c *ui.Context, spec ThemeSpec, th *threadItem, m
 							MinWidth(0).
 							TextColor(t.Text).
 							Grow(1)
-						steerBtn := ui.Button(c.Key("btn-queue-steer-"+q.QueueID), m.QueueTraySteerNow()).
-							KeepFocus().
-							Disabled(syncing || steerBlocked).
-							Padding(SpaceHair+1, Space2)
-						if steerBlocked {
-							steerBtn.Tooltip(m.TooltipUnsupportedSteer())
-						}
-						if steerBtn.Clicked() && !syncing && !steerBlocked {
-							app.promoteQueuedTurn(q.QueueID)
+						if !steerBlocked {
+							steerBtn := ui.Button(c.Key("btn-queue-steer-"+q.QueueID), m.QueueTraySteerNow()).
+								KeepFocus().
+								Disabled(syncing).
+								Padding(SpaceHair+1, Space2)
+							if steerBtn.Clicked() && !syncing {
+								app.promoteQueuedTurn(q.QueueID)
+							}
 						}
 						if ui.Button(c.Key("btn-queue-remove-"+q.QueueID), m.QueueTrayRemove()).
 							KeepFocus().
@@ -2583,12 +2598,16 @@ func (app *App) renderFloatingComposer(c *ui.Context, spec ThemeSpec, th *thread
 						}
 					} else {
 						queueDisabled := syncing
-						queueBtn := zeronComposerPrimaryPill(c, spec, "btn-queue-turn", m.ComposerQueue(), queueTip, queueDisabled, func(ink ui.Color) {
+						sendAfterTurnTip := m.ComposerSendAfterTurnTooltip("Enter")
+						if syncing {
+							sendAfterTurnTip = m.TooltipSyncingBlocked()
+						}
+						queueBtn := zeronComposerPrimaryPill(c, spec, "btn-queue-turn", m.ComposerQueue(), sendAfterTurnTip, queueDisabled, func(ink ui.Color) {
 							ui.Text(c, m.ComposerQueue()).FontSize(12).FontWeight(500).SingleLine().TextColor(ink)
 							ui.Icon(c, iconArrowUp).Size(14, 14).Shrink(0).TextColor(ink)
 						})
 						if queueBtn.Clicked() && !queueDisabled {
-							_ = reg.Execute(vim.ActionComposerQueue, nil)
+							_ = reg.Execute(vim.ActionComposerSubmit, nil)
 						}
 					}
 					return

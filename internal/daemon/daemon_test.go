@@ -2591,9 +2591,11 @@ type controlledHandle struct {
 	canSteer bool
 	blocking bool
 
-	mu      sync.Mutex
-	prompts []string
-	steers  []string
+	mu               sync.Mutex
+	prompts          []string
+	attachments      [][]protocol.ContextAttachment
+	steers           []string
+	failNextStartErr error
 
 	turnStartedCh chan string
 	releaseCh     chan string
@@ -2617,7 +2619,14 @@ func (h *controlledHandle) Capabilities() protocol.Capabilities {
 
 func (h *controlledHandle) StartTurn(_ context.Context, req adapter.TurnRequest) error {
 	h.mu.Lock()
+	if h.failNextStartErr != nil {
+		err := h.failNextStartErr
+		h.failNextStartErr = nil
+		h.mu.Unlock()
+		return err
+	}
 	h.prompts = append(h.prompts, req.Prompt)
+	h.attachments = append(h.attachments, slices.Clone(req.Attachments))
 	h.mu.Unlock()
 
 	h.wg.Add(1)
@@ -2675,6 +2684,22 @@ func (h *controlledHandle) Prompts() []string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return slices.Clone(h.prompts)
+}
+
+func (h *controlledHandle) Attachments() [][]protocol.ContextAttachment {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := make([][]protocol.ContextAttachment, len(h.attachments))
+	for i := range h.attachments {
+		out[i] = slices.Clone(h.attachments[i])
+	}
+	return out
+}
+
+func (h *controlledHandle) SetFailNextStartErr(err error) {
+	h.mu.Lock()
+	h.failNextStartErr = err
+	h.mu.Unlock()
 }
 
 func TestDaemonSourceContextDecoupledFromLiveCheckout(t *testing.T) {
@@ -4908,5 +4933,183 @@ func TestSessionCommandsRPC_LiveObserver_DiscovererCacheSingleflight_AndCommands
 	}
 	if len(resumedCmds) != 1 || resumedCmds[0].Name != "resumed-v2" {
 		t.Fatalf("expected resumed observer commands, got %+v", resumedCmds)
+	}
+}
+
+func TestDaemonNonSteerableQueueAutoDrainAnnotationsAndDispatchError(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	drv := &controlledDriver{kind: protocol.HarnessAntigravity, canSteer: false, blocking: true}
+	srv, _ := startTestServer(t, daemon.Config{
+		Drivers: []adapter.Driver{drv},
+	})
+	cli := dialLocalRPC(t, ctx, srv, srv.LocalToken())
+	repo := initGitRepo(t)
+
+	var openRes daemon.ProjectOpenResult
+	if err := cli.Call(ctx, protocol.MethodProjectOpen, daemon.ProjectOpenParams{Path: repo}, &openRes); err != nil {
+		t.Fatalf("project.open: %v", err)
+	}
+	var sess protocol.Session
+	if err := cli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID: openRes.ID,
+		Title:     "Non-Steerable ACP Queue Session",
+		Harness:   protocol.HarnessAntigravity,
+	}, &sess); err != nil {
+		t.Fatalf("session.create: %v", err)
+	}
+	if sess.Capabilities.CanSteer {
+		t.Fatalf("expected CanSteer=false for non-steerable harness, got %+v", sess.Capabilities)
+	}
+	if err := cli.Call(ctx, protocol.MethodEventsSubscribe, protocol.SubscribeEventsParams{
+		SessionIDs: []string{sess.ID},
+	}, nil); err != nil {
+		t.Fatalf("events.subscribe: %v", err)
+	}
+
+	h := drv.HandleForSession(sess.ID)
+	if h == nil {
+		t.Fatal("expected controlledHandle for session")
+	}
+
+	// 1. Start initial active turn on CanSteer == false session.
+	if err := cli.Call(ctx, protocol.MethodTurnStart, protocol.StartTurnParams{
+		SessionID: sess.ID,
+		Prompt:    "turn-1",
+	}, nil); err != nil {
+		t.Fatalf("turn.start: %v", err)
+	}
+	select {
+	case p := <-h.turnStartedCh:
+		if p != "turn-1" {
+			t.Fatalf("expected turn-1 started, got %q", p)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for turn-1 to start")
+	}
+
+	// 2. Direct turn.steer remains strictly rejected when CanSteer == false.
+	var steerErr *protocol.RPCError
+	err := cli.Call(ctx, protocol.MethodTurnSteer, protocol.SteerTurnParams{
+		SessionID:   sess.ID,
+		Instruction: "should fail steer",
+	}, nil)
+	if !errors.As(err, &steerErr) || steerErr.ErrorCode != protocol.ErrCapabilityUnsupported {
+		t.Fatalf("expected ErrCapabilityUnsupported on turn.steer for CanSteer=false, got %v", err)
+	}
+
+	// 3. Queue two follow-up prompts while turn-1 is running.
+	var q1, q2 protocol.QueueTurnResult
+	if err := cli.Call(ctx, protocol.MethodTurnQueue, protocol.QueueTurnParams{
+		SessionID: sess.ID,
+		Prompt:    "followup-1",
+	}, &q1); err != nil {
+		t.Fatalf("turn.queue followup-1: %v", err)
+	}
+	if q1.QueueID == "" || q1.Position != 1 {
+		t.Fatalf("unexpected q1 result: %+v", q1)
+	}
+	if err := cli.Call(ctx, protocol.MethodTurnQueue, protocol.QueueTurnParams{
+		SessionID: sess.ID,
+		Prompt:    "followup-2",
+	}, &q2); err != nil {
+		t.Fatalf("turn.queue followup-2: %v", err)
+	}
+	if q2.QueueID == "" || q2.Position != 2 {
+		t.Fatalf("unexpected q2 result: %+v", q2)
+	}
+
+	// 4. SubmitAnnotations while running on CanSteer == false queues instead of ErrSessionBusy.
+	var annRes daemon.SubmitAnnotationsRPCResult
+	if err := cli.Call(ctx, protocol.MethodTurnSubmitAnnotations, daemon.SubmitAnnotationsRPCParams{
+		SubmitAnnotationsParams: protocol.SubmitAnnotationsParams{
+			SessionID: sess.ID,
+			Prompt:    "Please fix review note",
+			Annotations: []protocol.InlineAnnotation{
+				{
+					ID:       "ann-1",
+					FilePath: "internal/daemon/orchestrator.go",
+					Side:     "new",
+					Line:     42,
+					Comment:  "Preserve diff_annotation attachment",
+				},
+			},
+		},
+	}, &annRes); err != nil {
+		t.Fatalf("turn.submit_annotations on running CanSteer=false session failed: %v", err)
+	}
+	if annRes.Mode != "queued" || annRes.TurnID == "" || annRes.SessionID != sess.ID {
+		t.Fatalf("expected queued SubmitAnnotationsRPCResult, got %+v", annRes)
+	}
+
+	// 5. Complete turns one by one and verify FIFO auto-dispatch of followup-1, followup-2, and annotations.
+	h.releaseCh <- "end_turn"
+	select {
+	case p := <-h.turnStartedCh:
+		if p != "followup-1" {
+			t.Fatalf("expected followup-1 auto-dispatched next, got %q", p)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for followup-1 auto-dispatch")
+	}
+
+	h.releaseCh <- "end_turn"
+	select {
+	case p := <-h.turnStartedCh:
+		if p != "followup-2" {
+			t.Fatalf("expected followup-2 auto-dispatched next, got %q", p)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for followup-2 auto-dispatch")
+	}
+
+	h.releaseCh <- "end_turn"
+	var annDispatchedPrompt string
+	select {
+	case p := <-h.turnStartedCh:
+		annDispatchedPrompt = p
+		if !strings.Contains(p, "Preserve diff_annotation attachment") || !strings.Contains(p, "Please fix review note") {
+			t.Fatalf("expected queued annotations prompt auto-dispatched, got %q", p)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for queued annotations auto-dispatch")
+	}
+
+	atts := h.Attachments()
+	if len(atts) != 4 || len(atts[3]) != 1 ||
+		atts[3][0].Kind != "diff_annotation" ||
+		atts[3][0].Path != "internal/daemon/orchestrator.go" ||
+		atts[3][0].StartLine != 42 ||
+		atts[3][0].Content != "Preserve diff_annotation attachment" {
+		t.Fatalf("expected diff_annotation attachment preserved on queued annotations turn, got %+v", atts)
+	}
+
+	gotPrompts := h.Prompts()
+	wantPrompts := []string{"turn-1", "followup-1", "followup-2", annDispatchedPrompt}
+	if !slices.Equal(gotPrompts, wantPrompts) {
+		t.Fatalf("executed prompt order = %v, want %v", gotPrompts, wantPrompts)
+	}
+
+	// 6. Verify failed queued auto-dispatch emits EventSessionError instead of being swallowed.
+	var qFail protocol.QueueTurnResult
+	if err := cli.Call(ctx, protocol.MethodTurnQueue, protocol.QueueTurnParams{
+		SessionID: sess.ID,
+		Prompt:    "fail-on-dispatch",
+	}, &qFail); err != nil {
+		t.Fatalf("turn.queue fail-on-dispatch: %v", err)
+	}
+	h.SetFailNextStartErr(errors.New("simulated auto-dispatch failure"))
+	h.releaseCh <- "end_turn"
+
+	errEv := cli.WaitForEvent(t, 3*time.Second, func(env protocol.EventEnvelope) bool {
+		return env.SessionID == sess.ID && env.Type == protocol.EventSessionError
+	})
+	var errPayload protocol.SessionErrorPayload
+	if err := json.Unmarshal(errEv.Payload, &errPayload); err != nil {
+		t.Fatalf("unmarshal EventSessionError: %v", err)
+	}
+	if !errPayload.Recoverable || !strings.Contains(errPayload.Error.Message, "simulated auto-dispatch failure") {
+		t.Fatalf("unexpected EventSessionError payload: %+v", errPayload)
 	}
 }

@@ -988,7 +988,7 @@ fun ThreadWorkspaceScreen(
                                 contentPadding = PaddingValues(horizontal = Space4, vertical = Space3),
                                 verticalArrangement = Arrangement.spacedBy(Space2),
                             ) {
-                                if (renderableTimelineItems.isEmpty()) {
+                                if (renderableTimelineItems.isEmpty() && timeline?.queuedTurns.orEmpty().isEmpty()) {
                                     item(key = "empty-timeline") {
                                         SkeinOutlinedCard(modifier = Modifier.fillMaxWidth()) {
                                             Text(
@@ -2912,6 +2912,47 @@ private fun DraftWorkspaceContent(
 // Explicit 4-Verb Floating Composer + 3 BottomSheet Trigger Chips
 // -----------------------------------------------------------------------------
 
+internal enum class ComposerPrimaryAction {
+    SEND,
+    STEER,
+    QUEUE_AFTER_TURN,
+}
+
+internal data class ComposerActionPresentation(
+    val mode: ComposerPrimaryAction,
+    val primaryLabelKey: String,
+    val placeholderKey: String,
+    val showSecondaryQueueAction: Boolean,
+    val showAutoSteerHint: Boolean,
+)
+
+internal fun resolveComposerActionPresentation(
+    isRunning: Boolean,
+    canSteer: Boolean,
+): ComposerActionPresentation = when {
+    isRunning && canSteer -> ComposerActionPresentation(
+        mode = ComposerPrimaryAction.STEER,
+        primaryLabelKey = SkeinStr.timeline_action_steer,
+        placeholderKey = SkeinStr.timeline_composer_steer_placeholder,
+        showSecondaryQueueAction = true,
+        showAutoSteerHint = false,
+    )
+    isRunning && !canSteer -> ComposerActionPresentation(
+        mode = ComposerPrimaryAction.QUEUE_AFTER_TURN,
+        primaryLabelKey = SkeinStr.timeline_action_send,
+        placeholderKey = SkeinStr.composer_placeholder_auto_steer,
+        showSecondaryQueueAction = false,
+        showAutoSteerHint = true,
+    )
+    else -> ComposerActionPresentation(
+        mode = ComposerPrimaryAction.SEND,
+        primaryLabelKey = SkeinStr.timeline_action_send,
+        placeholderKey = SkeinStr.timeline_composer_placeholder,
+        showSecondaryQueueAction = false,
+        showAutoSteerHint = false,
+    )
+}
+
 @Composable
 private fun ExplicitFourVerbComposer(
     text: String,
@@ -2944,11 +2985,8 @@ private fun ExplicitFourVerbComposer(
     var inputFocused by remember { mutableStateOf(false) }
 
     val canSubmitText = text.isNotBlank() && !isSubmittingDraft
-    val placeholder = when {
-        isRunning && canSteer -> skeinString(SkeinStr.timeline_composer_steer_placeholder)
-        isRunning && !canSteer -> skeinString(SkeinStr.composer_placeholder_queue)
-        else -> skeinString(SkeinStr.timeline_composer_placeholder)
-    }
+    val presentation = resolveComposerActionPresentation(isRunning = isRunning, canSteer = canSteer)
+    val placeholder = skeinString(presentation.placeholderKey)
 
     Surface(
         modifier = Modifier
@@ -3008,6 +3046,16 @@ private fun ExplicitFourVerbComposer(
                         }
                     }
                 }
+            }
+
+            if (presentation.showAutoSteerHint && text.isNotBlank()) {
+                Text(
+                    text = skeinString(SkeinStr.queue_tray_auto_steer_hint),
+                    color = colors.textMuted,
+                    style = SkeinTypographyTokens.monoSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
 
             // Text Input Box
@@ -3182,7 +3230,7 @@ private fun ExplicitFourVerbComposer(
                             }
                         }
 
-                        if (canSteer) {
+                        if (presentation.showSecondaryQueueAction) {
                             Box(
                                 modifier = Modifier
                                     .defaultMinSize(minHeight = 48.dp)
@@ -3218,11 +3266,7 @@ private fun ExplicitFourVerbComposer(
                             }
                         }
 
-                        val primaryVerbLabel = if (canSteer) {
-                            skeinString(SkeinStr.timeline_action_steer)
-                        } else {
-                            skeinString(SkeinStr.composer_action_queue)
-                        }
+                        val primaryVerbLabel = skeinString(presentation.primaryLabelKey)
                         Box(
                             modifier = Modifier
                                 .defaultMinSize(minHeight = 48.dp)
@@ -3419,6 +3463,9 @@ fun ThreadTimelineScreen(
     onRespondApproval: (ApprovalRequest, String) -> Unit,
     modifier: Modifier = Modifier,
     syncProgress: Float? = null,
+    onQueueTurn: (String) -> Unit = onSendOrSteer,
+    onPromoteQueuedTurn: (String) -> Unit = {},
+    onDequeueTurn: (String) -> Unit = {},
 ) {
     val colors = SkeinTheme.colors
     val expandedThoughts = remember(session?.id) { mutableStateMapOf<String, Boolean>() }
@@ -3432,6 +3479,7 @@ fun ThreadTimelineScreen(
     ).joinToString(" · ")
 
     val isRunning = session?.status == ProtocolConstants.SESSION_RUNNING
+    val queuedTurns = timeline?.queuedTurns.orEmpty()
     val items = remember(timeline, session?.harness, isRunning) {
         if (timeline == null) emptyList()
         else buildInterleavedTimelineItems(
@@ -3474,7 +3522,7 @@ fun ThreadTimelineScreen(
             contentPadding = PaddingValues(Space4),
             verticalArrangement = Arrangement.spacedBy(Space2),
         ) {
-            if (items.isEmpty()) {
+            if (items.isEmpty() && queuedTurns.isEmpty()) {
                 item(key = "legacy-empty") {
                     SkeinOutlinedCard(modifier = Modifier.fillMaxWidth()) {
                         Text(
@@ -3529,7 +3577,7 @@ fun ThreadTimelineScreen(
         }
 
         val pending = pendingApprovals.firstOrNull()
-        if (pending != null || session != null) {
+        if (pending != null || queuedTurns.isNotEmpty() || session != null) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -3539,21 +3587,21 @@ fun ThreadTimelineScreen(
                     .padding(vertical = Space2),
                 verticalArrangement = Arrangement.spacedBy(SpaceTight),
             ) {
-                if (pending != null) {
+                if (pending != null || queuedTurns.isNotEmpty()) {
                     TelescopingTraysStack(
                         planSteps = emptyList(),
-                        queuedTurns = emptyList(),
+                        queuedTurns = queuedTurns,
                         lastError = null,
                         pendingApproval = pending,
-                        approvalBoundary = pending.boundary.ifBlank { ProtocolConstants.BOUNDARY_COMMAND },
+                        approvalBoundary = pending?.boundary?.ifBlank { ProtocolConstants.BOUNDARY_COMMAND }.orEmpty(),
                         isHostSyncing = isHostSyncing,
                         syncProgressLabel = syncProgressLabel,
                         syncProgress = syncProgress,
                         canSteer = session?.capabilities?.canSteer == true,
                         isRunning = isRunning,
                         onOpenPlanTab = {},
-                        onPromoteQueuedTurn = {},
-                        onDequeueTurn = {},
+                        onPromoteQueuedTurn = onPromoteQueuedTurn,
+                        onDequeueTurn = onDequeueTurn,
                         onApproveOnce = { onRespondApproval(it, ProtocolConstants.DECISION_APPROVE_ONCE) },
                         onApproveSession = { onRespondApproval(it, ProtocolConstants.DECISION_APPROVE_SESSION) },
                         onDenyApproval = { onRespondApproval(it, ProtocolConstants.DECISION_DENY) },
@@ -3583,14 +3631,18 @@ fun ThreadTimelineScreen(
                         onSendOrSteer = {
                             val toSend = draftText.trim()
                             if (toSend.isNotEmpty()) {
-                                onSendOrSteer(toSend)
+                                if (isRunning && !session.capabilities.canSteer) {
+                                    onQueueTurn(toSend)
+                                } else {
+                                    onSendOrSteer(toSend)
+                                }
                                 draftText = ""
                             }
                         },
                         onQueueTurn = {
                             val toSend = draftText.trim()
                             if (toSend.isNotEmpty()) {
-                                onSendOrSteer(toSend)
+                                onQueueTurn(toSend)
                                 draftText = ""
                             }
                         },

@@ -563,7 +563,7 @@ func TestFourVerbComposerQueueSteerStopAndTelescopingPlanTray(t *testing.T) {
 
 	tt := ui.NewTester(app.View, 1380, 860)
 
-	// --- Part A: Running thread with CanSteer == false still supports Queue + Queue Tray! ---
+	// --- Part A: Running thread with CanSteer == false sends directly to auto-steer Queue Tray (no disabled Steer)! ---
 	if err := tt.Click("Running No-Steer Session"); err != nil {
 		t.Fatalf("select no-steer session: %v", err)
 	}
@@ -576,19 +576,22 @@ func TestFourVerbComposerQueueSteerStopAndTelescopingPlanTray(t *testing.T) {
 	if _, ok := tt.AccessByRole(ui.RoleButton, "Steer"); ok {
 		t.Fatalf("expected no Steer button when CanSteer=false")
 	}
+	if _, ok := tt.AccessByRole(ui.RoleButton, "Queue"); ok {
+		t.Fatalf("expected Queue hidden while draft empty when CanSteer=false")
+	}
 
 	// Queue via <Cmd-S-Enter> while CanSteer == false.
 	tt.Type("i")
 	tt.Type("Queued item one")
-	if accQueue, ok := tt.AccessByRole(ui.RoleButton, "Queue"); !ok || accQueue.Disabled {
-		t.Fatalf("expected Queue button ENABLED even when CanSteer=false, ok=%v acc=%+v", ok, accQueue)
+	if accQueue, ok := tt.AccessByRole(ui.RoleButton, "Queue"); !ok || accQueue.Disabled || !strings.Contains(accQueue.Description, "automatically steers after this turn") {
+		t.Fatalf("expected Queue pill ENABLED with auto-steer tooltip when CanSteer=false, ok=%v acc=%+v", ok, accQueue)
 	}
 	if _, ok := tt.AccessByRole(ui.RoleButton, "Steer"); ok {
 		t.Fatalf("expected no Steer button when CanSteer=false even with draft")
 	}
 	tt.Key(ui.Cmd|ui.Shift, ui.KeyEnter)
 	waitForCondition(t, tt, 3*time.Second, func() bool {
-		return tt.HasText("Queued (1)") && tt.HasText("Queued item one")
+		return tt.HasText("Queued (1)") && tt.HasText("Auto-steers after this turn") && tt.HasText("Queued item one")
 	}, "queue tray rendered on <Cmd-S-Enter> with CanSteer=false")
 
 	// Queue second item via <A-Enter>.
@@ -598,16 +601,41 @@ func TestFourVerbComposerQueueSteerStopAndTelescopingPlanTray(t *testing.T) {
 		return tt.HasText("Queued (2)") && tt.HasText("Queued item two")
 	}, "second queued item via <A-Enter>")
 
-	// Steer now button on Queue Tray must be disabled when CanSteer == false, while Remove works.
-	if accSteerNow, ok := tt.AccessByRole(ui.RoleButton, "Steer now"); !ok || !accSteerNow.Disabled {
-		t.Fatalf("expected Queue Tray Steer now disabled when CanSteer=false, ok=%v acc=%+v", ok, accSteerNow)
+	// Queue third item via <Cmd-Enter> (direct send -> auto-steer queue, never unsupported error).
+	tt.Type("Queued item three")
+	tt.Key(ui.Cmd, ui.KeyEnter)
+	waitForCondition(t, tt, 3*time.Second, func() bool {
+		return tt.HasText("Queued (3)") && tt.HasText("Queued item three")
+	}, "third queued item via <Cmd-Enter> on CanSteer=false")
+
+	// Queue fourth item via clicking primary Queue pill.
+	tt.Type("Queued item four")
+	if err := tt.Click("Queue"); err != nil {
+		t.Fatalf("click Queue pill on CanSteer=false: %v", err)
+	}
+	waitForCondition(t, tt, 3*time.Second, func() bool {
+		return tt.HasText("Queued (4)") && tt.HasText("Queued item four")
+	}, "fourth queued item via clicking Queue pill on CanSteer=false")
+
+	if tt.HasText("does not support mid-turn steering") {
+		t.Fatalf("unexpected unsupported-steer copy on CanSteer=false; texts=%v", tt.Texts())
+	}
+
+	// Queue Tray must NOT render a disabled Steer now button when CanSteer == false, while Remove works.
+	if accSteerNow, ok := tt.AccessByRole(ui.RoleButton, "Steer now"); ok {
+		t.Fatalf("expected no Steer now button on Queue Tray when CanSteer=false, got acc=%+v", accSteerNow)
 	}
 	if err := tt.Click("Remove"); err != nil {
 		t.Fatalf("click Remove on Queue Tray: %v", err)
 	}
 	waitForCondition(t, tt, 3*time.Second, func() bool {
-		return tt.HasText("Queued (1)") && !tt.HasText("Queued item one")
+		return tt.HasText("Queued (3)") && !tt.HasText("Queued item one")
 	}, "Queue Tray Remove dequeued item")
+	srv.mu.Lock()
+	if len(srv.steeredCalls) != 0 || len(srv.queuedCalls) != 4 {
+		t.Fatalf("expected 0 steers and 4 queued calls on CanSteer=false, got steers=%d queued=%d", len(srv.steeredCalls), len(srv.queuedCalls))
+	}
+	srv.mu.Unlock()
 	tt.Key(0, ui.KeyEscape)
 
 	// --- Part B: Running thread with CanSteer == true supports Queue -> Steer now, <Cmd-Enter> Steer, and <Space>tx Stop ---

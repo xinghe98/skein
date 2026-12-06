@@ -2112,7 +2112,8 @@ func (o *Orchestrator) CancelTurn(ctx context.Context, sessionID, turnID string)
 }
 
 // SubmitAnnotations delivers inline Diff review annotations to sessionID: steering the
-// active turn if running & CanSteer, or starting a new turn otherwise.
+// active turn if running & CanSteer, queueing when running & non-steerable (or if steering
+// fails), or starting a new turn otherwise (returning "steered" | "started" | "queued").
 func (o *Orchestrator) SubmitAnnotations(
 	ctx context.Context,
 	params protocol.SubmitAnnotationsParams,
@@ -2134,29 +2135,6 @@ func (o *Orchestrator) SubmitAnnotations(
 	}
 
 	formatted := formatAnnotationsPrompt(params.Prompt, params.Annotations)
-
-	if ls, ok := o.getLiveSession(sessionID); ok && sess.Capabilities.CanSteer {
-		ls.mu.Lock()
-		running := ls.activeTurn != nil
-		var activeTurnID string
-		if running {
-			activeTurnID = ls.activeTurn.turnID
-		}
-		ls.mu.Unlock()
-
-		if running {
-			tID, steerErr := o.SteerTurn(ctx, protocol.SteerTurnParams{
-				SessionID:   sessionID,
-				TurnID:      activeTurnID,
-				Instruction: formatted,
-				Annotations: params.Annotations,
-			}, clientMsgID)
-			if steerErr == nil {
-				return tID, "steered", nil
-			}
-		}
-	}
-
 	attachments := make([]protocol.ContextAttachment, 0, len(params.Annotations))
 	for _, ann := range params.Annotations {
 		attachments = append(attachments, protocol.ContextAttachment{
@@ -2167,12 +2145,58 @@ func (o *Orchestrator) SubmitAnnotations(
 			Content:   ann.Comment,
 		})
 	}
+
+	queueFallback := func() (string, string, error) {
+		qRes, qErr := o.QueueTurn(ctx, protocol.QueueTurnParams{
+			SessionID:   sessionID,
+			Prompt:      formatted,
+			Attachments: attachments,
+		})
+		if qErr != nil {
+			return "", "", qErr
+		}
+		if qRes.Position == 0 {
+			return qRes.QueueID, "started", nil
+		}
+		return qRes.QueueID, "queued", nil
+	}
+
+	running := false
+	var activeTurnID string
+	if ls, ok := o.getLiveSession(sessionID); ok {
+		ls.mu.Lock()
+		if ls.activeTurn != nil {
+			running = true
+			activeTurnID = ls.activeTurn.turnID
+		}
+		ls.mu.Unlock()
+	}
+
+	if running && sess.Capabilities.CanSteer {
+		tID, steerErr := o.SteerTurn(ctx, protocol.SteerTurnParams{
+			SessionID:   sessionID,
+			TurnID:      activeTurnID,
+			Instruction: formatted,
+			Annotations: params.Annotations,
+		}, clientMsgID)
+		if steerErr == nil {
+			return tID, "steered", nil
+		}
+	}
+	if running {
+		return queueFallback()
+	}
+
 	tID, startErr := o.StartTurn(ctx, protocol.StartTurnParams{
 		SessionID:   sessionID,
 		Prompt:      formatted,
 		Attachments: attachments,
 	}, clientMsgID)
 	if startErr != nil {
+		var rpcErr *protocol.RPCError
+		if errors.As(startErr, &rpcErr) && rpcErr.ErrorCode == protocol.ErrSessionBusy {
+			return queueFallback()
+		}
 		return "", "", startErr
 	}
 	return tID, "started", nil
@@ -3834,11 +3858,23 @@ func (o *Orchestrator) triggerQueuedTurnDispatch(ls *liveSession, item queuedTur
 		if err == nil {
 			o.hub.Publish(env)
 		}
-		_, _ = o.startTurnOnLive(o.bgCtx, ls, protocol.StartTurnParams{
+		_, startErr := o.startTurnOnLive(o.bgCtx, ls, protocol.StartTurnParams{
 			SessionID:   ls.sessionID,
 			Prompt:      item.prompt,
 			Attachments: item.attachments,
 		}, "", item.hopDepth, releaseOnce)
+		if startErr != nil && o.bgCtx.Err() == nil {
+			rpcErr, ok := toRPCError(startErr).(*protocol.RPCError)
+			if !ok || rpcErr == nil {
+				rpcErr = protocol.NewRPCError(protocol.CodeInternalError, protocol.ErrInternal, startErr.Error(), nil)
+			}
+			if errEnv, appErr := o.store.AppendEvent(o.bgCtx, ls.sessionID, "", protocol.EventSessionError, protocol.SessionErrorPayload{
+				Error:       *rpcErr,
+				Recoverable: true,
+			}); appErr == nil {
+				o.hub.Publish(errEnv)
+			}
+		}
 	})
 	if !dispatched {
 		ls.mu.Lock()

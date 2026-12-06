@@ -114,24 +114,65 @@ func TestComposerCtrlEnterSteerInVimInsertVimNormalAndStandardModes(t *testing.T
 		}
 		srv.mu.Unlock()
 
-		// 3. Running thread with CanSteer=false: Ctrl+Enter shows unsupported-steer toast and preserves draft.
+		// 3. Running thread with CanSteer=false: empty draft shows Zeron circular Stop only; typing reveals enabled Queue pill; Ctrl+Enter and plain Enter directly queue to auto-steer after turn.
 		if err := tt.Click("Running No-Steer Thread"); err != nil {
 			t.Fatalf("select no-steer thread: %v", err)
 		}
-		tt.Type("i")
-		tt.Type("Blocked Ctrl+Enter steer")
-		tt.Key(ui.Ctrl, ui.KeyEnter)
-		tt.Frame()
-		if !tt.HasText("does not support mid-turn steering") {
-			t.Fatalf("expected unsupported-steer toast on Ctrl+Enter; texts=%v", tt.Texts())
+		if _, ok := tt.AccessByRole(ui.RoleButton, "Steer"); ok {
+			t.Fatalf("expected no Steer button when CanSteer=false; texts=%v", tt.Texts())
 		}
-		if app.ComposerDraft() != "Blocked Ctrl+Enter steer" {
-			t.Fatalf("expected draft preserved when steer unsupported, got %q", app.ComposerDraft())
+		if _, ok := tt.AccessByRole(ui.RoleButton, "Queue"); ok {
+			t.Fatalf("expected Queue hidden while draft empty on !CanSteer (Zeron Stop morph); texts=%v", tt.Texts())
+		}
+		requireAccess(t, tt, ui.RoleButton, "Stop")
+		tt.Type("i")
+		tt.Type("Auto-steer via Ctrl+Enter")
+		queueNoSteer := requireAccess(t, tt, ui.RoleButton, "Queue")
+		if queueNoSteer.Disabled || !strings.Contains(queueNoSteer.Description, "automatically steers after this turn") {
+			t.Fatalf("expected enabled Queue pill with auto-steer tooltip when draft is non-empty on !CanSteer: %+v", queueNoSteer)
+		}
+		tt.Key(ui.Ctrl, ui.KeyEnter)
+		waitForCondition(t, tt, 3*time.Second, func() bool {
+			srv.mu.Lock()
+			n := len(srv.queuedCalls)
+			srv.mu.Unlock()
+			return n == 1 && tt.HasText("Queued (1)") && tt.HasText("Auto-steers after this turn") && tt.HasText("Auto-steer via Ctrl+Enter")
+		}, "Ctrl+Enter on running !CanSteer thread dispatched turn.queue")
+
+		if tt.HasText("does not support mid-turn steering") {
+			t.Fatalf("unexpected unsupported-steer text after Ctrl+Enter; texts=%v", tt.Texts())
+		}
+		if _, ok := tt.AccessByRole(ui.RoleButton, "Steer now"); ok {
+			t.Fatalf("expected no disabled Steer now button on !CanSteer queue tray")
+		}
+		requireAccess(t, tt, ui.RoleButton, "Remove")
+		if app.ComposerDraft() != "" {
+			t.Fatalf("expected empty draft after queueing via Ctrl+Enter, got %q", app.ComposerDraft())
+		}
+		if app.Vim().Mode() != vim.ModeInsert || app.Vim().Context() != vim.CtxComposer {
+			t.Fatalf("expected composer to remain in INSERT mode for consecutive follow-ups, got %s/%s", app.Vim().Mode(), app.Vim().Context())
 		}
 
-		// Clear draft, exit to timeline, switch to idle thread -> Ctrl+Enter starts turn normally.
+		// Plain Enter in INSERT mode on !CanSteer also queues directly without error.
+		tt.Type("Auto-steer via plain Enter")
+		tt.Key(0, ui.KeyEnter)
+		waitForCondition(t, tt, 3*time.Second, func() bool {
+			srv.mu.Lock()
+			n := len(srv.queuedCalls)
+			srv.mu.Unlock()
+			return n == 2 && tt.HasText("Queued (2)") && tt.HasText("Auto-steer via plain Enter")
+		}, "plain Enter on running !CanSteer thread dispatched turn.queue")
+
+		srv.mu.Lock()
+		if len(srv.startedTurns) != 0 || len(srv.steeredCalls) != 2 ||
+			srv.queuedCalls[0].Prompt != "Auto-steer via Ctrl+Enter" ||
+			srv.queuedCalls[1].Prompt != "Auto-steer via plain Enter" {
+			t.Fatalf("unexpected RPCs after !CanSteer submits: starts=%d steers=%d queued=%+v", len(srv.startedTurns), len(srv.steeredCalls), srv.queuedCalls)
+		}
+		srv.mu.Unlock()
+
+		// Exit to timeline, switch to idle thread -> Ctrl+Enter starts turn normally.
 		tt.Key(0, ui.KeyEscape)
-		tt.Type("dd")
 		tt.Type(" k")
 		if err := tt.Click("Idle Thread"); err != nil {
 			t.Fatalf("select idle thread: %v", err)
@@ -197,23 +238,50 @@ func TestComposerCtrlEnterSteerInVimInsertVimNormalAndStandardModes(t *testing.T
 			t.Fatalf("expected empty draft after Standard Ctrl+Enter steer, got %q", app.ComposerDraft())
 		}
 
-		// 2. Running non-steerable thread in Standard mode: Ctrl+Enter shows toast & keeps draft.
+		// 2. Running non-steerable thread in Standard mode: Ctrl+Enter and primary Queue pill click directly queue to auto-steer after turn.
 		if err := tt.Click("Running No-Steer Thread"); err != nil {
 			t.Fatalf("select no-steer thread: %v", err)
 		}
-		tt.Type("Blocked Standard Ctrl+Enter")
+		tt.Type("Auto-steer Standard Ctrl+Enter")
 		tt.Key(ui.Ctrl, ui.KeyEnter)
-		tt.Frame()
-		if !tt.HasText("does not support mid-turn steering") {
-			t.Fatalf("expected unsupported-steer toast in Standard mode; texts=%v", tt.Texts())
+		waitForCondition(t, tt, 3*time.Second, func() bool {
+			srv.mu.Lock()
+			n := len(srv.queuedCalls)
+			srv.mu.Unlock()
+			return n == 1 && tt.HasText("Queued (1)") && tt.HasText("Auto-steers after this turn") && tt.HasText("Auto-steer Standard Ctrl+Enter")
+		}, "Ctrl+Enter in Standard mode on !CanSteer dispatched turn.queue")
+
+		if tt.HasText("does not support mid-turn steering") {
+			t.Fatalf("unexpected unsupported-steer toast in Standard mode; texts=%v", tt.Texts())
 		}
-		if app.ComposerDraft() != "Blocked Standard Ctrl+Enter" {
-			t.Fatalf("expected draft preserved in Standard mode, got %q", app.ComposerDraft())
+		if _, ok := tt.AccessByRole(ui.RoleButton, "Steer now"); ok {
+			t.Fatalf("expected no Steer now button on !CanSteer queue tray in Standard mode")
+		}
+		if app.ComposerDraft() != "" {
+			t.Fatalf("expected empty draft after Standard mode Ctrl+Enter queue, got %q", app.ComposerDraft())
 		}
 
-		// 3. Idle thread in Standard mode: clear draft, type prompt, Ctrl+Enter starts turn.
-		tt.Key(ui.Cmd, ui.KeyA)
-		tt.Key(0, ui.KeyBackspace)
+		// Clicking primary Queue pill in Standard mode also queues directly and keeps composer ready for typing.
+		tt.Type("Auto-steer Standard Click")
+		if err := tt.Click("Queue"); err != nil {
+			t.Fatalf("click Queue pill in Standard mode: %v", err)
+		}
+		waitForCondition(t, tt, 3*time.Second, func() bool {
+			srv.mu.Lock()
+			n := len(srv.queuedCalls)
+			srv.mu.Unlock()
+			return n == 2 && tt.HasText("Queued (2)") && tt.HasText("Auto-steer Standard Click")
+		}, "clicking Queue pill in Standard mode on !CanSteer dispatched turn.queue")
+
+		srv.mu.Lock()
+		if len(srv.startedTurns) != 0 || len(srv.steeredCalls) != 1 ||
+			srv.queuedCalls[0].Prompt != "Auto-steer Standard Ctrl+Enter" ||
+			srv.queuedCalls[1].Prompt != "Auto-steer Standard Click" {
+			t.Fatalf("unexpected RPCs in Standard mode !CanSteer: starts=%d steers=%d queued=%+v", len(srv.startedTurns), len(srv.steeredCalls), srv.queuedCalls)
+		}
+		srv.mu.Unlock()
+
+		// 3. Idle thread in Standard mode: type prompt, Ctrl+Enter starts turn.
 		if err := tt.Click("Idle Thread"); err != nil {
 			t.Fatalf("select idle thread: %v", err)
 		}
@@ -231,43 +299,58 @@ func TestComposerCtrlEnterSteerInVimInsertVimNormalAndStandardModes(t *testing.T
 
 func TestComposerSteerButtonAndHintsBilingual(t *testing.T) {
 	cases := []struct {
-		locale       string
-		stopBtn      string
-		steerBtn     string
-		queueBtn     string
-		sendBtn      string
-		steerTooltip string
-		queueTooltip string
-		sendTooltip  string
-		idleHint     string
-		noSteerTitle string
-		idleTitle    string
+		locale               string
+		stopBtn              string
+		steerBtn             string
+		queueBtn             string
+		sendBtn              string
+		steerTooltip         string
+		queueTooltip         string
+		sendTooltip          string
+		sendAfterTurnTooltip string
+		autoSteerHint        string
+		steerNowBtn          string
+		removeBtn            string
+		forbiddenUnsupported string
+		idleHint             string
+		noSteerTitle         string
+		idleTitle            string
 	}{
 		{
-			locale:       "en-US",
-			stopBtn:      "Stop",
-			steerBtn:     "Steer",
-			queueBtn:     "Queue",
-			sendBtn:      "Send",
-			steerTooltip: "Steer the active turn",
-			queueTooltip: "Queue for after this turn",
-			sendTooltip:  "Enter",
-			idleHint:     "Enter to send · Shift+Enter for newline",
-			noSteerTitle: "Running No-Steer Thread",
-			idleTitle:    "Idle Thread",
+			locale:               "en-US",
+			stopBtn:              "Stop",
+			steerBtn:             "Steer",
+			queueBtn:             "Queue",
+			sendBtn:              "Send",
+			steerTooltip:         "Steer the active turn",
+			queueTooltip:         "Queue for after this turn",
+			sendTooltip:          "Enter",
+			sendAfterTurnTooltip: "automatically steers after this turn",
+			autoSteerHint:        "Auto-steers after this turn",
+			steerNowBtn:          "Steer now",
+			removeBtn:            "Remove",
+			forbiddenUnsupported: "does not support mid-turn steering",
+			idleHint:             "Enter to send · Shift+Enter for newline",
+			noSteerTitle:         "Running No-Steer Thread",
+			idleTitle:            "Idle Thread",
 		},
 		{
-			locale:       "zh-CN",
-			stopBtn:      "停止",
-			steerBtn:     "引导",
-			queueBtn:     "排队",
-			sendBtn:      "发送",
-			steerTooltip: "引导当前轮次",
-			queueTooltip: "排队，本轮结束后发送",
-			sendTooltip:  "Enter",
-			idleHint:     "Enter 发送 · Shift+Enter 换行",
-			noSteerTitle: "Running No-Steer Thread",
-			idleTitle:    "Idle Thread",
+			locale:               "zh-CN",
+			stopBtn:              "停止",
+			steerBtn:             "引导",
+			queueBtn:             "排队",
+			sendBtn:              "发送",
+			steerTooltip:         "引导当前轮次",
+			queueTooltip:         "排队，本轮结束后发送",
+			sendTooltip:          "Enter",
+			sendAfterTurnTooltip: "本轮结束后自动引导",
+			autoSteerHint:        "本轮结束后自动引导",
+			steerNowBtn:          "立即引导",
+			removeBtn:            "移除",
+			forbiddenUnsupported: "不支持中途引导",
+			idleHint:             "Enter 发送 · Shift+Enter 换行",
+			noSteerTitle:         "Running No-Steer Thread",
+			idleTitle:            "Idle Thread",
 		},
 	}
 
@@ -336,12 +419,28 @@ func TestComposerSteerButtonAndHintsBilingual(t *testing.T) {
 				t.Fatalf("[%s] expected queue tooltip containing %q and dynamic keycap, got %q", tc.locale, tc.queueTooltip, queueAcc.Description)
 			}
 			tt.Key(0, ui.KeyEscape)
+			tt.Type("dd")
 
-			// Running non-steerable thread with draft: primary button is labeled Queue pill (distinct from idle Send & Steer without hovering).
+			// Running non-steerable thread: empty draft morphs to circular Stop (no Steer or Queue); typing reveals primary labeled Queue pill with auto-steer tooltip.
 			tt.Type(" k")
 			if err := tt.Click(tc.noSteerTitle); err != nil {
 				t.Fatalf("[%s] click %q: %v", tc.locale, tc.noSteerTitle, err)
 			}
+			noSteerStop := requireAccess(t, tt, ui.RoleButton, tc.stopBtn)
+			assertZeronCircle(t, tc.locale, tc.stopBtn, noSteerStop.Bounds)
+			if _, ok := tt.AccessByRole(ui.RoleButton, tc.steerBtn); ok {
+				t.Fatalf("[%s] expected no disabled %q button when CanSteer=false", tc.locale, tc.steerBtn)
+			}
+			if _, ok := tt.AccessByRole(ui.RoleButton, tc.queueBtn); ok {
+				t.Fatalf("[%s] expected %q hidden when draft empty on CanSteer=false (Zeron Stop morph)", tc.locale, tc.queueBtn)
+			}
+			if tt.HasText(tc.forbiddenUnsupported) {
+				t.Fatalf("[%s] forbidden unsupported-steer copy rendered: texts=%v", tc.locale, tt.Texts())
+			}
+
+			// Typing draft reveals secondary Stop circle + enabled primary labeled Queue pill (distinct from idle Send & Steer without hovering).
+			tt.Type("i")
+			tt.Type("follow up")
 			noSteerQueue := requireAccess(t, tt, ui.RoleButton, tc.queueBtn)
 			if noSteerQueue.Disabled {
 				t.Fatalf("[%s] expected %q enabled when CanSteer=false with draft: %+v", tc.locale, tc.queueBtn, noSteerQueue)
@@ -350,15 +449,43 @@ func TestComposerSteerButtonAndHintsBilingual(t *testing.T) {
 			if !tt.HasText(tc.queueBtn) {
 				t.Fatalf("[%s] expected visible Queue text %q on primary pill without hovering; texts=%v", tc.locale, tc.queueBtn, tt.Texts())
 			}
+			if !strings.Contains(noSteerQueue.Description, tc.sendAfterTurnTooltip) || !strings.Contains(noSteerQueue.Description, "Enter") {
+				t.Fatalf("[%s] expected auto-steer tooltip containing %q and Enter, got %q", tc.locale, tc.sendAfterTurnTooltip, noSteerQueue.Description)
+			}
+			if strings.Contains(noSteerQueue.Description, tc.forbiddenUnsupported) || tt.HasText(tc.forbiddenUnsupported) {
+				t.Fatalf("[%s] forbidden unsupported-steer copy rendered: desc=%q texts=%v", tc.locale, noSteerQueue.Description, tt.Texts())
+			}
 			if _, ok := tt.AccessByRole(ui.RoleButton, tc.steerBtn); ok {
-				t.Fatalf("[%s] expected no disabled Steer button when CanSteer=false", tc.locale)
+				t.Fatalf("[%s] expected no disabled %q button when CanSteer=false with draft", tc.locale, tc.steerBtn)
 			}
 
-			// Clear draft, then select idle thread: 28x28 circular Send button (no "Send ↵" text), disabled when empty, enabled with draft.
-			tt.Type("i")
-			tt.Key(ui.Cmd, ui.KeyA)
-			tt.Key(0, ui.KeyBackspace)
+			// Clicking Queue pill sends via turn.queue and shows auto-steer Queue Tray (omitting Steer now).
+			if err := tt.Click(tc.queueBtn); err != nil {
+				t.Fatalf("[%s] click %q on !CanSteer thread: %v", tc.locale, tc.queueBtn, err)
+			}
+			waitForCondition(t, tt, 3*time.Second, func() bool {
+				srv.mu.Lock()
+				n := len(srv.queuedCalls)
+				srv.mu.Unlock()
+				return n == 1 && tt.HasText(tc.autoSteerHint) && tt.HasText("follow up")
+			}, "clicking Queue pill on running !CanSteer queues with auto-steer hint")
+
+			if _, ok := tt.AccessByRole(ui.RoleButton, tc.steerNowBtn); ok {
+				t.Fatalf("[%s] expected no %q button in Queue Tray when CanSteer=false", tc.locale, tc.steerNowBtn)
+			}
+			requireAccess(t, tt, ui.RoleButton, tc.removeBtn)
+			if tt.HasText(tc.forbiddenUnsupported) {
+				t.Fatalf("[%s] forbidden unsupported-steer copy rendered after send; texts=%v", tc.locale, tt.Texts())
+			}
+			srv.mu.Lock()
+			if len(srv.startedTurns) != 0 || len(srv.steeredCalls) != 0 {
+				t.Fatalf("[%s] expected 0 turn.start/turn.steer on !CanSteer click, got starts=%d steers=%d", tc.locale, len(srv.startedTurns), len(srv.steeredCalls))
+			}
+			srv.mu.Unlock()
+
+			// Exit to timeline, then select idle thread: 28x28 circular Send button (no "Send ↵" text), disabled when empty, enabled with draft.
 			tt.Key(0, ui.KeyEscape)
+			tt.Type(" k")
 			if err := tt.Click(tc.idleTitle); err != nil {
 				t.Fatalf("[%s] click %q: %v", tc.locale, tc.idleTitle, err)
 			}

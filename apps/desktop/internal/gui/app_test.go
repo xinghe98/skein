@@ -3,6 +3,7 @@ package gui_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -1137,8 +1138,10 @@ type guiMockSyncServer struct {
 	dropNextTurnStart *atomic.Bool
 	onTurnStart       func(clientMsgID string)
 
-	streamMu  sync.Mutex
-	activeSrv *pipeJSONStream
+	streamMu    sync.Mutex
+	activeSrv   *pipeJSONStream
+	queuedCalls []protocol.QueueTurnParams
+	steerCalls  []protocol.SteerTurnParams
 }
 
 func (m *guiMockSyncServer) PushEvent(ev protocol.EventEnvelope) {
@@ -1265,6 +1268,37 @@ func (m *guiMockSyncServer) serve(s *pipeJSONStream) {
 				Command:    "rm -rf /tmp/stale",
 				Options:    []protocol.ApprovalDecision{protocol.DecisionApproveOnce, protocol.DecisionApproveSession, protocol.DecisionDeny},
 			}})
+		case protocol.MethodTurnQueue:
+			var p protocol.QueueTurnParams
+			_ = json.Unmarshal(req.Params, &p)
+			m.streamMu.Lock()
+			m.queuedCalls = append(m.queuedCalls, p)
+			pos := len(m.queuedCalls)
+			m.streamMu.Unlock()
+			qid := fmt.Sprintf("q-sync-%d", pos)
+			sendOK(protocol.QueueTurnResult{
+				QueueID:   qid,
+				SessionID: p.SessionID,
+				Position:  pos,
+			})
+			seq := m.serverSeq.Add(1)
+			evQ, _ := protocol.NewEventEnvelope(seq, seq, p.SessionID, "", time.Now().UTC(), protocol.EventTurnQueued, protocol.TurnQueuedPayload{
+				QueueID:   qid,
+				SessionID: p.SessionID,
+				Prompt:    p.Prompt,
+				Action:    "queued",
+				Position:  pos,
+			})
+			if evQ != nil {
+				go m.PushEvent(*evQ)
+			}
+		case protocol.MethodTurnSteer:
+			var p protocol.SteerTurnParams
+			_ = json.Unmarshal(req.Params, &p)
+			m.streamMu.Lock()
+			m.steerCalls = append(m.steerCalls, p)
+			m.streamMu.Unlock()
+			sendOK(map[string]any{"ok": true})
 		case protocol.MethodTurnStart:
 			var p struct {
 				ClientMsgID string `json:"client_msg_id"`
@@ -1762,22 +1796,42 @@ action = "mode.normal"
 	if !tt.HasText("Stop") || !tt.HasText("Open in nvim") {
 		t.Fatalf("expected Stop + Open in nvim at 920x580; texts=%v", tt.Texts())
 	}
+	if _, ok := tt.AccessByRole(ui.RoleButton, "Steer"); ok {
+		t.Fatalf("expected no disabled Steer button when CanSteer=false; texts=%v", tt.Texts())
+	}
 
-	// S6: Entering INSERT & pressing explicit <Ctrl+Enter> while CanSteer=false shows unsupported-steer toast & keeps draft!
+	// Entering INSERT & pressing <Ctrl+Enter> while CanSteer=false directly queues to auto-steer after turn & stays in INSERT!
 	tt.Type("i")
-	tt.Type("Blocked steer draft")
+	tt.Type("Auto-steer draft")
+	if accQ, ok := tt.AccessByRole(ui.RoleButton, "Queue"); !ok || accQ.Disabled || !strings.Contains(accQ.Description, "automatically steers after this turn") {
+		t.Fatalf("expected enabled Queue pill with auto-steer tooltip on running !CanSteer with draft, ok=%v acc=%+v", ok, accQ)
+	}
 	tt.Key(ui.Ctrl, ui.KeyEnter)
-	tt.Frame()
-	if !tt.HasText("does not support mid-turn steering") {
-		t.Fatalf("expected steer lockout toast on explicit Ctrl+Enter; texts=%v", tt.Texts())
+	waitForCondition(t, tt, 3*time.Second, func() bool {
+		return tt.HasText("Queued (1)") && tt.HasText("Auto-steers after this turn") && tt.HasText("Auto-steer draft")
+	}, "Ctrl+Enter while CanSteer=false queues into auto-steer tray")
+	if tt.HasText("does not support mid-turn steering") {
+		t.Fatalf("unexpected unsupported-steer toast on Ctrl+Enter; texts=%v", tt.Texts())
+	}
+	if _, ok := tt.AccessByRole(ui.RoleButton, "Steer now"); ok {
+		t.Fatalf("expected no Steer now button on !CanSteer queue tray")
 	}
 	accComposer, ok := tt.AccessByRole(ui.RoleTextField, "Send")
-	if !ok || !strings.Contains(accComposer.Value, "Blocked steer draft") {
-		t.Fatalf("expected preserved composer draft in RoleTextBox Value, ok=%v acc=%+v", ok, accComposer)
+	if !ok || accComposer.Value != "" {
+		t.Fatalf("expected cleared composer draft after direct queue send, ok=%v acc=%+v", ok, accComposer)
+	}
+	srv.streamMu.Lock()
+	if len(srv.queuedCalls) != 1 || len(srv.steerCalls) != 0 {
+		t.Fatalf("expected 1 turn.queue and 0 turn.steer calls, got queued=%d steer=%d", len(srv.queuedCalls), len(srv.steerCalls))
+	}
+	srv.streamMu.Unlock()
+	if app.Vim().Mode() != vim.ModeInsert {
+		t.Fatalf("expected Vim to stay in INSERT after queueing follow-up, got %s", app.Vim().Mode())
 	}
 
 	// Push live ToolCall, SessionError (ErrAntigravityPrintBlocked), and ApprovalRequested while in INSERT!
-	evTool, _ := protocol.NewEventEnvelope(2, 1, "sess-sync", "turn-1", time.Now(), protocol.EventToolCallStarted, protocol.ToolCallPayload{
+	seqTool := srv.serverSeq.Add(1)
+	evTool, _ := protocol.NewEventEnvelope(seqTool, seqTool, "sess-sync", "turn-1", time.Now(), protocol.EventToolCallStarted, protocol.ToolCallPayload{
 		ToolCallID: "tc-1",
 		Name:       "run_tests",
 		Kind:       "execute",
@@ -1786,12 +1840,14 @@ action = "mode.normal"
 	})
 	srv.PushEvent(*evTool)
 
-	evErr, _ := protocol.NewEventEnvelope(3, 2, "sess-sync", "turn-1", time.Now(), protocol.EventSessionError, protocol.SessionErrorPayload{
+	seqErr := srv.serverSeq.Add(1)
+	evErr, _ := protocol.NewEventEnvelope(seqErr, seqErr, "sess-sync", "turn-1", time.Now(), protocol.EventSessionError, protocol.SessionErrorPayload{
 		Error: *protocol.NewRPCError(protocol.CodePolicyViolation, protocol.ErrAntigravityPrintBlocked, "blocked", nil),
 	})
 	srv.PushEvent(*evErr)
 
-	evAppr, _ := protocol.NewEventEnvelope(4, 3, "sess-sync", "turn-1", time.Now(), protocol.EventApprovalRequested, protocol.ApprovalRequest{
+	seqAppr := srv.serverSeq.Add(1)
+	evAppr, _ := protocol.NewEventEnvelope(seqAppr, seqAppr, "sess-sync", "turn-1", time.Now(), protocol.EventApprovalRequested, protocol.ApprovalRequest{
 		ApprovalID: "appr-hook-1",
 		SessionID:  "sess-sync",
 		Kind:       protocol.ApprovalCommand,

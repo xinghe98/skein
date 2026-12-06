@@ -3578,6 +3578,18 @@ func (msgs Messages) ComposerSendTooltip() string {
 	return Catalog.Format(msgs.locale, "composerSendTooltip", nil)
 }
 
+// ComposerSendAfterTurnTooltip says "Send now; automatically steers after this turn ({key})"
+// in the language the app shows.
+func ComposerSendAfterTurnTooltip(key string) string {
+	return In(i18n.Locale()).ComposerSendAfterTurnTooltip(key)
+}
+
+// ComposerSendAfterTurnTooltip says "Send now; automatically steers after this turn ({key})"
+// in the language of msgs.
+func (msgs Messages) ComposerSendAfterTurnTooltip(key string) string {
+	return Catalog.Format(msgs.locale, "composerSendAfterTurnTooltip", map[string]any{"key": key})
+}
+
 // ComposerSteerTooltip says "Steer the active turn ({key})"
 // in the language the app shows.
 func ComposerSteerTooltip(key string) string { return In(i18n.Locale()).ComposerSteerTooltip(key) }
@@ -3606,6 +3618,16 @@ func QueueTrayTitle(count int) string { return In(i18n.Locale()).QueueTrayTitle(
 // in the language of msgs.
 func (msgs Messages) QueueTrayTitle(count int) string {
 	return Catalog.Format(msgs.locale, "queueTrayTitle", map[string]any{"count": count})
+}
+
+// QueueTrayAutoSteerHint says "Auto-steers after this turn"
+// in the language the app shows.
+func QueueTrayAutoSteerHint() string { return In(i18n.Locale()).QueueTrayAutoSteerHint() }
+
+// QueueTrayAutoSteerHint says "Auto-steers after this turn"
+// in the language of msgs.
+func (msgs Messages) QueueTrayAutoSteerHint() string {
+	return Catalog.Format(msgs.locale, "queueTrayAutoSteerHint", nil)
 }
 
 // QueueTraySteerNow says "Steer now"

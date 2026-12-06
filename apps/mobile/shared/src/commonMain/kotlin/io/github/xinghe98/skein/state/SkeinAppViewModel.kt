@@ -1506,7 +1506,7 @@ class SkeinAppViewModel(
         attachments: List<ContextAttachment> = emptyList(),
     ) {
         val trimmed = text.trim()
-        if (trimmed.isEmpty()) return
+        if (trimmed.isEmpty() && attachments.isEmpty()) return
         val session = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
         val client = activeClient ?: return
 
@@ -1538,7 +1538,7 @@ class SkeinAppViewModel(
         attachments: List<ContextAttachment> = emptyList(),
     ) {
         val trimmed = text.trim()
-        if (trimmed.isEmpty()) return
+        if (trimmed.isEmpty() && attachments.isEmpty()) return
         val session = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
         val client = activeClient ?: return
         vmScope.launch {
@@ -1549,10 +1549,12 @@ class SkeinAppViewModel(
     }
 
     fun dequeueTurn(sessionId: String, queueId: String) {
+        val trimmedQueueId = queueId.trim()
+        if (trimmedQueueId.isEmpty()) return
         val session = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
         val client = activeClient ?: return
         vmScope.launch {
-            client.dequeueTurn(session.hostId, sessionId, queueId).onFailure { err ->
+            client.dequeueTurn(session.hostId, sessionId, trimmedQueueId).onFailure { err ->
                 _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
             }
         }
@@ -1931,16 +1933,16 @@ class SkeinAppViewModel(
 
         vmScope.launch {
             val isRunning = session.status == ProtocolConstants.SESSION_RUNNING
-            val result = if (isRunning) {
-                if (!session.capabilities.canSteer) {
-                    Result.failure(IllegalStateException(ProtocolConstants.ERR_CAPABILITY_UNSUPPORTED))
-                } else {
+            val result: Result<Any> = if (isRunning) {
+                if (session.capabilities.canSteer) {
                     val activeTurnId = _uiState.value.timelines[sessionId]
                         ?.messages
                         ?.lastOrNull { it.turnId.isNotBlank() }
                         ?.turnId
                         .orEmpty()
                     client.steerTurn(session.hostId, sessionId, activeTurnId, trimmed)
+                } else {
+                    client.queueTurn(session.hostId, sessionId, trimmed)
                 }
             } else {
                 client.startTurn(session.hostId, sessionId, trimmed)

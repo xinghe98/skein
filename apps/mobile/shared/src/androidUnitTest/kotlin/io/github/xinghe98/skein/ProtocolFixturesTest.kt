@@ -1,5 +1,7 @@
 package io.github.xinghe98.skein
 
+import io.github.xinghe98.skein.i18n.SkeinStr
+import io.github.xinghe98.skein.i18n.SkeinStringCatalog
 import io.github.xinghe98.skein.protocol.ApprovalRequest
 import io.github.xinghe98.skein.protocol.AuthHandshakeRequest
 import io.github.xinghe98.skein.protocol.AuthHandshakeResponse
@@ -8,9 +10,12 @@ import io.github.xinghe98.skein.protocol.HandshakeFixtureEnvelope
 import io.github.xinghe98.skein.protocol.PairingBundle
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.ProtocolJson
+import io.github.xinghe98.skein.protocol.QueueTurnResult
 import io.github.xinghe98.skein.protocol.RPCResponseFrame
 import io.github.xinghe98.skein.protocol.RelayEnvelope
+import io.github.xinghe98.skein.protocol.SessionTimeline
 import io.github.xinghe98.skein.protocol.ThoughtDeltaPayload
+import io.github.xinghe98.skein.protocol.TurnQueuedPayload
 import io.github.xinghe98.skein.protocol.TurnStartedPayload
 import io.github.xinghe98.skein.protocol.WorkLogPayload
 import kotlinx.serialization.json.decodeFromJsonElement
@@ -120,5 +125,106 @@ class ProtocolFixturesTest {
         val parsed = ProtocolJson.decodeFromString<PairingBundle>(raw)
         assertEquals("future-host", parsed.hostName)
         assertEquals("SKN-1111-2222", parsed.oneTimeCode)
+    }
+
+    @Test
+    fun `session timeline queued_turns, queue turn result, turn queued events, and bilingual strings deserialize cleanly`() {
+        val timelineRaw = """
+            {
+              "session_id": "sess-q",
+              "queued_turns": [
+                {
+                  "queue_id": "q-1",
+                  "session_id": "sess-q",
+                  "prompt": "Continue with unit tests",
+                  "attachments": [
+                    {"kind": "file", "path": "pkg/mobile/bridge.go", "start_line": 10, "end_line": 25}
+                  ],
+                  "created_at": "2026-12-06T04:57:01Z"
+                }
+              ]
+            }
+        """.trimIndent()
+        val timeline = ProtocolJson.decodeFromString<SessionTimeline>(timelineRaw)
+        assertEquals("sess-q", timeline.sessionId)
+        assertEquals(1, timeline.queuedTurns.size)
+        val first = timeline.queuedTurns.first()
+        assertEquals("q-1", first.queueId)
+        assertEquals("sess-q", first.sessionId)
+        assertEquals("Continue with unit tests", first.prompt)
+        assertEquals(1, first.attachments.size)
+        assertEquals("pkg/mobile/bridge.go", first.attachments.first().path)
+        assertEquals(10, first.attachments.first().startLine)
+        assertEquals(25, first.attachments.first().endLine)
+        assertEquals("2026-12-06T04:57:01Z", first.createdAt)
+
+        val nullQueuedTimelineRaw = """
+            {
+              "session_id": "sess-null",
+              "messages": null,
+              "queued_turns": null
+            }
+        """.trimIndent()
+        val nullQueuedTimeline = ProtocolJson.decodeFromString<SessionTimeline>(nullQueuedTimelineRaw)
+        assertTrue(nullQueuedTimeline.messages.isEmpty())
+        assertTrue(nullQueuedTimeline.queuedTurns.isEmpty())
+
+        val resultRaw = """{"queue_id":"q-1","session_id":"sess-q","position":1}"""
+        val result = ProtocolJson.decodeFromString<QueueTurnResult>(resultRaw)
+        assertEquals("q-1", result.queueId)
+        assertEquals("sess-q", result.sessionId)
+        assertEquals(1, result.position)
+
+        val queuedEnvelopeRaw = """
+            {
+              "seq": 201,
+              "session_seq": 201,
+              "session_id": "sess-q",
+              "timestamp": "2026-12-06T04:57:02Z",
+              "type": "turn.queued",
+              "payload": {
+                "queue_id": "q-2",
+                "session_id": "sess-q",
+                "prompt": "Auto-steer next",
+                "action": "queued",
+                "position": 1
+              }
+            }
+        """.trimIndent()
+        val queuedEnv = ProtocolJson.decodeFromString<EventEnvelope>(queuedEnvelopeRaw)
+        assertEquals(ProtocolConstants.EVENT_TURN_QUEUED, queuedEnv.type)
+        val queuedPayload = ProtocolJson.decodeFromJsonElement<TurnQueuedPayload>(queuedEnv.payload)
+        assertEquals("q-2", queuedPayload.queueId)
+        assertEquals("sess-q", queuedPayload.sessionId)
+        assertEquals("Auto-steer next", queuedPayload.prompt)
+        assertEquals("queued", queuedPayload.action)
+        assertEquals(1, queuedPayload.position)
+
+        val dispatchedPayload = ProtocolJson.decodeFromString<TurnQueuedPayload>(
+            """{"queue_id":"q-2","session_id":"sess-q","action":"dispatched"}""",
+        )
+        assertEquals("q-2", dispatchedPayload.queueId)
+        assertEquals("dispatched", dispatchedPayload.action)
+
+        assertEquals("Queued (2)", SkeinStringCatalog.resolve("en-US", SkeinStr.queue_tray_title, 2))
+        assertEquals("排队消息 (2)", SkeinStringCatalog.resolve("zh-CN", SkeinStr.queue_tray_title, 2))
+        assertEquals("Remove", SkeinStringCatalog.resolve("en-US", SkeinStr.queue_tray_remove))
+        assertEquals("移除", SkeinStringCatalog.resolve("zh-CN", SkeinStr.queue_tray_remove))
+        assertEquals(
+            "Auto-steers after this turn",
+            SkeinStringCatalog.resolve("en-US", SkeinStr.queue_tray_auto_steer_hint),
+        )
+        assertEquals(
+            "本轮结束后自动引导",
+            SkeinStringCatalog.resolve("zh-CN", SkeinStr.queue_tray_auto_steer_hint),
+        )
+        assertEquals(
+            "Send message (auto-steers after this turn)…",
+            SkeinStringCatalog.resolve("en-US", SkeinStr.composer_placeholder_auto_steer),
+        )
+        assertEquals(
+            "直接发送，本轮结束后自动引导…",
+            SkeinStringCatalog.resolve("zh-CN", SkeinStr.composer_placeholder_auto_steer),
+        )
     }
 }
