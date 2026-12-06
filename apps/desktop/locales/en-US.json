@@ -1023,7 +1023,7 @@
     }
   },
   "worktreeNewSectionTitle": "+ New Worktree",
-  "worktreeNewBranchPlaceholder": "Branch name (leave blank for auto skein/<hex>)…",
+  "worktreeNewBranchPlaceholder": "Worktree / branch name (e.g. feat/login)…",
   "worktreeNewCreateBtn": "Create & Move",
   "toastHarnessSwitched": "Switched harness to {harness} via portable handoff.",
   "@toastHarnessSwitched": {
@@ -1177,6 +1177,15 @@
     }
   },
   "whereCreateAutoWorktree": "New isolated worktree",
+  "whereCreateTitle": "New Worktree",
+  "whereCreateBaseHint": "Based on {branch}",
+  "@whereCreateBaseHint": {
+    "placeholders": {
+      "branch": { "type": "String" }
+    }
+  },
+  "whereCreateRequiredErr": "Enter a worktree or branch name.",
+  "whereCreateInvalidNameErr": "Invalid branch name. Avoid spaces, '..', or special Git ref characters.",
   "whereBack": "Back",
   "sidebarProjectsSection": "Projects ({count})",
   "@sidebarProjectsSection": {

@@ -5568,11 +5568,11 @@ func (msgs Messages) WorktreeNewSectionTitle() string {
 	return Catalog.Format(msgs.locale, "worktreeNewSectionTitle", nil)
 }
 
-// WorktreeNewBranchPlaceholder says "Branch name (leave blank for auto skein/<hex>)…"
+// WorktreeNewBranchPlaceholder says "Worktree / branch name (e.g. feat/login)…"
 // in the language the app shows.
 func WorktreeNewBranchPlaceholder() string { return In(i18n.Locale()).WorktreeNewBranchPlaceholder() }
 
-// WorktreeNewBranchPlaceholder says "Branch name (leave blank for auto skein/<hex>)…"
+// WorktreeNewBranchPlaceholder says "Worktree / branch name (e.g. feat/login)…"
 // in the language of msgs.
 func (msgs Messages) WorktreeNewBranchPlaceholder() string {
 	return Catalog.Format(msgs.locale, "worktreeNewBranchPlaceholder", nil)
@@ -6370,6 +6370,46 @@ func WhereCreateAutoWorktree() string { return In(i18n.Locale()).WhereCreateAuto
 // in the language of msgs.
 func (msgs Messages) WhereCreateAutoWorktree() string {
 	return Catalog.Format(msgs.locale, "whereCreateAutoWorktree", nil)
+}
+
+// WhereCreateTitle says "New Worktree"
+// in the language the app shows.
+func WhereCreateTitle() string { return In(i18n.Locale()).WhereCreateTitle() }
+
+// WhereCreateTitle says "New Worktree"
+// in the language of msgs.
+func (msgs Messages) WhereCreateTitle() string {
+	return Catalog.Format(msgs.locale, "whereCreateTitle", nil)
+}
+
+// WhereCreateBaseHint says "Based on {branch}"
+// in the language the app shows.
+func WhereCreateBaseHint(branch string) string { return In(i18n.Locale()).WhereCreateBaseHint(branch) }
+
+// WhereCreateBaseHint says "Based on {branch}"
+// in the language of msgs.
+func (msgs Messages) WhereCreateBaseHint(branch string) string {
+	return Catalog.Format(msgs.locale, "whereCreateBaseHint", map[string]any{"branch": branch})
+}
+
+// WhereCreateRequiredErr says "Enter a worktree or branch name."
+// in the language the app shows.
+func WhereCreateRequiredErr() string { return In(i18n.Locale()).WhereCreateRequiredErr() }
+
+// WhereCreateRequiredErr says "Enter a worktree or branch name."
+// in the language of msgs.
+func (msgs Messages) WhereCreateRequiredErr() string {
+	return Catalog.Format(msgs.locale, "whereCreateRequiredErr", nil)
+}
+
+// WhereCreateInvalidNameErr says "Invalid branch name. Avoid spaces, '..', or special Git ref characters."
+// in the language the app shows.
+func WhereCreateInvalidNameErr() string { return In(i18n.Locale()).WhereCreateInvalidNameErr() }
+
+// WhereCreateInvalidNameErr says "Invalid branch name. Avoid spaces, '..', or special Git ref characters."
+// in the language of msgs.
+func (msgs Messages) WhereCreateInvalidNameErr() string {
+	return Catalog.Format(msgs.locale, "whereCreateInvalidNameErr", nil)
 }
 
 // WhereBack says "Back"

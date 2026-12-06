@@ -344,6 +344,7 @@ type assistantMessageEvent struct {
 	Type         string `json:"type"`
 	ContentIndex int    `json:"contentIndex"`
 	Delta        string `json:"delta"`
+	Content      string `json:"content,omitempty"`
 }
 
 type ompContentItem struct {
@@ -378,11 +379,12 @@ func (u ompUsage) toTokenUsage() (protocol.TokenUsage, bool) {
 }
 
 type ompMessage struct {
-	Role       string           `json:"role"`
-	StopReason string           `json:"stopReason"`
-	Content    []ompContentItem `json:"content"`
-	Text       string           `json:"text"`
-	Usage      *ompUsage        `json:"usage"`
+	Role         string           `json:"role"`
+	StopReason   string           `json:"stopReason"`
+	ErrorMessage string           `json:"errorMessage,omitempty"`
+	Content      []ompContentItem `json:"content"`
+	Text         string           `json:"text"`
+	Usage        *ompUsage        `json:"usage"`
 }
 
 type messageEndFrame struct {

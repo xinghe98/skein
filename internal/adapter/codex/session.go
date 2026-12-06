@@ -430,6 +430,7 @@ func (s *Session) StartTurn(ctx context.Context, req adapter.TurnRequest) error 
 	params := turnStartParams{
 		ThreadID:       threadID,
 		Input:          buildTurnInputs(worktreePath, req.Prompt, req.Attachments),
+		Cwd:            worktreePath,
 		Model:          model,
 		Effort:         effort,
 		ApprovalPolicy: approvalPolicy,
@@ -961,17 +962,21 @@ func (s *Session) handleNotification(env codexEnvelope) {
 			return
 		}
 		turnID := s.resolveSkeinTurnID(p.TurnID)
+		msgID := strings.TrimSpace(p.ItemID)
+		if msgID == "" && turnID != "" {
+			msgID = fmt.Sprintf("%s-msg", turnID)
+		}
 		s.mu.Lock()
-		buf, ok := s.msgBuffers[p.ItemID]
+		buf, ok := s.msgBuffers[msgID]
 		if !ok {
 			buf = &strings.Builder{}
-			s.msgBuffers[p.ItemID] = buf
+			s.msgBuffers[msgID] = buf
 		}
 		buf.WriteString(p.Delta)
 		s.mu.Unlock()
 
 		s.emit(s.bgCtx, protocol.EventMessageDelta, turnID, protocol.MessageDeltaPayload{
-			MessageID: p.ItemID,
+			MessageID: msgID,
 			Role:      protocol.RoleAssistant,
 			Delta:     p.Delta,
 		})
@@ -1162,9 +1167,13 @@ func (s *Session) handleItemStarted(p itemLifecycleParams) {
 		s.mu.Unlock()
 
 	case "agentMessage":
+		msgID := strings.TrimSpace(it.ID)
+		if msgID == "" && turnID != "" {
+			msgID = fmt.Sprintf("%s-msg", turnID)
+		}
 		s.mu.Lock()
-		if _, ok := s.msgBuffers[it.ID]; !ok {
-			s.msgBuffers[it.ID] = &strings.Builder{}
+		if _, ok := s.msgBuffers[msgID]; !ok {
+			s.msgBuffers[msgID] = &strings.Builder{}
 		}
 		s.mu.Unlock()
 
@@ -1306,18 +1315,22 @@ func (s *Session) handleItemCompleted(p itemLifecycleParams) {
 
 	switch it.Type {
 	case "agentMessage":
+		msgID := strings.TrimSpace(it.ID)
+		if msgID == "" && turnID != "" {
+			msgID = fmt.Sprintf("%s-msg", turnID)
+		}
 		content := it.Text
 		s.mu.Lock()
-		if buf, ok := s.msgBuffers[it.ID]; ok {
+		if buf, ok := s.msgBuffers[msgID]; ok {
 			if content == "" {
 				content = buf.String()
 			}
-			delete(s.msgBuffers, it.ID)
+			delete(s.msgBuffers, msgID)
 		}
 		s.mu.Unlock()
 
 		s.emit(s.bgCtx, protocol.EventMessageCompleted, turnID, protocol.MessageCompletedPayload{
-			MessageID: it.ID,
+			MessageID: msgID,
 			Role:      protocol.RoleAssistant,
 			Content:   content,
 		})
@@ -1436,23 +1449,6 @@ func (s *Session) handleItemCompleted(p itemLifecycleParams) {
 func (s *Session) handleTurnCompleted(p turnLifecycleParams) {
 	turnID := s.resolveSkeinTurnID(p.Turn.ID)
 
-	s.mu.Lock()
-	usage := s.lastTokenUsage
-	startedAt := s.activeTurnStart
-	s.lastTokenUsage = nil
-	if s.activeCodexTurnID == p.Turn.ID || p.Turn.ID == "" {
-		s.activeCodexTurnID = ""
-		s.activeSkeinTurnID = ""
-	}
-	s.mu.Unlock()
-
-	var durMs int64
-	if p.Turn.DurationMs != nil {
-		durMs = *p.Turn.DurationMs
-	} else if !startedAt.IsZero() {
-		durMs = time.Since(startedAt).Milliseconds()
-	}
-
 	stopReason := "end_turn"
 	switch p.Turn.Status {
 	case "completed", "":
@@ -1467,6 +1463,59 @@ func (s *Session) handleTurnCompleted(p turnLifecycleParams) {
 		}
 	default:
 		stopReason = "error"
+	}
+
+	s.mu.Lock()
+	usage := s.lastTokenUsage
+	startedAt := s.activeTurnStart
+	s.lastTokenUsage = nil
+	if s.activeCodexTurnID == p.Turn.ID || p.Turn.ID == "" {
+		s.activeCodexTurnID = ""
+		s.activeSkeinTurnID = ""
+	}
+	if !s.closing.Load() {
+		if stopReason == "error" {
+			s.status = protocol.SessionError
+		} else {
+			s.status = protocol.SessionIdle
+		}
+	}
+	s.mu.Unlock()
+
+	var durMs int64
+	if p.Turn.DurationMs != nil {
+		durMs = *p.Turn.DurationMs
+	} else if !startedAt.IsZero() {
+		durMs = time.Since(startedAt).Milliseconds()
+	}
+
+	if p.Turn.Status == "failed" || (stopReason == "error" && p.Turn.Error != nil) {
+		msg := ""
+		args := map[string]any{}
+		if p.Turn.Error != nil {
+			msg = strings.TrimSpace(p.Turn.Error.Message)
+			if addInfo := strings.TrimSpace(p.Turn.Error.AdditionalInfo); addInfo != "" {
+				if msg != "" {
+					msg += ": " + addInfo
+				} else {
+					msg = addInfo
+				}
+			}
+			if len(p.Turn.Error.CodexErrorInfo) > 0 {
+				args["codex_error_info"] = string(bytes.TrimSpace(p.Turn.Error.CodexErrorInfo))
+			}
+		}
+		if msg == "" {
+			msg = "Codex turn failed"
+		}
+		if len(args) == 0 {
+			args = nil
+		}
+		rpcErr := protocol.NewRPCError(protocol.CodeInternalError, protocol.ErrInternal, msg, args)
+		s.emit(s.bgCtx, protocol.EventSessionError, turnID, protocol.SessionErrorPayload{
+			Error:       *rpcErr,
+			Recoverable: true,
+		})
 	}
 
 	s.emit(s.bgCtx, protocol.EventTurnCompleted, turnID, protocol.TurnCompletedPayload{

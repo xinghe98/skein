@@ -923,6 +923,24 @@ func TestSessionMoveWorktree_MainToNewAndBetweenWorktrees(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetWorktree(wt1): %v", err)
 	}
+	if moved1.SourceContext == nil ||
+		moved1.SourceContext.Branch != "feat/move-one" ||
+		moved1.SourceContext.WorktreePath != wt1.Path ||
+		moved1.SourceContext.HeadSHA != wt1.HeadCommit ||
+		moved1.SourceContext.RepoRoot != openRes.RootPath {
+		t.Fatalf("moved1.SourceContext mismatch: got %+v, want branch=feat/move-one path=%q head=%q root=%q",
+			moved1.SourceContext, wt1.Path, wt1.HeadCommit, openRes.RootPath)
+	}
+	var persisted1 protocol.Session
+	if err := cli.Call(ctx, protocol.MethodSessionGet, daemon.SessionIDParams{SessionID: sess.ID}, &persisted1); err != nil {
+		t.Fatalf("session.get after move #1: %v", err)
+	}
+	if persisted1.SourceContext == nil ||
+		persisted1.SourceContext.Branch != "feat/move-one" ||
+		persisted1.SourceContext.WorktreePath != wt1.Path ||
+		persisted1.SourceContext.HeadSHA != wt1.HeadCommit {
+		t.Fatalf("persisted session SourceContext after move #1 mismatch: %+v", persisted1.SourceContext)
+	}
 	startCalls, handles := drv.Snapshot()
 	if len(startCalls) != 2 || startCalls[1].WorktreePath != wt1.Path || startCalls[1].ResumeToken != origToken {
 		t.Fatalf("expected native resume in wt1 %q with token %q, got %+v", wt1.Path, origToken, startCalls)
@@ -948,6 +966,24 @@ func TestSessionMoveWorktree_MainToNewAndBetweenWorktrees(t *testing.T) {
 	}
 	if moved2.WorktreeID != wt2.ID {
 		t.Fatalf("moved2.WorktreeID = %q, want %q", moved2.WorktreeID, wt2.ID)
+	}
+	if moved2.SourceContext == nil ||
+		moved2.SourceContext.Branch != "feat/move-two" ||
+		moved2.SourceContext.WorktreePath != wt2.Path ||
+		moved2.SourceContext.HeadSHA != wt2.HeadCommit ||
+		moved2.SourceContext.RepoRoot != openRes.RootPath {
+		t.Fatalf("moved2.SourceContext mismatch: got %+v, want branch=feat/move-two path=%q head=%q root=%q",
+			moved2.SourceContext, wt2.Path, wt2.HeadCommit, openRes.RootPath)
+	}
+	var persisted2 protocol.Session
+	if err := cli.Call(ctx, protocol.MethodSessionGet, daemon.SessionIDParams{SessionID: sess.ID}, &persisted2); err != nil {
+		t.Fatalf("session.get after move #2: %v", err)
+	}
+	if persisted2.SourceContext == nil ||
+		persisted2.SourceContext.Branch != "feat/move-two" ||
+		persisted2.SourceContext.WorktreePath != wt2.Path ||
+		persisted2.SourceContext.HeadSHA != wt2.HeadCommit {
+		t.Fatalf("persisted session SourceContext after move #2 mismatch: %+v", persisted2.SourceContext)
 	}
 	drv.SetRejectResume(false)
 
@@ -1405,4 +1441,156 @@ func TestLogTurnStartedRecordsPerTurnHarnessAcrossSwitchAndPaths(t *testing.T) {
 	if harnessByTurn[t2b.TurnID] != protocol.HarnessOMP {
 		t.Fatalf("Turn 2b (daemon default payload) harness = %q, want %q", harnessByTurn[t2b.TurnID], protocol.HarnessOMP)
 	}
+}
+
+func TestSessionEventSinkMergesPartialSessionUpdatedAndWorktreeListPreservesCustomName(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	drv := newHandoffRecordingDriver(protocol.HarnessCodex)
+	drv.SetOnTurnStart(func(h *handoffRecordingHandle, _ adapter.TurnRequest) {
+		// Emit a partial adapter EventSessionUpdated (omitting ProjectID, WorktreeID, HostID, SourceContext, CreatedAt).
+		_ = h.cfg.Sink.Emit(h.sessCtx, protocol.EventSessionUpdated, "", protocol.Session{
+			ID:     h.cfg.SessionID,
+			Title:  "Adapter Retitled Thread",
+			Model:  "gpt-5.4-codex",
+			Status: protocol.SessionRunning,
+		})
+	})
+
+	srv, _ := startTestServer(t, daemon.Config{
+		Drivers: []adapter.Driver{drv},
+	})
+	cli := dialLocalRPC(t, ctx, srv, srv.LocalToken())
+	repo := initGitRepo(t)
+
+	var openRes daemon.ProjectOpenResult
+	if err := cli.Call(ctx, protocol.MethodProjectOpen, daemon.ProjectOpenParams{Path: repo}, &openRes); err != nil {
+		t.Fatalf("project.open: %v", err)
+	}
+
+	// 1. Verify worktree.list preserves custom worktree Name distinct from filepath.Base(path).
+	customDir := filepath.Join(t.TempDir(), "wt-dir-leaf")
+	var customWT protocol.WorktreeInfo
+	if err := cli.Call(ctx, protocol.MethodWorktreeCreate, daemon.WorktreeCreateParams{
+		ProjectID:   openRes.ID,
+		Name:        "Custom Display Name",
+		Branch:      "feat/custom-name",
+		WorktreeDir: customDir,
+	}, &customWT); err != nil {
+		t.Fatalf("worktree.create: %v", err)
+	}
+	if customWT.Name != "Custom Display Name" {
+		t.Fatalf("worktree.create Name = %q, want %q", customWT.Name, "Custom Display Name")
+	}
+
+	var listedWTs []protocol.WorktreeInfo
+	if err := cli.Call(ctx, protocol.MethodWorktreeList, daemon.ProjectIDParams{ProjectID: openRes.ID}, &listedWTs); err != nil {
+		t.Fatalf("worktree.list: %v", err)
+	}
+	foundCustom := false
+	for _, wt := range listedWTs {
+		if wt.ID == customWT.ID {
+			foundCustom = true
+			if wt.Name != "Custom Display Name" {
+				t.Fatalf("worktree.list overwrote custom Name: got %q, want %q", wt.Name, "Custom Display Name")
+			}
+		}
+	}
+	if !foundCustom {
+		t.Fatalf("custom worktree %q missing from worktree.list: %+v", customWT.ID, listedWTs)
+	}
+
+	// 2. Create session in customWT and subscribe before running a turn that emits a partial EventSessionUpdated.
+	var sess protocol.Session
+	if err := cli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID:  openRes.ID,
+		WorktreeID: customWT.ID,
+		Title:      "initial-title",
+		Harness:    protocol.HarnessCodex,
+		Model:      "gpt-5-codex",
+	}, &sess); err != nil {
+		t.Fatalf("session.create: %v", err)
+	}
+	if sess.SourceContext == nil || sess.SourceContext.Branch != "feat/custom-name" {
+		t.Fatalf("expected initial SourceContext on feat/custom-name, got %+v", sess.SourceContext)
+	}
+
+	var subRes daemon.SubscribeEventsResult
+	if err := cli.Call(ctx, protocol.MethodEventsSubscribe, protocol.SubscribeEventsParams{
+		SessionIDs: []string{sess.ID},
+	}, &subRes); err != nil {
+		t.Fatalf("events.subscribe: %v", err)
+	}
+
+	var turnRes daemon.StartTurnRPCResult
+	if err := cli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
+		StartTurnParams: protocol.StartTurnParams{
+			SessionID: sess.ID,
+			Prompt:    "Trigger partial EventSessionUpdated",
+		},
+	}, &turnRes); err != nil {
+		t.Fatalf("turn.start: %v", err)
+	}
+
+	var liveUpdated *protocol.Session
+	deadline := time.After(5 * time.Second)
+	for liveUpdated == nil {
+		select {
+		case env := <-cli.eventsCh:
+			if env.Type == protocol.EventSessionUpdated && env.SessionID == sess.ID {
+				var got protocol.Session
+				if err := json.Unmarshal(env.Payload, &got); err != nil {
+					t.Fatalf("unmarshal live EventSessionUpdated: %v", err)
+				}
+				liveUpdated = &got
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for live merged EventSessionUpdated")
+		}
+	}
+	waitForTurnCompletedEvent(t, ctx, srv, sess.ID, turnRes.TurnID)
+
+	assertMergedSession := func(label string, got protocol.Session) {
+		t.Helper()
+		if got.ProjectID != openRes.ID {
+			t.Fatalf("%s ProjectID = %q, want %q", label, got.ProjectID, openRes.ID)
+		}
+		if got.WorktreeID != customWT.ID {
+			t.Fatalf("%s WorktreeID = %q, want %q", label, got.WorktreeID, customWT.ID)
+		}
+		if got.HostID != sess.HostID || got.HostID == "" {
+			t.Fatalf("%s HostID = %q, want %q", label, got.HostID, sess.HostID)
+		}
+		if got.Title != "Adapter Retitled Thread" || got.Model != "gpt-5.4-codex" || got.Status != protocol.SessionRunning {
+			t.Fatalf("%s merged fields mismatch: title=%q model=%q status=%q", label, got.Title, got.Model, got.Status)
+		}
+		if got.SourceContext == nil || got.SourceContext.Branch != "feat/custom-name" || got.SourceContext.WorktreePath != customWT.Path {
+			t.Fatalf("%s lost SourceContext: %+v", label, got.SourceContext)
+		}
+		if got.CreatedAt.IsZero() {
+			t.Fatalf("%s lost CreatedAt", label)
+		}
+	}
+	assertMergedSession("live EventHub EventSessionUpdated", *liveUpdated)
+
+	// Verify SQLite event log also stored the complete merged EventSessionUpdated payload.
+	rep, err := srv.Store().ReplayEvents(ctx, protocol.ReplayEventsParams{SessionID: sess.ID, Limit: 100})
+	if err != nil {
+		t.Fatalf("ReplayEvents: %v", err)
+	}
+	var replayedUpdated *protocol.Session
+	for _, ev := range rep.Events {
+		if ev.Type == protocol.EventSessionUpdated {
+			var got protocol.Session
+			if err := json.Unmarshal(ev.Payload, &got); err != nil {
+				t.Fatalf("unmarshal replayed EventSessionUpdated: %v", err)
+			}
+			replayedUpdated = &got
+		}
+	}
+	if replayedUpdated == nil {
+		t.Fatal("missing EventSessionUpdated in SQLite event replay")
+	}
+	assertMergedSession("replayed SQLite EventSessionUpdated", *replayedUpdated)
 }

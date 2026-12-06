@@ -1137,21 +1137,30 @@ func (s *Server) handleWorktreeList(ctx context.Context, projectID string) ([]pr
 	if err != nil {
 		return s.store.ListWorktrees(ctx, proj.ID)
 	}
+	existingByID := make(map[string]protocol.WorktreeInfo)
+	if existing, listErr := s.store.ListWorktrees(ctx, proj.ID); listErr == nil {
+		for _, st := range existing {
+			existingByID[st.ID] = st
+		}
+	}
 	liveIDs := make(map[string]struct{}, len(liveList))
 	for i := range liveList {
 		liveList[i].ProjectID = proj.ID
 		if !liveList[i].IsMain && liveList[i].BaseBranch == "" {
 			liveList[i].BaseBranch = proj.DefaultBranch
 		}
+		if prev, ok := existingByID[liveList[i].ID]; ok {
+			prevName := strings.TrimSpace(prev.Name)
+			if prevName != "" && prevName != filepath.Base(prev.Path) {
+				liveList[i].Name = prevName
+			}
+		}
 		liveIDs[liveList[i].ID] = struct{}{}
 		_ = s.store.UpsertWorktree(ctx, liveList[i])
 	}
-	stored, err := s.store.ListWorktrees(ctx, proj.ID)
-	if err == nil {
-		for _, st := range stored {
-			if _, ok := liveIDs[st.ID]; !ok {
-				_ = s.store.DeleteWorktree(ctx, st.ID)
-			}
+	for _, st := range existingByID {
+		if _, ok := liveIDs[st.ID]; !ok {
+			_ = s.store.DeleteWorktree(ctx, st.ID)
 		}
 	}
 	return s.store.ListWorktrees(ctx, proj.ID)

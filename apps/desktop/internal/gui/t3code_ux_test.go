@@ -740,7 +740,9 @@ func TestInPlaceHarnessSwitchWorktreeMoveAndEnvModeToggle(t *testing.T) {
 		t.Fatalf("expected EnvMode toggle toast; texts=%v", tt.Texts())
 	}
 
-	// 4. Simplified Worktree popover: shows current worktree & switching; click "+ New isolated worktree" -> MoveSessionWorktree(CreateWorktree=true).
+	// 4. Simplified Worktree popover: clicking "+ New isolated worktree" opens the
+	// custom-naming submenu (never auto-creates!), validates empty input, and submits
+	// MoveSessionWorktree(CreateWorktree=true, Branch="feat/custom-wt").
 	accWhereChip, ok := findRoleAccessContaining(tt, ui.RoleButton, "feat/beta-ui")
 	if !ok {
 		t.Fatalf("missing Zeron Worktree chip containing feat/beta-ui; access=%+v", tt.AccessAll())
@@ -752,15 +754,46 @@ func TestInPlaceHarnessSwitchWorktreeMoveAndEnvModeToggle(t *testing.T) {
 	if err := tt.Click("New isolated worktree"); err != nil {
 		t.Fatalf("click New isolated worktree in Worktree popover: %v", err)
 	}
+	if !app.IsWherePopoverOpen() || !tt.HasText("New Worktree") {
+		t.Fatalf("expected custom-name submenu open after clicking New isolated worktree; open=%v texts=%v", app.IsWherePopoverOpen(), tt.Texts())
+	}
+	srv.mu.Lock()
+	if len(srv.moveWTCalls) != 0 {
+		srv.mu.Unlock()
+		t.Fatalf("clicking New isolated worktree must not auto-call MoveSessionWorktree; got %+v", srv.moveWTCalls)
+	}
+	srv.mu.Unlock()
+
+	// Empty submit must show RoleAlert validation error and NOT call MoveSessionWorktree.
+	if err := tt.Click("Create & Move"); err != nil {
+		t.Fatalf("click Create & Move while empty: %v", err)
+	}
+	alertNode, hasAlert := tt.AccessByRole(ui.RoleAlert, "")
+	if !hasAlert || !tt.HasText("Enter a worktree or branch name.") {
+		t.Fatalf("expected RoleAlert validation error on empty branch name; hasAlert=%v alert=%+v texts=%v", hasAlert, alertNode, tt.Texts())
+	}
+	srv.mu.Lock()
+	if len(srv.moveWTCalls) != 0 {
+		srv.mu.Unlock()
+		t.Fatalf("empty submit must not call MoveSessionWorktree; got %+v", srv.moveWTCalls)
+	}
+	srv.mu.Unlock()
+
+	// Enter custom name and submit -> calls MoveSessionWorktree(CreateWorktree=true, Branch="feat/custom-wt").
+	focusTextFieldByLabel(t, tt, "Worktree / branch name (e.g. feat/login)…")
+	tt.Type("feat/custom-wt")
+	if err := tt.Click("Create & Move"); err != nil {
+		t.Fatalf("click Create & Move with custom name: %v", err)
+	}
 	waitForCondition(t, tt, 3*time.Second, func() bool {
 		srv.mu.Lock()
 		n := len(srv.moveWTCalls)
 		srv.mu.Unlock()
-		return n >= 1 && strings.HasPrefix(app.ActiveThreadWorktreeID(), "wt-moved-")
-	}, "MoveSessionWorktree CreateWorktree=true")
+		return n >= 1 && !app.IsWherePopoverOpen() && strings.HasPrefix(app.ActiveThreadWorktreeID(), "wt-moved-")
+	}, "MoveSessionWorktree CreateWorktree=true Branch=feat/custom-wt")
 
 	srv.mu.Lock()
-	if !srv.moveWTCalls[0].CreateWorktree || srv.moveWTCalls[0].SessionID != "sess-beta-1" {
+	if !srv.moveWTCalls[0].CreateWorktree || srv.moveWTCalls[0].SessionID != "sess-beta-1" || srv.moveWTCalls[0].Branch != "feat/custom-wt" {
 		t.Fatalf("unexpected MoveSessionWorktree params: %+v", srv.moveWTCalls[0])
 	}
 	srv.mu.Unlock()
@@ -962,13 +995,24 @@ func TestMinimumViewport920x580LayoutAndOverflowRegression(t *testing.T) {
 		},
 	}
 
-	_, _, tt := setupT3UXLiveAppWithSize(t, srv, "", minW, minH)
+	app, _, tt := setupT3UXLiveAppWithSize(t, srv, "", minW, minH)
 
 	if err := tt.Click("Feature Narrow Viewport Thread"); err != nil {
 		t.Fatalf("select Feature Narrow Viewport Thread at 920x580: %v", err)
 	}
 
-	// 1. Verify Zeron Composer Footer (Access + Place + Model) at 920x580 (with sidebar AND right panel both open).
+	// 1. Verify right panel starts hidden at 920x580, then open it to verify 3-column Zeron Composer Footer (Access + Place + Model).
+	if app.RightPanelOpen() {
+		t.Fatal("expected right panel hidden by default at 920x580")
+	}
+	if _, ok := tt.AccessByRole(ui.RoleTab, "Diff"); ok {
+		t.Fatal("expected right panel Diff tab absent before opening right panel")
+	}
+	if err := app.Vim().Registry().Execute(vim.ActionToggleRightPanel, nil); err != nil {
+		t.Fatalf("open right panel at 920x580: %v", err)
+	}
+	tt.Frame()
+
 	accSidebarSearch, ok := tt.AccessByRole(ui.RoleTextField, "Search threads & files…")
 	if !ok || accSidebarSearch.Offscreen {
 		t.Fatalf("expected sidebar open at 920x580; ok=%v acc=%+v", ok, accSidebarSearch)

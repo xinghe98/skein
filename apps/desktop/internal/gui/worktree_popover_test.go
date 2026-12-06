@@ -383,3 +383,311 @@ func TestWorktreePopoverOverflowScrollbarGutter(t *testing.T) {
 			rightGutter, searchField.Bounds, curOpt.Bounds)
 	}
 }
+
+func TestWorktreeCreateCustomNamingSubmenuBilingual(t *testing.T) {
+	for _, tc := range []struct {
+		locale            string
+		popupTitle        string
+		searchLabel       string
+		createAutoLabel   string
+		createSubTitle    string
+		baseHint          string
+		inputPlaceholder  string
+		submitBtn         string
+		requiredErr       string
+		invalidNameErr    string
+	}{
+		{
+			locale:           "en-US",
+			popupTitle:       "Select Thread Worktree",
+			searchLabel:      "Search branches…",
+			createAutoLabel:  "New isolated worktree",
+			createSubTitle:   "New Worktree",
+			baseHint:         "Based on develop",
+			inputPlaceholder: "Worktree / branch name (e.g. feat/login)…",
+			submitBtn:        "Create & Move",
+			requiredErr:      "Enter a worktree or branch name.",
+			invalidNameErr:   "Invalid branch name. Avoid spaces, '..', or special Git ref characters.",
+		},
+		{
+			locale:           "zh-CN",
+			popupTitle:       "选择会话工作树",
+			searchLabel:      "搜索分支…",
+			createAutoLabel:  "新建隔离工作树",
+			createSubTitle:   "新建工作树",
+			baseHint:         "基于分支：develop",
+			inputPlaceholder: "输入工作树 / 分支名称（如 feat/login）…",
+			submitBtn:        "创建并切换",
+			requiredErr:      "请输入工作树或分支名称。",
+			invalidNameErr:   "名称格式无效，请勿包含空格、“..”或 Git 非法引用字符。",
+		},
+	} {
+		t.Run(tc.locale, func(t *testing.T) {
+			srv := newT3UXMockServer()
+			app, _, tt := setupT3UXLiveApp(t, srv, "")
+			if tc.locale == "zh-CN" {
+				if err := app.Vim().Registry().Execute(vim.ActionToggleLocale, nil); err != nil {
+					t.Fatalf("switch locale to zh-CN: %v", err)
+				}
+				tt.Frame()
+			}
+			if app.EffectiveLocale() != tc.locale {
+				t.Fatalf("expected locale %q, got %q", tc.locale, app.EffectiveLocale())
+			}
+
+			if err := tt.Click("Beta feature session"); err != nil {
+				t.Fatalf("select Beta feature session: %v", err)
+			}
+
+			accWhereChip, ok := findRoleAccessContaining(tt, ui.RoleButton, "feat/beta-ui")
+			if !ok {
+				t.Fatalf("[%s] missing worktree chip for feat/beta-ui; access=%+v", tc.locale, tt.AccessAll())
+			}
+			tt.ClickAt(accWhereChip.Bounds.X+accWhereChip.Bounds.W/2, accWhereChip.Bounds.Y+accWhereChip.Bounds.H/2)
+			if !app.IsWherePopoverOpen() {
+				t.Fatalf("[%s] expected worktree popover open", tc.locale)
+			}
+
+			// 1. Clicking "New isolated worktree" opens custom-naming submenu instead of auto-creating.
+			if err := tt.Click(tc.createAutoLabel); err != nil {
+				t.Fatalf("[%s] click %q: %v", tc.locale, tc.createAutoLabel, err)
+			}
+			if !app.IsWherePopoverOpen() {
+				t.Fatalf("[%s] worktree popover must stay open when entering custom-naming submenu", tc.locale)
+			}
+			for _, want := range []string{tc.createSubTitle, tc.baseHint, tc.submitBtn} {
+				if !tt.HasText(want) {
+					t.Fatalf("[%s] custom-naming submenu missing %q; texts=%v", tc.locale, want, tt.Texts())
+				}
+			}
+			srv.mu.Lock()
+			if len(srv.moveWTCalls) != 0 {
+				srv.mu.Unlock()
+				t.Fatalf("[%s] opening custom-naming submenu must not call MoveSessionWorktree; got %+v", tc.locale, srv.moveWTCalls)
+			}
+			srv.mu.Unlock()
+
+			// Symmetric horizontal insets inside the submenu popover.
+			wtPanel, ok := tt.AccessByRole(ui.RolePopup, tc.popupTitle)
+			if !ok {
+				t.Fatalf("[%s] missing RolePopup %q", tc.locale, tc.popupTitle)
+			}
+			nameField, ok := tt.AccessByRole(ui.RoleTextField, tc.inputPlaceholder)
+			if !ok {
+				t.Fatalf("[%s] missing custom name field %q; access=%+v", tc.locale, tc.inputPlaceholder, tt.AccessAll())
+			}
+			assertSymmetricHorizontalInsets(t, tc.locale+"-where-create-input", wtPanel.Bounds, nameField.Bounds, 2.0)
+
+			// 2. Typing a partial draft then pressing Esc returns to the root menu while keeping the popover open.
+			focusTextFieldByLabel(t, tt, tc.inputPlaceholder)
+			tt.Type("temp/discard")
+			tt.Key(0, ui.KeyEscape)
+			if !app.IsWherePopoverOpen() {
+				t.Fatalf("[%s] Esc from custom-naming submenu must return to root menu without closing popover", tc.locale)
+			}
+			if _, ok := tt.AccessByRole(ui.RoleTextField, tc.searchLabel); !ok {
+				t.Fatalf("[%s] expected root search field %q after Esc from submenu; texts=%v", tc.locale, tc.searchLabel, tt.Texts())
+			}
+
+			// 3. Re-enter submenu (draft must be cleared!) and test empty + invalid name validation (RoleAlert, zero RPCs).
+			if err := tt.Click(tc.createAutoLabel); err != nil {
+				t.Fatalf("[%s] re-enter custom-naming submenu: %v", tc.locale, err)
+			}
+			if reField, ok := tt.AccessByRole(ui.RoleTextField, tc.inputPlaceholder); !ok || reField.Value != "" {
+				t.Fatalf("[%s] expected cleared custom name draft on re-entry; ok=%v field=%+v", tc.locale, ok, reField)
+			}
+			if err := tt.Click(tc.submitBtn); err != nil {
+				t.Fatalf("[%s] submit empty branch name: %v", tc.locale, err)
+			}
+			if alertNode, ok := tt.AccessByRole(ui.RoleAlert, ""); !ok || !tt.HasText(tc.requiredErr) {
+				t.Fatalf("[%s] expected RoleAlert %q on empty submit; ok=%v node=%+v texts=%v", tc.locale, tc.requiredErr, ok, alertNode, tt.Texts())
+			}
+
+			for _, badName := range []string{"bad name", "a..b"} {
+				focusTextFieldByLabel(t, tt, tc.inputPlaceholder)
+				tt.Key(ui.Cmd, ui.KeyA)
+				tt.Key(0, ui.KeyBackspace)
+				tt.Type(badName)
+				tt.Key(0, ui.KeyEnter)
+				if !app.IsWherePopoverOpen() {
+					t.Fatalf("[%s] popover must stay open on invalid name %q", tc.locale, badName)
+				}
+				if alertNode, ok := tt.AccessByRole(ui.RoleAlert, ""); !ok || !tt.HasText(tc.invalidNameErr) {
+					t.Fatalf("[%s] expected RoleAlert %q for invalid name %q; ok=%v node=%+v texts=%v", tc.locale, tc.invalidNameErr, badName, ok, alertNode, tt.Texts())
+				}
+			}
+
+			srv.mu.Lock()
+			if len(srv.moveWTCalls) != 0 {
+				srv.mu.Unlock()
+				t.Fatalf("[%s] invalid/empty submits must not call MoveSessionWorktree; got %+v", tc.locale, srv.moveWTCalls)
+			}
+			srv.mu.Unlock()
+
+			// 4. Valid custom name submits MoveSessionWorktree and updates composer chip + sidebar.
+			focusTextFieldByLabel(t, tt, tc.inputPlaceholder)
+			tt.Key(ui.Cmd, ui.KeyA)
+			tt.Key(0, ui.KeyBackspace)
+			tt.Type("feat/my-worktree")
+			if err := tt.Click(tc.submitBtn); err != nil {
+				t.Fatalf("[%s] click %q for valid custom name: %v", tc.locale, tc.submitBtn, err)
+			}
+			waitForCondition(t, tt, 3*time.Second, func() bool {
+				srv.mu.Lock()
+				n := len(srv.moveWTCalls)
+				srv.mu.Unlock()
+				return n >= 1 && !app.IsWherePopoverOpen() && strings.HasPrefix(app.ActiveThreadWorktreeID(), "wt-moved-")
+			}, "custom worktree created and switched")
+
+			srv.mu.Lock()
+			call := srv.moveWTCalls[0]
+			srv.mu.Unlock()
+			if !call.CreateWorktree || call.Branch != "feat/my-worktree" {
+				t.Fatalf("[%s] expected MoveSessionWorktree(CreateWorktree=true, Branch=feat/my-worktree), got %+v", tc.locale, call)
+			}
+
+			if _, ok := findRoleAccessContaining(tt, ui.RoleButton, "feat/my-worktree"); !ok {
+				t.Fatalf("[%s] expected composer worktree chip updated to feat/my-worktree; access=%+v", tc.locale, tt.AccessAll())
+			}
+			if !tt.HasText("feat/my-worktree") {
+				t.Fatalf("[%s] expected sidebar and workspace to reflect feat/my-worktree; texts=%v", tc.locale, tt.Texts())
+			}
+		})
+	}
+}
+
+func TestWorktreeSwitchUpdatesChipSidebarAndDraftHint(t *testing.T) {
+	t.Run("existing-session-stale-source-context-updates-chip-and-sidebar", func(t *testing.T) {
+		srv := newT3UXMockServer()
+		// Start Beta feature session on wt-beta-main with an explicit SourceContext pinned to "main".
+		// The mock server intentionally leaves SourceContext untouched on MoveSessionWorktree,
+		// verifying defense-in-depth syncing in syncFromPool so stale SourceContext never masks the switch.
+		srv.sessions[1].WorktreeID = "wt-beta-main"
+		srv.sessions[1].SourceContext = &protocol.SessionSourceContext{
+			RepoRoot:     "/repo/beta",
+			WorktreePath: "/repo/beta",
+			Branch:       "main",
+		}
+
+		app, _, tt := setupT3UXLiveApp(t, srv, "")
+		if err := tt.Click("Beta feature session"); err != nil {
+			t.Fatalf("select Beta feature session: %v", err)
+		}
+		if app.ActiveThreadWorktreeID() != "wt-beta-main" {
+			t.Fatalf("expected initial worktree wt-beta-main, got %q", app.ActiveThreadWorktreeID())
+		}
+		initialChip, ok := findRoleAccessContaining(tt, ui.RoleButton, "beta › main")
+		if !ok {
+			t.Fatalf("expected initial composer chip showing beta › main; access=%+v", tt.AccessAll())
+		}
+
+		// Open popover and click existing worktree feat/beta-ui.
+		tt.ClickAt(initialChip.Bounds.X+initialChip.Bounds.W/2, initialChip.Bounds.Y+initialChip.Bounds.H/2)
+		if !app.IsWherePopoverOpen() {
+			t.Fatal("expected worktree popover open")
+		}
+		featOpt, ok := tt.AccessByRole(ui.RoleOption, "feat/beta-ui")
+		if !ok {
+			t.Fatalf("missing feat/beta-ui RoleOption; access=%+v", tt.AccessAll())
+		}
+		tt.ClickAt(featOpt.Bounds.X+featOpt.Bounds.W/2, featOpt.Bounds.Y+featOpt.Bounds.H/2)
+
+		waitForCondition(t, tt, 3*time.Second, func() bool {
+			return !app.IsWherePopoverOpen() && app.ActiveThreadWorktreeID() == "wt-beta-feat"
+		}, "session switched from wt-beta-main to wt-beta-feat")
+
+		// Composer chip must show feat/beta-ui (not stale "main")!
+		updatedChip, ok := findRoleAccessContaining(tt, ui.RoleButton, "feat/beta-ui")
+		if !ok {
+			t.Fatalf("expected composer chip updated to feat/beta-ui after switch; access=%+v", tt.AccessAll())
+		}
+		if _, stale := findRoleAccessContaining(tt, ui.RoleButton, "beta › main"); stale {
+			t.Fatalf("composer chip still showing stale beta › main after switch; access=%+v", tt.AccessAll())
+		}
+		// Sidebar thread subtitle/branch must also reflect feat/beta-ui!
+		if !tt.HasText("feat/beta-ui") {
+			t.Fatalf("expected sidebar and timeline to reflect feat/beta-ui; texts=%v", tt.Texts())
+		}
+
+		// Re-open popover and confirm feat/beta-ui is marked Selected (✓), not merely focused.
+		tt.ClickAt(updatedChip.Bounds.X+updatedChip.Bounds.W/2, updatedChip.Bounds.Y+updatedChip.Bounds.H/2)
+		if !app.IsWherePopoverOpen() {
+			t.Fatal("expected worktree popover reopened")
+		}
+		if selectedFeat, ok := tt.AccessByRole(ui.RoleOption, "feat/beta-ui"); !ok || !selectedFeat.Selected {
+			t.Fatalf("expected feat/beta-ui RoleOption selected after switch; ok=%v acc=%+v", ok, selectedFeat)
+		}
+	})
+
+	t.Run("draft-mode-custom-worktree-chip-and-ready-hint", func(t *testing.T) {
+		srv := newT3UXMockServer()
+		// Keep only proj-beta with zero sessions so the app opens in draft mode for beta.
+		srv.projects = []protocol.Project{srv.projects[1]}
+		srv.sessions = nil
+
+		app, _, tt := setupT3UXLiveApp(t, srv, "")
+		if app.ActiveThreadID() != "" {
+			t.Fatalf("expected draft mode (empty ActiveThreadID), got %q", app.ActiveThreadID())
+		}
+		if !tt.HasText("Ready in beta (develop)") {
+			t.Fatalf("expected initial draft ready hint for beta (develop); texts=%v", tt.Texts())
+		}
+
+		// 1. Create custom-named draft worktree -> updates chip, draft ready hint, and popover checkmark!
+		chip, ok := findRoleAccessContaining(tt, ui.RoleButton, "develop")
+		if !ok {
+			t.Fatalf("missing initial draft worktree chip for develop; access=%+v", tt.AccessAll())
+		}
+		tt.ClickAt(chip.Bounds.X+chip.Bounds.W/2, chip.Bounds.Y+chip.Bounds.H/2)
+		if !app.IsWherePopoverOpen() {
+			t.Fatal("expected draft worktree popover open")
+		}
+		if err := tt.Click("New isolated worktree"); err != nil {
+			t.Fatalf("open custom-name submenu in draft mode: %v", err)
+		}
+		focusTextFieldByLabel(t, tt, "Worktree / branch name (e.g. feat/login)…")
+		tt.Type("feat/draft-custom")
+		if err := tt.Click("Create & Move"); err != nil {
+			t.Fatalf("submit custom draft worktree name: %v", err)
+		}
+		if app.IsWherePopoverOpen() {
+			t.Fatal("expected worktree popover closed after draft custom name submit")
+		}
+		if !app.DraftCreateWorktree() || app.DraftWorktreeBranch() != "feat/draft-custom" {
+			t.Fatalf("expected DraftCreateWorktree=true DraftWorktreeBranch=feat/draft-custom; got create=%v branch=%q",
+				app.DraftCreateWorktree(), app.DraftWorktreeBranch())
+		}
+		draftChip, ok := findRoleAccessContaining(tt, ui.RoleButton, "feat/draft-custom")
+		if !ok {
+			t.Fatalf("expected composer chip showing feat/draft-custom in draft mode; access=%+v", tt.AccessAll())
+		}
+		if !tt.HasText("Ready in beta (feat/draft-custom)") {
+			t.Fatalf("expected draft ready hint updated to feat/draft-custom; texts=%v", tt.Texts())
+		}
+
+		// Re-open popover -> synthetic current entry for pending custom draft worktree is checked!
+		tt.ClickAt(draftChip.Bounds.X+draftChip.Bounds.W/2, draftChip.Bounds.Y+draftChip.Bounds.H/2)
+		if !app.IsWherePopoverOpen() {
+			t.Fatal("expected draft worktree popover reopened")
+		}
+		if draftOpt, ok := tt.AccessByRole(ui.RoleOption, "feat/draft-custom"); !ok || !draftOpt.Selected {
+			t.Fatalf("expected synthetic draft worktree RoleOption feat/draft-custom selected; ok=%v acc=%+v", ok, draftOpt)
+		}
+
+		// 2. Switching to existing worktree feat/beta-ui in draft mode updates chip & ready hint too!
+		featOpt, ok := tt.AccessByRole(ui.RoleOption, "feat/beta-ui")
+		if !ok {
+			t.Fatalf("missing existing feat/beta-ui RoleOption in draft mode; access=%+v", tt.AccessAll())
+		}
+		tt.ClickAt(featOpt.Bounds.X+featOpt.Bounds.W/2, featOpt.Bounds.Y+featOpt.Bounds.H/2)
+		if app.IsWherePopoverOpen() || app.DraftWorktreeID() != "wt-beta-feat" {
+			t.Fatalf("expected draft switched to wt-beta-feat; open=%v wtID=%q", app.IsWherePopoverOpen(), app.DraftWorktreeID())
+		}
+		if _, ok := findRoleAccessContaining(tt, ui.RoleButton, "feat/beta-ui"); !ok {
+			t.Fatalf("expected draft composer chip showing feat/beta-ui; access=%+v", tt.AccessAll())
+		}
+		if !tt.HasText("Ready in beta (feat/beta-ui)") {
+			t.Fatalf("expected draft ready hint updated to feat/beta-ui; texts=%v", tt.Texts())
+		}
+	})
+}

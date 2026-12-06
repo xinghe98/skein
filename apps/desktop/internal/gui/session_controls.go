@@ -505,6 +505,10 @@ func (app *App) moveActiveThreadWorktree(worktreeID string, createNew bool, bran
 	th := app.activeThread()
 	trimmedID := strings.TrimSpace(worktreeID)
 	trimmedBranch := strings.TrimSpace(branch)
+	if createNew && trimmedBranch == "" && app.wherePopoverOpen {
+		app.openWhereCreateSubmenu("")
+		return
+	}
 	if th == nil {
 		pg := app.activeProject()
 		if pg == nil {
@@ -595,7 +599,7 @@ func (app *App) moveActiveThreadWorktree(worktreeID string, createNew bool, bran
 		app.bgWG.Add(1)
 		go func() {
 			defer app.bgWG.Done()
-			ctx, cancel := context.WithTimeout(app.bgCtx, 10*time.Second)
+			ctx, cancel := context.WithTimeout(app.bgCtx, 45*time.Second)
 			defer cancel()
 			updated, err := app.pool.MoveSessionWorktree(ctx, hostID, params)
 			movedBranch := targetBranchHint
@@ -643,7 +647,10 @@ func (app *App) moveActiveThreadWorktree(worktreeID string, createNew bool, bran
 			branchName = fmt.Sprintf("skein/%06x", app.nextMsgID)
 		}
 		wtID := fmt.Sprintf("wt-%d", app.nextMsgID)
-		wtName := fmt.Sprintf("wt-%d", app.nextMsgID)
+		wtName := wtID
+		if branchName != "" {
+			wtName = branchName
+		}
 		newWT := protocol.WorktreeInfo{
 			ID:         wtID,
 			ProjectID:  th.ProjectID,

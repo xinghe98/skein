@@ -1799,6 +1799,9 @@ func runMockCodexAppServer(args []string) int {
 	case "verify_peer_awareness_and_env":
 		return runScenarioVerifyPeerAwarenessAndEnv(args, readFrameHandlingModels, sendRaw, activeThreadID)
 
+	case "failed_turn_and_empty_item_id":
+		return runScenarioFailedTurnAndEmptyItemID(readFrameHandlingModels, sendRaw, activeThreadID, os.Getenv("MOCK_EXPECT_CWD"))
+
 	case "ignore_stdin_eof":
 		for {
 			if _, ok := readFrameHandlingModels(); !ok {
@@ -2703,6 +2706,260 @@ func runScenarioVerifyPeerAwarenessAndEnv(
 			"turn":     map[string]any{"id": "turn_peer_ok", "status": "completed", "durationMs": 10},
 		},
 	})
+	for {
+		if _, ok := readFrame(); !ok {
+			return 0
+		}
+	}
+}
+
+func TestCodexFailedTurnErrorStatusResetEmptyItemIDAndCwd(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	workDir := t.TempDir()
+	sink := newRecordingSink()
+	drv := codex.NewDriver(testExecutable(t))
+	sess, err := drv.StartSession(ctx, adapter.SessionConfig{
+		SessionID:    "sess-codex-regressions",
+		WorktreePath: workDir,
+		AccessMode:   protocol.AccessAsk,
+		ExtraEnv: map[string]string{
+			"MOCK_CODEX_SCENARIO": "failed_turn_and_empty_item_id",
+			"MOCK_EXPECT_CWD":     workDir,
+		},
+		Sink: sink,
+	})
+	if err != nil {
+		t.Fatalf("StartSession failed: %v", err)
+	}
+	defer func() { _ = sess.Close() }()
+
+	// Turn 1: thread/status/changed -> active, empty itemId delta+completed, turn/completed(completed) resets s.status to idle.
+	if err := sess.StartTurn(ctx, adapter.TurnRequest{
+		TurnID: "sk-turn-ok-1",
+		Prompt: "First turn checking cwd and empty item id",
+	}); err != nil {
+		t.Fatalf("StartTurn #1 failed: %v", err)
+	}
+	sink.waitFor(t, 5*time.Second, func(evs []recordedEvent) bool {
+		for _, ev := range evs {
+			if ev.Type == protocol.EventTurnCompleted && ev.TurnID == "sk-turn-ok-1" {
+				return true
+			}
+		}
+		return false
+	})
+
+	// Trigger sessionSnapshotLocked() via SetModel -> status MUST be SessionIdle (not stale SessionRunning!).
+	if err := sess.SetModel(ctx, "gpt-5.4-codex"); err != nil {
+		t.Fatalf("SetModel after turn #1 failed: %v", err)
+	}
+	afterTurn1Events := sink.waitFor(t, 5*time.Second, func(evs []recordedEvent) bool {
+		for _, ev := range evs {
+			if ev.Type == protocol.EventSessionUpdated {
+				if ps, ok := ev.Payload.(protocol.Session); ok && ps.Model == "gpt-5.4-codex" {
+					return true
+				}
+			}
+		}
+		return false
+	})
+	var sawIdleSnapshot, sawFallbackDelta, sawFallbackCompleted bool
+	for _, ev := range afterTurn1Events {
+		switch ev.Type {
+		case protocol.EventSessionUpdated:
+			if ps, ok := ev.Payload.(protocol.Session); ok && ps.Model == "gpt-5.4-codex" && ps.Status == protocol.SessionIdle {
+				sawIdleSnapshot = true
+			}
+		case protocol.EventMessageDelta:
+			if p, ok := ev.Payload.(protocol.MessageDeltaPayload); ok && p.MessageID == "sk-turn-ok-1-msg" && p.Delta == "Fallback ID reply" {
+				sawFallbackDelta = true
+			}
+		case protocol.EventMessageCompleted:
+			if p, ok := ev.Payload.(protocol.MessageCompletedPayload); ok && p.MessageID == "sk-turn-ok-1-msg" && p.Content == "Fallback ID reply" {
+				sawFallbackCompleted = true
+			}
+		}
+	}
+	if !sawIdleSnapshot {
+		t.Fatalf("expected SetModel snapshot status=idle after completed turn, events=%+v", afterTurn1Events)
+	}
+	if !sawFallbackDelta || !sawFallbackCompleted {
+		t.Fatalf("expected fallback MessageID sk-turn-ok-1-msg (delta=%v completed=%v)", sawFallbackDelta, sawFallbackCompleted)
+	}
+
+	// Turn 2: failed turn/completed MUST emit EventSessionError BEFORE EventTurnCompleted and set s.status = SessionError.
+	if err := sess.StartTurn(ctx, adapter.TurnRequest{
+		TurnID: "sk-turn-fail-2",
+		Prompt: "Second turn failing",
+	}); err != nil {
+		t.Fatalf("StartTurn #2 failed: %v", err)
+	}
+	afterTurn2Events := sink.waitFor(t, 5*time.Second, func(evs []recordedEvent) bool {
+		for _, ev := range evs {
+			if ev.Type == protocol.EventTurnCompleted && ev.TurnID == "sk-turn-fail-2" {
+				return true
+			}
+		}
+		return false
+	})
+
+	errIdx := -1
+	doneIdx := -1
+	for i, ev := range afterTurn2Events {
+		if ev.TurnID != "sk-turn-fail-2" {
+			continue
+		}
+		if ev.Type == protocol.EventSessionError {
+			p := ev.Payload.(protocol.SessionErrorPayload)
+			if p.Recoverable && strings.Contains(p.Error.Message, "Model execution failed: backend timeout") {
+				errIdx = i
+			}
+		}
+		if ev.Type == protocol.EventTurnCompleted {
+			p := ev.Payload.(protocol.TurnCompletedPayload)
+			if p.StopReason == "error" {
+				doneIdx = i
+			}
+		}
+	}
+	if errIdx < 0 || doneIdx < 0 || errIdx >= doneIdx {
+		t.Fatalf("expected EventSessionError before EventTurnCompleted(error): errIdx=%d doneIdx=%d", errIdx, doneIdx)
+	}
+
+	// Trigger sessionSnapshotLocked() via SetModel -> status MUST be SessionError!
+	if err := sess.SetModel(ctx, "o4-mini"); err != nil {
+		t.Fatalf("SetModel after failed turn failed: %v", err)
+	}
+	afterSetModel2 := sink.waitFor(t, 5*time.Second, func(evs []recordedEvent) bool {
+		for _, ev := range evs {
+			if ev.Type == protocol.EventSessionUpdated {
+				if ps, ok := ev.Payload.(protocol.Session); ok && ps.Model == "o4-mini" {
+					return true
+				}
+			}
+		}
+		return false
+	})
+	sawErrorSnapshot := false
+	for _, ev := range afterSetModel2 {
+		if ev.Type == protocol.EventSessionUpdated {
+			if ps, ok := ev.Payload.(protocol.Session); ok && ps.Model == "o4-mini" && ps.Status == protocol.SessionError {
+				sawErrorSnapshot = true
+			}
+		}
+	}
+	if !sawErrorSnapshot {
+		t.Fatalf("expected SetModel snapshot status=error after failed turn, events=%+v", afterSetModel2)
+	}
+}
+
+func runScenarioFailedTurnAndEmptyItemID(
+	readFrame func() (mockInFrame, bool),
+	sendRaw func(map[string]any),
+	threadID string,
+	expectCwd string,
+) int {
+	// Turn 1
+	f1, ok := readFrame()
+	if !ok || f1.Method != "turn/start" {
+		return 2
+	}
+	var p1 struct {
+		Cwd string `json:"cwd"`
+	}
+	_ = json.Unmarshal(f1.Params, &p1)
+	if expectCwd != "" && p1.Cwd != expectCwd {
+		_, _ = fmt.Fprintf(os.Stderr, "turn/start #1 cwd mismatch: got %q, want %q\n", p1.Cwd, expectCwd)
+		return 2
+	}
+	sendRaw(map[string]any{
+		"id": f1.ID,
+		"result": map[string]any{
+			"turn": map[string]any{"id": "cturn_1", "status": "inProgress"},
+		},
+	})
+	sendRaw(map[string]any{
+		"method": "thread/status/changed",
+		"params": map[string]any{
+			"threadId": threadID,
+			"status":   map[string]any{"type": "active"},
+		},
+	})
+	sendRaw(map[string]any{
+		"method": "item/agentMessage/delta",
+		"params": map[string]any{
+			"threadId": threadID,
+			"turnId":   "cturn_1",
+			"itemId":   "",
+			"delta":    "Fallback ID reply",
+		},
+	})
+	sendRaw(map[string]any{
+		"method": "item/completed",
+		"params": map[string]any{
+			"threadId": threadID,
+			"turnId":   "cturn_1",
+			"item": map[string]any{
+				"id":   "",
+				"type": "agentMessage",
+				"text": "",
+			},
+		},
+	})
+	// Complete Turn 1 WITHOUT sending trailing thread/status/changed idle.
+	sendRaw(map[string]any{
+		"method": "turn/completed",
+		"params": map[string]any{
+			"threadId": threadID,
+			"turn":     map[string]any{"id": "cturn_1", "status": "completed", "durationMs": 25},
+		},
+	})
+
+	// Turn 2
+	f2, ok := readFrame()
+	if !ok || f2.Method != "turn/start" {
+		return 2
+	}
+	var p2 struct {
+		Cwd string `json:"cwd"`
+	}
+	_ = json.Unmarshal(f2.Params, &p2)
+	if expectCwd != "" && p2.Cwd != expectCwd {
+		_, _ = fmt.Fprintf(os.Stderr, "turn/start #2 cwd mismatch: got %q, want %q\n", p2.Cwd, expectCwd)
+		return 2
+	}
+	sendRaw(map[string]any{
+		"id": f2.ID,
+		"result": map[string]any{
+			"turn": map[string]any{"id": "cturn_2", "status": "inProgress"},
+		},
+	})
+	sendRaw(map[string]any{
+		"method": "thread/status/changed",
+		"params": map[string]any{
+			"threadId": threadID,
+			"status":   map[string]any{"type": "active"},
+		},
+	})
+	sendRaw(map[string]any{
+		"method": "turn/completed",
+		"params": map[string]any{
+			"threadId": threadID,
+			"turn": map[string]any{
+				"id":         "cturn_2",
+				"status":     "failed",
+				"durationMs": 40,
+				"error": map[string]any{
+					"message":           "Model execution failed",
+					"additionalDetails": "backend timeout",
+					"codexErrorInfo":    "internalError",
+				},
+			},
+		},
+	})
+
 	for {
 		if _, ok := readFrame(); !ok {
 			return 0

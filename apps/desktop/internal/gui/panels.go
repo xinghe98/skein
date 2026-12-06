@@ -429,6 +429,7 @@ func (app *App) sendAnnotationToAgent(n diffNote) {
 		sessID := th.ID
 		noteID := n.ID
 		app.sendingNotes = true
+		app.scrollTimelineToLatestOnSend()
 		app.bgWG.Add(1)
 		go func() {
 			defer app.bgWG.Done()
@@ -461,6 +462,7 @@ func (app *App) sendAnnotationToAgent(n diffNote) {
 		Content:     n.Text,
 		Done:        true,
 	})
+	app.scrollTimelineToLatestOnSend()
 	app.removeInlineNote(n.ID)
 }
 

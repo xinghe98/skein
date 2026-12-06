@@ -204,6 +204,10 @@ type App struct {
 	accessPopoverOpen           bool
 	wherePopoverOpen            bool
 	whereSubmenu                string
+	whereCreateBranchDraft      string
+	whereCreateInputHandle      ui.Handle
+	whereCreateFocusPending     bool
+	whereCreateWasFocused       bool
 	whereBranchQuery            string
 	whereProjectQuery           string
 	whereBranchSearchHandle     ui.Handle
@@ -385,6 +389,14 @@ type App struct {
 	// Timeline & composer modal buffers
 	timelineList               ui.ListState
 	timelineScroll             ui.ScrollState
+	lastTimelineThreadID       string
+	lastTimelineMsgCount       int
+	lastTimelineLastMsgID      int
+	lastTimelineScrollY        float32
+	timelinePinToLatest        bool
+	timelineProgrammaticScroll bool
+	timelineScrollDetached     bool
+	timelineResetPending       bool
 	syncFocusToViewport        bool
 	timelineVisualMsgIdx       int
 	timelineVisualCtrl         *vimEditorController
@@ -538,7 +550,7 @@ func New(opts Options) *App {
 		sidebarView:                "attention",
 		insetCards:                 true,
 		diffOrderMode:              DiffOrderSmart,
-		rightPanelOpen:             true,
+		rightPanelOpen:             false,
 		rightPanelWidth:            440,
 		preferredRightPanelWidth:   440,
 		rightTab:                   rightTabDiff,
@@ -748,6 +760,22 @@ func (app *App) focusPaneContext(ctx vim.Context) {
 	}
 }
 
+func (app *App) restoreFocusAfterWorkspaceSplitToggle() {
+	if app.isComposerInputBlocked() {
+		return
+	}
+	switch app.vim.Context() {
+	case vim.CtxComposer:
+		if app.composerCtrl != nil {
+			app.composerCtrl.Focus()
+		}
+	case vim.CtxPTY:
+		if app.terminalOpen {
+			app.termHandle.Focus()
+		}
+	}
+}
+
 func (app *App) hasComposerNonModalPopoverOpen() bool {
 	return app != nil && (app.accessPopoverOpen || app.wherePopoverOpen || app.modelPickerOpen || app.commitPopoverOpen)
 }
@@ -777,9 +805,12 @@ func (app *App) closeComposerNonModalPopovers() {
 	app.accessPopoverOpen = false
 	app.wherePopoverOpen = false
 	app.whereSubmenu = ""
+	app.resetWhereCreateState()
 	app.whereBranchQuery = ""
 	app.whereProjectQuery = ""
 	app.whereSearchWasFocused = false
+	app.whereSearchFocusPending = false
+	app.resetWhereKeyboardState()
 	app.worktreeSwitcherErr = ""
 	app.modelPickerOpen = false
 	app.modelPickerExpanded = false
@@ -813,8 +844,17 @@ func (app *App) handleComposerNonModalPopoverEscape() bool {
 		if app.worktreeMoveInFlight {
 			return true
 		}
+		if app.whereSubmenu == "create" {
+			app.exitWhereCreateSubmenu()
+			return true
+		}
+		if app.whereArmedCreateKey != "" {
+			app.whereArmedCreateKey = ""
+			return true
+		}
 		if app.whereSubmenu != "" {
 			app.whereSubmenu = ""
+			app.resetWhereCreateState()
 			app.whereProjectQuery = ""
 			app.whereSearchWasFocused = false
 			return true
@@ -1074,7 +1114,7 @@ func (app *App) selectActiveThread(th *threadItem) {
 	if switching {
 		app.timelineVisualMsgIdx = -1
 		app.timelineVisualCtrl = nil
-		app.timelineScroll.Y = 0
+		app.resetTimelineViewportForSwitch(false)
 		app.commitPopoverOpen = false
 		app.commitMsgDraft = ""
 		app.mergeConflict = nil
@@ -1088,9 +1128,12 @@ func (app *App) selectActiveThread(th *threadItem) {
 		app.accessPopoverOpen = false
 		app.wherePopoverOpen = false
 		app.whereSubmenu = ""
+		app.resetWhereCreateState()
 		app.whereBranchQuery = ""
 		app.whereProjectQuery = ""
 		app.whereSearchWasFocused = false
+		app.whereSearchFocusPending = false
+		app.resetWhereKeyboardState()
 		app.worktreeSwitcherErr = ""
 		app.modelPickerOpen = false
 		app.modelPickerExpanded = false
@@ -1105,6 +1148,30 @@ func (app *App) selectActiveThread(th *threadItem) {
 	if switching {
 		app.focusStandardComposerIfReady()
 	}
+}
+
+func (app *App) resetTimelineViewportForSwitch(pinToLatest bool) {
+	app.timelineResetPending = true
+	app.timelineScrollDetached = false
+	app.timelineProgrammaticScroll = true
+	app.timelinePinToLatest = pinToLatest
+	app.lastTimelineThreadID = ""
+	app.lastTimelineMsgCount = 0
+	app.lastTimelineLastMsgID = 0
+	app.lastTimelineScrollY = 0
+}
+
+func (app *App) scrollTimelineToLatestOnSend() {
+	app.timelinePinToLatest = true
+	app.syncFocusToViewport = false
+	app.timelineProgrammaticScroll = true
+	if th := app.activeThread(); th != nil && len(th.Messages) > 0 {
+		app.focusedMsgIdx = len(th.Messages) - 1
+	}
+	if !app.timelineList.AtEnd() || app.timelineScrollDetached || (app.timelineScroll.MaxY > 0 && app.timelineScroll.Y < app.timelineScroll.MaxY-2) {
+		app.timelineList.ScrollToEnd()
+	}
+	app.timelineScrollDetached = false
 }
 
 func (app *App) setLocale(next string) {
@@ -1559,6 +1626,9 @@ func (app *App) SidebarWidth() float32 { return app.sidebarWidth }
 // RightPanelWidth returns the last rendered effective right panel width.
 func (app *App) RightPanelWidth() float32 { return app.rightPanelWidth }
 
+// RightPanelOpen reports whether the right review panel is currently open.
+func (app *App) RightPanelOpen() bool { return app.rightPanelOpen }
+
 func (app *App) chromeHorizontalOverhead() float32 {
 	if app.insetCards {
 		return 24
@@ -1743,15 +1813,21 @@ func (app *App) selectProject(projIdx int) {
 		app.draftProjectMode = true
 		app.activeThreadID = ""
 		app.focusedMsgIdx = -1
+		app.syncFocusToViewport = false
 		app.timelineVisualMsgIdx = -1
 		app.timelineVisualCtrl = nil
-		app.timelineScroll.Y = 0
+		app.resetTimelineViewportForSwitch(false)
 		app.commitPopoverOpen = false
 		app.accessPopoverOpen = false
 		app.wherePopoverOpen = false
 		app.whereSubmenu = ""
+		app.resetWhereCreateState()
 		app.whereBranchQuery = ""
 		app.whereProjectQuery = ""
+		app.whereSearchWasFocused = false
+		app.whereSearchFocusPending = false
+		app.resetWhereKeyboardState()
+		app.worktreeSwitcherErr = ""
 		app.modelPickerOpen = false
 		app.modelPickerExpanded = false
 		app.modelPickerQuery = ""
@@ -1984,6 +2060,7 @@ func (app *App) sendAllDiffNotes() {
 		hostID := app.resolvePoolHostID(th.HostID)
 		sessID := th.ID
 		app.sendingNotes = true
+		app.scrollTimelineToLatestOnSend()
 		app.bgWG.Add(1)
 		go func() {
 			defer app.bgWG.Done()
@@ -2010,6 +2087,7 @@ func (app *App) sendAllDiffNotes() {
 	for _, n := range notes {
 		app.sendAnnotationToAgent(n)
 	}
+	app.scrollTimelineToLatestOnSend()
 }
 
 func (app *App) applyDiffHunk(hunkIdx int) {
@@ -2119,6 +2197,10 @@ func (app *App) moveNav(delta int) {
 					app.focusedMsgIdx = len(th.Messages) - 1
 				}
 				app.focusedMsgIdx = max(0, min(len(th.Messages)-1, app.focusedMsgIdx+delta))
+				app.syncFocusToViewport = false
+				app.timelinePinToLatest = false
+				app.timelineProgrammaticScroll = true
+				app.timelineScrollDetached = true
 				app.timelineList.HoldPlace()
 				app.timelineList.ScrollIntoView(app.focusedMsgIdx)
 			}
@@ -2167,17 +2249,26 @@ func (app *App) jumpNavExtreme(top bool, count int) {
 			if count > 0 {
 				idx := max(0, min(len(th.Messages)-1, count-1))
 				app.focusedMsgIdx = idx
+				app.timelinePinToLatest = false
+				app.timelineProgrammaticScroll = true
+				app.timelineScrollDetached = true
 				app.timelineList.HoldPlace()
 				app.timelineList.ScrollIntoView(idx)
 				return
 			}
 			if top {
 				app.focusedMsgIdx = 0
+				app.timelinePinToLatest = false
+				app.timelineProgrammaticScroll = true
+				app.timelineScrollDetached = true
 				app.timelineScroll.Y = 0
 				app.timelineList.HoldPlace()
 				app.timelineList.ScrollTo(0, ui.Start)
 			} else {
 				app.focusedMsgIdx = len(th.Messages) - 1
+				app.timelinePinToLatest = false
+				app.timelineProgrammaticScroll = true
+				app.timelineScrollDetached = false
 				app.timelineScroll.Y = max(0, app.timelineScroll.MaxY)
 				app.timelineList.ScrollToEnd()
 			}
@@ -2382,6 +2473,7 @@ func (app *App) submitRevisedPlan() {
 		stepsCopy := append([]protocol.PlanStep(nil), cleaned...)
 		app.planSavingInFlight = true
 		app.planSavingSessionID = sessID
+		app.scrollTimelineToLatestOnSend()
 		app.bgWG.Add(1)
 		go func() {
 			defer app.bgWG.Done()
@@ -2421,6 +2513,7 @@ func (app *App) submitRevisedPlan() {
 		Content: strings.TrimSpace(summary.String()),
 		Done:    true,
 	})
+	app.scrollTimelineToLatestOnSend()
 	app.planDirty = false
 	app.planEditMode = false
 	app.planEditBackup = nil
@@ -2679,6 +2772,8 @@ func (app *App) registerActions() {
 		app.sidebarOpen = !app.sidebarOpen
 		if !app.sidebarOpen && app.vim.Context() == vim.CtxSidebar {
 			app.returnToNormalFocus(vim.CtxTimeline)
+		} else {
+			app.restoreFocusAfterWorkspaceSplitToggle()
 		}
 		return nil
 	})
@@ -2687,6 +2782,8 @@ func (app *App) registerActions() {
 		app.rightPanelOpen = !app.rightPanelOpen
 		if !app.rightPanelOpen && app.vim.Context() == vim.CtxDiff {
 			app.returnToNormalFocus(vim.CtxTimeline)
+		} else {
+			app.restoreFocusAfterWorkspaceSplitToggle()
 		}
 		return nil
 	})
@@ -3982,6 +4079,7 @@ func (app *App) submitPrompt() {
 		projIdx := app.activeProjectIndex()
 		title := deriveSessionTitleFromPrompt(text, app.msgs().SidebarNewThread())
 		app.createNewThreadWithOptionsAndAttachments(projIdx, title, app.effectiveComposerHarness(), app.effectiveDraftAccessMode(), text, atts)
+		app.scrollTimelineToLatestOnSend()
 		if !app.vimEnabled {
 			if app.composerCtrl != nil {
 				app.composerCtrl.afterComposerSubmit(true)
@@ -4000,6 +4098,7 @@ func (app *App) submitPrompt() {
 	app.composerDraft = ""
 	app.syncComposerFromDraft()
 	app.submitPromptTextWithAttachments(text, atts)
+	app.scrollTimelineToLatestOnSend()
 	if !app.vimEnabled {
 		if app.composerCtrl != nil {
 			app.composerCtrl.afterComposerSubmit(true)
@@ -4128,6 +4227,7 @@ func (app *App) promoteQueuedTurn(queueID string) {
 		sessID := th.ID
 		prompt := found.Prompt
 		isSteer := app.isThreadRunning(th) && th.Capabilities.CanSteer
+		app.scrollTimelineToLatestOnSend()
 		app.bgWG.Add(1)
 		go func() {
 			defer app.bgWG.Done()
@@ -4227,6 +4327,7 @@ func (app *App) submitPromptTextWithAttachments(text string, atts []protocol.Con
 		return
 	}
 	if app.pool != nil {
+		app.scrollTimelineToLatestOnSend()
 		app.runPoolSubmitPrompt(th, text, atts)
 		return
 	}
@@ -4249,6 +4350,7 @@ func (app *App) submitPromptTextWithAttachments(text string, atts []protocol.Con
 		ThoughtSec: "0.4",
 	}
 	th.Messages = append(th.Messages, reply)
+	app.scrollTimelineToLatestOnSend()
 	src := cannedStreamReplies[app.streamCounter%len(cannedStreamReplies)]
 	app.streamCounter++
 

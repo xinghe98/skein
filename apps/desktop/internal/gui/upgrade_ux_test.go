@@ -887,7 +887,10 @@ func TestDiffFirstSmartVsAlphaOrderingAndOriginalIdxFidelity(t *testing.T) {
 
 	tt := ui.NewTester(app.View, 1380, 860)
 
-	// Open Files (5) tab.
+	// Open right review panel and switch to Files (5) tab.
+	if err := tt.Click("Toggle review panel"); err != nil {
+		t.Fatalf("open right review panel: %v", err)
+	}
 	if err := tt.Click("Files (5)"); err != nil {
 		t.Fatalf("click Files (5) tab: %v", err)
 	}
@@ -1342,10 +1345,20 @@ func TestThemesCraftSettingsPersistenceSoundAndCopyAuditBilingual(t *testing.T) 
 		assertStrictNoTelemetryCopy(t, lang+"-main-attention-approval", tt.Texts())
 
 		// Diff Smart view (Files tab)
+		if !app.RightPanelOpen() {
+			if err := app.Vim().Registry().Execute(vim.ActionToggleRightPanel, nil); err != nil {
+				t.Fatalf("open right review panel for %s sweep: %v", lang, err)
+			}
+			tt.Frame()
+		}
 		if lang == "en-US" {
-			_ = tt.Click("Files (3)")
+			if err := tt.Click("Files (3)"); err != nil {
+				t.Fatalf("click Files (3) in %s sweep: %v", lang, err)
+			}
 		} else {
-			_ = tt.Click("文件 (3)")
+			if err := tt.Click("文件 (3)"); err != nil {
+				t.Fatalf("click 文件 (3) in %s sweep: %v", lang, err)
+			}
 		}
 		assertStrictNoTelemetryCopy(t, lang+"-diff-smart-files", tt.Texts())
 

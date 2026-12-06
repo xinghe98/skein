@@ -323,6 +323,9 @@ func TestIMEInsertCJKUTF8PreservationAcrossAllInputs(t *testing.T) {
 	assertNormalIMEOff(t, tt, app, "after-sidebar-search-cjk-esc")
 
 	// 3. Inline diff note input: IME enabled + preserves CJK note + submits cleanly to timeline.
+	if err := tt.Click("Toggle review panel"); err != nil {
+		t.Fatalf("open right review panel: %v", err)
+	}
 	if err := tt.Click("+ Add inline note"); err != nil {
 		t.Fatalf("click + Add inline note: %v", err)
 	}

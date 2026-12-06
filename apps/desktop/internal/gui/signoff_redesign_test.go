@@ -167,6 +167,36 @@ func TestS4WorktreeKeyboardStateMachineAndArmedCreate(t *testing.T) {
 	if app.whereArmedCreateKey != "" || app.wherePopoverOpen {
 		t.Fatalf("pointer click on branch row must create immediately without arming: armed=%q open=%v", app.whereArmedCreateKey, app.wherePopoverOpen)
 	}
+
+	// Bottom create-auto row MUST open the "create" custom-naming submenu instead of auto-creating.
+	prevWTID := th.WorktreeID
+	app.openWherePopover()
+	app.whereHighlightKey = emptyRows[2].Key
+	app.handleWhereKey(ui.KeyEnter, emptyRows, false)
+	if !app.wherePopoverOpen || app.whereSubmenu != "create" || app.whereArmedCreateKey != "" || th.WorktreeID != prevWTID {
+		t.Fatalf("Enter on create-auto must open custom-naming submenu without arming or auto-creating: open=%v sub=%q armed=%q wt=%q",
+			app.wherePopoverOpen, app.whereSubmenu, app.whereArmedCreateKey, th.WorktreeID)
+	}
+	app.exitWhereCreateSubmenu()
+	if !app.wherePopoverOpen || app.whereSubmenu != "" {
+		t.Fatalf("exitWhereCreateSubmenu must return to root menu while keeping popover open: open=%v sub=%q",
+			app.wherePopoverOpen, app.whereSubmenu)
+	}
+	app.activateWhereRow(emptyRows[2], false)
+	if !app.wherePopoverOpen || app.whereSubmenu != "create" || th.WorktreeID != prevWTID {
+		t.Fatalf("pointer click on create-auto must open custom-naming submenu without auto-creating: open=%v sub=%q wt=%q",
+			app.wherePopoverOpen, app.whereSubmenu, th.WorktreeID)
+	}
+
+	// Invalid branch name typed into search box routes to custom-naming submenu with error instead of creating.
+	app.exitWhereCreateSubmenu()
+	invalidRows, _ := app.buildWhereRows(wts, brs, "bad name")
+	lastInvalid := invalidRows[len(invalidRows)-1]
+	app.activateWhereRow(lastInvalid, false)
+	if !app.wherePopoverOpen || app.whereSubmenu != "create" || app.worktreeSwitcherErr == "" || app.whereCreateBranchDraft != "bad name" {
+		t.Fatalf("invalid create-named row must open custom-naming submenu with error: open=%v sub=%q err=%q draft=%q",
+			app.wherePopoverOpen, app.whereSubmenu, app.worktreeSwitcherErr, app.whereCreateBranchDraft)
+	}
 }
 
 func TestS4ModelPickerInUseDotEqualHeightPlaceholderPrettyNameAndSubtitle(t *testing.T) {

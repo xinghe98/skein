@@ -34,16 +34,35 @@ func TestT3LayoutHotSwitchesAndModalComposer(t *testing.T) {
 
 	tt := ui.NewTester(app.View, 1380, 860)
 
-	// 1. Verify T3 Code initial English render (slimmed main screen, zero settings clutter or telemetry slogans)
+	// 1. Verify T3 Code initial English render (slimmed main screen, right diff panel hidden by default, zero settings clutter or telemetry slogans)
+	if app.RightPanelOpen() {
+		t.Fatal("expected right review panel hidden by default on startup")
+	}
+	if tt.HasText("Diff") {
+		t.Fatalf("expected right review panel Diff tab absent by default; texts=%v", tt.Texts())
+	}
 	for _, want := range []string{
 		"skein",
 		"SSH keepalive & Ed25519 pinning",
 		"Settings",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("initial en-US view missing %q; texts=%v", want, tt.Texts())
+		}
+	}
+	// Open right review panel explicitly and verify Diff & Send to Agent render cleanly.
+	if err := tt.Click("Toggle review panel"); err != nil {
+		t.Fatalf("open right review panel: %v", err)
+	}
+	if !app.RightPanelOpen() {
+		t.Fatal("expected right review panel open after clicking Toggle review panel")
+	}
+	for _, want := range []string{
 		"Diff",
 		"Send to Agent",
 	} {
 		if !tt.HasText(want) {
-			t.Fatalf("initial en-US view missing %q; texts=%v", want, tt.Texts())
+			t.Fatalf("en-US right panel view missing %q; texts=%v", want, tt.Texts())
 		}
 	}
 	for _, forbid := range []string{"Lang:", "Preset:", "Theme:", "0Tel", "0 Telemetry", "Remote Hosts"} {
@@ -902,7 +921,10 @@ func TestLiveDaemonServerPoolProjectionAndLinearMergeConflictRecovery(t *testing
 		return tt.HasText("Live daemon E2E thread") && tt.HasText("live-done: Run live daemon check")
 	}, "live daemon projection in GUI")
 
-	// Test Diff Keep/Revert controls render and execute without errors
+	// Open right review panel and test Diff Keep/Revert controls render and execute without errors
+	if err := tt.Click("Toggle review panel"); err != nil {
+		t.Fatalf("open right review panel: %v", err)
+	}
 	if !tt.HasText("Keep") || !tt.HasText("Revert") {
 		t.Fatalf("expected Keep/Revert diff controls; texts=%v", tt.Texts())
 	}
@@ -988,6 +1010,9 @@ func TestCapabilitiesGatingAndDiffHunkActions(t *testing.T) {
 	app2 := gui.New(gui.Options{Headless: true, InitialLocale: "en-US"})
 	defer app2.Close()
 	tt2 := ui.NewTester(app2.View, 1380, 860)
+	if err := tt2.Click("Toggle review panel"); err != nil {
+		t.Fatalf("open right review panel: %v", err)
+	}
 	if err := tt2.Click("Keep"); err != nil {
 		t.Fatalf("click Diff Keep: %v", err)
 	}
@@ -1515,7 +1540,7 @@ func TestWhichKeyReadingPastChordTimeoutOverlayMutexAndCommandErrors(t *testing.
 	tt.Type(":")
 	tt.Type("locale zh-CN")
 	tt.Key(0, ui.KeyEnter)
-	if !tt.HasText("线程") && !tt.HasText("差异") {
+	if !tt.HasText("设置") && !tt.HasText("会话") {
 		t.Fatalf("expected zh-CN localization after :locale zh-CN; texts=%v", tt.Texts())
 	}
 

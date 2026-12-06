@@ -458,7 +458,11 @@ func TestVimWorkflowModalComposerEditingStrictEscAndSplitNavigation(t *testing.T
 		t.Fatalf("expected second <C-w>p to return to CtxComposer, got %s", app.Vim().Context())
 	}
 
-	// <C-w>w cycles across visible panes (Composer -> Diff -> Sidebar -> Timeline -> Composer).
+	// Open right panel so <C-w>w cycles across all 4 visible panes (Composer -> Diff -> Sidebar -> Timeline -> Composer).
+	if err := app.Vim().Registry().Execute(vim.ActionToggleRightPanel, nil); err != nil {
+		t.Fatalf("open right panel for 4-pane cycle: %v", err)
+	}
+	tt.Frame()
 	for _, wantCtx := range []vim.Context{vim.CtxDiff, vim.CtxSidebar, vim.CtxTimeline, vim.CtxComposer} {
 		tt.Key(ui.Ctrl, ui.KeyW)
 		tt.Type("w")
@@ -1338,6 +1342,10 @@ func TestVimRound2Narrow920x580LayoutToastNonOverlapAndZeroHorizontalJitter(t *t
 
 	// 3 columns open (Sidebar + Center + Right Panel) at minimum supported 920x580 viewport.
 	tt := ui.NewTester(app.View, 920, 580)
+	if err := app.Vim().Registry().Execute(vim.ActionToggleRightPanel, nil); err != nil {
+		t.Fatalf("open right panel at 920x580: %v", err)
+	}
+	tt.Frame()
 	if !tt.HasText("skein") || !tt.HasText("Diff") {
 		t.Fatalf("precondition: expected all 3 columns open at 920x580; texts=%v", tt.Texts())
 	}

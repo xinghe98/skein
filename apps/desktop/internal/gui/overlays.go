@@ -218,7 +218,17 @@ func (app *App) jumpToFlashTarget(hit vim.FlashTarget) {
 		if idx, err := strconv.Atoi(idxStr); err == nil {
 			if th := app.activeThread(); th != nil && idx >= 0 && idx < len(th.Messages) {
 				app.focusedMsgIdx = idx
-				app.timelineList.ScrollIntoView(idx)
+				app.syncFocusToViewport = false
+				app.timelinePinToLatest = false
+				app.timelineProgrammaticScroll = true
+				if idx == len(th.Messages)-1 {
+					app.timelineScrollDetached = false
+					app.timelineList.ScrollToEnd()
+				} else {
+					app.timelineScrollDetached = true
+					app.timelineList.HoldPlace()
+					app.timelineList.ScrollIntoView(idx)
+				}
 			}
 		}
 		app.returnToNormalFocus(vim.CtxTimeline)

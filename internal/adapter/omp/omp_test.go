@@ -740,6 +740,118 @@ func runHelperPromptScenario(
 			"sessionSettled": true,
 		})
 
+	case strings.Contains(promptText, "[SCENARIO:EMPTY_MSGID_MULTI_PART]"):
+		// Message #1 (empty messageId) with thinking + text_delta + tool call + message_end.
+		writeOut(map[string]any{
+			"type": "message_update",
+			"assistantMessageEvent": map[string]any{
+				"type":         "thinking_delta",
+				"contentIndex": 0,
+				"delta":        "Planning step...",
+			},
+		})
+		writeOut(map[string]any{
+			"type": "message_update",
+			"assistantMessageEvent": map[string]any{
+				"type":         "text_delta",
+				"contentIndex": 1,
+				"delta":        "First part",
+			},
+		})
+		// text_end after text_delta MUST NOT duplicate the delta!
+		writeOut(map[string]any{
+			"type": "message_update",
+			"assistantMessageEvent": map[string]any{
+				"type":         "text_end",
+				"contentIndex": 1,
+				"content":      "First part",
+			},
+		})
+		writeOut(map[string]any{
+			"type": "message_end",
+			"message": map[string]any{
+				"role":    "assistant",
+				"content": []map[string]any{{"type": "text", "text": "First part"}},
+			},
+		})
+		// Non-assistant message_end must not affect assistant message sequencing.
+		writeOut(map[string]any{
+			"type": "message_end",
+			"message": map[string]any{
+				"role": "toolResult",
+				"text": "ignored tool result",
+			},
+		})
+		// Message #2 (empty messageId) separated by a tool call -> MUST get fresh ID (turnID-msg-2).
+		writeOut(map[string]any{
+			"type": "message_update",
+			"assistantMessageEvent": map[string]any{
+				"type":         "text_end",
+				"contentIndex": 0,
+				"content":      "Second part via text_end only",
+			},
+		})
+		writeOut(map[string]any{
+			"type": "message_end",
+			"message": map[string]any{
+				"role":    "assistant",
+				"content": []map[string]any{},
+			},
+		})
+		writeOut(map[string]any{
+			"type":           "prompt_result",
+			"id":             turnID,
+			"agentInvoked":   true,
+			"status":         "completed",
+			"sessionSettled": true,
+		})
+
+	case strings.Contains(promptText, "[SCENARIO:OUT_OF_ORDER_SETTLED]"):
+		writeOut(map[string]any{
+			"type": "message_update",
+			"assistantMessageEvent": map[string]any{
+				"type":         "text_delta",
+				"contentIndex": 0,
+				"delta":        "Turn 2 empty-id reply",
+			},
+		})
+		writeOut(map[string]any{
+			"type": "message_end",
+			"message": map[string]any{
+				"role":    "assistant",
+				"content": []map[string]any{{"type": "text", "text": "Turn 2 empty-id reply"}},
+			},
+		})
+		// Emit session_settled BEFORE prompt_result(sessionSettled: false)!
+		writeOut(map[string]any{
+			"type": "session_settled",
+		})
+		writeOut(map[string]any{
+			"type":           "prompt_result",
+			"id":             turnID,
+			"agentInvoked":   true,
+			"status":         "completed",
+			"sessionSettled": false,
+		})
+
+	case strings.Contains(promptText, "[SCENARIO:MESSAGE_END_ERROR]"):
+		writeOut(map[string]any{
+			"type": "message_end",
+			"message": map[string]any{
+				"role":         "assistant",
+				"stopReason":   "error",
+				"errorMessage": "provider overloaded: try again shortly",
+				"content":      []map[string]any{},
+			},
+		})
+		writeOut(map[string]any{
+			"type":           "prompt_result",
+			"id":             turnID,
+			"agentInvoked":   true,
+			"status":         "completed",
+			"sessionSettled": true,
+		})
+
 	default:
 		// Full Roundtrip Scenario:
 		// 1. Thinking delta + thinking_end
@@ -2454,5 +2566,121 @@ func TestOMPPeerAwarenessAttachmentAndExtraEnv(t *testing.T) {
 	}
 	if !foundPrompt {
 		t.Fatalf("expected peer_awareness XML in OMP prompt command, got %d commands", len(rec.Commands))
+	}
+}
+
+func TestOMPMultiTurnEmptyMsgIDTextEndErrorAndOutOfOrderSettled(t *testing.T) {
+	t.Setenv(envHelperMode, "1")
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	sink := newRecordingSink()
+	drv := NewDriver(helperExecutablePath(t))
+	handle, err := drv.StartSession(ctx, adapter.SessionConfig{
+		SessionID:    "sess-omp-regressions",
+		WorktreePath: t.TempDir(),
+		AccessMode:   protocol.AccessAsk,
+		Sink:         sink,
+	})
+	if err != nil {
+		t.Fatalf("StartSession failed: %v", err)
+	}
+	defer func() { _ = handle.Close() }()
+
+	// Turn 1: empty messageId across two assistant messages + text_end fallback & dedup.
+	if err := handle.StartTurn(ctx, adapter.TurnRequest{
+		TurnID: "turn-empty-1",
+		Prompt: "[SCENARIO:EMPTY_MSGID_MULTI_PART]",
+	}); err != nil {
+		t.Fatalf("StartTurn #1 failed: %v", err)
+	}
+	done1 := sink.waitForEvent(t, protocol.EventTurnCompleted, 5*time.Second)
+	if done1.TurnID != "turn-empty-1" {
+		t.Fatalf("expected turn-empty-1 completion, got %+v", done1)
+	}
+
+	// Turn 2: empty messageId again + out-of-order session_settled BEFORE prompt_result(sessionSettled=false).
+	if err := handle.StartTurn(ctx, adapter.TurnRequest{
+		TurnID: "turn-empty-2",
+		Prompt: "[SCENARIO:OUT_OF_ORDER_SETTLED]",
+	}); err != nil {
+		t.Fatalf("StartTurn #2 failed: %v", err)
+	}
+	done2 := sink.waitForEvent(t, protocol.EventTurnCompleted, 5*time.Second)
+	if done2.TurnID != "turn-empty-2" {
+		t.Fatalf("expected turn-empty-2 completion without deadlock, got %+v", done2)
+	}
+
+	// Turn 3: empty content message_end with stopReason=error + errorMessage emits EventSessionError.
+	if err := handle.StartTurn(ctx, adapter.TurnRequest{
+		TurnID: "turn-msg-err-3",
+		Prompt: "[SCENARIO:MESSAGE_END_ERROR]",
+	}); err != nil {
+		t.Fatalf("StartTurn #3 failed: %v", err)
+	}
+	done3 := sink.waitForEvent(t, protocol.EventTurnCompleted, 5*time.Second)
+	if done3.TurnID != "turn-msg-err-3" {
+		t.Fatalf("expected turn-msg-err-3 completion, got %+v", done3)
+	}
+
+	var (
+		deltasByMsg    = map[string][]string{}
+		completedByMsg = map[string]string{}
+		thoughtIDs     []string
+		msgEndErrs     []protocol.SessionErrorPayload
+	)
+	for _, ev := range sink.snapshot() {
+		switch ev.Type {
+		case protocol.EventMessageDelta:
+			p := ev.Payload.(protocol.MessageDeltaPayload)
+			if p.MessageID == "msg-default" {
+				t.Fatalf("must never emit static msg-default during an active turn: %+v", ev)
+			}
+			deltasByMsg[p.MessageID] = append(deltasByMsg[p.MessageID], p.Delta)
+		case protocol.EventMessageCompleted:
+			p := ev.Payload.(protocol.MessageCompletedPayload)
+			if p.MessageID == "msg-default" {
+				t.Fatalf("must never emit static msg-default on completion: %+v", ev)
+			}
+			completedByMsg[p.MessageID] = p.Content
+		case protocol.EventThoughtDelta:
+			p := ev.Payload.(protocol.ThoughtDeltaPayload)
+			thoughtIDs = append(thoughtIDs, p.ThoughtID)
+		case protocol.EventSessionError:
+			if ev.TurnID == "turn-msg-err-3" {
+				msgEndErrs = append(msgEndErrs, ev.Payload.(protocol.SessionErrorPayload))
+			}
+		}
+	}
+
+	// Turn 1 msg-1: text_delta emitted once ("First part"), text_end did NOT duplicate it.
+	if got := deltasByMsg["turn-empty-1-msg-1"]; len(got) != 1 || got[0] != "First part" {
+		t.Fatalf("turn-empty-1-msg-1 deltas = %q, want [\"First part\"] (no text_end duplication)", got)
+	}
+	if completedByMsg["turn-empty-1-msg-1"] != "First part" {
+		t.Fatalf("turn-empty-1-msg-1 completed = %q, want %q", completedByMsg["turn-empty-1-msg-1"], "First part")
+	}
+
+	// Turn 1 msg-2: text_end fallback emitted EventMessageDelta and buffered content for EventMessageCompleted.
+	if got := deltasByMsg["turn-empty-1-msg-2"]; len(got) != 1 || got[0] != "Second part via text_end only" {
+		t.Fatalf("turn-empty-1-msg-2 deltas = %q, want text_end fallback delta", got)
+	}
+	if completedByMsg["turn-empty-1-msg-2"] != "Second part via text_end only" {
+		t.Fatalf("turn-empty-1-msg-2 completed = %q, want %q", completedByMsg["turn-empty-1-msg-2"], "Second part via text_end only")
+	}
+
+	// Turn 2 msg-1: distinct turn-scoped ID.
+	if completedByMsg["turn-empty-2-msg-1"] != "Turn 2 empty-id reply" {
+		t.Fatalf("turn-empty-2-msg-1 completed = %q, want %q", completedByMsg["turn-empty-2-msg-1"], "Turn 2 empty-id reply")
+	}
+
+	// Thought ID derived from turn-scoped msg ID.
+	if len(thoughtIDs) == 0 || thoughtIDs[0] != "turn-empty-1-msg-1-th-0" {
+		t.Fatalf("expected thought ID turn-empty-1-msg-1-th-0, got %v", thoughtIDs)
+	}
+
+	// Turn 3: message_end error emitted recoverable EventSessionError.
+	if len(msgEndErrs) != 1 || !msgEndErrs[0].Recoverable || msgEndErrs[0].Error.Message != "provider overloaded: try again shortly" {
+		t.Fatalf("expected single recoverable EventSessionError from message_end, got %+v", msgEndErrs)
 	}
 }

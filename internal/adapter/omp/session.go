@@ -44,18 +44,21 @@ type pendingApproval struct {
 }
 
 type activeTurnState struct {
-	turnID         string
-	prompt         string
-	attachments    []protocol.ContextAttachment
-	startedAt      time.Time
-	startedOnce    sync.Once
-	usage          protocol.TokenUsage
-	hasUsage       bool
-	lastStopReason string
-	msgBuffers     map[string]*strings.Builder
-	thoughtStarts  map[string]time.Time
-	activeTools    []*activeToolCall
-	deferredResult *promptResultFrame
+	turnID              string
+	prompt              string
+	attachments         []protocol.ContextAttachment
+	startedAt           time.Time
+	startedOnce         sync.Once
+	usage               protocol.TokenUsage
+	hasUsage            bool
+	lastStopReason      string
+	msgSeq              int
+	activeDefaultMsgID  string
+	msgBuffers          map[string]*strings.Builder
+	thoughtStarts       map[string]time.Time
+	activeTools         []*activeToolCall
+	deferredResult      *promptResultFrame
+	settledBeforeResult bool
 }
 
 // ompProc encapsulates a single `omp --mode rpc` child process and its dedicated stdout reader.
@@ -1147,12 +1150,29 @@ func (h *sessionHandle) currentTurnAndEnsureStarted() (*activeTurnState, string)
 	return ts, ts.turnID
 }
 
+func (h *sessionHandle) resolveMessageID(ts *activeTurnState, rawID string, finalize bool) string {
+	if trimmed := strings.TrimSpace(rawID); trimmed != "" {
+		return trimmed
+	}
+	if ts == nil {
+		return "msg-default"
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if ts.activeDefaultMsgID == "" {
+		ts.msgSeq++
+		ts.activeDefaultMsgID = fmt.Sprintf("%s-msg-%d", ts.turnID, ts.msgSeq)
+	}
+	id := ts.activeDefaultMsgID
+	if finalize {
+		ts.activeDefaultMsgID = ""
+	}
+	return id
+}
+
 func (h *sessionHandle) onMessageUpdate(f messageUpdateFrame) {
 	ts, turnID := h.currentTurnAndEnsureStarted()
-	msgID := f.MessageID
-	if msgID == "" {
-		msgID = "msg-default"
-	}
+	msgID := h.resolveMessageID(ts, f.MessageID, false)
 	ev := f.AssistantMessageEvent
 
 	switch ev.Type {
@@ -1175,6 +1195,33 @@ func (h *sessionHandle) onMessageUpdate(f messageUpdateFrame) {
 			Role:      protocol.RoleAssistant,
 			Delta:     ev.Delta,
 		})
+
+	case "text_end":
+		if ev.Content == "" {
+			return
+		}
+		shouldEmit := true
+		if ts != nil {
+			h.mu.Lock()
+			sb, ok := ts.msgBuffers[msgID]
+			if ok && sb.Len() > 0 {
+				shouldEmit = false
+			} else {
+				if !ok {
+					sb = &strings.Builder{}
+					ts.msgBuffers[msgID] = sb
+				}
+				sb.WriteString(ev.Content)
+			}
+			h.mu.Unlock()
+		}
+		if shouldEmit {
+			h.emit(context.Background(), protocol.EventMessageDelta, turnID, protocol.MessageDeltaPayload{
+				MessageID: msgID,
+				Role:      protocol.RoleAssistant,
+				Delta:     ev.Content,
+			})
+		}
 
 	case "thinking_delta":
 		thoughtID := fmt.Sprintf("%s-th-%d", msgID, ev.ContentIndex)
@@ -1216,10 +1263,7 @@ func (h *sessionHandle) onMessageEnd(f messageEndFrame) {
 		return
 	}
 
-	msgID := f.MessageID
-	if msgID == "" {
-		msgID = "msg-default"
-	}
+	msgID := h.resolveMessageID(ts, f.MessageID, true)
 
 	var contentBuilder strings.Builder
 	for _, c := range f.Message.Content {
@@ -1261,6 +1305,14 @@ func (h *sessionHandle) onMessageEnd(f messageEndFrame) {
 			MessageID: msgID,
 			Role:      protocol.RoleAssistant,
 			Content:   content,
+		})
+	} else if errMsg := strings.TrimSpace(f.Message.ErrorMessage); errMsg != "" || strings.EqualFold(strings.TrimSpace(f.Message.StopReason), "error") {
+		if errMsg == "" {
+			errMsg = "assistant turn failed"
+		}
+		h.emit(context.Background(), protocol.EventSessionError, turnID, protocol.SessionErrorPayload{
+			Error:       *protocol.NewRPCError(protocol.CodeInternalError, protocol.ErrInternal, errMsg, nil),
+			Recoverable: true,
 		})
 	}
 }
@@ -1498,7 +1550,7 @@ func (h *sessionHandle) onSubagentLifecycle(f subagentLifecycleFrame) {
 func (h *sessionHandle) onPromptResult(f promptResultFrame) {
 	h.mu.Lock()
 	ts := h.activeTurn
-	if ts != nil && f.SessionSettled != nil && !*f.SessionSettled {
+	if ts != nil && f.SessionSettled != nil && !*f.SessionSettled && !ts.settledBeforeResult {
 		fCopy := f
 		ts.deferredResult = &fCopy
 		h.mu.Unlock()
@@ -1512,9 +1564,13 @@ func (h *sessionHandle) onPromptResult(f promptResultFrame) {
 func (h *sessionHandle) onSessionSettled() {
 	h.mu.Lock()
 	var deferred *promptResultFrame
-	if h.activeTurn != nil && h.activeTurn.deferredResult != nil {
-		deferred = h.activeTurn.deferredResult
-		h.activeTurn.deferredResult = nil
+	if h.activeTurn != nil {
+		if h.activeTurn.deferredResult != nil {
+			deferred = h.activeTurn.deferredResult
+			h.activeTurn.deferredResult = nil
+		} else {
+			h.activeTurn.settledBeforeResult = true
+		}
 	}
 	h.mu.Unlock()
 

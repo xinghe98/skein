@@ -462,7 +462,8 @@ func TestPeerAutoConnectRefreshHydratesPeers(t *testing.T) {
 		return mock.policyGetCalls.Load() >= 1 &&
 			mock.listPeersCalls.Load() >= 1 &&
 			mock.listMessagesCalls.Load() >= 1 &&
-			app.PeerPolicyMode() == protocol.PeerPolicyAskOnWake
+			app.PeerPolicyMode() == protocol.PeerPolicyAskOnWake &&
+			!tt.HasText("Connecting to local daemon…")
 	}, "refreshHostWorkspace to hydrate peer policy, presences, overlaps, and messages")
 
 	if !tt.HasText("⚠\uFE0E 1") {

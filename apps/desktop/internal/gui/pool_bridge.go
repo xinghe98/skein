@@ -412,9 +412,12 @@ func (app *App) drainPendingAsyncState() {
 		app.worktreeSwitcherErr = ""
 		app.whereBranchQuery = ""
 		app.whereSubmenu = ""
+		app.resetWhereCreateState()
 		if app.wherePopoverOpen {
 			app.wherePopoverOpen = false
 			app.whereSearchWasFocused = false
+			app.whereSearchFocusPending = false
+			app.resetWhereKeyboardState()
 			app.returnFocusFromComposerPopover()
 		}
 	}
@@ -638,6 +641,10 @@ func (app *App) syncFromPool() {
 		app.flatThreads = nil
 		app.activeThreadID = ""
 		app.focusedMsgIdx = -1
+		app.syncFocusToViewport = false
+		app.timelineVisualMsgIdx = -1
+		app.timelineVisualCtrl = nil
+		app.resetTimelineViewportForSwitch(false)
 		app.diffFiles = nil
 		app.parsedPatches = nil
 		app.planSteps = nil
@@ -741,8 +748,11 @@ func (app *App) syncFromPool() {
 		}
 		baseBranch := ""
 		isMainWT := sess.WorktreeID == ""
-		for _, wt := range snap.Worktrees[sess.ProjectID] {
+		var matchedWT *protocol.WorktreeInfo
+		for i := range snap.Worktrees[sess.ProjectID] {
+			wt := snap.Worktrees[sess.ProjectID][i]
 			if wt.ID == sess.WorktreeID || (sess.WorktreeID == "" && wt.IsMain) {
+				matchedWT = &wt
 				if wt.Name != "" {
 					wtName = wt.Name
 				}
@@ -800,8 +810,21 @@ func (app *App) syncFromPool() {
 		if sess.SourceContext != nil {
 			cpCtx := *sess.SourceContext
 			srcCtx = &cpCtx
-			if wtPath == "" && strings.TrimSpace(cpCtx.WorktreePath) != "" {
-				wtPath = strings.TrimSpace(cpCtx.WorktreePath)
+			if matchedWT != nil && sess.WorktreeID != "" {
+				wtBranch := strings.TrimSpace(matchedWT.Branch)
+				wtCleanPath := strings.TrimSpace(matchedWT.Path)
+				ctxBranch := strings.TrimSpace(srcCtx.Branch)
+				ctxCleanPath := strings.TrimSpace(srcCtx.WorktreePath)
+				pathDisagrees := wtCleanPath != "" && (ctxCleanPath == "" || !strings.EqualFold(filepath.Clean(ctxCleanPath), filepath.Clean(wtCleanPath)))
+				if wtBranch != "" && (ctxBranch == "" || pathDisagrees) {
+					srcCtx.Branch = wtBranch
+				}
+				if pathDisagrees {
+					srcCtx.WorktreePath = wtCleanPath
+				}
+			}
+			if wtPath == "" && strings.TrimSpace(srcCtx.WorktreePath) != "" {
+				wtPath = strings.TrimSpace(srcCtx.WorktreePath)
 			}
 		}
 
@@ -941,6 +964,10 @@ func (app *App) syncFromPool() {
 	}
 	if switchedAwaiting {
 		app.focusedMsgIdx = -1
+		app.syncFocusToViewport = false
+		app.timelineVisualMsgIdx = -1
+		app.timelineVisualCtrl = nil
+		app.resetTimelineViewportForSwitch(true)
 		app.commitPopoverOpen = false
 		app.commitMsgDraft = ""
 		app.mergeConflict = nil
@@ -2129,6 +2156,7 @@ func (app *App) runPoolSubmitPrompt(th *threadItem, text string, attachments []p
 	isSteer := app.isThreadRunning(th) && th.Capabilities.CanSteer
 	sessionID := th.ID
 	attsCopy := append([]protocol.ContextAttachment(nil), attachments...)
+	app.scrollTimelineToLatestOnSend()
 
 	app.bgWG.Add(1)
 	go func() {

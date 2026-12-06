@@ -647,8 +647,12 @@ right_panel_width = 480
 	})
 	defer app.Close()
 
-	// 1. Start at 1440x900: effective widths match preferred custom widths (280 / 480).
+	// 1. Start at 1440x900 with right panel opened: effective widths match preferred custom widths (280 / 480).
 	tt := ui.NewTester(app.View, 1440, 900)
+	if err := app.Vim().Registry().Execute(vim.ActionToggleRightPanel, nil); err != nil {
+		t.Fatalf("open right panel: %v", err)
+	}
+	tt.Frame()
 	if app.PreferredSidebarWidth() != 280 || app.PreferredRightPanelWidth() != 480 {
 		t.Fatalf("loaded preferred widths = (%.0f, %.0f), want (280, 480)",
 			app.PreferredSidebarWidth(), app.PreferredRightPanelWidth())
@@ -1334,7 +1338,10 @@ func TestPlanSaveAcrossSessionSwitchPreservesInFlightLockAndOtherSessionDraft(t 
 		return tt.HasText("Plan Session Alpha") && tt.HasText("Plan Session Beta")
 	}, "both plan sessions synced")
 
-	// 1. On sess-plan-a, open Plan tab in edit mode, delete a step, and start a gated plan.update RPC.
+	// 1. On sess-plan-a, open right panel and Plan tab in edit mode, delete a step, and start a gated plan.update RPC.
+	if err := tt.Click("Toggle review panel"); err != nil {
+		t.Fatalf("open right review panel: %v", err)
+	}
 	if err := tt.Click("Plan"); err != nil {
 		t.Fatalf("click Plan tab: %v", err)
 	}

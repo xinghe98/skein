@@ -2547,6 +2547,7 @@ func (o *Orchestrator) MoveWorktree(ctx context.Context, params protocol.MoveSes
 	var (
 		targetWT      string
 		targetWtPath  string
+		targetWTInfo  protocol.WorktreeInfo
 		createdAutoWT *protocol.WorktreeInfo
 	)
 	defer func() {
@@ -2560,6 +2561,7 @@ func (o *Orchestrator) MoveWorktree(ctx context.Context, params protocol.MoveSes
 			return protocol.Session{}, wtErr
 		}
 		createdAutoWT = &wt
+		targetWTInfo = wt
 		targetWT = wt.ID
 		targetWtPath = wt.Path
 	} else {
@@ -2575,6 +2577,7 @@ func (o *Orchestrator) MoveWorktree(ctx context.Context, params protocol.MoveSes
 				map[string]any{"worktree_id": wt.ID, "project_id": sess.ProjectID},
 			)
 		}
+		targetWTInfo = wt
 		targetWT = wt.ID
 		targetWtPath = wt.Path
 	}
@@ -2674,10 +2677,22 @@ func (o *Orchestrator) MoveWorktree(ctx context.Context, params protocol.MoveSes
 		)
 	}
 
+	now := time.Now().UTC()
+	branch := strings.TrimSpace(targetWTInfo.Branch)
+	if branch == "" {
+		branch = strings.TrimSpace(proj.DefaultBranch)
+	}
 	ls.handle = newHandle
 	sess.WorktreeID = targetWT
 	sess.Capabilities = newHandle.Capabilities()
-	sess.UpdatedAt = time.Now().UTC()
+	sess.SourceContext = &protocol.SessionSourceContext{
+		RepoRoot:     proj.RootPath,
+		WorktreePath: targetWtPath,
+		Branch:       branch,
+		HeadSHA:      strings.TrimSpace(targetWTInfo.HeadCommit),
+		CapturedAt:   now,
+	}
+	sess.UpdatedAt = now
 
 	if err := o.store.UpdateSession(ctx, sess); err != nil {
 		_ = newHandle.Close()
@@ -2703,6 +2718,7 @@ func (o *Orchestrator) MoveWorktree(ctx context.Context, params protocol.MoveSes
 	o.liveMu.Unlock()
 
 	o.attachModelCatalogObserver(sess.Harness, newHandle)
+	o.clearSessionCommands(sess.ID)
 	o.attachCommandObserver(sess.ID, newHandle)
 
 	if env, evErr := o.store.AppendEvent(ctx, sess.ID, "", protocol.EventSessionUpdated, sess); evErr == nil {
@@ -3605,11 +3621,19 @@ func (s *sessionEventSink) Emit(ctx context.Context, typ protocol.EventType, tur
 				if updated.AccessMode != "" {
 					cur.AccessMode = updated.AccessMode
 				}
+				if updated.Status != "" {
+					cur.Status = updated.Status
+				}
+				if updated.SourceContext != nil {
+					cp := *updated.SourceContext
+					cur.SourceContext = &cp
+				}
 				if updated.Capabilities != (protocol.Capabilities{}) {
 					cur.Capabilities = updated.Capabilities
 				}
 				cur.UpdatedAt = time.Now().UTC()
 				_ = s.orch.store.UpdateSession(ctx, cur)
+				outPayload = cur
 			}
 		}
 

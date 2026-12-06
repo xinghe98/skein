@@ -234,7 +234,17 @@ func TestMotionToastShellSettingsPanelsAndDrawersSettleIdle(t *testing.T) {
 		t.Fatal("expected workspace return settled idle")
 	}
 
-	// 3. Right panel tab crossfade & sidebar Attention/Projects view crossfade
+	// 3. Right panel open slide-in, tab crossfade & sidebar Attention/Projects view crossfade
+	app.rightPanelOpen = true
+	tt.Frame()
+	if !tt.FramePending() {
+		t.Fatal("expected opening right panel slide-in animation pending")
+	}
+	tt.Advance(450 * time.Millisecond)
+	if tt.FramePending() {
+		t.Fatal("expected opening right panel slide-in settled idle")
+	}
+
 	app.rightTab = rightTabFiles
 	tt.Frame()
 	if !tt.FramePending() {

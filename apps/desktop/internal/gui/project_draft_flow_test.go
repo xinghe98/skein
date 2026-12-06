@@ -17,6 +17,7 @@ import (
 	"github.com/xinghe98/skein/apps/desktop/internal/gui"
 	"github.com/xinghe98/skein/internal/client"
 	"github.com/xinghe98/skein/internal/transport"
+	"github.com/xinghe98/skein/internal/vim"
 	"github.com/xinghe98/skein/pkg/protocol"
 )
 
@@ -612,8 +613,25 @@ func TestOpenProjectSidebarShowsProjectInfoNeverEmptySearch(t *testing.T) {
 	}
 	assertStrictNoTelemetryCopy(t, "sidebar-draft-zh", tt.Texts())
 
-	// 5. Minimum 920x580 viewport: sidebar empty CTA & Zeron draft footer chips stay within bounds.
+	// 5. Minimum 920x580 viewport: sidebar empty CTA & Zeron draft footer chips stay within bounds
+	// (right panel starts hidden -> 1 splitter; open right panel to also verify tight 3-column bounds).
 	tt.SetSize(920, 580)
+	if app.RightPanelOpen() {
+		t.Fatal("expected right panel hidden by default at 920x580")
+	}
+	var defaultDivs []ui.Rect
+	for _, a := range tt.AccessAll() {
+		if a.Name == "Divider" && a.Bounds.W > 0 && a.Bounds.H > 0 {
+			defaultDivs = append(defaultDivs, a.Bounds)
+		}
+	}
+	if len(defaultDivs) != 1 {
+		t.Fatalf("expected 1 splitter with right panel hidden by default at 920x580, got %d", len(defaultDivs))
+	}
+	if err := app.Vim().Registry().Execute(vim.ActionToggleRightPanel, nil); err != nil {
+		t.Fatalf("open right panel at 920x580: %v", err)
+	}
+	tt.Frame()
 	var divs []ui.Rect
 	for _, a := range tt.AccessAll() {
 		if a.Name == "Divider" && a.Bounds.W > 0 && a.Bounds.H > 0 {
@@ -621,7 +639,7 @@ func TestOpenProjectSidebarShowsProjectInfoNeverEmptySearch(t *testing.T) {
 		}
 	}
 	if len(divs) < 2 {
-		t.Fatalf("expected 2 splitters at 920x580, got %d", len(divs))
+		t.Fatalf("expected 2 splitters at 920x580 with right panel open, got %d", len(divs))
 	}
 	sidebarRect := ui.Rect{X: 0, Y: 0, W: divs[0].X, H: 580}
 	centerRect := ui.Rect{X: divs[0].X, Y: 0, W: divs[1].X - divs[0].X, H: 580}
@@ -711,11 +729,23 @@ func TestBottomLeftHarnessSelectorAndDraftPromptAutoCreateSession(t *testing.T) 
 	if err := tt.Click("New isolated worktree"); err != nil {
 		t.Fatalf("select New isolated worktree in draft state: %v", err)
 	}
+	if !app.IsWherePopoverOpen() || !tt.HasText("New Worktree") {
+		t.Fatalf("expected custom-name submenu open after clicking New isolated worktree in draft state; open=%v texts=%v", app.IsWherePopoverOpen(), tt.Texts())
+	}
+	focusTextFieldByLabel(t, tt, "Worktree / branch name (e.g. feat/login)…")
+	tt.Type("feat/draft-custom")
+	if err := tt.Click("Create & Move"); err != nil {
+		t.Fatalf("submit custom draft worktree name: %v", err)
+	}
 	if app.EnvMode() != "worktree" {
 		t.Fatalf("expected envMode=worktree, got %q", app.EnvMode())
 	}
+	if !app.DraftCreateWorktree() || app.DraftWorktreeBranch() != "feat/draft-custom" {
+		t.Fatalf("expected DraftCreateWorktree=true DraftWorktreeBranch=feat/draft-custom, got create=%v branch=%q",
+			app.DraftCreateWorktree(), app.DraftWorktreeBranch())
+	}
 	if app.IsWherePopoverOpen() {
-		t.Fatalf("expected worktree popover closed after selecting New isolated worktree")
+		t.Fatalf("expected worktree popover closed after submitting custom worktree name")
 	}
 
 	// 3. Failure during auto-CreateSession restores user's draft text and shows error toast (never silently drops!).
@@ -787,8 +817,9 @@ func TestBottomLeftHarnessSelectorAndDraftPromptAutoCreateSession(t *testing.T) 
 	if lastCreate.AccessMode != protocol.AccessAutoEdit {
 		t.Fatalf("expected CreateSession AccessMode=auto_edit, got %q", lastCreate.AccessMode)
 	}
-	if !lastCreate.CreateWorktree {
-		t.Fatalf("expected CreateSession CreateWorktree=true")
+	if !lastCreate.CreateWorktree || lastCreate.WorktreeBranch != "feat/draft-custom" {
+		t.Fatalf("expected CreateSession CreateWorktree=true WorktreeBranch=feat/draft-custom, got create=%v branch=%q",
+			lastCreate.CreateWorktree, lastCreate.WorktreeBranch)
 	}
 	if lastCreate.Title != "Investigate startup latency" {
 		t.Fatalf("expected derived session title from prompt, got %q", lastCreate.Title)

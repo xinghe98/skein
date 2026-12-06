@@ -3968,3 +3968,202 @@ func TestProjectionPerTurnHarnessAcrossSwitchAndLegacyEvents(t *testing.T) {
 		t.Fatalf("Turn 3 unlabelled assistant harness = %q, want empty (no cross-turn leak)", byID["a3"].Harness)
 	}
 }
+
+func TestProjectionDefensiveSessionUpdateAndTurnScopedIDs(t *testing.T) {
+	token, _ := transport.GenerateBearerToken()
+	mock := newMockDaemonServer("host-scope", "scope-box", token, nil)
+
+	createdAt := time.Date(2026, 5, 1, 10, 0, 0, 0, time.UTC)
+	initialCaps := protocol.Capabilities{
+		CanSteer:            true,
+		CanResume:           true,
+		SupportsThinking:    true,
+		SupportsModelSwitch: true,
+	}
+	mock.appendEvent("sess-scope", "", protocol.EventSessionCreated, protocol.Session{
+		ID:              "sess-scope",
+		ProjectID:       "proj-scope",
+		WorktreeID:      "wt-scope-1",
+		HostID:          "host-scope",
+		Title:           "Initial Title",
+		Harness:         protocol.HarnessOMP,
+		Model:           "anthropic/claude-sonnet-4",
+		ReasoningEffort: "high",
+		AccessMode:      protocol.AccessAutoEdit,
+		Status:          protocol.SessionIdle,
+		Capabilities:    initialCaps,
+		SourceContext: &protocol.SessionSourceContext{
+			RepoRoot:     "/repo",
+			WorktreePath: "/repo/wt1",
+			Branch:       "feat/wt1",
+			HeadSHA:      "abc1234",
+			CapturedAt:   createdAt,
+		},
+		CreatedAt: createdAt,
+		UpdatedAt: createdAt,
+	})
+
+	// Legacy partial EventSessionUpdated omitting ProjectID, WorktreeID, HostID, SourceContext, CreatedAt, Capabilities, etc.
+	mock.appendEvent("sess-scope", "", protocol.EventSessionUpdated, protocol.Session{
+		ID:     "sess-scope",
+		Title:  "Retitled by Adapter",
+		Status: protocol.SessionRunning,
+	})
+
+	// Turn 1: emits thought "msg-default-th-0" and assistant message "msg-default" (plus Codex-style "item_1").
+	mock.appendEvent("sess-scope", "t1", protocol.EventTurnStarted, protocol.TurnStartedPayload{
+		TurnID:  "t1",
+		Prompt:  "First question",
+		Harness: protocol.HarnessOMP,
+	})
+	mock.appendEvent("sess-scope", "t1", protocol.EventThoughtDelta, protocol.ThoughtDeltaPayload{
+		ThoughtID: "msg-default-th-0",
+		Delta:     "Turn 1 thinking",
+	})
+	mock.appendEvent("sess-scope", "t1", protocol.EventThoughtDelta, protocol.ThoughtDeltaPayload{
+		ThoughtID:  "msg-default-th-0",
+		DurationMs: 120,
+		Completed:  true,
+	})
+	mock.appendEvent("sess-scope", "t1", protocol.EventMessageDelta, protocol.MessageDeltaPayload{
+		MessageID: "msg-default",
+		Role:      protocol.RoleAssistant,
+		Delta:     "Turn 1 ",
+	})
+	mock.appendEvent("sess-scope", "t1", protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
+		MessageID: "msg-default",
+		Role:      protocol.RoleAssistant,
+		Content:   "Turn 1 reply",
+	})
+	mock.appendEvent("sess-scope", "t1", protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
+		MessageID: "item_1",
+		Role:      protocol.RoleAssistant,
+		Content:   "Turn 1 item_1 reply",
+	})
+	mock.appendEvent("sess-scope", "t1", protocol.EventTurnCompleted, protocol.TurnCompletedPayload{
+		TurnID:     "t1",
+		StopReason: "end_turn",
+	})
+
+	// Turn 2: reuses exact same "msg-default-th-0", "msg-default", and "item_1"!
+	mock.appendEvent("sess-scope", "t2", protocol.EventTurnStarted, protocol.TurnStartedPayload{
+		TurnID:  "t2",
+		Prompt:  "Second question",
+		Harness: protocol.HarnessOMP,
+	})
+	mock.appendEvent("sess-scope", "t2", protocol.EventThoughtDelta, protocol.ThoughtDeltaPayload{
+		ThoughtID: "msg-default-th-0",
+		Delta:     "Turn 2 ",
+	})
+	mock.appendEvent("sess-scope", "t2", protocol.EventThoughtDelta, protocol.ThoughtDeltaPayload{
+		ThoughtID:  "msg-default-th-0",
+		Delta:      "thinking",
+		DurationMs: 250,
+		Completed:  true,
+	})
+	mock.appendEvent("sess-scope", "t2", protocol.EventMessageDelta, protocol.MessageDeltaPayload{
+		MessageID: "msg-default",
+		Role:      protocol.RoleAssistant,
+		Delta:     "Turn 2 ",
+	})
+	mock.appendEvent("sess-scope", "t2", protocol.EventMessageDelta, protocol.MessageDeltaPayload{
+		MessageID: "msg-default",
+		Role:      protocol.RoleAssistant,
+		Delta:     "streamed",
+	})
+	mock.appendEvent("sess-scope", "t2", protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
+		MessageID: "msg-default",
+		Role:      protocol.RoleAssistant,
+		Content:   "Turn 2 reply",
+	})
+	mock.appendEvent("sess-scope", "t2", protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
+		MessageID: "item_1",
+		Role:      protocol.RoleAssistant,
+		Content:   "Turn 2 item_1 reply",
+	})
+	mock.appendEvent("sess-scope", "t2", protocol.EventTurnCompleted, protocol.TurnCompletedPayload{
+		TurnID:     "t2",
+		StopReason: "end_turn",
+	})
+
+	srv := startMockHTTPServer(t, mock)
+	wsAddr := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/ws"
+
+	pool := client.NewPool(client.PoolOptions{DisableAutoReconnect: true})
+	defer pool.Close()
+
+	if err := pool.AddHost(protocol.HostInfo{
+		ID:      "host-scope",
+		Name:    "scope-box",
+		Mode:    protocol.TransportLocal,
+		Address: wsAddr,
+	}, token); err != nil {
+		t.Fatalf("AddHost: %v", err)
+	}
+	if err := pool.ConnectHost(context.Background(), "host-scope"); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+
+	waitForCondition(t, 2*time.Second, func() bool {
+		tl := pool.Snapshot().Timelines["sess-scope"]
+		return tl != nil && len(tl.Messages) == 6 && len(tl.Thoughts) == 2
+	})
+
+	snap := pool.Snapshot()
+
+	// 1. Verify defensive EventSessionUpdated merge preserved omitted fields.
+	gotSess := snap.Sessions["sess-scope"]
+	if gotSess.ProjectID != "proj-scope" ||
+		gotSess.WorktreeID != "wt-scope-1" ||
+		gotSess.HostID != "host-scope" ||
+		gotSess.Title != "Retitled by Adapter" ||
+		gotSess.Harness != protocol.HarnessOMP ||
+		gotSess.Model != "anthropic/claude-sonnet-4" ||
+		gotSess.ReasoningEffort != "high" ||
+		gotSess.AccessMode != protocol.AccessAutoEdit ||
+		gotSess.Capabilities != initialCaps ||
+		!gotSess.CreatedAt.Equal(createdAt) {
+		t.Fatalf("defensive EventSessionUpdated merge lost fields: %+v", gotSess)
+	}
+	if gotSess.SourceContext == nil ||
+		gotSess.SourceContext.Branch != "feat/wt1" ||
+		gotSess.SourceContext.WorktreePath != "/repo/wt1" ||
+		gotSess.SourceContext.HeadSHA != "abc1234" {
+		t.Fatalf("defensive EventSessionUpdated merge lost SourceContext: %+v", gotSess.SourceContext)
+	}
+
+	// 2. Verify Turn 1 and Turn 2 messages are distinct, ordered properly, and never overwrite each other.
+	tl := snap.Timelines["sess-scope"]
+	if len(tl.Messages) != 6 {
+		t.Fatalf("expected 6 messages (2 user + 4 assistant), got %d: %+v", len(tl.Messages), tl.Messages)
+	}
+	if tl.Messages[0].Role != protocol.RoleUser || tl.Messages[0].TurnID != "t1" {
+		t.Fatalf("msg[0] = %+v, want t1 user", tl.Messages[0])
+	}
+	if tl.Messages[1].ID != "msg-default" || tl.Messages[1].TurnID != "t1" || tl.Messages[1].Content != "Turn 1 reply" || tl.Messages[1].Streaming {
+		t.Fatalf("msg[1] = %+v, want t1 msg-default 'Turn 1 reply'", tl.Messages[1])
+	}
+	if tl.Messages[2].ID != "item_1" || tl.Messages[2].TurnID != "t1" || tl.Messages[2].Content != "Turn 1 item_1 reply" {
+		t.Fatalf("msg[2] = %+v, want t1 item_1 'Turn 1 item_1 reply'", tl.Messages[2])
+	}
+	if tl.Messages[3].Role != protocol.RoleUser || tl.Messages[3].TurnID != "t2" {
+		t.Fatalf("msg[3] = %+v, want t2 user", tl.Messages[3])
+	}
+	if tl.Messages[4].ID != "t2:msg-default" || tl.Messages[4].TurnID != "t2" || tl.Messages[4].Content != "Turn 2 reply" || tl.Messages[4].Streaming {
+		t.Fatalf("msg[4] = %+v, want t2:msg-default 'Turn 2 reply'", tl.Messages[4])
+	}
+	if tl.Messages[5].ID != "t2:item_1" || tl.Messages[5].TurnID != "t2" || tl.Messages[5].Content != "Turn 2 item_1 reply" {
+		t.Fatalf("msg[5] = %+v, want t2:item_1 'Turn 2 item_1 reply'", tl.Messages[5])
+	}
+
+	// 3. Verify Turn 1 and Turn 2 thoughts are distinct and accumulated under their respective turns.
+	if len(tl.Thoughts) != 2 {
+		t.Fatalf("expected 2 thought blocks, got %d: %+v", len(tl.Thoughts), tl.Thoughts)
+	}
+	if tl.Thoughts[0].ThoughtID != "msg-default-th-0" || tl.Thoughts[0].TurnID != "t1" || tl.Thoughts[0].Content != "Turn 1 thinking" || !tl.Thoughts[0].Completed {
+		t.Fatalf("thought[0] = %+v, want t1 msg-default-th-0", tl.Thoughts[0])
+	}
+	if tl.Thoughts[1].ThoughtID != "t2:msg-default-th-0" || tl.Thoughts[1].TurnID != "t2" || tl.Thoughts[1].Content != "Turn 2 thinking" || tl.Thoughts[1].DurationMs != 250 || !tl.Thoughts[1].Completed {
+		t.Fatalf("thought[1] = %+v, want t2:msg-default-th-0 'Turn 2 thinking'", tl.Thoughts[1])
+	}
+}

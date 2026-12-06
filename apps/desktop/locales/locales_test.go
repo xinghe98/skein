@@ -278,6 +278,26 @@ func TestGeneratedCatalogSwitching(t *testing.T) {
 	if got := zh.SidebarOverlapTooltip(2, "router.go", "feat/b"); !strings.Contains(got, "2 个文件碰撞") || !strings.Contains(got, "router.go") {
 		t.Fatalf("zh-CN SidebarOverlapTooltip = %q", got)
 	}
+
+	// Verify custom worktree naming submenu bilingual strings.
+	if got := en.WorktreeNewBranchPlaceholder(); strings.Contains(got, "skein/<hex>") || !strings.Contains(got, "feat/login") {
+		t.Fatalf("en-US WorktreeNewBranchPlaceholder = %q", got)
+	}
+	if got := zh.WorktreeNewBranchPlaceholder(); strings.Contains(got, "skein/<hex>") || !strings.Contains(got, "feat/login") {
+		t.Fatalf("zh-CN WorktreeNewBranchPlaceholder = %q", got)
+	}
+	if got := en.WhereCreateTitle(); got != "New Worktree" || zh.WhereCreateTitle() != "新建工作树" {
+		t.Fatalf("WhereCreateTitle unexpected: en=%q zh=%q", en.WhereCreateTitle(), zh.WhereCreateTitle())
+	}
+	if got := en.WhereCreateBaseHint("main"); got != "Based on main" || zh.WhereCreateBaseHint("main") != "基于分支：main" {
+		t.Fatalf("WhereCreateBaseHint unexpected: en=%q zh=%q", en.WhereCreateBaseHint("main"), zh.WhereCreateBaseHint("main"))
+	}
+	if got := en.WhereCreateRequiredErr(); got == "" || zh.WhereCreateRequiredErr() == "" {
+		t.Fatalf("WhereCreateRequiredErr unexpectedly empty")
+	}
+	if got := en.WhereCreateInvalidNameErr(); got == "" || zh.WhereCreateInvalidNameErr() == "" {
+		t.Fatalf("WhereCreateInvalidNameErr unexpectedly empty")
+	}
 }
 
 func TestCatalogContainsNoTelemetryMarketingCopy(t *testing.T) {

@@ -565,9 +565,127 @@ func (app *App) renderChatPane(c *ui.Context, spec ThemeSpec) {
 			app.timelineVisualMsgIdx = -1
 			app.timelineVisualCtrl = nil
 		}
-		userScrolledUp := app.timelineScroll.MaxY > 0 && app.timelineScroll.Y < app.timelineScroll.MaxY-24
+		if app.timelineResetPending {
+			app.timelineResetPending = false
+			app.timelineList = ui.ListState{}
+			app.timelineScroll = ui.ScrollState{}
+			if !app.timelineScrollDetached {
+				app.timelineList.ScrollToEnd()
+			}
+		}
+
+		threadID := ""
+		if th != nil {
+			threadID = th.ID
+		}
+		tailID := 0
+		if len(msgs) > 0 {
+			tailID = msgs[len(msgs)-1].ID
+		}
+		scrollChangedThisFrame := false
+		if threadID != app.lastTimelineThreadID {
+			if app.lastTimelineThreadID != "" {
+				app.timelineList = ui.ListState{}
+				app.timelineScroll = ui.ScrollState{}
+				app.timelineList.ScrollToEnd()
+				app.timelineScrollDetached = false
+				app.timelineProgrammaticScroll = true
+			}
+			if len(msgs) > 0 && (app.focusedMsgIdx < 0 || app.focusedMsgIdx >= len(msgs) || app.timelinePinToLatest) {
+				app.focusedMsgIdx = len(msgs) - 1
+			}
+			app.lastTimelineThreadID = threadID
+			app.lastTimelineMsgCount = len(msgs)
+			app.lastTimelineLastMsgID = tailID
+			app.lastTimelineScrollY = app.timelineScroll.Y
+			if threadID == "" {
+				app.timelineProgrammaticScroll = false
+			}
+			if len(msgs) > 0 && app.timelinePinToLatest && (app.timelineScroll.MaxY <= 0 || app.timelineList.AtEnd()) {
+				app.timelinePinToLatest = false
+			}
+		} else if len(msgs) > 0 {
+			msgsAdvanced := len(msgs) > app.lastTimelineMsgCount || tailID != app.lastTimelineLastMsgID
+			scrollDelta := app.timelineScroll.Y - app.lastTimelineScrollY
+			if scrollDelta > 1 || scrollDelta < -1 {
+				scrollChangedThisFrame = true
+			}
+			wasProgrammatic := app.timelineProgrammaticScroll
+			if scrollChangedThisFrame && app.timelineProgrammaticScroll {
+				app.timelineProgrammaticScroll = false
+			}
+			// Manual scroll up while pinned cancels the pin so user intent wins.
+			if app.timelinePinToLatest && !wasProgrammatic && app.timelineScroll.MaxY > 0 && scrollDelta < -2 {
+				app.timelinePinToLatest = false
+				app.timelineScrollDetached = true
+			}
+			if app.timelinePinToLatest {
+				app.focusedMsgIdx = len(msgs) - 1
+				if app.timelineScroll.MaxY > 0 && !app.timelineList.AtEnd() {
+					app.timelineList.ScrollToEnd()
+					app.timelineProgrammaticScroll = true
+				}
+				if msgsAdvanced {
+					app.timelinePinToLatest = false
+				}
+			} else if msgsAdvanced {
+				wasFollowing := app.timelineList.AtEnd() || (app.lastTimelineMsgCount > 0 && app.focusedMsgIdx >= app.lastTimelineMsgCount-1)
+				if wasFollowing && app.timelineVisualMsgIdx < 0 {
+					app.focusedMsgIdx = len(msgs) - 1
+				}
+			} else if scrollChangedThisFrame && !wasProgrammatic && app.timelineScroll.MaxY > 0 {
+				if app.timelineScroll.Y >= app.timelineScroll.MaxY-4 || (scrollDelta > 0 && app.timelineList.AtEnd()) {
+					app.focusedMsgIdx = len(msgs) - 1
+					app.syncFocusToViewport = false
+					app.timelineScrollDetached = false
+				} else if app.timelineScroll.Y <= 1 {
+					app.focusedMsgIdx = 0
+					app.syncFocusToViewport = false
+					app.timelineScrollDetached = true
+				} else {
+					app.timelineScrollDetached = true
+					app.syncFocusToViewport = true
+					if first, last := app.timelineList.Visible(); last >= first && first >= 0 && last < len(msgs) {
+						if app.focusedMsgIdx < first {
+							app.focusedMsgIdx = first
+						}
+						if app.focusedMsgIdx > last {
+							app.focusedMsgIdx = last
+						}
+					}
+				}
+			}
+			app.lastTimelineMsgCount = len(msgs)
+			app.lastTimelineLastMsgID = tailID
+			app.lastTimelineScrollY = app.timelineScroll.Y
+		} else {
+			app.lastTimelineMsgCount = 0
+			app.lastTimelineLastMsgID = 0
+			app.lastTimelineScrollY = app.timelineScroll.Y
+		}
+
+		if app.syncFocusToViewport && len(msgs) > 0 {
+			if app.timelineScroll.MaxY > 0 && app.timelineScroll.Y >= app.timelineScroll.MaxY-2 {
+				app.focusedMsgIdx = len(msgs) - 1
+				app.syncFocusToViewport = false
+			} else if app.timelineScroll.MaxY > 0 && app.timelineScroll.Y <= 1 {
+				app.focusedMsgIdx = 0
+				app.syncFocusToViewport = false
+			} else if first, last := app.timelineList.Visible(); last >= first && first >= 0 && last < len(msgs) {
+				if app.focusedMsgIdx < first {
+					app.focusedMsgIdx = first
+				}
+				if app.focusedMsgIdx > last {
+					app.focusedMsgIdx = last
+				}
+				if !scrollChangedThisFrame {
+					app.syncFocusToViewport = false
+				}
+			}
+		}
+
 		app.timelineList.Key = func(i int) any { return msgs[i].ID }
-		app.timelineList.FollowEnd = !userScrolledUp && app.timelineVisualMsgIdx < 0
+		app.timelineList.FollowEnd = app.timelineVisualMsgIdx < 0
 		app.timelineList.FollowAnimation = &ui.Smooth
 
 		ui.Row(c).Grow(1).FillWidth().Children(func() {
@@ -610,13 +728,10 @@ func (app *App) renderChatPane(c *ui.Context, spec ThemeSpec) {
 						})
 					} else if th == nil {
 						if pg := app.activeProject(); pg != nil {
-							defaultBr := strings.TrimSpace(pg.DefaultBranch)
-							if defaultBr == "" {
-								defaultBr = "main"
-							}
-							draftHint := m.TimelineDraftReadyHint(pg.Name, defaultBr, string(app.effectiveComposerHarness()), app.vim.InsertHintKey())
+							draftBr := app.resolveDraftBranch(pg)
+							draftHint := m.TimelineDraftReadyHint(pg.Name, draftBr, string(app.effectiveComposerHarness()), app.vim.InsertHintKey())
 							if !app.vimEnabled {
-								draftHint = m.TimelineDraftReadyHintStandard(pg.Name, defaultBr, string(app.effectiveComposerHarness()))
+								draftHint = m.TimelineDraftReadyHintStandard(pg.Name, draftBr, string(app.effectiveComposerHarness()))
 							}
 							ui.Text(c, draftHint).
 								TextColor(t.TextMuted).
@@ -641,17 +756,6 @@ func (app *App) renderChatPane(c *ui.Context, spec ThemeSpec) {
 					}
 				}
 			})
-			if app.syncFocusToViewport && len(msgs) > 0 {
-				if first, last := app.timelineList.Visible(); last >= first && first >= 0 && last < len(msgs) {
-					if app.focusedMsgIdx < first {
-						app.focusedMsgIdx = first
-					}
-					if app.focusedMsgIdx > last {
-						app.focusedMsgIdx = last
-					}
-					app.syncFocusToViewport = false
-				}
-			}
 			// Long-conversation turn rail: right side, hugging the scrollbar track,
 			// only when the conversation is long enough to scroll (signoff D8-B).
 			if timelineShowsTurnRail(len(msgs), app.timelineScroll.MaxY) {
@@ -2740,7 +2844,17 @@ func (app *App) renderTimelineTurnRail(c *ui.Context, spec ThemeSpec, msgs []*ti
 					Cursor(ui.CursorPointer)
 				if tick.Clicked() {
 					app.focusedMsgIdx = i
-					app.timelineList.ScrollIntoView(i)
+					app.syncFocusToViewport = false
+					app.timelinePinToLatest = false
+					app.timelineProgrammaticScroll = true
+					if i == len(msgs)-1 {
+						app.timelineScrollDetached = false
+						app.timelineList.ScrollToEnd()
+					} else {
+						app.timelineScrollDetached = true
+						app.timelineList.HoldPlace()
+						app.timelineList.ScrollIntoView(i)
+					}
 					if !app.vimEnabled {
 						app.blurWorkspaceRootFocus(vim.CtxTimeline)
 					} else {

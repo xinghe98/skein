@@ -450,6 +450,11 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 	case protocol.EventSessionCreated, protocol.EventSessionUpdated:
 		var sess protocol.Session
 		if decodeSingleOrWrapped(ev.Payload, "session", &sess) == nil && sess.ID != "" {
+			if ev.Type == protocol.EventSessionUpdated {
+				if existing, ok := ps.sessions[sess.ID]; ok {
+					sess = mergeSessionUpdate(existing, sess)
+				}
+			}
 			if sess.HostID == "" {
 				sess.HostID = hostID
 			}
@@ -623,9 +628,7 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 			msgID = fmt.Sprintf("msg-%s", ev.TurnID)
 		}
 		tl := ps.ensureTimeline(sid)
-		idx := slices.IndexFunc(tl.Messages, func(m TimelineMessage) bool {
-			return m.ID == msgID
-		})
+		idx, resolvedID := findOrScopeTimelineMessage(tl.Messages, ev.TurnID, msgID)
 		if idx >= 0 {
 			tl.Messages[idx].Content += p.Delta
 			tl.Messages[idx].Streaming = true
@@ -642,7 +645,7 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 				msgHarness = turnHarnessForTimeline(tl, ev.TurnID)
 			}
 			tl.Messages = append(tl.Messages, TimelineMessage{
-				ID:        msgID,
+				ID:        resolvedID,
 				Seq:       ev.Seq,
 				TurnID:    ev.TurnID,
 				Role:      role,
@@ -668,9 +671,7 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 			msgID = fmt.Sprintf("msg-%d", ev.Seq)
 		}
 		tl := ps.ensureTimeline(sid)
-		idx := slices.IndexFunc(tl.Messages, func(m TimelineMessage) bool {
-			return m.ID == msgID
-		})
+		idx, resolvedID := findOrScopeTimelineMessage(tl.Messages, ev.TurnID, msgID)
 		if idx >= 0 {
 			if p.Content != "" {
 				tl.Messages[idx].Content = p.Content
@@ -689,7 +690,7 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 				msgHarness = turnHarnessForTimeline(tl, ev.TurnID)
 			}
 			tl.Messages = append(tl.Messages, TimelineMessage{
-				ID:        msgID,
+				ID:        resolvedID,
 				Seq:       ev.Seq,
 				TurnID:    ev.TurnID,
 				Role:      role,
@@ -711,9 +712,7 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 			thID = fmt.Sprintf("th-%s", ev.TurnID)
 		}
 		tl := ps.ensureTimeline(sid)
-		idx := slices.IndexFunc(tl.Thoughts, func(t ThoughtBlock) bool {
-			return t.ThoughtID == thID
-		})
+		idx, resolvedID := findOrScopeThoughtBlock(tl.Thoughts, ev.TurnID, thID)
 		if idx >= 0 {
 			tl.Thoughts[idx].Content += p.Delta
 			if p.DurationMs > 0 {
@@ -724,7 +723,7 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 			}
 		} else {
 			tl.Thoughts = append(tl.Thoughts, ThoughtBlock{
-				ThoughtID:  thID,
+				ThoughtID:  resolvedID,
 				Seq:        ev.Seq,
 				TurnID:     ev.TurnID,
 				Content:    p.Delta,
@@ -1543,6 +1542,129 @@ func cloneSession(s protocol.Session) protocol.Session {
 		cp.SourceContext = &sc
 	}
 	return cp
+}
+
+func mergeSessionUpdate(existing, incoming protocol.Session) protocol.Session {
+	merged := cloneSession(existing)
+	if strings.TrimSpace(incoming.ProjectID) != "" {
+		merged.ProjectID = incoming.ProjectID
+	}
+	if strings.TrimSpace(incoming.WorktreeID) != "" {
+		merged.WorktreeID = incoming.WorktreeID
+	}
+	if strings.TrimSpace(incoming.HostID) != "" {
+		merged.HostID = incoming.HostID
+	}
+	if strings.TrimSpace(incoming.Title) != "" {
+		merged.Title = incoming.Title
+	}
+	harnessSwitched := false
+	if incoming.Harness != "" {
+		if existing.Harness != "" && incoming.Harness != existing.Harness {
+			harnessSwitched = true
+		}
+		merged.Harness = incoming.Harness
+	}
+	if strings.TrimSpace(incoming.Model) != "" {
+		merged.Model = incoming.Model
+	} else if harnessSwitched && strings.TrimSpace(incoming.ProjectID) != "" {
+		merged.Model = ""
+	}
+	if strings.TrimSpace(incoming.ReasoningEffort) != "" {
+		merged.ReasoningEffort = incoming.ReasoningEffort
+	}
+	if incoming.AccessMode != "" {
+		merged.AccessMode = incoming.AccessMode
+	}
+	if incoming.Status != "" {
+		merged.Status = incoming.Status
+	}
+	if incoming.Capabilities != (protocol.Capabilities{}) {
+		merged.Capabilities = incoming.Capabilities
+	}
+	if incoming.SourceContext != nil {
+		sc := *incoming.SourceContext
+		merged.SourceContext = &sc
+	}
+	if incoming.LastSeq > merged.LastSeq {
+		merged.LastSeq = incoming.LastSeq
+	}
+	if strings.TrimSpace(incoming.ProjectID) != "" {
+		merged.UnreadApprovals = incoming.UnreadApprovals
+		merged.Additions = incoming.Additions
+		merged.Deletions = incoming.Deletions
+	} else {
+		if incoming.UnreadApprovals != 0 {
+			merged.UnreadApprovals = incoming.UnreadApprovals
+		}
+		if incoming.Additions != 0 {
+			merged.Additions = incoming.Additions
+		}
+		if incoming.Deletions != 0 {
+			merged.Deletions = incoming.Deletions
+		}
+	}
+	if !incoming.CreatedAt.IsZero() {
+		merged.CreatedAt = incoming.CreatedAt
+	}
+	if !incoming.UpdatedAt.IsZero() {
+		merged.UpdatedAt = incoming.UpdatedAt
+	}
+	return merged
+}
+
+func findOrScopeTimelineMessage(messages []TimelineMessage, turnID, msgID string) (int, string) {
+	if turnID == "" {
+		idx := slices.IndexFunc(messages, func(m TimelineMessage) bool {
+			return m.ID == msgID
+		})
+		return idx, msgID
+	}
+
+	scopedID := turnID + ":" + msgID
+	for i := range messages {
+		m := messages[i]
+		if m.TurnID == turnID && (m.ID == msgID || m.ID == scopedID) {
+			return i, m.ID
+		}
+		if m.TurnID == "" && m.ID == msgID {
+			return i, m.ID
+		}
+	}
+	for i := range messages {
+		m := messages[i]
+		if m.ID == msgID && m.TurnID != "" && m.TurnID != turnID {
+			return -1, scopedID
+		}
+	}
+	return -1, msgID
+}
+
+func findOrScopeThoughtBlock(thoughts []ThoughtBlock, turnID, thoughtID string) (int, string) {
+	if turnID == "" {
+		idx := slices.IndexFunc(thoughts, func(t ThoughtBlock) bool {
+			return t.ThoughtID == thoughtID
+		})
+		return idx, thoughtID
+	}
+
+	scopedID := turnID + ":" + thoughtID
+	for i := range thoughts {
+		t := thoughts[i]
+		if t.TurnID == turnID && (t.ThoughtID == thoughtID || t.ThoughtID == scopedID) {
+			return i, t.ThoughtID
+		}
+		if t.TurnID == "" && t.ThoughtID == thoughtID {
+			return i, t.ThoughtID
+		}
+	}
+	for i := range thoughts {
+		t := thoughts[i]
+		if t.ThoughtID == thoughtID && t.TurnID != "" && t.TurnID != turnID {
+			return -1, scopedID
+		}
+	}
+	return -1, thoughtID
 }
 
 func turnHarnessForTimeline(tl *SessionTimeline, turnID string) protocol.HarnessKind {

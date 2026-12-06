@@ -256,8 +256,8 @@ func TestT3SidebarBoundsZeroOverflowAt920x580And1380x860(t *testing.T) {
 			tt := ui.NewTester(app.View, vp.w, vp.h)
 
 			divs := splitDividerBounds(t, tt)
-			if len(divs) < 2 {
-				t.Fatalf("[%s] expected 2 splitters, got %d", vp.name, len(divs))
+			if len(divs) < 1 {
+				t.Fatalf("[%s] expected at least 1 splitter, got %d", vp.name, len(divs))
 			}
 			sidebarRect := ui.Rect{X: 0, Y: 0, W: divs[0].X, H: float32(vp.h)}
 
