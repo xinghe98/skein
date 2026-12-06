@@ -140,7 +140,7 @@ type App struct {
 	pendingWorktreeSucceeded    bool
 	pendingWorktreeErr          string
 	pendingRefreshModelsDone    bool
-	pendingPeerPolicyDone       bool
+	pendingPeerPolicyResults    []pendingPeerPolicyResult
 	pendingToasts               []pendingToastItem
 	pendingActionErrs           []string
 	pendingRemoteErr            string
@@ -255,6 +255,7 @@ type App struct {
 	peerPolicyMode     protocol.PeerPolicyMode
 	peerAmbientMode    protocol.PeerAmbientMode
 	peerPolicyInFlight bool
+	peerPolicySeq      uint64
 
 	soundConfig                SoundConfig
 	sound                      *SoundPlayer
@@ -2208,6 +2209,14 @@ func (app *App) toggleActiveThoughtFold() {
 		}
 	}
 	for i := len(th.Messages) - 1; i >= 0; i-- {
+		if th.Messages[i].PeerCard != nil {
+			key := th.Messages[i].peerFoldKey()
+			if app.peerCardExpanded == nil {
+				app.peerCardExpanded = make(map[string]bool)
+			}
+			app.peerCardExpanded[key] = !app.peerCardExpanded[key]
+			return
+		}
 		if th.Messages[i].ThoughtText != "" {
 			th.Messages[i].ThoughtOpen = !th.Messages[i].ThoughtOpen
 			if th.Messages[i].MsgKey != "" {
@@ -3224,18 +3233,23 @@ func (app *App) registerActions() {
 	})
 
 	reg.Register(actionPeerSetPolicy, "Update peer collaboration policy", func(args map[string]string) error {
+		hasPolicy := args != nil && strings.TrimSpace(args["policy"]) != ""
+		hasAmbient := args != nil && strings.TrimSpace(args["ambient"]) != ""
+		if !hasPolicy && !hasAmbient {
+			app.openSettings(settingsPageGeneral)
+			app.settingsQuery = "peer"
+			return nil
+		}
 		policy := app.PeerPolicyMode()
 		ambient := app.PeerAmbientMode()
-		if args != nil {
-			if raw := strings.TrimSpace(args["policy"]); raw != "" {
-				if candidate := protocol.PeerPolicyMode(raw); candidate.Valid() {
-					policy = candidate
-				}
+		if hasPolicy {
+			if candidate := protocol.PeerPolicyMode(strings.TrimSpace(args["policy"])); candidate.Valid() {
+				policy = candidate
 			}
-			if raw := strings.TrimSpace(args["ambient"]); raw != "" {
-				if candidate := protocol.PeerAmbientMode(raw); candidate.Valid() {
-					ambient = candidate
-				}
+		}
+		if hasAmbient {
+			if candidate := protocol.PeerAmbientMode(strings.TrimSpace(args["ambient"])); candidate.Valid() {
+				ambient = candidate
 			}
 		}
 		app.SetPeerPolicy(policy, ambient)
@@ -3243,10 +3257,26 @@ func (app *App) registerActions() {
 	})
 
 	reg.Register(actionPeerJumpToThread, "Jump to sibling peer thread", func(args map[string]string) error {
-		if args == nil {
+		hostID := ""
+		sessionID := ""
+		if args != nil {
+			hostID = strings.TrimSpace(args["host_id"])
+			sessionID = strings.TrimSpace(args["session_id"])
+		}
+		if sessionID == "" {
+			if th := app.activeThread(); th != nil && app.focusedMsgIdx >= 0 && app.focusedMsgIdx < len(th.Messages) {
+				if msg := th.Messages[app.focusedMsgIdx]; msg != nil && msg.PeerCard != nil {
+					hostID, sessionID = peerCardJumpTarget(th, msg.PeerCard)
+				}
+			}
+		}
+		if sessionID == "" {
+			app.openPicker(pickerCatThreads)
 			return nil
 		}
-		app.JumpToThread(strings.TrimSpace(args["host_id"]), strings.TrimSpace(args["session_id"]))
+		if !app.JumpToThread(hostID, sessionID) {
+			app.showToast(app.msgs().PeerCardJumpTargetClosed(), false)
+		}
 		return nil
 	})
 

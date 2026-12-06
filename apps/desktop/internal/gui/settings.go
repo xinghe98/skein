@@ -564,7 +564,7 @@ func (app *App) settingsSearchCatalog() []settingsSearchEntry {
 		{
 			ID:       "peer-ambient",
 			Page:     m.SettingsPageGeneral(),
-			Keywords: m.SettingsPageGeneral() + " " + m.SettingsSecPeerCollaboration() + " " + m.SettingsRowPeerAmbient() + " " + m.SettingsRowPeerAmbientDesc() + " peer ambient delta injection awareness 无感 感知 增量 注入 态势",
+			Keywords: m.SettingsPageGeneral() + " " + m.SettingsSecPeerCollaboration() + " " + m.SettingsRowPeerAmbient() + " " + m.SettingsRowPeerAmbientDesc() + " peer sibling context updates ambient delta injection awareness 无感 感知 变更 上下文 同步",
 			Render:   app.renderSettingRowPeerAmbient,
 		},
 		{
@@ -813,11 +813,13 @@ func (app *App) renderSettingRowPeerPolicy(c *ui.Context, _ ThemeSpec) {
 func (app *App) renderSettingRowPeerAmbient(c *ui.Context, _ ThemeSpec) {
 	m := app.msgs()
 	reg := app.vim.Registry()
+	policyOff := app.PeerPolicyMode() == protocol.PeerPolicyOff
 	val := app.PeerAmbientMode() == protocol.PeerAmbientDelta
 	renderSettingsRow(c, "peer-ambient", m.SettingsRowPeerAmbient(), m.SettingsRowPeerAmbientDesc(), func() {
 		sw := ui.Switch(c.Key("switch-settings-peer-ambient"), &val).
-			Label(m.SettingsRowPeerAmbient())
-		if sw.Changed() {
+			Label(m.SettingsRowPeerAmbient()).
+			Disabled(policyOff)
+		if !policyOff && sw.Changed() {
 			next := string(protocol.PeerAmbientOff)
 			if val {
 				next = string(protocol.PeerAmbientDelta)

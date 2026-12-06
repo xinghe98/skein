@@ -7036,6 +7036,30 @@ func (msgs Messages) SidebarOverlapTooltipNoPeers(count int, files string) strin
 	return Catalog.Format(msgs.locale, "sidebarOverlapTooltipNoPeers", map[string]any{"count": count, "files": files})
 }
 
+// SidebarOverlapTooltipNoFiles says "{count, plural, one {# file overlap} other {# file overlaps}} ({peers})"
+// in the language the app shows.
+func SidebarOverlapTooltipNoFiles(count int, peers string) string {
+	return In(i18n.Locale()).SidebarOverlapTooltipNoFiles(count, peers)
+}
+
+// SidebarOverlapTooltipNoFiles says "{count, plural, one {# file overlap} other {# file overlaps}} ({peers})"
+// in the language of msgs.
+func (msgs Messages) SidebarOverlapTooltipNoFiles(count int, peers string) string {
+	return Catalog.Format(msgs.locale, "sidebarOverlapTooltipNoFiles", map[string]any{"count": count, "peers": peers})
+}
+
+// SidebarOverlapTooltipCountOnly says "{count, plural, one {# file overlap} other {# file overlaps}}"
+// in the language the app shows.
+func SidebarOverlapTooltipCountOnly(count int) string {
+	return In(i18n.Locale()).SidebarOverlapTooltipCountOnly(count)
+}
+
+// SidebarOverlapTooltipCountOnly says "{count, plural, one {# file overlap} other {# file overlaps}}"
+// in the language of msgs.
+func (msgs Messages) SidebarOverlapTooltipCountOnly(count int) string {
+	return Catalog.Format(msgs.locale, "sidebarOverlapTooltipCountOnly", map[string]any{"count": count})
+}
+
 // PeerKindInfo says "info"
 // in the language the app shows.
 func PeerKindInfo() string { return In(i18n.Locale()).PeerKindInfo() }
@@ -7124,6 +7148,16 @@ func PeerCardJumpToThread() string { return In(i18n.Locale()).PeerCardJumpToThre
 // in the language of msgs.
 func (msgs Messages) PeerCardJumpToThread() string {
 	return Catalog.Format(msgs.locale, "peerCardJumpToThread", nil)
+}
+
+// PeerCardJumpTargetClosed says "Sibling thread is no longer open."
+// in the language the app shows.
+func PeerCardJumpTargetClosed() string { return In(i18n.Locale()).PeerCardJumpTargetClosed() }
+
+// PeerCardJumpTargetClosed says "Sibling thread is no longer open."
+// in the language of msgs.
+func (msgs Messages) PeerCardJumpTargetClosed() string {
+	return Catalog.Format(msgs.locale, "peerCardJumpTargetClosed", nil)
 }
 
 // PeerCardExpandLabel says "Expand peer message from {sender}"
@@ -7220,33 +7254,33 @@ func (msgs Messages) SettingsPeerPolicyAskOnWake() string {
 	return Catalog.Format(msgs.locale, "settingsPeerPolicyAskOnWake", nil)
 }
 
-// SettingsPeerPolicyAutoCollaborate says "Auto Collaborate"
+// SettingsPeerPolicyAutoCollaborate says "Auto"
 // in the language the app shows.
 func SettingsPeerPolicyAutoCollaborate() string {
 	return In(i18n.Locale()).SettingsPeerPolicyAutoCollaborate()
 }
 
-// SettingsPeerPolicyAutoCollaborate says "Auto Collaborate"
+// SettingsPeerPolicyAutoCollaborate says "Auto"
 // in the language of msgs.
 func (msgs Messages) SettingsPeerPolicyAutoCollaborate() string {
 	return Catalog.Format(msgs.locale, "settingsPeerPolicyAutoCollaborate", nil)
 }
 
-// SettingsRowPeerAmbient says "Delta Ambient Injection"
+// SettingsRowPeerAmbient says "Sibling Context Updates"
 // in the language the app shows.
 func SettingsRowPeerAmbient() string { return In(i18n.Locale()).SettingsRowPeerAmbient() }
 
-// SettingsRowPeerAmbient says "Delta Ambient Injection"
+// SettingsRowPeerAmbient says "Sibling Context Updates"
 // in the language of msgs.
 func (msgs Messages) SettingsRowPeerAmbient() string {
 	return Catalog.Format(msgs.locale, "settingsRowPeerAmbient", nil)
 }
 
-// SettingsRowPeerAmbientDesc says "Inject compact delta summaries of sibling branches and file overlaps into agent turns."
+// SettingsRowPeerAmbientDesc says "Share brief updates on sibling branches and overlapping files only when they change."
 // in the language the app shows.
 func SettingsRowPeerAmbientDesc() string { return In(i18n.Locale()).SettingsRowPeerAmbientDesc() }
 
-// SettingsRowPeerAmbientDesc says "Inject compact delta summaries of sibling branches and file overlaps into agent turns."
+// SettingsRowPeerAmbientDesc says "Share brief updates on sibling branches and overlapping files only when they change."
 // in the language of msgs.
 func (msgs Messages) SettingsRowPeerAmbientDesc() string {
 	return Catalog.Format(msgs.locale, "settingsRowPeerAmbientDesc", nil)

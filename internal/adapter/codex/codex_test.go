@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -1351,10 +1352,25 @@ type mockInFrame struct {
 }
 
 func runMockCodexAppServer(args []string) int {
-	wantArgs := []string{"app-server", "--listen", "stdio://", "-c", "analytics.enabled=false"}
-	if !slices.Equal(args, wantArgs) {
-		_, _ = fmt.Fprintf(os.Stderr, "mock codex invalid CLI args: got %v, want %v\n", args, wantArgs)
+	wantPrefix := []string{"app-server", "--listen", "stdio://", "-c", "analytics.enabled=false"}
+	if len(args) < len(wantPrefix) || !slices.Equal(args[:len(wantPrefix)], wantPrefix) {
+		_, _ = fmt.Fprintf(os.Stderr, "mock codex invalid CLI args prefix: got %v, want prefix %v\n", args, wantPrefix)
 		return 2
+	}
+	extraArgs := args[len(wantPrefix):]
+	if len(extraArgs)%2 != 0 {
+		_, _ = fmt.Fprintf(os.Stderr, "mock codex unexpected trailing args: %v\n", extraArgs)
+		return 2
+	}
+	for i := 0; i < len(extraArgs); i += 2 {
+		if extraArgs[i] != "-c" || !strings.HasPrefix(extraArgs[i+1], "shell_environment_policy.set.SKEIN_") {
+			_, _ = fmt.Fprintf(os.Stderr, "mock codex unexpected extra arg pair: %q %q\n", extraArgs[i], extraArgs[i+1])
+			return 2
+		}
+		if strings.Contains(extraArgs[i+1], "SKEIN_PEER_TOKEN") {
+			_, _ = fmt.Fprintf(os.Stderr, "mock codex SECURITY VIOLATION: SKEIN_PEER_TOKEN leaked into CLI args: %q\n", extraArgs[i+1])
+			return 2
+		}
 	}
 	if os.Getenv("NO_COLOR") != "1" || os.Getenv("TERM") != "dumb" {
 		_, _ = fmt.Fprintf(os.Stderr, "mock codex missing headless env hygiene: NO_COLOR=%q TERM=%q\n",
@@ -1781,7 +1797,7 @@ func runMockCodexAppServer(args []string) int {
 		return runScenarioVerifyRelativeAttachments(readFrameHandlingModels, sendRaw, activeThreadID, os.Getenv("MOCK_EXPECT_CWD"))
 
 	case "verify_peer_awareness_and_env":
-		return runScenarioVerifyPeerAwarenessAndEnv(readFrameHandlingModels, sendRaw, activeThreadID)
+		return runScenarioVerifyPeerAwarenessAndEnv(args, readFrameHandlingModels, sendRaw, activeThreadID)
 
 	case "ignore_stdin_eof":
 		for {
@@ -2533,6 +2549,37 @@ func runScenarioVerifyRelativeAttachments(
 	}
 }
 
+func TestAppServerArgsForEnv(t *testing.T) {
+	base := codex.AppServerArgs()
+	if got := codex.AppServerArgsForEnv(nil); !slices.Equal(got, base) {
+		t.Fatalf("nil env should equal AppServerArgs: got %v, want %v", got, base)
+	}
+
+	credPath := `C:\Users\skein\run\peer_sess-1.json`
+	args := codex.AppServerArgsForEnv(map[string]string{
+		"SKEIN_PEER_CRED_FILE": credPath,
+		"SKEIN_PEER_ADDR":      "127.0.0.1:41234",
+		"SKEIN_SESSION_ID":     "sess-1",
+		"SKEIN_PROJECT_ID":     "proj-1",
+		"SKEIN_PEER_TOKEN":     "skp_super_secret_must_never_appear_on_argv",
+		"OTHER_RANDOM_ENV":     "ignored",
+	})
+	want := append(slices.Clone(base),
+		"-c", "shell_environment_policy.set.SKEIN_PEER_CRED_FILE="+strconv.Quote(credPath),
+		"-c", "shell_environment_policy.set.SKEIN_PEER_ADDR="+strconv.Quote("127.0.0.1:41234"),
+		"-c", "shell_environment_policy.set.SKEIN_SESSION_ID="+strconv.Quote("sess-1"),
+		"-c", "shell_environment_policy.set.SKEIN_PROJECT_ID="+strconv.Quote("proj-1"),
+	)
+	if !slices.Equal(args, want) {
+		t.Fatalf("AppServerArgsForEnv mismatch:\n got: %v\nwant: %v", args, want)
+	}
+	for _, a := range args {
+		if strings.Contains(a, "SKEIN_PEER_TOKEN") || strings.Contains(a, "skp_super_secret") {
+			t.Fatalf("secret token leaked into codex CLI args: %v", args)
+		}
+	}
+}
+
 func TestCodexPeerAwarenessAttachmentAndExtraEnv(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -2550,7 +2597,10 @@ func TestCodexPeerAwarenessAttachmentAndExtraEnv(t *testing.T) {
 			"MOCK_CODEX_SCENARIO":  "verify_peer_awareness_and_env",
 			"MOCK_EXPECT_CRED":     credPath,
 			"SKEIN_PEER_CRED_FILE": credPath,
+			"SKEIN_PEER_ADDR":      "127.0.0.1:45555",
 			"SKEIN_SESSION_ID":     "sess-codex-peer",
+			"SKEIN_PROJECT_ID":     "proj-codex-peer",
+			"SKEIN_PEER_TOKEN":     "skp_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 		},
 		Sink: sink,
 	})
@@ -2585,17 +2635,37 @@ func TestCodexPeerAwarenessAttachmentAndExtraEnv(t *testing.T) {
 }
 
 func runScenarioVerifyPeerAwarenessAndEnv(
+	args []string,
 	readFrame func() (mockInFrame, bool),
 	sendRaw func(map[string]any),
 	threadID string,
 ) int {
-	if got, want := os.Getenv("SKEIN_PEER_CRED_FILE"), os.Getenv("MOCK_EXPECT_CRED"); got != want {
-		_, _ = fmt.Fprintf(os.Stderr, "codex SKEIN_PEER_CRED_FILE mismatch: got %q, want %q\n", got, want)
+	wantCred := os.Getenv("MOCK_EXPECT_CRED")
+	if got := os.Getenv("SKEIN_PEER_CRED_FILE"); got != wantCred {
+		_, _ = fmt.Fprintf(os.Stderr, "codex SKEIN_PEER_CRED_FILE mismatch: got %q, want %q\n", got, wantCred)
 		return 2
 	}
 	if got := os.Getenv("SKEIN_SESSION_ID"); got != "sess-codex-peer" {
 		_, _ = fmt.Fprintf(os.Stderr, "codex SKEIN_SESSION_ID mismatch: got %q\n", got)
 		return 2
+	}
+	wantConfigArgs := []string{
+		"shell_environment_policy.set.SKEIN_PEER_CRED_FILE=" + strconv.Quote(wantCred),
+		"shell_environment_policy.set.SKEIN_PEER_ADDR=" + strconv.Quote("127.0.0.1:45555"),
+		"shell_environment_policy.set.SKEIN_SESSION_ID=" + strconv.Quote("sess-codex-peer"),
+		"shell_environment_policy.set.SKEIN_PROJECT_ID=" + strconv.Quote("proj-codex-peer"),
+	}
+	for _, wantArg := range wantConfigArgs {
+		if !slices.Contains(args, wantArg) {
+			_, _ = fmt.Fprintf(os.Stderr, "codex missing shell_environment_policy arg %q in %v\n", wantArg, args)
+			return 2
+		}
+	}
+	for _, a := range args {
+		if strings.Contains(a, "SKEIN_PEER_TOKEN") || strings.Contains(a, "skp_0123456789") {
+			_, _ = fmt.Fprintf(os.Stderr, "codex leaked secret token into CLI args: %v\n", args)
+			return 2
+		}
 	}
 
 	f, ok := readFrame()

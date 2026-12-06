@@ -1301,3 +1301,139 @@ func TestPeerWaitDigestDiffAndConcurrency(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// -----------------------------------------------------------------------------
+// 5. Concurrent Wake Cooldown TOCTOU & Denied-Approval Reservation Rollback
+// -----------------------------------------------------------------------------
+
+func TestPeerWakeCooldownConcurrentTOCTOUAndRollback(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	drv := newPeerTestDriver(protocol.HarnessCodex, true)
+	srv, _ := startTestServer(t, daemon.Config{
+		Drivers: []adapter.Driver{drv},
+	})
+	adminCli := dialLocalRPC(t, ctx, srv, srv.LocalToken())
+	repo := initGitRepo(t)
+
+	var proj daemon.ProjectOpenResult
+	if err := adminCli.Call(ctx, protocol.MethodProjectOpen, daemon.ProjectOpenParams{Path: repo, Name: "toctou"}, &proj); err != nil {
+		t.Fatalf("project.open: %v", err)
+	}
+
+	var sessA, sessB protocol.Session
+	if err := adminCli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID: proj.ID, Harness: protocol.HarnessCodex, Title: "caller-a",
+	}, &sessA); err != nil {
+		t.Fatalf("session.create A: %v", err)
+	}
+	if err := adminCli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID: proj.ID, Harness: protocol.HarnessCodex, Title: "target-b",
+	}, &sessB); err != nil {
+		t.Fatalf("session.create B: %v", err)
+	}
+
+	// Set policy to ask_on_wake with 30s cooldown first to verify rollback when approval is denied.
+	polAsk := protocol.PeerPolicyAskOnWake
+	cooldownSec := 30
+	var polRes protocol.PeerPolicySetResult
+	if err := adminCli.Call(ctx, protocol.MethodPeerPolicySet, protocol.PeerPolicySetParams{
+		ProjectID:       proj.ID,
+		Policy:          &polAsk,
+		WakeCooldownSec: &cooldownSec,
+	}, &polRes); err != nil {
+		t.Fatalf("peer.policy.set ask_on_wake: %v", err)
+	}
+
+	credA, _, err := srv.PeerAuth().IssueForSession(sessA.ID, proj.ID)
+	if err != nil {
+		t.Fatalf("issue credA: %v", err)
+	}
+	peerA1 := dialLocalRPC(t, ctx, srv, credA.Token)
+	peerA2 := dialLocalRPC(t, ctx, srv, credA.Token)
+
+	// Trigger a wake under ask_on_wake, deny the approval, and verify cooldown reservation is rolled back.
+	denyDone := make(chan error, 1)
+	go func() {
+		var sr protocol.PeerSendResult
+		denyDone <- peerA1.Call(ctx, protocol.MethodPeerSend, protocol.PeerSendParams{
+			ToSessionID: sessB.ID,
+			Kind:        protocol.PeerMsgQuestion,
+			Body:        "wake-to-be-denied",
+			Wake:        true,
+		}, &sr)
+	}()
+
+	var pending []protocol.ApprovalRequest
+	waitForCondition(t, 5*time.Second, "pending peer_wake approval", func() bool {
+		if err := adminCli.Call(ctx, protocol.MethodApprovalList, daemon.ApprovalListParams{SessionID: sessA.ID}, &pending); err != nil {
+			return false
+		}
+		return len(pending) == 1 && pending[0].Boundary == protocol.BoundaryPeerWake
+	})
+
+	var decRes protocol.ApprovalResolution
+	if err := adminCli.Call(ctx, protocol.MethodApprovalRespond, protocol.RespondApprovalParams{
+		ApprovalID: pending[0].ApprovalID,
+		SessionID:  sessA.ID,
+		Decision:   protocol.DecisionDeny,
+	}, &decRes); err != nil {
+		t.Fatalf("approval.respond deny: %v", err)
+	}
+	if err := <-denyDone; !protocol.IsErrorCode(err, protocol.ErrPeerDisabled) {
+		t.Fatalf("expected ERR_PEER_DISABLED on denied wake, got %v", err)
+	}
+
+	// Switch to auto_collaborate with 30s cooldown: because the denied wake rolled back its
+	// reservation, launching 2 concurrent wake calls now MUST allow exactly 1 to succeed and
+	// reject the other with ERR_PEER_RATE_LIMITED (closing the TOCTOU window).
+	polAuto := protocol.PeerPolicyAutoCollaborate
+	if err := adminCli.Call(ctx, protocol.MethodPeerPolicySet, protocol.PeerPolicySetParams{
+		ProjectID:       proj.ID,
+		Policy:          &polAuto,
+		WakeCooldownSec: &cooldownSec,
+	}, &polRes); err != nil {
+		t.Fatalf("peer.policy.set auto_collaborate: %v", err)
+	}
+
+	startCh := make(chan struct{})
+	type wakeOutcome struct {
+		res protocol.PeerSendResult
+		err error
+	}
+	outCh := make(chan wakeOutcome, 2)
+	callOne := func(cli interface {
+		Call(context.Context, string, any, any) error
+	}, idx int) {
+		<-startCh
+		var sr protocol.PeerSendResult
+		callErr := cli.Call(ctx, protocol.MethodPeerSend, protocol.PeerSendParams{
+			ToSessionID: sessB.ID,
+			Kind:        protocol.PeerMsgQuestion,
+			Body:        fmt.Sprintf("concurrent-wake-%d", idx),
+			Wake:        true,
+		}, &sr)
+		outCh <- wakeOutcome{res: sr, err: callErr}
+	}
+	go callOne(peerA1, 0)
+	go callOne(peerA2, 1)
+	close(startCh)
+
+	var succeeded, rateLimited int
+	for i := 0; i < 2; i++ {
+		out := <-outCh
+		switch {
+		case out.err == nil && (out.res.Woke || out.res.Queued || out.res.Steered):
+			succeeded++
+		case protocol.IsErrorCode(out.err, protocol.ErrPeerRateLimited):
+			rateLimited++
+		default:
+			t.Fatalf("unexpected concurrent wake outcome #%d: res=%+v err=%v", i, out.res, out.err)
+		}
+	}
+	if succeeded != 1 || rateLimited != 1 {
+		t.Fatalf("expected exactly 1 succeeded and 1 ERR_PEER_RATE_LIMITED under concurrent wake, got succeeded=%d rateLimited=%d",
+			succeeded, rateLimited)
+	}
+}

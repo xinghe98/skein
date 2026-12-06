@@ -255,8 +255,8 @@ func (app *App) drainPendingAsyncState() {
 	app.pendingWorktreeErr = ""
 	refreshModelsDone := app.pendingRefreshModelsDone
 	app.pendingRefreshModelsDone = false
-	peerPolicyDone := app.pendingPeerPolicyDone
-	app.pendingPeerPolicyDone = false
+	peerPolicyResults := app.pendingPeerPolicyResults
+	app.pendingPeerPolicyResults = nil
 	toasts := app.pendingToasts
 	app.pendingToasts = nil
 	remoteErr := app.pendingRemoteErr
@@ -428,8 +428,30 @@ func (app *App) drainPendingAsyncState() {
 	if refreshModelsDone {
 		app.refreshModelsInFlight = false
 	}
-	if peerPolicyDone {
+	for _, ppr := range peerPolicyResults {
+		if ppr.gen != app.peerPolicySeq {
+			continue
+		}
 		app.peerPolicyInFlight = false
+		if ppr.succeeded {
+			if ppr.appliedPolicy.Valid() {
+				app.peerPolicyMode = ppr.appliedPolicy
+			}
+			if ppr.appliedAmbient.Valid() {
+				app.peerAmbientMode = ppr.appliedAmbient
+			}
+			app.persistConfigUpdates([]configFieldUpdate{
+				{Section: "peer", Key: "policy", Value: strconv.Quote(string(app.PeerPolicyMode()))},
+				{Section: "peer", Key: "ambient", Value: strconv.Quote(string(app.PeerAmbientMode()))},
+			})
+		} else {
+			if ppr.prevPolicy.Valid() {
+				app.peerPolicyMode = ppr.prevPolicy
+			}
+			if ppr.prevAmbient.Valid() {
+				app.peerAmbientMode = ppr.prevAmbient
+			}
+		}
 	}
 	if remoteErr != "" {
 		app.remoteModalErr = remoteErr
@@ -2314,42 +2336,56 @@ func (app *App) PeerAmbientMode() protocol.PeerAmbientMode {
 	return app.peerAmbientMode
 }
 
+type pendingPeerPolicyResult struct {
+	gen            uint64
+	succeeded      bool
+	appliedPolicy  protocol.PeerPolicyMode
+	appliedAmbient protocol.PeerAmbientMode
+	prevPolicy     protocol.PeerPolicyMode
+	prevAmbient    protocol.PeerAmbientMode
+}
+
 // SetPeerPolicy applies peer collaboration policy and ambient injection mode to the
-// active live host via client.Pool.SetPeerPolicy and persists local config.toml defaults.
+// active live host via client.Pool.SetPeerPolicy and persists local config.toml defaults
+// once the live host confirms (or immediately when offline).
 func (app *App) SetPeerPolicy(policy protocol.PeerPolicyMode, ambient protocol.PeerAmbientMode) {
-	nextPolicy := app.PeerPolicyMode()
+	prevPolicy := app.PeerPolicyMode()
+	prevAmbient := app.PeerAmbientMode()
+
+	nextPolicy := prevPolicy
 	if policy.Valid() {
 		nextPolicy = policy
 	}
-	nextAmbient := app.PeerAmbientMode()
+	nextAmbient := prevAmbient
 	if ambient.Valid() {
 		nextAmbient = ambient
 	}
 	app.peerPolicyMode = nextPolicy
 	app.peerAmbientMode = nextAmbient
 
-	app.persistConfigUpdates([]configFieldUpdate{
-		{Section: "peer", Key: "policy", Value: strconv.Quote(string(nextPolicy))},
-		{Section: "peer", Key: "ambient", Value: strconv.Quote(string(nextAmbient))},
-	})
-
-	if app.pool == nil {
-		return
-	}
-	hostID := app.activeHostID()
-	if !app.hasLivePoolHost(hostID) {
-		hostID = ""
-		for _, hs := range app.hosts {
-			if hs.Phase == client.PhaseLive && hs.Host.ID != "" {
-				hostID = hs.Host.ID
-				break
+	hostID := ""
+	if app.pool != nil {
+		hostID = app.activeHostID()
+		if !app.hasLivePoolHost(hostID) {
+			hostID = ""
+			for _, hs := range app.hosts {
+				if hs.Phase == client.PhaseLive && hs.Host.ID != "" {
+					hostID = hs.Host.ID
+					break
+				}
 			}
 		}
 	}
 	if hostID == "" {
+		app.persistConfigUpdates([]configFieldUpdate{
+			{Section: "peer", Key: "policy", Value: strconv.Quote(string(nextPolicy))},
+			{Section: "peer", Key: "ambient", Value: strconv.Quote(string(nextAmbient))},
+		})
 		return
 	}
 
+	app.peerPolicySeq++
+	gen := app.peerPolicySeq
 	pVal := nextPolicy
 	aVal := nextAmbient
 	app.peerPolicyInFlight = true
@@ -2358,19 +2394,50 @@ func (app *App) SetPeerPolicy(policy protocol.PeerPolicyMode, ambient protocol.P
 		defer app.bgWG.Done()
 		ctx, cancel := context.WithTimeout(app.bgCtx, 8*time.Second)
 		defer cancel()
-		_, err := app.pool.SetPeerPolicy(ctx, hostID, protocol.PeerPolicySetParams{
+		res, err := app.pool.SetPeerPolicy(ctx, hostID, protocol.PeerPolicySetParams{
 			Policy:  &pVal,
 			Ambient: &aVal,
 		})
-		app.poolMu.Lock()
-		app.pendingPeerPolicyDone = true
-		app.poolMu.Unlock()
-		if err != nil {
+		outcome := pendingPeerPolicyResult{
+			gen:            gen,
+			succeeded:      err == nil,
+			appliedPolicy:  pVal,
+			appliedAmbient: aVal,
+			prevPolicy:     prevPolicy,
+			prevAmbient:    prevAmbient,
+		}
+		if err == nil {
+			if res.Policy.Valid() {
+				outcome.appliedPolicy = res.Policy
+			}
+			if res.Ambient.Valid() {
+				outcome.appliedAmbient = res.Ambient
+			}
+		} else {
 			app.enqueueActionError(err)
 		}
+		app.poolMu.Lock()
+		app.pendingPeerPolicyResults = append(app.pendingPeerPolicyResults, outcome)
+		app.poolMu.Unlock()
 		app.poolDirty.Store(true)
 		app.invalidateUI()
 	}()
+}
+
+// hasThread reports whether a thread with the given sessionID currently exists in the sidebar model.
+func (app *App) hasThread(_, sessionID string) bool {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return false
+	}
+	for _, pg := range app.projects {
+		for _, th := range pg.Threads {
+			if th.ID == sid {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // JumpToThread selects and focuses the sibling session identified by (hostID, sessionID).

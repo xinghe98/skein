@@ -321,9 +321,9 @@ func writePeerCredFile(dstPath string, data peerCredFile) error {
 		}
 	}()
 
-	if err := os.Chmod(tmpPath, 0o600); err != nil {
+	if err := hardenPeerCredFile(tmpPath); err != nil {
 		_ = tmpFile.Close()
-		return fmt.Errorf("daemon: chmod temp peer cred file: %w", err)
+		return fmt.Errorf("daemon: restrict temp peer cred file: %w", err)
 	}
 	if _, err := tmpFile.Write(raw); err != nil {
 		_ = tmpFile.Close()
@@ -342,8 +342,8 @@ func writePeerCredFile(dstPath string, data peerCredFile) error {
 	}
 	cleanupTmp = false
 
-	if err := os.Chmod(dstPath, 0o600); err != nil {
-		return fmt.Errorf("daemon: enforce 0600 on %q: %w", dstPath, err)
+	if err := hardenPeerCredFile(dstPath); err != nil {
+		return fmt.Errorf("daemon: enforce owner-only permissions on %q: %w", dstPath, err)
 	}
 	return nil
 }

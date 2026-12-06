@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -56,9 +57,38 @@ func StaticCapabilities() protocol.Capabilities {
 	}
 }
 
+// codexPeerShellEnvKeys lists the non-secret peer session metadata variables
+// propagated to Codex's tool shell via `-c shell_environment_policy.set.<KEY>=<value>`.
+// SKEIN_PEER_TOKEN is intentionally excluded so secrets never appear on CLI argv;
+// `skeind peer` loads the scoped token from the 0600 SKEIN_PEER_CRED_FILE.
+var codexPeerShellEnvKeys = []string{
+	"SKEIN_PEER_CRED_FILE",
+	"SKEIN_PEER_ADDR",
+	"SKEIN_SESSION_ID",
+	"SKEIN_PROJECT_ID",
+}
+
 // AppServerArgs returns the exact CLI arguments for zero-telemetry stdio Codex app-server mode.
 func AppServerArgs() []string {
 	return []string{"app-server", "--listen", "stdio://", "-c", "analytics.enabled=false"}
+}
+
+// AppServerArgsForEnv returns AppServerArgs plus `-c shell_environment_policy.set.<KEY>=<quoted>`
+// entries for non-secret peer metadata present in extraEnv so Codex tool shells receive them
+// regardless of default shell_environment_policy filtering.
+func AppServerArgsForEnv(extraEnv map[string]string) []string {
+	args := AppServerArgs()
+	if len(extraEnv) == 0 {
+		return args
+	}
+	for _, key := range codexPeerShellEnvKeys {
+		val := strings.TrimSpace(extraEnv[key])
+		if val == "" {
+			continue
+		}
+		args = append(args, "-c", fmt.Sprintf("shell_environment_policy.set.%s=%s", key, strconv.Quote(val)))
+	}
+	return args
 }
 
 // Kind returns protocol.HarnessCodex.
@@ -165,7 +195,7 @@ func (d *Driver) StartSession(ctx context.Context, cfg adapter.SessionConfig) (a
 
 	proc, err := adapter.StartProcess(adapter.ProcessSpec{
 		Binary: bin,
-		Args:   AppServerArgs(),
+		Args:   AppServerArgsForEnv(cfg.ExtraEnv),
 		Dir:    cfg.WorktreePath,
 		Env:    adapter.BuildHeadlessEnv(nil, cfg.ExtraEnv),
 	})

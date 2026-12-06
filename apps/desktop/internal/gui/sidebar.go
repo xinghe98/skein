@@ -1252,7 +1252,7 @@ func (app *App) renderSidebarOverlapPill(c *ui.Context, spec ThemeSpec, th *thre
 		return
 	}
 	warnCol := spec.Tokens.StatusApproval
-	badgeText := fmt.Sprintf("⚠ %d", th.OverlapCount)
+	badgeText := fmt.Sprintf("⚠\uFE0E %d", th.OverlapCount)
 	tip := app.formatSidebarOverlapTooltip(th)
 	a11yLabel := badgeText
 	if tip != "" {
@@ -1268,8 +1268,8 @@ func (app *App) renderSidebarOverlapPill(c *ui.Context, spec ThemeSpec, th *thre
 		SingleLine().
 		Shrink(0).
 		TextColor(warnCol).
-		Background(warnCol.Alpha(0.14)).
-		Border(1, warnCol.Alpha(0.35)).
+		Background(spec.Tokens.TrayBg).
+		Border(1, spec.Tokens.HairlineBorder).
 		Padding(1, Space1).
 		Radius(RadiusSM)
 }
@@ -1315,6 +1315,12 @@ func (app *App) formatSidebarOverlapTooltip(th *threadItem) string {
 		fileSummary = fmt.Sprintf("%s +%d", strings.Join(files[:maxFiles], ", "), len(files)-maxFiles)
 	} else {
 		fileSummary = strings.Join(files, ", ")
+	}
+	if fileSummary == "" {
+		if len(peers) > 0 {
+			return m.SidebarOverlapTooltipNoFiles(th.OverlapCount, strings.Join(peers, ", "))
+		}
+		return m.SidebarOverlapTooltipCountOnly(th.OverlapCount)
 	}
 	if len(peers) > 0 {
 		return m.SidebarOverlapTooltip(th.OverlapCount, fileSummary, strings.Join(peers, ", "))

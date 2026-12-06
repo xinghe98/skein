@@ -683,6 +683,8 @@
   "errPeerScopeDenied": "无权跨项目或越权访问目标同伴会话。",
   "sidebarOverlapTooltip": "{count, plural, other {# 个文件碰撞}}：{files}（{peers}）",
   "sidebarOverlapTooltipNoPeers": "{count, plural, other {# 个文件碰撞}}：{files}",
+  "sidebarOverlapTooltipNoFiles": "{count, plural, other {# 个文件碰撞}}（{peers}）",
+  "sidebarOverlapTooltipCountOnly": "{count, plural, other {# 个文件碰撞}}",
   "peerKindInfo": "消息",
   "peerKindQuestion": "提问",
   "peerKindAnswer": "回复",
@@ -692,6 +694,7 @@
   "peerSenderFallback": "同伴",
   "peerCardArtifactsLabel": "相关产物",
   "peerCardJumpToThread": "跳转到对话",
+  "peerCardJumpTargetClosed": "目标同伴会话已关闭。",
   "peerCardExpandLabel": "展开来自 {sender} 的同伴消息",
   "peerCardCollapseLabel": "收起来自 {sender} 的同伴消息",
   "settingsSecPeerCollaboration": "多会话协同",
@@ -702,8 +705,8 @@
   "settingsPeerPolicyAmbientRead": "无感感知",
   "settingsPeerPolicyAskOnWake": "唤醒审批",
   "settingsPeerPolicyAutoCollaborate": "自动协同",
-  "settingsRowPeerAmbient": "增量无感态势注入",
-  "settingsRowPeerAmbientDesc": "仅在态势变化时向对话轮次注入精简的兄弟分支与文件碰撞增量摘要。",
+  "settingsRowPeerAmbient": "变更上下文同步",
+  "settingsRowPeerAmbientDesc": "仅在兄弟分支或碰撞文件变化时，为当前对话补充精简背景摘要。",
   "actionDescPeerSetPolicy": "更新多会话协同策略",
   "actionDescPeerJumpToThread": "跳转到同伴会话"
 }

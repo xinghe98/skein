@@ -40,6 +40,7 @@ type peerMockDaemon struct {
 	policyGetCalls    atomic.Int32
 	policySetCalls    atomic.Int32
 	lastPolicySet     protocol.PeerPolicySetParams
+	failPolicySet     atomic.Bool
 
 	streamMu  sync.Mutex
 	activeSrv *pipeJSONStream
@@ -328,6 +329,16 @@ func (m *peerMockDaemon) serve(s *pipeJSONStream) {
 		case protocol.MethodPeerPolicySet:
 			var p protocol.PeerPolicySetParams
 			_ = json.Unmarshal(req.Params, &p)
+			m.policySetCalls.Add(1)
+			if m.failPolicySet.Load() {
+				resp, _ := json.Marshal(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"error":   protocol.NewPeerScopeDeniedError("policy update rejected by mock daemon", nil),
+				})
+				_ = s.WriteFrame(ctx, resp)
+				continue
+			}
 			m.mu.Lock()
 			m.lastPolicySet = p
 			if p.Policy != nil && p.Policy.Valid() {
@@ -338,7 +349,6 @@ func (m *peerMockDaemon) serve(s *pipeJSONStream) {
 			}
 			updated := m.policy
 			m.mu.Unlock()
-			m.policySetCalls.Add(1)
 			writeOK(protocol.PeerPolicySetResult{
 				ProjectID: p.ProjectID,
 				Policy:    updated,
@@ -455,8 +465,8 @@ func TestPeerAutoConnectRefreshHydratesPeers(t *testing.T) {
 			app.PeerPolicyMode() == protocol.PeerPolicyAskOnWake
 	}, "refreshHostWorkspace to hydrate peer policy, presences, overlaps, and messages")
 
-	if !tt.HasText("⚠ 1") {
-		t.Fatalf("expected hydrated overlap warning badge '⚠ 1'; texts=%v", tt.Texts())
+	if !tt.HasText("⚠\uFE0E 1") {
+		t.Fatalf("expected hydrated overlap warning badge '⚠\\uFE0E 1'; texts=%v", tt.Texts())
 	}
 }
 
@@ -479,8 +489,8 @@ func TestPeerHydrationSidebarOverlapAndZeroNoise(t *testing.T) {
 
 	// Verify overlap warning badge renders in Attention view for overlapping threads
 	// and does NOT render for clean threads (Less Noise invariant).
-	wantAlphaTip := "⚠ 1 · 1 file overlap: internal/daemon/router.go (feat/beta)"
-	wantBetaTip := "⚠ 1 · 1 file overlap: internal/daemon/router.go (feat/alpha)"
+	wantAlphaTip := "⚠\uFE0E 1 · 1 file overlap: internal/daemon/router.go (feat/beta)"
+	wantBetaTip := "⚠\uFE0E 1 · 1 file overlap: internal/daemon/router.go (feat/alpha)"
 	if !tt.HasText(wantAlphaTip) {
 		t.Fatalf("expected Attention sidebar overlap badge/label %q; texts=%v", wantAlphaTip, tt.Texts())
 	}
@@ -490,7 +500,7 @@ func TestPeerHydrationSidebarOverlapAndZeroNoise(t *testing.T) {
 	// Clean thread has 0 overlaps: only 2 badges exist (sess-alpha and sess-beta), never 3.
 	overlapTextCount := 0
 	for _, txt := range tt.Texts() {
-		if strings.HasPrefix(txt, "⚠ 1") {
+		if strings.HasPrefix(txt, "⚠\uFE0E 1") {
 			overlapTextCount++
 		}
 	}
@@ -511,7 +521,7 @@ func TestPeerHydrationSidebarOverlapAndZeroNoise(t *testing.T) {
 	}
 	overlapTextCount = 0
 	for _, txt := range tt.Texts() {
-		if strings.HasPrefix(txt, "⚠ 1") {
+		if strings.HasPrefix(txt, "⚠\uFE0E 1") {
 			overlapTextCount++
 		}
 	}
@@ -524,7 +534,7 @@ func TestPeerHydrationSidebarOverlapAndZeroNoise(t *testing.T) {
 		t.Fatalf("toggle locale: %v", err)
 	}
 	tt.Frame()
-	wantAlphaTipZH := "⚠ 1 · 1 个文件碰撞：internal/daemon/router.go（feat/beta）"
+	wantAlphaTipZH := "⚠\uFE0E 1 · 1 个文件碰撞：internal/daemon/router.go（feat/beta）"
 	if !tt.HasText(wantAlphaTipZH) {
 		t.Fatalf("expected localized zh-CN overlap badge/label %q; texts=%v", wantAlphaTipZH, tt.Texts())
 	}
@@ -629,7 +639,7 @@ func TestPeerTimelineCardCollapsedByDefaultExpandAndJumpToThread(t *testing.T) {
 		"Second line detail only visible when expanded.",
 		"Artifacts",
 		"pkg/protocol/entities.go",
-		"Jump to thread",
+		"Jump to thread ↗",
 	} {
 		if !tt.HasText(want) {
 			t.Fatalf("expected expanded PeerCard to show %q; texts=%v", want, tt.Texts())
@@ -641,14 +651,14 @@ func TestPeerTimelineCardCollapsedByDefaultExpandAndJumpToThread(t *testing.T) {
 		t.Fatalf("toggle locale to zh-CN: %v", err)
 	}
 	tt.Frame()
-	for _, wantZH := range []string{"提问", "相关产物", "跳转到对话"} {
+	for _, wantZH := range []string{"提问", "相关产物", "跳转到对话 ↗"} {
 		if !tt.HasText(wantZH) {
 			t.Fatalf("expected zh-CN expanded PeerCard to show %q; texts=%v", wantZH, tt.Texts())
 		}
 	}
 
 	// 4. Click Jump to thread button -> switches active thread to sender sess-alpha!
-	if err := tt.Click("跳转到对话"); err != nil {
+	if err := tt.Click("跳转到对话 ↗"); err != nil {
 		t.Fatalf("click Jump to thread: %v", err)
 	}
 	tt.Frame()
@@ -695,7 +705,7 @@ func TestPeerSettingsPolicyAndDeltaToggleLiveAndPersisted(t *testing.T) {
 	tt.Type("peer")
 	tt.Frame()
 
-	for _, want := range []string{"Collaboration Policy", "Off", "Ambient Read", "Ask on Wake", "Auto Collaborate", "Delta Ambient Injection"} {
+	for _, want := range []string{"Collaboration Policy", "Off", "Ambient Read", "Ask on Wake", "Auto", "Sibling Context Updates"} {
 		if !tt.HasText(want) {
 			t.Fatalf("expected Peer Collaboration settings row text %q; texts=%v", want, tt.Texts())
 		}
@@ -722,12 +732,16 @@ func TestPeerSettingsPolicyAndDeltaToggleLiveAndPersisted(t *testing.T) {
 		t.Fatalf("expected mock daemon policy AskOnWake, got %s", gotPolicy)
 	}
 
-	// 2. Toggle Delta Ambient Injection switch OFF -> updates live pool & persists config.toml.
-	ambientSwitch := requireAccess(t, tt, ui.RoleSwitch, "Delta Ambient Injection")
+	// 2. Toggle Sibling Context Updates switch OFF -> updates live pool & persists config.toml.
+	ambientSwitch := requireAccess(t, tt, ui.RoleSwitch, "Sibling Context Updates")
 	tt.ClickAt(ambientSwitch.Bounds.X+ambientSwitch.Bounds.W/2, ambientSwitch.Bounds.Y+ambientSwitch.Bounds.H/2)
 	waitForCondition(t, tt, 2*time.Second, func() bool {
-		return mock.policySetCalls.Load() >= 2
-	}, "peer.policy.set RPC after toggling Delta Ambient Injection")
+		if mock.policySetCalls.Load() < 2 {
+			return false
+		}
+		b, rErr := os.ReadFile(filepath.Join(homeDir, config.ConfigFileName))
+		return rErr == nil && strings.Contains(string(b), `policy = "ask_on_wake"`) && strings.Contains(string(b), `ambient = "off"`)
+	}, "peer.policy.set RPC and config.toml persistence after toggling Sibling Context Updates")
 
 	if app.PeerAmbientMode() != protocol.PeerAmbientOff {
 		t.Fatalf("expected PeerAmbientOff, got %s", app.PeerAmbientMode())
@@ -993,5 +1007,314 @@ func TestPeerErrorCodesBilingualLocalization(t *testing.T) {
 		if gotEN == gotZH {
 			t.Errorf("%s en-US and zh-CN must not be identical: %q", tc.name, gotEN)
 		}
+	}
+}
+
+func TestPeerQuickPickerArglessActionsAndClosedJumpTarget(t *testing.T) {
+	mock := newPeerMockDaemon("host-local")
+	baseTS := time.Now().UTC().Add(-2 * time.Minute).Truncate(time.Millisecond)
+	mock.peerMessages = []protocol.PeerMessage{
+		{
+			ID:            "pmsg-live-target",
+			ProjectID:     "proj-peer",
+			FromSessionID: "sess-alpha",
+			FromTitle:     "Alpha Router Refactor",
+			FromHarness:   protocol.HarnessCodex,
+			FromBranch:    "feat/alpha",
+			ToSessionID:   "sess-beta",
+			Kind:          protocol.PeerMsgQuestion,
+			Body:          "Jumpable sibling message",
+			CreatedAt:     baseTS,
+		},
+		{
+			ID:            "pmsg-closed-target",
+			ProjectID:     "proj-peer",
+			FromSessionID: "sess-deleted-gone",
+			FromTitle:     "Archived Worker",
+			FromHarness:   protocol.HarnessAntigravity,
+			FromBranch:    "feat/old",
+			ToSessionID:   "sess-beta",
+			Kind:          protocol.PeerMsgHandoff,
+			Body:          "Handoff from closed sibling thread",
+			CreatedAt:     baseTS.Add(5 * time.Second),
+		},
+	}
+
+	pool := connectPeerMockPool(t, mock)
+	defer pool.Close()
+	hydratePeerWorkspace(t, pool, "host-local")
+
+	app := gui.New(gui.Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+		Pool:          pool,
+	})
+	defer app.Close()
+
+	tt := ui.NewTester(app.View, 1380, 860)
+	app.SyncFromPool()
+	if !app.JumpToThread("host-local", "sess-beta") {
+		t.Fatal("expected JumpToThread(sess-beta) to succeed")
+	}
+	tt.Frame()
+
+	// 1. Arg-less peer.set_policy opens Settings General filtered to peer settings.
+	if err := app.Vim().Registry().Execute("peer.set_policy", nil); err != nil {
+		t.Fatalf("execute peer.set_policy nil: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Collaboration Policy") || !tt.HasText("Sibling Context Updates") {
+		t.Fatalf("expected arg-less peer.set_policy to open filtered Settings; texts=%v", tt.Texts())
+	}
+	if err := app.Vim().Registry().Execute("app.settings_close", nil); err != nil {
+		t.Fatalf("close settings: %v", err)
+	}
+	tt.Frame()
+
+	// 2. Closed/missing sibling target renders disabled Jump button with bilingual tooltip
+	//    and shows toast when executed via action.
+	if err := tt.Click("Expand peer message from [" + string(protocol.HarnessAntigravity) + " · feat/old]"); err != nil {
+		t.Fatalf("expand closed-target PeerCard: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Jump to thread · Sibling thread is no longer open.") {
+		t.Fatalf("expected disabled Jump button accessibility label for closed target; texts=%v", tt.Texts())
+	}
+	if err := app.Vim().Registry().Execute("peer.jump_to_thread", map[string]string{
+		"host_id":    "host-local",
+		"session_id": "sess-deleted-gone",
+	}); err != nil {
+		t.Fatalf("execute peer.jump_to_thread missing: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Sibling thread is no longer open.") {
+		t.Fatalf("expected toast feedback when jumping to closed sibling; texts=%v", tt.Texts())
+	}
+
+	// 3. Arg-less peer.jump_to_thread while focused on a PeerCard jumps directly to that sibling.
+	if err := tt.Click("Expand peer message from [codex · feat/alpha]"); err != nil {
+		t.Fatalf("click live PeerCard to focus it: %v", err)
+	}
+	tt.Frame()
+	if err := app.Vim().Registry().Execute("peer.jump_to_thread", nil); err != nil {
+		t.Fatalf("execute arg-less peer.jump_to_thread on focused PeerCard: %v", err)
+	}
+	tt.Frame()
+	if app.Vim().ActiveTarget() != "sess-alpha" {
+		t.Fatalf("expected arg-less peer.jump_to_thread on focused PeerCard to switch to sess-alpha, got %q", app.Vim().ActiveTarget())
+	}
+
+	// 4. Arg-less peer.jump_to_thread when NOT focused on a PeerCard opens Quick Picker on Threads tab.
+	if !app.JumpToThread("host-local", "sess-clean") {
+		t.Fatal("expected JumpToThread(sess-clean) to succeed")
+	}
+	tt.Frame()
+	if err := app.Vim().Registry().Execute("peer.jump_to_thread", nil); err != nil {
+		t.Fatalf("execute arg-less peer.jump_to_thread fallback: %v", err)
+	}
+	tt.Frame()
+	if app.Vim().Mode() != vim.ModePicker || !tt.HasText("Alpha Router Refactor") {
+		t.Fatalf("expected arg-less peer.jump_to_thread fallback to open Picker on Threads; mode=%s texts=%v", app.Vim().Mode(), tt.Texts())
+	}
+}
+
+func TestPeerCardVimFoldFallbackVisualModeSearchAndPickerPreview(t *testing.T) {
+	mock := newPeerMockDaemon("host-local")
+	baseTS := time.Now().UTC().Add(-2 * time.Minute).Truncate(time.Millisecond)
+	userPayload, _ := json.Marshal(protocol.TurnStartedPayload{
+		TurnID: "turn-1",
+		Prompt: "Opening user prompt",
+	})
+	mock.timelines["sess-beta"] = []protocol.EventEnvelope{
+		{
+			Seq:       1,
+			SessionID: "sess-beta",
+			TurnID:    "turn-1",
+			Type:      protocol.EventTurnStarted,
+			Timestamp: baseTS,
+			Payload:   userPayload,
+		},
+	}
+	mock.peerMessages = []protocol.PeerMessage{
+		{
+			ID:            "pmsg-vim",
+			ProjectID:     "proj-peer",
+			FromSessionID: "sess-alpha",
+			FromTitle:     "Alpha Router Refactor",
+			FromHarness:   protocol.HarnessCodex,
+			FromBranch:    "feat/alpha",
+			ToSessionID:   "sess-beta",
+			Kind:          protocol.PeerMsgQuestion,
+			Body:          "Header summary line\nHiddenNeedleToken only on line two.",
+			CreatedAt:     baseTS.Add(2 * time.Second),
+		},
+	}
+	// Also exercise empty-file overlap tooltip formatting (must not end with trailing colon).
+	mock.overlaps = []protocol.FileOverlap{
+		{
+			ProjectID:  "proj-peer",
+			FilePath:   "",
+			SessionIDs: []string{"sess-alpha", "sess-beta"},
+			Branches:   []string{"feat/alpha", "feat/beta"},
+			DetectedAt: baseTS,
+		},
+	}
+
+	pool := connectPeerMockPool(t, mock)
+	defer pool.Close()
+	hydratePeerWorkspace(t, pool, "host-local")
+
+	app := gui.New(gui.Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+		Pool:          pool,
+	})
+	defer app.Close()
+
+	// Test at narrow width so sidebar Attention view exercises narrow diff-stat wrapping + overlap badge.
+	tt := ui.NewTester(app.View, 1180, 820)
+	app.SyncFromPool()
+	if !app.JumpToThread("host-local", "sess-beta") {
+		t.Fatal("expected JumpToThread(sess-beta) to succeed")
+	}
+	tt.Frame()
+
+	// Verify empty-file overlap tooltip omits trailing colon.
+	if !tt.HasText("⚠\uFE0E 1 · 1 file overlap (feat/alpha)") {
+		t.Fatalf("expected clean no-file overlap tooltip without trailing colon; texts=%v", tt.Texts())
+	}
+
+	// 1. Collapsed PeerCard `/` search renders highlighted match snippet for line-2 needle.
+	if err := app.Vim().Registry().Execute(vim.ActionSearchForward, nil); err != nil {
+		t.Fatalf("open timeline search: %v", err)
+	}
+	tt.Frame()
+	tt.Type("HiddenNeedleToken")
+	tt.Frame()
+	if !tt.HasText("HiddenNeedleToken") {
+		t.Fatalf("expected collapsed PeerCard search snippet to surface HiddenNeedleToken; texts=%v", tt.Texts())
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+
+	// 2. Focus normal user message (index 0) and invoke `za` fallback -> toggles PeerCard!
+	if err := app.Vim().Registry().Execute(vim.ActionNavTop, nil); err != nil {
+		t.Fatalf("nav top: %v", err)
+	}
+	tt.Frame()
+	if err := app.Vim().Registry().Execute(vim.ActionTimelineToggleFold, nil); err != nil {
+		t.Fatalf("za fallback toggle: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("HiddenNeedleToken only on line two.") {
+		t.Fatalf("expected za fallback to expand PeerCard; texts=%v", tt.Texts())
+	}
+	// Collapse back so we verify Visual mode works even when PeerCard starts collapsed.
+	if err := app.Vim().Registry().Execute(vim.ActionTimelineToggleFold, nil); err != nil {
+		t.Fatalf("za collapse: %v", err)
+	}
+	tt.Frame()
+
+	// 3. Navigate to PeerCard (`G`) and enter Visual mode (`v`) -> renders VISUAL banner & body!
+	if err := app.Vim().Registry().Execute(vim.ActionNavBottom, nil); err != nil {
+		t.Fatalf("nav bottom to PeerCard: %v", err)
+	}
+	tt.Frame()
+	if err := app.Vim().Registry().Execute(vim.ActionTimelineVisualChar, nil); err != nil {
+		t.Fatalf("enter visual mode on PeerCard: %v", err)
+	}
+	tt.Frame()
+	if app.Vim().Mode() != vim.ModeVisual || !tt.HasText("VISUAL · y copy · Esc exit") {
+		t.Fatalf("expected Visual mode banner on PeerCard; mode=%s texts=%v", app.Vim().Mode(), tt.Texts())
+	}
+	if err := app.Vim().Registry().Execute(vim.ActionModeNormal, nil); err != nil {
+		t.Fatalf("exit visual mode: %v", err)
+	}
+	tt.Frame()
+
+	// 4. Quick Picker Threads preview shows PeerCard sender tag + kind instead of generic SYSTEM.
+	if err := app.Vim().Registry().Execute(vim.ActionPickerOpen, map[string]string{"category": "threads"}); err != nil {
+		t.Fatalf("open threads picker: %v", err)
+	}
+	tt.Frame()
+	tt.Type("Beta Handler Tests")
+	tt.Frame()
+	if !tt.HasText("[codex · feat/alpha] · question") {
+		t.Fatalf("expected Quick Picker preview to show PeerCard sender+kind '[codex · feat/alpha] · question'; texts=%v", tt.Texts())
+	}
+}
+
+func TestPeerSettingsOffDisablesSwitchAndRPCFailureRollsBack(t *testing.T) {
+	homeDir := t.TempDir()
+	cfgMgr, _, err := config.NewManager(homeDir)
+	if err != nil {
+		t.Fatalf("config.NewManager: %v", err)
+	}
+
+	mock := newPeerMockDaemon("host-local")
+	pool := connectPeerMockPool(t, mock)
+	defer pool.Close()
+	hydratePeerWorkspace(t, pool, "host-local")
+
+	app := gui.New(gui.Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+		Pool:          pool,
+		ConfigMgr:     cfgMgr,
+		HomeDir:       homeDir,
+	})
+	defer app.Close()
+
+	tt := ui.NewTester(app.View, 1380, 960)
+	app.SyncFromPool()
+	tt.Frame()
+
+	// Open Settings filtered to peer.
+	if err := app.Vim().Registry().Execute("peer.set_policy", nil); err != nil {
+		t.Fatalf("open peer settings: %v", err)
+	}
+	tt.Frame()
+
+	// 1. Switch policy to Off -> Sibling Context Updates switch becomes disabled and ignores clicks.
+	if err := tt.Click("Off"); err != nil {
+		t.Fatalf("click Off: %v", err)
+	}
+	waitForCondition(t, tt, 2*time.Second, func() bool {
+		if mock.policySetCalls.Load() < 1 {
+			return false
+		}
+		b, rErr := os.ReadFile(filepath.Join(homeDir, config.ConfigFileName))
+		return rErr == nil && strings.Contains(string(b), `policy = "off"`)
+	}, "policy=off persisted")
+
+	callsBefore := mock.policySetCalls.Load()
+	sw := requireAccess(t, tt, ui.RoleSwitch, "Sibling Context Updates")
+	tt.ClickAt(sw.Bounds.X+sw.Bounds.W/2, sw.Bounds.Y+sw.Bounds.H/2)
+	tt.Frame()
+	time.Sleep(40 * time.Millisecond)
+	tt.Frame()
+	if mock.policySetCalls.Load() != callsBefore || app.PeerAmbientMode() != protocol.PeerAmbientDelta {
+		t.Fatalf("expected disabled switch under Off policy to ignore clicks; calls=%d->%d ambient=%s",
+			callsBefore, mock.policySetCalls.Load(), app.PeerAmbientMode())
+	}
+
+	// 2. Inject RPC failure on peer.policy.set -> rolls back UI state, does NOT write config.toml, shows error toast.
+	mock.failPolicySet.Store(true)
+	if err := tt.Click("Auto"); err != nil {
+		t.Fatalf("click Auto under failing RPC: %v", err)
+	}
+	waitForCondition(t, tt, 2*time.Second, func() bool {
+		return mock.policySetCalls.Load() > callsBefore && app.PeerPolicyMode() == protocol.PeerPolicyOff
+	}, "RPC failure rollback to PeerPolicyOff")
+
+	if !tt.HasText("Peer access denied outside the permitted project or session scope.") {
+		t.Fatalf("expected localized error toast on peer.policy.set failure; texts=%v", tt.Texts())
+	}
+	cfgBytes, err := os.ReadFile(filepath.Join(homeDir, config.ConfigFileName))
+	if err != nil {
+		t.Fatalf("read config.toml after rollback: %v", err)
+	}
+	if strings.Contains(string(cfgBytes), `auto_collaborate`) || !strings.Contains(string(cfgBytes), `policy = "off"`) {
+		t.Fatalf("config.toml must NOT persist failed policy change; got:\n%s", string(cfgBytes))
 	}
 }

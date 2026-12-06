@@ -137,6 +137,20 @@ func TestBuiltinThemesMeetWCAGAAAndQRContrast(t *testing.T) {
 			{"SharedWorktreeWarning/Text", u.Text, gui.BlendOver(spec.BadgeWarning.Alpha(0.14), u.Background)},
 			{"SidebarBranchBadge/Accent", u.Accent, spec.SidebarBg},
 			{"SidebarBranchBadgeSelected/Accent", u.Accent, u.SurfaceHover},
+			// Peer Collaboration UI contrast pairs (WCAG 2.1 AA >= 4.5:1)
+			{"PeerCardKindInfo/TrayPill", tok.StatusPlan, gui.BlendOver(tok.StatusPlan.Alpha(0.14), tok.TrayBg)},
+			{"PeerCardKindInfo/HoverPill", tok.StatusPlan, gui.BlendOver(tok.StatusPlan.Alpha(0.14), u.SurfaceHover)},
+			{"PeerCardKindQuestion/TrayPill", tok.StatusWorking, gui.BlendOver(tok.StatusWorking.Alpha(0.14), tok.TrayBg)},
+			{"PeerCardKindQuestion/HoverPill", tok.StatusWorking, gui.BlendOver(tok.StatusWorking.Alpha(0.14), u.SurfaceHover)},
+			{"PeerCardKindAnswer/TrayPill", tok.StatusDone, gui.BlendOver(tok.StatusDone.Alpha(0.14), tok.TrayBg)},
+			{"PeerCardKindAnswer/HoverPill", tok.StatusDone, gui.BlendOver(tok.StatusDone.Alpha(0.14), u.SurfaceHover)},
+			{"PeerCardKindAlert/TrayPill", tok.StatusApproval, gui.BlendOver(tok.StatusApproval.Alpha(0.14), tok.TrayBg)},
+			{"PeerCardKindAlert/HoverPill", tok.StatusApproval, gui.BlendOver(tok.StatusApproval.Alpha(0.14), u.SurfaceHover)},
+			{"PeerCardKindHandoff/TrayPill", tok.StatusPlan, gui.BlendOver(tok.StatusPlan.Alpha(0.14), tok.TrayBg)},
+			{"PeerCardKindClaim/NeutralCardBg", u.TextMuted, tok.CardBg},
+			{"PeerCardJumpCTA/CardPill", tok.StatusPlan, gui.BlendOver(tok.StatusPlan.Alpha(0.14), tok.CardBg)},
+			{"PeerCardJumpDisabled/TrayBg", u.TextMuted, tok.TrayBg},
+			{"SidebarOverlapPill/StatusApproval", tok.StatusApproval, tok.TrayBg},
 		}
 
 		for idx, chk := range checks {
@@ -345,6 +359,24 @@ search_highlight_bg = "#eab3083d"
 	for _, s := range specs {
 		if s.Transparent != ui.RGBA(0, 0, 0, 0) {
 			t.Errorf("%q Transparent = %+v, want RGBA(0,0,0,0)", s.Name, s.Transparent)
+		}
+		tok := s.Tokens
+		peerChecks := []struct {
+			name string
+			fg   ui.Color
+			bg   ui.Color
+		}{
+			{"PeerCardKindInfo/TrayPill", tok.StatusPlan, gui.BlendOver(tok.StatusPlan.Alpha(0.14), tok.TrayBg)},
+			{"PeerCardKindQuestion/TrayPill", tok.StatusWorking, gui.BlendOver(tok.StatusWorking.Alpha(0.14), tok.TrayBg)},
+			{"PeerCardKindAnswer/TrayPill", tok.StatusDone, gui.BlendOver(tok.StatusDone.Alpha(0.14), tok.TrayBg)},
+			{"PeerCardKindAlert/TrayPill", tok.StatusApproval, gui.BlendOver(tok.StatusApproval.Alpha(0.14), tok.TrayBg)},
+			{"PeerCardKindClaim/NeutralCardBg", s.UI.TextMuted, tok.CardBg},
+			{"SidebarOverlapPill/StatusApproval", tok.StatusApproval, tok.TrayBg},
+		}
+		for _, chk := range peerChecks {
+			if ratio := gui.ContrastRatio(chk.fg, chk.bg); ratio < 4.5 {
+				t.Errorf("custom theme %q %s failed WCAG AA: %.2f:1 < 4.5:1", s.Name, chk.name, ratio)
+			}
 		}
 	}
 }

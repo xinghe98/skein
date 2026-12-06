@@ -918,7 +918,12 @@ func (app *App) renderPickerPreview(c *ui.Context, spec ThemeSpec, it pickerItem
 				start := max(0, len(th.Messages)-3)
 				for _, msg := range th.Messages[start:] {
 					ui.Column(c).FillWidth().Padding(8, 10).Gap(4).Background(spec.ComposerBg).Border(1, t.Border).Radius(6).Children(func() {
-						ui.Text(c, app.localizedMessageRole(msg.Role)).FontSize(10).Bold().TextColor(t.TextMuted)
+						roleLabel := app.localizedMessageRole(msg.Role)
+						if msg.PeerCard != nil {
+							kindLabel, _, _, _ := app.peerKindBadge(spec, msg.PeerCard.Kind)
+							roleLabel = app.formatPeerSenderTag(msg.PeerCard) + " · " + kindLabel
+						}
+						ui.Text(c, roleLabel).FontSize(10).Bold().TextColor(t.TextMuted)
 						snippet := truncateRunes(msg.Content, 220)
 						if len([]rune(msg.Content)) > 220 {
 							snippet += "…"

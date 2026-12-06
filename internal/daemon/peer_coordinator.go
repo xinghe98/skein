@@ -617,15 +617,25 @@ func (c *PeerCoordinator) SendPeerMessage(ctx context.Context, caller PeerCaller
 	// Broadcast (ToSessionID == "") never auto-wakes idle sessions.
 	wantWake := params.Wake && toSessionID != ""
 
-	// Enforce per-(from, to) wake cooldown rate limit before requesting approval or waking.
+	// Enforce per-(from, to) wake cooldown rate limit atomically before requesting approval or waking.
+	// Reserve the cooldown slot while holding c.mu to prevent concurrent wake races (TOCTOU),
+	// and roll back the reservation if approval is denied or dispatch fails.
 	pair := peerWakePair{fromSessionID: fromSessionID, toSessionID: toSessionID}
+	var (
+		wakeReserved   bool
+		wakeDispatched bool
+		prevWake       time.Time
+		hadPrevWake    bool
+		reservedAt     time.Time
+	)
 	if wantWake && policy.WakeCooldownSec > 0 {
 		cooldown := time.Duration(policy.WakeCooldownSec) * time.Second
+		now := c.now()
 		c.mu.Lock()
 		last, hasLast := c.lastWake[pair]
-		c.mu.Unlock()
 		if hasLast {
-			if elapsed := c.now().Sub(last); elapsed < cooldown {
+			if elapsed := now.Sub(last); elapsed < cooldown {
+				c.mu.Unlock()
 				retryAfter := int(math.Ceil((cooldown - elapsed).Seconds()))
 				if retryAfter < 1 {
 					retryAfter = 1
@@ -636,7 +646,27 @@ func (c *PeerCoordinator) SendPeerMessage(ctx context.Context, caller PeerCaller
 				})
 			}
 		}
+		prevWake = last
+		hadPrevWake = hasLast
+		reservedAt = now
+		c.lastWake[pair] = reservedAt
+		wakeReserved = true
+		c.mu.Unlock()
 	}
+	defer func() {
+		if !wakeReserved || wakeDispatched {
+			return
+		}
+		c.mu.Lock()
+		if cur, ok := c.lastWake[pair]; ok && cur.Equal(reservedAt) {
+			if hadPrevWake {
+				c.lastWake[pair] = prevWake
+			} else {
+				delete(c.lastWake, pair)
+			}
+		}
+		c.mu.Unlock()
+	}()
 
 	// Under ask_on_wake, check session-level grant cache and anchor approval on callerSessionID.
 	var approvalID string
@@ -817,11 +847,14 @@ func (c *PeerCoordinator) SendPeerMessage(ctx context.Context, caller PeerCaller
 			}
 		}
 
-		if dispatched && policy.WakeCooldownSec > 0 {
-			now := c.now()
-			c.mu.Lock()
-			c.lastWake[pair] = now
-			c.mu.Unlock()
+		if dispatched {
+			wakeDispatched = true
+			if policy.WakeCooldownSec > 0 {
+				now := c.now()
+				c.mu.Lock()
+				c.lastWake[pair] = now
+				c.mu.Unlock()
+			}
 		}
 	}
 

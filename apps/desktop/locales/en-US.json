@@ -1315,6 +1315,19 @@
       "files": { "type": "String" }
     }
   },
+  "sidebarOverlapTooltipNoFiles": "{count, plural, one {# file overlap} other {# file overlaps}} ({peers})",
+  "@sidebarOverlapTooltipNoFiles": {
+    "placeholders": {
+      "count": { "type": "int" },
+      "peers": { "type": "String" }
+    }
+  },
+  "sidebarOverlapTooltipCountOnly": "{count, plural, one {# file overlap} other {# file overlaps}}",
+  "@sidebarOverlapTooltipCountOnly": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
   "peerKindInfo": "info",
   "peerKindQuestion": "question",
   "peerKindAnswer": "answer",
@@ -1324,6 +1337,7 @@
   "peerSenderFallback": "Peer",
   "peerCardArtifactsLabel": "Artifacts",
   "peerCardJumpToThread": "Jump to thread",
+  "peerCardJumpTargetClosed": "Sibling thread is no longer open.",
   "peerCardExpandLabel": "Expand peer message from {sender}",
   "@peerCardExpandLabel": {
     "placeholders": {
@@ -1343,9 +1357,9 @@
   "settingsPeerPolicyOff": "Off",
   "settingsPeerPolicyAmbientRead": "Ambient Read",
   "settingsPeerPolicyAskOnWake": "Ask on Wake",
-  "settingsPeerPolicyAutoCollaborate": "Auto Collaborate",
-  "settingsRowPeerAmbient": "Delta Ambient Injection",
-  "settingsRowPeerAmbientDesc": "Inject compact delta summaries of sibling branches and file overlaps into agent turns.",
+  "settingsPeerPolicyAutoCollaborate": "Auto",
+  "settingsRowPeerAmbient": "Sibling Context Updates",
+  "settingsRowPeerAmbientDesc": "Share brief updates on sibling branches and overlapping files only when they change.",
   "actionDescPeerSetPolicy": "Update peer collaboration policy",
   "actionDescPeerJumpToThread": "Jump to sibling peer thread"
 }
