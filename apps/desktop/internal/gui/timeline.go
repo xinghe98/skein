@@ -1220,13 +1220,12 @@ func (app *App) renderTimelinePeerCard(c *ui.Context, spec ThemeSpec, th *thread
 				AlignItems(ui.Center).
 				Padding(Space1+1, SpaceSnug).
 				Radius(NestedRadius(RadiusCard, Space2)).
-				Border(1, spec.Tokens.HairlineBorder).
 				Cursor(ui.CursorPointer).
 				Transition(transitionInteractiveColors())
 			if headerRow.Hovered() {
-				headerRow.Background(t.SurfaceHover)
+				headerRow.Background(t.SurfaceHover).Border(1, t.Accent.Alpha(0.45))
 			} else {
-				headerRow.Background(spec.Tokens.TrayBg)
+				headerRow.Background(spec.Tokens.TrayBg).Border(1, spec.Tokens.HairlineBorder)
 			}
 			if headerRow.Clicked() {
 				app.focusedMsgIdx = msgIdx
