@@ -39,6 +39,15 @@ public enum SkeinWidgetTokens: Sendable {
     public static let qrForeground: Color = SkeinWidgetPalette.srgb(0x111318)
     public static let qrBackground: Color = SkeinWidgetPalette.srgb(0xFFFFFF)
     public static let qrQuietZoneModules: Int = 4
+
+    public static let primaryBtnDarkBg: Color = SkeinWidgetPalette.srgb(0xECECEE)
+    public static let primaryBtnDarkHoverBg: Color = SkeinWidgetPalette.srgb(0xFFFFFF)
+    public static let primaryBtnDarkActiveBg: Color = SkeinWidgetPalette.srgb(0xD2D2D7)
+    public static let primaryBtnDarkText: Color = SkeinWidgetPalette.srgb(0x0B0B0C)
+    public static let primaryBtnLightBg: Color = SkeinWidgetPalette.srgb(0x1B1B1D)
+    public static let primaryBtnLightHoverBg: Color = SkeinWidgetPalette.srgb(0x2D2D31)
+    public static let primaryBtnLightActiveBg: Color = SkeinWidgetPalette.srgb(0x000000)
+    public static let primaryBtnLightText: Color = SkeinWidgetPalette.srgb(0xFFFFFF)
 }
 
 public struct SkeinWidgetPalette: Sendable, Equatable {

@@ -75,6 +75,17 @@ type SurfaceTokens struct {
 	EffortMax        ui.Color
 	GlyphStroke      float32
 
+	// Zeron monochrome primary & secondary button tokens (ds/button.luau,
+	// zeron-dark.json / zeron-light.json): high-contrast neutral fill so the
+	// composer send/stop circle reads crisp without competing with status hues.
+	PrimaryBtnBg       ui.Color
+	PrimaryBtnHoverBg  ui.Color
+	PrimaryBtnActiveBg ui.Color
+	PrimaryBtnText     ui.Color
+	SecondaryBtnBg     ui.Color
+	SecondaryBtnHover  ui.Color
+	SecondaryBtnActive ui.Color
+
 	// Sidebar row state ramp (signoff 1A). Derived from the sidebar surface the
 	// rows actually sit on: SidebarBg for the flat layout, CardBg for inset
 	// cards. Both steps move toward Text in the same direction so hover and

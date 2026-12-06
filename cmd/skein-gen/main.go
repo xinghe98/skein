@@ -65,6 +65,7 @@ type DesignTokensSpec struct {
 	Stroke        StrokeTokens    `json:"stroke"`
 	Optical       OpticalTokens   `json:"optical"`
 	QR            QRTokens        `json:"qr"`
+	Buttons       ButtonTokens    `json:"buttons"`
 	Themes        []ThemeTokenSet `json:"themes"`
 }
 
@@ -110,6 +111,25 @@ type QRTokens struct {
 	Foreground       string `json:"foreground"`
 	Background       string `json:"background"`
 	QuietZoneModules int    `json:"quiet_zone_modules"`
+}
+
+type ButtonTokens struct {
+	DarkPrimaryBg            string  `json:"dark_primary_bg"`
+	DarkPrimaryHoverBg       string  `json:"dark_primary_hover_bg"`
+	DarkPrimaryActiveBg      string  `json:"dark_primary_active_bg"`
+	DarkPrimaryText          string  `json:"dark_primary_text"`
+	DarkSecondaryTint        string  `json:"dark_secondary_tint"`
+	DarkSecondaryAlpha       float64 `json:"dark_secondary_alpha"`
+	DarkSecondaryHoverAlpha  float64 `json:"dark_secondary_hover_alpha"`
+	DarkSecondaryActiveAlpha float64 `json:"dark_secondary_active_alpha"`
+	LightPrimaryBg           string  `json:"light_primary_bg"`
+	LightPrimaryHoverBg      string  `json:"light_primary_hover_bg"`
+	LightPrimaryActiveBg     string  `json:"light_primary_active_bg"`
+	LightPrimaryText         string  `json:"light_primary_text"`
+	LightSecondaryTint       string  `json:"light_secondary_tint"`
+	LightSecondaryAlpha      float64 `json:"light_secondary_alpha"`
+	LightSecondaryHoverAlpha float64 `json:"light_secondary_hover_alpha"`
+	LightSecondaryActiveAlpha float64 `json:"light_secondary_active_alpha"`
 }
 
 type ThemeTokenSet struct {
@@ -263,10 +283,11 @@ func Run(repoRoot string, checkOnly bool, stdout, stderr io.Writer) error {
 				}
 				return fmt.Errorf("read %s: %w", f.RelPath, readErr)
 			}
-			if !bytes.Equal(existing, f.Content) {
-				line, col := firstDiffPosition(existing, f.Content)
+			normalizedExisting := normalizeLF(existing)
+			if !bytes.Equal(normalizedExisting, f.Content) {
+				line, col := firstDiffPosition(normalizedExisting, f.Content)
 				msg := fmt.Sprintf("DRIFT %s (first difference at line %d, col %d; disk=%d bytes, expected=%d bytes)",
-					f.RelPath, line, col, len(existing), len(f.Content))
+					f.RelPath, line, col, len(normalizedExisting), len(f.Content))
 				drift = append(drift, msg)
 				fmt.Fprintln(stderr, msg)
 			}
@@ -429,6 +450,9 @@ func loadAndValidateDesignTokens(path string) (DesignTokensSpec, error) {
 	if spec.QR.QuietZoneModules != 4 {
 		return DesignTokensSpec{}, fmt.Errorf("design/tokens.json: qr.quiet_zone_modules must be 4, got %d", spec.QR.QuietZoneModules)
 	}
+	if err := normalizeAndValidateButtons(&spec.Buttons); err != nil {
+		return DesignTokensSpec{}, err
+	}
 
 	if len(spec.Themes) != len(canonicalThemeOrder) {
 		return DesignTokensSpec{}, fmt.Errorf("design/tokens.json: expected %d themes, got %d", len(canonicalThemeOrder), len(spec.Themes))
@@ -446,6 +470,48 @@ func loadAndValidateDesignTokens(path string) (DesignTokensSpec, error) {
 		}
 	}
 	return spec, nil
+}
+
+func normalizeAndValidateButtons(b *ButtonTokens) error {
+	hexFields := []struct {
+		name string
+		ptr  *string
+	}{
+		{"dark_primary_bg", &b.DarkPrimaryBg},
+		{"dark_primary_hover_bg", &b.DarkPrimaryHoverBg},
+		{"dark_primary_active_bg", &b.DarkPrimaryActiveBg},
+		{"dark_primary_text", &b.DarkPrimaryText},
+		{"dark_secondary_tint", &b.DarkSecondaryTint},
+		{"light_primary_bg", &b.LightPrimaryBg},
+		{"light_primary_hover_bg", &b.LightPrimaryHoverBg},
+		{"light_primary_active_bg", &b.LightPrimaryActiveBg},
+		{"light_primary_text", &b.LightPrimaryText},
+		{"light_secondary_tint", &b.LightSecondaryTint},
+	}
+	for _, f := range hexFields {
+		v := strings.TrimSpace(*f.ptr)
+		if !hexColorRe.MatchString(v) {
+			return fmt.Errorf("design/tokens.json: buttons.%s has invalid #RRGGBB value %q", f.name, *f.ptr)
+		}
+		*f.ptr = strings.ToUpper(v)
+	}
+	alphas := []struct {
+		name string
+		val  float64
+	}{
+		{"dark_secondary_alpha", b.DarkSecondaryAlpha},
+		{"dark_secondary_hover_alpha", b.DarkSecondaryHoverAlpha},
+		{"dark_secondary_active_alpha", b.DarkSecondaryActiveAlpha},
+		{"light_secondary_alpha", b.LightSecondaryAlpha},
+		{"light_secondary_hover_alpha", b.LightSecondaryHoverAlpha},
+		{"light_secondary_active_alpha", b.LightSecondaryActiveAlpha},
+	}
+	for _, a := range alphas {
+		if a.val <= 0 || a.val >= 1 {
+			return fmt.Errorf("design/tokens.json: buttons.%s must be in (0, 1), got %v", a.name, a.val)
+		}
+	}
+	return nil
 }
 
 func normalizeAndValidatePalette(themeID string, p *ThemeColorPalette) error {
@@ -977,6 +1043,26 @@ func generateDesktopTokensGo(spec DesignTokensSpec) ([]byte, error) {
 	w("\tQuietZoneModules int\n")
 	w("}\n\n")
 
+	w("// GeneratedButtonMetrics holds Zeron monochrome primary/secondary button tokens from design/tokens.json.\n")
+	w("type GeneratedButtonMetrics struct {\n")
+	w("\tDarkPrimaryBg             string\n")
+	w("\tDarkPrimaryHoverBg        string\n")
+	w("\tDarkPrimaryActiveBg       string\n")
+	w("\tDarkPrimaryText           string\n")
+	w("\tDarkSecondaryTint         string\n")
+	w("\tDarkSecondaryAlpha        float32\n")
+	w("\tDarkSecondaryHoverAlpha   float32\n")
+	w("\tDarkSecondaryActiveAlpha  float32\n")
+	w("\tLightPrimaryBg            string\n")
+	w("\tLightPrimaryHoverBg       string\n")
+	w("\tLightPrimaryActiveBg      string\n")
+	w("\tLightPrimaryText          string\n")
+	w("\tLightSecondaryTint        string\n")
+	w("\tLightSecondaryAlpha       float32\n")
+	w("\tLightSecondaryHoverAlpha  float32\n")
+	w("\tLightSecondaryActiveAlpha float32\n")
+	w("}\n\n")
+
 	w("// GeneratedTokenMetrics aggregates all non-color design tokens from design/tokens.json.\n")
 	w("type GeneratedTokenMetrics struct {\n")
 	w("\tSpacing GeneratedSpacingMetrics\n")
@@ -984,6 +1070,7 @@ func generateDesktopTokensGo(spec DesignTokensSpec) ([]byte, error) {
 	w("\tStroke  GeneratedStrokeMetrics\n")
 	w("\tOptical GeneratedOpticalMetrics\n")
 	w("\tQR      GeneratedQRMetrics\n")
+	w("\tButtons GeneratedButtonMetrics\n")
 	w("}\n\n")
 
 	w("// GeneratedThemePalette holds the canonical 26 hex color tokens for one built-in theme.\n")
@@ -1066,6 +1153,24 @@ func generateDesktopTokensGo(spec DesignTokensSpec) ([]byte, error) {
 	w("\t\tForeground:       %q,\n", spec.QR.Foreground)
 	w("\t\tBackground:       %q,\n", spec.QR.Background)
 	w("\t\tQuietZoneModules: %d,\n", spec.QR.QuietZoneModules)
+	w("\t},\n")
+	w("\tButtons: GeneratedButtonMetrics{\n")
+	w("\t\tDarkPrimaryBg:             %q,\n", spec.Buttons.DarkPrimaryBg)
+	w("\t\tDarkPrimaryHoverBg:        %q,\n", spec.Buttons.DarkPrimaryHoverBg)
+	w("\t\tDarkPrimaryActiveBg:       %q,\n", spec.Buttons.DarkPrimaryActiveBg)
+	w("\t\tDarkPrimaryText:           %q,\n", spec.Buttons.DarkPrimaryText)
+	w("\t\tDarkSecondaryTint:         %q,\n", spec.Buttons.DarkSecondaryTint)
+	w("\t\tDarkSecondaryAlpha:        %s,\n", formatGoFloat(spec.Buttons.DarkSecondaryAlpha))
+	w("\t\tDarkSecondaryHoverAlpha:   %s,\n", formatGoFloat(spec.Buttons.DarkSecondaryHoverAlpha))
+	w("\t\tDarkSecondaryActiveAlpha:  %s,\n", formatGoFloat(spec.Buttons.DarkSecondaryActiveAlpha))
+	w("\t\tLightPrimaryBg:            %q,\n", spec.Buttons.LightPrimaryBg)
+	w("\t\tLightPrimaryHoverBg:       %q,\n", spec.Buttons.LightPrimaryHoverBg)
+	w("\t\tLightPrimaryActiveBg:      %q,\n", spec.Buttons.LightPrimaryActiveBg)
+	w("\t\tLightPrimaryText:          %q,\n", spec.Buttons.LightPrimaryText)
+	w("\t\tLightSecondaryTint:        %q,\n", spec.Buttons.LightSecondaryTint)
+	w("\t\tLightSecondaryAlpha:       %s,\n", formatGoFloat(spec.Buttons.LightSecondaryAlpha))
+	w("\t\tLightSecondaryHoverAlpha:  %s,\n", formatGoFloat(spec.Buttons.LightSecondaryHoverAlpha))
+	w("\t\tLightSecondaryActiveAlpha: %s,\n", formatGoFloat(spec.Buttons.LightSecondaryActiveAlpha))
 	w("\t},\n")
 	w("}\n\n")
 
@@ -1250,6 +1355,24 @@ func generateKotlinTokens(spec DesignTokensSpec) []byte {
 	w("    val QrForeground: Color = %s\n", hexToKotlinColor(spec.QR.Foreground))
 	w("    val QrBackground: Color = %s\n", hexToKotlinColor(spec.QR.Background))
 	w("    const val QrQuietZoneModules: Int = %d\n\n", spec.QR.QuietZoneModules)
+
+	w("    // Zeron monochrome primary/secondary composer button tokens.\n")
+	w("    val PrimaryBtnDarkBg: Color = %s\n", hexToKotlinColor(spec.Buttons.DarkPrimaryBg))
+	w("    val PrimaryBtnDarkHoverBg: Color = %s\n", hexToKotlinColor(spec.Buttons.DarkPrimaryHoverBg))
+	w("    val PrimaryBtnDarkActiveBg: Color = %s\n", hexToKotlinColor(spec.Buttons.DarkPrimaryActiveBg))
+	w("    val PrimaryBtnDarkText: Color = %s\n", hexToKotlinColor(spec.Buttons.DarkPrimaryText))
+	w("    val SecondaryBtnDarkTint: Color = %s\n", hexToKotlinColor(spec.Buttons.DarkSecondaryTint))
+	w("    const val SecondaryBtnDarkAlpha: Float = %sf\n", formatKotlinNumber(spec.Buttons.DarkSecondaryAlpha))
+	w("    const val SecondaryBtnDarkHoverAlpha: Float = %sf\n", formatKotlinNumber(spec.Buttons.DarkSecondaryHoverAlpha))
+	w("    const val SecondaryBtnDarkActiveAlpha: Float = %sf\n", formatKotlinNumber(spec.Buttons.DarkSecondaryActiveAlpha))
+	w("    val PrimaryBtnLightBg: Color = %s\n", hexToKotlinColor(spec.Buttons.LightPrimaryBg))
+	w("    val PrimaryBtnLightHoverBg: Color = %s\n", hexToKotlinColor(spec.Buttons.LightPrimaryHoverBg))
+	w("    val PrimaryBtnLightActiveBg: Color = %s\n", hexToKotlinColor(spec.Buttons.LightPrimaryActiveBg))
+	w("    val PrimaryBtnLightText: Color = %s\n", hexToKotlinColor(spec.Buttons.LightPrimaryText))
+	w("    val SecondaryBtnLightTint: Color = %s\n", hexToKotlinColor(spec.Buttons.LightSecondaryTint))
+	w("    const val SecondaryBtnLightAlpha: Float = %sf\n", formatKotlinNumber(spec.Buttons.LightSecondaryAlpha))
+	w("    const val SecondaryBtnLightHoverAlpha: Float = %sf\n", formatKotlinNumber(spec.Buttons.LightSecondaryHoverAlpha))
+	w("    const val SecondaryBtnLightActiveAlpha: Float = %sf\n\n", formatKotlinNumber(spec.Buttons.LightSecondaryActiveAlpha))
 
 	for _, th := range spec.Themes {
 		propName := snakeToUpperCamel(th.ID)
@@ -1499,7 +1622,16 @@ func generateSwiftWidgetColors(spec DesignTokensSpec) []byte {
 
 	w("    public static let qrForeground: Color = SkeinWidgetPalette.srgb(0x%s)\n", spec.QR.Foreground[1:])
 	w("    public static let qrBackground: Color = SkeinWidgetPalette.srgb(0x%s)\n", spec.QR.Background[1:])
-	w("    public static let qrQuietZoneModules: Int = %d\n", spec.QR.QuietZoneModules)
+	w("    public static let qrQuietZoneModules: Int = %d\n\n", spec.QR.QuietZoneModules)
+
+	w("    public static let primaryBtnDarkBg: Color = SkeinWidgetPalette.srgb(0x%s)\n", spec.Buttons.DarkPrimaryBg[1:])
+	w("    public static let primaryBtnDarkHoverBg: Color = SkeinWidgetPalette.srgb(0x%s)\n", spec.Buttons.DarkPrimaryHoverBg[1:])
+	w("    public static let primaryBtnDarkActiveBg: Color = SkeinWidgetPalette.srgb(0x%s)\n", spec.Buttons.DarkPrimaryActiveBg[1:])
+	w("    public static let primaryBtnDarkText: Color = SkeinWidgetPalette.srgb(0x%s)\n", spec.Buttons.DarkPrimaryText[1:])
+	w("    public static let primaryBtnLightBg: Color = SkeinWidgetPalette.srgb(0x%s)\n", spec.Buttons.LightPrimaryBg[1:])
+	w("    public static let primaryBtnLightHoverBg: Color = SkeinWidgetPalette.srgb(0x%s)\n", spec.Buttons.LightPrimaryHoverBg[1:])
+	w("    public static let primaryBtnLightActiveBg: Color = SkeinWidgetPalette.srgb(0x%s)\n", spec.Buttons.LightPrimaryActiveBg[1:])
+	w("    public static let primaryBtnLightText: Color = SkeinWidgetPalette.srgb(0x%s)\n", spec.Buttons.LightPrimaryText[1:])
 	w("}\n\n")
 
 	w("public struct SkeinWidgetPalette: Sendable, Equatable {\n")

@@ -74,6 +74,27 @@ func TestDesignTokensSingleSourceValidity(t *testing.T) {
 	if spec.QR != wantQR {
 		t.Fatalf("qr = %+v, want %+v", spec.QR, wantQR)
 	}
+	wantButtons := ButtonTokens{
+		DarkPrimaryBg:             "#ECECEE",
+		DarkPrimaryHoverBg:        "#FFFFFF",
+		DarkPrimaryActiveBg:       "#D2D2D7",
+		DarkPrimaryText:           "#0B0B0C",
+		DarkSecondaryTint:         "#FFFFFF",
+		DarkSecondaryAlpha:        0.08,
+		DarkSecondaryHoverAlpha:   0.12,
+		DarkSecondaryActiveAlpha:  0.16,
+		LightPrimaryBg:            "#1B1B1D",
+		LightPrimaryHoverBg:       "#2D2D31",
+		LightPrimaryActiveBg:      "#000000",
+		LightPrimaryText:          "#FFFFFF",
+		LightSecondaryTint:        "#000000",
+		LightSecondaryAlpha:       0.05,
+		LightSecondaryHoverAlpha:  0.08,
+		LightSecondaryActiveAlpha: 0.11,
+	}
+	if spec.Buttons != wantButtons {
+		t.Fatalf("buttons = %+v, want %+v", spec.Buttons, wantButtons)
+	}
 
 	// Verify 6 themes in exact BuiltinThemes() order.
 	wantThemes := []struct {

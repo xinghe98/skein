@@ -52,6 +52,26 @@ type GeneratedQRMetrics struct {
 	QuietZoneModules int
 }
 
+// GeneratedButtonMetrics holds Zeron monochrome primary/secondary button tokens from design/tokens.json.
+type GeneratedButtonMetrics struct {
+	DarkPrimaryBg             string
+	DarkPrimaryHoverBg        string
+	DarkPrimaryActiveBg       string
+	DarkPrimaryText           string
+	DarkSecondaryTint         string
+	DarkSecondaryAlpha        float32
+	DarkSecondaryHoverAlpha   float32
+	DarkSecondaryActiveAlpha  float32
+	LightPrimaryBg            string
+	LightPrimaryHoverBg       string
+	LightPrimaryActiveBg      string
+	LightPrimaryText          string
+	LightSecondaryTint        string
+	LightSecondaryAlpha       float32
+	LightSecondaryHoverAlpha  float32
+	LightSecondaryActiveAlpha float32
+}
+
 // GeneratedTokenMetrics aggregates all non-color design tokens from design/tokens.json.
 type GeneratedTokenMetrics struct {
 	Spacing GeneratedSpacingMetrics
@@ -59,6 +79,7 @@ type GeneratedTokenMetrics struct {
 	Stroke  GeneratedStrokeMetrics
 	Optical GeneratedOpticalMetrics
 	QR      GeneratedQRMetrics
+	Buttons GeneratedButtonMetrics
 }
 
 // GeneratedThemePalette holds the canonical 26 hex color tokens for one built-in theme.
@@ -141,6 +162,24 @@ var generatedTokenMetrics = GeneratedTokenMetrics{
 		Foreground:       "#111318",
 		Background:       "#FFFFFF",
 		QuietZoneModules: 4,
+	},
+	Buttons: GeneratedButtonMetrics{
+		DarkPrimaryBg:             "#ECECEE",
+		DarkPrimaryHoverBg:        "#FFFFFF",
+		DarkPrimaryActiveBg:       "#D2D2D7",
+		DarkPrimaryText:           "#0B0B0C",
+		DarkSecondaryTint:         "#FFFFFF",
+		DarkSecondaryAlpha:        0.08,
+		DarkSecondaryHoverAlpha:   0.12,
+		DarkSecondaryActiveAlpha:  0.16,
+		LightPrimaryBg:            "#1B1B1D",
+		LightPrimaryHoverBg:       "#2D2D31",
+		LightPrimaryActiveBg:      "#000000",
+		LightPrimaryText:          "#FFFFFF",
+		LightSecondaryTint:        "#000000",
+		LightSecondaryAlpha:       0.05,
+		LightSecondaryHoverAlpha:  0.08,
+		LightSecondaryActiveAlpha: 0.11,
 	},
 }
 

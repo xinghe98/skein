@@ -567,7 +567,16 @@ func TestMinWindow920x580ZeroHorizontalClippingAcrossShell(t *testing.T) {
 		W: min(centerRect.X+centerRect.W, composerInput.Bounds.X+composerInput.Bounds.W+16) - max(centerRect.X, composerInput.Bounds.X-16),
 		H: centerRect.H,
 	}
+	// Empty draft while running shows the single Zeron circular Stop button.
 	stopBtn := requireAccess(t, tt, ui.RoleButton, "Stop")
+	assertRectInside(t, "btn-stop-turn inside center", stopBtn.Bounds, centerRect)
+	assertRectInside(t, "btn-stop-turn inside composer", stopBtn.Bounds, composerHorizEnvelope)
+
+	// Typing a draft while running + CanSteer=true reveals Stop + Queue + Steer inside composer bounds.
+	tt.Type("i")
+	tt.Type("Steer or queue check")
+	tt.Key(0, ui.KeyEscape)
+	stopBtn = requireAccess(t, tt, ui.RoleButton, "Stop")
 	queueBtn := requireAccess(t, tt, ui.RoleButton, "Queue")
 	steerBtn := requireAccess(t, tt, ui.RoleButton, "Steer")
 	assertRectInside(t, "btn-stop-turn inside center", stopBtn.Bounds, centerRect)
@@ -609,16 +618,13 @@ func TestMinWindow920x580ZeroHorizontalClippingAcrossShell(t *testing.T) {
 	tt.Key(0, ui.KeyEscape)
 
 	queueNoSteer := requireAccess(t, tt, ui.RoleButton, "Queue")
-	steerNoSteer := requireAccess(t, tt, ui.RoleButton, "Steer")
 	if queueNoSteer.Disabled {
 		t.Fatalf("expected btn-queue-turn enabled when running && !canSteer: %+v", queueNoSteer)
 	}
-	if !steerNoSteer.Disabled {
-		t.Fatalf("expected btn-send-turn (Steer) disabled when running && !canSteer: %+v", steerNoSteer)
+	if _, hasSteer := tt.AccessByRole(ui.RoleButton, "Steer"); hasSteer {
+		t.Fatalf("expected Steer button omitted when running && !canSteer (Zeron primary circle becomes Queue)")
 	}
-	if err := tt.Click("Queue"); err != nil {
-		t.Fatalf("click Queue on running && !canSteer thread: %v", err)
-	}
+	tt.ClickAt(queueNoSteer.Bounds.X+queueNoSteer.Bounds.W/2, queueNoSteer.Bounds.Y+queueNoSteer.Bounds.H/2)
 	waitForCondition(t, tt, 3*time.Second, func() bool {
 		return tt.HasText("Queued (1)") && tt.HasText("Queue while steer unsupported")
 	}, "Queue button actionable when running && !canSteer at 920x580")
@@ -1082,20 +1088,22 @@ func TestUnifiedRunningStateMatchesStreamingMessageWithoutRunningStatus(t *testi
 			t.Fatalf("expected sidebar Working section and ◌ Working badge to match unified running state; texts=%v", tt.Texts())
 		}
 
-		// UI must reflect running state: Stop, Queue, and disabled Steer.
+		// UI must reflect running state: empty draft shows Zeron circular Stop button; typing reveals Queue circle (and no Steer when !CanSteer).
 		stopAcc := requireAccess(t, tt, ui.RoleButton, "Stop")
 		if stopAcc.Disabled {
 			t.Fatalf("expected Stop enabled on streaming thread: %+v", stopAcc)
 		}
-		requireAccess(t, tt, ui.RoleButton, "Queue")
-		steerAcc := requireAccess(t, tt, ui.RoleButton, "Steer")
-		if !steerAcc.Disabled {
-			t.Fatalf("expected Steer disabled when streaming && !CanSteer: %+v", steerAcc)
+		if _, hasSteer := tt.AccessByRole(ui.RoleButton, "Steer"); hasSteer {
+			t.Fatalf("expected no Steer button when streaming && !CanSteer")
 		}
 
 		// S6: Explicit Ctrl+Enter steer chord shows unsupported-steer toast; plain Enter queues instead of sending turn.start!
 		tt.Type("i")
 		tt.Type("Should queue on plain Enter")
+		queueAcc := requireAccess(t, tt, ui.RoleButton, "Queue")
+		if queueAcc.Disabled {
+			t.Fatalf("expected Queue circular button enabled when streaming && !CanSteer with draft: %+v", queueAcc)
+		}
 		tt.Key(ui.Ctrl, ui.KeyEnter)
 		tt.Frame()
 
@@ -1252,6 +1260,9 @@ func TestZhCNUnifiedSteerTerminologyAndZeroTelemetry(t *testing.T) {
 		}
 	}
 
+	// Send a mid-turn steer so the Zeron Steer circular button (label "引导") and steered badge ("↳ 中途引导") both render.
+	tt.Type("i")
+	tt.Type("请优先修复中文术语")
 	texts := tt.Texts()
 	joined := strings.Join(texts, "\n")
 	for _, want := range []string{"引导", "立即引导"} {
@@ -1264,10 +1275,6 @@ func TestZhCNUnifiedSteerTerminologyAndZeroTelemetry(t *testing.T) {
 		t.Fatalf("expected zh-CN steer tooltip with '引导当前轮次', got %q", steerZhAcc.Description)
 	}
 	checkNoZhuanXiangAndNoTelemetry("zh-CN-running-queued")
-
-	// Send a mid-turn steer so the steered badge ("↳ 中途引导") also renders, then check texts.
-	tt.Type("i")
-	tt.Type("请优先修复中文术语")
 	tt.Key(0, ui.KeyEnter)
 	waitForCondition(t, tt, 3*time.Second, func() bool {
 		return tt.HasText("请优先修复中文术语") && tt.HasText("↳ 中途引导")

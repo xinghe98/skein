@@ -40,6 +40,13 @@ data class SkeinSurfaceTokens(
     val effortHigh: Color,
     val effortMax: Color,
     val glyphStroke: Float,
+    val primaryBtnBg: Color,
+    val primaryBtnHoverBg: Color,
+    val primaryBtnActiveBg: Color,
+    val primaryBtnText: Color,
+    val secondaryBtnBg: Color,
+    val secondaryBtnHover: Color,
+    val secondaryBtnActive: Color,
     val sidebarHoverBg: Color,
     val sidebarSelectedBg: Color,
     val insetSidebarHoverBg: Color,
@@ -271,6 +278,21 @@ private fun deriveSurfaceTokens(
         surfaces = listOf(surfaceInset.copy(alpha = 1f), resolvedCard),
     )
 
+    val primaryBtnBg = if (isDark) SkeinGeneratedTokens.PrimaryBtnDarkBg else SkeinGeneratedTokens.PrimaryBtnLightBg
+    val primaryBtnHoverBg = if (isDark) SkeinGeneratedTokens.PrimaryBtnDarkHoverBg else SkeinGeneratedTokens.PrimaryBtnLightHoverBg
+    val primaryBtnActiveBg = if (isDark) SkeinGeneratedTokens.PrimaryBtnDarkActiveBg else SkeinGeneratedTokens.PrimaryBtnLightActiveBg
+    val primaryBtnText = if (isDark) SkeinGeneratedTokens.PrimaryBtnDarkText else SkeinGeneratedTokens.PrimaryBtnLightText
+    val secondaryBtnTint = if (isDark) SkeinGeneratedTokens.SecondaryBtnDarkTint else SkeinGeneratedTokens.SecondaryBtnLightTint
+    val secondaryBtnBg = secondaryBtnTint.copy(
+        alpha = if (isDark) SkeinGeneratedTokens.SecondaryBtnDarkAlpha else SkeinGeneratedTokens.SecondaryBtnLightAlpha,
+    )
+    val secondaryBtnHover = secondaryBtnTint.copy(
+        alpha = if (isDark) SkeinGeneratedTokens.SecondaryBtnDarkHoverAlpha else SkeinGeneratedTokens.SecondaryBtnLightHoverAlpha,
+    )
+    val secondaryBtnActive = secondaryBtnTint.copy(
+        alpha = if (isDark) SkeinGeneratedTokens.SecondaryBtnDarkActiveAlpha else SkeinGeneratedTokens.SecondaryBtnLightActiveAlpha,
+    )
+
     return SkeinSurfaceTokens(
         insetFrameBg = resolvedInsetFrame,
         cardBg = resolvedCard,
@@ -295,6 +317,13 @@ private fun deriveSurfaceTokens(
         effortHigh = resolvedEffortHigh,
         effortMax = resolvedEffortMax,
         glyphStroke = glyphStrokeWeight(isDark),
+        primaryBtnBg = primaryBtnBg,
+        primaryBtnHoverBg = primaryBtnHoverBg,
+        primaryBtnActiveBg = primaryBtnActiveBg,
+        primaryBtnText = primaryBtnText,
+        secondaryBtnBg = secondaryBtnBg,
+        secondaryBtnHover = secondaryBtnHover,
+        secondaryBtnActive = secondaryBtnActive,
         sidebarHoverBg = sidebarHoverBg,
         sidebarSelectedBg = sidebarSelectedBg,
         insetSidebarHoverBg = insetSidebarHoverBg,

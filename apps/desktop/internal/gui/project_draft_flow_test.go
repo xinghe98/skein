@@ -33,8 +33,9 @@ type draftFlowMockServer struct {
 	branches  map[string][]protocol.BranchRef
 	sessions  []protocol.Session
 
-	createSessionErr *protocol.RPCError
-	createCalls      []protocol.CreateSessionParams
+	createSessionErr  *protocol.RPCError
+	createSessionGate chan struct{}
+	createCalls       []protocol.CreateSessionParams
 	startTurnCalls   []protocol.StartTurnParams
 	setHarnessCalls  []protocol.SetSessionHarnessParams
 	filesCalls       []protocol.ListWorktreeFilesParams
@@ -320,7 +321,11 @@ func (s *draftFlowMockServer) serve(st *pipeJSONStream) {
 			s.mu.Lock()
 			s.createCalls = append(s.createCalls, p)
 			failErr := s.createSessionErr
+			gate := s.createSessionGate
 			s.mu.Unlock()
+			if gate != nil {
+				<-gate
+			}
 			if failErr != nil {
 				sendErr(failErr)
 				continue
@@ -781,10 +786,8 @@ func TestBottomLeftHarnessSelectorAndDraftPromptAutoCreateSession(t *testing.T) 
 			app.ActiveThreadHarness(), app.ActiveThreadModel())
 	}
 
-	// 4. Send message via Send button from draft state -> auto-creates session with omp + model + effort + auto_edit + worktree & starts turn!
-	if err := tt.Click("Send ↵"); err != nil {
-		t.Fatalf("click Send button: %v", err)
-	}
+	// 4. Send message via Zeron circular Send button from draft state -> auto-creates session with omp + model + effort + auto_edit + worktree & starts turn!
+	clickByRole(t, tt, ui.RoleButton, "Send")
 
 	waitForCondition(t, tt, 4*time.Second, func() bool {
 		return app.ActiveThreadID() != "" &&
@@ -1103,9 +1106,7 @@ func TestDraftWorktreePreservedOnEarlyReturnAndRestoredOnCreateSessionError(t *t
 			app.DraftWorktreeID(), app.DraftWorktreeBranch(), app.DraftCreateWorktree())
 	}
 
-	if err := tt.Click("Send ↵"); err != nil {
-		t.Fatalf("click Send for failing named-worktree CreateSession: %v", err)
-	}
+	clickByRole(t, tt, ui.RoleButton, "Send")
 	waitForCondition(t, tt, 3*time.Second, func() bool {
 		srv.mu.Lock()
 		calls := len(srv.createCalls)
@@ -1122,9 +1123,7 @@ func TestDraftWorktreePreservedOnEarlyReturnAndRestoredOnCreateSessionError(t *t
 	srv.createSessionErr = nil
 	srv.mu.Unlock()
 
-	if err := tt.Click("Send ↵"); err != nil {
-		t.Fatalf("click Send for retry after rollback: %v", err)
-	}
+	clickByRole(t, tt, ui.RoleButton, "Send")
 	waitForCondition(t, tt, 4*time.Second, func() bool {
 		return app.ActiveThreadID() != "" && tt.HasText("ACK: Verify worktree rollback")
 	}, "retry after rollback creates session and completes turn")
@@ -1134,5 +1133,100 @@ func TestDraftWorktreePreservedOnEarlyReturnAndRestoredOnCreateSessionError(t *t
 	srv.mu.Unlock()
 	if !lastCreate.CreateWorktree || lastCreate.WorktreeBranch != "feat/rollback-branch" {
 		t.Fatalf("expected retried CreateSession to use rolled-back CreateWorktree=true WorktreeBranch=feat/rollback-branch, got %+v", lastCreate)
+	}
+}
+
+func TestComposerStartingStateVisibleWithoutHoverBilingual(t *testing.T) {
+	for _, tc := range []struct {
+		locale       string
+		openProjBtn  string
+		wantStarting string
+		idleHint     string
+	}{
+		{
+			locale:       "en-US",
+			openProjBtn:  "Browse Local Folder…",
+			wantStarting: "Starting codex session…",
+			idleHint:     "Enter to send · Shift+Enter for newline",
+		},
+		{
+			locale:       "zh-CN",
+			openProjBtn:  "浏览本地文件夹…",
+			wantStarting: "正在启动 codex 会话…",
+			idleHint:     "Enter 发送 · Shift+Enter 换行",
+		},
+	} {
+		t.Run(tc.locale, func(t *testing.T) {
+			gate := make(chan struct{})
+			srv := newDraftFlowMockServer()
+			srv.createSessionGate = gate
+			pool := connectDraftFlowPool(t, srv)
+			repo := makeTempGitRepo(t, "starting-vis-repo")
+
+			app := gui.New(gui.Options{
+				Headless:      true,
+				InitialLocale: tc.locale,
+				Pool:          pool,
+				DirectoryPicker: func(ctx context.Context, opts gui.DirectoryDialogOptions) (string, error) {
+					return repo, nil
+				},
+			})
+			defer func() {
+				select {
+				case <-gate:
+				default:
+					close(gate)
+				}
+				app.Close()
+			}()
+
+			// Use narrow 920x580 viewport so we verify starting status stays visible
+			// even when the idle Enter hint would be hidden on narrow screens.
+			tt := ui.NewTester(app.View, 920, 580)
+			if err := tt.Click(tc.openProjBtn); err != nil {
+				t.Fatalf("[%s] open project: %v", tc.locale, err)
+			}
+			waitForCondition(t, tt, 3*time.Second, func() bool {
+				return !app.IsProjectModalOpen() && app.ProjectCount() == 1
+			}, "project opened")
+
+			tt.Type("i")
+			tt.Type("Check starting indicator")
+			tt.Key(0, ui.KeyEnter)
+			tt.Frame()
+
+			// While CreateSession is blocked, composer shows a visible RoleStatus starting pill
+			// right in the composer action row (aligned vertically with the disabled 28x28 button)
+			// without requiring hover.
+			startBtn, ok := tt.AccessByRole(ui.RoleButton, tc.wantStarting)
+			if !ok || !startBtn.Disabled {
+				t.Fatalf("[%s] expected disabled circular starting button %q; ok=%v acc=%+v", tc.locale, tc.wantStarting, ok, startBtn)
+			}
+			if startBtn.Bounds.W < 27 || startBtn.Bounds.W > 29 || startBtn.Bounds.H < 27 || startBtn.Bounds.H > 29 {
+				t.Fatalf("[%s] expected 28x28 circular starting button, got %+v", tc.locale, startBtn.Bounds)
+			}
+			foundComposerStatus := false
+			for _, acc := range tt.AccessAll() {
+				if acc.Role == ui.RoleStatus && acc.Name == tc.wantStarting && acc.Bounds.W > 0 && acc.Bounds.H > 0 {
+					// Vertically aligned with the composer button row.
+					if acc.Bounds.Y >= startBtn.Bounds.Y-4 && acc.Bounds.Y <= startBtn.Bounds.Y+startBtn.Bounds.H {
+						foundComposerStatus = true
+						break
+					}
+				}
+			}
+			if !foundComposerStatus {
+				t.Fatalf("[%s] expected visible RoleStatus %q inside composer row aligned with startBtn=%+v; texts=%v", tc.locale, tc.wantStarting, startBtn.Bounds, tt.Texts())
+			}
+			if tt.HasText(tc.idleHint) {
+				t.Fatalf("[%s] idle enter hint must be replaced by starting status while starting", tc.locale)
+			}
+
+			// Release gate -> session finishes starting and starting status clears.
+			close(gate)
+			waitForCondition(t, tt, 4*time.Second, func() bool {
+				return app.ActiveThreadID() != "" && tt.HasText("ACK: Check starting indicator")
+			}, "session finished starting and replied")
+		})
 	}
 }

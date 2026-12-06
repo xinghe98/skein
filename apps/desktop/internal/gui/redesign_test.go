@@ -385,6 +385,9 @@ func TestStrictModalBlockingZeroProjectEmptyLandingAndDismissLatch(t *testing.T)
 			t.Fatalf("zero-project empty landing must not render %q; texts=%v", forbid, tt.Texts())
 		}
 	}
+	if _, hasSend := tt.AccessByRole(ui.RoleButton, "Send"); hasSend {
+		t.Fatalf("zero-project empty landing must not render Send button")
+	}
 	if !tt.HasText("No project open") || !tt.HasText("Open Project…") || !tt.HasText("Settings") {
 		t.Fatalf("expected clean empty landing CTA + bottom-left Settings; texts=%v", tt.Texts())
 	}

@@ -1759,8 +1759,8 @@ action = "mode.normal"
 	defer app.Close()
 
 	tt := ui.NewTester(app.View, 920, 580) // Also verify P0-7 minimum 920x580 frame!
-	if !tt.HasText("Stop") || !tt.HasText("Steer") || !tt.HasText("Open in nvim") {
-		t.Fatalf("expected Stop + Steer + Open in nvim at 920x580; texts=%v", tt.Texts())
+	if !tt.HasText("Stop") || !tt.HasText("Open in nvim") {
+		t.Fatalf("expected Stop + Open in nvim at 920x580; texts=%v", tt.Texts())
 	}
 
 	// S6: Entering INSERT & pressing explicit <Ctrl+Enter> while CanSteer=false shows unsupported-steer toast & keeps draft!

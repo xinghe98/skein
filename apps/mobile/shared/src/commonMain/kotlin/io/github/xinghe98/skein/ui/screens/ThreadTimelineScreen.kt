@@ -34,6 +34,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -43,6 +44,7 @@ import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.AlternateEmail
 import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -60,6 +62,7 @@ import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Unarchive
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -82,6 +85,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
@@ -89,6 +93,8 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -3034,7 +3040,10 @@ private fun ExplicitFourVerbComposer(
                 )
             }
 
-            // Action Toolbar: @ / triggers + Explicit 4 Verbs (Send / Queue / Steer / Stop)
+            // Action Toolbar: @ / triggers + Zeron Monochrome Composer Controls
+            // (Idle: circular arrow-up Send; Starting: visible status pill + circular loader;
+            //  Running empty draft: circular Stop square; Running with draft: quiet secondary
+            //  Stop circle + optional Queue pill + primary monochrome Steer/Queue pill).
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -3042,7 +3051,7 @@ private fun ExplicitFourVerbComposer(
             ) {
                 IconButton(
                     onClick = onInsertAtMention,
-                    modifier = Modifier.size(38.dp),
+                    modifier = Modifier.size(40.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.AlternateEmail,
@@ -3059,7 +3068,7 @@ private fun ExplicitFourVerbComposer(
                         border = BorderStroke(0.5.dp, tokens.hairlineBorder),
                     ) {
                         Box(
-                            modifier = Modifier.size(width = 34.dp, height = 34.dp),
+                            modifier = Modifier.size(width = 36.dp, height = 36.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
@@ -3072,98 +3081,210 @@ private fun ExplicitFourVerbComposer(
                     }
                 }
 
+                if (isSubmittingDraft) {
+                    Surface(
+                        shape = RoundedCornerShape(RadiusPill),
+                        color = tokens.secondaryBtnBg,
+                    ) {
+                        Text(
+                            text = skeinString(SkeinStr.draft_starting_session, harnessShortName(harness)),
+                            color = colors.textMuted,
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = Space2, vertical = Space1),
+                        )
+                    }
+                }
+
                 Spacer(modifier = Modifier.weight(1f))
 
-                if (isRunning && supportsCancel) {
-                    OutlinedButton(
-                        onClick = onStopTurn,
-                        modifier = Modifier.defaultMinSize(minHeight = 40.dp),
-                        shape = RoundedCornerShape(RadiusLG),
-                        border = BorderStroke(1.dp, tokens.statusFailed),
-                        contentPadding = PaddingValues(horizontal = Space2, vertical = Space1),
-                        colors = skeinOutlinedButtonColors(contentColor = tokens.statusFailed),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.StopCircle,
-                            contentDescription = null,
-                            modifier = Modifier.size(15.dp),
-                        )
-                        Spacer(modifier = Modifier.width(Space1))
-                        Text(
-                            text = skeinString(SkeinStr.timeline_action_stop),
-                            style = MaterialTheme.typography.labelMedium,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
+                when {
+                    isSubmittingDraft -> {
+                        val startingDesc = skeinString(SkeinStr.draft_starting_session, harnessShortName(harness))
+                        Box(
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .semantics { contentDescription = startingDesc },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .alpha(0.4f)
+                                    .clip(CircleShape)
+                                    .background(tokens.primaryBtnBg),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    color = tokens.primaryBtnText,
+                                    strokeWidth = 2.dp,
+                                )
+                            }
+                        }
                     }
-                }
 
-                if (isRunning && canSteer) {
-                    OutlinedButton(
-                        onClick = onQueueTurn,
-                        enabled = canSubmitText,
-                        modifier = Modifier.defaultMinSize(minHeight = 40.dp),
-                        shape = RoundedCornerShape(RadiusLG),
-                        border = BorderStroke(1.dp, colors.borderControl),
-                        contentPadding = PaddingValues(horizontal = Space2, vertical = Space1),
-                        colors = skeinOutlinedButtonColors(contentColor = colors.text),
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.PlaylistAdd,
-                            contentDescription = null,
-                            modifier = Modifier.size(15.dp),
-                        )
-                        Spacer(modifier = Modifier.width(Space1))
-                        Text(
-                            text = skeinString(SkeinStr.composer_action_queue),
-                            style = MaterialTheme.typography.labelMedium,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
+                    isRunning && text.isBlank() -> {
+                        if (supportsCancel) {
+                            val stopDesc = skeinString(SkeinStr.timeline_action_stop)
+                            Box(
+                                modifier = Modifier
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    .clip(CircleShape)
+                                    .clickable(role = Role.Button, onClick = onStopTurn)
+                                    .semantics { contentDescription = stopDesc },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .background(tokens.primaryBtnBg),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(12.dp)
+                                            .clip(RoundedCornerShape(3.dp))
+                                            .background(tokens.primaryBtnText),
+                                    )
+                                }
+                            }
+                        }
                     }
-                }
 
-                // Primary Verb Button:
-                // Idle -> Send; Running & canSteer -> Steer; Running & !canSteer -> auto-degrade to Queue!
-                val primaryVerbLabel = when {
-                    isRunning && canSteer -> skeinString(SkeinStr.timeline_action_steer)
-                    isRunning && !canSteer -> skeinString(SkeinStr.composer_action_queue)
-                    else -> skeinString(SkeinStr.timeline_action_send)
-                }
-                val primaryContainer = when {
-                    isRunning && canSteer -> colors.statusSteer
-                    isRunning && !canSteer -> tokens.statusWorking
-                    else -> colors.accent
-                }
+                    isRunning -> {
+                        if (supportsCancel) {
+                            val stopDesc = skeinString(SkeinStr.timeline_action_stop)
+                            Box(
+                                modifier = Modifier
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    .clip(CircleShape)
+                                    .clickable(role = Role.Button, onClick = onStopTurn)
+                                    .semantics { contentDescription = stopDesc },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .background(tokens.secondaryBtnBg),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(11.dp)
+                                            .clip(RoundedCornerShape(3.dp))
+                                            .background(colors.text),
+                                    )
+                                }
+                            }
+                        }
 
-                Button(
-                    onClick = onSendOrSteer,
-                    enabled = canSubmitText,
-                    modifier = Modifier.defaultMinSize(minHeight = 40.dp),
-                    shape = RoundedCornerShape(RadiusLG),
-                    contentPadding = PaddingValues(horizontal = Space3, vertical = Space1),
-                    colors = skeinPrimaryButtonColors(
-                        containerColor = primaryContainer,
-                        contentColor = colors.accentText,
-                    ),
-                ) {
-                    Icon(
-                        imageVector = if (isRunning && !canSteer) {
-                            Icons.AutoMirrored.Outlined.PlaylistAdd
+                        if (canSteer) {
+                            Box(
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .clip(RoundedCornerShape(RadiusPill))
+                                    .clickable(enabled = canSubmitText, role = Role.Button, onClick = onQueueTurn),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .height(36.dp)
+                                        .alpha(if (canSubmitText) 1f else 0.4f)
+                                        .clip(RoundedCornerShape(RadiusPill))
+                                        .background(tokens.secondaryBtnBg)
+                                        .padding(horizontal = Space3),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(Space1),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Outlined.PlaylistAdd,
+                                        contentDescription = null,
+                                        tint = colors.text,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                    Text(
+                                        text = skeinString(SkeinStr.composer_action_queue),
+                                        color = colors.text,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                            }
+                        }
+
+                        val primaryVerbLabel = if (canSteer) {
+                            skeinString(SkeinStr.timeline_action_steer)
                         } else {
-                            Icons.AutoMirrored.Outlined.Send
-                        },
-                        contentDescription = null,
-                        modifier = Modifier.size(15.dp),
-                    )
-                    Spacer(modifier = Modifier.width(Space1))
-                    Text(
-                        text = primaryVerbLabel,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
+                            skeinString(SkeinStr.composer_action_queue)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .clip(RoundedCornerShape(RadiusPill))
+                                .clickable(enabled = canSubmitText, role = Role.Button, onClick = onSendOrSteer),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .height(36.dp)
+                                    .alpha(if (canSubmitText) 1f else 0.4f)
+                                    .clip(RoundedCornerShape(RadiusPill))
+                                    .background(tokens.primaryBtnBg)
+                                    .padding(horizontal = Space3),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(Space1),
+                            ) {
+                                Text(
+                                    text = primaryVerbLabel,
+                                    color = tokens.primaryBtnText,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                                Icon(
+                                    imageVector = Icons.Outlined.ArrowUpward,
+                                    contentDescription = null,
+                                    tint = tokens.primaryBtnText,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    else -> {
+                        val sendDesc = skeinString(SkeinStr.timeline_action_send)
+                        Box(
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .clip(CircleShape)
+                                .clickable(enabled = canSubmitText, role = Role.Button, onClick = onSendOrSteer)
+                                .semantics { contentDescription = sendDesc },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .alpha(if (canSubmitText) 1f else 0.4f)
+                                    .clip(CircleShape)
+                                    .background(tokens.primaryBtnBg),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.ArrowUpward,
+                                    contentDescription = null,
+                                    tint = tokens.primaryBtnText,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
                 }
             }
 

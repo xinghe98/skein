@@ -78,6 +78,10 @@ func TestBuiltinThemesMeetWCAGAAAndQRContrast(t *testing.T) {
 			{"BadgeAddition/SurfaceDiff", spec.BadgeAddition, u.Surface},
 			{"BadgeAddition/HeaderBg", spec.BadgeAddition, spec.HeaderBg},
 			{"PrimaryButton", gui.ContrastInk(u.Accent), u.Accent},
+			// Zeron monochrome circular primary composer button (rest / hover / pressed)
+			{"ZeronPrimaryBtn/Rest", tok.PrimaryBtnText, tok.PrimaryBtnBg},
+			{"ZeronPrimaryBtn/Hover", tok.PrimaryBtnText, tok.PrimaryBtnHoverBg},
+			{"ZeronPrimaryBtn/Active", tok.PrimaryBtnText, tok.PrimaryBtnActiveBg},
 			// SurfaceTokens semantic status contrast pairs (solid surfaces + 0.14 alpha pills)
 			{"StatusWorking/CardBg", tok.StatusWorking, tok.CardBg},
 			{"StatusWorking/TrayBg", tok.StatusWorking, tok.TrayBg},

@@ -14,7 +14,7 @@ func TestLucideIconsParseAndCoverDictionary(t *testing.T) {
 		"panel-left", "search", "list-filter", "folder-plus", "square-pen",
 		"settings", "monitor-smartphone", "folder-git-2", "git-fork", "git-branch",
 		"shield-check", "pencil-line", "shield-off", "list-checks", "refresh-cw",
-		"star", "star-filled", "square",
+		"star", "star-filled", "square", "arrow-up",
 	}
 	if len(iconFiles) != len(want) {
 		t.Fatalf("icon table has %d entries, want %d", len(iconFiles), len(want))
@@ -36,7 +36,14 @@ func TestLucideIconsParseAndCoverDictionary(t *testing.T) {
 			t.Fatalf("read %s: %v", it.file, err)
 		}
 		src := string(raw)
-		for _, attr := range []string{`stroke="currentColor"`, `stroke-width="1.5"`, `width="16"`, `height="16"`} {
+		wantStroke := `stroke-width="1.5"`
+		if it.file == "arrow-up.svg" {
+			// arrow-up renders at 14x14 inside the 28x28 Zeron circular send pill,
+			// so it uses stroke-width="2.2" (~1.28 DIP effective) to stay crisp on 1x
+			// displays and match the optical weight of the 10x10 solid stop square.
+			wantStroke = `stroke-width="2.2"`
+		}
+		for _, attr := range []string{`stroke="currentColor"`, wantStroke, `width="16"`, `height="16"`} {
 			if !strings.Contains(src, attr) {
 				t.Fatalf("icon %s missing %s", it.file, attr)
 			}

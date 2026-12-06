@@ -83,6 +83,24 @@ object SkeinGeneratedTokens {
     val QrBackground: Color = Color(0xFFFFFFFF)
     const val QrQuietZoneModules: Int = 4
 
+    // Zeron monochrome primary/secondary composer button tokens.
+    val PrimaryBtnDarkBg: Color = Color(0xFFECECEE)
+    val PrimaryBtnDarkHoverBg: Color = Color(0xFFFFFFFF)
+    val PrimaryBtnDarkActiveBg: Color = Color(0xFFD2D2D7)
+    val PrimaryBtnDarkText: Color = Color(0xFF0B0B0C)
+    val SecondaryBtnDarkTint: Color = Color(0xFFFFFFFF)
+    const val SecondaryBtnDarkAlpha: Float = 0.08f
+    const val SecondaryBtnDarkHoverAlpha: Float = 0.12f
+    const val SecondaryBtnDarkActiveAlpha: Float = 0.16f
+    val PrimaryBtnLightBg: Color = Color(0xFF1B1B1D)
+    val PrimaryBtnLightHoverBg: Color = Color(0xFF2D2D31)
+    val PrimaryBtnLightActiveBg: Color = Color(0xFF000000)
+    val PrimaryBtnLightText: Color = Color(0xFFFFFFFF)
+    val SecondaryBtnLightTint: Color = Color(0xFF000000)
+    const val SecondaryBtnLightAlpha: Float = 0.05f
+    const val SecondaryBtnLightHoverAlpha: Float = 0.08f
+    const val SecondaryBtnLightActiveAlpha: Float = 0.11f
+
     val T3Dark: GeneratedThemePalette = GeneratedThemePalette(
         id = "t3_dark",
         name = "T3 Dark",

@@ -125,6 +125,13 @@ class SkeinThemeWcagTest {
             "effortMedium" to tok.effortMedium,
             "effortHigh" to tok.effortHigh,
             "effortMax" to tok.effortMax,
+            "primaryBtnBg" to tok.primaryBtnBg,
+            "primaryBtnHoverBg" to tok.primaryBtnHoverBg,
+            "primaryBtnActiveBg" to tok.primaryBtnActiveBg,
+            "primaryBtnText" to tok.primaryBtnText,
+            "secondaryBtnBg" to tok.secondaryBtnBg,
+            "secondaryBtnHover" to tok.secondaryBtnHover,
+            "secondaryBtnActive" to tok.secondaryBtnActive,
             "sidebarHoverBg" to tok.sidebarHoverBg,
             "sidebarSelectedBg" to tok.sidebarSelectedBg,
             "insetSidebarHoverBg" to tok.insetSidebarHoverBg,
@@ -174,6 +181,10 @@ class SkeinThemeWcagTest {
         assertContrastAtLeast("$name primary contrastInk/accent", contrastInk(colors.accent), colors.accent, 4.5)
         assertContrastAtLeast("$name primary accentText/badgeSuccess", colors.accentText, colors.badgeSuccess, 4.5)
         assertContrastAtLeast("$name primary accentText/statusSteer", colors.accentText, colors.statusSteer, 4.5)
+        // Zeron monochrome circular/pill composer primary button (rest / hover / pressed)
+        assertContrastAtLeast("$name ZeronPrimaryBtn/Rest", tok.primaryBtnText, tok.primaryBtnBg, 4.5)
+        assertContrastAtLeast("$name ZeronPrimaryBtn/Hover", tok.primaryBtnText, tok.primaryBtnHoverBg, 4.5)
+        assertContrastAtLeast("$name ZeronPrimaryBtn/Active", tok.primaryBtnText, tok.primaryBtnActiveBg, 4.5)
 
         assertContrastAtLeast("$name borderControl/surface", colors.borderControl, colors.surface, 3.0)
         assertContrastAtLeast("$name borderControl/background", colors.borderControl, colors.background, 3.0)

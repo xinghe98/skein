@@ -573,8 +573,8 @@ func TestFourVerbComposerQueueSteerStopAndTelescopingPlanTray(t *testing.T) {
 	if tt.HasText("Enter to send") {
 		t.Fatalf("expected enter hint hidden on running session; texts=%v", tt.Texts())
 	}
-	if accSteer, ok := tt.AccessByRole(ui.RoleButton, "Steer"); !ok || !accSteer.Disabled {
-		t.Fatalf("expected Steer disabled when CanSteer=false, ok=%v acc=%+v", ok, accSteer)
+	if _, ok := tt.AccessByRole(ui.RoleButton, "Steer"); ok {
+		t.Fatalf("expected no Steer button when CanSteer=false")
 	}
 
 	// Queue via <Cmd-S-Enter> while CanSteer == false.
@@ -582,6 +582,9 @@ func TestFourVerbComposerQueueSteerStopAndTelescopingPlanTray(t *testing.T) {
 	tt.Type("Queued item one")
 	if accQueue, ok := tt.AccessByRole(ui.RoleButton, "Queue"); !ok || accQueue.Disabled {
 		t.Fatalf("expected Queue button ENABLED even when CanSteer=false, ok=%v acc=%+v", ok, accQueue)
+	}
+	if _, ok := tt.AccessByRole(ui.RoleButton, "Steer"); ok {
+		t.Fatalf("expected no Steer button when CanSteer=false even with draft")
 	}
 	tt.Key(ui.Cmd|ui.Shift, ui.KeyEnter)
 	waitForCondition(t, tt, 3*time.Second, func() bool {

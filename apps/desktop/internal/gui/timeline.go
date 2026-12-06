@@ -2125,16 +2125,191 @@ func formatChordKeycap(seq, goos string) string {
 	return strings.Join(append(parts, key), "+")
 }
 
-// composerControlH is the single height shared by the Stop / Queue / Steer /
-// Send controls in the composer's trailing row.
-const composerControlH float32 = 30
+// composerControlH is the single height shared by Zeron's circular/pill controls
+// in the composer's trailing row (ds/button.luau size="sm" = 28px).
+const composerControlH float32 = 28
 
-// styleComposerPrimary keeps a disabled primary control legible on light and
-// dark themes: Surface background + TextMuted ink instead of a faded accent.
-func styleComposerPrimary(btn ui.Element, spec ThemeSpec, t *ui.Theme, disabled bool) {
+// zeronComposerPrimaryCircle renders Zeron's signature 28x28 circular primary
+// composer button (ds/composer.luau send_control / stop_button): monochrome
+// near-white (dark) or near-black (light) fill, borderless, opacity 0.4 when
+// disabled, centering a 14px arrow-up glyph or 10x10 rounded-3px stop square.
+func zeronComposerPrimaryCircle(
+	c *ui.Context,
+	spec ThemeSpec,
+	key, label, tooltip string,
+	disabled bool,
+	content func(ink ui.Color),
+) ui.Element {
+	btn := ui.ButtonBase(c.Key(key)).
+		Role(ui.RoleButton).
+		Label(label).
+		KeepFocus().
+		Disabled(disabled).
+		DimDisabled(false).
+		Size(composerControlH, composerControlH).
+		Shrink(0).
+		Radius(RadiusPill).
+		Center().
+		Transition(transitionInteractiveColors())
+	bg := spec.Tokens.PrimaryBtnBg
 	if disabled {
-		btn.Background(t.Surface).TextColor(t.TextMuted).Border(1, spec.Tokens.HairlineBorder)
+		btn.Opacity(0.4)
+	} else {
+		btn.Cursor(ui.CursorPointer)
+		switch {
+		case btn.Pressed():
+			bg = spec.Tokens.PrimaryBtnActiveBg
+		case btn.Hovered():
+			bg = spec.Tokens.PrimaryBtnHoverBg
+		}
 	}
+	btn.Background(bg)
+	if tooltip != "" {
+		btn.Tooltip(tooltip)
+	}
+	btn.Children(func() {
+		content(spec.Tokens.PrimaryBtnText)
+	})
+	return btn
+}
+
+// zeronComposerPrimaryPill renders Zeron's 28px monochrome primary pill button
+// with visible verb label + leading/trailing glyph so mid-turn Steer and Queue
+// actions remain self-describing without hovering.
+func zeronComposerPrimaryPill(
+	c *ui.Context,
+	spec ThemeSpec,
+	key, label, tooltip string,
+	disabled bool,
+	content func(ink ui.Color),
+) ui.Element {
+	btn := ui.ButtonBase(c.Key(key)).
+		Role(ui.RoleButton).
+		Label(label).
+		KeepFocus().
+		Disabled(disabled).
+		DimDisabled(false).
+		Height(composerControlH).
+		Padding(0, SpaceSnug).
+		Gap(Space1).
+		Shrink(0).
+		Radius(RadiusPill).
+		AlignItems(ui.Center).
+		Justify(ui.Center).
+		Transition(transitionInteractiveColors())
+	bg := spec.Tokens.PrimaryBtnBg
+	if disabled {
+		btn.Opacity(0.4)
+	} else {
+		btn.Cursor(ui.CursorPointer)
+		switch {
+		case btn.Pressed():
+			bg = spec.Tokens.PrimaryBtnActiveBg
+		case btn.Hovered():
+			bg = spec.Tokens.PrimaryBtnHoverBg
+		}
+	}
+	btn.Background(bg)
+	if tooltip != "" {
+		btn.Tooltip(tooltip)
+	}
+	btn.Children(func() {
+		content(spec.Tokens.PrimaryBtnText)
+	})
+	return btn
+}
+
+// zeronComposerSecondaryCircle renders Zeron's quiet 28x28 circular secondary
+// button (used for Stop when a follow-up draft is ready to send/queue).
+func zeronComposerSecondaryCircle(
+	c *ui.Context,
+	spec ThemeSpec,
+	t *ui.Theme,
+	key, label, tooltip string,
+	disabled, dangerHover bool,
+	content func(ink ui.Color),
+) ui.Element {
+	btn := ui.ButtonBase(c.Key(key)).
+		Role(ui.RoleButton).
+		Label(label).
+		KeepFocus().
+		Disabled(disabled).
+		DimDisabled(false).
+		Size(composerControlH, composerControlH).
+		Shrink(0).
+		Radius(RadiusPill).
+		Center().
+		Transition(transitionInteractiveColors())
+	bg := spec.Tokens.SecondaryBtnBg
+	ink := t.TextMuted
+	if disabled {
+		btn.Opacity(0.4)
+	} else {
+		btn.Cursor(ui.CursorPointer)
+		switch {
+		case dangerHover && (btn.Hovered() || btn.Pressed()):
+			bg = spec.Tokens.StatusFailed.Alpha(0.14)
+			ink = spec.Tokens.StatusFailed
+		case btn.Pressed():
+			bg = spec.Tokens.SecondaryBtnActive
+			ink = t.Text
+		case btn.Hovered():
+			bg = spec.Tokens.SecondaryBtnHover
+			ink = t.Text
+		}
+	}
+	btn.Background(bg)
+	if tooltip != "" {
+		btn.Tooltip(tooltip)
+	}
+	btn.Children(func() {
+		content(ink)
+	})
+	return btn
+}
+
+// zeronComposerSecondaryPill renders Zeron's quiet 28px secondary pill button
+// (used for Queue beside the primary Steer pill when typing mid-turn).
+func zeronComposerSecondaryPill(
+	c *ui.Context,
+	spec ThemeSpec,
+	t *ui.Theme,
+	key, label, tooltip string,
+	disabled bool,
+) ui.Element {
+	btn := ui.ButtonBase(c.Key(key)).
+		Role(ui.RoleButton).
+		Label(label).
+		KeepFocus().
+		Disabled(disabled).
+		DimDisabled(false).
+		Height(composerControlH).
+		Padding(0, SpaceSnug).
+		Shrink(0).
+		Radius(RadiusPill).
+		AlignItems(ui.Center).
+		Justify(ui.Center).
+		Transition(transitionInteractiveColors())
+	bg := spec.Tokens.SecondaryBtnBg
+	if disabled {
+		btn.Opacity(0.4)
+	} else {
+		btn.Cursor(ui.CursorPointer)
+		switch {
+		case btn.Pressed():
+			bg = spec.Tokens.SecondaryBtnActive
+		case btn.Hovered():
+			bg = spec.Tokens.SecondaryBtnHover
+		}
+	}
+	btn.Background(bg)
+	if tooltip != "" {
+		btn.Tooltip(tooltip)
+	}
+	btn.Children(func() {
+		ui.Text(c, label).FontSize(12).SingleLine().TextColor(t.Text)
+	})
+	return btn
 }
 
 func (app *App) renderFloatingComposer(c *ui.Context, spec ThemeSpec, th *threadItem) {
@@ -2293,21 +2468,38 @@ func (app *App) renderFloatingComposer(c *ui.Context, spec ThemeSpec, th *thread
 			app.enterComposerInsert("i")
 		}
 
-		// Bottom composer controls: trailing [Enter hint · IME · Stop / Queue / Steer / Send]
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.End).Wrap().Gap(SpaceTight).Children(func() {
+		// Bottom composer controls: quiet leading hint/IME on the left, Zeron 28x28
+		// circular monochrome action button(s) anchored cleanly to the right.
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(Space2).Children(func() {
 			syncing := app.isActiveHostSyncing()
 			running := app.isThreadRunning(th)
 			starting := app.sessionCreateInFlight
 			hasDraft := strings.TrimSpace(app.composerDraft) != ""
+			hideEnterHint := app.vimEnabled && inComposer && (mode == vim.ModeVisual || mode == vim.ModeOpPending || ctrl.buf.Visual() != vim.VisualNone || ctrl.buf.PendingOp() != "")
 
-			ui.Row(c).AlignItems(ui.Center).Gap(SpaceTight).Justify(ui.End).Wrap().MaxWidthPercent(100).Children(func() {
-				hideEnterHint := app.vimEnabled && inComposer && (mode == vim.ModeVisual || mode == vim.ModeOpPending || ctrl.buf.Visual() != vim.VisualNone || ctrl.buf.PendingOp() != "")
-				// While a turn runs, the controls carry their own keycap/tooltips, so
-				// the footer hint is hidden; idle shows only the plain send/newline hint.
-				if !hideEnterHint && !running && (centerW == 0 || centerW >= 660) {
+			ui.Row(c).Grow(1).MinWidth(0).AlignItems(ui.Center).Gap(SpaceTight).Children(func() {
+				if starting {
+					startHarness := app.draftStartingHarness
+					if startHarness == "" {
+						startHarness = app.effectiveComposerHarness()
+					}
+					ui.Text(c, m.ComposerStartingSession(string(startHarness))).
+						Key("composer-starting-status").
+						Role(ui.RoleStatus).
+						FontSize(11).
+						Bold().
+						SingleLine().
+						TruncateMiddle().
+						MinWidth(0).
+						TextColor(t.Accent).
+						Background(t.Accent.Alpha(0.14)).
+						Padding(SpaceHair, Space2).
+						Radius(RadiusPill)
+				} else if !hideEnterHint && !running && (centerW == 0 || centerW >= 660) {
 					ui.Text(c, m.ComposerEnterHintSend()).
 						FontSize(11).
 						SingleLine().
+						MinWidth(0).
 						TextColor(t.TextMuted)
 				}
 
@@ -2316,47 +2508,45 @@ func (app *App) renderFloatingComposer(c *ui.Context, spec ThemeSpec, th *thread
 						Key("ime-ascii-guard-pill").
 						Role(ui.RoleStatus).
 						FontSize(11).
+						Shrink(0).
 						TextColor(t.Accent).
 						Background(t.Accent.Alpha(0.14)).
 						Padding(SpaceHair, Space2).
 						Radius(RadiusPill)
 				}
+			})
+
+			ui.Row(c).AlignItems(ui.Center).Gap(Space2).Shrink(0).Children(func() {
 				if running && th != nil {
 					canCancel := th.Capabilities.SupportsCancel
 					stopEnabled := canCancel && !syncing
-					// Stop: neutral square icon button; it only turns red on hover.
-					stopBtn := ui.ButtonBase(c.Key("btn-stop-turn")).
-						Role(ui.RoleButton).
-						Label(m.ComposerStop()).
-						KeepFocus().
-						Disabled(!stopEnabled).
-						Size(composerControlH, composerControlH).
-						Shrink(0).
-						Radius(RadiusMD).
-						Border(1, spec.Tokens.HairlineBorder).
-						Center().
-						Transition(transitionInteractiveColors())
-					stopIconCol := t.TextMuted
-					if !stopEnabled {
-						stopIconCol = t.TextMuted.Alpha(0.5)
-					} else {
-						stopBtn.Cursor(ui.CursorPointer)
-						if stopBtn.Hovered() {
-							stopIconCol = spec.Tokens.StatusFailed
-							stopBtn.Background(spec.Tokens.StatusFailed.Alpha(0.10)).Border(1, spec.Tokens.StatusFailed.Alpha(0.45))
-						}
-					}
-					stopBtn.Children(func() {
-						ui.Icon(c, iconSquareFilled).Size(12, 12).TextColor(stopIconCol)
-					})
+					stopTip := m.ComposerStop()
 					switch {
 					case syncing:
-						stopBtn.Tooltip(m.TooltipSyncingBlocked())
+						stopTip = m.TooltipSyncingBlocked()
 					case !canCancel:
-						stopBtn.Tooltip(m.TooltipUnsupportedCancel())
-					default:
-						stopBtn.Tooltip(m.ComposerStop())
+						stopTip = m.TooltipUnsupportedCancel()
 					}
+
+					// Zeron stopping() state: when running with an empty draft, the
+					// primary 28x28 monochrome circle morphs cleanly into Stop
+					// (10x10 rounded-3px square inside the circle).
+					if !hasDraft {
+						stopBtn := zeronComposerPrimaryCircle(c, spec, "btn-stop-turn", m.ComposerStop(), stopTip, !stopEnabled, func(ink ui.Color) {
+							ui.Box(c).Size(10, 10).Radius(3).Background(ink)
+						})
+						if stopBtn.Clicked() && stopEnabled {
+							_ = reg.Execute(vim.ActionTurnStop, nil)
+						}
+						return
+					}
+
+					// Running with a non-empty draft: quiet secondary Stop circle beside
+					// a labeled Zeron primary pill (Steer or Queue) so the user can tell
+					// Steer vs Queue vs idle Send apart without hovering.
+					stopBtn := zeronComposerSecondaryCircle(c, spec, t, "btn-stop-turn", m.ComposerStop(), stopTip, !stopEnabled, true, func(ink ui.Color) {
+						ui.Box(c).Size(10, 10).Radius(3).Background(ink)
+					})
 					if stopBtn.Clicked() && stopEnabled {
 						_ = reg.Execute(vim.ActionTurnStop, nil)
 					}
@@ -2368,99 +2558,70 @@ func (app *App) renderFloatingComposer(c *ui.Context, spec ThemeSpec, th *thread
 					if queueKey != "" {
 						queueTip = m.ComposerQueueTooltip(queueKey)
 					}
-					queueDisabled := !hasDraft || syncing
-					var queueBtn ui.Element
-					if !canSteer {
-						// No steering: queueing is the primary action (Enter queues too).
-						queueBtn = ui.PrimaryButton(c.Key("btn-queue-turn"), m.ComposerQueue())
-						styleComposerPrimary(queueBtn, spec, t, queueDisabled)
-					} else {
-						queueBtn = ui.Button(c.Key("btn-queue-turn"), m.ComposerQueue())
-					}
-					queueBtn.KeepFocus().
-						Disabled(queueDisabled).
-						Height(composerControlH).
-						Padding(0, Space3).
-						Radius(RadiusMD)
 					if syncing {
-						queueBtn.Tooltip(m.TooltipSyncingBlocked())
-					} else {
-						queueBtn.Tooltip(queueTip)
-					}
-					if queueBtn.Clicked() && !queueDisabled {
-						_ = reg.Execute(vim.ActionComposerQueue, nil)
+						queueTip = m.TooltipSyncingBlocked()
 					}
 
-					steerDisabled := !canSteer || !hasDraft || syncing
-					var steerBtn ui.Element
 					if canSteer {
-						steerBtn = ui.PrimaryButton(c.Key("btn-send-turn"), "")
-						styleComposerPrimary(steerBtn, spec, t, steerDisabled)
-					} else {
-						steerBtn = ui.Button(c.Key("btn-send-turn"), "").TextColor(t.TextMuted)
-					}
-					steerBtn.Label(m.ComposerSteer()).
-						KeepFocus().
-						Disabled(steerDisabled).
-						Height(composerControlH).
-						Padding(0, SpaceSnug, 0, Space3).
-						Gap(SpaceTight).
-						AlignItems(ui.Center).
-						Radius(RadiusMD)
-					keycapFg := t.AccentText.Alpha(0.78)
-					keycapBg := t.AccentText.Alpha(0.16)
-					if steerDisabled {
-						keycapFg = t.TextMuted
-						keycapBg = t.TextMuted.Alpha(0.12)
-					}
-					steerBtn.Children(func() {
-						ui.Text(c, m.ComposerSteer()).FontSize(12).SingleLine()
-						// The one keycap in this row lives on the primary action.
-						if steerKey != "" {
-							ui.Text(c.Key("btn-send-turn-keycap"), steerKey).
-								FontSize(10.5).
-								SingleLine().
-								Shrink(0).
-								TextColor(keycapFg).
-								Background(keycapBg).
-								Padding(1, 5).
-								Radius(RadiusSM)
+						queueDisabled := syncing
+						queueBtn := zeronComposerSecondaryPill(c, spec, t, "btn-queue-turn", m.ComposerQueue(), queueTip, queueDisabled)
+						if queueBtn.Clicked() && !queueDisabled {
+							_ = reg.Execute(vim.ActionComposerQueue, nil)
 						}
-					})
-					switch {
-					case syncing:
-						steerBtn.Tooltip(m.TooltipSyncingBlocked())
-					case !canSteer:
-						steerBtn.Tooltip(m.TooltipUnsupportedSteer())
-					default:
-						steerBtn.Tooltip(m.ComposerSteerTooltip(steerKey))
-					}
-					if steerBtn.Clicked() && !steerDisabled {
-						_ = reg.Execute(vim.ActionComposerSteer, nil)
-					}
-				} else {
-					sendLbl := m.ComposerSend() + " ↵"
-					if starting {
-						sendLbl = m.ComposerStartingSession(string(app.effectiveComposerHarness()))
-					}
-					sendDisabled := !hasDraft || syncing || starting
-					sendBtn := ui.PrimaryButton(c.Key("btn-send-turn"), sendLbl).
-						KeepFocus().
-						Disabled(sendDisabled).
-						Height(composerControlH).
-						Padding(0, 14).
-						Radius(RadiusMD)
-					styleComposerPrimary(sendBtn, spec, t, sendDisabled)
-					if syncing {
-						sendBtn.Tooltip(m.TooltipSyncingBlocked())
-					} else if starting {
-						sendBtn.Tooltip(m.ComposerStartingSession(string(app.effectiveComposerHarness())))
+
+						steerTip := m.ComposerSteerTooltip(steerKey)
+						if syncing {
+							steerTip = m.TooltipSyncingBlocked()
+						}
+						steerDisabled := syncing
+						steerBtn := zeronComposerPrimaryPill(c, spec, "btn-send-turn", m.ComposerSteer(), steerTip, steerDisabled, func(ink ui.Color) {
+							ui.Text(c, m.ComposerSteer()).FontSize(12).FontWeight(500).SingleLine().TextColor(ink)
+							ui.Icon(c, iconArrowUp).Size(14, 14).Shrink(0).TextColor(ink)
+						})
+						if steerBtn.Clicked() && !steerDisabled {
+							_ = reg.Execute(vim.ActionComposerSteer, nil)
+						}
 					} else {
-						sendBtn.Tooltip(m.ComposerSendTooltip())
+						queueDisabled := syncing
+						queueBtn := zeronComposerPrimaryPill(c, spec, "btn-queue-turn", m.ComposerQueue(), queueTip, queueDisabled, func(ink ui.Color) {
+							ui.Text(c, m.ComposerQueue()).FontSize(12).FontWeight(500).SingleLine().TextColor(ink)
+							ui.Icon(c, iconArrowUp).Size(14, 14).Shrink(0).TextColor(ink)
+						})
+						if queueBtn.Clicked() && !queueDisabled {
+							_ = reg.Execute(vim.ActionComposerQueue, nil)
+						}
 					}
-					if sendBtn.Clicked() && hasDraft && !syncing && !starting {
-						_ = reg.Execute(vim.ActionComposerSubmit, nil)
+					return
+				}
+
+				startHarness := app.draftStartingHarness
+				if startHarness == "" {
+					startHarness = app.effectiveComposerHarness()
+				}
+				sendTip := m.ComposerSendTooltip()
+				sendLabel := m.ComposerSend()
+				switch {
+				case syncing:
+					sendTip = m.TooltipSyncingBlocked()
+				case starting:
+					sendTip = m.ComposerStartingSession(string(startHarness))
+					sendLabel = sendTip
+				}
+				sendDisabled := !hasDraft || syncing || starting
+				animateLoader := app.shouldAnimateThinking(c)
+				reduceMotion := c.Preferences().ReduceMotion
+				strokeW := GlyphStrokeWeight(!spec.Dark)
+				sendBtn := zeronComposerPrimaryCircle(c, spec, "btn-send-turn", sendLabel, sendTip, sendDisabled, func(ink ui.Color) {
+					if starting {
+						ui.Box(c.Key("btn-send-turn-loader")).Size(14, 14).Draw(func(p *ui.Painter, r ui.Rect) {
+							drawThinkingWeaveLoader(p, r, ink, ink.Alpha(0.55), strokeW, animateLoader, reduceMotion, false)
+						})
+						return
 					}
+					ui.Icon(c, iconArrowUp).Size(14, 14).TextColor(ink)
+				})
+				if sendBtn.Clicked() && !sendDisabled {
+					_ = reg.Execute(vim.ActionComposerSubmit, nil)
 				}
 			})
 		})

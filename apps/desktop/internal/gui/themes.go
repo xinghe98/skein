@@ -563,6 +563,35 @@ func finalizeThemeSpec(spec ThemeSpec) ThemeSpec {
 		tok.GlyphStroke = GlyphStrokeWeight(spec.Dark)
 	}
 
+	// Zeron monochrome primary & secondary button tokens (single-source from design/tokens.json).
+	btnSpec := GeneratedMetrics().Buttons
+	if tok.PrimaryBtnBg.A == 0 {
+		if spec.Dark {
+			tok.PrimaryBtnBg = ui.Hex(btnSpec.DarkPrimaryBg)
+			tok.PrimaryBtnHoverBg = ui.Hex(btnSpec.DarkPrimaryHoverBg)
+			tok.PrimaryBtnActiveBg = ui.Hex(btnSpec.DarkPrimaryActiveBg)
+			tok.PrimaryBtnText = ui.Hex(btnSpec.DarkPrimaryText)
+		} else {
+			tok.PrimaryBtnBg = ui.Hex(btnSpec.LightPrimaryBg)
+			tok.PrimaryBtnHoverBg = ui.Hex(btnSpec.LightPrimaryHoverBg)
+			tok.PrimaryBtnActiveBg = ui.Hex(btnSpec.LightPrimaryActiveBg)
+			tok.PrimaryBtnText = ui.Hex(btnSpec.LightPrimaryText)
+		}
+	}
+	if tok.SecondaryBtnBg.A == 0 {
+		if spec.Dark {
+			tint := ui.Hex(btnSpec.DarkSecondaryTint)
+			tok.SecondaryBtnBg = tint.Alpha(btnSpec.DarkSecondaryAlpha)
+			tok.SecondaryBtnHover = tint.Alpha(btnSpec.DarkSecondaryHoverAlpha)
+			tok.SecondaryBtnActive = tint.Alpha(btnSpec.DarkSecondaryActiveAlpha)
+		} else {
+			tint := ui.Hex(btnSpec.LightSecondaryTint)
+			tok.SecondaryBtnBg = tint.Alpha(btnSpec.LightSecondaryAlpha)
+			tok.SecondaryBtnHover = tint.Alpha(btnSpec.LightSecondaryHoverAlpha)
+			tok.SecondaryBtnActive = tint.Alpha(btnSpec.LightSecondaryActiveAlpha)
+		}
+	}
+
 	// Sidebar row state ramp: flat rows sit on SidebarBg, inset rows on CardBg.
 	flatSidebar := spec.SidebarBg
 	if flatSidebar.A == 0 {

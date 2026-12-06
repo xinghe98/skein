@@ -38,6 +38,7 @@ var iconFiles = []struct {
 	{"star.svg", &iconStar},
 	{"star-filled.svg", &iconStarFilled},
 	{"square.svg", &iconSquareFilled},
+	{"arrow-up.svg", &iconArrowUp},
 }
 
 var (
@@ -59,6 +60,7 @@ var (
 	iconStar              *ui.SVG // not starred
 	iconStarFilled        *ui.SVG // starred
 	iconSquareFilled      *ui.SVG // stop active turn
+	iconArrowUp           *ui.SVG // send / steer / queue prompt
 )
 
 func init() {
