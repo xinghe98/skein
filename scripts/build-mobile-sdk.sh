@@ -6,8 +6,8 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 TARGET="all"
 ANDROID_API="26"
-OUT_AAR="${REPO_ROOT}/apps/android/libs/skein-mobile.aar"
-OUT_XCFRAMEWORK="${REPO_ROOT}/apps/ios/Frameworks/SkeinMobile.xcframework"
+OUT_AAR="${REPO_ROOT}/apps/mobile/libs/skein-mobile.aar"
+OUT_XCFRAMEWORK="${REPO_ROOT}/apps/mobile/libs/SkeinCore.xcframework"
 
 usage() {
   cat <<'EOF'
@@ -17,9 +17,9 @@ Options:
   --target android|ios|all       Target mobile SDKs to build (default: all)
   --android-api <level>          Android API level for gomobile bind (default: 26)
   --out-aar <path>               Output path for Android AAR
-                                 (default: apps/android/libs/skein-mobile.aar)
+                                 (default: apps/mobile/libs/skein-mobile.aar)
   --out-xcframework <path>       Output path for iOS XCFramework
-                                 (default: apps/ios/Frameworks/SkeinMobile.xcframework)
+                                 (default: apps/mobile/libs/SkeinCore.xcframework)
   -h, --help                     Show this help message
 EOF
 }

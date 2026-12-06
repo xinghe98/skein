@@ -1,0 +1,965 @@
+package io.github.xinghe98.skein
+
+import io.github.xinghe98.skein.audio.NotificationSoundPrefs
+import io.github.xinghe98.skein.audio.SkeinSoundCue
+import io.github.xinghe98.skein.audio.SkeinSoundPlayer
+import io.github.xinghe98.skein.bridge.ClientBridgeState
+import io.github.xinghe98.skein.bridge.DemoPreviewBridgeClient
+import io.github.xinghe98.skein.bridge.IssuedTokenEvent
+import io.github.xinghe98.skein.bridge.SecurityAlertEvent
+import io.github.xinghe98.skein.bridge.SkeinMobileClient
+import io.github.xinghe98.skein.i18n.SkeinErrorLocalizer
+import io.github.xinghe98.skein.i18n.SkeinStr
+import io.github.xinghe98.skein.i18n.SkeinStringCatalog
+import io.github.xinghe98.skein.i18n.UiMessageSpec
+import io.github.xinghe98.skein.protocol.ApprovalRequest
+import io.github.xinghe98.skein.protocol.Capabilities
+import io.github.xinghe98.skein.protocol.ContextAttachment
+import io.github.xinghe98.skein.protocol.HostInfo
+import io.github.xinghe98.skein.protocol.HostState
+import io.github.xinghe98.skein.protocol.InlineAnnotation
+import io.github.xinghe98.skein.protocol.PairingBundle
+import io.github.xinghe98.skein.protocol.PeerPolicy
+import io.github.xinghe98.skein.protocol.Project
+import io.github.xinghe98.skein.protocol.ProtocolConstants
+import io.github.xinghe98.skein.protocol.ProtocolJson
+import io.github.xinghe98.skein.protocol.QueueTurnResult
+import io.github.xinghe98.skein.protocol.QueuedTurn
+import io.github.xinghe98.skein.protocol.RPCError
+import io.github.xinghe98.skein.protocol.Session
+import io.github.xinghe98.skein.protocol.SessionErrorPayload
+import io.github.xinghe98.skein.protocol.SessionTimeline
+import io.github.xinghe98.skein.protocol.StateSnapshot
+import io.github.xinghe98.skein.protocol.TimelineMessage
+import io.github.xinghe98.skein.security.InMemoryTokenStore
+import io.github.xinghe98.skein.security.StoredHostRecord
+import io.github.xinghe98.skein.state.DetailRoute
+import io.github.xinghe98.skein.state.InMemoryAppPreferences
+import io.github.xinghe98.skein.state.MainTab
+import io.github.xinghe98.skein.state.SkeinAppViewModel
+import io.github.xinghe98.skein.state.toUiActions
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class SkeinAppViewModelTest {
+
+    private class FakeMobileClient(
+        initialState: ClientBridgeState = ClientBridgeState(),
+    ) : SkeinMobileClient {
+        private val _state = MutableStateFlow(initialState)
+        override val state: StateFlow<ClientBridgeState> = _state.asStateFlow()
+
+        private val _tokens = MutableSharedFlow<IssuedTokenEvent>(extraBufferCapacity = 16)
+        override val issuedTokens: Flow<IssuedTokenEvent> = _tokens.asSharedFlow()
+
+        private val _alerts = MutableSharedFlow<SecurityAlertEvent>(extraBufferCapacity = 16)
+        override val securityAlerts: Flow<SecurityAlertEvent> = _alerts.asSharedFlow()
+
+        val restoredRecords = mutableListOf<StoredHostRecord>()
+        val connectedHosts = mutableListOf<String>()
+        val disconnectedHosts = mutableListOf<String>()
+        val startedTurns = mutableListOf<Pair<String, String>>()
+        val steeredTurns = mutableListOf<Pair<String, String>>()
+        val queuedTurns = mutableListOf<Pair<String, String>>()
+        val dequeuedTurns = mutableListOf<Pair<String, String>>()
+        val cancelledTurns = mutableListOf<String>()
+        val retriedOptimistic = mutableListOf<String>()
+        val dismissedOptimistic = mutableListOf<String>()
+        val respondedApprovals = mutableListOf<Pair<String, String>>()
+        val accessModeChanges = mutableListOf<Pair<String, String>>()
+        val archivedSessions = mutableListOf<Pair<String, Boolean>>()
+        val mergeCalls = mutableListOf<String>()
+
+        var failCreateSession: Throwable? = null
+        var failStartTurn: Throwable? = null
+        var mergeResultOverride: Result<String>? = null
+        var setPeerPolicyHandler: (suspend (String, String, PeerPolicy) -> Result<Unit>)? = null
+
+        fun updateState(block: (ClientBridgeState) -> ClientBridgeState) {
+            _state.update(block)
+        }
+
+        fun emitSecurityAlert(alert: SecurityAlertEvent) {
+            _alerts.tryEmit(alert)
+        }
+
+        override suspend fun restoreHosts(records: List<StoredHostRecord>) {
+            restoredRecords += records
+        }
+
+        override suspend fun registerAndConnectPairing(bundleJson: String): Result<HostInfo> = runCatching {
+            val bundle = parsePairingPreview(bundleJson).getOrThrow()
+            val host = HostInfo(
+                id = "host-${bundle.hostName}",
+                name = bundle.hostName,
+                mode = ProtocolConstants.TRANSPORT_WSS,
+                address = bundle.wssUrl,
+                certFingerprintSha256 = bundle.certFingerprintSha256,
+                connected = true,
+            )
+            _tokens.tryEmit(IssuedTokenEvent(host.id, "tok_256bit_secret"))
+            _state.update { cur ->
+                val hs = HostState(host = host, activeMode = host.mode, phase = ProtocolConstants.PHASE_LIVE)
+                cur.copy(snapshot = cur.snapshot.copy(hosts = cur.snapshot.hosts + hs))
+            }
+            host
+        }
+
+        override suspend fun connectHost(hostId: String): Result<Unit> {
+            connectedHosts += hostId
+            return Result.success(Unit)
+        }
+
+        override suspend fun disconnectHost(hostId: String): Result<Unit> {
+            disconnectedHosts += hostId
+            return Result.success(Unit)
+        }
+
+        override suspend fun removeHost(hostId: String): Result<Unit> = Result.success(Unit)
+
+        override suspend fun refreshSnapshot(): Result<Unit> = Result.success(Unit)
+
+        override suspend fun fetchSessionDigest(hostId: String, sessionId: String) =
+            Result.failure<io.github.xinghe98.skein.protocol.SessionDigest>(UnsupportedOperationException())
+
+        override suspend fun startTurn(
+            hostId: String,
+            sessionId: String,
+            prompt: String,
+            clientMsgId: String,
+        ): Result<String> {
+            failStartTurn?.let { return Result.failure(it) }
+            startedTurns += sessionId to prompt
+            return Result.success("cmsg-start-1")
+        }
+
+        override suspend fun startTurnWithAttachments(
+            hostId: String,
+            sessionId: String,
+            prompt: String,
+            attachments: List<ContextAttachment>,
+            clientMsgId: String,
+        ): Result<String> {
+            failStartTurn?.let { return Result.failure(it) }
+            startedTurns += sessionId to prompt
+            return Result.success("cmsg-start-att-1")
+        }
+
+        override suspend fun steerTurn(
+            hostId: String,
+            sessionId: String,
+            turnId: String,
+            instruction: String,
+            clientMsgId: String,
+        ): Result<String> {
+            steeredTurns += sessionId to instruction
+            return Result.success("cmsg-steer-1")
+        }
+
+        override suspend fun steerTurnWithAnnotations(
+            hostId: String,
+            sessionId: String,
+            turnId: String,
+            instruction: String,
+            annotations: List<InlineAnnotation>,
+            clientMsgId: String,
+        ): Result<String> {
+            steeredTurns += sessionId to instruction
+            return Result.success("cmsg-steer-ann-1")
+        }
+
+        override suspend fun queueTurn(
+            hostId: String,
+            sessionId: String,
+            prompt: String,
+            attachments: List<ContextAttachment>,
+        ): Result<QueueTurnResult> {
+            queuedTurns += sessionId to prompt
+            val qid = "q-${queuedTurns.size}"
+            _state.update { cur ->
+                val tl = cur.snapshot.timelines[sessionId] ?: SessionTimeline(sessionId = sessionId)
+                val nextTl = tl.copy(
+                    queuedTurns = tl.queuedTurns + QueuedTurn(queueId = qid, sessionId = sessionId, prompt = prompt),
+                )
+                cur.copy(snapshot = cur.snapshot.copy(timelines = cur.snapshot.timelines + (sessionId to nextTl)))
+            }
+            return Result.success(QueueTurnResult(queueId = qid, sessionId = sessionId, position = queuedTurns.size))
+        }
+
+        override suspend fun dequeueTurn(hostId: String, sessionId: String, queueId: String): Result<Unit> {
+            dequeuedTurns += sessionId to queueId
+            _state.update { cur ->
+                val tl = cur.snapshot.timelines[sessionId] ?: return@update cur
+                val nextTl = tl.copy(queuedTurns = tl.queuedTurns.filterNot { it.queueId == queueId })
+                cur.copy(snapshot = cur.snapshot.copy(timelines = cur.snapshot.timelines + (sessionId to nextTl)))
+            }
+            return Result.success(Unit)
+        }
+
+        override suspend fun createSessionAdvanced(
+            hostId: String,
+            projectId: String,
+            worktreeId: String,
+            worktreeBranch: String,
+            baseBranch: String,
+            title: String,
+            harness: String,
+            model: String,
+            reasoningEffort: String,
+            accessMode: String,
+            createWorktree: Boolean,
+        ): Result<Session> {
+            failCreateSession?.let { return Result.failure(it) }
+            val created = Session(
+                id = "sess-created-1",
+                projectId = projectId,
+                worktreeId = worktreeId.ifBlank { "wt-auto" },
+                hostId = hostId,
+                title = title.ifBlank { "New" },
+                harness = harness,
+                model = model,
+                accessMode = accessMode.ifBlank { ProtocolConstants.ACCESS_ASK },
+                reasoningEffort = reasoningEffort,
+            )
+            _state.update { cur ->
+                cur.copy(
+                    snapshot = cur.snapshot.copy(
+                        sessions = cur.snapshot.sessions + (created.id to created),
+                    ),
+                )
+            }
+            return Result.success(created)
+        }
+
+        override suspend fun archiveSession(hostId: String, sessionId: String, archived: Boolean): Result<Unit> {
+            archivedSessions += sessionId to archived
+            return Result.success(Unit)
+        }
+
+        override suspend fun setSessionAccessMode(hostId: String, sessionId: String, mode: String): Result<Unit> {
+            accessModeChanges += sessionId to mode
+            _state.update { cur ->
+                val existing = cur.snapshot.sessions[sessionId] ?: return@update cur
+                cur.copy(
+                    snapshot = cur.snapshot.copy(
+                        sessions = cur.snapshot.sessions + (sessionId to existing.copy(accessMode = mode)),
+                    ),
+                )
+            }
+            return Result.success(Unit)
+        }
+
+        override suspend fun setPeerPolicy(hostId: String, projectId: String, policy: PeerPolicy): Result<Unit> {
+            setPeerPolicyHandler?.let { return it(hostId, projectId, policy) }
+            val key = projectId.ifBlank { hostId }
+            _state.update { cur ->
+                cur.copy(snapshot = cur.snapshot.copy(peerPolicies = cur.snapshot.peerPolicies + (key to policy)))
+            }
+            return Result.success(Unit)
+        }
+
+        override suspend fun mergeWorktreeJSON(
+            hostId: String,
+            projectId: String,
+            worktreeId: String,
+            sourceBranch: String,
+            targetBranch: String,
+            strategy: String,
+            commitMessage: String,
+        ): Result<String> {
+            mergeCalls += "$strategy:$commitMessage"
+            return mergeResultOverride ?: Result.success("""{"merged":true}""")
+        }
+
+        override suspend fun retryOptimistic(clientMsgId: String): Result<Unit> {
+            retriedOptimistic += clientMsgId
+            return Result.success(Unit)
+        }
+
+        override suspend fun dismissOptimistic(clientMsgId: String): Boolean {
+            dismissedOptimistic += clientMsgId
+            return true
+        }
+
+        override suspend fun cancelTurn(hostId: String, sessionId: String, turnId: String): Result<Unit> {
+            cancelledTurns += sessionId
+            return Result.success(Unit)
+        }
+
+        override suspend fun respondApproval(
+            hostId: String,
+            sessionId: String,
+            approvalId: String,
+            decision: String,
+            note: String,
+        ): Result<Unit> {
+            respondedApprovals += approvalId to decision
+            return Result.success(Unit)
+        }
+
+        override fun setLocale(localeTag: String) = Unit
+
+        override fun parsePairingPreview(rawJson: String): Result<PairingBundle> = runCatching {
+            val bundle = ProtocolJson.decodeFromString<PairingBundle>(rawJson)
+            require(bundle.hostName.isNotBlank() && (bundle.hasDirectWss || bundle.hasRelayFallback))
+            bundle
+        }
+
+        override fun close() = Unit
+    }
+
+    @Test
+    fun `pairing persists host and issued token and restores on relaunch`() = runTest(UnconfinedTestDispatcher()) {
+        val tokenStore = InMemoryTokenStore()
+        val client = FakeMobileClient()
+        val vm = SkeinAppViewModel(
+            tokenStore = tokenStore,
+            preferences = InMemoryAppPreferences(),
+            liveClientFactory = { client },
+            nowMsProvider = { 1_796_270_000_000L },
+            scope = this,
+        )
+
+        val bundleJson = """
+            {
+              "schema_version": "v1",
+              "host_name": "lab-gpu-01",
+              "wss_url": "wss://100.84.12.9:49280/ws",
+              "cert_fingerprint_sha256": "sha256:abc",
+              "one_time_code": "SKN-9482-7310",
+              "expires_at": "2026-12-03T04:00:00Z"
+            }
+        """.trimIndent()
+
+        vm.onPairingInputChanged(bundleJson)
+        val draft = vm.uiState.value.pairingDraft
+        assertNotNull(draft.previewBundle)
+        assertFalse(draft.isShortCodeHint)
+
+        vm.submitPairingAndConnect()
+
+        assertEquals("tok_256bit_secret", tokenStore.getToken("host-lab-gpu-01"))
+        val savedHosts = tokenStore.getAllHosts()
+        assertEquals(1, savedHosts.size)
+        assertEquals("lab-gpu-01", savedHosts.first().host.name)
+        assertEquals(MainTab.HOSTS, vm.uiState.value.currentTab)
+        assertNull(vm.uiState.value.detailRoute)
+        vm.close()
+
+        val client2 = FakeMobileClient()
+        val vm2 = SkeinAppViewModel(
+            tokenStore = tokenStore,
+            preferences = InMemoryAppPreferences(),
+            liveClientFactory = { client2 },
+            scope = this,
+        )
+        assertEquals(1, client2.restoredRecords.size)
+        assertEquals("tok_256bit_secret", client2.restoredRecords.first().token)
+        vm2.close()
+    }
+
+    @Test
+    fun `short SKN code shows helpful hint instead of parse crash`() = runTest(UnconfinedTestDispatcher()) {
+        val vm = SkeinAppViewModel(
+            tokenStore = InMemoryTokenStore(),
+            preferences = InMemoryAppPreferences(),
+            liveClientFactory = { FakeMobileClient() },
+            scope = this,
+        )
+
+        vm.onPairingInputChanged("SKN-9482-7310")
+        val draft = vm.uiState.value.pairingDraft
+        assertTrue(draft.isShortCodeHint)
+        assertNull(draft.previewBundle)
+        val err = draft.parseError as? UiMessageSpec.StringKeySpec
+        assertEquals(SkeinStr.pairing_short_code_hint, err?.key)
+        assertTrue(SkeinStringCatalog.resolve("en-US", SkeinStr.pairing_short_code_hint).isNotBlank())
+        assertTrue(SkeinStringCatalog.resolve("zh-CN", SkeinStr.pairing_short_code_hint).isNotBlank())
+        vm.close()
+    }
+
+    @Test
+    fun `syncing_seq locks approvals until host finishes catchup`() = runTest(UnconfinedTestDispatcher()) {
+        val appr = ApprovalRequest(
+            approvalId = "appr-01",
+            sessionId = "sess-1",
+            command = "go test ./...",
+        )
+        val sess = Session(
+            id = "sess-1",
+            hostId = "host-1",
+            title = "Test",
+            status = ProtocolConstants.SESSION_WAITING_APPROVAL,
+        )
+        val syncingHost = HostState(
+            host = HostInfo(id = "host-1", name = "lab"),
+            phase = ProtocolConstants.PHASE_SYNCING_SEQ,
+            syncLocalSeq = 10,
+            syncTargetSeq = 50,
+        )
+        val client = FakeMobileClient(
+            ClientBridgeState(
+                snapshot = StateSnapshot(
+                    hosts = listOf(syncingHost),
+                    sessions = mapOf(sess.id to sess),
+                    approvals = mapOf(sess.id to listOf(appr)),
+                ),
+            ),
+        )
+        val vm = SkeinAppViewModel(
+            tokenStore = InMemoryTokenStore(),
+            preferences = InMemoryAppPreferences(),
+            liveClientFactory = { client },
+            scope = this,
+        )
+
+        assertTrue(vm.uiState.value.isAnyHostSyncing)
+        vm.respondToApproval(appr, ProtocolConstants.DECISION_APPROVE_ONCE)
+        assertTrue(client.respondedApprovals.isEmpty())
+
+        client.updateState { cur ->
+            cur.copy(
+                snapshot = cur.snapshot.copy(
+                    hosts = listOf(syncingHost.copy(phase = ProtocolConstants.PHASE_LIVE, syncLocalSeq = 50)),
+                ),
+            )
+        }
+        assertFalse(vm.uiState.value.isAnyHostSyncing)
+
+        vm.respondToApproval(appr, ProtocolConstants.DECISION_APPROVE_ONCE)
+        assertEquals(listOf("appr-01" to ProtocolConstants.DECISION_APPROVE_ONCE), client.respondedApprovals)
+        vm.close()
+    }
+
+    @Test
+    fun `cert mismatch and relay auth failure trigger non-dismissible security blocking alert`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val client = FakeMobileClient()
+            val vm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = InMemoryAppPreferences(),
+                liveClientFactory = { client },
+                scope = this,
+            )
+
+            client.emitSecurityAlert(
+                SecurityAlertEvent(
+                    hostId = "host-mitm",
+                    hostName = "mitm-box",
+                    errorCode = ProtocolConstants.ERR_CERT_FINGERPRINT_MISMATCH,
+                    expected = "sha256:expected",
+                    actual = "sha256:actual",
+                ),
+            )
+
+            val alert1 = vm.uiState.value.securityAlert
+            assertNotNull(alert1)
+            assertFalse(alert1!!.isRelayAuthFailure)
+            assertEquals("sha256:expected", alert1.expectedFingerprint)
+            assertEquals("sha256:actual", alert1.actualFingerprint)
+
+            vm.securityAlertRepinAndOpenPairing()
+            assertNull(vm.uiState.value.securityAlert)
+            assertEquals(DetailRoute.QrPairing, vm.uiState.value.detailRoute)
+            assertTrue(client.disconnectedHosts.contains("host-mitm"))
+
+            client.emitSecurityAlert(
+                SecurityAlertEvent(
+                    hostId = "host-relay",
+                    hostName = "relay-box",
+                    errorCode = ProtocolConstants.ERR_RELAY_E2EE_AUTH_FAILED,
+                    expected = "x25519:exp",
+                    actual = "x25519:act",
+                ),
+            )
+            val alert2 = vm.uiState.value.securityAlert
+            assertNotNull(alert2)
+            assertTrue(alert2!!.isRelayAuthFailure)
+
+            vm.securityAlertDisconnectAndClose()
+            assertNull(vm.uiState.value.securityAlert)
+            assertTrue(client.disconnectedHosts.contains("host-relay"))
+            vm.close()
+        }
+
+    @Test
+    fun `capability gating controls steer and cancel and optimistic retry dismiss`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val noSteerRunning = Session(
+                id = "sess-nosteer",
+                hostId = "host-1",
+                status = ProtocolConstants.SESSION_RUNNING,
+                capabilities = Capabilities(canSteer = false, supportsCancel = false),
+            )
+            val steerCapableRunning = Session(
+                id = "sess-steer",
+                hostId = "host-1",
+                status = ProtocolConstants.SESSION_RUNNING,
+                capabilities = Capabilities(canSteer = true, supportsCancel = true),
+            )
+            val client = FakeMobileClient(
+                ClientBridgeState(
+                    snapshot = StateSnapshot(
+                        sessions = mapOf(
+                            noSteerRunning.id to noSteerRunning,
+                            steerCapableRunning.id to steerCapableRunning,
+                        ),
+                        timelines = mapOf(
+                            steerCapableRunning.id to SessionTimeline(
+                                sessionId = steerCapableRunning.id,
+                                messages = listOf(TimelineMessage(id = "m1", turnId = "turn-7", content = "go")),
+                            ),
+                        ),
+                    ),
+                ),
+            )
+            val vm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = InMemoryAppPreferences(),
+                liveClientFactory = { client },
+                scope = this,
+            )
+
+            vm.sendOrSteerMessage("sess-nosteer", "Keep it short")
+            assertTrue(client.steeredTurns.isEmpty())
+            val capErr = vm.uiState.value.bannerMessage as? UiMessageSpec.StringKeySpec
+            assertEquals(SkeinStr.err_capability_unsupported, capErr?.key)
+
+            vm.cancelActiveTurn("sess-nosteer")
+            assertTrue(client.cancelledTurns.isEmpty())
+
+            vm.sendOrSteerMessage("sess-steer", "Focus on tests")
+            assertEquals(listOf("sess-steer" to "Focus on tests"), client.steeredTurns)
+
+            vm.cancelActiveTurn("sess-steer")
+            assertEquals(listOf("sess-steer"), client.cancelledTurns)
+
+            vm.retryOptimisticMessage("cmsg-fail-1")
+            vm.dismissOptimisticMessage("cmsg-fail-1")
+            assertEquals(listOf("cmsg-fail-1"), client.retriedOptimistic)
+            assertEquals(listOf("cmsg-fail-1"), client.dismissedOptimistic)
+            vm.close()
+        }
+
+    @Test
+    fun `demo preview bridge client pairs connects issues token and removes host`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val client = DemoPreviewBridgeClient()
+            val bundleJson = """
+                {
+                  "schema_version": "v1",
+                  "host_name": "stub-box",
+                  "wss_url": "wss://100.84.12.9:49280/ws",
+                  "cert_fingerprint_sha256": "sha256:8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4",
+                  "one_time_code": "SKN-1234-5678",
+                  "expires_at": "2030-12-03T04:00:00Z"
+                }
+            """.trimIndent()
+
+            assertTrue(client.parsePairingPreview(bundleJson).isSuccess)
+            assertTrue(client.parsePairingPreview("SKN-1234-5678").isFailure)
+
+            val host = client.registerAndConnectPairing(bundleJson).getOrThrow()
+            assertEquals("stub-box", host.name)
+            assertTrue(host.connected)
+            assertTrue(client.state.value.snapshot.hosts.any { it.host.id == host.id })
+
+            client.removeHost(host.id).getOrThrow()
+            assertFalse(client.state.value.snapshot.hosts.any { it.host.id == host.id })
+            client.close()
+        }
+
+    @Test
+    fun `draft session atomic creation and rollback preserves prompt and attachments on failure`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val client = FakeMobileClient(
+                ClientBridgeState(
+                    snapshot = StateSnapshot(
+                        hosts = listOf(
+                            HostState(
+                                host = HostInfo(id = "host-1", name = "dev", connected = true),
+                                phase = ProtocolConstants.PHASE_LIVE,
+                            ),
+                        ),
+                        projects = listOf(Project(id = "proj-1", hostId = "host-1", name = "skein", defaultBranch = "main")),
+                    ),
+                ),
+            )
+            val vm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = InMemoryAppPreferences(),
+                liveClientFactory = { client },
+                scope = this,
+            )
+
+            vm.startDraftSession(hostId = "host-1", projectId = "proj-1")
+            val att = ContextAttachment(kind = "file", path = "pkg/mobile/bridge.go")
+            vm.updateDraftSession {
+                it.copy(
+                    harness = ProtocolConstants.HARNESS_OMP,
+                    prompt = "Ship KMP parity",
+                    attachments = listOf(att),
+                )
+            }
+
+            client.failCreateSession = IllegalStateException(ProtocolConstants.ERR_HARNESS_UNAVAILABLE)
+            vm.submitDraftSession()
+            val afterCreateFail = vm.uiState.value.draftSession
+            assertNotNull(afterCreateFail)
+            assertFalse(afterCreateFail!!.isSubmitting)
+            assertEquals("Ship KMP parity", afterCreateFail.prompt)
+            assertEquals(listOf(att), afterCreateFail.attachments)
+            assertEquals(
+                SkeinStr.err_harness_unavailable,
+                (vm.uiState.value.bannerMessage as? UiMessageSpec.StringKeySpec)?.key,
+            )
+
+            client.failCreateSession = null
+            client.failStartTurn = IllegalStateException(ProtocolConstants.ERR_SESSION_BUSY)
+            vm.submitDraftSession()
+            val afterTurnFail = vm.uiState.value.draftSession
+            assertNotNull(afterTurnFail)
+            assertFalse(afterTurnFail!!.isSubmitting)
+            assertEquals("Ship KMP parity", afterTurnFail.prompt)
+            assertTrue(client.archivedSessions.any { it.first == "sess-created-1" && it.second })
+
+            client.failStartTurn = null
+            vm.submitDraftSession()
+            assertNull(vm.uiState.value.draftSession)
+            assertEquals(DetailRoute.ThreadTimeline("sess-created-1"), vm.uiState.value.detailRoute)
+            assertEquals(listOf("sess-created-1" to "Ship KMP parity"), client.startedTurns)
+            vm.close()
+        }
+
+    @Test
+    fun `plan mode toggle memorizes and restores base access mode orthogonally`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val sess = Session(
+                id = "sess-plan",
+                hostId = "host-1",
+                accessMode = ProtocolConstants.ACCESS_AUTO_EDIT,
+            )
+            val client = FakeMobileClient(
+                ClientBridgeState(snapshot = StateSnapshot(sessions = mapOf(sess.id to sess))),
+            )
+            val vm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = InMemoryAppPreferences(),
+                liveClientFactory = { client },
+                scope = this,
+            )
+
+            vm.togglePlanMode(sess.id)
+            assertEquals(ProtocolConstants.ACCESS_PLAN, vm.uiState.value.sessions.first().accessMode)
+            assertEquals(ProtocolConstants.ACCESS_AUTO_EDIT, vm.uiState.value.nonPlanAccessModeBySession[sess.id])
+
+            vm.togglePlanMode(sess.id)
+            assertEquals(ProtocolConstants.ACCESS_AUTO_EDIT, vm.uiState.value.sessions.first().accessMode)
+            assertEquals(
+                listOf(sess.id to ProtocolConstants.ACCESS_PLAN, sess.id to ProtocolConstants.ACCESS_AUTO_EDIT),
+                client.accessModeChanges,
+            )
+            vm.close()
+        }
+
+    @Test
+    fun `peer policy optimistic update rolls back on failure and ignores stale out-of-order failures`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val initialPolicy = PeerPolicy(policy = ProtocolConstants.PEER_POLICY_AMBIENT_READ)
+            val client = FakeMobileClient(
+                ClientBridgeState(
+                    snapshot = StateSnapshot(peerPolicies = mapOf("proj-1" to initialPolicy)),
+                ),
+            )
+            val vm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = InMemoryAppPreferences(),
+                liveClientFactory = { client },
+                scope = this,
+            )
+
+            client.setPeerPolicyHandler = { _, _, _ ->
+                Result.failure(IllegalStateException(ProtocolConstants.ERR_PEER_DISABLED))
+            }
+            vm.updatePeerPolicy("host-1", "proj-1", PeerPolicy(policy = ProtocolConstants.PEER_POLICY_AUTO_COLLABORATE))
+            assertEquals(ProtocolConstants.PEER_POLICY_AMBIENT_READ, vm.uiState.value.peerPolicies["proj-1"]?.policy)
+            assertEquals(
+                SkeinStr.err_peer_disabled,
+                (vm.uiState.value.bannerMessage as? UiMessageSpec.StringKeySpec)?.key,
+            )
+
+            val req1Gate = CompletableDeferred<Result<Unit>>()
+            var callCount = 0
+            client.setPeerPolicyHandler = { _, _, policy ->
+                callCount++
+                if (callCount == 1) {
+                    req1Gate.await()
+                } else {
+                    client.updateState { cur ->
+                        cur.copy(snapshot = cur.snapshot.copy(peerPolicies = cur.snapshot.peerPolicies + ("proj-1" to policy)))
+                    }
+                    Result.success(Unit)
+                }
+            }
+            vm.updatePeerPolicy("host-1", "proj-1", PeerPolicy(policy = ProtocolConstants.PEER_POLICY_OFF))
+            assertEquals(ProtocolConstants.PEER_POLICY_OFF, vm.uiState.value.peerPolicies["proj-1"]?.policy)
+
+            vm.updatePeerPolicy("host-1", "proj-1", PeerPolicy(policy = ProtocolConstants.PEER_POLICY_ASK_ON_WAKE))
+            assertEquals(ProtocolConstants.PEER_POLICY_ASK_ON_WAKE, vm.uiState.value.peerPolicies["proj-1"]?.policy)
+
+            req1Gate.complete(Result.failure(IllegalStateException("stale failure")))
+            assertEquals(ProtocolConstants.PEER_POLICY_ASK_ON_WAKE, vm.uiState.value.peerPolicies["proj-1"]?.policy)
+            vm.close()
+        }
+
+    @Test
+    fun `submitComposerMessage auto-queues when running with canSteer=false and promotes cleanly`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val noSteer = Session(
+                id = "sess-nosteer",
+                hostId = "host-1",
+                status = ProtocolConstants.SESSION_RUNNING,
+                capabilities = Capabilities(canSteer = false, supportsCancel = true),
+            )
+            val canSteer = Session(
+                id = "sess-cansteer",
+                hostId = "host-1",
+                status = ProtocolConstants.SESSION_RUNNING,
+                capabilities = Capabilities(canSteer = true, supportsCancel = true),
+            )
+            val client = FakeMobileClient(
+                ClientBridgeState(
+                    snapshot = StateSnapshot(
+                        sessions = mapOf(noSteer.id to noSteer, canSteer.id to canSteer),
+                    ),
+                ),
+            )
+            val vm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = InMemoryAppPreferences(),
+                liveClientFactory = { client },
+                scope = this,
+            )
+
+            vm.submitComposerMessage(noSteer.id, "Run lint after build")
+            assertEquals(listOf(noSteer.id to "Run lint after build"), client.queuedTurns)
+            assertTrue(client.steeredTurns.isEmpty())
+
+            vm.submitComposerMessage(canSteer.id, "Check edge case")
+            assertEquals(listOf(canSteer.id to "Check edge case"), client.steeredTurns)
+
+            vm.queueTurn(canSteer.id, "Second check")
+            val qid = vm.uiState.value.timelines[canSteer.id]?.queuedTurns?.first()?.queueId
+            assertNotNull(qid)
+            vm.promoteQueuedTurn(canSteer.id, qid!!)
+            assertTrue(client.steeredTurns.any { it == (canSteer.id to "Second check") })
+            assertTrue(client.dequeuedTurns.any { it == (canSteer.id to qid) })
+            vm.close()
+        }
+
+    @Test
+    fun `mergeWorktree blocks empty or bare Merge branch messages and resolves conflicts via agent`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val sess = Session(id = "sess-merge", hostId = "host-1", status = ProtocolConstants.SESSION_IDLE)
+            val client = FakeMobileClient(
+                ClientBridgeState(snapshot = StateSnapshot(sessions = mapOf(sess.id to sess))),
+            )
+            val vm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = InMemoryAppPreferences(),
+                liveClientFactory = { client },
+                scope = this,
+            )
+
+            vm.mergeWorktree("host-1", "proj-1", "wt-1", "feat/a", "main", "squash", "   ")
+            assertTrue(client.mergeCalls.isEmpty())
+            assertEquals(
+                SkeinStr.commit_validation_empty,
+                (vm.uiState.value.bannerMessage as? UiMessageSpec.StringKeySpec)?.key,
+            )
+
+            vm.mergeWorktree("host-1", "proj-1", "wt-1", "feat/a", "main", "squash", "Merge Branch 'feat/a' into main")
+            assertTrue(client.mergeCalls.isEmpty())
+            assertEquals(
+                SkeinStr.commit_validation_bare_merge,
+                (vm.uiState.value.bannerMessage as? UiMessageSpec.StringKeySpec)?.key,
+            )
+
+            client.mergeResultOverride = Result.failure(
+                IllegalStateException("""ERR_WORKTREE_CONFLICT {"conflicts":["internal/a.go","pkg/b.go"]}"""),
+            )
+            vm.mergeWorktree("host-1", "proj-1", "wt-1", "feat/a", "main", "squash", "feat(core): clean summary")
+            assertEquals(listOf("internal/a.go", "pkg/b.go"), vm.uiState.value.commitConflictFiles)
+
+            vm.askAgentToResolveConflicts(sess.id, vm.uiState.value.commitConflictFiles)
+            assertTrue(vm.uiState.value.commitConflictFiles.isEmpty())
+            assertTrue(client.startedTurns.any { it.first == sess.id && it.second.contains("internal/a.go") && it.second.contains("pkg/b.go") })
+            vm.close()
+        }
+
+    @Test
+    fun `notification sound cues fire on approval, turn completion, and errors without startup noise`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val soundPlayer = SkeinSoundPlayer(
+                initialPrefs = NotificationSoundPrefs(enabled = true, onDone = true, onInput = true, onAttention = true),
+                headlessMode = true,
+            )
+            val sess = Session(id = "sess-sound", hostId = "host-1", status = ProtocolConstants.SESSION_RUNNING)
+            val host = HostState(host = HostInfo(id = "host-1", name = "dev"), phase = ProtocolConstants.PHASE_LIVE)
+            val client = FakeMobileClient(
+                ClientBridgeState(
+                    snapshot = StateSnapshot(
+                        hosts = listOf(host),
+                        sessions = mapOf(sess.id to sess),
+                    ),
+                ),
+            )
+            val vm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = InMemoryAppPreferences(),
+                liveClientFactory = { client },
+                soundPlayer = soundPlayer,
+                scope = this,
+            )
+
+            assertTrue(soundPlayer.recentCues().isEmpty())
+
+            client.updateState { cur ->
+                cur.copy(
+                    snapshot = cur.snapshot.copy(
+                        approvals = mapOf(sess.id to listOf(ApprovalRequest(approvalId = "a-1", sessionId = sess.id))),
+                    ),
+                )
+            }
+            assertEquals(listOf(SkeinSoundCue.NEEDS_INPUT), soundPlayer.recentCues())
+
+            client.updateState { cur ->
+                cur.copy(
+                    snapshot = cur.snapshot.copy(
+                        sessions = mapOf(sess.id to sess.copy(status = ProtocolConstants.SESSION_IDLE)),
+                    ),
+                )
+            }
+            assertEquals(listOf(SkeinSoundCue.NEEDS_INPUT, SkeinSoundCue.DONE), soundPlayer.recentCues())
+
+            client.updateState { cur ->
+                cur.copy(
+                    snapshot = cur.snapshot.copy(
+                        timelines = mapOf(
+                            sess.id to SessionTimeline(
+                                sessionId = sess.id,
+                                lastError = SessionErrorPayload(
+                                    error = RPCError(errorCode = ProtocolConstants.ERR_PEER_RATE_LIMITED, message = "slow down"),
+                                ),
+                            ),
+                        ),
+                    ),
+                )
+            }
+            assertEquals(
+                listOf(SkeinSoundCue.NEEDS_INPUT, SkeinSoundCue.DONE, SkeinSoundCue.ATTENTION),
+                soundPlayer.recentCues(),
+            )
+            vm.close()
+        }
+
+    @Test
+    fun `cold start restores lastSeq and auto-reconnects saved hosts and persists advancing seq`() =
+        runTest(UnconfinedTestDispatcher()) {
+            var nowMs = 1_000_000L
+            val host = HostInfo(id = "host-persist", name = "gpu-node", mode = ProtocolConstants.TRANSPORT_WSS, address = "wss://10.0.0.2/ws")
+            val tokenStore = InMemoryTokenStore(
+                listOf(StoredHostRecord(host = host, token = "tok-xyz", lastSeq = 42L)),
+            )
+            val client = FakeMobileClient(
+                ClientBridgeState(
+                    snapshot = StateSnapshot(
+                        hosts = listOf(HostState(host = host, phase = ProtocolConstants.PHASE_LIVE, syncLocalSeq = 42L)),
+                    ),
+                ),
+            )
+            val vm = SkeinAppViewModel(
+                tokenStore = tokenStore,
+                preferences = InMemoryAppPreferences(),
+                liveClientFactory = { client },
+                nowMsProvider = { nowMs },
+                scope = this,
+            )
+
+            assertEquals(1, client.restoredRecords.size)
+            assertEquals(42L, client.restoredRecords.first().lastSeq)
+            assertEquals(listOf("host-persist"), client.connectedHosts)
+
+            nowMs += 6_000L
+            client.updateState { cur ->
+                cur.copy(
+                    snapshot = cur.snapshot.copy(
+                        hosts = listOf(HostState(host = host, phase = ProtocolConstants.PHASE_LIVE, syncLocalSeq = 99L)),
+                    ),
+                )
+            }
+            assertEquals(99L, tokenStore.getAllHosts().first().lastSeq)
+
+            nowMs += 1_000L
+            client.updateState { cur ->
+                cur.copy(
+                    snapshot = cur.snapshot.copy(
+                        hosts = listOf(HostState(host = host, phase = ProtocolConstants.PHASE_LIVE, syncLocalSeq = 120L)),
+                    ),
+                )
+            }
+            vm.close()
+            assertEquals(120L, tokenStore.getAllHosts().first().lastSeq)
+        }
+
+    @Test
+    fun `error localizer maps all newly added domain and peer codes and toUiActions binds cleanly`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val expectedMap = mapOf(
+                ProtocolConstants.ERR_PROJECT_NOT_FOUND to SkeinStr.err_project_not_found,
+                ProtocolConstants.ERR_WORKTREE_NOT_FOUND to SkeinStr.err_worktree_not_found,
+                ProtocolConstants.ERR_WORKTREE_CONFLICT to SkeinStr.err_worktree_conflict,
+                ProtocolConstants.ERR_WORKTREE_DIRTY to SkeinStr.err_worktree_dirty,
+                ProtocolConstants.ERR_HARNESS_UNAVAILABLE to SkeinStr.err_harness_unavailable,
+                ProtocolConstants.ERR_PEER_DISABLED to SkeinStr.err_peer_disabled,
+                ProtocolConstants.ERR_PEER_HOP_LIMIT_EXCEEDED to SkeinStr.err_peer_hop_limit_exceeded,
+                ProtocolConstants.ERR_PEER_RATE_LIMITED to SkeinStr.err_peer_rate_limited,
+                ProtocolConstants.ERR_PEER_SCOPE_DENIED to SkeinStr.err_peer_scope_denied,
+            )
+            expectedMap.forEach { (code, key) ->
+                val spec = SkeinErrorLocalizer.fromThrowable(IllegalStateException("failed with $code")) as? UiMessageSpec.StringKeySpec
+                assertEquals("Mismatch for $code", key, spec?.key)
+                assertTrue("Missing en-US translation for $key", SkeinStringCatalog.resolve("en-US", key).isNotBlank())
+                assertTrue("Missing zh-CN translation for $key", SkeinStringCatalog.resolve("zh-CN", key).isNotBlank())
+            }
+
+            val vm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = InMemoryAppPreferences(),
+                liveClientFactory = { FakeMobileClient() },
+                scope = this,
+            )
+            val actions = vm.toUiActions()
+            actions.onOpenQuickPicker()
+            assertTrue(vm.uiState.value.quickPickerOpen)
+            actions.onCloseQuickPicker()
+            assertFalse(vm.uiState.value.quickPickerOpen)
+            vm.close()
+        }
+}

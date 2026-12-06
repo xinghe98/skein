@@ -1,0 +1,79 @@
+name: Skein
+options:
+  bundleIdPrefix: io.github.xinghe98
+  deploymentTarget:
+    iOS: "16.2"
+  xcodeVersion: "15.4"
+  createIntermediateGroups: true
+  defaultConfig: Release
+
+settings:
+  base:
+    SWIFT_VERSION: "5.10"
+    SWIFT_STRICT_CONCURRENCY: complete
+    IPHONEOS_DEPLOYMENT_TARGET: "16.2"
+    SUPPORTS_MACCATALYST: "NO"
+    ENABLE_USER_SCRIPT_SANDBOXING: "YES"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    FRAMEWORK_SEARCH_PATHS:
+      - "$(inherited)"
+      - "$(PROJECT_DIR)/../libs"
+      - "$(PROJECT_DIR)/../shared/build/XCFrameworks/release"
+
+targets:
+  Skein:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.2"
+    sources:
+      - path: SkeinApp
+      - path: SkeinLiveActivityWidget/SkeinAgentActivityAttributes.swift
+      - path: SkeinLiveActivityWidget/SkeinWidgetColorsGen.swift
+    info:
+      path: SkeinApp/Info.plist
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.xinghe98.skein
+        PRODUCT_MODULE_NAME: SkeinApp
+        DEVELOPMENT_LANGUAGE: en
+        INFOPLIST_FILE: SkeinApp/Info.plist
+        SUPPORTS_LIVE_ACTIVITIES: YES
+    dependencies:
+      - target: SkeinLiveActivityWidget
+        embed: true
+      # Go client core XCFramework built via:
+      #   gomobile bind -target=ios,iossimulator -o apps/mobile/libs/SkeinCore.xcframework ./pkg/mobile
+      - framework: ../libs/SkeinCore.xcframework
+        optional: true
+        embed: false
+        implicit: false
+        weak: true
+      # Kotlin Multiplatform shared UI & state XCFramework built via:
+      #   ./gradlew :shared:assembleSkeinSharedReleaseXCFramework
+      - framework: ../shared/build/XCFrameworks/release/SkeinShared.xcframework
+        optional: true
+        embed: false
+        implicit: false
+        weak: true
+
+  SkeinLiveActivityWidget:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "16.2"
+    sources:
+      - path: SkeinLiveActivityWidget
+    info:
+      path: SkeinLiveActivityWidget/Info.plist
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.xinghe98.skein.live-activity
+        PRODUCT_MODULE_NAME: SkeinLiveActivityWidget
+        DEVELOPMENT_LANGUAGE: en
+        INFOPLIST_FILE: SkeinLiveActivityWidget/Info.plist
+        SUPPORTS_LIVE_ACTIVITIES: YES
+        APPLICATION_EXTENSION_API_ONLY: YES
+    dependencies:
+      - sdk: WidgetKit.framework
+      - sdk: ActivityKit.framework
+      - sdk: SwiftUI.framework

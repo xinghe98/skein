@@ -1,0 +1,217 @@
+package io.github.xinghe98.skein.i18n
+
+import androidx.compose.runtime.Composable
+import io.github.xinghe98.skein.protocol.ProtocolConstants
+import io.github.xinghe98.skein.protocol.RPCError
+
+/**
+ * Pure multiplatform UI message descriptor backed by single-source [SkeinStringCatalog].
+ * Zero Android Context or R.string dependencies.
+ */
+sealed class UiMessageSpec {
+    data class StringKeySpec(
+        val key: String,
+        val formatArgs: List<Any> = emptyList(),
+    ) : UiMessageSpec()
+
+    data class PlainText(val text: String) : UiMessageSpec()
+
+    fun resolve(localeTag: String): String =
+        when (this) {
+            is StringKeySpec -> if (formatArgs.isEmpty()) {
+                SkeinStringCatalog.resolve(localeTag, key)
+            } else {
+                SkeinStringCatalog.resolve(localeTag, key, *formatArgs.toTypedArray())
+            }
+            is PlainText -> text
+        }
+}
+
+@Composable
+fun UiMessageSpec.resolve(): String = resolve(LocalSkeinLocale.current)
+
+object SkeinErrorLocalizer {
+    private val shortCodeRegex = Regex("^SKN-[A-Z0-9]{4}(-[A-Z0-9]{4})?$", RegexOption.IGNORE_CASE)
+
+    fun isPairingShortCode(input: String): Boolean {
+        val trimmed = input.trim()
+        return trimmed.startsWith("SKN-", ignoreCase = true) &&
+            !trimmed.startsWith("{") &&
+            (shortCodeRegex.matches(trimmed) || trimmed.length <= 24)
+    }
+
+    fun fromRpcError(error: RPCError): UiMessageSpec =
+        fromErrorCode(
+            errorCode = error.errorCode,
+            args = mapOf(
+                "host" to error.argString("host").ifBlank { error.argString("host_id") },
+                "expected" to error.argString("expected"),
+                "actual" to error.argString("actual"),
+                "attemptsLeft" to error.argString("attemptsLeft").ifBlank { error.argString("attempts_left") },
+                "relayUrl" to error.argString("relayUrl").ifBlank { error.argString("relay_url") },
+                "routeId" to error.argString("routeId").ifBlank { error.argString("route_id") },
+                "sessionId" to error.argString("sessionId").ifBlank { error.argString("session_id") },
+                "projectId" to error.argString("projectId").ifBlank { error.argString("project_id") },
+                "worktreeId" to error.argString("worktreeId").ifBlank { error.argString("worktree_id") },
+                "branch" to error.argString("branch").ifBlank { error.argString("source_branch") },
+                "path" to error.argString("path"),
+                "harness" to error.argString("harness"),
+                "capability" to error.argString("capability"),
+                "hopDepth" to error.argString("hopDepth").ifBlank { error.argString("hop_depth") },
+                "maxHopDepth" to error.argString("maxHopDepth").ifBlank { error.argString("max_hop_depth") },
+                "retryAfterSec" to error.argString("retryAfterSec").ifBlank { error.argString("retry_after_sec") },
+            ),
+            fallbackMessage = error.message,
+        )
+
+    fun fromErrorCode(
+        errorCode: String,
+        args: Map<String, String> = emptyMap(),
+        fallbackMessage: String = "",
+    ): UiMessageSpec {
+        return when (errorCode) {
+            ProtocolConstants.ERR_UNAUTHORIZED ->
+                UiMessageSpec.StringKeySpec(SkeinStr.err_unauthorized)
+            ProtocolConstants.ERR_PAIRING_EXPIRED ->
+                UiMessageSpec.StringKeySpec(SkeinStr.err_pairing_expired)
+            ProtocolConstants.ERR_PAIRING_INVALID_CODE ->
+                UiMessageSpec.StringKeySpec(
+                    SkeinStr.err_pairing_invalid_code,
+                    listOf(args["attemptsLeft"].orEmpty().ifBlank { "?" }),
+                )
+            ProtocolConstants.ERR_CERT_FINGERPRINT_MISMATCH ->
+                UiMessageSpec.StringKeySpec(
+                    SkeinStr.err_cert_fingerprint_mismatch,
+                    listOf(
+                        args["host"].orEmpty(),
+                        args["expected"].orEmpty(),
+                        args["actual"].orEmpty(),
+                    ),
+                )
+            ProtocolConstants.ERR_RELAY_UNREACHABLE ->
+                UiMessageSpec.StringKeySpec(
+                    SkeinStr.err_relay_unreachable,
+                    listOf(args["relayUrl"].orEmpty()),
+                )
+            ProtocolConstants.ERR_RELAY_ROUTE_NOT_FOUND ->
+                UiMessageSpec.StringKeySpec(
+                    SkeinStr.err_relay_route_not_found,
+                    listOf(args["routeId"].orEmpty()),
+                )
+            ProtocolConstants.ERR_RELAY_E2EE_AUTH_FAILED ->
+                UiMessageSpec.StringKeySpec(
+                    SkeinStr.err_relay_e2ee_auth_failed,
+                    listOf(
+                        args["host"].orEmpty(),
+                        args["expected"].orEmpty(),
+                        args["actual"].orEmpty(),
+                    ),
+                )
+            ProtocolConstants.ERR_PROJECT_NOT_FOUND ->
+                UiMessageSpec.StringKeySpec(
+                    SkeinStr.err_project_not_found,
+                    listOf(args["projectId"].orEmpty().ifBlank { "?" }),
+                )
+            ProtocolConstants.ERR_WORKTREE_NOT_FOUND ->
+                UiMessageSpec.StringKeySpec(
+                    SkeinStr.err_worktree_not_found,
+                    listOf(args["worktreeId"].orEmpty().ifBlank { "?" }),
+                )
+            ProtocolConstants.ERR_WORKTREE_CONFLICT ->
+                UiMessageSpec.StringKeySpec(
+                    SkeinStr.err_worktree_conflict,
+                    listOf(args["branch"].orEmpty().ifBlank { "?" }),
+                )
+            ProtocolConstants.ERR_WORKTREE_DIRTY ->
+                UiMessageSpec.StringKeySpec(
+                    SkeinStr.err_worktree_dirty,
+                    listOf(args["path"].orEmpty().ifBlank { "?" }),
+                )
+            ProtocolConstants.ERR_SESSION_NOT_FOUND ->
+                UiMessageSpec.StringKeySpec(
+                    SkeinStr.err_session_not_found,
+                    listOf(args["sessionId"].orEmpty()),
+                )
+            ProtocolConstants.ERR_SESSION_BUSY ->
+                UiMessageSpec.StringKeySpec(SkeinStr.err_session_busy)
+            ProtocolConstants.ERR_HARNESS_UNAVAILABLE ->
+                UiMessageSpec.StringKeySpec(
+                    SkeinStr.err_harness_unavailable,
+                    listOf(args["harness"].orEmpty().ifBlank { "?" }),
+                )
+            ProtocolConstants.ERR_CAPABILITY_UNSUPPORTED ->
+                UiMessageSpec.StringKeySpec(SkeinStr.err_capability_unsupported)
+            ProtocolConstants.ERR_APPROVAL_EXPIRED ->
+                UiMessageSpec.StringKeySpec(SkeinStr.err_approval_expired)
+            ProtocolConstants.ERR_APPROVAL_NOT_FOUND ->
+                UiMessageSpec.StringKeySpec(SkeinStr.err_approval_not_found)
+            ProtocolConstants.ERR_ANTIGRAVITY_PRINT_BLOCKED ->
+                UiMessageSpec.StringKeySpec(SkeinStr.err_antigravity_print_blocked)
+            ProtocolConstants.ERR_PEER_DISABLED ->
+                UiMessageSpec.StringKeySpec(SkeinStr.err_peer_disabled)
+            ProtocolConstants.ERR_PEER_HOP_LIMIT_EXCEEDED ->
+                UiMessageSpec.StringKeySpec(
+                    SkeinStr.err_peer_hop_limit_exceeded,
+                    listOf(
+                        args["hopDepth"].orEmpty().ifBlank { "?" },
+                        args["maxHopDepth"].orEmpty().ifBlank { "?" },
+                    ),
+                )
+            ProtocolConstants.ERR_PEER_RATE_LIMITED ->
+                UiMessageSpec.StringKeySpec(
+                    SkeinStr.err_peer_rate_limited,
+                    listOf(args["retryAfterSec"].orEmpty().ifBlank { "?" }),
+                )
+            ProtocolConstants.ERR_PEER_SCOPE_DENIED ->
+                UiMessageSpec.StringKeySpec(SkeinStr.err_peer_scope_denied)
+            else -> {
+                if (errorCode.isNotBlank()) {
+                    UiMessageSpec.StringKeySpec(
+                        SkeinStr.err_generic,
+                        listOf(errorCode, fallbackMessage.ifBlank { errorCode }),
+                    )
+                } else {
+                    UiMessageSpec.PlainText(fallbackMessage.ifBlank { "Unexpected error" })
+                }
+            }
+        }
+    }
+
+    fun resolve(localeTag: String, errorCode: String, fallbackMessage: String = ""): String =
+        fromErrorCode(errorCode = errorCode, fallbackMessage = fallbackMessage).resolve(localeTag)
+
+    fun fromThrowable(throwable: Throwable): UiMessageSpec {
+        val msg = throwable.message.orEmpty()
+        val matchedCode = KNOWN_CODES.firstOrNull { msg.contains(it) }
+        return if (matchedCode != null) {
+            fromErrorCode(matchedCode, fallbackMessage = msg)
+        } else {
+            UiMessageSpec.PlainText(msg.ifBlank { throwable::class.simpleName ?: "Error" })
+        }
+    }
+
+    private val KNOWN_CODES = listOf(
+        ProtocolConstants.ERR_CERT_FINGERPRINT_MISMATCH,
+        ProtocolConstants.ERR_RELAY_E2EE_AUTH_FAILED,
+        ProtocolConstants.ERR_PAIRING_EXPIRED,
+        ProtocolConstants.ERR_PAIRING_INVALID_CODE,
+        ProtocolConstants.ERR_UNAUTHORIZED,
+        ProtocolConstants.ERR_RELAY_UNREACHABLE,
+        ProtocolConstants.ERR_RELAY_ROUTE_NOT_FOUND,
+        ProtocolConstants.ERR_PROJECT_NOT_FOUND,
+        ProtocolConstants.ERR_WORKTREE_NOT_FOUND,
+        ProtocolConstants.ERR_WORKTREE_CONFLICT,
+        ProtocolConstants.ERR_WORKTREE_DIRTY,
+        ProtocolConstants.ERR_SESSION_NOT_FOUND,
+        ProtocolConstants.ERR_SESSION_BUSY,
+        ProtocolConstants.ERR_HARNESS_UNAVAILABLE,
+        ProtocolConstants.ERR_CAPABILITY_UNSUPPORTED,
+        ProtocolConstants.ERR_APPROVAL_EXPIRED,
+        ProtocolConstants.ERR_APPROVAL_NOT_FOUND,
+        ProtocolConstants.ERR_ANTIGRAVITY_PRINT_BLOCKED,
+        ProtocolConstants.ERR_PEER_DISABLED,
+        ProtocolConstants.ERR_PEER_HOP_LIMIT_EXCEEDED,
+        ProtocolConstants.ERR_PEER_RATE_LIMITED,
+        ProtocolConstants.ERR_PEER_SCOPE_DENIED,
+    )
+}

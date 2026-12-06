@@ -1,0 +1,575 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"encoding/xml"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func locateTestRepoRoot(t *testing.T) string {
+	t.Helper()
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("getwd: %v", err)
+	}
+	dir := wd
+	for {
+		if fileExists(filepath.Join(dir, "go.mod")) && fileExists(filepath.Join(dir, "design", "tokens.json")) {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			t.Fatalf("could not locate repo root from %s", wd)
+		}
+		dir = parent
+	}
+}
+
+func TestDesignTokensSingleSourceValidity(t *testing.T) {
+	root := locateTestRepoRoot(t)
+	spec, err := loadAndValidateDesignTokens(filepath.Join(root, "design", "tokens.json"))
+	if err != nil {
+		t.Fatalf("loadAndValidateDesignTokens failed: %v", err)
+	}
+
+	if spec.SchemaVersion != 1 {
+		t.Fatalf("schema_version = %d, want 1", spec.SchemaVersion)
+	}
+
+	// Verify spacing scale matches desktop tokens.go & mobile SkeinTokens.kt.
+	wantSpacing := SpacingTokens{
+		Hair: 2, S1: 4, Tight: 6, S2: 8, Snug: 10, S3: 12, S4: 16, S5: 24, S6: 32,
+	}
+	if spec.Spacing != wantSpacing {
+		t.Fatalf("spacing = %+v, want %+v", spec.Spacing, wantSpacing)
+	}
+	wantRadius := RadiusTokens{
+		SM: 4, MD: 6, LG: 8, XL: 12, Card: 14, Composer: 16, Pill: 999,
+	}
+	if spec.Radius != wantRadius {
+		t.Fatalf("radius = %+v, want %+v", spec.Radius, wantRadius)
+	}
+	wantStroke := StrokeTokens{
+		GlyphDark: 1.17, GlyphLight: 1.45, BorderResting: 1.0, BorderActiveDark: 1.5, BorderActiveLight: 2.0,
+	}
+	if spec.Stroke != wantStroke {
+		t.Fatalf("stroke = %+v, want %+v", spec.Stroke, wantStroke)
+	}
+	wantOptical := OpticalTokens{
+		MutedAlphaDark: 0.66, MutedAlphaLight: 0.68, ControlTrayStepInset: 24, ControlTrayMinWidth: 240, WCAGAAMinContrast: 4.5,
+	}
+	if spec.Optical != wantOptical {
+		t.Fatalf("optical = %+v, want %+v", spec.Optical, wantOptical)
+	}
+	wantQR := QRTokens{
+		Foreground: "#111318", Background: "#FFFFFF", QuietZoneModules: 4,
+	}
+	if spec.QR != wantQR {
+		t.Fatalf("qr = %+v, want %+v", spec.QR, wantQR)
+	}
+
+	// Verify 6 themes in exact BuiltinThemes() order.
+	wantThemes := []struct {
+		id   string
+		name string
+		dark bool
+	}{
+		{"t3_dark", "T3 Dark", true},
+		{"everforest", "Everforest", true},
+		{"gruvbox", "Gruvbox", true},
+		{"t3_light", "T3 Light", false},
+		{"zeron_dark", "Zeron Dark", true},
+		{"zeron_light", "Zeron Light", false},
+	}
+	if len(spec.Themes) != len(wantThemes) {
+		t.Fatalf("themes len = %d, want %d", len(spec.Themes), len(wantThemes))
+	}
+	for i, wt := range wantThemes {
+		got := spec.Themes[i]
+		if got.ID != wt.id || got.Name != wt.name || got.Dark != wt.dark {
+			t.Errorf("themes[%d] = (%q, %q, dark=%t), want (%q, %q, dark=%t)",
+				i, got.ID, got.Name, got.Dark, wt.id, wt.name, wt.dark)
+		}
+	}
+
+	// Verify invalid color format is rejected.
+	badDir := t.TempDir()
+	raw, err := os.ReadFile(filepath.Join(root, "design", "tokens.json"))
+	if err != nil {
+		t.Fatalf("read tokens.json: %v", err)
+	}
+	corrupted := bytes.Replace(raw, []byte("#0F1115"), []byte("#ZZZZZZ"), 1)
+	badPath := filepath.Join(badDir, "tokens.json")
+	if err := os.WriteFile(badPath, corrupted, 0o600); err != nil {
+		t.Fatalf("write bad tokens.json: %v", err)
+	}
+	if _, err := loadAndValidateDesignTokens(badPath); err == nil {
+		t.Fatal("expected loadAndValidateDesignTokens to reject invalid hex #ZZZZZZ")
+	}
+}
+
+type androidResourcesXML struct {
+	Strings []struct {
+		Name  string `xml:"name,attr"`
+		Value string `xml:",chardata"`
+	} `xml:"string"`
+}
+
+func TestGeneratedMobileLocalesParityAndSafety(t *testing.T) {
+	root := locateTestRepoRoot(t)
+	enPath := filepath.Join(root, "locales", "mobile", "en-US.json")
+	zhPath := filepath.Join(root, "locales", "mobile", "zh-CN.json")
+
+	enMap, zhMap, keys, err := loadAndValidateMobileLocales(enPath, zhPath)
+	if err != nil {
+		t.Fatalf("loadAndValidateMobileLocales failed: %v", err)
+	}
+	if len(keys) < 495 {
+		t.Fatalf("expected >= 495 mobile locale keys, got %d", len(keys))
+	}
+	if len(enMap) != len(zhMap) {
+		t.Fatalf("en-US (%d) and zh-CN (%d) key counts differ", len(enMap), len(zhMap))
+	}
+
+	// When legacy apps/android XML files are still present, assert 100% lossless migration;
+	// after retiring apps/android into apps/mobile (KMP), locales/mobile/*.json is the sole truth.
+	xmlPairs := []struct {
+		xmlRel string
+		target map[string]string
+		label  string
+	}{
+		{"apps/android/app/src/main/res/values/strings.xml", enMap, "en-US"},
+		{"apps/android/app/src/main/res/values-zh-rCN/strings.xml", zhMap, "zh-CN"},
+	}
+	for _, xp := range xmlPairs {
+		xmlPath := filepath.Join(root, filepath.FromSlash(xp.xmlRel))
+		if !fileExists(xmlPath) {
+			continue
+		}
+		rawXML, readErr := os.ReadFile(xmlPath)
+		if readErr != nil {
+			t.Fatalf("read %s: %v", xp.xmlRel, readErr)
+		}
+		var doc androidResourcesXML
+		if xmlErr := xml.Unmarshal(rawXML, &doc); xmlErr != nil {
+			t.Fatalf("unmarshal %s: %v", xp.xmlRel, xmlErr)
+		}
+		if len(doc.Strings) != 485 {
+			t.Fatalf("%s string count = %d, want 485", xp.xmlRel, len(doc.Strings))
+		}
+		for _, entry := range doc.Strings {
+			got, ok := xp.target[entry.Name]
+			if !ok {
+				t.Errorf("%s JSON missing Android XML key %q", xp.label, entry.Name)
+				continue
+			}
+			if got != entry.Value {
+				t.Errorf("%s JSON[%q] = %q, want XML value %q", xp.label, entry.Name, got, entry.Value)
+			}
+		}
+	}
+
+	// Verify required Live Activity & KMP platform keys exist in both catalogs.
+	requiredKMPKeys := []string{
+		"live_activity_title",
+		"live_activity_running",
+		"live_activity_waiting_approval",
+		"live_activity_plan_progress",
+		"live_activity_open_app",
+		"platform_ios_bridge_unlinked",
+		"platform_camera_ios_hint",
+		"settings_transport_kmp_aar_value",
+		"settings_transport_kmp_xcframework_value",
+		"settings_transport_kmp_stub_value",
+	}
+	for _, k := range requiredKMPKeys {
+		if strings.TrimSpace(enMap[k]) == "" || strings.TrimSpace(zhMap[k]) == "" {
+			t.Errorf("missing or empty required KMP/LiveActivity key %q", k)
+		}
+	}
+
+	// Verify telemetry marketing copy & placeholder mismatch gates fail cleanly.
+	tmp := t.TempDir()
+	cases := []struct {
+		name string
+		en   string
+		zh   string
+	}{
+		{
+			name: "zero_telemetry_en",
+			en:   `{"k":"Zero telemetry relay"}`,
+			zh:   `{"k":"端到端加密中继"}`,
+		},
+		{
+			name: "zero_telemetry_zh",
+			en:   `{"k":"Encrypted relay"}`,
+			zh:   `{"k":"零遥测加密中继"}`,
+		},
+		{
+			name: "no_telemetry_en",
+			en:   `{"k":"No telemetry ever"}`,
+			zh:   `{"k":"绝不上报"}`,
+		},
+		{
+			name: "wu_yaoce_zh",
+			en:   `{"k":"Private client"}`,
+			zh:   `{"k":"完全无遥测客户端"}`,
+		},
+		{
+			name: "placeholder_mismatch",
+			en:   `{"k":"Syncing %1$d / %2$d"}`,
+			zh:   `{"k":"正在同步 %1$d"}`,
+		},
+		{
+			name: "empty_value",
+			en:   `{"k":"   "}`,
+			zh:   `{"k":"有内容"}`,
+		},
+		{
+			name: "missing_zh_key",
+			en:   `{"a":"One","b":"Two"}`,
+			zh:   `{"a":"一"}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ep := filepath.Join(tmp, tc.name+"_en.json")
+			zp := filepath.Join(tmp, tc.name+"_zh.json")
+			if err := os.WriteFile(ep, []byte(tc.en), 0o600); err != nil {
+				t.Fatalf("write en: %v", err)
+			}
+			if err := os.WriteFile(zp, []byte(tc.zh), 0o600); err != nil {
+				t.Fatalf("write zh: %v", err)
+			}
+			if _, _, _, err := loadAndValidateMobileLocales(ep, zp); err == nil {
+				t.Fatalf("expected validation failure for case %q", tc.name)
+			}
+		})
+	}
+}
+
+func TestGeneratedMobileContractExtraction(t *testing.T) {
+	root := locateTestRepoRoot(t)
+	contract, err := parseMobileContract(filepath.Join(root, "pkg", "mobile"))
+	if err != nil {
+		t.Fatalf("parseMobileContract failed: %v", err)
+	}
+
+	if contract.PackageName != "mobile" {
+		t.Fatalf("package_name = %q, want %q", contract.PackageName, "mobile")
+	}
+
+	ifaceByName := make(map[string]ContractInterface, len(contract.Interfaces))
+	for _, ci := range contract.Interfaces {
+		ifaceByName[ci.Name] = ci
+	}
+	for _, wantIface := range []string{
+		"EventListener",
+		"PhaseEventListener",
+		"TokenListener",
+		"SyncProgressListener",
+		"SnapshotListener",
+		"PTYListener",
+	} {
+		if _, ok := ifaceByName[wantIface]; !ok {
+			t.Errorf("missing expected callback interface %q in mobile contract", wantIface)
+		}
+	}
+
+	// Verify gomobile type mappings on PTYListener.OnPTYOutput([]byte -> ByteArray?).
+	ptyIface := ifaceByName["PTYListener"]
+	foundOnPTYOutput := false
+	for _, m := range ptyIface.Methods {
+		if m.GoName == "OnPTYOutput" {
+			foundOnPTYOutput = true
+			if m.KotlinName != "onPTYOutput" {
+				t.Errorf("OnPTYOutput kotlin_name = %q, want onPTYOutput", m.KotlinName)
+			}
+			if len(m.Params) != 2 || m.Params[1].GoType != "[]byte" || m.Params[1].KotlinType != "ByteArray?" {
+				t.Errorf("OnPTYOutput params = %+v, want (ptyID:String, data:ByteArray?)", m.Params)
+			}
+		}
+	}
+	if !foundOnPTYOutput {
+		t.Errorf("PTYListener missing OnPTYOutput method")
+	}
+
+	// Verify sorted Bridge methods and gomobile Java/Kotlin mappings.
+	if len(contract.BridgeMethods) < 60 {
+		t.Fatalf("expected >= 60 exported *Bridge methods, got %d", len(contract.BridgeMethods))
+	}
+	methodByName := make(map[string]ContractMethod, len(contract.BridgeMethods))
+	for i, m := range contract.BridgeMethods {
+		if i > 0 && contract.BridgeMethods[i-1].GoName >= m.GoName {
+			t.Errorf("bridge_methods not strictly sorted at %d: %q >= %q", i, contract.BridgeMethods[i-1].GoName, m.GoName)
+		}
+		methodByName[m.GoName] = m
+	}
+
+	if m, ok := methodByName["ResizePTY"]; !ok {
+		t.Errorf("missing Bridge.ResizePTY")
+	} else {
+		if m.KotlinName != "resizePTY" || !m.Throws || m.KotlinReturn != "Unit" {
+			t.Errorf("ResizePTY unexpected signature: %+v", m)
+		}
+		if len(m.Params) != 3 || m.Params[1].GoType != "int" || m.Params[1].KotlinType != "Long" || m.Params[2].KotlinType != "Long" {
+			t.Errorf("ResizePTY params = %+v, want (ptyID:String, cols:Long, rows:Long)", m.Params)
+		}
+	}
+
+	if m, ok := methodByName["DismissOptimistic"]; !ok {
+		t.Errorf("missing Bridge.DismissOptimistic")
+	} else if m.KotlinReturn != "Boolean" || m.Throws {
+		t.Errorf("DismissOptimistic unexpected return/throws: %+v", m)
+	}
+}
+
+func TestGeneratedOutputsIdempotentAndCheckDetectsDrift(t *testing.T) {
+	root := locateTestRepoRoot(t)
+
+	// 1. Live workspace must already pass --check cleanly.
+	var liveOut, liveErr bytes.Buffer
+	if err := Run(root, true, &liveOut, &liveErr); err != nil {
+		t.Fatalf("workspace --check failed: %v\nstderr:\n%s", err, liveErr.String())
+	}
+
+	// 2. Copy single-source inputs into isolated temp workspace.
+	tmp := t.TempDir()
+	copyFile := func(rel string) {
+		t.Helper()
+		src := filepath.Join(root, filepath.FromSlash(rel))
+		dst := filepath.Join(tmp, filepath.FromSlash(rel))
+		data, err := os.ReadFile(src)
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", rel, err)
+		}
+		if err := os.WriteFile(dst, data, 0o600); err != nil {
+			t.Fatalf("write %s: %v", rel, err)
+		}
+	}
+	copyFile("design/tokens.json")
+	copyFile("locales/mobile/en-US.json")
+	copyFile("locales/mobile/zh-CN.json")
+
+	mobileEntries, err := os.ReadDir(filepath.Join(root, "pkg", "mobile"))
+	if err != nil {
+		t.Fatalf("readdir pkg/mobile: %v", err)
+	}
+	for _, ent := range mobileEntries {
+		if !ent.IsDir() && strings.HasSuffix(ent.Name(), ".go") && !strings.HasSuffix(ent.Name(), "_test.go") {
+			copyFile("pkg/mobile/" + ent.Name())
+		}
+	}
+
+	// 3. First --write run.
+	var out1, err1 bytes.Buffer
+	if err := Run(tmp, false, &out1, &err1); err != nil {
+		t.Fatalf("first --write failed: %v", err)
+	}
+
+	firstGen, err := GenerateAll(tmp)
+	if err != nil {
+		t.Fatalf("GenerateAll after first write: %v", err)
+	}
+	if len(firstGen) != 5 {
+		t.Fatalf("expected 5 generated files, got %d", len(firstGen))
+	}
+
+	// 4. Second --write run must be byte-for-byte idempotent.
+	var out2, err2 bytes.Buffer
+	if err := Run(tmp, false, &out2, &err2); err != nil {
+		t.Fatalf("second --write failed: %v", err)
+	}
+	for _, f := range firstGen {
+		diskBytes, readErr := os.ReadFile(filepath.Join(tmp, filepath.FromSlash(f.RelPath)))
+		if readErr != nil {
+			t.Fatalf("read %s after second write: %v", f.RelPath, readErr)
+		}
+		if !bytes.Equal(diskBytes, f.Content) {
+			t.Fatalf("non-idempotent output for %s", f.RelPath)
+		}
+	}
+
+	// 5. --check passes on clean temp workspace.
+	var chkOut, chkErr bytes.Buffer
+	if err := Run(tmp, true, &chkOut, &chkErr); err != nil {
+		t.Fatalf("clean --check failed: %v", err)
+	}
+
+	// 6. --check detects single-byte drift on every generated file.
+	for _, f := range firstGen {
+		targetPath := filepath.Join(tmp, filepath.FromSlash(f.RelPath))
+		mutated := append([]byte(nil), f.Content...)
+		mutated = append(mutated, '\n')
+		if err := os.WriteFile(targetPath, mutated, 0o600); err != nil {
+			t.Fatalf("mutate %s: %v", f.RelPath, err)
+		}
+
+		var dOut, dErr bytes.Buffer
+		err := Run(tmp, true, &dOut, &dErr)
+		if err == nil {
+			t.Fatalf("--check failed to detect drift in %s", f.RelPath)
+		}
+		if !strings.Contains(dErr.String(), "DRIFT "+f.RelPath) {
+			t.Fatalf("expected stderr to contain %q, got %q", "DRIFT "+f.RelPath, dErr.String())
+		}
+
+		// Restore file for next check.
+		if err := os.WriteFile(targetPath, f.Content, 0o600); err != nil {
+			t.Fatalf("restore %s: %v", f.RelPath, err)
+		}
+	}
+
+	// 7. --check detects missing file.
+	missingTarget := firstGen[0]
+	if err := os.Remove(filepath.Join(tmp, filepath.FromSlash(missingTarget.RelPath))); err != nil {
+		t.Fatalf("remove %s: %v", missingTarget.RelPath, err)
+	}
+	var mOut, mErr bytes.Buffer
+	if err := Run(tmp, true, &mOut, &mErr); err == nil {
+		t.Fatalf("--check failed to detect missing %s", missingTarget.RelPath)
+	} else if !strings.Contains(mErr.String(), "MISSING "+missingTarget.RelPath) {
+		t.Fatalf("expected stderr to contain %q, got %q", "MISSING "+missingTarget.RelPath, mErr.String())
+	}
+}
+
+func TestGeneratedArtifactsFormatAndContracts(t *testing.T) {
+	root := locateTestRepoRoot(t)
+	files, err := GenerateAll(root)
+	if err != nil {
+		t.Fatalf("GenerateAll failed: %v", err)
+	}
+
+	byRel := make(map[string][]byte, len(files))
+	for _, f := range files {
+		if bytes.Contains(f.Content, []byte("\r\n")) {
+			t.Errorf("%s contains CRLF line endings; expected LF only", f.RelPath)
+		}
+		if len(f.Content) == 0 || f.Content[len(f.Content)-1] != '\n' {
+			t.Errorf("%s must end with trailing LF newline", f.RelPath)
+		}
+		byRel[f.RelPath] = f.Content
+	}
+
+	// 1. Validate apps/desktop/internal/gui/tokens_gen.go AST & zero ui import (preserves design lint).
+	goSrc := byRel["apps/desktop/internal/gui/tokens_gen.go"]
+	if !strings.HasPrefix(string(goSrc), generatedBanner) {
+		t.Errorf("tokens_gen.go missing generated banner")
+	}
+	fset := token.NewFileSet()
+	parsed, err := parser.ParseFile(fset, "tokens_gen.go", goSrc, parser.ParseComments)
+	if err != nil {
+		t.Fatalf("parse tokens_gen.go: %v", err)
+	}
+	if parsed.Name.Name != "gui" {
+		t.Errorf("tokens_gen.go package = %q, want gui", parsed.Name.Name)
+	}
+	for _, imp := range parsed.Imports {
+		if strings.Contains(imp.Path.Value, "github.com/egoist/mygo") {
+			t.Errorf("tokens_gen.go must not import mygo/ui (found %s)", imp.Path.Value)
+		}
+	}
+	declaredTypes := map[string]bool{}
+	declaredFuncs := map[string]bool{}
+	for _, decl := range parsed.Decls {
+		switch d := decl.(type) {
+		case *ast.GenDecl:
+			for _, spec := range d.Specs {
+				if ts, ok := spec.(*ast.TypeSpec); ok {
+					declaredTypes[ts.Name.Name] = true
+				}
+			}
+		case *ast.FuncDecl:
+			declaredFuncs[d.Name.Name] = true
+		}
+	}
+	for _, wantType := range []string{"GeneratedDesignSpec", "GeneratedTokenMetrics", "GeneratedThemePalette"} {
+		if !declaredTypes[wantType] {
+			t.Errorf("tokens_gen.go missing type %s", wantType)
+		}
+	}
+	for _, wantFunc := range []string{"GeneratedDesign", "GeneratedMetrics", "GeneratedOrderedThemes", "GeneratedThemePalettes"} {
+		if !declaredFuncs[wantFunc] {
+			t.Errorf("tokens_gen.go missing func %s", wantFunc)
+		}
+	}
+
+	// 2. Validate protocol/mobile_contract_gen.json decodes cleanly.
+	var contract MobileContract
+	if err := json.Unmarshal(byRel["protocol/mobile_contract_gen.json"], &contract); err != nil {
+		t.Fatalf("unmarshal mobile_contract_gen.json: %v", err)
+	}
+	if len(contract.Interfaces) < 6 || len(contract.BridgeMethods) < 60 {
+		t.Errorf("unexpected contract size: interfaces=%d methods=%d", len(contract.Interfaces), len(contract.BridgeMethods))
+	}
+
+	// 3. Validate SkeinTokensGen.kt.
+	ktTokens := string(byRel["apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/theme/SkeinTokensGen.kt"])
+	for _, needle := range []string{
+		generatedBanner,
+		"package io.github.xinghe98.skein.ui.theme",
+		"data class GeneratedThemePalette(",
+		"object SkeinGeneratedTokens",
+		"val orderedThemeIds: List<String>",
+		"val palettesById: Map<String, GeneratedThemePalette>",
+		"Color(0xFF0F1115)",
+		"Color(0xFF101014)",
+	} {
+		if !strings.Contains(ktTokens, needle) {
+			t.Errorf("SkeinTokensGen.kt missing expected token %q", needle)
+		}
+	}
+
+	// 4. Validate SkeinStringsGen.kt (pure KMP, zero JVM String.format, escaped $ in templates).
+	ktStrings := string(byRel["apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/i18n/SkeinStringsGen.kt"])
+	for _, needle := range []string{
+		generatedBanner,
+		"package io.github.xinghe98.skein.i18n",
+		"enum class SkeinStringKey(",
+		"object SkeinStr",
+		`const val nav_hosts: String = "nav_hosts"`,
+		`const val live_activity_title: String = "live_activity_title"`,
+		"object SkeinStringCatalog",
+		"val enUs: Map<String, String>",
+		"val zhCn: Map<String, String>",
+		"fun resolve(localeTag: String, key: String, vararg args: Any): String",
+		"fun formatTemplate(template: String, vararg args: Any): String",
+		`put("sync_progress_label", "Syncing %1\$d / %2\$d")`,
+	} {
+		if !strings.Contains(ktStrings, needle) {
+			t.Errorf("SkeinStringsGen.kt missing expected snippet %q", needle)
+		}
+	}
+	if strings.Contains(ktStrings, "String.format") {
+		t.Errorf("SkeinStringsGen.kt must not depend on JVM String.format")
+	}
+
+	// 5. Validate SkeinWidgetColorsGen.swift.
+	swiftColors := string(byRel["apps/mobile/iosApp/SkeinLiveActivityWidget/SkeinWidgetColorsGen.swift"])
+	for _, needle := range []string{
+		generatedBanner,
+		"import SwiftUI",
+		"public struct SkeinWidgetPalette: Sendable",
+		"public static let t3Dark = SkeinWidgetPalette(",
+		"public static let everforest = SkeinWidgetPalette(",
+		"public static let gruvbox = SkeinWidgetPalette(",
+		"public static let t3Light = SkeinWidgetPalette(",
+		"public static let zeronDark = SkeinWidgetPalette(",
+		"public static let zeronLight = SkeinWidgetPalette(",
+		"public static func forThemeId(_ id: String) -> SkeinWidgetPalette",
+	} {
+		if !strings.Contains(swiftColors, needle) {
+			t.Errorf("SkeinWidgetColorsGen.swift missing expected snippet %q", needle)
+		}
+	}
+}

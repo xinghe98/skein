@@ -1,0 +1,2423 @@
+{
+  "generated_by": "cmd/skein-gen",
+  "source_package": "github.com/xinghe98/skein/pkg/mobile",
+  "package_name": "mobile",
+  "interfaces": [
+    {
+      "name": "EventListener",
+      "source_file": "pkg/mobile/bridge.go",
+      "methods": [
+        {
+          "go_name": "OnConnectionState",
+          "kotlin_name": "onConnectionState",
+          "params": [
+            {
+              "name": "hostID",
+              "go_type": "string",
+              "kotlin_type": "String"
+            },
+            {
+              "name": "mode",
+              "go_type": "string",
+              "kotlin_type": "String"
+            },
+            {
+              "name": "connected",
+              "go_type": "bool",
+              "kotlin_type": "Boolean"
+            },
+            {
+              "name": "errCode",
+              "go_type": "string",
+              "kotlin_type": "String"
+            }
+          ],
+          "go_returns": [],
+          "kotlin_return": "Unit",
+          "throws": false
+        },
+        {
+          "go_name": "OnEventJSON",
+          "kotlin_name": "onEventJSON",
+          "params": [
+            {
+              "name": "hostID",
+              "go_type": "string",
+              "kotlin_type": "String"
+            },
+            {
+              "name": "seq",
+              "go_type": "int64",
+              "kotlin_type": "Long"
+            },
+            {
+              "name": "eventJSON",
+              "go_type": "string",
+              "kotlin_type": "String"
+            }
+          ],
+          "go_returns": [],
+          "kotlin_return": "Unit",
+          "throws": false
+        }
+      ]
+    },
+    {
+      "name": "PTYListener",
+      "source_file": "pkg/mobile/pty.go",
+      "methods": [
+        {
+          "go_name": "OnPTYClosed",
+          "kotlin_name": "onPTYClosed",
+          "params": [
+            {
+              "name": "ptyID",
+              "go_type": "string",
+              "kotlin_type": "String"
+            },
+            {
+              "name": "errMsg",
+              "go_type": "string",
+              "kotlin_type": "String"
+            }
+          ],
+          "go_returns": [],
+          "kotlin_return": "Unit",
+          "throws": false
+        },
+        {
+          "go_name": "OnPTYOutput",
+          "kotlin_name": "onPTYOutput",
+          "params": [
+            {
+              "name": "ptyID",
+              "go_type": "string",
+              "kotlin_type": "String"
+            },
+            {
+              "name": "data",
+              "go_type": "[]byte",
+              "kotlin_type": "ByteArray?"
+            }
+          ],
+          "go_returns": [],
+          "kotlin_return": "Unit",
+          "throws": false
+        }
+      ]
+    },
+    {
+      "name": "PhaseEventListener",
+      "source_file": "pkg/mobile/bridge.go",
+      "methods": [
+        {
+          "go_name": "OnConnectionPhase",
+          "kotlin_name": "onConnectionPhase",
+          "params": [
+            {
+              "name": "hostID",
+              "go_type": "string",
+              "kotlin_type": "String"
+            },
+            {
+              "name": "mode",
+              "go_type": "string",
+              "kotlin_type": "String"
+            },
+            {
+              "name": "phase",
+              "go_type": "string",
+              "kotlin_type": "String"
+            },
+            {
+              "name": "connected",
+              "go_type": "bool",
+              "kotlin_type": "Boolean"
+            },
+            {
+              "name": "errCode",
+              "go_type": "string",
+              "kotlin_type": "String"
+            },
+            {
+              "name": "errArgsJSON",
+              "go_type": "string",
+              "kotlin_type": "String"
+            }
+          ],
+          "go_returns": [],
+          "kotlin_return": "Unit",
+          "throws": false
+        }
+      ]
+    },
+    {
+      "name": "SnapshotListener",
+      "source_file": "pkg/mobile/snapshot_coalescer.go",
+      "methods": [
+        {
+          "go_name": "OnSnapshotUpdated",
+          "kotlin_name": "onSnapshotUpdated",
+          "params": [
+            {
+              "name": "revision",
+              "go_type": "int64",
+              "kotlin_type": "Long"
+            },
+            {
+              "name": "immediate",
+              "go_type": "bool",
+              "kotlin_type": "Boolean"
+            }
+          ],
+          "go_returns": [],
+          "kotlin_return": "Unit",
+          "throws": false
+        }
+      ]
+    },
+    {
+      "name": "SyncProgressListener",
+      "source_file": "pkg/mobile/bridge.go",
+      "methods": [
+        {
+          "go_name": "OnSyncProgress",
+          "kotlin_name": "onSyncProgress",
+          "params": [
+            {
+              "name": "hostID",
+              "go_type": "string",
+              "kotlin_type": "String"
+            },
+            {
+              "name": "localSeq",
+              "go_type": "int64",
+              "kotlin_type": "Long"
+            },
+            {
+              "name": "targetSeq",
+              "go_type": "int64",
+              "kotlin_type": "Long"
+            }
+          ],
+          "go_returns": [],
+          "kotlin_return": "Unit",
+          "throws": false
+        }
+      ]
+    },
+    {
+      "name": "TokenListener",
+      "source_file": "pkg/mobile/bridge.go",
+      "methods": [
+        {
+          "go_name": "OnTokenIssued",
+          "kotlin_name": "onTokenIssued",
+          "params": [
+            {
+              "name": "hostID",
+              "go_type": "string",
+              "kotlin_type": "String"
+            },
+            {
+              "name": "accessToken",
+              "go_type": "string",
+              "kotlin_type": "String"
+            }
+          ],
+          "go_returns": [],
+          "kotlin_return": "Unit",
+          "throws": false
+        }
+      ]
+    }
+  ],
+  "constructors": [
+    {
+      "go_name": "NewBridge",
+      "kotlin_name": "newBridge",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "listener",
+          "go_type": "EventListener",
+          "kotlin_type": "EventListener?"
+        }
+      ],
+      "go_returns": [
+        "*Bridge"
+      ],
+      "kotlin_return": "Bridge",
+      "throws": false
+    }
+  ],
+  "bridge_methods": [
+    {
+      "go_name": "AddLocalOrSSHHostJSON",
+      "kotlin_name": "addLocalOrSSHHostJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostJSON",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "token",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "error"
+      ],
+      "kotlin_return": "Unit",
+      "throws": true
+    },
+    {
+      "go_name": "AllApprovalsJSON",
+      "kotlin_name": "allApprovalsJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "ApplyHunk",
+      "kotlin_name": "applyHunk",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "worktreeID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "patch",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "error"
+      ],
+      "kotlin_return": "Unit",
+      "throws": true
+    },
+    {
+      "go_name": "ArchiveSession",
+      "kotlin_name": "archiveSession",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "sessionID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "archived",
+          "go_type": "bool",
+          "kotlin_type": "Boolean"
+        }
+      ],
+      "go_returns": [
+        "error"
+      ],
+      "kotlin_return": "Unit",
+      "throws": true
+    },
+    {
+      "go_name": "BuildAttentionBucketsJSON",
+      "kotlin_name": "buildAttentionBucketsJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "BuildInterleavedTimelineJSON",
+      "kotlin_name": "buildInterleavedTimelineJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "sessionID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "CancelTurn",
+      "kotlin_name": "cancelTurn",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "sessionID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "turnID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "error"
+      ],
+      "kotlin_return": "Unit",
+      "throws": true
+    },
+    {
+      "go_name": "ClassifyApprovalBoundaryJSON",
+      "kotlin_name": "classifyApprovalBoundaryJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "reqJSON",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "workspaceRoot",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "Close",
+      "kotlin_name": "close",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [],
+      "go_returns": [
+        "error"
+      ],
+      "kotlin_return": "Unit",
+      "throws": true
+    },
+    {
+      "go_name": "ClosePTY",
+      "kotlin_name": "closePTY",
+      "source_file": "pkg/mobile/pty.go",
+      "params": [
+        {
+          "name": "ptyID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "error"
+      ],
+      "kotlin_return": "Unit",
+      "throws": true
+    },
+    {
+      "go_name": "ComputeLiveActivityStateJSON",
+      "kotlin_name": "computeLiveActivityStateJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "ConnectHost",
+      "kotlin_name": "connectHost",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "error"
+      ],
+      "kotlin_return": "Unit",
+      "throws": true
+    },
+    {
+      "go_name": "CreatePairInviteJSON",
+      "kotlin_name": "createPairInviteJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "CreateSessionJSON",
+      "kotlin_name": "createSessionJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "projectID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "worktreeID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "title",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "harness",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "model",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "accessMode",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "createWorktree",
+          "go_type": "bool",
+          "kotlin_type": "Boolean"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "CreateSessionParamsJSON",
+      "kotlin_name": "createSessionParamsJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "paramsJSON",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "CreateWorktreeJSON",
+      "kotlin_name": "createWorktreeJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "projectID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "branch",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "baseBranch",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "DequeueTurn",
+      "kotlin_name": "dequeueTurn",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "sessionID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "queueID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "error"
+      ],
+      "kotlin_return": "Unit",
+      "throws": true
+    },
+    {
+      "go_name": "DiffWorktreeJSON",
+      "kotlin_name": "diffWorktreeJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "worktreeID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "DisconnectHost",
+      "kotlin_name": "disconnectHost",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "error"
+      ],
+      "kotlin_return": "Unit",
+      "throws": true
+    },
+    {
+      "go_name": "DismissOptimistic",
+      "kotlin_name": "dismissOptimistic",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "clientMsgID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "bool"
+      ],
+      "kotlin_return": "Boolean",
+      "throws": false
+    },
+    {
+      "go_name": "FormatSingleHunkPatchJSON",
+      "kotlin_name": "formatSingleHunkPatchJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "filePatchJSON",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "hunkIndex",
+          "go_type": "int",
+          "kotlin_type": "Long"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "GetPeerPolicyJSON",
+      "kotlin_name": "getPeerPolicyJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "projectID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "GetSessionDigestJSON",
+      "kotlin_name": "getSessionDigestJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "sessionID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "GetSessionJSON",
+      "kotlin_name": "getSessionJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "sessionID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "HostStateJSON",
+      "kotlin_name": "hostStateJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "HydrateHostWorkspaceJSON",
+      "kotlin_name": "hydrateHostWorkspaceJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "IsSyncing",
+      "kotlin_name": "isSyncing",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "bool"
+      ],
+      "kotlin_return": "Boolean",
+      "throws": false
+    },
+    {
+      "go_name": "ListApprovalsJSON",
+      "kotlin_name": "listApprovalsJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "sessionID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "ListBranchesJSON",
+      "kotlin_name": "listBranchesJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "projectID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "ListHostsJSON",
+      "kotlin_name": "listHostsJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "ListMemoriesJSON",
+      "kotlin_name": "listMemoriesJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "projectID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "sessionID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "scope",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "ListPairedClientsJSON",
+      "kotlin_name": "listPairedClientsJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "ListPeerMessagesJSON",
+      "kotlin_name": "listPeerMessagesJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "sessionID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "limit",
+          "go_type": "int",
+          "kotlin_type": "Long"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "ListPeerMessagesParamsJSON",
+      "kotlin_name": "listPeerMessagesParamsJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "paramsJSON",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "ListPeersJSON",
+      "kotlin_name": "listPeersJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "projectID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "ListProjectsJSON",
+      "kotlin_name": "listProjectsJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "ListSessionCommandsJSON",
+      "kotlin_name": "listSessionCommandsJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "sessionID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "ListSessionsJSON",
+      "kotlin_name": "listSessionsJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "projectID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "ListSessionsParamsJSON",
+      "kotlin_name": "listSessionsParamsJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "paramsJSON",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "ListWorktreeFilesJSON",
+      "kotlin_name": "listWorktreeFilesJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "worktreeID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "query",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "limit",
+          "go_type": "int",
+          "kotlin_type": "Long"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "ListWorktreesJSON",
+      "kotlin_name": "listWorktreesJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "projectID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "Locale",
+      "kotlin_name": "locale",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [],
+      "go_returns": [
+        "string"
+      ],
+      "kotlin_return": "String",
+      "throws": false
+    },
+    {
+      "go_name": "MergeWorktreeJSON",
+      "kotlin_name": "mergeWorktreeJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "projectID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "worktreeID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "sourceBranch",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "targetBranch",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "strategy",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "commitMessage",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "MoveSessionWorktreeJSON",
+      "kotlin_name": "moveSessionWorktreeJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "sessionID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "worktreeID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "branch",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "baseBranch",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "createWorktree",
+          "go_type": "bool",
+          "kotlin_type": "Boolean"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "OpenPTYJSON",
+      "kotlin_name": "openPTYJSON",
+      "source_file": "pkg/mobile/pty.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "paramsJSON",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "OpenProjectJSON",
+      "kotlin_name": "openProjectJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "rootPath",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "OpenProjectParamsJSON",
+      "kotlin_name": "openProjectParamsJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "paramsJSON",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "OrderDiffFilesJSON",
+      "kotlin_name": "orderDiffFilesJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "filesJSON",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "mode",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "ParsePairingPreviewJSON",
+      "kotlin_name": "parsePairingPreviewJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "pairingBundleJSON",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "ParseUnifiedPatchJSON",
+      "kotlin_name": "parseUnifiedPatchJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "patch",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "PendingOneTimeCode",
+      "kotlin_name": "pendingOneTimeCode",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string"
+      ],
+      "kotlin_return": "String",
+      "throws": false
+    },
+    {
+      "go_name": "PendingPairingExpiresAtUnixMs",
+      "kotlin_name": "pendingPairingExpiresAtUnixMs",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "int64"
+      ],
+      "kotlin_return": "Long",
+      "throws": false
+    },
+    {
+      "go_name": "PreviewSessionHandoffJSON",
+      "kotlin_name": "previewSessionHandoffJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "sessionID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "targetHarness",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "QueueTurnJSON",
+      "kotlin_name": "queueTurnJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "paramsJSON",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "RankWorktreeFilesJSON",
+      "kotlin_name": "rankWorktreeFilesJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "filesJSON",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "modifiedJSON",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "query",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "limit",
+          "go_type": "int",
+          "kotlin_type": "Long"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "RefreshHarnessModelsJSON",
+      "kotlin_name": "refreshHarnessModelsJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "harness",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "force",
+          "go_type": "bool",
+          "kotlin_type": "Boolean"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "RefreshHostPeers",
+      "kotlin_name": "refreshHostPeers",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "error"
+      ],
+      "kotlin_return": "Unit",
+      "throws": true
+    },
+    {
+      "go_name": "RegisterHostJSON",
+      "kotlin_name": "registerHostJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "specJSON",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "RegisterPairingJSON",
+      "kotlin_name": "registerPairingJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "pairingBundleJSON",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "RemoveHost",
+      "kotlin_name": "removeHost",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "error"
+      ],
+      "kotlin_return": "Unit",
+      "throws": true
+    },
+    {
+      "go_name": "RemoveProject",
+      "kotlin_name": "removeProject",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "projectID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "error"
+      ],
+      "kotlin_return": "Unit",
+      "throws": true
+    },
+    {
+      "go_name": "RemoveWorktree",
+      "kotlin_name": "removeWorktree",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "projectID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "worktreeID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "force",
+          "go_type": "bool",
+          "kotlin_type": "Boolean"
+        }
+      ],
+      "go_returns": [
+        "error"
+      ],
+      "kotlin_return": "Unit",
+      "throws": true
+    },
+    {
+      "go_name": "RenameSessionJSON",
+      "kotlin_name": "renameSessionJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "sessionID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "title",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "ResizePTY",
+      "kotlin_name": "resizePTY",
+      "source_file": "pkg/mobile/pty.go",
+      "params": [
+        {
+          "name": "ptyID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "cols",
+          "go_type": "int",
+          "kotlin_type": "Long"
+        },
+        {
+          "name": "rows",
+          "go_type": "int",
+          "kotlin_type": "Long"
+        }
+      ],
+      "go_returns": [
+        "error"
+      ],
+      "kotlin_return": "Unit",
+      "throws": true
+    },
+    {
+      "go_name": "RespondApproval",
+      "kotlin_name": "respondApproval",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "sessionID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "approvalID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "decision",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "note",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "error"
+      ],
+      "kotlin_return": "Unit",
+      "throws": true
+    },
+    {
+      "go_name": "RetryOptimistic",
+      "kotlin_name": "retryOptimistic",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "clientMsgID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "error"
+      ],
+      "kotlin_return": "Unit",
+      "throws": true
+    },
+    {
+      "go_name": "RevertHunk",
+      "kotlin_name": "revertHunk",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "worktreeID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "patch",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "error"
+      ],
+      "kotlin_return": "Unit",
+      "throws": true
+    },
+    {
+      "go_name": "RevokePairedClient",
+      "kotlin_name": "revokePairedClient",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "clientID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "error"
+      ],
+      "kotlin_return": "Unit",
+      "throws": true
+    },
+    {
+      "go_name": "SchemaVersion",
+      "kotlin_name": "schemaVersion",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [],
+      "go_returns": [
+        "string"
+      ],
+      "kotlin_return": "String",
+      "throws": false
+    },
+    {
+      "go_name": "SetLocale",
+      "kotlin_name": "setLocale",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "localeTag",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [],
+      "kotlin_return": "Unit",
+      "throws": false
+    },
+    {
+      "go_name": "SetPTYListener",
+      "kotlin_name": "setPTYListener",
+      "source_file": "pkg/mobile/pty.go",
+      "params": [
+        {
+          "name": "listener",
+          "go_type": "PTYListener",
+          "kotlin_type": "PTYListener?"
+        }
+      ],
+      "go_returns": [],
+      "kotlin_return": "Unit",
+      "throws": false
+    },
+    {
+      "go_name": "SetPeerPolicyJSON",
+      "kotlin_name": "setPeerPolicyJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "paramsJSON",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "error"
+      ],
+      "kotlin_return": "Unit",
+      "throws": true
+    },
+    {
+      "go_name": "SetPhaseListener",
+      "kotlin_name": "setPhaseListener",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "listener",
+          "go_type": "PhaseEventListener",
+          "kotlin_type": "PhaseEventListener?"
+        }
+      ],
+      "go_returns": [],
+      "kotlin_return": "Unit",
+      "throws": false
+    },
+    {
+      "go_name": "SetSessionAccessMode",
+      "kotlin_name": "setSessionAccessMode",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "sessionID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "mode",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "error"
+      ],
+      "kotlin_return": "Unit",
+      "throws": true
+    },
+    {
+      "go_name": "SetSessionHarnessJSON",
+      "kotlin_name": "setSessionHarnessJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "sessionID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "harness",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "model",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "SetSessionHarnessParamsJSON",
+      "kotlin_name": "setSessionHarnessParamsJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "paramsJSON",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "SetSessionModel",
+      "kotlin_name": "setSessionModel",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "sessionID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "model",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "error"
+      ],
+      "kotlin_return": "Unit",
+      "throws": true
+    },
+    {
+      "go_name": "SetSessionModelParamsJSON",
+      "kotlin_name": "setSessionModelParamsJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "paramsJSON",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "error"
+      ],
+      "kotlin_return": "Unit",
+      "throws": true
+    },
+    {
+      "go_name": "SetSnapshotListener",
+      "kotlin_name": "setSnapshotListener",
+      "source_file": "pkg/mobile/snapshot_coalescer.go",
+      "params": [
+        {
+          "name": "listener",
+          "go_type": "SnapshotListener",
+          "kotlin_type": "SnapshotListener?"
+        }
+      ],
+      "go_returns": [],
+      "kotlin_return": "Unit",
+      "throws": false
+    },
+    {
+      "go_name": "SetSyncProgressListener",
+      "kotlin_name": "setSyncProgressListener",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "listener",
+          "go_type": "SyncProgressListener",
+          "kotlin_type": "SyncProgressListener?"
+        }
+      ],
+      "go_returns": [],
+      "kotlin_return": "Unit",
+      "throws": false
+    },
+    {
+      "go_name": "SetTokenListener",
+      "kotlin_name": "setTokenListener",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "listener",
+          "go_type": "TokenListener",
+          "kotlin_type": "TokenListener?"
+        }
+      ],
+      "go_returns": [],
+      "kotlin_return": "Unit",
+      "throws": false
+    },
+    {
+      "go_name": "SnapshotJSON",
+      "kotlin_name": "snapshotJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "StartTurn",
+      "kotlin_name": "startTurn",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "sessionID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "prompt",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "clientMsgID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "error"
+      ],
+      "kotlin_return": "Unit",
+      "throws": true
+    },
+    {
+      "go_name": "StartTurnParamsJSON",
+      "kotlin_name": "startTurnParamsJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "paramsJSON",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "StartTurnWithID",
+      "kotlin_name": "startTurnWithID",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "sessionID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "prompt",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "clientMsgID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "SteerTurn",
+      "kotlin_name": "steerTurn",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "sessionID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "turnID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "instruction",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "clientMsgID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "error"
+      ],
+      "kotlin_return": "Unit",
+      "throws": true
+    },
+    {
+      "go_name": "SteerTurnParamsJSON",
+      "kotlin_name": "steerTurnParamsJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "paramsJSON",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "SteerTurnWithID",
+      "kotlin_name": "steerTurnWithID",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "sessionID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "turnID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "instruction",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "clientMsgID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "SubmitAnnotationsJSON",
+      "kotlin_name": "submitAnnotationsJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "paramsJSON",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "error"
+      ],
+      "kotlin_return": "Unit",
+      "throws": true
+    },
+    {
+      "go_name": "UpdatePlanJSON",
+      "kotlin_name": "updatePlanJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "paramsJSON",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "error"
+      ],
+      "kotlin_return": "Unit",
+      "throws": true
+    },
+    {
+      "go_name": "UpsertMemoryJSON",
+      "kotlin_name": "upsertMemoryJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "paramsJSON",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "error"
+      ],
+      "kotlin_return": "Unit",
+      "throws": true
+    },
+    {
+      "go_name": "ValidateLinearMergeJSON",
+      "kotlin_name": "validateLinearMergeJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "strategy",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "commitMessage",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "projectName",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "sessionTitle",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "WindowPlanStepsJSON",
+      "kotlin_name": "windowPlanStepsJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "stepsJSON",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "maxUnwindowed",
+          "go_type": "int",
+          "kotlin_type": "Long"
+        },
+        {
+          "name": "windowSize",
+          "go_type": "int",
+          "kotlin_type": "Long"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "WritePTY",
+      "kotlin_name": "writePTY",
+      "source_file": "pkg/mobile/pty.go",
+      "params": [
+        {
+          "name": "ptyID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "data",
+          "go_type": "[]byte",
+          "kotlin_type": "ByteArray?"
+        }
+      ],
+      "go_returns": [
+        "error"
+      ],
+      "kotlin_return": "Unit",
+      "throws": true
+    }
+  ]
+}

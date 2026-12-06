@@ -57,19 +57,29 @@ type Bridge struct {
 	phaseListener PhaseEventListener
 	tokenListener TokenListener
 	syncListener  SyncProgressListener
+	ptyListener   PTYListener
 	pool          *client.Pool
+	coalescer     *snapshotCoalescer
+	unsubPool     func()
 	ctx           context.Context
 	cancel        context.CancelFunc
+
+	ptyMu      sync.Mutex
+	ptysClosed bool
+	ptys       map[string]*client.PTYConn
+	ptyWG      sync.WaitGroup
 }
 
 // NewBridge creates a new mobile client Bridge with the given EventListener.
 func NewBridge(listener EventListener) *Bridge {
 	ctx, cancel := context.WithCancel(context.Background())
 	b := &Bridge{
-		locale:   "en-US",
-		listener: listener,
-		ctx:      ctx,
-		cancel:   cancel,
+		locale:    "en-US",
+		listener:  listener,
+		coalescer: newSnapshotCoalescer(snapshotCoalesceWindow),
+		ctx:       ctx,
+		cancel:    cancel,
+		ptys:      make(map[string]*client.PTYConn),
 	}
 	b.pool = client.NewPool(client.PoolOptions{
 		ClientName:     "skein-mobile",
@@ -78,6 +88,7 @@ func NewBridge(listener EventListener) *Bridge {
 		OnPhaseChange:  b.handlePoolPhase,
 		OnTokenIssued:  b.handleTokenIssued,
 	})
+	b.unsubPool = b.pool.Subscribe(b.coalescer.OnPoolUpdated)
 	return b
 }
 
@@ -269,6 +280,70 @@ func (b *Bridge) AddLocalOrSSHHostJSON(hostJSON string, token string) error {
 	return b.pool.AddHost(host, token)
 }
 
+type registerHostSpec struct {
+	Host                   protocol.HostInfo `json:"host"`
+	Token                  string            `json:"token,omitempty"`
+	InitialSeq             uint64            `json:"initial_seq,omitempty"`
+	PendingOneTimeCode     string            `json:"pending_one_time_code,omitempty"`
+	PairingExpiresAt       time.Time         `json:"pairing_expires_at,omitempty"`
+	PairingExpiresAtUnixMs int64             `json:"pairing_expires_at_unix_ms,omitempty"`
+}
+
+// RegisterHostJSON unmarshals a host registration spec JSON (`host`, `token`, `initial_seq`,
+// optional pairing fields), registers it in the underlying Pool, and returns the normalized
+// protocol.HostInfo JSON.
+func (b *Bridge) RegisterHostJSON(specJSON string) (string, error) {
+	var spec registerHostSpec
+	if err := json.Unmarshal([]byte(specJSON), &spec); err != nil {
+		return "", err
+	}
+	host := spec.Host
+	if host.Mode == "" {
+		addrLower := strings.ToLower(strings.TrimSpace(host.Address))
+		switch {
+		case strings.HasPrefix(addrLower, "ssh://"):
+			host.Mode = protocol.TransportSSH
+		case strings.HasPrefix(addrLower, "wss://"):
+			host.Mode = protocol.TransportWSS
+		case addrLower == "" && strings.TrimSpace(host.RelayURL) != "" && strings.TrimSpace(host.RelayRouteID) != "":
+			host.Mode = protocol.TransportRelay
+			host.Address = strings.TrimSpace(host.RelayURL)
+		case addrLower != "":
+			host.Mode = protocol.TransportLocal
+		}
+	}
+	exp := spec.PairingExpiresAt
+	if exp.IsZero() && spec.PairingExpiresAtUnixMs > 0 {
+		exp = time.UnixMilli(spec.PairingExpiresAtUnixMs).UTC()
+	}
+	if err := b.pool.RegisterHost(client.HostRegistration{
+		Host:               host,
+		Token:              spec.Token,
+		PendingOneTimeCode: spec.PendingOneTimeCode,
+		PairingExpiresAt:   exp,
+		InitialSeq:         spec.InitialSeq,
+	}); err != nil {
+		return "", err
+	}
+	st, ok := b.pool.HostState(strings.TrimSpace(host.ID))
+	if !ok {
+		return marshalJSONString(host)
+	}
+	return marshalJSONString(st.Host)
+}
+
+// HydrateHostWorkspaceJSON concurrently hydrates projects, worktrees, branches, diffs,
+// active sessions, pending approvals, and peer collaboration state for hostID and
+// returns the latest immutable StateSnapshot JSON.
+func (b *Bridge) HydrateHostWorkspaceJSON(hostID string) (string, error) {
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	if err := b.pool.HydrateHostWorkspace(ctx, hostID); err != nil {
+		return "", err
+	}
+	return b.SnapshotJSON()
+}
+
 // ConnectHost connects hostID through the underlying Pool (handling pairing code exchange,
 // direct WSS -> E2EE Relay fallback with security gates, and after_seq catch-up).
 func (b *Bridge) ConnectHost(hostID string) error {
@@ -338,6 +413,84 @@ func (b *Bridge) OpenProjectJSON(hostID, rootPath string) (string, error) {
 		return "", err
 	}
 	return marshalJSONString(proj)
+}
+
+// OpenProjectParamsJSON opens or registers a repository on hostID from a JSON object
+// (`{"root_path":"...","name":"..."}`) and returns the serialized protocol.Project JSON.
+func (b *Bridge) OpenProjectParamsJSON(hostID, paramsJSON string) (string, error) {
+	var p struct {
+		RootPath string `json:"root_path"`
+		Path     string `json:"path,omitempty"`
+		Name     string `json:"name,omitempty"`
+	}
+	if err := json.Unmarshal([]byte(paramsJSON), &p); err != nil {
+		return "", err
+	}
+	rootPath := p.RootPath
+	if strings.TrimSpace(rootPath) == "" {
+		rootPath = p.Path
+	}
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	proj, err := b.pool.OpenProject(ctx, hostID, rootPath, p.Name)
+	if err != nil {
+		return "", err
+	}
+	return marshalJSONString(proj)
+}
+
+// RemoveProject removes projectID from hostID.
+func (b *Bridge) RemoveProject(hostID, projectID string) error {
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	return b.pool.RemoveProject(ctx, hostID, projectID)
+}
+
+// ListBranchesJSON returns a JSON array of protocol.BranchRef entries for projectID on hostID.
+func (b *Bridge) ListBranchesJSON(hostID, projectID string) (string, error) {
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	list, err := b.pool.ListBranches(ctx, hostID, projectID)
+	if err != nil {
+		return "", err
+	}
+	if list == nil {
+		list = []protocol.BranchRef{}
+	}
+	return marshalJSONString(list)
+}
+
+// ListWorktreeFilesJSON returns the protocol.ListWorktreeFilesResult JSON for worktreeID
+// filtered by query/limit (for @ file-mention autocomplete).
+func (b *Bridge) ListWorktreeFilesJSON(hostID, worktreeID, query string, limit int) (string, error) {
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	res, err := b.pool.ListWorktreeFiles(ctx, hostID, protocol.ListWorktreeFilesParams{
+		WorktreeID: worktreeID,
+		Query:      query,
+		Limit:      limit,
+	})
+	if err != nil {
+		return "", err
+	}
+	if res.Files == nil {
+		res.Files = []string{}
+	}
+	return marshalJSONString(res)
+}
+
+// ApplyHunk applies a unified patch hunk forward to worktreeID on hostID.
+func (b *Bridge) ApplyHunk(hostID, worktreeID, patch string) error {
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	return b.pool.ApplyHunk(ctx, hostID, worktreeID, patch)
+}
+
+// RevertHunk reverse-applies (reverts) a unified patch hunk on worktreeID on hostID.
+func (b *Bridge) RevertHunk(hostID, worktreeID, patch string) error {
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	return b.pool.RevertHunk(ctx, hostID, worktreeID, patch)
 }
 
 // ListWorktreesJSON returns a JSON array of protocol.WorktreeInfo records belonging
@@ -419,6 +572,128 @@ func (b *Bridge) ListSessionsJSON(hostID, projectID string) (string, error) {
 	}
 	if list == nil {
 		list = []protocol.Session{}
+	}
+	return marshalJSONString(list)
+}
+
+// ListSessionsParamsJSON lists sessions on hostID using JSON parameters
+// (`{"project_id":"...","include_archived":true}`) and returns a JSON array of protocol.Session.
+func (b *Bridge) ListSessionsParamsJSON(hostID, paramsJSON string) (string, error) {
+	var p struct {
+		ProjectID       string `json:"project_id,omitempty"`
+		IncludeArchived bool   `json:"include_archived,omitempty"`
+	}
+	if err := json.Unmarshal([]byte(paramsJSON), &p); err != nil {
+		return "", err
+	}
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	list, err := b.pool.ListSessions(ctx, hostID, p.ProjectID, p.IncludeArchived)
+	if err != nil {
+		return "", err
+	}
+	if list == nil {
+		list = []protocol.Session{}
+	}
+	return marshalJSONString(list)
+}
+
+// GetSessionJSON fetches a single protocol.Session record by sessionID on hostID.
+func (b *Bridge) GetSessionJSON(hostID, sessionID string) (string, error) {
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	sess, err := b.pool.GetSession(ctx, hostID, sessionID)
+	if err != nil {
+		return "", err
+	}
+	return marshalJSONString(sess)
+}
+
+// CreateSessionParamsJSON unmarshals a protocol.CreateSessionParams JSON payload
+// (supporting worktree_branch, base_branch, reasoning_effort, create_worktree, etc.)
+// and returns the created protocol.Session JSON.
+func (b *Bridge) CreateSessionParamsJSON(hostID, paramsJSON string) (string, error) {
+	var params protocol.CreateSessionParams
+	if err := json.Unmarshal([]byte(paramsJSON), &params); err != nil {
+		return "", err
+	}
+	params.Harness = protocol.HarnessKind(strings.TrimSpace(string(params.Harness)))
+	params.AccessMode = protocol.AccessMode(strings.TrimSpace(string(params.AccessMode)))
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	sess, err := b.pool.CreateSession(ctx, hostID, params)
+	if err != nil {
+		return "", err
+	}
+	return marshalJSONString(sess)
+}
+
+// SetSessionHarnessParamsJSON unmarshals a protocol.SetSessionHarnessParams JSON payload
+// (`session_id`, `harness`, `model`, `reasoning_effort`), switches harness in-place,
+// and returns the updated protocol.Session JSON.
+func (b *Bridge) SetSessionHarnessParamsJSON(hostID, paramsJSON string) (string, error) {
+	var params protocol.SetSessionHarnessParams
+	if err := json.Unmarshal([]byte(paramsJSON), &params); err != nil {
+		return "", err
+	}
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	sess, err := b.pool.SetSessionHarnessWithEffort(
+		ctx,
+		hostID,
+		params.SessionID,
+		protocol.HarnessKind(strings.TrimSpace(string(params.Harness))),
+		params.Model,
+		params.ReasoningEffort,
+	)
+	if err != nil {
+		return "", err
+	}
+	return marshalJSONString(sess)
+}
+
+// SetSessionModelParamsJSON unmarshals `{"session_id","model","reasoning_effort"}`
+// and updates the active model and/or reasoning effort for the session on hostID.
+func (b *Bridge) SetSessionModelParamsJSON(hostID, paramsJSON string) error {
+	var p struct {
+		SessionID       string `json:"session_id"`
+		Model           string `json:"model,omitempty"`
+		ReasoningEffort string `json:"reasoning_effort,omitempty"`
+	}
+	if err := json.Unmarshal([]byte(paramsJSON), &p); err != nil {
+		return err
+	}
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	return b.pool.SetSessionModelWithEffort(ctx, hostID, p.SessionID, p.Model, p.ReasoningEffort)
+}
+
+// ListSessionCommandsJSON fetches available agent slash commands and workspace skills
+// for sessionID on hostID and returns a JSON array of protocol.SlashCommand.
+func (b *Bridge) ListSessionCommandsJSON(hostID, sessionID string) (string, error) {
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	list, err := b.pool.ListSessionCommands(ctx, hostID, sessionID)
+	if err != nil {
+		return "", err
+	}
+	if list == nil {
+		list = []protocol.SlashCommand{}
+	}
+	return marshalJSONString(list)
+}
+
+// RefreshHarnessModelsJSON triggers a live model catalog refresh on hostID for one
+// harness (or all harnesses when harness is empty) and returns a JSON array of protocol.HarnessInfo.
+func (b *Bridge) RefreshHarnessModelsJSON(hostID, harness string, force bool) (string, error) {
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	list, err := b.pool.RefreshHarnessModels(ctx, hostID, protocol.HarnessKind(strings.TrimSpace(harness)), force)
+	if err != nil {
+		return "", err
+	}
+	if list == nil {
+		list = []protocol.HarnessInfo{}
 	}
 	return marshalJSONString(list)
 }
@@ -607,6 +882,71 @@ func (b *Bridge) SteerTurnWithID(hostID, sessionID, turnID, instruction, clientM
 	}, clientMsgID)
 }
 
+// StartTurnParamsJSON unmarshals `{"session_id","prompt","attachments","client_msg_id"}`,
+// starts a user turn with optimistic reconciliation, and returns the resolved client_msg_id.
+func (b *Bridge) StartTurnParamsJSON(hostID, paramsJSON string) (string, error) {
+	var p struct {
+		protocol.StartTurnParams
+		ClientMsgID string `json:"client_msg_id,omitempty"`
+	}
+	if err := json.Unmarshal([]byte(paramsJSON), &p); err != nil {
+		return "", err
+	}
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	return b.pool.StartTurn(ctx, hostID, p.StartTurnParams, p.ClientMsgID)
+}
+
+// SteerTurnParamsJSON unmarshals `{"session_id","turn_id","instruction","annotations","client_msg_id"}`,
+// steers an active turn with optimistic reconciliation, and returns the resolved client_msg_id.
+func (b *Bridge) SteerTurnParamsJSON(hostID, paramsJSON string) (string, error) {
+	var p struct {
+		protocol.SteerTurnParams
+		ClientMsgID string `json:"client_msg_id,omitempty"`
+	}
+	if err := json.Unmarshal([]byte(paramsJSON), &p); err != nil {
+		return "", err
+	}
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	return b.pool.SteerTurn(ctx, hostID, p.SteerTurnParams, p.ClientMsgID)
+}
+
+// QueueTurnJSON unmarshals a protocol.QueueTurnParams JSON payload, enqueues a follow-up
+// prompt into the session's FIFO queue, and returns protocol.QueueTurnResult JSON.
+func (b *Bridge) QueueTurnJSON(hostID, paramsJSON string) (string, error) {
+	var params protocol.QueueTurnParams
+	if err := json.Unmarshal([]byte(paramsJSON), &params); err != nil {
+		return "", err
+	}
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	res, err := b.pool.QueueTurn(ctx, hostID, params)
+	if err != nil {
+		return "", err
+	}
+	return marshalJSONString(res)
+}
+
+// DequeueTurn removes a queued follow-up prompt by queueID from sessionID on hostID.
+func (b *Bridge) DequeueTurn(hostID, sessionID, queueID string) error {
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	return b.pool.DequeueTurn(ctx, hostID, sessionID, queueID)
+}
+
+// UpdatePlanJSON unmarshals a protocol.UpdatePlanParams JSON payload and persists
+// human-edited plan steps on hostID.
+func (b *Bridge) UpdatePlanJSON(hostID, paramsJSON string) error {
+	var params protocol.UpdatePlanParams
+	if err := json.Unmarshal([]byte(paramsJSON), &params); err != nil {
+		return err
+	}
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	return b.pool.UpdatePlan(ctx, hostID, params)
+}
+
 // RetryOptimistic re-sends an unconfirmed or failed optimistic message using its original client_msg_id.
 func (b *Bridge) RetryOptimistic(clientMsgID string) error {
 	ctx, cancel := b.rpcContext()
@@ -725,6 +1065,209 @@ func (b *Bridge) ListPeerMessagesJSON(hostID, sessionID string, limit int) (stri
 	return marshalJSONString(res)
 }
 
+// ListPeerMessagesParamsJSON unmarshals a protocol.PeerMessagesParams JSON payload
+// (supporting project_id, session_id, unread_only, mark_read, message_ids, limit)
+// and returns the protocol.PeerMessagesResult JSON.
+func (b *Bridge) ListPeerMessagesParamsJSON(hostID, paramsJSON string) (string, error) {
+	var params protocol.PeerMessagesParams
+	if err := json.Unmarshal([]byte(paramsJSON), &params); err != nil {
+		return "", err
+	}
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	res, err := b.pool.ListPeerMessages(ctx, hostID, params)
+	if err != nil {
+		return "", err
+	}
+	if res.Messages == nil {
+		res.Messages = []protocol.PeerMessage{}
+	}
+	return marshalJSONString(res)
+}
+
+// RefreshHostPeers opportunistically refreshes host-level peer policy and per-project
+// peer presences/overlaps for hostID.
+func (b *Bridge) RefreshHostPeers(hostID string) error {
+	trimmed := strings.TrimSpace(hostID)
+	if trimmed == "" {
+		return protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "host_id must not be empty", nil)
+	}
+	if _, ok := b.pool.HostState(trimmed); !ok {
+		return protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrInvalidParams, "unknown host", map[string]any{"host_id": trimmed})
+	}
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	b.pool.RefreshHostPeers(ctx, trimmed)
+	return nil
+}
+
+// CreatePairInviteJSON requests a new 5-minute protocol.PairingBundle JSON from hostID.
+func (b *Bridge) CreatePairInviteJSON(hostID string) (string, error) {
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	bundle, err := b.pool.CreatePairInvite(ctx, hostID)
+	if err != nil {
+		return "", err
+	}
+	return marshalJSONString(bundle)
+}
+
+// ListPairedClientsJSON returns a JSON array of paired remote client credentials on hostID.
+func (b *Bridge) ListPairedClientsJSON(hostID string) (string, error) {
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	list, err := b.pool.ListPairedClients(ctx, hostID)
+	if err != nil {
+		return "", err
+	}
+	if len(list) == 0 {
+		return "[]", nil
+	}
+	return marshalJSONString(list)
+}
+
+// RevokePairedClient revokes a paired device credential by clientID on hostID.
+func (b *Bridge) RevokePairedClient(hostID, clientID string) error {
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	return b.pool.RevokePairedClient(ctx, hostID, clientID)
+}
+
+// ClassifyApprovalBoundaryJSON classifies a protocol.ApprovalRequest JSON against
+// workspaceRoot using the shared protocol rule engine and returns `{"boundary":"..."}`.
+func (b *Bridge) ClassifyApprovalBoundaryJSON(reqJSON, workspaceRoot string) (string, error) {
+	var req protocol.ApprovalRequest
+	if err := json.Unmarshal([]byte(reqJSON), &req); err != nil {
+		return "", err
+	}
+	boundary := protocol.ClassifyApprovalBoundary(req, workspaceRoot)
+	return marshalJSONString(map[string]string{"boundary": string(boundary)})
+}
+
+// OrderDiffFilesJSON orders a JSON array of protocol.DiffFileStat using protocol.OrderDiffFiles
+// (`"smart"` or `"alpha"`) and returns a JSON array of protocol.OrderedDiffFile.
+func (b *Bridge) OrderDiffFilesJSON(filesJSON, mode string) (string, error) {
+	var files []protocol.DiffFileStat
+	if err := json.Unmarshal([]byte(filesJSON), &files); err != nil {
+		return "", err
+	}
+	ordered := protocol.OrderDiffFiles(files, mode)
+	if ordered == nil {
+		ordered = []protocol.OrderedDiffFile{}
+	}
+	return marshalJSONString(ordered)
+}
+
+// ParseUnifiedPatchJSON parses a unified diff string via protocol.ParseUnifiedPatch
+// and returns a JSON array of protocol.ParsedDiffFile.
+func (b *Bridge) ParseUnifiedPatchJSON(patch string) (string, error) {
+	parsed := protocol.ParseUnifiedPatch(patch)
+	if parsed == nil {
+		parsed = []protocol.ParsedDiffFile{}
+	}
+	return marshalJSONString(parsed)
+}
+
+// FormatSingleHunkPatchJSON unmarshals a protocol.ParsedDiffFile JSON object and formats
+// the standalone unified diff patch for hunkIndex via protocol.FormatSingleHunkPatch,
+// returning the raw unified patch string ready for ApplyHunk or RevertHunk.
+func (b *Bridge) FormatSingleHunkPatchJSON(filePatchJSON string, hunkIndex int) (string, error) {
+	var file protocol.ParsedDiffFile
+	if err := json.Unmarshal([]byte(filePatchJSON), &file); err != nil {
+		return "", err
+	}
+	return protocol.FormatSingleHunkPatch(file, hunkIndex)
+}
+
+// BuildInterleavedTimelineJSON reads sessionID's projected timeline, session metadata,
+// and diff from the Bridge pool snapshot, runs client.BuildInterleavedTimeline, and
+// returns the serialized JSON array of client.TimelineRenderItem.
+func (b *Bridge) BuildInterleavedTimelineJSON(sessionID string) (string, error) {
+	snap := b.pool.Snapshot()
+	sid := strings.TrimSpace(sessionID)
+	tl := snap.Timelines[sid]
+	sess, hasSess := snap.Sessions[sid]
+
+	var diffPtr *protocol.DiffUpdatedPayload
+	if d, ok := snap.Diffs[sid]; ok {
+		diffPtr = &d
+	} else if hasSess && strings.TrimSpace(sess.WorktreeID) != "" {
+		if d, ok := snap.DiffForWorktree(sess.WorktreeID); ok {
+			diffPtr = &d
+		}
+	}
+
+	items := client.BuildInterleavedTimeline(
+		tl,
+		sess.Harness,
+		diffPtr,
+		hasSess && sess.Status == protocol.SessionRunning,
+	)
+	if items == nil {
+		items = []client.TimelineRenderItem{}
+	}
+	return marshalJSONString(items)
+}
+
+// BuildAttentionBucketsJSON classifies active sessions in the current Bridge pool
+// snapshot into prioritized AttentionBuckets JSON (needs_you, working, ready, settled).
+func (b *Bridge) BuildAttentionBucketsJSON() (string, error) {
+	buckets := client.BuildAttentionBuckets(b.pool.Snapshot())
+	return marshalJSONString(buckets)
+}
+
+// ValidateLinearMergeJSON validates linear merge commit-message guardrails and returns
+// client.MergeValidationResult JSON containing valid, error_code, and default_title.
+func (b *Bridge) ValidateLinearMergeJSON(strategy, commitMessage, projectName, sessionTitle string) (string, error) {
+	res := client.ValidateLinearMerge(strategy, commitMessage, projectName, sessionTitle)
+	return marshalJSONString(res)
+}
+
+// RankWorktreeFilesJSON unmarshals filesJSON and modifiedJSON arrays, ranks candidates
+// via client.RankWorktreeFiles, and returns a JSON array of client.RankedFileCandidate.
+func (b *Bridge) RankWorktreeFilesJSON(filesJSON, modifiedJSON, query string, limit int) (string, error) {
+	var files []string
+	if strings.TrimSpace(filesJSON) != "" {
+		if err := json.Unmarshal([]byte(filesJSON), &files); err != nil {
+			return "", err
+		}
+	}
+	var modified []string
+	if strings.TrimSpace(modifiedJSON) != "" {
+		if err := json.Unmarshal([]byte(modifiedJSON), &modified); err != nil {
+			return "", err
+		}
+	}
+	ranked := client.RankWorktreeFiles(files, modified, query, limit)
+	if ranked == nil {
+		ranked = []client.RankedFileCandidate{}
+	}
+	return marshalJSONString(ranked)
+}
+
+// WindowPlanStepsJSON unmarshals a protocol.PlanStep JSON array and returns the compact
+// centered window JSON produced by client.WindowPlanSteps.
+func (b *Bridge) WindowPlanStepsJSON(stepsJSON string, maxUnwindowed, windowSize int) (string, error) {
+	var steps []protocol.PlanStep
+	if strings.TrimSpace(stepsJSON) != "" {
+		if err := json.Unmarshal([]byte(stepsJSON), &steps); err != nil {
+			return "", err
+		}
+	}
+	windowed := client.WindowPlanSteps(steps, maxUnwindowed, windowSize)
+	if windowed == nil {
+		windowed = []protocol.PlanStep{}
+	}
+	return marshalJSONString(windowed)
+}
+
+// ComputeLiveActivityStateJSON computes the unified iOS ActivityKit / Android Live Updates
+// snapshot JSON from the current Bridge pool snapshot.
+func (b *Bridge) ComputeLiveActivityStateJSON() (string, error) {
+	state := client.ComputeLiveActivityState(b.pool.Snapshot())
+	return marshalJSONString(state)
+}
+
 // RespondApproval submits an approval decision ("approve_once", "approve_session", or "deny").
 func (b *Bridge) RespondApproval(hostID, sessionID, approvalID, decision, note string) error {
 	dec := protocol.ApprovalDecision(strings.TrimSpace(decision))
@@ -748,13 +1291,18 @@ func (b *Bridge) RespondApproval(hostID, sessionID, approvalID, decision, note s
 	})
 }
 
-// Close shuts down active host connections held by Bridge.
+// Close shuts down active host connections, PTY streams, and the snapshot coalescer held by Bridge.
 func (b *Bridge) Close() error {
+	_ = b.closeAllPTYs()
 	b.cancel()
+	if b.unsubPool != nil {
+		b.unsubPool()
+	}
 	err := b.pool.Close()
 	for _, st := range b.pool.Hosts() {
 		_ = b.pool.RemoveHost(st.Host.ID)
 	}
+	b.coalescer.Close()
 	return err
 }
 
@@ -771,6 +1319,8 @@ func marshalJSONString(v any) (string, error) {
 }
 
 func (b *Bridge) handlePoolEvent(hostID string, env protocol.EventEnvelope) {
+	b.coalescer.OnEvent(env.Type)
+
 	b.mu.RLock()
 	listener := b.listener
 	b.mu.RUnlock()
@@ -794,6 +1344,8 @@ func (b *Bridge) handleTokenIssued(hostID, accessToken string) {
 }
 
 func (b *Bridge) handlePoolPhase(st client.HostState) {
+	b.coalescer.OnPhaseChange()
+
 	b.mu.RLock()
 	listener := b.listener
 	phaseListener := b.phaseListener

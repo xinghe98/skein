@@ -1,0 +1,2435 @@
+package io.github.xinghe98.skein.state
+
+import io.github.xinghe98.skein.audio.NotificationSoundPrefs
+import io.github.xinghe98.skein.audio.SkeinSoundCue
+import io.github.xinghe98.skein.audio.SkeinSoundPlayer
+import io.github.xinghe98.skein.bridge.ClientBridgeState
+import io.github.xinghe98.skein.bridge.DemoPreviewBridgeClient
+import io.github.xinghe98.skein.bridge.LiveActivityBridge
+import io.github.xinghe98.skein.bridge.LocalPresenterRules
+import io.github.xinghe98.skein.bridge.NoOpLiveActivityBridge
+import io.github.xinghe98.skein.bridge.SkeinMobileClient
+import io.github.xinghe98.skein.i18n.SkeinErrorLocalizer
+import io.github.xinghe98.skein.i18n.SkeinStr
+import io.github.xinghe98.skein.i18n.UiMessageSpec
+import io.github.xinghe98.skein.i18n.resolveEffectiveLocaleTag
+import io.github.xinghe98.skein.platform.IsoTimeParser
+import io.github.xinghe98.skein.platform.PlatformLock
+import io.github.xinghe98.skein.platform.createPlatformLiveClient
+import io.github.xinghe98.skein.platform.currentEpochMillis
+import io.github.xinghe98.skein.platform.currentIsoTimestamp
+import io.github.xinghe98.skein.platform.randomUuidString
+import io.github.xinghe98.skein.protocol.ApprovalRequest
+import io.github.xinghe98.skein.protocol.AttentionBucketsDto
+import io.github.xinghe98.skein.protocol.BranchRef
+import io.github.xinghe98.skein.protocol.ContextAttachment
+import io.github.xinghe98.skein.protocol.ContextHandoffPacket
+import io.github.xinghe98.skein.protocol.DiffFileStat
+import io.github.xinghe98.skein.protocol.DiffUpdatedPayload
+import io.github.xinghe98.skein.protocol.FileOverlap
+import io.github.xinghe98.skein.protocol.HostInfo
+import io.github.xinghe98.skein.protocol.HostState
+import io.github.xinghe98.skein.protocol.InlineAnnotation
+import io.github.xinghe98.skein.protocol.LiveActivitySnapshotDto
+import io.github.xinghe98.skein.protocol.MemoryRecord
+import io.github.xinghe98.skein.protocol.MergeValidationResultDto
+import io.github.xinghe98.skein.protocol.OrderedDiffFile
+import io.github.xinghe98.skein.protocol.PairedClient
+import io.github.xinghe98.skein.protocol.PairingBundle
+import io.github.xinghe98.skein.protocol.ParsedDiffFile
+import io.github.xinghe98.skein.protocol.PeerPolicy
+import io.github.xinghe98.skein.protocol.PeerPresence
+import io.github.xinghe98.skein.protocol.PlanStep
+import io.github.xinghe98.skein.protocol.Project
+import io.github.xinghe98.skein.protocol.ProtocolConstants
+import io.github.xinghe98.skein.protocol.ProtocolJson
+import io.github.xinghe98.skein.protocol.RankedFileCandidateDto
+import io.github.xinghe98.skein.protocol.Session
+import io.github.xinghe98.skein.protocol.SessionDigest
+import io.github.xinghe98.skein.protocol.SessionTimeline
+import io.github.xinghe98.skein.protocol.SlashCommand
+import io.github.xinghe98.skein.protocol.TimelineRenderItemDto
+import io.github.xinghe98.skein.protocol.WorktreeInfo
+import io.github.xinghe98.skein.security.TokenStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+
+enum class MainTab {
+    HOSTS,
+    SESSIONS,
+    APPROVALS,
+    SETTINGS,
+}
+
+sealed class DetailRoute {
+    data class ThreadTimeline(val sessionId: String) : DetailRoute()
+    data object QrPairing : DetailRoute()
+}
+
+enum class SessionFilter {
+    ALL,
+    NEEDS_APPROVAL,
+    RUNNING,
+    IDLE,
+}
+
+enum class SkeinThemeId(val id: String) {
+    T3_DARK("t3_dark"),
+    EVERFOREST("everforest"),
+    GRUVBOX("gruvbox"),
+    T3_LIGHT("t3_light"),
+    ZERON_DARK("zeron_dark"),
+    ZERON_LIGHT("zeron_light");
+
+    companion object {
+        fun fromId(raw: String?): SkeinThemeId =
+            entries.firstOrNull { it.id == raw } ?: T3_DARK
+    }
+}
+
+enum class AppLanguage(val tag: String) {
+    AUTO("auto"),
+    EN_US("en-US"),
+    ZH_CN("zh-CN");
+
+    companion object {
+        fun fromTag(raw: String?): AppLanguage =
+            entries.firstOrNull { it.tag.equals(raw, ignoreCase = true) } ?: AUTO
+    }
+}
+
+enum class SidebarViewMode(val id: String) {
+    ATTENTION("attention"),
+    PROJECTS("projects");
+
+    companion object {
+        fun fromId(raw: String?): SidebarViewMode =
+            entries.firstOrNull { it.id.equals(raw, ignoreCase = true) } ?: ATTENTION
+    }
+}
+
+enum class DiffOrderMode(val id: String) {
+    SMART("smart"),
+    ALPHA("alpha");
+
+    companion object {
+        fun fromId(raw: String?): DiffOrderMode =
+            entries.firstOrNull { it.id.equals(raw, ignoreCase = true) } ?: SMART
+    }
+}
+
+enum class ApprovalPolicyMode(val id: String) {
+    BOUNDARY("boundary"),
+    ASK_ALL("ask_all");
+
+    companion object {
+        fun fromId(raw: String?): ApprovalPolicyMode =
+            entries.firstOrNull { it.id.equals(raw, ignoreCase = true) } ?: BOUNDARY
+    }
+}
+
+data class DraftSessionState(
+    val hostId: String = "",
+    val projectId: String = "",
+    val worktreeId: String = "",
+    val branch: String = "",
+    val baseBranch: String = "",
+    val createWorktree: Boolean = false,
+    val harness: String = ProtocolConstants.HARNESS_CODEX,
+    val model: String = "",
+    val reasoningEffort: String = "",
+    val accessMode: String = ProtocolConstants.ACCESS_ASK,
+    val nonPlanAccessMode: String = ProtocolConstants.ACCESS_ASK,
+    val prompt: String = "",
+    val attachments: List<ContextAttachment> = emptyList(),
+    val isSubmitting: Boolean = false,
+)
+
+data class ActivePtyState(
+    val ptyId: String,
+    val hostId: String,
+    val worktreeId: String = "",
+    val cwd: String = "",
+    val outputChunks: List<String> = emptyList(),
+    val closed: Boolean = false,
+    val closeError: String = "",
+) {
+    val fullOutput: String get() = outputChunks.joinToString("")
+}
+
+data class SecurityBlockingAlert(
+    val hostId: String,
+    val hostName: String,
+    val errorCode: String,
+    val expectedFingerprint: String,
+    val actualFingerprint: String,
+) {
+    val isRelayAuthFailure: Boolean
+        get() = errorCode == ProtocolConstants.ERR_RELAY_E2EE_AUTH_FAILED
+}
+
+data class PairingDraftState(
+    val rawInput: String = "",
+    val previewBundle: PairingBundle? = null,
+    val isShortCodeHint: Boolean = false,
+    val parseError: UiMessageSpec? = null,
+    val expiresAtEpochMs: Long = 0L,
+    val remainingSeconds: Long = 0L,
+    val isExpired: Boolean = false,
+    val isPairingInFlight: Boolean = false,
+)
+
+data class SkeinUiState(
+    val currentTab: MainTab = MainTab.HOSTS,
+    val detailRoute: DetailRoute? = null,
+    val hosts: List<HostState> = emptyList(),
+    val projects: List<Project> = emptyList(),
+    val sessions: List<Session> = emptyList(),
+    val timelines: Map<String, SessionTimeline> = emptyMap(),
+    val digests: Map<String, SessionDigest> = emptyMap(),
+    val approvals: List<ApprovalRequest> = emptyList(),
+    val sessionFilter: SessionFilter = SessionFilter.ALL,
+    val securityAlert: SecurityBlockingAlert? = null,
+    val pairingDraft: PairingDraftState = PairingDraftState(),
+    val theme: SkeinThemeId = SkeinThemeId.T3_DARK,
+    val language: AppLanguage = AppLanguage.AUTO,
+    val demoMode: Boolean = false,
+    val schemaVersion: String = ProtocolConstants.SCHEMA_VERSION,
+    val bannerMessage: UiMessageSpec? = null,
+    val sidebarView: SidebarViewMode = SidebarViewMode.ATTENTION,
+    val insetCards: Boolean = true,
+    val diffOrder: DiffOrderMode = DiffOrderMode.SMART,
+    val showArchivedSessions: Boolean = false,
+    val worktrees: Map<String, List<WorktreeInfo>> = emptyMap(),
+    val branches: Map<String, List<BranchRef>> = emptyMap(),
+    val worktreeFiles: Map<String, List<String>> = emptyMap(),
+    val sessionCommands: Map<String, List<SlashCommand>> = emptyMap(),
+    val diffs: Map<String, DiffUpdatedPayload> = emptyMap(),
+    val plans: Map<String, List<PlanStep>> = emptyMap(),
+    val peerOverlaps: Map<String, List<FileOverlap>> = emptyMap(),
+    val peerPresences: Map<String, PeerPresence> = emptyMap(),
+    val peerPolicies: Map<String, PeerPolicy> = emptyMap(),
+    val pairedClientsByHost: Map<String, List<PairedClient>> = emptyMap(),
+    val activePairInvite: PairingBundle? = null,
+    val pairInviteRemainingSec: Long = 0L,
+    val draftSession: DraftSessionState? = null,
+    val pendingAnnotationsBySession: Map<String, List<InlineAnnotation>> = emptyMap(),
+    val nonPlanAccessModeBySession: Map<String, String> = emptyMap(),
+    val activePty: ActivePtyState? = null,
+    val quickPickerOpen: Boolean = false,
+    val projectOpenModalVisible: Boolean = false,
+    val projectModalDismissedEmpty: Boolean = false,
+    val defaultHarness: String = ProtocolConstants.HARNESS_CODEX,
+    val defaultAccessMode: String = ProtocolConstants.ACCESS_ASK,
+    val approvalPolicy: ApprovalPolicyMode = ApprovalPolicyMode.BOUNDARY,
+    val starredModels: Set<String> = emptySet(),
+    val soundPrefs: NotificationSoundPrefs = NotificationSoundPrefs(),
+    val commitConflictFiles: List<String> = emptyList(),
+    val handoffPreview: ContextHandoffPacket? = null,
+    val memoriesByProject: Map<String, List<MemoryRecord>> = emptyMap(),
+    val liveActivitySnapshot: LiveActivitySnapshotDto = LiveActivitySnapshotDto(),
+) {
+    val syncingHosts: List<HostState>
+        get() = hosts.filter { it.isSyncing }
+
+    val isAnyHostSyncing: Boolean
+        get() = syncingHosts.isNotEmpty()
+
+    val syncProgressLabelArg: String
+        get() {
+            val host = syncingHosts.firstOrNull() ?: return ""
+            return if (host.syncTargetSeq > 0) {
+                "${host.host.name} ${host.syncLocalSeq}/${host.syncTargetSeq}"
+            } else {
+                host.host.name
+            }
+        }
+
+    val visibleSessions: List<Session>
+        get() = if (showArchivedSessions) sessions else sessions.filterNot { it.archived }
+
+    val filteredSessions: List<Session>
+        get() = visibleSessions.filter { s ->
+            when (sessionFilter) {
+                SessionFilter.ALL -> true
+                SessionFilter.NEEDS_APPROVAL ->
+                    s.status == ProtocolConstants.SESSION_WAITING_APPROVAL || s.unreadApprovals > 0
+                SessionFilter.RUNNING -> s.status == ProtocolConstants.SESSION_RUNNING
+                SessionFilter.IDLE -> s.status == ProtocolConstants.SESSION_IDLE
+            }
+        }
+
+    val needsYouSessions: List<Session>
+        get() = visibleSessions.filter { s ->
+            s.status == ProtocolConstants.SESSION_WAITING_APPROVAL ||
+                s.unreadApprovals > 0 ||
+                s.status == ProtocolConstants.SESSION_ERROR
+        }
+
+    val workingSessions: List<Session>
+        get() = visibleSessions.filter { s ->
+            s.status == ProtocolConstants.SESSION_RUNNING && s.unreadApprovals == 0
+        }
+
+    val settledSessions: List<Session>
+        get() = visibleSessions.filter { s ->
+            s.status != ProtocolConstants.SESSION_RUNNING &&
+                s.status != ProtocolConstants.SESSION_WAITING_APPROVAL &&
+                s.status != ProtocolConstants.SESSION_ERROR &&
+                s.unreadApprovals == 0
+        }
+
+    fun worktreeForSession(sessionId: String): WorktreeInfo? {
+        val sess = sessions.firstOrNull { it.id == sessionId } ?: return null
+        if (sess.worktreeId.isBlank()) return null
+        return worktrees[sess.projectId]?.firstOrNull { it.id == sess.worktreeId }
+            ?: worktrees.values.flatten().firstOrNull { it.id == sess.worktreeId }
+    }
+
+    fun diffForSession(sessionId: String): DiffUpdatedPayload? {
+        val sess = sessions.firstOrNull { it.id == sessionId } ?: return null
+        if (sess.worktreeId.isNotBlank()) {
+            diffs[sess.worktreeId]?.let { return it }
+            diffs.values.firstOrNull { it.worktreeId == sess.worktreeId }?.let { return it }
+        }
+        return diffs[sessionId]
+    }
+
+    fun overlapsForSession(sessionId: String): List<FileOverlap> {
+        val sess = sessions.firstOrNull { it.id == sessionId }
+        val candidates = if (sess != null && sess.projectId.isNotBlank()) {
+            peerOverlaps[sess.projectId].orEmpty()
+        } else {
+            peerOverlaps.values.flatten()
+        }
+        return candidates.filter { sessionId in it.sessionIds }
+    }
+
+    fun effectivePeerPolicy(hostId: String, projectId: String = ""): PeerPolicy {
+        if (projectId.isNotBlank()) {
+            peerPolicies[projectId]?.let { return it }
+        }
+        if (hostId.isNotBlank()) {
+            peerPolicies[hostId]?.let { return it }
+        }
+        return PeerPolicy()
+    }
+
+    fun isHostSyncingForSession(sessionId: String): Boolean {
+        if (!isAnyHostSyncing) return false
+        val sessionHostId = sessions.firstOrNull { it.id == sessionId }?.hostId.orEmpty()
+        return if (sessionHostId.isBlank()) {
+            true
+        } else {
+            syncingHosts.any { it.host.id == sessionHostId } || isAnyHostSyncing
+        }
+    }
+}
+
+interface AppPreferences {
+    fun getThemeId(): SkeinThemeId
+    fun setThemeId(theme: SkeinThemeId)
+    fun getLanguage(): AppLanguage
+    fun setLanguage(language: AppLanguage)
+    fun isDemoMode(): Boolean
+    fun setDemoMode(enabled: Boolean)
+    fun getSidebarView(): SidebarViewMode = SidebarViewMode.ATTENTION
+    fun setSidebarView(mode: SidebarViewMode) = Unit
+    fun isInsetCards(): Boolean = true
+    fun setInsetCards(enabled: Boolean) = Unit
+    fun getDiffOrder(): DiffOrderMode = DiffOrderMode.SMART
+    fun setDiffOrder(mode: DiffOrderMode) = Unit
+    fun getDefaultHarness(): String = ProtocolConstants.HARNESS_CODEX
+    fun setDefaultHarness(harness: String) = Unit
+    fun getDefaultAccessMode(): String = ProtocolConstants.ACCESS_ASK
+    fun setDefaultAccessMode(mode: String) = Unit
+    fun getApprovalPolicy(): ApprovalPolicyMode = ApprovalPolicyMode.BOUNDARY
+    fun setApprovalPolicy(mode: ApprovalPolicyMode) = Unit
+    fun getStarredModels(): Set<String> = emptySet()
+    fun setStarredModels(models: Set<String>) = Unit
+    fun getSoundPrefs(): NotificationSoundPrefs = NotificationSoundPrefs()
+    fun setSoundPrefs(prefs: NotificationSoundPrefs) = Unit
+}
+
+class InMemoryAppPreferences(
+    private var theme: SkeinThemeId = SkeinThemeId.T3_DARK,
+    private var language: AppLanguage = AppLanguage.AUTO,
+    private var demoMode: Boolean = false,
+    private var sidebarView: SidebarViewMode = SidebarViewMode.ATTENTION,
+    private var insetCards: Boolean = true,
+    private var diffOrder: DiffOrderMode = DiffOrderMode.SMART,
+    private var defaultHarness: String = ProtocolConstants.HARNESS_CODEX,
+    private var defaultAccessMode: String = ProtocolConstants.ACCESS_ASK,
+    private var approvalPolicy: ApprovalPolicyMode = ApprovalPolicyMode.BOUNDARY,
+    private var starredModels: Set<String> = emptySet(),
+    private var soundPrefs: NotificationSoundPrefs = NotificationSoundPrefs(),
+) : AppPreferences {
+    override fun getThemeId(): SkeinThemeId = theme
+    override fun setThemeId(theme: SkeinThemeId) {
+        this.theme = theme
+    }
+
+    override fun getLanguage(): AppLanguage = language
+    override fun setLanguage(language: AppLanguage) {
+        this.language = language
+    }
+
+    override fun isDemoMode(): Boolean = demoMode
+    override fun setDemoMode(enabled: Boolean) {
+        this.demoMode = enabled
+    }
+
+    override fun getSidebarView(): SidebarViewMode = sidebarView
+    override fun setSidebarView(mode: SidebarViewMode) {
+        this.sidebarView = mode
+    }
+
+    override fun isInsetCards(): Boolean = insetCards
+    override fun setInsetCards(enabled: Boolean) {
+        this.insetCards = enabled
+    }
+
+    override fun getDiffOrder(): DiffOrderMode = diffOrder
+    override fun setDiffOrder(mode: DiffOrderMode) {
+        this.diffOrder = mode
+    }
+
+    override fun getDefaultHarness(): String = defaultHarness
+    override fun setDefaultHarness(harness: String) {
+        this.defaultHarness = harness
+    }
+
+    override fun getDefaultAccessMode(): String = defaultAccessMode
+    override fun setDefaultAccessMode(mode: String) {
+        this.defaultAccessMode = mode
+    }
+
+    override fun getApprovalPolicy(): ApprovalPolicyMode = approvalPolicy
+    override fun setApprovalPolicy(mode: ApprovalPolicyMode) {
+        this.approvalPolicy = mode
+    }
+
+    override fun getStarredModels(): Set<String> = starredModels
+    override fun setStarredModels(models: Set<String>) {
+        this.starredModels = models.toSet()
+    }
+
+    override fun getSoundPrefs(): NotificationSoundPrefs = soundPrefs
+    override fun setSoundPrefs(prefs: NotificationSoundPrefs) {
+        this.soundPrefs = prefs
+    }
+}
+
+typealias SkeinAppStore = SkeinAppViewModel
+
+/**
+ * Pure multiplatform unidirectional state controller shared across Android and iOS.
+ */
+class SkeinAppViewModel(
+    private val tokenStore: TokenStore,
+    private val preferences: AppPreferences = InMemoryAppPreferences(),
+    private val liveClientFactory: () -> SkeinMobileClient = { createPlatformLiveClient() },
+    private val demoClientFactory: () -> SkeinMobileClient = { DemoPreviewBridgeClient() },
+    private val nowMsProvider: () -> Long = { currentEpochMillis() },
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+    private val onLocaleApplied: (AppLanguage) -> Unit = {},
+    private val soundPlayer: SkeinSoundPlayer = SkeinSoundPlayer(
+        initialPrefs = preferences.getSoundPrefs(),
+        headlessMode = true,
+    ),
+    private val liveActivityBridge: LiveActivityBridge = NoOpLiveActivityBridge,
+) {
+    private val _uiState = MutableStateFlow(
+        SkeinUiState(
+            theme = preferences.getThemeId(),
+            language = preferences.getLanguage(),
+            demoMode = preferences.isDemoMode(),
+            sidebarView = preferences.getSidebarView(),
+            insetCards = preferences.isInsetCards(),
+            diffOrder = preferences.getDiffOrder(),
+            defaultHarness = preferences.getDefaultHarness(),
+            defaultAccessMode = preferences.getDefaultAccessMode(),
+            approvalPolicy = preferences.getApprovalPolicy(),
+            starredModels = preferences.getStarredModels(),
+            soundPrefs = preferences.getSoundPrefs(),
+        ),
+    )
+    val uiState: StateFlow<SkeinUiState> = _uiState.asStateFlow()
+
+    private val vmJob = SupervisorJob(scope.coroutineContext[Job])
+    private val vmScope = CoroutineScope(scope.coroutineContext + vmJob)
+
+    private var activeClient: SkeinMobileClient? = null
+    private var collectorJobs: List<Job> = emptyList()
+    private var countdownJob: Job? = null
+    private var inviteCountdownJob: Job? = null
+
+    private val mapLock = PlatformLock()
+    private val peerPolicySeq = HashMap<String, Long>()
+    private val optimisticPeerPolicyKeys = HashSet<String>()
+    private val lastPersistedSeqByHost = HashMap<String, Long>()
+    private val lastSeqFlushMsByHost = HashMap<String, Long>()
+
+    private var hasBaselineSnapshot = false
+    private var prevApprovalIds: Set<String> = emptySet()
+    private var prevSessionStatusById: Map<String, String> = emptyMap()
+    private var prevSessionErrorKeyById: Map<String, String> = emptyMap()
+    private var prevHostPhaseById: Map<String, String> = emptyMap()
+    private var wasLiveActivityActive = false
+
+    init {
+        soundPlayer.setPrefs(preferences.getSoundPrefs())
+        attachClient(demoMode = preferences.isDemoMode(), restorePersisted = true)
+    }
+
+    fun selectTab(tab: MainTab) {
+        _uiState.update { it.copy(currentTab = tab, detailRoute = null) }
+    }
+
+    fun openThread(sessionId: String) {
+        _uiState.update {
+            it.copy(
+                draftSession = null,
+                detailRoute = DetailRoute.ThreadTimeline(sessionId),
+            )
+        }
+    }
+
+    fun openPairing() {
+        _uiState.update { it.copy(detailRoute = DetailRoute.QrPairing) }
+    }
+
+    fun closeDetail() {
+        _uiState.update { it.copy(detailRoute = null) }
+    }
+
+    /**
+     * Parses cross-platform `skein://` deep links emitted by iOS Dynamic Island,
+     * Lock Screen Live Activities, and Android Live Updates notifications:
+     * - `skein://session/<sessionId>?host=<hostId>` -> navigates to that thread
+     * - `skein://approvals` -> opens the global Approvals tab
+     * - `skein://hosts` / `skein://sessions` / `skein://settings` / `skein://pairing`
+     */
+    fun handleDeepLink(url: String) {
+        val raw = url.trim()
+        if (!raw.startsWith("skein://", ignoreCase = true)) return
+        val withoutScheme = raw.substring("skein://".length)
+        val qIdx = withoutScheme.indexOf('?')
+        val pathPart = (if (qIdx >= 0) withoutScheme.substring(0, qIdx) else withoutScheme).trim('/')
+        val queryPart = if (qIdx >= 0) withoutScheme.substring(qIdx + 1) else ""
+        val queryParams = parseQueryParams(queryPart)
+
+        val segments = pathPart.split('/').filter { it.isNotEmpty() }
+        if (segments.isEmpty()) return
+
+        when (segments[0].lowercase()) {
+            "session", "sessions", "thread" -> {
+                val sid = segments.getOrNull(1)?.let(::percentDecode)?.trim().orEmpty()
+                if (sid.isNotEmpty()) {
+                    val hostId = queryParams["host"]?.trim().orEmpty()
+                    _uiState.update {
+                        it.copy(
+                            currentTab = MainTab.SESSIONS,
+                            draftSession = null,
+                            detailRoute = DetailRoute.ThreadTimeline(sid),
+                        )
+                    }
+                    if (hostId.isNotEmpty() && _uiState.value.hosts.any { it.host.id == hostId && it.isLive }) {
+                        hydrateHost(hostId)
+                    }
+                } else {
+                    selectTab(MainTab.SESSIONS)
+                }
+            }
+            "approvals", "approval" -> selectTab(MainTab.APPROVALS)
+            "hosts", "host" -> selectTab(MainTab.HOSTS)
+            "settings" -> selectTab(MainTab.SETTINGS)
+            "pair", "pairing" -> openPairing()
+        }
+    }
+
+    fun setSessionFilter(filter: SessionFilter) {
+        _uiState.update { it.copy(sessionFilter = filter) }
+    }
+
+    fun setTheme(theme: SkeinThemeId) {
+        preferences.setThemeId(theme)
+        _uiState.update { it.copy(theme = theme) }
+        forwardLiveActivity(_uiState.value.liveActivitySnapshot)
+    }
+
+    fun setLanguage(language: AppLanguage) {
+        preferences.setLanguage(language)
+        val effectiveLocale = resolveEffectiveLocaleTag(language.tag)
+        activeClient?.setLocale(effectiveLocale)
+        _uiState.update { it.copy(language = language) }
+        onLocaleApplied(language)
+        forwardLiveActivity(_uiState.value.liveActivitySnapshot)
+    }
+
+    fun setDemoMode(enabled: Boolean) {
+        if (_uiState.value.demoMode == enabled) return
+        preferences.setDemoMode(enabled)
+        _uiState.update {
+            it.copy(
+                demoMode = enabled,
+                securityAlert = null,
+                bannerMessage = null,
+                detailRoute = null,
+            )
+        }
+        attachClient(demoMode = enabled, restorePersisted = !enabled)
+    }
+
+    fun dismissBanner() {
+        _uiState.update { it.copy(bannerMessage = null) }
+    }
+
+    fun onPairingInputChanged(raw: String) {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) {
+            countdownJob?.cancel()
+            _uiState.update {
+                it.copy(pairingDraft = PairingDraftState())
+            }
+            return
+        }
+        if (SkeinErrorLocalizer.isPairingShortCode(trimmed)) {
+            countdownJob?.cancel()
+            _uiState.update {
+                it.copy(
+                    pairingDraft = PairingDraftState(
+                        rawInput = raw,
+                        isShortCodeHint = true,
+                        parseError = UiMessageSpec.StringKeySpec(SkeinStr.pairing_short_code_hint),
+                    ),
+                )
+            }
+            return
+        }
+        val parsed = activeClient?.parsePairingPreview(trimmed)
+        if (parsed != null && parsed.isSuccess) {
+            val bundle = parsed.getOrThrow()
+            val expMs = parseIsoEpochMs(bundle.expiresAt)
+            val nowMs = nowMsProvider()
+            val remSec = computeRemainingSeconds(expMs, nowMs)
+            val expired = expMs > 0L && remSec <= 0L
+            _uiState.update {
+                it.copy(
+                    pairingDraft = PairingDraftState(
+                        rawInput = raw,
+                        previewBundle = bundle,
+                        expiresAtEpochMs = expMs,
+                        remainingSeconds = remSec,
+                        isExpired = expired,
+                    ),
+                )
+            }
+            if (expMs > 0L && !expired) {
+                startCountdownTicker()
+            } else {
+                countdownJob?.cancel()
+            }
+        } else {
+            countdownJob?.cancel()
+            val errMsg = parsed?.exceptionOrNull()?.message.orEmpty()
+            _uiState.update {
+                it.copy(
+                    pairingDraft = PairingDraftState(
+                        rawInput = raw,
+                        parseError = UiMessageSpec.StringKeySpec(SkeinStr.pairing_parse_error, listOf(errMsg)),
+                    ),
+                )
+            }
+        }
+    }
+
+    fun onQrPayloadScanned(rawPayload: String) {
+        if (_uiState.value.pairingDraft.rawInput == rawPayload) return
+        onPairingInputChanged(rawPayload)
+    }
+
+    fun clearPairingDraft() {
+        countdownJob?.cancel()
+        _uiState.update { it.copy(pairingDraft = PairingDraftState()) }
+    }
+
+    fun submitPairingAndConnect() {
+        val draft = _uiState.value.pairingDraft
+        val bundle = draft.previewBundle ?: return
+        if (draft.isPairingInFlight) return
+        val client = activeClient ?: return
+
+        _uiState.update {
+            it.copy(pairingDraft = it.pairingDraft.copy(isPairingInFlight = true), bannerMessage = null)
+        }
+        vmScope.launch {
+            val result = client.registerAndConnectPairing(draft.rawInput.trim())
+            result.onSuccess { host ->
+                if (!_uiState.value.demoMode) {
+                    tokenStore.saveHost(host)
+                }
+                countdownJob?.cancel()
+                _uiState.update {
+                    it.copy(
+                        pairingDraft = PairingDraftState(),
+                        detailRoute = null,
+                        currentTab = MainTab.HOSTS,
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        pairingDraft = it.pairingDraft.copy(isPairingInFlight = false),
+                        bannerMessage = SkeinErrorLocalizer.fromThrowable(err),
+                    )
+                }
+                if (bundle.hostName.isNotBlank()) {
+                    // Keep draft visible so user can inspect or retry.
+                }
+            }
+        }
+    }
+
+    fun connectHost(hostId: String) {
+        val client = activeClient ?: return
+        vmScope.launch {
+            client.connectHost(hostId).onFailure { err ->
+                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+            }
+        }
+    }
+
+    fun disconnectHost(hostId: String) {
+        flushHostSeq(hostId, force = true)
+        val client = activeClient ?: return
+        vmScope.launch {
+            client.disconnectHost(hostId).onFailure { err ->
+                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+            }
+        }
+    }
+
+    fun removeHost(hostId: String) {
+        val client = activeClient ?: return
+        vmScope.launch {
+            client.removeHost(hostId)
+            if (!_uiState.value.demoMode) {
+                tokenStore.removeHost(hostId)
+            }
+            mapLock.withLock {
+                lastPersistedSeqByHost.remove(hostId)
+                lastSeqFlushMsByHost.remove(hostId)
+            }
+        }
+    }
+
+    fun hydrateHost(hostId: String) {
+        val client = activeClient ?: return
+        vmScope.launch {
+            client.hydrateHostWorkspace(hostId).onFailure { err ->
+                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+            }
+        }
+    }
+
+    fun addHostManually(
+        name: String,
+        mode: String,
+        address: String,
+        token: String = "",
+        autoConnect: Boolean = true,
+    ) {
+        val trimmedAddress = address.trim()
+        if (trimmedAddress.isEmpty()) return
+        val resolvedName = name.trim().ifEmpty { trimmedAddress }
+        val resolvedMode = mode.trim().ifEmpty {
+            if (trimmedAddress.lowercase().startsWith("ssh://")) {
+                ProtocolConstants.TRANSPORT_SSH
+            } else {
+                ProtocolConstants.TRANSPORT_LOCAL
+            }
+        }
+        val hostId = "host-${resolvedName.lowercase().replace(Regex("[^a-z0-9-]"), "-")}-${randomUuidString().take(4)}"
+        val host = HostInfo(
+            id = hostId,
+            name = resolvedName,
+            mode = resolvedMode,
+            address = trimmedAddress,
+        )
+        val client = activeClient ?: return
+        vmScope.launch {
+            client.addHostManually(host, token.trim(), 0L).onSuccess { registered ->
+                if (!_uiState.value.demoMode) {
+                    tokenStore.saveHost(registered, token.trim())
+                }
+                if (autoConnect) {
+                    client.connectHost(registered.id)
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+            }
+        }
+    }
+
+    fun createPairInvite(hostId: String) {
+        val client = activeClient ?: return
+        vmScope.launch {
+            client.createPairInvite(hostId).onSuccess { bundle ->
+                val expMs = parseIsoEpochMs(bundle.expiresAt)
+                val remSec = computeRemainingSeconds(expMs, nowMsProvider())
+                _uiState.update {
+                    it.copy(
+                        activePairInvite = bundle,
+                        pairInviteRemainingSec = remSec,
+                    )
+                }
+                if (expMs > 0L && remSec > 0L) {
+                    startInviteCountdownTicker(expMs)
+                } else {
+                    inviteCountdownJob?.cancel()
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+            }
+        }
+    }
+
+    fun dismissPairInvite() {
+        inviteCountdownJob?.cancel()
+        _uiState.update { it.copy(activePairInvite = null, pairInviteRemainingSec = 0L) }
+    }
+
+    fun refreshPairedClients(hostId: String) {
+        val client = activeClient ?: return
+        vmScope.launch {
+            client.listPairedClients(hostId).onSuccess { list ->
+                _uiState.update { cur ->
+                    cur.copy(pairedClientsByHost = cur.pairedClientsByHost + (hostId to list))
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+            }
+        }
+    }
+
+    fun revokePairedClient(hostId: String, clientId: String) {
+        val client = activeClient ?: return
+        vmScope.launch {
+            client.revokePairedClient(hostId, clientId).onSuccess {
+                refreshPairedClients(hostId)
+            }.onFailure { err ->
+                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+            }
+        }
+    }
+
+    // --- Sidebar, Preferences & Modals ---
+
+    fun setSidebarView(mode: SidebarViewMode) {
+        preferences.setSidebarView(mode)
+        _uiState.update { it.copy(sidebarView = mode) }
+    }
+
+    fun setInsetCards(enabled: Boolean) {
+        preferences.setInsetCards(enabled)
+        _uiState.update { it.copy(insetCards = enabled) }
+    }
+
+    fun setDiffOrder(mode: DiffOrderMode) {
+        preferences.setDiffOrder(mode)
+        _uiState.update { it.copy(diffOrder = mode) }
+    }
+
+    fun setShowArchivedSessions(show: Boolean) {
+        _uiState.update { it.copy(showArchivedSessions = show) }
+    }
+
+    fun setDefaultHarness(harness: String) {
+        val trimmed = harness.trim().ifEmpty { ProtocolConstants.HARNESS_CODEX }
+        preferences.setDefaultHarness(trimmed)
+        _uiState.update { it.copy(defaultHarness = trimmed) }
+    }
+
+    fun setDefaultAccessMode(mode: String) {
+        val trimmed = mode.trim().ifEmpty { ProtocolConstants.ACCESS_ASK }
+        preferences.setDefaultAccessMode(trimmed)
+        _uiState.update { it.copy(defaultAccessMode = trimmed) }
+    }
+
+    fun setApprovalPolicy(mode: ApprovalPolicyMode) {
+        preferences.setApprovalPolicy(mode)
+        _uiState.update { it.copy(approvalPolicy = mode) }
+    }
+
+    fun toggleStarredModel(modelKey: String) {
+        val key = modelKey.trim()
+        if (key.isEmpty()) return
+        val next = _uiState.value.starredModels.toMutableSet().apply {
+            if (!add(key)) remove(key)
+        }.toSet()
+        preferences.setStarredModels(next)
+        _uiState.update { it.copy(starredModels = next) }
+    }
+
+    fun setSoundPrefs(prefs: NotificationSoundPrefs) {
+        preferences.setSoundPrefs(prefs)
+        soundPlayer.setPrefs(prefs)
+        _uiState.update { it.copy(soundPrefs = prefs) }
+    }
+
+    fun playTestSoundCue(cue: SkeinSoundCue) {
+        soundPlayer.play(cue)
+    }
+
+    fun openQuickPicker() {
+        _uiState.update { it.copy(quickPickerOpen = true) }
+    }
+
+    fun closeQuickPicker() {
+        _uiState.update { it.copy(quickPickerOpen = false) }
+    }
+
+    fun openProjectModal() {
+        _uiState.update { it.copy(projectOpenModalVisible = true) }
+    }
+
+    fun closeProjectModal(dismissedEmpty: Boolean = false) {
+        _uiState.update {
+            it.copy(
+                projectOpenModalVisible = false,
+                projectModalDismissedEmpty = dismissedEmpty || it.projectModalDismissedEmpty,
+            )
+        }
+    }
+
+    // --- Projects, Worktrees, Branches, Files, Diff & Linear Merge ---
+
+    fun openProject(hostId: String, rootPath: String, name: String = "") {
+        val trimmedPath = rootPath.trim()
+        if (trimmedPath.isEmpty()) {
+            _uiState.update { it.copy(bannerMessage = UiMessageSpec.StringKeySpec(SkeinStr.project_err_empty_path)) }
+            return
+        }
+        val client = activeClient ?: return
+        vmScope.launch {
+            client.openProjectWithName(hostId, trimmedPath, name.trim()).onSuccess { proj ->
+                _uiState.update {
+                    it.copy(
+                        projectOpenModalVisible = false,
+                        projectModalDismissedEmpty = false,
+                    )
+                }
+                refreshWorktrees(hostId, proj.id)
+                refreshBranches(hostId, proj.id)
+            }.onFailure { err ->
+                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+            }
+        }
+    }
+
+    fun removeProject(hostId: String, projectId: String) {
+        val client = activeClient ?: return
+        vmScope.launch {
+            client.removeProject(hostId, projectId).onFailure { err ->
+                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+            }
+        }
+    }
+
+    fun refreshWorktrees(hostId: String, projectId: String) {
+        val client = activeClient ?: return
+        vmScope.launch {
+            client.listWorktrees(hostId, projectId).onSuccess { list ->
+                _uiState.update { cur ->
+                    cur.copy(worktrees = cur.worktrees + (projectId to list))
+                }
+            }
+        }
+    }
+
+    fun createWorktree(hostId: String, projectId: String, branch: String = "", baseBranch: String = "") {
+        val client = activeClient ?: return
+        vmScope.launch {
+            client.createWorktree(hostId, projectId, branch, baseBranch).onSuccess {
+                refreshWorktrees(hostId, projectId)
+                refreshBranches(hostId, projectId)
+            }.onFailure { err ->
+                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+            }
+        }
+    }
+
+    fun removeWorktree(hostId: String, projectId: String, worktreeId: String, force: Boolean = false) {
+        val client = activeClient ?: return
+        vmScope.launch {
+            client.removeWorktree(hostId, projectId, worktreeId, force).onSuccess {
+                refreshWorktrees(hostId, projectId)
+            }.onFailure { err ->
+                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+            }
+        }
+    }
+
+    fun refreshBranches(hostId: String, projectId: String) {
+        val client = activeClient ?: return
+        vmScope.launch {
+            client.listBranches(hostId, projectId).onSuccess { list ->
+                _uiState.update { cur ->
+                    cur.copy(branches = cur.branches + (projectId to list))
+                }
+            }
+        }
+    }
+
+    fun refreshWorktreeFiles(hostId: String, worktreeId: String, query: String = "", limit: Int = 1500) {
+        val client = activeClient ?: return
+        vmScope.launch {
+            client.listWorktreeFiles(hostId, worktreeId, query, limit).onSuccess { res ->
+                val key = res.worktreeId.ifBlank { worktreeId }
+                if (key.isNotBlank()) {
+                    _uiState.update { cur ->
+                        cur.copy(worktreeFiles = cur.worktreeFiles + (key to res.files))
+                    }
+                }
+            }
+        }
+    }
+
+    fun refreshDiff(hostId: String, worktreeId: String) {
+        val client = activeClient ?: return
+        vmScope.launch {
+            client.diffWorktree(hostId, worktreeId).onSuccess { diff ->
+                _uiState.update { cur ->
+                    cur.copy(diffs = cur.diffs + (worktreeId to diff))
+                }
+            }
+        }
+    }
+
+    fun applyDiffHunk(hostId: String, worktreeId: String, file: ParsedDiffFile, hunkIndex: Int) {
+        val client = activeClient ?: return
+        val patchRes = client.formatSingleHunkPatch(file, hunkIndex)
+        patchRes.onFailure { err ->
+            _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+            return
+        }
+        val patch = patchRes.getOrThrow()
+        vmScope.launch {
+            client.applyHunk(hostId, worktreeId, patch).onSuccess {
+                refreshDiff(hostId, worktreeId)
+            }.onFailure { err ->
+                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+            }
+        }
+    }
+
+    fun revertDiffHunk(hostId: String, worktreeId: String, file: ParsedDiffFile, hunkIndex: Int) {
+        val client = activeClient ?: return
+        val patchRes = client.formatSingleHunkPatch(file, hunkIndex)
+        patchRes.onFailure { err ->
+            _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+            return
+        }
+        val patch = patchRes.getOrThrow()
+        vmScope.launch {
+            client.revertHunk(hostId, worktreeId, patch).onSuccess {
+                refreshDiff(hostId, worktreeId)
+            }.onFailure { err ->
+                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+            }
+        }
+    }
+
+    fun mergeWorktree(
+        hostId: String,
+        projectId: String,
+        worktreeId: String,
+        sourceBranch: String,
+        targetBranch: String,
+        strategy: String,
+        commitMessage: String,
+    ) {
+        val resolvedStrategy = strategy.trim().lowercase().ifEmpty { ProtocolConstants.MERGE_STRATEGY_SQUASH }
+        val trimmedMessage = commitMessage.trim()
+        val validation = validateLinearMerge(resolvedStrategy, trimmedMessage)
+        if (!validation.valid) {
+            val key = when (validation.errorCode) {
+                ProtocolConstants.MERGE_ERR_BARE_MERGE_TITLE -> SkeinStr.commit_validation_bare_merge
+                else -> SkeinStr.commit_validation_empty
+            }
+            _uiState.update { it.copy(bannerMessage = UiMessageSpec.StringKeySpec(key)) }
+            return
+        }
+        val client = activeClient ?: return
+        _uiState.update { it.copy(commitConflictFiles = emptyList(), bannerMessage = null) }
+        vmScope.launch {
+            client.mergeWorktreeJSON(
+                hostId = hostId,
+                projectId = projectId,
+                worktreeId = worktreeId,
+                sourceBranch = sourceBranch,
+                targetBranch = targetBranch,
+                strategy = resolvedStrategy,
+                commitMessage = trimmedMessage,
+            ).onSuccess { raw ->
+                val conflicts = extractConflictFilesFromJson(raw)
+                if (conflicts.isNotEmpty()) {
+                    _uiState.update {
+                        it.copy(
+                            commitConflictFiles = conflicts,
+                            bannerMessage = SkeinErrorLocalizer.fromErrorCode(
+                                ProtocolConstants.ERR_WORKTREE_CONFLICT,
+                                mapOf("branch" to sourceBranch),
+                            ),
+                        )
+                    }
+                } else {
+                    refreshDiff(hostId, worktreeId)
+                    refreshBranches(hostId, projectId)
+                }
+            }.onFailure { err ->
+                val rawMsg = err.message.orEmpty()
+                val conflicts = extractConflictFilesFromErrorMessage(rawMsg)
+                if (rawMsg.contains(ProtocolConstants.ERR_WORKTREE_CONFLICT) || conflicts.isNotEmpty()) {
+                    _uiState.update {
+                        it.copy(
+                            commitConflictFiles = conflicts,
+                            bannerMessage = SkeinErrorLocalizer.fromErrorCode(
+                                ProtocolConstants.ERR_WORKTREE_CONFLICT,
+                                mapOf("branch" to sourceBranch),
+                                fallbackMessage = rawMsg,
+                            ),
+                        )
+                    }
+                } else {
+                    _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+                }
+            }
+        }
+    }
+
+    fun clearCommitConflicts() {
+        _uiState.update { it.copy(commitConflictFiles = emptyList()) }
+    }
+
+    fun askAgentToResolveConflicts(sessionId: String, conflicts: List<String>) {
+        val cleaned = conflicts.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val prompt = if (cleaned.isEmpty()) {
+            "Linear merge failed due to conflicts. Inspect git status in this worktree, resolve all merge conflicts cleanly, and run tests to verify."
+        } else {
+            val fileList = cleaned.joinToString("\n") { "- $it" }
+            "Linear merge failed due to conflicts in the following files:\n$fileList\n\nPlease resolve these merge conflicts cleanly in this worktree without losing intended changes and verify with tests."
+        }
+        _uiState.update { it.copy(commitConflictFiles = emptyList()) }
+        submitComposerMessage(sessionId, prompt)
+    }
+
+    // --- Draft Session Mode ---
+
+    fun startDraftSession(
+        hostId: String = "",
+        projectId: String = "",
+        worktreeId: String = "",
+    ) {
+        val state = _uiState.value
+        val resolvedHostId = hostId.ifBlank {
+            state.projects.firstOrNull { it.id == projectId }?.hostId
+                ?: state.hosts.firstOrNull { it.isLive }?.host?.id
+                ?: state.hosts.firstOrNull()?.host?.id
+                ?: ""
+        }
+        val resolvedProject = state.projects.firstOrNull { it.id == projectId }
+            ?: state.projects.firstOrNull { it.hostId == resolvedHostId }
+            ?: state.projects.firstOrNull()
+        val resolvedProjectId = resolvedProject?.id.orEmpty()
+        val projectWts = state.worktrees[resolvedProjectId].orEmpty()
+        val resolvedWt = projectWts.firstOrNull { it.id == worktreeId }
+            ?: projectWts.firstOrNull { it.isMain }
+            ?: projectWts.firstOrNull()
+        val defaultHarness = state.defaultHarness.ifBlank { ProtocolConstants.HARNESS_CODEX }
+        val hostHarnesses = state.hosts.firstOrNull { it.host.id == resolvedHostId }?.harnesses.orEmpty()
+        val matchingHarness = hostHarnesses.firstOrNull { it.kind == defaultHarness }
+            ?: hostHarnesses.firstOrNull { it.available }
+        val defaultModel = matchingHarness?.models?.firstOrNull { it.default }
+            ?: matchingHarness?.models?.firstOrNull()
+        val baseAccess = state.defaultAccessMode.takeIf { it != ProtocolConstants.ACCESS_PLAN }
+            ?: ProtocolConstants.ACCESS_ASK
+
+        _uiState.update {
+            it.copy(
+                draftSession = DraftSessionState(
+                    hostId = resolvedHostId,
+                    projectId = resolvedProjectId,
+                    worktreeId = resolvedWt?.id.orEmpty(),
+                    branch = resolvedWt?.branch ?: resolvedProject?.defaultBranch.orEmpty(),
+                    baseBranch = resolvedProject?.defaultBranch.orEmpty().ifBlank { "main" },
+                    createWorktree = false,
+                    harness = matchingHarness?.kind ?: defaultHarness,
+                    model = defaultModel?.id.orEmpty(),
+                    reasoningEffort = defaultModel?.reasoningEffort.orEmpty(),
+                    accessMode = state.defaultAccessMode.ifBlank { ProtocolConstants.ACCESS_ASK },
+                    nonPlanAccessMode = baseAccess,
+                ),
+            )
+        }
+        if (resolvedHostId.isNotBlank() && resolvedProjectId.isNotBlank()) {
+            refreshBranches(resolvedHostId, resolvedProjectId)
+            refreshWorktrees(resolvedHostId, resolvedProjectId)
+        }
+    }
+
+    fun updateDraftSession(transform: (DraftSessionState) -> DraftSessionState) {
+        _uiState.update { cur ->
+            val currentDraft = cur.draftSession ?: return@update cur
+            val updated = transform(currentDraft)
+            val trackedBase = if (updated.accessMode != ProtocolConstants.ACCESS_PLAN) {
+                updated.accessMode
+            } else {
+                updated.nonPlanAccessMode
+            }
+            cur.copy(draftSession = updated.copy(nonPlanAccessMode = trackedBase))
+        }
+    }
+
+    fun toggleDraftPlanMode() {
+        _uiState.update { cur ->
+            val draft = cur.draftSession ?: return@update cur
+            val nextDraft = if (draft.accessMode == ProtocolConstants.ACCESS_PLAN) {
+                val restored = draft.nonPlanAccessMode
+                    .takeIf { it.isNotBlank() && it != ProtocolConstants.ACCESS_PLAN }
+                    ?: ProtocolConstants.ACCESS_ASK
+                draft.copy(accessMode = restored)
+            } else {
+                draft.copy(
+                    nonPlanAccessMode = draft.accessMode.ifBlank { ProtocolConstants.ACCESS_ASK },
+                    accessMode = ProtocolConstants.ACCESS_PLAN,
+                )
+            }
+            cur.copy(draftSession = nextDraft)
+        }
+    }
+
+    fun cancelDraftSession() {
+        _uiState.update { it.copy(draftSession = null) }
+    }
+
+    fun submitDraftSession(
+        promptOverride: String? = null,
+        attachmentsOverride: List<ContextAttachment>? = null,
+    ) {
+        val draft = _uiState.value.draftSession ?: return
+        if (draft.isSubmitting) return
+        val prompt = (promptOverride ?: draft.prompt).trim()
+        if (prompt.isEmpty()) return
+        val attachments = attachmentsOverride ?: draft.attachments
+        if (draft.projectId.isBlank()) {
+            _uiState.update {
+                it.copy(bannerMessage = UiMessageSpec.StringKeySpec(SkeinStr.draft_no_project_err))
+            }
+            return
+        }
+        val client = activeClient ?: return
+        val draftSnapshot = draft.copy(prompt = prompt, attachments = attachments, isSubmitting = true)
+        _uiState.update { it.copy(draftSession = draftSnapshot, bannerMessage = null) }
+
+        vmScope.launch {
+            val createRes = client.createSessionAdvanced(
+                hostId = draftSnapshot.hostId,
+                projectId = draftSnapshot.projectId,
+                worktreeId = if (draftSnapshot.createWorktree) "" else draftSnapshot.worktreeId,
+                worktreeBranch = if (draftSnapshot.createWorktree) draftSnapshot.branch else "",
+                baseBranch = draftSnapshot.baseBranch,
+                title = prompt.lineSequence().firstOrNull()?.take(60).orEmpty(),
+                harness = draftSnapshot.harness,
+                model = draftSnapshot.model,
+                reasoningEffort = draftSnapshot.reasoningEffort,
+                accessMode = draftSnapshot.accessMode,
+                createWorktree = draftSnapshot.createWorktree,
+            )
+            if (createRes.isFailure) {
+                val err = createRes.exceptionOrNull()!!
+                _uiState.update {
+                    it.copy(
+                        draftSession = draftSnapshot.copy(isSubmitting = false),
+                        bannerMessage = SkeinErrorLocalizer.fromThrowable(err),
+                    )
+                }
+                return@launch
+            }
+            val created = createRes.getOrThrow()
+            val turnRes = client.startTurnWithAttachments(
+                hostId = created.hostId.ifBlank { draftSnapshot.hostId },
+                sessionId = created.id,
+                prompt = prompt,
+                attachments = attachments,
+            )
+            if (turnRes.isFailure) {
+                val err = turnRes.exceptionOrNull()!!
+                runCatching {
+                    client.archiveSession(created.hostId.ifBlank { draftSnapshot.hostId }, created.id, true)
+                }
+                _uiState.update {
+                    it.copy(
+                        draftSession = draftSnapshot.copy(isSubmitting = false),
+                        bannerMessage = SkeinErrorLocalizer.fromThrowable(err),
+                    )
+                }
+                return@launch
+            }
+
+            _uiState.update { cur ->
+                val nextNonPlan = if (draftSnapshot.accessMode == ProtocolConstants.ACCESS_PLAN) {
+                    cur.nonPlanAccessModeBySession + (created.id to draftSnapshot.nonPlanAccessMode)
+                } else {
+                    cur.nonPlanAccessModeBySession + (created.id to draftSnapshot.accessMode)
+                }
+                cur.copy(
+                    draftSession = null,
+                    detailRoute = DetailRoute.ThreadTimeline(created.id),
+                    nonPlanAccessModeBySession = nextNonPlan,
+                )
+            }
+            refreshSessionCommands(created.id)
+            if (created.worktreeId.isNotBlank()) {
+                refreshWorktreeFiles(created.hostId.ifBlank { draftSnapshot.hostId }, created.worktreeId)
+            }
+        }
+    }
+
+    // --- Session Operations ---
+
+    fun renameSession(sessionId: String, title: String) {
+        val trimmed = title.trim()
+        if (trimmed.isEmpty()) return
+        val session = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
+        val client = activeClient ?: return
+        vmScope.launch {
+            client.renameSession(session.hostId, sessionId, trimmed).onFailure { err ->
+                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+            }
+        }
+    }
+
+    fun archiveSession(sessionId: String, archived: Boolean = true) {
+        val session = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
+        val client = activeClient ?: return
+        vmScope.launch {
+            client.archiveSession(session.hostId, sessionId, archived).onSuccess {
+                if (archived && (_uiState.value.detailRoute as? DetailRoute.ThreadTimeline)?.sessionId == sessionId) {
+                    _uiState.update { it.copy(detailRoute = null) }
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+            }
+        }
+    }
+
+    fun setSessionHarness(
+        sessionId: String,
+        harness: String,
+        model: String = "",
+        reasoningEffort: String = "",
+    ) {
+        val session = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
+        val client = activeClient ?: return
+        vmScope.launch {
+            client.setSessionHarnessWithEffort(
+                hostId = session.hostId,
+                sessionId = sessionId,
+                harness = harness,
+                model = model,
+                reasoningEffort = reasoningEffort,
+            ).onSuccess {
+                _uiState.update { it.copy(handoffPreview = null) }
+                refreshSessionCommands(sessionId)
+            }.onFailure { err ->
+                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+            }
+        }
+    }
+
+    fun setSessionModel(sessionId: String, model: String, reasoningEffort: String = "") {
+        val session = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
+        val client = activeClient ?: return
+        vmScope.launch {
+            client.setSessionModelWithEffort(session.hostId, sessionId, model, reasoningEffort)
+                .onFailure { err ->
+                    _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+                }
+        }
+    }
+
+    fun setSessionAccessMode(sessionId: String, mode: String) {
+        val trimmed = mode.trim()
+        if (trimmed.isEmpty()) return
+        val session = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
+        if (trimmed != ProtocolConstants.ACCESS_PLAN) {
+            _uiState.update { cur ->
+                cur.copy(nonPlanAccessModeBySession = cur.nonPlanAccessModeBySession + (sessionId to trimmed))
+            }
+        }
+        val client = activeClient ?: return
+        vmScope.launch {
+            client.setSessionAccessMode(session.hostId, sessionId, trimmed).onFailure { err ->
+                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+            }
+        }
+    }
+
+    fun togglePlanMode(sessionId: String) {
+        val session = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
+        if (session.accessMode == ProtocolConstants.ACCESS_PLAN) {
+            val restored = _uiState.value.nonPlanAccessModeBySession[sessionId]
+                ?.takeIf { it.isNotBlank() && it != ProtocolConstants.ACCESS_PLAN }
+                ?: _uiState.value.defaultAccessMode
+                    .takeIf { it.isNotBlank() && it != ProtocolConstants.ACCESS_PLAN }
+                ?: ProtocolConstants.ACCESS_ASK
+            setSessionAccessMode(sessionId, restored)
+        } else {
+            val prevMode = session.accessMode.ifBlank { ProtocolConstants.ACCESS_ASK }
+            _uiState.update { cur ->
+                cur.copy(nonPlanAccessModeBySession = cur.nonPlanAccessModeBySession + (sessionId to prevMode))
+            }
+            setSessionAccessMode(sessionId, ProtocolConstants.ACCESS_PLAN)
+        }
+    }
+
+    fun moveSessionWorktree(
+        sessionId: String,
+        worktreeId: String = "",
+        branch: String = "",
+        baseBranch: String = "",
+        createWorktree: Boolean = false,
+    ) {
+        val session = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
+        val client = activeClient ?: return
+        vmScope.launch {
+            client.moveSessionWorktree(
+                hostId = session.hostId,
+                sessionId = sessionId,
+                worktreeId = worktreeId,
+                branch = branch,
+                baseBranch = baseBranch,
+                createWorktree = createWorktree,
+            ).onSuccess { updated ->
+                refreshWorktrees(session.hostId, session.projectId)
+                refreshBranches(session.hostId, session.projectId)
+                if (updated.worktreeId.isNotBlank()) {
+                    refreshWorktreeFiles(session.hostId, updated.worktreeId)
+                    refreshDiff(session.hostId, updated.worktreeId)
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+            }
+        }
+    }
+
+    fun previewSessionHandoff(sessionId: String, targetHarness: String = "") {
+        val session = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
+        val client = activeClient ?: return
+        vmScope.launch {
+            client.previewSessionHandoff(session.hostId, sessionId, targetHarness).onSuccess { pkt ->
+                _uiState.update { it.copy(handoffPreview = pkt) }
+            }.onFailure { err ->
+                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+            }
+        }
+    }
+
+    fun clearHandoffPreview() {
+        _uiState.update { it.copy(handoffPreview = null) }
+    }
+
+    fun refreshSessionCommands(sessionId: String) {
+        val session = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
+        val client = activeClient ?: return
+        vmScope.launch {
+            client.listSessionCommands(session.hostId, sessionId).onSuccess { cmds ->
+                _uiState.update { cur ->
+                    cur.copy(sessionCommands = cur.sessionCommands + (sessionId to cmds))
+                }
+            }
+        }
+    }
+
+    fun refreshHarnessModels(hostId: String, harness: String = "", force: Boolean = true) {
+        val client = activeClient ?: return
+        vmScope.launch {
+            client.refreshHarnessModels(hostId, harness, force).onFailure { err ->
+                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+            }
+        }
+    }
+
+    fun refreshSessions(hostId: String, projectId: String = "", includeArchived: Boolean = false) {
+        val client = activeClient ?: return
+        vmScope.launch {
+            client.listSessions(hostId, projectId, includeArchived).onSuccess { list ->
+                if (list.isEmpty()) return@onSuccess
+                _uiState.update { cur ->
+                    val merged = cur.sessions.associateBy { it.id }.toMutableMap()
+                    list.forEach { s -> merged[s.id] = s }
+                    val ordered = merged.values.sortedWith(
+                        compareByDescending<Session> { it.unreadApprovals > 0 }
+                            .thenByDescending { it.status == ProtocolConstants.SESSION_RUNNING }
+                            .thenByDescending { it.updatedAt },
+                    )
+                    cur.copy(sessions = ordered)
+                }
+            }
+        }
+    }
+
+    // --- Composer 4 Verbs (Send / Queue / Steer / Stop) & Plan / Annotations / Memories ---
+
+    fun submitComposerMessage(
+        sessionId: String,
+        text: String,
+        attachments: List<ContextAttachment> = emptyList(),
+    ) {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return
+        val session = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
+        val client = activeClient ?: return
+
+        vmScope.launch {
+            val isRunning = session.status == ProtocolConstants.SESSION_RUNNING
+            val result: Result<Any> = if (isRunning) {
+                if (session.capabilities.canSteer) {
+                    val activeTurnId = _uiState.value.timelines[sessionId]
+                        ?.messages
+                        ?.lastOrNull { it.turnId.isNotBlank() }
+                        ?.turnId
+                        .orEmpty()
+                    client.steerTurnWithAnnotations(session.hostId, sessionId, activeTurnId, trimmed)
+                } else {
+                    client.queueTurn(session.hostId, sessionId, trimmed, attachments)
+                }
+            } else {
+                client.startTurnWithAttachments(session.hostId, sessionId, trimmed, attachments)
+            }
+            result.onFailure { err ->
+                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+            }
+        }
+    }
+
+    fun queueTurn(
+        sessionId: String,
+        text: String,
+        attachments: List<ContextAttachment> = emptyList(),
+    ) {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return
+        val session = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
+        val client = activeClient ?: return
+        vmScope.launch {
+            client.queueTurn(session.hostId, sessionId, trimmed, attachments).onFailure { err ->
+                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+            }
+        }
+    }
+
+    fun dequeueTurn(sessionId: String, queueId: String) {
+        val session = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
+        val client = activeClient ?: return
+        vmScope.launch {
+            client.dequeueTurn(session.hostId, sessionId, queueId).onFailure { err ->
+                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+            }
+        }
+    }
+
+    fun promoteQueuedTurn(sessionId: String, queueId: String) {
+        val session = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
+        val queued = _uiState.value.timelines[sessionId]?.queuedTurns?.firstOrNull { it.queueId == queueId }
+            ?: return
+        val client = activeClient ?: return
+        vmScope.launch {
+            val isRunning = session.status == ProtocolConstants.SESSION_RUNNING
+            val dispatchRes = if (isRunning) {
+                if (!session.capabilities.canSteer) {
+                    Result.failure<String>(IllegalStateException(ProtocolConstants.ERR_CAPABILITY_UNSUPPORTED))
+                } else {
+                    val activeTurnId = _uiState.value.timelines[sessionId]
+                        ?.messages
+                        ?.lastOrNull { it.turnId.isNotBlank() }
+                        ?.turnId
+                        .orEmpty()
+                    client.steerTurnWithAnnotations(session.hostId, sessionId, activeTurnId, queued.prompt)
+                }
+            } else {
+                client.startTurnWithAttachments(session.hostId, sessionId, queued.prompt, queued.attachments)
+            }
+            dispatchRes.onSuccess {
+                client.dequeueTurn(session.hostId, sessionId, queueId)
+            }.onFailure { err ->
+                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+            }
+        }
+    }
+
+    fun addInlineAnnotation(
+        sessionId: String,
+        filePath: String,
+        side: String,
+        line: Int,
+        hunkIndex: Int,
+        comment: String,
+    ) {
+        val trimmed = comment.trim()
+        if (trimmed.isEmpty()) return
+        val ann = InlineAnnotation(
+            id = "ann-${randomUuidString().take(8)}",
+            filePath = filePath,
+            side = side.ifBlank { "new" },
+            line = line,
+            hunkIndex = hunkIndex,
+            comment = trimmed,
+            createdAt = currentIsoTimestamp(),
+        )
+        _uiState.update { cur ->
+            val next = cur.pendingAnnotationsBySession[sessionId].orEmpty() + ann
+            cur.copy(pendingAnnotationsBySession = cur.pendingAnnotationsBySession + (sessionId to next))
+        }
+    }
+
+    fun removeInlineAnnotation(sessionId: String, annotationId: String) {
+        _uiState.update { cur ->
+            val next = cur.pendingAnnotationsBySession[sessionId].orEmpty()
+                .filterNot { it.id == annotationId }
+            val map = if (next.isEmpty()) {
+                cur.pendingAnnotationsBySession - sessionId
+            } else {
+                cur.pendingAnnotationsBySession + (sessionId to next)
+            }
+            cur.copy(pendingAnnotationsBySession = map)
+        }
+    }
+
+    fun sendAllAnnotations(sessionId: String, prompt: String = "") {
+        val session = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
+        val annotations = _uiState.value.pendingAnnotationsBySession[sessionId].orEmpty()
+        if (annotations.isEmpty()) return
+        val client = activeClient ?: return
+        val paramsJson = buildJsonObject {
+            put("session_id", JsonPrimitive(sessionId))
+            if (prompt.isNotBlank()) put("prompt", JsonPrimitive(prompt.trim()))
+            put("annotations", ProtocolJson.encodeToJsonElement(annotations))
+        }.toString()
+        vmScope.launch {
+            client.submitAnnotationsJSON(session.hostId, paramsJson).onSuccess {
+                _uiState.update { cur ->
+                    cur.copy(pendingAnnotationsBySession = cur.pendingAnnotationsBySession - sessionId)
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+            }
+        }
+    }
+
+    fun updatePlan(
+        sessionId: String,
+        steps: List<PlanStep>,
+        sendToAgent: Boolean = true,
+        note: String = "",
+    ) {
+        val session = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
+        val client = activeClient ?: return
+        vmScope.launch {
+            client.updatePlan(session.hostId, sessionId, steps, sendToAgent, note).onFailure { err ->
+                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+            }
+        }
+    }
+
+    fun refreshMemories(hostId: String, projectId: String, sessionId: String = "", scope: String = "") {
+        val client = activeClient ?: return
+        vmScope.launch {
+            client.listMemories(hostId, projectId, sessionId, scope).onSuccess { list ->
+                _uiState.update { cur ->
+                    cur.copy(memoriesByProject = cur.memoriesByProject + (projectId to list))
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+            }
+        }
+    }
+
+    fun upsertMemory(
+        hostId: String,
+        projectId: String,
+        sessionId: String = "",
+        scope: String = "project",
+        key: String,
+        content: String,
+        tags: List<String> = emptyList(),
+    ) {
+        val trimmedKey = key.trim()
+        val trimmedContent = content.trim()
+        if (trimmedKey.isEmpty() || trimmedContent.isEmpty()) return
+        val client = activeClient ?: return
+        val paramsJson = buildJsonObject {
+            put("project_id", JsonPrimitive(projectId))
+            if (sessionId.isNotBlank()) put("session_id", JsonPrimitive(sessionId))
+            put("scope", JsonPrimitive(scope.ifBlank { "project" }))
+            put("key", JsonPrimitive(trimmedKey))
+            put("content", JsonPrimitive(trimmedContent))
+            if (tags.isNotEmpty()) {
+                put("tags", buildJsonArray { tags.forEach { add(JsonPrimitive(it)) } })
+            }
+        }.toString()
+        vmScope.launch {
+            client.upsertMemoryJSON(hostId, paramsJson).onSuccess {
+                refreshMemories(hostId, projectId)
+            }.onFailure { err ->
+                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+            }
+        }
+    }
+
+    // --- Peer Collaboration ---
+
+    fun refreshPeers(hostId: String, projectId: String) {
+        val client = activeClient ?: return
+        vmScope.launch {
+            client.listPeers(hostId, projectId).onSuccess { res ->
+                _uiState.update { cur ->
+                    val nextPresences = cur.peerPresences.toMutableMap()
+                    res.peers.forEach { p -> nextPresences[p.sessionId] = p }
+                    val policyKey = projectId.ifBlank { hostId }
+                    cur.copy(
+                        peerPresences = nextPresences,
+                        peerOverlaps = if (projectId.isNotBlank()) {
+                            cur.peerOverlaps + (projectId to res.overlaps)
+                        } else {
+                            cur.peerOverlaps
+                        },
+                        peerPolicies = cur.peerPolicies + (policyKey to res.policy),
+                    )
+                }
+            }
+        }
+    }
+
+    fun refreshHostPeers(hostId: String) {
+        val client = activeClient ?: return
+        vmScope.launch {
+            client.refreshHostPeers(hostId)
+        }
+    }
+
+    fun refreshPeerMessages(
+        hostId: String,
+        projectId: String = "",
+        sessionId: String = "",
+        limit: Int = 50,
+    ) {
+        val client = activeClient ?: return
+        vmScope.launch {
+            client.listPeerMessages(hostId, projectId, sessionId, limit).onSuccess { res ->
+                if (sessionId.isNotBlank()) {
+                    _uiState.update { cur ->
+                        val tl = cur.timelines[sessionId] ?: SessionTimeline(sessionId = sessionId)
+                        cur.copy(timelines = cur.timelines + (sessionId to tl.copy(peerMessages = res.messages)))
+                    }
+                }
+            }
+        }
+    }
+
+    fun updatePeerPolicy(hostId: String, projectId: String, policy: PeerPolicy) {
+        val client = activeClient ?: return
+        val policyKey = projectId.trim().ifEmpty { hostId }
+        val seqKey = "$hostId:$projectId"
+        val previous = _uiState.value.peerPolicies[policyKey]
+        val seq = mapLock.withLock {
+            val next = (peerPolicySeq[seqKey] ?: 0L) + 1L
+            peerPolicySeq[seqKey] = next
+            optimisticPeerPolicyKeys.add(policyKey)
+            next
+        }
+
+        _uiState.update { cur ->
+            cur.copy(peerPolicies = cur.peerPolicies + (policyKey to policy))
+        }
+
+        vmScope.launch {
+            val res = client.setPeerPolicy(hostId, projectId, policy)
+            val isLatest = mapLock.withLock {
+                val match = peerPolicySeq[seqKey] == seq
+                if (match) {
+                    optimisticPeerPolicyKeys.remove(policyKey)
+                }
+                match
+            }
+            res.onFailure { err ->
+                if (isLatest) {
+                    _uiState.update { cur ->
+                        val rolledBack = if (previous != null) {
+                            cur.peerPolicies + (policyKey to previous)
+                        } else {
+                            cur.peerPolicies - policyKey
+                        }
+                        cur.copy(
+                            peerPolicies = rolledBack,
+                            bannerMessage = SkeinErrorLocalizer.fromThrowable(err),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // --- Pure Protocol & Layer 1 Presenter Rule Delegates ---
+
+    fun classifyApprovalBoundary(req: ApprovalRequest, workspaceRoot: String): String =
+        activeClient?.classifyApprovalBoundary(req, workspaceRoot)
+            ?: req.boundary.ifBlank { ProtocolConstants.BOUNDARY_COMMAND }
+
+    fun orderDiffFiles(
+        files: List<DiffFileStat>,
+        mode: DiffOrderMode = _uiState.value.diffOrder,
+    ): List<OrderedDiffFile> =
+        activeClient?.orderDiffFiles(files, mode.id) ?: emptyList()
+
+    fun parseUnifiedPatch(patch: String): List<ParsedDiffFile> =
+        activeClient?.parseUnifiedPatch(patch) ?: emptyList()
+
+    fun buildInterleavedTimeline(sessionId: String): List<TimelineRenderItemDto> =
+        activeClient?.buildInterleavedTimeline(sessionId) ?: emptyList()
+
+    fun buildAttentionBuckets(): AttentionBucketsDto =
+        activeClient?.buildAttentionBuckets() ?: AttentionBucketsDto()
+
+    fun validateLinearMerge(
+        strategy: String,
+        commitMessage: String,
+        projectName: String = "",
+        sessionTitle: String = "",
+    ): MergeValidationResultDto =
+        activeClient?.validateLinearMerge(strategy, commitMessage, projectName, sessionTitle)
+            ?: LocalPresenterRules.validateLinearMerge(strategy, commitMessage, projectName, sessionTitle)
+
+    fun rankWorktreeFiles(
+        files: List<String>,
+        modified: List<String>,
+        query: String,
+        limit: Int = LocalPresenterRules.DEFAULT_RANKED_FILES_LIMIT,
+    ): List<RankedFileCandidateDto> =
+        activeClient?.rankWorktreeFiles(files, modified, query, limit)
+            ?: LocalPresenterRules.rankWorktreeFiles(files, modified, query, limit)
+
+    fun windowPlanSteps(
+        steps: List<PlanStep>,
+        maxUnwindowed: Int = LocalPresenterRules.DEFAULT_PLAN_MAX_UNWINDOWED,
+        windowSize: Int = LocalPresenterRules.DEFAULT_PLAN_WINDOW_SIZE,
+    ): List<PlanStep> =
+        activeClient?.windowPlanSteps(steps, maxUnwindowed, windowSize)
+            ?: LocalPresenterRules.windowPlanSteps(steps, maxUnwindowed, windowSize)
+
+    fun computeLiveActivityState(): LiveActivitySnapshotDto =
+        activeClient?.computeLiveActivityState() ?: _uiState.value.liveActivitySnapshot
+
+    // --- Remote PTY Escape Hatch ---
+
+    fun openPty(
+        hostId: String,
+        worktreeId: String = "",
+        cwd: String = "",
+        cols: Int = 80,
+        rows: Int = 24,
+    ) {
+        val client = activeClient ?: return
+        val previousPty = _uiState.value.activePty
+        vmScope.launch {
+            if (previousPty != null && !previousPty.closed) {
+                runCatching { client.closePty(previousPty.ptyId) }
+            }
+            client.openPty(hostId, worktreeId, cwd, cols, rows).onSuccess { ptyId ->
+                _uiState.update {
+                    it.copy(
+                        activePty = ActivePtyState(
+                            ptyId = ptyId,
+                            hostId = hostId,
+                            worktreeId = worktreeId,
+                            cwd = cwd,
+                        ),
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+            }
+        }
+    }
+
+    fun writePtyInput(text: String) {
+        writePtyBytes(text.encodeToByteArray())
+    }
+
+    fun writePtyBytes(bytes: ByteArray) {
+        val pty = _uiState.value.activePty ?: return
+        if (pty.closed || bytes.isEmpty()) return
+        val client = activeClient ?: return
+        vmScope.launch {
+            client.writePty(pty.ptyId, bytes).onFailure { err ->
+                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+            }
+        }
+    }
+
+    fun resizePty(cols: Int, rows: Int) {
+        val pty = _uiState.value.activePty ?: return
+        if (pty.closed) return
+        val client = activeClient ?: return
+        vmScope.launch {
+            client.resizePty(pty.ptyId, cols, rows)
+        }
+    }
+
+    fun clearPtyOutput() {
+        _uiState.update { cur ->
+            val pty = cur.activePty ?: return@update cur
+            cur.copy(activePty = pty.copy(outputChunks = emptyList()))
+        }
+    }
+
+    fun closePty() {
+        val pty = _uiState.value.activePty
+        val client = activeClient
+        _uiState.update { it.copy(activePty = null) }
+        if (pty != null && !pty.closed && client != null) {
+            vmScope.launch {
+                runCatching { client.closePty(pty.ptyId) }
+            }
+        }
+    }
+
+    fun sendOrSteerMessage(sessionId: String, text: String) {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return
+        val session = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
+        val client = activeClient ?: return
+
+        vmScope.launch {
+            val isRunning = session.status == ProtocolConstants.SESSION_RUNNING
+            val result = if (isRunning) {
+                if (!session.capabilities.canSteer) {
+                    Result.failure(IllegalStateException(ProtocolConstants.ERR_CAPABILITY_UNSUPPORTED))
+                } else {
+                    val activeTurnId = _uiState.value.timelines[sessionId]
+                        ?.messages
+                        ?.lastOrNull { it.turnId.isNotBlank() }
+                        ?.turnId
+                        .orEmpty()
+                    client.steerTurn(session.hostId, sessionId, activeTurnId, trimmed)
+                }
+            } else {
+                client.startTurn(session.hostId, sessionId, trimmed)
+            }
+            result.onFailure { err ->
+                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+            }
+        }
+    }
+
+    fun cancelActiveTurn(sessionId: String) {
+        val session = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
+        if (!session.capabilities.supportsCancel) {
+            _uiState.update {
+                it.copy(bannerMessage = SkeinErrorLocalizer.fromErrorCode(ProtocolConstants.ERR_CAPABILITY_UNSUPPORTED))
+            }
+            return
+        }
+        val activeTurnId = _uiState.value.timelines[sessionId]
+            ?.messages
+            ?.lastOrNull { it.turnId.isNotBlank() }
+            ?.turnId
+            .orEmpty()
+        val client = activeClient ?: return
+        vmScope.launch {
+            client.cancelTurn(session.hostId, sessionId, activeTurnId).onFailure { err ->
+                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+            }
+        }
+    }
+
+    fun retryOptimisticMessage(clientMsgId: String) {
+        val client = activeClient ?: return
+        vmScope.launch {
+            client.retryOptimistic(clientMsgId).onFailure { err ->
+                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+            }
+        }
+    }
+
+    fun dismissOptimisticMessage(clientMsgId: String) {
+        val client = activeClient ?: return
+        vmScope.launch {
+            client.dismissOptimistic(clientMsgId)
+        }
+    }
+
+    fun respondToApproval(approval: ApprovalRequest, decision: String) {
+        val state = _uiState.value
+        if (state.isHostSyncingForSession(approval.sessionId)) {
+            return
+        }
+        val sessionHostId = state.sessions.firstOrNull { it.id == approval.sessionId }?.hostId
+            ?: state.hosts.firstOrNull()?.host?.id
+            ?: ""
+        val client = activeClient ?: return
+        vmScope.launch {
+            client.respondApproval(
+                hostId = sessionHostId,
+                sessionId = approval.sessionId,
+                approvalId = approval.approvalId,
+                decision = decision,
+            ).onFailure { err ->
+                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+            }
+        }
+    }
+
+    fun securityAlertRepinAndOpenPairing() {
+        val alert = _uiState.value.securityAlert ?: return
+        val client = activeClient
+        vmScope.launch {
+            client?.disconnectHost(alert.hostId)
+        }
+        _uiState.update {
+            it.copy(
+                securityAlert = null,
+                detailRoute = DetailRoute.QrPairing,
+            )
+        }
+    }
+
+    fun securityAlertDisconnectAndClose() {
+        val alert = _uiState.value.securityAlert ?: return
+        val client = activeClient
+        vmScope.launch {
+            client?.disconnectHost(alert.hostId)
+        }
+        _uiState.update { it.copy(securityAlert = null) }
+    }
+
+    fun triggerDemoSecurityAlert() {
+        (activeClient as? DemoPreviewBridgeClient)?.triggerSecurityAlertDemo()
+    }
+
+    fun toggleDemoSyncLockout(syncing: Boolean) {
+        (activeClient as? DemoPreviewBridgeClient)?.setSyncLockoutDemo(syncing)
+    }
+
+    fun onCleared() = close()
+
+    fun close() {
+        flushAllHostSeqs(force = true)
+        countdownJob?.cancel()
+        inviteCountdownJob?.cancel()
+        collectorJobs.forEach { it.cancel() }
+        activeClient?.close()
+        vmJob.cancel()
+    }
+
+    private fun attachClient(demoMode: Boolean, restorePersisted: Boolean) {
+        collectorJobs.forEach { it.cancel() }
+        activeClient?.close()
+        hasBaselineSnapshot = false
+        prevApprovalIds = emptySet()
+        prevSessionStatusById = emptyMap()
+        prevSessionErrorKeyById = emptyMap()
+        prevHostPhaseById = emptyMap()
+
+        val client = if (demoMode) demoClientFactory() else liveClientFactory()
+        activeClient = client
+
+        client.setLocale(resolveEffectiveLocaleTag(_uiState.value.language.tag))
+
+        val stateJob = vmScope.launch {
+            client.state.collect { bridgeState ->
+                applyBridgeState(bridgeState)
+            }
+        }
+        val tokenJob = vmScope.launch {
+            client.issuedTokens.collect { ev ->
+                if (!_uiState.value.demoMode) {
+                    tokenStore.saveToken(ev.hostId, ev.accessToken)
+                }
+            }
+        }
+        val securityJob = vmScope.launch {
+            client.securityAlerts.collect { alert ->
+                soundPlayer.play(SkeinSoundCue.ATTENTION)
+                _uiState.update {
+                    it.copy(
+                        securityAlert = SecurityBlockingAlert(
+                            hostId = alert.hostId,
+                            hostName = alert.hostName,
+                            errorCode = alert.errorCode,
+                            expectedFingerprint = alert.expected,
+                            actualFingerprint = alert.actual,
+                        ),
+                    )
+                }
+            }
+        }
+        val ptyOutJob = vmScope.launch {
+            client.ptyOutput.collect { ev ->
+                val chunk = ev.text
+                if (chunk.isEmpty()) return@collect
+                _uiState.update { cur ->
+                    val active = cur.activePty ?: return@update cur
+                    if (active.ptyId != ev.ptyId) return@update cur
+                    val nextChunks = (active.outputChunks + chunk).takeLast(MAX_PTY_CHUNKS)
+                    cur.copy(activePty = active.copy(outputChunks = nextChunks))
+                }
+            }
+        }
+        val ptyClosedJob = vmScope.launch {
+            client.ptyClosed.collect { ev ->
+                _uiState.update { cur ->
+                    val active = cur.activePty ?: return@update cur
+                    if (active.ptyId != ev.ptyId) return@update cur
+                    cur.copy(
+                        activePty = active.copy(
+                            closed = true,
+                            closeError = ev.errorMessage,
+                        ),
+                    )
+                }
+            }
+        }
+        collectorJobs = listOf(stateJob, tokenJob, securityJob, ptyOutJob, ptyClosedJob)
+
+        if (restorePersisted && !demoMode) {
+            val savedRecords = tokenStore.getAllHosts()
+            if (savedRecords.isNotEmpty()) {
+                mapLock.withLock {
+                    savedRecords.forEach { rec ->
+                        if (rec.lastSeq > 0L) {
+                            lastPersistedSeqByHost[rec.host.id] = rec.lastSeq
+                        }
+                    }
+                }
+                vmScope.launch {
+                    client.restoreHosts(savedRecords)
+                    savedRecords.forEach { rec ->
+                        if (rec.host.id.isNotBlank()) {
+                            launch {
+                                client.connectHost(rec.host.id)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun applyBridgeState(bridgeState: ClientBridgeState) {
+        val snap = bridgeState.snapshot
+        val orderedSessions = snap.sessions.values
+            .sortedWith(
+                compareByDescending<Session> { it.unreadApprovals > 0 }
+                    .thenByDescending { it.status == ProtocolConstants.SESSION_RUNNING }
+                    .thenByDescending { it.updatedAt },
+            )
+        val allApprovals = snap.allApprovals()
+        val currentApprovalIds = allApprovals.map { it.approvalId }.toSet()
+        val currentSessionStatuses = snap.sessions.mapValues { (_, s) -> s.status }
+        val currentSessionErrors = snap.timelines.mapValues { (_, tl) ->
+            val err = tl.lastError?.error
+            if (err != null) "${err.errorCode}:${err.message}" else ""
+        }
+        val currentHostPhases = snap.hosts.associate { it.host.id to it.phase }
+
+        val hostsWithTurnCompletion = mutableSetOf<String>()
+        if (hasBaselineSnapshot) {
+            if (currentApprovalIds.any { it !in prevApprovalIds }) {
+                soundPlayer.play(SkeinSoundCue.NEEDS_INPUT)
+            }
+            var sawDone = false
+            var sawAttention = false
+            snap.sessions.forEach { (sid, sess) ->
+                val prevStatus = prevSessionStatusById[sid]
+                if (prevStatus == ProtocolConstants.SESSION_RUNNING &&
+                    sess.status == ProtocolConstants.SESSION_IDLE
+                ) {
+                    sawDone = true
+                    hostsWithTurnCompletion += sess.hostId
+                }
+                if (prevStatus != ProtocolConstants.SESSION_ERROR &&
+                    sess.status == ProtocolConstants.SESSION_ERROR
+                ) {
+                    sawAttention = true
+                    hostsWithTurnCompletion += sess.hostId
+                }
+                val newErr = currentSessionErrors[sid].orEmpty()
+                val oldErr = prevSessionErrorKeyById[sid].orEmpty()
+                if (newErr.isNotEmpty() && newErr != oldErr) {
+                    sawAttention = true
+                }
+            }
+            snap.hosts.forEach { hs ->
+                val prevPhase = prevHostPhaseById[hs.host.id]
+                if (prevPhase == ProtocolConstants.PHASE_LIVE &&
+                    hs.phase == ProtocolConstants.PHASE_DISCONNECTED &&
+                    hs.lastError != null
+                ) {
+                    sawAttention = true
+                }
+            }
+            if (sawDone) {
+                soundPlayer.play(SkeinSoundCue.DONE)
+            }
+            if (sawAttention) {
+                soundPlayer.play(SkeinSoundCue.ATTENTION)
+            }
+        }
+
+        val nowMs = nowMsProvider()
+        if (!_uiState.value.demoMode) {
+            snap.hosts.forEach { hs ->
+                val hid = hs.host.id
+                val seq = hs.syncLocalSeq
+                if (hid.isNotBlank() && seq > 0L) {
+                    val shouldFlush = mapLock.withLock {
+                        val prevPersisted = lastPersistedSeqByHost[hid] ?: 0L
+                        if (seq > prevPersisted) {
+                            val lastFlush = lastSeqFlushMsByHost[hid] ?: 0L
+                            val disconnectedNow = prevHostPhaseById[hid] != ProtocolConstants.PHASE_DISCONNECTED &&
+                                hs.phase == ProtocolConstants.PHASE_DISCONNECTED
+                            val turnFinishedOnHost = hid in hostsWithTurnCompletion
+                            if (disconnectedNow || turnFinishedOnHost || nowMs - lastFlush >= SEQ_FLUSH_INTERVAL_MS) {
+                                lastPersistedSeqByHost[hid] = seq
+                                lastSeqFlushMsByHost[hid] = nowMs
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        }
+                    }
+                    if (shouldFlush) {
+                        tokenStore.updateHostSeq(hid, seq)
+                    }
+                }
+            }
+        }
+
+        hasBaselineSnapshot = true
+        prevApprovalIds = currentApprovalIds
+        prevSessionStatusById = currentSessionStatuses
+        prevSessionErrorKeyById = currentSessionErrors
+        prevHostPhaseById = currentHostPhases
+
+        val liveSnap = activeClient?.computeLiveActivityState()
+            ?: LocalPresenterRules.computeLiveActivityState(snap)
+
+        val optKeys = mapLock.withLock { optimisticPeerPolicyKeys.toSet() }
+        _uiState.update { cur ->
+            val mergedPeerPolicies = snap.peerPolicies.toMutableMap()
+            optKeys.forEach { key ->
+                cur.peerPolicies[key]?.let { mergedPeerPolicies[key] = it }
+            }
+            cur.copy(
+                hosts = snap.hosts,
+                projects = snap.projects,
+                worktrees = snap.worktrees,
+                branches = snap.branches,
+                worktreeFiles = snap.worktreeFiles,
+                sessions = orderedSessions,
+                sessionCommands = snap.sessionCommands,
+                timelines = snap.timelines,
+                diffs = snap.diffs,
+                plans = snap.plans,
+                digests = bridgeState.digests,
+                approvals = allApprovals,
+                peerOverlaps = snap.peerOverlaps,
+                peerPresences = snap.peerPresences,
+                peerPolicies = mergedPeerPolicies,
+                schemaVersion = bridgeState.schemaVersion,
+                liveActivitySnapshot = liveSnap,
+            )
+        }
+        forwardLiveActivity(liveSnap)
+    }
+
+    private fun forwardLiveActivity(snapshot: LiveActivitySnapshotDto) {
+        val state = _uiState.value
+        val effLocale = resolveEffectiveLocaleTag(state.language.tag)
+        if (snapshot.active) {
+            wasLiveActivityActive = true
+            liveActivityBridge.sync(snapshot, state.theme.id, effLocale)
+        } else if (wasLiveActivityActive) {
+            wasLiveActivityActive = false
+            liveActivityBridge.end()
+        }
+    }
+
+    private fun flushHostSeq(hostId: String, force: Boolean) {
+        if (_uiState.value.demoMode || hostId.isBlank()) return
+        val hs = _uiState.value.hosts.firstOrNull { it.host.id == hostId } ?: return
+        val seq = hs.syncLocalSeq
+        val shouldPersist = mapLock.withLock {
+            val prev = lastPersistedSeqByHost[hostId] ?: 0L
+            if (seq > prev || (force && seq > 0L && seq != prev)) {
+                lastPersistedSeqByHost[hostId] = seq
+                lastSeqFlushMsByHost[hostId] = nowMsProvider()
+                true
+            } else {
+                false
+            }
+        }
+        if (shouldPersist) {
+            tokenStore.updateHostSeq(hostId, seq)
+        }
+    }
+
+    private fun flushAllHostSeqs(force: Boolean) {
+        if (_uiState.value.demoMode) return
+        _uiState.value.hosts.forEach { hs ->
+            flushHostSeq(hs.host.id, force)
+        }
+    }
+
+    private fun startInviteCountdownTicker(expiresAtEpochMs: Long) {
+        inviteCountdownJob?.cancel()
+        inviteCountdownJob = vmScope.launch {
+            while (isActive) {
+                delay(1000L)
+                if (_uiState.value.activePairInvite == null) break
+                val rem = computeRemainingSeconds(expiresAtEpochMs, nowMsProvider())
+                _uiState.update { it.copy(pairInviteRemainingSec = rem) }
+                if (rem <= 0L) break
+            }
+        }
+    }
+
+    private fun extractConflictFilesFromJson(raw: String): List<String> {
+        return runCatching {
+            val obj = ProtocolJson.parseToJsonElement(raw).jsonObject
+            val arr = obj["conflicts"] as? JsonArray
+                ?: obj["conflict_files"] as? JsonArray
+                ?: return@runCatching emptyList()
+            arr.mapNotNull { it.jsonPrimitive.contentOrNull?.trim()?.takeIf { s -> s.isNotEmpty() } }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun extractConflictFilesFromErrorMessage(message: String): List<String> {
+        if (message.isBlank()) return emptyList()
+        val braceIdx = message.indexOf('{')
+        if (braceIdx >= 0) {
+            val jsonPart = message.substring(braceIdx)
+            val fromJson = extractConflictFilesFromJson(jsonPart)
+            if (fromJson.isNotEmpty()) return fromJson
+        }
+        val marker = Regex("""conflicts?\s*[:=]\s*\[?([^\]\n]+)]?""", RegexOption.IGNORE_CASE)
+        val match = marker.find(message) ?: return emptyList()
+        return match.groupValues[1]
+            .split(',', ';')
+            .map { it.trim().removeSurrounding("\"").removeSurrounding("'") }
+            .filter { it.isNotEmpty() }
+    }
+
+    private fun startCountdownTicker() {
+        countdownJob?.cancel()
+        countdownJob = vmScope.launch {
+            while (isActive) {
+                delay(1000L)
+                val draft = _uiState.value.pairingDraft
+                if (draft.previewBundle == null || draft.expiresAtEpochMs <= 0L) {
+                    break
+                }
+                val rem = computeRemainingSeconds(draft.expiresAtEpochMs, nowMsProvider())
+                val expired = rem <= 0L
+                _uiState.update {
+                    it.copy(
+                        pairingDraft = it.pairingDraft.copy(
+                            remainingSeconds = rem,
+                            isExpired = expired,
+                        ),
+                    )
+                }
+                if (expired) {
+                    break
+                }
+            }
+        }
+    }
+
+    companion object {
+        private const val SEQ_FLUSH_INTERVAL_MS = 5_000L
+        private const val MAX_PTY_CHUNKS = 512
+
+        internal fun parseIsoEpochMs(iso: String): Long {
+            if (iso.isBlank()) return 0L
+            return IsoTimeParser.parseEpochMillis(iso) ?: 0L
+        }
+
+        internal fun computeRemainingSeconds(expiresAtEpochMs: Long, nowMs: Long): Long {
+            if (expiresAtEpochMs <= 0L) return 0L
+            return ((expiresAtEpochMs - nowMs) / 1000L).coerceAtLeast(0L)
+        }
+
+        private fun parseQueryParams(query: String): Map<String, String> {
+            if (query.isBlank()) return emptyMap()
+            val out = LinkedHashMap<String, String>()
+            query.split('&').forEach { pair ->
+                if (pair.isBlank()) return@forEach
+                val eq = pair.indexOf('=')
+                if (eq > 0) {
+                    val k = percentDecode(pair.substring(0, eq))
+                    val v = percentDecode(pair.substring(eq + 1))
+                    out[k] = v
+                }
+            }
+            return out
+        }
+
+        private fun percentDecode(input: String): String {
+            if (!input.contains('%') && !input.contains('+')) return input
+            val bytes = ArrayList<Byte>(input.length)
+            var i = 0
+            while (i < input.length) {
+                val ch = input[i]
+                if (ch == '%' && i + 2 < input.length) {
+                    val hex = input.substring(i + 1, i + 3).toIntOrNull(16)
+                    if (hex != null) {
+                        bytes.add(hex.toByte())
+                        i += 3
+                        continue
+                    }
+                }
+                if (ch == '+') {
+                    bytes.add(' '.code.toByte())
+                    i++
+                } else {
+                    ch.toString().encodeToByteArray().forEach { bytes.add(it) }
+                    i++
+                }
+            }
+            return ByteArray(bytes.size) { bytes[it] }.decodeToString()
+        }
+    }
+}

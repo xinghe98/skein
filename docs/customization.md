@@ -2,7 +2,7 @@
 
 `skein` separates every desktop interaction, theme token, layout dimension, and lifecycle reaction behind declarative TOML configuration files and a sandboxed pure-Go Lua plugin runtime. Desktop UI panels never hardcode keybindings, colors, or personal navigation habits; everything flows through `internal/config`, `internal/vim.ActionRegistry`, `internal/plugin`, and `themes/*.toml`.
 
-> **Desktop-Only Modal & Plugin Isolation:** `internal/vim` and `internal/plugin` are **desktop-exclusive (`apps/desktop`)** headless packages. Mobile companion apps (`apps/android`, `apps/ios`, and the `pkg/mobile` `gomobile` bridge) **permanently disable and physically isolate Vim mode and Lua plugins**, using pure native touch gestures and reusing only `internal/client` + `pkg/protocol` (enforced by `TestMobileStrictlyForbidsVimAndPlugin` and `scripts/check-cross-compile.ps1`).
+> **Desktop-Only Modal & Plugin Isolation:** `internal/vim` and `internal/plugin` are **desktop-exclusive (`apps/desktop`)** headless packages. The unified KMP mobile companion (`apps/mobile` for Android/iOS and the `pkg/mobile` `gomobile` bridge) **permanently disables and physically isolates Vim mode and Lua plugins**, using pure native touch gestures and iOS Dynamic Island while reusing only `internal/client` + `pkg/protocol` (enforced by `TestMobileStrictlyForbidsVimAndPlugin`, `scripts/check-cross-compile.ps1`, and `scripts/check-parity.ps1`).
 
 ---
 

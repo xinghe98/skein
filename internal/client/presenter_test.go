@@ -1,0 +1,728 @@
+package client_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+	"unicode/utf8"
+
+	"github.com/xinghe98/skein/internal/client"
+	"github.com/xinghe98/skein/pkg/protocol"
+)
+
+func TestBuildInterleavedTimeline_NilAndEmpty(t *testing.T) {
+	items := client.BuildInterleavedTimeline(nil, protocol.HarnessCodex, nil, false)
+	if items == nil || len(items) != 0 {
+		t.Fatalf("expected non-nil empty slice for nil timeline, got %#v", items)
+	}
+	raw, err := json.Marshal(items)
+	if err != nil || string(raw) != "[]" {
+		t.Fatalf("expected [] JSON for nil timeline, got %q err=%v", string(raw), err)
+	}
+
+	empty := client.BuildInterleavedTimeline(&client.SessionTimeline{SessionID: "s-empty"}, protocol.HarnessCodex, nil, false)
+	if empty == nil || len(empty) != 0 {
+		t.Fatalf("expected non-nil empty slice for empty timeline, got %#v", empty)
+	}
+}
+
+func TestBuildInterleavedTimeline_MultiTurnInterleavingAndHarnessIdentity(t *testing.T) {
+	base := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
+	tl := &client.SessionTimeline{
+		SessionID: "sess-multi",
+		// Intentionally out of seq order to verify deterministic seq sorting.
+		Messages: []client.TimelineMessage{
+			{ID: "u2", Seq: 5, TurnID: "t2", Role: protocol.RoleUser, Harness: protocol.HarnessAntigravity, Content: "Now refactor presenter", Timestamp: base.Add(4 * time.Second)},
+			{ID: "a1", Seq: 3, TurnID: "t1", Role: protocol.RoleAssistant, Content: "Investigated auth", Timestamp: base.Add(2 * time.Second)},
+			{ID: "a2", Seq: 7, TurnID: "t2", Role: protocol.RoleAssistant, Content: "Refactored cleanly", Timestamp: base.Add(6 * time.Second)},
+			{ID: "u1", Seq: 1, TurnID: "t1", Role: protocol.RoleUser, Harness: protocol.HarnessCodex, Content: "Check auth", Timestamp: base},
+			{ID: "sys1", Seq: 4, Role: protocol.RoleSystem, Content: "Switched harness to agy", Timestamp: base.Add(3 * time.Second)},
+		},
+		Thoughts: []client.ThoughtBlock{
+			{ThoughtID: "th2", Seq: 6, TurnID: "t2", Content: "Planning refactor", Completed: true, Timestamp: base.Add(5 * time.Second)},
+			{ThoughtID: "th1", Seq: 2, TurnID: "t1", Content: "Checking files", Completed: true, Timestamp: base.Add(1 * time.Second)},
+		},
+		ToolCalls: []client.ToolCallState{
+			{ToolCallID: "tc1", Seq: 2, TurnID: "t1", Name: "read_file", Kind: "read", Status: "done", Timestamp: base.Add(1 * time.Second)},
+			{ToolCallID: "tc2", Seq: 6, TurnID: "t2", Name: "edit_file", Kind: "edit", Status: "done", Timestamp: base.Add(5 * time.Second)},
+		},
+		Optimistic: []client.OptimisticMessage{
+			{ClientMsgID: "cmsg-1", SessionID: "sess-multi", Kind: client.OptimisticKindTurnStart, Text: "Follow up", CreatedAt: base.Add(7 * time.Second)},
+		},
+		LastError: &protocol.SessionErrorPayload{
+			Error:       *protocol.NewRPCError(protocol.CodeInternalError, protocol.ErrInternal, "boom", nil),
+			Recoverable: true,
+		},
+	}
+	diff := &protocol.DiffUpdatedPayload{
+		WorktreeID: "wt-1",
+		Files: []protocol.DiffFileStat{
+			{Path: "internal/client/presenter.go", Status: "A", Additions: 120, Deletions: 0},
+			{Path: "pkg/mobile/bridge.go", Status: "M", Additions: 25, Deletions: 4},
+		},
+	}
+
+	items := client.BuildInterleavedTimeline(tl, protocol.HarnessOpenCode, diff, false)
+	wantKinds := []client.TimelineRenderKind{
+		client.TimelineKindUser,
+		client.TimelineKindAssistantTurn,
+		client.TimelineKindSystem,
+		client.TimelineKindUser,
+		client.TimelineKindAssistantTurn,
+		client.TimelineKindOptimistic,
+		client.TimelineKindSessionError,
+	}
+	if len(items) != len(wantKinds) {
+		t.Fatalf("got %d items, want %d: %+v", len(items), len(wantKinds), items)
+	}
+	for i, wk := range wantKinds {
+		if items[i].Kind != wk {
+			t.Fatalf("item[%d].Kind = %q, want %q", i, items[i].Kind, wk)
+		}
+	}
+
+	// Turn 1 assistant preserves codex harness, gets only t1 thought/tool, NO diff summary.
+	asst1 := items[1]
+	if asst1.TurnID != "t1" || asst1.Harness != protocol.HarnessCodex {
+		t.Fatalf("asst1 turn/harness = %q/%q, want t1/codex", asst1.TurnID, asst1.Harness)
+	}
+	if len(asst1.Thoughts) != 1 || asst1.Thoughts[0].ThoughtID != "th1" {
+		t.Fatalf("asst1 thoughts = %+v, want [th1]", asst1.Thoughts)
+	}
+	if len(asst1.ToolCalls) != 1 || asst1.ToolCalls[0].ToolCallID != "tc1" {
+		t.Fatalf("asst1 tools = %+v, want [tc1]", asst1.ToolCalls)
+	}
+	if asst1.ShowDiffSummary || asst1.DiffFilesCount != 0 {
+		t.Fatalf("asst1 should not carry diff summary: %+v", asst1)
+	}
+
+	// Turn 2 assistant preserves agy harness, gets only t2 thought/tool, AND carries diff summary.
+	asst2 := items[4]
+	if asst2.TurnID != "t2" || asst2.Harness != protocol.HarnessAntigravity {
+		t.Fatalf("asst2 turn/harness = %q/%q, want t2/agy", asst2.TurnID, asst2.Harness)
+	}
+	if len(asst2.Thoughts) != 1 || asst2.Thoughts[0].ThoughtID != "th2" {
+		t.Fatalf("asst2 thoughts = %+v, want [th2]", asst2.Thoughts)
+	}
+	if len(asst2.ToolCalls) != 1 || asst2.ToolCalls[0].ToolCallID != "tc2" {
+		t.Fatalf("asst2 tools = %+v, want [tc2]", asst2.ToolCalls)
+	}
+	if !asst2.ShowDiffSummary || asst2.DiffFilesCount != 2 || asst2.DiffAdditions != 145 || asst2.DiffDeletions != 4 {
+		t.Fatalf("asst2 diff summary mismatch: %+v", asst2)
+	}
+
+	if items[5].Optimistic == nil || items[5].Optimistic.ClientMsgID != "cmsg-1" {
+		t.Fatalf("expected optimistic tail item, got %+v", items[5])
+	}
+	if items[6].SessionError == nil || items[6].SessionError.Error.ErrorCode != protocol.ErrInternal {
+		t.Fatalf("expected session_error tail item, got %+v", items[6])
+	}
+}
+
+func TestBuildInterleavedTimeline_Turn2SyntheticPlaceholderAndNoBackAttachment(t *testing.T) {
+	base := time.Date(2026, 12, 6, 11, 0, 0, 0, time.UTC)
+
+	// Sub-case A: Turn 2 user followed by thought + running tool, before assistant message.delta arrives.
+	tl := &client.SessionTimeline{
+		SessionID: "sess-t2",
+		Messages: []client.TimelineMessage{
+			{ID: "u1", Seq: 1, TurnID: "t1", Role: protocol.RoleUser, Harness: protocol.HarnessCodex, Content: "Turn 1", Timestamp: base},
+			{ID: "a1", Seq: 2, TurnID: "t1", Role: protocol.RoleAssistant, Harness: protocol.HarnessCodex, Content: "Done 1", Timestamp: base.Add(time.Second)},
+			{ID: "u2", Seq: 3, TurnID: "t2", Role: protocol.RoleUser, Harness: protocol.HarnessOMP, Content: "Turn 2", Timestamp: base.Add(2 * time.Second)},
+		},
+		Thoughts: []client.ThoughtBlock{
+			{ThoughtID: "th2", Seq: 4, TurnID: "t2", Content: "Thinking on turn 2...", Completed: false, Timestamp: base.Add(3 * time.Second)},
+		},
+		ToolCalls: []client.ToolCallState{
+			{ToolCallID: "tc2", Seq: 5, TurnID: "t2", Name: "bash", Kind: "execute", Status: "running", Timestamp: base.Add(4 * time.Second)},
+		},
+	}
+
+	items := client.BuildInterleavedTimeline(tl, protocol.HarnessCodex, nil, true)
+	if len(items) != 4 {
+		t.Fatalf("expected 4 items [u1, a1, u2, synth-a2], got %d: %+v", len(items), items)
+	}
+	if len(items[1].Thoughts) != 0 || len(items[1].ToolCalls) != 0 {
+		t.Fatalf("turn 1 assistant must NOT receive turn 2 thoughts/tools: %+v", items[1])
+	}
+	synth := items[3]
+	if synth.Kind != client.TimelineKindAssistantTurn || !synth.IsSyntheticPlaceholder || !synth.IsStreaming {
+		t.Fatalf("expected synthetic streaming assistant_turn at index 3, got %+v", synth)
+	}
+	if synth.Message != nil {
+		t.Fatalf("synthetic placeholder must have nil Message, got %+v", synth.Message)
+	}
+	if synth.TurnID != "t2" || synth.Harness != protocol.HarnessOMP {
+		t.Fatalf("synthetic placeholder turn/harness = %q/%q, want t2/omp", synth.TurnID, synth.Harness)
+	}
+	if len(synth.Thoughts) != 1 || len(synth.ActiveToolCalls) != 1 {
+		t.Fatalf("expected 1 thought and 1 active tool on synthetic placeholder, got %+v", synth)
+	}
+
+	// Sub-case B: Turn 2 user followed ONLY by WorkLog (no thought, no tool, no assistant yet).
+	tlWorkLog := &client.SessionTimeline{
+		SessionID: "sess-t2-wl",
+		Messages: []client.TimelineMessage{
+			{ID: "u1", Seq: 1, TurnID: "t1", Role: protocol.RoleUser, Harness: protocol.HarnessCodex, Content: "Turn 1", Timestamp: base},
+			{ID: "a1", Seq: 2, TurnID: "t1", Role: protocol.RoleAssistant, Harness: protocol.HarnessCodex, Content: "Done 1", Timestamp: base.Add(time.Second)},
+			{ID: "u2", Seq: 3, TurnID: "t2", Role: protocol.RoleUser, Harness: protocol.HarnessAntigravity, Content: "Turn 2 worklog", Timestamp: base.Add(2 * time.Second)},
+		},
+		WorkLog: []protocol.WorkLogPayload{
+			{EntryID: "wl-sub", Kind: "subagent", Title: "Researcher", Status: "running"},
+			{EntryID: "wl-edit", Kind: "edit", Title: "Updated presenter.go", Status: "done"},
+		},
+	}
+	wlDiff := &protocol.DiffUpdatedPayload{
+		Files: []protocol.DiffFileStat{{Path: "a.go", Additions: 7, Deletions: 2}},
+	}
+	wlItems := client.BuildInterleavedTimeline(tlWorkLog, protocol.HarnessCodex, wlDiff, true)
+	if len(wlItems) != 4 {
+		t.Fatalf("expected 4 items [u1, a1, u2, synth-wl], got %d", len(wlItems))
+	}
+	if len(wlItems[1].PinnedSubagents) != 0 || len(wlItems[1].RegularWorkLogs) != 0 {
+		t.Fatalf("turn 1 assistant must NOT absorb turn 2 worklogs: %+v", wlItems[1])
+	}
+	wlSynth := wlItems[3]
+	if !wlSynth.IsSyntheticPlaceholder || !wlSynth.IsStreaming || wlSynth.TurnID != "t2" || wlSynth.Harness != protocol.HarnessAntigravity {
+		t.Fatalf("unexpected worklog synthetic placeholder: %+v", wlSynth)
+	}
+	if len(wlSynth.PinnedSubagents) != 1 || wlSynth.PinnedSubagents[0].EntryID != "wl-sub" {
+		t.Fatalf("expected pinned subagent on turn 2 synthetic block, got %+v", wlSynth.PinnedSubagents)
+	}
+	if len(wlSynth.RegularWorkLogs) != 1 || wlSynth.RegularWorkLogs[0].EntryID != "wl-edit" {
+		t.Fatalf("expected regular worklog on turn 2 synthetic block, got %+v", wlSynth.RegularWorkLogs)
+	}
+	if !wlSynth.ShowDiffSummary || wlSynth.DiffFilesCount != 1 || wlSynth.DiffAdditions != 7 || wlSynth.DiffDeletions != 2 {
+		t.Fatalf("expected diff attached to latest synthetic block, got %+v", wlSynth)
+	}
+
+	// Sub-case C: Unanswered Turn 1 with thought gets flushed BEFORE Turn 2 user message.
+	tlFlush := &client.SessionTimeline{
+		SessionID: "sess-flush",
+		Messages: []client.TimelineMessage{
+			{ID: "u1", Seq: 1, TurnID: "t1", Role: protocol.RoleUser, Content: "First", Timestamp: base},
+			{ID: "u2", Seq: 4, TurnID: "t2", Role: protocol.RoleUser, Content: "Second", Timestamp: base.Add(3 * time.Second)},
+			{ID: "a2", Seq: 5, TurnID: "t2", Role: protocol.RoleAssistant, Content: "Answer 2", Timestamp: base.Add(4 * time.Second)},
+		},
+		Thoughts: []client.ThoughtBlock{
+			{ThoughtID: "th1", Seq: 2, TurnID: "t1", Content: "Cancelled thought", Completed: true, Timestamp: base.Add(time.Second)},
+		},
+		Turns: map[string]client.TurnSummary{
+			"t1": {TurnID: "t1", StopReason: "cancelled", Completed: true},
+		},
+	}
+	flushItems := client.BuildInterleavedTimeline(tlFlush, protocol.HarnessCodex, nil, true)
+	if len(flushItems) != 4 {
+		t.Fatalf("expected [u1, synth-t1, u2, a2], got %d: %+v", len(flushItems), flushItems)
+	}
+	if flushItems[1].Kind != client.TimelineKindAssistantTurn || flushItems[1].TurnID != "t1" || !flushItems[1].IsSyntheticPlaceholder || flushItems[1].IsStreaming {
+		t.Fatalf("expected completed non-streaming flushed t1 placeholder at index 1, got %+v", flushItems[1])
+	}
+	if flushItems[2].Kind != client.TimelineKindUser || flushItems[2].TurnID != "t2" {
+		t.Fatalf("expected u2 at index 2, got %+v", flushItems[2])
+	}
+}
+
+func TestBuildInterleavedTimeline_SubagentPinningAndActiveToolSplitting(t *testing.T) {
+	tl := &client.SessionTimeline{
+		SessionID: "sess-split",
+		Messages: []client.TimelineMessage{
+			{ID: "u1", Seq: 1, TurnID: "t1", Role: protocol.RoleUser, Content: "Run tools"},
+			{ID: "a1", Seq: 10, TurnID: "t1", Role: protocol.RoleAssistant, Content: "Working..."},
+		},
+		ToolCalls: []client.ToolCallState{
+			{ToolCallID: "tc-empty", Seq: 2, TurnID: "t1", Name: "t_empty", Status: ""},
+			{ToolCallID: "tc-run", Seq: 3, TurnID: "t1", Name: "t_run", Status: "running"},
+			{ToolCallID: "tc-pend", Seq: 4, TurnID: "t1", Name: "t_pend", Status: "PENDING"},
+			{ToolCallID: "tc-prog", Seq: 5, TurnID: "t1", Name: "t_prog", Status: " in_progress "},
+			{ToolCallID: "tc-done", Seq: 6, TurnID: "t1", Name: "t_done", Status: "done"},
+			{ToolCallID: "tc-fail", Seq: 7, TurnID: "t1", Name: "t_fail", Status: "failed"},
+		},
+		WorkLog: []protocol.WorkLogPayload{
+			{EntryID: "w1", Kind: "subagent", Title: "Sub A", Status: "running"},
+			{EntryID: "w2", Kind: "edit", Title: "Edit B", Status: "done"},
+			{EntryID: "w3", Kind: "SubAgent", Title: "Sub C", Status: "done"},
+			{EntryID: "w4", Kind: "command", Title: "go test", Status: "done"},
+		},
+	}
+
+	items := client.BuildInterleavedTimeline(tl, protocol.HarnessCodex, nil, false)
+	if len(items) != 2 {
+		t.Fatalf("expected 2 items, got %d", len(items))
+	}
+	asst := items[1]
+	if len(asst.ToolCalls) != 6 {
+		t.Fatalf("ToolCalls len = %d, want 6", len(asst.ToolCalls))
+	}
+	if len(asst.ActiveToolCalls) != 4 {
+		t.Fatalf("ActiveToolCalls len = %d, want 4: %+v", len(asst.ActiveToolCalls), asst.ActiveToolCalls)
+	}
+	if len(asst.CompletedToolCalls) != 2 {
+		t.Fatalf("CompletedToolCalls len = %d, want 2: %+v", len(asst.CompletedToolCalls), asst.CompletedToolCalls)
+	}
+	if len(asst.PinnedSubagents) != 2 {
+		t.Fatalf("PinnedSubagents len = %d, want 2: %+v", len(asst.PinnedSubagents), asst.PinnedSubagents)
+	}
+	if len(asst.RegularWorkLogs) != 2 {
+		t.Fatalf("RegularWorkLogs len = %d, want 2: %+v", len(asst.RegularWorkLogs), asst.RegularWorkLogs)
+	}
+	if !asst.IsStreaming {
+		t.Fatal("expected IsStreaming=true when active tool calls exist")
+	}
+}
+
+func TestBuildInterleavedTimeline_PeerMessageTwoPointerInterleaving(t *testing.T) {
+	base := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	tl := &client.SessionTimeline{
+		SessionID: "sess-peer",
+		Messages: []client.TimelineMessage{
+			{ID: "u1", Seq: 2, TurnID: "t1", Role: protocol.RoleUser, Content: "Start", Timestamp: base.Add(2 * time.Second)},
+			{ID: "a1", Seq: 4, TurnID: "t1", Role: protocol.RoleAssistant, Content: "Mid", Timestamp: base.Add(4 * time.Second)},
+			{ID: "u2", Seq: 6, TurnID: "t2", Role: protocol.RoleUser, Content: "Next", Timestamp: base.Add(6 * time.Second)},
+		},
+		PeerMessages: []protocol.PeerMessage{
+			{ID: "pm-after", DeliveredSeq: 8, Kind: protocol.PeerMsgInfo, Body: "After all", CreatedAt: base.Add(8 * time.Second)},
+			{ID: "pm-before", DeliveredSeq: 1, Kind: protocol.PeerMsgAlert, Body: "Before u1", CreatedAt: base.Add(1 * time.Second)},
+			{ID: "pm-mid", DeliveredSeq: 5, Kind: protocol.PeerMsgQuestion, Body: "Between a1 and u2", CreatedAt: base.Add(5 * time.Second)},
+		},
+	}
+
+	items := client.BuildInterleavedTimeline(tl, protocol.HarnessCodex, nil, false)
+	wantOrder := []string{"peer-pm-before", "u-u1-2", "a-a1-4", "peer-pm-mid", "u-u2-6", "peer-pm-after"}
+	if len(items) != len(wantOrder) {
+		t.Fatalf("got %d items, want %d", len(items), len(wantOrder))
+	}
+	for i, wantKey := range wantOrder {
+		if items[i].Key != wantKey {
+			t.Fatalf("items[%d].Key = %q, want %q", i, items[i].Key, wantKey)
+		}
+	}
+
+	// Also verify DeliveredSeq fallback when timestamps are zero.
+	tlSeqOnly := &client.SessionTimeline{
+		SessionID: "sess-peer-seq",
+		Messages: []client.TimelineMessage{
+			{ID: "u1", Seq: 10, TurnID: "t1", Role: protocol.RoleUser, Content: "U1"},
+			{ID: "a1", Seq: 30, TurnID: "t1", Role: protocol.RoleAssistant, Content: "A1"},
+		},
+		PeerMessages: []protocol.PeerMessage{
+			{ID: "pm-20", DeliveredSeq: 20, Kind: protocol.PeerMsgInfo, Body: "Seq 20"},
+		},
+	}
+	seqItems := client.BuildInterleavedTimeline(tlSeqOnly, protocol.HarnessCodex, nil, false)
+	if len(seqItems) != 3 || seqItems[0].Kind != client.TimelineKindUser || seqItems[1].Kind != client.TimelineKindPeer || seqItems[2].Kind != client.TimelineKindAssistantTurn {
+		t.Fatalf("unexpected seq-based peer interleaving: %+v", seqItems)
+	}
+}
+
+func TestBuildAttentionBuckets_PriorityTriageAndSettledOverflow(t *testing.T) {
+	base := time.Date(2026, 12, 6, 14, 0, 0, 0, time.UTC)
+
+	// Empty snapshot produces non-nil empty slices.
+	emptyBuckets := client.BuildAttentionBuckets(client.StateSnapshot{})
+	if emptyBuckets.NeedsYou == nil || emptyBuckets.Working == nil || emptyBuckets.Ready == nil || emptyBuckets.Settled == nil {
+		t.Fatalf("expected non-nil empty slices on empty snapshot, got %+v", emptyBuckets)
+	}
+
+	sessions := map[string]protocol.Session{
+		"s-appr-git": {
+			ID: "s-appr-git", HostID: "h1", ProjectID: "p1", WorktreeID: "wt1",
+			Title: "Force push release", Harness: protocol.HarnessCodex,
+			Status: protocol.SessionWaitingApproval, UnreadApprovals: 1,
+			SourceContext: &protocol.SessionSourceContext{Branch: "feat/pinned-source"},
+			Additions:     42, Deletions: 9,
+			UpdatedAt: base.Add(10 * time.Minute),
+		},
+		"s-appr-secret": {
+			ID: "s-appr-secret", HostID: "h1", ProjectID: "p1", WorktreeID: "wt1",
+			Title: "Read env", Harness: protocol.HarnessAntigravity,
+			Status: protocol.SessionRunning, // Even if running, pending approval promotes to NeedsYou!
+			UpdatedAt: base.Add(20 * time.Minute),
+		},
+		"s-err": {
+			ID: "s-err", HostID: "h1", ProjectID: "p1", WorktreeID: "wt1",
+			Title: "Broken build", Harness: protocol.HarnessOpenCode,
+			Status: protocol.SessionError, UpdatedAt: base.Add(30 * time.Minute),
+		},
+		"s-work-old": {
+			ID: "s-work-old", HostID: "h1", ProjectID: "p1", WorktreeID: "wt1",
+			Title: "Older worker", Harness: protocol.HarnessCodex,
+			Status: protocol.SessionRunning, UpdatedAt: base.Add(5 * time.Minute),
+		},
+		"s-work-new": {
+			ID: "s-work-new", HostID: "h1", ProjectID: "p1", WorktreeID: "wt1",
+			Title: "Newer worker", Harness: protocol.HarnessOMP,
+			Status: protocol.SessionRunning, UpdatedAt: base.Add(15 * time.Minute),
+		},
+	}
+
+	// Add 15 idle/stopped sessions so 12 land in Ready and 3 overflow into Settled.
+	for i := 1; i <= 15; i++ {
+		id := fmt.Sprintf("s-idle-%02d", i)
+		status := protocol.SessionIdle
+		if i == 1 {
+			status = protocol.SessionStopped
+		}
+		sessions[id] = protocol.Session{
+			ID: id, HostID: "h1", ProjectID: "p1", WorktreeID: "wt1",
+			Title:     fmt.Sprintf("Idle %d", i),
+			Status:    status,
+			UpdatedAt: base.Add(time.Duration(i) * time.Second),
+		}
+	}
+
+	snap := client.StateSnapshot{
+		Hosts: []client.HostState{
+			{Host: protocol.HostInfo{ID: "h1", Name: "dev-box"}},
+		},
+		Projects: []protocol.Project{
+			{ID: "p1", HostID: "h1", Name: "skein", RootPath: "/srv/skein", DefaultBranch: "main"},
+		},
+		Worktrees: map[string][]protocol.WorktreeInfo{
+			"p1": {{ID: "wt1", ProjectID: "p1", Path: "/srv/skein-wt1", Branch: "wt/shared-branch"}},
+		},
+		Sessions: sessions,
+		Approvals: map[string][]protocol.ApprovalRequest{
+			"s-appr-git": {
+				{
+					ApprovalID: "ap-1", SessionID: "s-appr-git", Kind: protocol.ApprovalCommand,
+					Command: "git push --force origin main", CreatedAt: base.Add(10 * time.Minute),
+				},
+			},
+			"s-appr-secret": {
+				{
+					ApprovalID: "ap-2", SessionID: "s-appr-secret", Kind: protocol.ApprovalFileEdit,
+					FilePath: ".env.local", CreatedAt: base.Add(20 * time.Minute),
+				},
+				{
+					ApprovalID: "ap-3", SessionID: "s-appr-secret", Kind: protocol.ApprovalCommand,
+					Command: "echo hi", CreatedAt: base.Add(21 * time.Minute),
+				},
+			},
+		},
+		Timelines: map[string]*client.SessionTimeline{
+			"s-err": {
+				SessionID: "s-err",
+				LastError: &protocol.SessionErrorPayload{
+					Error: *protocol.NewRPCError(protocol.CodeHarnessUnavailable, protocol.ErrHarnessUnavailable, "harness crashed", nil),
+				},
+			},
+		},
+		PeerOverlaps: map[string][]protocol.FileOverlap{
+			"p1": {
+				{ProjectID: "p1", FilePath: "internal/client/presenter.go", SessionIDs: []string{"s-appr-git", "s-work-new"}},
+				{ProjectID: "p1", FilePath: "pkg/mobile/bridge.go", SessionIDs: []string{"s-appr-git", "s-work-old"}},
+			},
+		},
+		Diffs: map[string]protocol.DiffUpdatedPayload{
+			"s-appr-secret": {
+				Files: []protocol.DiffFileStat{{Path: ".env.local", Additions: 3, Deletions: 1}},
+			},
+		},
+	}
+
+	buckets := client.BuildAttentionBuckets(snap)
+
+	// NeedsYou: 2 approvals (newest first) followed by 1 error.
+	if len(buckets.NeedsYou) != 3 {
+		t.Fatalf("NeedsYou len = %d, want 3: %+v", len(buckets.NeedsYou), buckets.NeedsYou)
+	}
+	if buckets.NeedsYou[0].SessionID != "s-appr-secret" ||
+		buckets.NeedsYou[0].ReasonKind != client.AttentionReasonApproval ||
+		buckets.NeedsYou[0].RiskBoundary != string(protocol.BoundarySecrets) ||
+		buckets.NeedsYou[0].ReasonSummary != ".env.local" ||
+		buckets.NeedsYou[0].UnreadApprovals != 2 ||
+		buckets.NeedsYou[0].Additions != 3 || buckets.NeedsYou[0].Deletions != 1 {
+		t.Fatalf("unexpected NeedsYou[0]: %+v", buckets.NeedsYou[0])
+	}
+	if buckets.NeedsYou[1].SessionID != "s-appr-git" ||
+		buckets.NeedsYou[1].ReasonKind != client.AttentionReasonApproval ||
+		buckets.NeedsYou[1].RiskBoundary != string(protocol.BoundaryDestructiveGit) ||
+		buckets.NeedsYou[1].ReasonSummary != "git push --force origin main" ||
+		buckets.NeedsYou[1].SourceBranch != "feat/pinned-source" ||
+		buckets.NeedsYou[1].ProjectName != "skein" ||
+		buckets.NeedsYou[1].OverlapCount != 2 ||
+		buckets.NeedsYou[1].Additions != 42 || buckets.NeedsYou[1].Deletions != 9 {
+		t.Fatalf("unexpected NeedsYou[1]: %+v", buckets.NeedsYou[1])
+	}
+	if buckets.NeedsYou[2].SessionID != "s-err" ||
+		buckets.NeedsYou[2].ReasonKind != client.AttentionReasonError ||
+		buckets.NeedsYou[2].ReasonSummary != "harness crashed" ||
+		buckets.NeedsYou[2].SourceBranch != "wt/shared-branch" {
+		t.Fatalf("unexpected NeedsYou[2]: %+v", buckets.NeedsYou[2])
+	}
+
+	// Working: 2 running sessions, newest first.
+	if len(buckets.Working) != 2 || buckets.Working[0].SessionID != "s-work-new" || buckets.Working[1].SessionID != "s-work-old" {
+		t.Fatalf("unexpected Working bucket: %+v", buckets.Working)
+	}
+
+	// Ready (12) + Settled (3) split.
+	if len(buckets.Ready) != 12 || len(buckets.Settled) != 3 {
+		t.Fatalf("Ready/Settled = %d/%d, want 12/3", len(buckets.Ready), len(buckets.Settled))
+	}
+	if buckets.Ready[0].SessionID != "s-idle-15" || buckets.Ready[11].SessionID != "s-idle-04" {
+		t.Fatalf("unexpected Ready ordering: first=%q last=%q", buckets.Ready[0].SessionID, buckets.Ready[11].SessionID)
+	}
+	if buckets.Settled[0].SessionID != "s-idle-03" || buckets.Settled[2].SessionID != "s-idle-01" {
+		t.Fatalf("unexpected Settled ordering: first=%q last=%q", buckets.Settled[0].SessionID, buckets.Settled[2].SessionID)
+	}
+}
+
+func TestValidateLinearMerge(t *testing.T) {
+	// Squash empty -> error_code="empty"
+	rEmpty := client.ValidateLinearMerge("squash", "   \t ", "Skein App!", "Add Presenter Layer")
+	if rEmpty.Valid || rEmpty.ErrorCode != client.MergeErrEmpty || rEmpty.DefaultTitle != "feat(skein-app): Add Presenter Layer" {
+		t.Fatalf("unexpected empty squash result: %+v", rEmpty)
+	}
+
+	// Squash bare merge branch (case-insensitive) -> error_code="bare_merge_title"
+	for _, bad := range []string{"Merge branch 'feat/kmp'", "  merge branch main", "MERGE BRANCH 'x' into main"} {
+		res := client.ValidateLinearMerge("SQUASH", bad, "skein", "Fix")
+		if res.Valid || res.ErrorCode != client.MergeErrBareMergeTitle {
+			t.Fatalf("expected bare_merge_title for %q, got %+v", bad, res)
+		}
+	}
+
+	// Squash valid semantic title
+	rValid := client.ValidateLinearMerge("squash", "feat(client): add presenter", "skein", "Presenter")
+	if !rValid.Valid || rValid.ErrorCode != "" {
+		t.Fatalf("expected valid squash commit, got %+v", rValid)
+	}
+
+	// Rebase + FF allows empty or arbitrary commit message
+	rRebase := client.ValidateLinearMerge("rebase_ff", "Merge branch 'ignored'", "", "\n\n  First real line\nSecond line")
+	if !rRebase.Valid || rRebase.ErrorCode != "" || rRebase.DefaultTitle != "feat(workspace): First real line" {
+		t.Fatalf("unexpected rebase_ff result: %+v", rRebase)
+	}
+
+	// Long CJK summary truncates safely at 72 runes without corrupting UTF-8.
+	longCJK := strings.Repeat("共享层实现", 20) // 100 runes
+	rCJK := client.ValidateLinearMerge("squash", "feat(kmp): ok", "///", longCJK)
+	if !utf8.ValidString(rCJK.DefaultTitle) {
+		t.Fatalf("DefaultTitle is not valid UTF-8: %q", rCJK.DefaultTitle)
+	}
+	prefix := "feat(workspace): "
+	if !strings.HasPrefix(rCJK.DefaultTitle, prefix) {
+		t.Fatalf("expected prefix %q in %q", prefix, rCJK.DefaultTitle)
+	}
+	summaryRunes := utf8.RuneCountInString(strings.TrimPrefix(rCJK.DefaultTitle, prefix))
+	if summaryRunes != 72 {
+		t.Fatalf("summary rune count = %d, want 72", summaryRunes)
+	}
+
+	// Blank sessionTitle falls back to "update changes".
+	rFallback := client.ValidateLinearMerge("squash", "fix: ok", "api.v2", "   ")
+	if rFallback.DefaultTitle != "feat(api.v2): update changes" {
+		t.Fatalf("DefaultTitle = %q, want %q", rFallback.DefaultTitle, "feat(api.v2): update changes")
+	}
+}
+
+func TestRankWorktreeFiles(t *testing.T) {
+	files := []string{
+		"internal/client/presenter.go",      // exact basename for "presenter.go" (100)
+		"internal/client/presenter_test.go", // basename prefix for "presenter" (80)
+		"pkg/mobile/my_presenter_ext.go",    // basename contains "presenter" (60)
+		"docs/presenter/readme.md",          // path contains "presenter" (40)
+		"a/p_r_e_s_e_n_t_e_r.txt",           // subsequence for "presenter" (20)
+		"unrelated/foo.go",                  // no match
+	}
+	modified := []string{
+		"a\\p_r_e_s_e_n_t_e_r.txt", // modified Windows path (deduped with files, floats to top!)
+	}
+
+	ranked := client.RankWorktreeFiles(files, modified, "presenter", 10)
+	if len(ranked) != 5 {
+		t.Fatalf("expected 5 matched files, got %d: %+v", len(ranked), ranked)
+	}
+	// Modified subsequence floats to index 0 ahead of unmodified basename prefix (80).
+	if !ranked[0].Modified || ranked[0].Score != 20 {
+		t.Fatalf("expected modified file first with score 20, got %+v", ranked[0])
+	}
+	// Remaining unmodified files sorted strictly by score: 80, 80, 60, 40.
+	wantPaths := []string{
+		"internal/client/presenter.go",      // 80 (prefix "presenter")
+		"internal/client/presenter_test.go", // 80 (prefix "presenter")
+		"pkg/mobile/my_presenter_ext.go",    // 60 (basename contains)
+		"docs/presenter/readme.md",          // 40 (path contains)
+	}
+	wantScores := []int{80, 80, 60, 40}
+	for i, wp := range wantPaths {
+		got := ranked[i+1]
+		if got.Path != wp || got.Score != wantScores[i] || got.Modified {
+			t.Fatalf("ranked[%d] = %+v, want path=%q score=%d modified=false", i+1, got, wp, wantScores[i])
+		}
+	}
+
+	// Exact basename match gets score 100 and sorts ahead of subsequence matches (score 20).
+	exact := client.RankWorktreeFiles(files, nil, "presenter.go", 10)
+	if len(exact) != 3 || exact[0].Path != "internal/client/presenter.go" || exact[0].Score != 100 || exact[1].Score != 20 || exact[2].Score != 20 {
+		t.Fatalf("expected exact basename score 100 ahead of two score-20 subsequences, got %+v", exact)
+	}
+
+	// Empty query returns all with score 10, modified first, respecting limit.
+	emptyQ := client.RankWorktreeFiles(files, []string{"unrelated/foo.go"}, "", 2)
+	if len(emptyQ) != 2 || emptyQ[0].Path != "unrelated/foo.go" || !emptyQ[0].Modified || emptyQ[0].Score != 10 {
+		t.Fatalf("unexpected empty query result: %+v", emptyQ)
+	}
+}
+
+func TestWindowPlanSteps(t *testing.T) {
+	if empty := client.WindowPlanSteps(nil, 0, 0); empty == nil || len(empty) != 0 {
+		t.Fatalf("expected non-nil empty slice, got %#v", empty)
+	}
+
+	makeSteps := func(statuses ...string) []protocol.PlanStep {
+		out := make([]protocol.PlanStep, len(statuses))
+		for i, st := range statuses {
+			out[i] = protocol.PlanStep{ID: fmt.Sprintf("st-%d", i), Title: fmt.Sprintf("Step %d", i), Status: st}
+		}
+		return out
+	}
+
+	// 6 steps <= default maxUnwindowed (6): return all 6.
+	six := makeSteps("done", "done", "in_progress", "pending", "pending", "pending")
+	if got := client.WindowPlanSteps(six, 0, 0); len(got) != 6 {
+		t.Fatalf("expected all 6 steps unwindowed, got %d", len(got))
+	}
+
+	// 8 steps with in_progress in the middle (index 4) -> window [3, 4, 5].
+	mid := makeSteps("done", "done", "done", "done", "in_progress", "pending", "pending", "pending")
+	gotMid := client.WindowPlanSteps(mid, 0, 0)
+	if len(gotMid) != 3 || gotMid[0].ID != "st-3" || gotMid[1].ID != "st-4" || gotMid[2].ID != "st-5" {
+		t.Fatalf("unexpected mid window: %+v", gotMid)
+	}
+
+	// 8 steps with in_progress at start (index 0) -> clamped [0, 1, 2].
+	start := makeSteps("in_progress", "pending", "pending", "pending", "pending", "pending", "pending", "pending")
+	gotStart := client.WindowPlanSteps(start, 6, 3)
+	if len(gotStart) != 3 || gotStart[0].ID != "st-0" || gotStart[2].ID != "st-2" {
+		t.Fatalf("unexpected start window: %+v", gotStart)
+	}
+
+	// 8 steps with no in_progress -> centered on first pending (index 2) -> [1, 2, 3].
+	pend := makeSteps("done", "done", "pending", "pending", "pending", "pending", "pending", "pending")
+	gotPend := client.WindowPlanSteps(pend, 6, 3)
+	if len(gotPend) != 3 || gotPend[0].ID != "st-1" || gotPend[1].ID != "st-2" || gotPend[2].ID != "st-3" {
+		t.Fatalf("unexpected pending window: %+v", gotPend)
+	}
+
+	// 8 steps all done -> anchored at last step -> [5, 6, 7].
+	allDone := makeSteps("done", "done", "done", "done", "done", "done", "done", "done")
+	gotDone := client.WindowPlanSteps(allDone, 6, 3)
+	if len(gotDone) != 3 || gotDone[0].ID != "st-5" || gotDone[2].ID != "st-7" {
+		t.Fatalf("unexpected all-done window: %+v", gotDone)
+	}
+}
+
+func TestComputeLiveActivityState(t *testing.T) {
+	base := time.Date(2026, 12, 6, 16, 0, 0, 0, time.UTC)
+
+	// 1. Empty snapshot -> inactive idle.
+	empty := client.ComputeLiveActivityState(client.StateSnapshot{})
+	if empty.Active || empty.Status != client.LiveStatusIdle || empty.RunningSessionCount != 0 || empty.PendingApprovalCount != 0 {
+		t.Fatalf("unexpected empty live activity: %+v", empty)
+	}
+
+	// 2. Error-only snapshot -> inactive error.
+	errSnap := client.StateSnapshot{
+		Hosts:    []client.HostState{{Host: protocol.HostInfo{ID: "h1", Name: "mac-studio"}}},
+		Projects: []protocol.Project{{ID: "p1", HostID: "h1", Name: "skein"}},
+		Sessions: map[string]protocol.Session{
+			"s-err": {
+				ID: "s-err", HostID: "h1", ProjectID: "p1", Title: "Failed migration",
+				Harness: protocol.HarnessCodex, Status: protocol.SessionError, UpdatedAt: base,
+			},
+		},
+	}
+	errLive := client.ComputeLiveActivityState(errSnap)
+	if errLive.Active || errLive.Status != client.LiveStatusError || errLive.SessionID != "s-err" || errLive.HostName != "mac-studio" {
+		t.Fatalf("unexpected error live activity: %+v", errLive)
+	}
+
+	// 3. Running sessions only -> active=true, picks newest UpdatedAt, computes plan & active tool.
+	runSnap := client.StateSnapshot{
+		Hosts:    []client.HostState{{Host: protocol.HostInfo{ID: "h1", Name: "linux-gpu"}}},
+		Projects: []protocol.Project{{ID: "p1", HostID: "h1", Name: "skein"}},
+		Sessions: map[string]protocol.Session{
+			"s-run-old": {
+				ID: "s-run-old", HostID: "h1", ProjectID: "p1", Title: "Old runner",
+				Harness: protocol.HarnessOpenCode, Status: protocol.SessionRunning, UpdatedAt: base,
+			},
+			"s-run-new": {
+				ID: "s-run-new", HostID: "h1", ProjectID: "p1", Title: "Build KMP Presenter",
+				Harness: protocol.HarnessAntigravity, Status: protocol.SessionRunning, UpdatedAt: base.Add(2 * time.Minute),
+			},
+		},
+		Timelines: map[string]*client.SessionTimeline{
+			"s-run-new": {
+				SessionID: "s-run-new",
+				ToolCalls: []client.ToolCallState{
+					{ToolCallID: "tc1", Name: "read_file", Status: "done"},
+					{ToolCallID: "tc2", Name: "go_test", Status: "running"},
+				},
+			},
+		},
+		Plans: map[string][]protocol.PlanStep{
+			"s-run-new": {
+				{ID: "1", Title: "Write presenter", Status: "done"},
+				{ID: "2", Title: "Wire mobile bridge", Status: "in_progress"},
+				{ID: "3", Title: "Run race tests", Status: "pending"},
+			},
+		},
+	}
+	runLive := client.ComputeLiveActivityState(runSnap)
+	if !runLive.Active || runLive.Status != client.LiveStatusRunning || runLive.SessionID != "s-run-new" {
+		t.Fatalf("unexpected running live activity: %+v", runLive)
+	}
+	if runLive.HostName != "linux-gpu" || runLive.ProjectName != "skein" || runLive.Harness != protocol.HarnessAntigravity {
+		t.Fatalf("unexpected host/project/harness: %+v", runLive)
+	}
+	if runLive.ActiveTool != "go_test" || runLive.PlanDone != 1 || runLive.PlanTotal != 3 || runLive.PlanCurrentStep != "Wire mobile bridge" {
+		t.Fatalf("unexpected tool/plan fields: %+v", runLive)
+	}
+	if runLive.RunningSessionCount != 2 || runLive.PendingApprovalCount != 0 || runLive.UpdatedAtUnixMs != base.Add(2*time.Minute).UnixMilli() {
+		t.Fatalf("unexpected counters/timestamp: %+v", runLive)
+	}
+
+	// 4. Waiting-approval session beats a NEWER running session; classifies risk boundary.
+	mixedSnap := runSnap
+	mixedSnap.Sessions = map[string]protocol.Session{
+		"s-run-new": runSnap.Sessions["s-run-new"], // base + 2m
+		"s-wait-1": {
+			ID: "s-wait-1", HostID: "h1", ProjectID: "p1", WorktreeID: "wt1", Title: "Deploy prod",
+			Harness: protocol.HarnessCodex, Status: protocol.SessionWaitingApproval, UnreadApprovals: 1,
+			UpdatedAt: base.Add(30 * time.Second), // Older than s-run-new, yet higher priority!
+		},
+		"s-wait-2": {
+			ID: "s-wait-2", HostID: "h1", ProjectID: "p1", WorktreeID: "wt1", Title: "Clean workspace",
+			Harness: protocol.HarnessOMP, Status: protocol.SessionWaitingApproval, UnreadApprovals: 2,
+			UpdatedAt: base.Add(90 * time.Second), // Newer waiting session beats s-wait-1!
+		},
+	}
+	mixedSnap.Worktrees = map[string][]protocol.WorktreeInfo{
+		"p1": {{ID: "wt1", ProjectID: "p1", Path: "/srv/skein-wt1"}},
+	}
+	mixedSnap.Approvals = map[string][]protocol.ApprovalRequest{
+		"s-wait-1": {
+			{ApprovalID: "ap-1", SessionID: "s-wait-1", Kind: protocol.ApprovalNetwork, Command: "curl https://example.com", CreatedAt: base.Add(30 * time.Second)},
+		},
+		"s-wait-2": {
+			{ApprovalID: "ap-2", SessionID: "s-wait-2", Kind: protocol.ApprovalCommand, Command: "git reset --hard HEAD~1", CreatedAt: base.Add(90 * time.Second)},
+			{ApprovalID: "ap-3", SessionID: "s-wait-2", Kind: protocol.ApprovalFileEdit, FilePath: "README.md", CreatedAt: base.Add(95 * time.Second)},
+		},
+	}
+
+	waitLive := client.ComputeLiveActivityState(mixedSnap)
+	if !waitLive.Active || waitLive.Status != client.LiveStatusWaitingApproval || waitLive.SessionID != "s-wait-2" {
+		t.Fatalf("expected newest waiting_approval session s-wait-2, got %+v", waitLive)
+	}
+	if waitLive.PendingApprovalCount != 3 || waitLive.RunningSessionCount != 1 {
+		t.Fatalf("expected pending=3 running=1, got pending=%d running=%d", waitLive.PendingApprovalCount, waitLive.RunningSessionCount)
+	}
+	if waitLive.TopApprovalBoundary != string(protocol.BoundaryDestructiveGit) || waitLive.TopApprovalSummary != "git reset --hard HEAD~1" {
+		t.Fatalf("unexpected top approval metadata: boundary=%q summary=%q", waitLive.TopApprovalBoundary, waitLive.TopApprovalSummary)
+	}
+}

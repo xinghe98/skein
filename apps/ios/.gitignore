@@ -1,8 +1,0 @@
-build/
-DerivedData/
-.build/
-.swiftpm/
-Frameworks/*.xcframework
-xcuserdata/
-*.ipa
-*.dSYM.zip

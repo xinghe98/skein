@@ -4167,3 +4167,301 @@ func TestProjectionDefensiveSessionUpdateAndTurnScopedIDs(t *testing.T) {
 		t.Fatalf("thought[1] = %+v, want t2:msg-default-th-0 'Turn 2 thinking'", tl.Thoughts[1])
 	}
 }
+
+func TestPoolCursorResetSafetyValveOnServerSeqRegression(t *testing.T) {
+	token, _ := transport.GenerateBearerToken()
+	mock := newMockDaemonServer("host-reset", "reset-box", token, nil)
+
+	// Server starts with a fresh DB at seq 1..3 while the client holds a stale local cursor (500).
+	mock.appendEvent("sess-r1", "", protocol.EventSessionCreated, protocol.Session{
+		ID:      "sess-r1",
+		HostID:  "host-reset",
+		Title:   "Fresh Store Session",
+		Harness: protocol.HarnessAntigravity,
+		Status:  protocol.SessionIdle,
+	})
+	mock.appendEvent("sess-r1", "turn-1", protocol.EventTurnStarted, protocol.TurnStartedPayload{
+		TurnID: "turn-1",
+		Prompt: "First prompt after DB reset",
+	})
+	mock.appendEvent("sess-r1", "turn-1", protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
+		MessageID: "msg-1",
+		Role:      protocol.RoleAssistant,
+		Content:   "Replayed cleanly",
+	})
+
+	var (
+		replayMu     sync.Mutex
+		replayAfters []uint64
+	)
+	mock.onReplayPage = func(afterSeq uint64) {
+		replayMu.Lock()
+		replayAfters = append(replayAfters, afterSeq)
+		replayMu.Unlock()
+	}
+
+	srv := startMockHTTPServer(t, mock)
+	wsAddr := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/ws"
+
+	var (
+		evMu       sync.Mutex
+		seenSeqs   []uint64
+		subCounter atomic.Int64
+	)
+	pool := client.NewPool(client.PoolOptions{
+		DisableAutoReconnect: true,
+		OnEvent: func(_ string, env protocol.EventEnvelope) {
+			evMu.Lock()
+			seenSeqs = append(seenSeqs, env.Seq)
+			evMu.Unlock()
+		},
+	})
+	defer pool.Close()
+	unsub := pool.Subscribe(func() { subCounter.Add(1) })
+	defer unsub()
+
+	if err := pool.RegisterHost(client.HostRegistration{
+		Host: protocol.HostInfo{
+			ID:      "host-reset",
+			Name:    "reset-box",
+			Mode:    protocol.TransportLocal,
+			Address: wsAddr,
+		},
+		Token:      token,
+		InitialSeq: 500, // Stale client cursor ahead of server CurrentSeq=3
+	}); err != nil {
+		t.Fatalf("RegisterHost: %v", err)
+	}
+
+	if err := pool.ConnectHost(context.Background(), "host-reset"); err != nil {
+		t.Fatalf("ConnectHost with stale cursor: %v", err)
+	}
+
+	st, ok := pool.HostState("host-reset")
+	if !ok || st.Phase != client.PhaseLive || st.SyncLocalSeq != 3 || st.SyncTargetSeq != 3 {
+		t.Fatalf("expected PhaseLive with cursor 3/3 after safety-valve reset, got %+v", st)
+	}
+
+	replayMu.Lock()
+	gotAfters := append([]uint64(nil), replayAfters...)
+	replayMu.Unlock()
+	if len(gotAfters) == 0 || gotAfters[0] != 0 {
+		t.Fatalf("expected events.replay starting from after_seq=0, got %v", gotAfters)
+	}
+
+	// Verify live event seq=4 is applied cleanly and not dropped.
+	mock.appendEvent("sess-r1", "turn-1", protocol.EventTurnCompleted, protocol.TurnCompletedPayload{
+		TurnID:     "turn-1",
+		StopReason: "end_turn",
+	})
+	waitForCondition(t, 2*time.Second, func() bool {
+		st, _ := pool.HostState("host-reset")
+		return st.SyncLocalSeq == 4
+	})
+
+	// Scenario 2: Server wipes DB completely back to CurrentSeq=0 and client reconnects.
+	if err := pool.DisconnectHost("host-reset"); err != nil {
+		t.Fatalf("DisconnectHost: %v", err)
+	}
+	mock.mu.Lock()
+	mock.nextSeq = 0
+	mock.events = nil
+	mock.mu.Unlock()
+
+	if err := pool.ConnectHost(context.Background(), "host-reset"); err != nil {
+		t.Fatalf("ConnectHost after full DB wipe to seq=0: %v", err)
+	}
+	stZero, _ := pool.HostState("host-reset")
+	if stZero.Phase != client.PhaseLive || stZero.SyncLocalSeq != 0 || stZero.SyncTargetSeq != 0 {
+		t.Fatalf("expected cursor reset to 0/0 on empty server store, got %+v", stZero)
+	}
+
+	// Subsequent live event seq=1 must be received cleanly instead of dropped as <= 4.
+	mock.appendEvent("sess-r1", "turn-new", protocol.EventTurnStarted, protocol.TurnStartedPayload{
+		TurnID: "turn-new",
+		Prompt: "After full wipe",
+	})
+	waitForCondition(t, 2*time.Second, func() bool {
+		st, _ := pool.HostState("host-reset")
+		return st.SyncLocalSeq == 1
+	})
+
+	snap := pool.Snapshot()
+	if snap.Sessions["sess-r1"].LastSeq != 1 {
+		t.Fatalf("expected sess-r1 LastSeq=1 after wipe & live event, got %d", snap.Sessions["sess-r1"].LastSeq)
+	}
+	if subCounter.Load() == 0 {
+		t.Fatal("expected subscriber notifications during cursor reset catch-up")
+	}
+}
+
+func TestPoolHydrateHostWorkspaceAndPartialTolerance(t *testing.T) {
+	token, _ := transport.GenerateBearerToken()
+	mock := newMockDaemonServer("host-hyd", "hydrate-box", token, nil)
+
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	mock.projects["proj-h1"] = protocol.Project{
+		ID:            "proj-h1",
+		HostID:        "host-hyd",
+		Name:          "skein-core",
+		RootPath:      "/srv/skein",
+		DefaultBranch: "main",
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}
+	mock.worktrees["proj-h1"] = []protocol.WorktreeInfo{
+		{
+			ID:        "wt-h1",
+			ProjectID: "proj-h1",
+			Name:      "main",
+			Path:      "/srv/skein",
+			Branch:    "main",
+			IsMain:    true,
+			UpdatedAt: now,
+		},
+	}
+	mock.branches = map[string][]protocol.BranchRef{
+		"proj-h1": {
+			{Name: "main", Current: true, IsDefault: true, WorktreeID: "wt-h1"},
+			{Name: "feat/mobile", WorktreeID: ""},
+		},
+	}
+	mock.sessions["sess-h1"] = protocol.Session{
+		ID:         "sess-h1",
+		ProjectID:  "proj-h1",
+		WorktreeID: "wt-h1",
+		HostID:     "host-hyd",
+		Title:      "Hydrated Session",
+		Harness:    protocol.HarnessAntigravity,
+		Status:     protocol.SessionIdle,
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	}
+	mock.approvals["appr-h1"] = protocol.ApprovalRequest{
+		ApprovalID: "appr-h1",
+		SessionID:  "sess-h1",
+		Kind:       protocol.ApprovalCommand,
+		Command:    "go test ./...",
+		Options:    []protocol.ApprovalDecision{protocol.DecisionApproveOnce, protocol.DecisionDeny},
+		CreatedAt:  now,
+	}
+	mock.onPeerPolicyGet = func(p protocol.PeerPolicyGetParams) (any, *protocol.RPCError) {
+		return protocol.PeerPolicyGetResult{
+			ProjectID: p.ProjectID,
+			Policy:    protocol.DefaultPeerPolicy(),
+		}, nil
+	}
+	mock.onPeerList = func(p protocol.PeerListParams) (protocol.PeerListResult, *protocol.RPCError) {
+		return protocol.PeerListResult{
+			ProjectID: p.ProjectID,
+			Peers: []protocol.PeerPresence{
+				{SessionID: "sess-h1", ProjectID: p.ProjectID, Title: "Hydrated Session", Status: protocol.SessionRunning},
+			},
+			Overlaps: []protocol.FileOverlap{
+				{ProjectID: p.ProjectID, FilePath: "main.go", SessionIDs: []string{"sess-h1", "sess-h2"}, DetectedAt: now},
+			},
+			Policy: protocol.DefaultPeerPolicy(),
+		}, nil
+	}
+	var peerMessagesFail atomic.Bool
+	mock.onPeerMessages = func(p protocol.PeerMessagesParams) (protocol.PeerMessagesResult, *protocol.RPCError) {
+		if peerMessagesFail.Load() {
+			return protocol.PeerMessagesResult{}, protocol.NewRPCError(protocol.CodeUnauthorized, protocol.ErrUnauthorized, "peer disabled", nil)
+		}
+		return protocol.PeerMessagesResult{
+			Messages: []protocol.PeerMessage{
+				{
+					ID:            "pmsg-h1",
+					ProjectID:     p.ProjectID,
+					FromSessionID: "sess-h2",
+					ToSessionID:   "sess-h1",
+					Kind:          protocol.PeerMsgInfo,
+					Body:          "Hydrated peer note",
+					CreatedAt:     now,
+				},
+			},
+			UnreadCount: 1,
+		}, nil
+	}
+
+	srv := startMockHTTPServer(t, mock)
+	wsAddr := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/ws"
+
+	pool := client.NewPool(client.PoolOptions{DisableAutoReconnect: true})
+	defer pool.Close()
+
+	var notifyCount atomic.Int64
+	unsub := pool.Subscribe(func() { notifyCount.Add(1) })
+	defer unsub()
+
+	// Unknown / disconnected host must fail fast.
+	if err := pool.HydrateHostWorkspace(context.Background(), "host-unknown"); err == nil {
+		t.Fatal("expected error hydrating unknown host")
+	}
+
+	if err := pool.AddHost(protocol.HostInfo{
+		ID:      "host-hyd",
+		Name:    "hydrate-box",
+		Mode:    protocol.TransportLocal,
+		Address: wsAddr,
+	}, token); err != nil {
+		t.Fatalf("AddHost: %v", err)
+	}
+	if err := pool.HydrateHostWorkspace(context.Background(), "host-hyd"); err == nil {
+		t.Fatal("expected error hydrating disconnected host")
+	}
+
+	if err := pool.ConnectHost(context.Background(), "host-hyd"); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+
+	// 1. Full workspace hydration
+	if err := pool.HydrateHostWorkspace(context.Background(), "host-hyd"); err != nil {
+		t.Fatalf("HydrateHostWorkspace(full): %v", err)
+	}
+
+	snap := pool.Snapshot()
+	if len(snap.Projects) != 1 || snap.Projects[0].ID != "proj-h1" {
+		t.Fatalf("expected proj-h1 hydrated, got %+v", snap.Projects)
+	}
+	if len(snap.Worktrees["proj-h1"]) != 1 || snap.Worktrees["proj-h1"][0].ID != "wt-h1" {
+		t.Fatalf("expected wt-h1 hydrated, got %+v", snap.Worktrees)
+	}
+	if len(snap.Branches["proj-h1"]) != 2 {
+		t.Fatalf("expected 2 branches hydrated, got %+v", snap.Branches)
+	}
+	if _, ok := snap.DiffForWorktree("wt-h1"); !ok {
+		t.Fatalf("expected worktree diff hydrated for wt-h1")
+	}
+	if _, ok := snap.Diffs["sess-h1"]; !ok {
+		t.Fatalf("expected session diff linked for sess-h1")
+	}
+	sess, ok := snap.Sessions["sess-h1"]
+	if !ok || sess.UnreadApprovals != 1 || sess.Status != protocol.SessionWaitingApproval {
+		t.Fatalf("expected sess-h1 with 1 approval & waiting_approval, got %+v (ok=%v)", sess, ok)
+	}
+	if len(snap.AllApprovals()) != 1 || snap.AllApprovals()[0].ApprovalID != "appr-h1" {
+		t.Fatalf("expected appr-h1 hydrated, got %+v", snap.AllApprovals())
+	}
+	if _, ok := snap.PeerPresences["sess-h1"]; !ok {
+		t.Fatalf("expected peer presence hydrated for sess-h1, got %+v", snap.PeerPresences)
+	}
+	if len(snap.PeerOverlaps["proj-h1"]) != 1 {
+		t.Fatalf("expected peer overlap hydrated for proj-h1, got %+v", snap.PeerOverlaps)
+	}
+	if tl := snap.Timelines["sess-h1"]; tl == nil || len(tl.PeerMessages) != 1 || tl.PeerMessages[0].ID != "pmsg-h1" {
+		t.Fatalf("expected project peer message hydrated into sess-h1 timeline, got %+v", tl)
+	}
+	if notifyCount.Load() == 0 {
+		t.Fatal("expected subscribers notified during HydrateHostWorkspace")
+	}
+
+	// 2. Partial optional sub-call failures (peer disabled + branches MethodNotFound) do NOT block hydration.
+	peerMessagesFail.Store(true)
+	mock.mu.Lock()
+	mock.branches = nil
+	mock.mu.Unlock()
+	if err := pool.HydrateHostWorkspace(context.Background(), "host-hyd"); err != nil {
+		t.Fatalf("expected optional sub-call failures to degrade gracefully, got %v", err)
+	}
+}

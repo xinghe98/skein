@@ -23,7 +23,7 @@ if ($forbidden) {
 }
 Write-Host "  [OK] skeind, skein-relay, pkg/*, and internal/* have zero mygo dependencies." -ForegroundColor Green
 
-Write-Host "==> Auditing mobile physical isolation (pkg/mobile, apps/android, apps/ios must never reference desktop vim/plugin)..." -ForegroundColor Cyan
+Write-Host "==> Auditing mobile physical isolation (pkg/mobile and apps/mobile must never reference desktop vim/plugin/mygo/WebView)..." -ForegroundColor Cyan
 $mobileDeps = go list -deps ./pkg/mobile/...
 if ($LASTEXITCODE -ne 0) {
     throw "go list -deps ./pkg/mobile/... failed"
@@ -34,24 +34,30 @@ if ($forbiddenMobileDeps) {
 }
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
-foreach ($mobileRel in @("apps\android", "apps\ios")) {
+foreach ($mobileRel in @("apps\mobile")) {
     $mobileDir = Join-Path $repoRoot $mobileRel
     if (Test-Path $mobileDir) {
         $sourceFiles = Get-ChildItem -Path $mobileDir -Recurse -File |
             Where-Object {
-                $_.FullName -notmatch "[\\/](build|\.gradle|\.idea|DerivedData|Pods)[\\/]" -and
+                $_.FullName -notmatch "[\\/](build|\.gradle|\.idea|DerivedData|Pods|androidUnitTest|commonTest)[\\/]" -and
+                $_.Name -notmatch "Test\.kt$" -and
                 $_.Extension -in @(".kt", ".kts", ".java", ".swift", ".m", ".mm", ".h", ".c", ".go", ".gradle", ".plist", ".pbxproj", ".xml", ".json", ".toml", ".yaml", ".yml")
             }
         if ($sourceFiles) {
-            $vimMatches = Select-String -Path $sourceFiles.FullName -Pattern "internal/vim" -SimpleMatch
+            $vimMatches = Select-String -Path $sourceFiles.FullName -Pattern "internal/(vim|plugin)"
             if ($vimMatches) {
                 $hits = ($vimMatches | ForEach-Object { "$($_.Path):$($_.LineNumber)" }) -join ", "
-                throw "Architecture violation: mobile source in $mobileRel references internal/vim ($hits)"
+                throw "Architecture violation: mobile source in $mobileRel references desktop-only internal/vim or internal/plugin ($hits)"
+            }
+            $webViewMatches = Select-String -Path $sourceFiles.FullName -Pattern "android\.webkit\.WebView|import\s+WebKit|\bWKWebView\b"
+            if ($webViewMatches) {
+                $hits = ($webViewMatches | ForEach-Object { "$($_.Path):$($_.LineNumber)" }) -join ", "
+                throw "Architecture violation: mobile source in $mobileRel references forbidden WebView ($hits)"
             }
         }
     }
 }
-Write-Host "  [OK] pkg/mobile, apps/android, and apps/ios have zero desktop vim/plugin dependencies." -ForegroundColor Green
+Write-Host "  [OK] pkg/mobile and apps/mobile have zero desktop vim/plugin/WebView dependencies." -ForegroundColor Green
 
 foreach ($t in $targets) {
     $goos = $t.GOOS

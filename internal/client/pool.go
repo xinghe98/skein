@@ -609,6 +609,22 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 		}
 		e.state.Host.ZeroTelemetry = hsResp.ZeroTelemetry
 		e.state.Harnesses = cloneHarnesses(hsResp.Harnesses)
+		// Cursor reset safety valve: when the remote skeind store was rebuilt and its
+		// CurrentSeq regressed below our local cursor, reset local cursor & stale
+		// replay queue back to 0 so catch-up replays cleanly instead of deadlocking
+		// or dropping future events with Seq <= stale localLastSeq.
+		if hsResp.CurrentSeq < localLastSeq {
+			localLastSeq = 0
+			e.localLastSeq = 0
+			e.catchupQueue = nil
+			e.backfilling = false
+			for sid, sess := range p.proj.sessions {
+				if sess.HostID == hostID && sess.LastSeq > hsResp.CurrentSeq {
+					sess.LastSeq = 0
+					p.proj.sessions[sid] = sess
+				}
+			}
+		}
 		e.state.SyncLocalSeq = localLastSeq
 		e.state.SyncTargetSeq = hsResp.CurrentSeq
 	}

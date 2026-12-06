@@ -1,0 +1,938 @@
+package io.github.xinghe98.skein.bridge
+
+import io.github.xinghe98.skein.protocol.ApprovalRequest
+import io.github.xinghe98.skein.protocol.AttentionBucketsDto
+import io.github.xinghe98.skein.protocol.BranchRef
+import io.github.xinghe98.skein.protocol.ContextAttachment
+import io.github.xinghe98.skein.protocol.ContextHandoffPacket
+import io.github.xinghe98.skein.protocol.DiffFileStat
+import io.github.xinghe98.skein.protocol.DiffUpdatedPayload
+import io.github.xinghe98.skein.protocol.HarnessInfo
+import io.github.xinghe98.skein.protocol.HostInfo
+import io.github.xinghe98.skein.protocol.InlineAnnotation
+import io.github.xinghe98.skein.protocol.ListWorktreeFilesResult
+import io.github.xinghe98.skein.protocol.LiveActivitySnapshotDto
+import io.github.xinghe98.skein.protocol.MemoryRecord
+import io.github.xinghe98.skein.protocol.MergeValidationResultDto
+import io.github.xinghe98.skein.protocol.OrderedDiffFile
+import io.github.xinghe98.skein.protocol.PairedClient
+import io.github.xinghe98.skein.protocol.PairingBundle
+import io.github.xinghe98.skein.protocol.ParsedDiffFile
+import io.github.xinghe98.skein.protocol.ParsedDiffHunk
+import io.github.xinghe98.skein.protocol.ParsedDiffLine
+import io.github.xinghe98.skein.protocol.PeerListResult
+import io.github.xinghe98.skein.protocol.PeerMessagesResult
+import io.github.xinghe98.skein.protocol.PeerPolicy
+import io.github.xinghe98.skein.protocol.PlanStep
+import io.github.xinghe98.skein.protocol.Project
+import io.github.xinghe98.skein.protocol.ProtocolConstants
+import io.github.xinghe98.skein.protocol.PtyClosedEvent
+import io.github.xinghe98.skein.protocol.PtyOutputEvent
+import io.github.xinghe98.skein.protocol.QueueTurnResult
+import io.github.xinghe98.skein.protocol.RankedFileCandidateDto
+import io.github.xinghe98.skein.protocol.Session
+import io.github.xinghe98.skein.protocol.SessionDigest
+import io.github.xinghe98.skein.protocol.SlashCommand
+import io.github.xinghe98.skein.protocol.StateSnapshot
+import io.github.xinghe98.skein.protocol.TimelineRenderItemDto
+import io.github.xinghe98.skein.protocol.WorktreeInfo
+import io.github.xinghe98.skein.security.StoredHostRecord
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.emptyFlow
+
+data class IssuedTokenEvent(
+    val hostId: String,
+    val accessToken: String,
+)
+
+data class SecurityAlertEvent(
+    val hostId: String,
+    val hostName: String,
+    val errorCode: String,
+    val expected: String,
+    val actual: String,
+)
+
+data class ClientBridgeState(
+    val snapshot: StateSnapshot = StateSnapshot(),
+    val digests: Map<String, SessionDigest> = emptyMap(),
+    val schemaVersion: String = ProtocolConstants.SCHEMA_VERSION,
+)
+
+/**
+ * Cross-platform abstraction over Go `pkg/mobile` Bridge
+ * (Android gomobile AAR / iOS XCFramework Swift bridge / Demo preview).
+ */
+interface SkeinMobileClient {
+    val state: StateFlow<ClientBridgeState>
+    val issuedTokens: Flow<IssuedTokenEvent>
+    val securityAlerts: Flow<SecurityAlertEvent>
+    val ptyOutput: Flow<PtyOutputEvent> get() = emptyFlow()
+    val ptyClosed: Flow<PtyClosedEvent> get() = emptyFlow()
+
+    suspend fun restoreHosts(records: List<StoredHostRecord>)
+    suspend fun registerAndConnectPairing(bundleJson: String): Result<HostInfo>
+    suspend fun hydrateHostWorkspace(hostId: String): Result<Unit> = Result.success(Unit)
+    suspend fun addHostManually(host: HostInfo, token: String, initialSeq: Long = 0L): Result<HostInfo> =
+        Result.failure(UnsupportedOperationException("addHostManually is not implemented"))
+    suspend fun connectHost(hostId: String): Result<Unit>
+    suspend fun disconnectHost(hostId: String): Result<Unit>
+    suspend fun removeHost(hostId: String): Result<Unit>
+    suspend fun refreshSnapshot(): Result<Unit>
+    suspend fun fetchSessionDigest(hostId: String, sessionId: String): Result<SessionDigest>
+    suspend fun startTurn(hostId: String, sessionId: String, prompt: String, clientMsgId: String = ""): Result<String>
+    suspend fun steerTurn(
+        hostId: String,
+        sessionId: String,
+        turnId: String,
+        instruction: String,
+        clientMsgId: String = "",
+    ): Result<String>
+    suspend fun retryOptimistic(clientMsgId: String): Result<Unit>
+    suspend fun dismissOptimistic(clientMsgId: String): Boolean
+    suspend fun cancelTurn(hostId: String, sessionId: String, turnId: String): Result<Unit>
+    suspend fun respondApproval(
+        hostId: String,
+        sessionId: String,
+        approvalId: String,
+        decision: String,
+        note: String = "",
+    ): Result<Unit>
+
+    suspend fun openProject(hostId: String, rootPath: String): Result<Project> =
+        Result.failure(UnsupportedOperationException("openProject is not implemented"))
+
+    suspend fun listWorktrees(hostId: String, projectId: String): Result<List<WorktreeInfo>> =
+        Result.failure(UnsupportedOperationException("listWorktrees is not implemented"))
+
+    suspend fun createWorktree(
+        hostId: String,
+        projectId: String,
+        branch: String = "",
+        baseBranch: String = "",
+    ): Result<WorktreeInfo> =
+        Result.failure(UnsupportedOperationException("createWorktree is not implemented"))
+
+    suspend fun diffWorktree(hostId: String, worktreeId: String): Result<DiffUpdatedPayload> =
+        Result.failure(UnsupportedOperationException("diffWorktree is not implemented"))
+
+    suspend fun mergeWorktreeJSON(
+        hostId: String,
+        projectId: String,
+        worktreeId: String,
+        sourceBranch: String,
+        targetBranch: String,
+        strategy: String,
+        commitMessage: String = "",
+    ): Result<String> =
+        Result.failure(UnsupportedOperationException("mergeWorktreeJSON is not implemented"))
+
+    suspend fun removeWorktree(
+        hostId: String,
+        projectId: String,
+        worktreeId: String,
+        force: Boolean = false,
+    ): Result<Unit> =
+        Result.failure(UnsupportedOperationException("removeWorktree is not implemented"))
+
+    suspend fun createSession(
+        hostId: String,
+        projectId: String,
+        worktreeId: String = "",
+        title: String = "",
+        harness: String = "",
+        model: String = "",
+        accessMode: String = "",
+        createWorktree: Boolean = false,
+    ): Result<Session> =
+        Result.failure(UnsupportedOperationException("createSession is not implemented"))
+
+    suspend fun setSessionHarness(
+        hostId: String,
+        sessionId: String,
+        harness: String,
+        model: String = "",
+    ): Result<Session> =
+        Result.failure(UnsupportedOperationException("setSessionHarness is not implemented"))
+
+    suspend fun moveSessionWorktree(
+        hostId: String,
+        sessionId: String,
+        worktreeId: String = "",
+        branch: String = "",
+        baseBranch: String = "",
+        createWorktree: Boolean = false,
+    ): Result<Session> =
+        Result.failure(UnsupportedOperationException("moveSessionWorktree is not implemented"))
+
+    suspend fun previewSessionHandoff(
+        hostId: String,
+        sessionId: String,
+        targetHarness: String = "",
+    ): Result<ContextHandoffPacket> =
+        Result.failure(UnsupportedOperationException("previewSessionHandoff is not implemented"))
+
+    suspend fun renameSession(
+        hostId: String,
+        sessionId: String,
+        title: String,
+    ): Result<Session> =
+        Result.failure(UnsupportedOperationException("renameSession is not implemented"))
+
+    suspend fun archiveSession(
+        hostId: String,
+        sessionId: String,
+        archived: Boolean = true,
+    ): Result<Unit> =
+        Result.failure(UnsupportedOperationException("archiveSession is not implemented"))
+
+    suspend fun setSessionModel(
+        hostId: String,
+        sessionId: String,
+        model: String,
+    ): Result<Unit> =
+        Result.failure(UnsupportedOperationException("setSessionModel is not implemented"))
+
+    suspend fun setSessionAccessMode(
+        hostId: String,
+        sessionId: String,
+        mode: String,
+    ): Result<Unit> =
+        Result.failure(UnsupportedOperationException("setSessionAccessMode is not implemented"))
+
+    suspend fun submitAnnotationsJSON(
+        hostId: String,
+        paramsJson: String,
+    ): Result<Unit> =
+        Result.failure(UnsupportedOperationException("submitAnnotationsJSON is not implemented"))
+
+    suspend fun listMemories(
+        hostId: String,
+        projectId: String,
+        sessionId: String = "",
+        scope: String = "",
+    ): Result<List<MemoryRecord>> =
+        Result.failure(UnsupportedOperationException("listMemories is not implemented"))
+
+    suspend fun upsertMemoryJSON(
+        hostId: String,
+        paramsJson: String,
+    ): Result<Unit> =
+        Result.failure(UnsupportedOperationException("upsertMemoryJSON is not implemented"))
+
+    suspend fun openProjectWithName(
+        hostId: String,
+        rootPath: String,
+        name: String = "",
+    ): Result<Project> =
+        if (name.isBlank()) openProject(hostId, rootPath)
+        else Result.failure(UnsupportedOperationException("openProjectWithName is not implemented"))
+
+    suspend fun removeProject(hostId: String, projectId: String): Result<Unit> =
+        Result.failure(UnsupportedOperationException("removeProject is not implemented"))
+
+    suspend fun listBranches(hostId: String, projectId: String): Result<List<BranchRef>> =
+        Result.failure(UnsupportedOperationException("listBranches is not implemented"))
+
+    suspend fun listWorktreeFiles(
+        hostId: String,
+        worktreeId: String,
+        query: String = "",
+        limit: Int = 1500,
+    ): Result<ListWorktreeFilesResult> =
+        Result.failure(UnsupportedOperationException("listWorktreeFiles is not implemented"))
+
+    suspend fun applyHunk(hostId: String, worktreeId: String, patch: String): Result<Unit> =
+        Result.failure(UnsupportedOperationException("applyHunk is not implemented"))
+
+    suspend fun revertHunk(hostId: String, worktreeId: String, patch: String): Result<Unit> =
+        Result.failure(UnsupportedOperationException("revertHunk is not implemented"))
+
+    suspend fun listSessions(
+        hostId: String,
+        projectId: String = "",
+        includeArchived: Boolean = false,
+    ): Result<List<Session>> =
+        Result.failure(UnsupportedOperationException("listSessions is not implemented"))
+
+    suspend fun getSession(hostId: String, sessionId: String): Result<Session> =
+        Result.failure(UnsupportedOperationException("getSession is not implemented"))
+
+    suspend fun createSessionAdvanced(
+        hostId: String,
+        projectId: String,
+        worktreeId: String = "",
+        worktreeBranch: String = "",
+        baseBranch: String = "",
+        title: String = "",
+        harness: String = "",
+        model: String = "",
+        reasoningEffort: String = "",
+        accessMode: String = "",
+        createWorktree: Boolean = false,
+    ): Result<Session> =
+        createSession(
+            hostId = hostId,
+            projectId = projectId,
+            worktreeId = worktreeId,
+            title = title,
+            harness = harness,
+            model = model,
+            accessMode = accessMode,
+            createWorktree = createWorktree,
+        )
+
+    suspend fun setSessionHarnessWithEffort(
+        hostId: String,
+        sessionId: String,
+        harness: String,
+        model: String = "",
+        reasoningEffort: String = "",
+    ): Result<Session> =
+        setSessionHarness(hostId, sessionId, harness, model)
+
+    suspend fun setSessionModelWithEffort(
+        hostId: String,
+        sessionId: String,
+        model: String,
+        reasoningEffort: String = "",
+    ): Result<Unit> =
+        setSessionModel(hostId, sessionId, model)
+
+    suspend fun listSessionCommands(hostId: String, sessionId: String): Result<List<SlashCommand>> =
+        Result.failure(UnsupportedOperationException("listSessionCommands is not implemented"))
+
+    suspend fun refreshHarnessModels(
+        hostId: String,
+        harness: String = "",
+        force: Boolean = true,
+    ): Result<List<HarnessInfo>> =
+        Result.failure(UnsupportedOperationException("refreshHarnessModels is not implemented"))
+
+    suspend fun startTurnWithAttachments(
+        hostId: String,
+        sessionId: String,
+        prompt: String,
+        attachments: List<ContextAttachment> = emptyList(),
+        clientMsgId: String = "",
+    ): Result<String> =
+        startTurn(hostId, sessionId, prompt, clientMsgId)
+
+    suspend fun steerTurnWithAnnotations(
+        hostId: String,
+        sessionId: String,
+        turnId: String,
+        instruction: String,
+        annotations: List<InlineAnnotation> = emptyList(),
+        clientMsgId: String = "",
+    ): Result<String> =
+        steerTurn(hostId, sessionId, turnId, instruction, clientMsgId)
+
+    suspend fun queueTurn(
+        hostId: String,
+        sessionId: String,
+        prompt: String,
+        attachments: List<ContextAttachment> = emptyList(),
+    ): Result<QueueTurnResult> =
+        Result.failure(UnsupportedOperationException("queueTurn is not implemented"))
+
+    suspend fun dequeueTurn(hostId: String, sessionId: String, queueId: String): Result<Unit> =
+        Result.failure(UnsupportedOperationException("dequeueTurn is not implemented"))
+
+    suspend fun updatePlan(
+        hostId: String,
+        sessionId: String,
+        steps: List<PlanStep>,
+        sendToAgent: Boolean = true,
+        note: String = "",
+    ): Result<Unit> =
+        Result.failure(UnsupportedOperationException("updatePlan is not implemented"))
+
+    suspend fun getPeerPolicy(hostId: String, projectId: String = ""): Result<PeerPolicy> =
+        Result.failure(UnsupportedOperationException("getPeerPolicy is not implemented"))
+
+    suspend fun setPeerPolicy(hostId: String, projectId: String, policy: PeerPolicy): Result<Unit> =
+        Result.failure(UnsupportedOperationException("setPeerPolicy is not implemented"))
+
+    suspend fun listPeers(hostId: String, projectId: String): Result<PeerListResult> =
+        Result.failure(UnsupportedOperationException("listPeers is not implemented"))
+
+    suspend fun listPeerMessages(
+        hostId: String,
+        projectId: String = "",
+        sessionId: String = "",
+        limit: Int = 50,
+    ): Result<PeerMessagesResult> =
+        Result.failure(UnsupportedOperationException("listPeerMessages is not implemented"))
+
+    suspend fun refreshHostPeers(hostId: String): Result<Unit> =
+        Result.failure(UnsupportedOperationException("refreshHostPeers is not implemented"))
+
+    suspend fun createPairInvite(hostId: String): Result<PairingBundle> =
+        Result.failure(UnsupportedOperationException("createPairInvite is not implemented"))
+
+    suspend fun listPairedClients(hostId: String): Result<List<PairedClient>> =
+        Result.failure(UnsupportedOperationException("listPairedClients is not implemented"))
+
+    suspend fun revokePairedClient(hostId: String, clientId: String): Result<Unit> =
+        Result.failure(UnsupportedOperationException("revokePairedClient is not implemented"))
+
+    fun classifyApprovalBoundary(req: ApprovalRequest, workspaceRoot: String): String =
+        LocalProtocolRules.classifyApprovalBoundary(req, workspaceRoot)
+
+    fun orderDiffFiles(files: List<DiffFileStat>, mode: String): List<OrderedDiffFile> =
+        LocalProtocolRules.orderDiffFiles(files, mode)
+
+    fun parseUnifiedPatch(patch: String): List<ParsedDiffFile> =
+        LocalProtocolRules.parseUnifiedPatch(patch)
+
+    fun formatSingleHunkPatch(file: ParsedDiffFile, hunkIndex: Int): Result<String> =
+        LocalProtocolRules.formatSingleHunkPatch(file, hunkIndex)
+
+    // Layer 1 Shared Go Presenter APIs (internal/client/presenter.go)
+    fun buildInterleavedTimeline(sessionId: String): List<TimelineRenderItemDto> =
+        LocalPresenterRules.buildInterleavedTimeline(state.value.snapshot, sessionId)
+
+    fun buildAttentionBuckets(): AttentionBucketsDto =
+        LocalPresenterRules.buildAttentionBuckets(state.value.snapshot)
+
+    fun validateLinearMerge(
+        strategy: String,
+        commitMessage: String,
+        projectName: String = "",
+        sessionTitle: String = "",
+    ): MergeValidationResultDto =
+        LocalPresenterRules.validateLinearMerge(strategy, commitMessage, projectName, sessionTitle)
+
+    fun rankWorktreeFiles(
+        files: List<String>,
+        modified: List<String>,
+        query: String,
+        limit: Int = LocalPresenterRules.DEFAULT_RANKED_FILES_LIMIT,
+    ): List<RankedFileCandidateDto> =
+        LocalPresenterRules.rankWorktreeFiles(files, modified, query, limit)
+
+    fun windowPlanSteps(
+        steps: List<PlanStep>,
+        maxUnwindowed: Int = LocalPresenterRules.DEFAULT_PLAN_MAX_UNWINDOWED,
+        windowSize: Int = LocalPresenterRules.DEFAULT_PLAN_WINDOW_SIZE,
+    ): List<PlanStep> =
+        LocalPresenterRules.windowPlanSteps(steps, maxUnwindowed, windowSize)
+
+    fun computeLiveActivityState(): LiveActivitySnapshotDto =
+        LocalPresenterRules.computeLiveActivityState(state.value.snapshot)
+
+    suspend fun openPty(
+        hostId: String,
+        worktreeId: String = "",
+        cwd: String = "",
+        cols: Int = 80,
+        rows: Int = 24,
+    ): Result<String> =
+        Result.failure(UnsupportedOperationException("openPty is not implemented"))
+
+    suspend fun writePty(ptyId: String, data: ByteArray): Result<Unit> =
+        Result.failure(UnsupportedOperationException("writePty is not implemented"))
+
+    suspend fun resizePty(ptyId: String, cols: Int, rows: Int): Result<Unit> =
+        Result.failure(UnsupportedOperationException("resizePty is not implemented"))
+
+    suspend fun closePty(ptyId: String): Result<Unit> =
+        Result.failure(UnsupportedOperationException("closePty is not implemented"))
+
+    fun setLocale(localeTag: String)
+    fun parsePairingPreview(rawJson: String): Result<PairingBundle>
+    fun close()
+}
+
+internal fun buildDigestsFromSnapshot(snap: StateSnapshot): Map<String, SessionDigest> =
+    snap.sessions.mapValues { (sid, sess) ->
+        val tl = snap.timelines[sid]
+        val lastMsg = tl?.messages?.lastOrNull()?.content.orEmpty()
+            .lineSequence()
+            .firstOrNull { it.isNotBlank() }
+            ?.take(96)
+            .orEmpty()
+        val activeTool = tl?.toolCalls?.lastOrNull { it.status == "running" }?.name.orEmpty()
+        val pendingAppr = snap.approvals[sid]?.firstOrNull()
+        val overlaps = snap.overlapsForSession(sid).size
+        val unreadPeers = tl?.peerMessages?.count { it.readAt == null } ?: 0
+        SessionDigest(
+            sessionId = sid,
+            lastSeq = sess.lastSeq,
+            status = sess.status,
+            title = sess.title,
+            summary = lastMsg,
+            activeTool = activeTool,
+            pendingApproval = pendingAppr,
+            additions = sess.additions,
+            deletions = sess.deletions,
+            updatedAt = sess.updatedAt,
+            overlapCount = overlaps,
+            unreadPeerCount = unreadPeers,
+        )
+    }
+
+/**
+ * Pure Kotlin fallback implementation of shared Go protocol rules (`pkg/protocol/boundary.go`,
+ * `diff_order.go`, `patch.go`) used by DemoPreviewBridgeClient and test doubles.
+ * Production GomobileBridgeClient / IosBridgeClient delegate directly to the Go Bridge.
+ */
+object LocalProtocolRules {
+    private val secretTokens = listOf(
+        ".ssh", "id_rsa", "id_ed25519", "credentials", "token", "secret", "keychain", ".aws/", ".npmrc",
+    )
+    private val dotEnvRegex = Regex("""(^|[/\s"'=;|&:])\.env($|[./\s"'=;|&:)]|rc)""")
+    private val destructiveGitRegex = Regex(
+        """\bgit\b.*\b(rebase|push\b.*(--force|-f\b|--force-with-lease)|reset\s+--hard|clean\s+-[a-z]*f[a-z]*d|clean\s+-[a-z]*d[a-z]*f)\b""",
+    )
+    private val destructiveRmRegex = Regex(
+        """\brm\s+(-[a-z]*r[a-z]*f|-[a-z]*f[a-z]*r|--recursive\s+--force|--force\s+--recursive)\s+(/|\*|~|\.\.)""",
+    )
+    private val networkCmdRegex = Regex("""(^|[;&|\s])(curl|wget|ssh|scp|nc)(\.exe)?(\s|$)""")
+    private val hunkHeaderRegex = Regex("""^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@""")
+
+    private val lockFiles = setOf(
+        "go.sum", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "cargo.lock",
+        "bun.lock", "bun.lockb", "poetry.lock", "composer.lock", "gemfile.lock",
+    )
+    private val mutedDirs = mapOf(
+        "fixtures" to "fixture", "testdata" to "testdata", "mocks" to "mock",
+        "__mocks__" to "mock", "__snapshots__" to "snapshot",
+    )
+    private val supportingDirs = mapOf(
+        "locales" to "locale", "docs" to "docs", "doc" to "docs", "scripts" to "script",
+    )
+    private val coreExts = setOf(
+        ".go", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".rs", ".kt", ".kts", ".swift", ".py",
+        ".sql", ".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".java", ".cs", ".rb", ".php",
+        ".lua", ".luau", ".zig", ".css", ".scss", ".sass", ".less", ".html", ".vue", ".svelte",
+        ".proto", ".graphql", ".gql",
+    )
+
+    fun classifyApprovalBoundary(req: ApprovalRequest, workspaceRoot: String): String {
+        if (req.boundary.isNotBlank()) return req.boundary
+        val cmd = req.command.trim()
+        val lowCmd = cmd.lowercase()
+        if (destructiveGitRegex.containsMatchIn(lowCmd) || destructiveRmRegex.containsMatchIn(lowCmd)) {
+            return ProtocolConstants.BOUNDARY_DESTRUCTIVE_GIT
+        }
+        val paths = (listOf(req.filePath) + req.filePaths).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (hasSecret(cmd) || hasSecret(req.cwd) || paths.any(::hasSecret)) {
+            return ProtocolConstants.BOUNDARY_SECRETS
+        }
+        if (req.kind == ProtocolConstants.APPROVAL_NETWORK ||
+            lowCmd.contains("http://") ||
+            lowCmd.contains("https://") ||
+            networkCmdRegex.containsMatchIn(lowCmd)
+        ) {
+            return ProtocolConstants.BOUNDARY_NETWORK
+        }
+        val rootNorm = workspaceRoot.trim().replace('\\', '/').trimEnd('/')
+        if (req.cwd.isNotBlank() && rootNorm.isNotEmpty() && isOutside(req.cwd, "", rootNorm)) {
+            return ProtocolConstants.BOUNDARY_OUTSIDE_WORKSPACE
+        }
+        if (paths.any { isOutside(it, req.cwd, rootNorm) }) {
+            return ProtocolConstants.BOUNDARY_OUTSIDE_WORKSPACE
+        }
+        if (req.kind == ProtocolConstants.APPROVAL_FILE_EDIT && paths.isNotEmpty()) {
+            return ProtocolConstants.BOUNDARY_WORKSPACE_WRITE
+        }
+        return ProtocolConstants.BOUNDARY_COMMAND
+    }
+
+    fun orderDiffFiles(files: List<DiffFileStat>, mode: String): List<OrderedDiffFile> {
+        if (files.isEmpty()) return emptyList()
+        val list = files.mapIndexed { idx, st ->
+            val (imp, reason) = classifyDiffFile(st.path)
+            OrderedDiffFile(originalIdx = idx, stat = st, importance = imp, reason = reason)
+        }
+        return if (mode.trim().lowercase() == ProtocolConstants.DIFF_ORDER_ALPHA) {
+            list.sortedWith(compareBy<OrderedDiffFile> { it.stat.path }.thenBy { it.originalIdx })
+        } else {
+            list.sortedWith(
+                compareBy<OrderedDiffFile> { importanceRank(it.importance) }
+                    .thenByDescending { it.stat.additions + it.stat.deletions }
+                    .thenBy { it.stat.path }
+                    .thenBy { it.originalIdx },
+            )
+        }
+    }
+
+    fun parseUnifiedPatch(patch: String): List<ParsedDiffFile> {
+        val normalized = patch.replace("\r\n", "\n").removeSuffix("\n")
+        if (normalized.isEmpty()) return emptyList()
+        val rawLines = normalized.split('\n')
+
+        val out = mutableListOf<ParsedDiffFile>()
+        var headers = mutableListOf<String>()
+        var hunks = mutableListOf<ParsedDiffHunk>()
+        var curHunkLines = mutableListOf<ParsedDiffLine>()
+        var curHunkHeader = ""
+        var curHunkIndex = 0
+        var curOldStart = 0
+        var curOldLines = 0
+        var curNewStart = 0
+        var curNewLines = 0
+        var inFile = false
+        var inHunk = false
+        var status = ""
+        var headerOld = ""
+        var headerNew = ""
+        var renameFrom = ""
+        var renameTo = ""
+        var sawMinus = false
+        var additions = 0
+        var deletions = 0
+        var oldCur = 0
+        var newCur = 0
+        var oldRem = 0
+        var newRem = 0
+
+        fun flushHunk() {
+            if (inFile && inHunk) {
+                hunks.add(
+                    ParsedDiffHunk(
+                        index = curHunkIndex,
+                        header = curHunkHeader,
+                        oldStart = curOldStart,
+                        oldLines = curOldLines,
+                        newStart = curNewStart,
+                        newLines = curNewLines,
+                        lines = curHunkLines.toList(),
+                    ),
+                )
+            }
+            inHunk = false
+            curHunkLines = mutableListOf()
+            oldRem = 0
+            newRem = 0
+        }
+
+        fun flushFile() {
+            flushHunk()
+            if (!inFile) return
+            val resolvedStatus = status.ifEmpty { "M" }
+            val (op, np, p) = when (resolvedStatus) {
+                "A" -> Triple("", headerNew.replace('\\', '/'), headerNew.replace('\\', '/'))
+                "D" -> Triple(headerOld.replace('\\', '/'), "", headerOld.replace('\\', '/'))
+                "R" -> {
+                    val o = renameFrom.ifBlank { headerOld }.replace('\\', '/')
+                    val n = renameTo.ifBlank { headerNew }.replace('\\', '/')
+                    Triple(o, n, n.ifBlank { o })
+                }
+                else -> {
+                    val o = headerOld.ifBlank { headerNew }.replace('\\', '/')
+                    val n = headerNew.ifBlank { headerOld }.replace('\\', '/')
+                    Triple(o, n, n.ifBlank { o })
+                }
+            }
+            out.add(
+                ParsedDiffFile(
+                    oldPath = op,
+                    newPath = np,
+                    path = p,
+                    status = resolvedStatus,
+                    headers = headers.toList(),
+                    additions = additions,
+                    deletions = deletions,
+                    hunks = hunks.toList(),
+                ),
+            )
+            inFile = false
+            headers = mutableListOf()
+            hunks = mutableListOf()
+            status = ""
+            headerOld = ""
+            headerNew = ""
+            renameFrom = ""
+            renameTo = ""
+            sawMinus = false
+            additions = 0
+            deletions = 0
+        }
+
+        fun startFile() {
+            inFile = true
+            headers = mutableListOf()
+            hunks = mutableListOf()
+            status = ""
+            headerOld = ""
+            headerNew = ""
+            renameFrom = ""
+            renameTo = ""
+            sawMinus = false
+            additions = 0
+            deletions = 0
+        }
+
+        val headerPrefixes = listOf(
+            "index ", "old mode ", "new mode ", "deleted file mode ", "new file mode ",
+            "copy from ", "copy to ", "rename from ", "rename to ", "similarity index ",
+            "dissimilarity index ", "Binary files ", "GIT binary patch",
+        )
+
+        for (rawLine in rawLines) {
+            val line = rawLine.removeSuffix("\r")
+            if (inHunk) {
+                if (oldRem > 0 || newRem > 0) {
+                    if (line.isEmpty()) {
+                        curHunkLines.add(ParsedDiffLine(ProtocolConstants.DIFF_LINE_CONTEXT, oldCur, newCur, ""))
+                        oldCur++; newCur++
+                        if (oldRem > 0) oldRem--
+                        if (newRem > 0) newRem--
+                        continue
+                    }
+                    when (line[0]) {
+                        ' ' -> {
+                            curHunkLines.add(ParsedDiffLine(ProtocolConstants.DIFF_LINE_CONTEXT, oldCur, newCur, line.substring(1)))
+                            oldCur++; newCur++
+                            if (oldRem > 0) oldRem--
+                            if (newRem > 0) newRem--
+                            continue
+                        }
+                        '+' -> {
+                            curHunkLines.add(ParsedDiffLine(ProtocolConstants.DIFF_LINE_ADD, 0, newCur, line.substring(1)))
+                            newCur++
+                            if (newRem > 0) newRem--
+                            additions++
+                            continue
+                        }
+                        '-' -> {
+                            curHunkLines.add(ParsedDiffLine(ProtocolConstants.DIFF_LINE_DEL, oldCur, 0, line.substring(1)))
+                            oldCur++
+                            if (oldRem > 0) oldRem--
+                            deletions++
+                            continue
+                        }
+                        '\\' -> {
+                            curHunkLines.add(ParsedDiffLine(ProtocolConstants.DIFF_LINE_NO_NEWLINE, 0, 0, line))
+                            continue
+                        }
+                        else -> flushHunk()
+                    }
+                } else {
+                    if (line.startsWith("\\")) {
+                        curHunkLines.add(ParsedDiffLine(ProtocolConstants.DIFF_LINE_NO_NEWLINE, 0, 0, line))
+                        continue
+                    }
+                    flushHunk()
+                }
+            }
+
+            if (line.startsWith("diff --git ")) {
+                flushFile()
+                startFile()
+                headers.add(line)
+                val rest = line.removePrefix("diff --git ")
+                val bIdx = rest.indexOf(" b/")
+                if (bIdx > 0) {
+                    headerOld = rest.substring(0, bIdx).trim().removeSurrounding("\"").removePrefix("a/")
+                    headerNew = rest.substring(bIdx + 1).trim().removeSurrounding("\"").removePrefix("b/")
+                }
+                continue
+            }
+            if (line.startsWith("--- ")) {
+                if (!inFile || sawMinus || hunks.isNotEmpty()) {
+                    flushFile()
+                    startFile()
+                }
+                sawMinus = true
+                headers.add(line)
+                val token = line.removePrefix("--- ").substringBefore('\t').trim().removeSurrounding("\"")
+                if (token == "/dev/null") {
+                    headerOld = ""
+                    if (status.isEmpty()) status = "A"
+                } else {
+                    headerOld = token.removePrefix("a/")
+                }
+                continue
+            }
+            if (!inFile) continue
+            if (line.startsWith("+++ ")) {
+                headers.add(line)
+                val token = line.removePrefix("+++ ").substringBefore('\t').trim().removeSurrounding("\"")
+                if (token == "/dev/null") {
+                    headerNew = ""
+                    if (status.isEmpty()) status = "D"
+                } else {
+                    headerNew = token.removePrefix("b/")
+                }
+                continue
+            }
+            if (line.startsWith("@@ ")) {
+                val m = hunkHeaderRegex.find(line)
+                if (m != null) {
+                    flushHunk()
+                    curHunkIndex = hunks.size
+                    curHunkHeader = line
+                    curOldStart = m.groupValues[1].toInt()
+                    curOldLines = m.groupValues[2].ifEmpty { "1" }.toInt()
+                    curNewStart = m.groupValues[3].toInt()
+                    curNewLines = m.groupValues[4].ifEmpty { "1" }.toInt()
+                    curHunkLines = mutableListOf()
+                    inHunk = true
+                    oldCur = curOldStart; newCur = curNewStart; oldRem = curOldLines; newRem = curNewLines
+                    continue
+                }
+            }
+            if (hunks.isEmpty() && headerPrefixes.any { line.startsWith(it) }) {
+                headers.add(line)
+                when {
+                    line.startsWith("new file mode ") -> status = "A"
+                    line.startsWith("deleted file mode ") -> status = "D"
+                    line.startsWith("rename from ") -> {
+                        status = "R"
+                        renameFrom = line.removePrefix("rename from ").trim().removeSurrounding("\"")
+                    }
+                    line.startsWith("rename to ") -> {
+                        status = "R"
+                        renameTo = line.removePrefix("rename to ").trim().removeSurrounding("\"")
+                    }
+                }
+            }
+        }
+        flushFile()
+        return out
+    }
+
+    fun formatSingleHunkPatch(file: ParsedDiffFile, hunkIndex: Int): Result<String> = runCatching {
+        if (hunkIndex < 0 || hunkIndex >= file.hunks.size) {
+            throw IllegalArgumentException("ERR_INVALID_PARAMS: invalid hunk index $hunkIndex")
+        }
+        val hunk = file.hunks[hunkIndex]
+        val sb = StringBuilder()
+        var hasMinus = false
+        var hasPlus = false
+        file.headers.forEach { h ->
+            if (h.startsWith("--- ")) hasMinus = true
+            else if (h.startsWith("+++ ")) hasPlus = true
+            sb.append(h).append('\n')
+        }
+        val oldPath = file.oldPath.ifBlank { file.path }.replace('\\', '/')
+        val newPath = file.newPath.ifBlank { file.path }.replace('\\', '/')
+        if (file.headers.isEmpty() || !hasMinus || !hasPlus) {
+            if (file.headers.isEmpty()) {
+                val dOld = oldPath.ifBlank { newPath }
+                val dNew = newPath.ifBlank { oldPath }
+                if (dOld.isNotEmpty() && dNew.isNotEmpty()) {
+                    sb.append("diff --git a/").append(dOld).append(" b/").append(dNew).append('\n')
+                }
+                if (file.status == "A") sb.append("new file mode 100644\n")
+                else if (file.status == "D") sb.append("deleted file mode 100644\n")
+            }
+            if (!hasMinus) {
+                if (file.status == "A") sb.append("--- /dev/null\n")
+                else if (oldPath.isNotEmpty()) sb.append("--- a/").append(oldPath).append('\n')
+            }
+            if (!hasPlus) {
+                if (file.status == "D") sb.append("+++ /dev/null\n")
+                else if (newPath.isNotEmpty()) sb.append("+++ b/").append(newPath).append('\n')
+            }
+        }
+        val header = hunk.header.trim().ifEmpty {
+            "@@ -${hunk.oldStart},${hunk.oldLines} +${hunk.newStart},${hunk.newLines} @@"
+        }
+        sb.append(header).append('\n')
+        hunk.lines.forEach { ln ->
+            when (ln.kind) {
+                ProtocolConstants.DIFF_LINE_CONTEXT -> sb.append(' ').append(ln.text).append('\n')
+                ProtocolConstants.DIFF_LINE_ADD -> sb.append('+').append(ln.text).append('\n')
+                ProtocolConstants.DIFF_LINE_DEL -> sb.append('-').append(ln.text).append('\n')
+                ProtocolConstants.DIFF_LINE_NO_NEWLINE -> {
+                    when {
+                        ln.text.startsWith("\\") -> sb.append(ln.text)
+                        ln.text.isEmpty() -> sb.append("\\ No newline at end of file")
+                        else -> sb.append("\\ ").append(ln.text)
+                    }
+                    sb.append('\n')
+                }
+                else -> throw IllegalArgumentException("ERR_INVALID_PARAMS: unsupported diff line kind ${ln.kind}")
+            }
+        }
+        sb.toString()
+    }
+
+    private fun hasSecret(raw: String): Boolean {
+        if (raw.isBlank()) return false
+        val norm = raw.replace('\\', '/').lowercase()
+        if (secretTokens.any { norm.contains(it) } || norm.endsWith("/.aws") || norm == ".aws") return true
+        return dotEnvRegex.containsMatchIn(norm)
+    }
+
+    private fun isRooted(p: String): Boolean =
+        p.startsWith("/") || p.startsWith("\\") || (p.length >= 2 && p[0].isLetter() && p[1] == ':')
+
+    private fun isOutside(target: String, base: String, rootNorm: String): Boolean {
+        val t = target.trim().replace('\\', '/')
+        if (t.isEmpty()) return false
+        if (rootNorm.isEmpty()) return isRooted(t) || t == ".." || t.startsWith("../")
+        val resolved = if (isRooted(t)) {
+            t
+        } else {
+            val b = base.trim().replace('\\', '/').trimEnd('/').ifEmpty { rootNorm }
+            "$b/$t"
+        }
+        val normParts = mutableListOf<String>()
+        resolved.split('/').forEach { seg ->
+            when {
+                seg.isEmpty() || seg == "." -> Unit
+                seg == ".." -> if (normParts.isNotEmpty()) normParts.removeAt(normParts.lastIndex) else return true
+                else -> normParts.add(seg)
+            }
+        }
+        val rootParts = rootNorm.split('/').filter { it.isNotEmpty() && it != "." }
+        if (normParts.size < rootParts.size) return true
+        return rootParts.indices.any { !normParts[it].equals(rootParts[it], ignoreCase = true) }
+    }
+
+    private fun classifyDiffFile(filePath: String): Pair<String, String> {
+        val norm = filePath.trim().replace('\\', '/').lowercase().removePrefix("./").removePrefix("/")
+        if (norm.isEmpty()) return ProtocolConstants.DIFF_IMPORTANCE_SUPPORTING to "other"
+        val segments = norm.split('/')
+        val base = segments.last()
+        val dirs = if (segments.size > 1) segments.dropLast(1) else emptyList()
+
+        if (base in lockFiles) return ProtocolConstants.DIFF_IMPORTANCE_MUTED to "lockfile"
+        dirs.forEach { d -> mutedDirs[d]?.let { return ProtocolConstants.DIFF_IMPORTANCE_MUTED to it } }
+        if (base.endsWith(".min.js") || base.endsWith(".min.css")) return ProtocolConstants.DIFF_IMPORTANCE_MUTED to "minified"
+        if (base.endsWith(".snap")) return ProtocolConstants.DIFF_IMPORTANCE_MUTED to "snapshot"
+        if (base.endsWith("_gen.go") || base.endsWith(".pb.go") || base.endsWith("_pb.go") ||
+            base.contains(".generated.") || base.contains("_generated.")
+        ) {
+            return ProtocolConstants.DIFF_IMPORTANCE_MUTED to "generated"
+        }
+        val dotIdx = base.lastIndexOf('.')
+        val ext = if (dotIdx >= 0) base.substring(dotIdx) else ""
+        val stem = if (dotIdx >= 0) base.substring(0, dotIdx) else base
+        if (base.endsWith("_test.go") || base.contains(".test.") || base.contains(".spec.") ||
+            stem.endsWith("_test") || stem.endsWith("_spec")
+        ) {
+            return ProtocolConstants.DIFF_IMPORTANCE_MUTED to "test"
+        }
+        dirs.forEach { d -> supportingDirs[d]?.let { return ProtocolConstants.DIFF_IMPORTANCE_SUPPORTING to it } }
+        if (base == "makefile" || base == "dockerfile" || base.startsWith("dockerfile.") || base.endsWith(".dockerfile")) {
+            return ProtocolConstants.DIFF_IMPORTANCE_SUPPORTING to "build"
+        }
+        if (base in setOf("go.mod", "package.json", "tsconfig.json", "cargo.toml")) {
+            return ProtocolConstants.DIFF_IMPORTANCE_SUPPORTING to "manifest"
+        }
+        if (base in setOf(".gitignore", ".editorconfig", "license") || base.startsWith("license.")) {
+            return ProtocolConstants.DIFF_IMPORTANCE_SUPPORTING to "meta"
+        }
+        when (ext) {
+            ".md", ".mdx", ".txt", ".rst" -> return ProtocolConstants.DIFF_IMPORTANCE_SUPPORTING to "docs"
+            ".json", ".toml", ".yaml", ".yml", ".ini", ".cfg", ".env" -> return ProtocolConstants.DIFF_IMPORTANCE_SUPPORTING to "config"
+            ".sh", ".ps1", ".bat", ".cmd" -> return ProtocolConstants.DIFF_IMPORTANCE_SUPPORTING to "script"
+        }
+        if (ext in coreExts) return ProtocolConstants.DIFF_IMPORTANCE_CORE to "source"
+        return ProtocolConstants.DIFF_IMPORTANCE_SUPPORTING to "other"
+    }
+
+    private fun importanceRank(importance: String): Int = when (importance) {
+        ProtocolConstants.DIFF_IMPORTANCE_CORE -> 0
+        ProtocolConstants.DIFF_IMPORTANCE_SUPPORTING -> 1
+        else -> 2
+    }
+}

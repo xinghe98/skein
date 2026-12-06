@@ -164,6 +164,6 @@ If a remote peer's TLS certificate fingerprint (`ErrCertFingerprintMismatch`) or
 
 ---
 
-## 10. Phase 2 Mobile Companion Preview (`pkg/mobile`)
+## 10. Unified Mobile Companion (`apps/mobile` + `pkg/mobile`)
 
-Native **Android** (`apps/android`, Kotlin + Jetpack Compose) and **iOS** (`apps/ios`, Swift + SwiftUI) companion clients will reuse the same Go client core via `pkg/mobile` (`gomobile bind` exporting `.aar` and `.xcframework`), supporting camera QR scanning of dual-mode `PairingBundle` codes, automatic LAN/Tailscale WSS -> cellular E2EE Relay switching, `after_seq` digest sync, and touch-friendly approval cards.
+The unified **Compose Multiplatform (KMP)** mobile companion (`apps/mobile`, targeting **Android** via `:androidApp` and **iOS** via `iosApp` + native SwiftUI `ActivityKit` Dynamic Island) reuses the exact same Go client core via `pkg/mobile` (`gomobile bind` exporting `apps/mobile/libs/skein-mobile.aar` and `apps/mobile/libs/SkeinCore.xcframework`), supporting camera QR scanning and invite generation for dual-mode `PairingBundle` codes, automatic LAN/Tailscale WSS -> cellular E2EE Relay switching, `after_seq` digest sync, 7-boundary approval cards, 4-transport Remote PTY escape hatch, and real-time Dynamic Island progress tracking. See [cross-platform-workflow.md](cross-platform-workflow.md) for the 4-layer synchronization workflow.

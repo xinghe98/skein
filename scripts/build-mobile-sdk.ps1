@@ -1,5 +1,5 @@
 param(
-    [string]$OutAAR = (Join-Path $PSScriptRoot "..\apps\android\libs\skein-mobile.aar"),
+    [string]$OutAAR = (Join-Path $PSScriptRoot "..\apps\mobile\libs\skein-mobile.aar"),
     [int]$AndroidAPI = 26
 )
 
@@ -9,7 +9,7 @@ if ($AndroidAPI -le 0) {
     throw "Invalid -AndroidAPI '$AndroidAPI'. Provide a positive Android API level (default: 26)."
 }
 if ([string]::IsNullOrWhiteSpace($OutAAR)) {
-    $OutAAR = Join-Path $PSScriptRoot "..\apps\android\libs\skein-mobile.aar"
+    $OutAAR = Join-Path $PSScriptRoot "..\apps\mobile\libs\skein-mobile.aar"
 }
 if (-not [System.IO.Path]::IsPathRooted($OutAAR)) {
     $OutAAR = Join-Path (Get-Location).Path $OutAAR

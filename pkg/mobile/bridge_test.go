@@ -3,6 +3,7 @@ package mobile_test
 import (
 	"context"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xinghe98/skein/internal/client"
 	"github.com/xinghe98/skein/internal/relay"
 	"github.com/xinghe98/skein/internal/transport"
 	"github.com/xinghe98/skein/pkg/mobile"
@@ -1810,5 +1812,1492 @@ func TestMobileBridgePeerFacadeSnapshotAndEventsJSON(t *testing.T) {
 	var msgsRes protocol.PeerMessagesResult
 	if err := json.Unmarshal([]byte(msgsJSON), &msgsRes); err != nil || len(msgsRes.Messages) != 1 || msgsRes.Messages[0].ID != "pmsg-mob-1" {
 		t.Fatalf("unexpected ListPeerMessagesJSON: %s (err=%v)", msgsJSON, err)
+	}
+}
+
+type snapshotUpdateRecord struct {
+	Revision  int64
+	Immediate bool
+	At        time.Time
+}
+
+type captureSnapshotListener struct {
+	mu      sync.Mutex
+	updates []snapshotUpdateRecord
+}
+
+func (l *captureSnapshotListener) OnSnapshotUpdated(revision int64, immediate bool) {
+	l.mu.Lock()
+	l.updates = append(l.updates, snapshotUpdateRecord{
+		Revision:  revision,
+		Immediate: immediate,
+		At:        time.Now(),
+	})
+	l.mu.Unlock()
+}
+
+func (l *captureSnapshotListener) snapshot() []snapshotUpdateRecord {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]snapshotUpdateRecord(nil), l.updates...)
+}
+
+func (l *captureSnapshotListener) reset() {
+	l.mu.Lock()
+	l.updates = nil
+	l.mu.Unlock()
+}
+
+type capturePTYListener struct {
+	mu     sync.Mutex
+	output map[string][]byte
+	closed map[string]string
+	exitCh chan string
+}
+
+func newCapturePTYListener() *capturePTYListener {
+	return &capturePTYListener{
+		output: make(map[string][]byte),
+		closed: make(map[string]string),
+		exitCh: make(chan string, 16),
+	}
+}
+
+func (l *capturePTYListener) OnPTYOutput(ptyID string, data []byte) {
+	l.mu.Lock()
+	l.output[ptyID] = append(l.output[ptyID], data...)
+	l.mu.Unlock()
+}
+
+func (l *capturePTYListener) OnPTYClosed(ptyID string, errMsg string) {
+	l.mu.Lock()
+	l.closed[ptyID] = errMsg
+	l.mu.Unlock()
+	select {
+	case l.exitCh <- ptyID:
+	default:
+	}
+}
+
+func TestMobileBridgeExpandedFacadeAndPureRules(t *testing.T) {
+	relayHub := relay.NewHub(16)
+	relaySrv := httptest.NewServer(relay.NewWSHandler(relayHub))
+	t.Cleanup(relaySrv.Close)
+	relayWSURL := "ws://" + strings.TrimPrefix(relaySrv.URL, "http://") + "/v1/route"
+
+	relayID, err := transport.GenerateX25519Identity()
+	if err != nil {
+		t.Fatalf("GenerateX25519Identity: %v", err)
+	}
+	_, pinnedFP, err := transport.EnsureTLSIdentity(t.TempDir())
+	if err != nil {
+		t.Fatalf("EnsureTLSIdentity: %v", err)
+	}
+	pm := transport.NewPairingManager(transport.PairingConfig{
+		HostID:                "host-exp",
+		HostName:              "exp-box",
+		WSSURL:                "wss://127.0.0.1:49280/ws",
+		CertFingerprintSHA256: pinnedFP,
+		Relay: &protocol.RelayEndpoint{
+			RelayURL:            relayWSURL,
+			RouteID:             relayID.RouteID,
+			HostPublicKeyX25519: relayID.PublicKeyX25519,
+		},
+		DaemonVersion: "0.2.0",
+	}, nil)
+	seedBundle, err := pm.CreateBundle(context.Background())
+	if err != nil {
+		t.Fatalf("CreateBundle: %v", err)
+	}
+	seedPair, err := pm.Exchange(context.Background(), protocol.PairExchangeRequest{
+		ClientName:            "phone-old",
+		ClientPlatform:        "android",
+		OneTimeCode:           seedBundle.OneTimeCode,
+		CertFingerprintSHA256: pinnedFP,
+	})
+	if err != nil {
+		t.Fatalf("Exchange: %v", err)
+	}
+	seedClients, err := pm.ListPairedClients(context.Background())
+	if err != nil || len(seedClients) == 0 {
+		t.Fatalf("expected seeded paired client: len=%d err=%v", len(seedClients), err)
+	}
+	seedClientID := seedClients[0].ID
+
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	var (
+		mu              sync.Mutex
+		appliedHunk     string
+		revertedHunk    string
+		removedProjID   string
+		revokedClientID string
+		lastCreateSess  protocol.CreateSessionParams
+		lastSetHarness  protocol.SetSessionHarnessParams
+		lastSetModel    map[string]any
+		lastQueueID     string
+		lastDequeuedID  string
+		lastPlanSteps   []protocol.PlanStep
+		lastStartParams map[string]any
+		lastSteerParams map[string]any
+		emptyLists      atomic.Bool
+	)
+
+	serveHostStream := func(ctx context.Context, stream transport.Stream) {
+		for {
+			raw, err := stream.ReadFrame(ctx)
+			if err != nil {
+				return
+			}
+			var req protocol.Request
+			if err := json.Unmarshal(raw, &req); err != nil || req.ID == nil {
+				continue
+			}
+			var resp *protocol.Response
+			switch req.Method {
+			case protocol.MethodAuthHandshake:
+				resp, _ = protocol.NewResponse(*req.ID, protocol.AuthHandshakeResponse{
+					HostID:        "host-exp",
+					HostName:      "exp-box",
+					DaemonVersion: "0.2.0",
+					SchemaVersion: protocol.SchemaVersion,
+					CurrentSeq:    0,
+					ZeroTelemetry: true,
+				})
+			case protocol.MethodEventsSubscribe:
+				resp, _ = protocol.NewResponse(*req.ID, map[string]any{"ok": true})
+			case protocol.MethodProjectList:
+				resp, _ = protocol.NewResponse(*req.ID, []protocol.Project{{
+					ID:            "proj-exp",
+					HostID:        "host-exp",
+					Name:          "skein-exp",
+					RootPath:      "/srv/exp",
+					DefaultBranch: "main",
+				}})
+			case protocol.MethodProjectOpen:
+				var p struct {
+					RootPath string `json:"root_path"`
+					Name     string `json:"name"`
+				}
+				_ = json.Unmarshal(req.Params, &p)
+				resp, _ = protocol.NewResponse(*req.ID, protocol.Project{
+					ID:            "proj-opened",
+					HostID:        "host-exp",
+					Name:          p.Name,
+					RootPath:      p.RootPath,
+					DefaultBranch: "main",
+				})
+			case protocol.MethodProjectRemove:
+				var p struct {
+					ProjectID string `json:"project_id"`
+				}
+				_ = json.Unmarshal(req.Params, &p)
+				mu.Lock()
+				removedProjID = p.ProjectID
+				mu.Unlock()
+				resp, _ = protocol.NewResponse(*req.ID, map[string]any{"ok": true})
+			case protocol.MethodWorktreeList:
+				resp, _ = protocol.NewResponse(*req.ID, []protocol.WorktreeInfo{{
+					ID:        "wt-exp-1",
+					ProjectID: "proj-exp",
+					Name:      "main",
+					Path:      "/srv/exp",
+					Branch:    "main",
+					IsMain:    true,
+				}})
+			case protocol.MethodWorktreeBranches:
+				if emptyLists.Load() {
+					resp, _ = protocol.NewResponse(*req.ID, nil)
+				} else {
+					resp, _ = protocol.NewResponse(*req.ID, []protocol.BranchRef{
+						{Name: "main", Current: true, IsDefault: true, WorktreeID: "wt-exp-1"},
+						{Name: "feat/android", WorktreeID: ""},
+					})
+				}
+			case protocol.MethodWorktreeFiles:
+				var p protocol.ListWorktreeFilesParams
+				_ = json.Unmarshal(req.Params, &p)
+				resp, _ = protocol.NewResponse(*req.ID, protocol.ListWorktreeFilesResult{
+					WorktreeID: p.WorktreeID,
+					Files:      []string{"pkg/mobile/bridge.go", "pkg/protocol/patch.go"},
+				})
+			case protocol.MethodWorktreeDiff:
+				var p struct {
+					WorktreeID string `json:"worktree_id"`
+				}
+				_ = json.Unmarshal(req.Params, &p)
+				resp, _ = protocol.NewResponse(*req.ID, protocol.DiffUpdatedPayload{
+					WorktreeID:     p.WorktreeID,
+					Patch:          "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -1 +1,2 @@\n package a\n+// added\n",
+					TotalAdditions: 1,
+				})
+			case protocol.MethodWorktreeApplyHunk:
+				var p struct {
+					Patch string `json:"patch"`
+				}
+				_ = json.Unmarshal(req.Params, &p)
+				mu.Lock()
+				appliedHunk = p.Patch
+				mu.Unlock()
+				resp, _ = protocol.NewResponse(*req.ID, map[string]any{"ok": true})
+			case protocol.MethodWorktreeRevertHunk:
+				var p struct {
+					Patch string `json:"patch"`
+				}
+				_ = json.Unmarshal(req.Params, &p)
+				mu.Lock()
+				revertedHunk = p.Patch
+				mu.Unlock()
+				resp, _ = protocol.NewResponse(*req.ID, map[string]any{"ok": true})
+			case protocol.MethodSessionList:
+				if emptyLists.Load() {
+					resp, _ = protocol.NewResponse(*req.ID, nil)
+				} else {
+					var p struct {
+						IncludeArchived bool `json:"include_archived"`
+					}
+					_ = json.Unmarshal(req.Params, &p)
+					list := []protocol.Session{{
+						ID:         "sess-exp-1",
+						ProjectID:  "proj-exp",
+						WorktreeID: "wt-exp-1",
+						HostID:     "host-exp",
+						Title:      "Active Exp",
+						Harness:    protocol.HarnessAntigravity,
+						Status:     protocol.SessionIdle,
+					}}
+					if p.IncludeArchived {
+						list = append(list, protocol.Session{
+							ID:        "sess-exp-archived",
+							ProjectID: "proj-exp",
+							HostID:    "host-exp",
+							Title:     "Archived Exp",
+							Status:    protocol.SessionStopped,
+						})
+					}
+					resp, _ = protocol.NewResponse(*req.ID, list)
+				}
+			case protocol.MethodSessionGet:
+				var p struct {
+					SessionID string `json:"session_id"`
+				}
+				_ = json.Unmarshal(req.Params, &p)
+				resp, _ = protocol.NewResponse(*req.ID, protocol.Session{
+					ID:        p.SessionID,
+					ProjectID: "proj-exp",
+					HostID:    "host-exp",
+					Title:     "Fetched Session",
+					Status:    protocol.SessionIdle,
+				})
+			case protocol.MethodSessionCreate:
+				var p protocol.CreateSessionParams
+				_ = json.Unmarshal(req.Params, &p)
+				mu.Lock()
+				lastCreateSess = p
+				mu.Unlock()
+				resp, _ = protocol.NewResponse(*req.ID, protocol.Session{
+					ID:              "sess-created-params",
+					ProjectID:       p.ProjectID,
+					WorktreeID:      "wt-created",
+					HostID:          "host-exp",
+					Title:           p.Title,
+					Harness:         p.Harness,
+					Model:           p.Model,
+					ReasoningEffort: p.ReasoningEffort,
+					AccessMode:      p.AccessMode,
+					Status:          protocol.SessionIdle,
+				})
+			case protocol.MethodSessionSetHarness:
+				var p protocol.SetSessionHarnessParams
+				_ = json.Unmarshal(req.Params, &p)
+				mu.Lock()
+				lastSetHarness = p
+				mu.Unlock()
+				resp, _ = protocol.NewResponse(*req.ID, protocol.Session{
+					ID:              p.SessionID,
+					HostID:          "host-exp",
+					Harness:         p.Harness,
+					Model:           p.Model,
+					ReasoningEffort: p.ReasoningEffort,
+					Status:          protocol.SessionIdle,
+				})
+			case protocol.MethodSessionSetModel:
+				var p map[string]any
+				_ = json.Unmarshal(req.Params, &p)
+				mu.Lock()
+				lastSetModel = p
+				mu.Unlock()
+				resp, _ = protocol.NewResponse(*req.ID, map[string]any{"ok": true})
+			case protocol.MethodSessionCommands:
+				if emptyLists.Load() {
+					resp, _ = protocol.NewResponse(*req.ID, nil)
+				} else {
+					resp, _ = protocol.NewResponse(*req.ID, []protocol.SlashCommand{
+						{Name: "/plan", Description: "Draft plan", Source: "agent"},
+					})
+				}
+			case protocol.MethodHarnessRefreshModels:
+				if emptyLists.Load() {
+					resp, _ = protocol.NewResponse(*req.ID, nil)
+				} else {
+					resp, _ = protocol.NewResponse(*req.ID, []protocol.HarnessInfo{
+						{
+							Kind:        protocol.HarnessCodex,
+							DisplayName: "Codex",
+							Available:   true,
+							Models:      []protocol.ModelInfo{{ID: "gpt-5", Efforts: []string{"low", "high"}}},
+						},
+					})
+				}
+			case protocol.MethodTurnStart:
+				var p map[string]any
+				_ = json.Unmarshal(req.Params, &p)
+				mu.Lock()
+				lastStartParams = p
+				mu.Unlock()
+				resp, _ = protocol.NewResponse(*req.ID, map[string]any{"ok": true})
+			case protocol.MethodTurnSteer:
+				var p map[string]any
+				_ = json.Unmarshal(req.Params, &p)
+				mu.Lock()
+				lastSteerParams = p
+				mu.Unlock()
+				resp, _ = protocol.NewResponse(*req.ID, map[string]any{"ok": true})
+			case protocol.MethodTurnQueue:
+				var p protocol.QueueTurnParams
+				_ = json.Unmarshal(req.Params, &p)
+				mu.Lock()
+				lastQueueID = "q-exp-1"
+				mu.Unlock()
+				resp, _ = protocol.NewResponse(*req.ID, protocol.QueueTurnResult{
+					QueueID:   "q-exp-1",
+					SessionID: p.SessionID,
+					Position:  1,
+				})
+			case protocol.MethodTurnDequeue:
+				var p protocol.DequeueTurnParams
+				_ = json.Unmarshal(req.Params, &p)
+				mu.Lock()
+				lastDequeuedID = p.QueueID
+				mu.Unlock()
+				resp, _ = protocol.NewResponse(*req.ID, map[string]any{"ok": true})
+			case protocol.MethodPlanUpdate:
+				var p protocol.UpdatePlanParams
+				_ = json.Unmarshal(req.Params, &p)
+				mu.Lock()
+				lastPlanSteps = append([]protocol.PlanStep(nil), p.Steps...)
+				mu.Unlock()
+				resp, _ = protocol.NewResponse(*req.ID, protocol.PlanUpdatedPayload{Steps: p.Steps})
+			case protocol.MethodApprovalList:
+				resp, _ = protocol.NewResponse(*req.ID, []protocol.ApprovalRequest{{
+					ApprovalID: "appr-exp-1",
+					SessionID:  "sess-exp-1",
+					Kind:       protocol.ApprovalCommand,
+					Command:    "go test ./...",
+					Options:    []protocol.ApprovalDecision{protocol.DecisionApproveOnce, protocol.DecisionDeny},
+					CreatedAt:  now,
+				}})
+			case protocol.MethodPeerPolicyGet:
+				resp, _ = protocol.NewResponse(*req.ID, protocol.PeerPolicyGetResult{
+					Policy: protocol.DefaultPeerPolicy(),
+				})
+			case protocol.MethodPeerList:
+				resp, _ = protocol.NewResponse(*req.ID, protocol.PeerListResult{
+					ProjectID: "proj-exp",
+					Peers:     []protocol.PeerPresence{{SessionID: "sess-exp-1", ProjectID: "proj-exp", Status: protocol.SessionIdle}},
+					Policy:    protocol.DefaultPeerPolicy(),
+				})
+			case protocol.MethodPeerMessages:
+				resp, _ = protocol.NewResponse(*req.ID, protocol.PeerMessagesResult{
+					Messages: []protocol.PeerMessage{{
+						ID:            "pmsg-exp-1",
+						ProjectID:     "proj-exp",
+						FromSessionID: "sess-exp-2",
+						ToSessionID:   "sess-exp-1",
+						Kind:          protocol.PeerMsgInfo,
+						Body:          "hello peer",
+						CreatedAt:     now,
+					}},
+					UnreadCount: 1,
+				})
+			case client.MethodAuthPairInvite:
+				b, _ := pm.CreateBundle(ctx)
+				resp, _ = protocol.NewResponse(*req.ID, b)
+			case client.MethodAuthPairedList:
+				if emptyLists.Load() {
+					resp, _ = protocol.NewResponse(*req.ID, nil)
+				} else {
+					clients, _ := pm.ListPairedClients(ctx)
+					resp, _ = protocol.NewResponse(*req.ID, clients)
+				}
+			case client.MethodAuthPairedRevoke:
+				var p struct {
+					ClientID string `json:"client_id"`
+				}
+				_ = json.Unmarshal(req.Params, &p)
+				mu.Lock()
+				revokedClientID = p.ClientID
+				mu.Unlock()
+				_ = pm.RevokePairedClient(ctx, p.ClientID)
+				resp, _ = protocol.NewResponse(*req.ID, map[string]any{"ok": true})
+			default:
+				resp = protocol.NewErrorResponse(*req.ID, protocol.NewRPCError(protocol.CodeMethodNotFound, protocol.ErrMethodNotFound, req.Method, nil))
+			}
+			out, _ := json.Marshal(resp)
+			_ = stream.WriteFrame(ctx, out)
+		}
+	}
+
+	hostCtx, cancelHost := context.WithCancel(context.Background())
+	t.Cleanup(cancelHost)
+	go func() {
+		for hostCtx.Err() == nil {
+			stream, aErr := transport.AcceptRelayStream(hostCtx, relayWSURL, relayID.RouteID, relayID, nil)
+			if aErr != nil {
+				if hostCtx.Err() != nil {
+					return
+				}
+				time.Sleep(15 * time.Millisecond)
+				continue
+			}
+			serveHostStream(hostCtx, stream)
+			_ = stream.Close()
+		}
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for relayHub.ActiveRoutes() == 0 && time.Now().Before(deadline) {
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	bridge := mobile.NewBridge(&captureListener{})
+	defer bridge.Close()
+
+	// 1. RegisterHostJSON with stale initial_seq=99 (exercises cursor reset safety valve on ConnectHost!)
+	regSpec, _ := json.Marshal(map[string]any{
+		"host": protocol.HostInfo{
+			ID:                  "host-exp",
+			Name:                "exp-box",
+			Mode:                protocol.TransportRelay,
+			Address:             relayWSURL,
+			RelayURL:            relayWSURL,
+			RelayRouteID:        relayID.RouteID,
+			HostPublicKeyX25519: relayID.PublicKeyX25519,
+		},
+		"token":       seedPair.AccessToken,
+		"initial_seq": 99,
+	})
+	regOut, err := bridge.RegisterHostJSON(string(regSpec))
+	if err != nil || !strings.Contains(regOut, `"id":"host-exp"`) {
+		t.Fatalf("RegisterHostJSON: out=%s err=%v", regOut, err)
+	}
+	if err := bridge.ConnectHost("host-exp"); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+	stJSON, _ := bridge.HostStateJSON("host-exp")
+	if !strings.Contains(stJSON, `"sync_local_seq":0`) {
+		t.Fatalf("expected safety valve reset sync_local_seq to 0, got %s", stJSON)
+	}
+
+	// 2. HydrateHostWorkspaceJSON
+	hydratedSnap, err := bridge.HydrateHostWorkspaceJSON("host-exp")
+	if err != nil {
+		t.Fatalf("HydrateHostWorkspaceJSON: %v", err)
+	}
+	for _, want := range []string{"proj-exp", "wt-exp-1", "feat/android", "sess-exp-1", "appr-exp-1", "pmsg-exp-1"} {
+		if !strings.Contains(hydratedSnap, want) {
+			t.Fatalf("HydrateHostWorkspaceJSON missing %q in snapshot: %s", want, hydratedSnap)
+		}
+	}
+
+	// 3. OpenProjectParamsJSON & RemoveProject
+	openedProj, err := bridge.OpenProjectParamsJSON("host-exp", `{"root_path":"/srv/new","name":"new-repo"}`)
+	if err != nil || !strings.Contains(openedProj, `"name":"new-repo"`) {
+		t.Fatalf("OpenProjectParamsJSON: out=%s err=%v", openedProj, err)
+	}
+	if err := bridge.RemoveProject("host-exp", "proj-opened"); err != nil {
+		t.Fatalf("RemoveProject: %v", err)
+	}
+	mu.Lock()
+	gotRemovedProj := removedProjID
+	mu.Unlock()
+	if gotRemovedProj != "proj-opened" {
+		t.Fatalf("removedProjID = %q, want proj-opened", gotRemovedProj)
+	}
+
+	// 4. ListBranchesJSON, ListWorktreeFilesJSON, ApplyHunk, RevertHunk
+	branchesJSON, err := bridge.ListBranchesJSON("host-exp", "proj-exp")
+	if err != nil || !strings.Contains(branchesJSON, "feat/android") {
+		t.Fatalf("ListBranchesJSON: %s err=%v", branchesJSON, err)
+	}
+	filesJSON, err := bridge.ListWorktreeFilesJSON("host-exp", "wt-exp-1", "bridge", 20)
+	if err != nil || !strings.Contains(filesJSON, "pkg/mobile/bridge.go") {
+		t.Fatalf("ListWorktreeFilesJSON: %s err=%v", filesJSON, err)
+	}
+	sampleHunk := "--- a/a.go\n+++ b/a.go\n@@ -1 +1,2 @@\n package a\n+// hi\n"
+	if err := bridge.ApplyHunk("host-exp", "wt-exp-1", sampleHunk); err != nil {
+		t.Fatalf("ApplyHunk: %v", err)
+	}
+	if err := bridge.RevertHunk("host-exp", "wt-exp-1", sampleHunk); err != nil {
+		t.Fatalf("RevertHunk: %v", err)
+	}
+	mu.Lock()
+	if appliedHunk != sampleHunk || revertedHunk != sampleHunk {
+		mu.Unlock()
+		t.Fatalf("hunk mismatch: applied=%q reverted=%q", appliedHunk, revertedHunk)
+	}
+	mu.Unlock()
+
+	// 5. Session params, commands, harness refresh
+	sessListJSON, err := bridge.ListSessionsParamsJSON("host-exp", `{"project_id":"proj-exp","include_archived":true}`)
+	if err != nil || !strings.Contains(sessListJSON, "sess-exp-archived") {
+		t.Fatalf("ListSessionsParamsJSON: %s err=%v", sessListJSON, err)
+	}
+	gotSessJSON, err := bridge.GetSessionJSON("host-exp", "sess-exp-1")
+	if err != nil || !strings.Contains(gotSessJSON, "Fetched Session") {
+		t.Fatalf("GetSessionJSON: %s err=%v", gotSessJSON, err)
+	}
+	createdSessJSON, err := bridge.CreateSessionParamsJSON("host-exp", `{"project_id":"proj-exp","create_worktree":true,"worktree_branch":"feat/s1","base_branch":"main","title":"Effort Thread","harness":"codex","model":"gpt-5","reasoning_effort":"high","access_mode":"auto_edit"}`)
+	if err != nil || !strings.Contains(createdSessJSON, `"reasoning_effort":"high"`) {
+		t.Fatalf("CreateSessionParamsJSON: %s err=%v", createdSessJSON, err)
+	}
+	mu.Lock()
+	if lastCreateSess.WorktreeBranch != "feat/s1" || lastCreateSess.BaseBranch != "main" || lastCreateSess.ReasoningEffort != "high" {
+		mu.Unlock()
+		t.Fatalf("unexpected CreateSessionParams: %+v", lastCreateSess)
+	}
+	mu.Unlock()
+
+	switchedHarnessJSON, err := bridge.SetSessionHarnessParamsJSON("host-exp", `{"session_id":"sess-exp-1","harness":"codex","model":"gpt-5","reasoning_effort":"medium"}`)
+	if err != nil || !strings.Contains(switchedHarnessJSON, `"reasoning_effort":"medium"`) {
+		t.Fatalf("SetSessionHarnessParamsJSON: %s err=%v", switchedHarnessJSON, err)
+	}
+	if err := bridge.SetSessionModelParamsJSON("host-exp", `{"session_id":"sess-exp-1","model":"gpt-5-mini","reasoning_effort":"low"}`); err != nil {
+		t.Fatalf("SetSessionModelParamsJSON: %v", err)
+	}
+	mu.Lock()
+	if lastSetHarness.ReasoningEffort != "medium" || lastSetModel["reasoning_effort"] != "low" {
+		mu.Unlock()
+		t.Fatalf("unexpected effort params: harness=%+v model=%+v", lastSetHarness, lastSetModel)
+	}
+	mu.Unlock()
+
+	cmdsJSON, err := bridge.ListSessionCommandsJSON("host-exp", "sess-exp-1")
+	if err != nil || !strings.Contains(cmdsJSON, "/plan") {
+		t.Fatalf("ListSessionCommandsJSON: %s err=%v", cmdsJSON, err)
+	}
+	refreshedJSON, err := bridge.RefreshHarnessModelsJSON("host-exp", "codex", true)
+	if err != nil || !strings.Contains(refreshedJSON, "gpt-5") {
+		t.Fatalf("RefreshHarnessModelsJSON: %s err=%v", refreshedJSON, err)
+	}
+
+	// 6. StartTurnParamsJSON, SteerTurnParamsJSON, QueueTurnJSON, DequeueTurn, UpdatePlanJSON
+	startID, err := bridge.StartTurnParamsJSON("host-exp", `{"session_id":"sess-exp-1","prompt":"check @bridge.go","attachments":[{"kind":"file","path":"pkg/mobile/bridge.go"}],"client_msg_id":"cmsg-start-1"}`)
+	if err != nil || startID != "cmsg-start-1" {
+		t.Fatalf("StartTurnParamsJSON: id=%q err=%v", startID, err)
+	}
+	steerID, err := bridge.SteerTurnParamsJSON("host-exp", `{"session_id":"sess-exp-1","turn_id":"t-1","instruction":"fix line 10","annotations":[{"id":"a1","file_path":"a.go","side":"new","line":10,"comment":"nil check"}],"client_msg_id":"cmsg-steer-1"}`)
+	if err != nil || steerID != "cmsg-steer-1" {
+		t.Fatalf("SteerTurnParamsJSON: id=%q err=%v", steerID, err)
+	}
+	mu.Lock()
+	if lastStartParams["client_msg_id"] != "cmsg-start-1" || lastSteerParams["client_msg_id"] != "cmsg-steer-1" {
+		mu.Unlock()
+		t.Fatalf("unexpected start/steer params: start=%+v steer=%+v", lastStartParams, lastSteerParams)
+	}
+	mu.Unlock()
+
+	queueJSON, err := bridge.QueueTurnJSON("host-exp", `{"session_id":"sess-exp-1","prompt":"follow up"}`)
+	if err != nil || !strings.Contains(queueJSON, `"queue_id":"q-exp-1"`) {
+		t.Fatalf("QueueTurnJSON: %s err=%v", queueJSON, err)
+	}
+	if err := bridge.DequeueTurn("host-exp", "sess-exp-1", "q-exp-1"); err != nil {
+		t.Fatalf("DequeueTurn: %v", err)
+	}
+	if err := bridge.UpdatePlanJSON("host-exp", `{"session_id":"sess-exp-1","steps":[{"id":"s1","title":"Step 1","status":"done"}],"send_to_agent":true}`); err != nil {
+		t.Fatalf("UpdatePlanJSON: %v", err)
+	}
+	mu.Lock()
+	if lastQueueID != "q-exp-1" || lastDequeuedID != "q-exp-1" || len(lastPlanSteps) != 1 {
+		mu.Unlock()
+		t.Fatalf("unexpected queue/plan state: q=%q dq=%q steps=%+v", lastQueueID, lastDequeuedID, lastPlanSteps)
+	}
+	mu.Unlock()
+
+	// 7. Peer messages params, RefreshHostPeers, Pairing invite/list/revoke
+	peerMsgsJSON, err := bridge.ListPeerMessagesParamsJSON("host-exp", `{"project_id":"proj-exp","unread_only":true,"limit":25}`)
+	if err != nil || !strings.Contains(peerMsgsJSON, "pmsg-exp-1") {
+		t.Fatalf("ListPeerMessagesParamsJSON: %s err=%v", peerMsgsJSON, err)
+	}
+	if err := bridge.RefreshHostPeers("host-exp"); err != nil {
+		t.Fatalf("RefreshHostPeers: %v", err)
+	}
+	if err := bridge.RefreshHostPeers("host-nonexistent"); err == nil {
+		t.Fatal("expected RefreshHostPeers error for unknown host")
+	}
+	inviteJSON, err := bridge.CreatePairInviteJSON("host-exp")
+	if err != nil || !strings.Contains(inviteJSON, `"one_time_code"`) {
+		t.Fatalf("CreatePairInviteJSON: %s err=%v", inviteJSON, err)
+	}
+	pairedJSON, err := bridge.ListPairedClientsJSON("host-exp")
+	if err != nil || !strings.Contains(pairedJSON, seedClientID) {
+		t.Fatalf("ListPairedClientsJSON: %s err=%v", pairedJSON, err)
+	}
+	if err := bridge.RevokePairedClient("host-exp", seedClientID); err != nil {
+		t.Fatalf("RevokePairedClient: %v", err)
+	}
+	mu.Lock()
+	gotRevoked := revokedClientID
+	mu.Unlock()
+	if gotRevoked != seedClientID {
+		t.Fatalf("revokedClientID = %q, want %q", gotRevoked, seedClientID)
+	}
+
+	// 8. Pure rule helpers
+	boundaryJSON, err := bridge.ClassifyApprovalBoundaryJSON(`{"kind":"command","command":"git reset --hard HEAD"}`, "/srv/exp")
+	if err != nil || boundaryJSON != `{"boundary":"destructive_git"}` {
+		t.Fatalf("ClassifyApprovalBoundaryJSON(git reset): %s err=%v", boundaryJSON, err)
+	}
+	boundaryWS, err := bridge.ClassifyApprovalBoundaryJSON(`{"kind":"file_edit","file_path":"pkg/mobile/bridge.go"}`, "/srv/exp")
+	if err != nil || boundaryWS != `{"boundary":"workspace_write"}` {
+		t.Fatalf("ClassifyApprovalBoundaryJSON(workspace_write): %s err=%v", boundaryWS, err)
+	}
+
+	orderedJSON, err := bridge.OrderDiffFilesJSON(`[{"path":"go.sum","status":"M","additions":500,"deletions":100},{"path":"internal/app.go","status":"M","additions":5,"deletions":1}]`, "smart")
+	if err != nil {
+		t.Fatalf("OrderDiffFilesJSON: %v", err)
+	}
+	var ordered []protocol.OrderedDiffFile
+	if err := json.Unmarshal([]byte(orderedJSON), &ordered); err != nil || len(ordered) != 2 || ordered[0].Stat.Path != "internal/app.go" {
+		t.Fatalf("unexpected OrderDiffFilesJSON: %s err=%v", orderedJSON, err)
+	}
+	if emptyOrd, err := bridge.OrderDiffFilesJSON(`[]`, "smart"); err != nil || emptyOrd != "[]" {
+		t.Fatalf("OrderDiffFilesJSON([]): %q err=%v", emptyOrd, err)
+	}
+
+	rawMultiPatch := "diff --git a/foo.go b/foo.go\n--- a/foo.go\n+++ b/foo.go\n@@ -1,2 +1,3 @@\n package foo\n+// h0\n func a() {}\n@@ -10,2 +11,3 @@\n func b() {\n+// h1\n }\n"
+	parsedJSON, err := bridge.ParseUnifiedPatchJSON(rawMultiPatch)
+	if err != nil {
+		t.Fatalf("ParseUnifiedPatchJSON: %v", err)
+	}
+	var parsedFiles []protocol.ParsedDiffFile
+	if err := json.Unmarshal([]byte(parsedJSON), &parsedFiles); err != nil || len(parsedFiles) != 1 || len(parsedFiles[0].Hunks) != 2 {
+		t.Fatalf("unexpected ParseUnifiedPatchJSON: %s err=%v", parsedJSON, err)
+	}
+	file0JSON, _ := json.Marshal(parsedFiles[0])
+	hunk1Patch, err := bridge.FormatSingleHunkPatchJSON(string(file0JSON), 1)
+	if err != nil || !strings.Contains(hunk1Patch, "+// h1\n") || strings.Contains(hunk1Patch, "+// h0\n") {
+		t.Fatalf("FormatSingleHunkPatchJSON(1): %q err=%v", hunk1Patch, err)
+	}
+	if _, err := bridge.FormatSingleHunkPatchJSON(string(file0JSON), 9); err == nil {
+		t.Fatal("expected error for out-of-range hunkIndex")
+	}
+	if emptyParsed, err := bridge.ParseUnifiedPatchJSON(""); err != nil || emptyParsed != "[]" {
+		t.Fatalf("ParseUnifiedPatchJSON(\"\"): %q err=%v", emptyParsed, err)
+	}
+
+	// 9. Empty array serialization (`[]`, never `null`)
+	emptyLists.Store(true)
+	for name, call := range map[string]func() (string, error){
+		"ListBranchesJSON":         func() (string, error) { return bridge.ListBranchesJSON("host-exp", "proj-exp") },
+		"ListSessionsParamsJSON":   func() (string, error) { return bridge.ListSessionsParamsJSON("host-exp", `{}`) },
+		"ListSessionCommandsJSON":  func() (string, error) { return bridge.ListSessionCommandsJSON("host-exp", "sess-exp-1") },
+		"RefreshHarnessModelsJSON": func() (string, error) { return bridge.RefreshHarnessModelsJSON("host-exp", "", false) },
+		"ListPairedClientsJSON":    func() (string, error) { return bridge.ListPairedClientsJSON("host-exp") },
+	} {
+		out, err := call()
+		if err != nil || out != "[]" {
+			t.Fatalf("%s(empty) = %q, err=%v; want \"[]\"", name, out, err)
+		}
+	}
+}
+
+func TestMobileBridgeSnapshotCoalescerDualSpeed(t *testing.T) {
+	relayHub := relay.NewHub(16)
+	relaySrv := httptest.NewServer(relay.NewWSHandler(relayHub))
+	t.Cleanup(relaySrv.Close)
+	relayWSURL := "ws://" + strings.TrimPrefix(relaySrv.URL, "http://") + "/v1/route"
+
+	relayID, err := transport.GenerateX25519Identity()
+	if err != nil {
+		t.Fatalf("GenerateX25519Identity: %v", err)
+	}
+
+	var (
+		streamMu   sync.Mutex
+		hostStream transport.Stream
+		seqCounter atomic.Uint64
+	)
+
+	pushNotif := func(method string, payload any) {
+		streamMu.Lock()
+		st := hostStream
+		streamMu.Unlock()
+		if st == nil {
+			t.Fatalf("hostStream not connected")
+		}
+		n, err := protocol.NewNotification(method, payload)
+		if err != nil {
+			t.Fatalf("NewNotification: %v", err)
+		}
+		raw, _ := json.Marshal(n)
+		if err := st.WriteFrame(context.Background(), raw); err != nil {
+			t.Fatalf("WriteFrame(%s): %v", method, err)
+		}
+	}
+	pushEvent := func(typ protocol.EventType, payload any) {
+		seq := seqCounter.Add(1)
+		env, err := protocol.NewEventEnvelope(seq, seq, "sess-coal", "turn-1", time.Now().UTC(), typ, payload)
+		if err != nil {
+			t.Fatalf("NewEventEnvelope: %v", err)
+		}
+		pushNotif(protocol.NotifyEvent, *env)
+	}
+
+	serveHostStream := func(ctx context.Context, stream transport.Stream) {
+		streamMu.Lock()
+		hostStream = stream
+		streamMu.Unlock()
+		for {
+			raw, err := stream.ReadFrame(ctx)
+			if err != nil {
+				return
+			}
+			var req protocol.Request
+			if err := json.Unmarshal(raw, &req); err != nil || req.ID == nil {
+				continue
+			}
+			var resp *protocol.Response
+			switch req.Method {
+			case protocol.MethodAuthHandshake:
+				resp, _ = protocol.NewResponse(*req.ID, protocol.AuthHandshakeResponse{
+					HostID:        "host-coal",
+					HostName:      "coal-box",
+					DaemonVersion: "0.2.0",
+					SchemaVersion: protocol.SchemaVersion,
+					CurrentSeq:    0,
+					ZeroTelemetry: true,
+				})
+			case protocol.MethodEventsSubscribe:
+				resp, _ = protocol.NewResponse(*req.ID, map[string]any{"ok": true})
+			default:
+				resp = protocol.NewErrorResponse(*req.ID, protocol.NewRPCError(protocol.CodeMethodNotFound, protocol.ErrMethodNotFound, req.Method, nil))
+			}
+			out, _ := json.Marshal(resp)
+			_ = stream.WriteFrame(ctx, out)
+		}
+	}
+
+	hostCtx, cancelHost := context.WithCancel(context.Background())
+	t.Cleanup(cancelHost)
+	go func() {
+		for hostCtx.Err() == nil {
+			stream, aErr := transport.AcceptRelayStream(hostCtx, relayWSURL, relayID.RouteID, relayID, nil)
+			if aErr != nil {
+				if hostCtx.Err() != nil {
+					return
+				}
+				time.Sleep(15 * time.Millisecond)
+				continue
+			}
+			serveHostStream(hostCtx, stream)
+			_ = stream.Close()
+		}
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for relayHub.ActiveRoutes() == 0 && time.Now().Before(deadline) {
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	// Pass nil EventListener to also verify SnapshotListener works independently of EventListener.
+	bridge := mobile.NewBridge(nil)
+	snapListener := &captureSnapshotListener{}
+	bridge.SetSnapshotListener(snapListener)
+	defer bridge.Close()
+
+	host := protocol.HostInfo{
+		ID:                  "host-coal",
+		Name:                "coal-box",
+		Mode:                protocol.TransportRelay,
+		Address:             relayWSURL,
+		RelayURL:            relayWSURL,
+		RelayRouteID:        relayID.RouteID,
+		HostPublicKeyX25519: relayID.PublicKeyX25519,
+	}
+	hostBytes, _ := json.Marshal(host)
+	if err := bridge.AddLocalOrSSHHostJSON(string(hostBytes), "tok-coal"); err != nil {
+		t.Fatalf("AddLocalOrSSHHostJSON: %v", err)
+	}
+	if err := bridge.ConnectHost("host-coal"); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+
+	// Wait for connect phase callbacks to settle before testing streaming burst.
+	time.Sleep(30 * time.Millisecond)
+	snapListener.reset()
+
+	// 1. High-frequency burst of 12 streaming delta events must coalesce into <= 2
+	// trailing-edge callbacks with immediate == false.
+	for i := 0; i < 12; i++ {
+		switch i % 3 {
+		case 0:
+			pushEvent(protocol.EventMessageDelta, protocol.MessageDeltaPayload{
+				MessageID: "m1",
+				Role:      protocol.RoleAssistant,
+				Delta:     "tok ",
+			})
+		case 1:
+			pushEvent(protocol.EventThoughtDelta, protocol.ThoughtDeltaPayload{
+				ThoughtID: "th1",
+				Delta:     "think ",
+			})
+		case 2:
+			pushEvent(protocol.EventToolCallUpdated, protocol.ToolCallUpdatePayload{
+				ToolCallID:  "tc1",
+				Status:      "running",
+				OutputDelta: "line\n",
+			})
+		}
+	}
+
+	waitDeadline := time.Now().Add(500 * time.Millisecond)
+	for len(snapListener.snapshot()) == 0 && time.Now().Before(waitDeadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(70 * time.Millisecond) // allow any extra timers to flush if bug exists
+
+	burstUpdates := snapListener.snapshot()
+	if len(burstUpdates) == 0 || len(burstUpdates) > 2 {
+		t.Fatalf("expected 12 streaming deltas coalesced into 1-2 updates, got %d: %+v", len(burstUpdates), burstUpdates)
+	}
+	for i, u := range burstUpdates {
+		if u.Immediate {
+			t.Fatalf("expected coalesced streaming update[%d] immediate=false, got %+v", i, u)
+		}
+		if i > 0 && u.Revision <= burstUpdates[i-1].Revision {
+			t.Fatalf("expected strictly monotonic revisions, got %+v", burstUpdates)
+		}
+	}
+
+	// 2. Streaming delta followed immediately by critical approval.requested must cancel
+	// the pending 50ms timer and deliver immediate == true without a stale trailing false callback.
+	snapListener.reset()
+	pushEvent(protocol.EventMessageDelta, protocol.MessageDeltaPayload{
+		MessageID: "m1",
+		Role:      protocol.RoleAssistant,
+		Delta:     "before-approval",
+	})
+	time.Sleep(5 * time.Millisecond)
+	pushEvent(protocol.EventApprovalRequested, protocol.ApprovalRequest{
+		ApprovalID: "appr-fast",
+		SessionID:  "sess-coal",
+		Kind:       protocol.ApprovalCommand,
+		Command:    "rm -rf /tmp/x",
+		Options:    []protocol.ApprovalDecision{protocol.DecisionApproveOnce, protocol.DecisionDeny},
+	})
+
+	waitDeadline = time.Now().Add(500 * time.Millisecond)
+	for len(snapListener.snapshot()) == 0 && time.Now().Before(waitDeadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	// Sleep past the 50ms window to confirm the canceled timer does NOT fire later.
+	time.Sleep(80 * time.Millisecond)
+
+	critUpdates := snapListener.snapshot()
+	if len(critUpdates) != 1 || !critUpdates[0].Immediate {
+		t.Fatalf("expected exactly 1 immediate=true update cancelling pending timer, got %+v", critUpdates)
+	}
+
+	// 3. Non-OnEvent projection update (harnesses.updated push notification) must flush immediately.
+	snapListener.reset()
+	pushNotif(protocol.NotifyHarnessesUpdated, protocol.HarnessesUpdatedPayload{
+		Harnesses: []protocol.HarnessInfo{
+			{Kind: protocol.HarnessAntigravity, DisplayName: "Antigravity", Available: true},
+		},
+	})
+	waitDeadline = time.Now().Add(500 * time.Millisecond)
+	for len(snapListener.snapshot()) == 0 && time.Now().Before(waitDeadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	harnessUpdates := snapListener.snapshot()
+	if len(harnessUpdates) == 0 || !harnessUpdates[0].Immediate {
+		t.Fatalf("expected immediate=true update on harnesses.updated, got %+v", harnessUpdates)
+	}
+
+	// Verify Bridge.Close() is idempotent and cleanly stops the coalescer.
+	if err := bridge.Close(); err != nil {
+		t.Fatalf("bridge.Close(): %v", err)
+	}
+	if err := bridge.Close(); err != nil {
+		t.Fatalf("second bridge.Close(): %v", err)
+	}
+}
+
+func TestMobileBridgeFourChannelPTYLifecycle(t *testing.T) {
+	relayHub := relay.NewHub(16)
+	relaySrv := httptest.NewServer(relay.NewWSHandler(relayHub))
+	t.Cleanup(relaySrv.Close)
+	relayWSURL := "ws://" + strings.TrimPrefix(relaySrv.URL, "http://") + "/v1/route"
+
+	relayID, err := transport.GenerateX25519Identity()
+	if err != nil {
+		t.Fatalf("GenerateX25519Identity: %v", err)
+	}
+
+	var (
+		ptyCounter atomic.Int64
+		resizeCols atomic.Uint32
+		resizeRows atomic.Uint32
+		mu         sync.Mutex
+		closedIDs  = map[string]bool{}
+	)
+
+	serveHostStream := func(ctx context.Context, stream transport.Stream) {
+		for {
+			raw, err := stream.ReadFrame(ctx)
+			if err != nil {
+				return
+			}
+			var req protocol.Request
+			if err := json.Unmarshal(raw, &req); err != nil {
+				continue
+			}
+			// Handle RPC notification pty.input (echo back via pty.output!)
+			if req.ID == nil || req.ID.IsZero() {
+				if req.Method == "pty.input" {
+					var frame struct {
+						PTYID string `json:"pty_id"`
+						Data  string `json:"data"`
+					}
+					if json.Unmarshal(req.Params, &frame) == nil {
+						decoded, _ := base64.StdEncoding.DecodeString(frame.Data)
+						echo := append([]byte("echo:"), decoded...)
+						notif, _ := protocol.NewNotification("pty.output", map[string]any{
+							"pty_id": frame.PTYID,
+							"data":   base64.StdEncoding.EncodeToString(echo),
+						})
+						out, _ := json.Marshal(notif)
+						_ = stream.WriteFrame(ctx, out)
+					}
+				}
+				continue
+			}
+
+			var resp *protocol.Response
+			switch req.Method {
+			case protocol.MethodAuthHandshake:
+				resp, _ = protocol.NewResponse(*req.ID, protocol.AuthHandshakeResponse{
+					HostID:        "host-pty",
+					HostName:      "pty-box",
+					DaemonVersion: "0.2.0",
+					SchemaVersion: protocol.SchemaVersion,
+					CurrentSeq:    0,
+					ZeroTelemetry: true,
+				})
+			case protocol.MethodEventsSubscribe:
+				resp, _ = protocol.NewResponse(*req.ID, map[string]any{"ok": true})
+			case protocol.MethodPTYOpen:
+				id := fmt.Sprintf("pty-mob-%d", ptyCounter.Add(1))
+				resp, _ = protocol.NewResponse(*req.ID, protocol.PTYOpenResult{
+					PTYID: id,
+				})
+			case protocol.MethodPTYResize:
+				var p protocol.PTYResizeParams
+				_ = json.Unmarshal(req.Params, &p)
+				resizeCols.Store(uint32(p.Cols))
+				resizeRows.Store(uint32(p.Rows))
+				resp, _ = protocol.NewResponse(*req.ID, map[string]any{"ok": true})
+			case protocol.MethodPTYClose:
+				var p struct {
+					PTYID string `json:"pty_id"`
+				}
+				_ = json.Unmarshal(req.Params, &p)
+				mu.Lock()
+				closedIDs[p.PTYID] = true
+				mu.Unlock()
+				resp, _ = protocol.NewResponse(*req.ID, map[string]any{"ok": true})
+			default:
+				resp = protocol.NewErrorResponse(*req.ID, protocol.NewRPCError(protocol.CodeMethodNotFound, protocol.ErrMethodNotFound, req.Method, nil))
+			}
+			out, _ := json.Marshal(resp)
+			_ = stream.WriteFrame(ctx, out)
+		}
+	}
+
+	hostCtx, cancelHost := context.WithCancel(context.Background())
+	t.Cleanup(cancelHost)
+	go func() {
+		for hostCtx.Err() == nil {
+			stream, aErr := transport.AcceptRelayStream(hostCtx, relayWSURL, relayID.RouteID, relayID, nil)
+			if aErr != nil {
+				if hostCtx.Err() != nil {
+					return
+				}
+				time.Sleep(15 * time.Millisecond)
+				continue
+			}
+			serveHostStream(hostCtx, stream)
+			_ = stream.Close()
+		}
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for relayHub.ActiveRoutes() == 0 && time.Now().Before(deadline) {
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	bridge := mobile.NewBridge(&captureListener{})
+	ptyListener := newCapturePTYListener()
+	bridge.SetPTYListener(ptyListener)
+
+	host := protocol.HostInfo{
+		ID:                  "host-pty",
+		Name:                "pty-box",
+		Mode:                protocol.TransportRelay,
+		Address:             relayWSURL,
+		RelayURL:            relayWSURL,
+		RelayRouteID:        relayID.RouteID,
+		HostPublicKeyX25519: relayID.PublicKeyX25519,
+	}
+	hostBytes, _ := json.Marshal(host)
+	if err := bridge.AddLocalOrSSHHostJSON(string(hostBytes), "tok-pty"); err != nil {
+		t.Fatalf("AddLocalOrSSHHostJSON: %v", err)
+	}
+	if err := bridge.ConnectHost("host-pty"); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+
+	// 1. Open PTY 1 -> Write -> Receive Output -> Resize -> Close
+	open1JSON, err := bridge.OpenPTYJSON("host-pty", `{"cwd":"/srv/exp","cols":80,"rows":24}`)
+	if err != nil {
+		t.Fatalf("OpenPTYJSON(1): %v", err)
+	}
+	var open1 struct {
+		PTYID string `json:"pty_id"`
+	}
+	if err := json.Unmarshal([]byte(open1JSON), &open1); err != nil || open1.PTYID != "pty-mob-1" {
+		t.Fatalf("unexpected OpenPTYJSON(1): %s err=%v", open1JSON, err)
+	}
+
+	if err := bridge.WritePTY(open1.PTYID, []byte("ls -la\n")); err != nil {
+		t.Fatalf("WritePTY: %v", err)
+	}
+	waitDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(waitDeadline) {
+		ptyListener.mu.Lock()
+		got := string(ptyListener.output[open1.PTYID])
+		ptyListener.mu.Unlock()
+		if got == "echo:ls -la\n" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	ptyListener.mu.Lock()
+	gotOut := string(ptyListener.output[open1.PTYID])
+	ptyListener.mu.Unlock()
+	if gotOut != "echo:ls -la\n" {
+		t.Fatalf("PTY output = %q, want %q", gotOut, "echo:ls -la\n")
+	}
+
+	if err := bridge.ResizePTY(open1.PTYID, 120, 40); err != nil {
+		t.Fatalf("ResizePTY: %v", err)
+	}
+	if resizeCols.Load() != 120 || resizeRows.Load() != 40 {
+		t.Fatalf("unexpected resize dimensions: %dx%d", resizeCols.Load(), resizeRows.Load())
+	}
+	if err := bridge.ResizePTY(open1.PTYID, 0, 24); err == nil {
+		t.Fatal("expected error for invalid ResizePTY cols=0")
+	}
+
+	if err := bridge.ClosePTY(open1.PTYID); err != nil {
+		t.Fatalf("ClosePTY: %v", err)
+	}
+	select {
+	case closedID := <-ptyListener.exitCh:
+		if closedID != open1.PTYID {
+			t.Fatalf("OnPTYClosed id = %q, want %q", closedID, open1.PTYID)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for OnPTYClosed after ClosePTY")
+	}
+
+	// 2. Open PTY 2 and leave it open; Bridge.Close() must close it cleanly.
+	open2JSON, err := bridge.OpenPTYJSON("host-pty", `{"cols":80,"rows":24}`)
+	if err != nil {
+		t.Fatalf("OpenPTYJSON(2): %v", err)
+	}
+	var open2 struct {
+		PTYID string `json:"pty_id"`
+	}
+	_ = json.Unmarshal([]byte(open2JSON), &open2)
+	if open2.PTYID != "pty-mob-2" {
+		t.Fatalf("unexpected OpenPTYJSON(2): %s", open2JSON)
+	}
+
+	if err := bridge.Close(); err != nil {
+		t.Fatalf("bridge.Close() with active PTY: %v", err)
+	}
+
+	mu.Lock()
+	closed1, closed2 := closedIDs["pty-mob-1"], closedIDs["pty-mob-2"]
+	mu.Unlock()
+	if !closed1 || !closed2 {
+		t.Fatalf("expected both PTYs closed on server, got pty-mob-1=%v pty-mob-2=%v", closed1, closed2)
+	}
+}
+
+func TestMobileBridgePresenterStatelessHelpers(t *testing.T) {
+	bridge := mobile.NewBridge(nil)
+	defer bridge.Close()
+
+	// 1. ValidateLinearMergeJSON
+	badEmptyJSON, err := bridge.ValidateLinearMergeJSON("squash", "  ", "skein", "Ship presenter")
+	if err != nil {
+		t.Fatalf("ValidateLinearMergeJSON(empty): %v", err)
+	}
+	var resEmpty client.MergeValidationResult
+	if err := json.Unmarshal([]byte(badEmptyJSON), &resEmpty); err != nil {
+		t.Fatalf("unmarshal MergeValidationResult: %v", err)
+	}
+	if resEmpty.Valid || resEmpty.ErrorCode != client.MergeErrEmpty || resEmpty.DefaultTitle != "feat(skein): Ship presenter" {
+		t.Fatalf("unexpected ValidateLinearMergeJSON(empty): %+v", resEmpty)
+	}
+
+	badBareJSON, err := bridge.ValidateLinearMergeJSON("squash", "Merge branch 'feat/kmp'", "skein", "Ship presenter")
+	if err != nil {
+		t.Fatalf("ValidateLinearMergeJSON(bare): %v", err)
+	}
+	var resBare client.MergeValidationResult
+	if err := json.Unmarshal([]byte(badBareJSON), &resBare); err != nil {
+		t.Fatalf("unmarshal bare MergeValidationResult: %v", err)
+	}
+	if resBare.Valid || resBare.ErrorCode != client.MergeErrBareMergeTitle {
+		t.Fatalf("unexpected ValidateLinearMergeJSON(bare): %+v", resBare)
+	}
+
+	okRebaseJSON, err := bridge.ValidateLinearMergeJSON("rebase_ff", "", "skein", "Ship presenter")
+	if err != nil {
+		t.Fatalf("ValidateLinearMergeJSON(rebase_ff): %v", err)
+	}
+	var resRebase client.MergeValidationResult
+	if err := json.Unmarshal([]byte(okRebaseJSON), &resRebase); err != nil {
+		t.Fatalf("unmarshal rebase MergeValidationResult: %v", err)
+	}
+	if !resRebase.Valid || resRebase.ErrorCode != "" {
+		t.Fatalf("unexpected ValidateLinearMergeJSON(rebase_ff): %+v", resRebase)
+	}
+
+	// 2. RankWorktreeFilesJSON
+	rankedJSON, err := bridge.RankWorktreeFilesJSON(
+		`["internal/client/presenter.go","docs/presenter/guide.md","pkg/mobile/bridge.go"]`,
+		`["pkg/mobile/bridge.go"]`,
+		"presenter.go",
+		5,
+	)
+	if err != nil {
+		t.Fatalf("RankWorktreeFilesJSON: %v", err)
+	}
+	var ranked []client.RankedFileCandidate
+	if err := json.Unmarshal([]byte(rankedJSON), &ranked); err != nil {
+		t.Fatalf("unmarshal ranked files: %v", err)
+	}
+	if len(ranked) != 1 || ranked[0].Path != "internal/client/presenter.go" || ranked[0].Score != 100 {
+		t.Fatalf("unexpected RankWorktreeFilesJSON result: %+v", ranked)
+	}
+
+	modFirstJSON, err := bridge.RankWorktreeFilesJSON(
+		`["internal/client/bridge.go","pkg/mobile/bridge.go"]`,
+		`["pkg/mobile/bridge.go"]`,
+		"bridge",
+		5,
+	)
+	if err != nil {
+		t.Fatalf("RankWorktreeFilesJSON(modFirst): %v", err)
+	}
+	var modRanked []client.RankedFileCandidate
+	if err := json.Unmarshal([]byte(modFirstJSON), &modRanked); err != nil {
+		t.Fatalf("unmarshal modFirst: %v", err)
+	}
+	if len(modRanked) != 2 || modRanked[0].Path != "pkg/mobile/bridge.go" || !modRanked[0].Modified {
+		t.Fatalf("expected modified file ranked first, got %+v", modRanked)
+	}
+	if _, err := bridge.RankWorktreeFilesJSON("{bad json", "[]", "", 5); err == nil {
+		t.Fatal("expected error for invalid filesJSON")
+	}
+
+	// 3. WindowPlanStepsJSON
+	steps := []protocol.PlanStep{
+		{ID: "1", Title: "S1", Status: "done"},
+		{ID: "2", Title: "S2", Status: "done"},
+		{ID: "3", Title: "S3", Status: "done"},
+		{ID: "4", Title: "S4", Status: "in_progress"},
+		{ID: "5", Title: "S5", Status: "pending"},
+		{ID: "6", Title: "S6", Status: "pending"},
+		{ID: "7", Title: "S7", Status: "pending"},
+	}
+	stepsRaw, _ := json.Marshal(steps)
+	winJSON, err := bridge.WindowPlanStepsJSON(string(stepsRaw), 0, 0)
+	if err != nil {
+		t.Fatalf("WindowPlanStepsJSON: %v", err)
+	}
+	var windowed []protocol.PlanStep
+	if err := json.Unmarshal([]byte(winJSON), &windowed); err != nil {
+		t.Fatalf("unmarshal windowed plan steps: %v", err)
+	}
+	if len(windowed) != 3 || windowed[0].ID != "3" || windowed[1].ID != "4" || windowed[2].ID != "5" {
+		t.Fatalf("unexpected WindowPlanStepsJSON result: %+v", windowed)
+	}
+	emptyWinJSON, err := bridge.WindowPlanStepsJSON("", 6, 3)
+	if err != nil || emptyWinJSON != "[]" {
+		t.Fatalf("expected [] for empty stepsJSON, got %q err=%v", emptyWinJSON, err)
+	}
+	if _, err := bridge.WindowPlanStepsJSON("{bad", 6, 3); err == nil {
+		t.Fatal("expected error for invalid stepsJSON")
+	}
+}
+
+func TestMobileBridgePresenterSnapshotProjections(t *testing.T) {
+	relayHub := relay.NewHub(16)
+	relaySrv := httptest.NewServer(relay.NewWSHandler(relayHub))
+	t.Cleanup(relaySrv.Close)
+	relayWSURL := "ws://" + strings.TrimPrefix(relaySrv.URL, "http://") + "/v1/route"
+
+	relayID, err := transport.GenerateX25519Identity()
+	if err != nil {
+		t.Fatalf("GenerateX25519Identity: %v", err)
+	}
+
+	base := time.Date(2026, 12, 6, 18, 0, 0, 0, time.UTC)
+	mustEnv := func(seq uint64, sid, turnID string, ts time.Time, typ protocol.EventType, payload any) protocol.EventEnvelope {
+		ev, evErr := protocol.NewEventEnvelope(seq, seq, sid, turnID, ts, typ, payload)
+		if evErr != nil {
+			t.Fatalf("NewEventEnvelope(%s): %v", typ, evErr)
+		}
+		return *ev
+	}
+
+	replayEvents := []protocol.EventEnvelope{
+		mustEnv(1, "sess-p1", "", base, protocol.EventSessionCreated, protocol.Session{
+			ID: "sess-p1", ProjectID: "proj-p1", WorktreeID: "wt-p1", HostID: "host-pres",
+			Title: "Implement Presenter", Harness: protocol.HarnessCodex, Status: protocol.SessionRunning,
+			SourceContext: &protocol.SessionSourceContext{Branch: "feat/presenter", WorktreePath: "/srv/skein"},
+			CreatedAt:     base, UpdatedAt: base,
+		}),
+		mustEnv(2, "sess-p1", "t1", base.Add(1*time.Second), protocol.EventTurnStarted, protocol.TurnStartedPayload{
+			TurnID: "t1", Prompt: "Build layer 1", Harness: protocol.HarnessCodex,
+		}),
+		mustEnv(3, "sess-p1", "t1", base.Add(2*time.Second), protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
+			MessageID: "a1", Role: protocol.RoleAssistant, Content: "Layer 1 built",
+		}),
+		mustEnv(4, "sess-p1", "", base.Add(3*time.Second), protocol.EventPeerMessage, protocol.PeerMessage{
+			ID: "pm-1", ProjectID: "proj-p1", FromSessionID: "sess-p2", ToSessionID: "sess-p1",
+			Kind: protocol.PeerMsgInfo, Body: "Check bridge signatures", DeliveredSeq: 4, CreatedAt: base.Add(3 * time.Second),
+		}),
+		mustEnv(5, "sess-p1", "t2", base.Add(4*time.Second), protocol.EventTurnStarted, protocol.TurnStartedPayload{
+			TurnID: "t2", Prompt: "Now verify mobile bridge", Harness: protocol.HarnessAntigravity,
+		}),
+		mustEnv(6, "sess-p1", "t2", base.Add(5*time.Second), protocol.EventThoughtDelta, protocol.ThoughtDeltaPayload{
+			ThoughtID: "th2", Delta: "Checking gomobile signatures", Completed: false,
+		}),
+		mustEnv(7, "sess-p1", "t2", base.Add(6*time.Second), protocol.EventToolCallStarted, protocol.ToolCallPayload{
+			ToolCallID: "tc2", Name: "go_test", Kind: "execute", Status: "running",
+		}),
+		mustEnv(8, "sess-p1", "t2", base.Add(7*time.Second), protocol.EventWorkLogEntry, protocol.WorkLogPayload{
+			EntryID: "wl-sub", Kind: "subagent", Title: "Audit worker", Status: "running",
+		}),
+		mustEnv(9, "sess-p1", "t2", base.Add(8*time.Second), protocol.EventDiffUpdated, protocol.DiffUpdatedPayload{
+			WorktreeID: "wt-p1",
+			Files:      []protocol.DiffFileStat{{Path: "internal/client/presenter.go", Status: "A", Additions: 300, Deletions: 0}},
+		}),
+		mustEnv(10, "sess-p1", "t2", base.Add(9*time.Second), protocol.EventPlanUpdated, protocol.PlanUpdatedPayload{
+			Steps: []protocol.PlanStep{
+				{ID: "1", Title: "Create presenter.go", Status: "done"},
+				{ID: "2", Title: "Run tests", Status: "in_progress"},
+			},
+		}),
+		mustEnv(11, "sess-p1", "t2", base.Add(10*time.Second), protocol.EventApprovalRequested, protocol.ApprovalRequest{
+			ApprovalID: "ap-p1", SessionID: "sess-p1", TurnID: "t2", Kind: protocol.ApprovalCommand,
+			Command: "git push --force origin feat/presenter", CreatedAt: base.Add(10 * time.Second),
+			Options: []protocol.ApprovalDecision{protocol.DecisionApproveOnce, protocol.DecisionDeny},
+		}),
+		mustEnv(12, "sess-p2", "", base.Add(11*time.Second), protocol.EventSessionCreated, protocol.Session{
+			ID: "sess-p2", ProjectID: "proj-p1", WorktreeID: "wt-p1", HostID: "host-pres",
+			Title: "Background runner", Harness: protocol.HarnessOMP, Status: protocol.SessionRunning,
+			CreatedAt: base.Add(11 * time.Second), UpdatedAt: base.Add(11 * time.Second),
+		}),
+		mustEnv(13, "sess-p3", "", base.Add(12*time.Second), protocol.EventSessionCreated, protocol.Session{
+			ID: "sess-p3", ProjectID: "proj-p1", WorktreeID: "wt-p1", HostID: "host-pres",
+			Title: "Errored session", Harness: protocol.HarnessOpenCode, Status: protocol.SessionIdle,
+			CreatedAt: base.Add(12 * time.Second), UpdatedAt: base.Add(12 * time.Second),
+		}),
+		mustEnv(14, "sess-p3", "", base.Add(13*time.Second), protocol.EventSessionError, protocol.SessionErrorPayload{
+			Error:       *protocol.NewRPCError(protocol.CodeHarnessUnavailable, protocol.ErrHarnessUnavailable, "binary missing", nil),
+			Recoverable: false,
+		}),
+	}
+
+	serveHostStream := func(ctx context.Context, stream transport.Stream) {
+		for {
+			raw, rErr := stream.ReadFrame(ctx)
+			if rErr != nil {
+				return
+			}
+			var req protocol.Request
+			if err := json.Unmarshal(raw, &req); err != nil || req.ID == nil {
+				continue
+			}
+			var resp *protocol.Response
+			switch req.Method {
+			case protocol.MethodAuthHandshake:
+				resp, _ = protocol.NewResponse(*req.ID, protocol.AuthHandshakeResponse{
+					HostID:        "host-pres",
+					HostName:      "pres-box",
+					DaemonVersion: "0.2.0",
+					SchemaVersion: protocol.SchemaVersion,
+					CurrentSeq:    14,
+					ZeroTelemetry: true,
+				})
+			case protocol.MethodEventsReplay:
+				resp, _ = protocol.NewResponse(*req.ID, protocol.ReplayEventsResult{
+					Events:     replayEvents,
+					CurrentSeq: 14,
+					HasMore:    false,
+				})
+			case protocol.MethodEventsSubscribe:
+				resp, _ = protocol.NewResponse(*req.ID, map[string]any{"ok": true})
+			case protocol.MethodProjectList:
+				resp, _ = protocol.NewResponse(*req.ID, []protocol.Project{
+					{ID: "proj-p1", HostID: "host-pres", Name: "skein", RootPath: "/srv/skein", DefaultBranch: "main"},
+				})
+			default:
+				resp = protocol.NewErrorResponse(*req.ID, protocol.NewRPCError(protocol.CodeMethodNotFound, protocol.ErrMethodNotFound, req.Method, nil))
+			}
+			out, _ := json.Marshal(resp)
+			_ = stream.WriteFrame(ctx, out)
+		}
+	}
+
+	hostCtx, cancelHost := context.WithCancel(context.Background())
+	t.Cleanup(cancelHost)
+	go func() {
+		for hostCtx.Err() == nil {
+			stream, aErr := transport.AcceptRelayStream(hostCtx, relayWSURL, relayID.RouteID, relayID, nil)
+			if aErr != nil {
+				if hostCtx.Err() != nil {
+					return
+				}
+				time.Sleep(15 * time.Millisecond)
+				continue
+			}
+			serveHostStream(hostCtx, stream)
+			_ = stream.Close()
+		}
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for relayHub.ActiveRoutes() == 0 && time.Now().Before(deadline) {
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	bridge := mobile.NewBridge(nil)
+	defer bridge.Close()
+
+	hostBytes, _ := json.Marshal(protocol.HostInfo{
+		ID:                  "host-pres",
+		Name:                "pres-box",
+		Mode:                protocol.TransportRelay,
+		Address:             relayWSURL,
+		RelayURL:            relayWSURL,
+		RelayRouteID:        relayID.RouteID,
+		HostPublicKeyX25519: relayID.PublicKeyX25519,
+	})
+	if err := bridge.AddLocalOrSSHHostJSON(string(hostBytes), "tok-pres"); err != nil {
+		t.Fatalf("AddLocalOrSSHHostJSON: %v", err)
+	}
+	if err := bridge.ConnectHost("host-pres"); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+	if _, err := bridge.ListProjectsJSON("host-pres"); err != nil {
+		t.Fatalf("ListProjectsJSON: %v", err)
+	}
+
+	// 1. BuildInterleavedTimelineJSON
+	tlJSON, err := bridge.BuildInterleavedTimelineJSON("sess-p1")
+	if err != nil {
+		t.Fatalf("BuildInterleavedTimelineJSON: %v", err)
+	}
+	var tlItems []client.TimelineRenderItem
+	if err := json.Unmarshal([]byte(tlJSON), &tlItems); err != nil {
+		t.Fatalf("unmarshal TimelineRenderItem list: %v", err)
+	}
+	// Expected: [u(t1), asst(t1), peer(pm-1), u(t2), synthetic-asst(t2)]
+	if len(tlItems) != 5 {
+		t.Fatalf("expected 5 timeline items, got %d: %+v", len(tlItems), tlItems)
+	}
+	if tlItems[0].Kind != client.TimelineKindUser ||
+		tlItems[1].Kind != client.TimelineKindAssistantTurn ||
+		tlItems[2].Kind != client.TimelineKindPeer ||
+		tlItems[3].Kind != client.TimelineKindUser ||
+		tlItems[4].Kind != client.TimelineKindAssistantTurn {
+		t.Fatalf("unexpected timeline item kinds: %+v", tlItems)
+	}
+	synth := tlItems[4]
+	if !synth.IsSyntheticPlaceholder || !synth.IsStreaming || synth.Harness != protocol.HarnessAntigravity ||
+		len(synth.ActiveToolCalls) != 1 || len(synth.PinnedSubagents) != 1 ||
+		!synth.ShowDiffSummary || synth.DiffFilesCount != 1 || synth.DiffAdditions != 300 {
+		t.Fatalf("unexpected Turn 2 synthetic placeholder: %+v", synth)
+	}
+	unknownTL, err := bridge.BuildInterleavedTimelineJSON("non-existent")
+	if err != nil || unknownTL != "[]" {
+		t.Fatalf("expected [] for unknown session timeline, got %q err=%v", unknownTL, err)
+	}
+
+	// 2. BuildAttentionBucketsJSON
+	bucketsJSON, err := bridge.BuildAttentionBucketsJSON()
+	if err != nil {
+		t.Fatalf("BuildAttentionBucketsJSON: %v", err)
+	}
+	var buckets client.AttentionBuckets
+	if err := json.Unmarshal([]byte(bucketsJSON), &buckets); err != nil {
+		t.Fatalf("unmarshal AttentionBuckets: %v", err)
+	}
+	if len(buckets.NeedsYou) != 2 || len(buckets.Working) != 1 || len(buckets.Ready) != 0 || len(buckets.Settled) != 0 {
+		t.Fatalf("unexpected bucket sizes: needs=%d working=%d ready=%d settled=%d",
+			len(buckets.NeedsYou), len(buckets.Working), len(buckets.Ready), len(buckets.Settled))
+	}
+	if buckets.NeedsYou[0].SessionID != "sess-p1" ||
+		buckets.NeedsYou[0].ReasonKind != client.AttentionReasonApproval ||
+		buckets.NeedsYou[0].RiskBoundary != string(protocol.BoundaryDestructiveGit) ||
+		buckets.NeedsYou[0].SourceBranch != "feat/presenter" ||
+		buckets.NeedsYou[0].ProjectName != "skein" {
+		t.Fatalf("unexpected NeedsYou[0]: %+v", buckets.NeedsYou[0])
+	}
+	if buckets.NeedsYou[1].SessionID != "sess-p3" ||
+		buckets.NeedsYou[1].ReasonKind != client.AttentionReasonError ||
+		buckets.NeedsYou[1].ReasonSummary != "binary missing" {
+		t.Fatalf("unexpected NeedsYou[1]: %+v", buckets.NeedsYou[1])
+	}
+	if buckets.Working[0].SessionID != "sess-p2" {
+		t.Fatalf("unexpected Working[0]: %+v", buckets.Working[0])
+	}
+
+	// 3. ComputeLiveActivityStateJSON
+	liveJSON, err := bridge.ComputeLiveActivityStateJSON()
+	if err != nil {
+		t.Fatalf("ComputeLiveActivityStateJSON: %v", err)
+	}
+	var live client.LiveActivitySnapshot
+	if err := json.Unmarshal([]byte(liveJSON), &live); err != nil {
+		t.Fatalf("unmarshal LiveActivitySnapshot: %v", err)
+	}
+	if !live.Active || live.Status != client.LiveStatusWaitingApproval || live.SessionID != "sess-p1" {
+		t.Fatalf("unexpected LiveActivitySnapshot primary: %+v", live)
+	}
+	if live.HostName != "pres-box" || live.ProjectName != "skein" || live.ActiveTool != "go_test" {
+		t.Fatalf("unexpected LiveActivitySnapshot metadata: %+v", live)
+	}
+	if live.PlanDone != 1 || live.PlanTotal != 2 || live.PlanCurrentStep != "Run tests" {
+		t.Fatalf("unexpected LiveActivitySnapshot plan: %+v", live)
+	}
+	if live.PendingApprovalCount != 1 || live.RunningSessionCount != 1 ||
+		live.TopApprovalBoundary != string(protocol.BoundaryDestructiveGit) ||
+		live.TopApprovalSummary != "git push --force origin feat/presenter" {
+		t.Fatalf("unexpected LiveActivitySnapshot approval/running counts: %+v", live)
 	}
 }

@@ -1,0 +1,1221 @@
+import Foundation
+#if canImport(CoreFoundation)
+import CoreFoundation
+#endif
+#if canImport(SkeinShared)
+import SkeinShared
+#endif
+#if canImport(Mobile)
+import Mobile
+#elseif canImport(SkeinCore)
+import SkeinCore
+#endif
+
+// MARK: - Bridge Dispatch Errors & Auth Classification
+
+private enum BridgeDispatchError: Error, LocalizedError {
+    case invalidArgsJSON
+    case missingArg(index: Int)
+    case invalidArgType(index: Int, expected: String)
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidArgsJSON:
+            return "ERR_INVALID_PARAMS: argsJson must be a JSON array"
+        case .missingArg(let index):
+            return "ERR_INVALID_PARAMS: missing argument at index \(index)"
+        case .invalidArgType(let index, let expected):
+            return "ERR_INVALID_PARAMS: expected \(expected) at index \(index)"
+        }
+    }
+}
+
+private func isTokenExpirationErrorCode(_ errCode: String) -> Bool {
+    switch errCode {
+    case "ERR_UNAUTHORIZED", "ERR_PAIRING_EXPIRED":
+        return true
+    default:
+        return false
+    }
+}
+
+// MARK: - 6 Callback Interface Listener Adapters
+// Mirrors all 6 Go callback interfaces in protocol/mobile_contract_gen.json:
+//   1. EventListener
+//   2. PhaseEventListener
+//   3. TokenListener
+//   4. SyncProgressListener
+//   5. SnapshotListener
+//   6. PTYListener
+
+/// Adapter for Go `EventListener` (`OnConnectionState`, `OnEventJSON`).
+final class SkeinEventListenerAdapter: NSObject, @unchecked Sendable {
+    private let sinkProvider: @Sendable () -> IosNativeEventSink?
+
+    init(sinkProvider: @escaping @Sendable () -> IosNativeEventSink?) {
+        self.sinkProvider = sinkProvider
+        super.init()
+    }
+
+    @objc func onEventJSON(_ hostID: String?, seq: Int64, eventJSON: String?) {
+        guard let sink = sinkProvider() else { return }
+        sink.onEventJSON(
+            hostId: hostID ?? "",
+            seq: seq,
+            eventJson: eventJSON ?? ""
+        )
+    }
+
+    @objc func onConnectionState(_ hostID: String?, mode: String?, connected: Bool, errCode: String?) {
+        guard let sink = sinkProvider() else { return }
+        let resolvedHost = hostID ?? ""
+        let resolvedCode = errCode ?? ""
+        sink.onConnectionState(
+            hostId: resolvedHost,
+            mode: mode ?? "",
+            connected: connected,
+            errCode: resolvedCode
+        )
+        if !resolvedHost.isEmpty, isTokenExpirationErrorCode(resolvedCode) {
+            sink.onTokenExpired(hostId: resolvedHost, reason: resolvedCode)
+        }
+    }
+}
+
+/// Adapter for Go `PhaseEventListener` (`OnConnectionPhase`).
+final class SkeinPhaseEventListenerAdapter: NSObject, @unchecked Sendable {
+    private let sinkProvider: @Sendable () -> IosNativeEventSink?
+
+    init(sinkProvider: @escaping @Sendable () -> IosNativeEventSink?) {
+        self.sinkProvider = sinkProvider
+        super.init()
+    }
+
+    @objc func onConnectionPhase(
+        _ hostID: String?,
+        mode: String?,
+        phase: String?,
+        connected: Bool,
+        errCode: String?,
+        errArgsJSON: String?
+    ) {
+        guard let sink = sinkProvider() else { return }
+        let resolvedHost = hostID ?? ""
+        let resolvedMode = mode ?? ""
+        let resolvedPhase = phase ?? ""
+        let resolvedCode = errCode ?? ""
+        let resolvedErrArgs = errArgsJSON ?? ""
+
+        let payloadObject: [String: Any] = [
+            "host_id": resolvedHost,
+            "mode": resolvedMode,
+            "phase": resolvedPhase,
+            "connected": connected,
+            "err_code": resolvedCode,
+            "err_args_json": resolvedErrArgs
+        ]
+        let payloadJson: String
+        if let data = try? JSONSerialization.data(withJSONObject: payloadObject, options: []),
+           let serialized = String(data: data, encoding: .utf8) {
+            payloadJson = serialized
+        } else {
+            payloadJson = "{}"
+        }
+
+        sink.onPhaseEventJSON(
+            hostId: resolvedHost,
+            phase: resolvedPhase,
+            payloadJson: payloadJson
+        )
+        if !resolvedHost.isEmpty, isTokenExpirationErrorCode(resolvedCode) {
+            sink.onTokenExpired(hostId: resolvedHost, reason: resolvedCode)
+        }
+    }
+}
+
+/// Adapter for Go `TokenListener` (`OnTokenIssued`).
+final class SkeinTokenListenerAdapter: NSObject, @unchecked Sendable {
+    private let sinkProvider: @Sendable () -> IosNativeEventSink?
+
+    init(sinkProvider: @escaping @Sendable () -> IosNativeEventSink?) {
+        self.sinkProvider = sinkProvider
+        super.init()
+    }
+
+    @objc func onTokenIssued(_ hostID: String?, accessToken: String?) {
+        guard let sink = sinkProvider(),
+              let host = hostID, !host.isEmpty,
+              let token = accessToken, !token.isEmpty else {
+            return
+        }
+        sink.onTokenRotated(hostId: host, newToken: token)
+    }
+}
+
+/// Adapter for Go `SyncProgressListener` (`OnSyncProgress`).
+final class SkeinSyncProgressListenerAdapter: NSObject, @unchecked Sendable {
+    private let sinkProvider: @Sendable () -> IosNativeEventSink?
+
+    init(sinkProvider: @escaping @Sendable () -> IosNativeEventSink?) {
+        self.sinkProvider = sinkProvider
+        super.init()
+    }
+
+    @objc func onSyncProgress(_ hostID: String?, localSeq: Int64, targetSeq: Int64) {
+        guard let sink = sinkProvider() else { return }
+        let done = targetSeq <= 0 || localSeq >= targetSeq
+        sink.onSyncProgress(
+            hostId: hostID ?? "",
+            replayed: localSeq,
+            target: targetSeq,
+            done: done
+        )
+    }
+}
+
+/// Adapter for Go `SnapshotListener` (`OnSnapshotUpdated`).
+final class SkeinSnapshotListenerAdapter: NSObject, @unchecked Sendable {
+    private let onUpdate: @Sendable (Int64, Bool) -> Void
+
+    init(onUpdate: @escaping @Sendable (Int64, Bool) -> Void) {
+        self.onUpdate = onUpdate
+        super.init()
+    }
+
+    @objc func onSnapshotUpdated(_ revision: Int64, immediate: Bool) {
+        onUpdate(revision, immediate)
+    }
+}
+
+/// Adapter for Go `PTYListener` (`OnPTYOutput`, `OnPTYClosed`).
+final class SkeinPTYListenerAdapter: NSObject, @unchecked Sendable {
+    private let sinkProvider: @Sendable () -> IosNativeEventSink?
+
+    init(sinkProvider: @escaping @Sendable () -> IosNativeEventSink?) {
+        self.sinkProvider = sinkProvider
+        super.init()
+    }
+
+    @objc func onPTYOutput(_ ptyID: String?, data: Data?) {
+        guard let sink = sinkProvider() else { return }
+        let base64 = (data ?? Data()).base64EncodedString()
+        sink.onPTYOutput(ptyId: ptyID ?? "", dataBase64: base64)
+    }
+
+    @objc func onPTYClosed(_ ptyID: String?, errMsg: String?) {
+        guard let sink = sinkProvider() else { return }
+        sink.onPTYClosed(ptyId: ptyID ?? "", errMsg: errMsg ?? "")
+    }
+}
+
+#if canImport(Mobile) || canImport(SkeinCore)
+extension SkeinEventListenerAdapter: MobileEventListenerProtocol {}
+extension SkeinPhaseEventListenerAdapter: MobilePhaseEventListenerProtocol {}
+extension SkeinTokenListenerAdapter: MobileTokenListenerProtocol {}
+extension SkeinSyncProgressListenerAdapter: MobileSyncProgressListenerProtocol {}
+extension SkeinSnapshotListenerAdapter: MobileSnapshotListenerProtocol {}
+extension SkeinPTYListenerAdapter: MobilePTYListenerProtocol {}
+#endif
+
+// MARK: - GomobileSwiftBridge (94/94 Bridge Methods + 6/6 Callback Interfaces)
+
+/// Native Swift bridge binding `pkg/mobile` (`SkeinCore.xcframework` / `Mobile`) to KMP's
+/// `IosNativeBridgeDelegate` JSON RPC dispatch surface.
+public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unchecked Sendable {
+    /// Complete registry of all 6 Go callback interfaces from `protocol/mobile_contract_gen.json`.
+    public static let supportedCallbackInterfaces: [String] = [
+        "EventListener",
+        "PTYListener",
+        "PhaseEventListener",
+        "SnapshotListener",
+        "SyncProgressListener",
+        "TokenListener"
+    ]
+
+    /// Complete registry of all 94 Go `*Bridge` methods from `protocol/mobile_contract_gen.json`.
+    public static let supportedBridgeMethods: Set<String> = [
+        "AddLocalOrSSHHostJSON",
+        "AllApprovalsJSON",
+        "ApplyHunk",
+        "ArchiveSession",
+        "BuildAttentionBucketsJSON",
+        "BuildInterleavedTimelineJSON",
+        "CancelTurn",
+        "ClassifyApprovalBoundaryJSON",
+        "Close",
+        "ClosePTY",
+        "ComputeLiveActivityStateJSON",
+        "ConnectHost",
+        "CreatePairInviteJSON",
+        "CreateSessionJSON",
+        "CreateSessionParamsJSON",
+        "CreateWorktreeJSON",
+        "DequeueTurn",
+        "DiffWorktreeJSON",
+        "DisconnectHost",
+        "DismissOptimistic",
+        "FormatSingleHunkPatchJSON",
+        "GetPeerPolicyJSON",
+        "GetSessionDigestJSON",
+        "GetSessionJSON",
+        "HostStateJSON",
+        "HydrateHostWorkspaceJSON",
+        "IsSyncing",
+        "ListApprovalsJSON",
+        "ListBranchesJSON",
+        "ListHostsJSON",
+        "ListMemoriesJSON",
+        "ListPairedClientsJSON",
+        "ListPeerMessagesJSON",
+        "ListPeerMessagesParamsJSON",
+        "ListPeersJSON",
+        "ListProjectsJSON",
+        "ListSessionCommandsJSON",
+        "ListSessionsJSON",
+        "ListSessionsParamsJSON",
+        "ListWorktreeFilesJSON",
+        "ListWorktreesJSON",
+        "Locale",
+        "MergeWorktreeJSON",
+        "MoveSessionWorktreeJSON",
+        "OpenPTYJSON",
+        "OpenProjectJSON",
+        "OpenProjectParamsJSON",
+        "OrderDiffFilesJSON",
+        "ParsePairingPreviewJSON",
+        "ParseUnifiedPatchJSON",
+        "PendingOneTimeCode",
+        "PendingPairingExpiresAtUnixMs",
+        "PreviewSessionHandoffJSON",
+        "QueueTurnJSON",
+        "RankWorktreeFilesJSON",
+        "RefreshHarnessModelsJSON",
+        "RefreshHostPeers",
+        "RegisterHostJSON",
+        "RegisterPairingJSON",
+        "RemoveHost",
+        "RemoveProject",
+        "RemoveWorktree",
+        "RenameSessionJSON",
+        "ResizePTY",
+        "RespondApproval",
+        "RetryOptimistic",
+        "RevertHunk",
+        "RevokePairedClient",
+        "SchemaVersion",
+        "SetLocale",
+        "SetPTYListener",
+        "SetPeerPolicyJSON",
+        "SetPhaseListener",
+        "SetSessionAccessMode",
+        "SetSessionHarnessJSON",
+        "SetSessionHarnessParamsJSON",
+        "SetSessionModel",
+        "SetSessionModelParamsJSON",
+        "SetSnapshotListener",
+        "SetSyncProgressListener",
+        "SetTokenListener",
+        "SnapshotJSON",
+        "StartTurn",
+        "StartTurnParamsJSON",
+        "StartTurnWithID",
+        "SteerTurn",
+        "SteerTurnParamsJSON",
+        "SteerTurnWithID",
+        "SubmitAnnotationsJSON",
+        "UpdatePlanJSON",
+        "UpsertMemoryJSON",
+        "ValidateLinearMergeJSON",
+        "WindowPlanStepsJSON",
+        "WritePTY"
+    ]
+
+    private let lock = NSLock()
+    private var eventSink: IosNativeEventSink?
+    private let snapshotQueue = DispatchQueue(
+        label: "io.github.xinghe98.skein.bridge.snapshot",
+        qos: .userInitiated
+    )
+    private var snapshotFetchInFlight = false
+    private var snapshotFetchPending = false
+
+    private var eventAdapter: SkeinEventListenerAdapter!
+    private var phaseAdapter: SkeinPhaseEventListenerAdapter!
+    private var tokenAdapter: SkeinTokenListenerAdapter!
+    private var syncAdapter: SkeinSyncProgressListenerAdapter!
+    private var snapshotAdapter: SkeinSnapshotListenerAdapter!
+    private var ptyAdapter: SkeinPTYListenerAdapter!
+
+    #if canImport(Mobile) || canImport(SkeinCore)
+    private var bridge: MobileBridge?
+    #endif
+
+    public override init() {
+        super.init()
+
+        let sinkProvider: @Sendable () -> IosNativeEventSink? = { [weak self] in
+            self?.currentSink()
+        }
+        self.eventAdapter = SkeinEventListenerAdapter(sinkProvider: sinkProvider)
+        self.phaseAdapter = SkeinPhaseEventListenerAdapter(sinkProvider: sinkProvider)
+        self.tokenAdapter = SkeinTokenListenerAdapter(sinkProvider: sinkProvider)
+        self.syncAdapter = SkeinSyncProgressListenerAdapter(sinkProvider: sinkProvider)
+        self.ptyAdapter = SkeinPTYListenerAdapter(sinkProvider: sinkProvider)
+        self.snapshotAdapter = SkeinSnapshotListenerAdapter { [weak self] _, _ in
+            self?.scheduleSnapshotForward()
+        }
+
+        #if canImport(Mobile) || canImport(SkeinCore)
+        if let created = MobileNewBridge(eventAdapter) {
+            created.setPhaseListener(phaseAdapter)
+            created.setTokenListener(tokenAdapter)
+            created.setSyncProgressListener(syncAdapter)
+            created.setSnapshotListener(snapshotAdapter)
+            created.setPTYListener(ptyAdapter)
+            self.bridge = created
+        }
+        #endif
+    }
+
+    public var isLinked: Bool {
+        #if canImport(Mobile) || canImport(SkeinCore)
+        return bridge != nil
+        #else
+        return false
+        #endif
+    }
+
+    public func registerListeners(sink: IosNativeEventSink) {
+        lock.lock()
+        eventSink = sink
+        lock.unlock()
+
+        #if canImport(Mobile) || canImport(SkeinCore)
+        if let bridge {
+            bridge.setPhaseListener(phaseAdapter)
+            bridge.setTokenListener(tokenAdapter)
+            bridge.setSyncProgressListener(syncAdapter)
+            bridge.setSnapshotListener(snapshotAdapter)
+            bridge.setPTYListener(ptyAdapter)
+        }
+        #endif
+    }
+
+    public func invoke(method: String, argsJson: String) -> String {
+        #if canImport(Mobile) || canImport(SkeinCore)
+        guard let bridge else {
+            return encodeError("ERR_BRIDGE_UNLINKED")
+        }
+
+        let args: [Any]
+        do {
+            args = try parseArgsArray(argsJson)
+        } catch {
+            return encodeError(error.localizedDescription)
+        }
+
+        do {
+            switch method {
+            case "AddLocalOrSSHHostJSON":
+                try bridge.addLocalOrSSHHostJSON(stringArg(args, 0), token: stringArg(args, 1))
+                return encodeVoid()
+
+            case "AllApprovalsJSON":
+                return encodeResult(try bridge.allApprovalsJSON())
+
+            case "ApplyHunk":
+                try bridge.applyHunk(
+                    stringArg(args, 0),
+                    worktreeID: stringArg(args, 1),
+                    patch: stringArg(args, 2)
+                )
+                return encodeVoid()
+
+            case "ArchiveSession":
+                try bridge.archiveSession(
+                    stringArg(args, 0),
+                    sessionID: stringArg(args, 1),
+                    archived: boolArg(args, 2)
+                )
+                return encodeVoid()
+
+            case "BuildAttentionBucketsJSON":
+                return encodeResult(try bridge.buildAttentionBucketsJSON())
+
+            case "BuildInterleavedTimelineJSON":
+                return encodeResult(try bridge.buildInterleavedTimelineJSON(stringArg(args, 0)))
+
+            case "CancelTurn":
+                try bridge.cancelTurn(
+                    stringArg(args, 0),
+                    sessionID: stringArg(args, 1),
+                    turnID: stringArg(args, 2)
+                )
+                return encodeVoid()
+
+            case "ClassifyApprovalBoundaryJSON":
+                return encodeResult(
+                    try bridge.classifyApprovalBoundaryJSON(
+                        stringArg(args, 0),
+                        workspaceRoot: stringArg(args, 1)
+                    )
+                )
+
+            case "Close":
+                try bridge.close()
+                return encodeVoid()
+
+            case "ClosePTY":
+                try bridge.closePTY(stringArg(args, 0))
+                return encodeVoid()
+
+            case "ComputeLiveActivityStateJSON":
+                return encodeResult(try bridge.computeLiveActivityStateJSON())
+
+            case "ConnectHost":
+                try bridge.connectHost(stringArg(args, 0))
+                return encodeVoid()
+
+            case "CreatePairInviteJSON":
+                return encodeResult(try bridge.createPairInviteJSON(stringArg(args, 0)))
+
+            case "CreateSessionJSON":
+                return encodeResult(
+                    try bridge.createSessionJSON(
+                        stringArg(args, 0),
+                        projectID: stringArg(args, 1),
+                        worktreeID: stringArg(args, 2),
+                        title: stringArg(args, 3),
+                        harness: stringArg(args, 4),
+                        model: stringArg(args, 5),
+                        accessMode: stringArg(args, 6),
+                        createWorktree: boolArg(args, 7)
+                    )
+                )
+
+            case "CreateSessionParamsJSON":
+                return encodeResult(
+                    try bridge.createSessionParamsJSON(
+                        stringArg(args, 0),
+                        paramsJSON: stringArg(args, 1)
+                    )
+                )
+
+            case "CreateWorktreeJSON":
+                return encodeResult(
+                    try bridge.createWorktreeJSON(
+                        stringArg(args, 0),
+                        projectID: stringArg(args, 1),
+                        branch: stringArg(args, 2),
+                        baseBranch: stringArg(args, 3)
+                    )
+                )
+
+            case "DequeueTurn":
+                try bridge.dequeueTurn(
+                    stringArg(args, 0),
+                    sessionID: stringArg(args, 1),
+                    queueID: stringArg(args, 2)
+                )
+                return encodeVoid()
+
+            case "DiffWorktreeJSON":
+                return encodeResult(
+                    try bridge.diffWorktreeJSON(
+                        stringArg(args, 0),
+                        worktreeID: stringArg(args, 1)
+                    )
+                )
+
+            case "DisconnectHost":
+                try bridge.disconnectHost(stringArg(args, 0))
+                return encodeVoid()
+
+            case "DismissOptimistic":
+                return encodeResult(bridge.dismissOptimistic(stringArg(args, 0)))
+
+            case "FormatSingleHunkPatchJSON":
+                return encodeResult(
+                    try bridge.formatSingleHunkPatchJSON(
+                        stringArg(args, 0),
+                        hunkIndex: intArg(args, 1)
+                    )
+                )
+
+            case "GetPeerPolicyJSON":
+                return encodeResult(
+                    try bridge.getPeerPolicyJSON(
+                        stringArg(args, 0),
+                        projectID: stringArg(args, 1)
+                    )
+                )
+
+            case "GetSessionDigestJSON":
+                return encodeResult(
+                    try bridge.getSessionDigestJSON(
+                        stringArg(args, 0),
+                        sessionID: stringArg(args, 1)
+                    )
+                )
+
+            case "GetSessionJSON":
+                return encodeResult(
+                    try bridge.getSessionJSON(
+                        stringArg(args, 0),
+                        sessionID: stringArg(args, 1)
+                    )
+                )
+
+            case "HostStateJSON":
+                return encodeResult(try bridge.hostStateJSON(stringArg(args, 0)))
+
+            case "HydrateHostWorkspaceJSON":
+                return encodeResult(try bridge.hydrateHostWorkspaceJSON(stringArg(args, 0)))
+
+            case "IsSyncing":
+                return encodeResult(bridge.isSyncing(stringArg(args, 0)))
+
+            case "ListApprovalsJSON":
+                return encodeResult(
+                    try bridge.listApprovalsJSON(
+                        stringArg(args, 0),
+                        sessionID: stringArg(args, 1)
+                    )
+                )
+
+            case "ListBranchesJSON":
+                return encodeResult(
+                    try bridge.listBranchesJSON(
+                        stringArg(args, 0),
+                        projectID: stringArg(args, 1)
+                    )
+                )
+
+            case "ListHostsJSON":
+                return encodeResult(try bridge.listHostsJSON())
+
+            case "ListMemoriesJSON":
+                return encodeResult(
+                    try bridge.listMemoriesJSON(
+                        stringArg(args, 0),
+                        projectID: stringArg(args, 1),
+                        sessionID: stringArg(args, 2),
+                        scope: stringArg(args, 3)
+                    )
+                )
+
+            case "ListPairedClientsJSON":
+                return encodeResult(try bridge.listPairedClientsJSON(stringArg(args, 0)))
+
+            case "ListPeerMessagesJSON":
+                return encodeResult(
+                    try bridge.listPeerMessagesJSON(
+                        stringArg(args, 0),
+                        sessionID: stringArg(args, 1),
+                        limit: intArg(args, 2)
+                    )
+                )
+
+            case "ListPeerMessagesParamsJSON":
+                return encodeResult(
+                    try bridge.listPeerMessagesParamsJSON(
+                        stringArg(args, 0),
+                        paramsJSON: stringArg(args, 1)
+                    )
+                )
+
+            case "ListPeersJSON":
+                return encodeResult(
+                    try bridge.listPeersJSON(
+                        stringArg(args, 0),
+                        projectID: stringArg(args, 1)
+                    )
+                )
+
+            case "ListProjectsJSON":
+                return encodeResult(try bridge.listProjectsJSON(stringArg(args, 0)))
+
+            case "ListSessionCommandsJSON":
+                return encodeResult(
+                    try bridge.listSessionCommandsJSON(
+                        stringArg(args, 0),
+                        sessionID: stringArg(args, 1)
+                    )
+                )
+
+            case "ListSessionsJSON":
+                return encodeResult(
+                    try bridge.listSessionsJSON(
+                        stringArg(args, 0),
+                        projectID: stringArg(args, 1)
+                    )
+                )
+
+            case "ListSessionsParamsJSON":
+                return encodeResult(
+                    try bridge.listSessionsParamsJSON(
+                        stringArg(args, 0),
+                        paramsJSON: stringArg(args, 1)
+                    )
+                )
+
+            case "ListWorktreeFilesJSON":
+                return encodeResult(
+                    try bridge.listWorktreeFilesJSON(
+                        stringArg(args, 0),
+                        worktreeID: stringArg(args, 1),
+                        query: stringArg(args, 2),
+                        limit: intArg(args, 3)
+                    )
+                )
+
+            case "ListWorktreesJSON":
+                return encodeResult(
+                    try bridge.listWorktreesJSON(
+                        stringArg(args, 0),
+                        projectID: stringArg(args, 1)
+                    )
+                )
+
+            case "Locale":
+                return encodeResult(bridge.locale())
+
+            case "MergeWorktreeJSON":
+                return encodeResult(
+                    try bridge.mergeWorktreeJSON(
+                        stringArg(args, 0),
+                        projectID: stringArg(args, 1),
+                        worktreeID: stringArg(args, 2),
+                        sourceBranch: stringArg(args, 3),
+                        targetBranch: stringArg(args, 4),
+                        strategy: stringArg(args, 5),
+                        commitMessage: stringArg(args, 6)
+                    )
+                )
+
+            case "MoveSessionWorktreeJSON":
+                return encodeResult(
+                    try bridge.moveSessionWorktreeJSON(
+                        stringArg(args, 0),
+                        sessionID: stringArg(args, 1),
+                        worktreeID: stringArg(args, 2),
+                        branch: stringArg(args, 3),
+                        baseBranch: stringArg(args, 4),
+                        createWorktree: boolArg(args, 5)
+                    )
+                )
+
+            case "OpenPTYJSON":
+                return encodeResult(
+                    try bridge.openPTYJSON(
+                        stringArg(args, 0),
+                        paramsJSON: stringArg(args, 1)
+                    )
+                )
+
+            case "OpenProjectJSON":
+                return encodeResult(
+                    try bridge.openProjectJSON(
+                        stringArg(args, 0),
+                        rootPath: stringArg(args, 1)
+                    )
+                )
+
+            case "OpenProjectParamsJSON":
+                return encodeResult(
+                    try bridge.openProjectParamsJSON(
+                        stringArg(args, 0),
+                        paramsJSON: stringArg(args, 1)
+                    )
+                )
+
+            case "OrderDiffFilesJSON":
+                return encodeResult(
+                    try bridge.orderDiffFilesJSON(
+                        stringArg(args, 0),
+                        mode: stringArg(args, 1)
+                    )
+                )
+
+            case "ParsePairingPreviewJSON":
+                return encodeResult(try bridge.parsePairingPreviewJSON(stringArg(args, 0)))
+
+            case "ParseUnifiedPatchJSON":
+                return encodeResult(try bridge.parseUnifiedPatchJSON(stringArg(args, 0)))
+
+            case "PendingOneTimeCode":
+                return encodeResult(bridge.pendingOneTimeCode(stringArg(args, 0)))
+
+            case "PendingPairingExpiresAtUnixMs":
+                return encodeResult(bridge.pendingPairingExpires(atUnixMs: stringArg(args, 0)))
+
+            case "PreviewSessionHandoffJSON":
+                return encodeResult(
+                    try bridge.previewSessionHandoffJSON(
+                        stringArg(args, 0),
+                        sessionID: stringArg(args, 1),
+                        targetHarness: stringArg(args, 2)
+                    )
+                )
+
+            case "QueueTurnJSON":
+                return encodeResult(
+                    try bridge.queueTurnJSON(
+                        stringArg(args, 0),
+                        paramsJSON: stringArg(args, 1)
+                    )
+                )
+
+            case "RankWorktreeFilesJSON":
+                return encodeResult(
+                    try bridge.rankWorktreeFilesJSON(
+                        stringArg(args, 0),
+                        modifiedJSON: stringArg(args, 1),
+                        query: stringArg(args, 2),
+                        limit: intArg(args, 3)
+                    )
+                )
+
+            case "RefreshHarnessModelsJSON":
+                return encodeResult(
+                    try bridge.refreshHarnessModelsJSON(
+                        stringArg(args, 0),
+                        harness: stringArg(args, 1),
+                        force: boolArg(args, 2)
+                    )
+                )
+
+            case "RefreshHostPeers":
+                try bridge.refreshHostPeers(stringArg(args, 0))
+                return encodeVoid()
+
+            case "RegisterHostJSON":
+                return encodeResult(try bridge.registerHostJSON(stringArg(args, 0)))
+
+            case "RegisterPairingJSON":
+                return encodeResult(try bridge.registerPairingJSON(stringArg(args, 0)))
+
+            case "RemoveHost":
+                try bridge.removeHost(stringArg(args, 0))
+                return encodeVoid()
+
+            case "RemoveProject":
+                try bridge.removeProject(
+                    stringArg(args, 0),
+                    projectID: stringArg(args, 1)
+                )
+                return encodeVoid()
+
+            case "RemoveWorktree":
+                try bridge.removeWorktree(
+                    stringArg(args, 0),
+                    projectID: stringArg(args, 1),
+                    worktreeID: stringArg(args, 2),
+                    force: boolArg(args, 3)
+                )
+                return encodeVoid()
+
+            case "RenameSessionJSON":
+                return encodeResult(
+                    try bridge.renameSessionJSON(
+                        stringArg(args, 0),
+                        sessionID: stringArg(args, 1),
+                        title: stringArg(args, 2)
+                    )
+                )
+
+            case "ResizePTY":
+                try bridge.resizePTY(
+                    stringArg(args, 0),
+                    cols: intArg(args, 1),
+                    rows: intArg(args, 2)
+                )
+                return encodeVoid()
+
+            case "RespondApproval":
+                try bridge.respondApproval(
+                    stringArg(args, 0),
+                    sessionID: stringArg(args, 1),
+                    approvalID: stringArg(args, 2),
+                    decision: stringArg(args, 3),
+                    note: stringArg(args, 4)
+                )
+                return encodeVoid()
+
+            case "RetryOptimistic":
+                try bridge.retryOptimistic(stringArg(args, 0))
+                return encodeVoid()
+
+            case "RevertHunk":
+                try bridge.revertHunk(
+                    stringArg(args, 0),
+                    worktreeID: stringArg(args, 1),
+                    patch: stringArg(args, 2)
+                )
+                return encodeVoid()
+
+            case "RevokePairedClient":
+                try bridge.revokePairedClient(
+                    stringArg(args, 0),
+                    clientID: stringArg(args, 1)
+                )
+                return encodeVoid()
+
+            case "SchemaVersion":
+                return encodeResult(bridge.schemaVersion())
+
+            case "SetLocale":
+                bridge.setLocale(stringArg(args, 0))
+                return encodeVoid()
+
+            case "SetPTYListener":
+                bridge.setPTYListener(listenerEnabledArg(args, 0) ? ptyAdapter : nil)
+                return encodeVoid()
+
+            case "SetPeerPolicyJSON":
+                try bridge.setPeerPolicyJSON(
+                    stringArg(args, 0),
+                    paramsJSON: stringArg(args, 1)
+                )
+                return encodeVoid()
+
+            case "SetPhaseListener":
+                bridge.setPhaseListener(listenerEnabledArg(args, 0) ? phaseAdapter : nil)
+                return encodeVoid()
+
+            case "SetSessionAccessMode":
+                try bridge.setSessionAccessMode(
+                    stringArg(args, 0),
+                    sessionID: stringArg(args, 1),
+                    mode: stringArg(args, 2)
+                )
+                return encodeVoid()
+
+            case "SetSessionHarnessJSON":
+                return encodeResult(
+                    try bridge.setSessionHarnessJSON(
+                        stringArg(args, 0),
+                        sessionID: stringArg(args, 1),
+                        harness: stringArg(args, 2),
+                        model: stringArg(args, 3)
+                    )
+                )
+
+            case "SetSessionHarnessParamsJSON":
+                return encodeResult(
+                    try bridge.setSessionHarnessParamsJSON(
+                        stringArg(args, 0),
+                        paramsJSON: stringArg(args, 1)
+                    )
+                )
+
+            case "SetSessionModel":
+                try bridge.setSessionModel(
+                    stringArg(args, 0),
+                    sessionID: stringArg(args, 1),
+                    model: stringArg(args, 2)
+                )
+                return encodeVoid()
+
+            case "SetSessionModelParamsJSON":
+                try bridge.setSessionModelParamsJSON(
+                    stringArg(args, 0),
+                    paramsJSON: stringArg(args, 1)
+                )
+                return encodeVoid()
+
+            case "SetSnapshotListener":
+                bridge.setSnapshotListener(listenerEnabledArg(args, 0) ? snapshotAdapter : nil)
+                return encodeVoid()
+
+            case "SetSyncProgressListener":
+                bridge.setSyncProgressListener(listenerEnabledArg(args, 0) ? syncAdapter : nil)
+                return encodeVoid()
+
+            case "SetTokenListener":
+                bridge.setTokenListener(listenerEnabledArg(args, 0) ? tokenAdapter : nil)
+                return encodeVoid()
+
+            case "SnapshotJSON":
+                return encodeResult(try bridge.snapshotJSON())
+
+            case "StartTurn":
+                try bridge.startTurn(
+                    stringArg(args, 0),
+                    sessionID: stringArg(args, 1),
+                    prompt: stringArg(args, 2),
+                    clientMsgID: stringArg(args, 3)
+                )
+                return encodeVoid()
+
+            case "StartTurnParamsJSON":
+                return encodeResult(
+                    try bridge.startTurnParamsJSON(
+                        stringArg(args, 0),
+                        paramsJSON: stringArg(args, 1)
+                    )
+                )
+
+            case "StartTurnWithID":
+                return encodeResult(
+                    try bridge.startTurn(
+                        withID: stringArg(args, 0),
+                        sessionID: stringArg(args, 1),
+                        prompt: stringArg(args, 2),
+                        clientMsgID: stringArg(args, 3)
+                    )
+                )
+
+            case "SteerTurn":
+                try bridge.steerTurn(
+                    stringArg(args, 0),
+                    sessionID: stringArg(args, 1),
+                    turnID: stringArg(args, 2),
+                    instruction: stringArg(args, 3),
+                    clientMsgID: stringArg(args, 4)
+                )
+                return encodeVoid()
+
+            case "SteerTurnParamsJSON":
+                return encodeResult(
+                    try bridge.steerTurnParamsJSON(
+                        stringArg(args, 0),
+                        paramsJSON: stringArg(args, 1)
+                    )
+                )
+
+            case "SteerTurnWithID":
+                return encodeResult(
+                    try bridge.steerTurn(
+                        withID: stringArg(args, 0),
+                        sessionID: stringArg(args, 1),
+                        turnID: stringArg(args, 2),
+                        instruction: stringArg(args, 3),
+                        clientMsgID: stringArg(args, 4)
+                    )
+                )
+
+            case "SubmitAnnotationsJSON":
+                try bridge.submitAnnotationsJSON(
+                    stringArg(args, 0),
+                    paramsJSON: stringArg(args, 1)
+                )
+                return encodeVoid()
+
+            case "UpdatePlanJSON":
+                try bridge.updatePlanJSON(
+                    stringArg(args, 0),
+                    paramsJSON: stringArg(args, 1)
+                )
+                return encodeVoid()
+
+            case "UpsertMemoryJSON":
+                try bridge.upsertMemoryJSON(
+                    stringArg(args, 0),
+                    paramsJSON: stringArg(args, 1)
+                )
+                return encodeVoid()
+
+            case "ValidateLinearMergeJSON":
+                return encodeResult(
+                    try bridge.validateLinearMergeJSON(
+                        stringArg(args, 0),
+                        commitMessage: stringArg(args, 1),
+                        projectName: stringArg(args, 2),
+                        sessionTitle: stringArg(args, 3)
+                    )
+                )
+
+            case "WindowPlanStepsJSON":
+                return encodeResult(
+                    try bridge.windowPlanStepsJSON(
+                        stringArg(args, 0),
+                        maxUnwindowed: intArg(args, 1),
+                        windowSize: intArg(args, 2)
+                    )
+                )
+
+            case "WritePTY":
+                try bridge.writePTY(
+                    stringArg(args, 0),
+                    data: bytesArg(args, 1)
+                )
+                return encodeVoid()
+
+            default:
+                return encodeError("ERR_METHOD_NOT_FOUND: \(method)")
+            }
+        } catch {
+            return encodeError(error.localizedDescription)
+        }
+        #else
+        return encodeError("ERR_BRIDGE_UNLINKED")
+        #endif
+    }
+
+    // MARK: - Snapshot Coalescing Delivery
+
+    private func currentSink() -> IosNativeEventSink? {
+        lock.lock()
+        let sink = eventSink
+        lock.unlock()
+        return sink
+    }
+
+    private func scheduleSnapshotForward() {
+        #if canImport(Mobile) || canImport(SkeinCore)
+        lock.lock()
+        if snapshotFetchInFlight {
+            snapshotFetchPending = true
+            lock.unlock()
+            return
+        }
+        snapshotFetchInFlight = true
+        snapshotFetchPending = false
+        lock.unlock()
+
+        snapshotQueue.async { [weak self] in
+            self?.drainSnapshotFetches()
+        }
+        #endif
+    }
+
+    #if canImport(Mobile) || canImport(SkeinCore)
+    private func drainSnapshotFetches() {
+        while true {
+            if let bridge, let sink = currentSink(), let snapshotJson = try? bridge.snapshotJSON() {
+                sink.onSnapshotJSON(snapshotJson: snapshotJson)
+            }
+
+            lock.lock()
+            if snapshotFetchPending {
+                snapshotFetchPending = false
+                lock.unlock()
+                continue
+            }
+            snapshotFetchInFlight = false
+            lock.unlock()
+            return
+        }
+    }
+    #endif
+
+    // MARK: - JSON Argument Parsing & Envelope Encoding
+
+    private func parseArgsArray(_ argsJson: String) throws -> [Any] {
+        let trimmed = argsJson.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            return []
+        }
+        guard let data = trimmed.data(using: .utf8),
+              let parsed = try? JSONSerialization.jsonObject(with: data, options: []),
+              let array = parsed as? [Any] else {
+            throw BridgeDispatchError.invalidArgsJSON
+        }
+        return array
+    }
+
+    private func stringArg(_ args: [Any], _ index: Int) throws -> String {
+        guard index < args.count else {
+            throw BridgeDispatchError.missingArg(index: index)
+        }
+        if args[index] is NSNull {
+            return ""
+        }
+        guard let value = args[index] as? String else {
+            throw BridgeDispatchError.invalidArgType(index: index, expected: "String")
+        }
+        return value
+    }
+
+    private func boolArg(_ args: [Any], _ index: Int) throws -> Bool {
+        guard index < args.count else {
+            throw BridgeDispatchError.missingArg(index: index)
+        }
+        if let number = args[index] as? NSNumber,
+           CFGetTypeID(number) == CFBooleanGetTypeID() {
+            return number.boolValue
+        }
+        if let value = args[index] as? Bool {
+            return value
+        }
+        throw BridgeDispatchError.invalidArgType(index: index, expected: "Bool")
+    }
+
+    private func intArg(_ args: [Any], _ index: Int) throws -> Int {
+        guard index < args.count else {
+            throw BridgeDispatchError.missingArg(index: index)
+        }
+        if let number = args[index] as? NSNumber,
+           CFGetTypeID(number) != CFBooleanGetTypeID() {
+            return number.intValue
+        }
+        if let value = args[index] as? Int {
+            return value
+        }
+        if let value = args[index] as? Int64 {
+            return Int(value)
+        }
+        throw BridgeDispatchError.invalidArgType(index: index, expected: "Int")
+    }
+
+    private func bytesArg(_ args: [Any], _ index: Int) throws -> Data {
+        guard index < args.count else {
+            throw BridgeDispatchError.missingArg(index: index)
+        }
+        if args[index] is NSNull {
+            return Data()
+        }
+        if let rawNumbers = args[index] as? [NSNumber] {
+            let bytes = rawNumbers.map { UInt8(truncatingIfNeeded: $0.intValue) }
+            return Data(bytes)
+        }
+        if let encoded = args[index] as? String {
+            if encoded.isEmpty {
+                return Data()
+            }
+            if let decoded = Data(base64Encoded: encoded) {
+                return decoded
+            }
+            return Data(encoded.utf8)
+        }
+        throw BridgeDispatchError.invalidArgType(index: index, expected: "Base64 String or ByteArray")
+    }
+
+    private func listenerEnabledArg(_ args: [Any], _ index: Int) -> Bool {
+        guard index < args.count else {
+            return true
+        }
+        if args[index] is NSNull {
+            return false
+        }
+        if let number = args[index] as? NSNumber,
+           CFGetTypeID(number) == CFBooleanGetTypeID() {
+            return number.boolValue
+        }
+        if let flag = args[index] as? Bool {
+            return flag
+        }
+        return true
+    }
+
+    private func encodeVoid() -> String {
+        encodeEnvelope(["ok": true, "result": NSNull()])
+    }
+
+    private func encodeResult(_ value: Any) -> String {
+        encodeEnvelope(["ok": true, "result": value])
+    }
+
+    private func encodeError(_ message: String) -> String {
+        encodeEnvelope(["ok": false, "error": message])
+    }
+
+    private func encodeEnvelope(_ payload: [String: Any]) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: payload, options: []),
+              let json = String(data: data, encoding: .utf8) else {
+            return "{\"ok\":false,\"error\":\"ERR_INTERNAL: failed to serialize bridge response\"}"
+        }
+        return json
+    }
+}

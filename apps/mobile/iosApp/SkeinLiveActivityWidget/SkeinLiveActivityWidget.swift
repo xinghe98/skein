@@ -1,0 +1,596 @@
+import SwiftUI
+#if canImport(WidgetKit)
+import WidgetKit
+#endif
+#if canImport(ActivityKit)
+import ActivityKit
+#endif
+
+// MARK: - Localized Copy & Semantic Mapping
+
+private struct LiveActivityCopy: Sendable {
+    let isChinese: Bool
+
+    init(locale: String) {
+        self.isChinese = locale
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .hasPrefix("zh")
+    }
+
+    func statusLabel(for status: String) -> String {
+        switch status {
+        case "waiting_approval":
+            return isChinese ? "待审批" : "Approval"
+        case "running":
+            return isChinese ? "运行中" : "Running"
+        case "error":
+            return isChinese ? "异常" : "Error"
+        default:
+            return isChinese ? "空闲" : "Idle"
+        }
+    }
+
+    func boundaryLabel(for boundary: String) -> String {
+        switch boundary {
+        case "destructive_git":
+            return isChinese ? "破坏性 Git" : "Destructive Git"
+        case "secrets":
+            return isChinese ? "敏感凭据" : "Secrets"
+        case "outside_workspace":
+            return isChinese ? "越界写入" : "Outside Repo"
+        case "network":
+            return isChinese ? "网络访问" : "Network"
+        case "peer_wake":
+            return isChinese ? "跨会话唤醒" : "Peer Wake"
+        case "workspace_write":
+            return isChinese ? "工作区写入" : "Workspace"
+        case "command":
+            return isChinese ? "命令执行" : "Command"
+        default:
+            return isChinese ? "权限审批" : "Approval"
+        }
+    }
+
+    var approvalActionHint: String {
+        isChinese ? "点击前往审批" : "Tap to review approval"
+    }
+
+    var fallbackSessionTitle: String {
+        isChinese ? "运行中的会话" : "Active Session"
+    }
+
+    var fallbackProjectName: String {
+        isChinese ? "工作区" : "Workspace"
+    }
+
+    var workingHint: String {
+        isChinese ? "执行中" : "Working"
+    }
+
+    func runningBadgeText(count: Int) -> String {
+        isChinese ? "\(count) 运行中" : "\(count) active"
+    }
+
+    func pendingBadgeText(count: Int) -> String {
+        isChinese ? "\(count) 待审" : "\(count) pending"
+    }
+}
+
+private enum LiveActivityStyle {
+    /// Dynamic Island always renders on a hardware-black pill; keep dark themes
+    /// verbatim and pair light themes with their matching dark palette so every
+    /// foreground glyph maintains WCAG AA contrast.
+    static func islandPalette(for themeId: String) -> SkeinWidgetPalette {
+        let selected = SkeinWidgetPalette.forThemeId(themeId)
+        if selected.isDark {
+            return selected
+        }
+        switch selected.id {
+        case "zeron_light":
+            return .zeronDark
+        default:
+            return .t3Dark
+        }
+    }
+
+    static func lockScreenPalette(for themeId: String) -> SkeinWidgetPalette {
+        SkeinWidgetPalette.forThemeId(themeId)
+    }
+
+    static func statusColor(for status: String, palette: SkeinWidgetPalette) -> Color {
+        switch status {
+        case "waiting_approval":
+            return palette.badgeWarning
+        case "running":
+            return palette.accent
+        case "error":
+            return palette.badgeDeletion
+        default:
+            return palette.badgeSuccess
+        }
+    }
+
+    static func statusSymbol(for status: String) -> String {
+        switch status {
+        case "waiting_approval":
+            return "exclamationmark.shield.fill"
+        case "running":
+            return "waveform"
+        case "error":
+            return "exclamationmark.triangle.fill"
+        default:
+            return "checkmark.circle.fill"
+        }
+    }
+
+    static func boundaryColor(for boundary: String, palette: SkeinWidgetPalette) -> Color {
+        switch boundary {
+        case "destructive_git", "secrets", "outside_workspace":
+            return palette.badgeDeletion
+        case "network", "command", "peer_wake":
+            return palette.badgeWarning
+        case "workspace_write":
+            return palette.statusInfo
+        default:
+            return palette.badgeWarning
+        }
+    }
+
+    static func harnessCode(for harness: String) -> String {
+        switch harness.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "opencode":
+            return "OC"
+        case "agy":
+            return "AG"
+        case "codex":
+            return "CX"
+        case "omp":
+            return "OM"
+        case "pty":
+            return "PT"
+        default:
+            return "SK"
+        }
+    }
+
+    static func clampedProgress(done: Int, total: Int) -> Double {
+        guard total > 0 else { return 0 }
+        let ratio = Double(done) / Double(total)
+        return min(max(ratio, 0), 1)
+    }
+
+    static func activeBorderStroke(for palette: SkeinWidgetPalette) -> CGFloat {
+        palette.isDark ? SkeinWidgetTokens.borderActiveDark : SkeinWidgetTokens.borderActiveLight
+    }
+}
+
+// MARK: - Reusable Token-Driven Subviews
+
+private struct HarnessBadgeView: View {
+    let harness: String
+    let palette: SkeinWidgetPalette
+
+    var body: some View {
+        Text(LiveActivityStyle.harnessCode(for: harness))
+            .font(.system(.caption2, design: .monospaced).weight(.semibold))
+            .foregroundStyle(palette.text)
+            .padding(.horizontal, SkeinWidgetTokens.spaceTight)
+            .padding(.vertical, SkeinWidgetTokens.spaceHair)
+            .background(
+                RoundedRectangle(cornerRadius: SkeinWidgetTokens.radiusSM, style: .continuous)
+                    .fill(palette.surfaceInset)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: SkeinWidgetTokens.radiusSM, style: .continuous)
+                    .strokeBorder(palette.borderSubtle, lineWidth: SkeinWidgetTokens.borderResting)
+            )
+    }
+}
+
+private struct StatusPillView: View {
+    let status: String
+    let copy: LiveActivityCopy
+    let palette: SkeinWidgetPalette
+
+    var body: some View {
+        let tint = LiveActivityStyle.statusColor(for: status, palette: palette)
+        HStack(spacing: SkeinWidgetTokens.space1) {
+            Image(systemName: LiveActivityStyle.statusSymbol(for: status))
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(tint)
+            Text(copy.statusLabel(for: status))
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(tint)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, SkeinWidgetTokens.space2)
+        .padding(.vertical, SkeinWidgetTokens.space1)
+        .background(
+            Capsule(style: .continuous)
+                .fill(palette.surfaceInset)
+        )
+        .overlay(
+            Capsule(style: .continuous)
+                .strokeBorder(tint.opacity(SkeinWidgetTokens.mutedAlphaDark), lineWidth: SkeinWidgetTokens.borderResting)
+        )
+    }
+}
+
+private struct RiskBoundaryPillView: View {
+    let boundary: String
+    let copy: LiveActivityCopy
+    let palette: SkeinWidgetPalette
+
+    var body: some View {
+        let tint = LiveActivityStyle.boundaryColor(for: boundary, palette: palette)
+        Text(copy.boundaryLabel(for: boundary))
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(tint)
+            .lineLimit(1)
+            .padding(.horizontal, SkeinWidgetTokens.spaceTight)
+            .padding(.vertical, SkeinWidgetTokens.spaceHair)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(palette.surfaceInset)
+            )
+            .overlay(
+                Capsule(style: .continuous)
+                    .strokeBorder(tint, lineWidth: SkeinWidgetTokens.borderResting)
+            )
+    }
+}
+
+private struct PlanProgressBarView: View {
+    let done: Int
+    let total: Int
+    let currentStep: String
+    let fillColor: Color
+    let palette: SkeinWidgetPalette
+
+    var body: some View {
+        let ratio = LiveActivityStyle.clampedProgress(done: done, total: total)
+        VStack(alignment: .leading, spacing: SkeinWidgetTokens.space1) {
+            HStack(spacing: SkeinWidgetTokens.space2) {
+                if !currentStep.isEmpty {
+                    Text(currentStep)
+                        .font(.caption2)
+                        .foregroundStyle(palette.textMuted)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: SkeinWidgetTokens.space1)
+                Text("\(done)/\(total)")
+                    .font(.system(.caption2, design: .monospaced).weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(palette.text)
+            }
+
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule(style: .continuous)
+                        .fill(palette.sliderTrackBg)
+                    Capsule(style: .continuous)
+                        .fill(fillColor)
+                        .frame(width: max(SkeinWidgetTokens.space1, geo.size.width * ratio))
+                }
+            }
+            .frame(height: SkeinWidgetTokens.space1)
+        }
+    }
+}
+
+// MARK: - Widget Extension & Activity Configuration
+
+#if canImport(WidgetKit) && canImport(ActivityKit)
+@available(iOS 16.2, *)
+private struct SkeinLockScreenBannerView: View {
+    let state: SkeinAgentActivityAttributes.ContentState
+
+    var body: some View {
+        let palette = LiveActivityStyle.lockScreenPalette(for: state.themeId)
+        let copy = LiveActivityCopy(locale: state.locale)
+        let statusTint = LiveActivityStyle.statusColor(for: state.status, palette: palette)
+        let displayTitle = state.title.isEmpty ? copy.fallbackSessionTitle : state.title
+        let projectLabel = state.projectName.isEmpty ? copy.fallbackProjectName : state.projectName
+        let breadcrumb = state.hostName.isEmpty ? projectLabel : "\(state.hostName) › \(projectLabel)"
+
+        VStack(alignment: .leading, spacing: SkeinWidgetTokens.space2) {
+            HStack(alignment: .center, spacing: SkeinWidgetTokens.space2) {
+                HarnessBadgeView(harness: state.harness, palette: palette)
+
+                Text(breadcrumb)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(palette.textMuted)
+                    .lineLimit(1)
+
+                Spacer(minLength: SkeinWidgetTokens.space1)
+
+                if state.status == "waiting_approval", state.pendingApprovalCount > 1 {
+                    Text(copy.pendingBadgeText(count: state.pendingApprovalCount))
+                        .font(.system(.caption2, design: .monospaced).weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(palette.badgeWarning)
+                } else if state.runningSessionCount > 1 {
+                    Text(copy.runningBadgeText(count: state.runningSessionCount))
+                        .font(.system(.caption2, design: .monospaced).weight(.medium))
+                        .monospacedDigit()
+                        .foregroundStyle(palette.textMuted)
+                }
+
+                StatusPillView(status: state.status, copy: copy, palette: palette)
+            }
+
+            Text(displayTitle)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(palette.text)
+                .lineLimit(1)
+
+            if state.status == "waiting_approval" {
+                HStack(spacing: SkeinWidgetTokens.space2) {
+                    RiskBoundaryPillView(
+                        boundary: state.topApprovalBoundary,
+                        copy: copy,
+                        palette: palette
+                    )
+                    Text(state.topApprovalSummary.isEmpty ? copy.approvalActionHint : state.topApprovalSummary)
+                        .font(.caption)
+                        .foregroundStyle(palette.textMuted)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+            } else if !state.activeTool.isEmpty {
+                HStack(spacing: SkeinWidgetTokens.spaceTight) {
+                    Image(systemName: "terminal")
+                        .font(.caption2)
+                        .foregroundStyle(palette.accent)
+                    Text(state.activeTool)
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(palette.textMuted)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+            }
+
+            if state.planTotal > 0 {
+                PlanProgressBarView(
+                    done: state.planDone,
+                    total: state.planTotal,
+                    currentStep: state.planCurrentStep,
+                    fillColor: statusTint,
+                    palette: palette
+                )
+            } else if state.status == "waiting_approval" {
+                HStack(spacing: SkeinWidgetTokens.space1) {
+                    Text(copy.approvalActionHint)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(palette.badgeWarning)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(palette.badgeWarning)
+                }
+            }
+        }
+        .padding(SkeinWidgetTokens.space3)
+        .background(palette.surface)
+        .overlay(
+            RoundedRectangle(cornerRadius: SkeinWidgetTokens.radiusCard, style: .continuous)
+                .strokeBorder(palette.borderSubtle, lineWidth: SkeinWidgetTokens.borderResting)
+        )
+        .activityBackgroundTint(palette.surface)
+        .activitySystemActionForegroundColor(palette.text)
+        .widgetURL(SkeinAgentActivityAttributes.deepLinkURL(for: state))
+    }
+}
+
+@available(iOS 16.2, *)
+public struct SkeinLiveActivityWidget: Widget {
+    public init() {}
+
+    public var body: some WidgetConfiguration {
+        ActivityConfiguration(for: SkeinAgentActivityAttributes.self) { context in
+            SkeinLockScreenBannerView(state: context.state)
+        } dynamicIsland: { context in
+            let state = context.state
+            let palette = LiveActivityStyle.islandPalette(for: state.themeId)
+            let copy = LiveActivityCopy(locale: state.locale)
+            let statusTint = LiveActivityStyle.statusColor(for: state.status, palette: palette)
+            let displayTitle = state.title.isEmpty ? copy.fallbackSessionTitle : state.title
+            let projectLabel = state.projectName.isEmpty ? copy.fallbackProjectName : state.projectName
+
+            return DynamicIsland {
+                DynamicIslandExpandedRegion(.leading) {
+                    HStack(spacing: SkeinWidgetTokens.spaceTight) {
+                        HarnessBadgeView(harness: state.harness, palette: palette)
+                        VStack(alignment: .leading, spacing: SkeinWidgetTokens.spaceHair) {
+                            Text(projectLabel)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(palette.text)
+                                .lineLimit(1)
+                            if !state.hostName.isEmpty {
+                                Text(state.hostName)
+                                    .font(.caption2)
+                                    .foregroundStyle(palette.textMuted)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+                    .padding(.leading, SkeinWidgetTokens.space1)
+                }
+
+                DynamicIslandExpandedRegion(.trailing) {
+                    VStack(alignment: .trailing, spacing: SkeinWidgetTokens.spaceHair) {
+                        StatusPillView(status: state.status, copy: copy, palette: palette)
+                        if state.runningSessionCount > 1 {
+                            Text(copy.runningBadgeText(count: state.runningSessionCount))
+                                .font(.system(.caption2, design: .monospaced))
+                                .monospacedDigit()
+                                .foregroundStyle(palette.textMuted)
+                        }
+                    }
+                    .padding(.trailing, SkeinWidgetTokens.space1)
+                }
+
+                DynamicIslandExpandedRegion(.center) {
+                    VStack(alignment: .leading, spacing: SkeinWidgetTokens.space1) {
+                        Text(displayTitle)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(palette.text)
+                            .lineLimit(1)
+
+                        if state.status == "waiting_approval" {
+                            HStack(spacing: SkeinWidgetTokens.spaceTight) {
+                                RiskBoundaryPillView(
+                                    boundary: state.topApprovalBoundary,
+                                    copy: copy,
+                                    palette: palette
+                                )
+                                Text(state.topApprovalSummary.isEmpty ? copy.approvalActionHint : state.topApprovalSummary)
+                                    .font(.caption)
+                                    .foregroundStyle(palette.textMuted)
+                                    .lineLimit(1)
+                            }
+                        } else if !state.activeTool.isEmpty {
+                            HStack(spacing: SkeinWidgetTokens.space1) {
+                                Image(systemName: "terminal")
+                                    .font(.caption2)
+                                    .foregroundStyle(palette.accent)
+                                Text(state.activeTool)
+                                    .font(.system(.caption, design: .monospaced))
+                                    .foregroundStyle(palette.textMuted)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, SkeinWidgetTokens.space1)
+                }
+
+                DynamicIslandExpandedRegion(.bottom) {
+                    Group {
+                        if state.planTotal > 0 {
+                            PlanProgressBarView(
+                                done: state.planDone,
+                                total: state.planTotal,
+                                currentStep: state.planCurrentStep,
+                                fillColor: statusTint,
+                                palette: palette
+                            )
+                        } else if state.status == "waiting_approval" {
+                            HStack(spacing: SkeinWidgetTokens.space2) {
+                                Image(systemName: "exclamationmark.shield.fill")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(palette.badgeWarning)
+                                Text(copy.approvalActionHint)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(palette.badgeWarning)
+                                Spacer(minLength: 0)
+                                if state.pendingApprovalCount > 0 {
+                                    Text("\(state.pendingApprovalCount)")
+                                        .font(.system(.caption2, design: .monospaced).weight(.bold))
+                                        .monospacedDigit()
+                                        .foregroundStyle(palette.accentText)
+                                        .padding(.horizontal, SkeinWidgetTokens.spaceTight)
+                                        .padding(.vertical, SkeinWidgetTokens.spaceHair)
+                                        .background(
+                                            Capsule(style: .continuous)
+                                                .fill(palette.badgeWarning)
+                                        )
+                                }
+                            }
+                            .padding(.horizontal, SkeinWidgetTokens.space2)
+                            .padding(.vertical, SkeinWidgetTokens.spaceTight)
+                            .background(
+                                RoundedRectangle(cornerRadius: SkeinWidgetTokens.radiusMD, style: .continuous)
+                                    .fill(palette.surfaceInset)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: SkeinWidgetTokens.radiusMD, style: .continuous)
+                                    .strokeBorder(palette.badgeWarning, lineWidth: LiveActivityStyle.activeBorderStroke(for: palette))
+                            )
+                        } else {
+                            HStack(spacing: SkeinWidgetTokens.space2) {
+                                Circle()
+                                    .fill(statusTint)
+                                    .frame(width: SkeinWidgetTokens.spaceTight, height: SkeinWidgetTokens.spaceTight)
+                                Text(state.activeTool.isEmpty ? copy.workingHint : state.activeTool)
+                                    .font(.caption2)
+                                    .foregroundStyle(palette.textMuted)
+                                    .lineLimit(1)
+                                Spacer(minLength: 0)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, SkeinWidgetTokens.space1)
+                    .padding(.top, SkeinWidgetTokens.space1)
+                }
+            } compactLeading: {
+                HStack(spacing: SkeinWidgetTokens.space1) {
+                    Image(systemName: LiveActivityStyle.statusSymbol(for: state.status))
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(statusTint)
+                    Text(LiveActivityStyle.harnessCode(for: state.harness))
+                        .font(.system(.caption2, design: .monospaced).weight(.semibold))
+                        .foregroundStyle(palette.text)
+                }
+                .padding(.leading, SkeinWidgetTokens.spaceHair)
+            } compactTrailing: {
+                Group {
+                    if state.pendingApprovalCount > 0 {
+                        HStack(spacing: SkeinWidgetTokens.spaceHair) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.caption2.weight(.bold))
+                            Text("\(state.pendingApprovalCount)")
+                                .font(.system(.caption2, design: .monospaced).weight(.bold))
+                                .monospacedDigit()
+                        }
+                        .foregroundStyle(palette.badgeWarning)
+                    } else if state.planTotal > 0 {
+                        Text("\(state.planDone)/\(state.planTotal)")
+                            .font(.system(.caption2, design: .monospaced).weight(.semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(palette.text)
+                    } else if state.runningSessionCount > 1 {
+                        Text("\(state.runningSessionCount)")
+                            .font(.system(.caption2, design: .monospaced).weight(.semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(palette.accent)
+                    } else if !state.activeTool.isEmpty {
+                        Image(systemName: "terminal")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(palette.accent)
+                    } else {
+                        Circle()
+                            .fill(statusTint)
+                            .frame(width: SkeinWidgetTokens.spaceTight, height: SkeinWidgetTokens.spaceTight)
+                    }
+                }
+                .padding(.trailing, SkeinWidgetTokens.spaceHair)
+            } minimal: {
+                ZStack(alignment: .topTrailing) {
+                    Image(systemName: LiveActivityStyle.statusSymbol(for: state.status))
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(statusTint)
+                    if state.pendingApprovalCount > 0 && state.status != "waiting_approval" {
+                        Circle()
+                            .fill(palette.badgeWarning)
+                            .frame(width: SkeinWidgetTokens.space1, height: SkeinWidgetTokens.space1)
+                    }
+                }
+            }
+            .widgetURL(SkeinAgentActivityAttributes.deepLinkURL(for: state))
+            .keylineTint(statusTint)
+        }
+    }
+}
+
+@main
+@available(iOS 16.2, *)
+public struct SkeinLiveActivityWidgetBundle: WidgetBundle {
+    public init() {}
+
+    public var body: some Widget {
+        SkeinLiveActivityWidget()
+    }
+}
+#endif

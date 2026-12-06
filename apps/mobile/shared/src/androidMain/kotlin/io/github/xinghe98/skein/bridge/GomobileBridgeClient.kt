@@ -1,0 +1,1273 @@
+package io.github.xinghe98.skein.bridge
+
+import io.github.xinghe98.skein.core.mobile.Bridge
+import io.github.xinghe98.skein.core.mobile.EventListener
+import io.github.xinghe98.skein.core.mobile.Mobile
+import io.github.xinghe98.skein.core.mobile.PTYListener
+import io.github.xinghe98.skein.core.mobile.PhaseEventListener
+import io.github.xinghe98.skein.core.mobile.SnapshotListener
+import io.github.xinghe98.skein.core.mobile.SyncProgressListener
+import io.github.xinghe98.skein.core.mobile.TokenListener
+import io.github.xinghe98.skein.protocol.ApprovalRequest
+import io.github.xinghe98.skein.protocol.AttentionBucketsDto
+import io.github.xinghe98.skein.protocol.BranchRef
+import io.github.xinghe98.skein.protocol.ContextAttachment
+import io.github.xinghe98.skein.protocol.ContextHandoffPacket
+import io.github.xinghe98.skein.protocol.DiffFileStat
+import io.github.xinghe98.skein.protocol.DiffUpdatedPayload
+import io.github.xinghe98.skein.protocol.EventEnvelope
+import io.github.xinghe98.skein.protocol.HarnessInfo
+import io.github.xinghe98.skein.protocol.HostInfo
+import io.github.xinghe98.skein.protocol.InlineAnnotation
+import io.github.xinghe98.skein.protocol.ListWorktreeFilesResult
+import io.github.xinghe98.skein.protocol.LiveActivitySnapshotDto
+import io.github.xinghe98.skein.protocol.MemoryRecord
+import io.github.xinghe98.skein.protocol.MergeValidationResultDto
+import io.github.xinghe98.skein.protocol.OrderedDiffFile
+import io.github.xinghe98.skein.protocol.PairedClient
+import io.github.xinghe98.skein.protocol.PairingBundle
+import io.github.xinghe98.skein.protocol.ParsedDiffFile
+import io.github.xinghe98.skein.protocol.PeerListResult
+import io.github.xinghe98.skein.protocol.PeerMessagesResult
+import io.github.xinghe98.skein.protocol.PeerPolicy
+import io.github.xinghe98.skein.protocol.PlanStep
+import io.github.xinghe98.skein.protocol.Project
+import io.github.xinghe98.skein.protocol.ProtocolConstants
+import io.github.xinghe98.skein.protocol.ProtocolJson
+import io.github.xinghe98.skein.protocol.PtyClosedEvent
+import io.github.xinghe98.skein.protocol.PtyOutputEvent
+import io.github.xinghe98.skein.protocol.QueueTurnResult
+import io.github.xinghe98.skein.protocol.RPCError
+import io.github.xinghe98.skein.protocol.RankedFileCandidateDto
+import io.github.xinghe98.skein.protocol.Session
+import io.github.xinghe98.skein.protocol.SessionDigest
+import io.github.xinghe98.skein.protocol.SlashCommand
+import io.github.xinghe98.skein.protocol.StateSnapshot
+import io.github.xinghe98.skein.protocol.TimelineRenderItemDto
+import io.github.xinghe98.skein.protocol.WorktreeInfo
+import io.github.xinghe98.skein.security.StoredHostRecord
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Android production implementation delegating blocking Go RPC calls onto Dispatchers.IO,
+ * consuming dual-speed SnapshotListener signals via Channel.CONFLATED on Dispatchers.Default,
+ * and forwarding Layer 1 Presenter + Remote PTY operations directly to `pkg/mobile.Bridge`.
+ */
+class GomobileBridgeClient(
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val snapshotDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    bridgeFactory: (EventListener) -> Bridge = { listener -> Mobile.newBridge(listener) },
+) : SkeinMobileClient {
+
+    private val _state = MutableStateFlow(ClientBridgeState())
+    override val state: StateFlow<ClientBridgeState> = _state.asStateFlow()
+
+    private val _issuedTokens = MutableSharedFlow<IssuedTokenEvent>(extraBufferCapacity = 16)
+    override val issuedTokens: Flow<IssuedTokenEvent> = _issuedTokens.asSharedFlow()
+
+    private val _securityAlerts = MutableSharedFlow<SecurityAlertEvent>(extraBufferCapacity = 8)
+    override val securityAlerts: Flow<SecurityAlertEvent> = _securityAlerts.asSharedFlow()
+
+    private val _ptyOutput = MutableSharedFlow<PtyOutputEvent>(extraBufferCapacity = 128)
+    override val ptyOutput: Flow<PtyOutputEvent> = _ptyOutput.asSharedFlow()
+
+    private val _ptyClosed = MutableSharedFlow<PtyClosedEvent>(extraBufferCapacity = 16)
+    override val ptyClosed: Flow<PtyClosedEvent> = _ptyClosed.asSharedFlow()
+
+    private val clientScope = CoroutineScope(SupervisorJob() + snapshotDispatcher)
+    private val snapshotSignals = Channel<Long>(Channel.CONFLATED)
+    private val hydratingHosts = ConcurrentHashMap<String, Boolean>()
+    private val hydratedHosts = ConcurrentHashMap<String, Boolean>()
+
+    private val eventListener = object : EventListener {
+        override fun onEventJSON(hostID: String, seq: Long, eventJSON: String) {
+            runCatching {
+                ProtocolJson.decodeFromString<EventEnvelope>(eventJSON)
+            }
+        }
+
+        override fun onConnectionState(hostID: String, mode: String, connected: Boolean, errCode: String) {
+            _state.update { cur ->
+                val hosts = cur.snapshot.hosts.map { hs ->
+                    if (hs.host.id == hostID) {
+                        hs.copy(
+                            activeMode = mode.ifBlank { hs.activeMode },
+                            host = hs.host.copy(connected = connected),
+                            phase = if (connected && hs.phase == ProtocolConstants.PHASE_DISCONNECTED) {
+                                ProtocolConstants.PHASE_LIVE
+                            } else if (!connected) {
+                                ProtocolConstants.PHASE_DISCONNECTED
+                            } else {
+                                hs.phase
+                            },
+                        )
+                    } else {
+                        hs
+                    }
+                }
+                cur.copy(snapshot = cur.snapshot.copy(hosts = hosts))
+            }
+        }
+    }
+
+    private val phaseListener = object : PhaseEventListener {
+        override fun onConnectionPhase(
+            hostID: String,
+            mode: String,
+            phase: String,
+            connected: Boolean,
+            errCode: String,
+            errArgsJSON: String,
+        ) {
+            val argsMap = parseErrArgs(errArgsJSON)
+            _state.update { cur ->
+                val existing = cur.snapshot.hosts.firstOrNull { it.host.id == hostID }
+                val updatedList = if (existing != null) {
+                    cur.snapshot.hosts.map { hs ->
+                        if (hs.host.id == hostID) {
+                            hs.copy(
+                                activeMode = mode.ifBlank { hs.activeMode },
+                                phase = phase,
+                                host = hs.host.copy(connected = connected),
+                                lastError = if (errCode.isNotBlank()) {
+                                    RPCError(errorCode = errCode, message = errCode)
+                                } else if (connected) {
+                                    null
+                                } else {
+                                    hs.lastError
+                                },
+                            )
+                        } else {
+                            hs
+                        }
+                    }
+                } else {
+                    cur.snapshot.hosts
+                }
+                cur.copy(snapshot = cur.snapshot.copy(hosts = updatedList))
+            }
+
+            if (errCode == ProtocolConstants.ERR_CERT_FINGERPRINT_MISMATCH ||
+                errCode == ProtocolConstants.ERR_RELAY_E2EE_AUTH_FAILED
+            ) {
+                val hostName = argsMap["host"]
+                    ?: _state.value.snapshot.hosts.firstOrNull { it.host.id == hostID }?.host?.name
+                    ?: hostID
+                _securityAlerts.tryEmit(
+                    SecurityAlertEvent(
+                        hostId = hostID,
+                        hostName = hostName,
+                        errorCode = errCode,
+                        expected = argsMap["expected"].orEmpty(),
+                        actual = argsMap["actual"].orEmpty(),
+                    ),
+                )
+            }
+
+            if (phase == ProtocolConstants.PHASE_DISCONNECTED) {
+                hydratedHosts.remove(hostID)
+            } else if (phase == ProtocolConstants.PHASE_LIVE) {
+                snapshotSignals.trySend(-1L)
+                triggerAutoHydrateOnce(hostID)
+            }
+        }
+    }
+
+    private val tokenListener = object : TokenListener {
+        override fun onTokenIssued(hostID: String, accessToken: String) {
+            if (hostID.isNotBlank() && accessToken.isNotBlank()) {
+                _issuedTokens.tryEmit(IssuedTokenEvent(hostID, accessToken))
+            }
+        }
+    }
+
+    private val syncProgressListener = object : SyncProgressListener {
+        override fun onSyncProgress(hostID: String, localSeq: Long, targetSeq: Long) {
+            _state.update { cur ->
+                val updatedHosts = cur.snapshot.hosts.map { hs ->
+                    if (hs.host.id == hostID) {
+                        hs.copy(syncLocalSeq = localSeq, syncTargetSeq = targetSeq)
+                    } else {
+                        hs
+                    }
+                }
+                cur.copy(snapshot = cur.snapshot.copy(hosts = updatedHosts))
+            }
+        }
+    }
+
+    private val snapshotListener = object : SnapshotListener {
+        override fun onSnapshotUpdated(revision: Long, immediate: Boolean) {
+            snapshotSignals.trySend(revision)
+        }
+    }
+
+    private val ptyListener = object : PTYListener {
+        override fun onPTYOutput(ptyID: String, data: ByteArray?) {
+            if (ptyID.isNotBlank() && data != null && data.isNotEmpty()) {
+                _ptyOutput.tryEmit(PtyOutputEvent(ptyId = ptyID, data = data.copyOf()))
+            }
+        }
+
+        override fun onPTYClosed(ptyID: String, errMsg: String) {
+            if (ptyID.isNotBlank()) {
+                _ptyClosed.tryEmit(PtyClosedEvent(ptyId = ptyID, errorMessage = errMsg))
+            }
+        }
+    }
+
+    private val bridge: Bridge = bridgeFactory(eventListener).apply {
+        setPhaseListener(phaseListener)
+        setTokenListener(tokenListener)
+        setSyncProgressListener(syncProgressListener)
+        setSnapshotListener(snapshotListener)
+        setPTYListener(ptyListener)
+        _state.update { it.copy(schemaVersion = runCatching { schemaVersion() }.getOrDefault(ProtocolConstants.SCHEMA_VERSION)) }
+    }
+
+    init {
+        clientScope.launch {
+            for (@Suppress("UNUSED_VARIABLE") revision in snapshotSignals) {
+                runCatching { refreshSnapshotInternal() }
+            }
+        }
+    }
+
+    private fun triggerAutoHydrateOnce(hostId: String) {
+        if (hostId.isBlank()) return
+        if (hydratedHosts.containsKey(hostId)) return
+        if (hydratingHosts.putIfAbsent(hostId, true) != null) return
+        clientScope.launch(ioDispatcher) {
+            try {
+                val res = hydrateHostWorkspace(hostId)
+                if (res.isSuccess) {
+                    hydratedHosts[hostId] = true
+                }
+            } finally {
+                hydratingHosts.remove(hostId)
+            }
+        }
+    }
+
+    override suspend fun restoreHosts(records: List<StoredHostRecord>) {
+        withContext(ioDispatcher) {
+            records.forEach { rec ->
+                runCatching {
+                    val specJson = buildJsonObject {
+                        put("host", ProtocolJson.encodeToJsonElement(rec.host))
+                        if (rec.token.isNotBlank()) {
+                            put("token", JsonPrimitive(rec.token))
+                        }
+                        if (rec.lastSeq > 0L) {
+                            put("initial_seq", JsonPrimitive(rec.lastSeq))
+                        }
+                    }.toString()
+                    bridge.registerHostJSON(specJson)
+                }
+            }
+            refreshSnapshotInternal()
+        }
+    }
+
+    override suspend fun hydrateHostWorkspace(hostId: String): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = bridge.hydrateHostWorkspaceJSON(hostId)
+                applySnapshotJson(raw)
+            }
+        }
+
+    override suspend fun addHostManually(
+        host: HostInfo,
+        token: String,
+        initialSeq: Long,
+    ): Result<HostInfo> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val specJson = buildJsonObject {
+                    put("host", ProtocolJson.encodeToJsonElement(host))
+                    if (token.isNotBlank()) put("token", JsonPrimitive(token))
+                    if (initialSeq > 0L) put("initial_seq", JsonPrimitive(initialSeq))
+                }.toString()
+                val raw = bridge.registerHostJSON(specJson)
+                val registered = ProtocolJson.decodeFromString<HostInfo>(raw)
+                refreshSnapshotInternal()
+                registered
+            }
+        }
+
+    override suspend fun registerAndConnectPairing(bundleJson: String): Result<HostInfo> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val hostJson = bridge.registerPairingJSON(bundleJson)
+                val host = ProtocolJson.decodeFromString<HostInfo>(hostJson)
+                refreshSnapshotInternal()
+                bridge.connectHost(host.id)
+                refreshSnapshotInternal()
+                val updated = _state.value.snapshot.hosts.firstOrNull { it.host.id == host.id }?.host ?: host
+                updated
+            }
+        }
+
+    override suspend fun connectHost(hostId: String): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                bridge.connectHost(hostId)
+                refreshSnapshotInternal()
+            }
+        }
+
+    override suspend fun disconnectHost(hostId: String): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                bridge.disconnectHost(hostId)
+                refreshSnapshotInternal()
+            }
+        }
+
+    override suspend fun removeHost(hostId: String): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                runCatching { bridge.disconnectHost(hostId) }
+                bridge.removeHost(hostId)
+                refreshSnapshotInternal()
+                _state.update { cur ->
+                    cur.copy(
+                        snapshot = cur.snapshot.copy(
+                            hosts = cur.snapshot.hosts.filterNot { it.host.id == hostId },
+                        ),
+                    )
+                }
+            }
+        }
+
+    override suspend fun refreshSnapshot(): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching { refreshSnapshotInternal() }
+        }
+
+    override suspend fun fetchSessionDigest(hostId: String, sessionId: String): Result<SessionDigest> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = bridge.getSessionDigestJSON(hostId, sessionId)
+                val digest = ProtocolJson.decodeFromString<SessionDigest>(raw)
+                _state.update { cur ->
+                    cur.copy(digests = cur.digests + (sessionId to digest))
+                }
+                digest
+            }
+        }
+
+    override suspend fun startTurn(
+        hostId: String,
+        sessionId: String,
+        prompt: String,
+        clientMsgId: String,
+    ): Result<String> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val resolvedId = bridge.startTurnWithID(hostId, sessionId, prompt, clientMsgId)
+                refreshSnapshotInternal()
+                resolvedId
+            }
+        }
+
+    override suspend fun steerTurn(
+        hostId: String,
+        sessionId: String,
+        turnId: String,
+        instruction: String,
+        clientMsgId: String,
+    ): Result<String> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val resolvedId = bridge.steerTurnWithID(hostId, sessionId, turnId, instruction, clientMsgId)
+                refreshSnapshotInternal()
+                resolvedId
+            }
+        }
+
+    override suspend fun retryOptimistic(clientMsgId: String): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                bridge.retryOptimistic(clientMsgId)
+                refreshSnapshotInternal()
+            }
+        }
+
+    override suspend fun dismissOptimistic(clientMsgId: String): Boolean =
+        withContext(ioDispatcher) {
+            val removed = runCatching { bridge.dismissOptimistic(clientMsgId) }.getOrDefault(false)
+            if (removed) {
+                refreshSnapshotInternal()
+            }
+            removed
+        }
+
+    override suspend fun cancelTurn(hostId: String, sessionId: String, turnId: String): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                bridge.cancelTurn(hostId, sessionId, turnId)
+                refreshSnapshotInternal()
+            }
+        }
+
+    override suspend fun respondApproval(
+        hostId: String,
+        sessionId: String,
+        approvalId: String,
+        decision: String,
+        note: String,
+    ): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                bridge.respondApproval(hostId, sessionId, approvalId, decision, note)
+                refreshSnapshotInternal()
+            }
+        }
+
+    override suspend fun openProject(hostId: String, rootPath: String): Result<Project> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = bridge.openProjectJSON(hostId, rootPath)
+                val project = ProtocolJson.decodeFromString<Project>(raw)
+                refreshSnapshotInternal()
+                project
+            }
+        }
+
+    override suspend fun listWorktrees(hostId: String, projectId: String): Result<List<WorktreeInfo>> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = bridge.listWorktreesJSON(hostId, projectId)
+                ProtocolJson.decodeFromString<List<WorktreeInfo>>(raw)
+            }
+        }
+
+    override suspend fun createWorktree(
+        hostId: String,
+        projectId: String,
+        branch: String,
+        baseBranch: String,
+    ): Result<WorktreeInfo> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = bridge.createWorktreeJSON(hostId, projectId, branch, baseBranch)
+                val worktree = ProtocolJson.decodeFromString<WorktreeInfo>(raw)
+                refreshSnapshotInternal()
+                worktree
+            }
+        }
+
+    override suspend fun diffWorktree(hostId: String, worktreeId: String): Result<DiffUpdatedPayload> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = bridge.diffWorktreeJSON(hostId, worktreeId)
+                ProtocolJson.decodeFromString<DiffUpdatedPayload>(raw)
+            }
+        }
+
+    override suspend fun mergeWorktreeJSON(
+        hostId: String,
+        projectId: String,
+        worktreeId: String,
+        sourceBranch: String,
+        targetBranch: String,
+        strategy: String,
+        commitMessage: String,
+    ): Result<String> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = bridge.mergeWorktreeJSON(
+                    hostId,
+                    projectId,
+                    worktreeId,
+                    sourceBranch,
+                    targetBranch,
+                    strategy,
+                    commitMessage,
+                )
+                refreshSnapshotInternal()
+                raw
+            }
+        }
+
+    override suspend fun removeWorktree(
+        hostId: String,
+        projectId: String,
+        worktreeId: String,
+        force: Boolean,
+    ): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                bridge.removeWorktree(hostId, projectId, worktreeId, force)
+                refreshSnapshotInternal()
+            }
+        }
+
+    override suspend fun createSession(
+        hostId: String,
+        projectId: String,
+        worktreeId: String,
+        title: String,
+        harness: String,
+        model: String,
+        accessMode: String,
+        createWorktree: Boolean,
+    ): Result<Session> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = bridge.createSessionJSON(
+                    hostId,
+                    projectId,
+                    worktreeId,
+                    title,
+                    harness,
+                    model,
+                    accessMode,
+                    createWorktree,
+                )
+                val session = ProtocolJson.decodeFromString<Session>(raw)
+                refreshSnapshotInternal()
+                session
+            }
+        }
+
+    override suspend fun setSessionHarness(
+        hostId: String,
+        sessionId: String,
+        harness: String,
+        model: String,
+    ): Result<Session> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = bridge.setSessionHarnessJSON(hostId, sessionId, harness, model)
+                val session = ProtocolJson.decodeFromString<Session>(raw)
+                refreshSnapshotInternal()
+                session
+            }
+        }
+
+    override suspend fun moveSessionWorktree(
+        hostId: String,
+        sessionId: String,
+        worktreeId: String,
+        branch: String,
+        baseBranch: String,
+        createWorktree: Boolean,
+    ): Result<Session> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = bridge.moveSessionWorktreeJSON(
+                    hostId,
+                    sessionId,
+                    worktreeId,
+                    branch,
+                    baseBranch,
+                    createWorktree,
+                )
+                val session = ProtocolJson.decodeFromString<Session>(raw)
+                refreshSnapshotInternal()
+                session
+            }
+        }
+
+    override suspend fun previewSessionHandoff(
+        hostId: String,
+        sessionId: String,
+        targetHarness: String,
+    ): Result<ContextHandoffPacket> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = bridge.previewSessionHandoffJSON(hostId, sessionId, targetHarness)
+                ProtocolJson.decodeFromString<ContextHandoffPacket>(raw)
+            }
+        }
+
+    override suspend fun renameSession(
+        hostId: String,
+        sessionId: String,
+        title: String,
+    ): Result<Session> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = bridge.renameSessionJSON(hostId, sessionId, title)
+                val session = ProtocolJson.decodeFromString<Session>(raw)
+                refreshSnapshotInternal()
+                session
+            }
+        }
+
+    override suspend fun archiveSession(
+        hostId: String,
+        sessionId: String,
+        archived: Boolean,
+    ): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                bridge.archiveSession(hostId, sessionId, archived)
+                refreshSnapshotInternal()
+            }
+        }
+
+    override suspend fun setSessionModel(
+        hostId: String,
+        sessionId: String,
+        model: String,
+    ): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                bridge.setSessionModel(hostId, sessionId, model)
+                refreshSnapshotInternal()
+            }
+        }
+
+    override suspend fun setSessionAccessMode(
+        hostId: String,
+        sessionId: String,
+        mode: String,
+    ): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                bridge.setSessionAccessMode(hostId, sessionId, mode)
+                refreshSnapshotInternal()
+            }
+        }
+
+    override suspend fun submitAnnotationsJSON(
+        hostId: String,
+        paramsJson: String,
+    ): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                bridge.submitAnnotationsJSON(hostId, paramsJson)
+                refreshSnapshotInternal()
+            }
+        }
+
+    override suspend fun listMemories(
+        hostId: String,
+        projectId: String,
+        sessionId: String,
+        scope: String,
+    ): Result<List<MemoryRecord>> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = bridge.listMemoriesJSON(hostId, projectId, sessionId, scope)
+                ProtocolJson.decodeFromString<List<MemoryRecord>>(raw)
+            }
+        }
+
+    override suspend fun upsertMemoryJSON(
+        hostId: String,
+        paramsJson: String,
+    ): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                bridge.upsertMemoryJSON(hostId, paramsJson)
+            }
+        }
+
+    override suspend fun openProjectWithName(
+        hostId: String,
+        rootPath: String,
+        name: String,
+    ): Result<Project> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val params = buildJsonObject {
+                    put("root_path", JsonPrimitive(rootPath))
+                    if (name.isNotBlank()) put("name", JsonPrimitive(name))
+                }.toString()
+                val raw = bridge.openProjectParamsJSON(hostId, params)
+                val project = ProtocolJson.decodeFromString<Project>(raw)
+                refreshSnapshotInternal()
+                project
+            }
+        }
+
+    override suspend fun removeProject(hostId: String, projectId: String): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                bridge.removeProject(hostId, projectId)
+                refreshSnapshotInternal()
+            }
+        }
+
+    override suspend fun listBranches(hostId: String, projectId: String): Result<List<BranchRef>> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = bridge.listBranchesJSON(hostId, projectId)
+                val branches = ProtocolJson.decodeFromString<List<BranchRef>>(raw)
+                _state.update { cur ->
+                    cur.copy(
+                        snapshot = cur.snapshot.copy(
+                            branches = cur.snapshot.branches + (projectId to branches),
+                        ),
+                    )
+                }
+                branches
+            }
+        }
+
+    override suspend fun listWorktreeFiles(
+        hostId: String,
+        worktreeId: String,
+        query: String,
+        limit: Int,
+    ): Result<ListWorktreeFilesResult> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = bridge.listWorktreeFilesJSON(hostId, worktreeId, query, limit.toLong())
+                val result = ProtocolJson.decodeFromString<ListWorktreeFilesResult>(raw)
+                if (query.isBlank() && worktreeId.isNotBlank()) {
+                    _state.update { cur ->
+                        cur.copy(
+                            snapshot = cur.snapshot.copy(
+                                worktreeFiles = cur.snapshot.worktreeFiles + (worktreeId to result.files),
+                            ),
+                        )
+                    }
+                }
+                result
+            }
+        }
+
+    override suspend fun applyHunk(hostId: String, worktreeId: String, patch: String): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                bridge.applyHunk(hostId, worktreeId, patch)
+                refreshSnapshotInternal()
+            }
+        }
+
+    override suspend fun revertHunk(hostId: String, worktreeId: String, patch: String): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                bridge.revertHunk(hostId, worktreeId, patch)
+                refreshSnapshotInternal()
+            }
+        }
+
+    override suspend fun listSessions(
+        hostId: String,
+        projectId: String,
+        includeArchived: Boolean,
+    ): Result<List<Session>> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val params = buildJsonObject {
+                    if (projectId.isNotBlank()) put("project_id", JsonPrimitive(projectId))
+                    if (includeArchived) put("include_archived", JsonPrimitive(true))
+                }.toString()
+                val raw = bridge.listSessionsParamsJSON(hostId, params)
+                ProtocolJson.decodeFromString<List<Session>>(raw)
+            }
+        }
+
+    override suspend fun getSession(hostId: String, sessionId: String): Result<Session> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = bridge.getSessionJSON(hostId, sessionId)
+                ProtocolJson.decodeFromString<Session>(raw)
+            }
+        }
+
+    override suspend fun createSessionAdvanced(
+        hostId: String,
+        projectId: String,
+        worktreeId: String,
+        worktreeBranch: String,
+        baseBranch: String,
+        title: String,
+        harness: String,
+        model: String,
+        reasoningEffort: String,
+        accessMode: String,
+        createWorktree: Boolean,
+    ): Result<Session> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val params = buildJsonObject {
+                    put("project_id", JsonPrimitive(projectId))
+                    if (worktreeId.isNotBlank()) put("worktree_id", JsonPrimitive(worktreeId))
+                    if (createWorktree) put("create_worktree", JsonPrimitive(true))
+                    if (worktreeBranch.isNotBlank()) put("worktree_branch", JsonPrimitive(worktreeBranch))
+                    if (baseBranch.isNotBlank()) put("base_branch", JsonPrimitive(baseBranch))
+                    if (title.isNotBlank()) put("title", JsonPrimitive(title))
+                    if (harness.isNotBlank()) put("harness", JsonPrimitive(harness))
+                    if (model.isNotBlank()) put("model", JsonPrimitive(model))
+                    if (reasoningEffort.isNotBlank()) put("reasoning_effort", JsonPrimitive(reasoningEffort))
+                    if (accessMode.isNotBlank()) put("access_mode", JsonPrimitive(accessMode))
+                }.toString()
+                val raw = bridge.createSessionParamsJSON(hostId, params)
+                val session = ProtocolJson.decodeFromString<Session>(raw)
+                refreshSnapshotInternal()
+                session
+            }
+        }
+
+    override suspend fun setSessionHarnessWithEffort(
+        hostId: String,
+        sessionId: String,
+        harness: String,
+        model: String,
+        reasoningEffort: String,
+    ): Result<Session> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val params = buildJsonObject {
+                    put("session_id", JsonPrimitive(sessionId))
+                    put("harness", JsonPrimitive(harness))
+                    if (model.isNotBlank()) put("model", JsonPrimitive(model))
+                    if (reasoningEffort.isNotBlank()) put("reasoning_effort", JsonPrimitive(reasoningEffort))
+                }.toString()
+                val raw = bridge.setSessionHarnessParamsJSON(hostId, params)
+                val session = ProtocolJson.decodeFromString<Session>(raw)
+                refreshSnapshotInternal()
+                session
+            }
+        }
+
+    override suspend fun setSessionModelWithEffort(
+        hostId: String,
+        sessionId: String,
+        model: String,
+        reasoningEffort: String,
+    ): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val params = buildJsonObject {
+                    put("session_id", JsonPrimitive(sessionId))
+                    if (model.isNotBlank()) put("model", JsonPrimitive(model))
+                    if (reasoningEffort.isNotBlank()) put("reasoning_effort", JsonPrimitive(reasoningEffort))
+                }.toString()
+                bridge.setSessionModelParamsJSON(hostId, params)
+                refreshSnapshotInternal()
+            }
+        }
+
+    override suspend fun listSessionCommands(hostId: String, sessionId: String): Result<List<SlashCommand>> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = bridge.listSessionCommandsJSON(hostId, sessionId)
+                val cmds = ProtocolJson.decodeFromString<List<SlashCommand>>(raw)
+                _state.update { cur ->
+                    cur.copy(
+                        snapshot = cur.snapshot.copy(
+                            sessionCommands = cur.snapshot.sessionCommands + (sessionId to cmds),
+                        ),
+                    )
+                }
+                cmds
+            }
+        }
+
+    override suspend fun refreshHarnessModels(
+        hostId: String,
+        harness: String,
+        force: Boolean,
+    ): Result<List<HarnessInfo>> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = bridge.refreshHarnessModelsJSON(hostId, harness, force)
+                val list = ProtocolJson.decodeFromString<List<HarnessInfo>>(raw)
+                refreshSnapshotInternal()
+                list
+            }
+        }
+
+    override suspend fun startTurnWithAttachments(
+        hostId: String,
+        sessionId: String,
+        prompt: String,
+        attachments: List<ContextAttachment>,
+        clientMsgId: String,
+    ): Result<String> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val params = buildJsonObject {
+                    put("session_id", JsonPrimitive(sessionId))
+                    put("prompt", JsonPrimitive(prompt))
+                    if (attachments.isNotEmpty()) {
+                        put("attachments", ProtocolJson.encodeToJsonElement(attachments))
+                    }
+                    if (clientMsgId.isNotBlank()) {
+                        put("client_msg_id", JsonPrimitive(clientMsgId))
+                    }
+                }.toString()
+                val resolvedId = bridge.startTurnParamsJSON(hostId, params)
+                refreshSnapshotInternal()
+                resolvedId
+            }
+        }
+
+    override suspend fun steerTurnWithAnnotations(
+        hostId: String,
+        sessionId: String,
+        turnId: String,
+        instruction: String,
+        annotations: List<InlineAnnotation>,
+        clientMsgId: String,
+    ): Result<String> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val params = buildJsonObject {
+                    put("session_id", JsonPrimitive(sessionId))
+                    if (turnId.isNotBlank()) put("turn_id", JsonPrimitive(turnId))
+                    put("instruction", JsonPrimitive(instruction))
+                    if (annotations.isNotEmpty()) {
+                        put("annotations", ProtocolJson.encodeToJsonElement(annotations))
+                    }
+                    if (clientMsgId.isNotBlank()) {
+                        put("client_msg_id", JsonPrimitive(clientMsgId))
+                    }
+                }.toString()
+                val resolvedId = bridge.steerTurnParamsJSON(hostId, params)
+                refreshSnapshotInternal()
+                resolvedId
+            }
+        }
+
+    override suspend fun queueTurn(
+        hostId: String,
+        sessionId: String,
+        prompt: String,
+        attachments: List<ContextAttachment>,
+    ): Result<QueueTurnResult> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val params = buildJsonObject {
+                    put("session_id", JsonPrimitive(sessionId))
+                    put("prompt", JsonPrimitive(prompt))
+                    if (attachments.isNotEmpty()) {
+                        put("attachments", ProtocolJson.encodeToJsonElement(attachments))
+                    }
+                }.toString()
+                val raw = bridge.queueTurnJSON(hostId, params)
+                val result = ProtocolJson.decodeFromString<QueueTurnResult>(raw)
+                refreshSnapshotInternal()
+                result
+            }
+        }
+
+    override suspend fun dequeueTurn(hostId: String, sessionId: String, queueId: String): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                bridge.dequeueTurn(hostId, sessionId, queueId)
+                refreshSnapshotInternal()
+            }
+        }
+
+    override suspend fun updatePlan(
+        hostId: String,
+        sessionId: String,
+        steps: List<PlanStep>,
+        sendToAgent: Boolean,
+        note: String,
+    ): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val params = buildJsonObject {
+                    put("session_id", JsonPrimitive(sessionId))
+                    put("steps", ProtocolJson.encodeToJsonElement(steps))
+                    put("send_to_agent", JsonPrimitive(sendToAgent))
+                    if (note.isNotBlank()) put("note", JsonPrimitive(note))
+                }.toString()
+                bridge.updatePlanJSON(hostId, params)
+                refreshSnapshotInternal()
+            }
+        }
+
+    override suspend fun getPeerPolicy(hostId: String, projectId: String): Result<PeerPolicy> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = bridge.getPeerPolicyJSON(hostId, projectId)
+                ProtocolJson.decodeFromString<PeerPolicy>(raw)
+            }
+        }
+
+    override suspend fun setPeerPolicy(
+        hostId: String,
+        projectId: String,
+        policy: PeerPolicy,
+    ): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val params = buildJsonObject {
+                    if (projectId.isNotBlank()) put("project_id", JsonPrimitive(projectId))
+                    put("policy", JsonPrimitive(policy.policy))
+                    put("ambient", JsonPrimitive(policy.ambient))
+                    put("steer_on_conflict", JsonPrimitive(policy.steerOnConflict))
+                    put("max_hop_depth", JsonPrimitive(policy.maxHopDepth))
+                    put("token_cap", JsonPrimitive(policy.tokenCap))
+                    put("wake_cooldown_sec", JsonPrimitive(policy.wakeCooldownSec))
+                }.toString()
+                bridge.setPeerPolicyJSON(hostId, params)
+                refreshSnapshotInternal()
+            }
+        }
+
+    override suspend fun listPeers(hostId: String, projectId: String): Result<PeerListResult> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = bridge.listPeersJSON(hostId, projectId)
+                ProtocolJson.decodeFromString<PeerListResult>(raw)
+            }
+        }
+
+    override suspend fun listPeerMessages(
+        hostId: String,
+        projectId: String,
+        sessionId: String,
+        limit: Int,
+    ): Result<PeerMessagesResult> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = if (projectId.isBlank() && sessionId.isNotBlank()) {
+                    bridge.listPeerMessagesJSON(hostId, sessionId, limit.toLong())
+                } else {
+                    val params = buildJsonObject {
+                        if (projectId.isNotBlank()) put("project_id", JsonPrimitive(projectId))
+                        if (sessionId.isNotBlank()) put("session_id", JsonPrimitive(sessionId))
+                        if (limit > 0) put("limit", JsonPrimitive(limit))
+                    }.toString()
+                    bridge.listPeerMessagesParamsJSON(hostId, params)
+                }
+                ProtocolJson.decodeFromString<PeerMessagesResult>(raw)
+            }
+        }
+
+    override suspend fun refreshHostPeers(hostId: String): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                bridge.refreshHostPeers(hostId)
+                refreshSnapshotInternal()
+            }
+        }
+
+    override suspend fun createPairInvite(hostId: String): Result<PairingBundle> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = bridge.createPairInviteJSON(hostId)
+                ProtocolJson.decodeFromString<PairingBundle>(raw)
+            }
+        }
+
+    override suspend fun listPairedClients(hostId: String): Result<List<PairedClient>> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = bridge.listPairedClientsJSON(hostId)
+                ProtocolJson.decodeFromString<List<PairedClient>>(raw)
+            }
+        }
+
+    override suspend fun revokePairedClient(hostId: String, clientId: String): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                bridge.revokePairedClient(hostId, clientId)
+            }
+        }
+
+    override fun classifyApprovalBoundary(req: ApprovalRequest, workspaceRoot: String): String =
+        runCatching {
+            val reqJson = ProtocolJson.encodeToString(req)
+            val raw = bridge.classifyApprovalBoundaryJSON(reqJson, workspaceRoot)
+            ProtocolJson.parseToJsonElement(raw).jsonObject["boundary"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        }.getOrElse {
+            LocalProtocolRules.classifyApprovalBoundary(req, workspaceRoot)
+        }.ifBlank { ProtocolConstants.BOUNDARY_COMMAND }
+
+    override fun orderDiffFiles(files: List<DiffFileStat>, mode: String): List<OrderedDiffFile> =
+        runCatching {
+            val filesJson = ProtocolJson.encodeToString(files)
+            val raw = bridge.orderDiffFilesJSON(filesJson, mode)
+            ProtocolJson.decodeFromString<List<OrderedDiffFile>>(raw)
+        }.getOrElse {
+            LocalProtocolRules.orderDiffFiles(files, mode)
+        }
+
+    override fun parseUnifiedPatch(patch: String): List<ParsedDiffFile> =
+        runCatching {
+            val raw = bridge.parseUnifiedPatchJSON(patch)
+            ProtocolJson.decodeFromString<List<ParsedDiffFile>>(raw)
+        }.getOrElse {
+            LocalProtocolRules.parseUnifiedPatch(patch)
+        }
+
+    override fun formatSingleHunkPatch(file: ParsedDiffFile, hunkIndex: Int): Result<String> =
+        runCatching {
+            val fileJson = ProtocolJson.encodeToString(file)
+            bridge.formatSingleHunkPatchJSON(fileJson, hunkIndex.toLong())
+        }
+
+    // Layer 1 Shared Go Presenter APIs
+    override fun buildInterleavedTimeline(sessionId: String): List<TimelineRenderItemDto> =
+        runCatching {
+            val raw = bridge.buildInterleavedTimelineJSON(sessionId)
+            ProtocolJson.decodeFromString<List<TimelineRenderItemDto>>(raw)
+        }.getOrElse {
+            LocalPresenterRules.buildInterleavedTimeline(state.value.snapshot, sessionId)
+        }
+
+    override fun buildAttentionBuckets(): AttentionBucketsDto =
+        runCatching {
+            val raw = bridge.buildAttentionBucketsJSON()
+            ProtocolJson.decodeFromString<AttentionBucketsDto>(raw)
+        }.getOrElse {
+            LocalPresenterRules.buildAttentionBuckets(state.value.snapshot)
+        }
+
+    override fun validateLinearMerge(
+        strategy: String,
+        commitMessage: String,
+        projectName: String,
+        sessionTitle: String,
+    ): MergeValidationResultDto =
+        runCatching {
+            val raw = bridge.validateLinearMergeJSON(strategy, commitMessage, projectName, sessionTitle)
+            ProtocolJson.decodeFromString<MergeValidationResultDto>(raw)
+        }.getOrElse {
+            LocalPresenterRules.validateLinearMerge(strategy, commitMessage, projectName, sessionTitle)
+        }
+
+    override fun rankWorktreeFiles(
+        files: List<String>,
+        modified: List<String>,
+        query: String,
+        limit: Int,
+    ): List<RankedFileCandidateDto> =
+        runCatching {
+            val filesJson = ProtocolJson.encodeToString(files)
+            val modifiedJson = ProtocolJson.encodeToString(modified)
+            val raw = bridge.rankWorktreeFilesJSON(filesJson, modifiedJson, query, limit.toLong())
+            ProtocolJson.decodeFromString<List<RankedFileCandidateDto>>(raw)
+        }.getOrElse {
+            LocalPresenterRules.rankWorktreeFiles(files, modified, query, limit)
+        }
+
+    override fun windowPlanSteps(
+        steps: List<PlanStep>,
+        maxUnwindowed: Int,
+        windowSize: Int,
+    ): List<PlanStep> =
+        runCatching {
+            val stepsJson = ProtocolJson.encodeToString(steps)
+            val raw = bridge.windowPlanStepsJSON(stepsJson, maxUnwindowed.toLong(), windowSize.toLong())
+            ProtocolJson.decodeFromString<List<PlanStep>>(raw)
+        }.getOrElse {
+            LocalPresenterRules.windowPlanSteps(steps, maxUnwindowed, windowSize)
+        }
+
+    override fun computeLiveActivityState(): LiveActivitySnapshotDto =
+        runCatching {
+            val raw = bridge.computeLiveActivityStateJSON()
+            ProtocolJson.decodeFromString<LiveActivitySnapshotDto>(raw)
+        }.getOrElse {
+            LocalPresenterRules.computeLiveActivityState(state.value.snapshot)
+        }
+
+    override suspend fun openPty(
+        hostId: String,
+        worktreeId: String,
+        cwd: String,
+        cols: Int,
+        rows: Int,
+    ): Result<String> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val params = buildJsonObject {
+                    if (worktreeId.isNotBlank()) put("worktree_id", JsonPrimitive(worktreeId))
+                    if (cwd.isNotBlank()) put("cwd", JsonPrimitive(cwd))
+                    put("cols", JsonPrimitive(cols))
+                    put("rows", JsonPrimitive(rows))
+                }.toString()
+                val raw = bridge.openPTYJSON(hostId, params)
+                ProtocolJson.parseToJsonElement(raw).jsonObject["pty_id"]?.jsonPrimitive?.contentOrNull
+                    ?.takeIf { it.isNotBlank() }
+                    ?: error("mobile: opened pty returned empty pty_id")
+            }
+        }
+
+    override suspend fun writePty(ptyId: String, data: ByteArray): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching { bridge.writePTY(ptyId, data) }
+        }
+
+    override suspend fun resizePty(ptyId: String, cols: Int, rows: Int): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching { bridge.resizePTY(ptyId, cols.toLong(), rows.toLong()) }
+        }
+
+    override suspend fun closePty(ptyId: String): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching { bridge.closePTY(ptyId) }
+        }
+
+    override fun setLocale(localeTag: String) {
+        runCatching { bridge.setLocale(localeTag) }
+    }
+
+    override fun parsePairingPreview(rawJson: String): Result<PairingBundle> =
+        runCatching {
+            bridge.parsePairingPreviewJSON(rawJson)
+            val bundle = ProtocolJson.decodeFromString<PairingBundle>(rawJson)
+            require(bundle.schemaVersion == ProtocolConstants.SCHEMA_VERSION) {
+                "Unsupported schema_version: ${bundle.schemaVersion}"
+            }
+            require(bundle.hostName.isNotBlank() && (bundle.hasDirectWss || bundle.hasRelayFallback)) {
+                "PairingBundle requires host_name and wss_url or relay endpoint"
+            }
+            bundle
+        }
+
+    override fun close() {
+        snapshotSignals.close()
+        clientScope.cancel()
+        runCatching { bridge.close() }
+    }
+
+    private fun refreshSnapshotInternal() {
+        applySnapshotJson(bridge.snapshotJSON())
+    }
+
+    private fun applySnapshotJson(raw: String) {
+        val snap = ProtocolJson.decodeFromString<StateSnapshot>(raw)
+        val digests = buildDigestsFromSnapshot(snap)
+        _state.update { cur ->
+            cur.copy(
+                snapshot = snap,
+                digests = digests,
+            )
+        }
+    }
+
+    private fun parseErrArgs(errArgsJSON: String): Map<String, String> {
+        if (errArgsJSON.isBlank()) return emptyMap()
+        return runCatching {
+            ProtocolJson.decodeFromString<Map<String, String>>(errArgsJSON)
+        }.getOrDefault(emptyMap())
+    }
+}

@@ -1,0 +1,2031 @@
+package io.github.xinghe98.skein.bridge
+
+import io.github.xinghe98.skein.platform.IsoTimeParser
+import io.github.xinghe98.skein.platform.PlatformLock
+import io.github.xinghe98.skein.platform.currentEpochMillis
+import io.github.xinghe98.skein.platform.currentIsoTimestamp
+import io.github.xinghe98.skein.platform.randomUuidString
+import io.github.xinghe98.skein.protocol.ApprovalRequest
+import io.github.xinghe98.skein.protocol.BranchRef
+import io.github.xinghe98.skein.protocol.Capabilities
+import io.github.xinghe98.skein.protocol.ContextAttachment
+import io.github.xinghe98.skein.protocol.ContextHandoffPacket
+import io.github.xinghe98.skein.protocol.DiffFileStat
+import io.github.xinghe98.skein.protocol.DiffUpdatedPayload
+import io.github.xinghe98.skein.protocol.FileLocation
+import io.github.xinghe98.skein.protocol.FileOverlap
+import io.github.xinghe98.skein.protocol.HarnessInfo
+import io.github.xinghe98.skein.protocol.HostInfo
+import io.github.xinghe98.skein.protocol.HostState
+import io.github.xinghe98.skein.protocol.InlineAnnotation
+import io.github.xinghe98.skein.protocol.ListWorktreeFilesResult
+import io.github.xinghe98.skein.protocol.MemoryRecord
+import io.github.xinghe98.skein.protocol.ModelInfo
+import io.github.xinghe98.skein.protocol.OptimisticMessage
+import io.github.xinghe98.skein.protocol.PairedClient
+import io.github.xinghe98.skein.protocol.PairingBundle
+import io.github.xinghe98.skein.protocol.PeerListResult
+import io.github.xinghe98.skein.protocol.PeerMessage
+import io.github.xinghe98.skein.protocol.PeerMessagesResult
+import io.github.xinghe98.skein.protocol.PeerPolicy
+import io.github.xinghe98.skein.protocol.PeerPresence
+import io.github.xinghe98.skein.protocol.PlanStep
+import io.github.xinghe98.skein.protocol.Project
+import io.github.xinghe98.skein.protocol.ProtocolConstants
+import io.github.xinghe98.skein.protocol.ProtocolJson
+import io.github.xinghe98.skein.protocol.PtyClosedEvent
+import io.github.xinghe98.skein.protocol.PtyOutputEvent
+import io.github.xinghe98.skein.protocol.QueueTurnResult
+import io.github.xinghe98.skein.protocol.QueuedTurn
+import io.github.xinghe98.skein.protocol.RPCError
+import io.github.xinghe98.skein.protocol.RelayEndpoint
+import io.github.xinghe98.skein.protocol.Session
+import io.github.xinghe98.skein.protocol.SessionDigest
+import io.github.xinghe98.skein.protocol.SessionErrorPayload
+import io.github.xinghe98.skein.protocol.SessionTimeline
+import io.github.xinghe98.skein.protocol.SlashCommand
+import io.github.xinghe98.skein.protocol.StateSnapshot
+import io.github.xinghe98.skein.protocol.ThoughtBlock
+import io.github.xinghe98.skein.protocol.TimelineMessage
+import io.github.xinghe98.skein.protocol.ToolCallState
+import io.github.xinghe98.skein.protocol.WorkLogPayload
+import io.github.xinghe98.skein.protocol.WorktreeInfo
+import io.github.xinghe98.skein.security.StoredHostRecord
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+
+/**
+ * Interactive offline showcase client demonstrating all protocol capabilities,
+ * E2EE Relay fallback, streaming Markdown + Thought + WorkLog + ToolCalls,
+ * Global Approval Queue, syncing_seq lockout, and security blocking alerts.
+ */
+class DemoPreviewBridgeClient : SkeinMobileClient {
+    private val _state = MutableStateFlow(initialDemoState())
+    override val state: StateFlow<ClientBridgeState> = _state.asStateFlow()
+
+    private val _issuedTokens = MutableSharedFlow<IssuedTokenEvent>(extraBufferCapacity = 8)
+    override val issuedTokens: Flow<IssuedTokenEvent> = _issuedTokens.asSharedFlow()
+
+    private val _securityAlerts = MutableSharedFlow<SecurityAlertEvent>(extraBufferCapacity = 8)
+    override val securityAlerts: Flow<SecurityAlertEvent> = _securityAlerts.asSharedFlow()
+
+    private val _ptyOutput = MutableSharedFlow<PtyOutputEvent>(extraBufferCapacity = 64)
+    override val ptyOutput: Flow<PtyOutputEvent> = _ptyOutput.asSharedFlow()
+
+    private val _ptyClosed = MutableSharedFlow<PtyClosedEvent>(extraBufferCapacity = 16)
+    override val ptyClosed: Flow<PtyClosedEvent> = _ptyClosed.asSharedFlow()
+
+    private val stateLock = PlatformLock()
+    private val archivedSessionIds = mutableSetOf<String>()
+    private val demoMemories = mutableListOf<MemoryRecord>()
+    private val demoPairedClients = LinkedHashMap<String, MutableList<PairedClient>>().apply {
+        this["host-devbox"] = mutableListOf(
+            PairedClient(
+                id = "client-pixel-9",
+                clientName = "Pixel 9 Pro",
+                clientPlatform = "android",
+                issuedAt = "2026-12-01T08:15:00Z",
+                lastSeenAt = "2026-12-03T03:45:00Z",
+            ),
+            PairedClient(
+                id = "client-macbook",
+                clientName = "MacBook Pro",
+                clientPlatform = "macos",
+                issuedAt = "2026-11-28T11:30:00Z",
+                lastSeenAt = "2026-12-03T03:40:00Z",
+            ),
+        )
+        this["host-lab-gpu-01"] = mutableListOf(
+            PairedClient(
+                id = "client-tablet",
+                clientName = "Pixel Tablet",
+                clientPlatform = "android",
+                issuedAt = "2026-12-02T14:20:00Z",
+                lastSeenAt = "2026-12-03T03:42:00Z",
+            ),
+        )
+    }
+    private val demoPtys = LinkedHashMap<String, String>()
+
+    override suspend fun restoreHosts(records: List<StoredHostRecord>) = Unit
+
+    override suspend fun hydrateHostWorkspace(hostId: String): Result<Unit> = Result.success(Unit)
+
+    override suspend fun addHostManually(
+        host: HostInfo,
+        token: String,
+        initialSeq: Long,
+    ): Result<HostInfo> = runCatching {
+        val resolvedId = host.id.ifBlank { "host-manual-${randomUuidString().take(8)}" }
+        val resolvedMode = host.mode.ifBlank {
+            if (host.address.trim().lowercase().startsWith("ssh://")) {
+                ProtocolConstants.TRANSPORT_SSH
+            } else {
+                ProtocolConstants.TRANSPORT_LOCAL
+            }
+        }
+        val registered = host.copy(
+            id = resolvedId,
+            name = host.name.ifBlank { resolvedId },
+            mode = resolvedMode,
+            connected = true,
+            daemonVersion = "0.1.0",
+        )
+        val hs = HostState(
+            host = registered,
+            activeMode = resolvedMode,
+            phase = ProtocolConstants.PHASE_LIVE,
+            syncLocalSeq = initialSeq,
+            syncTargetSeq = initialSeq,
+            harnesses = defaultDemoHarnesses(),
+        )
+        _state.update { cur ->
+            val filtered = cur.snapshot.hosts.filterNot { it.host.id == resolvedId }
+            cur.copy(snapshot = cur.snapshot.copy(hosts = filtered + hs))
+        }
+        registered
+    }
+
+    override suspend fun registerAndConnectPairing(bundleJson: String): Result<HostInfo> = runCatching {
+        val bundle = parsePairingPreview(bundleJson).getOrThrow()
+        val hostId = "host-${bundle.hostName.lowercase().replace(Regex("[^a-z0-9-]"), "-")}"
+        val mode = if (bundle.hasDirectWss) ProtocolConstants.TRANSPORT_WSS else ProtocolConstants.TRANSPORT_RELAY
+        val host = HostInfo(
+            id = hostId,
+            name = bundle.hostName,
+            mode = mode,
+            address = bundle.wssUrl.ifBlank { bundle.relay?.relayUrl.orEmpty() },
+            relayUrl = bundle.relay?.relayUrl.orEmpty(),
+            relayRouteId = bundle.relay?.routeId.orEmpty(),
+            certFingerprintSha256 = bundle.certFingerprintSha256,
+            hostPublicKeyX25519 = bundle.relay?.hostPublicKeyX25519.orEmpty(),
+            connected = true,
+            daemonVersion = "0.1.0",
+            zeroTelemetry = true,
+        )
+        val hs = HostState(
+            host = host,
+            activeMode = mode,
+            phase = ProtocolConstants.PHASE_LIVE,
+        )
+        _state.update { cur ->
+            val filtered = cur.snapshot.hosts.filterNot { it.host.id == hostId }
+            val nextSnap = cur.snapshot.copy(hosts = filtered + hs)
+            cur.copy(snapshot = nextSnap)
+        }
+        _issuedTokens.tryEmit(IssuedTokenEvent(hostId, "skn_demo_tok_${randomUuidString().take(12)}"))
+        host
+    }
+
+    override suspend fun connectHost(hostId: String): Result<Unit> = runCatching {
+        _state.update { cur ->
+            val hosts = cur.snapshot.hosts.map { hs ->
+                if (hs.host.id == hostId) {
+                    hs.copy(
+                        host = hs.host.copy(connected = true),
+                        phase = ProtocolConstants.PHASE_LIVE,
+                        lastError = null,
+                    )
+                } else {
+                    hs
+                }
+            }
+            cur.copy(snapshot = cur.snapshot.copy(hosts = hosts))
+        }
+    }
+
+    override suspend fun disconnectHost(hostId: String): Result<Unit> = runCatching {
+        _state.update { cur ->
+            val hosts = cur.snapshot.hosts.map { hs ->
+                if (hs.host.id == hostId) {
+                    hs.copy(
+                        host = hs.host.copy(connected = false),
+                        phase = ProtocolConstants.PHASE_DISCONNECTED,
+                    )
+                } else {
+                    hs
+                }
+            }
+            cur.copy(snapshot = cur.snapshot.copy(hosts = hosts))
+        }
+    }
+
+    override suspend fun removeHost(hostId: String): Result<Unit> = runCatching {
+        _state.update { cur ->
+            cur.copy(
+                snapshot = cur.snapshot.copy(
+                    hosts = cur.snapshot.hosts.filterNot { it.host.id == hostId },
+                ),
+            )
+        }
+    }
+
+    override suspend fun refreshSnapshot(): Result<Unit> = Result.success(Unit)
+
+    override suspend fun fetchSessionDigest(hostId: String, sessionId: String): Result<SessionDigest> =
+        runCatching {
+            _state.value.digests[sessionId] ?: error("Unknown demo session $sessionId")
+        }
+
+    override suspend fun startTurn(
+        hostId: String,
+        sessionId: String,
+        prompt: String,
+        clientMsgId: String,
+    ): Result<String> = runCatching {
+        val msgId = clientMsgId.ifBlank { "cmsg-${randomUuidString().take(8)}" }
+        val now = currentIsoTimestamp()
+        _state.update { cur ->
+            val tl = cur.snapshot.timelines[sessionId] ?: SessionTimeline(sessionId = sessionId)
+            val newMsg = TimelineMessage(
+                id = "msg-$msgId",
+                seq = (tl.messages.maxOfOrNull { it.seq } ?: 100L) + 1L,
+                turnId = "turn-$msgId",
+                role = ProtocolConstants.ROLE_USER,
+                content = prompt,
+                clientMsgId = msgId,
+                timestamp = now,
+            )
+            val replyMsg = TimelineMessage(
+                id = "msg-reply-$msgId",
+                seq = newMsg.seq + 1L,
+                turnId = newMsg.turnId,
+                role = ProtocolConstants.ROLE_ASSISTANT,
+                content = "Acknowledged on **$hostId**. Running verification over `$sessionId`:\n\n```diff\n+ verified pinned Ed25519 digest\n+ relay fallback standby confirmed\n```",
+                streaming = false,
+                timestamp = now,
+            )
+            val nextTl = tl.copy(messages = tl.messages + newMsg + replyMsg)
+            val nextSnap = cur.snapshot.copy(
+                timelines = cur.snapshot.timelines + (sessionId to nextTl),
+            )
+            cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
+        }
+        msgId
+    }
+
+    override suspend fun steerTurn(
+        hostId: String,
+        sessionId: String,
+        turnId: String,
+        instruction: String,
+        clientMsgId: String,
+    ): Result<String> = runCatching {
+        val msgId = clientMsgId.ifBlank { "cmsg-${randomUuidString().take(8)}" }
+        val now = currentIsoTimestamp()
+        _state.update { cur ->
+            val tl = cur.snapshot.timelines[sessionId] ?: SessionTimeline(sessionId = sessionId)
+            val steerMsg = TimelineMessage(
+                id = "steer-$msgId",
+                seq = (tl.messages.maxOfOrNull { it.seq } ?: 100L) + 1L,
+                turnId = turnId.ifBlank { "turn-active" },
+                role = ProtocolConstants.ROLE_USER,
+                content = instruction,
+                steered = true,
+                clientMsgId = msgId,
+                timestamp = now,
+            )
+            val nextTl = tl.copy(messages = tl.messages + steerMsg)
+            val nextSnap = cur.snapshot.copy(
+                timelines = cur.snapshot.timelines + (sessionId to nextTl),
+            )
+            cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
+        }
+        msgId
+    }
+
+    override suspend fun retryOptimistic(clientMsgId: String): Result<Unit> = runCatching {
+        val now = currentIsoTimestamp()
+        _state.update { cur ->
+            val updatedTimelines = cur.snapshot.timelines.mapValues { (_, tl) ->
+                val target = tl.optimistic.firstOrNull { it.clientMsgId == clientMsgId }
+                if (target == null) {
+                    tl
+                } else {
+                    val confirmed = TimelineMessage(
+                        id = "msg-confirmed-$clientMsgId",
+                        seq = (tl.messages.maxOfOrNull { it.seq } ?: 100L) + 1L,
+                        turnId = "turn-retry",
+                        role = ProtocolConstants.ROLE_USER,
+                        content = target.text,
+                        steered = target.kind == ProtocolConstants.OPTIMISTIC_TURN_STEER,
+                        clientMsgId = clientMsgId,
+                        timestamp = now,
+                    )
+                    tl.copy(
+                        optimistic = tl.optimistic.filterNot { it.clientMsgId == clientMsgId },
+                        messages = tl.messages + confirmed,
+                    )
+                }
+            }
+            val nextSnap = cur.snapshot.copy(timelines = updatedTimelines)
+            cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
+        }
+    }
+
+    override suspend fun dismissOptimistic(clientMsgId: String): Boolean {
+        var found = false
+        _state.update { cur ->
+            val updatedTimelines = cur.snapshot.timelines.mapValues { (_, tl) ->
+                if (tl.optimistic.any { it.clientMsgId == clientMsgId }) {
+                    found = true
+                    tl.copy(optimistic = tl.optimistic.filterNot { it.clientMsgId == clientMsgId })
+                } else {
+                    tl
+                }
+            }
+            cur.copy(snapshot = cur.snapshot.copy(timelines = updatedTimelines))
+        }
+        return found
+    }
+
+    override suspend fun cancelTurn(hostId: String, sessionId: String, turnId: String): Result<Unit> =
+        runCatching {
+            _state.update { cur ->
+                val sess = cur.snapshot.sessions[sessionId]
+                val nextSessions = if (sess != null) {
+                    cur.snapshot.sessions + (sessionId to sess.copy(status = ProtocolConstants.SESSION_IDLE))
+                } else {
+                    cur.snapshot.sessions
+                }
+                val tl = cur.snapshot.timelines[sessionId]
+                val nextTimelines = if (tl != null) {
+                    cur.snapshot.timelines + (
+                        sessionId to tl.copy(
+                            messages = tl.messages.map { it.copy(streaming = false) },
+                        )
+                    )
+                } else {
+                    cur.snapshot.timelines
+                }
+                val nextSnap = cur.snapshot.copy(sessions = nextSessions, timelines = nextTimelines)
+                cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
+            }
+        }
+
+    override suspend fun respondApproval(
+        hostId: String,
+        sessionId: String,
+        approvalId: String,
+        decision: String,
+        note: String,
+    ): Result<Unit> = runCatching {
+        _state.update { cur ->
+            val remaining = (cur.snapshot.approvals[sessionId] ?: emptyList())
+                .filterNot { it.approvalId == approvalId }
+            val nextApprovals = if (remaining.isEmpty()) {
+                cur.snapshot.approvals - sessionId
+            } else {
+                cur.snapshot.approvals + (sessionId to remaining)
+            }
+            val sess = cur.snapshot.sessions[sessionId]
+            val nextSessions = if (sess != null) {
+                val nextStatus = if (remaining.isEmpty() && sess.status == ProtocolConstants.SESSION_WAITING_APPROVAL) {
+                    if (decision == ProtocolConstants.DECISION_DENY) ProtocolConstants.SESSION_IDLE else ProtocolConstants.SESSION_RUNNING
+                } else {
+                    sess.status
+                }
+                cur.snapshot.sessions + (
+                    sessionId to sess.copy(
+                        unreadApprovals = remaining.size,
+                        status = nextStatus,
+                    )
+                )
+            } else {
+                cur.snapshot.sessions
+            }
+            val nextSnap = cur.snapshot.copy(
+                approvals = nextApprovals,
+                sessions = nextSessions,
+            )
+            cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
+        }
+    }
+
+    override suspend fun openProject(hostId: String, rootPath: String): Result<Project> = runCatching {
+        val trimmed = rootPath.trim()
+        require(trimmed.isNotEmpty()) { "rootPath is required" }
+        val existing = _state.value.snapshot.projects.firstOrNull {
+            it.hostId == hostId && it.rootPath == trimmed
+        }
+        if (existing != null) return@runCatching existing
+        val now = currentIsoTimestamp()
+        val name = trimmed.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifBlank { "project" }
+        val project = Project(
+            id = "proj-demo-${randomUuidString().take(8)}",
+            hostId = hostId,
+            name = name,
+            rootPath = trimmed,
+            defaultBranch = "main",
+            createdAt = now,
+            updatedAt = now,
+        )
+        _state.update { cur ->
+            cur.copy(snapshot = cur.snapshot.copy(projects = cur.snapshot.projects + project))
+        }
+        project
+    }
+
+    override suspend fun listWorktrees(hostId: String, projectId: String): Result<List<WorktreeInfo>> = runCatching {
+        _state.value.snapshot.worktrees[projectId].orEmpty()
+    }
+
+    override suspend fun createWorktree(
+        hostId: String,
+        projectId: String,
+        branch: String,
+        baseBranch: String,
+    ): Result<WorktreeInfo> = runCatching {
+        val suffix = randomUuidString().take(6)
+        val resolvedBranch = branch.trim().ifEmpty { "skein/$suffix" }
+        val wt = WorktreeInfo(
+            id = "wt-demo-$suffix",
+            projectId = projectId,
+            name = resolvedBranch,
+            path = "/srv/worktrees/$resolvedBranch",
+            branch = resolvedBranch,
+            baseBranch = baseBranch.trim().ifEmpty { "main" },
+            updatedAt = currentIsoTimestamp(),
+        )
+        _state.update { cur ->
+            val updated = cur.snapshot.worktrees[projectId].orEmpty() + wt
+            cur.copy(snapshot = cur.snapshot.copy(worktrees = cur.snapshot.worktrees + (projectId to updated)))
+        }
+        wt
+    }
+
+    override suspend fun diffWorktree(hostId: String, worktreeId: String): Result<DiffUpdatedPayload> = runCatching {
+        _state.value.snapshot.diffs[worktreeId] ?: DiffUpdatedPayload(worktreeId = worktreeId)
+    }
+
+    override suspend fun mergeWorktreeJSON(
+        hostId: String,
+        projectId: String,
+        worktreeId: String,
+        sourceBranch: String,
+        targetBranch: String,
+        strategy: String,
+        commitMessage: String,
+    ): Result<String> = runCatching {
+        val resolvedStrategy = strategy.trim().ifEmpty { "squash" }
+        """{"merged":true,"project_id":${ProtocolJson.encodeToString(projectId)},"worktree_id":${ProtocolJson.encodeToString(worktreeId)},"source_branch":${ProtocolJson.encodeToString(sourceBranch)},"target_branch":${ProtocolJson.encodeToString(targetBranch)},"strategy":${ProtocolJson.encodeToString(resolvedStrategy)}}"""
+    }
+
+    override suspend fun removeWorktree(
+        hostId: String,
+        projectId: String,
+        worktreeId: String,
+        force: Boolean,
+    ): Result<Unit> = runCatching {
+        _state.update { cur ->
+            val nextWorktrees = cur.snapshot.worktrees.mapValues { (pid, list) ->
+                if (projectId.isBlank() || pid == projectId) {
+                    list.filterNot { it.id == worktreeId }
+                } else {
+                    list
+                }
+            }
+            cur.copy(snapshot = cur.snapshot.copy(worktrees = nextWorktrees))
+        }
+    }
+
+    override suspend fun createSession(
+        hostId: String,
+        projectId: String,
+        worktreeId: String,
+        title: String,
+        harness: String,
+        model: String,
+        accessMode: String,
+        createWorktree: Boolean,
+    ): Result<Session> = runCatching {
+        val suffix = randomUuidString().take(8)
+        val resolvedWtId = when {
+            worktreeId.isNotBlank() -> worktreeId
+            createWorktree -> createWorktree(hostId, projectId).getOrThrow().id
+            else -> ""
+        }
+        val now = currentIsoTimestamp()
+        val session = Session(
+            id = "sess-demo-$suffix",
+            projectId = projectId,
+            worktreeId = resolvedWtId,
+            hostId = hostId,
+            title = title.ifBlank { "New Session" },
+            harness = harness.trim().ifEmpty { "codex" },
+            model = model,
+            accessMode = accessMode.trim().ifEmpty { "ask" },
+            status = ProtocolConstants.SESSION_IDLE,
+            capabilities = Capabilities(
+                canSteer = true,
+                canResume = true,
+                supportsThinking = true,
+                supportsApprovals = true,
+                supportsModelSwitch = true,
+                supportsCancel = true,
+            ),
+            createdAt = now,
+            updatedAt = now,
+        )
+        _state.update { cur ->
+            val nextSnap = cur.snapshot.copy(
+                sessions = cur.snapshot.sessions + (session.id to session),
+                timelines = cur.snapshot.timelines + (session.id to SessionTimeline(sessionId = session.id)),
+            )
+            cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
+        }
+        session
+    }
+
+    override suspend fun setSessionHarness(
+        hostId: String,
+        sessionId: String,
+        harness: String,
+        model: String,
+    ): Result<Session> = runCatching {
+        val existing = _state.value.snapshot.sessions[sessionId] ?: error("Unknown demo session $sessionId")
+        val updated = existing.copy(
+            harness = harness.trim().ifEmpty { existing.harness },
+            model = model.ifBlank { existing.model },
+            updatedAt = currentIsoTimestamp(),
+        )
+        _state.update { cur ->
+            val nextSnap = cur.snapshot.copy(sessions = cur.snapshot.sessions + (sessionId to updated))
+            cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
+        }
+        updated
+    }
+
+    override suspend fun moveSessionWorktree(
+        hostId: String,
+        sessionId: String,
+        worktreeId: String,
+        branch: String,
+        baseBranch: String,
+        createWorktree: Boolean,
+    ): Result<Session> = runCatching {
+        val existing = _state.value.snapshot.sessions[sessionId] ?: error("Unknown demo session $sessionId")
+        val resolvedWtId = when {
+            worktreeId.isNotBlank() -> worktreeId
+            createWorktree -> createWorktree(
+                hostId.ifBlank { existing.hostId },
+                existing.projectId,
+                branch,
+                baseBranch,
+            ).getOrThrow().id
+            else -> existing.worktreeId
+        }
+        val updated = existing.copy(worktreeId = resolvedWtId, updatedAt = currentIsoTimestamp())
+        _state.update { cur ->
+            val nextSnap = cur.snapshot.copy(sessions = cur.snapshot.sessions + (sessionId to updated))
+            cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
+        }
+        updated
+    }
+
+    override suspend fun previewSessionHandoff(
+        hostId: String,
+        sessionId: String,
+        targetHarness: String,
+    ): Result<ContextHandoffPacket> = runCatching {
+        val sess = _state.value.snapshot.sessions[sessionId] ?: error("Unknown demo session $sessionId")
+        val resolvedTarget = targetHarness.trim().ifEmpty { sess.harness }
+        ContextHandoffPacket(
+            sourceSessionId = sess.id,
+            sourceHarness = sess.harness,
+            targetHarness = resolvedTarget,
+            mode = "full",
+            fromSeq = 0L,
+            toSeq = sess.lastSeq,
+            tokenCap = 4000,
+            estimatedTokens = 256,
+            includedItems = _state.value.snapshot.timelines[sessionId]?.messages?.size ?: 0,
+            promptText = "Portable handoff preview from ${sess.title} to $resolvedTarget",
+            generatedAt = currentIsoTimestamp(),
+        )
+    }
+
+    override suspend fun renameSession(
+        hostId: String,
+        sessionId: String,
+        title: String,
+    ): Result<Session> = runCatching {
+        val existing = _state.value.snapshot.sessions[sessionId] ?: error("Unknown demo session $sessionId")
+        val updated = existing.copy(title = title, updatedAt = currentIsoTimestamp())
+        _state.update { cur ->
+            val nextSnap = cur.snapshot.copy(sessions = cur.snapshot.sessions + (sessionId to updated))
+            cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
+        }
+        updated
+    }
+
+    override suspend fun archiveSession(
+        hostId: String,
+        sessionId: String,
+        archived: Boolean,
+    ): Result<Unit> = runCatching {
+        stateLock.withLock {
+            if (archived) archivedSessionIds += sessionId else archivedSessionIds -= sessionId
+        }
+        _state.update { cur ->
+            val existing = cur.snapshot.sessions[sessionId] ?: return@update cur
+            val nextSnap = cur.snapshot.copy(
+                sessions = cur.snapshot.sessions + (sessionId to existing.copy(archived = archived)),
+            )
+            cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
+        }
+    }
+
+    override suspend fun setSessionModel(
+        hostId: String,
+        sessionId: String,
+        model: String,
+    ): Result<Unit> = runCatching {
+        val existing = _state.value.snapshot.sessions[sessionId] ?: error("Unknown demo session $sessionId")
+        val updated = existing.copy(model = model, updatedAt = currentIsoTimestamp())
+        _state.update { cur ->
+            val nextSnap = cur.snapshot.copy(sessions = cur.snapshot.sessions + (sessionId to updated))
+            cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
+        }
+    }
+
+    override suspend fun setSessionAccessMode(
+        hostId: String,
+        sessionId: String,
+        mode: String,
+    ): Result<Unit> = runCatching {
+        val existing = _state.value.snapshot.sessions[sessionId] ?: error("Unknown demo session $sessionId")
+        val updated = existing.copy(
+            accessMode = mode.trim().ifEmpty { existing.accessMode },
+            updatedAt = currentIsoTimestamp(),
+        )
+        _state.update { cur ->
+            val nextSnap = cur.snapshot.copy(sessions = cur.snapshot.sessions + (sessionId to updated))
+            cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
+        }
+    }
+
+    override suspend fun submitAnnotationsJSON(
+        hostId: String,
+        paramsJson: String,
+    ): Result<Unit> = runCatching {
+        ProtocolJson.parseToJsonElement(paramsJson).jsonObject
+    }
+
+    override suspend fun listMemories(
+        hostId: String,
+        projectId: String,
+        sessionId: String,
+        scope: String,
+    ): Result<List<MemoryRecord>> = runCatching {
+        stateLock.withLock {
+            demoMemories.filter { mem ->
+                (projectId.isBlank() || mem.projectId == projectId) &&
+                    (sessionId.isBlank() || mem.sessionId == sessionId) &&
+                    (scope.isBlank() || mem.scope == scope)
+            }
+        }
+    }
+
+    override suspend fun upsertMemoryJSON(
+        hostId: String,
+        paramsJson: String,
+    ): Result<Unit> = runCatching {
+        val obj = ProtocolJson.parseToJsonElement(paramsJson).jsonObject
+        val projectId = obj["project_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val sessionId = obj["session_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val scope = obj["scope"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { "project" }
+        val key = obj["key"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val content = obj["content"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val tags = (obj["tags"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull } ?: emptyList()
+        stateLock.withLock {
+            val existingIdx = demoMemories.indexOfFirst {
+                it.projectId == projectId && it.sessionId == sessionId && it.scope == scope && it.key == key
+            }
+            val record = MemoryRecord(
+                id = if (existingIdx >= 0) demoMemories[existingIdx].id else "mem-demo-${randomUuidString().take(8)}",
+                projectId = projectId,
+                sessionId = sessionId,
+                scope = scope,
+                key = key,
+                content = content,
+                tags = tags,
+                updatedAt = currentIsoTimestamp(),
+            )
+            if (existingIdx >= 0) demoMemories[existingIdx] = record else demoMemories += record
+        }
+    }
+
+    override fun setLocale(localeTag: String) = Unit
+
+    override suspend fun openProjectWithName(
+        hostId: String,
+        rootPath: String,
+        name: String,
+    ): Result<Project> = runCatching {
+        val trimmed = rootPath.trim()
+        require(trimmed.isNotEmpty()) { "rootPath is required" }
+        val existing = _state.value.snapshot.projects.firstOrNull {
+            it.hostId == hostId && it.rootPath == trimmed
+        }
+        if (existing != null) return@runCatching existing
+        val now = currentIsoTimestamp()
+        val resolvedName = name.trim().ifEmpty {
+            trimmed.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifBlank { "project" }
+        }
+        val project = Project(
+            id = "proj-demo-${randomUuidString().take(8)}",
+            hostId = hostId,
+            name = resolvedName,
+            rootPath = trimmed,
+            defaultBranch = "main",
+            createdAt = now,
+            updatedAt = now,
+        )
+        val mainWt = WorktreeInfo(
+            id = "wt-main-${project.id.takeLast(6)}",
+            projectId = project.id,
+            name = "main",
+            path = trimmed,
+            branch = "main",
+            baseBranch = "main",
+            isMain = true,
+            updatedAt = now,
+        )
+        _state.update { cur ->
+            cur.copy(
+                snapshot = cur.snapshot.copy(
+                    projects = cur.snapshot.projects + project,
+                    worktrees = cur.snapshot.worktrees + (project.id to listOf(mainWt)),
+                    branches = cur.snapshot.branches + (
+                        project.id to listOf(
+                            BranchRef(name = "main", current = true, isDefault = true, worktreeId = mainWt.id, worktreePath = trimmed),
+                        )
+                    ),
+                ),
+            )
+        }
+        project
+    }
+
+    override suspend fun removeProject(hostId: String, projectId: String): Result<Unit> = runCatching {
+        _state.update { cur ->
+            cur.copy(
+                snapshot = cur.snapshot.copy(
+                    projects = cur.snapshot.projects.filterNot { it.id == projectId },
+                    worktrees = cur.snapshot.worktrees - projectId,
+                    branches = cur.snapshot.branches - projectId,
+                ),
+            )
+        }
+    }
+
+    override suspend fun listBranches(hostId: String, projectId: String): Result<List<BranchRef>> = runCatching {
+        _state.value.snapshot.branches[projectId].orEmpty()
+    }
+
+    override suspend fun listWorktreeFiles(
+        hostId: String,
+        worktreeId: String,
+        query: String,
+        limit: Int,
+    ): Result<ListWorktreeFilesResult> = runCatching {
+        val all = _state.value.snapshot.worktreeFiles[worktreeId].orEmpty()
+        val q = query.trim().lowercase()
+        val filtered = all.filter { q.isEmpty() || it.lowercase().contains(q) }
+        val sliced = if (limit > 0) filtered.take(limit) else filtered
+        ListWorktreeFilesResult(
+            worktreeId = worktreeId,
+            files = sliced,
+            truncated = sliced.size < filtered.size,
+        )
+    }
+
+    override suspend fun applyHunk(hostId: String, worktreeId: String, patch: String): Result<Unit> = runCatching {
+        require(patch.isNotBlank()) { "patch is required" }
+    }
+
+    override suspend fun revertHunk(hostId: String, worktreeId: String, patch: String): Result<Unit> = runCatching {
+        require(patch.isNotBlank()) { "patch is required" }
+    }
+
+    override suspend fun listSessions(
+        hostId: String,
+        projectId: String,
+        includeArchived: Boolean,
+    ): Result<List<Session>> = runCatching {
+        val archived = stateLock.withLock { archivedSessionIds.toSet() }
+        _state.value.snapshot.sessions.values.filter { s ->
+            (hostId.isBlank() || s.hostId == hostId) &&
+                (projectId.isBlank() || s.projectId == projectId) &&
+                (includeArchived || (!s.archived && s.id !in archived))
+        }
+    }
+
+    override suspend fun getSession(hostId: String, sessionId: String): Result<Session> = runCatching {
+        _state.value.snapshot.sessions[sessionId] ?: error("ERR_SESSION_NOT_FOUND: $sessionId")
+    }
+
+    override suspend fun createSessionAdvanced(
+        hostId: String,
+        projectId: String,
+        worktreeId: String,
+        worktreeBranch: String,
+        baseBranch: String,
+        title: String,
+        harness: String,
+        model: String,
+        reasoningEffort: String,
+        accessMode: String,
+        createWorktree: Boolean,
+    ): Result<Session> = runCatching {
+        val suffix = randomUuidString().take(8)
+        val resolvedWtId = when {
+            worktreeId.isNotBlank() -> worktreeId
+            createWorktree -> createWorktree(hostId, projectId, worktreeBranch, baseBranch).getOrThrow().id
+            else -> _state.value.snapshot.worktrees[projectId]?.firstOrNull { it.isMain }?.id.orEmpty()
+        }
+        val now = currentIsoTimestamp()
+        val resolvedHarness = harness.trim().ifEmpty { ProtocolConstants.HARNESS_CODEX }
+        val session = Session(
+            id = "sess-demo-$suffix",
+            projectId = projectId,
+            worktreeId = resolvedWtId,
+            hostId = hostId,
+            title = title.ifBlank { "New Thread" },
+            harness = resolvedHarness,
+            model = model,
+            reasoningEffort = reasoningEffort,
+            accessMode = accessMode.trim().ifEmpty { ProtocolConstants.ACCESS_ASK },
+            status = ProtocolConstants.SESSION_IDLE,
+            capabilities = Capabilities(
+                canSteer = resolvedHarness != ProtocolConstants.HARNESS_OPENCODE,
+                canResume = true,
+                supportsThinking = true,
+                supportsApprovals = true,
+                supportsModelSwitch = true,
+                supportsCancel = true,
+            ),
+            createdAt = now,
+            updatedAt = now,
+        )
+        _state.update { cur ->
+            val nextSnap = cur.snapshot.copy(
+                sessions = cur.snapshot.sessions + (session.id to session),
+                timelines = cur.snapshot.timelines + (session.id to SessionTimeline(sessionId = session.id)),
+            )
+            cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
+        }
+        session
+    }
+
+    override suspend fun setSessionHarnessWithEffort(
+        hostId: String,
+        sessionId: String,
+        harness: String,
+        model: String,
+        reasoningEffort: String,
+    ): Result<Session> = runCatching {
+        val existing = _state.value.snapshot.sessions[sessionId] ?: error("Unknown demo session $sessionId")
+        val resolvedHarness = harness.trim().ifEmpty { existing.harness }
+        val updated = existing.copy(
+            harness = resolvedHarness,
+            model = model.ifBlank { existing.model },
+            reasoningEffort = reasoningEffort.ifBlank { existing.reasoningEffort },
+            capabilities = existing.capabilities.copy(
+                canSteer = resolvedHarness != ProtocolConstants.HARNESS_OPENCODE,
+            ),
+            updatedAt = currentIsoTimestamp(),
+        )
+        _state.update { cur ->
+            val nextSnap = cur.snapshot.copy(sessions = cur.snapshot.sessions + (sessionId to updated))
+            cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
+        }
+        updated
+    }
+
+    override suspend fun setSessionModelWithEffort(
+        hostId: String,
+        sessionId: String,
+        model: String,
+        reasoningEffort: String,
+    ): Result<Unit> = runCatching {
+        val existing = _state.value.snapshot.sessions[sessionId] ?: error("Unknown demo session $sessionId")
+        val updated = existing.copy(
+            model = model.ifBlank { existing.model },
+            reasoningEffort = reasoningEffort.ifBlank { existing.reasoningEffort },
+            updatedAt = currentIsoTimestamp(),
+        )
+        _state.update { cur ->
+            val nextSnap = cur.snapshot.copy(sessions = cur.snapshot.sessions + (sessionId to updated))
+            cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
+        }
+    }
+
+    override suspend fun listSessionCommands(hostId: String, sessionId: String): Result<List<SlashCommand>> =
+        runCatching {
+            _state.value.snapshot.sessionCommands[sessionId] ?: defaultDemoCommands()
+        }
+
+    override suspend fun refreshHarnessModels(
+        hostId: String,
+        harness: String,
+        force: Boolean,
+    ): Result<List<HarnessInfo>> = runCatching {
+        val all = defaultDemoHarnesses()
+        val filter = harness.trim()
+        if (filter.isEmpty()) all else all.filter { it.kind == filter }
+    }
+
+    override suspend fun startTurnWithAttachments(
+        hostId: String,
+        sessionId: String,
+        prompt: String,
+        attachments: List<ContextAttachment>,
+        clientMsgId: String,
+    ): Result<String> = runCatching {
+        val msgId = clientMsgId.ifBlank { "cmsg-${randomUuidString().take(8)}" }
+        val now = currentIsoTimestamp()
+        _state.update { cur ->
+            val sess = cur.snapshot.sessions[sessionId]
+            val tl = cur.snapshot.timelines[sessionId] ?: SessionTimeline(sessionId = sessionId)
+            val newMsg = TimelineMessage(
+                id = "msg-$msgId",
+                seq = (tl.messages.maxOfOrNull { it.seq } ?: 100L) + 1L,
+                turnId = "turn-$msgId",
+                role = ProtocolConstants.ROLE_USER,
+                content = prompt,
+                attachments = attachments,
+                clientMsgId = msgId,
+                timestamp = now,
+                harness = sess?.harness.orEmpty(),
+            )
+            val replyMsg = TimelineMessage(
+                id = "msg-reply-$msgId",
+                seq = newMsg.seq + 1L,
+                turnId = newMsg.turnId,
+                role = ProtocolConstants.ROLE_ASSISTANT,
+                content = "Acknowledged on **$hostId** (${sess?.harness ?: "codex"}). Verified ${attachments.size} attachment(s) for `$sessionId`.",
+                streaming = false,
+                timestamp = now,
+                harness = sess?.harness.orEmpty(),
+            )
+            val nextTl = tl.copy(messages = tl.messages + newMsg + replyMsg)
+            val nextSnap = cur.snapshot.copy(timelines = cur.snapshot.timelines + (sessionId to nextTl))
+            cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
+        }
+        msgId
+    }
+
+    override suspend fun steerTurnWithAnnotations(
+        hostId: String,
+        sessionId: String,
+        turnId: String,
+        instruction: String,
+        annotations: List<InlineAnnotation>,
+        clientMsgId: String,
+    ): Result<String> = runCatching {
+        val msgId = clientMsgId.ifBlank { "cmsg-${randomUuidString().take(8)}" }
+        val now = currentIsoTimestamp()
+        _state.update { cur ->
+            val tl = cur.snapshot.timelines[sessionId] ?: SessionTimeline(sessionId = sessionId)
+            val steerMsg = TimelineMessage(
+                id = "steer-$msgId",
+                seq = (tl.messages.maxOfOrNull { it.seq } ?: 100L) + 1L,
+                turnId = turnId.ifBlank { "turn-active" },
+                role = ProtocolConstants.ROLE_USER,
+                content = instruction,
+                annotations = annotations,
+                steered = true,
+                clientMsgId = msgId,
+                timestamp = now,
+            )
+            val nextTl = tl.copy(messages = tl.messages + steerMsg)
+            val nextSnap = cur.snapshot.copy(timelines = cur.snapshot.timelines + (sessionId to nextTl))
+            cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
+        }
+        msgId
+    }
+
+    override suspend fun queueTurn(
+        hostId: String,
+        sessionId: String,
+        prompt: String,
+        attachments: List<ContextAttachment>,
+    ): Result<QueueTurnResult> = runCatching {
+        val queueId = "q-demo-${randomUuidString().take(8)}"
+        var position = 1
+        _state.update { cur ->
+            val tl = cur.snapshot.timelines[sessionId] ?: SessionTimeline(sessionId = sessionId)
+            val item = QueuedTurn(
+                queueId = queueId,
+                sessionId = sessionId,
+                prompt = prompt,
+                attachments = attachments,
+                createdAt = currentIsoTimestamp(),
+            )
+            val nextQueued = tl.queuedTurns + item
+            position = nextQueued.size
+            val nextSnap = cur.snapshot.copy(
+                timelines = cur.snapshot.timelines + (sessionId to tl.copy(queuedTurns = nextQueued)),
+            )
+            cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
+        }
+        QueueTurnResult(queueId = queueId, sessionId = sessionId, position = position)
+    }
+
+    override suspend fun dequeueTurn(hostId: String, sessionId: String, queueId: String): Result<Unit> =
+        runCatching {
+            _state.update { cur ->
+                val tl = cur.snapshot.timelines[sessionId] ?: return@update cur
+                val nextQueued = tl.queuedTurns.filterNot { it.queueId == queueId }
+                val nextSnap = cur.snapshot.copy(
+                    timelines = cur.snapshot.timelines + (sessionId to tl.copy(queuedTurns = nextQueued)),
+                )
+                cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
+            }
+        }
+
+    override suspend fun updatePlan(
+        hostId: String,
+        sessionId: String,
+        steps: List<PlanStep>,
+        sendToAgent: Boolean,
+        note: String,
+    ): Result<Unit> = runCatching {
+        _state.update { cur ->
+            val nextSnap = cur.snapshot.copy(plans = cur.snapshot.plans + (sessionId to steps))
+            cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
+        }
+    }
+
+    override suspend fun getPeerPolicy(hostId: String, projectId: String): Result<PeerPolicy> = runCatching {
+        _state.value.snapshot.peerPolicyForProject(hostId, projectId) ?: PeerPolicy()
+    }
+
+    override suspend fun setPeerPolicy(
+        hostId: String,
+        projectId: String,
+        policy: PeerPolicy,
+    ): Result<Unit> = runCatching {
+        val key = projectId.trim().ifEmpty { hostId }
+        _state.update { cur ->
+            cur.copy(
+                snapshot = cur.snapshot.copy(
+                    peerPolicies = cur.snapshot.peerPolicies + (key to policy),
+                ),
+            )
+        }
+    }
+
+    override suspend fun listPeers(hostId: String, projectId: String): Result<PeerListResult> = runCatching {
+        val snap = _state.value.snapshot
+        PeerListResult(
+            projectId = projectId,
+            peers = snap.peerPresences.values.filter { projectId.isBlank() || it.projectId == projectId },
+            overlaps = snap.peerOverlaps[projectId].orEmpty(),
+            policy = snap.peerPolicyForProject(hostId, projectId) ?: PeerPolicy(),
+        )
+    }
+
+    override suspend fun listPeerMessages(
+        hostId: String,
+        projectId: String,
+        sessionId: String,
+        limit: Int,
+    ): Result<PeerMessagesResult> = runCatching {
+        val snap = _state.value.snapshot
+        val all = if (sessionId.isNotBlank()) {
+            snap.timelines[sessionId]?.peerMessages.orEmpty()
+        } else {
+            snap.timelines.values.flatMap { it.peerMessages }
+                .filter { projectId.isBlank() || it.projectId == projectId }
+        }
+        val slice = if (limit > 0) all.takeLast(limit) else all
+        PeerMessagesResult(messages = slice, unreadCount = slice.count { it.readAt == null })
+    }
+
+    override suspend fun refreshHostPeers(hostId: String): Result<Unit> = Result.success(Unit)
+
+    override suspend fun createPairInvite(hostId: String): Result<PairingBundle> = runCatching {
+        val hs = _state.value.snapshot.hosts.firstOrNull { it.host.id == hostId }
+            ?: _state.value.snapshot.hosts.firstOrNull()
+        val host = hs?.host
+        PairingBundle(
+            schemaVersion = ProtocolConstants.SCHEMA_VERSION,
+            hostName = host?.name ?: hostId,
+            wssUrl = host?.address?.ifBlank { "wss://100.84.12.9:49280/ws" } ?: "wss://100.84.12.9:49280/ws",
+            certFingerprintSha256 = host?.certFingerprintSha256.orEmpty(),
+            relay = if (host != null && host.relayUrl.isNotBlank() && host.relayRouteId.isNotBlank()) {
+                RelayEndpoint(
+                    relayUrl = host.relayUrl,
+                    routeId = host.relayRouteId,
+                    hostPublicKeyX25519 = host.hostPublicKeyX25519,
+                )
+            } else {
+                null
+            },
+            oneTimeCode = "SKN-${(1000..9999).random()}-${(1000..9999).random()}",
+            expiresAt = IsoTimeParser.formatEpochMillis(currentEpochMillis() + 300_000L),
+        )
+    }
+
+    override suspend fun listPairedClients(hostId: String): Result<List<PairedClient>> = runCatching {
+        stateLock.withLock { demoPairedClients[hostId]?.toList().orEmpty() }
+    }
+
+    override suspend fun revokePairedClient(hostId: String, clientId: String): Result<Unit> = runCatching {
+        stateLock.withLock {
+            val list = demoPairedClients[hostId] ?: return@withLock
+            val idx = list.indexOfFirst { it.id == clientId }
+            if (idx >= 0) {
+                list[idx] = list[idx].copy(revoked = true)
+            }
+        }
+    }
+
+    override suspend fun openPty(
+        hostId: String,
+        worktreeId: String,
+        cwd: String,
+        cols: Int,
+        rows: Int,
+    ): Result<String> = runCatching {
+        val ptyId = "pty-demo-${randomUuidString().take(8)}"
+        val resolvedCwd = cwd.ifBlank {
+            _state.value.snapshot.worktrees.values.flatten()
+                .firstOrNull { it.id == worktreeId }?.path
+                ?: "/srv/repos/skein"
+        }
+        stateLock.withLock { demoPtys[ptyId] = resolvedCwd }
+        val banner = "Connected to remote PTY on $hostId ($resolvedCwd)\r\nskein@$hostId:$resolvedCwd$ "
+        _ptyOutput.tryEmit(PtyOutputEvent(ptyId, banner.encodeToByteArray()))
+        ptyId
+    }
+
+    override suspend fun writePty(ptyId: String, data: ByteArray): Result<Unit> = runCatching {
+        val cwd = stateLock.withLock { demoPtys[ptyId] } ?: error("Unknown demo PTY $ptyId")
+        val text = data.decodeToString()
+        _ptyOutput.tryEmit(PtyOutputEvent(ptyId, data.copyOf()))
+        val trimmed = text.trim()
+        when {
+            trimmed == "exit" -> {
+                stateLock.withLock { demoPtys.remove(ptyId) }
+                _ptyOutput.tryEmit(PtyOutputEvent(ptyId, "\r\nlogout\r\n".encodeToByteArray()))
+                _ptyClosed.tryEmit(PtyClosedEvent(ptyId, ""))
+            }
+            trimmed == "pwd" -> {
+                _ptyOutput.tryEmit(PtyOutputEvent(ptyId, "\r\n$cwd\r\nskein:$cwd$ ".encodeToByteArray()))
+            }
+            trimmed == "ls" -> {
+                _ptyOutput.tryEmit(
+                    PtyOutputEvent(
+                        ptyId,
+                        "\r\nAGENTS.md  PLAN.md  apps/  cmd/  go.mod  internal/  pkg/\r\nskein:$cwd$ ".encodeToByteArray(),
+                    ),
+                )
+            }
+            trimmed == "git status" -> {
+                _ptyOutput.tryEmit(
+                    PtyOutputEvent(
+                        ptyId,
+                        "\r\nOn branch feat/ssh-pinning\r\nmodified: internal/transport/ssh.go\r\nmodified: internal/transport/tls.go\r\nskein:$cwd$ ".encodeToByteArray(),
+                    ),
+                )
+            }
+            text.endsWith("\n") || text.endsWith("\r") -> {
+                _ptyOutput.tryEmit(PtyOutputEvent(ptyId, "\r\nskein:$cwd$ ".encodeToByteArray()))
+            }
+        }
+    }
+
+    override suspend fun resizePty(ptyId: String, cols: Int, rows: Int): Result<Unit> = runCatching {
+        require(cols in 1..65535 && rows in 1..65535) { "Invalid PTY dimensions" }
+        require(stateLock.withLock { demoPtys.containsKey(ptyId) }) { "Unknown demo PTY $ptyId" }
+    }
+
+    override suspend fun closePty(ptyId: String): Result<Unit> = runCatching {
+        val removed = stateLock.withLock { demoPtys.remove(ptyId) != null }
+        if (removed) {
+            _ptyClosed.tryEmit(PtyClosedEvent(ptyId, ""))
+        }
+    }
+
+    override fun parsePairingPreview(rawJson: String): Result<PairingBundle> = runCatching {
+        val bundle = ProtocolJson.decodeFromString<PairingBundle>(rawJson)
+        require(bundle.schemaVersion == ProtocolConstants.SCHEMA_VERSION) {
+            "Unsupported schema_version: ${bundle.schemaVersion}"
+        }
+        require(bundle.hostName.isNotBlank() && (bundle.hasDirectWss || bundle.hasRelayFallback)) {
+            "PairingBundle requires host_name and wss_url or relay endpoint"
+        }
+        bundle
+    }
+
+    override fun close() = Unit
+
+    fun triggerSecurityAlertDemo(
+        errorCode: String = ProtocolConstants.ERR_CERT_FINGERPRINT_MISMATCH,
+    ) {
+        _securityAlerts.tryEmit(
+            SecurityAlertEvent(
+                hostId = "host-lab-gpu-01",
+                hostName = "lab-gpu-01",
+                errorCode = errorCode,
+                expected = "sha256:8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4",
+                actual = "sha256:de9f2c7fd25e1b3afad3e85a0bd17d9b100db4b3c0ffee1234567890abcdef12",
+            ),
+        )
+    }
+
+    fun setSyncLockoutDemo(syncing: Boolean) {
+        _state.update { cur ->
+            val hosts = cur.snapshot.hosts.mapIndexed { idx, hs ->
+                if (idx == 0) {
+                    if (syncing) {
+                        hs.copy(
+                            phase = ProtocolConstants.PHASE_SYNCING_SEQ,
+                            syncLocalSeq = 84L,
+                            syncTargetSeq = 112L,
+                        )
+                    } else {
+                        hs.copy(
+                            phase = ProtocolConstants.PHASE_LIVE,
+                            syncLocalSeq = 112L,
+                            syncTargetSeq = 112L,
+                        )
+                    }
+                } else {
+                    hs
+                }
+            }
+            cur.copy(snapshot = cur.snapshot.copy(hosts = hosts))
+        }
+    }
+
+    companion object {
+        private fun defaultDemoHarnesses(): List<HarnessInfo> {
+            val stdEfforts = listOf("low", "medium", "high", "max")
+            return listOf(
+                HarnessInfo(
+                    kind = ProtocolConstants.HARNESS_CODEX,
+                    displayName = "Codex",
+                    available = true,
+                    version = "0.24.0",
+                    capabilities = Capabilities(
+                        canSteer = true,
+                        canResume = true,
+                        supportsThinking = true,
+                        supportsApprovals = true,
+                        supportsModelSwitch = true,
+                        supportsCancel = true,
+                    ),
+                    models = listOf(
+                        ModelInfo("gpt-5-codex", "GPT-5 Codex", "high", default = true, provider = "openai", efforts = stdEfforts),
+                        ModelInfo("o4-mini", "o4-mini", "medium", default = false, provider = "openai", efforts = stdEfforts),
+                    ),
+                    catalogStatus = "ready",
+                ),
+                HarnessInfo(
+                    kind = ProtocolConstants.HARNESS_OMP,
+                    displayName = "Oh-My-Pi",
+                    available = true,
+                    version = "19.2.0",
+                    capabilities = Capabilities(
+                        canSteer = true,
+                        canResume = true,
+                        supportsThinking = true,
+                        supportsApprovals = true,
+                        supportsModelSwitch = true,
+                        supportsCancel = true,
+                    ),
+                    models = listOf(
+                        ModelInfo("claude-sonnet-4", "Claude Sonnet 4", "high", default = true, provider = "anthropic", efforts = stdEfforts),
+                        ModelInfo("claude-opus-4", "Claude Opus 4", "max", default = false, provider = "anthropic", efforts = stdEfforts),
+                    ),
+                    catalogStatus = "ready",
+                ),
+                HarnessInfo(
+                    kind = ProtocolConstants.HARNESS_OPENCODE,
+                    displayName = "OpenCode",
+                    available = true,
+                    version = "0.3.12",
+                    capabilities = Capabilities(
+                        canSteer = false,
+                        canResume = true,
+                        supportsThinking = true,
+                        supportsApprovals = true,
+                        supportsModelSwitch = true,
+                        supportsCancel = true,
+                    ),
+                    models = listOf(
+                        ModelInfo("gpt-5-codex", "GPT-5 Codex", "medium", default = true, provider = "openai", efforts = stdEfforts),
+                        ModelInfo("claude-sonnet-4", "Claude Sonnet 4", "high", default = false, provider = "anthropic", efforts = stdEfforts),
+                    ),
+                    catalogStatus = "ready",
+                ),
+                HarnessInfo(
+                    kind = ProtocolConstants.HARNESS_AGY,
+                    displayName = "Antigravity",
+                    available = true,
+                    version = "2.1.0",
+                    capabilities = Capabilities(
+                        canSteer = true,
+                        canResume = true,
+                        supportsThinking = true,
+                        supportsApprovals = true,
+                        supportsModelSwitch = true,
+                        supportsCancel = true,
+                    ),
+                    models = listOf(
+                        ModelInfo("gemini-2.5-pro", "Gemini 2.5 Pro", "high", default = true, provider = "google", efforts = stdEfforts),
+                        ModelInfo("gemini-2.5-flash", "Gemini 2.5 Flash", "low", default = false, provider = "google", efforts = stdEfforts),
+                    ),
+                    catalogStatus = "ready",
+                ),
+            )
+        }
+
+        private fun defaultDemoCommands(): List<SlashCommand> = listOf(
+            SlashCommand("plan", "Draft a structured plan before editing files", "[goal]", "builtin"),
+            SlashCommand("review", "Review changed hunks and flag risk boundaries", "[path]", "skill"),
+            SlashCommand("test", "Run Go and Mobile unit test suites", "[pkg]", "agent"),
+            SlashCommand("compact", "Summarize older turns to conserve context budget", "", "builtin"),
+            SlashCommand("diff", "Inspect staged and unstaged worktree patches", "", "agent"),
+        )
+
+        private fun initialDemoState(): ClientBridgeState {
+            val labHost = HostInfo(
+                id = "host-lab-gpu-01",
+                name = "lab-gpu-01",
+                mode = ProtocolConstants.TRANSPORT_WSS,
+                address = "wss://100.84.12.9:49280/ws",
+                relayUrl = "wss://relay.skein.example.net/v1/route",
+                relayRouteId = "rt_9f82b1c4d5e6a708192a3b4c",
+                certFingerprintSha256 = "sha256:8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4",
+                hostPublicKeyX25519 = "MC4CAQAwBQYDK2VuBCIEIJ8v4s1n7qZ0x2k9m3p5r7t9v1x3z5a7",
+                connected = true,
+                daemonVersion = "0.1.0",
+                zeroTelemetry = true,
+            )
+            val devboxHost = HostInfo(
+                id = "host-devbox",
+                name = "devbox",
+                mode = ProtocolConstants.TRANSPORT_RELAY,
+                address = "wss://relay.skein.example.net/v1/route",
+                relayUrl = "wss://relay.skein.example.net/v1/route",
+                relayRouteId = "rt_3a7c9e2b1d4f6082",
+                hostPublicKeyX25519 = "MC4CAQAwBQYDK2VuBCIEIAbCdEfGhIjKlMnOpQrStUvWxYz01234",
+                connected = true,
+                daemonVersion = "0.1.0",
+                zeroTelemetry = true,
+            )
+
+            val demoHarnesses = defaultDemoHarnesses()
+            val hostStates = listOf(
+                HostState(
+                    host = labHost,
+                    activeMode = ProtocolConstants.TRANSPORT_WSS,
+                    phase = ProtocolConstants.PHASE_LIVE,
+                    syncLocalSeq = 148L,
+                    syncTargetSeq = 148L,
+                    harnesses = demoHarnesses,
+                ),
+                HostState(
+                    host = devboxHost,
+                    activeMode = ProtocolConstants.TRANSPORT_RELAY,
+                    phase = ProtocolConstants.PHASE_LIVE,
+                    syncLocalSeq = 104L,
+                    syncTargetSeq = 104L,
+                    harnesses = demoHarnesses,
+                ),
+            )
+
+            val projects = listOf(
+                Project(
+                    id = "proj-skein",
+                    hostId = "host-devbox",
+                    name = "skein",
+                    rootPath = "/srv/repos/skein",
+                    defaultBranch = "main",
+                ),
+                Project(
+                    id = "proj-trainer",
+                    hostId = "host-lab-gpu-01",
+                    name = "trainer",
+                    rootPath = "/data/ml/trainer",
+                    defaultBranch = "main",
+                ),
+            )
+
+            val wtMainSkein = WorktreeInfo(
+                id = "wt-main-skein",
+                projectId = "proj-skein",
+                name = "main",
+                path = "/srv/repos/skein",
+                branch = "main",
+                baseBranch = "main",
+                isMain = true,
+                updatedAt = "2026-12-03T03:00:00Z",
+            )
+            val wtAuth = WorktreeInfo(
+                id = "wt-auth",
+                projectId = "proj-skein",
+                name = "feat/ssh-pinning",
+                path = "/srv/worktrees/wt-auth",
+                branch = "feat/ssh-pinning",
+                baseBranch = "main",
+                additions = 138,
+                deletions = 7,
+                changedFiles = 5,
+                dirty = true,
+                updatedAt = "2026-12-03T03:45:04Z",
+            )
+            val wtRelay = WorktreeInfo(
+                id = "wt-relay",
+                projectId = "proj-skein",
+                name = "feat/relay-bench",
+                path = "/srv/worktrees/wt-relay",
+                branch = "feat/relay-bench",
+                baseBranch = "main",
+                additions = 42,
+                deletions = 9,
+                changedFiles = 2,
+                dirty = true,
+                updatedAt = "2026-12-03T03:10:00Z",
+            )
+            val wtEval = WorktreeInfo(
+                id = "wt-eval",
+                projectId = "proj-trainer",
+                name = "exp/fp8-eval",
+                path = "/data/ml/worktrees/wt-eval",
+                branch = "exp/fp8-eval",
+                baseBranch = "main",
+                additions = 54,
+                deletions = 12,
+                changedFiles = 2,
+                dirty = true,
+                updatedAt = "2026-12-03T03:44:20Z",
+            )
+
+            val worktrees = mapOf(
+                "proj-skein" to listOf(wtMainSkein, wtAuth, wtRelay),
+                "proj-trainer" to listOf(wtEval),
+            )
+
+            val branches = mapOf(
+                "proj-skein" to listOf(
+                    BranchRef("main", current = true, isDefault = true, worktreeId = wtMainSkein.id, worktreePath = wtMainSkein.path),
+                    BranchRef("feat/ssh-pinning", current = false, worktreeId = wtAuth.id, worktreePath = wtAuth.path),
+                    BranchRef("feat/relay-bench", current = false, worktreeId = wtRelay.id, worktreePath = wtRelay.path),
+                    BranchRef("release/v1", current = false),
+                ),
+                "proj-trainer" to listOf(
+                    BranchRef("main", current = true, isDefault = true),
+                    BranchRef("exp/fp8-eval", current = false, worktreeId = wtEval.id, worktreePath = wtEval.path),
+                ),
+            )
+
+            val worktreeFiles = mapOf(
+                wtAuth.id to listOf(
+                    "internal/transport/ssh.go",
+                    "internal/transport/tls.go",
+                    "internal/transport/ssh_test.go",
+                    "docs/security.md",
+                    "go.sum",
+                    "pkg/protocol/entities.go",
+                ),
+                wtRelay.id to listOf(
+                    "internal/relay/frame.go",
+                    "internal/transport/tls.go",
+                    "internal/relay/frame_test.go",
+                ),
+                wtEval.id to listOf(
+                    "eval/export.py",
+                    "eval/schema.py",
+                    "eval/test_export.py",
+                ),
+            )
+
+            val sessPinning = Session(
+                id = "sess-ssh-pinning",
+                projectId = "proj-skein",
+                worktreeId = "wt-auth",
+                hostId = "host-devbox",
+                title = "SSH keepalive & Ed25519 pinning",
+                harness = "omp",
+                model = "claude-sonnet-4",
+                accessMode = ProtocolConstants.ACCESS_ASK,
+                status = ProtocolConstants.SESSION_WAITING_APPROVAL,
+                capabilities = Capabilities(
+                    canSteer = true,
+                    canResume = true,
+                    supportsThinking = true,
+                    supportsApprovals = true,
+                    supportsModelSwitch = true,
+                    supportsCancel = true,
+                ),
+                lastSeq = 104L,
+                unreadApprovals = 3,
+                additions = 138,
+                deletions = 7,
+                updatedAt = "2026-12-03T03:45:04Z",
+                reasoningEffort = "high",
+            )
+            val sessTrain = Session(
+                id = "sess-eval-export",
+                projectId = "proj-trainer",
+                worktreeId = "wt-eval",
+                hostId = "host-lab-gpu-01",
+                title = "Export quantized checkpoint metrics",
+                harness = "opencode",
+                model = "gpt-5-codex",
+                accessMode = ProtocolConstants.ACCESS_AUTO_EDIT,
+                status = ProtocolConstants.SESSION_RUNNING,
+                capabilities = Capabilities(
+                    canSteer = false,
+                    canResume = true,
+                    supportsThinking = true,
+                    supportsApprovals = true,
+                    supportsModelSwitch = true,
+                    supportsCancel = true,
+                ),
+                lastSeq = 148L,
+                unreadApprovals = 0,
+                additions = 54,
+                deletions = 12,
+                updatedAt = "2026-12-03T03:44:20Z",
+                reasoningEffort = "medium",
+            )
+            val sessIdle = Session(
+                id = "sess-relay-bench",
+                projectId = "proj-skein",
+                worktreeId = "wt-relay",
+                hostId = "host-lab-gpu-01",
+                title = "X25519 relay frame benchmark",
+                harness = "agy",
+                model = "gemini-2.5-pro",
+                accessMode = ProtocolConstants.ACCESS_ASK,
+                status = ProtocolConstants.SESSION_IDLE,
+                capabilities = Capabilities(
+                    canSteer = true,
+                    canResume = true,
+                    supportsThinking = true,
+                    supportsApprovals = true,
+                    supportsModelSwitch = true,
+                    supportsCancel = true,
+                ),
+                lastSeq = 88L,
+                unreadApprovals = 0,
+                additions = 42,
+                deletions = 9,
+                updatedAt = "2026-12-03T03:10:00Z",
+                reasoningEffort = "high",
+            )
+
+            val appr1 = ApprovalRequest(
+                approvalId = "appr-01",
+                sessionId = "sess-ssh-pinning",
+                turnId = "turn-01",
+                toolCallId = "tc-test-01",
+                kind = ProtocolConstants.APPROVAL_COMMAND,
+                command = "go test -race ./internal/transport/...",
+                cwd = "/srv/worktrees/wt-auth",
+                reasonCode = "EXEC_OUTSIDE_SANDBOX",
+                options = listOf(
+                    ProtocolConstants.DECISION_APPROVE_ONCE,
+                    ProtocolConstants.DECISION_APPROVE_SESSION,
+                    ProtocolConstants.DECISION_DENY,
+                ),
+                createdAt = "2026-12-03T03:45:04Z",
+                boundary = ProtocolConstants.BOUNDARY_COMMAND,
+            )
+            val apprSecrets = ApprovalRequest(
+                approvalId = "appr-02",
+                sessionId = "sess-ssh-pinning",
+                turnId = "turn-01",
+                kind = ProtocolConstants.APPROVAL_FILE_EDIT,
+                filePath = "/srv/worktrees/wt-auth/.env.production",
+                filePaths = listOf("/srv/worktrees/wt-auth/.env.production"),
+                reasonCode = "SENSITIVE_FILE_ACCESS",
+                options = listOf(
+                    ProtocolConstants.DECISION_APPROVE_ONCE,
+                    ProtocolConstants.DECISION_DENY,
+                ),
+                createdAt = "2026-12-03T03:45:05Z",
+                boundary = ProtocolConstants.BOUNDARY_SECRETS,
+            )
+            val apprPeerWake = ApprovalRequest(
+                approvalId = "appr-03",
+                sessionId = "sess-ssh-pinning",
+                turnId = "turn-01",
+                kind = ProtocolConstants.APPROVAL_COMMAND,
+                command = "peer.wake sess-relay-bench: confirm tls.go interface",
+                cwd = "/srv/worktrees/wt-auth",
+                reasonCode = "PEER_WAKE_APPROVAL",
+                options = listOf(
+                    ProtocolConstants.DECISION_APPROVE_ONCE,
+                    ProtocolConstants.DECISION_DENY,
+                ),
+                createdAt = "2026-12-03T03:45:06Z",
+                boundary = ProtocolConstants.BOUNDARY_PEER_WAKE,
+            )
+
+            val demoPeerMsg = PeerMessage(
+                id = "pmsg-01",
+                projectId = "proj-skein",
+                fromSessionId = "sess-relay-bench",
+                fromTitle = "X25519 relay frame benchmark",
+                fromHarness = "agy",
+                fromBranch = "feat/relay-bench",
+                toSessionId = "sess-ssh-pinning",
+                toTitle = "SSH keepalive & Ed25519 pinning",
+                kind = ProtocolConstants.PEER_MSG_QUESTION,
+                body = "I noticed both of us are touching `internal/transport/tls.go`. Should I keep `VerifyPeerPin` signature untouched?",
+                artifacts = listOf("internal/transport/tls.go"),
+                hopDepth = 1,
+                createdAt = "2026-12-03T03:44:50Z",
+            )
+
+            val tlPinning = SessionTimeline(
+                sessionId = "sess-ssh-pinning",
+                messages = listOf(
+                    TimelineMessage(
+                        id = "turn-00-095",
+                        seq = 95L,
+                        turnId = "turn-00",
+                        role = ProtocolConstants.ROLE_USER,
+                        content = "Audit current TLS pinning paths before we add SSH keepalive.",
+                        timestamp = "2026-12-03T03:40:00Z",
+                        harness = "codex",
+                    ),
+                    TimelineMessage(
+                        id = "msg-098",
+                        seq = 98L,
+                        turnId = "turn-00",
+                        role = ProtocolConstants.ROLE_ASSISTANT,
+                        content = "Mapped `internal/transport/tls.go` and `ssh.go`. Handing off cleanly to `omp` for patch application.",
+                        streaming = false,
+                        timestamp = "2026-12-03T03:41:12Z",
+                        harness = "codex",
+                    ),
+                    TimelineMessage(
+                        id = "turn-01-101",
+                        seq = 101L,
+                        turnId = "turn-01",
+                        role = ProtocolConstants.ROLE_USER,
+                        content = "Add Ed25519 SHA-256 fingerprint pinning and SSH keepalive loop.",
+                        timestamp = "2026-12-03T03:45:00Z",
+                        harness = "omp",
+                    ),
+                    TimelineMessage(
+                        id = "msg-104",
+                        seq = 104L,
+                        turnId = "turn-01",
+                        role = ProtocolConstants.ROLE_ASSISTANT,
+                        content = """
+                            ### Transport Pinning Complete
+
+                            Implemented strict TLS verification and keepalive probes:
+                            - Verified `VerifyConnection` rejects mismatched Ed25519 SHA-256 digests before opening RPC
+                            - Added **15s** SSH keepalive heartbeat with automatic `after_seq` catch-up on reconnect
+
+                            ```diff
+                            --- a/internal/transport/ssh.go
+                            +++ b/internal/transport/ssh.go
+                            - conn, err := ssh.Dial("tcp", addr, cfg)
+                            + conn, err := dialWithTimeout("tcp", addr, cfg, 4*time.Second)
+                            + go keepAliveLoop(ctx, conn, 15*time.Second)
+                            ```
+
+                            ```go
+                            func verifyPeerPin(expected, actual string) error {
+                                if !subtle.ConstantTimeCompare(expected, actual) {
+                                    return protocol.ErrCertFingerprintMismatch
+                                }
+                                return nil
+                            }
+                            ```
+                        """.trimIndent(),
+                        streaming = true,
+                        timestamp = "2026-12-03T03:45:03Z",
+                        harness = "omp",
+                    ),
+                ),
+                thoughts = listOf(
+                    ThoughtBlock(
+                        thoughtId = "th-01",
+                        seq = 102L,
+                        turnId = "turn-01",
+                        content = "Inspecting TLS handshake VerifyConnection hook and ensuring certificate mismatches never silently fall back to the E2EE Relay route.",
+                        durationMs = 1400L,
+                        completed = true,
+                        timestamp = "2026-12-03T03:45:01Z",
+                    ),
+                ),
+                workLog = listOf(
+                    WorkLogPayload(
+                        entryId = "wl-01",
+                        kind = "edit",
+                        title = "Edited ssh.go & tls.go",
+                        filePaths = listOf("internal/transport/ssh.go", "internal/transport/tls.go"),
+                        additions = 138,
+                        deletions = 7,
+                        status = "done",
+                    ),
+                    WorkLogPayload(
+                        entryId = "wl-02",
+                        kind = "subagent",
+                        title = "Security reviewer verified constant-time digest compare",
+                        summary = "Checked subtle.ConstantTimeCompare across wss & relay handshake",
+                        filePaths = listOf("internal/transport/tls.go"),
+                        status = "done",
+                    ),
+                ),
+                toolCalls = listOf(
+                    ToolCallState(
+                        toolCallId = "tc-edit-01",
+                        seq = 103L,
+                        turnId = "turn-01",
+                        name = "apply_patch",
+                        kind = "edit",
+                        locations = listOf(FileLocation("internal/transport/ssh.go", startLine = 42)),
+                        additions = 138,
+                        deletions = 7,
+                        status = "done",
+                    ),
+                    ToolCallState(
+                        toolCallId = "tc-test-01",
+                        seq = 104L,
+                        turnId = "turn-01",
+                        name = "run_tests",
+                        kind = "execute",
+                        locations = listOf(FileLocation("internal/transport/wss_pairing_test.go", startLine = 18)),
+                        status = "running",
+                    ),
+                ),
+                optimistic = listOf(
+                    OptimisticMessage(
+                        clientMsgId = "cmsg-demo-retry",
+                        sessionId = "sess-ssh-pinning",
+                        kind = ProtocolConstants.OPTIMISTIC_TURN_STEER,
+                        text = "Also run cross-compile check after race tests pass",
+                        createdAt = "2026-12-03T03:45:05Z",
+                        deliveryFailed = true,
+                    ),
+                ),
+                peerMessages = listOf(demoPeerMsg),
+                queuedTurns = listOf(
+                    QueuedTurn(
+                        queueId = "q-demo-1",
+                        sessionId = "sess-ssh-pinning",
+                        prompt = "Update docs/security.md with keepalive probe interval once tests pass.",
+                        createdAt = "2026-12-03T03:45:06Z",
+                    ),
+                ),
+            )
+
+            val tlEval = SessionTimeline(
+                sessionId = "sess-eval-export",
+                messages = listOf(
+                    TimelineMessage(
+                        id = "turn-eval-1",
+                        seq = 145L,
+                        turnId = "turn-eval",
+                        role = ProtocolConstants.ROLE_USER,
+                        content = "Export FP8 calibration summary and verify Parquet schema.",
+                        timestamp = "2026-12-03T03:44:00Z",
+                        harness = "opencode",
+                    ),
+                    TimelineMessage(
+                        id = "msg-eval-2",
+                        seq = 148L,
+                        turnId = "turn-eval",
+                        role = ProtocolConstants.ROLE_ASSISTANT,
+                        content = "Streaming calibration shards to `/data/ml/trainer/out/fp8.parquet`...",
+                        streaming = true,
+                        timestamp = "2026-12-03T03:44:20Z",
+                        harness = "opencode",
+                    ),
+                ),
+                toolCalls = listOf(
+                    ToolCallState(
+                        toolCallId = "tc-eval-1",
+                        seq = 147L,
+                        turnId = "turn-eval",
+                        name = "export_parquet",
+                        kind = "execute",
+                        locations = listOf(FileLocation("eval/export.py", startLine = 84)),
+                        status = "running",
+                    ),
+                ),
+            )
+
+            val tlIdle = SessionTimeline(
+                sessionId = "sess-relay-bench",
+                messages = listOf(
+                    TimelineMessage(
+                        id = "msg-idle-1",
+                        seq = 88L,
+                        turnId = "turn-bench",
+                        role = ProtocolConstants.ROLE_ASSISTANT,
+                        content = "ChaCha20-Poly1305 AEAD throughput measured at **1.84 GB/s** on ARM64.",
+                        streaming = false,
+                        timestamp = "2026-12-03T03:10:00Z",
+                        harness = "agy",
+                    ),
+                ),
+                lastError = SessionErrorPayload(
+                    error = RPCError(
+                        code = -32010,
+                        errorCode = ProtocolConstants.ERR_RELAY_UNREACHABLE,
+                        message = "secondary mirror unreachable",
+                    ),
+                    recoverable = true,
+                ),
+            )
+
+            val demoPatchAuth = """
+                diff --git a/internal/transport/ssh.go b/internal/transport/ssh.go
+                --- a/internal/transport/ssh.go
+                +++ b/internal/transport/ssh.go
+                @@ -38,6 +38,8 @@ func DialSSH(ctx context.Context, addr string, cfg *ssh.ClientConfig) (*ssh.Clie
+                 	if cfg == nil {
+                 		return nil, errors.New("nil ssh config")
+                 	}
+                -	conn, err := ssh.Dial("tcp", addr, cfg)
+                +	conn, err := dialWithTimeout(ctx, "tcp", addr, cfg, 4*time.Second)
+                +	go keepAliveLoop(ctx, conn, 15*time.Second)
+                 	return conn, err
+                 }
+                @@ -92,4 +94,7 @@ func keepAliveLoop(ctx context.Context, conn *ssh.Client, interval time.Duration
+                 	ticker := time.NewTicker(interval)
+                 	defer ticker.Stop()
+                +	for {
+                +		select { case <-ctx.Done(): return; case <-ticker.C: _, _, _ = conn.SendRequest("keepalive@openssh.com", true, nil) }
+                +	}
+                 }
+                diff --git a/internal/transport/tls.go b/internal/transport/tls.go
+                --- a/internal/transport/tls.go
+                +++ b/internal/transport/tls.go
+                @@ -12,4 +12,6 @@ func VerifyPeerPin(expected, actual string) error {
+                -	if expected != actual {
+                +	if subtle.ConstantTimeCompare([]byte(expected), []byte(actual)) != 1 {
+                 		return protocol.NewRPCError(protocol.CodeFingerprintInvalid, protocol.ErrCertFingerprintMismatch, "pin mismatch", nil)
+                 	}
+                +	return nil
+                 }
+                diff --git a/docs/security.md b/docs/security.md
+                --- a/docs/security.md
+                +++ b/docs/security.md
+                @@ -1,3 +1,5 @@
+                 # Transport Security
+                 
+                 All remote connections verify pinned Ed25519 SHA-256 digests.
+                +SSH tunnels emit 15-second keepalive probes and replay missed events via after_seq.
+                diff --git a/internal/transport/ssh_test.go b/internal/transport/ssh_test.go
+                --- a/internal/transport/ssh_test.go
+                +++ b/internal/transport/ssh_test.go
+                @@ -10,3 +10,5 @@ func TestSSHKeepalive(t *testing.T) {
+                 	ctx, cancel := context.WithCancel(context.Background())
+                 	defer cancel()
+                +	if ctx.Err() != nil { t.Fatal(ctx.Err()) }
+                 }
+            """.trimIndent() + "\n"
+
+            val diffs = mapOf(
+                wtAuth.id to DiffUpdatedPayload(
+                    worktreeId = wtAuth.id,
+                    patch = demoPatchAuth,
+                    files = listOf(
+                        DiffFileStat("internal/transport/ssh.go", status = "M", additions = 5, deletions = 1),
+                        DiffFileStat("internal/transport/tls.go", status = "M", additions = 2, deletions = 1),
+                        DiffFileStat("docs/security.md", status = "M", additions = 1, deletions = 0),
+                        DiffFileStat("internal/transport/ssh_test.go", status = "M", additions = 1, deletions = 0),
+                        DiffFileStat("go.sum", status = "M", additions = 4, deletions = 2),
+                    ),
+                    totalAdditions = 13,
+                    totalDeletions = 4,
+                ),
+            )
+
+            val plans = mapOf(
+                sessPinning.id to listOf(
+                    PlanStep("p1", "Enforce constant-time SHA-256 TLS pin verification", ProtocolConstants.PLAN_DONE),
+                    PlanStep("p2", "Add 15s SSH keepalive heartbeat & race tests", ProtocolConstants.PLAN_IN_PROGRESS),
+                    PlanStep("p3", "Document E2EE Relay fallback guarantees", ProtocolConstants.PLAN_PENDING),
+                ),
+                sessTrain.id to listOf(
+                    PlanStep("t1", "Calibrate FP8 activation scales", ProtocolConstants.PLAN_DONE),
+                    PlanStep("t2", "Export Parquet shard metrics", ProtocolConstants.PLAN_IN_PROGRESS),
+                    PlanStep("t3", "Verify schema against eval harness", ProtocolConstants.PLAN_PENDING),
+                ),
+            )
+
+            val peerOverlaps = mapOf(
+                "proj-skein" to listOf(
+                    FileOverlap(
+                        projectId = "proj-skein",
+                        filePath = "internal/transport/tls.go",
+                        sessionIds = listOf(sessPinning.id, sessIdle.id),
+                        sessionTitles = listOf(sessPinning.title, sessIdle.title),
+                        branches = listOf("feat/ssh-pinning", "feat/relay-bench"),
+                        sameWorktree = false,
+                        detectedAt = "2026-12-03T03:44:45Z",
+                    ),
+                ),
+            )
+
+            val peerPresences = mapOf(
+                sessPinning.id to PeerPresence(
+                    sessionId = sessPinning.id,
+                    projectId = "proj-skein",
+                    title = sessPinning.title,
+                    harness = sessPinning.harness,
+                    model = sessPinning.model,
+                    worktreeId = wtAuth.id,
+                    branch = wtAuth.branch,
+                    worktreePath = wtAuth.path,
+                    status = sessPinning.status,
+                    activeTool = "run_tests",
+                    currentIntent = "Pin TLS digests & verify SSH keepalive",
+                    touchedFiles = listOf("internal/transport/ssh.go", "internal/transport/tls.go"),
+                    lastSeq = 104L,
+                    updatedAt = "2026-12-03T03:45:04Z",
+                ),
+                sessIdle.id to PeerPresence(
+                    sessionId = sessIdle.id,
+                    projectId = "proj-skein",
+                    title = sessIdle.title,
+                    harness = sessIdle.harness,
+                    model = sessIdle.model,
+                    worktreeId = wtRelay.id,
+                    branch = wtRelay.branch,
+                    worktreePath = wtRelay.path,
+                    status = sessIdle.status,
+                    currentIntent = "Benchmark ChaCha20-Poly1305 AEAD relay frame throughput",
+                    touchedFiles = listOf("internal/transport/tls.go", "internal/relay/frame.go"),
+                    lastSeq = 88L,
+                    updatedAt = "2026-12-03T03:10:00Z",
+                ),
+            )
+
+            val peerPolicies = mapOf(
+                "host-devbox" to PeerPolicy(
+                    policy = ProtocolConstants.PEER_POLICY_ASK_ON_WAKE,
+                    ambient = ProtocolConstants.PEER_AMBIENT_DELTA,
+                ),
+                "host-lab-gpu-01" to PeerPolicy(
+                    policy = ProtocolConstants.PEER_POLICY_AMBIENT_READ,
+                    ambient = ProtocolConstants.PEER_AMBIENT_DELTA,
+                ),
+            )
+
+            val snap = StateSnapshot(
+                hosts = hostStates,
+                projects = projects,
+                worktrees = worktrees,
+                branches = branches,
+                worktreeFiles = worktreeFiles,
+                sessions = mapOf(
+                    sessPinning.id to sessPinning,
+                    sessTrain.id to sessTrain,
+                    sessIdle.id to sessIdle,
+                ),
+                sessionCommands = mapOf(
+                    sessPinning.id to defaultDemoCommands(),
+                    sessTrain.id to defaultDemoCommands(),
+                    sessIdle.id to defaultDemoCommands(),
+                ),
+                timelines = mapOf(
+                    tlPinning.sessionId to tlPinning,
+                    tlEval.sessionId to tlEval,
+                    tlIdle.sessionId to tlIdle,
+                ),
+                diffs = diffs,
+                plans = plans,
+                approvals = mapOf(
+                    sessPinning.id to listOf(appr1, apprSecrets, apprPeerWake),
+                ),
+                peerOverlaps = peerOverlaps,
+                peerPresences = peerPresences,
+                peerPolicies = peerPolicies,
+            )
+            return ClientBridgeState(
+                snapshot = snap,
+                digests = buildDigestsFromSnapshot(snap),
+                schemaVersion = ProtocolConstants.SCHEMA_VERSION,
+            )
+        }
+    }
+}

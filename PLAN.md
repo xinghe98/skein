@@ -1,7 +1,7 @@
 # `skein` 实施计划（全栈纯 Go + MyGo Native UI）
 
-> **模块**：`github.com/xinghe98/skein`（Go `1.27.3` + 桌面端 `github.com/egoist/mygo v0.11.1` + 二期原生 Android Kotlin / iOS Swift）
-> **核心定位**：**跨平台（Windows / macOS / Linux）原生 120fps 桌面 GUI + 零遥测全场景远程控制（含 E2EE Relay 穿透）+ Neovim 级深度自定义 + 中英双语（`zh-CN` / `en-US`）**的多 Agent 编排控制面（桌面界面与交互演进为 **T3 骨架 × Zeron 工艺 × Amp 注意力分诊**；通过 `pkg/mobile` `gomobile` 核心层平滑赋能二期原生 Kotlin Android 与 Swift iOS 客户端）。
+> **模块**：`github.com/xinghe98/skein`（Go `1.27.3` + 桌面端 `github.com/egoist/mygo v0.11.1` + 移动端 `apps/mobile` Compose Multiplatform KMP + 原生 SwiftUI 灵动岛）
+> **核心定位**：**跨平台（Windows / macOS / Linux）原生 120fps 桌面 GUI + 统一移动端（Android + iOS KMP 与 iOS `ActivityKit` 灵动岛）+ 零遥测全场景远程控制（含 E2EE Relay 穿透）+ Neovim 级深度自定义 + 中英双语（`zh-CN` / `en-US`）**的多 Agent 编排控制面（界面与交互遵循 **T3 骨架 × Zeron 工艺 × Amp 注意力分诊**，通过四层同步体系保障桌面与移动零漂移）。
 
 ---
 
@@ -11,12 +11,13 @@
 | --- | --- | --- |
 | **统一控制面** | Go `skeind` 以结构化协议驱动四家 Harness（ACP + 原生 JSON-RPC/NDJSON），归一化时间线、WorkLog、Tool Call、审批流与 Diff；仅在 OAuth/交互命令时按需开启 Ghostty `libghostty-vt` PTY 逃生舱 | 绝不抓取 ANSI 屏幕拼凑主会话状态 |
 | **零遥测远程（四通道一等公民）** | 本机回环 WS（256-bit Token `0600`）+ 内置 SSH 隧道转发 + Tailscale/WireGuard 自托管 `wss://`（Ed25519 自签证书 SHA-256 指纹钉扎）+ **预留 E2EE 盲转发 Relay（`TransportRelay` / `cmd/skein-relay`，双端出站穿透 NAT/蜂窝网，可自托管或填自定义 Relay URL）**；单张配对码/QR 可同时携带直连 `wss://` 与 Relay 回退参数 | 代码级零遥测、无分析 SDK、无云账号锁定；Relay 仅盲转发端到端加密（X25519 + ChaCha20-Poly1305）密文，中继严禁解密或落盘明文 |
-| **原生图形渲染** | 桌面端全栈纯 Go + **MyGo Native UI（`package ui`）**（Windows D3D11 + DirectWrite，macOS Metal，Linux OpenGL，`CGO_ENABLED=0`）；移动端采用原生 Kotlin（Jetpack Compose）与 Swift（SwiftUI） | **严禁 Electron 与任何 WebView（含禁止调用 MyGo 的 `Page` / `WebView` / Bun 前端链路）** |
-| **多端与前后端物理隔离** | `apps/desktop` 为全仓唯一依赖 `mygo` 的目录（`apps/desktop/internal/gui` 编译器级隔离）；`cmd/skeind`、`cmd/skein-relay`、`internal/*`、`pkg/protocol`、`pkg/mobile` 全部保持零 UI 依赖；`internal/vim` 与 `internal/plugin` 为**桌面端专属零 UI 依赖模态与插件核心**，移动端永久禁用且物理隔离 Vim 模式，仅复用 `internal/client` 与 `pkg/protocol` | `go list -deps ./cmd/skeind ./cmd/skein-relay ./pkg/... ./internal/...` 严禁包含 `mygo`；`go list -deps ./pkg/mobile/...` 及 `apps/{android,ios}` 严禁包含 `internal/vim` 或 `internal/plugin` |
-| **Neovim 级自定义（桌面端专属）** | 全局 `ActionRegistry` + Mode×Context 分层 Keymap/Remap/Unbind/多步管线 + `~/.skein/*.toml` 热重载 + 零 CGo Lua 插件层（`internal/plugin`）+ 生命周期 Hooks + 外部工具集成；默认 `qwerty-hjkl`，内置 `colemak-neui`（以 `xinghe98/neovim_lua` 为黄金表达力基准） | 严禁把桌面交互或默认快捷键写死在 UI 组件里；`INSERT` 默认 `Enter` 发送 / `Shift+Enter` 换行（均可覆盖）；移动端纯原生触屏交互、不承载任何 Vim 模态 |
-| **跨平台（Win / macOS / Linux + Android / iOS）** | `cmd/skeind`、`cmd/skein-relay` 与 `apps/desktop` 全桌面 **`CGO_ENABLED=0`** 支持 Windows / macOS / Linux；`pkg/mobile` 严格遵循 `gomobile bind` 类型约束，导出 AAR / XCFramework 供 `apps/android`（Kotlin）与 `apps/ios`（Swift）调用 | 严禁在业务逻辑中硬编码 Windows 路径分隔符、`im-select.exe` 或单平台系统调用；CI/验收必跑三平台 `GOOS=windows|darwin|linux` 交叉编译检查 |
-| **国际化（`zh-CN` / `en-US`）** | 桌面端接入 MyGo 原生 `i18n`（`apps/desktop/locales/{en-US,zh-CN}.json`）；`config.toml` 支持 `language = "auto" \| "zh-CN" \| "en-US"` 热切换 | 后端 `skeind`、`skein-relay`、`pkg/protocol` 与 `pkg/mobile` 保持语言无关（输出结构化错误码与参数）；UI 禁止散落硬编码文案 |
+| **原生图形渲染** | 桌面端全栈纯 Go + **MyGo Native UI（`package ui`）**（Windows D3D11 + DirectWrite，macOS Metal，Linux OpenGL，`CGO_ENABLED=0`）；移动端采用 **Compose Multiplatform（KMP Android + iOS `:shared`）** + 原生 SwiftUI（iOS `ActivityKit` 灵动岛 Widget Extension） | **严禁 Electron 与任何 WebView（含禁止调用 MyGo 的 `Page` / `WebView` / `WKWebView` / Bun 前端链路）** |
+| **多端与前后端物理隔离** | `apps/desktop` 为全仓唯一依赖 `mygo` 的目录（`apps/desktop/internal/gui` 编译器级隔离）；`cmd/skeind`、`cmd/skein-relay`、`internal/*`、`pkg/protocol`、`pkg/mobile` 全部保持零 UI 依赖；`internal/vim` 与 `internal/plugin` 为**桌面端专属零 UI 依赖模态与插件核心**，移动端永久禁用且物理隔离 Vim 模式，仅复用 `internal/client` 与 `pkg/protocol` | `go list -deps ./cmd/skeind ./cmd/skein-relay ./pkg/... ./internal/...` 严禁包含 `mygo`；`go list -deps ./pkg/mobile/...` 及 `apps/mobile` 严禁包含 `internal/vim` 或 `internal/plugin` |
+| **Neovim 级自定义（桌面端专属）** | 全局 `ActionRegistry` + Mode×Context 分层 Keymap/Remap/Unbind/多步管线 + `~/.skein/*.toml` 热重载 + 零 CGo Lua 插件层（`internal/plugin`）+ 生命周期 Hooks + 外部工具集成；默认 `qwerty-hjkl`，内置 `colemak-neui`（以 `xinghe98/neovim_lua` 为黄金表达力基准） | 严禁把桌面交互或默认快捷键写死在 UI 组件里；`INSERT` 默认 `Enter` 发送 / `Shift+Enter` 换行（均可覆盖）；移动端纯原生触屏与灵动岛交互、不承载任何 Vim 模态 |
+| **跨平台（Win / macOS / Linux + Android / iOS）** | `cmd/skeind`、`cmd/skein-relay` 与 `apps/desktop` 全桌面 **`CGO_ENABLED=0`** 支持 Windows / macOS / Linux；`pkg/mobile` 严格遵循 `gomobile bind` 类型约束，导出 AAR / XCFramework 供统一 `apps/mobile`（KMP Android + iOS + SwiftUI 灵动岛）调用 | 严禁在业务逻辑中硬编码 Windows 路径分隔符、`im-select.exe` 或单平台系统调用；CI/验收必跑三平台 `GOOS=windows|darwin|linux` 交叉编译检查与 `scripts/check-parity.ps1` |
+| **国际化（`zh-CN` / `en-US`）** | 桌面端接入 MyGo 原生 `i18n`（`apps/desktop/locales/{en-US,zh-CN}.json`）；移动端统一由 `locales/mobile/{en-US,zh-CN}.json` 经 `cmd/skein-gen` 生成 KMP `SkeinStringsGen.kt`；`config.toml` 支持 `language = "auto" \| "zh-CN" \| "en-US"` 热切换 | 后端 `skeind`、`skein-relay`、`pkg/protocol` 与 `pkg/mobile` 保持语言无关（输出结构化错误码与参数）；UI 禁止散落硬编码文案与遥测营销词 |
 | **Antigravity 合规** | 仅调用官方 `agy acp --stdio --disable-telemetry`，复用本机 OAuth 登录态 | **严禁调用 `agy -p` / `--print`**，写入单元测试与静态审计防回归 |
+| **全端四层同步对等** | 除物理隔离的桌面专属 Vim/Lua 插件与硬件键盘/`$EDITOR` 外，所有功能、协议扩展、6 套内置主题、设计 Token 与 UI/UX 改进均通过四层体系（Layer 1 `internal/client/presenter.go` + Layer 2 `cmd/skein-gen` + Layer 3 `spec/parity-manifest.json` / `scripts/check-parity.ps1` + Layer 4 `AGENTS.md` / `docs/cross-platform-workflow.md`）在 `apps/desktop` 与 `apps/mobile` 同步落盘 | 严禁“只做一端、另一端留缺口”；共享纯规则统一沉入 `pkg/protocol` 与 `internal/client/presenter.go`，主题与词条只改单一真源 |
 
 ---
 
@@ -24,10 +25,9 @@
 
 ```mermaid
 flowchart TB
-    subgraph Clients["多端薄原生视图层 (apps/)"]
+    subgraph Clients["二元原生视图层 (apps/)"]
         DESK["apps/desktop: MyGo Native UI (D3D11/Metal/GL · Attention Triage / Inset Cards / Diff-First / Ghostty PTY)"]
-        ANDR["apps/android (Phase 2): Kotlin + Jetpack Compose"]
-        IOS["apps/ios (Phase 2): Swift + SwiftUI"]
+        MOBAPP["apps/mobile: Compose Multiplatform KMP (:shared Android+iOS + :androidApp + iosApp SwiftUI Dynamic Island)"]
     end
 
     subgraph DesktopModal["桌面端专属零 UI 依赖模态与插件核心 (移动端永久禁用且物理隔离)"]
@@ -61,7 +61,7 @@ flowchart TB
 
     DESK --> VIM & PLG & CLI
     PLG --> VIM
-    ANDR & IOS --> MOB
+    MOBAPP --> MOB
     MOB --> CLI & PROTO
     CLI --> PROTO
     CLI --> LOC & SSH & WSS & REL
@@ -237,7 +237,7 @@ skein/
 - **Step 3C（`sa-qa-audit`）— 真窗口自动化、跨平台/双语校验与安全合规审计**：通过 `mygo-automation` 驱动真实 Windows 窗口截图与交互回归（分别校验 `zh-CN` 与 `en-US` 渲染）；联调本地 + 模拟远端 WSS/SSH/Relay 多主机；非侵入烟雾测试 4 家 Harness；运行 `scripts/check-cross-compile.ps1` 核验三平台 `CGO_ENABLED=0` 全绿；静态审计确认**非 `apps/desktop` 包零依赖 `mygo`**、全仓**零 WebView/Electron/遥测/`agy -p`**、UI 无硬编码未国际化文案；输出 `MYGO_FRAME_STATS` 帧耗与内存基线。
 
 ### Phase 2（后续演进，不阻塞 Phase 1）
-- **原生 Android（Kotlin）与 iOS（Swift）远程伴侣（`apps/android` + `apps/ios`）**：移动端永久禁用且物理隔离 Vim 模式与 Lua 插件层，通过 `gomobile bind` 将 `pkg/mobile`（仅复用 `pkg/protocol` + `internal/client` + E2EE Relay + `after_seq` 追帧状态机，严禁依赖 `internal/vim` / `internal/plugin`）编译为 Android `.aar` 与 iOS `.xcframework`；`apps/android` 使用 **Kotlin + Jetpack Compose**、`apps/ios` 使用 **Swift + SwiftUI** 构建原生扫码配对（支持 LAN/Tailscale WSS 直连与蜂窝网 E2EE Relay 自动切换）、触屏审批、流式 `digest` 摘要与短指令控制面。
+- **统一 KMP 移动端控制面与 iOS 原生灵动岛（`apps/mobile`）**：移动端收敛为单一 **Compose Multiplatform（KMP）** 工程（`:shared` 共享 Android + iOS UI/状态 + `:androidApp` 薄壳 + `iosApp` 薄原生 Swift 宿主与 SwiftUI `ActivityKit` 灵动岛 Widget Extension），永久禁用且物理隔离 Vim 模式与 Lua 插件层；通过 `gomobile bind` 将 `pkg/mobile`（复用 `pkg/protocol` + `internal/client` + `presenter.go` + E2EE Relay + `after_seq` 追帧）编译为 Android `.aar` 与 iOS `.xcframework`，实现与桌面端功能与设计纪律 100% 对等（含 Attention/Projects 分诊、Draft 建会话、多轮混合 Harness 时间线、Peer 协作、阶梯托盘、四动词 Composer 与 3 个零跳动 BottomSheet、Diff Hunk Keep/Revert 与行内批注、Smart Files、可编辑 Plan、Commit/Merge、7 类风险边界全局审批、配对扫码/邀请生成与设备吊销、6 套 WCAG AA 主题、合成提示音、非 Vim Quick Picker、四通道 Remote PTY 逃生舱与 iOS 灵动岛实况状态），并由 `cmd/skein-gen`、`spec/parity-manifest.json` 与 `scripts/check-parity.ps1` 自动化守护跨端同步。
 - **零 CGo Lua 脚本插件层**：基于 Phase 1 的 `ActionRegistry` + `EventBus` 平滑外挂纯 Go `gopher-lua`，支持像 `init.lua` 一样编写动态条件脚本。
 
 ---

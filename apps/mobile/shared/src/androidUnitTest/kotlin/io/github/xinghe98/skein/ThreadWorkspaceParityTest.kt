@@ -1,0 +1,264 @@
+package io.github.xinghe98.skein
+
+import io.github.xinghe98.skein.protocol.PeerMessage
+import io.github.xinghe98.skein.protocol.PlanStep
+import io.github.xinghe98.skein.protocol.ProtocolConstants
+import io.github.xinghe98.skein.protocol.SessionTimeline
+import io.github.xinghe98.skein.protocol.ThoughtBlock
+import io.github.xinghe98.skein.protocol.TimelineMessage
+import io.github.xinghe98.skein.protocol.ToolCallState
+import io.github.xinghe98.skein.protocol.WorkLogPayload
+import io.github.xinghe98.skein.ui.components.AutocompleteKind
+import io.github.xinghe98.skein.ui.components.detectAutocompleteTrigger
+import io.github.xinghe98.skein.ui.components.rankFileAutocompleteCandidates
+import io.github.xinghe98.skein.ui.components.windowedPlanSteps
+import io.github.xinghe98.skein.ui.screens.CommitValidationError
+import io.github.xinghe98.skein.ui.screens.MERGE_STRATEGY_REBASE_FF
+import io.github.xinghe98.skein.ui.screens.MERGE_STRATEGY_SQUASH
+import io.github.xinghe98.skein.ui.screens.TimelineDisplayItem
+import io.github.xinghe98.skein.ui.screens.buildInterleavedTimelineItems
+import io.github.xinghe98.skein.ui.screens.defaultSquashCommitMessage
+import io.github.xinghe98.skein.ui.screens.validateLinearMergeMessage
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ThreadWorkspaceParityTest {
+
+    @Test
+    fun `multi-turn timeline interleaves user and assistant turns and preserves per-turn harness`() {
+        val timeline = SessionTimeline(
+            sessionId = "sess-multi",
+            messages = listOf(
+                TimelineMessage(
+                    id = "u1",
+                    seq = 1,
+                    turnId = "turn-1",
+                    role = ProtocolConstants.ROLE_USER,
+                    content = "First prompt",
+                    timestamp = "2026-12-06T01:00:00Z",
+                ),
+                TimelineMessage(
+                    id = "a1",
+                    seq = 2,
+                    turnId = "turn-1",
+                    role = ProtocolConstants.ROLE_ASSISTANT,
+                    harness = ProtocolConstants.HARNESS_CODEX,
+                    content = "First answer",
+                    timestamp = "2026-12-06T01:00:05Z",
+                ),
+                TimelineMessage(
+                    id = "u2",
+                    seq = 3,
+                    turnId = "turn-2",
+                    role = ProtocolConstants.ROLE_USER,
+                    content = "Second prompt",
+                    timestamp = "2026-12-06T01:01:00Z",
+                ),
+                TimelineMessage(
+                    id = "a2",
+                    seq = 4,
+                    turnId = "turn-2",
+                    role = ProtocolConstants.ROLE_ASSISTANT,
+                    harness = ProtocolConstants.HARNESS_AGY,
+                    content = "Second answer after harness switch",
+                    timestamp = "2026-12-06T01:01:05Z",
+                ),
+            ),
+        )
+
+        val items = buildInterleavedTimelineItems(
+            timeline = timeline,
+            sessionHarness = ProtocolConstants.HARNESS_AGY,
+        )
+
+        assertEquals(4, items.size)
+        assertTrue(items[0] is TimelineDisplayItem.UserTurnItem)
+        assertEquals("u1", (items[0] as TimelineDisplayItem.UserTurnItem).message.id)
+
+        val turn1 = items[1] as TimelineDisplayItem.AssistantTurnBlock
+        assertEquals("turn-1", turn1.turnId)
+        assertEquals(ProtocolConstants.HARNESS_CODEX, turn1.harness)
+        assertEquals("First answer", turn1.message?.content)
+
+        assertTrue(items[2] is TimelineDisplayItem.UserTurnItem)
+        assertEquals("u2", (items[2] as TimelineDisplayItem.UserTurnItem).message.id)
+
+        val turn2 = items[3] as TimelineDisplayItem.AssistantTurnBlock
+        assertEquals("turn-2", turn2.turnId)
+        assertEquals(ProtocolConstants.HARNESS_AGY, turn2.harness)
+        assertEquals("Second answer after harness switch", turn2.message?.content)
+    }
+
+    @Test
+    fun `turn 2 thought or tool before first assistant delta synthesizes streaming placeholder`() {
+        val timeline = SessionTimeline(
+            sessionId = "sess-placeholder",
+            messages = listOf(
+                TimelineMessage(id = "u1", seq = 1, turnId = "turn-1", role = ProtocolConstants.ROLE_USER, content = "Run audit"),
+                TimelineMessage(
+                    id = "a1",
+                    seq = 2,
+                    turnId = "turn-1",
+                    role = ProtocolConstants.ROLE_ASSISTANT,
+                    harness = ProtocolConstants.HARNESS_CODEX,
+                    content = "Audit passed.",
+                ),
+                TimelineMessage(id = "u2", seq = 5, turnId = "turn-2", role = ProtocolConstants.ROLE_USER, content = "Now fix lint"),
+            ),
+            thoughts = listOf(
+                ThoughtBlock(thoughtId = "th-2", seq = 6, turnId = "turn-2", content = "Inspecting lint rules...", completed = false),
+            ),
+            toolCalls = listOf(
+                ToolCallState(toolCallId = "tc-2", seq = 7, turnId = "turn-2", name = "grep", status = "running"),
+            ),
+            workLog = listOf(
+                WorkLogPayload(entryId = "wl-sub", kind = "subagent", title = "Lint Scout", status = "running"),
+                WorkLogPayload(entryId = "wl-read", kind = "read", title = "Read tokens.kt", status = "done"),
+            ),
+        )
+
+        val items = buildInterleavedTimelineItems(
+            timeline = timeline,
+            sessionHarness = ProtocolConstants.HARNESS_OMP,
+            isSessionRunning = true,
+        )
+
+        assertEquals(4, items.size)
+        val turn1 = items[1] as TimelineDisplayItem.AssistantTurnBlock
+        assertEquals("turn-1", turn1.turnId)
+        assertTrue(turn1.thoughts.isEmpty())
+
+        val turn2 = items[3] as TimelineDisplayItem.AssistantTurnBlock
+        assertEquals("turn-2", turn2.turnId)
+        assertTrue(turn2.isSyntheticPlaceholder)
+        assertTrue(turn2.isStreaming)
+        assertNull(turn2.message)
+        assertEquals(1, turn2.thoughts.size)
+        assertEquals(1, turn2.activeToolCalls.size)
+        assertEquals(1, turn2.pinnedSubagents.size)
+        assertEquals("Lint Scout", turn2.pinnedSubagents.first().title)
+    }
+
+    @Test
+    fun `peer messages interleave chronologically between turns`() {
+        val timeline = SessionTimeline(
+            sessionId = "sess-peer",
+            messages = listOf(
+                TimelineMessage(
+                    id = "u1",
+                    seq = 1,
+                    turnId = "t1",
+                    role = ProtocolConstants.ROLE_USER,
+                    content = "Start",
+                    timestamp = "2026-12-06T01:00:00Z",
+                ),
+                TimelineMessage(
+                    id = "a1",
+                    seq = 2,
+                    turnId = "t1",
+                    role = ProtocolConstants.ROLE_ASSISTANT,
+                    content = "Working",
+                    timestamp = "2026-12-06T01:00:10Z",
+                ),
+                TimelineMessage(
+                    id = "u2",
+                    seq = 5,
+                    turnId = "t2",
+                    role = ProtocolConstants.ROLE_USER,
+                    content = "Continue",
+                    timestamp = "2026-12-06T01:02:00Z",
+                ),
+            ),
+            peerMessages = listOf(
+                PeerMessage(
+                    id = "pm-1",
+                    projectId = "proj-1",
+                    fromSessionId = "sess-sibling",
+                    fromTitle = "Sibling",
+                    kind = ProtocolConstants.PEER_MSG_ALERT,
+                    body = "Touching shared tokens file",
+                    deliveredSeq = 3,
+                    createdAt = "2026-12-06T01:01:00Z",
+                ),
+            ),
+        )
+
+        val items = buildInterleavedTimelineItems(
+            timeline = timeline,
+            sessionHarness = ProtocolConstants.HARNESS_CODEX,
+        )
+
+        assertEquals(4, items.size)
+        assertTrue(items[0] is TimelineDisplayItem.UserTurnItem)
+        assertTrue(items[1] is TimelineDisplayItem.AssistantTurnBlock)
+        assertTrue(items[2] is TimelineDisplayItem.PeerMessageItem)
+        assertEquals("pm-1", (items[2] as TimelineDisplayItem.PeerMessageItem).peerMessage.id)
+        assertTrue(items[3] is TimelineDisplayItem.UserTurnItem)
+    }
+
+    @Test
+    fun `windowedPlanSteps keeps 6 or fewer steps and windows larger plans around active step`() {
+        val sixSteps = (1..6).map { PlanStep(id = "s$it", title = "Step $it", status = "pending") }
+        assertEquals(6, windowedPlanSteps(sixSteps).size)
+
+        val nineSteps = (1..9).map { idx ->
+            val status = when {
+                idx < 5 -> ProtocolConstants.PLAN_DONE
+                idx == 5 -> ProtocolConstants.PLAN_IN_PROGRESS
+                else -> ProtocolConstants.PLAN_PENDING
+            }
+            PlanStep(id = "s$idx", title = "Step $idx", status = status)
+        }
+        val window = windowedPlanSteps(nineSteps)
+        assertEquals(listOf("s4", "s5", "s6"), window.map { it.id })
+    }
+
+    @Test
+    fun `composer autocomplete detects at-file and slash-command triggers and prioritizes modified files`() {
+        val atTrigger = detectAutocompleteTrigger("Inspect @bridge")
+        assertEquals(AutocompleteKind.FILES, atTrigger.kind)
+        assertEquals("bridge", atTrigger.query)
+
+        val slashTrigger = detectAutocompleteTrigger("/review")
+        assertEquals(AutocompleteKind.COMMANDS, slashTrigger.kind)
+        assertEquals("review", slashTrigger.query)
+
+        val noneTrigger = detectAutocompleteTrigger("hello world")
+        assertEquals(AutocompleteKind.NONE, noneTrigger.kind)
+
+        val ranked = rankFileAutocompleteCandidates(
+            worktreeFiles = listOf("pkg/mobile/bridge.go", "apps/mobile/BridgeHelper.kt", "docs/readme.md"),
+            modifiedFiles = setOf("pkg/mobile/bridge.go"),
+            query = "bridge",
+        )
+        assertEquals(2, ranked.size)
+        assertEquals("pkg/mobile/bridge.go", ranked[0].path)
+        assertTrue(ranked[0].modified)
+        assertFalse(ranked[1].modified)
+    }
+
+    @Test
+    fun `commit validation blocks empty and bare Merge branch squash titles`() {
+        assertEquals(CommitValidationError.EMPTY, validateLinearMergeMessage(MERGE_STRATEGY_SQUASH, "   "))
+        assertEquals(
+            CommitValidationError.BARE_MERGE_TITLE,
+            validateLinearMergeMessage(MERGE_STRATEGY_SQUASH, "Merge branch 'feat/x' into main"),
+        )
+        assertEquals(
+            CommitValidationError.BARE_MERGE_TITLE,
+            validateLinearMergeMessage(MERGE_STRATEGY_SQUASH, "merge branch feat/kmp"),
+        )
+        assertEquals(
+            CommitValidationError.NONE,
+            validateLinearMergeMessage(MERGE_STRATEGY_SQUASH, "feat(mobile): add kmp parity"),
+        )
+        assertEquals(
+            CommitValidationError.NONE,
+            validateLinearMergeMessage(MERGE_STRATEGY_REBASE_FF, ""),
+        )
+        assertEquals("feat(skein): Fix timeline", defaultSquashCommitMessage("skein", "Fix timeline"))
+    }
+}

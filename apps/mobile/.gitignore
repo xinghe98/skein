@@ -1,0 +1,15 @@
+.gradle/
+build/
+*/build/
+local.properties
+libs/*.aar
+libs/*.jar
+libs/*.xcframework
+*.apk
+*.aab
+*.ipa
+*.hprof
+.idea/
+.kotlin/
+iosApp/*.xcodeproj/
+iosApp/DerivedData/

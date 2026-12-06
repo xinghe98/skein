@@ -1,0 +1,1062 @@
+package io.github.xinghe98.skein.bridge
+
+import io.github.xinghe98.skein.IosLiveActivityDriver
+import io.github.xinghe98.skein.IosNativeBridgeDelegate
+import io.github.xinghe98.skein.IosNativeEventSink
+import io.github.xinghe98.skein.platform.PureBase64
+import io.github.xinghe98.skein.protocol.ApprovalRequest
+import io.github.xinghe98.skein.protocol.AttentionBucketsDto
+import io.github.xinghe98.skein.protocol.BranchRef
+import io.github.xinghe98.skein.protocol.ContextAttachment
+import io.github.xinghe98.skein.protocol.ContextHandoffPacket
+import io.github.xinghe98.skein.protocol.DiffFileStat
+import io.github.xinghe98.skein.protocol.DiffUpdatedPayload
+import io.github.xinghe98.skein.protocol.HarnessInfo
+import io.github.xinghe98.skein.protocol.HostInfo
+import io.github.xinghe98.skein.protocol.InlineAnnotation
+import io.github.xinghe98.skein.protocol.ListWorktreeFilesResult
+import io.github.xinghe98.skein.protocol.LiveActivityPayload
+import io.github.xinghe98.skein.protocol.LiveActivitySnapshotDto
+import io.github.xinghe98.skein.protocol.MemoryRecord
+import io.github.xinghe98.skein.protocol.MergeValidationResultDto
+import io.github.xinghe98.skein.protocol.OrderedDiffFile
+import io.github.xinghe98.skein.protocol.PairedClient
+import io.github.xinghe98.skein.protocol.PairingBundle
+import io.github.xinghe98.skein.protocol.ParsedDiffFile
+import io.github.xinghe98.skein.protocol.PeerListResult
+import io.github.xinghe98.skein.protocol.PeerMessagesResult
+import io.github.xinghe98.skein.protocol.PeerPolicy
+import io.github.xinghe98.skein.protocol.PlanStep
+import io.github.xinghe98.skein.protocol.Project
+import io.github.xinghe98.skein.protocol.ProtocolConstants
+import io.github.xinghe98.skein.protocol.ProtocolJson
+import io.github.xinghe98.skein.protocol.PtyClosedEvent
+import io.github.xinghe98.skein.protocol.PtyOutputEvent
+import io.github.xinghe98.skein.protocol.QueueTurnResult
+import io.github.xinghe98.skein.protocol.RPCError
+import io.github.xinghe98.skein.protocol.RankedFileCandidateDto
+import io.github.xinghe98.skein.protocol.Session
+import io.github.xinghe98.skein.protocol.SessionDigest
+import io.github.xinghe98.skein.protocol.SlashCommand
+import io.github.xinghe98.skein.protocol.StateSnapshot
+import io.github.xinghe98.skein.protocol.TimelineRenderItemDto
+import io.github.xinghe98.skein.protocol.WorktreeInfo
+import io.github.xinghe98.skein.security.StoredHostRecord
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+
+/**
+ * iOS ActivityKit Dynamic Island bridge forwarding serialized [LiveActivityPayload] JSON
+ * to Swift's [IosLiveActivityDriver].
+ */
+class IosLiveActivityBridge(
+    private val driver: IosLiveActivityDriver?,
+) : LiveActivityBridge {
+    override fun sync(snapshot: LiveActivitySnapshotDto, themeId: String, locale: String) {
+        if (driver == null) return
+        if (!snapshot.active) {
+            driver.endLiveActivity()
+            return
+        }
+        val payload = LiveActivityPayload(
+            snapshot = snapshot,
+            themeId = themeId,
+            locale = locale,
+        )
+        driver.syncLiveActivity(ProtocolJson.encodeToString(payload))
+    }
+
+    override fun end() {
+        driver?.endLiveActivity()
+    }
+}
+
+/**
+ * iOS Go XCFramework client dispatching every `pkg/mobile.Bridge` call through Swift
+ * [IosNativeBridgeDelegate.invoke] and unwrapping `{"ok":true,"result":...}` / `{"ok":false,"error":...}`.
+ */
+class IosBridgeClient(
+    private val delegate: IosNativeBridgeDelegate,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.Default,
+) : SkeinMobileClient {
+    private val _state = MutableStateFlow(ClientBridgeState())
+    override val state: StateFlow<ClientBridgeState> = _state.asStateFlow()
+
+    private val _issuedTokens = MutableSharedFlow<IssuedTokenEvent>(extraBufferCapacity = 16)
+    override val issuedTokens: Flow<IssuedTokenEvent> = _issuedTokens.asSharedFlow()
+
+    private val _securityAlerts = MutableSharedFlow<SecurityAlertEvent>(extraBufferCapacity = 8)
+    override val securityAlerts: Flow<SecurityAlertEvent> = _securityAlerts.asSharedFlow()
+
+    private val _ptyOutput = MutableSharedFlow<PtyOutputEvent>(extraBufferCapacity = 128)
+    override val ptyOutput: Flow<PtyOutputEvent> = _ptyOutput.asSharedFlow()
+
+    private val _ptyClosed = MutableSharedFlow<PtyClosedEvent>(extraBufferCapacity = 16)
+    override val ptyClosed: Flow<PtyClosedEvent> = _ptyClosed.asSharedFlow()
+
+    private val eventSink = object : IosNativeEventSink {
+        override fun onConnectionState(hostId: String, mode: String, connected: Boolean, errCode: String) {
+            _state.update { cur ->
+                val hosts = cur.snapshot.hosts.map { hs ->
+                    if (hs.host.id == hostId) {
+                        hs.copy(
+                            activeMode = mode.ifBlank { hs.activeMode },
+                            host = hs.host.copy(connected = connected),
+                            phase = if (connected && hs.phase == ProtocolConstants.PHASE_DISCONNECTED) {
+                                ProtocolConstants.PHASE_LIVE
+                            } else if (!connected) {
+                                ProtocolConstants.PHASE_DISCONNECTED
+                            } else {
+                                hs.phase
+                            },
+                        )
+                    } else {
+                        hs
+                    }
+                }
+                cur.copy(snapshot = cur.snapshot.copy(hosts = hosts))
+            }
+        }
+
+        override fun onEventJSON(hostId: String, seq: Long, eventJson: String) = Unit
+
+        override fun onPhaseEventJSON(hostId: String, phase: String, payloadJson: String) {
+            val payload = runCatching { ProtocolJson.parseToJsonElement(payloadJson).jsonObject }.getOrNull()
+            val mode = payload?.get("mode")?.jsonPrimitive?.contentOrNull.orEmpty()
+            val connected = payload?.get("connected")?.jsonPrimitive?.booleanOrNull ?: (phase == ProtocolConstants.PHASE_LIVE)
+            val errCode = payload?.get("err_code")?.jsonPrimitive?.contentOrNull.orEmpty()
+            val expected = payload?.get("expected")?.jsonPrimitive?.contentOrNull.orEmpty()
+            val actual = payload?.get("actual")?.jsonPrimitive?.contentOrNull.orEmpty()
+
+            _state.update { cur ->
+                val updatedHosts = cur.snapshot.hosts.map { hs ->
+                    if (hs.host.id == hostId) {
+                        hs.copy(
+                            activeMode = mode.ifBlank { hs.activeMode },
+                            phase = phase,
+                            host = hs.host.copy(connected = connected),
+                            lastError = if (errCode.isNotBlank()) RPCError(errorCode = errCode, message = errCode) else null,
+                        )
+                    } else {
+                        hs
+                    }
+                }
+                cur.copy(snapshot = cur.snapshot.copy(hosts = updatedHosts))
+            }
+
+            if (errCode == ProtocolConstants.ERR_CERT_FINGERPRINT_MISMATCH ||
+                errCode == ProtocolConstants.ERR_RELAY_E2EE_AUTH_FAILED
+            ) {
+                val hostName = _state.value.snapshot.hosts.firstOrNull { it.host.id == hostId }?.host?.name ?: hostId
+                _securityAlerts.tryEmit(
+                    SecurityAlertEvent(
+                        hostId = hostId,
+                        hostName = hostName,
+                        errorCode = errCode,
+                        expected = expected,
+                        actual = actual,
+                    ),
+                )
+            }
+        }
+
+        override fun onTokenExpired(hostId: String, reason: String) = Unit
+
+        override fun onTokenRotated(hostId: String, newToken: String) {
+            if (hostId.isNotBlank() && newToken.isNotBlank()) {
+                _issuedTokens.tryEmit(IssuedTokenEvent(hostId, newToken))
+            }
+        }
+
+        override fun onSyncProgress(hostId: String, replayed: Long, target: Long, done: Boolean) {
+            _state.update { cur ->
+                val updatedHosts = cur.snapshot.hosts.map { hs ->
+                    if (hs.host.id == hostId) {
+                        hs.copy(
+                            syncLocalSeq = replayed,
+                            syncTargetSeq = target,
+                            phase = if (done) ProtocolConstants.PHASE_LIVE else ProtocolConstants.PHASE_SYNCING_SEQ,
+                        )
+                    } else {
+                        hs
+                    }
+                }
+                cur.copy(snapshot = cur.snapshot.copy(hosts = updatedHosts))
+            }
+        }
+
+        override fun onSnapshotJSON(snapshotJson: String) {
+            runCatching { applySnapshotJson(snapshotJson) }
+        }
+
+        override fun onPTYOutput(ptyId: String, dataBase64: String) {
+            if (ptyId.isBlank() || dataBase64.isBlank()) return
+            val bytes = PureBase64.decode(dataBase64)
+            if (bytes.isNotEmpty()) {
+                _ptyOutput.tryEmit(PtyOutputEvent(ptyId = ptyId, data = bytes))
+            }
+        }
+
+        override fun onPTYClosed(ptyId: String, errMsg: String) {
+            if (ptyId.isNotBlank()) {
+                _ptyClosed.tryEmit(PtyClosedEvent(ptyId = ptyId, errorMessage = errMsg))
+            }
+        }
+    }
+
+    init {
+        delegate.registerListeners(eventSink)
+        val ver = runCatching { invokeString("SchemaVersion") }.getOrDefault(ProtocolConstants.SCHEMA_VERSION)
+        _state.update { it.copy(schemaVersion = ver.ifBlank { ProtocolConstants.SCHEMA_VERSION }) }
+    }
+
+    private fun invokeRaw(method: String, vararg args: JsonElement): JsonElement? {
+        val argsJson = JsonArray(args.toList()).toString()
+        val envelope = ProtocolJson.parseToJsonElement(delegate.invoke(method, argsJson)).jsonObject
+        val ok = envelope["ok"]?.jsonPrimitive?.booleanOrNull == true
+        if (!ok) {
+            val errMsg = envelope["error"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { "iOS bridge error in $method" }
+            throw IllegalStateException(errMsg)
+        }
+        return envelope["result"]
+    }
+
+    private fun invokeString(method: String, vararg args: JsonElement): String {
+        val res = invokeRaw(method, *args) ?: return ""
+        return if (res is JsonPrimitive && res.isString) res.content else res.toString()
+    }
+
+    private fun invokeBool(method: String, vararg args: JsonElement): Boolean {
+        val res = invokeRaw(method, *args) ?: return false
+        return (res as? JsonPrimitive)?.booleanOrNull ?: false
+    }
+
+    private fun invokeUnit(method: String, vararg args: JsonElement) {
+        invokeRaw(method, *args)
+    }
+
+    private fun arg(value: String): JsonElement = JsonPrimitive(value)
+    private fun arg(value: Boolean): JsonElement = JsonPrimitive(value)
+    private fun arg(value: Long): JsonElement = JsonPrimitive(value)
+
+    private fun applySnapshotJson(raw: String) {
+        val snap = ProtocolJson.decodeFromString<StateSnapshot>(raw)
+        _state.update { cur ->
+            cur.copy(snapshot = snap, digests = buildDigestsFromSnapshot(snap))
+        }
+    }
+
+    private fun refreshSnapshotInternal() {
+        applySnapshotJson(invokeString("SnapshotJSON"))
+    }
+
+    override suspend fun restoreHosts(records: List<StoredHostRecord>) {
+        withContext(ioDispatcher) {
+            records.forEach { rec ->
+                runCatching {
+                    val specJson = buildJsonObject {
+                        put("host", ProtocolJson.encodeToJsonElement(rec.host))
+                        if (rec.token.isNotBlank()) put("token", JsonPrimitive(rec.token))
+                        if (rec.lastSeq > 0L) put("initial_seq", JsonPrimitive(rec.lastSeq))
+                    }.toString()
+                    invokeString("RegisterHostJSON", arg(specJson))
+                }
+            }
+            runCatching { refreshSnapshotInternal() }
+        }
+    }
+
+    override suspend fun hydrateHostWorkspace(hostId: String): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                applySnapshotJson(invokeString("HydrateHostWorkspaceJSON", arg(hostId)))
+            }
+        }
+
+    override suspend fun addHostManually(host: HostInfo, token: String, initialSeq: Long): Result<HostInfo> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val specJson = buildJsonObject {
+                    put("host", ProtocolJson.encodeToJsonElement(host))
+                    if (token.isNotBlank()) put("token", JsonPrimitive(token))
+                    if (initialSeq > 0L) put("initial_seq", JsonPrimitive(initialSeq))
+                }.toString()
+                val raw = invokeString("RegisterHostJSON", arg(specJson))
+                val registered = ProtocolJson.decodeFromString<HostInfo>(raw)
+                refreshSnapshotInternal()
+                registered
+            }
+        }
+
+    override suspend fun registerAndConnectPairing(bundleJson: String): Result<HostInfo> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val hostJson = invokeString("RegisterPairingJSON", arg(bundleJson))
+                val host = ProtocolJson.decodeFromString<HostInfo>(hostJson)
+                refreshSnapshotInternal()
+                invokeUnit("ConnectHost", arg(host.id))
+                refreshSnapshotInternal()
+                _state.value.snapshot.hosts.firstOrNull { it.host.id == host.id }?.host ?: host
+            }
+        }
+
+    override suspend fun connectHost(hostId: String): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                invokeUnit("ConnectHost", arg(hostId))
+                refreshSnapshotInternal()
+            }
+        }
+
+    override suspend fun disconnectHost(hostId: String): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                invokeUnit("DisconnectHost", arg(hostId))
+                refreshSnapshotInternal()
+            }
+        }
+
+    override suspend fun removeHost(hostId: String): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                runCatching { invokeUnit("DisconnectHost", arg(hostId)) }
+                invokeUnit("RemoveHost", arg(hostId))
+                refreshSnapshotInternal()
+            }
+        }
+
+    override suspend fun refreshSnapshot(): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching { refreshSnapshotInternal() }
+        }
+
+    override suspend fun fetchSessionDigest(hostId: String, sessionId: String): Result<SessionDigest> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = invokeString("GetSessionDigestJSON", arg(hostId), arg(sessionId))
+                val digest = ProtocolJson.decodeFromString<SessionDigest>(raw)
+                _state.update { cur -> cur.copy(digests = cur.digests + (sessionId to digest)) }
+                digest
+            }
+        }
+
+    override suspend fun startTurn(hostId: String, sessionId: String, prompt: String, clientMsgId: String): Result<String> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val id = invokeString("StartTurnWithID", arg(hostId), arg(sessionId), arg(prompt), arg(clientMsgId))
+                refreshSnapshotInternal()
+                id
+            }
+        }
+
+    override suspend fun steerTurn(
+        hostId: String,
+        sessionId: String,
+        turnId: String,
+        instruction: String,
+        clientMsgId: String,
+    ): Result<String> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val id = invokeString("SteerTurnWithID", arg(hostId), arg(sessionId), arg(turnId), arg(instruction), arg(clientMsgId))
+                refreshSnapshotInternal()
+                id
+            }
+        }
+
+    override suspend fun retryOptimistic(clientMsgId: String): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                invokeUnit("RetryOptimistic", arg(clientMsgId))
+                refreshSnapshotInternal()
+            }
+        }
+
+    override suspend fun dismissOptimistic(clientMsgId: String): Boolean =
+        withContext(ioDispatcher) {
+            val removed = runCatching { invokeBool("DismissOptimistic", arg(clientMsgId)) }.getOrDefault(false)
+            if (removed) refreshSnapshotInternal()
+            removed
+        }
+
+    override suspend fun cancelTurn(hostId: String, sessionId: String, turnId: String): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                invokeUnit("CancelTurn", arg(hostId), arg(sessionId), arg(turnId))
+                refreshSnapshotInternal()
+            }
+        }
+
+    override suspend fun respondApproval(
+        hostId: String,
+        sessionId: String,
+        approvalId: String,
+        decision: String,
+        note: String,
+    ): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                invokeUnit("RespondApproval", arg(hostId), arg(sessionId), arg(approvalId), arg(decision), arg(note))
+                refreshSnapshotInternal()
+            }
+        }
+
+    override suspend fun openProject(hostId: String, rootPath: String): Result<Project> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = invokeString("OpenProjectJSON", arg(hostId), arg(rootPath))
+                val proj = ProtocolJson.decodeFromString<Project>(raw)
+                refreshSnapshotInternal()
+                proj
+            }
+        }
+
+    override suspend fun openProjectWithName(hostId: String, rootPath: String, name: String): Result<Project> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val params = buildJsonObject {
+                    put("root_path", JsonPrimitive(rootPath))
+                    if (name.isNotBlank()) put("name", JsonPrimitive(name))
+                }.toString()
+                val raw = invokeString("OpenProjectParamsJSON", arg(hostId), arg(params))
+                val proj = ProtocolJson.decodeFromString<Project>(raw)
+                refreshSnapshotInternal()
+                proj
+            }
+        }
+
+    override suspend fun removeProject(hostId: String, projectId: String): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                invokeUnit("RemoveProject", arg(hostId), arg(projectId))
+                refreshSnapshotInternal()
+            }
+        }
+
+    override suspend fun listWorktrees(hostId: String, projectId: String): Result<List<WorktreeInfo>> =
+        withContext(ioDispatcher) {
+            runCatching { ProtocolJson.decodeFromString(invokeString("ListWorktreesJSON", arg(hostId), arg(projectId))) }
+        }
+
+    override suspend fun createWorktree(hostId: String, projectId: String, branch: String, baseBranch: String): Result<WorktreeInfo> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = invokeString("CreateWorktreeJSON", arg(hostId), arg(projectId), arg(branch), arg(baseBranch))
+                val wt = ProtocolJson.decodeFromString<WorktreeInfo>(raw)
+                refreshSnapshotInternal()
+                wt
+            }
+        }
+
+    override suspend fun diffWorktree(hostId: String, worktreeId: String): Result<DiffUpdatedPayload> =
+        withContext(ioDispatcher) {
+            runCatching { ProtocolJson.decodeFromString(invokeString("DiffWorktreeJSON", arg(hostId), arg(worktreeId))) }
+        }
+
+    override suspend fun mergeWorktreeJSON(
+        hostId: String,
+        projectId: String,
+        worktreeId: String,
+        sourceBranch: String,
+        targetBranch: String,
+        strategy: String,
+        commitMessage: String,
+    ): Result<String> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = invokeString(
+                    "MergeWorktreeJSON",
+                    arg(hostId),
+                    arg(projectId),
+                    arg(worktreeId),
+                    arg(sourceBranch),
+                    arg(targetBranch),
+                    arg(strategy),
+                    arg(commitMessage),
+                )
+                refreshSnapshotInternal()
+                raw
+            }
+        }
+
+    override suspend fun removeWorktree(hostId: String, projectId: String, worktreeId: String, force: Boolean): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                invokeUnit("RemoveWorktree", arg(hostId), arg(projectId), arg(worktreeId), arg(force))
+                refreshSnapshotInternal()
+            }
+        }
+
+    override suspend fun listBranches(hostId: String, projectId: String): Result<List<BranchRef>> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val list = ProtocolJson.decodeFromString<List<BranchRef>>(invokeString("ListBranchesJSON", arg(hostId), arg(projectId)))
+                _state.update { cur -> cur.copy(snapshot = cur.snapshot.copy(branches = cur.snapshot.branches + (projectId to list))) }
+                list
+            }
+        }
+
+    override suspend fun listWorktreeFiles(hostId: String, worktreeId: String, query: String, limit: Int): Result<ListWorktreeFilesResult> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val res = ProtocolJson.decodeFromString<ListWorktreeFilesResult>(
+                    invokeString("ListWorktreeFilesJSON", arg(hostId), arg(worktreeId), arg(query), arg(limit.toLong())),
+                )
+                if (query.isBlank() && worktreeId.isNotBlank()) {
+                    _state.update { cur ->
+                        cur.copy(snapshot = cur.snapshot.copy(worktreeFiles = cur.snapshot.worktreeFiles + (worktreeId to res.files)))
+                    }
+                }
+                res
+            }
+        }
+
+    override suspend fun applyHunk(hostId: String, worktreeId: String, patch: String): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                invokeUnit("ApplyHunk", arg(hostId), arg(worktreeId), arg(patch))
+                refreshSnapshotInternal()
+            }
+        }
+
+    override suspend fun revertHunk(hostId: String, worktreeId: String, patch: String): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                invokeUnit("RevertHunk", arg(hostId), arg(worktreeId), arg(patch))
+                refreshSnapshotInternal()
+            }
+        }
+
+    override suspend fun createSession(
+        hostId: String,
+        projectId: String,
+        worktreeId: String,
+        title: String,
+        harness: String,
+        model: String,
+        accessMode: String,
+        createWorktree: Boolean,
+    ): Result<Session> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = invokeString(
+                    "CreateSessionJSON",
+                    arg(hostId),
+                    arg(projectId),
+                    arg(worktreeId),
+                    arg(title),
+                    arg(harness),
+                    arg(model),
+                    arg(accessMode),
+                    arg(createWorktree),
+                )
+                val sess = ProtocolJson.decodeFromString<Session>(raw)
+                refreshSnapshotInternal()
+                sess
+            }
+        }
+
+    override suspend fun createSessionAdvanced(
+        hostId: String,
+        projectId: String,
+        worktreeId: String,
+        worktreeBranch: String,
+        baseBranch: String,
+        title: String,
+        harness: String,
+        model: String,
+        reasoningEffort: String,
+        accessMode: String,
+        createWorktree: Boolean,
+    ): Result<Session> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val params = buildJsonObject {
+                    put("project_id", JsonPrimitive(projectId))
+                    if (worktreeId.isNotBlank()) put("worktree_id", JsonPrimitive(worktreeId))
+                    if (createWorktree) put("create_worktree", JsonPrimitive(true))
+                    if (worktreeBranch.isNotBlank()) put("worktree_branch", JsonPrimitive(worktreeBranch))
+                    if (baseBranch.isNotBlank()) put("base_branch", JsonPrimitive(baseBranch))
+                    if (title.isNotBlank()) put("title", JsonPrimitive(title))
+                    if (harness.isNotBlank()) put("harness", JsonPrimitive(harness))
+                    if (model.isNotBlank()) put("model", JsonPrimitive(model))
+                    if (reasoningEffort.isNotBlank()) put("reasoning_effort", JsonPrimitive(reasoningEffort))
+                    if (accessMode.isNotBlank()) put("access_mode", JsonPrimitive(accessMode))
+                }.toString()
+                val raw = invokeString("CreateSessionParamsJSON", arg(hostId), arg(params))
+                val sess = ProtocolJson.decodeFromString<Session>(raw)
+                refreshSnapshotInternal()
+                sess
+            }
+        }
+
+    override suspend fun listSessions(hostId: String, projectId: String, includeArchived: Boolean): Result<List<Session>> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val params = buildJsonObject {
+                    if (projectId.isNotBlank()) put("project_id", JsonPrimitive(projectId))
+                    if (includeArchived) put("include_archived", JsonPrimitive(true))
+                }.toString()
+                ProtocolJson.decodeFromString(invokeString("ListSessionsParamsJSON", arg(hostId), arg(params)))
+            }
+        }
+
+    override suspend fun getSession(hostId: String, sessionId: String): Result<Session> =
+        withContext(ioDispatcher) {
+            runCatching { ProtocolJson.decodeFromString(invokeString("GetSessionJSON", arg(hostId), arg(sessionId))) }
+        }
+
+    override suspend fun setSessionHarness(hostId: String, sessionId: String, harness: String, model: String): Result<Session> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val sess = ProtocolJson.decodeFromString<Session>(
+                    invokeString("SetSessionHarnessJSON", arg(hostId), arg(sessionId), arg(harness), arg(model)),
+                )
+                refreshSnapshotInternal()
+                sess
+            }
+        }
+
+    override suspend fun setSessionHarnessWithEffort(
+        hostId: String,
+        sessionId: String,
+        harness: String,
+        model: String,
+        reasoningEffort: String,
+    ): Result<Session> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val params = buildJsonObject {
+                    put("session_id", JsonPrimitive(sessionId))
+                    put("harness", JsonPrimitive(harness))
+                    if (model.isNotBlank()) put("model", JsonPrimitive(model))
+                    if (reasoningEffort.isNotBlank()) put("reasoning_effort", JsonPrimitive(reasoningEffort))
+                }.toString()
+                val sess = ProtocolJson.decodeFromString<Session>(invokeString("SetSessionHarnessParamsJSON", arg(hostId), arg(params)))
+                refreshSnapshotInternal()
+                sess
+            }
+        }
+
+    override suspend fun moveSessionWorktree(
+        hostId: String,
+        sessionId: String,
+        worktreeId: String,
+        branch: String,
+        baseBranch: String,
+        createWorktree: Boolean,
+    ): Result<Session> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val sess = ProtocolJson.decodeFromString<Session>(
+                    invokeString(
+                        "MoveSessionWorktreeJSON",
+                        arg(hostId),
+                        arg(sessionId),
+                        arg(worktreeId),
+                        arg(branch),
+                        arg(baseBranch),
+                        arg(createWorktree),
+                    ),
+                )
+                refreshSnapshotInternal()
+                sess
+            }
+        }
+
+    override suspend fun previewSessionHandoff(hostId: String, sessionId: String, targetHarness: String): Result<ContextHandoffPacket> =
+        withContext(ioDispatcher) {
+            runCatching {
+                ProtocolJson.decodeFromString(
+                    invokeString("PreviewSessionHandoffJSON", arg(hostId), arg(sessionId), arg(targetHarness)),
+                )
+            }
+        }
+
+    override suspend fun renameSession(hostId: String, sessionId: String, title: String): Result<Session> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val sess = ProtocolJson.decodeFromString<Session>(invokeString("RenameSessionJSON", arg(hostId), arg(sessionId), arg(title)))
+                refreshSnapshotInternal()
+                sess
+            }
+        }
+
+    override suspend fun archiveSession(hostId: String, sessionId: String, archived: Boolean): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                invokeUnit("ArchiveSession", arg(hostId), arg(sessionId), arg(archived))
+                refreshSnapshotInternal()
+            }
+        }
+
+    override suspend fun setSessionModel(hostId: String, sessionId: String, model: String): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                invokeUnit("SetSessionModel", arg(hostId), arg(sessionId), arg(model))
+                refreshSnapshotInternal()
+            }
+        }
+
+    override suspend fun setSessionModelWithEffort(hostId: String, sessionId: String, model: String, reasoningEffort: String): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val params = buildJsonObject {
+                    put("session_id", JsonPrimitive(sessionId))
+                    if (model.isNotBlank()) put("model", JsonPrimitive(model))
+                    if (reasoningEffort.isNotBlank()) put("reasoning_effort", JsonPrimitive(reasoningEffort))
+                }.toString()
+                invokeUnit("SetSessionModelParamsJSON", arg(hostId), arg(params))
+                refreshSnapshotInternal()
+            }
+        }
+
+    override suspend fun setSessionAccessMode(hostId: String, sessionId: String, mode: String): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                invokeUnit("SetSessionAccessMode", arg(hostId), arg(sessionId), arg(mode))
+                refreshSnapshotInternal()
+            }
+        }
+
+    override suspend fun listSessionCommands(hostId: String, sessionId: String): Result<List<SlashCommand>> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val cmds = ProtocolJson.decodeFromString<List<SlashCommand>>(
+                    invokeString("ListSessionCommandsJSON", arg(hostId), arg(sessionId)),
+                )
+                _state.update { cur -> cur.copy(snapshot = cur.snapshot.copy(sessionCommands = cur.snapshot.sessionCommands + (sessionId to cmds))) }
+                cmds
+            }
+        }
+
+    override suspend fun refreshHarnessModels(hostId: String, harness: String, force: Boolean): Result<List<HarnessInfo>> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val list = ProtocolJson.decodeFromString<List<HarnessInfo>>(
+                    invokeString("RefreshHarnessModelsJSON", arg(hostId), arg(harness), arg(force)),
+                )
+                refreshSnapshotInternal()
+                list
+            }
+        }
+
+    override suspend fun startTurnWithAttachments(
+        hostId: String,
+        sessionId: String,
+        prompt: String,
+        attachments: List<ContextAttachment>,
+        clientMsgId: String,
+    ): Result<String> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val params = buildJsonObject {
+                    put("session_id", JsonPrimitive(sessionId))
+                    put("prompt", JsonPrimitive(prompt))
+                    if (attachments.isNotEmpty()) put("attachments", ProtocolJson.encodeToJsonElement(attachments))
+                    if (clientMsgId.isNotBlank()) put("client_msg_id", JsonPrimitive(clientMsgId))
+                }.toString()
+                val id = invokeString("StartTurnParamsJSON", arg(hostId), arg(params))
+                refreshSnapshotInternal()
+                id
+            }
+        }
+
+    override suspend fun steerTurnWithAnnotations(
+        hostId: String,
+        sessionId: String,
+        turnId: String,
+        instruction: String,
+        annotations: List<InlineAnnotation>,
+        clientMsgId: String,
+    ): Result<String> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val params = buildJsonObject {
+                    put("session_id", JsonPrimitive(sessionId))
+                    if (turnId.isNotBlank()) put("turn_id", JsonPrimitive(turnId))
+                    put("instruction", JsonPrimitive(instruction))
+                    if (annotations.isNotEmpty()) put("annotations", ProtocolJson.encodeToJsonElement(annotations))
+                    if (clientMsgId.isNotBlank()) put("client_msg_id", JsonPrimitive(clientMsgId))
+                }.toString()
+                val id = invokeString("SteerTurnParamsJSON", arg(hostId), arg(params))
+                refreshSnapshotInternal()
+                id
+            }
+        }
+
+    override suspend fun queueTurn(
+        hostId: String,
+        sessionId: String,
+        prompt: String,
+        attachments: List<ContextAttachment>,
+    ): Result<QueueTurnResult> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val params = buildJsonObject {
+                    put("session_id", JsonPrimitive(sessionId))
+                    put("prompt", JsonPrimitive(prompt))
+                    if (attachments.isNotEmpty()) put("attachments", ProtocolJson.encodeToJsonElement(attachments))
+                }.toString()
+                val res = ProtocolJson.decodeFromString<QueueTurnResult>(invokeString("QueueTurnJSON", arg(hostId), arg(params)))
+                refreshSnapshotInternal()
+                res
+            }
+        }
+
+    override suspend fun dequeueTurn(hostId: String, sessionId: String, queueId: String): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                invokeUnit("DequeueTurn", arg(hostId), arg(sessionId), arg(queueId))
+                refreshSnapshotInternal()
+            }
+        }
+
+    override suspend fun updatePlan(hostId: String, sessionId: String, steps: List<PlanStep>, sendToAgent: Boolean, note: String): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val params = buildJsonObject {
+                    put("session_id", JsonPrimitive(sessionId))
+                    put("steps", ProtocolJson.encodeToJsonElement(steps))
+                    put("send_to_agent", JsonPrimitive(sendToAgent))
+                    if (note.isNotBlank()) put("note", JsonPrimitive(note))
+                }.toString()
+                invokeUnit("UpdatePlanJSON", arg(hostId), arg(params))
+                refreshSnapshotInternal()
+            }
+        }
+
+    override suspend fun submitAnnotationsJSON(hostId: String, paramsJson: String): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                invokeUnit("SubmitAnnotationsJSON", arg(hostId), arg(paramsJson))
+                refreshSnapshotInternal()
+            }
+        }
+
+    override suspend fun listMemories(hostId: String, projectId: String, sessionId: String, scope: String): Result<List<MemoryRecord>> =
+        withContext(ioDispatcher) {
+            runCatching {
+                ProtocolJson.decodeFromString(invokeString("ListMemoriesJSON", arg(hostId), arg(projectId), arg(sessionId), arg(scope)))
+            }
+        }
+
+    override suspend fun upsertMemoryJSON(hostId: String, paramsJson: String): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching { invokeUnit("UpsertMemoryJSON", arg(hostId), arg(paramsJson)) }
+        }
+
+    override suspend fun getPeerPolicy(hostId: String, projectId: String): Result<PeerPolicy> =
+        withContext(ioDispatcher) {
+            runCatching { ProtocolJson.decodeFromString(invokeString("GetPeerPolicyJSON", arg(hostId), arg(projectId))) }
+        }
+
+    override suspend fun setPeerPolicy(hostId: String, projectId: String, policy: PeerPolicy): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val params = buildJsonObject {
+                    if (projectId.isNotBlank()) put("project_id", JsonPrimitive(projectId))
+                    put("policy", JsonPrimitive(policy.policy))
+                    put("ambient", JsonPrimitive(policy.ambient))
+                    put("steer_on_conflict", JsonPrimitive(policy.steerOnConflict))
+                    put("max_hop_depth", JsonPrimitive(policy.maxHopDepth))
+                    put("token_cap", JsonPrimitive(policy.tokenCap))
+                    put("wake_cooldown_sec", JsonPrimitive(policy.wakeCooldownSec))
+                }.toString()
+                invokeUnit("SetPeerPolicyJSON", arg(hostId), arg(params))
+                refreshSnapshotInternal()
+            }
+        }
+
+    override suspend fun listPeers(hostId: String, projectId: String): Result<PeerListResult> =
+        withContext(ioDispatcher) {
+            runCatching { ProtocolJson.decodeFromString(invokeString("ListPeersJSON", arg(hostId), arg(projectId))) }
+        }
+
+    override suspend fun listPeerMessages(hostId: String, projectId: String, sessionId: String, limit: Int): Result<PeerMessagesResult> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val params = buildJsonObject {
+                    if (projectId.isNotBlank()) put("project_id", JsonPrimitive(projectId))
+                    if (sessionId.isNotBlank()) put("session_id", JsonPrimitive(sessionId))
+                    if (limit > 0) put("limit", JsonPrimitive(limit))
+                }.toString()
+                ProtocolJson.decodeFromString(invokeString("ListPeerMessagesParamsJSON", arg(hostId), arg(params)))
+            }
+        }
+
+    override suspend fun refreshHostPeers(hostId: String): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                invokeUnit("RefreshHostPeers", arg(hostId))
+                refreshSnapshotInternal()
+            }
+        }
+
+    override suspend fun createPairInvite(hostId: String): Result<PairingBundle> =
+        withContext(ioDispatcher) {
+            runCatching { ProtocolJson.decodeFromString(invokeString("CreatePairInviteJSON", arg(hostId))) }
+        }
+
+    override suspend fun listPairedClients(hostId: String): Result<List<PairedClient>> =
+        withContext(ioDispatcher) {
+            runCatching { ProtocolJson.decodeFromString(invokeString("ListPairedClientsJSON", arg(hostId))) }
+        }
+
+    override suspend fun revokePairedClient(hostId: String, clientId: String): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching { invokeUnit("RevokePairedClient", arg(hostId), arg(clientId)) }
+        }
+
+    override fun classifyApprovalBoundary(req: ApprovalRequest, workspaceRoot: String): String =
+        runCatching {
+            val raw = invokeString("ClassifyApprovalBoundaryJSON", arg(ProtocolJson.encodeToString(req)), arg(workspaceRoot))
+            ProtocolJson.parseToJsonElement(raw).jsonObject["boundary"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        }.getOrElse { LocalProtocolRules.classifyApprovalBoundary(req, workspaceRoot) }
+            .ifBlank { ProtocolConstants.BOUNDARY_COMMAND }
+
+    override fun orderDiffFiles(files: List<DiffFileStat>, mode: String): List<OrderedDiffFile> =
+        runCatching {
+            ProtocolJson.decodeFromString<List<OrderedDiffFile>>(
+                invokeString("OrderDiffFilesJSON", arg(ProtocolJson.encodeToString(files)), arg(mode)),
+            )
+        }.getOrElse { LocalProtocolRules.orderDiffFiles(files, mode) }
+
+    override fun parseUnifiedPatch(patch: String): List<ParsedDiffFile> =
+        runCatching {
+            ProtocolJson.decodeFromString<List<ParsedDiffFile>>(invokeString("ParseUnifiedPatchJSON", arg(patch)))
+        }.getOrElse { LocalProtocolRules.parseUnifiedPatch(patch) }
+
+    override fun formatSingleHunkPatch(file: ParsedDiffFile, hunkIndex: Int): Result<String> =
+        runCatching {
+            invokeString("FormatSingleHunkPatchJSON", arg(ProtocolJson.encodeToString(file)), arg(hunkIndex.toLong()))
+        }
+
+    // Layer 1 Shared Go Presenter APIs
+    override fun buildInterleavedTimeline(sessionId: String): List<TimelineRenderItemDto> =
+        runCatching {
+            ProtocolJson.decodeFromString<List<TimelineRenderItemDto>>(invokeString("BuildInterleavedTimelineJSON", arg(sessionId)))
+        }.getOrElse { LocalPresenterRules.buildInterleavedTimeline(state.value.snapshot, sessionId) }
+
+    override fun buildAttentionBuckets(): AttentionBucketsDto =
+        runCatching {
+            ProtocolJson.decodeFromString<AttentionBucketsDto>(invokeString("BuildAttentionBucketsJSON"))
+        }.getOrElse { LocalPresenterRules.buildAttentionBuckets(state.value.snapshot) }
+
+    override fun validateLinearMerge(
+        strategy: String,
+        commitMessage: String,
+        projectName: String,
+        sessionTitle: String,
+    ): MergeValidationResultDto =
+        runCatching {
+            ProtocolJson.decodeFromString<MergeValidationResultDto>(
+                invokeString("ValidateLinearMergeJSON", arg(strategy), arg(commitMessage), arg(projectName), arg(sessionTitle)),
+            )
+        }.getOrElse { LocalPresenterRules.validateLinearMerge(strategy, commitMessage, projectName, sessionTitle) }
+
+    override fun rankWorktreeFiles(
+        files: List<String>,
+        modified: List<String>,
+        query: String,
+        limit: Int,
+    ): List<RankedFileCandidateDto> =
+        runCatching {
+            ProtocolJson.decodeFromString<List<RankedFileCandidateDto>>(
+                invokeString(
+                    "RankWorktreeFilesJSON",
+                    arg(ProtocolJson.encodeToString(files)),
+                    arg(ProtocolJson.encodeToString(modified)),
+                    arg(query),
+                    arg(limit.toLong()),
+                ),
+            )
+        }.getOrElse { LocalPresenterRules.rankWorktreeFiles(files, modified, query, limit) }
+
+    override fun windowPlanSteps(steps: List<PlanStep>, maxUnwindowed: Int, windowSize: Int): List<PlanStep> =
+        runCatching {
+            ProtocolJson.decodeFromString<List<PlanStep>>(
+                invokeString(
+                    "WindowPlanStepsJSON",
+                    arg(ProtocolJson.encodeToString(steps)),
+                    arg(maxUnwindowed.toLong()),
+                    arg(windowSize.toLong()),
+                ),
+            )
+        }.getOrElse { LocalPresenterRules.windowPlanSteps(steps, maxUnwindowed, windowSize) }
+
+    override fun computeLiveActivityState(): LiveActivitySnapshotDto =
+        runCatching {
+            ProtocolJson.decodeFromString<LiveActivitySnapshotDto>(invokeString("ComputeLiveActivityStateJSON"))
+        }.getOrElse { LocalPresenterRules.computeLiveActivityState(state.value.snapshot) }
+
+    override suspend fun openPty(hostId: String, worktreeId: String, cwd: String, cols: Int, rows: Int): Result<String> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val params = buildJsonObject {
+                    if (worktreeId.isNotBlank()) put("worktree_id", JsonPrimitive(worktreeId))
+                    if (cwd.isNotBlank()) put("cwd", JsonPrimitive(cwd))
+                    put("cols", JsonPrimitive(cols))
+                    put("rows", JsonPrimitive(rows))
+                }.toString()
+                val raw = invokeString("OpenPTYJSON", arg(hostId), arg(params))
+                ProtocolJson.parseToJsonElement(raw).jsonObject["pty_id"]?.jsonPrimitive?.contentOrNull
+                    ?.takeIf { it.isNotBlank() }
+                    ?: error("mobile: opened pty returned empty pty_id")
+            }
+        }
+
+    override suspend fun writePty(ptyId: String, data: ByteArray): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching { invokeUnit("WritePTY", arg(ptyId), arg(PureBase64.encode(data))) }
+        }
+
+    override suspend fun resizePty(ptyId: String, cols: Int, rows: Int): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching { invokeUnit("ResizePTY", arg(ptyId), arg(cols.toLong()), arg(rows.toLong())) }
+        }
+
+    override suspend fun closePty(ptyId: String): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching { invokeUnit("ClosePTY", arg(ptyId)) }
+        }
+
+    override fun setLocale(localeTag: String) {
+        runCatching { invokeUnit("SetLocale", arg(localeTag)) }
+    }
+
+    override fun parsePairingPreview(rawJson: String): Result<PairingBundle> =
+        runCatching {
+            invokeString("ParsePairingPreviewJSON", arg(rawJson))
+            val bundle = ProtocolJson.decodeFromString<PairingBundle>(rawJson)
+            require(bundle.schemaVersion == ProtocolConstants.SCHEMA_VERSION) {
+                "Unsupported schema_version: ${bundle.schemaVersion}"
+            }
+            require(bundle.hostName.isNotBlank() && (bundle.hasDirectWss || bundle.hasRelayFallback)) {
+                "PairingBundle requires host_name and wss_url or relay endpoint"
+            }
+            bundle
+        }
+
+    override fun close() {
+        runCatching { invokeUnit("Close") }
+    }
+}

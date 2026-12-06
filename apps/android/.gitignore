@@ -1,9 +1,0 @@
-.gradle/
-build/
-local.properties
-libs/*.aar
-libs/*.jar
-*.apk
-*.aab
-.idea/
-.kotlin/

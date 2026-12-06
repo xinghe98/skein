@@ -1,209 +1,32 @@
 package gui
 
-import (
-	"path"
-	"sort"
-	"strings"
-
-	"github.com/xinghe98/skein/pkg/protocol"
-)
+import "github.com/xinghe98/skein/pkg/protocol"
 
 // DiffOrderMode selects how changed files are ordered in the right-panel Files tab.
-type DiffOrderMode = string
+type DiffOrderMode = protocol.DiffOrderMode
 
 const (
-	DiffOrderSmart DiffOrderMode = "smart"
-	DiffOrderAlpha DiffOrderMode = "alpha"
+	DiffOrderSmart DiffOrderMode = protocol.DiffOrderSmart
+	DiffOrderAlpha DiffOrderMode = protocol.DiffOrderAlpha
 )
 
 // DiffFileImportance classifies a changed file by review priority so production
 // code surfaces ahead of docs/config and generated/test/lock noise.
-type DiffFileImportance string
+type DiffFileImportance = protocol.DiffFileImportance
 
 const (
-	DiffImportanceCore       DiffFileImportance = "core"
-	DiffImportanceSupporting DiffFileImportance = "supporting"
-	DiffImportanceMuted      DiffFileImportance = "muted"
+	DiffImportanceCore       DiffFileImportance = protocol.DiffImportanceCore
+	DiffImportanceSupporting DiffFileImportance = protocol.DiffImportanceSupporting
+	DiffImportanceMuted      DiffFileImportance = protocol.DiffImportanceMuted
 )
 
 // OrderedDiffFile pairs a DiffFileStat with its original index and smart-order classification.
-type OrderedDiffFile struct {
-	OriginalIdx int
-	Stat        protocol.DiffFileStat
-	Importance  DiffFileImportance
-	Reason      string
-}
-
-var diffLockFiles = map[string]bool{
-	"go.sum":            true,
-	"package-lock.json": true,
-	"pnpm-lock.yaml":    true,
-	"yarn.lock":         true,
-	"cargo.lock":        true,
-	"bun.lock":          true,
-	"bun.lockb":         true,
-	"poetry.lock":       true,
-	"composer.lock":     true,
-	"gemfile.lock":      true,
-}
-
-var diffMutedDirs = map[string]string{
-	"fixtures":      "fixture",
-	"testdata":      "testdata",
-	"mocks":         "mock",
-	"__mocks__":     "mock",
-	"__snapshots__": "snapshot",
-}
-
-var diffSupportingDirs = map[string]string{
-	"locales": "locale",
-	"docs":    "docs",
-	"doc":     "docs",
-	"scripts": "script",
-}
-
-var diffCoreExts = map[string]bool{
-	".go":      true,
-	".ts":      true,
-	".tsx":     true,
-	".js":      true,
-	".jsx":     true,
-	".mjs":     true,
-	".cjs":     true,
-	".rs":      true,
-	".kt":      true,
-	".kts":     true,
-	".swift":   true,
-	".py":      true,
-	".sql":     true,
-	".c":       true,
-	".cc":      true,
-	".cpp":     true,
-	".cxx":     true,
-	".h":       true,
-	".hh":      true,
-	".hpp":     true,
-	".java":    true,
-	".cs":      true,
-	".rb":      true,
-	".php":     true,
-	".lua":     true,
-	".luau":    true,
-	".zig":     true,
-	".css":     true,
-	".scss":    true,
-	".sass":    true,
-	".less":    true,
-	".html":    true,
-	".vue":     true,
-	".svelte":  true,
-	".proto":   true,
-	".graphql": true,
-	".gql":     true,
-}
+type OrderedDiffFile = protocol.OrderedDiffFile
 
 // ClassifyDiffFile categorizes a repository-relative file path into Core,
 // Supporting, or Muted importance along with a short machine-readable reason.
 func ClassifyDiffFile(filePath string) (DiffFileImportance, string) {
-	norm := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(filePath), "\\", "/"))
-	norm = strings.TrimPrefix(norm, "./")
-	norm = strings.TrimPrefix(norm, "/")
-	if norm == "" {
-		return DiffImportanceSupporting, "other"
-	}
-
-	base := path.Base(norm)
-	segments := strings.Split(norm, "/")
-	dirSegments := segments[:max(0, len(segments)-1)]
-
-	// 1. Muted: lockfiles, generated artifacts, snapshots, minified assets,
-	// tests, and fixture/testdata/mock directories.
-	if diffLockFiles[base] {
-		return DiffImportanceMuted, "lockfile"
-	}
-	for _, seg := range dirSegments {
-		if reason, ok := diffMutedDirs[seg]; ok {
-			return DiffImportanceMuted, reason
-		}
-	}
-	if strings.HasSuffix(base, ".min.js") || strings.HasSuffix(base, ".min.css") {
-		return DiffImportanceMuted, "minified"
-	}
-	if strings.HasSuffix(base, ".snap") {
-		return DiffImportanceMuted, "snapshot"
-	}
-	if strings.HasSuffix(base, "_gen.go") ||
-		strings.HasSuffix(base, ".pb.go") ||
-		strings.HasSuffix(base, "_pb.go") ||
-		strings.Contains(base, ".generated.") ||
-		strings.Contains(base, "_generated.") {
-		return DiffImportanceMuted, "generated"
-	}
-	if isTestFileName(base) {
-		return DiffImportanceMuted, "test"
-	}
-
-	// 2. Supporting: locales, docs, scripts, build/manifest files, and data/config formats.
-	for _, seg := range dirSegments {
-		if reason, ok := diffSupportingDirs[seg]; ok {
-			return DiffImportanceSupporting, reason
-		}
-	}
-	if base == "makefile" || base == "dockerfile" ||
-		strings.HasPrefix(base, "dockerfile.") || strings.HasSuffix(base, ".dockerfile") {
-		return DiffImportanceSupporting, "build"
-	}
-	if base == "go.mod" || base == "package.json" || base == "tsconfig.json" || base == "cargo.toml" {
-		return DiffImportanceSupporting, "manifest"
-	}
-	if base == ".gitignore" || base == ".editorconfig" || base == "license" || strings.HasPrefix(base, "license.") {
-		return DiffImportanceSupporting, "meta"
-	}
-
-	ext := path.Ext(base)
-	switch ext {
-	case ".md", ".mdx", ".txt", ".rst":
-		return DiffImportanceSupporting, "docs"
-	case ".json", ".toml", ".yaml", ".yml", ".ini", ".cfg", ".env":
-		return DiffImportanceSupporting, "config"
-	case ".sh", ".ps1", ".bat", ".cmd":
-		return DiffImportanceSupporting, "script"
-	}
-
-	// 3. Core: production source files.
-	if diffCoreExts[ext] {
-		return DiffImportanceCore, "source"
-	}
-
-	return DiffImportanceSupporting, "other"
-}
-
-func isTestFileName(base string) bool {
-	if strings.HasSuffix(base, "_test.go") {
-		return true
-	}
-	if strings.Contains(base, ".test.") || strings.Contains(base, ".spec.") {
-		return true
-	}
-	ext := path.Ext(base)
-	if ext != "" {
-		stem := strings.TrimSuffix(base, ext)
-		if strings.HasSuffix(stem, "_test") || strings.HasSuffix(stem, "_spec") {
-			return true
-		}
-	}
-	return false
-}
-
-func diffImportanceRank(imp DiffFileImportance) int {
-	switch imp {
-	case DiffImportanceCore:
-		return 0
-	case DiffImportanceSupporting:
-		return 1
-	default:
-		return 2
-	}
+	return protocol.ClassifyDiffFile(filePath)
 }
 
 // OrderDiffFiles returns a newly allocated slice of OrderedDiffFile without
@@ -212,46 +35,5 @@ func diffImportanceRank(imp DiffFileImportance) int {
 // Core files surface first (ordered by Additions+Deletions desc, then Path asc),
 // followed by Supporting and Muted files.
 func OrderDiffFiles(files []protocol.DiffFileStat, mode string) []OrderedDiffFile {
-	if len(files) == 0 {
-		return nil
-	}
-	out := make([]OrderedDiffFile, len(files))
-	for i, st := range files {
-		imp, reason := ClassifyDiffFile(st.Path)
-		out[i] = OrderedDiffFile{
-			OriginalIdx: i,
-			Stat:        st,
-			Importance:  imp,
-			Reason:      reason,
-		}
-	}
-
-	normalizedMode := strings.ToLower(strings.TrimSpace(mode))
-	if normalizedMode == DiffOrderAlpha {
-		sort.Slice(out, func(i, j int) bool {
-			if out[i].Stat.Path != out[j].Stat.Path {
-				return out[i].Stat.Path < out[j].Stat.Path
-			}
-			return out[i].OriginalIdx < out[j].OriginalIdx
-		})
-		return out
-	}
-
-	sort.Slice(out, func(i, j int) bool {
-		ri := diffImportanceRank(out[i].Importance)
-		rj := diffImportanceRank(out[j].Importance)
-		if ri != rj {
-			return ri < rj
-		}
-		magI := out[i].Stat.Additions + out[i].Stat.Deletions
-		magJ := out[j].Stat.Additions + out[j].Stat.Deletions
-		if magI != magJ {
-			return magI > magJ
-		}
-		if out[i].Stat.Path != out[j].Stat.Path {
-			return out[i].Stat.Path < out[j].Stat.Path
-		}
-		return out[i].OriginalIdx < out[j].OriginalIdx
-	})
-	return out
+	return protocol.OrderDiffFiles(files, mode)
 }

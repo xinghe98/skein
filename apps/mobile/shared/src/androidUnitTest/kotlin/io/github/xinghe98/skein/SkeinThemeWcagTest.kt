@@ -1,0 +1,604 @@
+package io.github.xinghe98.skein
+
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.unit.dp
+import io.github.xinghe98.skein.state.SkeinThemeId
+import io.github.xinghe98.skein.ui.components.SKEIN_PILL_TINT_ALPHA
+import io.github.xinghe98.skein.ui.theme.ContentMs
+import io.github.xinghe98.skein.ui.theme.FastMs
+import io.github.xinghe98.skein.ui.theme.GlyphStrokeDark
+import io.github.xinghe98.skein.ui.theme.GlyphStrokeLight
+import io.github.xinghe98.skein.ui.theme.IdentityPaletteSize
+import io.github.xinghe98.skein.ui.theme.MicroMs
+import io.github.xinghe98.skein.ui.theme.ModalMs
+import io.github.xinghe98.skein.ui.theme.QrBackground
+import io.github.xinghe98.skein.ui.theme.QrForeground
+import io.github.xinghe98.skein.ui.theme.QrQuietZoneModules
+import io.github.xinghe98.skein.ui.theme.RadiusCard
+import io.github.xinghe98.skein.ui.theme.RadiusComposer
+import io.github.xinghe98.skein.ui.theme.RadiusLG
+import io.github.xinghe98.skein.ui.theme.RadiusMD
+import io.github.xinghe98.skein.ui.theme.RadiusPill
+import io.github.xinghe98.skein.ui.theme.RadiusSM
+import io.github.xinghe98.skein.ui.theme.RadiusXL
+import io.github.xinghe98.skein.ui.theme.SkeinColors
+import io.github.xinghe98.skein.ui.theme.SkeinGeneratedTokens
+import io.github.xinghe98.skein.ui.theme.Space1
+import io.github.xinghe98.skein.ui.theme.Space2
+import io.github.xinghe98.skein.ui.theme.Space3
+import io.github.xinghe98.skein.ui.theme.Space4
+import io.github.xinghe98.skein.ui.theme.Space5
+import io.github.xinghe98.skein.ui.theme.Space6
+import io.github.xinghe98.skein.ui.theme.SpaceHair
+import io.github.xinghe98.skein.ui.theme.SpaceSnug
+import io.github.xinghe98.skein.ui.theme.SpaceTight
+import io.github.xinghe98.skein.ui.theme.StandardMs
+import io.github.xinghe98.skein.ui.theme.blendOver
+import io.github.xinghe98.skein.ui.theme.borderEmphasisWidth
+import io.github.xinghe98.skein.ui.theme.contrastInk
+import io.github.xinghe98.skein.ui.theme.contrastRatio
+import io.github.xinghe98.skein.ui.theme.controlTrayWidth
+import io.github.xinghe98.skein.ui.theme.deriveOpticalTextMuted
+import io.github.xinghe98.skein.ui.theme.effectiveDuration
+import io.github.xinghe98.skein.ui.theme.evenInset
+import io.github.xinghe98.skein.ui.theme.glyphStrokeWeight
+import io.github.xinghe98.skein.ui.theme.mixOklab
+import io.github.xinghe98.skein.ui.theme.nestedRadius
+import io.github.xinghe98.skein.ui.theme.relativeLuminance
+import io.github.xinghe98.skein.ui.theme.skeinColorsFor
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+import kotlin.math.abs
+
+class SkeinThemeWcagTest {
+
+    private fun parseHex(hex: String): Color {
+        val clean = hex.trim().removePrefix("#").removePrefix("0x").removePrefix("0X")
+        require(clean.length == 6) { "Expected 6-digit hex color, got '$hex'" }
+        val r = clean.substring(0, 2).toInt(16)
+        val g = clean.substring(2, 4).toInt(16)
+        val b = clean.substring(4, 6).toInt(16)
+        return Color(r / 255f, g / 255f, b / 255f, 1f)
+    }
+
+    private fun toHex(color: Color): String {
+        val r = (color.red * 255f + 0.5f).toInt().coerceIn(0, 255)
+        val g = (color.green * 255f + 0.5f).toInt().coerceIn(0, 255)
+        val b = (color.blue * 255f + 0.5f).toInt().coerceIn(0, 255)
+        return String.format("#%02X%02X%02X", r, g, b)
+    }
+
+    private fun locateRepoFile(relativePath: String): File {
+        return generateSequence(File(".").absoluteFile) { it.parentFile }
+            .map { File(it, relativePath) }
+            .firstOrNull { it.exists() }
+            ?: error("Could not locate $relativePath from ${File(".").absolutePath}")
+    }
+
+    private fun assertContrastAtLeast(
+        label: String,
+        fg: Color,
+        bg: Color,
+        minRatio: Double,
+    ) {
+        val ratio = contrastRatio(fg, bg)
+        assertTrue(
+            "$label failed WCAG check: ${String.format("%.2f", ratio)}:1 < ${String.format("%.2f", minRatio)}:1 " +
+                "(fg=${toHex(fg)} a=${fg.alpha}, bg=${toHex(bg)} a=${bg.alpha})",
+            ratio >= minRatio,
+        )
+    }
+
+    private fun verifyPaletteWcag(name: String, colors: SkeinColors, isZeronTheme: Boolean) {
+        val tok = colors.tokens
+
+        val requiredNonZeroTokens = listOf(
+            "insetFrameBg" to tok.insetFrameBg,
+            "cardBg" to tok.cardBg,
+            "trayBg" to tok.trayBg,
+            "popoverBg" to tok.popoverBg,
+            "menuSelectedBg" to tok.menuSelectedBg,
+            "sliderTrackBg" to tok.sliderTrackBg,
+            "hairlineBorder" to tok.hairlineBorder,
+            "activeBorder" to tok.activeBorder,
+            "dropScrim" to tok.dropScrim,
+            "backdropScrim" to tok.backdropScrim,
+            "mutedFileText" to tok.mutedFileText,
+            "statusWorking" to tok.statusWorking,
+            "statusNeedsInput" to tok.statusNeedsInput,
+            "statusApproval" to tok.statusApproval,
+            "statusPlan" to tok.statusPlan,
+            "statusDone" to tok.statusDone,
+            "statusFailed" to tok.statusFailed,
+            "statusMuted" to tok.statusMuted,
+            "effortLow" to tok.effortLow,
+            "effortMedium" to tok.effortMedium,
+            "effortHigh" to tok.effortHigh,
+            "effortMax" to tok.effortMax,
+            "sidebarHoverBg" to tok.sidebarHoverBg,
+            "sidebarSelectedBg" to tok.sidebarSelectedBg,
+            "insetSidebarHoverBg" to tok.insetSidebarHoverBg,
+            "insetSidebarSelectedBg" to tok.insetSidebarSelectedBg,
+        )
+        requiredNonZeroTokens.forEach { (field, color) ->
+            assertTrue("$name tokens.$field must have alpha > 0", color.alpha > 0f)
+        }
+        assertEquals("$name tokens.popoverBg must be opaque", 1f, tok.popoverBg.alpha, 1e-4f)
+        assertEquals("$name tokens.sliderTrackBg must be opaque", 1f, tok.sliderTrackBg.alpha, 1e-4f)
+        assertEquals(
+            "$name tokens.glyphStroke mismatch",
+            glyphStrokeWeight(colors.isDark),
+            tok.glyphStroke,
+            1e-4f,
+        )
+
+        val menuSelSurface = blendOver(tok.menuSelectedBg, tok.popoverBg)
+        assertContrastAtLeast("$name text/surface", colors.text, colors.surface, 4.5)
+        assertContrastAtLeast("$name text/background", colors.text, colors.background, 4.5)
+        assertContrastAtLeast("$name text/surfaceInset", colors.text, colors.surfaceInset, 4.5)
+        assertContrastAtLeast("$name text/headerBg", colors.text, colors.headerBg, 4.5)
+        assertContrastAtLeast("$name text/composerBg", colors.text, colors.composerBg, 4.5)
+        assertContrastAtLeast("$name text/insetFrameBg", colors.text, tok.insetFrameBg, 4.5)
+        assertContrastAtLeast("$name text/cardBg", colors.text, tok.cardBg, 4.5)
+        assertContrastAtLeast("$name text/trayBg", colors.text, tok.trayBg, 4.5)
+        assertContrastAtLeast("$name text/popoverBg", colors.text, tok.popoverBg, 4.5)
+        assertContrastAtLeast("$name text/menuSelectedBg", colors.text, menuSelSurface, 4.5)
+
+        assertContrastAtLeast("$name textMuted/surface", colors.textMuted, colors.surface, 4.5)
+        assertContrastAtLeast("$name textMuted/background", colors.textMuted, colors.background, 4.5)
+        assertContrastAtLeast("$name textMuted/surfaceInset", colors.textMuted, colors.surfaceInset, 4.5)
+        assertContrastAtLeast("$name textMuted/composerBg", colors.textMuted, colors.composerBg, 4.5)
+        assertContrastAtLeast("$name textMuted/insetFrameBg", colors.textMuted, tok.insetFrameBg, 4.5)
+        assertContrastAtLeast("$name textMuted/cardBg", colors.textMuted, tok.cardBg, 4.5)
+        assertContrastAtLeast("$name textMuted/trayBg", colors.textMuted, tok.trayBg, 4.5)
+        assertContrastAtLeast("$name textMuted/popoverBg", colors.textMuted, tok.popoverBg, 4.5)
+        assertContrastAtLeast("$name textMuted/menuSelectedBg", colors.textMuted, menuSelSurface, 4.5)
+        assertContrastAtLeast("$name textMuted/sliderTrackBg", colors.textMuted, tok.sliderTrackBg, 4.5)
+        assertContrastAtLeast("$name disabled textMuted/surfaceHover", colors.textMuted, colors.surfaceHover, 4.5)
+        assertContrastAtLeast("$name mutedFileText/cardBg", tok.mutedFileText, tok.cardBg, 4.5)
+        assertContrastAtLeast("$name mutedFileText/trayBg", tok.mutedFileText, tok.trayBg, 4.5)
+        assertContrastAtLeast("$name statusMuted/cardBg", tok.statusMuted, tok.cardBg, 4.5)
+        assertContrastAtLeast("$name statusMuted/trayBg", tok.statusMuted, tok.trayBg, 4.5)
+
+        assertContrastAtLeast("$name primary accentText/accent", colors.accentText, colors.accent, 4.5)
+        assertContrastAtLeast("$name primary contrastInk/accent", contrastInk(colors.accent), colors.accent, 4.5)
+        assertContrastAtLeast("$name primary accentText/badgeSuccess", colors.accentText, colors.badgeSuccess, 4.5)
+        assertContrastAtLeast("$name primary accentText/statusSteer", colors.accentText, colors.statusSteer, 4.5)
+
+        assertContrastAtLeast("$name borderControl/surface", colors.borderControl, colors.surface, 3.0)
+        assertContrastAtLeast("$name borderControl/background", colors.borderControl, colors.background, 3.0)
+        assertContrastAtLeast("$name borderControl/composerBg", colors.borderControl, colors.composerBg, 3.0)
+        assertContrastAtLeast("$name activeBorder/composerBg", tok.activeBorder, colors.composerBg, 3.0)
+        assertContrastAtLeast("$name activeBorder/background", tok.activeBorder, colors.background, 3.0)
+        assertContrastAtLeast("$name accent75Border/background", colors.accent.copy(alpha = 0.75f), colors.background, 3.0)
+        assertContrastAtLeast("$name warn75Border/background", colors.badgeWarning.copy(alpha = 0.75f), colors.background, 3.0)
+        assertContrastAtLeast("$name err75Border/composerBg", colors.badgeDeletion.copy(alpha = 0.75f), colors.composerBg, 3.0)
+
+        val semanticAccents = mapOf(
+            "accent" to colors.accent,
+            "textMuted" to colors.textMuted,
+            "badgeSuccess" to colors.badgeSuccess,
+            "badgeWarning" to colors.badgeWarning,
+            "badgeAddition" to colors.badgeAddition,
+            "badgeDeletion" to colors.badgeDeletion,
+            "statusInfo" to colors.statusInfo,
+            "statusRelay" to colors.statusRelay,
+            "statusSteer" to colors.statusSteer,
+        )
+        semanticAccents.forEach { (tokenName, fg) ->
+            val pill10Bg = lerp(colors.surfaceInset, fg, SKEIN_PILL_TINT_ALPHA)
+            assertContrastAtLeast("$name SkeinPill10($tokenName)", fg, pill10Bg, 4.5)
+            val pill14Bg = blendOver(fg.copy(alpha = 0.14f), colors.surface)
+            assertContrastAtLeast("$name SkeinPill14($tokenName)", fg, pill14Bg, 4.5)
+            assertContrastAtLeast("$name solidInset($tokenName)", fg, colors.surfaceInset, 4.5)
+            val bordered15Bg = lerp(colors.surface, fg, 0.15f)
+            assertContrastAtLeast("$name bordered15($tokenName)", fg, bordered15Bg, 4.5)
+        }
+
+        val statusTokens = listOf(
+            "statusWorking" to tok.statusWorking,
+            "statusNeedsInput" to tok.statusNeedsInput,
+            "statusApproval" to tok.statusApproval,
+            "statusPlan" to tok.statusPlan,
+            "statusDone" to tok.statusDone,
+            "statusFailed" to tok.statusFailed,
+        )
+        statusTokens.forEach { (label, fg) ->
+            assertContrastAtLeast("$name $label/cardBg", fg, tok.cardBg, 4.5)
+            assertContrastAtLeast("$name $label/trayBg", fg, tok.trayBg, 4.5)
+            assertContrastAtLeast("$name $label/cardPill10", fg, blendOver(fg.copy(alpha = 0.10f), tok.cardBg), 4.5)
+            assertContrastAtLeast("$name $label/cardPill14", fg, blendOver(fg.copy(alpha = 0.14f), tok.cardBg), 4.5)
+            assertContrastAtLeast("$name $label/trayPill14", fg, blendOver(fg.copy(alpha = 0.14f), tok.trayBg), 4.5)
+        }
+        assertContrastAtLeast(
+            "$name approvalBanner/working",
+            colors.text,
+            blendOver(tok.statusWorking.copy(alpha = 0.12f), colors.background),
+            4.5,
+        )
+        assertContrastAtLeast(
+            "$name approvalBanner/approval",
+            colors.text,
+            blendOver(tok.statusApproval.copy(alpha = 0.12f), colors.background),
+            4.5,
+        )
+        assertContrastAtLeast(
+            "$name approvalBanner/failed",
+            colors.text,
+            blendOver(tok.statusFailed.copy(alpha = 0.12f), colors.background),
+            4.5,
+        )
+
+        val effortTokens = listOf(
+            "effortLow" to tok.effortLow,
+            "effortMedium" to tok.effortMedium,
+            "effortHigh" to tok.effortHigh,
+            "effortMax" to tok.effortMax,
+        )
+        effortTokens.forEach { (label, fg) ->
+            assertContrastAtLeast("$name $label/popoverBg", fg, tok.popoverBg, 4.5)
+            assertContrastAtLeast("$name $label/sliderTrackBg", fg, tok.sliderTrackBg, 4.5)
+        }
+
+        val selectedChipBg = lerp(colors.surface, colors.accent, 0.14f)
+        assertContrastAtLeast("$name selectedChip accent", colors.accent, selectedChipBg, 4.5)
+        val lockoutBannerBg = lerp(colors.surfaceInset, colors.badgeWarning, 0.12f)
+        assertContrastAtLeast("$name lockoutBanner badgeWarning", colors.badgeWarning, lockoutBannerBg, 4.5)
+
+        assertContrastAtLeast("$name securityBox text/surfaceInset", colors.text, colors.surfaceInset, 7.0)
+        assertContrastAtLeast("$name securityBox expectedLabel", colors.badgeSuccess, colors.surfaceInset, 4.5)
+        assertContrastAtLeast("$name securityBox actualLabel", colors.badgeDeletion, colors.surfaceInset, 4.5)
+        val expectedBorder = lerp(colors.surface, colors.badgeSuccess, 0.65f)
+        val actualBorder = lerp(colors.surface, colors.badgeDeletion, 0.65f)
+        assertContrastAtLeast("$name securityBox expectedBorder/surface", expectedBorder, colors.surface, 3.0)
+        assertContrastAtLeast("$name securityBox actualBorder/surface", actualBorder, colors.surface, 3.0)
+
+        if (isZeronTheme) {
+            assertNotEquals("$name zero-contrast regression: insetFrameBg == background", tok.insetFrameBg, colors.background)
+            assertNotEquals("$name zero-contrast regression: insetFrameBg == cardBg", tok.insetFrameBg, tok.cardBg)
+            assertNotEquals("$name zero-contrast regression: background == cardBg", colors.background, tok.cardBg)
+            assertNotEquals("$name zero-contrast regression: surfaceInset == background", colors.surfaceInset, colors.background)
+        }
+
+        val rampChecks = listOf(
+            Triple("flat", colors.surfaceInset, tok.sidebarHoverBg to tok.sidebarSelectedBg),
+            Triple("inset", tok.cardBg, tok.insetSidebarHoverBg to tok.insetSidebarSelectedBg),
+        )
+        rampChecks.forEach { (layoutMode, surface, pair) ->
+            val (hover, selected) = pair
+            val hoverRatio = contrastRatio(hover, surface)
+            val selectedRatio = contrastRatio(selected, surface)
+            assertTrue(
+                "$name/$layoutMode hover contrast ${String.format("%.3f", hoverRatio)} outside [1.08, 1.15]",
+                hoverRatio in 1.08..1.15,
+            )
+            assertTrue(
+                "$name/$layoutMode selected contrast ${String.format("%.3f", selectedRatio)} outside [1.17, 1.35]",
+                selectedRatio in 1.17..1.35,
+            )
+            assertTrue(
+                "$name/$layoutMode selected-hover delta ${String.format("%.3f", selectedRatio - hoverRatio)} < 0.07",
+                selectedRatio - hoverRatio >= 0.07,
+            )
+            val lSurface = relativeLuminance(surface)
+            val lHover = relativeLuminance(hover)
+            val lSelected = relativeLuminance(selected)
+            if (colors.isDark) {
+                assertTrue(
+                    "$name/$layoutMode dark ramp must lighten monotonically ($lSurface < $lHover < $lSelected)",
+                    lSurface < lHover && lHover < lSelected,
+                )
+            } else {
+                assertTrue(
+                    "$name/$layoutMode light ramp must darken monotonically ($lSurface > $lHover > $lSelected)",
+                    lSurface > lHover && lHover > lSelected,
+                )
+            }
+        }
+
+        assertEquals("$name identityPalette size", IdentityPaletteSize, tok.identityPalette.size)
+        val statusColorSet = setOf(
+            tok.statusWorking,
+            tok.statusNeedsInput,
+            tok.statusApproval,
+            tok.statusPlan,
+            tok.statusDone,
+            tok.statusFailed,
+        )
+        val seenIdentityHex = mutableSetOf<String>()
+        tok.identityPalette.forEachIndexed { idx, swatch ->
+            assertEquals("$name identity[$idx] must be opaque", 1f, swatch.alpha, 1e-4f)
+            val hex = toHex(swatch)
+            assertTrue("$name identityPalette has duplicate swatch $hex", seenIdentityHex.add(hex))
+            assertTrue(
+                "$name identity[$idx] ($hex) collides with a Status* token",
+                statusColorSet.none { toHex(it) == hex },
+            )
+            assertContrastAtLeast("$name identity[$idx]/surfaceInset", swatch, colors.surfaceInset, 4.5)
+            assertContrastAtLeast("$name identity[$idx]/cardBg", swatch, tok.cardBg, 4.5)
+        }
+    }
+
+    @Test
+    fun `all 6 KMP themes stay in canonical BuiltinThemes order and pass WCAG 2_1 AA plus optical gates`() {
+        val wantOrder = listOf(
+            SkeinThemeId.T3_DARK,
+            SkeinThemeId.EVERFOREST,
+            SkeinThemeId.GRUVBOX,
+            SkeinThemeId.T3_LIGHT,
+            SkeinThemeId.ZERON_DARK,
+            SkeinThemeId.ZERON_LIGHT,
+        )
+        assertEquals("SkeinThemeId canonical order must match desktop BuiltinThemes()", wantOrder, SkeinThemeId.entries)
+
+        SkeinThemeId.entries.forEach { themeId ->
+            val isZeron = themeId == SkeinThemeId.ZERON_DARK || themeId == SkeinThemeId.ZERON_LIGHT
+            verifyPaletteWcag(themeId.name, skeinColorsFor(themeId), isZeronTheme = isZeron)
+        }
+
+        val qrRatio = contrastRatio(QrForeground, QrBackground)
+        assertTrue("QR contrast ${String.format("%.2f", qrRatio)}:1 < 15.0:1", qrRatio >= 15.0)
+        assertEquals("QR quiet zone must be 4 modules", 4, QrQuietZoneModules)
+    }
+
+    @Test
+    fun `design system spacing radius geometry Oklab and motion invariants hold`() {
+        val spacings = listOf(SpaceHair, Space1, SpaceTight, Space2, SpaceSnug, Space3, Space4, Space5, Space6)
+        for (i in 1 until spacings.size) {
+            assertTrue("spacing not strictly increasing at $i", spacings[i] > spacings[i - 1])
+        }
+        val radii = listOf(RadiusSM, RadiusMD, RadiusLG, RadiusXL, RadiusCard, RadiusComposer, RadiusPill)
+        for (i in 1 until radii.size) {
+            assertTrue("radius not strictly increasing at $i", radii[i] > radii[i - 1])
+        }
+
+        assertEquals(12.dp, nestedRadius(RadiusComposer, Space1))
+        assertEquals(8.dp, nestedRadius(RadiusCard, SpaceTight))
+        assertEquals(0.dp, nestedRadius(RadiusSM, Space4))
+        assertEquals(RadiusPill, nestedRadius(RadiusPill, Space4))
+        assertEquals(0.dp, nestedRadius((-4).dp, 2.dp))
+        assertEquals(RadiusLG, nestedRadius(RadiusLG, (-2).dp))
+
+        assertEquals(PaddingValues(Space3), evenInset(Space3))
+        assertEquals(PaddingValues(0.dp), evenInset((-5).dp))
+        assertEquals(780.dp, controlTrayWidth(780.dp, 0))
+        assertEquals(756.dp, controlTrayWidth(780.dp, 1))
+        assertEquals(732.dp, controlTrayWidth(780.dp, 2))
+        assertEquals(240.dp, controlTrayWidth(780.dp, 100))
+        assertEquals(180.dp, controlTrayWidth(360.dp, 100))
+        assertEquals(0.dp, controlTrayWidth(0.dp, 1))
+
+        assertEquals(GlyphStrokeDark, glyphStrokeWeight(true), 1e-5f)
+        assertEquals(GlyphStrokeLight, glyphStrokeWeight(false), 1e-5f)
+        assertTrue(GlyphStrokeLight > GlyphStrokeDark)
+        assertEquals(1.dp, borderEmphasisWidth(dark = true, active = false))
+        assertEquals(1.dp, borderEmphasisWidth(dark = false, active = false))
+        assertEquals(1.5.dp, borderEmphasisWidth(dark = true, active = true))
+        assertEquals(2.dp, borderEmphasisWidth(dark = false, active = true))
+
+        val red = Color(0xFFE05555)
+        val blue = Color(0xFF4477EE)
+        assertEquals(toHex(red), toHex(mixOklab(red, blue, 0f)))
+        assertEquals(toHex(blue), toHex(mixOklab(red, blue, 1f)))
+        val mid = mixOklab(red, blue, 0.5f)
+        assertNotEquals(toHex(red), toHex(mid))
+        assertNotEquals(toHex(blue), toHex(mid))
+
+        val stressPairs = listOf(
+            Triple(Color(0xFFEDEDEF), Color(0xFF121215), true),
+            Triple(Color(0xFF1B1B1D), Color(0xFFFFFFFF), false),
+            Triple(Color(0xFFB8B8C0), Color(0xFF363A42), true),
+            Triple(Color(0xFF3A3F4A), Color(0xFFDFE3EA), false),
+        )
+        stressPairs.forEach { (primary, surface, dark) ->
+            val muted = deriveOpticalTextMuted(primary, surface, dark)
+            assertEquals("deriveOpticalTextMuted must be opaque", 1f, muted.alpha, 1e-4f)
+            assertContrastAtLeast("deriveOpticalTextMuted stress", muted, surface, 4.5)
+            assertEquals("deriveOpticalTextMuted must be deterministic", muted, deriveOpticalTextMuted(primary, surface, dark))
+        }
+
+        assertEquals(100, FastMs)
+        assertEquals(120, MicroMs)
+        assertEquals(140, ContentMs)
+        assertEquals(150, StandardMs)
+        assertEquals(180, ModalMs)
+        assertEquals(0, effectiveDuration(ModalMs, reducedMotion = true))
+        assertEquals(ModalMs, effectiveDuration(ModalMs, reducedMotion = false))
+        assertEquals(0, effectiveDuration(-10, reducedMotion = false))
+        assertTrue(abs(GlyphStrokeLight - GlyphStrokeDark) > 0.2f)
+    }
+
+    @Test
+    fun `generated SkeinWidgetColorsGen swift palettes match all 6 KMP themes across all 26 tokens`() {
+        val swiftWidgetFile = locateRepoFile("apps/mobile/iosApp/SkeinLiveActivityWidget/SkeinWidgetColorsGen.swift")
+        val swiftSource = swiftWidgetFile.readText(Charsets.UTF_8)
+
+        val swiftPalettes = linkedMapOf(
+            SkeinThemeId.T3_DARK to "t3Dark",
+            SkeinThemeId.EVERFOREST to "everforest",
+            SkeinThemeId.GRUVBOX to "gruvbox",
+            SkeinThemeId.T3_LIGHT to "t3Light",
+            SkeinThemeId.ZERON_DARK to "zeronDark",
+            SkeinThemeId.ZERON_LIGHT to "zeronLight",
+        )
+
+        val tokenRegex = Regex("""(\w+)\s*:\s*srgb\(0x([0-9a-fA-F]{6})\)""")
+
+        swiftPalettes.forEach { (themeId, swiftProp) ->
+            val startMarker = "public static let $swiftProp = SkeinWidgetPalette("
+            val startIdx = swiftSource.indexOf(startMarker)
+            assertTrue("Missing SkeinWidgetColorsGen palette $swiftProp", startIdx >= 0)
+            val endIdx = swiftSource.indexOf("\n    )", startIndex = startIdx)
+            assertTrue("Unterminated SkeinWidgetColorsGen palette $swiftProp", endIdx > startIdx)
+            val block = swiftSource.substring(startIdx, endIdx)
+
+            val parsed = tokenRegex.findAll(block).associate { match ->
+                match.groupValues[1] to parseHex(match.groupValues[2])
+            }
+
+            val gen = SkeinGeneratedTokens.paletteForId(themeId.id)
+            val expectedPairs = linkedMapOf(
+                "background" to gen.background,
+                "surface" to gen.surface,
+                "surfaceHover" to gen.surfaceHover,
+                "surfaceInset" to gen.surfaceInset,
+                "headerBg" to gen.headerBg,
+                "composerBg" to gen.composerBg,
+                "borderSubtle" to gen.borderSubtle,
+                "borderControl" to gen.borderControl,
+                "accent" to gen.accent,
+                "accentText" to gen.accentText,
+                "text" to gen.text,
+                "textMuted" to gen.textMuted,
+                "badgeSuccess" to gen.badgeSuccess,
+                "badgeWarning" to gen.badgeWarning,
+                "badgeAddition" to gen.badgeAddition,
+                "badgeDeletion" to gen.badgeDeletion,
+                "statusInfo" to gen.statusInfo,
+                "statusRelay" to gen.statusRelay,
+                "statusSteer" to gen.statusSteer,
+                "insetFrameBg" to gen.insetFrameBg,
+                "popoverBg" to gen.popoverBg,
+                "sliderTrackBg" to gen.sliderTrackBg,
+                "effortLow" to gen.effortLow,
+                "effortMedium" to gen.effortMedium,
+                "effortHigh" to gen.effortHigh,
+                "effortMax" to gen.effortMax,
+            )
+
+            assertEquals("Expected 26 color tokens in $swiftProp", 26, expectedPairs.size)
+            expectedPairs.forEach { (key, kmpColor) ->
+                val swiftColor = parsed[key]
+                assertNotNull("Missing token '$key' in SkeinWidgetColorsGen.$swiftProp", swiftColor)
+                assertEquals(
+                    "KMP/SwiftWidget generated token drift for $swiftProp.$key",
+                    toHex(kmpColor),
+                    toHex(swiftColor!!),
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `design tokens JSON single source stays in 1 to 1 parity with all 6 KMP themes across all 26 tokens`() {
+        val tokensFile = locateRepoFile("design/tokens.json")
+        val root = Json.parseToJsonElement(tokensFile.readText(Charsets.UTF_8)).jsonObject
+        val themesArray = root.getValue("themes").jsonArray
+        assertEquals("design/tokens.json must define all 6 themes", 6, themesArray.size)
+
+        val expectedOrder = listOf("t3_dark", "everforest", "gruvbox", "t3_light", "zeron_dark", "zeron_light")
+        val actualOrder = themesArray.map { it.jsonObject.getValue("id").jsonPrimitive.content }
+        assertEquals("design/tokens.json theme order must match BuiltinThemes()", expectedOrder, actualOrder)
+
+        themesArray.forEach { elem ->
+            val obj = elem.jsonObject
+            val id = obj.getValue("id").jsonPrimitive.content
+            val colorsObj = obj.getValue("colors").jsonObject
+            val gen = SkeinGeneratedTokens.paletteForId(id)
+
+            val kmpByJsonKey = linkedMapOf(
+                "background" to gen.background,
+                "surface" to gen.surface,
+                "surface_hover" to gen.surfaceHover,
+                "surface_inset" to gen.surfaceInset,
+                "header_bg" to gen.headerBg,
+                "composer_bg" to gen.composerBg,
+                "border_subtle" to gen.borderSubtle,
+                "border_control" to gen.borderControl,
+                "accent" to gen.accent,
+                "accent_text" to gen.accentText,
+                "text" to gen.text,
+                "text_muted" to gen.textMuted,
+                "badge_success" to gen.badgeSuccess,
+                "badge_warning" to gen.badgeWarning,
+                "badge_addition" to gen.badgeAddition,
+                "badge_deletion" to gen.badgeDeletion,
+                "status_info" to gen.statusInfo,
+                "status_relay" to gen.statusRelay,
+                "status_steer" to gen.statusSteer,
+                "inset_frame_bg" to gen.insetFrameBg,
+                "popover_bg" to gen.popoverBg,
+                "slider_track_bg" to gen.sliderTrackBg,
+                "effort_low" to gen.effortLow,
+                "effort_medium" to gen.effortMedium,
+                "effort_high" to gen.effortHigh,
+                "effort_max" to gen.effortMax,
+            )
+            assertEquals("Expected 26 tokens for $id", 26, kmpByJsonKey.size)
+            kmpByJsonKey.forEach { (jsonKey, kmpColor) ->
+                val jsonHex = colorsObj.getValue(jsonKey).jsonPrimitive.content.uppercase()
+                assertEquals(
+                    "design/tokens.json <-> SkeinTokensGen drift for $id.$jsonKey",
+                    jsonHex,
+                    toHex(kmpColor),
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `desktop generated tokens_gen go stays in 1 to 1 hex parity with KMP themes`() {
+        val desktopTokensFile = locateRepoFile("apps/desktop/internal/gui/tokens_gen.go")
+        val desktopSource = desktopTokensFile.readText(Charsets.UTF_8)
+        val fieldRegex = Regex("""(\w+):\s*"(#[0-9a-fA-F]{6})"""")
+
+        SkeinThemeId.entries.forEach { themeId ->
+            val idPattern = Regex("""ID:\s*"${Regex.escape(themeId.id)}"""")
+            val match = idPattern.find(desktopSource)
+            assertNotNull("apps/desktop/internal/gui/tokens_gen.go missing theme id ${themeId.id}", match)
+            val startIdx = match!!.range.first
+            val endIdx = desktopSource.indexOf("\n\t},", startIndex = startIdx)
+            assertTrue("Unterminated Go theme block for ${themeId.id}", endIdx > startIdx)
+            val block = desktopSource.substring(startIdx, endIdx)
+            val parsed = fieldRegex.findAll(block).associate { it.groupValues[1] to it.groupValues[2].uppercase() }
+
+            val gen = SkeinGeneratedTokens.paletteForId(themeId.id)
+            val expectedPairs = linkedMapOf(
+                "Background" to gen.background,
+                "Surface" to gen.surface,
+                "SurfaceHover" to gen.surfaceHover,
+                "SurfaceInset" to gen.surfaceInset,
+                "HeaderBg" to gen.headerBg,
+                "ComposerBg" to gen.composerBg,
+                "BorderSubtle" to gen.borderSubtle,
+                "BorderControl" to gen.borderControl,
+                "Accent" to gen.accent,
+                "AccentText" to gen.accentText,
+                "Text" to gen.text,
+                "TextMuted" to gen.textMuted,
+                "BadgeSuccess" to gen.badgeSuccess,
+                "BadgeWarning" to gen.badgeWarning,
+                "BadgeAddition" to gen.badgeAddition,
+                "BadgeDeletion" to gen.badgeDeletion,
+                "StatusInfo" to gen.statusInfo,
+                "StatusRelay" to gen.statusRelay,
+                "StatusSteer" to gen.statusSteer,
+                "InsetFrameBg" to gen.insetFrameBg,
+                "PopoverBg" to gen.popoverBg,
+                "SliderTrackBg" to gen.sliderTrackBg,
+                "EffortLow" to gen.effortLow,
+                "EffortMedium" to gen.effortMedium,
+                "EffortHigh" to gen.effortHigh,
+                "EffortMax" to gen.effortMax,
+            )
+            assertEquals("Expected 26 Go tokens for ${themeId.id}", 26, expectedPairs.size)
+            expectedPairs.forEach { (goField, kmpColor) ->
+                assertEquals(
+                    "Desktop Go tokens_gen.go <-> KMP drift for ${themeId.id}.$goField",
+                    toHex(kmpColor),
+                    parsed[goField],
+                )
+            }
+        }
+    }
+}
