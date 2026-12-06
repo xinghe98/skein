@@ -8,8 +8,6 @@
 /skein.exe
 /skeind
 /skeind.exe
-/skein-relay
-/skein-relay.exe
 *.exe
 *.dll
 *.so

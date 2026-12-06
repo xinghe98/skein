@@ -98,7 +98,8 @@ auto_approve_workspace_writes = true
 [daemon]
 loopback_listen = "127.0.0.1:0"
 wss_listen = ""          # Optional direct TLS/WSS listener (e.g. "0.0.0.0:9443")
-relay_url = ""           # Optional self-hosted E2EE blind-relay URL (e.g. "wss://relay.example.com")
+relay_url = ""           # Optional self-hosted yetone/alma-relay base URL (e.g. "https://relay.example.net")
+relay_key = ""           # Optional relay registration key / JWT (or set SKEIN_RELAY_KEY env var)
 relay_auto_bind = false  # Auto-register host with relay on daemon startup
 
 [harnesses.codex]

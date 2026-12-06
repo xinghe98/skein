@@ -615,7 +615,7 @@ var cannedStreamReplies = []string{
 		"| Layer | Package | MyGo Dependency |\n" +
 		"| --- | --- | --- |\n" +
 		"| Protocol | `pkg/protocol` | None |\n" +
-		"| Daemon & Relay | `cmd/skeind`, `cmd/skein-relay` | **Forbidden** |\n" +
+		"| Daemon | `cmd/skeind` | **Forbidden** |\n" +
 		"| Mobile SDK | `pkg/mobile` | **Forbidden** |\n" +
 		"| Thin Desktop | `apps/desktop` | `ui`, `markdown`, `editor`, `terminal` |\n",
 }

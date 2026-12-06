@@ -11,15 +11,15 @@
 | **1. Local Loopback** | `local` | `ws://127.0.0.1:<port>/ws` + 256-bit bearer token (`~/.skein/daemon.json`, mode `0600`) | Zero-config local workstation (`skeind` auto-discovered or auto-spawned) |
 | **2. SSH Tunnel** | `ssh` | `golang.org/x/crypto/ssh` + strict `~/.ssh/known_hosts` verification + 15s keepalive | Cloud VMs, bastions, or headless Linux boxes with zero extra open ports |
 | **3. Direct Pinned WSS** | `wss` | TLS 1.3 + self-signed **Ed25519** certificate pinned by `sha256:<64-hex>` leaf fingerprint | Tailscale / WireGuard / LAN direct low-latency streaming & PTY |
-| **4. E2EE Blind Relay** | `relay` | Outbound WS to `cmd/skein-relay` + end-to-end `X25519 + HKDF-SHA256 + ChaCha20-Poly1305` | Dual-NAT / cellular traversal when direct `wss://` cannot reach the host |
+| **4. E2EE Blind Relay** | `relay` | Outbound tunnel via decoupled `internal/transport/relaybridge` + `yetone/alma-relay` adapter (`internal/transport/almarelay`) + end-to-end `X25519 + HKDF-SHA256 + ChaCha20-Poly1305` | Dual-NAT / cellular traversal when direct `wss://` cannot reach the host |
 
 > **Automatic Direct-First Fallback**: A single `PairingBundle` (and its QR code) carries both `wss_url` and `relay`. When connecting, `internal/client.Pool` dials `wss_url` first (timeout default `4s`) and automatically falls back to `relay` **only** on network/timeout errors—never on certificate or key mismatch!
 
 ---
 
-## 2. Building Static `skeind` and `skein-relay` Binaries (`CGO_ENABLED=0`)
+## 2. Building Static `skeind` Binaries (`CGO_ENABLED=0`)
 
-Both `cmd/skeind` and `cmd/skein-relay` compile as static, zero-CGo, zero-UI binaries (`go list -deps` has **zero** `github.com/egoist/mygo` dependencies).
+`cmd/skeind` compiles as a static, zero-CGo, zero-UI binary (`go list -deps` has **zero** `github.com/egoist/mygo` dependencies).
 
 ### Cross-Compiling for Remote Linux Servers (from Windows PowerShell)
 
@@ -31,13 +31,11 @@ Use [`scripts/build-daemon-linux.ps1`](../scripts/build-daemon-linux.ps1) to bui
 
 This produces:
 - `build/linux/skeind-linux-amd64` / `skeind-linux-arm64`
-- `build/linux/skein-relay-linux-amd64` / `skein-relay-linux-arm64`
 
 ### Building Locally on macOS / Linux / Windows
 
 ```bash
 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o skeind ./cmd/skeind
-CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o skein-relay ./cmd/skein-relay
 ```
 
 Verify full multi-OS compilation (`windows/amd64`, `darwin/arm64`, `darwin/amd64`, `linux/amd64`) with:
@@ -94,39 +92,53 @@ On first start, `skeind` generates a long-lived **Ed25519** self-signed certific
 
 ---
 
-## 6. Channel 4: Self-Hosted Zero-Telemetry E2EE Relay
+## 6. Channel 4: Self-Hosted Zero-Telemetry E2EE Relay (`yetone/alma-relay`)
 
-If both your `skeind` workstation and client sit behind strict NATs or mobile carrier networks, deploy your own `skein-relay` instance on any reachable VPS (behind Caddy/Nginx TLS termination for `wss://`):
+If both your `skeind` workstation and client sit behind strict NATs or mobile carrier networks, `skein` integrates with external blind-forwarding relays behind a decoupled provider abstraction (`internal/transport/relaybridge`), shipping with `internal/transport/almarelay` as its default adapter for [`yetone/alma-relay`](https://github.com/yetone/alma-relay).
 
-```bash
-./skein-relay -listen 127.0.0.1:8443 -max-routes 1024
-```
+### Deploying `yetone/alma-relay`
 
-Exposed endpoints:
-- `GET /healthz` — JSON readiness & cipher suite status (`X25519-ChaCha20Poly1305`, `e2ee_blind_relay: true`, `zero_telemetry: true`)
-- `WS /v1/route` (and `/ws`) — Blind ciphertext forwarding route table
+Self-host [`https://github.com/yetone/alma-relay`](https://github.com/yetone/alma-relay) using either of its two editions:
 
-Configure `skeind` to maintain an outbound WebSocket binding to your relay:
+- **Node.js edition** on any reachable VPS (typically behind Caddy/Nginx TLS termination at `https://relay.example.net`, optionally setting `RELAY_REGISTRATION_KEY` to restrict which daemons may register tunnels).
+- **Cloudflare Workers edition** deployed to your own Cloudflare account (`wrangler deploy`) for globally routed edge NAT traversal with zero server maintenance.
+
+`skein` intentionally does not ship a Go relay binary inside `cmd/`: your relay instance remains completely independent and replaceable via `internal/transport/relaybridge`.
+
+### Configuring `skeind`
+
+Configure `skeind` to maintain an outbound tunnel to your `yetone/alma-relay` instance in `~/.skein/config.toml`:
 
 ```toml
 # ~/.skein/config.toml on the remote host
 [daemon]
 wss_listen = "100.84.12.9:49280"
-relay_url = "wss://relay.example.net/v1/route"
+relay_url = "https://relay.example.net"
+relay_key = ""           # Optional RELAY_REGISTRATION_KEY / JWT (or set SKEIN_RELAY_KEY env var)
 relay_auto_bind = true
 ```
 
-Or via flags:
+Or pass flags (and/or `SKEIN_RELAY_KEY`) directly on the CLI:
 
 ```bash
-./skeind -wss-listen 100.84.12.9:49280 -relay-url wss://relay.example.net/v1/route
+export SKEIN_RELAY_KEY="<optional-registration-key-or-jwt>"
+./skeind -wss-listen 100.84.12.9:49280 -relay-url https://relay.example.net
+# Or explicitly via -relay-key:
+./skeind -wss-listen 100.84.12.9:49280 -relay-url https://relay.example.net -relay-key "$SKEIN_RELAY_KEY"
 ```
+
+### Multi-Client Multiplexing & Strict E2EE-Only Enforcement
+
+- **Multi-client multiplexing**: A single outbound daemon tunnel registered with `yetone/alma-relay` multiplexes concurrent desktop and mobile clients simultaneously, isolating each client behind its own ephemeral session keys and independent stream.
+- **Strict E2EE-only host bridge**: Although `alma-relay` supports generic HTTP and WebSocket proxying, `skeind`'s host-side bridge (`internal/transport/almarelay`) enforces a hard zero-plaintext policy:
+  - Every plaintext HTTP request arriving through the relay is rejected unconditionally with **`403 Forbidden`**.
+  - Only WebSocket upgrades targeting **`/__skein_e2e__`** are accepted; non-`/__skein_e2e__` WebSocket paths are rejected immediately.
 
 ### Cryptographic Guarantees
 
-- `skeind` generates a static **X25519** identity (`~/.skein/relay_identity.json`, `0600`) and embeds its public key (`host_public_key_x25519`) + `route_id` in the `PairingBundle`.
-- Each Relay session executes an authenticated ephemeral-static X25519 handshake (`ECDH(ClientEph, HostEph) || ECDH(ClientEph, HostStatic)` -> `HKDF-SHA256`), then encrypts every RPC/PTY frame using **ChaCha20-Poly1305** with a 12-byte directional nonce.
-- `skein-relay` has **zero access** to session transcripts, bearer tokens, or private keys, and writes nothing to disk.
+- `skeind` generates a static **X25519** identity (`~/.skein/relay_identity.json`, `0600`) and embeds its public key (`host_public_key_x25519`), `route_id`, and `relay_url` (`https://relay.example.net`) in the `PairingBundle`.
+- Each client connection over `/__skein_e2e__` executes an authenticated ephemeral-static X25519 handshake (`ECDH(ClientEph, HostEph) || ECDH(ClientEph, HostStatic)` -> `HKDF-SHA256`), then encrypts every RPC/PTY frame using **ChaCha20-Poly1305** with a 12-byte directional nonce.
+- The `yetone/alma-relay` instance forwards only opaque AEAD ciphertext frames and has **zero access** to session transcripts, bearer tokens, or private keys.
 
 ---
 

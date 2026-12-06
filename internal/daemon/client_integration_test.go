@@ -4,8 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net"
-	"net/http"
-	"net/http/httptest"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -15,7 +13,7 @@ import (
 	"github.com/xinghe98/skein/internal/adapter"
 	"github.com/xinghe98/skein/internal/client"
 	"github.com/xinghe98/skein/internal/daemon"
-	"github.com/xinghe98/skein/internal/relay"
+	"github.com/xinghe98/skein/internal/transport/almarelay/relaytest"
 	"github.com/xinghe98/skein/pkg/protocol"
 )
 
@@ -23,28 +21,25 @@ func TestDaemonAndClientPoolEndToEndIntegration(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	// Start in-process skein-relay blind-forwarding server.
-	hub := relay.NewHub(8)
-	relayMux := http.NewServeMux()
-	relayMux.Handle("/v1/route", relay.NewWSHandler(hub))
-	relaySrv := httptest.NewServer(relayMux)
-	defer relaySrv.Close()
-	relayWSURL := "ws" + strings.TrimPrefix(relaySrv.URL, "http") + "/v1/route"
+	// Start in-process mock yetone/alma-relay blind-forwarding server.
+	relaySrv := relaytest.New(relaytest.Options{})
+	t.Cleanup(relaySrv.Close)
+	relayURL := relaySrv.URL()
 
 	homeDir := filepath.Join(t.TempDir(), "skein-home")
 	repoRoot := initGitRepo(t)
 	drv := newMockDriver(protocol.HarnessCodex, true)
 
 	srv, _ := startTestServer(t, daemon.Config{
-		HomeDir:       homeDir,
-		HostID:        "host-e2e",
-		HostName:      "dev-station",
+		HomeDir:        homeDir,
+		HostID:         "host-e2e",
+		HostName:       "dev-station",
 		LoopbackListen: "127.0.0.1:0",
-		WSSListen:     "127.0.0.1:0",
-		RelayURL:      relayWSURL,
-		RelayAutoBind: true,
-		WriteEndpoint: true,
-		Drivers:       []adapter.Driver{drv},
+		WSSListen:      "127.0.0.1:0",
+		RelayURL:       relayURL,
+		RelayAutoBind:  true,
+		WriteEndpoint:  true,
+		Drivers:        []adapter.Driver{drv},
 	})
 
 	// 1. Connect local Pool via ~/.skein/daemon.json discovery.
@@ -203,10 +198,9 @@ func TestDaemonAndClientPoolEndToEndIntegration(t *testing.T) {
 	_ = deadLn.Close()
 	bundle.WSSURL = fmt.Sprintf("wss://%s/ws", deadAddr)
 
-	// Ensure outbound relay host route is bound before dialing remotePool.
-	routeDeadline := time.Now().Add(5 * time.Second)
-	for hub.ActiveRoutes() == 0 && time.Now().Before(routeDeadline) {
-		time.Sleep(20 * time.Millisecond)
+	// Ensure outbound alma-relay host agent is registered before dialing remotePool.
+	if !relaySrv.WaitForAgent(5 * time.Second) {
+		t.Fatal("timed out waiting for outbound alma-relay agent registration")
 	}
 
 	remotePool := client.NewPool(client.PoolOptions{

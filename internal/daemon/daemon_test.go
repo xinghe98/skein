@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,9 +22,9 @@ import (
 	"github.com/coder/websocket"
 	"github.com/xinghe98/skein/internal/adapter"
 	"github.com/xinghe98/skein/internal/daemon"
-	"github.com/xinghe98/skein/internal/relay"
 	"github.com/xinghe98/skein/internal/store"
 	"github.com/xinghe98/skein/internal/transport"
+	"github.com/xinghe98/skein/internal/transport/almarelay/relaytest"
 	"github.com/xinghe98/skein/internal/transport/pairmodel"
 	"github.com/xinghe98/skein/pkg/protocol"
 	_ "modernc.org/sqlite"
@@ -1180,28 +1179,23 @@ func TestDaemonWSSPairingRevocationAndE2EERelay(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 
-	hub := relay.NewHub(8)
-	relaySrv := httptest.NewServer(relay.NewWSHandler(hub))
-	defer relaySrv.Close()
-	relayWSURL := "ws" + strings.TrimPrefix(relaySrv.URL, "http")
+	relaySrv := relaytest.New(relaytest.Options{})
+	t.Cleanup(relaySrv.Close)
+	relayURL := relaySrv.URL()
 
 	srv, _ := startTestServer(t, daemon.Config{
 		HostID:        "host-test",
 		HostName:      "workstation",
 		WSSListen:     "127.0.0.1:0",
-		RelayURL:      relayWSURL,
+		RelayURL:      relayURL,
 		RelayAutoBind: true,
 	})
 
 	localCli := dialLocalRPC(t, ctx, srv, srv.LocalToken())
 
-	// Wait for outbound E2EE Relay host route binding on hub.
-	bindDeadline := time.Now().Add(5 * time.Second)
-	for hub.ActiveRoutes() < 1 {
-		if time.Now().After(bindDeadline) {
-			t.Fatal("timed out waiting for daemon outbound relay bind")
-		}
-		time.Sleep(15 * time.Millisecond)
+	// Wait for outbound E2EE Relay host agent registration on mock alma-relay.
+	if !relaySrv.WaitForAgent(5 * time.Second) {
+		t.Fatal("timed out waiting for outbound alma-relay agent registration")
 	}
 
 	// 1. auth.pair_invite
@@ -1279,6 +1273,22 @@ func TestDaemonWSSPairingRevocationAndE2EERelay(t *testing.T) {
 	assertRPCErrorCode(t, replayErr, protocol.ErrPairingExpired)
 	_ = wssCli.Close()
 
+	// 4a. Plaintext HTTP requests over alma-relay bridge must strictly return 403 Forbidden.
+	httpClient := &http.Client{Timeout: 5 * time.Second}
+	defer httpClient.CloseIdleConnections()
+	plainReq, err := http.NewRequestWithContext(ctx, http.MethodGet, relaySrv.URL()+"/c/"+bundle.Relay.RouteID+"/healthz", nil)
+	if err != nil {
+		t.Fatalf("NewRequest plaintext relay HTTP: %v", err)
+	}
+	plainResp, err := httpClient.Do(plainReq)
+	if err != nil {
+		t.Fatalf("GET plaintext relay HTTP /healthz: %v", err)
+	}
+	_ = plainResp.Body.Close()
+	if plainResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 Forbidden for plaintext HTTP over alma-relay, got %d", plainResp.StatusCode)
+	}
+
 	// 4. Connect over outbound E2EE Relay stream using paired token.
 	relayStream, err := transport.NewRelayDialer().Dial(ctx, transport.EndpointConfig{
 		HostID:        "host-test",
@@ -1311,28 +1321,18 @@ func TestDaemonWSSPairingRevocationAndE2EERelay(t *testing.T) {
 	}
 	_ = relayCli.Close()
 
-	// 5. Create a second invite and pair directly over E2EE Relay (verifying re-bind + MethodAuthPair on Relay).
+	// 5. Create a second invite and pair directly over E2EE Relay (verifying MethodAuthPair on Relay).
 	var bundle2 protocol.PairingBundle
 	if err := localCli.Call(ctx, daemon.MethodAuthPairInvite, nil, &bundle2); err != nil {
 		t.Fatalf("auth.pair_invite #2: %v", err)
 	}
 
-	var relayStream2 transport.Stream
-	rebindDeadline := time.Now().Add(5 * time.Second)
-	for {
-		relayStream2, err = transport.NewRelayDialer().Dial(ctx, transport.EndpointConfig{
-			HostID:        "host-test",
-			PrimaryMode:   protocol.TransportRelay,
-			RelayFallback: bundle2.Relay,
-		})
-		if err == nil {
-			break
-		}
-		var rpcErr *protocol.RPCError
-		if errors.As(err, &rpcErr) && rpcErr.ErrorCode == protocol.ErrRelayRouteNotFound && time.Now().Before(rebindDeadline) {
-			time.Sleep(25 * time.Millisecond)
-			continue
-		}
+	relayStream2, err := transport.NewRelayDialer().Dial(ctx, transport.EndpointConfig{
+		HostID:        "host-test",
+		PrimaryMode:   protocol.TransportRelay,
+		RelayFallback: bundle2.Relay,
+	})
+	if err != nil {
 		t.Fatalf("RelayDialer.Dial #2: %v", err)
 	}
 	relayCli2 := newTestRPCClient(relayStream2)
@@ -1347,6 +1347,72 @@ func TestDaemonWSSPairingRevocationAndE2EERelay(t *testing.T) {
 		t.Fatalf("auth.pair over E2EE Relay: %v", err)
 	}
 	_ = relayCli2.Close()
+
+	// 5b. Concurrent multi-client multiplexing: open TWO E2EE Relay clients simultaneously
+	// and verify BOTH complete auth.handshake and daemon.ping concurrently before closing either.
+	relayStreamA, err := transport.NewRelayDialer().Dial(ctx, transport.EndpointConfig{
+		HostID:        "host-test",
+		PrimaryMode:   protocol.TransportRelay,
+		RelayFallback: bundle.Relay,
+	})
+	if err != nil {
+		t.Fatalf("RelayDialer.Dial concurrent A: %v", err)
+	}
+	relayCliA := newTestRPCClient(relayStreamA)
+	defer func() { _ = relayCliA.Close() }()
+
+	relayStreamB, err := transport.NewRelayDialer().Dial(ctx, transport.EndpointConfig{
+		HostID:        "host-test",
+		PrimaryMode:   protocol.TransportRelay,
+		RelayFallback: bundle.Relay,
+	})
+	if err != nil {
+		t.Fatalf("RelayDialer.Dial concurrent B: %v", err)
+	}
+	relayCliB := newTestRPCClient(relayStreamB)
+	defer func() { _ = relayCliB.Close() }()
+
+	if activeStreams := len(relaySrv.StreamIDs(bundle.Relay.RouteID)); activeStreams < 2 {
+		t.Fatalf("expected at least 2 concurrent multiplexed streams on alma-relay, got %d", activeStreams)
+	}
+
+	type concurrentOutcome struct {
+		name string
+		err  error
+	}
+	concCh := make(chan concurrentOutcome, 2)
+	runConcurrentClient := func(name, token string, cli *testRPCClient) {
+		var hs protocol.AuthHandshakeResponse
+		if err := cli.Call(ctx, protocol.MethodAuthHandshake, protocol.AuthHandshakeRequest{
+			Token:         token,
+			ClientName:    name,
+			ClientVersion: "1.0.0",
+			SchemaVersion: protocol.SchemaVersion,
+		}, &hs); err != nil {
+			concCh <- concurrentOutcome{name: name, err: fmt.Errorf("auth.handshake: %w", err)}
+			return
+		}
+		var ping map[string]any
+		if err := cli.Call(ctx, protocol.MethodDaemonPing, nil, &ping); err != nil {
+			concCh <- concurrentOutcome{name: name, err: fmt.Errorf("daemon.ping: %w", err)}
+			return
+		}
+		if pong, _ := ping["pong"].(bool); !pong {
+			concCh <- concurrentOutcome{name: name, err: fmt.Errorf("expected pong=true, got %+v", ping)}
+			return
+		}
+		concCh <- concurrentOutcome{name: name}
+	}
+	go runConcurrentClient("ipad-pro", pairResp1.AccessToken, relayCliA)
+	go runConcurrentClient("android-phone", pairResp2.AccessToken, relayCliB)
+	for i := 0; i < 2; i++ {
+		out := <-concCh
+		if out.err != nil {
+			t.Fatalf("concurrent E2EE Relay client %s failed: %v", out.name, out.err)
+		}
+	}
+	_ = relayCliA.Close()
+	_ = relayCliB.Close()
 
 	// 6. auth.paired_list, alias auth.paired_clients, auth.paired_revoke, and alias auth.revoke_client.
 	var paired1 []pairmodel.PairedClient

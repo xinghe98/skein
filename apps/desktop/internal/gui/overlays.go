@@ -1084,7 +1084,7 @@ func (app *App) generatePairingInvite(now time.Time) {
 		WSSURL:                "wss://100.84.12.9:49280/ws",
 		CertFingerprintSHA256: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 		Relay: &protocol.RelayEndpoint{
-			RelayURL:            "wss://relay.example.net/v1/route",
+			RelayURL:            "https://relay.example.net",
 			RouteID:             "rt-devbox-01",
 			HostPublicKeyX25519: "x25519-host-pubkey-demo",
 		},

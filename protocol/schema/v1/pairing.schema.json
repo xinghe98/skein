@@ -27,7 +27,7 @@
       "required": ["relay_url", "route_id", "host_public_key_x25519"],
       "additionalProperties": false,
       "properties": {
-        "relay_url": { "type": "string", "pattern": "^wss?://" },
+        "relay_url": { "type": "string", "pattern": "^(wss?|https?)://" },
         "route_id": { "type": "string", "minLength": 16 },
         "host_public_key_x25519": { "type": "string", "minLength": 40 }
       }

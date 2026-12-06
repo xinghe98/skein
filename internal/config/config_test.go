@@ -67,7 +67,8 @@ show_tabline = true
 [daemon]
 loopback_listen = "127.0.0.1:18971"
 wss_listen = "100.84.12.9:49280"
-relay_url = "wss://relay.example.net/v1/route"
+relay_url = "https://relay.example.net"
+relay_key = "test-reg-key"
 relay_auto_bind = true
 
 [harnesses.agy]
@@ -83,6 +84,9 @@ binary = "/usr/local/bin/agy"
 	}
 	if snap1.Config.Language != "zh-CN" || snap1.Config.VimMode || snap1.Config.Preset != "colemak-neui" || snap1.Config.Layout.Statusbar != "lualine" {
 		t.Fatalf("unexpected reloaded config: %+v", snap1.Config)
+	}
+	if snap1.Config.Daemon.RelayURL != "https://relay.example.net" || snap1.Config.Daemon.RelayKey != "test-reg-key" || !snap1.Config.Daemon.RelayAutoBind {
+		t.Fatalf("unexpected daemon relay config: %+v", snap1.Config.Daemon)
 	}
 	if callbackCalls != 1 || len(callbackDiags) != 0 {
 		t.Fatalf("expected clean OnDiagnostics callback, calls=%d diags=%+v", callbackCalls, callbackDiags)

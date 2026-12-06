@@ -4,7 +4,8 @@
 .EXAMPLE
     .\scripts\dev-debug.ps1
     .\scripts\dev-debug.ps1 -Locale zh-CN -FrameStats all
-    .\scripts\dev-debug.ps1 -WithRelay -WSSListen 127.0.0.1:7390
+    .\scripts\dev-debug.ps1 -RelayURL https://relay.example.net -RelayKey my-reg-key
+    .\scripts\dev-debug.ps1 -WSSListen 127.0.0.1:7390 -RelayURL http://127.0.0.1:8787
     .\scripts\dev-debug.ps1 -Symbols -KeepDaemon
 #>
 [CmdletBinding()]
@@ -15,8 +16,8 @@ param(
     [string]$Locale = "",
     [string]$Listen = "127.0.0.1:0",
     [string]$WSSListen = "",
-    [switch]$WithRelay,
-    [string]$RelayListen = "127.0.0.1:7490",
+    [string]$RelayURL = "",
+    [string]$RelayKey = "",
     [string]$FrameStats = "8",
     [switch]$CPUOnly,
     [switch]$Automation,
@@ -108,7 +109,6 @@ $origFrameStats = $env:MYGO_FRAME_STATS
 $origGpu = $env:MYGO_GPU
 $origAutomation = $env:MYGO_AUTOMATION
 
-$relayProc = $null
 $daemonProc = $null
 $spawnedDaemon = $false
 
@@ -121,7 +121,6 @@ try {
     New-Item -ItemType Directory -Force -Path $resolvedHome | Out-Null
 
     $daemonExe = Join-Path $outDir "skeind.exe"
-    $relayExe = Join-Path $outDir "skein-relay.exe"
     $desktopExe = if ($Automation) {
         Join-Path $outDir "skein-auto.exe"
     } else {
@@ -138,12 +137,6 @@ try {
         & go build @gcArgs -o $daemonExe ./cmd/skeind
         if ($LASTEXITCODE -ne 0) { throw "Failed to build ./cmd/skeind" }
 
-        if ($WithRelay) {
-            Write-Host "[debug] Building skein-relay -> $relayExe" -ForegroundColor Cyan
-            & go build @gcArgs -o $relayExe ./cmd/skein-relay
-            if ($LASTEXITCODE -ne 0) { throw "Failed to build ./cmd/skein-relay" }
-        }
-
         $desktopTags = @()
         if ($Automation) {
             $desktopTags = @("-tags", "automation")
@@ -157,33 +150,6 @@ try {
                 throw "Missing binary '$req'. Re-run without -NoBuild."
             }
         }
-        if ($WithRelay -and -not (Test-Path -LiteralPath $relayExe -PathType Leaf)) {
-            throw "Missing binary '$relayExe'. Re-run without -NoBuild."
-        }
-    }
-
-    $relayUrl = ""
-    if ($WithRelay) {
-        Write-Host "[debug] Starting skein-relay on $RelayListen ..." -ForegroundColor Cyan
-        $relayProc = Start-Process -FilePath $relayExe -ArgumentList @("-listen", $RelayListen) -NoNewWindow -PassThru
-        $relayHealth = "http://${RelayListen}/healthz"
-        $deadline = (Get-Date).AddSeconds(8)
-        $relayReady = $false
-        while ((Get-Date) -lt $deadline) {
-            if ($relayProc.HasExited) {
-                throw "skein-relay exited prematurely with code $($relayProc.ExitCode)"
-            }
-            if (Test-HttpHealthz -Url $relayHealth) {
-                $relayReady = $true
-                break
-            }
-            Start-Sleep -Milliseconds 100
-        }
-        if (-not $relayReady) {
-            throw "Timed out waiting for skein-relay healthz at $relayHealth"
-        }
-        $relayUrl = "ws://${RelayListen}/v1/route"
-        Write-Host "[debug] skein-relay ready ($relayUrl, PID $($relayProc.Id))" -ForegroundColor Green
     }
 
     $endpointFile = Join-Path $resolvedHome "daemon.json"
@@ -196,15 +162,14 @@ try {
         }
 
         $daemonArgs = @("-home", $resolvedHome, "-listen", $Listen)
-        $effectiveWss = $WSSListen
-        if ($WithRelay -and [string]::IsNullOrWhiteSpace($effectiveWss)) {
-            $effectiveWss = "127.0.0.1:7390"
+        if (-not [string]::IsNullOrWhiteSpace($WSSListen)) {
+            $daemonArgs += @("-wss-listen", $WSSListen)
         }
-        if (-not [string]::IsNullOrWhiteSpace($effectiveWss)) {
-            $daemonArgs += @("-wss-listen", $effectiveWss)
+        if (-not [string]::IsNullOrWhiteSpace($RelayURL)) {
+            $daemonArgs += @("-relay-url", $RelayURL)
         }
-        if (-not [string]::IsNullOrWhiteSpace($relayUrl)) {
-            $daemonArgs += @("-relay-url", $relayUrl)
+        if (-not [string]::IsNullOrWhiteSpace($RelayKey)) {
+            $daemonArgs += @("-relay-key", $RelayKey)
         }
 
         Write-Host "[debug] Starting skeind (home=$resolvedHome) ..." -ForegroundColor Cyan
@@ -271,11 +236,6 @@ try {
         Stop-ManagedProcess -Process $daemonProc -Label "skeind"
     } elseif ($spawnedDaemon -and $KeepDaemon -and $null -ne $daemonProc) {
         Write-Host "[debug] Keeping skeind running in background (PID $($daemonProc.Id))" -ForegroundColor Yellow
-    }
-    if (-not $KeepDaemon) {
-        Stop-ManagedProcess -Process $relayProc -Label "skein-relay"
-    } elseif ($null -ne $relayProc) {
-        Write-Host "[debug] Keeping skein-relay running in background (PID $($relayProc.Id))" -ForegroundColor Yellow
     }
     if ($Automation -and -not [string]::IsNullOrWhiteSpace($env:MYGO_AUTOMATION)) {
         Remove-Item -LiteralPath $env:MYGO_AUTOMATION -Force -ErrorAction SilentlyContinue

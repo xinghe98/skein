@@ -12,7 +12,7 @@ New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 
 Write-Host "==> Auditing headless & mobile dependency graph (must have 0 mygo dependencies outside apps/desktop)..." -ForegroundColor Cyan
 $env:GOTOOLCHAIN = "auto"
-$headlessPkgs = @("./cmd/skeind", "./cmd/skein-relay", "./pkg/...", "./internal/...")
+$headlessPkgs = @("./cmd/skeind", "./pkg/...", "./internal/...")
 $deps = go list -deps @headlessPkgs
 if ($LASTEXITCODE -ne 0) {
     throw "go list -deps failed"
@@ -21,7 +21,7 @@ $forbidden = $deps | Where-Object { $_ -match "github\.com/egoist/mygo" }
 if ($forbidden) {
     throw "Architecture violation: non-desktop package depends on mygo: $($forbidden -join ', ')"
 }
-Write-Host "  [OK] skeind, skein-relay, pkg/*, and internal/* have zero mygo dependencies." -ForegroundColor Green
+Write-Host "  [OK] skeind, pkg/*, and internal/* have zero mygo dependencies." -ForegroundColor Green
 
 Write-Host "==> Auditing mobile physical isolation (pkg/mobile and apps/mobile must never reference desktop vim/plugin/mygo/WebView)..." -ForegroundColor Cyan
 $mobileDeps = go list -deps ./pkg/mobile/...
@@ -69,18 +69,12 @@ foreach ($t in $targets) {
     $env:GOARCH = $goarch
 
     $daemonOut = Join-Path $outDir "skeind-$goos-$goarch$ext"
-    $relayOut  = Join-Path $outDir "skein-relay-$goos-$goarch$ext"
     $guiOut    = Join-Path $outDir "skein-$goos-$goarch$ext"
 
-    Write-Host "==> Building CGO_ENABLED=0 $goos/$goarch (skeind + skein-relay + apps/desktop)..." -ForegroundColor Cyan
+    Write-Host "==> Building CGO_ENABLED=0 $goos/$goarch (skeind + apps/desktop)..." -ForegroundColor Cyan
     go build -trimpath -ldflags="-s -w" -o $daemonOut ./cmd/skeind
     if ($LASTEXITCODE -ne 0) {
         throw "Failed building cmd/skeind for $goos/$goarch"
-    }
-
-    go build -trimpath -ldflags="-s -w" -o $relayOut ./cmd/skein-relay
-    if ($LASTEXITCODE -ne 0) {
-        throw "Failed building cmd/skein-relay for $goos/$goarch"
     }
 
     go build -trimpath -o $guiOut ./apps/desktop
@@ -89,9 +83,8 @@ foreach ($t in $targets) {
     }
 
     $daemonMB = [math]::Round((Get-Item $daemonOut).Length / 1MB, 2)
-    $relayMB  = [math]::Round((Get-Item $relayOut).Length / 1MB, 2)
     $guiMB    = [math]::Round((Get-Item $guiOut).Length / 1MB, 2)
-    Write-Host "  [OK] $goos/$goarch -> skeind: ${daemonMB} MB, skein-relay: ${relayMB} MB, desktop: ${guiMB} MB" -ForegroundColor Green
+    Write-Host "  [OK] $goos/$goarch -> skeind: ${daemonMB} MB, desktop: ${guiMB} MB" -ForegroundColor Green
 }
 
 Remove-Item Env:\GOOS -ErrorAction SilentlyContinue

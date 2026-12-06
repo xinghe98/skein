@@ -42,7 +42,9 @@ type Config struct {
 	LocalToken      string
 	WSSListen       string
 	RelayURL        string
+	RelayKey        string
 	RelayAutoBind   bool
+	RelayProvider   transport.RelayProvider
 	WriteEndpoint   bool
 	Store           *store.Store
 	Drivers         []adapter.Driver
@@ -80,7 +82,9 @@ type Server struct {
 	loopbackListenCfg string
 	wssListenCfg      string
 	relayURLCfg       string
+	relayKeyCfg       string
 	relayAutoBind     bool
+	relayProvider     transport.RelayProvider
 
 	addrMu      sync.RWMutex
 	loopbackLn  net.Listener
@@ -221,7 +225,9 @@ func NewServer(ctx context.Context, cfg Config) (*Server, error) {
 		loopbackListenCfg:  loopbackListen,
 		wssListenCfg:       strings.TrimSpace(cfg.WSSListen),
 		relayURLCfg:        strings.TrimSpace(cfg.RelayURL),
+		relayKeyCfg:        strings.TrimSpace(cfg.RelayKey),
 		relayAutoBind:      cfg.RelayAutoBind,
+		relayProvider:      cfg.RelayProvider,
 		conns:              make(map[*rpcConn]struct{}),
 		shutdownCh:         make(chan struct{}),
 	}
@@ -556,39 +562,19 @@ func (s *Server) handleRPCWebSocket(w http.ResponseWriter, r *http.Request, mode
 }
 
 func (s *Server) serveOutboundRelayLoop(ctx context.Context) {
-	backoff := 50 * time.Millisecond
-	for {
-		if ctx.Err() != nil {
-			return
-		}
-		stream, err := transport.AcceptRelayStream(
-			ctx,
-			s.relayURLCfg,
-			s.relayIdentity.RouteID,
-			s.relayIdentity,
-			nil,
-		)
-		if err != nil {
-			if ctx.Err() != nil {
-				return
-			}
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(backoff):
-			}
-			if backoff < time.Second {
-				backoff = min(time.Second, backoff*2)
-			}
-			continue
-		}
-		backoff = 50 * time.Millisecond
-
-		// Serve the active E2EE Relay stream until closed, then immediately re-bind
-		// the host route on skein-relay for subsequent client connections.
-		s.serveRPCStream(ctx, stream, authPrincipal{})
-		_ = stream.Close()
+	listener := &transport.RelayHostListener{
+		RelayURL: s.relayURLCfg,
+		RouteID:  s.relayIdentity.RouteID,
+		HostName: s.hostName,
+		Version:  s.daemonVersion,
+		AuthKey:  s.relayKeyCfg,
+		Identity: s.relayIdentity,
+		Provider: s.relayProvider,
+		OnStream: func(streamCtx context.Context, stream transport.Stream) {
+			s.serveRPCStream(streamCtx, stream, authPrincipal{})
+		},
 	}
+	_ = listener.Serve(ctx)
 }
 
 func (s *Server) verifyConnectionToken(ctx context.Context, mode protocol.TransportMode, candidate string) (authPrincipal, error) {

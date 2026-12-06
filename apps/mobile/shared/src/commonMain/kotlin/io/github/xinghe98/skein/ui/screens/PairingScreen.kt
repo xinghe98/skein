@@ -515,7 +515,7 @@ private fun PairingBundlePreviewCardPreview() {
                     wssUrl = "wss://100.84.12.9:49280/ws",
                     certFingerprintSha256 = "sha256:8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4",
                     relay = RelayEndpoint(
-                        relayUrl = "wss://relay.skein.example.net/v1/route",
+                        relayUrl = "https://relay.example.net",
                         routeId = "rt_9f82b1c4d5e6a708192a3b4c",
                         hostPublicKeyX25519 = "MC4CAQAwBQYDK2VuBCIEIJ8v4s1n7qZ0",
                     ),

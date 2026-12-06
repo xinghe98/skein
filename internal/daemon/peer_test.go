@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -19,8 +17,8 @@ import (
 
 	"github.com/xinghe98/skein/internal/adapter"
 	"github.com/xinghe98/skein/internal/daemon"
-	"github.com/xinghe98/skein/internal/relay"
 	"github.com/xinghe98/skein/internal/transport"
+	"github.com/xinghe98/skein/internal/transport/almarelay/relaytest"
 	"github.com/xinghe98/skein/pkg/protocol"
 )
 
@@ -282,20 +280,17 @@ func TestPeerScopedAuthTransportAndRBAC(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 
-	// Start in-process blind relay so we can verify TransportRelay rejects SKEIN_PEER_TOKEN.
-	relayHub := relay.NewHub(8)
-	relayMux := http.NewServeMux()
-	relayMux.Handle("/v1/route", relay.NewWSHandler(relayHub))
-	relaySrv := httptest.NewServer(relayMux)
-	defer relaySrv.Close()
-	relayWSURL := "ws" + strings.TrimPrefix(relaySrv.URL, "http") + "/v1/route"
+	// Start in-process mock yetone/alma-relay blind relay so we can verify TransportRelay rejects SKEIN_PEER_TOKEN.
+	relaySrv := relaytest.New(relaytest.Options{})
+	t.Cleanup(relaySrv.Close)
+	relayURL := relaySrv.URL()
 
 	drv := newPeerTestDriver(protocol.HarnessCodex, true)
 	homeDir := filepath.Join(t.TempDir(), "skein-home")
 	srv, _ := startTestServer(t, daemon.Config{
 		HomeDir:       homeDir,
 		WSSListen:     "127.0.0.1:0",
-		RelayURL:      relayWSURL,
+		RelayURL:      relayURL,
 		RelayAutoBind: true,
 		Drivers:       []adapter.Driver{drv},
 	})
@@ -497,21 +492,19 @@ func TestPeerScopedAuthTransportAndRBAC(t *testing.T) {
 	}
 
 	// SECURITY RED LINE #2: SKEIN_PEER_TOKEN MUST be rejected over TransportRelay.
+	if !relaySrv.WaitForAgent(5 * time.Second) {
+		t.Fatal("timed out waiting for outbound alma-relay agent registration")
+	}
 	ep := srv.RelayEndpoint()
 	if ep == nil {
 		t.Fatal("expected relay endpoint configured")
 	}
-	var relayStream transport.Stream
-	waitForCondition(t, 5*time.Second, "relay route bound", func() bool {
-		st, dErr := transport.NewRelayDialer().Dial(ctx, transport.EndpointConfig{
-			RelayFallback: ep,
-		})
-		if dErr != nil {
-			return false
-		}
-		relayStream = st
-		return true
+	relayStream, err := transport.NewRelayDialer().Dial(ctx, transport.EndpointConfig{
+		RelayFallback: ep,
 	})
+	if err != nil {
+		t.Fatalf("RelayDialer.Dial: %v", err)
+	}
 	relayCli := newTestRPCClient(relayStream)
 	defer relayCli.Close()
 	if err := relayCli.Call(ctx, protocol.MethodAuthHandshake, protocol.AuthHandshakeRequest{Token: peerToken}, &hsResp); err == nil {

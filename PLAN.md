@@ -10,12 +10,12 @@
 | 约束域 | 架构决策 | 红线 |
 | --- | --- | --- |
 | **统一控制面** | Go `skeind` 以结构化协议驱动四家 Harness（ACP + 原生 JSON-RPC/NDJSON），归一化时间线、WorkLog、Tool Call、审批流与 Diff；仅在 OAuth/交互命令时按需开启 Ghostty `libghostty-vt` PTY 逃生舱 | 绝不抓取 ANSI 屏幕拼凑主会话状态 |
-| **零遥测远程（四通道一等公民）** | 本机回环 WS（256-bit Token `0600`）+ 内置 SSH 隧道转发 + Tailscale/WireGuard 自托管 `wss://`（Ed25519 自签证书 SHA-256 指纹钉扎）+ **预留 E2EE 盲转发 Relay（`TransportRelay` / `cmd/skein-relay`，双端出站穿透 NAT/蜂窝网，可自托管或填自定义 Relay URL）**；单张配对码/QR 可同时携带直连 `wss://` 与 Relay 回退参数 | 代码级零遥测、无分析 SDK、无云账号锁定；Relay 仅盲转发端到端加密（X25519 + ChaCha20-Poly1305）密文，中继严禁解密或落盘明文 |
+| **零遥测远程（四通道一等公民）** | 本机回环 WS（256-bit Token `0600`）+ 内置 SSH 隧道转发 + Tailscale/WireGuard 自托管 `wss://`（Ed25519 自签证书 SHA-256 指纹钉扎）+ **零遥测 E2EE 盲转发 Relay（`TransportRelay` / 解耦 Provider 抽象 `internal/transport/relaybridge` + 默认 `yetone/alma-relay` 适配器 `internal/transport/almarelay`，双端出站穿透 NAT/蜂窝网，可自托管 `yetone/alma-relay` Node 或 Cloudflare Workers 实例）**；单张配对码/QR 可同时携带直连 `wss://` 与 Relay 回退参数 | 代码级零遥测、无分析 SDK、无云账号锁定；Relay 仅盲转发端到端加密（X25519 + ChaCha20-Poly1305）密文，宿主机桥接层对明文 HTTP 严格返回 `403`、仅放行 `/__skein_e2e__` E2EE WebSocket 隧道 |
 | **原生图形渲染** | 桌面端全栈纯 Go + **MyGo Native UI（`package ui`）**（Windows D3D11 + DirectWrite，macOS Metal，Linux OpenGL，`CGO_ENABLED=0`）；移动端采用 **Compose Multiplatform（KMP Android + iOS `:shared`）** + 原生 SwiftUI（iOS `ActivityKit` 灵动岛 Widget Extension） | **严禁 Electron 与任何 WebView（含禁止调用 MyGo 的 `Page` / `WebView` / `WKWebView` / Bun 前端链路）** |
-| **多端与前后端物理隔离** | `apps/desktop` 为全仓唯一依赖 `mygo` 的目录（`apps/desktop/internal/gui` 编译器级隔离）；`cmd/skeind`、`cmd/skein-relay`、`internal/*`、`pkg/protocol`、`pkg/mobile` 全部保持零 UI 依赖；`internal/vim` 与 `internal/plugin` 为**桌面端专属零 UI 依赖模态与插件核心**，移动端永久禁用且物理隔离 Vim 模式，仅复用 `internal/client` 与 `pkg/protocol` | `go list -deps ./cmd/skeind ./cmd/skein-relay ./pkg/... ./internal/...` 严禁包含 `mygo`；`go list -deps ./pkg/mobile/...` 及 `apps/mobile` 严禁包含 `internal/vim` 或 `internal/plugin` |
+| **多端与前后端物理隔离** | `apps/desktop` 为全仓唯一依赖 `mygo` 的目录（`apps/desktop/internal/gui` 编译器级隔离）；`cmd/skeind`、`internal/*`、`pkg/protocol`、`pkg/mobile` 全部保持零 UI 依赖；`internal/vim` 与 `internal/plugin` 为**桌面端专属零 UI 依赖模态与插件核心**，移动端永久禁用且物理隔离 Vim 模式，仅复用 `internal/client` 与 `pkg/protocol` | `go list -deps ./cmd/skeind ./pkg/... ./internal/...` 严禁包含 `mygo`；`go list -deps ./pkg/mobile/...` 及 `apps/mobile` 严禁包含 `internal/vim` 或 `internal/plugin` |
 | **Neovim 级自定义（桌面端专属）** | 全局 `ActionRegistry` + Mode×Context 分层 Keymap/Remap/Unbind/多步管线 + `~/.skein/*.toml` 热重载 + 零 CGo Lua 插件层（`internal/plugin`）+ 生命周期 Hooks + 外部工具集成；默认 `qwerty-hjkl`，内置 `colemak-neui`（以 `xinghe98/neovim_lua` 为黄金表达力基准） | 严禁把桌面交互或默认快捷键写死在 UI 组件里；`INSERT` 默认 `Enter` 发送 / `Shift+Enter` 换行（均可覆盖）；移动端纯原生触屏与灵动岛交互、不承载任何 Vim 模态 |
-| **跨平台（Win / macOS / Linux + Android / iOS）** | `cmd/skeind`、`cmd/skein-relay` 与 `apps/desktop` 全桌面 **`CGO_ENABLED=0`** 支持 Windows / macOS / Linux；`pkg/mobile` 严格遵循 `gomobile bind` 类型约束，导出 AAR / XCFramework 供统一 `apps/mobile`（KMP Android + iOS + SwiftUI 灵动岛）调用 | 严禁在业务逻辑中硬编码 Windows 路径分隔符、`im-select.exe` 或单平台系统调用；CI/验收必跑三平台 `GOOS=windows|darwin|linux` 交叉编译检查与 `scripts/check-parity.ps1` |
-| **国际化（`zh-CN` / `en-US`）** | 桌面端接入 MyGo 原生 `i18n`（`apps/desktop/locales/{en-US,zh-CN}.json`）；移动端统一由 `locales/mobile/{en-US,zh-CN}.json` 经 `cmd/skein-gen` 生成 KMP `SkeinStringsGen.kt`；`config.toml` 支持 `language = "auto" \| "zh-CN" \| "en-US"` 热切换 | 后端 `skeind`、`skein-relay`、`pkg/protocol` 与 `pkg/mobile` 保持语言无关（输出结构化错误码与参数）；UI 禁止散落硬编码文案与遥测营销词 |
+| **跨平台（Win / macOS / Linux + Android / iOS）** | `cmd/skeind` 与 `apps/desktop` 全桌面 **`CGO_ENABLED=0`** 支持 Windows / macOS / Linux；`pkg/mobile` 严格遵循 `gomobile bind` 类型约束，导出 AAR / XCFramework 供统一 `apps/mobile`（KMP Android + iOS + SwiftUI 灵动岛）调用 | 严禁在业务逻辑中硬编码 Windows 路径分隔符、`im-select.exe` 或单平台系统调用；CI/验收必跑三平台 `GOOS=windows|darwin|linux` 交叉编译检查与 `scripts/check-parity.ps1` |
+| **国际化（`zh-CN` / `en-US`）** | 桌面端接入 MyGo 原生 `i18n`（`apps/desktop/locales/{en-US,zh-CN}.json`）；移动端统一由 `locales/mobile/{en-US,zh-CN}.json` 经 `cmd/skein-gen` 生成 KMP `SkeinStringsGen.kt`；`config.toml` 支持 `language = "auto" \| "zh-CN" \| "en-US"` 热切换 | 后端 `skeind`、`pkg/protocol` 与 `pkg/mobile` 保持语言无关（输出结构化错误码与参数）；UI 禁止散落硬编码文案与遥测营销词 |
 | **Antigravity 合规** | 仅调用官方 `agy acp --stdio --disable-telemetry`，复用本机 OAuth 登录态 | **严禁调用 `agy -p` / `--print`**，写入单元测试与静态审计防回归 |
 | **全端四层同步对等** | 除物理隔离的桌面专属 Vim/Lua 插件与硬件键盘/`$EDITOR` 外，所有功能、协议扩展、6 套内置主题、设计 Token 与 UI/UX 改进均通过四层体系（Layer 1 `internal/client/presenter.go` + Layer 2 `cmd/skein-gen` + Layer 3 `spec/parity-manifest.json` / `scripts/check-parity.ps1` + Layer 4 `AGENTS.md` / `docs/cross-platform-workflow.md`）在 `apps/desktop` 与 `apps/mobile` 同步落盘 | 严禁“只做一端、另一端留缺口”；共享纯规则统一沉入 `pkg/protocol` 与 `internal/client/presenter.go`，主题与词条只改单一真源 |
 
@@ -44,11 +44,11 @@ flowchart TB
         PROTO["pkg/protocol + protocol/{schema/v1,fixtures}/*.json (JSON-RPC 2.0 / Events / Risk Boundaries / Handoff / E2EE Relay)"]
     end
 
-    subgraph Transport["零遥测四通道传输层 (internal/transport + internal/relay)"]
+    subgraph Transport["零遥测四通道传输层 (internal/transport · relaybridge + almarelay)"]
         LOC["模式 1: 本机回环 WS + 256-bit Token (~/.skein/daemon.json 0600)"]
         SSH["模式 2: SSH 隧道转发 (零开放端口)"]
         WSS["模式 3: Tailscale/WireGuard 直连 wss:// + Ed25519 指纹钉扎"]
-        REL["模式 4 (预留): 零遥测 E2EE 盲转发 Relay (cmd/skein-relay · 双端出站穿透 NAT/蜂窝网)"]
+        REL["模式 4: 零遥测 E2EE 盲转发 Relay (relaybridge + yetone/alma-relay · 双端出站穿透 NAT/蜂窝网)"]
     end
 
     subgraph Backend["无头后端引擎与记忆层 (cmd/skeind · 零 mygo/UI 依赖)"]
@@ -172,18 +172,16 @@ skein/
 ├── go.mod                          # module github.com/xinghe98/skein (go 1.27.3, mygo v0.11.1)
 ├── protocol/                       # 跨语言唯一协议源（Go / Kotlin / Swift 共享校验）
 │   ├── schema/v1/                  # JSON-RPC 2.0、Canonical Events、Pairing、E2EE Relay 规范
-│   └── fixtures/                   # 黄金 JSON 回归样本（含 Relay 密文信封）
+│   └── fixtures/                   # 黄金 JSON 回归样本（含双模配对、握手、事件流与错误码）
 ├── pkg/
 │   ├── protocol/                   # 前后端共享协议 DTO + 黄金样本测试（零外部依赖）
 │   └── mobile/                     # gomobile 兼容桥接门面（零 mygo/vim/plugin 依赖，导出 Android AAR / iOS XCFramework）
 ├── cmd/
-│   ├── skeind/                     # 无头后端引擎（零 mygo 依赖，静态单文件）
-│   └── skein-relay/                # 自托管零遥测 E2EE 盲转发中继服务（零 mygo 依赖，穿透双端 NAT）
+│   └── skeind/                     # 无头后端引擎（零 mygo 依赖，静态单文件）
 ├── internal/
 │   ├── config/                     # ~/.skein/{config,keymap,hooks}.toml、themes、daemon.json (0600)、热重载校验
 │   ├── store/                      # modernc.org/sqlite 事件溯源、会话与记忆持久化、after_seq & digest
-│   ├── transport/                  # 四通道传输抽象：local WS、SSH 隧道、直连 WSS（指纹钉扎）、E2EE Relay
-│   ├── relay/                      # 零遥测 E2EE 盲转发路由表、双端出站配对与密文流桥接核心
+│   ├── transport/                  # 四通道传输抽象：local WS、SSH 隧道、直连 WSS（指纹钉扎）、解耦 E2EE Relay（relaybridge/ + almarelay/）
 │   ├── worktree/                   # Git Worktree 生命周期、状态统计、Unified Patch Diff、线性合入
 │   ├── daemon/                     # RPC Router、Event Hub、Session Orchestrator、Global Approval Queue
 │   ├── adapter/                    # adapter.go + acp/ (OpenCode+agy) + codex/ + omp/ + pty/
@@ -200,7 +198,7 @@ skein/
 │   ├── android/                    # 原生 Android 客户端目录（Phase 2：Kotlin + Jetpack Compose + gomobile AAR）
 │   └── ios/                        # 原生 iOS 客户端目录（Phase 2：Swift + SwiftUI + gomobile XCFramework）
 ├── scripts/
-│   ├── build-daemon-linux.ps1      # 交叉编译远端 Linux amd64/arm64 零依赖 skeind 与 skein-relay
+│   ├── build-daemon-linux.ps1      # 交叉编译远端 Linux amd64/arm64 零依赖 skeind
 │   └── check-cross-compile.ps1     # 静态审计（非 desktop 零 mygo 依赖 + 移动端零 vim/plugin 物理隔离）+ 三平台 CGO_ENABLED=0 编译矩阵校验
 └── docs/
     ├── harness-protocols.md        # Wave 1A 实测的四家协议字段校准表
@@ -214,14 +212,14 @@ skein/
 
 ### Wave 0：底座初始化、多端目录分区、契约冻结与 Windows 手感冒烟（主 Agent 串行）
 - **Step 0.1 — 多端脚手架初始化**：初始化 `git`、根 `go.mod`、桌面端专属目录 `apps/desktop/{mygo.json,locales}`、移动端预留目录 `apps/{android,ios}` 与 `gomobile` 桥接包 `pkg/mobile`。
-- **Step 0.2 — 公共契约与 Relay 预留冻结**：冻结 `pkg/protocol`（含语言无关结构化错误码、`TransportRelay`、双模配对与 E2EE Relay 信封）、`protocol/schema/v1/`、`protocol/fixtures/*.json`、`internal/transport` 四模式拨号接口、`internal/relay` + `cmd/skein-relay` 盲转发骨架与 `internal/adapter/adapter.go`，跑通全部契约单测。
-- **Step 0.3 — T3 Code 排布 Windows 原生冒烟窗口**：跑起 `apps/desktop`（Sidebar + ChatHeader + 居中流式 `ui/markdown` + 悬浮 Composer/BranchToolbar + 右侧按需 `DiffView` + 底部按需终端 + 主题 / `zh-CN`↔`en-US` 双语 / `qwerty-hjkl`↔`colemak-neui` 热切换 + `InputMethod(false)` + `Enter` 发送 / `Shift+Enter` 换行），用 `MYGO_FRAME_STATS=all` 输出帧耗，并验证 `cmd/skeind`、`cmd/skein-relay` 与 `apps/desktop` 的 `GOOS=windows|darwin|linux` 交叉编译及非桌面包零 `mygo` 依赖审计通过。
+- **Step 0.2 — 公共契约与 Relay 适配边界冻结**：冻结 `pkg/protocol`（含语言无关结构化错误码、`TransportRelay` 与双模配对）、`protocol/schema/v1/`、`protocol/fixtures/*.json`、`internal/transport` 四模式拨号接口（含解耦 `relaybridge` Provider 抽象与 `almarelay` 适配器）与 `internal/adapter/adapter.go`，跑通全部契约单测。
+- **Step 0.3 — T3 Code 排布 Windows 原生冒烟窗口**：跑起 `apps/desktop`（Sidebar + ChatHeader + 居中流式 `ui/markdown` + 悬浮 Composer/BranchToolbar + 右侧按需 `DiffView` + 底部按需终端 + 主题 / `zh-CN`↔`en-US` 双语 / `qwerty-hjkl`↔`colemak-neui` 热切换 + `InputMethod(false)` + `Enter` 发送 / `Shift+Enter` 换行），用 `MYGO_FRAME_STATS=all` 输出帧耗，并验证 `cmd/skeind` 与 `apps/desktop` 的 `GOOS=windows|darwin|linux` 交叉编译及非桌面包零 `mygo` 依赖审计通过。
 - **验收门禁**：本机实测窗口流畅度与手感满意后再并行扇出 Wave 1。
 - *不派子 Agent 理由*：涉及 Go 1.27.3 工具链自动解析、MyGo 拉取、多端目录物理边界确立、本机 Direct3D 11 窗口实测与全局公共契约冻结，所有后续切片强依赖本波次。
 
 ### Wave 1：核心底座与自定义引擎（4 切片完全独立，并行扇出）
 - **Step 1A（`sa-protocol-scout`）— 四家 Harness 协议实测与 Schema 校准**：实测 `codex app-server generate-json-schema`、`omp --mode rpc`、`opencode acp`、`agy acp --stdio --disable-telemetry`（严禁 `-p`），输出 `docs/harness-protocols.md`。
-- **Step 1B（`sa-daemon-remote`）— 存储、记忆与零遥测远程传输层（含 Relay 通道）**：实现 `internal/config`、`internal/store`（`modernc.org/sqlite`、事件溯源、会话/记忆持久化、`after_seq`、`digest`）、`internal/transport`（回环 WS Token `0600`、自签 Ed25519 `wss://` + 指纹钉扎、SSH 隧道、E2EE Relay 拨号与出站注册接口）及 `internal/relay` 盲转发路由；单元测试全绿。
+- **Step 1B（`sa-daemon-remote`）— 存储、记忆与零遥测远程传输层（含 Relay 通道）**：实现 `internal/config`、`internal/store`（`modernc.org/sqlite`、事件溯源、会话/记忆持久化、`after_seq`、`digest`）、`internal/transport`（回环 WS Token `0600`、自签 Ed25519 `wss://` + 指纹钉扎、SSH 隧道、解耦 `relaybridge` Provider 抽象与 `almarelay` `yetone/alma-relay` E2EE Relay 拨号及出站桥接）；单元测试全绿。
 - **Step 1C（`sa-git-worktree`）— Git Worktree 与 Patch Diff 引擎**：实现 `internal/worktree`（仓库识别、worktree 生命周期、状态统计、标准 Unified Patch 输出直连 `editor.ParsePatch` / `SetPatchFiles`、线性合入）；临时仓库单测全绿。
 - **Step 1D（`sa-vim-engine`）— Neovim 级自定义引擎**：实现零 UI 依赖的 `internal/vim`（Action Registry、Hooks、9 模态 Mode×Context Keymap/Remap/Unbind/Pipeline、逻辑键匹配、`which-key`、Flash 算法、记忆 IME、TOML 校验热重载回退、`qwerty-hjkl` + `colemak-neui` 双 Preset）；`go test -race ./internal/vim` 高覆盖全绿。
 
@@ -229,7 +227,7 @@ skein/
 - **Step 2A（`sa-adapter-acp`）— 统一 ACP Adapter**：基于 `coder/acp-go-sdk` 实现 `internal/adapter/acp`（`opencode acp` + `agy acp --stdio --disable-telemetry`），内置禁 `-p`/`--print` 硬守卫单测。
 - **Step 2B（`sa-adapter-codex`）— Codex Adapter**：对照 Step 1A Schema 实现 `internal/adapter/codex`（`thread/*`、`turn/*`、Steer、Diff 与审批回调）。
 - **Step 2C（`sa-adapter-omp`）— OMP Adapter**：对照 Step 1A 校准表实现 `internal/adapter/omp`（`ready` 握手、`RpcCommand`/`RpcResponse`、`rpc_chunk` 重组与扩展 UI 请求）。
-- **Step 2D（`sa-daemon-core-pty`）— Daemon Core、跨平台 PTY 流与多平台发布**：组装 `internal/daemon`（RPC Router、Event Hub、多会话编排、Global Approval Queue）、`internal/adapter/pty`（`pty_windows.go` ConPTY + `pty_unix.go` macOS/Linux PTY 双向流，统一适配 `terminal.Options.Conn`）、`cmd/skeind`、`cmd/skein-relay` 与 `scripts/build-daemon-linux.ps1` / `scripts/check-cross-compile.ps1`（验证 `CGO_ENABLED=0` 下三平台静态编译且零 `mygo` 依赖）。
+- **Step 2D（`sa-daemon-core-pty`）— Daemon Core、跨平台 PTY 流与多平台发布**：组装 `internal/daemon`（RPC Router、Event Hub、多会话编排、Global Approval Queue）、`internal/adapter/pty`（`pty_windows.go` ConPTY + `pty_unix.go` macOS/Linux PTY 双向流，统一适配 `terminal.Options.Conn`）、`cmd/skeind` 与 `scripts/build-daemon-linux.ps1` / `scripts/check-cross-compile.ps1`（验证 `CGO_ENABLED=0` 下三平台静态编译且零 `mygo` 依赖）。
 
 ### Wave 3：桌面端全功能组装与真窗口验收
 - **Step 3A（`sa-go-client`，可与 Wave 2 末段并行）— 多主机客户端、Relay 回退与移动端桥接门面**：实现零 UI 依赖的 `internal/client`（多主机并发 WS/WSS/SSH/Relay 连接池、直连优先失败回退 E2EE Relay、证书指纹校验、本机 `skeind` 自动发现与拉起、`after_seq` 追帧、响应式状态投影与 PTY `Conn` 封装），并接通 `pkg/mobile` `gomobile` 桥接接口；Mock Server 单测全绿。

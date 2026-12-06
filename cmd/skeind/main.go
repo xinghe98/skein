@@ -3,7 +3,7 @@
 //
 // Hard Invariants:
 //   - Zero dependency on github.com/egoist/mygo or any GUI toolkit.
-//   - Zero telemetry, zero cloud accounts, zero third-party relays.
+//   - Zero telemetry, zero cloud accounts, zero plaintext relay access.
 package main
 
 import (
@@ -32,6 +32,7 @@ type runOptions struct {
 	ListenAddr  string
 	WSSListen   string
 	RelayURL    string
+	RelayKey    string
 	ShowVersion bool
 }
 
@@ -75,7 +76,8 @@ func parseFlags(args []string, errOut io.Writer) (runOptions, error) {
 	fs.StringVar(&opts.HomeDir, "home", "", "skein state/config directory (defaults to $SKEIN_HOME or ~/.skein)")
 	fs.StringVar(&opts.ListenAddr, "listen", "", "loopback or WireGuard/Tailscale listen address (defaults to config or 127.0.0.1:0)")
 	fs.StringVar(&opts.WSSListen, "wss-listen", "", "optional TLS 1.3 WSS listen address for remote pairing")
-	fs.StringVar(&opts.RelayURL, "relay-url", "", "optional E2EE blind-forwarding relay WebSocket URL")
+	fs.StringVar(&opts.RelayURL, "relay-url", "", "optional E2EE blind-forwarding relay URL (e.g. yetone/alma-relay https://relay.example.net)")
+	fs.StringVar(&opts.RelayKey, "relay-key", "", "optional relay registration key or JWT (falls back to SKEIN_RELAY_KEY env or daemon.relay_key)")
 	fs.BoolVar(&opts.ShowVersion, "version", false, "print skeind version and exit")
 	if err := fs.Parse(args); err != nil {
 		return runOptions{}, err
@@ -124,6 +126,14 @@ func run(ctx context.Context, opts runOptions) error {
 		relayURL = strings.TrimSpace(cfg.Daemon.RelayURL)
 	}
 
+	relayKey := strings.TrimSpace(opts.RelayKey)
+	if relayKey == "" {
+		relayKey = strings.TrimSpace(os.Getenv("SKEIN_RELAY_KEY"))
+	}
+	if relayKey == "" {
+		relayKey = strings.TrimSpace(cfg.Daemon.RelayKey)
+	}
+
 	srv, err := daemon.NewServer(ctx, daemon.Config{
 		HomeDir:         snap.HomeDir,
 		HostID:          "local",
@@ -132,6 +142,7 @@ func run(ctx context.Context, opts runOptions) error {
 		LoopbackListen:  listenAddr,
 		WSSListen:       wssListen,
 		RelayURL:        relayURL,
+		RelayKey:        relayKey,
 		RelayAutoBind:   relayAutoBind,
 		WriteEndpoint:   true,
 		Drivers:         builtinDrivers(cfg),

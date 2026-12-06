@@ -116,6 +116,7 @@ type DaemonConfig struct {
 	LoopbackListen string `toml:"loopback_listen" json:"loopback_listen"`
 	WSSListen      string `toml:"wss_listen" json:"wss_listen"`
 	RelayURL       string `toml:"relay_url" json:"relay_url"`
+	RelayKey       string `toml:"relay_key" json:"relay_key,omitempty"`
 	RelayAutoBind  bool   `toml:"relay_auto_bind" json:"relay_auto_bind"`
 }
 
@@ -154,6 +155,7 @@ func DefaultConfig() AppConfig {
 			LoopbackListen: "127.0.0.1:0",
 			WSSListen:      "",
 			RelayURL:       "",
+			RelayKey:       "",
 			RelayAutoBind:  false,
 		},
 		Notifications: NotificationsConfig{
@@ -293,6 +295,7 @@ show_tabline = false
 loopback_listen = "127.0.0.1:0"
 wss_listen = ""
 relay_url = ""
+relay_key = ""
 relay_auto_bind = false
 
 [peer]

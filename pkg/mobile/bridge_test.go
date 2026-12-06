@@ -23,8 +23,8 @@ import (
 	"time"
 
 	"github.com/xinghe98/skein/internal/client"
-	"github.com/xinghe98/skein/internal/relay"
 	"github.com/xinghe98/skein/internal/transport"
+	"github.com/xinghe98/skein/internal/transport/almarelay/relaytest"
 	"github.com/xinghe98/skein/pkg/mobile"
 	"github.com/xinghe98/skein/pkg/protocol"
 )
@@ -101,6 +101,40 @@ func (l *captureListener) OnSyncProgress(hostID string, localSeq, targetSeq int6
 		TargetSeq: targetSeq,
 	})
 	l.mu.Unlock()
+}
+
+func newMockRelayServer(t *testing.T) (*relaytest.Server, transport.RelayIdentity) {
+	t.Helper()
+	relaySrv := relaytest.New(relaytest.Options{})
+	t.Cleanup(relaySrv.Close)
+	relayID, err := transport.GenerateX25519Identity()
+	if err != nil {
+		t.Fatalf("GenerateX25519Identity: %v", err)
+	}
+	return relaySrv, relayID
+}
+
+func startMockRelayHost(
+	t *testing.T,
+	relaySrv *relaytest.Server,
+	relayID transport.RelayIdentity,
+	serveHostStream func(context.Context, transport.Stream),
+) context.Context {
+	t.Helper()
+	hostCtx, cancelHost := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	t.Cleanup(func() {
+		cancelHost()
+		<-done
+	})
+	go func() {
+		defer close(done)
+		_ = transport.NewRelayHostListener(relaySrv.URL(), relayID, serveHostStream).Serve(hostCtx)
+	}()
+	if !relaySrv.WaitForAgent(3 * time.Second) {
+		t.Fatal("timed out waiting for mock alma-relay host registration")
+	}
+	return hostCtx
 }
 
 func TestMobileStrictlyForbidsVimAndPlugin(t *testing.T) {
@@ -320,15 +354,8 @@ func TestMobileBridgeGomobileSignatureAudit(t *testing.T) {
 
 func TestMobileBridgeRelayFallbackRPCAndSecurityGate(t *testing.T) {
 	// 1. Set up real E2EE blind-forwarding relay + PairingManager + mock JSON-RPC host.
-	relayHub := relay.NewHub(16)
-	relaySrv := httptest.NewServer(relay.NewWSHandler(relayHub))
-	t.Cleanup(relaySrv.Close)
-	relayWSURL := "ws://" + strings.TrimPrefix(relaySrv.URL, "http://") + "/v1/route"
-
-	relayID, err := transport.GenerateX25519Identity()
-	if err != nil {
-		t.Fatalf("GenerateX25519Identity: %v", err)
-	}
+	relaySrv, relayID := newMockRelayServer(t)
+	relayURL := relaySrv.URL()
 	_, pinnedCertFP, err := transport.EnsureTLSIdentity(t.TempDir())
 	if err != nil {
 		t.Fatalf("EnsureTLSIdentity: %v", err)
@@ -344,7 +371,7 @@ func TestMobileBridgeRelayFallbackRPCAndSecurityGate(t *testing.T) {
 		WSSURL:                unreachableWSS,
 		CertFingerprintSHA256: pinnedCertFP,
 		Relay: &protocol.RelayEndpoint{
-			RelayURL:            relayWSURL,
+			RelayURL:            relayURL,
 			RouteID:             relayID.RouteID,
 			HostPublicKeyX25519: relayID.PublicKeyX25519,
 		},
@@ -431,26 +458,7 @@ func TestMobileBridgeRelayFallbackRPCAndSecurityGate(t *testing.T) {
 		}
 	}
 
-	hostCtx, cancelHost := context.WithCancel(context.Background())
-	t.Cleanup(cancelHost)
-	go func() {
-		for hostCtx.Err() == nil {
-			stream, aErr := transport.AcceptRelayStream(hostCtx, relayWSURL, relayID.RouteID, relayID, nil)
-			if aErr != nil {
-				if hostCtx.Err() != nil {
-					return
-				}
-				time.Sleep(15 * time.Millisecond)
-				continue
-			}
-			serveHostStream(hostCtx, stream)
-			_ = stream.Close()
-		}
-	}()
-	deadline := time.Now().Add(2 * time.Second)
-	for relayHub.ActiveRoutes() == 0 && time.Now().Before(deadline) {
-		time.Sleep(15 * time.Millisecond)
-	}
+	startMockRelayHost(t, relaySrv, relayID, serveHostStream)
 
 	bundle, err := pm.CreateBundle(context.Background())
 	if err != nil {
@@ -587,7 +595,7 @@ func TestMobileBridgeRelayFallbackRPCAndSecurityGate(t *testing.T) {
 		Mode:                  protocol.TransportWSS,
 		Address:               mitmWSS,
 		CertFingerprintSHA256: wrongExpectedFP,
-		RelayURL:              relayWSURL,
+		RelayURL:              relayURL,
 		RelayRouteID:          relayID.RouteID,
 		HostPublicKeyX25519:   relayID.PublicKeyX25519,
 	}
@@ -641,7 +649,7 @@ func TestMobileBridgeParsePairingPreviewJSON(t *testing.T) {
 		WSSURL:                "wss://100.84.12.9:49280/ws",
 		CertFingerprintSHA256: "sha256:8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4",
 		Relay: &protocol.RelayEndpoint{
-			RelayURL:            "wss://relay.skein.example.net/v1/route",
+			RelayURL:            "https://relay.example.net",
 			RouteID:             "rt_9f82b1c4d5e6a708192a3b4c",
 			HostPublicKeyX25519: "MC4CAQAwBQYDK2VuBCIEIJ8v4s1n7qZ0x2k9m3p5r7t9v1x3z5a7",
 		},
@@ -666,7 +674,7 @@ func TestMobileBridgeParsePairingPreviewJSON(t *testing.T) {
 		preview["cert_fingerprint_sha256"] != validBundle.CertFingerprintSHA256 ||
 		preview["has_direct_wss"] != true ||
 		preview["has_relay_fallback"] != true ||
-		preview["relay_url"] != "wss://relay.skein.example.net/v1/route" ||
+		preview["relay_url"] != "https://relay.example.net" ||
 		preview["relay_route_id"] != "rt_9f82b1c4d5e6a708192a3b4c" ||
 		preview["one_time_code"] != "SKN-9482-7310" ||
 		preview["expired"] != false {
@@ -768,7 +776,7 @@ func TestMobileBridgeParsePairingPreviewJSON(t *testing.T) {
 	}
 
 	// 9. Single-channel Relay-only sets has_direct_wss=false and has_relay_fallback=true.
-	relayOnlyRaw := `{"schema_version":"v1","host_name":"relay-only","relay":{"relay_url":"wss://relay.example.net/v1/route","route_id":"rt_only"}}`
+	relayOnlyRaw := `{"schema_version":"v1","host_name":"relay-only","relay":{"relay_url":"https://relay.example.net","route_id":"rt_only"}}`
 	relayOnlyOut, err := bridge.ParsePairingPreviewJSON(relayOnlyRaw)
 	if err != nil {
 		t.Fatalf("ParsePairingPreviewJSON(relay-only): %v", err)
@@ -779,7 +787,7 @@ func TestMobileBridgeParsePairingPreviewJSON(t *testing.T) {
 	}
 	if relayOnlyPreview["has_direct_wss"] != false ||
 		relayOnlyPreview["has_relay_fallback"] != true ||
-		relayOnlyPreview["relay_url"] != "wss://relay.example.net/v1/route" ||
+		relayOnlyPreview["relay_url"] != "https://relay.example.net" ||
 		relayOnlyPreview["relay_route_id"] != "rt_only" {
 		t.Fatalf("unexpected relay-only preview: %+v", relayOnlyPreview)
 	}
@@ -787,7 +795,7 @@ func TestMobileBridgeParsePairingPreviewJSON(t *testing.T) {
 	// 10. Relay-only with only route_id or only relay_url must be rejected by both preview and register.
 	for _, partialRelayRaw := range []string{
 		`{"schema_version":"v1","host_name":"partial-route","relay":{"route_id":"rt_only"}}`,
-		`{"schema_version":"v1","host_name":"partial-url","relay":{"relay_url":"wss://relay.example.net/v1/route"}}`,
+		`{"schema_version":"v1","host_name":"partial-url","relay":{"relay_url":"https://relay.example.net"}}`,
 	} {
 		out, err := bridge.ParsePairingPreviewJSON(partialRelayRaw)
 		if out != "" {
@@ -805,7 +813,7 @@ func TestMobileBridgeParsePairingPreviewJSON(t *testing.T) {
 	// 11. WSS + partial relay (missing relay_url or route_id) allows WSS preview with has_relay_fallback=false.
 	for _, wssPartialRelayRaw := range []string{
 		`{"schema_version":"v1","host_name":"wss-partial-route","wss_url":"wss://100.84.12.9:49280/ws","relay":{"route_id":"rt_only"}}`,
-		`{"schema_version":"v1","host_name":"wss-partial-url","wss_url":"wss://100.84.12.9:49280/ws","relay":{"relay_url":"wss://relay.example.net/v1/route"}}`,
+		`{"schema_version":"v1","host_name":"wss-partial-url","wss_url":"wss://100.84.12.9:49280/ws","relay":{"relay_url":"https://relay.example.net"}}`,
 	} {
 		out, err := bridge.ParsePairingPreviewJSON(wssPartialRelayRaw)
 		if err != nil {
@@ -822,15 +830,8 @@ func TestMobileBridgeParsePairingPreviewJSON(t *testing.T) {
 }
 
 func TestMobileBridgeRemoveHostAndProjectsApprovalsJSON(t *testing.T) {
-	relayHub := relay.NewHub(16)
-	relaySrv := httptest.NewServer(relay.NewWSHandler(relayHub))
-	t.Cleanup(relaySrv.Close)
-	relayWSURL := "ws://" + strings.TrimPrefix(relaySrv.URL, "http://") + "/v1/route"
-
-	relayID, err := transport.GenerateX25519Identity()
-	if err != nil {
-		t.Fatalf("GenerateX25519Identity: %v", err)
-	}
+	relaySrv, relayID := newMockRelayServer(t)
+	relayURL := relaySrv.URL()
 
 	var emptyMode atomic.Bool
 	serveHostStream := func(ctx context.Context, stream transport.Stream) {
@@ -896,26 +897,7 @@ func TestMobileBridgeRemoveHostAndProjectsApprovalsJSON(t *testing.T) {
 		}
 	}
 
-	hostCtx, cancelHost := context.WithCancel(context.Background())
-	t.Cleanup(cancelHost)
-	go func() {
-		for hostCtx.Err() == nil {
-			stream, aErr := transport.AcceptRelayStream(hostCtx, relayWSURL, relayID.RouteID, relayID, nil)
-			if aErr != nil {
-				if hostCtx.Err() != nil {
-					return
-				}
-				time.Sleep(15 * time.Millisecond)
-				continue
-			}
-			serveHostStream(hostCtx, stream)
-			_ = stream.Close()
-		}
-	}()
-	deadline := time.Now().Add(2 * time.Second)
-	for relayHub.ActiveRoutes() == 0 && time.Now().Before(deadline) {
-		time.Sleep(15 * time.Millisecond)
-	}
+	startMockRelayHost(t, relaySrv, relayID, serveHostStream)
 
 	bridge := mobile.NewBridge(&captureListener{})
 	defer bridge.Close()
@@ -924,8 +906,8 @@ func TestMobileBridgeRemoveHostAndProjectsApprovalsJSON(t *testing.T) {
 		ID:                  "host-mobile-rpc",
 		Name:                "mobile-rpc",
 		Mode:                protocol.TransportRelay,
-		Address:             relayWSURL,
-		RelayURL:            relayWSURL,
+		Address:             relayURL,
+		RelayURL:            relayURL,
 		RelayRouteID:        relayID.RouteID,
 		HostPublicKeyX25519: relayID.PublicKeyX25519,
 	}
@@ -1015,15 +997,8 @@ func TestMobileBridgeRemoveHostAndProjectsApprovalsJSON(t *testing.T) {
 }
 
 func TestMobileBridgeMultiAgentFacadeRoundtrip(t *testing.T) {
-	relayHub := relay.NewHub(16)
-	relaySrv := httptest.NewServer(relay.NewWSHandler(relayHub))
-	t.Cleanup(relaySrv.Close)
-	relayWSURL := "ws://" + strings.TrimPrefix(relaySrv.URL, "http://") + "/v1/route"
-
-	relayID, err := transport.GenerateX25519Identity()
-	if err != nil {
-		t.Fatalf("GenerateX25519Identity: %v", err)
-	}
+	relaySrv, relayID := newMockRelayServer(t)
+	relayURL := relaySrv.URL()
 
 	var (
 		mu              sync.Mutex
@@ -1402,26 +1377,7 @@ func TestMobileBridgeMultiAgentFacadeRoundtrip(t *testing.T) {
 		}
 	}
 
-	hostCtx, cancelHost := context.WithCancel(context.Background())
-	t.Cleanup(cancelHost)
-	go func() {
-		for hostCtx.Err() == nil {
-			stream, aErr := transport.AcceptRelayStream(hostCtx, relayWSURL, relayID.RouteID, relayID, nil)
-			if aErr != nil {
-				if hostCtx.Err() != nil {
-					return
-				}
-				time.Sleep(15 * time.Millisecond)
-				continue
-			}
-			serveHostStream(hostCtx, stream)
-			_ = stream.Close()
-		}
-	}()
-	deadline := time.Now().Add(2 * time.Second)
-	for relayHub.ActiveRoutes() == 0 && time.Now().Before(deadline) {
-		time.Sleep(15 * time.Millisecond)
-	}
+	hostCtx := startMockRelayHost(t, relaySrv, relayID, serveHostStream)
 
 	bridge := mobile.NewBridge(&captureListener{})
 	defer bridge.Close()
@@ -1430,8 +1386,8 @@ func TestMobileBridgeMultiAgentFacadeRoundtrip(t *testing.T) {
 		ID:                  "host-ma-mobile",
 		Name:                "ma-mobile",
 		Mode:                protocol.TransportRelay,
-		Address:             relayWSURL,
-		RelayURL:            relayWSURL,
+		Address:             relayURL,
+		RelayURL:            relayURL,
 		RelayRouteID:        relayID.RouteID,
 		HostPublicKeyX25519: relayID.PublicKeyX25519,
 	}
@@ -1699,15 +1655,8 @@ func TestMobileBridgeMultiAgentFacadeRoundtrip(t *testing.T) {
 }
 
 func TestMobileBridgePeerFacadeSnapshotAndEventsJSON(t *testing.T) {
-	relayHub := relay.NewHub(16)
-	relaySrv := httptest.NewServer(relay.NewWSHandler(relayHub))
-	t.Cleanup(relaySrv.Close)
-	relayWSURL := "ws://" + strings.TrimPrefix(relaySrv.URL, "http://") + "/v1/route"
-
-	relayID, err := transport.GenerateX25519Identity()
-	if err != nil {
-		t.Fatalf("GenerateX25519Identity: %v", err)
-	}
+	relaySrv, relayID := newMockRelayServer(t)
+	relayURL := relaySrv.URL()
 
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	seedPeerEv1, _ := protocol.NewEventEnvelope(1, 1, "sess-m1", "", now, protocol.EventPeerMessage, protocol.PeerMessagePayload{
@@ -1852,26 +1801,7 @@ func TestMobileBridgePeerFacadeSnapshotAndEventsJSON(t *testing.T) {
 		}
 	}
 
-	hostCtx, cancelHost := context.WithCancel(context.Background())
-	t.Cleanup(cancelHost)
-	go func() {
-		for hostCtx.Err() == nil {
-			stream, aErr := transport.AcceptRelayStream(hostCtx, relayWSURL, relayID.RouteID, relayID, nil)
-			if aErr != nil {
-				if hostCtx.Err() != nil {
-					return
-				}
-				time.Sleep(15 * time.Millisecond)
-				continue
-			}
-			serveHostStream(hostCtx, stream)
-			_ = stream.Close()
-		}
-	}()
-	deadline := time.Now().Add(2 * time.Second)
-	for relayHub.ActiveRoutes() == 0 && time.Now().Before(deadline) {
-		time.Sleep(15 * time.Millisecond)
-	}
+	startMockRelayHost(t, relaySrv, relayID, serveHostStream)
 
 	listener := &captureListener{}
 	bridge := mobile.NewBridge(listener)
@@ -1881,8 +1811,8 @@ func TestMobileBridgePeerFacadeSnapshotAndEventsJSON(t *testing.T) {
 		ID:                  "host-peer-mob",
 		Name:                "peer-mob",
 		Mode:                protocol.TransportRelay,
-		Address:             relayWSURL,
-		RelayURL:            relayWSURL,
+		Address:             relayURL,
+		RelayURL:            relayURL,
 		RelayRouteID:        relayID.RouteID,
 		HostPublicKeyX25519: relayID.PublicKeyX25519,
 	}
@@ -2059,15 +1989,8 @@ func (l *capturePTYListener) OnPTYClosed(ptyID string, errMsg string) {
 }
 
 func TestMobileBridgeExpandedFacadeAndPureRules(t *testing.T) {
-	relayHub := relay.NewHub(16)
-	relaySrv := httptest.NewServer(relay.NewWSHandler(relayHub))
-	t.Cleanup(relaySrv.Close)
-	relayWSURL := "ws://" + strings.TrimPrefix(relaySrv.URL, "http://") + "/v1/route"
-
-	relayID, err := transport.GenerateX25519Identity()
-	if err != nil {
-		t.Fatalf("GenerateX25519Identity: %v", err)
-	}
+	relaySrv, relayID := newMockRelayServer(t)
+	relayURL := relaySrv.URL()
 	_, pinnedFP, err := transport.EnsureTLSIdentity(t.TempDir())
 	if err != nil {
 		t.Fatalf("EnsureTLSIdentity: %v", err)
@@ -2078,7 +2001,7 @@ func TestMobileBridgeExpandedFacadeAndPureRules(t *testing.T) {
 		WSSURL:                "wss://127.0.0.1:49280/ws",
 		CertFingerprintSHA256: pinnedFP,
 		Relay: &protocol.RelayEndpoint{
-			RelayURL:            relayWSURL,
+			RelayURL:            relayURL,
 			RouteID:             relayID.RouteID,
 			HostPublicKeyX25519: relayID.PublicKeyX25519,
 		},
@@ -2426,26 +2349,7 @@ func TestMobileBridgeExpandedFacadeAndPureRules(t *testing.T) {
 		}
 	}
 
-	hostCtx, cancelHost := context.WithCancel(context.Background())
-	t.Cleanup(cancelHost)
-	go func() {
-		for hostCtx.Err() == nil {
-			stream, aErr := transport.AcceptRelayStream(hostCtx, relayWSURL, relayID.RouteID, relayID, nil)
-			if aErr != nil {
-				if hostCtx.Err() != nil {
-					return
-				}
-				time.Sleep(15 * time.Millisecond)
-				continue
-			}
-			serveHostStream(hostCtx, stream)
-			_ = stream.Close()
-		}
-	}()
-	deadline := time.Now().Add(2 * time.Second)
-	for relayHub.ActiveRoutes() == 0 && time.Now().Before(deadline) {
-		time.Sleep(15 * time.Millisecond)
-	}
+	startMockRelayHost(t, relaySrv, relayID, serveHostStream)
 
 	bridge := mobile.NewBridge(&captureListener{})
 	defer bridge.Close()
@@ -2456,8 +2360,8 @@ func TestMobileBridgeExpandedFacadeAndPureRules(t *testing.T) {
 			ID:                  "host-exp",
 			Name:                "exp-box",
 			Mode:                protocol.TransportRelay,
-			Address:             relayWSURL,
-			RelayURL:            relayWSURL,
+			Address:             relayURL,
+			RelayURL:            relayURL,
 			RelayRouteID:        relayID.RouteID,
 			HostPublicKeyX25519: relayID.PublicKeyX25519,
 		},
@@ -2690,15 +2594,8 @@ func TestMobileBridgeExpandedFacadeAndPureRules(t *testing.T) {
 }
 
 func TestMobileBridgeSnapshotCoalescerDualSpeed(t *testing.T) {
-	relayHub := relay.NewHub(16)
-	relaySrv := httptest.NewServer(relay.NewWSHandler(relayHub))
-	t.Cleanup(relaySrv.Close)
-	relayWSURL := "ws://" + strings.TrimPrefix(relaySrv.URL, "http://") + "/v1/route"
-
-	relayID, err := transport.GenerateX25519Identity()
-	if err != nil {
-		t.Fatalf("GenerateX25519Identity: %v", err)
-	}
+	relaySrv, relayID := newMockRelayServer(t)
+	relayURL := relaySrv.URL()
 
 	var (
 		streamMu   sync.Mutex
@@ -2765,26 +2662,7 @@ func TestMobileBridgeSnapshotCoalescerDualSpeed(t *testing.T) {
 		}
 	}
 
-	hostCtx, cancelHost := context.WithCancel(context.Background())
-	t.Cleanup(cancelHost)
-	go func() {
-		for hostCtx.Err() == nil {
-			stream, aErr := transport.AcceptRelayStream(hostCtx, relayWSURL, relayID.RouteID, relayID, nil)
-			if aErr != nil {
-				if hostCtx.Err() != nil {
-					return
-				}
-				time.Sleep(15 * time.Millisecond)
-				continue
-			}
-			serveHostStream(hostCtx, stream)
-			_ = stream.Close()
-		}
-	}()
-	deadline := time.Now().Add(2 * time.Second)
-	for relayHub.ActiveRoutes() == 0 && time.Now().Before(deadline) {
-		time.Sleep(15 * time.Millisecond)
-	}
+	startMockRelayHost(t, relaySrv, relayID, serveHostStream)
 
 	// Pass nil EventListener to also verify SnapshotListener works independently of EventListener.
 	bridge := mobile.NewBridge(nil)
@@ -2796,8 +2674,8 @@ func TestMobileBridgeSnapshotCoalescerDualSpeed(t *testing.T) {
 		ID:                  "host-coal",
 		Name:                "coal-box",
 		Mode:                protocol.TransportRelay,
-		Address:             relayWSURL,
-		RelayURL:            relayWSURL,
+		Address:             relayURL,
+		RelayURL:            relayURL,
 		RelayRouteID:        relayID.RouteID,
 		HostPublicKeyX25519: relayID.PublicKeyX25519,
 	}
@@ -2911,15 +2789,8 @@ func TestMobileBridgeSnapshotCoalescerDualSpeed(t *testing.T) {
 }
 
 func TestMobileBridgeFourChannelPTYLifecycle(t *testing.T) {
-	relayHub := relay.NewHub(16)
-	relaySrv := httptest.NewServer(relay.NewWSHandler(relayHub))
-	t.Cleanup(relaySrv.Close)
-	relayWSURL := "ws://" + strings.TrimPrefix(relaySrv.URL, "http://") + "/v1/route"
-
-	relayID, err := transport.GenerateX25519Identity()
-	if err != nil {
-		t.Fatalf("GenerateX25519Identity: %v", err)
-	}
+	relaySrv, relayID := newMockRelayServer(t)
+	relayURL := relaySrv.URL()
 
 	var (
 		ptyCounter atomic.Int64
@@ -3001,26 +2872,7 @@ func TestMobileBridgeFourChannelPTYLifecycle(t *testing.T) {
 		}
 	}
 
-	hostCtx, cancelHost := context.WithCancel(context.Background())
-	t.Cleanup(cancelHost)
-	go func() {
-		for hostCtx.Err() == nil {
-			stream, aErr := transport.AcceptRelayStream(hostCtx, relayWSURL, relayID.RouteID, relayID, nil)
-			if aErr != nil {
-				if hostCtx.Err() != nil {
-					return
-				}
-				time.Sleep(15 * time.Millisecond)
-				continue
-			}
-			serveHostStream(hostCtx, stream)
-			_ = stream.Close()
-		}
-	}()
-	deadline := time.Now().Add(2 * time.Second)
-	for relayHub.ActiveRoutes() == 0 && time.Now().Before(deadline) {
-		time.Sleep(15 * time.Millisecond)
-	}
+	startMockRelayHost(t, relaySrv, relayID, serveHostStream)
 
 	bridge := mobile.NewBridge(&captureListener{})
 	ptyListener := newCapturePTYListener()
@@ -3030,8 +2882,8 @@ func TestMobileBridgeFourChannelPTYLifecycle(t *testing.T) {
 		ID:                  "host-pty",
 		Name:                "pty-box",
 		Mode:                protocol.TransportRelay,
-		Address:             relayWSURL,
-		RelayURL:            relayWSURL,
+		Address:             relayURL,
+		RelayURL:            relayURL,
 		RelayRouteID:        relayID.RouteID,
 		HostPublicKeyX25519: relayID.PublicKeyX25519,
 	}
@@ -3233,15 +3085,8 @@ func TestMobileBridgePresenterStatelessHelpers(t *testing.T) {
 }
 
 func TestMobileBridgePresenterSnapshotProjections(t *testing.T) {
-	relayHub := relay.NewHub(16)
-	relaySrv := httptest.NewServer(relay.NewWSHandler(relayHub))
-	t.Cleanup(relaySrv.Close)
-	relayWSURL := "ws://" + strings.TrimPrefix(relaySrv.URL, "http://") + "/v1/route"
-
-	relayID, err := transport.GenerateX25519Identity()
-	if err != nil {
-		t.Fatalf("GenerateX25519Identity: %v", err)
-	}
+	relaySrv, relayID := newMockRelayServer(t)
+	relayURL := relaySrv.URL()
 
 	base := time.Date(2026, 12, 6, 18, 0, 0, 0, time.UTC)
 	mustEnv := func(seq uint64, sid, turnID string, ts time.Time, typ protocol.EventType, payload any) protocol.EventEnvelope {
@@ -3353,26 +3198,7 @@ func TestMobileBridgePresenterSnapshotProjections(t *testing.T) {
 		}
 	}
 
-	hostCtx, cancelHost := context.WithCancel(context.Background())
-	t.Cleanup(cancelHost)
-	go func() {
-		for hostCtx.Err() == nil {
-			stream, aErr := transport.AcceptRelayStream(hostCtx, relayWSURL, relayID.RouteID, relayID, nil)
-			if aErr != nil {
-				if hostCtx.Err() != nil {
-					return
-				}
-				time.Sleep(15 * time.Millisecond)
-				continue
-			}
-			serveHostStream(hostCtx, stream)
-			_ = stream.Close()
-		}
-	}()
-	deadline := time.Now().Add(2 * time.Second)
-	for relayHub.ActiveRoutes() == 0 && time.Now().Before(deadline) {
-		time.Sleep(15 * time.Millisecond)
-	}
+	startMockRelayHost(t, relaySrv, relayID, serveHostStream)
 
 	bridge := mobile.NewBridge(nil)
 	defer bridge.Close()
@@ -3381,8 +3207,8 @@ func TestMobileBridgePresenterSnapshotProjections(t *testing.T) {
 		ID:                  "host-pres",
 		Name:                "pres-box",
 		Mode:                protocol.TransportRelay,
-		Address:             relayWSURL,
-		RelayURL:            relayWSURL,
+		Address:             relayURL,
+		RelayURL:            relayURL,
 		RelayRouteID:        relayID.RouteID,
 		HostPublicKeyX25519: relayID.PublicKeyX25519,
 	})
@@ -3482,15 +3308,8 @@ func TestMobileBridgePresenterSnapshotProjections(t *testing.T) {
 }
 
 func TestMobileBridgeSessionActivitySummaryJSON(t *testing.T) {
-	relayHub := relay.NewHub(16)
-	relaySrv := httptest.NewServer(relay.NewWSHandler(relayHub))
-	t.Cleanup(relaySrv.Close)
-	relayWSURL := "ws://" + strings.TrimPrefix(relaySrv.URL, "http://") + "/v1/route"
-
-	relayID, err := transport.GenerateX25519Identity()
-	if err != nil {
-		t.Fatalf("GenerateX25519Identity: %v", err)
-	}
+	relaySrv, relayID := newMockRelayServer(t)
+	relayURL := relaySrv.URL()
 
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	ev1, _ := protocol.NewEventEnvelope(1, 1, "sess-act-mob", "turn-1", now, protocol.EventToolCallStarted, protocol.ToolCallPayload{
@@ -3558,26 +3377,7 @@ func TestMobileBridgeSessionActivitySummaryJSON(t *testing.T) {
 		}
 	}
 
-	hostCtx, cancelHost := context.WithCancel(context.Background())
-	t.Cleanup(cancelHost)
-	go func() {
-		for hostCtx.Err() == nil {
-			stream, aErr := transport.AcceptRelayStream(hostCtx, relayWSURL, relayID.RouteID, relayID, nil)
-			if aErr != nil {
-				if hostCtx.Err() != nil {
-					return
-				}
-				time.Sleep(15 * time.Millisecond)
-				continue
-			}
-			serveHostStream(hostCtx, stream)
-			_ = stream.Close()
-		}
-	}()
-	deadline := time.Now().Add(2 * time.Second)
-	for relayHub.ActiveRoutes() == 0 && time.Now().Before(deadline) {
-		time.Sleep(15 * time.Millisecond)
-	}
+	startMockRelayHost(t, relaySrv, relayID, serveHostStream)
 
 	bridge := mobile.NewBridge(&captureListener{})
 	defer bridge.Close()
@@ -3586,8 +3386,8 @@ func TestMobileBridgeSessionActivitySummaryJSON(t *testing.T) {
 		ID:                  "host-act-mob",
 		Name:                "act-mob",
 		Mode:                protocol.TransportRelay,
-		Address:             relayWSURL,
-		RelayURL:            relayWSURL,
+		Address:             relayURL,
+		RelayURL:            relayURL,
 		RelayRouteID:        relayID.RouteID,
 		HostPublicKeyX25519: relayID.PublicKeyX25519,
 	}

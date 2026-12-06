@@ -10,7 +10,7 @@
     - **桌面端**（`apps/desktop`：MyGo Native UI）为全仓**唯一允许引入 `github.com/egoist/mygo` 的目录**，其内部视图置于 `apps/desktop/internal/gui` 以由编译器物理封锁外部反向依赖；
     - **移动端**（`apps/mobile`：Compose Multiplatform KMP `:shared` 共享 Android + iOS UI 与状态，搭配薄壳 `:androidApp` 与薄壳原生 Swift `iosApp` + SwiftUI `ActivityKit` 灵动岛扩展）只做薄原生渲染与触屏/灵动岛交互转发，通过 `pkg/mobile`（`gomobile` 导出 AAR / XCFramework 桥接层）复用 Go 客户端核心与 Layer 1 共享 Presenter；
     - 所有客户端 UI 层均不承载 Agent 编排、工作区操作、持久化/记忆处理或业务决策。
-  - **后端引擎、中继与记忆层**（`cmd/skeind`、`cmd/skein-relay` 及 `internal/{daemon,adapter,store,transport,relay,worktree}`）独占会话状态机、事件溯源、历史/记忆存储、Git Worktree、远程控制与 E2EE 盲转发中继；**严禁引入 `github.com/egoist/mygo` 或任何 GUI 依赖**。
+  - **后端引擎与记忆层**（`cmd/skeind` 及 `internal/{daemon,adapter,store,transport,worktree}`）独占会话状态机、事件溯源、历史/记忆存储、Git Worktree、远程控制与解耦的 E2EE 盲转发中继适配层（`internal/transport/relaybridge` + `internal/transport/almarelay`）；**严禁引入 `github.com/egoist/mygo` 或任何 GUI 依赖**。
   - **桌面端专属模态与插件核心**（`internal/vim`、`internal/plugin`）：保持零 UI 框架依赖、可独立单元测试，但**仅供桌面端（`apps/desktop`）使用**；移动端（`pkg/mobile`、`apps/mobile`）永久禁用且物理隔离 Vim 模式与 Lua 插件层，严禁引入 `internal/vim` 或 `internal/plugin`。
   - **共享协议与跨端客户端层**（`internal/client`、`pkg/protocol`、`pkg/mobile`）：保持零 UI 与零 Vim/插件依赖，独占跨端共享 Presenter（`internal/client/presenter.go`），可独立测试并同时服务桌面端与 `gomobile` 移动端桥接（Android AAR / iOS XCFramework，移动端仅复用 `internal/client` 与 `pkg/protocol`）。
 - **交互皆可配置（桌面端）**：桌面端一切可操作功能通过统一 `ActionRegistry` 暴露，不在 UI 组件中写死快捷键或个人习惯；移动端专注纯原生触屏手势与系统级灵动岛交互。
@@ -28,7 +28,7 @@
 ## 不可违背的红线
 
 1. **零 Electron / 零 WebView**：桌面端仅使用 MyGo Native UI（`package ui`），严禁启用 WebView / `Page` / 前端构建链；移动端采用 Compose Multiplatform（KMP Android + iOS）与原生 SwiftUI（iOS 灵动岛 Widget Extension），严禁引入 `WebView` / `WKWebView`。
-2. **零遥测 / 端到端受控远程**：不引入任何分析 SDK 或云账号锁定；远程连接支持本机回环、SSH 隧道、Tailscale/WireGuard 自托管 `wss://`，以及**零遥测端到端加密（E2EE）盲转发 Relay**（`cmd/skein-relay`，支持自建或填写自定义兼容 Relay 地址，双端出站穿透 NAT，中继节点仅转发 AEAD 密文、无权解密明文载荷）。
+2. **零遥测 / 端到端受控远程**：不引入任何分析 SDK 或云账号锁定；远程连接支持本机回环、SSH 隧道、Tailscale/WireGuard 自托管 `wss://`，以及**零遥测端到端加密（E2EE）盲转发 Relay**（经解耦 Provider 抽象 `internal/transport/relaybridge` 默认对接可自托管的 `yetone/alma-relay` Node / Cloudflare Workers 适配器 `internal/transport/almarelay`，双端出站穿透 NAT；中继节点仅转发不透明 E2EE AEAD 密文，无权解密明文载荷，宿主机桥接层对明文 HTTP 严格返回 `403`、仅放行 `/__skein_e2e__` E2EE WebSocket 隧道）。
 3. **Antigravity 合规**：仅调用官方 `agy acp --stdio --disable-telemetry`，**严禁调用 `agy -p` / `--print`**。
 4. **全端同步演进（禁止跨端功能欠账）**：除物理隔离的桌面专属 Vim/Lua 插件与硬件键盘/`$EDITOR` 交互外，所有功能、协议扩展、主题与 UI/UX 实现均须在 `apps/desktop` 与 `apps/mobile` 同步实现并通过 `scripts/check-parity.ps1` 验收门禁，严禁以“先做一端、另一端后续再补”为由留下跨端断层。
 

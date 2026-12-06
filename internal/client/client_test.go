@@ -23,8 +23,8 @@ import (
 	"github.com/coder/websocket"
 	"github.com/xinghe98/skein/internal/client"
 	"github.com/xinghe98/skein/internal/config"
-	"github.com/xinghe98/skein/internal/relay"
 	"github.com/xinghe98/skein/internal/transport"
+	"github.com/xinghe98/skein/internal/transport/almarelay/relaytest"
 	"github.com/xinghe98/skein/pkg/protocol"
 )
 
@@ -1513,11 +1513,10 @@ func TestOptimisticMessageReconciliationAndDeliveryFailedRetry(t *testing.T) {
 // -----------------------------------------------------------------------------
 
 func TestDirectWSSUnreachableFallsBackToE2EERelayWithPairing(t *testing.T) {
-	// 1. Spin up real zero-telemetry skein-relay blind-forwarding server.
-	relayHub := relay.NewHub(16)
-	relaySrv := httptest.NewServer(relay.NewWSHandler(relayHub))
+	// 1. Spin up mock yetone/alma-relay blind-forwarding server.
+	relaySrv := relaytest.New(relaytest.Options{})
 	t.Cleanup(relaySrv.Close)
-	relayWSURL := "ws://" + strings.TrimPrefix(relaySrv.URL, "http://") + "/v1/route"
+	relayURL := relaySrv.URL()
 
 	// 2. Generate host X25519 identity + Ed25519 TLS identity + PairingManager.
 	relayID, err := transport.GenerateX25519Identity()
@@ -1543,7 +1542,7 @@ func TestDirectWSSUnreachableFallsBackToE2EERelayWithPairing(t *testing.T) {
 		WSSURL:                unreachableWSS,
 		CertFingerprintSHA256: certFP,
 		Relay: &protocol.RelayEndpoint{
-			RelayURL:            relayWSURL,
+			RelayURL:            relayURL,
 			RouteID:             relayID.RouteID,
 			HostPublicKeyX25519: relayID.PublicKeyX25519,
 		},
@@ -1557,16 +1556,22 @@ func TestDirectWSSUnreachableFallsBackToE2EERelayWithPairing(t *testing.T) {
 
 	mock := newMockDaemonServer("host-lab-gpu", "lab-gpu", "", pm)
 
-	// Start outbound host listener bound to skein-relay (serving one active stream
-	// before re-binding, matching skeind's serveOutboundRelayLoop).
+	// Start outbound host listener bound to alma-relay (matching skeind's serveOutboundRelayLoop).
 	hostCtx, cancelHost := context.WithCancel(context.Background())
-	t.Cleanup(cancelHost)
-	go serveRelayHostLoop(hostCtx, relayWSURL, relayID, mock.serveStream)
-
-	// Wait until host route is registered in relayHub.
-	waitForCondition(t, 2*time.Second, func() bool {
-		return relayHub.ActiveRoutes() == 1
+	hostDone := make(chan struct{})
+	go func() {
+		defer close(hostDone)
+		serveRelayHostLoop(hostCtx, relayURL, relayID, mock.serveStream)
+	}()
+	t.Cleanup(func() {
+		cancelHost()
+		<-hostDone
 	})
+
+	// Wait until host agent is registered on relaySrv.
+	if !relaySrv.WaitForAgent(5 * time.Second) {
+		t.Fatal("timed out waiting for outbound alma-relay agent registration")
+	}
 
 	var (
 		mu     sync.Mutex
@@ -1622,11 +1627,10 @@ func TestDirectWSSUnreachableFallsBackToE2EERelayWithPairing(t *testing.T) {
 }
 
 func TestSecurityGateWSSCertMismatchNeverFallsBackToRelay(t *testing.T) {
-	// 1. Start a live relay + host listener to prove fallback WOULD succeed if attempted.
-	relayHub := relay.NewHub(16)
-	relaySrv := httptest.NewServer(relay.NewWSHandler(relayHub))
+	// 1. Start a live alma-relay + host listener to prove fallback WOULD succeed if attempted.
+	relaySrv := relaytest.New(relaytest.Options{})
 	t.Cleanup(relaySrv.Close)
-	relayWSURL := "ws://" + strings.TrimPrefix(relaySrv.URL, "http://") + "/v1/route"
+	relayURL := relaySrv.URL()
 
 	relayID, err := transport.GenerateX25519Identity()
 	if err != nil {
@@ -1654,13 +1658,22 @@ func TestSecurityGateWSSCertMismatchNeverFallsBackToRelay(t *testing.T) {
 	wssURL := "wss://" + strings.TrimPrefix(wssSrv.URL, "https://") + "/ws"
 
 	hostCtx, cancelHost := context.WithCancel(context.Background())
-	t.Cleanup(cancelHost)
+	hostDone := make(chan struct{})
 	var relayContacted atomic.Bool
-	go serveRelayHostLoop(hostCtx, relayWSURL, relayID, func(ctx context.Context, s transport.Stream) {
-		relayContacted.Store(true)
-		mock.serveStream(ctx, s)
+	go func() {
+		defer close(hostDone)
+		serveRelayHostLoop(hostCtx, relayURL, relayID, func(ctx context.Context, s transport.Stream) {
+			relayContacted.Store(true)
+			mock.serveStream(ctx, s)
+		})
+	}()
+	t.Cleanup(func() {
+		cancelHost()
+		<-hostDone
 	})
-	waitForCondition(t, 2*time.Second, func() bool { return relayHub.ActiveRoutes() == 1 })
+	if !relaySrv.WaitForAgent(5 * time.Second) {
+		t.Fatal("timed out waiting for outbound alma-relay agent registration")
+	}
 
 	var (
 		mu     sync.Mutex
@@ -1682,7 +1695,7 @@ func TestSecurityGateWSSCertMismatchNeverFallsBackToRelay(t *testing.T) {
 		Mode:                  protocol.TransportWSS,
 		Address:               wssURL,
 		CertFingerprintSHA256: expectedPinnedFP,
-		RelayURL:              relayWSURL,
+		RelayURL:              relayURL,
 		RelayRouteID:          relayID.RouteID,
 		HostPublicKeyX25519:   relayID.PublicKeyX25519,
 	}, "tok-unused"); err != nil {
@@ -1724,10 +1737,9 @@ func TestSecurityGateWSSCertMismatchNeverFallsBackToRelay(t *testing.T) {
 }
 
 func TestRelayE2EEAuthFailedSurfacesStructuredErrorWithoutLooping(t *testing.T) {
-	relayHub := relay.NewHub(16)
-	relaySrv := httptest.NewServer(relay.NewWSHandler(relayHub))
+	relaySrv := relaytest.New(relaytest.Options{})
 	t.Cleanup(relaySrv.Close)
-	relayWSURL := "ws://" + strings.TrimPrefix(relaySrv.URL, "http://") + "/v1/route"
+	relayURL := relaySrv.URL()
 
 	actualRelayID, err := transport.GenerateX25519Identity()
 	if err != nil {
@@ -1740,9 +1752,18 @@ func TestRelayE2EEAuthFailedSurfacesStructuredErrorWithoutLooping(t *testing.T) 
 
 	mock := newMockDaemonServer("host-relay-spoof", "relay-spoof", "tok", nil)
 	hostCtx, cancelHost := context.WithCancel(context.Background())
-	t.Cleanup(cancelHost)
-	go serveRelayHostLoop(hostCtx, relayWSURL, actualRelayID, mock.serveStream)
-	waitForCondition(t, 2*time.Second, func() bool { return relayHub.ActiveRoutes() == 1 })
+	hostDone := make(chan struct{})
+	go func() {
+		defer close(hostDone)
+		serveRelayHostLoop(hostCtx, relayURL, actualRelayID, mock.serveStream)
+	}()
+	t.Cleanup(func() {
+		cancelHost()
+		<-hostDone
+	})
+	if !relaySrv.WaitForAgent(5 * time.Second) {
+		t.Fatal("timed out waiting for outbound alma-relay agent registration")
+	}
 
 	pool := client.NewPool(client.PoolOptions{})
 	defer pool.Close()
@@ -1751,8 +1772,8 @@ func TestRelayE2EEAuthFailedSurfacesStructuredErrorWithoutLooping(t *testing.T) 
 		ID:                  "host-relay-spoof",
 		Name:                "relay-spoof",
 		Mode:                protocol.TransportRelay,
-		Address:             relayWSURL,
-		RelayURL:            relayWSURL,
+		Address:             relayURL,
+		RelayURL:            relayURL,
 		RelayRouteID:        actualRelayID.RouteID,
 		HostPublicKeyX25519: wrongPinnedID.PublicKeyX25519,
 	}, "tok"); err != nil {
@@ -3800,18 +3821,7 @@ func readExact(t *testing.T, r io.Reader, n int) []byte {
 }
 
 func serveRelayHostLoop(ctx context.Context, relayURL string, id transport.RelayIdentity, handler func(context.Context, transport.Stream)) {
-	for ctx.Err() == nil {
-		stream, err := transport.AcceptRelayStream(ctx, relayURL, id.RouteID, id, nil)
-		if err != nil {
-			if ctx.Err() != nil {
-				return
-			}
-			time.Sleep(15 * time.Millisecond)
-			continue
-		}
-		handler(ctx, stream)
-		_ = stream.Close()
-	}
+	_ = transport.NewRelayHostListener(relayURL, id, handler).Serve(ctx)
 }
 
 func containsSubsequence(haystack, needle []client.ConnectionPhase) bool {

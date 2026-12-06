@@ -22,15 +22,6 @@ foreach ($arch in @("amd64", "arm64")) {
     }
     $daemonMB = [math]::Round((Get-Item $daemonFile).Length / 1MB, 2)
     Write-Host "  [OK] $daemonFile (${daemonMB} MB)" -ForegroundColor Green
-
-    $relayFile = Join-Path $outDir "skein-relay-linux-$arch"
-    Write-Host "==> Building static zero-telemetry skein-relay for linux/$arch..." -ForegroundColor Cyan
-    go build -trimpath -ldflags="-s -w" -o $relayFile ./cmd/skein-relay
-    if ($LASTEXITCODE -ne 0) {
-        throw "Failed building skein-relay for linux/$arch"
-    }
-    $relayMB = [math]::Round((Get-Item $relayFile).Length / 1MB, 2)
-    Write-Host "  [OK] $relayFile (${relayMB} MB)" -ForegroundColor Green
 }
 
 }

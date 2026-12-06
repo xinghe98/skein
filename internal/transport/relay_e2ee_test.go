@@ -1,25 +1,160 @@
 package transport_test
 
 import (
+	"bytes"
 	"context"
-	"encoding/base64"
-	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
-	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/coder/websocket"
-	"github.com/xinghe98/skein/internal/relay"
 	"github.com/xinghe98/skein/internal/transport"
+	"github.com/xinghe98/skein/internal/transport/almarelay/relaytest"
 	"github.com/xinghe98/skein/pkg/protocol"
 )
 
-func TestRelayE2EEFullRoundTripWrongStaticKeyAndFallbackRegistry(t *testing.T) {
+// memRawConn is a pure in-memory RawFrameConn pair used to test E2EE framing,
+// tampering, replay, reflection, and custom RelayProvider decoupling without
+// any network socket or concrete relay protocol dependency.
+type memRawConn struct {
+	rx        <-chan []byte
+	tx        chan<- []byte
+	selfClose func()
+	peerClose func()
+	closed    chan struct{}
+	intercept func(payload []byte, forward func([]byte), reflect func([]byte))
+	selfRx    chan<- []byte
+}
+
+func newMemRawPair(interceptC2H func(payload []byte, forward func([]byte), reflect func([]byte))) (clientRaw, hostRaw *memRawConn) {
+	c2h := make(chan []byte, 32)
+	h2c := make(chan []byte, 32)
+	cClosed := make(chan struct{})
+	hClosed := make(chan struct{})
+
+	var cOnce, hOnce sync.Once
+	closeClient := func() { cOnce.Do(func() { close(cClosed) }) }
+	closeHost := func() { hOnce.Do(func() { close(hClosed) }) }
+
+	clientRaw = &memRawConn{
+		rx:        h2c,
+		tx:        c2h,
+		selfRx:    h2c,
+		selfClose: closeClient,
+		peerClose: closeHost,
+		closed:    cClosed,
+		intercept: interceptC2H,
+	}
+	hostRaw = &memRawConn{
+		rx:        c2h,
+		tx:        h2c,
+		selfRx:    c2h,
+		selfClose: closeHost,
+		peerClose: closeClient,
+		closed:    hClosed,
+	}
+	return clientRaw, hostRaw
+}
+
+func (m *memRawConn) ReadRaw(ctx context.Context) ([]byte, error) {
+	select {
+	case msg := <-m.rx:
+		return bytes.Clone(msg), nil
+	case <-m.closed:
+		return nil, io.EOF
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (m *memRawConn) WriteRaw(ctx context.Context, payload []byte) error {
+	select {
+	case <-m.closed:
+		return io.EOF
+	case <-ctx.Done():
+		return ctx.Err()
+	default:
+	}
+	cp := bytes.Clone(payload)
+	sendTo := func(ch chan<- []byte, data []byte) {
+		select {
+		case ch <- bytes.Clone(data):
+		case <-m.closed:
+		case <-ctx.Done():
+		}
+	}
+	if m.intercept != nil {
+		m.intercept(cp, func(b []byte) { sendTo(m.tx, b) }, func(b []byte) { sendTo(m.selfRx, b) })
+		return nil
+	}
+	sendTo(m.tx, cp)
+	return nil
+}
+
+func (m *memRawConn) Close() error {
+	if m.selfClose != nil {
+		m.selfClose()
+	}
+	if m.peerClose != nil {
+		m.peerClose()
+	}
+	return nil
+}
+
+// stubMemoryRelayProvider proves complete decoupling: transport.RelayDialer and
+// transport.RelayHostListener work over ANY RelayProvider without alma-relay.
+type stubMemoryRelayProvider struct {
+	mu       sync.Mutex
+	acceptCh chan transport.RawFrameConn
+	dialed   atomic.Int32
+}
+
+func newStubMemoryRelayProvider() *stubMemoryRelayProvider {
+	return &stubMemoryRelayProvider{acceptCh: make(chan transport.RawFrameConn, 16)}
+}
+
+func (p *stubMemoryRelayProvider) Name() string { return "mem-stub" }
+
+func (p *stubMemoryRelayProvider) DialRaw(_ context.Context, _ transport.RelayClientConfig) (transport.RawFrameConn, error) {
+	p.dialed.Add(1)
+	c, h := newMemRawPair(nil)
+	p.acceptCh <- h
+	return c, nil
+}
+
+func (p *stubMemoryRelayProvider) ListenRaw(_ context.Context, _ transport.RelayHostConfig) (transport.RelayRawListener, error) {
+	return &stubMemoryListener{acceptCh: p.acceptCh, closed: make(chan struct{})}, nil
+}
+
+type stubMemoryListener struct {
+	acceptCh  chan transport.RawFrameConn
+	closed    chan struct{}
+	closeOnce sync.Once
+}
+
+func (l *stubMemoryListener) AcceptRaw(ctx context.Context) (transport.RawFrameConn, error) {
+	select {
+	case c := <-l.acceptCh:
+		return c, nil
+	case <-l.closed:
+		return nil, io.EOF
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (l *stubMemoryListener) Close() error {
+	l.closeOnce.Do(func() { close(l.closed) })
+	return nil
+}
+
+func TestRelayE2EEFullRoundTripMultiplexingWrongStaticKeyAndFallbackRegistry(t *testing.T) {
 	idPath := filepath.Join(t.TempDir(), "relay_identity.json")
 	hostID, err := transport.EnsureRelayIdentity(idPath)
 	if err != nil {
@@ -30,19 +165,20 @@ func TestRelayE2EEFullRoundTripWrongStaticKeyAndFallbackRegistry(t *testing.T) {
 		t.Fatalf("EnsureRelayIdentity(reload) mismatch: got %+v want %+v err=%v", reloadedID, hostID, err)
 	}
 
-	hub := relay.NewHub(32)
-	relaySrv := httptest.NewServer(relay.NewWSHandler(hub))
+	relaySrv := relaytest.New(relaytest.Options{
+		RegistrationKey: "test-secret-key",
+	})
 	defer relaySrv.Close()
-	relayWSURL := "ws" + strings.TrimPrefix(relaySrv.URL, "http")
 
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	// 1. Start RelayHostListener echoing JSON-RPC frames over E2EE.
+	// 1. Start RelayHostListener echoing JSON-RPC frames over yetone/alma-relay + E2EE.
 	listenerCtx, stopListener := context.WithCancel(ctx)
 	defer stopListener()
 
-	listener := transport.NewRelayHostListener(relayWSURL, hostID, func(sCtx context.Context, s transport.Stream) {
+	var connectedInfo atomic.Value
+	listener := transport.NewRelayHostListener(relaySrv.URL(), hostID, func(sCtx context.Context, s transport.Stream) {
 		for {
 			msg, rErr := s.ReadFrame(sCtx)
 			if rErr != nil {
@@ -53,15 +189,28 @@ func TestRelayE2EEFullRoundTripWrongStaticKeyAndFallbackRegistry(t *testing.T) {
 			}
 		}
 	})
-	go func() { _ = listener.Serve(listenerCtx) }()
-
-	// Wait briefly until host binds route in hub.
-	deadline := time.Now().Add(2 * time.Second)
-	for hub.ActiveRoutes() == 0 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
+	listener.HostName = "home-workstation"
+	listener.Version = "0.1.0-test"
+	listener.AuthKey = "test-secret-key"
+	listener.OnConnected = func(info transport.RelayConnectionInfo) {
+		connectedInfo.Store(info)
 	}
-	if hub.ActiveRoutes() != 1 {
-		t.Fatalf("expected 1 active relay route, got %d", hub.ActiveRoutes())
+
+	serveErrCh := make(chan error, 1)
+	go func() { serveErrCh <- listener.Serve(listenerCtx) }()
+
+	if !relaySrv.WaitForAgent(3 * time.Second) {
+		t.Fatal("timed out waiting for alma-relay host registration")
+	}
+
+	// Verify plaintext HTTP probing through alma-relay is strictly rejected with 403!
+	httpResp, err := http.Get(relaySrv.URL() + "/c/" + hostID.RouteID + "/api/secret")
+	if err != nil {
+		t.Fatalf("GET plaintext relay path: %v", err)
+	}
+	_ = httpResp.Body.Close()
+	if httpResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 Forbidden on plaintext HTTP probe, got %d", httpResp.StatusCode)
 	}
 
 	// 2. Test NewDefaultRegistry automatic fallback from unreachable WSS -> real E2EE Relay!
@@ -71,69 +220,70 @@ func TestRelayE2EEFullRoundTripWrongStaticKeyAndFallbackRegistry(t *testing.T) {
 		t.Fatal("NewDefaultRegistry missing one or more transport dialers")
 	}
 
-	clientStream, err := reg.Connect(ctx, transport.EndpointConfig{
-		HostID:                "home-workstation",
-		PrimaryMode:           protocol.TransportWSS,
-		Address:               "wss://127.0.0.1:1/ws", // Closed port -> triggers automatic E2EE Relay fallback
-		CertFingerprintSHA256: "sha256:" + strings.Repeat("c", 64),
-		RelayFallback: &protocol.RelayEndpoint{
-			RelayURL:            relayWSURL,
-			RouteID:             hostID.RouteID,
-			HostPublicKeyX25519: hostID.PublicKeyX25519,
-		},
-	})
-	if err != nil {
-		t.Fatalf("Registry.Connect via E2EE Relay fallback failed: %v", err)
+	// 3. Test 3 concurrent multiplexed E2EE clients sharing ONE outbound host tunnel!
+	var wg sync.WaitGroup
+	errCh := make(chan error, 3)
+	for cIdx := 0; cIdx < 3; cIdx++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			cs, dErr := reg.Connect(ctx, transport.EndpointConfig{
+				HostID:                "home-workstation",
+				PrimaryMode:           protocol.TransportWSS,
+				Address:               "wss://127.0.0.1:1/ws", // Closed port -> triggers automatic E2EE Relay fallback
+				CertFingerprintSHA256: "sha256:" + strings.Repeat("c", 64),
+				RelayFallback: &protocol.RelayEndpoint{
+					RelayURL:            relaySrv.URL(),
+					RouteID:             hostID.RouteID,
+					HostPublicKeyX25519: hostID.PublicKeyX25519,
+				},
+			})
+			if dErr != nil {
+				errCh <- fmt.Errorf("client %d Connect: %w", idx, dErr)
+				return
+			}
+			defer func() { _ = cs.Close() }()
+			if cs.Mode() != protocol.TransportRelay {
+				errCh <- fmt.Errorf("client %d Mode()=%q, want relay", idx, cs.Mode())
+				return
+			}
+			for j := 0; j < 3; j++ {
+				payload := []byte(fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"client":%d,"method":"daemon.ping"}`, j, idx))
+				if wErr := cs.WriteFrame(ctx, payload); wErr != nil {
+					errCh <- fmt.Errorf("client %d WriteFrame(%d): %w", idx, j, wErr)
+					return
+				}
+				reply, rErr := cs.ReadFrame(ctx)
+				if rErr != nil {
+					errCh <- fmt.Errorf("client %d ReadFrame(%d): %w", idx, j, rErr)
+					return
+				}
+				if string(reply) != "e2ee-echo:"+string(payload) {
+					errCh <- fmt.Errorf("client %d unexpected E2EE payload %q", idx, string(reply))
+					return
+				}
+			}
+		}(cIdx)
+	}
+	wg.Wait()
+	close(errCh)
+	for e := range errCh {
+		t.Fatal(e)
 	}
 
-	if clientStream.Mode() != protocol.TransportRelay {
-		t.Fatalf("Mode() = %q, want %q", clientStream.Mode(), protocol.TransportRelay)
-	}
-
-	for i := 0; i < 3; i++ {
-		payload := []byte(`{"jsonrpc":"2.0","id":1,"method":"daemon.ping"}`)
-		if err := clientStream.WriteFrame(ctx, payload); err != nil {
-			t.Fatalf("WriteFrame(%d): %v", i, err)
-		}
-		reply, err := clientStream.ReadFrame(ctx)
-		if err != nil {
-			t.Fatalf("ReadFrame(%d): %v", i, err)
-		}
-		if string(reply) != "e2ee-echo:"+string(payload) {
-			t.Fatalf("unexpected E2EE decrypted payload %q", string(reply))
-		}
-	}
-	_ = clientStream.Close()
-
-	// 3. Wrong HostStaticPub pinned by client -> must abort with ErrRelayE2EEAuthFailed and exact Args!
+	// 4. Wrong HostStaticPub pinned by client -> must abort with ErrRelayE2EEAuthFailed and exact Args,
+	// while the host listener stays healthy and serves the next valid client immediately!
 	otherHostID, err := transport.GenerateX25519Identity()
 	if err != nil {
 		t.Fatalf("GenerateX25519Identity: %v", err)
 	}
-	wrongRoute := "rt_wrongstatic0123456789abcd"
-	hostDone := make(chan error, 1)
-	go func() {
-		s, hErr := transport.AcceptRelayStream(ctx, relayWSURL, wrongRoute, hostID, nil)
-		if s != nil {
-			_ = s.Close()
-		}
-		hostDone <- hErr
-	}()
-
-	deadline = time.Now().Add(2 * time.Second)
-	for hub.ActiveRoutes() < 1 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	// Small wait to ensure wrongRoute is bound by AcceptRelayStream.
-	time.Sleep(30 * time.Millisecond)
-
 	relayDialer := transport.NewRelayDialer()
 	_, err = relayDialer.Dial(ctx, transport.EndpointConfig{
 		HostID:      "impersonated-host",
 		PrimaryMode: protocol.TransportRelay,
 		RelayFallback: &protocol.RelayEndpoint{
-			RelayURL:            relayWSURL,
-			RouteID:             wrongRoute,
+			RelayURL:            relaySrv.URL(),
+			RouteID:             hostID.RouteID,
 			HostPublicKeyX25519: otherHostID.PublicKeyX25519,
 		},
 	})
@@ -146,14 +296,44 @@ func TestRelayE2EEFullRoundTripWrongStaticKeyAndFallbackRegistry(t *testing.T) {
 		rpcErr.Args["actual"] != hostID.PublicKeyX25519 {
 		t.Fatalf("unexpected ErrRelayE2EEAuthFailed Args: %+v", rpcErr.Args)
 	}
-	<-hostDone
+
+	// Subsequent valid client still connects immediately over the same outbound host tunnel.
+	validStream, err := relayDialer.Dial(ctx, transport.EndpointConfig{
+		HostID:      "home-workstation",
+		PrimaryMode: protocol.TransportRelay,
+		RelayFallback: &protocol.RelayEndpoint{
+			RelayURL:            relaySrv.URL(),
+			RouteID:             hostID.RouteID,
+			HostPublicKeyX25519: hostID.PublicKeyX25519,
+		},
+	})
+	if err != nil {
+		t.Fatalf("valid Dial after failed handshake: %v", err)
+	}
+	if err := validStream.WriteFrame(ctx, []byte("still-alive")); err != nil {
+		t.Fatalf("WriteFrame: %v", err)
+	}
+	got, err := validStream.ReadFrame(ctx)
+	if err != nil || string(got) != "e2ee-echo:still-alive" {
+		t.Fatalf("ReadFrame after recovery: got %q err=%v", string(got), err)
+	}
+	_ = validStream.Close()
+
+	stopListener()
+	select {
+	case sErr := <-serveErrCh:
+		if sErr != nil {
+			t.Fatalf("expected nil from Serve on ctx cancel, got %v", sErr)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for RelayHostListener.Serve to exit on ctx cancel")
+	}
 }
 
-// TestRelayE2EETamperReplayAndReflectionRejection spins up an adversarial relay
-// that records post-handshake ciphertext frames and injects replayed seq, tampered
-// ciphertext, or reflected sender role frames to verify cryptographic rejection.
+// TestRelayE2EETamperReplayAndReflectionRejection verifies cryptographic rejection
+// directly over an adversarial in-memory RawFrameConn (zero relay server coupling).
 func TestRelayE2EETamperReplayAndReflectionRejection(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
 	hostID, err := transport.GenerateX25519Identity()
@@ -170,95 +350,36 @@ func TestRelayE2EETamperReplayAndReflectionRejection(t *testing.T) {
 
 	runAttack := func(t *testing.T, kind attackKind) {
 		t.Helper()
-		var (
-			mu         sync.Mutex
-			hostConn   *websocket.Conn
-			clientConn *websocket.Conn
-		)
 
-		advRelay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			c, aErr := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
-			if aErr != nil {
+		intercept := func(payload []byte, forward func([]byte), reflect func([]byte)) {
+			// Pass handshake frames (0x01, 0x02, 0x03) untouched; attack only 0x10 data frames.
+			if len(payload) == 0 || payload[0] != 0x10 {
+				forward(payload)
 				return
 			}
-			defer func() { _ = c.CloseNow() }()
-
-			_, bindRaw, rErr := c.Read(r.Context())
-			if rErr != nil {
-				return
+			switch kind {
+			case attackTamperCiphertext:
+				tampered := bytes.Clone(payload)
+				tampered[len(tampered)-1] ^= 0xff
+				forward(tampered)
+			case attackReplaySeq:
+				forward(payload)
+				forward(payload)
+			case attackReflectToSender:
+				reflect(payload)
 			}
-			var bind protocol.RelayEnvelope
-			_ = json.Unmarshal(bindRaw, &bind)
+		}
 
-			mu.Lock()
-			if bind.Role == protocol.RelayRoleHost {
-				hostConn = c
-			} else {
-				clientConn = c
-			}
-			hc, cc := hostConn, clientConn
-			mu.Unlock()
+		clientRaw, hostRaw := newMemRawPair(intercept)
+		defer func() {
+			_ = clientRaw.Close()
+			_ = hostRaw.Close()
+		}()
 
-			if hc != nil && cc != nil {
-				ready, _ := json.Marshal(protocol.RelayEnvelope{
-					SchemaVersion: protocol.SchemaVersion,
-					Type:          protocol.RelayFrameReady,
-					RouteID:       bind.RouteID,
-				})
-				_ = hc.Write(r.Context(), websocket.MessageText, ready)
-				_ = cc.Write(r.Context(), websocket.MessageText, ready)
-			}
-
-			for {
-				_, raw, loopErr := c.Read(r.Context())
-				if loopErr != nil {
-					return
-				}
-				var env protocol.RelayEnvelope
-				_ = json.Unmarshal(raw, &env)
-
-				mu.Lock()
-				dst := hostConn
-				if bind.Role == protocol.RelayRoleHost {
-					dst = clientConn
-				}
-				mu.Unlock()
-				if dst == nil {
-					continue
-				}
-
-				// Handshake envelopes have Seq == 0; forward untouched so handshake completes.
-				if env.Seq == 0 {
-					_ = dst.Write(r.Context(), websocket.MessageText, raw)
-					continue
-				}
-
-				switch kind {
-				case attackTamperCiphertext:
-					ct, _ := base64.RawURLEncoding.DecodeString(env.Ciphertext)
-					ct[0] ^= 0xff
-					env.Ciphertext = base64.RawURLEncoding.EncodeToString(ct)
-					tamperedRaw, _ := json.Marshal(env)
-					_ = dst.Write(r.Context(), websocket.MessageText, tamperedRaw)
-
-				case attackReplaySeq:
-					// Deliver seq=1 once, then immediately replay the exact same seq=1 frame!
-					_ = dst.Write(r.Context(), websocket.MessageText, raw)
-					_ = dst.Write(r.Context(), websocket.MessageText, raw)
-
-				case attackReflectToSender:
-					// Reflect client's own ciphertext frame back to client!
-					_ = c.Write(r.Context(), websocket.MessageText, raw)
-				}
-			}
-		}))
-		defer advRelay.Close()
-
-		wsURL := "ws" + strings.TrimPrefix(advRelay.URL, "http")
 		hostStreamCh := make(chan transport.Stream, 1)
 		hostErrCh := make(chan error, 1)
 		go func() {
-			s, hErr := transport.AcceptRelayStream(ctx, wsURL, hostID.RouteID, hostID, nil)
+			s, hErr := transport.UpgradeHostE2EE(ctx, hostRaw, hostID.RouteID, hostID)
 			if hErr != nil {
 				hostErrCh <- hErr
 				return
@@ -266,19 +387,9 @@ func TestRelayE2EETamperReplayAndReflectionRejection(t *testing.T) {
 			hostStreamCh <- s
 		}()
 
-		time.Sleep(25 * time.Millisecond)
-
-		clientStream, dErr := transport.NewRelayDialer().Dial(ctx, transport.EndpointConfig{
-			HostID:      "devbox",
-			PrimaryMode: protocol.TransportRelay,
-			RelayFallback: &protocol.RelayEndpoint{
-				RelayURL:            wsURL,
-				RouteID:             hostID.RouteID,
-				HostPublicKeyX25519: hostID.PublicKeyX25519,
-			},
-		})
+		clientStream, dErr := transport.UpgradeClientE2EE(ctx, clientRaw, hostID.RouteID, "devbox", hostID.PublicKeyX25519)
 		if dErr != nil {
-			t.Fatalf("client Dial failed before data attack: %v", dErr)
+			t.Fatalf("UpgradeClientE2EE: %v", dErr)
 		}
 		defer func() { _ = clientStream.Close() }()
 
@@ -287,7 +398,7 @@ func TestRelayE2EETamperReplayAndReflectionRejection(t *testing.T) {
 		case hostStream = <-hostStreamCh:
 			defer func() { _ = hostStream.Close() }()
 		case hErr := <-hostErrCh:
-			t.Fatalf("host handshake failed: %v", hErr)
+			t.Fatalf("UpgradeHostE2EE: %v", hErr)
 		}
 
 		if err := clientStream.WriteFrame(ctx, []byte("secret-rpc-frame")); err != nil {
@@ -333,14 +444,10 @@ func TestRelayE2EETamperReplayAndReflectionRejection(t *testing.T) {
 	})
 }
 
-func TestRelayHostListenerContinuesAfterHandshakeFailure(t *testing.T) {
+func TestRelayDecoupledCustomProviderAndInvalidConfig(t *testing.T) {
 	hostID, err := transport.GenerateX25519Identity()
 	if err != nil {
-		t.Fatalf("GenerateX25519Identity(host): %v", err)
-	}
-	wrongHostID, err := transport.GenerateX25519Identity()
-	if err != nil {
-		t.Fatalf("GenerateX25519Identity(wrong): %v", err)
+		t.Fatalf("GenerateX25519Identity: %v", err)
 	}
 
 	// Invalid static config must return immediately without looping.
@@ -354,121 +461,53 @@ func TestRelayHostListenerContinuesAfterHandshakeFailure(t *testing.T) {
 		}
 	}
 
-	hub := relay.NewHub(32)
-	relaySrv := httptest.NewServer(relay.NewWSHandler(hub))
-	defer relaySrv.Close()
-	relayWSURL := "ws" + strings.TrimPrefix(relaySrv.URL, "http")
-
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	// Verify swapping in a non-alma-relay custom RelayProvider works seamlessly
+	// with zero changes to E2EE, RelayDialer, RelayHostListener, or Registry!
+	customProvider := newStubMemoryRelayProvider()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
 	listenerCtx, stopListener := context.WithCancel(ctx)
 	defer stopListener()
 
-	listener := transport.NewRelayHostListener(relayWSURL, hostID, func(sCtx context.Context, s transport.Stream) {
-		for {
-			msg, rErr := s.ReadFrame(sCtx)
-			if rErr != nil {
-				return
-			}
-			if wErr := s.WriteFrame(sCtx, append([]byte("recovered:"), msg...)); wErr != nil {
-				return
-			}
+	listener := transport.NewRelayHostListener("https://custom.relay.invalid", hostID, func(sCtx context.Context, s transport.Stream) {
+		msg, rErr := s.ReadFrame(sCtx)
+		if rErr == nil {
+			_ = s.WriteFrame(sCtx, append([]byte("custom:"), msg...))
 		}
 	})
+	listener.Provider = customProvider
+	serveDone := make(chan error, 1)
+	go func() { serveDone <- listener.Serve(listenerCtx) }()
 
-	serveErrCh := make(chan error, 1)
-	go func() {
-		serveErrCh <- listener.Serve(listenerCtx)
-	}()
-
-	waitForActiveRoutes := func(want int) {
-		t.Helper()
-		deadline := time.Now().Add(2 * time.Second)
-		for hub.ActiveRoutes() != want && time.Now().Before(deadline) {
-			time.Sleep(10 * time.Millisecond)
-		}
-		if hub.ActiveRoutes() != want {
-			t.Fatalf("expected %d active route(s), got %d", want, hub.ActiveRoutes())
-		}
-	}
-
-	waitForActiveRoutes(1)
-
-	// 1. First client presents wrong pinned host key -> handshake fails on both sides.
-	dialer := transport.NewRelayDialer()
-	_, err = dialer.Dial(ctx, transport.EndpointConfig{
-		HostID:      "devbox",
+	reg := transport.NewDefaultRegistry(transport.WithRelayProvider(customProvider))
+	stream, err := reg.Connect(ctx, transport.EndpointConfig{
+		HostID:      "custom-box",
 		PrimaryMode: protocol.TransportRelay,
 		RelayFallback: &protocol.RelayEndpoint{
-			RelayURL:            relayWSURL,
+			RelayURL:            "https://custom.relay.invalid",
 			RouteID:             hostID.RouteID,
-			HostPublicKeyX25519: wrongHostID.PublicKeyX25519,
+			HostPublicKeyX25519: hostID.PublicKeyX25519,
 		},
 	})
-	var rpcErr *protocol.RPCError
-	if !errors.As(err, &rpcErr) || rpcErr.ErrorCode != protocol.ErrRelayE2EEAuthFailed {
-		t.Fatalf("expected ErrRelayE2EEAuthFailed on first attempt, got %v", err)
+	if err != nil {
+		t.Fatalf("Connect over custom RelayProvider: %v", err)
 	}
-
-	// Ensure listener did NOT exit after handshake failure and let Serve complete
-	// its backoff + fresh host bind before dialing the second valid client.
-	select {
-	case serveErr := <-serveErrCh:
-		t.Fatalf("RelayHostListener.Serve exited unexpectedly after handshake failure: %v", serveErr)
-	default:
-	}
-
-	// 2. Second attempt with valid host public key connects and exchanges RPC frames cleanly.
-	var stream transport.Stream
-	rebindDeadline := time.Now().Add(2 * time.Second)
-	for {
-		select {
-		case serveErr := <-serveErrCh:
-			t.Fatalf("RelayHostListener.Serve exited unexpectedly while rebinding: %v", serveErr)
-		default:
-		}
-		stream, err = dialer.Dial(ctx, transport.EndpointConfig{
-			HostID:      "devbox",
-			PrimaryMode: protocol.TransportRelay,
-			RelayFallback: &protocol.RelayEndpoint{
-				RelayURL:            relayWSURL,
-				RouteID:             hostID.RouteID,
-				HostPublicKeyX25519: hostID.PublicKeyX25519,
-			},
-		})
-		if err == nil {
-			break
-		}
-		var dialRPCErr *protocol.RPCError
-		if errors.As(err, &dialRPCErr) && dialRPCErr.ErrorCode == protocol.ErrRelayRouteNotFound && time.Now().Before(rebindDeadline) {
-			time.Sleep(20 * time.Millisecond)
-			continue
-		}
-		t.Fatalf("second valid Dial after failed handshake failed: %v", err)
-	}
-
-	payload := []byte(`{"jsonrpc":"2.0","id":42,"method":"daemon.ping"}`)
-	if err := stream.WriteFrame(ctx, payload); err != nil {
+	if err := stream.WriteFrame(ctx, []byte("hello-decoupled")); err != nil {
 		t.Fatalf("WriteFrame: %v", err)
 	}
 	reply, err := stream.ReadFrame(ctx)
-	if err != nil {
-		t.Fatalf("ReadFrame: %v", err)
-	}
-	if string(reply) != "recovered:"+string(payload) {
-		t.Fatalf("unexpected reply %q", string(reply))
+	if err != nil || string(reply) != "custom:hello-decoupled" {
+		t.Fatalf("unexpected reply %q (err=%v)", string(reply), err)
 	}
 	_ = stream.Close()
 
-	// Cancel listener context -> Serve must return nil.
+	if customProvider.dialed.Load() != 1 {
+		t.Fatalf("expected custom RelayProvider DialRaw called once, got %d", customProvider.dialed.Load())
+	}
+
 	stopListener()
-	select {
-	case serveErr := <-serveErrCh:
-		if serveErr != nil {
-			t.Fatalf("expected nil from Serve on ctx cancel, got %v", serveErr)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for RelayHostListener.Serve to exit on ctx cancel")
+	if sErr := <-serveDone; sErr != nil {
+		t.Fatalf("expected nil on listener cancel, got %v", sErr)
 	}
 }

@@ -4,11 +4,12 @@ package transport
 type RegistryOption func(*defaultRegistryOptions)
 
 type defaultRegistryOptions struct {
-	localDialer *LocalDialer
-	sshOptions  SSHOptions
-	sshDialer   *SSHDialer
-	wssDialer   *WSSDialer
-	relayDialer *RelayDialer
+	localDialer   *LocalDialer
+	sshOptions    SSHOptions
+	sshDialer     *SSHDialer
+	wssDialer     *WSSDialer
+	relayProvider RelayProvider
+	relayDialer   *RelayDialer
 }
 
 // WithLocalDialer overrides the default LocalDialer in NewDefaultRegistry.
@@ -36,6 +37,14 @@ func WithSSHDialer(d *SSHDialer) RegistryOption {
 func WithWSSDialer(d *WSSDialer) RegistryOption {
 	return func(o *defaultRegistryOptions) {
 		o.wssDialer = d
+	}
+}
+
+// WithRelayProvider configures the decoupled RelayProvider used by the
+// default RelayDialer in NewDefaultRegistry when WithRelayDialer is not set.
+func WithRelayProvider(p RelayProvider) RegistryOption {
+	return func(o *defaultRegistryOptions) {
+		o.relayProvider = p
 	}
 }
 
@@ -70,7 +79,7 @@ func NewDefaultRegistry(opts ...RegistryOption) *Registry {
 	}
 	relayD := cfg.relayDialer
 	if relayD == nil {
-		relayD = NewRelayDialer()
+		relayD = NewRelayDialerWithProvider(cfg.relayProvider)
 	}
 
 	reg := NewRegistry()

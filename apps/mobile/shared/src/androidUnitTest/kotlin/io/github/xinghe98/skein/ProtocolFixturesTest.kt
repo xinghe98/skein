@@ -12,7 +12,6 @@ import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.ProtocolJson
 import io.github.xinghe98.skein.protocol.QueueTurnResult
 import io.github.xinghe98.skein.protocol.RPCResponseFrame
-import io.github.xinghe98.skein.protocol.RelayEnvelope
 import io.github.xinghe98.skein.protocol.SessionTimeline
 import io.github.xinghe98.skein.protocol.ThoughtDeltaPayload
 import io.github.xinghe98.skein.protocol.TurnQueuedPayload
@@ -44,6 +43,7 @@ class ProtocolFixturesTest {
         assertEquals("wss://100.84.12.9:49280/ws", bundle.wssUrl)
         assertTrue(bundle.hasDirectWss)
         assertTrue(bundle.hasRelayFallback)
+        assertEquals("https://relay.example.net", bundle.relay?.relayUrl)
         assertEquals("rt_9f82b1c4d5e6a708192a3b4c", bundle.relay?.routeId)
         assertEquals("SKN-9482-7310", bundle.oneTimeCode)
     }
@@ -87,16 +87,6 @@ class ProtocolFixturesTest {
         val agy = resp.harnesses.first { it.kind == "agy" }
         assertFalse(openCode.capabilities.canSteer)
         assertTrue(agy.capabilities.canSteer)
-    }
-
-    @Test
-    fun `relay_envelope fixture deserializes bind and ciphertext frames`() {
-        val frames = ProtocolJson.decodeFromString<List<RelayEnvelope>>(readFixture("relay_envelope.json"))
-        assertEquals(2, frames.size)
-        assertEquals("relay.bind", frames[0].type)
-        assertEquals("X25519-ChaCha20Poly1305", frames[0].cipherSuite)
-        assertEquals("relay.ciphertext", frames[1].type)
-        assertEquals(1L, frames[1].seq)
     }
 
     @Test

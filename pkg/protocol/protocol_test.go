@@ -164,7 +164,7 @@ func TestGoldenPairingBundleFixture(t *testing.T) {
 	}
 }
 
-func TestGoldenRelayEnvelopeFixtureAndTransportModes(t *testing.T) {
+func TestTransportModesAndRelayCipherSuite(t *testing.T) {
 	for _, mode := range []protocol.TransportMode{
 		protocol.TransportLocal,
 		protocol.TransportSSH,
@@ -178,23 +178,8 @@ func TestGoldenRelayEnvelopeFixtureAndTransportModes(t *testing.T) {
 	if protocol.TransportMode("carrier-pigeon").Valid() {
 		t.Fatal("expected unknown transport mode to be invalid")
 	}
-
-	raw, err := os.ReadFile(fixturePath(t, "relay_envelope.json"))
-	if err != nil {
-		t.Fatalf("read relay_envelope fixture: %v", err)
-	}
-	var frames []protocol.RelayEnvelope
-	if err := json.Unmarshal(raw, &frames); err != nil {
-		t.Fatalf("unmarshal relay_envelope: %v", err)
-	}
-	if len(frames) != 2 {
-		t.Fatalf("expected 2 relay frames, got %d", len(frames))
-	}
-	if frames[0].Type != protocol.RelayFrameBind || frames[0].Role != protocol.RelayRoleHost {
-		t.Fatalf("unexpected bind frame: %+v", frames[0])
-	}
-	if frames[1].Type != protocol.RelayFrameCiphertext || frames[1].Seq != 1 || frames[1].Ciphertext == "" {
-		t.Fatalf("unexpected ciphertext frame: %+v", frames[1])
+	if protocol.RelayCipherSuiteX25519ChaCha20Poly1305 != "X25519-ChaCha20Poly1305" {
+		t.Fatalf("unexpected relay cipher suite %q", protocol.RelayCipherSuiteX25519ChaCha20Poly1305)
 	}
 }
 

@@ -10,8 +10,8 @@ USE_DEFAULT_HOME=0
 LOCALE=""
 LISTEN_ADDR="127.0.0.1:0"
 WSS_LISTEN=""
-WITH_RELAY=0
-RELAY_LISTEN="127.0.0.1:7490"
+RELAY_URL=""
+RELAY_KEY=""
 FRAME_STATS="8"
 CPU_ONLY=0
 AUTOMATION=0
@@ -33,15 +33,15 @@ Options:
   --locale <zh-CN|en-US>      Initial UI locale override
   --listen <addr>             skeind loopback listen address (default: 127.0.0.1:0)
   --wss-listen <addr>         Optional TLS 1.3 WSS listen address (e.g. 127.0.0.1:7390)
-  --with-relay                Also launch local skein-relay and wire skeind to it
-  --relay-listen <addr>       Local skein-relay address when --with-relay is set (default: 127.0.0.1:7490)
+  --relay-url <url>           Optional external alma-relay base URL (e.g. https://relay.example.net)
+  --relay-key <key>           Optional relay registration key / JWT forwarded to skeind (-relay-key)
   --frame-stats <val>         MYGO_FRAME_STATS threshold or "all" (default: 8; "" to disable)
   --cpu-only                  Force MYGO_GPU=0 software renderer
   --automation                Build desktop with -tags automation and expose MYGO_AUTOMATION socket
   --automation-socket <path>  Custom automation socket path (default: /tmp/skein-dev.sock)
   --symbols                   Build with -gcflags="all=-N -l" for Delve debugger
   --no-build                  Reuse existing binaries in build/debug/
-  --keep-daemon               Leave skeind (and relay) running after closing desktop window
+  --keep-daemon               Leave skeind running after closing desktop window
   --autoclose-ms <ms>         Auto-close desktop window after N ms (smoke test)
   -h, --help                  Show this help message
 EOF
@@ -96,17 +96,22 @@ while [ $# -gt 0 ]; do
       WSS_LISTEN="${1#*=}"
       shift
       ;;
-    --with-relay)
-      WITH_RELAY=1
-      shift
-      ;;
-    --relay-listen)
-      [ $# -ge 2 ] || { echo "Error: --relay-listen requires an address" >&2; exit 2; }
-      RELAY_LISTEN="$2"
+    --relay-url)
+      [ $# -ge 2 ] || { echo "Error: --relay-url requires a URL" >&2; exit 2; }
+      RELAY_URL="$2"
       shift 2
       ;;
-    --relay-listen=*)
-      RELAY_LISTEN="${1#*=}"
+    --relay-url=*)
+      RELAY_URL="${1#*=}"
+      shift
+      ;;
+    --relay-key)
+      [ $# -ge 2 ] || { echo "Error: --relay-key requires a key" >&2; exit 2; }
+      RELAY_KEY="$2"
+      shift 2
+      ;;
+    --relay-key=*)
+      RELAY_KEY="${1#*=}"
       shift
       ;;
     --frame-stats)
@@ -228,7 +233,6 @@ stop_pid() {
   fi
 }
 
-RELAY_PID=""
 DAEMON_PID=""
 SPAWNED_DAEMON=0
 SOCK_CLEANUP=""
@@ -240,11 +244,6 @@ cleanup() {
     stop_pid "${DAEMON_PID}" "skeind"
   elif [ "${SPAWNED_DAEMON}" -eq 1 ] && [ "${KEEP_DAEMON}" -eq 1 ] && [ -n "${DAEMON_PID}" ]; then
     echo "[debug] Keeping skeind running in background (PID ${DAEMON_PID})"
-  fi
-  if [ "${KEEP_DAEMON}" -eq 0 ]; then
-    stop_pid "${RELAY_PID}" "skein-relay"
-  elif [ -n "${RELAY_PID}" ]; then
-    echo "[debug] Keeping skein-relay running in background (PID ${RELAY_PID})"
   fi
   if [ -n "${SOCK_CLEANUP}" ] && [ -e "${SOCK_CLEANUP}" ]; then
     rm -f "${SOCK_CLEANUP}" || true
@@ -260,7 +259,6 @@ export CGO_ENABLED="0"
 mkdir -p "${OUT_DIR}" "${HOME_DIR}"
 
 DAEMON_BIN="${OUT_DIR}/skeind"
-RELAY_BIN="${OUT_DIR}/skein-relay"
 if [ "${AUTOMATION}" -eq 1 ]; then
   DESKTOP_BIN="${OUT_DIR}/skein-auto"
 else
@@ -269,11 +267,9 @@ fi
 
 if [ "${NO_BUILD}" -eq 0 ]; then
   DAEMON_BUILD_CMD=(go build)
-  RELAY_BUILD_CMD=(go build)
   DESKTOP_BUILD_CMD=(go build)
   if [ "${SYMBOLS}" -eq 1 ]; then
     DAEMON_BUILD_CMD+=("-gcflags=all=-N -l")
-    RELAY_BUILD_CMD+=("-gcflags=all=-N -l")
     DESKTOP_BUILD_CMD+=("-gcflags=all=-N -l")
   fi
   if [ "${AUTOMATION}" -eq 1 ]; then
@@ -282,11 +278,6 @@ if [ "${NO_BUILD}" -eq 0 ]; then
 
   echo "[debug] Building skeind -> ${DAEMON_BIN}"
   "${DAEMON_BUILD_CMD[@]}" -o "${DAEMON_BIN}" ./cmd/skeind
-
-  if [ "${WITH_RELAY}" -eq 1 ]; then
-    echo "[debug] Building skein-relay -> ${RELAY_BIN}"
-    "${RELAY_BUILD_CMD[@]}" -o "${RELAY_BIN}" ./cmd/skein-relay
-  fi
 
   echo "[debug] Building desktop -> ${DESKTOP_BIN}"
   "${DESKTOP_BUILD_CMD[@]}" -o "${DESKTOP_BIN}" ./apps/desktop
@@ -297,38 +288,6 @@ else
       exit 1
     fi
   done
-  if [ "${WITH_RELAY}" -eq 1 ] && [ ! -x "${RELAY_BIN}" ]; then
-    echo "Error: missing executable '${RELAY_BIN}'. Re-run without --no-build." >&2
-    exit 1
-  fi
-fi
-
-RELAY_URL=""
-if [ "${WITH_RELAY}" -eq 1 ]; then
-  echo "[debug] Starting skein-relay on ${RELAY_LISTEN} ..."
-  "${RELAY_BIN}" -listen "${RELAY_LISTEN}" &
-  RELAY_PID=$!
-  RELAY_HEALTH="http://${RELAY_LISTEN}/healthz"
-  READY=0
-  i=0
-  while [ "${i}" -lt 80 ]; do
-    if ! kill -0 "${RELAY_PID}" 2>/dev/null; then
-      echo "Error: skein-relay exited prematurely" >&2
-      exit 1
-    fi
-    if probe_healthz "${RELAY_HEALTH}"; then
-      READY=1
-      break
-    fi
-    sleep 0.1
-    i=$((i + 1))
-  done
-  if [ "${READY}" -ne 1 ]; then
-    echo "Error: timed out waiting for skein-relay at ${RELAY_HEALTH}" >&2
-    exit 1
-  fi
-  RELAY_URL="ws://${RELAY_LISTEN}/v1/route"
-  echo "[debug] skein-relay ready (${RELAY_URL}, PID ${RELAY_PID})"
 fi
 
 ENDPOINT_FILE="${HOME_DIR}/daemon.json"
@@ -338,15 +297,14 @@ if EXISTING_HEALTH="$(daemon_healthz_url "${ENDPOINT_FILE}" 2>/dev/null)" && pro
 else
   rm -f "${ENDPOINT_FILE}" || true
   DAEMON_ARGS=("-home" "${HOME_DIR}" "-listen" "${LISTEN_ADDR}")
-  EFFECTIVE_WSS="${WSS_LISTEN}"
-  if [ "${WITH_RELAY}" -eq 1 ] && [ -z "${EFFECTIVE_WSS}" ]; then
-    EFFECTIVE_WSS="127.0.0.1:7390"
-  fi
-  if [ -n "${EFFECTIVE_WSS}" ]; then
-    DAEMON_ARGS+=("-wss-listen" "${EFFECTIVE_WSS}")
+  if [ -n "${WSS_LISTEN}" ]; then
+    DAEMON_ARGS+=("-wss-listen" "${WSS_LISTEN}")
   fi
   if [ -n "${RELAY_URL}" ]; then
     DAEMON_ARGS+=("-relay-url" "${RELAY_URL}")
+  fi
+  if [ -n "${RELAY_KEY}" ]; then
+    DAEMON_ARGS+=("-relay-key" "${RELAY_KEY}")
   fi
 
   echo "[debug] Starting skeind (home=${HOME_DIR}) ..."

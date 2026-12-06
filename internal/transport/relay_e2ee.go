@@ -17,45 +17,65 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/coder/websocket"
 	"golang.org/x/crypto/chacha20poly1305"
 
 	"github.com/xinghe98/skein/pkg/protocol"
 )
 
-const (
-	maxRelayWSBytes = 24 << 20
+// RelayDirection identifies the sender direction inside skein's E2EE tunnel
+// framing, preventing frame reflection attacks by binding direction into both
+// the deterministic 12-byte AEAD nonce and authenticated associated data (AAD).
+type RelayDirection uint8
 
-	directionTagClientToHost uint32 = 0x01
-	directionTagHostToClient uint32 = 0x02
+const (
+	RelayDirClientToHost RelayDirection = 0x01
+	RelayDirHostToClient RelayDirection = 0x02
+)
+
+func (d RelayDirection) label() string {
+	if d == RelayDirHostToClient {
+		return "host"
+	}
+	return "client"
+}
+
+const (
+	e2eeFrameClientHello    byte = 0x01
+	e2eeFrameHostHello      byte = 0x02
+	e2eeFrameClientFinished byte = 0x03
+	e2eeFrameCiphertext     byte = 0x10
+
+	// [1B frameType][1B direction][8B big-endian seq][AEAD ciphertext + 16B tag]
+	e2eeDataHeaderLen = 10
 
 	hkdfInfoHandshake = "skein-v1-hs-proof"
 	hkdfInfoC2H       = "skein-v1-c2h"
 	hkdfInfoH2C       = "skein-v1-h2c"
+
+	defaultRelayHandshakeTimeout = 15 * time.Second
 )
 
-// RelayIdentity holds the persistent X25519 static keypair and default route ID
+// RelayIdentity holds the persistent X25519 static keypair and default route token
 // used by skeind to authenticate outbound E2EE Relay streams without accounts or CAs.
 type RelayIdentity struct {
 	PrivateKeyX25519 string `json:"private_key_x25519"` // base64url 32-byte scalar
 	PublicKeyX25519  string `json:"public_key_x25519"`  // base64url 32-byte point
-	RouteID          string `json:"route_id"`           // e.g. "rt_<24-hex>"
+	RouteID          string `json:"route_id"`           // URL-safe high-entropy route token (e.g. "rt_<32-hex>")
 }
 
-// GenerateX25519Identity generates a fresh X25519 static identity and random 96-bit route ID.
+// GenerateX25519Identity generates a fresh X25519 static identity and random 128-bit route token.
 func GenerateX25519Identity() (RelayIdentity, error) {
 	priv, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
 		return RelayIdentity{}, fmt.Errorf("transport: generate X25519 key: %w", err)
 	}
-	var routeBytes [12]byte
+	var routeBytes [16]byte
 	if _, err := rand.Read(routeBytes[:]); err != nil {
 		return RelayIdentity{}, fmt.Errorf("transport: generate relay route_id: %w", err)
 	}
@@ -87,7 +107,7 @@ func EnsureRelayIdentity(path string) (RelayIdentity, error) {
 				id.PublicKeyX25519 = base64.RawURLEncoding.EncodeToString(pubBytes)
 				id.PrivateKeyX25519 = base64.RawURLEncoding.EncodeToString(priv.Bytes())
 				if len(id.RouteID) < 16 {
-					var routeBytes [12]byte
+					var routeBytes [16]byte
 					if _, rErr := rand.Read(routeBytes[:]); rErr == nil {
 						id.RouteID = "rt_" + hex.EncodeToString(routeBytes[:])
 						if raw, mErr := json.MarshalIndent(id, "", "  "); mErr == nil {
@@ -161,21 +181,17 @@ type relayClientFinished struct {
 
 // BuildRelayNonce constructs the deterministic 12-byte directional AEAD nonce:
 // `[4B big-endian direction tag (0x01 client->host | 0x02 host->client)][8B big-endian seq]`.
-func BuildRelayNonce(senderRole protocol.RelayRole, seq uint64) [chacha20poly1305.NonceSize]byte {
+func BuildRelayNonce(dir RelayDirection, seq uint64) [chacha20poly1305.NonceSize]byte {
 	var nonce [chacha20poly1305.NonceSize]byte
-	tag := directionTagClientToHost
-	if senderRole == protocol.RelayRoleHost {
-		tag = directionTagHostToClient
-	}
-	binary.BigEndian.PutUint32(nonce[0:4], tag)
+	binary.BigEndian.PutUint32(nonce[0:4], uint32(dir))
 	binary.BigEndian.PutUint64(nonce[4:12], seq)
 	return nonce
 }
 
 // BuildRelayAAD constructs the canonical AEAD additional authenticated data:
 // `route_id || "|" || sender_role || "|" || seq`.
-func BuildRelayAAD(routeID string, senderRole protocol.RelayRole, seq uint64) []byte {
-	return []byte(fmt.Sprintf("%s|%s|%d", routeID, senderRole, seq))
+func BuildRelayAAD(routeID string, dir RelayDirection, seq uint64) []byte {
+	return []byte(fmt.Sprintf("%s|%s|%d", routeID, dir.label(), seq))
 }
 
 func deriveRelayKeys(ikm []byte, routeID string, clientEphPub, hostEphPub, hostStaticPub, challenge []byte) (kHS, kC2H, kH2C []byte, transcript [32]byte, err error) {
@@ -208,16 +224,29 @@ func deriveRelayKeys(ikm []byte, routeID string, clientEphPub, hostEphPub, hostS
 	return kHS, kC2H, kH2C, transcript, nil
 }
 
-// RelayDialer connects to skein-relay as a client, binds RouteID, and performs
-// an authenticated X25519 + HKDF-SHA256 + ChaCha20-Poly1305 E2EE handshake
+// RelayDialer dials a pluggable RelayProvider (default: yetone/alma-relay) and
+// runs an authenticated X25519 + HKDF-SHA256 + ChaCha20-Poly1305 E2EE handshake
 // pinned to EndpointConfig.RelayFallback.HostPublicKeyX25519.
 type RelayDialer struct {
+	Provider   RelayProvider
 	HTTPClient *http.Client
 }
 
-// NewRelayDialer creates a zero-telemetry E2EE RelayDialer.
+// NewRelayDialer creates a zero-telemetry E2EE RelayDialer backed by DefaultRelayProvider.
 func NewRelayDialer() *RelayDialer {
-	return &RelayDialer{}
+	return &RelayDialer{
+		Provider: DefaultRelayProvider(),
+	}
+}
+
+// NewRelayDialerWithProvider creates a RelayDialer backed by a custom RelayProvider.
+func NewRelayDialerWithProvider(provider RelayProvider) *RelayDialer {
+	if provider == nil {
+		provider = DefaultRelayProvider()
+	}
+	return &RelayDialer{
+		Provider: provider,
+	}
 }
 
 // Mode returns protocol.TransportRelay.
@@ -225,7 +254,7 @@ func (d *RelayDialer) Mode() protocol.TransportMode {
 	return protocol.TransportRelay
 }
 
-// Dial connects to the blind-forwarding relay, waits for relay.ready, verifies
+// Dial opens a raw bridged tunnel through the configured RelayProvider, verifies
 // the host's pinned X25519 static identity, and returns an AEAD-encrypted Stream.
 func (d *RelayDialer) Dial(ctx context.Context, cfg EndpointConfig) (Stream, error) {
 	if cfg.RelayFallback == nil {
@@ -236,9 +265,14 @@ func (d *RelayDialer) Dial(ctx context.Context, cfg EndpointConfig) (Stream, err
 			map[string]any{"host": cfg.HostID},
 		)
 	}
-	relayURL, err := normalizeRelayWSURL(cfg.RelayFallback.RelayURL)
-	if err != nil {
-		return nil, err
+	relayURL := strings.TrimSpace(cfg.RelayFallback.RelayURL)
+	if relayURL == "" {
+		return nil, protocol.NewRPCError(
+			protocol.CodeInvalidParams,
+			protocol.ErrInvalidParams,
+			"relay_url is empty",
+			map[string]any{"host": cfg.HostID},
+		)
 	}
 	routeID := strings.TrimSpace(cfg.RelayFallback.RouteID)
 	if len(routeID) < 16 {
@@ -256,70 +290,62 @@ func (d *RelayDialer) Dial(ctx context.Context, cfg EndpointConfig) (Stream, err
 	}
 	expectedPubStr := strings.TrimSpace(cfg.RelayFallback.HostPublicKeyX25519)
 
-	conn, _, err := websocket.Dial(ctx, relayURL, &websocket.DialOptions{
+	provider := d.Provider
+	if provider == nil {
+		provider = DefaultRelayProvider()
+	}
+
+	raw, err := provider.DialRaw(ctx, RelayClientConfig{
+		RelayURL:   relayURL,
+		RouteToken: routeID,
 		HTTPClient: d.HTTPClient,
 	})
 	if err != nil {
-		return nil, protocol.NewRPCError(
-			protocol.CodeRelayError,
-			protocol.ErrRelayUnreachable,
-			fmt.Sprintf("dial relay %s: %v", relayURL, err),
-			map[string]any{"relay_url": relayURL},
-		)
-	}
-	conn.SetReadLimit(maxRelayWSBytes)
-
-	if err := bindAndAwaitReady(ctx, conn, routeID, protocol.RelayRoleClient); err != nil {
-		_ = conn.CloseNow()
 		return nil, err
 	}
 
-	stream, err := clientHandshakeE2EE(ctx, conn, routeID, hostLabel, expectedPubStr)
+	stream, err := UpgradeClientE2EE(ctx, raw, routeID, hostLabel, expectedPubStr)
 	if err != nil {
-		_ = conn.CloseNow()
+		_ = raw.Close()
 		return nil, err
 	}
 	return stream, nil
 }
 
-// AcceptRelayStream connects outbound from skeind to relayURL under RelayRoleHost,
-// waits for an attaching client (`relay.ready`), and completes the E2EE handshake.
-func AcceptRelayStream(ctx context.Context, relayURL, routeID string, identity RelayIdentity, httpClient *http.Client) (Stream, error) {
-	normURL, resolvedRouteID, hostStaticPriv, hostStaticPubBytes, err := validateRelayHostConfig(relayURL, routeID, identity)
-	if err != nil {
-		return nil, err
-	}
+// RelayHostListener maintains an outbound host tunnel on a pluggable
+// RelayProvider (default: yetone/alma-relay), accepts concurrent multiplexed
+// client streams, executes the pinned X25519 E2EE handshake per stream, and
+// invokes OnStream concurrently for each authenticated client.
+type RelayHostListener struct {
+	RelayURL         string
+	RouteID          string
+	HostName         string
+	Version          string
+	AuthKey          string
+	Identity         RelayIdentity
+	HTTPClient       *http.Client
+	Provider         RelayProvider
+	HandshakeTimeout time.Duration
+	OnConnected      func(RelayConnectionInfo)
+	OnStream         func(context.Context, Stream)
+}
 
-	conn, _, err := websocket.Dial(ctx, normURL, &websocket.DialOptions{
-		HTTPClient: httpClient,
-	})
-	if err != nil {
-		return nil, protocol.NewRPCError(
-			protocol.CodeRelayError,
-			protocol.ErrRelayUnreachable,
-			fmt.Sprintf("host dial relay %s: %v", normURL, err),
-			map[string]any{"relay_url": normURL},
-		)
+// NewRelayHostListener constructs an outbound E2EE RelayHostListener backed by
+// DefaultRelayProvider (yetone/alma-relay).
+func NewRelayHostListener(relayURL string, identity RelayIdentity, onStream func(context.Context, Stream)) *RelayHostListener {
+	return &RelayHostListener{
+		RelayURL: relayURL,
+		RouteID:  identity.RouteID,
+		Identity: identity,
+		Provider: DefaultRelayProvider(),
+		OnStream: onStream,
 	}
-	conn.SetReadLimit(maxRelayWSBytes)
-
-	if err := bindAndAwaitReady(ctx, conn, resolvedRouteID, protocol.RelayRoleHost); err != nil {
-		_ = conn.CloseNow()
-		return nil, err
-	}
-
-	stream, err := hostHandshakeE2EE(ctx, conn, resolvedRouteID, hostStaticPriv, hostStaticPubBytes)
-	if err != nil {
-		_ = conn.CloseNow()
-		return nil, err
-	}
-	return stream, nil
 }
 
 func validateRelayHostConfig(relayURL, routeID string, identity RelayIdentity) (string, string, *ecdh.PrivateKey, []byte, error) {
-	normURL, err := normalizeRelayWSURL(relayURL)
-	if err != nil {
-		return "", "", nil, nil, err
+	trimmedURL := strings.TrimSpace(relayURL)
+	if trimmedURL == "" {
+		return "", "", nil, nil, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "relay_url is empty", nil)
 	}
 	resolvedRouteID := strings.TrimSpace(routeID)
 	if resolvedRouteID == "" {
@@ -333,117 +359,93 @@ func validateRelayHostConfig(relayURL, routeID string, identity RelayIdentity) (
 	if err != nil {
 		return "", "", nil, nil, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, fmt.Sprintf("invalid host relay identity: %v", err), nil)
 	}
-	return normURL, resolvedRouteID, hostStaticPriv, hostStaticPubBytes, nil
+	return trimmedURL, resolvedRouteID, hostStaticPriv, hostStaticPubBytes, nil
 }
 
-// RelayHostListener continuously maintains an outbound host binding on skein-relay
-// so incoming client sessions can attach through dual-NAT without port forwarding.
-type RelayHostListener struct {
-	RelayURL   string
-	RouteID    string
-	Identity   RelayIdentity
-	HTTPClient *http.Client
-	OnStream   func(context.Context, Stream)
-}
-
-// NewRelayHostListener constructs an outbound E2EE RelayHostListener.
-func NewRelayHostListener(relayURL string, identity RelayIdentity, onStream func(context.Context, Stream)) *RelayHostListener {
-	return &RelayHostListener{
-		RelayURL: relayURL,
-		RouteID:  identity.RouteID,
-		Identity: identity,
-		OnStream: onStream,
-	}
-}
-
-const (
-	relayHostInitialBackoff = 25 * time.Millisecond
-	relayHostMaxBackoff     = time.Second
-)
-
-// Serve accepts sequential E2EE relay streams until ctx is cancelled, invoking
-// OnStream synchronously before re-binding the single-slot RouteID on skein-relay.
+// Serve binds the outbound host listener on the configured RelayProvider and
+// concurrently serves authenticated E2EE client streams until ctx is cancelled
+// or the underlying relay listener terminates with a non-retryable error.
 func (l *RelayHostListener) Serve(ctx context.Context) error {
 	if l == nil {
 		return protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "relay host listener is nil", nil)
 	}
-	normURL, routeID, _, _, err := validateRelayHostConfig(l.RelayURL, l.RouteID, l.Identity)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	relayURL, routeID, hostStaticPriv, hostStaticPubBytes, err := validateRelayHostConfig(l.RelayURL, l.RouteID, l.Identity)
 	if err != nil {
 		return err
 	}
 
-	backoff := relayHostInitialBackoff
+	provider := l.Provider
+	if provider == nil {
+		provider = DefaultRelayProvider()
+	}
+	hsTimeout := l.HandshakeTimeout
+	if hsTimeout <= 0 {
+		hsTimeout = defaultRelayHandshakeTimeout
+	}
+
+	rawLn, err := provider.ListenRaw(ctx, RelayHostConfig{
+		RelayURL:    relayURL,
+		RouteToken:  routeID,
+		HostName:    l.HostName,
+		Version:     l.Version,
+		AuthKey:     l.AuthKey,
+		HTTPClient:  l.HTTPClient,
+		OnConnected: l.OnConnected,
+	})
+	if err != nil {
+		return err
+	}
+
+	streamCtx, cancelStreams := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	defer func() {
+		cancelStreams()
+		_ = rawLn.Close()
+		wg.Wait()
+	}()
+
 	for {
-		if ctx.Err() != nil {
-			return nil
-		}
-		stream, err := AcceptRelayStream(ctx, normURL, routeID, l.Identity, l.HTTPClient)
-		if err != nil {
+		rawConn, acceptErr := rawLn.AcceptRaw(streamCtx)
+		if acceptErr != nil {
 			if ctx.Err() != nil {
 				return nil
 			}
-			timer := time.NewTimer(backoff)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return nil
-			case <-timer.C:
-			}
-			if backoff < relayHostMaxBackoff {
-				backoff = min(relayHostMaxBackoff, backoff*2)
-			}
-			continue
+			return acceptErr
 		}
-		backoff = relayHostInitialBackoff
-		if l.OnStream != nil {
-			l.OnStream(ctx, stream)
-		}
-		_ = stream.Close()
+
+		wg.Add(1)
+		go func(raw RawFrameConn) {
+			defer wg.Done()
+
+			hsCtx, cancelHS := context.WithTimeout(streamCtx, hsTimeout)
+			stream, hsErr := hostHandshakeE2EE(hsCtx, raw, routeID, hostStaticPriv, hostStaticPubBytes)
+			cancelHS()
+			if hsErr != nil {
+				_ = raw.Close()
+				return
+			}
+			defer func() { _ = stream.Close() }()
+
+			if l.OnStream != nil {
+				l.OnStream(streamCtx, stream)
+			}
+		}(rawConn)
 	}
 }
 
-func bindAndAwaitReady(ctx context.Context, conn *websocket.Conn, routeID string, role protocol.RelayRole) error {
-	bindEnv := protocol.RelayEnvelope{
-		SchemaVersion: protocol.SchemaVersion,
-		Type:          protocol.RelayFrameBind,
-		RouteID:       routeID,
-		Role:          role,
+// UpgradeClientE2EE runs the client side of skein's authenticated X25519 +
+// HKDF-SHA256 + ChaCha20-Poly1305 handshake over any raw message-framed tunnel.
+func UpgradeClientE2EE(ctx context.Context, raw RawFrameConn, routeID, hostLabel, expectedPubStr string) (Stream, error) {
+	if raw == nil {
+		return nil, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "raw relay connection is nil", nil)
 	}
-	if err := writeRelayEnvelope(ctx, conn, bindEnv); err != nil {
-		return fmt.Errorf("transport: send relay.bind: %w", err)
+	if strings.TrimSpace(hostLabel) == "" {
+		hostLabel = routeID
 	}
 
-	for {
-		env, err := readRelayEnvelope(ctx, conn)
-		if err != nil {
-			return err
-		}
-		switch env.Type {
-		case protocol.RelayFrameReady:
-			return nil
-		case protocol.RelayFramePing:
-			_ = writeRelayEnvelope(ctx, conn, protocol.RelayEnvelope{
-				SchemaVersion: protocol.SchemaVersion,
-				Type:          protocol.RelayFramePong,
-				RouteID:       routeID,
-				Seq:           env.Seq,
-			})
-		case protocol.RelayFramePong:
-			continue
-		case protocol.RelayFrameError:
-			if env.Error != nil {
-				return env.Error
-			}
-			return protocol.NewRPCError(protocol.CodeRelayError, protocol.ErrRelayUnreachable, "relay bind error", nil)
-		case protocol.RelayFramePeerGone:
-			return io.EOF
-		default:
-			return protocol.NewRPCError(protocol.CodeRelayError, protocol.ErrInvalidRequest, fmt.Sprintf("unexpected relay frame %q while awaiting ready", env.Type), nil)
-		}
-	}
-}
-
-func clientHandshakeE2EE(ctx context.Context, conn *websocket.Conn, routeID, hostLabel, expectedPubStr string) (*relayStream, error) {
 	clientEphPriv, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
 		return nil, fmt.Errorf("transport: generate client ephemeral X25519 key: %w", err)
@@ -464,28 +466,15 @@ func clientHandshakeE2EE(ctx context.Context, conn *websocket.Conn, routeID, hos
 	if err != nil {
 		return nil, err
 	}
-
-	if err := writeRelayEnvelope(ctx, conn, protocol.RelayEnvelope{
-		SchemaVersion:      protocol.SchemaVersion,
-		Type:               protocol.RelayFrameCiphertext,
-		RouteID:            routeID,
-		Role:               protocol.RelayRoleClient,
-		CipherSuite:        protocol.RelayCipherSuiteX25519ChaCha20Poly1305,
-		EphemeralPubX25519: base64.RawURLEncoding.EncodeToString(clientEphPubBytes),
-		Ciphertext:         base64.RawURLEncoding.EncodeToString(helloBytes),
-	}); err != nil {
+	if err := writeTypedRaw(ctx, raw, e2eeFrameClientHello, helloBytes); err != nil {
 		return nil, fmt.Errorf("transport: send relay ClientHello: %w", err)
 	}
 
-	hostEnv, err := awaitHandshakeEnvelope(ctx, conn, routeID, protocol.RelayRoleHost)
+	hostPayloadRaw, err := readTypedRaw(ctx, raw, e2eeFrameHostHello, hostLabel, expectedPubStr)
 	if err != nil {
 		return nil, err
 	}
 
-	hostPayloadRaw, err := decodeB64URL(hostEnv.Ciphertext)
-	if err != nil {
-		return nil, newE2EEAuthFailedError(hostLabel, expectedPubStr, "")
-	}
 	var hostHello relayHostHello
 	if err := json.Unmarshal(hostPayloadRaw, &hostHello); err != nil {
 		return nil, newE2EEAuthFailedError(hostLabel, expectedPubStr, "")
@@ -536,14 +525,14 @@ func clientHandshakeE2EE(ctx context.Context, conn *websocket.Conn, routeID, hos
 	if err != nil {
 		return nil, newE2EEAuthFailedError(hostLabel, expectedPubStr, actualPubStr)
 	}
-	hostHSNonce := BuildRelayNonce(protocol.RelayRoleHost, 0)
+	hostHSNonce := BuildRelayNonce(RelayDirHostToClient, 0)
 	proofPlain, err := hsAEAD.Open(nil, hostHSNonce[:], proofBytes, transcript[:])
 	if err != nil || string(proofPlain) != "skein-host-proof:"+routeID {
 		return nil, newE2EEAuthFailedError(hostLabel, expectedPubStr, actualPubStr)
 	}
 
 	// Send mutual ClientFinished proof so Host confirms key agreement before returning.
-	clientHSNonce := BuildRelayNonce(protocol.RelayRoleClient, 0)
+	clientHSNonce := BuildRelayNonce(RelayDirClientToHost, 0)
 	clientProof := hsAEAD.Seal(nil, clientHSNonce[:], []byte("skein-client-proof:"+routeID), transcript[:])
 	finBytes, err := json.Marshal(relayClientFinished{
 		Version:  protocol.SchemaVersion,
@@ -552,14 +541,7 @@ func clientHandshakeE2EE(ctx context.Context, conn *websocket.Conn, routeID, hos
 	if err != nil {
 		return nil, err
 	}
-	if err := writeRelayEnvelope(ctx, conn, protocol.RelayEnvelope{
-		SchemaVersion: protocol.SchemaVersion,
-		Type:          protocol.RelayFrameCiphertext,
-		RouteID:       routeID,
-		Role:          protocol.RelayRoleClient,
-		CipherSuite:   protocol.RelayCipherSuiteX25519ChaCha20Poly1305,
-		Ciphertext:    base64.RawURLEncoding.EncodeToString(finBytes),
-	}); err != nil {
+	if err := writeTypedRaw(ctx, raw, e2eeFrameClientFinished, finBytes); err != nil {
 		return nil, fmt.Errorf("transport: send relay ClientFinished: %w", err)
 	}
 
@@ -573,26 +555,42 @@ func clientHandshakeE2EE(ctx context.Context, conn *websocket.Conn, routeID, hos
 	}
 
 	return &relayStream{
-		conn:      conn,
+		raw:       raw,
 		routeID:   routeID,
 		hostLabel: hostLabel,
-		localRole: protocol.RelayRoleClient,
-		peerRole:  protocol.RelayRoleHost,
+		localDir:  RelayDirClientToHost,
+		peerDir:   RelayDirHostToClient,
 		sendAEAD:  sendAEAD,
 		recvAEAD:  recvAEAD,
 	}, nil
 }
 
-func hostHandshakeE2EE(ctx context.Context, conn *websocket.Conn, routeID string, hostStaticPriv *ecdh.PrivateKey, hostStaticPubBytes []byte) (*relayStream, error) {
-	clientEnv, err := awaitHandshakeEnvelope(ctx, conn, routeID, protocol.RelayRoleClient)
+// UpgradeHostE2EE runs the host side of skein's authenticated X25519 +
+// HKDF-SHA256 + ChaCha20-Poly1305 handshake over any raw message-framed tunnel.
+func UpgradeHostE2EE(ctx context.Context, raw RawFrameConn, routeID string, identity RelayIdentity) (Stream, error) {
+	if raw == nil {
+		return nil, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "raw relay connection is nil", nil)
+	}
+	resolvedRouteID := strings.TrimSpace(routeID)
+	if resolvedRouteID == "" {
+		resolvedRouteID = strings.TrimSpace(identity.RouteID)
+	}
+	if len(resolvedRouteID) < 16 {
+		return nil, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "relay route_id must be at least 16 characters", nil)
+	}
+	hostStaticPriv, hostStaticPubBytes, err := parseAndVerifyRelayIdentity(identity)
+	if err != nil {
+		return nil, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, fmt.Sprintf("invalid host relay identity: %v", err), nil)
+	}
+	return hostHandshakeE2EE(ctx, raw, resolvedRouteID, hostStaticPriv, hostStaticPubBytes)
+}
+
+func hostHandshakeE2EE(ctx context.Context, raw RawFrameConn, routeID string, hostStaticPriv *ecdh.PrivateKey, hostStaticPubBytes []byte) (*relayStream, error) {
+	rawClientHello, err := readTypedRaw(ctx, raw, e2eeFrameClientHello, routeID, "")
 	if err != nil {
 		return nil, err
 	}
 
-	rawClientHello, err := decodeB64URL(clientEnv.Ciphertext)
-	if err != nil {
-		return nil, newE2EEAuthFailedError(routeID, "", "")
-	}
 	var clientHello relayClientHello
 	if err := json.Unmarshal(rawClientHello, &clientHello); err != nil {
 		return nil, newE2EEAuthFailedError(routeID, "", "")
@@ -636,42 +634,26 @@ func hostHandshakeE2EE(ctx context.Context, conn *websocket.Conn, routeID string
 	if err != nil {
 		return nil, err
 	}
-	hostHSNonce := BuildRelayNonce(protocol.RelayRoleHost, 0)
+	hostHSNonce := BuildRelayNonce(RelayDirHostToClient, 0)
 	hostProof := hsAEAD.Seal(nil, hostHSNonce[:], []byte("skein-host-proof:"+routeID), transcript[:])
-
-	hostStaticPubB64 := base64.RawURLEncoding.EncodeToString(hostStaticPubBytes)
-	hostEphPubB64 := base64.RawURLEncoding.EncodeToString(hostEphPubBytes)
 
 	hostHelloBytes, err := json.Marshal(relayHostHello{
 		Version:       protocol.SchemaVersion,
 		Suite:         protocol.RelayCipherSuiteX25519ChaCha20Poly1305,
-		HostEphPub:    hostEphPubB64,
-		HostStaticPub: hostStaticPubB64,
+		HostEphPub:    base64.RawURLEncoding.EncodeToString(hostEphPubBytes),
+		HostStaticPub: base64.RawURLEncoding.EncodeToString(hostStaticPubBytes),
 		ProofTag:      base64.RawURLEncoding.EncodeToString(hostProof),
 	})
 	if err != nil {
 		return nil, err
 	}
-
-	if err := writeRelayEnvelope(ctx, conn, protocol.RelayEnvelope{
-		SchemaVersion:      protocol.SchemaVersion,
-		Type:               protocol.RelayFrameCiphertext,
-		RouteID:            routeID,
-		Role:               protocol.RelayRoleHost,
-		CipherSuite:        protocol.RelayCipherSuiteX25519ChaCha20Poly1305,
-		EphemeralPubX25519: hostEphPubB64,
-		Ciphertext:         base64.RawURLEncoding.EncodeToString(hostHelloBytes),
-	}); err != nil {
+	if err := writeTypedRaw(ctx, raw, e2eeFrameHostHello, hostHelloBytes); err != nil {
 		return nil, fmt.Errorf("transport: send relay HostHello: %w", err)
 	}
 
-	finEnv, err := awaitHandshakeEnvelope(ctx, conn, routeID, protocol.RelayRoleClient)
+	rawFin, err := readTypedRaw(ctx, raw, e2eeFrameClientFinished, routeID, "")
 	if err != nil {
 		return nil, err
-	}
-	rawFin, err := decodeB64URL(finEnv.Ciphertext)
-	if err != nil {
-		return nil, newE2EEAuthFailedError(routeID, "", "")
 	}
 	var fin relayClientFinished
 	if err := json.Unmarshal(rawFin, &fin); err != nil {
@@ -681,7 +663,7 @@ func hostHandshakeE2EE(ctx context.Context, conn *websocket.Conn, routeID string
 	if err != nil {
 		return nil, newE2EEAuthFailedError(routeID, "", "")
 	}
-	clientHSNonce := BuildRelayNonce(protocol.RelayRoleClient, 0)
+	clientHSNonce := BuildRelayNonce(RelayDirClientToHost, 0)
 	finPlain, err := hsAEAD.Open(nil, clientHSNonce[:], finProofBytes, transcript[:])
 	if err != nil || string(finPlain) != "skein-client-proof:"+routeID {
 		return nil, newE2EEAuthFailedError(routeID, "", "")
@@ -697,48 +679,32 @@ func hostHandshakeE2EE(ctx context.Context, conn *websocket.Conn, routeID string
 	}
 
 	return &relayStream{
-		conn:      conn,
+		raw:       raw,
 		routeID:   routeID,
 		hostLabel: routeID,
-		localRole: protocol.RelayRoleHost,
-		peerRole:  protocol.RelayRoleClient,
+		localDir:  RelayDirHostToClient,
+		peerDir:   RelayDirClientToHost,
 		sendAEAD:  sendAEAD,
 		recvAEAD:  recvAEAD,
 	}, nil
 }
 
-func awaitHandshakeEnvelope(ctx context.Context, conn *websocket.Conn, routeID string, expectedPeerRole protocol.RelayRole) (protocol.RelayEnvelope, error) {
-	for {
-		env, err := readRelayEnvelope(ctx, conn)
-		if err != nil {
-			return protocol.RelayEnvelope{}, err
-		}
-		switch env.Type {
-		case protocol.RelayFrameCiphertext:
-			if env.Role != "" && env.Role != expectedPeerRole {
-				return protocol.RelayEnvelope{}, newE2EEAuthFailedError(routeID, "", "")
-			}
-			return env, nil
-		case protocol.RelayFramePing:
-			_ = writeRelayEnvelope(ctx, conn, protocol.RelayEnvelope{
-				SchemaVersion: protocol.SchemaVersion,
-				Type:          protocol.RelayFramePong,
-				RouteID:       routeID,
-				Seq:           env.Seq,
-			})
-		case protocol.RelayFramePong:
-			continue
-		case protocol.RelayFramePeerGone:
-			return protocol.RelayEnvelope{}, io.EOF
-		case protocol.RelayFrameError:
-			if env.Error != nil {
-				return protocol.RelayEnvelope{}, env.Error
-			}
-			return protocol.RelayEnvelope{}, protocol.NewRPCError(protocol.CodeRelayError, protocol.ErrRelayUnreachable, "relay error during E2EE handshake", nil)
-		default:
-			return protocol.RelayEnvelope{}, newE2EEAuthFailedError(routeID, "", "")
-		}
+func writeTypedRaw(ctx context.Context, raw RawFrameConn, frameType byte, payload []byte) error {
+	buf := make([]byte, 1+len(payload))
+	buf[0] = frameType
+	copy(buf[1:], payload)
+	return raw.WriteRaw(ctx, buf)
+}
+
+func readTypedRaw(ctx context.Context, raw RawFrameConn, expectedType byte, hostLabel, expectedPub string) ([]byte, error) {
+	frame, err := raw.ReadRaw(ctx)
+	if err != nil {
+		return nil, err
 	}
+	if len(frame) < 2 || frame[0] != expectedType {
+		return nil, newE2EEAuthFailedError(hostLabel, expectedPub, "")
+	}
+	return frame[1:], nil
 }
 
 func newE2EEAuthFailedError(host, expected, actual string) *protocol.RPCError {
@@ -755,14 +721,14 @@ func newE2EEAuthFailedError(host, expected, actual string) *protocol.RPCError {
 }
 
 type relayStream struct {
-	conn      *websocket.Conn
+	raw       RawFrameConn
 	routeID   string
 	hostLabel string
-	localRole protocol.RelayRole
-	peerRole  protocol.RelayRole
+	localDir  RelayDirection
+	peerDir   RelayDirection
 
-	writeMu sync.Mutex
-	sendSeq uint64
+	writeMu  sync.Mutex
+	sendSeq  uint64
 	sendAEAD cipher.AEAD
 
 	readMu      sync.Mutex
@@ -783,156 +749,70 @@ func (s *relayStream) WriteFrame(ctx context.Context, frame []byte) error {
 
 	s.sendSeq++
 	seq := s.sendSeq
-	nonce := BuildRelayNonce(s.localRole, seq)
-	aad := BuildRelayAAD(s.routeID, s.localRole, seq)
-	ciphertext := s.sendAEAD.Seal(nil, nonce[:], frame, aad)
+	nonce := BuildRelayNonce(s.localDir, seq)
+	aad := BuildRelayAAD(s.routeID, s.localDir, seq)
 
-	env := protocol.RelayEnvelope{
-		SchemaVersion: protocol.SchemaVersion,
-		Type:          protocol.RelayFrameCiphertext,
-		RouteID:       s.routeID,
-		Role:          s.localRole,
-		CipherSuite:   protocol.RelayCipherSuiteX25519ChaCha20Poly1305,
-		Seq:           seq,
-		Nonce:         base64.RawURLEncoding.EncodeToString(nonce[:]),
-		Ciphertext:    base64.RawURLEncoding.EncodeToString(ciphertext),
-	}
-	return writeRelayEnvelope(ctx, s.conn, env)
+	wire := make([]byte, e2eeDataHeaderLen, e2eeDataHeaderLen+len(frame)+s.sendAEAD.Overhead())
+	wire[0] = e2eeFrameCiphertext
+	wire[1] = byte(s.localDir)
+	binary.BigEndian.PutUint64(wire[2:10], seq)
+	wire = s.sendAEAD.Seal(wire, nonce[:], frame, aad)
+
+	return s.raw.WriteRaw(ctx, wire)
 }
 
 func (s *relayStream) ReadFrame(ctx context.Context) ([]byte, error) {
 	s.readMu.Lock()
 	defer s.readMu.Unlock()
 
-	for {
-		env, err := readRelayEnvelope(ctx, s.conn)
-		if err != nil {
-			return nil, err
-		}
-
-		switch env.Type {
-		case protocol.RelayFramePing:
-			s.writeMu.Lock()
-			_ = writeRelayEnvelope(ctx, s.conn, protocol.RelayEnvelope{
-				SchemaVersion: protocol.SchemaVersion,
-				Type:          protocol.RelayFramePong,
-				RouteID:       s.routeID,
-				Seq:           env.Seq,
-			})
-			s.writeMu.Unlock()
-			continue
-
-		case protocol.RelayFramePong:
-			continue
-
-		case protocol.RelayFramePeerGone:
-			return nil, io.EOF
-
-		case protocol.RelayFrameError:
-			if env.Error != nil {
-				return nil, env.Error
-			}
-			return nil, protocol.NewRPCError(protocol.CodeRelayError, protocol.ErrRelayUnreachable, "relay reported frame error", nil)
-
-		case protocol.RelayFrameCiphertext:
-			if env.Role != "" && env.Role != s.peerRole {
-				return nil, newE2EEAuthFailedError(s.hostLabel, string(s.peerRole), string(env.Role))
-			}
-			if env.Seq == 0 || env.Seq <= s.lastRecvSeq {
-				return nil, protocol.NewRPCError(
-					protocol.CodeFingerprintInvalid,
-					protocol.ErrRelayE2EEAuthFailed,
-					fmt.Sprintf("relay E2EE replay or non-monotonic seq (%d <= %d)", env.Seq, s.lastRecvSeq),
-					map[string]any{
-						"host":     s.hostLabel,
-						"expected": fmt.Sprintf(">%d", s.lastRecvSeq),
-						"actual":   fmt.Sprintf("%d", env.Seq),
-					},
-				)
-			}
-
-			nonceBytes, err := decodeB64URL(env.Nonce)
-			if err != nil || len(nonceBytes) != chacha20poly1305.NonceSize {
-				return nil, newE2EEAuthFailedError(s.hostLabel, "", "")
-			}
-			expectedNonce := BuildRelayNonce(s.peerRole, env.Seq)
-			if subtle.ConstantTimeCompare(nonceBytes, expectedNonce[:]) != 1 {
-				return nil, newE2EEAuthFailedError(s.hostLabel, "", "")
-			}
-
-			ctBytes, err := decodeB64URL(env.Ciphertext)
-			if err != nil {
-				return nil, newE2EEAuthFailedError(s.hostLabel, "", "")
-			}
-
-			aad := BuildRelayAAD(s.routeID, s.peerRole, env.Seq)
-			plaintext, err := s.recvAEAD.Open(nil, nonceBytes, ctBytes, aad)
-			if err != nil {
-				return nil, newE2EEAuthFailedError(s.hostLabel, "", "")
-			}
-
-			s.lastRecvSeq = env.Seq
-			if len(plaintext) == 0 {
-				return []byte{}, nil
-			}
-			return bytes.Clone(plaintext), nil
-
-		default:
-			return nil, newE2EEAuthFailedError(s.hostLabel, "", "")
-		}
+	rawFrame, err := s.raw.ReadRaw(ctx)
+	if err != nil {
+		return nil, err
 	}
+
+	minLen := e2eeDataHeaderLen + s.recvAEAD.Overhead()
+	if len(rawFrame) < minLen || rawFrame[0] != e2eeFrameCiphertext {
+		return nil, newE2EEAuthFailedError(s.hostLabel, "", "")
+	}
+
+	frameDir := RelayDirection(rawFrame[1])
+	if frameDir != s.peerDir {
+		return nil, newE2EEAuthFailedError(s.hostLabel, s.peerDir.label(), frameDir.label())
+	}
+
+	seq := binary.BigEndian.Uint64(rawFrame[2:10])
+	if seq == 0 || seq <= s.lastRecvSeq {
+		return nil, protocol.NewRPCError(
+			protocol.CodeFingerprintInvalid,
+			protocol.ErrRelayE2EEAuthFailed,
+			fmt.Sprintf("relay E2EE replay or non-monotonic seq (%d <= %d)", seq, s.lastRecvSeq),
+			map[string]any{
+				"host":     s.hostLabel,
+				"expected": fmt.Sprintf(">%d", s.lastRecvSeq),
+				"actual":   fmt.Sprintf("%d", seq),
+			},
+		)
+	}
+
+	nonce := BuildRelayNonce(s.peerDir, seq)
+	aad := BuildRelayAAD(s.routeID, s.peerDir, seq)
+	plaintext, err := s.recvAEAD.Open(nil, nonce[:], rawFrame[e2eeDataHeaderLen:], aad)
+	if err != nil {
+		return nil, newE2EEAuthFailedError(s.hostLabel, "", "")
+	}
+
+	s.lastRecvSeq = seq
+	if len(plaintext) == 0 {
+		return []byte{}, nil
+	}
+	return bytes.Clone(plaintext), nil
 }
 
 func (s *relayStream) Close() error {
 	s.closeOnce.Do(func() {
-		if err := s.conn.Close(websocket.StatusNormalClosure, ""); err != nil {
-			_ = s.conn.CloseNow()
+		if err := s.raw.Close(); err != nil && !errors.Is(err, io.EOF) {
+			s.closeErr = err
 		}
 	})
 	return s.closeErr
-}
-
-func writeRelayEnvelope(ctx context.Context, conn *websocket.Conn, env protocol.RelayEnvelope) error {
-	data, err := json.Marshal(env)
-	if err != nil {
-		return err
-	}
-	return conn.Write(ctx, websocket.MessageText, data)
-}
-
-func readRelayEnvelope(ctx context.Context, conn *websocket.Conn) (protocol.RelayEnvelope, error) {
-	_, raw, err := conn.Read(ctx)
-	if err != nil {
-		switch websocket.CloseStatus(err) {
-		case websocket.StatusNormalClosure, websocket.StatusGoingAway:
-			return protocol.RelayEnvelope{}, io.EOF
-		}
-		return protocol.RelayEnvelope{}, err
-	}
-	var env protocol.RelayEnvelope
-	if err := json.Unmarshal(raw, &env); err != nil {
-		return protocol.RelayEnvelope{}, protocol.NewRPCError(protocol.CodeParseError, protocol.ErrParseError, "invalid relay envelope JSON", nil)
-	}
-	return env, nil
-}
-
-func normalizeRelayWSURL(rawURL string) (string, error) {
-	trimmed := strings.TrimSpace(rawURL)
-	if trimmed == "" {
-		return "", protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "relay_url is empty", nil)
-	}
-	u, err := url.Parse(trimmed)
-	if err != nil || u.Host == "" {
-		return "", protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, fmt.Sprintf("invalid relay_url %q", rawURL), nil)
-	}
-	switch strings.ToLower(u.Scheme) {
-	case "ws", "wss":
-	case "http":
-		u.Scheme = "ws"
-	case "https":
-		u.Scheme = "wss"
-	default:
-		return "", protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, fmt.Sprintf("unsupported relay_url scheme %q", u.Scheme), nil)
-	}
-	return u.String(), nil
 }

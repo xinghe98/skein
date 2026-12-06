@@ -51,7 +51,7 @@ func TestDirectWSSFallbackToE2EERelay(t *testing.T) {
 		PrimaryMode: protocol.TransportWSS,
 		Address:     "wss://100.84.12.9:49280/ws",
 		RelayFallback: &protocol.RelayEndpoint{
-			RelayURL:            "wss://relay.example.net/v1/route",
+			RelayURL:            "https://relay.example.net",
 			RouteID:             "rt_9f82b1c4d5e6a708192a3b4c",
 			HostPublicKeyX25519: "MC4CAQAwBQYDK2VuBCIEIJ8v4s1n7qZ0x2k9m3p5r7t9v1x3z5a7",
 		},
@@ -68,7 +68,7 @@ func TestDirectWSSFallbackToE2EERelay(t *testing.T) {
 
 func TestRegistryConnectBlocksRelayFallbackOnSecurityErrors(t *testing.T) {
 	relayEndpoint := &protocol.RelayEndpoint{
-		RelayURL:            "wss://relay.example.net/v1/route",
+		RelayURL:            "https://relay.example.net",
 		RouteID:             "rt_9f82b1c4d5e6a708192a3b4c",
 		HostPublicKeyX25519: "MC4CAQAwBQYDK2VuBCIEIJ8v4s1n7qZ0x2k9m3p5r7t9v1x3z5a7",
 	}

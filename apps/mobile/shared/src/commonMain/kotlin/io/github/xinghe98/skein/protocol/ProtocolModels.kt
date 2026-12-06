@@ -1109,20 +1109,6 @@ data class ThoughtDeltaPayload(
 )
 
 @Serializable
-data class RelayEnvelope(
-    @SerialName("schema_version") val schemaVersion: String = ProtocolConstants.SCHEMA_VERSION,
-    val type: String = "",
-    @SerialName("route_id") val routeId: String = "",
-    val role: String = "",
-    @SerialName("cipher_suite") val cipherSuite: String = "",
-    @SerialName("ephemeral_pub_x25519") val ephemeralPubX25519: String = "",
-    val seq: Long = 0L,
-    val nonce: String = "",
-    val ciphertext: String = "",
-    val error: RPCError? = null,
-)
-
-@Serializable
 data class AuthHandshakeRequest(
     val token: String = "",
     @SerialName("client_name") val clientName: String = "",

@@ -254,7 +254,7 @@ class GomobileStubBridgeTest {
             )
             assertTrue(
                 client.parsePairingPreview(
-                    """{"schema_version":"v1","host_name":"partial-url","relay":{"relay_url":"wss://relay.example.net/v1/route"}}""",
+                    """{"schema_version":"v1","host_name":"partial-url","relay":{"relay_url":"https://relay.example.net"}}""",
                 ).isFailure,
             )
 

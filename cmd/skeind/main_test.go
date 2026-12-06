@@ -39,7 +39,8 @@ func TestSkeindFlagsAndVersion(t *testing.T) {
 		"-home", "/tmp/skein-home",
 		"-listen", "127.0.0.1:18971",
 		"-wss-listen", "127.0.0.1:18972",
-		"-relay-url", "ws://127.0.0.1:19000/v1/route",
+		"-relay-url", "https://relay.example.net",
+		"-relay-key", "reg-secret-123",
 		"-version",
 	}, &errBuf)
 	if err != nil {
@@ -48,7 +49,8 @@ func TestSkeindFlagsAndVersion(t *testing.T) {
 	if opts.HomeDir != "/tmp/skein-home" ||
 		opts.ListenAddr != "127.0.0.1:18971" ||
 		opts.WSSListen != "127.0.0.1:18972" ||
-		opts.RelayURL != "ws://127.0.0.1:19000/v1/route" ||
+		opts.RelayURL != "https://relay.example.net" ||
+		opts.RelayKey != "reg-secret-123" ||
 		!opts.ShowVersion {
 		t.Fatalf("unexpected parsed options: %+v", opts)
 	}
