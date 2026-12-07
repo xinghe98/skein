@@ -3,6 +3,7 @@ package gui
 import (
 	"embed"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/xinghe98/skein/pkg/protocol"
 )
@@ -93,6 +94,6 @@ func modelBrandLogoSVG(mod protocol.ModelInfo, harness protocol.HarnessKind) *ui
 
 // renderBrandLogo draws a colored vector brand logo at size×size DIPs using
 // ui.Image so all brand fills and gradients are preserved verbatim.
-func renderBrandLogo(c *ui.Context, id protocol.BrandID, size float32) ui.Element {
-	return ui.Image(c, brandLogoSVG(id)).Size(size, size).Fit(ui.Contain).Shrink(0)
+func renderBrandLogo(id protocol.BrandID, size float32) ui.Element {
+	return ui.Image(brandLogoSVG(id)).Fit(ui.Contain).Style(style.Width(size), style.Height(size)).Style(style.NoShrink(true))
 }

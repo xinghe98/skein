@@ -363,8 +363,9 @@ func (app *App) switchActiveThreadHarnessWithModel(target protocol.HarnessKind, 
 		}
 		if app.isActiveHostSyncing() {
 			reason := app.msgs().TooltipSyncingBlocked()
-			if app.modelPickerOpen {
+			if ensureBool(&app.modelPickerOpen).Peek() {
 				app.harnessSwitcherErr = reason
+				app.notifyOverlay()
 			} else {
 				app.showToastError(reason)
 			}
@@ -373,8 +374,9 @@ func (app *App) switchActiveThreadHarnessWithModel(target protocol.HarnessKind, 
 		hostID := app.effectiveComposerHostID()
 		if selectable, _, _ := app.harnessOptionStatus(hostID, target); !selectable {
 			reason := app.msgs().ErrHarnessUnavailable(string(target))
-			if app.modelPickerOpen {
+			if ensureBool(&app.modelPickerOpen).Peek() {
 				app.harnessSwitcherErr = reason
+				app.notifyOverlay()
 			} else {
 				app.showToastError(reason)
 			}
@@ -393,16 +395,18 @@ func (app *App) switchActiveThreadHarnessWithModel(target protocol.HarnessKind, 
 			app.draftEffort = app.resolveEffectiveEffortFor(nil, mod)
 		}
 		app.setDefaultModelPreference(target, app.draftModel, app.draftEffort)
-		if app.modelPickerOpen {
+		if ensureBool(&app.modelPickerOpen).Peek() {
 			app.closeModelPicker()
 		} else if app.vim.Mode() == vim.ModeOverlay {
 			app.returnFocusFromComposerPopover()
 		}
+		app.notifyComposer()
+		app.notifyOverlay()
 		app.showToast(app.msgs().ToastHarnessSelected(string(target)), false)
 		return
 	}
 	if th.Harness == target && (modelID == "" || modelID == th.ModelLabel) && (effort == "" || strings.EqualFold(effort, th.ReasoningEffort)) {
-		if app.modelPickerOpen {
+		if ensureBool(&app.modelPickerOpen).Peek() {
 			app.closeModelPicker()
 		} else if app.vim.Mode() == vim.ModeOverlay {
 			app.returnFocusFromComposerPopover()
@@ -411,8 +415,9 @@ func (app *App) switchActiveThreadHarnessWithModel(target protocol.HarnessKind, 
 	}
 
 	if reason := app.threadControlBlockedReason(th); reason != "" {
-		if app.modelPickerOpen {
+		if ensureBool(&app.modelPickerOpen).Peek() {
 			app.harnessSwitcherErr = reason
+			app.notifyOverlay()
 		} else {
 			app.showToastError(reason)
 		}
@@ -425,8 +430,9 @@ func (app *App) switchActiveThreadHarnessWithModel(target protocol.HarnessKind, 
 	if app.pool != nil {
 		if !app.hasLivePoolHost(th.HostID) {
 			errMsg := m.RemoteHostDisconnectedErr()
-			if app.modelPickerOpen {
+			if ensureBool(&app.modelPickerOpen).Peek() {
 				app.harnessSwitcherErr = errMsg
+				app.notifyOverlay()
 			} else {
 				app.showToastError(errMsg)
 			}
@@ -440,6 +446,8 @@ func (app *App) switchActiveThreadHarnessWithModel(target protocol.HarnessKind, 
 		}
 		app.harnessSwitcherErr = ""
 		app.harnessSwitchInFlight = true
+		app.notifyComposer()
+		app.notifyOverlay()
 		app.bgWG.Add(1)
 		go func() {
 			defer app.bgWG.Done()
@@ -482,11 +490,15 @@ func (app *App) switchActiveThreadHarnessWithModel(target protocol.HarnessKind, 
 	if modelID != "" || effort != "" {
 		app.setDefaultModelPreference(target, th.ModelLabel, th.ReasoningEffort)
 	}
-	if app.modelPickerOpen {
+	if ensureBool(&app.modelPickerOpen).Peek() {
 		app.closeModelPicker()
 	} else if app.vim.Mode() == vim.ModeOverlay {
 		app.returnFocusFromComposerPopover()
 	}
+	app.notifyComposer()
+	app.notifySidebar()
+	app.notifyTimeline()
+	app.notifyOverlay()
 	app.showToast(successMsg, false)
 }
 
@@ -505,7 +517,7 @@ func (app *App) moveActiveThreadWorktree(worktreeID string, createNew bool, bran
 	th := app.activeThread()
 	trimmedID := strings.TrimSpace(worktreeID)
 	trimmedBranch := strings.TrimSpace(branch)
-	if createNew && trimmedBranch == "" && app.wherePopoverOpen {
+	if createNew && trimmedBranch == "" && ensureBool(&app.wherePopoverOpen).Peek() {
 		app.openWhereCreateSubmenu("")
 		return
 	}
@@ -537,11 +549,15 @@ func (app *App) moveActiveThreadWorktree(worktreeID string, createNew bool, bran
 			}
 		}
 		app.closeWherePopover()
+		app.notifyComposer()
+		app.notifySidebar()
+		app.notifyTimeline()
+		app.notifyOverlay()
 		return
 	}
 	wts := app.projectWorktreesForThread(th)
 	if !createNew && (trimmedID == "" || canonicalWorktreeKey(th.ProjectID, trimmedID, wts) == canonicalWorktreeKey(th.ProjectID, th.WorktreeID, wts)) {
-		if app.wherePopoverOpen {
+		if ensureBool(&app.wherePopoverOpen).Peek() {
 			app.closeWherePopover()
 		} else if app.vim.Mode() == vim.ModeOverlay {
 			app.returnFocusFromComposerPopover()
@@ -550,8 +566,9 @@ func (app *App) moveActiveThreadWorktree(worktreeID string, createNew bool, bran
 	}
 
 	if reason := app.threadControlBlockedReason(th); reason != "" {
-		if app.wherePopoverOpen {
+		if ensureBool(&app.wherePopoverOpen).Peek() {
 			app.worktreeSwitcherErr = reason
+			app.notifyOverlay()
 		} else {
 			app.showToastError(reason)
 		}
@@ -564,8 +581,9 @@ func (app *App) moveActiveThreadWorktree(worktreeID string, createNew bool, bran
 	if app.pool != nil {
 		if !app.hasLivePoolHost(th.HostID) {
 			errMsg := m.RemoteHostDisconnectedErr()
-			if app.wherePopoverOpen {
+			if ensureBool(&app.wherePopoverOpen).Peek() {
 				app.worktreeSwitcherErr = errMsg
+				app.notifyOverlay()
 			} else {
 				app.showToastError(errMsg)
 			}
@@ -596,6 +614,8 @@ func (app *App) moveActiveThreadWorktree(worktreeID string, createNew bool, bran
 
 		app.worktreeSwitcherErr = ""
 		app.worktreeMoveInFlight = true
+		app.notifyComposer()
+		app.notifyOverlay()
 		app.bgWG.Add(1)
 		go func() {
 			defer app.bgWG.Done()
@@ -694,11 +714,16 @@ func (app *App) moveActiveThreadWorktree(worktreeID string, createNew bool, bran
 	if pg != nil {
 		recomputeProjectWorktreeCounts(pg)
 	}
-	if app.wherePopoverOpen {
+	if ensureBool(&app.wherePopoverOpen).Peek() {
 		app.closeWherePopover()
 	} else if app.vim.Mode() == vim.ModeOverlay {
 		app.returnFocusFromComposerPopover()
 	}
+	app.notifyComposer()
+	app.notifySidebar()
+	app.notifyTimeline()
+	app.notifyDiff()
+	app.notifyOverlay()
 	app.showToast(m.ToastWorktreeMoved(th.BranchName), false)
 }
 
@@ -708,6 +733,7 @@ func (app *App) toggleEnvMode() {
 		next = "local"
 	}
 	app.setDefaultEnvModePreference(next)
+	app.notifyTimeline()
 	m := app.msgs()
 	lbl := m.EnvModeLocal()
 	if next == "worktree" {

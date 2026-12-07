@@ -273,7 +273,7 @@ func setupACTestAppWithSize(t *testing.T, locale string, width, height int) (*ac
 		HomeDir:       t.TempDir(),
 		Pool:          pool,
 	})
-	tt := ui.NewTester(app.View, width, height)
+	tt := ui.NewTester(app.View, float32(width), float32(height))
 
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
@@ -349,7 +349,7 @@ func TestComposerAtFileAutocompleteAndAttachments(t *testing.T) {
 	}
 
 	// Navigate with Down / Ctrl+N / Ctrl+P (Ctrl+P must NOT open command picker).
-	tt.Key(0, ui.KeyDown) // selects ssh.go (index 1)
+	tt.Key(0, ui.KeyDown)    // selects ssh.go (index 1)
 	tt.Key(ui.Ctrl, ui.KeyP) // back to tls.go (index 0)
 	if _, ok := tt.Find("picker-panel"); ok {
 		t.Fatal("Ctrl+P while autocomplete is open must navigate autocomplete, not open fuzzy picker")
@@ -378,11 +378,11 @@ func TestComposerAtFileAutocompleteAndAttachments(t *testing.T) {
 	if !app.IsComposerAutocompleteOpen() || app.ComposerAutocompleteCount() < 1 {
 		t.Fatalf("expected @tls to reopen file autocomplete, open=%v count=%d", app.IsComposerAutocompleteOpen(), app.ComposerAutocompleteCount())
 	}
-	rowAcc, ok := tt.AccessByRole(ui.RoleOption, "internal/transport/tls.go")
+	rowAcc, ok := tt.AccessByRole(ui.RoleListItem, "internal/transport/tls.go")
 	if !ok {
-		t.Fatalf("expected clickable RoleOption row for internal/transport/tls.go; access=%+v", tt.AccessAll())
+		t.Fatalf("expected clickable RoleListItem row for internal/transport/tls.go; access=%+v", tt.AccessAll())
 	}
-	tt.ClickAt(rowAcc.Bounds.X+rowAcc.Bounds.W/2, rowAcc.Bounds.Y+rowAcc.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: rowAcc.Bounds.X + rowAcc.Bounds.W/2, Y: rowAcc.Bounds.Y + rowAcc.Bounds.H/2})
 	tt.Frame()
 	if app.IsComposerAutocompleteOpen() {
 		t.Fatal("expected autocomplete closed after mouse click acceptance")

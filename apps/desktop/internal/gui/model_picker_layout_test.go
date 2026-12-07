@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/xinghe98/skein/apps/desktop/internal/gui"
 	"github.com/xinghe98/skein/pkg/protocol"
@@ -22,7 +23,7 @@ func findModelPickerPopup(t *testing.T, tt *ui.Tester) ui.Rect {
 	return ui.Rect{}
 }
 
-func findRoleInsideRect(t *testing.T, tt *ui.Tester, role ui.Role, outer ui.Rect) ui.AccessInfo {
+func findRoleInsideRect(t *testing.T, tt *ui.Tester, role ui.AccessRole, outer ui.Rect) ui.AccessInfo {
 	t.Helper()
 	for _, acc := range tt.AccessAll() {
 		if acc.Role != role || acc.Offscreen || acc.Bounds.W <= 0 || acc.Bounds.H <= 0 {
@@ -63,11 +64,11 @@ func assertSymmetricHorizontalMargins(t *testing.T, label string, outer ui.Rect,
 
 func measureUnconstrainedSingleLineTextWidth(label string, fontSize float32, bold bool) float32 {
 	var measured float32
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Row(c).Children(func() {
-			txt := ui.Text(c, label).FontSize(fontSize).SingleLine().Shrink(0)
+	tt := ui.NewTester(func() {
+		ui.Row().Children(func() {
+			txt := ui.Text(label).Style(style.FontSize(fontSize), style.SingleLine(true), style.NoShrink(true))
 			if bold {
-				txt.Bold()
+				txt.Style(style.FontWeight(style.Bold))
 			}
 		})
 	}, 600, 120)
@@ -93,7 +94,7 @@ func TestModelPickerStage1AndStage2SymmetricMargins(t *testing.T) {
 		if !ok {
 			t.Fatalf("missing model chip; access=%+v", tt.AccessAll())
 		}
-		tt.ClickAt(chip.Bounds.X+chip.Bounds.W/2, chip.Bounds.Y+chip.Bounds.H/2)
+		tt.ClickAt(ui.Point{X: chip.Bounds.X + chip.Bounds.W/2, Y: chip.Bounds.Y + chip.Bounds.H/2})
 		if !app.IsModelPickerOpen() || app.IsModelPickerExpanded() {
 			t.Fatalf("expected Stage 1 open; open=%v expanded=%v", app.IsModelPickerOpen(), app.IsModelPickerExpanded())
 		}
@@ -112,7 +113,7 @@ func TestModelPickerStage1AndStage2SymmetricMargins(t *testing.T) {
 		assertSymmetricHorizontalMargins(t, "Stage1/effort-slider", pop1, slider1.Bounds.X, slider1.Bounds.X+slider1.Bounds.W)
 
 		// Expand to Stage 2.
-		tt.ClickAt(curRow.Bounds.X+curRow.Bounds.W/2, curRow.Bounds.Y+curRow.Bounds.H/2)
+		tt.ClickAt(ui.Point{X: curRow.Bounds.X + curRow.Bounds.W/2, Y: curRow.Bounds.Y + curRow.Bounds.H/2})
 		if !app.IsModelPickerExpanded() {
 			t.Fatal("expected Stage 2 expanded")
 		}
@@ -157,7 +158,7 @@ func TestModelPickerStage1AndStage2SymmetricMargins(t *testing.T) {
 		if !ok {
 			t.Fatalf("missing zh-CN model chip; access=%+v", tt.AccessAll())
 		}
-		tt.ClickAt(chip.Bounds.X+chip.Bounds.W/2, chip.Bounds.Y+chip.Bounds.H/2)
+		tt.ClickAt(ui.Point{X: chip.Bounds.X + chip.Bounds.W/2, Y: chip.Bounds.Y + chip.Bounds.H/2})
 		pop1 := findModelPickerPopup(t, tt)
 		curRow, ok := tt.AccessByRole(ui.RoleButton, "Claude Opus 4.6")
 		if !ok {
@@ -165,7 +166,7 @@ func TestModelPickerStage1AndStage2SymmetricMargins(t *testing.T) {
 		}
 		assertSymmetricHorizontalMargins(t, "zh-CN/Stage1/current-row", pop1, curRow.Bounds.X, curRow.Bounds.X+curRow.Bounds.W)
 
-		tt.ClickAt(curRow.Bounds.X+curRow.Bounds.W/2, curRow.Bounds.Y+curRow.Bounds.H/2)
+		tt.ClickAt(ui.Point{X: curRow.Bounds.X + curRow.Bounds.W/2, Y: curRow.Bounds.Y + curRow.Bounds.H/2})
 		pop2 := findModelPickerPopup(t, tt)
 		searchField, ok := tt.AccessByRole(ui.RoleTextField, "搜索 OMP 模型…")
 		if !ok {
@@ -174,7 +175,7 @@ func TestModelPickerStage1AndStage2SymmetricMargins(t *testing.T) {
 		assertSymmetricHorizontalMargins(t, "zh-CN/Stage2/search", pop2, searchField.Bounds.X, searchField.Bounds.X+searchField.Bounds.W)
 
 		// Narrow viewport should still clamp cleanly with symmetric margins.
-		tt.SetSize(380, 760)
+		tt.Resize(380, 760)
 		tt.Frame()
 		popNarrow := findModelPickerPopup(t, tt)
 		if popNarrow.W > 380 {
@@ -343,7 +344,7 @@ func TestModelPickerAllFiveHarnessTabsFullNamesNoOverlap(t *testing.T) {
 				if !ok {
 					t.Fatalf("[%s] missing tab %q", tc.locale, step.label)
 				}
-				tt.ClickAt(acc.Bounds.X+acc.Bounds.W/2, acc.Bounds.Y+acc.Bounds.H/2)
+				tt.ClickAt(ui.Point{X: acc.Bounds.X + acc.Bounds.W/2, Y: acc.Bounds.Y + acc.Bounds.H/2})
 				popRect = findModelPickerPopup(t, tt)
 				verifyTabs(step.label)
 				if _, ok := tt.AccessByRole(ui.RoleTextField, step.placeholder); !ok {
@@ -395,7 +396,7 @@ func TestModelPickerScrollableListStarButtonsClearOfScrollbarGutter(t *testing.T
 	scroll := findScrollInsideRect(t, tt, popRect)
 
 	// Confirm the 8-model list genuinely overflows the scroll viewport.
-	lastOptBefore, ok := tt.AccessByRole(ui.RoleOption, "Gemini 3.5 Flash")
+	lastOptBefore, ok := tt.AccessByRole(ui.RoleListItem, "Gemini 3.5 Flash")
 	if ok && !lastOptBefore.Offscreen && lastOptBefore.Bounds.H > 0 {
 		t.Fatalf("expected 8th model to initially be clipped/offscreen in scrollable viewport; bounds=%+v scroll=%+v",
 			lastOptBefore.Bounds, scroll.Bounds)
@@ -428,7 +429,7 @@ func TestModelPickerScrollableListStarButtonsClearOfScrollbarGutter(t *testing.T
 				t.Fatalf("[%s] star button %q left edge %.1f outside scroll bounds %+v",
 					phase, acc.Name, acc.Bounds.X, scroll.Bounds)
 			}
-			if opt, ok := tt.AccessByRole(ui.RoleOption, modelName); ok && !opt.Offscreen && opt.Bounds.W > 0 {
+			if opt, ok := tt.AccessByRole(ui.RoleListItem, modelName); ok && !opt.Offscreen && opt.Bounds.W > 0 {
 				if opt.Bounds.X+opt.Bounds.W > acc.Bounds.X+0.5 {
 					t.Fatalf("[%s] model option %q (%+v) overlaps its star button (%+v)",
 						phase, modelName, opt.Bounds, acc.Bounds)
@@ -446,8 +447,8 @@ func TestModelPickerScrollableListStarButtonsClearOfScrollbarGutter(t *testing.T
 	// Scroll down to bottom models and verify their star buttons are also clear of the scrollbar gutter.
 	cx := scroll.Bounds.X + scroll.Bounds.W/2
 	cy := scroll.Bounds.Y + scroll.Bounds.H/2
-	tt.Scroll(cx, cy, 0, 240)
-	lastOptAfter, ok := tt.AccessByRole(ui.RoleOption, "Gemini 3.5 Flash")
+	tt.Scroll(ui.Point{X: cx, Y: cy}, 0, 240)
+	lastOptAfter, ok := tt.AccessByRole(ui.RoleListItem, "Gemini 3.5 Flash")
 	if !ok || lastOptAfter.Offscreen || lastOptAfter.Bounds.H <= 0 {
 		t.Fatalf("expected 8th model visible after scroll; ok=%v opt=%+v", ok, lastOptAfter)
 	}

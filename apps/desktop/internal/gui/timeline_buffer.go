@@ -4,6 +4,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/xinghe98/skein/internal/vim"
@@ -14,6 +15,61 @@ func (app *App) ensureComposerController() *vimEditorController {
 		app.composerCtrl = newVimEditorController(app, app.composerDraft, false)
 	}
 	return app.composerCtrl
+}
+
+// rebindComposerControllerForRemount returns a controller with a fresh
+// editor.State when renderFloatingComposer mounts while a previous branch's
+// editor.View is still live (e.g. during ui.DynamicOn swaps in app.go).
+// Without a fresh editor.State, the outgoing branch's OnCleanup wipes ed.c = nil
+// on the shared embedded editor after the incoming branch mounts.
+func (app *App) rebindComposerControllerForRemount() *vimEditorController {
+	old := app.ensureComposerController()
+	if !app.composerHandle.Valid() {
+		return old
+	}
+	text := app.composerDraft
+	if old.state.Buffer != nil {
+		text = old.state.Buffer.String()
+	}
+	sel := ui.Untrack(old.state.Selection)
+	next := &vimEditorController{
+		app:               app,
+		buf:               old.buf,
+		readOnly:          old.readOnly,
+		focusPending:      old.focusPending || old.state.Focused(),
+		pointerSelecting:  old.pointerSelecting,
+		dropNextSpaceText: old.dropNextSpaceText,
+		lastSyncedDraft:   old.lastSyncedDraft,
+		awaitChar:         old.awaitChar,
+		pendingG:          old.pendingG,
+		pendingTextObj:    old.pendingTextObj,
+		hasCount:          old.hasCount,
+		state: editor.State{
+			Buffer:            editor.NewBuffer(text),
+			ReadOnly:          old.state.ReadOnly,
+			SoftWrap:          true,
+			LineNumbers:       editor.LineNumbersOff,
+			Whitespace:        editor.WhitespaceNone,
+			NoIndentGuides:    true,
+			NoFolding:         true,
+			NoScrollPastEnd:   true,
+			NoActiveLine:      true,
+			NoAutoClose:       true,
+			NoPointerHover:    true,
+			NoDefinitionClick: true,
+			NoDefinitionLink:  true,
+			ScrollMargin:      -1,
+			CursorShape:       old.state.CursorShape,
+			NoInputMethod:     old.state.NoInputMethod,
+			Placeholder:       old.state.Placeholder,
+			Label:             old.state.Label,
+			Theme:             old.state.Theme,
+		},
+	}
+	next.state.OnInput = next.onInput
+	next.state.Select(sel.Anchor, sel.Head)
+	app.composerCtrl = next
+	return next
 }
 
 func (app *App) enterComposerInsert(entryKind string) {
@@ -58,7 +114,12 @@ func (app *App) enterComposerInsert(entryKind string) {
 		ctrl.state.ReadOnly = false
 		ctrl.state.CursorShape = editor.CursorBar
 		ctrl.state.NoInputMethod = false
+		ctrl.state.Refresh()
 		ctrl.Focus()
+		app.notifyVim()
+		app.notifyComposer()
+		app.notifyTimeline()
+		app.notifyOverlay()
 		return
 	}
 
@@ -109,7 +170,12 @@ func (app *App) enterComposerInsert(entryKind string) {
 	ctrl.syncVimToEditorState()
 	ctrl.state.CursorShape = editor.CursorBar
 	ctrl.state.NoInputMethod = !app.vim.InputMethodEnabled()
+	ctrl.state.Refresh()
 	ctrl.Focus()
+	app.notifyVim()
+	app.notifyComposer()
+	app.notifyTimeline()
+	app.notifyOverlay()
 }
 
 func (app *App) enterComposerNormal() {
@@ -138,7 +204,11 @@ func (app *App) enterComposerNormal() {
 	ctrl.syncVimToEditorState()
 	ctrl.state.CursorShape = editor.CursorBlock
 	ctrl.state.NoInputMethod = true
+	ctrl.state.Refresh()
 	ctrl.Focus()
+	app.notifyVim()
+	app.notifyComposer()
+	app.notifyOverlay()
 }
 
 func (app *App) focusComposerNormal() {
@@ -182,7 +252,12 @@ func (app *App) focusComposerNormal() {
 	ctrl.syncVimToEditorState()
 	ctrl.state.CursorShape = editor.CursorBlock
 	ctrl.state.NoInputMethod = true
+	ctrl.state.Refresh()
 	ctrl.Focus()
+	app.notifyVim()
+	app.notifyComposer()
+	app.notifyTimeline()
+	app.notifyOverlay()
 }
 
 func (app *App) insertComposerNewline() {
@@ -194,9 +269,12 @@ func (app *App) insertComposerNewline() {
 	app.composerDraft = ctrl.buf.Text()
 	ctrl.lastSyncedDraft = app.composerDraft
 	ctrl.syncVimToEditorState()
+	ctrl.state.Refresh()
 	if app.vim.Mode() == vim.ModeInsert {
 		app.vim.SetTokenPrefix(ctrl.buf.TokenPrefixAtCursor())
 	}
+	app.notifyComposer()
+	app.notifyVim()
 }
 
 func (app *App) syncComposerFromDraft() {
@@ -217,6 +295,7 @@ func (app *App) syncComposerFromDraft() {
 	}
 	ctrl.lastSyncedDraft = app.composerDraft
 	ctrl.syncSelectionToState()
+	ctrl.state.Refresh()
 	if app.vim.Mode() == vim.ModeInsert {
 		app.vim.SetTokenPrefix(ctrl.buf.TokenPrefixAtCursor())
 	} else {
@@ -226,6 +305,8 @@ func (app *App) syncComposerFromDraft() {
 		clear(app.composerPickedFiles)
 		app.resetComposerAutocompleteForContextSwitch()
 	}
+	app.notifyComposer()
+	app.notifyVim()
 }
 
 func (app *App) timelineScrollBy(deltaDIP float32) {
@@ -239,8 +320,8 @@ func (app *App) timelineScrollBy(deltaDIP float32) {
 			app.focusedMsgIdx = len(th.Messages) - 1
 		}
 	}
-	prevY := app.timelineScroll.Y
-	maxY := app.timelineScroll.MaxY
+	prevY := app.timelineScroll.Y()
+	maxY := app.timelineScroll.MaxY()
 	if maxY < 0 {
 		maxY = 0
 	}
@@ -251,7 +332,7 @@ func (app *App) timelineScrollBy(deltaDIP float32) {
 	if nextY > maxY {
 		nextY = maxY
 	}
-	app.timelineScroll.Y = nextY
+	app.timelineScroll.ScrollTo(app.timelineScroll.X(), nextY)
 	if maxY > 0 && nextY >= maxY {
 		app.timelineScrollDetached = false
 	}
@@ -272,12 +353,13 @@ func (app *App) timelineScrollBy(deltaDIP float32) {
 			}
 		}
 	}
+	app.notifyTimeline()
 }
 
 func (app *App) timelineScrollPage(fraction float32) {
 	viewportH := float32(480)
-	if app.terminalOpen && app.terminalHeight > 0 {
-		viewportH = max(240, 640-app.terminalHeight)
+	if app.terminalOpen && ensureFloat32(&app.terminalHeight).Peek() > 0 {
+		viewportH = max(240, 640-ensureFloat32(&app.terminalHeight).Peek())
 	}
 	app.timelineScrollBy(viewportH * fraction)
 }
@@ -290,14 +372,14 @@ func (app *App) timelineAlignView(mode string) {
 	if app.focusedMsgIdx < 0 || app.focusedMsgIdx >= len(th.Messages) {
 		app.focusedMsgIdx = len(th.Messages) - 1
 	}
-	align := ui.Center
+	align := s.Center
 	switch mode {
 	case "top", "start":
-		align = ui.Start
+		align = s.Start
 	case "bottom", "end":
-		align = ui.End
+		align = s.End
 	default:
-		align = ui.Center
+		align = s.Center
 	}
 	app.syncFocusToViewport = false
 	app.timelinePinToLatest = false
@@ -305,6 +387,7 @@ func (app *App) timelineAlignView(mode string) {
 	app.timelineScrollDetached = true
 	app.timelineList.HoldPlace()
 	app.timelineList.ScrollTo(app.focusedMsgIdx, align)
+	app.notifyTimeline()
 }
 
 func (app *App) timelineStepMessage(delta int) {
@@ -336,6 +419,8 @@ func (app *App) timelineStepMessage(delta int) {
 	app.timelineScrollDetached = true
 	app.timelineList.HoldPlace()
 	app.timelineList.ScrollIntoView(app.focusedMsgIdx)
+	app.notifyTimeline()
+	app.notifyVim()
 }
 
 type timelineCodeBlockRef struct {
@@ -463,6 +548,7 @@ func (app *App) timelineStepCodeBlock(delta int) {
 	app.focusedMsgIdx = chosen.msgIdx
 	app.timelineList.HoldPlace()
 	app.timelineList.ScrollIntoView(app.focusedMsgIdx)
+	app.notifyTimeline()
 }
 
 func (app *App) timelineYankMessage() {
@@ -474,6 +560,7 @@ func (app *App) timelineYankMessage() {
 	if idx < 0 || idx >= len(th.Messages) {
 		idx = len(th.Messages) - 1
 		app.focusedMsgIdx = idx
+		app.notifyTimeline()
 	}
 	content := th.Messages[idx].Content
 	app.writeClipboardText(content)
@@ -538,6 +625,7 @@ func (app *App) timelineYankCodeBlock() {
 	}
 	app.writeClipboardText(chosen)
 	app.showToast(app.msgs().TimelineToastCopiedCode(lines), false)
+	app.notifyTimeline()
 }
 
 func (app *App) timelineStartVisual(linewise bool) {
@@ -572,6 +660,7 @@ func (app *App) timelineStartVisual(linewise bool) {
 	ctrl.buf.HandleKey(chord, 0, app.vim.Preset())
 	ctrl.syncVimToEditorState()
 	ctrl.state.CursorShape = editor.CursorBlock
+	ctrl.state.Refresh()
 
 	app.timelineVisualMsgIdx = idx
 	app.timelineVisualCtrl = ctrl
@@ -584,6 +673,8 @@ func (app *App) timelineStartVisual(linewise bool) {
 	app.timelineList.HoldPlace()
 	app.timelineList.ScrollIntoView(idx)
 	ctrl.Focus()
+	app.notifyTimeline()
+	app.notifyVim()
 }
 
 func (app *App) timelineCancelVisual() {
@@ -625,9 +716,10 @@ func (app *App) timelineSearchMatches(query string) []int {
 }
 
 func (app *App) updateTimelineSearchLive() {
-	matches := app.timelineSearchMatches(app.timelineSearchQuery)
+	matches := app.timelineSearchMatches(ensureString(&app.timelineSearchQuery).Peek())
 	if len(matches) == 0 {
 		app.timelineSearchMatchIdx = 0
+		app.notifyTimeline()
 		return
 	}
 	matchPos := 0
@@ -659,6 +751,7 @@ func (app *App) updateTimelineSearchLive() {
 	app.focusedMsgIdx = matches[matchPos]
 	app.timelineList.HoldPlace()
 	app.timelineList.ScrollIntoView(app.focusedMsgIdx)
+	app.notifyTimeline()
 }
 
 func (app *App) openTimelineSearch(backward bool) {
@@ -670,12 +763,15 @@ func (app *App) openTimelineSearch(backward bool) {
 
 	app.timelineSearchOpen = true
 	app.timelineSearchBackward = backward
-	app.timelineSearchQuery = ""
+	ensureString(&app.timelineSearchQuery).Set("")
 	app.timelineSearchFocusPending = true
 	app.timelineSearchWasFocused = false
 
 	app.vim.SetMode(vim.ModeCommand)
 	app.vim.SetContext(vim.CtxTimeline)
+	app.notifyTimeline()
+	app.notifyVim()
+	app.notifyOverlay()
 	app.timelineSearchHandle.Focus()
 }
 
@@ -685,14 +781,14 @@ func (app *App) closeTimelineSearch(keepConfirmed bool) {
 	app.timelineSearchWasFocused = false
 
 	if !keepConfirmed {
-		app.timelineSearchQuery = ""
+		ensureString(&app.timelineSearchQuery).Set("")
 		app.timelineSearchConfirmed = ""
 		app.timelineSearchMatchIdx = 0
 		app.returnToNormalFocus(vim.CtxTimeline)
 		return
 	}
 
-	q := strings.TrimSpace(app.timelineSearchQuery)
+	q := strings.TrimSpace(ensureString(&app.timelineSearchQuery).Peek())
 	if q != "" {
 		app.timelineSearchConfirmed = q
 	} else if strings.TrimSpace(app.timelineSearchConfirmed) == "" {
@@ -721,7 +817,7 @@ func (app *App) closeTimelineSearch(keepConfirmed bool) {
 func (app *App) stepTimelineSearch(reverse bool) {
 	q := strings.TrimSpace(app.timelineSearchConfirmed)
 	if q == "" {
-		q = strings.TrimSpace(app.timelineSearchQuery)
+		q = strings.TrimSpace(ensureString(&app.timelineSearchQuery).Peek())
 	}
 	if q == "" {
 		return
@@ -747,4 +843,5 @@ func (app *App) stepTimelineSearch(reverse bool) {
 	app.focusedMsgIdx = matches[next]
 	app.timelineList.HoldPlace()
 	app.timelineList.ScrollIntoView(app.focusedMsgIdx)
+	app.notifyTimeline()
 }

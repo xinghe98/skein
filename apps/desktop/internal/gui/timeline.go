@@ -8,473 +8,824 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
+	"github.com/xinghe98/skein/internal/client"
 	"github.com/xinghe98/skein/internal/vim"
 	"github.com/xinghe98/skein/pkg/protocol"
 )
 
-func (app *App) renderChatHeader(c *ui.Context, spec ThemeSpec) {
-	t := c.Theme()
-	m := app.msgs()
+func (app *App) renderChatHeader(_ ThemeSpec) {
+	c := ui.Current()
 	reg := app.vim.Registry()
-	th := app.activeThread()
-	winW, _ := c.Size()
-	centerW := app.estimatedCenterWidth(winW)
-	narrowCenter := centerW > 0 && centerW < 520
-	compactCenter := centerW > 0 && centerW < 420
-	tightCenter := centerW > 0 && centerW < 380
-
-	borderW := float32(1)
-	borderCol := spec.Tokens.HairlineBorder
-	if app.vimEnabled && !app.insetCards &&
-		(app.vim.Mode() == vim.ModeNormal || app.vim.Mode() == vim.ModeVisual || app.vim.Mode() == vim.ModeOpPending) &&
-		(app.vim.Context() == vim.CtxChat || app.vim.Context() == vim.CtxTimeline) {
-		borderW = BorderEmphasisWidth(spec.Dark, true)
-		borderCol = spec.Tokens.ActiveBorder
-	}
 	pillRadius := NestedRadius(RadiusCard, SpaceSnug)
-	headerPadH := float32(14)
-	headerGap := Space2
-	btnPadH := Space2
-	if tightCenter {
-		headerPadH = Space2
-		headerGap = Space1
-		btnPadH = SpaceTight
+
+	// Keep app.titleEditDraft synchronized with the active thread's title and
+	// process pending keyboard-initiated inline renames outside the View body.
+	type titleSyncKey struct {
+		threadID string
+		title    string
+		editing  bool
+		pending  bool
+	}
+	ui.Watch(func() titleSyncKey {
+		app.shellRev.Get()
+		app.sidebarRev.Get()
+		app.timelineRev.Get()
+		app.vimRev.Get()
+		cur := app.activeThread()
+		tid, ttl := "", ""
+		if cur != nil {
+			tid, ttl = cur.ID, cur.Title
+		}
+		return titleSyncKey{
+			threadID: tid,
+			title:    ttl,
+			editing:  app.titleEditActive,
+			pending:  app.renameFocusPending,
+		}
+	}, func(cur, _ titleSyncKey) {
+		draft := ensureString(&app.titleEditDraft)
+		if cur.pending && cur.threadID != "" {
+			app.renameFocusPending = false
+			app.titleEditActive = true
+			app.titleEditOrig = cur.title
+			draft.Set(cur.title)
+			app.vim.SetMode(vim.ModeInsert)
+			app.vim.SetContext(vim.CtxChat)
+			app.notifyVim()
+			app.notifyShell()
+			if app.titleWrapHandle.Valid() {
+				app.titleWrapHandle.Focus()
+			}
+			return
+		}
+		if !cur.editing && draft.Peek() != cur.title {
+			draft.Set(cur.title)
+		}
+	})
+
+	centerWidthFn := func() float32 {
+		app.shellRev.Get()
+		return app.estimatedCenterWidth(c.Size().Get().Width)
+	}
+	isNarrowCenter := func() bool {
+		cw := centerWidthFn()
+		return cw > 0 && cw < 520
+	}
+	isCompactCenter := func() bool {
+		cw := centerWidthFn()
+		return cw > 0 && cw < 420
+	}
+	isTightCenter := func() bool {
+		cw := centerWidthFn()
+		return cw > 0 && cw < 380
+	}
+	headerBtnPadH := func() float32 {
+		if isTightCenter() {
+			return SpaceTight
+		}
+		return Space2
 	}
 
-	tb := computeTitleBarClearance(c.TitleBar())
-	shellPad := app.shellOuterInsets(tb)
-	padLeft := headerPadH
-	if !app.sidebarOpen {
-		padLeft = titleBarEdgePad(headerPadH, tb.Left, shellPad.Left)
-	}
-	padRight := headerPadH
-	if !app.rightPanelOpen {
-		padRight = titleBarEdgePad(headerPadH, tb.Right, shellPad.Right)
+	renderHostStatusPills := func(reconnectTimeout time.Duration) {
+		ui.Dynamic(func() {
+			app.shellRev.Get()
+			app.sidebarRev.Get()
+			app.timelineRev.Get()
+			app.themeRev.Get()
+			spec := app.currentTheme()
+			m := app.msgs()
+			if hs, ok := app.activeHostState(); ok {
+				if statusPill, pillCol, clickable := app.hostBannerBadge(spec, hs); statusPill != "" {
+					if clickable && app.pool != nil {
+						hid := hs.Host.ID
+						ui.Button(statusPill).Key("btn-header-reconnect").
+							KeepFocus().
+							Style(
+								style.TextColor(pillCol),
+								style.Background(pillCol.Alpha(0.14)),
+								style.Padding(SpaceHair, SpaceTight),
+								style.Radius(pillRadius),
+							).
+							OnClick(func() {
+								app.bgWG.Add(1)
+								go func() {
+									defer app.bgWG.Done()
+									ctx, cancel := context.WithTimeout(app.bgCtx, reconnectTimeout)
+									defer cancel()
+									if err := app.pool.ConnectHost(ctx, hid); err != nil {
+										app.enqueueActionError(err)
+									} else {
+										app.refreshHostWorkspace(app.bgCtx, hid)
+									}
+									app.poolDirty.Store(true)
+									app.invalidateUI()
+								}()
+							})
+					} else {
+						ui.Text(statusPill).
+							Key("header-sync-pill").
+							Role(ui.RoleStatus).
+							Style(
+								style.FontSize(11),
+								style.FontWeight(style.Bold),
+								style.SingleLine(true),
+								style.TextColor(pillCol),
+								style.Background(pillCol.Alpha(0.14)),
+								style.Padding(SpaceHair, SpaceTight),
+								style.Radius(pillRadius),
+							)
+					}
+				}
+			} else if app.pool != nil && !app.usingLivePool && app.localConnectErr != "" {
+				col := spec.Tokens.StatusApproval
+				ui.Text(m.RemoteOfflineFallback()).
+					Key("header-offline-pill").
+					Role(ui.RoleStatus).
+					Style(
+						style.FontSize(11),
+						style.SingleLine(true),
+						style.TextColor(col),
+						style.Background(col.Alpha(0.14)),
+						style.Padding(SpaceHair, SpaceTight),
+						style.Radius(pillRadius),
+					)
+			}
+		})
 	}
 
-	ui.Row(c.Key("chat-header")).
-		Height(tb.Height).
-		FillWidth().
-		Padding(0, padRight, 0, padLeft).
-		Gap(headerGap).
-		AlignItems(ui.Center).
-		Background(spec.HeaderBg).
-		BorderWidth(0, 0, borderW, 0).
-		BorderColor(borderCol).
+	commitTitleEdit := func(newTitle string) {
+		app.titleEditActive = false
+		if cur := app.activeThread(); cur != nil {
+			cur.Title = newTitle
+			app.renameActiveSession(cur)
+			ensureString(&app.titleEditDraft).Set(cur.Title)
+		}
+		if app.vim.Mode() == vim.ModeInsert && !app.composerHandle.Focused() {
+			app.returnToNormalFocus(vim.CtxTimeline)
+		}
+		app.notifyShell()
+		app.notifySidebar()
+	}
+
+	cancelTitleEdit := func() {
+		app.titleEditActive = false
+		if cur := app.activeThread(); cur != nil {
+			if app.titleEditOrig != "" {
+				cur.Title = app.titleEditOrig
+			}
+			ensureString(&app.titleEditDraft).Set(cur.Title)
+		}
+		if app.vim.Mode() == vim.ModeInsert && !app.composerHandle.Focused() {
+			app.returnToNormalFocus(vim.CtxTimeline)
+		}
+		app.notifyShell()
+		app.notifySidebar()
+	}
+
+	ui.Row().Key("chat-header").
+		Style(
+			style.Width(style.Fill),
+			style.Align(style.Center),
+			style.Dynamic(func() style.Attr {
+				app.shellRev.Get()
+				app.themeRev.Get()
+				app.vimRev.Get()
+				spec := app.currentTheme()
+				winW := c.Size().Get().Width
+				cw := app.estimatedCenterWidth(winW)
+				tight := cw > 0 && cw < 380
+
+				borderW := float32(1)
+				borderCol := spec.Tokens.HairlineBorder
+				if app.vimEnabled && !app.insetCards &&
+					(app.vim.Mode() == vim.ModeNormal || app.vim.Mode() == vim.ModeVisual || app.vim.Mode() == vim.ModeOpPending) &&
+					(app.vim.Context() == vim.CtxChat || app.vim.Context() == vim.CtxTimeline) {
+					borderW = BorderEmphasisWidth(spec.Dark, true)
+					borderCol = spec.Tokens.ActiveBorder
+				}
+
+				headerPadH := float32(14)
+				headerGap := Space2
+				if tight {
+					headerPadH = Space2
+					headerGap = Space1
+				}
+				tb := computeTitleBarClearance(c.TitleBar().Get())
+				shellPad := app.shellOuterInsets(tb)
+				padLeft := headerPadH
+				if !app.sidebarOpen {
+					padLeft = titleBarEdgePad(headerPadH, tb.Left, shellPad.Left)
+				}
+				padRight := headerPadH
+				if !app.rightPanelOpen {
+					padRight = titleBarEdgePad(headerPadH, tb.Right, shellPad.Right)
+				}
+
+				return style.Of(
+					style.Height(tb.Height),
+					style.Padding(0, padRight, 0, padLeft),
+					style.Gap(headerGap),
+					style.Background(spec.HeaderBg),
+					style.BorderColor(borderCol),
+					style.BorderWidth(0, 0, borderW, 0),
+				)
+			}),
+		).
 		DragWindow().
 		Children(func() {
-			if !app.sidebarOpen {
-				if ui.Button(c.Key("btn-expand-sidebar"), "").
-					Label(m.HeaderToggleSidebar()).
-					KeepFocus().
-					Padding(Space1, btnPadH).
-					Children(func() {
-						ui.Icon(c, iconPanelLeft).Size(16, 16)
+			ui.Show(func() bool {
+				app.shellRev.Get()
+				return !app.sidebarOpen
+			}, func() {
+				ui.Button("").Key("btn-expand-sidebar").
+					Label(func() string {
+						app.themeRev.Get()
+						return app.msgs().HeaderToggleSidebar()
 					}).
-					Clicked() {
-					_ = reg.Execute(vim.ActionToggleSidebar, nil)
+					KeepFocus().
+					Style(style.Padding(func() style.Edges {
+						return style.Pad(Space1, headerBtnPadH())
+					})).
+					Children(func() {
+						ui.Icon(iconPanelLeft).Style(style.Width(16), style.Height(16))
+					}).
+					OnClick(func() {
+						_ = reg.Execute(vim.ActionToggleSidebar, nil)
+					})
+			})
+
+			type headerTargetKey struct {
+				hasThread  bool
+				threadID   string
+				hasProject bool
+				projectID  string
+			}
+			ui.DynamicOn(func() headerTargetKey {
+				app.shellRev.Get()
+				app.sidebarRev.Get()
+				if cur := app.activeThread(); cur != nil {
+					return headerTargetKey{hasThread: true, threadID: cur.ID}
 				}
-			}
-
-			if th != nil {
-				ui.Row(c).Grow(1).MinWidth(0).AlignItems(ui.Center).Gap(SpaceTight).Children(func() {
-					if !compactCenter {
-						ui.Text(c, th.ProjectName+" /").FontSize(13).SingleLine().TextColor(t.TextMuted)
-					}
-					titleEl := ui.EditableText(c.Key("thread-title-"+th.ID), &th.Title).
-						Bind(&app.titleWrapHandle).
-						SingleLine().
-						MinWidth(0).
-						Grow(1)
-					if titleEl.Changed() {
-						app.renameActiveSession(th)
-					}
-					if app.renameFocusPending {
-						app.renameFocusPending = false
-						app.titleEditActive = true
-						app.titleEditOrig = th.Title
-						app.vim.SetMode(vim.ModeInsert)
-						app.vim.SetContext(vim.CtxChat)
-						titleEl.Focus()
-						app.titleWrapHandle.Focus(c)
-					} else if titleEl.FocusWithin() || app.titleWrapHandle.FocusWithin(c) {
-						if !app.titleEditActive {
-							app.titleEditActive = true
-							app.titleEditOrig = th.Title
-							app.vim.SetMode(vim.ModeInsert)
-							app.vim.SetContext(vim.CtxChat)
-						}
-					} else if app.titleEditActive {
-						app.titleEditActive = false
-						app.renameActiveSession(th)
-						if app.vim.Mode() == vim.ModeInsert && !app.composerHandle.Focused(c) {
-							app.returnToNormalFocus(vim.CtxTimeline)
-						}
-					}
-					if !narrowCenter {
-						ui.Text(c, "["+th.HostCapsule+"]").
-							FontSize(11).
-							SingleLine().
-							TextColor(t.Accent).
-							Background(t.Accent.Alpha(0.14)).
-							Padding(SpaceHair, SpaceTight).
-							Radius(pillRadius)
-					}
-					if hs, ok := app.activeHostState(); ok {
-						if statusPill, pillCol, clickable := app.hostBannerBadge(spec, hs); statusPill != "" {
-							if clickable && app.pool != nil {
-								if ui.Button(c.Key("btn-header-reconnect"), statusPill).
-									KeepFocus().
-									TextColor(pillCol).
-									Background(pillCol.Alpha(0.14)).
-									Padding(SpaceHair, SpaceTight).
-									Radius(pillRadius).
-									Clicked() {
-									hid := hs.Host.ID
-									app.bgWG.Add(1)
-									go func() {
-										defer app.bgWG.Done()
-										ctx, cancel := context.WithTimeout(app.bgCtx, 8*time.Second)
-										defer cancel()
-										if err := app.pool.ConnectHost(ctx, hid); err != nil {
-											app.enqueueActionError(err)
-										} else {
-											app.refreshHostWorkspace(app.bgCtx, hid)
-										}
-										app.poolDirty.Store(true)
-										app.invalidateUI()
-									}()
+				if pg := app.activeProject(); pg != nil {
+					return headerTargetKey{hasProject: true, projectID: pg.ID}
+				}
+				return headerTargetKey{}
+			}, func(k headerTargetKey) {
+				if k.hasThread {
+					ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Align(style.Center), style.Gap(SpaceTight)).Children(func() {
+						ui.Show(func() bool { return !isCompactCenter() }, func() {
+							ui.Text(func() string {
+								app.sidebarRev.Get()
+								app.timelineRev.Get()
+								if cur := app.activeThread(); cur != nil {
+									return cur.ProjectName + " /"
 								}
-							} else {
-								ui.Text(c, statusPill).
-									Key("header-sync-pill").
-									Role(ui.RoleStatus).
-									FontSize(11).
-									Bold().
-									SingleLine().
-									TextColor(pillCol).
-									Background(pillCol.Alpha(0.14)).
-									Padding(SpaceHair, SpaceTight).
-									Radius(pillRadius)
-							}
-						}
-					} else if app.pool != nil && !app.usingLivePool && app.localConnectErr != "" {
-						ui.Text(c, m.RemoteOfflineFallback()).
-							Key("header-offline-pill").
-							Role(ui.RoleStatus).
-							FontSize(11).
-							SingleLine().
-							TextColor(spec.Tokens.StatusApproval).
-							Background(spec.Tokens.StatusApproval.Alpha(0.14)).
-							Padding(SpaceHair, SpaceTight).
-							Radius(pillRadius)
-					}
-				})
-			} else if pg := app.activeProject(); pg != nil {
-				ui.Row(c).Grow(1).MinWidth(0).AlignItems(ui.Center).Gap(SpaceTight).Children(func() {
-					if !compactCenter {
-						ui.Text(c, pg.Name+" /").FontSize(13).SingleLine().TextColor(t.TextMuted)
-					}
-					draftTitle := m.HeaderDraftThread()
-					if compactCenter {
-						draftTitle = pg.Name
-					}
-					ui.Text(c, draftTitle).
-						FontSize(13).
-						Bold().
-						SingleLine().
-						TruncateMiddle().
-						MinWidth(0).
-						TextColor(t.Text).
-						Grow(1)
-					if !narrowCenter && pg.HostCapsule != "" {
-						ui.Text(c, "["+pg.HostCapsule+"]").
-							FontSize(11).
-							SingleLine().
-							TextColor(t.Accent).
-							Background(t.Accent.Alpha(0.14)).
-							Padding(SpaceHair, SpaceTight).
-							Radius(pillRadius)
-					}
-					if hs, ok := app.activeHostState(); ok {
-						if statusPill, pillCol, clickable := app.hostBannerBadge(spec, hs); statusPill != "" {
-							if clickable && app.pool != nil {
-								if ui.Button(c.Key("btn-header-reconnect"), statusPill).
-									KeepFocus().
-									TextColor(pillCol).
-									Background(pillCol.Alpha(0.14)).
-									Padding(SpaceHair, SpaceTight).
-									Radius(pillRadius).
-									Clicked() {
-									hid := hs.Host.ID
-									app.bgWG.Add(1)
-									go func() {
-										defer app.bgWG.Done()
-										ctx, cancel := context.WithTimeout(app.bgCtx, 15*time.Second)
-										defer cancel()
-										if err := app.pool.ConnectHost(ctx, hid); err != nil {
-											app.enqueueActionError(err)
-										} else {
-											app.refreshHostWorkspace(app.bgCtx, hid)
-										}
-										app.poolDirty.Store(true)
-										app.invalidateUI()
-									}()
-								}
-							} else {
-								ui.Text(c, statusPill).
-									Key("header-sync-pill").
-									Role(ui.RoleStatus).
-									FontSize(11).
-									Bold().
-									SingleLine().
-									TextColor(pillCol).
-									Background(pillCol.Alpha(0.14)).
-									Padding(SpaceHair, SpaceTight).
-									Radius(pillRadius)
-							}
-						}
-					} else if app.pool != nil && !app.usingLivePool && app.localConnectErr != "" {
-						ui.Text(c, m.RemoteOfflineFallback()).
-							Key("header-offline-pill").
-							Role(ui.RoleStatus).
-							FontSize(11).
-							SingleLine().
-							TextColor(spec.Tokens.StatusApproval).
-							Background(spec.Tokens.StatusApproval.Alpha(0.14)).
-							Padding(SpaceHair, SpaceTight).
-							Radius(pillRadius)
-					}
-				})
-			} else {
-				ui.Spacer(c)
-			}
+								return ""
+							}).Style(style.FontSize(13), style.SingleLine(true), style.TextColor(style.Palette.TextMuted))
+						})
 
-			if th != nil && (th.Additions > 0 || th.Deletions > 0 || app.mergeConflict != nil || app.commitPopoverOpen || (th.SourceBranch() != "" && th.SourceBranch() != app.resolveMergeTargetBranch(th))) {
+						ui.Show(func() bool {
+							app.shellRev.Get()
+							app.vimRev.Get()
+							return app.titleEditActive
+						}, func() {
+							draft := ensureString(&app.titleEditDraft)
+							inp := ui.TextInput(draft).
+								OnTextKey(func(tk ui.TextKey) bool {
+									if tk.Key == ui.KeyEscape && tk.Mods == 0 {
+										cancelTitleEdit()
+										return true
+									}
+									if tk.Key == ui.KeyEnter && tk.Mods == 0 {
+										draft.Set(tk.Text())
+										commitTitleEdit(tk.Text())
+										return true
+									}
+									return false
+								}).
+								OnSubmit(func() {
+									commitTitleEdit(draft.Peek())
+								}).
+								Key("thread-title-"+k.threadID).
+								Ref(&app.titleWrapHandle).
+								AutoFocus().
+								Style(style.SingleLine(true), style.MinWidth(0), style.Grow(1))
+							inp.OnFocus(func(in bool) {
+								if !in && app.titleEditActive {
+									commitTitleEdit(draft.Peek())
+								}
+							})
+						}, func() {
+							draft := ensureString(&app.titleEditDraft)
+							titleBox := ui.Box().
+								Key("thread-title-"+k.threadID).
+								Ref(&app.titleWrapHandle).
+								Focusable().
+								TabStop(false).
+								Style(style.MinWidth(0), style.Grow(1), style.Align(style.Center)).
+								OnPointer(func(ev ui.PointerEvent) {
+									if ev.Kind == ui.PointerPress && ev.Button == 0 && ev.Clicks == 2 {
+										if cur := app.activeThread(); cur != nil {
+											app.titleEditOrig = cur.Title
+											draft.Set(cur.Title)
+										}
+										app.titleEditActive = true
+										app.vim.SetMode(vim.ModeInsert)
+										app.vim.SetContext(vim.CtxChat)
+										app.notifyVim()
+										app.notifyShell()
+									}
+								})
+							titleBox.Children(func() {
+								ui.Text(draft).
+									Style(style.FontSize(13), style.FontWeight(style.Bold), style.SingleLine(true), style.MinWidth(0), style.Grow(1), style.TextColor(style.Palette.Text)).
+									TruncateMiddle()
+							})
+						})
+
+						ui.Show(func() bool { return !isNarrowCenter() }, func() {
+							ui.Text(func() string {
+								app.sidebarRev.Get()
+								app.timelineRev.Get()
+								if cur := app.activeThread(); cur != nil {
+									return "[" + cur.HostCapsule + "]"
+								}
+								return ""
+							}).Style(
+								style.FontSize(11),
+								style.SingleLine(true),
+								style.TextColor(style.Palette.Accent),
+								style.Background(style.Palette.Accent.Alpha(0.14)),
+								style.Padding(SpaceHair, SpaceTight),
+								style.Radius(pillRadius),
+							)
+						})
+
+						renderHostStatusPills(8 * time.Second)
+					})
+					return
+				}
+
+				if k.hasProject {
+					ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Align(style.Center), style.Gap(SpaceTight)).Children(func() {
+						ui.Show(func() bool { return !isCompactCenter() }, func() {
+							ui.Text(func() string {
+								app.sidebarRev.Get()
+								if pg := app.activeProject(); pg != nil {
+									return pg.Name + " /"
+								}
+								return ""
+							}).Style(style.FontSize(13), style.SingleLine(true), style.TextColor(style.Palette.TextMuted))
+						})
+
+						ui.Text(func() string {
+							app.sidebarRev.Get()
+							app.themeRev.Get()
+							if isCompactCenter() {
+								if pg := app.activeProject(); pg != nil {
+									return pg.Name
+								}
+							}
+							return app.msgs().HeaderDraftThread()
+						}).Style(style.FontSize(13), style.FontWeight(style.Bold), style.SingleLine(true), style.MinWidth(0), style.TextColor(style.Palette.Text), style.Grow(1)).
+							TruncateMiddle()
+
+						ui.Show(func() bool {
+							app.sidebarRev.Get()
+							pg := app.activeProject()
+							return !isNarrowCenter() && pg != nil && pg.HostCapsule != ""
+						}, func() {
+							ui.Text(func() string {
+								app.sidebarRev.Get()
+								if pg := app.activeProject(); pg != nil {
+									return "[" + pg.HostCapsule + "]"
+								}
+								return ""
+							}).Style(
+								style.FontSize(11),
+								style.SingleLine(true),
+								style.TextColor(style.Palette.Accent),
+								style.Background(style.Palette.Accent.Alpha(0.14)),
+								style.Padding(SpaceHair, SpaceTight),
+								style.Radius(pillRadius),
+							)
+						})
+
+						renderHostStatusPills(15 * time.Second)
+					})
+					return
+				}
+
+				ui.Spacer()
+			})
+
+			ui.Show(func() bool {
+				app.shellRev.Get()
+				app.sidebarRev.Get()
+				app.timelineRev.Get()
+				app.diffRev.Get()
+				app.overlayRev.Get()
+				open := ensureBool(&app.commitPopoverOpen).Get()
+				cur := app.activeThread()
+				return cur != nil && (cur.Additions > 0 || cur.Deletions > 0 || app.mergeConflict != nil || open || (cur.SourceBranch() != "" && cur.SourceBranch() != app.resolveMergeTargetBranch(cur)))
+			}, func() {
 				// "Commit" + changed-file count badge; the +N -M totals moved to the
 				// tooltip so the header no longer repeats the timeline diff summary.
-				commitFull := m.HeaderCommitSummary(th.Additions, th.Deletions)
-				fileCount := len(app.diffFiles)
-				commitBtn := ui.Button(c.Key("btn-commit-summary"), "").
-					Label(m.HeaderCommitButton()).
-					Tooltip(commitFull).
-					KeepFocus().
-					Gap(SpaceTight).
-					AlignItems(ui.Center).
-					Padding(Space1, btnPadH).
-					Children(func() {
-						ui.Text(c, m.HeaderCommitButton()).FontSize(12).SingleLine()
-						if fileCount > 0 && !tightCenter {
-							ui.Text(c.Key("btn-commit-file-count"), fmt.Sprintf("%d", fileCount)).
-								FontSize(10).
-								FontFeatures("tnum").
-								SingleLine().
-								Tooltip(m.TimelineFilesChangedCount(fileCount)).
-								TextColor(t.TextMuted).
-								Background(t.TextMuted.Alpha(0.14)).
-								Padding(0, 5).
-								Radius(RadiusPill)
+				commitBtn := ui.Button("").Key("btn-commit-summary").
+					Label(func() string {
+						app.themeRev.Get()
+						return app.msgs().HeaderCommitButton()
+					}).
+					Tooltip(func() string {
+						app.timelineRev.Get()
+						app.diffRev.Get()
+						app.themeRev.Get()
+						if cur := app.activeThread(); cur != nil {
+							return app.msgs().HeaderCommitSummary(cur.Additions, cur.Deletions)
 						}
+						return ""
+					}).
+					KeepFocus().
+					Style(
+						style.Gap(SpaceTight),
+						style.Align(style.Center),
+						style.Padding(func() style.Edges {
+							return style.Pad(Space1, headerBtnPadH())
+						}),
+					).
+					Children(func() {
+						ui.Text(func() string {
+							app.themeRev.Get()
+							return app.msgs().HeaderCommitButton()
+						}).Style(style.FontSize(12), style.SingleLine(true))
+						ui.Show(func() bool {
+							app.diffRev.Get()
+							return len(app.diffFiles) > 0 && !isTightCenter()
+						}, func() {
+							ui.Text(func() string {
+								app.diffRev.Get()
+								return fmt.Sprintf("%d", len(app.diffFiles))
+							}).Key("btn-commit-file-count").
+								Style(
+									style.FontSize(10),
+									style.FontFeatures("tnum"),
+									style.SingleLine(true),
+									style.TextColor(style.Palette.TextMuted),
+									style.Background(style.Palette.TextMuted.Alpha(0.14)),
+									style.Padding(0, 5),
+									style.Radius(RadiusPill),
+								).
+								Tooltip(func() string {
+									app.diffRev.Get()
+									app.themeRev.Get()
+									return app.msgs().TimelineFilesChangedCount(len(app.diffFiles))
+								})
+						})
 					})
-				if commitBtn.Clicked() {
+				commitBtn.OnClick(func() {
 					_ = reg.Execute(vim.ActionToggleCommitPopover, nil)
-				}
-				app.renderCommitPopover(c, spec, commitBtn, th)
-			}
+				})
+				app.renderCommitPopover(app.currentTheme(), commitBtn, app.activeThread())
+			})
 
-			if th != nil || app.activeProject() != nil {
-				if ui.Button(c.Key("btn-toggle-terminal"), "⌨").
-					Label(m.HeaderToggleTerminal()).
+			ui.Show(func() bool {
+				app.shellRev.Get()
+				app.sidebarRev.Get()
+				return app.activeThread() != nil || app.activeProject() != nil
+			}, func() {
+				ui.Button("⌨").Key("btn-toggle-terminal").
+					Label(func() string {
+						app.themeRev.Get()
+						return app.msgs().HeaderToggleTerminal()
+					}).
 					KeepFocus().
-					Padding(Space1, btnPadH).
-					Clicked() {
-					_ = reg.Execute(vim.ActionToggleTerminal, nil)
-				}
-				if ui.Button(c.Key("btn-toggle-right"), "◨").
-					Label(m.HeaderToggleRightPanel()).
+					Style(style.Padding(func() style.Edges {
+						return style.Pad(Space1, headerBtnPadH())
+					})).
+					OnClick(func() {
+						_ = reg.Execute(vim.ActionToggleTerminal, nil)
+					})
+				ui.Button("◨").Key("btn-toggle-right").
+					Label(func() string {
+						app.themeRev.Get()
+						return app.msgs().HeaderToggleRightPanel()
+					}).
 					KeepFocus().
-					Padding(Space1, btnPadH).
-					Clicked() {
-					_ = reg.Execute(vim.ActionToggleRightPanel, nil)
-				}
-			}
+					Style(style.Padding(func() style.Edges {
+						return style.Pad(Space1, headerBtnPadH())
+					})).
+					OnClick(func() {
+						_ = reg.Execute(vim.ActionToggleRightPanel, nil)
+					})
+			})
 		})
 }
 
-func (app *App) renderCommitPopover(c *ui.Context, spec ThemeSpec, anchor ui.Element, th *threadItem) {
-	t := c.Theme()
-	m := app.msgs()
-	if !app.commitPopoverOpen {
-		return
-	}
-	pop := ui.Popover(c, anchor, &app.commitPopoverOpen, func() {
-		ui.Column(c.Key("commit-popover")).
-			Width(360).
-			Padding(Space3, 14).
-			Gap(SpaceSnug).
-			Background(spec.ComposerBg).
-			Border(1, spec.Tokens.HairlineBorder).
-			Radius(RadiusCard).
-			Shadow(0, 10, 26, 0, spec.Tokens.ModalShadow).
+func (app *App) renderCommitPopover(_ ThemeSpec, anchor ui.Element, _ *threadItem) {
+	open := ensureBool(&app.commitPopoverOpen)
+	onSignalFall(open, func() {
+		if app.mergeInFlight {
+			open.Set(true)
+			return
+		}
+		app.commitInputWasFocused = false
+		app.returnFocusFromComposerPopover()
+	})
+	ui.Popover(anchor, open, func(panel ui.Element) {
+		panel.Style(transitionPopover().attr())
+
+		validationErrFn := func() string {
+			app.overlayRev.Get()
+			app.diffRev.Get()
+			app.themeRev.Get()
+			if app.commitStrategy != "squash" {
+				return ""
+			}
+			trimmed := strings.TrimSpace(ensureString(&app.commitMsgDraft).Get())
+			if trimmed == "" {
+				return app.msgs().CommitValidationEmpty()
+			}
+			if strings.HasPrefix(strings.ToLower(trimmed), "merge branch") {
+				return app.msgs().CommitValidationBareMerge()
+			}
+			return ""
+		}
+
+		mergeInFlightFn := func() bool {
+			app.overlayRev.Get()
+			app.diffRev.Get()
+			return app.mergeInFlight
+		}
+
+		isSquashFn := func() bool {
+			app.overlayRev.Get()
+			app.diffRev.Get()
+			return app.commitStrategy == "squash"
+		}
+
+		isRebaseFn := func() bool {
+			app.overlayRev.Get()
+			app.diffRev.Get()
+			return app.commitStrategy == "rebase_ff"
+		}
+
+		selectedStrategyStyle := style.Of(
+			style.Background(style.Palette.SurfaceHover),
+			style.BorderWidth(1),
+			style.BorderColor(style.Palette.Accent),
+		)
+
+		ui.Column().Key("commit-popover").
+			Style(
+				style.Width(360),
+				style.Padding(Space3, 14),
+				style.Gap(SpaceSnug),
+				style.Radius(RadiusCard),
+				style.Dynamic(func() style.Attr {
+					app.themeRev.Get()
+					spec := app.currentTheme()
+					return style.Of(
+						style.Background(spec.ComposerBg),
+						style.BorderWidth(1),
+						style.BorderColor(spec.Tokens.HairlineBorder),
+						style.Shadow(style.BoxShadow{X: 0, Y: 10, Blur: 26, Spread: 0, Color: spec.Tokens.ModalShadow}),
+					)
+				}),
+			).
 			Children(func() {
-				ui.Text(c, m.CommitPopoverTitle(th.SourceBranch(), app.resolveMergeTargetBranch(th))).FontSize(13).Bold()
+				ui.Text(func() string {
+					app.sidebarRev.Get()
+					app.timelineRev.Get()
+					app.diffRev.Get()
+					app.themeRev.Get()
+					if cur := app.activeThread(); cur != nil {
+						return app.msgs().CommitPopoverTitle(cur.SourceBranch(), app.resolveMergeTargetBranch(cur))
+					}
+					return ""
+				}).Style(style.FontSize(13), style.FontWeight(style.Bold))
 
-				ui.Row(c.Key("commit-strategy-group")).Role(ui.RoleRadioGroup).FillWidth().Gap(6).Children(func() {
-					squashBtn := ui.Button(c.Key("btn-strategy-squash"), m.CommitStrategySquash()).
+				ui.Row().Key("commit-strategy-group").Role(ui.RoleRadioGroup).Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+					ui.Button(func() string {
+						app.themeRev.Get()
+						return app.msgs().CommitStrategySquash()
+					}).Key("btn-strategy-squash").
 						Role(ui.RoleRadio).
-						Checked(app.commitStrategy == "squash").
-						Disabled(app.mergeInFlight).
+						Checked(isSquashFn).
+						Disabled(mergeInFlightFn).
 						KeepFocus().
-						Padding(4, 8).
-						Grow(1).
-						Transition(transitionInteractiveColors())
-					if app.commitStrategy == "squash" {
-						squashBtn.Background(t.SurfaceHover).Border(1, t.Accent)
-					}
-					if squashBtn.Clicked() && !app.mergeInFlight {
-						app.commitStrategy = "squash"
-					}
+						Style(
+							style.Padding(4, 8),
+							style.Grow(1),
+							transitionInteractiveColors().attr(),
+							style.When(isSquashFn, selectedStrategyStyle),
+						).
+						OnClick(func() {
+							if !app.mergeInFlight {
+								app.commitStrategy = "squash"
+								app.notifyOverlay()
+								app.notifyDiff()
+							}
+						})
 
-					rebaseBtn := ui.Button(c.Key("btn-strategy-rebase"), m.CommitStrategyRebaseFF()).
+					ui.Button(func() string {
+						app.themeRev.Get()
+						return app.msgs().CommitStrategyRebaseFF()
+					}).Key("btn-strategy-rebase").
 						Role(ui.RoleRadio).
-						Checked(app.commitStrategy == "rebase_ff").
-						Disabled(app.mergeInFlight).
+						Checked(isRebaseFn).
+						Disabled(mergeInFlightFn).
 						KeepFocus().
-						Padding(4, 8).
-						Grow(1).
-						Transition(transitionInteractiveColors())
-					if app.commitStrategy == "rebase_ff" {
-						rebaseBtn.Background(t.SurfaceHover).Border(1, t.Accent)
-					}
-					if rebaseBtn.Clicked() && !app.mergeInFlight {
-						app.commitStrategy = "rebase_ff"
-						app.commitInputWasFocused = false
-						if app.vim.Mode() == vim.ModeInsert {
-							app.vim.SetMode(vim.ModeOverlay)
-							app.vim.SetContext(vim.CtxOverlay)
-							app.modalRootHandle.Focus()
-						}
-					}
+						Style(
+							style.Padding(4, 8),
+							style.Grow(1),
+							transitionInteractiveColors().attr(),
+							style.When(isRebaseFn, selectedStrategyStyle),
+						).
+						OnClick(func() {
+							if !app.mergeInFlight {
+								app.commitStrategy = "rebase_ff"
+								app.commitInputWasFocused = false
+								if app.vim.Mode() == vim.ModeInsert {
+									app.vim.SetMode(vim.ModeOverlay)
+									app.vim.SetContext(vim.CtxOverlay)
+									app.modalRootHandle.Focus()
+								}
+								app.notifyVim()
+								app.notifyOverlay()
+								app.notifyDiff()
+							}
+						})
 				})
 
-				var validationErr string
-				if app.commitStrategy == "squash" {
-					msgInput := ui.TextInput(c.Key("commit-msg-input"), &app.commitMsgDraft).
-						Bind(&app.commitInputHandle).
-						Placeholder(m.CommitMessagePlaceholder()).
-						Label(m.CommitMessagePlaceholder()).
-						FillWidth().
+				ui.Show(isSquashFn, func() {
+					msgInput := ui.TextInput(ensureString(&app.commitMsgDraft)).
+						Placeholder(func() string {
+							app.themeRev.Get()
+							return app.msgs().CommitMessagePlaceholder()
+						}).
 						OnTextKey(func(k ui.TextKey) bool {
 							if k.Key == ui.KeyEscape && k.Mods == 0 {
 								if !app.mergeInFlight {
-									app.commitPopoverOpen = false
+									ensureBool(&app.commitPopoverOpen).Set(false)
 									app.commitInputWasFocused = false
 									app.returnFocusFromComposerPopover()
 								}
 								return true
 							}
 							if k.Key == ui.KeyEnter && k.Mods == 0 {
-								app.commitMsgDraft = k.Text()
+								ensureString(&app.commitMsgDraft).Set(k.Text())
 								app.applyLinearMerge()
 								return true
 							}
 							return false
-						})
-					commitFocused := app.commitInputHandle.Focused(c)
-					if msgInput.PressedInside() || (commitFocused && !app.commitInputWasFocused) {
+						}).Key("commit-msg-input").
+						Ref(&app.commitInputHandle).
+						Label(func() string {
+							app.themeRev.Get()
+							return app.msgs().CommitMessagePlaceholder()
+						}).
+						Style(style.Width(style.Fill))
+
+					msgInput.OnPressInside(func() {
 						app.vim.SetMode(vim.ModeInsert)
 						app.vim.SetContext(vim.CtxOverlay)
-					}
-					app.commitInputWasFocused = commitFocused
-					trimmed := strings.TrimSpace(app.commitMsgDraft)
-					if trimmed == "" {
-						validationErr = m.CommitValidationEmpty()
-					} else if strings.HasPrefix(strings.ToLower(trimmed), "merge branch") {
-						validationErr = m.CommitValidationBareMerge()
-					}
-				}
+						app.notifyVim()
+					})
+					msgInput.OnFocus(func(on bool) {
+						if on && !app.commitInputWasFocused {
+							app.vim.SetMode(vim.ModeInsert)
+							app.vim.SetContext(vim.CtxOverlay)
+							app.notifyVim()
+						}
+						app.commitInputWasFocused = on
+					})
+				})
 
-				if validationErr != "" {
-					ui.Text(c, validationErr).Role(ui.RoleAlert).FontSize(11).TextColor(spec.BadgeDeletion)
-				}
-				if app.mergeErrText != "" {
-					ui.Text(c, app.mergeErrText).Role(ui.RoleAlert).FontSize(11).TextColor(spec.BadgeDeletion)
-				}
+				ui.Show(func() bool { return validationErrFn() != "" }, func() {
+					ui.Text(validationErrFn).Role(ui.RoleAlert).
+						Style(
+							style.FontSize(11),
+							style.TextColor(func() style.Color {
+								app.themeRev.Get()
+								return app.currentTheme().BadgeDeletion
+							}),
+						)
+				})
 
-				if mc := app.mergeConflict; mc != nil {
-					ui.Column(c.Key("merge-conflict-card")).
-						Role(ui.RoleAlert).
-						FillWidth().
-						Padding(8, 10).
-						Gap(6).
-						Background(spec.BadgeDeletion.Alpha(0.10)).
-						Border(1, spec.BadgeDeletion.Alpha(0.65)).
-						Radius(8).
-						Children(func() {
-							ui.Text(c, "⚠ "+m.MergeConflictTitle(mc.Branch)).
-								FontSize(12).
-								Bold().
-								TextColor(spec.BadgeDeletion)
-							if len(mc.ConflictedFiles) > 0 {
-								ui.Text(c, m.MergeConflictFilesLabel()).FontSize(11).TextColor(t.TextMuted)
-								for _, cf := range mc.ConflictedFiles {
-									ui.Text(c, "• "+cf).FontSize(11).TextColor(t.Text)
-								}
-							}
-							ui.Row(c).FillWidth().Gap(6).Wrap().Children(func() {
-								if ui.PrimaryButton(c.Key("btn-conflict-ask-agent"), m.MergeConflictAskAgent()).
-									Padding(4, 10).
-									Clicked() {
-									app.askAgentToResolveConflict(mc)
-								}
-								if ui.Button(c.Key("btn-conflict-editor"), m.MergeConflictOpenEditor(app.EditorDisplayName())).
-									Padding(4, 10).
-									Clicked() {
-									target := ""
-									if len(mc.ConflictedFiles) > 0 {
-										target = mc.ConflictedFiles[0]
+				ui.Show(func() bool {
+					app.overlayRev.Get()
+					app.diffRev.Get()
+					return app.mergeErrText != ""
+				}, func() {
+					ui.Text(func() string {
+						app.overlayRev.Get()
+						app.diffRev.Get()
+						return app.mergeErrText
+					}).Role(ui.RoleAlert).
+						Style(
+							style.FontSize(11),
+							style.TextColor(func() style.Color {
+								app.themeRev.Get()
+								return app.currentTheme().BadgeDeletion
+							}),
+						)
+				})
+
+				ui.Show(func() bool {
+					app.overlayRev.Get()
+					app.diffRev.Get()
+					return app.mergeConflict != nil
+				}, func() {
+					ui.Dynamic(func() {
+						app.overlayRev.Get()
+						app.diffRev.Get()
+						app.themeRev.Get()
+						mc := app.mergeConflict
+						if mc == nil {
+							return
+						}
+						spec := app.currentTheme()
+						m := app.msgs()
+						ui.Column().Key("merge-conflict-card").
+							Role(ui.RoleAlert).
+							Style(
+								style.Width(style.Fill),
+								style.Padding(8, 10),
+								style.Gap(6),
+								style.Background(spec.BadgeDeletion.Alpha(0.10)),
+								style.BorderWidth(1),
+								style.BorderColor(spec.BadgeDeletion.Alpha(0.65)),
+								style.Radius(8),
+							).
+							Children(func() {
+								ui.Text("⚠ "+m.MergeConflictTitle(mc.Branch)).
+									Style(style.FontSize(12), style.FontWeight(style.Bold), style.TextColor(spec.BadgeDeletion))
+								if len(mc.ConflictedFiles) > 0 {
+									ui.Text(m.MergeConflictFilesLabel()).Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted))
+									for _, cf := range mc.ConflictedFiles {
+										ui.Text("• "+cf).Style(style.FontSize(11), style.TextColor(style.Palette.Text))
 									}
-									_ = app.OpenInEditor(target, 1)
 								}
+								ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Wrap(true)).Children(func() {
+									ui.PrimaryButton(m.MergeConflictAskAgent()).Key("btn-conflict-ask-agent").Style(style.Padding(4, 10)).
+										OnClick(func() {
+											app.askAgentToResolveConflict(mc)
+										})
+									ui.Button(m.MergeConflictOpenEditor(app.EditorDisplayName())).Key("btn-conflict-editor").Style(style.Padding(4, 10)).
+										OnClick(func() {
+											target := ""
+											if len(mc.ConflictedFiles) > 0 {
+												target = mc.ConflictedFiles[0]
+											}
+											_ = app.OpenInEditor(target, 1)
+										})
+								})
 							})
-						})
-				}
+					})
+				})
 
-				ui.Row(c).FillWidth().Gap(8).Justify(ui.End).Children(func() {
-					if ui.Button(c.Key("btn-commit-cancel"), m.CommitActionCancel()).
-						Disabled(app.mergeInFlight).
-						Padding(4, 10).
-						Clicked() && !app.mergeInFlight {
-						app.mergeConflict = nil
-						app.mergeErrText = ""
-						app.commitPopoverOpen = false
-						app.commitInputWasFocused = false
-						app.returnFocusFromComposerPopover()
-					}
-					confirmLbl := m.CommitActionConfirm()
-					if app.mergeInFlight {
-						confirmLbl = m.CommitMerging()
-					}
-					if ui.PrimaryButton(c.Key("btn-commit-confirm"), confirmLbl).
-						Disabled(validationErr != "" || app.mergeInFlight).
-						Padding(4, 12).
-						Clicked() && !app.mergeInFlight {
-						app.applyLinearMerge()
-					}
+				ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Justify(style.End)).Children(func() {
+					ui.Button(func() string {
+						app.themeRev.Get()
+						return app.msgs().CommitActionCancel()
+					}).Key("btn-commit-cancel").
+						Disabled(mergeInFlightFn).
+						Style(style.Padding(4, 10)).
+						OnClick(func() {
+							if !app.mergeInFlight {
+								app.mergeConflict = nil
+								app.mergeErrText = ""
+								ensureBool(&app.commitPopoverOpen).Set(false)
+								app.commitInputWasFocused = false
+								app.returnFocusFromComposerPopover()
+								app.notifyDiff()
+								app.notifyOverlay()
+							}
+						})
+					ui.PrimaryButton(func() string {
+						app.overlayRev.Get()
+						app.diffRev.Get()
+						app.themeRev.Get()
+						if app.mergeInFlight {
+							return app.msgs().CommitMerging()
+						}
+						return app.msgs().CommitActionConfirm()
+					}).Key("btn-commit-confirm").
+						Disabled(func() bool {
+							return validationErrFn() != "" || mergeInFlightFn()
+						}).
+						Style(style.Padding(4, 12)).
+						OnClick(func() {
+							if !app.mergeInFlight {
+								app.applyLinearMerge()
+							}
+						})
 				})
 			})
 	})
-	pop.Transition(transitionPopover())
-	if pop.Dismissed() {
-		if app.mergeInFlight {
-			app.commitPopoverOpen = true
-		} else {
-			app.commitInputWasFocused = false
-			app.returnFocusFromComposerPopover()
-		}
-	}
 }
 
 func (msg *timelineMessage) toolFoldKey() string {
@@ -522,7 +873,7 @@ func (app *App) isPeerCardExpanded(msg *timelineMessage) bool {
 	return app.peerCardExpanded[msg.peerFoldKey()]
 }
 
-func planStepGlyphAndColor(spec ThemeSpec, status string, threadRunning bool) (string, ui.Color) {
+func planStepGlyphAndColor(spec ThemeSpec, status string, threadRunning bool) (string, style.Color) {
 	switch status {
 	case "done":
 		return "✓", spec.Tokens.StatusDone
@@ -540,226 +891,54 @@ func planStepGlyphAndColor(spec ThemeSpec, status string, threadRunning bool) (s
 	}
 }
 
-func (app *App) renderChatPane(c *ui.Context, spec ThemeSpec) {
-	t := c.Theme()
-	m := app.msgs()
-	th := app.activeThread()
+type timelineRowItem struct {
+	threadID string
+	th       *threadItem
+	msg      *timelineMessage
+}
 
-	ui.Column(c.Key("chat-pane")).Fill().Children(func() {
-		// Centered MessagesTimeline with optional Left-Edge Turn Minimap Rail
-		var msgs []*timelineMessage
-		if th != nil {
-			msgs = th.Messages
-		}
-		if app.timelineVisualMsgIdx >= len(msgs) {
-			app.timelineVisualMsgIdx = -1
-			app.timelineVisualCtrl = nil
-		}
-		if app.timelineResetPending {
-			app.timelineResetPending = false
-			app.timelineList = ui.ListState{}
-			app.timelineScroll = ui.ScrollState{}
-			if !app.timelineScrollDetached {
-				app.timelineList.ScrollToEnd()
-			}
-		}
+type timelineRowKey struct {
+	threadID string
+	msgID    int
+}
 
-		threadID := ""
-		if th != nil {
-			threadID = th.ID
-		}
-		tailID := 0
-		if len(msgs) > 0 {
-			tailID = msgs[len(msgs)-1].ID
-		}
-		scrollChangedThisFrame := false
-		if threadID != app.lastTimelineThreadID {
-			if app.lastTimelineThreadID != "" {
-				app.timelineList = ui.ListState{}
-				app.timelineScroll = ui.ScrollState{}
-				app.timelineList.ScrollToEnd()
-				app.timelineScrollDetached = false
-				app.timelineProgrammaticScroll = true
-			}
-			if len(msgs) > 0 && (app.focusedMsgIdx < 0 || app.focusedMsgIdx >= len(msgs) || app.timelinePinToLatest) {
-				app.focusedMsgIdx = len(msgs) - 1
-			}
-			app.lastTimelineThreadID = threadID
-			app.lastTimelineMsgCount = len(msgs)
-			app.lastTimelineLastMsgID = tailID
-			app.lastTimelineScrollY = app.timelineScroll.Y
-			if threadID == "" {
-				app.timelineProgrammaticScroll = false
-			}
-			if len(msgs) > 0 && app.timelinePinToLatest && (app.timelineScroll.MaxY <= 0 || app.timelineList.AtEnd()) {
-				app.timelinePinToLatest = false
-			}
-		} else if len(msgs) > 0 {
-			msgsAdvanced := len(msgs) > app.lastTimelineMsgCount || tailID != app.lastTimelineLastMsgID
-			scrollDelta := app.timelineScroll.Y - app.lastTimelineScrollY
-			if scrollDelta > 1 || scrollDelta < -1 {
-				scrollChangedThisFrame = true
-			}
-			wasProgrammatic := app.timelineProgrammaticScroll
-			if scrollChangedThisFrame && app.timelineProgrammaticScroll {
-				app.timelineProgrammaticScroll = false
-			}
-			// Manual scroll up while pinned cancels the pin so user intent wins.
-			if app.timelinePinToLatest && !wasProgrammatic && app.timelineScroll.MaxY > 0 && scrollDelta < -2 {
-				app.timelinePinToLatest = false
-				app.timelineScrollDetached = true
-			}
-			if app.timelinePinToLatest {
-				app.focusedMsgIdx = len(msgs) - 1
-				if app.timelineScroll.MaxY > 0 && !app.timelineList.AtEnd() {
-					app.timelineList.ScrollToEnd()
-					app.timelineProgrammaticScroll = true
-				}
-				if msgsAdvanced {
-					app.timelinePinToLatest = false
-				}
-			} else if msgsAdvanced {
-				wasFollowing := app.timelineList.AtEnd() || (app.lastTimelineMsgCount > 0 && app.focusedMsgIdx >= app.lastTimelineMsgCount-1)
-				if wasFollowing && app.timelineVisualMsgIdx < 0 {
-					app.focusedMsgIdx = len(msgs) - 1
-				}
-			} else if scrollChangedThisFrame && !wasProgrammatic && app.timelineScroll.MaxY > 0 {
-				if app.timelineScroll.Y >= app.timelineScroll.MaxY-4 || (scrollDelta > 0 && app.timelineList.AtEnd()) {
-					app.focusedMsgIdx = len(msgs) - 1
-					app.syncFocusToViewport = false
-					app.timelineScrollDetached = false
-				} else if app.timelineScroll.Y <= 1 {
-					app.focusedMsgIdx = 0
-					app.syncFocusToViewport = false
-					app.timelineScrollDetached = true
-				} else {
-					app.timelineScrollDetached = true
-					app.syncFocusToViewport = true
-					if first, last := app.timelineList.Visible(); last >= first && first >= 0 && last < len(msgs) {
-						if app.focusedMsgIdx < first {
-							app.focusedMsgIdx = first
-						}
-						if app.focusedMsgIdx > last {
-							app.focusedMsgIdx = last
-						}
-					}
-				}
-			}
-			app.lastTimelineMsgCount = len(msgs)
-			app.lastTimelineLastMsgID = tailID
-			app.lastTimelineScrollY = app.timelineScroll.Y
-		} else {
-			app.lastTimelineMsgCount = 0
-			app.lastTimelineLastMsgID = 0
-			app.lastTimelineScrollY = app.timelineScroll.Y
-		}
+func (app *App) renderChatPane(_ ThemeSpec) {
+	c := ui.Current()
 
-		if app.syncFocusToViewport && len(msgs) > 0 {
-			if app.timelineScroll.MaxY > 0 && app.timelineScroll.Y >= app.timelineScroll.MaxY-2 {
-				app.focusedMsgIdx = len(msgs) - 1
-				app.syncFocusToViewport = false
-			} else if app.timelineScroll.MaxY > 0 && app.timelineScroll.Y <= 1 {
-				app.focusedMsgIdx = 0
-				app.syncFocusToViewport = false
-			} else if first, last := app.timelineList.Visible(); last >= first && first >= 0 && last < len(msgs) {
-				if app.focusedMsgIdx < first {
-					app.focusedMsgIdx = first
-				}
-				if app.focusedMsgIdx > last {
-					app.focusedMsgIdx = last
-				}
-				if !scrollChangedThisFrame {
-					app.syncFocusToViewport = false
-				}
+	listItems := ui.NewMemoFunc(func() []timelineRowItem {
+		app.timelineRev.Get()
+		app.sidebarRev.Get()
+		app.shellRev.Get()
+		th := app.activeThread()
+		if th == nil || len(th.Messages) == 0 {
+			return nil
+		}
+		out := make([]timelineRowItem, len(th.Messages))
+		for i, msg := range th.Messages {
+			out[i] = timelineRowItem{
+				threadID: th.ID,
+				th:       th,
+				msg:      msg,
 			}
 		}
+		return out
+	}, nil)
 
-		app.timelineList.Key = func(i int) any { return msgs[i].ID }
-		app.timelineList.FollowEnd = app.timelineVisualMsgIdx < 0
-		app.timelineList.FollowAnimation = &ui.Smooth
-
-		ui.Row(c).Grow(1).FillWidth().Children(func() {
-			listEl := ui.List(c.Key("messages-timeline"), &app.timelineList, len(msgs), func(i int) {
-				app.renderTimelineMessage(c, spec, th, i, msgs[i])
-			}).TrackScroll(&app.timelineScroll).Role(ui.RoleLog).Grow(1).FillHeight().Padding(18, 24).Gap(Space4).Children(func() {
-				if len(msgs) == 0 {
-					if th == nil && app.sessionCreateInFlight {
-						startHarness := app.draftStartingHarness
-						if startHarness == "" {
-							startHarness = app.effectiveComposerHarness()
-						}
-						ui.Column(c.Key("draft-starting-preview")).FillWidth().MaxWidth(760).Margin(ui.Auto).Gap(Space3).Children(func() {
-							if strings.TrimSpace(app.draftPendingPrompt) != "" {
-								ui.Row(c).FillWidth().Children(func() {
-									ui.Spacer(c)
-									ui.Column(c).
-										Padding(10, 14).
-										Gap(6).
-										Radius(14).
-										MaxWidth(560).
-										Background(t.Surface).
-										Border(1, t.Border).
-										Children(func() {
-											ui.Text(c, app.draftPendingPrompt).Selectable()
-											ui.Row(c).FillWidth().Justify(ui.End).AlignItems(ui.Center).Children(func() {
-												renderGentleEllipsisLoader(c, "draft-sending-dots", t.TextMuted, m.OptimisticPending(), app.shouldAnimateThinking(c), c.Preferences().ReduceMotion)
-											})
-										})
-								})
-							}
-							ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(SpaceTight).Children(func() {
-								ui.Text(c, m.ComposerStartingSession(string(startHarness))).
-									Role(ui.RoleStatus).
-									FontSize(12).
-									Bold().
-									TextColor(t.Accent).
-									Background(t.Accent.Alpha(0.14)).
-									Padding(4, 10).
-									Radius(RadiusPill)
-							})
-						})
-					} else if th == nil {
-						if pg := app.activeProject(); pg != nil {
-							draftBr := app.resolveDraftBranch(pg)
-							draftHint := m.TimelineDraftReadyHint(pg.Name, draftBr, string(app.effectiveComposerHarness()), app.vim.InsertHintKey())
-							if !app.vimEnabled {
-								draftHint = m.TimelineDraftReadyHintStandard(pg.Name, draftBr, string(app.effectiveComposerHarness()))
-							}
-							ui.Text(c, draftHint).
-								TextColor(t.TextMuted).
-								Margin(ui.Auto)
-						} else {
-							emptyHint := m.TimelineEmptyHint(app.vim.InsertHintKey())
-							if !app.vimEnabled {
-								emptyHint = m.TimelineEmptyHintStandard()
-							}
-							ui.Text(c, emptyHint).
-								TextColor(t.TextMuted).
-								Margin(ui.Auto)
-						}
-					} else {
-						emptyHint := m.TimelineEmptyHint(app.vim.InsertHintKey())
-						if !app.vimEnabled {
-							emptyHint = m.TimelineEmptyHintStandard()
-						}
-						ui.Text(c, emptyHint).
-							TextColor(t.TextMuted).
-							Margin(ui.Auto)
-					}
-				}
-			})
-			// Long-conversation turn rail: right side, hugging the scrollbar track,
-			// only when the conversation is long enough to scroll (signoff D8-B).
-			if timelineShowsTurnRail(len(msgs), app.timelineScroll.MaxY) {
-				app.renderTimelineTurnRail(c, spec, msgs)
+	ui.Column().Key("chat-pane").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+		// Centered MessagesTimeline with optional right-edge Turn Minimap Rail
+		timelineRow := ui.Row().Style(style.Grow(1), style.Width(style.Fill))
+		timelineRow.OnPressInside(func() {
+			if app.timelineVisualMsgIdx >= 0 {
+				return
 			}
-			if listEl.PressedInside() && app.timelineVisualMsgIdx < 0 &&
-				(app.vim.Mode() == vim.ModeTerminal ||
-					app.vim.Mode() == vim.ModePicker ||
-					app.vim.Mode() == vim.ModeDiffNote ||
-					app.vim.Mode() == vim.ModeCommand ||
-					(app.vim.Context() == vim.CtxComposer && app.vim.Mode() == vim.ModeInsert) ||
-					(app.vim.Context() == vim.CtxOverlay && app.vim.Mode() == vim.ModeInsert)) {
+			mode := app.vim.Mode()
+			ctx := app.vim.Context()
+			if mode == vim.ModeTerminal ||
+				mode == vim.ModePicker ||
+				mode == vim.ModeDiffNote ||
+				mode == vim.ModeCommand ||
+				(ctx == vim.CtxComposer && mode == vim.ModeInsert) ||
+				(ctx == vim.CtxOverlay && mode == vim.ModeInsert) {
 				if app.timelineSearchOpen {
 					app.closeTimelineSearch(true)
 				} else {
@@ -774,319 +953,831 @@ func (app *App) renderChatPane(c *ui.Context, spec ThemeSpec) {
 			}
 		})
 
-		// Centered floating Composer dock with telescoping step-narrower trays above
-		const composerMaxW float32 = 780
-		_, dockWinH := c.Size()
-		compactDock := dockWinH > 0 && dockWinH < 620
-		dockPadH := float32(20)
-		dockPadBottom := SpaceSnug
-		dockGap := SpaceTight
-		if compactDock {
-			dockPadH = 10
-			dockPadBottom = Space1
-			dockGap = Space1
-		}
-		ui.Row(c).FillWidth().Padding(0, dockPadH, dockPadBottom, dockPadH).Justify(ui.Center).Children(func() {
-			ui.Column(c).Grow(1).MaxWidth(composerMaxW).AlignItems(ui.Center).Gap(dockGap).Children(func() {
-				if app.timelineSearchOpen || app.timelineSearchConfirmed != "" {
-					app.renderTimelineSearchBar(c, spec)
+		timelineRow.Children(func() {
+			listEl := bindList(&app.timelineList, ui.List(listItems, func(it timelineRowItem) timelineRowKey {
+				msgID := 0
+				if it.msg != nil {
+					msgID = it.msg.ID
 				}
-				if len(app.planSteps) > 0 {
-					app.renderPlanTray(c, spec, th, ControlTrayWidth(composerMaxW, 2))
+				return timelineRowKey{threadID: it.threadID, msgID: msgID}
+			}, func(it timelineRowItem, r ui.ListRow) {
+				app.renderTimelineMessage(app.currentTheme(), it.th, r.Index, it.msg)
+			}))
+			listEl = listEl.FollowEnd()
+			if app.motionEnabled {
+				listEl = listEl.FollowAnimation(ui.Smooth)
+			}
+			listEl.Key("messages-timeline").
+				TrackScroll(app.timelineScroll).
+				Role(ui.RoleLog).
+				Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill), style.Padding(18, 24), style.Gap(Space4)).
+				Children(func() {
+					ui.Show(func() bool {
+						return len(listItems.Get()) == 0
+					}, func() {
+						ui.Dynamic(func() {
+							app.timelineRev.Get()
+							app.sidebarRev.Get()
+							app.shellRev.Get()
+							app.composerRev.Get()
+							app.vimRev.Get()
+							app.themeRev.Get()
+							m := app.msgs()
+							th := app.activeThread()
+							if th == nil && app.sessionCreateInFlight {
+								startHarness := app.draftStartingHarness
+								if startHarness == "" {
+									startHarness = app.effectiveComposerHarness()
+								}
+								ui.Column().Key("draft-starting-preview").Style(style.Width(style.Fill), style.MaxWidth(760), style.Margin(style.AutoMargin), style.Gap(Space3)).Children(func() {
+									if strings.TrimSpace(app.draftPendingPrompt) != "" {
+										ui.Row().Style(style.Width(style.Fill)).Children(func() {
+											ui.Spacer()
+											ui.Column().
+												Style(style.Padding(10, 14), style.Gap(6), style.Radius(14), style.MaxWidth(560), style.Background(style.Palette.Surface), style.BorderWidth(1), style.BorderColor(style.Palette.Border)).
+												Children(func() {
+													ui.Text(app.draftPendingPrompt).Selectable()
+													ui.Row().Style(style.Width(style.Fill), style.Justify(style.End), style.Align(style.Center)).Children(func() {
+														renderGentleEllipsisLoader("draft-sending-dots", style.Palette.TextMuted, m.OptimisticPending(), app.shouldAnimateThinkingIn(c), c.Preferences().ReduceMotion)
+													})
+												})
+										})
+									}
+									ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(SpaceTight)).Children(func() {
+										ui.Text(m.ComposerStartingSession(string(startHarness))).
+											Role(ui.RoleStatus).
+											Style(
+												style.FontSize(12),
+												style.FontWeight(style.Bold),
+												style.TextColor(style.Palette.Accent),
+												style.Background(style.Palette.Accent.Alpha(0.14)),
+												style.Padding(4, 10),
+												style.Radius(RadiusPill),
+											)
+									})
+								})
+								return
+							}
+							if th == nil {
+								if pg := app.activeProject(); pg != nil {
+									draftBr := app.resolveDraftBranch(pg)
+									draftHint := m.TimelineDraftReadyHint(pg.Name, draftBr, string(app.effectiveComposerHarness()), app.vim.InsertHintKey())
+									if !app.vimEnabled {
+										draftHint = m.TimelineDraftReadyHintStandard(pg.Name, draftBr, string(app.effectiveComposerHarness()))
+									}
+									ui.Text(draftHint).
+										Style(style.TextColor(style.Palette.TextMuted), style.Margin(style.AutoMargin))
+									return
+								}
+							}
+							emptyHint := m.TimelineEmptyHint(app.vim.InsertHintKey())
+							if !app.vimEnabled {
+								emptyHint = m.TimelineEmptyHintStandard()
+							}
+							ui.Text(emptyHint).
+								Style(style.TextColor(style.Palette.TextMuted), style.Margin(style.AutoMargin))
+						})
+					})
+				})
+
+			// Reactive timeline auto-scroll, pin-to-latest, thread-switch reset,
+			// and viewport focus tracking — kept outside View/Effect so writes are clean.
+			// Subscribe to listItems (not timelineRev/sidebarRev/shellRev directly)
+			// so ui.List's internal bindItems watch (registered first on listItems)
+			// always updates the virtual list count before this watch calls ScrollToEnd.
+			type timelineScrollSyncSnap struct {
+				timelineRev  uint64
+				sidebarRev   uint64
+				shellRev     uint64
+				threadID     string
+				msgCount     int
+				tailID       int
+				scrollY      float32
+				scrollMaxY   float32
+				atEnd        bool
+				resetPending bool
+				pinToLatest  bool
+			}
+			ui.Watch(func() timelineScrollSyncSnap {
+				items := listItems.Get()
+				sy := app.timelineScroll.Y()
+				sMaxY := app.timelineScroll.MaxY()
+				atEnd := app.timelineList.AtEnd()
+				tid := ""
+				cnt := len(items)
+				tailID := 0
+				if cnt > 0 {
+					tid = items[0].threadID
+					if items[cnt-1].msg != nil {
+						tailID = items[cnt-1].msg.ID
+					}
+				} else if th := app.activeThread(); th != nil {
+					tid = th.ID
 				}
-				if th != nil && len(th.QueuedTurns) > 0 {
-					app.renderQueueTray(c, spec, th, ControlTrayWidth(composerMaxW, 1))
+				return timelineScrollSyncSnap{
+					timelineRev:  app.timelineRev.Peek(),
+					sidebarRev:   app.sidebarRev.Peek(),
+					shellRev:     app.shellRev.Peek(),
+					threadID:     tid,
+					msgCount:     cnt,
+					tailID:       tailID,
+					scrollY:      sy,
+					scrollMaxY:   sMaxY,
+					atEnd:        atEnd,
+					resetPending: app.timelineResetPending,
+					pinToLatest:  app.timelinePinToLatest,
 				}
-				if th != nil && th.LastError != nil {
-					app.renderSessionErrorCard(c, spec, th, ControlTrayWidth(composerMaxW, 1))
+			}, func(cur, _ timelineScrollSyncSnap) {
+				prevFocused := app.focusedMsgIdx
+				prevVisual := app.timelineVisualMsgIdx
+				th := app.activeThread()
+				var msgs []*timelineMessage
+				if th != nil {
+					msgs = th.Messages
 				}
-				if th != nil && th.PendingApproval != nil {
-					app.renderApprovalBanner(c, spec, th, th.PendingApproval, ControlTrayWidth(composerMaxW, 1))
+				if app.timelineVisualMsgIdx >= len(msgs) {
+					app.timelineVisualMsgIdx = -1
+					app.timelineVisualCtrl = nil
 				}
-				app.renderFloatingComposer(c, spec, th)
-				app.renderComposerFooter(c, spec, th)
+				if app.timelineResetPending {
+					app.timelineResetPending = false
+					if len(msgs) == 0 {
+						app.timelineScroll.ScrollTo(0, 0)
+					} else if !app.timelineScrollDetached {
+						app.timelineList.ScrollToEnd()
+					}
+				}
+
+				scrollChangedThisFrame := false
+				if cur.threadID != app.lastTimelineThreadID {
+					if app.lastTimelineThreadID != "" {
+						if len(msgs) == 0 {
+							app.timelineScroll.ScrollTo(0, 0)
+						} else {
+							app.timelineList.ScrollToEnd()
+						}
+						app.timelineScrollDetached = false
+						app.timelineProgrammaticScroll = true
+						app.timelinePinToLatest = true
+					}
+					if len(msgs) > 0 && (app.focusedMsgIdx < 0 || app.focusedMsgIdx >= len(msgs) || app.timelinePinToLatest) {
+						app.focusedMsgIdx = len(msgs) - 1
+					}
+					app.lastTimelineThreadID = cur.threadID
+					app.lastTimelineMsgCount = len(msgs)
+					app.lastTimelineLastMsgID = cur.tailID
+					app.lastTimelineScrollY = cur.scrollY
+					if cur.threadID == "" {
+						app.timelineProgrammaticScroll = false
+					}
+					if len(msgs) > 0 && app.timelinePinToLatest && cur.scrollMaxY > 0 && cur.scrollY >= cur.scrollMaxY-2 && cur.atEnd {
+						app.timelinePinToLatest = false
+					}
+				} else if len(msgs) > 0 {
+					msgsAdvanced := len(msgs) > app.lastTimelineMsgCount || cur.tailID != app.lastTimelineLastMsgID
+					scrollDelta := cur.scrollY - app.lastTimelineScrollY
+					if scrollDelta > 1 || scrollDelta < -1 {
+						scrollChangedThisFrame = true
+					}
+					wasProgrammatic := app.timelineProgrammaticScroll
+					if scrollChangedThisFrame && app.timelineProgrammaticScroll {
+						app.timelineProgrammaticScroll = false
+					}
+					// Manual scroll up while pinned cancels the pin so user intent wins.
+					if app.timelinePinToLatest && !wasProgrammatic && cur.scrollMaxY > 0 && scrollDelta < -2 {
+						app.timelinePinToLatest = false
+						app.timelineScrollDetached = true
+					}
+					if app.timelinePinToLatest {
+						app.focusedMsgIdx = len(msgs) - 1
+						needJump := !cur.atEnd || (cur.scrollMaxY > 0 && cur.scrollY < cur.scrollMaxY-2)
+						if needJump {
+							app.timelineList.ScrollToEnd()
+							app.timelineProgrammaticScroll = true
+						}
+						if msgsAdvanced && !needJump {
+							app.timelinePinToLatest = false
+						} else if cur.scrollMaxY > 0 && cur.atEnd && cur.scrollY >= cur.scrollMaxY-2 {
+							app.timelinePinToLatest = false
+						}
+					} else if msgsAdvanced {
+						wasFollowing := cur.atEnd || (app.lastTimelineMsgCount > 0 && app.focusedMsgIdx >= app.lastTimelineMsgCount-1)
+						if wasFollowing && app.timelineVisualMsgIdx < 0 {
+							app.focusedMsgIdx = len(msgs) - 1
+						}
+					} else if scrollChangedThisFrame && !wasProgrammatic && cur.scrollMaxY > 0 {
+						if cur.scrollY >= cur.scrollMaxY-4 || (scrollDelta > 0 && cur.atEnd) {
+							app.focusedMsgIdx = len(msgs) - 1
+							app.syncFocusToViewport = false
+							app.timelineScrollDetached = false
+							if !cur.atEnd {
+								app.timelineList.ScrollToEnd()
+							}
+						} else if cur.scrollY <= 1 {
+							app.focusedMsgIdx = 0
+							app.syncFocusToViewport = false
+							app.timelineScrollDetached = true
+						} else {
+							app.timelineScrollDetached = true
+							app.syncFocusToViewport = true
+							if first, last := app.timelineList.Visible(); last >= first && first >= 0 && last < len(msgs) {
+								if app.focusedMsgIdx < first {
+									app.focusedMsgIdx = first
+								}
+								if app.focusedMsgIdx > last {
+									app.focusedMsgIdx = last
+								}
+							}
+						}
+					}
+					app.lastTimelineMsgCount = len(msgs)
+					app.lastTimelineLastMsgID = cur.tailID
+					app.lastTimelineScrollY = cur.scrollY
+				} else {
+					app.lastTimelineMsgCount = 0
+					app.lastTimelineLastMsgID = 0
+					app.lastTimelineScrollY = cur.scrollY
+				}
+
+				if app.syncFocusToViewport && len(msgs) > 0 {
+					if cur.scrollMaxY > 0 && cur.scrollY >= cur.scrollMaxY-2 {
+						app.focusedMsgIdx = len(msgs) - 1
+						app.syncFocusToViewport = false
+					} else if cur.scrollMaxY > 0 && cur.scrollY <= 1 {
+						app.focusedMsgIdx = 0
+						app.syncFocusToViewport = false
+					} else if first, last := app.timelineList.Visible(); last >= first && first >= 0 && last < len(msgs) {
+						if app.focusedMsgIdx < first {
+							app.focusedMsgIdx = first
+						}
+						if app.focusedMsgIdx > last {
+							app.focusedMsgIdx = last
+						}
+						if !scrollChangedThisFrame {
+							app.syncFocusToViewport = false
+						}
+					}
+				}
+
+				if app.focusedMsgIdx != prevFocused || app.timelineVisualMsgIdx != prevVisual {
+					app.notifyTimeline()
+				}
+			})
+
+			// Long-conversation turn rail: right side, hugging the scrollbar track,
+			// only when the conversation is long enough to scroll (signoff D8-B).
+			ui.Show(func() bool {
+				return timelineShowsTurnRail(len(listItems.Get()), app.timelineScroll.MaxY())
+			}, func() {
+				app.renderTimelineTurnRail(app.currentTheme(), listItems)
 			})
 		})
+
+		// Centered floating Composer dock with telescoping step-narrower trays above
+		const composerMaxW float32 = 780
+		ui.Row().
+			Style(
+				style.Width(style.Fill),
+				style.Justify(style.Center),
+				style.Padding(func() style.Edges {
+					dockWinH := c.Size().Get().Height
+					if dockWinH > 0 && dockWinH < 620 {
+						return style.Pad(0, 10, Space1, 10)
+					}
+					return style.Pad(0, 20, SpaceSnug, 20)
+				}),
+			).
+			Children(func() {
+				ui.Column().
+					Style(
+						style.Grow(1),
+						style.MaxWidth(composerMaxW),
+						style.Align(style.Center),
+						style.Gap(func() float32 {
+							dockWinH := c.Size().Get().Height
+							if dockWinH > 0 && dockWinH < 620 {
+								return Space1
+							}
+							return SpaceTight
+						}),
+					).
+					Children(func() {
+						ui.Show(func() bool {
+							app.timelineRev.Get()
+							app.overlayRev.Get()
+							return app.timelineSearchOpen || app.timelineSearchConfirmed != ""
+						}, func() {
+							app.renderTimelineSearchBar(app.currentTheme())
+						})
+
+						ui.Show(func() bool {
+							app.planRev.Get()
+							app.shellRev.Get()
+							app.sidebarRev.Get()
+							return len(app.planSteps) > 0
+						}, func() {
+							app.renderPlanTray(app.currentTheme(), app.activeThread(), ControlTrayWidth(composerMaxW, 2))
+						})
+
+						ui.Show(func() bool {
+							app.timelineRev.Get()
+							app.sidebarRev.Get()
+							app.shellRev.Get()
+							cur := app.activeThread()
+							return cur != nil && len(cur.QueuedTurns) > 0
+						}, func() {
+							app.renderQueueTray(app.currentTheme(), app.activeThread(), ControlTrayWidth(composerMaxW, 1))
+						})
+
+						ui.Show(func() bool {
+							app.timelineRev.Get()
+							app.sidebarRev.Get()
+							app.shellRev.Get()
+							cur := app.activeThread()
+							return cur != nil && cur.LastError != nil
+						}, func() {
+							app.renderSessionErrorCard(app.currentTheme(), app.activeThread(), ControlTrayWidth(composerMaxW, 1))
+						})
+
+						ui.Show(func() bool {
+							app.timelineRev.Get()
+							app.sidebarRev.Get()
+							app.shellRev.Get()
+							cur := app.activeThread()
+							return cur != nil && cur.PendingApproval != nil
+						}, func() {
+							app.renderApprovalBanner(app.currentTheme(), app.activeThread(), nil, ControlTrayWidth(composerMaxW, 1))
+						})
+
+						app.renderFloatingComposer(app.currentTheme(), nil)
+						app.renderComposerFooter(app.currentTheme(), nil)
+					})
+			})
 	})
 }
 
-func (app *App) renderTimelineSearchBar(c *ui.Context, spec ThemeSpec) {
-	t := c.Theme()
-	m := app.msgs()
-	prefix := "/"
-	if app.timelineSearchBackward {
-		prefix = "?"
-	}
-
-	activeQuery := app.activeTimelineSearchQuery()
-	matches := app.timelineSearchMatches(activeQuery)
-
-	borderCol := t.Border
-	if app.timelineSearchOpen {
-		borderCol = spec.StatusCommand
-	}
-
-	ui.Row(c.Key("timeline-search-bar")).
+func (app *App) renderTimelineSearchBar(_ ThemeSpec) {
+	ui.Row().Key("timeline-search-bar").
 		Role(ui.RoleSearch).
-		FillWidth().
-		Padding(6, 12).
-		Gap(8).
-		AlignItems(ui.Center).
-		Background(spec.ComposerBg).
-		Border(1, borderCol).
-		Radius(8).
-		Transition(transitionInlineBanner()).
+		Style(
+			style.Width(style.Fill),
+			style.Padding(6, 12),
+			style.Gap(8),
+			style.Align(style.Center),
+			style.Radius(8),
+			transitionInlineBanner().attr(),
+			style.Dynamic(func() style.Attr {
+				app.timelineRev.Get()
+				app.overlayRev.Get()
+				app.themeRev.Get()
+				spec := app.currentTheme()
+				borderCol := style.Palette.Border
+				if app.timelineSearchOpen {
+					borderCol = spec.StatusCommand
+				}
+				return style.Of(
+					style.Background(spec.ComposerBg),
+					style.BorderWidth(1),
+					style.BorderColor(borderCol),
+				)
+			}),
+		).
 		Children(func() {
-			ui.Text(c, prefix).
-				FontSize(13).
-				Bold().
-				TextColor(spec.StatusCommand)
+			ui.Text(func() string {
+				app.timelineRev.Get()
+				app.overlayRev.Get()
+				if app.timelineSearchBackward {
+					return "?"
+				}
+				return "/"
+			}).Style(
+				style.FontSize(13),
+				style.FontWeight(style.Bold),
+				style.TextColor(func() style.Color {
+					app.themeRev.Get()
+					return app.currentTheme().StatusCommand
+				}),
+			)
 
-			if app.timelineSearchOpen {
-				inp := ui.TextInput(c.Key("timeline-search-input"), &app.timelineSearchQuery).
-					Bind(&app.timelineSearchHandle).
-					Placeholder(m.TimelineSearchPlaceholder()).
-					Label(m.TimelineSearchPlaceholder()).
-					Grow(1).
+			ui.Show(func() bool {
+				app.timelineRev.Get()
+				app.overlayRev.Get()
+				return app.timelineSearchOpen
+			}, func() {
+				inp := ui.TextInput(ensureString(&app.timelineSearchQuery)).
+					Placeholder(func() string {
+						app.themeRev.Get()
+						return app.msgs().TimelineSearchPlaceholder()
+					}).
 					OnTextKey(func(k ui.TextKey) bool {
 						if k.Key == ui.KeyEscape && k.Mods == 0 {
 							app.closeTimelineSearch(false)
 							return true
 						}
 						if k.Key == ui.KeyEnter && k.Mods == 0 {
-							app.timelineSearchQuery = k.Text()
+							ensureString(&app.timelineSearchQuery).Set(k.Text())
 							app.closeTimelineSearch(true)
 							return true
 						}
 						return false
-					})
-				if inp.Changed() {
+					}).
+					Key("timeline-search-input").
+					Ref(&app.timelineSearchHandle).
+					AutoFocus().
+					Label(func() string {
+						app.themeRev.Get()
+						return app.msgs().TimelineSearchPlaceholder()
+					}).
+					Style(style.Grow(1))
+
+				inp.OnChange(func() {
 					app.updateTimelineSearchLive()
-					matches = app.timelineSearchMatches(app.timelineSearchQuery)
-				}
-				if app.timelineSearchFocusPending {
-					app.timelineSearchFocusPending = false
-					app.timelineSearchHandle.Focus(c)
-				} else {
-					focused := app.timelineSearchHandle.Focused(c)
-					if app.timelineSearchWasFocused && !focused && app.timelineSearchOpen {
-						app.closeTimelineSearch(true)
-						return
-					}
+				})
+				inp.OnFocus(func(focused bool) {
 					if focused {
 						app.timelineSearchWasFocused = true
+						app.timelineSearchFocusPending = false
+						return
 					}
-				}
-			} else {
-				ui.Text(c, app.timelineSearchConfirmed).
-					FontSize(12).
-					SingleLine().
-					TruncateMiddle().
-					MinWidth(0).
-					TextColor(t.Text).
-					Grow(1)
-			}
+					if app.timelineSearchWasFocused && app.timelineSearchOpen {
+						app.closeTimelineSearch(true)
+					}
+				})
 
-			if strings.TrimSpace(activeQuery) != "" {
+				ui.Watch(func() uint64 {
+					return app.timelineRev.Get() + app.overlayRev.Get()
+				}, func(_, _ uint64) {
+					if app.timelineSearchFocusPending && app.timelineSearchOpen {
+						app.timelineSearchFocusPending = false
+						if app.timelineSearchHandle.Valid() {
+							app.timelineSearchHandle.Focus()
+						}
+					}
+				})
+			}, func() {
+				ui.Text(func() string {
+					app.timelineRev.Get()
+					app.overlayRev.Get()
+					return app.timelineSearchConfirmed
+				}).Style(style.FontSize(12), style.SingleLine(true), style.MinWidth(0), style.TextColor(style.Palette.Text), style.Grow(1)).
+					TruncateMiddle()
+			})
+
+			ui.Dynamic(func() {
+				app.timelineRev.Get()
+				app.overlayRev.Get()
+				app.themeRev.Get()
+				activeQuery := app.activeTimelineSearchQuery()
+				if strings.TrimSpace(activeQuery) == "" {
+					return
+				}
+				m := app.msgs()
+				spec := app.currentTheme()
+				matches := app.timelineSearchMatches(activeQuery)
 				if len(matches) > 0 {
 					cur := max(0, min(app.timelineSearchMatchIdx, len(matches)-1)) + 1
-					ui.Text(c.Key("timeline-search-count"), m.TimelineSearchMatches(cur, len(matches))).
+					ui.Text(m.TimelineSearchMatches(cur, len(matches))).Key("timeline-search-count").
 						Role(ui.RoleStatus).
-						FontSize(11).
-						Bold().
-						SingleLine().
-						TextColor(t.Accent).
-						Background(t.Accent.Alpha(0.14)).
-						Padding(2, 6).
-						Radius(4).
+						Style(
+							style.FontSize(11),
+							style.FontWeight(style.Bold),
+							style.SingleLine(true),
+							style.TextColor(style.Palette.Accent),
+							style.Background(style.Palette.Accent.Alpha(0.14)),
+							style.Padding(2, 6),
+							style.Radius(4),
+						).
 						ContentTransition(contentTransitionNumeric())
 				} else {
-					ui.Text(c, m.TimelineSearchNoMatch()).
+					ui.Text(m.TimelineSearchNoMatch()).
 						Key("timeline-search-nomatch").
 						Role(ui.RoleStatus).
-						FontSize(11).
-						Bold().
-						SingleLine().
-						TextColor(spec.BadgeDeletion)
+						Style(style.FontSize(11), style.FontWeight(style.Bold), style.SingleLine(true), style.TextColor(spec.BadgeDeletion))
 				}
-			}
+			})
 
-			if ui.Button(c.Key("btn-timeline-search-close"), "✕").
-				Label(m.TimelineSearchCloseLabel()).
+			ui.Button("✕").Key("btn-timeline-search-close").
+				Label(func() string {
+					app.themeRev.Get()
+					return app.msgs().TimelineSearchCloseLabel()
+				}).
 				KeepFocus().
-				Padding(2, 6).
-				Clicked() {
-				app.closeTimelineSearch(false)
-			}
+				Style(style.Padding(2, 6)).
+				OnClick(func() {
+					app.closeTimelineSearch(false)
+				})
 		})
 }
 
-func (app *App) renderTimelineMessage(c *ui.Context, spec ThemeSpec, th *threadItem, msgIdx int, msg *timelineMessage) {
-	t := c.Theme()
-	m := app.msgs()
+func (app *App) renderTimelineMessage(_ ThemeSpec, th *threadItem, msgIdxFn func() int, msg *timelineMessage) {
+	c := ui.Current()
+	if msg == nil {
+		return
+	}
 
-	isVisualCard := app.vimEnabled && msgIdx == app.timelineVisualMsgIdx && app.timelineVisualCtrl != nil
+	isVisualFn := func() bool {
+		app.timelineRev.Get()
+		app.vimRev.Get()
+		return app.vimEnabled && msgIdxFn() == app.timelineVisualMsgIdx && app.timelineVisualCtrl != nil
+	}
 	// The focus marker only exists while the timeline itself owns modal focus
 	// (Normal / Visual / OpPending in CtxTimeline); CtxChat and the composer
 	// never show it (signoff 5.2).
-	isFocusedCard := app.vimEnabled && (isVisualCard ||
-		((app.vim.Mode() == vim.ModeNormal || app.vim.Mode() == vim.ModeVisual || app.vim.Mode() == vim.ModeOpPending) &&
+	isFocusedFn := func() bool {
+		app.timelineRev.Get()
+		app.vimRev.Get()
+		if !app.vimEnabled {
+			return false
+		}
+		idx := msgIdxFn()
+		if idx == app.timelineVisualMsgIdx && app.timelineVisualCtrl != nil {
+			return true
+		}
+		mode := app.vim.Mode()
+		return (mode == vim.ModeNormal || mode == vim.ModeVisual || mode == vim.ModeOpPending) &&
 			app.vim.Context() == vim.CtxTimeline &&
-			msgIdx == app.focusedMsgIdx))
-
-	hasFocusedCode := false
-	if app.vimEnabled && app.focusedCodeMsgIdx == msgIdx && app.focusedCodeIdx >= 0 {
-		blocks := extractFencedCodeBlocks(msg.Content)
-		hasFocusedCode = app.focusedCodeIdx < len(blocks)
+			idx == app.focusedMsgIdx
+	}
+	hasFocusedCodeFn := func() bool {
+		app.timelineRev.Get()
+		app.vimRev.Get()
+		if !app.vimEnabled || app.focusedCodeMsgIdx != msgIdxFn() || app.focusedCodeIdx < 0 {
+			return false
+		}
+		return app.focusedCodeIdx < len(extractFencedCodeBlocks(msg.Content))
+	}
+	flashQueryFn := func() string {
+		app.overlayRev.Get()
+		app.vimRev.Get()
+		if !app.isFlashActive() || app.flashRuntime == nil {
+			return ""
+		}
+		return app.flashRuntime.Query()
 	}
 
-	ui.Row(c).FillWidth().Justify(ui.Center).Children(func() {
+	ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center)).Children(func() {
 		// Focus marker: a 3x16 Accent@0.6 tick inside the 8px left slot, aligned
 		// with the message's first line, instead of a full-height left border
 		// (which ran parallel to the expanded thinking rail).
-		tickCol := spec.Transparent
-		if isFocusedCard {
-			tickCol = t.Accent.Alpha(0.6)
-			if isVisualCard {
-				tickCol = spec.StatusVisual.Alpha(0.8)
-			}
-		}
 		tickY := timelineFocusTickOffset(msg.Role)
-		col := ui.Column(c.Key(fmt.Sprintf("timeline-msg-col-%d", msg.ID))).
-			Grow(1).
-			MaxWidth(760).
-			Gap(8).
-			Padding(0, 0, 0, timelineFocusSlotW)
-		if isFocusedCard {
-			col.Draw(func(p *ui.Painter, r ui.Rect) {
-				p.Fill(ui.Rect{X: r.X, Y: r.Y + tickY, W: timelineFocusTickW, H: timelineFocusTickH}, tickCol, timelineFocusTickW/2)
-			})
-		}
-		col.Children(func() {
-			if msg.PeerCard != nil {
-				app.renderTimelinePeerCard(c, spec, th, msgIdx, msg, isVisualCard)
+		col := ui.Column().Key(fmt.Sprintf("timeline-msg-col-%d", msg.ID)).
+			Style(style.Grow(1), style.MaxWidth(760), style.Gap(8), style.Padding(0, 0, 0, timelineFocusSlotW))
+
+		tickFocused := false
+		tickCol := style.Transparent
+		ui.Effect(func() {
+			app.themeRev.Get()
+			focused := isFocusedFn()
+			visual := isVisualFn()
+			spec := app.currentTheme()
+			tickFocused = focused
+			if !focused {
+				tickCol = spec.Transparent
+			} else if visual {
+				tickCol = spec.StatusVisual.Alpha(0.8)
+			} else {
+				tickCol = style.Palette.Accent.Alpha(0.6)
+			}
+			col.Repaint()
+		})
+		col.Draw(func(p *ui.Painter, r ui.Rect) {
+			if !tickFocused {
 				return
 			}
+			p.Fill(ui.Rect{X: r.X, Y: r.Y + tickY, W: timelineFocusTickW, H: timelineFocusTickH}, tickCol, timelineFocusTickW/2)
+		})
+
+		col.Children(func() {
+			if msg.PeerCard != nil {
+				app.renderTimelinePeerCard(app.currentTheme(), th, msgIdxFn, msg, isVisualFn)
+				return
+			}
+
 			if msg.Role == protocol.RoleUser {
-				ui.Row(c).FillWidth().Children(func() {
-					ui.Spacer(c)
-					bubbleBorder := t.Border
-					if isVisualCard {
-						bubbleBorder = spec.StatusVisual
-					} else if msg.DeliveryFailed {
-						bubbleBorder = spec.BadgeDeletion
-					} else if isFocusedCard {
-						bubbleBorder = t.Accent
-					}
-					bubbleCol := ui.Column(c).
-						Padding(10, 14).
-						Gap(6).
-						Radius(14).
-						Background(t.Surface).
-						Border(1, bubbleBorder)
-					if isVisualCard {
-						bubbleCol.FillWidth()
-					} else {
-						bubbleCol.MaxWidth(560)
-					}
+				ui.Row().Style(style.Width(style.Fill)).Children(func() {
+					ui.Spacer()
+					bubbleCol := ui.Column().
+						Style(
+							style.Padding(10, 14),
+							style.Gap(6),
+							style.Radius(14),
+							style.Background(style.Palette.Surface),
+							style.BorderWidth(1),
+							style.Dynamic(func() style.Attr {
+								app.timelineRev.Get()
+								app.themeRev.Get()
+								visual := isVisualFn()
+								focused := isFocusedFn()
+								spec := app.currentTheme()
+								bubbleBorder := style.Palette.Border
+								if visual {
+									bubbleBorder = spec.StatusVisual
+								} else if msg.DeliveryFailed {
+									bubbleBorder = spec.BadgeDeletion
+								} else if focused {
+									bubbleBorder = style.Palette.Accent
+								}
+								if visual {
+									return style.Of(style.BorderColor(bubbleBorder), style.Width(style.Fill))
+								}
+								return style.Of(style.BorderColor(bubbleBorder), style.MaxWidth(560))
+							}),
+						)
 					bubbleCol.Children(func() {
-						if msg.Steered {
-							ui.Text(c, m.ComposerSteeredBadge()).
-								FontSize(10).
-								Bold().
-								TextColor(t.Accent)
-						}
+						ui.Show(func() bool {
+							app.timelineRev.Get()
+							return msg.Steered
+						}, func() {
+							ui.Text(func() string {
+								app.themeRev.Get()
+								return app.msgs().ComposerSteeredBadge()
+							}).Style(style.FontSize(10), style.FontWeight(style.Bold), style.TextColor(style.Palette.Accent))
+						})
 						if len(msg.Attachments) > 0 {
-							ui.Row(c).Gap(6).Wrap().Children(func() {
+							ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
 								for _, att := range msg.Attachments {
-									ui.Text(c, att).
-										FontSize(11).
-										TextColor(t.Accent).
-										Background(t.Accent.Alpha(0.14)).
-										Padding(2, 6).
-										Radius(4)
+									ui.Text(att).
+										Style(
+											style.FontSize(11),
+											style.TextColor(style.Palette.Accent),
+											style.Background(style.Palette.Accent.Alpha(0.14)),
+											style.Padding(2, 6),
+											style.Radius(4),
+										)
 								}
 							})
 						}
-						if isVisualCard {
-							app.renderTimelineVisualCardBody(c, spec, msg)
-						} else {
-							if hasFocusedCode {
-								app.renderTimelineCodeFocusedPill(c, msg.ID)
+
+						type userBodyKey struct {
+							isVisual       bool
+							hasFocusedCode bool
+							flashQuery     string
+							searchQuery    string
+							themeRev       uint64
+						}
+						ui.DynamicOn(func() userBodyKey {
+							app.timelineRev.Get()
+							app.overlayRev.Get()
+							return userBodyKey{
+								isVisual:       isVisualFn(),
+								hasFocusedCode: hasFocusedCodeFn(),
+								flashQuery:     flashQueryFn(),
+								searchQuery:    app.activeTimelineSearchQuery(),
+								themeRev:       app.themeRev.Get(),
 							}
-							if !app.renderFlashHighlightedRich(c, spec, fmt.Sprintf("msg:%d", msgIdx), msg.Content, t.Text) {
-								if q := app.activeTimelineSearchQuery(); q == "" || !renderSearchHighlightedRich(c, spec, msg.Content, q, t.Text) {
-									ui.Text(c, msg.Content).Selectable()
+						}, func(k userBodyKey) {
+							spec := app.currentTheme()
+							if k.isVisual {
+								app.renderTimelineVisualCardBody(spec, msg)
+								return
+							}
+							if k.hasFocusedCode {
+								app.renderTimelineCodeFocusedPill(msg.ID)
+							}
+							if k.flashQuery != "" {
+								idx := ui.Untrack(msgIdxFn)
+								if app.renderFlashHighlightedRich(spec, fmt.Sprintf("msg:%d", idx), msg.Content, style.Palette.Text) {
+									return
 								}
 							}
-						}
-						if msg.IsOptimistic {
-							if msg.DeliveryFailed {
-								ui.Row(c).Role(ui.RoleAlert).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
-									if ui.Button(c.Key("btn-retry-"+msg.ClientMsgID), m.OptimisticDeliveryFailed()).
-										KeepFocus().
-										TextColor(spec.BadgeDeletion).
-										Padding(2, 8).
-										Clicked() {
-										app.retryOptimisticMessage(msg.ClientMsgID)
-									}
-									if ui.Button(c.Key("btn-dismiss-"+msg.ClientMsgID), m.OptimisticDismiss()).
-										KeepFocus().
-										Padding(2, 8).
-										Clicked() {
-										app.dismissOptimisticMessage(msg.ClientMsgID)
-									}
-								})
-							} else {
-								ui.Row(c).FillWidth().Justify(ui.End).AlignItems(ui.Center).Children(func() {
-									renderGentleEllipsisLoader(c, fmt.Sprintf("optimistic-dots-%d", msg.ID), t.TextMuted, m.OptimisticPending(), app.shouldAnimateThinking(c), c.Preferences().ReduceMotion)
-								})
+							if k.searchQuery != "" {
+								if renderSearchHighlightedRich(spec, msg.Content, k.searchQuery, style.Palette.Text) {
+									return
+								}
 							}
+							ui.Text(func() string {
+								app.timelineRev.Get()
+								return msg.Content
+							}).Selectable()
+						})
+
+						type optimisticKey struct {
+							optimistic bool
+							failed     bool
+							themeRev   uint64
 						}
+						ui.DynamicOn(func() optimisticKey {
+							app.timelineRev.Get()
+							return optimisticKey{
+								optimistic: msg.IsOptimistic,
+								failed:     msg.DeliveryFailed,
+								themeRev:   app.themeRev.Get(),
+							}
+						}, func(k optimisticKey) {
+							if !k.optimistic {
+								return
+							}
+							spec := app.currentTheme()
+							m := app.msgs()
+							if k.failed {
+								ui.Row().Role(ui.RoleAlert).Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
+									ui.Button(m.OptimisticDeliveryFailed()).Key("btn-retry-"+msg.ClientMsgID).
+										KeepFocus().
+										Style(style.TextColor(spec.BadgeDeletion), style.Padding(2, 8)).
+										OnClick(func() {
+											app.retryOptimisticMessage(msg.ClientMsgID)
+										})
+									ui.Button(m.OptimisticDismiss()).Key("btn-dismiss-" + msg.ClientMsgID).
+										KeepFocus().Style(style.Padding(2, 8)).
+										OnClick(func() {
+											app.dismissOptimisticMessage(msg.ClientMsgID)
+										})
+								})
+								return
+							}
+							ui.Row().Style(style.Width(style.Fill), style.Justify(style.End), style.Align(style.Center)).Children(func() {
+								renderGentleEllipsisLoader(
+									fmt.Sprintf("optimistic-dots-%d", msg.ID),
+									style.Palette.TextMuted,
+									m.OptimisticPending(),
+									func() bool {
+										app.timelineRev.Get()
+										return app.shouldAnimateThinkingIn(c)
+									},
+									c.Preferences().ReduceMotion,
+								)
+							})
+						})
 					})
 				})
 				return
 			}
 
 			// Assistant: Harness provenance + Thinking disclosure + Activity summary & details + Content + Files Changed Chip
-			app.renderAssistantHarnessAndThought(c, spec, th, msg)
-			app.renderTimelineActivitySection(c, spec, msg)
+			app.renderAssistantHarnessAndThought(app.currentTheme(), th, msg)
+			app.renderTimelineActivitySection(app.currentTheme(), msg)
 
-			if isVisualCard {
-				ui.Column(c.Key(fmt.Sprintf("timeline-visual-card-%d", msg.ID))).
-					FillWidth().
-					Padding(10, 12).
-					Gap(8).
-					Radius(10).
-					Background(t.Surface).
-					Border(1, spec.StatusVisual).
-					Children(func() {
-						app.renderTimelineVisualCardBody(c, spec, msg)
-					})
-			} else {
-				if hasFocusedCode {
-					app.renderTimelineCodeFocusedPill(c, msg.ID)
-				}
-				if !app.renderFlashHighlightedRich(c, spec, fmt.Sprintf("msg:%d", msgIdx), msg.Content, t.Text) {
-					if q := app.activeTimelineSearchQuery(); q != "" {
-						app.renderAssistantSearchSnippetPill(c, spec, msg, q)
-					}
-					if msg.Done || !app.shouldAnimateThinking(c) {
-						markdown.View(c, msg.Content, &app.mdOpts)
-					} else {
-						markdown.Stream(c, msg.Content, &app.mdOpts)
-					}
-				}
+			type asstBodyKey struct {
+				isVisual       bool
+				hasFocusedCode bool
+				flashQuery     string
+				searchQuery    string
+				themeRev       uint64
 			}
+			ui.DynamicOn(func() asstBodyKey {
+				app.timelineRev.Get()
+				app.overlayRev.Get()
+				return asstBodyKey{
+					isVisual:       isVisualFn(),
+					hasFocusedCode: hasFocusedCodeFn(),
+					flashQuery:     flashQueryFn(),
+					searchQuery:    app.activeTimelineSearchQuery(),
+					themeRev:       app.themeRev.Get(),
+				}
+			}, func(k asstBodyKey) {
+				spec := app.currentTheme()
+				if k.isVisual {
+					ui.Column().Key(fmt.Sprintf("timeline-visual-card-%d", msg.ID)).
+						Style(
+							style.Width(style.Fill),
+							style.Padding(10, 12),
+							style.Gap(8),
+							style.Radius(10),
+							style.Background(style.Palette.Surface),
+							style.BorderWidth(1),
+							style.BorderColor(spec.StatusVisual),
+						).
+						Children(func() {
+							app.renderTimelineVisualCardBody(spec, msg)
+						})
+					return
+				}
+				if k.hasFocusedCode {
+					app.renderTimelineCodeFocusedPill(msg.ID)
+				}
+				if k.flashQuery != "" {
+					idx := ui.Untrack(msgIdxFn)
+					if app.renderFlashHighlightedRich(spec, fmt.Sprintf("msg:%d", idx), msg.Content, style.Palette.Text) {
+						return
+					}
+				}
+				if k.searchQuery != "" {
+					app.renderAssistantSearchSnippetPill(spec, msg, k.searchQuery)
+				}
+				markdown.Stream(
+					func() string {
+						app.timelineRev.Get()
+						return msg.Content
+					},
+					func() bool {
+						app.timelineRev.Get()
+						return msg.Done || !app.shouldAnimateThinkingIn(c)
+					},
+					&app.mdOpts,
+				)
+			})
 
-			if msg.ShowFilesChip && th != nil {
-				app.renderTimelineDiffSummary(c, spec, th, msg)
-			}
+			ui.Show(func() bool {
+				app.timelineRev.Get()
+				return msg.ShowFilesChip && th != nil
+			}, func() {
+				app.renderTimelineDiffSummary(app.currentTheme(), th, msg)
+			})
 		})
 	})
 }
 
-func (app *App) peerKindBadge(spec ThemeSpec, kind protocol.PeerMessageKind) (label string, fg, bg, border ui.Color) {
+func (app *App) peerKindBadge(spec ThemeSpec, kind protocol.PeerMessageKind) (label string, fg, bg, border style.Color) {
 	m := app.msgs()
 	switch kind {
 	case protocol.PeerMsgQuestion:
@@ -1148,533 +1839,790 @@ func (app *App) formatPeerSenderTag(pc *timelinePeerCard) string {
 	}
 }
 
-func (app *App) renderTimelinePeerCard(c *ui.Context, spec ThemeSpec, th *threadItem, msgIdx int, msg *timelineMessage, isVisualCard bool) {
+func (app *App) renderTimelinePeerCard(_ ThemeSpec, th *threadItem, msgIdxFn func() int, msg *timelineMessage, isVisualFn func() bool) {
 	if msg == nil || msg.PeerCard == nil {
 		return
 	}
-	t := c.Theme()
-	m := app.msgs()
+
 	reg := app.vim.Registry()
 	pc := msg.PeerCard
 
-	expanded := app.isPeerCardExpanded(msg)
-	showBody := expanded || isVisualCard
-	arrow := "▸"
-	if showBody {
-		arrow = "▾"
-	}
-	senderTag := app.formatPeerSenderTag(pc)
-	kindLabel, kindFg, kindBg, kindBorder := app.peerKindBadge(spec, pc.Kind)
-	toggleLabel := m.PeerCardExpandLabel(senderTag)
-	if expanded {
-		toggleLabel = m.PeerCardCollapseLabel(senderTag)
+	showBodyFn := func() bool {
+		app.timelineRev.Get()
+		return app.isPeerCardExpanded(msg) || isVisualFn()
 	}
 	summary := pc.Summary
 	if summary == "" {
 		summary = summarizePeerBody(pc.Body)
 	}
 
-	ui.Column(c.Key(fmt.Sprintf("peer-card-%d", msg.ID))).
-		FillWidth().
-		Gap(Space1).
+	ui.Column().Key(fmt.Sprintf("peer-card-%d", msg.ID)).
+		Style(style.Width(style.Fill), style.Gap(Space1)).
 		Children(func() {
-			headerRow := ui.Row(c.Key(fmt.Sprintf("peer-card-toggle-%d", msg.ID))).
+			headerRow := ui.Row().Key(fmt.Sprintf("peer-card-toggle-%d", msg.ID)).
 				Role(ui.RoleButton).
-				Expanded(showBody).
-				Label(toggleLabel).
+				Expanded(showBodyFn).
+				Label(func() string {
+					app.timelineRev.Get()
+					app.themeRev.Get()
+					senderTag := app.formatPeerSenderTag(pc)
+					if app.isPeerCardExpanded(msg) {
+						return app.msgs().PeerCardCollapseLabel(senderTag)
+					}
+					return app.msgs().PeerCardExpandLabel(senderTag)
+				}).
 				Focusable().
 				KeepFocus().
 				TabStop(false).
-				FillWidth().
-				Gap(Space2).
-				AlignItems(ui.Center).
-				Padding(Space1+1, SpaceSnug).
-				Radius(NestedRadius(RadiusCard, Space2)).
-				Cursor(ui.CursorPointer).
-				Transition(transitionInteractiveColors())
-			if headerRow.Hovered() {
-				headerRow.Background(t.SurfaceHover).Border(1, t.Accent.Alpha(0.45))
-			} else {
-				headerRow.Background(spec.Tokens.TrayBg).Border(1, spec.Tokens.HairlineBorder)
-			}
-			if headerRow.Clicked() {
-				app.focusedMsgIdx = msgIdx
+				Style(
+					style.Width(style.Fill),
+					style.Gap(Space2),
+					style.Align(style.Center),
+					style.Padding(Space1+1, SpaceSnug),
+					style.Radius(NestedRadius(RadiusCard, Space2)),
+					style.Cursor(style.CursorPointer),
+					transitionInteractiveColors().attr(),
+					style.Dynamic(func() style.Attr {
+						app.themeRev.Get()
+						spec := app.currentTheme()
+						return style.Of(
+							style.Background(spec.Tokens.TrayBg),
+							style.BorderWidth(1),
+							style.BorderColor(spec.Tokens.HairlineBorder),
+							style.Hover(
+								style.Background(style.Palette.SurfaceHover),
+								style.BorderWidth(1),
+								style.BorderColor(style.Palette.Accent.Alpha(0.45)),
+							),
+						)
+					}),
+				)
+
+			headerRow.OnClick(func() {
+				app.focusedMsgIdx = ui.Untrack(msgIdxFn)
 				if app.peerCardExpanded == nil {
 					app.peerCardExpanded = make(map[string]bool)
 				}
-				app.peerCardExpanded[msg.peerFoldKey()] = !expanded
-			}
+				fk := msg.peerFoldKey()
+				app.peerCardExpanded[fk] = !app.peerCardExpanded[fk]
+				app.notifyTimeline()
+			})
 			headerRow.Children(func() {
-				ui.Text(c, arrow).
-					FontSize(11).
-					Shrink(0).
-					TextColor(t.TextMuted)
-				ui.Text(c, senderTag).
-					FontSize(11).
-					Bold().
-					SingleLine().
-					MaxWidth(240).
+				ui.Text(func() string {
+					if showBodyFn() {
+						return "▾"
+					}
+					return "▸"
+				}).Style(style.FontSize(11), style.NoShrink(true), style.TextColor(style.Palette.TextMuted))
+
+				senderTagFn := func() string {
+					app.themeRev.Get()
+					return app.formatPeerSenderTag(pc)
+				}
+				ui.Text(senderTagFn).
+					Style(style.FontSize(11), style.FontWeight(style.Bold), style.SingleLine(true), style.MaxWidth(240), style.NoShrink(true), style.TextColor(style.Palette.Text)).
 					TruncateMiddle().
-					Tooltip(senderTag).
-					Shrink(0).
-					TextColor(t.Text)
-				ui.Text(c, kindLabel).
-					Key(fmt.Sprintf("peer-card-kind-%d", msg.ID)).
-					FontSize(10).
-					Bold().
-					SingleLine().
-					Shrink(0).
-					TextColor(kindFg).
-					Background(kindBg).
-					Border(1, kindBorder).
-					Padding(1, SpaceTight).
-					Radius(RadiusSM)
+					Tooltip(senderTagFn)
+
+				ui.Text(func() string {
+					app.themeRev.Get()
+					lbl, _, _, _ := app.peerKindBadge(app.currentTheme(), pc.Kind)
+					return lbl
+				}).Key(fmt.Sprintf("peer-card-kind-%d", msg.ID)).
+					Style(
+						style.FontSize(10),
+						style.FontWeight(style.Bold),
+						style.SingleLine(true),
+						style.NoShrink(true),
+						style.Padding(1, SpaceTight),
+						style.Radius(RadiusSM),
+						style.Dynamic(func() style.Attr {
+							app.themeRev.Get()
+							_, kindFg, kindBg, kindBorder := app.peerKindBadge(app.currentTheme(), pc.Kind)
+							return style.Of(
+								style.TextColor(kindFg),
+								style.Background(kindBg),
+								style.BorderWidth(1),
+								style.BorderColor(kindBorder),
+							)
+						}),
+					)
 				if summary != "" {
-					ui.Text(c, summary).
-						FontSize(12).
-						SingleLine().
-						TruncateMiddle().
-						MinWidth(0).
-						TextColor(t.TextMuted).
-						Grow(1)
+					ui.Text(summary).
+						Style(style.FontSize(12), style.SingleLine(true), style.MinWidth(0), style.TextColor(style.Palette.TextMuted), style.Grow(1)).
+						TruncateMiddle()
 				}
 			})
 
-			if !showBody {
-				if q := app.activeTimelineSearchQuery(); q != "" {
-					app.renderAssistantSearchSnippetPill(c, spec, msg, q)
+			ui.Dynamic(func() {
+				app.timelineRev.Get()
+				app.overlayRev.Get()
+				app.themeRev.Get()
+				if showBodyFn() {
+					return
 				}
-			}
+				if q := app.activeTimelineSearchQuery(); q != "" {
+					app.renderAssistantSearchSnippetPill(app.currentTheme(), msg, q)
+				}
+			})
 
-			if showBody {
+			ui.Show(showBodyFn, func() {
 				targetHostID, targetSID := peerCardJumpTarget(th, pc)
 				canJump := targetSID != ""
-				bodyBorder := spec.Tokens.HairlineBorder
-				if isVisualCard {
-					bodyBorder = spec.StatusVisual
-				}
 
-				ui.Column(c.Key(fmt.Sprintf("peer-card-body-%d", msg.ID))).
-					FillWidth().
-					Padding(Space2, Space3).
-					Gap(Space2).
-					Radius(NestedRadius(RadiusCard, Space2)).
-					Background(spec.Tokens.CardBg).
-					Border(1, bodyBorder).
-					Transition(transitionDisclosureBody()).
+				ui.Column().Key(fmt.Sprintf("peer-card-body-%d", msg.ID)).
+					Style(
+						style.Width(style.Fill),
+						style.Padding(Space2, Space3),
+						style.Gap(Space2),
+						style.Radius(NestedRadius(RadiusCard, Space2)),
+						transitionDisclosureBody().attr(),
+						style.Dynamic(func() style.Attr {
+							app.themeRev.Get()
+							visual := isVisualFn()
+							spec := app.currentTheme()
+							bodyBorder := spec.Tokens.HairlineBorder
+							if visual {
+								bodyBorder = spec.StatusVisual
+							}
+							return style.Of(
+								style.Background(spec.Tokens.CardBg),
+								style.BorderWidth(1),
+								style.BorderColor(bodyBorder),
+							)
+						}),
+					).
 					Children(func() {
 						if pc.FromTitle != "" {
 							metaLine := pc.FromTitle
 							if pc.ToTitle != "" {
 								metaLine = pc.FromTitle + " → " + pc.ToTitle
 							}
-							ui.Text(c, metaLine).
-								FontSize(11).
-								SingleLine().
-								TruncateMiddle().
-								MinWidth(0).
-								TextColor(t.TextMuted)
+							ui.Text(metaLine).
+								Style(style.FontSize(11), style.SingleLine(true), style.MinWidth(0), style.TextColor(style.Palette.TextMuted)).
+								TruncateMiddle()
 						}
-						if isVisualCard {
-							app.renderTimelineVisualCardBody(c, spec, msg)
-						} else if strings.TrimSpace(pc.Body) != "" {
-							if !app.renderFlashHighlightedRich(c, spec, fmt.Sprintf("msg:%d", msgIdx), pc.Body, t.Text) {
-								if q := app.activeTimelineSearchQuery(); q == "" || !renderSearchHighlightedRich(c, spec, pc.Body, q, t.Text) {
-									ui.Text(c, pc.Body).
-										Selectable().
-										FontSize(12).
-										TextColor(t.Text)
+
+						type peerBodyKey struct {
+							isVisual    bool
+							flashQuery  string
+							searchQuery string
+							themeRev    uint64
+						}
+						ui.DynamicOn(func() peerBodyKey {
+							app.timelineRev.Get()
+							app.overlayRev.Get()
+							app.vimRev.Get()
+							fq := ""
+							if app.isFlashActive() && app.flashRuntime != nil {
+								fq = app.flashRuntime.Query()
+							}
+							return peerBodyKey{
+								isVisual:    isVisualFn(),
+								flashQuery:  fq,
+								searchQuery: app.activeTimelineSearchQuery(),
+								themeRev:    app.themeRev.Get(),
+							}
+						}, func(k peerBodyKey) {
+							spec := app.currentTheme()
+							if k.isVisual {
+								app.renderTimelineVisualCardBody(spec, msg)
+								return
+							}
+							if strings.TrimSpace(pc.Body) == "" {
+								return
+							}
+							if k.flashQuery != "" {
+								idx := ui.Untrack(msgIdxFn)
+								if app.renderFlashHighlightedRich(spec, fmt.Sprintf("msg:%d", idx), pc.Body, style.Palette.Text) {
+									return
 								}
 							}
-						}
+							if k.searchQuery != "" {
+								if renderSearchHighlightedRich(spec, pc.Body, k.searchQuery, style.Palette.Text) {
+									return
+								}
+							}
+							ui.Text(pc.Body).
+								Selectable().
+								Style(style.FontSize(12), style.TextColor(style.Palette.Text))
+						})
+
 						if len(pc.Artifacts) > 0 {
-							ui.Column(c).FillWidth().Gap(Space1).Children(func() {
-								ui.Text(c, m.PeerCardArtifactsLabel()).
-									FontSize(11).
-									Bold().
-									TextColor(t.TextMuted)
-								ui.Row(c).FillWidth().Gap(SpaceTight).Wrap().Children(func() {
+							ui.Column().Style(style.Width(style.Fill), style.Gap(Space1)).Children(func() {
+								ui.Text(func() string {
+									app.themeRev.Get()
+									return app.msgs().PeerCardArtifactsLabel()
+								}).Style(style.FontSize(11), style.FontWeight(style.Bold), style.TextColor(style.Palette.TextMuted))
+								ui.Row().Style(style.Width(style.Fill), style.Gap(SpaceTight), style.Wrap(true)).Children(func() {
+									artSurface := style.Dynamic(func() style.Attr {
+										app.themeRev.Get()
+										spec := app.currentTheme()
+										return style.Of(
+											style.Background(spec.Tokens.TrayBg),
+											style.BorderWidth(1),
+											style.BorderColor(spec.Tokens.HairlineBorder),
+										)
+									})
 									for ai, art := range pc.Artifacts {
-										ui.Text(c, art).
+										ui.Text(art).
 											Key(fmt.Sprintf("peer-artifact-%d-%d", msg.ID, ai)).
-											FontSize(11).
-											SingleLine().
-											TruncateMiddle().
-											MinWidth(0).
-											MaxWidth(260).
-											Tooltip(art).
-											TextColor(t.TextMuted).
-											Background(spec.Tokens.TrayBg).
-											Border(1, spec.Tokens.HairlineBorder).
-											Padding(1, SpaceTight).
-											Radius(RadiusSM)
+											Style(
+												style.FontSize(11),
+												style.SingleLine(true),
+												style.MinWidth(0),
+												style.MaxWidth(260),
+												style.TextColor(style.Palette.TextMuted),
+												style.Padding(1, SpaceTight),
+												style.Radius(RadiusSM),
+												artSurface,
+											).TruncateMiddle().
+											Tooltip(art)
 									}
 								})
 							})
 						}
+
 						if canJump {
-							targetExists := app.hasThread(targetHostID, targetSID)
-							ui.Row(c).FillWidth().Justify(ui.End).AlignItems(ui.Center).Children(func() {
-								if targetExists {
-									ctaCol := spec.Tokens.StatusPlan
-									if ui.Button(c.Key(fmt.Sprintf("btn-peer-jump-%d", msg.ID)), m.PeerCardJumpToThread()+" ↗").
+							ui.Row().Style(style.Width(style.Fill), style.Justify(style.End), style.Align(style.Center)).Children(func() {
+								ui.Show(func() bool {
+									app.sidebarRev.Get()
+									return app.hasThread(targetHostID, targetSID)
+								}, func() {
+									ui.Button(func() string {
+										app.themeRev.Get()
+										return app.msgs().PeerCardJumpToThread() + " ↗"
+									}).Key(fmt.Sprintf("btn-peer-jump-%d", msg.ID)).
 										KeepFocus().
-										TextColor(ctaCol).
-										Background(ctaCol.Alpha(0.14)).
-										Border(1, ctaCol.Alpha(0.35)).
-										Padding(Space1, Space2).
-										Radius(RadiusSM).
-										Clicked() {
-										_ = reg.Execute(actionPeerJumpToThread, map[string]string{
-											"host_id":    targetHostID,
-											"session_id": targetSID,
+										Style(
+											style.Padding(Space1, Space2),
+											style.Radius(RadiusSM),
+											style.Dynamic(func() style.Attr {
+												app.themeRev.Get()
+												ctaCol := app.currentTheme().Tokens.StatusPlan
+												return style.Of(
+													style.TextColor(ctaCol),
+													style.Background(ctaCol.Alpha(0.14)),
+													style.BorderWidth(1),
+													style.BorderColor(ctaCol.Alpha(0.35)),
+												)
+											}),
+										).
+										OnClick(func() {
+											_ = reg.Execute(actionPeerJumpToThread, map[string]string{
+												"host_id":    targetHostID,
+												"session_id": targetSID,
+											})
 										})
-									}
-								} else {
-									ui.Button(c.Key(fmt.Sprintf("btn-peer-jump-%d", msg.ID)), m.PeerCardJumpToThread()).
+								}, func() {
+									ui.Button(func() string {
+										app.themeRev.Get()
+										return app.msgs().PeerCardJumpToThread()
+									}).Key(fmt.Sprintf("btn-peer-jump-%d", msg.ID)).
 										Disabled(true).
 										KeepFocus().
-										Label(m.PeerCardJumpToThread() + " · " + m.PeerCardJumpTargetClosed()).
-										Tooltip(m.PeerCardJumpTargetClosed()).
-										TextColor(t.TextMuted).
-										Background(spec.Tokens.TrayBg).
-										Border(1, spec.Tokens.HairlineBorder).
-										Padding(Space1, Space2).
-										Radius(RadiusSM)
-								}
+										Label(func() string {
+											app.themeRev.Get()
+											m := app.msgs()
+											return m.PeerCardJumpToThread() + " · " + m.PeerCardJumpTargetClosed()
+										}).
+										Tooltip(func() string {
+											app.themeRev.Get()
+											return app.msgs().PeerCardJumpTargetClosed()
+										}).
+										Style(
+											style.TextColor(style.Palette.TextMuted),
+											style.Padding(Space1, Space2),
+											style.Radius(RadiusSM),
+											style.Dynamic(func() style.Attr {
+												app.themeRev.Get()
+												spec := app.currentTheme()
+												return style.Of(
+													style.Background(spec.Tokens.TrayBg),
+													style.BorderWidth(1),
+													style.BorderColor(spec.Tokens.HairlineBorder),
+												)
+											}),
+										)
+								})
 							})
 						}
 					})
-			}
+			})
 		})
 }
 
-func (app *App) renderTimelineVisualCardBody(c *ui.Context, spec ThemeSpec, msg *timelineMessage) {
-	m := app.msgs()
+func (app *App) renderTimelineVisualCardBody(_ ThemeSpec, msg *timelineMessage) {
 	ctrl := app.timelineVisualCtrl
 	if ctrl == nil {
 		return
 	}
-	ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-		ui.Text(c, "● "+m.TimelineVisualBanner()).
-			Key(fmt.Sprintf("timeline-visual-banner-%d", msg.ID)).
+	ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
+		ui.Text(func() string {
+			app.themeRev.Get()
+			return "● " + app.msgs().TimelineVisualBanner()
+		}).Key(fmt.Sprintf("timeline-visual-banner-%d", msg.ID)).
 			Role(ui.RoleStatus).
-			FontSize(11).
-			Bold().
-			SingleLine().
-			TruncateMiddle().
-			MinWidth(0).
-			TextColor(ContrastInk(spec.StatusVisual)).
-			Background(spec.StatusVisual).
-			Padding(2, 8).
-			Radius(999)
+			Style(
+				style.FontSize(11),
+				style.FontWeight(style.Bold),
+				style.SingleLine(true),
+				style.MinWidth(0),
+				style.Padding(2, 8),
+				style.Radius(999),
+				style.Dynamic(func() style.Attr {
+					app.themeRev.Get()
+					bg := app.currentTheme().StatusVisual
+					return style.Of(style.TextColor(ContrastInk(bg)), style.Background(bg))
+				}),
+			).TruncateMiddle()
 	})
-	ctrl.syncBeforeTimelineVisualBuild(spec, msg.Content, m.TimelineVisualBanner())
-	ctrl.buildView(c, fmt.Sprintf("timeline-visual-editor-%d", msg.ID)).FillWidth()
+
+	type visualSyncKey struct {
+		vimRev      uint64
+		themeRev    uint64
+		timelineRev uint64
+		version     uint64
+	}
+	ui.Watch(func() visualSyncKey {
+		return visualSyncKey{
+			vimRev:      app.vimRev.Get(),
+			themeRev:    app.themeRev.Get(),
+			timelineRev: app.timelineRev.Get(),
+			version:     ctrl.state.Version(),
+		}
+	}, func(_, _ visualSyncKey) {
+		ctrl.syncBeforeTimelineVisualBuild(app.currentTheme(), msg.Content, app.msgs().TimelineVisualBanner())
+		if ctrl.focusPending && ctrl.handle.Valid() {
+			ctrl.focusPending = false
+			ctrl.handle.Focus()
+		}
+	})
+	ctrl.buildView(fmt.Sprintf("timeline-visual-editor-%d", msg.ID)).Style(style.Width(style.Fill))
 }
 
-func (app *App) renderTimelineCodeFocusedPill(c *ui.Context, msgID int) {
-	t := c.Theme()
-	m := app.msgs()
-	ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
-		ui.Text(c, "⟨/⟩ "+m.TimelineCodeFocusedBadge(app.focusedCodeIdx+1)).
-			Key(fmt.Sprintf("code-focus-badge-%d", msgID)).
+func (app *App) renderTimelineCodeFocusedPill(msgID int) {
+	ui.Row().Style(style.Width(style.Fill), style.Justify(style.End)).Children(func() {
+		ui.Text(func() string {
+			app.timelineRev.Get()
+			app.themeRev.Get()
+			return "⟨/⟩ " + app.msgs().TimelineCodeFocusedBadge(app.focusedCodeIdx+1)
+		}).Key(fmt.Sprintf("code-focus-badge-%d", msgID)).
 			Role(ui.RoleStatus).
-			FontSize(11).
-			Bold().
-			SingleLine().
-			TextColor(t.Accent).
-			Background(t.Accent.Alpha(0.14)).
-			Border(1, t.Accent.Alpha(0.55)).
-			Padding(2, 8).
-			Radius(999)
+			Style(
+				style.FontSize(11),
+				style.FontWeight(style.Bold),
+				style.SingleLine(true),
+				style.TextColor(style.Palette.Accent),
+				style.Background(style.Palette.Accent.Alpha(0.14)),
+				style.BorderWidth(1),
+				style.BorderColor(style.Palette.Accent.Alpha(0.55)),
+				style.Padding(2, 8),
+				style.Radius(999),
+			)
 	})
 }
 
-func (app *App) renderPlanTray(c *ui.Context, spec ThemeSpec, th *threadItem, maxW float32) {
-	total := len(app.planSteps)
-	if total == 0 {
-		return
-	}
-	t := c.Theme()
-	m := app.msgs()
-	doneCount := 0
-	activeIdx := -1
-	firstPending := -1
-	for i, st := range app.planSteps {
-		switch st.Status {
-		case "done":
-			doneCount++
-		case "in_progress":
-			if activeIdx == -1 {
-				activeIdx = i
-			}
-		case "pending":
-			if firstPending == -1 {
-				firstPending = i
+func (app *App) renderPlanTray(_ ThemeSpec, _ *threadItem, maxW float32) {
+	computePlanSummary := func() (doneCount, total, activeIdx int, allDone, threadRunning bool, headline string) {
+		total = len(app.planSteps)
+		if total == 0 {
+			return 0, 0, -1, false, false, ""
+		}
+		activeIdx = -1
+		firstPending := -1
+		for i, st := range app.planSteps {
+			switch st.Status {
+			case "done":
+				doneCount++
+			case "in_progress":
+				if activeIdx == -1 {
+					activeIdx = i
+				}
+			case "pending":
+				if firstPending == -1 {
+					firstPending = i
+				}
 			}
 		}
-	}
-	if activeIdx == -1 {
-		if firstPending >= 0 {
-			activeIdx = firstPending
-		} else {
-			activeIdx = total - 1
+		if activeIdx == -1 {
+			if firstPending >= 0 {
+				activeIdx = firstPending
+			} else {
+				activeIdx = total - 1
+			}
 		}
-	}
-	allDone := doneCount == total
-	threadRunning := app.isThreadRunning(th)
-
-	headline := m.PlanTraySummary(doneCount, total)
-	if allDone {
-		headline = m.PlanTrayAllDone(total)
-	} else if activeIdx >= 0 && activeIdx < total && strings.TrimSpace(app.planSteps[activeIdx].Title) != "" {
-		headline = headline + " · " + app.planSteps[activeIdx].Title
-	}
-	arrow := "▸"
-	if app.planTrayExpanded {
-		arrow = "▾"
+		allDone = doneCount == total
+		threadRunning = app.isThreadRunning(app.activeThread())
+		m := app.msgs()
+		headline = m.PlanTraySummary(doneCount, total)
+		if allDone {
+			headline = m.PlanTrayAllDone(total)
+		} else if activeIdx >= 0 && activeIdx < total && strings.TrimSpace(app.planSteps[activeIdx].Title) != "" {
+			headline = headline + " · " + app.planSteps[activeIdx].Title
+		}
+		return doneCount, total, activeIdx, allDone, threadRunning, headline
 	}
 
-	ui.Column(c.Key("composer-plan-tray")).
-		FillWidth().
-		MaxWidth(maxW).
-		Padding(SpaceTight, Space3).
-		Gap(SpaceTight).
-		Radius(RadiusXL).
-		Background(spec.Tokens.TrayBg).
-		Border(1, spec.Tokens.HairlineBorder).
-		Transition(transitionInlineTray()).
+	headlineFn := func() string {
+		app.planRev.Get()
+		app.timelineRev.Get()
+		app.themeRev.Get()
+		_, _, _, _, _, headline := computePlanSummary()
+		return headline
+	}
+
+	ui.Column().Key("composer-plan-tray").
+		Style(
+			style.Width(style.Fill),
+			style.MaxWidth(maxW),
+			style.Padding(SpaceTight, Space3),
+			style.Gap(SpaceTight),
+			style.Radius(RadiusXL),
+			transitionInlineTray().attr(),
+			style.Dynamic(func() style.Attr {
+				app.themeRev.Get()
+				spec := app.currentTheme()
+				return style.Of(
+					style.Background(spec.Tokens.TrayBg),
+					style.BorderWidth(1),
+					style.BorderColor(spec.Tokens.HairlineBorder),
+				)
+			}),
+		).
 		Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(Space2).Children(func() {
-				toggle := ui.Row(c.Key("plan-tray-toggle")).
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(Space2)).Children(func() {
+				toggle := ui.Row().Key("plan-tray-toggle").
 					Role(ui.RoleButton).
-					Expanded(app.planTrayExpanded).
-					Label(headline).
+					Expanded(func() bool {
+						app.planRev.Get()
+						return app.planTrayExpanded
+					}).
+					Label(headlineFn).
 					Focusable().
 					KeepFocus().
 					TabStop(false).
-					Grow(1).
-					MinWidth(0).
-					AlignItems(ui.Center).
-					Gap(Space2).
-					Cursor(ui.CursorPointer)
-				if toggle.Clicked() {
+					Style(style.Grow(1), style.MinWidth(0), style.Align(style.Center), style.Gap(Space2), style.Cursor(style.CursorPointer))
+				toggle.OnClick(func() {
 					app.planTrayExpanded = !app.planTrayExpanded
 					if !app.planTrayExpanded {
 						app.planTrayShowAll = false
 					}
-				}
+					app.notifyPlan()
+				})
 				toggle.Children(func() {
-					glyph, glyphCol := planStepGlyphAndColor(spec, app.planSteps[activeIdx].Status, threadRunning)
-					if allDone {
-						glyph = "✓"
-						glyphCol = spec.Tokens.StatusDone
-					}
-					ui.Text(c, glyph).FontSize(11).Bold().TextColor(glyphCol)
-					ui.Text(c, headline).
-						FontSize(12).
-						SingleLine().
-						TruncateMiddle().
-						MinWidth(0).
-						TextColor(t.Text).
-						Grow(1)
-					ui.Text(c, arrow).FontSize(11).TextColor(t.TextMuted)
+					ui.Text(func() string {
+						app.planRev.Get()
+						app.timelineRev.Get()
+						app.themeRev.Get()
+						_, total, activeIdx, allDone, threadRunning, _ := computePlanSummary()
+						if total == 0 {
+							return ""
+						}
+						if allDone {
+							return "✓"
+						}
+						glyph, _ := planStepGlyphAndColor(app.currentTheme(), app.planSteps[activeIdx].Status, threadRunning)
+						return glyph
+					}).Style(
+						style.FontSize(11),
+						style.FontWeight(style.Bold),
+						style.TextColor(func() style.Color {
+							app.planRev.Get()
+							app.timelineRev.Get()
+							app.themeRev.Get()
+							spec := app.currentTheme()
+							_, total, activeIdx, allDone, threadRunning, _ := computePlanSummary()
+							if total == 0 || allDone {
+								return spec.Tokens.StatusDone
+							}
+							_, col := planStepGlyphAndColor(spec, app.planSteps[activeIdx].Status, threadRunning)
+							return col
+						}),
+					)
+					ui.Text(headlineFn).
+						Style(style.FontSize(12), style.SingleLine(true), style.MinWidth(0), style.TextColor(style.Palette.Text), style.Grow(1)).
+						TruncateMiddle()
+
+					ui.Text(func() string {
+						app.planRev.Get()
+						if app.planTrayExpanded {
+							return "▾"
+						}
+						return "▸"
+					}).Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted))
 				})
 
-				if ui.Button(c.Key("btn-plan-tray-edit"), m.PlanTrayEditBtn()).
+				ui.Button(func() string {
+					app.themeRev.Get()
+					return app.msgs().PlanTrayEditBtn()
+				}).Key("btn-plan-tray-edit").
 					KeepFocus().
-					Padding(SpaceHair, Space2).
-					Radius(NestedRadius(RadiusXL, SpaceTight)).
-					Clicked() {
-					app.enterPlanEditMode()
-				}
+					Style(style.Padding(SpaceHair, Space2), style.Radius(NestedRadius(RadiusXL, SpaceTight))).
+					OnClick(func() {
+						app.enterPlanEditMode()
+					})
 			})
 
-			if app.planTrayExpanded {
-				start, end := 0, total
-				if total > 6 && !app.planTrayShowAll {
-					start = max(0, min(activeIdx-1, total-3))
-					end = min(total, start+3)
-				}
-				ui.Column(c.Key("plan-tray-steps")).
-					FillWidth().
-					Gap(Space1).
-					Transition(transitionDisclosureBody()).
+			ui.Show(func() bool {
+				app.planRev.Get()
+				return app.planTrayExpanded
+			}, func() {
+				ui.Column().Key("plan-tray-steps").
+					Style(style.Width(style.Fill), style.Gap(Space1), transitionDisclosureBody().attr()).
 					Children(func() {
-						if start > 0 {
-							if ui.Button(c.Key("plan-tray-earlier"), m.PlanTrayEarlier(start)).
-								KeepFocus().
-								Padding(SpaceHair, Space2).
-								Clicked() {
-								app.planTrayShowAll = true
+						ui.Dynamic(func() {
+							app.planRev.Get()
+							app.timelineRev.Get()
+							app.themeRev.Get()
+							spec := app.currentTheme()
+							m := app.msgs()
+							_, total, activeIdx, _, threadRunning, _ := computePlanSummary()
+							if total == 0 {
+								return
 							}
-						}
-						for i := start; i < end; i++ {
-							st := app.planSteps[i]
-							glyph, col := planStepGlyphAndColor(spec, st.Status, threadRunning)
-							ui.Row(c.Key(fmt.Sprintf("plan-tray-step-%d", i))).
-								FillWidth().
-								Gap(Space2).
-								AlignItems(ui.Center).
-								Children(func() {
-									ui.Text(c, glyph).FontSize(11).Bold().TextColor(col)
-									title := ui.Text(c, st.Title).
-										FontSize(12).
-										SingleLine().
-										TruncateMiddle().
-										MinWidth(0).
-										Grow(1)
-									if st.Status == "skipped" || st.Status == "done" {
-										title.TextColor(t.TextMuted)
-									}
-									if st.Status == "skipped" {
-										title.Strikethrough()
-									}
-								})
-						}
-						if end < total {
-							if ui.Button(c.Key("plan-tray-later"), m.PlanTrayLater(total-end)).
-								KeepFocus().
-								Padding(SpaceHair, Space2).
-								Clicked() {
-								app.planTrayShowAll = true
+							start, end := 0, total
+							if total > 6 && !app.planTrayShowAll {
+								start = max(0, min(activeIdx-1, total-3))
+								end = min(total, start+3)
 							}
-						}
+							if start > 0 {
+								ui.Button(m.PlanTrayEarlier(start)).Key("plan-tray-earlier").
+									KeepFocus().Style(style.Padding(SpaceHair, Space2)).
+									OnClick(func() {
+										app.planTrayShowAll = true
+										app.notifyPlan()
+									})
+							}
+							for i := start; i < end; i++ {
+								st := app.planSteps[i]
+								glyph, col := planStepGlyphAndColor(spec, st.Status, threadRunning)
+								ui.Row().Key(fmt.Sprintf("plan-tray-step-%d", i)).
+									Style(style.Width(style.Fill), style.Gap(Space2), style.Align(style.Center)).
+									Children(func() {
+										ui.Text(glyph).Style(style.FontSize(11), style.FontWeight(style.Bold), style.TextColor(col))
+										titleAttrs := []style.Attr{
+											style.FontSize(12),
+											style.SingleLine(true),
+											style.MinWidth(0),
+											style.Grow(1),
+										}
+										if st.Status == "skipped" || st.Status == "done" {
+											titleAttrs = append(titleAttrs, style.TextColor(style.Palette.TextMuted))
+										}
+										if st.Status == "skipped" {
+											titleAttrs = append(titleAttrs, style.Strikethrough(true))
+										}
+										ui.Text(st.Title).Style(titleAttrs...).TruncateMiddle()
+									})
+							}
+							if end < total {
+								ui.Button(m.PlanTrayLater(total - end)).Key("plan-tray-later").
+									KeepFocus().Style(style.Padding(SpaceHair, Space2)).
+									OnClick(func() {
+										app.planTrayShowAll = true
+										app.notifyPlan()
+									})
+							}
+						})
 					})
-			}
+			})
 		})
 }
 
-func (app *App) renderQueueTray(c *ui.Context, spec ThemeSpec, th *threadItem, maxW float32) {
-	if th == nil || len(th.QueuedTurns) == 0 {
-		return
-	}
-	t := c.Theme()
-	m := app.msgs()
-	syncing := app.isActiveHostSyncing()
-	steerBlocked := app.isSteerBlocked(th)
+type indexedQueuedTurn struct {
+	idx  int
+	turn client.QueuedTurn
+}
 
-	ui.Column(c.Key("composer-queue-tray")).
-		FillWidth().
-		MaxWidth(maxW).
-		Padding(EvenInset(Space2)).
-		Gap(SpaceTight).
-		Radius(RadiusXL).
-		Background(spec.Tokens.TrayBg).
-		Border(1, spec.Tokens.HairlineBorder).
-		Transition(transitionInlineTray()).
+func (app *App) renderQueueTray(_ ThemeSpec, _ *threadItem, maxW float32) {
+	syncingFn := func() bool {
+		app.shellRev.Get()
+		app.sidebarRev.Get()
+		app.timelineRev.Get()
+		return app.isActiveHostSyncing()
+	}
+	steerBlockedFn := func() bool {
+		app.timelineRev.Get()
+		app.sidebarRev.Get()
+		return app.isSteerBlocked(app.activeThread())
+	}
+
+	ui.Column().Key("composer-queue-tray").
+		Style(
+			style.Width(style.Fill),
+			style.MaxWidth(maxW),
+			style.Padding(EvenInset(Space2)),
+			style.Gap(SpaceTight),
+			style.Radius(RadiusXL),
+			transitionInlineTray().attr(),
+			style.Dynamic(func() style.Attr {
+				app.themeRev.Get()
+				spec := app.currentTheme()
+				return style.Of(
+					style.Background(spec.Tokens.TrayBg),
+					style.BorderWidth(1),
+					style.BorderColor(spec.Tokens.HairlineBorder),
+				)
+			}),
+		).
 		Children(func() {
-			ui.Row(c.Key("composer-queue-tray-header")).
-				FillWidth().
-				AlignItems(ui.Center).
-				Gap(SpaceTight).
+			ui.Row().Key("composer-queue-tray-header").
+				Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(SpaceTight)).
 				Children(func() {
-					ui.Text(c, m.QueueTrayTitle(len(th.QueuedTurns))).
-						FontSize(11).
-						Bold().
-						SingleLine().
-						Shrink(0).
-						TextColor(t.TextMuted)
-					if steerBlocked {
-						ui.Text(c, "· "+m.QueueTrayAutoSteerHint()).
-							FontSize(11).
-							SingleLine().
-							TruncateMiddle().
-							MinWidth(0).
-							TextColor(t.TextMuted)
-					}
+					ui.Text(func() string {
+						app.timelineRev.Get()
+						app.sidebarRev.Get()
+						app.themeRev.Get()
+						n := 0
+						if cur := app.activeThread(); cur != nil {
+							n = len(cur.QueuedTurns)
+						}
+						return app.msgs().QueueTrayTitle(n)
+					}).Style(style.FontSize(11), style.FontWeight(style.Bold), style.SingleLine(true), style.NoShrink(true), style.TextColor(style.Palette.TextMuted))
+
+					ui.Show(steerBlockedFn, func() {
+						ui.Text(func() string {
+							app.themeRev.Get()
+							return "· " + app.msgs().QueueTrayAutoSteerHint()
+						}).Style(style.FontSize(11), style.SingleLine(true), style.MinWidth(0), style.TextColor(style.Palette.TextMuted)).
+							TruncateMiddle()
+					})
 				})
-			ui.Scroll(c.Key("composer-queue-tray-scroll")).
-				FillWidth().
-				MaxHeight(180).
-				Clip().
+
+			ui.ScrollView().Key("composer-queue-tray-scroll").
+				Style(style.Width(style.Fill), style.MaxHeight(180)).
 				Children(func() {
-					ui.Column(c).
-						FillWidth().
-						Gap(SpaceTight).
+					ui.Column().
+						Style(style.Width(style.Fill), style.Gap(SpaceTight)).
 						Children(func() {
-							for idx, q := range th.QueuedTurns {
-								q := q
+							ui.For(func() []indexedQueuedTurn {
+								app.timelineRev.Get()
+								app.sidebarRev.Get()
+								app.shellRev.Get()
+								cur := app.activeThread()
+								if cur == nil || len(cur.QueuedTurns) == 0 {
+									return nil
+								}
+								out := make([]indexedQueuedTurn, len(cur.QueuedTurns))
+								for i, q := range cur.QueuedTurns {
+									out[i] = indexedQueuedTurn{idx: i, turn: q}
+								}
+								return out
+							}, func(e indexedQueuedTurn) string {
+								return e.turn.QueueID
+							}, func(e indexedQueuedTurn) {
+								q := e.turn
 								preview := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(q.Prompt, "\r\n", " "), "\n", " "))
-								ui.Row(c.Key("queue-item-"+q.QueueID)).
-									FillWidth().
-									Padding(Space1, Space2).
-									Gap(Space2).
-									AlignItems(ui.Center).
-									Background(spec.Tokens.CardBg).
-									Border(1, spec.Tokens.HairlineBorder).
-									Radius(NestedRadius(RadiusXL, Space2)).
+								ui.Row().Key("queue-item-"+q.QueueID).
+									Style(
+										style.Width(style.Fill),
+										style.Padding(Space1, Space2),
+										style.Gap(Space2),
+										style.Align(style.Center),
+										style.Radius(NestedRadius(RadiusXL, Space2)),
+										style.Dynamic(func() style.Attr {
+											app.themeRev.Get()
+											spec := app.currentTheme()
+											return style.Of(
+												style.Background(spec.Tokens.CardBg),
+												style.BorderWidth(1),
+												style.BorderColor(spec.Tokens.HairlineBorder),
+											)
+										}),
+									).
 									Children(func() {
-										ui.Text(c, fmt.Sprintf("#%d", idx+1)).
-											FontSize(11).
-											FontFeatures("tnum").
-											SingleLine().
-											Shrink(0).
-											TextColor(t.TextMuted)
-										ui.Text(c, preview).
-											FontSize(12).
-											SingleLine().
-											TruncateMiddle().
-											MinWidth(0).
-											TextColor(t.Text).
-											Grow(1)
-										if !steerBlocked {
-											steerBtn := ui.Button(c.Key("btn-queue-steer-"+q.QueueID), m.QueueTraySteerNow()).
+										ui.Textf("#%d", e.idx+1).
+											Style(style.FontSize(11), style.FontFeatures("tnum"), style.SingleLine(true), style.NoShrink(true), style.TextColor(style.Palette.TextMuted))
+										ui.Text(preview).
+											Style(style.FontSize(12), style.SingleLine(true), style.MinWidth(0), style.TextColor(style.Palette.Text), style.Grow(1)).
+											TruncateMiddle()
+
+										ui.Show(func() bool { return !steerBlockedFn() }, func() {
+											ui.Button(func() string {
+												app.themeRev.Get()
+												return app.msgs().QueueTraySteerNow()
+											}).Key("btn-queue-steer-" + q.QueueID).
 												KeepFocus().
-												Disabled(syncing).
-												Padding(SpaceHair+1, Space2)
-											if steerBtn.Clicked() && !syncing {
-												app.promoteQueuedTurn(q.QueueID)
-											}
-										}
-										if ui.Button(c.Key("btn-queue-remove-"+q.QueueID), m.QueueTrayRemove()).
+												Disabled(syncingFn).
+												Style(style.Padding(SpaceHair+1, Space2)).
+												OnClick(func() {
+													if !app.isActiveHostSyncing() {
+														app.promoteQueuedTurn(q.QueueID)
+													}
+												})
+										})
+										ui.Button(func() string {
+											app.themeRev.Get()
+											return app.msgs().QueueTrayRemove()
+										}).Key("btn-queue-remove-" + q.QueueID).
 											KeepFocus().
-											Disabled(syncing).
-											Padding(SpaceHair+1, Space2).
-											Clicked() && !syncing {
-											app.removeQueuedTurn(q.QueueID)
-										}
+											Disabled(syncingFn).
+											Style(style.Padding(SpaceHair+1, Space2)).
+											OnClick(func() {
+												if !app.isActiveHostSyncing() {
+													app.removeQueuedTurn(q.QueueID)
+												}
+											})
 									})
-							}
+							})
 						})
 				})
 		})
 }
 
-func (app *App) renderSessionErrorCard(c *ui.Context, spec ThemeSpec, th *threadItem, maxW float32) {
-	if th == nil || th.LastError == nil {
-		return
+func (app *App) renderSessionErrorCard(_ ThemeSpec, th *threadItem, maxW float32) {
+	tid := ""
+	if th != nil {
+		tid = th.ID
 	}
-	t := c.Theme()
-	m := app.msgs()
-	rpcCopy := th.LastError.Error
-	errMsg := app.localizeRPCError(&rpcCopy)
-	ui.Row(c.Key("session-error-card-"+th.ID)).
+	ui.Row().Key("session-error-card-"+tid).
 		Role(ui.RoleAlert).
-		FillWidth().
-		MaxWidth(maxW).
-		Padding(Space2, Space3).
-		Gap(Space2).
-		AlignItems(ui.Center).
-		Background(spec.Tokens.StatusFailed.Alpha(0.10)).
-		Border(1, spec.Tokens.StatusFailed.Alpha(0.65)).
-		Radius(RadiusXL).
-		Transition(transitionInlineTray()).
+		Style(
+			style.Width(style.Fill),
+			style.MaxWidth(maxW),
+			style.Padding(Space2, Space3),
+			style.Gap(Space2),
+			style.Align(style.Center),
+			style.Radius(RadiusXL),
+			transitionInlineTray().attr(),
+			style.Dynamic(func() style.Attr {
+				app.themeRev.Get()
+				col := app.currentTheme().Tokens.StatusFailed
+				return style.Of(
+					style.Background(col.Alpha(0.10)),
+					style.BorderWidth(1),
+					style.BorderColor(col.Alpha(0.65)),
+				)
+			}),
+		).
 		Children(func() {
-			ui.Text(c, "✕ "+m.SessionErrorTitle()).
-				FontSize(12).
-				Bold().
-				TextColor(spec.Tokens.StatusFailed)
-			ui.Text(c, errMsg).
-				FontSize(12).
-				TextColor(t.Text).
-				Grow(1).
-				MinWidth(0)
+			ui.Text(func() string {
+				app.themeRev.Get()
+				return "✕ " + app.msgs().SessionErrorTitle()
+			}).Style(
+				style.FontSize(12),
+				style.FontWeight(style.Bold),
+				style.TextColor(func() style.Color {
+					app.themeRev.Get()
+					return app.currentTheme().Tokens.StatusFailed
+				}),
+			)
+			ui.Text(func() string {
+				app.timelineRev.Get()
+				app.sidebarRev.Get()
+				app.themeRev.Get()
+				cur := app.activeThread()
+				if cur == nil || cur.LastError == nil {
+					return ""
+				}
+				rpcCopy := cur.LastError.Error
+				return app.localizeRPCError(&rpcCopy)
+			}).Style(style.FontSize(12), style.TextColor(style.Palette.Text), style.Grow(1), style.MinWidth(0))
 		})
 }
 
-func (app *App) approvalBoundaryBadge(spec ThemeSpec, boundary protocol.ApprovalBoundary) (string, ui.Color) {
+func (app *App) approvalBoundaryBadge(spec ThemeSpec, boundary protocol.ApprovalBoundary) (string, style.Color) {
 	m := app.msgs()
 	switch boundary {
 	case protocol.BoundaryWorkspaceWrite:
@@ -1692,127 +2640,220 @@ func (app *App) approvalBoundaryBadge(spec ThemeSpec, boundary protocol.Approval
 	}
 }
 
-func (app *App) renderApprovalBanner(c *ui.Context, spec ThemeSpec, th *threadItem, req *protocol.ApprovalRequest, maxW float32) {
-	t := c.Theme()
-	m := app.msgs()
+func (app *App) renderApprovalBanner(_ ThemeSpec, _ *threadItem, _ *protocol.ApprovalRequest, maxW float32) {
+	c := ui.Current()
 	reg := app.vim.Registry()
-	syncing := app.isActiveHostSyncing()
-	disabled := syncing || app.approvalInFlight
-	workspaceRoot := ""
-	if th != nil {
-		workspaceRoot = th.WorktreePath
-	}
-	boundary := protocol.ClassifyApprovalBoundary(*req, workspaceRoot)
-	boundaryLabel, boundaryCol := app.approvalBoundaryBadge(spec, boundary)
 
-	borderW := float32(1)
-	borderCol := boundaryCol.Alpha(0.55)
-	if app.vimEnabled && app.vim.Context() == vim.CtxApproval {
-		borderW = 2
-		borderCol = boundaryCol
+	currentReq := func() (*threadItem, *protocol.ApprovalRequest) {
+		cur := app.activeThread()
+		if cur == nil {
+			return nil, nil
+		}
+		return cur, cur.PendingApproval
 	}
 
-	_, bannerWinH := c.Size()
-	bannerPadV := Space2
-	bannerPadH := Space3
-	bannerGap := Space2
-	if bannerWinH > 0 && bannerWinH < 620 {
-		bannerPadV = SpaceTight
-		bannerPadH = SpaceSnug
-		bannerGap = Space1
+	syncingFn := func() bool {
+		app.shellRev.Get()
+		app.sidebarRev.Get()
+		app.timelineRev.Get()
+		return app.isActiveHostSyncing()
+	}
+	disabledFn := func() bool {
+		app.overlayRev.Get()
+		return syncingFn() || app.approvalInFlight
+	}
+	boundaryInfo := func() (string, style.Color) {
+		spec := app.currentTheme()
+		cur, req := currentReq()
+		if req == nil {
+			return "", spec.Tokens.StatusApproval
+		}
+		workspaceRoot := ""
+		if cur != nil {
+			workspaceRoot = cur.WorktreePath
+		}
+		boundary := protocol.ClassifyApprovalBoundary(*req, workspaceRoot)
+		return app.approvalBoundaryBadge(spec, boundary)
+	}
+	syncTooltipFn := func() string {
+		app.themeRev.Get()
+		if syncingFn() {
+			return app.msgs().TooltipSyncingBlocked()
+		}
+		return ""
 	}
 
-	ui.Column(c.Key("approval-banner")).
+	ui.Column().Key("approval-banner").
 		Role(ui.RoleAlert).
-		FillWidth().
-		MaxWidth(maxW).
-		Padding(bannerPadV, bannerPadH).
-		Gap(bannerGap).
-		Radius(RadiusXL).
-		Background(boundaryCol.Alpha(0.12)).
-		Border(borderW, borderCol).
-		Transition(transitionInlineTray()).
+		Style(
+			style.Width(style.Fill),
+			style.MaxWidth(maxW),
+			style.Radius(RadiusXL),
+			transitionInlineTray().attr(),
+			style.Dynamic(func() style.Attr {
+				app.timelineRev.Get()
+				app.sidebarRev.Get()
+				app.vimRev.Get()
+				app.themeRev.Get()
+				_, boundaryCol := boundaryInfo()
+				borderW := float32(1)
+				borderCol := boundaryCol.Alpha(0.55)
+				if app.vimEnabled && app.vim.Context() == vim.CtxApproval {
+					borderW = 2
+					borderCol = boundaryCol
+				}
+				bannerWinH := c.Size().Get().Height
+				bannerPadV := Space2
+				bannerPadH := Space3
+				bannerGap := Space2
+				if bannerWinH > 0 && bannerWinH < 620 {
+					bannerPadV = SpaceTight
+					bannerPadH = SpaceSnug
+					bannerGap = Space1
+				}
+				return style.Of(
+					style.Padding(bannerPadV, bannerPadH),
+					style.Gap(bannerGap),
+					style.Background(boundaryCol.Alpha(0.12)),
+					style.BorderWidth(borderW),
+					style.BorderColor(borderCol),
+				)
+			}),
+		).
 		Children(func() {
-			ui.Column(c).FillWidth().Gap(Space1).Children(func() {
-				ui.Row(c).FillWidth().Gap(Space2).AlignItems(ui.Center).Wrap().Children(func() {
-					ui.Text(c, boundaryLabel).
-						Key("approval-boundary-badge").
-						FontSize(10).
-						Bold().
-						SingleLine().
-						TextColor(boundaryCol).
-						Background(spec.Tokens.CardBg).
-						Border(1, boundaryCol.Alpha(0.55)).
-						Padding(SpaceHair, SpaceTight).
-						Radius(NestedRadius(RadiusXL, Space2))
-					ui.Text(c, "⚠ "+m.ApprovalBannerTitle(req.Command)).
-						FontSize(12).
-						Bold().
-						SingleLine().
+			ui.Column().Style(style.Width(style.Fill), style.Gap(Space1)).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(Space2), style.Align(style.Center), style.Wrap(true)).Children(func() {
+					ui.Text(func() string {
+						app.timelineRev.Get()
+						app.sidebarRev.Get()
+						app.themeRev.Get()
+						lbl, _ := boundaryInfo()
+						return lbl
+					}).Key("approval-boundary-badge").
+						Style(
+							style.FontSize(10),
+							style.FontWeight(style.Bold),
+							style.SingleLine(true),
+							style.Padding(SpaceHair, SpaceTight),
+							style.Radius(NestedRadius(RadiusXL, Space2)),
+							style.Dynamic(func() style.Attr {
+								app.timelineRev.Get()
+								app.sidebarRev.Get()
+								app.themeRev.Get()
+								spec := app.currentTheme()
+								_, boundaryCol := boundaryInfo()
+								return style.Of(
+									style.TextColor(boundaryCol),
+									style.Background(spec.Tokens.CardBg),
+									style.BorderWidth(1),
+									style.BorderColor(boundaryCol.Alpha(0.55)),
+								)
+							}),
+						)
+					ui.Text(func() string {
+						app.timelineRev.Get()
+						app.sidebarRev.Get()
+						app.themeRev.Get()
+						_, req := currentReq()
+						if req == nil {
+							return ""
+						}
+						return "⚠ " + app.msgs().ApprovalBannerTitle(req.Command)
+					}).Style(style.FontSize(12), style.FontWeight(style.Bold), style.SingleLine(true), style.MinWidth(0), style.TextColor(style.Palette.Text), style.Grow(1)).
 						TruncateMiddle().
-						MinWidth(0).
-						Tooltip(req.Command).
-						TextColor(t.Text).
-						Grow(1)
+						Tooltip(func() string {
+							app.timelineRev.Get()
+							app.sidebarRev.Get()
+							if _, req := currentReq(); req != nil {
+								return req.Command
+							}
+							return ""
+						})
 				})
-				if app.vimEnabled {
-					ui.Text(c, m.ApprovalShortcutHint(app.vim.Leader())).
-						Key("approval-shortcut-hint").
-						FontSize(11).
-						SingleLine().
-						TruncateMiddle().
-						MinWidth(0).
-						TextColor(t.TextMuted)
-				}
-				if syncing {
-					ui.Text(c, m.ApprovalSyncingLocked()).
-						Role(ui.RoleStatus).
-						FontSize(11).
-						Bold().
-						TextColor(spec.Tokens.StatusApproval)
-				}
+
+				ui.Show(func() bool {
+					app.vimRev.Get()
+					return app.vimEnabled
+				}, func() {
+					ui.Text(func() string {
+						app.vimRev.Get()
+						app.themeRev.Get()
+						return app.msgs().ApprovalShortcutHint(app.vim.Leader())
+					}).Key("approval-shortcut-hint").
+						Style(style.FontSize(11), style.SingleLine(true), style.MinWidth(0), style.TextColor(style.Palette.TextMuted)).
+						TruncateMiddle()
+				})
+
+				ui.Show(syncingFn, func() {
+					ui.Text(func() string {
+						app.themeRev.Get()
+						return app.msgs().ApprovalSyncingLocked()
+					}).Role(ui.RoleStatus).
+						Style(
+							style.FontSize(11),
+							style.FontWeight(style.Bold),
+							style.TextColor(func() style.Color {
+								app.themeRev.Get()
+								return app.currentTheme().Tokens.StatusApproval
+							}),
+						)
+				})
 			})
-			ui.Row(c).FillWidth().Gap(SpaceTight).Wrap().Justify(ui.End).AlignItems(ui.Center).Children(func() {
-				approveOnceLbl := m.ApprovalApproveOnce()
-				approveSessLbl := m.ApprovalApproveSession()
-				denyLbl := m.ApprovalDeny()
-				if !app.vimEnabled {
-					approveOnceLbl = m.ApprovalApproveOnceStandard()
-					approveSessLbl = m.ApprovalApproveSessionStandard()
-					denyLbl = m.ApprovalDenyStandard()
-				}
-				approveOnceBtn := ui.PrimaryButton(c.Key("btn-approve-once"), approveOnceLbl).
-					KeepFocus().
-					Disabled(disabled).
-					Padding(Space1, SpaceSnug)
-				if syncing {
-					approveOnceBtn.Tooltip(m.TooltipSyncingBlocked())
-				}
-				if approveOnceBtn.Clicked() && !disabled {
-					_ = reg.Execute(vim.ActionApprovalOnce, nil)
-				}
 
-				approveSessBtn := ui.Button(c.Key("btn-approve-session"), approveSessLbl).
+			ui.Row().Style(style.Width(style.Fill), style.Gap(SpaceTight), style.Wrap(true), style.Justify(style.End), style.Align(style.Center)).Children(func() {
+				ui.PrimaryButton(func() string {
+					app.vimRev.Get()
+					app.themeRev.Get()
+					if !app.vimEnabled {
+						return app.msgs().ApprovalApproveOnceStandard()
+					}
+					return app.msgs().ApprovalApproveOnce()
+				}).Key("btn-approve-once").
 					KeepFocus().
-					Disabled(disabled).
-					Padding(Space1, SpaceSnug)
-				if syncing {
-					approveSessBtn.Tooltip(m.TooltipSyncingBlocked())
-				}
-				if approveSessBtn.Clicked() && !disabled {
-					_ = reg.Execute(vim.ActionApprovalSession, nil)
-				}
+					Disabled(disabledFn).
+					Tooltip(syncTooltipFn).
+					Style(style.Padding(Space1, SpaceSnug)).
+					OnClick(func() {
+						if !app.isActiveHostSyncing() && !app.approvalInFlight {
+							_ = reg.Execute(vim.ActionApprovalOnce, nil)
+						}
+					})
 
-				denyBtn := ui.Button(c.Key("btn-approve-deny"), denyLbl).
+				ui.Button(func() string {
+					app.vimRev.Get()
+					app.themeRev.Get()
+					if !app.vimEnabled {
+						return app.msgs().ApprovalApproveSessionStandard()
+					}
+					return app.msgs().ApprovalApproveSession()
+				}).Key("btn-approve-session").
 					KeepFocus().
-					Disabled(disabled).
-					Padding(Space1, SpaceSnug)
-				if syncing {
-					denyBtn.Tooltip(m.TooltipSyncingBlocked())
-				}
-				if denyBtn.Clicked() && !disabled {
-					_ = reg.Execute(vim.ActionApprovalDeny, nil)
-				}
+					Disabled(disabledFn).
+					Tooltip(syncTooltipFn).
+					Style(style.Padding(Space1, SpaceSnug)).
+					OnClick(func() {
+						if !app.isActiveHostSyncing() && !app.approvalInFlight {
+							_ = reg.Execute(vim.ActionApprovalSession, nil)
+						}
+					})
+
+				ui.Button(func() string {
+					app.vimRev.Get()
+					app.themeRev.Get()
+					if !app.vimEnabled {
+						return app.msgs().ApprovalDenyStandard()
+					}
+					return app.msgs().ApprovalDeny()
+				}).Key("btn-approve-deny").
+					KeepFocus().
+					Disabled(disabledFn).
+					Tooltip(syncTooltipFn).
+					Style(style.Padding(Space1, SpaceSnug)).
+					OnClick(func() {
+						if !app.isActiveHostSyncing() && !app.approvalInFlight {
+							_ = reg.Execute(vim.ActionApprovalDeny, nil)
+						}
+					})
 			})
 		})
 }
@@ -1970,36 +3011,34 @@ const composerControlH float32 = 28
 // near-white (dark) or near-black (light) fill, borderless, opacity 0.4 when
 // disabled, centering a 14px arrow-up glyph or 10x10 rounded-3px stop square.
 func zeronComposerPrimaryCircle(
-	c *ui.Context,
 	spec ThemeSpec,
 	key, label, tooltip string,
 	disabled bool,
-	content func(ink ui.Color),
+	content func(ink style.Color),
 ) ui.Element {
-	btn := ui.ButtonBase(c.Key(key)).
+	btn := ui.ButtonBase().Key(key).
 		Role(ui.RoleButton).
 		Label(label).
 		KeepFocus().
 		Disabled(disabled).
 		DimDisabled(false).
-		Size(composerControlH, composerControlH).
-		Shrink(0).
-		Radius(RadiusPill).
-		Center().
-		Transition(transitionInteractiveColors())
-	bg := spec.Tokens.PrimaryBtnBg
+		Style(
+			style.Width(composerControlH),
+			style.Height(composerControlH),
+			style.NoShrink(true),
+			style.Radius(RadiusPill),
+			style.Align(style.Center),
+			style.Justify(style.Center),
+			transitionInteractiveColors().attr(),
+			style.Background(spec.Tokens.PrimaryBtnBg),
+			style.Hover(style.Background(spec.Tokens.PrimaryBtnHoverBg)),
+			style.Pressed(style.Background(spec.Tokens.PrimaryBtnActiveBg)),
+		)
 	if disabled {
-		btn.Opacity(0.4)
+		btn.Style(ui.LiveOpacity(0.4))
 	} else {
-		btn.Cursor(ui.CursorPointer)
-		switch {
-		case btn.Pressed():
-			bg = spec.Tokens.PrimaryBtnActiveBg
-		case btn.Hovered():
-			bg = spec.Tokens.PrimaryBtnHoverBg
-		}
+		btn.Style(style.Cursor(style.CursorPointer))
 	}
-	btn.Background(bg)
 	if tooltip != "" {
 		btn.Tooltip(tooltip)
 	}
@@ -2013,39 +3052,35 @@ func zeronComposerPrimaryCircle(
 // with visible verb label + leading/trailing glyph so mid-turn Steer and Queue
 // actions remain self-describing without hovering.
 func zeronComposerPrimaryPill(
-	c *ui.Context,
 	spec ThemeSpec,
 	key, label, tooltip string,
 	disabled bool,
-	content func(ink ui.Color),
+	content func(ink style.Color),
 ) ui.Element {
-	btn := ui.ButtonBase(c.Key(key)).
+	btn := ui.ButtonBase().Key(key).
 		Role(ui.RoleButton).
 		Label(label).
 		KeepFocus().
 		Disabled(disabled).
 		DimDisabled(false).
-		Height(composerControlH).
-		Padding(0, SpaceSnug).
-		Gap(Space1).
-		Shrink(0).
-		Radius(RadiusPill).
-		AlignItems(ui.Center).
-		Justify(ui.Center).
-		Transition(transitionInteractiveColors())
-	bg := spec.Tokens.PrimaryBtnBg
+		Style(
+			style.Height(composerControlH),
+			style.Padding(0, SpaceSnug),
+			style.Gap(Space1),
+			style.NoShrink(true),
+			style.Radius(RadiusPill),
+			style.Align(style.Center),
+			style.Justify(style.Center),
+			transitionInteractiveColors().attr(),
+			style.Background(spec.Tokens.PrimaryBtnBg),
+			style.Hover(style.Background(spec.Tokens.PrimaryBtnHoverBg)),
+			style.Pressed(style.Background(spec.Tokens.PrimaryBtnActiveBg)),
+		)
 	if disabled {
-		btn.Opacity(0.4)
+		btn.Style(ui.LiveOpacity(0.4))
 	} else {
-		btn.Cursor(ui.CursorPointer)
-		switch {
-		case btn.Pressed():
-			bg = spec.Tokens.PrimaryBtnActiveBg
-		case btn.Hovered():
-			bg = spec.Tokens.PrimaryBtnHoverBg
-		}
+		btn.Style(style.Cursor(style.CursorPointer))
 	}
-	btn.Background(bg)
 	if tooltip != "" {
 		btn.Tooltip(tooltip)
 	}
@@ -2058,46 +3093,45 @@ func zeronComposerPrimaryPill(
 // zeronComposerSecondaryCircle renders Zeron's quiet 28x28 circular secondary
 // button (used for Stop when a follow-up draft is ready to send/queue).
 func zeronComposerSecondaryCircle(
-	c *ui.Context,
 	spec ThemeSpec,
 	t *ui.Theme,
 	key, label, tooltip string,
 	disabled, dangerHover bool,
-	content func(ink ui.Color),
+	content func(ink style.Color),
 ) ui.Element {
-	btn := ui.ButtonBase(c.Key(key)).
+	hoverBg := spec.Tokens.SecondaryBtnHover
+	pressBg := spec.Tokens.SecondaryBtnActive
+	if dangerHover {
+		hoverBg = spec.Tokens.StatusFailed.Alpha(0.14)
+		pressBg = spec.Tokens.StatusFailed.Alpha(0.22)
+	}
+	btn := ui.ButtonBase().Key(key).
 		Role(ui.RoleButton).
 		Label(label).
 		KeepFocus().
 		Disabled(disabled).
 		DimDisabled(false).
-		Size(composerControlH, composerControlH).
-		Shrink(0).
-		Radius(RadiusPill).
-		Center().
-		Transition(transitionInteractiveColors())
-	bg := spec.Tokens.SecondaryBtnBg
-	ink := t.TextMuted
+		Style(
+			style.Width(composerControlH),
+			style.Height(composerControlH),
+			style.NoShrink(true),
+			style.Radius(RadiusPill),
+			style.Align(style.Center),
+			style.Justify(style.Center),
+			transitionInteractiveColors().attr(),
+			style.Background(spec.Tokens.SecondaryBtnBg),
+			style.Hover(style.Background(hoverBg)),
+			style.Pressed(style.Background(pressBg)),
+		)
 	if disabled {
-		btn.Opacity(0.4)
+		btn.Style(ui.LiveOpacity(0.4))
 	} else {
-		btn.Cursor(ui.CursorPointer)
-		switch {
-		case dangerHover && btn.Pressed():
-			bg = spec.Tokens.StatusFailed.Alpha(0.22)
-			ink = spec.Tokens.StatusFailed
-		case dangerHover && btn.Hovered():
-			bg = spec.Tokens.StatusFailed.Alpha(0.14)
-			ink = spec.Tokens.StatusFailed
-		case btn.Pressed():
-			bg = spec.Tokens.SecondaryBtnActive
-			ink = t.Text
-		case btn.Hovered():
-			bg = spec.Tokens.SecondaryBtnHover
-			ink = t.Text
-		}
+		btn.Style(style.Cursor(style.CursorPointer))
 	}
-	btn.Background(bg)
+	ink := style.Palette.TextMuted
+	if t != nil {
+		ink = t.TextMuted
+	}
 	if tooltip != "" {
 		btn.Tooltip(tooltip)
 	}
@@ -2110,421 +3144,665 @@ func zeronComposerSecondaryCircle(
 // zeronComposerSecondaryPill renders Zeron's quiet 28px secondary pill button
 // (used for Queue beside the primary Steer pill when typing mid-turn).
 func zeronComposerSecondaryPill(
-	c *ui.Context,
 	spec ThemeSpec,
-	t *ui.Theme,
+	_ *ui.Theme,
 	key, label, tooltip string,
 	disabled bool,
 ) ui.Element {
-	btn := ui.ButtonBase(c.Key(key)).
+	btn := ui.ButtonBase().Key(key).
 		Role(ui.RoleButton).
 		Label(label).
 		KeepFocus().
 		Disabled(disabled).
 		DimDisabled(false).
-		Height(composerControlH).
-		Padding(0, SpaceSnug).
-		Shrink(0).
-		Radius(RadiusPill).
-		AlignItems(ui.Center).
-		Justify(ui.Center).
-		Transition(transitionInteractiveColors())
-	bg := spec.Tokens.SecondaryBtnBg
+		Style(
+			style.Height(composerControlH),
+			style.Padding(0, SpaceSnug),
+			style.NoShrink(true),
+			style.Radius(RadiusPill),
+			style.Align(style.Center),
+			style.Justify(style.Center),
+			transitionInteractiveColors().attr(),
+			style.Background(spec.Tokens.SecondaryBtnBg),
+			style.Hover(style.Background(spec.Tokens.SecondaryBtnHover)),
+			style.Pressed(style.Background(spec.Tokens.SecondaryBtnActive)),
+		)
 	if disabled {
-		btn.Opacity(0.4)
+		btn.Style(ui.LiveOpacity(0.4))
 	} else {
-		btn.Cursor(ui.CursorPointer)
-		switch {
-		case btn.Pressed():
-			bg = spec.Tokens.SecondaryBtnActive
-		case btn.Hovered():
-			bg = spec.Tokens.SecondaryBtnHover
-		}
+		btn.Style(style.Cursor(style.CursorPointer))
 	}
-	btn.Background(bg)
 	if tooltip != "" {
 		btn.Tooltip(tooltip)
 	}
 	btn.Children(func() {
-		ui.Text(c, label).FontSize(12).SingleLine().TextColor(t.Text)
+		ui.Text(label).Style(style.FontSize(12), style.SingleLine(true), style.TextColor(style.Palette.Text))
 	})
 	return btn
 }
 
-func (app *App) renderFloatingComposer(c *ui.Context, spec ThemeSpec, th *threadItem) {
-	t := c.Theme()
-	m := app.msgs()
+func (app *App) renderFloatingComposer(_ ThemeSpec, _ *threadItem) {
+	c := ui.Current()
 	reg := app.vim.Registry()
-	ctrl := app.ensureComposerController()
+	ctrl := app.rebindComposerControllerForRemount()
 
-	targetID := "composer"
-	if th != nil {
-		targetID = th.ID
+	// Synchronize retained composer editor.State whenever vim/theme/composer/overlay/popover
+	// state or buffer text version changes. Runs in Watch.apply so Refresh() and conditional
+	// notifyComposer() are strictly outside View/Effect and cannot loop.
+	type composerSyncKey struct {
+		vimRev        uint64
+		themeRev      uint64
+		composerRev   uint64
+		overlayRev    uint64
+		shellRev      uint64
+		sidebarRev    uint64
+		pickerOpen    bool
+		remoteOpen    bool
+		projectOpen   bool
+		accessOpen    bool
+		whereOpen     bool
+		modelOpen     bool
+		commitOpen    bool
+		groupMenuOpen bool
+		editorVersion uint64
 	}
-	app.vim.SetActiveTarget(targetID)
+	syncInitialized := false
+	lastNotifiedDraft := app.composerDraft
+	lastNotifiedACKind := app.composerACKind
+	lastNotifiedACQuery := app.composerACQuery
+	lastNotifiedACIdx := app.composerACIdx
+	lastNotifiedACLen := len(app.composerACItems)
+	lastNotifiedACDismissed := app.composerACDismissed
 
-	inComposer := app.vim.Context() == vim.CtxComposer
-	mode := app.vim.Mode()
-	isInsert := inComposer && mode == vim.ModeInsert
+	ui.Watch(func() composerSyncKey {
+		return composerSyncKey{
+			vimRev:        app.vimRev.Get(),
+			themeRev:      app.themeRev.Get(),
+			composerRev:   app.composerRev.Get(),
+			overlayRev:    app.overlayRev.Get(),
+			shellRev:      app.shellRev.Get(),
+			sidebarRev:    app.sidebarRev.Get(),
+			pickerOpen:    ensureBool(&app.pickerOpen).Get(),
+			remoteOpen:    ensureBool(&app.remoteModalOpen).Get(),
+			projectOpen:   ensureBool(&app.projectModalOpen).Get(),
+			accessOpen:    ensureBool(&app.accessPopoverOpen).Get(),
+			whereOpen:     ensureBool(&app.wherePopoverOpen).Get(),
+			modelOpen:     ensureBool(&app.modelPickerOpen).Get(),
+			commitOpen:    ensureBool(&app.commitPopoverOpen).Get(),
+			groupMenuOpen: ensureBool(&app.sidebarGroupMenuOpen).Get(),
+			editorVersion: ctrl.state.Version(),
+		}
+	}, func(_, _ composerSyncKey) {
+		th := app.activeThread()
+		targetID := "composer"
+		if th != nil {
+			targetID = th.ID
+		}
+		app.vim.SetActiveTarget(targetID)
 
-	placeholder := m.ComposerPlaceholder()
-	if app.vimEnabled && !isInsert {
-		placeholder = m.ComposerPlaceholderNormal(
-			app.vim.InsertHintKey(),
-			app.vim.NavHintKeys(),
+		spec := app.currentTheme()
+		m := app.msgs()
+		inComposer := app.vim.Context() == vim.CtxComposer && !app.isComposerInputBlocked()
+		isInsert := inComposer && app.vim.Mode() == vim.ModeInsert
+		placeholder := m.ComposerPlaceholder()
+		if app.vimEnabled && !isInsert {
+			placeholder = m.ComposerPlaceholderNormal(
+				app.vim.InsertHintKey(),
+				app.vim.NavHintKeys(),
+			)
+		}
+
+		ctrl.syncBeforeComposerBuild(spec, placeholder, m.ComposerSend())
+
+		if ctrl.focusPending && app.composerHandle.Valid() {
+			ctrl.focusPending = false
+			if !app.isComposerInputBlocked() && app.vim.Mode() != vim.ModeTerminal && app.vim.Mode() != vim.ModeDiffNote {
+				app.composerHandle.Focus()
+			}
+		}
+
+		changed := app.composerDraft != lastNotifiedDraft ||
+			app.composerACKind != lastNotifiedACKind ||
+			app.composerACQuery != lastNotifiedACQuery ||
+			app.composerACIdx != lastNotifiedACIdx ||
+			len(app.composerACItems) != lastNotifiedACLen ||
+			app.composerACDismissed != lastNotifiedACDismissed
+		lastNotifiedDraft = app.composerDraft
+		lastNotifiedACKind = app.composerACKind
+		lastNotifiedACQuery = app.composerACQuery
+		lastNotifiedACIdx = app.composerACIdx
+		lastNotifiedACLen = len(app.composerACItems)
+		lastNotifiedACDismissed = app.composerACDismissed
+		if syncInitialized && changed {
+			app.notifyComposer()
+		}
+		syncInitialized = true
+	})
+
+	card := ui.Column().Key("chat-composer").
+		Style(
+			style.Width(style.Fill),
+			style.Radius(RadiusComposer),
+			transitionInteractiveColors().attr(),
+			style.Dynamic(func() style.Attr {
+				app.themeRev.Get()
+				app.vimRev.Get()
+				app.composerRev.Get()
+				app.overlayRev.Get()
+				app.shellRev.Get()
+				winH := c.Size().Get().Height
+				spec := app.currentTheme()
+
+				cardPadV := SpaceSnug
+				cardPadH := float32(14)
+				cardGap := Space2
+				if winH > 0 && winH < 620 {
+					cardPadV = Space2
+					cardPadH = SpaceSnug
+					cardGap = SpaceTight
+				}
+
+				borderW := float32(1)
+				borderCol := spec.Tokens.HairlineBorder
+				inComposer := app.vim.Context() == vim.CtxComposer
+				mode := app.vim.Mode()
+				if inComposer {
+					borderW = 2
+					if !app.vimEnabled {
+						borderCol = style.Palette.Accent
+					} else {
+						switch {
+						case mode == vim.ModeInsert:
+							borderCol = spec.StatusInsert
+						case mode == vim.ModeVisual || ctrl.buf.Visual() != vim.VisualNone:
+							borderCol = spec.StatusVisual
+						default:
+							borderCol = spec.FocusNormal
+						}
+					}
+				}
+
+				return style.Of(
+					style.Padding(cardPadV, cardPadH),
+					style.Gap(cardGap),
+					style.Background(spec.ComposerBg),
+					style.BorderWidth(borderW),
+					style.BorderColor(borderCol),
+					style.Shadow(style.BoxShadow{X: 0, Y: 8, Blur: 24, Spread: 0, Color: spec.Tokens.ComposerShadow}),
+				)
+			}),
 		)
-	}
-
-	ctrl.syncBeforeComposerBuild(spec, placeholder, m.ComposerSend())
-
-	winW, winH := c.Size()
-	centerW := app.estimatedCenterWidth(winW)
-	dockCenterW := centerW
-	if dockCenterW <= 0 {
-		dockCenterW = 780
-	}
-	dockW := min(float32(780), max(float32(220), dockCenterW-40))
-	textW := max(float32(160), dockW-44)
-	colsPerRow := max(18, int(textW/7.8))
-
-	lineCount := 1
-	extraWraps := 0
-	if ctrl.state.Buffer != nil {
-		lineCount = max(1, ctrl.state.Buffer.LineCount())
-		for i := 0; i < lineCount && lineCount+extraWraps < 8; i++ {
-			if cols := displayColumns(ctrl.state.Buffer.Line(i)); cols > colsPerRow {
-				extraWraps += (cols - 1) / colsPerRow
-			}
-		}
-	}
-	rows := max(2, lineCount+extraWraps)
-	editorH := float32(rows)*21 + 6
-	if editorH < 48 {
-		editorH = 48
-	}
-	maxEditorH := float32(168)
-	if winH > 0 && winH < 620 {
-		maxEditorH = 96
-		hasDockTray := (th != nil && (th.PendingApproval != nil || th.LastError != nil || len(th.QueuedTurns) > 0)) ||
-			len(app.planSteps) > 0 || app.timelineSearchOpen || app.timelineSearchConfirmed != ""
-		if hasDockTray {
-			maxEditorH = 50
-		}
-	}
-	if editorH > maxEditorH {
-		editorH = maxEditorH
-	}
-
-	cardPadV := SpaceSnug
-	cardPadH := float32(14)
-	cardGap := Space2
-	if winH > 0 && winH < 620 {
-		cardPadV = Space2
-		cardPadH = SpaceSnug
-		cardGap = SpaceTight
-	}
-
-	card := ui.Column(c.Key("chat-composer")).
-		FillWidth().
-		Padding(cardPadV, cardPadH).
-		Gap(cardGap).
-		Radius(RadiusComposer).
-		Background(spec.ComposerBg).
-		Border(1, spec.Tokens.HairlineBorder).
-		Shadow(0, 8, 24, 0, spec.Tokens.ComposerShadow).
-		Transition(transitionInteractiveColors())
-
-	if inComposer {
-		if !app.vimEnabled {
-			card.Border(2, t.Accent)
-		} else {
-			switch {
-			case mode == vim.ModeInsert:
-				card.Border(2, spec.StatusInsert)
-			case mode == vim.ModeVisual || ctrl.buf.Visual() != vim.VisualNone:
-				card.Border(2, spec.StatusVisual)
-			default:
-				card.Border(2, spec.FocusNormal)
-			}
-		}
-	}
 
 	card.Children(func() {
-		if app.vimEnabled && inComposer && !isInsert {
-			ui.Row(c.Key("composer-modal-bar")).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-				var pillBg ui.Color
-				var hintText string
-				switch {
-				case mode == vim.ModeVisual || ctrl.buf.Visual() != vim.VisualNone:
-					pillBg = spec.StatusVisual
-					hintText = m.ComposerHintVisual()
-				case mode == vim.ModeOpPending || ctrl.buf.PendingOp() != "":
-					pillBg = spec.FocusNormal
-					pendingStr := ctrl.buf.PendingDisplay()
-					if pendingStr == "" {
-						pendingStr = "op"
+		ui.Show(func() bool {
+			app.vimRev.Get()
+			app.composerRev.Get()
+			return app.vimEnabled && app.vim.Context() == vim.CtxComposer && app.vim.Mode() != vim.ModeInsert
+		}, func() {
+			ui.Row().Key("composer-modal-bar").Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
+				modalPillState := func() (style.Color, string) {
+					spec := app.currentTheme()
+					m := app.msgs()
+					mode := app.vim.Mode()
+					switch {
+					case mode == vim.ModeVisual || ctrl.buf.Visual() != vim.VisualNone:
+						return spec.StatusVisual, m.ComposerHintVisual()
+					case mode == vim.ModeOpPending || ctrl.buf.PendingOp() != "":
+						pendingStr := ctrl.buf.PendingDisplay()
+						if pendingStr == "" {
+							pendingStr = "op"
+						}
+						return spec.FocusNormal, m.ComposerHintOpPending(pendingStr)
+					default:
+						upKey := formatComposerUpHintKey(app.vim.Leader(), app.vim.Preset())
+						return spec.FocusNormal, m.ComposerHintModal(upKey, app.vim.InsertHintKey())
 					}
-					hintText = m.ComposerHintOpPending(pendingStr)
-				default:
-					pillBg = spec.FocusNormal
-					upKey := formatComposerUpHintKey(app.vim.Leader(), app.vim.Preset())
-					hintText = m.ComposerHintModal(upKey, app.vim.InsertHintKey())
 				}
 
-				ui.Text(c, hintText).
-					Key("composer-modal-hint").
+				ui.Text(func() string {
+					app.vimRev.Get()
+					app.composerRev.Get()
+					app.themeRev.Get()
+					_, hintText := modalPillState()
+					return hintText
+				}).Key("composer-modal-hint").
 					Role(ui.RoleStatus).
-					FontSize(11).
-					Bold().
-					SingleLine().
-					TruncateMiddle().
-					MinWidth(0).
-					TextColor(ContrastInk(pillBg)).
-					Background(pillBg).
-					Padding(2, 8).
-					Radius(999)
+					Style(
+						style.FontSize(11),
+						style.FontWeight(style.Bold),
+						style.SingleLine(true),
+						style.MinWidth(0),
+						style.Padding(2, 8),
+						style.Radius(999),
+						style.Dynamic(func() style.Attr {
+							app.vimRev.Get()
+							app.composerRev.Get()
+							app.themeRev.Get()
+							pillBg, _ := modalPillState()
+							return style.Of(style.TextColor(ContrastInk(pillBg)), style.Background(pillBg))
+						}),
+					).TruncateMiddle()
 
-				ui.Spacer(c)
+				ui.Spacer()
 
-				if mode == vim.ModeNormal && ctrl.buf.Visual() == vim.VisualNone && ctrl.buf.PendingOp() == "" {
-					if ui.Button(c.Key("btn-composer-enter-insert"), m.ComposerEnterInsertBtn(app.vim.InsertHintKey())).
+				ui.Show(func() bool {
+					app.vimRev.Get()
+					app.composerRev.Get()
+					return app.vim.Mode() == vim.ModeNormal && ctrl.buf.Visual() == vim.VisualNone && ctrl.buf.PendingOp() == ""
+				}, func() {
+					ui.Button(func() string {
+						app.vimRev.Get()
+						app.themeRev.Get()
+						return app.msgs().ComposerEnterInsertBtn(app.vim.InsertHintKey())
+					}).Key("btn-composer-enter-insert").
 						KeepFocus().
-						Shrink(0).
-						Padding(2, 8).
-						Clicked() {
-						app.enterComposerInsert("i")
-						isInsert = true
-						ctrl.syncBeforeComposerBuild(spec, m.ComposerPlaceholder(), m.ComposerSend())
-					}
-				}
+						Style(style.NoShrink(true), style.Padding(2, 8)).
+						OnClick(func() {
+							app.enterComposerInsert("i")
+						})
+				})
 			})
-		}
+		})
 
-		editorEl := ctrl.buildView(c, "composer-input").
-			Height(editorH).
-			FillWidth()
-		if editorEl.PressedInside() && (!inComposer || (!app.vimEnabled && !isInsert)) {
-			app.enterComposerInsert("i")
+		// Retained composer editor.View — mounted once for the lifetime of chat-pane.
+		editorEl := ctrl.buildView("composer-input").
+			Style(
+				style.Width(style.Fill),
+				style.Height(func() style.Length {
+					app.shellRev.Get()
+					app.composerRev.Get()
+					app.timelineRev.Get()
+					app.planRev.Get()
+					app.overlayRev.Get()
+					ctrl.state.Version()
+					sz := c.Size().Get()
+					winW, winH := sz.Width, sz.Height
+					centerW := app.estimatedCenterWidth(winW)
+					dockCenterW := centerW
+					if dockCenterW <= 0 {
+						dockCenterW = 780
+					}
+					dockW := min(float32(780), max(float32(220), dockCenterW-40))
+					textW := max(float32(160), dockW-44)
+					colsPerRow := max(18, int(textW/7.8))
+
+					lineCount := 1
+					extraWraps := 0
+					if ctrl.state.Buffer != nil {
+						lineCount = max(1, ctrl.state.Buffer.LineCount())
+						for i := 0; i < lineCount && lineCount+extraWraps < 8; i++ {
+							if cols := displayColumns(ctrl.state.Buffer.Line(i)); cols > colsPerRow {
+								extraWraps += (cols - 1) / colsPerRow
+							}
+						}
+					}
+					rows := max(2, lineCount+extraWraps)
+					editorH := float32(rows)*21 + 6
+					if editorH < 48 {
+						editorH = 48
+					}
+					maxEditorH := float32(168)
+					if winH > 0 && winH < 620 {
+						maxEditorH = 96
+						cur := app.activeThread()
+						hasDockTray := (cur != nil && (cur.PendingApproval != nil || cur.LastError != nil || len(cur.QueuedTurns) > 0)) ||
+							len(app.planSteps) > 0 || app.timelineSearchOpen || app.timelineSearchConfirmed != ""
+						if hasDockTray {
+							maxEditorH = 50
+						}
+					}
+					if editorH > maxEditorH {
+						editorH = maxEditorH
+					}
+					return style.Px(editorH)
+				}),
+			)
+		editorEl.OnPressInside(func() {
+			inComposer := app.vim.Context() == vim.CtxComposer
+			isInsert := inComposer && app.vim.Mode() == vim.ModeInsert
+			if !inComposer || (!app.vimEnabled && !isInsert) {
+				app.enterComposerInsert("i")
+			}
+		})
+		if (!app.vimEnabled && app.canAutoFocusStandardComposer()) ||
+			(app.vim.Context() == vim.CtxComposer && !app.isComposerInputBlocked() && app.vim.Mode() != vim.ModeTerminal && app.vim.Mode() != vim.ModeDiffNote) {
+			editorEl.AutoFocus()
 		}
 
 		// Bottom composer controls: quiet leading hint/IME on the left, Zeron 28x28
 		// circular monochrome action button(s) anchored cleanly to the right.
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(Space2).Children(func() {
-			syncing := app.isActiveHostSyncing()
-			running := app.isThreadRunning(th)
-			starting := app.sessionCreateInFlight
-			hasDraft := strings.TrimSpace(app.composerDraft) != ""
-			hideEnterHint := app.vimEnabled && inComposer && (mode == vim.ModeVisual || mode == vim.ModeOpPending || ctrl.buf.Visual() != vim.VisualNone || ctrl.buf.PendingOp() != "")
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(Space2)).Children(func() {
+			ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Align(style.Center), style.Gap(SpaceTight)).Children(func() {
+				type leadingStatusKey struct {
+					mode         int // 0=none, 1=starting, 2=auto-steer, 3=enter-hint
+					startHarness protocol.HarnessKind
+					themeRev     uint64
+				}
+				ui.DynamicOn(func() leadingStatusKey {
+					app.composerRev.Get()
+					app.timelineRev.Get()
+					app.sidebarRev.Get()
+					app.shellRev.Get()
+					app.vimRev.Get()
+					tRev := app.themeRev.Get()
+					centerW := app.estimatedCenterWidth(c.Size().Get().Width)
+					th := app.activeThread()
+					running := app.isThreadRunning(th)
+					starting := app.sessionCreateInFlight
+					hasDraft := strings.TrimSpace(app.composerDraft) != ""
+					inComposer := app.vim.Context() == vim.CtxComposer
+					mode := app.vim.Mode()
+					hideEnterHint := app.vimEnabled && inComposer && (mode == vim.ModeVisual || mode == vim.ModeOpPending || ctrl.buf.Visual() != vim.VisualNone || ctrl.buf.PendingOp() != "")
 
-			ui.Row(c).Grow(1).MinWidth(0).AlignItems(ui.Center).Gap(SpaceTight).Children(func() {
-				if starting {
-					startHarness := app.draftStartingHarness
-					if startHarness == "" {
-						startHarness = app.effectiveComposerHarness()
+					if starting {
+						sh := app.draftStartingHarness
+						if sh == "" {
+							sh = app.effectiveComposerHarness()
+						}
+						return leadingStatusKey{mode: 1, startHarness: sh, themeRev: tRev}
 					}
-					ui.Text(c, m.ComposerStartingSession(string(startHarness))).
-						Key("composer-starting-status").
-						Role(ui.RoleStatus).
-						FontSize(11).
-						Bold().
-						SingleLine().
-						TruncateMiddle().
-						MinWidth(0).
-						TextColor(t.Accent).
-						Background(t.Accent.Alpha(0.14)).
-						Padding(SpaceHair, Space2).
-						Radius(RadiusPill)
-				} else if running && th != nil && !th.Capabilities.CanSteer && hasDraft {
-					ui.Text(c, m.QueueTrayAutoSteerHint()).
-						Key("composer-auto-steer-hint").
-						FontSize(11).
-						SingleLine().
-						Ellipsis("…").
-						MinWidth(0).
-						TextColor(t.TextMuted)
-				} else if !hideEnterHint && !running && (centerW == 0 || centerW >= 660) {
-					ui.Text(c, m.ComposerEnterHintSend()).
-						FontSize(11).
-						SingleLine().
-						Ellipsis("…").
-						MinWidth(0).
-						TextColor(t.TextMuted)
-				}
+					if running && th != nil && !th.Capabilities.CanSteer && hasDraft {
+						return leadingStatusKey{mode: 2, themeRev: tRev}
+					}
+					if !hideEnterHint && !running && (centerW == 0 || centerW >= 660) {
+						return leadingStatusKey{mode: 3, themeRev: tRev}
+					}
+					return leadingStatusKey{mode: 0, themeRev: tRev}
+				}, func(k leadingStatusKey) {
+					m := app.msgs()
+					switch k.mode {
+					case 1:
+						ui.Text(m.ComposerStartingSession(string(k.startHarness))).
+							Key("composer-starting-status").
+							Role(ui.RoleStatus).
+							Style(
+								style.FontSize(11),
+								style.FontWeight(style.Bold),
+								style.SingleLine(true),
+								style.MinWidth(0),
+								style.TextColor(style.Palette.Accent),
+								style.Background(style.Palette.Accent.Alpha(0.14)),
+								style.Padding(SpaceHair, Space2),
+								style.Radius(RadiusPill),
+							).TruncateMiddle()
+					case 2:
+						ui.Text(m.QueueTrayAutoSteerHint()).
+							Key("composer-auto-steer-hint").
+							Style(style.FontSize(11), style.SingleLine(true), style.Ellipsis("…"), style.MinWidth(0), style.TextColor(style.Palette.TextMuted))
+					case 3:
+						ui.Text(m.ComposerEnterHintSend()).
+							Style(style.FontSize(11), style.SingleLine(true), style.Ellipsis("…"), style.MinWidth(0), style.TextColor(style.Palette.TextMuted))
+					}
+				})
 
-				if app.vimEnabled && isInsert && app.vim.IsASCIIGuardActive() {
-					ui.Text(c, m.ImeCapsuleGuard()).
-						Key("ime-ascii-guard-pill").
+				ui.Show(func() bool {
+					app.vimRev.Get()
+					app.composerRev.Get()
+					inComposer := app.vim.Context() == vim.CtxComposer
+					isInsert := inComposer && app.vim.Mode() == vim.ModeInsert
+					return app.vimEnabled && isInsert && app.vim.IsASCIIGuardActive()
+				}, func() {
+					ui.Text(func() string {
+						app.themeRev.Get()
+						return app.msgs().ImeCapsuleGuard()
+					}).Key("ime-ascii-guard-pill").
 						Role(ui.RoleStatus).
-						FontSize(11).
-						Shrink(0).
-						TextColor(t.Accent).
-						Background(t.Accent.Alpha(0.14)).
-						Padding(SpaceHair, Space2).
-						Radius(RadiusPill)
-				}
+						Style(
+							style.FontSize(11),
+							style.NoShrink(true),
+							style.TextColor(style.Palette.Accent),
+							style.Background(style.Palette.Accent.Alpha(0.14)),
+							style.Padding(SpaceHair, Space2),
+							style.Radius(RadiusPill),
+						)
+				})
 			})
 
-			ui.Row(c).AlignItems(ui.Center).Gap(Space2).Shrink(0).Children(func() {
-				if running && th != nil {
-					canCancel := th.Capabilities.SupportsCancel
-					stopEnabled := canCancel && !syncing
-					stopTip := m.ComposerStop()
-					switch {
-					case syncing:
-						stopTip = m.TooltipSyncingBlocked()
-					case !canCancel:
-						stopTip = m.TooltipUnsupportedCancel()
+			ui.Row().Style(style.Align(style.Center), style.Gap(Space2), style.NoShrink(true)).Children(func() {
+				type composerActionKey struct {
+					running       bool
+					hasThread     bool
+					hasDraft      bool
+					starting      bool
+					syncing       bool
+					canCancel     bool
+					canSteer      bool
+					startHarness  protocol.HarnessKind
+					themeRev      uint64
+					settingsRev   uint64
+					animateLoader bool
+					reduceMotion  bool
+				}
+				ui.DynamicOn(func() composerActionKey {
+					app.composerRev.Get()
+					app.timelineRev.Get()
+					app.sidebarRev.Get()
+					app.shellRev.Get()
+					th := app.activeThread()
+					sh := app.draftStartingHarness
+					if sh == "" {
+						sh = app.effectiveComposerHarness()
 					}
+					canCancel := th != nil && th.Capabilities.SupportsCancel
+					canSteer := th != nil && th.Capabilities.CanSteer
+					return composerActionKey{
+						running:       app.isThreadRunning(th),
+						hasThread:     th != nil,
+						hasDraft:      strings.TrimSpace(app.composerDraft) != "",
+						starting:      app.sessionCreateInFlight,
+						syncing:       app.isActiveHostSyncing(),
+						canCancel:     canCancel,
+						canSteer:      canSteer,
+						startHarness:  sh,
+						themeRev:      app.themeRev.Get(),
+						settingsRev:   app.settingsRev.Get(),
+						animateLoader: app.shouldAnimateThinkingIn(c),
+						reduceMotion:  c.Preferences().ReduceMotion,
+					}
+				}, func(k composerActionKey) {
+					spec := app.currentTheme()
+					t := spec.UI
+					if t == nil {
+						t = c.Theme()
+					}
+					m := app.msgs()
 
-					// Zeron stopping() state: when running with an empty draft, the
-					// primary 28x28 monochrome circle morphs cleanly into Stop
-					// (10x10 rounded-3px square inside the circle).
-					if !hasDraft {
-						stopBtn := zeronComposerPrimaryCircle(c, spec, "btn-stop-turn", m.ComposerStop(), stopTip, !stopEnabled, func(ink ui.Color) {
-							ui.Box(c).Size(10, 10).Radius(3).Background(ink)
+					if k.running && k.hasThread {
+						stopEnabled := k.canCancel && !k.syncing
+						stopTip := m.ComposerStop()
+						switch {
+						case k.syncing:
+							stopTip = m.TooltipSyncingBlocked()
+						case !k.canCancel:
+							stopTip = m.TooltipUnsupportedCancel()
+						}
+
+						// Zeron stopping() state: when running with an empty draft, the
+						// primary 28x28 monochrome circle morphs cleanly into Stop
+						// (10x10 rounded-3px square inside the circle).
+						if !k.hasDraft {
+							stopBtn := zeronComposerPrimaryCircle(spec, "btn-stop-turn", m.ComposerStop(), stopTip, !stopEnabled, func(ink style.Color) {
+								ui.Box().Style(style.Width(10), style.Height(10), style.Radius(3), style.Background(ink))
+							})
+							stopBtn.OnClick(func() {
+								if stopEnabled {
+									_ = reg.Execute(vim.ActionTurnStop, nil)
+								}
+							})
+							return
+						}
+
+						// Running with a non-empty draft: quiet secondary Stop circle beside
+						// a labeled Zeron primary pill (Steer or Queue) so the user can tell
+						// Steer vs Queue vs idle Send apart without hovering.
+						stopBtn := zeronComposerSecondaryCircle(spec, t, "btn-stop-turn", m.ComposerStop(), stopTip, !stopEnabled, true, func(ink style.Color) {
+							ui.Box().Style(style.Width(10), style.Height(10), style.Radius(3), style.Background(ink))
 						})
-						if stopBtn.Clicked() && stopEnabled {
-							_ = reg.Execute(vim.ActionTurnStop, nil)
+						stopBtn.OnClick(func() {
+							if stopEnabled {
+								_ = reg.Execute(vim.ActionTurnStop, nil)
+							}
+						})
+
+						steerKey := actionKeycap(app, vim.ActionComposerSteer)
+						queueKey := actionKeycap(app, vim.ActionComposerQueue)
+						queueTip := m.ComposerQueue()
+						if queueKey != "" {
+							queueTip = m.ComposerQueueTooltip(queueKey)
+						}
+						if k.syncing {
+							queueTip = m.TooltipSyncingBlocked()
+						}
+
+						if k.canSteer {
+							queueDisabled := k.syncing
+							queueBtn := zeronComposerSecondaryPill(spec, t, "btn-queue-turn", m.ComposerQueue(), queueTip, queueDisabled)
+							queueBtn.OnClick(func() {
+								if !queueDisabled {
+									_ = reg.Execute(vim.ActionComposerQueue, nil)
+								}
+							})
+
+							steerTip := m.ComposerSteerTooltip(steerKey)
+							if k.syncing {
+								steerTip = m.TooltipSyncingBlocked()
+							}
+							steerDisabled := k.syncing
+							steerBtn := zeronComposerPrimaryPill(spec, "btn-send-turn", m.ComposerSteer(), steerTip, steerDisabled, func(ink style.Color) {
+								ui.Text(m.ComposerSteer()).Style(style.FontSize(12), style.FontWeight(500), style.SingleLine(true), style.TextColor(ink))
+								ui.Icon(iconArrowUp).Style(style.Width(14), style.Height(14), style.NoShrink(true), style.TextColor(ink))
+							})
+							steerBtn.OnClick(func() {
+								if !steerDisabled {
+									_ = reg.Execute(vim.ActionComposerSteer, nil)
+								}
+							})
+						} else {
+							queueDisabled := k.syncing
+							submitKey := actionKeycap(app, vim.ActionComposerSubmit)
+							sendAfterTurnTip := m.QueueTrayAutoSteerHint()
+							if submitKey != "" {
+								sendAfterTurnTip = m.ComposerSendAfterTurnTooltip(submitKey)
+							}
+							if k.syncing {
+								sendAfterTurnTip = m.TooltipSyncingBlocked()
+							}
+							queueBtn := zeronComposerPrimaryPill(spec, "btn-queue-turn", m.ComposerQueue(), sendAfterTurnTip, queueDisabled, func(ink style.Color) {
+								ui.Text(m.ComposerQueue()).Style(style.FontSize(12), style.FontWeight(500), style.SingleLine(true), style.TextColor(ink))
+								ui.Icon(iconArrowUp).Style(style.Width(14), style.Height(14), style.NoShrink(true), style.TextColor(ink))
+							})
+							queueBtn.OnClick(func() {
+								if !queueDisabled {
+									_ = reg.Execute(vim.ActionComposerSubmit, nil)
+								}
+							})
 						}
 						return
 					}
 
-					// Running with a non-empty draft: quiet secondary Stop circle beside
-					// a labeled Zeron primary pill (Steer or Queue) so the user can tell
-					// Steer vs Queue vs idle Send apart without hovering.
-					stopBtn := zeronComposerSecondaryCircle(c, spec, t, "btn-stop-turn", m.ComposerStop(), stopTip, !stopEnabled, true, func(ink ui.Color) {
-						ui.Box(c).Size(10, 10).Radius(3).Background(ink)
+					sendTip := m.ComposerSendTooltip()
+					sendLabel := m.ComposerSend()
+					switch {
+					case k.syncing:
+						sendTip = m.TooltipSyncingBlocked()
+					case k.starting:
+						sendTip = m.ComposerStartingSession(string(k.startHarness))
+						sendLabel = sendTip
+					}
+					sendDisabled := !k.hasDraft || k.syncing || k.starting
+					strokeW := GlyphStrokeWeight(!spec.Dark)
+					sendBtn := zeronComposerPrimaryCircle(spec, "btn-send-turn", sendLabel, sendTip, sendDisabled, func(ink style.Color) {
+						if k.starting {
+							ui.Box().Key("btn-send-turn-loader").Style(style.Width(14), style.Height(14)).Draw(func(p *ui.Painter, r ui.Rect) {
+								drawThinkingWeaveLoader(p, r, ink, ink.Alpha(0.55), strokeW, k.animateLoader, k.reduceMotion, false)
+							})
+							return
+						}
+						ui.Icon(iconArrowUp).Style(style.Width(14), style.Height(14), style.TextColor(ink))
 					})
-					if stopBtn.Clicked() && stopEnabled {
-						_ = reg.Execute(vim.ActionTurnStop, nil)
-					}
-
-					canSteer := th.Capabilities.CanSteer
-					steerKey := actionKeycap(app, vim.ActionComposerSteer)
-					queueKey := actionKeycap(app, vim.ActionComposerQueue)
-					queueTip := m.ComposerQueue()
-					if queueKey != "" {
-						queueTip = m.ComposerQueueTooltip(queueKey)
-					}
-					if syncing {
-						queueTip = m.TooltipSyncingBlocked()
-					}
-
-					if canSteer {
-						queueDisabled := syncing
-						queueBtn := zeronComposerSecondaryPill(c, spec, t, "btn-queue-turn", m.ComposerQueue(), queueTip, queueDisabled)
-						if queueBtn.Clicked() && !queueDisabled {
-							_ = reg.Execute(vim.ActionComposerQueue, nil)
-						}
-
-						steerTip := m.ComposerSteerTooltip(steerKey)
-						if syncing {
-							steerTip = m.TooltipSyncingBlocked()
-						}
-						steerDisabled := syncing
-						steerBtn := zeronComposerPrimaryPill(c, spec, "btn-send-turn", m.ComposerSteer(), steerTip, steerDisabled, func(ink ui.Color) {
-							ui.Text(c, m.ComposerSteer()).FontSize(12).FontWeight(500).SingleLine().TextColor(ink)
-							ui.Icon(c, iconArrowUp).Size(14, 14).Shrink(0).TextColor(ink)
-						})
-						if steerBtn.Clicked() && !steerDisabled {
-							_ = reg.Execute(vim.ActionComposerSteer, nil)
-						}
-					} else {
-						queueDisabled := syncing
-						submitKey := actionKeycap(app, vim.ActionComposerSubmit)
-						sendAfterTurnTip := m.QueueTrayAutoSteerHint()
-						if submitKey != "" {
-							sendAfterTurnTip = m.ComposerSendAfterTurnTooltip(submitKey)
-						}
-						if syncing {
-							sendAfterTurnTip = m.TooltipSyncingBlocked()
-						}
-						queueBtn := zeronComposerPrimaryPill(c, spec, "btn-queue-turn", m.ComposerQueue(), sendAfterTurnTip, queueDisabled, func(ink ui.Color) {
-							ui.Text(c, m.ComposerQueue()).FontSize(12).FontWeight(500).SingleLine().TextColor(ink)
-							ui.Icon(c, iconArrowUp).Size(14, 14).Shrink(0).TextColor(ink)
-						})
-						if queueBtn.Clicked() && !queueDisabled {
+					sendBtn.OnClick(func() {
+						if !sendDisabled {
 							_ = reg.Execute(vim.ActionComposerSubmit, nil)
 						}
-					}
-					return
-				}
-
-				startHarness := app.draftStartingHarness
-				if startHarness == "" {
-					startHarness = app.effectiveComposerHarness()
-				}
-				sendTip := m.ComposerSendTooltip()
-				sendLabel := m.ComposerSend()
-				switch {
-				case syncing:
-					sendTip = m.TooltipSyncingBlocked()
-				case starting:
-					sendTip = m.ComposerStartingSession(string(startHarness))
-					sendLabel = sendTip
-				}
-				sendDisabled := !hasDraft || syncing || starting
-				animateLoader := app.shouldAnimateThinking(c)
-				reduceMotion := c.Preferences().ReduceMotion
-				strokeW := GlyphStrokeWeight(!spec.Dark)
-				sendBtn := zeronComposerPrimaryCircle(c, spec, "btn-send-turn", sendLabel, sendTip, sendDisabled, func(ink ui.Color) {
-					if starting {
-						ui.Box(c.Key("btn-send-turn-loader")).Size(14, 14).Draw(func(p *ui.Painter, r ui.Rect) {
-							drawThinkingWeaveLoader(p, r, ink, ink.Alpha(0.55), strokeW, animateLoader, reduceMotion, false)
-						})
-						return
-					}
-					ui.Icon(c, iconArrowUp).Size(14, 14).TextColor(ink)
+					})
 				})
-				if sendBtn.Clicked() && !sendDisabled {
-					_ = reg.Execute(vim.ActionComposerSubmit, nil)
-				}
 			})
 		})
 	})
 
-	app.renderComposerAutocompleteOverlay(c, spec, card, th, dockW)
+	app.renderComposerAutocompleteOverlay(app.currentTheme(), card, nil, 0)
 }
 
 // renderComposerFooter renders Zeron's quiet single-row footer bar beneath the composer pill:
 // Left: [Access + Plan] [Host › Project › Branch (Place)] [optional shared warning] | Right: [Provider · Model · Effort]
-func (app *App) renderComposerFooter(c *ui.Context, spec ThemeSpec, th *threadItem) {
-	if th == nil && app.activeProject() == nil {
-		return
+func (app *App) renderComposerFooter(_ ThemeSpec, _ *threadItem) {
+	c := ui.Current()
+	type footerKey struct {
+		visible      bool
+		threadID     string
+		projectID    string
+		themeRev     uint64
+		compact      bool
+		ultraCompact bool
+		centerW      int
 	}
-	winW, _ := c.Size()
-	centerW := app.estimatedCenterWidth(winW)
-	compact := (winW > 0 && winW < 1080) || (centerW > 0 && centerW < 560)
-	ultraCompact := centerW > 0 && centerW < 450
+	ui.DynamicOn(func() footerKey {
+		app.shellRev.Get()
+		app.sidebarRev.Get()
+		th := app.activeThread()
+		pg := app.activeProject()
+		if th == nil && pg == nil {
+			return footerKey{}
+		}
+		winW := c.Size().Get().Width
+		centerW := app.estimatedCenterWidth(winW)
+		compact := (winW > 0 && winW < 1080) || (centerW > 0 && centerW < 560)
+		ultraCompact := centerW > 0 && centerW < 450
+		tid := ""
+		if th != nil {
+			tid = th.ID
+		}
+		pid := ""
+		if pg != nil {
+			pid = pg.ID
+		}
+		return footerKey{
+			visible:      true,
+			threadID:     tid,
+			projectID:    pid,
+			themeRev:     app.themeRev.Get(),
+			compact:      compact,
+			ultraCompact: ultraCompact,
+			centerW:      int(centerW),
+		}
+	}, func(k footerKey) {
+		if !k.visible {
+			return
+		}
+		spec := app.currentTheme()
+		th := app.activeThread()
+		ui.Row().Key("composer-footer").
+			Style(style.Width(style.Fill), style.Padding(0, Space1), style.Gap(Space1), style.Align(style.Center)).
+			Children(func() {
+				ui.Row().Key("composer-footer-left").
+					Style(style.Grow(1), style.MinWidth(0), style.Align(style.Center), style.Gap(Space1)).
+					Children(func() {
+						app.renderAccessChipAndPopover(spec, th, k.compact)
+						app.renderWhereChipAndPopover(spec, th, float32(k.centerW), k.compact, k.ultraCompact)
+					})
 
-	ui.Row(c.Key("composer-footer")).
-		FillWidth().
-		Padding(0, Space1).
-		Gap(Space1).
-		AlignItems(ui.Center).
-		Children(func() {
-			ui.Row(c.Key("composer-footer-left")).
-				Grow(1).
-				MinWidth(0).
-				AlignItems(ui.Center).
-				Gap(Space1).
-				Children(func() {
-					app.renderAccessChipAndPopover(c, spec, th, compact)
-					app.renderWhereChipAndPopover(c, spec, th, centerW, compact, ultraCompact)
-				})
-
-			ui.Row(c.Key("composer-footer-right")).
-				Shrink(0).
-				AlignItems(ui.Center).
-				Children(func() {
-					app.renderModelPickerChipAndPopover(c, spec, th, compact, ultraCompact)
-				})
-		})
+				ui.Row().Key("composer-footer-right").
+					Style(style.NoShrink(true), style.Align(style.Center)).
+					Children(func() {
+						app.renderModelPickerChipAndPopover(spec, th, k.compact, k.ultraCompact)
+					})
+			})
+	})
 }
 
 func (app *App) activeTimelineSearchQuery() string {
 	if app.timelineSearchOpen {
-		return strings.TrimSpace(app.timelineSearchQuery)
+		return strings.TrimSpace(ensureString(&app.timelineSearchQuery).Get())
 	}
 	return strings.TrimSpace(app.timelineSearchConfirmed)
 }
@@ -2570,7 +3848,7 @@ func findCaseInsensitiveRanges(text, query string) [][2]int {
 	return ranges
 }
 
-func renderSearchHighlightedRich(c *ui.Context, spec ThemeSpec, text, query string, baseColor ui.Color) bool {
+func renderSearchHighlightedRich(spec ThemeSpec, text, query string, baseColor style.Color) bool {
 	ranges := findCaseInsensitiveRanges(text, query)
 	if len(ranges) == 0 {
 		return false
@@ -2582,18 +3860,13 @@ func renderSearchHighlightedRich(c *ui.Context, spec ThemeSpec, text, query stri
 		if start > pos {
 			spans = append(spans, ui.Span{
 				Text:  text[pos:start],
-				Color: baseColor,
+				Style: style.TextColor(baseColor),
 			})
 		}
 		if end > start {
 			spans = append(spans, ui.Span{
-				Text:       text[start:end],
-				Color:      baseColor,
-				Background: spec.SearchHighlightBg,
-				Weight:     700,
-				Underline:  true,
-				Radius:     3,
-				PaddingX:   2,
+				Text:  text[start:end],
+				Style: style.Of(style.TextColor(baseColor), style.Background(spec.SearchHighlightBg), style.FontWeight(700), style.Underline(true), style.Radius(3), style.Padding(0, 2)),
 			})
 		}
 		pos = end
@@ -2601,10 +3874,10 @@ func renderSearchHighlightedRich(c *ui.Context, spec ThemeSpec, text, query stri
 	if pos < len(text) {
 		spans = append(spans, ui.Span{
 			Text:  text[pos:],
-			Color: baseColor,
+			Style: style.TextColor(baseColor),
 		})
 	}
-	ui.RichText(c, spans...).Selectable()
+	ui.Spans(spans).Selectable()
 	return true
 }
 
@@ -2660,7 +3933,7 @@ func extractSearchMatchSnippet(text, query string, contextRunes int) (pre, match
 	return pre, matched, post, true
 }
 
-func (app *App) renderAssistantSearchSnippetPill(c *ui.Context, spec ThemeSpec, msg *timelineMessage, query string) {
+func (app *App) renderAssistantSearchSnippetPill(spec ThemeSpec, msg *timelineMessage, query string) {
 	pre, matched, post, ok := extractSearchMatchSnippet(msg.Content, query, 48)
 	if !ok && msg.ThoughtOpen && msg.ThoughtText != "" {
 		pre, matched, post, ok = extractSearchMatchSnippet(msg.ThoughtText, query, 48)
@@ -2668,7 +3941,7 @@ func (app *App) renderAssistantSearchSnippetPill(c *ui.Context, spec ThemeSpec, 
 	if !ok {
 		return
 	}
-	t := c.Theme()
+
 	m := app.msgs()
 	sentinel := "\x00"
 	tmpl := m.TimelineSearchMatchSnippet(sentinel)
@@ -2680,54 +3953,44 @@ func (app *App) renderAssistantSearchSnippetPill(c *ui.Context, spec ThemeSpec, 
 	var spans []ui.Span
 	if labelPre != "" {
 		spans = append(spans, ui.Span{
-			Text:   labelPre,
-			Color:  t.TextMuted,
-			Weight: 600,
+			Text: labelPre,
+			Style: style.Of(style.TextColor(style.Palette.TextMuted),
+				style.FontWeight(600)),
 		})
 	}
 	if pre != "" {
 		spans = append(spans, ui.Span{
 			Text:  pre,
-			Color: t.TextMuted,
+			Style: style.TextColor(style.Palette.TextMuted),
 		})
 	}
 	spans = append(spans, ui.Span{
-		Text:       matched,
-		Color:      t.Text,
-		Background: spec.SearchHighlightBg,
-		Weight:     700,
-		Underline:  true,
-		Radius:     3,
-		PaddingX:   2,
+		Text:  matched,
+		Style: style.Of(style.TextColor(style.Palette.Text), style.Background(spec.SearchHighlightBg), style.FontWeight(700), style.Underline(true), style.Radius(3), style.Padding(0, 2)),
 	})
 	if post != "" {
 		spans = append(spans, ui.Span{
 			Text:  post,
-			Color: t.TextMuted,
+			Style: style.TextColor(style.Palette.TextMuted),
 		})
 	}
 	if labelPost != "" {
 		spans = append(spans, ui.Span{
-			Text:   labelPost,
-			Color:  t.TextMuted,
-			Weight: 600,
+			Text: labelPost,
+			Style: style.Of(style.TextColor(style.Palette.TextMuted),
+				style.FontWeight(600)),
 		})
 	}
 
-	ui.Row(c.Key(fmt.Sprintf("timeline-search-hit-%d", msg.ID))).
+	ui.Row().Key(fmt.Sprintf("timeline-search-hit-%d", msg.ID)).
 		Role(ui.RoleStatus).
-		Padding(3, 8).
-		Radius(6).
-		Background(t.Surface).
-		Border(1, t.Border).
-		AlignItems(ui.Center).
-		MaxWidth(740).
+		Style(style.Padding(3, 8), style.Radius(6), style.Background(style.Palette.
+			Surface), style.BorderWidth(1), style.BorderColor(style.Palette.
+			Border), style.Align(style.Center), style.MaxWidth(740)).
 		Children(func() {
-			ui.RichText(c, spans...).
-				FontSize(11).
-				SingleLine().
-				TruncateMiddle().
-				MinWidth(0)
+			ui.Spans(spans).
+				Style(style.FontSize(11), style.SingleLine(true), style.MinWidth(0)).TruncateMiddle()
+
 		})
 }
 
@@ -2804,67 +4067,115 @@ func timelineShowsTurnRail(msgCount int, scrollMaxY float32) bool {
 	return msgCount >= timelineTurnRailMinMsgs && scrollMaxY > 0
 }
 
+type turnRailEntry struct {
+	idx      int
+	threadID string
+	msgID    int
+	role     protocol.MessageRole
+}
+
 // renderTimelineTurnRail draws the long-conversation minimap on the right,
 // next to the scrollbar track. Ticks are monochrome; only the current turn
 // uses Accent.
-func (app *App) renderTimelineTurnRail(c *ui.Context, spec ThemeSpec, msgs []*timelineMessage) {
-	t := c.Theme()
-	m := app.msgs()
-	railGap := Space1
-	baseTickH := float32(6)
-	asstTickH := float32(9)
-	curTickH := float32(14)
-	switch {
-	case len(msgs) > 60:
-		railGap, baseTickH, asstTickH, curTickH = 1, 2, 3, 6
-	case len(msgs) > 24:
-		railGap, baseTickH, asstTickH, curTickH = SpaceHair, 3, 5, 8
+func (app *App) renderTimelineTurnRail(_ ThemeSpec, listItems *ui.Memo[[]timelineRowItem]) {
+	idle := style.Palette.TextMuted.Alpha(0.38)
+
+	railMetrics := func(n int) (railGap, baseTickH, asstTickH, curTickH float32) {
+		switch {
+		case n > 60:
+			return 1, 2, 3, 6
+		case n > 24:
+			return SpaceHair, 3, 5, 8
+		default:
+			return Space1, 6, 9, 14
+		}
 	}
-	idle := t.TextMuted.Alpha(0.38)
-	ui.Column(c.Key("timeline-turn-rail")).
-		Width(12).
-		FillHeight().
-		Clip().
-		Padding(Space4, SpaceHair, Space4, 0).
-		Gap(railGap).
-		AlignItems(ui.Center).
-		Justify(ui.Center).
+
+	ui.Column().Key("timeline-turn-rail").
+		Style(
+			style.Width(12),
+			style.NoShrink(true),
+			style.Height(style.Fill),
+			style.Overflow(style.Clip),
+			style.Padding(Space4, SpaceHair, Space4, 0),
+			style.Align(style.Center),
+			style.Justify(style.Center),
+			style.Gap(func() float32 {
+				gap, _, _, _ := railMetrics(len(listItems.Get()))
+				return gap
+			}),
+		).
 		Children(func() {
-			activeMsgIdx := app.focusedMsgIdx
-			if activeMsgIdx < 0 || activeMsgIdx >= len(msgs) {
-				activeMsgIdx = len(msgs) - 1
-			}
-			for i, msg := range msgs {
-				i, msg := i, msg
-				isCurrent := i == activeMsgIdx
-				tickW := float32(2)
-				tickH := baseTickH
-				tickCol := idle
-				if msg.Role == protocol.RoleAssistant {
-					tickH = asstTickH
+			ui.For(func() []turnRailEntry {
+				items := listItems.Get()
+				out := make([]turnRailEntry, len(items))
+				for i, it := range items {
+					msgID := 0
+					var role protocol.MessageRole
+					if it.msg != nil {
+						msgID = it.msg.ID
+						role = it.msg.Role
+					}
+					out[i] = turnRailEntry{
+						idx:      i,
+						threadID: it.threadID,
+						msgID:    msgID,
+						role:     role,
+					}
 				}
-				if isCurrent {
-					tickW = 3
-					tickH = curTickH
-					tickCol = t.Accent
+				return out
+			}, func(e turnRailEntry) timelineRowKey {
+				return timelineRowKey{threadID: e.threadID, msgID: e.msgID}
+			}, func(e turnRailEntry) {
+				i := e.idx
+				lblFn := func() string {
+					app.themeRev.Get()
+					total := len(listItems.Get())
+					return app.msgs().TimelineTurnRailLabel(i+1, total)
 				}
-				lbl := m.TimelineTurnRailLabel(i+1, len(msgs))
-				tick := ui.Box(c.Key(fmt.Sprintf("turn-rail-tick-%d", i))).
+				tick := ui.Box().Key(fmt.Sprintf("turn-rail-tick-%d", i)).
 					Role(ui.RoleButton).
-					Label(lbl).
-					Tooltip(lbl).
+					Label(lblFn).
+					Tooltip(lblFn).
 					Focusable().
 					TabStop(false).
-					Size(tickW, tickH).
-					Radius(RadiusPill).
-					Background(tickCol).
-					Cursor(ui.CursorPointer)
-				if tick.Clicked() {
+					Style(
+						style.Radius(RadiusPill),
+						style.Cursor(style.CursorPointer),
+						style.Dynamic(func() style.Attr {
+							app.timelineRev.Get()
+							total := len(listItems.Get())
+							_, baseTickH, asstTickH, curTickH := railMetrics(total)
+							activeMsgIdx := app.focusedMsgIdx
+							if activeMsgIdx < 0 || activeMsgIdx >= total {
+								activeMsgIdx = total - 1
+							}
+							isCurrent := i == activeMsgIdx
+							tickW := float32(2)
+							tickH := baseTickH
+							tickCol := idle
+							if e.role == protocol.RoleAssistant {
+								tickH = asstTickH
+							}
+							if isCurrent {
+								tickW = 3
+								tickH = curTickH
+								tickCol = style.Palette.Accent
+							}
+							return style.Of(
+								style.Width(tickW),
+								style.Height(tickH),
+								style.Background(tickCol),
+							)
+						}),
+					)
+				tick.OnClick(func() {
+					total := len(listItems.Peek())
 					app.focusedMsgIdx = i
 					app.syncFocusToViewport = false
 					app.timelinePinToLatest = false
 					app.timelineProgrammaticScroll = true
-					if i == len(msgs)-1 {
+					if i == total-1 {
 						app.timelineScrollDetached = false
 						app.timelineList.ScrollToEnd()
 					} else {
@@ -2877,7 +4188,8 @@ func (app *App) renderTimelineTurnRail(c *ui.Context, spec ThemeSpec, msgs []*ti
 					} else {
 						app.returnToNormalFocus(vim.CtxTimeline)
 					}
-				}
-			}
+					app.notifyTimeline()
+				})
+			})
 		})
 }

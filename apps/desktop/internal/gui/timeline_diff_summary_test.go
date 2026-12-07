@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/xinghe98/skein/apps/desktop/locales"
 	"github.com/xinghe98/skein/internal/vim"
@@ -167,7 +168,7 @@ func TestTimelineDiffSummaryCompactColoredInlineAndBilingual(t *testing.T) {
 				t.Fatalf("expected transparent borderless resting surface matching chat bg; inside=%+v outside=%+v", restInside, restOutside)
 			}
 			restSnap := cloneRGBA(img)
-			tt.Move(acc.Bounds.X+acc.Bounds.W/2, acc.Bounds.Y+acc.Bounds.H/2)
+			tt.MoveTo(ui.Point{X: acc.Bounds.X + acc.Bounds.W/2, Y: acc.Bounds.Y + acc.Bounds.H/2})
 			hoverImg := tt.Image()
 			if !rectPixelsChanged(restSnap, hoverImg, acc.Bounds) {
 				t.Fatalf("expected hover tint / ink highlight inside chip bounds %+v", acc.Bounds)
@@ -179,7 +180,7 @@ func TestTimelineDiffSummaryCompactColoredInlineAndBilingual(t *testing.T) {
 				t.Fatalf("precondition failed: want ModeNormal with IME off, got mode=%s ime=%v",
 					app.Vim().Mode(), app.Vim().InputMethodEnabled())
 			}
-			tt.ClickAt(acc.Bounds.X+acc.Bounds.W/2, acc.Bounds.Y+acc.Bounds.H/2)
+			tt.ClickAt(ui.Point{X: acc.Bounds.X + acc.Bounds.W/2, Y: acc.Bounds.Y + acc.Bounds.H/2})
 			if !app.rightPanelOpen {
 				t.Fatal("clicking chip-files-changed must open the right review panel")
 			}
@@ -243,8 +244,8 @@ func TestTimelineDiffSummaryWCAGAAContrastAllBuiltinThemes(t *testing.T) {
 		tok := spec.Tokens
 		pairs := []struct {
 			name string
-			fg   ui.Color
-			bg   ui.Color
+			fg   s.Color
+			bg   s.Color
 		}{
 			{"LabelMuted/Background", u.TextMuted, u.Background},
 			{"LabelMuted/CardBg", u.TextMuted, tok.CardBg},
@@ -264,7 +265,7 @@ func TestTimelineDiffSummaryWCAGAAContrastAllBuiltinThemes(t *testing.T) {
 	}
 }
 
-func rectHasDominantColorCloseTo(img *image.RGBA, r ui.Rect, target ui.Color) bool {
+func rectHasDominantColorCloseTo(img *image.RGBA, r ui.Rect, target s.Color) bool {
 	if img == nil {
 		return false
 	}
@@ -289,7 +290,7 @@ func rectHasDominantColorCloseTo(img *image.RGBA, r ui.Rect, target ui.Color) bo
 	return bestDist <= 38*38*3
 }
 
-func colorDistSq(a color.RGBA, b ui.Color) int {
+func colorDistSq(a color.RGBA, b s.Color) int {
 	dr := int(a.R) - int(b.R)
 	dg := int(a.G) - int(b.G)
 	db := int(a.B) - int(b.B)

@@ -765,7 +765,7 @@ func TestFoldedToolsSubagentChipsAndTurnMinimapRail(t *testing.T) {
 			ID: "sess-tl", ProjectID: "proj-tl", HostID: srv.hostID, WorktreeID: "wt-tl",
 			Title: "Folded tools & minimap session", Harness: protocol.HarnessCodex, Status: protocol.SessionIdle,
 			Capabilities: protocol.Capabilities{CanSteer: true, SupportsCancel: true},
-			CreatedAt: now, UpdatedAt: now,
+			CreatedAt:    now, UpdatedAt: now,
 		},
 	}
 
@@ -855,8 +855,8 @@ func TestFoldedToolsSubagentChipsAndTurnMinimapRail(t *testing.T) {
 		srv.pushEvent("sess-tl", tid, protocol.EventTurnCompleted, protocol.TurnCompletedPayload{TurnID: tid, StopReason: "end_turn"})
 	}
 	waitForCondition(t, tt, 3*time.Second, func() bool {
-		_, ok := tt.AccessByRole(ui.RoleButton, "Turn 1 of 10")
-		return ok
+		acc, ok := tt.AccessByRole(ui.RoleButton, "Turn 1 of 10")
+		return ok && acc.Bounds.W > 0 && acc.Bounds.H > 0
 	}, "Turn Minimap Rail appears for >= 6 scrollable messages")
 	if _, ok := tt.AccessByRole(ui.RoleButton, "Turn 10 of 10"); !ok {
 		t.Fatalf("expected Turn Minimap Rail tick 'Turn 10 of 10'")
@@ -886,7 +886,7 @@ func TestDiffFirstSmartVsAlphaOrderingAndOriginalIdxFidelity(t *testing.T) {
 			ID: "sess-diff", ProjectID: "proj-diff", HostID: srv.hostID, WorktreeID: "wt-diff",
 			Title: "Smart diff ordering check", Harness: protocol.HarnessCodex, Status: protocol.SessionIdle,
 			Capabilities: protocol.Capabilities{CanSteer: true, SupportsCancel: true},
-			CreatedAt: now, UpdatedAt: now,
+			CreatedAt:    now, UpdatedAt: now,
 		},
 	}
 
@@ -1160,10 +1160,10 @@ func TestShiftLeftEditablePlanTab(t *testing.T) {
 func TestRiskBoundaryApprovalBadgesAllSix(t *testing.T) {
 	now := time.Now().UTC()
 	cases := []struct {
-		name     string
-		req      protocol.ApprovalRequest
-		wantEN   string
-		wantZH   string
+		name   string
+		req    protocol.ApprovalRequest
+		wantEN string
+		wantZH string
 	}{
 		{
 			name: "workspace_write",
@@ -1241,7 +1241,7 @@ func TestRiskBoundaryApprovalBadgesAllSix(t *testing.T) {
 					ID: "sess-bound", ProjectID: "proj-b", HostID: srv.hostID, WorktreeID: "wt-b",
 					Title: "Boundary check " + tc.name, Harness: protocol.HarnessCodex, Status: protocol.SessionWaitingApproval,
 					Capabilities: protocol.Capabilities{SupportsApprovals: true},
-					CreatedAt: now, UpdatedAt: now,
+					CreatedAt:    now, UpdatedAt: now,
 				},
 			}
 			srv.approvals["sess-bound"] = []protocol.ApprovalRequest{tc.req}
@@ -1315,9 +1315,9 @@ func TestThemesCraftSettingsPersistenceSoundAndCopyAuditBilingual(t *testing.T) 
 		{
 			ID: "sess-craft", ProjectID: "proj-craft", HostID: srv.hostID, WorktreeID: "wt-craft",
 			Title: "Craft & Sound Verification", Harness: protocol.HarnessCodex, Status: protocol.SessionRunning,
-			Capabilities: protocol.Capabilities{CanSteer: true, SupportsApprovals: true, SupportsCancel: true},
+			Capabilities:  protocol.Capabilities{CanSteer: true, SupportsApprovals: true, SupportsCancel: true},
 			SourceContext: &protocol.SessionSourceContext{RepoRoot: "/ws/craft", WorktreePath: "/ws/craft", Branch: "feat/craft"},
-			CreatedAt: now, UpdatedAt: now,
+			CreatedAt:     now, UpdatedAt: now,
 		},
 	}
 	srv.diffs["wt-craft"] = protocol.DiffUpdatedPayload{

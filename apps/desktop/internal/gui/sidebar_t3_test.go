@@ -252,13 +252,13 @@ func TestT3SidebarWorkingAndSettledCollapsibleSections(t *testing.T) {
 		t.Fatalf("expected Working card expanded by default; texts=%v", tt.Texts())
 	}
 	// Click Working header -> collapses Working drawer (hides ◌ Working badge while keeping header visible).
-	tt.ClickAt(workingBtn.Bounds.X+workingBtn.Bounds.W/2, workingBtn.Bounds.Y+workingBtn.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: workingBtn.Bounds.X + workingBtn.Bounds.W/2, Y: workingBtn.Bounds.Y + workingBtn.Bounds.H/2})
 	if tt.HasText("◌ Working") {
 		t.Fatalf("expected Working drawer collapsed after clicking Working header; texts=%v", tt.Texts())
 	}
 	// Click Working header again -> expands back cleanly.
 	workingBtn = requireAccess(t, tt, ui.RoleButton, "Working")
-	tt.ClickAt(workingBtn.Bounds.X+workingBtn.Bounds.W/2, workingBtn.Bounds.Y+workingBtn.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: workingBtn.Bounds.X + workingBtn.Bounds.W/2, Y: workingBtn.Bounds.Y + workingBtn.Bounds.H/2})
 	if !tt.HasText("◌ Working") {
 		t.Fatalf("expected Working drawer re-expanded after second click; texts=%v", tt.Texts())
 	}
@@ -282,7 +282,7 @@ func TestT3SidebarWorkingAndSettledCollapsibleSections(t *testing.T) {
 
 	// Click Settled header -> expands overflow settled threads with ZERO duplication of main list!
 	settledBtn := requireAccess(t, tt, ui.RoleButton, "Settled")
-	tt.ClickAt(settledBtn.Bounds.X+settledBtn.Bounds.W/2, settledBtn.Bounds.Y+settledBtn.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: settledBtn.Bounds.X + settledBtn.Bounds.W/2, Y: settledBtn.Bounds.Y + settledBtn.Bounds.H/2})
 	if n := countButtonsNamed("Built-in Screenshot Cropping"); n != 1 {
 		t.Fatalf("expected main thread NOT duplicated in Settled drawer (still 1), got %d", n)
 	}
@@ -292,7 +292,7 @@ func TestT3SidebarWorkingAndSettledCollapsibleSections(t *testing.T) {
 
 	// Click Settled header again -> collapses cleanly back to 0.
 	settledBtn = requireAccess(t, tt, ui.RoleButton, "Settled")
-	tt.ClickAt(settledBtn.Bounds.X+settledBtn.Bounds.W/2, settledBtn.Bounds.Y+settledBtn.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: settledBtn.Bounds.X + settledBtn.Bounds.W/2, Y: settledBtn.Bounds.Y + settledBtn.Bounds.H/2})
 	if n := countButtonsNamed("Older Settled Thread 14"); n != 0 {
 		t.Fatalf("expected overflow settled thread hidden after collapsing Settled drawer, got %d", n)
 	}
@@ -318,7 +318,7 @@ func TestT3SidebarBoundsZeroOverflowAt920x580And1380x860(t *testing.T) {
 			})
 			defer app.Close()
 
-			tt := ui.NewTester(app.View, vp.w, vp.h)
+			tt := ui.NewTester(app.View, float32(vp.w), float32(vp.h))
 
 			divs := splitDividerBounds(t, tt)
 			if len(divs) < 1 {
@@ -386,7 +386,7 @@ func TestT3SidebarBoundsZeroOverflowAt920x580And1380x860(t *testing.T) {
 				hostsName = "主机与配对"
 			}
 			hostsBtn := requireAccess(t, tt, ui.RoleButton, hostsName)
-			tt.ClickAt(hostsBtn.Bounds.X+hostsBtn.Bounds.W/2, hostsBtn.Bounds.Y+hostsBtn.Bounds.H/2)
+			tt.ClickAt(ui.Point{X: hostsBtn.Bounds.X + hostsBtn.Bounds.W/2, Y: hostsBtn.Bounds.Y + hostsBtn.Bounds.H/2})
 			if !app.IsSettingsOpen() {
 				t.Fatalf("[%s] clicking bottom Hosts & Pairing icon should open Hosts settings view", vp.name)
 			}

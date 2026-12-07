@@ -68,7 +68,7 @@ theme = "T3 Dark"
 
 	// Toggle Vim Mode OFF via the actual ui.Switch control labeled "Vim Mode".
 	vimSwitch := requireAccess(t, tt, ui.RoleSwitch, "Vim Mode")
-	tt.ClickAt(vimSwitch.Bounds.X+vimSwitch.Bounds.W/2, vimSwitch.Bounds.Y+vimSwitch.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: vimSwitch.Bounds.X + vimSwitch.Bounds.W/2, Y: vimSwitch.Bounds.Y + vimSwitch.Bounds.H/2})
 	if app.VimEnabled() {
 		t.Fatal("expected Vim mode turned OFF after clicking switch")
 	}
@@ -495,7 +495,7 @@ func TestStandardModeZeronPopoverIsolationSelectionEscAndChipSwitch(t *testing.T
 	if !ok {
 		t.Fatalf("missing Model chip; access=%+v", tt.AccessAll())
 	}
-	tt.ClickAt(accModelChip.Bounds.X+accModelChip.Bounds.W/2, accModelChip.Bounds.Y+accModelChip.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: accModelChip.Bounds.X + accModelChip.Bounds.W/2, Y: accModelChip.Bounds.Y + accModelChip.Bounds.H/2})
 	if app.IsAccessPopoverOpen() || !app.IsModelPickerOpen() {
 		t.Fatalf("expected cross-chip click to switch Access -> Model; access=%v model=%v", app.IsAccessPopoverOpen(), app.IsModelPickerOpen())
 	}
@@ -503,7 +503,7 @@ func TestStandardModeZeronPopoverIsolationSelectionEscAndChipSwitch(t *testing.T
 	if !ok {
 		t.Fatalf("missing Stage 1 current model button; access=%+v", tt.AccessAll())
 	}
-	tt.ClickAt(accCurModel.Bounds.X+accCurModel.Bounds.W/2, accCurModel.Bounds.Y+accCurModel.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: accCurModel.Bounds.X + accCurModel.Bounds.W/2, Y: accCurModel.Bounds.Y + accCurModel.Bounds.H/2})
 	if !app.IsModelPickerExpanded() {
 		t.Fatal("expected ModelPicker expanded to Stage 2")
 	}
@@ -525,7 +525,7 @@ func TestStandardModeZeronPopoverIsolationSelectionEscAndChipSwitch(t *testing.T
 	if !ok {
 		t.Fatalf("missing Where chip; access=%+v", tt.AccessAll())
 	}
-	tt.ClickAt(accWhereChip.Bounds.X+accWhereChip.Bounds.W/2, accWhereChip.Bounds.Y+accWhereChip.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: accWhereChip.Bounds.X + accWhereChip.Bounds.W/2, Y: accWhereChip.Bounds.Y + accWhereChip.Bounds.H/2})
 	if app.IsModelPickerOpen() || !app.IsWherePopoverOpen() {
 		t.Fatalf("expected cross-chip click to switch Model -> Where; model=%v where=%v", app.IsModelPickerOpen(), app.IsWherePopoverOpen())
 	}

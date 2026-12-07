@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/egoist/mygo/ui"
+	s "github.com/egoist/mygo/style"
 	"github.com/xinghe98/skein/apps/desktop/internal/gui"
 )
 
@@ -78,15 +78,17 @@ func AuditDesignTokens(dir string, extraAllowedFiles map[string]bool) ([]DesignT
 			return nil, fmt.Errorf("parse %s: %w", fullPath, parseErr)
 		}
 
-		// Identify local identifier bound to github.com/egoist/mygo/ui (defaults to "ui").
+		// Identify local identifiers bound to github.com/egoist/mygo/ui or github.com/egoist/mygo/style.
 		uiIdents := map[string]bool{}
 		for _, imp := range file.Imports {
 			impPath, unqErr := strconv.Unquote(imp.Path.Value)
-			if unqErr != nil || impPath != "github.com/egoist/mygo/ui" {
+			if unqErr != nil || (impPath != "github.com/egoist/mygo/ui" && impPath != "github.com/egoist/mygo/style") {
 				continue
 			}
 			if imp.Name != nil && imp.Name.Name != "" && imp.Name.Name != "_" && imp.Name.Name != "." {
 				uiIdents[imp.Name.Name] = true
+			} else if impPath == "github.com/egoist/mygo/style" {
+				uiIdents["style"] = true
 			} else {
 				uiIdents["ui"] = true
 			}
@@ -230,14 +232,14 @@ func TestDesignSystemConcentricAndOpticalInvariants(t *testing.T) {
 	// 5. DeriveOpticalTextMuted guarantees >= 4.5:1 across dark, light, and low-headroom stress pairs
 	stressPairs := []struct {
 		name    string
-		primary ui.Color
-		surface ui.Color
+		primary s.Color
+		surface s.Color
 		dark    bool
 	}{
-		{"zeron-dark", ui.Hex("#ededef"), ui.Hex("#121215"), true},
-		{"zeron-light", ui.Hex("#1b1b1d"), ui.Hex("#ffffff"), false},
-		{"low-headroom-dark", ui.Hex("#b8b8c0"), ui.Hex("#363a42"), true},
-		{"low-headroom-light", ui.Hex("#3a3f4a"), ui.Hex("#dfe3ea"), false},
+		{"zeron-dark", s.Hex("#ededef"), s.Hex("#121215"), true},
+		{"zeron-light", s.Hex("#1b1b1d"), s.Hex("#ffffff"), false},
+		{"low-headroom-dark", s.Hex("#b8b8c0"), s.Hex("#363a42"), true},
+		{"low-headroom-light", s.Hex("#3a3f4a"), s.Hex("#dfe3ea"), false},
 	}
 	for _, tc := range stressPairs {
 		muted := gui.DeriveOpticalTextMuted(tc.primary, tc.surface, tc.dark)
@@ -260,7 +262,7 @@ func TestDesignSystemConcentricAndOpticalInvariants(t *testing.T) {
 		tok := spec.Tokens
 		colors := []struct {
 			field string
-			col   ui.Color
+			col   s.Color
 		}{
 			{"InsetFrameBg", tok.InsetFrameBg},
 			{"CardBg", tok.CardBg},
@@ -309,8 +311,8 @@ func TestDesignSystemConcentricAndOpticalInvariants(t *testing.T) {
 		activeSegSurface := gui.BlendOver(spec.UI.Accent.Alpha(0.16), tok.PopoverBg)
 		for _, chk := range []struct {
 			label string
-			fg    ui.Color
-			bg    ui.Color
+			fg    s.Color
+			bg    s.Color
 		}{
 			{"Text/PopoverBg", spec.UI.Text, tok.PopoverBg},
 			{"TextMuted/PopoverBg", spec.UI.TextMuted, tok.PopoverBg},
@@ -355,7 +357,7 @@ func TestDesignSystemConcentricAndOpticalInvariants(t *testing.T) {
 		tok := spec.Tokens
 		for _, c := range []struct {
 			field string
-			col   ui.Color
+			col   s.Color
 		}{
 			{"PopoverBg", tok.PopoverBg},
 			{"MenuSelectedBg", tok.MenuSelectedBg},

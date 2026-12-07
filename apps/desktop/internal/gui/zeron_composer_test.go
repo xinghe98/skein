@@ -47,7 +47,7 @@ func TestZeronAccessAndPlanPopover(t *testing.T) {
 	if !ok || accSwitch.Checked {
 		t.Fatalf("expected unchecked Plan mode RoleSwitch; ok=%v acc=%+v", ok, accSwitch)
 	}
-	tt.ClickAt(accSwitch.Bounds.X+accSwitch.Bounds.W/2, accSwitch.Bounds.Y+accSwitch.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: accSwitch.Bounds.X + accSwitch.Bounds.W/2, Y: accSwitch.Bounds.Y + accSwitch.Bounds.H/2})
 	if !app.IsAccessPopoverOpen() {
 		t.Fatal("toggling Plan mode switch should keep Access popover open")
 	}
@@ -66,7 +66,7 @@ func TestZeronAccessAndPlanPopover(t *testing.T) {
 	if !ok || !accSwitchOn.Checked {
 		t.Fatalf("expected checked Plan mode RoleSwitch; ok=%v acc=%+v", ok, accSwitchOn)
 	}
-	tt.ClickAt(accSwitchOn.Bounds.X+accSwitchOn.Bounds.W/2, accSwitchOn.Bounds.Y+accSwitchOn.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: accSwitchOn.Bounds.X + accSwitchOn.Bounds.W/2, Y: accSwitchOn.Bounds.Y + accSwitchOn.Bounds.H/2})
 	if app.ActiveThreadAccessMode() != protocol.AccessAsk {
 		t.Fatalf("expected restored base AccessAsk after turning Plan mode off, got %q", app.ActiveThreadAccessMode())
 	}
@@ -105,7 +105,7 @@ func TestZeronTwoStageModelPickerSearchStarredAndEffortSlider(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing Zeron ModelPicker chip showing GPT-5.3 Codex; access=%+v", tt.AccessAll())
 	}
-	tt.ClickAt(accModelChip.Bounds.X+accModelChip.Bounds.W/2, accModelChip.Bounds.Y+accModelChip.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: accModelChip.Bounds.X + accModelChip.Bounds.W/2, Y: accModelChip.Bounds.Y + accModelChip.Bounds.H/2})
 	if !app.IsModelPickerOpen() || app.IsModelPickerExpanded() {
 		t.Fatalf("expected ModelPicker open in Stage 1 (folded); open=%v expanded=%v", app.IsModelPickerOpen(), app.IsModelPickerExpanded())
 	}
@@ -117,11 +117,11 @@ func TestZeronTwoStageModelPickerSearchStarredAndEffortSlider(t *testing.T) {
 	}
 
 	// 2. Click "High" effort stop inside Stage 1 -> updates ReasoningEffort, sends RPC, persists default_effort, stays open.
-	accHighStop, ok := tt.AccessByRole(ui.RoleOption, "High")
+	accHighStop, ok := tt.AccessByRole(ui.RoleListItem, "High")
 	if !ok {
 		t.Fatalf("missing High effort stop option in EffortSlider; access=%+v", tt.AccessAll())
 	}
-	tt.ClickAt(accHighStop.Bounds.X+accHighStop.Bounds.W/2, accHighStop.Bounds.Y+accHighStop.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: accHighStop.Bounds.X + accHighStop.Bounds.W/2, Y: accHighStop.Bounds.Y + accHighStop.Bounds.H/2})
 	if !app.IsModelPickerOpen() {
 		t.Fatal("changing EffortSlider should keep ModelPicker open")
 	}
@@ -139,7 +139,7 @@ func TestZeronTwoStageModelPickerSearchStarredAndEffortSlider(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing Stage 1 current model row button; access=%+v", tt.AccessAll())
 	}
-	tt.ClickAt(accCurRow.Bounds.X+accCurRow.Bounds.W/2, accCurRow.Bounds.Y+accCurRow.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: accCurRow.Bounds.X + accCurRow.Bounds.W/2, Y: accCurRow.Bounds.Y + accCurRow.Bounds.H/2})
 	if !app.IsModelPickerExpanded() {
 		t.Fatal("expected clicking Stage 1 current model row to expand to Stage 2")
 	}
@@ -174,7 +174,7 @@ func TestZeronTwoStageModelPickerSearchStarredAndEffortSlider(t *testing.T) {
 	if !ok {
 		t.Fatal("missing Antigravity tab")
 	}
-	tt.ClickAt(accAgyTab.Bounds.X+accAgyTab.Bounds.W/2, accAgyTab.Bounds.Y+accAgyTab.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: accAgyTab.Bounds.X + accAgyTab.Bounds.W/2, Y: accAgyTab.Bounds.Y + accAgyTab.Bounds.H/2})
 	if !tt.HasText("Antigravity is not installed or unavailable on this host") {
 		t.Fatalf("expected unavailable message on Antigravity tab; texts=%v", tt.Texts())
 	}
@@ -184,7 +184,7 @@ func TestZeronTwoStageModelPickerSearchStarredAndEffortSlider(t *testing.T) {
 	if !ok {
 		t.Fatal("missing OMP tab")
 	}
-	tt.ClickAt(accOMPTab.Bounds.X+accOMPTab.Bounds.W/2, accOMPTab.Bounds.Y+accOMPTab.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: accOMPTab.Bounds.X + accOMPTab.Bounds.W/2, Y: accOMPTab.Bounds.Y + accOMPTab.Bounds.H/2})
 	focusTextFieldByLabel(t, tt, "Search OMP models…")
 	tt.Type("Anthropic")
 	if !tt.HasText("Claude Opus 4.6") || !tt.HasText("Claude Sonnet 4.5") {
@@ -199,7 +199,7 @@ func TestZeronTwoStageModelPickerSearchStarredAndEffortSlider(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing Star button for Claude Opus 4.6; access=%+v", tt.AccessAll())
 	}
-	tt.ClickAt(accStarBtn.Bounds.X+accStarBtn.Bounds.W/2, accStarBtn.Bounds.Y+accStarBtn.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: accStarBtn.Bounds.X + accStarBtn.Bounds.W/2, Y: accStarBtn.Bounds.Y + accStarBtn.Bounds.H/2})
 	if !app.IsModelPickerOpen() {
 		t.Fatal("starring a model must NOT close ModelPicker")
 	}
@@ -213,7 +213,7 @@ func TestZeronTwoStageModelPickerSearchStarredAndEffortSlider(t *testing.T) {
 	if !ok {
 		t.Fatal("missing Starred tab")
 	}
-	tt.ClickAt(accStarTab.Bounds.X+accStarTab.Bounds.W/2, accStarTab.Bounds.Y+accStarTab.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: accStarTab.Bounds.X + accStarTab.Bounds.W/2, Y: accStarTab.Bounds.Y + accStarTab.Bounds.H/2})
 	if !tt.HasText("Claude Opus 4.6") {
 		t.Fatalf("expected starred model Claude Opus 4.6 on Starred tab; texts=%v", tt.Texts())
 	}
@@ -268,7 +268,7 @@ func TestZeronPlacePopoverWorkInProjectCheckoutBranchesAndCreate(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing Place chip for feat/beta-ui; access=%+v", tt.AccessAll())
 	}
-	tt.ClickAt(accWhereChip.Bounds.X+accWhereChip.Bounds.W/2, accWhereChip.Bounds.Y+accWhereChip.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: accWhereChip.Bounds.X + accWhereChip.Bounds.W/2, Y: accWhereChip.Bounds.Y + accWhereChip.Bounds.H/2})
 	if !app.IsWherePopoverOpen() {
 		t.Fatal("expected Zeron Place popover open")
 	}
@@ -358,7 +358,7 @@ func TestZeronComposerBilingualZhCN(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing zh-CN Place chip; access=%+v", tt.AccessAll())
 	}
-	tt.ClickAt(accWhere.Bounds.X+accWhere.Bounds.W/2, accWhere.Bounds.Y+accWhere.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: accWhere.Bounds.X + accWhere.Bounds.W/2, Y: accWhere.Bounds.Y + accWhere.Bounds.H/2})
 	for _, want := range []string{"选择会话工作树", "✓", "feat/wss", "新建隔离工作树"} {
 		if !tt.HasText(want) {
 			t.Fatalf("zh-CN Worktree popover missing %q; texts=%v", want, tt.Texts())
@@ -390,7 +390,7 @@ func TestZeronComposerBilingualZhCN(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing zh-CN Model chip; access=%+v", tt.AccessAll())
 	}
-	tt.ClickAt(accModel.Bounds.X+accModel.Bounds.W/2, accModel.Bounds.Y+accModel.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: accModel.Bounds.X + accModel.Bounds.W/2, Y: accModel.Bounds.Y + accModel.Bounds.H/2})
 	if !tt.HasText("推理强度") {
 		t.Fatalf("zh-CN ModelPicker Stage 1 missing 推理强度; texts=%v", tt.Texts())
 	}
@@ -398,7 +398,7 @@ func TestZeronComposerBilingualZhCN(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing zh-CN Stage 1 current model button; access=%+v", tt.AccessAll())
 	}
-	tt.ClickAt(accCurRow.Bounds.X+accCurRow.Bounds.W/2, accCurRow.Bounds.Y+accCurRow.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: accCurRow.Bounds.X + accCurRow.Bounds.W/2, Y: accCurRow.Bounds.Y + accCurRow.Bounds.H/2})
 	if _, ok := tt.AccessByRole(ui.RoleTab, "已加星标"); !ok {
 		t.Fatalf("zh-CN ModelPicker Stage 2 missing 已加星标 tab; access=%+v", tt.AccessAll())
 	}
@@ -483,7 +483,7 @@ func TestLiveModelCatalogStatesRefreshAndUltraEffort(t *testing.T) {
 	if !ok {
 		t.Fatal("missing OMP tab")
 	}
-	tt.ClickAt(accOMP.Bounds.X+accOMP.Bounds.W/2, accOMP.Bounds.Y+accOMP.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: accOMP.Bounds.X + accOMP.Bounds.W/2, Y: accOMP.Bounds.Y + accOMP.Bounds.H/2})
 	if !tt.HasText("Sign in required") {
 		t.Fatalf("expected OMP tab to show 'Sign in required'; texts=%v", tt.Texts())
 	}
@@ -493,7 +493,7 @@ func TestLiveModelCatalogStatesRefreshAndUltraEffort(t *testing.T) {
 	if !ok {
 		t.Fatal("missing OpenCode tab")
 	}
-	tt.ClickAt(accOC.Bounds.X+accOC.Bounds.W/2, accOC.Bounds.Y+accOC.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: accOC.Bounds.X + accOC.Bounds.W/2, Y: accOC.Bounds.Y + accOC.Bounds.H/2})
 	if !tt.HasText("Failed to load models") || !tt.HasText("opencode acp timeout") {
 		t.Fatalf("expected OpenCode tab to show error state + error detail; texts=%v", tt.Texts())
 	}
@@ -503,7 +503,7 @@ func TestLiveModelCatalogStatesRefreshAndUltraEffort(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing Refresh models button; access=%+v", tt.AccessAll())
 	}
-	tt.ClickAt(accRefresh.Bounds.X+accRefresh.Bounds.W/2, accRefresh.Bounds.Y+accRefresh.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: accRefresh.Bounds.X + accRefresh.Bounds.W/2, Y: accRefresh.Bounds.Y + accRefresh.Bounds.H/2})
 	waitForCondition(t, tt, 3*time.Second, func() bool {
 		srv.mu.Lock()
 		n := len(srv.refreshCalls)
@@ -550,7 +550,7 @@ func TestLiveModelCatalogStatesRefreshAndUltraEffort(t *testing.T) {
 	if !ok {
 		t.Fatal("missing Codex tab")
 	}
-	tt.ClickAt(accCodex.Bounds.X+accCodex.Bounds.W/2, accCodex.Bounds.Y+accCodex.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: accCodex.Bounds.X + accCodex.Bounds.W/2, Y: accCodex.Bounds.Y + accCodex.Bounds.H/2})
 	waitForCondition(t, tt, 3*time.Second, func() bool {
 		return tt.HasText("gpt-6.2-sol") && tt.HasText("Ultra")
 	}, "live harnesses.updated pushed gpt-6.2-sol and Ultra effort stop into ModelPicker")

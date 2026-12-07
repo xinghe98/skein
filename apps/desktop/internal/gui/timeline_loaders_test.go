@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/xinghe98/skein/internal/client"
 	"github.com/xinghe98/skein/pkg/protocol"
@@ -214,13 +215,13 @@ func TestGentleEllipsisLoaderDeterministicAndLive(t *testing.T) {
 	spec := BuiltinThemes()[0]
 
 	// 1. Static/headless mode: no pending frames, pixel-identical across Advance, RoleStatus label without visible text.
-	staticView := func(c *ui.Context) {
-		ui.Box(c).Size(120, 48).Background(spec.UI.Background).Center().Children(func() {
-			renderGentleEllipsisLoader(c, "gentle-static", spec.UI.TextMuted, "Sending…", false, false)
+	staticView := func() {
+		ui.Box().Style(s.Width(120), s.Height(48), s.Background(spec.UI.Background), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+			renderGentleEllipsisLoader("gentle-static", spec.UI.TextMuted, "Sending…", false, false)
 		})
 	}
 	ttStatic := ui.NewTesterWith(staticView, 120, 48, ui.TesterOptions{Now: baseNow})
-	if ttStatic.FramePending() {
+	if ttStatic.FrameRequested() {
 		t.Fatal("expected static gentle ellipsis loader to have FramePending() == false")
 	}
 	for _, a := range ttStatic.AccessAll() {
@@ -244,17 +245,18 @@ func TestGentleEllipsisLoaderDeterministicAndLive(t *testing.T) {
 	}
 
 	// 2. ReduceMotion mode: even if animate=true is passed, painter must stay deterministic with zero pending frames.
-	rmView := func(c *ui.Context) {
-		ui.Box(c).Size(120, 48).Background(spec.UI.Background).Center().Children(func() {
-			renderGentleEllipsisLoader(c, "gentle-rm", spec.UI.TextMuted, "Sending…", true, true)
+	rmView := func() {
+		ui.Box().Style(s.Width(120), s.Height(48), s.Background(spec.UI.Background), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+			renderGentleEllipsisLoader("gentle-rm", spec.UI.TextMuted, "Sending…", true, true)
 		})
 	}
 	ttRM := ui.NewTesterWith(rmView, 120, 48, ui.TesterOptions{
-		Now:         baseNow,
-		Preferences: ui.Preferences{ReduceMotion: true},
+		Now:          baseNow,
+		ReduceMotion: true,
+		Preferences:  ui.Preferences{ReduceMotion: true},
 	})
-	if ttRM.FramePending() {
-		t.Fatal("expected ReduceMotion gentle ellipsis loader to have FramePending() == false")
+	if ttRM.FrameRequested() || ttRM.Timers() > 0 {
+		t.Fatal("expected ReduceMotion gentle ellipsis loader to have no pending frames or timers")
 	}
 	rmA := cloneRGBA(ttRM.Image())
 	ttRM.Advance(500 * time.Millisecond)
@@ -265,14 +267,14 @@ func TestGentleEllipsisLoaderDeterministicAndLive(t *testing.T) {
 	}
 
 	// 3. Live animated mode: schedules frames, progresses pixels across Advance, and settles idle once inactive.
-	liveAnimate := true
-	liveView := func(c *ui.Context) {
-		ui.Box(c).Size(120, 48).Background(spec.UI.Background).Center().Children(func() {
-			renderGentleEllipsisLoader(c, "gentle-live", spec.UI.TextMuted, "Sending…", liveAnimate, false)
+	liveAnimate := ui.NewSignal(true)
+	liveView := func() {
+		ui.Box().Style(s.Width(120), s.Height(48), s.Background(spec.UI.Background), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+			renderGentleEllipsisLoader("gentle-live", spec.UI.TextMuted, "Sending…", liveAnimate, false)
 		})
 	}
 	ttLive := ui.NewTesterWith(liveView, 120, 48, ui.TesterOptions{Now: baseNow})
-	if !ttLive.FramePending() {
+	if !ttLive.FrameRequested() && ttLive.Timers() == 0 {
 		t.Fatal("expected live gentle ellipsis loader to schedule animation frames")
 	}
 	liveA := cloneRGBA(ttLive.Image())
@@ -281,10 +283,10 @@ func TestGentleEllipsisLoaderDeterministicAndLive(t *testing.T) {
 	if imageRGBAEqual(liveA, liveB) {
 		t.Fatal("expected live gentle ellipsis loader pixels to progress across Advance")
 	}
-	liveAnimate = false
+	liveAnimate.Set(false)
 	ttLive.Frame()
 	ttLive.Advance(250 * time.Millisecond)
-	if ttLive.FramePending() {
+	if ttLive.FrameRequested() || ttLive.Timers() > 0 {
 		t.Fatal("expected gentle ellipsis loader to settle idle once animation stops")
 	}
 }
@@ -305,19 +307,20 @@ func TestStreamingCursorLoaderDeterministicAndLive(t *testing.T) {
 		{name: "reduce-motion", animate: true, reduceMotion: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			view := func(c *ui.Context) {
-				ui.Box(c).Size(64, 40).Background(spec.UI.Background).Center().Children(func() {
-					ui.Box(c.Key("streaming-loader")).Size(14, 14).Draw(func(p *ui.Painter, r ui.Rect) {
+			view := func() {
+				ui.Box().Style(s.Width(64), s.Height(40), s.Background(spec.UI.Background), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+					ui.Box().Key("streaming-loader").Style(s.Width(14), s.Height(14)).Draw(func(p *ui.Painter, r ui.Rect) {
 						drawActivityLoader(p, r, activityLoaderStreaming, accent, spec.UI.TextMuted, strokeW, tc.animate, tc.reduceMotion, false)
 					})
 				})
 			}
 			tt := ui.NewTesterWith(view, 64, 40, ui.TesterOptions{
-				Now:         baseNow,
-				Preferences: ui.Preferences{ReduceMotion: tc.reduceMotion},
+				Now:          baseNow,
+				ReduceMotion: tc.reduceMotion,
+				Preferences:  ui.Preferences{ReduceMotion: tc.reduceMotion},
 			})
-			if tt.FramePending() {
-				t.Fatalf("%s: expected FramePending() == false", tc.name)
+			if tt.FrameRequested() || tt.Timers() > 0 {
+				t.Fatalf("%s: expected no pending frames or timers", tc.name)
 			}
 			imgA := cloneRGBA(tt.Image())
 			tt.Advance(500 * time.Millisecond)
@@ -330,16 +333,16 @@ func TestStreamingCursorLoaderDeterministicAndLive(t *testing.T) {
 	}
 
 	// Live animation & settle.
-	active := true
-	liveView := func(c *ui.Context) {
-		ui.Box(c).Size(64, 40).Background(spec.UI.Background).Center().Children(func() {
-			ui.Box(c.Key("streaming-loader-live")).Size(14, 14).Draw(func(p *ui.Painter, r ui.Rect) {
-				drawActivityLoader(p, r, activityLoaderStreaming, accent, spec.UI.TextMuted, strokeW, active, false, false)
+	active := ui.NewSignal(true)
+	liveView := func() {
+		ui.Box().Style(s.Width(64), s.Height(40), s.Background(spec.UI.Background), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+			ui.Box().Key("streaming-loader-live").Style(s.Width(14), s.Height(14)).Draw(func(p *ui.Painter, r ui.Rect) {
+				drawActivityLoader(p, r, activityLoaderStreaming, accent, spec.UI.TextMuted, strokeW, active.Get(), false, false)
 			})
 		})
 	}
 	ttLive := ui.NewTesterWith(liveView, 64, 40, ui.TesterOptions{Now: baseNow})
-	if !ttLive.FramePending() {
+	if !ttLive.FrameRequested() && ttLive.Timers() == 0 {
 		t.Fatal("expected live streaming cursor loader to schedule frames")
 	}
 	liveA := cloneRGBA(ttLive.Image())
@@ -348,10 +351,10 @@ func TestStreamingCursorLoaderDeterministicAndLive(t *testing.T) {
 	if imageRGBAEqual(liveA, liveB) {
 		t.Fatal("expected live streaming cursor loader pixels to progress across Advance")
 	}
-	active = false
+	active.Set(false)
 	ttLive.Frame()
 	ttLive.Advance(250 * time.Millisecond)
-	if ttLive.FramePending() {
+	if ttLive.FrameRequested() || ttLive.Timers() > 0 {
 		t.Fatal("expected streaming cursor loader to settle idle once inactive")
 	}
 }
@@ -446,7 +449,7 @@ func TestTimelineActivityDiverseLoadersDeterministicHeadlessReduceMotionAndLive(
 		tt := ui.NewTesterWith(app.View, 1280, 760, ui.TesterOptions{Now: baseNow})
 		// Settle initial inline-banner mount transition before asserting zero loader spin.
 		tt.Advance(300 * time.Millisecond)
-		if tt.FramePending() {
+		if tt.FrameRequested() {
 			t.Fatal("expected headless collapsed activity loaders to have FramePending() == false")
 		}
 		if !tt.HasText("5 running") || !tt.HasText("Running") || !tt.HasText("🤖 Agent · Audit loader motion") {
@@ -462,9 +465,10 @@ func TestTimelineActivityDiverseLoadersDeterministicHeadlessReduceMotionAndLive(
 
 		// Expanded view also stays deterministic with subagent + regular category loaders.
 		app.toolsExpanded[msg.toolFoldKey()] = true
+		app.notifyTimeline()
 		tt.Frame()
 		tt.Advance(300 * time.Millisecond)
-		if tt.FramePending() {
+		if tt.FrameRequested() {
 			t.Fatal("expected headless expanded activity loaders to have FramePending() == false")
 		}
 		if !tt.HasText("🤖 Agent") || !tt.HasText("Audit loader motion") || !tt.HasText("running") {
@@ -495,12 +499,13 @@ func TestTimelineActivityDiverseLoadersDeterministicHeadlessReduceMotionAndLive(
 		app.focusedMsgIdx = 1
 
 		tt := ui.NewTesterWith(app.View, 1280, 760, ui.TesterOptions{
-			Now:         baseNow,
-			Preferences: ui.Preferences{ReduceMotion: true},
+			Now:          baseNow,
+			ReduceMotion: true,
+			Preferences:  ui.Preferences{ReduceMotion: true},
 		})
 		tt.Advance(300 * time.Millisecond)
-		if tt.FramePending() {
-			t.Fatal("expected ReduceMotion collapsed activity loaders to have FramePending() == false")
+		if tt.FrameRequested() || tt.Timers() > 0 {
+			t.Fatal("expected ReduceMotion collapsed activity loaders to have no pending frames or timers")
 		}
 		rmColA := cloneRGBA(tt.Image())
 		tt.Advance(500 * time.Millisecond)
@@ -511,10 +516,11 @@ func TestTimelineActivityDiverseLoadersDeterministicHeadlessReduceMotionAndLive(
 		}
 
 		app.toolsExpanded[msg.toolFoldKey()] = true
+		app.notifyTimeline()
 		tt.Frame()
 		tt.Advance(300 * time.Millisecond)
-		if tt.FramePending() {
-			t.Fatal("expected ReduceMotion expanded activity loaders to have FramePending() == false")
+		if tt.FrameRequested() || tt.Timers() > 0 {
+			t.Fatal("expected ReduceMotion expanded activity loaders to have no pending frames or timers")
 		}
 		rmExpA := cloneRGBA(tt.Image())
 		tt.Advance(500 * time.Millisecond)
@@ -631,9 +637,9 @@ func TestTimelineActivityDiverseLoadersDeterministicHeadlessReduceMotionAndLive(
 			app.focusedMsgIdx = 1
 
 			tt := ui.NewTesterWith(app.View, 1280, 760, ui.TesterOptions{Now: baseNow})
-			// Let any initial mount transition settle first; loader must keep FramePending() == true.
+			// Let any initial mount transition settle first; loader must keep scheduling paced frames.
 			tt.Advance(250 * time.Millisecond)
-			if !tt.FramePending() {
+			if !tt.FrameRequested() && tt.Timers() == 0 {
 				t.Fatalf("%s: expected live collapsed loader to keep scheduling frames", lc.name)
 			}
 			colA := cloneRGBA(tt.Image())
@@ -645,9 +651,10 @@ func TestTimelineActivityDiverseLoadersDeterministicHeadlessReduceMotionAndLive(
 
 			// Expanded view must also animate cleanly.
 			app.toolsExpanded[msg.toolFoldKey()] = true
+			app.notifyTimeline()
 			tt.Frame()
 			tt.Advance(250 * time.Millisecond)
-			if !tt.FramePending() {
+			if !tt.FrameRequested() && tt.Timers() == 0 {
 				t.Fatalf("%s: expected live expanded loader to keep scheduling frames", lc.name)
 			}
 			expA := cloneRGBA(tt.Image())
@@ -667,10 +674,11 @@ func TestTimelineActivityDiverseLoadersDeterministicHeadlessReduceMotionAndLive(
 			populateMessageActivity(msg)
 			msg.Done = true
 			th.Status = protocol.SessionIdle
+			app.notifyTimeline()
 			tt.Frame()
 			tt.Advance(500 * time.Millisecond)
-			if tt.FramePending() {
-				t.Fatalf("%s: expected activity loader to settle to FramePending() == false once done", lc.name)
+			if tt.FrameRequested() || tt.Timers() > 0 {
+				t.Fatalf("%s: expected activity loader to settle completely idle once done", lc.name)
 			}
 		})
 	}

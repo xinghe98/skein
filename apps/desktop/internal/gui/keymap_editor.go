@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/xinghe98/skein/internal/config"
 	"github.com/xinghe98/skein/internal/plugin"
@@ -34,7 +35,7 @@ type keymapEditorRow struct {
 	Description    string
 	Scope          string
 	SourceText     string
-	SourceCol      ui.Color
+	SourceCol      style.Color
 	PluginOwner    string
 	IsDefaultLayer bool
 	IsCustomized   bool
@@ -62,7 +63,7 @@ func (app *App) hasKeymapTOMLDiagnostic() bool {
 	return false
 }
 
-func (app *App) keymapSourceBadge(spec ThemeSpec, src vim.BindingSource, bound bool) (string, ui.Color) {
+func (app *App) keymapSourceBadge(spec ThemeSpec, src vim.BindingSource, bound bool) (string, style.Color) {
 	m := app.msgs()
 	if !bound {
 		return m.SettingsKeymapSourceUnbound(), spec.UI.TextMuted
@@ -344,16 +345,18 @@ func (app *App) openKeymapRecorder(row keymapEditorRow, isAdd bool) {
 		app.keymapEditOrigIsDefault = row.IsDefaultLayer
 		app.keymapEditModeChoice = string(row.Binding.Mode)
 		app.keymapEditContext = row.Binding.Context
-		app.keymapEditSeq = row.Binding.Sequence
+		ensureString(&app.keymapEditSeq).Set(row.Binding.Sequence)
 	} else {
 		app.keymapEditOrigSlot = nil
 		app.keymapEditOrigIsDefault = false
 		modeChoice, ctx := app.inferDefaultModeAndContext(actionID)
 		app.keymapEditModeChoice = modeChoice
 		app.keymapEditContext = ctx
-		app.keymapEditSeq = ""
+		ensureString(&app.keymapEditSeq).Set("")
 	}
 	app.modalRootHandle.Focus()
+	app.notifyOverlay()
+	app.notifySettings()
 }
 
 func (app *App) closeKeymapRecorder() {
@@ -363,6 +366,8 @@ func (app *App) closeKeymapRecorder() {
 	app.keymapEditOrigSlot = nil
 	app.keymapEditOrigIsDefault = false
 	app.modalRootHandle.Focus()
+	app.notifyOverlay()
+	app.notifySettings()
 }
 
 func (app *App) targetModesForKeymapEdit() []vim.Mode {
@@ -376,7 +381,7 @@ func (app *App) targetModesForKeymapEdit() []vim.Mode {
 }
 
 func (app *App) findKeymapEditConflicts() []string {
-	seq := strings.TrimSpace(app.keymapEditSeq)
+	seq := strings.TrimSpace(ensureString(&app.keymapEditSeq).Peek())
 	if seq == "" || app.vim == nil {
 		return nil
 	}
@@ -436,17 +441,19 @@ func (app *App) handleKeymapRecorderInput(now time.Time, ev ui.InputEvent) bool 
 				app.closeKeymapRecorder()
 				return true
 			case ui.KeyEnter:
-				if strings.TrimSpace(app.keymapEditSeq) != "" {
+				if strings.TrimSpace(ensureString(&app.keymapEditSeq).Peek()) != "" {
 					app.saveKeymapEdit()
 				} else {
 					app.keymapEditRecording = false
+					app.notifyOverlay()
 				}
 				return true
 			case ui.KeyBackspace:
-				toks := vim.SplitSequence(app.keymapEditSeq)
+				toks := vim.SplitSequence(ensureString(&app.keymapEditSeq).Peek())
 				if len(toks) > 0 {
-					app.keymapEditSeq = strings.Join(toks[:len(toks)-1], "")
+					ensureString(&app.keymapEditSeq).Set(strings.Join(toks[:len(toks)-1], ""))
 					app.keymapEditErr = ""
+					app.notifyOverlay()
 				}
 				return true
 			}
@@ -524,17 +531,20 @@ func (app *App) appendRecordedChord(chord string) {
 	if chord == "" {
 		return
 	}
+	seqSig := ensureString(&app.keymapEditSeq)
+	cur := seqSig.Peek()
 	// If recording starts with the active leader token in Vim mode, emit portable <Leader>.
-	if app.keymapEditSeq == "" && app.vimEnabled && app.vim != nil && chord == app.vim.Leader() {
+	if cur == "" && app.vimEnabled && app.vim != nil && chord == app.vim.Leader() {
 		chord = "<Leader>"
 	}
 	// If recording a single <Cmd-...> or <A-...> modifier chord and sequence was empty, replace cleanly.
-	if app.keymapEditSeq == "" {
-		app.keymapEditSeq = chord
+	if cur == "" {
+		seqSig.Set(chord)
 	} else {
-		app.keymapEditSeq += chord
+		seqSig.Set(cur + chord)
 	}
 	app.keymapEditErr = ""
+	app.notifyOverlay()
 }
 
 func (app *App) defaultKeymapHeaderForWrite() string {
@@ -625,13 +635,17 @@ func (app *App) persistPatchedKeymapTOML(patchFn func(raw, defaultHeader, leader
 		app.showToastError(loadErr.Error())
 		return false
 	}
+	app.notifyVim()
+	app.notifySettings()
+	app.notifyOverlay()
 	return true
 }
 
 func (app *App) saveKeymapEdit() bool {
-	seq := strings.TrimSpace(app.keymapEditSeq)
+	seq := strings.TrimSpace(ensureString(&app.keymapEditSeq).Peek())
 	if seq == "" {
 		app.keymapEditErr = app.msgs().SettingsKeymapErrEmptySeq()
+		app.notifyOverlay()
 		return false
 	}
 	actionID := app.keymapEditActionID
@@ -670,6 +684,7 @@ func (app *App) saveKeymapEdit() bool {
 		return false
 	}
 	app.closeKeymapRecorder()
+	app.notifyVim()
 	app.showToast(app.msgs().SettingsKeymapSavedToast(seq, actionID), false)
 	return true
 }
@@ -692,6 +707,8 @@ func (app *App) removeKeymapRowBinding(row keymapEditorRow) bool {
 		if target == "" {
 			target = row.Target
 		}
+		app.notifySettings()
+		app.notifyVim()
 		app.showToast(app.msgs().SettingsKeymapRemovedToast(row.Binding.Sequence, target), false)
 	}
 	return ok
@@ -715,6 +732,8 @@ func (app *App) resetActionKeybindings(actionID string) bool {
 		return vim.PatchKeymapResetAction(raw, leader, actionID, defSlots)
 	})
 	if ok {
+		app.notifySettings()
+		app.notifyVim()
 		app.showToast(app.msgs().SettingsKeymapResetToast(actionID), false)
 	}
 	return ok
@@ -728,6 +747,8 @@ func (app *App) resetAllKeybindings() bool {
 		return vim.PatchKeymapResetAll(raw), nil
 	})
 	if ok {
+		app.notifySettings()
+		app.notifyVim()
 		app.showToast(app.msgs().SettingsKeymapResetAllToast(), false)
 	}
 	return ok
@@ -737,131 +758,116 @@ func (app *App) resetAllKeybindings() bool {
 // Ported & Lua Plugins Section (Settings -> Shortcuts & Input)
 // -----------------------------------------------------------------------------
 
-func (app *App) renderSettingBlockPlugins(c *ui.Context, spec ThemeSpec) {
-	t := c.Theme()
-	m := app.msgs()
-	isZh := app.effectiveLocale() == "zh-CN"
+func (app *App) renderSettingBlockPlugins(_ ThemeSpec) {
+	ui.Column().Key("settings-plugins-block").Style(style.Width(style.Fill)).Children(func() {
+		ui.Dynamic(func() {
+			app.settingsRev.Get()
+			app.vimRev.Get()
+			app.themeRev.Get()
+			spec := app.currentTheme()
+			m := app.msgs()
+			isZh := app.effectiveLocale() == "zh-CN"
 
-	var statuses []plugin.PluginStatus
-	if app.pluginMgr != nil {
-		statuses = app.pluginMgr.PluginStatuses()
-	}
-
-	ui.Column(c.Key("settings-plugins-block")).FillWidth().Children(func() {
-		if len(statuses) == 0 {
-			ui.Column(c.Key("settings-plugins-empty")).
-				FillWidth().
-				Center().
-				Padding(20, 14).
-				Children(func() {
-					ui.Text(c, m.SettingsPluginEmpty()).FontSize(12).TextColor(t.TextMuted)
-				})
-			return
-		}
-
-		for i, st := range statuses {
-			st := st
-			if i > 0 {
-				renderSettingsRule(c)
+			var statuses []plugin.PluginStatus
+			if app.pluginMgr != nil {
+				statuses = app.pluginMgr.PluginStatuses()
 			}
-			displayName := st.Name
-			displayDesc := st.Description
-			if isZh {
-				if st.NameZh != "" {
-					displayName = st.NameZh
+			if len(statuses) == 0 {
+				ui.Column().Key("settings-plugins-empty").
+					Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(20, 14)).
+					Children(func() {
+						ui.Text(m.SettingsPluginEmpty()).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+					})
+				return
+			}
+
+			for i, st := range statuses {
+				st := st
+				if i > 0 {
+					renderSettingsRule()
 				}
-				if st.DescriptionZh != "" {
-					displayDesc = st.DescriptionZh
+				displayName := st.Name
+				displayDesc := st.Description
+				if isZh {
+					if st.NameZh != "" {
+						displayName = st.NameZh
+					}
+					if st.DescriptionZh != "" {
+						displayDesc = st.DescriptionZh
+					}
 				}
-			}
-			if displayName == "" {
-				displayName = st.ID
-			}
+				if displayName == "" {
+					displayName = st.ID
+				}
 
-			var statusLabel string
-			var statusCol ui.Color
-			switch {
-			case !st.Enabled:
-				statusLabel = m.SettingsPluginStatusDisabled()
-				statusCol = t.TextMuted
-			case st.Overridden:
-				statusLabel = m.SettingsPluginStatusOverridden()
-				statusCol = spec.BadgeWarning
-			case st.Builtin:
-				statusLabel = m.SettingsPluginStatusBuiltin()
-				statusCol = spec.BadgeSuccess
-			default:
-				statusLabel = m.SettingsPluginStatusUser()
-				statusCol = spec.StatusVisual
-			}
+				var statusLabel string
+				var statusCol style.Color
+				switch {
+				case !st.Enabled:
+					statusLabel = m.SettingsPluginStatusDisabled()
+					statusCol = style.Palette.TextMuted
+				case st.Overridden:
+					statusLabel = m.SettingsPluginStatusOverridden()
+					statusCol = spec.BadgeWarning
+				case st.Builtin:
+					statusLabel = m.SettingsPluginStatusBuiltin()
+					statusCol = spec.BadgeSuccess
+				default:
+					statusLabel = m.SettingsPluginStatusUser()
+					statusCol = spec.StatusVisual
+				}
 
-			metaParts := make([]string, 0, 2)
-			if st.Source != "" {
-				metaParts = append(metaParts, m.SettingsPluginSourceLabel(st.Source))
-			} else if st.ScriptPath != "" {
-				metaParts = append(metaParts, m.SettingsPluginUserPathLabel(st.ScriptPath))
-			}
-			if len(st.ProvidesActions) > 0 {
-				metaParts = append(metaParts, m.SettingsPluginActionsCount(len(st.ProvidesActions)))
-			}
-			metaText := strings.Join(metaParts, " · ")
+				metaParts := make([]string, 0, 2)
+				if st.Source != "" {
+					metaParts = append(metaParts, m.SettingsPluginSourceLabel(st.Source))
+				} else if st.ScriptPath != "" {
+					metaParts = append(metaParts, m.SettingsPluginUserPathLabel(st.ScriptPath))
+				}
+				if len(st.ProvidesActions) > 0 {
+					metaParts = append(metaParts, m.SettingsPluginActionsCount(len(st.ProvidesActions)))
+				}
+				metaText := strings.Join(metaParts, " · ")
 
-			ui.Row(c.Key("settings-plugin-row-"+st.ID)).
-				FillWidth().
-				MinHeight(60).
-				Padding(12, 16).
-				Gap(12).
-				AlignItems(ui.Center).
-				Wrap().
-				Children(func() {
-					ui.Column(c).Grow(1).MinWidth(220).Gap(3).Children(func() {
-						ui.Row(c).AlignItems(ui.Center).Gap(6).Wrap().Children(func() {
-							ui.Text(c, displayName).FontSize(13).Bold().TextColor(t.Text)
-							ui.Text(c, "plugins/"+st.ID).
-								FontSize(10).
-								SingleLine().
-								TextColor(t.TextMuted).
-								Background(spec.SidebarBg).
-								Border(1, t.Border).
-								Padding(1, 6).
-								Radius(RadiusSM)
-							ui.Text(c, statusLabel).
-								FontSize(10).
-								Bold().
-								SingleLine().
-								TextColor(statusCol).
-								Background(statusCol.Alpha(0.14)).
-								Padding(1, 7).
-								Radius(RadiusPill)
+				ui.Row().Key("settings-plugin-row-"+st.ID).
+					Style(
+						style.Width(style.Fill), style.MinHeight(60), style.Padding(12, 16), style.Gap(12), style.Align(style.Center), style.Wrap(true),
+						style.Hover(style.Background(style.Palette.SurfaceHover.Alpha(0.45))),
+					).
+					Children(func() {
+						ui.Column().Style(style.Grow(1), style.MinWidth(220), style.Gap(3)).Children(func() {
+							ui.Row().Style(style.Align(style.Center), style.Gap(6), style.Wrap(true)).Children(func() {
+								ui.Text(displayName).Style(style.FontSize(13), style.FontWeight(style.Bold), style.TextColor(style.Palette.Text))
+								ui.Text("plugins/"+st.ID).
+									Style(style.FontSize(10), style.SingleLine(true), style.TextColor(style.Palette.TextMuted), style.Background(spec.SidebarBg), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Padding(1, 6), style.Radius(RadiusSM))
+								ui.Text(statusLabel).
+									Style(style.FontSize(10), style.FontWeight(style.Bold), style.SingleLine(true), style.TextColor(statusCol), style.Background(statusCol.Alpha(0.14)), style.Padding(1, 7), style.Radius(RadiusPill))
+							})
+							if displayDesc != "" {
+								ui.Text(displayDesc).Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted))
+							}
+							if metaText != "" {
+								ui.Text(metaText).Style(style.FontSize(10), style.TextColor(style.Palette.TextMuted))
+							}
 						})
-						if displayDesc != "" {
-							ui.Text(c, displayDesc).FontSize(11).TextColor(t.TextMuted)
-						}
-						if metaText != "" {
-							ui.Text(c, metaText).FontSize(10).TextColor(t.TextMuted)
-						}
-					})
 
-					ui.Row(c).Shrink(0).Gap(8).AlignItems(ui.Center).Children(func() {
-						btnText := m.SettingsPluginCustomizeBtn()
-						if st.Overridden || !st.Builtin {
-							btnText = m.SettingsPluginOpenScriptBtn()
-						}
-						if ui.Button(c.Key("btn-plugin-script-"+st.ID), btnText).
-							KeepFocus().
-							Padding(4, 10).
-							Clicked() {
-							app.openPluginScriptInEditor(st)
-						}
-						enabled := st.Enabled
-						sw := ui.Switch(c.Key("switch-plugin-"+st.ID), &enabled).
-							Label(displayName)
-						if sw.Changed() {
-							app.setPluginEnabledPreference(st.ID, enabled)
-						}
+						ui.Row().Style(style.NoShrink(true), style.Gap(8), style.Align(style.Center)).Children(func() {
+							btnText := m.SettingsPluginCustomizeBtn()
+							if st.Overridden || !st.Builtin {
+								btnText = m.SettingsPluginOpenScriptBtn()
+							}
+							ui.Button(btnText).Key("btn-plugin-script-" + st.ID).
+								KeepFocus().Style(style.Padding(4, 10)).
+								OnClick(func() {
+									app.openPluginScriptInEditor(st)
+								})
+							sig := ui.NewSignal(st.Enabled)
+							ui.Switch(sig, "").Key("switch-plugin-" + st.ID).
+								Label(displayName).
+								OnChange(func() { app.setPluginEnabledPreference(st.ID, sig.Peek()) })
+						})
 					})
-				})
-		}
+			}
+		})
 	})
 }
 
@@ -886,411 +892,384 @@ func (app *App) openPluginScriptInEditor(st plugin.PluginStatus) {
 // VS Code-Style Keyboard Shortcuts Editor (Settings -> Shortcuts & Input)
 // -----------------------------------------------------------------------------
 
-func (app *App) renderSettingBlockKeymapInspector(c *ui.Context, spec ThemeSpec) {
-	t := c.Theme()
+func (app *App) renderSettingBlockKeymapInspector(_ ThemeSpec) {
 	m := app.msgs()
+	filterSig := ensureString(&app.keymapFilter)
 
-	catalog := app.buildKeymapCatalog(spec)
-	if app.keymapFilterMode == "" {
-		app.keymapFilterMode = keymapFilterAll
-	}
-
-	rawTokens := strings.Fields(strings.ToLower(strings.TrimSpace(app.keymapFilter)))
-	var textTokens []string
-	var filterSpecial string
-	for _, tok := range rawTokens {
-		switch tok {
-		case "@unbound", "@unset":
-			filterSpecial = keymapFilterUnbound
-		case "@bound":
-			filterSpecial = keymapFilterBound
-		case "@custom", "@source:user", "@toml":
-			filterSpecial = keymapFilterCustom
-		case "@conflict", "@conflicts":
-			filterSpecial = keymapFilterConflict
-		case "@plugin", "@plugins":
-			filterSpecial = "plugin"
-		default:
-			textTokens = append(textTokens, tok)
-		}
-	}
-
-	activeFilter := app.keymapFilterMode
-	if filterSpecial != "" {
-		activeFilter = filterSpecial
-	}
-
-	filtered := make([]keymapEditorRow, 0, len(catalog.Rows))
-	for _, r := range catalog.Rows {
-		switch activeFilter {
-		case keymapFilterBound:
-			if !r.Bound {
-				continue
-			}
-		case keymapFilterUnbound:
-			if r.Bound {
-				continue
-			}
-		case keymapFilterCustom:
-			if !r.IsCustomized {
-				continue
-			}
-		case keymapFilterConflict:
-			if !r.HasConflict {
-				continue
-			}
-		case "plugin":
-			if r.PluginOwner == "" && r.Binding.Source != vim.SourceBuiltinPlugin && r.Binding.Source != vim.SourcePlugin {
-				continue
-			}
-		}
-
-		if len(textTokens) > 0 {
-			haystack := strings.ToLower(strings.Join([]string{
-				string(r.Binding.Mode),
-				string(r.Binding.Context),
-				r.Scope,
-				r.Binding.Sequence,
-				r.ActionID,
-				r.Target,
-				r.Binding.RHS,
-				r.Binding.Description,
-				r.Description,
-				string(r.Binding.Source),
-				r.SourceText,
-				r.PluginOwner,
-			}, " "))
-			matched := true
-			for _, tok := range textTokens {
-				if !strings.Contains(haystack, tok) {
-					matched = false
-					break
-				}
-			}
-			if !matched {
-				continue
-			}
-		}
-		filtered = append(filtered, r)
-	}
-
-	ui.Column(c.Key("settings-keymap-inspector-block")).FillWidth().Children(func() {
-		// Top Search Row + Quick Actions (VS Code style: filter input at the very top)
-		ui.Column(c.Key("settings-keymap-filter-wrap")).
-			FillWidth().
-			Padding(10, 14).
-			Gap(8).
+	ui.Column().Key("settings-keymap-inspector-block").Style(style.Width(style.Fill)).Children(func() {
+		// Top Search Row + Quick Actions (mounted persistently outside dynamic rows so typing never resets focus)
+		ui.Column().Key("settings-keymap-filter-wrap").
+			Style(style.Width(style.Fill), style.Padding(10, 14), style.Gap(8)).
 			Children(func() {
-				ui.Row(c.Key("settings-keymap-filter-row")).
-					FillWidth().
-					Gap(8).
-					AlignItems(ui.Center).
+				ui.Row().Key("settings-keymap-filter-row").
+					Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).
 					Children(func() {
-						filterInp := ui.TextInput(c.Key("settings-keymap-filter"), &app.keymapFilter).
-							Bind(&app.keymapFilterHandle).
+						ui.TextInput(filterSig).
 							Placeholder(m.SettingsKeymapFilterPlaceholder()).
-							Label(m.SettingsKeymapFilterPlaceholder()).
-							Grow(1).
 							OnTextKey(func(k ui.TextKey) bool {
 								if k.Key == ui.KeyEscape && k.Mods == 0 {
-									if strings.TrimSpace(app.keymapFilter) != "" {
-										app.keymapFilter = ""
-										app.keymapRowsScroll.Y = 0
-										k.SetText("")
-									} else {
-										app.modalRootHandle.Focus(c)
-									}
-									return true
+									// Let Settings' Escape shortcut close Settings cleanly from the filter input.
+									return false
 								}
 								return false
-							})
-						if filterInp.Changed() {
-							app.keymapRowsScroll.Y = 0
-						}
-						if strings.TrimSpace(app.keymapFilter) != "" {
-							if ui.Button(c.Key("btn-keymap-filter-clear"), "✕").
+							}).
+							OnChange(func() {
+								app.keymapRowsScroll.ScrollTo(app.keymapRowsScroll.X(), 0)
+							}).
+							Key("settings-keymap-filter").
+							Ref(&app.keymapFilterHandle).
+							Label(m.SettingsKeymapFilterPlaceholder()).
+							Style(style.Grow(1))
+
+						ui.Show(func() bool {
+							return strings.TrimSpace(filterSig.Get()) != ""
+						}, func() {
+							ui.Button("✕").Key("btn-keymap-filter-clear").
 								Label(m.SettingsSearchClear()).
-								KeepFocus().
-								Padding(3, 6).
-								Clicked() {
-								app.keymapFilter = ""
-								app.keymapRowsScroll.Y = 0
-							}
-						}
-						if ui.Button(c.Key("btn-keymap-open-toml"), m.SettingsKeymapBtnOpenTOML()).
-							KeepFocus().
-							Padding(4, 9).
-							Clicked() {
-							targetPath := app.ensureConfigFileTemplate("keymap.toml")
-							_ = app.OpenInEditor(targetPath, 1)
-						}
-						if catalog.HasTOMLRules {
-							if ui.Button(c.Key("btn-keymap-reset-all"), m.SettingsKeymapBtnResetAll()).
-								KeepFocus().
-								Padding(4, 9).
-								Clicked() {
-								app.resetAllKeybindings()
-							}
-						}
-					})
-
-				ui.Text(c, m.SettingsKeymapEditorDesc()).FontSize(11).TextColor(t.TextMuted)
-
-				ui.Row(c.Key("settings-keymap-summary-row")).
-					FillWidth().
-					Gap(8).
-					AlignItems(ui.Center).
-					Wrap().
-					Children(func() {
-						filterOpts := []segmentedOption{
-							{ID: keymapFilterAll, Label: m.SettingsKeymapFilterAll(len(catalog.Rows))},
-							{ID: keymapFilterBound, Label: m.SettingsKeymapFilterBound(catalog.BoundRowCount)},
-							{ID: keymapFilterUnbound, Label: m.SettingsKeymapFilterUnbound(catalog.UnboundCount)},
-							{ID: keymapFilterCustom, Label: m.SettingsKeymapFilterCustom(catalog.CustomCount)},
-						}
-						if catalog.ConflictCount > 0 || app.keymapFilterMode == keymapFilterConflict {
-							filterOpts = append(filterOpts, segmentedOption{
-								ID:    keymapFilterConflict,
-								Label: m.SettingsKeymapFilterConflict(catalog.ConflictCount),
-							})
-						}
-						renderSegmentedControl(c, "keymap-filter-mode", filterOpts, app.keymapFilterMode, func(next string) {
-							app.keymapFilterMode = next
-							app.keymapRowsScroll.Y = 0
+								KeepFocus().Style(style.Padding(3, 6)).
+								OnClick(func() {
+									filterSig.Set("")
+									app.keymapRowsScroll.ScrollTo(app.keymapRowsScroll.X(), 0)
+								})
 						})
-						ui.Spacer(c)
-						ui.Text(c, m.SettingsKeymapAllActionsSummary(catalog.TotalActions, catalog.BoundActions, catalog.UnboundCount)).
-							FontSize(11).
-							TextColor(t.TextMuted)
+
+						ui.Button(m.SettingsKeymapBtnOpenTOML()).Key("btn-keymap-open-toml").
+							KeepFocus().Style(style.Padding(4, 9)).
+							OnClick(func() {
+								targetPath := app.ensureConfigFileTemplate("keymap.toml")
+								_ = app.OpenInEditor(targetPath, 1)
+							})
+
+						ui.Show(func() bool {
+							app.settingsRev.Get()
+							app.vimRev.Get()
+							return app.vim != nil && len(app.vim.TOMLRules()) > 0
+						}, func() {
+							ui.Button(m.SettingsKeymapBtnResetAll()).Key("btn-keymap-reset-all").
+								KeepFocus().Style(style.Padding(4, 9)).
+								OnClick(func() {
+									app.resetAllKeybindings()
+								})
+						})
 					})
+
+				ui.Text(m.SettingsKeymapEditorDesc()).Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted))
+
+				// Filter Mode Pills + Action Summary (reacts to catalog/mode changes without remounting TextInput)
+				ui.Dynamic(func() {
+					app.settingsRev.Get()
+					app.vimRev.Get()
+					spec := app.currentTheme()
+					catalog := app.buildKeymapCatalog(spec)
+					curFilterMode := app.keymapFilterMode
+					if curFilterMode == "" {
+						curFilterMode = keymapFilterAll
+					}
+					ui.Row().Key("settings-keymap-summary-row").
+						Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center), style.Wrap(true)).
+						Children(func() {
+							filterOpts := []segmentedOption{
+								{ID: keymapFilterAll, Label: m.SettingsKeymapFilterAll(len(catalog.Rows))},
+								{ID: keymapFilterBound, Label: m.SettingsKeymapFilterBound(catalog.BoundRowCount)},
+								{ID: keymapFilterUnbound, Label: m.SettingsKeymapFilterUnbound(catalog.UnboundCount)},
+								{ID: keymapFilterCustom, Label: m.SettingsKeymapFilterCustom(catalog.CustomCount)},
+							}
+							if catalog.ConflictCount > 0 || curFilterMode == keymapFilterConflict {
+								filterOpts = append(filterOpts, segmentedOption{
+									ID:    keymapFilterConflict,
+									Label: m.SettingsKeymapFilterConflict(catalog.ConflictCount),
+								})
+							}
+							renderSegmentedControl("keymap-filter-mode", filterOpts, func() string {
+								app.settingsRev.Get()
+								if app.keymapFilterMode == "" {
+									return keymapFilterAll
+								}
+								return app.keymapFilterMode
+							}, func(next string) {
+								app.keymapFilterMode = next
+								app.keymapRowsScroll.ScrollTo(app.keymapRowsScroll.X(), 0)
+								app.notifySettings()
+							})
+							ui.Spacer()
+							ui.Text(m.SettingsKeymapAllActionsSummary(catalog.TotalActions, catalog.BoundActions, catalog.UnboundCount)).
+								Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted))
+						})
+				})
 			})
 
-		renderSettingsRule(c)
+		renderSettingsRule()
 
 		// Five-Column VS Code-Style Header
-		ui.Row(c.Key("settings-keymap-header")).
-			FillWidth().
-			Padding(8, 14).
-			Gap(8).
-			AlignItems(ui.Center).
-			Background(spec.SidebarBg).
+		ui.Row().Key("settings-keymap-header").
+			Style(
+				style.Width(style.Fill), style.Padding(8, 14), style.Gap(8), style.Align(style.Center),
+				style.Background(func() style.Color {
+					app.themeRev.Get()
+					return app.currentTheme().SidebarBg
+				}),
+			).
 			Children(func() {
-				ui.Text(c, m.SettingsKeymapColAction()).
-					FontSize(11).
-					Bold().
-					Grow(1).
-					MinWidth(0).
-					SingleLine().
-					TextColor(t.TextMuted)
-				ui.Text(c, m.SettingsKeymapColKeys()).
-					FontSize(11).
-					Bold().
-					Width(124).
-					SingleLine().
-					TextColor(t.TextMuted)
-				ui.Text(c, m.SettingsKeymapColContext()).
-					FontSize(11).
-					Bold().
-					Width(132).
-					SingleLine().
-					TextColor(t.TextMuted)
-				ui.Text(c, m.SettingsKeymapColSource()).
-					FontSize(11).
-					Bold().
-					Width(88).
-					SingleLine().
-					TextColor(t.TextMuted)
-				ui.Text(c, m.SettingsKeymapColActions()).
-					FontSize(11).
-					Bold().
-					Width(156).
-					SingleLine().
-					TextColor(t.TextMuted)
+				ui.Text(m.SettingsKeymapColAction()).
+					Style(style.FontSize(11), style.FontWeight(style.Bold), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.TextColor(style.Palette.TextMuted))
+				ui.Text(m.SettingsKeymapColKeys()).
+					Style(style.FontSize(11), style.FontWeight(style.Bold), style.Width(124), style.SingleLine(true), style.TextColor(style.Palette.TextMuted))
+				ui.Text(m.SettingsKeymapColContext()).
+					Style(style.FontSize(11), style.FontWeight(style.Bold), style.Width(132), style.SingleLine(true), style.TextColor(style.Palette.TextMuted))
+				ui.Text(m.SettingsKeymapColSource()).
+					Style(style.FontSize(11), style.FontWeight(style.Bold), style.Width(88), style.SingleLine(true), style.TextColor(style.Palette.TextMuted))
+				ui.Text(m.SettingsKeymapColActions()).
+					Style(style.FontSize(11), style.FontWeight(style.Bold), style.Width(156), style.SingleLine(true), style.TextColor(style.Palette.TextMuted))
 			})
 
-		if len(filtered) == 0 {
-			renderSettingsRule(c)
-			ui.Column(c.Key("settings-keymap-empty")).
-				FillWidth().
-				Center().
-				Padding(20, 14).
-				Children(func() {
-					ui.Text(c, m.SettingsSearchEmpty(app.keymapFilter)).
-						FontSize(12).
-						TextColor(t.TextMuted)
-				})
-			return
-		}
+		// Dynamic Filtered Keymap Rows List
+		ui.Dynamic(func() {
+			filterText := filterSig.Get()
+			app.settingsRev.Get()
+			app.vimRev.Get()
+			app.themeRev.Get()
+			spec := app.currentTheme()
+			curMsgs := app.msgs()
 
-		ui.Scroll(c.Key("settings-keymap-rows-scroll")).
-			TrackScroll(&app.keymapRowsScroll).
-			MaxHeight(480).
-			FillWidth().
-			Children(func() {
-			ui.Column(c).FillWidth().Children(func() {
-				for i, r := range filtered {
-					r := r
-					renderSettingsRule(c)
-					rowKey := fmt.Sprintf("keymap-row-%d-%s-%s-%s-%s", i, r.ActionID, r.Binding.Mode, r.Binding.Context, r.Binding.Sequence)
-					ui.Row(c.Key(rowKey)).
-						FillWidth().
-						Padding(7, 14).
-						Gap(8).
-						AlignItems(ui.Center).
-						Children(func() {
-							// Column 1: Action / Target + Description + Plugin/Conflict badge
-							ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-								ui.Row(c).FillWidth().MinWidth(0).AlignItems(ui.Center).Gap(6).Children(func() {
-									ui.Text(c, r.Target).
-										FontSize(12).
-										Bold().
-										SingleLine().
-										TruncateMiddle().
-										Tooltip(r.Target).
-										TextColor(t.Text)
-									if r.PluginOwner != "" {
-										ui.Text(c, r.PluginOwner).
-											FontSize(9).
-											Bold().
-											SingleLine().
-											TextColor(spec.StatusVisual).
-											Background(spec.StatusVisual.Alpha(0.14)).
-											Padding(1, 5).
-											Radius(RadiusSM)
-									}
-									if r.HasConflict {
-										ui.Text(c, "!").
-											FontSize(10).
-											Bold().
-											Tooltip(r.ConflictNames).
-											TextColor(spec.BadgeWarning).
-											Background(spec.BadgeWarning.Alpha(0.18)).
-											Padding(0, 5).
-											Radius(RadiusPill)
-									}
-								})
-								if r.Description != "" && r.Description != r.Target {
-									ui.Text(c, r.Description).
-										FontSize(11).
-										SingleLine().
-										TruncateMiddle().
-										TextColor(t.TextMuted)
-								}
-							})
+			catalog := app.buildKeymapCatalog(spec)
+			curFilterMode := app.keymapFilterMode
+			if curFilterMode == "" {
+				curFilterMode = keymapFilterAll
+			}
 
-							// Column 2: Keybinding pill (clickable to open recorder)
-							ui.Row(c).Width(124).MinWidth(0).AlignItems(ui.Center).Children(func() {
-								if r.Bound {
-									pill := ui.Row(c.Key("keymap-keycap-"+rowKey)).
-										Role(ui.RoleButton).
-										Label(r.Binding.Sequence).
-										Cursor(ui.CursorPointer).
-										Background(t.Accent.Alpha(0.14)).
-										Padding(2, 6).
-										Radius(RadiusSM)
-									if r.ActionID != "" && pill.Clicked() {
-										app.openKeymapRecorder(r, false)
-									}
-									pill.Children(func() {
-										ui.Text(c, r.Binding.Sequence).
-											FontSize(11).
-											Bold().
-											SingleLine().
-											TruncateMiddle().
-											Tooltip(r.Binding.Sequence).
-											TextColor(t.Accent)
-									})
-								} else {
-									dash := ui.Row(c.Key("keymap-unbound-"+rowKey)).
-										Role(ui.RoleButton).
-										Label(m.SettingsKeymapUnboundDash()).
-										Cursor(ui.CursorPointer).
-										Background(spec.SidebarBg).
-										Border(1, t.Border).
-										Padding(2, 6).
-										Radius(RadiusSM)
-									if r.ActionID != "" && dash.Clicked() {
-										app.openKeymapRecorder(r, false)
-									}
-									dash.Children(func() {
-										ui.Text(c, m.SettingsKeymapUnboundDash()).
-											FontSize(10).
-											SingleLine().
-											TextColor(t.TextMuted)
-									})
-								}
-							})
-
-							// Column 3: Scope (Mode · Context)
-							ui.Box(c).Width(132).MinWidth(0).Children(func() {
-								ui.Text(c, r.Scope).
-									FontSize(11).
-									SingleLine().
-									TruncateMiddle().
-									TextColor(t.TextMuted)
-							})
-
-							// Column 4: Source Badge
-							ui.Row(c).Width(88).MinWidth(0).AlignItems(ui.Center).Children(func() {
-								ui.Text(c, r.SourceText).
-									FontSize(10).
-									Bold().
-									SingleLine().
-									TruncateMiddle().
-									TextColor(r.SourceCol).
-									Background(spec.SidebarBg).
-									Border(1, t.Border).
-									Padding(2, 6).
-									Radius(RadiusPill)
-							})
-
-							// Column 5: Interactive Actions (Set/Edit, +Add, Unbind, Reset)
-							ui.Row(c).Width(156).Shrink(0).Gap(4).AlignItems(ui.Center).Children(func() {
-								if r.ActionID != "" {
-									editLabel := m.SettingsKeymapBtnEdit()
-									if !r.Bound {
-										editLabel = m.SettingsKeymapBtnSet()
-									}
-									if ui.Button(c.Key("btn-km-edit-"+rowKey), editLabel).
-										Label(editLabel+" "+r.ActionID).
-										KeepFocus().
-										Padding(2, 6).
-										Clicked() {
-										app.openKeymapRecorder(r, false)
-									}
-									if r.Bound {
-										if ui.Button(c.Key("btn-km-add-"+rowKey), "+").
-											Label(m.SettingsKeymapBtnAdd()+" "+r.ActionID).
-											Tooltip(m.SettingsKeymapBtnAdd()).
-											KeepFocus().
-											Padding(2, 5).
-											Clicked() {
-											app.openKeymapRecorder(r, true)
-										}
-									}
-								}
-								if r.Bound && r.Binding.Source != vim.SourcePlugin {
-									if ui.Button(c.Key("btn-km-del-"+rowKey), m.SettingsKeymapBtnRemove()).
-										Label(m.SettingsKeymapBtnRemove()+" "+r.Target+" "+r.Binding.Sequence).
-										KeepFocus().
-										Padding(2, 6).
-										Clicked() {
-										app.removeKeymapRowBinding(r)
-									}
-								}
-								if r.ActionID != "" && r.IsCustomized {
-									if ui.Button(c.Key("btn-km-reset-"+rowKey), m.SettingsKeymapBtnReset()).
-										Label(m.SettingsKeymapBtnReset()+" "+r.ActionID).
-										KeepFocus().
-										Padding(2, 6).
-										Clicked() {
-										app.resetActionKeybindings(r.ActionID)
-									}
-								}
-							})
-						})
+			rawTokens := strings.Fields(strings.ToLower(strings.TrimSpace(filterText)))
+			var textTokens []string
+			var filterSpecial string
+			for _, tok := range rawTokens {
+				switch tok {
+				case "@unbound", "@unset":
+					filterSpecial = keymapFilterUnbound
+				case "@bound":
+					filterSpecial = keymapFilterBound
+				case "@custom", "@source:user", "@toml":
+					filterSpecial = keymapFilterCustom
+				case "@conflict", "@conflicts":
+					filterSpecial = keymapFilterConflict
+				case "@plugin", "@plugins":
+					filterSpecial = "plugin"
+				default:
+					textTokens = append(textTokens, tok)
 				}
-			})
+			}
+
+			activeFilter := curFilterMode
+			if filterSpecial != "" {
+				activeFilter = filterSpecial
+			}
+
+			filtered := make([]keymapEditorRow, 0, len(catalog.Rows))
+			for _, r := range catalog.Rows {
+				switch activeFilter {
+				case keymapFilterBound:
+					if !r.Bound {
+						continue
+					}
+				case keymapFilterUnbound:
+					if r.Bound {
+						continue
+					}
+				case keymapFilterCustom:
+					if !r.IsCustomized {
+						continue
+					}
+				case keymapFilterConflict:
+					if !r.HasConflict {
+						continue
+					}
+				case "plugin":
+					if r.PluginOwner == "" && r.Binding.Source != vim.SourceBuiltinPlugin && r.Binding.Source != vim.SourcePlugin {
+						continue
+					}
+				}
+
+				if len(textTokens) > 0 {
+					haystack := strings.ToLower(strings.Join([]string{
+						string(r.Binding.Mode),
+						string(r.Binding.Context),
+						r.Scope,
+						r.Binding.Sequence,
+						r.ActionID,
+						r.Target,
+						r.Binding.RHS,
+						r.Binding.Description,
+						r.Description,
+						string(r.Binding.Source),
+						r.SourceText,
+						r.PluginOwner,
+					}, " "))
+					matched := true
+					for _, tok := range textTokens {
+						if !strings.Contains(haystack, tok) {
+							matched = false
+							break
+						}
+					}
+					if !matched {
+						continue
+					}
+				}
+				filtered = append(filtered, r)
+			}
+
+			if len(filtered) == 0 {
+				renderSettingsRule()
+				ui.Column().Key("settings-keymap-empty").
+					Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(20, 14)).
+					Children(func() {
+						ui.Text(curMsgs.SettingsSearchEmpty(filterText)).
+							Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+					})
+				return
+			}
+
+			ui.ScrollView().Key("settings-keymap-rows-scroll").
+				TrackScroll(app.keymapRowsScroll).
+				Style(style.MaxHeight(480), style.Width(style.Fill)).
+				Children(func() {
+					ui.Column().Style(style.Width(style.Fill)).Children(func() {
+						for i, r := range filtered {
+							r := r
+							renderSettingsRule()
+							rowKey := fmt.Sprintf("keymap-row-%d-%s-%s-%s-%s", i, r.ActionID, r.Binding.Mode, r.Binding.Context, r.Binding.Sequence)
+							ui.Row().Key(rowKey).
+								Style(
+									style.Width(style.Fill), style.Padding(7, 14), style.Gap(8), style.Align(style.Center),
+									style.Hover(style.Background(style.Palette.SurfaceHover.Alpha(0.45))),
+								).
+								Children(func() {
+									// Column 1: Action / Target + Description + Plugin/Conflict badge
+									ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+										ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Align(style.Center), style.Gap(6)).Children(func() {
+											ui.Text(r.Target).
+												Style(style.FontSize(12), style.FontWeight(style.Bold), style.SingleLine(true), style.TextColor(style.Palette.Text)).TruncateMiddle().
+												Tooltip(r.Target)
+
+											if r.PluginOwner != "" {
+												ui.Text(r.PluginOwner).
+													Style(style.FontSize(9), style.FontWeight(style.Bold), style.SingleLine(true), style.TextColor(spec.StatusVisual), style.Background(spec.StatusVisual.Alpha(0.14)), style.Padding(1, 5), style.Radius(RadiusSM))
+											}
+											if r.HasConflict {
+												ui.Text("!").
+													Style(style.FontSize(10), style.FontWeight(style.Bold), style.TextColor(spec.BadgeWarning), style.Background(spec.BadgeWarning.Alpha(0.18)), style.Padding(0, 5), style.Radius(RadiusPill)).
+													Tooltip(r.ConflictNames)
+											}
+										})
+										if r.Description != "" && r.Description != r.Target {
+											ui.Text(r.Description).
+												Style(style.FontSize(11), style.SingleLine(true), style.TextColor(style.Palette.TextMuted)).TruncateMiddle()
+										}
+									})
+
+									// Column 2: Keybinding pill (clickable to open recorder)
+									ui.Row().Style(style.Width(124), style.MinWidth(0), style.Align(style.Center)).Children(func() {
+										if r.Bound {
+											pill := ui.Row().Key("keymap-keycap-"+rowKey).
+												Role(ui.RoleButton).
+												Label(r.Binding.Sequence).
+												Style(
+													style.Cursor(style.CursorPointer),
+													style.Background(style.Palette.Accent.Alpha(0.14)),
+													style.Padding(2, 6), style.Radius(RadiusSM),
+													style.Hover(style.Background(style.Palette.Accent.Alpha(0.24))),
+													style.Pressed(style.Background(style.Palette.Accent.Alpha(0.32))),
+													transitionInteractiveColors().attr(),
+												)
+											pill.OnClick(func() {
+												if r.ActionID != "" {
+													app.openKeymapRecorder(r, false)
+												}
+											})
+											pill.Children(func() {
+												ui.Text(r.Binding.Sequence).
+													Style(style.FontSize(11), style.FontWeight(style.Bold), style.SingleLine(true), style.TextColor(style.Palette.Accent)).TruncateMiddle().
+													Tooltip(r.Binding.Sequence)
+											})
+										} else {
+											dash := ui.Row().Key("keymap-unbound-"+rowKey).
+												Role(ui.RoleButton).
+												Label(curMsgs.SettingsKeymapUnboundDash()).
+												Style(
+													style.Cursor(style.CursorPointer),
+													style.Background(spec.SidebarBg),
+													style.BorderWidth(1), style.BorderColor(style.Palette.Border),
+													style.Padding(2, 6), style.Radius(RadiusSM),
+													style.Hover(style.Background(style.Palette.SurfaceHover), style.BorderColor(style.Palette.BorderStrong)),
+													style.Pressed(style.Background(style.Palette.SurfacePressed)),
+													transitionInteractiveColors().attr(),
+												)
+											dash.OnClick(func() {
+												if r.ActionID != "" {
+													app.openKeymapRecorder(r, false)
+												}
+											})
+											dash.Children(func() {
+												ui.Text(curMsgs.SettingsKeymapUnboundDash()).
+													Style(style.FontSize(10), style.SingleLine(true), style.TextColor(style.Palette.TextMuted))
+											})
+										}
+									})
+
+									// Column 3: Scope (Mode · Context)
+									ui.Box().Style(style.Width(132), style.MinWidth(0)).Children(func() {
+										ui.Text(r.Scope).
+											Style(style.FontSize(11), style.SingleLine(true), style.TextColor(style.Palette.TextMuted)).TruncateMiddle()
+									})
+
+									// Column 4: Source Badge
+									ui.Row().Style(style.Width(88), style.MinWidth(0), style.Align(style.Center)).Children(func() {
+										ui.Text(r.SourceText).
+											Style(style.FontSize(10), style.FontWeight(style.Bold), style.SingleLine(true), style.TextColor(r.SourceCol), style.Background(spec.SidebarBg), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Padding(2, 6), style.Radius(RadiusPill)).TruncateMiddle()
+									})
+
+									// Column 5: Interactive Actions (Set/Edit, +Add, Unbind, Reset)
+									ui.Row().Style(style.Width(156), style.NoShrink(true), style.Gap(4), style.Align(style.Center)).Children(func() {
+										if r.ActionID != "" {
+											editLabel := curMsgs.SettingsKeymapBtnEdit()
+											if !r.Bound {
+												editLabel = curMsgs.SettingsKeymapBtnSet()
+											}
+											ui.Button(editLabel).Key("btn-km-edit-" + rowKey).
+												Label(editLabel + " " + r.ActionID).
+												KeepFocus().Style(style.Padding(2, 6)).
+												OnClick(func() {
+													app.openKeymapRecorder(r, false)
+												})
+											if r.Bound {
+												ui.Button("+").Key("btn-km-add-" + rowKey).
+													Label(curMsgs.SettingsKeymapBtnAdd() + " " + r.ActionID).
+													Tooltip(curMsgs.SettingsKeymapBtnAdd()).
+													KeepFocus().Style(style.Padding(2, 5)).
+													OnClick(func() {
+														app.openKeymapRecorder(r, true)
+													})
+											}
+										}
+										if r.Bound && r.Binding.Source != vim.SourcePlugin {
+											ui.Button(curMsgs.SettingsKeymapBtnRemove()).Key("btn-km-del-" + rowKey).
+												Label(curMsgs.SettingsKeymapBtnRemove() + " " + r.Target + " " + r.Binding.Sequence).
+												KeepFocus().Style(style.Padding(2, 6)).
+												OnClick(func() {
+													app.removeKeymapRowBinding(r)
+												})
+										}
+										if r.ActionID != "" && r.IsCustomized {
+											ui.Button(curMsgs.SettingsKeymapBtnReset()).Key("btn-km-reset-" + rowKey).
+												Label(curMsgs.SettingsKeymapBtnReset() + " " + r.ActionID).
+												KeepFocus().Style(style.Padding(2, 6)).
+												OnClick(func() {
+													app.resetActionKeybindings(r.ActionID)
+												})
+										}
+									})
+								})
+						}
+					})
+				})
 		})
 	})
 }
@@ -1299,250 +1278,341 @@ func (app *App) renderSettingBlockKeymapInspector(c *ui.Context, spec ThemeSpec)
 // Interactive Keybinding Recorder Overlay Modal
 // -----------------------------------------------------------------------------
 
-func (app *App) renderKeymapRecorderModal(c *ui.Context, spec ThemeSpec) {
-	if !app.settingsOpen || !app.keymapEditOpen {
-		return
-	}
-	t := c.Theme()
-	m := app.msgs()
-	actionDesc := app.localizedActionDesc(app.keymapEditActionID, app.keymapEditActionID)
-	title := m.SettingsKeymapRecorderTitle(actionDesc)
-	if app.keymapEditIsAdd {
-		title = m.SettingsKeymapRecorderAddTitle(actionDesc)
-	}
-	conflicts := app.findKeymapEditConflicts()
-	winW, _ := c.Size()
-	modalW := float32(560)
-	if winW > 0 && winW-48 < modalW {
-		modalW = max(340, winW-48)
-	}
+func (app *App) renderKeymapRecorderModal(_ ThemeSpec) {
+	ui.Show(func() bool {
+		app.overlayRev.Get()
+		app.shellRev.Get()
+		return app.settingsOpen && app.keymapEditOpen
+	}, func() {
+		ui.Overlay(func() {
+			c := ui.Current()
+			size := c.Size()
+			seqSig := ensureString(&app.keymapEditSeq)
 
-	ui.Overlay(c, func() {
-		backdrop := ui.Box(c.Key("keymap-recorder-backdrop")).
-			Absolute().
-			Left(0).Top(0).Right(0).Bottom(0).
-			Center().
-			Background(spec.Tokens.BackdropScrim).
-			Padding(Space5).
-			Transition(transitionModalBackdrop()).
-			OnClick(func() {
-				app.closeKeymapRecorder()
-			})
+			titleFn := func() string {
+				app.overlayRev.Get()
+				app.settingsRev.Get()
+				m := app.msgs()
+				actionDesc := app.localizedActionDesc(app.keymapEditActionID, app.keymapEditActionID)
+				if app.keymapEditIsAdd {
+					return m.SettingsKeymapRecorderAddTitle(actionDesc)
+				}
+				return m.SettingsKeymapRecorderTitle(actionDesc)
+			}
 
-		backdrop.Children(func() {
-			card := ui.Column(c.Key("keymap-recorder-modal")).
-				Role(ui.RoleDialog).
-				Label(title).
-				Width(modalW).
-				MaxWidthPercent(94).
-				Padding(18, 20).
-				Gap(14).
-				Background(t.Surface).
-				Border(1, spec.Tokens.HairlineBorder).
-				Radius(RadiusXL).
-				Shadow(0, 12, 32, 0, spec.Tokens.ModalShadow).
-				OnClick(func() {})
-			animateModalPanelEnter(c, card).Children(func() {
-				// Header
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-					ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-						ui.Text(c, title).FontSize(15).Bold().SingleLine().TruncateMiddle().TextColor(t.Text)
-						ui.Text(c, app.keymapEditActionID).FontSize(11).TextColor(t.TextMuted)
-					})
-					if ui.Button(c.Key("btn-km-rec-close"), "✕").
-						Label(m.CommonClose()).
-						KeepFocus().
-						Padding(3, 8).
-						Clicked() {
-						app.closeKeymapRecorder()
-					}
+			backdrop := ui.Box().Key("keymap-recorder-backdrop").
+				Style(
+					style.Position(style.Absolute), style.Left(0), style.Top(0), style.Right(0), style.Bottom(0),
+					style.Align(style.Center), style.Justify(style.Center), style.Padding(Space5),
+					style.Background(func() style.Color {
+						app.themeRev.Get()
+						return app.currentTheme().Tokens.BackdropScrim
+					}),
+					transitionModalBackdrop().attr(),
+				).
+				OnClick(func() {
+					app.closeKeymapRecorder()
 				})
 
-				ui.Text(c, m.SettingsKeymapRecorderHint()).FontSize(12).TextColor(t.TextMuted)
-
-				// Live Key Capture Display Box
-				captureBorder := t.Border
-				if app.keymapEditRecording {
-					captureBorder = spec.Tokens.ActiveBorder
-				}
-				captureBox := ui.Row(c.Key("keymap-recorder-capture-box")).
-					FillWidth().
-					MinHeight(52).
-					Padding(10, 14).
-					Gap(8).
-					AlignItems(ui.Center).
-					Background(spec.ComposerBg).
-					Border(BorderEmphasisWidth(spec.Dark, app.keymapEditRecording), captureBorder).
-					Radius(RadiusLG).
-					Cursor(ui.CursorPointer)
-				if captureBox.Clicked() {
-					app.keymapEditRecording = true
-					app.modalRootHandle.Focus(c)
-				}
-				captureBox.Children(func() {
-					toks := vim.SplitSequence(app.keymapEditSeq)
-					if len(toks) == 0 {
-						hintText := m.SettingsKeymapUnboundDash()
-						if app.keymapEditRecording {
-							hintText = m.SettingsKeymapRecorderListening()
-						}
-						ui.Text(c, hintText).FontSize(13).TextColor(t.TextMuted).Grow(1)
-					} else {
-						ui.Row(c).Grow(1).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
-							for idx, tok := range toks {
-								ui.Text(c.Key(fmt.Sprintf("rec-tok-%d", idx)), tok).
-									FontSize(13).
-									Bold().
-									TextColor(t.Accent).
-									Background(t.Accent.Alpha(0.16)).
-									Border(1, t.Accent.Alpha(0.4)).
-									Padding(3, 9).
-									Radius(RadiusMD)
+			backdrop.Children(func() {
+				card := ui.Column().Key("keymap-recorder-modal").
+					Role(ui.RoleDialog).
+					Label(titleFn).
+					Style(
+						style.Width(func() style.Length {
+							winW := size.Get().Width
+							modalW := float32(560)
+							if winW > 0 && winW-48 < modalW {
+								modalW = max(340, winW-48)
 							}
-						})
-					}
-					recToggleLabel := m.SettingsKeymapRecorderStartBtn()
-					if app.keymapEditRecording {
-						recToggleLabel = m.SettingsKeymapRecorderStopBtn()
-					}
-					if ui.Button(c.Key("btn-km-rec-toggle"), recToggleLabel).
-						KeepFocus().
-						Padding(4, 9).
-						Clicked() {
-						app.keymapEditRecording = !app.keymapEditRecording
-						if app.keymapEditRecording {
-							app.modalRootHandle.Focus(c)
-						}
-					}
-					if app.keymapEditSeq != "" {
-						if ui.Button(c.Key("btn-km-rec-clear"), m.SettingsKeymapRecorderClearBtn()).
-							KeepFocus().
-							Padding(4, 9).
-							Clicked() {
-							app.keymapEditSeq = ""
-							app.keymapEditErr = ""
-						}
-					}
-				})
+							return style.Px(modalW)
+						}),
+						style.MaxWidth(style.Percent(94)),
+						style.Padding(18, 20), style.Gap(14),
+						style.Background(style.Palette.Surface),
+						style.BorderWidth(1),
+						style.BorderColor(func() style.Color {
+							app.themeRev.Get()
+							return app.currentTheme().Tokens.HairlineBorder
+						}),
+						style.Radius(RadiusXL),
+						style.Shadow(func() style.BoxShadow {
+							app.themeRev.Get()
+							return style.BoxShadow{X: 0, Y: 12, Blur: 32, Spread: 0, Color: app.currentTheme().Tokens.ModalShadow}
+						}),
+					).
+					OnClick(func() {})
+				animateModalPanelEnter(card).Children(func() {
+					m := app.msgs()
 
-				// Manual Sequence Input
-				ui.Column(c).FillWidth().Gap(4).Children(func() {
-					ui.Text(c, m.SettingsKeymapRecorderSeqLabel()).FontSize(11).Bold().TextColor(t.TextMuted)
-					seqInp := ui.TextInput(c.Key("keymap-recorder-seq-input"), &app.keymapEditSeq).
-						Bind(&app.keymapEditSeqHandle).
-						Placeholder(m.SettingsKeymapRecorderSeqPlaceholder()).
-						Label(m.SettingsKeymapRecorderSeqLabel()).
-						FillWidth().
-						OnTextKey(func(k ui.TextKey) bool {
-							switch k.Key {
-							case ui.KeyEscape:
-								if k.Mods == 0 {
-									app.closeKeymapRecorder()
-									return true
+					// Header
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
+						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+							ui.Text(titleFn).Style(style.FontSize(15), style.FontWeight(style.Bold), style.SingleLine(true), style.TextColor(style.Palette.Text)).TruncateMiddle()
+							ui.Text(func() string {
+								app.overlayRev.Get()
+								return app.keymapEditActionID
+							}).Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted))
+						})
+						ui.Button("✕").Key("btn-km-rec-close").
+							Label(m.CommonClose()).
+							KeepFocus().Style(style.Padding(3, 8)).
+							OnClick(func() {
+								app.closeKeymapRecorder()
+							})
+					})
+
+					ui.Text(m.SettingsKeymapRecorderHint()).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+
+					// Live Key Capture Display Box
+					captureBox := ui.Row().Key("keymap-recorder-capture-box").
+						Style(
+							style.Width(style.Fill), style.MinHeight(52), style.Padding(10, 14), style.Gap(8), style.Align(style.Center),
+							style.Background(func() style.Color {
+								app.themeRev.Get()
+								return app.currentTheme().ComposerBg
+							}),
+							style.BorderWidth(func() float32 {
+								app.overlayRev.Get()
+								app.themeRev.Get()
+								return BorderEmphasisWidth(app.currentTheme().Dark, app.keymapEditRecording)
+							}),
+							style.BorderColor(func() style.Color {
+								app.overlayRev.Get()
+								app.themeRev.Get()
+								if app.keymapEditRecording {
+									return app.currentTheme().Tokens.ActiveBorder
 								}
-							case ui.KeyEnter:
-								if k.Mods == 0 {
-									app.keymapEditSeq = k.Text()
-									app.saveKeymapEdit()
-									return true
+								return style.Palette.Border
+							}),
+							style.When(func() bool {
+								app.overlayRev.Get()
+								return !app.keymapEditRecording
+							}, style.Hover(style.BorderColor(style.Palette.BorderStrong))),
+							style.Radius(RadiusLG), style.Cursor(style.CursorPointer),
+							transitionInteractiveColors().attr(),
+						)
+					captureBox.OnClick(func() {
+						app.keymapEditRecording = true
+						app.modalRootHandle.Focus()
+						app.notifyOverlay()
+					})
+					captureBox.Children(func() {
+						ui.Dynamic(func() {
+							seqText := seqSig.Get()
+							app.overlayRev.Get()
+							app.settingsRev.Get()
+							curMsgs := app.msgs()
+							toks := vim.SplitSequence(seqText)
+							if len(toks) == 0 {
+								hintText := curMsgs.SettingsKeymapUnboundDash()
+								if app.keymapEditRecording {
+									hintText = curMsgs.SettingsKeymapRecorderListening()
 								}
+								ui.Text(hintText).Style(style.FontSize(13), style.TextColor(style.Palette.TextMuted), style.Grow(1))
+								return
 							}
-							return false
+							ui.Row().Style(style.Grow(1), style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
+								for idx, tok := range toks {
+									ui.Text(tok).Key(fmt.Sprintf("rec-tok-%d", idx)).
+										Style(
+											style.FontSize(13), style.FontWeight(style.Bold),
+											style.TextColor(style.Palette.Accent),
+											style.Background(style.Palette.Accent.Alpha(0.16)),
+											style.BorderWidth(1), style.BorderColor(style.Palette.Accent.Alpha(0.4)),
+											style.Padding(3, 9), style.Radius(RadiusMD),
+										)
+								}
+							})
 						})
-					if app.keymapEditSeqHandle.Focused(c) && app.keymapEditRecording {
-						app.keymapEditRecording = false
-					}
-					if seqInp.Changed() {
-						app.keymapEditErr = ""
-					}
-				})
 
-				// Mode Selector Chips
-				ui.Column(c).FillWidth().Gap(4).Children(func() {
-					ui.Text(c, m.SettingsKeymapRecorderModeLabel()).FontSize(11).Bold().TextColor(t.TextMuted)
-					modeOpts := []segmentedOption{
-						{ID: string(vim.ModeNormal), Label: string(vim.ModeNormal)},
-						{ID: string(vim.ModeInsert), Label: string(vim.ModeInsert)},
-						{ID: keymapModeBoth, Label: m.SettingsKeymapRecorderBothModes()},
-						{ID: string(vim.ModeVisual), Label: string(vim.ModeVisual)},
-						{ID: string(vim.ModeTerminal), Label: string(vim.ModeTerminal)},
-						{ID: string(vim.ModeOverlay), Label: string(vim.ModeOverlay)},
-					}
-					renderSegmentedControl(c, "keymap-rec-mode", modeOpts, app.keymapEditModeChoice, func(next string) {
-						app.keymapEditModeChoice = next
+						ui.Button(func() string {
+							app.overlayRev.Get()
+							app.settingsRev.Get()
+							if app.keymapEditRecording {
+								return app.msgs().SettingsKeymapRecorderStopBtn()
+							}
+							return app.msgs().SettingsKeymapRecorderStartBtn()
+						}).Key("btn-km-rec-toggle").
+							KeepFocus().Style(style.Padding(4, 9)).
+							OnClick(func() {
+								app.keymapEditRecording = !app.keymapEditRecording
+								if app.keymapEditRecording {
+									app.modalRootHandle.Focus()
+								}
+								app.notifyOverlay()
+							})
+
+						ui.Show(func() bool {
+							return seqSig.Get() != ""
+						}, func() {
+							ui.Button(m.SettingsKeymapRecorderClearBtn()).Key("btn-km-rec-clear").
+								KeepFocus().Style(style.Padding(4, 9)).
+								OnClick(func() {
+									seqSig.Set("")
+									app.keymapEditErr = ""
+									app.notifyOverlay()
+								})
+						})
 					})
-				})
 
-				// Context Selector Chips
-				ui.Column(c).FillWidth().Gap(4).Children(func() {
-					ui.Text(c, m.SettingsKeymapRecorderContextLabel()).FontSize(11).Bold().TextColor(t.TextMuted)
-					ctxList := []vim.Context{
-						vim.CtxGlobal,
-						vim.CtxTimeline,
-						vim.CtxComposer,
-						vim.CtxSidebar,
-						vim.CtxDiff,
-						vim.CtxApproval,
-						vim.CtxPTY,
-						vim.CtxOverlay,
-					}
-					ctxOpts := make([]segmentedOption, 0, len(ctxList))
-					for _, ctxVal := range ctxList {
-						ctxOpts = append(ctxOpts, segmentedOption{
-							ID:    string(ctxVal),
-							Label: app.localizedContextName(ctxVal),
-						})
-					}
-					renderSegmentedControl(c, "keymap-rec-ctx", ctxOpts, string(app.keymapEditContext), func(next string) {
-						app.keymapEditContext = vim.Context(next)
+					// Manual Sequence Input (mounted persistently outside dynamic badges/errors so typing never loses focus)
+					ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
+						ui.Text(m.SettingsKeymapRecorderSeqLabel()).Style(style.FontSize(11), style.FontWeight(style.Bold), style.TextColor(style.Palette.TextMuted))
+						ui.TextInput(seqSig).
+							Placeholder(m.SettingsKeymapRecorderSeqPlaceholder()).
+							OnTextKey(func(k ui.TextKey) bool {
+								switch k.Key {
+								case ui.KeyEscape:
+									if k.Mods == 0 {
+										app.closeKeymapRecorder()
+										return true
+									}
+								case ui.KeyEnter:
+									if k.Mods == 0 {
+										seqSig.Set(k.Text())
+										app.saveKeymapEdit()
+										return true
+									}
+								}
+								return false
+							}).
+							OnChange(func() {
+								if app.keymapEditErr != "" {
+									app.keymapEditErr = ""
+									app.notifyOverlay()
+								}
+							}).
+							Key("keymap-recorder-seq-input").
+							Ref(&app.keymapEditSeqHandle).
+							Label(m.SettingsKeymapRecorderSeqLabel()).
+							OnFocus(func(focused bool) {
+								if focused && app.keymapEditRecording {
+									app.keymapEditRecording = false
+									app.notifyOverlay()
+								}
+							}).
+							Style(style.Width(style.Fill))
 					})
-				})
 
-				// Conflict Warning Banner
-				if len(conflicts) > 0 {
-					ui.Row(c.Key("keymap-recorder-conflict")).
-						Role(ui.RoleAlert).
-						FillWidth().
-						Padding(8, 12).
-						Gap(8).
-						AlignItems(ui.Center).
-						Background(spec.BadgeWarning.Alpha(0.14)).
-						Border(1, spec.BadgeWarning.Alpha(0.55)).
-						Radius(RadiusMD).
-						Children(func() {
-							ui.Text(c, "⚠ "+m.SettingsKeymapConflictWarning(len(conflicts), strings.Join(conflicts, ", "))).
-								FontSize(11).
-								TextColor(t.Text)
+					// Mode Selector Chips
+					ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
+						ui.Text(m.SettingsKeymapRecorderModeLabel()).Style(style.FontSize(11), style.FontWeight(style.Bold), style.TextColor(style.Palette.TextMuted))
+						modeOpts := []segmentedOption{
+							{ID: string(vim.ModeNormal), Label: string(vim.ModeNormal)},
+							{ID: string(vim.ModeInsert), Label: string(vim.ModeInsert)},
+							{ID: keymapModeBoth, Label: m.SettingsKeymapRecorderBothModes()},
+							{ID: string(vim.ModeVisual), Label: string(vim.ModeVisual)},
+							{ID: string(vim.ModeTerminal), Label: string(vim.ModeTerminal)},
+							{ID: string(vim.ModeOverlay), Label: string(vim.ModeOverlay)},
+						}
+						renderSegmentedControl("keymap-rec-mode", modeOpts, func() string {
+							app.overlayRev.Get()
+							return app.keymapEditModeChoice
+						}, func(next string) {
+							app.keymapEditModeChoice = next
+							app.notifyOverlay()
 						})
-				}
+					})
 
-				// Validation Error Banner
-				if app.keymapEditErr != "" {
-					ui.Row(c.Key("keymap-recorder-error")).
-						Role(ui.RoleAlert).
-						FillWidth().
-						Padding(8, 12).
-						Background(spec.BadgeDeletion.Alpha(0.14)).
-						Border(1, spec.BadgeDeletion.Alpha(0.55)).
-						Radius(RadiusMD).
-						Children(func() {
-							ui.Text(c, app.keymapEditErr).FontSize(11).TextColor(t.Text)
+					// Context Selector Chips
+					ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
+						ui.Text(m.SettingsKeymapRecorderContextLabel()).Style(style.FontSize(11), style.FontWeight(style.Bold), style.TextColor(style.Palette.TextMuted))
+						ctxList := []vim.Context{
+							vim.CtxGlobal,
+							vim.CtxTimeline,
+							vim.CtxComposer,
+							vim.CtxSidebar,
+							vim.CtxDiff,
+							vim.CtxApproval,
+							vim.CtxPTY,
+							vim.CtxOverlay,
+						}
+						ctxOpts := make([]segmentedOption, 0, len(ctxList))
+						for _, ctxVal := range ctxList {
+							ctxOpts = append(ctxOpts, segmentedOption{
+								ID:    string(ctxVal),
+								Label: app.localizedContextName(ctxVal),
+							})
+						}
+						renderSegmentedControl("keymap-rec-ctx", ctxOpts, func() string {
+							app.overlayRev.Get()
+							return string(app.keymapEditContext)
+						}, func(next string) {
+							app.keymapEditContext = vim.Context(next)
+							app.notifyOverlay()
 						})
-				}
+					})
 
-				// Footer Buttons
-				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Spacer(c)
-					if ui.Button(c.Key("btn-km-rec-cancel"), m.CommonCancel()).
-						Padding(6, 14).
-						Clicked() {
-						app.closeKeymapRecorder()
-					}
-					if ui.PrimaryButton(c.Key("btn-km-rec-save"), m.SettingsKeymapRecorderSaveBtn()).
-						Padding(6, 16).
-						Clicked() {
-						app.saveKeymapEdit()
-					}
+					// Conflict Warning Banner
+					ui.Dynamic(func() {
+						seqSig.Get()
+						app.overlayRev.Get()
+						app.settingsRev.Get()
+						app.vimRev.Get()
+						app.themeRev.Get()
+						conflicts := app.findKeymapEditConflicts()
+						if len(conflicts) == 0 {
+							return
+						}
+						spec := app.currentTheme()
+						curMsgs := app.msgs()
+						ui.Row().Key("keymap-recorder-conflict").
+							Role(ui.RoleAlert).
+							Style(
+								style.Width(style.Fill), style.Padding(8, 12), style.Gap(8), style.Align(style.Center),
+								style.Background(spec.BadgeWarning.Alpha(0.14)),
+								style.BorderWidth(1), style.BorderColor(spec.BadgeWarning.Alpha(0.55)),
+								style.Radius(RadiusMD),
+								transitionInlineBanner().attr(),
+							).
+							Children(func() {
+								ui.Text("⚠ "+curMsgs.SettingsKeymapConflictWarning(len(conflicts), strings.Join(conflicts, ", "))).
+									Style(style.FontSize(11), style.TextColor(style.Palette.Text))
+							})
+					})
+
+					// Validation Error Banner
+					ui.Show(func() bool {
+						app.overlayRev.Get()
+						return app.keymapEditErr != ""
+					}, func() {
+						ui.Row().Key("keymap-recorder-error").
+							Role(ui.RoleAlert).
+							Style(
+								style.Width(style.Fill), style.Padding(8, 12),
+								style.Background(func() style.Color {
+									app.themeRev.Get()
+									return app.currentTheme().BadgeDeletion.Alpha(0.14)
+								}),
+								style.BorderWidth(1),
+								style.BorderColor(func() style.Color {
+									app.themeRev.Get()
+									return app.currentTheme().BadgeDeletion.Alpha(0.55)
+								}),
+								style.Radius(RadiusMD),
+								transitionInlineBanner().attr(),
+							).
+							Children(func() {
+								ui.Text(func() string {
+									app.overlayRev.Get()
+									return app.keymapEditErr
+								}).Style(style.FontSize(11), style.TextColor(style.Palette.Text))
+							})
+					})
+
+					// Footer Buttons
+					ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+						ui.Spacer()
+						ui.Button(m.CommonCancel()).Key("btn-km-rec-cancel").Style(style.Padding(6, 14)).
+							OnClick(func() {
+								app.closeKeymapRecorder()
+							})
+						ui.PrimaryButton(m.SettingsKeymapRecorderSaveBtn()).Key("btn-km-rec-save").Style(style.Padding(6, 16)).
+							OnClick(func() {
+								app.saveKeymapEdit()
+							})
+					})
 				})
 			})
 		})

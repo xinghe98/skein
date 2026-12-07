@@ -13,27 +13,27 @@ import (
 	"github.com/xinghe98/skein/internal/vim"
 )
 
-func kmTestClickRole(t *testing.T, tt *ui.Tester, role ui.Role, label string) {
+func kmTestClickRole(t *testing.T, tt *ui.Tester, role ui.AccessRole, label string) {
 	t.Helper()
 	acc, ok := tt.AccessByRole(role, label)
 	if !ok || acc.Bounds.W <= 0 || acc.Bounds.H <= 0 {
 		t.Fatalf("missing clickable %v %q; access=%+v texts=%v", role, label, tt.AccessAll(), tt.Texts())
 	}
-	tt.ClickAt(acc.Bounds.X+acc.Bounds.W/2, acc.Bounds.Y+acc.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: acc.Bounds.X + acc.Bounds.W/2, Y: acc.Bounds.Y + acc.Bounds.H/2})
 }
 
-func kmTestClickRolePrefix(t *testing.T, tt *ui.Tester, role ui.Role, prefix string) {
+func kmTestClickRolePrefix(t *testing.T, tt *ui.Tester, role ui.AccessRole, prefix string) {
 	t.Helper()
 	for _, acc := range tt.AccessAll() {
 		if acc.Role == role && strings.HasPrefix(acc.Name, prefix) && acc.Bounds.W > 0 && acc.Bounds.H > 0 {
-			tt.ClickAt(acc.Bounds.X+acc.Bounds.W/2, acc.Bounds.Y+acc.Bounds.H/2)
+			tt.ClickAt(ui.Point{X: acc.Bounds.X + acc.Bounds.W/2, Y: acc.Bounds.Y + acc.Bounds.H/2})
 			return
 		}
 	}
 	t.Fatalf("missing clickable %v with prefix %q; access=%+v", role, prefix, tt.AccessAll())
 }
 
-func kmTestClickDialogRole(t *testing.T, tt *ui.Tester, role ui.Role, label string) {
+func kmTestClickDialogRole(t *testing.T, tt *ui.Tester, role ui.AccessRole, label string) {
 	t.Helper()
 	var (
 		dlg    ui.AccessInfo
@@ -56,7 +56,7 @@ func kmTestClickDialogRole(t *testing.T, tt *ui.Tester, role ui.Role, label stri
 		cy := acc.Bounds.Y + acc.Bounds.H/2
 		if cx >= dlg.Bounds.X && cx <= dlg.Bounds.X+dlg.Bounds.W &&
 			cy >= dlg.Bounds.Y && cy <= dlg.Bounds.Y+dlg.Bounds.H {
-			tt.ClickAt(cx, cy)
+			tt.ClickAt(ui.Point{X: cx, Y: cy})
 			return
 		}
 	}
@@ -91,12 +91,12 @@ func kmTestClickButtonNearText(t *testing.T, tt *ui.Tester, anchorText, btnLabel
 	if !found {
 		t.Fatalf("missing button %q near %q; access=%+v", btnLabel, anchorText, tt.AccessAll())
 	}
-	tt.ClickAt(best.Bounds.X+best.Bounds.W/2, best.Bounds.Y+best.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: best.Bounds.X + best.Bounds.W/2, Y: best.Bounds.Y + best.Bounds.H/2})
 }
 
 func kmTestSetFilter(t *testing.T, tt *ui.Tester, app *App, clearLabel, placeholder, query string) {
 	t.Helper()
-	if strings.TrimSpace(app.keymapFilter) != "" {
+	if strings.TrimSpace(ensureString(&app.keymapFilter).Get()) != "" {
 		kmTestClickRole(t, tt, ui.RoleButton, clearLabel)
 	}
 	if query != "" {
@@ -280,8 +280,8 @@ func TestKeymapEditorFullCatalogFiltersAndStandardMode(t *testing.T) {
 			app.keymapEditOpen, app.keymapEditModeChoice)
 	}
 	tt.Key(ui.Cmd|ui.Shift, ui.KeyM)
-	if app.keymapEditSeq != "<Cmd-S-m>" {
-		t.Fatalf("expected recorded sequence <Cmd-S-m> in Standard mode, got %q", app.keymapEditSeq)
+	if ensureString(&app.keymapEditSeq).Get() != "<Cmd-S-m>" {
+		t.Fatalf("expected recorded sequence <Cmd-S-m> in Standard mode, got %q", ensureString(&app.keymapEditSeq).Get())
 	}
 	kmTestClickDialogRole(t, tt, ui.RoleButton, "Save to keymap.toml")
 	if app.keymapEditOpen {
@@ -344,8 +344,8 @@ func TestKeymapEditorRecordConflictPersistAndExecute(t *testing.T) {
 
 	// 2. Conflict detection: record already-bound <Cmd-p> (picker.open in NORMAL/Global).
 	tt.Key(ui.Cmd, ui.KeyP)
-	if app.keymapEditSeq != "<Cmd-p>" {
-		t.Fatalf("expected recorded conflict sequence <Cmd-p>, got %q", app.keymapEditSeq)
+	if ensureString(&app.keymapEditSeq).Get() != "<Cmd-p>" {
+		t.Fatalf("expected recorded conflict sequence <Cmd-p>, got %q", ensureString(&app.keymapEditSeq).Get())
 	}
 	if !kmTestHasTextContaining(tt, "Conflicts with") || !kmTestHasTextContaining(tt, "picker.open") {
 		t.Fatalf("expected conflict warning banner referencing picker.open; texts=%v", tt.Texts())
@@ -363,8 +363,8 @@ func TestKeymapEditorRecordConflictPersistAndExecute(t *testing.T) {
 
 	// 3. Clear, record <Leader>sm (Space -> s -> m in Vim mode), and Save.
 	kmTestClickDialogRole(t, tt, ui.RoleButton, "Clear")
-	if app.keymapEditSeq != "" {
-		t.Fatalf("expected sequence cleared after Clear button, got %q", app.keymapEditSeq)
+	if ensureString(&app.keymapEditSeq).Get() != "" {
+		t.Fatalf("expected sequence cleared after Clear button, got %q", ensureString(&app.keymapEditSeq).Get())
 	}
 	if kmTestHasTextContaining(tt, "Conflicts with") {
 		t.Fatalf("expected conflict warning cleared after Clear; texts=%v", tt.Texts())
@@ -373,8 +373,8 @@ func TestKeymapEditorRecordConflictPersistAndExecute(t *testing.T) {
 	tt.Key(0, ui.KeySpace)
 	tt.Type("s")
 	tt.Type("m")
-	if app.keymapEditSeq != "<Leader>sm" {
-		t.Fatalf("expected Space+s+m in Vim mode to record <Leader>sm, got %q", app.keymapEditSeq)
+	if ensureString(&app.keymapEditSeq).Get() != "<Leader>sm" {
+		t.Fatalf("expected Space+s+m in Vim mode to record <Leader>sm, got %q", ensureString(&app.keymapEditSeq).Get())
 	}
 	kmTestClickDialogRole(t, tt, ui.RoleButton, "Save to keymap.toml")
 	if app.keymapEditOpen {
@@ -419,13 +419,13 @@ func TestKeymapEditorRecordConflictPersistAndExecute(t *testing.T) {
 	}
 
 	kmTestClickRole(t, tt, ui.RoleButton, "Edit nav.flash")
-	if !app.keymapEditOpen || app.keymapEditSeq != "s" {
-		t.Fatalf("expected Edit nav.flash recorder prefilled with 's'; open=%v seq=%q", app.keymapEditOpen, app.keymapEditSeq)
+	if !app.keymapEditOpen || ensureString(&app.keymapEditSeq).Get() != "s" {
+		t.Fatalf("expected Edit nav.flash recorder prefilled with 's'; open=%v seq=%q", app.keymapEditOpen, ensureString(&app.keymapEditSeq).Get())
 	}
 	kmTestClickDialogRole(t, tt, ui.RoleButton, "Clear")
 	tt.Type("f")
-	if app.keymapEditSeq != "f" {
-		t.Fatalf("expected recorded key 'f', got %q", app.keymapEditSeq)
+	if ensureString(&app.keymapEditSeq).Get() != "f" {
+		t.Fatalf("expected recorded key 'f', got %q", ensureString(&app.keymapEditSeq).Get())
 	}
 	kmTestClickDialogRole(t, tt, ui.RoleButton, "Save to keymap.toml")
 	if app.keymapEditOpen {
@@ -464,14 +464,14 @@ func TestKeymapEditorRecordConflictPersistAndExecute(t *testing.T) {
 	tt.Key(ui.Cmd|ui.Shift, ui.KeyK)
 	kmTestSetFilter(t, tt, app, "Clear", filterPlaceholder, "nav.flash")
 	kmTestClickRole(t, tt, ui.RoleButton, "+ Add nav.flash")
-	if !app.keymapEditOpen || !app.keymapEditIsAdd || app.keymapEditSeq != "" {
+	if !app.keymapEditOpen || !app.keymapEditIsAdd || ensureString(&app.keymapEditSeq).Get() != "" {
 		t.Fatalf("expected Add Binding recorder open & empty; open=%v isAdd=%v seq=%q",
-			app.keymapEditOpen, app.keymapEditIsAdd, app.keymapEditSeq)
+			app.keymapEditOpen, app.keymapEditIsAdd, ensureString(&app.keymapEditSeq).Get())
 	}
 	tt.Key(0, ui.KeySpace)
 	tt.Type("f")
-	if app.keymapEditSeq != "<Leader>f" {
-		t.Fatalf("expected recorded extra binding <Leader>f, got %q", app.keymapEditSeq)
+	if ensureString(&app.keymapEditSeq).Get() != "<Leader>f" {
+		t.Fatalf("expected recorded extra binding <Leader>f, got %q", ensureString(&app.keymapEditSeq).Get())
 	}
 	kmTestClickDialogRole(t, tt, ui.RoleButton, "Save to keymap.toml")
 	if app.keymapEditOpen {

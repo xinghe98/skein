@@ -6,7 +6,7 @@ require (
 	github.com/BurntSushi/toml v1.6.0
 	github.com/coder/acp-go-sdk v0.20.0
 	github.com/coder/websocket v1.8.15
-	github.com/egoist/mygo v0.11.2-0.20261204000232-e577a4d76f94
+	github.com/egoist/mygo v1.0.0-beta.2
 	github.com/yuin/gopher-lua v1.1.2
 	golang.org/x/crypto v0.59.0
 	golang.org/x/sys v0.50.0

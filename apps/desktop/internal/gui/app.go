@@ -16,6 +16,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/i18n"
 	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
@@ -92,13 +93,13 @@ type App struct {
 	bgCancel context.CancelFunc
 	bgWG     sync.WaitGroup
 
-	poolMu             sync.Mutex
-	poolDirty          atomic.Bool
-	poolEverSynced     bool
-	usingLivePool      bool
-	localConnectErr    string
-	hosts              []client.HostState
-	hostMap            map[string]client.HostState
+	poolMu               sync.Mutex
+	poolDirty            atomic.Bool
+	poolEverSynced       bool
+	usingLivePool        bool
+	localConnectErr      string
+	hosts                []client.HostState
+	hostMap              map[string]client.HostState
 	lastSyncedPatch      string
 	lastSyncedThreadID   string
 	thoughtExpanded      map[string]bool
@@ -163,22 +164,22 @@ type App struct {
 	pairCopyUntil    time.Time
 	pairCopyTimer    *time.Timer
 
-	remoteModalOpen    bool
+	remoteModalOpen    *ui.Signal[bool]
 	remoteModalWasOpen bool
 	remoteModalErr     string
-	bundleJSONDraft    string
-	bundleInputHandle  ui.Handle
+	bundleJSONDraft    *ui.Signal[string]
+	bundleInputHandle  ui.Element
 
 	approvalInFlight           bool
 	mergeInFlight              bool
 	sendingNotes               bool
-	openProjDraft              string
-	openProjHandle             ui.Handle
+	openProjDraft              *ui.Signal[string]
+	openProjHandle             ui.Element
 	openProjInFlight           bool
 	openProjModalErr           string
 	openProjTargetHostID       string
 	openProjFocusPending       bool
-	projectModalOpen           bool
+	projectModalOpen           *ui.Signal[bool]
 	projectModalDismissedEmpty bool
 	browseDirInFlight          bool
 	bootConnecting             bool
@@ -204,29 +205,32 @@ type App struct {
 	envMode                     string
 	baseAccessBySession         map[string]protocol.AccessMode
 	defaultBaseAccess           protocol.AccessMode
-	accessPopoverOpen           bool
-	wherePopoverOpen            bool
+	accessPopoverOpen           *ui.Signal[bool]
+	wherePopoverOpen            *ui.Signal[bool]
 	whereSubmenu                string
-	whereCreateBranchDraft      string
-	whereCreateInputHandle      ui.Handle
+	whereCreateBranchDraft      *ui.Signal[string]
+	whereCreateInputHandle      ui.Element
 	whereCreateFocusPending     bool
 	whereCreateWasFocused       bool
-	whereBranchQuery            string
+	whereBranchQuery            *ui.Signal[string]
 	whereProjectQuery           string
-	whereBranchSearchHandle     ui.Handle
-	whereProjectSearchHandle    ui.Handle
+	whereProjectQuerySig        *ui.Signal[string]
+	whereBranchSearchHandle     ui.Element
+	whereProjectSearchHandle    ui.Element
 	whereSearchWasFocused       bool
 	whereSearchFocusPending     bool
 	whereArmedCreateKey         string                    // keyboard-armed "new worktree" row awaiting a second Enter
 	whereHighlightKey           string                    // keyboard/pointer highlighted row in the Worktree popover
+	whereArmedSig               *ui.Signal[string]        // reactive mirror of whereArmedCreateKey for in-place row styling
+	whereHighlightSig           *ui.Signal[string]        // reactive mirror of whereHighlightKey for in-place row styling
 	metaFade                    map[string]*metaFadeState // thread ID -> fading "· Thinking Xs ›" placeholder fragment
 	worktreeMoveInFlight        bool
 	worktreeSwitcherErr         string
-	modelPickerOpen             bool
+	modelPickerOpen             *ui.Signal[bool]
 	modelPickerExpanded         bool
 	modelPickerTab              string
-	modelPickerQuery            string
-	modelPickerSearchHandle     ui.Handle
+	modelPickerQuery            *ui.Signal[string]
+	modelPickerSearchHandle     ui.Element
 	modelPickerSearchWasFocused bool
 	harnessSwitchInFlight       bool
 	harnessSwitcherErr          string
@@ -235,13 +239,31 @@ type App struct {
 
 	settingsOpen          bool
 	settingsPage          string
-	settingsQuery         string
-	settingsSearchHandle  ui.Handle
+	settingsQuery         *ui.Signal[string]
+	settingsSearchHandle  ui.Element
 	prevCtxBeforeSettings vim.Context
-	editorCmdDraft        string
-	configWriteMu    sync.Mutex
-	configSaveNotice string
-	disabledPlugins  []string
+	editorCmdDraft        *ui.Signal[string]
+	configWriteMu         sync.Mutex
+	configSaveNotice      string
+	disabledPlugins       []string
+
+	// Fine-grained retained-signals layers (Layer A splits + Layer C persistent drafts + Layer D domain revisions)
+	sidebarWidthSig    *ui.Signal[float32]
+	rightPanelWidthSig *ui.Signal[float32]
+	titleEditDraft     *ui.Signal[string]
+	diffNoteDrafts     map[int]*ui.Signal[string]
+	planStepDrafts     map[int]*ui.Signal[string]
+	shellRev           *ui.Signal[uint64]
+	themeRev           *ui.Signal[uint64]
+	vimRev             *ui.Signal[uint64]
+	sidebarRev         *ui.Signal[uint64]
+	timelineRev        *ui.Signal[uint64]
+	composerRev        *ui.Signal[uint64]
+	diffRev            *ui.Signal[uint64]
+	planRev            *ui.Signal[uint64]
+	settingsRev        *ui.Signal[uint64]
+	overlayRev         *ui.Signal[uint64]
+	terminalRev        *ui.Signal[uint64]
 
 	toastMu      sync.Mutex
 	toastText    string
@@ -291,7 +313,7 @@ type App struct {
 	preferredSidebarWidth    float32
 	sidebarView              string
 	sidebarSort              string
-	sidebarGroupMenuOpen     bool
+	sidebarGroupMenuOpen     *ui.Signal[bool]
 	insetCards               bool
 	diffOrderMode            string
 	rightPanelOpen           bool
@@ -299,7 +321,7 @@ type App struct {
 	preferredRightPanelWidth float32
 	rightTab                 int
 	terminalOpen             bool
-	terminalHeight           float32
+	terminalHeight           *ui.Signal[float32]
 
 	// Theme & i18n state
 	themes             []ThemeSpec
@@ -314,7 +336,8 @@ type App struct {
 	flashRuntime           *flash.Runtime
 	whichKeyRuntime        *whichkey.Runtime
 	pluginMgr              *plugin.Manager
-	uiServices             ui.Services
+	uiCtxMu                sync.Mutex
+	uiCtx                  *ui.Context
 	fallbackClipboard      string
 	submitFocus            string
 	prevPaneCtx            vim.Context
@@ -327,13 +350,13 @@ type App struct {
 	dropNextAltText        bool
 
 	// Focus handles
-	modalRootHandle       ui.Handle
-	composerHandle        ui.Handle
-	searchHandle          ui.Handle
-	termHandle            ui.Handle
-	titleWrapHandle       ui.Handle
-	commitInputHandle     ui.Handle
-	noteHandles           map[int]ui.Handle
+	modalRootHandle       ui.Element
+	composerHandle        ui.Element
+	searchHandle          ui.Element
+	termHandle            ui.Element
+	titleWrapHandle       ui.Element
+	commitInputHandle     ui.Element
+	noteHandles           map[int]ui.Element
 	noteWasFocused        map[int]bool
 	pendingFocusNoteID    int
 	searchWasFocused      bool
@@ -347,38 +370,39 @@ type App struct {
 	forceWhichKey              bool
 	whichKeyMu                 sync.Mutex
 	whichKeyTimer              *time.Timer
+	whichKeyCancel             func()
 	lastFrameNow               time.Time
 	hasRenderedFrame           bool
-	pickerOpen                 bool
+	pickerOpen                 *ui.Signal[bool]
 	pickerWasOpen              bool
 	pickerExecuted             bool
-	pickerList                 ui.ListState
+	pickerList                 listHandle
 	pickerCategory             string
-	pickerQuery                string
+	pickerQuery                *ui.Signal[string]
 	pickerIdx                  int
 	pickerFocusPending         bool
-	pickerInputHandle          ui.Handle
+	pickerInputHandle          ui.Element
 	commandOpen                bool
 	commandWasFocused          bool
-	commandDraft               string
+	commandDraft               *ui.Signal[string]
 	commandErr                 string
 	commandFocusPending        bool
-	commandHandle              ui.Handle
+	commandHandle              ui.Element
 	commandHistory             []string
 	commandHistIdx             int
 	commandCompOrigin          string
 	commandCompIdx             int
 	timelineSearchOpen         bool
 	timelineSearchBackward     bool
-	timelineSearchQuery        string
+	timelineSearchQuery        *ui.Signal[string]
 	timelineSearchConfirmed    string
 	timelineSearchMatchIdx     int
 	timelineSearchFocusPending bool
 	timelineSearchWasFocused   bool
-	timelineSearchHandle       ui.Handle
+	timelineSearchHandle       ui.Element
 
 	// Projected workspace/session view state
-	sidebarQuery      string
+	sidebarQuery      *ui.Signal[string]
 	collapsedProjects map[string]bool
 	collapsedGroups   map[string]bool
 	selectedProjIdx   int
@@ -390,13 +414,13 @@ type App struct {
 	focusedMsgIdx     int
 	focusedCodeMsgIdx int
 	focusedCodeIdx    int
-	commitPopoverOpen bool
+	commitPopoverOpen *ui.Signal[bool]
 	commitStrategy    string
-	commitMsgDraft    string
+	commitMsgDraft    *ui.Signal[string]
 
 	// Timeline & composer modal buffers
-	timelineList               ui.ListState
-	timelineScroll             ui.ScrollState
+	timelineList               listHandle
+	timelineScroll             *ui.ScrollState
 	lastTimelineThreadID       string
 	lastTimelineMsgCount       int
 	lastTimelineLastMsgID      int
@@ -434,54 +458,55 @@ type App struct {
 	planTrayShowAll            bool
 
 	// Right panel Diff / Files / Plan & Settings scroll/inspector state
-	diffFiles           []protocol.DiffFileStat
-	parsedPatches       []editor.FilePatch
-	activeFileIdx       int
-	activeHunkIdx       int
-	diffState           *editor.DiffState
-	diffNotes           []diffNote
-	nextNoteID          int
-	planSteps           []protocol.PlanStep
-	planEditMode        bool
-	planDirty           bool
-	planSavingInFlight  bool
-	planSavingSessionID string
-	planEditBackup      []protocol.PlanStep
-	planEditOrigDirty   bool
-	planInputWasFocused bool
-	planNewStepDraft    string
-	planNewStepHandle   ui.Handle
-	planStepHandles     map[int]ui.Handle
-	filesListScroll     ui.ScrollState
-	planListScroll      ui.ScrollState
-	settingsScroll      ui.ScrollState
-	keymapRowsScroll    ui.ScrollState
-	keymapFilter        string
-	keymapFilterHandle  ui.Handle
-	keymapFilterMode    string
-	keymapEditOpen      bool
-	keymapEditActionID  string
-	keymapEditIsAdd     bool
-	keymapEditOrigSlot  *vim.BindingSlot
+	diffFiles               []protocol.DiffFileStat
+	parsedPatches           []editor.FilePatch
+	activeFileIdx           int
+	activeHunkIdx           int
+	diffState               *editor.DiffState
+	diffNotes               []diffNote
+	nextNoteID              int
+	planSteps               []protocol.PlanStep
+	planEditMode            bool
+	planDirty               bool
+	planSavingInFlight      bool
+	planSavingSessionID     string
+	planEditBackup          []protocol.PlanStep
+	planEditOrigDirty       bool
+	planInputWasFocused     bool
+	planNewStepDraft        *ui.Signal[string]
+	planNewStepHandle       ui.Element
+	planStepHandles         map[int]ui.Element
+	filesListScroll         *ui.ScrollState
+	planListScroll          *ui.ScrollState
+	settingsScroll          *ui.ScrollState
+	keymapRowsScroll        *ui.ScrollState
+	keymapFilter            *ui.Signal[string]
+	keymapFilterHandle      ui.Element
+	keymapFilterMode        string
+	keymapEditOpen          bool
+	keymapEditActionID      string
+	keymapEditIsAdd         bool
+	keymapEditOrigSlot      *vim.BindingSlot
 	keymapEditOrigIsDefault bool
 	keymapEditModeChoice    string
 	keymapEditContext       vim.Context
-	keymapEditSeq           string
+	keymapEditSeq           *ui.Signal[string]
 	keymapEditRecording     bool
 	keymapEditErr           string
-	keymapEditSeqHandle     ui.Handle
+	keymapEditSeqHandle     ui.Element
 
 	// Bottom Ghostty PTY drawer state
 	term                *terminal.Terminal
 	remotePTY           *client.PTYConn
 	ptyRawSink          func([]byte)
 	termErr             string
+	termFocusPending    bool
 	ptyEscMu            sync.Mutex
 	ptyEscTimer         *time.Timer
+	ptyEscCancel        func()
 	ptyEscDeadline      time.Time
 	ptyEscExpected      string
 	dropNextSpaceText   bool
-	nonModalTextFocused bool
 }
 
 // New constructs a new App and wires all interactive capabilities into ActionRegistry.
@@ -563,7 +588,7 @@ func New(opts Options) *App {
 		statusbarStyle:             "minimal",
 		imeMode:                    "remember",
 		editorCmd:                  "nvim",
-		editorCmdDraft:             "nvim",
+		editorCmdDraft:             ui.NewSignal("nvim"),
 		defaultEnvMode:             "local",
 		envMode:                    "local",
 		draftAccessMode:            protocol.AccessFullAuto,
@@ -580,7 +605,7 @@ func New(opts Options) *App {
 		preferredRightPanelWidth:   440,
 		rightTab:                   rightTabDiff,
 		terminalOpen:               false,
-		terminalHeight:             210,
+		terminalHeight:             ui.NewSignal(float32(210)),
 		themes:                     BuiltinThemes(),
 		themeIdx:                   0,
 		localeOverride:             opts.InitialLocale,
@@ -594,9 +619,9 @@ func New(opts Options) *App {
 		prevCtxBeforeOvl:           vim.CtxTimeline,
 		collapsedProjects:          make(map[string]bool),
 		collapsedGroups:            make(map[string]bool),
-		noteHandles:                make(map[int]ui.Handle),
+		noteHandles:                make(map[int]ui.Element),
 		noteWasFocused:             make(map[int]bool),
-		planStepHandles:            make(map[int]ui.Handle),
+		planStepHandles:            make(map[int]ui.Element),
 		focusedMsgIdx:              -1,
 		focusedCodeMsgIdx:          -1,
 		focusedCodeIdx:             -1,
@@ -614,6 +639,12 @@ func New(opts Options) *App {
 			Reveal: &markdown.Reveal{Unit: markdown.ByWord},
 		},
 	}
+	app.timelineScroll = ui.NewScrollState()
+	app.filesListScroll = ui.NewScrollState()
+	app.planListScroll = ui.NewScrollState()
+	app.settingsScroll = ui.NewScrollState()
+	app.keymapRowsScroll = ui.NewScrollState()
+	app.initSignals()
 	if opts.InitialLocale != "" {
 		app.localePinnedByUser = true
 	}
@@ -647,9 +678,7 @@ func New(opts Options) *App {
 	if app.pool != nil {
 		app.poolUnsub = app.pool.Subscribe(func() {
 			app.poolDirty.Store(true)
-			if app.win != nil {
-				app.win.Invalidate()
-			}
+			app.invalidateUI()
 		})
 		app.syncFromPool()
 		if app.autoConnectLocal {
@@ -742,20 +771,30 @@ func (app *App) cancelTimeoutTimer() {
 
 func (app *App) writeClipboardText(text string) {
 	app.fallbackClipboard = text
-	app.uiServices.WriteClipboard(text)
+	app.uiCtxMu.Lock()
+	c := app.uiCtx
+	app.uiCtxMu.Unlock()
+	if c != nil {
+		c.WriteClipboard(text)
+	}
 }
 
 func (app *App) readClipboardText() string {
-	if s := app.uiServices.ReadClipboard(); s != "" {
-		return s
+	app.uiCtxMu.Lock()
+	c := app.uiCtx
+	app.uiCtxMu.Unlock()
+	if c != nil {
+		if s := c.Clipboard().Text(); s != "" {
+			return s
+		}
 	}
 	return app.fallbackClipboard
 }
 
 func (app *App) invalidateUI() {
-	if app.win != nil {
-		app.win.Invalidate()
-	}
+	app.postUI(func() {
+		app.drainAllAsyncAndSync()
+	})
 }
 
 func normalizeWorkspacePaneContext(ctx vim.Context) vim.Context {
@@ -800,9 +839,11 @@ func (app *App) focusPaneContext(ctx vim.Context) {
 		app.toggleTerminal(true)
 	case vim.CtxSidebar:
 		app.sidebarOpen = true
+		app.notifyShell()
 		app.returnToNormalFocus(vim.CtxSidebar)
 	case vim.CtxDiff:
 		app.rightPanelOpen = true
+		app.notifyShell()
 		app.returnToNormalFocus(vim.CtxDiff)
 	default:
 		app.returnToNormalFocus(vim.CtxTimeline)
@@ -826,16 +867,14 @@ func (app *App) restoreFocusAfterWorkspaceSplitToggle() {
 }
 
 func (app *App) hasComposerNonModalPopoverOpen() bool {
-	return app != nil && (app.accessPopoverOpen || app.wherePopoverOpen || app.modelPickerOpen || app.commitPopoverOpen)
+	return app != nil && (app.accessPopoverOpen.Peek() || app.wherePopoverOpen.Peek() || app.modelPickerOpen.Peek() || app.commitPopoverOpen.Peek())
 }
 
 func (app *App) isComposerInputBlocked() bool {
 	return app != nil && (app.isStrictModalOpen() ||
 		app.hasComposerNonModalPopoverOpen() ||
-		app.settingsOpen ||
-		app.pickerOpen ||
-		app.commandOpen ||
-		app.remoteModalOpen ||
+		app.settingsOpen || app.pickerOpen.Peek() ||
+		app.commandOpen || app.remoteModalOpen.Peek() ||
 		app.isFlashActive())
 }
 
@@ -849,30 +888,33 @@ func (app *App) closeComposerNonModalPopovers() {
 	if app == nil {
 		return
 	}
-	app.commitPopoverOpen = false
+	app.commitPopoverOpen.Set(false)
 	app.commitInputWasFocused = false
-	app.accessPopoverOpen = false
-	app.wherePopoverOpen = false
+	app.accessPopoverOpen.Set(false)
+	app.wherePopoverOpen.Set(false)
 	app.whereSubmenu = ""
 	app.resetWhereCreateState()
-	app.whereBranchQuery = ""
+	app.whereBranchQuery.Set("")
 	app.whereProjectQuery = ""
+	app.whereProjectQuerySig.Set("")
 	app.whereSearchWasFocused = false
 	app.whereSearchFocusPending = false
 	app.resetWhereKeyboardState()
 	app.worktreeSwitcherErr = ""
-	app.modelPickerOpen = false
+	app.modelPickerOpen.Set(false)
 	app.modelPickerExpanded = false
-	app.modelPickerQuery = ""
+	app.modelPickerQuery.Set("")
 	app.modelPickerSearchWasFocused = false
 	app.harnessSwitcherErr = ""
+	app.notifyOverlay()
+	app.notifyComposer()
 }
 
 func (app *App) handleComposerNonModalPopoverEscape() bool {
 	if app == nil || !app.hasComposerNonModalPopoverOpen() {
 		return false
 	}
-	if app.modelPickerOpen {
+	if app.modelPickerOpen.Peek() {
 		if app.harnessSwitchInFlight {
 			return true
 		}
@@ -880,8 +922,9 @@ func (app *App) handleComposerNonModalPopoverEscape() bool {
 			if th := app.activeThread(); th != nil || app.activeProject() != nil {
 				if _, mod := app.resolveActiveModelInfo(th); len(mod.Efforts) > 1 {
 					app.modelPickerExpanded = false
-					app.modelPickerQuery = ""
+					app.modelPickerQuery.Set("")
 					app.modelPickerSearchWasFocused = false
+					app.notifyOverlay()
 					return true
 				}
 			}
@@ -889,7 +932,7 @@ func (app *App) handleComposerNonModalPopoverEscape() bool {
 		app.closeModelPicker()
 		return true
 	}
-	if app.wherePopoverOpen {
+	if app.wherePopoverOpen.Peek() {
 		if app.worktreeMoveInFlight {
 			return true
 		}
@@ -898,32 +941,36 @@ func (app *App) handleComposerNonModalPopoverEscape() bool {
 			return true
 		}
 		if app.whereArmedCreateKey != "" {
-			app.whereArmedCreateKey = ""
+			app.setWhereArmed("")
 			return true
 		}
 		if app.whereSubmenu != "" {
 			app.whereSubmenu = ""
 			app.resetWhereCreateState()
 			app.whereProjectQuery = ""
+			app.whereProjectQuerySig.Set("")
 			app.whereSearchWasFocused = false
+			app.notifyOverlay()
 			return true
 		}
 		app.closeWherePopover()
 		return true
 	}
-	if app.accessPopoverOpen {
+	if app.accessPopoverOpen.Peek() {
 		app.closeAccessPopover()
 		return true
 	}
-	if app.commitPopoverOpen {
+	if app.commitPopoverOpen.Peek() {
 		if app.mergeInFlight {
 			return true
 		}
 		app.mergeConflict = nil
 		app.mergeErrText = ""
-		app.commitPopoverOpen = false
+		app.commitPopoverOpen.Set(false)
 		app.commitInputWasFocused = false
 		app.returnFocusFromComposerPopover()
+		app.notifyDiff()
+		app.notifyOverlay()
 		return true
 	}
 	return false
@@ -990,6 +1037,9 @@ func (app *App) blurWorkspaceRootFocus(ctx vim.Context) {
 	app.vim.SetMode(vim.ModeNormal)
 	app.vim.SetContext(ctx)
 	app.modalRootHandle.Focus()
+	app.notifyVim()
+	app.notifyTimeline()
+	app.notifyOverlay()
 }
 
 func (app *App) returnToNormalFocus(ctx vim.Context) {
@@ -1066,6 +1116,7 @@ func (app *App) applyVimMode(enabled bool) {
 			}
 			app.composerCtrl.state.CursorShape = editor.CursorBar
 			app.composerCtrl.state.NoInputMethod = false
+			app.composerCtrl.state.Refresh()
 		}
 		app.resetComposerAutocompleteForContextSwitch()
 
@@ -1075,6 +1126,7 @@ func (app *App) applyVimMode(enabled bool) {
 				app.vim.SetContext(vim.CtxTimeline)
 			}
 		}
+		app.notifyAll()
 		return
 	}
 
@@ -1090,6 +1142,7 @@ func (app *App) applyVimMode(enabled bool) {
 			app.returnToNormalFocus(vim.CtxTimeline)
 		}
 	}
+	app.notifyAll()
 }
 
 func (app *App) dismissAllTransientOverlays(keepSecurity bool) {
@@ -1105,16 +1158,16 @@ func (app *App) dismissAllTransientOverlays(keepSecurity bool) {
 		_, _ = app.flashRuntime.HandleKey("<Esc>")
 	}
 	app.flashActive = false
-	app.pickerOpen = false
+	app.pickerOpen.Set(false)
 	app.pickerWasOpen = false
 	app.commandOpen = false
 	app.commandWasFocused = false
 	app.commandErr = ""
-	app.remoteModalOpen = false
+	app.remoteModalOpen.Set(false)
 	app.remoteModalWasOpen = false
-	app.projectModalOpen = false
+	app.projectModalOpen.Set(false)
 	app.openProjModalErr = ""
-	app.sidebarGroupMenuOpen = false
+	app.sidebarGroupMenuOpen.Set(false)
 	if app.timelineSearchOpen {
 		app.timelineSearchOpen = false
 		app.timelineSearchFocusPending = false
@@ -1125,6 +1178,9 @@ func (app *App) dismissAllTransientOverlays(keepSecurity bool) {
 	if !keepSecurity {
 		app.securityAlert = nil
 	}
+	app.notifyOverlay()
+	app.notifyVim()
+	app.notifyTimeline()
 }
 
 func (app *App) selectActiveThread(th *threadItem) {
@@ -1165,8 +1221,8 @@ func (app *App) selectActiveThread(th *threadItem) {
 		app.timelineVisualMsgIdx = -1
 		app.timelineVisualCtrl = nil
 		app.resetTimelineViewportForSwitch(false)
-		app.commitPopoverOpen = false
-		app.commitMsgDraft = ""
+		app.commitPopoverOpen.Set(false)
+		app.commitMsgDraft.Set("")
 		app.mergeConflict = nil
 		app.mergeErrText = ""
 		app.planEditMode = false
@@ -1174,21 +1230,22 @@ func (app *App) selectActiveThread(th *threadItem) {
 		app.planEditBackup = nil
 		app.planEditOrigDirty = false
 		app.planInputWasFocused = false
-		app.planNewStepDraft = ""
-		app.accessPopoverOpen = false
-		app.sidebarGroupMenuOpen = false
-		app.wherePopoverOpen = false
+		app.planNewStepDraft.Set("")
+		app.accessPopoverOpen.Set(false)
+		app.sidebarGroupMenuOpen.Set(false)
+		app.wherePopoverOpen.Set(false)
 		app.whereSubmenu = ""
 		app.resetWhereCreateState()
-		app.whereBranchQuery = ""
+		app.whereBranchQuery.Set("")
 		app.whereProjectQuery = ""
+		app.whereProjectQuerySig.Set("")
 		app.whereSearchWasFocused = false
 		app.whereSearchFocusPending = false
 		app.resetWhereKeyboardState()
 		app.worktreeSwitcherErr = ""
-		app.modelPickerOpen = false
+		app.modelPickerOpen.Set(false)
 		app.modelPickerExpanded = false
-		app.modelPickerQuery = ""
+		app.modelPickerQuery.Set("")
 		app.modelPickerSearchWasFocused = false
 		app.harnessSwitcherErr = ""
 		app.resetComposerAutocompleteForContextSwitch()
@@ -1199,6 +1256,8 @@ func (app *App) selectActiveThread(th *threadItem) {
 	if switching {
 		app.focusStandardComposerIfReady()
 	}
+	app.notifyWorkspace()
+	app.notifyOverlay()
 }
 
 func (app *App) resetTimelineViewportForSwitch(pinToLatest bool) {
@@ -1219,7 +1278,7 @@ func (app *App) scrollTimelineToLatestOnSend() {
 	if th := app.activeThread(); th != nil && len(th.Messages) > 0 {
 		app.focusedMsgIdx = len(th.Messages) - 1
 	}
-	if !app.timelineList.AtEnd() || app.timelineScrollDetached || (app.timelineScroll.MaxY > 0 && app.timelineScroll.Y < app.timelineScroll.MaxY-2) {
+	if !app.timelineList.AtEnd() || app.timelineScrollDetached || (app.timelineScroll.MaxY() > 0 && app.timelineScroll.Y() < app.timelineScroll.MaxY()-2) {
 		app.timelineList.ScrollToEnd()
 	}
 	app.timelineScrollDetached = false
@@ -1235,6 +1294,7 @@ func (app *App) setLocale(next string) {
 		mygo.App.SetLocale(next)
 		app.win.SetTitle(app.msgs().AppTitle())
 	}
+	app.notifyAll()
 }
 
 func (app *App) stopToastTimer() {
@@ -1250,6 +1310,7 @@ func (app *App) clearToast() {
 	app.stopToastTimer()
 	app.toastText = ""
 	app.toastIsError = false
+	app.notifyOverlay()
 }
 
 func (app *App) showToast(msg string, isError bool) {
@@ -1260,6 +1321,7 @@ func (app *App) showToast(msg string, isError bool) {
 	app.stopToastTimer()
 	app.toastText = msg
 	app.toastIsError = isError
+	app.notifyOverlay()
 	if app.headless || app.win == nil {
 		return
 	}
@@ -1278,12 +1340,11 @@ func (app *App) scheduleToastAutoDismiss() {
 		app.toastMu.Lock()
 		app.toastTimer = nil
 		app.toastMu.Unlock()
-		if app.win != nil {
-			app.win.Update(func() {
-				app.toastText = ""
-				app.toastIsError = false
-			})
-		}
+		app.postUI(func() {
+			app.toastText = ""
+			app.toastIsError = false
+			app.notifyOverlay()
+		})
 	})
 	app.toastMu.Unlock()
 }
@@ -1313,6 +1374,8 @@ func (app *App) stopPairCopyTimer() {
 func (app *App) markCopiedFeedback(target string) {
 	app.pairCopyTarget = target
 	app.pairCopyUntil = app.clockNow().Add(1500 * time.Millisecond)
+	app.notifyOverlay()
+	app.notifySettings()
 	app.stopPairCopyTimer()
 	if app.headless || app.win == nil {
 		return
@@ -1322,13 +1385,16 @@ func (app *App) markCopiedFeedback(target string) {
 		app.pairTickMu.Lock()
 		app.pairCopyTimer = nil
 		app.pairTickMu.Unlock()
-		app.invalidateUI()
+		app.postUI(func() {
+			app.notifyOverlay()
+			app.notifySettings()
+		})
 	})
 	app.pairTickMu.Unlock()
 }
 
 func (app *App) startPairingTicker() {
-	hostsVisible := app.remoteModalOpen || (app.settingsOpen && app.settingsPage == settingsPageHosts)
+	hostsVisible := app.remoteModalOpen.Peek() || (app.settingsOpen && app.settingsPage == settingsPageHosts)
 	if app.headless || app.win == nil || !hostsVisible || app.activePairBundle == nil {
 		return
 	}
@@ -1351,7 +1417,10 @@ func (app *App) startPairingTicker() {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				app.invalidateUI()
+				app.postUI(func() {
+					app.notifyOverlay()
+					app.notifySettings()
+				})
 			}
 		}
 	}()
@@ -1405,6 +1474,7 @@ func (app *App) dismissOptimisticMessage(clientMsgID string) {
 			kept = append(kept, msg)
 		}
 		th.Messages = kept
+		app.notifyTimeline()
 	}
 }
 
@@ -1485,25 +1555,39 @@ func (app *App) CurrentThemeName() string { return app.currentTheme().Name }
 func (app *App) EffectiveLocale() string { return app.effectiveLocale() }
 
 // IsProjectModalOpen reports whether the strict Open Project modal is open.
-func (app *App) IsProjectModalOpen() bool { return app.projectModalOpen }
+func (app *App) IsProjectModalOpen() bool {
+	return app.projectModalOpen.Peek()
+}
 
 // IsHarnessSwitcherOpen reports whether the unified Model & Harness Picker popover is open.
-func (app *App) IsHarnessSwitcherOpen() bool { return app.modelPickerOpen }
+func (app *App) IsHarnessSwitcherOpen() bool {
+	return app.modelPickerOpen.Peek()
+}
 
 // IsModelPickerOpen reports whether the Zeron unified ModelPicker popover is open.
-func (app *App) IsModelPickerOpen() bool { return app.modelPickerOpen }
+func (app *App) IsModelPickerOpen() bool {
+	return app.modelPickerOpen.Peek()
+}
 
 // IsModelPickerExpanded reports whether the Zeron ModelPicker is in Stage 2 (expanded catalog).
-func (app *App) IsModelPickerExpanded() bool { return app.modelPickerOpen && app.modelPickerExpanded }
+func (app *App) IsModelPickerExpanded() bool {
+	return app.modelPickerOpen.Peek() && app.modelPickerExpanded
+}
 
 // IsAccessPopoverOpen reports whether the Zeron Access & Plan popover is open.
-func (app *App) IsAccessPopoverOpen() bool { return app.accessPopoverOpen }
+func (app *App) IsAccessPopoverOpen() bool {
+	return app.accessPopoverOpen.Peek()
+}
 
 // IsWorktreeSwitcherOpen reports whether the Zeron Place / Work-in / Branch popover is open.
-func (app *App) IsWorktreeSwitcherOpen() bool { return app.wherePopoverOpen }
+func (app *App) IsWorktreeSwitcherOpen() bool {
+	return app.wherePopoverOpen.Peek()
+}
 
 // IsWherePopoverOpen reports whether the Zeron Place / Work-in / Branch popover is open.
-func (app *App) IsWherePopoverOpen() bool { return app.wherePopoverOpen }
+func (app *App) IsWherePopoverOpen() bool {
+	return app.wherePopoverOpen.Peek()
+}
 
 // IsComposerAutocompleteOpen reports whether the inline @file or /command autocomplete popover is open.
 func (app *App) IsComposerAutocompleteOpen() bool { return app.isComposerAutocompleteOpen() }
@@ -1553,7 +1637,9 @@ func (app *App) SidebarView() string { return app.sidebarView }
 func (app *App) SidebarSort() string { return app.sidebarSort }
 
 // IsSidebarGroupMenuOpen reports whether the sidebar classification & sort popover is open.
-func (app *App) IsSidebarGroupMenuOpen() bool { return app.sidebarGroupMenuOpen }
+func (app *App) IsSidebarGroupMenuOpen() bool {
+	return app.sidebarGroupMenuOpen.Peek()
+}
 
 // InsetCards reports whether Zeron v3 inset card framing is enabled.
 func (app *App) InsetCards() bool { return app.insetCards }
@@ -1757,7 +1843,7 @@ func (app *App) ComposerCursor() int {
 func (app *App) FocusedMessageIndex() int { return app.focusedMsgIdx }
 
 // TimelineScrollY returns the current vertical scroll offset of the Chat Timeline.
-func (app *App) TimelineScrollY() float32 { return app.timelineScroll.Y }
+func (app *App) TimelineScrollY() float32 { return app.timelineScroll.Y() }
 
 // ActiveDiffFileIndex returns the selected right-panel diff file index.
 func (app *App) ActiveDiffFileIndex() int { return app.activeFileIdx }
@@ -1863,7 +1949,7 @@ func (app *App) selectProject(projIdx int) {
 	if app.collapsedProjects != nil {
 		app.collapsedProjects[pg.ID] = false
 	}
-	app.sidebarGroupMenuOpen = false
+	app.sidebarGroupMenuOpen.Set(false)
 	if len(pg.Threads) > 0 {
 		app.draftProjectMode = false
 		app.rebuildFlatThreads()
@@ -1881,21 +1967,22 @@ func (app *App) selectProject(projIdx int) {
 		app.timelineVisualMsgIdx = -1
 		app.timelineVisualCtrl = nil
 		app.resetTimelineViewportForSwitch(false)
-		app.commitPopoverOpen = false
-		app.accessPopoverOpen = false
-		app.sidebarGroupMenuOpen = false
-		app.wherePopoverOpen = false
+		app.commitPopoverOpen.Set(false)
+		app.accessPopoverOpen.Set(false)
+		app.sidebarGroupMenuOpen.Set(false)
+		app.wherePopoverOpen.Set(false)
 		app.whereSubmenu = ""
 		app.resetWhereCreateState()
-		app.whereBranchQuery = ""
+		app.whereBranchQuery.Set("")
 		app.whereProjectQuery = ""
+		app.whereProjectQuerySig.Set("")
 		app.whereSearchWasFocused = false
 		app.whereSearchFocusPending = false
 		app.resetWhereKeyboardState()
 		app.worktreeSwitcherErr = ""
-		app.modelPickerOpen = false
+		app.modelPickerOpen.Set(false)
 		app.modelPickerExpanded = false
-		app.modelPickerQuery = ""
+		app.modelPickerQuery.Set("")
 		app.draftWorktreeID = ""
 		app.draftWorktreeBranch = ""
 		app.draftCreateWorktree = false
@@ -1908,8 +1995,11 @@ func (app *App) selectProject(projIdx int) {
 		app.lastSyncedPatch = ""
 		if app.diffState != nil {
 			app.diffState.SetPatch(editor.FilePatch{})
+			app.diffState.Refresh()
 		}
 		app.focusStandardComposerIfReady()
+		app.notifyWorkspace()
+		app.notifyOverlay()
 	}
 }
 
@@ -1940,7 +2030,7 @@ func deriveSessionTitleFromPrompt(prompt string, fallback string) string {
 
 func (app *App) rebuildFlatThreads() {
 	app.flatThreads = app.flatThreads[:0]
-	q := strings.ToLower(strings.TrimSpace(app.sidebarQuery))
+	q := strings.ToLower(strings.TrimSpace(app.sidebarQuery.Peek()))
 	mode := client.NormalizeSidebarGroupMode(app.sidebarView)
 	sortOrder := client.NormalizeSidebarSortOrder(app.sidebarSort)
 
@@ -2063,28 +2153,27 @@ func (app *App) initDiffView() {
 	app.diffState.OnGutterButton = func(r editor.DiffLineRange) {
 		app.addInlineNote(r.Side, r.End)
 	}
-	app.diffState.RenderAnnotation = func(c *ui.Context, a editor.DiffAnnotation) {
+	app.diffState.RenderAnnotation = func(a editor.DiffAnnotation) {
 		noteID, ok := a.Key.(int)
 		if !ok {
 			return
 		}
-		app.renderDiffNoteCard(c, noteID)
+		app.renderDiffNoteCard(noteID)
 	}
-	app.diffState.RenderHunkActions = func(c *ui.Context, bar ui.Element, a *editor.DiffHunkActions) {
+	app.diffState.RenderHunkActions = func(bar ui.Element, a *editor.DiffHunkActions) {
+		c := ui.Current()
 		t := c.Theme()
 		m := app.msgs()
-		bar.Row().Gap(t.Space(1))
+		bar.Style(style.Direction(style.Horizontal), style.Gap(t.Space(1)))
 		bar.Children(func() {
-			if ui.Button(c.Key(fmt.Sprintf("hunk-revert-%d", a.Index)), m.DiffRevertHunk()).
-				Padding(1, 6).
-				Clicked() {
-				app.revertDiffHunk(a.Index)
-			}
-			if ui.Button(c.Key(fmt.Sprintf("hunk-keep-%d", a.Index)), m.DiffKeepHunk()).
-				Padding(1, 6).
-				Clicked() {
-				app.applyDiffHunk(a.Index)
-			}
+			ui.Button(m.DiffRevertHunk()).Key(fmt.Sprintf("hunk-revert-%d", a.Index)).Style(style.Padding(1, 6)).
+				OnClick(func() {
+					app.revertDiffHunk(a.Index)
+				})
+			ui.Button(m.DiffKeepHunk()).Key(fmt.Sprintf("hunk-keep-%d", a.Index)).Style(style.Padding(1, 6)).
+				OnClick(func() {
+					app.applyDiffHunk(a.Index)
+				})
 		})
 	}
 	if len(app.parsedPatches) > 0 {
@@ -2121,9 +2210,13 @@ func (app *App) selectDiffFile(idx int) {
 		app.diffState.SetPatch(app.parsedPatches[idx])
 	}
 	app.syncDiffAnnotations()
+	app.notifyDiff()
 }
 
 func (app *App) syncDiffAnnotations() {
+	if app.diffState == nil {
+		return
+	}
 	app.diffState.Annotations = app.diffState.Annotations[:0]
 	for _, n := range app.diffNotes {
 		if n.FileIdx != app.activeFileIdx {
@@ -2140,23 +2233,28 @@ func (app *App) syncDiffAnnotations() {
 			Key:    n.ID,
 		})
 	}
+	app.diffState.Refresh()
 }
 
 func (app *App) addInlineNote(side editor.DiffSide, line int) {
 	noteID := app.nextNoteID
+	initialText := app.msgs().DiffDefaultNoteTemplate(line + 1)
 	app.diffNotes = append(app.diffNotes, diffNote{
 		ID:      noteID,
 		FileIdx: app.activeFileIdx,
 		Side:    side,
 		Line:    max(0, line),
-		Text:    app.msgs().DiffDefaultNoteTemplate(line + 1),
+		Text:    initialText,
 	})
+	app.diffNoteDraft(noteID, initialText).Set(initialText)
 	app.nextNoteID++
 	app.cancelComposerFocusPending()
 	app.pendingFocusNoteID = noteID
 	app.vim.SetMode(vim.ModeDiffNote)
 	app.vim.SetContext(vim.CtxDiff)
 	app.syncDiffAnnotations()
+	app.notifyDiff()
+	app.notifyVim()
 }
 
 func (app *App) sendAllDiffNotes() {
@@ -2193,6 +2291,7 @@ func (app *App) sendAllDiffNotes() {
 		sessID := th.ID
 		app.sendingNotes = true
 		app.scrollTimelineToLatestOnSend()
+		app.notifyDiff()
 		app.bgWG.Add(1)
 		go func() {
 			defer app.bgWG.Done()
@@ -2298,8 +2397,8 @@ func (app *App) moveNav(delta int) {
 	switch app.vim.Context() {
 	case vim.CtxDiff:
 		if app.rightTab == rightTabPlan {
-			maxY := max(float32(0), app.planListScroll.MaxY)
-			app.planListScroll.Y = max(0, min(maxY, app.planListScroll.Y+float32(delta)*48))
+			maxY := max(float32(0), app.planListScroll.MaxY())
+			app.planListScroll.ScrollTo(app.planListScroll.X(), max(0, min(maxY, app.planListScroll.Y()+float32(delta)*48)))
 			return
 		}
 		ordered := app.orderedDiffFiles()
@@ -2320,9 +2419,9 @@ func (app *App) moveNav(delta int) {
 			app.selectActiveThread(app.activeThread())
 		}
 	default: // CtxTimeline / CtxChat primary buffer
-		prevY := app.timelineScroll.Y
+		prevY := app.timelineScroll.Y()
 		app.timelineScrollBy(float32(delta) * 52)
-		if app.timelineScroll.MaxY <= 0 || app.timelineScroll.Y == prevY {
+		if app.timelineScroll.MaxY() <= 0 || app.timelineScroll.Y() == prevY {
 			th := app.activeThread()
 			if th != nil && len(th.Messages) > 0 {
 				if app.focusedMsgIdx < 0 || app.focusedMsgIdx >= len(th.Messages) {
@@ -2335,6 +2434,7 @@ func (app *App) moveNav(delta int) {
 				app.timelineScrollDetached = true
 				app.timelineList.HoldPlace()
 				app.timelineList.ScrollIntoView(app.focusedMsgIdx)
+				app.notifyTimeline()
 			}
 		}
 	}
@@ -2345,9 +2445,9 @@ func (app *App) jumpNavExtreme(top bool, count int) {
 	case vim.CtxDiff:
 		if app.rightTab == rightTabPlan {
 			if top {
-				app.planListScroll.Y = 0
+				app.planListScroll.ScrollTo(app.planListScroll.X(), 0)
 			} else {
-				app.planListScroll.Y = max(0, app.planListScroll.MaxY)
+				app.planListScroll.ScrollTo(app.planListScroll.X(), max(0, app.planListScroll.MaxY()))
 			}
 			return
 		}
@@ -2386,6 +2486,7 @@ func (app *App) jumpNavExtreme(top bool, count int) {
 				app.timelineScrollDetached = true
 				app.timelineList.HoldPlace()
 				app.timelineList.ScrollIntoView(idx)
+				app.notifyTimeline()
 				return
 			}
 			if top {
@@ -2393,17 +2494,18 @@ func (app *App) jumpNavExtreme(top bool, count int) {
 				app.timelinePinToLatest = false
 				app.timelineProgrammaticScroll = true
 				app.timelineScrollDetached = true
-				app.timelineScroll.Y = 0
+				app.timelineScroll.ScrollTo(app.timelineScroll.X(), 0)
 				app.timelineList.HoldPlace()
-				app.timelineList.ScrollTo(0, ui.Start)
+				app.timelineList.ScrollTo(0, style.Start)
 			} else {
 				app.focusedMsgIdx = len(th.Messages) - 1
 				app.timelinePinToLatest = false
 				app.timelineProgrammaticScroll = true
 				app.timelineScrollDetached = false
-				app.timelineScroll.Y = max(0, app.timelineScroll.MaxY)
+				app.timelineScroll.ScrollTo(app.timelineScroll.X(), max(0, app.timelineScroll.MaxY()))
 				app.timelineList.ScrollToEnd()
 			}
+			app.notifyTimeline()
 		}
 	}
 }
@@ -2421,6 +2523,7 @@ func (app *App) toggleActiveThoughtFold() {
 				app.peerCardExpanded = make(map[string]bool)
 			}
 			app.peerCardExpanded[key] = !app.peerCardExpanded[key]
+			app.notifyTimeline()
 			return
 		}
 		if msg.ThoughtText != "" {
@@ -2428,6 +2531,7 @@ func (app *App) toggleActiveThoughtFold() {
 			if msg.MsgKey != "" {
 				app.thoughtExpanded[msg.MsgKey] = msg.ThoughtOpen
 			}
+			app.notifyTimeline()
 			return
 		}
 	}
@@ -2438,6 +2542,7 @@ func (app *App) toggleActiveThoughtFold() {
 				app.peerCardExpanded = make(map[string]bool)
 			}
 			app.peerCardExpanded[key] = !app.peerCardExpanded[key]
+			app.notifyTimeline()
 			return
 		}
 		if th.Messages[i].ThoughtText != "" {
@@ -2445,6 +2550,7 @@ func (app *App) toggleActiveThoughtFold() {
 			if th.Messages[i].MsgKey != "" {
 				app.thoughtExpanded[th.Messages[i].MsgKey] = th.Messages[i].ThoughtOpen
 			}
+			app.notifyTimeline()
 			return
 		}
 	}
@@ -2463,6 +2569,7 @@ func (app *App) toggleActiveToolsFold() {
 		if hasWork(msg) {
 			key := msg.toolFoldKey()
 			app.toolsExpanded[key] = !app.toolsExpanded[key]
+			app.notifyTimeline()
 			return
 		}
 	}
@@ -2470,6 +2577,7 @@ func (app *App) toggleActiveToolsFold() {
 		if hasWork(th.Messages[i]) {
 			key := th.Messages[i].toolFoldKey()
 			app.toolsExpanded[key] = !app.toolsExpanded[key]
+			app.notifyTimeline()
 			return
 		}
 	}
@@ -2512,6 +2620,9 @@ func (app *App) enterPlanEditMode() {
 	app.planEditMode = true
 	app.rightPanelOpen = true
 	app.rightTab = rightTabPlan
+	app.notifyShell()
+	app.notifyDiff()
+	app.notifyPlan()
 }
 
 func (app *App) cancelPlanEditMode() {
@@ -2522,13 +2633,15 @@ func (app *App) cancelPlanEditMode() {
 	app.planDirty = app.planEditOrigDirty
 	app.planEditBackup = nil
 	app.planEditOrigDirty = false
-	app.planNewStepDraft = ""
+	app.planNewStepDraft.Set("")
 	app.planEditMode = false
 	app.planInputWasFocused = false
 	clear(app.planStepHandles)
+	clear(app.planStepDrafts)
 	if app.vim.Mode() == vim.ModeInsert && app.vim.Context() != vim.CtxComposer {
 		app.returnToNormalFocus(vim.CtxDiff)
 	}
+	app.notifyPlan()
 }
 
 func (app *App) deletePlanStep(idx int) {
@@ -2537,7 +2650,7 @@ func (app *App) deletePlanStep(idx int) {
 	}
 	app.planSteps = append(app.planSteps[:idx], app.planSteps[idx+1:]...)
 	app.planDirty = true
-	nextHandles := make(map[int]ui.Handle, len(app.planSteps))
+	nextHandles := make(map[int]ui.Element, len(app.planSteps))
 	for k, h := range app.planStepHandles {
 		if k < idx {
 			nextHandles[k] = h
@@ -2546,6 +2659,8 @@ func (app *App) deletePlanStep(idx int) {
 		}
 	}
 	app.planStepHandles = nextHandles
+	clear(app.planStepDrafts)
+	app.notifyPlan()
 }
 
 func (app *App) togglePlanEditMode() {
@@ -2563,6 +2678,7 @@ func (app *App) togglePlanEditMode() {
 	if app.vim.Mode() == vim.ModeInsert && app.vim.Context() != vim.CtxComposer {
 		app.returnToNormalFocus(vim.CtxDiff)
 	}
+	app.notifyPlan()
 }
 
 func (app *App) submitRevisedPlan() {
@@ -2606,6 +2722,7 @@ func (app *App) submitRevisedPlan() {
 		app.planSavingInFlight = true
 		app.planSavingSessionID = sessID
 		app.scrollTimelineToLatestOnSend()
+		app.notifyPlan()
 		app.bgWG.Add(1)
 		go func() {
 			defer app.bgWG.Done()
@@ -2653,6 +2770,8 @@ func (app *App) submitRevisedPlan() {
 	app.planInputWasFocused = false
 	app.showToast(app.msgs().PlanRevisedToast(), false)
 	app.returnToNormalFocus(vim.CtxDiff)
+	app.notifyPlan()
+	app.notifyTimeline()
 }
 
 func parseCountArg(args map[string]string) int {
@@ -2720,7 +2839,7 @@ func (app *App) registerActions() {
 		}
 		if (ctx == vim.CtxTimeline || ctx == vim.CtxChat) && app.timelineSearchConfirmed != "" {
 			app.timelineSearchConfirmed = ""
-			app.timelineSearchQuery = ""
+			ensureString(&app.timelineSearchQuery).Set("")
 			app.timelineSearchMatchIdx = 0
 		}
 		app.dismissAllTransientOverlays(true)
@@ -2823,6 +2942,7 @@ func (app *App) registerActions() {
 			return nil
 		}
 		app.sidebarOpen = true
+		app.notifyShell()
 		app.returnToNormalFocus(vim.CtxSidebar)
 		return nil
 	})
@@ -2833,6 +2953,7 @@ func (app *App) registerActions() {
 			return nil
 		}
 		app.rightPanelOpen = true
+		app.notifyShell()
 		app.returnToNormalFocus(vim.CtxDiff)
 		return nil
 	})
@@ -2902,6 +3023,7 @@ func (app *App) registerActions() {
 
 	reg.Register(vim.ActionToggleSidebar, "Toggle collapsible sidebar", func(map[string]string) error {
 		app.sidebarOpen = !app.sidebarOpen
+		app.notifyShell()
 		if !app.sidebarOpen && app.vim.Context() == vim.CtxSidebar {
 			app.returnToNormalFocus(vim.CtxTimeline)
 		} else {
@@ -2912,6 +3034,7 @@ func (app *App) registerActions() {
 
 	reg.Register(vim.ActionToggleRightPanel, "Toggle right review drawer", func(map[string]string) error {
 		app.rightPanelOpen = !app.rightPanelOpen
+		app.notifyShell()
 		if !app.rightPanelOpen && app.vim.Context() == vim.CtxDiff {
 			app.returnToNormalFocus(vim.CtxTimeline)
 		} else {
@@ -3061,6 +3184,7 @@ func (app *App) registerActions() {
 		}
 		app.vim.SetActiveTarget(targetID)
 		app.vim.ToggleSessionIME(targetID)
+		app.notifyVim()
 		return nil
 	})
 
@@ -3225,27 +3349,33 @@ func (app *App) registerActions() {
 	})
 
 	reg.Register(vim.ActionToggleCommitPopover, "Toggle linear merge commit popover", func(map[string]string) error {
-		opening := !app.commitPopoverOpen
+		opening := !app.commitPopoverOpen.Peek()
 		if opening {
 			app.dismissAllTransientOverlays(true)
-			app.commitPopoverOpen = true
+			app.commitPopoverOpen.Set(true)
 			app.vim.SetMode(vim.ModeOverlay)
 			app.vim.SetContext(vim.CtxOverlay)
 			if app.commitStrategy == "" {
 				app.commitStrategy = "squash"
 			}
-			if strings.TrimSpace(app.commitMsgDraft) == "" {
+			if strings.TrimSpace(app.commitMsgDraft.Peek()) == "" {
 				if th := app.activeThread(); th != nil && th.SourceBranch() != "" {
 					scope := strings.TrimPrefix(th.SourceBranch(), "feat/")
-					app.commitMsgDraft = fmt.Sprintf("feat(%s): %s", scope, th.Title)
+					app.commitMsgDraft.Set(fmt.Sprintf("feat(%s): %s", scope, th.Title))
 				}
 			}
 			app.rightPanelOpen = true
 			app.rightTab = rightTabDiff
+			app.notifyShell()
+			app.notifyDiff()
+			app.notifyVim()
+			app.notifyOverlay()
 		} else {
-			app.commitPopoverOpen = false
+			app.commitPopoverOpen.Set(false)
 			app.commitInputWasFocused = false
 			app.returnFocusFromComposerPopover()
+			app.notifyDiff()
+			app.notifyOverlay()
 		}
 		return nil
 	})
@@ -3253,6 +3383,8 @@ func (app *App) registerActions() {
 	reg.Register(vim.ActionDiffAddNote, "Add inline review note to active diff hunk", func(map[string]string) error {
 		app.rightPanelOpen = true
 		app.rightTab = rightTabDiff
+		app.notifyShell()
+		app.notifyDiff()
 		targetLine := 0
 		if app.diffState != nil {
 			if hunks := app.diffState.Hunks(); len(hunks) > 0 {
@@ -3498,7 +3630,7 @@ func (app *App) registerActions() {
 		hasAmbient := args != nil && strings.TrimSpace(args["ambient"]) != ""
 		if !hasPolicy && !hasAmbient {
 			app.openSettings(settingsPageGeneral)
-			app.settingsQuery = "peer"
+			ensureString(&app.settingsQuery).Set("peer")
 			return nil
 		}
 		policy := app.PeerPolicyMode()
@@ -3544,6 +3676,7 @@ func (app *App) registerActions() {
 	reg.Register(vim.ActionWhichKeyShow, "Show which-key popup", func(map[string]string) error {
 		if app.whichKeyRuntime != nil && app.whichKeyRuntime.Enabled() {
 			app.forceWhichKey = true
+			app.notifyOverlay()
 		}
 		return nil
 	})
@@ -3568,10 +3701,17 @@ func (app *App) toggleTerminal(open bool) {
 		if !app.headless && app.term == nil && app.termErr == "" {
 			app.spawnPTY()
 		}
+		app.termFocusPending = true
 		app.termHandle.Focus()
-	} else if app.vim.Mode() == vim.ModeTerminal {
-		app.returnToNormalFocus(vim.CtxTimeline)
+	} else {
+		app.termFocusPending = false
+		if app.vim.Mode() == vim.ModeTerminal {
+			app.returnToNormalFocus(vim.CtxTimeline)
+		}
 	}
+	app.notifyShell()
+	app.notifyTerminal()
+	app.notifyVim()
 }
 
 func (app *App) sendPTYRawBytes(b []byte) {
@@ -3593,6 +3733,10 @@ func (app *App) cancelPTYEscapeTimer() {
 		app.ptyEscTimer.Stop()
 		app.ptyEscTimer = nil
 	}
+	if app.ptyEscCancel != nil {
+		app.ptyEscCancel()
+		app.ptyEscCancel = nil
+	}
 	app.ptyEscDeadline = time.Time{}
 	app.ptyEscExpected = ""
 	app.ptyEscMu.Unlock()
@@ -3613,6 +3757,10 @@ func (app *App) flushExpiredPTYPrefix(now time.Time) {
 		app.ptyEscTimer.Stop()
 		app.ptyEscTimer = nil
 	}
+	if app.ptyEscCancel != nil {
+		app.ptyEscCancel()
+		app.ptyEscCancel = nil
+	}
 	app.ptyEscDeadline = time.Time{}
 	app.ptyEscExpected = ""
 	app.ptyEscMu.Unlock()
@@ -3620,6 +3768,7 @@ func (app *App) flushExpiredPTYPrefix(now time.Time) {
 	if app.vim.Mode() == vim.ModeTerminal && app.vim.PendingSeq() == expectedSeq {
 		app.vim.ClearPending()
 		app.sendPTYRawBytes(ptyPrefixRawBytes(expectedSeq))
+		app.notifyVim()
 	}
 }
 
@@ -3634,19 +3783,24 @@ func (app *App) schedulePTYPrefixPassthrough(expectedSeq string) {
 	app.ptyEscMu.Lock()
 	app.ptyEscExpected = expectedSeq
 	app.ptyEscDeadline = now.Add(ptyHold)
-	// Headless mode (app.win == nil) never spawns a background timer goroutine
-	// touching app.vim; instead View(c) / FlushPTYTimeoutForTest flushes deterministically
-	// on the caller/UI goroutine with zero data races under `go test -race`.
 	if !app.headless && app.win != nil {
-		win := app.win
 		app.ptyEscTimer = time.AfterFunc(ptyHold, func() {
 			app.ptyEscMu.Lock()
 			app.ptyEscTimer = nil
 			app.ptyEscMu.Unlock()
-			win.Update(func() {
-				app.flushExpiredPTYPrefix(time.Now())
+			app.postUI(func() {
+				app.flushExpiredPTYPrefix(app.clockNow())
 			})
 		})
+	} else {
+		app.uiCtxMu.Lock()
+		c := app.uiCtx
+		app.uiCtxMu.Unlock()
+		if c != nil {
+			app.ptyEscCancel = c.After(ptyHold, func() {
+				app.flushExpiredPTYPrefix(app.clockNow())
+			})
+		}
 	}
 	app.ptyEscMu.Unlock()
 }
@@ -3786,6 +3940,7 @@ func (app *App) resolveApproval(decision protocol.ApprovalDecision) {
 		}
 		hostID := app.resolvePoolHostID(th.HostID)
 		app.approvalInFlight = true
+		app.notifyTimeline()
 		app.bgWG.Add(1)
 		go func() {
 			defer app.bgWG.Done()
@@ -3822,6 +3977,9 @@ func (app *App) resolveApproval(decision protocol.ApprovalDecision) {
 	if app.vim.Context() == vim.CtxApproval {
 		app.returnToNormalFocus(vim.CtxTimeline)
 	}
+	app.notifySidebar()
+	app.notifyTimeline()
+	app.notifyComposer()
 }
 
 func (app *App) applyLinearMerge() {
@@ -3833,7 +3991,7 @@ func (app *App) applyLinearMerge() {
 		return
 	}
 	m := app.msgs()
-	msg := strings.TrimSpace(app.commitMsgDraft)
+	msg := strings.TrimSpace(app.commitMsgDraft.Peek())
 	if app.commitStrategy == "squash" {
 		if msg == "" || strings.HasPrefix(strings.ToLower(msg), "merge branch") {
 			return
@@ -3847,9 +4005,13 @@ func (app *App) applyLinearMerge() {
 	if app.pool != nil {
 		if !app.hasLivePoolHost(th.HostID) {
 			app.mergeErrText = m.RemoteHostDisconnectedErr()
+			app.notifyDiff()
+			app.notifyOverlay()
 			return
 		}
 		app.mergeInFlight = true
+		app.notifyDiff()
+		app.notifyOverlay()
 		app.runPoolMergeWorktree(th, app.commitStrategy, msg)
 		return
 	}
@@ -3861,8 +4023,11 @@ func (app *App) applyLinearMerge() {
 		Content: m.CommitAppliedMessage(app.commitStrategy, msg),
 		Done:    true,
 	})
-	app.commitPopoverOpen = false
+	app.commitPopoverOpen.Set(false)
 	app.returnToNormalFocus(vim.CtxChat)
+	app.notifyTimeline()
+	app.notifyDiff()
+	app.notifyOverlay()
 }
 
 func (app *App) askAgentToResolveConflict(mc *mergeConflictState) {
@@ -3873,9 +4038,11 @@ func (app *App) askAgentToResolveConflict(mc *mergeConflictState) {
 		mc.Strategy, mc.Branch, strings.Join(mc.ConflictedFiles, ", "))
 	app.mergeConflict = nil
 	app.mergeErrText = ""
-	app.commitPopoverOpen = false
+	app.commitPopoverOpen.Set(false)
 	app.submitPromptText(prompt)
 	app.returnToNormalFocus(vim.CtxChat)
+	app.notifyDiff()
+	app.notifyOverlay()
 }
 
 func (app *App) retryOptimisticMessage(clientMsgID string) {
@@ -3923,6 +4090,9 @@ func (app *App) cancelActiveTurn(th *threadItem) {
 		th.Messages[len(th.Messages)-1].Done = true
 	}
 	th.Status = protocol.SessionIdle
+	app.notifySidebar()
+	app.notifyTimeline()
+	app.notifyComposer()
 }
 
 func (app *App) createNewThread(projIdx int) {
@@ -4024,6 +4194,8 @@ func (app *App) createNewThreadWithOptionsAndAttachments(
 		app.sessionCreateInFlight = true
 		app.draftStartingHarness = harness
 		app.draftPendingPrompt = trimmedPrompt
+		app.notifyComposer()
+		app.notifyTimeline()
 		app.bgWG.Add(1)
 		go func() {
 			defer app.bgWG.Done()
@@ -4376,6 +4548,8 @@ func (app *App) queuePromptTextWithAttachments(text string, atts []protocol.Cont
 		Prompt:    text,
 		CreatedAt: time.Now().UTC(),
 	})
+	app.notifyTimeline()
+	app.notifyComposer()
 }
 
 func (app *App) promoteQueuedTurn(queueID string) {
@@ -4477,6 +4651,8 @@ func (app *App) removeQueuedTurn(queueID string) {
 	for i := range th.QueuedTurns {
 		if th.QueuedTurns[i].QueueID == queueID {
 			th.QueuedTurns = append(th.QueuedTurns[:i], th.QueuedTurns[i+1:]...)
+			app.notifyTimeline()
+			app.notifyComposer()
 			break
 		}
 	}
@@ -4546,10 +4722,16 @@ func (app *App) submitPromptTextWithAttachments(text string, atts []protocol.Con
 		reply.Done = true
 		app.sound.Play(SoundCueDone)
 		app.drainNextQueuedTurn(th)
+		app.notifySidebar()
+		app.notifyTimeline()
+		app.notifyComposer()
 		return
 	}
 
 	th.Status = protocol.SessionRunning
+	app.notifySidebar()
+	app.notifyTimeline()
+	app.notifyComposer()
 	go func() {
 		for i := 0; i < len(src); {
 			step := min(len(src)-i, 6)
@@ -4566,6 +4748,7 @@ func (app *App) submitPromptTextWithAttachments(text string, atts []protocol.Con
 					return
 				}
 				reply.Content = partial
+				app.notifyTimeline()
 			})
 			if stopped {
 				return
@@ -4576,238 +4759,438 @@ func (app *App) submitPromptTextWithAttachments(text string, atts []protocol.Con
 			th.Status = protocol.SessionIdle
 			app.sound.Play(SoundCueDone)
 			app.drainNextQueuedTurn(th)
+			app.notifySidebar()
+			app.notifyTimeline()
+			app.notifyComposer()
 		})
 	}()
 }
 
-// View builds a frame of the T3 Code desktop shell.
-func (app *App) View(c *ui.Context) {
+// View mounts the retained MyGo 1.0 desktop shell once and binds reactive state
+// via fine-grained signals, DynamicOn boundaries, and persistent widget state.
+func (app *App) View() {
+	c := ui.Current()
 	if !app.motionEnabled {
 		c.DisableAnimations()
 	}
 	if frameNow := c.Now(); !frameNow.IsZero() {
 		app.lastFrameNow = frameNow
 	}
-	app.uiServices = c.Services()
-	app.nonModalTextFocused = !app.modalRootHandle.Focused(c) && c.FocusTakesText()
-	app.flushExpiredPTYPrefix(app.clockNow())
-	app.drainPendingAsyncState()
-	app.syncPendingRemoteAsyncResults()
-	app.applyPendingPoolMergeResult()
-	app.syncFromPoolIfNeeded()
-	if !app.hasAvailableComposerWorkspace() {
-		app.standardWorkspaceReady = false
-	} else if !app.standardWorkspaceReady && app.canAutoFocusStandardComposer() {
-		app.standardWorkspaceReady = true
-		app.enterComposerInsert("i")
-	}
-	if th := app.activeThread(); th != nil && len(th.Messages) > 0 {
-		if app.focusedMsgIdx < 0 || app.focusedMsgIdx >= len(th.Messages) {
-			app.focusedMsgIdx = len(th.Messages) - 1
+	app.uiCtxMu.Lock()
+	app.uiCtx = c
+	app.uiCtxMu.Unlock()
+	ui.OnCleanup(func() {
+		app.uiCtxMu.Lock()
+		if app.uiCtx == c {
+			app.uiCtx = nil
 		}
-	}
+		app.uiCtxMu.Unlock()
+	})
 
-	spec := app.currentTheme()
-	c.SetTheme(spec.UI)
-	winW, _ := c.Size()
+	// Follow theme changes reactively without rebuilding the shell tree.
+	ui.Effect(func() {
+		app.themeRev.Get()
+		c.SetTheme(app.currentTheme().UI)
+	})
 
-	rootBg := spec.UI.Background
-	if app.insetCards && !app.settingsOpen {
-		rootBg = spec.Tokens.InsetFrameBg
-	}
+	// Drain any pre-mount pool/async state and apply standard-mode initial
+	// composer focus outside the View body (zero OwnedWrites / Untracked).
+	c.Post(func() {
+		app.drainAllAsyncAndSync()
+	})
 
-	// Root modal surface: receives NORMAL-mode keys with TextCaret + InputMethod(false)
-	// so the OS disables CJK IME composition while delivering single-letter modal keys.
-	rootIME := !app.vimEnabled || app.vim.InputMethodEnabled()
-	root := ui.Column(c.Key("skein-root")).
-		Fill().
+	// Root modal surface: receives NORMAL-mode keys with TextInputClient + TextInputOptions
+	// so the OS disables CJK IME composition (NoInputMethod=true) in Vim NORMAL mode while
+	// delivering single-letter modal keys and caret geometry cleanly.
+	root := ui.Column().Key("skein-root").
+		Style(
+			style.Width(style.Fill),
+			style.Height(style.Fill),
+			style.Background(func() style.Color {
+				app.themeRev.Get()
+				app.shellRev.Get()
+				spec := app.currentTheme()
+				if app.insetCards && !app.settingsOpen {
+					return spec.Tokens.InsetFrameBg
+				}
+				return spec.UI.Background
+			}),
+		).
 		Focusable().
 		TabStop(false).
 		AutoFocus().
-		Bind(&app.modalRootHandle).
-		TextCaret(ui.Rect{X: 0, Y: 0, W: 1, H: 16}).
-		InputMethod(rootIME).
-		Background(rootBg)
+		Ref(&app.modalRootHandle).
+		OnKey(func(k ui.KeyEvent) bool {
+			return app.handleRootModalInput(app.clockNow(), ui.InputEvent{
+				Kind: ui.InputKeyDown, Key: k.Key, Physical: k.Physical, Code: k.Code, Mods: k.Mods, Repeat: k.Repeat,
+			})
+		}).
+		TextInputClient(app.rootInputClient())
 
-	root.HandleInput(func(ev ui.InputEvent) bool {
-		return app.handleRootModalInput(app.clockNow(), ev)
-	})
-
-	// App-wide Cmd/Ctrl shortcuts routed strictly through ActionRegistry.
-	app.bindWindowShortcuts(c)
-
-	strictModal := app.isStrictModalOpen()
+	strictModalFn := func() bool {
+		app.overlayRev.Get()
+		return app.projectModalOpen.Get() || app.securityAlert != nil
+	}
 
 	root.Children(func() {
-		ui.Column(c.Key("skein-shell-background")).
-			Fill().
-			IgnoreInput(strictModal).
-			AccessHidden(strictModal).
+		// App-wide Cmd/Ctrl shortcuts routed strictly through ActionRegistry.
+		// Scoped inside a zero-element DynamicOn so shortcuts dynamically re-register
+		// only when modal/overlay/context/keymap state changes, with zero UI rebuilds.
+		type shortcutBindKey struct {
+			blocked      bool
+			settingsOpen bool
+			vimEnabled   bool
+			mode         vim.Mode
+			ctx          vim.Context
+			acOpen       bool
+			settingsRev  uint64
+		}
+		ui.DynamicOn(func() shortcutBindKey {
+			app.shellRev.Get()
+			app.vimRev.Get()
+			app.composerRev.Get()
+			app.overlayRev.Get()
+			sRev := app.settingsRev.Get()
+			blocked := app.projectModalOpen.Get() ||
+				app.securityAlert != nil ||
+				app.pickerOpen.Get() ||
+				app.remoteModalOpen.Get() ||
+				app.accessPopoverOpen.Get() ||
+				app.wherePopoverOpen.Get() ||
+				app.modelPickerOpen.Get() ||
+				app.commitPopoverOpen.Get() ||
+				app.commandOpen ||
+				app.timelineSearchOpen ||
+				app.keymapEditOpen
+			return shortcutBindKey{
+				blocked:      blocked,
+				settingsOpen: app.settingsOpen,
+				vimEnabled:   app.vimEnabled,
+				mode:         app.vim.Mode(),
+				ctx:          app.vim.Context(),
+				acOpen:       app.isComposerAutocompleteOpen(),
+				settingsRev:  sRev,
+			}
+		}, func(k shortcutBindKey) {
+			if !k.blocked {
+				app.bindWindowShortcuts()
+			}
+		})
+
+		ui.Column().Key("skein-shell-background").
+			Style(style.Width(style.Fill), style.Height(style.Fill)).
+			IgnoreInput(strictModalFn).
+			AccessHidden(strictModalFn).
 			Children(func() {
-				tb := computeTitleBarClearance(c.TitleBar())
-				shellPad := app.shellOuterInsets(tb)
-				shellBox := ui.Box(c.Key("skein-shell-stage")).Grow(1).FillWidth()
-				if app.insetCards && !app.settingsOpen {
-					shellBox.Padding(shellPad.Top, shellPad.Right, shellPad.Bottom, shellPad.Left).Background(spec.Tokens.InsetFrameBg)
-				}
+				shellBox := ui.Box().Key("skein-shell-stage").
+					Style(
+						style.Grow(1),
+						style.Width(style.Fill),
+						style.Dynamic(func() style.Attr {
+							app.shellRev.Get()
+							app.themeRev.Get()
+							tb := computeTitleBarClearance(c.TitleBar().Get())
+							spec := app.currentTheme()
+							if app.insetCards && !app.settingsOpen {
+								shellPad := app.shellOuterInsets(tb)
+								return style.Of(
+									style.Padding(shellPad.Top, shellPad.Right, shellPad.Bottom, shellPad.Left),
+									style.Background(spec.Tokens.InsetFrameBg),
+								)
+							}
+							return style.Of(
+								style.Padding(0),
+								style.Background(spec.Transparent),
+							)
+						}),
+					)
 				shellBox.Children(func() {
-					if app.settingsOpen {
-						app.renderSettingsShell(c, spec)
-					} else {
-						ui.Box(c.Key("workspace-stage")).
-							Fill().
-							Transition(transitionShellFade()).
-							Children(func() {
-								if app.sidebarOpen {
-									preSidebar := app.effectiveSidebarWidth(winW)
-									effSidebar := preSidebar
-									app.sidebarWidth = effSidebar
-									ui.Split(c, &effSidebar, func() {
-										pane := ui.Box(c).Fill()
-										if app.insetCards {
-											pane.Padding(0, SpaceHair, 0, 0)
-										}
-										pane.Children(func() {
-											app.renderSidebar(c, spec)
-										})
-									}, func() {
-										pane := ui.Box(c).Fill()
-										if app.insetCards {
-											pane.Padding(0, 0, 0, SpaceHair)
-										}
-										pane.Children(func() {
-											app.renderWorkspaceArea(c, spec)
-										})
-									}).SplitReset(248).SplitLimits(ui.SplitLimits{
-										FirstMin:  200,
-										FirstMax:  380,
-										SecondMin: 420,
-									}).Fill()
-									if effSidebar != preSidebar {
-										app.preferredSidebarWidth = clampFloat32(effSidebar, 200, 380)
-									}
-									app.sidebarWidth = effSidebar
-								} else {
-									app.renderWorkspaceArea(c, spec)
-								}
-							})
-					}
+					ui.DynamicOn(func() bool {
+						app.shellRev.Get()
+						return app.settingsOpen
+					}, func(inSettings bool) {
+						if inSettings {
+							app.renderSettingsShell(app.currentTheme())
+						} else {
+							app.renderWorkspaceStage()
+						}
+					})
 				})
-				app.renderStatusBar(c, spec)
+				app.renderStatusBar(app.currentTheme())
 			})
 	})
 
-	app.renderWhichKeyOverlay(c, spec)
-	app.renderFlashStatusOverlay(c, spec)
-	app.renderCommandBar(c, spec)
-	app.renderPickerModal(c, spec)
-	app.renderRemoteHostsModal(c, spec)
-	app.renderOpenProjectModal(c, spec)
-	app.renderKeymapRecorderModal(c, spec)
-	app.renderActionToast(c, spec)
-	app.renderSecurityBlockingModal(c, spec)
+	spec := app.currentTheme()
+	app.renderWhichKeyOverlay(spec)
+	app.renderFlashStatusOverlay(spec)
+	app.renderCommandBar(spec)
+	app.renderPickerModal(spec)
+	app.renderRemoteHostsModal(spec)
+	app.renderOpenProjectModal(spec)
+	app.renderKeymapRecorderModal(spec)
+	app.renderActionToast(spec)
+	app.renderSecurityBlockingModal(spec)
 	app.hasRenderedFrame = true
 }
 
-func (app *App) renderWorkspaceArea(c *ui.Context, spec ThemeSpec) {
-	centerActive := app.vimEnabled && app.vim.Mode() == vim.ModeNormal && (app.vim.Context() == vim.CtxChat || app.vim.Context() == vim.CtxTimeline)
-	centerBorderCol := spec.Tokens.HairlineBorder
-	if centerActive {
-		centerBorderCol = spec.Tokens.ActiveBorder
-	}
+func (app *App) renderWorkspaceStage() {
+	c := ui.Current()
+	ui.Box().Key("workspace-stage").
+		Style(
+			style.Width(style.Fill),
+			style.Height(style.Fill),
+			transitionShellFade().attr(),
+		).
+		Children(func() {
+			ui.DynamicOn(func() bool {
+				app.shellRev.Get()
+				return app.sidebarOpen
+			}, func(open bool) {
+				if open {
+					ui.Split(app.sidebarWidthSig, func() {
+						ui.Box().Style(
+							style.Width(style.Fill),
+							style.Height(style.Fill),
+							style.Padding(func() style.Edges {
+								app.shellRev.Get()
+								if app.insetCards {
+									return style.Pad(0, SpaceHair, 0, 0)
+								}
+								return style.Edges{}
+							}),
+						).Children(func() {
+							app.renderSidebar(app.currentTheme())
+						})
+					}, func() {
+						ui.Box().Style(
+							style.Width(style.Fill),
+							style.Height(style.Fill),
+							style.Padding(func() style.Edges {
+								app.shellRev.Get()
+								if app.insetCards {
+									return style.Pad(0, 0, 0, SpaceHair)
+								}
+								return style.Edges{}
+							}),
+						).Children(func() {
+							app.renderWorkspaceArea(app.currentTheme())
+						})
+					}).Reset(248).Limits(ui.SplitLimits{
+						FirstMin:  200,
+						FirstMax:  380,
+						SecondMin: 420,
+					}).Style(style.Width(style.Fill), style.Height(style.Fill))
+
+					type sidebarSplitSync struct {
+						winW  float32
+						width float32
+						rev   uint64
+					}
+					lastClampedSidebarW := float32(-1)
+					ui.Watch(func() sidebarSplitSync {
+						return sidebarSplitSync{
+							winW:  c.Size().Get().Width,
+							width: app.sidebarWidthSig.Get(),
+							rev:   app.shellRev.Get(),
+						}
+					}, func(cur, prev sidebarSplitSync) {
+						if cur.winW != prev.winW || cur.rev != prev.rev {
+							eff := app.effectiveSidebarWidth(cur.winW)
+							app.sidebarWidth = eff
+							lastClampedSidebarW = eff
+							if cur.width != eff {
+								app.sidebarWidthSig.Set(eff)
+							}
+							return
+						}
+						if cur.width != prev.width && prev.width != 0 {
+							if cur.width == lastClampedSidebarW {
+								app.sidebarWidth = cur.width
+								return
+							}
+							lastClampedSidebarW = -1
+							app.preferredSidebarWidth = clampFloat32(cur.width, 200, 380)
+							app.sidebarWidth = cur.width
+						}
+					})
+				} else {
+					app.renderWorkspaceArea(app.currentTheme())
+				}
+			})
+		})
+}
+
+func (app *App) renderWorkspaceArea(_ ThemeSpec) {
+	c := ui.Current()
 
 	wrapCenterCard := func(body func()) {
-		col := ui.Column(c.Key("workspace-center-card")).
-			Fill().
-			Transition(transitionInteractiveColors())
-		if app.insetCards {
-			col.Background(spec.UI.Background).
-				Radius(RadiusCard).
-				Clip().
-				Border(BorderEmphasisWidth(spec.Dark, centerActive), centerBorderCol)
-		}
+		col := ui.Column().Key("workspace-center-card").
+			Style(
+				style.Width(style.Fill),
+				style.Height(style.Fill),
+				transitionInteractiveColors().attr(),
+				style.Dynamic(func() style.Attr {
+					app.shellRev.Get()
+					app.themeRev.Get()
+					app.vimRev.Get()
+					spec := app.currentTheme()
+					if !app.insetCards {
+						return style.Of(
+							style.Background(spec.Transparent),
+							style.Radius(0),
+							style.BorderWidth(0),
+						)
+					}
+					centerActive := app.vimEnabled && app.vim.Mode() == vim.ModeNormal &&
+						(app.vim.Context() == vim.CtxChat || app.vim.Context() == vim.CtxTimeline)
+					centerBorderCol := spec.Tokens.HairlineBorder
+					if centerActive {
+						centerBorderCol = spec.Tokens.ActiveBorder
+					}
+					return style.Of(
+						style.Background(spec.UI.Background),
+						style.Radius(RadiusCard),
+						style.Overflow(style.Clip),
+						style.BorderWidth(BorderEmphasisWidth(spec.Dark, centerActive)),
+						style.BorderColor(centerBorderCol),
+					)
+				}),
+			)
 		col.Children(body)
 	}
 
-	if len(app.projects) == 0 || app.isBootConnecting() {
-		wrapCenterCard(func() {
-			app.renderChatHeader(c, spec)
-			app.renderDiagnosticBanner(c, spec)
-			ui.Box(c).Grow(1).FillWidth().Children(func() {
-				app.renderZeroProjectEmptyState(c, spec)
-			})
-		})
-		return
-	}
-
-	winW, _ := c.Size()
-	firstMin, secondMin, secondMax, preRight := app.effectiveRightPanelLayout(winW)
-	effRight := preRight
-	app.rightPanelWidth = effRight
-
 	renderCenterContent := func() {
 		wrapCenterCard(func() {
-			app.renderChatHeader(c, spec)
-			app.renderTabline(c, spec)
-			app.renderDiagnosticBanner(c, spec)
-			ui.Box(c).Grow(1).FillWidth().Children(func() {
-				app.renderCenterColumn(c, spec)
+			app.renderChatHeader(app.currentTheme())
+			app.renderTabline(app.currentTheme())
+			app.renderDiagnosticBanner(app.currentTheme())
+			ui.Box().Style(style.Grow(1), style.Width(style.Fill)).Children(func() {
+				app.renderCenterColumn(app.currentTheme())
 			})
 		})
 	}
 
-	if app.rightPanelOpen {
-		ui.Split(c, &effRight, func() {
-			pane := ui.Box(c).Fill()
-			if app.insetCards {
-				pane.Padding(0, SpaceHair, 0, 0)
-			}
-			pane.Children(renderCenterContent)
-		}, func() {
-			pane := ui.Box(c).Fill()
-			if app.insetCards {
-				pane.Padding(0, 0, 0, SpaceHair)
-			}
-			pane.Children(func() {
-				app.renderRightPanel(c, spec)
-			})
-		}).SplitSecond().SplitReset(440).SplitLimits(ui.SplitLimits{
-			FirstMin:  firstMin,
-			SecondMin: secondMin,
-			SecondMax: secondMax,
-		}).Fill()
-		if effRight != preRight {
-			app.preferredRightPanelWidth = clampFloat32(effRight, 300, 680)
+	type workspaceLayoutKey struct {
+		zero      bool
+		rightOpen bool
+	}
+	ui.DynamicOn(func() workspaceLayoutKey {
+		app.shellRev.Get()
+		app.sidebarRev.Get()
+		return workspaceLayoutKey{
+			zero:      len(app.projects) == 0 || app.isBootConnecting(),
+			rightOpen: app.rightPanelOpen,
 		}
-		app.rightPanelWidth = effRight
-		return
-	}
-	renderCenterContent()
+	}, func(k workspaceLayoutKey) {
+		if k.zero {
+			wrapCenterCard(func() {
+				app.renderChatHeader(app.currentTheme())
+				app.renderDiagnosticBanner(app.currentTheme())
+				ui.Box().Style(style.Grow(1), style.Width(style.Fill)).Children(func() {
+					app.renderZeroProjectEmptyState(app.currentTheme())
+				})
+			})
+			return
+		}
+		if k.rightOpen {
+			sp := ui.Split(app.rightPanelWidthSig, func() {
+				ui.Box().Style(
+					style.Width(style.Fill),
+					style.Height(style.Fill),
+					style.Padding(func() style.Edges {
+						app.shellRev.Get()
+						if app.insetCards {
+							return style.Pad(0, SpaceHair, 0, 0)
+						}
+						return style.Edges{}
+					}),
+				).Children(renderCenterContent)
+			}, func() {
+				ui.Box().Style(
+					style.Width(style.Fill),
+					style.Height(style.Fill),
+					style.Padding(func() style.Edges {
+						app.shellRev.Get()
+						if app.insetCards {
+							return style.Pad(0, 0, 0, SpaceHair)
+						}
+						return style.Edges{}
+					}),
+				).Children(func() {
+					app.renderRightPanel(app.currentTheme())
+				})
+			}).Second().Reset(440)
+			sp.Style(style.Width(style.Fill), style.Height(style.Fill))
+
+			type rightSplitSync struct {
+				winW     float32
+				width    float32
+				rev      uint64
+				sidebarW float32
+			}
+			lastClampedRightW := float32(-1)
+			ui.Watch(func() rightSplitSync {
+				return rightSplitSync{
+					winW:     c.Size().Get().Width,
+					width:    app.rightPanelWidthSig.Get(),
+					rev:      app.shellRev.Get(),
+					sidebarW: app.sidebarWidthSig.Get(),
+				}
+			}, func(cur, prev rightSplitSync) {
+				firstMin, secondMin, secondMax, eff := app.effectiveRightPanelLayout(cur.winW)
+				sp.Limits(ui.SplitLimits{
+					FirstMin:  firstMin,
+					SecondMin: secondMin,
+					SecondMax: secondMax,
+				})
+				if cur.winW != prev.winW || cur.rev != prev.rev || cur.sidebarW != prev.sidebarW {
+					app.rightPanelWidth = eff
+					lastClampedRightW = eff
+					if cur.width != eff {
+						app.rightPanelWidthSig.Set(eff)
+					}
+					return
+				}
+				if cur.width != prev.width && prev.width != 0 {
+					if cur.width == lastClampedRightW {
+						app.rightPanelWidth = cur.width
+						return
+					}
+					lastClampedRightW = -1
+					app.preferredRightPanelWidth = clampFloat32(cur.width, 300, 680)
+					app.rightPanelWidth = cur.width
+				}
+			})
+			return
+		}
+		renderCenterContent()
+	})
 }
 
-func (app *App) renderCenterColumn(c *ui.Context, spec ThemeSpec) {
-	if app.terminalOpen {
-		ui.SplitVertical(c, &app.terminalHeight, func() {
-			app.renderChatPane(c, spec)
-		}, func() {
-			app.renderTerminalDrawer(c, spec)
-		}).SplitSecond().SplitReset(210).SplitLimits(ui.SplitLimits{
-			FirstMin:  220,
-			SecondMin: 120,
-			SecondMax: 440,
-		}).Fill()
-		return
-	}
-	app.renderChatPane(c, spec)
+func (app *App) renderCenterColumn(_ ThemeSpec) {
+	ui.DynamicOn(func() bool {
+		app.shellRev.Get()
+		return app.terminalOpen
+	}, func(open bool) {
+		if open {
+			ui.SplitVertical(app.terminalHeight, func() {
+				app.renderChatPane(app.currentTheme())
+			}, func() {
+				app.renderTerminalDrawer(app.currentTheme())
+			}).Second().Reset(210).Limits(ui.SplitLimits{
+				FirstMin:  220,
+				SecondMin: 120,
+				SecondMax: 440,
+			}).Style(style.Width(style.Fill), style.Height(style.Fill))
+			return
+		}
+		app.renderChatPane(app.currentTheme())
+	})
 }
 
-func (app *App) bindWindowShortcuts(c *ui.Context) {
-	if app.isStrictModalOpen() || app.pickerOpen || app.remoteModalOpen || app.hasComposerNonModalPopoverOpen() || app.commandOpen || app.timelineSearchOpen || app.keymapEditOpen {
+func (app *App) bindWindowShortcuts() {
+	if app.isStrictModalOpen() || app.pickerOpen.Peek() || app.remoteModalOpen.Peek() || app.hasComposerNonModalPopoverOpen() || app.commandOpen || app.timelineSearchOpen || app.keymapEditOpen {
 		return
-	}
-	if app.composerCtrl != nil && app.vim.Context() == vim.CtxComposer && (!app.vimEnabled || app.vim.Mode() == vim.ModeInsert) {
-		app.composerCtrl.syncFromEditorInInsert()
-		app.syncComposerAutocompleteState()
 	}
 	curMode := app.vim.Mode()
 	curCtx := app.vim.Context()
@@ -4874,7 +5257,7 @@ func (app *App) bindWindowShortcuts(c *ui.Context) {
 		chord := vim.KeyChord(seq)
 		actionID := eb.ActionID
 		actionArgs := eb.Args
-		c.OnWindowShortcut(mods, key, func() {
+		ui.Shortcut(mods, key, func() {
 			if app.composerCtrl != nil && (!app.vimEnabled || (app.vim.Context() == vim.CtxComposer && app.vim.Mode() == vim.ModeInsert)) {
 				app.composerCtrl.syncFromEditorInInsert()
 			}
@@ -4892,6 +5275,7 @@ func (app *App) bindWindowShortcuts(c *ui.Context) {
 				if act == vim.ActionComposerSubmit || act == vim.ActionComposerQueue || act == vim.ActionComposerSteer {
 					app.syncComposerFromDraft()
 				}
+				app.notifyVim()
 			}
 		})
 	}
@@ -4916,6 +5300,54 @@ func (app *App) bindWindowShortcuts(c *ui.Context) {
 	}
 }
 
+type rootInputClient struct{ app *App }
+
+var (
+	_ ui.TextInputClient  = rootInputClient{}
+	_ ui.TextInputOptions = rootInputClient{}
+)
+
+func (app *App) rootInputClient() ui.TextInputClient { return rootInputClient{app} }
+
+func (r rootInputClient) TextForRange(ui.TextInputRange) (string, ui.TextInputRange) {
+	return "", ui.TextInputRange{}
+}
+
+func (r rootInputClient) Selection() ui.TextInputSelection {
+	return ui.TextInputSelection{}
+}
+
+func (r rootInputClient) MarkedRange() (ui.TextInputRange, bool) {
+	return ui.TextInputRange{}, false
+}
+
+func (r rootInputClient) ReplaceText(_ *ui.TextInputRange, s string) {
+	if s == "" {
+		return
+	}
+	r.app.handleRootModalInput(r.app.clockNow(), ui.InputEvent{Kind: ui.InputText, Text: s})
+}
+
+func (r rootInputClient) SetMarkedText(*ui.TextInputRange, string, ui.TextInputRange) {}
+
+func (r rootInputClient) UnmarkText() {}
+
+func (r rootInputClient) BoundsForRange(ui.TextInputRange) (ui.Rect, ui.TextInputRange, bool) {
+	return ui.Rect{X: 0, Y: 0, W: 1, H: 16}, ui.TextInputRange{}, true
+}
+
+func (r rootInputClient) IndexForPoint(ui.Point) (int, bool) {
+	return 0, false
+}
+
+func (r rootInputClient) NoInputMethod() bool {
+	return r.app.vimEnabled && !r.app.vim.InputMethodEnabled()
+}
+
+func (r rootInputClient) ReadOnly() bool {
+	return false
+}
+
 func (app *App) handleRootModalInput(now time.Time, ev ui.InputEvent) bool {
 	if now.IsZero() {
 		now = app.clockNow()
@@ -4931,7 +5363,7 @@ func (app *App) handleRootModalInput(now time.Time, ev ui.InputEvent) bool {
 
 	// Strict Open Project Modal gate: <Esc> dismisses, Tab cycles modal controls,
 	// and unhandled root modal keys are swallowed so they never leak to workspace Vim.
-	if app.projectModalOpen {
+	if app.projectModalOpen.Peek() {
 		if ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyEscape && ev.Mods == 0 {
 			if !app.openProjInFlight && !app.browseDirInFlight {
 				app.closeOpenProjectModal(true)
@@ -4950,16 +5382,17 @@ func (app *App) handleRootModalInput(now time.Time, ev ui.InputEvent) bool {
 	// In-place Settings gate: shortcut recorder takes priority over Settings navigation;
 	// <Esc> exits back to workspace; when no text input inside Settings is focused,
 	// [/], j/k, C-d/C-u, /, and : navigate Settings.
-	if app.settingsOpen && !app.commandOpen && !app.pickerOpen && !app.isFlashActive() {
+	if app.settingsOpen && !app.commandOpen && !app.pickerOpen.Peek() && !app.isFlashActive() {
 		if app.keymapEditOpen {
 			return app.handleKeymapRecorderInput(now, ev)
 		}
+		nonModalTextFocused := app.isNonModalTextFocused()
 		if ev.Kind == ui.InputKeyDown {
 			if ev.Key == ui.KeyEscape && ev.Mods == 0 {
 				app.closeSettings()
 				return true
 			}
-			if !app.nonModalTextFocused {
+			if !nonModalTextFocused {
 				switch {
 				case ev.Key == ui.KeyDown && ev.Mods == 0:
 					app.scrollSettingsBy(56)
@@ -4976,7 +5409,7 @@ func (app *App) handleRootModalInput(now time.Time, ev ui.InputEvent) bool {
 				}
 			}
 		}
-		if app.vimEnabled && ev.Kind == ui.InputText && !app.nonModalTextFocused {
+		if app.vimEnabled && ev.Kind == ui.InputText && !nonModalTextFocused {
 			colemak := app.vim.Preset() == vim.PresetColemakNEUI
 			switch ev.Text {
 			case "[":
@@ -5042,17 +5475,21 @@ func (app *App) handleRootModalInput(now time.Time, ev ui.InputEvent) bool {
 				if !active {
 					app.returnToNormalFocus(app.restoredOverlayContext())
 				}
+				app.notifyOverlay()
+				app.notifyVim()
 				return true
 			case ui.KeyBackspace:
 				app.dropNextSpaceText = false
 				_, active := app.flashRuntime.HandleKey("<Backspace>")
 				app.flashActive = active
+				app.notifyOverlay()
 				return true
 			case ui.KeySpace:
 				if ev.Mods == 0 {
 					app.dropNextSpaceText = true
 					_, active := app.flashRuntime.HandleKey("<Space>")
 					app.flashActive = active
+					app.notifyOverlay()
 					return true
 				}
 			}
@@ -5078,6 +5515,8 @@ func (app *App) handleRootModalInput(now time.Time, ev ui.InputEvent) bool {
 					break
 				}
 			}
+			app.notifyOverlay()
+			app.notifyVim()
 			return true
 		}
 		return false
@@ -5086,7 +5525,11 @@ func (app *App) handleRootModalInput(now time.Time, ev ui.InputEvent) bool {
 	if app.vim.Mode() == vim.ModeTerminal {
 		switch ev.Kind {
 		case ui.InputKeyDown:
-			return app.terminalOnKeyHook(ev.Mods, ev.Key)
+			handled := app.terminalOnKeyHook(ev.Mods, ev.Key)
+			if handled {
+				app.notifyVim()
+			}
+			return handled
 		case ui.InputText:
 			if ev.Text == "" {
 				return false
@@ -5109,15 +5552,18 @@ func (app *App) handleRootModalInput(now time.Time, ev ui.InputEvent) bool {
 					if ok && act != "" {
 						app.surfaceVimLastError()
 						app.cancelPTYEscapeTimer()
+						app.notifyVim()
 						continue
 					}
 					if ok && app.vim.PendingSeq() != "" {
 						app.schedulePTYPrefixPassthrough(app.vim.PendingSeq())
+						app.notifyVim()
 						continue
 					}
 					app.cancelPTYEscapeTimer()
 					app.vim.ClearPending()
 					app.sendPTYRawBytes(ptyPrefixRawBytes(prevPending))
+					app.notifyVim()
 				}
 				if app.term == nil && app.ptyRawSink != nil {
 					app.sendPTYRawBytes([]byte(string(r)))
@@ -5128,7 +5574,7 @@ func (app *App) handleRootModalInput(now time.Time, ev ui.InputEvent) bool {
 		return false
 	}
 
-	if app.sidebarGroupMenuOpen && ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyEscape && ev.Mods == 0 {
+	if app.sidebarGroupMenuOpen.Peek() && ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyEscape && ev.Mods == 0 {
 		app.closeSidebarGroupMenu()
 		return true
 	}
@@ -5142,6 +5588,7 @@ func (app *App) handleRootModalInput(now time.Time, ev ui.InputEvent) bool {
 			_, handled := app.vim.Dispatch(now, "<Esc>")
 			if handled {
 				app.surfaceVimLastError()
+				app.notifyVim()
 			}
 			return handled
 		}
@@ -5165,10 +5612,13 @@ func (app *App) handleRootModalInput(now time.Time, ev ui.InputEvent) bool {
 				}
 				if app.timelineSearchConfirmed != "" {
 					app.timelineSearchConfirmed = ""
-					app.timelineSearchQuery = ""
+					app.timelineSearchQuery.Set("")
 					app.timelineSearchMatchIdx = 0
+					app.notifyTimeline()
+					app.notifyOverlay()
 					return true
 				}
+				return true
 			case ui.KeyDown:
 				app.timelineScrollBy(52)
 				return true
@@ -5250,8 +5700,15 @@ func (app *App) handleRootModalInput(now time.Time, ev ui.InputEvent) bool {
 			(app.vim.Context() == vim.CtxTimeline || app.vim.Context() == vim.CtxChat) &&
 			app.timelineSearchConfirmed != "" {
 			app.timelineSearchConfirmed = ""
-			app.timelineSearchQuery = ""
+			app.timelineSearchQuery.Set("")
 			app.timelineSearchMatchIdx = 0
+			app.notifyTimeline()
+			app.notifyOverlay()
+			handled = true
+		}
+		if !handled && ev.Key == ui.KeyEscape && ev.Mods == 0 {
+			// Keep focus anchored on modalRootHandle in Vim NORMAL/Visual/OpPending mode
+			// rather than letting MyGo's default KeyEscape handler blur focus to 0.
 			handled = true
 		}
 		if !handled && ev.Mods == 0 {
@@ -5279,6 +5736,10 @@ func (app *App) handleRootModalInput(now time.Time, ev ui.InputEvent) bool {
 		app.cancelWhichKeyTimer()
 		app.cancelTimeoutTimer()
 		app.forceWhichKey = false
+	}
+	if handled {
+		app.notifyVim()
+		app.notifyOverlay()
 	}
 	return handled
 }

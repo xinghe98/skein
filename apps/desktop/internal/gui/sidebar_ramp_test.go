@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/style"
 )
 
 // TestSidebarRowStateRampAllThemesBothLayouts verifies S1 (signoff 1A) for all
@@ -57,7 +57,7 @@ func TestSidebarRowStateTOMLOverrideAppliesToFlatOnly(t *testing.T) {
 	}
 	spec := specs[0]
 	hover, selected := sidebarRowStateBg(spec, false)
-	if hover != ui.Hex("#e2e8f0") || selected != ui.Hex("#cbd5e1") {
+	if hover != style.Hex("#e2e8f0") || selected != style.Hex("#cbd5e1") {
 		t.Fatalf("flat overrides not applied: hover=%v selected=%v", hover, selected)
 	}
 	insetHover, insetSelected := sidebarRowStateBg(spec, true)
@@ -71,11 +71,11 @@ func TestSidebarRowStateTOMLOverrideAppliesToFlatOnly(t *testing.T) {
 
 func TestIdentityPaletteIsDecoupledFromStatusTokens(t *testing.T) {
 	for _, spec := range BuiltinThemes() {
-		status := []ui.Color{
+		status := []style.Color{
 			spec.Tokens.StatusWorking, spec.Tokens.StatusApproval, spec.Tokens.StatusDone,
 			spec.Tokens.StatusFailed, spec.Tokens.StatusPlan, spec.Tokens.StatusNeedsInput,
 		}
-		seen := map[ui.Color]bool{}
+		seen := map[style.Color]bool{}
 		for i, c := range spec.Tokens.IdentityPalette {
 			if c.A == 0 {
 				t.Fatalf("%s identity[%d] not derived", spec.Name, i)

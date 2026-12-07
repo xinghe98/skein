@@ -3,7 +3,7 @@ package gui
 import (
 	"math"
 
-	"github.com/egoist/mygo/ui"
+	s "github.com/egoist/mygo/style"
 )
 
 // Spacing scale constants (4px base with Zeron optical half-steps).
@@ -49,56 +49,56 @@ const (
 // SurfaceTokens holds theme-derived semantic surface, border, scrim, shadow,
 // status, effort, and optical stroke tokens so UI chrome never embeds raw hex/RGB literals.
 type SurfaceTokens struct {
-	InsetFrameBg     ui.Color
-	CardBg           ui.Color
-	TrayBg           ui.Color
-	PopoverBg        ui.Color
-	MenuSelectedBg   ui.Color
-	SliderTrackBg    ui.Color
-	HairlineBorder   ui.Color
-	ActiveBorder     ui.Color
-	DropScrim        ui.Color
-	BackdropScrim    ui.Color
-	ComposerShadow   ui.Color
-	ModalShadow      ui.Color
-	MutedFileText    ui.Color
-	StatusWorking    ui.Color
-	StatusNeedsInput ui.Color
-	StatusApproval   ui.Color
-	StatusPlan       ui.Color
-	StatusDone       ui.Color
-	StatusFailed     ui.Color
-	StatusMuted      ui.Color
-	EffortLow        ui.Color
-	EffortMedium     ui.Color
-	EffortHigh       ui.Color
-	EffortMax        ui.Color
+	InsetFrameBg     s.Color
+	CardBg           s.Color
+	TrayBg           s.Color
+	PopoverBg        s.Color
+	MenuSelectedBg   s.Color
+	SliderTrackBg    s.Color
+	HairlineBorder   s.Color
+	ActiveBorder     s.Color
+	DropScrim        s.Color
+	BackdropScrim    s.Color
+	ComposerShadow   s.Color
+	ModalShadow      s.Color
+	MutedFileText    s.Color
+	StatusWorking    s.Color
+	StatusNeedsInput s.Color
+	StatusApproval   s.Color
+	StatusPlan       s.Color
+	StatusDone       s.Color
+	StatusFailed     s.Color
+	StatusMuted      s.Color
+	EffortLow        s.Color
+	EffortMedium     s.Color
+	EffortHigh       s.Color
+	EffortMax        s.Color
 	GlyphStroke      float32
 
 	// Zeron monochrome primary & secondary button tokens (ds/button.luau,
 	// zeron-dark.json / zeron-light.json): high-contrast neutral fill so the
 	// composer send/stop circle reads crisp without competing with status hues.
-	PrimaryBtnBg       ui.Color
-	PrimaryBtnHoverBg  ui.Color
-	PrimaryBtnActiveBg ui.Color
-	PrimaryBtnText     ui.Color
-	SecondaryBtnBg     ui.Color
-	SecondaryBtnHover  ui.Color
-	SecondaryBtnActive ui.Color
+	PrimaryBtnBg       s.Color
+	PrimaryBtnHoverBg  s.Color
+	PrimaryBtnActiveBg s.Color
+	PrimaryBtnText     s.Color
+	SecondaryBtnBg     s.Color
+	SecondaryBtnHover  s.Color
+	SecondaryBtnActive s.Color
 
 	// Sidebar row state ramp (signoff 1A). Derived from the sidebar surface the
 	// rows actually sit on: SidebarBg for the flat layout, CardBg for inset
 	// cards. Both steps move toward Text in the same direction so hover and
 	// selected never invert; selected rows carry no hard border.
-	SidebarHoverBg         ui.Color
-	SidebarSelectedBg      ui.Color
-	InsetSidebarHoverBg    ui.Color
-	InsetSidebarSelectedBg ui.Color
+	SidebarHoverBg         s.Color
+	SidebarSelectedBg      s.Color
+	InsetSidebarHoverBg    s.Color
+	InsetSidebarSelectedBg s.Color
 
 	// IdentityPalette is a six-hue low-chroma categorical palette for project
 	// identity badges. It is deliberately decoupled from Status* tokens so a
 	// project badge can never be mistaken for a running/approval/error state.
-	IdentityPalette [identityPaletteSize]ui.Color
+	IdentityPalette [identityPaletteSize]s.Color
 }
 
 const identityPaletteSize = 6
@@ -184,7 +184,7 @@ func BorderEmphasisWidth(dark bool, active bool) float32 {
 // Zeron-style alpha compositing over surface (0.66 dark / 0.68 light), and
 // deterministically hardens opacity upward if WCAG 2.1 AA (>= 4.5:1) requires
 // stronger contrast.
-func DeriveOpticalTextMuted(primary, surface ui.Color, dark bool) ui.Color {
+func DeriveOpticalTextMuted(primary, surface s.Color, dark bool) s.Color {
 	baseInk := primary.SRGB().Alpha(1.0)
 	bg := surface.SRGB().Alpha(1.0)
 
@@ -223,11 +223,11 @@ func DeriveOpticalTextMuted(primary, surface ui.Color, dark bool) ui.Color {
 }
 
 // QRForegroundColor returns the ISO/IEC 18004 high-contrast dark module ink.
-func QRForegroundColor() ui.Color {
-	return ui.Hex("#111318")
+func QRForegroundColor() s.Color {
+	return s.Hex("#111318")
 }
 
 // QRBackgroundColor returns the ISO/IEC 18004 high-contrast quiet-zone paper.
-func QRBackgroundColor() ui.Color {
-	return ui.Hex("#ffffff")
+func QRBackgroundColor() s.Color {
+	return s.Hex("#ffffff")
 }

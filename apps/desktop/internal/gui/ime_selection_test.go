@@ -34,7 +34,7 @@ func assertOSIMEEnabled(t *testing.T, tt *ui.Tester, stage string) {
 	}
 }
 
-func clickByRole(t *testing.T, tt *ui.Tester, role ui.Role, name string) ui.AccessInfo {
+func clickByRole(t *testing.T, tt *ui.Tester, role ui.AccessRole, name string) ui.AccessInfo {
 	t.Helper()
 	acc, ok := tt.AccessByRole(role, name)
 	if !ok {
@@ -43,7 +43,7 @@ func clickByRole(t *testing.T, tt *ui.Tester, role ui.Role, name string) ui.Acce
 	if acc.Bounds.W <= 0 || acc.Bounds.H <= 0 {
 		t.Fatalf("accessible element role=%v name=%q has zero/offscreen bounds %+v", role, name, acc.Bounds)
 	}
-	tt.ClickAt(acc.Bounds.X+acc.Bounds.W/2, acc.Bounds.Y+acc.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: acc.Bounds.X + acc.Bounds.W/2, Y: acc.Bounds.Y + acc.Bounds.H/2})
 	return acc
 }
 

@@ -499,14 +499,18 @@ func TestPeerHydrationSidebarOverlapAndZeroNoise(t *testing.T) {
 		t.Fatalf("expected Attention sidebar overlap badge/label %q; texts=%v", wantBetaTip, tt.Texts())
 	}
 	// Clean thread has 0 overlaps: only 2 badges exist (sess-alpha and sess-beta), never 3.
-	overlapTextCount := 0
+	// In MyGo 1.0, Tester.Texts() emits both the rendered text ("⚠︎ 1") and the accessible
+	// Label ("⚠︎ 1 · ...") of each labeled ui.Text element; verify both appear exactly twice.
+	overlapTextCount, overlapLabelCount := 0, 0
 	for _, txt := range tt.Texts() {
-		if strings.HasPrefix(txt, "⚠\uFE0E 1") {
+		if txt == "⚠\uFE0E 1" {
 			overlapTextCount++
+		} else if strings.HasPrefix(txt, "⚠\uFE0E 1 · ") {
+			overlapLabelCount++
 		}
 	}
-	if overlapTextCount != 2 {
-		t.Fatalf("expected exactly 2 overlap badges (zero noise on clean thread), got %d", overlapTextCount)
+	if overlapTextCount != 2 || overlapLabelCount != 2 {
+		t.Fatalf("expected exactly 2 overlap badges (zero noise on clean thread), got text=%d label=%d", overlapTextCount, overlapLabelCount)
 	}
 
 	// Switch to Projects sidebar view and confirm badge parity + zero noise.
@@ -520,14 +524,16 @@ func TestPeerHydrationSidebarOverlapAndZeroNoise(t *testing.T) {
 	if !tt.HasText(wantBetaTip) {
 		t.Fatalf("expected Projects sidebar overlap badge/label %q; texts=%v", wantBetaTip, tt.Texts())
 	}
-	overlapTextCount = 0
+	overlapTextCount, overlapLabelCount = 0, 0
 	for _, txt := range tt.Texts() {
-		if strings.HasPrefix(txt, "⚠\uFE0E 1") {
+		if txt == "⚠\uFE0E 1" {
 			overlapTextCount++
+		} else if strings.HasPrefix(txt, "⚠\uFE0E 1 · ") {
+			overlapLabelCount++
 		}
 	}
-	if overlapTextCount != 2 {
-		t.Fatalf("expected exactly 2 overlap badges in Projects view, got %d", overlapTextCount)
+	if overlapTextCount != 2 || overlapLabelCount != 2 {
+		t.Fatalf("expected exactly 2 overlap badges in Projects view, got text=%d label=%d", overlapTextCount, overlapLabelCount)
 	}
 
 	// Switch to zh-CN and confirm localized tooltip text.
@@ -746,7 +752,7 @@ func TestPeerSettingsPolicyAndDeltaToggleLiveAndPersisted(t *testing.T) {
 
 	// 2. Toggle Sibling Context Updates switch OFF -> updates live pool & persists config.toml.
 	ambientSwitch := requireAccess(t, tt, ui.RoleSwitch, "Sibling Context Updates")
-	tt.ClickAt(ambientSwitch.Bounds.X+ambientSwitch.Bounds.W/2, ambientSwitch.Bounds.Y+ambientSwitch.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: ambientSwitch.Bounds.X + ambientSwitch.Bounds.W/2, Y: ambientSwitch.Bounds.Y + ambientSwitch.Bounds.H/2})
 	waitForCondition(t, tt, 2*time.Second, func() bool {
 		if mock.policySetCalls.Load() < 2 {
 			return false
@@ -1301,7 +1307,7 @@ func TestPeerSettingsOffDisablesSwitchAndRPCFailureRollsBack(t *testing.T) {
 
 	callsBefore := mock.policySetCalls.Load()
 	sw := requireAccess(t, tt, ui.RoleSwitch, "Sibling Context Updates")
-	tt.ClickAt(sw.Bounds.X+sw.Bounds.W/2, sw.Bounds.Y+sw.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: sw.Bounds.X + sw.Bounds.W/2, Y: sw.Bounds.Y + sw.Bounds.H/2})
 	tt.Frame()
 	time.Sleep(40 * time.Millisecond)
 	tt.Frame()

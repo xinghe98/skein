@@ -333,7 +333,7 @@ func TestStrictModalBlockingZeroProjectEmptyLandingAndDismissLatch(t *testing.T)
 		{1300, 20},
 		{700, 820},
 	} {
-		tt.ClickAt(pt[0], pt[1])
+		tt.ClickAt(ui.Point{X: pt[0], Y: pt[1]})
 		if !app.IsProjectModalOpen() {
 			t.Fatalf("clicking scrim at (%.0f, %.0f) must NOT close strict Open Project modal", pt[0], pt[1])
 		}
@@ -343,7 +343,7 @@ func TestStrictModalBlockingZeroProjectEmptyLandingAndDismissLatch(t *testing.T)
 	}
 
 	// 3. Wheel outside modal -> must not crash or close modal.
-	tt.Wheel(20, 200, 0, 120)
+	tt.Wheel(ui.Point{X: 20, Y: 200}, 0, 120, false, 0)
 	tt.Frame()
 	if !app.IsProjectModalOpen() {
 		t.Fatal("wheel event on scrim must not close modal")
@@ -508,7 +508,7 @@ func TestZeronSettingsFlowSearchMinWindowAndZeroTelemetryCopy(t *testing.T) {
 	}
 	assertNoTelemetryMarketing(t, "project-modal", tt.Texts())
 	// Wheel over center modal panel (recent projects list).
-	tt.Wheel(460, 300, 0, -60)
+	tt.Wheel(ui.Point{X: 460, Y: 300}, 0, -60, false, 0)
 	tt.Frame()
 	if !app.IsProjectModalOpen() {
 		t.Fatal("wheel inside modal must keep modal open")

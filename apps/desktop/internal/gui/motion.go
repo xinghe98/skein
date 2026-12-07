@@ -3,6 +3,7 @@ package gui
 import (
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -23,12 +24,52 @@ const (
 	MotionDurationContent   = 140 * time.Millisecond
 )
 
+// motionTransition is the 1.0 form of the old ElementTransition: an
+// ui.Animate plus optional enter and exit poses. Attach it with attr().
+type motionTransition struct {
+	Colors, Opacity, Pose, Flip bool
+	Animation                   ui.Animation
+	ExitDuration                time.Duration
+	ExitEase                    ui.Easing
+	Enter, Exit                 []s.Attr
+}
+
+func (m motionTransition) attr() s.Attr {
+	attrs := []s.Attr{ui.Animate(&ui.Transition{
+		Colors:       m.Colors,
+		Opacity:      m.Opacity,
+		Pose:         m.Pose,
+		Flip:         m.Flip,
+		Animation:    m.Animation,
+		ExitDuration: m.ExitDuration,
+		ExitEase:     m.ExitEase,
+	})}
+	if len(m.Enter) > 0 {
+		attrs = append(attrs, s.Enter(m.Enter...))
+	}
+	if len(m.Exit) > 0 {
+		attrs = append(attrs, s.Exit(m.Exit...))
+	}
+	return s.Of(attrs...)
+}
+
+func fadePose(y, scale float32) []s.Attr {
+	attrs := []s.Attr{s.Opacity(0)}
+	if y != 0 {
+		attrs = append(attrs, s.Y(y))
+	}
+	if scale != 0 && scale != 1 {
+		attrs = append(attrs, s.Scale(scale))
+	}
+	return attrs
+}
+
 // transitionInteractiveColors smoothly interpolates background and border color
 // changes in Oklab space without moving layout bounds.
-func transitionInteractiveColors() ui.ElementTransition {
-	return ui.ElementTransition{
+func transitionInteractiveColors() motionTransition {
+	return motionTransition{
 		Colors: true,
-		Animation: &ui.Animation{
+		Animation: ui.Animation{
 			Duration: MotionDurationMicro,
 			Ease:     ui.EaseOut,
 			Oklab:    true,
@@ -38,25 +79,24 @@ func transitionInteractiveColors() ui.ElementTransition {
 
 // transitionModalBackdrop fades a modal scrim (and its ghost snapshot on close)
 // cleanly while preserving immediate pointer/focus pass-through during exit.
-func transitionModalBackdrop() ui.ElementTransition {
-	return ui.ElementTransition{
+func transitionModalBackdrop() motionTransition {
+	return motionTransition{
 		Colors:       true,
-		Duration:     MotionDurationModal,
-		Ease:         ui.EaseOut,
+		Opacity:      true,
+		Animation:    ui.Animation{Duration: MotionDurationModal, Ease: ui.EaseOut},
 		ExitDuration: MotionDurationExitModal,
 		ExitEase:     ui.EaseIn,
-		Enter:        &ui.Motion{Opacity: 0},
-		Exit:         &ui.Motion{Opacity: 0},
+		Enter:        fadePose(0, 0),
+		Exit:         fadePose(0, 0),
 	}
 }
 
 // modalPanelEnterPose defines the subtle initial elevation and scale for modal
 // panels before springing cleanly to rest.
-func modalPanelEnterPose() ui.Pose {
-	return ui.Pose{
+func modalPanelEnterPose() s.Transform {
+	return s.Transform{
 		Y:     6,
 		Scale: 0.985,
-		Fade:  0.25,
 	}
 }
 
@@ -71,55 +111,80 @@ func motionModalSpring() ui.Animation {
 	}
 }
 
-// animateEnterPose runs a paint-only GPU pose entrance on an element's first
-// mounted frame (e.g. a modal dialog panel inside a newly opened backdrop or a
-// toggled split drawer). Under OS ReduceMotion, spatial offsets/scale are
-// stripped and only subtle opacity fade runs.
-func animateEnterPose(c *ui.Context, el ui.Element, from ui.Pose, anim ui.Animation) ui.Element {
+// animateEnterPose runs a paint-only GPU pose entrance the first time an element
+// mounts, including inside newly created ui.Split panes where CSS-style s.Enter
+// skips nested children of unlaid parents. Under OS ReduceMotion, spatial offsets
+// and scale are stripped and only opacity fades in.
+func animateEnterPose(el ui.Element, from s.Transform, anim ui.Animation) ui.Element {
+	c := ui.Current()
 	if c.Instant() {
 		return el
 	}
-	entered := ui.Local(el, "skein-enter-pose", func() bool { return false })
-	p := ui.Pose{}
-	if !*entered {
-		b := el.Bounds()
-		if b.W == 0 && b.H == 0 {
-			if c.Preferences().ReduceMotion {
-				p = ui.Pose{Fade: from.Fade}
-			} else {
-				p = from
-			}
-			c.Invalidate()
-		} else {
-			*entered = true
+	reduce := c.Preferences().ReduceMotion
+	if reduce {
+		from = s.Transform{}
+	}
+	fadeAnim := anim
+	fadeAnim.NonMotion = true
+	op := ui.NewAnimated(0, fadeAnim)
+	attrs := []s.Attr{ui.LiveOpacity(op)}
+	var ax, ay, as *ui.Animated
+	if !reduce {
+		var pose ui.AnimatedPose
+		hasPose := false
+		if from.X != 0 {
+			ax = ui.NewAnimated(from.X, anim)
+			pose.X = ax
+			hasPose = true
+		}
+		if from.Y != 0 {
+			ay = ui.NewAnimated(from.Y, anim)
+			pose.Y = ay
+			hasPose = true
+		}
+		if from.Scale != 0 && from.Scale != 1 {
+			as = ui.NewAnimated(from.Scale, anim)
+			pose.Scale = as
+			hasPose = true
+		}
+		if hasPose {
+			attrs = append(attrs, ui.LivePose(pose))
 		}
 	}
-	return el.AnimatePose(p, anim)
+	alive := true
+	ui.OnCleanup(func() { alive = false })
+	c.Post(func() {
+		if !alive {
+			return
+		}
+		op.Animate(1, fadeAnim)
+		if ax != nil {
+			ax.Animate(0, anim)
+		}
+		if ay != nil {
+			ay.Animate(0, anim)
+		}
+		if as != nil {
+			as.Animate(1, anim)
+		}
+	})
+	return el.Style(attrs...)
 }
 
 // animateModalPanelEnter adds a subtle spring rise + scale entrance to a modal
 // dialog panel whose parent backdrop handles opacity fade-in and fade-out.
-func animateModalPanelEnter(c *ui.Context, panel ui.Element) ui.Element {
-	return animateEnterPose(c, panel, modalPanelEnterPose(), motionModalSpring())
+func animateModalPanelEnter(panel ui.Element) ui.Element {
+	return animateEnterPose(panel, modalPanelEnterPose(), motionModalSpring())
 }
 
 // animatePanelSlideEnter glides a toggled workspace pane (sidebar, right review
-// panel, or bottom terminal drawer) into place once the initial boot frame has
-// already rendered, keeping frame-0 startup layout completely still.
-func animatePanelSlideEnter(c *ui.Context, enabled bool, el ui.Element, dx, dy float32) ui.Element {
-	if c.Instant() {
+// panel, or bottom terminal drawer) into place. A pane that is not enabled yet
+// is left still.
+func animatePanelSlideEnter(enabled bool, el ui.Element, dx, dy float32) ui.Element {
+	if !enabled || ui.Current().Instant() {
 		return el
 	}
-	entered := ui.Local(el, "skein-enter-pose", func() bool { return false })
-	if !enabled {
-		*entered = true
-		return el
-	}
-	return animateEnterPose(c, el, ui.Pose{
-		X:    dx,
-		Y:    dy,
-		Fade: 0.85,
-	}, ui.Animation{
+	return animateEnterPose(el, s.Transform{X: dx, Y: dy}, ui.Animation{
 		Duration: MotionDurationFast,
 		Ease:     ui.EaseOut,
 	})
@@ -127,113 +192,121 @@ func animatePanelSlideEnter(c *ui.Context, enabled bool, el ui.Element, dx, dy f
 
 // transitionPopover animates anchored popovers (Commit, Merge-Back) with
 // direction-aware Flip so panels opening above their anchor glide upward.
-func transitionPopover() ui.ElementTransition {
-	return ui.ElementTransition{
+func transitionPopover() motionTransition {
+	return motionTransition{
 		Colors:       true,
-		Duration:     MotionDurationFast,
-		Ease:         ui.EaseOut,
+		Opacity:      true,
+		Pose:         true,
+		Flip:         true,
+		Animation:    ui.Animation{Duration: MotionDurationFast, Ease: ui.EaseOut},
 		ExitDuration: MotionDurationExitFast,
 		ExitEase:     ui.EaseIn,
-		Enter:        &ui.Motion{Opacity: 0, Y: -6, Scale: 0.98, Flip: true},
-		Exit:         &ui.Motion{Opacity: 0, Y: -4, Scale: 0.98, Flip: true},
+		Enter:        fadePose(-6, 0.98),
+		Exit:         fadePose(-4, 0.98),
 	}
 }
 
 // transitionToast animates top-right action feedback toasts.
-func transitionToast() ui.ElementTransition {
-	return ui.ElementTransition{
+func transitionToast() motionTransition {
+	return motionTransition{
 		Colors:       true,
-		Duration:     MotionDurationFast,
-		Ease:         ui.EaseOut,
+		Opacity:      true,
+		Pose:         true,
+		Animation:    ui.Animation{Duration: MotionDurationFast, Ease: ui.EaseOut},
 		ExitDuration: MotionDurationExitModal,
 		ExitEase:     ui.EaseIn,
-		Enter:        &ui.Motion{Opacity: 0, Y: -8, Scale: 0.98},
-		Exit:         &ui.Motion{Opacity: 0, Y: -6, Scale: 0.98},
+		Enter:        fadePose(-8, 0.98),
+		Exit:         fadePose(-6, 0.98),
 	}
 }
 
 // transitionOverlayBar animates bottom-anchored transient overlays (:command,
 // which-key sheet, flash jump status).
-func transitionOverlayBar() ui.ElementTransition {
-	return ui.ElementTransition{
+func transitionOverlayBar() motionTransition {
+	return motionTransition{
 		Colors:       true,
-		Duration:     MotionDurationFast,
-		Ease:         ui.EaseOut,
+		Opacity:      true,
+		Pose:         true,
+		Animation:    ui.Animation{Duration: MotionDurationFast, Ease: ui.EaseOut},
 		ExitDuration: MotionDurationExitFast,
 		ExitEase:     ui.EaseIn,
-		Enter:        &ui.Motion{Opacity: 0, Y: 6},
-		Exit:         &ui.Motion{Opacity: 0, Y: 4},
+		Enter:        fadePose(6, 0),
+		Exit:         fadePose(4, 0),
 	}
 }
 
 // transitionInlineBanner animates top-anchored inline alerts and bars
 // (diagnostic banner, timeline search bar, modal validation banners).
-func transitionInlineBanner() ui.ElementTransition {
-	return ui.ElementTransition{
+func transitionInlineBanner() motionTransition {
+	return motionTransition{
 		Colors:       true,
-		Duration:     MotionDurationFast,
-		Ease:         ui.EaseOut,
+		Opacity:      true,
+		Pose:         true,
+		Animation:    ui.Animation{Duration: MotionDurationFast, Ease: ui.EaseOut},
 		ExitDuration: MotionDurationExitFast,
 		ExitEase:     ui.EaseIn,
-		Enter:        &ui.Motion{Opacity: 0, Y: -4},
-		Exit:         &ui.Motion{Opacity: 0, Y: -4},
+		Enter:        fadePose(-4, 0),
+		Exit:         fadePose(-4, 0),
 	}
 }
 
 // transitionInlineTray animates bottom/composer-docked trays and floating pills
 // (approval banner, plan tray, queue tray, session error card, diff note card,
 // and Needs-You jump pill).
-func transitionInlineTray() ui.ElementTransition {
-	return ui.ElementTransition{
+func transitionInlineTray() motionTransition {
+	return motionTransition{
 		Colors:       true,
-		Duration:     MotionDurationFast,
-		Ease:         ui.EaseOut,
+		Opacity:      true,
+		Pose:         true,
+		Animation:    ui.Animation{Duration: MotionDurationFast, Ease: ui.EaseOut},
 		ExitDuration: MotionDurationExitFast,
 		ExitEase:     ui.EaseIn,
-		Enter:        &ui.Motion{Opacity: 0, Y: 5},
-		Exit:         &ui.Motion{Opacity: 0, Y: 4},
+		Enter:        fadePose(5, 0),
+		Exit:         fadePose(4, 0),
 	}
 }
 
 // transitionDisclosureBody animates collapsible inline bodies (thought folds,
 // tool/worklog lists, expanded plan steps, and project thread lists).
-func transitionDisclosureBody() ui.ElementTransition {
-	return ui.ElementTransition{
+func transitionDisclosureBody() motionTransition {
+	return motionTransition{
 		Colors:       true,
-		Duration:     MotionDurationFast,
-		Ease:         ui.EaseOut,
+		Opacity:      true,
+		Pose:         true,
+		Animation:    ui.Animation{Duration: MotionDurationFast, Ease: ui.EaseOut},
 		ExitDuration: MotionDurationExitFast,
 		ExitEase:     ui.EaseIn,
-		Enter:        &ui.Motion{Opacity: 0, Y: -4},
-		Exit:         &ui.Motion{Opacity: 0, Y: -3},
+		Enter:        fadePose(-4, 0),
+		Exit:         fadePose(-3, 0),
 	}
 }
 
 // transitionViewCrossfade animates in-place content switches (Settings pages,
 // Right Panel Diff/Files/Plan tabs, Sidebar Attention/Projects views).
-func transitionViewCrossfade() ui.ElementTransition {
-	return ui.ElementTransition{
+func transitionViewCrossfade() motionTransition {
+	return motionTransition{
 		Colors:       true,
-		Duration:     MotionDurationFast,
-		Ease:         ui.EaseOut,
+		Opacity:      true,
+		Pose:         true,
+		Animation:    ui.Animation{Duration: MotionDurationFast, Ease: ui.EaseOut},
 		ExitDuration: MotionDurationExitFast,
 		ExitEase:     ui.EaseIn,
-		Enter:        &ui.Motion{Opacity: 0, Y: 4},
-		Exit:         &ui.Motion{Opacity: 0},
+		Enter:        fadePose(4, 0),
+		Exit:         fadePose(0, 0),
 	}
 }
 
 // transitionShellFade crossfades full-shell swaps (Workspace <-> Settings)
 // cleanly in place without shifting viewport geometry.
-func transitionShellFade() ui.ElementTransition {
-	return ui.ElementTransition{
+func transitionShellFade() motionTransition {
+	return motionTransition{
 		Colors:       true,
-		Duration:     MotionDurationFast,
-		Ease:         ui.EaseOut,
+		Opacity:      true,
+		Animation:    ui.Animation{Duration: MotionDurationFast, Ease: ui.EaseOut},
 		ExitDuration: MotionDurationExitFast,
 		ExitEase:     ui.EaseIn,
-		Enter:        &ui.Motion{Opacity: 0},
-		Exit:         &ui.Motion{Opacity: 0},
+		Enter:        fadePose(0, 0),
+		Exit:         fadePose(0, 0),
 	}
 }
 
@@ -241,7 +314,7 @@ func transitionShellFade() ui.ElementTransition {
 // pill, active workspace context label).
 func contentTransitionText() ui.ContentTransition {
 	return ui.ContentTransition{
-		Animation: &ui.Animation{
+		Animation: ui.Animation{
 			Duration: MotionDurationContent,
 			Ease:     ui.EaseOut,
 		},
@@ -253,7 +326,7 @@ func contentTransitionText() ui.ContentTransition {
 func contentTransitionNumeric() ui.ContentTransition {
 	return ui.ContentTransition{
 		Numeric: true,
-		Animation: &ui.Animation{
+		Animation: ui.Animation{
 			Duration: MotionDurationContent,
 			Ease:     ui.EaseOut,
 		},

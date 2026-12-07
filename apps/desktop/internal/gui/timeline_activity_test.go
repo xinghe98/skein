@@ -538,6 +538,9 @@ func TestTimelineActivityHeadlessExpandDetailsAndLiveRunningRow(t *testing.T) {
 	app.localeOverride = "zh-CN"
 	// Reset explicit toggle so live row renders in zh-CN too.
 	delete(app.toolsExpanded, msg.toolFoldKey())
+	app.notifyTheme()
+	app.notifyTimeline()
+	app.notifyShell()
 	tt.Frame()
 	wantZhSummary := "已运行 3 条命令、已使用 1 个工具并已编辑 2 个文件"
 	if !tt.HasText(wantZhSummary) || !tt.HasText("1 处理中") || !tt.HasText("1 失败") || !tt.HasText("处理中") {

@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/BurntSushi/toml"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -21,25 +22,25 @@ type ThemeSpec struct {
 	Dark              bool
 	UI                *ui.Theme
 	Tokens            SurfaceTokens
-	SidebarBg         ui.Color
-	HeaderBg          ui.Color
-	ComposerBg        ui.Color
-	StatusNormal      ui.Color
-	StatusInsert      ui.Color
-	StatusTerm        ui.Color
-	StatusVisual      ui.Color
-	StatusCommand     ui.Color
-	StatusOverlay     ui.Color
-	StatusPillText    ui.Color
-	FlashLabelBg      ui.Color
-	FlashLabelFg      ui.Color
-	BadgeSuccess      ui.Color
-	BadgeWarning      ui.Color
-	BadgeAddition     ui.Color
-	BadgeDeletion     ui.Color
-	FocusNormal       ui.Color
-	SearchHighlightBg ui.Color
-	Transparent       ui.Color
+	SidebarBg         style.Color
+	HeaderBg          style.Color
+	ComposerBg        style.Color
+	StatusNormal      style.Color
+	StatusInsert      style.Color
+	StatusTerm        style.Color
+	StatusVisual      style.Color
+	StatusCommand     style.Color
+	StatusOverlay     style.Color
+	StatusPillText    style.Color
+	FlashLabelBg      style.Color
+	FlashLabelFg      style.Color
+	BadgeSuccess      style.Color
+	BadgeWarning      style.Color
+	BadgeAddition     style.Color
+	BadgeDeletion     style.Color
+	FocusNormal       style.Color
+	SearchHighlightBg style.Color
+	Transparent       style.Color
 }
 
 type tomlThemeDoc struct {
@@ -167,7 +168,7 @@ func parseThemeTOML(filePath, raw string) (ThemeSpec, []DiagnosticItem) {
 	spec.Dark = isDark
 
 	uiTheme := *spec.UI
-	applyColor := func(key, hexVal string, dst *ui.Color) {
+	applyColor := func(key, hexVal string, dst *style.Color) {
 		if strings.TrimSpace(hexVal) == "" {
 			return
 		}
@@ -230,7 +231,7 @@ func parseThemeTOML(filePath, raw string) (ThemeSpec, []DiagnosticItem) {
 	applyColor("badge_deletion", doc.BadgeDeletion, &spec.BadgeDeletion)
 	applyColor("search_highlight_bg", doc.SearchHighlightBg, &spec.SearchHighlightBg)
 	// Optional flat-sidebar row state overrides; inset cards always derive.
-	var sidebarHoverOverride, sidebarSelectedOverride ui.Color
+	var sidebarHoverOverride, sidebarSelectedOverride style.Color
 	applyColor("sidebar_hover_bg", doc.SidebarHoverBg, &sidebarHoverOverride)
 	applyColor("sidebar_selected_bg", doc.SidebarSelectedBg, &sidebarSelectedOverride)
 
@@ -241,7 +242,7 @@ func parseThemeTOML(filePath, raw string) (ThemeSpec, []DiagnosticItem) {
 	} else {
 		spec.FocusNormal = spec.UI.Accent
 	}
-	spec.Transparent = ui.RGBA(0, 0, 0, 0)
+	spec.Transparent = style.RGBA(0, 0, 0, 0)
 
 	if len(diags) > 0 {
 		return ThemeSpec{}, diags
@@ -256,10 +257,10 @@ func parseThemeTOML(filePath, raw string) (ThemeSpec, []DiagnosticItem) {
 	return finalizeThemeSpec(spec), nil
 }
 
-func parseHexColor(raw string) (ui.Color, error) {
+func parseHexColor(raw string) (style.Color, error) {
 	s := strings.TrimSpace(raw)
 	if !strings.HasPrefix(s, "#") {
-		return ui.Color{}, errors.New("expected #RGB, #RRGGBB, or #RRGGBBAA")
+		return style.Color{}, errors.New("expected #RGB, #RRGGBB, or #RRGGBBAA")
 	}
 	hexPart := s[1:]
 	switch len(hexPart) {
@@ -268,23 +269,23 @@ func parseHexColor(raw string) (ui.Color, error) {
 		g, err2 := strconv.ParseUint(strings.Repeat(hexPart[1:2], 2), 16, 8)
 		b, err3 := strconv.ParseUint(strings.Repeat(hexPart[2:3], 2), 16, 8)
 		if err1 != nil || err2 != nil || err3 != nil {
-			return ui.Color{}, errors.New("invalid hex digits")
+			return style.Color{}, errors.New("invalid hex digits")
 		}
-		return ui.RGB(uint8(r), uint8(g), uint8(b)), nil
+		return style.RGB(uint8(r), uint8(g), uint8(b)), nil
 	case 6:
 		v, err := strconv.ParseUint(hexPart, 16, 32)
 		if err != nil {
-			return ui.Color{}, errors.New("invalid hex digits")
+			return style.Color{}, errors.New("invalid hex digits")
 		}
-		return ui.RGB(uint8(v>>16), uint8(v>>8), uint8(v)), nil
+		return style.RGB(uint8(v>>16), uint8(v>>8), uint8(v)), nil
 	case 8:
 		v, err := strconv.ParseUint(hexPart, 16, 32)
 		if err != nil {
-			return ui.Color{}, errors.New("invalid hex digits")
+			return style.Color{}, errors.New("invalid hex digits")
 		}
-		return ui.RGBA(uint8(v>>24), uint8(v>>16), uint8(v>>8), float32(uint8(v))/255.0), nil
+		return style.RGBA(uint8(v>>24), uint8(v>>16), uint8(v>>8), float32(uint8(v))/255.0), nil
 	default:
-		return ui.Color{}, fmt.Errorf("unexpected hex length %d", len(hexPart))
+		return style.Color{}, fmt.Errorf("unexpected hex length %d", len(hexPart))
 	}
 }
 
@@ -379,35 +380,35 @@ func finalizeThemeSpec(spec ThemeSpec) ThemeSpec {
 			if u.Surface.A > 0 && u.SurfaceHover.A > 0 {
 				tok.PopoverBg = u.Surface.MixOklab(u.SurfaceHover, 0.45).SRGB().Alpha(1.0)
 			} else {
-				tok.PopoverBg = ui.Hex("#1c1c1f")
+				tok.PopoverBg = style.Hex("#1c1c1f")
 			}
 		} else {
 			if u.Surface.A > 0 {
 				tok.PopoverBg = u.Surface.SRGB().Alpha(1.0)
 			} else {
-				tok.PopoverBg = ui.Hex("#ffffff")
+				tok.PopoverBg = style.Hex("#ffffff")
 			}
 		}
 	}
 	if tok.MenuSelectedBg.A == 0 {
 		if spec.Dark {
-			tok.MenuSelectedBg = ui.Hex("#ebebeb").Alpha(0.10)
+			tok.MenuSelectedBg = style.Hex("#ebebeb").Alpha(0.10)
 		} else {
-			tok.MenuSelectedBg = ui.RGBA(15, 23, 42, 0.07)
+			tok.MenuSelectedBg = style.RGBA(15, 23, 42, 0.07)
 		}
 	}
 	if tok.SliderTrackBg.A == 0 {
 		if spec.Dark {
 			if u.Background.A > 0 {
-				tok.SliderTrackBg = u.Background.MixOklab(ui.Hex("#000000"), 0.25).SRGB().Alpha(1.0)
+				tok.SliderTrackBg = u.Background.MixOklab(style.Hex("#000000"), 0.25).SRGB().Alpha(1.0)
 			} else {
-				tok.SliderTrackBg = ui.Hex("#111114")
+				tok.SliderTrackBg = style.Hex("#111114")
 			}
 		} else {
 			if u.Surface.A > 0 && u.Border.A > 0 {
 				tok.SliderTrackBg = u.Surface.MixOklab(u.Border, 0.35).SRGB().Alpha(1.0)
 			} else {
-				tok.SliderTrackBg = ui.Hex("#eaeaf0")
+				tok.SliderTrackBg = style.Hex("#eaeaf0")
 			}
 		}
 	}
@@ -419,34 +420,34 @@ func finalizeThemeSpec(spec ThemeSpec) ThemeSpec {
 	}
 	if tok.DropScrim.A == 0 {
 		if spec.Dark {
-			tok.DropScrim = ui.RGBA(0, 0, 0, 0.42)
+			tok.DropScrim = style.RGBA(0, 0, 0, 0.42)
 		} else {
-			tok.DropScrim = ui.RGBA(15, 23, 42, 0.24)
+			tok.DropScrim = style.RGBA(15, 23, 42, 0.24)
 		}
 	}
 	if tok.BackdropScrim.A == 0 {
 		if spec.Dark {
-			tok.BackdropScrim = ui.RGBA(0, 0, 0, 0.56)
+			tok.BackdropScrim = style.RGBA(0, 0, 0, 0.56)
 		} else {
-			tok.BackdropScrim = ui.RGBA(15, 23, 42, 0.44)
+			tok.BackdropScrim = style.RGBA(15, 23, 42, 0.44)
 		}
 	}
 	if tok.ComposerShadow.A == 0 {
 		if spec.Dark {
-			tok.ComposerShadow = ui.RGBA(0, 0, 0, 0.26)
+			tok.ComposerShadow = style.RGBA(0, 0, 0, 0.26)
 		} else {
-			tok.ComposerShadow = ui.RGBA(15, 23, 42, 0.10)
+			tok.ComposerShadow = style.RGBA(15, 23, 42, 0.10)
 		}
 	}
 	if tok.ModalShadow.A == 0 {
 		if spec.Dark {
-			tok.ModalShadow = ui.RGBA(0, 0, 0, 0.44)
+			tok.ModalShadow = style.RGBA(0, 0, 0, 0.44)
 		} else {
-			tok.ModalShadow = ui.RGBA(15, 23, 42, 0.18)
+			tok.ModalShadow = style.RGBA(15, 23, 42, 0.18)
 		}
 	}
 
-	rawSurfaces := []ui.Color{
+	rawSurfaces := []style.Color{
 		u.Background,
 		u.Surface,
 		u.SurfaceHover,
@@ -458,7 +459,7 @@ func finalizeThemeSpec(spec ThemeSpec) ThemeSpec {
 		spec.HeaderBg,
 		spec.ComposerBg,
 	}
-	surfaces := make([]ui.Color, 0, len(rawSurfaces))
+	surfaces := make([]style.Color, 0, len(rawSurfaces))
 	for _, s := range rawSurfaces {
 		if s.A > 0 {
 			surfaces = append(surfaces, s.SRGB().Alpha(1.0))
@@ -524,7 +525,7 @@ func finalizeThemeSpec(spec ThemeSpec) ThemeSpec {
 	if spec.ComposerBg.A > 0 {
 		tok.StatusFailed = ensureContrastOnSurfacesWithPillAlpha(
 			tok.StatusFailed,
-			[]ui.Color{spec.ComposerBg.SRGB().Alpha(1.0)},
+			[]style.Color{spec.ComposerBg.SRGB().Alpha(1.0)},
 			spec.Dark,
 			wcagAAMinContrast,
 			0.22,
@@ -533,33 +534,33 @@ func finalizeThemeSpec(spec ThemeSpec) ThemeSpec {
 
 	if tok.EffortLow.A == 0 {
 		if spec.Dark {
-			tok.EffortLow = ui.Hex("#8c9bb0")
+			tok.EffortLow = style.Hex("#8c9bb0")
 		} else {
-			tok.EffortLow = ui.Hex("#475569")
+			tok.EffortLow = style.Hex("#475569")
 		}
 	}
 	if tok.EffortMedium.A == 0 {
 		if spec.Dark {
-			tok.EffortMedium = ui.Hex("#56b6e6")
+			tok.EffortMedium = style.Hex("#56b6e6")
 		} else {
-			tok.EffortMedium = ui.Hex("#0369a1")
+			tok.EffortMedium = style.Hex("#0369a1")
 		}
 	}
 	if tok.EffortHigh.A == 0 {
 		if spec.Dark {
-			tok.EffortHigh = ui.Hex("#f5b942")
+			tok.EffortHigh = style.Hex("#f5b942")
 		} else {
-			tok.EffortHigh = ui.Hex("#a15207")
+			tok.EffortHigh = style.Hex("#a15207")
 		}
 	}
 	if tok.EffortMax.A == 0 {
 		if spec.Dark {
-			tok.EffortMax = ui.Hex("#f07c65")
+			tok.EffortMax = style.Hex("#f07c65")
 		} else {
-			tok.EffortMax = ui.Hex("#b93829")
+			tok.EffortMax = style.Hex("#b93829")
 		}
 	}
-	effortSurfaces := []ui.Color{
+	effortSurfaces := []style.Color{
 		tok.PopoverBg.SRGB().Alpha(1.0),
 		tok.SliderTrackBg.SRGB().Alpha(1.0),
 	}
@@ -576,25 +577,25 @@ func finalizeThemeSpec(spec ThemeSpec) ThemeSpec {
 	btnSpec := GeneratedMetrics().Buttons
 	if tok.PrimaryBtnBg.A == 0 {
 		if spec.Dark {
-			tok.PrimaryBtnBg = ui.Hex(btnSpec.DarkPrimaryBg)
-			tok.PrimaryBtnHoverBg = ui.Hex(btnSpec.DarkPrimaryHoverBg)
-			tok.PrimaryBtnActiveBg = ui.Hex(btnSpec.DarkPrimaryActiveBg)
-			tok.PrimaryBtnText = ui.Hex(btnSpec.DarkPrimaryText)
+			tok.PrimaryBtnBg = style.Hex(btnSpec.DarkPrimaryBg)
+			tok.PrimaryBtnHoverBg = style.Hex(btnSpec.DarkPrimaryHoverBg)
+			tok.PrimaryBtnActiveBg = style.Hex(btnSpec.DarkPrimaryActiveBg)
+			tok.PrimaryBtnText = style.Hex(btnSpec.DarkPrimaryText)
 		} else {
-			tok.PrimaryBtnBg = ui.Hex(btnSpec.LightPrimaryBg)
-			tok.PrimaryBtnHoverBg = ui.Hex(btnSpec.LightPrimaryHoverBg)
-			tok.PrimaryBtnActiveBg = ui.Hex(btnSpec.LightPrimaryActiveBg)
-			tok.PrimaryBtnText = ui.Hex(btnSpec.LightPrimaryText)
+			tok.PrimaryBtnBg = style.Hex(btnSpec.LightPrimaryBg)
+			tok.PrimaryBtnHoverBg = style.Hex(btnSpec.LightPrimaryHoverBg)
+			tok.PrimaryBtnActiveBg = style.Hex(btnSpec.LightPrimaryActiveBg)
+			tok.PrimaryBtnText = style.Hex(btnSpec.LightPrimaryText)
 		}
 	}
 	if tok.SecondaryBtnBg.A == 0 {
 		if spec.Dark {
-			tint := ui.Hex(btnSpec.DarkSecondaryTint)
+			tint := style.Hex(btnSpec.DarkSecondaryTint)
 			tok.SecondaryBtnBg = tint.Alpha(btnSpec.DarkSecondaryAlpha)
 			tok.SecondaryBtnHover = tint.Alpha(btnSpec.DarkSecondaryHoverAlpha)
 			tok.SecondaryBtnActive = tint.Alpha(btnSpec.DarkSecondaryActiveAlpha)
 		} else {
-			tint := ui.Hex(btnSpec.LightSecondaryTint)
+			tint := style.Hex(btnSpec.LightSecondaryTint)
 			tok.SecondaryBtnBg = tint.Alpha(btnSpec.LightSecondaryAlpha)
 			tok.SecondaryBtnHover = tint.Alpha(btnSpec.LightSecondaryHoverAlpha)
 			tok.SecondaryBtnActive = tint.Alpha(btnSpec.LightSecondaryActiveAlpha)
@@ -624,7 +625,7 @@ func finalizeThemeSpec(spec ThemeSpec) ThemeSpec {
 	}
 
 	if tok.IdentityPalette[0].A == 0 {
-		tok.IdentityPalette = deriveIdentityPalette(spec.Dark, []ui.Color{
+		tok.IdentityPalette = deriveIdentityPalette(spec.Dark, []style.Color{
 			flatSidebar.SRGB().Alpha(1.0),
 			tok.CardBg.SRGB().Alpha(1.0),
 		})
@@ -633,9 +634,9 @@ func finalizeThemeSpec(spec ThemeSpec) ThemeSpec {
 		spec.FocusNormal = u.Accent
 	}
 	if spec.SearchHighlightBg.A == 0 {
-		spec.SearchHighlightBg = ui.Hex("#f59e0b").Alpha(0.22)
+		spec.SearchHighlightBg = style.Hex("#f59e0b").Alpha(0.22)
 	}
-	spec.Transparent = ui.RGBA(0, 0, 0, 0)
+	spec.Transparent = style.RGBA(0, 0, 0, 0)
 
 	spec.Tokens = tok
 	return spec
@@ -644,14 +645,14 @@ func finalizeThemeSpec(spec ThemeSpec) ThemeSpec {
 // deriveSidebarRowState pushes the actual sidebar surface toward Text in Oklab
 // until each step reaches its WCAG contrast target. Light themes therefore
 // darken and dark themes lighten, both steps in the same direction.
-func deriveSidebarRowState(surface, text ui.Color) (hover, selected ui.Color) {
+func deriveSidebarRowState(surface, text style.Color) (hover, selected style.Color) {
 	base := surface.SRGB().Alpha(1.0)
 	hover = mixTowardContrast(base, text, sidebarHoverContrastTarget)
 	selected = mixTowardContrast(base, text, sidebarSelectedContrastTarget)
 	return hover, selected
 }
 
-func mixTowardContrast(base, toward ui.Color, target float64) ui.Color {
+func mixTowardContrast(base, toward style.Color, target float64) style.Color {
 	towardOpaque := toward.SRGB().Alpha(1.0)
 	const steps = 400
 	for i := 1; i <= steps; i++ {
@@ -665,7 +666,7 @@ func mixTowardContrast(base, toward ui.Color, target float64) ui.Color {
 
 // sidebarRowStateBg returns the (hover, selected) row backgrounds for the
 // sidebar layout currently in use.
-func sidebarRowStateBg(spec ThemeSpec, insetCards bool) (hover, selected ui.Color) {
+func sidebarRowStateBg(spec ThemeSpec, insetCards bool) (hover, selected style.Color) {
 	if insetCards {
 		return spec.Tokens.InsetSidebarHoverBg, spec.Tokens.InsetSidebarSelectedBg
 	}
@@ -677,20 +678,20 @@ func sidebarRowStateBg(spec ThemeSpec, insetCards bool) (hover, selected ui.Colo
 // quiet identity marks instead of status signals.
 var identityHues = [identityPaletteSize]float32{20, 75, 145, 195, 255, 310}
 
-func deriveIdentityPalette(dark bool, surfaces []ui.Color) [identityPaletteSize]ui.Color {
-	var out [identityPaletteSize]ui.Color
+func deriveIdentityPalette(dark bool, surfaces []style.Color) [identityPaletteSize]style.Color {
+	var out [identityPaletteSize]style.Color
 	lightness, chroma := float32(0.52), float32(0.055)
 	if dark {
 		lightness, chroma = 0.76, 0.05
 	}
 	for i, h := range identityHues {
-		col := ui.Oklch(lightness, chroma, h).SRGB().Alpha(1.0)
+		col := style.Oklch(lightness, chroma, h).SRGB().Alpha(1.0)
 		out[i] = ensureContrastOnSurfaces(col, surfaces, dark, wcagAAMinContrast, false)
 	}
 	return out
 }
 
-func deriveOpticalTextMutedForSurfaces(primary ui.Color, surfaces []ui.Color, dark bool) ui.Color {
+func deriveOpticalTextMutedForSurfaces(primary style.Color, surfaces []style.Color, dark bool) style.Color {
 	if len(surfaces) == 0 {
 		return primary.SRGB().Alpha(1.0)
 	}
@@ -706,7 +707,7 @@ func deriveOpticalTextMutedForSurfaces(primary ui.Color, surfaces []ui.Color, da
 	return ensureContrastOnSurfaces(cand, surfaces, dark, wcagAAMinContrast, false)
 }
 
-func ensureContrastOnSurfaces(fg ui.Color, surfaces []ui.Color, dark bool, minRatio float64, checkPill bool) ui.Color {
+func ensureContrastOnSurfaces(fg style.Color, surfaces []style.Color, dark bool, minRatio float64, checkPill bool) style.Color {
 	pillAlpha := float32(0)
 	if checkPill {
 		pillAlpha = 0.14
@@ -714,12 +715,12 @@ func ensureContrastOnSurfaces(fg ui.Color, surfaces []ui.Color, dark bool, minRa
 	return ensureContrastOnSurfacesWithPillAlpha(fg, surfaces, dark, minRatio, pillAlpha)
 }
 
-func ensureContrastOnSurfacesWithPillAlpha(fg ui.Color, surfaces []ui.Color, dark bool, minRatio float64, pillAlpha float32) ui.Color {
+func ensureContrastOnSurfacesWithPillAlpha(fg style.Color, surfaces []style.Color, dark bool, minRatio float64, pillAlpha float32) style.Color {
 	base := fg.SRGB().Alpha(1.0)
 	if len(surfaces) == 0 {
 		return base
 	}
-	meetsAll := func(c ui.Color) bool {
+	meetsAll := func(c style.Color) bool {
 		for _, bg := range surfaces {
 			if ContrastRatio(c, bg) < minRatio {
 				return false
@@ -736,9 +737,9 @@ func ensureContrastOnSurfacesWithPillAlpha(fg ui.Color, surfaces []ui.Color, dar
 	if meetsAll(base) {
 		return base
 	}
-	target := ui.Hex("#0b0d11")
+	target := style.Hex("#0b0d11")
 	if dark {
-		target = ui.Hex("#ffffff")
+		target = style.Hex("#ffffff")
 	}
 	for step := 1; step <= 100; step++ {
 		t := float32(step) / 100.0
@@ -751,12 +752,12 @@ func ensureContrastOnSurfacesWithPillAlpha(fg ui.Color, surfaces []ui.Color, dar
 }
 
 // BlendOver composites fg (with straight alpha) over opaque bg.
-func BlendOver(fg, bg ui.Color) ui.Color {
+func BlendOver(fg, bg style.Color) style.Color {
 	return fg.Over(bg)
 }
 
 // ContrastRatio computes the WCAG 2.1 contrast ratio between fg and bg (1.0..21.0).
-func ContrastRatio(fg, bg ui.Color) float64 {
+func ContrastRatio(fg, bg style.Color) float64 {
 	if fg.A < 255 {
 		fg = fg.Over(bg)
 	}
@@ -769,9 +770,9 @@ func ContrastRatio(fg, bg ui.Color) float64 {
 
 // ContrastInk returns either deep ink (#0b0d11) or pure white (#ffffff),
 // selecting whichever achieves higher WCAG 2.1 contrast against bg.
-func ContrastInk(bg ui.Color) ui.Color {
-	dark := ui.Hex("#0b0d11")
-	light := ui.Hex("#ffffff")
+func ContrastInk(bg style.Color) style.Color {
+	dark := style.Hex("#0b0d11")
+	light := style.Hex("#ffffff")
 	if ContrastRatio(dark, bg) >= ContrastRatio(light, bg) {
 		return dark
 	}
@@ -780,7 +781,7 @@ func ContrastInk(bg ui.Color) ui.Color {
 
 // EffectiveFlashLabelFg returns spec.FlashLabelFg if it meets WCAG AA (>= 4.5:1)
 // against spec.FlashLabelBg, otherwise falling back to ContrastInk(spec.FlashLabelBg).
-func EffectiveFlashLabelFg(spec ThemeSpec) ui.Color {
+func EffectiveFlashLabelFg(spec ThemeSpec) style.Color {
 	if spec.FlashLabelFg.A > 0 && ContrastRatio(spec.FlashLabelFg, spec.FlashLabelBg) >= 4.5 {
 		return spec.FlashLabelFg
 	}
@@ -790,11 +791,11 @@ func EffectiveFlashLabelFg(spec ThemeSpec) ui.Color {
 // VisualSelectionBg returns the translucent Visual-mode selection fill (22% alpha)
 // calibrated so primary text over Surface and ComposerBg meets WCAG 2.1 AA (>= 4.5:1)
 // across all built-in themes.
-func VisualSelectionBg(spec ThemeSpec) ui.Color {
+func VisualSelectionBg(spec ThemeSpec) style.Color {
 	return spec.StatusVisual.Alpha(0.22)
 }
 
-func relativeLuminance(c ui.Color) float64 {
+func relativeLuminance(c style.Color) float64 {
 	srgb := c.SRGB()
 	lin := func(u uint8) float64 {
 		v := float64(u) / 255.0
@@ -821,14 +822,14 @@ func uiThemeFromGeneratedPalette(p GeneratedThemePalette, radius float32) ui.The
 	} else {
 		base = ui.LightTheme()
 	}
-	t := *base.WithAccent(ui.Hex(p.Accent))
+	t := *base.WithAccent(style.Hex(p.Accent))
 	t.AccentText = ContrastInk(t.Accent)
-	t.Background = ui.Hex(p.Background)
-	t.Surface = ui.Hex(p.Surface)
-	t.SurfaceHover = ui.Hex(p.SurfaceHover)
-	t.Border = ui.Hex(p.BorderSubtle)
-	t.Text = ui.Hex(p.Text)
-	t.TextMuted = ui.Hex(p.TextMuted)
+	t.Background = style.Hex(p.Background)
+	t.Surface = style.Hex(p.Surface)
+	t.SurfaceHover = style.Hex(p.SurfaceHover)
+	t.Border = style.Hex(p.BorderSubtle)
+	t.Text = style.Hex(p.Text)
+	t.TextMuted = style.Hex(p.TextMuted)
 	t.Radius = radius
 	t.Spacing = 3
 	t.InactiveAccent = t.Accent
@@ -843,34 +844,34 @@ func buildT3Dark() ThemeSpec {
 		Dark: p.Dark,
 		UI:   &t,
 		Tokens: SurfaceTokens{
-			InsetFrameBg:   ui.Hex(p.InsetFrameBg),
-			PopoverBg:      ui.Hex(p.PopoverBg),
-			MenuSelectedBg: ui.Hex(p.Text).Alpha(0.10),
-			SliderTrackBg:  ui.Hex(p.SliderTrackBg),
-			EffortLow:      ui.Hex(p.EffortLow),
-			EffortMedium:   ui.Hex(p.EffortMedium),
-			EffortHigh:     ui.Hex(p.EffortHigh),
-			EffortMax:      ui.Hex(p.EffortMax),
+			InsetFrameBg:   style.Hex(p.InsetFrameBg),
+			PopoverBg:      style.Hex(p.PopoverBg),
+			MenuSelectedBg: style.Hex(p.Text).Alpha(0.10),
+			SliderTrackBg:  style.Hex(p.SliderTrackBg),
+			EffortLow:      style.Hex(p.EffortLow),
+			EffortMedium:   style.Hex(p.EffortMedium),
+			EffortHigh:     style.Hex(p.EffortHigh),
+			EffortMax:      style.Hex(p.EffortMax),
 		},
-		SidebarBg:         ui.Hex(p.SurfaceInset),
-		HeaderBg:          ui.Hex(p.HeaderBg),
-		ComposerBg:        ui.Hex(p.ComposerBg),
-		StatusNormal:      ui.Hex("#4f46e5"),
-		StatusInsert:      ui.Hex("#10b981"),
-		StatusTerm:        ui.Hex("#f59e0b"),
-		StatusVisual:      ui.Hex(p.StatusSteer),
-		StatusCommand:     ui.Hex(p.StatusRelay),
-		StatusOverlay:     ui.Hex(p.StatusInfo),
-		StatusPillText:    ui.Hex("#ffffff"),
-		FlashLabelBg:      ui.Hex("#f59e0b"),
-		FlashLabelFg:      ui.Hex(p.AccentText),
-		BadgeSuccess:      ui.Hex(p.BadgeSuccess),
-		BadgeWarning:      ui.Hex(p.BadgeWarning),
-		BadgeAddition:     ui.Hex(p.BadgeAddition),
-		BadgeDeletion:     ui.Hex(p.BadgeDeletion),
-		FocusNormal:       ui.Hex(p.Accent),
-		SearchHighlightBg: ui.Hex("#f59e0b").Alpha(0.22),
-		Transparent:       ui.RGBA(0, 0, 0, 0),
+		SidebarBg:         style.Hex(p.SurfaceInset),
+		HeaderBg:          style.Hex(p.HeaderBg),
+		ComposerBg:        style.Hex(p.ComposerBg),
+		StatusNormal:      style.Hex("#4f46e5"),
+		StatusInsert:      style.Hex("#10b981"),
+		StatusTerm:        style.Hex("#f59e0b"),
+		StatusVisual:      style.Hex(p.StatusSteer),
+		StatusCommand:     style.Hex(p.StatusRelay),
+		StatusOverlay:     style.Hex(p.StatusInfo),
+		StatusPillText:    style.Hex("#ffffff"),
+		FlashLabelBg:      style.Hex("#f59e0b"),
+		FlashLabelFg:      style.Hex(p.AccentText),
+		BadgeSuccess:      style.Hex(p.BadgeSuccess),
+		BadgeWarning:      style.Hex(p.BadgeWarning),
+		BadgeAddition:     style.Hex(p.BadgeAddition),
+		BadgeDeletion:     style.Hex(p.BadgeDeletion),
+		FocusNormal:       style.Hex(p.Accent),
+		SearchHighlightBg: style.Hex("#f59e0b").Alpha(0.22),
+		Transparent:       style.RGBA(0, 0, 0, 0),
 	})
 }
 
@@ -882,34 +883,34 @@ func buildEverforest() ThemeSpec {
 		Dark: p.Dark,
 		UI:   &t,
 		Tokens: SurfaceTokens{
-			InsetFrameBg:   ui.Hex(p.InsetFrameBg),
-			PopoverBg:      ui.Hex(p.PopoverBg),
-			MenuSelectedBg: ui.Hex(p.Text).Alpha(0.08),
-			SliderTrackBg:  ui.Hex(p.SliderTrackBg),
-			EffortLow:      ui.Hex(p.EffortLow),
-			EffortMedium:   ui.Hex(p.EffortMedium),
-			EffortHigh:     ui.Hex(p.EffortHigh),
-			EffortMax:      ui.Hex(p.EffortMax),
+			InsetFrameBg:   style.Hex(p.InsetFrameBg),
+			PopoverBg:      style.Hex(p.PopoverBg),
+			MenuSelectedBg: style.Hex(p.Text).Alpha(0.08),
+			SliderTrackBg:  style.Hex(p.SliderTrackBg),
+			EffortLow:      style.Hex(p.EffortLow),
+			EffortMedium:   style.Hex(p.EffortMedium),
+			EffortHigh:     style.Hex(p.EffortHigh),
+			EffortMax:      style.Hex(p.EffortMax),
 		},
-		SidebarBg:         ui.Hex(p.SurfaceInset),
-		HeaderBg:          ui.Hex(p.HeaderBg),
-		ComposerBg:        ui.Hex(p.ComposerBg),
-		StatusNormal:      ui.Hex(p.EffortMedium),
-		StatusInsert:      ui.Hex("#83c092"),
-		StatusTerm:        ui.Hex(p.BadgeWarning),
-		StatusVisual:      ui.Hex("#d699b6"),
-		StatusCommand:     ui.Hex("#a7c080"),
-		StatusOverlay:     ui.Hex(p.EffortMax),
-		StatusPillText:    ui.Hex(p.SurfaceInset),
-		FlashLabelBg:      ui.Hex(p.EffortMax),
-		FlashLabelFg:      ui.Hex(p.SurfaceInset),
-		BadgeSuccess:      ui.Hex(p.BadgeSuccess),
-		BadgeWarning:      ui.Hex(p.BadgeWarning),
-		BadgeAddition:     ui.Hex(p.BadgeAddition),
-		BadgeDeletion:     ui.Hex(p.BadgeDeletion),
-		FocusNormal:       ui.Hex(p.EffortMedium),
-		SearchHighlightBg: ui.Hex(p.BadgeWarning).Alpha(0.20),
-		Transparent:       ui.RGBA(0, 0, 0, 0),
+		SidebarBg:         style.Hex(p.SurfaceInset),
+		HeaderBg:          style.Hex(p.HeaderBg),
+		ComposerBg:        style.Hex(p.ComposerBg),
+		StatusNormal:      style.Hex(p.EffortMedium),
+		StatusInsert:      style.Hex("#83c092"),
+		StatusTerm:        style.Hex(p.BadgeWarning),
+		StatusVisual:      style.Hex("#d699b6"),
+		StatusCommand:     style.Hex("#a7c080"),
+		StatusOverlay:     style.Hex(p.EffortMax),
+		StatusPillText:    style.Hex(p.SurfaceInset),
+		FlashLabelBg:      style.Hex(p.EffortMax),
+		FlashLabelFg:      style.Hex(p.SurfaceInset),
+		BadgeSuccess:      style.Hex(p.BadgeSuccess),
+		BadgeWarning:      style.Hex(p.BadgeWarning),
+		BadgeAddition:     style.Hex(p.BadgeAddition),
+		BadgeDeletion:     style.Hex(p.BadgeDeletion),
+		FocusNormal:       style.Hex(p.EffortMedium),
+		SearchHighlightBg: style.Hex(p.BadgeWarning).Alpha(0.20),
+		Transparent:       style.RGBA(0, 0, 0, 0),
 	})
 }
 
@@ -921,34 +922,34 @@ func buildGruvbox() ThemeSpec {
 		Dark: p.Dark,
 		UI:   &t,
 		Tokens: SurfaceTokens{
-			InsetFrameBg:   ui.Hex(p.InsetFrameBg),
-			PopoverBg:      ui.Hex(p.PopoverBg),
-			MenuSelectedBg: ui.Hex(p.Text).Alpha(0.10),
-			SliderTrackBg:  ui.Hex(p.SliderTrackBg),
-			EffortLow:      ui.Hex(p.EffortLow),
-			EffortMedium:   ui.Hex(p.EffortMedium),
-			EffortHigh:     ui.Hex(p.EffortHigh),
-			EffortMax:      ui.Hex(p.EffortMax),
+			InsetFrameBg:   style.Hex(p.InsetFrameBg),
+			PopoverBg:      style.Hex(p.PopoverBg),
+			MenuSelectedBg: style.Hex(p.Text).Alpha(0.10),
+			SliderTrackBg:  style.Hex(p.SliderTrackBg),
+			EffortLow:      style.Hex(p.EffortLow),
+			EffortMedium:   style.Hex(p.EffortMedium),
+			EffortHigh:     style.Hex(p.EffortHigh),
+			EffortMax:      style.Hex(p.EffortMax),
 		},
-		SidebarBg:         ui.Hex(p.SurfaceInset),
-		HeaderBg:          ui.Hex(p.HeaderBg),
-		ComposerBg:        ui.Hex(p.ComposerBg),
-		StatusNormal:      ui.Hex(p.EffortMedium),
-		StatusInsert:      ui.Hex(p.BadgeSuccess),
-		StatusTerm:        ui.Hex(p.EffortMax),
-		StatusVisual:      ui.Hex("#d3869b"),
-		StatusCommand:     ui.Hex(p.Accent),
-		StatusOverlay:     ui.Hex(p.Accent),
-		StatusPillText:    ui.Hex(p.Background),
-		FlashLabelBg:      ui.Hex("#fb4934"),
-		FlashLabelFg:      ui.Hex(p.Background),
-		BadgeSuccess:      ui.Hex(p.BadgeSuccess),
-		BadgeWarning:      ui.Hex(p.BadgeWarning),
-		BadgeAddition:     ui.Hex(p.BadgeAddition),
-		BadgeDeletion:     ui.Hex(p.BadgeDeletion),
-		FocusNormal:       ui.Hex(p.EffortMedium),
-		SearchHighlightBg: ui.Hex(p.Accent).Alpha(0.20),
-		Transparent:       ui.RGBA(0, 0, 0, 0),
+		SidebarBg:         style.Hex(p.SurfaceInset),
+		HeaderBg:          style.Hex(p.HeaderBg),
+		ComposerBg:        style.Hex(p.ComposerBg),
+		StatusNormal:      style.Hex(p.EffortMedium),
+		StatusInsert:      style.Hex(p.BadgeSuccess),
+		StatusTerm:        style.Hex(p.EffortMax),
+		StatusVisual:      style.Hex("#d3869b"),
+		StatusCommand:     style.Hex(p.Accent),
+		StatusOverlay:     style.Hex(p.Accent),
+		StatusPillText:    style.Hex(p.Background),
+		FlashLabelBg:      style.Hex("#fb4934"),
+		FlashLabelFg:      style.Hex(p.Background),
+		BadgeSuccess:      style.Hex(p.BadgeSuccess),
+		BadgeWarning:      style.Hex(p.BadgeWarning),
+		BadgeAddition:     style.Hex(p.BadgeAddition),
+		BadgeDeletion:     style.Hex(p.BadgeDeletion),
+		FocusNormal:       style.Hex(p.EffortMedium),
+		SearchHighlightBg: style.Hex(p.Accent).Alpha(0.20),
+		Transparent:       style.RGBA(0, 0, 0, 0),
 	})
 }
 
@@ -960,40 +961,40 @@ func buildT3Light() ThemeSpec {
 		Dark: p.Dark,
 		UI:   &t,
 		Tokens: SurfaceTokens{
-			InsetFrameBg:   ui.Hex(p.InsetFrameBg),
-			PopoverBg:      ui.Hex(p.PopoverBg),
-			MenuSelectedBg: ui.RGBA(15, 23, 42, 0.07),
-			SliderTrackBg:  ui.Hex(p.SliderTrackBg),
-			EffortLow:      ui.Hex(p.EffortLow),
-			EffortMedium:   ui.Hex(p.EffortMedium),
-			EffortHigh:     ui.Hex(p.EffortHigh),
-			EffortMax:      ui.Hex(p.EffortMax),
+			InsetFrameBg:   style.Hex(p.InsetFrameBg),
+			PopoverBg:      style.Hex(p.PopoverBg),
+			MenuSelectedBg: style.RGBA(15, 23, 42, 0.07),
+			SliderTrackBg:  style.Hex(p.SliderTrackBg),
+			EffortLow:      style.Hex(p.EffortLow),
+			EffortMedium:   style.Hex(p.EffortMedium),
+			EffortHigh:     style.Hex(p.EffortHigh),
+			EffortMax:      style.Hex(p.EffortMax),
 		},
-		SidebarBg:         ui.Hex(p.SurfaceInset),
-		HeaderBg:          ui.Hex(p.HeaderBg),
-		ComposerBg:        ui.Hex(p.ComposerBg),
-		StatusNormal:      ui.Hex(p.Accent),
-		StatusInsert:      ui.Hex("#047857"),
-		StatusTerm:        ui.Hex("#b45309"),
-		StatusVisual:      ui.Hex(p.StatusSteer),
-		StatusCommand:     ui.Hex(p.EffortMedium),
-		StatusOverlay:     ui.Hex(p.StatusInfo),
-		StatusPillText:    ui.Hex(p.AccentText),
-		FlashLabelBg:      ui.Hex("#be123c"),
-		FlashLabelFg:      ui.Hex(p.AccentText),
-		BadgeSuccess:      ui.Hex(p.BadgeSuccess),
-		BadgeWarning:      ui.Hex(p.BadgeWarning),
-		BadgeAddition:     ui.Hex(p.BadgeAddition),
-		BadgeDeletion:     ui.Hex(p.BadgeDeletion),
-		FocusNormal:       ui.Hex(p.Accent),
-		SearchHighlightBg: ui.Hex("#f59e0b").Alpha(0.24),
-		Transparent:       ui.RGBA(0, 0, 0, 0),
+		SidebarBg:         style.Hex(p.SurfaceInset),
+		HeaderBg:          style.Hex(p.HeaderBg),
+		ComposerBg:        style.Hex(p.ComposerBg),
+		StatusNormal:      style.Hex(p.Accent),
+		StatusInsert:      style.Hex("#047857"),
+		StatusTerm:        style.Hex("#b45309"),
+		StatusVisual:      style.Hex(p.StatusSteer),
+		StatusCommand:     style.Hex(p.EffortMedium),
+		StatusOverlay:     style.Hex(p.StatusInfo),
+		StatusPillText:    style.Hex(p.AccentText),
+		FlashLabelBg:      style.Hex("#be123c"),
+		FlashLabelFg:      style.Hex(p.AccentText),
+		BadgeSuccess:      style.Hex(p.BadgeSuccess),
+		BadgeWarning:      style.Hex(p.BadgeWarning),
+		BadgeAddition:     style.Hex(p.BadgeAddition),
+		BadgeDeletion:     style.Hex(p.BadgeDeletion),
+		FocusNormal:       style.Hex(p.Accent),
+		SearchHighlightBg: style.Hex("#f59e0b").Alpha(0.24),
+		Transparent:       style.RGBA(0, 0, 0, 0),
 	})
 }
 
 func buildZeronDark() ThemeSpec {
 	p := mustGeneratedThemePalette("zeron_dark")
-	accent := ui.Hex(p.Accent)
+	accent := style.Hex(p.Accent)
 	t := uiThemeFromGeneratedPalette(p, RadiusLG)
 
 	return finalizeThemeSpec(ThemeSpec{
@@ -1001,55 +1002,55 @@ func buildZeronDark() ThemeSpec {
 		Dark: p.Dark,
 		UI:   &t,
 		Tokens: SurfaceTokens{
-			InsetFrameBg:     ui.Hex(p.InsetFrameBg),
-			CardBg:           ui.Hex(p.Surface),
-			TrayBg:           ui.Hex(p.SurfaceHover),
-			PopoverBg:        ui.Hex(p.PopoverBg),
-			MenuSelectedBg:   ui.Hex("#ebebeb").Alpha(0.09),
-			SliderTrackBg:    ui.Hex(p.SliderTrackBg),
-			HairlineBorder:   ui.Hex(p.BorderSubtle),
+			InsetFrameBg:     style.Hex(p.InsetFrameBg),
+			CardBg:           style.Hex(p.Surface),
+			TrayBg:           style.Hex(p.SurfaceHover),
+			PopoverBg:        style.Hex(p.PopoverBg),
+			MenuSelectedBg:   style.Hex("#ebebeb").Alpha(0.09),
+			SliderTrackBg:    style.Hex(p.SliderTrackBg),
+			HairlineBorder:   style.Hex(p.BorderSubtle),
 			ActiveBorder:     accent,
-			DropScrim:        ui.RGBA(0, 0, 0, 0.44),
-			BackdropScrim:    ui.RGBA(0, 0, 0, 0.58),
-			ComposerShadow:   ui.RGBA(0, 0, 0, 0.28),
-			ModalShadow:      ui.RGBA(0, 0, 0, 0.46),
-			StatusWorking:    ui.Hex(p.StatusInfo),
-			StatusNeedsInput: ui.Hex(p.BadgeWarning),
-			StatusApproval:   ui.Hex(p.BadgeWarning),
+			DropScrim:        style.RGBA(0, 0, 0, 0.44),
+			BackdropScrim:    style.RGBA(0, 0, 0, 0.58),
+			ComposerShadow:   style.RGBA(0, 0, 0, 0.28),
+			ModalShadow:      style.RGBA(0, 0, 0, 0.46),
+			StatusWorking:    style.Hex(p.StatusInfo),
+			StatusNeedsInput: style.Hex(p.BadgeWarning),
+			StatusApproval:   style.Hex(p.BadgeWarning),
 			StatusPlan:       accent,
-			StatusDone:       ui.Hex(p.BadgeSuccess),
-			StatusFailed:     ui.Hex(p.BadgeDeletion),
-			EffortLow:        ui.Hex(p.EffortLow),
-			EffortMedium:     ui.Hex(p.EffortMedium),
-			EffortHigh:       ui.Hex(p.EffortHigh),
-			EffortMax:        ui.Hex(p.EffortMax),
+			StatusDone:       style.Hex(p.BadgeSuccess),
+			StatusFailed:     style.Hex(p.BadgeDeletion),
+			EffortLow:        style.Hex(p.EffortLow),
+			EffortMedium:     style.Hex(p.EffortMedium),
+			EffortHigh:       style.Hex(p.EffortHigh),
+			EffortMax:        style.Hex(p.EffortMax),
 			GlyphStroke:      GlyphStrokeDark,
 		},
-		SidebarBg:         ui.Hex(p.SurfaceInset),
-		HeaderBg:          ui.Hex(p.HeaderBg),
-		ComposerBg:        ui.Hex(p.ComposerBg),
+		SidebarBg:         style.Hex(p.SurfaceInset),
+		HeaderBg:          style.Hex(p.HeaderBg),
+		ComposerBg:        style.Hex(p.ComposerBg),
 		StatusNormal:      accent,
-		StatusInsert:      ui.Hex(p.BadgeSuccess),
-		StatusTerm:        ui.Hex(p.BadgeWarning),
-		StatusVisual:      ui.Hex(p.StatusSteer),
-		StatusCommand:     ui.Hex(p.StatusRelay),
-		StatusOverlay:     ui.Hex(p.StatusInfo),
-		StatusPillText:    ui.Hex(p.InsetFrameBg),
-		FlashLabelBg:      ui.Hex(p.BadgeWarning),
-		FlashLabelFg:      ui.Hex(p.InsetFrameBg),
-		BadgeSuccess:      ui.Hex(p.BadgeSuccess),
-		BadgeWarning:      ui.Hex(p.BadgeWarning),
-		BadgeAddition:     ui.Hex(p.BadgeAddition),
-		BadgeDeletion:     ui.Hex(p.BadgeDeletion),
+		StatusInsert:      style.Hex(p.BadgeSuccess),
+		StatusTerm:        style.Hex(p.BadgeWarning),
+		StatusVisual:      style.Hex(p.StatusSteer),
+		StatusCommand:     style.Hex(p.StatusRelay),
+		StatusOverlay:     style.Hex(p.StatusInfo),
+		StatusPillText:    style.Hex(p.InsetFrameBg),
+		FlashLabelBg:      style.Hex(p.BadgeWarning),
+		FlashLabelFg:      style.Hex(p.InsetFrameBg),
+		BadgeSuccess:      style.Hex(p.BadgeSuccess),
+		BadgeWarning:      style.Hex(p.BadgeWarning),
+		BadgeAddition:     style.Hex(p.BadgeAddition),
+		BadgeDeletion:     style.Hex(p.BadgeDeletion),
 		FocusNormal:       accent,
-		SearchHighlightBg: ui.Hex(p.BadgeWarning).Alpha(0.20),
-		Transparent:       ui.RGBA(0, 0, 0, 0),
+		SearchHighlightBg: style.Hex(p.BadgeWarning).Alpha(0.20),
+		Transparent:       style.RGBA(0, 0, 0, 0),
 	})
 }
 
 func buildZeronLight() ThemeSpec {
 	p := mustGeneratedThemePalette("zeron_light")
-	accent := ui.Hex(p.Accent)
+	accent := style.Hex(p.Accent)
 	t := uiThemeFromGeneratedPalette(p, RadiusLG)
 
 	return finalizeThemeSpec(ThemeSpec{
@@ -1057,48 +1058,48 @@ func buildZeronLight() ThemeSpec {
 		Dark: p.Dark,
 		UI:   &t,
 		Tokens: SurfaceTokens{
-			InsetFrameBg:     ui.Hex(p.InsetFrameBg),
-			CardBg:           ui.Hex(p.Surface),
-			TrayBg:           ui.Hex(p.SurfaceHover),
-			PopoverBg:        ui.Hex(p.PopoverBg),
-			MenuSelectedBg:   ui.RGBA(0, 0, 0, 0.06),
-			SliderTrackBg:    ui.Hex(p.SliderTrackBg),
-			HairlineBorder:   ui.Hex(p.BorderSubtle),
+			InsetFrameBg:     style.Hex(p.InsetFrameBg),
+			CardBg:           style.Hex(p.Surface),
+			TrayBg:           style.Hex(p.SurfaceHover),
+			PopoverBg:        style.Hex(p.PopoverBg),
+			MenuSelectedBg:   style.RGBA(0, 0, 0, 0.06),
+			SliderTrackBg:    style.Hex(p.SliderTrackBg),
+			HairlineBorder:   style.Hex(p.BorderSubtle),
 			ActiveBorder:     accent,
-			DropScrim:        ui.RGBA(15, 23, 42, 0.24),
-			BackdropScrim:    ui.RGBA(15, 23, 42, 0.44),
-			ComposerShadow:   ui.RGBA(15, 23, 42, 0.10),
-			ModalShadow:      ui.RGBA(15, 23, 42, 0.18),
-			StatusWorking:    ui.Hex(p.StatusInfo),
-			StatusNeedsInput: ui.Hex(p.BadgeWarning),
-			StatusApproval:   ui.Hex(p.BadgeWarning),
+			DropScrim:        style.RGBA(15, 23, 42, 0.24),
+			BackdropScrim:    style.RGBA(15, 23, 42, 0.44),
+			ComposerShadow:   style.RGBA(15, 23, 42, 0.10),
+			ModalShadow:      style.RGBA(15, 23, 42, 0.18),
+			StatusWorking:    style.Hex(p.StatusInfo),
+			StatusNeedsInput: style.Hex(p.BadgeWarning),
+			StatusApproval:   style.Hex(p.BadgeWarning),
 			StatusPlan:       accent,
-			StatusDone:       ui.Hex(p.BadgeSuccess),
-			StatusFailed:     ui.Hex(p.BadgeDeletion),
-			EffortLow:        ui.Hex(p.EffortLow),
-			EffortMedium:     ui.Hex(p.EffortMedium),
-			EffortHigh:       ui.Hex(p.EffortHigh),
-			EffortMax:        ui.Hex(p.EffortMax),
+			StatusDone:       style.Hex(p.BadgeSuccess),
+			StatusFailed:     style.Hex(p.BadgeDeletion),
+			EffortLow:        style.Hex(p.EffortLow),
+			EffortMedium:     style.Hex(p.EffortMedium),
+			EffortHigh:       style.Hex(p.EffortHigh),
+			EffortMax:        style.Hex(p.EffortMax),
 			GlyphStroke:      GlyphStrokeLight,
 		},
-		SidebarBg:         ui.Hex(p.SurfaceInset),
-		HeaderBg:          ui.Hex(p.HeaderBg),
-		ComposerBg:        ui.Hex(p.ComposerBg),
+		SidebarBg:         style.Hex(p.SurfaceInset),
+		HeaderBg:          style.Hex(p.HeaderBg),
+		ComposerBg:        style.Hex(p.ComposerBg),
 		StatusNormal:      accent,
-		StatusInsert:      ui.Hex(p.BadgeSuccess),
-		StatusTerm:        ui.Hex(p.BadgeWarning),
-		StatusVisual:      ui.Hex(p.StatusSteer),
-		StatusCommand:     ui.Hex(p.StatusRelay),
-		StatusOverlay:     ui.Hex(p.StatusInfo),
-		StatusPillText:    ui.Hex(p.AccentText),
-		FlashLabelBg:      ui.Hex("#9f1f3d"),
-		FlashLabelFg:      ui.Hex(p.AccentText),
-		BadgeSuccess:      ui.Hex(p.BadgeSuccess),
-		BadgeWarning:      ui.Hex(p.BadgeWarning),
-		BadgeAddition:     ui.Hex(p.BadgeAddition),
-		BadgeDeletion:     ui.Hex(p.BadgeDeletion),
+		StatusInsert:      style.Hex(p.BadgeSuccess),
+		StatusTerm:        style.Hex(p.BadgeWarning),
+		StatusVisual:      style.Hex(p.StatusSteer),
+		StatusCommand:     style.Hex(p.StatusRelay),
+		StatusOverlay:     style.Hex(p.StatusInfo),
+		StatusPillText:    style.Hex(p.AccentText),
+		FlashLabelBg:      style.Hex("#9f1f3d"),
+		FlashLabelFg:      style.Hex(p.AccentText),
+		BadgeSuccess:      style.Hex(p.BadgeSuccess),
+		BadgeWarning:      style.Hex(p.BadgeWarning),
+		BadgeAddition:     style.Hex(p.BadgeAddition),
+		BadgeDeletion:     style.Hex(p.BadgeDeletion),
 		FocusNormal:       accent,
-		SearchHighlightBg: ui.Hex("#f59e0b").Alpha(0.22),
-		Transparent:       ui.RGBA(0, 0, 0, 0),
+		SearchHighlightBg: style.Hex("#f59e0b").Alpha(0.22),
+		Transparent:       style.RGBA(0, 0, 0, 0),
 	})
 }

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+
 	"github.com/egoist/mygo/ui"
 	"github.com/xinghe98/skein/internal/client"
 	"github.com/xinghe98/skein/internal/transport"
@@ -45,7 +46,7 @@ func seedScrollableThreadMessages(prefix string, count int) []*timelineMessage {
 
 func advanceMotionUntilIdle(tt *ui.Tester, maxSteps int) {
 	for range maxSteps {
-		if !tt.FramePending() {
+		if !tt.FrameRequested() {
 			break
 		}
 		tt.Advance(16 * time.Millisecond)
@@ -62,9 +63,9 @@ func timelineLogCenter(t *testing.T, tt *ui.Tester) (float32, float32) {
 	return acc.Bounds.X + acc.Bounds.W*0.5, acc.Bounds.Y + acc.Bounds.H*0.5
 }
 
-// 1. Animated send auto-scroll (EnableMotion: true):
-//    Sending a prompt under live FollowAnimation must smoothly glide all the way to the bottom
-//    instead of aborting on Frame 1 when timelineScroll.Y = MaxY - lag.
+//  1. Animated send auto-scroll (EnableMotion: true):
+//     Sending a prompt under live FollowAnimation must smoothly glide all the way to the bottom
+//     instead of aborting on Frame 1 when timelineScroll.Y = MaxY - lag.
 func TestAnimatedSendAutoScrollsToBottom(t *testing.T) {
 	app := New(Options{
 		Headless:      true,
@@ -83,23 +84,23 @@ func TestAnimatedSendAutoScrollsToBottom(t *testing.T) {
 	tt := ui.NewTester(app.View, 1380, 620)
 	advanceMotionUntilIdle(tt, 60)
 
-	if app.timelineScroll.MaxY <= 100 {
-		t.Fatalf("precondition: expected scrollable timeline (MaxY > 100), got %.1f", app.timelineScroll.MaxY)
+	if app.timelineScroll.MaxY() <= 100 {
+		t.Fatalf("precondition: expected scrollable timeline (MaxY > 100), got %.1f", app.timelineScroll.MaxY())
 	}
-	if app.timelineScroll.Y < app.timelineScroll.MaxY-2 {
-		t.Fatalf("precondition: expected initial scroll at bottom (Y=%.1f, MaxY=%.1f)", app.timelineScroll.Y, app.timelineScroll.MaxY)
+	if app.timelineScroll.Y() < app.timelineScroll.MaxY()-2 {
+		t.Fatalf("precondition: expected initial scroll at bottom (Y=%.1f, MaxY=%.1f)", app.timelineScroll.Y(), app.timelineScroll.MaxY())
 	}
 	if app.FocusedMessageIndex() != len(th.Messages)-1 {
 		t.Fatalf("precondition: expected FocusedMessageIndex=%d, got %d", len(th.Messages)-1, app.FocusedMessageIndex())
 	}
 
-	prevMaxY := app.timelineScroll.MaxY
+	prevMaxY := app.timelineScroll.MaxY()
 	prevCount := len(th.Messages)
 
 	tt.Type("i")
 	tt.Type("Send a new prompt under animated FollowAnimation")
 	tt.Key(0, ui.KeyEnter)
-	if !tt.FramePending() {
+	if !tt.FrameRequested() {
 		t.Fatal("expected FollowAnimation glide to be pending immediately after animated send")
 	}
 	advanceMotionUntilIdle(tt, 90)
@@ -107,25 +108,25 @@ func TestAnimatedSendAutoScrollsToBottom(t *testing.T) {
 	if len(th.Messages) <= prevCount {
 		t.Fatalf("expected prompt submit to append messages: before=%d after=%d", prevCount, len(th.Messages))
 	}
-	if app.timelineScroll.MaxY <= prevMaxY {
-		t.Fatalf("expected timeline MaxY to grow after submit: before=%.1f after=%.1f", prevMaxY, app.timelineScroll.MaxY)
+	if app.timelineScroll.MaxY() <= prevMaxY {
+		t.Fatalf("expected timeline MaxY to grow after submit: before=%.1f after=%.1f", prevMaxY, app.timelineScroll.MaxY())
 	}
-	if app.timelineScroll.Y < app.timelineScroll.MaxY-2 {
+	if app.timelineScroll.Y() < app.timelineScroll.MaxY()-2 {
 		t.Fatalf("animated send failed to scroll to bottom: Y=%.1f MaxY=%.1f (prevMaxY=%.1f)",
-			app.timelineScroll.Y, app.timelineScroll.MaxY, prevMaxY)
+			app.timelineScroll.Y(), app.timelineScroll.MaxY(), prevMaxY)
 	}
 	if !app.timelineList.AtEnd() {
 		t.Fatalf("expected timelineList.AtEnd() == true after animated send (Y=%.1f MaxY=%.1f)",
-			app.timelineScroll.Y, app.timelineScroll.MaxY)
+			app.timelineScroll.Y(), app.timelineScroll.MaxY())
 	}
 	if got, want := app.FocusedMessageIndex(), len(th.Messages)-1; got != want {
 		t.Fatalf("expected FocusedMessageIndex=%d after animated send, got %d", want, got)
 	}
 }
 
-// 2. Scrolled-up send auto-scroll (both keyboard `gg` and mouse wheel `tt.Scroll`):
-//    When the user has scrolled up to read earlier history and sends a new prompt,
-//    the timeline must jump/scroll back to the bottom and focus the latest message.
+//  2. Scrolled-up send auto-scroll (both keyboard `gg` and mouse wheel `tt.Scroll`):
+//     When the user has scrolled up to read earlier history and sends a new prompt,
+//     the timeline must jump/scroll back to the bottom and focus the latest message.
 func TestScrolledUpSendAutoScrollsToBottomKeyboardAndWheel(t *testing.T) {
 	app := New(Options{
 		Headless:      true,
@@ -143,16 +144,16 @@ func TestScrolledUpSendAutoScrollsToBottomKeyboardAndWheel(t *testing.T) {
 
 	tt := ui.NewTester(app.View, 1380, 600)
 	advanceMotionUntilIdle(tt, 60)
-	if app.timelineScroll.MaxY <= 150 {
-		t.Fatalf("precondition: expected scrollable timeline (MaxY > 150), got %.1f", app.timelineScroll.MaxY)
+	if app.timelineScroll.MaxY() <= 150 {
+		t.Fatalf("precondition: expected scrollable timeline (MaxY > 150), got %.1f", app.timelineScroll.MaxY())
 	}
 
 	// Case A: Scroll to top via keyboard `gg`, then send prompt.
 	tt.Type("gg")
 	advanceMotionUntilIdle(tt, 30)
-	if app.timelineScroll.Y > 2 || app.FocusedMessageIndex() != 0 {
+	if app.timelineScroll.Y() > 2 || app.FocusedMessageIndex() != 0 {
 		t.Fatalf("expected gg to jump to top (Y<=2, focused=0), got Y=%.1f focused=%d",
-			app.timelineScroll.Y, app.FocusedMessageIndex())
+			app.timelineScroll.Y(), app.FocusedMessageIndex())
 	}
 
 	tt.Type("i")
@@ -160,9 +161,9 @@ func TestScrolledUpSendAutoScrollsToBottomKeyboardAndWheel(t *testing.T) {
 	tt.Key(0, ui.KeyEnter)
 	advanceMotionUntilIdle(tt, 90)
 
-	if app.timelineScroll.Y < app.timelineScroll.MaxY-2 {
+	if app.timelineScroll.Y() < app.timelineScroll.MaxY()-2 {
 		t.Fatalf("keyboard-scrolled send did not scroll to bottom: Y=%.1f MaxY=%.1f",
-			app.timelineScroll.Y, app.timelineScroll.MaxY)
+			app.timelineScroll.Y(), app.timelineScroll.MaxY())
 	}
 	if got, want := app.FocusedMessageIndex(), len(th.Messages)-1; got != want {
 		t.Fatalf("keyboard-scrolled send expected FocusedMessageIndex=%d, got %d", want, got)
@@ -173,11 +174,11 @@ func TestScrolledUpSendAutoScrollsToBottomKeyboardAndWheel(t *testing.T) {
 
 	// Case B: Scroll to top via mouse wheel (`tt.Scroll`), then send prompt.
 	cx, cy := timelineLogCenter(t, tt)
-	tt.Scroll(cx, cy, 0, -4000)
+	tt.Scroll(ui.Point{X: cx, Y: cy}, 0, -4000)
 	advanceMotionUntilIdle(tt, 30)
-	if app.timelineScroll.Y > 2 {
+	if app.timelineScroll.Y() > 2 {
 		t.Fatalf("expected wheel scroll up to reach top (Y<=2), got Y=%.1f MaxY=%.1f",
-			app.timelineScroll.Y, app.timelineScroll.MaxY)
+			app.timelineScroll.Y(), app.timelineScroll.MaxY())
 	}
 	if app.FocusedMessageIndex() != 0 {
 		t.Fatalf("expected wheel scroll to top to update FocusedMessageIndex=0, got %d", app.FocusedMessageIndex())
@@ -188,9 +189,9 @@ func TestScrolledUpSendAutoScrollsToBottomKeyboardAndWheel(t *testing.T) {
 	tt.Key(0, ui.KeyEnter)
 	advanceMotionUntilIdle(tt, 90)
 
-	if app.timelineScroll.Y < app.timelineScroll.MaxY-2 {
+	if app.timelineScroll.Y() < app.timelineScroll.MaxY()-2 {
 		t.Fatalf("wheel-scrolled send did not scroll to bottom: Y=%.1f MaxY=%.1f",
-			app.timelineScroll.Y, app.timelineScroll.MaxY)
+			app.timelineScroll.Y(), app.timelineScroll.MaxY())
 	}
 	if got, want := app.FocusedMessageIndex(), len(th.Messages)-1; got != want {
 		t.Fatalf("wheel-scrolled send expected FocusedMessageIndex=%d, got %d", want, got)
@@ -434,11 +435,11 @@ func waitUntil(t *testing.T, tt *ui.Tester, timeout time.Duration, pred func() b
 	t.Fatalf("timed out waiting for %s; texts=%v", desc, tt.Texts())
 }
 
-// 3. Live pool streaming + turn rail active dot tracking:
-//    Grows a live streamed session past >= 6 messages so timeline-turn-rail is visible,
-//    verifies FocusedMessageIndex() automatically tracks the latest message on send and reply,
-//    verifies wheel scrolling up updates FocusedMessageIndex() and scrolling back to bottom
-//    snaps FocusedMessageIndex() back to len(msgs)-1 and resumes auto-tracking.
+//  3. Live pool streaming + turn rail active dot tracking:
+//     Grows a live streamed session past >= 6 messages so timeline-turn-rail is visible,
+//     verifies FocusedMessageIndex() automatically tracks the latest message on send and reply,
+//     verifies wheel scrolling up updates FocusedMessageIndex() and scrolling back to bottom
+//     snaps FocusedMessageIndex() back to len(msgs)-1 and resumes auto-tracking.
 func TestLivePoolStreamingAndTurnRailAutoFollowsAndWheelTracks(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -497,14 +498,14 @@ func TestLivePoolStreamingAndTurnRailAutoFollowsAndWheelTracks(t *testing.T) {
 
 	waitUntil(t, tt, 3*time.Second, func() bool {
 		th := app.activeThread()
-		return th != nil && len(th.Messages) >= 6 && app.timelineScroll.MaxY > 0
+		return th != nil && len(th.Messages) >= 6 && app.timelineScroll.MaxY() > 0
 	}, "6 streamed messages and scrollable timeline")
 	tt.Frame()
 
 	th := app.activeThread()
 	if _, ok := tt.AccessByRole(ui.RoleButton, fmt.Sprintf("Turn %d of %d", len(th.Messages), len(th.Messages))); !ok {
 		t.Fatalf("expected timeline-turn-rail visible with Turn %d of %d; maxY=%.1f",
-			len(th.Messages), len(th.Messages), app.timelineScroll.MaxY)
+			len(th.Messages), len(th.Messages), app.timelineScroll.MaxY())
 	}
 	if got, want := app.FocusedMessageIndex(), len(th.Messages)-1; got != want {
 		t.Fatalf("expected rail active index to track latest message %d, got %d", want, got)
@@ -537,34 +538,34 @@ func TestLivePoolStreamingAndTurnRailAutoFollowsAndWheelTracks(t *testing.T) {
 	if got, want := app.FocusedMessageIndex(), len(cur.Messages)-1; got != want {
 		t.Fatalf("expected rail focus to track latest message (%d) after assistant reply, got %d", want, got)
 	}
-	if app.timelineScroll.Y < app.timelineScroll.MaxY-2 {
+	if app.timelineScroll.Y() < app.timelineScroll.MaxY()-2 {
 		t.Fatalf("expected timeline at bottom after live reply: Y=%.1f MaxY=%.1f",
-			app.timelineScroll.Y, app.timelineScroll.MaxY)
+			app.timelineScroll.Y(), app.timelineScroll.MaxY())
 	}
 
 	// Wheel scroll UP partway -> FocusedMessageIndex must move up off the last message.
 	cx, cy := timelineLogCenter(t, tt)
-	tt.Scroll(cx, cy, 0, -450)
+	tt.Scroll(ui.Point{X: cx, Y: cy}, 0, -450)
 	tt.Frame()
 	if app.FocusedMessageIndex() >= len(cur.Messages)-1 {
 		t.Fatalf("expected wheel scroll up to move FocusedMessageIndex off last (%d), got %d (Y=%.1f MaxY=%.1f)",
-			len(cur.Messages)-1, app.FocusedMessageIndex(), app.timelineScroll.Y, app.timelineScroll.MaxY)
+			len(cur.Messages)-1, app.FocusedMessageIndex(), app.timelineScroll.Y(), app.timelineScroll.MaxY())
 	}
 
 	// Wheel scroll UP all the way to top -> FocusedMessageIndex == 0.
-	tt.Scroll(cx, cy, 0, -4000)
+	tt.Scroll(ui.Point{X: cx, Y: cy}, 0, -4000)
 	tt.Frame()
 	if app.FocusedMessageIndex() != 0 {
 		t.Fatalf("expected wheel scroll to top to set FocusedMessageIndex=0, got %d (Y=%.1f)",
-			app.FocusedMessageIndex(), app.timelineScroll.Y)
+			app.FocusedMessageIndex(), app.timelineScroll.Y())
 	}
 
 	// Wheel scroll DOWN all the way back to bottom -> FocusedMessageIndex snaps back to len-1.
-	tt.Scroll(cx, cy, 0, 5000)
+	tt.Scroll(ui.Point{X: cx, Y: cy}, 0, 5000)
 	tt.Frame()
 	if got, want := app.FocusedMessageIndex(), len(cur.Messages)-1; got != want {
 		t.Fatalf("expected wheel scroll back to bottom to snap FocusedMessageIndex=%d, got %d (Y=%.1f MaxY=%.1f)",
-			want, got, app.timelineScroll.Y, app.timelineScroll.MaxY)
+			want, got, app.timelineScroll.Y(), app.timelineScroll.MaxY())
 	}
 
 	// Stream one more turn after re-attaching at bottom -> focus must auto-advance to new tail.
@@ -590,17 +591,17 @@ func TestLivePoolStreamingAndTurnRailAutoFollowsAndWheelTracks(t *testing.T) {
 	if got, want := app.FocusedMessageIndex(), len(cur.Messages)-1; got != want {
 		t.Fatalf("expected post-reattach reply to auto-advance FocusedMessageIndex=%d, got %d", want, got)
 	}
-	if app.timelineScroll.Y < app.timelineScroll.MaxY-2 {
+	if app.timelineScroll.Y() < app.timelineScroll.MaxY()-2 {
 		t.Fatalf("expected post-reattach reply to stay at bottom: Y=%.1f MaxY=%.1f",
-			app.timelineScroll.Y, app.timelineScroll.MaxY)
+			app.timelineScroll.Y(), app.timelineScroll.MaxY())
 	}
 
 	// Wheel scroll UP to top and send another live prompt -> must immediately jump back to bottom and track latest!
-	tt.Scroll(cx, cy, 0, -5000)
+	tt.Scroll(ui.Point{X: cx, Y: cy}, 0, -5000)
 	tt.Frame()
-	if app.FocusedMessageIndex() != 0 || app.timelineScroll.Y > 2 {
+	if app.FocusedMessageIndex() != 0 || app.timelineScroll.Y() > 2 {
 		t.Fatalf("expected wheel to top before live scrolled-up send, got focused=%d Y=%.1f",
-			app.FocusedMessageIndex(), app.timelineScroll.Y)
+			app.FocusedMessageIndex(), app.timelineScroll.Y())
 	}
 	tt.Type("i")
 	tt.Type("Live prompt sent while scrolled up")
@@ -614,15 +615,15 @@ func TestLivePoolStreamingAndTurnRailAutoFollowsAndWheelTracks(t *testing.T) {
 	if got, want := app.FocusedMessageIndex(), len(cur.Messages)-1; got != want {
 		t.Fatalf("expected live scrolled-up send to advance FocusedMessageIndex=%d, got %d", want, got)
 	}
-	if app.timelineScroll.Y < app.timelineScroll.MaxY-2 {
+	if app.timelineScroll.Y() < app.timelineScroll.MaxY()-2 {
 		t.Fatalf("expected live scrolled-up send to scroll back to bottom: Y=%.1f MaxY=%.1f",
-			app.timelineScroll.Y, app.timelineScroll.MaxY)
+			app.timelineScroll.Y(), app.timelineScroll.MaxY())
 	}
 }
 
-// 4. Thread switching lands at bottom:
-//    Switching from scrollable Thread A (even scrolled to top) to scrollable Thread B
-//    must discard Thread A's heights and land Thread B at its latest message (bottom).
+//  4. Thread switching lands at bottom:
+//     Switching from scrollable Thread A (even scrolled to top) to scrollable Thread B
+//     must discard Thread A's heights and land Thread B at its latest message (bottom).
 func TestThreadSwitchLandsAtBottom(t *testing.T) {
 	app := New(Options{
 		Headless:      true,
@@ -641,16 +642,16 @@ func TestThreadSwitchLandsAtBottom(t *testing.T) {
 
 	tt := ui.NewTester(app.View, 1380, 600)
 	tt.Frame()
-	if app.timelineScroll.MaxY <= 100 {
-		t.Fatalf("precondition: expected Thread A scrollable (MaxY > 100), got %.1f", app.timelineScroll.MaxY)
+	if app.timelineScroll.MaxY() <= 100 {
+		t.Fatalf("precondition: expected Thread A scrollable (MaxY > 100), got %.1f", app.timelineScroll.MaxY())
 	}
 
 	// Scroll Thread A all the way to the top.
 	tt.Type("gg")
 	tt.Frame()
-	if app.timelineScroll.Y > 2 || app.FocusedMessageIndex() != 0 {
+	if app.timelineScroll.Y() > 2 || app.FocusedMessageIndex() != 0 {
 		t.Fatalf("expected Thread A at top after gg, got Y=%.1f focused=%d",
-			app.timelineScroll.Y, app.FocusedMessageIndex())
+			app.timelineScroll.Y(), app.FocusedMessageIndex())
 	}
 
 	// Switch to Thread B via sidebar click.
@@ -662,12 +663,12 @@ func TestThreadSwitchLandsAtBottom(t *testing.T) {
 	if app.ActiveThreadID() != threadB.ID {
 		t.Fatalf("expected active thread %q, got %q", threadB.ID, app.ActiveThreadID())
 	}
-	if app.timelineScroll.MaxY <= 100 {
-		t.Fatalf("expected Thread B scrollable (MaxY > 100), got %.1f", app.timelineScroll.MaxY)
+	if app.timelineScroll.MaxY() <= 100 {
+		t.Fatalf("expected Thread B scrollable (MaxY > 100), got %.1f", app.timelineScroll.MaxY())
 	}
-	if app.timelineScroll.Y < app.timelineScroll.MaxY-2 {
+	if app.timelineScroll.Y() < app.timelineScroll.MaxY()-2 {
 		t.Fatalf("expected Thread B to land at bottom after switch, got Y=%.1f MaxY=%.1f",
-			app.timelineScroll.Y, app.timelineScroll.MaxY)
+			app.timelineScroll.Y(), app.timelineScroll.MaxY())
 	}
 	if got, want := app.FocusedMessageIndex(), len(threadB.Messages)-1; got != want {
 		t.Fatalf("expected Thread B FocusedMessageIndex=%d, got %d", want, got)
@@ -685,18 +686,18 @@ func TestThreadSwitchLandsAtBottom(t *testing.T) {
 	if app.ActiveThreadID() != threadA.ID {
 		t.Fatalf("expected active thread %q, got %q", threadA.ID, app.ActiveThreadID())
 	}
-	if app.timelineScroll.Y < app.timelineScroll.MaxY-2 {
+	if app.timelineScroll.Y() < app.timelineScroll.MaxY()-2 {
 		t.Fatalf("expected Thread A to land at bottom on return switch, got Y=%.1f MaxY=%.1f",
-			app.timelineScroll.Y, app.timelineScroll.MaxY)
+			app.timelineScroll.Y(), app.timelineScroll.MaxY())
 	}
 	if got, want := app.FocusedMessageIndex(), len(threadA.Messages)-1; got != want {
 		t.Fatalf("expected Thread A FocusedMessageIndex=%d on return switch, got %d", want, got)
 	}
 }
 
-// 5. Right diff panel default hidden & clean toggle:
-//    Verifies gui.New starts with RightPanelOpen()==false, no Diff tab rendered,
-//    and toggling via button or ActionToggleRightPanel opens and closes it cleanly.
+//  5. Right diff panel default hidden & clean toggle:
+//     Verifies gui.New starts with RightPanelOpen()==false, no Diff tab rendered,
+//     and toggling via button or ActionToggleRightPanel opens and closes it cleanly.
 func TestRightDiffPanelHiddenByDefaultAndTogglesCleanly(t *testing.T) {
 	app := New(Options{
 		Headless:      true,

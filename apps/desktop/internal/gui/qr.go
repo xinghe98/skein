@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -32,19 +33,19 @@ type qrVersionSpec struct {
 // ISO/IEC 18004 Error Correction Level L table for Versions 1..20 (supports up to 858 bytes).
 var qrSpecsL = [21]qrVersionSpec{
 	{}, // 0 unused
-	{alignCenters: nil, eccPerBlock: 7, g1Blocks: 1, g1DataCW: 19},                                  // V1 (21x21)
-	{alignCenters: []int{6, 18}, eccPerBlock: 10, g1Blocks: 1, g1DataCW: 34},                        // V2 (25x25)
-	{alignCenters: []int{6, 22}, eccPerBlock: 15, g1Blocks: 1, g1DataCW: 55},                        // V3 (29x29)
-	{alignCenters: []int{6, 26}, eccPerBlock: 20, g1Blocks: 1, g1DataCW: 80},                        // V4 (33x33)
-	{alignCenters: []int{6, 30}, eccPerBlock: 26, g1Blocks: 1, g1DataCW: 108},                       // V5 (37x37)
-	{alignCenters: []int{6, 34}, eccPerBlock: 18, g1Blocks: 2, g1DataCW: 68},                        // V6 (41x41)
-	{alignCenters: []int{6, 22, 38}, eccPerBlock: 20, g1Blocks: 2, g1DataCW: 78},                    // V7 (45x45)
-	{alignCenters: []int{6, 24, 42}, eccPerBlock: 24, g1Blocks: 2, g1DataCW: 97},                    // V8 (49x49)
-	{alignCenters: []int{6, 26, 46}, eccPerBlock: 30, g1Blocks: 2, g1DataCW: 116},                   // V9 (53x53)
-	{alignCenters: []int{6, 28, 50}, eccPerBlock: 18, g1Blocks: 2, g1DataCW: 68, g2Blocks: 2, g2DataCW: 69},   // V10
-	{alignCenters: []int{6, 30, 54}, eccPerBlock: 20, g1Blocks: 4, g1DataCW: 81},                              // V11
-	{alignCenters: []int{6, 32, 58}, eccPerBlock: 24, g1Blocks: 2, g1DataCW: 92, g2Blocks: 2, g2DataCW: 93},   // V12
-	{alignCenters: []int{6, 34, 62}, eccPerBlock: 26, g1Blocks: 4, g1DataCW: 107},                             // V13
+	{alignCenters: nil, eccPerBlock: 7, g1Blocks: 1, g1DataCW: 19},                                                // V1 (21x21)
+	{alignCenters: []int{6, 18}, eccPerBlock: 10, g1Blocks: 1, g1DataCW: 34},                                      // V2 (25x25)
+	{alignCenters: []int{6, 22}, eccPerBlock: 15, g1Blocks: 1, g1DataCW: 55},                                      // V3 (29x29)
+	{alignCenters: []int{6, 26}, eccPerBlock: 20, g1Blocks: 1, g1DataCW: 80},                                      // V4 (33x33)
+	{alignCenters: []int{6, 30}, eccPerBlock: 26, g1Blocks: 1, g1DataCW: 108},                                     // V5 (37x37)
+	{alignCenters: []int{6, 34}, eccPerBlock: 18, g1Blocks: 2, g1DataCW: 68},                                      // V6 (41x41)
+	{alignCenters: []int{6, 22, 38}, eccPerBlock: 20, g1Blocks: 2, g1DataCW: 78},                                  // V7 (45x45)
+	{alignCenters: []int{6, 24, 42}, eccPerBlock: 24, g1Blocks: 2, g1DataCW: 97},                                  // V8 (49x49)
+	{alignCenters: []int{6, 26, 46}, eccPerBlock: 30, g1Blocks: 2, g1DataCW: 116},                                 // V9 (53x53)
+	{alignCenters: []int{6, 28, 50}, eccPerBlock: 18, g1Blocks: 2, g1DataCW: 68, g2Blocks: 2, g2DataCW: 69},       // V10
+	{alignCenters: []int{6, 30, 54}, eccPerBlock: 20, g1Blocks: 4, g1DataCW: 81},                                  // V11
+	{alignCenters: []int{6, 32, 58}, eccPerBlock: 24, g1Blocks: 2, g1DataCW: 92, g2Blocks: 2, g2DataCW: 93},       // V12
+	{alignCenters: []int{6, 34, 62}, eccPerBlock: 26, g1Blocks: 4, g1DataCW: 107},                                 // V13
 	{alignCenters: []int{6, 26, 46, 66}, eccPerBlock: 30, g1Blocks: 3, g1DataCW: 115, g2Blocks: 1, g2DataCW: 116}, // V14
 	{alignCenters: []int{6, 26, 48, 70}, eccPerBlock: 22, g1Blocks: 5, g1DataCW: 87, g2Blocks: 1, g2DataCW: 88},   // V15
 	{alignCenters: []int{6, 26, 50, 74}, eccPerBlock: 24, g1Blocks: 5, g1DataCW: 98, g2Blocks: 1, g2DataCW: 99},   // V16
@@ -471,7 +472,7 @@ func absInt(v int) int {
 
 // paintQRCode renders a procedural QR matrix inside r with a 4-module quiet zone
 // using pure native MyGo Painter.Fill calls (zero WebView/HTML).
-func paintQRCode(p *ui.Painter, r ui.Rect, matrix *qrMatrix, expired bool, fg, bg ui.Color) {
+func paintQRCode(p *ui.Painter, r ui.Rect, matrix *qrMatrix, expired bool, fg, bg style.Color) {
 	if matrix == nil || matrix.Size <= 0 || r.W <= 0 || r.H <= 0 {
 		return
 	}

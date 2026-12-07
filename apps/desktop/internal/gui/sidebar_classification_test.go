@@ -102,7 +102,7 @@ func TestSidebarClassificationDefaultsPopoverBoundsAndIMENormalPreservation(t *t
 			})
 			defer app.Close()
 
-			tt := ui.NewTester(app.View, tc.w, tc.h)
+			tt := ui.NewTester(app.View, float32(tc.w), float32(tc.h))
 			if tc.rightOpen {
 				if err := app.Vim().Registry().Execute(vim.ActionToggleRightPanel, nil); err != nil {
 					t.Fatalf("open right panel: %v", err)
@@ -131,7 +131,7 @@ func TestSidebarClassificationDefaultsPopoverBoundsAndIMENormalPreservation(t *t
 			assertRectInside(t, tc.name+" trigger inside sidebar", trig.Bounds, sidebarRect)
 
 			// 3. Click trigger -> opens popover while keeping Vim NORMAL + IME-off intact!
-			tt.ClickAt(trig.Bounds.X+trig.Bounds.W/2, trig.Bounds.Y+trig.Bounds.H/2)
+			tt.ClickAt(ui.Point{X: trig.Bounds.X + trig.Bounds.W/2, Y: trig.Bounds.Y + trig.Bounds.H/2})
 			if !app.IsSidebarGroupMenuOpen() {
 				t.Fatalf("[%s] expected sidebar group popover open after clicking trigger", tc.name)
 			}
@@ -177,7 +177,7 @@ func TestSidebarClassificationDefaultsPopoverBoundsAndIMENormalPreservation(t *t
 				t.Fatalf("[%s] expected popover open after ActionSidebarToggleGroupMenu", tc.name)
 			}
 			modeOpt := requireAccess(t, tt, ui.RoleMenuItemRadio, tc.targetMode)
-			tt.ClickAt(modeOpt.Bounds.X+modeOpt.Bounds.W/2, modeOpt.Bounds.Y+modeOpt.Bounds.H/2)
+			tt.ClickAt(ui.Point{X: modeOpt.Bounds.X + modeOpt.Bounds.W/2, Y: modeOpt.Bounds.Y + modeOpt.Bounds.H/2})
 			if app.IsSidebarGroupMenuOpen() {
 				t.Fatalf("[%s] selecting mode option should close popover", tc.name)
 			}
@@ -188,9 +188,9 @@ func TestSidebarClassificationDefaultsPopoverBoundsAndIMENormalPreservation(t *t
 
 			// 6. Reopen via trigger, pick sort -> updates sort, closes popover, keeps NORMAL + IME-off.
 			trig = requireAccess(t, tt, ui.RoleButton, tc.triggerLabel)
-			tt.ClickAt(trig.Bounds.X+trig.Bounds.W/2, trig.Bounds.Y+trig.Bounds.H/2)
+			tt.ClickAt(ui.Point{X: trig.Bounds.X + trig.Bounds.W/2, Y: trig.Bounds.Y + trig.Bounds.H/2})
 			sortOpt := requireAccess(t, tt, ui.RoleMenuItemRadio, tc.targetSort)
-			tt.ClickAt(sortOpt.Bounds.X+sortOpt.Bounds.W/2, sortOpt.Bounds.Y+sortOpt.Bounds.H/2)
+			tt.ClickAt(ui.Point{X: sortOpt.Bounds.X + sortOpt.Bounds.W/2, Y: sortOpt.Bounds.Y + sortOpt.Bounds.H/2})
 			if app.IsSidebarGroupMenuOpen() {
 				t.Fatalf("[%s] selecting sort option should close popover", tc.name)
 			}
@@ -207,7 +207,7 @@ func TestSidebarClassificationDefaultsPopoverBoundsAndIMENormalPreservation(t *t
 			if !app.IsSidebarGroupMenuOpen() {
 				t.Fatalf("[%s] expected popover reopened", tc.name)
 			}
-			tt.ClickAt(sidebarRect.W+40, float32(tc.h)-10)
+			tt.ClickAt(ui.Point{X: sidebarRect.W + 40, Y: float32(tc.h) - 10})
 			if app.IsSidebarGroupMenuOpen() {
 				t.Fatalf("[%s] expected outside click to dismiss popover", tc.name)
 			}
@@ -373,7 +373,7 @@ func TestSidebarAllSixModesSortOrdersCollapseSearchAndEmptyProjects(t *testing.T
 
 	// Collapse "Settled" group -> hides settled threads from FlatThreadIDs and view, keeps header visible!
 	settledHdr := requireAccess(t, tt, ui.RoleButton, "Settled")
-	tt.ClickAt(settledHdr.Bounds.X+settledHdr.Bounds.W/2, settledHdr.Bounds.Y+settledHdr.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: settledHdr.Bounds.X + settledHdr.Bounds.W/2, Y: settledHdr.Bounds.Y + settledHdr.Bounds.H/2})
 	if tt.HasText("Beta docs polish") || tt.HasText("Beta ACP smoke") {
 		t.Fatalf("expected collapsed Settled group threads hidden; texts=%v", tt.Texts())
 	}
@@ -401,7 +401,7 @@ func TestSidebarAllSixModesSortOrdersCollapseSearchAndEmptyProjects(t *testing.T
 
 	// Re-expand "Settled" group.
 	settledHdr = requireAccess(t, tt, ui.RoleButton, "Settled")
-	tt.ClickAt(settledHdr.Bounds.X+settledHdr.Bounds.W/2, settledHdr.Bounds.Y+settledHdr.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: settledHdr.Bounds.X + settledHdr.Bounds.W/2, Y: settledHdr.Bounds.Y + settledHdr.Bounds.H/2})
 	if !tt.HasText("Beta docs polish") {
 		t.Fatalf("expected Settled group re-expanded")
 	}
@@ -421,12 +421,12 @@ func TestSidebarAllSixModesSortOrdersCollapseSearchAndEmptyProjects(t *testing.T
 
 	// Collapse OMP group and confirm it hides sess-a-old-created.
 	ompHdr := requireAccess(t, tt, ui.RoleButton, "OMP")
-	tt.ClickAt(ompHdr.Bounds.X+ompHdr.Bounds.W/2, ompHdr.Bounds.Y+ompHdr.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: ompHdr.Bounds.X + ompHdr.Bounds.W/2, Y: ompHdr.Bounds.Y + ompHdr.Bounds.H/2})
 	if slices.Contains(app.FlatThreadIDs(), "sess-a-old-created") {
 		t.Fatalf("expected OMP thread excluded after collapsing OMP group, got %v", app.FlatThreadIDs())
 	}
 	ompHdr = requireAccess(t, tt, ui.RoleButton, "OMP")
-	tt.ClickAt(ompHdr.Bounds.X+ompHdr.Bounds.W/2, ompHdr.Bounds.Y+ompHdr.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: ompHdr.Bounds.X + ompHdr.Bounds.W/2, Y: ompHdr.Bounds.Y + ompHdr.Bounds.H/2})
 }
 
 func TestSidebarHostGroupingOrderAndSmokeTimestamps(t *testing.T) {
@@ -473,7 +473,7 @@ func TestSidebarHostGroupingOrderAndSmokeTimestamps(t *testing.T) {
 
 	// Collapse devbox host group -> removes sess-ssh-pinning from FlatThreadIDs.
 	devboxHdr := requireAccess(t, tt, ui.RoleButton, "devbox")
-	tt.ClickAt(devboxHdr.Bounds.X+devboxHdr.Bounds.W/2, devboxHdr.Bounds.Y+devboxHdr.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: devboxHdr.Bounds.X + devboxHdr.Bounds.W/2, Y: devboxHdr.Bounds.Y + devboxHdr.Bounds.H/2})
 	if got := app.FlatThreadIDs(); !slices.Equal(got, []string{"sess-mygo-smoke", "sess-agy-acp"}) {
 		t.Fatalf("host FlatThreadIDs after collapsing devbox = %v", got)
 	}
@@ -533,10 +533,10 @@ func TestSidebarClassificationConfigPersistenceSettingsAndCommands(t *testing.T)
 	// Scroll the right Settings Appearance pane down so the Window Chrome rows
 	// (Default Sidebar View & Sidebar Thread Sort) are visible inside the 580px viewport.
 	if acc := requireAccess(t, tt, ui.RoleRadio, "Created"); acc.Offscreen {
-		tt.Scroll(600, 300, 0, -600)
+		tt.Scroll(ui.Point{X: 600, Y: 300}, 0, -600)
 	}
 	if acc := requireAccess(t, tt, ui.RoleRadio, "Created"); acc.Offscreen {
-		tt.Scroll(600, 300, 0, 1200)
+		tt.Scroll(ui.Point{X: 600, Y: 300}, 0, 1200)
 	}
 	winRect := ui.Rect{X: 0, Y: 0, W: 920, H: 580}
 	for _, label := range []string{"Projects", "Attention", "Status", "Host", "Harness", "Recent", "Last updated", "Created"} {
@@ -549,9 +549,9 @@ func TestSidebarClassificationConfigPersistenceSettingsAndCommands(t *testing.T)
 
 	// Select "Host" and "Created" in Settings -> persists to config.toml preserving comments!
 	hostRadio := requireAccess(t, tt, ui.RoleRadio, "Host")
-	tt.ClickAt(hostRadio.Bounds.X+hostRadio.Bounds.W/2, hostRadio.Bounds.Y+hostRadio.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: hostRadio.Bounds.X + hostRadio.Bounds.W/2, Y: hostRadio.Bounds.Y + hostRadio.Bounds.H/2})
 	createdRadio := requireAccess(t, tt, ui.RoleRadio, "Created")
-	tt.ClickAt(createdRadio.Bounds.X+createdRadio.Bounds.W/2, createdRadio.Bounds.Y+createdRadio.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: createdRadio.Bounds.X + createdRadio.Bounds.W/2, Y: createdRadio.Bounds.Y + createdRadio.Bounds.H/2})
 
 	rawCfg, err := os.ReadFile(cfgPath)
 	if err != nil {

@@ -183,8 +183,8 @@ func (app *App) reloadConfigsLocked() {
 		}
 		syncWindowButtonsTheme(app.win, spec.Dark)
 		app.win.SetTitle(app.msgs().AppTitle())
-		app.win.Invalidate()
 	}
+	app.notifyAll()
 }
 
 func readOptionalTOML(path string) ([]byte, *DiagnosticItem) {
@@ -210,14 +210,20 @@ func (app *App) applyAppConfig(cfg config.AppConfig) {
 		w := clampFloat32(float32(cfg.Layout.SidebarWidth), 200, 380)
 		app.preferredSidebarWidth = w
 		app.sidebarWidth = w
+		if app.sidebarWidthSig != nil {
+			app.sidebarWidthSig.Set(w)
+		}
 	}
 	if cfg.Layout.RightPanelWidth > 0 {
 		w := clampFloat32(float32(cfg.Layout.RightPanelWidth), 300, 680)
 		app.preferredRightPanelWidth = w
 		app.rightPanelWidth = w
+		if app.rightPanelWidthSig != nil {
+			app.rightPanelWidthSig.Set(w)
+		}
 	}
 	if cfg.Layout.TerminalHeight > 0 {
-		app.terminalHeight = clampFloat32(float32(cfg.Layout.TerminalHeight), 120, 440)
+		app.terminalHeight.Set(clampFloat32(float32(cfg.Layout.TerminalHeight), 120, 440))
 	}
 	switch cfg.Layout.Statusbar {
 	case "minimal", "lualine", "hidden":
@@ -350,7 +356,7 @@ func (app *App) applyAppConfig(cfg config.AppConfig) {
 
 	if strings.TrimSpace(cfg.Editor) != "" {
 		app.editorCmd = strings.TrimSpace(cfg.Editor)
-		app.editorCmdDraft = app.editorCmd
+		ensureString(&app.editorCmdDraft).Set(app.editorCmd)
 	}
 
 	dh := strings.TrimSpace(cfg.DefaultHarness)
@@ -416,6 +422,8 @@ func (app *App) Diagnostics() []DiagnosticItem {
 // DismissDiagnostics hides the non-modal diagnostic banner until diagnostics change.
 func (app *App) DismissDiagnostics() {
 	app.diagDismissed = true
+	app.notifyShell()
+	app.notifySettings()
 }
 
 // EditorDisplayName returns a short human-readable editor name for buttons.
@@ -690,6 +698,7 @@ func (app *App) setLanguagePreference(lang string) {
 	app.persistConfigUpdates([]configFieldUpdate{
 		{Section: "", Key: "language", Value: strconv.Quote(lang)},
 	})
+	app.notifyAll()
 }
 
 func (app *App) setThemePreference(name string) {
@@ -709,6 +718,8 @@ func (app *App) setThemePreference(name string) {
 	app.persistConfigUpdates([]configFieldUpdate{
 		{Section: "", Key: "theme", Value: strconv.Quote(app.currentTheme().Name)},
 	})
+	app.notifyTheme()
+	app.notifySettings()
 }
 
 func (app *App) setVimModePreference(enabled bool) {
@@ -716,6 +727,7 @@ func (app *App) setVimModePreference(enabled bool) {
 	app.persistConfigUpdates([]configFieldUpdate{
 		{Section: "", Key: "vim_mode", Value: strconv.FormatBool(enabled)},
 	})
+	app.notifyAll()
 }
 
 func (app *App) setPresetPreference(preset vim.Preset) {
@@ -727,6 +739,8 @@ func (app *App) setPresetPreference(preset vim.Preset) {
 		{Section: "", Key: "preset", Value: strconv.Quote(string(preset))},
 	})
 	app.patchKeymapTopFieldIfPresent("preset", strconv.Quote(string(preset)))
+	app.notifyVim()
+	app.notifySettings()
 }
 
 func (app *App) setMatchModePreference(mode vim.MatchMode) {
@@ -738,6 +752,8 @@ func (app *App) setMatchModePreference(mode vim.MatchMode) {
 		{Section: "", Key: "match_mode", Value: strconv.Quote(string(mode))},
 	})
 	app.patchKeymapTopFieldIfPresent("match_mode", strconv.Quote(string(mode)))
+	app.notifyVim()
+	app.notifySettings()
 }
 
 func (app *App) setSubmitFocusPreference(focus string) {
@@ -748,6 +764,7 @@ func (app *App) setSubmitFocusPreference(focus string) {
 	app.persistConfigUpdates([]configFieldUpdate{
 		{Section: "", Key: "submit_focus", Value: strconv.Quote(focus)},
 	})
+	app.notifySettings()
 }
 
 func (app *App) patchKeymapTopFieldIfPresent(key, quotedVal string) {
@@ -835,14 +852,12 @@ func (app *App) onLuaNotify(level, message string) {
 		msg = "⚠ " + msg
 	}
 	if app.win != nil && !app.headless {
-		app.win.Update(func() {
+		app.postUI(func() {
 			app.showToast(msg, isErr)
 		})
-		app.invalidateUI()
 		return
 	}
 	app.showToast(msg, isErr)
-	app.invalidateUI()
 }
 
 func (app *App) setIMEModePreference(mode string) {
@@ -869,6 +884,8 @@ func (app *App) setIMEModePreference(mode string) {
 	app.persistConfigUpdates([]configFieldUpdate{
 		{Section: "", Key: "ime_mode", Value: strconv.Quote(mode)},
 	})
+	app.notifyVim()
+	app.notifySettings()
 }
 
 func (app *App) setEditorPreference(cmd string) {
@@ -877,10 +894,12 @@ func (app *App) setEditorPreference(cmd string) {
 		return
 	}
 	app.editorCmd = trimmed
-	app.editorCmdDraft = trimmed
+	app.editorCmdDraft.Set(trimmed)
 	app.persistConfigUpdates([]configFieldUpdate{
 		{Section: "", Key: "editor", Value: strconv.Quote(trimmed)},
 	})
+	app.notifySettings()
+	app.notifyTimeline()
 }
 
 func (app *App) setDefaultHarnessPreference(harness string) {
@@ -893,6 +912,8 @@ func (app *App) setDefaultHarnessPreference(harness string) {
 	app.persistConfigUpdates([]configFieldUpdate{
 		{Section: "", Key: "default_harness", Value: strconv.Quote(trimmed)},
 	})
+	app.notifySettings()
+	app.notifyComposer()
 }
 
 func (app *App) setDefaultModelPreference(harness protocol.HarnessKind, modelID, effort string) {
@@ -913,6 +934,8 @@ func (app *App) setDefaultModelPreference(harness protocol.HarnessKind, modelID,
 	if len(updates) > 0 {
 		app.persistConfigUpdates(updates)
 	}
+	app.notifySettings()
+	app.notifyComposer()
 }
 
 func (app *App) setDefaultEffortPreference(effort string) {
@@ -921,6 +944,8 @@ func (app *App) setDefaultEffortPreference(effort string) {
 	app.persistConfigUpdates([]configFieldUpdate{
 		{Section: "", Key: "default_effort", Value: strconv.Quote(ef)},
 	})
+	app.notifySettings()
+	app.notifyComposer()
 }
 
 func canonicalStarredModelKey(harness protocol.HarnessKind, modelID string) string {
@@ -989,6 +1014,8 @@ func (app *App) toggleStarredModel(harness protocol.HarnessKind, modelID string)
 	app.persistConfigUpdates([]configFieldUpdate{
 		{Section: "", Key: "starred_models", Value: "[" + strings.Join(quoted, ", ") + "]"},
 	})
+	app.notifyOverlay()
+	app.notifyComposer()
 	return starred
 }
 
@@ -1001,6 +1028,8 @@ func (app *App) setDefaultEnvModePreference(mode string) {
 	app.persistConfigUpdates([]configFieldUpdate{
 		{Section: "", Key: "default_env_mode", Value: strconv.Quote(mode)},
 	})
+	app.notifySettings()
+	app.notifyComposer()
 }
 
 func (app *App) setStatusbarPreference(style string) {
@@ -1011,6 +1040,8 @@ func (app *App) setStatusbarPreference(style string) {
 	app.persistConfigUpdates([]configFieldUpdate{
 		{Section: "layout", Key: "statusbar", Value: strconv.Quote(style)},
 	})
+	app.notifyTheme()
+	app.notifySettings()
 }
 
 func (app *App) setShowTablinePreference(show bool) {
@@ -1018,6 +1049,8 @@ func (app *App) setShowTablinePreference(show bool) {
 	app.persistConfigUpdates([]configFieldUpdate{
 		{Section: "layout", Key: "show_tabline", Value: strconv.FormatBool(show)},
 	})
+	app.notifyShell()
+	app.notifySettings()
 }
 
 func (app *App) setInsetCardsPreference(enabled bool) {
@@ -1025,6 +1058,10 @@ func (app *App) setInsetCardsPreference(enabled bool) {
 	app.persistConfigUpdates([]configFieldUpdate{
 		{Section: "layout", Key: "inset_cards", Value: strconv.FormatBool(enabled)},
 	})
+	app.notifyShell()
+	app.notifyTheme()
+	app.notifySidebar()
+	app.notifySettings()
 }
 
 func (app *App) setSidebarViewPreference(view string) {
@@ -1037,6 +1074,8 @@ func (app *App) setSidebarViewPreference(view string) {
 	app.persistConfigUpdates([]configFieldUpdate{
 		{Section: "layout", Key: "sidebar_view", Value: strconv.Quote(norm)},
 	})
+	app.notifySidebar()
+	app.notifySettings()
 }
 
 func (app *App) setSidebarSortPreference(sortOrder string) {
@@ -1049,6 +1088,8 @@ func (app *App) setSidebarSortPreference(sortOrder string) {
 	app.persistConfigUpdates([]configFieldUpdate{
 		{Section: "layout", Key: "sidebar_sort", Value: strconv.Quote(norm)},
 	})
+	app.notifySidebar()
+	app.notifySettings()
 }
 
 func (app *App) setDiffOrderPreference(mode string) {
@@ -1059,6 +1100,8 @@ func (app *App) setDiffOrderPreference(mode string) {
 	app.persistConfigUpdates([]configFieldUpdate{
 		{Section: "layout", Key: "diff_order", Value: strconv.Quote(mode)},
 	})
+	app.notifyDiff()
+	app.notifySettings()
 }
 
 func (app *App) setSoundEnabledPreference(enabled bool) {
@@ -1069,6 +1112,7 @@ func (app *App) setSoundEnabledPreference(enabled bool) {
 	app.persistConfigUpdates([]configFieldUpdate{
 		{Section: "notifications", Key: "sound_enabled", Value: strconv.FormatBool(enabled)},
 	})
+	app.notifySettings()
 }
 
 func (app *App) setApprovalModePreference(mode string) {
@@ -1079,19 +1123,28 @@ func (app *App) setApprovalModePreference(mode string) {
 	app.persistConfigUpdates([]configFieldUpdate{
 		{Section: "approval", Key: "mode", Value: strconv.Quote(mode)},
 	})
+	app.notifySettings()
 }
 
 func (app *App) resetLayoutPreferences() {
 	app.preferredSidebarWidth = 248
 	app.sidebarWidth = 248
+	if app.sidebarWidthSig != nil {
+		app.sidebarWidthSig.Set(248)
+	}
 	app.preferredRightPanelWidth = 440
 	app.rightPanelWidth = 440
-	app.terminalHeight = 210
+	if app.rightPanelWidthSig != nil {
+		app.rightPanelWidthSig.Set(440)
+	}
+	app.terminalHeight.Set(210)
 	app.persistConfigUpdates([]configFieldUpdate{
 		{Section: "layout", Key: "sidebar_width", Value: "248"},
 		{Section: "layout", Key: "right_panel_width", Value: "440"},
 		{Section: "layout", Key: "terminal_height", Value: "210"},
 	})
+	app.notifyShell()
+	app.notifySettings()
 }
 
 func (app *App) persistConfigUpdates(updates []configFieldUpdate) {

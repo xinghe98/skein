@@ -2,8 +2,10 @@ package gui
 
 import (
 	"math"
+	"reflect"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/xinghe98/skein/internal/client"
 )
@@ -85,7 +87,7 @@ func isScanActivityToken(raw string) bool {
 
 // activityLoaderAccentColor returns a theme-derived semantic accent color for
 // each non-thinking loader kind. Zero raw color literals are used.
-func activityLoaderAccentColor(spec ThemeSpec, kind activityLoaderKind) ui.Color {
+func activityLoaderAccentColor(spec ThemeSpec, kind activityLoaderKind) style.Color {
 	fallback := spec.Tokens.StatusWorking
 	if fallback.A == 0 && spec.UI != nil {
 		fallback = spec.UI.Accent
@@ -149,7 +151,7 @@ func dominantActiveActivityItem(sum client.ActivitySummary) (client.ActivityItem
 // activityLoaderFramePhase schedules GPU repaints only when actively animating
 // outside OS ReduceMotion, and returns a deterministic static phase otherwise.
 func activityLoaderFramePhase(p *ui.Painter, periodSec, staticPhase float64, animate, reduceMotion, slow bool) float64 {
-	if !animate || reduceMotion {
+	if !animate || reduceMotion || p.ReduceMotion() {
 		return staticPhase
 	}
 	if slow {
@@ -160,11 +162,20 @@ func activityLoaderFramePhase(p *ui.Painter, periodSec, staticPhase float64, ani
 	return (thinkingAnimSeconds(p.Now()) / periodSec) * 2.0 * math.Pi
 }
 
+// resolvePainterColor resolves any symbolic style.Palette token against the
+// painter's active theme before Oklab color mixing so blends never mix with black.
+func resolvePainterColor(p *ui.Painter, col style.Color) style.Color {
+	if t := p.Theme(); t != nil {
+		return t.Resolve(col)
+	}
+	return col
+}
+
 // drawGentleEllipsisLoader paints a calm, unhurried three-dot breathing wave
 // (`…`) for subtle in-flight states such as sent user bubbles. Under headless
 // or ReduceMotion modes it renders a fixed deterministic resting trio with no
 // frame scheduling.
-func drawGentleEllipsisLoader(p *ui.Painter, r ui.Rect, col ui.Color, animate, reduceMotion bool) {
+func drawGentleEllipsisLoader(p *ui.Painter, r ui.Rect, col style.Color, animate, reduceMotion bool) {
 	if r.W <= 2 || r.H <= 2 {
 		return
 	}
@@ -176,7 +187,7 @@ func drawGentleEllipsisLoader(p *ui.Painter, r ui.Rect, col ui.Color, animate, r
 	cy := r.Y + r.H*0.5
 	step := min(float32(6.0), max(d+1.4, (r.W-d)/2.4))
 
-	if !animate || reduceMotion {
+	if !animate || reduceMotion || p.ReduceMotion() {
 		staticAlphas := [3]float32{0.42, 0.64, 0.86}
 		for i := 0; i < 3; i++ {
 			bx := cx + float32(i-1)*step
@@ -198,17 +209,50 @@ func drawGentleEllipsisLoader(p *ui.Painter, r ui.Rect, col ui.Color, animate, r
 }
 
 // renderGentleEllipsisLoader mounts a compact status-role box painting the
-// gentle animated ellipsis without visible status text.
-func renderGentleEllipsisLoader(c *ui.Context, key string, col ui.Color, accLabel string, animate, reduceMotion bool) {
-	box := ui.Box(c.Key(key)).
-		Role(ui.RoleStatus).
-		Size(22, 12).
-		Shrink(0)
+// gentle animated ellipsis without visible status text. animate may be a plain
+// bool or any reactive ui.BoolValue (*ui.Signal[bool], func() bool, *ui.Memo[bool]);
+// when animate flips to false, the box repaints once and stops requesting frames.
+func renderGentleEllipsisLoader[B ui.BoolValue](key string, col style.Color, accLabel string, animate B, reduceMotion bool) {
+	box := ui.Box().Key(key).
+		Role(ui.RoleStatus).Style(style.Width(22), style.Height(12)).
+		Style(style.NoShrink(true))
 	if accLabel != "" {
 		box.Label(accLabel)
 	}
+	var readAnimate func() bool
+	switch v := any(animate).(type) {
+	case bool:
+		readAnimate = func() bool { return v }
+	case *ui.Signal[bool]:
+		ui.Effect(func() {
+			v.Get()
+			box.Repaint()
+		})
+		readAnimate = v.Peek
+	case *ui.Memo[bool]:
+		ui.Effect(func() {
+			v.Get()
+			box.Repaint()
+		})
+		readAnimate = v.Peek
+	case *ui.Async[bool]:
+		ui.Effect(func() {
+			v.Get()
+			box.Repaint()
+		})
+		readAnimate = v.Peek
+	case func() bool:
+		ui.Effect(func() {
+			v()
+			box.Repaint()
+		})
+		readAnimate = func() bool { return ui.Untrack(v) }
+	default:
+		val := reflect.ValueOf(animate).Bool()
+		readAnimate = func() bool { return val }
+	}
 	box.Draw(func(p *ui.Painter, r ui.Rect) {
-		drawGentleEllipsisLoader(p, r, col, animate, reduceMotion)
+		drawGentleEllipsisLoader(p, r, col, readAnimate(), reduceMotion)
 	})
 }
 
@@ -217,13 +261,15 @@ func renderGentleEllipsisLoader(c *ui.Context, key string, col ui.Color, accLabe
 func drawCommandPulseLoader(
 	p *ui.Painter,
 	r ui.Rect,
-	accent, muted ui.Color,
+	accent, muted style.Color,
 	strokeW float32,
 	animate, reduceMotion, slow bool,
 ) {
 	if r.W <= 2 || r.H <= 2 {
 		return
 	}
+	accent = resolvePainterColor(p, accent)
+	muted = resolvePainterColor(p, muted)
 	phase := activityLoaderFramePhase(p, commandPulsePeriodSec, commandStaticPhase, animate, reduceMotion, slow)
 
 	padX := max(float32(1.0), r.W*0.10)
@@ -257,13 +303,15 @@ func drawCommandPulseLoader(
 func drawScanRadarLoader(
 	p *ui.Painter,
 	r ui.Rect,
-	accent, muted ui.Color,
+	accent, muted style.Color,
 	strokeW float32,
 	animate, reduceMotion, slow bool,
 ) {
 	if r.W <= 2 || r.H <= 2 {
 		return
 	}
+	accent = resolvePainterColor(p, accent)
+	muted = resolvePainterColor(p, muted)
 	phase := activityLoaderFramePhase(p, scanRadarPeriodSec, scanStaticPhase, animate, reduceMotion, slow)
 
 	cx := r.X + r.W*0.5
@@ -274,7 +322,7 @@ func drawScanRadarLoader(
 	}
 
 	ringW := max(float32(0.85), strokeW*0.65)
-	p.Stroke(ui.Rect{X: cx - rad, Y: cy - rad, W: rad * 2, H: rad * 2}, muted.Alpha(0.30), rad, ringW)
+	p.Border(ui.Rect{X: cx - rad, Y: cy - rad, W: rad * 2, H: rad * 2}, muted.Alpha(0.30), ringW, rad)
 
 	const (
 		arcSpan = 110.0 * math.Pi / 180.0
@@ -308,13 +356,15 @@ func drawScanRadarLoader(
 func drawToolOrbitLoader(
 	p *ui.Painter,
 	r ui.Rect,
-	accent, muted ui.Color,
+	accent, muted style.Color,
 	strokeW float32,
 	animate, reduceMotion, slow bool,
 ) {
 	if r.W <= 2 || r.H <= 2 {
 		return
 	}
+	accent = resolvePainterColor(p, accent)
+	muted = resolvePainterColor(p, muted)
 	phase := activityLoaderFramePhase(p, toolOrbitPeriodSec, toolStaticPhase, animate, reduceMotion, slow)
 
 	cx := r.X + r.W*0.5
@@ -325,7 +375,7 @@ func drawToolOrbitLoader(
 	}
 
 	ringW := max(float32(0.8), strokeW*0.6)
-	p.Stroke(ui.Rect{X: cx - rad, Y: cy - rad, W: rad * 2, H: rad * 2}, muted.Alpha(0.28), rad, ringW)
+	p.Border(ui.Rect{X: cx - rad, Y: cy - rad, W: rad * 2, H: rad * 2}, muted.Alpha(0.28), ringW, rad)
 
 	hubD := max(float32(2.0), min(float32(2.8), rad*0.52))
 	p.Fill(ui.Rect{X: cx - hubD/2, Y: cy - hubD/2, W: hubD, H: hubD}, accent.MixOklab(muted, 0.35).Alpha(0.70), hubD/2)
@@ -335,7 +385,7 @@ func drawToolOrbitLoader(
 	beads := [2]struct {
 		angle float64
 		size  float32
-		col   ui.Color
+		col   style.Color
 	}{
 		{angle: phase, size: d0, col: accent.Alpha(0.96)},
 		{angle: phase + math.Pi, size: d1, col: accent.MixOklab(muted, 0.25).Alpha(0.76)},
@@ -352,13 +402,15 @@ func drawToolOrbitLoader(
 func drawEditShimmerLoader(
 	p *ui.Painter,
 	r ui.Rect,
-	accent, muted ui.Color,
+	accent, muted style.Color,
 	strokeW float32,
 	animate, reduceMotion, slow bool,
 ) {
 	if r.W <= 2 || r.H <= 2 {
 		return
 	}
+	accent = resolvePainterColor(p, accent)
+	muted = resolvePainterColor(p, muted)
 	phase := activityLoaderFramePhase(p, editShimmerPeriodSec, editStaticPhase, animate, reduceMotion, slow)
 
 	u := math.Mod(phase/(2.0*math.Pi), 1.0)
@@ -402,13 +454,15 @@ func drawEditShimmerLoader(
 func drawSubagentRelayLoader(
 	p *ui.Painter,
 	r ui.Rect,
-	accent, muted ui.Color,
+	accent, muted style.Color,
 	strokeW float32,
 	animate, reduceMotion, slow bool,
 ) {
 	if r.W <= 2 || r.H <= 2 {
 		return
 	}
+	accent = resolvePainterColor(p, accent)
+	muted = resolvePainterColor(p, muted)
 	phase := activityLoaderFramePhase(p, subagentRelayPeriodSec, subagentStaticPhase, animate, reduceMotion, slow)
 
 	cy := r.Y + r.H*0.5
@@ -450,12 +504,14 @@ func drawSubagentRelayLoader(
 func drawStreamingCursorLoader(
 	p *ui.Painter,
 	r ui.Rect,
-	accent, muted ui.Color,
+	accent, muted style.Color,
 	animate, reduceMotion, slow bool,
 ) {
 	if r.W <= 2 || r.H <= 2 {
 		return
 	}
+	accent = resolvePainterColor(p, accent)
+	muted = resolvePainterColor(p, muted)
 	phase := activityLoaderFramePhase(p, streamingCursorPeriodSec, streamingStaticPhase, animate, reduceMotion, slow)
 
 	wave := float32(0.5 + 0.5*math.Sin(phase))
@@ -474,7 +530,7 @@ func drawActivityLoader(
 	p *ui.Painter,
 	r ui.Rect,
 	kind activityLoaderKind,
-	accent, muted ui.Color,
+	accent, muted style.Color,
 	strokeW float32,
 	animate, reduceMotion, slow bool,
 ) {

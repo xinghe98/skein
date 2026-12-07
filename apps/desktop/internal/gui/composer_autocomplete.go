@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/xinghe98/skein/internal/vim"
 	"github.com/xinghe98/skein/pkg/protocol"
@@ -85,6 +86,8 @@ func (app *App) dismissComposerAutocomplete() {
 	app.composerACItems = nil
 	app.composerACIdx = 0
 	app.composerACScrollNeeded = false
+	app.notifyComposer()
+	app.notifyOverlay()
 }
 
 func (app *App) resetComposerAutocompleteForContextSwitch() {
@@ -599,6 +602,8 @@ func (app *App) moveComposerACSelection(delta int) {
 	}
 	app.composerACIdx = next
 	app.composerACScrollNeeded = true
+	app.notifyComposer()
+	app.notifyOverlay()
 }
 
 func (app *App) acceptComposerAutocomplete(idx int) bool {
@@ -644,6 +649,7 @@ func (app *App) acceptComposerAutocomplete(idx int) bool {
 		ctrl.state.NoInputMethod = false
 	}
 	ctrl.syncVimToEditorState()
+	ctrl.state.Refresh()
 
 	app.composerACKind = composerACNone
 	app.composerACQuery = ""
@@ -651,6 +657,9 @@ func (app *App) acceptComposerAutocomplete(idx int) bool {
 	app.composerACIdx = 0
 	app.composerACScrollNeeded = false
 	ctrl.Focus()
+	app.notifyComposer()
+	app.notifyOverlay()
+	app.notifyVim()
 	return true
 }
 
@@ -787,216 +796,254 @@ func formatContextAttachmentChips(atts []protocol.ContextAttachment) []string {
 	return out
 }
 
-func (app *App) renderComposerAutocompleteOverlay(c *ui.Context, spec ThemeSpec, anchor ui.Element, th *threadItem, dockW float32) {
-	if !app.isComposerAutocompleteOpen() {
-		return
-	}
-	t := c.Theme()
-	m := app.msgs()
-	kind := app.composerACKind
-	items := app.composerACItems
-	loading := app.isComposerACLoading(th, kind)
-
-	title := m.AutocompleteFilesTitle()
-	prefixGlyph := "@"
-	if kind == composerACCommands {
-		title = m.AutocompleteCommandsTitle()
-		prefixGlyph = "/"
-	}
-
-	popW := min(float32(440), max(float32(280), dockW))
+func (app *App) renderComposerAutocompleteOverlay(_ ThemeSpec, anchor ui.Element, _ *threadItem, dockW float32) {
+	c := ui.Current()
 	itemRadius := NestedRadius(RadiusXL, Space1)
-	scrollNeeded := app.composerACScrollNeeded
-	app.composerACScrollNeeded = false
 
-	ui.Overlay(c, func() {
-		panel := ui.Column(c.Key("composer-autocomplete-popover")).
-			Role(ui.RoleList).
-			Label(title).
-			KeepFocus().
-			AttachTo(anchor, ui.AnchorTopStart, ui.AnchorBottomStart).
-			Margin(0, 0, SpaceTight, 0).
-			AttachEdgeMargin(Space2).
-			Width(popW).
-			MaxWidthPercent(92).
-			Padding(Space1).
-			Gap(SpaceHair).
-			Background(spec.Tokens.PopoverBg).
-			Border(1, spec.Tokens.HairlineBorder).
-			Radius(RadiusXL).
-			Shadow(0, 10, 28, 0, spec.Tokens.ModalShadow)
+	computePopW := func() float32 {
+		winW := c.Size().Get().Width
+		effDockW := dockW
+		if winW > 0 {
+			centerW := app.estimatedCenterWidth(winW)
+			if centerW <= 0 {
+				centerW = 780
+			}
+			effDockW = min(float32(780), max(float32(220), centerW-40))
+		}
+		popW := min(float32(440), max(float32(280), effDockW))
+		if winW > 0 {
+			maxW := max(float32(220), winW-2*Space2)
+			if popW > maxW {
+				popW = maxW
+			}
+		}
+		return popW
+	}
 
-		panel.Children(func() {
-			// Header strip
-			ui.Row(c.Key("composer-ac-header")).
-				FillWidth().
-				Padding(SpaceHair, Space2).
-				Gap(Space2).
-				AlignItems(ui.Center).
-				Children(func() {
-					ui.Text(c, prefixGlyph).FontSize(12).Bold().Shrink(0).TextColor(t.Accent)
-					ui.Text(c, title).FontSize(11).Bold().SingleLine().TextColor(t.Text)
-					ui.Spacer(c)
-					if popW >= 320 {
-						ui.Text(c, m.AutocompleteHintKeys()).
-							FontSize(10).
-							SingleLine().
-							Shrink(0).
-							TextColor(t.TextMuted)
+	ui.Show(func() bool {
+		app.composerRev.Get()
+		app.overlayRev.Get()
+		app.vimRev.Get()
+		app.syncComposerAutocompleteState()
+		return app.isComposerAutocompleteOpen()
+	}, func() {
+		ui.AttachTo(anchor, ui.Placement{
+			Side:       ui.SideTop,
+			Align:      s.Start,
+			Offset:     SpaceTight,
+			EdgeMargin: Space2,
+		}, func(panel ui.Element) {
+			panel.Key("composer-autocomplete-popover").
+				Role(ui.RoleList).
+				Label(func() string {
+					app.composerRev.Get()
+					app.overlayRev.Get()
+					m := app.msgs()
+					if app.composerACKind == composerACCommands {
+						return m.AutocompleteCommandsTitle()
 					}
+					return m.AutocompleteFilesTitle()
+				}).
+				KeepFocus().
+				OnPressOutside(func() {
+					app.dismissComposerAutocomplete()
+				}).
+				Style(
+					s.Direction(s.Vertical),
+					s.MaxWidth(s.Percent(92)),
+					s.Padding(Space1),
+					s.Gap(SpaceHair),
+					s.Radius(RadiusXL),
+					s.BorderWidth(1),
+					transitionPopover().attr(),
+					s.Dynamic(func() s.Attr {
+						app.themeRev.Get()
+						app.composerRev.Get()
+						app.shellRev.Get()
+						curSpec := app.currentTheme()
+						return s.Of(
+							s.Width(computePopW()),
+							s.Background(curSpec.Tokens.PopoverBg),
+							s.BorderColor(curSpec.Tokens.HairlineBorder),
+							s.Shadow(s.BoxShadow{X: 0, Y: 10, Blur: 28, Spread: 0, Color: curSpec.Tokens.ModalShadow}),
+						)
+					}),
+				)
+
+			// Header strip
+			ui.Row().Key("composer-ac-header").
+				Style(s.Width(s.Fill), s.Padding(SpaceHair, Space2), s.Gap(Space2), s.Align(s.Center)).
+				Children(func() {
+					ui.Text(func() string {
+						app.composerRev.Get()
+						app.overlayRev.Get()
+						if app.composerACKind == composerACCommands {
+							return "/"
+						}
+						return "@"
+					}).Style(s.FontSize(12), s.FontWeight(s.Bold), s.NoShrink(true), s.TextColor(s.Palette.Accent))
+					ui.Text(func() string {
+						app.composerRev.Get()
+						app.overlayRev.Get()
+						m := app.msgs()
+						if app.composerACKind == composerACCommands {
+							return m.AutocompleteCommandsTitle()
+						}
+						return m.AutocompleteFilesTitle()
+					}).Style(s.FontSize(11), s.FontWeight(s.Bold), s.SingleLine(true), s.TextColor(s.Palette.Text))
+					ui.Spacer()
+					ui.Show(func() bool {
+						app.shellRev.Get()
+						return computePopW() >= 320
+					}, func() {
+						ui.Text(func() string {
+							app.composerRev.Get()
+							app.overlayRev.Get()
+							return app.msgs().AutocompleteHintKeys()
+						}).Style(s.FontSize(10), s.SingleLine(true), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
+					})
 				})
 
-			ui.Box(c).FillWidth().Height(1).Background(spec.Tokens.HairlineBorder)
+			ui.Box().Style(
+				s.Width(s.Fill),
+				s.Height(1),
+				s.Background(func() s.Color {
+					app.themeRev.Get()
+					return app.currentTheme().Tokens.HairlineBorder
+				}),
+			)
 
-			ui.Scroll(c.Key("composer-ac-scroll")).
-				FillWidth().
-				MaxHeight(220).
+			ui.ScrollView().Key("composer-ac-scroll").
+				ScrollbarStyle(popoverScrollbarStyle(nil)).
+				Style(s.Width(s.Fill), s.MaxHeight(220)).
 				Children(func() {
-					ui.Column(c).FillWidth().Gap(SpaceHair).Children(func() {
-						if len(items) == 0 {
-							msg := m.AutocompleteNoFiles()
-							if kind == composerACCommands {
-								msg = m.AutocompleteNoCommands()
-							}
-							if loading {
-								msg = m.AutocompleteLoadingFiles()
+					ui.Column().Style(s.Width(s.Fill), s.Gap(SpaceHair)).Children(func() {
+						ui.Dynamic(func() {
+							app.composerRev.Get()
+							app.overlayRev.Get()
+							app.themeRev.Get()
+							app.syncComposerAutocompleteState()
+
+							curSpec := app.currentTheme()
+							curTh := app.activeThread()
+							m := app.msgs()
+							kind := app.composerACKind
+							items := app.composerACItems
+							loading := app.isComposerACLoading(curTh, kind)
+							scrollNeeded := app.composerACScrollNeeded
+							app.composerACScrollNeeded = false
+
+							if len(items) == 0 {
+								msg := m.AutocompleteNoFiles()
 								if kind == composerACCommands {
-									msg = m.AutocompleteLoadingCommands()
+									msg = m.AutocompleteNoCommands()
 								}
+								if loading {
+									msg = m.AutocompleteLoadingFiles()
+									if kind == composerACCommands {
+										msg = m.AutocompleteLoadingCommands()
+									}
+								}
+								ui.Row().Key("composer-ac-empty").
+									Role(ui.RoleStatus).
+									Style(s.Width(s.Fill), s.Padding(Space3, Space2), s.Justify(s.Center)).
+									Children(func() {
+										ui.Text(msg).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+									})
+								return
 							}
-							ui.Row(c.Key("composer-ac-empty")).
-								Role(ui.RoleStatus).
-								FillWidth().
-								Padding(Space3, Space2).
-								Justify(ui.Center).
-								Children(func() {
-									ui.Text(c, msg).FontSize(11).TextColor(t.TextMuted)
+
+							for i, it := range items {
+								i, it := i, it
+								isSel := i == app.composerACIdx
+								rowKey := "composer-ac-item-" + it.InsertText
+								rowLabel := it.Primary
+								if it.Secondary != "" && it.Kind == composerACFiles {
+									rowLabel = it.FilePath
+								}
+
+								row := ui.Row().Key(rowKey).
+									Role(ui.RoleOption).
+									Label(rowLabel).
+									Checked(isSel).
+									KeepFocus().
+									Style(
+										s.Width(s.Fill),
+										s.Padding(SpaceTight, Space2),
+										s.Gap(Space2),
+										s.Radius(itemRadius),
+										s.Align(s.Center),
+										s.Cursor(s.CursorPointer),
+										transitionInteractiveColors().attr(),
+									)
+								if isSel {
+									row.Style(s.Background(curSpec.Tokens.MenuSelectedBg))
+									if scrollNeeded {
+										row.ScrollIntoView(ui.ScrollIntoViewOptions{})
+									}
+								} else {
+									row.Style(
+										s.Hover(s.Background(s.Palette.SurfaceHover)),
+										s.Pressed(s.Background(s.Palette.SurfaceHover)),
+									)
+								}
+
+								row.OnClick(func() {
+									app.acceptComposerAutocomplete(i)
 								})
-							return
-						}
 
-						for i, it := range items {
-							i, it := i, it
-							isSel := i == app.composerACIdx
-							rowKey := "composer-ac-item-" + it.InsertText
-							rowLabel := it.Primary
-							if it.Secondary != "" && it.Kind == composerACFiles {
-								rowLabel = it.FilePath
-							}
-
-							row := ui.Row(c.Key(rowKey)).
-								Role(ui.RoleOption).
-								Label(rowLabel).
-								Selected(isSel).
-								KeepFocus().
-								FillWidth().
-								Padding(SpaceTight, Space2).
-								Gap(Space2).
-								Radius(itemRadius).
-								AlignItems(ui.Center).
-								Cursor(ui.CursorPointer)
-							if isSel {
-								row.Background(spec.Tokens.MenuSelectedBg)
-								if scrollNeeded {
-									row.ScrollIntoView()
-								}
-							} else if row.Hovered() {
-								row.Background(t.SurfaceHover)
-							}
-							if row.Clicked() {
-								app.acceptComposerAutocomplete(i)
-							}
-
-							row.Children(func() {
-								if it.Kind == composerACFiles {
-									glyphCol := t.TextMuted
-									if it.Modified || isSel {
-										glyphCol = t.Accent
-									}
-									ui.Text(c, "◫").FontSize(11).Shrink(0).TextColor(glyphCol)
-									ui.Text(c, it.Primary).
-										FontSize(12).
-										Bold().
-										SingleLine().
-										Shrink(0).
-										TextColor(t.Text)
-									if it.Secondary != "" {
-										ui.Text(c, it.Secondary).
-											FontSize(11).
-											SingleLine().
-											TruncateMiddle().
-											Grow(1).
-											MinWidth(0).
-											TextColor(t.TextMuted)
-									} else {
-										ui.Spacer(c)
-									}
-									if it.Badge != "" {
-										ui.Text(c, it.Badge).
-											FontSize(10).
-											Bold().
-											SingleLine().
-											Shrink(0).
-											TextColor(t.Accent).
-											Background(t.Accent.Alpha(0.14)).
-											Padding(1, Space1+1).
-											Radius(RadiusSM)
-									}
-									return
-								}
-
-								// Slash command row
-								ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-									ui.Row(c).FillWidth().Gap(Space1+1).AlignItems(ui.Center).Children(func() {
-										nameCol := t.Text
-										if isSel {
-											nameCol = t.Accent
+								row.Children(func() {
+									if it.Kind == composerACFiles {
+										glyphCol := s.Palette.TextMuted
+										if it.Modified || isSel {
+											glyphCol = s.Palette.Accent
 										}
-										ui.Text(c, it.Primary).
-											FontSize(12).
-											Bold().
-											SingleLine().
-											Shrink(0).
-											TextColor(nameCol)
-										if it.InputHint != "" {
-											ui.Text(c, it.InputHint).
-												FontSize(11).
-												SingleLine().
-												TruncateMiddle().
-												Grow(1).
-												MinWidth(0).
-												TextColor(t.TextMuted)
+										ui.Text("◫").Style(s.FontSize(11), s.NoShrink(true), s.TextColor(glyphCol))
+										ui.Text(it.Primary).
+											Style(s.FontSize(12), s.FontWeight(s.Bold), s.SingleLine(true), s.NoShrink(true), s.TextColor(s.Palette.Text))
+										if it.Secondary != "" {
+											ui.Text(it.Secondary).
+												Style(s.FontSize(11), s.SingleLine(true), s.Grow(1), s.MinWidth(0), s.TextColor(s.Palette.TextMuted)).TruncateMiddle()
 										} else {
-											ui.Spacer(c)
+											ui.Spacer()
 										}
 										if it.Badge != "" {
-											ui.Text(c, it.Badge).
-												FontSize(10).
-												SingleLine().
-												Shrink(0).
-												TextColor(t.TextMuted).
-												Background(spec.Tokens.TrayBg).
-												Padding(1, Space1+1).
-												Radius(RadiusSM)
+											ui.Text(it.Badge).
+												Style(s.FontSize(10), s.FontWeight(s.Bold), s.SingleLine(true), s.NoShrink(true), s.TextColor(s.Palette.Accent), s.Background(s.Palette.Accent.Alpha(0.14)), s.Padding(1, Space1+1), s.Radius(RadiusSM))
+										}
+										return
+									}
+
+									// Slash command row
+									ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
+										ui.Row().Style(s.Width(s.Fill), s.Gap(Space1+1), s.Align(s.Center)).Children(func() {
+											nameCol := s.Palette.Text
+											if isSel {
+												nameCol = s.Palette.Accent
+											}
+											ui.Text(it.Primary).
+												Style(s.FontSize(12), s.FontWeight(s.Bold), s.SingleLine(true), s.NoShrink(true), s.TextColor(nameCol))
+											if it.InputHint != "" {
+												ui.Text(it.InputHint).
+													Style(s.FontSize(11), s.SingleLine(true), s.Grow(1), s.MinWidth(0), s.TextColor(s.Palette.TextMuted)).TruncateMiddle()
+											} else {
+												ui.Spacer()
+											}
+											if it.Badge != "" {
+												ui.Text(it.Badge).
+													Style(s.FontSize(10), s.SingleLine(true), s.NoShrink(true), s.TextColor(s.Palette.TextMuted), s.Background(curSpec.Tokens.TrayBg), s.Padding(1, Space1+1), s.Radius(RadiusSM))
+											}
+										})
+										if it.Secondary != "" {
+											ui.Text(it.Secondary).
+												Style(s.FontSize(11), s.SingleLine(true), s.MinWidth(0), s.TextColor(s.Palette.TextMuted)).TruncateMiddle()
 										}
 									})
-									if it.Secondary != "" {
-										ui.Text(c, it.Secondary).
-											FontSize(11).
-											SingleLine().
-											TruncateMiddle().
-											MinWidth(0).
-											TextColor(t.TextMuted)
-									}
 								})
-							})
-						}
+							}
+						})
 					})
 				})
 		})
-
-		if panel.PressedOutside() && !anchor.PressedInside() {
-			app.dismissComposerAutocomplete()
-		}
 	})
 }

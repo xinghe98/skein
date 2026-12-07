@@ -52,7 +52,7 @@ func TestS3TurnRailThresholdAndFocusTick(t *testing.T) {
 	tt.Frame()
 	tick, ok := tt.AccessByRole(ui.RoleButton, "Turn 1 of 8")
 	if !ok {
-		t.Fatalf("expected Turn 1 of 8 rail tick on scrollable 8-message chat; maxY=%.1f", app.timelineScroll.MaxY)
+		t.Fatalf("expected Turn 1 of 8 rail tick on scrollable 8-message chat; maxY=%.1f", app.timelineScroll.MaxY())
 	}
 	logAcc, ok := tt.AccessByRole(ui.RoleLog, "")
 	if ok && tick.Bounds.X < logAcc.Bounds.X+logAcc.Bounds.W*0.5 {
@@ -129,18 +129,18 @@ func TestS4WorktreeKeyboardStateMachineAndArmedCreate(t *testing.T) {
 
 	// Keyboard state machine on open popover: first Enter on create-class row arms; Esc disarms without closing!
 	app.openWherePopover()
-	app.whereBranchQuery = "fresh"
+	ensureString(&app.whereBranchQuery).Set("fresh")
 	app.whereHighlightKey = qRows[0].Key
 
 	// 1st Enter -> arms (does NOT close popover or move yet).
 	app.handleWhereKey(ui.KeyEnter, qRows, false)
-	if app.whereArmedCreateKey != qRows[0].Key || !app.wherePopoverOpen {
-		t.Fatalf("1st Enter on branch row must arm create and keep popover open: armed=%q open=%v", app.whereArmedCreateKey, app.wherePopoverOpen)
+	if app.whereArmedCreateKey != qRows[0].Key || !ensureBool(&app.wherePopoverOpen).Get() {
+		t.Fatalf("1st Enter on branch row must arm create and keep popover open: armed=%q open=%v", app.whereArmedCreateKey, ensureBool(&app.wherePopoverOpen).Get())
 	}
 	// Esc while armed -> ONLY disarms, keeps popover open!
 	app.handleWhereKey(ui.KeyEscape, qRows, false)
-	if app.whereArmedCreateKey != "" || !app.wherePopoverOpen {
-		t.Fatalf("Esc while armed must only disarm without closing: armed=%q open=%v", app.whereArmedCreateKey, app.wherePopoverOpen)
+	if app.whereArmedCreateKey != "" || !ensureBool(&app.wherePopoverOpen).Get() {
+		t.Fatalf("Esc while armed must only disarm without closing: armed=%q open=%v", app.whereArmedCreateKey, ensureBool(&app.wherePopoverOpen).Get())
 	}
 	// Arm again, then ArrowDown -> disarms and moves highlight to bottom create row.
 	app.handleWhereKey(ui.KeyEnter, qRows, false)
@@ -157,15 +157,15 @@ func TestS4WorktreeKeyboardStateMachineAndArmedCreate(t *testing.T) {
 		t.Fatalf("1st Enter on create-named must arm, got %q", app.whereArmedCreateKey)
 	}
 	app.handleWhereKey(ui.KeyEnter, qRows, false)
-	if app.whereArmedCreateKey != "" || app.wherePopoverOpen {
-		t.Fatalf("2nd Enter on armed create-named must execute and close popover: armed=%q open=%v", app.whereArmedCreateKey, app.wherePopoverOpen)
+	if app.whereArmedCreateKey != "" || ensureBool(&app.wherePopoverOpen).Get() {
+		t.Fatalf("2nd Enter on armed create-named must execute and close popover: armed=%q open=%v", app.whereArmedCreateKey, ensureBool(&app.wherePopoverOpen).Get())
 	}
 
 	// Mouse click on create row executes in 1 click without arming.
 	app.openWherePopover()
 	app.activateWhereRow(qRows[0], false)
-	if app.whereArmedCreateKey != "" || app.wherePopoverOpen {
-		t.Fatalf("pointer click on branch row must create immediately without arming: armed=%q open=%v", app.whereArmedCreateKey, app.wherePopoverOpen)
+	if app.whereArmedCreateKey != "" || ensureBool(&app.wherePopoverOpen).Get() {
+		t.Fatalf("pointer click on branch row must create immediately without arming: armed=%q open=%v", app.whereArmedCreateKey, ensureBool(&app.wherePopoverOpen).Get())
 	}
 
 	// Bottom create-auto row MUST open the "create" custom-naming submenu instead of auto-creating.
@@ -173,19 +173,16 @@ func TestS4WorktreeKeyboardStateMachineAndArmedCreate(t *testing.T) {
 	app.openWherePopover()
 	app.whereHighlightKey = emptyRows[2].Key
 	app.handleWhereKey(ui.KeyEnter, emptyRows, false)
-	if !app.wherePopoverOpen || app.whereSubmenu != "create" || app.whereArmedCreateKey != "" || th.WorktreeID != prevWTID {
-		t.Fatalf("Enter on create-auto must open custom-naming submenu without arming or auto-creating: open=%v sub=%q armed=%q wt=%q",
-			app.wherePopoverOpen, app.whereSubmenu, app.whereArmedCreateKey, th.WorktreeID)
+	if !ensureBool(&app.wherePopoverOpen).Get() || app.whereSubmenu != "create" || app.whereArmedCreateKey != "" || th.WorktreeID != prevWTID {
+		t.Fatalf("Enter on create-auto must open custom-naming submenu without arming or auto-creating: open=%v sub=%q armed=%q wt=%q", ensureBool(&app.wherePopoverOpen).Get(), app.whereSubmenu, app.whereArmedCreateKey, th.WorktreeID)
 	}
 	app.exitWhereCreateSubmenu()
-	if !app.wherePopoverOpen || app.whereSubmenu != "" {
-		t.Fatalf("exitWhereCreateSubmenu must return to root menu while keeping popover open: open=%v sub=%q",
-			app.wherePopoverOpen, app.whereSubmenu)
+	if !ensureBool(&app.wherePopoverOpen).Get() || app.whereSubmenu != "" {
+		t.Fatalf("exitWhereCreateSubmenu must return to root menu while keeping popover open: open=%v sub=%q", ensureBool(&app.wherePopoverOpen).Get(), app.whereSubmenu)
 	}
 	app.activateWhereRow(emptyRows[2], false)
-	if !app.wherePopoverOpen || app.whereSubmenu != "create" || th.WorktreeID != prevWTID {
-		t.Fatalf("pointer click on create-auto must open custom-naming submenu without auto-creating: open=%v sub=%q wt=%q",
-			app.wherePopoverOpen, app.whereSubmenu, th.WorktreeID)
+	if !ensureBool(&app.wherePopoverOpen).Get() || app.whereSubmenu != "create" || th.WorktreeID != prevWTID {
+		t.Fatalf("pointer click on create-auto must open custom-naming submenu without auto-creating: open=%v sub=%q wt=%q", ensureBool(&app.wherePopoverOpen).Get(), app.whereSubmenu, th.WorktreeID)
 	}
 
 	// Invalid branch name typed into search box routes to custom-naming submenu with error instead of creating.
@@ -193,9 +190,8 @@ func TestS4WorktreeKeyboardStateMachineAndArmedCreate(t *testing.T) {
 	invalidRows, _ := app.buildWhereRows(wts, brs, "bad name")
 	lastInvalid := invalidRows[len(invalidRows)-1]
 	app.activateWhereRow(lastInvalid, false)
-	if !app.wherePopoverOpen || app.whereSubmenu != "create" || app.worktreeSwitcherErr == "" || app.whereCreateBranchDraft != "bad name" {
-		t.Fatalf("invalid create-named row must open custom-naming submenu with error: open=%v sub=%q err=%q draft=%q",
-			app.wherePopoverOpen, app.whereSubmenu, app.worktreeSwitcherErr, app.whereCreateBranchDraft)
+	if !ensureBool(&app.wherePopoverOpen).Get() || app.whereSubmenu != "create" || app.worktreeSwitcherErr == "" || ensureString(&app.whereCreateBranchDraft).Get() != "bad name" {
+		t.Fatalf("invalid create-named row must open custom-naming submenu with error: open=%v sub=%q err=%q draft=%q", ensureBool(&app.wherePopoverOpen).Get(), app.whereSubmenu, app.worktreeSwitcherErr, ensureString(&app.whereCreateBranchDraft).Get())
 	}
 }
 
@@ -249,6 +245,8 @@ func TestS4ModelPickerInUseDotEqualHeightPlaceholderPrettyNameAndSubtitle(t *tes
 	tt := ui.NewTester(app.View, 1380, 860)
 	app.openModelPicker(true)
 	tt.Frame()
+	// Let the popover enter scale animation settle so AccessInfo.Bounds reflects resting layout height.
+	tt.Advance(250 * time.Millisecond)
 
 	if !tt.HasText("Reasoning · Claude Opus 4.6") {
 		t.Fatalf("expected effort slider titled with current model name; texts=%v", tt.Texts())
@@ -267,7 +265,7 @@ func TestS4ModelPickerInUseDotEqualHeightPlaceholderPrettyNameAndSubtitle(t *tes
 	if !ok {
 		t.Fatal("missing Codex tab")
 	}
-	tt.ClickAt(codexTab.Bounds.X+codexTab.Bounds.W/2, codexTab.Bounds.Y+codexTab.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: codexTab.Bounds.X + codexTab.Bounds.W/2, Y: codexTab.Bounds.Y + codexTab.Bounds.H/2})
 	if !tt.HasText("Pick a model to adjust its reasoning effort") {
 		t.Fatalf("expected generic other-tab placeholder hint; texts=%v", tt.Texts())
 	}

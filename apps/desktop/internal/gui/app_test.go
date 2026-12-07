@@ -327,7 +327,7 @@ func TestFocusRecoveryContextNavInlineNoteIMEGuardAndLinearMerge(t *testing.T) {
 	}
 
 	// 8. P2-3: Narrow 920px window keeps slimmed header clean without compact Options or Open-in-editor clutter.
-	tt.SetSize(920, 580)
+	tt.Resize(920, 580)
 	if tt.HasText("⚙ Options") || !tt.HasText("Commit") || tt.HasText("Open in nvim") {
 		t.Fatalf("expected slimmed 920px header without Options or Open-in-editor button; texts=%v", tt.Texts())
 	}
@@ -1432,24 +1432,24 @@ args = { category = "Files" }
 		t.Fatalf("expected Files category populated from uppercase args.category=\"Files\"; texts=%v", tt.Texts())
 	}
 
-	// Verify A11y RoleTabList / RoleListBox / RoleOption(Checked=true).
+	// Verify A11y RoleTabList / RoleList / RoleListItem(Selected=true).
 	if _, ok := tt.AccessByRole(ui.RoleTabList, ""); !ok {
-		// Find any RoleTab / RoleListBox in tree.
+		// Find any RoleTab / RoleList in tree.
 		var hasTab, hasListBox, hasCheckedOpt bool
 		for _, acc := range tt.AccessAll() {
 			switch acc.Role {
 			case ui.RoleTab:
 				hasTab = true
-			case ui.RoleListBox:
+			case ui.RoleList:
 				hasListBox = true
-			case ui.RoleOption:
-				if acc.Checked {
+			case ui.RoleListItem:
+				if acc.Selected {
 					hasCheckedOpt = true
 				}
 			}
 		}
 		if !hasTab || !hasListBox || !hasCheckedOpt {
-			t.Fatalf("picker A11y missing RoleTab/RoleListBox/Checked option: tab=%v list=%v checked=%v",
+			t.Fatalf("picker A11y missing RoleTab/RoleList/Selected option: tab=%v list=%v selected=%v",
 				hasTab, hasListBox, hasCheckedOpt)
 		}
 	}
@@ -1868,4 +1868,3 @@ action = "mode.normal"
 		t.Fatalf("expected hooks.toml ApprovalRequested to exit INSERT into NORMAL, got %s", app.Vim().Mode())
 	}
 }
-

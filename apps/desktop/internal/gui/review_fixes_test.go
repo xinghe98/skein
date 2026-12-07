@@ -395,7 +395,7 @@ func assertRectInside(t *testing.T, label string, inner, outer ui.Rect) {
 	}
 }
 
-func requireAccess(t *testing.T, tt *ui.Tester, role ui.Role, name string) ui.AccessInfo {
+func requireAccess(t *testing.T, tt *ui.Tester, role ui.AccessRole, name string) ui.AccessInfo {
 	t.Helper()
 	acc, ok := tt.AccessByRole(role, name)
 	if !ok {
@@ -624,7 +624,7 @@ func TestMinWindow920x580ZeroHorizontalClippingAcrossShell(t *testing.T) {
 	}
 
 	// Click live running row -> expands activity panel and opens its detail drawer with tc-file pill & Copy button.
-	tt.ClickAt(liveRowBtn.Bounds.X+liveRowBtn.Bounds.W/2, liveRowBtn.Bounds.Y+liveRowBtn.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: liveRowBtn.Bounds.X + liveRowBtn.Bounds.W/2, Y: liveRowBtn.Bounds.Y + liveRowBtn.Bounds.H/2})
 	expandedSummaryBtn := requireAccess(t, tt, ui.RoleButton, "Collapse activity details: Ran 1 command and used 1 tool")
 	assertRectInside(t, "expanded activity summary bar inside center at 920x580", expandedSummaryBtn.Bounds, centerRect)
 	expandedCmdRow := requireAccess(t, tt, ui.RoleButton, "go test -v ./apps/desktop/internal/gui/...")
@@ -643,7 +643,7 @@ func TestMinWindow920x580ZeroHorizontalClippingAcrossShell(t *testing.T) {
 	assertRectInside(t, "activity detail Copy button inside center at 920x580", copyDetailBtn.Bounds, centerRect)
 
 	// Collapse activity panel back before composer checks so viewport stays clean.
-	tt.ClickAt(expandedSummaryBtn.Bounds.X+expandedSummaryBtn.Bounds.W/2, expandedSummaryBtn.Bounds.Y+expandedSummaryBtn.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: expandedSummaryBtn.Bounds.X + expandedSummaryBtn.Bounds.W/2, Y: expandedSummaryBtn.Bounds.Y + expandedSummaryBtn.Bounds.H/2})
 
 	// 4) Composer 4-verb buttons stay inside chat-composer & center bounds, and enterHint responsiveness.
 	composerInput := requireAccess(t, tt, ui.RoleTextField, "Send")
@@ -686,17 +686,17 @@ func TestMinWindow920x580ZeroHorizontalClippingAcrossShell(t *testing.T) {
 	if hasRunningEnterHint() {
 		t.Fatalf("expected enterHint hidden while running at 920x580; texts=%v", tt.Texts())
 	}
-	tt.SetSize(1380, 860)
+	tt.Resize(1380, 860)
 	if hasRunningEnterHint() {
 		t.Fatalf("expected enterHint hidden while running at 1380x860; texts=%v", tt.Texts())
 	}
-	tt.SetSize(1440, 900)
+	tt.Resize(1440, 900)
 	if hasRunningEnterHint() {
 		t.Fatalf("expected enterHint hidden while running at 1440x900; texts=%v", tt.Texts())
 	}
 
 	// 5) At 920x580 on running && !canSteer thread: secondary Stop circle + enabled primary Queue pill (no disabled Steer) stay inside bounds and auto-queue.
-	tt.SetSize(920, 580)
+	tt.Resize(920, 580)
 	if err := tt.Click("Running No-Steer Compact Check"); err != nil {
 		t.Fatalf("select no-steer thread: %v", err)
 	}
@@ -726,7 +726,7 @@ func TestMinWindow920x580ZeroHorizontalClippingAcrossShell(t *testing.T) {
 	assertRectInside(t, "no-steer btn-queue-turn inside center", queueNoSteer.Bounds, centerRect)
 	assertRectInside(t, "no-steer btn-stop-turn inside composer", stopNoSteer.Bounds, composerHorizEnvelope)
 	assertRectInside(t, "no-steer btn-queue-turn inside composer", queueNoSteer.Bounds, composerHorizEnvelope)
-	tt.ClickAt(queueNoSteer.Bounds.X+queueNoSteer.Bounds.W/2, queueNoSteer.Bounds.Y+queueNoSteer.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: queueNoSteer.Bounds.X + queueNoSteer.Bounds.W/2, Y: queueNoSteer.Bounds.Y + queueNoSteer.Bounds.H/2})
 	waitForCondition(t, tt, 3*time.Second, func() bool {
 		return tt.HasText("Queued (1)") && tt.HasText("Auto-steers after this turn") && tt.HasText("#1") && tt.HasText("Queue while steer unsupported")
 	}, "Queue button auto-queues with #1 numbering when running && !canSteer at 920x580")
@@ -779,7 +779,7 @@ right_panel_width = 480
 	}
 
 	// 2. Shrink to 920x580: effective widths clamp cleanly, preferred widths stay untouched!
-	tt.SetSize(920, 580)
+	tt.Resize(920, 580)
 	tt.Frame()
 	if app.SidebarWidth() > 200 {
 		t.Fatalf("920x580 effective SidebarWidth = %.0f, want <= 200", app.SidebarWidth())
@@ -795,7 +795,7 @@ right_panel_width = 480
 	}
 
 	// 3. Widen back to 1440x900: effective widths restore losslessly to 280 / 480!
-	tt.SetSize(1440, 900)
+	tt.Resize(1440, 900)
 	tt.Frame()
 	if app.SidebarWidth() != 280 || app.RightPanelWidth() != 480 {
 		t.Fatalf("widened 1440x900 effective widths = (%.0f, %.0f), want (280, 480)",
@@ -889,7 +889,7 @@ func TestEditablePlanCancelDeleteUnsentBadgeInFlightLockAndTrayShortcut(t *testi
 	if !okHdr {
 		t.Fatalf("could not locate Plan header text; texts=%v", tt.Texts())
 	}
-	tt.ClickAt(planHdrRect.X+planHdrRect.W/2, planHdrRect.Y+planHdrRect.H/2)
+	tt.ClickAt(ui.Point{X: planHdrRect.X + planHdrRect.W/2, Y: planHdrRect.Y + planHdrRect.H/2})
 	if app.Vim().Mode() != vim.ModeNormal || app.Vim().Context() != vim.CtxDiff {
 		t.Fatalf("expected blur from plan step input to return to ModeNormal/CtxDiff, got mode=%s ctx=%s",
 			app.Vim().Mode(), app.Vim().Context())
@@ -952,7 +952,7 @@ func TestEditablePlanCancelDeleteUnsentBadgeInFlightLockAndTrayShortcut(t *testi
 		t.Fatalf("expected '发送中…' disabled while plan.update in flight: %+v", sendingZH)
 	}
 	// Attempt second rapid click on the same coordinates while RPC is blocked.
-	tt.ClickAt(sendBtnZH.Bounds.X+sendBtnZH.Bounds.W/2, sendBtnZH.Bounds.Y+sendBtnZH.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: sendBtnZH.Bounds.X + sendBtnZH.Bounds.W/2, Y: sendBtnZH.Bounds.Y + sendBtnZH.Bounds.H/2})
 	tt.Frame()
 	srv.mu.Lock()
 	callsDuringLockZH := len(srv.updatedPlans)
@@ -1005,7 +1005,7 @@ func TestEditablePlanCancelDeleteUnsentBadgeInFlightLockAndTrayShortcut(t *testi
 		t.Fatalf("expected 'Sending…' disabled while plan.update in flight: %+v", sendingEN)
 	}
 	// Second rapid click while blocked must NOT fire a duplicate RPC.
-	tt.ClickAt(sendBtnEN.Bounds.X+sendBtnEN.Bounds.W/2, sendBtnEN.Bounds.Y+sendBtnEN.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: sendBtnEN.Bounds.X + sendBtnEN.Bounds.W/2, Y: sendBtnEN.Bounds.Y + sendBtnEN.Bounds.H/2})
 	tt.Frame()
 	srv.mu.Lock()
 	afterSecondClickEN := len(srv.updatedPlans)
@@ -1538,7 +1538,7 @@ func TestPlanSaveAcrossSessionSwitchPreservesInFlightLockAndOtherSessionDraft(t 
 	if !sendingB.Disabled {
 		t.Fatalf("expected sess-plan-b send button disabled while sess-plan-a save is still in flight: %+v", sendingB)
 	}
-	tt.ClickAt(sendingB.Bounds.X+sendingB.Bounds.W/2, sendingB.Bounds.Y+sendingB.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: sendingB.Bounds.X + sendingB.Bounds.W/2, Y: sendingB.Bounds.Y + sendingB.Bounds.H/2})
 	tt.Frame()
 	srv.mu.Lock()
 	callsDuringSwitch := len(srv.updatedPlans)

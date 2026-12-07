@@ -1,11 +1,11 @@
 package gui
 
 import (
-	"fmt"
 	"sort"
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/xinghe98/skein/internal/client"
 	"github.com/xinghe98/skein/internal/vim"
@@ -24,30 +24,34 @@ type sidebarThreadGroup struct {
 }
 
 func (app *App) openSidebarGroupMenu() {
-	if app.securityAlert != nil || app.projectModalOpen || app.settingsOpen {
+	if app.securityAlert != nil || ensureBool(&app.projectModalOpen).Peek() || app.settingsOpen {
 		return
 	}
-	if app.sidebarGroupMenuOpen {
+	if ensureBool(&app.sidebarGroupMenuOpen).Peek() {
 		app.closeSidebarGroupMenu()
 		return
 	}
 	wasOverlay := app.vim != nil && app.vim.Mode() == vim.ModeOverlay
 	app.closeComposerNonModalPopovers()
-	app.pickerOpen = false
+	ensureBool(&app.pickerOpen).Set(false)
 	app.commandOpen = false
-	app.remoteModalOpen = false
+	ensureBool(&app.remoteModalOpen).Set(false)
 	if wasOverlay {
 		app.returnToNormalFocus(vim.CtxSidebar)
 	}
-	app.sidebarGroupMenuOpen = true
+	ensureBool(&app.sidebarGroupMenuOpen).Set(true)
+	app.notifySidebar()
+	app.notifyOverlay()
 }
 
 func (app *App) closeSidebarGroupMenu() {
-	app.sidebarGroupMenuOpen = false
+	ensureBool(&app.sidebarGroupMenuOpen).Set(false)
+	app.notifySidebar()
+	app.notifyOverlay()
 }
 
 func (app *App) toggleSidebarGroupMenu() {
-	if app.sidebarGroupMenuOpen {
+	if ensureBool(&app.sidebarGroupMenuOpen).Peek() {
 		app.closeSidebarGroupMenu()
 		return
 	}
@@ -82,173 +86,252 @@ func (app *App) localizedSidebarSortOrder(order client.SidebarSortOrder) string 
 	}
 }
 
-func (app *App) renderSidebarGroupMenuTriggerAndPopover(
-	c *ui.Context,
-	spec ThemeSpec,
-	rowHover ui.Color,
-	compactHeader bool,
-) {
-	t := c.Theme()
-	m := app.msgs()
-
-	curMode := client.NormalizeSidebarGroupMode(app.sidebarView)
-	curSort := client.NormalizeSidebarSortOrder(app.sidebarSort)
-	curModeLabel := app.localizedSidebarGroupMode(curMode)
-	curSortLabel := app.localizedSidebarSortOrder(curSort)
-
-	padH := SpaceTight
-	maxLabelW := float32(94)
-	if compactHeader {
-		padH = Space1
-		maxLabelW = 72
-	}
-
-	trigger := ui.ButtonBase(c.Key("btn-sidebar-group-menu")).
-		Label(m.SidebarGroupMenuLabel()).
-		Tooltip(m.SidebarGroupMenuTooltip(curModeLabel, curSortLabel)).
-		KeepFocus().
-		TabStop(false).
-		Shrink(0).
-		Height(24).
-		Padding(0, padH).
-		Gap(3).
-		Radius(RadiusMD).
-		AlignItems(ui.Center).
-		Cursor(ui.CursorPointer).
-		Transition(transitionInteractiveColors())
-
-	txtCol := t.TextMuted
-	if app.sidebarGroupMenuOpen || trigger.Hovered() {
-		trigger.Background(rowHover)
-		txtCol = t.Text
-	}
-
-	trigger.Children(func() {
-		ui.Text(c, curModeLabel).
-			FontSize(11).
-			FontWeight(500).
-			SingleLine().
-			TruncateMiddle().
-			MaxWidth(maxLabelW).
-			MinWidth(0).
-			TextColor(txtCol)
-		ui.Text(c, "▾").
-			FontSize(10).
-			SingleLine().
-			Shrink(0).
-			TextColor(txtCol)
+func (app *App) renderSidebarGroupMenuTriggerAndPopover(isCompact func() bool) {
+	c := ui.Current()
+	open := ensureBool(&app.sidebarGroupMenuOpen)
+	onSignalFall(open, func() {
+		app.notifySidebar()
+		app.notifyOverlay()
 	})
 
-	if trigger.Clicked() {
+	trigger := ui.ButtonBase().Key("btn-sidebar-group-menu").
+		Group().
+		Label(func() string {
+			app.shellRev.Get()
+			return app.msgs().SidebarGroupMenuLabel()
+		}).
+		Tooltip(func() string {
+			app.sidebarRev.Get()
+			app.shellRev.Get()
+			curMode := client.NormalizeSidebarGroupMode(app.sidebarView)
+			curSort := client.NormalizeSidebarSortOrder(app.sidebarSort)
+			return app.msgs().SidebarGroupMenuTooltip(
+				app.localizedSidebarGroupMode(curMode),
+				app.localizedSidebarSortOrder(curSort),
+			)
+		}).
+		KeepFocus().
+		TabStop(false).
+		Style(
+			s.NoShrink(true),
+			s.Height(24),
+			s.Gap(3),
+			s.Radius(RadiusMD),
+			s.Align(s.Center),
+			s.Cursor(s.CursorPointer),
+			transitionInteractiveColors().attr(),
+			s.Dynamic(func() s.Attr {
+				app.themeRev.Get()
+				app.shellRev.Get()
+				spec := app.currentTheme()
+				rowHover, _ := sidebarRowStateBg(spec, app.insetCards)
+				padH := SpaceTight
+				if isCompact() {
+					padH = Space1
+				}
+				if open.Get() {
+					return s.Of(s.Padding(0, padH), s.Background(rowHover))
+				}
+				return s.Of(
+					s.Padding(0, padH),
+					s.Background(spec.Transparent),
+					s.Hover(s.Background(rowHover)),
+					s.Pressed(s.Background(rowHover)),
+				)
+			}),
+		)
+
+	triggerTextStyle := s.Dynamic(func() s.Attr {
+		if open.Get() {
+			return s.TextColor(s.Palette.Text)
+		}
+		return s.Of(
+			s.TextColor(s.Palette.TextMuted),
+			s.GroupHover(s.TextColor(s.Palette.Text)),
+		)
+	})
+
+	trigger.Children(func() {
+		ui.Text(func() string {
+			app.sidebarRev.Get()
+			app.shellRev.Get()
+			return app.localizedSidebarGroupMode(client.NormalizeSidebarGroupMode(app.sidebarView))
+		}).Style(
+			s.FontSize(11),
+			s.FontWeight(500),
+			s.SingleLine(true),
+			s.MinWidth(0),
+			s.MaxWidth(func() s.Length {
+				if isCompact() {
+					return s.Px(72)
+				}
+				return s.Px(94)
+			}),
+			triggerTextStyle,
+		).TruncateMiddle()
+
+		ui.Text("▾").
+			Style(s.FontSize(10), s.SingleLine(true), s.NoShrink(true), triggerTextStyle)
+	})
+
+	trigger.OnClick(func() {
 		app.toggleSidebarGroupMenu()
-	}
+	})
 
-	if !app.sidebarGroupMenuOpen {
-		return
-	}
-
-	pop := ui.PopoverBase(c, trigger, &app.sidebarGroupMenuOpen, func(panel ui.Element) {
+	ui.PopoverBase(trigger, open, func(panel ui.Element) {
 		panel.Key("sidebar-group-popover").
 			Role(ui.RoleMenu).
-			Label(m.SidebarGroupMenuLabel()).
+			Label(func() string {
+				app.shellRev.Get()
+				return app.msgs().SidebarGroupMenuLabel()
+			}).
 			KeepFocus().
 			TabStop(false).
-			AttachTo(trigger, ui.AnchorBottomEnd, ui.AnchorTopEnd).
-			Margin(Space1, 0, 0, 0).
-			AttachEdgeMargin(Space2).
-			Background(spec.Tokens.PopoverBg).
-			Border(1, spec.Tokens.HairlineBorder).
-			Radius(RadiusXL).
-			Shadow(0, 10, 28, 0, spec.Tokens.ModalShadow)
+			Style(
+				transitionPopover().attr(),
+				s.Margin(s.Pad(Space1, 0, 0, 0)),
+				s.BorderWidth(1),
+				s.Radius(RadiusXL),
+				s.Dynamic(func() s.Attr {
+					app.themeRev.Get()
+					spec := app.currentTheme()
+					return s.Of(
+						s.Background(spec.Tokens.PopoverBg),
+						s.BorderColor(spec.Tokens.HairlineBorder),
+						s.Shadow(s.BoxShadow{X: 0, Y: 10, Blur: 28, Spread: 0, Color: spec.Tokens.ModalShadow}),
+					)
+				}),
+			)
 
-		popW := clampedPopoverWidth(c, 212)
 		padV, padH := EvenInset(Space2)
 		itemRadius := NestedRadius(RadiusXL, Space2)
 
-		renderSectionLabel := func(key, text string) {
-			ui.Text(c.Key(key), text).
-				FontSize(10).
-				FontWeight(600).
-				SingleLine().
-				TextColor(t.TextMuted).
-				Padding(Space1, Space2, SpaceHair, Space2)
+		renderSectionLabel := func(key string, textFn func() string) {
+			ui.Text(textFn).Key(key).
+				Style(s.FontSize(10), s.FontWeight(600), s.SingleLine(true), s.TextColor(s.Palette.TextMuted), s.Padding(Space1, Space2, SpaceHair, Space2))
 		}
 
-		renderRadioItem := func(key, label string, selected bool, onSelect func()) {
-			item := ui.ButtonBase(c.Key(key)).
+		renderRadioItem := func(key string, labelFn func() string, selectedFn func() bool, onSelect func()) {
+			item := ui.ButtonBase().Key(key).
 				Role(ui.RoleMenuItemRadio).
-				Label(label).
-				Checked(selected).
+				Label(labelFn).
+				Checked(selectedFn).
 				KeepFocus().
 				TabStop(false).
-				FillWidth().
-				Padding(SpaceTight, Space2).
-				Gap(Space2).
-				Radius(itemRadius).
-				AlignItems(ui.Center).
-				Cursor(ui.CursorPointer).
-				Transition(transitionInteractiveColors())
-
-			if selected {
-				item.Background(spec.Tokens.MenuSelectedBg)
-			} else if item.Hovered() {
-				item.Background(t.SurfaceHover)
-			}
+				Style(
+					s.Width(s.Fill),
+					s.Padding(SpaceTight, Space2),
+					s.Gap(Space2),
+					s.Radius(itemRadius),
+					s.Align(s.Center),
+					s.Cursor(s.CursorPointer),
+					transitionInteractiveColors().attr(),
+					s.Dynamic(func() s.Attr {
+						app.themeRev.Get()
+						spec := app.currentTheme()
+						if selectedFn() {
+							return s.Background(spec.Tokens.MenuSelectedBg)
+						}
+						return s.Of(
+							s.Background(spec.Transparent),
+							s.Hover(s.Background(s.Palette.SurfaceHover)),
+							s.Pressed(s.Background(s.Palette.SurfaceHover)),
+						)
+					}),
+				)
 
 			item.Children(func() {
-				lbl := ui.Text(c, label).
-					FontSize(12).
-					SingleLine().
-					TruncateMiddle().
-					MinWidth(0).
-					Grow(1).
-					TextColor(t.Text)
-				if selected {
-					lbl.FontWeight(600)
-				}
-				if selected {
-					ui.Text(c, "✓").
-						FontSize(12).
-						Bold().
-						SingleLine().
-						Shrink(0).
-						TextColor(t.Accent)
-				}
+				ui.Text(labelFn).
+					Style(
+						s.FontSize(12),
+						s.SingleLine(true),
+						s.MinWidth(0),
+						s.Grow(1),
+						s.TextColor(s.Palette.Text),
+						s.FontWeight(func() s.Weight {
+							if selectedFn() {
+								return s.Semibold
+							}
+							return s.Regular
+						}),
+					).TruncateMiddle()
+
+				ui.Show(selectedFn, func() {
+					ui.Text("✓").
+						Style(s.FontSize(12), s.FontWeight(s.Bold), s.SingleLine(true), s.NoShrink(true), s.TextColor(s.Palette.Accent))
+				})
 			})
 
-			if item.Clicked() {
+			item.OnClick(func() {
 				onSelect()
 				app.closeSidebarGroupMenu()
-			}
+			})
 		}
 
-		ui.Column(c.Key("sidebar-group-menu-list")).
-			Width(popW).
-			Padding(padV, padH).
-			Gap(SpaceHair).
+		ui.Column().Key("sidebar-group-menu-list").
+			Style(
+				s.Width(func() s.Length {
+					popW := float32(212)
+					if winW := c.Size().Get().Width; winW > 0 {
+						maxW := max(float32(220), winW-2*Space3)
+						if popW > maxW {
+							popW = maxW
+						}
+					}
+					return s.Px(popW)
+				}),
+				s.Padding(padV, padH),
+				s.Gap(SpaceHair),
+			).
 			Children(func() {
-				renderSectionLabel("sidebar-group-sec-mode", m.SidebarGroupByLabel())
+				renderSectionLabel("sidebar-group-sec-mode", func() string {
+					app.shellRev.Get()
+					return app.msgs().SidebarGroupByLabel()
+				})
 				for _, mode := range client.AllSidebarGroupModes() {
 					mode := mode
 					renderRadioItem(
 						"sidebar-group-opt-"+string(mode),
-						app.localizedSidebarGroupMode(mode),
-						curMode == mode,
+						func() string {
+							app.shellRev.Get()
+							return app.localizedSidebarGroupMode(mode)
+						},
+						func() bool {
+							app.sidebarRev.Get()
+							return client.NormalizeSidebarGroupMode(app.sidebarView) == mode
+						},
 						func() {
 							app.setSidebarViewPreference(string(mode))
 						},
 					)
 				}
 
-				ui.Box(c).FillWidth().Height(1).Margin(Space1, 0).Background(spec.Tokens.HairlineBorder)
+				ui.Box().Style(
+					s.Width(s.Fill),
+					s.Height(1),
+					s.Margin(Space1, 0),
+					s.Background(func() s.Color {
+						app.themeRev.Get()
+						return app.currentTheme().Tokens.HairlineBorder
+					}),
+				)
 
-				renderSectionLabel("sidebar-group-sec-sort", m.SidebarSortByLabel())
+				renderSectionLabel("sidebar-group-sec-sort", func() string {
+					app.shellRev.Get()
+					return app.msgs().SidebarSortByLabel()
+				})
 				for _, order := range client.AllSidebarSortOrders() {
 					order := order
 					renderRadioItem(
 						"sidebar-sort-opt-"+string(order),
-						app.localizedSidebarSortOrder(order),
-						curSort == order,
+						func() string {
+							app.shellRev.Get()
+							return app.localizedSidebarSortOrder(order)
+						},
+						func() bool {
+							app.sidebarRev.Get()
+							return client.NormalizeSidebarSortOrder(app.sidebarSort) == order
+						},
 						func() {
 							app.setSidebarSortPreference(string(order))
 						},
@@ -256,10 +339,6 @@ func (app *App) renderSidebarGroupMenuTriggerAndPopover(
 				}
 			})
 	})
-
-	if pop.Valid() {
-		pop.Transition(transitionPopover())
-	}
 }
 
 func compareTimestampDesc(a, b time.Time) int {
@@ -315,7 +394,7 @@ func (app *App) sortedThreadsForProject(pg *projectGroup) []*threadItem {
 }
 
 func (app *App) collectSidebarMatchedThreads() []*threadItem {
-	q := strings.ToLower(strings.TrimSpace(app.sidebarQuery))
+	q := strings.ToLower(strings.TrimSpace(ensureString(&app.sidebarQuery).Peek()))
 	var matched []*threadItem
 	for _, pg := range app.projects {
 		for _, th := range pg.Threads {
@@ -554,13 +633,11 @@ func (app *App) buildHarnessGroups(threads []*threadItem, sortOrder client.Sideb
 }
 
 func (app *App) renderSidebarCollapsibleGroup(
-	c *ui.Context,
 	spec ThemeSpec,
 	g sidebarThreadGroup,
 	active *threadItem,
 	hasQuery bool,
 ) {
-	t := c.Theme()
 	rowHover, _ := sidebarRowStateBg(spec, app.insetCards)
 	collapsed := !hasQuery && app.collapsedGroups[g.CollapseKey]
 	foldGlyph := "▾"
@@ -568,35 +645,37 @@ func (app *App) renderSidebarCollapsibleGroup(
 		foldGlyph = "▸"
 	}
 
-	ui.Column(c.Key("sgroup-" + g.CollapseKey)).FillWidth().Gap(Space1).Children(func() {
-		hdr := ui.ButtonBase(c.Key("sgroup-toggle-" + g.CollapseKey)).
+	ui.Column().Key("sgroup-"+g.CollapseKey).Style(s.Width(s.Fill), s.Gap(Space1)).Children(func() {
+		hdr := ui.ButtonBase().Key("sgroup-toggle-"+g.CollapseKey).
+			Group().
 			Label(g.Title).
 			KeepFocus().
 			TabStop(false).
-			FillWidth().
-			Padding(Space1, Space2).
-			Gap(Space1).
-			Radius(RadiusMD).
-			AlignItems(ui.Center).
-			Cursor(ui.CursorPointer).
-			Transition(transitionInteractiveColors())
-
-		txtCol := t.TextMuted
-		if hdr.Hovered() {
-			hdr.Background(rowHover)
-			txtCol = t.Text
-		}
+			Style(
+				s.Width(s.Fill),
+				s.Padding(Space1, Space2),
+				s.Gap(Space1),
+				s.Radius(RadiusMD),
+				s.Align(s.Center),
+				s.Cursor(s.CursorPointer),
+				transitionInteractiveColors().attr(),
+				s.Hover(s.Background(rowHover)),
+				s.Pressed(s.Background(rowHover)),
+			)
 
 		hdr.Children(func() {
-			ui.Text(c, foldGlyph).
-				FontSize(11).
-				SingleLine().
-				Shrink(0).
-				Width(10).
-				TextColor(txtCol)
+			ui.Text(foldGlyph).
+				Style(
+					s.FontSize(11),
+					s.SingleLine(true),
+					s.NoShrink(true),
+					s.Width(10),
+					s.TextColor(s.Palette.TextMuted),
+					s.GroupHover(s.TextColor(s.Palette.Text)),
+				)
 
 			if g.StatusBucket != "" {
-				var dotCol ui.Color
+				var dotCol s.Color
 				switch g.StatusBucket {
 				case "needs_you":
 					dotCol = spec.Tokens.StatusApproval
@@ -605,66 +684,55 @@ func (app *App) renderSidebarCollapsibleGroup(
 				default:
 					dotCol = spec.Tokens.StatusDone
 				}
-				ui.Box(c).Size(6, 6).Shrink(0).Radius(RadiusPill).Background(dotCol)
+				ui.Box().Style(s.Width(6), s.Height(6), s.NoShrink(true), s.Radius(RadiusPill), s.Background(dotCol))
 			}
 
 			if g.Badge != "" && g.BadgeIsHarness {
-				renderBrandLogo(c, protocol.ResolveHarnessBrand(protocol.HarnessKind(g.Key)), 13)
+				renderBrandLogo(protocol.ResolveHarnessBrand(protocol.HarnessKind(g.Key)), 13)
 			}
 
-			ui.Text(c, g.Title).
-				FontSize(11).
-				FontWeight(600).
-				SingleLine().
-				TruncateMiddle().
-				MinWidth(0).
-				TextColor(txtCol)
+			ui.Text(g.Title).
+				Style(
+					s.FontSize(11),
+					s.FontWeight(600),
+					s.SingleLine(true),
+					s.MinWidth(0),
+					s.TextColor(s.Palette.TextMuted),
+					s.GroupHover(s.TextColor(s.Palette.Text)),
+				).TruncateMiddle()
 
 			if g.Badge != "" && !g.BadgeIsHarness {
-				ui.Text(c, g.Badge).
-					FontSize(9).
-					FontWeight(500).
-					SingleLine().
-					Shrink(0).
-					TextColor(t.TextMuted).
-					Background(spec.Tokens.TrayBg).
-					Border(1, spec.Tokens.HairlineBorder).
-					Padding(1, Space1).
-					Radius(RadiusSM)
+				ui.Text(g.Badge).
+					Style(s.FontSize(9), s.FontWeight(500), s.SingleLine(true), s.NoShrink(true), s.TextColor(s.Palette.TextMuted), s.Background(spec.Tokens.TrayBg), s.BorderWidth(1), s.BorderColor(spec.Tokens.HairlineBorder), s.Padding(1, Space1), s.Radius(RadiusSM))
 			}
 
-			ui.Spacer(c)
+			ui.Spacer()
 
-			ui.Text(c.Key("sgroup-count-"+g.CollapseKey), fmt.Sprintf("%d", len(g.Threads))).
-				FontSize(11).
-				FontFeatures("tnum").
-				SingleLine().
-				Shrink(0).
-				TextColor(t.TextMuted).
+			ui.Textf("%d", len(g.Threads)).Key("sgroup-count-"+g.CollapseKey).
+				Style(s.FontSize(11), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true), s.TextColor(s.Palette.TextMuted)).
 				ContentTransition(contentTransitionNumeric())
 		})
 
-		if hdr.Clicked() {
+		hdr.OnClick(func() {
 			if app.collapsedGroups == nil {
 				app.collapsedGroups = make(map[string]bool)
 			}
 			app.collapsedGroups[g.CollapseKey] = !app.collapsedGroups[g.CollapseKey]
 			app.rebuildFlatThreads()
 			app.returnToNormalFocus(vim.CtxSidebar)
-		}
+			app.notifySidebar()
+		})
 
 		if collapsed {
 			return
 		}
 
-		ui.Column(c.Key("sgroup-threads-" + g.CollapseKey)).
-			FillWidth().
-			Gap(Space1).
-			Transition(transitionDisclosureBody()).
+		ui.Column().Key("sgroup-threads-"+g.CollapseKey).
+			Style(s.Width(s.Fill), s.Gap(Space1), transitionDisclosureBody().attr()).
 			Children(func() {
 				for _, th := range g.Threads {
 					th := th
-					app.renderT3ThreadRow(c, spec, th, active, false, false)
+					app.renderT3ThreadRow(spec, th, active, false, false)
 				}
 			})
 	})

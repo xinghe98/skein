@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/xinghe98/skein/internal/client"
 	"github.com/xinghe98/skein/internal/vim"
@@ -59,7 +60,7 @@ func (app *App) defaultDirectoryPicker(ctx context.Context, opts DirectoryDialog
 }
 
 func (app *App) isStrictModalOpen() bool {
-	return app.securityAlert != nil || app.projectModalOpen
+	return app.securityAlert != nil || ensureBool(&app.projectModalOpen).Peek()
 }
 
 func (app *App) openProjectModal(auto bool) {
@@ -67,7 +68,7 @@ func (app *App) openProjectModal(auto bool) {
 		return
 	}
 	if auto {
-		if app.projectModalDismissedEmpty || app.settingsOpen || app.projectModalOpen {
+		if app.projectModalDismissedEmpty || app.settingsOpen || ensureBool(&app.projectModalOpen).Peek() {
 			return
 		}
 	} else {
@@ -89,26 +90,28 @@ func (app *App) openProjectModal(auto bool) {
 		_, _ = app.flashRuntime.HandleKey("<Esc>")
 	}
 	app.flashActive = false
-	app.pickerOpen = false
+	ensureBool(&app.pickerOpen).Set(false)
 	app.pickerWasOpen = false
 	app.commandOpen = false
 	app.commandWasFocused = false
 	app.commandErr = ""
 	app.closeComposerNonModalPopovers()
-
-	app.projectModalOpen = true
+	ensureBool(&app.projectModalOpen).Set(true)
 	app.openProjModalErr = ""
 	app.openProjFocusPending = true
 	app.openProjTargetHostID = app.defaultProjectTargetHostID()
 	app.vim.SetMode(vim.ModeOverlay)
 	app.vim.SetContext(vim.CtxOverlay)
+	app.notifyOverlay()
+	app.notifyShell()
+	app.notifyVim()
 }
 
 func (app *App) closeOpenProjectModal(userDismissed bool) {
-	if !app.projectModalOpen {
+	if !ensureBool(&app.projectModalOpen).Peek() {
 		return
 	}
-	app.projectModalOpen = false
+	ensureBool(&app.projectModalOpen).Set(false)
 	app.openProjModalErr = ""
 	if userDismissed && len(app.projects) == 0 {
 		app.projectModalDismissedEmpty = true
@@ -117,9 +120,14 @@ func (app *App) closeOpenProjectModal(userDismissed bool) {
 		app.vim.SetMode(vim.ModeOverlay)
 		app.vim.SetContext(vim.CtxOverlay)
 		app.modalRootHandle.Focus()
+		app.notifyOverlay()
+		app.notifyShell()
+		app.notifyVim()
 		return
 	}
 	app.returnToNormalFocus(app.restoredOverlayContext())
+	app.notifyOverlay()
+	app.notifyShell()
 }
 
 func (app *App) availableProjectHosts() []client.HostState {
@@ -189,7 +197,7 @@ func (app *App) selectedProjectTargetHost() client.HostState {
 }
 
 func (app *App) deriveBrowseStartDir() string {
-	if draft := strings.TrimSpace(app.openProjDraft); draft != "" {
+	if draft := strings.TrimSpace(ensureString(&app.openProjDraft).Peek()); draft != "" {
 		clean := filepath.Clean(draft)
 		if info, err := os.Stat(clean); err == nil {
 			if info.IsDir() {
@@ -223,10 +231,12 @@ func (app *App) triggerBrowseLocalDirectory() {
 	targetHost := app.selectedProjectTargetHost()
 	if !isLocalHostState(targetHost) {
 		app.openProjModalErr = app.msgs().ProjectRemoteHostBrowseHint()
+		app.notifyOverlay()
 		return
 	}
 	if app.pool != nil && !app.hasLivePoolHost(targetHost.Host.ID) {
 		app.openProjModalErr = app.msgs().ProjectLocalHostDisconnectedHint()
+		app.notifyOverlay()
 		return
 	}
 
@@ -244,6 +254,7 @@ func (app *App) triggerBrowseLocalDirectory() {
 
 	app.browseDirInFlight = true
 	app.openProjModalErr = ""
+	app.notifyOverlay()
 	app.bgWG.Add(1)
 	go func() {
 		defer app.bgWG.Done()
@@ -265,6 +276,7 @@ func (app *App) submitOpenProject(rawPath string) {
 	trimmed := strings.TrimSpace(rawPath)
 	if trimmed == "" {
 		app.openProjModalErr = m.ProjectErrEmptyPath()
+		app.notifyOverlay()
 		return
 	}
 	if app.openProjInFlight {
@@ -279,6 +291,7 @@ func (app *App) submitOpenProject(rawPath string) {
 		info, err := os.Stat(targetPath)
 		if err != nil || !info.IsDir() {
 			app.openProjModalErr = m.ProjectErrNotDir(targetPath)
+			app.notifyOverlay()
 			return
 		}
 	}
@@ -289,6 +302,7 @@ func (app *App) submitOpenProject(rawPath string) {
 		hid := app.resolvePoolHostID(targetHost.Host.ID)
 		if hid == "" || !app.hasLivePoolHost(hid) {
 			app.openProjModalErr = m.RemoteHostDisconnectedErr()
+			app.notifyOverlay()
 			return
 		}
 		name := filepath.Base(targetPath)
@@ -296,6 +310,7 @@ func (app *App) submitOpenProject(rawPath string) {
 			name = targetPath
 		}
 		app.openProjInFlight = true
+		app.notifyOverlay()
 		app.bgWG.Add(1)
 		go func() {
 			defer app.bgWG.Done()
@@ -325,6 +340,7 @@ func (app *App) submitOpenProject(rawPath string) {
 	// Headless / offline mode without a live daemon pool: verify Git repository locally.
 	if localTarget && !hasGitDirectoryInAncestors(targetPath) {
 		app.openProjModalErr = m.ProjectErrNotGitRepo()
+		app.notifyOverlay()
 		return
 	}
 
@@ -348,13 +364,16 @@ func (app *App) submitOpenProject(rawPath string) {
 	app.projects = append(app.projects, pg)
 	app.selectedProjIdx = len(app.projects) - 1
 	app.selectedProjectID = pg.ID
-	app.openProjDraft = ""
+	ensureString(&app.openProjDraft).Set("")
 	app.openProjModalErr = ""
-	app.projectModalOpen = false
+	ensureBool(&app.projectModalOpen).Set(false)
 	app.projectModalDismissedEmpty = false
 	app.settingsOpen = false
 	app.createNewThread(len(app.projects) - 1)
 	app.returnToNormalFocus(vim.CtxTimeline)
+	app.notifyWorkspace()
+	app.notifyOverlay()
+	app.notifyShell()
 }
 
 func (app *App) localizeOpenProjectError(err error) string {
@@ -399,7 +418,7 @@ func (app *App) focusProject(pg *projectGroup) {
 	if pg == nil {
 		return
 	}
-	app.projectModalOpen = false
+	ensureBool(&app.projectModalOpen).Set(false)
 	app.openProjModalErr = ""
 	app.settingsOpen = false
 	for i, item := range app.projects {
@@ -409,364 +428,499 @@ func (app *App) focusProject(pg *projectGroup) {
 		}
 	}
 	app.returnToNormalFocus(vim.CtxTimeline)
+	app.notifyOverlay()
+	app.notifyShell()
+	app.notifyWorkspace()
 }
 
-func (app *App) renderOpenProjectModal(c *ui.Context, spec ThemeSpec) {
-	if !app.projectModalOpen || app.securityAlert != nil {
-		return
-	}
-	t := c.Theme()
-	m := app.msgs()
-	hosts := app.availableProjectHosts()
-	targetHost := app.selectedProjectTargetHost()
-	localTarget := isLocalHostState(targetHost)
-	localDisconnected := localTarget && app.pool != nil && !app.hasLivePoolHost(targetHost.Host.ID)
-	browseDisabled := !localTarget || localDisconnected || app.browseDirInFlight || app.openProjInFlight
-	busy := app.openProjInFlight || app.browseDirInFlight
-
-	// Layer 1: Full-screen scrim swallowing pointer events, NEVER auto-dismissing on backdrop click,
-	// and NEVER registering HandleInput so modal-internal ui.Scroll handles wheel events normally.
-	ui.Overlay(c, func() {
-		scrim := ui.Box(c.Key("open-project-modal-scrim")).
-			Absolute().
-			Left(0).Top(0).Right(0).Bottom(0).
-			Center().
-			Modal().
-			Background(spec.Tokens.BackdropScrim).
-			Padding(Space5).
-			Transition(transitionModalBackdrop()).
-			OnClick(func() {})
-		if scrim.OverlayShortcut(0, ui.KeyEscape) && !busy {
-			app.closeOpenProjectModal(true)
+func (app *App) renderOpenProjectModal(_ ThemeSpec) {
+	open := ensureBool(&app.projectModalOpen)
+	onSignalFall(open, func() {
+		app.openProjModalErr = ""
+		if app.settingsOpen {
+			app.vim.SetMode(vim.ModeOverlay)
+			app.vim.SetContext(vim.CtxOverlay)
+			app.modalRootHandle.Focus()
+		} else if app.vim.Mode() == vim.ModeOverlay && !app.flashActive && app.securityAlert == nil {
+			app.returnToNormalFocus(app.restoredOverlayContext())
 		}
-		scrim.Children(func() {
-				panel := ui.Column(c.Key("open-project-modal-panel")).
-					Role(ui.RoleDialog).
-					Label(m.ProjectModalTitle()).
-					Width(560).
-					MaxWidthPercent(92).
-					MaxHeightPercent(88).
-					Padding(20).
-					Gap(Space4).
-					Background(spec.ComposerBg).
-					Border(1, spec.Tokens.HairlineBorder).
-					Radius(RadiusCard).
-					Shadow(0, 14, 36, 0, spec.Tokens.ModalShadow).
-					OnClick(func() {})
-				animateModalPanelEnter(c, panel).
-					Children(func() {
-						// Tier 1: Modal Header with explicit close button (×)
-						ui.Row(c).FillWidth().AlignItems(ui.Start).Gap(12).Children(func() {
-							ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
-								ui.Text(c, m.ProjectModalTitle()).
-									FontSize(16).
-									Bold().
-									TextColor(t.Text)
-								ui.Text(c, m.ProjectModalSubtitle()).
-									FontSize(12).
-									TextColor(t.TextMuted)
-							})
-							closeBtn := ui.Button(c.Key("btn-project-modal-close"), "✕").
-								Role(ui.RoleButton).
-								Label(m.CommonClose()).
-								MinWidth(32).
-								MinHeight(32).
-								Disabled(busy).
-								TextColor(t.TextMuted).
-								Padding(4, 8).
-								Transition(transitionInteractiveColors())
-							if closeBtn.Hovered() {
-								closeBtn.Background(t.SurfaceHover).TextColor(t.Text)
-							}
-							if closeBtn.Clicked() && !busy {
-								app.closeOpenProjectModal(true)
+		app.notifyOverlay()
+		app.notifyShell()
+	})
+
+	ui.DialogBase(open, func(backdrop, panel ui.Element) {
+		draftSig := ensureString(&app.openProjDraft)
+		isBusy := func() bool {
+			return app.openProjInFlight || app.browseDirInFlight
+		}
+		busyFn := func() bool {
+			app.overlayRev.Get()
+			return isBusy()
+		}
+
+		// Strict modal scrim: backdrop click swallows pointer events and NEVER auto-dismisses;
+		// Escape is guarded while openProjInFlight || browseDirInFlight.
+		backdrop.Key("open-project-modal-scrim").
+			Style(
+				s.Padding(Space5),
+				transitionModalBackdrop().attr(),
+				s.Background(func() s.Color {
+					app.themeRev.Get()
+					return app.currentTheme().Tokens.BackdropScrim
+				}),
+			).
+			OnClick(func() {})
+		backdrop.OverlayShortcut(0, ui.KeyEscape, func() {
+			if !isBusy() {
+				app.closeOpenProjectModal(true)
+			}
+		})
+
+		panel.Key("open-project-modal-panel").
+			Role(ui.RoleDialog).
+			Label(func() string {
+				app.shellRev.Get()
+				return app.msgs().ProjectModalTitle()
+			}).
+			Style(
+				s.Width(560),
+				s.MaxWidth(s.Percent(92)),
+				s.MaxHeight(s.Percent(88)),
+				s.Padding(20),
+				s.Gap(Space4),
+				s.BorderWidth(1),
+				s.Radius(RadiusCard),
+				s.Dynamic(func() s.Attr {
+					app.themeRev.Get()
+					spec := app.currentTheme()
+					return s.Of(
+						s.Background(spec.ComposerBg),
+						s.BorderColor(spec.Tokens.HairlineBorder),
+						s.Shadow(s.BoxShadow{X: 0, Y: 14, Blur: 36, Spread: 0, Color: spec.Tokens.ModalShadow}),
+					)
+				}),
+			).
+			OnClick(func() {})
+		animateModalPanelEnter(panel)
+
+		// Tier 1: Modal Header with explicit close button (×)
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(12)).Children(func() {
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
+				ui.Text(func() string {
+					app.shellRev.Get()
+					return app.msgs().ProjectModalTitle()
+				}).Style(s.FontSize(16), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
+				ui.Text(func() string {
+					app.shellRev.Get()
+					return app.msgs().ProjectModalSubtitle()
+				}).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+			})
+			closeBtn := ui.Button("✕").Key("btn-project-modal-close").
+				Role(ui.RoleButton).
+				Label(func() string {
+					app.shellRev.Get()
+					return app.msgs().CommonClose()
+				}).
+				Disabled(busyFn).
+				Style(
+					s.MinWidth(32),
+					s.MinHeight(32),
+					s.TextColor(s.Palette.TextMuted),
+					s.Padding(4, 8),
+					transitionInteractiveColors().attr(),
+					s.Hover(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Text)),
+					s.Pressed(s.Background(s.Palette.SurfaceHover)),
+				)
+			closeBtn.OnClick(func() {
+				if !isBusy() {
+					app.closeOpenProjectModal(true)
+				}
+			})
+		})
+
+		// Target Host Selector (when multiple hosts exist)
+		ui.Dynamic(func() {
+			app.overlayRev.Get()
+			app.settingsRev.Get()
+			app.shellRev.Get()
+			hosts := app.availableProjectHosts()
+			if len(hosts) <= 1 {
+				return
+			}
+			m := app.msgs()
+			targetHost := app.selectedProjectTargetHost()
+			busy := isBusy()
+			ui.Row().Key("project-target-host-row").
+				Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Wrap(true)).
+				Children(func() {
+					ui.Text(m.ProjectTargetHostLabel()).
+						Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(s.Palette.TextMuted))
+					ui.Row().Key("project-host-group").
+						Role(ui.RoleRadioGroup).
+						Style(s.Gap(6), s.Wrap(true)).
+						Children(func() {
+							for _, hs := range hosts {
+								hs := hs
+								selected := hs.Host.ID == targetHost.Host.ID
+								lbl := formatHostCapsule(hs)
+								if lbl == "" {
+									lbl = hs.Host.Name
+								}
+								stateStyle := s.Hover(s.Background(s.Palette.SurfaceHover))
+								if selected {
+									stateStyle = s.Of(
+										s.Background(s.Palette.SurfaceHover),
+										s.BorderWidth(1),
+										s.BorderColor(s.Palette.Accent),
+										s.TextColor(s.Palette.Text),
+									)
+								}
+								btn := ui.Button(lbl).Key("project-host-" + hs.Host.ID).
+									Role(ui.RoleRadio).
+									Checked(selected).
+									Disabled(busy).
+									Style(
+										s.Padding(3, 10),
+										transitionInteractiveColors().attr(),
+										stateStyle,
+									)
+								btn.OnClick(func() {
+									if !isBusy() {
+										app.openProjTargetHostID = hs.Host.ID
+										app.openProjModalErr = ""
+										app.notifyOverlay()
+									}
+								})
 							}
 						})
+				})
+		})
 
-						// Target Host Selector (when multiple hosts exist)
-						if len(hosts) > 1 {
-							ui.Row(c.Key("project-target-host-row")).
-								FillWidth().
-								AlignItems(ui.Center).
-								Gap(8).
-								Wrap().
-								Children(func() {
-									ui.Text(c, m.ProjectTargetHostLabel()).
-										FontSize(12).
-										Bold().
-										TextColor(t.TextMuted)
-									ui.Row(c.Key("project-host-group")).
-										Role(ui.RoleRadioGroup).
-										Gap(6).
-										Wrap().
-										Children(func() {
-											for _, hs := range hosts {
-												hs := hs
-												selected := hs.Host.ID == targetHost.Host.ID
-												lbl := formatHostCapsule(hs)
-												if lbl == "" {
-													lbl = hs.Host.Name
-												}
-												btn := ui.Button(c.Key("project-host-"+hs.Host.ID), lbl).
-													Role(ui.RoleRadio).
-													Checked(selected).
-													Disabled(busy).
-													Padding(3, 10).
-													Transition(transitionInteractiveColors())
-												if selected {
-													btn.Background(t.SurfaceHover).Border(1, t.Accent).TextColor(t.Text)
-												}
-												if btn.Clicked() && !busy {
-													app.openProjTargetHostID = hs.Host.ID
-													app.openProjModalErr = ""
-												}
+		// Tier 2: Primary Entry Card — Open from Local Computer
+		ui.Column().Key("project-local-card").
+			Style(
+				s.Width(s.Fill),
+				s.Padding(14, 16),
+				s.Gap(8),
+				s.Background(s.Palette.Surface),
+				s.BorderWidth(1),
+				s.BorderColor(s.Palette.Border),
+				s.Radius(10),
+			).
+			Children(func() {
+				browseDisabledFn := func() bool {
+					app.overlayRev.Get()
+					app.settingsRev.Get()
+					app.shellRev.Get()
+					targetHost := app.selectedProjectTargetHost()
+					localTarget := isLocalHostState(targetHost)
+					localDisconnected := localTarget && app.pool != nil && !app.hasLivePoolHost(targetHost.Host.ID)
+					return !localTarget || localDisconnected || isBusy()
+				}
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12), s.Wrap(true)).Children(func() {
+					ui.Column().Style(s.Grow(1), s.MinWidth(200), s.Gap(2)).Children(func() {
+						ui.Text(func() string {
+							app.shellRev.Get()
+							return app.msgs().ProjectBrowseLocalTitle()
+						}).Style(s.FontSize(13), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
+						ui.Text(func() string {
+							app.shellRev.Get()
+							return app.msgs().ProjectBrowseLocalDesc()
+						}).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+					})
+					ui.PrimaryButton(func() string {
+						app.overlayRev.Get()
+						app.shellRev.Get()
+						if app.browseDirInFlight {
+							return app.msgs().ProjectBrowsingBtn()
+						}
+						return app.msgs().ProjectBrowseLocalBtn()
+					}).Key("btn-browse-local-folder").
+						Disabled(browseDisabledFn).
+						Style(s.Padding(6, 14)).
+						OnClick(func() {
+							targetHost := app.selectedProjectTargetHost()
+							localTarget := isLocalHostState(targetHost)
+							localDisconnected := localTarget && app.pool != nil && !app.hasLivePoolHost(targetHost.Host.ID)
+							if localTarget && !localDisconnected && !isBusy() {
+								app.triggerBrowseLocalDirectory()
+							}
+						})
+				})
+				ui.Dynamic(func() {
+					app.overlayRev.Get()
+					app.settingsRev.Get()
+					app.shellRev.Get()
+					app.themeRev.Get()
+					targetHost := app.selectedProjectTargetHost()
+					localTarget := isLocalHostState(targetHost)
+					localDisconnected := localTarget && app.pool != nil && !app.hasLivePoolHost(targetHost.Host.ID)
+					if !localTarget {
+						ui.Text(app.msgs().ProjectRemoteHostBrowseHint()).
+							Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+					} else if localDisconnected {
+						ui.Text(app.msgs().ProjectLocalHostDisconnectedHint()).
+							Style(s.FontSize(11), s.TextColor(app.currentTheme().BadgeWarning))
+					}
+				})
+			})
+
+		// Tier 3: Existing / Opened Projects (wrapped in ui.ScrollView so wheel scrolling works cleanly)
+		ui.Show(func() bool {
+			app.sidebarRev.Get()
+			app.shellRev.Get()
+			return len(app.projects) > 0
+		}, func() {
+			ui.Column().Key("project-recent-section").Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+				ui.Text(func() string {
+					app.shellRev.Get()
+					return app.msgs().ProjectRecentSection()
+				}).Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(s.Palette.TextMuted))
+				ui.ScrollView().Key("project-modal-recent-scroll").
+					Style(
+						s.Width(s.Fill),
+						s.MaxHeight(160),
+						s.Background(s.Palette.Surface),
+						s.BorderWidth(1),
+						s.BorderColor(s.Palette.Border),
+						s.Radius(10),
+						s.Padding(4),
+					).
+					Children(func() {
+						ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
+							ui.Dynamic(func() {
+								app.sidebarRev.Get()
+								app.themeRev.Get()
+								app.shellRev.Get()
+								spec := app.currentTheme()
+								for _, pg := range app.projects {
+									pg := pg
+									row := ui.Row().Key("project-modal-item-"+pg.ID).
+										Role(ui.RoleButton).
+										Label(pg.Name).
+										Focusable().
+										Style(
+											s.Width(s.Fill),
+											s.Align(s.Center),
+											s.Gap(8),
+											s.Padding(7, 10),
+											s.Radius(6),
+											s.Cursor(s.CursorPointer),
+											transitionInteractiveColors().attr(),
+											s.Hover(s.Background(s.Palette.SurfaceHover)),
+											s.Pressed(s.Background(s.Palette.SurfaceHover)),
+										)
+									row.OnClick(func() {
+										if !isBusy() {
+											app.focusProject(pg)
+										}
+									})
+									row.Children(func() {
+										ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
+											ui.Text(pg.Name).
+												Style(s.FontSize(13), s.FontWeight(s.Bold), s.SingleLine(true), s.TextColor(s.Palette.Text))
+											if pg.RootPath != "" {
+												ui.Text(pg.RootPath).
+													Style(s.FontSize(11), s.SingleLine(true), s.MinWidth(0), s.TextColor(s.Palette.TextMuted)).
+													TruncateMiddle().
+													Tooltip(pg.RootPath)
 											}
 										})
-								})
-						}
-
-						// Tier 2: Primary Entry Card — Open from Local Computer
-						ui.Column(c.Key("project-local-card")).
-							FillWidth().
-							Padding(14, 16).
-							Gap(8).
-							Background(t.Surface).
-							Border(1, t.Border).
-							Radius(10).
-							Children(func() {
-								ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(12).Wrap().Children(func() {
-									ui.Column(c).Grow(1).MinWidth(200).Gap(2).Children(func() {
-										ui.Text(c, m.ProjectBrowseLocalTitle()).
-											FontSize(13).
-											Bold().
-											TextColor(t.Text)
-										ui.Text(c, m.ProjectBrowseLocalDesc()).
-											FontSize(12).
-											TextColor(t.TextMuted)
+										ui.Text("["+pg.HostCapsule+"]").
+											Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.Background(spec.SidebarBg), s.Padding(2, 6), s.Radius(4))
+										ui.Text("→").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 									})
-									browseLbl := m.ProjectBrowseLocalBtn()
-									if app.browseDirInFlight {
-										browseLbl = m.ProjectBrowsingBtn()
-									}
-									if ui.PrimaryButton(c.Key("btn-browse-local-folder"), browseLbl).
-										Disabled(browseDisabled).
-										Padding(6, 14).
-										Clicked() && !browseDisabled {
-										app.triggerBrowseLocalDirectory()
-									}
-								})
-								if !localTarget {
-									ui.Text(c, m.ProjectRemoteHostBrowseHint()).
-										FontSize(11).
-										TextColor(t.TextMuted)
-								} else if localDisconnected {
-									ui.Text(c, m.ProjectLocalHostDisconnectedHint()).
-										FontSize(11).
-										TextColor(spec.BadgeWarning)
 								}
 							})
-
-						// Tier 3: Existing / Opened Projects (wrapped in ui.Scroll so wheel scrolling works cleanly)
-						if len(app.projects) > 0 {
-							ui.Column(c.Key("project-recent-section")).FillWidth().Gap(6).Children(func() {
-								ui.Text(c, m.ProjectRecentSection()).
-									FontSize(12).
-									Bold().
-									TextColor(t.TextMuted)
-								ui.Scroll(c.Key("project-modal-recent-scroll")).
-									FillWidth().
-									MaxHeight(160).
-									Background(t.Surface).
-									Border(1, t.Border).
-									Radius(10).
-									Padding(4).
-									Children(func() {
-										ui.Column(c).FillWidth().Gap(2).Children(func() {
-											for _, pg := range app.projects {
-												pg := pg
-												row := ui.Row(c.Key("project-modal-item-"+pg.ID)).
-													Role(ui.RoleButton).
-													Label(pg.Name).
-													Focusable().
-													FillWidth().
-													AlignItems(ui.Center).
-													Gap(8).
-													Padding(7, 10).
-													Radius(6).
-													Cursor(ui.CursorPointer).
-													Transition(transitionInteractiveColors())
-												if row.Hovered() {
-													row.Background(t.SurfaceHover)
-												}
-												if row.Clicked() && !busy {
-													app.focusProject(pg)
-												}
-												row.Children(func() {
-													ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-														ui.Text(c, pg.Name).
-															FontSize(13).
-															Bold().
-															SingleLine().
-															TextColor(t.Text)
-														if pg.RootPath != "" {
-															ui.Text(c, pg.RootPath).
-																FontSize(11).
-																SingleLine().
-																TruncateMiddle().
-																MinWidth(0).
-																Tooltip(pg.RootPath).
-																TextColor(t.TextMuted)
-														}
-													})
-													ui.Text(c, "["+pg.HostCapsule+"]").
-														FontSize(11).
-														TextColor(t.TextMuted).
-														Background(spec.SidebarBg).
-														Padding(2, 6).
-														Radius(4)
-													ui.Text(c, "→").FontSize(12).TextColor(t.TextMuted)
-												})
-											}
-										})
-									})
-							})
-						}
-
-						// Tier 4: Manual Path Input + Inline RoleAlert Error + Footer Buttons
-						ui.Column(c.Key("project-manual-section")).FillWidth().Gap(8).Children(func() {
-							ui.Text(c, m.ProjectManualPathLabel()).
-								FontSize(12).
-								Bold().
-								TextColor(t.TextMuted)
-							inp := ui.TextInput(c.Key("open-project-manual-input"), &app.openProjDraft).
-								Bind(&app.openProjHandle).
-								Placeholder(m.ProjectManualPathPlaceholder(platformPathExample())).
-								Label(m.ProjectManualPathLabel()).
-								FillWidth().
-								OnTextKey(func(k ui.TextKey) bool {
-									if k.Key == ui.KeyEscape && k.Mods == 0 {
-										if !busy {
-											app.closeOpenProjectModal(true)
-										}
-										return true
-									}
-									if k.Key == ui.KeyEnter && k.Mods == 0 {
-										app.openProjDraft = k.Text()
-										app.submitOpenProject(app.openProjDraft)
-										return true
-									}
-									return false
-								})
-							if app.openProjFocusPending {
-								app.openProjFocusPending = false
-								app.openProjHandle.Focus(c)
-							}
-							if inp.Changed() {
-								app.openProjModalErr = ""
-							}
-
-							if app.openProjModalErr != "" {
-								ui.Row(c.Key("project-modal-error")).
-									Role(ui.RoleAlert).
-									FillWidth().
-									Padding(8, 10).
-									Gap(8).
-									AlignItems(ui.Center).
-									Background(spec.BadgeDeletion.Alpha(0.10)).
-									Border(1, spec.BadgeDeletion.Alpha(0.60)).
-									Radius(8).
-									Transition(transitionInlineBanner()).
-									Children(func() {
-										ui.Text(c, "⚠ "+app.openProjModalErr).
-											FontSize(12).
-											TextColor(spec.BadgeDeletion).
-											Grow(1).
-											MinWidth(0)
-									})
-							}
-						})
-
-						// Footer Actions: Cancel + Open Project
-						ui.Row(c).FillWidth().Gap(8).Justify(ui.End).AlignItems(ui.Center).Children(func() {
-							if ui.Button(c.Key("btn-project-modal-cancel"), m.CommonCancel()).
-								Disabled(busy).
-								Padding(6, 14).
-								Clicked() && !busy {
-								app.closeOpenProjectModal(true)
-							}
-							submitLbl := m.EmptyWorkspaceOpenProject()
-							if app.openProjInFlight {
-								submitLbl = m.ProjectOpeningBtn()
-							}
-							canSubmit := strings.TrimSpace(app.openProjDraft) != "" && !busy
-							if ui.PrimaryButton(c.Key("btn-project-modal-submit"), submitLbl).
-								Disabled(!canSubmit).
-								Padding(6, 16).
-								Clicked() && canSubmit {
-								app.submitOpenProject(app.openProjDraft)
-							}
 						})
 					})
 			})
+		})
+
+		// Tier 4: Manual Path Input (kept mounted outside dynamic error banner) + Footer Buttons
+		ui.Column().Key("project-manual-section").Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+			ui.Text(func() string {
+				app.shellRev.Get()
+				return app.msgs().ProjectManualPathLabel()
+			}).Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(s.Palette.TextMuted))
+			inp := ui.TextInput(draftSig).
+				Placeholder(func() string {
+					app.shellRev.Get()
+					return app.msgs().ProjectManualPathPlaceholder(platformPathExample())
+				}).
+				OnTextKey(func(k ui.TextKey) bool {
+					if k.Key == ui.KeyEscape && k.Mods == 0 {
+						if !isBusy() {
+							app.closeOpenProjectModal(true)
+						}
+						return true
+					}
+					if k.Key == ui.KeyEnter && k.Mods == 0 {
+						draftSig.Set(k.Text())
+						app.submitOpenProject(k.Text())
+						return true
+					}
+					return false
+				}).Key("open-project-manual-input").
+				Ref(&app.openProjHandle).
+				Label(func() string {
+					app.shellRev.Get()
+					return app.msgs().ProjectManualPathLabel()
+				}).
+				Style(s.Width(s.Fill))
+
+			if app.openProjFocusPending {
+				app.openProjFocusPending = false
+				inp.AutoFocus()
+			}
+			inp.OnChange(func() {
+				if app.openProjModalErr != "" {
+					app.openProjModalErr = ""
+					app.notifyOverlay()
+				}
+			})
+
+			ui.Show(func() bool {
+				app.overlayRev.Get()
+				return app.openProjModalErr != ""
+			}, func() {
+				ui.Row().Key("project-modal-error").
+					Role(ui.RoleAlert).
+					Style(
+						s.Width(s.Fill),
+						s.Padding(8, 10),
+						s.Gap(8),
+						s.Align(s.Center),
+						s.BorderWidth(1),
+						s.Radius(8),
+						transitionInlineBanner().attr(),
+						s.Dynamic(func() s.Attr {
+							app.themeRev.Get()
+							spec := app.currentTheme()
+							return s.Of(
+								s.Background(spec.BadgeDeletion.Alpha(0.10)),
+								s.BorderColor(spec.BadgeDeletion.Alpha(0.60)),
+							)
+						}),
+					).
+					Children(func() {
+						ui.Text(func() string {
+							app.overlayRev.Get()
+							return "⚠ " + app.openProjModalErr
+						}).Style(
+							s.FontSize(12),
+							s.Grow(1),
+							s.MinWidth(0),
+							s.TextColor(func() s.Color {
+								app.themeRev.Get()
+								return app.currentTheme().BadgeDeletion
+							}),
+						)
+					})
+			})
+		})
+
+		// Footer Actions: Cancel + Open Project
+		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Justify(s.End), s.Align(s.Center)).Children(func() {
+			ui.Button(func() string {
+				app.shellRev.Get()
+				return app.msgs().CommonCancel()
+			}).Key("btn-project-modal-cancel").
+				Disabled(busyFn).
+				Style(s.Padding(6, 14)).
+				OnClick(func() {
+					if !isBusy() {
+						app.closeOpenProjectModal(true)
+					}
+				})
+			ui.PrimaryButton(func() string {
+				app.overlayRev.Get()
+				app.shellRev.Get()
+				if app.openProjInFlight {
+					return app.msgs().ProjectOpeningBtn()
+				}
+				return app.msgs().EmptyWorkspaceOpenProject()
+			}).Key("btn-project-modal-submit").
+				Disabled(func() bool {
+					app.overlayRev.Get()
+					return strings.TrimSpace(draftSig.Get()) == "" || isBusy()
+				}).
+				Style(s.Padding(6, 16)).
+				OnClick(func() {
+					if strings.TrimSpace(draftSig.Peek()) != "" && !isBusy() {
+						app.submitOpenProject(draftSig.Peek())
+					}
+				})
+		})
 	})
 }
 
-func (m_app *App) renderZeroProjectEmptyState(c *ui.Context, spec ThemeSpec) {
-	t := c.Theme()
-	m := m_app.msgs()
-
-	ui.Column(c.Key("empty-landing-pane")).
-		Fill().
-		Center().
-		Padding(24).
+func (m_app *App) renderZeroProjectEmptyState(_ ThemeSpec) {
+	ui.Column().Key("empty-landing-pane").
+		Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(24)).
 		Children(func() {
-			if m_app.isBootConnecting() {
-				ui.Column(c.Key("boot-connecting-card")).
-					Width(420).
-					MaxWidthPercent(92).
-					Padding(28, 32).
-					Gap(10).
-					AlignItems(ui.Center).
-					Background(t.Surface).
-					Border(1, t.Border).
-					Radius(12).
+			ui.Show(func() bool {
+				m_app.shellRev.Get()
+				m_app.sidebarRev.Get()
+				m_app.overlayRev.Get()
+				return m_app.isBootConnecting()
+			}, func() {
+				ui.Column().Key("boot-connecting-card").
+					Style(
+						s.Width(420),
+						s.MaxWidth(s.Percent(92)),
+						s.Padding(28, 32),
+						s.Gap(10),
+						s.Align(s.Center),
+						s.Background(s.Palette.Surface),
+						s.BorderWidth(1),
+						s.BorderColor(s.Palette.Border),
+						s.Radius(12),
+					).
 					Children(func() {
-						ui.Text(c, m.BootConnectingTitle()).
-							FontSize(15).
-							Bold().
-							TextColor(t.Text)
+						ui.Text(func() string {
+							m_app.shellRev.Get()
+							return m_app.msgs().BootConnectingTitle()
+						}).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
 					})
-				return
-			}
-
-			ui.Column(c.Key("empty-landing-card")).
-				Width(460).
-				MaxWidthPercent(92).
-				Padding(28, 32).
-				Gap(14).
-				Background(t.Surface).
-				Border(1, t.Border).
-				Radius(12).
-				Children(func() {
-					ui.Text(c, m.EmptyLandingTitle()).
-						FontSize(16).
-						Bold().
-						TextColor(t.Text)
-					ui.Text(c, m.EmptyLandingBody()).
-						FontSize(13).
-						TextColor(t.TextMuted)
-					ui.Row(c).FillWidth().Gap(10).Wrap().Children(func() {
-						if ui.PrimaryButton(c.Key("btn-empty-open-project"), m.EmptyLandingOpenBtn()).
-							Padding(7, 16).
-							Clicked() {
-							m_app.openProjectModal(false)
-						}
-						if ui.Button(c.Key("btn-empty-open-settings"), m.EmptyLandingSettingsBtn()).
-							Padding(7, 14).
-							Clicked() {
-							m_app.openSettings(settingsPageGeneral)
-						}
+			}, func() {
+				ui.Column().Key("empty-landing-card").
+					Style(
+						s.Width(460),
+						s.MaxWidth(s.Percent(92)),
+						s.Padding(28, 32),
+						s.Gap(14),
+						s.Background(s.Palette.Surface),
+						s.BorderWidth(1),
+						s.BorderColor(s.Palette.Border),
+						s.Radius(12),
+					).
+					Children(func() {
+						ui.Text(func() string {
+							m_app.shellRev.Get()
+							return m_app.msgs().EmptyLandingTitle()
+						}).Style(s.FontSize(16), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
+						ui.Text(func() string {
+							m_app.shellRev.Get()
+							return m_app.msgs().EmptyLandingBody()
+						}).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
+						ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Wrap(true)).Children(func() {
+							ui.PrimaryButton(func() string {
+								m_app.shellRev.Get()
+								return m_app.msgs().EmptyLandingOpenBtn()
+							}).Key("btn-empty-open-project").Style(s.Padding(7, 16)).
+								OnClick(func() {
+									m_app.openProjectModal(false)
+								})
+							ui.Button(func() string {
+								m_app.shellRev.Get()
+								return m_app.msgs().EmptyLandingSettingsBtn()
+							}).Key("btn-empty-open-settings").Style(s.Padding(7, 14)).
+								OnClick(func() {
+									m_app.openSettings(settingsPageGeneral)
+								})
+						})
 					})
-				})
+			})
 		})
 }

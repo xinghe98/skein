@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/xinghe98/skein/internal/client"
@@ -54,23 +55,26 @@ func (app *App) openPicker(initialCat string) {
 	app.capturePrevOverlayContext()
 	app.dismissAllTransientOverlays(true)
 	app.pickerExecuted = false
-	app.pickerOpen = true
+	ensureBool(&app.pickerOpen).Set(true)
 	app.pickerCategory = normalizePickerCategory(initialCat)
-	app.pickerQuery = ""
+	ensureString(&app.pickerQuery).Set("")
 	app.pickerIdx = 0
 	app.pickerFocusPending = true
 	app.pickerList.ScrollIntoView(0)
 	app.vim.SetMode(vim.ModePicker)
 	app.vim.SetContext(vim.CtxPicker)
+	app.notifyOverlay()
+	app.notifyVim()
 }
 
 func (app *App) closePicker() {
-	if !app.pickerOpen {
+	if !ensureBool(&app.pickerOpen).Peek() {
 		return
 	}
 	app.pickerExecuted = false
-	app.pickerOpen = false
+	ensureBool(&app.pickerOpen).Set(false)
 	app.returnToNormalFocus(app.restoredOverlayContext())
+	app.notifyOverlay()
 }
 
 func (app *App) collectPickerItems() []pickerItem {
@@ -187,7 +191,7 @@ func (app *App) filterPickerItems(all []pickerItem) []pickerItem {
 		score int
 		order int
 	}
-	q := strings.TrimSpace(app.pickerQuery)
+	q := strings.TrimSpace(ensureString(&app.pickerQuery).Peek())
 	var matches []scored
 	for idx, it := range all {
 		if app.pickerCategory != "" && app.pickerCategory != pickerCatAll && it.Category != app.pickerCategory {
@@ -261,7 +265,7 @@ func (app *App) executePickerItem(it pickerItem) {
 		if it.Thread != nil {
 			app.selectActiveThread(it.Thread)
 		}
-		app.pickerOpen = false
+		ensureBool(&app.pickerOpen).Set(false)
 		app.returnToNormalFocus(vim.CtxTimeline)
 
 	case pickerCatFiles:
@@ -269,11 +273,14 @@ func (app *App) executePickerItem(it pickerItem) {
 		app.selectDiffFile(it.FileIdx)
 		app.rightPanelOpen = true
 		app.rightTab = rightTabDiff
-		app.pickerOpen = false
+		ensureBool(&app.pickerOpen).Set(false)
 		app.returnToNormalFocus(vim.CtxDiff)
+		app.notifyShell()
+		app.notifyDiff()
+		app.notifyPlan()
 
 	case pickerCatActions:
-		app.pickerOpen = false
+		ensureBool(&app.pickerOpen).Set(false)
 		prevCtx := app.restoredOverlayContext()
 		app.returnToNormalFocus(prevCtx)
 		if it.ActionSpec.ID != "" {
@@ -283,9 +290,10 @@ func (app *App) executePickerItem(it pickerItem) {
 		}
 
 	case pickerCatHosts:
-		app.pickerOpen = false
+		ensureBool(&app.pickerOpen).Set(false)
 		app.openSettings(settingsPageHosts)
 	}
+	app.notifyOverlay()
 }
 
 func (app *App) poolSnapshotOrEmpty() client.StateSnapshot {
@@ -295,257 +303,353 @@ func (app *App) poolSnapshotOrEmpty() client.StateSnapshot {
 	return client.StateSnapshot{}
 }
 
-func (app *App) renderPickerModal(c *ui.Context, spec ThemeSpec) {
-	if !app.pickerOpen {
-		if app.pickerWasOpen {
-			app.pickerWasOpen = false
-			if app.vim.Mode() == vim.ModePicker {
-				app.returnToNormalFocus(app.restoredOverlayContext())
-			}
-		}
-		return
-	}
-	app.pickerWasOpen = true
-	t := c.Theme()
-	m := app.msgs()
-
-	allItems := app.collectPickerItems()
-	filtered := app.filterPickerItems(allItems)
-	if len(filtered) == 0 {
-		app.pickerIdx = 0
-	} else {
-		app.pickerIdx = max(0, min(app.pickerIdx, len(filtered)-1))
-	}
-
-	dlg := ui.DialogBase(c.Key("picker-modal-backdrop"), &app.pickerOpen, func(backdrop, panel ui.Element) {
-		backdrop.Background(spec.Tokens.BackdropScrim).Padding(Space5).Transition(transitionModalBackdrop())
-		panel.Key("picker-modal-panel")
-		animateModalPanelEnter(c, panel)
-		panel.Width(860).
-			MaxWidthPercent(94).
-			Height(520).
-			MaxHeightPercent(88).
-			Padding(14).
-			Gap(SpaceSnug).
-			Background(spec.ComposerBg).
-			Border(1, spec.Tokens.HairlineBorder).
-			Radius(RadiusCard).
-			Shadow(0, 12, 32, 0, spec.Tokens.ModalShadow).
-			Children(func() {
-				// Header + Filter Input + Category Tabs
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-					ui.Text(c, "⌘ "+m.PickerTitle()).FontSize(13).Bold()
-					ui.Spacer(c)
-					ui.Text(c, m.PickerSelectHint()).FontSize(11).TextColor(t.TextMuted)
-				})
-
-				cats := []struct {
-					id, label string
-				}{
-					{pickerCatAll, m.PickerTabAll()},
-					{pickerCatThreads, m.PickerTabThreads()},
-					{pickerCatFiles, m.PickerTabFiles()},
-					{pickerCatActions, m.PickerTabActions()},
-					{pickerCatHosts, m.PickerTabHosts()},
-				}
-
-				inp := ui.TextInput(c.Key("picker-query-input"), &app.pickerQuery).
-					Bind(&app.pickerInputHandle).
-					Placeholder(m.PickerPlaceholder()).
-					Label(m.PickerPlaceholder()).
-					FillWidth().
-					OnTextKey(func(k ui.TextKey) bool {
-						switch k.Key {
-						case ui.KeyEscape:
-							if k.Mods == 0 {
-								app.closePicker()
-								return true
-							}
-						case ui.KeyDown:
-							if len(filtered) > 0 {
-								app.pickerIdx = (app.pickerIdx + 1) % len(filtered)
-								app.pickerList.ScrollIntoView(app.pickerIdx)
-							}
-							return true
-						case ui.KeyUp:
-							if len(filtered) > 0 {
-								app.pickerIdx = (app.pickerIdx - 1 + len(filtered)) % len(filtered)
-								app.pickerList.ScrollIntoView(app.pickerIdx)
-							}
-							return true
-						case ui.KeyTab:
-							cur := 0
-							for ci, cat := range cats {
-								if cat.id == app.pickerCategory {
-									cur = ci
-									break
-								}
-							}
-							delta := 1
-							if k.Mods&ui.Shift != 0 {
-								delta = -1
-							}
-							next := (cur + delta + len(cats)) % len(cats)
-							app.pickerCategory = cats[next].id
-							app.pickerIdx = 0
-							app.pickerList.ScrollIntoView(0)
-							return true
-						case ui.KeyN, ui.KeyJ:
-							if k.Mods&ui.Ctrl != 0 && k.Mods&(ui.Super|ui.Alt) == 0 {
-								if len(filtered) > 0 {
-									app.pickerIdx = (app.pickerIdx + 1) % len(filtered)
-									app.pickerList.ScrollIntoView(app.pickerIdx)
-								}
-								return true
-							}
-						case ui.KeyP, ui.KeyK:
-							if k.Mods&ui.Ctrl != 0 && k.Mods&(ui.Super|ui.Alt) == 0 {
-								if len(filtered) > 0 {
-									app.pickerIdx = (app.pickerIdx - 1 + len(filtered)) % len(filtered)
-									app.pickerList.ScrollIntoView(app.pickerIdx)
-								}
-								return true
-							}
-						case ui.KeyEnter:
-							if len(filtered) > 0 && app.pickerIdx < len(filtered) {
-								app.executePickerItem(filtered[app.pickerIdx])
-							}
-							return true
-						}
-						return false
-					})
-				if app.pickerFocusPending {
-					app.pickerFocusPending = false
-					app.pickerInputHandle.Focus(c)
-				}
-				if inp.Changed() {
-					app.pickerIdx = 0
-					app.pickerList.ScrollIntoView(0)
-				}
-
-				// Category Filter Pills
-				ui.Row(c.Key("picker-category-tabs")).Role(ui.RoleTabList).FillWidth().Gap(6).Children(func() {
-					for _, cat := range cats {
-						active := app.pickerCategory == cat.id
-						btn := ui.Button(c.Key("picker-cat-"+cat.id), cat.label).
-							Role(ui.RoleTab).
-							Selected(active).
-							KeepFocus().
-							Padding(3, 10).
-							Transition(transitionInteractiveColors())
-						if active {
-							btn.Background(t.SurfaceHover).Border(1, t.Accent)
-						}
-						if btn.Clicked() {
-							app.pickerCategory = cat.id
-							app.pickerIdx = 0
-							app.pickerList.ScrollIntoView(0)
-						}
-					}
-				})
-
-				// Dual-Column Body: Left Scrollable List + Right Live Preview Pane
-				ui.Row(c).Grow(1).FillWidth().Gap(12).Children(func() {
-					// Left Column
-					app.pickerList.Key = func(i int) any { return filtered[i].ID }
-					ui.List(c.Key("picker-left-scroll"), &app.pickerList, len(filtered), func(i int) {
-						it := filtered[i]
-						selected := i == app.pickerIdx
-						row := ui.Row(c.Key("picker-row-"+it.ID)).
-							Role(ui.RoleOption).
-							Checked(selected).
-							Selected(selected).
-							Label(it.Title).
-							FillWidth().
-							Padding(6, 8).
-							Gap(8).
-							Radius(6).
-							AlignItems(ui.Center).
-							Cursor(ui.CursorPointer).
-							Transition(transitionInteractiveColors())
-						if selected {
-							row.Background(t.SurfaceHover).Border(1, t.Accent)
-						} else if row.Hovered() {
-							row.Background(t.Surface)
-						}
-						if row.Clicked() {
-							app.pickerIdx = i
-							app.executePickerItem(it)
-						}
-						row.Children(func() {
-							ui.Text(c, app.localizedPickerCategory(it.Category)).
-								FontSize(10).
-								Bold().
-								TextColor(t.Accent).
-								Background(t.Accent.Alpha(0.14)).
-								Padding(1, 5).
-								Radius(4)
-							ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-								ui.Text(c, it.Title).FontSize(12).Bold().SingleLine().TruncateMiddle().MinWidth(0)
-								if it.Subtitle != "" {
-									ui.Text(c, it.Subtitle).FontSize(11).TextColor(t.TextMuted).SingleLine().TruncateMiddle().MinWidth(0)
-								}
-							})
-							if it.Binding != "" {
-								ui.Text(c, it.Binding).
-									FontSize(10).
-									MaxWidth(116).
-									SingleLine().
-									TruncateMiddle().
-									Tooltip(it.Binding).
-									TextColor(t.TextMuted).
-									Background(t.Surface).
-									Padding(1, 5).
-									Radius(4)
-							}
-						})
-					}).
-						Role(ui.RoleListBox).
-						Label(m.PickerTitle()).
-						Width(360).
-						FillHeight().
-						Padding(4).
-						Gap(4).
-						Background(spec.SidebarBg).
-						Border(1, t.Border).
-						Radius(8).
-						Children(func() {
-							if len(filtered) == 0 {
-								ui.Column(c).Fill().Center().Padding(20, 12).Children(func() {
-									ui.Text(c, m.PickerEmpty(app.pickerQuery)).FontSize(12).TextColor(t.TextMuted)
-								})
-							}
-						})
-
-					// Right Column: Live Preview Pane
-					ui.Scroll(c.Key("picker-preview-scroll")).
-						Grow(1).
-						FillHeight().
-						Padding(12).
-						Background(t.Surface).
-						Border(1, t.Border).
-						Radius(8).
-						Children(func() {
-							if len(filtered) == 0 || app.pickerIdx >= len(filtered) {
-								ui.Text(c, m.PickerSelectHint()).FontSize(12).TextColor(t.TextMuted)
-								return
-							}
-							app.renderPickerPreview(c, spec, filtered[app.pickerIdx])
-						})
-				})
-			})
-	})
-
-	if dlg.Dismissed() {
+func (app *App) renderPickerModal(_ ThemeSpec) {
+	open := ensureBool(&app.pickerOpen)
+	onSignalFall(open, func() {
 		app.pickerWasOpen = false
 		if !app.pickerExecuted {
 			app.returnToNormalFocus(app.restoredOverlayContext())
 		}
 		app.pickerExecuted = false
-	} else if !app.pickerOpen {
-		app.pickerWasOpen = false
-		app.pickerExecuted = false
-	}
+		app.notifyOverlay()
+	})
+	ui.DialogBase(open, func(backdrop, panel ui.Element) {
+		app.pickerWasOpen = true
+		querySig := ensureString(&app.pickerQuery)
+
+		filteredMemo := ui.NewMemoFunc(func() []pickerItem {
+			querySig.Get()
+			app.overlayRev.Get()
+			app.sidebarRev.Get()
+			app.diffRev.Get()
+			app.settingsRev.Get()
+			return app.filterPickerItems(app.collectPickerItems())
+		}, nil)
+
+		backdrop.Key("picker-modal-backdrop").Style(
+			style.Padding(style.Pad(Space5)),
+			transitionModalBackdrop().attr(),
+			style.Background(func() style.Color {
+				app.themeRev.Get()
+				return app.currentTheme().Tokens.BackdropScrim
+			}),
+		)
+		panel.Key("picker-modal-panel")
+		animateModalPanelEnter(panel)
+		panel.Style(
+			style.Width(860),
+			style.MaxWidth(style.Percent(94)),
+			style.Height(520),
+			style.MaxHeight(style.Percent(88)),
+			style.Padding(14),
+			style.Gap(SpaceSnug),
+			style.BorderWidth(1),
+			style.Radius(RadiusCard),
+			style.Dynamic(func() style.Attr {
+				app.themeRev.Get()
+				spec := app.currentTheme()
+				return style.Of(
+					style.Background(spec.ComposerBg),
+					style.BorderColor(spec.Tokens.HairlineBorder),
+					style.Shadow(style.BoxShadow{X: 0, Y: 12, Blur: 32, Spread: 0, Color: spec.Tokens.ModalShadow}),
+				)
+			}),
+		)
+
+		// Header + Filter Input + Category Tabs
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
+			ui.Text(func() string {
+				app.shellRev.Get()
+				return "⌘ " + app.msgs().PickerTitle()
+			}).Style(style.FontSize(13), style.FontWeight(style.Bold))
+			ui.Spacer()
+			ui.Text(func() string {
+				app.shellRev.Get()
+				return app.msgs().PickerSelectHint()
+			}).Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted))
+		})
+
+		cats := []struct {
+			id      string
+			labelFn func() string
+		}{
+			{pickerCatAll, func() string { app.shellRev.Get(); return app.msgs().PickerTabAll() }},
+			{pickerCatThreads, func() string { app.shellRev.Get(); return app.msgs().PickerTabThreads() }},
+			{pickerCatFiles, func() string { app.shellRev.Get(); return app.msgs().PickerTabFiles() }},
+			{pickerCatActions, func() string { app.shellRev.Get(); return app.msgs().PickerTabActions() }},
+			{pickerCatHosts, func() string { app.shellRev.Get(); return app.msgs().PickerTabHosts() }},
+		}
+
+		inp := ui.TextInput(querySig).
+			Placeholder(func() string {
+				app.shellRev.Get()
+				return app.msgs().PickerPlaceholder()
+			}).
+			OnTextKey(func(k ui.TextKey) bool {
+				liveFiltered := func() []pickerItem {
+					return app.filterPickerItems(app.collectPickerItems())
+				}
+				switch k.Key {
+				case ui.KeyEscape:
+					if k.Mods == 0 {
+						app.closePicker()
+						return true
+					}
+				case ui.KeyDown:
+					if items := liveFiltered(); len(items) > 0 {
+						app.pickerIdx = (app.pickerIdx + 1) % len(items)
+						app.pickerList.ScrollIntoView(app.pickerIdx)
+						app.notifyOverlay()
+					}
+					return true
+				case ui.KeyUp:
+					if items := liveFiltered(); len(items) > 0 {
+						app.pickerIdx = (app.pickerIdx - 1 + len(items)) % len(items)
+						app.pickerList.ScrollIntoView(app.pickerIdx)
+						app.notifyOverlay()
+					}
+					return true
+				case ui.KeyTab:
+					cur := 0
+					for ci, cat := range cats {
+						if cat.id == app.pickerCategory {
+							cur = ci
+							break
+						}
+					}
+					delta := 1
+					if k.Mods&ui.Shift != 0 {
+						delta = -1
+					}
+					next := (cur + delta + len(cats)) % len(cats)
+					app.pickerCategory = cats[next].id
+					app.pickerIdx = 0
+					app.pickerList.ScrollIntoView(0)
+					app.notifyOverlay()
+					return true
+				case ui.KeyN, ui.KeyJ:
+					if k.Mods&ui.Ctrl != 0 && k.Mods&(ui.Super|ui.Alt) == 0 {
+						if items := liveFiltered(); len(items) > 0 {
+							app.pickerIdx = (app.pickerIdx + 1) % len(items)
+							app.pickerList.ScrollIntoView(app.pickerIdx)
+							app.notifyOverlay()
+						}
+						return true
+					}
+				case ui.KeyP, ui.KeyK:
+					if k.Mods&ui.Ctrl != 0 && k.Mods&(ui.Super|ui.Alt) == 0 {
+						if items := liveFiltered(); len(items) > 0 {
+							app.pickerIdx = (app.pickerIdx - 1 + len(items)) % len(items)
+							app.pickerList.ScrollIntoView(app.pickerIdx)
+							app.notifyOverlay()
+						}
+						return true
+					}
+				case ui.KeyEnter:
+					if items := liveFiltered(); len(items) > 0 {
+						idx := max(0, min(app.pickerIdx, len(items)-1))
+						app.executePickerItem(items[idx])
+					}
+					return true
+				}
+				return false
+			}).Key("picker-query-input").
+			Ref(&app.pickerInputHandle).
+			Label(func() string {
+				app.shellRev.Get()
+				return app.msgs().PickerPlaceholder()
+			}).
+			Style(style.Width(style.Fill))
+
+		if app.pickerFocusPending {
+			app.pickerFocusPending = false
+			inp.AutoFocus()
+		}
+		inp.OnChange(func() {
+			app.pickerIdx = 0
+			app.pickerList.ScrollIntoView(0)
+			app.notifyOverlay()
+		})
+
+		// Category Filter Pills
+		ui.Row().Key("picker-category-tabs").Role(ui.RoleTabList).Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+			for _, cat := range cats {
+				cat := cat
+				activeFn := func() bool {
+					app.overlayRev.Get()
+					return app.pickerCategory == cat.id
+				}
+				btn := ui.Button(cat.labelFn).Key("picker-cat-" + cat.id).
+					Role(ui.RoleTab).
+					Selected(activeFn).
+					KeepFocus().
+					Style(
+						style.Padding(3, 10),
+						transitionInteractiveColors().attr(),
+						style.Dynamic(func() style.Attr {
+							if activeFn() {
+								return style.Of(
+									style.Background(style.Palette.SurfaceHover),
+									style.BorderWidth(1),
+									style.BorderColor(style.Palette.Accent),
+								)
+							}
+							return style.Of(
+								style.Hover(style.Background(style.Palette.SurfaceHover)),
+								style.Pressed(style.Background(style.Palette.SurfaceHover)),
+							)
+						}),
+					)
+				btn.OnClick(func() {
+					app.pickerCategory = cat.id
+					app.pickerIdx = 0
+					app.pickerList.ScrollIntoView(0)
+					app.notifyOverlay()
+				})
+			}
+		})
+
+		// Dual-Column Body: Left Scrollable List + Right Live Preview Pane
+		ui.Row().Style(style.Grow(1), style.Width(style.Fill), style.Gap(12)).Children(func() {
+			// Left Column
+			ui.Box().Key("picker-left-pane").
+				Style(
+					style.Width(360),
+					style.Height(style.Fill),
+					style.Padding(4),
+					style.BorderWidth(1),
+					style.BorderColor(style.Palette.Border),
+					style.Radius(8),
+					style.Background(func() style.Color {
+						app.themeRev.Get()
+						return app.currentTheme().SidebarBg
+					}),
+				).
+				Children(func() {
+					ui.Show(func() bool {
+						return len(filteredMemo.Get()) == 0
+					}, func() {
+						ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(20, 12)).Children(func() {
+							ui.Text(func() string {
+								app.shellRev.Get()
+								return app.msgs().PickerEmpty(querySig.Get())
+							}).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+						})
+					}, func() {
+						bindList(&app.pickerList, ui.List(filteredMemo, func(it pickerItem) string {
+							return it.ID
+						}, func(it pickerItem, r ui.ListRow) {
+							selectedFn := func() bool {
+								app.overlayRev.Get()
+								querySig.Get()
+								items := filteredMemo.Get()
+								if len(items) == 0 {
+									return false
+								}
+								cur := max(0, min(app.pickerIdx, len(items)-1))
+								return r.Index() == cur
+							}
+							row := ui.Row().Key("picker-row-"+it.ID).
+								Role(ui.RoleOption).
+								Checked(selectedFn).
+								Selected(selectedFn).
+								Label(it.Title).
+								Style(
+									style.Width(style.Fill),
+									style.Padding(6, 8),
+									style.Gap(8),
+									style.Radius(6),
+									style.Align(style.Center),
+									style.Cursor(style.CursorPointer),
+									transitionInteractiveColors().attr(),
+									style.Dynamic(func() style.Attr {
+										if selectedFn() {
+											return style.Of(
+												style.Background(style.Palette.SurfaceHover),
+												style.BorderWidth(1),
+												style.BorderColor(style.Palette.Accent),
+											)
+										}
+										return style.Of(
+											style.Hover(style.Background(style.Palette.Surface)),
+											style.Pressed(style.Background(style.Palette.Surface)),
+										)
+									}),
+								)
+
+							row.OnClick(func() {
+								app.pickerIdx = r.Index()
+								app.executePickerItem(it)
+							})
+							row.Children(func() {
+								ui.Text(func() string {
+									app.shellRev.Get()
+									return app.localizedPickerCategory(it.Category)
+								}).Style(
+									style.FontSize(10),
+									style.FontWeight(style.Bold),
+									style.TextColor(style.Palette.Accent),
+									style.Background(style.Palette.Accent.Alpha(0.14)),
+									style.Padding(1, 5),
+									style.Radius(4),
+								)
+								ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+									ui.Text(it.Title).Style(style.FontSize(12), style.FontWeight(style.Bold), style.SingleLine(true), style.MinWidth(0)).TruncateMiddle()
+									if it.Subtitle != "" {
+										ui.Text(it.Subtitle).Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.MinWidth(0)).TruncateMiddle()
+									}
+								})
+								if it.Binding != "" {
+									ui.Text(it.Binding).
+										Style(
+											style.FontSize(10),
+											style.MaxWidth(116),
+											style.SingleLine(true),
+											style.TextColor(style.Palette.TextMuted),
+											style.Background(style.Palette.Surface),
+											style.Padding(1, 5),
+											style.Radius(4),
+										).TruncateMiddle().
+										Tooltip(it.Binding)
+								}
+							})
+						})).Key("picker-left-scroll").
+							Role(ui.RoleListBox).
+							Label(func() string {
+								app.shellRev.Get()
+								return app.msgs().PickerTitle()
+							}).
+							Style(style.Width(style.Fill), style.Height(style.Fill), style.Gap(4))
+					})
+				})
+
+			// Right Column: Live Preview Pane
+			ui.ScrollView().Key("picker-preview-scroll").
+				Style(
+					style.Grow(1),
+					style.Height(style.Fill),
+					style.Padding(12),
+					style.Background(style.Palette.Surface),
+					style.BorderWidth(1),
+					style.BorderColor(style.Palette.Border),
+					style.Radius(8),
+				).
+				Children(func() {
+					ui.Dynamic(func() {
+						items := filteredMemo.Get()
+						app.overlayRev.Get()
+						app.themeRev.Get()
+						app.shellRev.Get()
+						if len(items) == 0 {
+							ui.Text(app.msgs().PickerSelectHint()).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+							return
+						}
+						idx := max(0, min(app.pickerIdx, len(items)-1))
+						app.renderPickerPreview(app.currentTheme(), items[idx])
+					})
+				})
+		})
+	})
 }
 
 func truncateRunes(s string, maxRunes int) string {
@@ -906,53 +1010,53 @@ func (app *App) localizedActionDesc(actionID, fallback string) string {
 	return actionID
 }
 
-func (app *App) renderPickerPreview(c *ui.Context, spec ThemeSpec, it pickerItem) {
-	t := c.Theme()
+func (app *App) renderPickerPreview(spec ThemeSpec, it pickerItem) {
 	m := app.msgs()
 
-	ui.Column(c).FillWidth().Gap(10).Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Text(c, app.localizedPickerCategory(it.Category)).
-				FontSize(10).
-				Bold().
-				TextColor(t.Accent).
-				Background(t.Accent.Alpha(0.14)).
-				Padding(2, 6).
-				Radius(4)
-			ui.Text(c, it.Title).FontSize(14).Bold().Grow(1)
+	ui.Column().Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
+			ui.Text(app.localizedPickerCategory(it.Category)).
+				Style(
+					style.FontSize(10),
+					style.FontWeight(style.Bold),
+					style.TextColor(style.Palette.Accent),
+					style.Background(style.Palette.Accent.Alpha(0.14)),
+					style.Padding(2, 6),
+					style.Radius(4),
+				)
+			ui.Text(it.Title).Style(style.FontSize(14), style.FontWeight(style.Bold), style.Grow(1))
 		})
 
 		switch it.Category {
 		case pickerCatThreads:
 			if th := it.Thread; th != nil {
-				ui.Text(c, fmt.Sprintf("%s · %s · %s (%s)", th.ProjectName, th.HostCapsule, th.WorktreeName, th.SourceBranch())).
-					FontSize(12).
-					TextColor(t.TextMuted)
-				ui.Row(c).Gap(8).Children(func() {
-					ui.Text(c, app.localizedSessionStatus(th.Status)).FontSize(11).TextColor(t.Accent)
-					ui.Text(c, fmt.Sprintf("+%d", th.Additions)).FontSize(11).TextColor(spec.BadgeAddition)
-					ui.Text(c, fmt.Sprintf("-%d", th.Deletions)).FontSize(11).TextColor(spec.BadgeDeletion)
+				ui.Textf("%s · %s · %s (%s)", th.ProjectName, th.HostCapsule, th.WorktreeName, th.SourceBranch()).
+					Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+				ui.Row().Style(style.Gap(8)).Children(func() {
+					ui.Text(app.localizedSessionStatus(th.Status)).Style(style.FontSize(11), style.TextColor(style.Palette.Accent))
+					ui.Textf("+%d", th.Additions).Style(style.FontSize(11), style.TextColor(spec.BadgeAddition))
+					ui.Textf("-%d", th.Deletions).Style(style.FontSize(11), style.TextColor(spec.BadgeDeletion))
 				})
 				start := max(0, len(th.Messages)-3)
 				for _, msg := range th.Messages[start:] {
-					ui.Column(c).FillWidth().Padding(8, 10).Gap(4).Background(spec.ComposerBg).Border(1, t.Border).Radius(6).Children(func() {
+					ui.Column().Style(style.Width(style.Fill), style.Padding(8, 10), style.Gap(4), style.Background(spec.ComposerBg), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Radius(6)).Children(func() {
 						roleLabel := app.localizedMessageRole(msg.Role)
 						if msg.PeerCard != nil {
 							kindLabel, _, _, _ := app.peerKindBadge(spec, msg.PeerCard.Kind)
 							roleLabel = app.formatPeerSenderTag(msg.PeerCard) + " · " + kindLabel
 						}
-						ui.Text(c, roleLabel).FontSize(10).Bold().TextColor(t.TextMuted)
+						ui.Text(roleLabel).Style(style.FontSize(10), style.FontWeight(style.Bold), style.TextColor(style.Palette.TextMuted))
 						snippet := truncateRunes(msg.Content, 220)
 						if len([]rune(msg.Content)) > 220 {
 							snippet += "…"
 						}
-						ui.Text(c, snippet).FontSize(12)
+						ui.Text(snippet).Style(style.FontSize(12))
 					})
 				}
 			}
 
 		case pickerCatFiles:
-			ui.Text(c, it.Subtitle).FontSize(12).TextColor(t.TextMuted)
+			ui.Text(it.Subtitle).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
 			var preview string
 			if it.FileIdx >= 0 && it.FileIdx < len(app.parsedPatches) {
 				preview = editor.FormatPatch([]editor.FilePatch{app.parsedPatches[it.FileIdx]})
@@ -963,33 +1067,34 @@ func (app *App) renderPickerPreview(c *ui.Context, spec ThemeSpec, it pickerItem
 			if len([]rune(preview)) > 900 {
 				preview = truncateRunes(preview, 900) + "\n…"
 			}
-			ui.Text(c, preview).FontSize(11).TextColor(t.Text)
+			ui.Text(preview).Style(style.FontSize(11), style.TextColor(style.Palette.Text))
 
 		case pickerCatActions:
-			ui.Text(c, it.Subtitle).FontSize(12)
+			ui.Text(it.Subtitle).Style(style.FontSize(12))
 			if it.Binding != "" {
-				ui.Text(c, it.Binding).
-					FontSize(12).
-					Bold().
-					TextColor(t.Accent).
-					Background(t.Accent.Alpha(0.14)).
-					Padding(4, 8).
-					Radius(6)
+				ui.Text(it.Binding).
+					Style(
+						style.FontSize(12),
+						style.FontWeight(style.Bold),
+						style.TextColor(style.Palette.Accent),
+						style.Background(style.Palette.Accent.Alpha(0.14)),
+						style.Padding(4, 8),
+						style.Radius(6),
+					)
 			}
-			if ui.PrimaryButton(c.Key("btn-picker-exec"), m.PickerExecuteAction()).
-				Padding(5, 12).
-				Clicked() {
-				app.executePickerItem(it)
-			}
+			ui.PrimaryButton(m.PickerExecuteAction()).Key("btn-picker-exec").Style(style.Padding(5, 12)).
+				OnClick(func() {
+					app.executePickerItem(it)
+				})
 
 		case pickerCatHosts:
 			hs := it.HostState
-			ui.Text(c, fmt.Sprintf("%s · %s", hs.ActiveMode, app.localizedPhase(hs.Phase))).FontSize(12)
+			ui.Textf("%s · %s", hs.ActiveMode, app.localizedPhase(hs.Phase)).Style(style.FontSize(12))
 			if hs.Host.Address != "" {
-				ui.Text(c, hs.Host.Address).FontSize(12).TextColor(t.TextMuted)
+				ui.Text(hs.Host.Address).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
 			}
 			if hs.Host.RelayURL != "" {
-				ui.Text(c, hs.Host.RelayURL).FontSize(11).TextColor(t.TextMuted)
+				ui.Text(hs.Host.RelayURL).Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted))
 			}
 		}
 	})

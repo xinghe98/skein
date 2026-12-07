@@ -10,6 +10,26 @@ import (
 	"github.com/xinghe98/skein/internal/vim"
 )
 
+func editorToUIInput(ev editor.InputEvent) ui.InputEvent {
+	var kind ui.InputKind
+	switch ev.Kind {
+	case editor.InputKeyDown:
+		kind = ui.InputKeyDown
+	case editor.InputText:
+		kind = ui.InputText
+	case editor.InputCommand:
+		kind = ui.InputCommand
+	case editor.InputPointerDown:
+		kind = ui.InputPointerDown
+	case editor.InputPointerUp:
+		kind = ui.InputPointerUp
+	}
+	return ui.InputEvent{
+		Kind: kind, Key: ev.Key, Code: ev.Code, Mods: ev.Mods, Repeat: ev.Repeat,
+		Text: ev.Text, X: ev.X, Y: ev.Y, Button: ev.Button, Clicks: ev.Clicks, Canceled: ev.Canceled,
+	}
+}
+
 // vimEditorController bridges a headless *vim.Buffer with a MyGo editor.State.
 // It powers both the writable modal ChatComposer and the read-only Timeline
 // visual-selection message buffer.
@@ -18,7 +38,7 @@ type vimEditorController struct {
 	buf   *vim.Buffer
 	state editor.State
 
-	handle            ui.Handle
+	handle            ui.Element
 	readOnly          bool
 	focusPending      bool
 	pointerSelecting  bool
@@ -116,7 +136,7 @@ func (ctrl *vimEditorController) syncSelectionToState() {
 		cur := ctrl.buf.Cursor()
 		wantAnchor, wantHead = cur, cur
 	}
-	curSel := ctrl.state.Selection()
+	curSel := ui.Untrack(ctrl.state.Selection)
 	if curSel.Anchor != wantAnchor || curSel.Head != wantHead {
 		ctrl.state.Select(wantAnchor, wantHead)
 	}
@@ -203,7 +223,7 @@ func (ctrl *vimEditorController) syncFromEditorInInsert() {
 			ctrl.app.composerDraft = ctrl.buf.Text()
 			ctrl.lastSyncedDraft = ctrl.app.composerDraft
 		}
-	} else if ctrl.state.Selection().Anchor == cur && cur != oldCur {
+	} else if ui.Untrack(ctrl.state.Selection).Anchor == cur && cur != oldCur {
 		ctrl.buf.SetSelection(cur, cur)
 	}
 }
@@ -212,7 +232,7 @@ func (ctrl *vimEditorController) syncPointerSelectionToVim() {
 	if ctrl == nil || ctrl.buf == nil {
 		return
 	}
-	sel := ctrl.state.Selection()
+	sel := ui.Untrack(ctrl.state.Selection)
 	if sel.Anchor == sel.Head {
 		ctrl.buf.CancelVisual()
 		ctrl.buf.SetSelection(sel.Head, sel.Head)
@@ -275,6 +295,7 @@ func (ctrl *vimEditorController) syncBeforeComposerBuild(spec ThemeSpec, placeho
 			Selection:         selCol,
 			InactiveSelection: selCol.Alpha(0.55),
 		}
+		ctrl.state.Refresh()
 		return
 	}
 
@@ -327,6 +348,7 @@ func (ctrl *vimEditorController) syncBeforeComposerBuild(spec ThemeSpec, placeho
 		Selection:         selCol,
 		InactiveSelection: selCol.Alpha(0.55),
 	}
+	ctrl.state.Refresh()
 }
 
 func (ctrl *vimEditorController) syncBeforeTimelineVisualBuild(spec ThemeSpec, msgContent, label string) {
@@ -342,7 +364,10 @@ func (ctrl *vimEditorController) syncBeforeTimelineVisualBuild(spec ThemeSpec, m
 		ctrl.syncVimToEditorState()
 	}
 
-	ctrl.state.ReadOnly = true
+	// Keep editor.State.ReadOnly = false so MyGo 1.0's TextInputClient delivers
+	// single-character Vim motions (w, iw, y, j, k) to onReadOnlyTimelineInput;
+	// read-only immutability is enforced strictly by ctrl.readOnly + *vim.Buffer.
+	ctrl.state.ReadOnly = false
 	ctrl.state.FitContent = true
 	ctrl.state.NoScrollbars = true
 	ctrl.state.NoInputMethod = true
@@ -363,16 +388,15 @@ func (ctrl *vimEditorController) syncBeforeTimelineVisualBuild(spec ThemeSpec, m
 		Selection:         selCol,
 		InactiveSelection: selCol,
 	}
+	ctrl.state.Refresh()
 }
 
-func (ctrl *vimEditorController) buildView(c *ui.Context, key string) ui.Element {
-	el := editor.View(c.Key(key), &ctrl.state)
+func (ctrl *vimEditorController) buildView(key string) ui.Element {
+	el := editor.View(&ctrl.state).Key(key)
 	if !ctrl.readOnly && ctrl.app != nil {
-		el.Bind(&ctrl.app.composerHandle)
+		el.Ref(&ctrl.app.composerHandle)
 	} else {
-		el.Bind(&ctrl.handle).
-			TextCaret(ui.Rect{X: 0, Y: 0, W: 1, H: 16}).
-			InputMethod(false)
+		el.Ref(&ctrl.handle)
 	}
 	if ctrl.focusPending {
 		ctrl.focusPending = false
@@ -565,7 +589,7 @@ func (ctrl *vimEditorController) updateLocalPendingBeforeHandleKey(chord string,
 	}
 }
 
-func (ctrl *vimEditorController) onInput(ev ui.InputEvent) bool {
+func (ctrl *vimEditorController) onInput(ev editor.InputEvent) bool {
 	if ctrl == nil || ctrl.app == nil || ctrl.buf == nil {
 		return false
 	}
@@ -575,8 +599,8 @@ func (ctrl *vimEditorController) onInput(ev ui.InputEvent) bool {
 		now = app.clockNow()
 	}
 
-	if app.isStrictModalOpen() || app.settingsOpen || app.pickerOpen || app.commandOpen || app.remoteModalOpen || app.isFlashActive() {
-		if ev.Kind == ui.InputText || ev.Kind == ui.InputCompose || ev.Kind == ui.InputCommand {
+	if app.isStrictModalOpen() || app.settingsOpen || app.pickerOpen.Peek() || app.commandOpen || app.remoteModalOpen.Peek() || app.isFlashActive() {
+		if ev.Kind == editor.InputText || ev.Kind == editor.InputCommand {
 			return true
 		}
 		return false
@@ -584,14 +608,14 @@ func (ctrl *vimEditorController) onInput(ev ui.InputEvent) bool {
 
 	if !ctrl.readOnly && app.hasComposerNonModalPopoverOpen() {
 		switch ev.Kind {
-		case ui.InputPointerDown:
+		case editor.InputPointerDown:
 			if ev.Button != 0 {
 				return false
 			}
 			ctrl.state.ReadOnly = false
-		case ui.InputPointerMove, ui.InputPointerUp, ui.InputScroll:
+		case editor.InputPointerMove, editor.InputPointerUp, editor.InputScroll:
 			return false
-		case ui.InputKeyDown:
+		case editor.InputKeyDown:
 			if ev.Key == ui.KeyEscape && ev.Mods == 0 {
 				return app.handleComposerNonModalPopoverEscape()
 			}
@@ -605,35 +629,46 @@ func (ctrl *vimEditorController) onInput(ev ui.InputEvent) bool {
 	}
 
 	if ctrl.readOnly {
-		return ctrl.onReadOnlyTimelineInput(now, ev)
+		handled := ctrl.onReadOnlyTimelineInput(now, ev)
+		if handled || ev.Kind == editor.InputPointerDown || ev.Kind == editor.InputPointerUp {
+			app.notifyVim()
+			app.notifyTimeline()
+		}
+		return handled
 	}
-	return ctrl.onComposerInput(now, ev)
+	handled := ctrl.onComposerInput(now, ev)
+	if handled || ev.Kind == editor.InputPointerDown || ev.Kind == editor.InputPointerUp {
+		app.notifyVim()
+		app.notifyComposer()
+		app.notifyOverlay()
+	}
+	return handled
 }
 
-func (ctrl *vimEditorController) onReadOnlyTimelineInput(now time.Time, ev ui.InputEvent) bool {
+func (ctrl *vimEditorController) onReadOnlyTimelineInput(now time.Time, ev editor.InputEvent) bool {
 	app := ctrl.app
 
 	switch ev.Kind {
-	case ui.InputPointerDown:
+	case editor.InputPointerDown:
 		if ev.Button == 0 {
 			ctrl.pointerSelecting = true
 			app.vim.SetContext(vim.CtxTimeline)
 		}
 		return false
 
-	case ui.InputPointerMove:
+	case editor.InputPointerMove:
 		return false
 
-	case ui.InputPointerUp:
+	case editor.InputPointerUp:
 		if ctrl.pointerSelecting {
 			ctrl.pointerSelecting = false
 		}
 		return false
 
-	case ui.InputScroll:
+	case editor.InputScroll:
 		return false
 
-	case ui.InputCommand:
+	case editor.InputCommand:
 		if ev.Text == "copy" {
 			res := ctrl.buf.HandleKey("y", 0, app.vim.Preset())
 			if res.Yanked != "" {
@@ -642,10 +677,11 @@ func (ctrl *vimEditorController) onReadOnlyTimelineInput(now time.Time, ev ui.In
 			}
 			return true
 		}
-		return false
+		// Block all mutating commands (paste, cut, undo, redo, delete) in read-only timeline visual mode.
+		return true
 
-	case ui.InputKeyDown:
-		evKey, ok := app.buildVimKeyEventFromKeyDown(now, ev)
+	case editor.InputKeyDown:
+		evKey, ok := app.buildVimKeyEventFromKeyDown(now, editorToUIInput(ev))
 		if !ok {
 			return false
 		}
@@ -663,11 +699,11 @@ func (ctrl *vimEditorController) onReadOnlyTimelineInput(now time.Time, ev ui.In
 		}
 		return ctrl.feedReadOnlyChord(string(chord))
 
-	case ui.InputText:
+	case editor.InputText:
 		if ev.Text == "" {
 			return false
 		}
-		phys, shift := app.consumeRecentPhysicalScan(now, ev)
+		phys, shift := app.consumeRecentPhysicalScan(now, editorToUIInput(ev))
 		for i, r := range ev.Text {
 			if i == 0 && r == ' ' && ctrl.dropNextSpaceText {
 				ctrl.dropNextSpaceText = false
@@ -730,14 +766,14 @@ func (ctrl *vimEditorController) feedReadOnlyChord(chord string) bool {
 	return true
 }
 
-func (ctrl *vimEditorController) onComposerInput(now time.Time, ev ui.InputEvent) bool {
+func (ctrl *vimEditorController) onComposerInput(now time.Time, ev editor.InputEvent) bool {
 	app := ctrl.app
 	if !app.vimEnabled {
 		return ctrl.onComposerStandardInput(now, ev)
 	}
 
 	switch ev.Kind {
-	case ui.InputPointerDown:
+	case editor.InputPointerDown:
 		if ev.Button == 0 {
 			targetID := "composer"
 			if th := app.activeThread(); th != nil {
@@ -766,6 +802,7 @@ func (ctrl *vimEditorController) onComposerInput(now time.Time, ev ui.InputEvent
 				app.resetComposerAutocompleteForContextSwitch()
 				ctrl.state.CursorShape = editor.CursorBar
 				ctrl.state.NoInputMethod = !app.vim.InputMethodEnabled()
+				ctrl.state.Refresh()
 				return false
 			}
 
@@ -784,16 +821,16 @@ func (ctrl *vimEditorController) onComposerInput(now time.Time, ev ui.InputEvent
 		}
 		return false
 
-	case ui.InputPointerMove:
+	case editor.InputPointerMove:
 		return false
 
-	case ui.InputPointerUp:
+	case editor.InputPointerUp:
 		if ctrl.pointerSelecting {
 			ctrl.pointerSelecting = false
 		}
 		return false
 
-	case ui.InputScroll:
+	case editor.InputScroll:
 		return false
 	}
 
@@ -803,11 +840,11 @@ func (ctrl *vimEditorController) onComposerInput(now time.Time, ev ui.InputEvent
 	return ctrl.onComposerModalInput(now, ev)
 }
 
-func (ctrl *vimEditorController) onComposerStandardInput(_ time.Time, ev ui.InputEvent) bool {
+func (ctrl *vimEditorController) onComposerStandardInput(_ time.Time, ev editor.InputEvent) bool {
 	app := ctrl.app
 
 	switch ev.Kind {
-	case ui.InputPointerDown:
+	case editor.InputPointerDown:
 		if ev.Button == 0 {
 			app.closeComposerNonModalPopovers()
 			if app.timelineSearchOpen {
@@ -820,23 +857,25 @@ func (ctrl *vimEditorController) onComposerStandardInput(_ time.Time, ev ui.Inpu
 			ctrl.state.ReadOnly = false
 			ctrl.state.CursorShape = editor.CursorBar
 			ctrl.state.NoInputMethod = false
+			ctrl.state.Refresh()
 		}
 		return false
 
-	case ui.InputPointerMove, ui.InputPointerUp, ui.InputScroll, ui.InputCommand:
+	case editor.InputPointerMove, editor.InputPointerUp, editor.InputScroll, editor.InputCommand:
 		return false
 
-	case ui.InputKeyDown:
+	case editor.InputKeyDown:
 		if ev.Key != ui.KeyTab && (app.vim.Context() != vim.CtxComposer || app.vim.Mode() != vim.ModeInsert) {
 			app.vim.SetContext(vim.CtxComposer)
 			app.vim.SetMode(vim.ModeInsert)
 			ctrl.state.CursorShape = editor.CursorBar
 			ctrl.state.NoInputMethod = false
+			ctrl.state.Refresh()
 		}
 		if app.vim.Context() == vim.CtxComposer && app.vim.Mode() == vim.ModeInsert {
 			ctrl.syncFromEditorInInsert()
 			app.syncComposerAutocompleteState()
-			if app.handleComposerAutocompleteKey(ev) {
+			if app.handleComposerAutocompleteKey(editorToUIInput(ev)) {
 				return true
 			}
 		}
@@ -875,12 +914,13 @@ func (ctrl *vimEditorController) onComposerStandardInput(_ time.Time, ev ui.Inpu
 		}
 		return false
 
-	case ui.InputText:
+	case editor.InputText:
 		if app.vim.Context() != vim.CtxComposer || app.vim.Mode() != vim.ModeInsert {
 			app.vim.SetContext(vim.CtxComposer)
 			app.vim.SetMode(vim.ModeInsert)
 			ctrl.state.CursorShape = editor.CursorBar
 			ctrl.state.NoInputMethod = false
+			ctrl.state.Refresh()
 		}
 		return false
 	}
@@ -888,7 +928,7 @@ func (ctrl *vimEditorController) onComposerStandardInput(_ time.Time, ev ui.Inpu
 	return false
 }
 
-func (ctrl *vimEditorController) onComposerInsertInput(now time.Time, ev ui.InputEvent) bool {
+func (ctrl *vimEditorController) onComposerInsertInput(now time.Time, ev editor.InputEvent) bool {
 	app := ctrl.app
 	app.vim.SetContext(vim.CtxComposer)
 	ctrl.syncFromEditorInInsert()
@@ -896,20 +936,20 @@ func (ctrl *vimEditorController) onComposerInsertInput(now time.Time, ev ui.Inpu
 	app.syncComposerAutocompleteState()
 
 	switch ev.Kind {
-	case ui.InputKeyDown:
-		if app.handleComposerAutocompleteKey(ev) {
+	case editor.InputKeyDown:
+		if app.handleComposerAutocompleteKey(editorToUIInput(ev)) {
 			return true
 		}
 		// Let plain unbound Space arrive via InputText so OS keyboard spacing stays natural.
 		if ev.Key == ui.KeySpace && ev.Mods == 0 {
 			if !app.vim.HasActiveBinding("<Space>") && app.vim.PendingSeq() == "" {
-				app.recordKeyDownScan(now, ev)
+				app.recordKeyDownScan(now, editorToUIInput(ev))
 				return false
 			}
 			ctrl.dropNextSpaceText = true
 		}
 
-		evKey, ok := app.buildVimKeyEventFromKeyDown(now, ev)
+		evKey, ok := app.buildVimKeyEventFromKeyDown(now, editorToUIInput(ev))
 		if !ok {
 			return false
 		}
@@ -944,6 +984,7 @@ func (ctrl *vimEditorController) onComposerInsertInput(now time.Time, ev ui.Inpu
 
 			default:
 				ctrl.state.NoInputMethod = !app.vim.InputMethodEnabled()
+				ctrl.state.Refresh()
 				return true
 			}
 		}
@@ -974,7 +1015,7 @@ func (ctrl *vimEditorController) onComposerInsertInput(now time.Time, ev ui.Inpu
 		}
 		return false
 
-	case ui.InputText:
+	case editor.InputText:
 		if ev.Text == "" {
 			return false
 		}
@@ -1041,6 +1082,7 @@ func (ctrl *vimEditorController) onComposerInsertInput(now time.Time, ev ui.Inpu
 					}
 				default:
 					ctrl.state.NoInputMethod = !app.vim.InputMethodEnabled()
+					ctrl.state.Refresh()
 				}
 			}
 		}
@@ -1050,12 +1092,12 @@ func (ctrl *vimEditorController) onComposerInsertInput(now time.Time, ev ui.Inpu
 	return false
 }
 
-func (ctrl *vimEditorController) onComposerModalInput(now time.Time, ev ui.InputEvent) bool {
+func (ctrl *vimEditorController) onComposerModalInput(now time.Time, ev editor.InputEvent) bool {
 	app := ctrl.app
 	app.vim.SetContext(vim.CtxComposer)
 
 	switch ev.Kind {
-	case ui.InputCommand:
+	case editor.InputCommand:
 		switch ev.Text {
 		case "copy":
 			if ctrl.buf.Visual() != vim.VisualNone {
@@ -1083,8 +1125,8 @@ func (ctrl *vimEditorController) onComposerModalInput(now time.Time, ev ui.Input
 			return true
 		}
 
-	case ui.InputKeyDown:
-		evKey, ok := app.buildVimKeyEventFromKeyDown(now, ev)
+	case editor.InputKeyDown:
+		evKey, ok := app.buildVimKeyEventFromKeyDown(now, editorToUIInput(ev))
 		if !ok {
 			return false
 		}
@@ -1094,11 +1136,11 @@ func (ctrl *vimEditorController) onComposerModalInput(now time.Time, ev ui.Input
 		chord := resolveEventChord(app.vim, evKey)
 		return ctrl.feedComposerModalChord(now, chord, &evKey)
 
-	case ui.InputText:
+	case editor.InputText:
 		if ev.Text == "" {
 			return true
 		}
-		phys, shift := app.consumeRecentPhysicalScan(now, ev)
+		phys, shift := app.consumeRecentPhysicalScan(now, editorToUIInput(ev))
 		for i, r := range ev.Text {
 			if i == 0 && r == ' ' && ctrl.dropNextSpaceText {
 				ctrl.dropNextSpaceText = false
@@ -1177,6 +1219,7 @@ func (ctrl *vimEditorController) feedComposerModalChord(now time.Time, chord vim
 			ctrl.state.CursorShape = editor.CursorBlock
 			ctrl.state.NoInputMethod = true
 			ctrl.syncVimToEditorState()
+			ctrl.state.Refresh()
 			return true
 		}
 		if !ctrl.awaitChar && s == "<Backspace>" {
@@ -1199,6 +1242,7 @@ func (ctrl *vimEditorController) feedComposerModalChord(now time.Time, chord vim
 		ctrl.state.CursorShape = editor.CursorBlock
 		ctrl.state.NoInputMethod = true
 		ctrl.syncVimToEditorState()
+		ctrl.state.Refresh()
 		return true
 	}
 
@@ -1281,6 +1325,7 @@ func (ctrl *vimEditorController) applyBufferKeyInComposer(chord string) {
 		ctrl.state.CursorShape = editor.CursorBlock
 		ctrl.state.NoInputMethod = true
 	}
+	ctrl.state.Refresh()
 }
 
 func (ctrl *vimEditorController) afterComposerSubmit(wasInsert bool) {
@@ -1294,7 +1339,10 @@ func (ctrl *vimEditorController) afterComposerSubmit(wasInsert bool) {
 		app.vim.SetTokenPrefix("")
 		ctrl.state.CursorShape = editor.CursorBar
 		ctrl.state.NoInputMethod = false
+		ctrl.state.Refresh()
 		ctrl.Focus()
+		app.notifyVim()
+		app.notifyComposer()
 		return
 	}
 	if app.submitFocus == "composer" {
@@ -1310,7 +1358,10 @@ func (ctrl *vimEditorController) afterComposerSubmit(wasInsert bool) {
 			ctrl.state.CursorShape = editor.CursorBlock
 			ctrl.state.NoInputMethod = true
 		}
+		ctrl.state.Refresh()
 		ctrl.Focus()
+		app.notifyVim()
+		app.notifyComposer()
 		return
 	}
 	app.returnToNormalFocus(vim.CtxTimeline)

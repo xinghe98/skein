@@ -47,14 +47,14 @@ func TestMotionTokensInvariants(t *testing.T) {
 	}
 
 	colorsOnly := transitionInteractiveColors()
-	if !colorsOnly.Colors || colorsOnly.Position || colorsOnly.Size || colorsOnly.Width || colorsOnly.Height {
+	if !colorsOnly.Colors || colorsOnly.Pose || colorsOnly.Opacity || colorsOnly.Flip {
 		t.Fatalf("transitionInteractiveColors must animate colors only: %+v", colorsOnly)
 	}
-	if colorsOnly.Animation == nil || !colorsOnly.Animation.Oklab || colorsOnly.Animation.Duration != MotionDurationMicro {
+	if !colorsOnly.Animation.Oklab || colorsOnly.Animation.Duration != MotionDurationMicro {
 		t.Fatalf("transitionInteractiveColors must use Oklab micro duration: %+v", colorsOnly.Animation)
 	}
 
-	named := map[string]ui.ElementTransition{
+	named := map[string]motionTransition{
 		"modalBackdrop":  transitionModalBackdrop(),
 		"popover":        transitionPopover(),
 		"toast":          transitionToast(),
@@ -69,27 +69,24 @@ func TestMotionTokensInvariants(t *testing.T) {
 		if !tr.Colors {
 			t.Fatalf("%s must enable Colors to avoid implicit layout Position/Size animation", name)
 		}
-		if tr.Enter == nil || tr.Exit == nil {
+		if len(tr.Enter) == 0 || len(tr.Exit) == 0 {
 			t.Fatalf("%s must define both Enter and Exit motions", name)
 		}
-		if tr.Enter.Collapse || tr.Exit.Collapse {
-			t.Fatalf("%s must not use Collapse: true (preserves frame-0 hit-testing and 920x580 bounds)", name)
-		}
-		if tr.ExitDuration > tr.Duration {
-			t.Fatalf("%s exit duration (%v) must not exceed enter duration (%v)", name, tr.ExitDuration, tr.Duration)
+		if tr.ExitDuration > tr.Animation.Duration {
+			t.Fatalf("%s exit duration (%v) must not exceed enter duration (%v)", name, tr.ExitDuration, tr.Animation.Duration)
 		}
 	}
 
 	pop := transitionPopover()
-	if !pop.Enter.Flip || !pop.Exit.Flip {
-		t.Fatalf("transitionPopover must enable Flip on Enter and Exit: enter=%+v exit=%+v", pop.Enter, pop.Exit)
+	if !pop.Flip {
+		t.Fatalf("transitionPopover must enable Flip")
 	}
 	spring := motionModalSpring()
 	if spring.Spring.Bounce != 0 || spring.Spring.Duration != MotionDurationModal {
 		t.Fatalf("motionModalSpring must be critically damped (Bounce=0, Duration=%v), got %+v", MotionDurationModal, spring.Spring)
 	}
 	numCT := contentTransitionNumeric()
-	if !numCT.Numeric || numCT.Animation == nil || numCT.Animation.Duration != MotionDurationContent {
+	if !numCT.Numeric || numCT.Animation.Duration != MotionDurationContent {
 		t.Fatalf("contentTransitionNumeric invalid: %+v", numCT)
 	}
 }
@@ -124,14 +121,14 @@ func TestMotionModalEnterExitSettlesCleanly(t *testing.T) {
 
 	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	tt := ui.NewTesterWith(app.View, 1280, 760, ui.TesterOptions{Now: baseNow})
-	if tt.FramePending() {
+	if tt.FrameRequested() {
 		t.Fatal("expected initial boot frame to stay idle without startup motion spin")
 	}
 
 	// Open Project modal -> backdrop fade + panel spring entrance must activate.
 	app.openProjectModal(false)
 	tt.Frame()
-	if !tt.FramePending() {
+	if !tt.FrameRequested() {
 		t.Fatal("expected active enter animation frame pending immediately after opening modal")
 	}
 
@@ -143,16 +140,16 @@ func TestMotionModalEnterExitSettlesCleanly(t *testing.T) {
 	if imageRGBAEqual(midEnterImg, settledEnterImg) {
 		t.Fatal("expected modal enter transition pixels to progress between 50ms and settled state")
 	}
-	if tt.FramePending() {
+	if tt.FrameRequested() {
 		t.Fatal("expected modal enter transition to settle completely idle after 500ms")
 	}
 
 	// Dismiss modal with Escape -> backdrop exit fade must run and clean up completely.
 	tt.Key(0, ui.KeyEscape)
-	if app.projectModalOpen {
+	if ensureBool(&app.projectModalOpen).Get() {
 		t.Fatal("expected Escape to close project modal")
 	}
-	if !tt.FramePending() {
+	if !tt.FrameRequested() {
 		t.Fatal("expected exit fade animation pending right after dismissing modal")
 	}
 
@@ -164,7 +161,7 @@ func TestMotionModalEnterExitSettlesCleanly(t *testing.T) {
 	if imageRGBAEqual(midExitImg, settledExitImg) {
 		t.Fatal("expected modal exit fade pixels to progress between 50ms and cleared state")
 	}
-	if tt.FramePending() {
+	if tt.FrameRequested() {
 		t.Fatal("expected modal exit ghost to clean up and leave tester idle")
 	}
 }
@@ -179,146 +176,155 @@ func TestMotionToastShellSettingsPanelsAndDrawersSettleIdle(t *testing.T) {
 
 	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	tt := ui.NewTesterWith(app.View, 1280, 760, ui.TesterOptions{Now: baseNow})
-	if tt.FramePending() {
+	if tt.FrameRequested() {
 		t.Fatal("expected initial frame idle")
 	}
 
 	// 1. Toast enter and exit
 	app.showToast("Transition verified", false)
 	tt.Frame()
-	if !tt.FramePending() {
+	if !tt.FrameRequested() {
 		t.Fatal("expected toast enter animation pending")
 	}
 	tt.Advance(400 * time.Millisecond)
-	if tt.FramePending() {
+	if tt.FrameRequested() {
 		t.Fatal("expected toast enter animation settled idle")
 	}
 	app.clearToast()
 	tt.Frame()
-	if !tt.FramePending() {
+	if !tt.FrameRequested() {
 		t.Fatal("expected toast exit animation pending")
 	}
 	tt.Advance(400 * time.Millisecond)
-	if tt.FramePending() {
+	if tt.FrameRequested() {
 		t.Fatal("expected toast exit animation settled idle")
 	}
 
 	// 2. Workspace <-> Settings shell crossfade & Settings page crossfade
 	app.openSettings(settingsPageGeneral)
 	tt.Frame()
-	if !tt.FramePending() {
+	if !tt.FrameRequested() {
 		t.Fatal("expected Settings shell crossfade pending")
 	}
 	tt.Advance(450 * time.Millisecond)
-	if tt.FramePending() {
+	if tt.FrameRequested() {
 		t.Fatal("expected Settings shell crossfade settled idle")
 	}
 
-	app.settingsPage = settingsPageAppearance
+	app.selectSettingsPage(settingsPageAppearance)
 	tt.Frame()
-	if !tt.FramePending() {
+	if !tt.FrameRequested() {
 		t.Fatal("expected Settings page crossfade pending")
 	}
 	tt.Advance(450 * time.Millisecond)
-	if tt.FramePending() {
+	if tt.FrameRequested() {
 		t.Fatal("expected Settings page crossfade settled idle")
 	}
 
 	app.closeSettings()
 	tt.Frame()
-	if !tt.FramePending() {
+	if !tt.FrameRequested() {
 		t.Fatal("expected returning to workspace crossfade pending")
 	}
 	tt.Advance(450 * time.Millisecond)
-	if tt.FramePending() {
+	if tt.FrameRequested() {
 		t.Fatal("expected workspace return settled idle")
 	}
 
 	// 3. Right panel open slide-in, tab crossfade & sidebar Attention/Projects view crossfade
 	app.rightPanelOpen = true
+	app.notifyShell()
+	app.notifyDiff()
 	tt.Frame()
-	if !tt.FramePending() {
+	if !tt.FrameRequested() {
 		t.Fatal("expected opening right panel slide-in animation pending")
 	}
 	tt.Advance(450 * time.Millisecond)
-	if tt.FramePending() {
+	if tt.FrameRequested() {
 		t.Fatal("expected opening right panel slide-in settled idle")
 	}
 
 	app.rightTab = rightTabFiles
+	app.notifyDiff()
 	tt.Frame()
-	if !tt.FramePending() {
+	if !tt.FrameRequested() {
 		t.Fatal("expected right panel tab crossfade pending")
 	}
 	tt.Advance(450 * time.Millisecond)
-	if tt.FramePending() {
+	if tt.FrameRequested() {
 		t.Fatal("expected right panel tab crossfade settled idle")
 	}
 
 	app.sidebarView = "attention"
+	app.notifySidebar()
 	tt.Frame()
-	if !tt.FramePending() {
+	if !tt.FrameRequested() {
 		t.Fatal("expected sidebar view crossfade pending")
 	}
 	tt.Advance(450 * time.Millisecond)
-	if tt.FramePending() {
+	if tt.FrameRequested() {
 		t.Fatal("expected sidebar view crossfade settled idle")
 	}
 
 	// 4. Terminal drawer, sidebar, and right panel reopen slide-in & settle
 	app.toggleTerminal(true)
 	tt.Frame()
-	if !tt.FramePending() {
+	if !tt.FrameRequested() {
 		t.Fatal("expected terminal drawer entrance animation pending")
 	}
 	tt.Advance(450 * time.Millisecond)
-	if tt.FramePending() {
+	if tt.FrameRequested() {
 		t.Fatal("expected terminal drawer entrance settled idle")
 	}
 
 	app.sidebarOpen = false
+	app.notifyShell()
 	tt.Frame()
 	tt.Advance(300 * time.Millisecond)
 	app.sidebarOpen = true
+	app.notifyShell()
 	tt.Frame()
-	if !tt.FramePending() {
+	if !tt.FrameRequested() {
 		t.Fatal("expected reopened sidebar slide-in animation pending")
 	}
 	tt.Advance(450 * time.Millisecond)
-	if tt.FramePending() {
+	if tt.FrameRequested() {
 		t.Fatal("expected reopened sidebar slide-in settled idle")
 	}
 
 	app.rightPanelOpen = false
+	app.notifyShell()
 	tt.Frame()
 	tt.Advance(300 * time.Millisecond)
 	app.rightPanelOpen = true
+	app.notifyShell()
 	tt.Frame()
-	if !tt.FramePending() {
+	if !tt.FrameRequested() {
 		t.Fatal("expected reopened right panel slide-in animation pending")
 	}
 	tt.Advance(450 * time.Millisecond)
-	if tt.FramePending() {
+	if tt.FrameRequested() {
 		t.Fatal("expected reopened right panel slide-in settled idle")
 	}
 
 	// 5. Anchored popover (Commit popover) enter & exit settle
-	app.commitPopoverOpen = true
+	ensureBool(&app.commitPopoverOpen).Set(true)
+	app.notifyOverlay()
 	tt.Frame()
-	if !tt.FramePending() {
+	if !tt.FrameRequested() {
 		t.Fatal("expected commit popover enter animation pending")
 	}
 	tt.Advance(400 * time.Millisecond)
-	if tt.FramePending() {
+	if tt.FrameRequested() {
 		t.Fatal("expected commit popover enter settled idle")
 	}
-	app.commitPopoverOpen = false
+	ensureBool(&app.commitPopoverOpen).Set(false)
 	tt.Frame()
-	if !tt.FramePending() {
+	if !tt.FrameRequested() {
 		t.Fatal("expected commit popover exit animation pending")
 	}
 	tt.Advance(400 * time.Millisecond)
-	if tt.FramePending() {
+	if tt.FrameRequested() {
 		t.Fatal("expected commit popover exit settled idle")
 	}
 
@@ -334,20 +340,20 @@ func TestMotionToastShellSettingsPanelsAndDrawersSettleIdle(t *testing.T) {
 	} {
 		tc.open()
 		tt.Frame()
-		if !tt.FramePending() {
+		if !tt.FrameRequested() {
 			t.Fatalf("expected %s popover enter animation pending", tc.name)
 		}
 		tt.Advance(400 * time.Millisecond)
-		if tt.FramePending() {
+		if tt.FrameRequested() {
 			t.Fatalf("expected %s popover enter settled idle", tc.name)
 		}
 		tc.close()
 		tt.Frame()
-		if !tt.FramePending() {
+		if !tt.FrameRequested() {
 			t.Fatalf("expected %s popover exit animation pending", tc.name)
 		}
 		tt.Advance(400 * time.Millisecond)
-		if tt.FramePending() {
+		if tt.FrameRequested() {
 			t.Fatalf("expected %s popover exit settled idle", tc.name)
 		}
 	}
@@ -363,10 +369,11 @@ func TestMotionReduceMotionDisablesSpatialTravelAndKeepsControlsClickable(t *tes
 
 	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	tt := ui.NewTesterWith(app.View, 920, 580, ui.TesterOptions{
-		Now:         baseNow,
-		Preferences: ui.Preferences{ReduceMotion: true},
+		Now:          baseNow,
+		ReduceMotion: true,
+		Preferences:  ui.Preferences{ReduceMotion: true},
 	})
-	if tt.FramePending() {
+	if tt.FrameRequested() {
 		t.Fatal("expected initial frame idle under ReduceMotion")
 	}
 
@@ -387,7 +394,7 @@ func TestMotionReduceMotionDisablesSpatialTravelAndKeepsControlsClickable(t *tes
 	if initialRect != settledRect {
 		t.Fatalf("under ReduceMotion, modal spatial bounds must not shift: initial=%+v settled=%+v", initialRect, settledRect)
 	}
-	if tt.FramePending() {
+	if tt.FrameRequested() {
 		t.Fatal("expected ReduceMotion modal opacity fade to settle cleanly")
 	}
 
@@ -395,11 +402,11 @@ func TestMotionReduceMotionDisablesSpatialTravelAndKeepsControlsClickable(t *tes
 	if err := tt.Click(app.msgs().CommonCancel()); err != nil {
 		t.Fatalf("click Cancel under ReduceMotion at 920x580: %v", err)
 	}
-	if app.projectModalOpen {
+	if ensureBool(&app.projectModalOpen).Get() {
 		t.Fatal("expected Cancel click to close project modal")
 	}
 	tt.Advance(450 * time.Millisecond)
-	if tt.FramePending() {
+	if tt.FrameRequested() {
 		t.Fatal("expected closed modal to settle cleanly under ReduceMotion")
 	}
 }

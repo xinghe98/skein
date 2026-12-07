@@ -36,10 +36,10 @@ type draftFlowMockServer struct {
 	createSessionErr  *protocol.RPCError
 	createSessionGate chan struct{}
 	createCalls       []protocol.CreateSessionParams
-	startTurnCalls   []protocol.StartTurnParams
-	setHarnessCalls  []protocol.SetSessionHarnessParams
-	filesCalls       []protocol.ListWorktreeFilesParams
-	workspaceFiles   []string
+	startTurnCalls    []protocol.StartTurnParams
+	setHarnessCalls   []protocol.SetSessionHarnessParams
+	filesCalls        []protocol.ListWorktreeFilesParams
+	workspaceFiles    []string
 
 	seq       atomic.Uint64
 	projSeq   atomic.Int64
@@ -622,7 +622,7 @@ func TestOpenProjectSidebarShowsProjectInfoNeverEmptySearch(t *testing.T) {
 
 	// 5. Minimum 920x580 viewport: sidebar empty CTA & Zeron draft footer chips stay within bounds
 	// (right panel starts hidden -> 1 splitter; open right panel to also verify tight 3-column bounds).
-	tt.SetSize(920, 580)
+	tt.Resize(920, 580)
 	if app.RightPanelOpen() {
 		t.Fatal("expected right panel hidden by default at 920x580")
 	}
@@ -704,7 +704,7 @@ func TestBottomLeftHarnessSelectorAndDraftPromptAutoCreateSession(t *testing.T) 
 	}
 	// Switch to available OpenCode tab and select Claude Sonnet 4.5.
 	clickByRole(t, tt, ui.RoleTab, "OpenCode")
-	clickByRole(t, tt, ui.RoleOption, "Claude Sonnet 4.5")
+	clickByRole(t, tt, ui.RoleListItem, "Claude Sonnet 4.5")
 	if app.IsModelPickerOpen() {
 		t.Fatalf("expected model picker to close after draft selection")
 	}
@@ -782,7 +782,7 @@ func TestBottomLeftHarnessSelectorAndDraftPromptAutoCreateSession(t *testing.T) 
 	clickByRole(t, tt, ui.RoleButton, "OpenCode · Claude Sonnet 4.5 · Medium")
 	clickByRole(t, tt, ui.RoleButton, "Claude Sonnet 4.5")
 	clickByRole(t, tt, ui.RoleTab, "OMP")
-	clickByRole(t, tt, ui.RoleOption, "Claude Opus 4.6")
+	clickByRole(t, tt, ui.RoleListItem, "Claude Opus 4.6")
 	if app.ActiveThreadHarness() != protocol.HarnessOMP || app.ActiveThreadModel() != "anthropic/claude-opus-4-6" {
 		t.Fatalf("expected draft harness=omp model=anthropic/claude-opus-4-6, got harness=%q model=%q",
 			app.ActiveThreadHarness(), app.ActiveThreadModel())
@@ -1057,7 +1057,7 @@ func TestDraftWorktreePreservedOnEarlyReturnAndRestoredOnCreateSessionError(t *t
 
 	// Direct createNewThread early-return while disconnected must NOT clear DraftWorktreeID!
 	newThreadBtn := requireAccess(t, tt, ui.RoleButton, "New thread")
-	tt.ClickAt(newThreadBtn.Bounds.X+newThreadBtn.Bounds.W/2, newThreadBtn.Bounds.Y+newThreadBtn.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: newThreadBtn.Bounds.X + newThreadBtn.Bounds.W/2, Y: newThreadBtn.Bounds.Y + newThreadBtn.Bounds.H/2})
 	if app.DraftWorktreeID() != "wt-feat-auth" || app.DraftCreateWorktree() {
 		t.Fatalf("synchronous early return in createNewThread wiped draft worktree: id=%q create=%v",
 			app.DraftWorktreeID(), app.DraftCreateWorktree())

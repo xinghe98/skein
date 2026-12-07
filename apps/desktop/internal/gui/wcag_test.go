@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/style"
 	"github.com/xinghe98/skein/apps/desktop/internal/gui"
 )
 
@@ -30,19 +30,19 @@ func TestBuiltinThemesMeetWCAGAAAndQRContrast(t *testing.T) {
 		}
 		gp := genThemes[i]
 		spec := builtins[i]
-		if spec.UI.Background != ui.Hex(gp.Background) ||
-			spec.UI.Surface != ui.Hex(gp.Surface) ||
-			spec.UI.SurfaceHover != ui.Hex(gp.SurfaceHover) ||
-			spec.UI.Text != ui.Hex(gp.Text) ||
-			spec.UI.TextMuted != ui.Hex(gp.TextMuted) ||
-			spec.UI.Accent != ui.Hex(gp.Accent) ||
-			spec.SidebarBg != ui.Hex(gp.SurfaceInset) ||
-			spec.HeaderBg != ui.Hex(gp.HeaderBg) ||
-			spec.ComposerBg != ui.Hex(gp.ComposerBg) ||
-			spec.BadgeSuccess != ui.Hex(gp.BadgeSuccess) ||
-			spec.BadgeWarning != ui.Hex(gp.BadgeWarning) ||
-			spec.BadgeAddition != ui.Hex(gp.BadgeAddition) ||
-			spec.BadgeDeletion != ui.Hex(gp.BadgeDeletion) {
+		if spec.UI.Background != style.Hex(gp.Background) ||
+			spec.UI.Surface != style.Hex(gp.Surface) ||
+			spec.UI.SurfaceHover != style.Hex(gp.SurfaceHover) ||
+			spec.UI.Text != style.Hex(gp.Text) ||
+			spec.UI.TextMuted != style.Hex(gp.TextMuted) ||
+			spec.UI.Accent != style.Hex(gp.Accent) ||
+			spec.SidebarBg != style.Hex(gp.SurfaceInset) ||
+			spec.HeaderBg != style.Hex(gp.HeaderBg) ||
+			spec.ComposerBg != style.Hex(gp.ComposerBg) ||
+			spec.BadgeSuccess != style.Hex(gp.BadgeSuccess) ||
+			spec.BadgeWarning != style.Hex(gp.BadgeWarning) ||
+			spec.BadgeAddition != style.Hex(gp.BadgeAddition) ||
+			spec.BadgeDeletion != style.Hex(gp.BadgeDeletion) {
 			t.Errorf("theme %q base colors drifted from design/tokens.json (%s)", spec.Name, gp.ID)
 		}
 	}
@@ -52,8 +52,8 @@ func TestBuiltinThemesMeetWCAGAAAndQRContrast(t *testing.T) {
 		tok := spec.Tokens
 		checks := []struct {
 			name string
-			fg   ui.Color
-			bg   ui.Color
+			fg   style.Color
+			bg   style.Color
 		}{
 			{"StatusNormal", gui.ContrastInk(spec.StatusNormal), spec.StatusNormal},
 			{"StatusInsert", gui.ContrastInk(spec.StatusInsert), spec.StatusInsert},
@@ -208,8 +208,8 @@ func TestBuiltinThemesMeetWCAGAAAndQRContrast(t *testing.T) {
 		// WCAG 2.1 SC 1.4.11 Non-text Contrast (>= 3.0:1) for UI component borders & indicators.
 		nonTextChecks := []struct {
 			name string
-			fg   ui.Color
-			bg   ui.Color
+			fg   style.Color
+			bg   style.Color
 		}{
 			{"PrimaryBtnBg/ComposerBg", tok.PrimaryBtnBg, spec.ComposerBg},
 			{"FocusNormal/ComposerBg", spec.FocusNormal, spec.ComposerBg},
@@ -242,7 +242,7 @@ func TestBuiltinThemesMeetWCAGAAAndQRContrast(t *testing.T) {
 		if spec.StatusInsert == spec.StatusVisual {
 			t.Errorf("theme %q StatusInsert (%+v) collides with StatusVisual (%+v)", spec.Name, spec.StatusInsert, spec.StatusVisual)
 		}
-		if spec.Transparent != ui.RGBA(0, 0, 0, 0) {
+		if spec.Transparent != style.RGBA(0, 0, 0, 0) {
 			t.Errorf("theme %q Transparent = %+v, want RGBA(0,0,0,0)", spec.Name, spec.Transparent)
 		}
 		// Verify MyGo PrimaryButton AccentText meets AA as well.
@@ -308,8 +308,8 @@ text = "#eceff4"
 	}
 	for _, chk := range []struct {
 		name string
-		fg   ui.Color
-		bg   ui.Color
+		fg   style.Color
+		bg   style.Color
 	}{
 		{"StatusWorking/TrayBg", tok.StatusWorking, tok.TrayBg},
 		{"StatusNeedsInput/TrayBg", tok.StatusNeedsInput, tok.TrayBg},
@@ -395,30 +395,30 @@ search_highlight_bg = "#eab3083d"
 		t.Fatalf("got %d specs, want 4", len(specs))
 	}
 
-	if got, want := specs[0].FocusNormal, ui.Hex("#ff79c6"); got != want {
+	if got, want := specs[0].FocusNormal, style.Hex("#ff79c6"); got != want {
 		t.Errorf("01 FocusNormal = %+v, want %+v", got, want)
 	}
-	if got, want := specs[1].FocusNormal, ui.Hex("#8be9fd"); got != want {
+	if got, want := specs[1].FocusNormal, style.Hex("#8be9fd"); got != want {
 		t.Errorf("02 FocusNormal = %+v, want %+v", got, want)
 	}
-	if got, want := specs[2].FocusNormal, ui.Hex("#ff79c6"); got != want {
+	if got, want := specs[2].FocusNormal, style.Hex("#ff79c6"); got != want {
 		t.Errorf("03 FocusNormal = %+v, want %+v", got, want)
 	}
-	if got, want := specs[3].FocusNormal, ui.Hex("#0f766e"); got != want {
+	if got, want := specs[3].FocusNormal, style.Hex("#0f766e"); got != want {
 		t.Errorf("04 FocusNormal = %+v, want %+v", got, want)
 	}
 	if specs[3].SearchHighlightBg.A == 0 || specs[3].SearchHighlightBg.A == 255 {
 		t.Errorf("04 SearchHighlightBg alpha = %d, expected translucent alpha from #eab3083d", specs[3].SearchHighlightBg.A)
 	}
 	for _, s := range specs {
-		if s.Transparent != ui.RGBA(0, 0, 0, 0) {
+		if s.Transparent != style.RGBA(0, 0, 0, 0) {
 			t.Errorf("%q Transparent = %+v, want RGBA(0,0,0,0)", s.Name, s.Transparent)
 		}
 		tok := s.Tokens
 		peerChecks := []struct {
 			name string
-			fg   ui.Color
-			bg   ui.Color
+			fg   style.Color
+			bg   style.Color
 		}{
 			{"PeerCardKindInfo/TrayPill", tok.StatusPlan, gui.BlendOver(tok.StatusPlan.Alpha(0.14), tok.TrayBg)},
 			{"PeerCardKindQuestion/TrayPill", tok.StatusWorking, gui.BlendOver(tok.StatusWorking.Alpha(0.14), tok.TrayBg)},

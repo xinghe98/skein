@@ -273,6 +273,7 @@ func TestTimelineLiveThinkingDisplayExpandVerbatimAndBilingual(t *testing.T) {
 
 	// Stream verbatim harness thinking text into the expanded disclosure.
 	liveMsg.ThoughtText = "第一段：检查 pool_bridge.go 的多轮投影逻辑。\n\n第二段：保留原始思考文本 `after_seq` 与全部细节。"
+	appZh.notifyTimeline()
 	ttZh.Frame()
 	if !ttZh.HasText("第一段：检查 pool_bridge.go 的多轮投影逻辑。") || !ttZh.HasText("第二段：保留原始思考文本") {
 		t.Fatalf("expected verbatim live thinking content rendered; texts=%v", ttZh.Texts())
@@ -284,6 +285,7 @@ func TestTimelineLiveThinkingDisplayExpandVerbatimAndBilingual(t *testing.T) {
 	liveMsg.Content = "已经修复并添加了加载动画。"
 	liveMsg.Done = true
 	thZh.Status = protocol.SessionIdle
+	appZh.notifyTimeline()
 	ttZh.Frame()
 
 	if !ttZh.HasText("思考 2.3s") {
@@ -349,6 +351,7 @@ func TestTimelineLiveThinkingDisplayExpandVerbatimAndBilingual(t *testing.T) {
 	liveEn.ThoughtOpen = false
 	liveEn.Done = true
 	thEn.Status = protocol.SessionIdle
+	appEn.notifyTimeline()
 	ttEn.Frame()
 	if !ttEn.HasText("Thought") || ttEn.HasText("0.5s") {
 		t.Fatalf("expected clean 'Thought' without fake 0.5s for zero-duration completed thought; texts=%v", ttEn.Texts())
@@ -382,7 +385,7 @@ func TestTimelineThinkingAnimationDeterministicHeadlessReduceMotionAndThemes(t *
 		},
 	}
 	ttHeadless := ui.NewTesterWith(appHeadless.View, 1280, 760, ui.TesterOptions{Now: baseNow})
-	if ttHeadless.FramePending() {
+	if ttHeadless.FrameRequested() {
 		t.Fatal("expected headless default live thinking frame to terminate deterministically without pending animation spin")
 	}
 
@@ -407,7 +410,7 @@ func TestTimelineThinkingAnimationDeterministicHeadlessReduceMotionAndThemes(t *
 	ttMotion := ui.NewTesterWith(appMotion.View, 1280, 760, ui.TesterOptions{Now: baseNow})
 	// Settle any initial disclosure enter transition first.
 	ttMotion.Advance(300 * time.Millisecond)
-	if ttMotion.FramePending() {
+	if ttMotion.FrameRequested() {
 		t.Fatal("expected headless EnableMotion live thinking to NOT trigger infinite AnimationFrameRate spin")
 	}
 	imgA := cloneRGBA(ttMotion.Image())
@@ -438,7 +441,7 @@ func TestTimelineThinkingAnimationDeterministicHeadlessReduceMotionAndThemes(t *
 		liveD,
 	}
 	ttDesktop := ui.NewTesterWith(appDesktop.View, 1280, 760, ui.TesterOptions{Now: baseNow})
-	if !ttDesktop.FramePending() {
+	if !ttDesktop.FrameRequested() && ttDesktop.Timers() == 0 {
 		t.Fatal("expected real desktop live thinking to schedule 60fps animation frames")
 	}
 	deskImgA := cloneRGBA(ttDesktop.Image())
@@ -454,9 +457,10 @@ func TestTimelineThinkingAnimationDeterministicHeadlessReduceMotionAndThemes(t *
 	liveD.Content = "Final reply."
 	liveD.Done = true
 	thD.Status = protocol.SessionIdle
+	appDesktop.notifyTimeline()
 	ttDesktop.Frame()
 	ttDesktop.Advance(500 * time.Millisecond)
-	if ttDesktop.FramePending() {
+	if ttDesktop.FrameRequested() || ttDesktop.Timers() > 0 {
 		t.Fatal("expected desktop thinking animation to stop scheduling frames once completed")
 	}
 
@@ -478,12 +482,13 @@ func TestTimelineThinkingAnimationDeterministicHeadlessReduceMotionAndThemes(t *
 		},
 	}
 	ttRM := ui.NewTesterWith(appRM.View, 1280, 760, ui.TesterOptions{
-		Now:         baseNow,
-		Preferences: ui.Preferences{ReduceMotion: true},
+		Now:          baseNow,
+		ReduceMotion: true,
+		Preferences:  ui.Preferences{ReduceMotion: true},
 	})
 	ttRM.Advance(300 * time.Millisecond)
-	if ttRM.FramePending() {
-		t.Fatal("expected ReduceMotion live thinking to have zero pending frames")
+	if ttRM.FrameRequested() || ttRM.Timers() > 0 {
+		t.Fatal("expected ReduceMotion live thinking to have zero pending frames or timers")
 	}
 	rmA := cloneRGBA(ttRM.Image())
 	ttRM.Advance(400 * time.Millisecond)
@@ -496,6 +501,7 @@ func TestTimelineThinkingAnimationDeterministicHeadlessReduceMotionAndThemes(t *
 	// 4. Smoke render live thinking across all 6 built-in themes (both dark and light).
 	for i, spec := range BuiltinThemes() {
 		appHeadless.themeIdx = i
+		appHeadless.notifyTheme()
 		ttHeadless.Frame()
 		if !ttHeadless.HasText("Thinking") {
 			t.Fatalf("theme %q failed to render live thinking header", spec.Name)
@@ -528,6 +534,7 @@ func TestTimelineApplySnapshotTurn2StreamingLifecycle(t *testing.T) {
 		}
 		th.Status = status
 		th.Messages = app.buildTimelineFromSnapshot(sess, tl, protocol.DiffUpdatedPayload{})
+		app.notifyTimeline()
 	}
 
 	// Stage 1: Turn 1 done, Turn 2 just started (running, awaiting first thought delta).
@@ -568,7 +575,6 @@ func TestTimelineApplySnapshotTurn2StreamingLifecycle(t *testing.T) {
 	}
 	projectStage(protocol.SessionRunning, tl2)
 	tt.Advance(1300 * time.Millisecond)
-	tt.Frame()
 
 	if !tt.HasText("思考中 1.2s") {
 		t.Fatalf("Stage 2 expected live elapsed '思考中 1.2s'; texts=%v", tt.Texts())

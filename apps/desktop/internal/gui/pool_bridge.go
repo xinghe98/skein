@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/xinghe98/skein/apps/desktop/locales"
 	"github.com/xinghe98/skein/internal/client"
@@ -310,11 +310,11 @@ func (app *App) drainPendingAsyncState() {
 		app.openProjInFlight = false
 	}
 	if clearProjDraft {
-		app.openProjDraft = ""
+		ensureString(&app.openProjDraft).Set("")
 	}
 	if openProjSucceeded {
 		app.openProjModalErr = ""
-		app.projectModalOpen = false
+		ensureBool(&app.projectModalOpen).Set(false)
 		app.projectModalDismissedEmpty = false
 		if app.settingsOpen {
 			app.settingsOpen = false
@@ -364,7 +364,7 @@ func (app *App) drainPendingAsyncState() {
 		app.focusStandardComposerIfReady()
 	}
 	if openProjErr != "" {
-		if app.projectModalOpen {
+		if app.projectModalOpen.Peek() {
 			app.openProjModalErr = openProjErr
 		} else {
 			app.showToastError(openProjErr)
@@ -381,7 +381,7 @@ func (app *App) drainPendingAsyncState() {
 			app.openProjFocusPending = true
 		} else if strings.TrimSpace(browseDirPath) != "" {
 			clean := filepath.Clean(strings.TrimSpace(browseDirPath))
-			app.openProjDraft = clean
+			ensureString(&app.openProjDraft).Set(clean)
 			app.submitOpenProject(clean)
 		}
 	}
@@ -390,16 +390,16 @@ func (app *App) drainPendingAsyncState() {
 	}
 	if harnessSucceeded {
 		app.harnessSwitcherErr = ""
-		if app.modelPickerOpen {
-			app.modelPickerOpen = false
+		if app.modelPickerOpen.Peek() {
+			app.modelPickerOpen.Set(false)
 			app.modelPickerExpanded = false
-			app.modelPickerQuery = ""
+			app.modelPickerQuery.Set("")
 			app.modelPickerSearchWasFocused = false
 			app.returnFocusFromComposerPopover()
 		}
 	}
 	if harnessErr != "" {
-		if app.modelPickerOpen {
+		if app.modelPickerOpen.Peek() {
 			app.harnessSwitcherErr = harnessErr
 		} else {
 			app.showToastError(harnessErr)
@@ -410,11 +410,11 @@ func (app *App) drainPendingAsyncState() {
 	}
 	if worktreeSucceeded {
 		app.worktreeSwitcherErr = ""
-		app.whereBranchQuery = ""
+		app.whereBranchQuery.Set("")
 		app.whereSubmenu = ""
 		app.resetWhereCreateState()
-		if app.wherePopoverOpen {
-			app.wherePopoverOpen = false
+		if app.wherePopoverOpen.Peek() {
+			app.wherePopoverOpen.Set(false)
 			app.whereSearchWasFocused = false
 			app.whereSearchFocusPending = false
 			app.resetWhereKeyboardState()
@@ -422,7 +422,7 @@ func (app *App) drainPendingAsyncState() {
 		}
 	}
 	if worktreeErr != "" {
-		if app.wherePopoverOpen {
+		if app.wherePopoverOpen.Peek() {
 			app.worktreeSwitcherErr = worktreeErr
 		} else {
 			app.showToastError(worktreeErr)
@@ -476,7 +476,7 @@ func (app *App) drainPendingAsyncState() {
 				app.planEditBackup = nil
 				app.planEditOrigDirty = false
 				app.planInputWasFocused = false
-				app.planNewStepDraft = ""
+				ensureString(&app.planNewStepDraft).Set("")
 				app.returnToNormalFocus(vim.CtxDiff)
 			}
 			app.showToast(app.msgs().PlanRevisedToast(), false)
@@ -507,6 +507,9 @@ func (app *App) drainPendingAsyncState() {
 	for _, ev := range hooks {
 		_ = app.vim.EmitHook(ev.Event, ev.Meta)
 	}
+	app.notifyWorkspace()
+	app.notifyOverlay()
+	app.notifySettings()
 }
 
 func (app *App) startLocalAutoConnect() {
@@ -526,9 +529,7 @@ func (app *App) startLocalAutoConnect() {
 			app.bootConnecting = false
 			app.poolMu.Unlock()
 			app.poolDirty.Store(true)
-			if app.win != nil {
-				app.win.Invalidate()
-			}
+			app.invalidateUI()
 			return
 		}
 
@@ -540,9 +541,7 @@ func (app *App) startLocalAutoConnect() {
 		app.bootConnecting = false
 		app.poolMu.Unlock()
 		app.poolDirty.Store(true)
-		if app.win != nil {
-			app.win.Invalidate()
-		}
+		app.invalidateUI()
 	}()
 }
 
@@ -579,9 +578,7 @@ func (app *App) refreshHostWorkspace(ctx context.Context, hostID string) {
 		}
 	}
 	app.poolDirty.Store(true)
-	if app.win != nil {
-		app.win.Invalidate()
-	}
+	app.invalidateUI()
 }
 
 func (app *App) syncFromPoolIfNeeded() {
@@ -650,6 +647,7 @@ func (app *App) syncFromPool() {
 		app.planSteps = nil
 		if app.diffState != nil {
 			app.diffState.SetPatch(editor.FilePatch{})
+			app.diffState.Refresh()
 		}
 		app.poolMu.Lock()
 		connecting := app.bootConnecting
@@ -657,6 +655,8 @@ func (app *App) syncFromPool() {
 		if !connecting {
 			app.openProjectModal(true)
 		}
+		app.notifyWorkspace()
+		app.notifyOverlay()
 		return
 	}
 
@@ -970,8 +970,8 @@ func (app *App) syncFromPool() {
 		app.timelineVisualMsgIdx = -1
 		app.timelineVisualCtrl = nil
 		app.resetTimelineViewportForSwitch(true)
-		app.commitPopoverOpen = false
-		app.commitMsgDraft = ""
+		ensureBool(&app.commitPopoverOpen).Set(false)
+		ensureString(&app.commitMsgDraft).Set("")
 		app.mergeConflict = nil
 		app.mergeErrText = ""
 	}
@@ -987,6 +987,9 @@ func (app *App) syncFromPool() {
 	}
 	app.syncPeerPolicyFromSnapshot(snap)
 	app.emitLifecycleHooksFromSnapshot(snap)
+	app.notifyWorkspace()
+	app.notifySettings()
+	app.notifyOverlay()
 }
 
 func (app *App) syncPeerPolicyFromSnapshot(snap client.StateSnapshot) {
@@ -1959,7 +1962,7 @@ func (app *App) syncActiveThreadPanels(th *threadItem, snap client.StateSnapshot
 		app.planDirty = false
 		app.planEditMode = false
 		app.planEditBackup = nil
-		app.planNewStepDraft = ""
+		ensureString(&app.planNewStepDraft).Set("")
 	}
 	if !app.planDirty && !app.planEditMode {
 		if steps, ok := snap.Plans[th.ID]; ok {
@@ -2027,7 +2030,7 @@ func (app *App) hostBannerStatus(hs client.HostState) string {
 	return lbl
 }
 
-func (app *App) hostBannerBadge(spec ThemeSpec, hs client.HostState) (string, ui.Color, bool) {
+func (app *App) hostBannerBadge(spec ThemeSpec, hs client.HostState) (string, style.Color, bool) {
 	m := app.msgs()
 	if app.isActiveHostSyncing() || hs.Phase == client.PhaseSyncingSeq {
 		return m.SyncingBadge(fmt.Sprintf("%d", hs.SyncLocalSeq), fmt.Sprintf("%d", hs.SyncTargetSeq)), spec.BadgeWarning, false
@@ -2158,6 +2161,9 @@ func (app *App) TriggerSecurityMismatch(hostID string, rpcErr *protocol.RPCError
 		app.vim.SetMode(vim.ModeOverlay)
 		app.vim.SetContext(vim.CtxOverlay)
 	}
+	app.notifyOverlay()
+	app.notifyShell()
+	app.notifyVim()
 }
 
 func formatFingerprintGroups(fp string) string {
@@ -2296,9 +2302,7 @@ func (app *App) runPoolMergeWorktree(th *threadItem, strategy, commitMsg string)
 			app.poolMu.Unlock()
 		}
 		app.poolDirty.Store(true)
-		if app.win != nil {
-			app.win.Invalidate()
-		}
+		app.invalidateUI()
 	}()
 }
 
@@ -2313,18 +2317,22 @@ func (app *App) applyPendingPoolMergeResult() {
 	app.mergeInFlight = false
 	if res.Conflict != nil {
 		app.mergeConflict = res.Conflict
-		app.commitPopoverOpen = true
+		app.commitPopoverOpen.Set(true)
+		app.notifyDiff()
+		app.notifyOverlay()
 		return
 	}
 	if res.ErrText != "" {
 		app.mergeErrText = res.ErrText
-		app.commitPopoverOpen = true
+		app.commitPopoverOpen.Set(true)
+		app.notifyDiff()
+		app.notifyOverlay()
 		return
 	}
 	if res.Success {
 		app.mergeConflict = nil
 		app.mergeErrText = ""
-		app.commitPopoverOpen = false
+		app.commitPopoverOpen.Set(false)
 		if th := app.activeThread(); th != nil {
 			app.nextMsgID++
 			th.Messages = append(th.Messages, &timelineMessage{
@@ -2335,6 +2343,8 @@ func (app *App) applyPendingPoolMergeResult() {
 			})
 		}
 		app.returnToNormalFocus(vim.CtxChat)
+		app.notifyWorkspace()
+		app.notifyOverlay()
 	}
 }
 
@@ -2380,24 +2390,29 @@ func (app *App) refreshPairedClientsAsync(hostID string) {
 		}
 		app.poolMu.Unlock()
 		app.poolDirty.Store(true)
-		if app.win != nil {
-			app.win.Invalidate()
-		}
+		app.invalidateUI()
 	}()
 }
 
 func (app *App) syncPendingRemoteAsyncResults() {
 	app.poolMu.Lock()
+	changed := false
 	if app.hasPendingPairedClients {
 		app.pairedClients = app.pendingPairedClients
 		app.hasPendingPairedClients = false
+		changed = true
 	}
 	if app.hasPendingPairBundle {
 		app.setActivePairingBundle(app.pendingPairBundle)
 		app.pairBundleErr = app.pendingPairBundleErr
 		app.hasPendingPairBundle = false
+		changed = true
 	}
 	app.poolMu.Unlock()
+	if changed {
+		app.notifySettings()
+		app.notifyOverlay()
+	}
 }
 
 type mergeActionOutcome struct {
@@ -2455,6 +2470,7 @@ func (app *App) SetPeerPolicy(policy protocol.PeerPolicyMode, ambient protocol.P
 	}
 	app.peerPolicyMode = nextPolicy
 	app.peerAmbientMode = nextAmbient
+	app.notifySettings()
 
 	hostID := ""
 	if app.pool != nil {
@@ -2574,7 +2590,7 @@ func (app *App) JumpToThread(hostID, sessionID string) bool {
 
 	if app.settingsOpen {
 		app.settingsOpen = false
-		app.settingsQuery = ""
+		ensureString(&app.settingsQuery).Set("")
 		app.stopPairingTicker()
 	}
 	app.dismissAllTransientOverlays(true)
@@ -2586,8 +2602,8 @@ func (app *App) JumpToThread(hostID, sessionID string) bool {
 		app.selectedProjIdx = matchedProjIdx
 		app.selectedProjectID = matchedProj.ID
 	}
-	if strings.TrimSpace(app.sidebarQuery) != "" && app.indexOfThread(matchedThread.ID) < 0 {
-		app.sidebarQuery = ""
+	if strings.TrimSpace(ensureString(&app.sidebarQuery).Get()) != "" && app.indexOfThread(matchedThread.ID) < 0 {
+		ensureString(&app.sidebarQuery).Set("")
 	}
 	app.rebuildFlatThreads()
 	app.selectActiveThread(matchedThread)

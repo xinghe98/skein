@@ -514,7 +514,7 @@ func TestVimWorkflowModalComposerEditingStrictEscAndSplitNavigation(t *testing.T
 	}
 
 	// Ensure tall viewport so all submitted user bubbles and canned replies remain in viewport without virtualized clipping.
-	tt.SetSize(1380, 1800)
+	tt.Resize(1380, 1800)
 	tt.Frame()
 
 	// Default submit_focus = "timeline": from Composer INSERT -> (ModeNormal, CtxTimeline)
@@ -647,7 +647,8 @@ rhs = "<Esc>"
 	if app.Vim().PendingSeq() != "j" || app.ComposerDraft() != "" {
 		t.Fatalf("expected pending 'j' before timeout, pending=%q draft=%q", app.Vim().PendingSeq(), app.ComposerDraft())
 	}
-	app.FlushVimTimeoutForTest(tt.Now().Add(2 * time.Second))
+	tt.Advance(2 * time.Second)
+	app.FlushVimTimeoutForTest(time.Time{})
 	tt.Frame()
 	if app.Vim().PendingSeq() != "" || app.Vim().Mode() != vim.ModeInsert || app.ComposerDraft() != "j" {
 		t.Fatalf("expected timeout flush to insert literal 'j' in ModeInsert, pending=%q mode=%s draft=%q",
@@ -711,7 +712,7 @@ func TestVimWorkflowCrossPlatformCtrlVsCmdAndMatchPhysicalScanCache(t *testing.T
 
 	// 4. MatchPhysical scan-code cache vs MatchLogical:
 	// Resize tall so all 6 messages fit without scroll overflow (moveNav steps FocusedMessageIndex directly).
-	tt.SetSize(1380, 2200)
+	tt.Resize(1380, 2200)
 	tt.Frame()
 	tt.Type("2G") // Focus message index 1 (out of 0..5)
 	if app.FocusedMessageIndex() != 1 {
@@ -991,6 +992,8 @@ match_mode = "logical"
 	}
 
 	// Verify ']' / '[' do NOT hijack focused text input inside Settings, and Keymap Inspector filters live bindings.
+	// Scroll Settings into the Keymap Inspector section so the filter input is within the 1380×860 viewport.
+	tt.Scroll(ui.Point{X: 800, Y: 430}, 0, 400)
 	if err := tt.Click("Filter by key, action, or scope…"); err != nil {
 		t.Fatalf("focus keymap inspector filter: %v", err)
 	}
@@ -1158,8 +1161,8 @@ func TestVimRound2ComposerVisualOpPendingCapsulesMouseEscapeHatchAndPendingBar(t
 	}
 	cx := composerField.Bounds.X + composerField.Bounds.W/2
 	cy := composerField.Bounds.Y + composerField.Bounds.H/2
-	tt.ClickAt(cx, cy)
-	tt.ClickAt(cx, cy)
+	tt.ClickAt(ui.Point{X: cx, Y: cy})
+	tt.ClickCount(ui.Point{X: cx, Y: cy}, 2)
 	if app.Vim().Mode() != vim.ModeInsert || app.Vim().Context() != vim.CtxComposer {
 		t.Fatalf("expected double-clicking non-empty Composer NORMAL to enter ModeInsert, got %s/%s",
 			app.Vim().Mode(), app.Vim().Context())
@@ -1554,7 +1557,7 @@ func TestVimRound2SearchHighlightEscClearAndSettingsCompactSearch(t *testing.T) 
 
 	// 3. P1-6 Compact Settings Search for "keymap": renders "Inspect Keybindings →" WITHOUT expanding full table inline;
 	// clicking "Inspect Keybindings →" navigates to Shortcuts & Input page with full "Action / Target" table!
-	tt.SetSize(1380, 860)
+	tt.Resize(1380, 860)
 	tt.Frame()
 	tt.Key(ui.Cmd, ui.KeyComma)
 	if !app.IsSettingsOpen() {
@@ -1658,7 +1661,7 @@ func TestVimRound2FiveNonVisualFixesAndRaceFreePTYPassthrough(t *testing.T) {
 
 	// 3. C.3: Settings colemak-neui 'e' / 'u' scroll on Shortcuts & Input page at 920x580.
 	app.Vim().SetPreset(vim.PresetColemakNEUI)
-	tt.SetSize(920, 580)
+	tt.Resize(920, 580)
 	tt.Frame()
 
 	tt.Key(ui.Cmd, ui.KeyComma)
@@ -1695,7 +1698,7 @@ func TestVimRound2FiveNonVisualFixesAndRaceFreePTYPassthrough(t *testing.T) {
 	app.Vim().SetPreset(vim.PresetQwertyHJKL)
 
 	// 4. C.4: Timeline scroll updates focusedMsgIdx into visible viewport (never stuck on 0 off-screen).
-	tt.SetSize(1380, 560)
+	tt.Resize(1380, 560)
 	tt.Frame()
 	for _, prompt := range []string{
 		"Seed scroll pair 1",
@@ -1790,7 +1793,7 @@ func TestVimRound2FiveNonVisualFixesAndRaceFreePTYPassthrough(t *testing.T) {
 	}
 }
 
-func findAccessContainerContainingText(tt *ui.Tester, role ui.Role, substr string) (ui.AccessInfo, bool) {
+func findAccessContainerContainingText(tt *ui.Tester, role ui.AccessRole, substr string) (ui.AccessInfo, bool) {
 	var matchedText string
 	for _, txt := range tt.Texts() {
 		if strings.Contains(txt, substr) {

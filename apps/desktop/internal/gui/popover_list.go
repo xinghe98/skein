@@ -1,6 +1,9 @@
 package gui
 
-import "github.com/egoist/mygo/ui"
+import (
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
 
 // Shared geometry for the fixed-row composer popover lists (Worktree and
 // Model pickers, signoff 5.3). Rows are a fixed popoverListRowH tall, so
@@ -26,15 +29,16 @@ func fixedListOverflows(n int, rowH, gap, maxH float32) bool {
 }
 
 // popoverScrollbarStyle is the slim overlay scrollbar used by every
-// composer popover list.
-func popoverScrollbarStyle(t *ui.Theme) ui.ScrollbarStyle {
+// composer popover list. Uses symbolic Palette tokens so it follows live
+// theme changes automatically without needing a reactive binding.
+func popoverScrollbarStyle(_ *ui.Theme) ui.ScrollbarStyle {
 	return ui.ScrollbarStyle{
 		TrackWidth: popoverListTrackW,
 		ThumbWidth: 4,
 		MinLength:  24,
-		Thumb:      t.TextMuted.Alpha(0.30),
-		Hover:      t.TextMuted.Alpha(0.52),
-		Active:     t.TextMuted.Alpha(0.72),
+		Thumb:      s.Palette.TextMuted.Alpha(0.30),
+		Hover:      s.Palette.TextMuted.Alpha(0.52),
+		Active:     s.Palette.TextMuted.Alpha(0.72),
 	}
 }
 

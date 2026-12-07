@@ -4,6 +4,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -12,86 +13,119 @@ import (
 // timeline message. Counts come from the message's own diff snapshot (set in
 // pool_bridge when the reply was projected), never from the live app.diffFiles
 // of whatever worktree is active now. Clicking opens the Diff tab.
-func (app *App) renderTimelineDiffSummary(c *ui.Context, spec ThemeSpec, th *threadItem, msg *timelineMessage) {
+func (app *App) renderTimelineDiffSummary(_ ThemeSpec, th *threadItem, msg *timelineMessage) {
 	if th == nil || msg == nil {
 		return
 	}
-	t := c.Theme()
-	m := app.msgs()
 
-	fileCount, additions, deletions := msg.FilesChanged, msg.DiffAdd, msg.DiffDel
-	if fileCount == 0 && additions == 0 && deletions == 0 {
-		// Legacy snapshot without per-message stats: fall back to thread totals.
-		additions, deletions = th.Additions, th.Deletions
+	diffStats := func() (fileCount, additions, deletions int) {
+		fileCount, additions, deletions = msg.FilesChanged, msg.DiffAdd, msg.DiffDel
+		if fileCount == 0 && additions == 0 && deletions == 0 {
+			// Legacy snapshot without per-message stats: fall back to thread totals.
+			additions, deletions = th.Additions, th.Deletions
+		}
+		additions = max(0, additions)
+		deletions = max(0, deletions)
+		return fileCount, additions, deletions
 	}
-	additions = max(0, additions)
-	deletions = max(0, deletions)
 
-	countText := m.TimelineFilesChangedCount(fileCount)
-	a11yLabel := formatDiffSummaryA11yLabel(countText, additions, deletions)
+	mutedToInk := style.Of(
+		style.TextColor(style.Palette.TextMuted),
+		style.GroupHover(style.TextColor(style.Palette.Text)),
+		style.GroupPressed(style.TextColor(style.Palette.Text)),
+	)
 
-	ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-		btn := ui.ButtonBase(c.Key("chip-files-changed")).
+	ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
+		btn := ui.ButtonBase().Key("chip-files-changed").
 			Role(ui.RoleButton).
-			Label(a11yLabel).
+			Group().
+			Label(func() string {
+				app.timelineRev.Get()
+				app.themeRev.Get()
+				fc, add, del := diffStats()
+				return formatDiffSummaryA11yLabel(app.msgs().TimelineFilesChangedCount(fc), add, del)
+			}).
 			KeepFocus().
 			TabStop(false).
-			Height(assistantMetaRowH+Space1).
-			Padding(0, SpaceTight).
-			Margin(0, 0, 0, -SpaceTight).
-			Radius(RadiusSM).
-			Gap(SpaceTight).
-			AlignItems(ui.Center).
-			Cursor(ui.CursorPointer).
-			Transition(transitionInteractiveColors())
-
-		hovered := btn.Hovered()
-		labelCol := t.TextMuted
-		switch {
-		case btn.Pressed():
-			btn.Background(spec.Tokens.MenuSelectedBg)
-			labelCol = t.Text
-		case hovered:
-			btn.Background(t.SurfaceHover)
-			labelCol = t.Text
-		default:
-			btn.Background(spec.Transparent)
-		}
+			Style(
+				style.Height(assistantMetaRowH+Space1),
+				style.Padding(0, SpaceTight),
+				style.Margin(0, 0, 0, -SpaceTight),
+				style.Radius(RadiusSM),
+				style.Gap(SpaceTight),
+				style.Align(style.Center),
+				style.Cursor(style.CursorPointer),
+				transitionInteractiveColors().attr(),
+				style.Dynamic(func() style.Attr {
+					app.themeRev.Get()
+					spec := app.currentTheme()
+					return style.Of(
+						style.Background(spec.Transparent),
+						style.Hover(style.Background(style.Palette.SurfaceHover)),
+						style.Pressed(style.Background(spec.Tokens.MenuSelectedBg)),
+					)
+				}),
+			)
 
 		btn.Children(func() {
-			ui.Text(c, countText).
-				FontSize(12).
-				FontFeatures("tnum").
-				SingleLine().
-				TextColor(labelCol)
+			ui.Text(func() string {
+				app.timelineRev.Get()
+				app.themeRev.Get()
+				fc, _, _ := diffStats()
+				return app.msgs().TimelineFilesChangedCount(fc)
+			}).Style(style.FontSize(12), style.FontFeatures("tnum"), style.SingleLine(true), mutedToInk)
+
 			// Either side is omitted when it is zero ("+64" alone, no "-0").
-			if additions > 0 {
-				ui.Text(c, "+"+formatDiffCountWithCommas(additions)).
-					FontSize(12).
-					FontFeatures("tnum").
-					SingleLine().
-					Shrink(0).
-					TextColor(spec.BadgeAddition)
-			}
-			if deletions > 0 {
-				ui.Text(c, "-"+formatDiffCountWithCommas(deletions)).
-					FontSize(12).
-					FontFeatures("tnum").
-					SingleLine().
-					Shrink(0).
-					TextColor(spec.BadgeDeletion)
-			}
-			ui.Text(c, "›").
-				FontSize(12).
-				SingleLine().
-				Shrink(0).
-				TextColor(labelCol)
+			ui.Show(func() bool {
+				app.timelineRev.Get()
+				_, add, _ := diffStats()
+				return add > 0
+			}, func() {
+				ui.Text(func() string {
+					app.timelineRev.Get()
+					_, add, _ := diffStats()
+					return "+" + formatDiffCountWithCommas(add)
+				}).Style(
+					style.FontSize(12),
+					style.FontFeatures("tnum"),
+					style.SingleLine(true),
+					style.NoShrink(true),
+					style.TextColor(func() style.Color {
+						app.themeRev.Get()
+						return app.currentTheme().BadgeAddition
+					}),
+				)
+			})
+			ui.Show(func() bool {
+				app.timelineRev.Get()
+				_, _, del := diffStats()
+				return del > 0
+			}, func() {
+				ui.Text(func() string {
+					app.timelineRev.Get()
+					_, _, del := diffStats()
+					return "-" + formatDiffCountWithCommas(del)
+				}).Style(
+					style.FontSize(12),
+					style.FontFeatures("tnum"),
+					style.SingleLine(true),
+					style.NoShrink(true),
+					style.TextColor(func() style.Color {
+						app.themeRev.Get()
+						return app.currentTheme().BadgeDeletion
+					}),
+				)
+			})
+			ui.Text("›").
+				Style(style.FontSize(12), style.SingleLine(true), style.NoShrink(true), mutedToInk)
 		})
 
-		if btn.Clicked() {
+		btn.OnClick(func() {
 			app.rightPanelOpen = true
 			app.rightTab = rightTabDiff
-		}
+			app.notifyShell()
+			app.notifyDiff()
+		})
 	})
 }
 

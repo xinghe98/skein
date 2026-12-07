@@ -180,7 +180,7 @@ func TestIntegratedTitleBarClearanceLayouts(t *testing.T) {
 			InitialLocale: "en-US",
 		})
 		t.Cleanup(app.Close)
-		tt := ui.NewTester(app.View, int(winW), int(winH))
+		tt := ui.NewTester(app.View, float32(winW), float32(winH))
 		return app, tt
 	}
 
@@ -236,6 +236,7 @@ func TestIntegratedTitleBarClearanceLayouts(t *testing.T) {
 				app, tt := newTestApp(t)
 				app.insetCards = inset
 				app.rightPanelOpen = false
+				app.notifyShell()
 				tt.SetTitleBar(bar)
 				m := app.msgs()
 
@@ -248,6 +249,7 @@ func TestIntegratedTitleBarClearanceLayouts(t *testing.T) {
 
 				// 2. rightPanelOpen: btn-close-right stays left of Windows caption buttons and within top header band.
 				app.rightPanelOpen = true
+				app.notifyShell()
 				tt.Frame()
 				closeRight := requireTitleBarButton(t, tt, m.RightClose())
 				if rightEdge := closeRight.Bounds.X + closeRight.Bounds.W; rightEdge > winW-bar.Right {
@@ -266,6 +268,7 @@ func TestIntegratedTitleBarClearanceLayouts(t *testing.T) {
 		bar := ui.TitleBar{Height: 44, Left: 40, Right: 80, Bottom: 44}
 		app, tt := newTestApp(t)
 		app.rightPanelOpen = false
+		app.notifyShell()
 		tt.SetTitleBar(bar)
 		m := app.msgs()
 
@@ -284,6 +287,7 @@ func TestIntegratedTitleBarClearanceLayouts(t *testing.T) {
 		// With sidebar collapsed and right panel open, expand button (left) and close button (right) stay clear.
 		app.sidebarOpen = false
 		app.rightPanelOpen = true
+		app.notifyShell()
 		tt.Frame()
 		expandBtn := requireTitleBarButton(t, tt, m.HeaderToggleSidebar())
 		if expandBtn.Bounds.X < bar.Left {
@@ -311,6 +315,7 @@ func TestIntegratedTitleBarClearanceLayouts(t *testing.T) {
 		app, tt := newTestApp(t)
 		app.showTabline = true
 		app.rightPanelOpen = false
+		app.notifyShell()
 		tt.SetTitleBar(bar)
 		m := app.msgs()
 

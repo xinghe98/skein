@@ -92,7 +92,7 @@ func TestWorktreeAndAccessPopoversSymmetricHorizontalCentering(t *testing.T) {
 			})
 			defer app.Close()
 
-			tt := ui.NewTester(app.View, tc.winW, tc.winH)
+			tt := ui.NewTester(app.View, float32(tc.winW), float32(tc.winH))
 
 			// 1. Open Worktree popover via action so it works across both wide and narrow viewports.
 			if err := app.Vim().Registry().Execute("session.select_worktree", nil); err != nil {
@@ -121,9 +121,11 @@ func TestWorktreeAndAccessPopoversSymmetricHorizontalCentering(t *testing.T) {
 
 			optionCount := 0
 			for _, acc := range tt.AccessAll() {
-				if acc.Role == ui.RoleOption &&
+				if acc.Role == ui.RoleListItem && acc.Selectable && !acc.Offscreen &&
 					acc.Bounds.X >= wtPanel.Bounds.X &&
-					acc.Bounds.X+acc.Bounds.W <= wtPanel.Bounds.X+wtPanel.Bounds.W+1 {
+					acc.Bounds.X+acc.Bounds.W <= wtPanel.Bounds.X+wtPanel.Bounds.W+1 &&
+					acc.Bounds.Y >= wtPanel.Bounds.Y &&
+					acc.Bounds.Y+acc.Bounds.H <= wtPanel.Bounds.Y+wtPanel.Bounds.H+1 {
 					optionCount++
 					assertSymmetricHorizontalInsets(t, "worktree-option-"+acc.Name, wtPanel.Bounds, acc.Bounds, 2.0)
 				}
@@ -148,7 +150,7 @@ func TestWorktreeAndAccessPopoversSymmetricHorizontalCentering(t *testing.T) {
 			if !ok {
 				t.Fatalf("missing access chip %q; access=%+v", tc.accessChip, tt.AccessAll())
 			}
-			tt.ClickAt(accChip.Bounds.X+accChip.Bounds.W/2, accChip.Bounds.Y+accChip.Bounds.H/2)
+			tt.ClickAt(ui.Point{X: accChip.Bounds.X + accChip.Bounds.W/2, Y: accChip.Bounds.Y + accChip.Bounds.H/2})
 			if !app.IsAccessPopoverOpen() {
 				t.Fatal("expected access popover open")
 			}
@@ -157,7 +159,7 @@ func TestWorktreeAndAccessPopoversSymmetricHorizontalCentering(t *testing.T) {
 				t.Fatalf("missing Access RolePopup %q; access=%+v", tc.accessPopup, tt.AccessAll())
 			}
 			for _, optName := range tc.accessOptions {
-				opt, ok := tt.AccessByRole(ui.RoleOption, optName)
+				opt, ok := tt.AccessByRole(ui.RoleListItem, optName)
 				if !ok {
 					t.Fatalf("missing access option %q; access=%+v", optName, tt.AccessAll())
 				}
@@ -169,14 +171,14 @@ func TestWorktreeAndAccessPopoversSymmetricHorizontalCentering(t *testing.T) {
 
 func TestWorktreePopoverSimplifiedNoClutterAndSwitchingBilingual(t *testing.T) {
 	for _, tc := range []struct {
-		locale            string
-		title             string
-		currentBadge      string
-		searchLabel       string
-		createAutoLabel   string
-		createNamedFmt    string
-		forbiddenGlobal   []string
-		forbiddenInPopup  []string
+		locale           string
+		title            string
+		currentBadge     string
+		searchLabel      string
+		createAutoLabel  string
+		createNamedFmt   string
+		forbiddenGlobal  []string
+		forbiddenInPopup []string
 	}{
 		{
 			locale:           "en-US",
@@ -229,7 +231,7 @@ func TestWorktreePopoverSimplifiedNoClutterAndSwitchingBilingual(t *testing.T) {
 			if !ok {
 				t.Fatalf("missing worktree chip for feat/beta-ui; access=%+v", tt.AccessAll())
 			}
-			tt.ClickAt(accWhereChip.Bounds.X+accWhereChip.Bounds.W/2, accWhereChip.Bounds.Y+accWhereChip.Bounds.H/2)
+			tt.ClickAt(ui.Point{X: accWhereChip.Bounds.X + accWhereChip.Bounds.W/2, Y: accWhereChip.Bounds.Y + accWhereChip.Bounds.H/2})
 			if !app.IsWherePopoverOpen() {
 				t.Fatal("expected worktree popover open")
 			}
@@ -254,7 +256,7 @@ func TestWorktreePopoverSimplifiedNoClutterAndSwitchingBilingual(t *testing.T) {
 			tt.Key(0, ui.KeyBackspace)
 			tt.Frame()
 
-			curOpt, ok := tt.AccessByRole(ui.RoleOption, "feat/beta-ui")
+			curOpt, ok := tt.AccessByRole(ui.RoleListItem, "feat/beta-ui")
 			if !ok || !curOpt.Selected {
 				t.Fatalf("[%s] expected feat/beta-ui RoleOption selected; ok=%v acc=%+v", tc.locale, ok, curOpt)
 			}
@@ -281,11 +283,11 @@ func TestWorktreePopoverSimplifiedNoClutterAndSwitchingBilingual(t *testing.T) {
 			}
 
 			// 3. Switch to existing main worktree ("develop").
-			devOpt, ok := tt.AccessByRole(ui.RoleOption, "develop")
+			devOpt, ok := tt.AccessByRole(ui.RoleListItem, "develop")
 			if !ok {
 				t.Fatalf("[%s] missing develop RoleOption; access=%+v", tc.locale, tt.AccessAll())
 			}
-			tt.ClickAt(devOpt.Bounds.X+devOpt.Bounds.W/2, devOpt.Bounds.Y+devOpt.Bounds.H/2)
+			tt.ClickAt(ui.Point{X: devOpt.Bounds.X + devOpt.Bounds.W/2, Y: devOpt.Bounds.Y + devOpt.Bounds.H/2})
 			waitForCondition(t, tt, 3*time.Second, func() bool {
 				srv.mu.Lock()
 				n := len(srv.moveWTCalls)
@@ -305,11 +307,11 @@ func TestWorktreePopoverSimplifiedNoClutterAndSwitchingBilingual(t *testing.T) {
 			if !ok {
 				t.Fatalf("[%s] missing updated worktree chip for develop; access=%+v", tc.locale, tt.AccessAll())
 			}
-			tt.ClickAt(accDevChip.Bounds.X+accDevChip.Bounds.W/2, accDevChip.Bounds.Y+accDevChip.Bounds.H/2)
+			tt.ClickAt(ui.Point{X: accDevChip.Bounds.X + accDevChip.Bounds.W/2, Y: accDevChip.Bounds.Y + accDevChip.Bounds.H/2})
 			if !app.IsWherePopoverOpen() {
 				t.Fatalf("[%s] expected worktree popover reopened", tc.locale)
 			}
-			if devChecked, ok := tt.AccessByRole(ui.RoleOption, "develop"); !ok || !devChecked.Selected {
+			if devChecked, ok := tt.AccessByRole(ui.RoleListItem, "develop"); !ok || !devChecked.Selected {
 				t.Fatalf("[%s] expected develop RoleOption selected after switch; ok=%v acc=%+v", tc.locale, ok, devChecked)
 			}
 
@@ -371,7 +373,7 @@ func TestWorktreePopoverOverflowScrollbarGutter(t *testing.T) {
 	}
 	assertSymmetricHorizontalInsets(t, "overflow-search-input", wtPanel.Bounds, searchField.Bounds, 2.0)
 
-	curOpt, ok := tt.AccessByRole(ui.RoleOption, "feat/beta-ui")
+	curOpt, ok := tt.AccessByRole(ui.RoleListItem, "feat/beta-ui")
 	if !ok {
 		t.Fatalf("missing feat/beta-ui option in overflow list")
 	}
@@ -386,16 +388,16 @@ func TestWorktreePopoverOverflowScrollbarGutter(t *testing.T) {
 
 func TestWorktreeCreateCustomNamingSubmenuBilingual(t *testing.T) {
 	for _, tc := range []struct {
-		locale            string
-		popupTitle        string
-		searchLabel       string
-		createAutoLabel   string
-		createSubTitle    string
-		baseHint          string
-		inputPlaceholder  string
-		submitBtn         string
-		requiredErr       string
-		invalidNameErr    string
+		locale           string
+		popupTitle       string
+		searchLabel      string
+		createAutoLabel  string
+		createSubTitle   string
+		baseHint         string
+		inputPlaceholder string
+		submitBtn        string
+		requiredErr      string
+		invalidNameErr   string
 	}{
 		{
 			locale:           "en-US",
@@ -443,7 +445,7 @@ func TestWorktreeCreateCustomNamingSubmenuBilingual(t *testing.T) {
 			if !ok {
 				t.Fatalf("[%s] missing worktree chip for feat/beta-ui; access=%+v", tc.locale, tt.AccessAll())
 			}
-			tt.ClickAt(accWhereChip.Bounds.X+accWhereChip.Bounds.W/2, accWhereChip.Bounds.Y+accWhereChip.Bounds.H/2)
+			tt.ClickAt(ui.Point{X: accWhereChip.Bounds.X + accWhereChip.Bounds.W/2, Y: accWhereChip.Bounds.Y + accWhereChip.Bounds.H/2})
 			if !app.IsWherePopoverOpen() {
 				t.Fatalf("[%s] expected worktree popover open", tc.locale)
 			}
@@ -582,15 +584,15 @@ func TestWorktreeSwitchUpdatesChipSidebarAndDraftHint(t *testing.T) {
 		}
 
 		// Open popover and click existing worktree feat/beta-ui.
-		tt.ClickAt(initialChip.Bounds.X+initialChip.Bounds.W/2, initialChip.Bounds.Y+initialChip.Bounds.H/2)
+		tt.ClickAt(ui.Point{X: initialChip.Bounds.X + initialChip.Bounds.W/2, Y: initialChip.Bounds.Y + initialChip.Bounds.H/2})
 		if !app.IsWherePopoverOpen() {
 			t.Fatal("expected worktree popover open")
 		}
-		featOpt, ok := tt.AccessByRole(ui.RoleOption, "feat/beta-ui")
+		featOpt, ok := tt.AccessByRole(ui.RoleListItem, "feat/beta-ui")
 		if !ok {
 			t.Fatalf("missing feat/beta-ui RoleOption; access=%+v", tt.AccessAll())
 		}
-		tt.ClickAt(featOpt.Bounds.X+featOpt.Bounds.W/2, featOpt.Bounds.Y+featOpt.Bounds.H/2)
+		tt.ClickAt(ui.Point{X: featOpt.Bounds.X + featOpt.Bounds.W/2, Y: featOpt.Bounds.Y + featOpt.Bounds.H/2})
 
 		waitForCondition(t, tt, 3*time.Second, func() bool {
 			return !app.IsWherePopoverOpen() && app.ActiveThreadWorktreeID() == "wt-beta-feat"
@@ -610,11 +612,11 @@ func TestWorktreeSwitchUpdatesChipSidebarAndDraftHint(t *testing.T) {
 		}
 
 		// Re-open popover and confirm feat/beta-ui is marked Selected (✓), not merely focused.
-		tt.ClickAt(updatedChip.Bounds.X+updatedChip.Bounds.W/2, updatedChip.Bounds.Y+updatedChip.Bounds.H/2)
+		tt.ClickAt(ui.Point{X: updatedChip.Bounds.X + updatedChip.Bounds.W/2, Y: updatedChip.Bounds.Y + updatedChip.Bounds.H/2})
 		if !app.IsWherePopoverOpen() {
 			t.Fatal("expected worktree popover reopened")
 		}
-		if selectedFeat, ok := tt.AccessByRole(ui.RoleOption, "feat/beta-ui"); !ok || !selectedFeat.Selected {
+		if selectedFeat, ok := tt.AccessByRole(ui.RoleListItem, "feat/beta-ui"); !ok || !selectedFeat.Selected {
 			t.Fatalf("expected feat/beta-ui RoleOption selected after switch; ok=%v acc=%+v", ok, selectedFeat)
 		}
 	})
@@ -638,7 +640,7 @@ func TestWorktreeSwitchUpdatesChipSidebarAndDraftHint(t *testing.T) {
 		if !ok {
 			t.Fatalf("missing initial draft worktree chip for develop; access=%+v", tt.AccessAll())
 		}
-		tt.ClickAt(chip.Bounds.X+chip.Bounds.W/2, chip.Bounds.Y+chip.Bounds.H/2)
+		tt.ClickAt(ui.Point{X: chip.Bounds.X + chip.Bounds.W/2, Y: chip.Bounds.Y + chip.Bounds.H/2})
 		if !app.IsWherePopoverOpen() {
 			t.Fatal("expected draft worktree popover open")
 		}
@@ -666,20 +668,20 @@ func TestWorktreeSwitchUpdatesChipSidebarAndDraftHint(t *testing.T) {
 		}
 
 		// Re-open popover -> synthetic current entry for pending custom draft worktree is checked!
-		tt.ClickAt(draftChip.Bounds.X+draftChip.Bounds.W/2, draftChip.Bounds.Y+draftChip.Bounds.H/2)
+		tt.ClickAt(ui.Point{X: draftChip.Bounds.X + draftChip.Bounds.W/2, Y: draftChip.Bounds.Y + draftChip.Bounds.H/2})
 		if !app.IsWherePopoverOpen() {
 			t.Fatal("expected draft worktree popover reopened")
 		}
-		if draftOpt, ok := tt.AccessByRole(ui.RoleOption, "feat/draft-custom"); !ok || !draftOpt.Selected {
+		if draftOpt, ok := tt.AccessByRole(ui.RoleListItem, "feat/draft-custom"); !ok || !draftOpt.Selected {
 			t.Fatalf("expected synthetic draft worktree RoleOption feat/draft-custom selected; ok=%v acc=%+v", ok, draftOpt)
 		}
 
 		// 2. Switching to existing worktree feat/beta-ui in draft mode updates chip & ready hint too!
-		featOpt, ok := tt.AccessByRole(ui.RoleOption, "feat/beta-ui")
+		featOpt, ok := tt.AccessByRole(ui.RoleListItem, "feat/beta-ui")
 		if !ok {
 			t.Fatalf("missing existing feat/beta-ui RoleOption in draft mode; access=%+v", tt.AccessAll())
 		}
-		tt.ClickAt(featOpt.Bounds.X+featOpt.Bounds.W/2, featOpt.Bounds.Y+featOpt.Bounds.H/2)
+		tt.ClickAt(ui.Point{X: featOpt.Bounds.X + featOpt.Bounds.W/2, Y: featOpt.Bounds.Y + featOpt.Bounds.H/2})
 		if app.IsWherePopoverOpen() || app.DraftWorktreeID() != "wt-beta-feat" {
 			t.Fatalf("expected draft switched to wt-beta-feat; open=%v wtID=%q", app.IsWherePopoverOpen(), app.DraftWorktreeID())
 		}

@@ -123,11 +123,9 @@ func (app *App) scheduleTimeoutWakeup(now time.Time) {
 		app.timeoutMu.Lock()
 		app.timeoutTimer = nil
 		app.timeoutMu.Unlock()
-		if app.win != nil {
-			app.win.Update(func() {
-				app.flushExpiredVimTimeout(time.Now())
-			})
-		}
+		app.postUI(func() {
+			app.flushExpiredVimTimeout(app.clockNow())
+		})
 	})
 	app.timeoutMu.Unlock()
 }
@@ -135,6 +133,9 @@ func (app *App) scheduleTimeoutWakeup(now time.Time) {
 func (app *App) flushExpiredVimTimeout(now time.Time) {
 	if app.vim == nil {
 		return
+	}
+	if now.IsZero() {
+		now = app.clockNow()
 	}
 	_, insertLit, fired := app.vim.FlushExpiredPending(now)
 	if !fired {
@@ -144,6 +145,9 @@ func (app *App) flushExpiredVimTimeout(now time.Time) {
 	if insertLit != "" && app.composerCtrl != nil && app.vim.Context() == vim.CtxComposer && app.vim.Mode() == vim.ModeInsert {
 		app.composerCtrl.insertLiteral(insertLit)
 	}
+	app.notifyVim()
+	app.notifyComposer()
+	app.notifyOverlay()
 }
 
 func ptyPrefixRawBytes(seq string) []byte {

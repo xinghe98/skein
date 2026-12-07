@@ -556,7 +556,7 @@ func setupT3UXLiveAppWithSize(t *testing.T, srv *t3UXMockServer, homeDir string,
 	})
 	t.Cleanup(func() { app.Close() })
 
-	tt := ui.NewTester(app.View, width, height)
+	tt := ui.NewTester(app.View, float32(width), float32(height))
 	return app, pool, tt
 }
 
@@ -579,11 +579,11 @@ func focusTextFieldByLabel(t *testing.T, tt *ui.Tester, label string) ui.AccessI
 	if acc.Bounds.W <= 0 || acc.Bounds.H <= 0 {
 		t.Fatalf("text field %q has zero bounds %+v", label, acc.Bounds)
 	}
-	tt.ClickAt(acc.Bounds.X+acc.Bounds.W/2, acc.Bounds.Y+acc.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: acc.Bounds.X + acc.Bounds.W/2, Y: acc.Bounds.Y + acc.Bounds.H/2})
 	return acc
 }
 
-func findRoleAccessContaining(tt *ui.Tester, role ui.Role, substr string) (ui.AccessInfo, bool) {
+func findRoleAccessContaining(tt *ui.Tester, role ui.AccessRole, substr string) (ui.AccessInfo, bool) {
 	for _, acc := range tt.AccessAll() {
 		if acc.Role == role && strings.Contains(acc.Name, substr) {
 			return acc, true
@@ -697,7 +697,7 @@ func TestInPlaceHarnessSwitchWorktreeMoveAndEnvModeToggle(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing Zeron ModelPicker chip for OMP; access=%+v", tt.AccessAll())
 	}
-	tt.ClickAt(accModelChip.Bounds.X+accModelChip.Bounds.W/2, accModelChip.Bounds.Y+accModelChip.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: accModelChip.Bounds.X + accModelChip.Bounds.W/2, Y: accModelChip.Bounds.Y + accModelChip.Bounds.H/2})
 	if !app.IsModelPickerOpen() {
 		t.Fatalf("expected Zeron ModelPicker popover open; texts=%v", tt.Texts())
 	}
@@ -747,7 +747,7 @@ func TestInPlaceHarnessSwitchWorktreeMoveAndEnvModeToggle(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing Zeron Worktree chip containing feat/beta-ui; access=%+v", tt.AccessAll())
 	}
-	tt.ClickAt(accWhereChip.Bounds.X+accWhereChip.Bounds.W/2, accWhereChip.Bounds.Y+accWhereChip.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: accWhereChip.Bounds.X + accWhereChip.Bounds.W/2, Y: accWhereChip.Bounds.Y + accWhereChip.Bounds.H/2})
 	if !app.IsWherePopoverOpen() || !tt.HasText("Select Thread Worktree") || !tt.HasText("✓") {
 		t.Fatalf("expected simplified Worktree popover with title & current checkmark; open=%v texts=%v", app.IsWherePopoverOpen(), tt.Texts())
 	}
@@ -1176,7 +1176,7 @@ func TestEmptyWorktreeSharedCountAndInFlightGuards(t *testing.T) {
 		if !ok || idleWTBtn.Disabled {
 			t.Fatalf("expected enabled Zeron Place chip on idle session; ok=%v acc=%+v", ok, idleWTBtn)
 		}
-		tt.ClickAt(idleWTBtn.Bounds.X+idleWTBtn.Bounds.W/2, idleWTBtn.Bounds.Y+idleWTBtn.Bounds.H/2)
+		tt.ClickAt(ui.Point{X: idleWTBtn.Bounds.X + idleWTBtn.Bounds.W/2, Y: idleWTBtn.Bounds.Y + idleWTBtn.Bounds.H/2})
 		if !app.IsWherePopoverOpen() {
 			t.Fatal("expected Zeron Place popover open")
 		}
@@ -1246,7 +1246,7 @@ func TestEmptyWorktreeSharedCountAndInFlightGuards(t *testing.T) {
 		if !ok || idleModelChip.Disabled {
 			t.Fatalf("expected enabled Zeron ModelPicker chip on idle session; ok=%v acc=%+v", ok, idleModelChip)
 		}
-		tt.ClickAt(idleModelChip.Bounds.X+idleModelChip.Bounds.W/2, idleModelChip.Bounds.Y+idleModelChip.Bounds.H/2)
+		tt.ClickAt(ui.Point{X: idleModelChip.Bounds.X + idleModelChip.Bounds.W/2, Y: idleModelChip.Bounds.Y + idleModelChip.Bounds.H/2})
 		if !app.IsModelPickerOpen() {
 			t.Fatal("expected Zeron ModelPicker popover open")
 		}
