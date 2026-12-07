@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -5177,5 +5178,243 @@ func TestDaemonNonSteerableQueueAutoDrainAnnotationsAndDispatchError(t *testing.
 	}
 	if !errPayload.Recoverable || !strings.Contains(errPayload.Error.Message, "simulated auto-dispatch failure") {
 		t.Fatalf("unexpected EventSessionError payload: %+v", errPayload)
+	}
+}
+
+func TestDaemonZeroConfigAutoWSSPairingAndRebootPersistence(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+
+	homeDir := filepath.Join(t.TempDir(), "skein-zero-config")
+	startInstance := func() (*daemon.Server, context.CancelFunc) {
+		t.Helper()
+		srvCtx, srvCancel := context.WithCancel(context.Background())
+		srv, err := daemon.NewServer(srvCtx, daemon.Config{
+			HomeDir:            homeDir,
+			HostID:             "host-auto-wss",
+			HostName:           "devbox",
+			LoopbackListen:     "127.0.0.1:0",
+			WSSListen:          "",
+			RelayURL:           "",
+			SkipCatalogPrewarm: true,
+		})
+		if err != nil {
+			srvCancel()
+			t.Fatalf("NewServer: %v", err)
+		}
+		if err := srv.Start(srvCtx); err != nil {
+			srvCancel()
+			t.Fatalf("Server.Start: %v", err)
+		}
+		t.Cleanup(func() {
+			srvCancel()
+			shCtx, shCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer shCancel()
+			_ = srv.Shutdown(shCtx)
+		})
+		return srv, srvCancel
+	}
+	stopInstance := func(srv *daemon.Server, srvCancel context.CancelFunc) {
+		t.Helper()
+		srvCancel()
+		shCtx, shCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer shCancel()
+		if err := srv.Shutdown(shCtx); err != nil {
+			t.Fatalf("Server.Shutdown: %v", err)
+		}
+	}
+
+	// 1. Cold boot with 0 paired devices: no LAN/WSS port should be opened yet.
+	srv1, cancel1 := startInstance()
+	if got := srv1.WSSAddr(); got != "" {
+		t.Fatalf("expected WSSAddr empty with 0 paired devices, got %q", got)
+	}
+	if got := srv1.WSSURL(); got != "" {
+		t.Fatalf("expected WSSURL empty with 0 paired devices, got %q", got)
+	}
+
+	// 2. Requesting a pairing invite over local loopback hot-starts TLS 1.3 WSS on demand.
+	localCli1 := dialLocalRPC(t, ctx, srv1, srv1.LocalToken())
+	var bundle protocol.PairingBundle
+	if err := localCli1.Call(ctx, daemon.MethodAuthPairInvite, nil, &bundle); err != nil {
+		t.Fatalf("auth.pair_invite: %v", err)
+	}
+	wssAddr1 := srv1.WSSAddr()
+	if wssAddr1 == "" {
+		t.Fatal("expected WSS listener to hot-start after auth.pair_invite")
+	}
+	_, port1, err := net.SplitHostPort(wssAddr1)
+	if err != nil || port1 == "" {
+		t.Fatalf("SplitHostPort(%q): port=%q err=%v", wssAddr1, port1, err)
+	}
+	if !strings.HasPrefix(bundle.WSSURL, "wss://") ||
+		strings.Contains(bundle.WSSURL, "0.0.0.0") ||
+		strings.Contains(bundle.WSSURL, "[::]") {
+		t.Fatalf("expected reachable advertised WSSURL without wildcard host, got %q", bundle.WSSURL)
+	}
+	if !strings.HasPrefix(bundle.CertFingerprintSHA256, "sha256:") || !strings.HasPrefix(bundle.OneTimeCode, "SKN-") {
+		t.Fatalf("unexpected PairingBundle metadata: %+v", bundle)
+	}
+	persistedPortRaw, err := os.ReadFile(filepath.Join(homeDir, "wss_port"))
+	if err != nil {
+		t.Fatalf("expected persisted wss_port state file: %v", err)
+	}
+	if strings.TrimSpace(string(persistedPortRaw)) != port1 {
+		t.Fatalf("persisted wss_port = %q, want %q", strings.TrimSpace(string(persistedPortRaw)), port1)
+	}
+
+	// 3. Pair via pinned TLS 1.3 WSS on the advertised URL, then handshake + ping.
+	wssDialer := transport.NewWSSDialer()
+	wssStream1, err := wssDialer.Dial(ctx, transport.EndpointConfig{
+		HostID:                "host-auto-wss",
+		PrimaryMode:           protocol.TransportWSS,
+		Address:               bundle.WSSURL,
+		CertFingerprintSHA256: bundle.CertFingerprintSHA256,
+	})
+	if err != nil {
+		t.Fatalf("WSSDialer.Dial(%q): %v", bundle.WSSURL, err)
+	}
+	wssCli1 := newTestRPCClient(wssStream1)
+
+	var pairResp protocol.PairExchangeResponse
+	if err := wssCli1.Call(ctx, protocol.MethodAuthPair, protocol.PairExchangeRequest{
+		ClientName:            "pixel-9",
+		ClientPlatform:        "android",
+		OneTimeCode:           bundle.OneTimeCode,
+		CertFingerprintSHA256: bundle.CertFingerprintSHA256,
+	}, &pairResp); err != nil {
+		_ = wssCli1.Close()
+		t.Fatalf("auth.pair over auto-started WSS: %v", err)
+	}
+	if pairResp.AccessToken == "" {
+		_ = wssCli1.Close()
+		t.Fatalf("expected non-empty AccessToken in PairExchangeResponse: %+v", pairResp)
+	}
+
+	var hs1 protocol.AuthHandshakeResponse
+	if err := wssCli1.Call(ctx, protocol.MethodAuthHandshake, protocol.AuthHandshakeRequest{
+		Token:         pairResp.AccessToken,
+		ClientName:    "pixel-9",
+		ClientVersion: "1.0.0",
+		SchemaVersion: protocol.SchemaVersion,
+	}, &hs1); err != nil {
+		_ = wssCli1.Close()
+		t.Fatalf("auth.handshake over auto-started WSS: %v", err)
+	}
+
+	var ping1 map[string]any
+	if err := wssCli1.Call(ctx, protocol.MethodDaemonPing, nil, &ping1); err != nil {
+		_ = wssCli1.Close()
+		t.Fatalf("daemon.ping over auto-started WSS: %v", err)
+	}
+	if pong, _ := ping1["pong"].(bool); !pong {
+		_ = wssCli1.Close()
+		t.Fatalf("expected pong=true, got %+v", ping1)
+	}
+	_ = wssCli1.Close()
+	_ = localCli1.Close()
+	stopInstance(srv1, cancel1)
+
+	// 4. Reboot simulation with zero config (WSSListen==""): WSS must auto-start on the
+	// exact same port and TLS fingerprint, allowing immediate reconnect without re-pairing.
+	srv2, cancel2 := startInstance()
+	wssAddr2 := srv2.WSSAddr()
+	if wssAddr2 == "" {
+		t.Fatal("expected WSS listener to auto-start on reboot when active paired devices exist")
+	}
+	_, port2, err := net.SplitHostPort(wssAddr2)
+	if err != nil || port2 != port1 {
+		t.Fatalf("reboot WSS port = %q (addr=%q, err=%v), want %q", port2, wssAddr2, err, port1)
+	}
+	if gotFP := srv2.CertFingerprintSHA256(); gotFP != bundle.CertFingerprintSHA256 {
+		t.Fatalf("reboot CertFingerprintSHA256 = %q, want %q", gotFP, bundle.CertFingerprintSHA256)
+	}
+
+	wssStream2, err := wssDialer.Dial(ctx, transport.EndpointConfig{
+		HostID:                "host-auto-wss",
+		PrimaryMode:           protocol.TransportWSS,
+		Address:               bundle.WSSURL,
+		CertFingerprintSHA256: bundle.CertFingerprintSHA256,
+	})
+	if err != nil {
+		t.Fatalf("WSSDialer.Dial after reboot(%q): %v", bundle.WSSURL, err)
+	}
+	wssCli2 := newTestRPCClient(wssStream2)
+
+	var hs2 protocol.AuthHandshakeResponse
+	if err := wssCli2.Call(ctx, protocol.MethodAuthHandshake, protocol.AuthHandshakeRequest{
+		Token:         pairResp.AccessToken,
+		ClientName:    "pixel-9",
+		ClientVersion: "1.0.0",
+		SchemaVersion: protocol.SchemaVersion,
+	}, &hs2); err != nil {
+		_ = wssCli2.Close()
+		t.Fatalf("auth.handshake after reboot without re-pairing: %v", err)
+	}
+	var ping2 map[string]any
+	if err := wssCli2.Call(ctx, protocol.MethodDaemonPing, nil, &ping2); err != nil {
+		_ = wssCli2.Close()
+		t.Fatalf("daemon.ping after reboot: %v", err)
+	}
+	if pong, _ := ping2["pong"].(bool); !pong {
+		_ = wssCli2.Close()
+		t.Fatalf("expected pong=true after reboot, got %+v", ping2)
+	}
+	_ = wssCli2.Close()
+
+	// 5. Revoke all paired clients, reboot again -> daemon must return to loopback-only mode.
+	localCli2 := dialLocalRPC(t, ctx, srv2, srv2.LocalToken())
+	var paired []pairmodel.PairedClient
+	if err := localCli2.Call(ctx, daemon.MethodAuthPairedList, nil, &paired); err != nil {
+		t.Fatalf("auth.paired_list: %v", err)
+	}
+	if len(paired) != 1 || paired[0].Revoked {
+		t.Fatalf("expected 1 active paired client, got %+v", paired)
+	}
+	if err := localCli2.Call(ctx, daemon.MethodAuthPairedRevoke, daemon.PairedRevokeParams{
+		ClientID: paired[0].ID,
+	}, nil); err != nil {
+		t.Fatalf("auth.paired_revoke: %v", err)
+	}
+	_ = localCli2.Close()
+	stopInstance(srv2, cancel2)
+
+	srv3, cancel3 := startInstance()
+	if got := srv3.WSSAddr(); got != "" {
+		t.Fatalf("expected WSSAddr empty after revoking all paired devices and rebooting, got %q", got)
+	}
+	if got := srv3.WSSURL(); got != "" {
+		t.Fatalf("expected WSSURL empty after revoking all paired devices and rebooting, got %q", got)
+	}
+	stopInstance(srv3, cancel3)
+}
+
+func TestDaemonWSSWildcardAdvertiseAndPublicURLOverride(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	const wantPublicURL = "wss://home.example.com:49280/ws"
+	srv, _ := startTestServer(t, daemon.Config{
+		HostID:             "host-ddns",
+		HostName:           "home-server",
+		WSSListen:          "0.0.0.0:0",
+		WSSPublicURL:       wantPublicURL,
+		SkipCatalogPrewarm: true,
+	})
+
+	if got := srv.WSSURL(); got != wantPublicURL {
+		t.Fatalf("Server.WSSURL() = %q, want %q", got, wantPublicURL)
+	}
+
+	localCli := dialLocalRPC(t, ctx, srv, srv.LocalToken())
+	var bundle protocol.PairingBundle
+	if err := localCli.Call(ctx, daemon.MethodAuthPairInvite, nil, &bundle); err != nil {
+		t.Fatalf("auth.pair_invite: %v", err)
+	}
+	if bundle.WSSURL != wantPublicURL {
+		t.Fatalf("PairingBundle.WSSURL = %q, want %q", bundle.WSSURL, wantPublicURL)
+	}
+	if !strings.HasPrefix(bundle.CertFingerprintSHA256, "sha256:") || !strings.HasPrefix(bundle.OneTimeCode, "SKN-") {
+		t.Fatalf("unexpected PairingBundle metadata: %+v", bundle)
 	}
 }

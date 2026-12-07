@@ -46,6 +46,51 @@ class ProtocolFixturesTest {
         assertEquals("https://relay.example.net", bundle.relay?.relayUrl)
         assertEquals("rt_9f82b1c4d5e6a708192a3b4c", bundle.relay?.routeId)
         assertEquals("SKN-9482-7310", bundle.oneTimeCode)
+        assertTrue(bundle.wssCandidates.isEmpty())
+    }
+
+    @Test
+    fun `pairing bundle deserializes optional wss_candidates and omits empty list on compact encode`() {
+        val withCandidatesRaw = """
+            {
+              "schema_version": "v1",
+              "host_name": "studio-pc",
+              "wss_url": "wss://192.168.1.50:49280/ws",
+              "wss_candidates": [
+                "wss://192.168.1.50:49280/ws",
+                "wss://10.66.66.2:49280/ws"
+              ],
+              "cert_fingerprint_sha256": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+              "one_time_code": "SKN-1234-5678",
+              "expires_at": "2026-12-07T14:00:00Z"
+            }
+        """.trimIndent()
+        val withCandidates = ProtocolJson.decodeFromString<PairingBundle>(withCandidatesRaw)
+        assertEquals("wss://192.168.1.50:49280/ws", withCandidates.wssUrl)
+        assertEquals(
+            listOf("wss://192.168.1.50:49280/ws", "wss://10.66.66.2:49280/ws"),
+            withCandidates.wssCandidates,
+        )
+
+        val compactBundle = withCandidates.copy(
+            wssUrl = "wss://10.66.66.2:49280/ws",
+            wssCandidates = emptyList(),
+        )
+        val compactJson = ProtocolJson.encodeToString(PairingBundle.serializer(), compactBundle)
+        assertFalse("compact pairing JSON should omit wss_candidates", compactJson.contains("wss_candidates"))
+        assertTrue(compactJson.contains("wss://10.66.66.2:49280/ws"))
+
+        val withoutCandidatesRaw = """
+            {
+              "schema_version": "v1",
+              "host_name": "legacy-host",
+              "wss_url": "wss://192.168.1.10:49280/ws",
+              "one_time_code": "SKN-5555-6666",
+              "expires_at": "2026-12-07T14:00:00Z"
+            }
+        """.trimIndent()
+        val withoutCandidates = ProtocolJson.decodeFromString<PairingBundle>(withoutCandidatesRaw)
+        assertTrue(withoutCandidates.wssCandidates.isEmpty())
     }
 
     @Test

@@ -28,12 +28,13 @@ import (
 const daemonVersion = "0.1.0-wave2"
 
 type runOptions struct {
-	HomeDir     string
-	ListenAddr  string
-	WSSListen   string
-	RelayURL    string
-	RelayKey    string
-	ShowVersion bool
+	HomeDir      string
+	ListenAddr   string
+	WSSListen    string
+	WSSPublicURL string
+	RelayURL     string
+	RelayKey     string
+	ShowVersion  bool
 }
 
 func main() {
@@ -76,6 +77,7 @@ func parseFlags(args []string, errOut io.Writer) (runOptions, error) {
 	fs.StringVar(&opts.HomeDir, "home", "", "skein state/config directory (defaults to $SKEIN_HOME or ~/.skein)")
 	fs.StringVar(&opts.ListenAddr, "listen", "", "loopback or WireGuard/Tailscale listen address (defaults to config or 127.0.0.1:0)")
 	fs.StringVar(&opts.WSSListen, "wss-listen", "", "optional TLS 1.3 WSS listen address for remote pairing")
+	fs.StringVar(&opts.WSSPublicURL, "wss-public-url", "", "optional advertised wss:// URL for QR pairing (e.g. DDNS wss://home.example.com:49280/ws)")
 	fs.StringVar(&opts.RelayURL, "relay-url", "", "optional E2EE blind-forwarding relay URL (e.g. yetone/alma-relay https://relay.example.net)")
 	fs.StringVar(&opts.RelayKey, "relay-key", "", "optional relay registration key or JWT (falls back to SKEIN_RELAY_KEY env or daemon.relay_key)")
 	fs.BoolVar(&opts.ShowVersion, "version", false, "print skeind version and exit")
@@ -118,6 +120,11 @@ func run(ctx context.Context, opts runOptions) error {
 		wssListen = strings.TrimSpace(cfg.Daemon.WSSListen)
 	}
 
+	wssPublicURL := strings.TrimSpace(opts.WSSPublicURL)
+	if wssPublicURL == "" {
+		wssPublicURL = strings.TrimSpace(cfg.Daemon.WSSPublicURL)
+	}
+
 	relayURL := strings.TrimSpace(opts.RelayURL)
 	relayAutoBind := cfg.Daemon.RelayAutoBind
 	if relayURL != "" {
@@ -141,6 +148,7 @@ func run(ctx context.Context, opts runOptions) error {
 		DaemonVersion:   daemonVersion,
 		LoopbackListen:  listenAddr,
 		WSSListen:       wssListen,
+		WSSPublicURL:    wssPublicURL,
 		RelayURL:        relayURL,
 		RelayKey:        relayKey,
 		RelayAutoBind:   relayAutoBind,

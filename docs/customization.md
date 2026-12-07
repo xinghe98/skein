@@ -107,7 +107,8 @@ disabled = []
 
 [daemon]
 loopback_listen = "127.0.0.1:0"
-wss_listen = ""          # Optional direct TLS/WSS listener (e.g. "0.0.0.0:9443")
+wss_listen = ""          # Optional static TLS/WSS bind (LAN/WireGuard QR pairing auto-starts WSS without editing config.toml)
+wss_public_url = ""      # Optional external/DDNS WSS URL override (e.g. "wss://home.example.net:49280/ws") for port forwarding
 relay_url = ""           # Optional self-hosted yetone/alma-relay base URL (e.g. "https://relay.example.net")
 relay_key = ""           # Optional relay registration key / JWT (or set SKEIN_RELAY_KEY env var)
 relay_auto_bind = false  # Auto-register host with relay on daemon startup

@@ -24,11 +24,12 @@ type RelayEndpoint struct {
 }
 
 // PairingBundle is encoded into a short pairing string / QR code for self-hosted
-// Tailscale/WireGuard wss:// endpoints and/or E2EE blind-forwarding Relay endpoints.
+// LAN/Tailscale/WireGuard wss:// endpoints and/or E2EE blind-forwarding Relay endpoints.
 type PairingBundle struct {
 	SchemaVersion         string         `json:"schema_version"`
 	HostName              string         `json:"host_name"`
 	WSSURL                string         `json:"wss_url,omitempty"`
+	WSSCandidates         []string       `json:"wss_candidates,omitempty"` // Optional detected LAN/VPN wss:// choices for host QR switcher
 	CertFingerprintSHA256 string         `json:"cert_fingerprint_sha256,omitempty"` // "sha256:<64-hex>"
 	Relay                 *RelayEndpoint `json:"relay,omitempty"`
 	OneTimeCode           string         `json:"one_time_code"`

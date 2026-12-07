@@ -3,6 +3,7 @@ package io.github.xinghe98.skein.ui.screens
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -76,6 +77,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -948,6 +950,19 @@ private fun ManualHostDialog(
     }
 }
 
+private fun compactWssAddressLabel(rawUrl: String): String {
+    val trimmed = rawUrl.trim()
+    if (trimmed.isEmpty()) return ""
+    val withoutScheme = trimmed
+        .removePrefix("wss://")
+        .removePrefix("ws://")
+        .removePrefix("https://")
+        .removePrefix("http://")
+    val authority = withoutScheme.substringBefore('/').substringBefore('?').substringBefore('#')
+    return authority.ifBlank { trimmed }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PairInviteQrDialog(
     bundle: PairingBundle,
@@ -960,8 +975,14 @@ private fun PairInviteQrDialog(
     val clipboard = rememberPlatformClipboard()
     val regenInteraction = remember { MutableInteractionSource() }
 
-    val bundleJson = remember(bundle) {
-        ProtocolJson.encodeToString(PairingBundle.serializer(), bundle)
+    var selectedWssUrl by remember(bundle.oneTimeCode, bundle.wssUrl) {
+        mutableStateOf(bundle.wssUrl)
+    }
+    val effectiveBundle = remember(bundle, selectedWssUrl) {
+        bundle.copy(wssUrl = selectedWssUrl, wssCandidates = emptyList())
+    }
+    val bundleJson = remember(effectiveBundle) {
+        ProtocolJson.encodeToString(PairingBundle.serializer(), effectiveBundle)
     }
     var copiedCode by remember { mutableStateOf(false) }
     var copiedJson by remember { mutableStateOf(false) }
@@ -1061,6 +1082,65 @@ private fun PairInviteQrDialog(
                         payload = bundleJson,
                         modifier = Modifier.size(220.dp),
                     )
+
+                    if (selectedWssUrl.isNotBlank()) {
+                        Text(
+                            text = selectedWssUrl,
+                            color = colors.textMuted,
+                            style = SkeinTypographyTokens.monoSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+
+                    if (bundle.wssCandidates.size > 1) {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            bundle.wssCandidates.forEach { candidate ->
+                                val label = compactWssAddressLabel(candidate)
+                                if (label.isNotBlank()) {
+                                    val isSelected = candidate == selectedWssUrl
+                                    val chipInteraction = remember(candidate) { MutableInteractionSource() }
+                                    Surface(
+                                        onClick = {
+                                            selectedWssUrl = candidate
+                                            copiedJson = false
+                                        },
+                                        interactionSource = chipInteraction,
+                                        shape = CircleShape,
+                                        color = if (isSelected) colors.accent.copy(alpha = 0.16f) else colors.surfaceInset,
+                                        contentColor = if (isSelected) colors.accent else colors.textMuted,
+                                        border = BorderStroke(
+                                            width = 1.dp,
+                                            color = if (isSelected) colors.accent else tokens.hairlineBorder,
+                                        ),
+                                        modifier = Modifier
+                                            .defaultMinSize(minHeight = 44.dp)
+                                            .zeronPressScale(chipInteraction, pressedScale = 0.96f),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = label,
+                                                style = SkeinTypographyTokens.monoSmall,
+                                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
 
                     // One-Time Short Code + Copy + 5-min countdown
                     Surface(

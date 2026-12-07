@@ -36,6 +36,7 @@ type PairingConfig struct {
 	HostID                string
 	HostName              string
 	WSSURL                string
+	WSSCandidates         []string
 	CertFingerprintSHA256 string
 	Relay                 *protocol.RelayEndpoint
 	DaemonVersion         string
@@ -82,6 +83,27 @@ func NewPairingManager(cfg PairingConfig, store PairedTokenStore) *PairingManage
 	}
 }
 
+// UpdateEndpoint dynamically updates the advertised WSS URL, candidate LAN/VPN
+// URLs, TLS certificate fingerprint, and optional Relay endpoint (e.g. when
+// skeind hot-starts WSS on demand for zero-config LAN/WireGuard QR pairing).
+func (pm *PairingManager) UpdateEndpoint(wssURL, certFingerprint string, wssCandidates []string, relay *protocol.RelayEndpoint) {
+	pm.mu.Lock()
+	pm.cfg.WSSURL = strings.TrimSpace(wssURL)
+	pm.cfg.CertFingerprintSHA256 = strings.TrimSpace(certFingerprint)
+	if len(wssCandidates) > 1 {
+		pm.cfg.WSSCandidates = append([]string(nil), wssCandidates...)
+	} else {
+		pm.cfg.WSSCandidates = nil
+	}
+	if relay != nil {
+		cp := *relay
+		pm.cfg.Relay = &cp
+	} else {
+		pm.cfg.Relay = nil
+	}
+	pm.mu.Unlock()
+}
+
 // CreateBundle generates a fresh `SKN-XXXX-XXXX` one-time pairing code valid for 5 minutes,
 // invalidating any previous unredeemed code.
 func (pm *PairingManager) CreateBundle(_ context.Context) (protocol.PairingBundle, error) {
@@ -102,10 +124,15 @@ func (pm *PairingManager) CreateBundle(_ context.Context) (protocol.PairingBundl
 		cp := *pm.cfg.Relay
 		relayCopy = &cp
 	}
+	var candidatesCopy []string
+	if len(pm.cfg.WSSCandidates) > 1 {
+		candidatesCopy = append([]string(nil), pm.cfg.WSSCandidates...)
+	}
 	bundle := protocol.PairingBundle{
 		SchemaVersion:         protocol.SchemaVersion,
 		HostName:              pm.cfg.HostName,
 		WSSURL:                pm.cfg.WSSURL,
+		WSSCandidates:         candidatesCopy,
 		CertFingerprintSHA256: pm.cfg.CertFingerprintSHA256,
 		Relay:                 relayCopy,
 		OneTimeCode:           code,

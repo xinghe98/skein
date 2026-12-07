@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -1174,6 +1175,38 @@ func (app *App) bestPairingHostID() string {
 	return app.activeHostID()
 }
 
+func marshalPairingBundleForTransfer(b *protocol.PairingBundle, indent bool) ([]byte, error) {
+	if b == nil {
+		return nil, fmt.Errorf("pairing bundle is nil")
+	}
+	cp := *b
+	cp.WSSCandidates = nil
+	if indent {
+		return json.MarshalIndent(&cp, "", "  ")
+	}
+	return json.Marshal(&cp)
+}
+
+func compactWSSAddressLabel(rawURL string) string {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return ""
+	}
+	if u, err := url.Parse(trimmed); err == nil && u.Host != "" {
+		return u.Host
+	}
+	return trimmed
+}
+
+func (app *App) selectPairingWSSURL(wssURL string) {
+	if app.activePairBundle == nil || wssURL == "" || app.activePairBundle.WSSURL == wssURL {
+		return
+	}
+	cp := *app.activePairBundle
+	cp.WSSURL = wssURL
+	app.setActivePairingBundle(&cp)
+}
+
 func (app *App) setActivePairingBundle(b *protocol.PairingBundle) {
 	app.activePairBundle = b
 	if b == nil {
@@ -1183,7 +1216,7 @@ func (app *App) setActivePairingBundle(b *protocol.PairingBundle) {
 		app.notifySettings()
 		return
 	}
-	raw, err := json.Marshal(b)
+	raw, err := marshalPairingBundleForTransfer(b, false)
 	if err != nil {
 		app.activePairQR = nil
 		app.notifyOverlay()
@@ -1191,7 +1224,9 @@ func (app *App) setActivePairingBundle(b *protocol.PairingBundle) {
 		return
 	}
 	mat, err := encodeQRCode(raw)
-	if err == nil {
+	if err != nil {
+		app.activePairQR = nil
+	} else {
 		app.activePairQR = mat
 	}
 	if ensureBool(&app.remoteModalOpen).Peek() || (app.settingsOpen && app.settingsPage == settingsPageHosts) {
@@ -1620,6 +1655,7 @@ type pairingBundleCardKey struct {
 	bundle       *protocol.PairingBundle
 	qr           *qrMatrix
 	code         string
+	wssURL       string
 	expiresUnixN int64
 	themeRev     uint64
 	locale       string
@@ -1711,6 +1747,7 @@ func (app *App) renderPairingQRSection(c *ui.Context, wrapQRRow bool, rightMinWi
 			bundle:       b,
 			qr:           app.activePairQR,
 			code:         b.OneTimeCode,
+			wssURL:       b.WSSURL,
 			expiresUnixN: b.ExpiresAt.UnixNano(),
 			themeRev:     themeRev,
 			locale:       app.effectiveLocale(),
@@ -1796,6 +1833,8 @@ func (app *App) renderPairingQRSection(c *ui.Context, wrapQRRow bool, rightMinWi
 			colAttrs := []style.Attr{style.Grow(1), style.Gap(8)}
 			if rightMinWidth > 0 {
 				colAttrs = append(colAttrs, style.MinWidth(rightMinWidth))
+			} else {
+				colAttrs = append(colAttrs, style.MinWidth(0))
 			}
 
 			ui.Column().Style(colAttrs...).Children(func() {
@@ -1844,12 +1883,66 @@ func (app *App) renderPairingQRSection(c *ui.Context, wrapQRRow bool, rightMinWi
 					}).Key("btn-copy-pair-bundle").
 						Disabled(expiredFn).Style(style.Padding(4, 10)).
 						OnClick(func() {
-							if raw, err := json.MarshalIndent(b, "", "  "); err == nil {
+							if raw, err := marshalPairingBundleForTransfer(b, true); err == nil {
 								app.writeClipboardText(string(raw))
 								app.markCopiedFeedback("bundle")
 							}
 						})
 				})
+
+				if b.WSSURL != "" {
+					ui.Text(b.WSSURL).
+						Style(
+							style.Width(style.Fill),
+							style.MinWidth(0),
+							style.FontSize(11),
+							style.SingleLine(true),
+							style.TextColor(style.Palette.TextMuted),
+						).
+						TruncateMiddle().
+						Tooltip(b.WSSURL)
+				}
+
+				if len(b.WSSCandidates) > 1 {
+					ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Wrap(true)).Children(func() {
+						for idx, cand := range b.WSSCandidates {
+							candURL := cand
+							label := compactWSSAddressLabel(candURL)
+							if label == "" {
+								continue
+							}
+							selected := candURL == b.WSSURL
+							btnAttrs := []style.Attr{
+								style.FontSize(11),
+								style.Padding(3, 8),
+								style.Radius(RadiusPill),
+								style.BorderWidth(1),
+							}
+							if selected {
+								btnAttrs = append(btnAttrs,
+									style.FontWeight(style.Bold),
+									style.Background(style.Palette.Accent.Alpha(0.16)),
+									style.BorderColor(style.Palette.Accent),
+									style.TextColor(style.Palette.Accent),
+								)
+							} else {
+								btnAttrs = append(btnAttrs,
+									style.Background(spec.SidebarBg),
+									style.BorderColor(style.Palette.Border),
+									style.TextColor(style.Palette.TextMuted),
+								)
+							}
+							ui.Button(label).
+								Key("btn-pair-addr-" + strconv.Itoa(idx)).
+								KeepFocus().
+								Tooltip(candURL).
+								Style(btnAttrs...).
+								OnClick(func() {
+									app.selectPairingWSSURL(candURL)
+								})
+						}
+					})
+				}
 
 				ui.Show(expiredFn, func() {
 					ui.Text(m.RemotePairingExpired()).

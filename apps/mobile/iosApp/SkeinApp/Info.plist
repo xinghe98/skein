@@ -44,6 +44,8 @@
 	<true/>
 	<key>NSCameraUsageDescription</key>
 	<string>Camera access is used to scan QR codes when pairing with a skein host.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Local network access is used to connect directly to your skein host over LAN or WireGuard VPN.</string>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
 	<key>NSSupportsLiveActivitiesFrequentUpdates</key>

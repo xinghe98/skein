@@ -121,6 +121,7 @@ func (c PeerConfig) ToProtocol() protocol.PeerPolicy {
 type DaemonConfig struct {
 	LoopbackListen string `toml:"loopback_listen" json:"loopback_listen"`
 	WSSListen      string `toml:"wss_listen" json:"wss_listen"`
+	WSSPublicURL   string `toml:"wss_public_url" json:"wss_public_url,omitempty"`
 	RelayURL       string `toml:"relay_url" json:"relay_url"`
 	RelayKey       string `toml:"relay_key" json:"relay_key,omitempty"`
 	RelayAutoBind  bool   `toml:"relay_auto_bind" json:"relay_auto_bind"`
@@ -160,6 +161,7 @@ func DefaultConfig() AppConfig {
 		Daemon: DaemonConfig{
 			LoopbackListen: "127.0.0.1:0",
 			WSSListen:      "",
+			WSSPublicURL:   "",
 			RelayURL:       "",
 			RelayKey:       "",
 			RelayAutoBind:  false,
@@ -323,6 +325,7 @@ show_tabline = false
 [daemon]
 loopback_listen = "127.0.0.1:0"
 wss_listen = ""
+wss_public_url = ""
 relay_url = ""
 relay_key = ""
 relay_auto_bind = false

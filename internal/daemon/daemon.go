@@ -14,10 +14,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -32,23 +34,32 @@ import (
 	"github.com/xinghe98/skein/pkg/protocol"
 )
 
+const (
+	// DefaultWSSPort is the stable default TCP port used when skeind hot-starts
+	// or auto-restores its zero-config TLS 1.3 WSS listener for LAN / WireGuard pairing.
+	DefaultWSSPort       = 49280
+	wssPortStateFileName = "wss_port"
+)
+
 // Config configures a skeind Server instance.
 type Config struct {
-	HomeDir         string
-	HostID          string
-	HostName        string
-	DaemonVersion   string
-	LoopbackListen  string
-	LocalToken      string
-	WSSListen       string
-	RelayURL        string
-	RelayKey        string
-	RelayAutoBind   bool
-	RelayProvider   transport.RelayProvider
-	WriteEndpoint   bool
-	Store           *store.Store
-	Drivers         []adapter.Driver
-	BinaryOverrides map[string]string
+	HomeDir            string
+	HostID             string
+	HostName           string
+	DaemonVersion      string
+	LoopbackListen     string
+	LocalToken         string
+	WSSListen          string
+	WSSPublicURL       string
+	DisableAutoWSS     bool
+	RelayURL           string
+	RelayKey           string
+	RelayAutoBind      bool
+	RelayProvider      transport.RelayProvider
+	WriteEndpoint      bool
+	Store              *store.Store
+	Drivers            []adapter.Driver
+	BinaryOverrides    map[string]string
 	WorktreeMgr        *worktree.Manager
 	PTYMgr             *pty.Manager
 	ApprovalPolicy     ApprovalBoundaryPolicy
@@ -81,20 +92,28 @@ type Server struct {
 
 	loopbackListenCfg string
 	wssListenCfg      string
+	wssPublicURLCfg   string
+	disableAutoWSS    bool
 	relayURLCfg       string
 	relayKeyCfg       string
 	relayAutoBind     bool
 	relayProvider     transport.RelayProvider
 
-	addrMu      sync.RWMutex
-	loopbackLn  net.Listener
-	loopbackSrv *http.Server
-	wssLn       net.Listener
-	wssSrv      *http.Server
+	wssStartMu   sync.Mutex
+	shuttingDown bool
 
-	certFingerprint string
-	relayIdentity   transport.RelayIdentity
-	relayEndpoint   *protocol.RelayEndpoint
+	addrMu           sync.RWMutex
+	loopbackLn       net.Listener
+	loopbackSrv      *http.Server
+	wssLn            net.Listener
+	wssSrv           *http.Server
+	certFingerprint  string
+	wssBoundIP       net.IP
+	wssBoundPort     int
+	wssAdvertisedURL string
+	wssCandidates    []string
+	relayIdentity    transport.RelayIdentity
+	relayEndpoint    *protocol.RelayEndpoint
 
 	connsMu sync.RWMutex
 	conns   map[*rpcConn]struct{}
@@ -224,6 +243,8 @@ func NewServer(ctx context.Context, cfg Config) (*Server, error) {
 		orch:               orch,
 		loopbackListenCfg:  loopbackListen,
 		wssListenCfg:       strings.TrimSpace(cfg.WSSListen),
+		wssPublicURLCfg:    strings.TrimSpace(cfg.WSSPublicURL),
+		disableAutoWSS:     cfg.DisableAutoWSS,
 		relayURLCfg:        strings.TrimSpace(cfg.RelayURL),
 		relayKeyCfg:        strings.TrimSpace(cfg.RelayKey),
 		relayAutoBind:      cfg.RelayAutoBind,
@@ -276,7 +297,8 @@ func NewServer(ctx context.Context, cfg Config) (*Server, error) {
 	return srv, nil
 }
 
-// Start binds the loopback listener, optional TLS 1.3 WSS listener, optional outbound
+// Start binds the loopback listener, optional TLS 1.3 WSS listener (explicit or
+// zero-config auto-restored when active paired devices exist), optional outbound
 // E2EE Relay host loop, and writes <HomeDir>/daemon.json (0600) when WriteEndpoint is enabled.
 func (s *Server) Start(ctx context.Context) error {
 	loopbackLn, err := net.Listen("tcp", s.loopbackListenCfg)
@@ -287,77 +309,55 @@ func (s *Server) Start(ctx context.Context) error {
 	s.loopbackLn = loopbackLn
 	s.addrMu.Unlock()
 
-	var wssURL string
-	if s.wssListenCfg != "" {
-		cert, fp, tlsErr := transport.EnsureTLSIdentity(filepath.Join(s.homeDir, "tls"))
-		if tlsErr != nil {
-			_ = loopbackLn.Close()
-			return fmt.Errorf("daemon: ensure TLS identity: %w", tlsErr)
-		}
-		s.certFingerprint = fp
-
-		rawWSSLn, listenErr := net.Listen("tcp", s.wssListenCfg)
-		if listenErr != nil {
-			_ = loopbackLn.Close()
-			return fmt.Errorf("daemon: listen WSS %q: %w", s.wssListenCfg, listenErr)
-		}
-		tlsCfg := &tls.Config{
-			MinVersion:   tls.VersionTLS13,
-			Certificates: []tls.Certificate{cert},
-		}
-		s.wssLn = tls.NewListener(rawWSSLn, tlsCfg)
-		wssURL = "wss://" + rawWSSLn.Addr().String() + "/ws"
-	}
-
 	if s.relayURLCfg != "" {
 		relayID, idErr := transport.EnsureRelayIdentity(filepath.Join(s.homeDir, "relay_identity.json"))
 		if idErr != nil {
 			_ = loopbackLn.Close()
-			if s.wssLn != nil {
-				_ = s.wssLn.Close()
-			}
 			return fmt.Errorf("daemon: ensure relay identity: %w", idErr)
 		}
+		s.addrMu.Lock()
 		s.relayIdentity = relayID
 		s.relayEndpoint = &protocol.RelayEndpoint{
 			RelayURL:            s.relayURLCfg,
 			RouteID:             relayID.RouteID,
 			HostPublicKeyX25519: relayID.PublicKeyX25519,
 		}
+		s.addrMu.Unlock()
 	}
 
 	s.pairingMgr = transport.NewPairingManager(transport.PairingConfig{
-		HostID:                s.hostID,
-		HostName:              s.hostName,
-		WSSURL:                wssURL,
-		CertFingerprintSHA256: s.certFingerprint,
-		Relay:                 s.relayEndpoint,
-		DaemonVersion:         s.daemonVersion,
+		HostID:        s.hostID,
+		HostName:      s.hostName,
+		Relay:         s.RelayEndpoint(),
+		DaemonVersion: s.daemonVersion,
 	}, s.store)
+
+	if s.wssListenCfg != "" {
+		s.wssStartMu.Lock()
+		wssErr := s.startWSSListenerLocked(s.wssListenCfg, false)
+		s.wssStartMu.Unlock()
+		if wssErr != nil {
+			_ = loopbackLn.Close()
+			return wssErr
+		}
+	} else if !s.disableAutoWSS && s.hasActivePairedClients(ctx) {
+		if wssErr := s.ensureAutoWSSListener(); wssErr != nil {
+			slog.Warn("skeind failed to auto-start WSS listener for paired devices", "err", wssErr)
+		}
+	}
+	s.refreshPairingEndpoint()
 
 	s.loopbackSrv = &http.Server{
 		Handler:           s.buildHTTPMux(protocol.TransportLocal),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	s.bgWG.Add(1)
-	go func() {
+	go func(srv *http.Server, ln net.Listener) {
 		defer s.bgWG.Done()
-		_ = s.loopbackSrv.Serve(s.loopbackLn)
-	}()
+		_ = srv.Serve(ln)
+	}(s.loopbackSrv, loopbackLn)
 
-	if s.wssLn != nil {
-		s.wssSrv = &http.Server{
-			Handler:           s.buildHTTPMux(protocol.TransportWSS),
-			ReadHeaderTimeout: 10 * time.Second,
-		}
-		s.bgWG.Add(1)
-		go func() {
-			defer s.bgWG.Done()
-			_ = s.wssSrv.Serve(s.wssLn)
-		}()
-	}
-
-	if s.relayEndpoint != nil && s.relayAutoBind {
+	if relayEP := s.RelayEndpoint(); relayEP != nil && s.relayAutoBind {
 		relayCtx, cancelRelay := context.WithCancel(ctx)
 		s.relayCancel = cancelRelay
 		s.bgWG.Add(1)
@@ -390,6 +390,228 @@ func (s *Server) Start(ctx context.Context) error {
 	return nil
 }
 
+// CreatePairInvite ensures the zero-config on-demand TLS 1.3 WSS listener is active
+// (unless disabled), refreshes the advertised LAN/WireGuard/DDNS endpoint candidates,
+// and generates a fresh short-lived PairingBundle.
+func (s *Server) CreatePairInvite(ctx context.Context) (protocol.PairingBundle, error) {
+	if !s.disableAutoWSS && s.WSSAddr() == "" {
+		if err := s.ensureAutoWSSListener(); err != nil {
+			if s.RelayEndpoint() == nil {
+				return protocol.PairingBundle{}, err
+			}
+			slog.Warn("skeind failed to hot-start WSS listener for pairing invite; continuing with relay", "err", err)
+		}
+	}
+	s.refreshPairingEndpoint()
+	return s.pairingMgr.CreateBundle(ctx)
+}
+
+func (s *Server) startWSSListenerLocked(listenAddr string, persistPort bool) error {
+	s.addrMu.RLock()
+	alreadyStarted := s.wssLn != nil
+	s.addrMu.RUnlock()
+	if alreadyStarted {
+		return nil
+	}
+	if s.shuttingDown {
+		return errors.New("daemon: server shutting down")
+	}
+	select {
+	case <-s.shutdownCh:
+		return errors.New("daemon: server shutting down")
+	default:
+	}
+
+	cert, fp, tlsErr := transport.EnsureTLSIdentity(filepath.Join(s.homeDir, "tls"))
+	if tlsErr != nil {
+		return fmt.Errorf("daemon: ensure TLS identity: %w", tlsErr)
+	}
+
+	rawWSSLn, listenErr := net.Listen("tcp", listenAddr)
+	if listenErr != nil {
+		return fmt.Errorf("daemon: listen WSS %q: %w", listenAddr, listenErr)
+	}
+	tcpAddr, ok := rawWSSLn.Addr().(*net.TCPAddr)
+	if !ok || tcpAddr == nil {
+		_ = rawWSSLn.Close()
+		return fmt.Errorf("daemon: unexpected WSS listener address type %T", rawWSSLn.Addr())
+	}
+	boundIP := append(net.IP(nil), tcpAddr.IP...)
+	boundPort := tcpAddr.Port
+
+	tlsCfg := &tls.Config{
+		MinVersion:   tls.VersionTLS13,
+		Certificates: []tls.Certificate{cert},
+	}
+	wssLn := tls.NewListener(rawWSSLn, tlsCfg)
+
+	primary, candidates := transport.BuildWSSAdvertiseURLs(
+		boundPort,
+		s.wssPublicURLCfg,
+		boundIP,
+		transport.DiscoverReachableHostIPs(),
+	)
+
+	wssSrv := &http.Server{
+		Handler:           s.buildHTTPMux(protocol.TransportWSS),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	select {
+	case <-s.shutdownCh:
+		_ = wssLn.Close()
+		return errors.New("daemon: server shutting down")
+	default:
+	}
+
+	s.addrMu.Lock()
+	s.wssLn = wssLn
+	s.wssSrv = wssSrv
+	s.certFingerprint = fp
+	s.wssBoundIP = boundIP
+	s.wssBoundPort = boundPort
+	s.wssAdvertisedURL = primary
+	s.wssCandidates = append([]string(nil), candidates...)
+	s.addrMu.Unlock()
+
+	s.bgWG.Add(1)
+	go func() {
+		defer s.bgWG.Done()
+		_ = wssSrv.Serve(wssLn)
+	}()
+
+	if persistPort && boundPort > 0 {
+		s.persistWSSPort(boundPort)
+	}
+	return nil
+}
+
+func (s *Server) ensureAutoWSSListener() error {
+	s.wssStartMu.Lock()
+	defer s.wssStartMu.Unlock()
+
+	s.addrMu.RLock()
+	alreadyStarted := s.wssLn != nil
+	s.addrMu.RUnlock()
+	if alreadyStarted {
+		return nil
+	}
+
+	preferredAddr := fmt.Sprintf("0.0.0.0:%d", DefaultWSSPort)
+	if savedPort, ok := s.readPersistedWSSPort(); ok {
+		preferredAddr = fmt.Sprintf("0.0.0.0:%d", savedPort)
+	}
+	err := s.startWSSListenerLocked(preferredAddr, true)
+	if err == nil {
+		return nil
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && opErr.Op == "listen" {
+		return s.startWSSListenerLocked("0.0.0.0:0", true)
+	}
+	return err
+}
+
+func (s *Server) refreshPairingEndpoint() {
+	s.addrMu.RLock()
+	boundIP := append(net.IP(nil), s.wssBoundIP...)
+	boundPort := s.wssBoundPort
+	certFP := s.certFingerprint
+	var relayEP *protocol.RelayEndpoint
+	if s.relayEndpoint != nil {
+		cp := *s.relayEndpoint
+		relayEP = &cp
+	}
+	s.addrMu.RUnlock()
+
+	var primary string
+	var candidates []string
+	if boundPort > 0 {
+		primary, candidates = transport.BuildWSSAdvertiseURLs(
+			boundPort,
+			s.wssPublicURLCfg,
+			boundIP,
+			transport.DiscoverReachableHostIPs(),
+		)
+		s.addrMu.Lock()
+		s.wssAdvertisedURL = primary
+		s.wssCandidates = append([]string(nil), candidates...)
+		s.addrMu.Unlock()
+	}
+	if s.pairingMgr != nil {
+		s.pairingMgr.UpdateEndpoint(primary, certFP, candidates, relayEP)
+	}
+}
+
+func (s *Server) hasActivePairedClients(ctx context.Context) bool {
+	if s.store == nil {
+		return false
+	}
+	clients, err := s.store.ListPairedClients(ctx)
+	if err != nil {
+		return false
+	}
+	for _, c := range clients {
+		if !c.Revoked {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) readPersistedWSSPort() (int, bool) {
+	if strings.TrimSpace(s.homeDir) == "" {
+		return 0, false
+	}
+	raw, err := os.ReadFile(filepath.Join(s.homeDir, wssPortStateFileName))
+	if err != nil {
+		return 0, false
+	}
+	p, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil || p < 1 || p > 65535 {
+		return 0, false
+	}
+	return p, true
+}
+
+func (s *Server) persistWSSPort(port int) {
+	if port < 1 || port > 65535 || strings.TrimSpace(s.homeDir) == "" {
+		return
+	}
+	dstPath := filepath.Join(s.homeDir, wssPortStateFileName)
+	data := []byte(strconv.Itoa(port) + "\n")
+
+	tmpFile, err := os.CreateTemp(s.homeDir, "."+wssPortStateFileName+".tmp-*")
+	if err != nil {
+		_ = os.WriteFile(dstPath, data, 0o600)
+		return
+	}
+	tmpPath := tmpFile.Name()
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	_ = os.Chmod(tmpPath, 0o600)
+	if _, err := tmpFile.Write(data); err != nil {
+		_ = tmpFile.Close()
+		_ = os.WriteFile(dstPath, data, 0o600)
+		return
+	}
+	_ = tmpFile.Sync()
+	if err := tmpFile.Close(); err != nil {
+		_ = os.WriteFile(dstPath, data, 0o600)
+		return
+	}
+	if err := os.Rename(tmpPath, dstPath); err != nil {
+		_ = os.WriteFile(dstPath, data, 0o600)
+		return
+	}
+	cleanupTmp = false
+	_ = os.Chmod(dstPath, 0o600)
+}
+
 // LoopbackAddr returns the bound TCP address of the loopback listener (`host:port`).
 func (s *Server) LoopbackAddr() string {
 	s.addrMu.RLock()
@@ -415,30 +637,47 @@ func (s *Server) LocalToken() string { return s.localToken }
 
 // WSSAddr returns the bound TCP address of the optional TLS 1.3 WSS listener.
 func (s *Server) WSSAddr() string {
-	if s.wssLn == nil {
+	s.addrMu.RLock()
+	ln := s.wssLn
+	s.addrMu.RUnlock()
+	if ln == nil {
 		return ""
 	}
-	return s.wssLn.Addr().String()
+	return ln.Addr().String()
 }
 
-// WSSURL returns the `wss://<host>:<port>/ws` URL when Direct WSS is active.
+// WSSURL returns the advertised `wss://<host>:<port>/ws` URL when Direct WSS is active.
 func (s *Server) WSSURL() string {
-	addr := s.WSSAddr()
-	if addr == "" {
+	s.addrMu.RLock()
+	advertised := s.wssAdvertisedURL
+	ln := s.wssLn
+	s.addrMu.RUnlock()
+	if advertised != "" {
+		return advertised
+	}
+	if ln == nil {
 		return ""
 	}
-	return "wss://" + addr + "/ws"
+	return "wss://" + ln.Addr().String() + "/ws"
 }
 
 // CertFingerprintSHA256 returns the `"sha256:<64-hex>"` fingerprint of the WSS certificate.
-func (s *Server) CertFingerprintSHA256() string { return s.certFingerprint }
+func (s *Server) CertFingerprintSHA256() string {
+	s.addrMu.RLock()
+	fp := s.certFingerprint
+	s.addrMu.RUnlock()
+	return fp
+}
 
 // RelayEndpoint returns a copy of the configured E2EE Relay endpoint metadata, or nil.
 func (s *Server) RelayEndpoint() *protocol.RelayEndpoint {
-	if s.relayEndpoint == nil {
+	s.addrMu.RLock()
+	ep := s.relayEndpoint
+	s.addrMu.RUnlock()
+	if ep == nil {
 		return nil
 	}
-	cp := *s.relayEndpoint
+	cp := *ep
 	return &cp
 }
 
@@ -470,6 +709,13 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	s.shutdownOnce.Do(func() {
 		close(s.shutdownCh)
 
+		s.wssStartMu.Lock()
+		s.shuttingDown = true
+		s.addrMu.RLock()
+		wssSrv := s.wssSrv
+		s.addrMu.RUnlock()
+		s.wssStartMu.Unlock()
+
 		if s.writeEndpoint {
 			_ = os.Remove(filepath.Join(s.homeDir, config.DaemonEndpointFileName))
 		}
@@ -483,8 +729,8 @@ func (s *Server) Shutdown(ctx context.Context) error {
 				errs = append(errs, err)
 			}
 		}
-		if s.wssSrv != nil {
-			if err := s.wssSrv.Shutdown(ctx); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if wssSrv != nil {
+			if err := wssSrv.Shutdown(ctx); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				errs = append(errs, err)
 			}
 		}
@@ -622,14 +868,16 @@ func (s *Server) verifyBearerOrPairedToken(ctx context.Context, candidate string
 
 func (s *Server) hostInfoSnapshot(mode protocol.TransportMode) protocol.HostInfo {
 	addr := s.LoopbackWSURL()
-	if mode == protocol.TransportWSS && s.WSSURL() != "" {
-		addr = s.WSSURL()
+	if mode == protocol.TransportWSS {
+		if wssURL := s.WSSURL(); wssURL != "" {
+			addr = wssURL
+		}
 	}
 	var relayURL, routeID, pubKey string
-	if s.relayEndpoint != nil {
-		relayURL = s.relayEndpoint.RelayURL
-		routeID = s.relayEndpoint.RouteID
-		pubKey = s.relayEndpoint.HostPublicKeyX25519
+	if relayEP := s.RelayEndpoint(); relayEP != nil {
+		relayURL = relayEP.RelayURL
+		routeID = relayEP.RouteID
+		pubKey = relayEP.HostPublicKeyX25519
 	}
 	return protocol.HostInfo{
 		ID:                    s.hostID,
@@ -638,7 +886,7 @@ func (s *Server) hostInfoSnapshot(mode protocol.TransportMode) protocol.HostInfo
 		Address:               addr,
 		RelayURL:              relayURL,
 		RelayRouteID:          routeID,
-		CertFingerprintSHA256: s.certFingerprint,
+		CertFingerprintSHA256: s.CertFingerprintSHA256(),
 		HostPublicKeyX25519:   pubKey,
 		Connected:             true,
 		DaemonVersion:         s.daemonVersion,

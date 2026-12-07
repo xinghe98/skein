@@ -71,24 +71,38 @@ On the remote machine, start `skeind` bound only to loopback:
 
 ---
 
-## 5. Channel 3: Tailscale / WireGuard Pinned `wss://`
+## 5. Channel 3: Zero-Config LAN / WireGuard / Tailscale Pinned `wss://`
 
-When running over Tailscale, WireGuard, or a trusted LAN, enable TLS 1.3 `wss://` in `~/.skein/config.toml` or via CLI flags:
+### Zero-Config LAN & WireGuard QR Pairing (Default)
+
+No `config.toml` edit is required for direct LAN or WireGuard pairing:
+
+1. Click **`Generate Pairing Code`** in Desktop (**Sidebar / Settings → `◎ Remote Hosts`**) or Mobile (**`Hosts` → `Invite`**).
+2. `skeind` automatically hot-starts a TLS 1.3 `wss://` listener on `0.0.0.0:49280` (falling back to an ephemeral port if `49280` is busy) with a long-lived self-signed **Ed25519** certificate in `~/.skein/tls/server.crt` and `~/.skein/tls/server.key` (`0600`), computing its `sha256:<64-hex>` leaf fingerprint.
+3. `skeind` discovers the host's real LAN and WireGuard/Tailscale IPv4 addresses—automatically filtering out WSL, Hyper-V, Docker, and Clash/Mihomo `198.18.0.0/15` virtual TUN adapters—and renders a ready-to-scan QR code. When both LAN and VPN interfaces are detected, multi-NIC address pills let you switch the active `wss_url` and immediately re-encode a compact QR code.
+4. **Automatic Restart Persistence & Safe Loopback Return**: Once at least one device is paired, `skeind` automatically restores the WSS listener on the same port and pinned Ed25519 certificate after restarts. Revoking all paired devices automatically returns `skeind` to loopback-only mode.
+
+### Optional Static Bind or External Public URL (DDNS / Port Forwarding)
+
+If you prefer a fixed interface bind or expose `skeind` behind DDNS / router port forwarding, configure `wss_listen` and/or `wss_public_url` in `~/.skein/config.toml` or via CLI flags:
 
 ```toml
 # ~/.skein/config.toml on the remote host
 [daemon]
 loopback_listen = "127.0.0.1:0"
 wss_listen = "100.84.12.9:49280"
+wss_public_url = ""  # Optional external/DDNS override, e.g. "wss://home.example.net:49280/ws"
 ```
 
 Or launch directly:
 
 ```bash
 ./skeind -wss-listen 100.84.12.9:49280
+# Or advertise a custom DDNS / external port-forwarded WSS URL:
+./skeind -wss-listen 0.0.0.0:49280 -wss-public-url wss://home.example.net:49280/ws
 ```
 
-On first start, `skeind` generates a long-lived **Ed25519** self-signed certificate and key in `~/.skein/tls/server.crt` and `~/.skein/tls/server.key` (`0600`), computing its `sha256:<64-hex>` leaf fingerprint. Clients enforce `TLS 1.3` and verify that pinned SHA-256 fingerprint inside `tls.Config.VerifyConnection` in constant time.
+Clients always enforce `TLS 1.3` and verify the pinned `sha256:<64-hex>` leaf certificate fingerprint inside `tls.Config.VerifyConnection` in constant time.
 
 ---
 
@@ -142,17 +156,18 @@ export SKEIN_RELAY_KEY="<optional-registration-key-or-jwt>"
 
 ---
 
-## 7. QR Pairing, 5:00 TTL & Device Management
+## 7. Zero-Config QR Pairing, 5:00 TTL & Device Management
 
-1. On the host desktop (or connected host), open **Sidebar → `◎ Remote Hosts`**.
-2. Click **`Generate Pairing Code`** (`auth.pair_invite`).
+1. On the host desktop (or connected host), open **Sidebar / Settings → `◎ Remote Hosts`**. No manual `config.toml` edit is required for LAN or WireGuard pairing.
+2. Click **`Generate Pairing Code`** (`auth.pair_invite`). If TLS 1.3 WSS is not already running, `skeind` automatically hot-starts it on `0.0.0.0:49280` (falling back to an ephemeral port if busy) and detects reachable LAN / WireGuard host IPs (excluding WSL, Hyper-V, Docker, and Clash/Mihomo `198.18.0.0/15` TUN adapters).
 3. The modal displays:
-   - A native GPU-rendered **QR code** encoding the `PairingBundle` JSON (`wss_url` + optional `relay` endpoint + certificate/public-key pins).
+   - A native GPU-rendered **QR code** encoding a compact `PairingBundle` JSON (`wss_url` + optional `relay` endpoint + certificate/public-key pins).
+   - The active **`wss://` endpoint** and—when multiple LAN / WireGuard interfaces exist—interactive **multi-NIC address switcher chips** (`host:port`) that re-encode the QR code and Copy Bundle JSON with the selected address on the spot.
    - A one-time short code **`SKN-XXXX-XXXX`** (valid for **5:00**; invalidated automatically after 5 failed attempts).
    - A live **5:00 countdown timer & progress bar** (graying out upon expiry with **`Regenerate Pairing Code`**).
    - Transport capability pills: **`✓ Direct WSS`** and **`✓ E2EE Relay Fallback`**.
-4. On the remote desktop client, open **`◎ Remote Hosts`**, paste the `PairingBundle` JSON (or import via QR), and click **`Add / Update Host Pin`** to exchange the one-time code (`auth.pair`) for a persistent 256-bit bearer token (the server stores only its SHA-256 hash in SQLite `paired_clients`).
-5. Under **`Paired Devices`**, review issued devices and click **`Revoke`** (`auth.paired_revoke`) at any time to immediately invalidate a device's bearer token.
+4. On the mobile companion (camera QR scan) or remote desktop client (**`◎ Remote Hosts`** → paste `PairingBundle` JSON), exchange the one-time code (`auth.pair`) for a persistent 256-bit bearer token (the server stores only its SHA-256 hash in SQLite `paired_clients`). Once at least one device is paired, `skeind` automatically restores WSS on the same port and pinned Ed25519 certificate across restarts.
+5. Under **`Paired Devices`**, review issued devices and click **`Revoke`** (`auth.paired_revoke`) at any time to immediately invalidate a device's bearer token. Revoking all paired devices returns `skeind` to loopback-only mode unless `wss_listen` is explicitly configured.
 
 ---
 

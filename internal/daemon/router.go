@@ -582,7 +582,7 @@ func (s *Server) routeMethod(ctx context.Context, conn *rpcConn, method string, 
 		return resp, nil
 
 	case MethodAuthPairInvite:
-		return s.pairingMgr.CreateBundle(ctx)
+		return s.CreatePairInvite(ctx)
 
 	case MethodAuthPairedList, MethodAuthPairedClients, "auth.pair_list":
 		return s.pairingMgr.ListPairedClients(ctx)

@@ -1,5 +1,7 @@
 package io.github.xinghe98.skein.protocol
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -221,11 +223,14 @@ data class RelayEndpoint(
     @SerialName("host_public_key_x25519") val hostPublicKeyX25519: String = "",
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class PairingBundle(
     @SerialName("schema_version") val schemaVersion: String = ProtocolConstants.SCHEMA_VERSION,
     @SerialName("host_name") val hostName: String = "",
     @SerialName("wss_url") val wssUrl: String = "",
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("wss_candidates") val wssCandidates: List<String> = emptyList(),
     @SerialName("cert_fingerprint_sha256") val certFingerprintSha256: String = "",
     val relay: RelayEndpoint? = null,
     @SerialName("one_time_code") val oneTimeCode: String = "",

@@ -39,6 +39,7 @@ func TestSkeindFlagsAndVersion(t *testing.T) {
 		"-home", "/tmp/skein-home",
 		"-listen", "127.0.0.1:18971",
 		"-wss-listen", "127.0.0.1:18972",
+		"-wss-public-url", "wss://home.example.com:49280/ws",
 		"-relay-url", "https://relay.example.net",
 		"-relay-key", "reg-secret-123",
 		"-version",
@@ -49,6 +50,7 @@ func TestSkeindFlagsAndVersion(t *testing.T) {
 	if opts.HomeDir != "/tmp/skein-home" ||
 		opts.ListenAddr != "127.0.0.1:18971" ||
 		opts.WSSListen != "127.0.0.1:18972" ||
+		opts.WSSPublicURL != "wss://home.example.com:49280/ws" ||
 		opts.RelayURL != "https://relay.example.net" ||
 		opts.RelayKey != "reg-secret-123" ||
 		!opts.ShowVersion {
