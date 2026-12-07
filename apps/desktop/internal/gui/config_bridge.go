@@ -174,15 +174,15 @@ func (app *App) reloadConfigsLocked() {
 		app.diagIdx = len(allDiags) - 1
 	}
 
-	if app.win != nil {
+	if win := app.window(); win != nil {
 		spec := app.currentTheme()
 		if spec.Dark {
 			mygo.Theme.SetSource(mygo.ThemeDark)
 		} else {
 			mygo.Theme.SetSource(mygo.ThemeLight)
 		}
-		syncWindowButtonsTheme(app.win, spec.Dark)
-		app.win.SetTitle(app.msgs().AppTitle())
+		syncWindowButtonsTheme(win, spec.Dark)
+		win.SetTitle(app.msgs().AppTitle())
 	}
 	app.notifyAll()
 }
@@ -296,13 +296,13 @@ func (app *App) applyAppConfig(cfg config.AppConfig) {
 	switch cfg.Language {
 	case "zh-CN", "en-US":
 		app.localeOverride = cfg.Language
-		if app.win != nil {
+		if app.window() != nil {
 			mygo.App.SetLocale(cfg.Language)
 		}
 	case "auto", "":
 		if !app.localePinnedByUser {
 			app.localeOverride = ""
-			if app.win != nil {
+			if app.window() != nil {
 				mygo.App.SetLocale("")
 			}
 		}
@@ -688,9 +688,9 @@ func (app *App) setLanguagePreference(lang string) {
 	case "auto":
 		app.localeOverride = ""
 		app.localePinnedByUser = false
-		if app.win != nil {
+		if win := app.window(); win != nil {
 			mygo.App.SetLocale("")
-			app.win.SetTitle(app.msgs().AppTitle())
+			win.SetTitle(app.msgs().AppTitle())
 		}
 	default:
 		return
@@ -706,14 +706,14 @@ func (app *App) setThemePreference(name string) {
 		return
 	}
 	app.pendingThemeName = app.currentTheme().Name
-	if app.win != nil {
+	if win := app.window(); win != nil {
 		spec := app.currentTheme()
 		if spec.Dark {
 			mygo.Theme.SetSource(mygo.ThemeDark)
 		} else {
 			mygo.Theme.SetSource(mygo.ThemeLight)
 		}
-		syncWindowButtonsTheme(app.win, spec.Dark)
+		syncWindowButtonsTheme(win, spec.Dark)
 	}
 	app.persistConfigUpdates([]configFieldUpdate{
 		{Section: "", Key: "theme", Value: strconv.Quote(app.currentTheme().Name)},
@@ -851,7 +851,7 @@ func (app *App) onLuaNotify(level, message string) {
 	case "warn", "warning":
 		msg = "⚠ " + msg
 	}
-	if app.win != nil && !app.headless {
+	if app.window() != nil && !app.headless {
 		app.postUI(func() {
 			app.showToast(msg, isErr)
 		})

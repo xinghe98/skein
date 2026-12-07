@@ -2,14 +2,12 @@ package gui
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
 
-	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/xinghe98/skein/internal/client"
@@ -571,16 +569,15 @@ func (app *App) renderSettingsNavGroup(headingFn func() string, items []settings
 			}
 			row := ui.Row().Key("settings-nav-"+it.id).
 				Role(ui.RoleTab).
-				Selected(isActive).
+				Checked(isActive).
 				Label(it.labelFn).
 				Focusable().
 				Style(
-					s.Height(32), s.Width(s.Fill), s.Padding(0, 10), s.Gap(8), s.Radius(8), s.Align(s.Center), s.Cursor(s.CursorPointer),
+					s.Height(32), s.Width(s.Fill), s.Padding(0, 10), s.Gap(8), s.BorderWidth(1), s.BorderColor(s.Transparent), s.Radius(8), s.Align(s.Center), s.Cursor(s.CursorPointer),
 					s.Hover(s.Background(s.Palette.Surface)),
 					s.Pressed(s.Background(s.Palette.SurfaceHover)),
 					s.Checked(
 						s.Background(s.Palette.SurfaceHover),
-						s.BorderWidth(1),
 						s.BorderColor(s.Palette.Border),
 						s.TextColor(s.Palette.Text),
 					),
@@ -1824,9 +1821,7 @@ func (app *App) renderSettingsProjectsPage(_ ThemeSpec) {
 								ui.Button(m.SettingsProjectNewThreadBtn()).Key("btn-settings-proj-new-" + pg.ID).
 									KeepFocus().Style(s.Padding(4, 10)).
 									OnClick(func() {
-										app.settingsOpen = false
-										app.notifyShell()
-										app.notifySettings()
+										app.closeSettings()
 										app.createNewThread(i)
 										if !app.vimEnabled {
 											app.enterComposerInsert("i")
@@ -1855,6 +1850,7 @@ func (app *App) renderSettingsHostsPage(_ ThemeSpec) {
 	ui.Watch(func() bool {
 		app.settingsRev.Get()
 		app.overlayRev.Get()
+		app.pairingTickRev.Get()
 		return app.activePairBundle != nil && app.activePairBundle.ExpiresAt.Sub(c.Now()) <= 0
 	}, func(expired, _ bool) {
 		if expired {
@@ -2027,140 +2023,7 @@ func (app *App) renderSettingsHostsPage(_ ThemeSpec) {
 	renderSettingsSection("pairing-qr", m.SettingsSecPairing(), "", func() {
 		renderSettingsGroup("pairing-qr", func() {
 			ui.Column().Style(s.Width(s.Fill), s.Padding(14, 16), s.Gap(12)).Children(func() {
-				ui.Dynamic(func() {
-					app.settingsRev.Get()
-					app.overlayRev.Get()
-					app.themeRev.Get()
-					spec := app.currentTheme()
-					now := c.Now()
-
-					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
-						genLabel := m.RemoteGeneratePairing()
-						if app.activePairBundle != nil && app.activePairBundle.ExpiresAt.Sub(now) <= 0 {
-							genLabel = m.RemoteRegeneratePairing()
-						}
-						ui.PrimaryButton(genLabel).Key("btn-gen-pair-code").Style(s.Padding(5, 12)).
-							OnClick(func() {
-								app.generatePairingInvite(c.Now())
-								app.notifySettings()
-							})
-						if app.activePairBundle != nil {
-							if app.pool == nil {
-								ui.Text(m.RemotePairingPreviewBadge()).
-									Style(s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(spec.BadgeWarning), s.Background(spec.BadgeWarning.Alpha(0.14)), s.Padding(2, 8), s.Radius(999))
-							}
-							if app.activePairBundle.WSSURL != "" {
-								ui.Text(m.RemoteChannelDirectWSS()).
-									Style(s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(spec.BadgeSuccess), s.Background(spec.BadgeSuccess.Alpha(0.14)), s.Padding(2, 8), s.Radius(999))
-							}
-							if app.activePairBundle.Relay != nil {
-								ui.Text(m.RemoteChannelRelayFallback()).
-									Style(s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(spec.BadgeSuccess), s.Background(spec.BadgeSuccess.Alpha(0.14)), s.Padding(2, 8), s.Radius(999))
-							}
-						}
-					})
-
-					if app.pairBundleErr != "" {
-						ui.Text(app.pairBundleErr).Role(ui.RoleAlert).Style(s.FontSize(11), s.TextColor(spec.BadgeDeletion))
-					}
-
-					if app.activePairBundle != nil {
-						b := app.activePairBundle
-						rem := b.ExpiresAt.Sub(now)
-						expired := rem <= 0
-						if !expired && c != nil {
-							ui.OnCleanup(c.After(rem+50*time.Millisecond, app.notifySettings))
-						}
-						if app.pairCopyTarget != "" && now.Before(app.pairCopyUntil) && c != nil {
-							ui.OnCleanup(c.After(app.pairCopyUntil.Sub(now)+50*time.Millisecond, app.notifySettings))
-						}
-						if rem < 0 {
-							rem = 0
-						}
-						progress := rem.Seconds() / 300.0
-						if progress > 1 {
-							progress = 1
-						}
-						if progress < 0 {
-							progress = 0
-						}
-
-						ui.Row().Style(s.Width(s.Fill), s.Gap(16), s.Align(s.Center), s.Wrap(true)).Children(func() {
-							qr := app.activePairQR
-							qrBox := ui.Box().Key("pairing-qr-canvas").Style(s.Width(224), s.Height(224)).
-								Role(ui.RoleImage).
-								Label(m.RemotePairingQRLabel(b.OneTimeCode)).
-								Style(s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(8), s.Align(s.Center), s.Justify(s.Center)).
-								Draw(func(p *ui.Painter, r ui.Rect) {
-									paintQRCode(p, r, qr, expired, QRForegroundColor(), QRBackgroundColor())
-								})
-							if expired {
-								qrBox.Children(func() {
-									ui.Text(m.RemotePairingExpiredBadge()).
-										Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(ContrastInk(spec.BadgeDeletion)), s.Background(spec.BadgeDeletion), s.Padding(4, 10), s.Radius(6))
-								})
-							}
-
-							ui.Column().Style(s.Grow(1), s.MinWidth(220), s.Gap(8)).Children(func() {
-								ui.Text(m.RemotePairingCodeLabel()).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-								ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
-									codeCol := s.Palette.Text
-									if expired {
-										codeCol = s.Palette.TextMuted
-									}
-									ui.Text(b.OneTimeCode).
-										Style(s.FontSize(20), s.FontWeight(s.Bold), s.TextColor(codeCol), s.Background(spec.SidebarBg), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Padding(6, 12), s.Radius(6))
-									copyCodeLabel := m.CopyLabel()
-									if app.pairCopyTarget == "code" && now.Before(app.pairCopyUntil) {
-										copyCodeLabel = m.CopiedFeedback()
-									}
-									ui.Button(copyCodeLabel).Key("btn-copy-pair-code").
-										Disabled(expired).Style(s.Padding(4, 10)).
-										OnClick(func() {
-											if app.win != nil && !app.headless {
-												mygo.Clipboard.WriteText(b.OneTimeCode)
-											}
-											app.markCopiedFeedback("code")
-										})
-									copyBundleLabel := m.RemoteCopyBundleJSON()
-									if app.pairCopyTarget == "bundle" && now.Before(app.pairCopyUntil) {
-										copyBundleLabel = m.CopiedFeedback()
-									}
-									ui.Button(copyBundleLabel).Key("btn-copy-pair-bundle").
-										Disabled(expired).Style(s.Padding(4, 10)).
-										OnClick(func() {
-											if raw, err := json.MarshalIndent(b, "", "  "); err == nil {
-												if app.win != nil && !app.headless {
-													mygo.Clipboard.WriteText(string(raw))
-												}
-												app.markCopiedFeedback("bundle")
-											}
-										})
-								})
-
-								if expired {
-									ui.Text(m.RemotePairingExpired()).
-										Role(ui.RoleAlert).
-										Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(spec.BadgeDeletion))
-								} else {
-									ui.Text(m.RemotePairingCountdown(formatPairingCountdown(rem))).
-										Role(ui.RoleTimer).
-										Style(s.FontSize(12), s.TextColor(s.Palette.Text))
-								}
-
-								barColor := s.Palette.Accent
-								if expired {
-									barColor = s.Palette.TextMuted
-								} else if rem < 45*time.Second {
-									barColor = spec.BadgeWarning
-								}
-								ui.ProgressBar(progress).
-									Style(s.Width(s.Fill), s.Height(6), s.TextColor(barColor)).
-									Label(m.RemotePairingCountdown(formatPairingCountdown(rem)))
-							})
-						})
-					}
-				})
+				app.renderPairingQRSection(c, true, 220)
 			})
 		})
 	})

@@ -2,6 +2,7 @@ package gui
 
 import (
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -632,23 +633,50 @@ func (app *App) buildHarnessGroups(threads []*threadItem, sortOrder client.Sideb
 	return groups
 }
 
-func (app *App) renderSidebarCollapsibleGroup(
-	spec ThemeSpec,
-	g sidebarThreadGroup,
-	active *threadItem,
-	hasQuery bool,
+func (app *App) buildSidebarGroupsForMode(mode client.SidebarGroupMode) []sidebarThreadGroup {
+	allMatched := app.collectSidebarMatchedThreads()
+	if len(allMatched) == 0 {
+		return nil
+	}
+	sortOrder := client.NormalizeSidebarSortOrder(app.sidebarSort)
+	switch mode {
+	case client.SidebarGroupStatus:
+		return app.buildStatusGroups(allMatched, sortOrder)
+	case client.SidebarGroupHost:
+		return app.buildHostGroups(allMatched, sortOrder)
+	case client.SidebarGroupHarness:
+		return app.buildHarnessGroups(allMatched, sortOrder)
+	default:
+		return nil
+	}
+}
+
+func (app *App) renderSidebarCollapsibleGroupByKey(
+	viewMode client.SidebarGroupMode,
+	collapseKey string,
 ) {
-	rowHover, _ := sidebarRowStateBg(spec, app.insetCards)
-	collapsed := !hasQuery && app.collapsedGroups[g.CollapseKey]
-	foldGlyph := "▾"
-	if collapsed {
-		foldGlyph = "▸"
+	resolveGroup := func() (sidebarThreadGroup, bool) {
+		for _, g := range app.buildSidebarGroupsForMode(viewMode) {
+			if g.CollapseKey == collapseKey {
+				return g, true
+			}
+		}
+		return sidebarThreadGroup{}, false
 	}
 
-	ui.Column().Key("sgroup-"+g.CollapseKey).Style(s.Width(s.Fill), s.Gap(Space1)).Children(func() {
-		hdr := ui.ButtonBase().Key("sgroup-toggle-"+g.CollapseKey).
+	ui.Column().Key("sgroup-"+collapseKey).Style(s.Width(s.Fill), s.Gap(Space1)).Children(func() {
+		hdr := ui.ButtonBase().Key("sgroup-toggle-"+collapseKey).
 			Group().
-			Label(g.Title).
+			Label(func() string {
+				app.sidebarRev.Get()
+				app.shellRev.Get()
+				app.themeRev.Get()
+				ensureString(&app.sidebarQuery).Get()
+				if g, ok := resolveGroup(); ok {
+					return g.Title
+				}
+				return ""
+			}).
 			KeepFocus().
 			TabStop(false).
 			Style(
@@ -659,56 +687,146 @@ func (app *App) renderSidebarCollapsibleGroup(
 				s.Align(s.Center),
 				s.Cursor(s.CursorPointer),
 				transitionInteractiveColors().attr(),
-				s.Hover(s.Background(rowHover)),
-				s.Pressed(s.Background(rowHover)),
+				s.Dynamic(func() s.Attr {
+					app.themeRev.Get()
+					app.shellRev.Get()
+					rowHover, _ := sidebarRowStateBg(app.currentTheme(), app.insetCards)
+					return s.Of(s.Hover(s.Background(rowHover)), s.Pressed(s.Background(rowHover)))
+				}),
 			)
 
 		hdr.Children(func() {
-			ui.Text(foldGlyph).
-				Style(
-					s.FontSize(11),
+			ui.Text(func() string {
+				app.sidebarRev.Get()
+				app.shellRev.Get()
+				hasQuery := strings.TrimSpace(ensureString(&app.sidebarQuery).Get()) != ""
+				if !hasQuery && app.collapsedGroups[collapseKey] {
+					return "▸"
+				}
+				return "▾"
+			}).Style(
+				s.FontSize(11),
+				s.SingleLine(true),
+				s.NoShrink(true),
+				s.Width(10),
+				s.TextColor(s.Palette.TextMuted),
+				s.GroupHover(s.TextColor(s.Palette.Text)),
+			)
+
+			ui.Show(func() bool {
+				app.sidebarRev.Get()
+				app.shellRev.Get()
+				ensureString(&app.sidebarQuery).Get()
+				g, ok := resolveGroup()
+				return ok && g.StatusBucket != ""
+			}, func() {
+				ui.Box().Style(
+					s.Width(6),
+					s.Height(6),
+					s.NoShrink(true),
+					s.Radius(RadiusPill),
+					s.Background(func() s.Color {
+						app.sidebarRev.Get()
+						app.shellRev.Get()
+						app.themeRev.Get()
+						ensureString(&app.sidebarQuery).Get()
+						spec := app.currentTheme()
+						g, ok := resolveGroup()
+						if !ok {
+							return spec.Tokens.StatusDone
+						}
+						switch g.StatusBucket {
+						case "needs_you":
+							return spec.Tokens.StatusApproval
+						case "working":
+							return spec.Tokens.StatusWorking
+						default:
+							return spec.Tokens.StatusDone
+						}
+					}),
+				)
+			})
+
+			ui.DynamicOn(func() string {
+				app.sidebarRev.Get()
+				app.shellRev.Get()
+				ensureString(&app.sidebarQuery).Get()
+				g, ok := resolveGroup()
+				if !ok || g.Badge == "" || !g.BadgeIsHarness {
+					return ""
+				}
+				return g.Key
+			}, func(harnessKey string) {
+				if harnessKey == "" {
+					return
+				}
+				renderBrandLogo(protocol.ResolveHarnessBrand(protocol.HarnessKind(harnessKey)), 13)
+			})
+
+			ui.Text(func() string {
+				app.sidebarRev.Get()
+				app.shellRev.Get()
+				app.themeRev.Get()
+				ensureString(&app.sidebarQuery).Get()
+				if g, ok := resolveGroup(); ok {
+					return g.Title
+				}
+				return ""
+			}).Style(
+				s.FontSize(11),
+				s.FontWeight(600),
+				s.SingleLine(true),
+				s.MinWidth(0),
+				s.TextColor(s.Palette.TextMuted),
+				s.GroupHover(s.TextColor(s.Palette.Text)),
+			).TruncateMiddle()
+
+			ui.Show(func() bool {
+				app.sidebarRev.Get()
+				app.shellRev.Get()
+				ensureString(&app.sidebarQuery).Get()
+				g, ok := resolveGroup()
+				return ok && g.Badge != "" && !g.BadgeIsHarness
+			}, func() {
+				ui.Text(func() string {
+					app.sidebarRev.Get()
+					app.shellRev.Get()
+					ensureString(&app.sidebarQuery).Get()
+					if g, ok := resolveGroup(); ok {
+						return g.Badge
+					}
+					return ""
+				}).Style(
+					s.FontSize(9),
+					s.FontWeight(500),
 					s.SingleLine(true),
 					s.NoShrink(true),
-					s.Width(10),
 					s.TextColor(s.Palette.TextMuted),
-					s.GroupHover(s.TextColor(s.Palette.Text)),
+					s.Padding(1, Space1),
+					s.Radius(RadiusSM),
+					s.Dynamic(func() s.Attr {
+						app.themeRev.Get()
+						spec := app.currentTheme()
+						return s.Of(
+							s.Background(spec.Tokens.TrayBg),
+							s.BorderWidth(1),
+							s.BorderColor(spec.Tokens.HairlineBorder),
+						)
+					}),
 				)
-
-			if g.StatusBucket != "" {
-				var dotCol s.Color
-				switch g.StatusBucket {
-				case "needs_you":
-					dotCol = spec.Tokens.StatusApproval
-				case "working":
-					dotCol = spec.Tokens.StatusWorking
-				default:
-					dotCol = spec.Tokens.StatusDone
-				}
-				ui.Box().Style(s.Width(6), s.Height(6), s.NoShrink(true), s.Radius(RadiusPill), s.Background(dotCol))
-			}
-
-			if g.Badge != "" && g.BadgeIsHarness {
-				renderBrandLogo(protocol.ResolveHarnessBrand(protocol.HarnessKind(g.Key)), 13)
-			}
-
-			ui.Text(g.Title).
-				Style(
-					s.FontSize(11),
-					s.FontWeight(600),
-					s.SingleLine(true),
-					s.MinWidth(0),
-					s.TextColor(s.Palette.TextMuted),
-					s.GroupHover(s.TextColor(s.Palette.Text)),
-				).TruncateMiddle()
-
-			if g.Badge != "" && !g.BadgeIsHarness {
-				ui.Text(g.Badge).
-					Style(s.FontSize(9), s.FontWeight(500), s.SingleLine(true), s.NoShrink(true), s.TextColor(s.Palette.TextMuted), s.Background(spec.Tokens.TrayBg), s.BorderWidth(1), s.BorderColor(spec.Tokens.HairlineBorder), s.Padding(1, Space1), s.Radius(RadiusSM))
-			}
+			})
 
 			ui.Spacer()
 
-			ui.Textf("%d", len(g.Threads)).Key("sgroup-count-"+g.CollapseKey).
+			ui.Text(func() string {
+				app.sidebarRev.Get()
+				app.shellRev.Get()
+				ensureString(&app.sidebarQuery).Get()
+				if g, ok := resolveGroup(); ok {
+					return strconv.Itoa(len(g.Threads))
+				}
+				return "0"
+			}).Key("sgroup-count-"+collapseKey).
 				Style(s.FontSize(11), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true), s.TextColor(s.Palette.TextMuted)).
 				ContentTransition(contentTransitionNumeric())
 		})
@@ -717,23 +835,38 @@ func (app *App) renderSidebarCollapsibleGroup(
 			if app.collapsedGroups == nil {
 				app.collapsedGroups = make(map[string]bool)
 			}
-			app.collapsedGroups[g.CollapseKey] = !app.collapsedGroups[g.CollapseKey]
+			app.collapsedGroups[collapseKey] = !app.collapsedGroups[collapseKey]
 			app.rebuildFlatThreads()
 			app.returnToNormalFocus(vim.CtxSidebar)
 			app.notifySidebar()
 		})
 
-		if collapsed {
-			return
-		}
-
-		ui.Column().Key("sgroup-threads-"+g.CollapseKey).
-			Style(s.Width(s.Fill), s.Gap(Space1), transitionDisclosureBody().attr()).
-			Children(func() {
-				for _, th := range g.Threads {
-					th := th
-					app.renderT3ThreadRow(spec, th, active, false, false)
-				}
-			})
+		ui.Show(func() bool {
+			app.sidebarRev.Get()
+			app.shellRev.Get()
+			hasQuery := strings.TrimSpace(ensureString(&app.sidebarQuery).Get()) != ""
+			return hasQuery || !app.collapsedGroups[collapseKey]
+		}, func() {
+			ui.Column().Key("sgroup-threads-"+collapseKey).
+				Style(s.Width(s.Fill), s.Gap(Space1), transitionDisclosureBody().attr()).
+				Children(func() {
+					ui.Dynamic(func() {
+						app.sidebarRev.Get()
+						app.themeRev.Get()
+						app.shellRev.Get()
+						ensureString(&app.sidebarQuery).Get()
+						g, ok := resolveGroup()
+						if !ok {
+							return
+						}
+						spec := app.currentTheme()
+						active := app.activeThread()
+						for _, th := range g.Threads {
+							th := th
+							app.renderT3ThreadRow(spec, th, active, false, false)
+						}
+					})
+				})
+		})
 	})
 }

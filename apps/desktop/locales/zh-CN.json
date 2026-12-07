@@ -136,6 +136,7 @@
   "hostPhaseConnectingLocal": "本机连接中",
   "hostPhaseDisconnected": "未连接",
   "copyLabel": "复制",
+  "selectAllLabel": "全选",
   "remoteCopyBundleJSON": "复制配对 JSON",
   "copiedFeedback": "✓ 已复制",
   "remoteBundleShortCodeHint": "检测到一次性短码（SKN-...）。请粘贴完整 PairingBundle JSON 或直接扫码配对。",

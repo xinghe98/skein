@@ -200,7 +200,9 @@ func (app *App) renderAccessChipAndPopover(_ ThemeSpec, _ *threadItem, compact b
 		readChip := func() accessChipSnap {
 			app.composerRev.Get()
 			app.overlayRev.Get()
+			app.sidebarRev.Get()
 			app.shellRev.Get()
+			app.themeRev.Get()
 			curTh := app.activeThread()
 			m := app.msgs()
 			syncing := app.isActiveHostSyncing()
@@ -231,6 +233,13 @@ func (app *App) renderAccessChipAndPopover(_ ThemeSpec, _ *threadItem, compact b
 		}
 
 		isCompact := func() bool {
+			app.shellRev.Get()
+			if app.sidebarWidthSig != nil {
+				app.sidebarWidthSig.Get()
+			}
+			if app.rightPanelWidthSig != nil {
+				app.rightPanelWidthSig.Get()
+			}
 			winW := c.Size().Get().Width
 			if winW > 0 {
 				centerW := app.estimatedCenterWidth(winW)
@@ -308,6 +317,8 @@ func (app *App) renderAccessChipAndPopover(_ ThemeSpec, _ *threadItem, compact b
 				ui.Text(func() string {
 					app.composerRev.Get()
 					app.overlayRev.Get()
+					app.shellRev.Get()
+					app.themeRev.Get()
 					return app.msgs().ComposerPlanShort()
 				}).Style(
 					s.FontSize(11),
@@ -333,6 +344,8 @@ func (app *App) renderAccessChipAndPopover(_ ThemeSpec, _ *threadItem, compact b
 			panel.Key("composer-access-popover").
 				Label(func() string {
 					app.overlayRev.Get()
+					app.shellRev.Get()
+					app.themeRev.Get()
 					return app.msgs().ComposerAccessLabel()
 				}).
 				Style(
@@ -363,22 +376,52 @@ func (app *App) renderAccessChipAndPopover(_ ThemeSpec, _ *threadItem, compact b
 					key:   "access-opt-supervised",
 					mode:  protocol.AccessAsk,
 					glyph: iconShieldCheck,
-					title: func() string { app.overlayRev.Get(); return app.msgs().ComposerAccessSupervised() },
-					hint:  func() string { app.overlayRev.Get(); return app.msgs().ComposerAccessSupervisedHint() },
+					title: func() string {
+						app.overlayRev.Get()
+						app.shellRev.Get()
+						app.themeRev.Get()
+						return app.msgs().ComposerAccessSupervised()
+					},
+					hint: func() string {
+						app.overlayRev.Get()
+						app.shellRev.Get()
+						app.themeRev.Get()
+						return app.msgs().ComposerAccessSupervisedHint()
+					},
 				},
 				{
 					key:   "access-opt-edits",
 					mode:  protocol.AccessAutoEdit,
 					glyph: iconPencilLine,
-					title: func() string { app.overlayRev.Get(); return app.msgs().ComposerAccessEdits() },
-					hint:  func() string { app.overlayRev.Get(); return app.msgs().ComposerAccessEditsHint() },
+					title: func() string {
+						app.overlayRev.Get()
+						app.shellRev.Get()
+						app.themeRev.Get()
+						return app.msgs().ComposerAccessEdits()
+					},
+					hint: func() string {
+						app.overlayRev.Get()
+						app.shellRev.Get()
+						app.themeRev.Get()
+						return app.msgs().ComposerAccessEditsHint()
+					},
 				},
 				{
 					key:   "access-opt-full",
 					mode:  protocol.AccessFullAuto,
 					glyph: iconShieldOff,
-					title: func() string { app.overlayRev.Get(); return app.msgs().ComposerAccessFull() },
-					hint:  func() string { app.overlayRev.Get(); return app.msgs().ComposerAccessFullHint() },
+					title: func() string {
+						app.overlayRev.Get()
+						app.shellRev.Get()
+						app.themeRev.Get()
+						return app.msgs().ComposerAccessFull()
+					},
+					hint: func() string {
+						app.overlayRev.Get()
+						app.shellRev.Get()
+						app.themeRev.Get()
+						return app.msgs().ComposerAccessFullHint()
+					},
 				},
 			}
 
@@ -386,6 +429,8 @@ func (app *App) renderAccessChipAndPopover(_ ThemeSpec, _ *threadItem, compact b
 			ui.Watch(func() bool {
 				app.composerRev.Get()
 				app.overlayRev.Get()
+				app.sidebarRev.Get()
+				app.shellRev.Get()
 				return app.isSessionPlanOn(app.activeThread())
 			}, func(on, _ bool) {
 				if planSig.Peek() != on {
@@ -405,6 +450,8 @@ func (app *App) renderAccessChipAndPopover(_ ThemeSpec, _ *threadItem, compact b
 						isSelected := func() bool {
 							app.composerRev.Get()
 							app.overlayRev.Get()
+							app.sidebarRev.Get()
+							app.shellRev.Get()
 							return app.effectiveBaseAccess(app.activeThread()) == opt.mode
 						}
 						row := ui.Row().Key(opt.key).
@@ -503,16 +550,22 @@ func (app *App) renderAccessChipAndPopover(_ ThemeSpec, _ *threadItem, compact b
 						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(SpaceHair)).Children(func() {
 							ui.Text(func() string {
 								app.overlayRev.Get()
+								app.shellRev.Get()
+								app.themeRev.Get()
 								return app.msgs().ComposerPlanMode()
 							}).Style(s.FontSize(12), s.FontWeight(600), s.TextColor(s.Palette.Text))
 							ui.Text(func() string {
 								app.overlayRev.Get()
+								app.shellRev.Get()
+								app.themeRev.Get()
 								return app.msgs().ComposerPlanModeHint()
 							}).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
 						})
 						ui.Switch(planSig, "").Key("switch-plan-mode").
 							Label(func() string {
 								app.overlayRev.Get()
+								app.shellRev.Get()
+								app.themeRev.Get()
 								return app.msgs().ComposerPlanMode()
 							}).
 							KeepFocus().

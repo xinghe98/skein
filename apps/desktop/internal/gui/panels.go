@@ -168,7 +168,7 @@ func (app *App) renderTabButton(idx int, labelFn func() string) {
 	}
 	btn := ui.Button(labelFn).Key(fmt.Sprintf("right-tab-%d", idx)).
 		Role(ui.RoleTab).
-		Selected(selectedFn).
+		Checked(selectedFn).
 		KeepFocus().
 		Style(
 			s.Padding(4, 10),
@@ -714,24 +714,19 @@ func (app *App) renderDiffOrderToggleBtn() {
 }
 
 func (app *App) renderFilesTab() {
-	ui.Dynamic(func() {
+	ui.Show(func() bool {
 		app.diffRev.Get()
-		app.themeRev.Get()
-		app.shellRev.Get()
-		app.overlayRev.Get()
-		app.vimRev.Get()
-		spec := app.currentTheme()
-		m := app.msgs()
-		if len(app.diffFiles) == 0 {
-			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(20, Space4)).Children(func() {
-				ui.Text(m.DiffEmptyHint()).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
-			})
-			return
-		}
-		ordered := app.orderedDiffFiles()
-
+		return len(app.diffFiles) == 0
+	}, func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(20, Space4)).Children(func() {
+			ui.Text(func() string {
+				app.shellRev.Get()
+				return app.msgs().DiffEmptyHint()
+			}).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+		})
+	}, func() {
 		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-			// Files header bar with Smart / A–Z ordering toggle
+			// Files header bar with Smart / A–Z ordering toggle (mounted persistently outside ScrollView)
 			ui.Row().
 				Style(
 					s.Width(s.Fill),
@@ -739,47 +734,61 @@ func (app *App) renderFilesTab() {
 					s.Gap(Space2),
 					s.Align(s.Center),
 					s.Background(s.Palette.Surface),
-					s.BorderColor(spec.Tokens.HairlineBorder),
+					s.BorderColor(func() s.Color {
+						app.themeRev.Get()
+						return app.currentTheme().Tokens.HairlineBorder
+					}),
 					s.BorderWidth(0, 0, 1, 0),
 				).
 				Children(func() {
-					ui.Text(m.SettingsRowDiffOrder()).
+					ui.Text(func() string {
+						app.shellRev.Get()
+						return app.msgs().SettingsRowDiffOrder()
+					}).
 						Style(s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(s.Palette.TextMuted), s.Grow(1))
 					app.renderDiffOrderToggleBtn()
 				})
 
 			ui.ScrollView().Key("right-files-scroll").TrackScroll(app.filesListScroll).Style(s.Grow(1), s.Width(s.Fill), s.Padding(SpaceSnug, Space3)).Children(func() {
-				if app.diffOrderMode == DiffOrderAlpha {
-					ui.Column().Style(s.Width(s.Fill), s.Gap(SpaceTight)).Children(func() {
-						for _, item := range ordered {
-							app.renderOrderedDiffFileRow(spec, item, true)
+				ui.Dynamic(func() {
+					app.diffRev.Get()
+					app.themeRev.Get()
+					app.shellRev.Get()
+					spec := app.currentTheme()
+					m := app.msgs()
+					ordered := app.orderedDiffFiles()
+					if app.diffOrderMode == DiffOrderAlpha {
+						ui.Column().Style(s.Width(s.Fill), s.Gap(SpaceTight)).Children(func() {
+							for _, item := range ordered {
+								app.renderOrderedDiffFileRow(spec, item, true)
+							}
+						})
+						return
+					}
+
+					var core, supporting, muted []OrderedDiffFile
+					for _, item := range ordered {
+						switch item.Importance {
+						case DiffImportanceCore:
+							core = append(core, item)
+						case DiffImportanceSupporting:
+							supporting = append(supporting, item)
+						default:
+							muted = append(muted, item)
+						}
+					}
+
+					ui.Column().Style(s.Width(s.Fill), s.Gap(Space3)).Children(func() {
+						if len(core) > 0 {
+							app.renderDiffFileTierGroup(spec, "core", m.DiffTierCore(), s.Palette.Text, core)
+						}
+						if len(supporting) > 0 {
+							app.renderDiffFileTierGroup(spec, "supporting", m.DiffTierSupporting(), s.Palette.TextMuted, supporting)
+						}
+						if len(muted) > 0 {
+							app.renderDiffFileTierGroup(spec, "muted", m.DiffTierMuted(), spec.Tokens.MutedFileText, muted)
 						}
 					})
-					return
-				}
-
-				var core, supporting, muted []OrderedDiffFile
-				for _, item := range ordered {
-					switch item.Importance {
-					case DiffImportanceCore:
-						core = append(core, item)
-					case DiffImportanceSupporting:
-						supporting = append(supporting, item)
-					default:
-						muted = append(muted, item)
-					}
-				}
-
-				ui.Column().Style(s.Width(s.Fill), s.Gap(Space3)).Children(func() {
-					if len(core) > 0 {
-						app.renderDiffFileTierGroup(spec, "core", m.DiffTierCore(), s.Palette.Text, core)
-					}
-					if len(supporting) > 0 {
-						app.renderDiffFileTierGroup(spec, "supporting", m.DiffTierSupporting(), s.Palette.TextMuted, supporting)
-					}
-					if len(muted) > 0 {
-						app.renderDiffFileTierGroup(spec, "muted", m.DiffTierMuted(), spec.Tokens.MutedFileText, muted)
-					}
 				})
 			})
 		})
@@ -825,12 +834,12 @@ func (app *App) renderOrderedDiffFileRow(spec ThemeSpec, item OrderedDiffFile, s
 		s.Pressed(s.Background(spec.Tokens.TrayBg)),
 	)
 	if selected {
-		rowStateStyle = s.Of(s.Background(s.Palette.SurfaceHover), s.BorderWidth(1), s.BorderColor(spec.Tokens.HairlineBorder))
+		rowStateStyle = s.Of(s.Background(s.Palette.SurfaceHover), s.BorderColor(spec.Tokens.HairlineBorder))
 	}
 
 	row := ui.Row().Key(fmt.Sprintf("diff-file-%d", i)).
 		Role(ui.RoleButton).
-		Selected(selected).
+		Checked(selected).
 		Label(f.Path).
 		KeepFocus().
 		TabStop(false).
@@ -838,6 +847,8 @@ func (app *App) renderOrderedDiffFileRow(spec ThemeSpec, item OrderedDiffFile, s
 			s.Width(s.Fill),
 			s.Padding(Space2, SpaceSnug),
 			s.Gap(Space2),
+			s.BorderWidth(1),
+			s.BorderColor(s.Transparent),
 			s.Radius(NestedRadius(RadiusCard, Space2)),
 			s.Align(s.Center),
 			s.Cursor(s.CursorPointer),
@@ -859,11 +870,29 @@ func (app *App) renderOrderedDiffFileRow(spec ThemeSpec, item OrderedDiffFile, s
 			statusCol = spec.Tokens.MutedFileText
 		}
 		ui.Text(f.Status).Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(statusCol))
-		if app.isFlashActive() && app.flashRuntime != nil && app.flashRuntime.Query() != "" {
-			ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
-				app.renderFlashTextLine(spec, fmt.Sprintf("file:%d", i), f.Path, 12, nameCol, false)
-			})
-		} else {
+		type diffFileFlashKey struct {
+			flashQuery string
+			themeRev   uint64
+		}
+		ui.DynamicOn(func() diffFileFlashKey {
+			app.overlayRev.Get()
+			app.vimRev.Get()
+			fq := ""
+			if app.isFlashActive() && app.flashRuntime != nil {
+				fq = app.flashRuntime.Query()
+			}
+			return diffFileFlashKey{
+				flashQuery: fq,
+				themeRev:   app.themeRev.Get(),
+			}
+		}, func(fk diffFileFlashKey) {
+			curSpec := app.currentTheme()
+			if fk.flashQuery != "" {
+				ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+					app.renderFlashTextLine(curSpec, fmt.Sprintf("file:%d", i), f.Path, 12, nameCol, false)
+				})
+				return
+			}
 			ui.Text(base).Style(s.FontSize(13), s.FontWeight(s.Bold), s.SingleLine(true), s.TextColor(nameCol))
 			if dir != "." && dir != "" {
 				ui.Text(dir).
@@ -872,7 +901,7 @@ func (app *App) renderOrderedDiffFileRow(spec ThemeSpec, item OrderedDiffFile, s
 			} else {
 				ui.Spacer()
 			}
-		}
+		})
 		if showTierTag && item.Importance != DiffImportanceCore {
 			tag := m.DiffTierSupporting()
 			if isMuted {

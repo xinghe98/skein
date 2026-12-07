@@ -892,14 +892,59 @@ func planStepGlyphAndColor(spec ThemeSpec, status string, threadRunning bool) (s
 }
 
 type timelineRowItem struct {
-	threadID string
-	th       *threadItem
-	msg      *timelineMessage
+	threadID   string
+	msgID      int
+	role       protocol.MessageRole
+	isPeerCard bool
 }
 
 type timelineRowKey struct {
 	threadID string
 	msgID    int
+}
+
+func (app *App) resolveTimelineMessage(threadID string, msgID int, msgIdxFn func() int) (*threadItem, *timelineMessage) {
+	th := app.activeThread()
+	if th == nil || th.ID != threadID {
+		th = nil
+		for _, cand := range app.flatThreads {
+			if cand != nil && cand.ID == threadID {
+				th = cand
+				break
+			}
+		}
+		if th == nil {
+			for _, pg := range app.projects {
+				if pg == nil {
+					continue
+				}
+				for _, cand := range pg.Threads {
+					if cand != nil && cand.ID == threadID {
+						th = cand
+						break
+					}
+				}
+				if th != nil {
+					break
+				}
+			}
+		}
+	}
+	if th == nil || len(th.Messages) == 0 {
+		return th, nil
+	}
+	if msgIdxFn != nil {
+		idx := ui.Untrack(msgIdxFn)
+		if idx >= 0 && idx < len(th.Messages) && th.Messages[idx] != nil && th.Messages[idx].ID == msgID {
+			return th, th.Messages[idx]
+		}
+	}
+	for _, m := range th.Messages {
+		if m != nil && m.ID == msgID {
+			return th, m
+		}
+	}
+	return th, nil
 }
 
 func (app *App) renderChatPane(_ ThemeSpec) {
@@ -913,13 +958,17 @@ func (app *App) renderChatPane(_ ThemeSpec) {
 		if th == nil || len(th.Messages) == 0 {
 			return nil
 		}
-		out := make([]timelineRowItem, len(th.Messages))
-		for i, msg := range th.Messages {
-			out[i] = timelineRowItem{
-				threadID: th.ID,
-				th:       th,
-				msg:      msg,
+		out := make([]timelineRowItem, 0, len(th.Messages))
+		for _, msg := range th.Messages {
+			if msg == nil {
+				continue
 			}
+			out = append(out, timelineRowItem{
+				threadID:   th.ID,
+				msgID:      msg.ID,
+				role:       msg.Role,
+				isPeerCard: msg.PeerCard != nil,
+			})
 		}
 		return out
 	}, nil)
@@ -955,13 +1004,9 @@ func (app *App) renderChatPane(_ ThemeSpec) {
 
 		timelineRow.Children(func() {
 			listEl := bindList(&app.timelineList, ui.List(listItems, func(it timelineRowItem) timelineRowKey {
-				msgID := 0
-				if it.msg != nil {
-					msgID = it.msg.ID
-				}
-				return timelineRowKey{threadID: it.threadID, msgID: msgID}
+				return timelineRowKey{threadID: it.threadID, msgID: it.msgID}
 			}, func(it timelineRowItem, r ui.ListRow) {
-				app.renderTimelineMessage(app.currentTheme(), it.th, r.Index, it.msg)
+				app.renderTimelineMessage(app.currentTheme(), it, r.Index)
 			}))
 			listEl = listEl.FollowEnd()
 			if app.motionEnabled {
@@ -1068,9 +1113,7 @@ func (app *App) renderChatPane(_ ThemeSpec) {
 				tailID := 0
 				if cnt > 0 {
 					tid = items[0].threadID
-					if items[cnt-1].msg != nil {
-						tailID = items[cnt-1].msg.ID
-					}
+					tailID = items[cnt-1].msgID
 				} else if th := app.activeThread(); th != nil {
 					tid = th.ID
 				}
@@ -1423,37 +1466,65 @@ func (app *App) renderTimelineSearchBar(_ ThemeSpec) {
 					TruncateMiddle()
 			})
 
-			ui.Dynamic(func() {
+			searchCountState := func() (hasQuery bool, cur, total int) {
 				app.timelineRev.Get()
 				app.overlayRev.Get()
-				app.themeRev.Get()
 				activeQuery := app.activeTimelineSearchQuery()
 				if strings.TrimSpace(activeQuery) == "" {
-					return
+					return false, 0, 0
 				}
-				m := app.msgs()
-				spec := app.currentTheme()
 				matches := app.timelineSearchMatches(activeQuery)
-				if len(matches) > 0 {
-					cur := max(0, min(app.timelineSearchMatchIdx, len(matches)-1)) + 1
-					ui.Text(m.TimelineSearchMatches(cur, len(matches))).Key("timeline-search-count").
-						Role(ui.RoleStatus).
-						Style(
-							style.FontSize(11),
-							style.FontWeight(style.Bold),
-							style.SingleLine(true),
-							style.TextColor(style.Palette.Accent),
-							style.Background(style.Palette.Accent.Alpha(0.14)),
-							style.Padding(2, 6),
-							style.Radius(4),
-						).
-						ContentTransition(contentTransitionNumeric())
-				} else {
-					ui.Text(m.TimelineSearchNoMatch()).
-						Key("timeline-search-nomatch").
-						Role(ui.RoleStatus).
-						Style(style.FontSize(11), style.FontWeight(style.Bold), style.SingleLine(true), style.TextColor(spec.BadgeDeletion))
+				if len(matches) == 0 {
+					return true, 0, 0
 				}
+				return true, max(0, min(app.timelineSearchMatchIdx, len(matches)-1)) + 1, len(matches)
+			}
+
+			ui.Show(func() bool {
+				hasQuery, _, total := searchCountState()
+				return hasQuery && total > 0
+			}, func() {
+				ui.Text(func() string {
+					app.themeRev.Get()
+					app.shellRev.Get()
+					_, cur, total := searchCountState()
+					if total == 0 {
+						return ""
+					}
+					return app.msgs().TimelineSearchMatches(cur, total)
+				}).Key("timeline-search-count").
+					Role(ui.RoleStatus).
+					Style(
+						style.FontSize(11),
+						style.FontWeight(style.Bold),
+						style.SingleLine(true),
+						style.TextColor(style.Palette.Accent),
+						style.Background(style.Palette.Accent.Alpha(0.14)),
+						style.Padding(2, 6),
+						style.Radius(4),
+					).
+					ContentTransition(contentTransitionNumeric())
+			})
+
+			ui.Show(func() bool {
+				hasQuery, _, total := searchCountState()
+				return hasQuery && total == 0
+			}, func() {
+				ui.Text(func() string {
+					app.themeRev.Get()
+					app.shellRev.Get()
+					return app.msgs().TimelineSearchNoMatch()
+				}).Key("timeline-search-nomatch").
+					Role(ui.RoleStatus).
+					Style(
+						style.FontSize(11),
+						style.FontWeight(style.Bold),
+						style.SingleLine(true),
+						style.TextColor(func() style.Color {
+							app.themeRev.Get()
+							return app.currentTheme().BadgeDeletion
+						}),
+					)
 			})
 
 			ui.Button("✕").Key("btn-timeline-search-close").
@@ -1469,10 +1540,12 @@ func (app *App) renderTimelineSearchBar(_ ThemeSpec) {
 		})
 }
 
-func (app *App) renderTimelineMessage(_ ThemeSpec, th *threadItem, msgIdxFn func() int, msg *timelineMessage) {
+func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxFn func() int) {
 	c := ui.Current()
-	if msg == nil {
-		return
+	threadID := item.threadID
+	msgID := item.msgID
+	resolve := func() (*threadItem, *timelineMessage) {
+		return app.resolveTimelineMessage(threadID, msgID, msgIdxFn)
 	}
 
 	isVisualFn := func() bool {
@@ -1504,7 +1577,11 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, th *threadItem, msgIdxFn func
 		if !app.vimEnabled || app.focusedCodeMsgIdx != msgIdxFn() || app.focusedCodeIdx < 0 {
 			return false
 		}
-		return app.focusedCodeIdx < len(extractFencedCodeBlocks(msg.Content))
+		_, curMsg := resolve()
+		if curMsg == nil {
+			return false
+		}
+		return app.focusedCodeIdx < len(extractFencedCodeBlocks(curMsg.Content))
 	}
 	flashQueryFn := func() string {
 		app.overlayRev.Get()
@@ -1519,8 +1596,8 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, th *threadItem, msgIdxFn func
 		// Focus marker: a 3x16 Accent@0.6 tick inside the 8px left slot, aligned
 		// with the message's first line, instead of a full-height left border
 		// (which ran parallel to the expanded thinking rail).
-		tickY := timelineFocusTickOffset(msg.Role)
-		col := ui.Column().Key(fmt.Sprintf("timeline-msg-col-%d", msg.ID)).
+		tickY := timelineFocusTickOffset(item.role)
+		col := ui.Column().Key(fmt.Sprintf("timeline-msg-col-%d", msgID)).
 			Style(style.Grow(1), style.MaxWidth(760), style.Gap(8), style.Padding(0, 0, 0, timelineFocusSlotW))
 
 		tickFocused := false
@@ -1548,12 +1625,12 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, th *threadItem, msgIdxFn func
 		})
 
 		col.Children(func() {
-			if msg.PeerCard != nil {
-				app.renderTimelinePeerCard(app.currentTheme(), th, msgIdxFn, msg, isVisualFn)
+			if item.isPeerCard {
+				app.renderTimelinePeerCard(app.currentTheme(), threadID, msgID, msgIdxFn, isVisualFn)
 				return
 			}
 
-			if msg.Role == protocol.RoleUser {
+			if item.role == protocol.RoleUser {
 				ui.Row().Style(style.Width(style.Fill)).Children(func() {
 					ui.Spacer()
 					bubbleCol := ui.Column().
@@ -1566,13 +1643,14 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, th *threadItem, msgIdxFn func
 							style.Dynamic(func() style.Attr {
 								app.timelineRev.Get()
 								app.themeRev.Get()
+								_, curMsg := resolve()
 								visual := isVisualFn()
 								focused := isFocusedFn()
 								spec := app.currentTheme()
 								bubbleBorder := style.Palette.Border
 								if visual {
 									bubbleBorder = spec.StatusVisual
-								} else if msg.DeliveryFailed {
+								} else if curMsg != nil && curMsg.DeliveryFailed {
 									bubbleBorder = spec.BadgeDeletion
 								} else if focused {
 									bubbleBorder = style.Palette.Accent
@@ -1586,16 +1664,27 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, th *threadItem, msgIdxFn func
 					bubbleCol.Children(func() {
 						ui.Show(func() bool {
 							app.timelineRev.Get()
-							return msg.Steered
+							_, curMsg := resolve()
+							return curMsg != nil && curMsg.Steered
 						}, func() {
 							ui.Text(func() string {
 								app.themeRev.Get()
 								return app.msgs().ComposerSteeredBadge()
 							}).Style(style.FontSize(10), style.FontWeight(style.Bold), style.TextColor(style.Palette.Accent))
 						})
-						if len(msg.Attachments) > 0 {
+						ui.DynamicOn(func() string {
+							app.timelineRev.Get()
+							_, curMsg := resolve()
+							if curMsg == nil || len(curMsg.Attachments) == 0 {
+								return ""
+							}
+							return strings.Join(curMsg.Attachments, "\x00")
+						}, func(attKey string) {
+							if attKey == "" {
+								return
+							}
 							ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
-								for _, att := range msg.Attachments {
+								for _, att := range strings.Split(attKey, "\x00") {
 									ui.Text(att).
 										Style(
 											style.FontSize(11),
@@ -1606,62 +1695,86 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, th *threadItem, msgIdxFn func
 										)
 								}
 							})
-						}
+						})
 
 						type userBodyKey struct {
-							isVisual       bool
-							hasFocusedCode bool
-							flashQuery     string
-							searchQuery    string
-							themeRev       uint64
+							isVisual         bool
+							hasFocusedCode   bool
+							flashQuery       string
+							searchQuery      string
+							highlightContent string
+							themeRev         uint64
 						}
 						ui.DynamicOn(func() userBodyKey {
 							app.timelineRev.Get()
 							app.overlayRev.Get()
+							fq := flashQueryFn()
+							sq := app.activeTimelineSearchQuery()
+							hc := ""
+							if fq != "" || sq != "" {
+								if _, curMsg := resolve(); curMsg != nil {
+									hc = curMsg.Content
+								}
+							}
 							return userBodyKey{
-								isVisual:       isVisualFn(),
-								hasFocusedCode: hasFocusedCodeFn(),
-								flashQuery:     flashQueryFn(),
-								searchQuery:    app.activeTimelineSearchQuery(),
-								themeRev:       app.themeRev.Get(),
+								isVisual:         isVisualFn(),
+								hasFocusedCode:   hasFocusedCodeFn(),
+								flashQuery:       fq,
+								searchQuery:      sq,
+								highlightContent: hc,
+								themeRev:         app.themeRev.Get(),
 							}
 						}, func(k userBodyKey) {
 							spec := app.currentTheme()
 							if k.isVisual {
-								app.renderTimelineVisualCardBody(spec, msg)
+								app.renderTimelineVisualCardBody(spec, threadID, msgID, msgIdxFn)
 								return
 							}
 							if k.hasFocusedCode {
-								app.renderTimelineCodeFocusedPill(msg.ID)
+								app.renderTimelineCodeFocusedPill(msgID)
 							}
 							if k.flashQuery != "" {
 								idx := ui.Untrack(msgIdxFn)
-								if app.renderFlashHighlightedRich(spec, fmt.Sprintf("msg:%d", idx), msg.Content, style.Palette.Text) {
-									return
+								if _, curMsg := resolve(); curMsg != nil {
+									if app.renderFlashHighlightedRich(spec, fmt.Sprintf("msg:%d", idx), curMsg.Content, style.Palette.Text) {
+										return
+									}
 								}
 							}
 							if k.searchQuery != "" {
-								if renderSearchHighlightedRich(spec, msg.Content, k.searchQuery, style.Palette.Text) {
-									return
+								if _, curMsg := resolve(); curMsg != nil {
+									if renderSearchHighlightedRich(spec, curMsg.Content, k.searchQuery, style.Palette.Text) {
+										return
+									}
 								}
 							}
 							ui.Text(func() string {
 								app.timelineRev.Get()
-								return msg.Content
+								_, curMsg := resolve()
+								if curMsg == nil {
+									return ""
+								}
+								return curMsg.Content
 							}).Selectable()
 						})
 
 						type optimisticKey struct {
-							optimistic bool
-							failed     bool
-							themeRev   uint64
+							optimistic  bool
+							failed      bool
+							clientMsgID string
+							themeRev    uint64
 						}
 						ui.DynamicOn(func() optimisticKey {
 							app.timelineRev.Get()
+							_, curMsg := resolve()
+							if curMsg == nil {
+								return optimisticKey{}
+							}
 							return optimisticKey{
-								optimistic: msg.IsOptimistic,
-								failed:     msg.DeliveryFailed,
-								themeRev:   app.themeRev.Get(),
+								optimistic:  curMsg.IsOptimistic,
+								failed:      curMsg.DeliveryFailed,
+								clientMsgID: curMsg.ClientMsgID,
+								themeRev:    app.themeRev.Get(),
 							}
 						}, func(k optimisticKey) {
 							if !k.optimistic {
@@ -1670,24 +1783,25 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, th *threadItem, msgIdxFn func
 							spec := app.currentTheme()
 							m := app.msgs()
 							if k.failed {
+								clientMsgID := k.clientMsgID
 								ui.Row().Role(ui.RoleAlert).Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
-									ui.Button(m.OptimisticDeliveryFailed()).Key("btn-retry-"+msg.ClientMsgID).
+									ui.Button(m.OptimisticDeliveryFailed()).Key("btn-retry-"+clientMsgID).
 										KeepFocus().
 										Style(style.TextColor(spec.BadgeDeletion), style.Padding(2, 8)).
 										OnClick(func() {
-											app.retryOptimisticMessage(msg.ClientMsgID)
+											app.retryOptimisticMessage(clientMsgID)
 										})
-									ui.Button(m.OptimisticDismiss()).Key("btn-dismiss-" + msg.ClientMsgID).
+									ui.Button(m.OptimisticDismiss()).Key("btn-dismiss-" + clientMsgID).
 										KeepFocus().Style(style.Padding(2, 8)).
 										OnClick(func() {
-											app.dismissOptimisticMessage(msg.ClientMsgID)
+											app.dismissOptimisticMessage(clientMsgID)
 										})
 								})
 								return
 							}
 							ui.Row().Style(style.Width(style.Fill), style.Justify(style.End), style.Align(style.Center)).Children(func() {
 								renderGentleEllipsisLoader(
-									fmt.Sprintf("optimistic-dots-%d", msg.ID),
+									fmt.Sprintf("optimistic-dots-%d", msgID),
 									style.Palette.TextMuted,
 									m.OptimisticPending(),
 									func() bool {
@@ -1704,30 +1818,54 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, th *threadItem, msgIdxFn func
 			}
 
 			// Assistant: Harness provenance + Thinking disclosure + Activity summary & details + Content + Files Changed Chip
-			app.renderAssistantHarnessAndThought(app.currentTheme(), th, msg)
-			app.renderTimelineActivitySection(app.currentTheme(), msg)
+			app.renderAssistantHarnessAndThought(app.currentTheme(), threadID, msgID, msgIdxFn)
+			ui.DynamicOn(func() *timelineMessage {
+				app.timelineRev.Get()
+				app.sidebarRev.Get()
+				app.shellRev.Get()
+				_, curMsg := resolve()
+				return curMsg
+			}, func(curMsg *timelineMessage) {
+				if curMsg == nil {
+					return
+				}
+				app.renderTimelineActivitySection(app.currentTheme(), curMsg)
+			})
 
 			type asstBodyKey struct {
-				isVisual       bool
-				hasFocusedCode bool
-				flashQuery     string
-				searchQuery    string
-				themeRev       uint64
+				isVisual         bool
+				hasFocusedCode   bool
+				flashQuery       string
+				searchQuery      string
+				highlightContent string
+				themeRev         uint64
 			}
 			ui.DynamicOn(func() asstBodyKey {
 				app.timelineRev.Get()
 				app.overlayRev.Get()
+				fq := flashQueryFn()
+				sq := app.activeTimelineSearchQuery()
+				hc := ""
+				if fq != "" || sq != "" {
+					if _, curMsg := resolve(); curMsg != nil {
+						hc = curMsg.Content
+						if sq != "" && curMsg.ThoughtOpen && curMsg.ThoughtText != "" {
+							hc += "\x00" + curMsg.ThoughtText
+						}
+					}
+				}
 				return asstBodyKey{
-					isVisual:       isVisualFn(),
-					hasFocusedCode: hasFocusedCodeFn(),
-					flashQuery:     flashQueryFn(),
-					searchQuery:    app.activeTimelineSearchQuery(),
-					themeRev:       app.themeRev.Get(),
+					isVisual:         isVisualFn(),
+					hasFocusedCode:   hasFocusedCodeFn(),
+					flashQuery:       fq,
+					searchQuery:      sq,
+					highlightContent: hc,
+					themeRev:         app.themeRev.Get(),
 				}
 			}, func(k asstBodyKey) {
 				spec := app.currentTheme()
 				if k.isVisual {
-					ui.Column().Key(fmt.Sprintf("timeline-visual-card-%d", msg.ID)).
+					ui.Column().Key(fmt.Sprintf("timeline-visual-card-%d", msgID)).
 						Style(
 							style.Width(style.Fill),
 							style.Padding(10, 12),
@@ -1738,40 +1876,66 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, th *threadItem, msgIdxFn func
 							style.BorderColor(spec.StatusVisual),
 						).
 						Children(func() {
-							app.renderTimelineVisualCardBody(spec, msg)
+							app.renderTimelineVisualCardBody(spec, threadID, msgID, msgIdxFn)
 						})
 					return
 				}
 				if k.hasFocusedCode {
-					app.renderTimelineCodeFocusedPill(msg.ID)
+					app.renderTimelineCodeFocusedPill(msgID)
 				}
 				if k.flashQuery != "" {
 					idx := ui.Untrack(msgIdxFn)
-					if app.renderFlashHighlightedRich(spec, fmt.Sprintf("msg:%d", idx), msg.Content, style.Palette.Text) {
-						return
+					if _, curMsg := resolve(); curMsg != nil {
+						if app.renderFlashHighlightedRich(spec, fmt.Sprintf("msg:%d", idx), curMsg.Content, style.Palette.Text) {
+							return
+						}
 					}
 				}
 				if k.searchQuery != "" {
-					app.renderAssistantSearchSnippetPill(spec, msg, k.searchQuery)
+					if _, curMsg := resolve(); curMsg != nil {
+						app.renderAssistantSearchSnippetPill(spec, curMsg, k.searchQuery)
+					}
 				}
 				markdown.Stream(
 					func() string {
 						app.timelineRev.Get()
-						return msg.Content
+						_, curMsg := resolve()
+						if curMsg == nil {
+							return ""
+						}
+						return curMsg.Content
 					},
 					func() bool {
 						app.timelineRev.Get()
-						return msg.Done || !app.shouldAnimateThinkingIn(c)
+						_, curMsg := resolve()
+						if curMsg == nil {
+							return true
+						}
+						return curMsg.Done || !app.shouldAnimateThinkingIn(c)
 					},
 					&app.mdOpts,
 				)
 			})
 
-			ui.Show(func() bool {
+			type diffSummaryRef struct {
+				show bool
+				th   *threadItem
+				msg  *timelineMessage
+			}
+			ui.DynamicOn(func() diffSummaryRef {
 				app.timelineRev.Get()
-				return msg.ShowFilesChip && th != nil
-			}, func() {
-				app.renderTimelineDiffSummary(app.currentTheme(), th, msg)
+				app.sidebarRev.Get()
+				app.shellRev.Get()
+				curTh, curMsg := resolve()
+				if curTh == nil || curMsg == nil || !curMsg.ShowFilesChip {
+					return diffSummaryRef{}
+				}
+				return diffSummaryRef{show: true, th: curTh, msg: curMsg}
+			}, func(ref diffSummaryRef) {
+				if !ref.show {
+					return
+				}
+				app.renderTimelineDiffSummary(app.currentTheme(), ref.th, ref.msg)
 			})
 		})
 	})
@@ -1839,34 +2003,34 @@ func (app *App) formatPeerSenderTag(pc *timelinePeerCard) string {
 	}
 }
 
-func (app *App) renderTimelinePeerCard(_ ThemeSpec, th *threadItem, msgIdxFn func() int, msg *timelineMessage, isVisualFn func() bool) {
-	if msg == nil || msg.PeerCard == nil {
-		return
-	}
-
+func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, msgIdxFn func() int, isVisualFn func() bool) {
 	reg := app.vim.Registry()
-	pc := msg.PeerCard
+	resolvePeer := func() (*threadItem, *timelineMessage, *timelinePeerCard) {
+		curTh, curMsg := app.resolveTimelineMessage(threadID, msgID, msgIdxFn)
+		if curMsg == nil {
+			return curTh, nil, nil
+		}
+		return curTh, curMsg, curMsg.PeerCard
+	}
 
 	showBodyFn := func() bool {
 		app.timelineRev.Get()
-		return app.isPeerCardExpanded(msg) || isVisualFn()
-	}
-	summary := pc.Summary
-	if summary == "" {
-		summary = summarizePeerBody(pc.Body)
+		_, curMsg, _ := resolvePeer()
+		return app.isPeerCardExpanded(curMsg) || isVisualFn()
 	}
 
-	ui.Column().Key(fmt.Sprintf("peer-card-%d", msg.ID)).
+	ui.Column().Key(fmt.Sprintf("peer-card-%d", msgID)).
 		Style(style.Width(style.Fill), style.Gap(Space1)).
 		Children(func() {
-			headerRow := ui.Row().Key(fmt.Sprintf("peer-card-toggle-%d", msg.ID)).
+			headerRow := ui.Row().Key(fmt.Sprintf("peer-card-toggle-%d", msgID)).
 				Role(ui.RoleButton).
 				Expanded(showBodyFn).
 				Label(func() string {
 					app.timelineRev.Get()
 					app.themeRev.Get()
+					_, curMsg, pc := resolvePeer()
 					senderTag := app.formatPeerSenderTag(pc)
-					if app.isPeerCardExpanded(msg) {
+					if app.isPeerCardExpanded(curMsg) {
 						return app.msgs().PeerCardCollapseLabel(senderTag)
 					}
 					return app.msgs().PeerCardExpandLabel(senderTag)
@@ -1900,10 +2064,14 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, th *threadItem, msgIdxFn fun
 
 			headerRow.OnClick(func() {
 				app.focusedMsgIdx = ui.Untrack(msgIdxFn)
+				_, curMsg, _ := resolvePeer()
+				if curMsg == nil {
+					return
+				}
 				if app.peerCardExpanded == nil {
 					app.peerCardExpanded = make(map[string]bool)
 				}
-				fk := msg.peerFoldKey()
+				fk := curMsg.peerFoldKey()
 				app.peerCardExpanded[fk] = !app.peerCardExpanded[fk]
 				app.notifyTimeline()
 			})
@@ -1916,7 +2084,9 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, th *threadItem, msgIdxFn fun
 				}).Style(style.FontSize(11), style.NoShrink(true), style.TextColor(style.Palette.TextMuted))
 
 				senderTagFn := func() string {
+					app.timelineRev.Get()
 					app.themeRev.Get()
+					_, _, pc := resolvePeer()
 					return app.formatPeerSenderTag(pc)
 				}
 				ui.Text(senderTagFn).
@@ -1925,10 +2095,16 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, th *threadItem, msgIdxFn fun
 					Tooltip(senderTagFn)
 
 				ui.Text(func() string {
+					app.timelineRev.Get()
 					app.themeRev.Get()
-					lbl, _, _, _ := app.peerKindBadge(app.currentTheme(), pc.Kind)
+					_, _, pc := resolvePeer()
+					var kind protocol.PeerMessageKind
+					if pc != nil {
+						kind = pc.Kind
+					}
+					lbl, _, _, _ := app.peerKindBadge(app.currentTheme(), kind)
 					return lbl
-				}).Key(fmt.Sprintf("peer-card-kind-%d", msg.ID)).
+				}).Key(fmt.Sprintf("peer-card-kind-%d", msgID)).
 					Style(
 						style.FontSize(10),
 						style.FontWeight(style.Bold),
@@ -1937,8 +2113,14 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, th *threadItem, msgIdxFn fun
 						style.Padding(1, SpaceTight),
 						style.Radius(RadiusSM),
 						style.Dynamic(func() style.Attr {
+							app.timelineRev.Get()
 							app.themeRev.Get()
-							_, kindFg, kindBg, kindBorder := app.peerKindBadge(app.currentTheme(), pc.Kind)
+							_, _, pc := resolvePeer()
+							var kind protocol.PeerMessageKind
+							if pc != nil {
+								kind = pc.Kind
+							}
+							_, kindFg, kindBg, kindBorder := app.peerKindBadge(app.currentTheme(), kind)
 							return style.Of(
 								style.TextColor(kindFg),
 								style.Background(kindBg),
@@ -1947,11 +2129,22 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, th *threadItem, msgIdxFn fun
 							)
 						}),
 					)
-				if summary != "" {
-					ui.Text(summary).
+				summaryFn := func() string {
+					app.timelineRev.Get()
+					_, _, pc := resolvePeer()
+					if pc == nil {
+						return ""
+					}
+					if pc.Summary != "" {
+						return pc.Summary
+					}
+					return summarizePeerBody(pc.Body)
+				}
+				ui.Show(func() bool { return summaryFn() != "" }, func() {
+					ui.Text(summaryFn).
 						Style(style.FontSize(12), style.SingleLine(true), style.MinWidth(0), style.TextColor(style.Palette.TextMuted), style.Grow(1)).
 						TruncateMiddle()
-				}
+				})
 			})
 
 			ui.Dynamic(func() {
@@ -1962,15 +2155,14 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, th *threadItem, msgIdxFn fun
 					return
 				}
 				if q := app.activeTimelineSearchQuery(); q != "" {
-					app.renderAssistantSearchSnippetPill(app.currentTheme(), msg, q)
+					if _, curMsg, _ := resolvePeer(); curMsg != nil {
+						app.renderAssistantSearchSnippetPill(app.currentTheme(), curMsg, q)
+					}
 				}
 			})
 
 			ui.Show(showBodyFn, func() {
-				targetHostID, targetSID := peerCardJumpTarget(th, pc)
-				canJump := targetSID != ""
-
-				ui.Column().Key(fmt.Sprintf("peer-card-body-%d", msg.ID)).
+				ui.Column().Key(fmt.Sprintf("peer-card-body-%d", msgID)).
 					Style(
 						style.Width(style.Fill),
 						style.Padding(Space2, Space3),
@@ -1993,21 +2185,29 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, th *threadItem, msgIdxFn fun
 						}),
 					).
 					Children(func() {
-						if pc.FromTitle != "" {
-							metaLine := pc.FromTitle
-							if pc.ToTitle != "" {
-								metaLine = pc.FromTitle + " → " + pc.ToTitle
+						metaLineFn := func() string {
+							app.timelineRev.Get()
+							_, _, pc := resolvePeer()
+							if pc == nil || pc.FromTitle == "" {
+								return ""
 							}
-							ui.Text(metaLine).
+							if pc.ToTitle != "" {
+								return pc.FromTitle + " → " + pc.ToTitle
+							}
+							return pc.FromTitle
+						}
+						ui.Show(func() bool { return metaLineFn() != "" }, func() {
+							ui.Text(metaLineFn).
 								Style(style.FontSize(11), style.SingleLine(true), style.MinWidth(0), style.TextColor(style.Palette.TextMuted)).
 								TruncateMiddle()
-						}
+						})
 
 						type peerBodyKey struct {
-							isVisual    bool
-							flashQuery  string
-							searchQuery string
-							themeRev    uint64
+							isVisual      bool
+							flashQuery    string
+							searchQuery   string
+							highlightBody string
+							themeRev      uint64
 						}
 						ui.DynamicOn(func() peerBodyKey {
 							app.timelineRev.Get()
@@ -2017,38 +2217,70 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, th *threadItem, msgIdxFn fun
 							if app.isFlashActive() && app.flashRuntime != nil {
 								fq = app.flashRuntime.Query()
 							}
+							sq := app.activeTimelineSearchQuery()
+							hb := ""
+							if fq != "" || sq != "" {
+								if _, _, pc := resolvePeer(); pc != nil {
+									hb = pc.Body
+								}
+							}
 							return peerBodyKey{
-								isVisual:    isVisualFn(),
-								flashQuery:  fq,
-								searchQuery: app.activeTimelineSearchQuery(),
-								themeRev:    app.themeRev.Get(),
+								isVisual:      isVisualFn(),
+								flashQuery:    fq,
+								searchQuery:   sq,
+								highlightBody: hb,
+								themeRev:      app.themeRev.Get(),
 							}
 						}, func(k peerBodyKey) {
 							spec := app.currentTheme()
 							if k.isVisual {
-								app.renderTimelineVisualCardBody(spec, msg)
-								return
-							}
-							if strings.TrimSpace(pc.Body) == "" {
+								app.renderTimelineVisualCardBody(spec, threadID, msgID, msgIdxFn)
 								return
 							}
 							if k.flashQuery != "" {
-								idx := ui.Untrack(msgIdxFn)
-								if app.renderFlashHighlightedRich(spec, fmt.Sprintf("msg:%d", idx), pc.Body, style.Palette.Text) {
-									return
+								if _, _, pc := resolvePeer(); pc != nil && strings.TrimSpace(pc.Body) != "" {
+									idx := ui.Untrack(msgIdxFn)
+									if app.renderFlashHighlightedRich(spec, fmt.Sprintf("msg:%d", idx), pc.Body, style.Palette.Text) {
+										return
+									}
 								}
 							}
 							if k.searchQuery != "" {
-								if renderSearchHighlightedRich(spec, pc.Body, k.searchQuery, style.Palette.Text) {
-									return
+								if _, _, pc := resolvePeer(); pc != nil && strings.TrimSpace(pc.Body) != "" {
+									if renderSearchHighlightedRich(spec, pc.Body, k.searchQuery, style.Palette.Text) {
+										return
+									}
 								}
 							}
-							ui.Text(pc.Body).
-								Selectable().
-								Style(style.FontSize(12), style.TextColor(style.Palette.Text))
+							ui.Show(func() bool {
+								app.timelineRev.Get()
+								_, _, pc := resolvePeer()
+								return pc != nil && strings.TrimSpace(pc.Body) != ""
+							}, func() {
+								ui.Text(func() string {
+									app.timelineRev.Get()
+									_, _, pc := resolvePeer()
+									if pc == nil {
+										return ""
+									}
+									return pc.Body
+								}).Selectable().
+									Style(style.FontSize(12), style.TextColor(style.Palette.Text))
+							})
 						})
 
-						if len(pc.Artifacts) > 0 {
+						ui.DynamicOn(func() string {
+							app.timelineRev.Get()
+							_, _, pc := resolvePeer()
+							if pc == nil || len(pc.Artifacts) == 0 {
+								return ""
+							}
+							return strings.Join(pc.Artifacts, "\x00")
+						}, func(artKey string) {
+							if artKey == "" {
+								return
+							}
+							artifacts := strings.Split(artKey, "\x00")
 							ui.Column().Style(style.Width(style.Fill), style.Gap(Space1)).Children(func() {
 								ui.Text(func() string {
 									app.themeRev.Get()
@@ -2064,9 +2296,9 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, th *threadItem, msgIdxFn fun
 											style.BorderColor(spec.Tokens.HairlineBorder),
 										)
 									})
-									for ai, art := range pc.Artifacts {
+									for ai, art := range artifacts {
 										ui.Text(art).
-											Key(fmt.Sprintf("peer-artifact-%d-%d", msg.ID, ai)).
+											Key(fmt.Sprintf("peer-artifact-%d-%d", msgID, ai)).
 											Style(
 												style.FontSize(11),
 												style.SingleLine(true),
@@ -2081,9 +2313,23 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, th *threadItem, msgIdxFn fun
 									}
 								})
 							})
-						}
+						})
 
-						if canJump {
+						type peerJumpKey struct {
+							hostID string
+							sid    string
+						}
+						ui.DynamicOn(func() peerJumpKey {
+							app.timelineRev.Get()
+							app.sidebarRev.Get()
+							curTh, _, pc := resolvePeer()
+							hid, sid := peerCardJumpTarget(curTh, pc)
+							return peerJumpKey{hostID: hid, sid: sid}
+						}, func(jk peerJumpKey) {
+							if jk.sid == "" {
+								return
+							}
+							targetHostID, targetSID := jk.hostID, jk.sid
 							ui.Row().Style(style.Width(style.Fill), style.Justify(style.End), style.Align(style.Center)).Children(func() {
 								ui.Show(func() bool {
 									app.sidebarRev.Get()
@@ -2092,7 +2338,7 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, th *threadItem, msgIdxFn fun
 									ui.Button(func() string {
 										app.themeRev.Get()
 										return app.msgs().PeerCardJumpToThread() + " ↗"
-									}).Key(fmt.Sprintf("btn-peer-jump-%d", msg.ID)).
+									}).Key(fmt.Sprintf("btn-peer-jump-%d", msgID)).
 										KeepFocus().
 										Style(
 											style.Padding(Space1, Space2),
@@ -2118,7 +2364,7 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, th *threadItem, msgIdxFn fun
 									ui.Button(func() string {
 										app.themeRev.Get()
 										return app.msgs().PeerCardJumpToThread()
-									}).Key(fmt.Sprintf("btn-peer-jump-%d", msg.ID)).
+									}).Key(fmt.Sprintf("btn-peer-jump-%d", msgID)).
 										Disabled(true).
 										KeepFocus().
 										Label(func() string {
@@ -2146,13 +2392,13 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, th *threadItem, msgIdxFn fun
 										)
 								})
 							})
-						}
+						})
 					})
 			})
 		})
 }
 
-func (app *App) renderTimelineVisualCardBody(_ ThemeSpec, msg *timelineMessage) {
+func (app *App) renderTimelineVisualCardBody(_ ThemeSpec, threadID string, msgID int, msgIdxFn func() int) {
 	ctrl := app.timelineVisualCtrl
 	if ctrl == nil {
 		return
@@ -2161,7 +2407,7 @@ func (app *App) renderTimelineVisualCardBody(_ ThemeSpec, msg *timelineMessage) 
 		ui.Text(func() string {
 			app.themeRev.Get()
 			return "● " + app.msgs().TimelineVisualBanner()
-		}).Key(fmt.Sprintf("timeline-visual-banner-%d", msg.ID)).
+		}).Key(fmt.Sprintf("timeline-visual-banner-%d", msgID)).
 			Role(ui.RoleStatus).
 			Style(
 				style.FontSize(11),
@@ -2192,13 +2438,18 @@ func (app *App) renderTimelineVisualCardBody(_ ThemeSpec, msg *timelineMessage) 
 			version:     ctrl.state.Version(),
 		}
 	}, func(_, _ visualSyncKey) {
-		ctrl.syncBeforeTimelineVisualBuild(app.currentTheme(), msg.Content, app.msgs().TimelineVisualBanner())
+		_, curMsg := app.resolveTimelineMessage(threadID, msgID, msgIdxFn)
+		content := ""
+		if curMsg != nil {
+			content = curMsg.Content
+		}
+		ctrl.syncBeforeTimelineVisualBuild(app.currentTheme(), content, app.msgs().TimelineVisualBanner())
 		if ctrl.focusPending && ctrl.handle.Valid() {
 			ctrl.focusPending = false
 			ctrl.handle.Focus()
 		}
 	})
-	ctrl.buildView(fmt.Sprintf("timeline-visual-editor-%d", msg.ID)).Style(style.Width(style.Fill))
+	ctrl.buildView(fmt.Sprintf("timeline-visual-editor-%d", msgID)).Style(style.Width(style.Fill))
 }
 
 func (app *App) renderTimelineCodeFocusedPill(msgID int) {
@@ -3736,65 +3987,25 @@ func (app *App) renderFloatingComposer(_ ThemeSpec, _ *threadItem) {
 // renderComposerFooter renders Zeron's quiet single-row footer bar beneath the composer pill:
 // Left: [Access + Plan] [Host › Project › Branch (Place)] [optional shared warning] | Right: [Provider · Model · Effort]
 func (app *App) renderComposerFooter(_ ThemeSpec, _ *threadItem) {
-	c := ui.Current()
-	type footerKey struct {
-		visible      bool
-		threadID     string
-		projectID    string
-		themeRev     uint64
-		compact      bool
-		ultraCompact bool
-		centerW      int
-	}
-	ui.DynamicOn(func() footerKey {
+	ui.Show(func() bool {
 		app.shellRev.Get()
 		app.sidebarRev.Get()
-		th := app.activeThread()
-		pg := app.activeProject()
-		if th == nil && pg == nil {
-			return footerKey{}
-		}
-		winW := c.Size().Get().Width
-		centerW := app.estimatedCenterWidth(winW)
-		compact := (winW > 0 && winW < 1080) || (centerW > 0 && centerW < 560)
-		ultraCompact := centerW > 0 && centerW < 450
-		tid := ""
-		if th != nil {
-			tid = th.ID
-		}
-		pid := ""
-		if pg != nil {
-			pid = pg.ID
-		}
-		return footerKey{
-			visible:      true,
-			threadID:     tid,
-			projectID:    pid,
-			themeRev:     app.themeRev.Get(),
-			compact:      compact,
-			ultraCompact: ultraCompact,
-			centerW:      int(centerW),
-		}
-	}, func(k footerKey) {
-		if !k.visible {
-			return
-		}
-		spec := app.currentTheme()
-		th := app.activeThread()
+		return app.activeThread() != nil || app.activeProject() != nil
+	}, func() {
 		ui.Row().Key("composer-footer").
 			Style(style.Width(style.Fill), style.Padding(0, Space1), style.Gap(Space1), style.Align(style.Center)).
 			Children(func() {
 				ui.Row().Key("composer-footer-left").
 					Style(style.Grow(1), style.MinWidth(0), style.Align(style.Center), style.Gap(Space1)).
 					Children(func() {
-						app.renderAccessChipAndPopover(spec, th, k.compact)
-						app.renderWhereChipAndPopover(spec, th, float32(k.centerW), k.compact, k.ultraCompact)
+						app.renderAccessChipAndPopover(ThemeSpec{}, nil, false)
+						app.renderWhereChipAndPopover(ThemeSpec{}, nil, 0, false, false)
 					})
 
 				ui.Row().Key("composer-footer-right").
 					Style(style.NoShrink(true), style.Align(style.Center)).
 					Children(func() {
-						app.renderModelPickerChipAndPopover(spec, th, k.compact, k.ultraCompact)
+						app.renderModelPickerChipAndPopover(ThemeSpec{}, nil, false, false)
 					})
 			})
 	})
@@ -4110,17 +4321,11 @@ func (app *App) renderTimelineTurnRail(_ ThemeSpec, listItems *ui.Memo[[]timelin
 				items := listItems.Get()
 				out := make([]turnRailEntry, len(items))
 				for i, it := range items {
-					msgID := 0
-					var role protocol.MessageRole
-					if it.msg != nil {
-						msgID = it.msg.ID
-						role = it.msg.Role
-					}
 					out[i] = turnRailEntry{
 						idx:      i,
 						threadID: it.threadID,
-						msgID:    msgID,
-						role:     role,
+						msgID:    it.msgID,
+						role:     it.role,
 					}
 				}
 				return out

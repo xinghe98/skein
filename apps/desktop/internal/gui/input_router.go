@@ -104,7 +104,7 @@ func (app *App) buildVimKeyEventFromKeyDown(now time.Time, ev ui.InputEvent) (vi
 
 func (app *App) scheduleTimeoutWakeup(now time.Time) {
 	app.cancelTimeoutTimer()
-	if app.vim == nil || app.headless || app.win == nil {
+	if app.vim == nil || app.headless || app.window() == nil {
 		return
 	}
 	deadline := app.vim.PendingDeadline()

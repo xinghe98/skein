@@ -612,6 +612,13 @@ func (app *App) renderWhereChipAndPopover(_ ThemeSpec, _ *threadItem, centerW fl
 		return app.activeThread() != nil || app.activeProject() != nil
 	}, func() {
 		readLayout := func() (effCenterW float32, isCompact, isUltra bool) {
+			app.shellRev.Get()
+			if app.sidebarWidthSig != nil {
+				app.sidebarWidthSig.Get()
+			}
+			if app.rightPanelWidthSig != nil {
+				app.rightPanelWidthSig.Get()
+			}
 			winW := c.Size().Get().Width
 			if winW > 0 {
 				cw := app.estimatedCenterWidth(winW)
@@ -632,7 +639,9 @@ func (app *App) renderWhereChipAndPopover(_ ThemeSpec, _ *threadItem, centerW fl
 			app.composerRev.Get()
 			app.overlayRev.Get()
 			app.sidebarRev.Get()
+			app.timelineRev.Get()
 			app.shellRev.Get()
+			app.themeRev.Get()
 			curTh := app.activeThread()
 			m := app.msgs()
 			_, isCompact, isUltra := readLayout()
@@ -755,6 +764,7 @@ func (app *App) renderWhereChipAndPopover(_ ThemeSpec, _ *threadItem, centerW fl
 		ui.Show(func() bool {
 			app.composerRev.Get()
 			app.sidebarRev.Get()
+			app.shellRev.Get()
 			curTh := app.activeThread()
 			return curTh != nil && curTh.SharedWorktreeCount > 1
 		}, func() {
@@ -762,6 +772,8 @@ func (app *App) renderWhereChipAndPopover(_ ThemeSpec, _ *threadItem, centerW fl
 				app.composerRev.Get()
 				app.sidebarRev.Get()
 				app.overlayRev.Get()
+				app.shellRev.Get()
+				app.themeRev.Get()
 				curTh := app.activeThread()
 				if curTh == nil {
 					return "⚠"
@@ -779,6 +791,8 @@ func (app *App) renderWhereChipAndPopover(_ ThemeSpec, _ *threadItem, centerW fl
 				app.composerRev.Get()
 				app.sidebarRev.Get()
 				app.overlayRev.Get()
+				app.shellRev.Get()
+				app.themeRev.Get()
 				curTh := app.activeThread()
 				m := app.msgs()
 				if app.isActiveHostSyncing() {
@@ -853,6 +867,8 @@ func (app *App) renderWhereChipAndPopover(_ ThemeSpec, _ *threadItem, centerW fl
 			panel.Key("composer-where-popover").
 				Label(func() string {
 					app.overlayRev.Get()
+					app.shellRev.Get()
+					app.themeRev.Get()
 					return app.msgs().WorktreeSwitcherTitle()
 				}).
 				Style(
@@ -1099,6 +1115,8 @@ func (app *App) renderWhereRootMenu() {
 			Children(func() {
 				ui.Text(func() string {
 					app.overlayRev.Get()
+					app.shellRev.Get()
+					app.themeRev.Get()
 					return app.msgs().WorktreeSwitcherTitle()
 				}).Style(s.FontSize(11), s.FontWeight(600), s.SingleLine(true), s.TextColor(s.Palette.TextMuted))
 			})
@@ -1108,6 +1126,8 @@ func (app *App) renderWhereRootMenu() {
 		// so typing never resets focus.
 		searchLabelFn := func() string {
 			app.overlayRev.Get()
+			app.shellRev.Get()
+			app.themeRev.Get()
 			return app.msgs().WhereBranchSearch()
 		}
 		searchInp := ui.TextInput(querySig).
@@ -1317,6 +1337,8 @@ func (app *App) renderWhereCreateSubmenu() {
 				Children(func() {
 					backLabelFn := func() string {
 						app.overlayRev.Get()
+						app.shellRev.Get()
+						app.themeRev.Get()
 						return app.msgs().WhereBack()
 					}
 					backBtn := ui.ButtonBase().Key("where-create-back").
@@ -1339,6 +1361,8 @@ func (app *App) renderWhereCreateSubmenu() {
 					backBtn.Children(func() {
 						ui.Text(func() string {
 							app.overlayRev.Get()
+							app.shellRev.Get()
+							app.themeRev.Get()
 							return "← " + app.msgs().WhereBack()
 						}).Style(s.FontSize(11), s.SingleLine(true), s.TextColor(s.Palette.TextMuted))
 					})
@@ -1349,6 +1373,8 @@ func (app *App) renderWhereCreateSubmenu() {
 					})
 					ui.Text(func() string {
 						app.overlayRev.Get()
+						app.shellRev.Get()
+						app.themeRev.Get()
 						return app.msgs().WhereCreateTitle()
 					}).Style(s.FontSize(12), s.FontWeight(600), s.SingleLine(true), s.MinWidth(0), s.Grow(1), s.TextColor(s.Palette.Text)).TruncateMiddle()
 				})
@@ -1356,6 +1382,9 @@ func (app *App) renderWhereCreateSubmenu() {
 			ui.Text(func() string {
 				app.overlayRev.Get()
 				app.composerRev.Get()
+				app.sidebarRev.Get()
+				app.shellRev.Get()
+				app.themeRev.Get()
 				baseBranch := ""
 				if curTh := app.activeThread(); curTh != nil {
 					baseBranch = strings.TrimSpace(app.resolveMergeTargetBranch(curTh))
@@ -1371,6 +1400,8 @@ func (app *App) renderWhereCreateSubmenu() {
 
 			placeholderFn := func() string {
 				app.overlayRev.Get()
+				app.shellRev.Get()
+				app.themeRev.Get()
 				return app.msgs().WorktreeNewBranchPlaceholder()
 			}
 			nameInp := ui.TextInput(draftSig).
@@ -1493,6 +1524,8 @@ func (app *App) renderWhereCreateSubmenu() {
 					ui.Spacer()
 					ui.Button(func() string {
 						app.overlayRev.Get()
+						app.shellRev.Get()
+						app.themeRev.Get()
 						return app.msgs().WhereBack()
 					}).Key("where-create-cancel").
 						KeepFocus().
@@ -1505,6 +1538,8 @@ func (app *App) renderWhereCreateSubmenu() {
 						})
 					ui.PrimaryButton(func() string {
 						app.overlayRev.Get()
+						app.shellRev.Get()
+						app.themeRev.Get()
 						return app.msgs().WorktreeNewCreateBtn()
 					}).Key("where-create-submit").
 						KeepFocus().

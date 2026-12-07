@@ -419,13 +419,20 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 			})
 
 		renderEmptyThreadsCue := func() {
-			m := app.msgs()
 			ui.Column().Key("sidebar-empty-threads").
 				Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(Space5, SpaceSnug), s.Gap(Space2)).
 				Children(func() {
-					ui.Text(m.SidebarProjectEmptyThreads()).
+					ui.Text(func() string {
+						app.shellRev.Get()
+						app.themeRev.Get()
+						return app.msgs().SidebarProjectEmptyThreads()
+					}).
 						Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
-					ui.Button("+ "+m.SidebarNewThread()).Key("btn-sidebar-empty-new-thread").
+					ui.Button(func() string {
+						app.shellRev.Get()
+						app.themeRev.Get()
+						return "+ " + app.msgs().SidebarNewThread()
+					}).Key("btn-sidebar-empty-new-thread").
 						KeepFocus().
 						Disabled(func() bool {
 							app.sidebarRev.Get()
@@ -496,29 +503,79 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 				ui.Column().Key("sidebar-view-"+string(stage.viewMode)).
 					Style(s.Width(s.Fill), s.Gap(gap), transitionViewCrossfade().attr()).
 					Children(func() {
-						ui.Dynamic(func() {
-							app.sidebarRev.Get()
-							app.themeRev.Get()
-							app.vimRev.Get()
-							app.shellRev.Get()
-							app.overlayRev.Get()
-							hasQuery := strings.TrimSpace(ensureString(&app.sidebarQuery).Get()) != ""
-							spec := app.currentTheme()
-							active := app.activeThread()
-							sortOrder := client.NormalizeSidebarSortOrder(app.sidebarSort)
-
-							switch stage.viewMode {
-							case client.SidebarGroupProjects:
-								for pIdx, pg := range app.projects {
-									pIdx, pg := pIdx, pg
-									app.renderProjectGroup(spec, pIdx, pg)
+						switch stage.viewMode {
+						case client.SidebarGroupProjects:
+							ui.For(func() []string {
+								app.sidebarRev.Get()
+								app.shellRev.Get()
+								hasQuery := strings.TrimSpace(ensureString(&app.sidebarQuery).Get()) != ""
+								ids := make([]string, 0, len(app.projects))
+								seen := make(map[string]bool, len(app.projects))
+								for _, pg := range app.projects {
+									if pg == nil || seen[pg.ID] {
+										continue
+									}
+									if hasQuery {
+										hasMatch := false
+										for _, th := range pg.Threads {
+											if app.indexOfThread(th.ID) >= 0 {
+												hasMatch = true
+												break
+											}
+										}
+										if !hasMatch {
+											continue
+										}
+									}
+									seen[pg.ID] = true
+									ids = append(ids, pg.ID)
 								}
+								return ids
+							}, func(id string) string {
+								return id
+							}, func(projID string) {
+								app.renderProjectGroupByID(projID)
+							})
 
-							case client.SidebarGroupAttention:
+						case client.SidebarGroupStatus, client.SidebarGroupHost, client.SidebarGroupHarness:
+							mode := stage.viewMode
+							ui.Show(func() bool {
+								app.sidebarRev.Get()
+								app.shellRev.Get()
+								ensureString(&app.sidebarQuery).Get()
+								return len(app.collectSidebarMatchedThreads()) == 0
+							}, func() {
+								renderEmptyThreadsCue()
+							}, func() {
+								ui.For(func() []string {
+									app.sidebarRev.Get()
+									app.shellRev.Get()
+									ensureString(&app.sidebarQuery).Get()
+									groups := app.buildSidebarGroupsForMode(mode)
+									keys := make([]string, len(groups))
+									for i, g := range groups {
+										keys[i] = g.CollapseKey
+									}
+									return keys
+								}, func(k string) string {
+									return k
+								}, func(collapseKey string) {
+									app.renderSidebarCollapsibleGroupByKey(mode, collapseKey)
+								})
+							})
+
+						case client.SidebarGroupAttention:
+							ui.Dynamic(func() {
+								app.sidebarRev.Get()
+								app.themeRev.Get()
+								app.shellRev.Get()
+								hasQuery := strings.TrimSpace(ensureString(&app.sidebarQuery).Get()) != ""
 								if len(app.flatThreads) == 0 {
 									renderEmptyThreadsCue()
 									return
 								}
+								spec := app.currentTheme()
+								active := app.activeThread()
 								_, mainThreads, _ := classifySidebarThreads(app, app.flatThreads)
 								list := mainThreads
 								if hasQuery {
@@ -528,96 +585,87 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 									th := th
 									app.renderT3ThreadRow(spec, th, active, false, false)
 								}
+							})
 
-							case client.SidebarGroupStatus:
-								allMatched := app.collectSidebarMatchedThreads()
-								if len(allMatched) == 0 {
-									renderEmptyThreadsCue()
-									return
-								}
-								groups := app.buildStatusGroups(allMatched, sortOrder)
-								for _, g := range groups {
-									app.renderSidebarCollapsibleGroup(spec, g, active, hasQuery)
-								}
-
-							case client.SidebarGroupHost:
-								allMatched := app.collectSidebarMatchedThreads()
-								if len(allMatched) == 0 {
-									renderEmptyThreadsCue()
-									return
-								}
-								groups := app.buildHostGroups(allMatched, sortOrder)
-								for _, g := range groups {
-									app.renderSidebarCollapsibleGroup(spec, g, active, hasQuery)
-								}
-
-							case client.SidebarGroupHarness:
-								allMatched := app.collectSidebarMatchedThreads()
-								if len(allMatched) == 0 {
-									renderEmptyThreadsCue()
-									return
-								}
-								groups := app.buildHarnessGroups(allMatched, sortOrder)
-								for _, g := range groups {
-									app.renderSidebarCollapsibleGroup(spec, g, active, hasQuery)
-								}
-
-							case client.SidebarGroupRecent:
+						case client.SidebarGroupRecent:
+							ui.Dynamic(func() {
+								app.sidebarRev.Get()
+								app.themeRev.Get()
+								app.shellRev.Get()
+								ensureString(&app.sidebarQuery).Get()
 								if len(app.flatThreads) == 0 {
 									renderEmptyThreadsCue()
 									return
 								}
+								spec := app.currentTheme()
+								active := app.activeThread()
 								for _, th := range app.flatThreads {
 									th := th
 									app.renderT3ThreadRow(spec, th, active, false, false)
 								}
-							}
-						})
+							})
+						}
 					})
 			})
 		})
 
 		// 4. Bottom Pinned Collapsible Working & Settled Summary Sections (T3 Code V2 Inbox only)
-		ui.Dynamic(func() {
+		showBottomSections := func() bool {
 			app.sidebarRev.Get()
 			app.shellRev.Get()
-			app.themeRev.Get()
-			app.vimRev.Get()
-			app.overlayRev.Get()
 			hasQuery := strings.TrimSpace(ensureString(&app.sidebarQuery).Get()) != ""
 			viewMode := client.NormalizeSidebarGroupMode(app.sidebarView)
 			if len(app.projects) == 0 || hasQuery || viewMode != client.SidebarGroupAttention {
-				return
+				return false
 			}
 			workingThreads, _, settledThreads := classifySidebarThreads(app, app.flatThreads)
-			needsYouCount := app.countNeedsAttentionThreads()
-			if needsYouCount == 0 && len(workingThreads) == 0 && len(settledThreads) == 0 {
-				return
-			}
+			return app.countNeedsAttentionThreads() > 0 || len(workingThreads) > 0 || len(settledThreads) > 0
+		}
 
-			spec := app.currentTheme()
-			m := app.msgs()
-			active := app.activeThread()
-			rowHover, _ := sidebarRowStateBg(spec, app.insetCards)
+		ui.Show(showBottomSections, func() {
+			workingCountFn := func() int {
+				app.sidebarRev.Get()
+				app.shellRev.Get()
+				workingThreads, _, _ := classifySidebarThreads(app, app.flatThreads)
+				return len(workingThreads)
+			}
+			settledCountFn := func() int {
+				app.sidebarRev.Get()
+				app.shellRev.Get()
+				_, _, settledThreads := classifySidebarThreads(app, app.flatThreads)
+				return len(settledThreads)
+			}
+			needsYouCountFn := func() int {
+				app.sidebarRev.Get()
+				app.shellRev.Get()
+				return app.countNeedsAttentionThreads()
+			}
 
 			ui.Column().Key("sidebar-bottom-sections").
 				Style(
 					s.Width(s.Fill),
 					s.Padding(SpaceTight, SpaceTight),
 					s.Gap(Space1),
-					s.BorderColor(spec.Tokens.HairlineBorder),
+					s.BorderColor(func() s.Color {
+						app.themeRev.Get()
+						return app.currentTheme().Tokens.HairlineBorder
+					}),
 					s.BorderWidth(1, 0, 0, 0),
 				).
 				Children(func() {
-					if len(workingThreads) > 0 {
+					ui.Show(func() bool { return workingCountFn() > 0 }, func() {
 						renderSidebarSectionHeader(
-							rowHover,
+							rowHoverStyle,
 							"btn-sidebar-working-toggle",
-							m.SidebarSectionWorking(),
-							len(workingThreads),
+							func() string {
+								app.shellRev.Get()
+								app.themeRev.Get()
+								return app.msgs().SidebarSectionWorking()
+							},
+							workingCountFn,
 							workingExpanded,
 							func() { workingExpanded.Set(!workingExpanded.Peek()) },
-							func() { app.renderSidebarNeedsYouCount(spec, rowHover, needsYouCount) },
+							func() { app.renderSidebarNeedsYouCount(rowHoverStyle, needsYouCountFn) },
 						)
 						ui.Show(workingExpanded, func() {
 							ui.ScrollView().Key("sidebar-working-scroll").
@@ -634,26 +682,40 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 									ui.Column().Key("sidebar-working-body").
 										Style(s.Width(s.Fill), s.Gap(Space1), transitionDisclosureBody().attr()).
 										Children(func() {
-											for _, th := range workingThreads {
-												th := th
-												app.renderT3ThreadRow(spec, th, active, true, false)
-											}
+											ui.Dynamic(func() {
+												app.sidebarRev.Get()
+												app.shellRev.Get()
+												app.themeRev.Get()
+												workingThreads, _, _ := classifySidebarThreads(app, app.flatThreads)
+												spec := app.currentTheme()
+												active := app.activeThread()
+												for _, th := range workingThreads {
+													th := th
+													app.renderT3ThreadRow(spec, th, active, true, false)
+												}
+											})
 										})
 								})
 						})
-					} else if needsYouCount > 0 {
-						ui.Row().Key("sidebar-needs-you-row").Style(s.Width(s.Fill), s.Padding(0, Space1), s.Align(s.Center)).Children(func() {
-							ui.Spacer()
-							app.renderSidebarNeedsYouCount(spec, rowHover, needsYouCount)
+					}, func() {
+						ui.Show(func() bool { return needsYouCountFn() > 0 }, func() {
+							ui.Row().Key("sidebar-needs-you-row").Style(s.Width(s.Fill), s.Padding(0, Space1), s.Align(s.Center)).Children(func() {
+								ui.Spacer()
+								app.renderSidebarNeedsYouCount(rowHoverStyle, needsYouCountFn)
+							})
 						})
-					}
+					})
 
-					if len(settledThreads) > 0 {
+					ui.Show(func() bool { return settledCountFn() > 0 }, func() {
 						renderSidebarSectionHeader(
-							rowHover,
+							rowHoverStyle,
 							"btn-sidebar-settled-toggle",
-							m.SidebarSectionSettled(),
-							len(settledThreads),
+							func() string {
+								app.shellRev.Get()
+								app.themeRev.Get()
+								return app.msgs().SidebarSectionSettled()
+							},
+							settledCountFn,
 							settledExpanded,
 							func() { settledExpanded.Set(!settledExpanded.Peek()) },
 							nil,
@@ -673,14 +735,22 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 									ui.Column().Key("sidebar-settled-body").
 										Style(s.Width(s.Fill), s.Gap(SpaceHair), transitionDisclosureBody().attr()).
 										Children(func() {
-											for _, th := range settledThreads {
-												th := th
-												app.renderSettledCompactRow(spec, th, active)
-											}
+											ui.Dynamic(func() {
+												app.sidebarRev.Get()
+												app.shellRev.Get()
+												app.themeRev.Get()
+												_, _, settledThreads := classifySidebarThreads(app, app.flatThreads)
+												spec := app.currentTheme()
+												active := app.activeThread()
+												for _, th := range settledThreads {
+													th := th
+													app.renderSettledCompactRow(spec, th, active)
+												}
+											})
 										})
 								})
 						})
-					}
+					})
 				})
 		})
 
@@ -851,52 +921,67 @@ func classifySidebarThreads(app *App, threads []*threadItem) (working, main, set
 // renderSidebarNeedsYouCount renders the quiet amber dot + "N need you" count
 // that replaced the loud "Next Needs You" banner. Clicking it still runs
 // ActionJumpNextNeedsYou so the keyboard and pointer paths stay identical.
-func (app *App) renderSidebarNeedsYouCount(spec ThemeSpec, hoverBg s.Color, count int) {
-	if count <= 0 {
-		return
-	}
-
-	m := app.msgs()
+func (app *App) renderSidebarNeedsYouCount(rowHoverStyle s.Attr, countFn func() int) {
 	reg := app.vim.Registry()
-	label := m.SidebarNeedsYouCount(count)
-	btn := ui.ButtonBase().Key("btn-sidebar-next-needs-you").
-		Group().
-		Label(m.SidebarJumpNeedsYou()).
-		Tooltip(m.SidebarJumpNeedsYou()).
-		KeepFocus().
-		Style(
-			s.NoShrink(true),
-			s.Padding(SpaceHair, SpaceTight),
-			s.Gap(Space1),
-			s.Radius(RadiusMD),
-			s.Align(s.Center),
-			s.Cursor(s.CursorPointer),
-			transitionInteractiveColors().attr(),
-			s.Hover(s.Background(hoverBg)),
-			s.Pressed(s.Background(hoverBg)),
-		)
-	btn.Children(func() {
-		ui.Box().Style(s.Width(6), s.Height(6), s.Radius(RadiusPill), s.Background(spec.Tokens.StatusApproval))
-		ui.Text(label).Key("sidebar-next-needs-you-text").
+	ui.Show(func() bool { return countFn() > 0 }, func() {
+		btn := ui.ButtonBase().Key("btn-sidebar-next-needs-you").
+			Group().
+			Label(func() string {
+				app.shellRev.Get()
+				app.themeRev.Get()
+				return app.msgs().SidebarJumpNeedsYou()
+			}).
+			Tooltip(func() string {
+				app.shellRev.Get()
+				app.themeRev.Get()
+				return app.msgs().SidebarJumpNeedsYou()
+			}).
+			KeepFocus().
 			Style(
-				s.FontSize(11),
-				s.FontFeatures("tnum"),
-				s.SingleLine(true),
-				s.TextColor(s.Palette.TextMuted),
-				s.GroupHover(s.TextColor(s.Palette.Text)),
-			).
-			ContentTransition(contentTransitionNumeric())
-	})
-	btn.OnClick(func() {
-		_ = reg.Execute(vim.ActionJumpNextNeedsYou, nil)
+				s.NoShrink(true),
+				s.Padding(SpaceHair, SpaceTight),
+				s.Gap(Space1),
+				s.Radius(RadiusMD),
+				s.Align(s.Center),
+				s.Cursor(s.CursorPointer),
+				transitionInteractiveColors().attr(),
+				rowHoverStyle,
+			)
+		btn.Children(func() {
+			ui.Box().Style(
+				s.Width(6),
+				s.Height(6),
+				s.Radius(RadiusPill),
+				s.Background(func() s.Color {
+					app.themeRev.Get()
+					return app.currentTheme().Tokens.StatusApproval
+				}),
+			)
+			ui.Text(func() string {
+				app.shellRev.Get()
+				app.themeRev.Get()
+				return app.msgs().SidebarNeedsYouCount(countFn())
+			}).Key("sidebar-next-needs-you-text").
+				Style(
+					s.FontSize(11),
+					s.FontFeatures("tnum"),
+					s.SingleLine(true),
+					s.TextColor(s.Palette.TextMuted),
+					s.GroupHover(s.TextColor(s.Palette.Text)),
+				).
+				ContentTransition(contentTransitionNumeric())
+		})
+		btn.OnClick(func() {
+			_ = reg.Execute(vim.ActionJumpNextNeedsYou, nil)
+		})
 	})
 }
 
 func renderSidebarSectionHeader(
-	hoverBg s.Color,
+	rowHoverStyle s.Attr,
 	key string,
-	title string,
-	count int,
+	titleFn func() string,
+	countFn func() int,
 	expanded *ui.Signal[bool],
 	onToggle func(),
 	trailing func(),
@@ -904,7 +989,7 @@ func renderSidebarSectionHeader(
 	ui.Row().Key(key+"-row").Style(s.Width(s.Fill), s.Gap(Space1), s.Align(s.Center)).Children(func() {
 		hdr := ui.ButtonBase().Key(key).
 			Group().
-			Label(title).
+			Label(titleFn).
 			KeepFocus().
 			Style(
 				s.Grow(1),
@@ -915,8 +1000,7 @@ func renderSidebarSectionHeader(
 				s.Align(s.Center),
 				s.Cursor(s.CursorPointer),
 				transitionInteractiveColors().attr(),
-				s.Hover(s.Background(hoverBg)),
-				s.Pressed(s.Background(hoverBg)),
+				rowHoverStyle,
 			)
 		hdr.Children(func() {
 			ui.Text(func() string {
@@ -932,7 +1016,7 @@ func renderSidebarSectionHeader(
 				s.TextColor(s.Palette.TextMuted),
 				s.GroupHover(s.TextColor(s.Palette.Text)),
 			)
-			ui.Text(title).
+			ui.Text(titleFn).
 				Style(
 					s.FontSize(11),
 					s.FontWeight(600),
@@ -942,7 +1026,9 @@ func renderSidebarSectionHeader(
 					s.GroupHover(s.TextColor(s.Palette.Text)),
 				).TruncateMiddle()
 
-			ui.Textf("%d", count).Key(key+"-count").
+			ui.Text(func() string {
+				return fmt.Sprintf("%d", countFn())
+			}).Key(key+"-count").
 				Style(s.FontSize(11), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true), s.TextColor(s.Palette.TextMuted)).
 				ContentTransition(contentTransitionNumeric())
 			ui.Spacer()
@@ -1005,20 +1091,56 @@ func (app *App) renderT3ThreadRow(
 		app.selectActiveThread(th)
 	})
 
+	renderThreadTitle := func(fillWidth bool) {
+		type threadFlashKey struct {
+			query    string
+			themeRev uint64
+		}
+		textAttrs := []s.Attr{
+			s.FontSize(13),
+			s.FontWeight(s.Bold),
+			s.SingleLine(true),
+			s.MinWidth(0),
+			s.TextColor(s.Palette.Text),
+		}
+		boxAttrs := []s.Attr{s.MinWidth(0)}
+		if fillWidth {
+			textAttrs = append(textAttrs, s.Width(s.Fill))
+			boxAttrs = append(boxAttrs, s.Width(s.Fill))
+		} else {
+			textAttrs = append(textAttrs, s.Grow(1))
+			boxAttrs = append(boxAttrs, s.Grow(1))
+		}
+		ui.DynamicOn(func() threadFlashKey {
+			app.overlayRev.Get()
+			app.vimRev.Get()
+			if !app.isFlashActive() || app.flashRuntime == nil {
+				return threadFlashKey{}
+			}
+			q := app.flashRuntime.Query()
+			if q == "" {
+				return threadFlashKey{}
+			}
+			return threadFlashKey{query: q, themeRev: app.themeRev.Get()}
+		}, func(k threadFlashKey) {
+			if k.query != "" {
+				ui.Box().Style(boxAttrs...).Children(func() {
+					app.renderFlashTextLine(app.currentTheme(), "thread:"+th.ID, th.Title, 13, s.Palette.Text, true)
+				})
+				return
+			}
+			ui.Text(th.Title).
+				Style(textAttrs...).
+				TruncateMiddle()
+		})
+	}
+
 	row.Children(func() {
 		if omitProjectLine {
 			// Clean 2-line T3 Code card inside a Project folder:
 			// Line 1: Bold primary Thread Title (with Flash jump highlight) + right-aligned Status or Age
 			ui.Row().Style(s.Width(s.Fill), s.Gap(Space1), s.Align(s.Center)).Children(func() {
-				if app.isFlashActive() && app.flashRuntime != nil && app.flashRuntime.Query() != "" {
-					ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
-						app.renderFlashTextLine(spec, "thread:"+th.ID, th.Title, 13, s.Palette.Text, true)
-					})
-				} else {
-					ui.Text(th.Title).
-						Style(s.FontSize(13), s.FontWeight(s.Bold), s.SingleLine(true), s.MinWidth(0), s.Grow(1), s.TextColor(s.Palette.Text)).
-						TruncateMiddle()
-				}
+				renderThreadTitle(false)
 				app.renderThreadLine1StatusOrAge(spec, th)
 			})
 		} else {
@@ -1045,15 +1167,7 @@ func (app *App) renderT3ThreadRow(
 			})
 
 			// Line 2: Bold primary Thread Title (with Flash jump highlight support)
-			if app.isFlashActive() && app.flashRuntime != nil && app.flashRuntime.Query() != "" {
-				ui.Box().Style(s.Width(s.Fill), s.MinWidth(0)).Children(func() {
-					app.renderFlashTextLine(spec, "thread:"+th.ID, th.Title, 13, s.Palette.Text, true)
-				})
-			} else {
-				ui.Text(th.Title).
-					Style(s.FontSize(13), s.FontWeight(s.Bold), s.SingleLine(true), s.MinWidth(0), s.Width(s.Fill), s.TextColor(s.Palette.Text)).
-					TruncateMiddle()
-			}
+			renderThreadTitle(true)
 		}
 
 		// Line 3: fixed 14px worktree icon slot + branch + optional +N -M + right-aligned harness mark.
@@ -1194,48 +1308,34 @@ func (app *App) renderSettledCompactRow(
 	})
 }
 
-func (app *App) renderProjectGroup(spec ThemeSpec, projIdx int, pg *projectGroup) {
-	m := app.msgs()
-	active := app.activeThread()
-	hasQuery := strings.TrimSpace(ensureString(&app.sidebarQuery).Get()) != ""
-	rowHover, rowSelected := sidebarRowStateBg(spec, app.insetCards)
-
-	sortedThreads := app.sortedThreadsForProject(pg)
-	visibleThreads := make([]*threadItem, 0, len(sortedThreads))
-	for _, th := range sortedThreads {
-		if !hasQuery || app.indexOfThread(th.ID) >= 0 {
-			visibleThreads = append(visibleThreads, th)
-		}
-	}
-	if hasQuery && len(visibleThreads) == 0 {
-		return
-	}
-	threadCount := len(pg.Threads)
-	if hasQuery {
-		threadCount = len(visibleThreads)
-	}
-
-	collapsed := !hasQuery && app.collapsedProjects[pg.ID]
-	foldGlyph := "▾ "
-	if collapsed {
-		foldGlyph = "▸ "
-	}
-
-	ui.Column().Key("proj-"+pg.ID).Style(s.Width(s.Fill), s.Gap(Space1)).Children(func() {
-		isSelectedProj := active == nil && projIdx == app.activeProjectIndex()
-		ui.Row().Style(s.Width(s.Fill), s.Padding(SpaceHair, Space1), s.Align(s.Center), s.Gap(Space1)).Children(func() {
-			hdrBgStyle := s.Of(
-				s.Hover(s.Background(rowHover)),
-				s.Pressed(s.Background(rowHover)),
-			)
-			if isSelectedProj {
-				hdrBgStyle = s.Background(rowSelected)
+func (app *App) renderProjectGroupByID(projID string) {
+	resolveProj := func() (int, *projectGroup) {
+		for i, pg := range app.projects {
+			if pg != nil && pg.ID == projID {
+				return i, pg
 			}
+		}
+		return -1, nil
+	}
 
-			hdrRow := ui.Row().Key("proj-toggle-"+pg.ID).
+	isSelectedProjFn := func() bool {
+		projIdx, pg := resolveProj()
+		return pg != nil && app.activeThread() == nil && projIdx == app.activeProjectIndex()
+	}
+
+	ui.Column().Key("proj-"+projID).Style(s.Width(s.Fill), s.Gap(Space1)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Padding(SpaceHair, Space1), s.Align(s.Center), s.Gap(Space1)).Children(func() {
+			hdrRow := ui.Row().Key("proj-toggle-"+projID).
 				Group().
 				Role(ui.RoleButton).
-				Label(pg.Name).
+				Label(func() string {
+					app.sidebarRev.Get()
+					app.shellRev.Get()
+					if _, pg := resolveProj(); pg != nil {
+						return pg.Name
+					}
+					return ""
+				}).
 				KeepFocus().
 				TabStop(false).
 				Style(
@@ -1247,10 +1347,26 @@ func (app *App) renderProjectGroup(spec ThemeSpec, projIdx int, pg *projectGroup
 					s.Align(s.Center),
 					s.Cursor(s.CursorPointer),
 					transitionInteractiveColors().attr(),
-					hdrBgStyle,
+					s.Dynamic(func() s.Attr {
+						app.sidebarRev.Get()
+						app.shellRev.Get()
+						app.themeRev.Get()
+						rowHover, rowSelected := sidebarRowStateBg(app.currentTheme(), app.insetCards)
+						if isSelectedProjFn() {
+							return s.Background(rowSelected)
+						}
+						return s.Of(
+							s.Hover(s.Background(rowHover)),
+							s.Pressed(s.Background(rowHover)),
+						)
+					}),
 				)
 
 			hdrRow.OnClick(func() {
+				projIdx, pg := resolveProj()
+				if pg == nil {
+					return
+				}
 				if app.collapsedProjects == nil {
 					app.collapsedProjects = make(map[string]bool)
 				}
@@ -1262,43 +1378,114 @@ func (app *App) renderProjectGroup(spec ThemeSpec, projIdx int, pg *projectGroup
 				app.notifySidebar()
 			})
 			hdrRow.Children(func() {
-				hdrTextCol := s.Palette.TextMuted
-				if isSelectedProj {
-					hdrTextCol = s.Palette.Text
-				}
-				code := projectBadgeCode(pg.Name)
-				bg, fg := projectBadgeTint(spec, pg.ID+"|"+pg.Name)
-				ui.Text(code).
-					Style(s.FontSize(9), s.FontWeight(s.Bold), s.SingleLine(true), s.NoShrink(true), s.TextColor(fg), s.Background(bg), s.Padding(1, 4), s.Radius(RadiusSM))
-				ui.Text(foldGlyph+pg.Name).
-					Style(
-						s.FontSize(12),
-						s.FontWeight(s.Bold),
-						s.SingleLine(true),
-						s.MinWidth(0),
-						s.TextColor(hdrTextCol),
-						s.GroupHover(s.TextColor(s.Palette.Text)),
-						s.Grow(1),
-					).TruncateMiddle()
+				ui.Text(func() string {
+					app.sidebarRev.Get()
+					app.shellRev.Get()
+					if _, pg := resolveProj(); pg != nil {
+						return projectBadgeCode(pg.Name)
+					}
+					return "--"
+				}).Style(
+					s.FontSize(9),
+					s.FontWeight(s.Bold),
+					s.SingleLine(true),
+					s.NoShrink(true),
+					s.Padding(1, 4),
+					s.Radius(RadiusSM),
+					s.Dynamic(func() s.Attr {
+						app.sidebarRev.Get()
+						app.shellRev.Get()
+						app.themeRev.Get()
+						name := ""
+						if _, pg := resolveProj(); pg != nil {
+							name = pg.Name
+						}
+						bg, fg := projectBadgeTint(app.currentTheme(), projID+"|"+name)
+						return s.Of(s.TextColor(fg), s.Background(bg))
+					}),
+				)
+				ui.Text(func() string {
+					app.sidebarRev.Get()
+					app.shellRev.Get()
+					hasQuery := strings.TrimSpace(ensureString(&app.sidebarQuery).Get()) != ""
+					_, pg := resolveProj()
+					if pg == nil {
+						return ""
+					}
+					foldGlyph := "▾ "
+					if !hasQuery && app.collapsedProjects[pg.ID] {
+						foldGlyph = "▸ "
+					}
+					return foldGlyph + pg.Name
+				}).Style(
+					s.FontSize(12),
+					s.FontWeight(s.Bold),
+					s.SingleLine(true),
+					s.MinWidth(0),
+					s.TextColor(func() s.Color {
+						app.sidebarRev.Get()
+						app.shellRev.Get()
+						if isSelectedProjFn() {
+							return s.Palette.Text
+						}
+						return s.Palette.TextMuted
+					}),
+					s.GroupHover(s.TextColor(s.Palette.Text)),
+					s.Grow(1),
+				).TruncateMiddle()
 
-				ui.Textf("%d", threadCount).Key("proj-count-"+pg.ID).
+				ui.Text(func() string {
+					app.sidebarRev.Get()
+					app.shellRev.Get()
+					hasQuery := strings.TrimSpace(ensureString(&app.sidebarQuery).Get()) != ""
+					_, pg := resolveProj()
+					if pg == nil {
+						return "0"
+					}
+					if !hasQuery {
+						return fmt.Sprintf("%d", len(pg.Threads))
+					}
+					cnt := 0
+					for _, th := range pg.Threads {
+						if app.indexOfThread(th.ID) >= 0 {
+							cnt++
+						}
+					}
+					return fmt.Sprintf("%d", cnt)
+				}).Key("proj-count-"+projID).
 					Style(s.FontSize(11), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true), s.TextColor(s.Palette.TextMuted)).
 					ContentTransition(contentTransitionNumeric())
 			})
-			newBtn := ui.ButtonBase().Key("new-thread-"+pg.ID).
+			newBtn := ui.ButtonBase().Key("new-thread-"+projID).
 				Group().
-				Label(m.SidebarNewThread()).
-				Tooltip(m.SidebarNewThread()).
+				Label(func() string {
+					app.shellRev.Get()
+					app.themeRev.Get()
+					return app.msgs().SidebarNewThread()
+				}).
+				Tooltip(func() string {
+					app.shellRev.Get()
+					app.themeRev.Get()
+					return app.msgs().SidebarNewThread()
+				}).
 				KeepFocus().
-				Disabled(app.sessionCreateInFlight).
+				Disabled(func() bool {
+					app.sidebarRev.Get()
+					app.shellRev.Get()
+					return app.sessionCreateInFlight
+				}).
 				Style(
 					s.NoShrink(true),
 					s.Radius(RadiusSM),
 					s.Cursor(s.CursorPointer),
 					s.Width(22),
 					s.Height(22),
-					s.Hover(s.Background(rowHover)),
-					s.Pressed(s.Background(rowHover)),
+					s.Dynamic(func() s.Attr {
+						app.themeRev.Get()
+						app.shellRev.Get()
+						rowHover, _ := sidebarRowStateBg(app.currentTheme(), app.insetCards)
+						return s.Of(s.Hover(s.Background(rowHover)), s.Pressed(s.Background(rowHover)))
+					}),
 				)
 			newBtn.Children(func() {
 				ui.Text("+").Style(
@@ -1309,6 +1496,10 @@ func (app *App) renderProjectGroup(spec ThemeSpec, projIdx int, pg *projectGroup
 			})
 			newBtn.OnClick(func() {
 				if !app.sessionCreateInFlight {
+					projIdx, pg := resolveProj()
+					if pg == nil {
+						return
+					}
 					if app.collapsedProjects != nil {
 						app.collapsedProjects[pg.ID] = false
 					}
@@ -1318,28 +1509,55 @@ func (app *App) renderProjectGroup(spec ThemeSpec, projIdx int, pg *projectGroup
 			})
 		})
 
-		if collapsed {
-			return
-		}
-
-		ui.Column().Key("proj-threads-"+pg.ID).
-			Style(s.Width(s.Fill), s.Gap(Space1), transitionDisclosureBody().attr()).
-			Children(func() {
-				if len(visibleThreads) == 0 && !hasQuery {
-					ui.Row().Key("proj-empty-"+pg.ID).
-						Style(s.Width(s.Fill), s.Padding(SpaceTight, Space2), s.Gap(SpaceTight), s.Align(s.Center)).
-						Children(func() {
-							ui.Text(m.SidebarProjectEmptyThreads()).
-								Style(s.FontSize(11), s.SingleLine(true), s.MinWidth(0), s.TextColor(s.Palette.TextMuted), s.Grow(1)).
-								TruncateMiddle()
-						})
-					return
-				}
-				for _, th := range visibleThreads {
-					th := th
-					app.renderT3ThreadRow(spec, th, active, false, true)
-				}
-			})
+		ui.Show(func() bool {
+			app.sidebarRev.Get()
+			app.shellRev.Get()
+			hasQuery := strings.TrimSpace(ensureString(&app.sidebarQuery).Get()) != ""
+			_, pg := resolveProj()
+			if pg == nil {
+				return false
+			}
+			return hasQuery || !app.collapsedProjects[pg.ID]
+		}, func() {
+			ui.Column().Key("proj-threads-"+projID).
+				Style(s.Width(s.Fill), s.Gap(Space1), transitionDisclosureBody().attr()).
+				Children(func() {
+					ui.Dynamic(func() {
+						app.sidebarRev.Get()
+						app.themeRev.Get()
+						app.shellRev.Get()
+						hasQuery := strings.TrimSpace(ensureString(&app.sidebarQuery).Get()) != ""
+						_, pg := resolveProj()
+						if pg == nil {
+							return
+						}
+						spec := app.currentTheme()
+						active := app.activeThread()
+						m := app.msgs()
+						sortedThreads := app.sortedThreadsForProject(pg)
+						visibleThreads := make([]*threadItem, 0, len(sortedThreads))
+						for _, th := range sortedThreads {
+							if !hasQuery || app.indexOfThread(th.ID) >= 0 {
+								visibleThreads = append(visibleThreads, th)
+							}
+						}
+						if len(visibleThreads) == 0 && !hasQuery {
+							ui.Row().Key("proj-empty-"+pg.ID).
+								Style(s.Width(s.Fill), s.Padding(SpaceTight, Space2), s.Gap(SpaceTight), s.Align(s.Center)).
+								Children(func() {
+									ui.Text(m.SidebarProjectEmptyThreads()).
+										Style(s.FontSize(11), s.SingleLine(true), s.MinWidth(0), s.TextColor(s.Palette.TextMuted), s.Grow(1)).
+										TruncateMiddle()
+								})
+							return
+						}
+						for _, th := range visibleThreads {
+							th := th
+							app.renderT3ThreadRow(spec, th, active, false, true)
+						}
+					})
+				})
+		})
 	})
 }
 

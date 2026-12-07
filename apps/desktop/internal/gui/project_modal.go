@@ -36,14 +36,15 @@ func (app *App) SetDirectoryPicker(fn DirectoryPickerFunc) {
 }
 
 func (app *App) defaultDirectoryPicker(ctx context.Context, opts DirectoryDialogOptions) (string, error) {
-	if app.headless || app.win == nil {
+	win := app.window()
+	if app.headless || win == nil {
 		return "", errNativeDialogUnavailable
 	}
 	if ctx != nil && ctx.Err() != nil {
 		return "", ctx.Err()
 	}
 	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-		Parent:      app.win,
+		Parent:      win,
 		Title:       opts.Title,
 		DefaultPath: opts.DefaultPath,
 		ButtonLabel: opts.ButtonLabel,
@@ -91,7 +92,6 @@ func (app *App) openProjectModal(auto bool) {
 	}
 	app.flashActive = false
 	ensureBool(&app.pickerOpen).Set(false)
-	app.pickerWasOpen = false
 	app.commandOpen = false
 	app.commandWasFocused = false
 	app.commandErr = ""
@@ -773,6 +773,12 @@ func (app *App) renderOpenProjectModal(_ ThemeSpec) {
 				app.openProjFocusPending = false
 				inp.AutoFocus()
 			}
+			ui.Watch(app.overlayRev.Get, func(_, _ uint64) {
+				if app.openProjFocusPending && app.openProjHandle.Valid() {
+					app.openProjFocusPending = false
+					app.openProjHandle.Focus()
+				}
+			})
 			inp.OnChange(func() {
 				if app.openProjModalErr != "" {
 					app.openProjModalErr = ""

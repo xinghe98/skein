@@ -59,6 +59,7 @@ func (app *App) initSignals() {
 	app.settingsRev = ui.NewSignal(uint64(0))
 	app.overlayRev = ui.NewSignal(uint64(0))
 	app.terminalRev = ui.NewSignal(uint64(0))
+	app.pairingTickRev = ui.NewSignal(uint64(0))
 }
 
 func bumpRev(sig *ui.Signal[uint64]) {
@@ -88,17 +89,18 @@ func (app *App) bumpDomainRev(sig *ui.Signal[uint64]) {
 	bumpRev(sig)
 }
 
-func (app *App) notifyShell()    { app.bumpDomainRev(app.shellRev) }
-func (app *App) notifyTheme()    { app.bumpDomainRev(app.themeRev) }
-func (app *App) notifyVim()      { app.bumpDomainRev(app.vimRev) }
-func (app *App) notifySidebar()  { app.bumpDomainRev(app.sidebarRev) }
-func (app *App) notifyTimeline() { app.bumpDomainRev(app.timelineRev) }
-func (app *App) notifyComposer() { app.bumpDomainRev(app.composerRev) }
-func (app *App) notifyDiff()     { app.bumpDomainRev(app.diffRev) }
-func (app *App) notifyPlan()     { app.bumpDomainRev(app.planRev) }
-func (app *App) notifySettings() { app.bumpDomainRev(app.settingsRev) }
-func (app *App) notifyOverlay()  { app.bumpDomainRev(app.overlayRev) }
-func (app *App) notifyTerminal() { app.bumpDomainRev(app.terminalRev) }
+func (app *App) notifyShell()       { app.bumpDomainRev(app.shellRev) }
+func (app *App) notifyTheme()       { app.bumpDomainRev(app.themeRev) }
+func (app *App) notifyVim()         { app.bumpDomainRev(app.vimRev) }
+func (app *App) notifySidebar()     { app.bumpDomainRev(app.sidebarRev) }
+func (app *App) notifyTimeline()    { app.bumpDomainRev(app.timelineRev) }
+func (app *App) notifyComposer()    { app.bumpDomainRev(app.composerRev) }
+func (app *App) notifyDiff()        { app.bumpDomainRev(app.diffRev) }
+func (app *App) notifyPlan()        { app.bumpDomainRev(app.planRev) }
+func (app *App) notifySettings()    { app.bumpDomainRev(app.settingsRev) }
+func (app *App) notifyOverlay()     { app.bumpDomainRev(app.overlayRev) }
+func (app *App) notifyTerminal()    { app.bumpDomainRev(app.terminalRev) }
+func (app *App) notifyPairingTick() { app.bumpDomainRev(app.pairingTickRev) }
 
 func (app *App) notifyWorkspace() {
 	if app == nil {
@@ -130,6 +132,7 @@ func (app *App) notifyAll() {
 	bumpRev(app.settingsRev)
 	bumpRev(app.overlayRev)
 	bumpRev(app.terminalRev)
+	bumpRev(app.pairingTickRev)
 }
 
 // diffNoteDraft returns the persistent text signal for an inline diff note.
@@ -164,8 +167,8 @@ func (app *App) postUI(fn func()) {
 	if app == nil || fn == nil {
 		return
 	}
-	if app.win != nil {
-		app.win.Update(fn)
+	if win := app.window(); win != nil {
+		win.Update(fn)
 		return
 	}
 	app.uiCtxMu.Lock()

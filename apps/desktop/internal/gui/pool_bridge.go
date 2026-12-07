@@ -630,6 +630,10 @@ func (app *App) syncFromPool() {
 		app.usingLivePool = true
 	}
 	if !app.usingLivePool && len(snap.Projects) == 0 && len(snap.Sessions) == 0 {
+		app.notifyOverlay()
+		app.notifySettings()
+		app.notifyShell()
+		app.notifyVim()
 		return
 	}
 	app.syncPeerPolicyFromSnapshot(snap)
@@ -661,6 +665,24 @@ func (app *App) syncFromPool() {
 	}
 
 	prevActiveID := app.activeThreadID
+	prevThreadsByID := make(map[string]*threadItem, len(app.flatThreads))
+	for _, th := range app.flatThreads {
+		if th != nil && th.ID != "" {
+			prevThreadsByID[th.ID] = th
+		}
+	}
+	for _, pg := range app.projects {
+		if pg == nil {
+			continue
+		}
+		for _, th := range pg.Threads {
+			if th != nil && th.ID != "" {
+				if _, exists := prevThreadsByID[th.ID]; !exists {
+					prevThreadsByID[th.ID] = th
+				}
+			}
+		}
+	}
 	groupsByProj := make(map[string]*projectGroup, len(snap.Projects))
 	var groups []*projectGroup
 
@@ -842,7 +864,33 @@ func (app *App) syncFromPool() {
 				title = cur.Title
 			}
 		}
-		th := &threadItem{
+		var prevTh *threadItem
+		if existing, ok := prevThreadsByID[sess.ID]; ok && existing != nil {
+			prevTh = existing
+			delete(prevThreadsByID, sess.ID)
+			if len(prevTh.Messages) > 0 && len(msgs) > 0 {
+				prevMsgsByID := make(map[int]*timelineMessage, len(prevTh.Messages))
+				for _, pm := range prevTh.Messages {
+					if pm != nil {
+						if _, exists := prevMsgsByID[pm.ID]; !exists {
+							prevMsgsByID[pm.ID] = pm
+						}
+					}
+				}
+				for i, nm := range msgs {
+					if nm == nil {
+						continue
+					}
+					if pm, ok := prevMsgsByID[nm.ID]; ok && pm != nil &&
+						pm.Role == nm.Role && (pm.PeerCard != nil) == (nm.PeerCard != nil) {
+						*pm = *nm
+						msgs[i] = pm
+						delete(prevMsgsByID, nm.ID)
+					}
+				}
+			}
+		}
+		nextTh := threadItem{
 			ID:                  sess.ID,
 			ProjectID:           pg.ID,
 			ProjectName:         pg.Name,
@@ -876,6 +924,13 @@ func (app *App) syncFromPool() {
 			PeerOverlaps:        overlaps,
 			PeerPresence:        presence,
 			Messages:            msgs,
+		}
+		var th *threadItem
+		if prevTh != nil {
+			*prevTh = nextTh
+			th = prevTh
+		} else {
+			th = &nextTh
 		}
 		if th.Additions == 0 && diffPayload.TotalAdditions > 0 {
 			th.Additions = diffPayload.TotalAdditions

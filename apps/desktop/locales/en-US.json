@@ -380,6 +380,7 @@
   "hostPhaseConnectingLocal": "connecting_local",
   "hostPhaseDisconnected": "disconnected",
   "copyLabel": "Copy",
+  "selectAllLabel": "Select All",
   "remoteCopyBundleJSON": "Copy Bundle JSON",
   "copiedFeedback": "✓ Copied",
   "remoteBundleShortCodeHint": "That looks like a one-time code (SKN-...). Paste the full PairingBundle JSON or scan the QR code.",

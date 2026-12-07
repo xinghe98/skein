@@ -1285,6 +1285,9 @@ func (app *App) renderKeymapRecorderModal(_ ThemeSpec) {
 		return app.settingsOpen && app.keymapEditOpen
 	}, func() {
 		ui.Overlay(func() {
+			ui.Shortcut(0, ui.KeyEscape, func() {
+				app.closeKeymapRecorder()
+			})
 			c := ui.Current()
 			size := c.Size()
 			seqSig := ensureString(&app.keymapEditSeq)
@@ -1292,6 +1295,7 @@ func (app *App) renderKeymapRecorderModal(_ ThemeSpec) {
 			titleFn := func() string {
 				app.overlayRev.Get()
 				app.settingsRev.Get()
+				app.shellRev.Get()
 				m := app.msgs()
 				actionDesc := app.localizedActionDesc(app.keymapEditActionID, app.keymapEditActionID)
 				if app.keymapEditIsAdd {
@@ -1343,8 +1347,6 @@ func (app *App) renderKeymapRecorderModal(_ ThemeSpec) {
 					).
 					OnClick(func() {})
 				animateModalPanelEnter(card).Children(func() {
-					m := app.msgs()
-
 					// Header
 					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
 						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
@@ -1355,14 +1357,20 @@ func (app *App) renderKeymapRecorderModal(_ ThemeSpec) {
 							}).Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted))
 						})
 						ui.Button("✕").Key("btn-km-rec-close").
-							Label(m.CommonClose()).
+							Label(func() string {
+								app.shellRev.Get()
+								return app.msgs().CommonClose()
+							}).
 							KeepFocus().Style(style.Padding(3, 8)).
 							OnClick(func() {
 								app.closeKeymapRecorder()
 							})
 					})
 
-					ui.Text(m.SettingsKeymapRecorderHint()).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+					ui.Text(func() string {
+						app.shellRev.Get()
+						return app.msgs().SettingsKeymapRecorderHint()
+					}).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
 
 					// Live Key Capture Display Box
 					captureBox := ui.Row().Key("keymap-recorder-capture-box").
@@ -1402,6 +1410,7 @@ func (app *App) renderKeymapRecorderModal(_ ThemeSpec) {
 							seqText := seqSig.Get()
 							app.overlayRev.Get()
 							app.settingsRev.Get()
+							app.shellRev.Get()
 							curMsgs := app.msgs()
 							toks := vim.SplitSequence(seqText)
 							if len(toks) == 0 {
@@ -1429,6 +1438,7 @@ func (app *App) renderKeymapRecorderModal(_ ThemeSpec) {
 						ui.Button(func() string {
 							app.overlayRev.Get()
 							app.settingsRev.Get()
+							app.shellRev.Get()
 							if app.keymapEditRecording {
 								return app.msgs().SettingsKeymapRecorderStopBtn()
 							}
@@ -1446,7 +1456,10 @@ func (app *App) renderKeymapRecorderModal(_ ThemeSpec) {
 						ui.Show(func() bool {
 							return seqSig.Get() != ""
 						}, func() {
-							ui.Button(m.SettingsKeymapRecorderClearBtn()).Key("btn-km-rec-clear").
+							ui.Button(func() string {
+								app.shellRev.Get()
+								return app.msgs().SettingsKeymapRecorderClearBtn()
+							}).Key("btn-km-rec-clear").
 								KeepFocus().Style(style.Padding(4, 9)).
 								OnClick(func() {
 									seqSig.Set("")
@@ -1458,9 +1471,15 @@ func (app *App) renderKeymapRecorderModal(_ ThemeSpec) {
 
 					// Manual Sequence Input (mounted persistently outside dynamic badges/errors so typing never loses focus)
 					ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
-						ui.Text(m.SettingsKeymapRecorderSeqLabel()).Style(style.FontSize(11), style.FontWeight(style.Bold), style.TextColor(style.Palette.TextMuted))
+						ui.Text(func() string {
+							app.shellRev.Get()
+							return app.msgs().SettingsKeymapRecorderSeqLabel()
+						}).Style(style.FontSize(11), style.FontWeight(style.Bold), style.TextColor(style.Palette.TextMuted))
 						ui.TextInput(seqSig).
-							Placeholder(m.SettingsKeymapRecorderSeqPlaceholder()).
+							Placeholder(func() string {
+								app.shellRev.Get()
+								return app.msgs().SettingsKeymapRecorderSeqPlaceholder()
+							}).
 							OnTextKey(func(k ui.TextKey) bool {
 								switch k.Key {
 								case ui.KeyEscape:
@@ -1485,7 +1504,10 @@ func (app *App) renderKeymapRecorderModal(_ ThemeSpec) {
 							}).
 							Key("keymap-recorder-seq-input").
 							Ref(&app.keymapEditSeqHandle).
-							Label(m.SettingsKeymapRecorderSeqLabel()).
+							Label(func() string {
+								app.shellRev.Get()
+								return app.msgs().SettingsKeymapRecorderSeqLabel()
+							}).
 							OnFocus(func(focused bool) {
 								if focused && app.keymapEditRecording {
 									app.keymapEditRecording = false
@@ -1497,50 +1519,66 @@ func (app *App) renderKeymapRecorderModal(_ ThemeSpec) {
 
 					// Mode Selector Chips
 					ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
-						ui.Text(m.SettingsKeymapRecorderModeLabel()).Style(style.FontSize(11), style.FontWeight(style.Bold), style.TextColor(style.Palette.TextMuted))
-						modeOpts := []segmentedOption{
-							{ID: string(vim.ModeNormal), Label: string(vim.ModeNormal)},
-							{ID: string(vim.ModeInsert), Label: string(vim.ModeInsert)},
-							{ID: keymapModeBoth, Label: m.SettingsKeymapRecorderBothModes()},
-							{ID: string(vim.ModeVisual), Label: string(vim.ModeVisual)},
-							{ID: string(vim.ModeTerminal), Label: string(vim.ModeTerminal)},
-							{ID: string(vim.ModeOverlay), Label: string(vim.ModeOverlay)},
-						}
-						renderSegmentedControl("keymap-rec-mode", modeOpts, func() string {
-							app.overlayRev.Get()
-							return app.keymapEditModeChoice
-						}, func(next string) {
-							app.keymapEditModeChoice = next
-							app.notifyOverlay()
+						ui.Text(func() string {
+							app.shellRev.Get()
+							return app.msgs().SettingsKeymapRecorderModeLabel()
+						}).Style(style.FontSize(11), style.FontWeight(style.Bold), style.TextColor(style.Palette.TextMuted))
+						ui.DynamicOn(func() string {
+							app.shellRev.Get()
+							return app.effectiveLocale()
+						}, func(string) {
+							modeOpts := []segmentedOption{
+								{ID: string(vim.ModeNormal), Label: string(vim.ModeNormal)},
+								{ID: string(vim.ModeInsert), Label: string(vim.ModeInsert)},
+								{ID: keymapModeBoth, Label: app.msgs().SettingsKeymapRecorderBothModes()},
+								{ID: string(vim.ModeVisual), Label: string(vim.ModeVisual)},
+								{ID: string(vim.ModeTerminal), Label: string(vim.ModeTerminal)},
+								{ID: string(vim.ModeOverlay), Label: string(vim.ModeOverlay)},
+							}
+							renderSegmentedControl("keymap-rec-mode", modeOpts, func() string {
+								app.overlayRev.Get()
+								return app.keymapEditModeChoice
+							}, func(next string) {
+								app.keymapEditModeChoice = next
+								app.notifyOverlay()
+							})
 						})
 					})
 
 					// Context Selector Chips
 					ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
-						ui.Text(m.SettingsKeymapRecorderContextLabel()).Style(style.FontSize(11), style.FontWeight(style.Bold), style.TextColor(style.Palette.TextMuted))
-						ctxList := []vim.Context{
-							vim.CtxGlobal,
-							vim.CtxTimeline,
-							vim.CtxComposer,
-							vim.CtxSidebar,
-							vim.CtxDiff,
-							vim.CtxApproval,
-							vim.CtxPTY,
-							vim.CtxOverlay,
-						}
-						ctxOpts := make([]segmentedOption, 0, len(ctxList))
-						for _, ctxVal := range ctxList {
-							ctxOpts = append(ctxOpts, segmentedOption{
-								ID:    string(ctxVal),
-								Label: app.localizedContextName(ctxVal),
+						ui.Text(func() string {
+							app.shellRev.Get()
+							return app.msgs().SettingsKeymapRecorderContextLabel()
+						}).Style(style.FontSize(11), style.FontWeight(style.Bold), style.TextColor(style.Palette.TextMuted))
+						ui.DynamicOn(func() string {
+							app.shellRev.Get()
+							return app.effectiveLocale()
+						}, func(string) {
+							ctxList := []vim.Context{
+								vim.CtxGlobal,
+								vim.CtxTimeline,
+								vim.CtxComposer,
+								vim.CtxSidebar,
+								vim.CtxDiff,
+								vim.CtxApproval,
+								vim.CtxPTY,
+								vim.CtxOverlay,
+							}
+							ctxOpts := make([]segmentedOption, 0, len(ctxList))
+							for _, ctxVal := range ctxList {
+								ctxOpts = append(ctxOpts, segmentedOption{
+									ID:    string(ctxVal),
+									Label: app.localizedContextName(ctxVal),
+								})
+							}
+							renderSegmentedControl("keymap-rec-ctx", ctxOpts, func() string {
+								app.overlayRev.Get()
+								return string(app.keymapEditContext)
+							}, func(next string) {
+								app.keymapEditContext = vim.Context(next)
+								app.notifyOverlay()
 							})
-						}
-						renderSegmentedControl("keymap-rec-ctx", ctxOpts, func() string {
-							app.overlayRev.Get()
-							return string(app.keymapEditContext)
-						}, func(next string) {
-							app.keymapEditContext = vim.Context(next)
-							app.notifyOverlay()
 						})
 					})
 
@@ -1549,6 +1587,7 @@ func (app *App) renderKeymapRecorderModal(_ ThemeSpec) {
 						seqSig.Get()
 						app.overlayRev.Get()
 						app.settingsRev.Get()
+						app.shellRev.Get()
 						app.vimRev.Get()
 						app.themeRev.Get()
 						conflicts := app.findKeymapEditConflicts()
@@ -1604,11 +1643,17 @@ func (app *App) renderKeymapRecorderModal(_ ThemeSpec) {
 					// Footer Buttons
 					ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
 						ui.Spacer()
-						ui.Button(m.CommonCancel()).Key("btn-km-rec-cancel").Style(style.Padding(6, 14)).
+						ui.Button(func() string {
+							app.shellRev.Get()
+							return app.msgs().CommonCancel()
+						}).Key("btn-km-rec-cancel").Style(style.Padding(6, 14)).
 							OnClick(func() {
 								app.closeKeymapRecorder()
 							})
-						ui.PrimaryButton(m.SettingsKeymapRecorderSaveBtn()).Key("btn-km-rec-save").Style(style.Padding(6, 16)).
+						ui.PrimaryButton(func() string {
+							app.shellRev.Get()
+							return app.msgs().SettingsKeymapRecorderSaveBtn()
+						}).Key("btn-km-rec-save").Style(style.Padding(6, 16)).
 							OnClick(func() {
 								app.saveKeymapEdit()
 							})

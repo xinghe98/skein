@@ -108,6 +108,9 @@ func formatThoughtSeconds(sec string) string {
 }
 
 func (app *App) formatThoughtHeaderLabel(now time.Time, msg *timelineMessage) string {
+	if msg == nil {
+		return ""
+	}
 	m := app.msgs()
 	if msg.ThoughtStreaming {
 		if !msg.ThoughtStartedAt.IsZero() && !now.IsZero() {
@@ -135,6 +138,9 @@ const (
 )
 
 func assistantMetaStateFor(msg *timelineMessage) assistantMetaState {
+	if msg == nil {
+		return metaNoThought
+	}
 	switch {
 	case msg.ThoughtStreaming:
 		return metaStreaming
@@ -154,19 +160,22 @@ type metaFadeState struct {
 	fadeStart time.Time
 }
 
-// thoughtMdOpts is reused across expanded thinking disclosures so theme-synced
-// markdown rendering avoids per-mount heap allocations.
-var thoughtMdOpts = markdown.Options{
-	Reveal: &markdown.Reveal{Unit: markdown.ByWord},
-	Theme:  &markdown.Theme{},
+func (app *App) ensureThoughtMdOpts() *markdown.Options {
+	if app.thoughtMdOpts.Reveal == nil {
+		app.thoughtMdOpts.Reveal = &markdown.Reveal{Unit: markdown.ByWord}
+	}
+	if app.thoughtMdOpts.Theme == nil {
+		app.thoughtMdOpts.Theme = &markdown.Theme{}
+	}
+	return &app.thoughtMdOpts
 }
 
 // renderAssistantHarnessAndThought renders the fixed 20px meta row that heads
 // every assistant reply plus, when expanded, the verbatim thinking body.
-func (app *App) renderAssistantHarnessAndThought(_ ThemeSpec, th *threadItem, msg *timelineMessage) {
+func (app *App) renderAssistantHarnessAndThought(_ ThemeSpec, threadID string, msgID int, msgIdxFn func() int) {
 	c := ui.Current()
-	if msg == nil {
-		return
+	resolve := func() (*threadItem, *timelineMessage) {
+		return app.resolveTimelineMessage(threadID, msgID, msgIdxFn)
 	}
 
 	elapsedTick := ui.NewSignal(uint64(0))
@@ -179,16 +188,27 @@ func (app *App) renderAssistantHarnessAndThought(_ ThemeSpec, th *threadItem, ms
 	// Drive live thinking elapsed labels via c.After timers (which do not mark
 	// FrameRequested while idle, keeping headless/ReduceMotion tests deterministic).
 	type thoughtTimerKey struct {
-		streaming bool
-		hasStart  bool
-		tick      uint64
+		streaming       bool
+		hasStart        bool
+		startedUnixNano int64
+		tick            uint64
 	}
 	ui.Watch(func() thoughtTimerKey {
 		app.timelineRev.Get()
+		_, curMsg := resolve()
+		if curMsg == nil {
+			return thoughtTimerKey{tick: elapsedTick.Get()}
+		}
+		var startedNano int64
+		hasStart := !curMsg.ThoughtStartedAt.IsZero()
+		if hasStart {
+			startedNano = curMsg.ThoughtStartedAt.UnixNano()
+		}
 		return thoughtTimerKey{
-			streaming: msg.ThoughtStreaming,
-			hasStart:  !msg.ThoughtStartedAt.IsZero(),
-			tick:      elapsedTick.Get(),
+			streaming:       curMsg.ThoughtStreaming,
+			hasStart:        hasStart,
+			startedUnixNano: startedNano,
+			tick:            elapsedTick.Get(),
 		}
 	}, func(cur, _ thoughtTimerKey) {
 		if !cur.streaming || !cur.hasStart {
@@ -198,8 +218,12 @@ func (app *App) renderAssistantHarnessAndThought(_ ThemeSpec, th *threadItem, ms
 		if now.IsZero() {
 			return
 		}
+		_, curMsg := resolve()
+		if curMsg == nil || curMsg.ThoughtStartedAt.IsZero() {
+			return
+		}
 		interval := 100 * time.Millisecond
-		if now.Sub(msg.ThoughtStartedAt) >= 10*time.Second {
+		if now.Sub(curMsg.ThoughtStartedAt) >= 10*time.Second {
 			interval = time.Second
 		}
 		cancel := c.After(interval, func() {
@@ -220,19 +244,21 @@ func (app *App) renderAssistantHarnessAndThought(_ ThemeSpec, th *threadItem, ms
 	ui.Watch(func() metaFadeKey {
 		app.timelineRev.Get()
 		app.themeRev.Get()
-		st := assistantMetaStateFor(msg)
-		isLatest := th != nil && len(th.Messages) > 0 && th.Messages[len(th.Messages)-1] == msg
-		tk := ""
-		if th != nil {
-			tk = th.ID
+		curTh, curMsg := resolve()
+		st := assistantMetaStateFor(curMsg)
+		isLatest := curTh != nil && curMsg != nil && len(curTh.Messages) > 0 && curTh.Messages[len(curTh.Messages)-1] != nil && curTh.Messages[len(curTh.Messages)-1].ID == curMsg.ID
+		tk := threadID
+		if curTh != nil {
+			tk = curTh.ID
 		}
+		hasText := curMsg != nil && curMsg.ThoughtText != ""
 		lbl := ""
-		if st == metaStreaming && msg.ThoughtText == "" {
-			lbl = app.formatThoughtHeaderLabel(c.Now(), msg)
+		if st == metaStreaming && !hasText {
+			lbl = app.formatThoughtHeaderLabel(c.Now(), curMsg)
 		}
 		return metaFadeKey{
 			state:     st,
-			hasText:   msg.ThoughtText != "",
+			hasText:   hasText,
 			isLatest:  isLatest,
 			animate:   app.shouldAnimateThinkingIn(c),
 			threadKey: tk,
@@ -271,9 +297,13 @@ func (app *App) renderAssistantHarnessAndThought(_ ThemeSpec, th *threadItem, ms
 	})
 
 	resolveHarness := func() (protocol.HarnessKind, string) {
-		hk := msg.Harness
-		if hk == "" && th != nil {
-			hk = th.Harness
+		curTh, curMsg := resolve()
+		var hk protocol.HarnessKind
+		if curMsg != nil {
+			hk = curMsg.Harness
+		}
+		if hk == "" && curTh != nil {
+			hk = curTh.Harness
 		}
 		_, name := harnessMarkAndShortName(hk)
 		return hk, name
@@ -283,10 +313,11 @@ func (app *App) renderAssistantHarnessAndThought(_ ThemeSpec, th *threadItem, ms
 		app.timelineRev.Get()
 		app.themeRev.Get()
 		elapsedTick.Get()
-		return app.formatThoughtHeaderLabel(c.Now(), msg)
+		_, curMsg := resolve()
+		return app.formatThoughtHeaderLabel(c.Now(), curMsg)
 	}
 
-	ui.Row().Key(fmt.Sprintf("asst-meta-%d", msg.ID)).
+	ui.Row().Key(fmt.Sprintf("asst-meta-%d", msgID)).
 		Style(s.Height(assistantMetaRowH), s.Align(s.Center), s.Gap(Space1)).
 		Children(func() {
 			// 1. Shared 14px slot: live loader while thinking/running tools/streaming, colored harness brand logo otherwise.
@@ -298,20 +329,21 @@ func (app *App) renderAssistantHarnessAndThought(_ ThemeSpec, th *threadItem, ms
 				animate      bool
 				reduceMotion bool
 			}
-			ui.Box().Key(fmt.Sprintf("asst-meta-slot-%d", msg.ID)).
+			ui.Box().Key(fmt.Sprintf("asst-meta-slot-%d", msgID)).
 				Style(s.Width(assistantMetaSlot), s.Height(assistantMetaSlot), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).
 				Children(func() {
 					ui.DynamicOn(func() metaSlotKey {
 						app.timelineRev.Get()
 						tRev := app.themeRev.Get()
+						_, curMsg := resolve()
 						hk, _ := resolveHarness()
 						anim := app.shouldAnimateThinkingIn(c)
 						rm := c.Preferences().ReduceMotion
-						st := assistantMetaStateFor(msg)
+						st := assistantMetaStateFor(curMsg)
 						if st == metaStreaming {
 							return metaSlotKey{mode: 1, harness: hk, themeRev: tRev, animate: anim, reduceMotion: rm}
 						}
-						if sum := resolveMessageActivity(msg); sum.ActiveCount > 0 {
+						if sum := resolveMessageActivity(curMsg); sum.ActiveCount > 0 {
 							if domItem, ok := dominantActiveActivityItem(sum); ok {
 								return metaSlotKey{
 									mode:         2,
@@ -323,7 +355,7 @@ func (app *App) renderAssistantHarnessAndThought(_ ThemeSpec, th *threadItem, ms
 								}
 							}
 						}
-						if !msg.Done && strings.TrimSpace(msg.Content) != "" {
+						if curMsg != nil && !curMsg.Done && strings.TrimSpace(curMsg.Content) != "" {
 							return metaSlotKey{mode: 3, harness: hk, themeRev: tRev, animate: anim, reduceMotion: rm}
 						}
 						return metaSlotKey{mode: 0, harness: hk, themeRev: tRev, animate: anim, reduceMotion: rm}
@@ -337,21 +369,24 @@ func (app *App) renderAssistantHarnessAndThought(_ ThemeSpec, th *threadItem, ms
 							strokeW := GlyphStrokeWeight(spec.Dark)
 							ui.Box().Style(s.Width(assistantMetaSlot), s.Height(assistantMetaSlot)).
 								Draw(func(p *ui.Painter, r ui.Rect) {
-									slow := !msg.ThoughtStartedAt.IsZero() && !p.Now().IsZero() && p.Now().Sub(msg.ThoughtStartedAt) > thinkingLoaderSlowAfter
+									_, curMsg := resolve()
+									slow := curMsg != nil && !curMsg.ThoughtStartedAt.IsZero() && !p.Now().IsZero() && p.Now().Sub(curMsg.ThoughtStartedAt) > thinkingLoaderSlowAfter
 									drawThinkingWeaveLoader(p, r, accent, muted, strokeW, k.animate, k.reduceMotion, slow)
 								})
 						case 2:
 							loaderAccent := activityLoaderAccentColor(spec, k.loaderKind)
 							muted := spec.UI.TextMuted
 							strokeW := GlyphStrokeWeight(spec.Dark)
-							var startedAt time.Time
-							if sum := resolveMessageActivity(msg); sum.ActiveCount > 0 {
-								if domItem, ok := dominantActiveActivityItem(sum); ok {
-									startedAt = domItem.StartedAt
-								}
-							}
 							ui.Box().Style(s.Width(assistantMetaSlot), s.Height(assistantMetaSlot)).
 								Draw(func(p *ui.Painter, r ui.Rect) {
+									var startedAt time.Time
+									if _, curMsg := resolve(); curMsg != nil {
+										if sum := resolveMessageActivity(curMsg); sum.ActiveCount > 0 {
+											if domItem, ok := dominantActiveActivityItem(sum); ok {
+												startedAt = domItem.StartedAt
+											}
+										}
+									}
 									slow := !startedAt.IsZero() && !p.Now().IsZero() && p.Now().Sub(startedAt) > thinkingLoaderSlowAfter
 									drawActivityLoader(p, r, k.loaderKind, loaderAccent, muted, strokeW, k.animate, k.reduceMotion, slow)
 								})
@@ -374,7 +409,7 @@ func (app *App) renderAssistantHarnessAndThought(_ ThemeSpec, th *threadItem, ms
 				app.timelineRev.Get()
 				_, name := resolveHarness()
 				return name
-			}).Key(fmt.Sprintf("asst-harness-%d", msg.ID)).
+			}).Key(fmt.Sprintf("asst-harness-%d", msgID)).
 				Style(s.FontSize(12), s.SingleLine(true), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
 
 			// 3. Thinking fragment.
@@ -384,7 +419,8 @@ func (app *App) renderAssistantHarnessAndThought(_ ThemeSpec, th *threadItem, ms
 			}
 			ui.DynamicOn(func() metaFragKey {
 				app.timelineRev.Get()
-				st := assistantMetaStateFor(msg)
+				_, curMsg := resolve()
+				st := assistantMetaStateFor(curMsg)
 				return metaFragKey{
 					state:     st,
 					canToggle: st == metaStreaming || st == metaThoughtDone,
@@ -392,7 +428,7 @@ func (app *App) renderAssistantHarnessAndThought(_ ThemeSpec, th *threadItem, ms
 			}, func(k metaFragKey) {
 				if k.state == metaNoThought {
 					ui.Show(func() bool { return fadeLabelSig.Get() != "" }, func() {
-						ui.Row().Key(fmt.Sprintf("asst-meta-fade-%d", msg.ID)).
+						ui.Row().Key(fmt.Sprintf("asst-meta-fade-%d", msgID)).
 							Style(s.Gap(Space1), s.Align(s.Center), ui.LiveOpacity(fadeOpacity)).
 							Children(func() {
 								ui.Text("·").Style(s.FontSize(12), s.SingleLine(true), s.TextColor(s.Palette.TextMuted))
@@ -415,11 +451,12 @@ func (app *App) renderAssistantHarnessAndThought(_ ThemeSpec, th *threadItem, ms
 
 				// Click target is the label + SpaceTight padding only (never the full row);
 				// the negative margin keeps the text optically glued to the separator.
-				btn := ui.Row().Key(fmt.Sprintf("thought-row-%d", msg.ID)).
+				btn := ui.Row().Key(fmt.Sprintf("thought-row-%d", msgID)).
 					Role(ui.RoleButton).
 					Expanded(func() bool {
 						app.timelineRev.Get()
-						return msg.ThoughtOpen
+						_, curMsg := resolve()
+						return curMsg != nil && curMsg.ThoughtOpen
 					}).
 					Label(labelTextFn).
 					Focusable().
@@ -445,12 +482,16 @@ func (app *App) renderAssistantHarnessAndThought(_ ThemeSpec, th *threadItem, ms
 					)
 
 				btn.OnClick(func() {
-					msg.ThoughtOpen = !msg.ThoughtOpen
-					if msg.MsgKey != "" {
+					_, curMsg := resolve()
+					if curMsg == nil {
+						return
+					}
+					curMsg.ThoughtOpen = !curMsg.ThoughtOpen
+					if curMsg.MsgKey != "" {
 						if app.thoughtExpanded == nil {
 							app.thoughtExpanded = make(map[string]bool)
 						}
-						app.thoughtExpanded[msg.MsgKey] = msg.ThoughtOpen
+						app.thoughtExpanded[curMsg.MsgKey] = curMsg.ThoughtOpen
 					}
 					app.notifyTimeline()
 				})
@@ -458,7 +499,8 @@ func (app *App) renderAssistantHarnessAndThought(_ ThemeSpec, th *threadItem, ms
 					ui.Text(labelTextFn).Style(s.FontSize(12), s.FontFeatures("tnum"), s.SingleLine(true), s.TextColor(labelCol))
 					ui.Text(func() string {
 						app.timelineRev.Get()
-						if msg.ThoughtOpen {
+						_, curMsg := resolve()
+						if curMsg != nil && curMsg.ThoughtOpen {
 							return "⌄"
 						}
 						return "›"
@@ -473,31 +515,37 @@ func (app *App) renderAssistantHarnessAndThought(_ ThemeSpec, th *threadItem, ms
 	}
 	ui.DynamicOn(func() thoughtBodyKey {
 		app.timelineRev.Get()
-		st := assistantMetaStateFor(msg)
+		_, curMsg := resolve()
+		st := assistantMetaStateFor(curMsg)
 		canToggle := st == metaStreaming || st == metaThoughtDone
 		return thoughtBodyKey{
-			open:     msg.ThoughtOpen && canToggle,
+			open:     curMsg != nil && curMsg.ThoughtOpen && canToggle,
 			themeRev: app.themeRev.Get(),
 		}
 	}, func(k thoughtBodyKey) {
 		if !k.open {
 			return
 		}
-		app.renderExpandedThoughtBody(app.currentTheme(), msg, app.shouldAnimateThinkingIn(c))
+		app.renderExpandedThoughtBody(app.currentTheme(), threadID, msgID, msgIdxFn)
 	})
 }
 
 // renderExpandedThoughtBody shows the verbatim reasoning with a static 1px
 // hairline rail. No streaming border box, no shimmer, no skeleton.
-func (app *App) renderExpandedThoughtBody(spec ThemeSpec, msg *timelineMessage, _ bool) {
+func (app *App) renderExpandedThoughtBody(spec ThemeSpec, threadID string, msgID int, msgIdxFn func() int) {
 	c := ui.Current()
 	t := spec.UI
 	if t == nil {
 		t = c.Theme()
 	}
-	syncThoughtMarkdownTheme(thoughtMdOpts.Theme, t, spec)
+	opts := app.ensureThoughtMdOpts()
+	syncThoughtMarkdownTheme(opts.Theme, t, spec)
 
-	bodyCol := ui.Column().Key(fmt.Sprintf("thought-body-%d", msg.ID)).
+	resolve := func() (*threadItem, *timelineMessage) {
+		return app.resolveTimelineMessage(threadID, msgID, msgIdxFn)
+	}
+
+	bodyCol := ui.Column().Key(fmt.Sprintf("thought-body-%d", msgID)).
 		Style(
 			s.Width(s.Fill),
 			s.Gap(SpaceTight),
@@ -516,18 +564,27 @@ func (app *App) renderExpandedThoughtBody(spec ThemeSpec, msg *timelineMessage, 
 	bodyCol.Children(func() {
 		ui.Show(func() bool {
 			app.timelineRev.Get()
-			return msg.ThoughtText != ""
+			_, curMsg := resolve()
+			return curMsg != nil && curMsg.ThoughtText != ""
 		}, func() {
 			markdown.Stream(
 				func() string {
 					app.timelineRev.Get()
-					return msg.ThoughtText
+					_, curMsg := resolve()
+					if curMsg == nil {
+						return ""
+					}
+					return curMsg.ThoughtText
 				},
 				func() bool {
 					app.timelineRev.Get()
-					return !msg.ThoughtStreaming || !app.shouldAnimateThinkingIn(c)
+					_, curMsg := resolve()
+					if curMsg == nil {
+						return true
+					}
+					return !curMsg.ThoughtStreaming || !app.shouldAnimateThinkingIn(c)
 				},
-				&thoughtMdOpts,
+				opts,
 			)
 		}, func() {
 			ui.Text(func() string {

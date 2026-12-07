@@ -78,7 +78,7 @@ type pendingACFetchDone struct {
 
 // App holds thin presentation state for the T3 Code desktop shell.
 type App struct {
-	win           *mygo.Window
+	win           atomic.Pointer[mygo.Window]
 	headless      bool
 	motionEnabled bool
 
@@ -164,11 +164,10 @@ type App struct {
 	pairCopyUntil    time.Time
 	pairCopyTimer    *time.Timer
 
-	remoteModalOpen    *ui.Signal[bool]
-	remoteModalWasOpen bool
-	remoteModalErr     string
-	bundleJSONDraft    *ui.Signal[string]
-	bundleInputHandle  ui.Element
+	remoteModalOpen   *ui.Signal[bool]
+	remoteModalErr    string
+	bundleJSONDraft   *ui.Signal[string]
+	bundleInputHandle ui.Element
 
 	approvalInFlight           bool
 	mergeInFlight              bool
@@ -264,6 +263,7 @@ type App struct {
 	settingsRev        *ui.Signal[uint64]
 	overlayRev         *ui.Signal[uint64]
 	terminalRev        *ui.Signal[uint64]
+	pairingTickRev     *ui.Signal[uint64]
 
 	toastMu      sync.Mutex
 	toastText    string
@@ -374,7 +374,6 @@ type App struct {
 	lastFrameNow               time.Time
 	hasRenderedFrame           bool
 	pickerOpen                 *ui.Signal[bool]
-	pickerWasOpen              bool
 	pickerExecuted             bool
 	pickerList                 listHandle
 	pickerCategory             string
@@ -435,6 +434,7 @@ type App struct {
 	composerCtrl               *vimEditorController
 	composerPendingEntry       string
 	mdOpts                     markdown.Options
+	thoughtMdOpts              markdown.Options
 	composerDraft              string
 	composerACKind             composerACKind
 	composerACQuery            string
@@ -546,7 +546,6 @@ func New(opts Options) *App {
 
 	defaultSound := DefaultSoundConfig()
 	app := &App{
-		win:                        opts.Window,
 		headless:                   opts.Headless,
 		motionEnabled:              !opts.Headless || opts.EnableMotion,
 		configMgr:                  opts.ConfigMgr,
@@ -638,6 +637,13 @@ func New(opts Options) *App {
 		mdOpts: markdown.Options{
 			Reveal: &markdown.Reveal{Unit: markdown.ByWord},
 		},
+		thoughtMdOpts: markdown.Options{
+			Reveal: &markdown.Reveal{Unit: markdown.ByWord},
+			Theme:  &markdown.Theme{},
+		},
+	}
+	if opts.Window != nil {
+		app.win.Store(opts.Window)
 	}
 	app.timelineScroll = ui.NewScrollState()
 	app.filesListScroll = ui.NewScrollState()
@@ -712,9 +718,16 @@ func (app *App) SetEditorLauncher(fn func(bin string, args []string) error) {
 	app.editorLauncher = fn
 }
 
+func (app *App) window() *mygo.Window {
+	if app == nil {
+		return nil
+	}
+	return app.win.Load()
+}
+
 // BindWindow attaches a live *mygo.Window after creation and updates window title on locale shifts.
 func (app *App) BindWindow(win *mygo.Window) {
-	app.win = win
+	app.win.Store(win)
 	if win != nil {
 		spec := app.currentTheme()
 		if spec.Dark {
@@ -1159,12 +1172,10 @@ func (app *App) dismissAllTransientOverlays(keepSecurity bool) {
 	}
 	app.flashActive = false
 	app.pickerOpen.Set(false)
-	app.pickerWasOpen = false
 	app.commandOpen = false
 	app.commandWasFocused = false
 	app.commandErr = ""
 	app.remoteModalOpen.Set(false)
-	app.remoteModalWasOpen = false
 	app.projectModalOpen.Set(false)
 	app.openProjModalErr = ""
 	app.sidebarGroupMenuOpen.Set(false)
@@ -1290,9 +1301,9 @@ func (app *App) setLocale(next string) {
 	}
 	app.localeOverride = next
 	app.localePinnedByUser = true
-	if app.win != nil {
+	if win := app.window(); win != nil {
 		mygo.App.SetLocale(next)
-		app.win.SetTitle(app.msgs().AppTitle())
+		win.SetTitle(app.msgs().AppTitle())
 	}
 	app.notifyAll()
 }
@@ -1322,14 +1333,14 @@ func (app *App) showToast(msg string, isError bool) {
 	app.toastText = msg
 	app.toastIsError = isError
 	app.notifyOverlay()
-	if app.headless || app.win == nil {
+	if app.headless || app.window() == nil {
 		return
 	}
 	app.scheduleToastAutoDismiss()
 }
 
 func (app *App) scheduleToastAutoDismiss() {
-	if app.headless || app.win == nil {
+	if app.headless || app.window() == nil {
 		return
 	}
 	app.toastMu.Lock()
@@ -1377,7 +1388,7 @@ func (app *App) markCopiedFeedback(target string) {
 	app.notifyOverlay()
 	app.notifySettings()
 	app.stopPairCopyTimer()
-	if app.headless || app.win == nil {
+	if app.headless || app.window() == nil {
 		return
 	}
 	app.pairTickMu.Lock()
@@ -1395,7 +1406,7 @@ func (app *App) markCopiedFeedback(target string) {
 
 func (app *App) startPairingTicker() {
 	hostsVisible := app.remoteModalOpen.Peek() || (app.settingsOpen && app.settingsPage == settingsPageHosts)
-	if app.headless || app.win == nil || !hostsVisible || app.activePairBundle == nil {
+	if app.headless || app.window() == nil || !hostsVisible || app.activePairBundle == nil {
 		return
 	}
 	app.pairTickMu.Lock()
@@ -1418,8 +1429,7 @@ func (app *App) startPairingTicker() {
 				return
 			case <-ticker.C:
 				app.postUI(func() {
-					app.notifyOverlay()
-					app.notifySettings()
+					app.notifyPairingTick()
 				})
 			}
 		}
@@ -2163,14 +2173,19 @@ func (app *App) initDiffView() {
 	app.diffState.RenderHunkActions = func(bar ui.Element, a *editor.DiffHunkActions) {
 		c := ui.Current()
 		t := c.Theme()
-		m := app.msgs()
 		bar.Style(style.Direction(style.Horizontal), style.Gap(t.Space(1)))
 		bar.Children(func() {
-			ui.Button(m.DiffRevertHunk()).Key(fmt.Sprintf("hunk-revert-%d", a.Index)).Style(style.Padding(1, 6)).
+			ui.Button(func() string {
+				app.shellRev.Get()
+				return app.msgs().DiffRevertHunk()
+			}).Key(fmt.Sprintf("hunk-revert-%d", a.Index)).Style(style.Padding(1, 6)).
 				OnClick(func() {
 					app.revertDiffHunk(a.Index)
 				})
-			ui.Button(m.DiffKeepHunk()).Key(fmt.Sprintf("hunk-keep-%d", a.Index)).Style(style.Padding(1, 6)).
+			ui.Button(func() string {
+				app.shellRev.Get()
+				return app.msgs().DiffKeepHunk()
+			}).Key(fmt.Sprintf("hunk-keep-%d", a.Index)).Style(style.Padding(1, 6)).
 				OnClick(func() {
 					app.applyDiffHunk(a.Index)
 				})
@@ -2364,6 +2379,14 @@ func (app *App) handleDiffHunkAction(hunkIdx int, revert bool) {
 			app.diffState.Accept(hunkIdx)
 		}
 	}
+	if total := len(app.diffState.Hunks()); total == 0 {
+		app.activeHunkIdx = 0
+	} else if app.activeHunkIdx >= total {
+		app.activeHunkIdx = total - 1
+	} else if app.activeHunkIdx < 0 {
+		app.activeHunkIdx = 0
+	}
+	app.notifyDiff()
 
 	if th != nil && app.pool != nil && th.WorktreeID != "" && patchText != "" {
 		hostID := app.resolvePoolHostID(th.HostID)
@@ -3783,7 +3806,7 @@ func (app *App) schedulePTYPrefixPassthrough(expectedSeq string) {
 	app.ptyEscMu.Lock()
 	app.ptyEscExpected = expectedSeq
 	app.ptyEscDeadline = now.Add(ptyHold)
-	if !app.headless && app.win != nil {
+	if !app.headless && app.window() != nil {
 		app.ptyEscTimer = time.AfterFunc(ptyHold, func() {
 			app.ptyEscMu.Lock()
 			app.ptyEscTimer = nil
@@ -4194,6 +4217,7 @@ func (app *App) createNewThreadWithOptionsAndAttachments(
 		app.sessionCreateInFlight = true
 		app.draftStartingHarness = harness
 		app.draftPendingPrompt = trimmedPrompt
+		app.notifySidebar()
 		app.notifyComposer()
 		app.notifyTimeline()
 		app.bgWG.Add(1)
@@ -4717,7 +4741,7 @@ func (app *App) submitPromptTextWithAttachments(text string, atts []protocol.Con
 	src := cannedStreamReplies[app.streamCounter%len(cannedStreamReplies)]
 	app.streamCounter++
 
-	if app.headless || app.win == nil {
+	if app.headless || app.window() == nil {
 		reply.Content = src
 		reply.Done = true
 		app.sound.Play(SoundCueDone)
@@ -4732,29 +4756,46 @@ func (app *App) submitPromptTextWithAttachments(text string, atts []protocol.Con
 	app.notifySidebar()
 	app.notifyTimeline()
 	app.notifyComposer()
+	app.bgWG.Add(1)
 	go func() {
+		defer app.bgWG.Done()
+		var stopped atomic.Bool
 		for i := 0; i < len(src); {
+			if stopped.Load() {
+				return
+			}
 			step := min(len(src)-i, 6)
 			for step < len(src)-i && src[i+step]&0xC0 == 0x80 {
 				step++
 			}
 			i += step
 			partial := src[:i]
-			time.Sleep(12 * time.Millisecond)
-			stopped := false
-			app.win.Update(func() {
-				if reply.Done {
-					stopped = true
+			timer := time.NewTimer(12 * time.Millisecond)
+			select {
+			case <-app.bgCtx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+			if stopped.Load() {
+				return
+			}
+			app.postUI(func() {
+				if app.bgCtx.Err() != nil || reply.Done {
+					stopped.Store(true)
 					return
 				}
 				reply.Content = partial
 				app.notifyTimeline()
 			})
-			if stopped {
+		}
+		if app.bgCtx.Err() != nil || stopped.Load() {
+			return
+		}
+		app.postUI(func() {
+			if app.bgCtx.Err() != nil || reply.Done {
 				return
 			}
-		}
-		app.win.Update(func() {
 			reply.Done = true
 			th.Status = protocol.SessionIdle
 			app.sound.Play(SoundCueDone)

@@ -397,6 +397,9 @@ func (ctrl *vimEditorController) buildView(key string) ui.Element {
 		el.Ref(&ctrl.app.composerHandle)
 	} else {
 		el.Ref(&ctrl.handle)
+		if ctrl.readOnly {
+			el.ContextMenu(ctrl.readOnlyContextMenu)
+		}
 	}
 	if ctrl.focusPending {
 		ctrl.focusPending = false
@@ -405,6 +408,91 @@ func (ctrl *vimEditorController) buildView(key string) ui.Element {
 		}
 	}
 	return el
+}
+
+func (ctrl *vimEditorController) hasReadOnlySelection() bool {
+	if ctrl == nil || ctrl.buf == nil || ctrl.buf.Text() == "" {
+		return false
+	}
+	if _, _, ok := ctrl.buf.VisualSelectionRange(); ok {
+		return true
+	}
+	sel := ui.Untrack(ctrl.state.Selection)
+	return sel.Anchor != sel.Head
+}
+
+func (ctrl *vimEditorController) copyReadOnlySelection() bool {
+	if ctrl == nil || ctrl.buf == nil || ctrl.app == nil {
+		return false
+	}
+	app := ctrl.app
+	if ctrl.pointerSelecting {
+		ctrl.syncPointerSelectionToVim()
+		ctrl.pointerSelecting = false
+	}
+	if ctrl.buf.Visual() != vim.VisualNone {
+		res := ctrl.buf.HandleKey("y", 0, app.vim.Preset())
+		if res.Yanked != "" {
+			app.showToast(app.msgs().TimelineToastCopiedSelection(utf8.RuneCountInString(res.Yanked)), false)
+			app.timelineCancelVisual()
+			return true
+		}
+	}
+	sel := ui.Untrack(ctrl.state.Selection)
+	text := ctrl.buf.Text()
+	lo, hi := sel.Anchor, sel.Head
+	if lo > hi {
+		lo, hi = hi, lo
+	}
+	if lo >= 0 && hi <= len(text) && lo < hi {
+		yanked := text[lo:hi]
+		app.writeClipboardText(yanked)
+		app.showToast(app.msgs().TimelineToastCopiedSelection(utf8.RuneCountInString(yanked)), false)
+		app.timelineCancelVisual()
+		return true
+	}
+	return false
+}
+
+func (ctrl *vimEditorController) selectAllReadOnly() {
+	if ctrl == nil || ctrl.buf == nil || ctrl.app == nil {
+		return
+	}
+	text := ctrl.buf.Text()
+	if len(text) == 0 {
+		return
+	}
+	ctrl.pointerSelecting = false
+	ctrl.resetLocalPending()
+	ctrl.buf.CancelVisual()
+	ctrl.buf.SetSelection(0, len(text))
+	ctrl.syncVimToEditorState()
+	ctrl.app.vim.SetContext(vim.CtxTimeline)
+	ctrl.app.vim.SetMode(vim.ModeVisual)
+	ctrl.state.Refresh()
+	ctrl.app.notifyVim()
+	ctrl.app.notifyTimeline()
+}
+
+// readOnlyContextMenu replaces MyGo editor's default context menu in Timeline Visual
+// mode so no mutating action (Cut, Paste, Toggle Comment, Transform) can ever run.
+func (ctrl *vimEditorController) readOnlyContextMenu(m *ui.Menu) {
+	if ctrl == nil || m == nil {
+		return
+	}
+	copyLabel := "Copy"
+	selectAllLabel := "Select All"
+	if ctrl.app != nil {
+		copyLabel = ctrl.app.msgs().CopyLabel()
+		selectAllLabel = ctrl.app.msgs().SelectAllLabel()
+	}
+	hasText := ctrl.buf != nil && ctrl.buf.Text() != ""
+	m.Item(copyLabel).Shortcut(ui.Cmd, ui.KeyC).Disabled(!ctrl.hasReadOnlySelection()).OnClick(func() {
+		ctrl.copyReadOnlySelection()
+	})
+	m.Item(selectAllLabel).Shortcut(ui.Cmd, ui.KeyA).Disabled(!hasText).OnClick(func() {
+		ctrl.selectAllReadOnly()
+	})
 }
 
 func resolveEventChord(eng *vim.Engine, ev vim.KeyEvent) vim.KeyChord {
@@ -661,6 +749,7 @@ func (ctrl *vimEditorController) onReadOnlyTimelineInput(now time.Time, ev edito
 
 	case editor.InputPointerUp:
 		if ctrl.pointerSelecting {
+			ctrl.syncPointerSelectionToVim()
 			ctrl.pointerSelecting = false
 		}
 		return false
@@ -669,13 +758,11 @@ func (ctrl *vimEditorController) onReadOnlyTimelineInput(now time.Time, ev edito
 		return false
 
 	case editor.InputCommand:
-		if ev.Text == "copy" {
-			res := ctrl.buf.HandleKey("y", 0, app.vim.Preset())
-			if res.Yanked != "" {
-				app.showToast(app.msgs().TimelineToastCopiedSelection(utf8.RuneCountInString(res.Yanked)), false)
-				app.timelineCancelVisual()
-			}
-			return true
+		switch ev.Text {
+		case "copy":
+			_ = ctrl.copyReadOnlySelection()
+		case "selectAll":
+			ctrl.selectAllReadOnly()
 		}
 		// Block all mutating commands (paste, cut, undo, redo, delete) in read-only timeline visual mode.
 		return true
@@ -683,25 +770,29 @@ func (ctrl *vimEditorController) onReadOnlyTimelineInput(now time.Time, ev edito
 	case editor.InputKeyDown:
 		evKey, ok := app.buildVimKeyEventFromKeyDown(now, editorToUIInput(ev))
 		if !ok {
-			return false
+			// Consume unrecognized / printable-keydown events so editor.dispatch can
+			// never mutate the buffer while ctrl.state.ReadOnly == false; printable
+			// characters still arrive via subsequent InputText (TextInputClient).
+			return true
 		}
 		if ev.Key == ui.KeySpace && ev.Mods == 0 {
 			ctrl.dropNextSpaceText = true
 		}
 		chord := resolveEventChord(app.vim, evKey)
 		if chord == "<Cmd-c>" || chord == "<C-c>" {
-			res := ctrl.buf.HandleKey("y", 0, app.vim.Preset())
-			if res.Yanked != "" {
-				app.showToast(app.msgs().TimelineToastCopiedSelection(utf8.RuneCountInString(res.Yanked)), false)
-				app.timelineCancelVisual()
-				return true
-			}
+			_ = ctrl.copyReadOnlySelection()
+			return true
 		}
-		return ctrl.feedReadOnlyChord(string(chord))
+		if chord == "<Cmd-a>" || chord == "<C-a>" {
+			ctrl.selectAllReadOnly()
+			return true
+		}
+		_ = ctrl.feedReadOnlyChord(string(chord))
+		return true
 
 	case editor.InputText:
 		if ev.Text == "" {
-			return false
+			return true
 		}
 		phys, shift := app.consumeRecentPhysicalScan(now, editorToUIInput(ev))
 		for i, r := range ev.Text {
@@ -730,7 +821,7 @@ func (ctrl *vimEditorController) onReadOnlyTimelineInput(now time.Time, ev edito
 		}
 		return true
 	}
-	return false
+	return true
 }
 
 func (ctrl *vimEditorController) feedReadOnlyChord(chord string) bool {

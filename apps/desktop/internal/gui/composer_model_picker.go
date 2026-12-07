@@ -737,7 +737,10 @@ func (app *App) renderModelPickerChipAndPopover(_ ThemeSpec, _ *threadItem, comp
 		readChip := func() chipSnap {
 			app.composerRev.Get()
 			app.overlayRev.Get()
+			app.sidebarRev.Get()
+			app.timelineRev.Get()
 			app.shellRev.Get()
+			app.themeRev.Get()
 			curTh := app.activeThread()
 			m := app.msgs()
 			syncing := app.isActiveHostSyncing()
@@ -796,6 +799,13 @@ func (app *App) renderModelPickerChipAndPopover(_ ThemeSpec, _ *threadItem, comp
 		}
 
 		readDensity := func() (isCompact, isUltra bool) {
+			app.shellRev.Get()
+			if app.sidebarWidthSig != nil {
+				app.sidebarWidthSig.Get()
+			}
+			if app.rightPanelWidthSig != nil {
+				app.rightPanelWidthSig.Get()
+			}
 			winW := c.Size().Get().Width
 			if winW > 0 {
 				centerW := app.estimatedCenterWidth(winW)
@@ -941,6 +951,8 @@ func (app *App) renderModelPickerChipAndPopover(_ ThemeSpec, _ *threadItem, comp
 			ui.DynamicOn(func() bool {
 				app.overlayRev.Get()
 				app.composerRev.Get()
+				app.sidebarRev.Get()
+				app.shellRev.Get()
 				curTh := app.activeThread()
 				_, activeMod := app.resolveActiveModelInfo(curTh)
 				return app.modelPickerExpanded || len(activeMod.Efforts) <= 1
@@ -974,6 +986,8 @@ func (app *App) renderModelPickerStage1() {
 	readActive := func() (curHarness protocol.HarnessKind, harnessShort string, activeModel protocol.ModelInfo) {
 		app.overlayRev.Get()
 		app.composerRev.Get()
+		app.sidebarRev.Get()
+		app.shellRev.Get()
 		curTh := app.activeThread()
 		_, activeModel = app.resolveActiveModelInfo(curTh)
 		curHarness = app.effectiveComposerHarness()
@@ -1099,6 +1113,9 @@ func (app *App) renderModelPickerStage2() {
 	readTabState := func() (hostID string, curHarness protocol.HarnessKind, activeTab string, catalog []protocol.HarnessInfo, tabInfo protocol.HarnessInfo, tabAvailable bool, tabLabel string, refreshBusy bool) {
 		app.overlayRev.Get()
 		app.composerRev.Get()
+		app.sidebarRev.Get()
+		app.shellRev.Get()
+		app.themeRev.Get()
 		curTh := app.activeThread()
 		hostID = app.effectiveComposerHostID()
 		curHarness = app.effectiveComposerHarness()
@@ -1190,6 +1207,8 @@ func (app *App) renderModelPickerStage2() {
 						}
 						starLabelFn := func() string {
 							app.overlayRev.Get()
+							app.shellRev.Get()
+							app.themeRev.Get()
 							return app.msgs().ModelPickerStarred()
 						}
 						starTab := ui.Column().Key("model-tab-starred").
@@ -1828,6 +1847,8 @@ func (app *App) renderModelPickerStage2() {
 			ui.Show(func() bool {
 				app.overlayRev.Get()
 				app.composerRev.Get()
+				app.sidebarRev.Get()
+				app.shellRev.Get()
 				_, activeModel := app.resolveActiveModelInfo(app.activeThread())
 				return len(activeModel.Efforts) > 1
 			}, func() {
@@ -2049,6 +2070,8 @@ func (app *App) renderEffortSlider(desiredW, minW float32) {
 	ui.DynamicOn(func() string {
 		app.composerRev.Get()
 		app.overlayRev.Get()
+		app.sidebarRev.Get()
+		app.shellRev.Get()
 		_, activeModel := app.resolveActiveModelInfo(app.activeThread())
 		if len(activeModel.Efforts) <= 1 {
 			return ""
@@ -2081,6 +2104,8 @@ func (app *App) renderEffortSlider(desiredW, minW float32) {
 		ui.Watch(func() int {
 			app.composerRev.Get()
 			app.overlayRev.Get()
+			app.sidebarRev.Get()
+			app.shellRev.Get()
 			return app.activeEffortIndexFor(efforts)
 		}, func(idx, _ int) {
 			if int(math.Round(sliderSig.Peek())) != idx {
@@ -2100,6 +2125,9 @@ func (app *App) renderEffortSlider(desiredW, minW float32) {
 					ui.Text(func() string {
 						app.composerRev.Get()
 						app.overlayRev.Get()
+						app.sidebarRev.Get()
+						app.shellRev.Get()
+						app.themeRev.Get()
 						m := app.msgs()
 						_, activeModel := app.resolveActiveModelInfo(app.activeThread())
 						modelName := modelPickerDisplayName(activeModel)
@@ -2112,6 +2140,8 @@ func (app *App) renderEffortSlider(desiredW, minW float32) {
 
 					ui.Text(func() string {
 						app.overlayRev.Get()
+						app.shellRev.Get()
+						app.themeRev.Get()
 						return app.effortDisplayName(efforts[curIdxFn()])
 					}).Style(style.FontSize(11), style.FontWeight(600), style.SingleLine(true), style.NoShrink(true), style.TextColor(style.Palette.Text))
 				})
@@ -2119,6 +2149,8 @@ func (app *App) renderEffortSlider(desiredW, minW float32) {
 				slider := ui.SliderBase(sliderSig, 0, float64(stopCount-1), ui.SliderOptions{Step: 1}).Key("effort-slider").
 					Label(func() string {
 						app.overlayRev.Get()
+						app.shellRev.Get()
+						app.themeRev.Get()
 						return app.msgs().ModelPickerReasoning()
 					}).
 					Disabled(disabledFn).
@@ -2187,6 +2219,8 @@ func (app *App) renderEffortSlider(desiredW, minW float32) {
 							i, ef := i, ef
 							lblFn := func() string {
 								app.overlayRev.Get()
+								app.shellRev.Get()
+								app.themeRev.Get()
 								return app.effortDisplayName(ef)
 							}
 							isCurFn := func() bool { return curIdxFn() == i }

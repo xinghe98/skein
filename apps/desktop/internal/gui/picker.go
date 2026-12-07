@@ -306,7 +306,6 @@ func (app *App) poolSnapshotOrEmpty() client.StateSnapshot {
 func (app *App) renderPickerModal(_ ThemeSpec) {
 	open := ensureBool(&app.pickerOpen)
 	onSignalFall(open, func() {
-		app.pickerWasOpen = false
 		if !app.pickerExecuted {
 			app.returnToNormalFocus(app.restoredOverlayContext())
 		}
@@ -314,7 +313,6 @@ func (app *App) renderPickerModal(_ ThemeSpec) {
 		app.notifyOverlay()
 	})
 	ui.DialogBase(open, func(backdrop, panel ui.Element) {
-		app.pickerWasOpen = true
 		querySig := ensureString(&app.pickerQuery)
 
 		filteredMemo := ui.NewMemoFunc(func() []pickerItem {
@@ -481,7 +479,7 @@ func (app *App) renderPickerModal(_ ThemeSpec) {
 				}
 				btn := ui.Button(cat.labelFn).Key("picker-cat-" + cat.id).
 					Role(ui.RoleTab).
-					Selected(activeFn).
+					Checked(activeFn).
 					KeepFocus().
 					Style(
 						style.Padding(3, 10),
@@ -552,12 +550,13 @@ func (app *App) renderPickerModal(_ ThemeSpec) {
 							row := ui.Row().Key("picker-row-"+it.ID).
 								Role(ui.RoleOption).
 								Checked(selectedFn).
-								Selected(selectedFn).
 								Label(it.Title).
 								Style(
 									style.Width(style.Fill),
 									style.Padding(6, 8),
 									style.Gap(8),
+									style.BorderWidth(1),
+									style.BorderColor(style.Transparent),
 									style.Radius(6),
 									style.Align(style.Center),
 									style.Cursor(style.CursorPointer),
@@ -566,8 +565,7 @@ func (app *App) renderPickerModal(_ ThemeSpec) {
 										if selectedFn() {
 											return style.Of(
 												style.Background(style.Palette.SurfaceHover),
-												style.BorderWidth(1),
-												style.BorderColor(style.Palette.Accent),
+												style.BorderColor(style.Palette.Accent.Alpha(0.35)),
 											)
 										}
 										return style.Of(
