@@ -401,31 +401,28 @@ fun PeerCard(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(Space2),
                         ) {
-                            val jumpInteraction = remember { MutableInteractionSource() }
-                            Surface(
+                            ZeronCompactSurface(
                                 onClick = { if (targetExists) onJumpToSession(jumpTargetId) },
                                 enabled = targetExists,
-                                interactionSource = jumpInteraction,
                                 shape = CircleShape,
                                 color = if (targetExists) SkeinTheme.zeronChipBg else SkeinTheme.zeronChipBg.copy(alpha = 0.5f),
                                 contentColor = if (targetExists) colors.accent else colors.textMuted,
-                                modifier = Modifier
-                                    .defaultMinSize(minHeight = 40.dp)
-                                    .zeronPressScale(jumpInteraction, pressedScale = 0.96f),
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 32.dp)
+                                        .padding(horizontal = 11.dp, vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                                 ) {
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Outlined.CallMade,
                                         contentDescription = null,
-                                        modifier = Modifier.size(15.dp),
+                                        modifier = Modifier.size(14.dp),
                                     )
                                     Text(
                                         text = skeinString(SkeinStr.peer_jump_to_thread),
-                                        style = MaterialTheme.typography.labelLarge,
+                                        style = MaterialTheme.typography.labelMedium,
                                         maxLines = 1,
                                         softWrap = false,
                                         overflow = TextOverflow.Ellipsis,

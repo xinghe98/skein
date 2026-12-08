@@ -2,6 +2,7 @@ package io.github.xinghe98.skein.ui.components
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -31,15 +32,18 @@ import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
@@ -117,16 +121,16 @@ fun ZeronScreenHeader(
         modifier = modifier
             .fillMaxWidth()
             .padding(
-                start = if (navigationIcon != null) 12.dp else 24.dp,
+                start = if (navigationIcon != null) 8.dp else 24.dp,
                 end = 16.dp,
-                top = 12.dp,
-                bottom = 12.dp,
+                top = 10.dp,
+                bottom = 10.dp,
             ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (navigationIcon != null) {
             navigationIcon()
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(4.dp))
         }
         Column(modifier = Modifier.weight(1f)) {
             Text(
@@ -156,7 +160,87 @@ fun ZeronScreenHeader(
 }
 
 /**
- * Zeron circular tonal icon button (`44-48.dp`), with tactile press scale and optional badge count.
+ * Clean, backgroundless back icon button (compact 36.dp footprint, crisp 20.dp arrow, zero filled circle).
+ * Avoids Material 3 clickable Surface's 48.dp background inflation while keeping tactile press micro-scale.
+ */
+@Composable
+fun ZeronBackButton(
+    onClick: () -> Unit,
+    contentDescription: String,
+    modifier: Modifier = Modifier,
+    tint: Color = SkeinTheme.colors.text,
+    size: Dp = 36.dp,
+    iconSize: Dp = 21.dp,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape)
+            .zeronPressScale(interactionSource, pressedScale = 0.88f)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+            contentDescription = contentDescription,
+            tint = tint,
+            modifier = Modifier.size(iconSize),
+        )
+    }
+}
+
+/**
+ * Compact clickable surface that NEVER inflates its painted background to Material 3's 48.dp
+ * minimumInteractiveComponentSize. Use for pills, context chips, compact header actions, and keycaps.
+ */
+@Composable
+fun ZeronCompactSurface(
+    onClick: () -> Unit,
+    shape: Shape,
+    color: Color,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    contentColor: Color = SkeinTheme.colors.text,
+    border: BorderStroke? = null,
+    pressedScale: Float = 0.96f,
+    content: @Composable () -> Unit,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    Surface(
+        modifier = modifier
+            .then(
+                if (enabled) {
+                    Modifier.zeronPressScale(interactionSource, pressedScale = pressedScale)
+                } else {
+                    Modifier
+                },
+            )
+            .clip(shape)
+            .clickable(
+                enabled = enabled,
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            ),
+        shape = shape,
+        color = color,
+        contentColor = contentColor,
+        border = border,
+        content = content,
+    )
+}
+
+/**
+ * Zeron compact circular icon button (`36.dp` default), with tactile press scale and optional badge count.
+ * Uses a direct clipped Box instead of Material 3 clickable Surface so small icon buttons never
+ * inflate their painted background circle to 48.dp.
  */
 @Composable
 fun ZeronTonalCircleButton(
@@ -164,8 +248,8 @@ fun ZeronTonalCircleButton(
     contentDescription: String?,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    size: Dp = 44.dp,
-    iconSize: Dp = 20.dp,
+    size: Dp = 36.dp,
+    iconSize: Dp = 18.dp,
     enabled: Boolean = true,
     containerColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
     contentColor: Color = SkeinTheme.colors.text,
@@ -186,21 +270,32 @@ fun ZeronTonalCircleButton(
     )
 
     val button: @Composable () -> Unit = {
-        Surface(
-            onClick = onClick,
-            enabled = enabled,
-            interactionSource = interactionSource,
-            shape = CircleShape,
-            color = resolvedContainer,
-            contentColor = resolvedContent,
+        Box(
             modifier = modifier
                 .size(size)
-                .zeronPressScale(interactionSource, pressedScale = 0.94f),
+                .then(
+                    if (enabled) {
+                        Modifier.zeronPressScale(interactionSource, pressedScale = 0.92f)
+                    } else {
+                        Modifier
+                    },
+                )
+                .clip(CircleShape)
+                .background(resolvedContainer)
+                .clickable(
+                    enabled = enabled,
+                    interactionSource = interactionSource,
+                    indication = null,
+                    role = Role.Button,
+                    onClick = onClick,
+                ),
+            contentAlignment = Alignment.Center,
         ) {
-            Box(contentAlignment = Alignment.Center) {
+            CompositionLocalProvider(LocalContentColor provides resolvedContent) {
                 Icon(
                     imageVector = icon,
                     contentDescription = contentDescription,
+                    tint = resolvedContent,
                     modifier = Modifier.size(iconSize),
                 )
             }
@@ -487,7 +582,8 @@ fun ZeronProjectTile(
 }
 
 /**
- * Zeron interactive filter pill (`40.dp` height, `CircleShape`, animated color + embedded count pill).
+ * Zeron interactive filter pill (`34.dp` compact height, `CircleShape`, animated color + embedded count pill).
+ * Uses [ZeronCompactSurface] so Material 3 never inflates its painted background to 48.dp.
  */
 @Composable
 fun ZeronPill(
@@ -501,7 +597,6 @@ fun ZeronPill(
 ) {
     val colors = SkeinTheme.colors
     val reducedMotion = rememberReducedMotion()
-    val interactionSource = remember { MutableInteractionSource() }
     val container by animateColorAsState(
         targetValue = if (selected) colors.accent else MaterialTheme.colorScheme.surfaceContainerHigh,
         animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
@@ -512,18 +607,17 @@ fun ZeronPill(
         animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
         label = "zeron-pill-fg",
     )
-    Surface(
+    ZeronCompactSurface(
         onClick = onClick,
-        interactionSource = interactionSource,
         shape = CircleShape,
         color = container,
         contentColor = fg,
-        modifier = modifier.zeronPressScale(interactionSource, pressedScale = 0.96f),
+        modifier = modifier,
     ) {
         Row(
             modifier = Modifier
-                .heightIn(min = 38.dp)
-                .padding(horizontal = 15.dp),
+                .heightIn(min = 34.dp)
+                .padding(horizontal = 13.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -533,7 +627,7 @@ fun ZeronPill(
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    modifier = Modifier.size(16.dp),
+                    modifier = Modifier.size(15.dp),
                 )
             }
             Text(
@@ -553,7 +647,7 @@ fun ZeronPill(
                                 colors.accent.copy(alpha = 0.14f)
                             },
                         )
-                        .padding(horizontal = 7.dp, vertical = 1.dp),
+                        .padding(horizontal = 6.dp, vertical = 1.dp),
                 ) {
                     Text(
                         text = "$count",

@@ -26,7 +26,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material3.Button
@@ -60,10 +59,11 @@ import io.github.xinghe98.skein.protocol.RelayEndpoint
 import io.github.xinghe98.skein.state.PairingDraftState
 import io.github.xinghe98.skein.state.SkeinThemeId
 import io.github.xinghe98.skein.ui.components.SkeinPill
+import io.github.xinghe98.skein.ui.components.ZeronBackButton
+import io.github.xinghe98.skein.ui.components.ZeronCompactSurface
 import io.github.xinghe98.skein.ui.components.ZeronIconTile
 import io.github.xinghe98.skein.ui.components.ZeronScreenHeader
 import io.github.xinghe98.skein.ui.components.ZeronSlidingPillBar
-import io.github.xinghe98.skein.ui.components.ZeronTonalCircleButton
 import io.github.xinghe98.skein.ui.components.formatCountdownMmSs
 import io.github.xinghe98.skein.ui.components.formatFingerprintGrouped
 import io.github.xinghe98.skein.ui.components.skeinPrimaryButtonColors
@@ -102,10 +102,9 @@ fun PairingScreen(
         ZeronScreenHeader(
             title = skeinString(SkeinStr.pairing_title),
             navigationIcon = {
-                ZeronTonalCircleButton(
-                    icon = Icons.AutoMirrored.Outlined.ArrowBack,
-                    contentDescription = skeinString(SkeinStr.nav_back),
+                ZeronBackButton(
                     onClick = onBack,
+                    contentDescription = skeinString(SkeinStr.nav_back),
                 )
             },
         )
@@ -156,8 +155,6 @@ fun PairingScreen(
                         )
                     }
                 } else {
-                    val pasteInteraction = remember { MutableInteractionSource() }
-                    val clearInteraction = remember { MutableInteractionSource() }
                     val disabledPairInteraction = remember { MutableInteractionSource() }
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
@@ -183,7 +180,7 @@ fun PairingScreen(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
                                 )
-                                Surface(
+                                ZeronCompactSurface(
                                     onClick = {
                                         coroutineScope.launch {
                                             val pasted = clipboard.pasteText().orEmpty()
@@ -192,27 +189,26 @@ fun PairingScreen(
                                             }
                                         }
                                     },
-                                    interactionSource = pasteInteraction,
                                     shape = CircleShape,
                                     color = scheme.secondaryContainer,
                                     contentColor = colors.accent,
-                                    modifier = Modifier
-                                        .defaultMinSize(minWidth = 48.dp, minHeight = 42.dp)
-                                        .zeronPressScale(pasteInteraction, pressedScale = 0.95f),
+                                    pressedScale = 0.95f,
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                                        modifier = Modifier
+                                            .defaultMinSize(minHeight = 34.dp)
+                                            .padding(horizontal = 12.dp, vertical = 6.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                                     ) {
                                         Icon(
                                             imageVector = Icons.Outlined.ContentPaste,
                                             contentDescription = null,
-                                            modifier = Modifier.size(16.dp),
+                                            modifier = Modifier.size(15.dp),
                                         )
                                         Text(
                                             text = skeinString(SkeinStr.pairing_paste_clipboard),
-                                            style = MaterialTheme.typography.labelLarge,
+                                            style = MaterialTheme.typography.labelMedium,
                                             fontWeight = FontWeight.SemiBold,
                                             maxLines = 1,
                                             softWrap = false,
@@ -250,23 +246,21 @@ fun PairingScreen(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.End,
                                 ) {
-                                    Surface(
+                                    ZeronCompactSurface(
                                         onClick = onClear,
-                                        interactionSource = clearInteraction,
                                         shape = CircleShape,
                                         color = scheme.surfaceContainerHigh,
                                         contentColor = colors.text,
-                                        modifier = Modifier
-                                            .defaultMinSize(minWidth = 48.dp, minHeight = 42.dp)
-                                            .zeronPressScale(clearInteraction, pressedScale = 0.96f),
                                     ) {
                                         Box(
-                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+                                            modifier = Modifier
+                                                .defaultMinSize(minHeight = 34.dp)
+                                                .padding(horizontal = 14.dp, vertical = 6.dp),
                                             contentAlignment = Alignment.Center,
                                         ) {
                                             Text(
                                                 text = skeinString(SkeinStr.pairing_clear_button),
-                                                style = MaterialTheme.typography.labelLarge,
+                                                style = MaterialTheme.typography.labelMedium,
                                                 maxLines = 1,
                                                 softWrap = false,
                                             )

@@ -72,6 +72,7 @@ import io.github.xinghe98.skein.i18n.skeinString
 import io.github.xinghe98.skein.platform.rememberPlatformClipboard
 import io.github.xinghe98.skein.state.ActivePtyState
 import io.github.xinghe98.skein.ui.components.SkeinPill
+import io.github.xinghe98.skein.ui.components.ZeronCompactSurface
 import io.github.xinghe98.skein.ui.components.ZeronIconTile
 import io.github.xinghe98.skein.ui.components.ZeronTonalCircleButton
 import io.github.xinghe98.skein.ui.theme.SkeinColors
@@ -581,7 +582,6 @@ private fun PtyShortcutKeyButton(
 ) {
     val colors = SkeinTheme.colors
     val reducedMotion = rememberReducedMotion()
-    val interactionSource = remember { MutableInteractionSource() }
     val targetBg = when {
         selected -> colors.accent
         danger -> lerp(colors.surfaceInset, colors.badgeDeletion, 0.16f)
@@ -604,20 +604,19 @@ private fun PtyShortcutKeyButton(
         label = "pty-key-fg",
     )
 
-    Surface(
+    ZeronCompactSurface(
         onClick = onClick,
         enabled = enabled,
-        interactionSource = interactionSource,
-        modifier = Modifier
-            .defaultMinSize(minWidth = 42.dp, minHeight = 40.dp)
-            .alpha(if (enabled) 1f else 0.45f)
-            .zeronPressScale(interactionSource, pressedScale = 0.93f),
+        modifier = Modifier.alpha(if (enabled) 1f else 0.45f),
         shape = CircleShape,
         color = bg,
         contentColor = fg,
+        pressedScale = 0.93f,
     ) {
         Box(
-            modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp),
+            modifier = Modifier
+                .defaultMinSize(minWidth = 36.dp, minHeight = 32.dp)
+                .padding(horizontal = 11.dp, vertical = 6.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(
@@ -637,21 +636,19 @@ private fun PtyPasteKeyButton(
     onClick: () -> Unit,
 ) {
     val colors = SkeinTheme.colors
-    val interactionSource = remember { MutableInteractionSource() }
-    Surface(
+    ZeronCompactSurface(
         onClick = onClick,
         enabled = enabled,
-        interactionSource = interactionSource,
-        modifier = Modifier
-            .defaultMinSize(minWidth = 44.dp, minHeight = 40.dp)
-            .alpha(if (enabled) 1f else 0.45f)
-            .zeronPressScale(interactionSource, pressedScale = 0.93f),
+        modifier = Modifier.alpha(if (enabled) 1f else 0.45f),
         shape = CircleShape,
         color = MaterialTheme.colorScheme.secondaryContainer,
         contentColor = if (enabled) colors.accent else colors.textMuted,
+        pressedScale = 0.93f,
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp),
+            modifier = Modifier
+                .defaultMinSize(minWidth = 40.dp, minHeight = 32.dp)
+                .padding(horizontal = 11.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {

@@ -184,8 +184,8 @@ fun CommitMergeSheet(
                     icon = Icons.Outlined.Close,
                     contentDescription = skeinString(SkeinStr.common_close),
                     onClick = onDismiss,
-                    size = 40.dp,
-                    iconSize = 20.dp,
+                    size = 34.dp,
+                    iconSize = 18.dp,
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                     contentColor = colors.text,
                 )

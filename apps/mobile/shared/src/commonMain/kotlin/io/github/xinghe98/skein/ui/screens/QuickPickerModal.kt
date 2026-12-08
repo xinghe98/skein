@@ -27,7 +27,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Description
@@ -64,6 +63,7 @@ import io.github.xinghe98.skein.state.SkeinUiState
 import io.github.xinghe98.skein.ui.components.ConnectionPhaseBadge
 import io.github.xinghe98.skein.ui.components.SkeinPill
 import io.github.xinghe98.skein.ui.components.TransportPill
+import io.github.xinghe98.skein.ui.components.ZeronBackButton
 import io.github.xinghe98.skein.ui.components.ZeronEmptyState
 import io.github.xinghe98.skein.ui.components.ZeronHarnessTile
 import io.github.xinghe98.skein.ui.components.ZeronIconTile
@@ -292,21 +292,22 @@ fun QuickPickerModal(
                 .widthIn(max = 720.dp)
                 .fillMaxSize(),
         ) {
-            // Zeron SearchScreen Top Bar: Tonal Back Circle + 54.dp CircleShape Search Input Pill
+            // Zeron SearchScreen Top Bar: Clean Back Arrow + 50.dp CircleShape Search Input Pill
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                ZeronTonalCircleButton(
-                    icon = Icons.AutoMirrored.Outlined.ArrowBack,
+                ZeronBackButton(
+                    onClick = {
+                        focusManager.clearFocus(force = true)
+                        actions.onCloseQuickPicker()
+                    },
                     contentDescription = skeinString(SkeinStr.nav_back),
-                    onClick = actions.onCloseQuickPicker,
-                    size = 48.dp,
                 )
-                Spacer(Modifier.width(10.dp))
+                Spacer(Modifier.width(6.dp))
                 Surface(
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -314,8 +315,8 @@ fun QuickPickerModal(
                 ) {
                     Row(
                         modifier = Modifier
-                            .heightIn(min = 54.dp)
-                            .padding(start = 18.dp, end = 8.dp),
+                            .heightIn(min = 48.dp)
+                            .padding(start = 16.dp, end = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(

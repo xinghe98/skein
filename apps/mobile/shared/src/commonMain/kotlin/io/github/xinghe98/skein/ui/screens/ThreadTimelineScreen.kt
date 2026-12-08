@@ -45,7 +45,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AlternateEmail
@@ -153,7 +152,9 @@ import io.github.xinghe98.skein.ui.components.SessionErrorTrayCard
 import io.github.xinghe98.skein.ui.components.SkeinPill
 import io.github.xinghe98.skein.ui.components.TelescopingTraysStack
 import io.github.xinghe98.skein.ui.components.WhereWorktreeSheet
+import io.github.xinghe98.skein.ui.components.ZeronBackButton
 import io.github.xinghe98.skein.ui.components.ZeronBottomGradientScrim
+import io.github.xinghe98.skein.ui.components.ZeronCompactSurface
 import io.github.xinghe98.skein.ui.components.ZeronEmptyState
 import io.github.xinghe98.skein.ui.components.ZeronHarnessTile
 import io.github.xinghe98.skein.ui.components.ZeronSlidingPillBar
@@ -772,7 +773,11 @@ fun ThreadWorkspaceScreen(
         if (sessionId.isNullOrBlank()) null
         else uiState.sessions.firstOrNull { it.id == sessionId }
     }
-    val draft = uiState.draftSession
+    var lastRenderedDraft by remember { mutableStateOf(uiState.draftSession) }
+    if (uiState.draftSession != null) {
+        lastRenderedDraft = uiState.draftSession
+    }
+    val draft = uiState.draftSession ?: lastRenderedDraft
     val isDraftMode = session == null
 
     val resolvedHostId = session?.hostId ?: draft?.hostId.orEmpty()
@@ -858,13 +863,6 @@ fun ThreadWorkspaceScreen(
         }
     }
     var dismissedAutocompleteText by remember { mutableStateOf<String?>(null) }
-
-    // Ensure Draft Project Mode initializes DraftSessionState when a project exists
-    LaunchedEffect(isDraftMode, draft == null, resolvedHostId, resolvedProjectId) {
-        if (isDraftMode && draft == null && resolvedProjectId.isNotBlank()) {
-            actions.onStartDraftSession(resolvedHostId, resolvedProjectId, currentWorktreeId)
-        }
-    }
 
     // Hydrate commands, worktrees, branches & worktree files once per session/worktree
     LaunchedEffect(session?.id, currentWorktreeId, resolvedHostId, resolvedProjectId) {
@@ -978,7 +976,10 @@ fun ThreadWorkspaceScreen(
             renamingActive = renamingActive,
             renameDraft = renameDraft,
             overflowExpanded = overflowExpanded,
-            onBack = onBack,
+            onBack = {
+                focusManager.clearFocus(force = true)
+                onBack()
+            },
             onStartRename = {
                 if (session != null) {
                     renameDraft = session.title
@@ -1263,8 +1264,8 @@ fun ThreadWorkspaceScreen(
                                             }
                                         }
                                     },
-                                    size = 42.dp,
-                                    iconSize = 20.dp,
+                                    size = 38.dp,
+                                    iconSize = 18.dp,
                                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                                     contentColor = colors.text,
                                 )
@@ -1857,19 +1858,14 @@ private fun ThreadDualLayerHeader(
                 modifier = Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 if (showBackButton) {
-                    ZeronTonalCircleButton(
-                        icon = Icons.AutoMirrored.Outlined.ArrowBack,
-                        contentDescription = skeinString(SkeinStr.nav_back),
+                    ZeronBackButton(
                         onClick = onBack,
-                        size = 42.dp,
-                        iconSize = 20.dp,
-                        containerColor = scheme.surfaceContainerHighest,
-                        contentColor = colors.text,
+                        contentDescription = skeinString(SkeinStr.nav_back),
                     )
                 }
 
@@ -1887,15 +1883,15 @@ private fun ThreadDualLayerHeader(
                             cursorBrush = SolidColor(colors.accent),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
                         )
                     }
                     ZeronTonalCircleButton(
                         icon = Icons.Outlined.Check,
                         contentDescription = skeinString(SkeinStr.thread_rename_save),
                         onClick = onCommitRename,
-                        size = 38.dp,
-                        iconSize = 19.dp,
+                        size = 34.dp,
+                        iconSize = 18.dp,
                         containerColor = lerp(scheme.surfaceContainerHighest, tokens.statusDone, 0.2f),
                         contentColor = tokens.statusDone,
                     )
@@ -1903,9 +1899,9 @@ private fun ThreadDualLayerHeader(
                         icon = Icons.Outlined.Close,
                         contentDescription = skeinString(SkeinStr.common_cancel),
                         onClick = onCancelRename,
-                        size = 38.dp,
-                        iconSize = 19.dp,
-                        containerColor = scheme.surfaceContainerHighest,
+                        size = 34.dp,
+                        iconSize = 18.dp,
+                        containerColor = Color.Transparent,
                         contentColor = colors.textMuted,
                     )
                 } else {
@@ -1959,22 +1955,20 @@ private fun ThreadDualLayerHeader(
                     }
 
                     if (showCommitButton) {
-                        val commitInteraction = remember { MutableInteractionSource() }
-                        Surface(
+                        ZeronCompactSurface(
                             onClick = onOpenCommitSheet,
-                            interactionSource = commitInteraction,
                             shape = CircleShape,
                             color = if (hasCommitConflicts) {
                                 lerp(scheme.surfaceContainerHighest, tokens.statusFailed, 0.22f)
                             } else {
                                 scheme.surfaceContainerHighest
                             },
-                            modifier = Modifier.zeronPressScale(commitInteraction, pressedScale = 0.95f),
+                            pressedScale = 0.95f,
                         ) {
                             Row(
                                 modifier = Modifier
-                                    .defaultMinSize(minHeight = 38.dp)
-                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    .defaultMinSize(minHeight = 30.dp)
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(SpaceTight),
                             ) {
@@ -1998,12 +1992,12 @@ private fun ThreadDualLayerHeader(
                             icon = Icons.Outlined.Search,
                             contentDescription = skeinString(SkeinStr.thread_action_search),
                             onClick = onToggleSearch,
-                            size = 42.dp,
+                            size = 36.dp,
                             iconSize = 20.dp,
                             containerColor = if (searchOpen) {
                                 scheme.secondaryContainer
                             } else {
-                                scheme.surfaceContainerHighest
+                                Color.Transparent
                             },
                             contentColor = if (searchOpen) colors.accent else colors.text,
                         )
@@ -2013,9 +2007,9 @@ private fun ThreadDualLayerHeader(
                                 icon = Icons.Outlined.MoreVert,
                                 contentDescription = skeinString(SkeinStr.thread_action_more),
                                 onClick = { onToggleOverflow(true) },
-                                size = 42.dp,
+                                size = 36.dp,
                                 iconSize = 20.dp,
-                                containerColor = scheme.surfaceContainerHighest,
+                                containerColor = Color.Transparent,
                                 contentColor = colors.text,
                             )
                             DropdownMenu(
@@ -2242,8 +2236,8 @@ private fun ThreadSearchStrip(
                 contentDescription = skeinString(SkeinStr.thread_search_prev),
                 onClick = onPrevMatch,
                 enabled = matchCount > 0,
-                size = 38.dp,
-                iconSize = 19.dp,
+                size = 34.dp,
+                iconSize = 18.dp,
                 containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
             )
             ZeronTonalCircleButton(
@@ -2251,17 +2245,17 @@ private fun ThreadSearchStrip(
                 contentDescription = skeinString(SkeinStr.thread_search_next),
                 onClick = onNextMatch,
                 enabled = matchCount > 0,
-                size = 38.dp,
-                iconSize = 19.dp,
+                size = 34.dp,
+                iconSize = 18.dp,
                 containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
             )
             ZeronTonalCircleButton(
                 icon = Icons.Outlined.Close,
                 contentDescription = skeinString(SkeinStr.common_close),
                 onClick = onClose,
-                size = 38.dp,
+                size = 34.dp,
                 iconSize = 18.dp,
-                containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                containerColor = Color.Transparent,
                 contentColor = colors.textMuted,
             )
         }
@@ -2429,16 +2423,14 @@ private fun AssistantTurnCard(
             )
 
             if (thoughtLabel.isNotEmpty()) {
-                val thoughtInteraction = remember { MutableInteractionSource() }
-                Surface(
+                ZeronCompactSurface(
                     onClick = onToggleThought,
-                    interactionSource = thoughtInteraction,
                     shape = CircleShape,
                     color = SkeinTheme.zeronChipBg,
-                    modifier = Modifier.zeronPressScale(thoughtInteraction, pressedScale = 0.96f),
+                    contentColor = colors.textMuted,
                 ) {
                     Row(
-                        modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 3.dp, bottom = 3.dp),
+                        modifier = Modifier.padding(start = 9.dp, end = 6.dp, top = 3.dp, bottom = 3.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
@@ -2570,19 +2562,17 @@ private fun AssistantTurnCard(
 
         // 4. Tail Diff Summary Pill
         if (block.showDiffSummary) {
-            val diffInteraction = remember { MutableInteractionSource() }
-            Surface(
+            ZeronCompactSurface(
                 onClick = onOpenDiff,
-                interactionSource = diffInteraction,
-                shape = RoundedCornerShape(18.dp),
+                shape = RoundedCornerShape(16.dp),
                 color = SkeinTheme.zeronCardBg,
-                modifier = Modifier.zeronPressScale(diffInteraction, pressedScale = 0.985f),
+                pressedScale = 0.985f,
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .defaultMinSize(minHeight = 44.dp)
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                        .defaultMinSize(minHeight = 38.dp)
+                        .padding(horizontal = 13.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
@@ -2690,19 +2680,17 @@ private fun OptimisticBubbleCard(
                             style = MaterialTheme.typography.bodySmall,
                             fontWeight = FontWeight.Medium,
                         )
-                        val dismissInteraction = remember { MutableInteractionSource() }
-                        Surface(
+                        ZeronCompactSurface(
                             onClick = onDismiss,
-                            interactionSource = dismissInteraction,
                             shape = CircleShape,
                             color = SkeinTheme.zeronChipBg,
                             contentColor = colors.text,
-                            modifier = Modifier
-                                .defaultMinSize(minHeight = 36.dp)
-                                .zeronPressScale(dismissInteraction, pressedScale = 0.95f),
+                            pressedScale = 0.95f,
                         ) {
                             Box(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 28.dp)
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
@@ -3486,19 +3474,16 @@ private fun ZeronContextChip(
     tint: Color = SkeinTheme.colors.textMuted,
     containerColor: Color = SkeinTheme.zeronChipBg,
 ) {
-    val interaction = remember { MutableInteractionSource() }
-    Surface(
+    ZeronCompactSurface(
         onClick = onClick,
-        interactionSource = interaction,
         shape = CircleShape,
         color = containerColor,
         contentColor = tint,
-        modifier = Modifier.zeronPressScale(interaction, pressedScale = 0.96f),
     ) {
         Row(
             modifier = Modifier
-                .heightIn(min = 34.dp)
-                .padding(start = 10.dp, end = 12.dp),
+                .heightIn(min = 30.dp)
+                .padding(start = 10.dp, end = 11.dp, top = 5.dp, bottom = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
@@ -3508,7 +3493,7 @@ private fun ZeronContextChip(
                 Icon(
                     imageVector = leadingIcon,
                     contentDescription = null,
-                    modifier = Modifier.size(15.dp),
+                    modifier = Modifier.size(14.dp),
                 )
             } else if (!leadingGlyph.isNullOrBlank()) {
                 Text(
@@ -3520,7 +3505,7 @@ private fun ZeronContextChip(
             }
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelLarge,
+                style = MaterialTheme.typography.labelMedium,
                 maxLines = 1,
                 softWrap = false,
                 overflow = TextOverflow.Ellipsis,
@@ -3626,17 +3611,13 @@ fun ThreadTimelineScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                ZeronTonalCircleButton(
-                    icon = Icons.AutoMirrored.Outlined.ArrowBack,
-                    contentDescription = skeinString(SkeinStr.nav_back),
+                ZeronBackButton(
                     onClick = onBack,
-                    size = 42.dp,
-                    iconSize = 20.dp,
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    contentDescription = skeinString(SkeinStr.nav_back),
                 )
                 Column(
                     modifier = Modifier.weight(1f),

@@ -82,6 +82,7 @@ import io.github.xinghe98.skein.state.SkeinUiActions
 import io.github.xinghe98.skein.state.SkeinUiState
 import io.github.xinghe98.skein.ui.components.DiffStatsText
 import io.github.xinghe98.skein.ui.components.SkeinPill
+import io.github.xinghe98.skein.ui.components.ZeronCompactSurface
 import io.github.xinghe98.skein.ui.components.ZeronEmptyState
 import io.github.xinghe98.skein.ui.components.ZeronPill
 import io.github.xinghe98.skein.ui.components.ZeronSlidingPillBar
@@ -243,8 +244,8 @@ fun DiffReviewPane(
                         }
                     },
                     enabled = canMutateWorktree,
-                    size = 38.dp,
-                    iconSize = 18.dp,
+                    size = 34.dp,
+                    iconSize = 17.dp,
                 )
             }
 
@@ -803,28 +804,26 @@ private fun DiffPillChipButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
-    Surface(
+    ZeronCompactSurface(
         onClick = onClick,
         enabled = enabled,
-        interactionSource = interactionSource,
         shape = CircleShape,
         color = containerColor,
         contentColor = contentColor,
-        modifier = modifier
-            .defaultMinSize(minHeight = 38.dp)
-            .alpha(if (enabled) 1f else 0.45f)
-            .zeronPressScale(interactionSource, pressedScale = 0.95f),
+        pressedScale = 0.95f,
+        modifier = modifier.alpha(if (enabled) 1f else 0.45f),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            modifier = Modifier
+                .defaultMinSize(minHeight = 32.dp)
+                .padding(horizontal = 11.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                modifier = Modifier.size(15.dp),
+                modifier = Modifier.size(14.dp),
             )
             Text(
                 text = label,
@@ -925,7 +924,6 @@ private fun InlineAnnotationComposerCard(
     onSave: () -> Unit,
 ) {
     val colors = SkeinTheme.colors
-    val cancelInteraction = remember { MutableInteractionSource() }
     val saveInteraction = remember { MutableInteractionSource() }
 
     Surface(
@@ -964,8 +962,10 @@ private fun InlineAnnotationComposerCard(
                     icon = Icons.Outlined.Close,
                     contentDescription = skeinString(SkeinStr.common_cancel),
                     onClick = onCancel,
-                    size = 34.dp,
-                    iconSize = 16.dp,
+                    size = 30.dp,
+                    iconSize = 15.dp,
+                    containerColor = Color.Transparent,
+                    contentColor = colors.textMuted,
                 )
             }
 
@@ -996,18 +996,16 @@ private fun InlineAnnotationComposerCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
             ) {
-                Surface(
+                ZeronCompactSurface(
                     onClick = onCancel,
-                    interactionSource = cancelInteraction,
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.surfaceContainerHighest,
                     contentColor = colors.text,
-                    modifier = Modifier
-                        .defaultMinSize(minHeight = 40.dp)
-                        .zeronPressScale(cancelInteraction, pressedScale = 0.96f),
                 ) {
                     Box(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 34.dp)
+                            .padding(horizontal = 13.dp, vertical = 7.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(

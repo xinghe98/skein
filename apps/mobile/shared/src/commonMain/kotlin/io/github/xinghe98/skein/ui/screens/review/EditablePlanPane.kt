@@ -71,6 +71,7 @@ import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.state.SkeinUiActions
 import io.github.xinghe98.skein.state.SkeinUiState
 import io.github.xinghe98.skein.ui.components.SkeinPill
+import io.github.xinghe98.skein.ui.components.ZeronCompactSurface
 import io.github.xinghe98.skein.ui.components.ZeronEmptyState
 import io.github.xinghe98.skein.ui.components.ZeronIconTile
 import io.github.xinghe98.skein.ui.components.ZeronSegmentedGap
@@ -149,7 +150,6 @@ fun EditablePlanPane(
             .background(colors.background),
     ) {
         // Zeron progress header card
-        val editBtnInteraction = remember { MutableInteractionSource() }
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -189,7 +189,7 @@ fun EditablePlanPane(
                         )
                     }
 
-                    Surface(
+                    ZeronCompactSurface(
                         onClick = {
                             if (isEditing) {
                                 editedSteps = snapshotSteps
@@ -200,16 +200,15 @@ fun EditablePlanPane(
                                 isEditing = true
                             }
                         },
-                        interactionSource = editBtnInteraction,
                         shape = CircleShape,
                         color = if (isEditing) scheme.surfaceContainerHigh else scheme.secondaryContainer,
                         contentColor = if (isEditing) colors.text else colors.accent,
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 38.dp)
-                            .zeronPressScale(editBtnInteraction, pressedScale = 0.95f),
+                        pressedScale = 0.95f,
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 32.dp)
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
@@ -217,12 +216,12 @@ fun EditablePlanPane(
                                 Icon(
                                     imageVector = Icons.Outlined.Edit,
                                     contentDescription = null,
-                                    modifier = Modifier.size(15.dp),
+                                    modifier = Modifier.size(14.dp),
                                 )
                             }
                             Text(
                                 text = skeinString(if (isEditing) SkeinStr.common_cancel else SkeinStr.plan_edit_btn),
-                                style = MaterialTheme.typography.labelLarge,
+                                style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                                 softWrap = false,
@@ -255,29 +254,26 @@ fun EditablePlanPane(
                     title = skeinString(SkeinStr.thread_tab_plan),
                     body = skeinString(SkeinStr.plan_empty_hint),
                     action = {
-                        val addEmptyInteraction = remember { MutableInteractionSource() }
-                        Surface(
+                        ZeronCompactSurface(
                             onClick = {
                                 editedSteps = snapshotSteps
                                 isEditing = true
                             },
-                            interactionSource = addEmptyInteraction,
                             shape = CircleShape,
                             color = scheme.secondaryContainer,
                             contentColor = colors.accent,
-                            modifier = Modifier
-                                .defaultMinSize(minHeight = 44.dp)
-                                .zeronPressScale(addEmptyInteraction, pressedScale = 0.96f),
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 38.dp)
+                                    .padding(horizontal = 14.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.Add,
                                     contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
+                                    modifier = Modifier.size(15.dp),
                                 )
                                 Text(
                                     text = skeinString(SkeinStr.plan_add_step_btn),
@@ -439,8 +435,8 @@ fun EditablePlanPane(
                                         editedSteps = editedSteps + newStep
                                         newStepTitle = ""
                                     },
-                                    size = 44.dp,
-                                    iconSize = 20.dp,
+                                    size = 38.dp,
+                                    iconSize = 18.dp,
                                     containerColor = colors.accent,
                                     contentColor = colors.accentText,
                                 )
@@ -609,7 +605,6 @@ private fun PlanStepEditRow(
         animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
         label = "plan-edit-tint",
     )
-    val statusInteraction = remember { MutableInteractionSource() }
 
     ZeronSegmentedRow(
         shape = shape,
@@ -632,25 +627,24 @@ private fun PlanStepEditRow(
                 )
 
                 // Status cycle pill (pending -> in_progress -> done -> skipped -> pending)
-                Surface(
+                ZeronCompactSurface(
                     onClick = onCycleStatus,
-                    interactionSource = statusInteraction,
-                    modifier = Modifier
-                        .defaultMinSize(minHeight = 38.dp)
-                        .zeronPressScale(statusInteraction, pressedScale = 0.95f),
                     shape = CircleShape,
                     color = lerp(colors.surfaceInset, animatedTint, 0.16f),
                     contentColor = animatedTint,
+                    pressedScale = 0.95f,
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 30.dp)
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
                         Icon(
                             imageVector = meta.icon,
                             contentDescription = null,
-                            modifier = Modifier.size(15.dp),
+                            modifier = Modifier.size(14.dp),
                         )
                         Text(
                             text = meta.label,
@@ -669,23 +663,23 @@ private fun PlanStepEditRow(
                     contentDescription = skeinString(SkeinStr.pty_key_up),
                     onClick = onMoveUp,
                     enabled = index > 0,
-                    size = 36.dp,
-                    iconSize = 16.dp,
+                    size = 32.dp,
+                    iconSize = 15.dp,
                 )
                 ZeronTonalCircleButton(
                     icon = Icons.Outlined.ArrowDownward,
                     contentDescription = skeinString(SkeinStr.pty_key_down),
                     onClick = onMoveDown,
                     enabled = index < total - 1,
-                    size = 36.dp,
-                    iconSize = 16.dp,
+                    size = 32.dp,
+                    iconSize = 15.dp,
                 )
                 ZeronTonalCircleButton(
                     icon = Icons.Outlined.Delete,
                     contentDescription = skeinString(SkeinStr.plan_delete_step_cd),
                     onClick = onDelete,
-                    size = 36.dp,
-                    iconSize = 16.dp,
+                    size = 32.dp,
+                    iconSize = 15.dp,
                     containerColor = lerp(colors.surfaceInset, colors.badgeDeletion, 0.14f),
                     contentColor = colors.badgeDeletion,
                 )

@@ -77,6 +77,7 @@ import io.github.xinghe98.skein.protocol.Session
 import io.github.xinghe98.skein.ui.components.BrandLogo
 import io.github.xinghe98.skein.ui.components.PeerCard
 import io.github.xinghe98.skein.ui.components.SkeinPill
+import io.github.xinghe98.skein.ui.components.ZeronCompactSurface
 import io.github.xinghe98.skein.ui.components.ZeronHarnessTile
 import io.github.xinghe98.skein.ui.components.ZeronSegmentedGap
 import io.github.xinghe98.skein.ui.components.ZeronSegmentedRow
@@ -192,8 +193,8 @@ fun HandoffPreviewSheet(
                     icon = Icons.Outlined.Close,
                     contentDescription = skeinString(SkeinStr.common_close),
                     onClick = onDismiss,
-                    size = 40.dp,
-                    iconSize = 20.dp,
+                    size = 34.dp,
+                    iconSize = 18.dp,
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                     contentColor = colors.text,
                 )
@@ -524,8 +525,8 @@ fun PeerPresenceSheet(
                     icon = Icons.Outlined.Refresh,
                     contentDescription = skeinString(SkeinStr.common_refresh),
                     onClick = onRefresh,
-                    size = 40.dp,
-                    iconSize = 19.dp,
+                    size = 34.dp,
+                    iconSize = 17.dp,
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                     contentColor = colors.text,
                 )
@@ -533,8 +534,8 @@ fun PeerPresenceSheet(
                     icon = Icons.Outlined.Close,
                     contentDescription = skeinString(SkeinStr.common_close),
                     onClick = onDismiss,
-                    size = 40.dp,
-                    iconSize = 20.dp,
+                    size = 34.dp,
+                    iconSize = 18.dp,
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                     contentColor = colors.text,
                 )
@@ -599,8 +600,7 @@ fun PeerPresenceSheet(
                                                 ?: peerPresences[sid]?.title
                                                 ?: sid
                                             val canJump = sessions.any { it.id == sid }
-                                            val jumpInteraction = remember { MutableInteractionSource() }
-                                            Surface(
+                                            ZeronCompactSurface(
                                                 onClick = {
                                                     if (canJump) {
                                                         onJumpToSession(sid)
@@ -608,16 +608,14 @@ fun PeerPresenceSheet(
                                                     }
                                                 },
                                                 enabled = canJump,
-                                                interactionSource = jumpInteraction,
                                                 shape = CircleShape,
                                                 color = SkeinTheme.zeronChipBg,
                                                 contentColor = if (canJump) colors.accent else colors.textMuted,
-                                                modifier = Modifier
-                                                    .defaultMinSize(minHeight = 36.dp)
-                                                    .zeronPressScale(jumpInteraction, pressedScale = 0.96f),
                                             ) {
                                                 Row(
-                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                                    modifier = Modifier
+                                                        .defaultMinSize(minHeight = 30.dp)
+                                                        .padding(horizontal = 10.dp, vertical = 5.dp),
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                                                 ) {
@@ -828,8 +826,8 @@ fun MemoriesSheet(
                     icon = Icons.Outlined.Refresh,
                     contentDescription = skeinString(SkeinStr.common_refresh),
                     onClick = { onRefresh(activeScope) },
-                    size = 40.dp,
-                    iconSize = 19.dp,
+                    size = 34.dp,
+                    iconSize = 17.dp,
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                     contentColor = colors.text,
                 )
@@ -837,8 +835,8 @@ fun MemoriesSheet(
                     icon = Icons.Outlined.Close,
                     contentDescription = skeinString(SkeinStr.common_close),
                     onClick = onDismiss,
-                    size = 40.dp,
-                    iconSize = 20.dp,
+                    size = 34.dp,
+                    iconSize = 18.dp,
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                     contentColor = colors.text,
                 )

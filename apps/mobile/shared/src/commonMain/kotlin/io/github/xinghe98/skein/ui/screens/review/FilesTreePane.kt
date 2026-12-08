@@ -39,6 +39,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.lerp
@@ -55,6 +56,7 @@ import io.github.xinghe98.skein.state.SkeinUiActions
 import io.github.xinghe98.skein.state.SkeinUiState
 import io.github.xinghe98.skein.ui.components.DiffStatsText
 import io.github.xinghe98.skein.ui.components.SkeinPill
+import io.github.xinghe98.skein.ui.components.ZeronCompactSurface
 import io.github.xinghe98.skein.ui.components.ZeronEmptyState
 import io.github.xinghe98.skein.ui.components.ZeronIconTile
 import io.github.xinghe98.skein.ui.components.ZeronSectionHeader
@@ -212,9 +214,9 @@ fun FilesTreePane(
                             icon = Icons.Outlined.Close,
                             contentDescription = skeinString(SkeinStr.common_clear),
                             onClick = { searchQuery = "" },
-                            size = 32.dp,
-                            iconSize = 16.dp,
-                            containerColor = colors.surfaceInset,
+                            size = 28.dp,
+                            iconSize = 15.dp,
+                            containerColor = Color.Transparent,
                             contentColor = colors.textMuted,
                         )
                     }
@@ -249,8 +251,8 @@ fun FilesTreePane(
                         icon = Icons.Outlined.Refresh,
                         contentDescription = skeinString(SkeinStr.common_refresh),
                         onClick = { actions.onRefreshDiff(hostId, worktreeId) },
-                        size = 38.dp,
-                        iconSize = 18.dp,
+                        size = 34.dp,
+                        iconSize = 17.dp,
                     )
                 }
             }
@@ -269,26 +271,23 @@ fun FilesTreePane(
                     body = skeinString(SkeinStr.files_empty_hint),
                     action = if (canRefresh && searchQuery.isBlank()) {
                         {
-                            val refreshInteraction = remember { MutableInteractionSource() }
-                            Surface(
+                            ZeronCompactSurface(
                                 onClick = { actions.onRefreshDiff(hostId, worktreeId) },
-                                interactionSource = refreshInteraction,
                                 shape = CircleShape,
                                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                                 contentColor = colors.text,
-                                modifier = Modifier
-                                    .defaultMinSize(minHeight = 42.dp)
-                                    .zeronPressScale(refreshInteraction, pressedScale = 0.96f),
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 36.dp)
+                                        .padding(horizontal = 14.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
                                     Icon(
                                         imageVector = Icons.Outlined.Refresh,
                                         contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
+                                        modifier = Modifier.size(15.dp),
                                     )
                                     Text(
                                         text = skeinString(SkeinStr.common_refresh),

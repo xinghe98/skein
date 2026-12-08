@@ -119,6 +119,7 @@ import io.github.xinghe98.skein.ui.components.DiffStatsText
 import io.github.xinghe98.skein.ui.components.RiskBoundaryBadge
 import io.github.xinghe98.skein.ui.components.SkeinOutlinedCard
 import io.github.xinghe98.skein.ui.components.SkeinPill
+import io.github.xinghe98.skein.ui.components.ZeronCompactSurface
 import io.github.xinghe98.skein.ui.components.ZeronEmptyState
 import io.github.xinghe98.skein.ui.components.ZeronFloatingChromeBottomPadding
 import io.github.xinghe98.skein.ui.components.ZeronHarnessTile
@@ -910,31 +911,30 @@ fun SessionsScreen(
                     icon = Icons.Outlined.CreateNewFolder,
                     contentDescription = skeinString(SkeinStr.sidebar_open_project),
                     onClick = actions.onOpenProjectModal,
-                    size = 38.dp,
-                    iconSize = 20.dp,
+                    size = 34.dp,
+                    iconSize = 19.dp,
                     containerColor = Color.Transparent,
                     contentColor = colors.accent,
                 )
                 if (!compactPane) {
                     Spacer(Modifier.width(2.dp))
-                    Surface(
-                        onClick = { actions.onSelectTab(MainTab.SETTINGS) },
-                        shape = CircleShape,
-                        color = colors.accent,
-                        contentColor = colors.accentText,
+                    Box(
                         modifier = Modifier
                             .padding(end = 4.dp)
-                            .size(34.dp),
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(colors.accent)
+                            .clickable(onClick = { actions.onSelectTab(MainTab.SETTINGS) }),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(
-                                text = avatarInitial,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                        }
+                        Text(
+                            text = avatarInitial,
+                            color = colors.accentText,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
                     }
                 }
             },
@@ -1093,23 +1093,20 @@ private fun ZeronGroupSortTrigger(
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
     var menuExpanded by remember { mutableStateOf(false) }
-    val interactionSource = remember { MutableInteractionSource() }
 
     Box(modifier = modifier.fillMaxWidth()) {
-        Surface(
+        ZeronCompactSurface(
             onClick = { menuExpanded = true },
-            interactionSource = interactionSource,
             shape = CircleShape,
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            modifier = Modifier
-                .fillMaxWidth()
-                .defaultMinSize(minHeight = 48.dp)
-                .zeronPressScale(interactionSource, pressedScale = 0.985f),
+            pressedScale = 0.985f,
+            modifier = Modifier.fillMaxWidth(),
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .defaultMinSize(minHeight = 42.dp)
+                    .padding(horizontal = 14.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -1376,20 +1373,22 @@ private fun HostStatusTrigger(
         liveCount > 0 -> tokens.statusDone
         else -> tokens.statusMuted
     }
-    Surface(
+    ZeronCompactSurface(
         onClick = onClick,
         shape = CircleShape,
         color = MaterialTheme.colorScheme.surfaceContainerHighest,
-        modifier = Modifier.defaultMinSize(minHeight = 36.dp),
+        pressedScale = 0.95f,
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = if (compact) 9.dp else 11.dp, vertical = 6.dp),
+            modifier = Modifier
+                .defaultMinSize(minHeight = 30.dp)
+                .padding(horizontal = if (compact) 8.dp else 10.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             Box(
                 modifier = Modifier
-                    .size(8.dp)
+                    .size(7.dp)
                     .clip(CircleShape)
                     .background(dotColor),
             )

@@ -269,7 +269,6 @@ private fun PlanTelescopingTray(
         val curTitle = current?.title?.trim().orEmpty()
         if (curTitle.isNotEmpty()) "$base · $curTitle" else base
     }
-    val editInteraction = remember { MutableInteractionSource() }
 
     Surface(
         modifier = modifier,
@@ -302,18 +301,17 @@ private fun PlanTelescopingTray(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                Surface(
+                ZeronCompactSurface(
                     onClick = onEditPlan,
-                    interactionSource = editInteraction,
                     shape = CircleShape,
                     color = SkeinTheme.zeronChipBg,
                     contentColor = colors.accent,
-                    modifier = Modifier
-                        .defaultMinSize(minHeight = 32.dp)
-                        .zeronPressScale(editInteraction, pressedScale = 0.95f),
+                    pressedScale = 0.95f,
                 ) {
                     Box(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 28.dp)
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
@@ -485,11 +483,9 @@ private fun QueueTelescopingTray(
                         }
                         if (presentation.showSteerNowAction) {
                             val steerEnabled = presentation.steerNowEnabled && !isHostSyncing
-                            val steerInteraction = remember { MutableInteractionSource() }
-                            Surface(
+                            ZeronCompactSurface(
                                 onClick = { onPromote(turn.queueId) },
                                 enabled = steerEnabled,
-                                interactionSource = steerInteraction,
                                 shape = CircleShape,
                                 color = if (steerEnabled) {
                                     lerp(SkeinTheme.zeronChipBg, colors.statusSteer, 0.16f)
@@ -497,12 +493,12 @@ private fun QueueTelescopingTray(
                                     SkeinTheme.zeronChipBg.copy(alpha = 0.5f)
                                 },
                                 contentColor = if (steerEnabled) colors.statusSteer else colors.textMuted,
-                                modifier = Modifier
-                                    .defaultMinSize(minWidth = 48.dp, minHeight = 36.dp)
-                                    .zeronPressScale(steerInteraction, pressedScale = 0.95f),
+                                pressedScale = 0.95f,
                             ) {
                                 Box(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 30.dp)
+                                        .padding(horizontal = 10.dp, vertical = 5.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Text(
@@ -714,24 +710,21 @@ private fun ApprovalTelescopingBanner(
                     )
                 }
 
-                val approveSessionInteraction = remember { MutableInteractionSource() }
-                Surface(
+                ZeronCompactSurface(
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         onApproveSession()
                     },
                     enabled = !isSyncing,
-                    interactionSource = approveSessionInteraction,
-                    modifier = Modifier
-                        .weight(1f)
-                        .defaultMinSize(minHeight = 44.dp)
-                        .zeronPressScale(approveSessionInteraction, pressedScale = 0.96f),
+                    modifier = Modifier.weight(1f),
                     shape = CircleShape,
                     color = SkeinTheme.zeronChipBg,
                     contentColor = if (isSyncing) colors.textMuted else colors.text,
                 ) {
                     Box(
-                        modifier = Modifier.padding(horizontal = Space2, vertical = Space2),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 40.dp)
+                            .padding(horizontal = Space2, vertical = Space2),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
@@ -744,18 +737,13 @@ private fun ApprovalTelescopingBanner(
                     }
                 }
 
-                val denyInteraction = remember { MutableInteractionSource() }
-                Surface(
+                ZeronCompactSurface(
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         onDeny()
                     },
                     enabled = !isSyncing,
-                    interactionSource = denyInteraction,
-                    modifier = Modifier
-                        .weight(1f)
-                        .defaultMinSize(minHeight = 44.dp)
-                        .zeronPressScale(denyInteraction, pressedScale = 0.96f),
+                    modifier = Modifier.weight(1f),
                     shape = CircleShape,
                     color = if (isSyncing) {
                         SkeinTheme.zeronChipBg.copy(alpha = 0.5f)
@@ -765,7 +753,9 @@ private fun ApprovalTelescopingBanner(
                     contentColor = if (isSyncing) colors.textMuted else tokens.statusFailed,
                 ) {
                     Box(
-                        modifier = Modifier.padding(horizontal = Space2, vertical = Space2),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 40.dp)
+                            .padding(horizontal = Space2, vertical = Space2),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(

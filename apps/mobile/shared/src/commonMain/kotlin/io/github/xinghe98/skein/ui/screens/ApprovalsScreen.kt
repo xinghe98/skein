@@ -65,6 +65,7 @@ import io.github.xinghe98.skein.state.SkeinUiActions
 import io.github.xinghe98.skein.state.SkeinUiState
 import io.github.xinghe98.skein.ui.components.RiskBoundaryBadge
 import io.github.xinghe98.skein.ui.components.SkeinPill
+import io.github.xinghe98.skein.ui.components.ZeronCompactSurface
 import io.github.xinghe98.skein.ui.components.ZeronEmptyState
 import io.github.xinghe98.skein.ui.components.ZeronFloatingChromeBottomPadding
 import io.github.xinghe98.skein.ui.components.ZeronScreenHeader
@@ -423,10 +424,10 @@ private fun ApprovalQueueRow(
                     interactionSource = approveOnceInteraction,
                     modifier = Modifier
                         .weight(1f)
-                        .defaultMinSize(minHeight = 48.dp)
+                        .defaultMinSize(minHeight = 42.dp)
                         .zeronPressScale(approveOnceInteraction, pressedScale = 0.96f),
                     shape = CircleShape,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                     colors = skeinPrimaryButtonColors(
                         containerColor = colors.badgeSuccess,
                         contentColor = colors.accentText,
@@ -479,21 +480,18 @@ private fun ApprovalTonalPillButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
-    Surface(
+    ZeronCompactSurface(
         onClick = onClick,
         enabled = enabled,
-        interactionSource = interactionSource,
         shape = CircleShape,
         color = containerColor,
         contentColor = contentColor,
-        modifier = modifier
-            .defaultMinSize(minHeight = 48.dp)
-            .alpha(if (enabled) 1f else 0.45f)
-            .zeronPressScale(interactionSource, pressedScale = 0.96f),
+        modifier = modifier.alpha(if (enabled) 1f else 0.45f),
     ) {
         Box(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+            modifier = Modifier
+                .defaultMinSize(minHeight = 42.dp)
+                .padding(horizontal = 8.dp, vertical = 8.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(

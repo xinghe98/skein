@@ -171,8 +171,8 @@ fun AccessAndPlanSheet(
                     icon = Icons.Outlined.Close,
                     contentDescription = skeinString(SkeinStr.common_close),
                     onClick = onDismiss,
-                    size = 40.dp,
-                    iconSize = 20.dp,
+                    size = 34.dp,
+                    iconSize = 18.dp,
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                     contentColor = colors.text,
                 )
@@ -517,8 +517,8 @@ fun WhereWorktreeSheet(
                     icon = Icons.Outlined.Refresh,
                     contentDescription = skeinString(SkeinStr.common_refresh),
                     onClick = onRefresh,
-                    size = 40.dp,
-                    iconSize = 19.dp,
+                    size = 34.dp,
+                    iconSize = 17.dp,
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                     contentColor = colors.text,
                 )
@@ -526,8 +526,8 @@ fun WhereWorktreeSheet(
                     icon = Icons.Outlined.Close,
                     contentDescription = skeinString(SkeinStr.common_close),
                     onClick = onDismiss,
-                    size = 40.dp,
-                    iconSize = 20.dp,
+                    size = 34.dp,
+                    iconSize = 18.dp,
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                     contentColor = colors.text,
                 )
@@ -1018,8 +1018,8 @@ fun ModelEffortHarnessSheet(
                             val targetHarness = if (selectedTab == TAB_STARRED) "" else selectedTab
                             onRefreshModels(targetHarness)
                         },
-                        size = 40.dp,
-                        iconSize = 19.dp,
+                        size = 34.dp,
+                        iconSize = 17.dp,
                         containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                         contentColor = colors.text,
                     )
@@ -1028,8 +1028,8 @@ fun ModelEffortHarnessSheet(
                     icon = Icons.Outlined.Close,
                     contentDescription = skeinString(SkeinStr.common_close),
                     onClick = onDismiss,
-                    size = 40.dp,
-                    iconSize = 20.dp,
+                    size = 34.dp,
+                    iconSize = 18.dp,
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                     contentColor = colors.text,
                 )

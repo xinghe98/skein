@@ -184,7 +184,7 @@ fun ProjectOpenSheet(
                                 icon = Icons.Outlined.Close,
                                 contentDescription = skeinString(SkeinStr.common_close),
                                 onClick = onExplicitDismiss,
-                                size = 40.dp,
+                                size = 34.dp,
                                 iconSize = 18.dp,
                             )
                         }

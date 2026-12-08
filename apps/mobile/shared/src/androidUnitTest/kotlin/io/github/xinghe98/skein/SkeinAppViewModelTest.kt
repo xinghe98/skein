@@ -1093,4 +1093,55 @@ class SkeinAppViewModelTest {
 
             vm.close()
         }
+
+    @Test
+    fun `back navigation closes draft thread, real thread, and pairing atomically without resurrecting draft`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val client = DemoPreviewBridgeClient()
+            val vm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = InMemoryAppPreferences(),
+                liveClientFactory = { client },
+                scope = this,
+            )
+            val actions = vm.toUiActions()
+            val proj = vm.uiState.value.projects.first()
+            val firstSession = vm.uiState.value.sessions.first()
+
+            // 1. Draft thread -> closeDetail returns cleanly to MainTabs (draftSession + detailRoute both null)
+            actions.onStartDraftSession(proj.hostId, proj.id, "")
+            assertNotNull(vm.uiState.value.draftSession)
+            assertNull(vm.uiState.value.detailRoute)
+            actions.onCloseDetail()
+            assertNull(vm.uiState.value.draftSession)
+            assertNull(vm.uiState.value.detailRoute)
+
+            // 2. Real thread -> startDraftSession clears detailRoute -> closeDetail returns cleanly
+            actions.onOpenThread(firstSession.id)
+            assertEquals(DetailRoute.ThreadTimeline(firstSession.id), vm.uiState.value.detailRoute)
+            actions.onStartDraftSession(proj.hostId, proj.id, "")
+            assertNull(vm.uiState.value.detailRoute)
+            assertNotNull(vm.uiState.value.draftSession)
+            actions.onCloseDetail()
+            assertNull(vm.uiState.value.detailRoute)
+            assertNull(vm.uiState.value.draftSession)
+
+            // 3. Draft -> openPairing clears draft -> closeDetail returns cleanly
+            actions.onStartDraftSession(proj.hostId, proj.id, "")
+            actions.onOpenPairing()
+            assertEquals(DetailRoute.QrPairing, vm.uiState.value.detailRoute)
+            assertNull(vm.uiState.value.draftSession)
+            actions.onCloseDetail()
+            assertNull(vm.uiState.value.detailRoute)
+            assertNull(vm.uiState.value.draftSession)
+
+            // 4. Draft -> selectTab clears both detailRoute and draftSession
+            actions.onStartDraftSession(proj.hostId, proj.id, "")
+            actions.onSelectTab(MainTab.SETTINGS)
+            assertEquals(MainTab.SETTINGS, vm.uiState.value.currentTab)
+            assertNull(vm.uiState.value.detailRoute)
+            assertNull(vm.uiState.value.draftSession)
+
+            vm.close()
+        }
 }

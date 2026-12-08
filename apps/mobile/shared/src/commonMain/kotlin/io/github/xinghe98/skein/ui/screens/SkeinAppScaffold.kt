@@ -116,9 +116,6 @@ fun SkeinAppScaffold(
     var reviewPanelOpen by rememberSaveable { mutableStateOf(true) }
 
     val onCloseWorkspace: () -> Unit = {
-        if (uiState.draftSession != null) {
-            actions.onCancelDraftSession()
-        }
         actions.onCloseDetail()
     }
 
@@ -316,7 +313,7 @@ private fun CompactPhoneShell(
                 CompactRoute.QrPairing -> {
                     PairingScreen(
                         draft = uiState.pairingDraft,
-                        onBack = actions.onCloseDetail,
+                        onBack = onCloseWorkspace,
                         onInputChanged = actions.onPairingInputChanged,
                         onQrScanned = actions.onQrScanned,
                         onClear = actions.onClearPairing,
@@ -539,7 +536,7 @@ private fun ExpandedZeronShell(
                     icon = Icons.Outlined.Search,
                     contentDescription = skeinString(SkeinStr.sidebar_picker_button),
                     onClick = actions.onOpenQuickPicker,
-                    size = 44.dp,
+                    size = 40.dp,
                 )
 
                 if (canShowReviewPane) {
@@ -547,7 +544,7 @@ private fun ExpandedZeronShell(
                         icon = Icons.AutoMirrored.Outlined.ViewSidebar,
                         contentDescription = skeinString(SkeinStr.thread_tab_diff),
                         onClick = onToggleReviewPanel,
-                        size = 44.dp,
+                        size = 40.dp,
                         containerColor = if (reviewPanelOpen) {
                             MaterialTheme.colorScheme.secondaryContainer
                         } else {
@@ -602,7 +599,7 @@ private fun ExpandedZeronShell(
                         ) {
                             PairingScreen(
                                 draft = uiState.pairingDraft,
-                                onBack = actions.onCloseDetail,
+                                onBack = onCloseWorkspace,
                                 onInputChanged = actions.onPairingInputChanged,
                                 onQrScanned = actions.onQrScanned,
                                 onClear = actions.onClearPairing,

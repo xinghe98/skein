@@ -93,6 +93,7 @@ import io.github.xinghe98.skein.state.SkeinUiActions
 import io.github.xinghe98.skein.state.SkeinUiState
 import io.github.xinghe98.skein.ui.components.BrandLogo
 import io.github.xinghe98.skein.ui.components.SkeinPill
+import io.github.xinghe98.skein.ui.components.ZeronCompactSurface
 import io.github.xinghe98.skein.ui.components.ZeronFloatingChromeBottomPadding
 import io.github.xinghe98.skein.ui.components.ZeronIconTile
 import io.github.xinghe98.skein.ui.components.ZeronPill
@@ -1474,19 +1475,17 @@ private fun SettingsActionPill(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
-    Surface(
+    ZeronCompactSurface(
         onClick = onClick,
-        interactionSource = interactionSource,
         shape = CircleShape,
         color = containerColor,
         contentColor = contentColor,
-        modifier = modifier
-            .defaultMinSize(minHeight = 44.dp)
-            .zeronPressScale(interactionSource, pressedScale = 0.96f),
+        modifier = modifier,
     ) {
         Box(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            modifier = Modifier
+                .defaultMinSize(minHeight = 36.dp)
+                .padding(horizontal = 13.dp, vertical = 7.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(
@@ -1529,7 +1528,7 @@ private fun SoundCueToggleRow(
             contentDescription = skeinString(SkeinStr.settings_sound_test),
             onClick = onPreview,
             enabled = enabled,
-            size = 36.dp,
+            size = 32.dp,
             iconSize = 16.dp,
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             contentColor = if (enabled) colors.accent else colors.textMuted,

@@ -543,7 +543,7 @@ class SkeinAppViewModel(
     }
 
     fun selectTab(tab: MainTab) {
-        _uiState.update { it.copy(currentTab = tab, detailRoute = null) }
+        _uiState.update { it.copy(currentTab = tab, detailRoute = null, draftSession = null) }
     }
 
     fun openThread(sessionId: String) {
@@ -556,11 +556,11 @@ class SkeinAppViewModel(
     }
 
     fun openPairing() {
-        _uiState.update { it.copy(detailRoute = DetailRoute.QrPairing) }
+        _uiState.update { it.copy(draftSession = null, detailRoute = DetailRoute.QrPairing) }
     }
 
     fun closeDetail() {
-        _uiState.update { it.copy(detailRoute = null) }
+        _uiState.update { it.copy(detailRoute = null, draftSession = null) }
     }
 
     /**
@@ -1292,6 +1292,7 @@ class SkeinAppViewModel(
 
         _uiState.update {
             it.copy(
+                detailRoute = null,
                 draftSession = DraftSessionState(
                     hostId = resolvedHostId,
                     projectId = resolvedProjectId,

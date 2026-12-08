@@ -100,6 +100,7 @@ import io.github.xinghe98.skein.ui.components.ConnectionPhaseBadge
 import io.github.xinghe98.skein.ui.components.SkeinPill
 import io.github.xinghe98.skein.ui.components.SkeinQrCodeBox
 import io.github.xinghe98.skein.ui.components.TransportPill
+import io.github.xinghe98.skein.ui.components.ZeronCompactSurface
 import io.github.xinghe98.skein.ui.components.ZeronEmptyState
 import io.github.xinghe98.skein.ui.components.ZeronFloatingChromeBottomPadding
 import io.github.xinghe98.skein.ui.components.ZeronIconTile
@@ -452,8 +453,8 @@ private fun HostSegmentedRow(
                     icon = Icons.Outlined.DeleteOutline,
                     contentDescription = skeinString(SkeinStr.hosts_delete_cd, host.name),
                     onClick = onRemove,
-                    size = 36.dp,
-                    iconSize = 18.dp,
+                    size = 32.dp,
+                    iconSize = 17.dp,
                     containerColor = lerp(colors.surfaceInset, tokens.statusFailed, 0.14f),
                     contentColor = tokens.statusFailed,
                 )
@@ -674,19 +675,17 @@ private fun HostPillActionButton(
     modifier: Modifier = Modifier,
     icon: ImageVector? = null,
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
-    Surface(
+    ZeronCompactSurface(
         onClick = onClick,
-        interactionSource = interactionSource,
         shape = CircleShape,
         color = containerColor,
         contentColor = contentColor,
-        modifier = modifier
-            .defaultMinSize(minHeight = 42.dp)
-            .zeronPressScale(interactionSource, pressedScale = 0.96f),
+        modifier = modifier,
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+            modifier = Modifier
+                .defaultMinSize(minHeight = 36.dp)
+                .padding(horizontal = 13.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
         ) {
@@ -694,7 +693,7 @@ private fun HostPillActionButton(
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    modifier = Modifier.size(16.dp),
+                    modifier = Modifier.size(15.dp),
                 )
             }
             Text(
