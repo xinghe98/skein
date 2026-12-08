@@ -1482,6 +1482,9 @@ func TestPlanSaveAcrossSessionSwitchPreservesInFlightLockAndOtherSessionDraft(t 
 	}, "both plan sessions synced")
 
 	// 1. On sess-plan-a, open right panel and Plan tab in edit mode, delete a step, and start a gated plan.update RPC.
+	if err := tt.Click("Plan Session Alpha"); err != nil {
+		t.Fatalf("select sess-plan-a: %v", err)
+	}
 	if err := tt.Click("Toggle review panel"); err != nil {
 		t.Fatalf("open right review panel: %v", err)
 	}

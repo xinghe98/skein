@@ -674,3 +674,179 @@ func TestListBranchesMainFeatureAndLinkedWorktree(t *testing.T) {
 		t.Fatalf("unexpected linked worktree branch metadata: %+v", branches2[2])
 	}
 }
+
+func TestListErrorsAndMultiWorktreeConcurrentDeterministic(t *testing.T) {
+	ctx := context.Background()
+	mgr := NewManager("")
+
+	if _, err := mgr.List(ctx, ""); err == nil {
+		t.Fatal("expected error for empty repoRoot")
+	} else {
+		assertRPCError(t, err, protocol.ErrInvalidParams)
+	}
+	if _, err := mgr.List(ctx, t.TempDir()); err == nil {
+		t.Fatal("expected error for non-git directory")
+	} else {
+		assertRPCError(t, err, protocol.ErrProjectNotFound)
+	}
+	if _, err := mgr.List(ctx, filepath.Join(t.TempDir(), "missing")); err == nil {
+		t.Fatal("expected error for missing directory")
+	} else {
+		assertRPCError(t, err, protocol.ErrProjectNotFound)
+	}
+
+	repo := initTestRepo(t)
+	wtBase := t.TempDir()
+	wtDirs := make([]string, 5)
+	for i := range wtDirs {
+		branch := "feat/wt-" + string(rune('a'+i))
+		dir := filepath.Join(wtBase, "wt-"+string(rune('a'+i)))
+		wtDirs[i] = dir
+		if _, err := mgr.Create(ctx, CreateOptions{
+			RepoRoot:    repo,
+			WorktreeDir: dir,
+			Branch:      branch,
+		}); err != nil {
+			t.Fatalf("Create worktree %d: %v", i, err)
+		}
+	}
+
+	// Dirty worktree #1 (tracked change) and worktree #3 (untracked file); leave others clean.
+	if err := os.WriteFile(filepath.Join(wtDirs[1], "README.md"), []byte("line1\nline2-dirty\nline3\nline4\nline5\n"), 0o644); err != nil {
+		t.Fatalf("modify README in wt[1]: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(wtDirs[3], "notes.txt"), []byte("a\nb\nc\n"), 0o644); err != nil {
+		t.Fatalf("write untracked file in wt[3]: %v", err)
+	}
+
+	list, err := mgr.List(ctx, repo)
+	if err != nil {
+		t.Fatalf("List failed: %v", err)
+	}
+	if len(list) != 6 {
+		t.Fatalf("expected 6 worktrees (main + 5 linked), got %d", len(list))
+	}
+	if !list[0].IsMain || list[0].Dirty || list[0].Additions != 0 || list[0].Deletions != 0 || list[0].ChangedFiles != 0 {
+		t.Fatalf("unexpected main worktree: %+v", list[0])
+	}
+	for i, wantDir := range wtDirs {
+		got := list[i+1]
+		if got.IsMain || !samePath(got.Path, wantDir) {
+			t.Fatalf("list[%d] order/path mismatch: got %q (IsMain=%v), want %q", i+1, got.Path, got.IsMain, wantDir)
+		}
+		switch i {
+		case 1:
+			if !got.Dirty || got.Additions != 1 || got.Deletions != 1 || got.ChangedFiles != 1 {
+				t.Fatalf("unexpected dirty stats for wt[1]: %+v", got)
+			}
+		case 3:
+			if !got.Dirty || got.Additions != 3 || got.Deletions != 0 || got.ChangedFiles != 1 {
+				t.Fatalf("unexpected dirty stats for wt[3]: %+v", got)
+			}
+		default:
+			if got.Dirty || got.Additions != 0 || got.Deletions != 0 || got.ChangedFiles != 0 {
+				t.Fatalf("expected clean zero stats for wt[%d], got %+v", i, got)
+			}
+		}
+	}
+}
+
+func TestDiffLargeUntrackedTextAndBinaryFiles(t *testing.T) {
+	ctx := context.Background()
+	mgr := NewManager("")
+	repo := initTestRepo(t)
+
+	// Large untracked text file (> 8000 byte probe limit) must be completely preserved.
+	var textBuf strings.Builder
+	const totalLines = 400
+	for i := 0; i < totalLines; i++ {
+		textBuf.WriteString("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ\n")
+	}
+	textContent := textBuf.String()
+	if len(textContent) <= 16000 {
+		t.Fatalf("expected test text > 16000 bytes, got %d", len(textContent))
+	}
+	if err := os.WriteFile(filepath.Join(repo, "large.txt"), []byte(textContent), 0o644); err != nil {
+		t.Fatalf("write large.txt: %v", err)
+	}
+
+	// Large untracked binary file (> 32 KiB) with NUL in first 8000 bytes must be skipped.
+	binContent := make([]byte, 32*1024)
+	for i := range binContent {
+		binContent[i] = 'A'
+	}
+	binContent[1024] = 0x00
+	if err := os.WriteFile(filepath.Join(repo, "archive.bin"), binContent, 0o644); err != nil {
+		t.Fatalf("write archive.bin: %v", err)
+	}
+
+	diff, err := mgr.Diff(ctx, repo)
+	if err != nil {
+		t.Fatalf("Diff failed: %v", err)
+	}
+	if strings.Contains(diff.Patch, "archive.bin") {
+		t.Fatalf("expected binary file archive.bin to be skipped")
+	}
+	if len(diff.Files) != 1 || diff.Files[0].Path != "large.txt" || diff.Files[0].Additions != totalLines {
+		t.Fatalf("unexpected diff files for large.txt: %+v", diff.Files)
+	}
+	if diff.TotalAdditions != totalLines || diff.TotalDeletions != 0 {
+		t.Fatalf("unexpected total stats (+%d -%d), want (+%d -0)", diff.TotalAdditions, diff.TotalDeletions, totalLines)
+	}
+}
+
+func TestListBranchesFallbackDefaultResolution(t *testing.T) {
+	ctx := context.Background()
+	mgr := NewManager("")
+
+	t.Run("MasterFallback", func(t *testing.T) {
+		dir := t.TempDir()
+		runTestGit(t, dir, "init", "-b", "master")
+		runTestGit(t, dir, "config", "user.name", "Test User")
+		runTestGit(t, dir, "config", "user.email", "test@example.com")
+		if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("hello\n"), 0o644); err != nil {
+			t.Fatalf("write a.txt: %v", err)
+		}
+		runTestGit(t, dir, "add", ".")
+		runTestGit(t, dir, "commit", "-m", "init")
+		runTestGit(t, dir, "checkout", "-b", "feat/x")
+
+		branches, err := mgr.ListBranches(ctx, dir)
+		if err != nil {
+			t.Fatalf("ListBranches: %v", err)
+		}
+		if len(branches) != 2 || branches[0].Name != "feat/x" || !branches[0].Current || branches[1].Name != "master" || !branches[1].IsDefault {
+			t.Fatalf("unexpected branches with master fallback: %+v", branches)
+		}
+	})
+
+	t.Run("CurrentAndDetachedFallback", func(t *testing.T) {
+		dir := t.TempDir()
+		runTestGit(t, dir, "init", "-b", "trunk")
+		runTestGit(t, dir, "config", "user.name", "Test User")
+		runTestGit(t, dir, "config", "user.email", "test@example.com")
+		if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("hello\n"), 0o644); err != nil {
+			t.Fatalf("write a.txt: %v", err)
+		}
+		runTestGit(t, dir, "add", ".")
+		runTestGit(t, dir, "commit", "-m", "init")
+
+		branches, err := mgr.ListBranches(ctx, dir)
+		if err != nil {
+			t.Fatalf("ListBranches (trunk): %v", err)
+		}
+		if len(branches) != 1 || branches[0].Name != "trunk" || !branches[0].Current || !branches[0].IsDefault {
+			t.Fatalf("expected trunk to be Current+IsDefault, got %+v", branches)
+		}
+
+		// Detach HEAD so currentBranch is empty -> falls back to first branch in refs/heads/.
+		runTestGit(t, dir, "checkout", "--detach", "HEAD")
+		branchesDetached, err := mgr.ListBranches(ctx, dir)
+		if err != nil {
+			t.Fatalf("ListBranches (detached): %v", err)
+		}
+		if len(branchesDetached) != 1 || branchesDetached[0].Name != "trunk" || branchesDetached[0].Current || !branchesDetached[0].IsDefault {
+			t.Fatalf("expected detached fallback IsDefault=true on trunk, got %+v", branchesDetached)
+		}
+	})
+}

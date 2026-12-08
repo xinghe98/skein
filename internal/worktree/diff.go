@@ -3,7 +3,9 @@ package worktree
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -13,14 +15,22 @@ import (
 	"github.com/xinghe98/skein/pkg/protocol"
 )
 
+const binaryProbeLimit = 8000
+
 // Diff produces a complete unified git patch covering staged + unstaged tracked changes
 // and non-binary, non-ignored untracked files in worktreePath.
 func (m *Manager) Diff(ctx context.Context, worktreePath string) (protocol.DiffUpdatedPayload, error) {
+	return m.diffChecked(ctx, worktreePath, false)
+}
+
+func (m *Manager) diffChecked(ctx context.Context, worktreePath string, skipTopLevelCheck bool) (protocol.DiffUpdatedPayload, error) {
 	if strings.TrimSpace(worktreePath) == "" {
 		return protocol.DiffUpdatedPayload{}, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "worktreePath is required", nil)
 	}
-	if _, _, err := m.runGit(ctx, worktreePath, "", "rev-parse", "--show-toplevel"); err != nil {
-		return protocol.DiffUpdatedPayload{}, mapWorktreeGitErr(worktreePath, err)
+	if !skipTopLevelCheck {
+		if _, _, err := m.runGit(ctx, worktreePath, "", "rev-parse", "--show-toplevel"); err != nil {
+			return protocol.DiffUpdatedPayload{}, mapWorktreeGitErr(worktreePath, err)
+		}
 	}
 
 	var patchBuf strings.Builder
@@ -79,15 +89,15 @@ func (m *Manager) Diff(ctx context.Context, worktreePath string) (protocol.DiffU
 				continue
 			}
 			data = []byte(target)
-		} else {
-			data, err = os.ReadFile(fullPath)
-			if err != nil {
+			if isBinaryData(data) {
 				continue
 			}
-		}
-
-		if isBinaryData(data) {
-			continue
+		} else {
+			var binary bool
+			data, binary, err = readUntrackedTextFile(fullPath)
+			if err != nil || binary {
+				continue
+			}
 		}
 
 		section, stat := formatUntrackedPatch(slashPath, data)
@@ -141,10 +151,42 @@ func (m *Manager) ApplyPatchHunk(ctx context.Context, worktreePath, unifiedPatch
 	return nil
 }
 
+func readUntrackedTextFile(fullPath string) ([]byte, bool, error) {
+	f, err := os.Open(fullPath)
+	if err != nil {
+		return nil, false, err
+	}
+	defer f.Close()
+
+	var probe [binaryProbeLimit]byte
+	n, readErr := io.ReadFull(f, probe[:])
+	if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
+		return nil, false, readErr
+	}
+	prefix := probe[:n]
+	if isBinaryData(prefix) {
+		return nil, true, nil
+	}
+	if errors.Is(readErr, io.EOF) || errors.Is(readErr, io.ErrUnexpectedEOF) {
+		out := make([]byte, n)
+		copy(out, prefix)
+		return out, false, nil
+	}
+
+	rest, err := io.ReadAll(f)
+	if err != nil {
+		return nil, false, err
+	}
+	data := make([]byte, n+len(rest))
+	copy(data, prefix)
+	copy(data[n:], rest)
+	return data, false, nil
+}
+
 func isBinaryData(data []byte) bool {
 	limit := len(data)
-	if limit > 8000 {
-		limit = 8000
+	if limit > binaryProbeLimit {
+		limit = binaryProbeLimit
 	}
 	return bytes.IndexByte(data[:limit], 0) >= 0
 }

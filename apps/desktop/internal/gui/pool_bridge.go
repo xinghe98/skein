@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo/style"
@@ -545,38 +546,84 @@ func (app *App) startLocalAutoConnect() {
 	}()
 }
 
+func (app *App) refreshOpenedProjectAsync(hostID, projectID string) {
+	hid := strings.TrimSpace(hostID)
+	pid := strings.TrimSpace(projectID)
+	if app.pool == nil || hid == "" || pid == "" || app.bgCtx == nil || app.bgCtx.Err() != nil {
+		return
+	}
+	app.bgWG.Add(1)
+	go func() {
+		defer app.bgWG.Done()
+		callCtx, cancel := context.WithTimeout(app.bgCtx, 15*time.Second)
+		defer cancel()
+
+		var wg sync.WaitGroup
+		wg.Add(3)
+
+		// 1. Hydrate worktrees for this newly opened project only (reusing inline worktrees
+		// when OpenProject already populated them) and fetch per-worktree diffs best-effort.
+		go func() {
+			defer wg.Done()
+			snap := app.pool.Snapshot()
+			wts := snap.Worktrees[pid]
+			if len(wts) == 0 {
+				var err error
+				wts, err = app.pool.ListWorktrees(callCtx, hid, pid)
+				if err != nil {
+					return
+				}
+			}
+			if _, hasBranches := app.pool.Snapshot().Branches[pid]; !hasBranches && callCtx.Err() == nil {
+				_, _ = app.pool.ListBranches(callCtx, hid, pid)
+			}
+			sem := make(chan struct{}, 6)
+			var diffWG sync.WaitGroup
+			for _, wt := range wts {
+				wtID := strings.TrimSpace(wt.ID)
+				if wtID == "" || callCtx.Err() != nil {
+					continue
+				}
+				diffWG.Add(1)
+				sem <- struct{}{}
+				go func(worktreeID string) {
+					defer diffWG.Done()
+					defer func() { <-sem }()
+					_, _ = app.pool.DiffWorktree(callCtx, hid, worktreeID)
+				}(wtID)
+			}
+			diffWG.Wait()
+		}()
+
+		// 2. Hydrate sessions scoped only to the newly opened project.
+		go func() {
+			defer wg.Done()
+			_, _ = app.pool.ListSessions(callCtx, hid, pid, false)
+		}()
+
+		// 3. Hydrate project peer mailbox messages best-effort.
+		go func() {
+			defer wg.Done()
+			_, _ = app.pool.ListPeerMessages(callCtx, hid, protocol.PeerMessagesParams{
+				ProjectID: pid,
+				Limit:     100,
+			})
+		}()
+
+		wg.Wait()
+		app.poolDirty.Store(true)
+		app.invalidateUI()
+	}()
+}
+
 func (app *App) refreshHostWorkspace(ctx context.Context, hostID string) {
 	if app.pool == nil || strings.TrimSpace(hostID) == "" {
 		return
 	}
-	callCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	callCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
-	projects, err := app.pool.ListProjects(callCtx, hostID)
-	if err == nil {
-		for _, proj := range projects {
-			wts, wtErr := app.pool.ListWorktrees(callCtx, hostID, proj.ID)
-			if wtErr == nil {
-				for _, wt := range wts {
-					_, _ = app.pool.DiffWorktree(callCtx, hostID, wt.ID)
-				}
-			}
-			_, _ = app.pool.ListBranches(callCtx, hostID, proj.ID)
-			_, _ = app.pool.ListSessions(callCtx, hostID, proj.ID, false)
-		}
-	} else {
-		_, _ = app.pool.ListSessions(callCtx, hostID, "", false)
-	}
-	_, _ = app.pool.ListApprovals(callCtx, hostID, "")
-	app.pool.RefreshHostPeers(callCtx, hostID)
-	if err == nil {
-		for _, proj := range projects {
-			_, _ = app.pool.ListPeerMessages(callCtx, hostID, protocol.PeerMessagesParams{
-				ProjectID: proj.ID,
-				Limit:     100,
-			})
-		}
-	}
+	_ = app.pool.HydrateHostWorkspace(callCtx, hostID)
 	app.poolDirty.Store(true)
 	app.invalidateUI()
 }

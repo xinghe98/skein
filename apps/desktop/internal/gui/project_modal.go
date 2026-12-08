@@ -314,12 +314,9 @@ func (app *App) submitOpenProject(rawPath string) {
 		app.bgWG.Add(1)
 		go func() {
 			defer app.bgWG.Done()
-			ctx, cancel := context.WithTimeout(app.bgCtx, 8*time.Second)
+			ctx, cancel := context.WithTimeout(app.bgCtx, 15*time.Second)
 			defer cancel()
 			opened, err := app.pool.OpenProject(ctx, hid, targetPath, name)
-			if err == nil {
-				app.refreshHostWorkspace(app.bgCtx, hid)
-			}
 			app.poolMu.Lock()
 			app.pendingOpenProjDone = true
 			if err != nil {
@@ -333,6 +330,9 @@ func (app *App) submitOpenProject(rawPath string) {
 			app.poolMu.Unlock()
 			app.poolDirty.Store(true)
 			app.invalidateUI()
+			if err == nil && strings.TrimSpace(opened.ID) != "" {
+				app.refreshOpenedProjectAsync(hid, opened.ID)
+			}
 		}()
 		return
 	}

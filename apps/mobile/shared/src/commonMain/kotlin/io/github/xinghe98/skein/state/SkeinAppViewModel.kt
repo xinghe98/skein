@@ -1044,8 +1044,18 @@ class SkeinAppViewModel(
                         projectModalDismissedEmpty = false,
                     )
                 }
-                refreshWorktrees(hostId, proj.id)
-                refreshBranches(hostId, proj.id)
+                val currentState = _uiState.value
+                val bridgeSnap = client.state.value.snapshot
+                val hasWorktrees = !currentState.worktrees[proj.id].isNullOrEmpty() ||
+                    !bridgeSnap.worktrees[proj.id].isNullOrEmpty()
+                val hasBranches = !currentState.branches[proj.id].isNullOrEmpty() ||
+                    !bridgeSnap.branches[proj.id].isNullOrEmpty()
+                if (!hasWorktrees) {
+                    refreshWorktrees(hostId, proj.id)
+                }
+                if (!hasBranches) {
+                    refreshBranches(hostId, proj.id)
+                }
             }.onFailure { err ->
                 _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
             }

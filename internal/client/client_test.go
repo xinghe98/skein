@@ -84,6 +84,7 @@ type mockDaemonServer struct {
 	lastWorktreeFiles   protocol.ListWorktreeFilesParams
 	lastSessionCommands protocol.ListSessionCommandsParams
 
+	onProjectOpen   func(rootPath, name string) (any, *protocol.RPCError)
 	onPeerList      func(protocol.PeerListParams) (protocol.PeerListResult, *protocol.RPCError)
 	onPeerMessages  func(protocol.PeerMessagesParams) (protocol.PeerMessagesResult, *protocol.RPCError)
 	onPeerPolicyGet func(protocol.PeerPolicyGetParams) (any, *protocol.RPCError)
@@ -367,6 +368,13 @@ func (m *mockDaemonServer) dispatch(
 			Name     string `json:"name"`
 		}
 		_ = json.Unmarshal(params, &p)
+		m.mu.Lock()
+		fn := m.onProjectOpen
+		m.mu.Unlock()
+		if fn != nil {
+			res, rpcErr := fn(p.RootPath, p.Name)
+			return res, rpcErr, false
+		}
 		proj := protocol.Project{
 			ID:            "proj-1",
 			HostID:        m.hostID,

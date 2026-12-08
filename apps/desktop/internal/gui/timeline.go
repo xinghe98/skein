@@ -1003,85 +1003,104 @@ func (app *App) renderChatPane(_ ThemeSpec) {
 		})
 
 		timelineRow.Children(func() {
-			listEl := bindList(&app.timelineList, ui.List(listItems, func(it timelineRowItem) timelineRowKey {
-				return timelineRowKey{threadID: it.threadID, msgID: it.msgID}
-			}, func(it timelineRowItem, r ui.ListRow) {
-				app.renderTimelineMessage(app.currentTheme(), it, r.Index)
-			}))
-			listEl = listEl.FollowEnd()
-			if app.motionEnabled {
-				listEl = listEl.FollowAnimation(ui.Smooth)
-			}
-			listEl.Key("messages-timeline").
-				TrackScroll(app.timelineScroll).
-				Role(ui.RoleLog).
-				Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill), style.Padding(18, 24), style.Gap(Space4)).
+			ui.Box().Key("messages-timeline-viewport").
+				Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill)).
 				Children(func() {
+					listEl := bindList(&app.timelineList, ui.List(listItems, func(it timelineRowItem) timelineRowKey {
+						return timelineRowKey{threadID: it.threadID, msgID: it.msgID}
+					}, func(it timelineRowItem, r ui.ListRow) {
+						app.renderTimelineMessage(app.currentTheme(), it, r.Index)
+					}))
+					listEl = listEl.FollowEnd()
+					if app.motionEnabled {
+						listEl = listEl.FollowAnimation(ui.Smooth)
+					}
+					listEl.Key("messages-timeline").
+						TrackScroll(app.timelineScroll).
+						Role(ui.RoleLog).
+						Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(18, 24), style.Gap(Space4))
+
+					// Render empty/draft states outside the virtual ui.List so dynamic text updates
+					// always run normal non-virtual flexbox layout even when the viewport size is unchanged.
 					ui.Show(func() bool {
 						return len(listItems.Get()) == 0
 					}, func() {
-						ui.Dynamic(func() {
-							app.timelineRev.Get()
-							app.sidebarRev.Get()
-							app.shellRev.Get()
-							app.composerRev.Get()
-							app.vimRev.Get()
-							app.themeRev.Get()
-							m := app.msgs()
-							th := app.activeThread()
-							if th == nil && app.sessionCreateInFlight {
-								startHarness := app.draftStartingHarness
-								if startHarness == "" {
-									startHarness = app.effectiveComposerHarness()
-								}
-								ui.Column().Key("draft-starting-preview").Style(style.Width(style.Fill), style.MaxWidth(760), style.Margin(style.AutoMargin), style.Gap(Space3)).Children(func() {
-									if strings.TrimSpace(app.draftPendingPrompt) != "" {
-										ui.Row().Style(style.Width(style.Fill)).Children(func() {
-											ui.Spacer()
-											ui.Column().
-												Style(style.Padding(10, 14), style.Gap(6), style.Radius(14), style.MaxWidth(560), style.Background(style.Palette.Surface), style.BorderWidth(1), style.BorderColor(style.Palette.Border)).
-												Children(func() {
-													ui.Text(app.draftPendingPrompt).Selectable()
-													ui.Row().Style(style.Width(style.Fill), style.Justify(style.End), style.Align(style.Center)).Children(func() {
-														renderGentleEllipsisLoader("draft-sending-dots", style.Palette.TextMuted, m.OptimisticPending(), app.shouldAnimateThinkingIn(c), c.Preferences().ReduceMotion)
-													})
+						ui.Column().Key("messages-timeline-empty").
+							Style(
+								style.Position(style.Absolute),
+								style.Top(0),
+								style.Right(0),
+								style.Bottom(0),
+								style.Left(0),
+								style.Padding(18, 24),
+								style.Align(style.Center),
+								style.Justify(style.Center),
+								style.Overflow(style.Scroll),
+							).
+							Children(func() {
+								ui.Dynamic(func() {
+									app.timelineRev.Get()
+									app.sidebarRev.Get()
+									app.shellRev.Get()
+									app.composerRev.Get()
+									app.vimRev.Get()
+									app.themeRev.Get()
+									m := app.msgs()
+									th := app.activeThread()
+									if th == nil && app.sessionCreateInFlight {
+										startHarness := app.draftStartingHarness
+										if startHarness == "" {
+											startHarness = app.effectiveComposerHarness()
+										}
+										ui.Column().Key("draft-starting-preview").Style(style.Width(style.Fill), style.MaxWidth(760), style.Gap(Space3)).Children(func() {
+											if strings.TrimSpace(app.draftPendingPrompt) != "" {
+												ui.Row().Style(style.Width(style.Fill)).Children(func() {
+													ui.Spacer()
+													ui.Column().
+														Style(style.Padding(10, 14), style.Gap(6), style.Radius(14), style.MaxWidth(560), style.Background(style.Palette.Surface), style.BorderWidth(1), style.BorderColor(style.Palette.Border)).
+														Children(func() {
+															ui.Text(app.draftPendingPrompt).Selectable()
+															ui.Row().Style(style.Width(style.Fill), style.Justify(style.End), style.Align(style.Center)).Children(func() {
+																renderGentleEllipsisLoader("draft-sending-dots", style.Palette.TextMuted, m.OptimisticPending(), app.shouldAnimateThinkingIn(c), c.Preferences().ReduceMotion)
+															})
+														})
 												})
+											}
+											ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(SpaceTight)).Children(func() {
+												ui.Text(m.ComposerStartingSession(string(startHarness))).
+													Role(ui.RoleStatus).
+													Style(
+														style.FontSize(12),
+														style.FontWeight(style.Bold),
+														style.TextColor(style.Palette.Accent),
+														style.Background(style.Palette.Accent.Alpha(0.14)),
+														style.Padding(4, 10),
+														style.Radius(RadiusPill),
+													)
+											})
 										})
+										return
 									}
-									ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(SpaceTight)).Children(func() {
-										ui.Text(m.ComposerStartingSession(string(startHarness))).
-											Role(ui.RoleStatus).
-											Style(
-												style.FontSize(12),
-												style.FontWeight(style.Bold),
-												style.TextColor(style.Palette.Accent),
-												style.Background(style.Palette.Accent.Alpha(0.14)),
-												style.Padding(4, 10),
-												style.Radius(RadiusPill),
-											)
-									})
-								})
-								return
-							}
-							if th == nil {
-								if pg := app.activeProject(); pg != nil {
-									draftBr := app.resolveDraftBranch(pg)
-									draftHint := m.TimelineDraftReadyHint(pg.Name, draftBr, string(app.effectiveComposerHarness()), app.vim.InsertHintKey())
+									if th == nil {
+										if pg := app.activeProject(); pg != nil {
+											draftBr := app.resolveDraftBranch(pg)
+											draftHint := m.TimelineDraftReadyHint(pg.Name, draftBr, string(app.effectiveComposerHarness()), app.vim.InsertHintKey())
+											if !app.vimEnabled {
+												draftHint = m.TimelineDraftReadyHintStandard(pg.Name, draftBr, string(app.effectiveComposerHarness()))
+											}
+											ui.Text(draftHint).
+												Style(style.TextColor(style.Palette.TextMuted), style.MaxWidth(640), style.TextAlign(style.Center))
+											return
+										}
+									}
+									emptyHint := m.TimelineEmptyHint(app.vim.InsertHintKey())
 									if !app.vimEnabled {
-										draftHint = m.TimelineDraftReadyHintStandard(pg.Name, draftBr, string(app.effectiveComposerHarness()))
+										emptyHint = m.TimelineEmptyHintStandard()
 									}
-									ui.Text(draftHint).
-										Style(style.TextColor(style.Palette.TextMuted), style.Margin(style.AutoMargin))
-									return
-								}
-							}
-							emptyHint := m.TimelineEmptyHint(app.vim.InsertHintKey())
-							if !app.vimEnabled {
-								emptyHint = m.TimelineEmptyHintStandard()
-							}
-							ui.Text(emptyHint).
-								Style(style.TextColor(style.Palette.TextMuted), style.Margin(style.AutoMargin))
-						})
+									ui.Text(emptyHint).
+										Style(style.TextColor(style.Palette.TextMuted), style.MaxWidth(640), style.TextAlign(style.Center))
+								})
+							})
 					})
 				})
 

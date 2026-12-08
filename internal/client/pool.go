@@ -1680,6 +1680,10 @@ func (p *Pool) OpenProject(ctx context.Context, hostID, rootPath, name string) (
 	if err := decodeSingleOrWrapped(raw, "project", &proj); err != nil {
 		return protocol.Project{}, err
 	}
+	var wrapped struct {
+		Worktrees []protocol.WorktreeInfo `json:"worktrees"`
+	}
+	_ = json.Unmarshal(raw, &wrapped)
 	if proj.HostID == "" {
 		proj.HostID = hostID
 	}
@@ -1687,10 +1691,23 @@ func (p *Pool) OpenProject(ctx context.Context, hostID, rootPath, name string) (
 		p.mu.Lock()
 		p.proj.projects[proj.ID] = proj
 		p.proj.projectHosts[proj.ID] = strings.TrimSpace(hostID)
+		if wrapped.Worktrees != nil {
+			p.proj.worktrees[proj.ID] = wrapped.Worktrees
+		}
 		p.mu.Unlock()
 		p.notifySubscribers()
-		p.syncBranchesBestEffort(ctx, hostID, proj.ID)
-		p.syncProjectPeersBestEffort(ctx, hostID, proj.ID)
+
+		var syncWG sync.WaitGroup
+		syncWG.Add(2)
+		go func() {
+			defer syncWG.Done()
+			p.syncBranchesBestEffort(ctx, hostID, proj.ID)
+		}()
+		go func() {
+			defer syncWG.Done()
+			p.syncProjectPeersBestEffort(ctx, hostID, proj.ID)
+		}()
+		syncWG.Wait()
 	}
 	return proj, nil
 }

@@ -8,13 +8,13 @@ import (
 )
 
 const (
-	winDetachedProcess       = 0x00000008
+	winCreateNoWindow        = 0x08000000
 	winCreateNewProcessGroup = 0x00000200
 )
 
 func configureDetachedProcess(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{
-		CreationFlags: winDetachedProcess | winCreateNewProcessGroup,
+		CreationFlags: winCreateNoWindow | winCreateNewProcessGroup,
 		HideWindow:    true,
 	}
 }

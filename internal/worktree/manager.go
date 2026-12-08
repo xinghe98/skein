@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/xinghe98/skein/pkg/protocol"
@@ -67,27 +68,43 @@ func (m *Manager) DetectRepo(ctx context.Context, path string) (repoRoot, defaul
 		probeDir = filepath.Dir(path)
 	}
 
-	topOut, _, err := m.runGit(ctx, probeDir, "", "rev-parse", "--show-toplevel")
+	revOut, _, err := m.runGit(ctx, probeDir, "", "rev-parse", "--show-toplevel", "--git-common-dir")
 	if err != nil {
 		return "", "", protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrProjectNotFound, "path is not inside a git repository", map[string]any{
 			"path":   path,
 			"reason": gitErrSummary(err),
 		})
 	}
-	toplevel := normalizeOSPath(strings.TrimSpace(topOut))
+	rawLines := strings.Split(strings.TrimRight(revOut, "\r\n"), "\n")
+	lines := make([]string, 0, len(rawLines))
+	for _, rawLine := range rawLines {
+		if trimmed := strings.TrimSpace(strings.TrimSuffix(rawLine, "\r")); trimmed != "" {
+			lines = append(lines, trimmed)
+		}
+	}
+	if len(lines) == 0 {
+		return "", "", protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrProjectNotFound, "path is not inside a git repository", map[string]any{
+			"path":   path,
+			"reason": "empty rev-parse output",
+		})
+	}
+	toplevel := normalizeOSPath(lines[0])
 
 	// Resolve main repository root even when path is inside a linked worktree or subdirectory.
 	repoRoot = toplevel
-	if commonOut, _, commonErr := m.runGit(ctx, probeDir, "", "rev-parse", "--git-common-dir"); commonErr == nil {
-		commonDir := strings.TrimSpace(commonOut)
-		if commonDir != "" {
-			if !filepath.IsAbs(commonDir) {
-				commonDir = filepath.Join(probeDir, commonDir)
-			}
-			commonDir = normalizeOSPath(commonDir)
-			if strings.EqualFold(filepath.Base(commonDir), ".git") {
-				repoRoot = filepath.Dir(commonDir)
-			}
+	commonDir := ""
+	if len(lines) >= 2 {
+		commonDir = lines[1]
+	} else if commonOut, _, commonErr := m.runGit(ctx, probeDir, "", "rev-parse", "--git-common-dir"); commonErr == nil {
+		commonDir = strings.TrimSpace(commonOut)
+	}
+	if commonDir != "" && commonDir != "--git-common-dir" {
+		if !filepath.IsAbs(commonDir) {
+			commonDir = filepath.Join(probeDir, commonDir)
+		}
+		commonDir = normalizeOSPath(commonDir)
+		if strings.EqualFold(filepath.Base(commonDir), ".git") {
+			repoRoot = filepath.Dir(commonDir)
 		}
 	}
 
@@ -190,44 +207,78 @@ func (m *Manager) List(ctx context.Context, repoRoot string) ([]protocol.Worktre
 	if strings.TrimSpace(repoRoot) == "" {
 		return nil, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "repoRoot is required", nil)
 	}
-	if _, _, err := m.runGit(ctx, repoRoot, "", "rev-parse", "--show-toplevel"); err != nil {
-		return nil, mapRepoGitErr(repoRoot, err)
-	}
 
 	entries, err := m.listPorcelain(ctx, repoRoot)
 	if err != nil {
 		return nil, err
 	}
 
-	result := make([]protocol.WorktreeInfo, 0, len(entries))
+	type indexedWorktree struct {
+		entry  porcelainWorktree
+		isMain bool
+	}
+	workEntries := make([]indexedWorktree, 0, len(entries))
 	for i, e := range entries {
 		if e.bare {
 			continue
 		}
+		workEntries = append(workEntries, indexedWorktree{
+			entry:  e,
+			isMain: i == 0,
+		})
+	}
+
+	result := make([]protocol.WorktreeInfo, len(workEntries))
+	probeOne := func(idx int, item indexedWorktree) {
+		e := item.entry
 		wt := protocol.WorktreeInfo{
 			ID:         worktreeID(e.path),
 			Name:       filepath.Base(e.path),
 			Path:       e.path,
 			Branch:     e.branch,
 			HeadCommit: e.headCommit,
-			IsMain:     i == 0,
+			IsMain:     item.isMain,
 			UpdatedAt:  time.Now().UTC(),
 		}
 
 		if info, statErr := os.Stat(e.path); statErr == nil && info.IsDir() {
 			wt.UpdatedAt = info.ModTime().UTC()
-			if dirty, dirtyErr := m.isWorktreeDirty(ctx, e.path); dirtyErr == nil {
+			dirty, dirtyErr := m.isWorktreeDirty(ctx, e.path)
+			if dirtyErr == nil {
 				wt.Dirty = dirty
 			}
-			if diffPayload, diffErr := m.Diff(ctx, e.path); diffErr == nil {
-				wt.Additions = diffPayload.TotalAdditions
-				wt.Deletions = diffPayload.TotalDeletions
-				wt.ChangedFiles = len(diffPayload.Files)
+			if dirty || dirtyErr != nil {
+				if diffPayload, diffErr := m.diffChecked(ctx, e.path, true); diffErr == nil {
+					wt.Additions = diffPayload.TotalAdditions
+					wt.Deletions = diffPayload.TotalDeletions
+					wt.ChangedFiles = len(diffPayload.Files)
+				}
 			}
 		}
 
-		result = append(result, wt)
+		result[idx] = wt
 	}
+
+	if len(workEntries) <= 1 {
+		for idx, item := range workEntries {
+			probeOne(idx, item)
+		}
+		return result, nil
+	}
+
+	const maxWorktreeProbeConcurrency = 4
+	sem := make(chan struct{}, min(maxWorktreeProbeConcurrency, len(workEntries)))
+	var wg sync.WaitGroup
+	for idx, item := range workEntries {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(i int, it indexedWorktree) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			probeOne(i, it)
+		}(idx, item)
+	}
+	wg.Wait()
 	return result, nil
 }
 
@@ -238,9 +289,6 @@ func (m *Manager) List(ctx context.Context, repoRoot string) ([]protocol.Worktre
 func (m *Manager) ListBranches(ctx context.Context, repoRoot string) ([]protocol.BranchRef, error) {
 	if strings.TrimSpace(repoRoot) == "" {
 		return nil, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "repoRoot is required", nil)
-	}
-	if _, _, err := m.runGit(ctx, repoRoot, "", "rev-parse", "--show-toplevel"); err != nil {
-		return nil, mapRepoGitErr(repoRoot, err)
 	}
 
 	entries, err := m.listPorcelain(ctx, repoRoot)
@@ -271,15 +319,50 @@ func (m *Manager) ListBranches(ctx context.Context, repoRoot string) ([]protocol
 		}
 	}
 
-	defaultBranch := strings.TrimSpace(m.detectDefaultBranch(ctx, repoRoot))
-
 	out, _, err := m.runGit(ctx, repoRoot, "", "for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", "refs/heads/")
 	if err != nil {
 		return nil, mapRepoGitErr(repoRoot, err)
 	}
 
-	seen := make(map[string]struct{})
-	branches := make([]protocol.BranchRef, 0)
+	localSet := make(map[string]struct{})
+	localBranches := make([]string, 0)
+	for _, rawLine := range strings.Split(out, "\n") {
+		name := strings.TrimSpace(strings.TrimSuffix(rawLine, "\r"))
+		if name == "" {
+			continue
+		}
+		if _, dup := localSet[name]; dup {
+			continue
+		}
+		localSet[name] = struct{}{}
+		localBranches = append(localBranches, name)
+	}
+
+	defaultBranch := ""
+	if symOut, _, symErr := m.runGit(ctx, repoRoot, "", "symbolic-ref", "--short", "refs/remotes/origin/HEAD"); symErr == nil {
+		ref := strings.TrimSpace(symOut)
+		if trimmed, ok := strings.CutPrefix(ref, "origin/"); ok && trimmed != "" {
+			defaultBranch = trimmed
+		} else if ref != "" {
+			defaultBranch = ref
+		}
+	}
+	if defaultBranch == "" {
+		if _, hasMain := localSet["main"]; hasMain {
+			defaultBranch = "main"
+		} else if _, hasMaster := localSet["master"]; hasMaster {
+			defaultBranch = "master"
+		} else if currentBranch != "" {
+			defaultBranch = currentBranch
+		} else if len(localBranches) > 0 {
+			defaultBranch = localBranches[0]
+		} else {
+			defaultBranch = "main"
+		}
+	}
+
+	seen := make(map[string]struct{}, len(localBranches)+len(entries))
+	branches := make([]protocol.BranchRef, 0, len(localBranches)+len(entries))
 	addBranch := func(name string) {
 		name = strings.TrimSpace(name)
 		if name == "" {
@@ -301,8 +384,8 @@ func (m *Manager) ListBranches(ctx context.Context, repoRoot string) ([]protocol
 		branches = append(branches, ref)
 	}
 
-	for _, rawLine := range strings.Split(out, "\n") {
-		addBranch(strings.TrimSuffix(rawLine, "\r"))
+	for _, name := range localBranches {
+		addBranch(name)
 	}
 	if currentBranch != "" {
 		addBranch(currentBranch)

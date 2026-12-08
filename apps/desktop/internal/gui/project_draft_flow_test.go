@@ -35,10 +35,16 @@ type draftFlowMockServer struct {
 
 	createSessionErr  *protocol.RPCError
 	createSessionGate chan struct{}
+	worktreeListGate  chan struct{}
+	worktreeDiffGate  chan struct{}
+	sessionListGate   chan struct{}
 	createCalls       []protocol.CreateSessionParams
 	startTurnCalls    []protocol.StartTurnParams
 	setHarnessCalls   []protocol.SetSessionHarnessParams
 	filesCalls        []protocol.ListWorktreeFilesParams
+	worktreeListCalls []string
+	worktreeDiffCalls []string
+	sessionListCalls  []string
 	workspaceFiles    []string
 
 	seq       atomic.Uint64
@@ -259,8 +265,17 @@ func (s *draftFlowMockServer) serve(st *pipeJSONStream) {
 			}
 			_ = json.Unmarshal(req.Params, &p)
 			s.mu.Lock()
+			s.worktreeListCalls = append(s.worktreeListCalls, p.ProjectID)
 			out := append([]protocol.WorktreeInfo(nil), s.worktrees[p.ProjectID]...)
+			gate := s.worktreeListGate
 			s.mu.Unlock()
+			if gate != nil {
+				go func(resp []protocol.WorktreeInfo) {
+					<-gate
+					sendOK(resp)
+				}(out)
+				continue
+			}
 			sendOK(out)
 		case protocol.MethodWorktreeBranches:
 			var p struct {
@@ -287,7 +302,22 @@ func (s *draftFlowMockServer) serve(st *pipeJSONStream) {
 			s.mu.Unlock()
 			sendOK(out)
 		case protocol.MethodWorktreeDiff:
-			sendOK(protocol.DiffUpdatedPayload{})
+			var p struct {
+				WorktreeID string `json:"worktree_id"`
+			}
+			_ = json.Unmarshal(req.Params, &p)
+			s.mu.Lock()
+			s.worktreeDiffCalls = append(s.worktreeDiffCalls, p.WorktreeID)
+			gate := s.worktreeDiffGate
+			s.mu.Unlock()
+			if gate != nil {
+				go func(wtID string) {
+					<-gate
+					sendOK(protocol.DiffUpdatedPayload{WorktreeID: wtID})
+				}(p.WorktreeID)
+				continue
+			}
+			sendOK(protocol.DiffUpdatedPayload{WorktreeID: p.WorktreeID})
 		case protocol.MethodWorktreeFiles:
 			var p protocol.ListWorktreeFilesParams
 			_ = json.Unmarshal(req.Params, &p)
@@ -305,13 +335,22 @@ func (s *draftFlowMockServer) serve(st *pipeJSONStream) {
 			}
 			_ = json.Unmarshal(req.Params, &p)
 			s.mu.Lock()
+			s.sessionListCalls = append(s.sessionListCalls, p.ProjectID)
 			var out []protocol.Session
 			for _, sess := range s.sessions {
 				if p.ProjectID == "" || sess.ProjectID == p.ProjectID {
 					out = append(out, sess)
 				}
 			}
+			gate := s.sessionListGate
 			s.mu.Unlock()
+			if gate != nil {
+				go func(resp []protocol.Session) {
+					<-gate
+					sendOK(resp)
+				}(out)
+				continue
+			}
 			sendOK(out)
 		case protocol.MethodApprovalList:
 			sendOK([]protocol.ApprovalRequest{})
@@ -1229,5 +1268,274 @@ func TestComposerStartingStateVisibleWithoutHoverBilingual(t *testing.T) {
 				return app.ActiveThreadID() != "" && tt.HasText("ACK: Check starting indicator")
 			}, "session finished starting and replied")
 		})
+	}
+}
+
+func TestDraftReadyHintHorizontalLayoutNotCollapsed(t *testing.T) {
+	srv := newDraftFlowMockServer()
+	pool := connectDraftFlowPool(t, srv)
+	repo1 := makeTempGitRepo(t, "skein")
+	repo2 := makeTempGitRepo(t, "IHR")
+	pickIdx := 0
+	repos := []string{repo1, repo2}
+
+	app := gui.New(gui.Options{
+		Headless:      true,
+		InitialLocale: "zh-CN",
+		Pool:          pool,
+		DirectoryPicker: func(ctx context.Context, opts gui.DirectoryDialogOptions) (string, error) {
+			p := repos[min(pickIdx, len(repos)-1)]
+			pickIdx++
+			return p, nil
+		},
+	})
+	defer app.Close()
+
+	tt := ui.NewTester(app.View, 1380, 860)
+	if err := tt.Click("浏览本地文件夹…"); err != nil {
+		t.Fatalf("open project 1: %v", err)
+	}
+	waitForCondition(t, tt, 3*time.Second, func() bool {
+		return !app.IsProjectModalOpen() && app.ProjectCount() == 1
+	}, "project 1 opened")
+	tt.Frame()
+
+	// Now open a 2nd project (IHR) while skein is already open in draft mode.
+	if err := tt.Click("打开项目"); err != nil {
+		t.Fatalf("open project modal: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("浏览本地文件夹…"); err != nil {
+		t.Fatalf("open project 2: %v", err)
+	}
+	waitForCondition(t, tt, 3*time.Second, func() bool {
+		return !app.IsProjectModalOpen() && app.ProjectCount() == 2
+	}, "project 2 opened")
+	tt.Frame()
+
+	checkHint := func(step, substr string) {
+		t.Helper()
+		var logBounds, hintBounds ui.Rect
+		var hasLog, hasHint bool
+		for _, acc := range tt.AccessAll() {
+			if acc.Role == ui.RoleLog {
+				logBounds = acc.Bounds
+				hasLog = true
+			}
+			if strings.Contains(acc.Name, substr) {
+				hintBounds = acc.Bounds
+				hasHint = true
+			}
+		}
+		t.Logf("[%s] RoleLog found=%v bounds=%+v; draftHint(%q) found=%v bounds=%+v", step, hasLog, logBounds, substr, hasHint, hintBounds)
+		if !hasLog || logBounds.W < 400 {
+			t.Fatalf("[%s] expected RoleLog (messages-timeline) width >= 400, found=%v bounds=%+v", step, hasLog, logBounds)
+		}
+		if !hasHint {
+			t.Fatalf("[%s] expected draftHint %q in accessibility tree; texts=%v", step, substr, tt.Texts())
+		}
+		if hintBounds.W < 240 {
+			t.Fatalf("[%s] draftHint collapsed vertically! log=%+v hint=%+v", step, logBounds, hintBounds)
+		}
+		if hintBounds.H > 120 {
+			t.Fatalf("[%s] draftHint wrapped into tall vertical strip! log=%+v hint=%+v", step, logBounds, hintBounds)
+		}
+		if hintBounds.X < logBounds.X+20 {
+			t.Fatalf("[%s] draftHint jammed against left seam of messages-timeline! log=%+v hint=%+v", step, logBounds, hintBounds)
+		}
+		logCenterX := logBounds.X + logBounds.W/2
+		hintCenterX := hintBounds.X + hintBounds.W/2
+		if diff := hintCenterX - logCenterX; diff < -24 || diff > 24 {
+			t.Fatalf("[%s] draftHint not horizontally centered inside messages-timeline! logCenterX=%.1f hintCenterX=%.1f log=%+v hint=%+v",
+				step, logCenterX, hintCenterX, logBounds, hintBounds)
+		}
+	}
+
+	checkHint("after-open-2nd-project", "已在 IHR")
+
+	// Also simulate switching projects in sidebar and switching window widths.
+	tt.Resize(1080, 720)
+	tt.Frame()
+	checkHint("after-resize-1080", "已在 IHR")
+
+	// Switch back to skein and back to IHR.
+	if err := tt.Click("skein"); err != nil {
+		t.Logf("click skein err: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("IHR"); err != nil {
+		t.Logf("click IHR err: %v", err)
+	}
+	tt.Frame()
+	checkHint("after-switch-back-IHR", "已在 IHR")
+
+	// Trigger a pure timeline/vim revision while listEl stays empty and window size is unchanged:
+	// ui.Dynamic inside messages-timeline-empty recreates the Text node!
+	tt.Type("i")
+	tt.Frame()
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	checkHint("after-vim-mode-roundtrip", "已在 IHR")
+
+	// Now switch harness to opencode (exact state shown in screenshot: IHR/main/opencode),
+	// where RoleLog size does NOT change while ui.Dynamic recreates the Text node!
+	if err := tt.Click("GPT-5.3 Codex"); err != nil {
+		t.Fatalf("open model picker: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Codex · OpenAI"); err != nil {
+		t.Fatalf("expand model list: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("OpenCode"); err != nil {
+		t.Fatalf("pick OpenCode harness: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Claude Sonnet 4.5"); err != nil {
+		t.Fatalf("pick opencode model: %v", err)
+	}
+	tt.Frame()
+	checkHint("after-switch-harness-opencode", "已在 IHR")
+
+	// Now trigger a background pool refresh (like refreshOpenedProjectAsync / ListBranches) while
+	// RoleLog's outer box does NOT change size at all: ui.Dynamic recreates the Text node!
+	app.SyncFromPool()
+	tt.Frame()
+	checkHint("after-pool-sync-same-size", "已在 IHR")
+
+	// Also verify narrow 920x580 viewport after SyncFromPool() wraps cleanly and stays centered.
+	tt.Resize(920, 580)
+	tt.Frame()
+	app.SyncFromPool()
+	tt.Frame()
+	checkHint("after-narrow-920x580-pool-sync", "已在 IHR")
+}
+
+func TestOpenProjectClosesModalImmediatelyWithoutBlockingOnSlowRefresh(t *testing.T) {
+	srv := newDraftFlowMockServer()
+	repoExisting := makeTempGitRepo(t, "existing-heavy-repo")
+	repoFast := makeTempGitRepo(t, "fast-open-repo")
+
+	// Pre-seed an existing heavy project with a worktree so we also prove opening a 2nd
+	// project never re-scans unrelated projects or waits for their diffs/worktrees/sessions.
+	srv.mu.Lock()
+	srv.projects = append(srv.projects, protocol.Project{
+		ID:            "proj-existing",
+		HostID:        srv.hostID,
+		Name:          "existing-heavy-repo",
+		RootPath:      repoExisting,
+		DefaultBranch: "main",
+		CreatedAt:     time.Now().UTC(),
+	})
+	srv.worktrees["proj-existing"] = []protocol.WorktreeInfo{
+		{
+			ID:        "wt-existing-main",
+			ProjectID: "proj-existing",
+			Name:      "main",
+			Path:      repoExisting,
+			Branch:    "main",
+			IsMain:    true,
+		},
+	}
+	srv.mu.Unlock()
+
+	pool := connectDraftFlowPool(t, srv)
+	initCtx, initCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer initCancel()
+	if err := pool.HydrateHostWorkspace(initCtx, srv.hostID); err != nil {
+		t.Fatalf("initial HydrateHostWorkspace: %v", err)
+	}
+
+	app := gui.New(gui.Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+		Pool:          pool,
+		DirectoryPicker: func(ctx context.Context, opts gui.DirectoryDialogOptions) (string, error) {
+			return repoFast, nil
+		},
+	})
+
+	slowGate := make(chan struct{})
+	var closeGateOnce sync.Once
+	releaseGate := func() {
+		closeGateOnce.Do(func() { close(slowGate) })
+	}
+	defer func() {
+		releaseGate()
+		app.Close()
+	}()
+
+	tt := ui.NewTester(app.View, 1380, 860)
+	app.SyncFromPool()
+	tt.Frame()
+	if app.ProjectCount() != 1 {
+		t.Fatalf("expected 1 pre-existing project, got %d", app.ProjectCount())
+	}
+
+	// Block worktree.list, worktree.diff, and session.list behind slowGate and clear prior counters.
+	srv.mu.Lock()
+	srv.worktreeListCalls = nil
+	srv.worktreeDiffCalls = nil
+	srv.sessionListCalls = nil
+	srv.worktreeListGate = slowGate
+	srv.worktreeDiffGate = slowGate
+	srv.sessionListGate = slowGate
+	srv.mu.Unlock()
+
+	if err := tt.Click("Open project"); err != nil {
+		t.Fatalf("open project modal: %v", err)
+	}
+	tt.Frame()
+	if !app.IsProjectModalOpen() {
+		t.Fatal("expected Open Project modal open")
+	}
+
+	if err := tt.Click("Browse Local Folder…"); err != nil {
+		t.Fatalf("click Browse Local Folder: %v", err)
+	}
+
+	// Modal MUST close and select fast-open-repo immediately after project.open returns,
+	// while worktree.list / worktree.diff / session.list are STILL blocked on slowGate!
+	waitForCondition(t, tt, 1500*time.Millisecond, func() bool {
+		return !app.IsProjectModalOpen() &&
+			app.ProjectCount() == 2 &&
+			tt.HasText("fast-open-repo /")
+	}, "OpenProject modal closes immediately without blocking on slow background refresh")
+
+	openedProjID := app.SelectedProjectID()
+	if openedProjID == "" || openedProjID == "proj-existing" {
+		t.Fatalf("expected newly opened project selected, got %q", openedProjID)
+	}
+
+	// Now release slowGate and confirm background refresh hydrates ONLY the newly opened project.
+	releaseGate()
+	waitForCondition(t, tt, 3*time.Second, func() bool {
+		srv.mu.Lock()
+		defer srv.mu.Unlock()
+		return len(srv.worktreeListCalls) >= 1 &&
+			len(srv.worktreeDiffCalls) >= 1 &&
+			len(srv.sessionListCalls) >= 1
+	}, "background refreshOpenedProjectAsync completes after slowGate released")
+
+	srv.mu.Lock()
+	wtCalls := append([]string(nil), srv.worktreeListCalls...)
+	diffCalls := append([]string(nil), srv.worktreeDiffCalls...)
+	sessCalls := append([]string(nil), srv.sessionListCalls...)
+	srv.mu.Unlock()
+
+	for _, pid := range wtCalls {
+		if pid != openedProjID {
+			t.Fatalf("worktree.list re-scanned unrelated project %q (want only %q); calls=%v", pid, openedProjID, wtCalls)
+		}
+	}
+	for _, pid := range sessCalls {
+		if pid != openedProjID {
+			t.Fatalf("session.list re-scanned unrelated project %q (want only %q); calls=%v", pid, openedProjID, sessCalls)
+		}
+	}
+	for _, wtID := range diffCalls {
+		if wtID == "wt-existing-main" {
+			t.Fatalf("worktree.diff re-scanned unrelated existing worktree %q; calls=%v", wtID, diffCalls)
+		}
 	}
 }

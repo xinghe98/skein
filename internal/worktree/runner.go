@@ -101,6 +101,7 @@ func (m *Manager) runGit(ctx context.Context, dir, stdin string, args ...string)
 	fullArgs = append(fullArgs, args...)
 
 	cmd := exec.CommandContext(ctx, bin, fullArgs...)
+	configureGitCmd(cmd)
 	// Ensure canceled git invocations cannot block cmd.Wait indefinitely on Windows
 	// if a child helper (e.g. fsmonitor/diff) inherits stdout/stderr pipe handles.
 	cmd.WaitDelay = 1500 * time.Millisecond
