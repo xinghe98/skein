@@ -138,7 +138,16 @@ func TestComputeTitleBarClearanceAndEdgePad(t *testing.T) {
 			t.Fatalf("non-integrated insetCards shellOuterInsets = %+v, want all Space1", got)
 		}
 		if got := app.shellOuterInsets(titleBarClearance{Height: integratedTitleBarH, Left: 78, Integrated: true}); got != (edgeInsets{Top: 0, Right: Space1, Bottom: Space1, Left: Space1}) {
-			t.Fatalf("integrated insetCards shellOuterInsets = %+v, want top=0 and sides/bottom=Space1", got)
+			t.Fatalf("macOS integrated insetCards shellOuterInsets = %+v, want top=0 and sides/bottom=Space1", got)
+		}
+		if got := app.shellOuterInsets(titleBarClearance{Height: integratedTitleBarH, Right: 138, Bottom: 44, Integrated: true}); got != (edgeInsets{}) {
+			t.Fatalf("Windows integrated insetCards shellOuterInsets = %+v, want flush zero insets", got)
+		}
+		if app.usesInsetCardChrome(titleBarClearance{Height: integratedTitleBarH, Right: 138, Bottom: 44, Integrated: true}) {
+			t.Fatal("Windows integrated chrome must flush panes to native DWM frame instead of double-bordered inset cards")
+		}
+		if !app.usesInsetCardChrome(titleBarClearance{Height: integratedTitleBarH, Left: 78, Bottom: 28, Integrated: true}) {
+			t.Fatal("macOS integrated chrome must preserve insetCards framing")
 		}
 		app.settingsOpen = true
 		if got := app.shellOuterInsets(titleBarClearance{Height: integratedTitleBarH, Left: 78, Integrated: true}); got != (edgeInsets{}) {
@@ -151,9 +160,44 @@ func TestComputeTitleBarClearanceAndEdgePad(t *testing.T) {
 		}
 	})
 
-	t.Run("syncWindowButtonsThemeNilSafe", func(t *testing.T) {
+	t.Run("windowsWindowBorderAndPaneFocusColors", func(t *testing.T) {
+		for _, spec := range BuiltinThemes() {
+			focusedCol := windowsWindowBorderColor(spec, true)
+			blurredCol := windowsWindowBorderColor(spec, false)
+			if focusedCol == blurredCol {
+				t.Fatalf("theme %q: focused and blurred Windows DWM border colors must differ (%+v)", spec.Name, focusedCol)
+			}
+			focusedRef := colorToWin32COLORREF(focusedCol)
+			blurredRef := colorToWin32COLORREF(blurredCol)
+			if focusedRef == 0 || blurredRef == 0 || focusedRef == blurredRef {
+				t.Fatalf("theme %q: invalid Windows COLORREF focused=0x%06x blurred=0x%06x", spec.Name, focusedRef, blurredRef)
+			}
+
+			restPane := paneFocusBorderColor(spec, false)
+			focusPane := paneFocusBorderColor(spec, true)
+			if restPane == focusPane {
+				t.Fatalf("theme %q: focused pane border must differ subtly from resting hairline", spec.Name)
+			}
+			if focusPane == spec.Tokens.ActiveBorder {
+				t.Fatalf("theme %q: focused pane border should be softened rather than raw opaque ActiveBorder", spec.Name)
+			}
+
+			restHdrW, restHdrCol := paneFocusHeaderBorder(spec, false)
+			focusHdrW, focusHdrCol := paneFocusHeaderBorder(spec, true)
+			if restHdrW != 1 || focusHdrW != 1.5 || restHdrCol == focusHdrCol {
+				t.Fatalf("theme %q: unexpected pane header border rest=(%.1f,%+v) focus=(%.1f,%+v)",
+					spec.Name, restHdrW, restHdrCol, focusHdrW, focusHdrCol)
+			}
+		}
+	})
+
+	t.Run("syncNativeWindowChromeNilSafe", func(t *testing.T) {
 		syncWindowButtonsTheme(nil, true)
 		syncWindowButtonsTheme(nil, false)
+		for _, spec := range BuiltinThemes() {
+			syncNativeWindowChrome(nil, spec, true)
+			syncNativeWindowChrome(nil, spec, false)
+		}
 	})
 }
 
@@ -245,6 +289,22 @@ func TestIntegratedTitleBarClearanceLayouts(t *testing.T) {
 				if rightEdge := toggleRight.Bounds.X + toggleRight.Bounds.W; rightEdge > winW-bar.Right {
 					t.Fatalf("Windows (%s) btn-toggle-right overlaps caption buttons: rightEdge=%.2f > %.2f (bounds=%+v)",
 						mode, rightEdge, winW-bar.Right, toggleRight.Bounds)
+				}
+
+				// 1b. Flush Windows outer edges: top-right corner under Close button & outer right edge
+				// must carry HeaderBg/Background directly, never InsetFrameBg gutter or opaque ActiveBorder.
+				img := tt.Image()
+				spec := app.currentTheme()
+				headerBg := spec.HeaderBg.SRGB()
+				activeBorder := spec.Tokens.ActiveBorder.SRGB()
+				topRightPx := img.RGBAAt(int(winW)-2, 2)
+				if topRightPx.R != headerBg.R || topRightPx.G != headerBg.G || topRightPx.B != headerBg.B {
+					t.Fatalf("Windows (%s) top-right under caption buttons not flush with HeaderBg: got (%d,%d,%d) want (%d,%d,%d)",
+						mode, topRightPx.R, topRightPx.G, topRightPx.B, headerBg.R, headerBg.G, headerBg.B)
+				}
+				rightEdgePx := img.RGBAAt(int(winW)-1, 120)
+				if rightEdgePx.R == activeBorder.R && rightEdgePx.G == activeBorder.G && rightEdgePx.B == activeBorder.B {
+					t.Fatalf("Windows (%s) outer right window edge must not paint raw ActiveBorder purple frame", mode)
 				}
 
 				// 2. rightPanelOpen: btn-close-right stays left of Windows caption buttons and within top header band.

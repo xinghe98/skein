@@ -222,6 +222,8 @@ func (app *App) drainPendingAsyncState() {
 	app.pendingOpenProjErr = ""
 	draftSessDone := app.pendingDraftSessionDone
 	app.pendingDraftSessionDone = false
+	draftCreatedSessID := app.pendingDraftCreatedSessionID
+	app.pendingDraftCreatedSessionID = ""
 	draftRestoreText := app.pendingDraftRestoreText
 	app.pendingDraftRestoreText = ""
 	draftRestoreFiles := app.pendingDraftRestoreFiles
@@ -336,10 +338,15 @@ func (app *App) drainPendingAsyncState() {
 		}
 		app.returnToNormalFocus(vim.CtxChat)
 	}
+	if draftCreatedSessID != "" {
+		app.draftPendingSessionID = draftCreatedSessID
+	}
 	if draftSessDone {
 		app.sessionCreateInFlight = false
 		app.draftStartingHarness = ""
 		app.draftPendingPrompt = ""
+		app.draftPendingAttachments = nil
+		app.draftPendingSessionID = ""
 		if draftRestoreText != "" && strings.TrimSpace(app.composerDraft) == "" {
 			app.composerDraft = draftRestoreText
 			app.syncComposerFromDraft()
@@ -1021,7 +1028,7 @@ func (app *App) syncFromPool() {
 				if pg.ID == app.selectedProjectID {
 					app.selectedProjIdx = i
 					matchedProj = true
-					if app.draftProjectMode && len(pg.Threads) > 0 && app.awaitingNewThreadID == "" {
+					if app.draftProjectMode && len(pg.Threads) > 0 && app.awaitingNewThreadID == "" && !app.sessionCreateInFlight {
 						app.draftProjectMode = false
 					}
 					break
@@ -1590,19 +1597,7 @@ func (app *App) buildTimelineFromSnapshotWithState(
 		if key == "" {
 			key = fmt.Sprintf("%s-%d", sess.ID, m.Seq)
 		}
-		atts := make([]string, 0, len(m.Attachments)+len(m.Annotations))
-		for _, a := range m.Attachments {
-			if a.Path != "" {
-				if a.StartLine > 0 {
-					atts = append(atts, fmt.Sprintf("@%s:L%d", filepath.Base(a.Path), a.StartLine))
-				} else {
-					atts = append(atts, "@"+filepath.Base(a.Path))
-				}
-			}
-		}
-		for _, ann := range m.Annotations {
-			atts = append(atts, fmt.Sprintf("@%s:L%d", filepath.Base(ann.FilePath), ann.Line))
-		}
+		atts := formatTimelineAttachmentChips(m.Attachments, m.Annotations)
 
 		thoughtOpen := false
 		if open, exists := app.thoughtExpanded[key]; exists {
@@ -1939,6 +1934,7 @@ func (app *App) buildTimelineFromSnapshotWithState(
 			ID:             stableIntID(key),
 			MsgKey:         key,
 			Role:           protocol.RoleUser,
+			Attachments:    formatTimelineAttachmentChips(opt.Attachments, opt.Annotations),
 			Content:        opt.Text,
 			Done:           true,
 			IsOptimistic:   true,
@@ -1986,6 +1982,34 @@ func resolveTimelineHarness(msgHarness, sessHarness protocol.HarnessKind) protoc
 		return msgHarness
 	}
 	return sessHarness
+}
+
+func formatTimelineAttachmentChips(atts []protocol.ContextAttachment, anns []protocol.InlineAnnotation) []string {
+	if len(atts) == 0 && len(anns) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(atts)+len(anns))
+	for _, a := range atts {
+		p := strings.TrimSpace(a.Path)
+		if p == "" {
+			continue
+		}
+		base := filepath.Base(strings.ReplaceAll(p, "\\", "/"))
+		if a.StartLine > 0 {
+			out = append(out, fmt.Sprintf("@%s:L%d", base, a.StartLine))
+		} else {
+			out = append(out, "@"+base)
+		}
+	}
+	for _, ann := range anns {
+		p := strings.TrimSpace(ann.FilePath)
+		if p == "" {
+			continue
+		}
+		base := filepath.Base(strings.ReplaceAll(p, "\\", "/"))
+		out = append(out, fmt.Sprintf("@%s:L%d", base, ann.Line))
+	}
+	return out
 }
 
 func lookupPoolHostState(candidate string, hostMap map[string]client.HostState, hosts []client.HostState) (client.HostState, bool) {

@@ -336,6 +336,8 @@ func findTOMLKeyLineCol(raw, key string) (int, int) {
 	return 1, 1
 }
 
+const defaultBuiltinThemeName = "Zeron Light"
+
 // BuiltinThemes returns the six built-in themes in canonical order:
 // T3 Dark (0), Everforest (1), Gruvbox (2), T3 Light (3), Zeron Dark (4), and Zeron Light (5).
 func BuiltinThemes() []ThemeSpec {
@@ -347,6 +349,15 @@ func BuiltinThemes() []ThemeSpec {
 		buildZeronDark(),
 		buildZeronLight(),
 	}
+}
+
+func defaultBuiltinThemeIndex(list []ThemeSpec) int {
+	for i, th := range list {
+		if strings.EqualFold(strings.TrimSpace(th.Name), defaultBuiltinThemeName) {
+			return i
+		}
+	}
+	return 0
 }
 
 func finalizeThemeSpec(spec ThemeSpec) ThemeSpec {

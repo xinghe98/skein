@@ -25,7 +25,7 @@ func TestDefaultsAndHotReloadRollbackWithDiagnostics(t *testing.T) {
 
 	snap0 := mgr.Current()
 	if snap0.Config.Language != "auto" ||
-		snap0.Config.Theme != "T3 Dark" ||
+		snap0.Config.Theme != "Zeron Light" ||
 		!snap0.Config.VimMode ||
 		snap0.Config.Preset != "qwerty-hjkl" ||
 		snap0.Config.MatchMode != "logical" ||

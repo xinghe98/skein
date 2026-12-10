@@ -2055,25 +2055,38 @@ func TestOfflineOptimisticImmediateFailureDismissAndAutoReconnect(t *testing.T) 
 		t.Fatalf("AddHost: %v", err)
 	}
 
-	// 1. P0-6: StartTurn and SteerTurn while disconnected MUST mark DeliveryFailed=true immediately.
+	// 1. P0-6: StartTurn and SteerTurn while disconnected MUST mark DeliveryFailed=true immediately,
+	// preserving attachments and annotations on OptimisticMessage so pending/failed bubbles match delivered ones.
+	startAtts := []protocol.ContextAttachment{{Kind: "file", Path: "cmd/skeind/main.go", StartLine: 12}}
 	lostStartID, startErr := pool.StartTurn(context.Background(), "host-auto", protocol.StartTurnParams{
-		SessionID: "sess-auto",
-		Prompt:    "Offline prompt",
+		SessionID:   "sess-auto",
+		Prompt:      "Offline prompt",
+		Attachments: startAtts,
 	}, "cmsg-offline-1")
 	if startErr == nil || lostStartID != "cmsg-offline-1" {
 		t.Fatalf("expected error + cmsg-offline-1, got id=%q err=%v", lostStartID, startErr)
 	}
+	startAtts[0].Path = "mutated.go"
+	steerAnns := []protocol.InlineAnnotation{{FilePath: "internal/client/pool.go", Line: 42, Comment: "Check edge case"}}
 	lostSteerID, steerErr := pool.SteerTurn(context.Background(), "host-auto", protocol.SteerTurnParams{
 		SessionID:   "sess-auto",
 		TurnID:      "t1",
 		Instruction: "Offline steer",
+		Annotations: steerAnns,
 	}, "cmsg-offline-2")
 	if steerErr == nil || lostSteerID != "cmsg-offline-2" {
 		t.Fatalf("expected error + cmsg-offline-2, got id=%q err=%v", lostSteerID, steerErr)
 	}
+	steerAnns[0].FilePath = "mutated_ann.go"
 	tlOff := pool.Snapshot().Timelines["sess-auto"]
 	if tlOff == nil || len(tlOff.Optimistic) != 2 || !tlOff.Optimistic[0].DeliveryFailed || !tlOff.Optimistic[1].DeliveryFailed {
 		t.Fatalf("expected both offline optimistic messages immediately marked DeliveryFailed=true, got %+v", tlOff)
+	}
+	if len(tlOff.Optimistic[0].Attachments) != 1 || tlOff.Optimistic[0].Attachments[0].Path != "cmd/skeind/main.go" {
+		t.Fatalf("expected StartTurn optimistic message to preserve cloned attachments, got %+v", tlOff.Optimistic[0].Attachments)
+	}
+	if len(tlOff.Optimistic[1].Annotations) != 1 || tlOff.Optimistic[1].Annotations[0].FilePath != "internal/client/pool.go" {
+		t.Fatalf("expected SteerTurn optimistic message to preserve cloned annotations, got %+v", tlOff.Optimistic[1].Annotations)
 	}
 	if !pool.DismissOptimistic("cmsg-offline-1") || !pool.DismissOptimistic("cmsg-offline-2") {
 		t.Fatal("expected DismissOptimistic to remove offline failed bubbles")

@@ -2680,6 +2680,7 @@ func (p *Pool) StartTurn(
 	}
 
 	paramsCopy := params
+	paramsCopy.Attachments = slices.Clone(params.Attachments)
 	p.mu.Lock()
 	e, ok := p.hosts[hostID]
 	if !ok {
@@ -2696,6 +2697,7 @@ func (p *Pool) StartTurn(
 			SessionID:      params.SessionID,
 			Kind:           OptimisticKindTurnStart,
 			Text:           params.Prompt,
+			Attachments:    slices.Clone(params.Attachments),
 			CreatedAt:      time.Now().UTC(),
 			DeliveryFailed: false,
 		},
@@ -2747,6 +2749,7 @@ func (p *Pool) SteerTurn(
 	}
 
 	paramsCopy := params
+	paramsCopy.Annotations = slices.Clone(params.Annotations)
 	p.mu.Lock()
 	e, ok := p.hosts[hostID]
 	if !ok {
@@ -2763,6 +2766,7 @@ func (p *Pool) SteerTurn(
 			SessionID:      params.SessionID,
 			Kind:           OptimisticKindTurnSteer,
 			Text:           params.Instruction,
+			Annotations:    slices.Clone(params.Annotations),
 			CreatedAt:      time.Now().UTC(),
 			DeliveryFailed: false,
 		},

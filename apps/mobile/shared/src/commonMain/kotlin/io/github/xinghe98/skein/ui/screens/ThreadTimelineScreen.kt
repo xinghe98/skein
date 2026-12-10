@@ -125,6 +125,7 @@ import io.github.xinghe98.skein.protocol.ActivitySummaryFallback
 import io.github.xinghe98.skein.protocol.ApprovalRequest
 import io.github.xinghe98.skein.protocol.ContextAttachment
 import io.github.xinghe98.skein.protocol.DiffUpdatedPayload
+import io.github.xinghe98.skein.protocol.InlineAnnotation
 import io.github.xinghe98.skein.protocol.OptimisticMessage
 import io.github.xinghe98.skein.protocol.PeerMessage
 import io.github.xinghe98.skein.protocol.ProtocolConstants
@@ -1218,6 +1219,7 @@ fun ThreadWorkspaceScreen(
                                                 message = item.optimistic,
                                                 onRetry = { actions.onRetryOptimistic(item.optimistic.clientMsgId) },
                                                 onDismiss = { actions.onDismissOptimistic(item.optimistic.clientMsgId) },
+                                                searchQuery = searchQuery,
                                             )
                                         }
 
@@ -2267,65 +2269,83 @@ private fun ThreadSearchStrip(
 // -----------------------------------------------------------------------------
 
 @Composable
-private fun UserTurnBubbleCard(
-    message: TimelineMessage,
-    searchQuery: String,
+private fun UserChatBubbleSurface(
+    text: String,
+    steered: Boolean,
+    attachments: List<ContextAttachment>,
+    annotations: List<InlineAnnotation>,
+    searchQuery: String = "",
+    border: BorderStroke? = null,
+    onClick: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
     val bubbleBg = MaterialTheme.colorScheme.surfaceContainerHigh
     val highlightBg = lerp(bubbleBg, colors.accent, 0.28f)
+    val bubbleShape = RoundedCornerShape(22.dp)
 
-    // Right-aligned soft tonal bubble matching Zeron USER_BUBBLE (zero boxy 1px border!)
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 40.dp),
-        contentAlignment = Alignment.CenterEnd,
+    Surface(
+        modifier = modifier.then(
+            if (onClick != null) {
+                Modifier
+                    .clip(bubbleShape)
+                    .clickable(role = Role.Button, onClick = onClick)
+            } else {
+                Modifier
+            },
+        ),
+        shape = bubbleShape,
+        color = bubbleBg,
+        border = border,
     ) {
-        Surface(
-            shape = RoundedCornerShape(22.dp),
-            color = bubbleBg,
+        Column(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Column(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (message.steered || message.attachments.isNotEmpty() || message.annotations.isNotEmpty()) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(SpaceTight),
-                        verticalArrangement = Arrangement.spacedBy(Space1),
-                    ) {
-                        if (message.steered) {
-                            SkeinPill(
-                                label = skeinString(SkeinStr.timeline_steered_badge),
-                                accentColor = colors.statusSteer,
-                            )
-                        }
-                        message.attachments.forEach { att ->
-                            val base = att.path.substringAfterLast('/').ifBlank { att.path }
-                            val label = if (att.startLine > 0) "@$base:L${att.startLine}" else "@$base"
-                            SkeinPill(label = label, accentColor = colors.accent, monospace = true)
-                        }
-                        message.annotations.forEach { ann ->
-                            val base = ann.filePath.substringAfterLast('/').ifBlank { ann.filePath }
-                            SkeinPill(label = "@$base:L${ann.line}", accentColor = tokens.statusPlan, monospace = true)
-                        }
+            if (steered || attachments.isNotEmpty() || annotations.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(SpaceTight),
+                    verticalArrangement = Arrangement.spacedBy(Space1),
+                ) {
+                    if (steered) {
+                        SkeinPill(
+                            label = skeinString(SkeinStr.timeline_steered_badge),
+                            accentColor = colors.statusSteer,
+                        )
+                    }
+                    attachments.forEach { att ->
+                        val base = att.path.substringAfterLast('/').ifBlank { att.path }
+                        val label = if (att.startLine > 0) "@$base:L${att.startLine}" else "@$base"
+                        SkeinPill(label = label, accentColor = colors.accent, monospace = true)
+                    }
+                    annotations.forEach { ann ->
+                        val base = ann.filePath.substringAfterLast('/').ifBlank { ann.filePath }
+                        SkeinPill(label = "@$base:L${ann.line}", accentColor = tokens.statusPlan, monospace = true)
                     }
                 }
+            }
 
+            val styledText = if (searchQuery.isNotBlank()) {
+                buildSearchHighlightedText(
+                    text = text,
+                    query = searchQuery,
+                    highlightBg = highlightBg,
+                    highlightFg = colors.text,
+                )
+            } else {
+                AnnotatedString(text)
+            }
+            if (onClick != null) {
+                Text(
+                    text = styledText,
+                    color = colors.text,
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+            } else {
                 SelectionContainer {
                     Text(
-                        text = if (searchQuery.isNotBlank()) {
-                            buildSearchHighlightedText(
-                                text = message.content,
-                                query = searchQuery,
-                                highlightBg = highlightBg,
-                                highlightFg = colors.text,
-                            )
-                        } else {
-                            AnnotatedString(message.content)
-                        },
+                        text = styledText,
                         color = colors.text,
                         style = MaterialTheme.typography.bodyLarge,
                     )
@@ -2333,6 +2353,121 @@ private fun UserTurnBubbleCard(
             }
         }
     }
+}
+
+@Composable
+private fun UserChatBubbleCard(
+    text: String,
+    steered: Boolean,
+    attachments: List<ContextAttachment>,
+    annotations: List<InlineAnnotation>,
+    searchQuery: String = "",
+    isPending: Boolean = false,
+    deliveryFailed: Boolean = false,
+    onRetry: (() -> Unit)? = null,
+    onDismiss: (() -> Unit)? = null,
+) {
+    val colors = SkeinTheme.colors
+    val tokens = SkeinTheme.tokens
+    val showPendingIndicator = isPending && !deliveryFailed
+    // Pending row reserves 12.dp start + 24.dp ellipsis + 8.dp gap = 44.dp so the bubble's
+    // max width, wrapping, and right edge stay pixel-identical once delivery completes.
+    val rowStartPadding = if (showPendingIndicator) 12.dp else 44.dp
+    val bubbleBorder = if (deliveryFailed) {
+        BorderStroke(1.dp, tokens.statusFailed.copy(alpha = 0.65f))
+    } else {
+        null
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.End,
+        verticalArrangement = Arrangement.spacedBy(SpaceTight),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = rowStartPadding),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (showPendingIndicator) {
+                GentleEllipsisIndicator(
+                    color = colors.textMuted,
+                    contentDescription = skeinString(SkeinStr.timeline_optimistic_pending),
+                    modifier = Modifier.size(width = 24.dp, height = 14.dp),
+                )
+            }
+            UserChatBubbleSurface(
+                text = text,
+                steered = steered,
+                attachments = attachments,
+                annotations = annotations,
+                searchQuery = searchQuery,
+                border = bubbleBorder,
+                onClick = if (deliveryFailed) onRetry else null,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+        }
+
+        if (deliveryFailed && onRetry != null && onDismiss != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 44.dp),
+                horizontalArrangement = Arrangement.spacedBy(Space2, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = skeinString(SkeinStr.timeline_optimistic_failed),
+                    color = tokens.statusFailed,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                    textAlign = TextAlign.End,
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .clickable(role = Role.Button, onClick = onRetry),
+                )
+                ZeronCompactSurface(
+                    onClick = onDismiss,
+                    shape = CircleShape,
+                    color = SkeinTheme.zeronChipBg,
+                    contentColor = colors.text,
+                    pressedScale = 0.95f,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 28.dp)
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = skeinString(SkeinStr.timeline_optimistic_dismiss),
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UserTurnBubbleCard(
+    message: TimelineMessage,
+    searchQuery: String,
+) {
+    UserChatBubbleCard(
+        text = message.content,
+        steered = message.steered,
+        attachments = message.attachments,
+        annotations = message.annotations,
+        searchQuery = searchQuery,
+        isPending = false,
+        deliveryFailed = false,
+    )
 }
 
 @Composable
@@ -2630,93 +2765,40 @@ private fun OptimisticBubbleCard(
     message: OptimisticMessage,
     onRetry: () -> Unit,
     onDismiss: () -> Unit,
+    searchQuery: String = "",
 ) {
-    val colors = SkeinTheme.colors
-    val tokens = SkeinTheme.tokens
-    val bubbleBg = MaterialTheme.colorScheme.surfaceContainerHigh
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 40.dp),
-        contentAlignment = Alignment.CenterEnd,
-    ) {
-        Surface(
-            modifier = Modifier.then(
-                if (message.deliveryFailed) {
-                    Modifier.clickable(role = Role.Button, onClick = onRetry)
-                } else {
-                    Modifier
-                },
-            ),
-            shape = RoundedCornerShape(22.dp),
-            color = if (message.deliveryFailed) {
-                lerp(bubbleBg, tokens.statusFailed, 0.14f)
-            } else {
-                bubbleBg.copy(alpha = 0.78f)
-            },
-            border = if (message.deliveryFailed) {
-                BorderStroke(1.dp, tokens.statusFailed.copy(alpha = 0.65f))
-            } else {
-                null
-            },
-        ) {
-            Column(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp),
-                verticalArrangement = Arrangement.spacedBy(SpaceTight),
-            ) {
-                Text(
-                    text = message.text,
-                    color = colors.text,
-                    style = MaterialTheme.typography.bodyLarge,
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(Space2),
-                ) {
-                    if (message.deliveryFailed) {
-                        Text(
-                            text = skeinString(SkeinStr.timeline_optimistic_failed),
-                            color = tokens.statusFailed,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.Medium,
-                        )
-                        ZeronCompactSurface(
-                            onClick = onDismiss,
-                            shape = CircleShape,
-                            color = SkeinTheme.zeronChipBg,
-                            contentColor = colors.text,
-                            pressedScale = 0.95f,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .defaultMinSize(minHeight = 28.dp)
-                                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = skeinString(SkeinStr.timeline_optimistic_dismiss),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
-                            }
-                        }
-                    } else {
-                        GentleEllipsisIndicator(
-                            color = colors.textMuted,
-                            contentDescription = skeinString(SkeinStr.timeline_optimistic_pending),
-                            modifier = Modifier.size(width = 24.dp, height = 14.dp),
-                        )
-                    }
-                }
-            }
-        }
-    }
+    UserChatBubbleCard(
+        text = message.text,
+        steered = message.kind == ProtocolConstants.OPTIMISTIC_TURN_STEER,
+        attachments = message.attachments,
+        annotations = message.annotations,
+        searchQuery = searchQuery,
+        isPending = !message.deliveryFailed,
+        deliveryFailed = message.deliveryFailed,
+        onRetry = onRetry,
+        onDismiss = onDismiss,
+    )
 }
 
 // -----------------------------------------------------------------------------
 // Draft Project Mode Workspace
 // -----------------------------------------------------------------------------
+
+internal fun resolveDraftSubmittingOptimisticMessage(
+    hasProjects: Boolean,
+    draft: DraftSessionState?,
+): OptimisticMessage? {
+    if (!hasProjects || draft == null || !draft.isSubmitting || draft.prompt.isBlank()) {
+        return null
+    }
+    return OptimisticMessage(
+        clientMsgId = "draft-pending",
+        kind = ProtocolConstants.OPTIMISTIC_TURN_START,
+        text = draft.prompt,
+        attachments = draft.attachments,
+        deliveryFailed = false,
+    )
+}
 
 @Composable
 private fun DraftWorkspaceContent(
@@ -2755,100 +2837,126 @@ private fun DraftWorkspaceContent(
     val density = LocalDensity.current
     var dockHeight by remember { mutableStateOf(132.dp) }
 
+    val pendingDraftMessage = resolveDraftSubmittingOptimisticMessage(
+        hasProjects = hasProjects,
+        draft = draft,
+    )
+
     Box(modifier = modifier) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = dockHeight + 24.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (!hasProjects) {
-                ZeronEmptyState(
-                    icon = Icons.Outlined.FolderOpen,
-                    title = skeinString(SkeinStr.project_empty_landing_title),
-                    body = skeinString(SkeinStr.project_empty_landing_body),
-                    action = {
-                        val openInteraction = remember { MutableInteractionSource() }
-                        Button(
-                            onClick = onOpenProjectModal,
-                            interactionSource = openInteraction,
-                            modifier = Modifier
-                                .defaultMinSize(minHeight = 46.dp)
-                                .zeronPressScale(openInteraction, pressedScale = 0.96f),
-                            shape = CircleShape,
-                            colors = skeinPrimaryButtonColors(),
-                        ) {
-                            Text(
-                                text = skeinString(SkeinStr.sidebar_open_project),
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                    },
-                )
-            } else {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(24.dp),
-                    color = SkeinTheme.zeronCardBg,
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(20.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            ZeronHarnessTile(
-                                harness = harness,
-                                projectName = projectName.ifBlank { harnessShortName(harness) },
-                                size = 44.dp,
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
+        if (pendingDraftMessage != null) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = 12.dp,
+                    bottom = dockHeight + 28.dp,
+                ),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                item(key = pendingDraftMessage.clientMsgId) {
+                    OptimisticBubbleCard(
+                        message = pendingDraftMessage,
+                        onRetry = {},
+                        onDismiss = {},
+                    )
+                }
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = dockHeight + 24.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (!hasProjects) {
+                    ZeronEmptyState(
+                        icon = Icons.Outlined.FolderOpen,
+                        title = skeinString(SkeinStr.project_empty_landing_title),
+                        body = skeinString(SkeinStr.project_empty_landing_body),
+                        action = {
+                            val openInteraction = remember { MutableInteractionSource() }
+                            Button(
+                                onClick = onOpenProjectModal,
+                                interactionSource = openInteraction,
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 46.dp)
+                                    .zeronPressScale(openInteraction, pressedScale = 0.96f),
+                                shape = CircleShape,
+                                colors = skeinPrimaryButtonColors(),
+                            ) {
                                 Text(
-                                    text = skeinString(SkeinStr.draft_thread_title),
-                                    color = colors.text,
-                                    style = MaterialTheme.typography.titleLarge,
+                                    text = skeinString(SkeinStr.sidebar_open_project),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
                                 )
-                                if (hostName.isNotBlank()) {
+                            }
+                        },
+                    )
+                } else {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(24.dp),
+                        color = SkeinTheme.zeronCardBg,
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                ZeronHarnessTile(
+                                    harness = harness,
+                                    projectName = projectName.ifBlank { harnessShortName(harness) },
+                                    size = 44.dp,
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "${skeinString(SkeinStr.where_host_label)}: $hostName",
-                                        color = colors.textMuted,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
+                                        text = skeinString(SkeinStr.draft_thread_title),
+                                        color = colors.text,
+                                        style = MaterialTheme.typography.titleLarge,
                                     )
+                                    if (hostName.isNotBlank()) {
+                                        Text(
+                                            text = "${skeinString(SkeinStr.where_host_label)}: $hostName",
+                                            color = colors.textMuted,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
                             }
-                        }
-                        if (draft?.isSubmitting == true) {
-                            Text(
-                                text = skeinString(SkeinStr.draft_starting_session, harnessShortName(harness)),
-                                color = colors.accent,
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
-                            LinearProgressIndicator(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(4.dp)
-                                    .clip(CircleShape),
-                                color = colors.accent,
-                                trackColor = tokens.hairlineBorder,
-                            )
-                        } else {
-                            Text(
-                                text = skeinString(
-                                    SkeinStr.draft_ready_hint,
-                                    projectName.ifBlank { skeinString(SkeinStr.sidebar_no_project) },
-                                    branchLabel.ifBlank { "main" },
-                                    harnessShortName(harness),
-                                ),
-                                color = colors.textMuted,
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
+                            if (draft?.isSubmitting == true) {
+                                Text(
+                                    text = skeinString(SkeinStr.draft_starting_session, harnessShortName(harness)),
+                                    color = colors.accent,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                                LinearProgressIndicator(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(4.dp)
+                                        .clip(CircleShape),
+                                    color = colors.accent,
+                                    trackColor = tokens.hairlineBorder,
+                                )
+                            } else {
+                                Text(
+                                    text = skeinString(
+                                        SkeinStr.draft_ready_hint,
+                                        projectName.ifBlank { skeinString(SkeinStr.sidebar_no_project) },
+                                        branchLabel.ifBlank { "main" },
+                                        harnessShortName(harness),
+                                    ),
+                                    color = colors.textMuted,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                            }
                         }
                     }
                 }

@@ -38,25 +38,16 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 				app.themeRev.Get()
 				app.vimRev.Get()
 				spec := app.currentTheme()
+				tb := computeTitleBarClearance(c.TitleBar().Get())
 				sidebarFocused := app.vimEnabled && app.vim.Mode() == vim.ModeNormal && app.vim.Context() == vim.CtxSidebar
-				if app.insetCards {
-					borderCol := spec.Tokens.HairlineBorder
-					if sidebarFocused {
-						borderCol = spec.Tokens.ActiveBorder
-					}
-					return s.Of(
-						s.Background(spec.Tokens.CardBg),
-						s.Radius(RadiusCard),
-						s.Overflow(s.Clip),
-						s.BorderWidth(BorderEmphasisWidth(spec.Dark, sidebarFocused)),
-						s.BorderColor(borderCol),
-					)
+				if app.usesInsetCardChrome(tb) {
+					return insetPaneCardAttr(spec, tb, spec.Tokens.CardBg, sidebarFocused)
 				}
 				return s.Of(
 					s.Background(spec.SidebarBg),
 					s.Radius(0),
 					s.BorderWidth(0, 1, 0, 0),
-					s.BorderColor(spec.Tokens.HairlineBorder),
+					s.BorderColor(paneFocusBorderColor(spec, sidebarFocused)),
 				)
 			}),
 		)
@@ -69,7 +60,7 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 	rowHoverStyle := s.Dynamic(func() s.Attr {
 		app.themeRev.Get()
 		app.shellRev.Get()
-		rowHover, _ := sidebarRowStateBg(app.currentTheme(), app.insetCards)
+		rowHover, _ := app.effectiveSidebarRowStateBg(app.currentTheme())
 		return s.Of(s.Hover(s.Background(rowHover)), s.Pressed(s.Background(rowHover)))
 	})
 
@@ -88,12 +79,7 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 					shellPad := app.shellOuterInsets(tb)
 					compactHeader := isCompact()
 					sidebarFocused := app.vimEnabled && app.vim.Mode() == vim.ModeNormal && app.vim.Context() == vim.CtxSidebar
-					headerBorderW := float32(1)
-					headerBorderCol := spec.Tokens.HairlineBorder
-					if sidebarFocused && !app.insetCards {
-						headerBorderW = BorderEmphasisWidth(spec.Dark, true)
-						headerBorderCol = spec.Tokens.ActiveBorder
-					}
+					headerBorderW, headerBorderCol := paneFocusHeaderBorder(spec, sidebarFocused && !app.usesInsetCardChrome(tb))
 					headerPadH := Space3
 					headerGap := Space2
 					if compactHeader {
@@ -197,7 +183,7 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 							app.themeRev.Get()
 							app.shellRev.Get()
 							spec := app.currentTheme()
-							rowHover, _ := sidebarRowStateBg(spec, app.insetCards)
+							rowHover, _ := app.effectiveSidebarRowStateBg(spec)
 							return s.Of(
 								s.Background(spec.Transparent),
 								s.BorderColor(spec.Transparent),
@@ -351,7 +337,7 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 								if disabledFn != nil && disabledFn() {
 									return s.Of(s.Width(iconBtnSize), s.Height(iconBtnSize))
 								}
-								rowHover, _ := sidebarRowStateBg(app.currentTheme(), app.insetCards)
+								rowHover, _ := app.effectiveSidebarRowStateBg(app.currentTheme())
 								return s.Of(
 									s.Width(iconBtnSize),
 									s.Height(iconBtnSize),
@@ -799,7 +785,7 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 							app.shellRev.Get()
 							app.settingsRev.Get()
 							app.themeRev.Get()
-							rowHover, _ := sidebarRowStateBg(app.currentTheme(), app.insetCards)
+							rowHover, _ := app.effectiveSidebarRowStateBg(app.currentTheme())
 							if len(app.diagnostics) > 0 {
 								return s.Of(
 									s.Height(28),
@@ -1052,7 +1038,7 @@ func (app *App) renderT3ThreadRow(
 	m := app.msgs()
 	isSelected := active != nil && active.ID == th.ID
 	rowRadius := NestedRadius(RadiusCard, SpaceTight)
-	rowHover, rowSelected := sidebarRowStateBg(spec, app.insetCards)
+	rowHover, rowSelected := app.effectiveSidebarRowStateBg(spec)
 
 	// Selection and the Working drawer are expressed by the derived S1 ramp
 	// alone (signoff D5-B): no hard rectangular borders on any card state.
@@ -1253,7 +1239,7 @@ func (app *App) renderSettledCompactRow(
 	active *threadItem,
 ) {
 	isSelected := active != nil && active.ID == th.ID
-	rowHover, rowSelected := sidebarRowStateBg(spec, app.insetCards)
+	rowHover, rowSelected := app.effectiveSidebarRowStateBg(spec)
 
 	bgStyle := s.Of(
 		s.Hover(s.Background(rowHover)),
@@ -1351,7 +1337,7 @@ func (app *App) renderProjectGroupByID(projID string) {
 						app.sidebarRev.Get()
 						app.shellRev.Get()
 						app.themeRev.Get()
-						rowHover, rowSelected := sidebarRowStateBg(app.currentTheme(), app.insetCards)
+						rowHover, rowSelected := app.effectiveSidebarRowStateBg(app.currentTheme())
 						if isSelectedProjFn() {
 							return s.Background(rowSelected)
 						}
@@ -1483,7 +1469,7 @@ func (app *App) renderProjectGroupByID(projID string) {
 					s.Dynamic(func() s.Attr {
 						app.themeRev.Get()
 						app.shellRev.Get()
-						rowHover, _ := sidebarRowStateBg(app.currentTheme(), app.insetCards)
+						rowHover, _ := app.effectiveSidebarRowStateBg(app.currentTheme())
 						return s.Of(s.Hover(s.Background(rowHover)), s.Pressed(s.Background(rowHover)))
 					}),
 				)

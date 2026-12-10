@@ -126,8 +126,9 @@ type App struct {
 	pendingOpenProjID           string
 	pendingFocusProjectID       string
 	pendingOpenProjErr          string
-	pendingDraftSessionDone     bool
-	pendingDraftRestoreText     string
+	pendingDraftSessionDone      bool
+	pendingDraftCreatedSessionID string
+	pendingDraftRestoreText      string
 	pendingDraftRestoreFiles    []string
 	pendingDraftRestoreWorktree bool
 	pendingDraftRestoreProjID   string
@@ -195,6 +196,8 @@ type App struct {
 	sessionCreateInFlight       bool
 	draftStartingHarness        protocol.HarnessKind
 	draftPendingPrompt          string
+	draftPendingAttachments     []string
+	draftPendingSessionID       string
 	draftModel                  string
 	draftEffort                 string
 	draftWorktreeID             string
@@ -322,6 +325,7 @@ type App struct {
 	rightTab                 int
 	terminalOpen             bool
 	terminalHeight           *ui.Signal[float32]
+	winChromeOff             []func()
 
 	// Theme & i18n state
 	themes             []ThemeSpec
@@ -610,7 +614,6 @@ func New(opts Options) *App {
 		terminalHeight:             ui.NewSignal(float32(210)),
 		themes:                     BuiltinThemes(),
 		renderThemes:               prepareRenderThemeCatalog(BuiltinThemes()),
-		themeIdx:                   0,
 		localeOverride:             opts.InitialLocale,
 		vim:                        eng,
 		vimEnabled:                 true,
@@ -646,6 +649,7 @@ func New(opts Options) *App {
 			Theme:  &markdown.Theme{},
 		},
 	}
+	app.themeIdx = defaultBuiltinThemeIndex(app.themes)
 	if opts.Window != nil {
 		app.win.Store(opts.Window)
 	}
@@ -731,6 +735,13 @@ func (app *App) window() *mygo.Window {
 
 // BindWindow attaches a live *mygo.Window after creation and updates window title on locale shifts.
 func (app *App) BindWindow(win *mygo.Window) {
+	for _, off := range app.winChromeOff {
+		if off != nil {
+			off()
+		}
+	}
+	app.winChromeOff = nil
+
 	app.win.Store(win)
 	if win != nil {
 		spec := app.currentTheme()
@@ -739,7 +750,15 @@ func (app *App) BindWindow(win *mygo.Window) {
 		} else {
 			mygo.Theme.SetSource(mygo.ThemeLight)
 		}
-		syncWindowButtonsTheme(win, spec.Dark)
+		syncNativeWindowChrome(win, spec, win.IsFocused())
+		app.winChromeOff = append(app.winChromeOff,
+			win.OnFocus(func() {
+				syncNativeWindowChrome(win, app.currentTheme(), true)
+			}),
+			win.OnBlur(func() {
+				syncNativeWindowChrome(win, app.currentTheme(), false)
+			}),
+		)
 		if app.localeOverride != "" {
 			mygo.App.SetLocale(app.localeOverride)
 		}
@@ -752,6 +771,12 @@ func (app *App) BindWindow(win *mygo.Window) {
 
 // Close releases optional native resources such as the Ghostty PTY session and background workers.
 func (app *App) Close() {
+	for _, off := range app.winChromeOff {
+		if off != nil {
+			off()
+		}
+	}
+	app.winChromeOff = nil
 	app.cancelPTYEscapeTimer()
 	app.cancelWhichKeyTimer()
 	app.cancelTimeoutTimer()
@@ -1290,8 +1315,8 @@ func (app *App) scrollTimelineToLatestOnSend() {
 	app.timelinePinToLatest = true
 	app.syncFocusToViewport = false
 	app.timelineProgrammaticScroll = true
-	if th := app.activeThread(); th != nil && len(th.Messages) > 0 {
-		app.focusedMsgIdx = len(th.Messages) - 1
+	if msgs := app.activeTimelineMessages(); len(msgs) > 0 {
+		app.focusedMsgIdx = len(msgs) - 1
 	}
 	if !app.timelineList.AtEnd() || app.timelineScrollDetached || (app.timelineScroll.MaxY() > 0 && app.timelineScroll.Y() < app.timelineScroll.MaxY()-2) {
 		app.timelineList.ScrollToEnd()
@@ -4226,9 +4251,14 @@ func (app *App) createNewThreadWithOptionsAndAttachments(
 	if app.pool != nil {
 		hostID := app.resolvePoolHostID(pg.HostID)
 		projID := pg.ID
+		if app.activeThread() == nil {
+			app.draftProjectMode = true
+		}
 		app.sessionCreateInFlight = true
 		app.draftStartingHarness = harness
 		app.draftPendingPrompt = trimmedPrompt
+		app.draftPendingAttachments = formatTimelineAttachmentChips(attsCopy, nil)
+		app.draftPendingSessionID = ""
 		app.notifySidebar()
 		app.notifyComposer()
 		app.notifyTimeline()
@@ -4277,6 +4307,7 @@ func (app *App) createNewThreadWithOptionsAndAttachments(
 			if created.ID != "" {
 				app.poolMu.Lock()
 				app.pendingActiveThreadID = created.ID
+				app.pendingDraftCreatedSessionID = created.ID
 				app.poolMu.Unlock()
 				app.poolDirty.Store(true)
 				app.invalidateUI()
@@ -4868,13 +4899,15 @@ func (app *App) View() {
 					return style.Transparent
 				}
 				spec := app.currentTheme()
-				if app.insetCards && !app.settingsOpen {
+				tb := computeTitleBarClearance(c.TitleBar().Get())
+				if app.usesInsetCardChrome(tb) && !app.settingsOpen {
 					return spec.Tokens.InsetFrameBg
 				}
 				return spec.UI.Background
 			}),
 		).
 		Focusable().
+		FocusRing(false).
 		TabStop(false).
 		AutoFocus().
 		Ref(&app.modalRootHandle).
@@ -4959,7 +4992,7 @@ func (app *App) View() {
 							app.themeRev.Get()
 							tb := computeTitleBarClearance(c.TitleBar().Get())
 							spec := app.currentTheme()
-							if app.insetCards && !app.settingsOpen {
+							if app.usesInsetCardChrome(tb) && !app.settingsOpen {
 								shellPad := app.shellOuterInsets(tb)
 								return style.Of(
 									style.Padding(shellPad.Top, shellPad.Right, shellPad.Bottom, shellPad.Left),
@@ -5021,7 +5054,7 @@ func (app *App) renderWorkspaceStage() {
 							style.Height(style.Fill),
 							style.Padding(func() style.Edges {
 								app.shellRev.Get()
-								if app.insetCards {
+								if app.usesInsetCardChrome(computeTitleBarClearance(c.TitleBar().Get())) {
 									return style.Pad(0, SpaceHair, 0, 0)
 								}
 								return style.Edges{}
@@ -5035,7 +5068,7 @@ func (app *App) renderWorkspaceStage() {
 							style.Height(style.Fill),
 							style.Padding(func() style.Edges {
 								app.shellRev.Get()
-								if app.insetCards {
+								if app.usesInsetCardChrome(computeTitleBarClearance(c.TitleBar().Get())) {
 									return style.Pad(0, 0, 0, SpaceHair)
 								}
 								return style.Edges{}
@@ -5102,7 +5135,8 @@ func (app *App) renderWorkspaceArea(_ ThemeSpec) {
 					app.themeRev.Get()
 					app.vimRev.Get()
 					spec := app.currentTheme()
-					if !app.insetCards {
+					tb := computeTitleBarClearance(c.TitleBar().Get())
+					if !app.usesInsetCardChrome(tb) {
 						return style.Of(
 							style.Background(spec.Transparent),
 							style.Radius(0),
@@ -5111,17 +5145,7 @@ func (app *App) renderWorkspaceArea(_ ThemeSpec) {
 					}
 					centerActive := app.vimEnabled && app.vim.Mode() == vim.ModeNormal &&
 						(app.vim.Context() == vim.CtxChat || app.vim.Context() == vim.CtxTimeline)
-					centerBorderCol := spec.Tokens.HairlineBorder
-					if centerActive {
-						centerBorderCol = spec.Tokens.ActiveBorder
-					}
-					return style.Of(
-						style.Background(spec.UI.Background),
-						style.Radius(RadiusCard),
-						style.Overflow(style.Clip),
-						style.BorderWidth(BorderEmphasisWidth(spec.Dark, centerActive)),
-						style.BorderColor(centerBorderCol),
-					)
+					return insetPaneCardAttr(spec, tb, spec.UI.Background, centerActive)
 				}),
 			)
 		col.Children(body)
@@ -5167,7 +5191,7 @@ func (app *App) renderWorkspaceArea(_ ThemeSpec) {
 					style.Height(style.Fill),
 					style.Padding(func() style.Edges {
 						app.shellRev.Get()
-						if app.insetCards {
+						if app.usesInsetCardChrome(computeTitleBarClearance(c.TitleBar().Get())) {
 							return style.Pad(0, SpaceHair, 0, 0)
 						}
 						return style.Edges{}
@@ -5179,7 +5203,7 @@ func (app *App) renderWorkspaceArea(_ ThemeSpec) {
 					style.Height(style.Fill),
 					style.Padding(func() style.Edges {
 						app.shellRev.Get()
-						if app.insetCards {
+						if app.usesInsetCardChrome(computeTitleBarClearance(c.TitleBar().Get())) {
 							return style.Pad(0, 0, 0, SpaceHair)
 						}
 						return style.Edges{}

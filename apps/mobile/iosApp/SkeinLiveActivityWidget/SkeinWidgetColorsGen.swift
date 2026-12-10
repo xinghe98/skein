@@ -390,7 +390,7 @@ public struct SkeinWidgetPalette: Sendable, Equatable {
         case "zeron_light", "zeronlight":
             return .zeronLight
         default:
-            return .t3Dark
+            return .zeronLight
         }
     }
 }

@@ -871,24 +871,17 @@ func (m_app *App) renderZeroProjectEmptyState(_ ThemeSpec) {
 				m_app.overlayRev.Get()
 				return m_app.isBootConnecting()
 			}, func() {
-				ui.Column().Key("boot-connecting-card").
-					Style(
-						s.Width(420),
-						s.MaxWidth(s.Percent(92)),
-						s.Padding(28, 32),
-						s.Gap(10),
-						s.Align(s.Center),
-						s.Background(s.Palette.Surface),
-						s.BorderWidth(1),
-						s.BorderColor(s.Palette.Border),
-						s.Radius(12),
-					).
-					Children(func() {
-						ui.Text(func() string {
-							m_app.shellRev.Get()
-							return m_app.msgs().BootConnectingTitle()
-						}).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
-					})
+				c := ui.Current()
+				animate := m_app.shouldAnimateThinkingIn(c)
+				reduceMotion := c != nil && c.Preferences().ReduceMotion
+				renderBootLoadingIndicator(
+					"boot-connecting-loader",
+					s.Palette.Accent,
+					s.Palette.TextMuted,
+					m_app.msgs().BootConnectingTitle(),
+					animate,
+					reduceMotion,
+				)
 			}, func() {
 				ui.Column().Key("empty-landing-card").
 					Style(

@@ -138,7 +138,7 @@ type HarnessConfig struct {
 func DefaultConfig() AppConfig {
 	return AppConfig{
 		Language:       "auto",
-		Theme:          "T3 Dark",
+		Theme:          "Zeron Light",
 		VimMode:        true,
 		Preset:         "qwerty-hjkl",
 		MatchMode:      "logical",
@@ -294,7 +294,7 @@ func DefaultConfigTOML() string {
 language = "auto"
 
 # 主题名称 / Theme name: "T3 Dark" | "Everforest" | "Gruvbox" | "T3 Light" | "Zeron Dark" | "Zeron Light" or custom themes/*.toml
-theme = "T3 Dark"
+theme = "Zeron Light"
 
 # Vim 模式开关 / Enable Vim modal editing & navigation: true (Vim) | false (Standard)
 vim_mode = true

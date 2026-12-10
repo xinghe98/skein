@@ -494,6 +494,8 @@ func BuildInterleavedTimeline(
 	// Append unconfirmed optimistic bubbles and trailing structured session error.
 	for idx, opt := range tl.Optimistic {
 		optCopy := opt
+		optCopy.Attachments = slices.Clone(opt.Attachments)
+		optCopy.Annotations = slices.Clone(opt.Annotations)
 		optKey := strings.TrimSpace(opt.ClientMsgID)
 		if optKey == "" {
 			optKey = fmt.Sprintf("%d", idx)

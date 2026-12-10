@@ -105,7 +105,7 @@ enum class SkeinThemeId(val id: String) {
 
     companion object {
         fun fromId(raw: String?): SkeinThemeId =
-            entries.firstOrNull { it.id == raw } ?: ZERON_DARK
+            entries.firstOrNull { it.id == raw } ?: ZERON_LIGHT
     }
 }
 
@@ -216,7 +216,7 @@ data class SkeinUiState(
     val sessionFilter: SessionFilter = SessionFilter.ALL,
     val securityAlert: SecurityBlockingAlert? = null,
     val pairingDraft: PairingDraftState = PairingDraftState(),
-    val theme: SkeinThemeId = SkeinThemeId.ZERON_DARK,
+    val theme: SkeinThemeId = SkeinThemeId.ZERON_LIGHT,
     val language: AppLanguage = AppLanguage.AUTO,
     val demoMode: Boolean = false,
     val schemaVersion: String = ProtocolConstants.SCHEMA_VERSION,
@@ -396,7 +396,7 @@ interface AppPreferences {
 }
 
 class InMemoryAppPreferences(
-    private var theme: SkeinThemeId = SkeinThemeId.ZERON_DARK,
+    private var theme: SkeinThemeId = SkeinThemeId.ZERON_LIGHT,
     private var language: AppLanguage = AppLanguage.AUTO,
     private var demoMode: Boolean = false,
     private var groupMode: SessionGroupMode = SessionGroupMode.PROJECTS,

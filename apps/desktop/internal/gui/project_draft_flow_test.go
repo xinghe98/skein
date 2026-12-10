@@ -35,6 +35,8 @@ type draftFlowMockServer struct {
 
 	createSessionErr  *protocol.RPCError
 	createSessionGate chan struct{}
+	startTurnErr      *protocol.RPCError
+	startTurnGate     chan struct{}
 	worktreeListGate  chan struct{}
 	worktreeDiffGate  chan struct{}
 	sessionListGate   chan struct{}
@@ -485,29 +487,52 @@ func (s *draftFlowMockServer) serve(st *pipeJSONStream) {
 			_ = json.Unmarshal(req.Params, &p)
 			s.mu.Lock()
 			s.startTurnCalls = append(s.startTurnCalls, p.StartTurnParams)
+			gate := s.startTurnGate
 			s.mu.Unlock()
-			turnID := fmt.Sprintf("turn-%d", s.seq.Load()+1)
-			sendOK(map[string]any{
-				"turn_id":       turnID,
-				"session_id":    p.SessionID,
-				"client_msg_id": p.ClientMsgID,
-			})
-			go func(sid, tid, prompt, cmid string) {
-				s.pushEvent(sid, tid, protocol.EventTurnStarted, map[string]any{
-					"turn_id":       tid,
-					"prompt":        prompt,
-					"client_msg_id": cmid,
+			handleTurnStart := func(p struct {
+				protocol.StartTurnParams
+				ClientMsgID string `json:"client_msg_id"`
+			}) {
+				if gate != nil {
+					<-gate
+				}
+				s.mu.Lock()
+				failErr := s.startTurnErr
+				s.mu.Unlock()
+				if failErr != nil {
+					sendErr(failErr)
+					return
+				}
+				turnID := fmt.Sprintf("turn-%d", s.seq.Load()+1)
+				sendOK(map[string]any{
+					"turn_id":       turnID,
+					"session_id":    p.SessionID,
+					"client_msg_id": p.ClientMsgID,
 				})
-				s.pushEvent(sid, tid, protocol.EventMessageDelta, protocol.MessageDeltaPayload{
-					MessageID: "msg-" + tid,
+				startedPayload := map[string]any{
+					"turn_id":       turnID,
+					"prompt":        p.Prompt,
+					"client_msg_id": p.ClientMsgID,
+				}
+				if len(p.Attachments) > 0 {
+					startedPayload["attachments"] = p.Attachments
+				}
+				s.pushEvent(p.SessionID, turnID, protocol.EventTurnStarted, startedPayload)
+				s.pushEvent(p.SessionID, turnID, protocol.EventMessageDelta, protocol.MessageDeltaPayload{
+					MessageID: "msg-" + turnID,
 					Role:      protocol.RoleAssistant,
-					Delta:     "ACK: " + prompt,
+					Delta:     "ACK: " + p.Prompt,
 				})
-				s.pushEvent(sid, tid, protocol.EventTurnCompleted, protocol.TurnCompletedPayload{
-					TurnID:     tid,
+				s.pushEvent(p.SessionID, turnID, protocol.EventTurnCompleted, protocol.TurnCompletedPayload{
+					TurnID:     turnID,
 					StopReason: "end_turn",
 				})
-			}(p.SessionID, turnID, p.Prompt, p.ClientMsgID)
+			}
+			if gate != nil {
+				go handleTurnStart(p)
+				continue
+			}
+			handleTurnStart(p)
 		default:
 			sendOK(map[string]any{"ok": true})
 		}
@@ -1538,4 +1563,327 @@ func TestOpenProjectClosesModalImmediatelyWithoutBlockingOnSlowRefresh(t *testin
 			t.Fatalf("worktree.diff re-scanned unrelated existing worktree %q; calls=%v", wtID, diffCalls)
 		}
 	}
+}
+
+func TestDraftSendAndOptimisticUserBubbleNormalChatLayout(t *testing.T) {
+	absf := func(v float32) float32 {
+		if v < 0 {
+			return -v
+		}
+		return v
+	}
+	assertRectClose := func(t *testing.T, label string, got, want ui.Rect, tol float32) {
+		t.Helper()
+		if absf(got.X-want.X) > tol || absf(got.Y-want.Y) > tol || absf(got.W-want.W) > tol || absf(got.H-want.H) > tol {
+			t.Fatalf("%s bounds shifted beyond %.1fpx: got=%+v want=%+v", label, tol, got, want)
+		}
+	}
+	findLogBounds := func(t *testing.T, tt *ui.Tester) ui.Rect {
+		t.Helper()
+		for _, acc := range tt.AccessAll() {
+			if acc.Role == ui.RoleLog && acc.Bounds.W > 0 && acc.Bounds.H > 0 {
+				return acc.Bounds
+			}
+		}
+		t.Fatalf("expected visible RoleLog (messages-timeline); all=%+v", tt.AccessAll())
+		return ui.Rect{}
+	}
+	findTextBoundsInLog := func(t *testing.T, tt *ui.Tester, logBounds ui.Rect, exact string) ui.Rect {
+		t.Helper()
+		for _, acc := range tt.AccessAll() {
+			if acc.Role == ui.RoleText && acc.Name == exact && acc.Bounds.W > 0 && acc.Bounds.H > 0 {
+				if acc.Bounds.X >= logBounds.X && acc.Bounds.X+acc.Bounds.W <= logBounds.X+logBounds.W &&
+					acc.Bounds.Y >= logBounds.Y && acc.Bounds.Y+acc.Bounds.H <= logBounds.Y+logBounds.H {
+					return acc.Bounds
+				}
+			}
+		}
+		t.Fatalf("expected visible RoleText %q inside RoleLog %+v; texts=%v", exact, logBounds, tt.Texts())
+		return ui.Rect{}
+	}
+
+	t.Run("draft-to-optimistic-to-delivered-geometry", func(t *testing.T) {
+		createGate := make(chan struct{})
+		turnGate := make(chan struct{})
+		var closeCreate, closeTurn sync.Once
+		srv := newDraftFlowMockServer()
+		srv.createSessionGate = createGate
+		srv.startTurnGate = turnGate
+		pool := connectDraftFlowPool(t, srv)
+		repo := makeTempGitRepo(t, "bubble-layout-repo")
+
+		app := gui.New(gui.Options{
+			Headless:      true,
+			InitialLocale: "en-US",
+			Pool:          pool,
+			DirectoryPicker: func(ctx context.Context, opts gui.DirectoryDialogOptions) (string, error) {
+				return repo, nil
+			},
+		})
+		defer func() {
+			closeCreate.Do(func() { close(createGate) })
+			closeTurn.Do(func() { close(turnGate) })
+			app.Close()
+		}()
+
+		tt := ui.NewTester(app.View, 1380, 860)
+		if err := tt.Click("Browse Local Folder…"); err != nil {
+			t.Fatalf("open project: %v", err)
+		}
+		waitForCondition(t, tt, 3*time.Second, func() bool {
+			return !app.IsProjectModalOpen() && app.ProjectCount() == 1 && app.ActiveThreadID() == ""
+		}, "project opened in draft mode")
+
+		const prompt = "Hello chat"
+		tt.Type("i")
+		tt.Type(prompt)
+		tt.Key(0, ui.KeyEnter)
+		tt.Frame()
+
+		// Stage 1: CreateSession is blocked. Bubble must render at the normal top-right chat position,
+		// NOT vertically centered in the viewport, with compact width and subtle loader to its left.
+		logBounds := findLogBounds(t, tt)
+		draftTextBounds := findTextBoundsInLog(t, tt, logBounds, prompt)
+		if draftTextBounds.Y >= logBounds.Y+80 {
+			t.Fatalf("draft user bubble must sit near top of RoleLog (not centered!): log=%+v text=%+v", logBounds, draftTextBounds)
+		}
+		logMidY := logBounds.Y + logBounds.H/2
+		if absf(draftTextBounds.Y-logMidY) < 120 {
+			t.Fatalf("draft user bubble appears vertically centered: logMidY=%.1f log=%+v text=%+v", logMidY, logBounds, draftTextBounds)
+		}
+		if draftTextBounds.X <= logBounds.X+logBounds.W/2 {
+			t.Fatalf("draft user bubble must be right-aligned in RoleLog: log=%+v text=%+v", logBounds, draftTextBounds)
+		}
+		if draftTextBounds.W >= 220 {
+			t.Fatalf("short draft user bubble stretched unexpectedly wide: text=%+v", draftTextBounds)
+		}
+		dotsAcc, ok := tt.AccessByRole(ui.RoleStatus, "Sending…")
+		if !ok {
+			t.Fatalf("expected RoleStatus 'Sending…' loader next to draft user bubble; all=%+v", tt.AccessAll())
+		}
+		if dotsAcc.Bounds.X+dotsAcc.Bounds.W > draftTextBounds.X {
+			t.Fatalf("expected 'Sending…' loader to the LEFT of user bubble: dots=%+v text=%+v", dotsAcc.Bounds, draftTextBounds)
+		}
+		if absf((dotsAcc.Bounds.Y+dotsAcc.Bounds.H/2)-(draftTextBounds.Y+draftTextBounds.H/2)) > 10 {
+			t.Fatalf("expected 'Sending…' loader vertically aligned with user bubble: dots=%+v text=%+v", dotsAcc.Bounds, draftTextBounds)
+		}
+		for _, acc := range tt.AccessAll() {
+			if acc.Role == ui.RoleStatus && acc.Name == "Starting codex session…" &&
+				acc.Bounds.Y >= logBounds.Y && acc.Bounds.Y+acc.Bounds.H <= logBounds.Y+logBounds.H {
+				t.Fatalf("expected no centered 'Starting codex session…' pill inside RoleLog once prompt is sent: log=%+v pill=%+v", logBounds, acc.Bounds)
+			}
+		}
+
+		// Stage 2: CreateSession completes, StartTurn is blocked (optimistic IsOptimistic=true, DeliveryFailed=false).
+		closeCreate.Do(func() { close(createGate) })
+		waitForCondition(t, tt, 3*time.Second, func() bool {
+			srv.mu.Lock()
+			calls := len(srv.startTurnCalls)
+			srv.mu.Unlock()
+			return app.ActiveThreadID() != "" && calls == 1
+		}, "session created and optimistic turn in flight")
+		tt.Frame()
+
+		optTextBounds := findTextBoundsInLog(t, tt, findLogBounds(t, tt), prompt)
+		assertRectClose(t, "optimistic-vs-draft", optTextBounds, draftTextBounds, 2)
+		optDots, ok := tt.AccessByRole(ui.RoleStatus, "Sending…")
+		if !ok {
+			t.Fatalf("expected RoleStatus 'Sending…' loader during optimistic send; all=%+v", tt.AccessAll())
+		}
+		if optDots.Bounds.X+optDots.Bounds.W > optTextBounds.X {
+			t.Fatalf("expected optimistic 'Sending…' loader to the LEFT of user bubble: dots=%+v text=%+v", optDots.Bounds, optTextBounds)
+		}
+
+		// Stage 3: StartTurn completes and reconciles to normal delivered user bubble (IsOptimistic=false).
+		closeTurn.Do(func() { close(turnGate) })
+		waitForCondition(t, tt, 3*time.Second, func() bool {
+			return tt.HasText("ACK: " + prompt)
+		}, "turn confirmed and assistant replied")
+		tt.Frame()
+
+		if _, stillSending := tt.AccessByRole(ui.RoleStatus, "Sending…"); stillSending {
+			t.Fatalf("expected 'Sending…' loader removed once delivered")
+		}
+		deliveredTextBounds := findTextBoundsInLog(t, tt, findLogBounds(t, tt), prompt)
+		assertRectClose(t, "delivered-vs-draft", deliveredTextBounds, draftTextBounds, 2)
+		assertRectClose(t, "delivered-vs-optimistic", deliveredTextBounds, optTextBounds, 2)
+	})
+
+	t.Run("draft-attachments-preserved-across-phases", func(t *testing.T) {
+		createGate := make(chan struct{})
+		turnGate := make(chan struct{})
+		var closeCreate, closeTurn sync.Once
+		srv := newDraftFlowMockServer()
+		srv.createSessionGate = createGate
+		srv.startTurnGate = turnGate
+		pool := connectDraftFlowPool(t, srv)
+		repo := makeTempGitRepo(t, "bubble-att-repo")
+
+		app := gui.New(gui.Options{
+			Headless:      true,
+			InitialLocale: "en-US",
+			Pool:          pool,
+			DirectoryPicker: func(ctx context.Context, opts gui.DirectoryDialogOptions) (string, error) {
+				return repo, nil
+			},
+		})
+		defer func() {
+			closeCreate.Do(func() { close(createGate) })
+			closeTurn.Do(func() { close(turnGate) })
+			app.Close()
+		}()
+
+		tt := ui.NewTester(app.View, 1380, 860)
+		if err := tt.Click("Browse Local Folder…"); err != nil {
+			t.Fatalf("open project: %v", err)
+		}
+		waitForCondition(t, tt, 3*time.Second, func() bool {
+			return !app.IsProjectModalOpen() && app.ProjectCount() == 1 && app.ActiveThreadID() == ""
+		}, "project opened in draft mode")
+
+		tt.Type("i")
+		tt.Type("Check @README.md")
+		waitForCondition(t, tt, 2*time.Second, func() bool {
+			return app.IsComposerAutocompleteOpen() && app.ComposerAutocompleteCount() >= 1
+		}, "file autocomplete loaded README.md")
+		tt.Key(0, ui.KeyTab)
+		tt.Key(0, ui.KeyEnter)
+		tt.Frame()
+
+		const prompt = "Check @README.md"
+		draftLog := findLogBounds(t, tt)
+		draftChip := findTextBoundsInLog(t, tt, draftLog, "@README.md")
+		draftText := findTextBoundsInLog(t, tt, draftLog, prompt)
+
+		closeCreate.Do(func() { close(createGate) })
+		waitForCondition(t, tt, 3*time.Second, func() bool {
+			srv.mu.Lock()
+			calls := len(srv.startTurnCalls)
+			srv.mu.Unlock()
+			return app.ActiveThreadID() != "" && calls == 1
+		}, "optimistic turn with attachment in flight")
+		tt.Frame()
+
+		optLog := findLogBounds(t, tt)
+		optChip := findTextBoundsInLog(t, tt, optLog, "@README.md")
+		optText := findTextBoundsInLog(t, tt, optLog, prompt)
+		assertRectClose(t, "optimistic-chip-vs-draft", optChip, draftChip, 2)
+		assertRectClose(t, "optimistic-text-vs-draft", optText, draftText, 2)
+
+		closeTurn.Do(func() { close(turnGate) })
+		waitForCondition(t, tt, 3*time.Second, func() bool {
+			return tt.HasText("ACK: " + prompt)
+		}, "turn with attachment confirmed")
+		tt.Frame()
+
+		delivLog := findLogBounds(t, tt)
+		delivChip := findTextBoundsInLog(t, tt, delivLog, "@README.md")
+		delivText := findTextBoundsInLog(t, tt, delivLog, prompt)
+		assertRectClose(t, "delivered-chip-vs-draft", delivChip, draftChip, 2)
+		assertRectClose(t, "delivered-text-vs-draft", delivText, draftText, 2)
+	})
+
+	t.Run("failed-optimistic-keeps-normal-bubble-geometry-with-actions-below", func(t *testing.T) {
+		srv := newDraftFlowMockServer()
+		pool := connectDraftFlowPool(t, srv)
+		repo := makeTempGitRepo(t, "bubble-fail-repo")
+
+		app := gui.New(gui.Options{
+			Headless:      true,
+			InitialLocale: "en-US",
+			Pool:          pool,
+			DirectoryPicker: func(ctx context.Context, opts gui.DirectoryDialogOptions) (string, error) {
+				return repo, nil
+			},
+		})
+		defer app.Close()
+
+		tt := ui.NewTester(app.View, 1380, 860)
+		if err := tt.Click("Browse Local Folder…"); err != nil {
+			t.Fatalf("open project: %v", err)
+		}
+		waitForCondition(t, tt, 3*time.Second, func() bool {
+			return !app.IsProjectModalOpen() && app.ProjectCount() == 1
+		}, "project opened")
+
+		// Establish active thread via Turn 1.
+		tt.Type("i")
+		tt.Type("Seed turn")
+		tt.Key(0, ui.KeyEnter)
+		waitForCondition(t, tt, 3*time.Second, func() bool {
+			return app.ActiveThreadID() != "" && tt.HasText("ACK: Seed turn")
+		}, "seed turn delivered")
+
+		// Turn 2: hold turn.start behind a gate, then fail it to inspect loading -> failed -> retried delivered geometry.
+		turnGate := make(chan struct{})
+		var closeTurn sync.Once
+		defer closeTurn.Do(func() { close(turnGate) })
+		srv.mu.Lock()
+		srv.startTurnGate = turnGate
+		srv.startTurnErr = protocol.NewRPCError(protocol.CodeInternalError, protocol.ErrInternal, "simulated drop", nil)
+		srv.mu.Unlock()
+
+		const prompt = "Short fail check"
+		tt.Type("i")
+		tt.Type(prompt)
+		tt.Key(0, ui.KeyEnter)
+		waitForCondition(t, tt, 2*time.Second, func() bool {
+			return tt.HasText(prompt)
+		}, "optimistic bubble visible")
+		tt.Frame()
+
+		logBounds := findLogBounds(t, tt)
+		loadingBounds := findTextBoundsInLog(t, tt, logBounds, prompt)
+		if loadingBounds.W >= 240 {
+			t.Fatalf("loading optimistic short bubble stretched too wide: %+v", loadingBounds)
+		}
+		if dotsAcc, ok := tt.AccessByRole(ui.RoleStatus, "Sending…"); !ok || dotsAcc.Bounds.X+dotsAcc.Bounds.W > loadingBounds.X {
+			t.Fatalf("expected 'Sending…' loader to the LEFT of loading bubble; ok=%v dots=%+v text=%+v", ok, dotsAcc.Bounds, loadingBounds)
+		}
+
+		// Release gate with error -> transitions to DeliveryFailed=true.
+		closeTurn.Do(func() { close(turnGate) })
+		waitForCondition(t, tt, 3*time.Second, func() bool {
+			_, ok := tt.AccessByRole(ui.RoleButton, "! Not delivered · Click to Retry")
+			return ok
+		}, "delivery failed recovery buttons shown")
+		tt.Frame()
+
+		failedBounds := findTextBoundsInLog(t, tt, findLogBounds(t, tt), prompt)
+		assertRectClose(t, "failed-vs-loading", failedBounds, loadingBounds, 2)
+		retryBtn, ok := tt.AccessByRole(ui.RoleButton, "! Not delivered · Click to Retry")
+		if !ok {
+			t.Fatal("missing retry button")
+		}
+		dismissBtn, ok := tt.AccessByRole(ui.RoleButton, "Dismiss")
+		if !ok {
+			t.Fatal("missing dismiss button")
+		}
+		if retryBtn.Bounds.Y < failedBounds.Y+failedBounds.H {
+			t.Fatalf("expected Retry button BELOW user bubble, got retry=%+v text=%+v", retryBtn.Bounds, failedBounds)
+		}
+		if dismissBtn.Bounds.Y < failedBounds.Y+failedBounds.H {
+			t.Fatalf("expected Dismiss button BELOW user bubble, got dismiss=%+v text=%+v", dismissBtn.Bounds, failedBounds)
+		}
+		if retryBtn.Bounds.X <= logBounds.X+logBounds.W/2 {
+			t.Fatalf("expected failed action row right-aligned: log=%+v retry=%+v", logBounds, retryBtn.Bounds)
+		}
+
+		// Clear error, click Retry, verify delivered bubble keeps identical geometry!
+		srv.mu.Lock()
+		srv.startTurnGate = nil
+		srv.startTurnErr = nil
+		srv.mu.Unlock()
+		if err := tt.Click("! Not delivered · Click to Retry"); err != nil {
+			t.Fatalf("click retry: %v", err)
+		}
+		waitForCondition(t, tt, 3*time.Second, func() bool {
+			return tt.HasText("ACK: " + prompt)
+		}, "retried turn delivered")
+		tt.Frame()
+
+		deliveredBounds := findTextBoundsInLog(t, tt, findLogBounds(t, tt), prompt)
+		assertRectClose(t, "delivered-vs-loading", deliveredBounds, loadingBounds, 2)
+		assertRectClose(t, "delivered-vs-failed", deliveredBounds, failedBounds, 2)
+	})
 }

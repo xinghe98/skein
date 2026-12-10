@@ -125,7 +125,7 @@ func (app *App) renderSidebarGroupMenuTriggerAndPopover(isCompact func() bool) {
 				app.themeRev.Get()
 				app.shellRev.Get()
 				spec := app.currentTheme()
-				rowHover, _ := sidebarRowStateBg(spec, app.insetCards)
+				rowHover, _ := app.effectiveSidebarRowStateBg(spec)
 				padH := SpaceTight
 				if isCompact() {
 					padH = Space1
@@ -690,7 +690,7 @@ func (app *App) renderSidebarCollapsibleGroupByKey(
 				s.Dynamic(func() s.Attr {
 					app.themeRev.Get()
 					app.shellRev.Get()
-					rowHover, _ := sidebarRowStateBg(app.currentTheme(), app.insetCards)
+					rowHover, _ := app.effectiveSidebarRowStateBg(app.currentTheme())
 					return s.Of(s.Hover(s.Background(rowHover)), s.Pressed(s.Background(rowHover)))
 				}),
 			)

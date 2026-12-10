@@ -611,7 +611,7 @@ fun rememberSkeinTypography(
 
 @Composable
 fun SkeinThemeProvider(
-    themeId: SkeinThemeId = SkeinThemeId.ZERON_DARK,
+    themeId: SkeinThemeId = SkeinThemeId.ZERON_LIGHT,
     content: @Composable () -> Unit,
 ) {
     val palette = skeinColorsFor(themeId)

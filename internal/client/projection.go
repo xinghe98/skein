@@ -49,12 +49,14 @@ type HostState struct {
 // awaiting reconciliation against server-sequenced EventTurnStarted / EventTurnSteered
 // carrying the matching `client_msg_id` (P1-6).
 type OptimisticMessage struct {
-	ClientMsgID    string    `json:"client_msg_id"`
-	SessionID      string    `json:"session_id"`
-	Kind           string    `json:"kind"`
-	Text           string    `json:"text"`
-	CreatedAt      time.Time `json:"created_at"`
-	DeliveryFailed bool      `json:"delivery_failed"`
+	ClientMsgID    string                       `json:"client_msg_id"`
+	SessionID      string                       `json:"session_id"`
+	Kind           string                       `json:"kind"`
+	Text           string                       `json:"text"`
+	Attachments    []protocol.ContextAttachment `json:"attachments,omitempty"`
+	Annotations    []protocol.InlineAnnotation  `json:"annotations,omitempty"`
+	CreatedAt      time.Time                    `json:"created_at"`
+	DeliveryFailed bool                         `json:"delivery_failed"`
 }
 
 // TimelineMessage represents an ordered user, assistant, or system message in a session.
@@ -1701,7 +1703,13 @@ func cloneTimeline(tl *SessionTimeline) *SessionTimeline {
 		Thoughts:   slices.Clone(tl.Thoughts),
 		WorkLog:    make([]protocol.WorkLogPayload, len(tl.WorkLog)),
 		ToolCalls:  make([]ToolCallState, len(tl.ToolCalls)),
-		Optimistic: slices.Clone(tl.Optimistic),
+		Optimistic: make([]OptimisticMessage, len(tl.Optimistic)),
+	}
+	for i, opt := range tl.Optimistic {
+		optCopy := opt
+		optCopy.Attachments = slices.Clone(opt.Attachments)
+		optCopy.Annotations = slices.Clone(opt.Annotations)
+		cp.Optimistic[i] = optCopy
 	}
 	if len(tl.PeerMessages) > 0 {
 		cp.PeerMessages = make([]protocol.PeerMessage, len(tl.PeerMessages))

@@ -592,6 +592,8 @@ data class OptimisticMessage(
     @SerialName("session_id") val sessionId: String = "",
     val kind: String = ProtocolConstants.OPTIMISTIC_TURN_START,
     val text: String = "",
+    val attachments: List<ContextAttachment> = emptyList(),
+    val annotations: List<InlineAnnotation> = emptyList(),
     @SerialName("created_at") val createdAt: String = "",
     @SerialName("delivery_failed") val deliveryFailed: Boolean = false,
 )
@@ -978,7 +980,7 @@ data class LiveActivitySnapshotDto(
 @Serializable
 data class LiveActivityPayload(
     val snapshot: LiveActivitySnapshotDto = LiveActivitySnapshotDto(),
-    @SerialName("theme_id") val themeId: String = "t3_dark",
+    @SerialName("theme_id") val themeId: String = "zeron_light",
     val locale: String = "en-US",
 )
 

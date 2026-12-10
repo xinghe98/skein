@@ -111,7 +111,10 @@ func TestT3LayoutHotSwitchesAndModalComposer(t *testing.T) {
 		t.Fatalf("switch back to English: %v", err)
 	}
 
-	// 3. Theme switch: T3 Dark -> Everforest in Appearance page
+	// 3. Theme switch: default Zeron Light -> Everforest in Appearance page
+	if app.CurrentThemeName() != "Zeron Light" {
+		t.Fatalf("expected default theme Zeron Light active, got %q", app.CurrentThemeName())
+	}
 	if err := tt.Click("Appearance"); err != nil {
 		t.Fatalf("click Appearance nav: %v", err)
 	}

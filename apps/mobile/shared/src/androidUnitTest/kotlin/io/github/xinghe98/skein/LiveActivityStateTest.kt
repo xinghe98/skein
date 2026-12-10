@@ -298,13 +298,13 @@ class LiveActivityStateTest {
             assertTrue(vm.uiState.value.liveActivitySnapshot.active)
             assertEquals(1, bridge.syncCalls.size)
             assertEquals("sess-live-1", bridge.syncCalls.last().snapshot.sessionId)
-            assertEquals(SkeinThemeId.ZERON_DARK.id, bridge.syncCalls.last().themeId)
+            assertEquals(SkeinThemeId.ZERON_LIGHT.id, bridge.syncCalls.last().themeId)
             assertEquals(0, bridge.endCount)
 
             // Theme change resyncs active Live Activity with new palette
-            vm.setTheme(SkeinThemeId.ZERON_LIGHT)
+            vm.setTheme(SkeinThemeId.ZERON_DARK)
             assertEquals(2, bridge.syncCalls.size)
-            assertEquals(SkeinThemeId.ZERON_LIGHT.id, bridge.syncCalls.last().themeId)
+            assertEquals(SkeinThemeId.ZERON_DARK.id, bridge.syncCalls.last().themeId)
 
             // Language change resyncs active Live Activity with new locale
             vm.setLanguage(AppLanguage.ZH_CN)

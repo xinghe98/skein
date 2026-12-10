@@ -329,5 +329,5 @@ object SkeinGeneratedTokens {
     )
 
     fun paletteForId(id: String): GeneratedThemePalette =
-        palettesById[id] ?: T3Dark
+        palettesById[id] ?: ZeronLight
 }

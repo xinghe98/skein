@@ -181,7 +181,7 @@ func (app *App) reloadConfigsLocked() {
 		} else {
 			mygo.Theme.SetSource(mygo.ThemeLight)
 		}
-		syncWindowButtonsTheme(win, spec.Dark)
+		syncNativeWindowChrome(win, spec, win.IsFocused())
 		win.SetTitle(app.msgs().AppTitle())
 	}
 	app.notifyAll()
@@ -392,7 +392,7 @@ func (app *App) setThemeCatalog(list []ThemeSpec) {
 		app.selectThemeByName(prevName)
 	}
 	if app.themeIdx >= len(app.themes) {
-		app.themeIdx = 0
+		app.themeIdx = defaultBuiltinThemeIndex(app.themes)
 	}
 }
 
@@ -714,7 +714,7 @@ func (app *App) setThemePreference(name string) {
 		} else {
 			mygo.Theme.SetSource(mygo.ThemeLight)
 		}
-		syncWindowButtonsTheme(win, spec.Dark)
+		syncNativeWindowChrome(win, spec, win.IsFocused())
 	}
 	app.persistConfigUpdates([]configFieldUpdate{
 		{Section: "", Key: "theme", Value: strconv.Quote(app.currentTheme().Name)},

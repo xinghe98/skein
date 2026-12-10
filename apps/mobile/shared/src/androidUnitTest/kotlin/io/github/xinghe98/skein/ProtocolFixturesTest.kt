@@ -5,8 +5,11 @@ import io.github.xinghe98.skein.i18n.SkeinStringCatalog
 import io.github.xinghe98.skein.protocol.ApprovalRequest
 import io.github.xinghe98.skein.protocol.AuthHandshakeRequest
 import io.github.xinghe98.skein.protocol.AuthHandshakeResponse
+import io.github.xinghe98.skein.protocol.ContextAttachment
 import io.github.xinghe98.skein.protocol.EventEnvelope
 import io.github.xinghe98.skein.protocol.HandshakeFixtureEnvelope
+import io.github.xinghe98.skein.protocol.InlineAnnotation
+import io.github.xinghe98.skein.protocol.OptimisticMessage
 import io.github.xinghe98.skein.protocol.PairingBundle
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.ProtocolJson
@@ -261,5 +264,82 @@ class ProtocolFixturesTest {
             "直接发送，本轮结束后自动引导…",
             SkeinStringCatalog.resolve("zh-CN", SkeinStr.composer_placeholder_auto_steer),
         )
+    }
+
+    @Test
+    fun `optimistic message round-trips attachments and annotations JSON and tolerates omitted fields`() {
+        val original = OptimisticMessage(
+            clientMsgId = "cmsg-opt-42",
+            sessionId = "sess-opt-1",
+            kind = ProtocolConstants.OPTIMISTIC_TURN_STEER,
+            text = "Focus on the bubble layout parity",
+            attachments = listOf(
+                ContextAttachment(
+                    kind = "file",
+                    path = "apps/mobile/shared/src/commonMain/kotlin/ThreadTimelineScreen.kt",
+                    startLine = 2270,
+                    endLine = 2336,
+                ),
+            ),
+            annotations = listOf(
+                InlineAnnotation(
+                    id = "ann-1",
+                    filePath = "internal/client/projection.go",
+                    side = "new",
+                    line = 56,
+                    hunkIndex = 1,
+                    comment = "Matches Go OptimisticMessage JSON tags",
+                    createdAt = "2026-12-10T12:42:05Z",
+                ),
+            ),
+            createdAt = "2026-12-10T12:42:06Z",
+            deliveryFailed = true,
+        )
+
+        val encoded = ProtocolJson.encodeToString(OptimisticMessage.serializer(), original)
+        assertTrue(encoded.contains("\"attachments\""))
+        assertTrue(encoded.contains("\"annotations\""))
+        assertTrue(encoded.contains("\"delivery_failed\":true"))
+
+        val decoded = ProtocolJson.decodeFromString<OptimisticMessage>(encoded)
+        assertEquals(original, decoded)
+
+        val goWireWithoutSlices = """
+            {
+              "client_msg_id": "cmsg-opt-empty",
+              "session_id": "sess-opt-1",
+              "kind": "turn.start",
+              "text": "Hello from Go omitempty",
+              "created_at": "2026-12-10T12:42:10Z",
+              "delivery_failed": false
+            }
+        """.trimIndent()
+        val parsedEmpty = ProtocolJson.decodeFromString<OptimisticMessage>(goWireWithoutSlices)
+        assertEquals("cmsg-opt-empty", parsedEmpty.clientMsgId)
+        assertEquals("Hello from Go omitempty", parsedEmpty.text)
+        assertTrue(parsedEmpty.attachments.isEmpty())
+        assertTrue(parsedEmpty.annotations.isEmpty())
+        assertFalse(parsedEmpty.deliveryFailed)
+
+        val timelineWithNullSlices = """
+            {
+              "session_id": "sess-opt-1",
+              "optimistic": [
+                {
+                  "client_msg_id": "cmsg-opt-null",
+                  "session_id": "sess-opt-1",
+                  "kind": "turn.steer",
+                  "text": "Check null slices",
+                  "attachments": null,
+                  "annotations": null,
+                  "delivery_failed": false
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsedTimeline = ProtocolJson.decodeFromString<SessionTimeline>(timelineWithNullSlices)
+        assertEquals(1, parsedTimeline.optimistic.size)
+        assertTrue(parsedTimeline.optimistic.first().attachments.isEmpty())
+        assertTrue(parsedTimeline.optimistic.first().annotations.isEmpty())
     }
 }

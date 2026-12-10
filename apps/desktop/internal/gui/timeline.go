@@ -198,14 +198,11 @@ func (app *App) renderChatHeader(_ ThemeSpec) {
 				cw := app.estimatedCenterWidth(winW)
 				tight := cw > 0 && cw < 380
 
-				borderW := float32(1)
-				borderCol := spec.Tokens.HairlineBorder
-				if app.vimEnabled && !app.insetCards &&
+				tb := computeTitleBarClearance(c.TitleBar().Get())
+				centerFocused := app.vimEnabled &&
 					(app.vim.Mode() == vim.ModeNormal || app.vim.Mode() == vim.ModeVisual || app.vim.Mode() == vim.ModeOpPending) &&
-					(app.vim.Context() == vim.CtxChat || app.vim.Context() == vim.CtxTimeline) {
-					borderW = BorderEmphasisWidth(spec.Dark, true)
-					borderCol = spec.Tokens.ActiveBorder
-				}
+					(app.vim.Context() == vim.CtxChat || app.vim.Context() == vim.CtxTimeline)
+				borderW, borderCol := paneFocusHeaderBorder(spec, centerFocused && !app.usesInsetCardChrome(tb))
 
 				headerPadH := float32(14)
 				headerGap := Space2
@@ -213,7 +210,6 @@ func (app *App) renderChatHeader(_ ThemeSpec) {
 					headerPadH = Space2
 					headerGap = Space1
 				}
-				tb := computeTitleBarClearance(c.TitleBar().Get())
 				shellPad := app.shellOuterInsets(tb)
 				padLeft := headerPadH
 				if !app.sidebarOpen {
@@ -933,7 +929,45 @@ type timelineRowKey struct {
 	msgID    int
 }
 
+const (
+	draftPendingThreadID = "__draft_pending__"
+	draftPendingMsgID    = -9001
+)
+
+func (app *App) pendingDraftUserMessage(th *threadItem) *timelineMessage {
+	if !app.sessionCreateInFlight || strings.TrimSpace(app.draftPendingPrompt) == "" {
+		return nil
+	}
+	if th != nil && (len(th.Messages) > 0 || app.draftPendingSessionID == "" || th.ID != app.draftPendingSessionID) {
+		return nil
+	}
+	return &timelineMessage{
+		ID:           draftPendingMsgID,
+		MsgKey:       "draft-pending-user",
+		Role:         protocol.RoleUser,
+		Content:      app.draftPendingPrompt,
+		Attachments:  app.draftPendingAttachments,
+		Done:         true,
+		IsOptimistic: true,
+	}
+}
+
+func (app *App) activeTimelineMessages() []*timelineMessage {
+	th := app.activeThread()
+	if th != nil && len(th.Messages) > 0 {
+		return th.Messages
+	}
+	if dm := app.pendingDraftUserMessage(th); dm != nil {
+		return []*timelineMessage{dm}
+	}
+	return nil
+}
+
 func (app *App) resolveTimelineMessage(threadID string, msgID int, msgIdxFn func() int) (*threadItem, *timelineMessage) {
+	if threadID == draftPendingThreadID && msgID == draftPendingMsgID {
+		th := app.activeThread()
+		return th, app.pendingDraftUserMessage(th)
+	}
 	th := app.activeThread()
 	if th == nil || th.ID != threadID {
 		th = nil
@@ -986,6 +1020,14 @@ func (app *App) renderChatPane(_ ThemeSpec) {
 		app.shellRev.Get()
 		th := app.activeThread()
 		if th == nil || len(th.Messages) == 0 {
+			if dm := app.pendingDraftUserMessage(th); dm != nil {
+				return []timelineRowItem{{
+					threadID:   draftPendingThreadID,
+					msgID:      dm.ID,
+					role:       dm.Role,
+					isPeerCard: false,
+				}}
+			}
 			return nil
 		}
 		out := make([]timelineRowItem, 0, len(th.Messages))
@@ -1082,33 +1124,17 @@ func (app *App) renderChatPane(_ ThemeSpec) {
 										if startHarness == "" {
 											startHarness = app.effectiveComposerHarness()
 										}
-										ui.Column().Key("draft-starting-preview").Style(style.Width(style.Fill), style.MaxWidth(760), style.Gap(Space3)).Children(func() {
-											if strings.TrimSpace(app.draftPendingPrompt) != "" {
-												ui.Row().Style(style.Width(style.Fill)).Children(func() {
-													ui.Spacer()
-													ui.Column().
-														Style(style.Padding(10, 14), style.Gap(6), style.Radius(14), style.MaxWidth(560), style.Background(style.Palette.Surface), style.BorderWidth(1), style.BorderColor(style.Palette.Border)).
-														Children(func() {
-															ui.Text(app.draftPendingPrompt).Selectable()
-															ui.Row().Style(style.Width(style.Fill), style.Justify(style.End), style.Align(style.Center)).Children(func() {
-																renderGentleEllipsisLoader("draft-sending-dots", style.Palette.TextMuted, m.OptimisticPending(), app.shouldAnimateThinkingIn(c), c.Preferences().ReduceMotion)
-															})
-														})
-												})
-											}
-											ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(SpaceTight)).Children(func() {
-												ui.Text(m.ComposerStartingSession(string(startHarness))).
-													Role(ui.RoleStatus).
-													Style(
-														style.FontSize(12),
-														style.FontWeight(style.Bold),
-														style.TextColor(style.Palette.Accent),
-														style.Background(style.Palette.Accent.Alpha(0.14)),
-														style.Padding(4, 10),
-														style.Radius(RadiusPill),
-													)
-											})
-										})
+										ui.Text(m.ComposerStartingSession(string(startHarness))).
+											Key("draft-starting-status").
+											Role(ui.RoleStatus).
+											Style(
+												style.FontSize(12),
+												style.FontWeight(style.Bold),
+												style.TextColor(style.Palette.Accent),
+												style.Background(style.Palette.Accent.Alpha(0.14)),
+												style.Padding(4, 10),
+												style.Radius(RadiusPill),
+											)
 										return
 									}
 									if th == nil {
@@ -1182,11 +1208,7 @@ func (app *App) renderChatPane(_ ThemeSpec) {
 			}, func(cur, _ timelineScrollSyncSnap) {
 				prevFocused := app.focusedMsgIdx
 				prevVisual := app.timelineVisualMsgIdx
-				th := app.activeThread()
-				var msgs []*timelineMessage
-				if th != nil {
-					msgs = th.Messages
-				}
+				msgs := app.activeTimelineMessages()
 				if app.timelineVisualMsgIdx >= len(msgs) {
 					app.timelineVisualMsgIdx = -1
 					app.timelineVisualCtrl = nil
@@ -1680,186 +1702,203 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxF
 			}
 
 			if item.role == protocol.RoleUser {
-				ui.Row().Style(style.Width(style.Fill)).Children(func() {
-					ui.Spacer()
-					bubbleCol := ui.Column().
-						Style(
-							style.Padding(10, 14),
-							style.Gap(6),
-							style.Radius(14),
-							style.Background(style.Palette.Surface),
-							style.BorderWidth(1),
-							style.Dynamic(func() style.Attr {
-								app.timelineRev.Get()
-								app.themeRev.Get()
-								_, curMsg := resolve()
-								visual := isVisualFn()
-								focused := isFocusedFn()
-								spec := app.currentTheme()
-								bubbleBorder := style.Palette.Border
-								if visual {
-									bubbleBorder = spec.StatusVisual
-								} else if curMsg != nil && curMsg.DeliveryFailed {
-									bubbleBorder = spec.BadgeDeletion
-								} else if focused {
-									bubbleBorder = style.Palette.Accent
-								}
-								if visual {
-									return style.Of(style.BorderColor(bubbleBorder), style.Width(style.Fill))
-								}
-								return style.Of(style.BorderColor(bubbleBorder), style.MaxWidth(560))
-							}),
-						)
-					bubbleCol.Children(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Gap(Space1)).Children(func() {
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(SpaceTight)).Children(func() {
 						ui.Show(func() bool {
-							app.timelineRev.Get()
-							_, curMsg := resolve()
-							return curMsg != nil && curMsg.Steered
+							return !isVisualFn()
 						}, func() {
-							ui.Text(func() string {
-								app.themeRev.Get()
-								return app.msgs().ComposerSteeredBadge()
-							}).Style(style.FontSize(10), style.FontWeight(style.Bold), style.TextColor(style.Palette.Accent))
+							ui.Spacer()
 						})
-						ui.DynamicOn(func() string {
+						type optimisticPendingKey struct {
+							show     bool
+							themeRev uint64
+						}
+						ui.DynamicOn(func() optimisticPendingKey {
 							app.timelineRev.Get()
 							_, curMsg := resolve()
-							if curMsg == nil || len(curMsg.Attachments) == 0 {
-								return ""
+							show := !isVisualFn() && curMsg != nil && curMsg.IsOptimistic && !curMsg.DeliveryFailed
+							return optimisticPendingKey{
+								show:     show,
+								themeRev: app.themeRev.Get(),
 							}
-							return strings.Join(curMsg.Attachments, "\x00")
-						}, func(attKey string) {
-							if attKey == "" {
+						}, func(k optimisticPendingKey) {
+							if !k.show {
 								return
 							}
-							ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
-								for _, att := range strings.Split(attKey, "\x00") {
-									ui.Text(att).
-										Style(
-											style.FontSize(11),
-											style.TextColor(style.Palette.Accent),
-											style.Background(style.Palette.Accent.Alpha(0.14)),
-											style.Padding(2, 6),
-											style.Radius(4),
-										)
-								}
-							})
+							m := app.msgs()
+							renderGentleEllipsisLoader(
+								fmt.Sprintf("optimistic-dots-%d", msgID),
+								style.Palette.TextMuted,
+								m.OptimisticPending(),
+								func() bool {
+									app.timelineRev.Get()
+									return app.shouldAnimateThinkingIn(c)
+								},
+								c.Preferences().ReduceMotion,
+							)
 						})
-
-						type userBodyKey struct {
-							isVisual         bool
-							hasFocusedCode   bool
-							flashQuery       string
-							searchQuery      string
-							highlightContent string
-							themeRev         uint64
-						}
-						ui.DynamicOn(func() userBodyKey {
-							app.timelineRev.Get()
-							app.overlayRev.Get()
-							fq := flashQueryFn()
-							sq := app.activeTimelineSearchQuery()
-							hc := ""
-							if fq != "" || sq != "" {
-								if _, curMsg := resolve(); curMsg != nil {
-									hc = curMsg.Content
-								}
-							}
-							return userBodyKey{
-								isVisual:         isVisualFn(),
-								hasFocusedCode:   hasFocusedCodeFn(),
-								flashQuery:       fq,
-								searchQuery:      sq,
-								highlightContent: hc,
-								themeRev:         app.themeRev.Get(),
-							}
-						}, func(k userBodyKey) {
-							spec := app.currentTheme()
-							if k.isVisual {
-								app.renderTimelineVisualCardBody(spec, threadID, msgID, msgIdxFn)
-								return
-							}
-							if k.hasFocusedCode {
-								app.renderTimelineCodeFocusedPill(msgID)
-							}
-							if k.flashQuery != "" {
-								idx := ui.Untrack(msgIdxFn)
-								if _, curMsg := resolve(); curMsg != nil {
-									if app.renderFlashHighlightedRich(spec, fmt.Sprintf("msg:%d", idx), curMsg.Content, style.Palette.Text) {
-										return
+						bubbleCol := ui.Column().
+							Style(
+								style.Padding(10, 14),
+								style.Gap(6),
+								style.Radius(14),
+								style.Background(style.Palette.Surface),
+								style.BorderWidth(1),
+								style.Dynamic(func() style.Attr {
+									app.timelineRev.Get()
+									app.themeRev.Get()
+									_, curMsg := resolve()
+									visual := isVisualFn()
+									focused := isFocusedFn()
+									spec := app.currentTheme()
+									bubbleBorder := style.Palette.Border
+									if visual {
+										bubbleBorder = spec.StatusVisual
+									} else if curMsg != nil && curMsg.DeliveryFailed {
+										bubbleBorder = spec.BadgeDeletion
+									} else if focused {
+										bubbleBorder = style.Palette.Accent
 									}
-								}
-							}
-							if k.searchQuery != "" {
-								if _, curMsg := resolve(); curMsg != nil {
-									if renderSearchHighlightedRich(spec, curMsg.Content, k.searchQuery, style.Palette.Text) {
-										return
+									if visual {
+										return style.Of(style.BorderColor(bubbleBorder), style.Width(style.Fill))
 									}
-								}
-							}
-							ui.Text(func() string {
+									return style.Of(style.BorderColor(bubbleBorder), style.MaxWidth(560), style.MinWidth(0))
+								}),
+							)
+						bubbleCol.Children(func() {
+							ui.Show(func() bool {
 								app.timelineRev.Get()
 								_, curMsg := resolve()
-								if curMsg == nil {
+								return curMsg != nil && curMsg.Steered
+							}, func() {
+								ui.Text(func() string {
+									app.themeRev.Get()
+									return app.msgs().ComposerSteeredBadge()
+								}).Style(style.FontSize(10), style.FontWeight(style.Bold), style.TextColor(style.Palette.Accent))
+							})
+							ui.DynamicOn(func() string {
+								app.timelineRev.Get()
+								_, curMsg := resolve()
+								if curMsg == nil || len(curMsg.Attachments) == 0 {
 									return ""
 								}
-								return curMsg.Content
-							}).Selectable()
-						})
-
-						type optimisticKey struct {
-							optimistic  bool
-							failed      bool
-							clientMsgID string
-							themeRev    uint64
-						}
-						ui.DynamicOn(func() optimisticKey {
-							app.timelineRev.Get()
-							_, curMsg := resolve()
-							if curMsg == nil {
-								return optimisticKey{}
-							}
-							return optimisticKey{
-								optimistic:  curMsg.IsOptimistic,
-								failed:      curMsg.DeliveryFailed,
-								clientMsgID: curMsg.ClientMsgID,
-								themeRev:    app.themeRev.Get(),
-							}
-						}, func(k optimisticKey) {
-							if !k.optimistic {
-								return
-							}
-							spec := app.currentTheme()
-							m := app.msgs()
-							if k.failed {
-								clientMsgID := k.clientMsgID
-								ui.Row().Role(ui.RoleAlert).Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
-									ui.Button(m.OptimisticDeliveryFailed()).Key("btn-retry-"+clientMsgID).
-										KeepFocus().
-										Style(style.TextColor(spec.BadgeDeletion), style.Padding(2, 8)).
-										OnClick(func() {
-											app.retryOptimisticMessage(clientMsgID)
-										})
-									ui.Button(m.OptimisticDismiss()).Key("btn-dismiss-" + clientMsgID).
-										KeepFocus().Style(style.Padding(2, 8)).
-										OnClick(func() {
-											app.dismissOptimisticMessage(clientMsgID)
-										})
+								return strings.Join(curMsg.Attachments, "\x00")
+							}, func(attKey string) {
+								if attKey == "" {
+									return
+								}
+								ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
+									for _, att := range strings.Split(attKey, "\x00") {
+										ui.Text(att).
+											Style(
+												style.FontSize(11),
+												style.TextColor(style.Palette.Accent),
+												style.Background(style.Palette.Accent.Alpha(0.14)),
+												style.Padding(2, 6),
+												style.Radius(4),
+											)
+									}
 								})
-								return
-							}
-							ui.Row().Style(style.Width(style.Fill), style.Justify(style.End), style.Align(style.Center)).Children(func() {
-								renderGentleEllipsisLoader(
-									fmt.Sprintf("optimistic-dots-%d", msgID),
-									style.Palette.TextMuted,
-									m.OptimisticPending(),
-									func() bool {
-										app.timelineRev.Get()
-										return app.shouldAnimateThinkingIn(c)
-									},
-									c.Preferences().ReduceMotion,
-								)
 							})
+
+							type userBodyKey struct {
+								isVisual         bool
+								hasFocusedCode   bool
+								flashQuery       string
+								searchQuery      string
+								highlightContent string
+								themeRev         uint64
+							}
+							ui.DynamicOn(func() userBodyKey {
+								app.timelineRev.Get()
+								app.overlayRev.Get()
+								fq := flashQueryFn()
+								sq := app.activeTimelineSearchQuery()
+								hc := ""
+								if fq != "" || sq != "" {
+									if _, curMsg := resolve(); curMsg != nil {
+										hc = curMsg.Content
+									}
+								}
+								return userBodyKey{
+									isVisual:         isVisualFn(),
+									hasFocusedCode:   hasFocusedCodeFn(),
+									flashQuery:       fq,
+									searchQuery:      sq,
+									highlightContent: hc,
+									themeRev:         app.themeRev.Get(),
+								}
+							}, func(k userBodyKey) {
+								spec := app.currentTheme()
+								if k.isVisual {
+									app.renderTimelineVisualCardBody(spec, threadID, msgID, msgIdxFn)
+									return
+								}
+								if k.hasFocusedCode {
+									app.renderTimelineCodeFocusedPill(msgID)
+								}
+								if k.flashQuery != "" {
+									idx := ui.Untrack(msgIdxFn)
+									if _, curMsg := resolve(); curMsg != nil {
+										if app.renderFlashHighlightedRich(spec, fmt.Sprintf("msg:%d", idx), curMsg.Content, style.Palette.Text) {
+											return
+										}
+									}
+								}
+								if k.searchQuery != "" {
+									if _, curMsg := resolve(); curMsg != nil {
+										if renderSearchHighlightedRich(spec, curMsg.Content, k.searchQuery, style.Palette.Text) {
+											return
+										}
+									}
+								}
+								ui.Text(func() string {
+									app.timelineRev.Get()
+									_, curMsg := resolve()
+									if curMsg == nil {
+										return ""
+									}
+									return curMsg.Content
+								}).Selectable()
+							})
+						})
+					})
+
+					type optimisticFailedKey struct {
+						failed      bool
+						clientMsgID string
+						themeRev    uint64
+					}
+					ui.DynamicOn(func() optimisticFailedKey {
+						app.timelineRev.Get()
+						_, curMsg := resolve()
+						if curMsg == nil || !curMsg.IsOptimistic || !curMsg.DeliveryFailed {
+							return optimisticFailedKey{}
+						}
+						return optimisticFailedKey{
+							failed:      true,
+							clientMsgID: curMsg.ClientMsgID,
+							themeRev:    app.themeRev.Get(),
+						}
+					}, func(k optimisticFailedKey) {
+						if !k.failed {
+							return
+						}
+						spec := app.currentTheme()
+						m := app.msgs()
+						clientMsgID := k.clientMsgID
+						ui.Row().Role(ui.RoleAlert).Style(style.Width(style.Fill), style.Justify(style.End), style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
+							ui.Button(m.OptimisticDeliveryFailed()).Key("btn-retry-"+clientMsgID).
+								KeepFocus().
+								Style(style.TextColor(spec.BadgeDeletion), style.Padding(2, 8)).
+								OnClick(func() {
+									app.retryOptimisticMessage(clientMsgID)
+								})
+							ui.Button(m.OptimisticDismiss()).Key("btn-dismiss-" + clientMsgID).
+								KeepFocus().Style(style.Padding(2, 8)).
+								OnClick(func() {
+									app.dismissOptimisticMessage(clientMsgID)
+								})
 						})
 					})
 				})

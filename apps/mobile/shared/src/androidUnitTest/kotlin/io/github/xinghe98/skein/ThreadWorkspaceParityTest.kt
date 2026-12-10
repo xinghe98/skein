@@ -1,6 +1,9 @@
 package io.github.xinghe98.skein
 
 import io.github.xinghe98.skein.i18n.SkeinStr
+import io.github.xinghe98.skein.protocol.ContextAttachment
+import io.github.xinghe98.skein.protocol.InlineAnnotation
+import io.github.xinghe98.skein.protocol.OptimisticMessage
 import io.github.xinghe98.skein.protocol.PeerMessage
 import io.github.xinghe98.skein.protocol.PlanStep
 import io.github.xinghe98.skein.protocol.ProtocolConstants
@@ -9,6 +12,7 @@ import io.github.xinghe98.skein.protocol.ThoughtBlock
 import io.github.xinghe98.skein.protocol.TimelineMessage
 import io.github.xinghe98.skein.protocol.ToolCallState
 import io.github.xinghe98.skein.protocol.WorkLogPayload
+import io.github.xinghe98.skein.state.DraftSessionState
 import io.github.xinghe98.skein.ui.components.AutocompleteKind
 import io.github.xinghe98.skein.ui.components.detectAutocompleteTrigger
 import io.github.xinghe98.skein.ui.components.rankFileAutocompleteCandidates
@@ -22,6 +26,7 @@ import io.github.xinghe98.skein.ui.screens.TimelineDisplayItem
 import io.github.xinghe98.skein.ui.screens.buildInterleavedTimelineItems
 import io.github.xinghe98.skein.ui.screens.defaultSquashCommitMessage
 import io.github.xinghe98.skein.ui.screens.resolveComposerActionPresentation
+import io.github.xinghe98.skein.ui.screens.resolveDraftSubmittingOptimisticMessage
 import io.github.xinghe98.skein.ui.screens.validateLinearMergeMessage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -343,5 +348,51 @@ class ThreadWorkspaceParityTest {
         assertTrue(syncingIdleTray.showSteerNowAction)
         assertFalse(syncingIdleTray.steerNowEnabled)
         assertFalse(syncingIdleTray.removeEnabled)
+    }
+
+    @Test
+    fun `draft submission projects pending user prompt as normal optimistic chat bubble`() {
+        val attachment = ContextAttachment(kind = "file", path = "apps/mobile/ThreadTimelineScreen.kt", startLine = 2270)
+        val submittingDraft = DraftSessionState(
+            hostId = "host-1",
+            projectId = "proj-1",
+            prompt = "Implement unified user chat bubble",
+            attachments = listOf(attachment),
+            isSubmitting = true,
+        )
+
+        assertNull(resolveDraftSubmittingOptimisticMessage(hasProjects = false, draft = submittingDraft))
+        assertNull(resolveDraftSubmittingOptimisticMessage(hasProjects = true, draft = null))
+        assertNull(resolveDraftSubmittingOptimisticMessage(hasProjects = true, draft = submittingDraft.copy(isSubmitting = false)))
+        assertNull(resolveDraftSubmittingOptimisticMessage(hasProjects = true, draft = submittingDraft.copy(prompt = "   ")))
+
+        val pendingBubble = resolveDraftSubmittingOptimisticMessage(hasProjects = true, draft = submittingDraft)
+        assertEquals(
+            OptimisticMessage(
+                clientMsgId = "draft-pending",
+                kind = ProtocolConstants.OPTIMISTIC_TURN_START,
+                text = "Implement unified user chat bubble",
+                attachments = listOf(attachment),
+                deliveryFailed = false,
+            ),
+            pendingBubble,
+        )
+
+        val optimisticSteer = OptimisticMessage(
+            clientMsgId = "cmsg-steer-1",
+            sessionId = "sess-1",
+            kind = ProtocolConstants.OPTIMISTIC_TURN_STEER,
+            text = "Keep bubble opacity unchanged",
+            attachments = listOf(attachment),
+            annotations = listOf(InlineAnnotation(id = "ann-1", filePath = "internal/client/projection.go", line = 56)),
+            deliveryFailed = false,
+        )
+        val items = buildInterleavedTimelineItems(
+            timeline = SessionTimeline(sessionId = "sess-1", optimistic = listOf(optimisticSteer)),
+            sessionHarness = ProtocolConstants.HARNESS_CODEX,
+        )
+        assertEquals(1, items.size)
+        val optItem = items.single() as TimelineDisplayItem.OptimisticTurnItem
+        assertEquals(optimisticSteer, optItem.optimistic)
     }
 }

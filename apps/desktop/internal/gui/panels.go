@@ -45,25 +45,16 @@ func (app *App) renderRightPanel(_ ThemeSpec) {
 				app.themeRev.Get()
 				app.vimRev.Get()
 				spec := app.currentTheme()
+				tb := computeTitleBarClearance(c.TitleBar().Get())
 				diffFocused := app.vimEnabled && app.vim.Mode() == vim.ModeNormal && app.vim.Context() == vim.CtxDiff
-				if app.insetCards {
-					borderCol := spec.Tokens.HairlineBorder
-					if diffFocused {
-						borderCol = spec.Tokens.ActiveBorder
-					}
-					return s.Of(
-						s.Background(spec.Tokens.CardBg),
-						s.Radius(RadiusCard),
-						s.Overflow(s.Clip),
-						s.BorderWidth(BorderEmphasisWidth(spec.Dark, diffFocused)),
-						s.BorderColor(borderCol),
-					)
+				if app.usesInsetCardChrome(tb) {
+					return insetPaneCardAttr(spec, tb, spec.Tokens.CardBg, diffFocused)
 				}
 				return s.Of(
 					s.Background(spec.HeaderBg),
 					s.Radius(0),
 					s.BorderWidth(0, 0, 0, 1),
-					s.BorderColor(spec.Tokens.HairlineBorder),
+					s.BorderColor(paneFocusBorderColor(spec, diffFocused)),
 				)
 			}),
 		)
@@ -84,12 +75,7 @@ func (app *App) renderRightPanel(_ ThemeSpec) {
 					tb := computeTitleBarClearance(c.TitleBar().Get())
 					shellPad := app.shellOuterInsets(tb)
 					diffFocused := app.vimEnabled && app.vim.Mode() == vim.ModeNormal && app.vim.Context() == vim.CtxDiff
-					tabBorderW := float32(1)
-					tabBorderCol := spec.Tokens.HairlineBorder
-					if !app.insetCards && diffFocused {
-						tabBorderW = BorderEmphasisWidth(spec.Dark, true)
-						tabBorderCol = spec.Tokens.ActiveBorder
-					}
+					tabBorderW, tabBorderCol := paneFocusHeaderBorder(spec, diffFocused && !app.usesInsetCardChrome(tb))
 					padRight := titleBarEdgePad(SpaceSnug, tb.Right, shellPad.Right)
 					return s.Of(
 						s.Height(tb.Height),
@@ -1679,7 +1665,7 @@ func (app *App) renderStatusBar(_ ThemeSpec) {
 					app.themeRev.Get()
 					spec := app.currentTheme()
 					statusBg := spec.SidebarBg
-					if app.insetCards && !app.settingsOpen {
+					if app.usesInsetCardChrome(computeTitleBarClearance(c.TitleBar().Get())) && !app.settingsOpen {
 						statusBg = spec.Tokens.InsetFrameBg
 					}
 					return s.Of(

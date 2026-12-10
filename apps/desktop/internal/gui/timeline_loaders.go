@@ -12,6 +12,7 @@ import (
 
 const (
 	gentleEllipsisPeriodSec  = 1.45
+	bootSpinnerPeriodSec     = 0.95
 	commandPulsePeriodSec    = 1.15
 	scanRadarPeriodSec       = 1.35
 	toolOrbitPeriodSec       = 1.40
@@ -19,7 +20,8 @@ const (
 	subagentRelayPeriodSec   = 1.30
 	streamingCursorPeriodSec = 1.20
 
-	commandStaticPhase   = 0.85
+	bootSpinnerStaticPhase = -math.Pi / 2.0
+	commandStaticPhase     = 0.85
 	scanStaticPhase      = -math.Pi / 3.0
 	toolStaticPhase      = math.Pi / 4.0
 	editStaticPhase      = 0.45 * 2.0 * math.Pi
@@ -253,6 +255,66 @@ func renderGentleEllipsisLoader[B ui.BoolValue](key string, col style.Color, acc
 	}
 	box.Draw(func(p *ui.Painter, r ui.Rect) {
 		drawGentleEllipsisLoader(p, r, col, readAnimate(), reduceMotion)
+	})
+}
+
+// drawBootSpinnerLoader paints a clean minimal circular loading ring for
+// desktop startup initialization without visible status text or card chrome.
+// Under headless or ReduceMotion modes it paints a fixed deterministic arc
+// with zero frame scheduling.
+func drawBootSpinnerLoader(
+	p *ui.Painter,
+	r ui.Rect,
+	accent, muted style.Color,
+	animate, reduceMotion bool,
+) {
+	if r.W <= 4 || r.H <= 4 {
+		return
+	}
+	accent = resolvePainterColor(p, accent)
+	muted = resolvePainterColor(p, muted)
+	phase := activityLoaderFramePhase(p, bootSpinnerPeriodSec, bootSpinnerStaticPhase, animate, reduceMotion, false)
+
+	cx := r.X + r.W*0.5
+	cy := r.Y + r.H*0.5
+	strokeW := clampFloat32(min(r.W, r.H)*0.085, 1.8, 2.6)
+	rad := min(r.W, r.H)*0.5 - strokeW*0.75
+	if rad <= 2 {
+		return
+	}
+
+	p.Border(ui.Rect{X: cx - rad, Y: cy - rad, W: rad * 2, H: rad * 2}, muted.Alpha(0.22), strokeW, rad)
+
+	const (
+		arcSpan = 120.0 * math.Pi / 180.0
+		segs    = 16
+	)
+	var arc [segs][2]float32
+	for i := 0; i < segs; i++ {
+		a := phase + arcSpan*float64(i)/float64(segs-1)
+		arc[i] = [2]float32{
+			cx + rad*float32(math.Cos(a)),
+			cy + rad*float32(math.Sin(a)),
+		}
+	}
+	arcCol := accent.Alpha(0.92)
+	p.StrokePolyline(arc[:], strokeW, arcCol)
+	for _, end := range [2][2]float32{arc[0], arc[segs-1]} {
+		p.Fill(ui.Rect{X: end[0] - strokeW*0.5, Y: end[1] - strokeW*0.5, W: strokeW, H: strokeW}, arcCol, strokeW*0.5)
+	}
+}
+
+// renderBootLoadingIndicator mounts a centered 28×28 status-role box painting
+// only the minimal boot loading spinner (zero visible text).
+func renderBootLoadingIndicator(key string, accent, muted style.Color, accLabel string, animate, reduceMotion bool) {
+	box := ui.Box().Key(key).
+		Role(ui.RoleStatus).
+		Style(style.Width(28), style.Height(28), style.NoShrink(true))
+	if accLabel != "" {
+		box.Label(accLabel)
+	}
+	box.Draw(func(p *ui.Painter, r ui.Rect) {
+		drawBootSpinnerLoader(p, r, accent, muted, animate, reduceMotion)
 	})
 }
 

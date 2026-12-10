@@ -683,3 +683,151 @@ func TestTimelineActivityDiverseLoadersDeterministicHeadlessReduceMotionAndLive(
 		})
 	}
 }
+
+func TestBootConnectingShowsLoaderOnlyWithoutVisibleDaemonText(t *testing.T) {
+	baseNow := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	for _, tc := range []struct {
+		locale string
+		label  string
+	}{
+		{locale: "en-US", label: "Connecting to local daemon…"},
+		{locale: "zh-CN", label: "正在连接本机守护进程…"},
+	} {
+		t.Run("headless-"+tc.locale, func(t *testing.T) {
+			app := New(Options{Headless: true, InitialLocale: tc.locale})
+			defer app.Close()
+
+			app.poolMu.Lock()
+			app.bootConnecting = true
+			app.poolMu.Unlock()
+			app.projects = nil
+			app.flatThreads = nil
+			app.notifyShell()
+
+			tt := ui.NewTesterWith(app.View, 1280, 760, ui.TesterOptions{Now: baseNow})
+			tt.Advance(300 * time.Millisecond)
+			if tt.FrameRequested() || tt.Timers() > 0 {
+				t.Fatalf("[%s] expected headless boot loader to have zero pending frames", tc.locale)
+			}
+
+			acc, ok := tt.AccessByRole(ui.RoleStatus, tc.label)
+			if !ok {
+				t.Fatalf("[%s] expected RoleStatus %q on boot loader; access=%+v", tc.locale, tc.label, tt.AccessAll())
+			}
+			if acc.Bounds.W != 28 || acc.Bounds.H != 28 {
+				t.Fatalf("[%s] expected boot loader bounds 28x28, got %.1fx%.1f", tc.locale, acc.Bounds.W, acc.Bounds.H)
+			}
+			for _, a := range tt.AccessAll() {
+				if a.Role == ui.RoleText && (a.Name == tc.label || a.Value == tc.label) {
+					t.Fatalf("[%s] boot state must not render visible daemon-connecting text node: %+v", tc.locale, a)
+				}
+			}
+
+			imgA := cloneRGBA(tt.Image())
+			tt.Advance(500 * time.Millisecond)
+			tt.Frame()
+			imgB := cloneRGBA(tt.Image())
+			if !imageRGBAEqual(imgA, imgB) {
+				t.Fatalf("[%s] expected headless boot loader pixels to stay identical across Advance", tc.locale)
+			}
+
+			// Clearing bootConnecting unmounts the loader and reveals empty landing state.
+			app.poolMu.Lock()
+			app.bootConnecting = false
+			app.poolMu.Unlock()
+			app.notifyShell()
+			tt.Frame()
+			if _, ok := tt.AccessByRole(ui.RoleStatus, tc.label); ok {
+				t.Fatalf("[%s] expected boot loader unmounted after bootConnecting=false", tc.locale)
+			}
+		})
+	}
+
+	t.Run("live-animates-and-settles", func(t *testing.T) {
+		app := New(Options{Headless: false, InitialLocale: "zh-CN"})
+		defer app.Close()
+
+		app.poolMu.Lock()
+		app.bootConnecting = true
+		app.poolMu.Unlock()
+		app.projects = nil
+		app.flatThreads = nil
+		app.notifyShell()
+
+		tt := ui.NewTesterWith(app.View, 1280, 760, ui.TesterOptions{Now: baseNow})
+		tt.Advance(250 * time.Millisecond)
+		if !tt.FrameRequested() && tt.Timers() == 0 {
+			t.Fatal("expected live boot loader to schedule animation frames while connecting")
+		}
+		imgA := cloneRGBA(tt.Image())
+		tt.Advance(250 * time.Millisecond)
+		imgB := cloneRGBA(tt.Image())
+		if imageRGBAEqual(imgA, imgB) {
+			t.Fatal("expected live boot loader pixels to progress across Advance")
+		}
+
+		app.poolMu.Lock()
+		app.bootConnecting = false
+		app.poolMu.Unlock()
+		app.notifyShell()
+		tt.Frame()
+		tt.Advance(500 * time.Millisecond)
+		if tt.FrameRequested() || tt.Timers() > 0 {
+			t.Fatal("expected boot loader to settle completely idle after initialization completes")
+		}
+	})
+}
+
+func TestPendingDraftUserMessageHandoffAndIsolation(t *testing.T) {
+	app := New(Options{Headless: true, InitialLocale: "en-US"})
+	defer app.Close()
+
+	// Not in-flight -> nil.
+	if got := app.pendingDraftUserMessage(nil); got != nil {
+		t.Fatalf("expected nil when sessionCreateInFlight=false, got %+v", got)
+	}
+
+	app.sessionCreateInFlight = true
+	app.draftPendingPrompt = "Handoff check"
+	app.draftPendingAttachments = []string{"@main.go"}
+	app.draftPendingSessionID = ""
+
+	// 1. Draft mode (th == nil) -> synthetic optimistic user message with attachments.
+	dm := app.pendingDraftUserMessage(nil)
+	if dm == nil || dm.ID != draftPendingMsgID || dm.Content != "Handoff check" || !dm.IsOptimistic || dm.Role != protocol.RoleUser {
+		t.Fatalf("unexpected draft pending message: %+v", dm)
+	}
+	if len(dm.Attachments) != 1 || dm.Attachments[0] != "@main.go" {
+		t.Fatalf("expected attachment chip @main.go, got %v", dm.Attachments)
+	}
+
+	// 2. Unrelated thread while CreateSession is in-flight -> must NOT leak draft prompt.
+	other := &threadItem{ID: "sess-other"}
+	if got := app.pendingDraftUserMessage(other); got != nil {
+		t.Fatalf("expected nil for unrelated thread %q, got %+v", other.ID, got)
+	}
+
+	// 3. Handoff window: newly created thread activated with 0 messages before StartTurn registers optimistic item.
+	created := &threadItem{ID: "sess-new"}
+	app.draftPendingSessionID = "sess-new"
+	handoff := app.pendingDraftUserMessage(created)
+	if handoff == nil || handoff.ID != draftPendingMsgID || handoff.Content != "Handoff check" {
+		t.Fatalf("expected synthetic draft message preserved during 0-message handoff window, got %+v", handoff)
+	}
+	if got := app.pendingDraftUserMessage(other); got != nil {
+		t.Fatalf("expected nil for unrelated thread even after draftPendingSessionID set, got %+v", got)
+	}
+
+	// 4. Once real message (optimistic or confirmed) lands in th.Messages -> yields to real thread messages.
+	created.Messages = []*timelineMessage{{ID: 123, Role: protocol.RoleUser, Content: "Handoff check", IsOptimistic: true}}
+	if got := app.pendingDraftUserMessage(created); got != nil {
+		t.Fatalf("expected nil once real message landed in created thread, got %+v", got)
+	}
+
+	// 5. Empty prompt (e.g. "+ New Thread" button without prompt) -> nil.
+	app.draftPendingPrompt = "   "
+	if got := app.pendingDraftUserMessage(nil); got != nil {
+		t.Fatalf("expected nil for blank draftPendingPrompt, got %+v", got)
+	}
+}
