@@ -325,6 +325,7 @@ type App struct {
 	rightTab                 int
 	terminalOpen             bool
 	terminalHeight           *ui.Signal[float32]
+	winChromeMu              sync.Mutex
 	winChromeOff             []func()
 
 	// Theme & i18n state
@@ -733,14 +734,21 @@ func (app *App) window() *mygo.Window {
 	return app.win.Load()
 }
 
-// BindWindow attaches a live *mygo.Window after creation and updates window title on locale shifts.
-func (app *App) BindWindow(win *mygo.Window) {
-	for _, off := range app.winChromeOff {
+func (app *App) replaceWinChromeUnsubscribers(next []func()) {
+	app.winChromeMu.Lock()
+	prev := app.winChromeOff
+	app.winChromeOff = next
+	app.winChromeMu.Unlock()
+	for _, off := range prev {
 		if off != nil {
 			off()
 		}
 	}
-	app.winChromeOff = nil
+}
+
+// BindWindow attaches a live *mygo.Window after creation and updates window title on locale shifts.
+func (app *App) BindWindow(win *mygo.Window) {
+	app.replaceWinChromeUnsubscribers(nil)
 
 	app.win.Store(win)
 	if win != nil {
@@ -751,14 +759,14 @@ func (app *App) BindWindow(win *mygo.Window) {
 			mygo.Theme.SetSource(mygo.ThemeLight)
 		}
 		syncNativeWindowChrome(win, spec, win.IsFocused())
-		app.winChromeOff = append(app.winChromeOff,
+		app.replaceWinChromeUnsubscribers([]func(){
 			win.OnFocus(func() {
 				syncNativeWindowChrome(win, app.currentTheme(), true)
 			}),
 			win.OnBlur(func() {
 				syncNativeWindowChrome(win, app.currentTheme(), false)
 			}),
-		)
+		})
 		if app.localeOverride != "" {
 			mygo.App.SetLocale(app.localeOverride)
 		}
@@ -771,12 +779,7 @@ func (app *App) BindWindow(win *mygo.Window) {
 
 // Close releases optional native resources such as the Ghostty PTY session and background workers.
 func (app *App) Close() {
-	for _, off := range app.winChromeOff {
-		if off != nil {
-			off()
-		}
-	}
-	app.winChromeOff = nil
+	app.replaceWinChromeUnsubscribers(nil)
 	app.cancelPTYEscapeTimer()
 	app.cancelWhichKeyTimer()
 	app.cancelTimeoutTimer()
