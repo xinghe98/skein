@@ -1,5 +1,6 @@
 package io.github.xinghe98.skein
 
+import androidx.compose.ui.graphics.vector.PathNode
 import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.SkeinStringCatalog
 import io.github.xinghe98.skein.protocol.ProtocolConstants
@@ -7,7 +8,12 @@ import io.github.xinghe98.skein.protocol.Session
 import io.github.xinghe98.skein.state.DraftSessionState
 import io.github.xinghe98.skein.state.InMemoryAppPreferences
 import io.github.xinghe98.skein.state.SkeinUiState
+import io.github.xinghe98.skein.ui.components.ANTIGRAVITY_ARCH_PATH_DATA
+import io.github.xinghe98.skein.ui.components.OMP_PI_PATH_DATA
+import io.github.xinghe98.skein.ui.components.OPENAI_BLOSSOM_PATH_DATA
+import io.github.xinghe98.skein.ui.components.OPENCODE_FRAME_PATH_DATA
 import io.github.xinghe98.skein.ui.components.SkeinBrandId
+import io.github.xinghe98.skein.ui.components.parseBrandPathNodes
 import io.github.xinghe98.skein.ui.components.resolveHarnessBrand
 import io.github.xinghe98.skein.ui.components.resolveModelBrand
 import io.github.xinghe98.skein.ui.theme.ActivityLoaderKind
@@ -98,6 +104,89 @@ class BrandAndMotionParityTest {
         assertEquals(ProtocolConstants.ACCESS_FULL_AUTO, DraftSessionState().nonPlanAccessMode)
         assertEquals(ProtocolConstants.ACCESS_FULL_AUTO, SkeinUiState().defaultAccessMode)
         assertEquals(ProtocolConstants.ACCESS_FULL_AUTO, InMemoryAppPreferences().getDefaultAccessMode())
+    }
+
+    @Test
+    fun `orca-parity harness vector paths match exact coordinates and parse cleanly via PathParser`() {
+        assertTrue(OPENAI_BLOSSOM_PATH_DATA.startsWith("M9.205 8.658"))
+        assertTrue(OPENAI_BLOSSOM_PATH_DATA.endsWith("4.162 1.713z"))
+        assertEquals("M10 14h44v9H43v33h-9V23h-9v22h-9V23H10z", OMP_PI_PATH_DATA)
+        assertEquals("M128 96H384V416H128ZM192 160V352H320V160Z", OPENCODE_FRAME_PATH_DATA)
+        assertTrue(ANTIGRAVITY_ARCH_PATH_DATA.startsWith("M21.751 22.607"))
+        assertTrue(ANTIGRAVITY_ARCH_PATH_DATA.endsWith("9.714 9.715z"))
+
+        // 1. Codex / OpenAI 6-petal blossom (8 closed subpaths, 8 SVG arcs including compressed arc flags)
+        val blossomNodes = parseBrandPathNodes(OPENAI_BLOSSOM_PATH_DATA)
+        assertTrue("Expected non-empty OpenAI blossom nodes", blossomNodes.size > 40)
+        assertEquals(8, blossomNodes.count { it === PathNode.Close })
+        val arcs = blossomNodes.filter { it is PathNode.ArcTo || it is PathNode.RelativeArcTo }
+        assertEquals("Expected all 8 OpenAI blossom SVG arcs to parse cleanly", 8, arcs.size)
+        val arc0 = arcs[0] as PathNode.RelativeArcTo
+        assertEquals(0.797f, arc0.horizontalEllipseRadius, 1e-4f)
+        assertEquals(false, arc0.isMoreThanHalf)
+        assertEquals(false, arc0.isPositiveArc)
+        assertEquals(-0.856f, arc0.arcStartDx, 1e-4f)
+        val arc1 = arcs[1] as PathNode.RelativeArcTo
+        assertEquals(0.433f, arc1.horizontalEllipseRadius, 1e-4f)
+        assertEquals(false, arc1.isMoreThanHalf)
+        assertEquals(true, arc1.isPositiveArc)
+        assertEquals(0.476f, arc1.arcStartDx, 1e-4f)
+        val arc2 = arcs[2] as PathNode.ArcTo
+        assertEquals(4.482f, arc2.horizontalEllipseRadius, 1e-4f)
+        assertEquals(false, arc2.isMoreThanHalf)
+        assertEquals(true, arc2.isPositiveArc)
+        assertEquals(4.21f, arc2.arcStartX, 1e-4f)
+        assertEquals(6.327f, arc2.arcStartY, 1e-4f)
+        val arc3 = arcs[3] as PathNode.RelativeArcTo
+        assertEquals(0.432f, arc3.horizontalEllipseRadius, 1e-4f)
+        assertEquals(false, arc3.isMoreThanHalf)
+        assertEquals(true, arc3.isPositiveArc)
+        assertEquals(-0.476f, arc3.arcStartDx, 1e-4f)
+        val arc4 = arcs[4] as PathNode.RelativeArcTo
+        assertEquals(5.947f, arc4.horizontalEllipseRadius, 1e-4f)
+        assertEquals(false, arc4.isMoreThanHalf)
+        assertEquals(false, arc4.isPositiveArc)
+        assertEquals(5.827f, arc4.arcStartDx, 1e-4f)
+        assertEquals(-4.756f, arc4.arcStartDy, 1e-4f)
+        val arc5 = arcs[5] as PathNode.ArcTo
+        assertEquals(5.962f, arc5.horizontalEllipseRadius, 1e-4f)
+        assertEquals(false, arc5.isMoreThanHalf)
+        assertEquals(false, arc5.isPositiveArc)
+        assertEquals(10.205f, arc5.arcStartX, 1e-4f)
+        assertEquals(0f, arc5.arcStartY, 1e-4f)
+        val arc6 = arcs[6] as PathNode.RelativeArcTo
+        assertEquals(5.947f, arc6.horizontalEllipseRadius, 1e-4f)
+        assertEquals(false, arc6.isMoreThanHalf)
+        assertEquals(false, arc6.isPositiveArc)
+        assertEquals(-5.827f, arc6.arcStartDx, 1e-4f)
+        assertEquals(4.757f, arc6.arcStartDy, 1e-4f)
+        val arc7 = arcs[7] as PathNode.RelativeArcTo
+        assertEquals(5.96f, arc7.horizontalEllipseRadius, 1e-4f)
+        assertEquals(false, arc7.isMoreThanHalf)
+        assertEquals(false, arc7.isPositiveArc)
+        assertEquals(4.162f, arc7.arcStartDx, 1e-4f)
+        assertEquals(1.713f, arc7.arcStartDy, 1e-4f)
+
+        // 2. OMP asymmetric geometric block-pi
+        val ompNodes = parseBrandPathNodes(OMP_PI_PATH_DATA)
+        assertEquals(13, ompNodes.size)
+        assertEquals(PathNode.MoveTo(10f, 14f), ompNodes.first())
+        assertEquals(PathNode.Close, ompNodes.last())
+
+        // 3. OpenCode architectural O-block frame (2 closed subpaths for EvenOdd cutout)
+        val openCodeNodes = parseBrandPathNodes(OPENCODE_FRAME_PATH_DATA)
+        assertEquals(10, openCodeNodes.size)
+        assertEquals(2, openCodeNodes.count { it === PathNode.Close })
+
+        // 4. Antigravity smooth rainbow arch
+        val agyNodes = parseBrandPathNodes(ANTIGRAVITY_ARCH_PATH_DATA)
+        assertEquals(8, agyNodes.size)
+        assertEquals(PathNode.MoveTo(21.751f, 22.607f), agyNodes.first())
+        assertEquals(6, agyNodes.count { it is PathNode.CurveTo || it is PathNode.RelativeCurveTo })
+        val agyLeftSweep = agyNodes[3] as PathNode.CurveTo
+        assertEquals(0.815f, agyLeftSweep.x3, 1e-4f)
+        assertEquals(21.1f, agyLeftSweep.y3, 1e-4f)
+        assertEquals(PathNode.Close, agyNodes.last())
     }
 
     @Test

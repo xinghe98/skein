@@ -224,6 +224,42 @@ func countColoredPixelsInRect(tt *ui.Tester, rect ui.Rect) int {
 	return colored
 }
 
+func countContrastPixelsInRect(tt *ui.Tester, rect ui.Rect) int {
+	img := tt.Image()
+	if img == nil {
+		return 0
+	}
+	b := img.Bounds()
+	x0 := max(b.Min.X, int(math.Floor(float64(rect.X))))
+	x1 := min(b.Max.X, int(math.Ceil(float64(rect.X+rect.W))))
+	// Exclude the bottom 3px active underline so we sample the brand logo icon band.
+	y0 := max(b.Min.Y, int(math.Floor(float64(rect.Y+2))))
+	y1 := min(b.Max.Y, int(math.Ceil(float64(rect.Y+rect.H-4))))
+	if x1-x0 < 6 || y1-y0 < 4 {
+		return 0
+	}
+	bg := img.RGBAAt(x0+2, y0)
+	absDiff := func(a, b uint8) int {
+		if a >= b {
+			return int(a - b)
+		}
+		return int(b - a)
+	}
+	visible := 0
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x1; x++ {
+			px := img.RGBAAt(x, y)
+			if px.A == 0 {
+				continue
+			}
+			if max(absDiff(px.R, bg.R), max(absDiff(px.G, bg.G), absDiff(px.B, bg.B))) >= 24 {
+				visible++
+			}
+		}
+	}
+	return visible
+}
+
 func TestModelPickerAllFiveHarnessTabsFullNamesNoOverlap(t *testing.T) {
 	for _, tc := range []struct {
 		locale            string
@@ -320,9 +356,17 @@ func TestModelPickerAllFiveHarnessTabsFullNamesNoOverlap(t *testing.T) {
 						t.Fatalf("[%s active=%s] icon-only tab %q width %.1f >= full 'Antigravity' text width %.1f",
 							tc.locale, activeTab, name, tabAcc.Bounds.W, longNameW)
 					}
-					if colored := countColoredPixelsInRect(tt, tabAcc.Bounds); colored < 15 {
-						t.Fatalf("[%s active=%s] provider tab %q rendered only %d colored pixels inside %+v; expected colored brand logo",
-							tc.locale, activeTab, name, colored, tabAcc.Bounds)
+					switch name {
+					case "Codex", "OpenCode":
+						if visible := countContrastPixelsInRect(tt, tabAcc.Bounds); visible < 25 {
+							t.Fatalf("[%s active=%s] monochrome provider tab %q rendered only %d contrast pixels inside %+v; expected visible currentColor brand logo",
+								tc.locale, activeTab, name, visible, tabAcc.Bounds)
+						}
+					default:
+						if colored := countColoredPixelsInRect(tt, tabAcc.Bounds); colored < 15 {
+							t.Fatalf("[%s active=%s] provider tab %q rendered only %d colored pixels inside %+v; expected colored brand logo",
+								tc.locale, activeTab, name, colored, tabAcc.Bounds)
+						}
 					}
 				}
 			}

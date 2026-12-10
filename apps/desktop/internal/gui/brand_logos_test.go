@@ -1,6 +1,8 @@
 package gui
 
 import (
+	"bytes"
+	"image/color"
 	"io/fs"
 	"strings"
 	"testing"
@@ -8,9 +10,11 @@ import (
 	"github.com/xinghe98/skein/pkg/protocol"
 )
 
-// TestBrandLogosParseSupportedAndRasterizeColor verifies every colored SVG in
+// TestBrandLogosParseSupportedAndRasterizeColor verifies every SVG in
 // brand_logos/ is registered, parses cleanly with zero unsupported SVG features,
-// has a 24x24 viewBox/size, and rasterizes with non-transparent colored pixels.
+// has a 24x24 viewBox/size, and rasterizes accurately — both theme-adaptive
+// monochrome currentColor harness marks (Codex, OpenCode) and chromatic brand
+// marks (OMP, Antigravity, and all upstream model providers).
 func TestBrandLogosParseSupportedAndRasterizeColor(t *testing.T) {
 	want := []protocol.BrandID{
 		protocol.BrandCodex,
@@ -33,6 +37,13 @@ func TestBrandLogosParseSupportedAndRasterizeColor(t *testing.T) {
 	if len(brandLogoFiles) != len(want) {
 		t.Fatalf("brandLogoFiles has %d entries, want %d", len(brandLogoFiles), len(want))
 	}
+
+	monochromeCurrentColor := map[protocol.BrandID]bool{
+		protocol.BrandCodex:    true,
+		protocol.BrandOpenCode: true,
+	}
+	lightInk := color.NRGBA{R: 235, G: 235, B: 240, A: 255}
+	darkInk := color.NRGBA{R: 24, G: 24, B: 27, A: 255}
 
 	listedFiles := make(map[string]bool, len(brandLogoFiles))
 	listedIDs := make(map[protocol.BrandID]bool, len(brandLogoFiles))
@@ -58,12 +69,70 @@ func TestBrandLogosParseSupportedAndRasterizeColor(t *testing.T) {
 			t.Fatalf("brand logo %s uses unsupported SVG features: %v", it.file, missing)
 		}
 
+		if monochromeCurrentColor[it.id] {
+			lightImg := s.Image(24, 24, lightInk)
+			darkImg := s.Image(24, 24, darkInk)
+			if b := lightImg.Bounds(); b.Dx() != 24 || b.Dy() != 24 {
+				t.Fatalf("brand logo %s light raster bounds = %v, want 24x24", it.file, b)
+			}
+			if b := darkImg.Bounds(); b.Dx() != 24 || b.Dy() != 24 {
+				t.Fatalf("brand logo %s dark raster bounds = %v, want 24x24", it.file, b)
+			}
+			if bytes.Equal(lightImg.Pix, darkImg.Pix) {
+				t.Fatalf("monochrome brand logo %s did not respond to currentColor", it.file)
+			}
+
+			lightVisible, lightBright := 0, 0
+			darkVisible, darkLow := 0, 0
+			opaqueFrame, translucentInner := 0, 0
+			for y := 0; y < 24; y++ {
+				for x := 0; x < 24; x++ {
+					lpx := lightImg.RGBAAt(x, y)
+					if lpx.A > 0 {
+						lightVisible++
+						if lpx.A >= 200 && lpx.R >= 180 && lpx.G >= 180 && lpx.B >= 180 {
+							lightBright++
+						}
+						if lpx.A >= 240 {
+							opaqueFrame++
+						} else if lpx.A >= 40 && lpx.A <= 110 {
+							translucentInner++
+						}
+					}
+					dpx := darkImg.RGBAAt(x, y)
+					if dpx.A > 0 {
+						darkVisible++
+						if dpx.A >= 200 && dpx.R <= 50 && dpx.G <= 50 && dpx.B <= 50 {
+							darkLow++
+						}
+					}
+				}
+			}
+			if lightVisible < 20 || darkVisible < 20 {
+				t.Fatalf("monochrome brand logo %s rasterized too few visible pixels (light=%d, dark=%d)", it.file, lightVisible, darkVisible)
+			}
+			if lightBright < 20 {
+				t.Fatalf("monochrome brand logo %s did not tint bright under lightInk (%d bright pixels)", it.file, lightBright)
+			}
+			if darkLow < 20 {
+				t.Fatalf("monochrome brand logo %s did not tint dark under darkInk (%d dark pixels)", it.file, darkLow)
+			}
+			if it.id == protocol.BrandOpenCode {
+				if opaqueFrame < 20 || translucentInner < 10 {
+					t.Fatalf("opencode.svg missing expected two-tone opacity layers (opaqueFrame=%d, translucentInner=%d)", opaqueFrame, translucentInner)
+				}
+			}
+			continue
+		}
+
 		img := s.Image(24, 24, nil)
 		if b := img.Bounds(); b.Dx() != 24 || b.Dy() != 24 {
 			t.Fatalf("brand logo %s raster bounds = %v, want 24x24", it.file, b)
 		}
 		nonTransparent := 0
 		colored := 0
+		ompWarmPink, ompCoolCyan := 0, 0
+		agyRedOrange, agyYellowGreen, agyBlue := 0, 0, 0
 		for y := 0; y < 24; y++ {
 			for x := 0; x < 24; x++ {
 				px := img.RGBAAt(x, y)
@@ -74,6 +143,26 @@ func TestBrandLogosParseSupportedAndRasterizeColor(t *testing.T) {
 				if px.R != px.G || px.G != px.B {
 					colored++
 				}
+				if px.A >= 128 {
+					r := int(px.R) * 255 / int(px.A)
+					g := int(px.G) * 255 / int(px.A)
+					b := int(px.B) * 255 / int(px.A)
+					if r > g+40 && r > b {
+						ompWarmPink++
+					}
+					if b > r+40 && g > r+40 {
+						ompCoolCyan++
+					}
+					if r > b+40 && r > g+20 {
+						agyRedOrange++
+					}
+					if g > b+25 && g >= 110 {
+						agyYellowGreen++
+					}
+					if b > r+40 && b >= 140 {
+						agyBlue++
+					}
+				}
 			}
 		}
 		if nonTransparent < 20 {
@@ -81,6 +170,16 @@ func TestBrandLogosParseSupportedAndRasterizeColor(t *testing.T) {
 		}
 		if colored < 10 {
 			t.Fatalf("brand logo %s rasterized too few colored pixels (%d / %d visible)", it.file, colored, nonTransparent)
+		}
+		if it.id == protocol.BrandOMP {
+			if ompWarmPink < 8 || ompCoolCyan < 8 {
+				t.Fatalf("omp.svg missing multi-hue magenta-to-cyan gradient (pink=%d, cyan=%d)", ompWarmPink, ompCoolCyan)
+			}
+		}
+		if it.id == protocol.BrandAntigravity {
+			if agyRedOrange < 5 || agyYellowGreen < 5 || agyBlue < 10 {
+				t.Fatalf("antigravity.svg missing rainbow hues (redOrange=%d, yellowGreen=%d, blue=%d)", agyRedOrange, agyYellowGreen, agyBlue)
+			}
 		}
 	}
 

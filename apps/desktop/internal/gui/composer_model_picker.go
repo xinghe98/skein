@@ -1289,6 +1289,7 @@ func (app *App) renderModelPickerStage2() {
 							}
 
 							tab := ui.Column().Key("model-tab-"+tabID).
+								Group().
 								Role(ui.RoleTab).
 								Label(shortName).
 								Tooltip(shortName).
@@ -1313,12 +1314,21 @@ func (app *App) renderModelPickerStage2() {
 							tab.Children(func() {
 								ui.Row().Style(style.Height(22), style.Align(style.Center), style.Gap(Space1)).Children(func() {
 									renderBrandLogo(protocol.ResolveHarnessBrand(hk), 16).
-										Style(style.Opacity(func() float32 {
-											if !isAvailableFn() && !isActiveFn() {
-												return 0.42
-											}
-											return 1
-										}))
+										Style(
+											style.TextColor(func() style.Color {
+												if isActiveFn() {
+													return style.Palette.Text
+												}
+												return style.Palette.TextMuted
+											}),
+											style.GroupHover(style.TextColor(style.Palette.Text)),
+											style.Opacity(func() float32 {
+												if !isAvailableFn() && !isActiveFn() {
+													return 0.42
+												}
+												return 1
+											}),
+										)
 									// "In use" dot: the session's current harness. The underline
 									// below means "browsing"; both may show at once (signoff 1B).
 									ui.Show(isInUseFn, func() {

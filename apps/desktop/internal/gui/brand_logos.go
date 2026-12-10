@@ -8,10 +8,12 @@ import (
 	"github.com/xinghe98/skein/pkg/protocol"
 )
 
-// Multi-color brand SVG logos for harnesses and upstream model providers.
-// Kept separate from icons/ so Lucide monochrome currentColor rules stay
-// isolated from colored vector marks. Render via renderBrandLogo (ui.Image),
-// never ui.Icon, to preserve full RGB and gradient colors.
+// Vector brand SVG logos for harnesses and upstream model providers.
+// Kept separate from icons/ so Lucide monochrome stroke icons stay isolated
+// from brand marks. Render via renderBrandLogo (ui.Image), never ui.Icon, so
+// multi-color fills/gradients (OMP, Antigravity, model providers) are preserved
+// verbatim while theme-adaptive monochrome harness marks (Codex, OpenCode)
+// resolve currentColor from the element's inherited TextColor.
 //
 //go:embed brand_logos/*.svg
 var brandLogoFS embed.FS
@@ -73,7 +75,7 @@ func init() {
 	}
 }
 
-// brandLogoSVG returns the parsed colored SVG for id, falling back to the
+// brandLogoSVG returns the parsed brand SVG for id, falling back to the
 // OpenRouter mark when id is unknown.
 func brandLogoSVG(id protocol.BrandID) *ui.SVG {
 	if s := brandLogoByID[id]; s != nil {
@@ -82,18 +84,19 @@ func brandLogoSVG(id protocol.BrandID) *ui.SVG {
 	return brandLogoOpenRouter
 }
 
-// harnessBrandLogoSVG returns the colored brand SVG for a harness kind.
+// harnessBrandLogoSVG returns the brand SVG for a harness kind.
 func harnessBrandLogoSVG(kind protocol.HarnessKind) *ui.SVG {
 	return brandLogoSVG(protocol.ResolveHarnessBrand(kind))
 }
 
-// modelBrandLogoSVG returns the colored upstream provider SVG for a model.
+// modelBrandLogoSVG returns the upstream provider SVG for a model.
 func modelBrandLogoSVG(mod protocol.ModelInfo, harness protocol.HarnessKind) *ui.SVG {
 	return brandLogoSVG(protocol.ResolveModelBrand(mod.ID, mod.DisplayName, mod.Provider, harness))
 }
 
-// renderBrandLogo draws a colored vector brand logo at size×size DIPs using
-// ui.Image so all brand fills and gradients are preserved verbatim.
+// renderBrandLogo draws a vector brand logo at size×size DIPs using ui.Image so
+// chromatic fills/gradients are preserved verbatim and monochrome currentColor
+// marks follow the element's inherited TextColor across dark and light themes.
 func renderBrandLogo(id protocol.BrandID, size float32) ui.Element {
 	return ui.Image(brandLogoSVG(id)).Fit(ui.Contain).Style(style.Width(size), style.Height(size)).Style(style.NoShrink(true))
 }

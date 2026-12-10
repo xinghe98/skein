@@ -537,11 +537,13 @@ fun ZeronHarnessTile(
             .background(tone.copy(alpha = washAlpha)),
         contentAlignment = Alignment.Center,
     ) {
-        BrandLogo(
-            brand = brand ?: resolveHarnessBrand(harness),
-            size = logoSize,
-            contentDescription = harnessShortName(harness),
-        )
+        CompositionLocalProvider(LocalContentColor provides colors.text) {
+            BrandLogo(
+                brand = brand ?: resolveHarnessBrand(harness),
+                size = logoSize,
+                contentDescription = harnessShortName(harness),
+            )
+        }
     }
 }
 
@@ -754,7 +756,9 @@ fun ZeronSlidingPillBar(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (iconSlot != null) {
-                        iconSlot()
+                        CompositionLocalProvider(LocalContentColor provides fg) {
+                            iconSlot()
+                        }
                         if (!iconOnly) {
                             Spacer(Modifier.width(5.dp))
                         }

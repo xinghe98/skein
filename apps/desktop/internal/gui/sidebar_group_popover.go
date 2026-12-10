@@ -760,7 +760,11 @@ func (app *App) renderSidebarCollapsibleGroupByKey(
 				if harnessKey == "" {
 					return
 				}
-				renderBrandLogo(protocol.ResolveHarnessBrand(protocol.HarnessKind(harnessKey)), 13)
+				renderBrandLogo(protocol.ResolveHarnessBrand(protocol.HarnessKind(harnessKey)), 13).
+					Style(
+						s.TextColor(s.Palette.TextMuted),
+						s.GroupHover(s.TextColor(s.Palette.Text)),
+					)
 			})
 
 			ui.Text(func() string {
