@@ -17,7 +17,7 @@ func TestBuiltinThemesMeetWCAGAAAndQRContrast(t *testing.T) {
 
 	builtins := gui.BuiltinThemes()
 	genThemes := gui.GeneratedOrderedThemes()
-	wantOrder := []string{"T3 Dark", "Everforest", "Gruvbox", "T3 Light", "Zeron Dark", "Zeron Light"}
+	wantOrder := []string{"Skein Dark", "Everforest", "Gruvbox", "Skein Light", "Dusk Dark", "Dusk Light"}
 	if len(builtins) != len(wantOrder) {
 		t.Fatalf("BuiltinThemes() len = %d, want %d", len(builtins), len(wantOrder))
 	}
@@ -99,11 +99,11 @@ func TestBuiltinThemesMeetWCAGAAAndQRContrast(t *testing.T) {
 			{"BadgeAddition/SurfaceDiff", spec.BadgeAddition, u.Surface},
 			{"BadgeAddition/HeaderBg", spec.BadgeAddition, spec.HeaderBg},
 			{"PrimaryButton", gui.ContrastInk(u.Accent), u.Accent},
-			// Zeron monochrome circular primary composer button (rest / hover / pressed)
-			{"ZeronPrimaryBtn/Rest", tok.PrimaryBtnText, tok.PrimaryBtnBg},
-			{"ZeronPrimaryBtn/Hover", tok.PrimaryBtnText, tok.PrimaryBtnHoverBg},
-			{"ZeronPrimaryBtn/Active", tok.PrimaryBtnText, tok.PrimaryBtnActiveBg},
-			// Zeron monochrome secondary composer controls (Stop circle & Queue pill) over ComposerBg
+			// Monochrome circular primary composer button (rest / hover / pressed)
+			{"PrimaryBtn/Rest", tok.PrimaryBtnText, tok.PrimaryBtnBg},
+			{"PrimaryBtn/Hover", tok.PrimaryBtnText, tok.PrimaryBtnHoverBg},
+			{"PrimaryBtn/Active", tok.PrimaryBtnText, tok.PrimaryBtnActiveBg},
+			// Monochrome secondary composer controls (Stop circle & Queue pill) over ComposerBg
 			{"SecondaryStop/Rest", u.TextMuted, gui.BlendOver(tok.SecondaryBtnBg, spec.ComposerBg)},
 			{"SecondaryStop/DangerHover", tok.StatusFailed, gui.BlendOver(tok.StatusFailed.Alpha(0.14), spec.ComposerBg)},
 			{"SecondaryStop/DangerPressed", tok.StatusFailed, gui.BlendOver(tok.StatusFailed.Alpha(0.22), spec.ComposerBg)},
@@ -172,7 +172,7 @@ func TestBuiltinThemesMeetWCAGAAAndQRContrast(t *testing.T) {
 			{"SearchHighlight/Surface", u.Text, gui.BlendOver(spec.SearchHighlightBg, u.Surface)},
 			{"SearchHighlight/Background", u.Text, gui.BlendOver(spec.SearchHighlightBg, u.Background)},
 			{"StatusBarPrimaryCtx/SidebarBg", u.Accent, gui.BlendOver(u.Accent.Alpha(0.14), spec.SidebarBg)},
-			// T3 Code multi-agent UX controls (Branch Toolbar, Sidebar)
+			// Multi-agent UX controls (Branch Toolbar, Sidebar)
 			{"EnvModeWorktreePill/Accent", u.Accent, gui.BlendOver(u.Accent.Alpha(0.14), u.Background)},
 			{"EnvModeLocal/Text", u.Text, u.Surface},
 			{"SharedWorktreeWarning/Text", u.Text, gui.BlendOver(spec.BadgeWarning.Alpha(0.14), u.Background)},
@@ -251,9 +251,9 @@ func TestBuiltinThemesMeetWCAGAAAndQRContrast(t *testing.T) {
 				spec.Name, ratio, minAA, u.AccentText, u.Accent)
 		}
 
-		// Verify Zeron Dark & Zeron Light maintain a clear 3-step surface luminance hierarchy
+		// Verify Dusk Dark & Dusk Light maintain a clear 3-step surface luminance hierarchy
 		// (outer InsetFrameBg vs center UI.Background vs elevated CardBg, and SidebarBg vs Background).
-		if spec.Name == "Zeron Dark" || spec.Name == "Zeron Light" {
+		if spec.Name == "Dusk Dark" || spec.Name == "Dusk Light" {
 			if tok.InsetFrameBg == u.Background {
 				t.Errorf("theme %q zero-contrast regression: InsetFrameBg == UI.Background (%+v)", spec.Name, tok.InsetFrameBg)
 			}

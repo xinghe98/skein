@@ -83,7 +83,7 @@ object SkeinGeneratedTokens {
     val QrBackground: Color = Color(0xFFFFFFFF)
     const val QrQuietZoneModules: Int = 4
 
-    // Zeron monochrome primary/secondary composer button tokens.
+    // Monochrome primary/secondary composer button tokens.
     val PrimaryBtnDarkBg: Color = Color(0xFFECECEE)
     val PrimaryBtnDarkHoverBg: Color = Color(0xFFFFFFFF)
     val PrimaryBtnDarkActiveBg: Color = Color(0xFFD2D2D7)
@@ -109,9 +109,9 @@ object SkeinGeneratedTokens {
     const val UiFontVfWeightSemibold: Int = 520
     const val UiFontVfWeightBold: Int = 630
 
-    val T3Dark: GeneratedThemePalette = GeneratedThemePalette(
-        id = "t3_dark",
-        name = "T3 Dark",
+    val SkeinDark: GeneratedThemePalette = GeneratedThemePalette(
+        id = "skein_dark",
+        name = "Skein Dark",
         isDark = true,
         background = Color(0xFF0F1115),
         surface = Color(0xFF181B22),
@@ -205,9 +205,9 @@ object SkeinGeneratedTokens {
         effortMax = Color(0xFFFE8019),
     )
 
-    val T3Light: GeneratedThemePalette = GeneratedThemePalette(
-        id = "t3_light",
-        name = "T3 Light",
+    val SkeinLight: GeneratedThemePalette = GeneratedThemePalette(
+        id = "skein_light",
+        name = "Skein Light",
         isDark = false,
         background = Color(0xFFF8FAFC),
         surface = Color(0xFFFFFFFF),
@@ -237,9 +237,9 @@ object SkeinGeneratedTokens {
         effortMax = Color(0xFFB93829),
     )
 
-    val ZeronDark: GeneratedThemePalette = GeneratedThemePalette(
-        id = "zeron_dark",
-        name = "Zeron Dark",
+    val DuskDark: GeneratedThemePalette = GeneratedThemePalette(
+        id = "dusk_dark",
+        name = "Dusk Dark",
         isDark = true,
         background = Color(0xFF101014),
         surface = Color(0xFF16161B),
@@ -269,9 +269,9 @@ object SkeinGeneratedTokens {
         effortMax = Color(0xFFE08360),
     )
 
-    val ZeronLight: GeneratedThemePalette = GeneratedThemePalette(
-        id = "zeron_light",
-        name = "Zeron Light",
+    val DuskLight: GeneratedThemePalette = GeneratedThemePalette(
+        id = "dusk_light",
+        name = "Dusk Light",
         isDark = false,
         background = Color(0xFFF6F6F9),
         surface = Color(0xFFFFFFFF),
@@ -302,32 +302,32 @@ object SkeinGeneratedTokens {
     )
 
     val orderedThemeIds: List<String> = listOf(
-        "t3_dark",
+        "skein_dark",
         "everforest",
         "gruvbox",
-        "t3_light",
-        "zeron_dark",
-        "zeron_light",
+        "skein_light",
+        "dusk_dark",
+        "dusk_light",
     )
 
     val orderedPalettes: List<GeneratedThemePalette> = listOf(
-        T3Dark,
+        SkeinDark,
         Everforest,
         Gruvbox,
-        T3Light,
-        ZeronDark,
-        ZeronLight,
+        SkeinLight,
+        DuskDark,
+        DuskLight,
     )
 
     val palettesById: Map<String, GeneratedThemePalette> = mapOf(
-        "t3_dark" to T3Dark,
+        "skein_dark" to SkeinDark,
         "everforest" to Everforest,
         "gruvbox" to Gruvbox,
-        "t3_light" to T3Light,
-        "zeron_dark" to ZeronDark,
-        "zeron_light" to ZeronLight,
+        "skein_light" to SkeinLight,
+        "dusk_dark" to DuskDark,
+        "dusk_light" to DuskLight,
     )
 
     fun paletteForId(id: String): GeneratedThemePalette =
-        palettesById[id] ?: ZeronLight
+        palettesById[id] ?: DuskLight
 }

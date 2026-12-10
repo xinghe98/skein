@@ -219,7 +219,7 @@ private fun hasTokenPrefix(s: String, tok: String): Boolean {
     return false
 }
 
-// Official Orca-parity vector path data for the 4 harnesses (+ OpenAI).
+// Official vector path data for the 4 harnesses (+ OpenAI).
 internal const val OPENAI_BLOSSOM_PATH_DATA: String =
     "M9.205 8.658v-2.26c0-.19.072-.333.238-.428l4.543-2.616c.619-.357 1.356-.523 2.117-.523 2.854 0 4.662 2.212 4.662 4.566 0 .167 0 .357-.024.547l-4.71-2.759a.797.797 0 00-.856 0l-5.97 3.473z" +
         "m10.609 8.8V12.06c0-.333-.143-.57-.429-.737l-5.97-3.473 1.95-1.118a.433.433 0 01.476 0l4.543 2.617c1.309.76 2.189 2.378 2.189 3.948 0 1.808-1.07 3.473-2.76 4.163z" +

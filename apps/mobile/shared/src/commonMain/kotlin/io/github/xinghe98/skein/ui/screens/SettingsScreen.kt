@@ -92,19 +92,18 @@ import io.github.xinghe98.skein.state.SkeinThemeId
 import io.github.xinghe98.skein.state.SkeinUiActions
 import io.github.xinghe98.skein.state.SkeinUiState
 import io.github.xinghe98.skein.ui.components.BrandLogo
-import io.github.xinghe98.skein.ui.components.SkeinPill
-import io.github.xinghe98.skein.ui.components.ZeronCompactSurface
-import io.github.xinghe98.skein.ui.components.ZeronFloatingChromeBottomPadding
-import io.github.xinghe98.skein.ui.components.ZeronIconTile
-import io.github.xinghe98.skein.ui.components.ZeronPill
-import io.github.xinghe98.skein.ui.components.ZeronProjectTile
-import io.github.xinghe98.skein.ui.components.ZeronScreenHeader
-import io.github.xinghe98.skein.ui.components.ZeronSectionHeader
-import io.github.xinghe98.skein.ui.components.ZeronSegmentedGroup
-import io.github.xinghe98.skein.ui.components.ZeronSegmentedRow
-import io.github.xinghe98.skein.ui.components.ZeronSlidingPillBar
-import io.github.xinghe98.skein.ui.components.ZeronStatusBarScrim
-import io.github.xinghe98.skein.ui.components.ZeronTonalCircleButton
+import io.github.xinghe98.skein.ui.components.SkeinActionPill
+import io.github.xinghe98.skein.ui.components.SkeinCompactSurface
+import io.github.xinghe98.skein.ui.components.SkeinFloatingChromeBottomPadding
+import io.github.xinghe98.skein.ui.components.SkeinIconTile
+import io.github.xinghe98.skein.ui.components.SkeinProjectTile
+import io.github.xinghe98.skein.ui.components.SkeinScreenHeader
+import io.github.xinghe98.skein.ui.components.SkeinSectionHeader
+import io.github.xinghe98.skein.ui.components.SkeinSegmentedGroup
+import io.github.xinghe98.skein.ui.components.SkeinSegmentedRow
+import io.github.xinghe98.skein.ui.components.SkeinSlidingPillBar
+import io.github.xinghe98.skein.ui.components.SkeinStatusBarScrim
+import io.github.xinghe98.skein.ui.components.SkeinTonalCircleButton
 import io.github.xinghe98.skein.ui.components.harnessShortName
 import io.github.xinghe98.skein.ui.components.resolveHarnessBrand
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
@@ -115,7 +114,7 @@ import io.github.xinghe98.skein.ui.theme.Space1
 import io.github.xinghe98.skein.ui.theme.Space2
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
 import io.github.xinghe98.skein.ui.theme.skeinColorsFor
-import io.github.xinghe98.skein.ui.theme.zeronPressScale
+import io.github.xinghe98.skein.ui.theme.skeinPressScale
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
@@ -179,14 +178,14 @@ fun SettingsScreen(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
                 top = topInset + 8.dp,
-                bottom = ZeronFloatingChromeBottomPadding,
+                bottom = SkeinFloatingChromeBottomPadding,
             ),
         ) {
             item(key = "settings-header") {
-                ZeronScreenHeader(title = skeinString(SkeinStr.settings_title))
+                SkeinScreenHeader(title = skeinString(SkeinStr.settings_title))
             }
 
-            // Zeron Hero Status Card
+            // Hero status card
             item(key = "settings-hero") {
                 val activeThemeLabel = themeDisplayName(uiState.theme)
                 val transportLabel = skeinString(PlatformBuildInfo.transportLabelKey)
@@ -280,7 +279,7 @@ fun SettingsScreen(
             // SECTION 1: General (Language, Defaults, Sounds, Approval & Peer Policy)
             // =========================================================================
             item(key = "sec-general-header") {
-                ZeronSectionHeader(title = skeinString(SkeinStr.settings_section_general))
+                SkeinSectionHeader(title = skeinString(SkeinStr.settings_section_general))
             }
             item(key = "sec-general-group") {
                 val languageOptions = listOf(
@@ -320,16 +319,16 @@ fun SettingsScreen(
                     ),
                 )
 
-                ZeronSegmentedGroup(count = 7) { idx, shape ->
+                SkeinSegmentedGroup(count = 7) { idx, shape ->
                     when (idx) {
                         // 1A. Language (Sliding Pill Bar)
-                        0 -> ZeronSegmentedRow(shape = shape) {
+                        0 -> SkeinSegmentedRow(shape = shape) {
                             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    ZeronIconTile(
+                                    SkeinIconTile(
                                         icon = Icons.Outlined.Language,
                                         tint = colors.accent,
                                     )
@@ -346,7 +345,7 @@ fun SettingsScreen(
                                         )
                                     }
                                 }
-                                ZeronSlidingPillBar(
+                                SkeinSlidingPillBar(
                                     labels = languageOptions.map { it.second.substringBefore(" (") },
                                     selectedIndex = languageOptions.indexOfFirst { it.first == uiState.language }.coerceAtLeast(0),
                                     onSelect = { chosen ->
@@ -357,13 +356,13 @@ fun SettingsScreen(
                         }
 
                         // 1B. Default Harness (4 tactile pills)
-                        1 -> ZeronSegmentedRow(shape = shape) {
+                        1 -> SkeinSegmentedRow(shape = shape) {
                             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    ZeronIconTile(
+                                    SkeinIconTile(
                                         icon = Icons.Outlined.Build,
                                         tint = colors.accent,
                                     )
@@ -384,7 +383,7 @@ fun SettingsScreen(
                                         ProtocolConstants.HARNESS_OPENCODE to SkeinStr.harness_opencode,
                                         ProtocolConstants.HARNESS_AGY to SkeinStr.harness_agy,
                                     ).forEach { (kind, labelKey) ->
-                                        ZeronPill(
+                                        SkeinActionPill(
                                             label = skeinString(labelKey),
                                             selected = uiState.defaultHarness == kind,
                                             onClick = { actions.onSetDefaultHarness(kind) },
@@ -401,13 +400,13 @@ fun SettingsScreen(
                         }
 
                         // 1C. Default Access Mode (Sliding Pill Bar)
-                        2 -> ZeronSegmentedRow(shape = shape) {
+                        2 -> SkeinSegmentedRow(shape = shape) {
                             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    ZeronIconTile(
+                                    SkeinIconTile(
                                         icon = Icons.Outlined.GppGood,
                                         tint = colors.statusInfo,
                                     )
@@ -417,7 +416,7 @@ fun SettingsScreen(
                                         color = colors.text,
                                     )
                                 }
-                                ZeronSlidingPillBar(
+                                SkeinSlidingPillBar(
                                     labels = accessOptions.map { it.second },
                                     selectedIndex = accessOptions.indexOfFirst { it.first == uiState.defaultAccessMode }.coerceAtLeast(0),
                                     onSelect = { chosen ->
@@ -428,14 +427,14 @@ fun SettingsScreen(
                         }
 
                         // 1D. Notification Sounds (Master + Animated Cue Sub-rows)
-                        3 -> ZeronSegmentedRow(shape = shape) {
+                        3 -> SkeinSegmentedRow(shape = shape) {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    ZeronIconTile(
+                                    SkeinIconTile(
                                         icon = Icons.AutoMirrored.Outlined.VolumeUp,
                                         tint = colors.accent,
                                     )
@@ -459,7 +458,7 @@ fun SettingsScreen(
                                         onCheckedChange = { checked ->
                                             actions.onSetSoundPrefs(uiState.soundPrefs.copy(enabled = checked))
                                         },
-                                        colors = zeronSwitchColors(),
+                                        colors = skeinSwitchColors(),
                                     )
                                 }
 
@@ -509,13 +508,13 @@ fun SettingsScreen(
                         }
 
                         // 1E. Approval Policy (Sliding Pill Bar)
-                        4 -> ZeronSegmentedRow(shape = shape) {
+                        4 -> SkeinSegmentedRow(shape = shape) {
                             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 Row(
                                     verticalAlignment = Alignment.Top,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    ZeronIconTile(
+                                    SkeinIconTile(
                                         icon = Icons.Outlined.Shield,
                                         tint = tokens.statusApproval,
                                     )
@@ -535,7 +534,7 @@ fun SettingsScreen(
                                         )
                                     }
                                 }
-                                ZeronSlidingPillBar(
+                                SkeinSlidingPillBar(
                                     labels = approvalOptions.map { it.second },
                                     selectedIndex = approvalOptions.indexOfFirst { it.first == uiState.approvalPolicy }.coerceAtLeast(0),
                                     onSelect = { chosen ->
@@ -545,8 +544,8 @@ fun SettingsScreen(
                             }
                         }
 
-                        // 1F. Peer Collaboration Policy (4-way Zeron radio cards with detailed bilingual descriptions)
-                        5 -> ZeronSegmentedRow(shape = shape) {
+                        // 1F. Peer Collaboration Policy (4-way radio cards with detailed bilingual descriptions)
+                        5 -> SkeinSegmentedRow(shape = shape) {
                             Column(
                                 modifier = Modifier.alpha(if (targetPeerHostId.isNotBlank()) 1f else 0.5f),
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -555,7 +554,7 @@ fun SettingsScreen(
                                     verticalAlignment = Alignment.Top,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    ZeronIconTile(
+                                    SkeinIconTile(
                                         icon = Icons.Outlined.Groups,
                                         tint = colors.statusRelay,
                                     )
@@ -613,7 +612,7 @@ fun SettingsScreen(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .defaultMinSize(minHeight = 48.dp)
-                                                .zeronPressScale(radioInteraction, pressedScale = 0.985f),
+                                                .skeinPressScale(radioInteraction, pressedScale = 0.985f),
                                         ) {
                                             Row(
                                                 modifier = Modifier
@@ -659,7 +658,7 @@ fun SettingsScreen(
                         else -> {
                             val ambientEnabled = targetPeerHostId.isNotBlank() && !isPeerPolicyOff
                             val ambientChecked = currentPeerPolicy.ambient == ProtocolConstants.PEER_AMBIENT_DELTA
-                            ZeronSegmentedRow(
+                            SkeinSegmentedRow(
                                 shape = shape,
                                 onClick = if (ambientEnabled) {
                                     {
@@ -685,7 +684,7 @@ fun SettingsScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    ZeronIconTile(
+                                    SkeinIconTile(
                                         icon = Icons.Outlined.SwapHoriz,
                                         tint = colors.statusRelay,
                                     )
@@ -721,7 +720,7 @@ fun SettingsScreen(
                                                 )
                                             }
                                         },
-                                        colors = zeronSwitchColors(),
+                                        colors = skeinSwitchColors(),
                                     )
                                 }
                             }
@@ -734,7 +733,7 @@ fun SettingsScreen(
             // SECTION 2: Appearance (6 Themes 3×2 Grid, Inset Cards, Views, Diff Order)
             // =========================================================================
             item(key = "sec-appearance-header") {
-                ZeronSectionHeader(title = skeinString(SkeinStr.settings_section_appearance))
+                SkeinSectionHeader(title = skeinString(SkeinStr.settings_section_appearance))
             }
             item(key = "sec-appearance-group") {
                 val sortOptions = listOf(
@@ -746,16 +745,16 @@ fun SettingsScreen(
                     DiffOrderMode.ALPHA to skeinString(SkeinStr.diff_order_alpha),
                 )
 
-                ZeronSegmentedGroup(count = 5) { idx, shape ->
+                SkeinSegmentedGroup(count = 5) { idx, shape ->
                     when (idx) {
                         // 2A. 6 Built-in Themes 3×2 Swatch Grid
-                        0 -> ZeronSegmentedRow(shape = shape) {
+                        0 -> SkeinSegmentedRow(shape = shape) {
                             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    ZeronIconTile(
+                                    SkeinIconTile(
                                         icon = Icons.Outlined.Palette,
                                         tint = colors.accent,
                                     )
@@ -771,17 +770,17 @@ fun SettingsScreen(
                                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     ) {
                                         ThemePreviewTile(
-                                            themeId = SkeinThemeId.ZERON_DARK,
-                                            label = skeinString(SkeinStr.settings_theme_zeron_dark),
-                                            selected = uiState.theme == SkeinThemeId.ZERON_DARK,
-                                            onClick = { actions.onSelectTheme(SkeinThemeId.ZERON_DARK) },
+                                            themeId = SkeinThemeId.DUSK_DARK,
+                                            label = skeinString(SkeinStr.settings_theme_dusk_dark),
+                                            selected = uiState.theme == SkeinThemeId.DUSK_DARK,
+                                            onClick = { actions.onSelectTheme(SkeinThemeId.DUSK_DARK) },
                                             modifier = Modifier.weight(1f),
                                         )
                                         ThemePreviewTile(
-                                            themeId = SkeinThemeId.ZERON_LIGHT,
-                                            label = skeinString(SkeinStr.settings_theme_zeron_light),
-                                            selected = uiState.theme == SkeinThemeId.ZERON_LIGHT,
-                                            onClick = { actions.onSelectTheme(SkeinThemeId.ZERON_LIGHT) },
+                                            themeId = SkeinThemeId.DUSK_LIGHT,
+                                            label = skeinString(SkeinStr.settings_theme_dusk_light),
+                                            selected = uiState.theme == SkeinThemeId.DUSK_LIGHT,
+                                            onClick = { actions.onSelectTheme(SkeinThemeId.DUSK_LIGHT) },
                                             modifier = Modifier.weight(1f),
                                         )
                                     }
@@ -790,17 +789,17 @@ fun SettingsScreen(
                                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     ) {
                                         ThemePreviewTile(
-                                            themeId = SkeinThemeId.T3_DARK,
-                                            label = skeinString(SkeinStr.settings_theme_t3_dark),
-                                            selected = uiState.theme == SkeinThemeId.T3_DARK,
-                                            onClick = { actions.onSelectTheme(SkeinThemeId.T3_DARK) },
+                                            themeId = SkeinThemeId.SKEIN_DARK,
+                                            label = skeinString(SkeinStr.settings_theme_skein_dark),
+                                            selected = uiState.theme == SkeinThemeId.SKEIN_DARK,
+                                            onClick = { actions.onSelectTheme(SkeinThemeId.SKEIN_DARK) },
                                             modifier = Modifier.weight(1f),
                                         )
                                         ThemePreviewTile(
-                                            themeId = SkeinThemeId.T3_LIGHT,
-                                            label = skeinString(SkeinStr.settings_theme_t3_light),
-                                            selected = uiState.theme == SkeinThemeId.T3_LIGHT,
-                                            onClick = { actions.onSelectTheme(SkeinThemeId.T3_LIGHT) },
+                                            themeId = SkeinThemeId.SKEIN_LIGHT,
+                                            label = skeinString(SkeinStr.settings_theme_skein_light),
+                                            selected = uiState.theme == SkeinThemeId.SKEIN_LIGHT,
+                                            onClick = { actions.onSelectTheme(SkeinThemeId.SKEIN_LIGHT) },
                                             modifier = Modifier.weight(1f),
                                         )
                                     }
@@ -828,7 +827,7 @@ fun SettingsScreen(
                         }
 
                         // 2B. Inset Cards
-                        1 -> ZeronSegmentedRow(
+                        1 -> SkeinSegmentedRow(
                             shape = shape,
                             onClick = { actions.onSetInsetCards(!uiState.insetCards) },
                         ) {
@@ -837,7 +836,7 @@ fun SettingsScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                ZeronIconTile(
+                                SkeinIconTile(
                                     icon = Icons.AutoMirrored.Outlined.ViewSidebar,
                                     tint = colors.accent,
                                 )
@@ -859,19 +858,19 @@ fun SettingsScreen(
                                 Switch(
                                     checked = uiState.insetCards,
                                     onCheckedChange = actions.onSetInsetCards,
-                                    colors = zeronSwitchColors(),
+                                    colors = skeinSwitchColors(),
                                 )
                             }
                         }
 
-                        // 2C. Default Sidebar Classification (6-mode ZeronPill FlowRow)
-                        2 -> ZeronSegmentedRow(shape = shape) {
+                        // 2C. Default Sidebar Classification (6-mode action pill FlowRow)
+                        2 -> SkeinSegmentedRow(shape = shape) {
                             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 Row(
                                     verticalAlignment = Alignment.Top,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    ZeronIconTile(
+                                    SkeinIconTile(
                                         icon = Icons.Outlined.Forum,
                                         tint = colors.statusInfo,
                                     )
@@ -897,7 +896,7 @@ fun SettingsScreen(
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     SessionGroupMode.entries.forEach { mode ->
-                                        ZeronPill(
+                                        SkeinActionPill(
                                             label = settingsGroupModeLabel(mode),
                                             selected = uiState.groupMode == mode,
                                             onClick = { actions.onSetGroupMode(mode) },
@@ -908,13 +907,13 @@ fun SettingsScreen(
                         }
 
                         // 2D. Default Sidebar Sort Order (Sliding Pill Bar)
-                        3 -> ZeronSegmentedRow(shape = shape) {
+                        3 -> SkeinSegmentedRow(shape = shape) {
                             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 Row(
                                     verticalAlignment = Alignment.Top,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    ZeronIconTile(
+                                    SkeinIconTile(
                                         icon = Icons.Outlined.SwapVert,
                                         tint = colors.accent,
                                     )
@@ -934,7 +933,7 @@ fun SettingsScreen(
                                         )
                                     }
                                 }
-                                ZeronSlidingPillBar(
+                                SkeinSlidingPillBar(
                                     labels = sortOptions.map { it.second },
                                     selectedIndex = sortOptions.indexOfFirst { it.first == uiState.sortOrder }.coerceAtLeast(0),
                                     onSelect = { chosen ->
@@ -945,13 +944,13 @@ fun SettingsScreen(
                         }
 
                         // 2E. Diff Ordering (Sliding Pill Bar)
-                        else -> ZeronSegmentedRow(shape = shape) {
+                        else -> SkeinSegmentedRow(shape = shape) {
                             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 Row(
                                     verticalAlignment = Alignment.Top,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    ZeronIconTile(
+                                    SkeinIconTile(
                                         icon = Icons.Outlined.AccountTree,
                                         tint = colors.accent,
                                     )
@@ -971,7 +970,7 @@ fun SettingsScreen(
                                         )
                                     }
                                 }
-                                ZeronSlidingPillBar(
+                                SkeinSlidingPillBar(
                                     labels = diffOrderOptions.map { it.second },
                                     selectedIndex = diffOrderOptions.indexOfFirst { it.first == uiState.diffOrder }.coerceAtLeast(0),
                                     onSelect = { chosen ->
@@ -988,7 +987,7 @@ fun SettingsScreen(
             // SECTION 3: Projects
             // =========================================================================
             item(key = "sec-projects-header") {
-                ZeronSectionHeader(
+                SkeinSectionHeader(
                     title = skeinString(SkeinStr.settings_section_projects),
                     count = uiState.projects.size,
                 )
@@ -996,15 +995,15 @@ fun SettingsScreen(
             item(key = "sec-projects-group") {
                 val projects = uiState.projects
                 val rowCount = projects.size.coerceAtLeast(1) + 1
-                ZeronSegmentedGroup(count = rowCount) { idx, shape ->
+                SkeinSegmentedGroup(count = rowCount) { idx, shape ->
                     when {
-                        projects.isEmpty() && idx == 0 -> ZeronSegmentedRow(shape = shape) {
+                        projects.isEmpty() && idx == 0 -> SkeinSegmentedRow(shape = shape) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                ZeronIconTile(
+                                SkeinIconTile(
                                     icon = Icons.Outlined.FolderOpen,
                                     tint = colors.textMuted,
                                 )
@@ -1017,7 +1016,7 @@ fun SettingsScreen(
                             }
                         }
 
-                        idx == rowCount - 1 -> ZeronSegmentedRow(
+                        idx == rowCount - 1 -> SkeinSegmentedRow(
                             shape = shape,
                             onClick = actions.onOpenProjectModal,
                         ) {
@@ -1026,7 +1025,7 @@ fun SettingsScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                ZeronIconTile(
+                                SkeinIconTile(
                                     icon = Icons.Outlined.CreateNewFolder,
                                     tint = colors.accent,
                                 )
@@ -1047,14 +1046,14 @@ fun SettingsScreen(
 
                         else -> {
                             val proj = projects[idx]
-                            ZeronSegmentedRow(shape = shape) {
+                            SkeinSegmentedRow(shape = shape) {
                                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                                     ) {
-                                        ZeronProjectTile(
+                                        SkeinProjectTile(
                                             name = proj.name.ifBlank { proj.id },
                                             size = 40.dp,
                                         )
@@ -1081,7 +1080,7 @@ fun SettingsScreen(
                                                 overflow = TextOverflow.Ellipsis,
                                             )
                                         }
-                                        ZeronTonalCircleButton(
+                                        SkeinTonalCircleButton(
                                             icon = Icons.Outlined.DeleteOutline,
                                             contentDescription = skeinString(SkeinStr.project_remove_action),
                                             onClick = { actions.onRemoveProject(proj.hostId, proj.id) },
@@ -1138,13 +1137,13 @@ fun SettingsScreen(
             // SECTION 4: Hosts & Security (Quick Actions + Demo Preview Controls)
             // =========================================================================
             item(key = "sec-hosts-header") {
-                ZeronSectionHeader(title = skeinString(SkeinStr.hosts_title))
+                SkeinSectionHeader(title = skeinString(SkeinStr.hosts_title))
             }
             item(key = "sec-hosts-group") {
                 val hostsGroupCount = if (uiState.demoMode) 4 else 3
-                ZeronSegmentedGroup(count = hostsGroupCount) { idx, shape ->
+                SkeinSegmentedGroup(count = hostsGroupCount) { idx, shape ->
                     when (idx) {
-                        0 -> ZeronSegmentedRow(
+                        0 -> SkeinSegmentedRow(
                             shape = shape,
                             onClick = { actions.onSelectTab(MainTab.HOSTS) },
                         ) {
@@ -1153,7 +1152,7 @@ fun SettingsScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                ZeronIconTile(
+                                SkeinIconTile(
                                     icon = Icons.Outlined.Dns,
                                     tint = colors.accent,
                                 )
@@ -1181,7 +1180,7 @@ fun SettingsScreen(
                             }
                         }
 
-                        1 -> ZeronSegmentedRow(
+                        1 -> SkeinSegmentedRow(
                             shape = shape,
                             onClick = actions.onOpenPairing,
                         ) {
@@ -1190,7 +1189,7 @@ fun SettingsScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                ZeronIconTile(
+                                SkeinIconTile(
                                     icon = Icons.Outlined.QrCodeScanner,
                                     tint = colors.statusRelay,
                                 )
@@ -1209,7 +1208,7 @@ fun SettingsScreen(
                             }
                         }
 
-                        2 -> ZeronSegmentedRow(
+                        2 -> SkeinSegmentedRow(
                             shape = shape,
                             onClick = { actions.onToggleDemoMode(!uiState.demoMode) },
                         ) {
@@ -1218,7 +1217,7 @@ fun SettingsScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                ZeronIconTile(
+                                SkeinIconTile(
                                     icon = Icons.Outlined.Terminal,
                                     tint = colors.statusInfo,
                                 )
@@ -1240,12 +1239,12 @@ fun SettingsScreen(
                                 Switch(
                                     checked = uiState.demoMode,
                                     onCheckedChange = actions.onToggleDemoMode,
-                                    colors = zeronSwitchColors(),
+                                    colors = skeinSwitchColors(),
                                 )
                             }
                         }
 
-                        else -> ZeronSegmentedRow(shape = shape) {
+                        else -> SkeinSegmentedRow(shape = shape) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1280,18 +1279,18 @@ fun SettingsScreen(
             // SECTION 5: About & Diagnostics (Redacted JSON Clipboard Copy)
             // =========================================================================
             item(key = "sec-about-header") {
-                ZeronSectionHeader(title = skeinString(SkeinStr.settings_section_about))
+                SkeinSectionHeader(title = skeinString(SkeinStr.settings_section_about))
             }
             item(key = "sec-about-group") {
-                ZeronSegmentedGroup(count = 3) { idx, shape ->
+                SkeinSegmentedGroup(count = 3) { idx, shape ->
                     when (idx) {
-                        0 -> ZeronSegmentedRow(shape = shape) {
+                        0 -> SkeinSegmentedRow(shape = shape) {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    ZeronIconTile(
+                                    SkeinIconTile(
                                         icon = Icons.Outlined.Info,
                                         tint = colors.accent,
                                     )
@@ -1328,13 +1327,13 @@ fun SettingsScreen(
                             }
                         }
 
-                        1 -> ZeronSegmentedRow(shape = shape) {
+                        1 -> SkeinSegmentedRow(shape = shape) {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    ZeronIconTile(
+                                    SkeinIconTile(
                                         icon = Icons.Outlined.Memory,
                                         tint = colors.statusInfo,
                                     )
@@ -1386,7 +1385,7 @@ fun SettingsScreen(
                             }
                         }
 
-                        else -> ZeronSegmentedRow(
+                        else -> SkeinSegmentedRow(
                             shape = shape,
                             onClick = {
                                 val json = buildRedactedDiagnosticsJson(uiState)
@@ -1404,7 +1403,7 @@ fun SettingsScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                ZeronIconTile(
+                                SkeinIconTile(
                                     icon = if (diagnosticsCopied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
                                     tint = copyTint,
                                 )
@@ -1427,7 +1426,7 @@ fun SettingsScreen(
             }
         }
 
-        ZeronStatusBarScrim(scrolled = scrolled)
+        SkeinStatusBarScrim(scrolled = scrolled)
     }
 }
 
@@ -1450,16 +1449,16 @@ private fun settingsSortOrderLabel(order: SessionSortOrder): String = when (orde
 @Composable
 private fun themeDisplayName(themeId: SkeinThemeId): String =
     when (themeId) {
-        SkeinThemeId.T3_DARK -> skeinString(SkeinStr.settings_theme_t3_dark)
-        SkeinThemeId.T3_LIGHT -> skeinString(SkeinStr.settings_theme_t3_light)
-        SkeinThemeId.ZERON_DARK -> skeinString(SkeinStr.settings_theme_zeron_dark)
-        SkeinThemeId.ZERON_LIGHT -> skeinString(SkeinStr.settings_theme_zeron_light)
+        SkeinThemeId.SKEIN_DARK -> skeinString(SkeinStr.settings_theme_skein_dark)
+        SkeinThemeId.SKEIN_LIGHT -> skeinString(SkeinStr.settings_theme_skein_light)
+        SkeinThemeId.DUSK_DARK -> skeinString(SkeinStr.settings_theme_dusk_dark)
+        SkeinThemeId.DUSK_LIGHT -> skeinString(SkeinStr.settings_theme_dusk_light)
         SkeinThemeId.EVERFOREST -> skeinString(SkeinStr.settings_theme_everforest)
         SkeinThemeId.GRUVBOX -> skeinString(SkeinStr.settings_theme_gruvbox)
     }
 
 @Composable
-private fun zeronSwitchColors() = SwitchDefaults.colors(
+private fun skeinSwitchColors() = SwitchDefaults.colors(
     checkedThumbColor = SkeinTheme.colors.accentText,
     checkedTrackColor = SkeinTheme.colors.accent,
     uncheckedThumbColor = SkeinTheme.colors.textMuted,
@@ -1475,7 +1474,7 @@ private fun SettingsActionPill(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    ZeronCompactSurface(
+    SkeinCompactSurface(
         onClick = onClick,
         shape = CircleShape,
         color = containerColor,
@@ -1523,7 +1522,7 @@ private fun SoundCueToggleRow(
             style = MaterialTheme.typography.bodyMedium,
             modifier = Modifier.weight(1f),
         )
-        ZeronTonalCircleButton(
+        SkeinTonalCircleButton(
             icon = Icons.AutoMirrored.Outlined.VolumeUp,
             contentDescription = skeinString(SkeinStr.settings_sound_test),
             onClick = onPreview,
@@ -1537,7 +1536,7 @@ private fun SoundCueToggleRow(
             checked = checked,
             enabled = enabled,
             onCheckedChange = onCheckedChange,
-            colors = zeronSwitchColors(),
+            colors = skeinSwitchColors(),
         )
     }
 }
@@ -1580,7 +1579,7 @@ private fun ThemePreviewTile(
         interactionSource = interactionSource,
         modifier = modifier
             .defaultMinSize(minHeight = 96.dp)
-            .zeronPressScale(interactionSource, pressedScale = 0.97f),
+            .skeinPressScale(interactionSource, pressedScale = 0.97f),
         shape = RoundedCornerShape(20.dp),
         color = cardFill,
         border = if (selected) BorderStroke(2.dp, borderColor) else null,
@@ -1760,11 +1759,11 @@ private fun buildRedactedDiagnosticsJson(uiState: SkeinUiState): String {
 @Preview
 @Composable
 private fun SettingsScreenPreview() {
-    SkeinThemeProvider(themeId = SkeinThemeId.ZERON_DARK) {
+    SkeinThemeProvider(themeId = SkeinThemeId.DUSK_DARK) {
         SettingsScreen(
             uiState = SkeinUiState(
                 language = AppLanguage.AUTO,
-                theme = SkeinThemeId.ZERON_DARK,
+                theme = SkeinThemeId.DUSK_DARK,
                 demoMode = true,
                 schemaVersion = "v1",
             ),

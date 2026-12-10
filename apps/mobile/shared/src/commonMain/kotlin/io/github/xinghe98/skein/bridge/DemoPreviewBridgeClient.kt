@@ -983,8 +983,14 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
         force: Boolean,
     ): Result<List<HarnessInfo>> = runCatching {
         val all = defaultDemoHarnesses()
-        val filter = harness.trim()
-        if (filter.isEmpty()) all else all.filter { it.kind == filter }
+        _state.update { cur ->
+            val updatedHosts = cur.snapshot.hosts.map { hs ->
+                if (hs.host.id == hostId) hs.copy(harnesses = all) else hs
+            }
+            cur.copy(snapshot = cur.snapshot.copy(hosts = updatedHosts))
+        }
+        val filter = harness.trim().lowercase()
+        if (filter.isEmpty()) all else all.filter { it.kind.equals(filter, ignoreCase = true) }
     }
 
     override suspend fun startTurnWithAttachments(
@@ -2053,9 +2059,9 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                     PlanStep("p3", "Document E2EE Relay fallback guarantees", ProtocolConstants.PLAN_PENDING),
                 ),
                 sessTrain.id to listOf(
-                    PlanStep("t1", "Calibrate FP8 activation scales", ProtocolConstants.PLAN_DONE),
-                    PlanStep("t2", "Export Parquet shard metrics", ProtocolConstants.PLAN_IN_PROGRESS),
-                    PlanStep("t3", "Verify schema against eval harness", ProtocolConstants.PLAN_PENDING),
+                    PlanStep("e1", "Calibrate FP8 activation scales", ProtocolConstants.PLAN_DONE),
+                    PlanStep("e2", "Export Parquet shard metrics", ProtocolConstants.PLAN_IN_PROGRESS),
+                    PlanStep("e3", "Verify schema against eval harness", ProtocolConstants.PLAN_PENDING),
                 ),
             )
 

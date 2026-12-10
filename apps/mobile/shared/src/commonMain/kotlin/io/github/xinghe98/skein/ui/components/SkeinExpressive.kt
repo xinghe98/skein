@@ -75,21 +75,21 @@ import androidx.compose.ui.unit.sp
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
-import io.github.xinghe98.skein.ui.theme.zeronPressScale
+import io.github.xinghe98.skein.ui.theme.skeinPressScale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/** Vertical gap between adjacent segmented rows in a Zeron mobile list group. */
-val ZeronSegmentedGap: Dp = 2.dp
+/** Vertical gap between adjacent segmented rows in a mobile list group. */
+val SkeinSegmentedGap: Dp = 2.dp
 
 /** Extra bottom content padding so lists scroll cleanly past the floating bottom nav bar + FAB. */
-val ZeronFloatingChromeBottomPadding: Dp = 120.dp
+val SkeinFloatingChromeBottomPadding: Dp = 120.dp
 
 /**
- * Zeron mobile segmented corner geometry: outer group corners 24.dp, inner adjacent seams 6.dp.
+ * Mobile segmented corner geometry: outer group corners 24.dp, inner adjacent seams 6.dp.
  * Single-item groups get 24.dp on all corners.
  */
-fun zeronSegmentShape(
+fun skeinSegmentShape(
     index: Int,
     count: Int,
     outer: Dp = 24.dp,
@@ -106,10 +106,10 @@ fun zeronSegmentShape(
 }
 
 /**
- * Zeron expressive large screen header (`displaySmall` title + optional subtitle + circular tonal actions).
+ * Expressive large screen header (`displaySmall` title + optional subtitle + circular tonal actions).
  */
 @Composable
-fun ZeronScreenHeader(
+fun SkeinScreenHeader(
     title: String,
     subtitle: String? = null,
     modifier: Modifier = Modifier,
@@ -164,7 +164,7 @@ fun ZeronScreenHeader(
  * Avoids Material 3 clickable Surface's 48.dp background inflation while keeping tactile press micro-scale.
  */
 @Composable
-fun ZeronBackButton(
+fun SkeinBackButton(
     onClick: () -> Unit,
     contentDescription: String,
     modifier: Modifier = Modifier,
@@ -177,7 +177,7 @@ fun ZeronBackButton(
         modifier = modifier
             .size(size)
             .clip(CircleShape)
-            .zeronPressScale(interactionSource, pressedScale = 0.88f)
+            .skeinPressScale(interactionSource, pressedScale = 0.88f)
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -200,7 +200,7 @@ fun ZeronBackButton(
  * minimumInteractiveComponentSize. Use for pills, context chips, compact header actions, and keycaps.
  */
 @Composable
-fun ZeronCompactSurface(
+fun SkeinCompactSurface(
     onClick: () -> Unit,
     shape: Shape,
     color: Color,
@@ -216,7 +216,7 @@ fun ZeronCompactSurface(
         modifier = modifier
             .then(
                 if (enabled) {
-                    Modifier.zeronPressScale(interactionSource, pressedScale = pressedScale)
+                    Modifier.skeinPressScale(interactionSource, pressedScale = pressedScale)
                 } else {
                     Modifier
                 },
@@ -238,12 +238,12 @@ fun ZeronCompactSurface(
 }
 
 /**
- * Zeron compact circular icon button (`36.dp` default), with tactile press scale and optional badge count.
+ * Compact circular icon button (`36.dp` default), with tactile press scale and optional badge count.
  * Uses a direct clipped Box instead of Material 3 clickable Surface so small icon buttons never
  * inflate their painted background circle to 48.dp.
  */
 @Composable
-fun ZeronTonalCircleButton(
+fun SkeinTonalCircleButton(
     icon: ImageVector,
     contentDescription: String?,
     onClick: () -> Unit,
@@ -275,7 +275,7 @@ fun ZeronTonalCircleButton(
                 .size(size)
                 .then(
                     if (enabled) {
-                        Modifier.zeronPressScale(interactionSource, pressedScale = 0.92f)
+                        Modifier.skeinPressScale(interactionSource, pressedScale = 0.92f)
                     } else {
                         Modifier
                     },
@@ -321,10 +321,10 @@ fun ZeronTonalCircleButton(
 }
 
 /**
- * Zeron section header (`titleSmall` accent color, optional count badge, animated collapse chevron).
+ * Section header (`titleSmall` accent color, optional count badge, animated collapse chevron).
  */
 @Composable
-fun ZeronSectionHeader(
+fun SkeinSectionHeader(
     title: String,
     modifier: Modifier = Modifier,
     count: Int? = null,
@@ -391,10 +391,10 @@ fun ZeronSectionHeader(
 }
 
 /**
- * Zeron segmented group container with 2.dp vertical spacing and 16.dp outer horizontal margin.
+ * Segmented group container with 2.dp vertical spacing and 16.dp outer horizontal margin.
  */
 @Composable
-fun ZeronSegmentedGroup(
+fun SkeinSegmentedGroup(
     count: Int,
     modifier: Modifier = Modifier,
     horizontalPadding: Dp = 16.dp,
@@ -406,24 +406,24 @@ fun ZeronSegmentedGroup(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = horizontalPadding),
-        verticalArrangement = Arrangement.spacedBy(ZeronSegmentedGap),
+        verticalArrangement = Arrangement.spacedBy(SkeinSegmentedGap),
     ) {
         for (i in 0 until count) {
-            item(i, zeronSegmentShape(i, count, outer = outerRadius, inner = innerRadius))
+            item(i, skeinSegmentShape(i, count, outer = outerRadius, inner = innerRadius))
         }
     }
 }
 
 /**
- * Zeron tonal segmented row surface with animated selected/pressed plate and subtle micro-scale.
+ * Tonal segmented row surface with animated selected/pressed plate and subtle micro-scale.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun ZeronSegmentedRow(
+fun SkeinSegmentedRow(
     shape: Shape,
     modifier: Modifier = Modifier,
     selected: Boolean = false,
-    containerColor: Color = SkeinTheme.zeronCardBg,
+    containerColor: Color = SkeinTheme.cardBg,
     selectedContainerColor: Color = MaterialTheme.colorScheme.secondaryContainer,
     contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
     onClick: (() -> Unit)? = null,
@@ -465,7 +465,7 @@ fun ZeronSegmentedRow(
             .fillMaxWidth()
             .then(
                 if (onClick != null || onLongClick != null) {
-                    Modifier.zeronPressScale(interactionSource, pressedScale = 0.985f)
+                    Modifier.skeinPressScale(interactionSource, pressedScale = 0.985f)
                 } else {
                     Modifier
                 },
@@ -482,10 +482,10 @@ fun ZeronSegmentedRow(
 }
 
 /**
- * Zeron soft tinted squircle icon tile (40.dp default, 14% accent/neutral wash).
+ * Soft tinted squircle icon tile (40.dp default, 14% accent/neutral wash).
  */
 @Composable
-fun ZeronIconTile(
+fun SkeinIconTile(
     icon: ImageVector,
     tint: Color = SkeinTheme.colors.accent,
     modifier: Modifier = Modifier,
@@ -511,10 +511,10 @@ fun ZeronIconTile(
 }
 
 /**
- * Zeron 46.dp rounded squircle harness tile tinted by stable project identity palette.
+ * 46.dp rounded squircle harness tile tinted by stable project identity palette.
  */
 @Composable
-fun ZeronHarnessTile(
+fun SkeinHarnessTile(
     harness: String,
     projectName: String,
     modifier: Modifier = Modifier,
@@ -548,10 +548,10 @@ fun ZeronHarnessTile(
 }
 
 /**
- * Compact Zeron project identity squircle for session row sublines (18.dp default).
+ * Compact project identity squircle for session row sublines (18.dp default).
  */
 @Composable
-fun ZeronProjectTile(
+fun SkeinProjectTile(
     name: String,
     modifier: Modifier = Modifier,
     size: Dp = 18.dp,
@@ -584,11 +584,11 @@ fun ZeronProjectTile(
 }
 
 /**
- * Zeron interactive filter pill (`34.dp` compact height, `CircleShape`, animated color + embedded count pill).
- * Uses [ZeronCompactSurface] so Material 3 never inflates its painted background to 48.dp.
+ * Interactive filter pill (`34.dp` compact height, `CircleShape`, animated color + embedded count pill).
+ * Uses [SkeinCompactSurface] so Material 3 never inflates its painted background to 48.dp.
  */
 @Composable
-fun ZeronPill(
+fun SkeinActionPill(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
@@ -602,14 +602,14 @@ fun ZeronPill(
     val container by animateColorAsState(
         targetValue = if (selected) colors.accent else MaterialTheme.colorScheme.surfaceContainerHigh,
         animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
-        label = "zeron-pill-bg",
+        label = "skein-pill-bg",
     )
     val fg by animateColorAsState(
         targetValue = if (selected) colors.accentText else colors.text,
         animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
-        label = "zeron-pill-fg",
+        label = "skein-pill-fg",
     )
-    ZeronCompactSurface(
+    SkeinCompactSurface(
         onClick = onClick,
         shape = CircleShape,
         color = container,
@@ -665,12 +665,12 @@ fun ZeronPill(
 }
 
 /**
- * Zeron physics-interpolated sliding pill switcher (`44.dp` CircleShape track + spring-animated thumb).
- * Inspired directly by Zeron's `ProviderSwitcher` for `[Chat|Diff|Files|Plan]`, `[Attention|Projects]`,
+ * Physics-interpolated sliding pill switcher (`44.dp` CircleShape track + spring-animated thumb).
+ * Used for `[Chat|Diff|Files|Plan]`, `[Attention|Projects]`,
  * Harness tabs, and Settings segmented options.
  */
 @Composable
-fun ZeronSlidingPillBar(
+fun SkeinSlidingPillBar(
     labels: List<String>,
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
@@ -818,10 +818,10 @@ fun ZeronSlidingPillBar(
 }
 
 /**
- * Zeron floating search pill bar (`56.dp`, `CircleShape`, `surfaceContainerHigh`).
+ * Floating search pill bar (`56.dp`, `CircleShape`, `surfaceContainerHigh`).
  */
 @Composable
-fun ZeronSearchPillBar(
+fun SkeinSearchPillBar(
     placeholder: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -840,7 +840,7 @@ fun ZeronSearchPillBar(
             .padding(horizontal = 16.dp, vertical = 8.dp)
             .fillMaxWidth()
             .height(54.dp)
-            .zeronPressScale(interactionSource, pressedScale = 0.99f),
+            .skeinPressScale(interactionSource, pressedScale = 0.99f),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 8.dp),
@@ -867,7 +867,7 @@ fun ZeronSearchPillBar(
     }
 }
 
-data class ZeronFloatingNavItem(
+data class SkeinFloatingNavItem(
     val label: String,
     val icon: ImageVector,
     val selected: Boolean,
@@ -876,12 +876,12 @@ data class ZeronFloatingNavItem(
 )
 
 /**
- * Zeron floating capsule bottom navigation bar (`RoundedCornerShape(36.dp)`) with physics-driven
+ * Floating capsule bottom navigation bar (`RoundedCornerShape(36.dp)`) with physics-driven
  * sliding active pill indicator (`RoundedCornerShape(30.dp)`).
  */
 @Composable
-fun ZeronFloatingNavBar(
-    items: List<ZeronFloatingNavItem>,
+fun SkeinFloatingNavBar(
+    items: List<SkeinFloatingNavItem>,
     modifier: Modifier = Modifier,
     trailing: (@Composable () -> Unit)? = null,
 ) {
@@ -950,7 +950,7 @@ fun ZeronFloatingNavBar(
                                 .weight(1f)
                                 .onGloballyPositioned { coords -> bounds[idx] = coords.boundsInParent() }
                                 .clip(RoundedCornerShape(30.dp))
-                                .zeronPressScale(interaction, pressedScale = 0.95f)
+                                .skeinPressScale(interaction, pressedScale = 0.95f)
                                 .clickable(
                                     interactionSource = interaction,
                                     indication = null,
@@ -1011,7 +1011,7 @@ fun ZeronFloatingNavBar(
  * Smoothly fades background color behind the status bar as the list scrolls under it.
  */
 @Composable
-fun BoxScope.ZeronStatusBarScrim(
+fun BoxScope.SkeinStatusBarScrim(
     scrolled: Boolean,
     color: Color = SkeinTheme.colors.background,
 ) {
@@ -1019,7 +1019,7 @@ fun BoxScope.ZeronStatusBarScrim(
     val scrimColor by animateColorAsState(
         targetValue = if (scrolled) color else color.copy(alpha = 0f),
         animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
-        label = "zeron-status-scrim",
+        label = "skein-status-scrim",
     )
     Box(
         modifier = Modifier
@@ -1035,7 +1035,7 @@ fun BoxScope.ZeronStatusBarScrim(
  * underneath floating composers and floating navigation bars.
  */
 @Composable
-fun BoxScope.ZeronBottomGradientScrim(
+fun BoxScope.SkeinBottomGradientScrim(
     height: Dp,
     fadeHeight: Dp = 44.dp,
     color: Color = SkeinTheme.colors.background,
@@ -1058,10 +1058,10 @@ fun BoxScope.ZeronBottomGradientScrim(
 }
 
 /**
- * Zeron pill-shaped status banner (e.g., offline / syncing / queued notice above composer).
+ * Pill-shaped status banner (e.g., offline / syncing / queued notice above composer).
  */
 @Composable
-fun ZeronStatusBannerPill(
+fun SkeinStatusBannerPill(
     text: String,
     modifier: Modifier = Modifier,
     containerColor: Color = MaterialTheme.colorScheme.secondaryContainer,
@@ -1101,10 +1101,10 @@ fun ZeronStatusBannerPill(
 }
 
 /**
- * Clean Zeron empty state (icon + expressive title + optional body + optional pill action).
+ * Clean empty state (icon + expressive title + optional body + optional pill action).
  */
 @Composable
-fun ZeronEmptyState(
+fun SkeinEmptyState(
     icon: ImageVector,
     title: String,
     modifier: Modifier = Modifier,

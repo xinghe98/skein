@@ -70,22 +70,22 @@ import io.github.xinghe98.skein.protocol.PlanStep
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.state.SkeinUiActions
 import io.github.xinghe98.skein.state.SkeinUiState
+import io.github.xinghe98.skein.ui.components.SkeinCompactSurface
+import io.github.xinghe98.skein.ui.components.SkeinEmptyState
+import io.github.xinghe98.skein.ui.components.SkeinIconTile
 import io.github.xinghe98.skein.ui.components.SkeinPill
-import io.github.xinghe98.skein.ui.components.ZeronCompactSurface
-import io.github.xinghe98.skein.ui.components.ZeronEmptyState
-import io.github.xinghe98.skein.ui.components.ZeronIconTile
-import io.github.xinghe98.skein.ui.components.ZeronSegmentedGap
-import io.github.xinghe98.skein.ui.components.ZeronSegmentedGroup
-import io.github.xinghe98.skein.ui.components.ZeronSegmentedRow
-import io.github.xinghe98.skein.ui.components.ZeronTonalCircleButton
+import io.github.xinghe98.skein.ui.components.SkeinSegmentedGap
+import io.github.xinghe98.skein.ui.components.SkeinSegmentedGroup
+import io.github.xinghe98.skein.ui.components.SkeinSegmentedRow
+import io.github.xinghe98.skein.ui.components.SkeinTonalCircleButton
 import io.github.xinghe98.skein.ui.components.skeinPrimaryButtonColors
-import io.github.xinghe98.skein.ui.components.zeronSegmentShape
+import io.github.xinghe98.skein.ui.components.skeinSegmentShape
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.SkeinTokens
 import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
-import io.github.xinghe98.skein.ui.theme.zeronPressScale
+import io.github.xinghe98.skein.ui.theme.skeinPressScale
 
 @Composable
 fun EditablePlanPane(
@@ -149,13 +149,13 @@ fun EditablePlanPane(
             .fillMaxSize()
             .background(colors.background),
     ) {
-        // Zeron progress header card
+        // Progress header card
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             shape = RoundedCornerShape(22.dp),
-            color = SkeinTheme.zeronCardBg,
+            color = SkeinTheme.cardBg,
         ) {
             Column(
                 modifier = Modifier
@@ -189,7 +189,7 @@ fun EditablePlanPane(
                         )
                     }
 
-                    ZeronCompactSurface(
+                    SkeinCompactSurface(
                         onClick = {
                             if (isEditing) {
                                 editedSteps = snapshotSteps
@@ -249,12 +249,12 @@ fun EditablePlanPane(
                     .fillMaxWidth(),
                 contentAlignment = Alignment.Center,
             ) {
-                ZeronEmptyState(
+                SkeinEmptyState(
                     icon = Icons.Outlined.CheckCircle,
                     title = skeinString(SkeinStr.thread_tab_plan),
                     body = skeinString(SkeinStr.plan_empty_hint),
                     action = {
-                        ZeronCompactSurface(
+                        SkeinCompactSurface(
                             onClick = {
                                 editedSteps = snapshotSteps
                                 isEditing = true
@@ -296,7 +296,7 @@ fun EditablePlanPane(
             ) {
                 if (!isEditing) {
                     item(key = "plan-steps-read-group") {
-                        ZeronSegmentedGroup(
+                        SkeinSegmentedGroup(
                             count = snapshotSteps.size,
                             horizontalPadding = 12.dp,
                             outerRadius = 22.dp,
@@ -323,7 +323,7 @@ fun EditablePlanPane(
                         items = editedSteps,
                         key = { idx, step -> step.id.ifBlank { "edit-step-$idx" } },
                     ) { idx, step ->
-                        val shape = zeronSegmentShape(
+                        val shape = skeinSegmentShape(
                             index = idx,
                             count = editedSteps.size,
                             outer = 22.dp,
@@ -379,7 +379,7 @@ fun EditablePlanPane(
                                 },
                             )
                             if (idx < editedSteps.lastIndex) {
-                                Spacer(Modifier.height(ZeronSegmentedGap))
+                                Spacer(Modifier.height(SkeinSegmentedGap))
                             }
                         }
                     }
@@ -391,7 +391,7 @@ fun EditablePlanPane(
                                 .fillMaxWidth()
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                             shape = RoundedCornerShape(22.dp),
-                            color = SkeinTheme.zeronCardBg,
+                            color = SkeinTheme.cardBg,
                         ) {
                             Row(
                                 modifier = Modifier
@@ -423,7 +423,7 @@ fun EditablePlanPane(
                                         unfocusedContainerColor = colors.surfaceInset,
                                     ),
                                 )
-                                ZeronTonalCircleButton(
+                                SkeinTonalCircleButton(
                                     icon = Icons.Outlined.Add,
                                     contentDescription = skeinString(SkeinStr.plan_add_step_btn),
                                     onClick = {
@@ -453,7 +453,7 @@ fun EditablePlanPane(
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-                color = SkeinTheme.zeronSheetBg,
+                color = SkeinTheme.sheetBg,
             ) {
                 Row(
                     modifier = Modifier
@@ -478,7 +478,7 @@ fun EditablePlanPane(
                         modifier = Modifier
                             .weight(1f)
                             .defaultMinSize(minHeight = 48.dp)
-                            .zeronPressScale(saveInteraction, pressedScale = 0.96f),
+                            .skeinPressScale(saveInteraction, pressedScale = 0.96f),
                     ) {
                         Box(
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
@@ -506,7 +506,7 @@ fun EditablePlanPane(
                         modifier = Modifier
                             .weight(1.4f)
                             .defaultMinSize(minHeight = 48.dp)
-                            .zeronPressScale(sendInteraction, pressedScale = 0.96f),
+                            .skeinPressScale(sendInteraction, pressedScale = 0.96f),
                         shape = CircleShape,
                         colors = skeinPrimaryButtonColors(),
                     ) {
@@ -548,7 +548,7 @@ private fun PlanStepReadRow(
     )
     val isDeemphasized = step.status == ProtocolConstants.PLAN_SKIPPED || step.status == ProtocolConstants.PLAN_DONE
 
-    ZeronSegmentedRow(
+    SkeinSegmentedRow(
         shape = shape,
         onClick = onToggleStatus,
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
@@ -558,7 +558,7 @@ private fun PlanStepReadRow(
             verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            ZeronIconTile(
+            SkeinIconTile(
                 icon = meta.icon,
                 tint = animatedTint,
                 size = 36.dp,
@@ -606,7 +606,7 @@ private fun PlanStepEditRow(
         label = "plan-edit-tint",
     )
 
-    ZeronSegmentedRow(
+    SkeinSegmentedRow(
         shape = shape,
         contentPadding = PaddingValues(14.dp),
     ) {
@@ -627,7 +627,7 @@ private fun PlanStepEditRow(
                 )
 
                 // Status cycle pill (pending -> in_progress -> done -> skipped -> pending)
-                ZeronCompactSurface(
+                SkeinCompactSurface(
                     onClick = onCycleStatus,
                     shape = CircleShape,
                     color = lerp(colors.surfaceInset, animatedTint, 0.16f),
@@ -658,7 +658,7 @@ private fun PlanStepEditRow(
 
                 Spacer(modifier = Modifier.weight(1f))
 
-                ZeronTonalCircleButton(
+                SkeinTonalCircleButton(
                     icon = Icons.Outlined.ArrowUpward,
                     contentDescription = skeinString(SkeinStr.pty_key_up),
                     onClick = onMoveUp,
@@ -666,7 +666,7 @@ private fun PlanStepEditRow(
                     size = 32.dp,
                     iconSize = 15.dp,
                 )
-                ZeronTonalCircleButton(
+                SkeinTonalCircleButton(
                     icon = Icons.Outlined.ArrowDownward,
                     contentDescription = skeinString(SkeinStr.pty_key_down),
                     onClick = onMoveDown,
@@ -674,7 +674,7 @@ private fun PlanStepEditRow(
                     size = 32.dp,
                     iconSize = 15.dp,
                 )
-                ZeronTonalCircleButton(
+                SkeinTonalCircleButton(
                     icon = Icons.Outlined.Delete,
                     contentDescription = skeinString(SkeinStr.plan_delete_step_cd),
                     onClick = onDelete,

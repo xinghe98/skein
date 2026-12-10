@@ -113,12 +113,12 @@ func TestDesignTokensSingleSourceValidity(t *testing.T) {
 		name string
 		dark bool
 	}{
-		{"t3_dark", "T3 Dark", true},
+		{"skein_dark", "Skein Dark", true},
 		{"everforest", "Everforest", true},
 		{"gruvbox", "Gruvbox", true},
-		{"t3_light", "T3 Light", false},
-		{"zeron_dark", "Zeron Dark", true},
-		{"zeron_light", "Zeron Light", false},
+		{"skein_light", "Skein Light", false},
+		{"dusk_dark", "Dusk Dark", true},
+		{"dusk_light", "Dusk Light", false},
 	}
 	if len(spec.Themes) != len(wantThemes) {
 		t.Fatalf("themes len = %d, want %d", len(spec.Themes), len(wantThemes))
@@ -599,12 +599,12 @@ func TestGeneratedArtifactsFormatAndContracts(t *testing.T) {
 		generatedBanner,
 		"import SwiftUI",
 		"public struct SkeinWidgetPalette: Sendable",
-		"public static let t3Dark = SkeinWidgetPalette(",
+		"public static let skeinDark = SkeinWidgetPalette(",
 		"public static let everforest = SkeinWidgetPalette(",
 		"public static let gruvbox = SkeinWidgetPalette(",
-		"public static let t3Light = SkeinWidgetPalette(",
-		"public static let zeronDark = SkeinWidgetPalette(",
-		"public static let zeronLight = SkeinWidgetPalette(",
+		"public static let skeinLight = SkeinWidgetPalette(",
+		"public static let duskDark = SkeinWidgetPalette(",
+		"public static let duskLight = SkeinWidgetPalette(",
 		"public static func forThemeId(_ id: String) -> SkeinWidgetPalette",
 	} {
 		if !strings.Contains(swiftColors, needle) {

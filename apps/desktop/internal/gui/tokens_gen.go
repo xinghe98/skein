@@ -52,7 +52,7 @@ type GeneratedQRMetrics struct {
 	QuietZoneModules int
 }
 
-// GeneratedButtonMetrics holds Zeron monochrome primary/secondary button tokens from design/tokens.json.
+// GeneratedButtonMetrics holds monochrome primary/secondary button tokens from design/tokens.json.
 type GeneratedButtonMetrics struct {
 	DarkPrimaryBg             string
 	DarkPrimaryHoverBg        string
@@ -204,8 +204,8 @@ var generatedTokenMetrics = GeneratedTokenMetrics{
 
 var generatedOrderedThemes = []GeneratedThemePalette{
 	{
-		ID:            "t3_dark",
-		Name:          "T3 Dark",
+		ID:            "skein_dark",
+		Name:          "Skein Dark",
 		Dark:          true,
 		Background:    "#0F1115",
 		Surface:       "#181B22",
@@ -297,8 +297,8 @@ var generatedOrderedThemes = []GeneratedThemePalette{
 		EffortMax:     "#FE8019",
 	},
 	{
-		ID:            "t3_light",
-		Name:          "T3 Light",
+		ID:            "skein_light",
+		Name:          "Skein Light",
 		Dark:          false,
 		Background:    "#F8FAFC",
 		Surface:       "#FFFFFF",
@@ -328,8 +328,8 @@ var generatedOrderedThemes = []GeneratedThemePalette{
 		EffortMax:     "#B93829",
 	},
 	{
-		ID:            "zeron_dark",
-		Name:          "Zeron Dark",
+		ID:            "dusk_dark",
+		Name:          "Dusk Dark",
 		Dark:          true,
 		Background:    "#101014",
 		Surface:       "#16161B",
@@ -359,8 +359,8 @@ var generatedOrderedThemes = []GeneratedThemePalette{
 		EffortMax:     "#E08360",
 	},
 	{
-		ID:            "zeron_light",
-		Name:          "Zeron Light",
+		ID:            "dusk_light",
+		Name:          "Dusk Light",
 		Dark:          false,
 		Background:    "#F6F6F9",
 		Surface:       "#FFFFFF",

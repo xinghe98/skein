@@ -393,7 +393,7 @@ func seedSmokeProjects() ([]*projectGroup, []protocol.DiffFileStat, []protocol.P
 			},
 			Branches: []protocol.BranchRef{
 				{Name: "main", Current: true, IsDefault: true, WorktreeID: "wt-skein-main", WorktreePath: "~/workspace/skein"},
-				{Name: "feat/zeron-composer"},
+				{Name: "feat/composer-controls"},
 			},
 			Threads: []*threadItem{skeinSmoke},
 		},
@@ -442,7 +442,7 @@ func seedSmokeProjects() ([]*projectGroup, []protocol.DiffFileStat, []protocol.P
 	plan := []protocol.PlanStep{
 		{ID: "0.1", Title: "Initialize go.mod, mygo.json & bilingual locales", Status: "done"},
 		{ID: "0.2", Title: "Freeze pkg/protocol DTOs & Antigravity ACP guard", Status: "done"},
-		{ID: "0.3", Title: "Verify T3 Code native window & 120Hz frame stats", Status: "in_progress"},
+		{ID: "0.3", Title: "Verify Skein native window & 120Hz frame stats", Status: "in_progress"},
 	}
 
 	return groups, files, plan

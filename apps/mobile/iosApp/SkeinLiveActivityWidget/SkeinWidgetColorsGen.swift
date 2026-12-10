@@ -160,9 +160,9 @@ public struct SkeinWidgetPalette: Sendable, Equatable {
         )
     }
 
-    public static let t3Dark = SkeinWidgetPalette(
-        id: "t3_dark",
-        name: "T3 Dark",
+    public static let skeinDark = SkeinWidgetPalette(
+        id: "skein_dark",
+        name: "Skein Dark",
         isDark: true,
         background: srgb(0x0F1115),
         surface: srgb(0x181B22),
@@ -256,9 +256,9 @@ public struct SkeinWidgetPalette: Sendable, Equatable {
         effortMax: srgb(0xFE8019)
     )
 
-    public static let t3Light = SkeinWidgetPalette(
-        id: "t3_light",
-        name: "T3 Light",
+    public static let skeinLight = SkeinWidgetPalette(
+        id: "skein_light",
+        name: "Skein Light",
         isDark: false,
         background: srgb(0xF8FAFC),
         surface: srgb(0xFFFFFF),
@@ -288,9 +288,9 @@ public struct SkeinWidgetPalette: Sendable, Equatable {
         effortMax: srgb(0xB93829)
     )
 
-    public static let zeronDark = SkeinWidgetPalette(
-        id: "zeron_dark",
-        name: "Zeron Dark",
+    public static let duskDark = SkeinWidgetPalette(
+        id: "dusk_dark",
+        name: "Dusk Dark",
         isDark: true,
         background: srgb(0x101014),
         surface: srgb(0x16161B),
@@ -320,9 +320,9 @@ public struct SkeinWidgetPalette: Sendable, Equatable {
         effortMax: srgb(0xE08360)
     )
 
-    public static let zeronLight = SkeinWidgetPalette(
-        id: "zeron_light",
-        name: "Zeron Light",
+    public static let duskLight = SkeinWidgetPalette(
+        id: "dusk_light",
+        name: "Dusk Light",
         isDark: false,
         background: srgb(0xF6F6F9),
         surface: srgb(0xFFFFFF),
@@ -353,21 +353,21 @@ public struct SkeinWidgetPalette: Sendable, Equatable {
     )
 
     public static let orderedThemeIds: [String] = [
-        "t3_dark",
+        "skein_dark",
         "everforest",
         "gruvbox",
-        "t3_light",
-        "zeron_dark",
-        "zeron_light"
+        "skein_light",
+        "dusk_dark",
+        "dusk_light"
     ]
 
     public static let allPalettes: [SkeinWidgetPalette] = [
-        .t3Dark,
+        .skeinDark,
         .everforest,
         .gruvbox,
-        .t3Light,
-        .zeronDark,
-        .zeronLight
+        .skeinLight,
+        .duskDark,
+        .duskLight
     ]
 
     public static func forThemeId(_ id: String) -> SkeinWidgetPalette {
@@ -377,20 +377,20 @@ public struct SkeinWidgetPalette: Sendable, Equatable {
             .replacingOccurrences(of: " ", with: "_")
             .replacingOccurrences(of: "-", with: "_")
         switch normalized {
-        case "t3_dark", "t3dark":
-            return .t3Dark
+        case "skein_dark", "skeindark":
+            return .skeinDark
         case "everforest":
             return .everforest
         case "gruvbox":
             return .gruvbox
-        case "t3_light", "t3light":
-            return .t3Light
-        case "zeron_dark", "zerondark":
-            return .zeronDark
-        case "zeron_light", "zeronlight":
-            return .zeronLight
+        case "skein_light", "skeinlight":
+            return .skeinLight
+        case "dusk_dark", "duskdark":
+            return .duskDark
+        case "dusk_light", "dusklight":
+            return .duskLight
         default:
-            return .zeronLight
+            return .duskLight
         }
     }
 }

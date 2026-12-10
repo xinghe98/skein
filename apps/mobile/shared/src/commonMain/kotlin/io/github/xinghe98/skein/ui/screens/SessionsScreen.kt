@@ -5,7 +5,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -117,26 +116,26 @@ import io.github.xinghe98.skein.state.SkeinUiState
 import io.github.xinghe98.skein.ui.components.BrandLogo
 import io.github.xinghe98.skein.ui.components.DiffStatsText
 import io.github.xinghe98.skein.ui.components.RiskBoundaryBadge
+import io.github.xinghe98.skein.ui.components.SkeinActionPill
+import io.github.xinghe98.skein.ui.components.SkeinCompactSurface
+import io.github.xinghe98.skein.ui.components.SkeinEmptyState
+import io.github.xinghe98.skein.ui.components.SkeinFloatingChromeBottomPadding
+import io.github.xinghe98.skein.ui.components.SkeinHarnessTile
 import io.github.xinghe98.skein.ui.components.SkeinOutlinedCard
 import io.github.xinghe98.skein.ui.components.SkeinPill
-import io.github.xinghe98.skein.ui.components.ZeronCompactSurface
-import io.github.xinghe98.skein.ui.components.ZeronEmptyState
-import io.github.xinghe98.skein.ui.components.ZeronFloatingChromeBottomPadding
-import io.github.xinghe98.skein.ui.components.ZeronHarnessTile
-import io.github.xinghe98.skein.ui.components.ZeronPill
-import io.github.xinghe98.skein.ui.components.ZeronProjectTile
-import io.github.xinghe98.skein.ui.components.ZeronSearchPillBar
-import io.github.xinghe98.skein.ui.components.ZeronSectionHeader
-import io.github.xinghe98.skein.ui.components.ZeronSegmentedGap
-import io.github.xinghe98.skein.ui.components.ZeronSegmentedRow
-import io.github.xinghe98.skein.ui.components.ZeronStatusBarScrim
-import io.github.xinghe98.skein.ui.components.ZeronTonalCircleButton
+import io.github.xinghe98.skein.ui.components.SkeinProjectTile
+import io.github.xinghe98.skein.ui.components.SkeinSearchPillBar
+import io.github.xinghe98.skein.ui.components.SkeinSectionHeader
+import io.github.xinghe98.skein.ui.components.SkeinSegmentedGap
+import io.github.xinghe98.skein.ui.components.SkeinSegmentedRow
+import io.github.xinghe98.skein.ui.components.SkeinStatusBarScrim
+import io.github.xinghe98.skein.ui.components.SkeinTonalCircleButton
 import io.github.xinghe98.skein.ui.components.harnessShortName
 import io.github.xinghe98.skein.ui.components.resolveHarnessBrand
 import io.github.xinghe98.skein.ui.components.skeinOutlinedButtonColors
 import io.github.xinghe98.skein.ui.components.skeinPrimaryButtonColors
+import io.github.xinghe98.skein.ui.components.skeinSegmentShape
 import io.github.xinghe98.skein.ui.components.stripMarkdownForPreview
-import io.github.xinghe98.skein.ui.components.zeronSegmentShape
 import io.github.xinghe98.skein.ui.theme.BraidedThinkingIndicator
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
@@ -145,7 +144,6 @@ import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
 import io.github.xinghe98.skein.ui.theme.Space2
 import io.github.xinghe98.skein.ui.theme.Space3
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
-import io.github.xinghe98.skein.ui.theme.zeronPressScale
 import org.jetbrains.compose.ui.tooling.preview.Preview
 
 private val SearchPillTotalHeight = 70.dp
@@ -186,7 +184,7 @@ fun SessionsScreen(
         primary?.host?.name?.trim()?.take(1)?.uppercase()?.ifEmpty { "S" } ?: "S"
     }
 
-    // Unfiltered live counts for filter chip badges (Zeron liveCounts parity)
+    // Unfiltered live counts for filter chip badges
     val allUnarchived = remember(uiState.sessions) {
         uiState.sessions.filterNot { it.archived }
     }
@@ -313,7 +311,7 @@ fun SessionsScreen(
     val bottomContentPadding = if (compactPane) {
         84.dp
     } else {
-        ZeronFloatingChromeBottomPadding + 56.dp + navBarBottom
+        SkeinFloatingChromeBottomPadding + 56.dp + navBarBottom
     }
 
     Box(
@@ -363,9 +361,9 @@ fun SessionsScreen(
                 }
             }
 
-            // Touch-ergonomic 6-mode Group By + 2-mode Sort By Zeron pill trigger (>= 48.dp)
+            // Touch-ergonomic 6-mode Group By + 2-mode Sort By pill trigger (>= 48.dp)
             item(key = "group-sort-trigger") {
-                ZeronGroupSortTrigger(
+                SkeinGroupSortTrigger(
                     activeMode = uiState.groupMode,
                     activeSort = uiState.sortOrder,
                     onSelectMode = actions.onSetGroupMode,
@@ -374,7 +372,7 @@ fun SessionsScreen(
                 )
             }
 
-            // Scrollable ZeronPill status filter strip
+            // Scrollable status filter pill strip
             item(key = "filters") {
                 Row(
                     modifier = Modifier
@@ -384,24 +382,24 @@ fun SessionsScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    ZeronPill(
+                    SkeinActionPill(
                         label = skeinString(SkeinStr.sessions_filter_all),
                         selected = uiState.sessionFilter == SessionFilter.ALL,
                         onClick = { actions.onSelectSessionFilter(SessionFilter.ALL) },
                     )
-                    ZeronPill(
+                    SkeinActionPill(
                         label = skeinString(SkeinStr.sessions_filter_needs_approval),
                         selected = uiState.sessionFilter == SessionFilter.NEEDS_APPROVAL,
                         onClick = { actions.onSelectSessionFilter(SessionFilter.NEEDS_APPROVAL) },
                         count = needsApprovalBadgeCount,
                     )
-                    ZeronPill(
+                    SkeinActionPill(
                         label = skeinString(SkeinStr.sessions_filter_running),
                         selected = uiState.sessionFilter == SessionFilter.RUNNING,
                         onClick = { actions.onSelectSessionFilter(SessionFilter.RUNNING) },
                         count = runningBadgeCount,
                     )
-                    ZeronPill(
+                    SkeinActionPill(
                         label = skeinString(SkeinStr.sessions_filter_idle),
                         selected = uiState.sessionFilter == SessionFilter.IDLE,
                         onClick = { actions.onSelectSessionFilter(SessionFilter.IDLE) },
@@ -439,7 +437,7 @@ fun SessionsScreen(
                         if (needsYouList.isNotEmpty()) {
                             item(key = "header-needs-you") {
                                 val hasError = needsYouList.any { it.status == ProtocolConstants.SESSION_ERROR }
-                                ZeronSectionHeader(
+                                SkeinSectionHeader(
                                     title = stripParenCount(
                                         skeinString(SkeinStr.sidebar_bucket_needs_you, needsYouList.size),
                                     ),
@@ -466,7 +464,7 @@ fun SessionsScreen(
                                     },
                                 )
                             }
-                            zeronSessionBucketItems(
+                            skeinSessionBucketItems(
                                 keyPrefix = "ny",
                                 sessions = needsYouList,
                                 uiState = uiState,
@@ -486,7 +484,7 @@ fun SessionsScreen(
                         // Bucket 2: Working (collapsible)
                         if (workingList.isNotEmpty()) {
                             item(key = "header-working") {
-                                ZeronSectionHeader(
+                                SkeinSectionHeader(
                                     title = stripParenCount(
                                         skeinString(SkeinStr.sidebar_bucket_working, workingList.size),
                                     ),
@@ -498,7 +496,7 @@ fun SessionsScreen(
                                 )
                             }
                             if (workingExpanded) {
-                                zeronSessionBucketItems(
+                                skeinSessionBucketItems(
                                     keyPrefix = "wk",
                                     sessions = workingList,
                                     uiState = uiState,
@@ -519,7 +517,7 @@ fun SessionsScreen(
                         // Bucket 3: Ready (collapsible)
                         if (readyList.isNotEmpty()) {
                             item(key = "header-ready") {
-                                ZeronSectionHeader(
+                                SkeinSectionHeader(
                                     title = stripParenCount(
                                         skeinString(SkeinStr.sidebar_bucket_ready, readyList.size),
                                     ),
@@ -531,7 +529,7 @@ fun SessionsScreen(
                                 )
                             }
                             if (readyExpanded) {
-                                zeronSessionBucketItems(
+                                skeinSessionBucketItems(
                                     keyPrefix = "rd",
                                     sessions = readyList,
                                     uiState = uiState,
@@ -551,7 +549,7 @@ fun SessionsScreen(
 
                         if (needsYouList.isEmpty() && workingList.isEmpty() && readyList.isEmpty()) {
                             item(key = "all-clear") {
-                                ZeronEmptyState(
+                                SkeinEmptyState(
                                     icon = Icons.Outlined.Forum,
                                     title = skeinString(SkeinStr.sidebar_all_clear),
                                     body = skeinString(SkeinStr.sessions_empty),
@@ -562,7 +560,7 @@ fun SessionsScreen(
                         // Bucket 4: Collapsible Archived Drawer
                         if (archivedSessions.isNotEmpty() || uiState.showArchivedSessions) {
                             item(key = "header-archived") {
-                                ZeronSectionHeader(
+                                SkeinSectionHeader(
                                     title = skeinString(SkeinStr.sidebar_archived_badge),
                                     count = archivedSessions.size,
                                     accentColor = tokens.statusMuted,
@@ -572,7 +570,7 @@ fun SessionsScreen(
                                 )
                             }
                             if (uiState.showArchivedSessions) {
-                                zeronSessionBucketItems(
+                                skeinSessionBucketItems(
                                     keyPrefix = "ar",
                                     sessions = archivedSessions,
                                     uiState = uiState,
@@ -615,7 +613,7 @@ fun SessionsScreen(
                         }
                     } else if (projectDisplayGroups.isEmpty()) {
                         item(key = "all-clear-proj") {
-                            ZeronEmptyState(
+                            SkeinEmptyState(
                                 icon = Icons.Outlined.Forum,
                                 title = skeinString(SkeinStr.sidebar_all_clear),
                                 body = skeinString(SkeinStr.sessions_empty),
@@ -659,7 +657,7 @@ fun SessionsScreen(
                                     } else {
                                         group.label.ifBlank { group.projectId }
                                     }
-                                    ZeronSectionHeader(
+                                    SkeinSectionHeader(
                                         title = orphanTitle,
                                         count = groupSessions.size,
                                         accentColor = colors.textMuted,
@@ -678,8 +676,8 @@ fun SessionsScreen(
                                                 .animateItem()
                                                 .padding(horizontal = horizontalPad, vertical = 2.dp),
                                         ) {
-                                            ZeronSegmentedRow(
-                                                shape = zeronSegmentShape(0, 1),
+                                            SkeinSegmentedRow(
+                                                shape = skeinSegmentShape(0, 1),
                                                 onClick = {
                                                     actions.onStartDraftSession(registeredProject.hostId, registeredProject.id, "")
                                                 },
@@ -705,7 +703,7 @@ fun SessionsScreen(
                                         }
                                     }
                                 } else {
-                                    zeronSessionBucketItems(
+                                    skeinSessionBucketItems(
                                         keyPrefix = "pj:${group.key}",
                                         sessions = groupSessions,
                                         uiState = uiState,
@@ -746,7 +744,7 @@ fun SessionsScreen(
                         }
                     } else if (displayGroups.isEmpty()) {
                         item(key = "all-clear-grouped") {
-                            ZeronEmptyState(
+                            SkeinEmptyState(
                                 icon = Icons.Outlined.Forum,
                                 title = skeinString(SkeinStr.sidebar_all_clear),
                                 body = skeinString(SkeinStr.sessions_empty),
@@ -768,7 +766,7 @@ fun SessionsScreen(
                                             ProtocolConstants.SIDEBAR_STATUS_WORKING -> tokens.statusWorking
                                             else -> tokens.statusDone
                                         }
-                                        ZeronClassifiedGroupHeader(
+                                        SkeinClassifiedGroupHeader(
                                             title = localizedStatusBucketLabel(group.label),
                                             count = groupSessions.size,
                                             collapsed = isCollapsed,
@@ -794,7 +792,7 @@ fun SessionsScreen(
                                         } else {
                                             group.label.ifBlank { group.hostId }
                                         }
-                                        ZeronClassifiedGroupHeader(
+                                        SkeinClassifiedGroupHeader(
                                             title = hostTitle,
                                             subtitlePill = localizedTransportLabel(group.subtitle),
                                             count = groupSessions.size,
@@ -806,7 +804,7 @@ fun SessionsScreen(
 
                                     else -> {
                                         val harnessKey = group.harness.ifBlank { group.label }
-                                        ZeronClassifiedGroupHeader(
+                                        SkeinClassifiedGroupHeader(
                                             title = localizedHarnessGroupLabel(harnessKey),
                                             count = groupSessions.size,
                                             collapsed = isCollapsed,
@@ -824,7 +822,7 @@ fun SessionsScreen(
                             }
 
                             if (!isCollapsed) {
-                                zeronSessionBucketItems(
+                                skeinSessionBucketItems(
                                     keyPrefix = "grp:${group.key}",
                                     sessions = groupSessions,
                                     uiState = uiState,
@@ -857,7 +855,7 @@ fun SessionsScreen(
                         }
                     } else if (recentSessions.isEmpty()) {
                         item(key = "all-clear-recent") {
-                            ZeronEmptyState(
+                            SkeinEmptyState(
                                 icon = Icons.Outlined.Forum,
                                 title = skeinString(SkeinStr.sidebar_all_clear),
                                 body = skeinString(SkeinStr.sessions_empty),
@@ -867,7 +865,7 @@ fun SessionsScreen(
                         item(key = "recent-spacer") {
                             Spacer(Modifier.height(6.dp))
                         }
-                        zeronSessionBucketItems(
+                        skeinSessionBucketItems(
                             keyPrefix = "recent",
                             sessions = recentSessions,
                             uiState = uiState,
@@ -888,10 +886,10 @@ fun SessionsScreen(
         }
 
         // Status bar fade scrim as list scrolls behind top bar
-        ZeronStatusBarScrim(scrolled = scrolled, color = containerBg)
+        SkeinStatusBarScrim(scrolled = scrolled, color = containerBg)
 
-        // Floating Zeron Search Pill Bar (hides on scroll down, glides back on scroll up / at top)
-        ZeronSearchPillBar(
+        // Floating search pill bar (hides on scroll down, glides back on scroll up / at top)
+        SkeinSearchPillBar(
             placeholder = skeinString(SkeinStr.sidebar_search_placeholder),
             onClick = actions.onOpenQuickPicker,
             modifier = Modifier
@@ -907,7 +905,7 @@ fun SessionsScreen(
                 )
             },
             trailing = {
-                ZeronTonalCircleButton(
+                SkeinTonalCircleButton(
                     icon = Icons.Outlined.CreateNewFolder,
                     contentDescription = skeinString(SkeinStr.sidebar_open_project),
                     onClick = actions.onOpenProjectModal,
@@ -997,7 +995,7 @@ fun SessionsScreen(
     }
 }
 
-private fun LazyListScope.zeronSessionBucketItems(
+private fun LazyListScope.skeinSessionBucketItems(
     keyPrefix: String,
     sessions: List<Session>,
     uiState: SkeinUiState,
@@ -1013,7 +1011,7 @@ private fun LazyListScope.zeronSessionBucketItems(
     onRequestRename: (Session) -> Unit,
 ) {
     itemsIndexed(sessions, key = { _, s -> "$keyPrefix:${s.id}" }) { index, session ->
-        val shape = zeronSegmentShape(index, sessions.size, outer = 24.dp, inner = 6.dp)
+        val shape = skeinSegmentShape(index, sessions.size, outer = 24.dp, inner = 6.dp)
         val pendingApprovals = approvalsBySession[session.id].orEmpty()
         val pendingApproval = pendingApprovals.firstOrNull()
             ?: uiState.digests[session.id]?.pendingApproval
@@ -1032,14 +1030,14 @@ private fun LazyListScope.zeronSessionBucketItems(
             modifier = Modifier
                 .animateItem()
                 .padding(horizontal = horizontalPad)
-                .padding(bottom = ZeronSegmentedGap),
+                .padding(bottom = SkeinSegmentedGap),
         ) {
             if (enableSwipeArchive && !session.archived) {
-                SwipeableZeronSessionRow(
+                SwipeableSkeinSessionRow(
                     shape = shape,
                     onArchive = { actions.onArchiveSession(session.id, true) },
                 ) {
-                    ZeronSessionRow(
+                    SkeinSessionRow(
                         session = session,
                         digest = uiState.digests[session.id],
                         projectName = projectName,
@@ -1059,7 +1057,7 @@ private fun LazyListScope.zeronSessionBucketItems(
                     )
                 }
             } else {
-                ZeronSessionRow(
+                SkeinSessionRow(
                     session = session,
                     digest = uiState.digests[session.id],
                     projectName = projectName,
@@ -1083,7 +1081,7 @@ private fun LazyListScope.zeronSessionBucketItems(
 }
 
 @Composable
-private fun ZeronGroupSortTrigger(
+private fun SkeinGroupSortTrigger(
     activeMode: SessionGroupMode,
     activeSort: SessionSortOrder,
     onSelectMode: (SessionGroupMode) -> Unit,
@@ -1095,7 +1093,7 @@ private fun ZeronGroupSortTrigger(
     var menuExpanded by remember { mutableStateOf(false) }
 
     Box(modifier = modifier.fillMaxWidth()) {
-        ZeronCompactSurface(
+        SkeinCompactSurface(
             onClick = { menuExpanded = true },
             shape = CircleShape,
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -1243,7 +1241,7 @@ private fun ZeronGroupSortTrigger(
 }
 
 @Composable
-private fun ZeronClassifiedGroupHeader(
+private fun SkeinClassifiedGroupHeader(
     title: String,
     count: Int,
     collapsed: Boolean,
@@ -1373,7 +1371,7 @@ private fun HostStatusTrigger(
         liveCount > 0 -> tokens.statusDone
         else -> tokens.statusMuted
     }
-    ZeronCompactSurface(
+    SkeinCompactSurface(
         onClick = onClick,
         shape = CircleShape,
         color = MaterialTheme.colorScheme.surfaceContainerHighest,
@@ -1407,7 +1405,7 @@ private fun HostStatusTrigger(
 }
 
 @Composable
-private fun SwipeableZeronSessionRow(
+private fun SwipeableSkeinSessionRow(
     shape: Shape,
     onArchive: () -> Unit,
     content: @Composable () -> Unit,
@@ -1451,7 +1449,7 @@ private fun SwipeableZeronSessionRow(
 }
 
 @Composable
-private fun ZeronSessionRow(
+private fun SkeinSessionRow(
     session: Session,
     digest: SessionDigest?,
     projectName: String,
@@ -1489,7 +1487,7 @@ private fun ZeronSessionRow(
     }
 
     Box {
-        ZeronSegmentedRow(
+        SkeinSegmentedRow(
             shape = shape,
             selected = selected,
             contentPadding = PaddingValues(
@@ -1507,14 +1505,14 @@ private fun ZeronSessionRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(if (compactPane) 10.dp else 13.dp),
             ) {
-                // Leading: Zeron 46.dp tinted squircle harness tile
-                ZeronHarnessTile(
+                // Leading: 46.dp tinted squircle harness tile
+                SkeinHarnessTile(
                     harness = session.harness,
                     projectName = projectName,
                     size = if (compactPane) 40.dp else 46.dp,
                 )
 
-                // Center: Bold 1-line title + Zeron project/branch subline + optional risk/overlap strip
+                // Center: Bold 1-line title + project/branch subline + optional risk/overlap strip
                 Column(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(3.dp),
@@ -1533,7 +1531,7 @@ private fun ZeronSessionRow(
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
                         if (showProjectBadge && projectName.isNotBlank()) {
-                            ZeronProjectTile(name = projectName, size = 16.dp)
+                            SkeinProjectTile(name = projectName, size = 16.dp)
                             Text(
                                 text = projectName,
                                 style = MaterialTheme.typography.bodyMedium,
@@ -1630,7 +1628,7 @@ private fun ZeronSessionRow(
                     }
                 }
 
-                // Trailing: Zeron StatusLabel (BraidedThinkingIndicator / warning / error / timestamp) + diff stats
+                // Trailing: status indicator (BraidedThinkingIndicator / warning / error / timestamp) + diff stats
                 Column(
                     horizontalAlignment = Alignment.End,
                     verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -1809,7 +1807,7 @@ private fun ProjectSectionHeader(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        ZeronProjectTile(
+        SkeinProjectTile(
             name = project.name.ifBlank { project.id },
             size = 26.dp,
         )
@@ -1948,7 +1946,7 @@ private fun RenameSessionDialog(
     var draftTitle by remember(currentTitle) { mutableStateOf(currentTitle) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = SkeinTheme.zeronSheetBg,
+        containerColor = SkeinTheme.sheetBg,
         icon = {
             Icon(
                 imageVector = Icons.Outlined.Edit,
@@ -2136,7 +2134,7 @@ private fun resolveWorkspaceRoot(
 private fun SessionsScreenPreview() {
     val state = remember { DemoPreviewBridgeClient().state }.collectAsState().value
     val snap = state.snapshot
-    SkeinThemeProvider(themeId = SkeinThemeId.ZERON_DARK) {
+    SkeinThemeProvider(themeId = SkeinThemeId.DUSK_DARK) {
         SessionsScreen(
             uiState = SkeinUiState(
                 hosts = snap.hosts,

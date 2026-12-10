@@ -80,11 +80,11 @@ func measureUnconstrainedSingleLineTextWidth(label string, fontSize float32, bol
 
 func TestModelPickerStage1AndStage2SymmetricMargins(t *testing.T) {
 	t.Run("live-en-US", func(t *testing.T) {
-		srv := newT3UXMockServer()
+		srv := newWorkbenchUXMockServer()
 		srv.sessions[0].Model = "gpt-5.3-codex"
 		srv.sessions[0].ReasoningEffort = "medium"
 
-		app, _, tt := setupT3UXLiveApp(t, srv, "")
+		app, _, tt := setupWorkbenchUXLiveApp(t, srv, "")
 		if err := tt.Click("Alpha root session"); err != nil {
 			t.Fatalf("select Alpha root session: %v", err)
 		}
@@ -401,7 +401,7 @@ func TestModelPickerAllFiveHarnessTabsFullNamesNoOverlap(t *testing.T) {
 }
 
 func TestModelPickerScrollableListStarButtonsClearOfScrollbarGutter(t *testing.T) {
-	srv := newT3UXMockServer()
+	srv := newWorkbenchUXMockServer()
 	caps := srv.sessions[0].Capabilities
 	efforts := []string{"low", "medium", "high", "xhigh"}
 
@@ -426,7 +426,7 @@ func TestModelPickerScrollableListStarButtonsClearOfScrollbarGutter(t *testing.T
 	srv.sessions[0].Model = "gemini-4-neon"
 	srv.sessions[0].ReasoningEffort = "xhigh"
 
-	app, _, tt := setupT3UXLiveApp(t, srv, "")
+	app, _, tt := setupWorkbenchUXLiveApp(t, srv, "")
 	if err := tt.Click("Alpha root session"); err != nil {
 		t.Fatalf("select Alpha root session: %v", err)
 	}

@@ -520,7 +520,7 @@ func (app *App) renderAccessChipAndPopover(_ ThemeSpec, _ *threadItem, compact b
 						}),
 					)
 
-					// Zeron-style orthogonal Plan mode switch row (stays open on toggle).
+					// Orthogonal Plan mode switch row (stays open on toggle).
 					planRow := ui.Row().Key("access-opt-plan").
 						Style(
 							s.Width(s.Fill),

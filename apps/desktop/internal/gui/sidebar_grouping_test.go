@@ -13,7 +13,7 @@ import (
 	"github.com/xinghe98/skein/pkg/protocol"
 )
 
-func TestT3SidebarThreeLineCardsNoProjectsOverviewAndBilingual(t *testing.T) {
+func TestSidebarThreeLineCardsNoProjectsOverviewAndBilingual(t *testing.T) {
 	cases := []struct {
 		locale          string
 		wantApproval    string
@@ -122,7 +122,7 @@ func TestT3SidebarThreeLineCardsNoProjectsOverviewAndBilingual(t *testing.T) {
 				t.Fatalf("[%s] default Projects view must not render bottom Working/Settled drawers; texts=%v", tc.locale, texts)
 			}
 
-			// 4. Attention (T3 Code V2 Inbox) view: 3-line thread cards + Working drawer + hidden Settled drawer.
+			// 4. Attention (Inbox) view: 3-line thread cards + Working drawer + hidden Settled drawer.
 			//    Line 1: 2-char project badge (SK/AP/TR) + project name + age or semantic status badge
 			//    Line 2: Thread title
 			//    Line 3: main (plain) or worktree branch + diff stats + colored brand logo (zero legacy diamond runes)
@@ -138,12 +138,12 @@ func TestT3SidebarThreeLineCardsNoProjectsOverviewAndBilingual(t *testing.T) {
 				tc.wantWorkingHdr,
 			} {
 				if !tt.HasText(want) {
-					t.Fatalf("[%s] T3 Attention sidebar missing %q; texts=%v", tc.locale, want, texts)
+					t.Fatalf("[%s] Attention sidebar missing %q; texts=%v", tc.locale, want, texts)
 				}
 			}
 			for _, brand := range []string{"Codex", "Antigravity", "OMP"} {
 				if !tt.HasText(brand) {
-					t.Fatalf("[%s] T3 sidebar missing colored brand logo %q; texts=%v", tc.locale, brand, texts)
+					t.Fatalf("[%s] sidebar missing colored brand logo %q; texts=%v", tc.locale, brand, texts)
 				}
 			}
 			for _, legacyGlyph := range []string{"◈", "◆", "✦"} {
@@ -160,24 +160,24 @@ func TestT3SidebarThreeLineCardsNoProjectsOverviewAndBilingual(t *testing.T) {
 				t.Fatalf("[%s] legacy '⎇' text glyph must not appear in sidebar; texts=%v", tc.locale, texts)
 			}
 
-			assertStrictNoTelemetryCopy(t, "sidebar-t3-"+tc.locale, texts)
+			assertStrictNoTelemetryCopy(t, "sidebar-attention-"+tc.locale, texts)
 		})
 	}
 }
 
-func TestT3SidebarWorkingAndSettledCollapsibleSections(t *testing.T) {
+func TestSidebarWorkingAndSettledCollapsibleSections(t *testing.T) {
 	now := time.Now().UTC()
 	srv := newUpgradeMockServer()
 	srv.projects = []protocol.Project{
 		{ID: "proj-postplan", HostID: srv.hostID, Name: "postplan", RootPath: "/ws/postplan", DefaultBranch: "main"},
-		{ID: "proj-t3code", HostID: srv.hostID, Name: "t3code", RootPath: "/ws/t3code", DefaultBranch: "main"},
+		{ID: "proj-workbench", HostID: srv.hostID, Name: "workbench", RootPath: "/ws/workbench", DefaultBranch: "main"},
 	}
 	srv.worktrees["proj-postplan"] = []protocol.WorktreeInfo{
 		{ID: "wt-pp-main", ProjectID: "proj-postplan", Name: "main", Path: "/ws/postplan", Branch: "main", IsMain: true},
-		{ID: "wt-pp-feat", ProjectID: "proj-postplan", Name: "wt-feat", Path: "/ws/postplan-feat", Branch: "t3/draft-links", IsMain: false},
+		{ID: "wt-pp-feat", ProjectID: "proj-postplan", Name: "wt-feat", Path: "/ws/postplan-feat", Branch: "feat/draft-links", IsMain: false},
 	}
-	srv.worktrees["proj-t3code"] = []protocol.WorktreeInfo{
-		{ID: "wt-t3-main", ProjectID: "proj-t3code", Name: "main", Path: "/ws/t3code", Branch: "main", IsMain: true},
+	srv.worktrees["proj-workbench"] = []protocol.WorktreeInfo{
+		{ID: "wt-wb-main", ProjectID: "proj-workbench", Name: "main", Path: "/ws/workbench", Branch: "main", IsMain: true},
 	}
 	srv.sessions = []protocol.Session{
 		{
@@ -191,7 +191,7 @@ func TestT3SidebarWorkingAndSettledCollapsibleSections(t *testing.T) {
 			CreatedAt: now.Add(-5 * time.Minute), UpdatedAt: now,
 		},
 		{
-			ID: "sess-settled-1", ProjectID: "proj-t3code", HostID: srv.hostID, WorktreeID: "wt-t3-main",
+			ID: "sess-settled-1", ProjectID: "proj-workbench", HostID: srv.hostID, WorktreeID: "wt-wb-main",
 			Title: "Built-in Screenshot Cropping", Harness: protocol.HarnessCodex, Status: protocol.SessionIdle,
 			CreatedAt: now.Add(-15 * time.Minute), UpdatedAt: now,
 		},
@@ -204,7 +204,7 @@ func TestT3SidebarWorkingAndSettledCollapsibleSections(t *testing.T) {
 	// S2: Settled drawer only holds older settled threads beyond the 12-item main list cap (zero duplication).
 	for i := 3; i <= 14; i++ {
 		srv.sessions = append(srv.sessions, protocol.Session{
-			ID: fmt.Sprintf("sess-settled-%02d", i), ProjectID: "proj-t3code", HostID: srv.hostID, WorktreeID: "wt-t3-main",
+			ID: fmt.Sprintf("sess-settled-%02d", i), ProjectID: "proj-workbench", HostID: srv.hostID, WorktreeID: "wt-wb-main",
 			Title: fmt.Sprintf("Older Settled Thread %02d", i), Harness: protocol.HarnessCodex, Status: protocol.SessionIdle,
 			CreatedAt: now.Add(-time.Duration(50+i) * time.Minute), UpdatedAt: now,
 		})
@@ -227,12 +227,12 @@ func TestT3SidebarWorkingAndSettledCollapsibleSections(t *testing.T) {
 		return tt.HasText("Add Expiring Draft Share Links") &&
 			tt.HasText("Built-in Screenshot Cropping") &&
 			tt.HasText("Dark Mode Dashboard Polish")
-	}, "all mock sessions hydrated into T3 sidebar")
+	}, "all mock sessions hydrated into sidebar")
 
 	// Verify semantic badges & colored harness brand logos for all 4 harnesses.
-	for _, want := range []string{"◌ Working", "✕ Error", "PO", "T3"} {
+	for _, want := range []string{"◌ Working", "✕ Error", "PO", "WO"} {
 		if !tt.HasText(want) {
-			t.Fatalf("missing expected T3 card element %q; texts=%v", want, tt.Texts())
+			t.Fatalf("missing expected sidebar card element %q; texts=%v", want, tt.Texts())
 		}
 	}
 	for _, brand := range []string{"Codex", "OMP", "OpenCode", "Antigravity"} {
@@ -298,7 +298,7 @@ func TestT3SidebarWorkingAndSettledCollapsibleSections(t *testing.T) {
 	}
 }
 
-func TestT3SidebarBoundsZeroOverflowAt920x580And1380x860(t *testing.T) {
+func TestSidebarBoundsZeroOverflowAt920x580And1380x860(t *testing.T) {
 	viewports := []struct {
 		name   string
 		w, h   int
@@ -394,10 +394,10 @@ func TestT3SidebarBoundsZeroOverflowAt920x580And1380x860(t *testing.T) {
 	}
 }
 
-func TestT3SidebarZeroThreadsOpenedProjectMinimalEmptyState(t *testing.T) {
+func TestSidebarZeroThreadsOpenedProjectMinimalEmptyState(t *testing.T) {
 	srv := newDraftFlowMockServer()
 	pool := connectDraftFlowPool(t, srv)
-	repo := makeTempGitRepo(t, "empty-t3-repo")
+	repo := makeTempGitRepo(t, "empty-demo-repo")
 
 	app := gui.New(gui.Options{
 		Headless:      true,
@@ -426,7 +426,7 @@ func TestT3SidebarZeroThreadsOpenedProjectMinimalEmptyState(t *testing.T) {
 			t.Fatalf("empty query must never render empty-search message; found %q in %v", txt, texts)
 		}
 	}
-	if !tt.HasText("▾ empty-t3-repo") || !tt.HasText("暂无会话") {
+	if !tt.HasText("▾ empty-demo-repo") || !tt.HasText("暂无会话") {
 		t.Fatalf("expected empty opened project retained in default Projects view with 暂无会话 cue; texts=%v", texts)
 	}
 	if err := app.Vim().Registry().Execute(vim.ActionSidebarViewAttention, nil); err != nil {

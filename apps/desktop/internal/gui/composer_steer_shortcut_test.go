@@ -116,7 +116,7 @@ func TestComposerCtrlEnterSteerInVimInsertVimNormalAndStandardModes(t *testing.T
 		}
 		srv.mu.Unlock()
 
-		// 3. Running thread with CanSteer=false: empty draft shows Zeron circular Stop only; typing reveals enabled Queue pill; Ctrl+Enter and plain Enter directly queue to auto-steer after turn.
+		// 3. Running thread with CanSteer=false: empty draft shows circular Stop only; typing reveals enabled Queue pill; Ctrl+Enter and plain Enter directly queue to auto-steer after turn.
 		if err := tt.Click("Running No-Steer Thread"); err != nil {
 			t.Fatalf("select no-steer thread: %v", err)
 		}
@@ -124,7 +124,7 @@ func TestComposerCtrlEnterSteerInVimInsertVimNormalAndStandardModes(t *testing.T
 			t.Fatalf("expected no Steer button when CanSteer=false; texts=%v", tt.Texts())
 		}
 		if _, ok := tt.AccessByRole(ui.RoleButton, "Queue"); ok {
-			t.Fatalf("expected Queue hidden while draft empty on !CanSteer (Zeron Stop morph); texts=%v", tt.Texts())
+			t.Fatalf("expected Queue hidden while draft empty on !CanSteer (Stop morph); texts=%v", tt.Texts())
 		}
 		requireAccess(t, tt, ui.RoleButton, "Stop")
 		tt.Type("i")
@@ -356,16 +356,16 @@ func TestComposerSteerButtonAndHintsBilingual(t *testing.T) {
 		},
 	}
 
-	assertZeronCircle := func(t *testing.T, locale, name string, b ui.Rect) {
+	assertComposerCircle := func(t *testing.T, locale, name string, b ui.Rect) {
 		t.Helper()
 		if b.W < 27 || b.W > 29 || b.H < 27 || b.H > 29 {
-			t.Fatalf("[%s] expected Zeron 28x28 circular button %q, got bounds=%+v", locale, name, b)
+			t.Fatalf("[%s] expected 28x28 circular button %q, got bounds=%+v", locale, name, b)
 		}
 	}
-	assertZeronLabeledPill := func(t *testing.T, locale, name string, b ui.Rect) {
+	assertComposerLabeledPill := func(t *testing.T, locale, name string, b ui.Rect) {
 		t.Helper()
 		if b.H < 27 || b.H > 29 || b.W <= b.H+10 {
-			t.Fatalf("[%s] expected Zeron 28px labeled pill %q (W > H+10), got bounds=%+v", locale, name, b)
+			t.Fatalf("[%s] expected 28px labeled pill %q (W > H+10), got bounds=%+v", locale, name, b)
 		}
 	}
 
@@ -383,7 +383,7 @@ func TestComposerSteerButtonAndHintsBilingual(t *testing.T) {
 
 			tt := ui.NewTester(app.View, 1440, 900)
 
-			// Running with empty draft: Zeron stopping() morphs to a single 28x28 circular Stop button.
+			// Running with empty draft: stopping state morphs to a single 28x28 circular Stop button.
 			if tt.HasText(tc.idleHint) {
 				t.Fatalf("[%s] expected enter hint hidden while running; texts=%v", tc.locale, tt.Texts())
 			}
@@ -391,12 +391,12 @@ func TestComposerSteerButtonAndHintsBilingual(t *testing.T) {
 			if stopAcc.Disabled {
 				t.Fatalf("[%s] expected %q enabled while running: %+v", tc.locale, tc.stopBtn, stopAcc)
 			}
-			assertZeronCircle(t, tc.locale, tc.stopBtn, stopAcc.Bounds)
+			assertComposerCircle(t, tc.locale, tc.stopBtn, stopAcc.Bounds)
 			if _, ok := tt.AccessByRole(ui.RoleButton, tc.steerBtn); ok {
-				t.Fatalf("[%s] expected Steer hidden when running with empty draft (Zeron morph)", tc.locale)
+				t.Fatalf("[%s] expected Steer hidden when running with empty draft (stop morph)", tc.locale)
 			}
 			if _, ok := tt.AccessByRole(ui.RoleButton, tc.queueBtn); ok {
-				t.Fatalf("[%s] expected Queue hidden when running with empty draft (Zeron morph)", tc.locale)
+				t.Fatalf("[%s] expected Queue hidden when running with empty draft (stop morph)", tc.locale)
 			}
 
 			// Typing draft reveals secondary Stop circle + Queue pill + primary labeled Steer pill (distinct from idle Send without hovering).
@@ -406,7 +406,7 @@ func TestComposerSteerButtonAndHintsBilingual(t *testing.T) {
 			if steerAcc.Disabled {
 				t.Fatalf("[%s] expected %q enabled with non-empty draft: %+v", tc.locale, tc.steerBtn, steerAcc)
 			}
-			assertZeronLabeledPill(t, tc.locale, tc.steerBtn, steerAcc.Bounds)
+			assertComposerLabeledPill(t, tc.locale, tc.steerBtn, steerAcc.Bounds)
 			if !tt.HasText(tc.steerBtn) {
 				t.Fatalf("[%s] expected visible Steer text %q on primary pill without hovering; texts=%v", tc.locale, tc.steerBtn, tt.Texts())
 			}
@@ -429,12 +429,12 @@ func TestComposerSteerButtonAndHintsBilingual(t *testing.T) {
 				t.Fatalf("[%s] click %q: %v", tc.locale, tc.noSteerTitle, err)
 			}
 			noSteerStop := requireAccess(t, tt, ui.RoleButton, tc.stopBtn)
-			assertZeronCircle(t, tc.locale, tc.stopBtn, noSteerStop.Bounds)
+			assertComposerCircle(t, tc.locale, tc.stopBtn, noSteerStop.Bounds)
 			if _, ok := tt.AccessByRole(ui.RoleButton, tc.steerBtn); ok {
 				t.Fatalf("[%s] expected no disabled %q button when CanSteer=false", tc.locale, tc.steerBtn)
 			}
 			if _, ok := tt.AccessByRole(ui.RoleButton, tc.queueBtn); ok {
-				t.Fatalf("[%s] expected %q hidden when draft empty on CanSteer=false (Zeron Stop morph)", tc.locale, tc.queueBtn)
+				t.Fatalf("[%s] expected %q hidden when draft empty on CanSteer=false (Stop morph)", tc.locale, tc.queueBtn)
 			}
 			if tt.HasText(tc.forbiddenUnsupported) {
 				t.Fatalf("[%s] forbidden unsupported-steer copy rendered: texts=%v", tc.locale, tt.Texts())
@@ -447,7 +447,7 @@ func TestComposerSteerButtonAndHintsBilingual(t *testing.T) {
 			if noSteerQueue.Disabled {
 				t.Fatalf("[%s] expected %q enabled when CanSteer=false with draft: %+v", tc.locale, tc.queueBtn, noSteerQueue)
 			}
-			assertZeronLabeledPill(t, tc.locale, tc.queueBtn, noSteerQueue.Bounds)
+			assertComposerLabeledPill(t, tc.locale, tc.queueBtn, noSteerQueue.Bounds)
 			if !tt.HasText(tc.queueBtn) {
 				t.Fatalf("[%s] expected visible Queue text %q on primary pill without hovering; texts=%v", tc.locale, tc.queueBtn, tt.Texts())
 			}
@@ -498,13 +498,13 @@ func TestComposerSteerButtonAndHintsBilingual(t *testing.T) {
 				t.Fatalf("[%s] expected idle hint %q; texts=%v", tc.locale, tc.idleHint, tt.Texts())
 			}
 			if tt.HasText(tc.sendBtn + " ↵") {
-				t.Fatalf("[%s] Zeron send button must be icon-only circle, not %q text; texts=%v", tc.locale, tc.sendBtn+" ↵", tt.Texts())
+				t.Fatalf("[%s] send button must be icon-only circle, not %q text; texts=%v", tc.locale, tc.sendBtn+" ↵", tt.Texts())
 			}
 			sendAcc := requireAccess(t, tt, ui.RoleButton, tc.sendBtn)
 			if !sendAcc.Disabled {
 				t.Fatalf("[%s] expected idle %q disabled when draft is empty: %+v", tc.locale, tc.sendBtn, sendAcc)
 			}
-			assertZeronCircle(t, tc.locale, tc.sendBtn, sendAcc.Bounds)
+			assertComposerCircle(t, tc.locale, tc.sendBtn, sendAcc.Bounds)
 			if !strings.Contains(sendAcc.Description, tc.sendTooltip) {
 				t.Fatalf("[%s] expected idle send tooltip containing %q, got %q", tc.locale, tc.sendTooltip, sendAcc.Description)
 			}
@@ -515,7 +515,7 @@ func TestComposerSteerButtonAndHintsBilingual(t *testing.T) {
 			if sendAcc.Disabled {
 				t.Fatalf("[%s] expected idle %q enabled with non-empty draft: %+v", tc.locale, tc.sendBtn, sendAcc)
 			}
-			assertZeronCircle(t, tc.locale, tc.sendBtn, sendAcc.Bounds)
+			assertComposerCircle(t, tc.locale, tc.sendBtn, sendAcc.Bounds)
 		})
 	}
 }

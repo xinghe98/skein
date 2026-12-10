@@ -45,6 +45,7 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.BottomSheetDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -57,6 +58,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -74,6 +76,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import io.github.xinghe98.skein.i18n.SkeinStr
+import io.github.xinghe98.skein.i18n.UiMessageSpec
+import io.github.xinghe98.skein.i18n.resolve
 import io.github.xinghe98.skein.i18n.skeinString
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
@@ -99,7 +103,7 @@ import io.github.xinghe98.skein.ui.theme.Space3
 import io.github.xinghe98.skein.ui.theme.SpaceHair
 import io.github.xinghe98.skein.ui.theme.SpaceTight
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
-import io.github.xinghe98.skein.ui.theme.zeronPressScale
+import io.github.xinghe98.skein.ui.theme.skeinPressScale
 
 private val STRUCTURED_HARNESSES = listOf(
     ProtocolConstants.HARNESS_CODEX,
@@ -141,7 +145,7 @@ fun AccessAndPlanSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        containerColor = SkeinTheme.zeronSheetBg,
+        containerColor = SkeinTheme.sheetBg,
         contentColor = colors.text,
         scrimColor = tokens.backdropScrim,
         dragHandle = { BottomSheetDefaults.DragHandle(color = colors.borderControl.copy(alpha = 0.7f)) },
@@ -153,7 +157,7 @@ fun AccessAndPlanSheet(
                 .padding(horizontal = 20.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // Expressive Zeron sheet header
+            // Expressive sheet header
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -167,7 +171,7 @@ fun AccessAndPlanSheet(
                     style = MaterialTheme.typography.headlineSmall,
                     modifier = Modifier.weight(1f),
                 )
-                ZeronTonalCircleButton(
+                SkeinTonalCircleButton(
                     icon = Icons.Outlined.Close,
                     contentDescription = skeinString(SkeinStr.common_close),
                     onClick = onDismiss,
@@ -179,7 +183,7 @@ fun AccessAndPlanSheet(
             }
 
             // Segmented Access options (outer = 22.dp, inner = 6.dp, 2.dp gap)
-            ZeronSegmentedGroup(
+            SkeinSegmentedGroup(
                 count = modeOptions.size,
                 horizontalPadding = 0.dp,
                 outerRadius = 22.dp,
@@ -199,9 +203,9 @@ fun AccessAndPlanSheet(
             // Orthogonal Plan Mode switch — NEVER auto-dismisses the sheet
             val planCardBg by animateColorAsState(
                 targetValue = if (isPlanMode) {
-                    lerp(SkeinTheme.zeronCardBg, tokens.statusPlan, 0.14f)
+                    lerp(SkeinTheme.cardBg, tokens.statusPlan, 0.14f)
                 } else {
-                    SkeinTheme.zeronCardBg
+                    SkeinTheme.cardBg
                 },
                 animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
                 label = "plan-toggle-bg",
@@ -210,7 +214,7 @@ fun AccessAndPlanSheet(
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .zeronPressScale(planInteraction, pressedScale = 0.985f)
+                    .skeinPressScale(planInteraction, pressedScale = 0.985f)
                     .clip(RoundedCornerShape(22.dp))
                     .clickable(
                         interactionSource = planInteraction,
@@ -289,9 +293,9 @@ private fun AccessModeRadioOption(
     val pressed by interaction.collectIsPressedAsState()
     val bg by animateColorAsState(
         targetValue = when {
-            isSelected -> lerp(SkeinTheme.zeronCardBg, colors.accent, 0.14f)
-            pressed -> lerp(SkeinTheme.zeronCardBg, colors.text, 0.06f)
-            else -> SkeinTheme.zeronCardBg
+            isSelected -> lerp(SkeinTheme.cardBg, colors.accent, 0.14f)
+            pressed -> lerp(SkeinTheme.cardBg, colors.text, 0.06f)
+            else -> SkeinTheme.cardBg
         },
         animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
         label = "access-row-bg",
@@ -304,7 +308,7 @@ private fun AccessModeRadioOption(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .zeronPressScale(interaction, pressedScale = 0.985f)
+            .skeinPressScale(interaction, pressedScale = 0.985f)
             .clip(shape)
             .clickable(
                 interactionSource = interaction,
@@ -327,7 +331,7 @@ private fun AccessModeRadioOption(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            ZeronIconTile(
+            SkeinIconTile(
                 icon = icon,
                 tint = if (isSelected) colors.accent else colors.textMuted,
                 size = 38.dp,
@@ -476,7 +480,7 @@ fun WhereWorktreeSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        containerColor = SkeinTheme.zeronSheetBg,
+        containerColor = SkeinTheme.sheetBg,
         contentColor = colors.text,
         scrimColor = tokens.backdropScrim,
         dragHandle = { BottomSheetDefaults.DragHandle(color = colors.borderControl.copy(alpha = 0.7f)) },
@@ -513,7 +517,7 @@ fun WhereWorktreeSheet(
                         )
                     }
                 }
-                ZeronTonalCircleButton(
+                SkeinTonalCircleButton(
                     icon = Icons.Outlined.Refresh,
                     contentDescription = skeinString(SkeinStr.common_refresh),
                     onClick = onRefresh,
@@ -522,7 +526,7 @@ fun WhereWorktreeSheet(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                     contentColor = colors.text,
                 )
-                ZeronTonalCircleButton(
+                SkeinTonalCircleButton(
                     icon = Icons.Outlined.Close,
                     contentDescription = skeinString(SkeinStr.common_close),
                     onClick = onDismiss,
@@ -559,12 +563,12 @@ fun WhereWorktreeSheet(
                 } else {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.spacedBy(ZeronSegmentedGap),
+                        verticalArrangement = Arrangement.spacedBy(SkeinSegmentedGap),
                     ) {
                         itemsIndexed(filteredWorktrees, key = { _, it -> "wt-${it.worktree.id}" }) { idx, row ->
                             WhereWorktreeItemRow(
                                 row = row,
-                                shape = zeronSegmentShape(
+                                shape = skeinSegmentShape(
                                     index = idx,
                                     count = filteredWorktrees.size,
                                     outer = 22.dp,
@@ -620,13 +624,13 @@ fun WhereWorktreeSheet(
 
                             if (showBranchesList) {
                                 itemsIndexed(filteredBranches, key = { _, it -> "br-${it.name}" }) { idx, br ->
-                                    val shape = zeronSegmentShape(
+                                    val shape = skeinSegmentShape(
                                         index = idx,
                                         count = filteredBranches.size,
                                         outer = 22.dp,
                                         inner = 6.dp,
                                     )
-                                    ZeronSegmentedRow(
+                                    SkeinSegmentedRow(
                                         shape = shape,
                                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                                         onClick = {
@@ -666,7 +670,7 @@ fun WhereWorktreeSheet(
                 }
             }
 
-            // Fixed bottom create actions (Zeron CircleShape pills)
+            // Fixed bottom create actions (CircleShape pills)
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -682,7 +686,7 @@ fun WhereWorktreeSheet(
                         modifier = Modifier
                             .fillMaxWidth()
                             .defaultMinSize(minHeight = 48.dp)
-                            .zeronPressScale(namedInteraction, pressedScale = 0.985f),
+                            .skeinPressScale(namedInteraction, pressedScale = 0.985f),
                         shape = CircleShape,
                         color = colors.accent,
                         contentColor = colors.accentText,
@@ -719,7 +723,7 @@ fun WhereWorktreeSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .defaultMinSize(minHeight = 48.dp)
-                        .zeronPressScale(autoInteraction, pressedScale = 0.985f),
+                        .skeinPressScale(autoInteraction, pressedScale = 0.985f),
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.surfaceContainerHighest,
                     contentColor = colors.text,
@@ -763,9 +767,9 @@ private fun WhereWorktreeItemRow(
     val pressed by interaction.collectIsPressedAsState()
     val bg by animateColorAsState(
         targetValue = when {
-            row.isCurrent -> lerp(SkeinTheme.zeronCardBg, colors.accent, 0.14f)
-            pressed -> lerp(SkeinTheme.zeronCardBg, colors.text, 0.06f)
-            else -> SkeinTheme.zeronCardBg
+            row.isCurrent -> lerp(SkeinTheme.cardBg, colors.accent, 0.14f)
+            pressed -> lerp(SkeinTheme.cardBg, colors.text, 0.06f)
+            else -> SkeinTheme.cardBg
         },
         animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
         label = "where-row-bg",
@@ -773,7 +777,7 @@ private fun WhereWorktreeItemRow(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .zeronPressScale(interaction, pressedScale = 0.985f)
+            .skeinPressScale(interaction, pressedScale = 0.985f)
             .clip(shape)
             .clickable(
                 interactionSource = interaction,
@@ -918,9 +922,14 @@ fun ModelEffortHarnessSheet(
     onSelectModel: (harness: String, modelId: String, effort: String) -> Unit,
     onSelectEffort: (effort: String) -> Unit,
     onToggleStarredModel: (modelKey: String) -> Unit,
-    onRefreshModels: (harness: String) -> Unit,
+    onRefreshModels: (harness: String, force: Boolean) -> Unit,
     onDismiss: () -> Unit,
+    hostId: String = "",
     hostName: String = "",
+    isHostConnected: Boolean = true,
+    isRefreshingForHarness: (harness: String) -> Boolean = { false },
+    refreshError: UiMessageSpec? = null,
+    onDismissRefreshError: () -> Unit = {},
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -955,13 +964,43 @@ fun ModelEffortHarnessSheet(
     val activeEfforts = activeModel.efforts
     val resolvedActiveEffort = resolveEffectiveEffortLevel(currentEffort, activeModel)
 
-    // Stage 1 (compact) when active model has >1 effort tier; Stage 2 (full catalog) otherwise
-    var expandedCatalog by remember(normalizedHarness, activeModel.id) {
+    // Stage 1 (compact) when active model has >1 effort tier; Stage 2 (full catalog) otherwise.
+    // Key strictly on normalizedHarness (NOT activeModel.id) so refreshing models never collapses Stage 2.
+    var expandedCatalog by remember(normalizedHarness) {
         mutableStateOf(activeEfforts.size <= 1)
     }
     var selectedTab by remember(normalizedHarness) { mutableStateOf(normalizedHarness) }
     var lastHarnessTab by remember(normalizedHarness) { mutableStateOf(normalizedHarness) }
     var searchQuery by remember { mutableStateOf("") }
+    val autoRefreshedKeys = remember(hostId) { mutableSetOf<String>() }
+
+    val activeTargetHarness = if (selectedTab == TAB_STARRED) "" else selectedTab
+    val isHeaderRefreshing = isRefreshingForHarness(activeTargetHarness) ||
+        (activeTargetHarness.isNotEmpty() && catalog.firstOrNull { it.kind == activeTargetHarness }?.catalogStatus.equals("loading", ignoreCase = true))
+
+    // Desktop parity (composer_model_picker.go:1157-1180): auto-fetch once per host+harness
+    // when opening an available harness whose catalog has not been populated yet, or when host
+    // harnesses are still empty after connecting.
+    LaunchedEffect(hostId, isHostConnected, expandedCatalog, selectedTab, harnesses) {
+        if (!isHostConnected || hostId.isBlank()) return@LaunchedEffect
+        if (harnesses.isEmpty()) {
+            val allKey = "$hostId:*"
+            if (autoRefreshedKeys.add(allKey) && !isRefreshingForHarness("")) {
+                onRefreshModels("", false)
+            }
+            return@LaunchedEffect
+        }
+        if (expandedCatalog && selectedTab != TAB_STARRED) {
+            val tabInfo = catalog.firstOrNull { it.kind == selectedTab } ?: return@LaunchedEffect
+            val tabStatus = tabInfo.catalogStatus.trim().lowercase()
+            if (tabInfo.available && tabInfo.models.isEmpty() && tabStatus.isEmpty()) {
+                val tabKey = "$hostId:${tabInfo.kind}"
+                if (autoRefreshedKeys.add(tabKey) && !isRefreshingForHarness(tabInfo.kind)) {
+                    onRefreshModels(tabInfo.kind, false)
+                }
+            }
+        }
+    }
 
     val subtitleText = remember(normalizedHarness, hostName) {
         listOf(
@@ -974,7 +1013,7 @@ fun ModelEffortHarnessSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        containerColor = SkeinTheme.zeronSheetBg,
+        containerColor = SkeinTheme.sheetBg,
         contentColor = colors.text,
         scrimColor = tokens.backdropScrim,
         dragHandle = { BottomSheetDefaults.DragHandle(color = colors.borderControl.copy(alpha = 0.7f)) },
@@ -987,7 +1026,7 @@ fun ModelEffortHarnessSheet(
                 .padding(horizontal = 20.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // Expressive Zeron Sheet Header (matching Zeron ModelPicker.kt:170-197)
+            // Expressive sheet header
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1011,20 +1050,37 @@ fun ModelEffortHarnessSheet(
                     )
                 }
                 if (expandedCatalog) {
-                    ZeronTonalCircleButton(
-                        icon = Icons.Outlined.Refresh,
-                        contentDescription = skeinString(SkeinStr.model_refresh_btn),
-                        onClick = {
-                            val targetHarness = if (selectedTab == TAB_STARRED) "" else selectedTab
-                            onRefreshModels(targetHarness)
-                        },
-                        size = 34.dp,
-                        iconSize = 17.dp,
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                        contentColor = colors.text,
-                    )
+                    if (isHeaderRefreshing) {
+                        Surface(
+                            modifier = Modifier.size(34.dp),
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = colors.accent,
+                                )
+                            }
+                        }
+                    } else {
+                        SkeinTonalCircleButton(
+                            icon = Icons.Outlined.Refresh,
+                            contentDescription = skeinString(SkeinStr.model_refresh_btn),
+                            onClick = {
+                                val targetHarness = if (selectedTab == TAB_STARRED) "" else selectedTab
+                                autoRefreshedKeys.remove("$hostId:$targetHarness")
+                                onRefreshModels(targetHarness, true)
+                            },
+                            size = 34.dp,
+                            iconSize = 17.dp,
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            contentColor = colors.text,
+                        )
+                    }
                 }
-                ZeronTonalCircleButton(
+                SkeinTonalCircleButton(
                     icon = Icons.Outlined.Close,
                     contentDescription = skeinString(SkeinStr.common_close),
                     onClick = onDismiss,
@@ -1035,13 +1091,53 @@ fun ModelEffortHarnessSheet(
                 )
             }
 
+            // Inline error banner rendered INSIDE the ModalBottomSheet window so RPC/network failures
+            // are immediately visible instead of hidden behind the sheet scrim.
+            AnimatedVisibility(visible = refreshError != null) {
+                val errText = refreshError?.resolve().orEmpty()
+                if (errText.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = tokens.statusFailed.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, tokens.statusFailed.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = errText,
+                                color = tokens.statusFailed,
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            SkeinTonalCircleButton(
+                                icon = Icons.Outlined.Close,
+                                contentDescription = skeinString(SkeinStr.common_close),
+                                onClick = onDismissRefreshError,
+                                size = 26.dp,
+                                iconSize = 14.dp,
+                                containerColor = tokens.statusFailed.copy(alpha = 0.16f),
+                                contentColor = tokens.statusFailed,
+                            )
+                        }
+                    }
+                }
+            }
+
             if (!expandedCatalog) {
-                // Stage 1: Compact Zeron active model card + 74dp Effort Slider
+                // Stage 1: Compact active model card + 74dp Effort Slider
                 val compactInteraction = remember { MutableInteractionSource() }
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .zeronPressScale(compactInteraction, pressedScale = 0.985f)
+                        .skeinPressScale(compactInteraction, pressedScale = 0.985f)
                         .clip(RoundedCornerShape(22.dp))
                         .clickable(
                             interactionSource = compactInteraction,
@@ -1049,7 +1145,7 @@ fun ModelEffortHarnessSheet(
                             role = Role.Button,
                         ) { expandedCatalog = true },
                     shape = RoundedCornerShape(22.dp),
-                    color = SkeinTheme.zeronCardBg,
+                    color = SkeinTheme.cardBg,
                 ) {
                     Row(
                         modifier = Modifier
@@ -1059,7 +1155,7 @@ fun ModelEffortHarnessSheet(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        ZeronHarnessTile(
+                        SkeinHarnessTile(
                             harness = normalizedHarness,
                             projectName = activeModel.displayName.ifBlank { activeModel.id },
                             size = 42.dp,
@@ -1092,7 +1188,7 @@ fun ModelEffortHarnessSheet(
                         }
                         Surface(
                             shape = CircleShape,
-                            color = SkeinTheme.zeronChipBg,
+                            color = SkeinTheme.chipBg,
                         ) {
                             Text(
                                 text = "${skeinString(SkeinStr.common_edit)} ›",
@@ -1111,14 +1207,14 @@ fun ModelEffortHarnessSheet(
                     onSelectEffort = onSelectEffort,
                 )
             } else {
-                // Stage 2: Full Catalog with Icon-Only Brand ZeronSlidingPillBar Provider Switcher
+                // Stage 2: Full Catalog with Icon-Only Brand SkeinSlidingPillBar Provider Switcher
                 val harnessLabels = catalog.map { localizedHarnessTabName(it.kind) }
                 val inUseHarnessIdx = catalog.indexOfFirst { it.kind == normalizedHarness }
                 val currentHarnessIdx = catalog.indexOfFirst {
                     it.kind == (if (selectedTab == TAB_STARRED) lastHarnessTab else selectedTab)
                 }.coerceAtLeast(0)
 
-                ZeronSlidingPillBar(
+                SkeinSlidingPillBar(
                     labels = harnessLabels,
                     selectedIndex = currentHarnessIdx,
                     onSelect = { idx ->
@@ -1155,7 +1251,7 @@ fun ModelEffortHarnessSheet(
                         onQueryChanged = { searchQuery = it },
                         modifier = Modifier.weight(1f),
                     )
-                    ZeronPill(
+                    SkeinActionPill(
                         label = skeinString(SkeinStr.model_tab_starred),
                         selected = selectedTab == TAB_STARRED,
                         icon = if (selectedTab == TAB_STARRED) Icons.Filled.Star else Icons.Outlined.StarBorder,
@@ -1246,11 +1342,15 @@ fun ModelEffortHarnessSheet(
                             val viewingHarness = catalog.firstOrNull { it.kind == activeTab }
                             if (viewingHarness != null) {
                                 val status = viewingHarness.catalogStatus.trim().lowercase()
+                                val isTabRefreshing = isRefreshingForHarness(viewingHarness.kind)
                                 val filteredModels = remember(viewingHarness, trimmedQ) {
                                     viewingHarness.models.filter { matchesModelSearch(it, viewingHarness.kind, trimmedQ) }
                                 }
+                                val hasStaleWarning = status == "error" &&
+                                    viewingHarness.catalogError.isNotBlank() &&
+                                    filteredModels.isNotEmpty()
                                 when {
-                                    status == "loading" && filteredModels.isEmpty() -> {
+                                    (isTabRefreshing || status == "loading") && filteredModels.isEmpty() && trimmedQ.isEmpty() -> {
                                         Column(
                                             modifier = Modifier.fillMaxSize(),
                                             verticalArrangement = Arrangement.Center,
@@ -1272,23 +1372,23 @@ fun ModelEffortHarnessSheet(
                                             )
                                         }
                                     }
-                                    status == "auth_required" && filteredModels.isEmpty() -> {
+                                    status == "auth_required" && filteredModels.isEmpty() && trimmedQ.isEmpty() -> {
                                         CatalogStatusPlaceholder(
                                             message = skeinString(SkeinStr.model_auth_required),
                                             detail = viewingHarness.catalogError,
                                             accentColor = tokens.statusApproval,
-                                            onRefresh = { onRefreshModels(viewingHarness.kind) },
+                                            onRefresh = { onRefreshModels(viewingHarness.kind, true) },
                                         )
                                     }
-                                    status == "error" && filteredModels.isEmpty() -> {
+                                    status == "error" && filteredModels.isEmpty() && trimmedQ.isEmpty() -> {
                                         CatalogStatusPlaceholder(
                                             message = skeinString(SkeinStr.model_load_error),
                                             detail = viewingHarness.catalogError,
                                             accentColor = tokens.statusFailed,
-                                            onRefresh = { onRefreshModels(viewingHarness.kind) },
+                                            onRefresh = { onRefreshModels(viewingHarness.kind, true) },
                                         )
                                     }
-                                    !viewingHarness.available && filteredModels.isEmpty() -> {
+                                    !viewingHarness.available && filteredModels.isEmpty() && trimmedQ.isEmpty() -> {
                                         CatalogStatusPlaceholder(
                                             message = skeinString(
                                                 SkeinStr.model_agent_unavailable,
@@ -1296,7 +1396,15 @@ fun ModelEffortHarnessSheet(
                                             ),
                                             detail = viewingHarness.catalogError,
                                             accentColor = colors.textMuted,
-                                            onRefresh = { onRefreshModels(viewingHarness.kind) },
+                                            onRefresh = { onRefreshModels(viewingHarness.kind, true) },
+                                        )
+                                    }
+                                    filteredModels.isEmpty() && trimmedQ.isEmpty() -> {
+                                        CatalogStatusPlaceholder(
+                                            message = skeinString(SkeinStr.model_no_models),
+                                            detail = viewingHarness.catalogError,
+                                            accentColor = colors.textMuted,
+                                            onRefresh = { onRefreshModels(viewingHarness.kind, true) },
                                         )
                                     }
                                     filteredModels.isEmpty() -> {
@@ -1312,31 +1420,64 @@ fun ModelEffortHarnessSheet(
                                         }
                                     }
                                     else -> {
-                                        LazyColumn(
+                                        Column(
                                             modifier = Modifier.fillMaxSize(),
-                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
                                         ) {
-                                            itemsIndexed(
-                                                items = filteredModels,
-                                                key = { _, it -> "${viewingHarness.kind}-${it.id}" },
-                                            ) { _, model ->
-                                                val starKey = "${viewingHarness.kind}:${model.id}"
-                                                val isStarred = starKey in starredModels || model.id in starredModels
-                                                val isInUse = viewingHarness.kind == normalizedHarness &&
-                                                    model.id == activeModel.id
-                                                ModelCatalogRow(
-                                                    harnessKind = viewingHarness.kind,
-                                                    model = model,
-                                                    showHarnessBadge = false,
-                                                    isInUse = isInUse,
-                                                    isStarred = isStarred,
-                                                    onToggleStar = { onToggleStarredModel(starKey) },
-                                                    onSelect = {
-                                                        val nextEffort = resolveEffectiveEffortLevel(currentEffort, model)
-                                                        onSelectModel(viewingHarness.kind, model.id, nextEffort)
-                                                        onDismiss()
-                                                    },
+                                            if (isTabRefreshing || status == "loading") {
+                                                LinearProgressIndicator(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(3.dp)
+                                                        .clip(CircleShape),
+                                                    color = colors.accent,
+                                                    trackColor = tokens.hairlineBorder,
                                                 )
+                                            }
+                                            if (hasStaleWarning) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    color = tokens.statusApproval.copy(alpha = 0.12f),
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                ) {
+                                                    Text(
+                                                        text = "⚠ ${viewingHarness.catalogError}",
+                                                        color = tokens.statusApproval,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                    )
+                                                }
+                                            }
+                                            LazyColumn(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .weight(1f),
+                                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                            ) {
+                                                itemsIndexed(
+                                                    items = filteredModels,
+                                                    key = { _, it -> "${viewingHarness.kind}-${it.id}" },
+                                                ) { _, model ->
+                                                    val starKey = "${viewingHarness.kind}:${model.id}"
+                                                    val isStarred = starKey in starredModels || model.id in starredModels
+                                                    val isInUse = viewingHarness.kind == normalizedHarness &&
+                                                        model.id == activeModel.id
+                                                    ModelCatalogRow(
+                                                        harnessKind = viewingHarness.kind,
+                                                        model = model,
+                                                        showHarnessBadge = false,
+                                                        isInUse = isInUse,
+                                                        isStarred = isStarred,
+                                                        onToggleStar = { onToggleStarredModel(starKey) },
+                                                        onSelect = {
+                                                            val nextEffort = resolveEffectiveEffortLevel(currentEffort, model)
+                                                            onSelectModel(viewingHarness.kind, model.id, nextEffort)
+                                                            onDismiss()
+                                                        },
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -1392,8 +1533,8 @@ fun ModelEffortHarnessSheet(
 }
 
 /**
- * Exact Zeron ModelRow craft (`RoundedCornerShape(18.dp)`, animated 0.14f primary plate,
- * `zeronPressScale(0.985f)`, and animated check alpha).
+ * Tonal ModelRow (`RoundedCornerShape(18.dp)`, animated 0.14f primary plate,
+ * `skeinPressScale(0.985f)`, and animated check alpha).
  */
 @Composable
 private fun ModelCatalogRow(
@@ -1431,7 +1572,7 @@ private fun ModelCatalogRow(
         color = plate,
         modifier = Modifier
             .fillMaxWidth()
-            .zeronPressScale(interaction, pressedScale = 0.985f)
+            .skeinPressScale(interaction, pressedScale = 0.985f)
             .semantics {
                 role = Role.RadioButton
                 selected = isInUse
@@ -1545,7 +1686,7 @@ private fun CatalogStatusPlaceholder(
             interactionSource = refreshInteraction,
             modifier = Modifier
                 .defaultMinSize(minHeight = 42.dp)
-                .zeronPressScale(refreshInteraction, pressedScale = 0.96f),
+                .skeinPressScale(refreshInteraction, pressedScale = 0.96f),
             shape = CircleShape,
             color = MaterialTheme.colorScheme.surfaceContainerHighest,
             contentColor = colors.text,
@@ -1681,7 +1822,7 @@ internal fun SheetSearchBar(
     modifier: Modifier = Modifier,
 ) {
     val colors = SkeinTheme.colors
-    // Zeron CircleShape borderless tonal search bar (surfaceContainerHighest)
+    // CircleShape borderless tonal search bar (surfaceContainerHighest)
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = CircleShape,
@@ -1864,7 +2005,7 @@ fun ComposerAutocompleteTray(
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 4.dp),
             shape = RoundedCornerShape(24.dp),
-            color = SkeinTheme.zeronComposerBg,
+            color = SkeinTheme.composerBg,
             border = BorderStroke(1.dp, colors.borderSubtle.copy(alpha = 0.65f)),
         ) {
             Column(
@@ -1921,13 +2062,13 @@ fun ComposerAutocompleteTray(
                                     .fillMaxWidth()
                                     .heightIn(max = 196.dp),
                                 contentPadding = PaddingValues(bottom = 4.dp),
-                                verticalArrangement = Arrangement.spacedBy(ZeronSegmentedGap),
+                                verticalArrangement = Arrangement.spacedBy(SkeinSegmentedGap),
                             ) {
                                 itemsIndexed(matches, key = { _, it -> "ac-file-${it.path}" }) { idx, item ->
                                     val base = item.path.substringAfterLast('/')
                                     val dir = item.path.substringBeforeLast('/', "")
-                                    ZeronSegmentedRow(
-                                        shape = zeronSegmentShape(idx, matches.size, outer = 18.dp, inner = 6.dp),
+                                    SkeinSegmentedRow(
+                                        shape = skeinSegmentShape(idx, matches.size, outer = 18.dp, inner = 6.dp),
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
                                         onClick = { onSelectFile(item.path) },
                                     ) {
@@ -1997,11 +2138,11 @@ fun ComposerAutocompleteTray(
                                     .fillMaxWidth()
                                     .heightIn(max = 196.dp),
                                 contentPadding = PaddingValues(bottom = 4.dp),
-                                verticalArrangement = Arrangement.spacedBy(ZeronSegmentedGap),
+                                verticalArrangement = Arrangement.spacedBy(SkeinSegmentedGap),
                             ) {
                                 itemsIndexed(matches, key = { _, it -> "ac-cmd-${it.name}-${it.source}" }) { idx, cmd ->
-                                    ZeronSegmentedRow(
-                                        shape = zeronSegmentShape(idx, matches.size, outer = 18.dp, inner = 6.dp),
+                                    SkeinSegmentedRow(
+                                        shape = skeinSegmentShape(idx, matches.size, outer = 18.dp, inner = 6.dp),
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
                                         onClick = { onSelectCommand(cmd) },
                                     ) {

@@ -39,7 +39,7 @@ func TestLucideIconsParseAndCoverDictionary(t *testing.T) {
 		src := string(raw)
 		wantStroke := `stroke-width="1.5"`
 		if it.file == "arrow-up.svg" {
-			// arrow-up renders at 14x14 inside the 28x28 Zeron circular send pill,
+			// arrow-up renders at 14x14 inside the 28x28 circular send pill,
 			// so it uses stroke-width="2.2" (~1.28 DIP effective) to stay crisp on 1x
 			// displays and match the optical weight of the 10x10 solid stop square.
 			wantStroke = `stroke-width="2.2"`

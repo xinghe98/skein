@@ -443,7 +443,7 @@ sidebar_view = "attention"
 
 	tt := ui.NewTester(app.View, 1380, 860)
 
-	// 1. Default T3 Code sidebar renders 3-line thread cards, semantic status pills, Working & Settled bottom drawers.
+	// 1. Default sidebar renders 3-line thread cards, semantic status pills, Working & Settled bottom drawers.
 	if app.SidebarView() != "attention" {
 		t.Fatalf("expected default sidebar view 'attention', got %q", app.SidebarView())
 	}
@@ -455,7 +455,7 @@ sidebar_view = "attention"
 			tt.HasText("✕ Error") &&
 			tt.HasText("feat/live-worker") &&
 			tt.HasText("fix/err-branch")
-	}, "T3 Code sidebar cards, semantic status badges, and Working section")
+	}, "sidebar cards, semantic status badges, and Working section")
 
 	// 2. Session.SourceContext (feat/pinned-alpha) is preserved even though wt-alpha moved to feat/moved-checkout.
 	if err := tt.Click("Alpha approval task"); err != nil {
@@ -813,7 +813,7 @@ func TestFoldedToolsSubagentChipsAndTurnMinimapRail(t *testing.T) {
 		t.Fatal("completed tool call 'ripgrep_search' must be collapsed by default")
 	}
 	if !tt.HasText("Used 1 tool and edited 1 file") {
-		t.Fatalf("expected collapsed summary bar reporting Orca activity summary; texts=%v", tt.Texts())
+		t.Fatalf("expected collapsed summary bar reporting activity summary; texts=%v", tt.Texts())
 	}
 
 	// 2. Lowercase 'zt' must NOT expand tools (kept free for Vim vim_style scroll-to-top).
@@ -1278,7 +1278,7 @@ func TestThemesCraftSettingsPersistenceSoundAndCopyAuditBilingual(t *testing.T) 
 	initialTOML := strings.Join([]string{
 		"# 保留用户自定义注释",
 		`language = "en-US"`,
-		`theme = "T3 Dark"`,
+		`theme = "Skein Dark"`,
 		`preset = "qwerty-hjkl"`,
 		`editor = "hx"`,
 		"",
@@ -1441,7 +1441,7 @@ func TestThemesCraftSettingsPersistenceSoundAndCopyAuditBilingual(t *testing.T) 
 	tt.Key(ui.Cmd, ui.KeyComma)
 	clickByRole(t, tt, ui.RoleTab, "Appearance")
 
-	allSixThemes := []string{"T3 Dark", "Everforest", "Gruvbox", "T3 Light", "Zeron Dark", "Zeron Light"}
+	allSixThemes := []string{"Skein Dark", "Everforest", "Gruvbox", "Skein Light", "Dusk Dark", "Dusk Light"}
 	for _, themeName := range allSixThemes {
 		clickByRole(t, tt, ui.RoleRadio, themeName)
 		if app.CurrentThemeName() != themeName {
@@ -1485,8 +1485,8 @@ func TestThemesCraftSettingsPersistenceSoundAndCopyAuditBilingual(t *testing.T) 
 	srv.pushEvent("sess-craft", "t2", protocol.EventApprovalResolved, protocol.ApprovalResolution{
 		ApprovalID: "appr-snd-1", SessionID: "sess-craft", Decision: protocol.DecisionApproveOnce, ResolvedAt: time.Now().UTC(),
 	})
-	srv.pushEvent("sess-craft", "t3", protocol.EventTurnStarted, protocol.TurnStartedPayload{TurnID: "t3", Prompt: "Muted run"})
-	srv.pushEvent("sess-craft", "t3", protocol.EventTurnCompleted, protocol.TurnCompletedPayload{TurnID: "t3", StopReason: "end_turn"})
+	srv.pushEvent("sess-craft", "turn-3", protocol.EventTurnStarted, protocol.TurnStartedPayload{TurnID: "turn-3", Prompt: "Muted run"})
+	srv.pushEvent("sess-craft", "turn-3", protocol.EventTurnCompleted, protocol.TurnCompletedPayload{TurnID: "turn-3", StopReason: "end_turn"})
 	srv.pushEvent("sess-craft", "t4", protocol.EventApprovalRequested, protocol.ApprovalRequest{
 		ApprovalID: "appr-muted-1", SessionID: "sess-craft", Kind: protocol.ApprovalCommand, Command: "go vet ./...",
 		Options: []protocol.ApprovalDecision{protocol.DecisionApproveOnce, protocol.DecisionDeny},
@@ -1511,7 +1511,7 @@ func TestThemesCraftSettingsPersistenceSoundAndCopyAuditBilingual(t *testing.T) 
 		`loopback_listen = "127.0.0.1:49281"`,
 		"[harnesses.codex]",
 		`binary = "/opt/bin/codex"`,
-		`theme = "Zeron Light"`,
+		`theme = "Dusk Light"`,
 		"inset_cards = false",
 		`sidebar_view = "projects"`,
 		`diff_order = "alpha"`,
@@ -1538,8 +1538,8 @@ func TestThemesCraftSettingsPersistenceSoundAndCopyAuditBilingual(t *testing.T) 
 	})
 	defer app2.Close()
 
-	if app2.CurrentThemeName() != "Zeron Light" {
-		t.Fatalf("reloaded theme = %q, want 'Zeron Light'", app2.CurrentThemeName())
+	if app2.CurrentThemeName() != "Dusk Light" {
+		t.Fatalf("reloaded theme = %q, want 'Dusk Light'", app2.CurrentThemeName())
 	}
 	if app2.InsetCards() {
 		t.Fatal("reloaded InsetCards = true, want false")

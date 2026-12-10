@@ -1634,12 +1634,12 @@ func TestVimRound2FiveNonVisualFixesAndRaceFreePTYPassthrough(t *testing.T) {
 
 	const cmdLabel = "Enter :command or action ID (e.g. :settings, :hosts, :theme Everforest, picker.open)…"
 	wantCycle := []string{
-		"theme T3 Dark",
+		"theme Skein Dark",
 		"theme Everforest",
 		"theme Gruvbox",
-		"theme T3 Light",
-		"theme Zeron Dark",
-		"theme Zeron Light",
+		"theme Skein Light",
+		"theme Dusk Dark",
+		"theme Dusk Light",
 	}
 	for i, wantVal := range wantCycle {
 		tt.Key(0, ui.KeyTab)
@@ -1648,10 +1648,10 @@ func TestVimRound2FiveNonVisualFixesAndRaceFreePTYPassthrough(t *testing.T) {
 			t.Fatalf("C.2 <Tab> #%d: got value=%q (ok=%v), want %q", i+1, cmdField.Value, ok, wantVal)
 		}
 	}
-	// <S-Tab> steps backward from "theme Zeron Light" -> "theme Zeron Dark".
+	// <S-Tab> steps backward from "theme Dusk Light" -> "theme Dusk Dark".
 	tt.Key(ui.Shift, ui.KeyTab)
-	if cmdField, ok := tt.AccessByRole(ui.RoleTextField, cmdLabel); !ok || cmdField.Value != "theme Zeron Dark" {
-		t.Fatalf("C.2 <S-Tab>: got value=%q (ok=%v), want %q", cmdField.Value, ok, "theme Zeron Dark")
+	if cmdField, ok := tt.AccessByRole(ui.RoleTextField, cmdLabel); !ok || cmdField.Value != "theme Dusk Dark" {
+		t.Fatalf("C.2 <S-Tab>: got value=%q (ok=%v), want %q", cmdField.Value, ok, "theme Dusk Dark")
 	}
 	tt.Key(0, ui.KeyEscape)
 	if app.Vim().Mode() != vim.ModeNormal || app.Vim().Context() != vim.CtxTimeline {

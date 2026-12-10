@@ -4496,3 +4496,123 @@ func TestPoolHydrateHostWorkspaceAndPartialTolerance(t *testing.T) {
 		t.Fatalf("expected optional sub-call failures to degrade gracefully, got %v", err)
 	}
 }
+
+func TestPoolNormalizesDaemonLocalHostIDForProjectsSessionsEventsAndModelRefresh(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	token, err := transport.GenerateBearerToken()
+	if err != nil {
+		t.Fatalf("GenerateBearerToken: %v", err)
+	}
+
+	// Simulate real skeind whose internal HostID is "local", paired on mobile as "host-MY-WORKSTATION".
+	mock := newMockDaemonServer("local", "MY-WORKSTATION", token, nil)
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	mock.mu.Lock()
+	mock.projects["proj-local-1"] = protocol.Project{
+		ID:            "proj-local-1",
+		HostID:        "local",
+		Name:          "skein",
+		RootPath:      "/repo/skein",
+		DefaultBranch: "main",
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}
+	mock.worktrees["proj-local-1"] = []protocol.WorktreeInfo{
+		{ID: "wt-local-1", ProjectID: "proj-local-1", Name: "main", Branch: "main", IsMain: true, UpdatedAt: now},
+	}
+	mock.sessions["sess-local-1"] = protocol.Session{
+		ID:         "sess-local-1",
+		ProjectID:  "proj-local-1",
+		WorktreeID: "wt-local-1",
+		HostID:     "local",
+		Title:      "Paired session",
+		Harness:    protocol.HarnessCodex,
+		Status:     protocol.SessionIdle,
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	}
+	mock.harnesses = []protocol.HarnessInfo{
+		{Kind: protocol.HarnessCodex, DisplayName: "Codex", Available: true, CatalogStatus: "loading"},
+	}
+	mock.onRefreshModels = func(p protocol.RefreshHarnessModelsParams) ([]protocol.HarnessInfo, *protocol.RPCError) {
+		return []protocol.HarnessInfo{
+			{
+				Kind:          protocol.HarnessCodex,
+				DisplayName:   "Codex",
+				Available:     true,
+				CatalogStatus: "ready",
+				Models: []protocol.ModelInfo{
+					{ID: "gpt-5.4-codex", DisplayName: "GPT-5.4 Codex", Default: true, Efforts: []string{"low", "medium", "high"}},
+				},
+			},
+		}, nil
+	}
+	mock.mu.Unlock()
+
+	srv := startMockHTTPServer(t, mock)
+	wsAddr := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/ws"
+
+	pool := client.NewPool(client.PoolOptions{
+		ClientName:           "skein-mobile",
+		ClientPlatform:       "mobile",
+		DisableAutoReconnect: true,
+	})
+	defer pool.Close()
+
+	const pairedHostID = "host-MY-WORKSTATION"
+	if err := pool.AddHost(protocol.HostInfo{
+		ID:      pairedHostID,
+		Name:    "MY-WORKSTATION",
+		Mode:    protocol.TransportLocal,
+		Address: wsAddr,
+	}, token); err != nil {
+		t.Fatalf("AddHost: %v", err)
+	}
+	if err := pool.ConnectHost(ctx, pairedHostID); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+	if err := pool.HydrateHostWorkspace(ctx, pairedHostID); err != nil {
+		t.Fatalf("HydrateHostWorkspace: %v", err)
+	}
+
+	snap := pool.Snapshot()
+	if len(snap.Projects) != 1 || snap.Projects[0].HostID != pairedHostID {
+		t.Fatalf("expected project HostID normalized to %q, got %+v", pairedHostID, snap.Projects)
+	}
+	sess, ok := snap.Sessions["sess-local-1"]
+	if !ok || sess.HostID != pairedHostID {
+		t.Fatalf("expected session HostID normalized to %q, got %+v (ok=%v)", pairedHostID, sess, ok)
+	}
+	if _, linked := snap.Diffs["sess-local-1"]; !linked {
+		t.Fatalf("expected HydrateHostWorkspace Phase 4 to link diff for normalized session HostID")
+	}
+
+	// Server-pushed EventSessionUpdated with daemon's internal HostID "local" must NOT clobber pairedHostID.
+	mock.appendEvent("sess-local-1", "", protocol.EventSessionUpdated, protocol.Session{
+		ID:     "sess-local-1",
+		HostID: "local",
+		Title:  "Updated remotely",
+	})
+	waitForCondition(t, 2*time.Second, func() bool {
+		cur := pool.Snapshot().Sessions["sess-local-1"]
+		return cur.Title == "Updated remotely"
+	})
+	if got := pool.Snapshot().Sessions["sess-local-1"].HostID; got != pairedHostID {
+		t.Fatalf("EventSessionUpdated clobbered HostID: got %q, want %q", got, pairedHostID)
+	}
+
+	// RefreshHarnessModels using session.HostID must succeed and update the host catalog.
+	refreshed, err := pool.RefreshHarnessModels(ctx, sess.HostID, protocol.HarnessCodex, true)
+	if err != nil {
+		t.Fatalf("RefreshHarnessModels(%q): %v", sess.HostID, err)
+	}
+	if len(refreshed) != 1 || len(refreshed[0].Models) != 1 || refreshed[0].Models[0].ID != "gpt-5.4-codex" {
+		t.Fatalf("unexpected refreshed harnesses: %+v", refreshed)
+	}
+	hs, found := pool.HostState(pairedHostID)
+	if !found || len(hs.Harnesses) != 1 || len(hs.Harnesses[0].Models) != 1 || hs.Harnesses[0].Models[0].ID != "gpt-5.4-codex" {
+		t.Fatalf("unexpected HostState harnesses after refresh: %+v (found=%v)", hs, found)
+	}
+}

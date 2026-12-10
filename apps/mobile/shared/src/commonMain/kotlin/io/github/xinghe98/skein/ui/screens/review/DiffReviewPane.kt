@@ -81,19 +81,19 @@ import io.github.xinghe98.skein.state.DiffOrderMode
 import io.github.xinghe98.skein.state.SkeinUiActions
 import io.github.xinghe98.skein.state.SkeinUiState
 import io.github.xinghe98.skein.ui.components.DiffStatsText
+import io.github.xinghe98.skein.ui.components.SkeinActionPill
+import io.github.xinghe98.skein.ui.components.SkeinCompactSurface
+import io.github.xinghe98.skein.ui.components.SkeinEmptyState
 import io.github.xinghe98.skein.ui.components.SkeinPill
-import io.github.xinghe98.skein.ui.components.ZeronCompactSurface
-import io.github.xinghe98.skein.ui.components.ZeronEmptyState
-import io.github.xinghe98.skein.ui.components.ZeronPill
-import io.github.xinghe98.skein.ui.components.ZeronSlidingPillBar
-import io.github.xinghe98.skein.ui.components.ZeronTonalCircleButton
+import io.github.xinghe98.skein.ui.components.SkeinSlidingPillBar
+import io.github.xinghe98.skein.ui.components.SkeinTonalCircleButton
 import io.github.xinghe98.skein.ui.components.skeinPrimaryButtonColors
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.SkeinTokens
 import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
-import io.github.xinghe98.skein.ui.theme.zeronPressScale
+import io.github.xinghe98.skein.ui.theme.skeinPressScale
 
 private data class ActiveNoteTarget(
     val filePath: String,
@@ -235,7 +235,7 @@ fun DiffReviewPane(
                     )
                 }
 
-                ZeronTonalCircleButton(
+                SkeinTonalCircleButton(
                     icon = Icons.Outlined.Refresh,
                     contentDescription = skeinString(SkeinStr.common_refresh),
                     onClick = {
@@ -251,7 +251,7 @@ fun DiffReviewPane(
 
             if (parsedFiles.isNotEmpty()) {
                 val orderModes = listOf(DiffOrderMode.SMART, DiffOrderMode.ALPHA)
-                ZeronSlidingPillBar(
+                SkeinSlidingPillBar(
                     labels = listOf(
                         skeinString(SkeinStr.diff_order_smart),
                         skeinString(SkeinStr.diff_order_alpha),
@@ -271,7 +271,7 @@ fun DiffReviewPane(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     item(key = "all-files") {
-                        ZeronPill(
+                        SkeinActionPill(
                             label = skeinString(SkeinStr.picker_tab_all),
                             selected = activeSelectedPath == null,
                             count = parsedFiles.size,
@@ -280,7 +280,7 @@ fun DiffReviewPane(
                     }
                     items(parsedFiles, key = { it.path }) { file ->
                         val noteCount = annotationsByFile[file.path].orEmpty().size
-                        ZeronPill(
+                        SkeinActionPill(
                             label = fileBasename(file.path),
                             selected = activeSelectedPath == file.path,
                             count = if (noteCount > 0) noteCount else null,
@@ -298,7 +298,7 @@ fun DiffReviewPane(
                     .fillMaxWidth(),
                 contentAlignment = Alignment.Center,
             ) {
-                ZeronEmptyState(
+                SkeinEmptyState(
                     icon = Icons.Outlined.Description,
                     title = skeinString(SkeinStr.thread_tab_diff),
                     body = skeinString(SkeinStr.diff_empty_hint),
@@ -450,10 +450,10 @@ private fun DiffFileCard(
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
-        color = SkeinTheme.zeronCardBg,
+        color = SkeinTheme.cardBg,
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // Collapsible Zeron file header
+            // Collapsible file header
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -804,7 +804,7 @@ private fun DiffPillChipButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {
-    ZeronCompactSurface(
+    SkeinCompactSurface(
         onClick = onClick,
         enabled = enabled,
         shape = CircleShape,
@@ -929,7 +929,7 @@ private fun InlineAnnotationComposerCard(
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
-        color = SkeinTheme.zeronElevatedBg,
+        color = SkeinTheme.elevatedBg,
     ) {
         Column(
             modifier = Modifier.padding(12.dp),
@@ -958,7 +958,7 @@ private fun InlineAnnotationComposerCard(
                     accentColor = colors.textMuted,
                     monospace = true,
                 )
-                ZeronTonalCircleButton(
+                SkeinTonalCircleButton(
                     icon = Icons.Outlined.Close,
                     contentDescription = skeinString(SkeinStr.common_cancel),
                     onClick = onCancel,
@@ -996,7 +996,7 @@ private fun InlineAnnotationComposerCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
             ) {
-                ZeronCompactSurface(
+                SkeinCompactSurface(
                     onClick = onCancel,
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.surfaceContainerHighest,
@@ -1022,7 +1022,7 @@ private fun InlineAnnotationComposerCard(
                     interactionSource = saveInteraction,
                     modifier = Modifier
                         .defaultMinSize(minHeight = 40.dp)
-                        .zeronPressScale(saveInteraction, pressedScale = 0.96f),
+                        .skeinPressScale(saveInteraction, pressedScale = 0.96f),
                     shape = CircleShape,
                     colors = skeinPrimaryButtonColors(),
                 ) {
@@ -1048,7 +1048,7 @@ private fun StagedAnnotationCard(
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
-        color = lerp(SkeinTheme.zeronCardBg, colors.accent, 0.10f),
+        color = lerp(SkeinTheme.cardBg, colors.accent, 0.10f),
     ) {
         Row(
             modifier = Modifier
@@ -1083,7 +1083,7 @@ private fun StagedAnnotationCard(
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
-            ZeronTonalCircleButton(
+            SkeinTonalCircleButton(
                 icon = Icons.Outlined.Delete,
                 contentDescription = skeinString(SkeinStr.common_remove),
                 onClick = onRemove,
@@ -1109,7 +1109,7 @@ private fun PendingAnnotationsSendBar(
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-        color = SkeinTheme.zeronSheetBg,
+        color = SkeinTheme.sheetBg,
     ) {
         Column(
             modifier = Modifier
@@ -1148,7 +1148,7 @@ private fun PendingAnnotationsSendBar(
                 modifier = Modifier
                     .fillMaxWidth()
                     .defaultMinSize(minHeight = 48.dp)
-                    .zeronPressScale(sendInteraction, pressedScale = 0.97f),
+                    .skeinPressScale(sendInteraction, pressedScale = 0.97f),
                 shape = CircleShape,
                 colors = skeinPrimaryButtonColors(),
             ) {

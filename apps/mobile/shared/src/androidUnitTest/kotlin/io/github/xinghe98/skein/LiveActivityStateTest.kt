@@ -130,13 +130,13 @@ class LiveActivityStateTest {
         )
         val payload = LiveActivityPayload(
             snapshot = dto,
-            themeId = SkeinThemeId.ZERON_DARK.id,
+            themeId = SkeinThemeId.DUSK_DARK.id,
             locale = "zh-CN",
         )
 
         val encoded = ProtocolJson.encodeToString(LiveActivityPayload.serializer(), payload)
         val jsonObj = ProtocolJson.parseToJsonElement(encoded).jsonObject
-        assertEquals("zeron_dark", jsonObj["theme_id"]?.jsonPrimitive?.content)
+        assertEquals("dusk_dark", jsonObj["theme_id"]?.jsonPrimitive?.content)
         assertEquals("zh-CN", jsonObj["locale"]?.jsonPrimitive?.content)
 
         val snapObj = jsonObj.getValue("snapshot").jsonObject
@@ -298,13 +298,13 @@ class LiveActivityStateTest {
             assertTrue(vm.uiState.value.liveActivitySnapshot.active)
             assertEquals(1, bridge.syncCalls.size)
             assertEquals("sess-live-1", bridge.syncCalls.last().snapshot.sessionId)
-            assertEquals(SkeinThemeId.ZERON_LIGHT.id, bridge.syncCalls.last().themeId)
+            assertEquals(SkeinThemeId.DUSK_LIGHT.id, bridge.syncCalls.last().themeId)
             assertEquals(0, bridge.endCount)
 
             // Theme change resyncs active Live Activity with new palette
-            vm.setTheme(SkeinThemeId.ZERON_DARK)
+            vm.setTheme(SkeinThemeId.DUSK_DARK)
             assertEquals(2, bridge.syncCalls.size)
-            assertEquals(SkeinThemeId.ZERON_DARK.id, bridge.syncCalls.last().themeId)
+            assertEquals(SkeinThemeId.DUSK_DARK.id, bridge.syncCalls.last().themeId)
 
             // Language change resyncs active Live Activity with new locale
             vm.setLanguage(AppLanguage.ZH_CN)

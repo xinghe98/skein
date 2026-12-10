@@ -64,25 +64,25 @@ import io.github.xinghe98.skein.state.SkeinThemeId
 import io.github.xinghe98.skein.state.SkeinUiActions
 import io.github.xinghe98.skein.state.SkeinUiState
 import io.github.xinghe98.skein.ui.components.RiskBoundaryBadge
+import io.github.xinghe98.skein.ui.components.SkeinCompactSurface
+import io.github.xinghe98.skein.ui.components.SkeinEmptyState
+import io.github.xinghe98.skein.ui.components.SkeinFloatingChromeBottomPadding
 import io.github.xinghe98.skein.ui.components.SkeinPill
-import io.github.xinghe98.skein.ui.components.ZeronCompactSurface
-import io.github.xinghe98.skein.ui.components.ZeronEmptyState
-import io.github.xinghe98.skein.ui.components.ZeronFloatingChromeBottomPadding
-import io.github.xinghe98.skein.ui.components.ZeronScreenHeader
-import io.github.xinghe98.skein.ui.components.ZeronSectionHeader
-import io.github.xinghe98.skein.ui.components.ZeronSegmentedGap
-import io.github.xinghe98.skein.ui.components.ZeronSegmentedRow
-import io.github.xinghe98.skein.ui.components.ZeronStatusBannerPill
-import io.github.xinghe98.skein.ui.components.ZeronStatusBarScrim
+import io.github.xinghe98.skein.ui.components.SkeinScreenHeader
+import io.github.xinghe98.skein.ui.components.SkeinSectionHeader
+import io.github.xinghe98.skein.ui.components.SkeinSegmentedGap
+import io.github.xinghe98.skein.ui.components.SkeinSegmentedRow
+import io.github.xinghe98.skein.ui.components.SkeinStatusBannerPill
+import io.github.xinghe98.skein.ui.components.SkeinStatusBarScrim
 import io.github.xinghe98.skein.ui.components.skeinPrimaryButtonColors
-import io.github.xinghe98.skein.ui.components.zeronSegmentShape
+import io.github.xinghe98.skein.ui.components.skeinSegmentShape
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.SkeinThemeProvider
 import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
 import io.github.xinghe98.skein.ui.theme.Space2
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
-import io.github.xinghe98.skein.ui.theme.zeronPressScale
+import io.github.xinghe98.skein.ui.theme.skeinPressScale
 import org.jetbrains.compose.ui.tooling.preview.Preview
 
 @Composable
@@ -118,11 +118,11 @@ fun ApprovalsScreen(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
                 top = topInset + 8.dp,
-                bottom = ZeronFloatingChromeBottomPadding,
+                bottom = SkeinFloatingChromeBottomPadding,
             ),
         ) {
             item(key = "approvals-header") {
-                ZeronScreenHeader(
+                SkeinScreenHeader(
                     title = skeinString(SkeinStr.approvals_title),
                     subtitle = if (uiState.approvals.isNotEmpty()) {
                         skeinString(SkeinStr.sidebar_needs_you_count, uiState.approvals.size)
@@ -151,7 +151,7 @@ fun ApprovalsScreen(
                             .padding(horizontal = 16.dp, vertical = 6.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        ZeronStatusBannerPill(
+                        SkeinStatusBannerPill(
                             text = skeinString(SkeinStr.approvals_syncing_lockout, uiState.syncProgressLabelArg),
                             containerColor = lerp(colors.surfaceInset, tokens.statusApproval, 0.16f),
                             contentColor = tokens.statusApproval,
@@ -185,7 +185,7 @@ fun ApprovalsScreen(
 
             if (uiState.approvals.isEmpty()) {
                 item(key = "approvals-empty") {
-                    ZeronEmptyState(
+                    SkeinEmptyState(
                         icon = Icons.Outlined.GppGood,
                         title = skeinString(SkeinStr.approvals_empty_title),
                         body = skeinString(SkeinStr.approvals_empty_body),
@@ -193,7 +193,7 @@ fun ApprovalsScreen(
                 }
             } else {
                 item(key = "approvals-section-header") {
-                    ZeronSectionHeader(
+                    SkeinSectionHeader(
                         title = skeinString(SkeinStr.timeline_pending_approval_title),
                         count = uiState.approvals.size,
                         accentColor = tokens.statusApproval,
@@ -209,7 +209,7 @@ fun ApprovalsScreen(
                     val workspaceRoot = uiState.worktreeForSession(req.sessionId)?.path.orEmpty()
                         .ifBlank { session?.projectId?.let { projectsById[it]?.rootPath }.orEmpty() }
                     val boundary = actions.classifyApprovalBoundary(req, workspaceRoot)
-                    val shape = zeronSegmentShape(
+                    val shape = skeinSegmentShape(
                         index = index,
                         count = uiState.approvals.size,
                         outer = 24.dp,
@@ -231,14 +231,14 @@ fun ApprovalsScreen(
                             onRespond = { decision -> actions.onRespondApproval(req, decision) },
                         )
                         if (index < uiState.approvals.lastIndex) {
-                            Spacer(Modifier.height(ZeronSegmentedGap))
+                            Spacer(Modifier.height(SkeinSegmentedGap))
                         }
                     }
                 }
             }
         }
 
-        ZeronStatusBarScrim(scrolled = scrolled)
+        SkeinStatusBarScrim(scrolled = scrolled)
     }
 }
 
@@ -269,7 +269,7 @@ private fun ApprovalQueueRow(
         else -> approval.reasonCode
     }
 
-    ZeronSegmentedRow(shape = shape) {
+    SkeinSegmentedRow(shape = shape) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             // 7-Class RiskBoundaryBadge + Kind pill + Auto-approved pill
             FlowRow(
@@ -425,7 +425,7 @@ private fun ApprovalQueueRow(
                     modifier = Modifier
                         .weight(1f)
                         .defaultMinSize(minHeight = 42.dp)
-                        .zeronPressScale(approveOnceInteraction, pressedScale = 0.96f),
+                        .skeinPressScale(approveOnceInteraction, pressedScale = 0.96f),
                     shape = CircleShape,
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                     colors = skeinPrimaryButtonColors(
@@ -480,7 +480,7 @@ private fun ApprovalTonalPillButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    ZeronCompactSurface(
+    SkeinCompactSurface(
         onClick = onClick,
         enabled = enabled,
         shape = CircleShape,
@@ -511,7 +511,7 @@ private fun ApprovalTonalPillButton(
 private fun ApprovalsScreenPreview() {
     val state = remember { DemoPreviewBridgeClient().state }.collectAsState().value
     val snap = state.snapshot
-    SkeinThemeProvider(themeId = SkeinThemeId.ZERON_DARK) {
+    SkeinThemeProvider(themeId = SkeinThemeId.DUSK_DARK) {
         ApprovalsScreen(
             uiState = SkeinUiState(
                 hosts = snap.hosts,

@@ -15,7 +15,7 @@ import (
 	"github.com/xinghe98/skein/pkg/protocol"
 )
 
-// Token budgeting constants for portable context handoffs (aligned with T3 Code ContextHandoffServiceV2).
+// Token budgeting constants for portable context handoffs.
 const (
 	DefaultHandoffTokenCap = 16000
 	MinHandoffTokenCap     = 1024
@@ -132,7 +132,7 @@ func truncateUTF8Bytes(s string, maxBytes int) string {
 }
 
 // BuildContextHandoff compiles a token-budgeted, deterministic ContextHandoffPacket from
-// source session canonical events in st, preserving the 6 canonical T3 Code turn item types
+// source session canonical events in st, preserving the 6 canonical turn item types
 // while skipping thought deltas, message deltas, raw approvals, and binary/image blobs.
 func BuildContextHandoff(ctx context.Context, st *store.Store, opts HandoffBuildOptions) (protocol.ContextHandoffPacket, error) {
 	sourceID := strings.TrimSpace(opts.SourceSessionID)

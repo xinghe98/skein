@@ -113,11 +113,12 @@ type hostEntry struct {
 	reconnSeq        uint64
 	reconnCancel     context.CancelFunc
 
-	conn         *RPCConn
-	catchingUp   bool
-	backfilling  bool
-	catchupQueue []protocol.EventEnvelope
-	ptys         map[string]*PTYConn
+	conn                   *RPCConn
+	harnessesUpdatedOnConn bool
+	catchingUp             bool
+	backfilling            bool
+	catchupQueue           []protocol.EventEnvelope
+	ptys                   map[string]*PTYConn
 }
 
 type wireStartTurnParams struct {
@@ -550,6 +551,7 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 		return errors.New("client: host removed during connect")
 	}
 	currentEntry.conn = rpcConn
+	currentEntry.harnessesUpdatedOnConn = false
 	currentEntry.state.ActiveMode = activeMode
 	currentEntry.catchingUp = true
 	currentEntry.backfilling = false
@@ -608,7 +610,9 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 			e.state.Host.DaemonVersion = hsResp.DaemonVersion
 		}
 		e.state.Host.ZeroTelemetry = hsResp.ZeroTelemetry
-		e.state.Harnesses = cloneHarnesses(hsResp.Harnesses)
+		if !e.harnessesUpdatedOnConn || len(e.state.Harnesses) == 0 {
+			e.state.Harnesses = cloneHarnesses(hsResp.Harnesses)
+		}
 		// Cursor reset safety valve: when the remote skeind store was rebuilt and its
 		// CurrentSeq regressed below our local cursor, reset local cursor & stale
 		// replay queue back to 0 so catch-up replays cleanly instead of deadlocking
@@ -1265,6 +1269,7 @@ func (p *Pool) handleNotification(hostID string, conn *RPCConn, method string, p
 		p.mu.Lock()
 		if e, ok := p.hosts[hostID]; ok && e.conn == conn {
 			e.state.Harnesses = cloneHarnesses(payload.Harnesses)
+			e.harnessesUpdatedOnConn = true
 			updated = true
 		}
 		p.mu.Unlock()
@@ -1503,6 +1508,7 @@ func (p *Pool) DisconnectHost(hostID string) error {
 	p.cancelReconnectLocked(e)
 	conn := e.conn
 	e.conn = nil
+	e.harnessesUpdatedOnConn = false
 	e.catchingUp = false
 	e.backfilling = false
 	e.catchupQueue = nil
@@ -1627,9 +1633,12 @@ func (p *Pool) ListProjects(ctx context.Context, hostID string) ([]protocol.Proj
 	}
 
 	newIDs := make(map[string]struct{}, len(list))
+	trimmedHostID := strings.TrimSpace(hostID)
 	for i := range list {
-		if list[i].HostID == "" {
-			list[i].HostID = hostID
+		// Scope every project returned by this connection to the Pool's canonical hostID
+		// so remote daemons reporting self-ID "local" never orphan host lookups on desktop/mobile.
+		if trimmedHostID != "" {
+			list[i].HostID = trimmedHostID
 		}
 		if list[i].ID != "" {
 			newIDs[list[i].ID] = struct{}{}
@@ -1684,8 +1693,8 @@ func (p *Pool) OpenProject(ctx context.Context, hostID, rootPath, name string) (
 		Worktrees []protocol.WorktreeInfo `json:"worktrees"`
 	}
 	_ = json.Unmarshal(raw, &wrapped)
-	if proj.HostID == "" {
-		proj.HostID = hostID
+	if trimmedHostID := strings.TrimSpace(hostID); trimmedHostID != "" {
+		proj.HostID = trimmedHostID
 	}
 	if proj.ID != "" {
 		p.mu.Lock()
@@ -2015,10 +2024,11 @@ func (p *Pool) ListSessions(ctx context.Context, hostID, projectID string, inclu
 		return nil, err
 	}
 
+	trimmedHostID := strings.TrimSpace(hostID)
 	p.mu.Lock()
 	for i := range list {
-		if list[i].HostID == "" {
-			list[i].HostID = hostID
+		if trimmedHostID != "" {
+			list[i].HostID = trimmedHostID
 		}
 		p.proj.sessions[list[i].ID] = cloneSession(list[i])
 		p.proj.ensureTimeline(list[i].ID)
@@ -2042,8 +2052,8 @@ func (p *Pool) CreateSession(ctx context.Context, hostID string, params protocol
 	if err := decodeSingleOrWrapped(raw, "session", &sess); err != nil {
 		return protocol.Session{}, err
 	}
-	if sess.HostID == "" {
-		sess.HostID = hostID
+	if trimmedHostID := strings.TrimSpace(hostID); trimmedHostID != "" {
+		sess.HostID = trimmedHostID
 	}
 	if sess.ID != "" {
 		p.mu.Lock()
@@ -2072,8 +2082,8 @@ func (p *Pool) GetSession(ctx context.Context, hostID, sessionID string) (protoc
 	if err := decodeSingleOrWrapped(raw, "session", &sess); err != nil {
 		return protocol.Session{}, err
 	}
-	if sess.HostID == "" {
-		sess.HostID = hostID
+	if trimmedHostID := strings.TrimSpace(hostID); trimmedHostID != "" {
+		sess.HostID = trimmedHostID
 	}
 	if sess.ID != "" {
 		p.mu.Lock()
@@ -2122,8 +2132,8 @@ func (p *Pool) RenameSession(ctx context.Context, hostID, sessionID, title strin
 
 	p.mu.Lock()
 	if sess.ID != "" {
-		if sess.HostID == "" {
-			sess.HostID = hostID
+		if trimmedHostID := strings.TrimSpace(hostID); trimmedHostID != "" {
+			sess.HostID = trimmedHostID
 		}
 		p.proj.sessions[sess.ID] = cloneSession(sess)
 	} else if existing, ok := p.proj.sessions[sessionID]; ok {
@@ -2259,8 +2269,8 @@ func (p *Pool) SetSessionHarnessWithEffort(
 	if err := decodeSingleOrWrapped(raw, "session", &sess); err != nil {
 		return protocol.Session{}, err
 	}
-	if sess.HostID == "" {
-		sess.HostID = hostID
+	if trimmedHostID := strings.TrimSpace(hostID); trimmedHostID != "" {
+		sess.HostID = trimmedHostID
 	}
 	updated := false
 	p.mu.Lock()
@@ -2301,8 +2311,8 @@ func (p *Pool) MoveSessionWorktree(ctx context.Context, hostID string, params pr
 	if err := decodeSingleOrWrapped(raw, "session", &sess); err != nil {
 		return protocol.Session{}, err
 	}
-	if sess.HostID == "" {
-		sess.HostID = hostID
+	if trimmedHostID := strings.TrimSpace(hostID); trimmedHostID != "" {
+		sess.HostID = trimmedHostID
 	}
 	updated := false
 	p.mu.Lock()
@@ -2623,8 +2633,8 @@ func (p *Pool) SetSessionModelWithEffort(ctx context.Context, hostID, sessionID,
 
 	p.mu.Lock()
 	if sess.ID != "" {
-		if sess.HostID == "" {
-			sess.HostID = hostID
+		if trimmedHostID := strings.TrimSpace(hostID); trimmedHostID != "" {
+			sess.HostID = trimmedHostID
 		}
 		p.proj.sessions[sess.ID] = cloneSession(sess)
 	} else if s, ok := p.proj.sessions[sessionID]; ok {

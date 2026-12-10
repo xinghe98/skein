@@ -99,7 +99,7 @@ class SkeinThemeWcagTest {
         )
     }
 
-    private fun verifyPaletteWcag(name: String, colors: SkeinColors, isZeronTheme: Boolean) {
+    private fun verifyPaletteWcag(name: String, colors: SkeinColors, isDuskTheme: Boolean) {
         val tok = colors.tokens
 
         val requiredNonZeroTokens = listOf(
@@ -181,10 +181,10 @@ class SkeinThemeWcagTest {
         assertContrastAtLeast("$name primary contrastInk/accent", contrastInk(colors.accent), colors.accent, 4.5)
         assertContrastAtLeast("$name primary accentText/badgeSuccess", colors.accentText, colors.badgeSuccess, 4.5)
         assertContrastAtLeast("$name primary accentText/statusSteer", colors.accentText, colors.statusSteer, 4.5)
-        // Zeron monochrome circular/pill composer primary button (rest / hover / pressed)
-        assertContrastAtLeast("$name ZeronPrimaryBtn/Rest", tok.primaryBtnText, tok.primaryBtnBg, 4.5)
-        assertContrastAtLeast("$name ZeronPrimaryBtn/Hover", tok.primaryBtnText, tok.primaryBtnHoverBg, 4.5)
-        assertContrastAtLeast("$name ZeronPrimaryBtn/Active", tok.primaryBtnText, tok.primaryBtnActiveBg, 4.5)
+        // Monochrome circular/pill composer primary button (rest / hover / pressed)
+        assertContrastAtLeast("$name PrimaryBtn/Rest", tok.primaryBtnText, tok.primaryBtnBg, 4.5)
+        assertContrastAtLeast("$name PrimaryBtn/Hover", tok.primaryBtnText, tok.primaryBtnHoverBg, 4.5)
+        assertContrastAtLeast("$name PrimaryBtn/Active", tok.primaryBtnText, tok.primaryBtnActiveBg, 4.5)
         assertContrastAtLeast("$name primaryBtnBg/composerBg", tok.primaryBtnBg, colors.composerBg, 3.0)
         // Secondary Stop circle (rest / danger hover) and Secondary Pill (rest / hover / active) over composerBg
         val secondaryRestBg = blendOver(tok.secondaryBtnBg, colors.composerBg)
@@ -285,7 +285,7 @@ class SkeinThemeWcagTest {
         assertContrastAtLeast("$name securityBox expectedBorder/surface", expectedBorder, colors.surface, 3.0)
         assertContrastAtLeast("$name securityBox actualBorder/surface", actualBorder, colors.surface, 3.0)
 
-        if (isZeronTheme) {
+        if (isDuskTheme) {
             assertNotEquals("$name zero-contrast regression: insetFrameBg == background", tok.insetFrameBg, colors.background)
             assertNotEquals("$name zero-contrast regression: insetFrameBg == cardBg", tok.insetFrameBg, tok.cardBg)
             assertNotEquals("$name zero-contrast regression: background == cardBg", colors.background, tok.cardBg)
@@ -354,18 +354,18 @@ class SkeinThemeWcagTest {
     @Test
     fun `all 6 KMP themes stay in canonical BuiltinThemes order and pass WCAG 2_1 AA plus optical gates`() {
         val wantOrder = listOf(
-            SkeinThemeId.T3_DARK,
+            SkeinThemeId.SKEIN_DARK,
             SkeinThemeId.EVERFOREST,
             SkeinThemeId.GRUVBOX,
-            SkeinThemeId.T3_LIGHT,
-            SkeinThemeId.ZERON_DARK,
-            SkeinThemeId.ZERON_LIGHT,
+            SkeinThemeId.SKEIN_LIGHT,
+            SkeinThemeId.DUSK_DARK,
+            SkeinThemeId.DUSK_LIGHT,
         )
         assertEquals("SkeinThemeId canonical order must match desktop BuiltinThemes()", wantOrder, SkeinThemeId.entries)
 
         SkeinThemeId.entries.forEach { themeId ->
-            val isZeron = themeId == SkeinThemeId.ZERON_DARK || themeId == SkeinThemeId.ZERON_LIGHT
-            verifyPaletteWcag(themeId.name, skeinColorsFor(themeId), isZeronTheme = isZeron)
+            val isDusk = themeId == SkeinThemeId.DUSK_DARK || themeId == SkeinThemeId.DUSK_LIGHT
+            verifyPaletteWcag(themeId.name, skeinColorsFor(themeId), isDuskTheme = isDusk)
         }
 
         val qrRatio = contrastRatio(QrForeground, QrBackground)
@@ -446,12 +446,12 @@ class SkeinThemeWcagTest {
         val swiftSource = swiftWidgetFile.readText(Charsets.UTF_8)
 
         val swiftPalettes = linkedMapOf(
-            SkeinThemeId.T3_DARK to "t3Dark",
+            SkeinThemeId.SKEIN_DARK to "skeinDark",
             SkeinThemeId.EVERFOREST to "everforest",
             SkeinThemeId.GRUVBOX to "gruvbox",
-            SkeinThemeId.T3_LIGHT to "t3Light",
-            SkeinThemeId.ZERON_DARK to "zeronDark",
-            SkeinThemeId.ZERON_LIGHT to "zeronLight",
+            SkeinThemeId.SKEIN_LIGHT to "skeinLight",
+            SkeinThemeId.DUSK_DARK to "duskDark",
+            SkeinThemeId.DUSK_LIGHT to "duskLight",
         )
 
         val tokenRegex = Regex("""(\w+)\s*:\s*srgb\(0x([0-9a-fA-F]{6})\)""")
@@ -518,7 +518,7 @@ class SkeinThemeWcagTest {
         val themesArray = root.getValue("themes").jsonArray
         assertEquals("design/tokens.json must define all 6 themes", 6, themesArray.size)
 
-        val expectedOrder = listOf("t3_dark", "everforest", "gruvbox", "t3_light", "zeron_dark", "zeron_light")
+        val expectedOrder = listOf("skein_dark", "everforest", "gruvbox", "skein_light", "dusk_dark", "dusk_light")
         val actualOrder = themesArray.map { it.jsonObject.getValue("id").jsonPrimitive.content }
         assertEquals("design/tokens.json theme order must match BuiltinThemes()", expectedOrder, actualOrder)
 

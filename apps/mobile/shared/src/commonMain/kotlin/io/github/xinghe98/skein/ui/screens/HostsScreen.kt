@@ -97,24 +97,24 @@ import io.github.xinghe98.skein.state.SkeinThemeId
 import io.github.xinghe98.skein.state.SkeinUiActions
 import io.github.xinghe98.skein.state.SkeinUiState
 import io.github.xinghe98.skein.ui.components.ConnectionPhaseBadge
+import io.github.xinghe98.skein.ui.components.SkeinCompactSurface
+import io.github.xinghe98.skein.ui.components.SkeinEmptyState
+import io.github.xinghe98.skein.ui.components.SkeinFloatingChromeBottomPadding
+import io.github.xinghe98.skein.ui.components.SkeinIconTile
 import io.github.xinghe98.skein.ui.components.SkeinPill
 import io.github.xinghe98.skein.ui.components.SkeinQrCodeBox
+import io.github.xinghe98.skein.ui.components.SkeinScreenHeader
+import io.github.xinghe98.skein.ui.components.SkeinSectionHeader
+import io.github.xinghe98.skein.ui.components.SkeinSegmentedGap
+import io.github.xinghe98.skein.ui.components.SkeinSegmentedGroup
+import io.github.xinghe98.skein.ui.components.SkeinSegmentedRow
+import io.github.xinghe98.skein.ui.components.SkeinSlidingPillBar
+import io.github.xinghe98.skein.ui.components.SkeinStatusBarScrim
+import io.github.xinghe98.skein.ui.components.SkeinTonalCircleButton
 import io.github.xinghe98.skein.ui.components.TransportPill
-import io.github.xinghe98.skein.ui.components.ZeronCompactSurface
-import io.github.xinghe98.skein.ui.components.ZeronEmptyState
-import io.github.xinghe98.skein.ui.components.ZeronFloatingChromeBottomPadding
-import io.github.xinghe98.skein.ui.components.ZeronIconTile
-import io.github.xinghe98.skein.ui.components.ZeronScreenHeader
-import io.github.xinghe98.skein.ui.components.ZeronSectionHeader
-import io.github.xinghe98.skein.ui.components.ZeronSegmentedGap
-import io.github.xinghe98.skein.ui.components.ZeronSegmentedGroup
-import io.github.xinghe98.skein.ui.components.ZeronSegmentedRow
-import io.github.xinghe98.skein.ui.components.ZeronSlidingPillBar
-import io.github.xinghe98.skein.ui.components.ZeronStatusBarScrim
-import io.github.xinghe98.skein.ui.components.ZeronTonalCircleButton
 import io.github.xinghe98.skein.ui.components.formatCountdownMmSs
 import io.github.xinghe98.skein.ui.components.skeinPrimaryButtonColors
-import io.github.xinghe98.skein.ui.components.zeronSegmentShape
+import io.github.xinghe98.skein.ui.components.skeinSegmentShape
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.SkeinThemeProvider
@@ -122,7 +122,7 @@ import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
 import io.github.xinghe98.skein.ui.theme.Space2
 import io.github.xinghe98.skein.ui.theme.Space4
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
-import io.github.xinghe98.skein.ui.theme.zeronPressScale
+import io.github.xinghe98.skein.ui.theme.skeinPressScale
 import kotlinx.coroutines.delay
 import org.jetbrains.compose.ui.tooling.preview.Preview
 
@@ -156,20 +156,20 @@ fun HostsScreen(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
                 top = topInset + 8.dp,
-                bottom = ZeronFloatingChromeBottomPadding,
+                bottom = SkeinFloatingChromeBottomPadding,
             ),
         ) {
             item(key = "hosts-header") {
-                ZeronScreenHeader(
+                SkeinScreenHeader(
                     title = skeinString(SkeinStr.hosts_title),
                     subtitle = if (uiState.hosts.isNotEmpty()) "$liveCount / ${uiState.hosts.size}" else null,
                     actions = {
-                        ZeronTonalCircleButton(
+                        SkeinTonalCircleButton(
                             icon = Icons.Outlined.Add,
                             contentDescription = skeinString(SkeinStr.hosts_add_manual),
                             onClick = { showManualDialog = true },
                         )
-                        ZeronTonalCircleButton(
+                        SkeinTonalCircleButton(
                             icon = Icons.Outlined.QrCodeScanner,
                             contentDescription = skeinString(SkeinStr.hosts_pair_action),
                             onClick = actions.onOpenPairing,
@@ -182,7 +182,7 @@ fun HostsScreen(
 
             if (uiState.hosts.isEmpty()) {
                 item(key = "hosts-empty") {
-                    ZeronEmptyState(
+                    SkeinEmptyState(
                         icon = Icons.Outlined.Dns,
                         title = skeinString(SkeinStr.hosts_empty_title),
                         body = skeinString(SkeinStr.hosts_empty_body),
@@ -232,7 +232,7 @@ fun HostsScreen(
                 }
             } else {
                 item(key = "hosts-section-header") {
-                    ZeronSectionHeader(
+                    SkeinSectionHeader(
                         title = skeinString(SkeinStr.hosts_title),
                         count = uiState.hosts.size,
                     )
@@ -244,7 +244,7 @@ fun HostsScreen(
                 ) { index, hostState ->
                     val hostId = hostState.host.id
                     val devicesExpanded = expandedPairedHosts[hostId] == true
-                    val shape = zeronSegmentShape(
+                    val shape = skeinSegmentShape(
                         index = index,
                         count = uiState.hosts.size,
                         outer = 24.dp,
@@ -280,7 +280,7 @@ fun HostsScreen(
                             onRemove = { actions.onRemoveHost(hostId) },
                         )
                         if (index < uiState.hosts.lastIndex) {
-                            Spacer(Modifier.height(ZeronSegmentedGap))
+                            Spacer(Modifier.height(SkeinSegmentedGap))
                         }
                     }
                 }
@@ -293,7 +293,7 @@ fun HostsScreen(
             }
         }
 
-        ZeronStatusBarScrim(scrolled = scrolled)
+        SkeinStatusBarScrim(scrolled = scrolled)
     }
 
     if (showManualDialog) {
@@ -341,7 +341,7 @@ private fun TrustBoundaryNoteCard(
             verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            ZeronIconTile(
+            SkeinIconTile(
                 icon = Icons.Outlined.Shield,
                 tint = colors.accent,
                 size = 38.dp,
@@ -407,7 +407,7 @@ private fun HostSegmentedRow(
         label = "paired-chevron",
     )
 
-    ZeronSegmentedRow(shape = shape) {
+    SkeinSegmentedRow(shape = shape) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             // Top header: transport icon tile + host name & address + live status dot & remove
             Row(
@@ -415,7 +415,7 @@ private fun HostSegmentedRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                ZeronIconTile(
+                SkeinIconTile(
                     icon = modeIcon,
                     tint = modeTint,
                     size = 44.dp,
@@ -449,7 +449,7 @@ private fun HostSegmentedRow(
                         .clip(CircleShape)
                         .background(statusDotColor),
                 )
-                ZeronTonalCircleButton(
+                SkeinTonalCircleButton(
                     icon = Icons.Outlined.DeleteOutline,
                     contentDescription = skeinString(SkeinStr.hosts_delete_cd, host.name),
                     onClick = onRemove,
@@ -612,7 +612,7 @@ private fun HostSegmentedRow(
                             modifier = Modifier.weight(1f),
                         )
                         if (pairedDevicesExpanded) {
-                            ZeronTonalCircleButton(
+                            SkeinTonalCircleButton(
                                 icon = Icons.Outlined.Refresh,
                                 contentDescription = skeinString(SkeinStr.common_refresh),
                                 onClick = onRefreshPairedDevices,
@@ -645,7 +645,7 @@ private fun HostSegmentedRow(
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                             )
                         } else {
-                            ZeronSegmentedGroup(
+                            SkeinSegmentedGroup(
                                 count = pairedClients.size,
                                 horizontalPadding = 0.dp,
                                 outerRadius = 18.dp,
@@ -675,7 +675,7 @@ private fun HostPillActionButton(
     modifier: Modifier = Modifier,
     icon: ImageVector? = null,
 ) {
-    ZeronCompactSurface(
+    SkeinCompactSurface(
         onClick = onClick,
         shape = CircleShape,
         color = containerColor,
@@ -716,7 +716,7 @@ private fun PairedClientRow(
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
-    ZeronSegmentedRow(
+    SkeinSegmentedRow(
         shape = shape,
         containerColor = colors.surfaceInset,
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
@@ -760,7 +760,7 @@ private fun PairedClientRow(
             } else {
                 HostPillActionButton(
                     label = skeinString(SkeinStr.hosts_revoke_device),
-                    containerColor = lerp(SkeinTheme.zeronCardBg, tokens.statusFailed, 0.14f),
+                    containerColor = lerp(SkeinTheme.cardBg, tokens.statusFailed, 0.14f),
                     contentColor = tokens.statusFailed,
                     onClick = onRevoke,
                 )
@@ -814,7 +814,7 @@ private fun ManualHostDialog(
                         onClick = {},
                     ),
                 shape = RoundedCornerShape(28.dp),
-                color = SkeinTheme.zeronSheetBg,
+                color = SkeinTheme.sheetBg,
                 shadowElevation = 12.dp,
             ) {
                 Column(
@@ -828,7 +828,7 @@ private fun ManualHostDialog(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(Space2),
                     ) {
-                        ZeronIconTile(
+                        SkeinIconTile(
                             icon = Icons.Outlined.Terminal,
                             tint = colors.accent,
                         )
@@ -838,7 +838,7 @@ private fun ManualHostDialog(
                             style = MaterialTheme.typography.titleLarge,
                             modifier = Modifier.weight(1f),
                         )
-                        ZeronTonalCircleButton(
+                        SkeinTonalCircleButton(
                             icon = Icons.Outlined.Close,
                             contentDescription = skeinString(SkeinStr.common_close),
                             onClick = onDismiss,
@@ -847,14 +847,14 @@ private fun ManualHostDialog(
                         )
                     }
 
-                    // Mode selector: Local / SSH (Zeron Sliding Pill Bar)
+                    // Mode selector: Local / SSH (sliding pill bar)
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
                             text = skeinString(SkeinStr.hosts_manual_mode_label),
                             color = colors.textMuted,
                             style = MaterialTheme.typography.labelLarge,
                         )
-                        ZeronSlidingPillBar(
+                        SkeinSlidingPillBar(
                             labels = modes.map { it.second },
                             selectedIndex = modes.indexOfFirst { it.first == mode }.coerceAtLeast(0),
                             onSelect = { idx -> mode = modes[idx].first },
@@ -932,7 +932,7 @@ private fun ManualHostDialog(
                             modifier = Modifier
                                 .weight(1f)
                                 .defaultMinSize(minHeight = 48.dp)
-                                .zeronPressScale(submitInteraction, pressedScale = 0.96f),
+                                .skeinPressScale(submitInteraction, pressedScale = 0.96f),
                             shape = CircleShape,
                             colors = skeinPrimaryButtonColors(),
                         ) {
@@ -1027,7 +1027,7 @@ private fun PairInviteQrDialog(
                         onClick = {},
                     ),
                 shape = RoundedCornerShape(28.dp),
-                color = SkeinTheme.zeronSheetBg,
+                color = SkeinTheme.sheetBg,
                 shadowElevation = 12.dp,
             ) {
                 Column(
@@ -1042,7 +1042,7 @@ private fun PairInviteQrDialog(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        ZeronIconTile(
+                        SkeinIconTile(
                             icon = Icons.Outlined.QrCode2,
                             tint = colors.accent,
                         )
@@ -1067,7 +1067,7 @@ private fun PairInviteQrDialog(
                                 monospace = true,
                             )
                         }
-                        ZeronTonalCircleButton(
+                        SkeinTonalCircleButton(
                             icon = Icons.Outlined.Close,
                             contentDescription = skeinString(SkeinStr.common_close),
                             onClick = onDismiss,
@@ -1120,7 +1120,7 @@ private fun PairInviteQrDialog(
                                         ),
                                         modifier = Modifier
                                             .defaultMinSize(minHeight = 44.dp)
-                                            .zeronPressScale(chipInteraction, pressedScale = 0.96f),
+                                            .skeinPressScale(chipInteraction, pressedScale = 0.96f),
                                     ) {
                                         Box(
                                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -1182,7 +1182,7 @@ private fun PairInviteQrDialog(
                                     style = SkeinTypographyTokens.monoSmall,
                                 )
                             }
-                            ZeronTonalCircleButton(
+                            SkeinTonalCircleButton(
                                 icon = if (copiedCode) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
                                 contentDescription = skeinString(
                                     if (copiedCode) SkeinStr.common_copied else SkeinStr.common_copy,
@@ -1225,7 +1225,7 @@ private fun PairInviteQrDialog(
                             modifier = Modifier
                                 .weight(1f)
                                 .defaultMinSize(minHeight = 48.dp)
-                                .zeronPressScale(regenInteraction, pressedScale = 0.96f),
+                                .skeinPressScale(regenInteraction, pressedScale = 0.96f),
                             shape = CircleShape,
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                             colors = skeinPrimaryButtonColors(),
@@ -1256,7 +1256,7 @@ private fun PairInviteQrDialog(
 @Composable
 private fun HostsScreenPreview() {
     val state = remember { DemoPreviewBridgeClient().state }.collectAsState().value
-    SkeinThemeProvider(themeId = SkeinThemeId.ZERON_DARK) {
+    SkeinThemeProvider(themeId = SkeinThemeId.DUSK_DARK) {
         HostsScreen(
             uiState = SkeinUiState(hosts = state.snapshot.hosts),
             actions = SkeinUiActions(),
@@ -1267,7 +1267,7 @@ private fun HostsScreenPreview() {
 @Preview
 @Composable
 private fun HostsScreenEmptyPreview() {
-    SkeinThemeProvider(themeId = SkeinThemeId.ZERON_LIGHT) {
+    SkeinThemeProvider(themeId = SkeinThemeId.DUSK_LIGHT) {
         HostsScreen(
             uiState = SkeinUiState(hosts = emptyList()),
             actions = SkeinUiActions(),

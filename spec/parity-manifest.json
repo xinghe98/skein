@@ -38,7 +38,7 @@
   "features": [
     {
       "id": "design_system_6_themes_oklab",
-      "summary": "6 built-in themes (T3 Dark, Everforest, Gruvbox, T3 Light, Zeron Dark, Zeron Light), single-source bundled MiSans VF typography, Oklab optical ink, concentric radius, WCAG AA gates",
+      "summary": "6 built-in themes (Skein Dark, Everforest, Gruvbox, Skein Light, Dusk Dark, Dusk Light), single-source bundled MiSans VF typography, Oklab optical ink, concentric radius, WCAG AA gates",
       "shared_go": [
         "design/tokens.json",
         "design/fonts/ttf/MiSansVF.ttf",
@@ -104,7 +104,7 @@
     },
     {
       "id": "attention_triage_and_projects_sidebar",
-      "summary": "T3 Code 6-mode session classification (Projects default, Attention, Status, Host, Harness, Recent), 2-order sorting (Updated default, Created), collapsible groups, Draft Project Mode, and Open Project modal",
+      "summary": "6-mode session classification (Projects default, Attention, Status, Host, Harness, Recent), 2-order sorting (Updated default, Created), collapsible groups, Draft Project Mode, and Open Project modal",
       "shared_go": [
         "internal/client/presenter.go",
         "internal/client/sidebar_group.go",
@@ -126,7 +126,7 @@
     },
     {
       "id": "thread_timeline_peer_and_subagents",
-      "summary": "Multi-turn interleaved timeline, per-turn harness badge, Orca-style aggregated activity summary with 250ms dwell and expandable details, synthetic placeholder, subagent pinning, Peer overlap/messages, memories, handoff",
+      "summary": "Multi-turn interleaved timeline, per-turn harness badge, compact aggregated activity summary with 250ms dwell and expandable details, synthetic placeholder, subagent pinning, Peer overlap/messages, memories, handoff",
       "shared_go": [
         "internal/client/presenter.go",
         "internal/client/activity_summary.go",

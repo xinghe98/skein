@@ -69,7 +69,7 @@ import io.github.xinghe98.skein.ui.theme.Space3
 import io.github.xinghe98.skein.ui.theme.SpaceTight
 import io.github.xinghe98.skein.ui.theme.controlTrayWidth
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
-import io.github.xinghe98.skein.ui.theme.zeronPressScale
+import io.github.xinghe98.skein.ui.theme.skeinPressScale
 
 /**
  * Pure helper implementing the Plan Tray windowing invariant: when [steps] has more than
@@ -273,7 +273,7 @@ private fun PlanTelescopingTray(
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(22.dp),
-        color = SkeinTheme.zeronComposerBg,
+        color = SkeinTheme.composerBg,
         border = BorderStroke(1.dp, colors.borderSubtle.copy(alpha = 0.65f)),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -301,10 +301,10 @@ private fun PlanTelescopingTray(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                ZeronCompactSurface(
+                SkeinCompactSurface(
                     onClick = onEditPlan,
                     shape = CircleShape,
-                    color = SkeinTheme.zeronChipBg,
+                    color = SkeinTheme.chipBg,
                     contentColor = colors.accent,
                     pressedScale = 0.95f,
                 ) {
@@ -395,7 +395,7 @@ private fun QueueTelescopingTray(
 ) {
     val colors = SkeinTheme.colors
 
-    // Zeron QueuePanel aesthetic: compact eyebrow + segmented 20.dp/6.dp cards separated by 2.dp gaps
+    // Queue panel aesthetic: compact eyebrow + segmented 20.dp/6.dp cards separated by 2.dp gaps
     Column(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(Space1),
@@ -432,14 +432,14 @@ private fun QueueTelescopingTray(
                 .fillMaxWidth()
                 .heightIn(max = 188.dp)
                 .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(ZeronSegmentedGap),
+            verticalArrangement = Arrangement.spacedBy(SkeinSegmentedGap),
         ) {
             queuedTurns.forEachIndexed { idx, turn ->
                 val singleLinePreview = turn.prompt
                     .replace("\r\n", " ")
                     .replace('\n', ' ')
                     .trim()
-                val shape = zeronSegmentShape(
+                val shape = skeinSegmentShape(
                     index = idx,
                     count = queuedTurns.size,
                     outer = 20.dp,
@@ -448,7 +448,7 @@ private fun QueueTelescopingTray(
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = shape,
-                    color = SkeinTheme.zeronComposerBg,
+                    color = SkeinTheme.composerBg,
                     border = BorderStroke(1.dp, colors.borderSubtle.copy(alpha = 0.65f)),
                 ) {
                     Row(
@@ -483,14 +483,14 @@ private fun QueueTelescopingTray(
                         }
                         if (presentation.showSteerNowAction) {
                             val steerEnabled = presentation.steerNowEnabled && !isHostSyncing
-                            ZeronCompactSurface(
+                            SkeinCompactSurface(
                                 onClick = { onPromote(turn.queueId) },
                                 enabled = steerEnabled,
                                 shape = CircleShape,
                                 color = if (steerEnabled) {
-                                    lerp(SkeinTheme.zeronChipBg, colors.statusSteer, 0.16f)
+                                    lerp(SkeinTheme.chipBg, colors.statusSteer, 0.16f)
                                 } else {
-                                    SkeinTheme.zeronChipBg.copy(alpha = 0.5f)
+                                    SkeinTheme.chipBg.copy(alpha = 0.5f)
                                 },
                                 contentColor = if (steerEnabled) colors.statusSteer else colors.textMuted,
                                 pressedScale = 0.95f,
@@ -545,7 +545,7 @@ internal fun SessionErrorTrayCard(
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(20.dp),
-        color = lerp(SkeinTheme.zeronComposerBg, tokens.statusFailed, 0.13f),
+        color = lerp(SkeinTheme.composerBg, tokens.statusFailed, 0.13f),
         border = BorderStroke(1.dp, tokens.statusFailed.copy(alpha = 0.55f)),
     ) {
         Column(
@@ -600,7 +600,7 @@ private fun ApprovalTelescopingBanner(
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(22.dp),
-        color = SkeinTheme.zeronComposerBg,
+        color = SkeinTheme.composerBg,
         border = BorderStroke(
             width = 1.dp,
             color = if (isSyncing) colors.borderSubtle.copy(alpha = 0.65f) else tokens.statusApproval.copy(alpha = 0.85f),
@@ -692,7 +692,7 @@ private fun ApprovalTelescopingBanner(
                     modifier = Modifier
                         .weight(1f)
                         .defaultMinSize(minHeight = 44.dp)
-                        .zeronPressScale(approveOnceInteraction, pressedScale = 0.96f),
+                        .skeinPressScale(approveOnceInteraction, pressedScale = 0.96f),
                     shape = CircleShape,
                     contentPadding = PaddingValues(horizontal = Space2, vertical = Space2),
                     colors = skeinPrimaryButtonColors(
@@ -710,7 +710,7 @@ private fun ApprovalTelescopingBanner(
                     )
                 }
 
-                ZeronCompactSurface(
+                SkeinCompactSurface(
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         onApproveSession()
@@ -718,7 +718,7 @@ private fun ApprovalTelescopingBanner(
                     enabled = !isSyncing,
                     modifier = Modifier.weight(1f),
                     shape = CircleShape,
-                    color = SkeinTheme.zeronChipBg,
+                    color = SkeinTheme.chipBg,
                     contentColor = if (isSyncing) colors.textMuted else colors.text,
                 ) {
                     Box(
@@ -737,7 +737,7 @@ private fun ApprovalTelescopingBanner(
                     }
                 }
 
-                ZeronCompactSurface(
+                SkeinCompactSurface(
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         onDeny()
@@ -746,9 +746,9 @@ private fun ApprovalTelescopingBanner(
                     modifier = Modifier.weight(1f),
                     shape = CircleShape,
                     color = if (isSyncing) {
-                        SkeinTheme.zeronChipBg.copy(alpha = 0.5f)
+                        SkeinTheme.chipBg.copy(alpha = 0.5f)
                     } else {
-                        lerp(SkeinTheme.zeronChipBg, tokens.statusFailed, 0.14f)
+                        lerp(SkeinTheme.chipBg, tokens.statusFailed, 0.14f)
                     },
                     contentColor = if (isSyncing) colors.textMuted else tokens.statusFailed,
                 ) {

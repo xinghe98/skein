@@ -68,8 +68,8 @@ func TestTimelineDiffSummaryCompactColoredInlineAndBilingual(t *testing.T) {
 		theme     string
 		wantCount string
 	}{
-		{"en-US/dark", "en-US", "T3 Dark", "21 files changed"},
-		{"zh-CN/light", "zh-CN", "Zeron Light", "21 个文件变更"},
+		{"en-US/dark", "en-US", "Skein Dark", "21 files changed"},
+		{"zh-CN/light", "zh-CN", "Dusk Light", "21 个文件变更"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			app := New(Options{

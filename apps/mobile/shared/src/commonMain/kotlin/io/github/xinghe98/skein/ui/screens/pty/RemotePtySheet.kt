@@ -3,7 +3,6 @@ package io.github.xinghe98.skein.ui.screens.pty
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -71,17 +70,16 @@ import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.skeinString
 import io.github.xinghe98.skein.platform.rememberPlatformClipboard
 import io.github.xinghe98.skein.state.ActivePtyState
+import io.github.xinghe98.skein.ui.components.SkeinCompactSurface
+import io.github.xinghe98.skein.ui.components.SkeinIconTile
 import io.github.xinghe98.skein.ui.components.SkeinPill
-import io.github.xinghe98.skein.ui.components.ZeronCompactSurface
-import io.github.xinghe98.skein.ui.components.ZeronIconTile
-import io.github.xinghe98.skein.ui.components.ZeronTonalCircleButton
+import io.github.xinghe98.skein.ui.components.SkeinTonalCircleButton
 import io.github.xinghe98.skein.ui.theme.SkeinColors
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.SkeinTokens
 import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
-import io.github.xinghe98.skein.ui.theme.zeronPressScale
 import kotlinx.coroutines.launch
 
 @Composable
@@ -205,7 +203,7 @@ fun RemotePtySheet(
         Surface(
             modifier = Modifier.fillMaxSize(),
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-            color = SkeinTheme.zeronSheetBg,
+            color = SkeinTheme.sheetBg,
             shadowElevation = 12.dp,
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
@@ -233,7 +231,7 @@ fun RemotePtySheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    ZeronIconTile(
+                    SkeinIconTile(
                         icon = Icons.Outlined.Terminal,
                         tint = colors.accent,
                         size = 40.dp,
@@ -275,7 +273,7 @@ fun RemotePtySheet(
                         }
                     }
 
-                    ZeronTonalCircleButton(
+                    SkeinTonalCircleButton(
                         icon = Icons.Outlined.DeleteSweep,
                         contentDescription = skeinString(SkeinStr.pty_action_clear),
                         onClick = {
@@ -290,7 +288,7 @@ fun RemotePtySheet(
                         iconSize = 18.dp,
                     )
 
-                    ZeronTonalCircleButton(
+                    SkeinTonalCircleButton(
                         icon = Icons.Outlined.Close,
                         contentDescription = skeinString(SkeinStr.pty_action_close),
                         onClick = onClose,
@@ -518,7 +516,7 @@ fun RemotePtySheet(
                             ),
                         )
 
-                        ZeronTonalCircleButton(
+                        SkeinTonalCircleButton(
                             icon = Icons.AutoMirrored.Outlined.Send,
                             contentDescription = skeinString(SkeinStr.common_send),
                             onClick = { submitInputLine() },
@@ -604,7 +602,7 @@ private fun PtyShortcutKeyButton(
         label = "pty-key-fg",
     )
 
-    ZeronCompactSurface(
+    SkeinCompactSurface(
         onClick = onClick,
         enabled = enabled,
         modifier = Modifier.alpha(if (enabled) 1f else 0.45f),
@@ -636,7 +634,7 @@ private fun PtyPasteKeyButton(
     onClick: () -> Unit,
 ) {
     val colors = SkeinTheme.colors
-    ZeronCompactSurface(
+    SkeinCompactSurface(
         onClick = onClick,
         enabled = enabled,
         modifier = Modifier.alpha(if (enabled) 1f else 0.45f),

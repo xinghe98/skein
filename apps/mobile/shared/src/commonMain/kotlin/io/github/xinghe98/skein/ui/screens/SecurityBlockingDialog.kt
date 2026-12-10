@@ -36,14 +36,14 @@ import io.github.xinghe98.skein.i18n.skeinString
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.state.SecurityBlockingAlert
 import io.github.xinghe98.skein.state.SkeinThemeId
+import io.github.xinghe98.skein.ui.components.SkeinIconTile
 import io.github.xinghe98.skein.ui.components.SkeinPill
-import io.github.xinghe98.skein.ui.components.ZeronIconTile
 import io.github.xinghe98.skein.ui.components.formatFingerprintGrouped
 import io.github.xinghe98.skein.ui.components.skeinPrimaryButtonColors
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.SkeinThemeProvider
 import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
-import io.github.xinghe98.skein.ui.theme.zeronPressScale
+import io.github.xinghe98.skein.ui.theme.skeinPressScale
 import org.jetbrains.compose.ui.tooling.preview.Preview
 
 @Composable
@@ -71,7 +71,7 @@ fun SecurityBlockingDialog(
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp, vertical = 24.dp),
             shape = RoundedCornerShape(28.dp),
-            color = SkeinTheme.zeronSheetBg,
+            color = SkeinTheme.sheetBg,
             border = BorderStroke(1.dp, colors.badgeDeletion.copy(alpha = 0.55f)),
             shadowElevation = 12.dp,
         ) {
@@ -86,7 +86,7 @@ fun SecurityBlockingDialog(
                     verticalAlignment = Alignment.Top,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    ZeronIconTile(
+                    SkeinIconTile(
                         icon = Icons.Outlined.GppBad,
                         tint = colors.badgeDeletion,
                         size = 46.dp,
@@ -141,7 +141,7 @@ fun SecurityBlockingDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .defaultMinSize(minHeight = 48.dp)
-                            .zeronPressScale(repinInteraction, pressedScale = 0.97f),
+                            .skeinPressScale(repinInteraction, pressedScale = 0.97f),
                         shape = CircleShape,
                         colors = skeinPrimaryButtonColors(),
                     ) {
@@ -158,7 +158,7 @@ fun SecurityBlockingDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .defaultMinSize(minHeight = 48.dp)
-                            .zeronPressScale(disconnectInteraction, pressedScale = 0.97f),
+                            .skeinPressScale(disconnectInteraction, pressedScale = 0.97f),
                         shape = CircleShape,
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
                         contentColor = colors.text,
@@ -216,7 +216,7 @@ private fun FingerprintComparisonBox(
 @Preview
 @Composable
 private fun SecurityBlockingDialogPreview() {
-    SkeinThemeProvider(themeId = SkeinThemeId.ZERON_DARK) {
+    SkeinThemeProvider(themeId = SkeinThemeId.DUSK_DARK) {
         SecurityBlockingDialog(
             alert = SecurityBlockingAlert(
                 hostId = "host-lab-gpu-01",

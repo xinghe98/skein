@@ -353,7 +353,7 @@ func TestTimelineActivityHeadlessExpandDetailsAndLiveRunningRow(t *testing.T) {
 	// - one ToolCall + matching WorkLog entry sharing ID "tc-dup-cmd" (must deduplicate to 1 command!)
 	// - one read_file tool call with JSON input & output
 	// - one edit worklog touching 2 files
-	// - one actively running command so the live Orca running row renders!
+	// - one actively running command so the live running row renders!
 	tcs := []client.ToolCallState{
 		{
 			ToolCallID: "tc-dup-cmd",
@@ -455,7 +455,7 @@ func TestTimelineActivityHeadlessExpandDetailsAndLiveRunningRow(t *testing.T) {
 	// 1. Default collapsed horizontal summary bar + BOTH active & failed badges + live running row!
 	wantSummary := "Ran 3 commands, used 1 tool, and edited 2 files"
 	if !tt.HasText(wantSummary) {
-		t.Fatalf("expected Orca summary bar %q; texts=%v", wantSummary, tt.Texts())
+		t.Fatalf("expected activity summary bar %q; texts=%v", wantSummary, tt.Texts())
 	}
 	if !tt.HasText("1 running") {
 		t.Fatalf("expected active badge '1 running' on collapsed summary bar; texts=%v", tt.Texts())
@@ -534,7 +534,7 @@ func TestTimelineActivityHeadlessExpandDetailsAndLiveRunningRow(t *testing.T) {
 		t.Fatalf("expected expanded activity panel collapsed after clicking summary bar; texts=%v", tt.Texts())
 	}
 
-	// 7. Switching to zh-CN renders localized Orca summary, running+failed badges, and 1-tap 复制/已复制.
+	// 7. Switching to zh-CN renders localized activity summary, running+failed badges, and 1-tap 复制/已复制.
 	app.localeOverride = "zh-CN"
 	// Reset explicit toggle so live row renders in zh-CN too.
 	delete(app.toolsExpanded, msg.toolFoldKey())
@@ -544,7 +544,7 @@ func TestTimelineActivityHeadlessExpandDetailsAndLiveRunningRow(t *testing.T) {
 	tt.Frame()
 	wantZhSummary := "已运行 3 条命令、已使用 1 个工具并已编辑 2 个文件"
 	if !tt.HasText(wantZhSummary) || !tt.HasText("1 处理中") || !tt.HasText("1 失败") || !tt.HasText("处理中") {
-		t.Fatalf("expected zh-CN Orca summary %q and '处理中'/'失败' badges; texts=%v", wantZhSummary, tt.Texts())
+		t.Fatalf("expected zh-CN activity summary %q and '处理中'/'失败' badges; texts=%v", wantZhSummary, tt.Texts())
 	}
 	if err := tt.Click("go vet ./apps/desktop/..."); err != nil {
 		t.Fatalf("click live row in zh-CN: %v", err)

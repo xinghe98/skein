@@ -85,7 +85,7 @@ func resolveMessageActivity(msg *timelineMessage) client.ActivitySummary {
 	return client.ActivitySummary{}
 }
 
-// formatActivitySummaryText formats the Orca-style activity summary across the
+// formatActivitySummaryText formats the compact activity summary across the
 // 7 non-empty (CommandCount, ToolCount, EditedFileCount) combinations, omitting
 // zero buckets and falling back gracefully for subagent-only or legacy entries.
 func formatActivitySummaryText(m locales.Messages, sum client.ActivitySummary, fallbackFiles string) string {
@@ -325,9 +325,9 @@ type indexedActivityItem struct {
 	item client.ActivityItem
 }
 
-// renderTimelineActivitySection renders the Orca-style horizontal bordered
+// renderTimelineActivitySection renders the horizontal bordered
 // activity summary bar ("横框"), steady anti-flicker live running rows,
-// Zeron subagent chips, and click-to-expand detail panel for an assistant turn.
+// subagent chips, and click-to-expand detail panel for an assistant turn.
 func (app *App) renderTimelineActivitySection(_ ThemeSpec, msg *timelineMessage) {
 	c := ui.Current()
 	if msg == nil {
@@ -569,7 +569,7 @@ func (app *App) renderTimelineActivitySection(_ ThemeSpec, msg *timelineMessage)
 				}).Style(s.FontSize(12), s.SingleLine(true), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
 			})
 
-			// 2. Zeron subagent chips remain visible while details are folded.
+			// 2. Subagent chips remain visible while details are folded.
 			ui.Show(func() bool {
 				app.timelineRev.Get()
 				if app.isToolsExpanded(msg) {
@@ -654,7 +654,7 @@ func (app *App) renderTimelineActivitySection(_ ThemeSpec, msg *timelineMessage)
 				})
 			})
 
-			// 3. Steady Orca-style live running row(s) for active calls past dwell.
+			// 3. Steady live running row(s) for active calls past dwell.
 			ui.For(func() []client.ActivityItem {
 				app.timelineRev.Get()
 				dwellTick.Get()

@@ -8,13 +8,13 @@ import (
 	"github.com/xinghe98/skein/pkg/protocol"
 )
 
-// SidebarGroupMode defines the canonical T3 Code–aligned session classification
+// SidebarGroupMode defines the canonical 6-mode session classification
 // modes shared across desktop and mobile clients.
 type SidebarGroupMode string
 
 const (
 	SidebarGroupProjects  SidebarGroupMode = "projects"  // Default: collapsible project groups
-	SidebarGroupAttention SidebarGroupMode = "attention" // T3 Code V2 Inbox (active + Working/Settled shelves)
+	SidebarGroupAttention SidebarGroupMode = "attention" // Attention Inbox (active + Working/Settled shelves)
 	SidebarGroupStatus    SidebarGroupMode = "status"    // Needs You / Working / Settled buckets
 	SidebarGroupHost      SidebarGroupMode = "host"      // Grouped by host / environment
 	SidebarGroupHarness   SidebarGroupMode = "harness"   // Grouped by agent provider / harness
@@ -22,7 +22,7 @@ const (
 )
 
 // SidebarSortOrder controls thread ordering within sidebar groups and flat lists
-// (mirroring T3 Code's sidebarThreadSortOrder: updated_at vs created_at).
+// (updated_at vs created_at).
 type SidebarSortOrder string
 
 const (

@@ -62,7 +62,7 @@ import io.github.xinghe98.skein.ui.theme.Space1
 import io.github.xinghe98.skein.ui.theme.Space2
 import io.github.xinghe98.skein.ui.theme.SpaceTight
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
-import io.github.xinghe98.skein.ui.theme.zeronPressScale
+import io.github.xinghe98.skein.ui.theme.skeinPressScale
 
 private val INLINE_WHITESPACE_REGEX = Regex("\\s+")
 
@@ -206,7 +206,7 @@ fun PeerCard(
     } else {
         null
     }
-    val highlightBg = lerp(SkeinTheme.zeronCardBg, colors.accent, 0.24f)
+    val highlightBg = lerp(SkeinTheme.cardBg, colors.accent, 0.24f)
     val subtleBorder = colors.text.copy(alpha = if (colors.isDark) 0.08f else 0.09f)
     val headerInteraction = remember { MutableInteractionSource() }
     val chevronRotation by animateFloatAsState(
@@ -218,7 +218,7 @@ fun PeerCard(
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
-        color = SkeinTheme.zeronCardBg,
+        color = SkeinTheme.cardBg,
         border = BorderStroke(
             width = if (searchSnippet != null) 1.dp else 0.5.dp,
             color = if (searchSnippet != null) colors.accent else subtleBorder,
@@ -230,7 +230,7 @@ fun PeerCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .defaultMinSize(minHeight = 46.dp)
-                    .zeronPressScale(headerInteraction, pressedScale = 0.99f)
+                    .skeinPressScale(headerInteraction, pressedScale = 0.99f)
                     .clickable(
                         interactionSource = headerInteraction,
                         indication = null,
@@ -317,7 +317,7 @@ fun PeerCard(
                         .padding(start = 16.dp, end = 14.dp, bottom = 14.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    // Zeron 2.dp vertical accent rail
+                    // 2.dp vertical accent rail
                     Box(
                         modifier = Modifier
                             .width(2.dp)
@@ -380,7 +380,7 @@ fun PeerCard(
                                     message.artifacts.forEach { artifact ->
                                         Surface(
                                             shape = CircleShape,
-                                            color = SkeinTheme.zeronChipBg,
+                                            color = SkeinTheme.chipBg,
                                         ) {
                                             Text(
                                                 text = artifact,
@@ -401,11 +401,11 @@ fun PeerCard(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(Space2),
                         ) {
-                            ZeronCompactSurface(
+                            SkeinCompactSurface(
                                 onClick = { if (targetExists) onJumpToSession(jumpTargetId) },
                                 enabled = targetExists,
                                 shape = CircleShape,
-                                color = if (targetExists) SkeinTheme.zeronChipBg else SkeinTheme.zeronChipBg.copy(alpha = 0.5f),
+                                color = if (targetExists) SkeinTheme.chipBg else SkeinTheme.chipBg.copy(alpha = 0.5f),
                                 contentColor = if (targetExists) colors.accent else colors.textMuted,
                             ) {
                                 Row(

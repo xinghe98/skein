@@ -107,7 +107,7 @@ class BrandAndMotionParityTest {
     }
 
     @Test
-    fun `orca-parity harness vector paths match exact coordinates and parse cleanly via PathParser`() {
+    fun `harness vector paths match exact coordinates and parse cleanly via PathParser`() {
         assertTrue(OPENAI_BLOSSOM_PATH_DATA.startsWith("M9.205 8.658"))
         assertTrue(OPENAI_BLOSSOM_PATH_DATA.endsWith("4.162 1.713z"))
         assertEquals("M10 14h44v9H43v33h-9V23h-9v22h-9V23H10z", OMP_PI_PATH_DATA)

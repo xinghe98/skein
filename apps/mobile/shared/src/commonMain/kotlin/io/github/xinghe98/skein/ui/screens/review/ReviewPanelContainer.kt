@@ -21,7 +21,7 @@ import io.github.xinghe98.skein.i18n.skeinString
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.state.SkeinUiActions
 import io.github.xinghe98.skein.state.SkeinUiState
-import io.github.xinghe98.skein.ui.components.ZeronSlidingPillBar
+import io.github.xinghe98.skein.ui.components.SkeinSlidingPillBar
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
@@ -80,10 +80,10 @@ fun ReviewPanelContainer(
             .fillMaxSize()
             .clip(containerShape),
         shape = containerShape,
-        color = if (uiState.insetCards) SkeinTheme.zeronCardBg else colors.background,
+        color = if (uiState.insetCards) SkeinTheme.cardBg else colors.background,
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            ZeronSlidingPillBar(
+            SkeinSlidingPillBar(
                 labels = listOf(diffLabel, filesLabel, planLabel),
                 selectedIndex = activeTab.ordinal,
                 onSelect = { idx ->

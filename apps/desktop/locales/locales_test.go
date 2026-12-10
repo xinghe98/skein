@@ -313,7 +313,7 @@ func TestGeneratedCatalogSwitching(t *testing.T) {
 		t.Fatalf("zh-CN QueueTrayAutoSteerHint = %q", got)
 	}
 
-	// Verify Orca-style activity summary and detail bilingual strings.
+	// Verify compact aggregated activity summary and detail bilingual strings.
 	if got := en.TimelineActivityRanCommands(1); got != "Ran 1 command" {
 		t.Fatalf("en-US TimelineActivityRanCommands(1) = %q", got)
 	}
@@ -357,7 +357,7 @@ func TestGeneratedCatalogSwitching(t *testing.T) {
 		t.Fatalf("zh-CN TimelineActivityRanSubagents(3) = %q", got)
 	}
 
-	// Verify T3 6-mode sidebar classification, 2-sort order, popover, and action descriptions.
+	// Verify 6-mode sidebar classification, 2-sort order, popover, and action descriptions.
 	if got := en.SettingsRowSidebarSort(); got != "Sidebar Thread Sort" || zh.SettingsRowSidebarSort() != "侧栏会话排序" {
 		t.Fatalf("SettingsRowSidebarSort unexpected: en=%q zh=%q", en.SettingsRowSidebarSort(), zh.SettingsRowSidebarSort())
 	}

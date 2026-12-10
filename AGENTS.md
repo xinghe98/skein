@@ -18,7 +18,7 @@
 - **全端功能与 UI/UX 四层同步对等（Desktop ↔ Mobile Parity）**：
   - 凡面向用户的业务能力、协议方法/事件、状态投影、工作流闭环、内置主题色板、设计系统 Token（间距/圆角/光学对比度/风险边界/动效节奏/合成提示音）及国际化文案（`zh-CN` / `en-US`），在桌面端（`apps/desktop`）或移动端（`apps/mobile`）任一端新增、修改或修复时，**必须在同一交付周期内同步在另一端实现并跑通四层同步门禁**，严禁留下跨端功能残缺或体验漂移。
   - **唯一物理隔离豁免项**：仅豁免本准则明确物理隔离的桌面端专属模态与硬件交互——即 Vim 模态引擎（`internal/vim`）、Lua 插件层（`internal/plugin`）、物理键盘快捷键绑定（`ActionRegistry` 键位映射）与本机外部 `$EDITOR` 进程拉起（完整豁免清单记录于 `spec/parity-manifest.json`）。
-  - **触屏原生等价呈现**：同步对等指**功能完备度、信息层级与 Zeron/T3/Amp 设计纪律 100% 对等**，而非机械照搬桌面端鼠标悬停或窄浮层；移动端须转化为符合触屏人体工学的原生范式（自适应底部导航 / 平板分栏、确定性高度 `ModalBottomSheet`、最小 `48dp/44pt` 触控热区、防手势冲突分段视图及 iOS 原生 SwiftUI `ActivityKit` 灵动岛）。
+  - **触屏原生等价呈现**：同步对等指**功能完备度、信息层级与 Skein 跨端设计纪律 100% 对等**，而非机械照搬桌面端鼠标悬停或窄浮层；移动端须转化为符合触屏人体工学的原生范式（自适应底部导航 / 平板分栏、确定性高度 `ModalBottomSheet`、最小 `48dp/44pt` 触控热区、防手势冲突分段视图及 iOS 原生 SwiftUI `ActivityKit` 灵动岛）。
   - **四层防漂移交付核对清单**（操作手册见 `docs/cross-platform-workflow.md`）：
     1. **Layer 1 共享 Go 逻辑下沉**：业务与视图投影规则统一沉入 `pkg/protocol` / `internal/client/presenter.go` 并经 `pkg/mobile` 导出，拒绝各端重复手写；
     2. **Layer 2 单一真源生成**：主题与尺寸只改 `design/tokens.json`、移动端文案只改 `locales/mobile/*.json`，改完必跑 `go run ./cmd/skein-gen --write` 同步生成桌面 Go、KMP Kotlin、iOS Widget Swift 色板及 `protocol/mobile_contract_gen.json`；
@@ -35,4 +35,4 @@
 ## 项目上下文
 
 - 模块：`github.com/xinghe98/skein`
-- 完整架构、界面排布（对齐 T3 Code）、自定义体系与分波次实施步骤见根目录 `PLAN.md`。
+- 完整架构、界面排布（高密度工作台布局）、自定义体系与分波次实施步骤见根目录 `PLAN.md`。

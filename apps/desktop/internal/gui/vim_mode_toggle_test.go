@@ -21,7 +21,7 @@ func TestVimModeToggleSettingsPersistenceAndStandardEditingUX(t *testing.T) {
 	cfgPath := filepath.Join(homeDir, config.ConfigFileName)
 	initialTOML := `# User comment preserved
 language = "en-US"
-theme = "T3 Dark"
+theme = "Skein Dark"
 `
 	if err := os.WriteFile(cfgPath, []byte(initialTOML), 0o600); err != nil {
 		t.Fatalf("write initial config.toml: %v", err)
@@ -295,7 +295,7 @@ func TestVimModeOffHidesApprovalKeyHintsEmptyHintsAndSupportsZhCN(t *testing.T) 
 	}
 }
 
-func TestStandardModeAutocompleteAndZeronPopoverFocusReturn(t *testing.T) {
+func TestStandardModeAutocompleteAndPopoverFocusReturn(t *testing.T) {
 	srv, app, tt, cleanup := setupACTestApp(t, "en-US")
 	defer cleanup()
 
@@ -308,7 +308,7 @@ func TestStandardModeAutocompleteAndZeronPopoverFocusReturn(t *testing.T) {
 		t.Fatal("expected VimEnabled() == false")
 	}
 
-	// 1. Zeron Popovers (Access, Place/Where, Model) must return focus directly to Composer when closed or selected!
+	// 1. Composer Popovers (Access, Place/Where, Model) must return focus directly to Composer when closed or selected!
 	if err := tt.Click("Supervised"); err != nil {
 		t.Fatalf("open Access popover in Standard mode: %v", err)
 	}
@@ -423,8 +423,8 @@ func TestStandardModeAutocompleteAndZeronPopoverFocusReturn(t *testing.T) {
 	}
 }
 
-func TestStandardModeZeronPopoverIsolationSelectionEscAndChipSwitch(t *testing.T) {
-	srv := newT3UXMockServer()
+func TestStandardModePopoverIsolationSelectionEscAndChipSwitch(t *testing.T) {
+	srv := newWorkbenchUXMockServer()
 	srv.sessions[1].Model = "anthropic/claude-opus-4-6"
 	srv.sessions[1].ReasoningEffort = "high"
 	srv.branches = map[string][]protocol.BranchRef{
@@ -433,7 +433,7 @@ func TestStandardModeZeronPopoverIsolationSelectionEscAndChipSwitch(t *testing.T
 			{Name: "develop", IsDefault: true, WorktreeID: "wt-beta-main"},
 		},
 	}
-	app, _, tt := setupT3UXLiveApp(t, srv, "")
+	app, _, tt := setupWorkbenchUXLiveApp(t, srv, "")
 
 	if err := app.Vim().Registry().Execute(vim.ActionToggleVimMode, nil); err != nil {
 		t.Fatalf("disable Vim mode: %v", err)
@@ -453,7 +453,7 @@ func TestStandardModeZeronPopoverIsolationSelectionEscAndChipSwitch(t *testing.T
 		t.Fatalf("expected initial draft %q, got %q", wantDraft, got)
 	}
 
-	// Select all text in Composer before opening Zeron popovers.
+	// Select all text in Composer before opening composer popovers.
 	tt.Key(ui.Cmd, ui.KeyA)
 
 	// 1. Open Access popover with active selection in Composer:
@@ -586,7 +586,7 @@ func TestStandardModeAutoFocusAcrossLiveBootModalsPickerAndSidebar(t *testing.T)
 		t.Fatalf("NewManager: err=%v diags=%+v", err, diags)
 	}
 
-	srv := newT3UXMockServer()
+	srv := newWorkbenchUXMockServer()
 	pool := client.NewPool(client.PoolOptions{
 		LocalDialer:          srv,
 		DisableAutoReconnect: true,
@@ -612,25 +612,25 @@ func TestStandardModeAutoFocusAcrossLiveBootModalsPickerAndSidebar(t *testing.T)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := pool.AddHost(protocol.HostInfo{
-		ID:            "host-t3",
-		Name:          "t3box",
+		ID:            "host-wb",
+		Name:          "wbbox",
 		Mode:          protocol.TransportLocal,
 		Address:       "127.0.0.1",
 		ZeroTelemetry: true,
-	}, "tok-t3"); err != nil {
+	}, "tok-wb"); err != nil {
 		t.Fatalf("AddHost: %v", err)
 	}
-	if err := pool.ConnectHost(ctx, "host-t3"); err != nil {
+	if err := pool.ConnectHost(ctx, "host-wb"); err != nil {
 		t.Fatalf("ConnectHost: %v", err)
 	}
-	projs, err := pool.ListProjects(ctx, "host-t3")
+	projs, err := pool.ListProjects(ctx, "host-wb")
 	if err != nil {
 		t.Fatalf("ListProjects: %v", err)
 	}
 	for _, p := range projs {
-		_, _ = pool.ListWorktrees(ctx, "host-t3", p.ID)
+		_, _ = pool.ListWorktrees(ctx, "host-wb", p.ID)
 	}
-	_, _ = pool.ListSessions(ctx, "host-t3", "", false)
+	_, _ = pool.ListSessions(ctx, "host-wb", "", false)
 	if app.IsProjectModalOpen() {
 		tt.Key(0, ui.KeyEscape)
 	}
@@ -688,7 +688,7 @@ func TestStandardModeAutoFocusAcrossLiveBootModalsPickerAndSidebar(t *testing.T)
 
 	// 4. Quick Picker dismiss (<Esc>) and thread execution must auto-focus Composer even if opened from non-Composer focus.
 	if err := app.Vim().Registry().Execute(vim.ActionSidebarCycleView, nil); err != nil {
-		t.Fatalf("cycle sidebar back to default T3 Code view: %v", err)
+		t.Fatalf("cycle sidebar back to default view: %v", err)
 	}
 	tt.Frame()
 	if err := tt.Click("Alpha root session"); err != nil {

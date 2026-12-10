@@ -15,7 +15,7 @@ import (
 )
 
 // ActivityCategory classifies a deduplicated tool call / worklog item into the
-// canonical Orca-style summary buckets shared across desktop and mobile UIs.
+// canonical compact aggregated summary buckets shared across desktop and mobile UIs.
 type ActivityCategory string
 
 const (

@@ -15,9 +15,11 @@ import io.github.xinghe98.skein.i18n.UiMessageSpec
 import io.github.xinghe98.skein.protocol.ApprovalRequest
 import io.github.xinghe98.skein.protocol.Capabilities
 import io.github.xinghe98.skein.protocol.ContextAttachment
+import io.github.xinghe98.skein.protocol.HarnessInfo
 import io.github.xinghe98.skein.protocol.HostInfo
 import io.github.xinghe98.skein.protocol.HostState
 import io.github.xinghe98.skein.protocol.InlineAnnotation
+import io.github.xinghe98.skein.protocol.ModelInfo
 import io.github.xinghe98.skein.protocol.PairingBundle
 import io.github.xinghe98.skein.protocol.PeerPolicy
 import io.github.xinghe98.skein.protocol.Project
@@ -89,11 +91,13 @@ class SkeinAppViewModelTest {
         val accessModeChanges = mutableListOf<Pair<String, String>>()
         val archivedSessions = mutableListOf<Pair<String, Boolean>>()
         val mergeCalls = mutableListOf<String>()
+        val refreshModelsCalls = mutableListOf<Triple<String, String, Boolean>>()
 
         var failCreateSession: Throwable? = null
         var failStartTurn: Throwable? = null
         var mergeResultOverride: Result<String>? = null
         var setPeerPolicyHandler: (suspend (String, String, PeerPolicy) -> Result<Unit>)? = null
+        var refreshHarnessModelsHandler: (suspend (String, String, Boolean) -> Result<List<HarnessInfo>>)? = null
 
         fun updateState(block: (ClientBridgeState) -> ClientBridgeState) {
             _state.update(block)
@@ -138,6 +142,16 @@ class SkeinAppViewModelTest {
         override suspend fun removeHost(hostId: String): Result<Unit> = Result.success(Unit)
 
         override suspend fun refreshSnapshot(): Result<Unit> = Result.success(Unit)
+
+        override suspend fun refreshHarnessModels(
+            hostId: String,
+            harness: String,
+            force: Boolean,
+        ): Result<List<HarnessInfo>> {
+            refreshModelsCalls += Triple(hostId, harness, force)
+            refreshHarnessModelsHandler?.let { return it(hostId, harness, force) }
+            return Result.success(emptyList())
+        }
 
         override suspend fun fetchSessionDigest(hostId: String, sessionId: String) =
             Result.failure<io.github.xinghe98.skein.protocol.SessionDigest>(UnsupportedOperationException())
@@ -1141,6 +1155,113 @@ class SkeinAppViewModelTest {
             assertEquals(MainTab.SETTINGS, vm.uiState.value.currentTab)
             assertNull(vm.uiState.value.detailRoute)
             assertNull(vm.uiState.value.draftSession)
+
+            vm.close()
+        }
+
+    @Test
+    fun `refreshHarnessModels resolves host fallback, deduplicates in-flight refresh, updates models, and surfaces inline errors`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val pairedHost = HostState(
+                host = HostInfo(id = "host-MY-PC", name = "MY-PC", mode = ProtocolConstants.TRANSPORT_WSS, connected = true),
+                activeMode = ProtocolConstants.TRANSPORT_WSS,
+                phase = ProtocolConstants.PHASE_LIVE,
+                harnesses = listOf(
+                    HarnessInfo(kind = ProtocolConstants.HARNESS_CODEX, displayName = "Codex", available = true),
+                ),
+            )
+            val legacySession = Session(
+                id = "sess-legacy",
+                hostId = "local",
+                projectId = "proj-1",
+                harness = ProtocolConstants.HARNESS_CODEX,
+                status = ProtocolConstants.SESSION_IDLE,
+            )
+            val client = FakeMobileClient(
+                ClientBridgeState(
+                    snapshot = StateSnapshot(
+                        hosts = listOf(pairedHost),
+                        sessions = mapOf(legacySession.id to legacySession),
+                    ),
+                ),
+            )
+            val vm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = InMemoryAppPreferences(),
+                liveClientFactory = { client },
+                scope = this,
+            )
+
+            // 1. Legacy "local" hostId defensively resolves to the single live paired host
+            assertEquals("host-MY-PC", vm.uiState.value.resolveHostId("local"))
+            assertEquals("host-MY-PC", vm.uiState.value.resolveHostState("local")?.host?.id)
+
+            // 2. In-flight refresh tracks busy state, deduplicates duplicate clicks, and merges refreshed models
+            val gate = CompletableDeferred<Result<List<HarnessInfo>>>()
+            client.refreshHarnessModelsHandler = { _, _, _ -> gate.await() }
+
+            vm.refreshHarnessModels("local", ProtocolConstants.HARNESS_CODEX, force = true)
+            assertTrue(vm.uiState.value.isRefreshingModels("local", ProtocolConstants.HARNESS_CODEX))
+            assertEquals(listOf(Triple("host-MY-PC", "codex", true)), client.refreshModelsCalls)
+
+            // Duplicate request for same host+harness while in-flight is ignored
+            vm.refreshHarnessModels("host-MY-PC", ProtocolConstants.HARNESS_CODEX, force = true)
+            assertEquals(1, client.refreshModelsCalls.size)
+
+            gate.complete(
+                Result.success(
+                    listOf(
+                        HarnessInfo(
+                            kind = ProtocolConstants.HARNESS_CODEX,
+                            displayName = "Codex",
+                            available = true,
+                            catalogStatus = "ready",
+                            models = listOf(
+                                ModelInfo(id = "gpt-5.4-codex", displayName = "GPT-5.4 Codex", default = true, efforts = listOf("low", "medium", "high")),
+                            ),
+                        ),
+                    ),
+                ),
+            )
+            assertFalse(vm.uiState.value.isRefreshingModels("host-MY-PC", ProtocolConstants.HARNESS_CODEX))
+            assertNull(vm.uiState.value.modelRefreshError)
+            val updatedCodex = vm.uiState.value.hosts.first().harnesses.first { it.kind == ProtocolConstants.HARNESS_CODEX }
+            assertEquals(listOf("gpt-5.4-codex"), updatedCodex.models.map { it.id })
+
+            // 3. Non-forced auto-refresh error stays silent; forced refresh failure surfaces inline error
+            client.refreshHarnessModelsHandler = { _, _, _ -> Result.failure(IllegalStateException("ERR_RELAY_UNREACHABLE")) }
+            vm.refreshHarnessModels("host-MY-PC", ProtocolConstants.HARNESS_CODEX, force = false)
+            assertNull(vm.uiState.value.modelRefreshError)
+
+            vm.refreshHarnessModels("host-MY-PC", ProtocolConstants.HARNESS_CODEX, force = true)
+            assertNotNull(vm.uiState.value.modelRefreshError)
+            assertEquals(
+                SkeinStr.err_relay_unreachable,
+                (vm.uiState.value.modelRefreshError as? UiMessageSpec.StringKeySpec)?.key,
+            )
+            vm.clearModelRefreshError()
+            assertNull(vm.uiState.value.modelRefreshError)
+
+            // 4. Disconnected host surfaces inline error immediately without invoking RPC
+            client.updateState { cur ->
+                cur.copy(
+                    snapshot = cur.snapshot.copy(
+                        hosts = listOf(
+                            pairedHost.copy(
+                                host = pairedHost.host.copy(connected = false),
+                                phase = ProtocolConstants.PHASE_DISCONNECTED,
+                            ),
+                        ),
+                    ),
+                )
+            }
+            val callsBeforeDisconnect = client.refreshModelsCalls.size
+            vm.refreshHarnessModels("host-MY-PC", ProtocolConstants.HARNESS_CODEX, force = true)
+            assertEquals(callsBeforeDisconnect, client.refreshModelsCalls.size)
+            assertEquals(
+                SkeinStr.err_relay_unreachable,
+                (vm.uiState.value.modelRefreshError as? UiMessageSpec.StringKeySpec)?.key,
+            )
 
             vm.close()
         }

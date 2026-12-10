@@ -66,8 +66,8 @@ func TestWindowsRenderedShellHasOpaqueBackbufferAndZeroClearTypeFringing(t *test
 		themeIdx int
 		dark     bool
 	}{
-		{name: "T3Dark", themeIdx: 0, dark: true},
-		{name: "T3Light", themeIdx: 3, dark: false},
+		{name: "SkeinDark", themeIdx: 0, dark: true},
+		{name: "SkeinLight", themeIdx: 3, dark: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			app := New(Options{Headless: true, InitialLocale: "zh-CN"})

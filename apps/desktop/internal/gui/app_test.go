@@ -26,7 +26,7 @@ import (
 	"github.com/xinghe98/skein/pkg/protocol"
 )
 
-func TestT3LayoutHotSwitchesAndModalComposer(t *testing.T) {
+func TestWorkbenchLayoutHotSwitchesAndModalComposer(t *testing.T) {
 	app := gui.New(gui.Options{
 		Headless:      true,
 		InitialLocale: "en-US",
@@ -35,7 +35,7 @@ func TestT3LayoutHotSwitchesAndModalComposer(t *testing.T) {
 
 	tt := ui.NewTester(app.View, 1380, 860)
 
-	// 1. Verify T3 Code initial English render (slimmed main screen, right diff panel hidden by default, zero settings clutter or telemetry slogans)
+	// 1. Verify Skein initial English render (slimmed main screen, right diff panel hidden by default, zero settings clutter or telemetry slogans)
 	if app.RightPanelOpen() {
 		t.Fatal("expected right review panel hidden by default on startup")
 	}
@@ -111,9 +111,9 @@ func TestT3LayoutHotSwitchesAndModalComposer(t *testing.T) {
 		t.Fatalf("switch back to English: %v", err)
 	}
 
-	// 3. Theme switch: default Zeron Light -> Everforest in Appearance page
-	if app.CurrentThemeName() != "Zeron Light" {
-		t.Fatalf("expected default theme Zeron Light active, got %q", app.CurrentThemeName())
+	// 3. Theme switch: default Dusk Light -> Everforest in Appearance page
+	if app.CurrentThemeName() != "Dusk Light" {
+		t.Fatalf("expected default theme Dusk Light active, got %q", app.CurrentThemeName())
 	}
 	if err := tt.Click("Appearance"); err != nil {
 		t.Fatalf("click Appearance nav: %v", err)

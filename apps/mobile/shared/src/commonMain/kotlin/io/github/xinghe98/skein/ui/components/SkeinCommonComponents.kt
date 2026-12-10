@@ -126,7 +126,7 @@ fun SkeinTopBar(
 @Composable
 fun SkeinOutlinedCard(
     modifier: Modifier = Modifier,
-    containerColor: Color = SkeinTheme.zeronCardBg,
+    containerColor: Color = SkeinTheme.cardBg,
     borderColor: Color = Color.Transparent,
     contentSpacing: Dp = 8.dp,
     contentPadding: PaddingValues = PaddingValues(16.dp),

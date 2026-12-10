@@ -43,8 +43,8 @@ All fields are optional; omitted fields inherit safe defaults:
 # UI locale: "auto" | "en-US" | "zh-CN"
 language = "auto"
 
-# Built-in ("T3 Dark", "Everforest", "Gruvbox", "T3 Light", "Zeron Dark", "Zeron Light") or custom themes/*.toml
-theme = "T3 Dark"
+# Built-in ("Skein Dark", "Everforest", "Gruvbox", "Skein Light", "Dusk Dark", "Dusk Light") or custom themes/*.toml
+theme = "Skein Dark"
 
 # Modal Vim engine toggle: true (Vim mode) | false (Standard mode)
 vim_mode = true
@@ -76,7 +76,7 @@ statusbar = "minimal"
 # Top workspace thread tabline visibility
 show_tabline = false
 
-# Zeron v3 inset card shell framing sidebar, timeline, and review panels as concentric inset cards
+# Concentric inset card shell framing sidebar, timeline, and review panels as inset cards
 inset_cards = true
 
 # Default sidebar grouping: "attention" (Needs You / Working / Ready) | "projects" (By Project)
@@ -129,9 +129,9 @@ binary = "agy"           # Arguments are locked by internal/adapter to: acp --st
   - `"lualine"`: Segmented mode pill, active context badge, active thread branch & diff stats (`+add -del`), pending numeric count, and right host/connection phase readout.
   - `"hidden"`: Hides the bottom status bar for maximum viewport height.
 - `show_tabline`: When `true`, displays clickable numbered session tabs across the top of the workspace area.
-- `inset_cards` (default `true`): Enables the Zeron v3 concentric inset-card shell framing the sidebar, main timeline, and right review panel (toggleable at runtime via `ui.toggle_inset_cards`).
+- `inset_cards` (default `true`): Enables the concentric inset-card shell framing the sidebar, main timeline, and right review panel (toggleable at runtime via `ui.toggle_inset_cards`).
 - `sidebar_view` (default `"attention"`):
-  - `"attention"`: Amp-style Attention Triage buckets — **`Needs You`** (approvals/errors with contextual blocking subtitles), **`Working`**, and **`Ready`**.
+  - `"attention"`: Attention Triage buckets — **`Needs You`** (approvals/errors with contextual blocking subtitles), **`Working`**, and **`Ready`**.
   - `"projects"`: Groups threads hierarchically under their opened **Projects** with host capsules.
 - `diff_order` (default `"smart"`):
   - `"smart"`: Surfaces **`Core Changes`** first (production code sorted by `additions + deletions` desc), then **`Config & Docs`** (`supporting`), and mutes **`Tests & Generated`** (tests, lockfiles, snapshots, `*_gen.go`, fixtures) at the bottom.
@@ -173,14 +173,14 @@ Built-in themes are always registered first in canonical `BuiltinThemes()` order
 
 | Order | Theme Name | Polarity | Accent | Surface Character |
 | :---: | :--- | :--- | :--- | :--- |
-| 1 | `T3 Dark` (default) | Dark | `#939dff` | Deep slate studio chrome (`#0f1115` / `#181b22`) |
+| 1 | `Skein Dark` (default) | Dark | `#939dff` | Deep slate studio chrome (`#0f1115` / `#181b22`) |
 | 2 | `Everforest` | Dark | `#b8d094` | Soft low-fatigue forest green (`#272e33` / `#2e383c`) |
 | 3 | `Gruvbox` | Dark | `#fabd2f` | Warm retro amber charcoal (`#1d2021` / `#282828`) |
-| 4 | `T3 Light` | Light | `#4338ca` | Crisp cool daylight (`#f8fafc` / `#ffffff`) |
-| 5 | `Zeron Dark` | Dark | `#a890c4` | Neutral near-black inset cards (`#0b0b0d` / `#121215`) with optical alpha text |
-| 6 | `Zeron Light` | Light | `#6b46b5` | Soft cool paper inset cards (`#f3f3f5` / `#ffffff`) with optical alpha text |
+| 4 | `Skein Light` | Light | `#4338ca` | Crisp cool daylight (`#f8fafc` / `#ffffff`) |
+| 5 | `Dusk Dark` | Dark | `#a890c4` | Neutral near-black inset cards (`#0b0b0d` / `#121215`) with optical alpha text |
+| 6 | `Dusk Light` | Light | `#6b46b5` | Soft cool paper inset cards (`#f3f3f5` / `#ffffff`) with optical alpha text |
 
-Drop any `.toml` file into `~/.skein/themes/` to add custom themes. Missing color keys inherit defaults from `T3 Dark` (when `dark = true`) or `T3 Light` (when `dark = false`), and `finalizeThemeSpec` derives all semantic `SurfaceTokens` automatically.
+Drop any `.toml` file into `~/.skein/themes/` to add custom themes. Missing color keys inherit defaults from `Skein Dark` (when `dark = true`) or `Skein Light` (when `dark = false`), and `finalizeThemeSpec` derives all semantic `SurfaceTokens` automatically.
 
 Hex strings accept `#RGB`, `#RRGGBB`, or `#RRGGBBAA`. Invalid hex syntax or unknown TOML keys emit a line-numbered diagnostic in the P1-3 banner without interrupting your session.
 
@@ -326,7 +326,7 @@ All actions below are exposed in `internal/vim/mode.go`, wired into `apps/deskto
 | `approval.deny` | Deny pending command (`[d]` in `approval`) | `<Leader>ad` (`d` in `approval`) |
 | `approval.focus` | Focus pending approval tray | `<Leader>ap` |
 | `pty.leave` | Exit Ghostty PTY `TERMINAL` mode to `NORMAL` | `<Esc><Esc>`, `<C-\><C-n>` |
-| `ui.toggle_inset_cards` | Toggle Zeron v3 inset card shell framing (`layout.inset_cards`) | — (available for custom bind) |
+| `ui.toggle_inset_cards` | Toggle concentric inset card shell framing (`layout.inset_cards`) | — (available for custom bind) |
 | `ui.toggle_sound` | Toggle synthesized notification chimes (`notifications.sound_enabled`) | — (available for custom bind) |
 | `app.cycle_theme` | Cycle built-in (6) and custom `themes/*.toml` | `<Cmd-t>` |
 | `app.toggle_locale` | Switch between `en-US` and `zh-CN` | `<Cmd-l>` |

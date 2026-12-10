@@ -161,11 +161,11 @@ func TestBuildTimelineFromSnapshotTurn1AndTurn2PlusLiveThinking(t *testing.T) {
 	tlZeroDur := &client.SessionTimeline{
 		SessionID: sess.ID,
 		Messages: []client.TimelineMessage{
-			{ID: "u3", Seq: 8, TurnID: "t3", Role: protocol.RoleUser, Content: "Quick check", Timestamp: t2},
-			{ID: "a3", Seq: 10, TurnID: "t3", Role: protocol.RoleAssistant, Content: "Done.", Streaming: false, Timestamp: t2},
+			{ID: "u3", Seq: 8, TurnID: "turn-3", Role: protocol.RoleUser, Content: "Quick check", Timestamp: t2},
+			{ID: "a3", Seq: 10, TurnID: "turn-3", Role: protocol.RoleAssistant, Content: "Done.", Streaming: false, Timestamp: t2},
 		},
 		Thoughts: []client.ThoughtBlock{
-			{ThoughtID: "th-3", Seq: 9, TurnID: "t3", Content: "Instant thought without reported duration", DurationMs: 0, Completed: true, Timestamp: t2},
+			{ThoughtID: "th-3", Seq: 9, TurnID: "turn-3", Content: "Instant thought without reported duration", DurationMs: 0, Completed: true, Timestamp: t2},
 		},
 	}
 	msgs = app.buildTimelineFromSnapshot(sessIdle, tlZeroDur, protocol.DiffUpdatedPayload{})
@@ -638,7 +638,7 @@ func TestBuildTimelineFromSnapshotPreservesPerTurnHarnessAndFallsBackToSession(t
 			{ID: "u2", Seq: 5, TurnID: "t2", Role: protocol.RoleUser, Harness: protocol.HarnessOMP, Content: "OMP turn", Timestamp: t0.Add(4 * time.Second)},
 			{ID: "a2", Seq: 6, TurnID: "t2", Role: protocol.RoleAssistant, Harness: protocol.HarnessOMP, Content: "OMP reply", Timestamp: t0.Add(5 * time.Second)},
 
-			{ID: "u3", Seq: 7, TurnID: "t3", Role: protocol.RoleUser, Harness: protocol.HarnessOpenCode, Content: "Live opencode turn", Timestamp: t0.Add(6 * time.Second)},
+			{ID: "u3", Seq: 7, TurnID: "turn-3", Role: protocol.RoleUser, Harness: protocol.HarnessOpenCode, Content: "Live opencode turn", Timestamp: t0.Add(6 * time.Second)},
 		},
 	}
 
@@ -657,7 +657,7 @@ func TestBuildTimelineFromSnapshotPreservesPerTurnHarnessAndFallsBackToSession(t
 	if got := byKey["a2"].Harness; got != protocol.HarnessOMP {
 		t.Fatalf("Turn 2 assistant harness = %q, want preserved %q", got, protocol.HarnessOMP)
 	}
-	if liveCard := byKey[pendingTurnMsgKey(sess.ID, "t3")]; liveCard == nil || liveCard.Harness != protocol.HarnessOpenCode || !liveCard.ThoughtStreaming {
+	if liveCard := byKey[pendingTurnMsgKey(sess.ID, "turn-3")]; liveCard == nil || liveCard.Harness != protocol.HarnessOpenCode || !liveCard.ThoughtStreaming {
 		t.Fatalf("Turn 3 live pending card = %+v, want streaming harness %q", liveCard, protocol.HarnessOpenCode)
 	}
 

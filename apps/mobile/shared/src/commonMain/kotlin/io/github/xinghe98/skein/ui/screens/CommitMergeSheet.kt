@@ -49,10 +49,10 @@ import androidx.compose.ui.unit.dp
 import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.skeinString
 import io.github.xinghe98.skein.protocol.Session
-import io.github.xinghe98.skein.ui.components.ZeronSegmentedGroup
-import io.github.xinghe98.skein.ui.components.ZeronSegmentedRow
-import io.github.xinghe98.skein.ui.components.ZeronSlidingPillBar
-import io.github.xinghe98.skein.ui.components.ZeronTonalCircleButton
+import io.github.xinghe98.skein.ui.components.SkeinSegmentedGroup
+import io.github.xinghe98.skein.ui.components.SkeinSegmentedRow
+import io.github.xinghe98.skein.ui.components.SkeinSlidingPillBar
+import io.github.xinghe98.skein.ui.components.SkeinTonalCircleButton
 import io.github.xinghe98.skein.ui.components.skeinPrimaryButtonColors
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
@@ -61,7 +61,7 @@ import io.github.xinghe98.skein.ui.theme.Space2
 import io.github.xinghe98.skein.ui.theme.Space3
 import io.github.xinghe98.skein.ui.theme.SpaceTight
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
-import io.github.xinghe98.skein.ui.theme.zeronPressScale
+import io.github.xinghe98.skein.ui.theme.skeinPressScale
 
 internal const val MERGE_STRATEGY_SQUASH = "squash"
 internal const val MERGE_STRATEGY_REBASE_FF = "rebase_ff"
@@ -142,7 +142,7 @@ fun CommitMergeSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        containerColor = SkeinTheme.zeronSheetBg,
+        containerColor = SkeinTheme.sheetBg,
         contentColor = colors.text,
         scrimColor = tokens.backdropScrim,
         dragHandle = { BottomSheetDefaults.DragHandle(color = colors.borderControl.copy(alpha = 0.7f)) },
@@ -155,7 +155,7 @@ fun CommitMergeSheet(
                 .padding(horizontal = 20.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // Expressive Zeron header
+            // Expressive sheet header
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -180,7 +180,7 @@ fun CommitMergeSheet(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                ZeronTonalCircleButton(
+                SkeinTonalCircleButton(
                     icon = Icons.Outlined.Close,
                     contentDescription = skeinString(SkeinStr.common_close),
                     onClick = onDismiss,
@@ -191,8 +191,8 @@ fun CommitMergeSheet(
                 )
             }
 
-            // Zeron gliding spring pill switcher for Squash / Rebase-FF
-            ZeronSlidingPillBar(
+            // Gliding spring pill switcher for Squash / Rebase-FF
+            SkeinSlidingPillBar(
                 labels = listOf(
                     skeinString(SkeinStr.commit_strategy_squash),
                     skeinString(SkeinStr.commit_strategy_rebase_ff),
@@ -275,7 +275,7 @@ fun CommitMergeSheet(
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(22.dp),
-                    color = lerp(SkeinTheme.zeronCardBg, tokens.statusFailed, 0.12f),
+                    color = lerp(SkeinTheme.cardBg, tokens.statusFailed, 0.12f),
                     border = BorderStroke(1.dp, tokens.statusFailed.copy(alpha = 0.55f)),
                 ) {
                     Column(
@@ -308,13 +308,13 @@ fun CommitMergeSheet(
                             style = MaterialTheme.typography.bodySmall,
                         )
 
-                        ZeronSegmentedGroup(
+                        SkeinSegmentedGroup(
                             count = conflictFiles.size,
                             horizontalPadding = 0.dp,
                             outerRadius = 16.dp,
                             innerRadius = 6.dp,
                         ) { idx, shape ->
-                            ZeronSegmentedRow(
+                            SkeinSegmentedRow(
                                 shape = shape,
                                 containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
@@ -343,7 +343,7 @@ fun CommitMergeSheet(
                                 modifier = Modifier
                                     .weight(1f)
                                     .defaultMinSize(minHeight = 44.dp)
-                                    .zeronPressScale(askInteraction, pressedScale = 0.97f),
+                                    .skeinPressScale(askInteraction, pressedScale = 0.97f),
                                 shape = CircleShape,
                                 colors = skeinPrimaryButtonColors(
                                     containerColor = colors.accent,
@@ -364,7 +364,7 @@ fun CommitMergeSheet(
                                 interactionSource = dismissInteraction,
                                 modifier = Modifier
                                     .defaultMinSize(minHeight = 44.dp)
-                                    .zeronPressScale(dismissInteraction, pressedScale = 0.96f),
+                                    .skeinPressScale(dismissInteraction, pressedScale = 0.96f),
                                 shape = CircleShape,
                                 color = MaterialTheme.colorScheme.surfaceContainerHighest,
                                 contentColor = colors.text,
@@ -397,7 +397,7 @@ fun CommitMergeSheet(
                     modifier = Modifier
                         .weight(1f)
                         .defaultMinSize(minHeight = 48.dp)
-                        .zeronPressScale(cancelInteraction, pressedScale = 0.97f),
+                        .skeinPressScale(cancelInteraction, pressedScale = 0.97f),
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.surfaceContainerHighest,
                     contentColor = colors.text,
@@ -420,7 +420,7 @@ fun CommitMergeSheet(
                     modifier = Modifier
                         .weight(1f)
                         .defaultMinSize(minHeight = 48.dp)
-                        .zeronPressScale(confirmInteraction, pressedScale = 0.97f),
+                        .skeinPressScale(confirmInteraction, pressedScale = 0.97f),
                     shape = CircleShape,
                     contentPadding = PaddingValues(horizontal = Space3, vertical = Space2),
                     colors = skeinPrimaryButtonColors(

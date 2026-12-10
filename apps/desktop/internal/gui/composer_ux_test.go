@@ -13,9 +13,9 @@ import (
 	"github.com/xinghe98/skein/pkg/protocol"
 )
 
-func TestZeronAccessAndPlanPopover(t *testing.T) {
-	srv := newT3UXMockServer()
-	app, _, tt := setupT3UXLiveApp(t, srv, "")
+func TestComposerAccessAndPlanPopover(t *testing.T) {
+	srv := newWorkbenchUXMockServer()
+	app, _, tt := setupWorkbenchUXLiveApp(t, srv, "")
 
 	if err := tt.Click("Alpha root session"); err != nil {
 		t.Fatalf("select Alpha root session: %v", err)
@@ -29,7 +29,7 @@ func TestZeronAccessAndPlanPopover(t *testing.T) {
 		t.Fatalf("click Supervised access chip: %v", err)
 	}
 	if !app.IsAccessPopoverOpen() {
-		t.Fatal("expected Zeron Access & Plan popover open")
+		t.Fatal("expected Access & Plan popover open")
 	}
 	for _, want := range []string{
 		"Supervised",
@@ -88,13 +88,13 @@ func TestZeronAccessAndPlanPopover(t *testing.T) {
 	}, "SetSessionAccessMode(full_auto) RPC")
 }
 
-func TestZeronTwoStageModelPickerSearchStarredAndEffortSlider(t *testing.T) {
+func TestComposerTwoStageModelPickerSearchStarredAndEffortSlider(t *testing.T) {
 	homeDir := t.TempDir()
-	srv := newT3UXMockServer()
+	srv := newWorkbenchUXMockServer()
 	srv.sessions[0].Model = "gpt-5.3-codex"
 	srv.sessions[0].ReasoningEffort = "medium"
 
-	app, _, tt := setupT3UXLiveApp(t, srv, homeDir)
+	app, _, tt := setupWorkbenchUXLiveApp(t, srv, homeDir)
 
 	if err := tt.Click("Alpha root session"); err != nil {
 		t.Fatalf("select Alpha root session: %v", err)
@@ -103,7 +103,7 @@ func TestZeronTwoStageModelPickerSearchStarredAndEffortSlider(t *testing.T) {
 	// 1. Clicking footer model chip opens Stage 1 (folded): current model row + EffortSlider, NO provider tabs yet.
 	accModelChip, ok := findRoleAccessContaining(tt, ui.RoleButton, "GPT-5.3 Codex")
 	if !ok {
-		t.Fatalf("missing Zeron ModelPicker chip showing GPT-5.3 Codex; access=%+v", tt.AccessAll())
+		t.Fatalf("missing ModelPicker chip showing GPT-5.3 Codex; access=%+v", tt.AccessAll())
 	}
 	tt.ClickAt(ui.Point{X: accModelChip.Bounds.X + accModelChip.Bounds.W/2, Y: accModelChip.Bounds.Y + accModelChip.Bounds.H/2})
 	if !app.IsModelPickerOpen() || app.IsModelPickerExpanded() {
@@ -248,8 +248,8 @@ func TestZeronTwoStageModelPickerSearchStarredAndEffortSlider(t *testing.T) {
 	}
 }
 
-func TestZeronPlacePopoverWorkInProjectCheckoutBranchesAndCreate(t *testing.T) {
-	srv := newT3UXMockServer()
+func TestComposerPlacePopoverWorkInProjectCheckoutBranchesAndCreate(t *testing.T) {
+	srv := newWorkbenchUXMockServer()
 	srv.branches = map[string][]protocol.BranchRef{
 		"proj-beta": {
 			{Name: "feat/beta-ui", Current: true, WorktreeID: "wt-beta-feat"},
@@ -258,19 +258,19 @@ func TestZeronPlacePopoverWorkInProjectCheckoutBranchesAndCreate(t *testing.T) {
 		},
 	}
 
-	app, _, tt := setupT3UXLiveApp(t, srv, "")
+	app, _, tt := setupWorkbenchUXLiveApp(t, srv, "")
 	if err := tt.Click("Beta feature session"); err != nil {
 		t.Fatalf("select Beta feature session: %v", err)
 	}
 
-	// Open Zeron Place popover via quiet place_line chip.
+	// Open Place popover via quiet place_line chip.
 	accWhereChip, ok := findRoleAccessContaining(tt, ui.RoleButton, "feat/beta-ui")
 	if !ok {
 		t.Fatalf("missing Place chip for feat/beta-ui; access=%+v", tt.AccessAll())
 	}
 	tt.ClickAt(ui.Point{X: accWhereChip.Bounds.X + accWhereChip.Bounds.W/2, Y: accWhereChip.Bounds.Y + accWhereChip.Bounds.H/2})
 	if !app.IsWherePopoverOpen() {
-		t.Fatal("expected Zeron Place popover open")
+		t.Fatal("expected Place popover open")
 	}
 
 	// Verify simplified Worktree popover: empty query shows existing worktrees only; typing reveals un-checked-out branches under "Create from branch".
@@ -326,7 +326,7 @@ func TestZeronPlacePopoverWorkInProjectCheckoutBranchesAndCreate(t *testing.T) {
 	}
 }
 
-func TestZeronComposerBilingualZhCN(t *testing.T) {
+func TestComposerBilingualZhCN(t *testing.T) {
 	app := gui.New(gui.Options{
 		Headless:      true,
 		InitialLocale: "zh-CN",
@@ -413,12 +413,12 @@ func TestSidebarViewSwitcherActiveStateAndAlignment(t *testing.T) {
 
 	tt := ui.NewTester(app.View, 1380, 860)
 
-	// Segmented Attention/Projects radio bar is removed in favor of T3 Code clean sidebar.
+	// Segmented Attention/Projects radio bar is removed in favor of the clean sidebar.
 	if _, ok := tt.AccessByRole(ui.RoleRadio, "注意力"); ok {
-		t.Fatal("removed 注意力 RoleRadio must not appear in T3 Code sidebar")
+		t.Fatal("removed 注意力 RoleRadio must not appear in sidebar")
 	}
 	if _, ok := tt.AccessByRole(ui.RoleRadio, "按项目"); ok {
-		t.Fatal("removed 按项目 RoleRadio must not appear in T3 Code sidebar")
+		t.Fatal("removed 按项目 RoleRadio must not appear in sidebar")
 	}
 
 	// Verify the 3 compact action icon buttons align cleanly on the same horizontal row.
@@ -447,7 +447,7 @@ func TestSidebarViewSwitcherActiveStateAndAlignment(t *testing.T) {
 }
 
 func TestLiveModelCatalogStatesRefreshAndUltraEffort(t *testing.T) {
-	srv := newT3UXMockServer()
+	srv := newWorkbenchUXMockServer()
 	caps := srv.sessions[0].Capabilities
 	// Start with live dynamic catalog statuses: Codex loading, OMP auth_required, OpenCode error, Agy ready.
 	srv.harnesses = []protocol.HarnessInfo{
@@ -460,7 +460,7 @@ func TestLiveModelCatalogStatesRefreshAndUltraEffort(t *testing.T) {
 	}
 	srv.sessions[0].Model = ""
 
-	app, _, tt := setupT3UXLiveApp(t, srv, "")
+	app, _, tt := setupWorkbenchUXLiveApp(t, srv, "")
 
 	if err := tt.Click("Alpha root session"); err != nil {
 		t.Fatalf("select Alpha root session: %v", err)

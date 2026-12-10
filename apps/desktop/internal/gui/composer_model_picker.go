@@ -102,7 +102,7 @@ func (app *App) refreshHostModelsAsync(hostID string, harness protocol.HarnessKi
 	app.bgWG.Add(1)
 	go func() {
 		defer app.bgWG.Done()
-		ctx, cancel := context.WithTimeout(app.bgCtx, 35*time.Second)
+		ctx, cancel := context.WithTimeout(app.bgCtx, 100*time.Second)
 		defer cancel()
 		_, err := app.pool.RefreshHarnessModels(ctx, resolvedHostID, harness, force)
 		app.poolMu.Lock()

@@ -213,10 +213,10 @@ fun effectiveDuration(ms: Int, reducedMotion: Boolean): Int =
 fun rememberReducedMotion(): Boolean = rememberPlatformReduceMotion()
 
 /**
- * Tactile Zeron press micro-scale (0.982f on press, spring release).
+ * Tactile press micro-scale (0.982f on press, spring release).
  * Automatically no-ops when OS Reduced Motion is active.
  */
-fun Modifier.zeronPressScale(
+fun Modifier.skeinPressScale(
     interactionSource: InteractionSource,
     pressedScale: Float = 0.982f,
 ): Modifier = composed {
@@ -225,7 +225,7 @@ fun Modifier.zeronPressScale(
     val scale by animateFloatAsState(
         targetValue = if (pressed && !reducedMotion) pressedScale else 1f,
         animationSpec = SkeinMotion.fastSpatialSpring(reducedMotion),
-        label = "zeron-press-scale",
+        label = "skein-press-scale",
     )
     this.graphicsLayer {
         scaleX = scale

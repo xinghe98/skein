@@ -102,6 +102,7 @@ data class SkeinUiActions(
     val onClearHandoffPreview: () -> Unit = {},
     val onRefreshSessionCommands: (sessionId: String) -> Unit = {},
     val onRefreshHarnessModels: (hostId: String, harness: String, force: Boolean) -> Unit = { _, _, _ -> },
+    val onClearModelRefreshError: () -> Unit = {},
     val onRefreshSessions: (hostId: String, projectId: String, includeArchived: Boolean) -> Unit = { _, _, _ -> },
 
     // Composer 4 Verbs, Queue, Optimistic, Annotations, Plan, Memories
@@ -240,6 +241,7 @@ fun SkeinAppViewModel.toUiActions(): SkeinUiActions =
         onClearHandoffPreview = ::clearHandoffPreview,
         onRefreshSessionCommands = ::refreshSessionCommands,
         onRefreshHarnessModels = ::refreshHarnessModels,
+        onClearModelRefreshError = ::clearModelRefreshError,
         onRefreshSessions = ::refreshSessions,
         onSendOrSteer = ::sendOrSteerMessage,
         onSubmitComposerMessage = ::submitComposerMessage,

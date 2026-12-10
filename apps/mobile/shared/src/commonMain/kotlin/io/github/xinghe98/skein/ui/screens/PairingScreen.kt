@@ -58,12 +58,12 @@ import io.github.xinghe98.skein.protocol.PairingBundle
 import io.github.xinghe98.skein.protocol.RelayEndpoint
 import io.github.xinghe98.skein.state.PairingDraftState
 import io.github.xinghe98.skein.state.SkeinThemeId
+import io.github.xinghe98.skein.ui.components.SkeinBackButton
+import io.github.xinghe98.skein.ui.components.SkeinCompactSurface
+import io.github.xinghe98.skein.ui.components.SkeinIconTile
 import io.github.xinghe98.skein.ui.components.SkeinPill
-import io.github.xinghe98.skein.ui.components.ZeronBackButton
-import io.github.xinghe98.skein.ui.components.ZeronCompactSurface
-import io.github.xinghe98.skein.ui.components.ZeronIconTile
-import io.github.xinghe98.skein.ui.components.ZeronScreenHeader
-import io.github.xinghe98.skein.ui.components.ZeronSlidingPillBar
+import io.github.xinghe98.skein.ui.components.SkeinScreenHeader
+import io.github.xinghe98.skein.ui.components.SkeinSlidingPillBar
 import io.github.xinghe98.skein.ui.components.formatCountdownMmSs
 import io.github.xinghe98.skein.ui.components.formatFingerprintGrouped
 import io.github.xinghe98.skein.ui.components.skeinPrimaryButtonColors
@@ -72,7 +72,7 @@ import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.SkeinThemeProvider
 import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
-import io.github.xinghe98.skein.ui.theme.zeronPressScale
+import io.github.xinghe98.skein.ui.theme.skeinPressScale
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.ui.tooling.preview.Preview
 
@@ -99,17 +99,17 @@ fun PairingScreen(
             .background(colors.background)
             .statusBarsPadding(),
     ) {
-        ZeronScreenHeader(
+        SkeinScreenHeader(
             title = skeinString(SkeinStr.pairing_title),
             navigationIcon = {
-                ZeronBackButton(
+                SkeinBackButton(
                     onClick = onBack,
                     contentDescription = skeinString(SkeinStr.nav_back),
                 )
             },
         )
 
-        ZeronSlidingPillBar(
+        SkeinSlidingPillBar(
             labels = listOf(
                 skeinString(SkeinStr.pairing_tab_scan),
                 skeinString(SkeinStr.pairing_tab_paste),
@@ -146,7 +146,7 @@ fun PairingScreen(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(24.dp)),
                         shape = RoundedCornerShape(24.dp),
-                        color = SkeinTheme.zeronCardBg,
+                        color = SkeinTheme.cardBg,
                     ) {
                         PlatformQrScannerView(
                             onDetected = onQrScanned,
@@ -159,7 +159,7 @@ fun PairingScreen(
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(24.dp),
-                        color = SkeinTheme.zeronCardBg,
+                        color = SkeinTheme.cardBg,
                     ) {
                         Column(
                             modifier = Modifier
@@ -180,7 +180,7 @@ fun PairingScreen(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
                                 )
-                                ZeronCompactSurface(
+                                SkeinCompactSurface(
                                     onClick = {
                                         coroutineScope.launch {
                                             val pasted = clipboard.pasteText().orEmpty()
@@ -246,7 +246,7 @@ fun PairingScreen(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.End,
                                 ) {
-                                    ZeronCompactSurface(
+                                    SkeinCompactSurface(
                                         onClick = onClear,
                                         shape = CircleShape,
                                         color = scheme.surfaceContainerHigh,
@@ -344,7 +344,7 @@ fun PairingBundlePreviewCard(
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(24.dp),
-        color = SkeinTheme.zeronCardBg,
+        color = SkeinTheme.cardBg,
     ) {
         Column(
             modifier = Modifier
@@ -357,7 +357,7 @@ fun PairingBundlePreviewCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                ZeronIconTile(
+                SkeinIconTile(
                     icon = Icons.Outlined.Hub,
                     tint = if (isExpired) colors.badgeDeletion else colors.accent,
                 )
@@ -477,7 +477,7 @@ fun PairingBundlePreviewCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .defaultMinSize(minHeight = 48.dp)
-                    .zeronPressScale(submitInteraction, pressedScale = 0.97f),
+                    .skeinPressScale(submitInteraction, pressedScale = 0.97f),
                 shape = CircleShape,
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                 colors = skeinPrimaryButtonColors(),
@@ -497,7 +497,7 @@ fun PairingBundlePreviewCard(
 @Preview
 @Composable
 private fun PairingBundlePreviewCardPreview() {
-    SkeinThemeProvider(themeId = SkeinThemeId.ZERON_DARK) {
+    SkeinThemeProvider(themeId = SkeinThemeId.DUSK_DARK) {
         Box(
             modifier = Modifier
                 .background(SkeinTheme.colors.background)

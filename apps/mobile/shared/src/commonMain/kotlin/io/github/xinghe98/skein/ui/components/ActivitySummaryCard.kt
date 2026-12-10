@@ -77,7 +77,7 @@ import io.github.xinghe98.skein.ui.theme.Space2
 import io.github.xinghe98.skein.ui.theme.SpaceHair
 import io.github.xinghe98.skein.ui.theme.SpaceTight
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
-import io.github.xinghe98.skein.ui.theme.zeronPressScale
+import io.github.xinghe98.skein.ui.theme.skeinPressScale
 import kotlinx.coroutines.delay
 
 /**
@@ -145,7 +145,7 @@ fun filterVisibleLiveActivityItems(
 }
 
 /**
- * Formats the Orca-style activity summary across all 7 non-empty combinations of
+ * Formats the collapsible activity summary across all 7 non-empty combinations of
  * `(commandCount, toolCount, editedFileCount)`, falling back to subagent-only and
  * generic total counts when needed, in both `en-US` and `zh-CN`.
  */
@@ -333,7 +333,7 @@ fun buildActivityItemCopyText(item: ActivityItem): String {
 }
 
 /**
- * Orca-style collapsible activity summary card shared across Android & iOS via KMP Compose:
+ * Collapsible activity summary card shared across Android & iOS via KMP Compose:
  * - Sleek horizontal bordered summary bar ("横框") with wrench icon and categorized counts.
  * - Preserved subagent chips visible while folded.
  * - Steady 250ms dwell-filtered live running rows so rapid micro-calls do not flicker.
@@ -394,11 +394,11 @@ fun ActivitySummaryCard(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(SpaceTight),
     ) {
-        // 1. Zeron-styled tonal activity summary bar + expandable per-item drawer
+        // 1. Tonal activity summary bar + expandable per-item drawer
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(18.dp),
-            color = SkeinTheme.zeronCardBg,
+            color = SkeinTheme.cardBg,
             border = BorderStroke(0.5.dp, subtleBorder),
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
@@ -406,7 +406,7 @@ fun ActivitySummaryCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .defaultMinSize(minHeight = 48.dp)
-                        .zeronPressScale(headerInteraction, pressedScale = 0.99f)
+                        .skeinPressScale(headerInteraction, pressedScale = 0.99f)
                         .clickable(
                             interactionSource = headerInteraction,
                             indication = null,
@@ -526,7 +526,7 @@ fun ActivitySummaryCard(
                     Box(
                         modifier = Modifier
                             .defaultMinSize(minHeight = 48.dp)
-                            .zeronPressScale(chipInteraction, pressedScale = 0.96f)
+                            .skeinPressScale(chipInteraction, pressedScale = 0.96f)
                             .clip(CircleShape)
                             .clickable(
                                 interactionSource = chipInteraction,
@@ -538,7 +538,7 @@ fun ActivitySummaryCard(
                     ) {
                         Surface(
                             shape = CircleShape,
-                            color = lerp(SkeinTheme.zeronCardBg, tokens.statusPlan, 0.14f),
+                            color = lerp(SkeinTheme.cardBg, tokens.statusPlan, 0.14f),
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -608,9 +608,9 @@ private fun ActiveActivityCompactRow(
         interactionSource = interaction,
         modifier = Modifier
             .fillMaxWidth()
-            .zeronPressScale(interaction, pressedScale = 0.985f),
+            .skeinPressScale(interaction, pressedScale = 0.985f),
         shape = RoundedCornerShape(16.dp),
-        color = lerp(SkeinTheme.zeronCardBg, tokens.statusWorking, 0.08f),
+        color = lerp(SkeinTheme.cardBg, tokens.statusWorking, 0.08f),
     ) {
         Row(
             modifier = Modifier
@@ -621,7 +621,7 @@ private fun ActiveActivityCompactRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            // Zeron 2.dp vertical tool rail
+            // 2.dp vertical tool rail
             Box(
                 modifier = Modifier
                     .width(2.dp)
@@ -828,7 +828,7 @@ private fun ActivityItemDetailPanel(
         colors.text.copy(alpha = if (colors.isDark) 0.14f else 0.16f)
     }
 
-    // Zeron tool detail well with 2.dp left vertical rail (no heavy outer box)
+    // Tool detail well with 2.dp left vertical rail (no heavy outer box)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -883,9 +883,9 @@ private fun ActivityItemDetailPanel(
                             )
                             val copyBg by animateColorAsState(
                                 targetValue = if (copiedDetail) {
-                                    lerp(SkeinTheme.zeronChipBg, tokens.statusDone, 0.16f)
+                                    lerp(SkeinTheme.chipBg, tokens.statusDone, 0.16f)
                                 } else {
-                                    SkeinTheme.zeronChipBg
+                                    SkeinTheme.chipBg
                                 },
                                 animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
                                 label = "activity-copy-bg",
@@ -894,7 +894,7 @@ private fun ActivityItemDetailPanel(
                             Box(
                                 modifier = Modifier
                                     .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                                    .zeronPressScale(copyInteraction, pressedScale = 0.94f)
+                                    .skeinPressScale(copyInteraction, pressedScale = 0.94f)
                                     .clip(CircleShape)
                                     .clickable(
                                         interactionSource = copyInteraction,

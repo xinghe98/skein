@@ -468,6 +468,22 @@ func (o *Orchestrator) ProbeAll(ctx context.Context) []protocol.HarnessInfo {
 		}(i, drv)
 	}
 	wg.Wait()
+	// Reconcile each available harness with the latest in-memory catalog snapshot after all
+	// driver probes finish so a fast driver whose background discovery already completed while
+	// slower drivers were probing is never returned with a stale "loading" status.
+	for i, drv := range ordered {
+		if !results[i].Available {
+			continue
+		}
+		if _, isDisc := drv.(adapter.ModelDiscoverer); isDisc {
+			if snap, hasSnap := o.catalogs.CachedSnapshot(results[i].Kind); hasSnap {
+				applyCatalogSnapshot(&results[i], snap)
+			}
+		} else if liveSnap, hasLive := o.catalogs.CachedSnapshot(results[i].Kind); hasLive && len(liveSnap.Models) > 0 {
+			applyCatalogSnapshot(&results[i], liveSnap)
+		}
+		results[i] = cloneHarnessInfo(results[i])
+	}
 	return results
 }
 

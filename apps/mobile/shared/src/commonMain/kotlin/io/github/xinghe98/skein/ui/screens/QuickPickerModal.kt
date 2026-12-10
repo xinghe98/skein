@@ -61,20 +61,20 @@ import io.github.xinghe98.skein.state.MainTab
 import io.github.xinghe98.skein.state.SkeinUiActions
 import io.github.xinghe98.skein.state.SkeinUiState
 import io.github.xinghe98.skein.ui.components.ConnectionPhaseBadge
+import io.github.xinghe98.skein.ui.components.SkeinActionPill
+import io.github.xinghe98.skein.ui.components.SkeinBackButton
+import io.github.xinghe98.skein.ui.components.SkeinEmptyState
+import io.github.xinghe98.skein.ui.components.SkeinHarnessTile
+import io.github.xinghe98.skein.ui.components.SkeinIconTile
 import io.github.xinghe98.skein.ui.components.SkeinPill
+import io.github.xinghe98.skein.ui.components.SkeinProjectTile
+import io.github.xinghe98.skein.ui.components.SkeinSectionHeader
+import io.github.xinghe98.skein.ui.components.SkeinSegmentedGap
+import io.github.xinghe98.skein.ui.components.SkeinSegmentedRow
+import io.github.xinghe98.skein.ui.components.SkeinTonalCircleButton
 import io.github.xinghe98.skein.ui.components.TransportPill
-import io.github.xinghe98.skein.ui.components.ZeronBackButton
-import io.github.xinghe98.skein.ui.components.ZeronEmptyState
-import io.github.xinghe98.skein.ui.components.ZeronHarnessTile
-import io.github.xinghe98.skein.ui.components.ZeronIconTile
-import io.github.xinghe98.skein.ui.components.ZeronPill
-import io.github.xinghe98.skein.ui.components.ZeronProjectTile
-import io.github.xinghe98.skein.ui.components.ZeronSectionHeader
-import io.github.xinghe98.skein.ui.components.ZeronSegmentedGap
-import io.github.xinghe98.skein.ui.components.ZeronSegmentedRow
-import io.github.xinghe98.skein.ui.components.ZeronTonalCircleButton
 import io.github.xinghe98.skein.ui.components.harnessShortName
-import io.github.xinghe98.skein.ui.components.zeronSegmentShape
+import io.github.xinghe98.skein.ui.components.skeinSegmentShape
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
 
@@ -292,7 +292,7 @@ fun QuickPickerModal(
                 .widthIn(max = 720.dp)
                 .fillMaxSize(),
         ) {
-            // Zeron SearchScreen Top Bar: Clean Back Arrow + 50.dp CircleShape Search Input Pill
+            // Search top bar: clean back arrow + CircleShape search input pill
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -300,7 +300,7 @@ fun QuickPickerModal(
                     .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                ZeronBackButton(
+                SkeinBackButton(
                     onClick = {
                         focusManager.clearFocus(force = true)
                         actions.onCloseQuickPicker()
@@ -351,7 +351,7 @@ fun QuickPickerModal(
                             )
                         }
                         if (query.isNotEmpty()) {
-                            ZeronTonalCircleButton(
+                            SkeinTonalCircleButton(
                                 icon = Icons.Outlined.Close,
                                 contentDescription = skeinString(SkeinStr.common_clear),
                                 onClick = { query = "" },
@@ -374,25 +374,25 @@ fun QuickPickerModal(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                ZeronPill(
+                SkeinActionPill(
                     label = skeinString(SkeinStr.picker_tab_all),
                     selected = category == QuickPickerCategory.ALL,
                     onClick = { category = QuickPickerCategory.ALL },
                     count = if (query.isNotBlank()) allSections.totalCount else null,
                 )
-                ZeronPill(
+                SkeinActionPill(
                     label = skeinString(SkeinStr.picker_tab_threads),
                     selected = category == QuickPickerCategory.THREADS,
                     onClick = { category = QuickPickerCategory.THREADS },
                     count = allSections.threads.size,
                 )
-                ZeronPill(
+                SkeinActionPill(
                     label = skeinString(SkeinStr.picker_tab_files),
                     selected = category == QuickPickerCategory.FILES,
                     onClick = { category = QuickPickerCategory.FILES },
                     count = allSections.files.size,
                 )
-                ZeronPill(
+                SkeinActionPill(
                     label = skeinString(SkeinStr.picker_tab_hosts),
                     selected = category == QuickPickerCategory.HOSTS,
                     onClick = { category = QuickPickerCategory.HOSTS },
@@ -409,7 +409,7 @@ fun QuickPickerModal(
             ) {
                 if (!hasResults) {
                     item(key = "picker-empty") {
-                        ZeronEmptyState(
+                        SkeinEmptyState(
                             icon = Icons.Outlined.Search,
                             title = skeinString(SkeinStr.picker_empty, query.trim()),
                         )
@@ -417,7 +417,7 @@ fun QuickPickerModal(
                 } else {
                     if (visibleThreads.isNotEmpty()) {
                         item(key = "sec-threads") {
-                            ZeronSectionHeader(
+                            SkeinSectionHeader(
                                 title = skeinString(SkeinStr.picker_tab_threads),
                                 count = visibleThreads.size,
                                 modifier = Modifier.animateItem(),
@@ -428,11 +428,11 @@ fun QuickPickerModal(
                                 modifier = Modifier
                                     .animateItem()
                                     .padding(horizontal = 16.dp)
-                                    .padding(bottom = ZeronSegmentedGap),
+                                    .padding(bottom = SkeinSegmentedGap),
                             ) {
                                 PickerThreadRow(
                                     entry = entry,
-                                    shape = zeronSegmentShape(idx, visibleThreads.size),
+                                    shape = skeinSegmentShape(idx, visibleThreads.size),
                                     onClick = {
                                         actions.onOpenThread(entry.session.id)
                                         actions.onCloseQuickPicker()
@@ -444,7 +444,7 @@ fun QuickPickerModal(
 
                     if (visibleFiles.isNotEmpty()) {
                         item(key = "sec-files") {
-                            ZeronSectionHeader(
+                            SkeinSectionHeader(
                                 title = skeinString(SkeinStr.picker_tab_files),
                                 count = visibleFiles.size,
                                 modifier = Modifier.animateItem(),
@@ -455,11 +455,11 @@ fun QuickPickerModal(
                                 modifier = Modifier
                                     .animateItem()
                                     .padding(horizontal = 16.dp)
-                                    .padding(bottom = ZeronSegmentedGap),
+                                    .padding(bottom = SkeinSegmentedGap),
                             ) {
                                 PickerFileRow(
                                     entry = entry,
-                                    shape = zeronSegmentShape(idx, visibleFiles.size),
+                                    shape = skeinSegmentShape(idx, visibleFiles.size),
                                     onClick = {
                                         val targetSession = uiState.sessions.firstOrNull {
                                             entry.worktreeId.isNotBlank() && it.worktreeId == entry.worktreeId
@@ -484,7 +484,7 @@ fun QuickPickerModal(
 
                     if (visibleHosts.isNotEmpty()) {
                         item(key = "sec-hosts") {
-                            ZeronSectionHeader(
+                            SkeinSectionHeader(
                                 title = skeinString(SkeinStr.picker_tab_hosts),
                                 count = visibleHosts.size,
                                 modifier = Modifier.animateItem(),
@@ -495,11 +495,11 @@ fun QuickPickerModal(
                                 modifier = Modifier
                                     .animateItem()
                                     .padding(horizontal = 16.dp)
-                                    .padding(bottom = ZeronSegmentedGap),
+                                    .padding(bottom = SkeinSegmentedGap),
                             ) {
                                 PickerHostRow(
                                     entry = entry,
-                                    shape = zeronSegmentShape(idx, visibleHosts.size),
+                                    shape = skeinSegmentShape(idx, visibleHosts.size),
                                     onClick = {
                                         actions.onSelectTab(MainTab.HOSTS)
                                         actions.onCloseQuickPicker()
@@ -521,7 +521,7 @@ private fun PickerThreadRow(
     onClick: () -> Unit,
 ) {
     val colors = SkeinTheme.colors
-    ZeronSegmentedRow(
+    SkeinSegmentedRow(
         shape = shape,
         onClick = onClick,
     ) {
@@ -530,7 +530,7 @@ private fun PickerThreadRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            ZeronHarnessTile(
+            SkeinHarnessTile(
                 harness = entry.session.harness,
                 projectName = entry.projectName,
                 size = 44.dp,
@@ -550,7 +550,7 @@ private fun PickerThreadRow(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    ZeronProjectTile(name = entry.projectName, size = 16.dp)
+                    SkeinProjectTile(name = entry.projectName, size = 16.dp)
                     Text(
                         text = entry.projectName,
                         color = colors.textMuted,
@@ -596,7 +596,7 @@ private fun PickerFileRow(
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
-    ZeronSegmentedRow(
+    SkeinSegmentedRow(
         shape = shape,
         onClick = onClick,
     ) {
@@ -605,7 +605,7 @@ private fun PickerFileRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            ZeronIconTile(
+            SkeinIconTile(
                 icon = Icons.Outlined.Description,
                 tint = if (entry.modified) tokens.statusWorking else colors.textMuted,
                 size = 42.dp,
@@ -625,7 +625,7 @@ private fun PickerFileRow(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    ZeronProjectTile(name = entry.projectName, size = 15.dp)
+                    SkeinProjectTile(name = entry.projectName, size = 15.dp)
                     Text(
                         text = entry.projectName,
                         color = tokens.mutedFileText,
@@ -655,7 +655,7 @@ private fun PickerHostRow(
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
     val host = entry.hostState.host
-    ZeronSegmentedRow(
+    SkeinSegmentedRow(
         shape = shape,
         onClick = onClick,
     ) {
@@ -664,7 +664,7 @@ private fun PickerHostRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            ZeronIconTile(
+            SkeinIconTile(
                 icon = Icons.Outlined.Dns,
                 tint = colors.accent,
                 size = 42.dp,

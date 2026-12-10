@@ -162,7 +162,7 @@ func TestDesignSystemConcentricAndOpticalInvariants(t *testing.T) {
 		}
 	}
 
-	// 2. Zeron Rule 5: Concentric corner invariant
+	// 2. Concentric corner invariant
 	if got := gui.NestedRadius(gui.RadiusComposer, gui.Space1); got != 12 {
 		t.Fatalf("NestedRadius(16, 4) = %v, want 12", got)
 	}
@@ -182,7 +182,7 @@ func TestDesignSystemConcentricAndOpticalInvariants(t *testing.T) {
 		t.Fatalf("NestedRadius(8, -2) = %v, want 8", got)
 	}
 
-	// 3. Zeron Rule 6: EvenInset & telescoping ControlTrayWidth
+	// 3. EvenInset & telescoping ControlTrayWidth
 	v, h := gui.EvenInset(gui.Space3)
 	if v != gui.Space3 || h != gui.Space3 {
 		t.Fatalf("EvenInset(12) = (%v, %v), want (12, 12)", v, h)
@@ -236,8 +236,8 @@ func TestDesignSystemConcentricAndOpticalInvariants(t *testing.T) {
 		surface s.Color
 		dark    bool
 	}{
-		{"zeron-dark", s.Hex("#ededef"), s.Hex("#121215"), true},
-		{"zeron-light", s.Hex("#1b1b1d"), s.Hex("#ffffff"), false},
+		{"dusk-dark", s.Hex("#ededef"), s.Hex("#121215"), true},
+		{"dusk-light", s.Hex("#1b1b1d"), s.Hex("#ffffff"), false},
 		{"low-headroom-dark", s.Hex("#b8b8c0"), s.Hex("#363a42"), true},
 		{"low-headroom-light", s.Hex("#3a3f4a"), s.Hex("#dfe3ea"), false},
 	}

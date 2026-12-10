@@ -6,7 +6,7 @@ import (
 	s "github.com/egoist/mygo/style"
 )
 
-// Spacing scale constants (4px base with Zeron optical half-steps).
+// Spacing scale constants (4px base with optical half-steps).
 const (
 	SpaceHair  float32 = 2
 	Space1     float32 = 4
@@ -75,9 +75,9 @@ type SurfaceTokens struct {
 	EffortMax        s.Color
 	GlyphStroke      float32
 
-	// Zeron monochrome primary & secondary button tokens (ds/button.luau,
-	// zeron-dark.json / zeron-light.json): high-contrast neutral fill so the
-	// composer send/stop circle reads crisp without competing with status hues.
+	// Monochrome primary & secondary button tokens (single-source from design/tokens.json):
+	// high-contrast neutral fill so the composer send/stop circle reads crisp without
+	// competing with status hues.
 	PrimaryBtnBg       s.Color
 	PrimaryBtnHoverBg  s.Color
 	PrimaryBtnActiveBg s.Color
@@ -110,7 +110,7 @@ const (
 	sidebarSelectedContrastTarget = 1.235
 )
 
-// NestedRadius enforces Zeron's concentric corner invariant:
+// NestedRadius enforces the concentric corner invariant:
 // inner radius = max(0, outer - inset); pills stay pills.
 func NestedRadius(outer, inset float32) float32 {
 	if math.IsNaN(float64(outer)) || outer <= 0 {
@@ -130,7 +130,7 @@ func NestedRadius(outer, inset float32) float32 {
 }
 
 // EvenInset returns equal (vertical, horizontal) padding values to enforce
-// Zeron Rule 6 (matching container insets on all four edges).
+// matching container insets on all four edges.
 func EvenInset(v float32) (float32, float32) {
 	if math.IsNaN(float64(v)) || v < 0 {
 		return 0, 0
@@ -181,7 +181,7 @@ func BorderEmphasisWidth(dark bool, active bool) float32 {
 }
 
 // DeriveOpticalTextMuted derives a muted ink color from primary ink using
-// Zeron-style alpha compositing over surface (0.66 dark / 0.68 light), and
+// alpha compositing over surface (0.66 dark / 0.68 light), and
 // deterministically hardens opacity upward if WCAG 2.1 AA (>= 4.5:1) requires
 // stronger contrast.
 func DeriveOpticalTextMuted(primary, surface s.Color, dark bool) s.Color {

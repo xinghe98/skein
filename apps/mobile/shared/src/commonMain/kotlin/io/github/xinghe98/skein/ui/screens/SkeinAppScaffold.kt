@@ -70,11 +70,11 @@ import io.github.xinghe98.skein.state.MainTab
 import io.github.xinghe98.skein.state.SkeinThemeId
 import io.github.xinghe98.skein.state.SkeinUiActions
 import io.github.xinghe98.skein.state.SkeinUiState
-import io.github.xinghe98.skein.ui.components.ZeronBottomGradientScrim
-import io.github.xinghe98.skein.ui.components.ZeronEmptyState
-import io.github.xinghe98.skein.ui.components.ZeronFloatingNavBar
-import io.github.xinghe98.skein.ui.components.ZeronFloatingNavItem
-import io.github.xinghe98.skein.ui.components.ZeronTonalCircleButton
+import io.github.xinghe98.skein.ui.components.SkeinBottomGradientScrim
+import io.github.xinghe98.skein.ui.components.SkeinEmptyState
+import io.github.xinghe98.skein.ui.components.SkeinFloatingNavBar
+import io.github.xinghe98.skein.ui.components.SkeinFloatingNavItem
+import io.github.xinghe98.skein.ui.components.SkeinTonalCircleButton
 import io.github.xinghe98.skein.ui.components.skeinPrimaryButtonColors
 import io.github.xinghe98.skein.ui.screens.pty.RemotePtySheet
 import io.github.xinghe98.skein.ui.screens.review.ReviewPanelContainer
@@ -149,7 +149,7 @@ fun SkeinAppScaffold(
         val isExpandedLayout = maxWidth >= ExpandedLayoutBreakpoint
 
         if (isExpandedLayout) {
-            ExpandedZeronShell(
+            ExpandedSkeinShell(
                 uiState = uiState,
                 actions = actions,
                 reviewPanelOpen = reviewPanelOpen,
@@ -164,7 +164,7 @@ fun SkeinAppScaffold(
             )
         }
 
-        // Global Error / Status Banner (Zeron pill surface with smooth top slide + fade)
+        // Global Error / Status Banner (pill surface with smooth top slide + fade)
         AnimatedVisibility(
             visible = uiState.bannerMessage != null,
             modifier = Modifier
@@ -200,7 +200,7 @@ fun SkeinAppScaffold(
                             style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.weight(1f),
                         )
-                        ZeronTonalCircleButton(
+                        SkeinTonalCircleButton(
                             icon = Icons.Outlined.Close,
                             contentDescription = skeinString(SkeinStr.common_dismiss),
                             onClick = actions.onDismissBanner,
@@ -214,7 +214,7 @@ fun SkeinAppScaffold(
             }
         }
 
-        // Global Quick Picker Search Overlay (smooth Zeron scale + fade transition)
+        // Global Quick Picker Search Overlay (smooth scale + fade transition)
         AnimatedVisibility(
             visible = uiState.quickPickerOpen,
             modifier = Modifier.fillMaxSize(),
@@ -356,7 +356,7 @@ private fun CompactPhoneShell(
             }
         }
 
-        // Zeron Floating Capsule Bottom Navigation Bar over soft gradient scrim
+        // Floating capsule bottom navigation bar over soft gradient scrim
         AnimatedVisibility(
             visible = !inDetail,
             modifier = Modifier
@@ -372,32 +372,32 @@ private fun CompactPhoneShell(
             ) + fadeOut(SkeinMotion.fastEffectsSpec(reducedMotion)),
         ) {
             Box(modifier = Modifier.fillMaxWidth()) {
-                ZeronBottomGradientScrim(
+                SkeinBottomGradientScrim(
                     height = 84.dp,
                     color = colors.background,
                 )
-                ZeronFloatingNavBar(
+                SkeinFloatingNavBar(
                     items = listOf(
-                        ZeronFloatingNavItem(
+                        SkeinFloatingNavItem(
                             label = skeinString(SkeinStr.nav_hosts),
                             icon = Icons.Outlined.Dns,
                             selected = uiState.currentTab == MainTab.HOSTS,
                             onClick = { actions.onSelectTab(MainTab.HOSTS) },
                         ),
-                        ZeronFloatingNavItem(
+                        SkeinFloatingNavItem(
                             label = skeinString(SkeinStr.nav_sessions),
                             icon = Icons.Outlined.Forum,
                             selected = uiState.currentTab == MainTab.SESSIONS,
                             onClick = { actions.onSelectTab(MainTab.SESSIONS) },
                         ),
-                        ZeronFloatingNavItem(
+                        SkeinFloatingNavItem(
                             label = skeinString(SkeinStr.nav_approvals),
                             icon = Icons.Outlined.CheckCircle,
                             selected = uiState.currentTab == MainTab.APPROVALS,
                             badgeCount = uiState.approvals.size,
                             onClick = { actions.onSelectTab(MainTab.APPROVALS) },
                         ),
-                        ZeronFloatingNavItem(
+                        SkeinFloatingNavItem(
                             label = skeinString(SkeinStr.nav_settings),
                             icon = Icons.Outlined.Settings,
                             selected = uiState.currentTab == MainTab.SETTINGS,
@@ -414,7 +414,7 @@ private fun CompactPhoneShell(
 }
 
 @Composable
-private fun ExpandedZeronShell(
+private fun ExpandedSkeinShell(
     uiState: SkeinUiState,
     actions: SkeinUiActions,
     reviewPanelOpen: Boolean,
@@ -532,7 +532,7 @@ private fun ExpandedZeronShell(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                ZeronTonalCircleButton(
+                SkeinTonalCircleButton(
                     icon = Icons.Outlined.Search,
                     contentDescription = skeinString(SkeinStr.sidebar_picker_button),
                     onClick = actions.onOpenQuickPicker,
@@ -540,7 +540,7 @@ private fun ExpandedZeronShell(
                 )
 
                 if (canShowReviewPane) {
-                    ZeronTonalCircleButton(
+                    SkeinTonalCircleButton(
                         icon = Icons.AutoMirrored.Outlined.ViewSidebar,
                         contentDescription = skeinString(SkeinStr.thread_tab_diff),
                         onClick = onToggleReviewPanel,
@@ -591,7 +591,7 @@ private fun ExpandedZeronShell(
             Row(modifier = Modifier.fillMaxSize()) {
                 when (route) {
                     ExpandedRoute.PAIRING -> {
-                        ZeronPaneFrame(
+                        SkeinPaneFrame(
                             insetCards = inset,
                             modifier = Modifier
                                 .weight(1f)
@@ -610,7 +610,7 @@ private fun ExpandedZeronShell(
 
                     ExpandedRoute.SESSIONS -> {
                         // Column 1: Threads Triage List (292.dp)
-                        ZeronPaneFrame(
+                        SkeinPaneFrame(
                             insetCards = inset,
                             modifier = Modifier
                                 .width(292.dp)
@@ -636,7 +636,7 @@ private fun ExpandedZeronShell(
                         }
 
                         // Column 2: Active Thread Workspace or Draft Mode (flexible weight)
-                        ZeronPaneFrame(
+                        SkeinPaneFrame(
                             insetCards = inset,
                             modifier = Modifier
                                 .weight(1f)
@@ -692,7 +692,7 @@ private fun ExpandedZeronShell(
                                                 .background(tokens.hairlineBorder),
                                         )
                                     }
-                                    ZeronPaneFrame(
+                                    SkeinPaneFrame(
                                         insetCards = inset,
                                         modifier = Modifier
                                             .width(360.dp)
@@ -711,7 +711,7 @@ private fun ExpandedZeronShell(
                     }
 
                     ExpandedRoute.HOSTS -> {
-                        ZeronPaneFrame(
+                        SkeinPaneFrame(
                             insetCards = inset,
                             modifier = Modifier
                                 .weight(1f)
@@ -722,7 +722,7 @@ private fun ExpandedZeronShell(
                     }
 
                     ExpandedRoute.APPROVALS -> {
-                        ZeronPaneFrame(
+                        SkeinPaneFrame(
                             insetCards = inset,
                             modifier = Modifier
                                 .weight(1f)
@@ -733,7 +733,7 @@ private fun ExpandedZeronShell(
                     }
 
                     ExpandedRoute.SETTINGS -> {
-                        ZeronPaneFrame(
+                        SkeinPaneFrame(
                             insetCards = inset,
                             modifier = Modifier
                                 .weight(1f)
@@ -749,7 +749,7 @@ private fun ExpandedZeronShell(
 }
 
 @Composable
-private fun ZeronPaneFrame(
+private fun SkeinPaneFrame(
     insetCards: Boolean,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
@@ -786,7 +786,7 @@ private fun ExpandedEmptyWorkspace(
             .padding(Space4),
         contentAlignment = Alignment.Center,
     ) {
-        ZeronEmptyState(
+        SkeinEmptyState(
             icon = if (hasProjects) Icons.Outlined.Forum else Icons.Outlined.FolderOpen,
             title = skeinString(
                 if (hasProjects) SkeinStr.sidebar_new_thread else SkeinStr.project_empty_landing_title,
@@ -820,7 +820,7 @@ private fun ExpandedEmptyWorkspace(
 private fun SkeinAppScaffoldPreview() {
     val state = remember { DemoPreviewBridgeClient().state }.collectAsState().value
     val snap = state.snapshot
-    SkeinThemeProvider(themeId = SkeinThemeId.ZERON_DARK) {
+    SkeinThemeProvider(themeId = SkeinThemeId.DUSK_DARK) {
         SkeinAppScaffold(
             uiState = SkeinUiState(
                 currentTab = MainTab.SESSIONS,

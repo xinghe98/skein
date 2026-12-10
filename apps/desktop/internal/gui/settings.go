@@ -160,7 +160,7 @@ func (app *App) scrollSettingsBy(deltaDIP float32) {
 }
 
 // -----------------------------------------------------------------------------
-// Zeron-style Design System Primitives (ds/settings.luau parity)
+// Settings Design System Primitives
 // -----------------------------------------------------------------------------
 
 func renderSettingsPageHeader(title, subtitle string, trail func()) {
@@ -684,7 +684,7 @@ func (app *App) settingsSearchCatalog() []settingsSearchEntry {
 		{
 			ID:       "theme",
 			Page:     m.SettingsPageAppearance(),
-			Keywords: m.SettingsPageAppearance() + " " + m.SettingsSecTheme() + " theme dark light zeron everforest gruvbox color 主题 外观",
+			Keywords: m.SettingsPageAppearance() + " " + m.SettingsSecTheme() + " theme dark light skein dusk everforest gruvbox color 主题 外观",
 			Render:   app.renderSettingBlockThemes,
 		},
 		{
@@ -1258,13 +1258,13 @@ func (app *App) renderSettingsAppearancePage(spec ThemeSpec) {
 
 func (app *App) renderSettingBlockThemes(_ ThemeSpec) {
 	builtins := BuiltinThemes()
-	// Order 3x2 grid: [T3 Dark, T3 Light] / [Zeron Dark, Zeron Light] / [Everforest, Gruvbox]
+	// Order 3x2 grid: [Skein Dark, Skein Light] / [Dusk Dark, Dusk Light] / [Everforest, Gruvbox]
 	ordered := make([]ThemeSpec, 0, len(builtins))
 	byName := map[string]ThemeSpec{}
 	for _, b := range builtins {
 		byName[b.Name] = b
 	}
-	for _, name := range []string{"T3 Dark", "T3 Light", "Zeron Dark", "Zeron Light", "Everforest", "Gruvbox"} {
+	for _, name := range []string{"Skein Dark", "Skein Light", "Dusk Dark", "Dusk Light", "Everforest", "Gruvbox"} {
 		if th, ok := byName[name]; ok {
 			ordered = append(ordered, th)
 		}

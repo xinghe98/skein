@@ -655,7 +655,7 @@ func TestMinWindow920x580ZeroHorizontalClippingAcrossShell(t *testing.T) {
 		W: min(centerRect.X+centerRect.W, composerInput.Bounds.X+composerInput.Bounds.W+16) - max(centerRect.X, composerInput.Bounds.X-16),
 		H: centerRect.H,
 	}
-	// Empty draft while running shows the single Zeron circular Stop button.
+	// Empty draft while running shows the single circular Stop button.
 	stopBtn := requireAccess(t, tt, ui.RoleButton, "Stop")
 	assertRectInside(t, "btn-stop-turn inside center", stopBtn.Bounds, centerRect)
 	assertRectInside(t, "btn-stop-turn inside composer", stopBtn.Bounds, composerHorizEnvelope)
@@ -706,7 +706,7 @@ func TestMinWindow920x580ZeroHorizontalClippingAcrossShell(t *testing.T) {
 	tt.Key(0, ui.KeyEscape)
 
 	if _, hasSteer := tt.AccessByRole(ui.RoleButton, "Steer"); hasSteer {
-		t.Fatalf("expected Steer button omitted when running && !canSteer (Zeron primary pill becomes Queue)")
+		t.Fatalf("expected Steer button omitted when running && !canSteer (primary pill becomes Queue)")
 	}
 	stopNoSteer := requireAccess(t, tt, ui.RoleButton, "Stop")
 	queueNoSteer := requireAccess(t, tt, ui.RoleButton, "Queue")
@@ -1198,7 +1198,7 @@ func TestUnifiedRunningStateMatchesStreamingMessageWithoutRunningStatus(t *testi
 			t.Fatalf("expected sidebar Working section and ◌ Working badge to match unified running state; texts=%v", tt.Texts())
 		}
 
-		// UI must reflect running state: empty draft shows Zeron circular Stop button; typing reveals primary Queue pill (and no Steer when !CanSteer).
+		// UI must reflect running state: empty draft shows circular Stop button; typing reveals primary Queue pill (and no Steer when !CanSteer).
 		stopAcc := requireAccess(t, tt, ui.RoleButton, "Stop")
 		if stopAcc.Disabled {
 			t.Fatalf("expected Stop enabled on streaming thread: %+v", stopAcc)
@@ -1380,7 +1380,7 @@ func TestZhCNUnifiedSteerTerminologyAndZeroTelemetry(t *testing.T) {
 		}
 	}
 
-	// Send a mid-turn steer so the Zeron Steer circular button (label "引导") and steered badge ("↳ 中途引导") both render.
+	// Send a mid-turn steer so the Steer pill button (label "引导") and steered badge ("↳ 中途引导") both render.
 	tt.Type("i")
 	tt.Type("请优先修复中文术语")
 	texts := tt.Texts()

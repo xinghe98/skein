@@ -2,7 +2,6 @@ package io.github.xinghe98.skein.ui.screens.review
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -55,21 +54,20 @@ import io.github.xinghe98.skein.state.DiffOrderMode
 import io.github.xinghe98.skein.state.SkeinUiActions
 import io.github.xinghe98.skein.state.SkeinUiState
 import io.github.xinghe98.skein.ui.components.DiffStatsText
+import io.github.xinghe98.skein.ui.components.SkeinCompactSurface
+import io.github.xinghe98.skein.ui.components.SkeinEmptyState
+import io.github.xinghe98.skein.ui.components.SkeinIconTile
 import io.github.xinghe98.skein.ui.components.SkeinPill
-import io.github.xinghe98.skein.ui.components.ZeronCompactSurface
-import io.github.xinghe98.skein.ui.components.ZeronEmptyState
-import io.github.xinghe98.skein.ui.components.ZeronIconTile
-import io.github.xinghe98.skein.ui.components.ZeronSectionHeader
-import io.github.xinghe98.skein.ui.components.ZeronSegmentedGroup
-import io.github.xinghe98.skein.ui.components.ZeronSegmentedRow
-import io.github.xinghe98.skein.ui.components.ZeronSlidingPillBar
-import io.github.xinghe98.skein.ui.components.ZeronTonalCircleButton
+import io.github.xinghe98.skein.ui.components.SkeinSectionHeader
+import io.github.xinghe98.skein.ui.components.SkeinSegmentedGroup
+import io.github.xinghe98.skein.ui.components.SkeinSegmentedRow
+import io.github.xinghe98.skein.ui.components.SkeinSlidingPillBar
+import io.github.xinghe98.skein.ui.components.SkeinTonalCircleButton
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.SkeinTokens
 import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
-import io.github.xinghe98.skein.ui.theme.zeronPressScale
 
 @Composable
 fun FilesTreePane(
@@ -210,7 +208,7 @@ fun FilesTreePane(
                         )
                     }
                     if (searchQuery.isNotEmpty()) {
-                        ZeronTonalCircleButton(
+                        SkeinTonalCircleButton(
                             icon = Icons.Outlined.Close,
                             contentDescription = skeinString(SkeinStr.common_clear),
                             onClick = { searchQuery = "" },
@@ -229,7 +227,7 @@ fun FilesTreePane(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 val modes = listOf(DiffOrderMode.SMART, DiffOrderMode.ALPHA)
-                ZeronSlidingPillBar(
+                SkeinSlidingPillBar(
                     labels = listOf(
                         skeinString(SkeinStr.diff_order_smart),
                         skeinString(SkeinStr.diff_order_alpha),
@@ -247,7 +245,7 @@ fun FilesTreePane(
                 )
 
                 if (canRefresh) {
-                    ZeronTonalCircleButton(
+                    SkeinTonalCircleButton(
                         icon = Icons.Outlined.Refresh,
                         contentDescription = skeinString(SkeinStr.common_refresh),
                         onClick = { actions.onRefreshDiff(hostId, worktreeId) },
@@ -265,13 +263,13 @@ fun FilesTreePane(
                     .fillMaxWidth(),
                 contentAlignment = Alignment.Center,
             ) {
-                ZeronEmptyState(
+                SkeinEmptyState(
                     icon = Icons.Outlined.FolderOpen,
                     title = skeinString(SkeinStr.thread_tab_files),
                     body = skeinString(SkeinStr.files_empty_hint),
                     action = if (canRefresh && searchQuery.isBlank()) {
                         {
-                            ZeronCompactSurface(
+                            SkeinCompactSurface(
                                 onClick = { actions.onRefreshDiff(hostId, worktreeId) },
                                 shape = CircleShape,
                                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -351,7 +349,7 @@ fun FilesTreePane(
                     }
 
                     item(key = "tier-header-$tierKey") {
-                        ZeronSectionHeader(
+                        SkeinSectionHeader(
                             title = tierLabel,
                             count = entries.size,
                             accentColor = tierAccent,
@@ -366,7 +364,7 @@ fun FilesTreePane(
                             enter = SkeinMotion.expandEnter(reducedMotion),
                             exit = SkeinMotion.collapseExit(reducedMotion),
                         ) {
-                            ZeronSegmentedGroup(
+                            SkeinSegmentedGroup(
                                 count = entries.size,
                                 horizontalPadding = 12.dp,
                                 outerRadius = 22.dp,
@@ -395,7 +393,7 @@ fun FilesTreePane(
                 contentPadding = PaddingValues(vertical = 8.dp),
             ) {
                 item(key = "alpha-files-group") {
-                    ZeronSegmentedGroup(
+                    SkeinSegmentedGroup(
                         count = filteredFiles.size,
                         horizontalPadding = 12.dp,
                         outerRadius = 22.dp,
@@ -444,12 +442,12 @@ private fun DiffFileSegmentedRow(
         else -> colors.accent
     }
 
-    ZeronSegmentedRow(
+    SkeinSegmentedRow(
         shape = shape,
         containerColor = if (hasOverlap) {
-            lerp(SkeinTheme.zeronCardBg, colors.badgeWarning, 0.08f)
+            lerp(SkeinTheme.cardBg, colors.badgeWarning, 0.08f)
         } else {
-            SkeinTheme.zeronCardBg
+            SkeinTheme.cardBg
         },
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
         onClick = onClick,
@@ -460,7 +458,7 @@ private fun DiffFileSegmentedRow(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Box(contentAlignment = Alignment.BottomEnd) {
-                ZeronIconTile(
+                SkeinIconTile(
                     icon = Icons.Outlined.Description,
                     tint = statusTint,
                     size = 38.dp,

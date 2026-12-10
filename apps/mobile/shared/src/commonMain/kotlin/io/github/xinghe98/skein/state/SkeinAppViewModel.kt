@@ -96,16 +96,16 @@ enum class SessionFilter {
 }
 
 enum class SkeinThemeId(val id: String) {
-    T3_DARK("t3_dark"),
+    SKEIN_DARK("skein_dark"),
     EVERFOREST("everforest"),
     GRUVBOX("gruvbox"),
-    T3_LIGHT("t3_light"),
-    ZERON_DARK("zeron_dark"),
-    ZERON_LIGHT("zeron_light");
+    SKEIN_LIGHT("skein_light"),
+    DUSK_DARK("dusk_dark"),
+    DUSK_LIGHT("dusk_light");
 
     companion object {
         fun fromId(raw: String?): SkeinThemeId =
-            entries.firstOrNull { it.id == raw } ?: ZERON_LIGHT
+            entries.firstOrNull { it.id == raw } ?: DUSK_LIGHT
     }
 }
 
@@ -216,7 +216,7 @@ data class SkeinUiState(
     val sessionFilter: SessionFilter = SessionFilter.ALL,
     val securityAlert: SecurityBlockingAlert? = null,
     val pairingDraft: PairingDraftState = PairingDraftState(),
-    val theme: SkeinThemeId = SkeinThemeId.ZERON_LIGHT,
+    val theme: SkeinThemeId = SkeinThemeId.DUSK_LIGHT,
     val language: AppLanguage = AppLanguage.AUTO,
     val demoMode: Boolean = false,
     val schemaVersion: String = ProtocolConstants.SCHEMA_VERSION,
@@ -257,6 +257,8 @@ data class SkeinUiState(
     val handoffPreview: ContextHandoffPacket? = null,
     val memoriesByProject: Map<String, List<MemoryRecord>> = emptyMap(),
     val liveActivitySnapshot: LiveActivitySnapshotDto = LiveActivitySnapshotDto(),
+    val refreshingModelKeys: Set<String> = emptySet(),
+    val modelRefreshError: UiMessageSpec? = null,
 ) {
     val syncingHosts: List<HostState>
         get() = hosts.filter { it.isSyncing }
@@ -344,6 +346,26 @@ data class SkeinUiState(
         return PeerPolicy()
     }
 
+    fun resolveHostState(preferredHostId: String): HostState? {
+        val trimmed = preferredHostId.trim()
+        if (trimmed.isNotEmpty()) {
+            hosts.firstOrNull { it.host.id == trimmed }?.let { return it }
+        }
+        if (hosts.size == 1) return hosts.first()
+        return hosts.firstOrNull { it.isLive } ?: hosts.firstOrNull()
+    }
+
+    fun resolveHostId(preferredHostId: String): String =
+        resolveHostState(preferredHostId)?.host?.id ?: preferredHostId.trim()
+
+    fun isRefreshingModels(hostId: String, harness: String = ""): Boolean {
+        val resolved = resolveHostId(hostId)
+        if (resolved.isBlank()) return false
+        val normalizedHarness = harness.trim().lowercase()
+        return "$resolved:" in refreshingModelKeys ||
+            (normalizedHarness.isNotEmpty() && "$resolved:$normalizedHarness" in refreshingModelKeys)
+    }
+
     fun isHostSyncingForSession(sessionId: String): Boolean {
         if (!isAnyHostSyncing) return false
         val sessionHostId = sessions.firstOrNull { it.id == sessionId }?.hostId.orEmpty()
@@ -396,7 +418,7 @@ interface AppPreferences {
 }
 
 class InMemoryAppPreferences(
-    private var theme: SkeinThemeId = SkeinThemeId.ZERON_LIGHT,
+    private var theme: SkeinThemeId = SkeinThemeId.DUSK_LIGHT,
     private var language: AppLanguage = AppLanguage.AUTO,
     private var demoMode: Boolean = false,
     private var groupMode: SessionGroupMode = SessionGroupMode.PROJECTS,
@@ -1267,14 +1289,12 @@ class SkeinAppViewModel(
         worktreeId: String = "",
     ) {
         val state = _uiState.value
-        val resolvedHostId = hostId.ifBlank {
-            state.projects.firstOrNull { it.id == projectId }?.hostId
-                ?: state.hosts.firstOrNull { it.isLive }?.host?.id
-                ?: state.hosts.firstOrNull()?.host?.id
-                ?: ""
+        val candidateHostId = hostId.ifBlank {
+            state.projects.firstOrNull { it.id == projectId }?.hostId.orEmpty()
         }
+        val resolvedHostId = state.resolveHostId(candidateHostId)
         val resolvedProject = state.projects.firstOrNull { it.id == projectId }
-            ?: state.projects.firstOrNull { it.hostId == resolvedHostId }
+            ?: state.projects.firstOrNull { state.resolveHostId(it.hostId) == resolvedHostId }
             ?: state.projects.firstOrNull()
         val resolvedProjectId = resolvedProject?.id.orEmpty()
         val projectWts = state.worktrees[resolvedProjectId].orEmpty()
@@ -1588,11 +1608,80 @@ class SkeinAppViewModel(
         }
     }
 
+    fun clearModelRefreshError() {
+        _uiState.update { it.copy(modelRefreshError = null) }
+    }
+
     fun refreshHarnessModels(hostId: String, harness: String = "", force: Boolean = true) {
         val client = activeClient ?: return
+        val state = _uiState.value
+        val resolvedHost = state.resolveHostState(hostId)
+        val targetHostId = resolvedHost?.host?.id ?: hostId.trim()
+        val normalizedHarness = harness.trim().lowercase()
+        if (targetHostId.isBlank() || (resolvedHost != null && !resolvedHost.isLive && !resolvedHost.host.connected)) {
+            if (force) {
+                val errMsg = SkeinErrorLocalizer.fromErrorCode(ProtocolConstants.ERR_RELAY_UNREACHABLE)
+                _uiState.update {
+                    it.copy(
+                        modelRefreshError = errMsg,
+                        bannerMessage = errMsg,
+                    )
+                }
+            }
+            return
+        }
+        val refreshKey = "$targetHostId:$normalizedHarness"
+        if (refreshKey in state.refreshingModelKeys || "$targetHostId:" in state.refreshingModelKeys) {
+            return
+        }
+        _uiState.update { cur ->
+            cur.copy(
+                refreshingModelKeys = cur.refreshingModelKeys + refreshKey,
+                modelRefreshError = if (force) null else cur.modelRefreshError,
+            )
+        }
         vmScope.launch {
-            client.refreshHarnessModels(hostId, harness, force).onFailure { err ->
-                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+            try {
+                client.refreshHarnessModels(targetHostId, normalizedHarness, force).onSuccess { refreshedList ->
+                    _uiState.update { cur ->
+                        val updatedHosts = if (refreshedList.isEmpty()) {
+                            cur.hosts
+                        } else {
+                            cur.hosts.map { hs ->
+                                if (hs.host.id != targetHostId) {
+                                    hs
+                                } else {
+                                    val merged = if (normalizedHarness.isEmpty()) {
+                                        refreshedList
+                                    } else {
+                                        val byKind = hs.harnesses.associateBy { it.kind.lowercase() }.toMutableMap()
+                                        refreshedList.forEach { hi -> byKind[hi.kind.lowercase()] = hi }
+                                        byKind.values.toList()
+                                    }
+                                    hs.copy(harnesses = merged)
+                                }
+                            }
+                        }
+                        cur.copy(
+                            hosts = updatedHosts,
+                            modelRefreshError = null,
+                        )
+                    }
+                }.onFailure { err ->
+                    if (force) {
+                        val localized = SkeinErrorLocalizer.fromThrowable(err)
+                        _uiState.update {
+                            it.copy(
+                                modelRefreshError = localized,
+                                bannerMessage = localized,
+                            )
+                        }
+                    }
+                }
+            } finally {
+                _uiState.update { cur ->
+                    cur.copy(refreshingModelKeys = cur.refreshingModelKeys - refreshKey)
+                }
             }
         }
     }

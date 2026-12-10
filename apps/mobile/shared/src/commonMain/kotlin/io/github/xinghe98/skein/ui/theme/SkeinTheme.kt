@@ -138,8 +138,8 @@ private fun deriveSurfaceTokens(
     effortHigh: Color? = null,
     effortMax: Color? = null,
 ): SkeinSurfaceTokens {
-    val lightInk = SkeinGeneratedTokens.T3Light.text
-    val darkInk = SkeinGeneratedTokens.T3Dark.accentText
+    val lightInk = SkeinGeneratedTokens.SkeinLight.text
+    val darkInk = SkeinGeneratedTokens.SkeinDark.accentText
     val resolvedInsetFrame = (insetFrameBg ?: surfaceInset).copy(alpha = 1f)
     val resolvedCard = (cardBg ?: surface).copy(alpha = 1f)
     val resolvedTray = (trayBg ?: surfaceHover).copy(alpha = 1f)
@@ -244,7 +244,7 @@ private fun deriveSurfaceTokens(
     )
 
     val effortSurfaces = listOf(resolvedPopover, resolvedSliderTrack)
-    val defaultEffortPalette = if (isDark) SkeinGeneratedTokens.T3Dark else SkeinGeneratedTokens.T3Light
+    val defaultEffortPalette = if (isDark) SkeinGeneratedTokens.SkeinDark else SkeinGeneratedTokens.SkeinLight
     val resolvedEffortLow = ensureContrastOnSurfaces(
         effortLow ?: defaultEffortPalette.effortLow,
         effortSurfaces,
@@ -345,7 +345,7 @@ private fun buildSkeinColors(
     dropScrimAlpha: Float = if (gen.isDark) 0.42f else 0.24f,
     backdropScrimAlpha: Float = if (gen.isDark) 0.56f else 0.44f,
 ): SkeinColors {
-    val scrimBase = if (gen.isDark) SkeinGeneratedTokens.T3Dark.accentText else SkeinGeneratedTokens.T3Light.text
+    val scrimBase = if (gen.isDark) SkeinGeneratedTokens.SkeinDark.accentText else SkeinGeneratedTokens.SkeinLight.text
     return SkeinColors(
         isDark = gen.isDark,
         background = gen.background,
@@ -406,18 +406,18 @@ private fun buildSkeinColors(
     )
 }
 
-private val T3DarkColors = buildSkeinColors(SkeinGeneratedTokens.T3Dark, menuSelectedAlpha = 0.10f)
+private val SkeinDarkColors = buildSkeinColors(SkeinGeneratedTokens.SkeinDark, menuSelectedAlpha = 0.10f)
 private val EverforestColors = buildSkeinColors(SkeinGeneratedTokens.Everforest, menuSelectedAlpha = 0.08f)
 private val GruvboxColors = buildSkeinColors(SkeinGeneratedTokens.Gruvbox, menuSelectedAlpha = 0.10f)
-private val T3LightColors = buildSkeinColors(SkeinGeneratedTokens.T3Light, menuSelectedAlpha = 0.07f)
-private val ZeronDarkColors = buildSkeinColors(
-    SkeinGeneratedTokens.ZeronDark,
+private val SkeinLightColors = buildSkeinColors(SkeinGeneratedTokens.SkeinLight, menuSelectedAlpha = 0.07f)
+private val DuskDarkColors = buildSkeinColors(
+    SkeinGeneratedTokens.DuskDark,
     menuSelectedAlpha = 0.09f,
     dropScrimAlpha = 0.44f,
     backdropScrimAlpha = 0.58f,
 )
-private val ZeronLightColors = buildSkeinColors(
-    SkeinGeneratedTokens.ZeronLight,
+private val DuskLightColors = buildSkeinColors(
+    SkeinGeneratedTokens.DuskLight,
     menuSelectedAlpha = 0.06f,
 )
 
@@ -442,7 +442,7 @@ object SkeinTypographyTokens {
     )
 }
 
-val LocalSkeinColors = staticCompositionLocalOf { ZeronDarkColors }
+val LocalSkeinColors = staticCompositionLocalOf { DuskDarkColors }
 
 object SkeinTheme {
     val colors: SkeinColors
@@ -451,47 +451,47 @@ object SkeinTheme {
     val tokens: SkeinSurfaceTokens
         @Composable get() = LocalSkeinColors.current.tokens
 
-    /** Zeron elevated card surface inside segmented groups (borderless tonal depth). */
-    val zeronCardBg: Color
+    /** Elevated card surface inside segmented groups (borderless tonal depth). */
+    val cardBg: Color
         @Composable get() {
             val scheme = MaterialTheme.colorScheme
             return if (colors.isDark) scheme.surfaceContainer else scheme.surfaceContainerLowest
         }
 
-    /** Zeron floating pill / search bar / floating nav bar container. */
-    val zeronElevatedBg: Color
+    /** Floating pill / search bar / floating nav bar container. */
+    val elevatedBg: Color
         @Composable get() = MaterialTheme.colorScheme.surfaceContainerHigh
 
-    /** Zeron compact chip container inside composer and toolbars. */
-    val zeronChipBg: Color
+    /** Compact chip container inside composer and toolbars. */
+    val chipBg: Color
         @Composable get() {
             val scheme = MaterialTheme.colorScheme
             return if (colors.isDark) scheme.surfaceContainerHighest else scheme.surfaceContainer
         }
 
-    /** Zeron floating rounded composer container. */
-    val zeronComposerBg: Color
+    /** Floating rounded composer container. */
+    val composerBg: Color
         @Composable get() {
             val scheme = MaterialTheme.colorScheme
             return if (colors.isDark) scheme.surfaceContainerHigh else scheme.surfaceContainerLowest
         }
 
-    /** Zeron opaque bottom sheet / drawer container. */
-    val zeronSheetBg: Color
+    /** Opaque bottom sheet / drawer container. */
+    val sheetBg: Color
         @Composable get() = tokens.popoverBg
 }
 
 fun skeinColorsFor(themeId: SkeinThemeId): SkeinColors =
     when (themeId) {
-        SkeinThemeId.T3_DARK -> T3DarkColors
+        SkeinThemeId.SKEIN_DARK -> SkeinDarkColors
         SkeinThemeId.EVERFOREST -> EverforestColors
         SkeinThemeId.GRUVBOX -> GruvboxColors
-        SkeinThemeId.T3_LIGHT -> T3LightColors
-        SkeinThemeId.ZERON_DARK -> ZeronDarkColors
-        SkeinThemeId.ZERON_LIGHT -> ZeronLightColors
+        SkeinThemeId.SKEIN_LIGHT -> SkeinLightColors
+        SkeinThemeId.DUSK_DARK -> DuskDarkColors
+        SkeinThemeId.DUSK_LIGHT -> DuskLightColors
     }
 
-// Zeron mobile expressive typography scale: crisp tight display/headline tracking + airy body rhythm.
+// Mobile expressive typography scale: crisp tight display/headline tracking + airy body rhythm.
 // All 14 sans-serif Material 3 slots bind to the single-source MiSans variable typeface;
 // labelSmall and SkeinTypographyTokens.mono* stay monospace for technical identifiers & metrics.
 internal fun buildSkeinTypography(sansFontFamily: FontFamily): Typography = Typography(
@@ -611,7 +611,7 @@ fun rememberSkeinTypography(
 
 @Composable
 fun SkeinThemeProvider(
-    themeId: SkeinThemeId = SkeinThemeId.ZERON_LIGHT,
+    themeId: SkeinThemeId = SkeinThemeId.DUSK_LIGHT,
     content: @Composable () -> Unit,
 ) {
     val palette = skeinColorsFor(themeId)
@@ -633,7 +633,7 @@ fun SkeinThemeProvider(
     val tertiaryContainer = mixOklab(animSurface, palette.statusRelay, if (palette.isDark) 0.18f else 0.12f)
     val errorContainer = mixOklab(animSurface, palette.badgeDeletion, if (palette.isDark) 0.20f else 0.12f)
 
-    // Complete Zeron tonal container ramp (eliminates stock Material 3 purple fallback containers).
+    // Complete tonal container ramp (eliminates stock Material 3 purple fallback containers).
     val containerLowest = if (palette.isDark) animSurfaceInset else animSurface
     val containerLow = if (palette.isDark) mixOklab(animBg, animSurface, 0.50f) else mixOklab(animSurface, animBg, 0.35f)
     val containerBase = if (palette.isDark) animSurface else mixOklab(animBg, animSurfaceHover, 0.35f)

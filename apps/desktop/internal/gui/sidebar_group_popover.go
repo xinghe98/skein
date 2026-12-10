@@ -867,7 +867,7 @@ func (app *App) renderSidebarCollapsibleGroupByKey(
 						active := app.activeThread()
 						for _, th := range g.Threads {
 							th := th
-							app.renderT3ThreadRow(spec, th, active, false, false)
+							app.renderThreadRow(spec, th, active, false, false)
 						}
 					})
 				})

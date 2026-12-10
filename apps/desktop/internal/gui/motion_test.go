@@ -328,7 +328,7 @@ func TestMotionToastShellSettingsPanelsAndDrawersSettleIdle(t *testing.T) {
 		t.Fatal("expected commit popover exit settled idle")
 	}
 
-	// 6. Zeron anchored composer popovers (Access, Place/Where, Model) enter & exit settle cleanly
+	// 6. Anchored composer popovers (Access, Place/Where, Model) enter & exit settle cleanly
 	for _, tc := range []struct {
 		name  string
 		open  func()

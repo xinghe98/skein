@@ -150,16 +150,16 @@ import io.github.xinghe98.skein.ui.components.MarkdownText
 import io.github.xinghe98.skein.ui.components.ModelEffortHarnessSheet
 import io.github.xinghe98.skein.ui.components.PeerCard
 import io.github.xinghe98.skein.ui.components.SessionErrorTrayCard
+import io.github.xinghe98.skein.ui.components.SkeinBackButton
+import io.github.xinghe98.skein.ui.components.SkeinBottomGradientScrim
+import io.github.xinghe98.skein.ui.components.SkeinCompactSurface
+import io.github.xinghe98.skein.ui.components.SkeinEmptyState
+import io.github.xinghe98.skein.ui.components.SkeinHarnessTile
 import io.github.xinghe98.skein.ui.components.SkeinPill
+import io.github.xinghe98.skein.ui.components.SkeinSlidingPillBar
+import io.github.xinghe98.skein.ui.components.SkeinTonalCircleButton
 import io.github.xinghe98.skein.ui.components.TelescopingTraysStack
 import io.github.xinghe98.skein.ui.components.WhereWorktreeSheet
-import io.github.xinghe98.skein.ui.components.ZeronBackButton
-import io.github.xinghe98.skein.ui.components.ZeronBottomGradientScrim
-import io.github.xinghe98.skein.ui.components.ZeronCompactSurface
-import io.github.xinghe98.skein.ui.components.ZeronEmptyState
-import io.github.xinghe98.skein.ui.components.ZeronHarnessTile
-import io.github.xinghe98.skein.ui.components.ZeronSlidingPillBar
-import io.github.xinghe98.skein.ui.components.ZeronTonalCircleButton
 import io.github.xinghe98.skein.ui.components.buildSearchHighlightedText
 import io.github.xinghe98.skein.ui.components.detectAutocompleteTrigger
 import io.github.xinghe98.skein.ui.components.extractSearchSnippet
@@ -183,7 +183,7 @@ import io.github.xinghe98.skein.ui.theme.SpaceTight
 import io.github.xinghe98.skein.ui.theme.borderEmphasisWidth
 import io.github.xinghe98.skein.ui.theme.glyphStrokeWeight
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
-import io.github.xinghe98.skein.ui.theme.zeronPressScale
+import io.github.xinghe98.skein.ui.theme.skeinPressScale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.ui.tooling.preview.Preview
@@ -781,9 +781,9 @@ fun ThreadWorkspaceScreen(
     val draft = uiState.draftSession ?: lastRenderedDraft
     val isDraftMode = session == null
 
-    val resolvedHostId = session?.hostId ?: draft?.hostId.orEmpty()
-        .ifBlank { uiState.hosts.firstOrNull { it.isLive }?.host?.id ?: uiState.hosts.firstOrNull()?.host?.id.orEmpty() }
-    val resolvedHostState = uiState.hosts.firstOrNull { it.host.id == resolvedHostId }
+    val preferredHostId = session?.hostId?.ifBlank { null } ?: draft?.hostId.orEmpty()
+    val resolvedHostState = uiState.resolveHostState(preferredHostId)
+    val resolvedHostId = resolvedHostState?.host?.id ?: preferredHostId
     val hostName = resolvedHostState?.host?.name?.ifBlank { resolvedHostId }.orEmpty()
 
     val resolvedProjectId = session?.projectId ?: draft?.projectId.orEmpty()
@@ -958,7 +958,7 @@ fun ThreadWorkspaceScreen(
             .fillMaxSize()
             .background(colors.background),
     ) {
-        // Zeron Scroll-Reactive Header
+        // Scroll-reactive header
         ThreadDualLayerHeader(
             session = session,
             projectName = projectName,
@@ -1078,7 +1078,7 @@ fun ThreadWorkspaceScreen(
             )
         }
 
-        // Zeron Physics-Animated Sliding Workspace Bar: [Chat | Diff | Files | Plan]
+        // Physics-animated sliding workspace bar: [Chat | Diff | Files | Plan]
         if (showReviewTabs && session != null) {
             val diffBadge = if (totalAdditions > 0 || totalDeletions > 0) {
                 diffFilesCount.coerceAtLeast(1)
@@ -1089,7 +1089,7 @@ fun ThreadWorkspaceScreen(
                 color = headerBgColor,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                ZeronSlidingPillBar(
+                SkeinSlidingPillBar(
                     labels = listOf(
                         skeinString(SkeinStr.thread_tab_chat),
                         skeinString(SkeinStr.thread_tab_diff),
@@ -1156,7 +1156,7 @@ fun ThreadWorkspaceScreen(
                             ) {
                                 if (renderableTimelineItems.isEmpty() && timeline?.queuedTurns.orEmpty().isEmpty()) {
                                     item(key = "empty-timeline") {
-                                        ZeronEmptyState(
+                                        SkeinEmptyState(
                                             icon = Icons.Outlined.Forum,
                                             title = skeinString(SkeinStr.timeline_empty),
                                         )
@@ -1230,14 +1230,14 @@ fun ThreadWorkspaceScreen(
                                 }
                             }
 
-                            // Zeron Soft Bottom Gradient Scrim (melts transcript cleanly under composer)
-                            ZeronBottomGradientScrim(
+                            // Soft bottom gradient scrim (melts transcript cleanly under composer)
+                            SkeinBottomGradientScrim(
                                 height = composerDockHeight,
                                 fadeHeight = 44.dp,
                                 color = colors.background,
                             )
 
-                            // Zeron Jump-to-Latest Circular FAB
+                            // Jump-to-latest circular FAB
                             androidx.compose.animation.AnimatedVisibility(
                                 visible = showJumpToBottom,
                                 enter = if (reducedMotion) {
@@ -1256,7 +1256,7 @@ fun ThreadWorkspaceScreen(
                                     .align(Alignment.BottomCenter)
                                     .padding(bottom = composerDockHeight + 12.dp),
                             ) {
-                                ZeronTonalCircleButton(
+                                SkeinTonalCircleButton(
                                     icon = Icons.Outlined.ArrowDownward,
                                     contentDescription = null,
                                     onClick = {
@@ -1273,7 +1273,7 @@ fun ThreadWorkspaceScreen(
                                 )
                             }
 
-                            // Telescoping Trays + Autocomplete + Floating Zeron Composer Dock
+                            // Telescoping Trays + Autocomplete + Floating Composer Dock
                             val rawTrigger = remember(composerText) { detectAutocompleteTrigger(composerText) }
                             val activeTrigger = if (dismissedAutocompleteText == composerText) {
                                 rawTrigger.copy(kind = AutocompleteKind.NONE)
@@ -1425,6 +1425,7 @@ fun ThreadWorkspaceScreen(
                                     },
                                     onOpenModelSheet = {
                                         focusManager.clearFocus()
+                                        actions.onClearModelRefreshError()
                                         activeSheet = ActiveComposerSheet.MODEL_EFFORT
                                     },
                                 )
@@ -1529,6 +1530,7 @@ fun ThreadWorkspaceScreen(
                 },
                 onOpenModelSheet = {
                     focusManager.clearFocus()
+                    actions.onClearModelRefreshError()
                     activeSheet = ActiveComposerSheet.MODEL_EFFORT
                 },
                 modifier = Modifier
@@ -1648,6 +1650,7 @@ fun ThreadWorkspaceScreen(
             val curHarness = session?.harness ?: draft?.harness ?: uiState.defaultHarness
             val curModel = session?.model ?: draft?.model.orEmpty()
             val curEffort = session?.reasoningEffort ?: draft?.reasoningEffort.orEmpty()
+            val isHostConnected = resolvedHostState?.let { it.isLive || it.host.connected } ?: false
 
             ModelEffortHarnessSheet(
                 harnesses = resolvedHostState?.harnesses.orEmpty(),
@@ -1680,13 +1683,21 @@ fun ThreadWorkspaceScreen(
                     }
                 },
                 onToggleStarredModel = actions.onToggleStarredModel,
-                onRefreshModels = { h ->
+                onRefreshModels = { h, force ->
                     if (resolvedHostId.isNotBlank()) {
-                        actions.onRefreshHarnessModels(resolvedHostId, h, true)
+                        actions.onRefreshHarnessModels(resolvedHostId, h, force)
                     }
                 },
-                onDismiss = { activeSheet = ActiveComposerSheet.NONE },
+                onDismiss = {
+                    actions.onClearModelRefreshError()
+                    activeSheet = ActiveComposerSheet.NONE
+                },
+                hostId = resolvedHostId,
                 hostName = hostName,
+                isHostConnected = isHostConnected,
+                isRefreshingForHarness = { h -> uiState.isRefreshingModels(resolvedHostId, h) },
+                refreshError = uiState.modelRefreshError,
+                onDismissRefreshError = actions.onClearModelRefreshError,
             )
         }
 
@@ -1850,7 +1861,7 @@ private fun ThreadDualLayerHeader(
         else -> null
     }
 
-    // Zeron Scroll-Reactive Session Header (matching Zeron SessionScreen.kt:259-315)
+    // Scroll-reactive session header
     Surface(
         color = headerColor,
         modifier = Modifier.fillMaxWidth(),
@@ -1865,7 +1876,7 @@ private fun ThreadDualLayerHeader(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 if (showBackButton) {
-                    ZeronBackButton(
+                    SkeinBackButton(
                         onClick = onBack,
                         contentDescription = skeinString(SkeinStr.nav_back),
                     )
@@ -1888,7 +1899,7 @@ private fun ThreadDualLayerHeader(
                                 .padding(horizontal = 14.dp, vertical = 8.dp),
                         )
                     }
-                    ZeronTonalCircleButton(
+                    SkeinTonalCircleButton(
                         icon = Icons.Outlined.Check,
                         contentDescription = skeinString(SkeinStr.thread_rename_save),
                         onClick = onCommitRename,
@@ -1897,7 +1908,7 @@ private fun ThreadDualLayerHeader(
                         containerColor = lerp(scheme.surfaceContainerHighest, tokens.statusDone, 0.2f),
                         contentColor = tokens.statusDone,
                     )
-                    ZeronTonalCircleButton(
+                    SkeinTonalCircleButton(
                         icon = Icons.Outlined.Close,
                         contentDescription = skeinString(SkeinStr.common_cancel),
                         onClick = onCancelRename,
@@ -1957,7 +1968,7 @@ private fun ThreadDualLayerHeader(
                     }
 
                     if (showCommitButton) {
-                        ZeronCompactSurface(
+                        SkeinCompactSurface(
                             onClick = onOpenCommitSheet,
                             shape = CircleShape,
                             color = if (hasCommitConflicts) {
@@ -1990,7 +2001,7 @@ private fun ThreadDualLayerHeader(
                     }
 
                     if (session != null) {
-                        ZeronTonalCircleButton(
+                        SkeinTonalCircleButton(
                             icon = Icons.Outlined.Search,
                             contentDescription = skeinString(SkeinStr.thread_action_search),
                             onClick = onToggleSearch,
@@ -2005,7 +2016,7 @@ private fun ThreadDualLayerHeader(
                         )
 
                         Box {
-                            ZeronTonalCircleButton(
+                            SkeinTonalCircleButton(
                                 icon = Icons.Outlined.MoreVert,
                                 contentDescription = skeinString(SkeinStr.thread_action_more),
                                 onClick = { onToggleOverflow(true) },
@@ -2018,7 +2029,7 @@ private fun ThreadDualLayerHeader(
                                 expanded = overflowExpanded,
                                 onDismissRequest = { onToggleOverflow(false) },
                                 shape = RoundedCornerShape(22.dp),
-                                containerColor = SkeinTheme.zeronSheetBg,
+                                containerColor = SkeinTheme.sheetBg,
                             ) {
                                 DropdownMenuItem(
                                     text = {
@@ -2233,7 +2244,7 @@ private fun ThreadSearchStrip(
                     }
                 }
             }
-            ZeronTonalCircleButton(
+            SkeinTonalCircleButton(
                 icon = Icons.Outlined.KeyboardArrowUp,
                 contentDescription = skeinString(SkeinStr.thread_search_prev),
                 onClick = onPrevMatch,
@@ -2242,7 +2253,7 @@ private fun ThreadSearchStrip(
                 iconSize = 18.dp,
                 containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
             )
-            ZeronTonalCircleButton(
+            SkeinTonalCircleButton(
                 icon = Icons.Outlined.KeyboardArrowDown,
                 contentDescription = skeinString(SkeinStr.thread_search_next),
                 onClick = onNextMatch,
@@ -2251,7 +2262,7 @@ private fun ThreadSearchStrip(
                 iconSize = 18.dp,
                 containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
             )
-            ZeronTonalCircleButton(
+            SkeinTonalCircleButton(
                 icon = Icons.Outlined.Close,
                 contentDescription = skeinString(SkeinStr.common_close),
                 onClick = onClose,
@@ -2265,7 +2276,7 @@ private fun ThreadSearchStrip(
 }
 
 // -----------------------------------------------------------------------------
-// Zeron Editorial Transcript Item Views
+// Editorial Transcript Item Views
 // -----------------------------------------------------------------------------
 
 @Composable
@@ -2285,6 +2296,7 @@ private fun UserChatBubbleSurface(
     val highlightBg = lerp(bubbleBg, colors.accent, 0.28f)
     val bubbleShape = RoundedCornerShape(22.dp)
 
+    // Right-aligned soft tonal bubble (zero boxy 1px border)
     Surface(
         modifier = modifier.then(
             if (onClick != null) {
@@ -2428,10 +2440,10 @@ private fun UserChatBubbleCard(
                         .weight(1f, fill = false)
                         .clickable(role = Role.Button, onClick = onRetry),
                 )
-                ZeronCompactSurface(
+                SkeinCompactSurface(
                     onClick = onDismiss,
                     shape = CircleShape,
-                    color = SkeinTheme.zeronChipBg,
+                    color = SkeinTheme.chipBg,
                     contentColor = colors.text,
                     pressedScale = 0.95f,
                 ) {
@@ -2515,7 +2527,7 @@ private fun AssistantTurnCard(
         label = "thought-chevron",
     )
 
-    // Open Zeron editorial flow directly on colors.background (ZERO outer bordered box!)
+    // Open editorial flow directly on colors.background (zero outer bordered box)
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -2532,7 +2544,7 @@ private fun AssistantTurnCard(
                 modifier = Modifier
                     .size(22.dp)
                     .clip(RoundedCornerShape(7.dp))
-                    .background(SkeinTheme.zeronChipBg),
+                    .background(SkeinTheme.chipBg),
                 contentAlignment = Alignment.Center,
             ) {
                 if (showBraidedLoader) {
@@ -2558,10 +2570,10 @@ private fun AssistantTurnCard(
             )
 
             if (thoughtLabel.isNotEmpty()) {
-                ZeronCompactSurface(
+                SkeinCompactSurface(
                     onClick = onToggleThought,
                     shape = CircleShape,
-                    color = SkeinTheme.zeronChipBg,
+                    color = SkeinTheme.chipBg,
                     contentColor = colors.textMuted,
                 ) {
                     Row(
@@ -2616,7 +2628,7 @@ private fun AssistantTurnCard(
             }
         }
 
-        // Expanded verbatim thoughts with subtle Zeron 2.dp vertical rail
+        // Expanded verbatim thoughts with subtle 2.dp vertical rail
         AnimatedVisibility(
             visible = thoughtExpanded && block.thoughts.any { it.content.isNotBlank() },
             enter = SkeinMotion.expandEnter(reducedMotion),
@@ -2697,10 +2709,10 @@ private fun AssistantTurnCard(
 
         // 4. Tail Diff Summary Pill
         if (block.showDiffSummary) {
-            ZeronCompactSurface(
+            SkeinCompactSurface(
                 onClick = onOpenDiff,
                 shape = RoundedCornerShape(16.dp),
-                color = SkeinTheme.zeronCardBg,
+                color = SkeinTheme.cardBg,
                 pressedScale = 0.985f,
             ) {
                 Row(
@@ -2870,7 +2882,7 @@ private fun DraftWorkspaceContent(
                 contentAlignment = Alignment.Center,
             ) {
                 if (!hasProjects) {
-                    ZeronEmptyState(
+                    SkeinEmptyState(
                         icon = Icons.Outlined.FolderOpen,
                         title = skeinString(SkeinStr.project_empty_landing_title),
                         body = skeinString(SkeinStr.project_empty_landing_body),
@@ -2881,7 +2893,7 @@ private fun DraftWorkspaceContent(
                                 interactionSource = openInteraction,
                                 modifier = Modifier
                                     .defaultMinSize(minHeight = 46.dp)
-                                    .zeronPressScale(openInteraction, pressedScale = 0.96f),
+                                    .skeinPressScale(openInteraction, pressedScale = 0.96f),
                                 shape = CircleShape,
                                 colors = skeinPrimaryButtonColors(),
                             ) {
@@ -2897,7 +2909,7 @@ private fun DraftWorkspaceContent(
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(24.dp),
-                        color = SkeinTheme.zeronCardBg,
+                        color = SkeinTheme.cardBg,
                     ) {
                         Column(
                             modifier = Modifier
@@ -2909,7 +2921,7 @@ private fun DraftWorkspaceContent(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                ZeronHarnessTile(
+                                SkeinHarnessTile(
                                     harness = harness,
                                     projectName = projectName.ifBlank { harnessShortName(harness) },
                                     size = 44.dp,
@@ -2963,7 +2975,7 @@ private fun DraftWorkspaceContent(
             }
         }
 
-        ZeronBottomGradientScrim(
+        SkeinBottomGradientScrim(
             height = dockHeight,
             fadeHeight = 44.dp,
             color = colors.background,
@@ -3133,13 +3145,13 @@ private fun ExplicitFourVerbComposer(
     }
     val maskColor = colors.text.copy(alpha = 1f)
 
-    // Zeron Floating ComposerSurface (RoundedCornerShape(28.dp), animateContentSize, BlendMode.DstIn chips fade)
+    // Floating ComposerSurface (RoundedCornerShape(28.dp), animateContentSize, BlendMode.DstIn chips fade)
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp),
         shape = RoundedCornerShape(28.dp),
-        color = SkeinTheme.zeronComposerBg,
+        color = SkeinTheme.composerBg,
         border = BorderStroke(
             width = borderEmphasisWidth(colors.isDark, inputFocused),
             color = if (inputFocused) {
@@ -3171,7 +3183,7 @@ private fun ExplicitFourVerbComposer(
                         val base = att.path.substringAfterLast('/').ifBlank { att.path }
                         Surface(
                             shape = CircleShape,
-                            color = lerp(SkeinTheme.zeronChipBg, colors.accent, 0.16f),
+                            color = lerp(SkeinTheme.chipBg, colors.accent, 0.16f),
                         ) {
                             Row(
                                 modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
@@ -3221,7 +3233,7 @@ private fun ExplicitFourVerbComposer(
                 )
             }
 
-            // Text Input Area (Zeron airy bodyLarge)
+            // Text Input Area (airy bodyLarge)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -3251,7 +3263,7 @@ private fun ExplicitFourVerbComposer(
                 )
             }
 
-            // Bottom Zeron Controls Row: [+ / @ / /] + Fading ContextChips + Animated 40.dp Monochrome Action
+            // Bottom Controls Row: [+ / @ / /] + Fading ContextChips + Animated 40.dp Monochrome Action
             val accessTitle = when (baseAccessMode) {
                 ProtocolConstants.ACCESS_ASK -> skeinString(SkeinStr.access_mode_ask)
                 ProtocolConstants.ACCESS_AUTO_EDIT -> skeinString(SkeinStr.access_mode_auto_edit)
@@ -3298,7 +3310,7 @@ private fun ExplicitFourVerbComposer(
                         interactionSource = triggerInteraction,
                         modifier = Modifier
                             .size(38.dp)
-                            .zeronPressScale(triggerInteraction, pressedScale = 0.92f),
+                            .skeinPressScale(triggerInteraction, pressedScale = 0.92f),
                     ) {
                         Icon(
                             imageVector = if (isDraftMode) Icons.Outlined.AlternateEmail else Icons.Outlined.Add,
@@ -3312,7 +3324,7 @@ private fun ExplicitFourVerbComposer(
                             expanded = quickMenuOpen,
                             onDismissRequest = { quickMenuOpen = false },
                             shape = RoundedCornerShape(20.dp),
-                            containerColor = SkeinTheme.zeronSheetBg,
+                            containerColor = SkeinTheme.sheetBg,
                         ) {
                             DropdownMenuItem(
                                 text = {
@@ -3356,7 +3368,7 @@ private fun ExplicitFourVerbComposer(
                     }
                 }
 
-                // Horizontal scrolling Zeron ContextChip strip with right-edge DstIn fade mask
+                // Horizontal scrolling ContextChip strip with right-edge DstIn fade mask
                 Row(
                     modifier = Modifier
                         .weight(1f)
@@ -3386,13 +3398,13 @@ private fun ExplicitFourVerbComposer(
                         } else {
                             skeinString(SkeinStr.timeline_action_steer)
                         }
-                        ZeronContextChip(
+                        SkeinContextChip(
                             label = deliveryLabel,
                             leadingGlyph = null,
                             leadingIcon = Icons.AutoMirrored.Outlined.PlaylistAdd,
                             tint = if (effectiveQueueMode) colors.accent else colors.statusSteer,
                             containerColor = lerp(
-                                SkeinTheme.zeronChipBg,
+                                SkeinTheme.chipBg,
                                 if (effectiveQueueMode) colors.accent else colors.statusSteer,
                                 0.14f,
                             ),
@@ -3403,7 +3415,7 @@ private fun ExplicitFourVerbComposer(
                             },
                         )
                     }
-                    ZeronContextChip(
+                    SkeinContextChip(
                         label = modelChipLabel,
                         leadingGlyph = null,
                         leadingContent = {
@@ -3420,18 +3432,18 @@ private fun ExplicitFourVerbComposer(
                         tint = colors.text,
                         onClick = onOpenModelSheet,
                     )
-                    ZeronContextChip(
+                    SkeinContextChip(
                         label = accessChipLabel,
                         leadingGlyph = if (isPlanMode) "◐" else null,
                         tint = if (isPlanMode) tokens.statusPlan else colors.textMuted,
                         containerColor = if (isPlanMode) {
-                            lerp(SkeinTheme.zeronChipBg, tokens.statusPlan, 0.14f)
+                            lerp(SkeinTheme.chipBg, tokens.statusPlan, 0.14f)
                         } else {
-                            SkeinTheme.zeronChipBg
+                            SkeinTheme.chipBg
                         },
                         onClick = onOpenAccessSheet,
                     )
-                    ZeronContextChip(
+                    SkeinContextChip(
                         label = whereChipLabel,
                         leadingGlyph = "⎇",
                         tint = if (isNewWorktreeDraft) colors.accent else colors.textMuted,
@@ -3451,7 +3463,7 @@ private fun ExplicitFourVerbComposer(
                     Box(
                         modifier = Modifier
                             .size(36.dp)
-                            .zeronPressScale(secStopInteraction, pressedScale = 0.92f)
+                            .skeinPressScale(secStopInteraction, pressedScale = 0.92f)
                             .clip(CircleShape)
                             .background(tokens.secondaryBtnBg)
                             .clickable(
@@ -3490,7 +3502,7 @@ private fun ExplicitFourVerbComposer(
                 Box(
                     modifier = Modifier
                         .size(40.dp)
-                        .zeronPressScale(actionInteraction, pressedScale = 0.92f)
+                        .skeinPressScale(actionInteraction, pressedScale = 0.92f)
                         .alpha(if (actionEnabled) 1f else 0.4f)
                         .clip(CircleShape)
                         .background(tokens.primaryBtnBg)
@@ -3573,16 +3585,16 @@ private fun ExplicitFourVerbComposer(
 }
 
 @Composable
-private fun ZeronContextChip(
+private fun SkeinContextChip(
     label: String,
     leadingGlyph: String?,
     onClick: () -> Unit,
     leadingIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
     leadingContent: (@Composable () -> Unit)? = null,
     tint: Color = SkeinTheme.colors.textMuted,
-    containerColor: Color = SkeinTheme.zeronChipBg,
+    containerColor: Color = SkeinTheme.chipBg,
 ) {
-    ZeronCompactSurface(
+    SkeinCompactSurface(
         onClick = onClick,
         shape = CircleShape,
         color = containerColor,
@@ -3723,7 +3735,7 @@ fun ThreadTimelineScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                ZeronBackButton(
+                SkeinBackButton(
                     onClick = onBack,
                     contentDescription = skeinString(SkeinStr.nav_back),
                 )
@@ -3773,7 +3785,7 @@ fun ThreadTimelineScreen(
             ) {
                 if (items.isEmpty() && queuedTurns.isEmpty()) {
                     item(key = "legacy-empty") {
-                        ZeronEmptyState(
+                        SkeinEmptyState(
                             icon = Icons.Outlined.Forum,
                             title = skeinString(SkeinStr.timeline_empty),
                         )
@@ -3836,7 +3848,7 @@ fun ThreadTimelineScreen(
 
             val pending = pendingApprovals.firstOrNull()
             if (pending != null || queuedTurns.isNotEmpty() || session != null) {
-                ZeronBottomGradientScrim(
+                SkeinBottomGradientScrim(
                     height = dockHeight,
                     fadeHeight = 44.dp,
                     color = colors.background,
@@ -3928,7 +3940,7 @@ private fun ThreadTimelineScreenPreview() {
     val state = remember { DemoPreviewBridgeClient().state }.collectAsState().value
     val snap = state.snapshot
     val sid = "sess-ssh-pinning"
-    SkeinThemeProvider(themeId = SkeinThemeId.T3_DARK) {
+    SkeinThemeProvider(themeId = SkeinThemeId.SKEIN_DARK) {
         ThreadTimelineScreen(
             session = snap.sessions[sid],
             timeline = snap.timelines[sid],

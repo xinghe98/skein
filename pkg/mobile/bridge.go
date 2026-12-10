@@ -20,7 +20,12 @@ import (
 	"github.com/xinghe98/skein/pkg/protocol"
 )
 
-const defaultMobileRPCTimeout = 30 * time.Second
+const (
+	defaultMobileRPCTimeout = 30 * time.Second
+	// refreshModelsRPCTimeout exceeds Antigravity's 90s ACP model discovery timeout plus
+	// driver probe and network RTT headroom so live catalog refreshes never abort prematurely.
+	refreshModelsRPCTimeout = 100 * time.Second
+)
 
 // EventListener receives canonical event envelopes and connection state changes
 // pushed from Go to Kotlin (Dispatchers.Main) / Swift (@MainActor).
@@ -686,7 +691,7 @@ func (b *Bridge) ListSessionCommandsJSON(hostID, sessionID string) (string, erro
 // RefreshHarnessModelsJSON triggers a live model catalog refresh on hostID for one
 // harness (or all harnesses when harness is empty) and returns a JSON array of protocol.HarnessInfo.
 func (b *Bridge) RefreshHarnessModelsJSON(hostID, harness string, force bool) (string, error) {
-	ctx, cancel := b.rpcContext()
+	ctx, cancel := b.rpcContextWithTimeout(refreshModelsRPCTimeout)
 	defer cancel()
 	list, err := b.pool.RefreshHarnessModels(ctx, hostID, protocol.HarnessKind(strings.TrimSpace(harness)), force)
 	if err != nil {
@@ -1338,7 +1343,14 @@ func (b *Bridge) Close() error {
 }
 
 func (b *Bridge) rpcContext() (context.Context, context.CancelFunc) {
-	return context.WithTimeout(b.ctx, defaultMobileRPCTimeout)
+	return b.rpcContextWithTimeout(defaultMobileRPCTimeout)
+}
+
+func (b *Bridge) rpcContextWithTimeout(timeout time.Duration) (context.Context, context.CancelFunc) {
+	if timeout <= 0 {
+		timeout = defaultMobileRPCTimeout
+	}
+	return context.WithTimeout(b.ctx, timeout)
 }
 
 func marshalJSONString(v any) (string, error) {

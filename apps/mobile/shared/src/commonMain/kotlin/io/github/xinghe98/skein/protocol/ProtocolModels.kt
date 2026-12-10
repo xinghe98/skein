@@ -881,7 +881,7 @@ data class AttentionBucketsDto(
 )
 
 /**
- * Canonical T3 Code-aligned session classification modes shared across desktop & mobile
+ * Canonical session classification modes shared across desktop & mobile
  * (mirrors Go `client.SidebarGroupMode` in `internal/client/sidebar_group.go`).
  */
 enum class SessionGroupMode(val wireValue: String) {
@@ -980,7 +980,7 @@ data class LiveActivitySnapshotDto(
 @Serializable
 data class LiveActivityPayload(
     val snapshot: LiveActivitySnapshotDto = LiveActivitySnapshotDto(),
-    @SerialName("theme_id") val themeId: String = "zeron_light",
+    @SerialName("theme_id") val themeId: String = "dusk_light",
     val locale: String = "en-US",
 )
 

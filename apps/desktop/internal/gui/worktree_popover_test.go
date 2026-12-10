@@ -202,7 +202,7 @@ func TestWorktreePopoverSimplifiedNoClutterAndSwitchingBilingual(t *testing.T) {
 		},
 	} {
 		t.Run(tc.locale, func(t *testing.T) {
-			srv := newT3UXMockServer()
+			srv := newWorkbenchUXMockServer()
 			srv.branches = map[string][]protocol.BranchRef{
 				"proj-beta": {
 					{Name: "feat/beta-ui", Current: true, WorktreeID: "wt-beta-feat"},
@@ -211,7 +211,7 @@ func TestWorktreePopoverSimplifiedNoClutterAndSwitchingBilingual(t *testing.T) {
 				},
 			}
 
-			app, _, tt := setupT3UXLiveApp(t, srv, "")
+			app, _, tt := setupWorkbenchUXLiveApp(t, srv, "")
 			if tc.locale == "zh-CN" {
 				if err := app.Vim().Registry().Execute(vim.ActionToggleLocale, nil); err != nil {
 					t.Fatalf("switch locale to zh-CN: %v", err)
@@ -339,7 +339,7 @@ func TestWorktreePopoverSimplifiedNoClutterAndSwitchingBilingual(t *testing.T) {
 }
 
 func TestWorktreePopoverOverflowScrollbarGutter(t *testing.T) {
-	srv := newT3UXMockServer()
+	srv := newWorkbenchUXMockServer()
 	for i := 1; i <= 8; i++ {
 		srv.worktrees["proj-beta"] = append(srv.worktrees["proj-beta"], protocol.WorktreeInfo{
 			ID:        fmt.Sprintf("wt-beta-extra-%02d", i),
@@ -350,7 +350,7 @@ func TestWorktreePopoverOverflowScrollbarGutter(t *testing.T) {
 		})
 	}
 
-	app, _, tt := setupT3UXLiveApp(t, srv, "")
+	app, _, tt := setupWorkbenchUXLiveApp(t, srv, "")
 	if err := tt.Click("Beta feature session"); err != nil {
 		t.Fatalf("select Beta feature session: %v", err)
 	}
@@ -425,8 +425,8 @@ func TestWorktreeCreateCustomNamingSubmenuBilingual(t *testing.T) {
 		},
 	} {
 		t.Run(tc.locale, func(t *testing.T) {
-			srv := newT3UXMockServer()
-			app, _, tt := setupT3UXLiveApp(t, srv, "")
+			srv := newWorkbenchUXMockServer()
+			app, _, tt := setupWorkbenchUXLiveApp(t, srv, "")
 			if tc.locale == "zh-CN" {
 				if err := app.Vim().Registry().Execute(vim.ActionToggleLocale, nil); err != nil {
 					t.Fatalf("switch locale to zh-CN: %v", err)
@@ -560,7 +560,7 @@ func TestWorktreeCreateCustomNamingSubmenuBilingual(t *testing.T) {
 
 func TestWorktreeSwitchUpdatesChipSidebarAndDraftHint(t *testing.T) {
 	t.Run("existing-session-stale-source-context-updates-chip-and-sidebar", func(t *testing.T) {
-		srv := newT3UXMockServer()
+		srv := newWorkbenchUXMockServer()
 		// Start Beta feature session on wt-beta-main with an explicit SourceContext pinned to "main".
 		// The mock server intentionally leaves SourceContext untouched on MoveSessionWorktree,
 		// verifying defense-in-depth syncing in syncFromPool so stale SourceContext never masks the switch.
@@ -571,7 +571,7 @@ func TestWorktreeSwitchUpdatesChipSidebarAndDraftHint(t *testing.T) {
 			Branch:       "main",
 		}
 
-		app, _, tt := setupT3UXLiveApp(t, srv, "")
+		app, _, tt := setupWorkbenchUXLiveApp(t, srv, "")
 		if err := tt.Click("Beta feature session"); err != nil {
 			t.Fatalf("select Beta feature session: %v", err)
 		}
@@ -622,12 +622,12 @@ func TestWorktreeSwitchUpdatesChipSidebarAndDraftHint(t *testing.T) {
 	})
 
 	t.Run("draft-mode-custom-worktree-chip-and-ready-hint", func(t *testing.T) {
-		srv := newT3UXMockServer()
+		srv := newWorkbenchUXMockServer()
 		// Keep only proj-beta with zero sessions so the app opens in draft mode for beta.
 		srv.projects = []protocol.Project{srv.projects[1]}
 		srv.sessions = nil
 
-		app, _, tt := setupT3UXLiveApp(t, srv, "")
+		app, _, tt := setupWorkbenchUXLiveApp(t, srv, "")
 		if app.ActiveThreadID() != "" {
 			t.Fatalf("expected draft mode (empty ActiveThreadID), got %q", app.ActiveThreadID())
 		}

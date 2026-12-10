@@ -65,7 +65,7 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 	})
 
 	col.Children(func() {
-		// 1. Top Integrated Brand Header Bar (44px): Orca-style [traffic lights] skein [panel-left]
+		// 1. Top Integrated Brand Header Bar (44px): [traffic lights] skein [panel-left]
 		ui.Row().Key("sidebar-header").
 			Style(
 				s.Width(s.Fill),
@@ -569,7 +569,7 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 								}
 								for _, th := range list {
 									th := th
-									app.renderT3ThreadRow(spec, th, active, false, false)
+									app.renderThreadRow(spec, th, active, false, false)
 								}
 							})
 
@@ -587,7 +587,7 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 								active := app.activeThread()
 								for _, th := range app.flatThreads {
 									th := th
-									app.renderT3ThreadRow(spec, th, active, false, false)
+									app.renderThreadRow(spec, th, active, false, false)
 								}
 							})
 						}
@@ -595,7 +595,7 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 			})
 		})
 
-		// 4. Bottom Pinned Collapsible Working & Settled Summary Sections (T3 Code V2 Inbox only)
+		// 4. Bottom Pinned Collapsible Working & Settled Summary Sections (Attention Inbox only)
 		showBottomSections := func() bool {
 			app.sidebarRev.Get()
 			app.shellRev.Get()
@@ -677,7 +677,7 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 												active := app.activeThread()
 												for _, th := range workingThreads {
 													th := th
-													app.renderT3ThreadRow(spec, th, active, true, false)
+													app.renderThreadRow(spec, th, active, true, false)
 												}
 											})
 										})
@@ -1028,7 +1028,7 @@ func renderSidebarSectionHeader(
 	})
 }
 
-func (app *App) renderT3ThreadRow(
+func (app *App) renderThreadRow(
 	spec ThemeSpec,
 	th *threadItem,
 	active *threadItem,
@@ -1123,7 +1123,7 @@ func (app *App) renderT3ThreadRow(
 
 	row.Children(func() {
 		if omitProjectLine {
-			// Clean 2-line T3 Code card inside a Project folder:
+			// Clean 2-line thread card inside a Project folder:
 			// Line 1: Bold primary Thread Title (with Flash jump highlight) + right-aligned Status or Age
 			ui.Row().Style(s.Width(s.Fill), s.Gap(Space1), s.Align(s.Center)).Children(func() {
 				renderThreadTitle(false)
@@ -1539,7 +1539,7 @@ func (app *App) renderProjectGroupByID(projID string) {
 						}
 						for _, th := range visibleThreads {
 							th := th
-							app.renderT3ThreadRow(spec, th, active, false, true)
+							app.renderThreadRow(spec, th, active, false, true)
 						}
 					})
 				})

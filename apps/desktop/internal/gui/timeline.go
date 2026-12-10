@@ -3341,15 +3341,15 @@ func formatChordKeycap(seq, goos string) string {
 	return strings.Join(append(parts, key), "+")
 }
 
-// composerControlH is the single height shared by Zeron's circular/pill controls
-// in the composer's trailing row (ds/button.luau size="sm" = 28px).
+// composerControlH is the single height shared by circular and pill controls
+// in the composer's trailing row (28px).
 const composerControlH float32 = 28
 
-// zeronComposerPrimaryCircle renders Zeron's signature 28x28 circular primary
-// composer button (ds/composer.luau send_control / stop_button): monochrome
-// near-white (dark) or near-black (light) fill, borderless, opacity 0.4 when
-// disabled, centering a 14px arrow-up glyph or 10x10 rounded-3px stop square.
-func zeronComposerPrimaryCircle(
+// composerPrimaryCircle renders the 28x28 circular primary composer button
+// (send / stop): monochrome near-white (dark) or near-black (light) fill,
+// borderless, opacity 0.4 when disabled, centering a 14px arrow-up glyph or
+// 10x10 rounded-3px stop square.
+func composerPrimaryCircle(
 	spec ThemeSpec,
 	key, label, tooltip string,
 	disabled bool,
@@ -3387,10 +3387,10 @@ func zeronComposerPrimaryCircle(
 	return btn
 }
 
-// zeronComposerPrimaryPill renders Zeron's 28px monochrome primary pill button
+// composerPrimaryPill renders the 28px monochrome primary pill button
 // with visible verb label + leading/trailing glyph so mid-turn Steer and Queue
 // actions remain self-describing without hovering.
-func zeronComposerPrimaryPill(
+func composerPrimaryPill(
 	spec ThemeSpec,
 	key, label, tooltip string,
 	disabled bool,
@@ -3429,9 +3429,9 @@ func zeronComposerPrimaryPill(
 	return btn
 }
 
-// zeronComposerSecondaryCircle renders Zeron's quiet 28x28 circular secondary
+// composerSecondaryCircle renders the quiet 28x28 circular secondary
 // button (used for Stop when a follow-up draft is ready to send/queue).
-func zeronComposerSecondaryCircle(
+func composerSecondaryCircle(
 	spec ThemeSpec,
 	t *ui.Theme,
 	key, label, tooltip string,
@@ -3480,9 +3480,9 @@ func zeronComposerSecondaryCircle(
 	return btn
 }
 
-// zeronComposerSecondaryPill renders Zeron's quiet 28px secondary pill button
+// composerSecondaryPill renders the quiet 28px secondary pill button
 // (used for Queue beside the primary Steer pill when typing mid-turn).
-func zeronComposerSecondaryPill(
+func composerSecondaryPill(
 	spec ThemeSpec,
 	_ *ui.Theme,
 	key, label, tooltip string,
@@ -3808,7 +3808,7 @@ func (app *App) renderFloatingComposer(_ ThemeSpec, _ *threadItem) {
 			editorEl.AutoFocus()
 		}
 
-		// Bottom composer controls: quiet leading hint/IME on the left, Zeron 28x28
+		// Bottom composer controls: quiet leading hint/IME on the left, 28x28
 		// circular monochrome action button(s) anchored cleanly to the right.
 		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(Space2)).Children(func() {
 			ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Align(style.Center), style.Gap(SpaceTight)).Children(func() {
@@ -3956,11 +3956,11 @@ func (app *App) renderFloatingComposer(_ ThemeSpec, _ *threadItem) {
 							stopTip = m.TooltipUnsupportedCancel()
 						}
 
-						// Zeron stopping() state: when running with an empty draft, the
+						// Stopping state: when running with an empty draft, the
 						// primary 28x28 monochrome circle morphs cleanly into Stop
 						// (10x10 rounded-3px square inside the circle).
 						if !k.hasDraft {
-							stopBtn := zeronComposerPrimaryCircle(spec, "btn-stop-turn", m.ComposerStop(), stopTip, !stopEnabled, func(ink style.Color) {
+							stopBtn := composerPrimaryCircle(spec, "btn-stop-turn", m.ComposerStop(), stopTip, !stopEnabled, func(ink style.Color) {
 								ui.Box().Style(style.Width(10), style.Height(10), style.Radius(3), style.Background(ink))
 							})
 							stopBtn.OnClick(func() {
@@ -3972,9 +3972,9 @@ func (app *App) renderFloatingComposer(_ ThemeSpec, _ *threadItem) {
 						}
 
 						// Running with a non-empty draft: quiet secondary Stop circle beside
-						// a labeled Zeron primary pill (Steer or Queue) so the user can tell
+						// a labeled primary pill (Steer or Queue) so the user can tell
 						// Steer vs Queue vs idle Send apart without hovering.
-						stopBtn := zeronComposerSecondaryCircle(spec, t, "btn-stop-turn", m.ComposerStop(), stopTip, !stopEnabled, true, func(ink style.Color) {
+						stopBtn := composerSecondaryCircle(spec, t, "btn-stop-turn", m.ComposerStop(), stopTip, !stopEnabled, true, func(ink style.Color) {
 							ui.Box().Style(style.Width(10), style.Height(10), style.Radius(3), style.Background(ink))
 						})
 						stopBtn.OnClick(func() {
@@ -3995,7 +3995,7 @@ func (app *App) renderFloatingComposer(_ ThemeSpec, _ *threadItem) {
 
 						if k.canSteer {
 							queueDisabled := k.syncing
-							queueBtn := zeronComposerSecondaryPill(spec, t, "btn-queue-turn", m.ComposerQueue(), queueTip, queueDisabled)
+							queueBtn := composerSecondaryPill(spec, t, "btn-queue-turn", m.ComposerQueue(), queueTip, queueDisabled)
 							queueBtn.OnClick(func() {
 								if !queueDisabled {
 									_ = reg.Execute(vim.ActionComposerQueue, nil)
@@ -4007,7 +4007,7 @@ func (app *App) renderFloatingComposer(_ ThemeSpec, _ *threadItem) {
 								steerTip = m.TooltipSyncingBlocked()
 							}
 							steerDisabled := k.syncing
-							steerBtn := zeronComposerPrimaryPill(spec, "btn-send-turn", m.ComposerSteer(), steerTip, steerDisabled, func(ink style.Color) {
+							steerBtn := composerPrimaryPill(spec, "btn-send-turn", m.ComposerSteer(), steerTip, steerDisabled, func(ink style.Color) {
 								ui.Text(m.ComposerSteer()).Style(style.FontSize(12), style.FontWeight(500), style.SingleLine(true), style.TextColor(ink))
 								ui.Icon(iconArrowUp).Style(style.Width(14), style.Height(14), style.NoShrink(true), style.TextColor(ink))
 							})
@@ -4026,7 +4026,7 @@ func (app *App) renderFloatingComposer(_ ThemeSpec, _ *threadItem) {
 							if k.syncing {
 								sendAfterTurnTip = m.TooltipSyncingBlocked()
 							}
-							queueBtn := zeronComposerPrimaryPill(spec, "btn-queue-turn", m.ComposerQueue(), sendAfterTurnTip, queueDisabled, func(ink style.Color) {
+							queueBtn := composerPrimaryPill(spec, "btn-queue-turn", m.ComposerQueue(), sendAfterTurnTip, queueDisabled, func(ink style.Color) {
 								ui.Text(m.ComposerQueue()).Style(style.FontSize(12), style.FontWeight(500), style.SingleLine(true), style.TextColor(ink))
 								ui.Icon(iconArrowUp).Style(style.Width(14), style.Height(14), style.NoShrink(true), style.TextColor(ink))
 							})
@@ -4050,7 +4050,7 @@ func (app *App) renderFloatingComposer(_ ThemeSpec, _ *threadItem) {
 					}
 					sendDisabled := !k.hasDraft || k.syncing || k.starting
 					strokeW := GlyphStrokeWeight(!spec.Dark)
-					sendBtn := zeronComposerPrimaryCircle(spec, "btn-send-turn", sendLabel, sendTip, sendDisabled, func(ink style.Color) {
+					sendBtn := composerPrimaryCircle(spec, "btn-send-turn", sendLabel, sendTip, sendDisabled, func(ink style.Color) {
 						if k.starting {
 							ui.Box().Key("btn-send-turn-loader").Style(style.Width(14), style.Height(14)).Draw(func(p *ui.Painter, r ui.Rect) {
 								drawThinkingWeaveLoader(p, r, ink, ink.Alpha(0.55), strokeW, k.animateLoader, k.reduceMotion, false)
@@ -4072,7 +4072,7 @@ func (app *App) renderFloatingComposer(_ ThemeSpec, _ *threadItem) {
 	app.renderComposerAutocompleteOverlay(app.currentTheme(), card, nil, 0)
 }
 
-// renderComposerFooter renders Zeron's quiet single-row footer bar beneath the composer pill:
+// renderComposerFooter renders the quiet single-row footer bar beneath the composer pill:
 // Left: [Access + Plan] [Host › Project › Branch (Place)] [optional shared warning] | Right: [Provider · Model · Effort]
 func (app *App) renderComposerFooter(_ ThemeSpec, _ *threadItem) {
 	ui.Show(func() bool {

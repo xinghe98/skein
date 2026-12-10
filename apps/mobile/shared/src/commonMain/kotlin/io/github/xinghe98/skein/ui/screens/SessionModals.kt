@@ -76,17 +76,17 @@ import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.Session
 import io.github.xinghe98.skein.ui.components.BrandLogo
 import io.github.xinghe98.skein.ui.components.PeerCard
+import io.github.xinghe98.skein.ui.components.SkeinCompactSurface
+import io.github.xinghe98.skein.ui.components.SkeinHarnessTile
 import io.github.xinghe98.skein.ui.components.SkeinPill
-import io.github.xinghe98.skein.ui.components.ZeronCompactSurface
-import io.github.xinghe98.skein.ui.components.ZeronHarnessTile
-import io.github.xinghe98.skein.ui.components.ZeronSegmentedGap
-import io.github.xinghe98.skein.ui.components.ZeronSegmentedRow
-import io.github.xinghe98.skein.ui.components.ZeronSlidingPillBar
-import io.github.xinghe98.skein.ui.components.ZeronTonalCircleButton
+import io.github.xinghe98.skein.ui.components.SkeinSegmentedGap
+import io.github.xinghe98.skein.ui.components.SkeinSegmentedRow
+import io.github.xinghe98.skein.ui.components.SkeinSlidingPillBar
+import io.github.xinghe98.skein.ui.components.SkeinTonalCircleButton
 import io.github.xinghe98.skein.ui.components.harnessShortName
 import io.github.xinghe98.skein.ui.components.resolveHarnessBrand
 import io.github.xinghe98.skein.ui.components.skeinPrimaryButtonColors
-import io.github.xinghe98.skein.ui.components.zeronSegmentShape
+import io.github.xinghe98.skein.ui.components.skeinSegmentShape
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
@@ -96,7 +96,7 @@ import io.github.xinghe98.skein.ui.theme.Space3
 import io.github.xinghe98.skein.ui.theme.SpaceHair
 import io.github.xinghe98.skein.ui.theme.SpaceTight
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
-import io.github.xinghe98.skein.ui.theme.zeronPressScale
+import io.github.xinghe98.skein.ui.theme.skeinPressScale
 import kotlinx.coroutines.delay
 
 private val HANDOFF_HARNESS_OPTIONS = listOf(
@@ -156,7 +156,7 @@ fun HandoffPreviewSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        containerColor = SkeinTheme.zeronSheetBg,
+        containerColor = SkeinTheme.sheetBg,
         contentColor = colors.text,
         scrimColor = tokens.backdropScrim,
         dragHandle = { BottomSheetDefaults.DragHandle(color = colors.borderControl.copy(alpha = 0.7f)) },
@@ -189,7 +189,7 @@ fun HandoffPreviewSheet(
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }
-                ZeronTonalCircleButton(
+                SkeinTonalCircleButton(
                     icon = Icons.Outlined.Close,
                     contentDescription = skeinString(SkeinStr.common_close),
                     onClick = onDismiss,
@@ -200,8 +200,8 @@ fun HandoffPreviewSheet(
                 )
             }
 
-            // Zeron gliding spring pill switcher for target harness with colored brand logos
-            ZeronSlidingPillBar(
+            // Gliding spring pill switcher for target harness with colored brand logos
+            SkeinSlidingPillBar(
                 labels = HANDOFF_HARNESS_OPTIONS.map { harnessShortName(it) },
                 selectedIndex = selectedHarnessIdx,
                 onSelect = { idx -> targetHarness = HANDOFF_HARNESS_OPTIONS[idx] },
@@ -255,7 +255,7 @@ fun HandoffPreviewSheet(
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(22.dp),
-                            color = SkeinTheme.zeronCardBg,
+                            color = SkeinTheme.cardBg,
                         ) {
                             Column(
                                 modifier = Modifier
@@ -336,7 +336,7 @@ fun HandoffPreviewSheet(
                                     currentPreview.changedFiles.forEach { file ->
                                         Surface(
                                             shape = CircleShape,
-                                            color = SkeinTheme.zeronChipBg,
+                                            color = SkeinTheme.chipBg,
                                         ) {
                                             Text(
                                                 text = file,
@@ -398,7 +398,7 @@ fun HandoffPreviewSheet(
                                 modifier = Modifier
                                     .weight(1f)
                                     .defaultMinSize(minHeight = 48.dp)
-                                    .zeronPressScale(copyInteraction, pressedScale = 0.97f),
+                                    .skeinPressScale(copyInteraction, pressedScale = 0.97f),
                                 shape = CircleShape,
                                 color = MaterialTheme.colorScheme.surfaceContainerHighest,
                                 contentColor = if (copied) tokens.statusDone else colors.text,
@@ -437,7 +437,7 @@ fun HandoffPreviewSheet(
                                 modifier = Modifier
                                     .weight(1f)
                                     .defaultMinSize(minHeight = 48.dp)
-                                    .zeronPressScale(switchInteraction, pressedScale = 0.97f),
+                                    .skeinPressScale(switchInteraction, pressedScale = 0.97f),
                                 shape = CircleShape,
                                 colors = skeinPrimaryButtonColors(
                                     containerColor = colors.accent,
@@ -496,7 +496,7 @@ fun PeerPresenceSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        containerColor = SkeinTheme.zeronSheetBg,
+        containerColor = SkeinTheme.sheetBg,
         contentColor = colors.text,
         scrimColor = tokens.backdropScrim,
         dragHandle = { BottomSheetDefaults.DragHandle(color = colors.borderControl.copy(alpha = 0.7f)) },
@@ -521,7 +521,7 @@ fun PeerPresenceSheet(
                     style = MaterialTheme.typography.headlineSmall,
                     modifier = Modifier.weight(1f),
                 )
-                ZeronTonalCircleButton(
+                SkeinTonalCircleButton(
                     icon = Icons.Outlined.Refresh,
                     contentDescription = skeinString(SkeinStr.common_refresh),
                     onClick = onRefresh,
@@ -530,7 +530,7 @@ fun PeerPresenceSheet(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                     contentColor = colors.text,
                 )
-                ZeronTonalCircleButton(
+                SkeinTonalCircleButton(
                     icon = Icons.Outlined.Close,
                     contentDescription = skeinString(SkeinStr.common_close),
                     onClick = onDismiss,
@@ -545,7 +545,7 @@ fun PeerPresenceSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 200.dp, max = 460.dp),
-                verticalArrangement = Arrangement.spacedBy(ZeronSegmentedGap),
+                verticalArrangement = Arrangement.spacedBy(SkeinSegmentedGap),
                 contentPadding = PaddingValues(bottom = Space3),
             ) {
                 if (peerOverlaps.isNotEmpty()) {
@@ -555,7 +555,7 @@ fun PeerPresenceSheet(
                                 .fillMaxWidth()
                                 .padding(bottom = 8.dp),
                             shape = RoundedCornerShape(22.dp),
-                            color = lerp(SkeinTheme.zeronCardBg, tokens.statusApproval, 0.12f),
+                            color = lerp(SkeinTheme.cardBg, tokens.statusApproval, 0.12f),
                             border = BorderStroke(1.dp, tokens.statusApproval.copy(alpha = 0.55f)),
                         ) {
                             Column(
@@ -600,7 +600,7 @@ fun PeerPresenceSheet(
                                                 ?: peerPresences[sid]?.title
                                                 ?: sid
                                             val canJump = sessions.any { it.id == sid }
-                                            ZeronCompactSurface(
+                                            SkeinCompactSurface(
                                                 onClick = {
                                                     if (canJump) {
                                                         onJumpToSession(sid)
@@ -609,7 +609,7 @@ fun PeerPresenceSheet(
                                                 },
                                                 enabled = canJump,
                                                 shape = CircleShape,
-                                                color = SkeinTheme.zeronChipBg,
+                                                color = SkeinTheme.chipBg,
                                                 contentColor = if (canJump) colors.accent else colors.textMuted,
                                             ) {
                                                 Row(
@@ -652,16 +652,16 @@ fun PeerPresenceSheet(
                 itemsIndexed(projectPeers, key = { _, it -> "peer-pres-${it.sessionId}" }) { idx, peer ->
                     val isSelf = peer.sessionId == session.id
                     val canJump = !isSelf && sessions.any { it.id == peer.sessionId }
-                    val shape = zeronSegmentShape(
+                    val shape = skeinSegmentShape(
                         index = idx,
                         count = projectPeers.size,
                         outer = 22.dp,
                         inner = 6.dp,
                     )
-                    ZeronSegmentedRow(
+                    SkeinSegmentedRow(
                         shape = shape,
                         selected = isSelf,
-                        selectedContainerColor = lerp(SkeinTheme.zeronCardBg, colors.accent, 0.14f),
+                        selectedContainerColor = lerp(SkeinTheme.cardBg, colors.accent, 0.14f),
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                         onClick = if (canJump) {
                             {
@@ -681,7 +681,7 @@ fun PeerPresenceSheet(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                ZeronHarnessTile(
+                                SkeinHarnessTile(
                                     harness = peer.harness,
                                     projectName = peer.title.ifBlank { peer.sessionId },
                                     size = 36.dp,
@@ -796,7 +796,7 @@ fun MemoriesSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        containerColor = SkeinTheme.zeronSheetBg,
+        containerColor = SkeinTheme.sheetBg,
         contentColor = colors.text,
         scrimColor = tokens.backdropScrim,
         dragHandle = { BottomSheetDefaults.DragHandle(color = colors.borderControl.copy(alpha = 0.7f)) },
@@ -822,7 +822,7 @@ fun MemoriesSheet(
                     style = MaterialTheme.typography.headlineSmall,
                     modifier = Modifier.weight(1f),
                 )
-                ZeronTonalCircleButton(
+                SkeinTonalCircleButton(
                     icon = Icons.Outlined.Refresh,
                     contentDescription = skeinString(SkeinStr.common_refresh),
                     onClick = { onRefresh(activeScope) },
@@ -831,7 +831,7 @@ fun MemoriesSheet(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                     contentColor = colors.text,
                 )
-                ZeronTonalCircleButton(
+                SkeinTonalCircleButton(
                     icon = Icons.Outlined.Close,
                     contentDescription = skeinString(SkeinStr.common_close),
                     onClick = onDismiss,
@@ -842,8 +842,8 @@ fun MemoriesSheet(
                 )
             }
 
-            // Zeron gliding spring pill switcher for Project / Session scope
-            ZeronSlidingPillBar(
+            // Gliding spring pill switcher for Project / Session scope
+            SkeinSlidingPillBar(
                 labels = listOf(
                     skeinString(SkeinStr.memories_scope_project),
                     skeinString(SkeinStr.memories_scope_session),
@@ -890,14 +890,14 @@ fun MemoriesSheet(
                     } else {
                         LazyColumn(
                             modifier = Modifier.fillMaxSize(),
-                            verticalArrangement = Arrangement.spacedBy(ZeronSegmentedGap),
+                            verticalArrangement = Arrangement.spacedBy(SkeinSegmentedGap),
                         ) {
                             itemsIndexed(
                                 items = scopeMemories,
                                 key = { _, it -> it.id.ifBlank { "${it.scope}:${it.key}" } },
                             ) { idx, rec ->
-                                ZeronSegmentedRow(
-                                    shape = zeronSegmentShape(idx, scopeMemories.size, outer = 22.dp, inner = 6.dp),
+                                SkeinSegmentedRow(
+                                    shape = skeinSegmentShape(idx, scopeMemories.size, outer = 22.dp, inner = 6.dp),
                                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                                     onClick = {
                                         draftKey = rec.key
@@ -963,11 +963,11 @@ fun MemoriesSheet(
                 }
             }
 
-            // Inline upsert form (Zeron rounded card + borderless tonal inputs + CircleShape CTA)
+            // Inline upsert form (rounded card + borderless tonal inputs + CircleShape CTA)
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(24.dp),
-                color = SkeinTheme.zeronCardBg,
+                color = SkeinTheme.cardBg,
             ) {
                 Column(
                     modifier = Modifier
@@ -1018,7 +1018,7 @@ fun MemoriesSheet(
                         modifier = Modifier
                             .fillMaxWidth()
                             .defaultMinSize(minHeight = 46.dp)
-                            .zeronPressScale(saveInteraction, pressedScale = 0.98f),
+                            .skeinPressScale(saveInteraction, pressedScale = 0.98f),
                         shape = CircleShape,
                         colors = skeinPrimaryButtonColors(
                             containerColor = colors.accent,

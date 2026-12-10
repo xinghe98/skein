@@ -1,5 +1,5 @@
 // Package gui implements the thin MyGo Native UI view layer for skein,
-// reproducing T3 Code's layout without embedding orchestration, storage,
+// providing the desktop workbench layout without embedding orchestration, storage,
 // or hardcoded keybindings.
 package gui
 
@@ -76,7 +76,7 @@ type pendingACFetchDone struct {
 	ok  bool
 }
 
-// App holds thin presentation state for the T3 Code desktop shell.
+// App holds thin presentation state for the Skein desktop shell.
 type App struct {
 	win           atomic.Pointer[mygo.Window]
 	headless      bool
@@ -1603,27 +1603,27 @@ func (app *App) IsHarnessSwitcherOpen() bool {
 	return app.modelPickerOpen.Peek()
 }
 
-// IsModelPickerOpen reports whether the Zeron unified ModelPicker popover is open.
+// IsModelPickerOpen reports whether the unified ModelPicker popover is open.
 func (app *App) IsModelPickerOpen() bool {
 	return app.modelPickerOpen.Peek()
 }
 
-// IsModelPickerExpanded reports whether the Zeron ModelPicker is in Stage 2 (expanded catalog).
+// IsModelPickerExpanded reports whether the ModelPicker is in Stage 2 (expanded catalog).
 func (app *App) IsModelPickerExpanded() bool {
 	return app.modelPickerOpen.Peek() && app.modelPickerExpanded
 }
 
-// IsAccessPopoverOpen reports whether the Zeron Access & Plan popover is open.
+// IsAccessPopoverOpen reports whether the Access & Plan popover is open.
 func (app *App) IsAccessPopoverOpen() bool {
 	return app.accessPopoverOpen.Peek()
 }
 
-// IsWorktreeSwitcherOpen reports whether the Zeron Place / Work-in / Branch popover is open.
+// IsWorktreeSwitcherOpen reports whether the Place / Work-in / Branch popover is open.
 func (app *App) IsWorktreeSwitcherOpen() bool {
 	return app.wherePopoverOpen.Peek()
 }
 
-// IsWherePopoverOpen reports whether the Zeron Place / Work-in / Branch popover is open.
+// IsWherePopoverOpen reports whether the Place / Work-in / Branch popover is open.
 func (app *App) IsWherePopoverOpen() bool {
 	return app.wherePopoverOpen.Peek()
 }
@@ -1680,7 +1680,7 @@ func (app *App) IsSidebarGroupMenuOpen() bool {
 	return app.sidebarGroupMenuOpen.Peek()
 }
 
-// InsetCards reports whether Zeron v3 inset card framing is enabled.
+// InsetCards reports whether inset card framing is enabled.
 func (app *App) InsetCards() bool { return app.insetCards }
 
 // DiffOrderMode returns the active diff file ordering mode ("smart" or "alpha").

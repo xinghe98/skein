@@ -25,7 +25,7 @@ func TestDefaultsAndHotReloadRollbackWithDiagnostics(t *testing.T) {
 
 	snap0 := mgr.Current()
 	if snap0.Config.Language != "auto" ||
-		snap0.Config.Theme != "Zeron Light" ||
+		snap0.Config.Theme != "Dusk Light" ||
 		!snap0.Config.VimMode ||
 		snap0.Config.Preset != "qwerty-hjkl" ||
 		snap0.Config.MatchMode != "logical" ||
@@ -148,7 +148,7 @@ statusbar = "rainbow"
 	}
 	// 5. Clean reload with ime_mode = "always_off" and valid default_harness/default_env_mode succeeds with 0 diagnostics.
 	alwaysOffTOML := `language = "en-US"
-theme = "T3 Dark"
+theme = "Skein Dark"
 preset = "qwerty-hjkl"
 ime_mode = "always_off"
 default_harness = "omp"
@@ -241,7 +241,7 @@ func TestLayoutNotificationsAndApprovalConfigDefaultsAndValidation(t *testing.T)
 	// Backward compatibility: legacy config.toml omitting all new keys loads cleanly with defaults preserved.
 	cfgPath := filepath.Join(home, config.ConfigFileName)
 	legacyTOML := `language = "en-US"
-theme = "T3 Dark"
+theme = "Skein Dark"
 preset = "qwerty-hjkl"
 ime_mode = "remember"
 
@@ -266,7 +266,7 @@ statusbar = "minimal"
 		t.Fatalf("legacy config lost new defaults: %+v", snapLegacy.Config)
 	}
 
-	// Valid explicit overrides for all new sections & fields (including T3 Code sidebar classification & sort).
+	// Valid explicit overrides for all new sections & fields (including 6-mode sidebar classification & sort).
 	for _, view := range []string{"projects", "attention", "status", "host", "harness", "recent"} {
 		customTOML := `language = "zh-CN"
 preset = "qwerty-hjkl"

@@ -16,7 +16,7 @@ import (
 )
 
 // ThemeSpec bundles a named MyGo *ui.Theme alongside semantic surface tokens
-// used by T3 Code layout chrome (sidebar, floating composer, status bar).
+// used by Skein desktop layout chrome (sidebar, floating composer, status bar).
 type ThemeSpec struct {
 	Name              string
 	Dark              bool
@@ -154,9 +154,9 @@ func parseThemeTOML(filePath, raw string) (ThemeSpec, []DiagnosticItem) {
 	}
 	var spec ThemeSpec
 	if isDark {
-		spec = buildT3Dark()
+		spec = buildSkeinDark()
 	} else {
-		spec = buildT3Light()
+		spec = buildSkeinLight()
 	}
 
 	name := strings.TrimSpace(doc.Name)
@@ -336,18 +336,18 @@ func findTOMLKeyLineCol(raw, key string) (int, int) {
 	return 1, 1
 }
 
-const defaultBuiltinThemeName = "Zeron Light"
+const defaultBuiltinThemeName = "Dusk Light"
 
 // BuiltinThemes returns the six built-in themes in canonical order:
-// T3 Dark (0), Everforest (1), Gruvbox (2), T3 Light (3), Zeron Dark (4), and Zeron Light (5).
+// Skein Dark (0), Everforest (1), Gruvbox (2), Skein Light (3), Dusk Dark (4), and Dusk Light (5).
 func BuiltinThemes() []ThemeSpec {
 	return []ThemeSpec{
-		buildT3Dark(),
+		buildSkeinDark(),
 		buildEverforest(),
 		buildGruvbox(),
-		buildT3Light(),
-		buildZeronDark(),
-		buildZeronLight(),
+		buildSkeinLight(),
+		buildDuskDark(),
+		buildDuskLight(),
 	}
 }
 
@@ -587,7 +587,7 @@ func finalizeThemeSpec(spec ThemeSpec) ThemeSpec {
 		tok.GlyphStroke = GlyphStrokeWeight(spec.Dark)
 	}
 
-	// Zeron monochrome primary & secondary button tokens (single-source from design/tokens.json).
+	// Monochrome primary & secondary button tokens (single-source from design/tokens.json).
 	btnSpec := GeneratedMetrics().Buttons
 	if tok.PrimaryBtnBg.A == 0 {
 		if spec.Dark {
@@ -851,8 +851,8 @@ func uiThemeFromGeneratedPalette(p GeneratedThemePalette, radius float32) ui.The
 	return t
 }
 
-func buildT3Dark() ThemeSpec {
-	p := mustGeneratedThemePalette("t3_dark")
+func buildSkeinDark() ThemeSpec {
+	p := mustGeneratedThemePalette("skein_dark")
 	t := uiThemeFromGeneratedPalette(p, 8)
 	return finalizeThemeSpec(ThemeSpec{
 		Name: p.Name,
@@ -968,8 +968,8 @@ func buildGruvbox() ThemeSpec {
 	})
 }
 
-func buildT3Light() ThemeSpec {
-	p := mustGeneratedThemePalette("t3_light")
+func buildSkeinLight() ThemeSpec {
+	p := mustGeneratedThemePalette("skein_light")
 	t := uiThemeFromGeneratedPalette(p, 8)
 	return finalizeThemeSpec(ThemeSpec{
 		Name: p.Name,
@@ -1007,8 +1007,8 @@ func buildT3Light() ThemeSpec {
 	})
 }
 
-func buildZeronDark() ThemeSpec {
-	p := mustGeneratedThemePalette("zeron_dark")
+func buildDuskDark() ThemeSpec {
+	p := mustGeneratedThemePalette("dusk_dark")
 	accent := style.Hex(p.Accent)
 	t := uiThemeFromGeneratedPalette(p, RadiusLG)
 
@@ -1063,8 +1063,8 @@ func buildZeronDark() ThemeSpec {
 	})
 }
 
-func buildZeronLight() ThemeSpec {
-	p := mustGeneratedThemePalette("zeron_light")
+func buildDuskLight() ThemeSpec {
+	p := mustGeneratedThemePalette("dusk_light")
 	accent := style.Hex(p.Accent)
 	t := uiThemeFromGeneratedPalette(p, RadiusLG)
 

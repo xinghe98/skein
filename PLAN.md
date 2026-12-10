@@ -1,7 +1,7 @@
 # `skein` 实施计划（全栈纯 Go + MyGo Native UI）
 
 > **模块**：`github.com/xinghe98/skein`（Go `1.27.3` + 桌面端 `github.com/egoist/mygo v0.11.1` + 移动端 `apps/mobile` Compose Multiplatform KMP + 原生 SwiftUI 灵动岛）
-> **核心定位**：**跨平台（Windows / macOS / Linux）原生 120fps 桌面 GUI + 统一移动端（Android + iOS KMP 与 iOS `ActivityKit` 灵动岛）+ 零遥测全场景远程控制（含 E2EE Relay 穿透）+ Neovim 级深度自定义 + 中英双语（`zh-CN` / `en-US`）**的多 Agent 编排控制面（界面与交互遵循 **T3 骨架 × Zeron 工艺 × Amp 注意力分诊**，通过四层同步体系保障桌面与移动零漂移）。
+> **核心定位**：**跨平台（Windows / macOS / Linux）原生 120fps 桌面 GUI + 统一移动端（Android + iOS KMP 与 iOS `ActivityKit` 灵动岛）+ 零遥测全场景远程控制（含 E2EE Relay 穿透）+ Neovim 级深度自定义 + 中英双语（`zh-CN` / `en-US`）**的多 Agent 编排控制面（界面与交互遵循 **高密度工作台骨架 × 原生卡片工艺 × 注意力分诊模型**，通过四层同步体系保障桌面与移动零漂移）。
 
 ---
 
@@ -86,14 +86,14 @@ flowchart TB
 
 ---
 
-## 4. 页面排布（T3 骨架 × Zeron 工艺 × Amp 注意力分诊）与深度自定义体系
+## 4. 页面排布（高密度工作台骨架 × 原生卡片工艺 × 注意力分诊）与深度自定义体系
 
-### 4.1 桌面设计演进：T3 骨架 × Zeron 工艺 × Amp 注意力分诊
+### 4.1 桌面设计演进：高密度工作台骨架 × 原生卡片工艺 × 注意力分诊
 
-桌面端在保留 T3 Code 高密度工作台骨架的基础上，吸收 Zeron 的原生卡片工艺与光学工程纪律，以及 Amp 的注意力分诊与交接心智模型，形成面向多 Agent 并行编排的长期演进设计：
+桌面端采用高密度多面板工作台骨架，结合原生同心圆角卡片工艺、光学工程纪律，以及注意力优先的分诊与交接心智模型，形成面向多 Agent 并行编排的长期演进设计：
 
 ```text
-╭─ Sidebar Card (可折叠) ────╮ ╭─ Main Workspace Card (Zeron v3 同心圆角内嵌卡片外壳) ───────────────────────────────────╮
+╭─ Sidebar Card (可折叠) ────╮ ╭─ Main Workspace Card (Skein 同心圆角内嵌卡片外壳) ──────────────────────────────────────╮
 │ sk  skein      + Ctrl+P ◧ │ │ ◧ api-srv / SSH 保活与指纹钉扎 [devbox·SSH] [⎇ feat/wss·源] [+138 -7 Commit▾] [Handoff] ◨│
 │ [Attention | Projects] <S>│ ├──────────────────────────────────────────┬─ RightPanelTabs (按需右侧审阅卡片) ───────────┤
 │ 🔍 Search…                │ ││                                         │ [Diff] Files(2) Plan               [Smart|A–Z] ✕│
@@ -123,14 +123,14 @@ flowchart TB
 
 #### 核心设计支柱
 
-1. **注意力优先侧栏与会话来源上下文（Amp Attention Triage & Source Context）**：
+1. **注意力优先侧栏与会话来源上下文（Attention Triage & Source Context）**：
    - **双视图侧栏**：默认 `Attention` 视图（`layout.sidebar_view = "attention"`）将所有会话按阻塞优先级分为 **`Needs You`**（含上下文阻断副标题：`Approval: ...` / `Error: ...`，`NORMAL` 下按 `]a` 一键跳往下一待办）、**`Working`**（`Running · <branch>`）与 **`Ready`**（`<project> · <branch>`）；按 `<Space>sv`（或 `sidebar.view_attention` / `sidebar.view_projects`）可随时在 `Attention` 与 **`By Project`** 分组视图间切换。
    - **不可变来源上下文（`SessionSourceContext`）**：会话创建时快照 `repo_root`、`worktree_path`、`branch`、`head_sha` 与 `captured_at`，与磁盘当前 live checkout 解耦，外部切分支不会静默改写历史会话的分支归属。
    - **单一低噪设置入口**：侧栏底部仅保留 `⚙ Settings`（`<Cmd-,>`），将外观、快捷键、项目、远端主机与扫码配对统一收口至 6 页式就地设置视图，主工作区彻底移除杂乱的顶栏设置控件与营销角标。
 
-2. **Zeron 级视觉与工程纪律（Zeron Craft & Static Quality Gates）**：
-   - **6 套内置主题（全量 WCAG 2.1 AA 校验）**：`T3 Dark`、`Everforest`、`Gruvbox`、`T3 Light`、`Zeron Dark`、`Zeron Light`（顺序与 `BuiltinThemes()` 一致）；`wcag_test.go` 自动化校验所有内置及自定义 `themes/*.toml` 主题的文本、弱化文本、状态徽章与弹窗对比度 `>= 4.5:1`，以及配对二维码 `>= 15:1` 对比度与 4 模块静区。
-   - **同心圆角与内嵌卡片外壳（`tokens.go`）**：以 `NestedRadius(outer, inset) = max(0, outer - inset)`（胶囊保持 `RadiusPill`）和 `EvenInset` 约束嵌套层级；Zeron v3 圆角内嵌卡片外壳（`layout.inset_cards = true`）将侧栏、主工作区与审阅抽屉呈现为呼吸感清晰的内嵌卡片。
+2. **原生卡片视觉与工程纪律（Native Card Craft & Static Quality Gates）**：
+   - **6 套内置主题（全量 WCAG 2.1 AA 校验）**：`Skein Dark`、`Everforest`、`Gruvbox`、`Skein Light`、`Dusk Dark`、`Dusk Light`（顺序与 `BuiltinThemes()` 一致）；`wcag_test.go` 自动化校验所有内置及自定义 `themes/*.toml` 主题的文本、弱化文本、状态徽章与弹窗对比度 `>= 4.5:1`，以及配对二维码 `>= 15:1` 对比度与 4 模块静区。
+   - **同心圆角与内嵌卡片外壳（`tokens.go`）**：以 `NestedRadius(outer, inset) = max(0, outer - inset)`（胶囊保持 `RadiusPill`）和 `EvenInset` 约束嵌套层级；同心圆角内嵌卡片外壳（`layout.inset_cards = true`）将侧栏、主工作区与审阅抽屉呈现为呼吸感清晰的内嵌卡片。
    - **光学 Alpha 文本层级与明暗辐照度补偿**：`DeriveOpticalTextMuted` 从主墨水色按光学 Alpha（暗色 `0.66` / 亮色 `0.68`）合成弱化文本，并确定性上调不透明度以保证 WCAG AA `>= 4.5:1`；针对暗底亮线视觉膨胀效应，矢量线宽按明暗自动补偿（`GlyphStrokeDark = 1.17` vs `GlyphStrokeLight = 1.45`；活跃边框 `1.5` vs `2.0` DIP）。
    - **阶梯收窄 Composer 托盘（Telescoping Trays）**：锚定于悬浮 Composer 上方的 Plan 进度、FIFO 排队消息与风险审批托盘通过 `ControlTrayWidth(composerMaxW, step)` 按每层 `-24px`（下限 `240px`）逐级收窄叠放，视觉层次分明且不遮挡主时间线。
    - **AST 设计 Token 静态 Lint（`design_lint_test.go`）**：基于 `go/parser` + `go/ast` 扫描 `apps/desktop/internal/gui` 非测试 Go 源码，禁止在 `themes.go` / `tokens.go` / `qr.go` 之外出现裸 `ui.Hex` / `ui.RGB` / `ui.RGBA` / `ui.Oklch` 调用（除非行尾显式标注 `// design-lint:allow`）。
@@ -156,7 +156,7 @@ flowchart TB
   - 支持带参 Action、`noremap` 默认防循环重映射 / 显式递归 `remap`、数字计数、多步 Action 管线、`unbind` 禁用默认键、自动派生 `which-key`、逻辑/物理键匹配（兼容 OS/AHK Colemak 映射）。
 - **热重载声明式配置家族 + 零 CGo Lua 插件层（`~/.skein/`）**：
   - `config.toml`（语言/主题/预设/跨平台 `ime_mode`/`$EDITOR`/`[layout]` 含 `inset_cards`·`sidebar_view`·`diff_order`/`[notifications]` 提示音开关/`[approval]` 风险边界策略/`[daemon]`/`[harnesses]`）；
-  - `keymap.toml`（支持 `<Cmd-...>` 自动在 macOS 映射 Command、Win/Linux 映射 Ctrl）、`hooks.toml`（6 类生命周期事件钩子）、`themes/*.toml`（内置 `T3 Dark` / `Everforest` / `Gruvbox` / `T3 Light` / `Zeron Dark` / `Zeron Light` + 自定义主题）；
+  - `keymap.toml`（支持 `<Cmd-...>` 自动在 macOS 映射 Command、Win/Linux 映射 Ctrl）、`hooks.toml`（6 类生命周期事件钩子）、`themes/*.toml`（内置 `Skein Dark` / `Everforest` / `Gruvbox` / `Skein Light` / `Dusk Dark` / `Dusk Light` + 自定义主题）；
   - `init.lua` + `plugins/*.lua`（`internal/plugin` 纯 Go 零 CGo `gopher-lua` 沙箱，支持 `skein.keymap.*` / `skein.action.*` / `skein.on` / `skein.kv`，原子重载与失败回滚）；
   - 全家族通过 `mygo.WatchFiles` 热重载，错误配置在非模态诊断横幅提示源码行列并提供 `[Open in $EDITOR +<line>]`，同时原子保留上一份有效快照。
 - **黄金验收基准**：默认 `qwerty-hjkl`，内置纯声明式 `colemak-neui` Preset——无需改动一行 Go 源码即可完整承载 `xinghe98/neovim_lua` 的核心与插件级习惯。完整契约见 [docs/customization.md](docs/customization.md)。
@@ -213,7 +213,7 @@ skein/
 ### Wave 0：底座初始化、多端目录分区、契约冻结与 Windows 手感冒烟（主 Agent 串行）
 - **Step 0.1 — 多端脚手架初始化**：初始化 `git`、根 `go.mod`、桌面端专属目录 `apps/desktop/{mygo.json,locales}`、移动端预留目录 `apps/{android,ios}` 与 `gomobile` 桥接包 `pkg/mobile`。
 - **Step 0.2 — 公共契约与 Relay 适配边界冻结**：冻结 `pkg/protocol`（含语言无关结构化错误码、`TransportRelay` 与双模配对）、`protocol/schema/v1/`、`protocol/fixtures/*.json`、`internal/transport` 四模式拨号接口（含解耦 `relaybridge` Provider 抽象与 `almarelay` 适配器）与 `internal/adapter/adapter.go`，跑通全部契约单测。
-- **Step 0.3 — T3 Code 排布 Windows 原生冒烟窗口**：跑起 `apps/desktop`（Sidebar + ChatHeader + 居中流式 `ui/markdown` + 悬浮 Composer/BranchToolbar + 右侧按需 `DiffView` + 底部按需终端 + 主题 / `zh-CN`↔`en-US` 双语 / `qwerty-hjkl`↔`colemak-neui` 热切换 + `InputMethod(false)` + `Enter` 发送 / `Shift+Enter` 换行），用 `MYGO_FRAME_STATS=all` 输出帧耗，并验证 `cmd/skeind` 与 `apps/desktop` 的 `GOOS=windows|darwin|linux` 交叉编译及非桌面包零 `mygo` 依赖审计通过。
+- **Step 0.3 — 高密度工作台排布 Windows 原生冒烟窗口**：跑起 `apps/desktop`（Sidebar + ChatHeader + 居中流式 `ui/markdown` + 悬浮 Composer/BranchToolbar + 右侧按需 `DiffView` + 底部按需终端 + 主题 / `zh-CN`↔`en-US` 双语 / `qwerty-hjkl`↔`colemak-neui` 热切换 + `InputMethod(false)` + `Enter` 发送 / `Shift+Enter` 换行），用 `MYGO_FRAME_STATS=all` 输出帧耗，并验证 `cmd/skeind` 与 `apps/desktop` 的 `GOOS=windows|darwin|linux` 交叉编译及非桌面包零 `mygo` 依赖审计通过。
 - **验收门禁**：本机实测窗口流畅度与手感满意后再并行扇出 Wave 1。
 - *不派子 Agent 理由*：涉及 Go 1.27.3 工具链自动解析、MyGo 拉取、多端目录物理边界确立、本机 Direct3D 11 窗口实测与全局公共契约冻结，所有后续切片强依赖本波次。
 
@@ -231,7 +231,7 @@ skein/
 
 ### Wave 3：桌面端全功能组装与真窗口验收
 - **Step 3A（`sa-go-client`，可与 Wave 2 末段并行）— 多主机客户端、Relay 回退与移动端桥接门面**：实现零 UI 依赖的 `internal/client`（多主机并发 WS/WSS/SSH/Relay 连接池、直连优先失败回退 E2EE Relay、证书指纹校验、本机 `skeind` 自动发现与拉起、`after_seq` 追帧、响应式状态投影与 PTY `Conn` 封装），并接通 `pkg/mobile` `gomobile` 桥接接口；Mock Server 单测全绿。
-- **Step 3B（`sa-mygo-gui`）— MyGo Native UI 完整跨平台桌面应用**：在 `apps/desktop` 完整落地 T3 Code 排布（Sidebar / ChatHeader / 居中 Timeline+WorkLog / 悬浮 Composer+PendingApproval+BranchToolbar / 底部 Ghostty TerminalDrawer / 右侧 RightPanelTabs[Diff+行内批注/Files/Plan] / 可配 Vim 状态条）、完整双语词条、双栏 Picker、Flash、`which-key`、主题与 `~/.skein/*.toml` 热重载，以及 `ui.NewTester` 无头全量测试与 `//go:build automation` 入口。
+- **Step 3B（`sa-mygo-gui`）— MyGo Native UI 完整跨平台桌面应用**：在 `apps/desktop` 完整落地高密度工作台排布（Sidebar / ChatHeader / 居中 Timeline+WorkLog / 悬浮 Composer+PendingApproval+BranchToolbar / 底部 Ghostty TerminalDrawer / 右侧 RightPanelTabs[Diff+行内批注/Files/Plan] / 可配 Vim 状态条）、完整双语词条、双栏 Picker、Flash、`which-key`、主题与 `~/.skein/*.toml` 热重载，以及 `ui.NewTester` 无头全量测试与 `//go:build automation` 入口。
 - **Step 3C（`sa-qa-audit`）— 真窗口自动化、跨平台/双语校验与安全合规审计**：通过 `mygo-automation` 驱动真实 Windows 窗口截图与交互回归（分别校验 `zh-CN` 与 `en-US` 渲染）；联调本地 + 模拟远端 WSS/SSH/Relay 多主机；非侵入烟雾测试 4 家 Harness；运行 `scripts/check-cross-compile.ps1` 核验三平台 `CGO_ENABLED=0` 全绿；静态审计确认**非 `apps/desktop` 包零依赖 `mygo`**、全仓**零 WebView/Electron/遥测/`agy -p`**、UI 无硬编码未国际化文案；输出 `MYGO_FRAME_STATS` 帧耗与内存基线。
 
 ### Phase 2（后续演进，不阻塞 Phase 1）
@@ -256,5 +256,5 @@ skein/
 | `sa-adapter-omp` | 自定义 `go-engineer` | Wave 2 / Step 2C | `inherit` → **Gemini 4 Carbon（High 推理档位）** | 处理非 JSON-RPC 帧、`rpc_chunk` Base64 重组与扩展 UI 请求 |
 | `sa-daemon-core-pty` | 自定义 `go-engineer` | Wave 2 / Step 2D | `inherit` → **Gemini 4 Carbon（High 推理档位）** | 多 goroutine 扇出背压、审批唤醒、ConPTY 流桥接与零 UI 依赖边界 |
 | `sa-go-client` | 自定义 `go-engineer` | Wave 3 / Step 3A | `inherit` → **Gemini 4 Carbon（High 推理档位）** | 多主机并发重连、证书指纹验证、追帧状态投影与二期移动端复用边界 |
-| `sa-mygo-gui` | 自定义 `go-engineer` | Wave 3 / Step 3B | `inherit` → **Gemini 4 Carbon（High 推理档位）** | T3 Code 排布落地、与 ActionRegistry/配置热重载彻底解耦、`DiffView` 行内批注与 Ghostty PTY 集成 |
+| `sa-mygo-gui` | 自定义 `go-engineer` | Wave 3 / Step 3B | `inherit` → **Gemini 4 Carbon（High 推理档位）** | 高密度工作台排布落地、与 ActionRegistry/配置热重载彻底解耦、`DiffView` 行内批注与 Ghostty PTY 集成 |
 | `sa-qa-audit` | 自定义 `security-reviewer` | Wave 3 / Step 3C | `inherit` → **Gemini 4 Carbon（High 推理档位）** | 独立把关真窗口自动化验收、零 UI 渗入 `skeind`、零遥测/零 WebView/禁 `agy -p` 与性能基线 |

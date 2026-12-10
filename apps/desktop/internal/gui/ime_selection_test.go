@@ -105,7 +105,7 @@ func TestIMENormalGateAcrossContextsAndModalCloseRecovery(t *testing.T) {
 		t.Fatalf("click WorkLog row: %v", err)
 	}
 	assertNormalIMEOff(t, tt, app, "after-click-worklog-row")
-	planHeadline := "Plan · 2/3 · Verify T3 Code native window & 120Hz frame stats"
+	planHeadline := "Plan · 2/3 · Verify Skein native window & 120Hz frame stats"
 	if err := tt.Click(planHeadline); err != nil {
 		t.Fatalf("click Plan tray toggle: %v", err)
 	}

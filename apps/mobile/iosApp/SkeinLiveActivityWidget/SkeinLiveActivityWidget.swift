@@ -104,10 +104,10 @@ private enum LiveActivityStyle {
             return selected
         }
         switch selected.id {
-        case "zeron_light":
-            return .zeronDark
+        case "dusk_light":
+            return .duskDark
         default:
-            return .t3Dark
+            return .skeinDark
         }
     }
 

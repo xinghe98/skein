@@ -126,7 +126,7 @@ private struct ComposeRootView: View {
     let liveActivityDriver: SwiftLiveActivityDriver
     let deepLink: String?
 
-    private let palette = SkeinWidgetPalette.t3Dark
+    private let palette = SkeinWidgetPalette.skeinDark
 
     var body: some View {
         VStack(alignment: .leading, spacing: SkeinWidgetTokens.space3) {

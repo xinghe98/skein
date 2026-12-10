@@ -55,11 +55,11 @@ import io.github.xinghe98.skein.i18n.skeinString
 import io.github.xinghe98.skein.state.SkeinUiActions
 import io.github.xinghe98.skein.state.SkeinUiState
 import io.github.xinghe98.skein.ui.components.ConnectionPhaseBadge
-import io.github.xinghe98.skein.ui.components.ZeronIconTile
-import io.github.xinghe98.skein.ui.components.ZeronProjectTile
-import io.github.xinghe98.skein.ui.components.ZeronSegmentedGroup
-import io.github.xinghe98.skein.ui.components.ZeronSegmentedRow
-import io.github.xinghe98.skein.ui.components.ZeronTonalCircleButton
+import io.github.xinghe98.skein.ui.components.SkeinIconTile
+import io.github.xinghe98.skein.ui.components.SkeinProjectTile
+import io.github.xinghe98.skein.ui.components.SkeinSegmentedGroup
+import io.github.xinghe98.skein.ui.components.SkeinSegmentedRow
+import io.github.xinghe98.skein.ui.components.SkeinTonalCircleButton
 import io.github.xinghe98.skein.ui.components.skeinOutlinedButtonColors
 import io.github.xinghe98.skein.ui.components.skeinPrimaryButtonColors
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
@@ -124,14 +124,14 @@ fun ProjectOpenSheet(
                     .widthIn(max = 600.dp)
                     .fillMaxWidth(),
                 shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-                color = SkeinTheme.zeronSheetBg,
+                color = SkeinTheme.sheetBg,
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .navigationBarsPadding(),
                 ) {
-                    // Subtle Zeron sheet handle pill
+                    // Subtle sheet handle pill
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -154,13 +154,13 @@ fun ProjectOpenSheet(
                             .padding(horizontal = 20.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
-                        // Header: Zeron headlineSmall + explicit 40.dp tonal close circle
+                        // Header: headlineSmall + explicit tonal close circle
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.Top,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            ZeronIconTile(
+                            SkeinIconTile(
                                 icon = Icons.Outlined.FolderOpen,
                                 tint = colors.accent,
                                 size = 42.dp,
@@ -180,7 +180,7 @@ fun ProjectOpenSheet(
                                     style = MaterialTheme.typography.bodySmall,
                                 )
                             }
-                            ZeronTonalCircleButton(
+                            SkeinTonalCircleButton(
                                 icon = Icons.Outlined.Close,
                                 contentDescription = skeinString(SkeinStr.common_close),
                                 onClick = onExplicitDismiss,
@@ -189,7 +189,7 @@ fun ProjectOpenSheet(
                             )
                         }
 
-                        // Target Host Picker (ZeronSegmentedGroup)
+                        // Target Host Picker (SkeinSegmentedGroup)
                         Column(verticalArrangement = Arrangement.spacedBy(Space2)) {
                             Text(
                                 text = skeinString(SkeinStr.project_target_host_label),
@@ -198,8 +198,8 @@ fun ProjectOpenSheet(
                                 modifier = Modifier.padding(start = 4.dp),
                             )
                             if (sortedHosts.isEmpty()) {
-                                ZeronSegmentedGroup(count = 1, horizontalPadding = 0.dp) { _, shape ->
-                                    ZeronSegmentedRow(shape = shape) {
+                                SkeinSegmentedGroup(count = 1, horizontalPadding = 0.dp) { _, shape ->
+                                    SkeinSegmentedRow(shape = shape) {
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             verticalAlignment = Alignment.CenterVertically,
@@ -232,7 +232,7 @@ fun ProjectOpenSheet(
                                     }
                                 }
                             } else {
-                                ZeronSegmentedGroup(
+                                SkeinSegmentedGroup(
                                     count = sortedHosts.size,
                                     horizontalPadding = 0.dp,
                                     outerRadius = 20.dp,
@@ -240,7 +240,7 @@ fun ProjectOpenSheet(
                                 ) { idx, shape ->
                                     val hs = sortedHosts[idx]
                                     val selected = hs.host.id == selectedHostId
-                                    ZeronSegmentedRow(
+                                    SkeinSegmentedRow(
                                         shape = shape,
                                         selected = selected,
                                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
@@ -251,7 +251,7 @@ fun ProjectOpenSheet(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                                         ) {
-                                            ZeronIconTile(
+                                            SkeinIconTile(
                                                 icon = Icons.Outlined.Dns,
                                                 tint = if (selected) colors.accent else colors.textMuted,
                                                 size = 36.dp,
@@ -295,7 +295,7 @@ fun ProjectOpenSheet(
                             }
                         }
 
-                        // Existing Opened Projects Quick List (ZeronSegmentedGroup)
+                        // Existing Opened Projects Quick List (SkeinSegmentedGroup)
                         if (uiState.projects.isNotEmpty()) {
                             Column(verticalArrangement = Arrangement.spacedBy(Space2)) {
                                 Text(
@@ -304,14 +304,14 @@ fun ProjectOpenSheet(
                                     style = MaterialTheme.typography.titleSmall,
                                     modifier = Modifier.padding(start = 4.dp),
                                 )
-                                ZeronSegmentedGroup(
+                                SkeinSegmentedGroup(
                                     count = uiState.projects.size,
                                     horizontalPadding = 0.dp,
                                     outerRadius = 20.dp,
                                     innerRadius = 6.dp,
                                 ) { idx, shape ->
                                     val proj = uiState.projects[idx]
-                                    ZeronSegmentedRow(
+                                    SkeinSegmentedRow(
                                         shape = shape,
                                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                                         onClick = {
@@ -324,7 +324,7 @@ fun ProjectOpenSheet(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                                         ) {
-                                            ZeronProjectTile(
+                                            SkeinProjectTile(
                                                 name = proj.name.ifBlank { proj.id },
                                                 size = 34.dp,
                                             )
@@ -365,7 +365,7 @@ fun ProjectOpenSheet(
                                 style = MaterialTheme.typography.titleSmall,
                                 modifier = Modifier.padding(start = 4.dp),
                             )
-                            ZeronTonalTextField(
+                            SkeinTonalTextField(
                                 value = rootPath,
                                 onValueChange = {
                                     rootPath = it
@@ -396,7 +396,7 @@ fun ProjectOpenSheet(
                                 style = MaterialTheme.typography.titleSmall,
                                 modifier = Modifier.padding(start = 4.dp),
                             )
-                            ZeronTonalTextField(
+                            SkeinTonalTextField(
                                 value = displayName,
                                 onValueChange = { displayName = it },
                                 placeholder = skeinString(SkeinStr.project_name_placeholder),
@@ -470,7 +470,7 @@ fun ProjectOpenSheet(
 }
 
 @Composable
-private fun ZeronTonalTextField(
+private fun SkeinTonalTextField(
     value: String,
     onValueChange: (String) -> Unit,
     placeholder: String,

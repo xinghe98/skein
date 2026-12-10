@@ -389,13 +389,13 @@ enum class SkeinStringKey(val id: String) {
     SETTINGS_SOUND_ON_INPUT("settings_sound_on_input"),
     SETTINGS_SOUND_SECTION("settings_sound_section"),
     SETTINGS_SOUND_TEST("settings_sound_test"),
+    SETTINGS_THEME_DUSK_DARK("settings_theme_dusk_dark"),
+    SETTINGS_THEME_DUSK_LIGHT("settings_theme_dusk_light"),
     SETTINGS_THEME_EVERFOREST("settings_theme_everforest"),
     SETTINGS_THEME_GRUVBOX("settings_theme_gruvbox"),
     SETTINGS_THEME_SECTION("settings_theme_section"),
-    SETTINGS_THEME_T3_DARK("settings_theme_t3_dark"),
-    SETTINGS_THEME_T3_LIGHT("settings_theme_t3_light"),
-    SETTINGS_THEME_ZERON_DARK("settings_theme_zeron_dark"),
-    SETTINGS_THEME_ZERON_LIGHT("settings_theme_zeron_light"),
+    SETTINGS_THEME_SKEIN_DARK("settings_theme_skein_dark"),
+    SETTINGS_THEME_SKEIN_LIGHT("settings_theme_skein_light"),
     SETTINGS_TITLE("settings_title"),
     SETTINGS_TRANSPORT_AAR_VALUE("settings_transport_aar_value"),
     SETTINGS_TRANSPORT_KMP_AAR_VALUE("settings_transport_kmp_aar_value"),
@@ -955,13 +955,13 @@ object SkeinStr {
     const val settings_sound_on_input: String = "settings_sound_on_input"
     const val settings_sound_section: String = "settings_sound_section"
     const val settings_sound_test: String = "settings_sound_test"
+    const val settings_theme_dusk_dark: String = "settings_theme_dusk_dark"
+    const val settings_theme_dusk_light: String = "settings_theme_dusk_light"
     const val settings_theme_everforest: String = "settings_theme_everforest"
     const val settings_theme_gruvbox: String = "settings_theme_gruvbox"
     const val settings_theme_section: String = "settings_theme_section"
-    const val settings_theme_t3_dark: String = "settings_theme_t3_dark"
-    const val settings_theme_t3_light: String = "settings_theme_t3_light"
-    const val settings_theme_zeron_dark: String = "settings_theme_zeron_dark"
-    const val settings_theme_zeron_light: String = "settings_theme_zeron_light"
+    const val settings_theme_skein_dark: String = "settings_theme_skein_dark"
+    const val settings_theme_skein_light: String = "settings_theme_skein_light"
     const val settings_title: String = "settings_title"
     const val settings_transport_aar_value: String = "settings_transport_aar_value"
     const val settings_transport_kmp_aar_value: String = "settings_transport_kmp_aar_value"
@@ -1600,13 +1600,13 @@ object SkeinStringCatalog {
         put("settings_sound_on_input", "Approval / Input Needed")
         put("settings_sound_section", "Notification Sounds")
         put("settings_sound_test", "Preview Cue")
+        put("settings_theme_dusk_dark", "Dusk Dark")
+        put("settings_theme_dusk_light", "Dusk Light")
         put("settings_theme_everforest", "Everforest")
         put("settings_theme_gruvbox", "Gruvbox")
         put("settings_theme_section", "Theme")
-        put("settings_theme_t3_dark", "T3 Dark")
-        put("settings_theme_t3_light", "T3 Light")
-        put("settings_theme_zeron_dark", "Zeron Dark")
-        put("settings_theme_zeron_light", "Zeron Light")
+        put("settings_theme_skein_dark", "Skein Dark")
+        put("settings_theme_skein_light", "Skein Light")
         put("settings_title", "Settings")
         put("settings_transport_aar_value", "Go Mobile AAR")
         put("settings_transport_kmp_aar_value", "KMP + Go Mobile AAR")
@@ -2157,13 +2157,13 @@ object SkeinStringCatalog {
         put("settings_sound_on_input", "需要审批 / 输入")
         put("settings_sound_section", "柔和提示音")
         put("settings_sound_test", "试听提示音")
+        put("settings_theme_dusk_dark", "Dusk Dark")
+        put("settings_theme_dusk_light", "Dusk Light")
         put("settings_theme_everforest", "Everforest")
         put("settings_theme_gruvbox", "Gruvbox")
         put("settings_theme_section", "主题风格")
-        put("settings_theme_t3_dark", "T3 Dark")
-        put("settings_theme_t3_light", "T3 Light")
-        put("settings_theme_zeron_dark", "Zeron Dark")
-        put("settings_theme_zeron_light", "Zeron Light")
+        put("settings_theme_skein_dark", "Skein Dark")
+        put("settings_theme_skein_light", "Skein Light")
         put("settings_title", "设置")
         put("settings_transport_aar_value", "Go Mobile AAR")
         put("settings_transport_kmp_aar_value", "KMP + Go Mobile AAR")

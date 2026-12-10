@@ -459,8 +459,8 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 					sess = mergeSessionUpdate(existing, sess)
 				}
 			}
-			if sess.HostID == "" {
-				sess.HostID = hostID
+			if trimmedHostID := strings.TrimSpace(hostID); trimmedHostID != "" {
+				sess.HostID = trimmedHostID
 			}
 			if ev.Seq > sess.LastSeq {
 				sess.LastSeq = ev.Seq
@@ -1389,8 +1389,8 @@ func (ps *projectionStore) touchSession(
 			CreatedAt: ts,
 		}
 	}
-	if sess.HostID == "" {
-		sess.HostID = hostID
+	if trimmedHostID := strings.TrimSpace(hostID); trimmedHostID != "" {
+		sess.HostID = trimmedHostID
 	}
 	if seq > sess.LastSeq {
 		sess.LastSeq = seq

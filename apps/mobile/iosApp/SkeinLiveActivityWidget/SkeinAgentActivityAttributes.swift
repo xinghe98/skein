@@ -147,7 +147,7 @@ public struct SkeinLiveActivityPayload: Codable, Hashable, Sendable {
 
     public init(
         snapshot: SkeinLiveActivitySnapshotPayload,
-        themeId: String = "zeron_light",
+        themeId: String = "dusk_light",
         locale: String = "en-US"
     ) {
         self.snapshot = snapshot
@@ -176,7 +176,7 @@ public struct SkeinLiveActivityPayload: Codable, Hashable, Sendable {
         }
         self.themeId = try container.decodeIfPresent(String.self, forKey: .themeId)
             ?? (try fallback.decodeIfPresent(String.self, forKey: .themeId))
-            ?? "zeron_light"
+            ?? "dusk_light"
         self.locale = try container.decodeIfPresent(String.self, forKey: .locale) ?? "en-US"
     }
 }

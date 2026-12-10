@@ -674,17 +674,17 @@ func TestOpenProjectSidebarShowsProjectInfoNeverEmptySearch(t *testing.T) {
 	if err := app.Vim().Registry().Execute("app.toggle_locale", nil); err != nil {
 		t.Fatalf("toggle locale to zh-CN: %v", err)
 	}
-	tt.Type(" sv") // projects -> attention (T3 Code Inbox)
+	tt.Type(" sv") // projects -> attention (Attention Inbox)
 	tt.Frame()
 	if tt.HasText("已打开项目") {
-		t.Fatalf("zh-CN T3 sidebar must not show 已打开项目 section; texts=%v", tt.Texts())
+		t.Fatalf("zh-CN sidebar must not show 已打开项目 section; texts=%v", tt.Texts())
 	}
 	if !tt.HasText("暂无会话") || !tt.HasText("+ 新建会话") {
 		t.Fatalf("expected zh-CN empty-threads cue and + 新建会话 CTA; texts=%v", tt.Texts())
 	}
 	assertStrictNoTelemetryCopy(t, "sidebar-draft-zh", tt.Texts())
 
-	// 5. Minimum 920x580 viewport: sidebar empty CTA & Zeron draft footer chips stay within bounds
+	// 5. Minimum 920x580 viewport: sidebar empty CTA & draft footer chips stay within bounds
 	// (right panel starts hidden -> 1 splitter; open right panel to also verify tight 3-column bounds).
 	tt.Resize(920, 580)
 	if app.RightPanelOpen() {
@@ -747,7 +747,7 @@ func TestBottomLeftHarnessSelectorAndDraftPromptAutoCreateSession(t *testing.T) 
 		return !app.IsProjectModalOpen() && app.ProjectCount() == 1
 	}, "project opened")
 
-	// 1. Zeron footer chips (Access, Place, Model/Harness) are immediately rendered and clickable even with 0 sessions!
+	// 1. Composer footer chips (Access, Place, Model/Harness) are immediately rendered and clickable even with 0 sessions!
 	modelChipAcc, ok := tt.AccessByRole(ui.RoleButton, "Codex · GPT-5.3 Codex · Medium")
 	if !ok || modelChipAcc.Disabled {
 		t.Fatalf("expected enabled model/harness chip in draft state; ok=%v acc=%+v texts=%v", ok, modelChipAcc, tt.Texts())
@@ -838,7 +838,7 @@ func TestBottomLeftHarnessSelectorAndDraftPromptAutoCreateSession(t *testing.T) 
 			tt.HasText("Harness opencode is unavailable on this host.")
 	}, "draft text restored & error toast shown on CreateSession failure")
 
-	// Clear injected error and switch to OMP (Claude Opus 4.6) via Zeron Model Picker, then send!
+	// Clear injected error and switch to OMP (Claude Opus 4.6) via Model Picker, then send!
 	srv.mu.Lock()
 	srv.createSessionErr = nil
 	srv.mu.Unlock()
@@ -852,7 +852,7 @@ func TestBottomLeftHarnessSelectorAndDraftPromptAutoCreateSession(t *testing.T) 
 			app.ActiveThreadHarness(), app.ActiveThreadModel())
 	}
 
-	// 4. Send message via Zeron circular Send button from draft state -> auto-creates session with omp + model + effort + auto_edit + worktree & starts turn!
+	// 4. Send message via circular Send button from draft state -> auto-creates session with omp + model + effort + auto_edit + worktree & starts turn!
 	clickByRole(t, tt, ui.RoleButton, "Send")
 
 	waitForCondition(t, tt, 4*time.Second, func() bool {
@@ -928,10 +928,10 @@ func TestBottomLeftHarnessSelectorAndDraftPromptAutoCreateSession(t *testing.T) 
 		t.Fatalf("expected draft state (ActiveThreadID==\"\") for newly opened zero-session project, got %q", app.ActiveThreadID())
 	}
 	if tt.HasText("Projects (2)") {
-		t.Fatalf("T3 sidebar must not render Projects (2) overview section; texts=%v", tt.Texts())
+		t.Fatalf("sidebar must not render Projects (2) overview section; texts=%v", tt.Texts())
 	}
 	if !tt.HasText("Investigate startup latency") {
-		t.Fatalf("expected first project's thread preserved in T3 sidebar; texts=%v", tt.Texts())
+		t.Fatalf("expected first project's thread preserved in sidebar; texts=%v", tt.Texts())
 	}
 
 	// 6. Switching between nebula-repo's thread (via sidebar click) and empty zenith-repo (via Open Project modal)

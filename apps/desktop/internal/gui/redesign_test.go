@@ -429,7 +429,7 @@ func TestStrictModalBlockingZeroProjectEmptyLandingAndDismissLatch(t *testing.T)
 	}
 }
 
-func TestZeronSettingsFlowSearchMinWindowAndZeroTelemetryCopy(t *testing.T) {
+func TestSettingsFlowSearchMinWindowAndZeroTelemetryCopy(t *testing.T) {
 	app := gui.New(gui.Options{
 		Headless:      true,
 		InitialLocale: "en-US",
@@ -533,7 +533,7 @@ func TestConfigWritebackNonClobberAndBrokenTOMLGuard(t *testing.T) {
 	initialCfg := strings.Join([]string{
 		"# 自定义注释：请务必保留此注释",
 		`language = "en-US" # keep inline comment`,
-		`theme = "T3 Dark"`,
+		`theme = "Skein Dark"`,
 		`preset = "qwerty-hjkl"`,
 		`match_mode = "logical"`,
 		`submit_focus = "timeline"`,

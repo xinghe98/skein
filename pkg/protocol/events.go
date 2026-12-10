@@ -137,7 +137,7 @@ type ThoughtDeltaPayload struct {
 	Completed  bool   `json:"completed,omitempty"`
 }
 
-// WorkLogPayload represents a compact T3-style worklog item (edited files, search, command).
+// WorkLogPayload represents a compact worklog item (edited files, search, command).
 type WorkLogPayload struct {
 	EntryID   string   `json:"entry_id"`
 	TurnID    string   `json:"turn_id,omitempty"`

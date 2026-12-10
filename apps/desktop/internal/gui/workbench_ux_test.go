@@ -22,7 +22,7 @@ import (
 	"github.com/xinghe98/skein/pkg/protocol"
 )
 
-type t3UXMockServer struct {
+type workbenchUXMockServer struct {
 	mu        sync.Mutex
 	activeSrv *pipeJSONStream
 	harnesses []protocol.HarnessInfo
@@ -50,7 +50,7 @@ type t3UXMockServer struct {
 	refreshErr     error
 }
 
-func newT3UXMockServer() *t3UXMockServer {
+func newWorkbenchUXMockServer() *workbenchUXMockServer {
 	caps := protocol.Capabilities{
 		CanSteer:            true,
 		CanResume:           true,
@@ -60,7 +60,7 @@ func newT3UXMockServer() *t3UXMockServer {
 		SupportsCancel:      true,
 	}
 	now := time.Now().UTC()
-	return &t3UXMockServer{
+	return &workbenchUXMockServer{
 		harnesses: []protocol.HarnessInfo{
 			{
 				Kind:          protocol.HarnessCodex,
@@ -104,8 +104,8 @@ func newT3UXMockServer() *t3UXMockServer {
 			},
 		},
 		projects: []protocol.Project{
-			{ID: "proj-alpha", HostID: "host-t3", Name: "alpha", RootPath: "/repo/alpha", DefaultBranch: "main"},
-			{ID: "proj-beta", HostID: "host-t3", Name: "beta", RootPath: "/repo/beta", DefaultBranch: "develop"},
+			{ID: "proj-alpha", HostID: "host-wb", Name: "alpha", RootPath: "/repo/alpha", DefaultBranch: "main"},
+			{ID: "proj-beta", HostID: "host-wb", Name: "beta", RootPath: "/repo/beta", DefaultBranch: "develop"},
 		},
 		worktrees: map[string][]protocol.WorktreeInfo{
 			"proj-alpha": {
@@ -121,7 +121,7 @@ func newT3UXMockServer() *t3UXMockServer {
 				ID:           "sess-alpha-1",
 				ProjectID:    "proj-alpha",
 				WorktreeID:   "wt-alpha-main",
-				HostID:       "host-t3",
+				HostID:       "host-wb",
 				Title:        "Alpha root session",
 				Harness:      protocol.HarnessCodex,
 				Model:        "gpt-5",
@@ -135,7 +135,7 @@ func newT3UXMockServer() *t3UXMockServer {
 				ID:           "sess-beta-1",
 				ProjectID:    "proj-beta",
 				WorktreeID:   "wt-beta-feat",
-				HostID:       "host-t3",
+				HostID:       "host-wb",
 				Title:        "Beta feature session",
 				Harness:      protocol.HarnessOMP,
 				Model:        "omp-v19",
@@ -151,9 +151,9 @@ func newT3UXMockServer() *t3UXMockServer {
 	}
 }
 
-func (m *t3UXMockServer) Mode() protocol.TransportMode { return protocol.TransportLocal }
+func (m *workbenchUXMockServer) Mode() protocol.TransportMode { return protocol.TransportLocal }
 
-func (m *t3UXMockServer) pushHarnessesUpdated(harnesses []protocol.HarnessInfo) {
+func (m *workbenchUXMockServer) pushHarnessesUpdated(harnesses []protocol.HarnessInfo) {
 	m.mu.Lock()
 	m.harnesses = append([]protocol.HarnessInfo(nil), harnesses...)
 	srv := m.activeSrv
@@ -174,7 +174,7 @@ func (m *t3UXMockServer) pushHarnessesUpdated(harnesses []protocol.HarnessInfo) 
 	_ = srv.WriteFrame(context.Background(), raw)
 }
 
-func (m *t3UXMockServer) Dial(_ context.Context, _ transport.EndpointConfig) (transport.Stream, error) {
+func (m *workbenchUXMockServer) Dial(_ context.Context, _ transport.EndpointConfig) (transport.Stream, error) {
 	c2sR, c2sW := io.Pipe()
 	s2cR, s2cW := io.Pipe()
 	cli := &pipeJSONStream{r: s2cR, w: c2sW}
@@ -183,7 +183,7 @@ func (m *t3UXMockServer) Dial(_ context.Context, _ transport.EndpointConfig) (tr
 	return cli, nil
 }
 
-func (m *t3UXMockServer) serve(s *pipeJSONStream) {
+func (m *workbenchUXMockServer) serve(s *pipeJSONStream) {
 	defer s.Close()
 	done := make(chan struct{})
 	defer close(done)
@@ -230,8 +230,8 @@ func (m *t3UXMockServer) serve(s *pipeJSONStream) {
 			harnesses := append([]protocol.HarnessInfo(nil), m.harnesses...)
 			m.mu.Unlock()
 			sendOK(reqID, protocol.AuthHandshakeResponse{
-				HostID:        "host-t3",
-				HostName:      "t3box",
+				HostID:        "host-wb",
+				HostName:      "wbbox",
 				DaemonVersion: "0.2.0",
 				SchemaVersion: protocol.SchemaVersion,
 				CurrentSeq:    1,
@@ -372,7 +372,7 @@ func (m *t3UXMockServer) serve(s *pipeJSONStream) {
 				ID:         fmt.Sprintf("sess-created-%d", m.seq),
 				ProjectID:  p.ProjectID,
 				WorktreeID: wtID,
-				HostID:     "host-t3",
+				HostID:     "host-wb",
 				Title:      p.Title,
 				Harness:    p.Harness,
 				Model:      string(p.Harness) + "-model",
@@ -504,12 +504,12 @@ func (m *t3UXMockServer) serve(s *pipeJSONStream) {
 	}
 }
 
-func setupT3UXLiveApp(t *testing.T, srv *t3UXMockServer, homeDir string) (*gui.App, *client.Pool, *ui.Tester) {
+func setupWorkbenchUXLiveApp(t *testing.T, srv *workbenchUXMockServer, homeDir string) (*gui.App, *client.Pool, *ui.Tester) {
 	t.Helper()
-	return setupT3UXLiveAppWithSize(t, srv, homeDir, 1380, 860)
+	return setupWorkbenchUXLiveAppWithSize(t, srv, homeDir, 1380, 860)
 }
 
-func setupT3UXLiveAppWithSize(t *testing.T, srv *t3UXMockServer, homeDir string, width, height int) (*gui.App, *client.Pool, *ui.Tester) {
+func setupWorkbenchUXLiveAppWithSize(t *testing.T, srv *workbenchUXMockServer, homeDir string, width, height int) (*gui.App, *client.Pool, *ui.Tester) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -518,24 +518,24 @@ func setupT3UXLiveAppWithSize(t *testing.T, srv *t3UXMockServer, homeDir string,
 	t.Cleanup(func() { _ = pool.Close() })
 
 	if err := pool.AddHost(protocol.HostInfo{
-		ID:            "host-t3",
-		Name:          "t3box",
+		ID:            "host-wb",
+		Name:          "wbbox",
 		Mode:          protocol.TransportLocal,
-		Address:       "mock://t3box",
+		Address:       "mock://wbbox",
 		ZeroTelemetry: true,
 	}, "tok"); err != nil {
 		t.Fatalf("AddHost: %v", err)
 	}
-	if err := pool.ConnectHost(ctx, "host-t3"); err != nil {
+	if err := pool.ConnectHost(ctx, "host-wb"); err != nil {
 		t.Fatalf("ConnectHost: %v", err)
 	}
-	projs, err := pool.ListProjects(ctx, "host-t3")
+	projs, err := pool.ListProjects(ctx, "host-wb")
 	if err != nil {
 		t.Fatalf("ListProjects: %v", err)
 	}
 	for _, p := range projs {
-		_, _ = pool.ListWorktrees(ctx, "host-t3", p.ID)
-		_, _ = pool.ListSessions(ctx, "host-t3", p.ID, false)
+		_, _ = pool.ListWorktrees(ctx, "host-wb", p.ID)
+		_, _ = pool.ListSessions(ctx, "host-wb", p.ID, false)
 	}
 
 	var cfgMgr *config.Manager
@@ -607,8 +607,8 @@ func TestDynamicNewThreadHarnessEnvModeActiveProjectAndSettingsPersistence(t *te
 		t.Fatalf("write config.toml: %v", err)
 	}
 
-	srv := newT3UXMockServer()
-	app, _, tt := setupT3UXLiveApp(t, srv, homeDir)
+	srv := newWorkbenchUXMockServer()
+	app, _, tt := setupWorkbenchUXLiveApp(t, srv, homeDir)
 
 	if app.DefaultHarness() != "opencode" {
 		t.Fatalf("expected DefaultHarness=opencode from config.toml, got %q", app.DefaultHarness())
@@ -686,20 +686,20 @@ func TestDynamicNewThreadHarnessEnvModeActiveProjectAndSettingsPersistence(t *te
 }
 
 func TestInPlaceHarnessSwitchWorktreeMoveAndEnvModeToggle(t *testing.T) {
-	srv := newT3UXMockServer()
-	app, _, tt := setupT3UXLiveApp(t, srv, "")
+	srv := newWorkbenchUXMockServer()
+	app, _, tt := setupWorkbenchUXLiveApp(t, srv, "")
 
-	// 1. In-place harness + model switch via Zeron unified ModelPicker popover -> OpenCode tab -> Claude Sonnet 4.5.
+	// 1. In-place harness + model switch via unified ModelPicker popover -> OpenCode tab -> Claude Sonnet 4.5.
 	if err := tt.Click("Beta feature session"); err != nil {
 		t.Fatalf("select Beta feature session: %v", err)
 	}
 	accModelChip, ok := findRoleAccessContaining(tt, ui.RoleButton, "OMP")
 	if !ok {
-		t.Fatalf("missing Zeron ModelPicker chip for OMP; access=%+v", tt.AccessAll())
+		t.Fatalf("missing ModelPicker chip for OMP; access=%+v", tt.AccessAll())
 	}
 	tt.ClickAt(ui.Point{X: accModelChip.Bounds.X + accModelChip.Bounds.W/2, Y: accModelChip.Bounds.Y + accModelChip.Bounds.H/2})
 	if !app.IsModelPickerOpen() {
-		t.Fatalf("expected Zeron ModelPicker popover open; texts=%v", tt.Texts())
+		t.Fatalf("expected ModelPicker popover open; texts=%v", tt.Texts())
 	}
 	if err := tt.Click("OpenCode"); err != nil {
 		t.Fatalf("click OpenCode provider tab in ModelPicker: %v", err)
@@ -745,7 +745,7 @@ func TestInPlaceHarnessSwitchWorktreeMoveAndEnvModeToggle(t *testing.T) {
 	// MoveSessionWorktree(CreateWorktree=true, Branch="feat/custom-wt").
 	accWhereChip, ok := findRoleAccessContaining(tt, ui.RoleButton, "feat/beta-ui")
 	if !ok {
-		t.Fatalf("missing Zeron Worktree chip containing feat/beta-ui; access=%+v", tt.AccessAll())
+		t.Fatalf("missing Worktree chip containing feat/beta-ui; access=%+v", tt.AccessAll())
 	}
 	tt.ClickAt(ui.Point{X: accWhereChip.Bounds.X + accWhereChip.Bounds.W/2, Y: accWhereChip.Bounds.Y + accWhereChip.Bounds.H/2})
 	if !app.IsWherePopoverOpen() || !tt.HasText("Select Thread Worktree") || !tt.HasText("✓") {
@@ -834,7 +834,7 @@ func TestInPlaceHarnessSwitchWorktreeMoveAndEnvModeToggle(t *testing.T) {
 }
 
 func TestSharedWorktreeWarningAndDynamicMergeTargetBranch(t *testing.T) {
-	srv := newT3UXMockServer()
+	srv := newWorkbenchUXMockServer()
 	now := time.Now().UTC()
 	caps := srv.sessions[0].Capabilities
 	// Seed a second session in proj-beta sharing wt-beta-feat -> SharedWorktreeCount == 2!
@@ -843,7 +843,7 @@ func TestSharedWorktreeWarningAndDynamicMergeTargetBranch(t *testing.T) {
 			ID:           "sess-beta-peer",
 			ProjectID:    "proj-beta",
 			WorktreeID:   "wt-beta-feat",
-			HostID:       "host-t3",
+			HostID:       "host-wb",
 			Title:        "Beta peer session",
 			Harness:      protocol.HarnessOpenCode,
 			AccessMode:   protocol.AccessAsk,
@@ -854,7 +854,7 @@ func TestSharedWorktreeWarningAndDynamicMergeTargetBranch(t *testing.T) {
 		},
 	)
 
-	_, _, tt := setupT3UXLiveApp(t, srv, "")
+	_, _, tt := setupWorkbenchUXLiveApp(t, srv, "")
 
 	if tt.HasText("fork") || tt.HasText("↳") {
 		t.Fatalf("sidebar must not show deleted fork badge or lineage glyph; texts=%v", tt.Texts())
@@ -895,7 +895,7 @@ func TestSharedWorktreeWarningAndDynamicMergeTargetBranch(t *testing.T) {
 }
 
 func TestProbedHarnessFallbackForNewThread(t *testing.T) {
-	srv := newT3UXMockServer()
+	srv := newWorkbenchUXMockServer()
 	// Make codex unavailable and opencode the first available probed harness; start with 0 sessions.
 	srv.harnesses = []protocol.HarnessInfo{
 		{Kind: protocol.HarnessCodex, DisplayName: "Codex CLI", Available: false},
@@ -904,7 +904,7 @@ func TestProbedHarnessFallbackForNewThread(t *testing.T) {
 	}
 	srv.sessions = nil
 
-	app, _, tt := setupT3UXLiveApp(t, srv, "")
+	app, _, tt := setupWorkbenchUXLiveApp(t, srv, "")
 
 	// With no DefaultHarness and no active thread, thread.new MUST pick first available probed harness (opencode)!
 	if err := app.Vim().Registry().Execute(vim.ActionNewThread, nil); err != nil {
@@ -932,12 +932,12 @@ func TestMinimumViewport920x580LayoutAndOverflowRegression(t *testing.T) {
 	)
 	const longBranch = "feat/very-long-branch-name-for-narrow-viewport-middle-truncation-check"
 
-	srv := newT3UXMockServer()
+	srv := newWorkbenchUXMockServer()
 	caps := srv.sessions[0].Capabilities
 	now := time.Now().UTC()
 
 	srv.projects = []protocol.Project{
-		{ID: "proj-narrow", HostID: "host-t3", Name: "narrow-app", RootPath: "/repo/narrow", DefaultBranch: "develop"},
+		{ID: "proj-narrow", HostID: "host-wb", Name: "narrow-app", RootPath: "/repo/narrow", DefaultBranch: "develop"},
 	}
 	srv.worktrees = map[string][]protocol.WorktreeInfo{
 		"proj-narrow": {
@@ -951,7 +951,7 @@ func TestMinimumViewport920x580LayoutAndOverflowRegression(t *testing.T) {
 			ID:           "sess-narrow-root",
 			ProjectID:    "proj-narrow",
 			WorktreeID:   "wt-narrow-main",
-			HostID:       "host-t3",
+			HostID:       "host-wb",
 			Title:        "Root Architecture Thread",
 			Harness:      protocol.HarnessCodex,
 			Model:        "gpt-5.3-codex",
@@ -965,7 +965,7 @@ func TestMinimumViewport920x580LayoutAndOverflowRegression(t *testing.T) {
 			ID:           "sess-narrow-feat",
 			ProjectID:    "proj-narrow",
 			WorktreeID:   "wt-narrow-feat",
-			HostID:       "host-t3",
+			HostID:       "host-wb",
 			Title:        "Feature Narrow Viewport Thread",
 			Harness:      protocol.HarnessOMP,
 			Model:        "anthropic/claude-opus-4-6",
@@ -981,7 +981,7 @@ func TestMinimumViewport920x580LayoutAndOverflowRegression(t *testing.T) {
 			ID:           "sess-narrow-extra",
 			ProjectID:    "proj-narrow",
 			WorktreeID:   "wt-narrow-extra",
-			HostID:       "host-t3",
+			HostID:       "host-wb",
 			Title:        "Unique Extra Leaf",
 			Harness:      protocol.HarnessOpenCode,
 			Model:        "anthropic/claude-sonnet-4-5",
@@ -995,13 +995,13 @@ func TestMinimumViewport920x580LayoutAndOverflowRegression(t *testing.T) {
 		},
 	}
 
-	app, _, tt := setupT3UXLiveAppWithSize(t, srv, "", minW, minH)
+	app, _, tt := setupWorkbenchUXLiveAppWithSize(t, srv, "", minW, minH)
 
 	if err := tt.Click("Feature Narrow Viewport Thread"); err != nil {
 		t.Fatalf("select Feature Narrow Viewport Thread at 920x580: %v", err)
 	}
 
-	// 1. Verify right panel starts hidden at 920x580, then open it to verify 3-column Zeron Composer Footer (Access + Place + Model).
+	// 1. Verify right panel starts hidden at 920x580, then open it to verify 3-column Composer Footer (Access + Place + Model).
 	if app.RightPanelOpen() {
 		t.Fatal("expected right panel hidden by default at 920x580")
 	}
@@ -1027,37 +1027,37 @@ func TestMinimumViewport920x580LayoutAndOverflowRegression(t *testing.T) {
 
 	accAccess, ok := tt.AccessByRole(ui.RoleButton, "Supervised")
 	if !ok || accAccess.Offscreen {
-		t.Fatalf("missing/offscreen Zeron Access chip at 920x580; ok=%v acc=%+v", ok, accAccess)
+		t.Fatalf("missing/offscreen Access chip at 920x580; ok=%v acc=%+v", ok, accAccess)
 	}
 	assertBoundsInViewport(t, "Composer Access chip", accAccess.Bounds, minW, minH)
 
 	accWT, ok := findRoleAccessContaining(tt, ui.RoleButton, longBranch)
 	if !ok {
-		t.Fatalf("missing Zeron Place chip at 920x580; access=%+v", tt.AccessAll())
+		t.Fatalf("missing Place chip at 920x580; access=%+v", tt.AccessAll())
 	}
-	if strings.Contains(accWT.Name, "t3box") || strings.Contains(accWT.Name, "⬡") {
-		t.Fatalf("expected compact Zeron Place chip label without host prefix at 920x580, got %q", accWT.Name)
+	if strings.Contains(accWT.Name, "wbbox") || strings.Contains(accWT.Name, "⬡") {
+		t.Fatalf("expected compact Place chip label without host prefix at 920x580, got %q", accWT.Name)
 	}
 	if accWT.Offscreen {
-		t.Fatalf("Zeron Place chip must not be offscreen at 920x580: %+v", accWT)
+		t.Fatalf("Place chip must not be offscreen at 920x580: %+v", accWT)
 	}
-	assertBoundsInViewport(t, "Zeron Place chip", accWT.Bounds, minW, minH)
+	assertBoundsInViewport(t, "Place chip", accWT.Bounds, minW, minH)
 	if accWT.Bounds.X+accWT.Bounds.W > accDiffTab.Bounds.X {
-		t.Fatalf("Zeron Place chip %+v overflowed center pane into right panel (Diff tab X=%.1f)",
+		t.Fatalf("Place chip %+v overflowed center pane into right panel (Diff tab X=%.1f)",
 			accWT.Bounds, accDiffTab.Bounds.X)
 	}
 
 	accModel, ok := findRoleAccessContaining(tt, ui.RoleButton, "OMP")
 	if !ok || accModel.Offscreen {
-		t.Fatalf("missing/offscreen Zeron Model chip at 920x580; ok=%v acc=%+v", ok, accModel)
+		t.Fatalf("missing/offscreen Model chip at 920x580; ok=%v acc=%+v", ok, accModel)
 	}
-	assertBoundsInViewport(t, "Zeron Model chip", accModel.Bounds, minW, minH)
+	assertBoundsInViewport(t, "Model chip", accModel.Bounds, minW, minH)
 	if accModel.Bounds.X+accModel.Bounds.W > accDiffTab.Bounds.X {
-		t.Fatalf("Zeron Model chip %+v overflowed center pane into right panel (Diff tab X=%.1f)",
+		t.Fatalf("Model chip %+v overflowed center pane into right panel (Diff tab X=%.1f)",
 			accModel.Bounds, accDiffTab.Bounds.X)
 	}
 
-	// 2. Verify T3 Code sidebar narrow-width layout & search filter cleanly without overflow at 920x580.
+	// 2. Verify sidebar narrow-width layout & search filter cleanly without overflow at 920x580.
 	for _, title := range []string{"Feature Narrow Viewport Thread", "Unique Extra Leaf"} {
 		accTh, ok := tt.AccessByRole(ui.RoleButton, title)
 		if !ok || accTh.Offscreen {
@@ -1082,7 +1082,7 @@ func TestMinimumViewport920x580LayoutAndOverflowRegression(t *testing.T) {
 
 func TestEmptyWorktreeSharedCountAndInFlightGuards(t *testing.T) {
 	t.Run("EmptyWorktreeSharedCountAndClickableWarningPill", func(t *testing.T) {
-		srv := newT3UXMockServer()
+		srv := newWorkbenchUXMockServer()
 		caps := srv.sessions[0].Capabilities
 		now := time.Now().UTC()
 		// Seed 2 sessions in proj-alpha with empty WorktreeID == "" (implicit main checkout).
@@ -1091,7 +1091,7 @@ func TestEmptyWorktreeSharedCountAndInFlightGuards(t *testing.T) {
 			ID:           "sess-alpha-2",
 			ProjectID:    "proj-alpha",
 			WorktreeID:   "",
-			HostID:       "host-t3",
+			HostID:       "host-wb",
 			Title:        "Alpha second main session",
 			Harness:      protocol.HarnessOMP,
 			Model:        "anthropic/claude-opus-4-6",
@@ -1102,7 +1102,7 @@ func TestEmptyWorktreeSharedCountAndInFlightGuards(t *testing.T) {
 			UpdatedAt:    now.Add(-4 * time.Minute),
 		})
 
-		app, _, tt := setupT3UXLiveApp(t, srv, "")
+		app, _, tt := setupWorkbenchUXLiveApp(t, srv, "")
 
 		if err := tt.Click("Alpha root session"); err != nil {
 			t.Fatalf("select Alpha root session: %v", err)
@@ -1126,7 +1126,7 @@ func TestEmptyWorktreeSharedCountAndInFlightGuards(t *testing.T) {
 	})
 
 	t.Run("RunningLockoutInFlightDedupErrorRetentionAndDraftPreservation", func(t *testing.T) {
-		srv := newT3UXMockServer()
+		srv := newWorkbenchUXMockServer()
 		caps := srv.sessions[0].Capabilities
 		now := time.Now().UTC()
 		srv.sessions = append(srv.sessions,
@@ -1134,7 +1134,7 @@ func TestEmptyWorktreeSharedCountAndInFlightGuards(t *testing.T) {
 				ID:           "sess-beta-running",
 				ProjectID:    "proj-beta",
 				WorktreeID:   "wt-beta-feat",
-				HostID:       "host-t3",
+				HostID:       "host-wb",
 				Title:        "Beta running thread",
 				Harness:      protocol.HarnessOMP,
 				Model:        "anthropic/claude-opus-4-6",
@@ -1146,20 +1146,20 @@ func TestEmptyWorktreeSharedCountAndInFlightGuards(t *testing.T) {
 			},
 		)
 
-		app, _, tt := setupT3UXLiveApp(t, srv, "")
+		app, _, tt := setupWorkbenchUXLiveApp(t, srv, "")
 		tt.UseScreenReader()
 
-		// A. Running-session lockout: Zeron Model chip & Place chip must be disabled with busy tooltip descriptions.
+		// A. Running-session lockout: Model chip & Place chip must be disabled with busy tooltip descriptions.
 		if err := tt.Click("Beta running thread"); err != nil {
 			t.Fatalf("select Beta running thread: %v", err)
 		}
 		accHarness, ok := findRoleAccessContaining(tt, ui.RoleButton, "OMP")
 		if !ok || !accHarness.Disabled || !strings.Contains(strings.ToLower(accHarness.Description), "running") {
-			t.Fatalf("expected Zeron ModelPicker chip disabled with busy description on running session; ok=%v acc=%+v", ok, accHarness)
+			t.Fatalf("expected ModelPicker chip disabled with busy description on running session; ok=%v acc=%+v", ok, accHarness)
 		}
 		accWTBtn, ok := findRoleAccessContaining(tt, ui.RoleButton, "feat/beta-ui")
 		if !ok || !accWTBtn.Disabled || !strings.Contains(strings.ToLower(accWTBtn.Description), "running") {
-			t.Fatalf("expected Zeron Place chip disabled with busy description on running session; ok=%v acc=%+v", ok, accWTBtn)
+			t.Fatalf("expected Place chip disabled with busy description on running session; ok=%v acc=%+v", ok, accWTBtn)
 		}
 
 		// B. Place popover in-flight dedup + RoleAlert error retention + search draft preservation.
@@ -1174,11 +1174,11 @@ func TestEmptyWorktreeSharedCountAndInFlightGuards(t *testing.T) {
 
 		idleWTBtn, ok := findRoleAccessContaining(tt, ui.RoleButton, "feat/beta-ui")
 		if !ok || idleWTBtn.Disabled {
-			t.Fatalf("expected enabled Zeron Place chip on idle session; ok=%v acc=%+v", ok, idleWTBtn)
+			t.Fatalf("expected enabled Place chip on idle session; ok=%v acc=%+v", ok, idleWTBtn)
 		}
 		tt.ClickAt(ui.Point{X: idleWTBtn.Bounds.X + idleWTBtn.Bounds.W/2, Y: idleWTBtn.Bounds.Y + idleWTBtn.Bounds.H/2})
 		if !app.IsWherePopoverOpen() {
-			t.Fatal("expected Zeron Place popover open")
+			t.Fatal("expected Place popover open")
 		}
 		focusTextFieldByLabel(t, tt, "Search branches…")
 		tt.Type("feat/dup")
@@ -1188,7 +1188,7 @@ func TestEmptyWorktreeSharedCountAndInFlightGuards(t *testing.T) {
 			t.Fatalf("click New feat/dup: %v", err)
 		}
 		if !app.IsWherePopoverOpen() || !tt.HasText("Moving worktree…") {
-			t.Fatalf("expected Zeron Place popover open showing 'Moving worktree…'; open=%v texts=%v", app.IsWherePopoverOpen(), tt.Texts())
+			t.Fatalf("expected Place popover open showing 'Moving worktree…'; open=%v texts=%v", app.IsWherePopoverOpen(), tt.Texts())
 		}
 		waitForCondition(t, tt, 3*time.Second, func() bool {
 			srv.mu.Lock()
@@ -1218,7 +1218,7 @@ func TestEmptyWorktreeSharedCountAndInFlightGuards(t *testing.T) {
 		}, "MoveSessionWorktree error settlement")
 
 		if !app.IsWherePopoverOpen() {
-			t.Fatal("Zeron Place popover must stay open after RPC error")
+			t.Fatal("Place popover must stay open after RPC error")
 		}
 		wtAlerts := strings.Join(tt.Alerts(), " | ")
 		wtAlertNode, hasWTAlertNode := tt.AccessByRole(ui.RoleAlert, "")
@@ -1244,11 +1244,11 @@ func TestEmptyWorktreeSharedCountAndInFlightGuards(t *testing.T) {
 
 		idleModelChip, ok := findRoleAccessContaining(tt, ui.RoleButton, "OMP")
 		if !ok || idleModelChip.Disabled {
-			t.Fatalf("expected enabled Zeron ModelPicker chip on idle session; ok=%v acc=%+v", ok, idleModelChip)
+			t.Fatalf("expected enabled ModelPicker chip on idle session; ok=%v acc=%+v", ok, idleModelChip)
 		}
 		tt.ClickAt(ui.Point{X: idleModelChip.Bounds.X + idleModelChip.Bounds.W/2, Y: idleModelChip.Bounds.Y + idleModelChip.Bounds.H/2})
 		if !app.IsModelPickerOpen() {
-			t.Fatal("expected Zeron ModelPicker popover open")
+			t.Fatal("expected ModelPicker popover open")
 		}
 		if err := tt.Click("OpenCode"); err != nil {
 			t.Fatalf("click OpenCode tab in ModelPicker: %v", err)
