@@ -9,6 +9,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
@@ -491,86 +492,102 @@ fun skeinColorsFor(themeId: SkeinThemeId): SkeinColors =
     }
 
 // Zeron mobile expressive typography scale: crisp tight display/headline tracking + airy body rhythm.
-private val SkeinTypography = Typography(
+// All 14 sans-serif Material 3 slots bind to the single-source MiSans variable typeface;
+// labelSmall and SkeinTypographyTokens.mono* stay monospace for technical identifiers & metrics.
+internal fun buildSkeinTypography(sansFontFamily: FontFamily): Typography = Typography(
+    displayLarge = TextStyle(
+        fontFamily = sansFontFamily,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 44.sp,
+        lineHeight = 52.sp,
+        letterSpacing = (-1.2).sp,
+    ),
+    displayMedium = TextStyle(
+        fontFamily = sansFontFamily,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 36.sp,
+        lineHeight = 44.sp,
+        letterSpacing = (-1.0).sp,
+    ),
     displaySmall = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = sansFontFamily,
         fontWeight = FontWeight.SemiBold,
         fontSize = 30.sp,
         lineHeight = 36.sp,
         letterSpacing = (-0.8).sp,
     ),
     headlineLarge = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = sansFontFamily,
         fontWeight = FontWeight.SemiBold,
         fontSize = 26.sp,
         lineHeight = 32.sp,
         letterSpacing = (-0.6).sp,
     ),
     headlineMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = sansFontFamily,
         fontWeight = FontWeight.SemiBold,
         fontSize = 23.sp,
         lineHeight = 29.sp,
         letterSpacing = (-0.45).sp,
     ),
     headlineSmall = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = sansFontFamily,
         fontWeight = FontWeight.SemiBold,
         fontSize = 20.sp,
         lineHeight = 26.sp,
         letterSpacing = (-0.3).sp,
     ),
     titleLarge = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = sansFontFamily,
         fontWeight = FontWeight.SemiBold,
         fontSize = 18.sp,
         lineHeight = 24.sp,
         letterSpacing = (-0.2).sp,
     ),
     titleMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = sansFontFamily,
         fontWeight = FontWeight.SemiBold,
         fontSize = 15.5.sp,
         lineHeight = 21.sp,
         letterSpacing = 0.sp,
     ),
     titleSmall = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = sansFontFamily,
         fontWeight = FontWeight.SemiBold,
         fontSize = 13.5.sp,
         lineHeight = 18.sp,
         letterSpacing = 0.sp,
     ),
     bodyLarge = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = sansFontFamily,
         fontWeight = FontWeight.Normal,
         fontSize = 16.sp,
         lineHeight = 23.sp,
         letterSpacing = 0.sp,
     ),
     bodyMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = sansFontFamily,
         fontWeight = FontWeight.Normal,
         fontSize = 14.sp,
         lineHeight = 20.sp,
         letterSpacing = 0.sp,
     ),
     bodySmall = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = sansFontFamily,
         fontWeight = FontWeight.Normal,
         fontSize = 12.5.sp,
         lineHeight = 17.sp,
         letterSpacing = 0.sp,
     ),
     labelLarge = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = sansFontFamily,
         fontWeight = FontWeight.Medium,
         fontSize = 13.5.sp,
         lineHeight = 18.sp,
         letterSpacing = 0.sp,
     ),
     labelMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = sansFontFamily,
         fontWeight = FontWeight.Medium,
         fontSize = 12.sp,
         lineHeight = 16.sp,
@@ -584,6 +601,13 @@ private val SkeinTypography = Typography(
         letterSpacing = 0.sp,
     ),
 )
+
+@Composable
+fun rememberSkeinTypography(
+    sansFontFamily: FontFamily = rememberSkeinSansFontFamily(),
+): Typography = remember(sansFontFamily) {
+    buildSkeinTypography(sansFontFamily)
+}
 
 @Composable
 fun SkeinThemeProvider(
@@ -696,10 +720,12 @@ fun SkeinThemeProvider(
         )
     }
 
+    val typography = rememberSkeinTypography()
+
     CompositionLocalProvider(LocalSkeinColors provides palette) {
         MaterialTheme(
             colorScheme = colorScheme,
-            typography = SkeinTypography,
+            typography = typography,
             content = content,
         )
     }

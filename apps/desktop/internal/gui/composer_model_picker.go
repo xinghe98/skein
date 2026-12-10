@@ -1782,7 +1782,7 @@ func (app *App) renderModelPickerStage2() {
 											}
 											if sub != "" {
 												ui.Text(sub).
-													Style(style.FontSize(10.5), style.SingleLine(true), style.MinWidth(0), style.TextColor(style.Palette.TextMuted)).TruncateMiddle()
+													Style(style.FontSize(11), style.SingleLine(true), style.MinWidth(0), style.TextColor(style.Palette.TextMuted)).TruncateMiddle()
 											}
 										})
 									})
@@ -2246,7 +2246,7 @@ func (app *App) renderEffortSlider(desiredW, minW float32) {
 								)
 							btn.Children(func() {
 								ui.Text(lblFn).Style(
-									style.FontSize(10.5),
+									style.FontSize(11),
 									style.SingleLine(true),
 									style.MinWidth(0),
 									style.TextColor(func() style.Color {

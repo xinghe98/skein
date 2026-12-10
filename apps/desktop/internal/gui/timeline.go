@@ -496,27 +496,57 @@ func (app *App) renderChatHeader(_ ThemeSpec) {
 				app.sidebarRev.Get()
 				return app.activeThread() != nil || app.activeProject() != nil
 			}, func() {
-				ui.Button("⌨").Key("btn-toggle-terminal").
+				ui.Button("").Key("btn-toggle-terminal").
 					Label(func() string {
 						app.themeRev.Get()
 						return app.msgs().HeaderToggleTerminal()
 					}).
+					Tooltip(func() string {
+						app.themeRev.Get()
+						return app.msgs().HeaderToggleTerminal()
+					}).
 					KeepFocus().
-					Style(style.Padding(func() style.Edges {
-						return style.Pad(Space1, headerBtnPadH())
-					})).
+					Style(
+						style.Align(style.Center),
+						style.Justify(style.Center),
+						style.Padding(func() style.Edges {
+							return style.Pad(Space1, headerBtnPadH())
+						}),
+					).
+					Children(func() {
+						ui.Icon(iconSquareTerminal).Style(
+							style.Width(15),
+							style.Height(15),
+							style.TextColor(style.Palette.TextMuted),
+						)
+					}).
 					OnClick(func() {
 						_ = reg.Execute(vim.ActionToggleTerminal, nil)
 					})
-				ui.Button("◨").Key("btn-toggle-right").
+				ui.Button("").Key("btn-toggle-right").
 					Label(func() string {
 						app.themeRev.Get()
 						return app.msgs().HeaderToggleRightPanel()
 					}).
+					Tooltip(func() string {
+						app.themeRev.Get()
+						return app.msgs().HeaderToggleRightPanel()
+					}).
 					KeepFocus().
-					Style(style.Padding(func() style.Edges {
-						return style.Pad(Space1, headerBtnPadH())
-					})).
+					Style(
+						style.Align(style.Center),
+						style.Justify(style.Center),
+						style.Padding(func() style.Edges {
+							return style.Pad(Space1, headerBtnPadH())
+						}),
+					).
+					Children(func() {
+						ui.Icon(iconPanelRight).Style(
+							style.Width(15),
+							style.Height(15),
+							style.TextColor(style.Palette.TextMuted),
+						)
+					}).
 					OnClick(func() {
 						_ = reg.Execute(vim.ActionToggleRightPanel, nil)
 					})

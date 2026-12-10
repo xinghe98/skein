@@ -15,6 +15,7 @@
     ],
     "single_sources": [
       "design/tokens.json",
+      "design/fonts/ttf/MiSansVF.ttf",
       "locales/mobile/en-US.json",
       "locales/mobile/zh-CN.json",
       "apps/desktop/locales/en-US.json",
@@ -37,14 +38,18 @@
   "features": [
     {
       "id": "design_system_6_themes_oklab",
-      "summary": "6 built-in themes (T3 Dark, Everforest, Gruvbox, T3 Light, Zeron Dark, Zeron Light), Oklab optical ink, concentric radius, WCAG AA gates",
+      "summary": "6 built-in themes (T3 Dark, Everforest, Gruvbox, T3 Light, Zeron Dark, Zeron Light), single-source bundled MiSans VF typography, Oklab optical ink, concentric radius, WCAG AA gates",
       "shared_go": [
         "design/tokens.json",
+        "design/fonts/ttf/MiSansVF.ttf",
+        "design/fonts/misans.go",
         "cmd/skein-gen/main.go"
       ],
       "desktop": [
         "apps/desktop/internal/gui/tokens.go",
         "apps/desktop/internal/gui/tokens_gen.go",
+        "apps/desktop/internal/gui/fonts.go",
+        "apps/desktop/internal/gui/fonts_test.go",
         "apps/desktop/internal/gui/themes.go",
         "apps/desktop/internal/gui/wcag_test.go",
         "apps/desktop/internal/gui/design_lint_test.go"
@@ -52,9 +57,15 @@
       "mobile": [
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/theme/SkeinTokensGen.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/theme/SkeinTokens.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/theme/SkeinFonts.kt",
+        "apps/mobile/shared/src/androidMain/kotlin/io/github/xinghe98/skein/ui/theme/SkeinFonts.android.kt",
+        "apps/mobile/shared/src/iosMain/kotlin/io/github/xinghe98/skein/ui/theme/SkeinFonts.ios.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/theme/SkeinTheme.kt",
+        "apps/mobile/iosApp/project.yml",
+        "apps/mobile/iosApp/SkeinApp/Info.plist",
         "apps/mobile/iosApp/SkeinLiveActivityWidget/SkeinWidgetColorsGen.swift",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/SkeinThemeWcagTest.kt",
+        "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/SkeinTypographyTest.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/DesignLintTest.kt"
       ]
     },
@@ -291,6 +302,14 @@
       "reason": "Mobile sandbox has no local $EDITOR process spawning",
       "paths": [
         "apps/desktop/internal/gui/vim_editor_bridge.go"
+      ]
+    },
+    {
+      "id": "windows_directwrite_text_rendering",
+      "reason": "Windows-only DirectWrite/MyGo grayscale antialiasing surface boundary (disabling 3x1 RGB ClearType fringing) and OS fallback font suffix behind bundled MiSans; Android/iOS Compose Multiplatform & CoreText natively render grayscale AA without ClearType RGB subpixel fringing",
+      "paths": [
+        "apps/desktop/internal/gui/platform_render_windows.go",
+        "apps/desktop/internal/gui/platform_render_other.go"
       ]
     }
   ],

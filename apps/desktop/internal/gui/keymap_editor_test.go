@@ -35,20 +35,21 @@ func kmTestClickRolePrefix(t *testing.T, tt *ui.Tester, role ui.AccessRole, pref
 
 func kmTestClickDialogRole(t *testing.T, tt *ui.Tester, role ui.AccessRole, label string) {
 	t.Helper()
+	all := tt.AccessAll()
 	var (
 		dlg    ui.AccessInfo
-		hasDlg bool
+		dlgIdx = -1
 	)
-	for _, acc := range tt.AccessAll() {
+	for i, acc := range all {
 		if acc.Role == ui.RoleDialog && acc.Bounds.W > 0 && acc.Bounds.H > 0 {
 			dlg = acc
-			hasDlg = true
+			dlgIdx = i
 		}
 	}
-	if !hasDlg {
-		t.Fatalf("expected open RoleDialog before clicking %v %q; access=%+v", role, label, tt.AccessAll())
+	if dlgIdx < 0 {
+		t.Fatalf("expected open RoleDialog before clicking %v %q; access=%+v", role, label, all)
 	}
-	for _, acc := range tt.AccessAll() {
+	for _, acc := range all[dlgIdx+1:] {
 		if acc.Role != role || acc.Name != label || acc.Bounds.W <= 0 || acc.Bounds.H <= 0 {
 			continue
 		}
@@ -60,7 +61,7 @@ func kmTestClickDialogRole(t *testing.T, tt *ui.Tester, role ui.AccessRole, labe
 			return
 		}
 	}
-	t.Fatalf("missing %v %q inside dialog %+v; access=%+v", role, label, dlg.Bounds, tt.AccessAll())
+	t.Fatalf("missing %v %q inside dialog %+v; access=%+v", role, label, dlg.Bounds, all)
 }
 
 func kmTestClickButtonNearText(t *testing.T, tt *ui.Tester, anchorText, btnLabel string) {

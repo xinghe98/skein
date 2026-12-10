@@ -11,7 +11,7 @@ import (
 // currentColor stroke-1.5 Lucide glyph, and no stray SVG escapes the table.
 func TestLucideIconsParseAndCoverDictionary(t *testing.T) {
 	want := []string{
-		"panel-left", "search", "list-filter", "folder-plus", "square-pen",
+		"panel-left", "panel-right", "square-terminal", "search", "list-filter", "folder-plus", "square-pen",
 		"settings", "monitor-smartphone", "folder-git-2", "git-fork", "git-branch",
 		"shield-check", "pencil-line", "shield-off", "list-checks", "refresh-cw",
 		"star", "star-filled", "arrow-up",

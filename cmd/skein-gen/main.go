@@ -64,9 +64,10 @@ type DesignTokensSpec struct {
 	Radius        RadiusTokens    `json:"radius"`
 	Stroke        StrokeTokens    `json:"stroke"`
 	Optical       OpticalTokens   `json:"optical"`
-	QR            QRTokens        `json:"qr"`
-	Buttons       ButtonTokens    `json:"buttons"`
-	Themes        []ThemeTokenSet `json:"themes"`
+	QR            QRTokens         `json:"qr"`
+	Buttons       ButtonTokens     `json:"buttons"`
+	Typography    TypographyTokens `json:"typography"`
+	Themes        []ThemeTokenSet  `json:"themes"`
 }
 
 type SpacingTokens struct {
@@ -130,6 +131,15 @@ type ButtonTokens struct {
 	LightSecondaryAlpha      float64 `json:"light_secondary_alpha"`
 	LightSecondaryHoverAlpha float64 `json:"light_secondary_hover_alpha"`
 	LightSecondaryActiveAlpha float64 `json:"light_secondary_active_alpha"`
+}
+
+type TypographyTokens struct {
+	UIFontFamily     string `json:"ui_font_family"`
+	UIFontAsset      string `json:"ui_font_asset"`
+	VFWeightRegular  int    `json:"vf_weight_regular"`
+	VFWeightMedium   int    `json:"vf_weight_medium"`
+	VFWeightSemibold int    `json:"vf_weight_semibold"`
+	VFWeightBold     int    `json:"vf_weight_bold"`
 }
 
 type ThemeTokenSet struct {
@@ -335,6 +345,10 @@ func GenerateAll(repoRoot string) ([]GeneratedFile, error) {
 	if err != nil {
 		return nil, err
 	}
+	fontAssetPath := filepath.Join(repoRoot, filepath.FromSlash(tokens.Typography.UIFontAsset))
+	if !fileExists(fontAssetPath) {
+		return nil, fmt.Errorf("design/tokens.json: typography.ui_font_asset %q does not exist at %s", tokens.Typography.UIFontAsset, fontAssetPath)
+	}
 
 	enCatalog, zhCatalog, sortedKeys, err := loadAndValidateMobileLocales(
 		filepath.Join(repoRoot, "locales", "mobile", "en-US.json"),
@@ -453,6 +467,9 @@ func loadAndValidateDesignTokens(path string) (DesignTokensSpec, error) {
 	if err := normalizeAndValidateButtons(&spec.Buttons); err != nil {
 		return DesignTokensSpec{}, err
 	}
+	if err := normalizeAndValidateTypography(&spec.Typography); err != nil {
+		return DesignTokensSpec{}, err
+	}
 
 	if len(spec.Themes) != len(canonicalThemeOrder) {
 		return DesignTokensSpec{}, fmt.Errorf("design/tokens.json: expected %d themes, got %d", len(canonicalThemeOrder), len(spec.Themes))
@@ -509,6 +526,31 @@ func normalizeAndValidateButtons(b *ButtonTokens) error {
 	for _, a := range alphas {
 		if a.val <= 0 || a.val >= 1 {
 			return fmt.Errorf("design/tokens.json: buttons.%s must be in (0, 1), got %v", a.name, a.val)
+		}
+	}
+	return nil
+}
+
+func normalizeAndValidateTypography(t *TypographyTokens) error {
+	t.UIFontFamily = strings.TrimSpace(t.UIFontFamily)
+	if t.UIFontFamily == "" {
+		return errors.New("design/tokens.json: typography.ui_font_family must not be empty")
+	}
+	t.UIFontAsset = strings.TrimSpace(filepath.ToSlash(t.UIFontAsset))
+	if t.UIFontAsset == "" || strings.HasPrefix(t.UIFontAsset, "/") || strings.Contains(t.UIFontAsset, "..") {
+		return fmt.Errorf("design/tokens.json: typography.ui_font_asset %q must be a safe repo-relative path", t.UIFontAsset)
+	}
+	lowerAsset := strings.ToLower(t.UIFontAsset)
+	if !strings.HasSuffix(lowerAsset, ".ttf") && !strings.HasSuffix(lowerAsset, ".otf") {
+		return fmt.Errorf("design/tokens.json: typography.ui_font_asset %q must end with .ttf or .otf", t.UIFontAsset)
+	}
+	weights := []int{t.VFWeightRegular, t.VFWeightMedium, t.VFWeightSemibold, t.VFWeightBold}
+	for i, w := range weights {
+		if w < 100 || w > 900 {
+			return fmt.Errorf("design/tokens.json: typography vf_weight[%d] = %d out of [100, 900]", i, w)
+		}
+		if i > 0 && w <= weights[i-1] {
+			return fmt.Errorf("design/tokens.json: typography vf weights must be strictly increasing (%v)", weights)
 		}
 	}
 	return nil
@@ -1063,14 +1105,25 @@ func generateDesktopTokensGo(spec DesignTokensSpec) ([]byte, error) {
 	w("\tLightSecondaryActiveAlpha float32\n")
 	w("}\n\n")
 
+	w("// GeneratedTypographyMetrics holds bundled UI typeface tokens from design/tokens.json.\n")
+	w("type GeneratedTypographyMetrics struct {\n")
+	w("\tUIFontFamily     string\n")
+	w("\tUIFontAsset      string\n")
+	w("\tVFWeightRegular  int\n")
+	w("\tVFWeightMedium   int\n")
+	w("\tVFWeightSemibold int\n")
+	w("\tVFWeightBold     int\n")
+	w("}\n\n")
+
 	w("// GeneratedTokenMetrics aggregates all non-color design tokens from design/tokens.json.\n")
 	w("type GeneratedTokenMetrics struct {\n")
-	w("\tSpacing GeneratedSpacingMetrics\n")
-	w("\tRadius  GeneratedRadiusMetrics\n")
-	w("\tStroke  GeneratedStrokeMetrics\n")
-	w("\tOptical GeneratedOpticalMetrics\n")
-	w("\tQR      GeneratedQRMetrics\n")
-	w("\tButtons GeneratedButtonMetrics\n")
+	w("\tSpacing    GeneratedSpacingMetrics\n")
+	w("\tRadius     GeneratedRadiusMetrics\n")
+	w("\tStroke     GeneratedStrokeMetrics\n")
+	w("\tOptical    GeneratedOpticalMetrics\n")
+	w("\tQR         GeneratedQRMetrics\n")
+	w("\tButtons    GeneratedButtonMetrics\n")
+	w("\tTypography GeneratedTypographyMetrics\n")
 	w("}\n\n")
 
 	w("// GeneratedThemePalette holds the canonical 26 hex color tokens for one built-in theme.\n")
@@ -1171,6 +1224,14 @@ func generateDesktopTokensGo(spec DesignTokensSpec) ([]byte, error) {
 	w("\t\tLightSecondaryAlpha:       %s,\n", formatGoFloat(spec.Buttons.LightSecondaryAlpha))
 	w("\t\tLightSecondaryHoverAlpha:  %s,\n", formatGoFloat(spec.Buttons.LightSecondaryHoverAlpha))
 	w("\t\tLightSecondaryActiveAlpha: %s,\n", formatGoFloat(spec.Buttons.LightSecondaryActiveAlpha))
+	w("\t},\n")
+	w("\tTypography: GeneratedTypographyMetrics{\n")
+	w("\t\tUIFontFamily:     %q,\n", spec.Typography.UIFontFamily)
+	w("\t\tUIFontAsset:      %q,\n", spec.Typography.UIFontAsset)
+	w("\t\tVFWeightRegular:  %d,\n", spec.Typography.VFWeightRegular)
+	w("\t\tVFWeightMedium:   %d,\n", spec.Typography.VFWeightMedium)
+	w("\t\tVFWeightSemibold: %d,\n", spec.Typography.VFWeightSemibold)
+	w("\t\tVFWeightBold:     %d,\n", spec.Typography.VFWeightBold)
 	w("\t},\n")
 	w("}\n\n")
 
@@ -1373,6 +1434,14 @@ func generateKotlinTokens(spec DesignTokensSpec) []byte {
 	w("    const val SecondaryBtnLightAlpha: Float = %sf\n", formatKotlinNumber(spec.Buttons.LightSecondaryAlpha))
 	w("    const val SecondaryBtnLightHoverAlpha: Float = %sf\n", formatKotlinNumber(spec.Buttons.LightSecondaryHoverAlpha))
 	w("    const val SecondaryBtnLightActiveAlpha: Float = %sf\n\n", formatKotlinNumber(spec.Buttons.LightSecondaryActiveAlpha))
+
+	w("    // Bundled UI typeface tokens (single-source from design/tokens.json).\n")
+	w("    const val UiFontFamily: String = %s\n", kotlinStringLiteral(spec.Typography.UIFontFamily))
+	w("    const val UiFontAsset: String = %s\n", kotlinStringLiteral(spec.Typography.UIFontAsset))
+	w("    const val UiFontVfWeightRegular: Int = %d\n", spec.Typography.VFWeightRegular)
+	w("    const val UiFontVfWeightMedium: Int = %d\n", spec.Typography.VFWeightMedium)
+	w("    const val UiFontVfWeightSemibold: Int = %d\n", spec.Typography.VFWeightSemibold)
+	w("    const val UiFontVfWeightBold: Int = %d\n\n", spec.Typography.VFWeightBold)
 
 	for _, th := range spec.Themes {
 		propName := snakeToUpperCamel(th.ID)
@@ -1631,7 +1700,14 @@ func generateSwiftWidgetColors(spec DesignTokensSpec) []byte {
 	w("    public static let primaryBtnLightBg: Color = SkeinWidgetPalette.srgb(0x%s)\n", spec.Buttons.LightPrimaryBg[1:])
 	w("    public static let primaryBtnLightHoverBg: Color = SkeinWidgetPalette.srgb(0x%s)\n", spec.Buttons.LightPrimaryHoverBg[1:])
 	w("    public static let primaryBtnLightActiveBg: Color = SkeinWidgetPalette.srgb(0x%s)\n", spec.Buttons.LightPrimaryActiveBg[1:])
-	w("    public static let primaryBtnLightText: Color = SkeinWidgetPalette.srgb(0x%s)\n", spec.Buttons.LightPrimaryText[1:])
+	w("    public static let primaryBtnLightText: Color = SkeinWidgetPalette.srgb(0x%s)\n\n", spec.Buttons.LightPrimaryText[1:])
+
+	w("    public static let uiFontFamily: String = %s\n", swiftStringLiteral(spec.Typography.UIFontFamily))
+	w("    public static let uiFontAsset: String = %s\n", swiftStringLiteral(spec.Typography.UIFontAsset))
+	w("    public static let uiFontVfWeightRegular: Int = %d\n", spec.Typography.VFWeightRegular)
+	w("    public static let uiFontVfWeightMedium: Int = %d\n", spec.Typography.VFWeightMedium)
+	w("    public static let uiFontVfWeightSemibold: Int = %d\n", spec.Typography.VFWeightSemibold)
+	w("    public static let uiFontVfWeightBold: Int = %d\n", spec.Typography.VFWeightBold)
 	w("}\n\n")
 
 	w("public struct SkeinWidgetPalette: Sendable, Equatable {\n")

@@ -72,14 +72,25 @@ type GeneratedButtonMetrics struct {
 	LightSecondaryActiveAlpha float32
 }
 
+// GeneratedTypographyMetrics holds bundled UI typeface tokens from design/tokens.json.
+type GeneratedTypographyMetrics struct {
+	UIFontFamily     string
+	UIFontAsset      string
+	VFWeightRegular  int
+	VFWeightMedium   int
+	VFWeightSemibold int
+	VFWeightBold     int
+}
+
 // GeneratedTokenMetrics aggregates all non-color design tokens from design/tokens.json.
 type GeneratedTokenMetrics struct {
-	Spacing GeneratedSpacingMetrics
-	Radius  GeneratedRadiusMetrics
-	Stroke  GeneratedStrokeMetrics
-	Optical GeneratedOpticalMetrics
-	QR      GeneratedQRMetrics
-	Buttons GeneratedButtonMetrics
+	Spacing    GeneratedSpacingMetrics
+	Radius     GeneratedRadiusMetrics
+	Stroke     GeneratedStrokeMetrics
+	Optical    GeneratedOpticalMetrics
+	QR         GeneratedQRMetrics
+	Buttons    GeneratedButtonMetrics
+	Typography GeneratedTypographyMetrics
 }
 
 // GeneratedThemePalette holds the canonical 26 hex color tokens for one built-in theme.
@@ -180,6 +191,14 @@ var generatedTokenMetrics = GeneratedTokenMetrics{
 		LightSecondaryAlpha:       0.05,
 		LightSecondaryHoverAlpha:  0.08,
 		LightSecondaryActiveAlpha: 0.11,
+	},
+	Typography: GeneratedTypographyMetrics{
+		UIFontFamily:     "MiSans",
+		UIFontAsset:      "design/fonts/ttf/MiSansVF.ttf",
+		VFWeightRegular:  330,
+		VFWeightMedium:   380,
+		VFWeightSemibold: 520,
+		VFWeightBold:     630,
 	},
 }
 

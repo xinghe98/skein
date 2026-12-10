@@ -95,6 +95,17 @@ func TestDesignTokensSingleSourceValidity(t *testing.T) {
 	if spec.Buttons != wantButtons {
 		t.Fatalf("buttons = %+v, want %+v", spec.Buttons, wantButtons)
 	}
+	wantTypography := TypographyTokens{
+		UIFontFamily:     "MiSans",
+		UIFontAsset:      "design/fonts/ttf/MiSansVF.ttf",
+		VFWeightRegular:  330,
+		VFWeightMedium:   380,
+		VFWeightSemibold: 520,
+		VFWeightBold:     630,
+	}
+	if spec.Typography != wantTypography {
+		t.Fatalf("typography = %+v, want %+v", spec.Typography, wantTypography)
+	}
 
 	// Verify 6 themes in exact BuiltinThemes() order.
 	wantThemes := []struct {
@@ -381,6 +392,13 @@ func TestGeneratedOutputsIdempotentAndCheckDetectsDrift(t *testing.T) {
 	copyFile("design/tokens.json")
 	copyFile("locales/mobile/en-US.json")
 	copyFile("locales/mobile/zh-CN.json")
+	fontDst := filepath.Join(tmp, "design", "fonts", "ttf", "MiSansVF.ttf")
+	if err := os.MkdirAll(filepath.Dir(fontDst), 0o755); err != nil {
+		t.Fatalf("mkdir font dir: %v", err)
+	}
+	if err := os.WriteFile(fontDst, []byte{0x00, 0x01, 0x00, 0x00}, 0o600); err != nil {
+		t.Fatalf("write stub font asset: %v", err)
+	}
 
 	mobileEntries, err := os.ReadDir(filepath.Join(root, "pkg", "mobile"))
 	if err != nil {

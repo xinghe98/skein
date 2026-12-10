@@ -21,6 +21,8 @@ var iconFiles = []struct {
 	dst  **ui.SVG
 }{
 	{"panel-left.svg", &iconPanelLeft},
+	{"panel-right.svg", &iconPanelRight},
+	{"square-terminal.svg", &iconSquareTerminal},
 	{"search.svg", &iconSearch},
 	{"list-filter.svg", &iconListFilter},
 	{"folder-plus.svg", &iconFolderPlus},
@@ -45,6 +47,8 @@ var iconFiles = []struct {
 
 var (
 	iconPanelLeft         *ui.SVG // collapse / expand sidebar
+	iconPanelRight        *ui.SVG // toggle right review panel
+	iconSquareTerminal    *ui.SVG // toggle bottom terminal drawer
 	iconSearch            *ui.SVG // sidebar search
 	iconListFilter        *ui.SVG // quick picker (Ctrl+P)
 	iconFolderPlus        *ui.SVG // open project (Ctrl+O)

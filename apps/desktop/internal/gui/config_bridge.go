@@ -387,6 +387,7 @@ func (app *App) setThemeCatalog(list []ThemeSpec) {
 		prevName = app.themes[app.themeIdx].Name
 	}
 	app.themes = list
+	app.renderThemes = prepareRenderThemeCatalog(list)
 	if prevName != "" {
 		app.selectThemeByName(prevName)
 	}

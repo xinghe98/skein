@@ -54,6 +54,10 @@ func main() {
 
 	applyDebugAppName()
 
+	if err := gui.EnsureBuiltinFontsRegistered(); err != nil {
+		log.Printf("skein: builtin UI font registration warning: %v", err)
+	}
+
 	mygo.App.WhenReady(func() {
 		applyDebugDockIcon()
 		if *initLocale != "" {

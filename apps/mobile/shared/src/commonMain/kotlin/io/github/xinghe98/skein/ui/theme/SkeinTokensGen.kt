@@ -101,6 +101,14 @@ object SkeinGeneratedTokens {
     const val SecondaryBtnLightHoverAlpha: Float = 0.08f
     const val SecondaryBtnLightActiveAlpha: Float = 0.11f
 
+    // Bundled UI typeface tokens (single-source from design/tokens.json).
+    const val UiFontFamily: String = "MiSans"
+    const val UiFontAsset: String = "design/fonts/ttf/MiSansVF.ttf"
+    const val UiFontVfWeightRegular: Int = 330
+    const val UiFontVfWeightMedium: Int = 380
+    const val UiFontVfWeightSemibold: Int = 520
+    const val UiFontVfWeightBold: Int = 630
+
     val T3Dark: GeneratedThemePalette = GeneratedThemePalette(
         id = "t3_dark",
         name = "T3 Dark",

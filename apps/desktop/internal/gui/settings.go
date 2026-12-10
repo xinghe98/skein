@@ -1036,7 +1036,7 @@ func (app *App) renderSettingRowPeerPolicy(_ ThemeSpec) {
 										s.When(isActive, s.FontWeight(s.Bold)),
 									)
 								ui.Text(opt.Desc).
-									Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
+									Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 							})
 						})
 					}

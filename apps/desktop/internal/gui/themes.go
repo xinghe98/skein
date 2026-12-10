@@ -360,6 +360,9 @@ func finalizeThemeSpec(spec ThemeSpec) ThemeSpec {
 		spec.UI = &base
 	}
 	u := spec.UI
+	if u.Font == "" {
+		u.Font = platformDefaultUIFont()
+	}
 	tok := spec.Tokens
 
 	if tok.InsetFrameBg.A == 0 {
@@ -832,6 +835,7 @@ func uiThemeFromGeneratedPalette(p GeneratedThemePalette, radius float32) ui.The
 	t.TextMuted = style.Hex(p.TextMuted)
 	t.Radius = radius
 	t.Spacing = 3
+	t.Font = platformDefaultUIFont()
 	t.InactiveAccent = t.Accent
 	return t
 }

@@ -32,7 +32,6 @@ import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.skeinString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
@@ -212,7 +211,7 @@ fun SkeinPill(
             style = if (monospace) {
                 SkeinTypographyTokens.monoSmall
             } else {
-                MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.SansSerif)
+                MaterialTheme.typography.labelMedium
             },
             fontWeight = FontWeight.Medium,
             maxLines = 1,

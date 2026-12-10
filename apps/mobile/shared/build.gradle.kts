@@ -87,6 +87,8 @@ android {
     namespace = "io.github.xinghe98.skein.shared"
     compileSdk = 35
 
+    sourceSets["main"].assets.srcDir(rootProject.file("../../design/fonts/ttf"))
+
     defaultConfig {
         minSdk = 26
         buildConfigField("boolean", "HAS_GOMOBILE_AAR", hasGomobileAar.toString())

@@ -325,6 +325,7 @@ type App struct {
 
 	// Theme & i18n state
 	themes             []ThemeSpec
+	renderThemes       []ThemeSpec
 	themeIdx           int
 	localeOverride     string
 	localePinnedByUser bool
@@ -511,6 +512,8 @@ type App struct {
 
 // New constructs a new App and wires all interactive capabilities into ActionRegistry.
 func New(opts Options) *App {
+	_ = EnsureBuiltinFontsRegistered()
+
 	var (
 		projects  []*projectGroup
 		diffFiles []protocol.DiffFileStat
@@ -606,6 +609,7 @@ func New(opts Options) *App {
 		terminalOpen:               false,
 		terminalHeight:             ui.NewSignal(float32(210)),
 		themes:                     BuiltinThemes(),
+		renderThemes:               prepareRenderThemeCatalog(BuiltinThemes()),
 		themeIdx:                   0,
 		localeOverride:             opts.InitialLocale,
 		vim:                        eng,
@@ -1898,8 +1902,16 @@ func (app *App) FlushVimTimeoutForTest(now time.Time) { app.flushExpiredVimTimeo
 // FlushPTYTimeoutForTest advances pending PTY escape-prefix passthrough to now on the caller goroutine.
 func (app *App) FlushPTYTimeoutForTest(now time.Time) { app.flushExpiredPTYPrefix(now) }
 
-func (app *App) currentTheme() ThemeSpec {
+func (app *App) rawCurrentTheme() ThemeSpec {
 	return app.themes[app.themeIdx%len(app.themes)]
+}
+
+func (app *App) currentTheme() ThemeSpec {
+	idx := app.themeIdx % len(app.themes)
+	if len(app.renderThemes) == len(app.themes) {
+		return app.renderThemes[idx]
+	}
+	return prepareRenderTheme(app.themes[idx])
 }
 
 func (app *App) effectiveLocale() string {
@@ -4828,6 +4840,8 @@ func (app *App) View() {
 		app.uiCtxMu.Unlock()
 	})
 
+	configurePlatformRootSurface(c)
+
 	// Follow theme changes reactively without rebuilding the shell tree.
 	ui.Effect(func() {
 		app.themeRev.Get()
@@ -4850,6 +4864,9 @@ func (app *App) View() {
 			style.Background(func() style.Color {
 				app.themeRev.Get()
 				app.shellRev.Get()
+				if platformUseGrayscaleTextBackdrop() {
+					return style.Transparent
+				}
 				spec := app.currentTheme()
 				if app.insetCards && !app.settingsOpen {
 					return spec.Tokens.InsetFrameBg
@@ -4867,6 +4884,16 @@ func (app *App) View() {
 			})
 		}).
 		TextInputClient(app.rootInputClient())
+	if platformUseGrayscaleTextBackdrop() {
+		root.Draw(func(p *ui.Painter, r ui.Rect) {
+			raw := app.rawCurrentTheme()
+			bg := raw.UI.Background
+			if app.insetCards && !app.settingsOpen {
+				bg = raw.Tokens.InsetFrameBg
+			}
+			p.Fill(r, bg, 0)
+		})
+	}
 
 	strictModalFn := func() bool {
 		app.overlayRev.Get()
