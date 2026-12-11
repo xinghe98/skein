@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -70,6 +71,7 @@ import androidx.compose.material.icons.outlined.Unarchive
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -78,17 +80,22 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -104,6 +111,9 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -114,6 +124,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.github.xinghe98.skein.bridge.DemoPreviewBridgeClient
 import io.github.xinghe98.skein.i18n.SkeinStr
@@ -180,10 +191,10 @@ import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
 import io.github.xinghe98.skein.ui.theme.Space1
 import io.github.xinghe98.skein.ui.theme.Space2
 import io.github.xinghe98.skein.ui.theme.SpaceTight
-import io.github.xinghe98.skein.ui.theme.borderEmphasisWidth
 import io.github.xinghe98.skein.ui.theme.glyphStrokeWeight
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
 import io.github.xinghe98.skein.ui.theme.skeinPressScale
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.ui.tooling.preview.Preview
@@ -730,6 +741,290 @@ internal fun buildInterleavedTimelineItems(
     return merged
 }
 
+// -----------------------------------------------------------------------------
+// Desktop-Parity Timeline Auto-Scroll & Send-Scroll State Machine
+// -----------------------------------------------------------------------------
+
+internal const val TIMELINE_BOTTOM_ANCHOR_KEY = "__timeline_bottom_anchor__"
+
+internal data class TimelineAutoScrollSignature(
+    val sessionId: String,
+    val itemCount: Int,
+    val lastItemKey: String,
+    val userAndOptimisticCount: Int,
+    val tailContentWeight: Int,
+    val queuedCount: Int,
+    val isRunning: Boolean,
+)
+
+private fun timelineItemContentWeight(item: TimelineDisplayItem): Int =
+    when (item) {
+        is TimelineDisplayItem.AssistantTurnBlock -> {
+            val msgWeight = (item.message?.content?.length ?: 0) + (if (!item.isSyntheticPlaceholder) 5 else 0)
+            val thoughtWeight = item.thoughts.sumOf { tb ->
+                tb.content.length + 11 + (if (tb.completed) 17 else 0)
+            }
+            val toolWeight = item.toolCalls.sumOf { tc ->
+                tc.name.length + tc.output.length + tc.additions + tc.deletions + 31 +
+                    (if (isToolCallActive(tc.status)) 0 else 19)
+            }
+            val completedActivities = (item.activitySummary.totalCount - item.activitySummary.activeCount)
+                .coerceAtLeast(0)
+            val activityWeight = item.activitySummary.totalCount * 23 +
+                completedActivities * 13 +
+                item.activitySummary.editedFileCount * 7 +
+                item.activitySummary.failedCount * 5 +
+                item.activitySummary.items.sumOf { act ->
+                    act.title.length + act.summary.length + act.output.length + act.command.length +
+                        act.filePaths.size * 7 + (if (act.active || isToolCallActive(act.status)) 0 else 11)
+                }
+            val workLogWeight = item.regularWorkLogs.sumOf { wl ->
+                wl.title.length + wl.summary.length + 11 + (if (isToolCallActive(wl.status)) 0 else 7)
+            } + item.pinnedSubagents.sumOf { wl ->
+                wl.title.length + wl.summary.length + 19 + (if (isToolCallActive(wl.status)) 0 else 7)
+            }
+            val diffWeight = if (item.showDiffSummary) {
+                29 + item.diffFilesCount * 5 + item.diffAdditions + item.diffDeletions
+            } else {
+                0
+            }
+            msgWeight + thoughtWeight + toolWeight + activityWeight + workLogWeight + diffWeight
+        }
+        is TimelineDisplayItem.UserTurnItem -> {
+            item.message.content.length +
+                item.message.attachments.size * 13 +
+                item.message.annotations.size * 17
+        }
+        is TimelineDisplayItem.OptimisticTurnItem -> {
+            item.optimistic.text.length +
+                item.optimistic.attachments.size * 13 +
+                item.optimistic.annotations.size * 17 +
+                (if (item.optimistic.deliveryFailed) 23 else 0)
+        }
+        is TimelineDisplayItem.PeerMessageItem -> {
+            item.peerMessage.body.length + item.peerMessage.artifacts.size * 11
+        }
+        is TimelineDisplayItem.SystemMessageItem -> item.message.content.length
+        is TimelineDisplayItem.SessionErrorItem -> item.payload.error.message.length
+    }
+
+internal fun computeTimelineAutoScrollSignature(
+    sessionId: String,
+    items: List<TimelineDisplayItem>,
+    queuedCount: Int,
+    isRunning: Boolean,
+): TimelineAutoScrollSignature {
+    var userAndOptCount = 0
+    items.forEach { item ->
+        if (item is TimelineDisplayItem.UserTurnItem || item is TimelineDisplayItem.OptimisticTurnItem) {
+            userAndOptCount++
+        }
+    }
+    val tailStart = (items.size - 3).coerceAtLeast(0)
+    var tailWeight = 0
+    for (idx in tailStart until items.size) {
+        tailWeight += timelineItemContentWeight(items[idx])
+    }
+    return TimelineAutoScrollSignature(
+        sessionId = sessionId,
+        itemCount = items.size,
+        lastItemKey = items.lastOrNull()?.key.orEmpty(),
+        userAndOptimisticCount = userAndOptCount,
+        tailContentWeight = tailWeight,
+        queuedCount = queuedCount,
+        isRunning = isRunning,
+    )
+}
+
+@Stable
+private class TimelineAutoScrollController(
+    private val getAutoFollow: () -> Boolean,
+    val nestedScrollConnection: NestedScrollConnection,
+    val onUserMessageSubmitted: () -> Unit,
+    val jumpToBottom: (CoroutineScope) -> Unit,
+) {
+    val autoFollow: Boolean
+        get() = getAutoFollow()
+}
+
+@Composable
+private fun rememberTimelineAutoScrollController(
+    sessionKey: String,
+    listState: LazyListState,
+    items: List<TimelineDisplayItem>,
+    queuedCount: Int,
+    isRunning: Boolean,
+    composerDockHeight: Dp,
+    isChatPaneActive: Boolean = true,
+    isSearchActive: Boolean = false,
+    reducedMotion: Boolean = false,
+): TimelineAutoScrollController {
+    val autoScrollSig = remember(sessionKey, items, queuedCount, isRunning) {
+        computeTimelineAutoScrollSignature(
+            sessionId = sessionKey,
+            items = items,
+            queuedCount = queuedCount,
+            isRunning = isRunning,
+        )
+    }
+
+    var autoFollow by remember(sessionKey) { mutableStateOf(true) }
+    var hasInitialScrolled by remember(sessionKey) { mutableStateOf(false) }
+    var sendScrollTrigger by remember(sessionKey) { mutableIntStateOf(0) }
+    var prevUserTurnCount by remember(sessionKey) { mutableIntStateOf(-1) }
+    var isSendAnimating by remember(sessionKey) { mutableStateOf(false) }
+    var userScrollingTowardLatest by remember(sessionKey) { mutableStateOf(false) }
+
+    val currentItemCount by rememberUpdatedState(items.size)
+    val currentReducedMotion by rememberUpdatedState(reducedMotion)
+    val currentSig by rememberUpdatedState(autoScrollSig)
+
+    val nestedScrollConnection = remember(sessionKey, listState) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                // Finger dragging downward (available.y > 3f) scrolls viewport UP toward older history:
+                // immediately disengage autoFollow so user reading history is never hijacked.
+                if (source == NestedScrollSource.UserInput) {
+                    if (available.y > 3f) {
+                        userScrollingTowardLatest = false
+                        if (listState.canScrollBackward || listState.canScrollForward) {
+                            autoFollow = false
+                        }
+                    } else if (available.y < -3f) {
+                        userScrollingTowardLatest = true
+                    }
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource,
+            ): Offset {
+                if (source == NestedScrollSource.UserInput &&
+                    userScrollingTowardLatest &&
+                    !listState.canScrollForward
+                ) {
+                    autoFollow = true
+                }
+                return Offset.Zero
+            }
+        }
+    }
+
+    // Re-engage autoFollow automatically when a user downward scroll/fling reaches the bottom
+    LaunchedEffect(sessionKey, listState) {
+        snapshotFlow {
+            Triple(listState.isScrollInProgress, listState.canScrollForward, listState.canScrollBackward)
+        }.collect { (_, canForward, canBackward) ->
+            if (!hasInitialScrolled || currentItemCount == 0) return@collect
+            if (!canForward && (!canBackward || userScrollingTowardLatest)) {
+                autoFollow = true
+            }
+        }
+    }
+
+    // 1) Initial Session Entry Scroll
+    LaunchedEffect(sessionKey, isChatPaneActive, items.isNotEmpty()) {
+        if (isChatPaneActive && items.isNotEmpty() && !hasInitialScrolled) {
+            val targetIdx = currentItemCount
+            listState.scrollToItem(targetIdx)
+            hasInitialScrolled = true
+            autoFollow = true
+            prevUserTurnCount = currentSig.userAndOptimisticCount
+        }
+    }
+
+    // 2a) Detect external / optimistic user turn advancement even if submitted outside composer button
+    LaunchedEffect(sessionKey, autoScrollSig.userAndOptimisticCount) {
+        if (hasInitialScrolled &&
+            prevUserTurnCount >= 0 &&
+            autoScrollSig.userAndOptimisticCount > prevUserTurnCount
+        ) {
+            autoFollow = true
+            userScrollingTowardLatest = true
+            sendScrollTrigger++
+        }
+        prevUserTurnCount = autoScrollSig.userAndOptimisticCount
+    }
+
+    // 2b) User Sends Message -> Smooth Upward Page Scroll placing new user prompt above composer dock
+    LaunchedEffect(sessionKey, sendScrollTrigger) {
+        if (sendScrollTrigger > 0 && currentItemCount > 0) {
+            autoFollow = true
+            userScrollingTowardLatest = true
+            withFrameNanos { }
+            val anchorIdx = currentItemCount.coerceAtLeast(
+                (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0),
+            )
+            if (currentReducedMotion) {
+                listState.scrollToItem(anchorIdx)
+            } else {
+                isSendAnimating = true
+                try {
+                    listState.animateScrollToItem(anchorIdx)
+                } finally {
+                    isSendAnimating = false
+                }
+                if (autoFollow && currentItemCount > 0) {
+                    listState.scrollToItem(currentItemCount)
+                }
+            }
+        }
+    }
+
+    // 3) Continuous Agent Streaming Follow (instant scrollToItem prevents 60fps spring-cancel jitter)
+    LaunchedEffect(sessionKey, isChatPaneActive, autoScrollSig, composerDockHeight) {
+        if (hasInitialScrolled &&
+            autoFollow &&
+            !isSendAnimating &&
+            isChatPaneActive &&
+            !isSearchActive &&
+            currentItemCount > 0
+        ) {
+            withFrameNanos { }
+            if (!autoFollow || isSendAnimating || currentItemCount == 0) return@LaunchedEffect
+            val anchorIdx = currentItemCount.coerceAtLeast(
+                (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0),
+            )
+            val anchorVisible = listState.layoutInfo.visibleItemsInfo
+                .lastOrNull()?.key == TIMELINE_BOTTOM_ANCHOR_KEY
+            if (listState.canScrollForward || !anchorVisible) {
+                listState.scrollToItem(anchorIdx)
+            }
+        }
+    }
+
+    return remember(sessionKey, listState) {
+        TimelineAutoScrollController(
+            getAutoFollow = { autoFollow },
+            nestedScrollConnection = nestedScrollConnection,
+            onUserMessageSubmitted = {
+                autoFollow = true
+                userScrollingTowardLatest = true
+                sendScrollTrigger++
+            },
+            jumpToBottom = { scope ->
+                autoFollow = true
+                userScrollingTowardLatest = true
+                if (currentItemCount > 0) {
+                    scope.launch {
+                        val anchorIdx = currentItemCount.coerceAtLeast(
+                            (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0),
+                        )
+                        if (currentReducedMotion) {
+                            listState.scrollToItem(anchorIdx)
+                        } else {
+                            listState.animateScrollToItem(anchorIdx)
+                        }
+                    }
+                }
+            },
+        )
+    }
+}
+
 private enum class ThreadPane {
     CHAT,
     DIFF,
@@ -914,9 +1209,24 @@ fun ThreadWorkspaceScreen(
             if (timelineItemMatchesQuery(item, q)) idx else null
         }
     }
-    val listState = rememberLazyListState()
+    val activeSessionKey = session?.id.orEmpty()
+    val listState = key(activeSessionKey) { rememberLazyListState() }
     val coroutineScope = rememberCoroutineScope()
     val density = LocalDensity.current
+    var composerDockHeight by remember(activeSessionKey) { mutableStateOf(132.dp) }
+    val effectivePane = if (showReviewTabs) activePane else ThreadPane.CHAT
+
+    val autoScrollController = rememberTimelineAutoScrollController(
+        sessionKey = activeSessionKey,
+        listState = listState,
+        items = renderableTimelineItems,
+        queuedCount = timeline?.queuedTurns?.size ?: 0,
+        isRunning = isRunning,
+        composerDockHeight = composerDockHeight,
+        isChatPaneActive = session != null && effectivePane == ThreadPane.CHAT,
+        isSearchActive = searchQuery.isNotBlank(),
+        reducedMotion = reducedMotion,
+    )
 
     val isHeaderScrolled by remember(listState, activePane) {
         derivedStateOf {
@@ -926,13 +1236,14 @@ fun ThreadWorkspaceScreen(
     }
     val headerBgColor by animateColorAsState(
         targetValue = if (isHeaderScrolled) {
-            MaterialTheme.colorScheme.surfaceContainerHigh
+            colors.headerBg
         } else {
             colors.background
         },
         animationSpec = SkeinMotion.defaultEffectsSpec(reducedMotion),
         label = "thread-header-bg",
     )
+    val hasAttachedHeaderSubBar = session != null && (showReviewTabs || searchOpen)
 
     LaunchedEffect(searchMatchedIndices, searchMatchCursor) {
         if (searchMatchedIndices.isNotEmpty()) {
@@ -971,6 +1282,7 @@ fun ThreadWorkspaceScreen(
             totalDeletions = totalDeletions,
             hasCommitConflicts = uiState.commitConflictFiles.isNotEmpty(),
             headerColor = headerBgColor,
+            showBottomHairline = isHeaderScrolled && !hasAttachedHeaderSubBar,
             searchOpen = searchOpen,
             showBackButton = showBackButton,
             showCommitButton = showCommitButton,
@@ -1105,12 +1417,18 @@ fun ThreadWorkspaceScreen(
                 )
             }
         }
+        if (isHeaderScrolled && hasAttachedHeaderSubBar) {
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = SkeinTheme.tokens.hairlineBorder,
+            )
+        }
 
         // Main Workspace Content (Directional Tab AnimatedContent — strictly NO outer HorizontalPager!)
         if (session != null) {
             val sid = session.id
             AnimatedContent(
-                targetState = if (showReviewTabs) activePane else ThreadPane.CHAT,
+                targetState = effectivePane,
                 transitionSpec = {
                     SkeinMotion.tabSwitchTransition(
                         direction = targetState.ordinal - initialState.ordinal,
@@ -1127,30 +1445,26 @@ fun ThreadWorkspaceScreen(
                         val expandedThoughts = remember(sid) { mutableStateMapOf<String, Boolean>() }
                         val expandedTools = remember(sid) { mutableStateMapOf<String, Boolean>() }
                         val expandedActivityItems = remember(sid) { mutableStateMapOf<String, Boolean>() }
-                        var composerDockHeight by remember { mutableStateOf(132.dp) }
 
-                        val showJumpToBottom by remember(listState, renderableTimelineItems.size) {
+                        val showJumpToBottom by remember(listState, renderableTimelineItems.size, searchQuery) {
                             derivedStateOf {
-                                val layout = listState.layoutInfo
-                                val total = layout.totalItemsCount
-                                if (total <= 1) {
-                                    false
-                                } else {
-                                    val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: 0
-                                    lastVisible < total - 1
-                                }
+                                renderableTimelineItems.isNotEmpty() &&
+                                    listState.canScrollForward &&
+                                    (!autoScrollController.autoFollow || searchQuery.isNotBlank())
                             }
                         }
 
                         Box(modifier = Modifier.fillMaxSize()) {
                             LazyColumn(
                                 state = listState,
-                                modifier = Modifier.fillMaxSize(),
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .nestedScroll(autoScrollController.nestedScrollConnection),
                                 contentPadding = PaddingValues(
                                     start = 16.dp,
                                     end = 16.dp,
                                     top = 12.dp,
-                                    bottom = composerDockHeight + 28.dp,
+                                    bottom = composerDockHeight + 24.dp,
                                 ),
                                 verticalArrangement = Arrangement.spacedBy(16.dp),
                             ) {
@@ -1228,6 +1542,12 @@ fun ThreadWorkspaceScreen(
                                         }
                                     }
                                 }
+
+                                if (renderableTimelineItems.isNotEmpty()) {
+                                    item(key = TIMELINE_BOTTOM_ANCHOR_KEY) {
+                                        Spacer(modifier = Modifier.height(1.dp))
+                                    }
+                                }
                             }
 
                             // Soft bottom gradient scrim (melts transcript cleanly under composer)
@@ -1259,16 +1579,10 @@ fun ThreadWorkspaceScreen(
                                 SkeinTonalCircleButton(
                                     icon = Icons.Outlined.ArrowDownward,
                                     contentDescription = null,
-                                    onClick = {
-                                        if (renderableTimelineItems.isNotEmpty()) {
-                                            coroutineScope.launch {
-                                                listState.animateScrollToItem(renderableTimelineItems.lastIndex)
-                                            }
-                                        }
-                                    },
-                                    size = 38.dp,
-                                    iconSize = 18.dp,
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    onClick = { autoScrollController.jumpToBottom(coroutineScope) },
+                                    size = 36.dp,
+                                    iconSize = 17.dp,
+                                    containerColor = SkeinTheme.elevatedBg,
                                     contentColor = colors.text,
                                 )
                             }
@@ -1317,7 +1631,10 @@ fun ThreadWorkspaceScreen(
                                     canSteer = session.capabilities.canSteer,
                                     isRunning = isRunning,
                                     onOpenPlanTab = { activePane = ThreadPane.PLAN },
-                                    onPromoteQueuedTurn = { qid -> actions.onPromoteQueuedTurn(sid, qid) },
+                                    onPromoteQueuedTurn = { qid ->
+                                        autoScrollController.onUserMessageSubmitted()
+                                        actions.onPromoteQueuedTurn(sid, qid)
+                                    },
                                     onDequeueTurn = { qid -> actions.onDequeueTurn(sid, qid) },
                                     onApproveOnce = { req ->
                                         actions.onRespondApproval(req, ProtocolConstants.DECISION_APPROVE_ONCE)
@@ -1392,6 +1709,7 @@ fun ThreadWorkspaceScreen(
                                         val trimmed = composerText.trim()
                                         if (trimmed.isNotEmpty()) {
                                             val atts = composerAttachments.toList()
+                                            autoScrollController.onUserMessageSubmitted()
                                             if (isRunning && !session.capabilities.canSteer) {
                                                 // Automatic fallback to Queue when harness cannot steer
                                                 actions.onQueueTurn(sid, trimmed, atts)
@@ -1405,6 +1723,7 @@ fun ThreadWorkspaceScreen(
                                     onQueueTurn = {
                                         val trimmed = composerText.trim()
                                         if (trimmed.isNotEmpty()) {
+                                            autoScrollController.onUserMessageSubmitted()
                                             actions.onQueueTurn(sid, trimmed, composerAttachments.toList())
                                             composerText = ""
                                             composerAttachments.clear()
@@ -1819,6 +2138,7 @@ private fun ThreadDualLayerHeader(
     totalDeletions: Int,
     hasCommitConflicts: Boolean,
     headerColor: Color,
+    showBottomHairline: Boolean,
     searchOpen: Boolean,
     showBackButton: Boolean,
     showCommitButton: Boolean,
@@ -1842,6 +2162,7 @@ private fun ThreadDualLayerHeader(
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
     val scheme = MaterialTheme.colorScheme
+    val controlInk = if (colors.isDark) colors.accent else tokens.primaryBtnBg
 
     val subtitleText = remember(projectName, hostName) {
         when {
@@ -1885,18 +2206,19 @@ private fun ThreadDualLayerHeader(
                 if (session != null && renamingActive) {
                     Surface(
                         modifier = Modifier.weight(1f),
-                        shape = CircleShape,
-                        color = scheme.surfaceContainerHighest,
+                        shape = RoundedCornerShape(10.dp),
+                        color = SkeinTheme.cardBg,
+                        border = BorderStroke(0.5.dp, tokens.hairlineBorder),
                     ) {
                         BasicTextField(
                             value = renameDraft,
                             onValueChange = onRenameDraftChange,
                             singleLine = true,
                             textStyle = MaterialTheme.typography.titleMedium.copy(color = colors.text),
-                            cursorBrush = SolidColor(colors.accent),
+                            cursorBrush = SolidColor(controlInk),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
                         )
                     }
                     SkeinTonalCircleButton(
@@ -1972,29 +2294,49 @@ private fun ThreadDualLayerHeader(
                             onClick = onOpenCommitSheet,
                             shape = CircleShape,
                             color = if (hasCommitConflicts) {
-                                lerp(scheme.surfaceContainerHighest, tokens.statusFailed, 0.22f)
+                                lerp(SkeinTheme.cardBg, tokens.statusFailed, 0.16f)
                             } else {
-                                scheme.surfaceContainerHighest
+                                tokens.primaryBtnBg
+                            },
+                            contentColor = if (hasCommitConflicts) {
+                                tokens.statusFailed
+                            } else {
+                                tokens.primaryBtnText
+                            },
+                            border = if (hasCommitConflicts) {
+                                BorderStroke(0.5.dp, tokens.statusFailed.copy(alpha = 0.55f))
+                            } else {
+                                null
                             },
                             pressedScale = 0.95f,
                         ) {
                             Row(
                                 modifier = Modifier
                                     .defaultMinSize(minHeight = 30.dp)
-                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                    .padding(horizontal = 11.dp, vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(SpaceTight),
                             ) {
                                 Text(
                                     text = skeinString(SkeinStr.thread_action_commit),
-                                    color = if (hasCommitConflicts) tokens.statusFailed else colors.text,
+                                    color = if (hasCommitConflicts) tokens.statusFailed else tokens.primaryBtnText,
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     softWrap = false,
                                 )
                                 if (totalAdditions > 0 || totalDeletions > 0) {
-                                    DiffStatsText(additions = totalAdditions, deletions = totalDeletions)
+                                    if (hasCommitConflicts) {
+                                        DiffStatsText(additions = totalAdditions, deletions = totalDeletions)
+                                    } else {
+                                        Text(
+                                            text = "+$totalAdditions -$totalDeletions",
+                                            color = tokens.primaryBtnText.copy(alpha = 0.82f),
+                                            style = SkeinTypographyTokens.monoSmall,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -2008,11 +2350,11 @@ private fun ThreadDualLayerHeader(
                             size = 36.dp,
                             iconSize = 20.dp,
                             containerColor = if (searchOpen) {
-                                scheme.secondaryContainer
+                                tokens.secondaryBtnBg
                             } else {
                                 Color.Transparent
                             },
-                            contentColor = if (searchOpen) colors.accent else colors.text,
+                            contentColor = if (searchOpen) controlInk else colors.text,
                         )
 
                         Box {
@@ -2028,8 +2370,9 @@ private fun ThreadDualLayerHeader(
                             DropdownMenu(
                                 expanded = overflowExpanded,
                                 onDismissRequest = { onToggleOverflow(false) },
-                                shape = RoundedCornerShape(22.dp),
+                                shape = RoundedCornerShape(14.dp),
                                 containerColor = SkeinTheme.sheetBg,
+                                border = BorderStroke(0.5.dp, tokens.hairlineBorder),
                             ) {
                                 DropdownMenuItem(
                                     text = {
@@ -2154,6 +2497,12 @@ private fun ThreadDualLayerHeader(
                     }
                 }
             }
+            if (showBottomHairline) {
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = tokens.hairlineBorder,
+                )
+            }
         }
     }
 }
@@ -2171,6 +2520,7 @@ private fun ThreadSearchStrip(
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
+    val controlInk = if (colors.isDark) colors.accent else tokens.primaryBtnBg
     Surface(
         modifier = Modifier.fillMaxWidth(),
         color = containerColor,
@@ -2184,14 +2534,15 @@ private fun ThreadSearchStrip(
         ) {
             Surface(
                 modifier = Modifier.weight(1f),
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                shape = RoundedCornerShape(11.dp),
+                color = SkeinTheme.chipBg,
+                border = BorderStroke(0.5.dp, tokens.hairlineBorder),
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .defaultMinSize(minHeight = 40.dp)
-                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                        .defaultMinSize(minHeight = 38.dp)
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -2199,7 +2550,7 @@ private fun ThreadSearchStrip(
                         imageVector = Icons.Outlined.Search,
                         contentDescription = null,
                         tint = colors.textMuted,
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(17.dp),
                     )
                     Box(
                         modifier = Modifier.weight(1f),
@@ -2219,7 +2570,7 @@ private fun ThreadSearchStrip(
                             onValueChange = onQueryChanged,
                             singleLine = true,
                             textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.text),
-                            cursorBrush = SolidColor(colors.accent),
+                            cursorBrush = SolidColor(controlInk),
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
@@ -2231,7 +2582,7 @@ private fun ThreadSearchStrip(
                                     (activeMatchIndex + 1).coerceIn(1, matchCount),
                                     matchCount,
                                 ),
-                                accentColor = colors.accent,
+                                accentColor = if (colors.isDark) colors.accent else colors.text,
                                 monospace = true,
                             )
                         } else {
@@ -2251,7 +2602,7 @@ private fun ThreadSearchStrip(
                 enabled = matchCount > 0,
                 size = 34.dp,
                 iconSize = 18.dp,
-                containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                containerColor = tokens.secondaryBtnBg,
             )
             SkeinTonalCircleButton(
                 icon = Icons.Outlined.KeyboardArrowDown,
@@ -2260,7 +2611,7 @@ private fun ThreadSearchStrip(
                 enabled = matchCount > 0,
                 size = 34.dp,
                 iconSize = 18.dp,
-                containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                containerColor = tokens.secondaryBtnBg,
             )
             SkeinTonalCircleButton(
                 icon = Icons.Outlined.Close,
@@ -2292,11 +2643,16 @@ private fun UserChatBubbleSurface(
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
-    val bubbleBg = MaterialTheme.colorScheme.surfaceContainerHigh
-    val highlightBg = lerp(bubbleBg, colors.accent, 0.28f)
-    val bubbleShape = RoundedCornerShape(22.dp)
+    val bubbleBg = if (colors.isDark) {
+        MaterialTheme.colorScheme.surfaceContainerHigh
+    } else {
+        colors.surfaceHover
+    }
+    val highlightBg = lerp(bubbleBg, colors.accent, 0.24f)
+    val bubbleShape = RoundedCornerShape(18.dp)
+    val effectiveBorder = border ?: BorderStroke(0.5.dp, tokens.hairlineBorder.copy(alpha = if (colors.isDark) 0.5f else 0.7f))
 
-    // Right-aligned soft tonal bubble (zero boxy 1px border)
+    // Right-aligned crisp iOS chat bubble
     Surface(
         modifier = modifier.then(
             if (onClick != null) {
@@ -2309,10 +2665,10 @@ private fun UserChatBubbleSurface(
         ),
         shape = bubbleShape,
         color = bubbleBg,
-        border = border,
+        border = effectiveBorder,
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp),
+            modifier = Modifier.padding(horizontal = 15.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (steered || attachments.isNotEmpty() || annotations.isNotEmpty()) {
@@ -2329,7 +2685,11 @@ private fun UserChatBubbleSurface(
                     attachments.forEach { att ->
                         val base = att.path.substringAfterLast('/').ifBlank { att.path }
                         val label = if (att.startLine > 0) "@$base:L${att.startLine}" else "@$base"
-                        SkeinPill(label = label, accentColor = colors.accent, monospace = true)
+                        SkeinPill(
+                            label = label,
+                            accentColor = if (colors.isDark) colors.accent else colors.text,
+                            monospace = true,
+                        )
                     }
                     annotations.forEach { ann ->
                         val base = ann.filePath.substringAfterLast('/').ifBlank { ann.filePath }
@@ -2549,7 +2909,7 @@ private fun AssistantTurnCard(
             ) {
                 if (showBraidedLoader) {
                     BraidedThinkingIndicator(
-                        color = colors.accent,
+                        color = if (colors.isDark) colors.accent else colors.text,
                         modifier = Modifier.size(width = 16.dp, height = 12.dp),
                     )
                 } else {
@@ -2650,8 +3010,9 @@ private fun AssistantTurnCard(
                 )
                 Surface(
                     modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = RoundedCornerShape(12.dp),
+                    color = SkeinTheme.cardBg,
+                    border = BorderStroke(0.5.dp, tokens.hairlineBorder),
                 ) {
                     SelectionContainer {
                         Text(
@@ -2685,14 +3046,15 @@ private fun AssistantTurnCard(
             if (snippet != null) {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = RoundedCornerShape(12.dp),
+                    color = SkeinTheme.cardBg,
+                    border = BorderStroke(0.5.dp, tokens.hairlineBorder),
                 ) {
                     Text(
                         text = buildSearchHighlightedText(
                             text = snippet,
                             query = searchQuery,
-                            highlightBg = lerp(MaterialTheme.colorScheme.surfaceContainerLow, colors.accent, 0.25f),
+                            highlightBg = lerp(SkeinTheme.cardBg, colors.accent, 0.22f),
                             highlightFg = colors.text,
                         ),
                         color = colors.textMuted,
@@ -2711,8 +3073,9 @@ private fun AssistantTurnCard(
         if (block.showDiffSummary) {
             SkeinCompactSurface(
                 onClick = onOpenDiff,
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(12.dp),
                 color = SkeinTheme.cardBg,
+                border = BorderStroke(0.5.dp, tokens.hairlineBorder),
                 pressedScale = 0.985f,
             ) {
                 Row(
@@ -2739,7 +3102,7 @@ private fun AssistantTurnCard(
                     )
                     Text(
                         text = skeinString(SkeinStr.thread_tab_diff) + " ›",
-                        color = colors.accent,
+                        color = if (colors.isDark) colors.accent else colors.text,
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
                     )
@@ -2752,10 +3115,12 @@ private fun AssistantTurnCard(
 @Composable
 private fun SystemTurnCard(message: TimelineMessage) {
     val colors = SkeinTheme.colors
+    val tokens = SkeinTheme.tokens
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(14.dp),
+        color = SkeinTheme.cardBg,
+        border = BorderStroke(0.5.dp, tokens.hairlineBorder),
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
@@ -2894,8 +3259,11 @@ private fun DraftWorkspaceContent(
                                 modifier = Modifier
                                     .defaultMinSize(minHeight = 46.dp)
                                     .skeinPressScale(openInteraction, pressedScale = 0.96f),
-                                shape = CircleShape,
-                                colors = skeinPrimaryButtonColors(),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = skeinPrimaryButtonColors(
+                                    containerColor = tokens.primaryBtnBg,
+                                    contentColor = tokens.primaryBtnText,
+                                ),
                             ) {
                                 Text(
                                     text = skeinString(SkeinStr.sidebar_open_project),
@@ -2908,29 +3276,31 @@ private fun DraftWorkspaceContent(
                 } else {
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(24.dp),
+                        shape = RoundedCornerShape(14.dp),
                         color = SkeinTheme.cardBg,
+                        border = BorderStroke(0.5.dp, tokens.hairlineBorder),
                     ) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(20.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 SkeinHarnessTile(
                                     harness = harness,
                                     projectName = projectName.ifBlank { harnessShortName(harness) },
-                                    size = 44.dp,
+                                    size = 32.dp,
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = skeinString(SkeinStr.draft_thread_title),
                                         color = colors.text,
-                                        style = MaterialTheme.typography.titleLarge,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
                                     )
                                     if (hostName.isNotBlank()) {
                                         Text(
@@ -2946,15 +3316,15 @@ private fun DraftWorkspaceContent(
                             if (draft?.isSubmitting == true) {
                                 Text(
                                     text = skeinString(SkeinStr.draft_starting_session, harnessShortName(harness)),
-                                    color = colors.accent,
+                                    color = colors.text,
                                     style = MaterialTheme.typography.bodyMedium,
                                 )
                                 LinearProgressIndicator(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(4.dp)
+                                        .height(3.dp)
                                         .clip(CircleShape),
-                                    color = colors.accent,
+                                    color = tokens.primaryBtnBg,
                                     trackColor = tokens.hairlineBorder,
                                 )
                             } else {
@@ -3144,20 +3514,21 @@ private fun ExplicitFourVerbComposer(
         else -> ComposerButtonVisual.SEND
     }
     val maskColor = colors.text.copy(alpha = 1f)
+    val focusAccent = if (colors.isDark) colors.accent else tokens.primaryBtnBg
 
-    // Floating ComposerSurface (RoundedCornerShape(28.dp), animateContentSize, BlendMode.DstIn chips fade)
+    // Floating iOS ComposerSurface (RoundedCornerShape(22.dp), crisp hairline border, BlendMode.DstIn chips fade)
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp),
-        shape = RoundedCornerShape(28.dp),
+        shape = RoundedCornerShape(22.dp),
         color = SkeinTheme.composerBg,
         border = BorderStroke(
-            width = borderEmphasisWidth(colors.isDark, inputFocused),
+            width = if (inputFocused) 1.dp else 0.5.dp,
             color = if (inputFocused) {
-                tokens.activeBorder.copy(alpha = 0.7f)
+                focusAccent.copy(alpha = if (colors.isDark) 0.65f else 0.35f)
             } else {
-                colors.borderSubtle.copy(alpha = 0.6f)
+                tokens.hairlineBorder
             },
         ),
     ) {
@@ -3182,17 +3553,18 @@ private fun ExplicitFourVerbComposer(
                     attachments.forEach { att ->
                         val base = att.path.substringAfterLast('/').ifBlank { att.path }
                         Surface(
-                            shape = CircleShape,
-                            color = lerp(SkeinTheme.chipBg, colors.accent, 0.16f),
+                            shape = RoundedCornerShape(9.dp),
+                            color = SkeinTheme.chipBg,
+                            border = BorderStroke(0.5.dp, tokens.hairlineBorder),
                         ) {
                             Row(
-                                modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                modifier = Modifier.padding(start = 9.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 Text(
                                     text = "@$base",
-                                    color = colors.accent,
+                                    color = colors.text,
                                     style = SkeinTypographyTokens.monoSmall,
                                     maxLines = 1,
                                 )
@@ -3203,7 +3575,7 @@ private fun ExplicitFourVerbComposer(
                                     Icon(
                                         imageVector = Icons.Outlined.Close,
                                         contentDescription = skeinString(SkeinStr.common_remove),
-                                        tint = colors.accent,
+                                        tint = colors.textMuted,
                                         modifier = Modifier.size(13.dp),
                                     )
                                 }
@@ -3259,7 +3631,7 @@ private fun ExplicitFourVerbComposer(
                         .onFocusChanged { inputFocused = it.isFocused },
                     maxLines = 6,
                     textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.text),
-                    cursorBrush = SolidColor(colors.accent),
+                    cursorBrush = SolidColor(focusAccent),
                 )
             }
 
@@ -3323,8 +3695,9 @@ private fun ExplicitFourVerbComposer(
                         DropdownMenu(
                             expanded = quickMenuOpen,
                             onDismissRequest = { quickMenuOpen = false },
-                            shape = RoundedCornerShape(20.dp),
+                            shape = RoundedCornerShape(14.dp),
                             containerColor = SkeinTheme.sheetBg,
+                            border = BorderStroke(0.5.dp, tokens.hairlineBorder),
                         ) {
                             DropdownMenuItem(
                                 text = {
@@ -3398,16 +3771,17 @@ private fun ExplicitFourVerbComposer(
                         } else {
                             skeinString(SkeinStr.timeline_action_steer)
                         }
+                        val chipHighlight = if (colors.isDark) colors.accent else colors.text
                         SkeinContextChip(
                             label = deliveryLabel,
                             leadingGlyph = null,
                             leadingIcon = Icons.AutoMirrored.Outlined.PlaylistAdd,
-                            tint = if (effectiveQueueMode) colors.accent else colors.statusSteer,
-                            containerColor = lerp(
-                                SkeinTheme.chipBg,
-                                if (effectiveQueueMode) colors.accent else colors.statusSteer,
-                                0.14f,
-                            ),
+                            tint = if (effectiveQueueMode) chipHighlight else colors.statusSteer,
+                            containerColor = if (effectiveQueueMode) {
+                                tokens.secondaryBtnBg
+                            } else {
+                                lerp(SkeinTheme.chipBg, colors.statusSteer, 0.14f)
+                            },
                             onClick = {
                                 if (canSteer) {
                                     preferQueueWhileRunning = !preferQueueWhileRunning
@@ -3446,7 +3820,11 @@ private fun ExplicitFourVerbComposer(
                     SkeinContextChip(
                         label = whereChipLabel,
                         leadingGlyph = "⎇",
-                        tint = if (isNewWorktreeDraft) colors.accent else colors.textMuted,
+                        tint = if (isNewWorktreeDraft) {
+                            if (colors.isDark) colors.accent else colors.text
+                        } else {
+                            colors.textMuted
+                        },
                         onClick = onOpenWhereSheet,
                     )
                     Spacer(modifier = Modifier.width(12.dp))
@@ -3687,19 +4065,21 @@ fun ThreadTimelineScreen(
     onDequeueTurn: (String) -> Unit = {},
 ) {
     val colors = SkeinTheme.colors
+    val tokens = SkeinTheme.tokens
     val reducedMotion = rememberReducedMotion()
     val density = LocalDensity.current
-    val expandedThoughts = remember(session?.id) { mutableStateMapOf<String, Boolean>() }
-    val expandedTools = remember(session?.id) { mutableStateMapOf<String, Boolean>() }
-    val expandedActivityItems = remember(session?.id) { mutableStateMapOf<String, Boolean>() }
-    var draftText by rememberSaveable(session?.id) { mutableStateOf("") }
-    var dockHeight by remember { mutableStateOf(132.dp) }
-    val listState = rememberLazyListState()
+    val sessionKey = session?.id.orEmpty()
+    val expandedThoughts = remember(sessionKey) { mutableStateMapOf<String, Boolean>() }
+    val expandedTools = remember(sessionKey) { mutableStateMapOf<String, Boolean>() }
+    val expandedActivityItems = remember(sessionKey) { mutableStateMapOf<String, Boolean>() }
+    var draftText by rememberSaveable(sessionKey) { mutableStateOf("") }
+    var dockHeight by remember(sessionKey) { mutableStateOf(132.dp) }
+    val listState = key(sessionKey) { rememberLazyListState() }
     val scrolled by remember(listState) {
         derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 4 }
     }
     val headerBg by animateColorAsState(
-        targetValue = if (scrolled) MaterialTheme.colorScheme.surfaceContainerHigh else colors.background,
+        targetValue = if (scrolled) colors.headerBg else colors.background,
         animationSpec = SkeinMotion.defaultEffectsSpec(reducedMotion),
         label = "legacy-header-bg",
     )
@@ -3720,6 +4100,15 @@ fun ThreadTimelineScreen(
             isSessionRunning = isRunning,
         )
     }
+    val autoScrollController = rememberTimelineAutoScrollController(
+        sessionKey = sessionKey,
+        listState = listState,
+        items = items,
+        queuedCount = queuedTurns.size,
+        isRunning = isRunning,
+        composerDockHeight = dockHeight,
+        reducedMotion = reducedMotion,
+    )
 
     Column(
         modifier = modifier
@@ -3727,42 +4116,50 @@ fun ThreadTimelineScreen(
             .background(colors.background),
     ) {
         Surface(color = headerBg, modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                SkeinBackButton(
-                    onClick = onBack,
-                    contentDescription = skeinString(SkeinStr.nav_back),
-                )
-                Column(
-                    modifier = Modifier.weight(1f),
-                    horizontalAlignment = Alignment.CenterHorizontally,
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Text(
-                        text = session?.title?.ifBlank { session.id } ?: skeinString(SkeinStr.sessions_title),
-                        color = colors.text,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                    SkeinBackButton(
+                        onClick = onBack,
+                        contentDescription = skeinString(SkeinStr.nav_back),
                     )
-                    if (subtitle.isNotBlank()) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
                         Text(
-                            text = subtitle,
-                            color = colors.textMuted,
-                            style = MaterialTheme.typography.bodySmall,
+                            text = session?.title?.ifBlank { session.id } ?: skeinString(SkeinStr.sessions_title),
+                            color = colors.text,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        if (subtitle.isNotBlank()) {
+                            Text(
+                                text = subtitle,
+                                color = colors.textMuted,
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    if (session != null) {
+                        DiffStatsText(additions = session.additions, deletions = session.deletions)
                     }
                 }
-                if (session != null) {
-                    DiffStatsText(additions = session.additions, deletions = session.deletions)
+                if (scrolled) {
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = tokens.hairlineBorder,
+                    )
                 }
             }
         }
@@ -3774,12 +4171,14 @@ fun ThreadTimelineScreen(
         ) {
             LazyColumn(
                 state = listState,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .nestedScroll(autoScrollController.nestedScrollConnection),
                 contentPadding = PaddingValues(
                     start = 16.dp,
                     end = 16.dp,
                     top = 12.dp,
-                    bottom = dockHeight + 28.dp,
+                    bottom = dockHeight + 24.dp,
                 ),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
@@ -3842,6 +4241,12 @@ fun ThreadTimelineScreen(
                         is TimelineDisplayItem.SessionErrorItem -> {
                             SessionErrorTrayCard(payload = item.payload)
                         }
+                    }
+                }
+
+                if (items.isNotEmpty()) {
+                    item(key = TIMELINE_BOTTOM_ANCHOR_KEY) {
+                        Spacer(modifier = Modifier.height(1.dp))
                     }
                 }
             }
@@ -3907,6 +4312,7 @@ fun ThreadTimelineScreen(
                             onSendOrSteer = {
                                 val toSend = draftText.trim()
                                 if (toSend.isNotEmpty()) {
+                                    autoScrollController.onUserMessageSubmitted()
                                     if (isRunning && !session.capabilities.canSteer) {
                                         onQueueTurn(toSend)
                                     } else {
@@ -3918,6 +4324,7 @@ fun ThreadTimelineScreen(
                             onQueueTurn = {
                                 val toSend = draftText.trim()
                                 if (toSend.isNotEmpty()) {
+                                    autoScrollController.onUserMessageSubmitted()
                                     onQueueTurn(toSend)
                                     draftText = ""
                                 }

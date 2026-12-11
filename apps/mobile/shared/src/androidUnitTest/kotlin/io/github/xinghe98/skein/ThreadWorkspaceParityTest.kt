@@ -1,6 +1,8 @@
 package io.github.xinghe98.skein
 
 import io.github.xinghe98.skein.i18n.SkeinStr
+import io.github.xinghe98.skein.protocol.ActivityItem
+import io.github.xinghe98.skein.protocol.ActivitySummary
 import io.github.xinghe98.skein.protocol.ContextAttachment
 import io.github.xinghe98.skein.protocol.InlineAnnotation
 import io.github.xinghe98.skein.protocol.OptimisticMessage
@@ -24,12 +26,14 @@ import io.github.xinghe98.skein.ui.screens.MERGE_STRATEGY_REBASE_FF
 import io.github.xinghe98.skein.ui.screens.MERGE_STRATEGY_SQUASH
 import io.github.xinghe98.skein.ui.screens.TimelineDisplayItem
 import io.github.xinghe98.skein.ui.screens.buildInterleavedTimelineItems
+import io.github.xinghe98.skein.ui.screens.computeTimelineAutoScrollSignature
 import io.github.xinghe98.skein.ui.screens.defaultSquashCommitMessage
 import io.github.xinghe98.skein.ui.screens.resolveComposerActionPresentation
 import io.github.xinghe98.skein.ui.screens.resolveDraftSubmittingOptimisticMessage
 import io.github.xinghe98.skein.ui.screens.validateLinearMergeMessage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -394,5 +398,223 @@ class ThreadWorkspaceParityTest {
         assertEquals(1, items.size)
         val optItem = items.single() as TimelineDisplayItem.OptimisticTurnItem
         assertEquals(optimisticSteer, optItem.optimistic)
+    }
+
+    @Test
+    fun `auto scroll signature advances userAndOptimisticCount on send and stays stable on server turn confirmation`() {
+        val baseMessages = listOf(
+            TimelineMessage(id = "u1", seq = 1, turnId = "turn-1", role = ProtocolConstants.ROLE_USER, content = "Hello"),
+            TimelineMessage(id = "a1", seq = 2, turnId = "turn-1", role = ProtocolConstants.ROLE_ASSISTANT, content = "Hi there!"),
+        )
+        val baseItems = buildInterleavedTimelineItems(
+            timeline = SessionTimeline(sessionId = "sess-scroll", messages = baseMessages),
+            sessionHarness = ProtocolConstants.HARNESS_CODEX,
+        )
+        val baseSig = computeTimelineAutoScrollSignature(
+            sessionId = "sess-scroll",
+            items = baseItems,
+            queuedCount = 0,
+            isRunning = false,
+        )
+        assertEquals(2, baseSig.itemCount)
+        assertEquals(1, baseSig.userAndOptimisticCount)
+
+        // User submits a new message -> optimistic turn appears immediately
+        val optimisticItems = buildInterleavedTimelineItems(
+            timeline = SessionTimeline(
+                sessionId = "sess-scroll",
+                messages = baseMessages,
+                optimistic = listOf(
+                    OptimisticMessage(
+                        clientMsgId = "cmsg-2",
+                        sessionId = "sess-scroll",
+                        kind = ProtocolConstants.OPTIMISTIC_TURN_START,
+                        text = "Scroll page upward when sent",
+                    ),
+                ),
+            ),
+            sessionHarness = ProtocolConstants.HARNESS_CODEX,
+            isSessionRunning = true,
+        )
+        val optimisticSig = computeTimelineAutoScrollSignature(
+            sessionId = "sess-scroll",
+            items = optimisticItems,
+            queuedCount = 0,
+            isRunning = true,
+        )
+        assertEquals(3, optimisticSig.itemCount)
+        assertEquals(2, optimisticSig.userAndOptimisticCount)
+        assertTrue(optimisticSig.userAndOptimisticCount > baseSig.userAndOptimisticCount)
+        assertNotEquals(baseSig, optimisticSig)
+
+        // Server confirms turn.started -> optimistic bubble transitions 1:1 into confirmed UserTurnItem
+        val confirmedMessages = baseMessages + TimelineMessage(
+            id = "u2",
+            seq = 3,
+            turnId = "turn-2",
+            role = ProtocolConstants.ROLE_USER,
+            content = "Scroll page upward when sent",
+        )
+        val confirmedItems = buildInterleavedTimelineItems(
+            timeline = SessionTimeline(
+                sessionId = "sess-scroll",
+                messages = confirmedMessages,
+            ),
+            sessionHarness = ProtocolConstants.HARNESS_CODEX,
+            isSessionRunning = true,
+        )
+        val confirmedSig = computeTimelineAutoScrollSignature(
+            sessionId = "sess-scroll",
+            items = confirmedItems,
+            queuedCount = 0,
+            isRunning = true,
+        )
+        assertEquals(3, confirmedSig.itemCount)
+        assertEquals(2, confirmedSig.userAndOptimisticCount)
+    }
+
+    @Test
+    fun `auto scroll signature advances monotonically across intra-turn streaming deltas while item count stays 2`() {
+        val userPrompt = TimelineMessage(
+            id = "u1",
+            seq = 1,
+            turnId = "turn-1",
+            role = ProtocolConstants.ROLE_USER,
+            content = "Explain timeline streaming follow",
+        )
+
+        fun sigFor(
+            assistantMsg: TimelineMessage? = null,
+            thoughts: List<ThoughtBlock> = emptyList(),
+            toolCalls: List<ToolCallState> = emptyList(),
+            activitySummary: ActivitySummary? = null,
+        ) = computeTimelineAutoScrollSignature(
+            sessionId = "sess-stream",
+            items = buildInterleavedTimelineItems(
+                timeline = SessionTimeline(
+                    sessionId = "sess-stream",
+                    messages = listOfNotNull(userPrompt, assistantMsg),
+                    thoughts = thoughts,
+                    toolCalls = toolCalls,
+                    activitySummary = activitySummary,
+                ),
+                sessionHarness = ProtocolConstants.HARNESS_CODEX,
+                isSessionRunning = true,
+            ),
+            queuedCount = 0,
+            isRunning = true,
+        )
+
+        // 1. Initial thought starts (2 items: User + synthetic AssistantTurnBlock)
+        val s1 = sigFor(
+            thoughts = listOf(ThoughtBlock(thoughtId = "th-1", seq = 2, turnId = "turn-1", content = "Reading", completed = false)),
+        )
+        assertEquals(2, s1.itemCount)
+
+        // 2. thought.delta appends text
+        val s2 = sigFor(
+            thoughts = listOf(ThoughtBlock(thoughtId = "th-1", seq = 2, turnId = "turn-1", content = "Reading timeline code...", completed = false)),
+        )
+        assertEquals(2, s2.itemCount)
+        assertTrue(s2.tailContentWeight > s1.tailContentWeight)
+
+        // 3. Thought completes
+        val completedThought = listOf(
+            ThoughtBlock(thoughtId = "th-1", seq = 2, turnId = "turn-1", content = "Reading timeline code...", completed = true),
+        )
+        val s3 = sigFor(thoughts = completedThought)
+        assertEquals(2, s3.itemCount)
+        assertTrue(s3.tailContentWeight > s2.tailContentWeight)
+
+        // 4. Tool call starts (running)
+        val s4 = sigFor(
+            thoughts = completedThought,
+            toolCalls = listOf(ToolCallState(toolCallId = "tc-1", seq = 3, turnId = "turn-1", name = "rg", output = "", status = "running")),
+        )
+        assertEquals(2, s4.itemCount)
+        assertTrue(s4.tailContentWeight > s3.tailContentWeight)
+
+        // 5. Tool call streams output
+        val s5 = sigFor(
+            thoughts = completedThought,
+            toolCalls = listOf(ToolCallState(toolCallId = "tc-1", seq = 3, turnId = "turn-1", name = "rg", output = "line 1086: FollowEnd()", status = "running")),
+        )
+        assertEquals(2, s5.itemCount)
+        assertTrue(s5.tailContentWeight > s4.tailContentWeight)
+
+        // 6. Tool call transitions from "running" -> "done" (must increase weight monotonically despite shorter status string)
+        val completedTools = listOf(
+            ToolCallState(toolCallId = "tc-1", seq = 3, turnId = "turn-1", name = "rg", output = "line 1086: FollowEnd()", status = "done"),
+        )
+        val s6 = sigFor(
+            thoughts = completedThought,
+            toolCalls = completedTools,
+        )
+        assertEquals(2, s6.itemCount)
+        assertTrue(s6.tailContentWeight > s5.tailContentWeight)
+
+        // 7. ActivitySummary updates with active command, then completes
+        val activeSummary = ActivitySummary(
+            commandCount = 2,
+            totalCount = 2,
+            activeCount = 1,
+            items = listOf(
+                ActivityItem(id = "act-1", turnId = "turn-1", title = "rg", output = "line 1086", status = "done", active = false),
+                ActivityItem(id = "act-2", turnId = "turn-1", title = "check", command = "git status", output = "clean", status = "running", active = true),
+            ),
+        )
+        val s7 = sigFor(
+            thoughts = completedThought,
+            toolCalls = completedTools,
+            activitySummary = activeSummary,
+        )
+        assertEquals(2, s7.itemCount)
+        assertTrue(s7.tailContentWeight > s6.tailContentWeight)
+
+        val finishedSummary = activeSummary.copy(
+            activeCount = 0,
+            items = activeSummary.items.map { it.copy(status = "done", active = false) },
+        )
+        val s8 = sigFor(
+            thoughts = completedThought,
+            toolCalls = completedTools,
+            activitySummary = finishedSummary,
+        )
+        assertEquals(2, s8.itemCount)
+        assertTrue(s8.tailContentWeight > s7.tailContentWeight)
+
+        // 8. Assistant message.delta arrives and streams tokens while items.size remains 2
+        val s9 = sigFor(
+            assistantMsg = TimelineMessage(
+                id = "a1",
+                seq = 4,
+                turnId = "turn-1",
+                role = ProtocolConstants.ROLE_ASSISTANT,
+                content = "Here is how ",
+                streaming = true,
+            ),
+            thoughts = completedThought,
+            toolCalls = completedTools,
+            activitySummary = finishedSummary,
+        )
+        assertEquals(2, s9.itemCount)
+        assertTrue(s9.tailContentWeight > s8.tailContentWeight)
+
+        val s10 = sigFor(
+            assistantMsg = TimelineMessage(
+                id = "a1",
+                seq = 4,
+                turnId = "turn-1",
+                role = ProtocolConstants.ROLE_ASSISTANT,
+                content = "Here is how streaming auto-scroll stays locked to the bottom anchor.",
+                streaming = true,
+            ),
+            thoughts = completedThought,
+            toolCalls = completedTools,
+            activitySummary = finishedSummary,
+        )
+        assertEquals(2, s10.itemCount)
+        assertTrue(s10.tailContentWeight > s9.tailContentWeight)
+        assertNotEquals(s9, s10)
     }
 }

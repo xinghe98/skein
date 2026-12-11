@@ -130,7 +130,6 @@ fun SettingsScreen(
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
-    val scheme = MaterialTheme.colorScheme
     val reducedMotion = rememberReducedMotion()
     val clipboard = rememberPlatformClipboard()
     var diagnosticsCopied by remember { mutableStateOf(false) }
@@ -185,7 +184,7 @@ fun SettingsScreen(
                 SkeinScreenHeader(title = skeinString(SkeinStr.settings_title))
             }
 
-            // Hero status card
+            // Compact iOS Settings summary card
             item(key = "settings-hero") {
                 val activeThemeLabel = themeDisplayName(uiState.theme)
                 val transportLabel = skeinString(PlatformBuildInfo.transportLabelKey)
@@ -197,37 +196,38 @@ fun SettingsScreen(
                 )
 
                 Surface(
-                    shape = RoundedCornerShape(32.dp),
-                    color = scheme.primaryContainer,
-                    contentColor = scheme.onPrimaryContainer,
+                    shape = RoundedCornerShape(12.dp),
+                    color = SkeinTheme.cardBg,
+                    contentColor = colors.text,
+                    border = BorderStroke(0.5.dp, tokens.hairlineBorder),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(20.dp),
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(56.dp)
-                                .clip(RoundedCornerShape(20.dp))
-                                .background(colors.accent),
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(tokens.primaryBtnBg),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.Hub,
                                 contentDescription = null,
-                                tint = colors.accentText,
-                                modifier = Modifier.size(28.dp),
+                                tint = tokens.primaryBtnText,
+                                modifier = Modifier.size(20.dp),
                             )
                         }
-                        Spacer(Modifier.width(16.dp))
+                        Spacer(Modifier.width(12.dp))
                         Column(
                             modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -235,39 +235,41 @@ fun SettingsScreen(
                             ) {
                                 Text(
                                     text = skeinString(SkeinStr.app_name),
-                                    style = MaterialTheme.typography.titleLarge,
-                                    color = scheme.onPrimaryContainer,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.text,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Surface(
                                     shape = CircleShape,
-                                    color = scheme.onPrimaryContainer.copy(alpha = 0.12f),
+                                    color = colors.surfaceInset,
+                                    border = BorderStroke(0.5.dp, tokens.hairlineBorder),
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                                     ) {
                                         Box(
                                             modifier = Modifier
-                                                .size(7.dp)
+                                                .size(6.dp)
                                                 .clip(CircleShape)
                                                 .background(dotColor),
                                         )
                                         Text(
                                             text = hostRatio,
                                             style = SkeinTypographyTokens.monoSmall,
-                                            color = scheme.onPrimaryContainer,
+                                            color = colors.textMuted,
                                         )
                                     }
                                 }
                             }
                             Text(
                                 text = "$transportLabel · $activeThemeLabel",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = scheme.onPrimaryContainer.copy(alpha = 0.80f),
-                                maxLines = 2,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textMuted,
+                                maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
@@ -330,7 +332,7 @@ fun SettingsScreen(
                                 ) {
                                     SkeinIconTile(
                                         icon = Icons.Outlined.Language,
-                                        tint = colors.accent,
+                                        tint = colors.activeControlTint,
                                     )
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
@@ -364,7 +366,7 @@ fun SettingsScreen(
                                 ) {
                                     SkeinIconTile(
                                         icon = Icons.Outlined.Build,
-                                        tint = colors.accent,
+                                        tint = colors.activeControlTint,
                                     )
                                     Text(
                                         text = skeinString(SkeinStr.settings_default_harness_label),
@@ -436,7 +438,7 @@ fun SettingsScreen(
                                 ) {
                                     SkeinIconTile(
                                         icon = Icons.AutoMirrored.Outlined.VolumeUp,
-                                        tint = colors.accent,
+                                        tint = colors.activeControlTint,
                                     )
                                     Column(
                                         modifier = Modifier.weight(1f),
@@ -470,7 +472,7 @@ fun SettingsScreen(
                                     Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clip(RoundedCornerShape(16.dp))
+                                            .clip(RoundedCornerShape(10.dp))
                                             .background(colors.surfaceInset)
                                             .padding(horizontal = 12.dp, vertical = 6.dp),
                                         verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -583,9 +585,9 @@ fun SettingsScreen(
                                         val radioInteraction = remember { MutableInteractionSource() }
                                         val radioBg by animateColorAsState(
                                             targetValue = if (isSelected) {
-                                                colors.accent.copy(alpha = 0.14f)
+                                                tokens.insetSidebarSelectedBg
                                             } else {
-                                                MaterialTheme.colorScheme.surfaceContainerHigh
+                                                colors.surfaceInset
                                             },
                                             animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
                                             label = "peer-policy-card-bg",
@@ -602,32 +604,31 @@ fun SettingsScreen(
                                             },
                                             enabled = targetPeerHostId.isNotBlank(),
                                             interactionSource = radioInteraction,
-                                            shape = RoundedCornerShape(16.dp),
+                                            shape = RoundedCornerShape(10.dp),
                                             color = radioBg,
-                                            border = if (isSelected) {
-                                                BorderStroke(1.dp, colors.accent.copy(alpha = 0.65f))
-                                            } else {
-                                                null
-                                            },
+                                            border = BorderStroke(
+                                                width = if (isSelected) 1.dp else 0.5.dp,
+                                                color = if (isSelected) colors.activeControlTint else tokens.hairlineBorder,
+                                            ),
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .defaultMinSize(minHeight = 48.dp)
-                                                .skeinPressScale(radioInteraction, pressedScale = 0.985f),
+                                                .skeinPressScale(radioInteraction, pressedScale = 0.99f),
                                         ) {
                                             Row(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                                    .padding(horizontal = 12.dp, vertical = 10.dp),
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                             ) {
                                                 Column(
                                                     modifier = Modifier.weight(1f),
-                                                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(2.dp),
                                                 ) {
                                                     Text(
                                                         text = labelText,
-                                                        color = if (isSelected) colors.accent else colors.text,
+                                                        color = colors.text,
                                                         style = MaterialTheme.typography.titleSmall,
                                                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                                                         maxLines = 1,
@@ -643,7 +644,7 @@ fun SettingsScreen(
                                                     Icon(
                                                         imageVector = Icons.Outlined.Check,
                                                         contentDescription = null,
-                                                        tint = colors.accent,
+                                                        tint = colors.activeControlTint,
                                                         modifier = Modifier.size(18.dp),
                                                     )
                                                 }
@@ -756,7 +757,7 @@ fun SettingsScreen(
                                 ) {
                                     SkeinIconTile(
                                         icon = Icons.Outlined.Palette,
-                                        tint = colors.accent,
+                                        tint = colors.activeControlTint,
                                     )
                                     Text(
                                         text = skeinString(SkeinStr.settings_theme_section),
@@ -838,7 +839,7 @@ fun SettingsScreen(
                             ) {
                                 SkeinIconTile(
                                     icon = Icons.AutoMirrored.Outlined.ViewSidebar,
-                                    tint = colors.accent,
+                                    tint = colors.activeControlTint,
                                 )
                                 Column(
                                     modifier = Modifier.weight(1f),
@@ -915,7 +916,7 @@ fun SettingsScreen(
                                 ) {
                                     SkeinIconTile(
                                         icon = Icons.Outlined.SwapVert,
-                                        tint = colors.accent,
+                                        tint = colors.activeControlTint,
                                     )
                                     Column(
                                         modifier = Modifier.weight(1f),
@@ -952,7 +953,7 @@ fun SettingsScreen(
                                 ) {
                                     SkeinIconTile(
                                         icon = Icons.Outlined.AccountTree,
-                                        tint = colors.accent,
+                                        tint = colors.activeControlTint,
                                     )
                                     Column(
                                         modifier = Modifier.weight(1f),
@@ -1027,12 +1028,12 @@ fun SettingsScreen(
                             ) {
                                 SkeinIconTile(
                                     icon = Icons.Outlined.CreateNewFolder,
-                                    tint = colors.accent,
+                                    tint = colors.activeControlTint,
                                 )
                                 Text(
                                     text = skeinString(SkeinStr.settings_projects_add_btn),
                                     style = MaterialTheme.typography.titleMedium,
-                                    color = colors.accent,
+                                    color = colors.text,
                                     modifier = Modifier.weight(1f),
                                 )
                                 Icon(
@@ -1107,8 +1108,8 @@ fun SettingsScreen(
                                     ) {
                                         SettingsActionPill(
                                             label = skeinString(SkeinStr.sidebar_new_thread),
-                                            containerColor = scheme.secondaryContainer,
-                                            contentColor = colors.accent,
+                                            containerColor = tokens.primaryBtnBg,
+                                            contentColor = tokens.primaryBtnText,
                                             onClick = {
                                                 actions.onStartDraftSession(proj.hostId, proj.id, "")
                                                 actions.onSelectTab(MainTab.SESSIONS)
@@ -1117,7 +1118,7 @@ fun SettingsScreen(
                                         )
                                         SettingsActionPill(
                                             label = skeinString(SkeinStr.common_open),
-                                            containerColor = scheme.surfaceContainerHigh,
+                                            containerColor = tokens.secondaryBtnBg,
                                             contentColor = colors.text,
                                             onClick = {
                                                 actions.onSetGroupMode(SessionGroupMode.PROJECTS)
@@ -1154,7 +1155,7 @@ fun SettingsScreen(
                             ) {
                                 SkeinIconTile(
                                     icon = Icons.Outlined.Dns,
-                                    tint = colors.accent,
+                                    tint = colors.activeControlTint,
                                 )
                                 Column(
                                     modifier = Modifier.weight(1f),
@@ -1292,7 +1293,7 @@ fun SettingsScreen(
                                 ) {
                                     SkeinIconTile(
                                         icon = Icons.Outlined.Info,
-                                        tint = colors.accent,
+                                        tint = colors.activeControlTint,
                                     )
                                     Text(
                                         text = skeinString(SkeinStr.settings_diagnostics_section),
@@ -1303,7 +1304,7 @@ fun SettingsScreen(
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(14.dp))
+                                        .clip(RoundedCornerShape(10.dp))
                                         .background(colors.surfaceInset)
                                         .padding(12.dp),
                                     verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -1316,7 +1317,7 @@ fun SettingsScreen(
                                     SettingsKeyValueRow(
                                         label = skeinString(SkeinStr.settings_protocol_label),
                                         value = uiState.schemaVersion,
-                                        valueColor = colors.accent,
+                                        valueColor = colors.text,
                                     )
                                     SettingsKeyValueRow(
                                         label = skeinString(SkeinStr.settings_transport_label),
@@ -1356,9 +1357,9 @@ fun SettingsScreen(
                                     ) {
                                         detectedHarnesses.forEach { kind ->
                                             Surface(
-                                                shape = CircleShape,
-                                                color = lerp(colors.surfaceInset, colors.accent, 0.14f),
-                                                border = BorderStroke(0.5.dp, colors.accent.copy(alpha = 0.45f)),
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = colors.surfaceInset,
+                                                border = BorderStroke(0.5.dp, tokens.hairlineBorder),
                                             ) {
                                                 Row(
                                                     modifier = Modifier.padding(horizontal = Space2, vertical = Space1),
@@ -1371,7 +1372,7 @@ fun SettingsScreen(
                                                     )
                                                     Text(
                                                         text = harnessShortName(kind),
-                                                        color = colors.accent,
+                                                        color = colors.text,
                                                         style = SkeinTypographyTokens.monoSmall,
                                                         fontWeight = FontWeight.Medium,
                                                         maxLines = 1,
@@ -1394,7 +1395,7 @@ fun SettingsScreen(
                             },
                         ) {
                             val copyTint by animateColorAsState(
-                                targetValue = if (diagnosticsCopied) tokens.statusDone else colors.accent,
+                                targetValue = if (diagnosticsCopied) tokens.statusDone else colors.activeControlTint,
                                 animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
                                 label = "diag-copy-tint",
                             )
@@ -1459,11 +1460,11 @@ private fun themeDisplayName(themeId: SkeinThemeId): String =
 
 @Composable
 private fun skeinSwitchColors() = SwitchDefaults.colors(
-    checkedThumbColor = SkeinTheme.colors.accentText,
-    checkedTrackColor = SkeinTheme.colors.accent,
-    uncheckedThumbColor = SkeinTheme.colors.textMuted,
-    uncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-    uncheckedBorderColor = Color.Transparent,
+    checkedThumbColor = SkeinTheme.tokens.primaryBtnText,
+    checkedTrackColor = SkeinTheme.tokens.primaryBtnBg,
+    uncheckedThumbColor = SkeinTheme.colors.surface,
+    uncheckedTrackColor = SkeinTheme.tokens.sliderTrackBg,
+    uncheckedBorderColor = SkeinTheme.tokens.hairlineBorder,
 )
 
 @Composable
@@ -1476,7 +1477,7 @@ private fun SettingsActionPill(
 ) {
     SkeinCompactSurface(
         onClick = onClick,
-        shape = CircleShape,
+        shape = RoundedCornerShape(8.dp),
         color = containerColor,
         contentColor = contentColor,
         modifier = modifier,
@@ -1527,10 +1528,10 @@ private fun SoundCueToggleRow(
             contentDescription = skeinString(SkeinStr.settings_sound_test),
             onClick = onPreview,
             enabled = enabled,
-            size = 32.dp,
-            iconSize = 16.dp,
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            contentColor = if (enabled) colors.accent else colors.textMuted,
+            size = 30.dp,
+            iconSize = 15.dp,
+            containerColor = SkeinTheme.tokens.secondaryBtnBg,
+            contentColor = if (enabled) colors.activeControlTint else colors.textMuted,
         )
         Switch(
             checked = checked,
@@ -1550,23 +1551,24 @@ private fun ThemePreviewTile(
     modifier: Modifier = Modifier,
 ) {
     val colors = SkeinTheme.colors
+    val tokens = SkeinTheme.tokens
     val reducedMotion = rememberReducedMotion()
     val previewPalette = skeinColorsFor(themeId)
     val interactionSource = remember { MutableInteractionSource() }
 
     val borderColor by animateColorAsState(
-        targetValue = if (selected) colors.accent else Color.Transparent,
+        targetValue = if (selected) colors.activeControlTint else tokens.hairlineBorder,
         animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
         label = "theme-tile-ring",
     )
     val labelColor by animateColorAsState(
-        targetValue = if (selected) colors.accent else colors.text,
+        targetValue = if (selected) colors.activeControlTint else colors.text,
         animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
         label = "theme-tile-label",
     )
     val cardFill by animateColorAsState(
         targetValue = if (selected) {
-            lerp(colors.surfaceInset, colors.accent, 0.12f)
+            tokens.insetSidebarSelectedBg
         } else {
             colors.surfaceInset
         },
@@ -1578,25 +1580,25 @@ private fun ThemePreviewTile(
         onClick = onClick,
         interactionSource = interactionSource,
         modifier = modifier
-            .defaultMinSize(minHeight = 96.dp)
-            .skeinPressScale(interactionSource, pressedScale = 0.97f),
-        shape = RoundedCornerShape(20.dp),
+            .defaultMinSize(minHeight = 92.dp)
+            .skeinPressScale(interactionSource, pressedScale = 0.98f),
+        shape = RoundedCornerShape(12.dp),
         color = cardFill,
-        border = if (selected) BorderStroke(2.dp, borderColor) else null,
+        border = BorderStroke(if (selected) 1.5.dp else 0.5.dp, borderColor),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(10.dp),
+                .padding(9.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             // Live miniature theme preview canvas using actual skeinColorsFor(themeId) tokens
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(8.dp))
                     .background(previewPalette.background)
-                    .padding(8.dp),
+                    .padding(7.dp),
                 verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 Row(
@@ -1608,20 +1610,20 @@ private fun ThemePreviewTile(
                         modifier = Modifier
                             .weight(1f)
                             .height(10.dp)
-                            .clip(CircleShape)
+                            .clip(RoundedCornerShape(4.dp))
                             .background(previewPalette.surface),
                     )
                     Box(
                         modifier = Modifier
                             .size(width = 22.dp, height = 10.dp)
-                            .clip(CircleShape)
-                            .background(previewPalette.accent),
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(previewPalette.tokens.primaryBtnBg),
                     )
                 }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(6.dp))
                         .background(previewPalette.surface)
                         .padding(horizontal = 6.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1629,9 +1631,9 @@ private fun ThemePreviewTile(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(8.dp)
+                            .size(7.dp)
                             .clip(CircleShape)
-                            .background(previewPalette.accent),
+                            .background(previewPalette.badgeSuccess),
                     )
                     Box(
                         modifier = Modifier
@@ -1668,7 +1670,7 @@ private fun ThemePreviewTile(
                     Icon(
                         imageVector = Icons.Outlined.CheckCircle,
                         contentDescription = null,
-                        tint = colors.accent,
+                        tint = colors.activeControlTint,
                         modifier = Modifier.size(16.dp),
                     )
                 }

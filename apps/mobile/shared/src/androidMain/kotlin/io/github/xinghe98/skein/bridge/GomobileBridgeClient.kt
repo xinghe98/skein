@@ -280,6 +280,9 @@ class GomobileBridgeClient(
         withContext(ioDispatcher) {
             records.forEach { rec ->
                 runCatching {
+                    // Pass persisted initial_seq for fast host-level ConnectHost delta catch-up;
+                    // PHASE_LIVE auto-hydration (Pool.HydrateHostWorkspace Phase 3) backfills
+                    // full per-session conversation timelines idempotently via events.replay(session_id).
                     val specJson = buildJsonObject {
                         put("host", ProtocolJson.encodeToJsonElement(rec.host))
                         if (rec.token.isNotBlank()) {
@@ -347,6 +350,7 @@ class GomobileBridgeClient(
     override suspend fun disconnectHost(hostId: String): Result<Unit> =
         withContext(ioDispatcher) {
             runCatching {
+                hydratedHosts.remove(hostId)
                 bridge.disconnectHost(hostId)
                 refreshSnapshotInternal()
             }
@@ -355,6 +359,8 @@ class GomobileBridgeClient(
     override suspend fun removeHost(hostId: String): Result<Unit> =
         withContext(ioDispatcher) {
             runCatching {
+                hydratedHosts.remove(hostId)
+                hydratingHosts.remove(hostId)
                 runCatching { bridge.disconnectHost(hostId) }
                 bridge.removeHost(hostId)
                 refreshSnapshotInternal()

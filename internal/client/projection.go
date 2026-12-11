@@ -306,31 +306,41 @@ type projectionStore struct {
 	approvals       map[string][]protocol.ApprovalRequest
 	approvalHosts   map[string]string
 	optimistic      map[string]*optimisticRecord
-	peerOverlaps       map[string][]protocol.FileOverlap
-	peerPresences      map[string]protocol.PeerPresence
-	peerPolicies       map[string]protocol.PeerPolicy
-	peerPolicyExplicit map[string]bool
+	peerOverlaps            map[string][]protocol.FileOverlap
+	peerPresences           map[string]protocol.PeerPresence
+	peerPolicies            map[string]protocol.PeerPolicy
+	peerPolicyExplicit      map[string]bool
+	sessionLastProjectedSeq map[string]uint64
+	sessionLatestStatus     map[string]protocol.SessionStatus
+	sessionAppliedSeqs      map[string]map[uint64]uint64
+	sessionBackfilled       map[string]bool
+	sessionSawCreate        map[string]bool
 }
 
 func newProjectionStore() *projectionStore {
 	return &projectionStore{
-		projects:           make(map[string]protocol.Project),
-		projectHosts:       make(map[string]string),
-		worktrees:          make(map[string][]protocol.WorktreeInfo),
-		branches:        make(map[string][]protocol.BranchRef),
-		worktreeFiles:   make(map[string][]string),
-		sessions:        make(map[string]protocol.Session),
-		sessionCommands: make(map[string][]protocol.SlashCommand),
-		timelines:       make(map[string]*SessionTimeline),
-		diffs:           make(map[string]protocol.DiffUpdatedPayload),
-		plans:           make(map[string][]protocol.PlanStep),
-		approvals:       make(map[string][]protocol.ApprovalRequest),
-		approvalHosts:   make(map[string]string),
-		optimistic:      make(map[string]*optimisticRecord),
-		peerOverlaps:       make(map[string][]protocol.FileOverlap),
-		peerPresences:      make(map[string]protocol.PeerPresence),
-		peerPolicies:       make(map[string]protocol.PeerPolicy),
-		peerPolicyExplicit: make(map[string]bool),
+		projects:                make(map[string]protocol.Project),
+		projectHosts:            make(map[string]string),
+		worktrees:               make(map[string][]protocol.WorktreeInfo),
+		branches:                make(map[string][]protocol.BranchRef),
+		worktreeFiles:           make(map[string][]string),
+		sessions:                make(map[string]protocol.Session),
+		sessionCommands:         make(map[string][]protocol.SlashCommand),
+		timelines:               make(map[string]*SessionTimeline),
+		diffs:                   make(map[string]protocol.DiffUpdatedPayload),
+		plans:                   make(map[string][]protocol.PlanStep),
+		approvals:               make(map[string][]protocol.ApprovalRequest),
+		approvalHosts:           make(map[string]string),
+		optimistic:              make(map[string]*optimisticRecord),
+		peerOverlaps:            make(map[string][]protocol.FileOverlap),
+		peerPresences:           make(map[string]protocol.PeerPresence),
+		peerPolicies:            make(map[string]protocol.PeerPolicy),
+		peerPolicyExplicit:      make(map[string]bool),
+		sessionLastProjectedSeq: make(map[string]uint64),
+		sessionLatestStatus:     make(map[string]protocol.SessionStatus),
+		sessionAppliedSeqs:      make(map[string]map[uint64]uint64),
+		sessionBackfilled:       make(map[string]bool),
+		sessionSawCreate:        make(map[string]bool),
 	}
 }
 
@@ -446,14 +456,207 @@ func (ps *projectionStore) markUnconfirmedOptimisticFailed(hostID string, newLiv
 	return changed
 }
 
+func eventEnvelopeFingerprint(ev protocol.EventEnvelope) uint64 {
+	const (
+		offset64 = 14695981039346656037
+		prime64  = 1099511628211
+	)
+	h := uint64(offset64)
+	writeStr := func(s string) {
+		for i := 0; i < len(s); i++ {
+			h ^= uint64(s[i])
+			h *= prime64
+		}
+		h ^= 0xff
+		h *= prime64
+	}
+	writeStr(string(ev.Type))
+	writeStr(ev.SessionID)
+	writeStr(ev.TurnID)
+	tsNano := uint64(ev.Timestamp.UTC().UnixNano())
+	for i := 0; i < 8; i++ {
+		h ^= uint64(byte(tsNano >> (i * 8)))
+		h *= prime64
+	}
+	for i := 0; i < len(ev.Payload); i++ {
+		h ^= uint64(ev.Payload[i])
+		h *= prime64
+	}
+	if h == 0 {
+		return 1
+	}
+	return h
+}
+
+func (ps *projectionStore) isDuplicateSessionEvent(sessionID string, ev protocol.EventEnvelope) bool {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" || ev.Seq == 0 {
+		return false
+	}
+	applied := ps.sessionAppliedSeqs[sid]
+	if applied == nil {
+		return false
+	}
+	prevFP, exists := applied[ev.Seq]
+	return exists && prevFP == eventEnvelopeFingerprint(ev)
+}
+
+func (ps *projectionStore) checkAndRecordSessionSeq(sessionID string, ev protocol.EventEnvelope) bool {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" || ev.Seq == 0 {
+		return false
+	}
+	fp := eventEnvelopeFingerprint(ev)
+	applied := ps.sessionAppliedSeqs[sid]
+	if applied == nil {
+		applied = make(map[uint64]uint64)
+		ps.sessionAppliedSeqs[sid] = applied
+	} else if prevFP, exists := applied[ev.Seq]; exists {
+		if prevFP == fp {
+			return true
+		}
+		// Sequence reused by a distinct event envelope (remote daemon store wiped/rebuilt):
+		// purge stale applied sequence markers >= ev.Seq and recompute high-water mark.
+		var recomputedMax uint64
+		for seq := range applied {
+			if seq >= ev.Seq {
+				delete(applied, seq)
+			} else if seq > recomputedMax {
+				recomputedMax = seq
+			}
+		}
+		ps.sessionLastProjectedSeq[sid] = recomputedMax
+		delete(ps.sessionLatestStatus, sid)
+		ps.sessionBackfilled[sid] = false
+	}
+	applied[ev.Seq] = fp
+	if ev.Seq > ps.sessionLastProjectedSeq[sid] {
+		ps.sessionLastProjectedSeq[sid] = ev.Seq
+	}
+	return false
+}
+
+func (ps *projectionStore) needsSessionTimelineBackfill(sessionID string) bool {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return false
+	}
+	sess, ok := ps.sessions[sid]
+	if !ok {
+		return false
+	}
+	if sess.LastSeq > ps.sessionLastProjectedSeq[sid] {
+		return true
+	}
+	if ps.sessionBackfilled[sid] {
+		return false
+	}
+	tl := ps.timelines[sid]
+	hasTranscript := tl != nil &&
+		(len(tl.Messages) > 0 || len(tl.Thoughts) > 0 || len(tl.ToolCalls) > 0 || len(tl.WorkLog) > 0)
+	return !hasTranscript || !ps.sessionSawCreate[sid]
+}
+
+func (ps *projectionStore) applySessionHistoryEvents(
+	hostID, sessionID string,
+	events []protocol.EventEnvelope,
+) bool {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" || len(events) == 0 {
+		return false
+	}
+	sorted := sortEventsBySeq(events)
+	prevMaxSeq := ps.sessionLastProjectedSeq[sid]
+	prevSess, hadPrevSess := ps.sessions[sid]
+
+	changed := false
+	insertedOlder := false
+	for _, ev := range sorted {
+		evSID := strings.TrimSpace(ev.SessionID)
+		if evSID == "" {
+			ev.SessionID = sid
+			evSID = sid
+		} else if evSID != sid {
+			continue
+		}
+		if ps.isDuplicateSessionEvent(evSID, ev) {
+			continue
+		}
+		if prevMaxSeq > 0 && ev.Seq > 0 && ev.Seq < prevMaxSeq {
+			insertedOlder = true
+		}
+		ps.applyEvent(hostID, ev)
+		changed = true
+	}
+
+	if insertedOlder {
+		seqOrderKey := func(seq uint64) uint64 {
+			if seq == 0 {
+				return ^uint64(0)
+			}
+			return seq
+		}
+		if tl, ok := ps.timelines[sid]; ok && tl != nil {
+			sort.SliceStable(tl.Messages, func(i, j int) bool {
+				return seqOrderKey(tl.Messages[i].Seq) < seqOrderKey(tl.Messages[j].Seq)
+			})
+			sort.SliceStable(tl.Thoughts, func(i, j int) bool {
+				return seqOrderKey(tl.Thoughts[i].Seq) < seqOrderKey(tl.Thoughts[j].Seq)
+			})
+			sort.SliceStable(tl.ToolCalls, func(i, j int) bool {
+				return seqOrderKey(tl.ToolCalls[i].Seq) < seqOrderKey(tl.ToolCalls[j].Seq)
+			})
+		}
+		if hadPrevSess && ps.sessionLastProjectedSeq[sid] == prevMaxSeq {
+			if curSess, ok := ps.sessions[sid]; ok {
+				if latest := ps.sessionLatestStatus[sid]; latest != "" {
+					curSess.Status = latest
+				} else {
+					curSess.Status = prevSess.Status
+				}
+				ps.sessions[sid] = curSess
+			}
+		}
+	}
+	return changed
+}
+
 // applyEvent projects one of the canonical protocol.EventType envelopes into ps.
 func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) {
 	sid := strings.TrimSpace(ev.SessionID)
+	prevMaxSeq := ps.sessionLastProjectedSeq[sid]
+	if sid != "" && ev.Seq > 0 {
+		if ps.checkAndRecordSessionSeq(sid, ev) {
+			return
+		}
+		// If checkAndRecordSessionSeq purged regressed seqs, refresh prevMaxSeq.
+		if ps.sessionLastProjectedSeq[sid] < prevMaxSeq {
+			prevMaxSeq = 0
+		}
+	}
+	if ev.Type == protocol.EventSessionCreated && sid != "" {
+		ps.sessionSawCreate[sid] = true
+	}
+	defer func() {
+		if sid != "" && (ev.Seq == 0 || ev.Seq >= prevMaxSeq) {
+			if cur, ok := ps.sessions[sid]; ok && cur.Status != "" {
+				ps.sessionLatestStatus[sid] = cur.Status
+			}
+		}
+	}()
 
 	switch ev.Type {
 	case protocol.EventSessionCreated, protocol.EventSessionUpdated:
 		var sess protocol.Session
 		if decodeSingleOrWrapped(ev.Payload, "session", &sess) == nil && sess.ID != "" {
+			if sid == "" && ev.Seq > 0 {
+				if ps.checkAndRecordSessionSeq(sess.ID, ev) {
+					return
+				}
+			}
+			if ev.Type == protocol.EventSessionCreated {
+				ps.sessionSawCreate[sess.ID] = true
+			}
 			if ev.Type == protocol.EventSessionUpdated {
 				if existing, ok := ps.sessions[sess.ID]; ok {
 					sess = mergeSessionUpdate(existing, sess)

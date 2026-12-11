@@ -98,6 +98,15 @@ data class SkeinColors(
 ) {
     /** Alias for subtle decorative borders on cards and dividers. */
     val border: Color get() = borderSubtle
+
+    /** Monochrome primary action background (#1B1B1D in light themes, #ECECEE in dark themes). */
+    val primaryActionBg: Color get() = tokens.primaryBtnBg
+
+    /** Primary action foreground ink (#FFFFFF in light themes, #0B0B0C in dark themes). */
+    val primaryActionText: Color get() = tokens.primaryBtnText
+
+    /** Active control tint: crisp near-black in light themes, theme accent in dark themes. */
+    val activeControlTint: Color get() = if (isDark) accent else tokens.primaryBtnBg
 }
 
 private fun deriveSurfaceTokens(
@@ -626,9 +635,17 @@ fun SkeinThemeProvider(
     val animText by animateColorAsState(palette.text, themeAnimSpec, label = "theme-text")
     val animTextMuted by animateColorAsState(palette.textMuted, themeAnimSpec, label = "theme-muted")
 
-    val primaryContainer = mixOklab(animSurface, animAccent, if (palette.isDark) 0.22f else 0.14f)
-    val onPrimaryContainer = if (palette.isDark) animText else mixOklab(animText, animAccent, 0.25f)
-    val secondaryContainer = mixOklab(animSurface, animAccent, if (palette.isDark) 0.14f else 0.10f)
+    val primaryContainer = if (palette.isDark) {
+        mixOklab(animSurface, animAccent, 0.22f)
+    } else {
+        mixOklab(animSurface, palette.tokens.primaryBtnBg, 0.06f)
+    }
+    val onPrimaryContainer = animText
+    val secondaryContainer = if (palette.isDark) {
+        mixOklab(animSurface, animAccent, 0.14f)
+    } else {
+        mixOklab(animSurface, palette.tokens.primaryBtnBg, 0.06f)
+    }
     val onSecondaryContainer = animText
     val tertiaryContainer = mixOklab(animSurface, palette.statusRelay, if (palette.isDark) 0.18f else 0.12f)
     val errorContainer = mixOklab(animSurface, palette.badgeDeletion, if (palette.isDark) 0.20f else 0.12f)
@@ -682,8 +699,8 @@ fun SkeinThemeProvider(
         )
     } else {
         lightColorScheme(
-            primary = animAccent,
-            onPrimary = palette.accentText,
+            primary = palette.tokens.primaryBtnBg,
+            onPrimary = palette.tokens.primaryBtnText,
             primaryContainer = primaryContainer,
             onPrimaryContainer = onPrimaryContainer,
             secondary = animTextMuted,
@@ -700,7 +717,7 @@ fun SkeinThemeProvider(
             onSurface = animText,
             surfaceVariant = containerHigh,
             onSurfaceVariant = animTextMuted,
-            surfaceTint = animAccent,
+            surfaceTint = palette.tokens.primaryBtnBg,
             surfaceBright = surfaceBright,
             surfaceDim = surfaceDim,
             surfaceContainerLowest = containerLowest,

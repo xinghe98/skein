@@ -4616,3 +4616,294 @@ func TestPoolNormalizesDaemonLocalHostIDForProjectsSessionsEventsAndModelRefresh
 		t.Fatalf("unexpected HostState harnesses after refresh: %+v (found=%v)", hs, found)
 	}
 }
+
+func TestPoolHydrateSessionTimelineBackfillsSkippedHistoryIdempotently(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	token, err := transport.GenerateBearerToken()
+	if err != nil {
+		t.Fatalf("GenerateBearerToken: %v", err)
+	}
+
+	mock := newMockDaemonServer("host-bf", "backfill-box", token, nil)
+	mock.replayPageMax = 3 // Force multi-page per-session events.replay pagination.
+	now := time.Now().UTC().Truncate(time.Millisecond)
+
+	mock.projects["proj-bf"] = protocol.Project{
+		ID:            "proj-bf",
+		HostID:        "host-bf",
+		Name:          "skein",
+		RootPath:      "/repo/skein",
+		DefaultBranch: "main",
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}
+	mock.worktrees["proj-bf"] = []protocol.WorktreeInfo{
+		{ID: "wt-bf", ProjectID: "proj-bf", Name: "main", Branch: "main", IsMain: true, UpdatedAt: now},
+	}
+
+	// Historical Turn 1 & Turn 2 on sess-bf-1 + Turn 1 on sess-bf-2.
+	mock.appendEvent("sess-bf-1", "", protocol.EventSessionCreated, protocol.Session{
+		ID:         "sess-bf-1",
+		ProjectID:  "proj-bf",
+		WorktreeID: "wt-bf",
+		HostID:     "host-bf",
+		Title:      "Backfill Session 1",
+		Harness:    protocol.HarnessCodex,
+		Status:     protocol.SessionIdle,
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	})
+	mock.appendEvent("sess-bf-1", "turn-1", protocol.EventTurnStarted, protocol.TurnStartedPayload{
+		TurnID:  "turn-1",
+		Prompt:  "Explain event projection",
+		Harness: protocol.HarnessCodex,
+	})
+	mock.appendEvent("sess-bf-1", "turn-1", protocol.EventThoughtDelta, protocol.ThoughtDeltaPayload{
+		ThoughtID: "th-1",
+		Delta:     "Inspecting projectionStore...",
+		Completed: true,
+	})
+	mock.appendEvent("sess-bf-1", "turn-1", protocol.EventToolCallStarted, protocol.ToolCallPayload{
+		ToolCallID: "tc-1",
+		Name:       "read_file",
+		Kind:       "read",
+		Status:     "running",
+	})
+	mock.appendEvent("sess-bf-1", "turn-1", protocol.EventToolCallUpdated, protocol.ToolCallUpdatePayload{
+		ToolCallID:  "tc-1",
+		OutputDelta: "ok-lines",
+		Status:      "completed",
+	})
+	mock.appendEvent("sess-bf-1", "turn-1", protocol.EventMessageDelta, protocol.MessageDeltaPayload{
+		MessageID: "msg-1",
+		Role:      protocol.RoleAssistant,
+		Delta:     "Part A ",
+	})
+	mock.appendEvent("sess-bf-1", "turn-1", protocol.EventMessageDelta, protocol.MessageDeltaPayload{
+		MessageID: "msg-1",
+		Role:      protocol.RoleAssistant,
+		Delta:     "Part B",
+	})
+	mock.appendEvent("sess-bf-1", "turn-1", protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
+		MessageID: "msg-1",
+		Role:      protocol.RoleAssistant,
+		Content:   "Part A Part B",
+	})
+	mock.appendEvent("sess-bf-1", "turn-1", protocol.EventTurnCompleted, protocol.TurnCompletedPayload{
+		TurnID:     "turn-1",
+		StopReason: "end_turn",
+	})
+
+	mock.appendEvent("sess-bf-2", "", protocol.EventSessionCreated, protocol.Session{
+		ID:         "sess-bf-2",
+		ProjectID:  "proj-bf",
+		WorktreeID: "wt-bf",
+		HostID:     "host-bf",
+		Title:      "Backfill Session 2",
+		Harness:    protocol.HarnessAntigravity,
+		Status:     protocol.SessionIdle,
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	})
+	mock.appendEvent("sess-bf-2", "turn-s2-1", protocol.EventTurnStarted, protocol.TurnStartedPayload{
+		TurnID:  "turn-s2-1",
+		Prompt:  "Check mobile reconnect",
+		Harness: protocol.HarnessAntigravity,
+	})
+	mock.appendEvent("sess-bf-2", "turn-s2-1", protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
+		MessageID: "msg-s2-1",
+		Role:      protocol.RoleAssistant,
+		Content:   "Reconnect verified.",
+	})
+	mock.appendEvent("sess-bf-2", "turn-s2-1", protocol.EventTurnCompleted, protocol.TurnCompletedPayload{
+		TurnID:     "turn-s2-1",
+		StopReason: "end_turn",
+	})
+
+	mock.appendEvent("sess-bf-1", "turn-2", protocol.EventTurnStarted, protocol.TurnStartedPayload{
+		TurnID:  "turn-2",
+		Prompt:  "Add idempotent backfill",
+		Harness: protocol.HarnessCodex,
+	})
+	mock.appendEvent("sess-bf-1", "turn-2", protocol.EventMessageDelta, protocol.MessageDeltaPayload{
+		MessageID: "msg-2",
+		Role:      protocol.RoleAssistant,
+		Delta:     "Implemented ",
+	})
+	mock.appendEvent("sess-bf-1", "turn-2", protocol.EventMessageDelta, protocol.MessageDeltaPayload{
+		MessageID: "msg-2",
+		Role:      protocol.RoleAssistant,
+		Delta:     "without duplicates.",
+	})
+	lastHistorical := mock.appendEvent("sess-bf-1", "turn-2", protocol.EventTurnCompleted, protocol.TurnCompletedPayload{
+		TurnID:     "turn-2",
+		StopReason: "end_turn",
+	})
+
+	mock.mu.Lock()
+	mock.sessions["sess-bf-1"] = protocol.Session{
+		ID:         "sess-bf-1",
+		ProjectID:  "proj-bf",
+		WorktreeID: "wt-bf",
+		HostID:     "host-bf",
+		Title:      "Backfill Session 1",
+		Harness:    protocol.HarnessCodex,
+		Status:     protocol.SessionIdle,
+		LastSeq:    lastHistorical.Seq,
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	}
+	mock.sessions["sess-bf-2"] = protocol.Session{
+		ID:         "sess-bf-2",
+		ProjectID:  "proj-bf",
+		WorktreeID: "wt-bf",
+		HostID:     "host-bf",
+		Title:      "Backfill Session 2",
+		Harness:    protocol.HarnessAntigravity,
+		Status:     protocol.SessionIdle,
+		LastSeq:    13,
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	}
+	mock.mu.Unlock()
+
+	srv := startMockHTTPServer(t, mock)
+	wsAddr := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/ws"
+
+	pool := client.NewPool(client.PoolOptions{DisableAutoReconnect: true})
+	defer pool.Close()
+
+	// Register with InitialSeq = lastHistorical.Seq so ConnectHost skips initial replay.
+	if err := pool.RegisterHost(client.HostRegistration{
+		Host: protocol.HostInfo{
+			ID:      "host-bf",
+			Name:    "backfill-box",
+			Mode:    protocol.TransportLocal,
+			Address: wsAddr,
+		},
+		Token:      token,
+		InitialSeq: lastHistorical.Seq,
+	}); err != nil {
+		t.Fatalf("RegisterHost: %v", err)
+	}
+	if err := pool.ConnectHost(ctx, "host-bf"); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+
+	// Timeline is initially absent because InitialSeq skipped 1..lastHistorical.Seq.
+	if tl := pool.Snapshot().Timelines["sess-bf-1"]; tl != nil && len(tl.Messages) > 0 {
+		t.Fatalf("expected empty timeline before hydration when InitialSeq skipped replay, got %+v", tl.Messages)
+	}
+
+	// Push a live Turn 3 BEFORE HydrateHostWorkspace runs to verify out-of-order historical backfill
+	// orders Turn 1..2 before Turn 3 and preserves live running status without duplicating Turn 3.
+	mock.appendEvent("sess-bf-1", "turn-3", protocol.EventTurnStarted, protocol.TurnStartedPayload{
+		TurnID:  "turn-3",
+		Prompt:  "Live turn 3 prompt",
+		Harness: protocol.HarnessCodex,
+	})
+	liveEvt := mock.appendEvent("sess-bf-1", "turn-3", protocol.EventMessageDelta, protocol.MessageDeltaPayload{
+		MessageID: "msg-3",
+		Role:      protocol.RoleAssistant,
+		Delta:     "Live streaming reply",
+	})
+	waitForCondition(t, 2*time.Second, func() bool {
+		st, _ := pool.HostState("host-bf")
+		return st.SyncLocalSeq == liveEvt.Seq
+	})
+
+	// HydrateHostWorkspace must backfill all skipped turns for both sessions.
+	if err := pool.HydrateHostWorkspace(ctx, "host-bf"); err != nil {
+		t.Fatalf("HydrateHostWorkspace: %v", err)
+	}
+
+	assertTimeline1 := func(wantContents []string) {
+		t.Helper()
+		snap := pool.Snapshot()
+		tl := snap.Timelines["sess-bf-1"]
+		if tl == nil {
+			t.Fatal("expected sess-bf-1 timeline to exist")
+		}
+		if len(tl.Messages) != len(wantContents) {
+			t.Fatalf("sess-bf-1 message count = %d, want %d: %+v", len(tl.Messages), len(wantContents), tl.Messages)
+		}
+		for i, want := range wantContents {
+			if tl.Messages[i].Content != want {
+				t.Fatalf("sess-bf-1 message[%d] = %q, want %q", i, tl.Messages[i].Content, want)
+			}
+		}
+		if len(tl.Thoughts) != 1 || tl.Thoughts[0].Content != "Inspecting projectionStore..." {
+			t.Fatalf("unexpected sess-bf-1 thoughts: %+v", tl.Thoughts)
+		}
+		if len(tl.ToolCalls) != 1 || tl.ToolCalls[0].Output != "ok-lines" {
+			t.Fatalf("unexpected sess-bf-1 tool calls: %+v", tl.ToolCalls)
+		}
+	}
+
+	wantAfterHydrate := []string{
+		"Explain event projection",
+		"Part A Part B",
+		"Add idempotent backfill",
+		"Implemented without duplicates.",
+		"Live turn 3 prompt",
+		"Live streaming reply",
+	}
+	assertTimeline1(wantAfterHydrate)
+
+	snap1 := pool.Snapshot()
+	if gotStatus := snap1.Sessions["sess-bf-1"].Status; gotStatus != protocol.SessionRunning {
+		t.Fatalf("expected live SessionRunning status preserved after historical backfill, got %q", gotStatus)
+	}
+	tl2 := snap1.Timelines["sess-bf-2"]
+	if tl2 == nil || len(tl2.Messages) != 2 || tl2.Messages[0].Content != "Check mobile reconnect" || tl2.Messages[1].Content != "Reconnect verified." {
+		t.Fatalf("expected sess-bf-2 backfilled cleanly, got %+v", tl2)
+	}
+
+	// Re-running HydrateSessionTimeline and HydrateHostWorkspace must produce zero duplicates.
+	if err := pool.HydrateSessionTimeline(ctx, "host-bf", "sess-bf-1"); err != nil {
+		t.Fatalf("HydrateSessionTimeline(repeat): %v", err)
+	}
+	if err := pool.HydrateHostWorkspace(ctx, "host-bf"); err != nil {
+		t.Fatalf("HydrateHostWorkspace(repeat): %v", err)
+	}
+	assertTimeline1(wantAfterHydrate)
+
+	// Disconnect, append Turn 3 completion + Turn 4 while offline, reconnect, and re-hydrate.
+	if err := pool.DisconnectHost("host-bf"); err != nil {
+		t.Fatalf("DisconnectHost: %v", err)
+	}
+	mock.appendEvent("sess-bf-1", "turn-3", protocol.EventTurnCompleted, protocol.TurnCompletedPayload{
+		TurnID:     "turn-3",
+		StopReason: "end_turn",
+	})
+	mock.appendEvent("sess-bf-1", "turn-4", protocol.EventTurnStarted, protocol.TurnStartedPayload{
+		TurnID:  "turn-4",
+		Prompt:  "Prompt while disconnected",
+		Harness: protocol.HarnessCodex,
+	})
+	mock.appendEvent("sess-bf-1", "turn-4", protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
+		MessageID: "msg-4",
+		Role:      protocol.RoleAssistant,
+		Content:   "Reply while disconnected",
+	})
+	finalEvt := mock.appendEvent("sess-bf-1", "turn-4", protocol.EventTurnCompleted, protocol.TurnCompletedPayload{
+		TurnID:     "turn-4",
+		StopReason: "end_turn",
+	})
+	mock.mu.Lock()
+	s1 := mock.sessions["sess-bf-1"]
+	s1.LastSeq = finalEvt.Seq
+	mock.sessions["sess-bf-1"] = s1
+	mock.mu.Unlock()
+
+	if err := pool.ConnectHost(ctx, "host-bf"); err != nil {
+		t.Fatalf("ConnectHost(reconnect): %v", err)
+	}
+	if err := pool.HydrateHostWorkspace(ctx, "host-bf"); err != nil {
+		t.Fatalf("HydrateHostWorkspace(after reconnect): %v", err)
+	}
+
+	assertTimeline1(append(wantAfterHydrate, "Prompt while disconnected", "Reply while disconnected"))
+}

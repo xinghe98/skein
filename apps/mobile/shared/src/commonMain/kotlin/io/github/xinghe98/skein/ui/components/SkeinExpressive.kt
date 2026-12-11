@@ -5,6 +5,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -36,6 +38,7 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
@@ -50,11 +53,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.boundsInParent
@@ -79,21 +88,21 @@ import io.github.xinghe98.skein.ui.theme.skeinPressScale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/** Vertical gap between adjacent segmented rows in a mobile list group. */
-val SkeinSegmentedGap: Dp = 2.dp
+/** Vertical gap between adjacent inset-grouped rows (0.dp for iOS Cupertino grouped tables). */
+val SkeinSegmentedGap: Dp = 0.dp
 
-/** Extra bottom content padding so lists scroll cleanly past the floating bottom nav bar + FAB. */
-val SkeinFloatingChromeBottomPadding: Dp = 120.dp
+/** Extra bottom content padding so lists scroll cleanly past the docked iOS bottom tab bar. */
+val SkeinFloatingChromeBottomPadding: Dp = 78.dp
 
 /**
- * Mobile segmented corner geometry: outer group corners 24.dp, inner adjacent seams 6.dp.
- * Single-item groups get 24.dp on all corners.
+ * iOS Cupertino inset-grouped corner geometry: outer group corners 12.dp, inner adjacent seams 0.dp.
+ * Single-item groups get 12.dp on all corners.
  */
 fun skeinSegmentShape(
     index: Int,
     count: Int,
-    outer: Dp = 24.dp,
-    inner: Dp = 6.dp,
+    outer: Dp = 12.dp,
+    inner: Dp = 0.dp,
 ): Shape {
     val top = if (index == 0) outer else inner
     val bottom = if (index >= count - 1) outer else inner
@@ -106,7 +115,71 @@ fun skeinSegmentShape(
 }
 
 /**
- * Expressive large screen header (`displaySmall` title + optional subtitle + circular tonal actions).
+ * Draws a continuous 0.5.dp hairline outer border around virtualized [LazyColumn] items
+ * belonging to an iOS inset-grouped section without double-stroking internal item seams.
+ */
+fun Modifier.skeinInsetGroupBorder(
+    index: Int,
+    count: Int,
+    outerRadius: Dp = 12.dp,
+    borderColor: Color,
+): Modifier = this.drawWithContent {
+    drawContent()
+    if (count <= 0 || borderColor.alpha <= 0f) return@drawWithContent
+    val strokePx = 0.5.dp.toPx()
+    val half = strokePx / 2f
+    val r = outerRadius.toPx()
+    when {
+        count == 1 -> {
+            drawRoundRect(
+                color = borderColor,
+                topLeft = Offset(half, half),
+                size = Size((size.width - strokePx).coerceAtLeast(0f), (size.height - strokePx).coerceAtLeast(0f)),
+                cornerRadius = CornerRadius(r, r),
+                style = Stroke(width = strokePx),
+            )
+        }
+        index == 0 -> {
+            clipRect(0f, 0f, size.width, size.height) {
+                drawRoundRect(
+                    color = borderColor,
+                    topLeft = Offset(half, half),
+                    size = Size((size.width - strokePx).coerceAtLeast(0f), size.height + r),
+                    cornerRadius = CornerRadius(r, r),
+                    style = Stroke(width = strokePx),
+                )
+            }
+        }
+        index >= count - 1 -> {
+            clipRect(0f, 0f, size.width, size.height) {
+                drawRoundRect(
+                    color = borderColor,
+                    topLeft = Offset(half, -r - half),
+                    size = Size((size.width - strokePx).coerceAtLeast(0f), size.height + r),
+                    cornerRadius = CornerRadius(r, r),
+                    style = Stroke(width = strokePx),
+                )
+            }
+        }
+        else -> {
+            drawLine(
+                color = borderColor,
+                start = Offset(half, 0f),
+                end = Offset(half, size.height),
+                strokeWidth = strokePx,
+            )
+            drawLine(
+                color = borderColor,
+                start = Offset(size.width - half, 0f),
+                end = Offset(size.width - half, size.height),
+                strokeWidth = strokePx,
+            )
+        }
+    }
+}
+
+/**
+ * iOS Cupertino Large Title navigation header (`24.sp` bold tight-tracking title + optional subtitle + compact actions).
  */
 @Composable
 fun SkeinScreenHeader(
@@ -121,10 +194,10 @@ fun SkeinScreenHeader(
         modifier = modifier
             .fillMaxWidth()
             .padding(
-                start = if (navigationIcon != null) 8.dp else 24.dp,
+                start = if (navigationIcon != null) 8.dp else 16.dp,
                 end = 16.dp,
-                top = 10.dp,
-                bottom = 10.dp,
+                top = 8.dp,
+                bottom = 6.dp,
             ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -135,16 +208,21 @@ fun SkeinScreenHeader(
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.displaySmall,
+                style = MaterialTheme.typography.headlineMedium.copy(
+                    fontSize = 24.sp,
+                    lineHeight = 30.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.4).sp,
+                ),
                 color = colors.text,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             if (!subtitle.isNullOrBlank()) {
-                Spacer(Modifier.height(2.dp))
+                Spacer(Modifier.height(1.dp))
                 Text(
                     text = subtitle,
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.bodySmall,
                     color = colors.textMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -251,7 +329,7 @@ fun SkeinTonalCircleButton(
     size: Dp = 36.dp,
     iconSize: Dp = 18.dp,
     enabled: Boolean = true,
-    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    containerColor: Color = SkeinTheme.tokens.secondaryBtnBg,
     contentColor: Color = SkeinTheme.colors.text,
     badgeCount: Int = 0,
     badgeColor: Color = SkeinTheme.tokens.statusApproval,
@@ -321,14 +399,14 @@ fun SkeinTonalCircleButton(
 }
 
 /**
- * Section header (`titleSmall` accent color, optional count badge, animated collapse chevron).
+ * iOS Cupertino grouped table section header (`12.5.sp` SemiBold label, optional count, animated collapse chevron).
  */
 @Composable
 fun SkeinSectionHeader(
     title: String,
     modifier: Modifier = Modifier,
     count: Int? = null,
-    accentColor: Color = SkeinTheme.colors.accent,
+    accentColor: Color = SkeinTheme.colors.textMuted,
     collapsed: Boolean? = null,
     onToggle: (() -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
@@ -350,17 +428,20 @@ fun SkeinSectionHeader(
                     Modifier
                 },
             )
-            .padding(start = 24.dp, end = 16.dp, top = 18.dp, bottom = 8.dp),
+            .padding(start = 20.dp, end = 16.dp, top = 14.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(
             modifier = Modifier.weight(1f),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.titleSmall,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                ),
                 color = accentColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -369,7 +450,7 @@ fun SkeinSectionHeader(
             if (count != null) {
                 Text(
                     text = "$count",
-                    style = MaterialTheme.typography.labelLarge,
+                    style = MaterialTheme.typography.labelMedium,
                     color = colors.textMuted,
                 )
             }
@@ -383,7 +464,7 @@ fun SkeinSectionHeader(
                 contentDescription = null,
                 tint = colors.textMuted,
                 modifier = Modifier
-                    .size(20.dp)
+                    .size(18.dp)
                     .rotate(chevronRotation),
             )
         }
@@ -391,31 +472,47 @@ fun SkeinSectionHeader(
 }
 
 /**
- * Segmented group container with 2.dp vertical spacing and 16.dp outer horizontal margin.
+ * iOS Cupertino inset-grouped card container (`12.dp` outer radius, `0.5.dp` hairline border,
+ * `0.5.dp` inset dividers between rows).
  */
 @Composable
 fun SkeinSegmentedGroup(
     count: Int,
     modifier: Modifier = Modifier,
     horizontalPadding: Dp = 16.dp,
-    outerRadius: Dp = 24.dp,
-    innerRadius: Dp = 6.dp,
+    outerRadius: Dp = 12.dp,
+    innerRadius: Dp = 0.dp,
     item: @Composable (index: Int, shape: Shape) -> Unit,
 ) {
-    Column(
+    if (count <= 0) return
+    val tokens = SkeinTheme.tokens
+    val groupShape = RoundedCornerShape(outerRadius)
+    Surface(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = horizontalPadding),
-        verticalArrangement = Arrangement.spacedBy(SkeinSegmentedGap),
+            .padding(horizontal = horizontalPadding)
+            .clip(groupShape),
+        shape = groupShape,
+        color = SkeinTheme.cardBg,
+        border = BorderStroke(0.5.dp, tokens.hairlineBorder),
     ) {
-        for (i in 0 until count) {
-            item(i, skeinSegmentShape(i, count, outer = outerRadius, inner = innerRadius))
+        Column(modifier = Modifier.fillMaxWidth()) {
+            for (i in 0 until count) {
+                item(i, skeinSegmentShape(i, count, outer = outerRadius, inner = innerRadius))
+                if (i < count - 1) {
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = tokens.hairlineBorder,
+                        modifier = Modifier.padding(start = 16.dp),
+                    )
+                }
+            }
         }
     }
 }
 
 /**
- * Tonal segmented row surface with animated selected/pressed plate and subtle micro-scale.
+ * iOS Cupertino inset-grouped table cell surface with crisp highlight feedback and optional inset divider.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -424,19 +521,21 @@ fun SkeinSegmentedRow(
     modifier: Modifier = Modifier,
     selected: Boolean = false,
     containerColor: Color = SkeinTheme.cardBg,
-    selectedContainerColor: Color = MaterialTheme.colorScheme.secondaryContainer,
-    contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+    selectedContainerColor: Color = SkeinTheme.tokens.insetSidebarSelectedBg,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp, vertical = 13.dp),
     onClick: (() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
+    showBottomDivider: Boolean = false,
+    dividerStartIndent: Dp = 16.dp,
     content: @Composable () -> Unit,
 ) {
+    val tokens = SkeinTheme.tokens
     val reducedMotion = rememberReducedMotion()
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val targetBg = when {
         selected -> selectedContainerColor
-        pressed && (onClick != null || onLongClick != null) ->
-            lerp(containerColor, SkeinTheme.colors.text, 0.06f)
+        pressed && (onClick != null || onLongClick != null) -> tokens.insetSidebarHoverBg
         else -> containerColor
     }
     val bg by animateColorAsState(
@@ -465,7 +564,7 @@ fun SkeinSegmentedRow(
             .fillMaxWidth()
             .then(
                 if (onClick != null || onLongClick != null) {
-                    Modifier.skeinPressScale(interactionSource, pressedScale = 0.985f)
+                    Modifier.skeinPressScale(interactionSource, pressedScale = 0.996f)
                 } else {
                     Modifier
                 },
@@ -475,25 +574,38 @@ fun SkeinSegmentedRow(
         shape = shape,
         color = bg,
     ) {
-        Box(modifier = Modifier.padding(contentPadding)) {
-            content()
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(contentPadding),
+            ) {
+                content()
+            }
+            if (showBottomDivider) {
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = tokens.hairlineBorder,
+                    modifier = Modifier.padding(start = dividerStartIndent),
+                )
+            }
         }
     }
 }
 
 /**
- * Soft tinted squircle icon tile (40.dp default, 14% accent/neutral wash).
+ * Clean iOS squircle icon tile (`34.dp` default, subtle tint wash).
  */
 @Composable
 fun SkeinIconTile(
     icon: ImageVector,
-    tint: Color = SkeinTheme.colors.accent,
+    tint: Color = SkeinTheme.colors.activeControlTint,
     modifier: Modifier = Modifier,
-    size: Dp = 40.dp,
-    iconSize: Dp = 20.dp,
-    cornerRadius: Dp = 14.dp,
+    size: Dp = 34.dp,
+    iconSize: Dp = 18.dp,
+    cornerRadius: Dp = 9.dp,
 ) {
-    val alpha = if (SkeinTheme.colors.isDark) 0.16f else 0.12f
+    val alpha = if (SkeinTheme.colors.isDark) 0.16f else 0.09f
     Box(
         modifier = modifier
             .size(size)
@@ -511,14 +623,14 @@ fun SkeinIconTile(
 }
 
 /**
- * 46.dp rounded squircle harness tile tinted by stable project identity palette.
+ * Compact rounded squircle harness tile tinted by stable project identity palette.
  */
 @Composable
 fun SkeinHarnessTile(
     harness: String,
     projectName: String,
     modifier: Modifier = Modifier,
-    size: Dp = 46.dp,
+    size: Dp = 36.dp,
     brand: SkeinBrandId? = null,
 ) {
     val colors = SkeinTheme.colors
@@ -526,14 +638,15 @@ fun SkeinHarnessTile(
     val tone = if (palette.isNotEmpty()) {
         palette[stableIdentityHash(projectName.ifBlank { harness }, palette.size)]
     } else {
-        colors.accent
+        colors.activeControlTint
     }
-    val washAlpha = if (colors.isDark) 0.18f else 0.12f
+    val washAlpha = if (colors.isDark) 0.16f else 0.10f
     val logoSize = (size.value * 0.48f).coerceAtLeast(14f).dp
+    val corner = (size.value * 0.26f).coerceAtLeast(8f).dp
     Box(
         modifier = modifier
             .size(size)
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(corner))
             .background(tone.copy(alpha = washAlpha)),
         contentAlignment = Alignment.Center,
     ) {
@@ -584,8 +697,8 @@ fun SkeinProjectTile(
 }
 
 /**
- * Interactive filter pill (`34.dp` compact height, `CircleShape`, animated color + embedded count pill).
- * Uses [SkeinCompactSurface] so Material 3 never inflates its painted background to 48.dp.
+ * Compact iOS filter pill (`30.dp` height, monochrome primary fill when selected,
+ * `0.5.dp` hairline border on cardBg when unselected).
  */
 @Composable
 fun SkeinActionPill(
@@ -598,14 +711,15 @@ fun SkeinActionPill(
     leadingContent: (@Composable () -> Unit)? = null,
 ) {
     val colors = SkeinTheme.colors
+    val tokens = SkeinTheme.tokens
     val reducedMotion = rememberReducedMotion()
     val container by animateColorAsState(
-        targetValue = if (selected) colors.accent else MaterialTheme.colorScheme.surfaceContainerHigh,
+        targetValue = if (selected) tokens.primaryBtnBg else SkeinTheme.cardBg,
         animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
         label = "skein-pill-bg",
     )
     val fg by animateColorAsState(
-        targetValue = if (selected) colors.accentText else colors.text,
+        targetValue = if (selected) tokens.primaryBtnText else colors.text,
         animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
         label = "skein-pill-fg",
     )
@@ -614,14 +728,15 @@ fun SkeinActionPill(
         shape = CircleShape,
         color = container,
         contentColor = fg,
+        border = if (selected) null else BorderStroke(0.5.dp, tokens.hairlineBorder),
         modifier = modifier,
     ) {
         Row(
             modifier = Modifier
-                .heightIn(min = 34.dp)
-                .padding(horizontal = 13.dp, vertical = 6.dp),
+                .heightIn(min = 30.dp)
+                .padding(horizontal = 11.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             if (leadingContent != null) {
                 leadingContent()
@@ -629,12 +744,13 @@ fun SkeinActionPill(
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    modifier = Modifier.size(15.dp),
+                    modifier = Modifier.size(14.dp),
                 )
             }
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelLarge,
+                style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp),
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 1,
                 softWrap = false,
             )
@@ -646,15 +762,15 @@ fun SkeinActionPill(
                             if (selected) {
                                 fg.copy(alpha = 0.20f)
                             } else {
-                                colors.accent.copy(alpha = 0.14f)
+                                colors.surfaceInset
                             },
                         )
-                        .padding(horizontal = 6.dp, vertical = 1.dp),
+                        .padding(horizontal = 5.dp, vertical = 1.dp),
                 ) {
                     Text(
                         text = "$count",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (selected) fg else colors.accent,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (selected) fg else colors.textMuted,
                         maxLines = 1,
                         softWrap = false,
                     )
@@ -665,9 +781,7 @@ fun SkeinActionPill(
 }
 
 /**
- * Physics-interpolated sliding pill switcher (`44.dp` CircleShape track + spring-animated thumb).
- * Used for `[Chat|Diff|Files|Plan]`, `[Attention|Projects]`,
- * Harness tabs, and Settings segmented options.
+ * iOS `UISegmentedControl` switcher (`34.dp` rounded-9 track + spring-animated rounded-7 thumb).
  */
 @Composable
 fun SkeinSlidingPillBar(
@@ -675,7 +789,7 @@ fun SkeinSlidingPillBar(
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
-    height: Dp = 42.dp,
+    height: Dp = 34.dp,
     badgeCounts: List<Int> = emptyList(),
     leadingGlyphs: List<String?> = emptyList(),
     leadingIcons: List<(@Composable () -> Unit)?> = emptyList(),
@@ -686,7 +800,7 @@ fun SkeinSlidingPillBar(
     val clampedIndex = selectedIndex.coerceIn(0, labels.lastIndex)
     val reducedMotion = rememberReducedMotion()
     val colors = SkeinTheme.colors
-    val scheme = MaterialTheme.colorScheme
+    val tokens = SkeinTheme.tokens
     val bounds = remember(labels.size) { mutableStateMapOf<Int, Rect>() }
     val density = LocalDensity.current
 
@@ -696,12 +810,17 @@ fun SkeinSlidingPillBar(
         label = "sliding-pill-pos",
     )
 
+    val trackShape = RoundedCornerShape(9.dp)
+    val thumbShape = RoundedCornerShape(7.dp)
+    val thumbFill = if (colors.isDark) colors.surfaceHover else colors.surface
+
     Box(
         modifier = modifier
             .fillMaxWidth()
             .height(height)
-            .clip(CircleShape)
-            .background(scheme.surfaceContainerHighest),
+            .clip(trackShape)
+            .background(tokens.sliderTrackBg)
+            .padding(2.dp),
     ) {
         val lower = animatedPosition.toInt().coerceIn(0, labels.lastIndex)
         val upper = (lower + 1).coerceAtMost(labels.lastIndex)
@@ -714,11 +833,11 @@ fun SkeinSlidingPillBar(
             Box(
                 modifier = Modifier
                     .offset { IntOffset(leftPx.roundToInt(), 0) }
-                    .padding(vertical = 4.dp)
                     .width(with(density) { widthPx.toDp() })
                     .fillMaxHeight()
-                    .clip(CircleShape)
-                    .background(scheme.surfaceBright),
+                    .clip(thumbShape)
+                    .background(thumbFill)
+                    .border(0.5.dp, tokens.hairlineBorder, thumbShape),
             )
         }
 
@@ -737,9 +856,9 @@ fun SkeinSlidingPillBar(
                 Row(
                     modifier = Modifier
                         .weight(1f)
-                        .padding(horizontal = 4.dp)
+                        .padding(horizontal = 2.dp)
                         .onGloballyPositioned { coords -> bounds[idx] = coords.boundsInParent() }
-                        .clip(CircleShape)
+                        .clip(thumbShape)
                         .semantics(mergeDescendants = true) {
                             role = Role.Tab
                             selected = idx == clampedIndex
@@ -777,7 +896,7 @@ fun SkeinSlidingPillBar(
                     if (!iconOnly) {
                         Text(
                             text = label,
-                            style = MaterialTheme.typography.labelLarge,
+                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 13.sp),
                             fontWeight = if (emphasis > 0.5f) FontWeight.SemiBold else FontWeight.Medium,
                             color = fg,
                             maxLines = 1,
@@ -791,21 +910,21 @@ fun SkeinSlidingPillBar(
                             modifier = Modifier
                                 .size(5.dp)
                                 .clip(CircleShape)
-                                .background(colors.accent),
+                                .background(colors.activeControlTint),
                         )
                     }
                     if (badge > 0) {
-                        Spacer(Modifier.width(5.dp))
+                        Spacer(Modifier.width(4.dp))
                         Box(
                             modifier = Modifier
                                 .clip(CircleShape)
-                                .background(colors.accent.copy(alpha = 0.16f))
+                                .background(tokens.secondaryBtnBg)
                                 .padding(horizontal = 5.dp, vertical = 1.dp),
                         ) {
                             Text(
                                 text = "$badge",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = colors.accent,
+                                color = colors.activeControlTint,
                                 maxLines = 1,
                                 softWrap = false,
                             )
@@ -876,8 +995,8 @@ data class SkeinFloatingNavItem(
 )
 
 /**
- * Floating capsule bottom navigation bar (`RoundedCornerShape(36.dp)`) with physics-driven
- * sliding active pill indicator (`RoundedCornerShape(30.dp)`).
+ * iOS Cupertino docked bottom tab bar (`UITabBar`) with `0.5.dp` top hairline border,
+ * compact `50.dp` row height, zero pill blob, and edge-to-edge safe-area background extension.
  */
 @Composable
 fun SkeinFloatingNavBar(
@@ -888,121 +1007,93 @@ fun SkeinFloatingNavBar(
     if (items.isEmpty()) return
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
-    val scheme = MaterialTheme.colorScheme
     val reducedMotion = rememberReducedMotion()
-    val selectedIdx = items.indexOfFirst { it.selected }.coerceAtLeast(0)
-    val bounds = remember(items.size) { mutableStateMapOf<Int, Rect>() }
-    val density = LocalDensity.current
 
-    val animatedIdx by animateFloatAsState(
-        targetValue = selectedIdx.toFloat(),
-        animationSpec = SkeinMotion.spatialSpring(reducedMotion),
-        label = "floating-nav-pill",
-    )
-
-    Row(
+    Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .background(colors.headerBg.copy(alpha = 0.96f)),
     ) {
-        Surface(
-            shape = RoundedCornerShape(36.dp),
-            color = scheme.surfaceContainerHigh,
-            shadowElevation = 0.dp,
-            modifier = Modifier.weight(1f),
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(0.5.dp)
+                .background(tokens.hairlineBorder),
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .height(50.dp)
+                .padding(horizontal = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(6.dp),
-            ) {
-                val lower = animatedIdx.toInt().coerceIn(0, items.lastIndex)
-                val upper = (lower + 1).coerceAtMost(items.lastIndex)
-                val frac = (animatedIdx - lower).coerceIn(0f, 1f)
-                val rectA = bounds[lower]
-                val rectB = bounds[upper] ?: rectA
-                if (rectA != null && rectB != null) {
-                    val leftPx = rectA.left + (rectB.left - rectA.left) * frac
-                    val widthPx = rectA.width + (rectB.width - rectA.width) * frac
-                    val heightPx = rectA.height
-                    Box(
-                        modifier = Modifier
-                            .offset { IntOffset(leftPx.roundToInt(), 0) }
-                            .width(with(density) { widthPx.toDp() })
-                            .height(with(density) { heightPx.toDp() })
-                            .clip(RoundedCornerShape(30.dp))
-                            .background(scheme.secondaryContainer),
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+            items.forEach { item ->
+                val fg by animateColorAsState(
+                    targetValue = if (item.selected) colors.activeControlTint else colors.textMuted,
+                    animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+                    label = "ios-tab-fg",
+                )
+                val interaction = remember { MutableInteractionSource() }
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .skeinPressScale(interaction, pressedScale = 0.96f)
+                        .clickable(
+                            interactionSource = interaction,
+                            indication = null,
+                            role = Role.Tab,
+                            onClick = item.onClick,
+                        ),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
                 ) {
-                    items.forEachIndexed { idx, item ->
-                        val emphasis = (1f - abs(animatedIdx - idx)).coerceIn(0f, 1f)
-                        val fg = lerp(colors.textMuted, colors.accent, emphasis)
-                        val interaction = remember { MutableInteractionSource() }
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .onGloballyPositioned { coords -> bounds[idx] = coords.boundsInParent() }
-                                .clip(RoundedCornerShape(30.dp))
-                                .skeinPressScale(interaction, pressedScale = 0.95f)
-                                .clickable(
-                                    interactionSource = interaction,
-                                    indication = null,
-                                    onClick = item.onClick,
-                                )
-                                .padding(vertical = 8.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            if (item.badgeCount > 0) {
-                                BadgedBox(
-                                    badge = {
-                                        Badge(
-                                            containerColor = tokens.statusApproval,
-                                            contentColor = colors.accentText,
-                                        ) {
-                                            Text(if (item.badgeCount > 99) "99+" else "${item.badgeCount}")
-                                        }
-                                    },
+                    if (item.badgeCount > 0) {
+                        BadgedBox(
+                            badge = {
+                                Badge(
+                                    containerColor = tokens.statusApproval,
+                                    contentColor = colors.accentText,
                                 ) {
-                                    Icon(
-                                        imageVector = item.icon,
-                                        contentDescription = null,
-                                        tint = fg,
-                                        modifier = Modifier.size(21.dp),
-                                    )
+                                    Text(if (item.badgeCount > 99) "99+" else "${item.badgeCount}")
                                 }
-                            } else {
-                                Icon(
-                                    imageVector = item.icon,
-                                    contentDescription = null,
-                                    tint = fg,
-                                    modifier = Modifier.size(21.dp),
-                                )
-                            }
-                            Text(
-                                text = item.label,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (item.selected) FontWeight.SemiBold else FontWeight.Medium,
-                                color = fg,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
+                            },
+                        ) {
+                            Icon(
+                                imageVector = item.icon,
+                                contentDescription = null,
+                                tint = fg,
+                                modifier = Modifier.size(22.dp),
                             )
                         }
+                    } else {
+                        Icon(
+                            imageVector = item.icon,
+                            contentDescription = null,
+                            tint = fg,
+                            modifier = Modifier.size(22.dp),
+                        )
                     }
+                    Text(
+                        text = item.label,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = MaterialTheme.typography.labelMedium.fontFamily,
+                            fontSize = 10.5.sp,
+                            lineHeight = 12.sp,
+                        ),
+                        fontWeight = if (item.selected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = fg,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
-        }
-        if (trailing != null) {
-            Spacer(Modifier.width(10.dp))
-            trailing()
+            if (trailing != null) {
+                Spacer(Modifier.width(8.dp))
+                trailing()
+            }
         }
     }
 }
@@ -1121,16 +1212,17 @@ fun SkeinEmptyState(
     ) {
         Box(
             modifier = Modifier
-                .size(56.dp)
-                .clip(RoundedCornerShape(18.dp))
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                .size(48.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(colors.surfaceInset)
+                .border(0.5.dp, SkeinTheme.tokens.hairlineBorder, RoundedCornerShape(12.dp)),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
                 tint = colors.textMuted,
-                modifier = Modifier.size(26.dp),
+                modifier = Modifier.size(22.dp),
             )
         }
         Text(

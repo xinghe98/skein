@@ -123,8 +123,9 @@ fun ProjectOpenSheet(
                 modifier = Modifier
                     .widthIn(max = 600.dp)
                     .fillMaxWidth(),
-                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
                 color = SkeinTheme.sheetBg,
+                border = BorderStroke(0.5.dp, tokens.hairlineBorder),
             ) {
                 Column(
                     modifier = Modifier
@@ -162,8 +163,8 @@ fun ProjectOpenSheet(
                         ) {
                             SkeinIconTile(
                                 icon = Icons.Outlined.FolderOpen,
-                                tint = colors.accent,
-                                size = 42.dp,
+                                tint = colors.activeControlTint,
+                                size = 36.dp,
                             )
                             Column(
                                 modifier = Modifier.weight(1f),
@@ -172,7 +173,7 @@ fun ProjectOpenSheet(
                                 Text(
                                     text = skeinString(SkeinStr.project_modal_title),
                                     color = colors.text,
-                                    style = MaterialTheme.typography.headlineSmall,
+                                    style = MaterialTheme.typography.titleLarge,
                                 )
                                 Text(
                                     text = skeinString(SkeinStr.project_modal_subtitle),
@@ -184,8 +185,8 @@ fun ProjectOpenSheet(
                                 icon = Icons.Outlined.Close,
                                 contentDescription = skeinString(SkeinStr.common_close),
                                 onClick = onExplicitDismiss,
-                                size = 34.dp,
-                                iconSize = 18.dp,
+                                size = 32.dp,
+                                iconSize = 16.dp,
                             )
                         }
 
@@ -193,8 +194,9 @@ fun ProjectOpenSheet(
                         Column(verticalArrangement = Arrangement.spacedBy(Space2)) {
                             Text(
                                 text = skeinString(SkeinStr.project_target_host_label),
-                                color = colors.accent,
-                                style = MaterialTheme.typography.titleSmall,
+                                color = colors.textMuted,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.padding(start = 4.dp),
                             )
                             if (sortedHosts.isEmpty()) {
@@ -216,14 +218,15 @@ fun ProjectOpenSheet(
                                                     actions.onCloseProjectModal(false)
                                                     actions.onOpenPairing()
                                                 },
-                                                modifier = Modifier.height(40.dp),
-                                                shape = CircleShape,
-                                                contentPadding = PaddingValues(horizontal = 16.dp),
+                                                modifier = Modifier.height(36.dp),
+                                                shape = RoundedCornerShape(8.dp),
+                                                contentPadding = PaddingValues(horizontal = 14.dp),
                                                 colors = skeinPrimaryButtonColors(),
                                             ) {
                                                 Text(
                                                     text = skeinString(SkeinStr.hosts_pair_action),
-                                                    style = MaterialTheme.typography.labelLarge,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.SemiBold,
                                                     maxLines = 1,
                                                     softWrap = false,
                                                 )
@@ -235,15 +238,13 @@ fun ProjectOpenSheet(
                                 SkeinSegmentedGroup(
                                     count = sortedHosts.size,
                                     horizontalPadding = 0.dp,
-                                    outerRadius = 20.dp,
-                                    innerRadius = 6.dp,
                                 ) { idx, shape ->
                                     val hs = sortedHosts[idx]
                                     val selected = hs.host.id == selectedHostId
                                     SkeinSegmentedRow(
                                         shape = shape,
                                         selected = selected,
-                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                                         onClick = { selectedHostId = hs.host.id },
                                     ) {
                                         Row(
@@ -253,10 +254,10 @@ fun ProjectOpenSheet(
                                         ) {
                                             SkeinIconTile(
                                                 icon = Icons.Outlined.Dns,
-                                                tint = if (selected) colors.accent else colors.textMuted,
-                                                size = 36.dp,
-                                                iconSize = 18.dp,
-                                                cornerRadius = 12.dp,
+                                                tint = if (selected) colors.activeControlTint else colors.textMuted,
+                                                size = 32.dp,
+                                                iconSize = 16.dp,
+                                                cornerRadius = 8.dp,
                                             )
                                             Column(
                                                 modifier = Modifier.weight(1f),
@@ -285,7 +286,7 @@ fun ProjectOpenSheet(
                                                 Icon(
                                                     imageVector = Icons.Outlined.Check,
                                                     contentDescription = null,
-                                                    tint = colors.accent,
+                                                    tint = colors.activeControlTint,
                                                     modifier = Modifier.size(18.dp),
                                                 )
                                             }
@@ -300,20 +301,19 @@ fun ProjectOpenSheet(
                             Column(verticalArrangement = Arrangement.spacedBy(Space2)) {
                                 Text(
                                     text = skeinString(SkeinStr.project_recent_section),
-                                    color = colors.accent,
-                                    style = MaterialTheme.typography.titleSmall,
+                                    color = colors.textMuted,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier.padding(start = 4.dp),
                                 )
                                 SkeinSegmentedGroup(
                                     count = uiState.projects.size,
                                     horizontalPadding = 0.dp,
-                                    outerRadius = 20.dp,
-                                    innerRadius = 6.dp,
                                 ) { idx, shape ->
                                     val proj = uiState.projects[idx]
                                     SkeinSegmentedRow(
                                         shape = shape,
-                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                                         onClick = {
                                             actions.onCloseProjectModal(false)
                                             actions.onStartDraftSession(proj.hostId, proj.id, "")
@@ -322,11 +322,11 @@ fun ProjectOpenSheet(
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                                         ) {
                                             SkeinProjectTile(
                                                 name = proj.name.ifBlank { proj.id },
-                                                size = 34.dp,
+                                                size = 28.dp,
                                             )
                                             Column(
                                                 modifier = Modifier.weight(1f),
@@ -357,7 +357,7 @@ fun ProjectOpenSheet(
                             }
                         }
 
-                        // Repository Root Path Input (RoundedCornerShape(20.dp) tonal field)
+                        // Repository Root Path Input (RoundedCornerShape(10.dp) field)
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
                                 text = skeinString(SkeinStr.project_path_label),
@@ -406,7 +406,7 @@ fun ProjectOpenSheet(
                             )
                         }
 
-                        // Pill Action Buttons (CircleShape, height = 48.dp)
+                        // iOS Action Buttons (RoundedCornerShape(10.dp), height = 44.dp)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -417,9 +417,9 @@ fun ProjectOpenSheet(
                                 onClick = onExplicitDismiss,
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(48.dp),
-                                shape = CircleShape,
-                                border = BorderStroke(1.dp, colors.borderControl),
+                                    .height(44.dp),
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(0.5.dp, tokens.hairlineBorder),
                                 contentPadding = PaddingValues(horizontal = 16.dp),
                                 colors = skeinOutlinedButtonColors(contentColor = colors.text),
                             ) {
@@ -445,8 +445,8 @@ fun ProjectOpenSheet(
                                 enabled = selectedHostId.isNotBlank(),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(48.dp),
-                                shape = CircleShape,
+                                    .height(44.dp),
+                                shape = RoundedCornerShape(10.dp),
                                 contentPadding = PaddingValues(horizontal = 16.dp),
                                 colors = skeinPrimaryButtonColors(),
                             ) {
@@ -483,15 +483,18 @@ private fun SkeinTonalTextField(
     val tokens = SkeinTheme.tokens
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = if (isError) BorderStroke(1.dp, tokens.statusFailed) else null,
+        shape = RoundedCornerShape(10.dp),
+        color = colors.surfaceInset,
+        border = BorderStroke(
+            width = if (isError) 1.dp else 0.5.dp,
+            color = if (isError) tokens.statusFailed else tokens.hairlineBorder,
+        ),
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 52.dp)
-                .padding(horizontal = 18.dp, vertical = 14.dp),
+                .heightIn(min = 44.dp)
+                .padding(horizontal = 14.dp, vertical = 11.dp),
             contentAlignment = Alignment.CenterStart,
         ) {
             if (value.isEmpty()) {
@@ -507,7 +510,7 @@ private fun SkeinTonalTextField(
                 onValueChange = onValueChange,
                 singleLine = true,
                 textStyle = textStyle,
-                cursorBrush = SolidColor(colors.accent),
+                cursorBrush = SolidColor(colors.activeControlTint),
                 modifier = Modifier.fillMaxWidth(),
             )
         }

@@ -1,6 +1,7 @@
 package io.github.xinghe98.skein.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -70,10 +71,10 @@ import io.github.xinghe98.skein.ui.components.SkeinFloatingChromeBottomPadding
 import io.github.xinghe98.skein.ui.components.SkeinPill
 import io.github.xinghe98.skein.ui.components.SkeinScreenHeader
 import io.github.xinghe98.skein.ui.components.SkeinSectionHeader
-import io.github.xinghe98.skein.ui.components.SkeinSegmentedGap
 import io.github.xinghe98.skein.ui.components.SkeinSegmentedRow
 import io.github.xinghe98.skein.ui.components.SkeinStatusBannerPill
 import io.github.xinghe98.skein.ui.components.SkeinStatusBarScrim
+import io.github.xinghe98.skein.ui.components.skeinInsetGroupBorder
 import io.github.xinghe98.skein.ui.components.skeinPrimaryButtonColors
 import io.github.xinghe98.skein.ui.components.skeinSegmentShape
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
@@ -212,27 +213,31 @@ fun ApprovalsScreen(
                     val shape = skeinSegmentShape(
                         index = index,
                         count = uiState.approvals.size,
-                        outer = 24.dp,
-                        inner = 6.dp,
+                        outer = 12.dp,
+                        inner = 0.dp,
                     )
 
-                    Column(
+                    Box(
                         modifier = Modifier
                             .animateItem()
-                            .padding(horizontal = 16.dp),
+                            .padding(horizontal = 16.dp)
+                            .skeinInsetGroupBorder(
+                                index = index,
+                                count = uiState.approvals.size,
+                                outerRadius = 12.dp,
+                                borderColor = tokens.hairlineBorder,
+                            ),
                     ) {
                         ApprovalQueueRow(
                             approval = req,
                             boundary = boundary,
                             sessionTitle = sessionTitle,
                             shape = shape,
+                            showBottomDivider = index < uiState.approvals.lastIndex,
                             lockedForSync = uiState.isAnyHostSyncing,
                             onOpenThread = { actions.onOpenThread(req.sessionId) },
                             onRespond = { decision -> actions.onRespondApproval(req, decision) },
                         )
-                        if (index < uiState.approvals.lastIndex) {
-                            Spacer(Modifier.height(SkeinSegmentedGap))
-                        }
                     }
                 }
             }
@@ -249,6 +254,7 @@ private fun ApprovalQueueRow(
     boundary: String,
     sessionTitle: String,
     shape: Shape,
+    showBottomDivider: Boolean,
     lockedForSync: Boolean,
     onOpenThread: () -> Unit,
     onRespond: (String) -> Unit,
@@ -269,7 +275,10 @@ private fun ApprovalQueueRow(
         else -> approval.reasonCode
     }
 
-    SkeinSegmentedRow(shape = shape) {
+    SkeinSegmentedRow(
+        shape = shape,
+        showBottomDivider = showBottomDivider,
+    ) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             // 7-Class RiskBoundaryBadge + Kind pill + Auto-approved pill
             FlowRow(
@@ -291,8 +300,8 @@ private fun ApprovalQueueRow(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .defaultMinSize(minHeight = 40.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .defaultMinSize(minHeight = 36.dp)
+                    .clip(RoundedCornerShape(8.dp))
                     .clickable(onClick = onOpenThread)
                     .padding(horizontal = 2.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -300,8 +309,9 @@ private fun ApprovalQueueRow(
             ) {
                 Text(
                     text = sessionTitle,
-                    color = colors.accent,
+                    color = colors.text,
                     style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
@@ -309,7 +319,7 @@ private fun ApprovalQueueRow(
                 Icon(
                     imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
                     contentDescription = null,
-                    tint = colors.accent,
+                    tint = colors.textMuted,
                     modifier = Modifier.size(18.dp),
                 )
             }
@@ -317,8 +327,9 @@ private fun ApprovalQueueRow(
             if (approval.command.isNotBlank()) {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(10.dp),
                     color = colors.surfaceInset,
+                    border = BorderStroke(0.5.dp, tokens.hairlineBorder),
                 ) {
                     SelectionContainer {
                         Box(
@@ -344,7 +355,7 @@ private fun ApprovalQueueRow(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(10.dp))
                         .background(colors.surfaceInset)
                         .padding(horizontal = 12.dp, vertical = 9.dp),
                     verticalArrangement = Arrangement.spacedBy(3.dp),
@@ -384,8 +395,9 @@ private fun ApprovalQueueRow(
             if (approval.patch.isNotBlank()) {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(10.dp),
                     color = colors.surfaceInset,
+                    border = BorderStroke(0.5.dp, tokens.hairlineBorder),
                 ) {
                     SelectionContainer {
                         Column(
@@ -424,14 +436,11 @@ private fun ApprovalQueueRow(
                     interactionSource = approveOnceInteraction,
                     modifier = Modifier
                         .weight(1f)
-                        .defaultMinSize(minHeight = 42.dp)
-                        .skeinPressScale(approveOnceInteraction, pressedScale = 0.96f),
-                    shape = CircleShape,
+                        .defaultMinSize(minHeight = 40.dp)
+                        .skeinPressScale(approveOnceInteraction, pressedScale = 0.97f),
+                    shape = RoundedCornerShape(9.dp),
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                    colors = skeinPrimaryButtonColors(
-                        containerColor = colors.badgeSuccess,
-                        contentColor = colors.accentText,
-                    ),
+                    colors = skeinPrimaryButtonColors(),
                 ) {
                     Text(
                         text = skeinString(SkeinStr.approvals_approve_once),
@@ -446,7 +455,7 @@ private fun ApprovalQueueRow(
                 ApprovalTonalPillButton(
                     label = skeinString(SkeinStr.approvals_approve_session),
                     enabled = !lockedForSync,
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    containerColor = tokens.secondaryBtnBg,
                     contentColor = colors.text,
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -483,14 +492,14 @@ private fun ApprovalTonalPillButton(
     SkeinCompactSurface(
         onClick = onClick,
         enabled = enabled,
-        shape = CircleShape,
+        shape = RoundedCornerShape(9.dp),
         color = containerColor,
         contentColor = contentColor,
         modifier = modifier.alpha(if (enabled) 1f else 0.45f),
     ) {
         Box(
             modifier = Modifier
-                .defaultMinSize(minHeight = 42.dp)
+                .defaultMinSize(minHeight = 40.dp)
                 .padding(horizontal = 8.dp, vertical = 8.dp),
             contentAlignment = Alignment.Center,
         ) {

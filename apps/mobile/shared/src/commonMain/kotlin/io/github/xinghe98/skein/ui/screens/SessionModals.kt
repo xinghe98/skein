@@ -41,6 +41,7 @@ import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -155,7 +156,7 @@ fun HandoffPreviewSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
         containerColor = SkeinTheme.sheetBg,
         contentColor = colors.text,
         scrimColor = tokens.backdropScrim,
@@ -172,7 +173,7 @@ fun HandoffPreviewSheet(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 4.dp),
+                    .padding(start = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -180,7 +181,8 @@ fun HandoffPreviewSheet(
                     Text(
                         text = skeinString(SkeinStr.handoff_title),
                         color = colors.text,
-                        style = MaterialTheme.typography.headlineSmall,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold,
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
@@ -193,9 +195,9 @@ fun HandoffPreviewSheet(
                     icon = Icons.Outlined.Close,
                     contentDescription = skeinString(SkeinStr.common_close),
                     onClick = onDismiss,
-                    size = 34.dp,
-                    iconSize = 18.dp,
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    size = 32.dp,
+                    iconSize = 17.dp,
+                    containerColor = tokens.secondaryBtnBg,
                     contentColor = colors.text,
                 )
             }
@@ -235,9 +237,9 @@ fun HandoffPreviewSheet(
                         LinearProgressIndicator(
                             modifier = Modifier
                                 .fillMaxWidth(0.6f)
-                                .height(4.dp)
+                                .height(3.dp)
                                 .clip(CircleShape),
-                            color = colors.accent,
+                            color = tokens.primaryBtnBg,
                             trackColor = tokens.hairlineBorder,
                         )
                         Text(
@@ -254,8 +256,9 @@ fun HandoffPreviewSheet(
                         // Source -> Target + token/item budget card
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(22.dp),
+                            shape = RoundedCornerShape(14.dp),
                             color = SkeinTheme.cardBg,
+                            border = BorderStroke(0.5.dp, tokens.hairlineBorder),
                         ) {
                             Column(
                                 modifier = Modifier
@@ -306,7 +309,7 @@ fun HandoffPreviewSheet(
                                             currentPreview.tokenCap,
                                             currentPreview.includedItems,
                                         ),
-                                        accentColor = colors.accent,
+                                        accentColor = if (colors.isDark) colors.accent else colors.text,
                                         monospace = true,
                                     )
                                     if (currentPreview.omittedItems > 0) {
@@ -324,8 +327,9 @@ fun HandoffPreviewSheet(
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(
                                     text = skeinString(SkeinStr.handoff_changed_files_label),
-                                    color = colors.accent,
-                                    style = MaterialTheme.typography.titleSmall,
+                                    color = colors.textMuted,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier.padding(horizontal = 4.dp),
                                 )
                                 FlowRow(
@@ -335,8 +339,9 @@ fun HandoffPreviewSheet(
                                 ) {
                                     currentPreview.changedFiles.forEach { file ->
                                         Surface(
-                                            shape = CircleShape,
+                                            shape = RoundedCornerShape(8.dp),
                                             color = SkeinTheme.chipBg,
+                                            border = BorderStroke(0.5.dp, tokens.hairlineBorder),
                                         ) {
                                             Text(
                                                 text = file,
@@ -355,16 +360,18 @@ fun HandoffPreviewSheet(
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
                                 text = skeinString(SkeinStr.handoff_prompt_preview_label),
-                                color = colors.accent,
-                                style = MaterialTheme.typography.titleSmall,
+                                color = colors.textMuted,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.padding(horizontal = 4.dp),
                             )
                             Surface(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 110.dp, max = 210.dp),
-                                shape = RoundedCornerShape(20.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                shape = RoundedCornerShape(12.dp),
+                                color = SkeinTheme.cardBg,
+                                border = BorderStroke(0.5.dp, tokens.hairlineBorder),
                             ) {
                                 Box(
                                     modifier = Modifier
@@ -399,9 +406,10 @@ fun HandoffPreviewSheet(
                                     .weight(1f)
                                     .defaultMinSize(minHeight = 48.dp)
                                     .skeinPressScale(copyInteraction, pressedScale = 0.97f),
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                shape = RoundedCornerShape(12.dp),
+                                color = tokens.secondaryBtnBg,
                                 contentColor = if (copied) tokens.statusDone else colors.text,
+                                border = BorderStroke(0.5.dp, tokens.hairlineBorder),
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
@@ -438,10 +446,10 @@ fun HandoffPreviewSheet(
                                     .weight(1f)
                                     .defaultMinSize(minHeight = 48.dp)
                                     .skeinPressScale(switchInteraction, pressedScale = 0.97f),
-                                shape = CircleShape,
+                                shape = RoundedCornerShape(12.dp),
                                 colors = skeinPrimaryButtonColors(
-                                    containerColor = colors.accent,
-                                    contentColor = colors.accentText,
+                                    containerColor = tokens.primaryBtnBg,
+                                    contentColor = tokens.primaryBtnText,
                                 ),
                             ) {
                                 Text(
@@ -495,7 +503,7 @@ fun PeerPresenceSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
         containerColor = SkeinTheme.sheetBg,
         contentColor = colors.text,
         scrimColor = tokens.backdropScrim,
@@ -511,32 +519,33 @@ fun PeerPresenceSheet(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 4.dp),
+                    .padding(start = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
                     text = skeinString(SkeinStr.settings_peer_section),
                     color = colors.text,
-                    style = MaterialTheme.typography.headlineSmall,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f),
                 )
                 SkeinTonalCircleButton(
                     icon = Icons.Outlined.Refresh,
                     contentDescription = skeinString(SkeinStr.common_refresh),
                     onClick = onRefresh,
-                    size = 34.dp,
-                    iconSize = 17.dp,
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    size = 32.dp,
+                    iconSize = 16.dp,
+                    containerColor = tokens.secondaryBtnBg,
                     contentColor = colors.text,
                 )
                 SkeinTonalCircleButton(
                     icon = Icons.Outlined.Close,
                     contentDescription = skeinString(SkeinStr.common_close),
                     onClick = onDismiss,
-                    size = 34.dp,
-                    iconSize = 18.dp,
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    size = 32.dp,
+                    iconSize = 17.dp,
+                    containerColor = tokens.secondaryBtnBg,
                     contentColor = colors.text,
                 )
             }
@@ -554,9 +563,9 @@ fun PeerPresenceSheet(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(bottom = 8.dp),
-                            shape = RoundedCornerShape(22.dp),
-                            color = lerp(SkeinTheme.cardBg, tokens.statusApproval, 0.12f),
-                            border = BorderStroke(1.dp, tokens.statusApproval.copy(alpha = 0.55f)),
+                            shape = RoundedCornerShape(14.dp),
+                            color = lerp(SkeinTheme.cardBg, tokens.statusApproval, 0.10f),
+                            border = BorderStroke(0.5.dp, tokens.statusApproval.copy(alpha = 0.55f)),
                         ) {
                             Column(
                                 modifier = Modifier
@@ -608,9 +617,10 @@ fun PeerPresenceSheet(
                                                     }
                                                 },
                                                 enabled = canJump,
-                                                shape = CircleShape,
+                                                shape = RoundedCornerShape(10.dp),
                                                 color = SkeinTheme.chipBg,
-                                                contentColor = if (canJump) colors.accent else colors.textMuted,
+                                                contentColor = if (canJump) colors.text else colors.textMuted,
+                                                border = BorderStroke(0.5.dp, tokens.hairlineBorder),
                                             ) {
                                                 Row(
                                                     modifier = Modifier
@@ -643,8 +653,9 @@ fun PeerPresenceSheet(
                 item(key = "peers-header") {
                     Text(
                         text = skeinString(SkeinStr.peer_presence_section),
-                        color = colors.accent,
-                        style = MaterialTheme.typography.titleSmall,
+                        color = colors.textMuted,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(start = 4.dp, top = 4.dp, bottom = 6.dp),
                     )
                 }
@@ -655,13 +666,13 @@ fun PeerPresenceSheet(
                     val shape = skeinSegmentShape(
                         index = idx,
                         count = projectPeers.size,
-                        outer = 22.dp,
-                        inner = 6.dp,
+                        outer = 12.dp,
+                        inner = 0.dp,
                     )
                     SkeinSegmentedRow(
                         shape = shape,
                         selected = isSelf,
-                        selectedContainerColor = lerp(SkeinTheme.cardBg, colors.accent, 0.14f),
+                        selectedContainerColor = tokens.menuSelectedBg,
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                         onClick = if (canJump) {
                             {
@@ -684,7 +695,7 @@ fun PeerPresenceSheet(
                                 SkeinHarnessTile(
                                     harness = peer.harness,
                                     projectName = peer.title.ifBlank { peer.sessionId },
-                                    size = 36.dp,
+                                    size = 32.dp,
                                 )
                                 Text(
                                     text = peer.title.ifBlank { peer.sessionId },
@@ -706,7 +717,7 @@ fun PeerPresenceSheet(
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Outlined.CallMade,
                                         contentDescription = skeinString(SkeinStr.peer_jump_to_thread),
-                                        tint = colors.accent,
+                                        tint = colors.textMuted,
                                         modifier = Modifier.size(16.dp),
                                     )
                                 }
@@ -729,6 +740,13 @@ fun PeerPresenceSheet(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
+                            if (idx < projectPeers.lastIndex) {
+                                HorizontalDivider(
+                                    thickness = 0.5.dp,
+                                    color = tokens.hairlineBorder,
+                                    modifier = Modifier.padding(top = 4.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -737,8 +755,9 @@ fun PeerPresenceSheet(
                     item(key = "peer-msgs-header") {
                         Text(
                             text = skeinString(SkeinStr.peer_card_title),
-                            color = colors.accent,
-                            style = MaterialTheme.typography.titleSmall,
+                            color = colors.textMuted,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(start = 4.dp, top = 14.dp, bottom = 6.dp),
                         )
                     }
@@ -795,7 +814,7 @@ fun MemoriesSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
         containerColor = SkeinTheme.sheetBg,
         contentColor = colors.text,
         scrimColor = tokens.backdropScrim,
@@ -812,32 +831,33 @@ fun MemoriesSheet(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 4.dp),
+                    .padding(start = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
                     text = skeinString(SkeinStr.memories_title),
                     color = colors.text,
-                    style = MaterialTheme.typography.headlineSmall,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f),
                 )
                 SkeinTonalCircleButton(
                     icon = Icons.Outlined.Refresh,
                     contentDescription = skeinString(SkeinStr.common_refresh),
                     onClick = { onRefresh(activeScope) },
-                    size = 34.dp,
-                    iconSize = 17.dp,
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    size = 32.dp,
+                    iconSize = 16.dp,
+                    containerColor = tokens.secondaryBtnBg,
                     contentColor = colors.text,
                 )
                 SkeinTonalCircleButton(
                     icon = Icons.Outlined.Close,
                     contentDescription = skeinString(SkeinStr.common_close),
                     onClick = onDismiss,
-                    size = 34.dp,
-                    iconSize = 18.dp,
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    size = 32.dp,
+                    iconSize = 17.dp,
+                    containerColor = tokens.secondaryBtnBg,
                     contentColor = colors.text,
                 )
             }
@@ -897,7 +917,7 @@ fun MemoriesSheet(
                                 key = { _, it -> it.id.ifBlank { "${it.scope}:${it.key}" } },
                             ) { idx, rec ->
                                 SkeinSegmentedRow(
-                                    shape = skeinSegmentShape(idx, scopeMemories.size, outer = 22.dp, inner = 6.dp),
+                                    shape = skeinSegmentShape(idx, scopeMemories.size, outer = 12.dp, inner = 0.dp),
                                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                                     onClick = {
                                         draftKey = rec.key
@@ -916,7 +936,7 @@ fun MemoriesSheet(
                                         ) {
                                             Text(
                                                 text = rec.key,
-                                                color = colors.accent,
+                                                color = if (colors.isDark) colors.accent else colors.text,
                                                 style = SkeinTypographyTokens.monoSmall,
                                                 fontWeight = FontWeight.SemiBold,
                                                 maxLines = 1,
@@ -955,6 +975,13 @@ fun MemoriesSheet(
                                                 }
                                             }
                                         }
+                                        if (idx < scopeMemories.lastIndex) {
+                                            HorizontalDivider(
+                                                thickness = 0.5.dp,
+                                                color = tokens.hairlineBorder,
+                                                modifier = Modifier.padding(top = 4.dp),
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -963,11 +990,12 @@ fun MemoriesSheet(
                 }
             }
 
-            // Inline upsert form (rounded card + borderless tonal inputs + CircleShape CTA)
+            // Inline upsert form (Cupertino grouped card + hairline inputs + monochrome primary CTA)
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(24.dp),
+                shape = RoundedCornerShape(14.dp),
                 color = SkeinTheme.cardBg,
+                border = BorderStroke(0.5.dp, tokens.hairlineBorder),
             ) {
                 Column(
                     modifier = Modifier
@@ -1019,10 +1047,10 @@ fun MemoriesSheet(
                             .fillMaxWidth()
                             .defaultMinSize(minHeight = 46.dp)
                             .skeinPressScale(saveInteraction, pressedScale = 0.98f),
-                        shape = CircleShape,
+                        shape = RoundedCornerShape(12.dp),
                         colors = skeinPrimaryButtonColors(
-                            containerColor = colors.accent,
-                            contentColor = colors.accentText,
+                            containerColor = tokens.primaryBtnBg,
+                            contentColor = tokens.primaryBtnText,
                         ),
                     ) {
                         Text(
@@ -1048,16 +1076,19 @@ private fun MemoryTextField(
     minHeight: androidx.compose.ui.unit.Dp = 44.dp,
 ) {
     val colors = SkeinTheme.colors
+    val tokens = SkeinTheme.tokens
+    val controlInk = if (colors.isDark) colors.accent else tokens.primaryBtnBg
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+        shape = RoundedCornerShape(10.dp),
+        color = if (colors.isDark) colors.surfaceInset else colors.background,
+        border = BorderStroke(0.5.dp, tokens.hairlineBorder),
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = minHeight)
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(horizontal = 12.dp, vertical = 10.dp),
             contentAlignment = Alignment.TopStart,
         ) {
             if (value.isEmpty()) {
@@ -1073,7 +1104,7 @@ private fun MemoryTextField(
                 singleLine = singleLine,
                 maxLines = if (singleLine) 1 else 4,
                 textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.text),
-                cursorBrush = SolidColor(colors.accent),
+                cursorBrush = SolidColor(controlInk),
                 modifier = Modifier.fillMaxWidth(),
             )
         }

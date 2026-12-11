@@ -127,14 +127,14 @@ fun SkeinTopBar(
 fun SkeinOutlinedCard(
     modifier: Modifier = Modifier,
     containerColor: Color = SkeinTheme.cardBg,
-    borderColor: Color = Color.Transparent,
+    borderColor: Color = SkeinTheme.tokens.hairlineBorder,
     contentSpacing: Dp = 8.dp,
     contentPadding: PaddingValues = PaddingValues(16.dp),
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val shape = RoundedCornerShape(22.dp)
-    val stroke = if (borderColor.alpha > 0f) BorderStroke(1.dp, borderColor) else null
+    val shape = RoundedCornerShape(12.dp)
+    val stroke = if (borderColor.alpha > 0f) BorderStroke(0.5.dp, borderColor) else null
     if (onClick != null) {
         Surface(
             onClick = onClick,
@@ -167,8 +167,8 @@ fun SkeinOutlinedCard(
 
 @Composable
 fun skeinPrimaryButtonColors(
-    containerColor: Color = SkeinTheme.colors.accent,
-    contentColor: Color = SkeinTheme.colors.accentText,
+    containerColor: Color = SkeinTheme.tokens.primaryBtnBg,
+    contentColor: Color = SkeinTheme.tokens.primaryBtnText,
 ): ButtonColors {
     val colors = SkeinTheme.colors
     return ButtonDefaults.buttonColors(

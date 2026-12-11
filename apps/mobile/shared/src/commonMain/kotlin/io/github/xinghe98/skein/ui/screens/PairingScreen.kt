@@ -1,6 +1,7 @@
 package io.github.xinghe98.skein.ui.screens
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -21,7 +22,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -44,7 +44,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -87,7 +86,7 @@ fun PairingScreen(
     modifier: Modifier = Modifier,
 ) {
     val colors = SkeinTheme.colors
-    val scheme = MaterialTheme.colorScheme
+    val tokens = SkeinTheme.tokens
     val reducedMotion = rememberReducedMotion()
     val clipboard = rememberPlatformClipboard()
     val coroutineScope = rememberCoroutineScope()
@@ -144,9 +143,10 @@ fun PairingScreen(
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(24.dp)),
-                        shape = RoundedCornerShape(24.dp),
+                            .clip(RoundedCornerShape(12.dp)),
+                        shape = RoundedCornerShape(12.dp),
                         color = SkeinTheme.cardBg,
+                        border = BorderStroke(0.5.dp, tokens.hairlineBorder),
                     ) {
                         PlatformQrScannerView(
                             onDetected = onQrScanned,
@@ -158,8 +158,9 @@ fun PairingScreen(
                     val disabledPairInteraction = remember { MutableInteractionSource() }
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(24.dp),
+                        shape = RoundedCornerShape(12.dp),
                         color = SkeinTheme.cardBg,
+                        border = BorderStroke(0.5.dp, tokens.hairlineBorder),
                     ) {
                         Column(
                             modifier = Modifier
@@ -189,22 +190,22 @@ fun PairingScreen(
                                             }
                                         }
                                     },
-                                    shape = CircleShape,
-                                    color = scheme.secondaryContainer,
-                                    contentColor = colors.accent,
-                                    pressedScale = 0.95f,
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = tokens.secondaryBtnBg,
+                                    contentColor = colors.text,
+                                    pressedScale = 0.96f,
                                 ) {
                                     Row(
                                         modifier = Modifier
-                                            .defaultMinSize(minHeight = 34.dp)
-                                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                                            .defaultMinSize(minHeight = 32.dp)
+                                            .padding(horizontal = 10.dp, vertical = 5.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                                     ) {
                                         Icon(
                                             imageVector = Icons.Outlined.ContentPaste,
                                             contentDescription = null,
-                                            modifier = Modifier.size(15.dp),
+                                            modifier = Modifier.size(14.dp),
                                         )
                                         Text(
                                             text = skeinString(SkeinStr.pairing_paste_clipboard),
@@ -232,10 +233,10 @@ fun PairingScreen(
                                     )
                                 },
                                 textStyle = SkeinTypographyTokens.monoMedium.copy(color = colors.text),
-                                shape = RoundedCornerShape(20.dp),
+                                shape = RoundedCornerShape(10.dp),
                                 colors = OutlinedTextFieldDefaults.colors(
-                                    focusedBorderColor = colors.accent,
-                                    unfocusedBorderColor = Color.Transparent,
+                                    focusedBorderColor = colors.activeControlTint,
+                                    unfocusedBorderColor = tokens.hairlineBorder,
                                     focusedContainerColor = colors.surfaceInset,
                                     unfocusedContainerColor = colors.surfaceInset,
                                 ),
@@ -248,14 +249,14 @@ fun PairingScreen(
                                 ) {
                                     SkeinCompactSurface(
                                         onClick = onClear,
-                                        shape = CircleShape,
-                                        color = scheme.surfaceContainerHigh,
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = tokens.secondaryBtnBg,
                                         contentColor = colors.text,
                                     ) {
                                         Box(
                                             modifier = Modifier
-                                                .defaultMinSize(minHeight = 34.dp)
-                                                .padding(horizontal = 14.dp, vertical = 6.dp),
+                                                .defaultMinSize(minHeight = 32.dp)
+                                                .padding(horizontal = 12.dp, vertical = 5.dp),
                                             contentAlignment = Alignment.Center,
                                         ) {
                                             Text(
@@ -281,8 +282,8 @@ fun PairingScreen(
                                     interactionSource = disabledPairInteraction,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .defaultMinSize(minHeight = 48.dp),
-                                    shape = CircleShape,
+                                        .defaultMinSize(minHeight = 44.dp),
+                                    shape = RoundedCornerShape(10.dp),
                                     colors = skeinPrimaryButtonColors(),
                                 ) {
                                     Text(
@@ -301,8 +302,9 @@ fun PairingScreen(
                 val accent = if (draft.isShortCodeHint) colors.badgeWarning else colors.badgeDeletion
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(20.dp),
-                    color = lerp(colors.surfaceInset, accent, 0.14f),
+                    shape = RoundedCornerShape(12.dp),
+                    color = lerp(colors.surfaceInset, accent, 0.12f),
+                    border = BorderStroke(0.5.dp, accent.copy(alpha = 0.35f)),
                 ) {
                     Text(
                         text = errorSpec.resolve(),
@@ -339,12 +341,14 @@ fun PairingBundlePreviewCard(
     modifier: Modifier = Modifier,
 ) {
     val colors = SkeinTheme.colors
+    val tokens = SkeinTheme.tokens
     val submitInteraction = remember { MutableInteractionSource() }
 
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(12.dp),
         color = SkeinTheme.cardBg,
+        border = BorderStroke(0.5.dp, tokens.hairlineBorder),
     ) {
         Column(
             modifier = Modifier
@@ -359,7 +363,7 @@ fun PairingBundlePreviewCard(
             ) {
                 SkeinIconTile(
                     icon = Icons.Outlined.Hub,
-                    tint = if (isExpired) colors.badgeDeletion else colors.accent,
+                    tint = if (isExpired) colors.badgeDeletion else colors.activeControlTint,
                 )
                 Text(
                     text = bundle.hostName,
@@ -401,7 +405,7 @@ fun PairingBundlePreviewCard(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(10.dp))
                         .background(colors.surfaceInset)
                         .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(5.dp),
@@ -430,7 +434,7 @@ fun PairingBundlePreviewCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(10.dp))
                     .background(colors.surfaceInset)
                     .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -445,7 +449,7 @@ fun PairingBundlePreviewCard(
                     SelectionContainer {
                         Text(
                             text = bundle.oneTimeCode,
-                            color = colors.accent,
+                            color = colors.text,
                             style = SkeinTypographyTokens.monoLarge,
                         )
                     }
@@ -476,10 +480,10 @@ fun PairingBundlePreviewCard(
                 interactionSource = submitInteraction,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .defaultMinSize(minHeight = 48.dp)
-                    .skeinPressScale(submitInteraction, pressedScale = 0.97f),
-                shape = CircleShape,
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                    .defaultMinSize(minHeight = 44.dp)
+                    .skeinPressScale(submitInteraction, pressedScale = 0.98f),
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 11.dp),
                 colors = skeinPrimaryButtonColors(),
             ) {
                 Text(

@@ -575,6 +575,16 @@ class SkeinAppViewModel(
                 detailRoute = DetailRoute.ThreadTimeline(sessionId),
             )
         }
+        val state = _uiState.value
+        val sess = state.sessions.firstOrNull { it.id == sessionId }
+        val hostState = state.resolveHostState(sess?.hostId.orEmpty())
+        if (hostState != null && hostState.host.id.isNotBlank()) {
+            if (hostState.phase == ProtocolConstants.PHASE_DISCONNECTED) {
+                connectHost(hostState.host.id)
+            } else if (hostState.isLive && state.timelines[sessionId]?.hasConversationHistory() != true) {
+                hydrateHost(hostState.host.id)
+            }
+        }
     }
 
     fun openPairing() {
@@ -616,8 +626,17 @@ class SkeinAppViewModel(
                             detailRoute = DetailRoute.ThreadTimeline(sid),
                         )
                     }
-                    if (hostId.isNotEmpty() && _uiState.value.hosts.any { it.host.id == hostId && it.isLive }) {
-                        hydrateHost(hostId)
+                    val state = _uiState.value
+                    val candidateHostId = hostId.ifEmpty {
+                        state.sessions.firstOrNull { it.id == sid }?.hostId.orEmpty()
+                    }
+                    val hostState = state.resolveHostState(candidateHostId)
+                    if (hostState != null && hostState.host.id.isNotBlank()) {
+                        if (hostState.phase == ProtocolConstants.PHASE_DISCONNECTED) {
+                            connectHost(hostState.host.id)
+                        } else if (hostState.isLive) {
+                            hydrateHost(hostState.host.id)
+                        }
                     }
                 } else {
                     selectTab(MainTab.SESSIONS)
@@ -2454,6 +2473,19 @@ class SkeinAppViewModel(
             }
         }
 
+        val newlyLiveHostIds = if (hasBaselineSnapshot) {
+            snap.hosts
+                .filter { hs ->
+                    hs.host.id.isNotBlank() &&
+                        hs.phase == ProtocolConstants.PHASE_LIVE &&
+                        prevHostPhaseById[hs.host.id] != ProtocolConstants.PHASE_LIVE
+                }
+                .map { it.host.id }
+                .toSet()
+        } else {
+            emptySet()
+        }
+
         hasBaselineSnapshot = true
         prevApprovalIds = currentApprovalIds
         prevSessionStatusById = currentSessionStatuses
@@ -2470,10 +2502,34 @@ class SkeinAppViewModel(
             activeClient?.groupedSessions(curMode, curSort, "")
         }.getOrNull() ?: SidebarGroupingFallback.groupSessions(snap, curMode, curSort, "")
 
+        val activeHostIds = snap.hosts.map { it.host.id }.filter { it.isNotBlank() }.toSet()
         _uiState.update { cur ->
             val mergedPeerPolicies = snap.peerPolicies.toMutableMap()
             optKeys.forEach { key ->
                 cur.peerPolicies[key]?.let { mergedPeerPolicies[key] = it }
+            }
+            val activeDetailSid = (cur.detailRoute as? DetailRoute.ThreadTimeline)?.sessionId
+            val prevSessionById = cur.sessions.associateBy { it.id }
+            val mergedTimelines = snap.timelines.toMutableMap()
+            cur.timelines.forEach { (sid, prevTl) ->
+                val keepOnDisconnectOrTransient = sid in snap.sessions ||
+                    (sid == activeDetailSid && prevSessionById[sid]?.let { prevSess ->
+                        prevSess.hostId in activeHostIds || (prevSess.hostId.isBlank() && activeHostIds.isNotEmpty())
+                    } == true)
+                if (keepOnDisconnectOrTransient && prevTl.hasConversationHistory()) {
+                    val snapTl = snap.timelines[sid]
+                    if (snapTl == null || snapTl.isTranscriptBlank()) {
+                        mergedTimelines[sid] = if (snapTl == null) {
+                            prevTl
+                        } else {
+                            prevTl.copy(
+                                queuedTurns = snapTl.queuedTurns.ifEmpty { prevTl.queuedTurns },
+                                lastError = snapTl.lastError ?: prevTl.lastError,
+                                peerMessages = snapTl.peerMessages.ifEmpty { prevTl.peerMessages },
+                            )
+                        }
+                    }
+                }
             }
             val groupsForState = if (cur.groupMode == curMode && cur.sortOrder == curSort) {
                 computedGroups
@@ -2491,7 +2547,7 @@ class SkeinAppViewModel(
                 sessions = orderedSessions,
                 groupedSessions = groupsForState,
                 sessionCommands = snap.sessionCommands,
-                timelines = snap.timelines,
+                timelines = mergedTimelines,
                 diffs = snap.diffs,
                 plans = snap.plans,
                 digests = bridgeState.digests,
@@ -2502,6 +2558,17 @@ class SkeinAppViewModel(
                 schemaVersion = bridgeState.schemaVersion,
                 liveActivitySnapshot = liveSnap,
             )
+        }
+        if (newlyLiveHostIds.isNotEmpty()) {
+            val postState = _uiState.value
+            val openSid = (postState.detailRoute as? DetailRoute.ThreadTimeline)?.sessionId
+            if (!openSid.isNullOrBlank() && postState.timelines[openSid]?.hasConversationHistory() != true) {
+                val openSess = postState.sessions.firstOrNull { it.id == openSid }
+                val openHostId = postState.resolveHostId(openSess?.hostId.orEmpty())
+                if (openHostId in newlyLiveHostIds) {
+                    hydrateHost(openHostId)
+                }
+            }
         }
         forwardLiveActivity(liveSnap)
     }
@@ -2612,6 +2679,12 @@ class SkeinAppViewModel(
     companion object {
         private const val SEQ_FLUSH_INTERVAL_MS = 5_000L
         private const val MAX_PTY_CHUNKS = 512
+
+        private fun SessionTimeline.hasConversationHistory(): Boolean =
+            messages.isNotEmpty() || thoughts.isNotEmpty() || toolCalls.isNotEmpty() || workLog.isNotEmpty()
+
+        private fun SessionTimeline.isTranscriptBlank(): Boolean =
+            !hasConversationHistory() && optimistic.isEmpty()
 
         internal fun parseIsoEpochMs(iso: String): Long {
             if (iso.isBlank()) return 0L

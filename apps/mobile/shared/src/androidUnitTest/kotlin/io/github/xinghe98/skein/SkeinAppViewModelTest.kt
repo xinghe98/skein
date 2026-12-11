@@ -78,6 +78,7 @@ class SkeinAppViewModelTest {
         val restoredRecords = mutableListOf<StoredHostRecord>()
         val connectedHosts = mutableListOf<String>()
         val disconnectedHosts = mutableListOf<String>()
+        val hydratedHosts = mutableListOf<String>()
         val startedTurns = mutableListOf<Pair<String, String>>()
         val steeredTurns = mutableListOf<Pair<String, String>>()
         val queuedTurns = mutableListOf<Pair<String, String>>()
@@ -131,6 +132,11 @@ class SkeinAppViewModelTest {
 
         override suspend fun connectHost(hostId: String): Result<Unit> {
             connectedHosts += hostId
+            return Result.success(Unit)
+        }
+
+        override suspend fun hydrateHostWorkspace(hostId: String): Result<Unit> {
+            hydratedHosts += hostId
             return Result.success(Unit)
         }
 
@@ -1262,6 +1268,177 @@ class SkeinAppViewModelTest {
                 SkeinStr.err_relay_unreachable,
                 (vm.uiState.value.modelRefreshError as? UiMessageSpec.StringKeySpec)?.key,
             )
+
+            vm.close()
+        }
+
+    @Test
+    fun `disconnect closeDetail and openThread preserves conversation history and triggers auto-reconnect and backfill`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val host = HostInfo(id = "host-1", name = "workstation", mode = ProtocolConstants.TRANSPORT_WSS, connected = true)
+            val liveHostState = HostState(host = host, activeMode = host.mode, phase = ProtocolConstants.PHASE_LIVE, syncLocalSeq = 12L)
+            val sess1 = Session(id = "sess-history", hostId = host.id, projectId = "proj-1", title = "Existing thread")
+            val sess2 = Session(id = "sess-unhydrated", hostId = host.id, projectId = "proj-1", title = "Unhydrated thread")
+            val initialMessages = listOf(
+                TimelineMessage(id = "m-1", seq = 10L, turnId = "turn-1", role = ProtocolConstants.ROLE_USER, content = "First question"),
+                TimelineMessage(id = "m-2", seq = 11L, turnId = "turn-1", role = ProtocolConstants.ROLE_ASSISTANT, content = "First answer"),
+            )
+            val client = FakeMobileClient(
+                ClientBridgeState(
+                    snapshot = StateSnapshot(
+                        hosts = listOf(liveHostState),
+                        sessions = mapOf(sess1.id to sess1, sess2.id to sess2),
+                        timelines = mapOf(
+                            sess1.id to SessionTimeline(sessionId = sess1.id, messages = initialMessages),
+                        ),
+                    ),
+                ),
+            )
+            val vm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = InMemoryAppPreferences(),
+                liveClientFactory = { client },
+                scope = this,
+            )
+
+            // 1. Open existing hydrated thread -> no redundant hydrateHost call
+            vm.openThread(sess1.id)
+            assertEquals(DetailRoute.ThreadTimeline(sess1.id), vm.uiState.value.detailRoute)
+            assertEquals(2, vm.uiState.value.timelines[sess1.id]?.messages?.size)
+            assertTrue(client.hydratedHosts.isEmpty())
+
+            // 2. Host disconnects (with empty timelines in snapshot) and user exits detail screen
+            val disconnectedHostState = liveHostState.copy(
+                host = host.copy(connected = false),
+                phase = ProtocolConstants.PHASE_DISCONNECTED,
+            )
+            client.updateState { cur ->
+                cur.copy(
+                    snapshot = cur.snapshot.copy(
+                        hosts = listOf(disconnectedHostState),
+                        timelines = emptyMap(),
+                    ),
+                )
+            }
+            vm.closeDetail()
+            assertNull(vm.uiState.value.detailRoute)
+            assertEquals(
+                listOf("First question", "First answer"),
+                vm.uiState.value.timelines[sess1.id]?.messages?.map { it.content },
+            )
+
+            // 3. Re-entering thread while disconnected preserves history AND triggers connectHost
+            vm.openThread(sess1.id)
+            assertEquals(DetailRoute.ThreadTimeline(sess1.id), vm.uiState.value.detailRoute)
+            assertEquals(
+                listOf("First question", "First answer"),
+                vm.uiState.value.timelines[sess1.id]?.messages?.map { it.content },
+            )
+            assertEquals(listOf("host-1"), client.connectedHosts)
+
+            // 4. Opening an unhydrated thread while disconnected reconnects, and transitioning to LIVE triggers hydrateHost
+            vm.openThread(sess2.id)
+            assertEquals(listOf("host-1", "host-1"), client.connectedHosts)
+            assertTrue(client.hydratedHosts.isEmpty())
+
+            client.updateState { cur ->
+                cur.copy(
+                    snapshot = cur.snapshot.copy(
+                        hosts = listOf(liveHostState),
+                    ),
+                )
+            }
+            assertEquals(listOf("host-1"), client.hydratedHosts)
+
+            // 5. Opening an unhydrated thread while already LIVE immediately triggers hydrateHost
+            vm.closeDetail()
+            vm.openThread(sess2.id)
+            assertEquals(listOf("host-1", "host-1"), client.hydratedHosts)
+
+            vm.close()
+        }
+
+    @Test
+    fun `transient empty timeline snapshot during reconnect preserves cached messages while merging non-transcript fields`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val host = HostInfo(id = "host-1", name = "workstation", mode = ProtocolConstants.TRANSPORT_WSS, connected = true)
+            val sess = Session(id = "sess-1", hostId = host.id, projectId = "proj-1", title = "Active thread")
+            val cachedMessages = listOf(
+                TimelineMessage(id = "m-1", seq = 1L, turnId = "turn-1", role = ProtocolConstants.ROLE_USER, content = "Hello"),
+                TimelineMessage(id = "m-2", seq = 2L, turnId = "turn-1", role = ProtocolConstants.ROLE_ASSISTANT, content = "Hi there"),
+            )
+            val client = FakeMobileClient(
+                ClientBridgeState(
+                    snapshot = StateSnapshot(
+                        hosts = listOf(HostState(host = host, phase = ProtocolConstants.PHASE_LIVE)),
+                        sessions = mapOf(sess.id to sess),
+                        timelines = mapOf(
+                            sess.id to SessionTimeline(sessionId = sess.id, messages = cachedMessages),
+                        ),
+                    ),
+                ),
+            )
+            val vm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = InMemoryAppPreferences(),
+                liveClientFactory = { client },
+                scope = this,
+            )
+
+            vm.openThread(sess.id)
+
+            // Transient syncing snapshot with blank transcript but non-empty queuedTurns and lastError
+            val transientErr = SessionErrorPayload(
+                error = RPCError(errorCode = ProtocolConstants.ERR_RELAY_UNREACHABLE, message = "reconnecting"),
+                recoverable = true,
+            )
+            val queued = QueuedTurn(queueId = "q-reconnect", sessionId = sess.id, prompt = "Queued during reconnect")
+            client.updateState { cur ->
+                cur.copy(
+                    snapshot = cur.snapshot.copy(
+                        hosts = listOf(HostState(host = host, phase = ProtocolConstants.PHASE_SYNCING_SEQ, syncLocalSeq = 0L, syncTargetSeq = 2L)),
+                        timelines = mapOf(
+                            sess.id to SessionTimeline(
+                                sessionId = sess.id,
+                                messages = emptyList(),
+                                queuedTurns = listOf(queued),
+                                lastError = transientErr,
+                            ),
+                        ),
+                    ),
+                )
+            }
+
+            val preserved = vm.uiState.value.timelines[sess.id]
+            assertNotNull(preserved)
+            assertEquals(listOf("Hello", "Hi there"), preserved!!.messages.map { it.content })
+            assertEquals(listOf("q-reconnect"), preserved.queuedTurns.map { it.queueId })
+            assertEquals(ProtocolConstants.ERR_RELAY_UNREACHABLE, preserved.lastError?.error?.errorCode)
+
+            // Subsequent catch-up snapshot with updated messages replaces cleanly without duplicating
+            val caughtUpMessages = cachedMessages + TimelineMessage(
+                id = "m-3",
+                seq = 3L,
+                turnId = "turn-2",
+                role = ProtocolConstants.ROLE_USER,
+                content = "Back online",
+            )
+            client.updateState { cur ->
+                cur.copy(
+                    snapshot = cur.snapshot.copy(
+                        hosts = listOf(HostState(host = host, phase = ProtocolConstants.PHASE_LIVE, syncLocalSeq = 3L, syncTargetSeq = 3L)),
+                        timelines = mapOf(
+                            sess.id to SessionTimeline(sessionId = sess.id, messages = caughtUpMessages),
+                        ),
+                    ),
+                )
+            }
+
+            assertEquals(
+                listOf("Hello", "Hi there", "Back online"),
+                vm.uiState.value.timelines[sess.id]?.messages?.map { it.content },
+            )
+            assertTrue(vm.uiState.value.timelines[sess.id]?.queuedTurns.orEmpty().isEmpty())
 
             vm.close()
         }

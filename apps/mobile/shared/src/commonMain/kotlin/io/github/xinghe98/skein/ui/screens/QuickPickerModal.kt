@@ -24,7 +24,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccountTree
@@ -33,10 +33,12 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -51,8 +53,10 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.skeinString
 import io.github.xinghe98.skein.protocol.HostState
@@ -60,20 +64,21 @@ import io.github.xinghe98.skein.protocol.Session
 import io.github.xinghe98.skein.state.MainTab
 import io.github.xinghe98.skein.state.SkeinUiActions
 import io.github.xinghe98.skein.state.SkeinUiState
+import io.github.xinghe98.skein.ui.components.BrandLogo
 import io.github.xinghe98.skein.ui.components.ConnectionPhaseBadge
 import io.github.xinghe98.skein.ui.components.SkeinActionPill
 import io.github.xinghe98.skein.ui.components.SkeinBackButton
 import io.github.xinghe98.skein.ui.components.SkeinEmptyState
-import io.github.xinghe98.skein.ui.components.SkeinHarnessTile
 import io.github.xinghe98.skein.ui.components.SkeinIconTile
 import io.github.xinghe98.skein.ui.components.SkeinPill
 import io.github.xinghe98.skein.ui.components.SkeinProjectTile
 import io.github.xinghe98.skein.ui.components.SkeinSectionHeader
-import io.github.xinghe98.skein.ui.components.SkeinSegmentedGap
 import io.github.xinghe98.skein.ui.components.SkeinSegmentedRow
 import io.github.xinghe98.skein.ui.components.SkeinTonalCircleButton
 import io.github.xinghe98.skein.ui.components.TransportPill
 import io.github.xinghe98.skein.ui.components.harnessShortName
+import io.github.xinghe98.skein.ui.components.resolveHarnessBrand
+import io.github.xinghe98.skein.ui.components.skeinInsetGroupBorder
 import io.github.xinghe98.skein.ui.components.skeinSegmentShape
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
@@ -129,6 +134,7 @@ fun QuickPickerModal(
     actions: SkeinUiActions,
 ) {
     val colors = SkeinTheme.colors
+    val tokens = SkeinTheme.tokens
     val focusManager = LocalFocusManager.current
     val focusRequester = remember { FocusRequester() }
     var query by remember { mutableStateOf("") }
@@ -292,12 +298,12 @@ fun QuickPickerModal(
                 .widthIn(max = 720.dp)
                 .fillMaxSize(),
         ) {
-            // Search top bar: clean back arrow + CircleShape search input pill
+            // iOS Search top bar: clean back arrow + rounded-10 search input field
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 SkeinBackButton(
@@ -309,23 +315,23 @@ fun QuickPickerModal(
                 )
                 Spacer(Modifier.width(6.dp))
                 Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shape = RoundedCornerShape(10.dp),
+                    color = tokens.sliderTrackBg,
                     modifier = Modifier.weight(1f),
                 ) {
                     Row(
                         modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .padding(start = 16.dp, end = 6.dp),
+                            .heightIn(min = 38.dp)
+                            .padding(start = 12.dp, end = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Search,
                             contentDescription = null,
                             tint = colors.textMuted,
-                            modifier = Modifier.size(20.dp),
+                            modifier = Modifier.size(16.dp),
                         )
-                        Spacer(Modifier.width(12.dp))
+                        Spacer(Modifier.width(8.dp))
                         Box(
                             modifier = Modifier.weight(1f),
                             contentAlignment = Alignment.CenterStart,
@@ -334,7 +340,7 @@ fun QuickPickerModal(
                                 Text(
                                     text = skeinString(SkeinStr.picker_placeholder),
                                     color = colors.textMuted,
-                                    style = MaterialTheme.typography.bodyLarge,
+                                    style = MaterialTheme.typography.bodyMedium,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -343,8 +349,8 @@ fun QuickPickerModal(
                                 value = query,
                                 onValueChange = { query = it },
                                 singleLine = true,
-                                textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.text),
-                                cursorBrush = SolidColor(colors.accent),
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.text),
+                                cursorBrush = SolidColor(colors.activeControlTint),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .focusRequester(focusRequester),
@@ -355,8 +361,8 @@ fun QuickPickerModal(
                                 icon = Icons.Outlined.Close,
                                 contentDescription = skeinString(SkeinStr.common_clear),
                                 onClick = { query = "" },
-                                size = 36.dp,
-                                iconSize = 18.dp,
+                                size = 30.dp,
+                                iconSize = 15.dp,
                                 containerColor = Color.Transparent,
                                 contentColor = colors.textMuted,
                             )
@@ -428,11 +434,17 @@ fun QuickPickerModal(
                                 modifier = Modifier
                                     .animateItem()
                                     .padding(horizontal = 16.dp)
-                                    .padding(bottom = SkeinSegmentedGap),
+                                    .skeinInsetGroupBorder(
+                                        index = idx,
+                                        count = visibleThreads.size,
+                                        outerRadius = 12.dp,
+                                        borderColor = tokens.hairlineBorder,
+                                    ),
                             ) {
                                 PickerThreadRow(
                                     entry = entry,
                                     shape = skeinSegmentShape(idx, visibleThreads.size),
+                                    showBottomDivider = idx < visibleThreads.lastIndex,
                                     onClick = {
                                         actions.onOpenThread(entry.session.id)
                                         actions.onCloseQuickPicker()
@@ -455,11 +467,17 @@ fun QuickPickerModal(
                                 modifier = Modifier
                                     .animateItem()
                                     .padding(horizontal = 16.dp)
-                                    .padding(bottom = SkeinSegmentedGap),
+                                    .skeinInsetGroupBorder(
+                                        index = idx,
+                                        count = visibleFiles.size,
+                                        outerRadius = 12.dp,
+                                        borderColor = tokens.hairlineBorder,
+                                    ),
                             ) {
                                 PickerFileRow(
                                     entry = entry,
                                     shape = skeinSegmentShape(idx, visibleFiles.size),
+                                    showBottomDivider = idx < visibleFiles.lastIndex,
                                     onClick = {
                                         val targetSession = uiState.sessions.firstOrNull {
                                             entry.worktreeId.isNotBlank() && it.worktreeId == entry.worktreeId
@@ -495,11 +513,17 @@ fun QuickPickerModal(
                                 modifier = Modifier
                                     .animateItem()
                                     .padding(horizontal = 16.dp)
-                                    .padding(bottom = SkeinSegmentedGap),
+                                    .skeinInsetGroupBorder(
+                                        index = idx,
+                                        count = visibleHosts.size,
+                                        outerRadius = 12.dp,
+                                        borderColor = tokens.hairlineBorder,
+                                    ),
                             ) {
                                 PickerHostRow(
                                     entry = entry,
                                     shape = skeinSegmentShape(idx, visibleHosts.size),
+                                    showBottomDivider = idx < visibleHosts.lastIndex,
                                     onClick = {
                                         actions.onSelectTab(MainTab.HOSTS)
                                         actions.onCloseQuickPicker()
@@ -518,72 +542,68 @@ fun QuickPickerModal(
 private fun PickerThreadRow(
     entry: PickerEntry.ThreadEntry,
     shape: Shape,
+    showBottomDivider: Boolean,
     onClick: () -> Unit,
 ) {
     val colors = SkeinTheme.colors
     SkeinSegmentedRow(
         shape = shape,
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
+        showBottomDivider = showBottomDivider,
+        dividerStartIndent = 12.dp,
         onClick = onClick,
     ) {
-        Row(
+        Column(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
-            SkeinHarnessTile(
-                harness = entry.session.harness,
-                projectName = entry.projectName,
-                size = 44.dp,
+            Text(
+                text = entry.session.title.ifBlank { entry.session.id },
+                color = colors.text,
+                style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.5.sp),
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
+                SkeinProjectTile(name = entry.projectName, size = 14.dp)
                 Text(
-                    text = entry.session.title.ifBlank { entry.session.id },
-                    color = colors.text,
-                    style = MaterialTheme.typography.titleMedium,
+                    text = entry.projectName,
+                    color = colors.textMuted,
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    SkeinProjectTile(name = entry.projectName, size = 16.dp)
+                if (entry.branch.isNotBlank()) {
+                    Icon(
+                        imageVector = Icons.Outlined.AccountTree,
+                        contentDescription = null,
+                        tint = colors.textMuted.copy(alpha = 0.75f),
+                        modifier = Modifier.size(12.dp),
+                    )
                     Text(
-                        text = entry.projectName,
+                        text = entry.branch,
                         color = colors.textMuted,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
-                    if (entry.branch.isNotBlank()) {
-                        Icon(
-                            imageVector = Icons.Outlined.AccountTree,
-                            contentDescription = null,
-                            tint = colors.textMuted.copy(alpha = 0.72f),
-                            modifier = Modifier.size(13.dp),
-                        )
-                        Text(
-                            text = entry.branch,
-                            color = colors.textMuted.copy(alpha = 0.8f),
-                            style = MaterialTheme.typography.bodySmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                    }
+                }
+                Spacer(Modifier.weight(1f))
+                CompositionLocalProvider(LocalContentColor provides colors.textMuted) {
+                    BrandLogo(
+                        brand = resolveHarnessBrand(entry.session.harness),
+                        size = 13.dp,
+                        contentDescription = harnessShortName(entry.session.harness),
+                    )
                 }
             }
-            Text(
-                text = harnessShortName(entry.session.harness),
-                color = colors.textMuted,
-                style = MaterialTheme.typography.labelMedium,
-                maxLines = 1,
-                softWrap = false,
-            )
         }
     }
 }
@@ -592,23 +612,28 @@ private fun PickerThreadRow(
 private fun PickerFileRow(
     entry: PickerEntry.FileEntry,
     shape: Shape,
+    showBottomDivider: Boolean,
     onClick: () -> Unit,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
     SkeinSegmentedRow(
         shape = shape,
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
+        showBottomDivider = showBottomDivider,
         onClick = onClick,
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             SkeinIconTile(
                 icon = Icons.Outlined.Description,
                 tint = if (entry.modified) tokens.statusWorking else colors.textMuted,
-                size = 42.dp,
+                size = 32.dp,
+                iconSize = 16.dp,
+                cornerRadius = 8.dp,
             )
             Column(
                 modifier = Modifier.weight(1f),
@@ -623,9 +648,9 @@ private fun PickerFileRow(
                 )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    SkeinProjectTile(name = entry.projectName, size = 15.dp)
+                    SkeinProjectTile(name = entry.projectName, size = 14.dp)
                     Text(
                         text = entry.projectName,
                         color = tokens.mutedFileText,
@@ -650,6 +675,7 @@ private fun PickerFileRow(
 private fun PickerHostRow(
     entry: PickerEntry.HostEntry,
     shape: Shape,
+    showBottomDivider: Boolean,
     onClick: () -> Unit,
 ) {
     val colors = SkeinTheme.colors
@@ -657,17 +683,21 @@ private fun PickerHostRow(
     val host = entry.hostState.host
     SkeinSegmentedRow(
         shape = shape,
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
+        showBottomDivider = showBottomDivider,
         onClick = onClick,
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             SkeinIconTile(
                 icon = Icons.Outlined.Dns,
-                tint = colors.accent,
-                size = 42.dp,
+                tint = colors.activeControlTint,
+                size = 32.dp,
+                iconSize = 16.dp,
+                cornerRadius = 8.dp,
             )
             Column(
                 modifier = Modifier.weight(1f),

@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ViewSidebar
@@ -70,7 +69,6 @@ import io.github.xinghe98.skein.state.MainTab
 import io.github.xinghe98.skein.state.SkeinThemeId
 import io.github.xinghe98.skein.state.SkeinUiActions
 import io.github.xinghe98.skein.state.SkeinUiState
-import io.github.xinghe98.skein.ui.components.SkeinBottomGradientScrim
 import io.github.xinghe98.skein.ui.components.SkeinEmptyState
 import io.github.xinghe98.skein.ui.components.SkeinFloatingNavBar
 import io.github.xinghe98.skein.ui.components.SkeinFloatingNavItem
@@ -185,8 +183,9 @@ fun SkeinAppScaffold(
             lastBanner?.let { msgSpec ->
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(24.dp),
-                    color = lerp(MaterialTheme.colorScheme.surfaceContainerHigh, tokens.statusFailed, 0.16f),
+                    shape = RoundedCornerShape(12.dp),
+                    color = lerp(SkeinTheme.cardBg, tokens.statusFailed, 0.14f),
+                    border = BorderStroke(0.5.dp, tokens.hairlineBorder),
                     shadowElevation = 2.dp,
                 ) {
                     Row(
@@ -356,7 +355,7 @@ private fun CompactPhoneShell(
             }
         }
 
-        // Floating capsule bottom navigation bar over soft gradient scrim
+        // Docked iOS Cupertino bottom tab bar
         AnimatedVisibility(
             visible = !inDetail,
             modifier = Modifier
@@ -371,44 +370,35 @@ private fun CompactPhoneShell(
                 targetOffsetY = { it },
             ) + fadeOut(SkeinMotion.fastEffectsSpec(reducedMotion)),
         ) {
-            Box(modifier = Modifier.fillMaxWidth()) {
-                SkeinBottomGradientScrim(
-                    height = 84.dp,
-                    color = colors.background,
-                )
-                SkeinFloatingNavBar(
-                    items = listOf(
-                        SkeinFloatingNavItem(
-                            label = skeinString(SkeinStr.nav_hosts),
-                            icon = Icons.Outlined.Dns,
-                            selected = uiState.currentTab == MainTab.HOSTS,
-                            onClick = { actions.onSelectTab(MainTab.HOSTS) },
-                        ),
-                        SkeinFloatingNavItem(
-                            label = skeinString(SkeinStr.nav_sessions),
-                            icon = Icons.Outlined.Forum,
-                            selected = uiState.currentTab == MainTab.SESSIONS,
-                            onClick = { actions.onSelectTab(MainTab.SESSIONS) },
-                        ),
-                        SkeinFloatingNavItem(
-                            label = skeinString(SkeinStr.nav_approvals),
-                            icon = Icons.Outlined.CheckCircle,
-                            selected = uiState.currentTab == MainTab.APPROVALS,
-                            badgeCount = uiState.approvals.size,
-                            onClick = { actions.onSelectTab(MainTab.APPROVALS) },
-                        ),
-                        SkeinFloatingNavItem(
-                            label = skeinString(SkeinStr.nav_settings),
-                            icon = Icons.Outlined.Settings,
-                            selected = uiState.currentTab == MainTab.SETTINGS,
-                            onClick = { actions.onSelectTab(MainTab.SETTINGS) },
-                        ),
+            SkeinFloatingNavBar(
+                items = listOf(
+                    SkeinFloatingNavItem(
+                        label = skeinString(SkeinStr.nav_hosts),
+                        icon = Icons.Outlined.Dns,
+                        selected = uiState.currentTab == MainTab.HOSTS,
+                        onClick = { actions.onSelectTab(MainTab.HOSTS) },
                     ),
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding(),
-                )
-            }
+                    SkeinFloatingNavItem(
+                        label = skeinString(SkeinStr.nav_sessions),
+                        icon = Icons.Outlined.Forum,
+                        selected = uiState.currentTab == MainTab.SESSIONS,
+                        onClick = { actions.onSelectTab(MainTab.SESSIONS) },
+                    ),
+                    SkeinFloatingNavItem(
+                        label = skeinString(SkeinStr.nav_approvals),
+                        icon = Icons.Outlined.CheckCircle,
+                        selected = uiState.currentTab == MainTab.APPROVALS,
+                        badgeCount = uiState.approvals.size,
+                        onClick = { actions.onSelectTab(MainTab.APPROVALS) },
+                    ),
+                    SkeinFloatingNavItem(
+                        label = skeinString(SkeinStr.nav_settings),
+                        icon = Icons.Outlined.Settings,
+                        selected = uiState.currentTab == MainTab.SETTINGS,
+                        onClick = { actions.onSelectTab(MainTab.SETTINGS) },
+                    ),
+                ),
+            )
         }
     }
 }
@@ -462,9 +452,9 @@ private fun ExpandedSkeinShell(
     }
 
     val railColors = NavigationRailItemDefaults.colors(
-        selectedIconColor = colors.accent,
-        selectedTextColor = colors.accent,
-        indicatorColor = MaterialTheme.colorScheme.secondaryContainer,
+        selectedIconColor = colors.activeControlTint,
+        selectedTextColor = colors.activeControlTint,
+        indicatorColor = tokens.menuSelectedBg,
         unselectedIconColor = colors.textMuted,
         unselectedTextColor = colors.textMuted,
     )
@@ -546,11 +536,11 @@ private fun ExpandedSkeinShell(
                         onClick = onToggleReviewPanel,
                         size = 40.dp,
                         containerColor = if (reviewPanelOpen) {
-                            MaterialTheme.colorScheme.secondaryContainer
+                            tokens.primaryBtnBg
                         } else {
-                            MaterialTheme.colorScheme.surfaceContainerHigh
+                            tokens.secondaryBtnBg
                         },
-                        contentColor = if (reviewPanelOpen) colors.accent else colors.textMuted,
+                        contentColor = if (reviewPanelOpen) tokens.primaryBtnText else colors.textMuted,
                     )
                 }
             }
@@ -761,7 +751,7 @@ private fun SkeinPaneFrame(
             modifier = modifier,
             shape = RoundedCornerShape(RadiusCard),
             color = tokens.cardBg,
-            border = BorderStroke(1.dp, tokens.hairlineBorder),
+            border = BorderStroke(0.5.dp, tokens.hairlineBorder),
         ) {
             content()
         }
@@ -798,8 +788,8 @@ private fun ExpandedEmptyWorkspace(
             action = {
                 Button(
                     onClick = if (hasProjects) onStartDraft else onOpenProject,
-                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-                    shape = CircleShape,
+                    modifier = Modifier.defaultMinSize(minHeight = 44.dp),
+                    shape = RoundedCornerShape(10.dp),
                     colors = skeinPrimaryButtonColors(),
                 ) {
                     Text(

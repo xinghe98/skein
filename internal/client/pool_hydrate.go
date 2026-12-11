@@ -123,12 +123,24 @@ func (p *Pool) HydrateHostWorkspace(ctx context.Context, hostID string) error {
 	}
 	phase2WG.Wait()
 
-	// Phase 3: Best-effort optional fan-out for per-worktree diffs and
-	// project-level peer mailbox messages.
+	// Phase 3: Best-effort optional fan-out for per-worktree diffs,
+	// project-level peer mailbox messages, and unhydrated session timelines.
 	var (
-		phase3WG sync.WaitGroup
-		optSem   = make(chan struct{}, hydrateMaxConcurrency)
+		phase3WG           sync.WaitGroup
+		optSem             = make(chan struct{}, hydrateMaxConcurrency)
+		backfillSessionIDs []string
 	)
+	p.mu.RLock()
+	for sid, sess := range p.proj.sessions {
+		if sess.HostID != trimmedHostID {
+			continue
+		}
+		if p.proj.needsSessionTimelineBackfill(sid) {
+			backfillSessionIDs = append(backfillSessionIDs, sid)
+		}
+	}
+	p.mu.RUnlock()
+
 	seenWT := make(map[string]struct{}, len(allWorktrees))
 	for _, wt := range allWorktrees {
 		wtID := strings.TrimSpace(wt.ID)
@@ -169,6 +181,18 @@ func (p *Pool) HydrateHostWorkspace(ctx context.Context, hostID string) error {
 			})
 		}(pid)
 	}
+	for _, sid := range backfillSessionIDs {
+		if ctx.Err() != nil {
+			break
+		}
+		phase3WG.Add(1)
+		optSem <- struct{}{}
+		go func(sessionID string) {
+			defer phase3WG.Done()
+			defer func() { <-optSem }()
+			_ = p.HydrateSessionTimeline(ctx, trimmedHostID, sessionID)
+		}(sid)
+	}
 	phase3WG.Wait()
 
 	// Phase 4: Reconcile cross-linked session diffs & approval counts in projection
@@ -177,6 +201,13 @@ func (p *Pool) HydrateHostWorkspace(ctx context.Context, hostID string) error {
 	for sid, sess := range p.proj.sessions {
 		if sess.HostID != trimmedHostID {
 			continue
+		}
+		if maxSeq := p.proj.sessionLastProjectedSeq[sid]; maxSeq > sess.LastSeq {
+			sess.LastSeq = maxSeq
+			if latestStatus := p.proj.sessionLatestStatus[sid]; latestStatus != "" {
+				sess.Status = latestStatus
+			}
+			p.proj.sessions[sid] = sess
 		}
 		if wtID := strings.TrimSpace(sess.WorktreeID); wtID != "" {
 			if diff, ok := p.proj.diffs[wtID]; ok {
@@ -190,6 +221,82 @@ func (p *Pool) HydrateHostWorkspace(ctx context.Context, hostID string) error {
 
 	if len(errs) > 0 {
 		return errors.Join(errs...)
+	}
+	return nil
+}
+
+// HydrateSessionTimeline backfills historical conversation events for sessionID on hostID
+// via paginated session-scoped events.replay calls, projecting events idempotently into
+// StateSnapshot and notifying subscribers when new timeline state is projected.
+func (p *Pool) HydrateSessionTimeline(ctx context.Context, hostID, sessionID string) error {
+	trimmedHostID := strings.TrimSpace(hostID)
+	trimmedSID := strings.TrimSpace(sessionID)
+	if trimmedHostID == "" || trimmedSID == "" {
+		return protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "host_id and session_id must not be empty", nil)
+	}
+	conn, err := p.activeConn(trimmedHostID)
+	if err != nil {
+		return err
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	p.mu.RLock()
+	var afterSeq uint64
+	if p.proj.sessionBackfilled[trimmedSID] {
+		afterSeq = p.proj.sessionLastProjectedSeq[trimmedSID]
+	}
+	p.mu.RUnlock()
+
+	anyChanged := false
+	for {
+		if ctx.Err() != nil {
+			if anyChanged {
+				p.notifySubscribers()
+			}
+			return ctx.Err()
+		}
+		var page protocol.ReplayEventsResult
+		if err := conn.Call(ctx, protocol.MethodEventsReplay, protocol.ReplayEventsParams{
+			SessionID: trimmedSID,
+			AfterSeq:  afterSeq,
+			Limit:     replayPageLimit,
+		}, &page); err != nil {
+			if anyChanged {
+				p.notifySubscribers()
+			}
+			if isMethodNotFound(err) {
+				return nil
+			}
+			return err
+		}
+
+		var maxPageSeq uint64
+		for _, ev := range page.Events {
+			if ev.Seq > maxPageSeq {
+				maxPageSeq = ev.Seq
+			}
+		}
+
+		p.mu.Lock()
+		if p.proj.applySessionHistoryEvents(trimmedHostID, trimmedSID, page.Events) {
+			anyChanged = true
+		}
+		reachedEnd := !page.HasMore || len(page.Events) == 0 || maxPageSeq <= afterSeq
+		if reachedEnd {
+			p.proj.sessionBackfilled[trimmedSID] = true
+		}
+		p.mu.Unlock()
+
+		if reachedEnd {
+			break
+		}
+		afterSeq = maxPageSeq
+	}
+
+	if anyChanged {
+		p.notifySubscribers()
 	}
 	return nil
 }

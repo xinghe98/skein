@@ -3,6 +3,7 @@ package io.github.xinghe98.skein.bridge
 import io.github.xinghe98.skein.IosLiveActivityDriver
 import io.github.xinghe98.skein.IosNativeBridgeDelegate
 import io.github.xinghe98.skein.IosNativeEventSink
+import io.github.xinghe98.skein.platform.PlatformLock
 import io.github.xinghe98.skein.platform.PureBase64
 import io.github.xinghe98.skein.protocol.ActivitySummary
 import io.github.xinghe98.skein.protocol.ApprovalRequest
@@ -48,7 +49,10 @@ import io.github.xinghe98.skein.protocol.TimelineRenderItemDto
 import io.github.xinghe98.skein.protocol.WorktreeInfo
 import io.github.xinghe98.skein.security.StoredHostRecord
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -56,6 +60,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonArray
@@ -116,6 +121,11 @@ class IosBridgeClient(
 
     private val _ptyClosed = MutableSharedFlow<PtyClosedEvent>(extraBufferCapacity = 16)
     override val ptyClosed: Flow<PtyClosedEvent> = _ptyClosed.asSharedFlow()
+
+    private val clientScope = CoroutineScope(SupervisorJob() + ioDispatcher)
+    private val hydrateLock = PlatformLock()
+    private val hydratingHosts = HashSet<String>()
+    private val hydratedHosts = HashSet<String>()
 
     private val eventSink = object : IosNativeEventSink {
         override fun onConnectionState(hostId: String, mode: String, connected: Boolean, errCode: String) {
@@ -180,6 +190,15 @@ class IosBridgeClient(
                         actual = actual,
                     ),
                 )
+            }
+
+            if (phase == ProtocolConstants.PHASE_DISCONNECTED) {
+                hydrateLock.withLock { hydratedHosts.remove(hostId) }
+            } else if (phase == ProtocolConstants.PHASE_LIVE) {
+                clientScope.launch {
+                    runCatching { refreshSnapshotInternal() }
+                }
+                triggerAutoHydrateOnce(hostId)
             }
         }
 
@@ -273,10 +292,36 @@ class IosBridgeClient(
         applySnapshotJson(invokeString("SnapshotJSON"))
     }
 
+    private fun triggerAutoHydrateOnce(hostId: String) {
+        if (hostId.isBlank()) return
+        val shouldStart = hydrateLock.withLock {
+            if (hostId in hydratedHosts || hostId in hydratingHosts) {
+                false
+            } else {
+                hydratingHosts.add(hostId)
+                true
+            }
+        }
+        if (!shouldStart) return
+        clientScope.launch {
+            try {
+                val res = hydrateHostWorkspace(hostId)
+                if (res.isSuccess) {
+                    hydrateLock.withLock { hydratedHosts.add(hostId) }
+                }
+            } finally {
+                hydrateLock.withLock { hydratingHosts.remove(hostId) }
+            }
+        }
+    }
+
     override suspend fun restoreHosts(records: List<StoredHostRecord>) {
         withContext(ioDispatcher) {
             records.forEach { rec ->
                 runCatching {
+                    // Pass persisted initial_seq for fast host-level ConnectHost delta catch-up;
+                    // PHASE_LIVE auto-hydration (Pool.HydrateHostWorkspace Phase 3) backfills
+                    // full per-session conversation timelines idempotently via events.replay(session_id).
                     val specJson = buildJsonObject {
                         put("host", ProtocolJson.encodeToJsonElement(rec.host))
                         if (rec.token.isNotBlank()) put("token", JsonPrimitive(rec.token))
@@ -334,6 +379,7 @@ class IosBridgeClient(
     override suspend fun disconnectHost(hostId: String): Result<Unit> =
         withContext(ioDispatcher) {
             runCatching {
+                hydrateLock.withLock { hydratedHosts.remove(hostId) }
                 invokeUnit("DisconnectHost", arg(hostId))
                 refreshSnapshotInternal()
             }
@@ -342,6 +388,10 @@ class IosBridgeClient(
     override suspend fun removeHost(hostId: String): Result<Unit> =
         withContext(ioDispatcher) {
             runCatching {
+                hydrateLock.withLock {
+                    hydratedHosts.remove(hostId)
+                    hydratingHosts.remove(hostId)
+                }
                 runCatching { invokeUnit("DisconnectHost", arg(hostId)) }
                 invokeUnit("RemoveHost", arg(hostId))
                 refreshSnapshotInternal()
@@ -1107,6 +1157,7 @@ class IosBridgeClient(
         }
 
     override fun close() {
+        clientScope.cancel()
         runCatching { invokeUnit("Close") }
     }
 }

@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
@@ -123,6 +122,7 @@ fun CommitMergeSheet(
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
+    val controlInk = if (colors.isDark) colors.accent else tokens.primaryBtnBg
     val reducedMotion = rememberReducedMotion()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -141,7 +141,7 @@ fun CommitMergeSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
         containerColor = SkeinTheme.sheetBg,
         contentColor = colors.text,
         scrimColor = tokens.backdropScrim,
@@ -155,11 +155,11 @@ fun CommitMergeSheet(
                 .padding(horizontal = 20.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // Expressive sheet header
+            // Cupertino sheet header
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 4.dp),
+                    .padding(start = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -167,7 +167,8 @@ fun CommitMergeSheet(
                     Text(
                         text = skeinString(SkeinStr.commit_title, resolvedSource, resolvedTarget),
                         color = colors.text,
-                        style = MaterialTheme.typography.headlineSmall,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -184,9 +185,9 @@ fun CommitMergeSheet(
                     icon = Icons.Outlined.Close,
                     contentDescription = skeinString(SkeinStr.common_close),
                     onClick = onDismiss,
-                    size = 34.dp,
-                    iconSize = 18.dp,
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    size = 32.dp,
+                    iconSize = 17.dp,
+                    containerColor = tokens.secondaryBtnBg,
                     contentColor = colors.text,
                 )
             }
@@ -212,19 +213,19 @@ fun CommitMergeSheet(
                 Column(verticalArrangement = Arrangement.spacedBy(SpaceTight)) {
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        shape = RoundedCornerShape(12.dp),
+                        color = SkeinTheme.cardBg,
                         border = if (validationError != CommitValidationError.NONE) {
                             BorderStroke(1.dp, tokens.statusFailed)
                         } else {
-                            null
+                            BorderStroke(0.5.dp, tokens.hairlineBorder)
                         },
                     ) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 54.dp)
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                                .heightIn(min = 52.dp)
+                                .padding(horizontal = 14.dp, vertical = 11.dp),
                             contentAlignment = Alignment.CenterStart,
                         ) {
                             if (commitMessage.isEmpty()) {
@@ -240,7 +241,7 @@ fun CommitMergeSheet(
                                 modifier = Modifier.fillMaxWidth(),
                                 maxLines = 3,
                                 textStyle = SkeinTypographyTokens.monoMedium.copy(color = colors.text),
-                                cursorBrush = SolidColor(colors.accent),
+                                cursorBrush = SolidColor(controlInk),
                             )
                         }
                     }
@@ -274,9 +275,9 @@ fun CommitMergeSheet(
             ) {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(22.dp),
-                    color = lerp(SkeinTheme.cardBg, tokens.statusFailed, 0.12f),
-                    border = BorderStroke(1.dp, tokens.statusFailed.copy(alpha = 0.55f)),
+                    shape = RoundedCornerShape(14.dp),
+                    color = lerp(SkeinTheme.cardBg, tokens.statusFailed, 0.10f),
+                    border = BorderStroke(0.5.dp, tokens.statusFailed.copy(alpha = 0.55f)),
                 ) {
                     Column(
                         modifier = Modifier
@@ -311,12 +312,12 @@ fun CommitMergeSheet(
                         SkeinSegmentedGroup(
                             count = conflictFiles.size,
                             horizontalPadding = 0.dp,
-                            outerRadius = 16.dp,
-                            innerRadius = 6.dp,
+                            outerRadius = 12.dp,
+                            innerRadius = 0.dp,
                         ) { idx, shape ->
                             SkeinSegmentedRow(
                                 shape = shape,
-                                containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                                containerColor = SkeinTheme.cardBg,
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
                             ) {
                                 Text(
@@ -344,10 +345,10 @@ fun CommitMergeSheet(
                                     .weight(1f)
                                     .defaultMinSize(minHeight = 44.dp)
                                     .skeinPressScale(askInteraction, pressedScale = 0.97f),
-                                shape = CircleShape,
+                                shape = RoundedCornerShape(12.dp),
                                 colors = skeinPrimaryButtonColors(
-                                    containerColor = colors.accent,
-                                    contentColor = colors.accentText,
+                                    containerColor = tokens.primaryBtnBg,
+                                    contentColor = tokens.primaryBtnText,
                                 ),
                             ) {
                                 Text(
@@ -365,9 +366,10 @@ fun CommitMergeSheet(
                                 modifier = Modifier
                                     .defaultMinSize(minHeight = 44.dp)
                                     .skeinPressScale(dismissInteraction, pressedScale = 0.96f),
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                shape = RoundedCornerShape(12.dp),
+                                color = tokens.secondaryBtnBg,
                                 contentColor = colors.text,
+                                border = BorderStroke(0.5.dp, tokens.hairlineBorder),
                             ) {
                                 Box(
                                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
@@ -398,9 +400,10 @@ fun CommitMergeSheet(
                         .weight(1f)
                         .defaultMinSize(minHeight = 48.dp)
                         .skeinPressScale(cancelInteraction, pressedScale = 0.97f),
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    shape = RoundedCornerShape(12.dp),
+                    color = tokens.secondaryBtnBg,
                     contentColor = colors.text,
+                    border = BorderStroke(0.5.dp, tokens.hairlineBorder),
                 ) {
                     Box(
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
@@ -421,11 +424,11 @@ fun CommitMergeSheet(
                         .weight(1f)
                         .defaultMinSize(minHeight = 48.dp)
                         .skeinPressScale(confirmInteraction, pressedScale = 0.97f),
-                    shape = CircleShape,
+                    shape = RoundedCornerShape(12.dp),
                     contentPadding = PaddingValues(horizontal = Space3, vertical = Space2),
                     colors = skeinPrimaryButtonColors(
-                        containerColor = colors.accent,
-                        contentColor = colors.accentText,
+                        containerColor = tokens.primaryBtnBg,
+                        contentColor = tokens.primaryBtnText,
                     ),
                 ) {
                     Text(
