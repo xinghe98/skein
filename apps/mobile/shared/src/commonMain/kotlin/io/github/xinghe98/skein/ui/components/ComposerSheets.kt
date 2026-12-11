@@ -57,8 +57,6 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -457,8 +455,8 @@ fun AccessAndPlanSheet(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .defaultMinSize(minHeight = 56.dp)
-                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                        .defaultMinSize(minHeight = 54.dp)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(Space3),
                 ) {
@@ -489,16 +487,9 @@ fun AccessAndPlanSheet(
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
-                    Switch(
+                    SkeinSwitch(
                         checked = isPlanMode,
                         onCheckedChange = { onTogglePlanMode() },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = tokens.primaryBtnText,
-                            checkedTrackColor = tokens.primaryBtnBg,
-                            uncheckedThumbColor = colors.surface,
-                            uncheckedTrackColor = tokens.sliderTrackBg,
-                            uncheckedBorderColor = tokens.hairlineBorder,
-                        ),
                     )
                 }
             }

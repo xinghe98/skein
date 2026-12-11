@@ -18,10 +18,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
@@ -68,11 +68,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -81,15 +79,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
-import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -144,7 +136,7 @@ import io.github.xinghe98.skein.ui.theme.Space3
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
 import org.jetbrains.compose.ui.tooling.preview.Preview
 
-private val SearchHeaderTotalHeight = 44.dp
+private val SearchActionBarHeight = 44.dp
 
 @Composable
 fun SessionsScreen(
@@ -256,31 +248,11 @@ fun SessionsScreen(
     val horizontalPad = if (compactPane) 12.dp else 16.dp
 
     val listState = rememberLazyListState()
-    val density = LocalDensity.current
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val barSpace = with(density) { (statusBarTop + SearchHeaderTotalHeight).toPx() }
-    var barHidden by remember { mutableFloatStateOf(0f) }
 
-    val scrollConnection = remember(barSpace) {
-        object : NestedScrollConnection {
-            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                barHidden = (barHidden - available.y).coerceIn(0f, barSpace)
-                return Offset.Zero
-            }
-        }
-    }
-
-    val atTop by remember(listState) {
-        derivedStateOf { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset < 8 }
-    }
     val scrolled by remember(listState) {
         derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0 }
-    }
-    LaunchedEffect(atTop) {
-        if (atTop) {
-            barHidden = 0f
-        }
     }
 
     val onNewThreadClick: () -> Unit = {
@@ -294,18 +266,17 @@ fun SessionsScreen(
         }
     }
 
-    val topContentPadding = statusBarTop + SearchHeaderTotalHeight + 2.dp
+    val topContentPadding = statusBarTop + 6.dp
     val bottomContentPadding = if (compactPane) {
-        24.dp
+        60.dp
     } else {
-        SkeinFloatingChromeBottomPadding + navBarBottom
+        SkeinFloatingChromeBottomPadding + 50.dp + navBarBottom
     }
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(containerBg)
-            .nestedScroll(scrollConnection),
+            .background(containerBg),
     ) {
         LazyColumn(
             state = listState,
@@ -859,23 +830,37 @@ fun SessionsScreen(
             }
         }
 
-        // Status bar fade scrim as list scrolls behind top bar
+        // Status bar fade scrim as list scrolls cleanly under status bar
         SkeinStatusBarScrim(scrolled = scrolled, color = containerBg)
 
-        // Compact iOS / desktop-parity top search + action row:
+        // Bottom-docked search + action bar:
         // [ Search Box ... ] [ Open Project ] [ New Session (rightmost) ]
         Column(
             modifier = Modifier
-                .align(Alignment.TopCenter)
+                .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .graphicsLayer { translationY = -barHidden }
-                .background(containerBg),
+                .then(
+                    if (compactPane) {
+                        Modifier
+                    } else {
+                        Modifier
+                            .navigationBarsPadding()
+                            .padding(bottom = 48.dp)
+                    },
+                )
+                .background(colors.headerBg.copy(alpha = 0.96f)),
         ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(0.5.dp)
+                    .background(tokens.hairlineBorder),
+            )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .statusBarsPadding()
-                    .height(SearchHeaderTotalHeight)
+                    .then(if (compactPane) Modifier.padding(bottom = 4.dp) else Modifier)
+                    .height(SearchActionBarHeight)
                     .padding(horizontal = horizontalPad, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(7.dp),
@@ -953,15 +938,6 @@ fun SessionsScreen(
                         )
                     }
                 }
-            }
-
-            if (scrolled) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(0.5.dp)
-                        .background(tokens.hairlineBorder),
-                )
             }
         }
     }

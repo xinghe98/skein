@@ -38,7 +38,6 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
@@ -72,6 +71,8 @@ import io.github.xinghe98.skein.state.SkeinUiState
 import io.github.xinghe98.skein.ui.components.SkeinEmptyState
 import io.github.xinghe98.skein.ui.components.SkeinFloatingNavBar
 import io.github.xinghe98.skein.ui.components.SkeinFloatingNavItem
+import io.github.xinghe98.skein.ui.components.SkeinNavIconKind
+import io.github.xinghe98.skein.ui.components.SkeinNavTabGlyph
 import io.github.xinghe98.skein.ui.components.SkeinTonalCircleButton
 import io.github.xinghe98.skein.ui.components.skeinPrimaryButtonColors
 import io.github.xinghe98.skein.ui.screens.pty.RemotePtySheet
@@ -377,12 +378,14 @@ private fun CompactPhoneShell(
                         icon = Icons.Outlined.Forum,
                         selected = uiState.currentTab == MainTab.SESSIONS,
                         onClick = { actions.onSelectTab(MainTab.SESSIONS) },
+                        iconKind = SkeinNavIconKind.SESSIONS,
                     ),
                     SkeinFloatingNavItem(
                         label = skeinString(SkeinStr.nav_hosts),
                         icon = Icons.Outlined.Dns,
                         selected = uiState.currentTab == MainTab.HOSTS,
                         onClick = { actions.onSelectTab(MainTab.HOSTS) },
+                        iconKind = SkeinNavIconKind.HOSTS,
                     ),
                     SkeinFloatingNavItem(
                         label = skeinString(SkeinStr.nav_approvals),
@@ -390,12 +393,14 @@ private fun CompactPhoneShell(
                         selected = uiState.currentTab == MainTab.APPROVALS,
                         badgeCount = uiState.approvals.size,
                         onClick = { actions.onSelectTab(MainTab.APPROVALS) },
+                        iconKind = SkeinNavIconKind.APPROVALS,
                     ),
                     SkeinFloatingNavItem(
                         label = skeinString(SkeinStr.nav_settings),
                         icon = Icons.Outlined.Settings,
                         selected = uiState.currentTab == MainTab.SETTINGS,
                         onClick = { actions.onSelectTab(MainTab.SETTINGS) },
+                        iconKind = SkeinNavIconKind.SETTINGS,
                     ),
                 ),
             )
@@ -451,12 +456,14 @@ private fun ExpandedSkeinShell(
         lastReviewSessionId = activeSessionId
     }
 
+    val railFocusedInk = tokens.primaryBtnBg
+    val railUnfocusedInk = colors.textMuted.copy(alpha = 0.48f)
     val railColors = NavigationRailItemDefaults.colors(
-        selectedIconColor = colors.activeControlTint,
-        selectedTextColor = colors.activeControlTint,
+        selectedIconColor = railFocusedInk,
+        selectedTextColor = railFocusedInk,
         indicatorColor = tokens.menuSelectedBg,
-        unselectedIconColor = colors.textMuted,
-        unselectedTextColor = colors.textMuted,
+        unselectedIconColor = railUnfocusedInk,
+        unselectedTextColor = railUnfocusedInk,
     )
 
     Row(
@@ -471,22 +478,51 @@ private fun ExpandedSkeinShell(
                 .fillMaxHeight()
                 .statusBarsPadding(),
         ) {
+            val sessionsSelected = uiState.currentTab == MainTab.SESSIONS
             NavigationRailItem(
-                selected = uiState.currentTab == MainTab.SESSIONS,
+                selected = sessionsSelected,
                 onClick = { actions.onSelectTab(MainTab.SESSIONS) },
-                icon = { Icon(Icons.Outlined.Forum, contentDescription = null) },
-                label = { Text(skeinString(SkeinStr.nav_sessions), fontSize = 11.sp, maxLines = 1) },
+                icon = {
+                    SkeinNavTabGlyph(
+                        kind = SkeinNavIconKind.SESSIONS,
+                        selected = sessionsSelected,
+                        tint = if (sessionsSelected) railFocusedInk else railUnfocusedInk,
+                    )
+                },
+                label = {
+                    Text(
+                        text = skeinString(SkeinStr.nav_sessions),
+                        fontSize = 11.sp,
+                        fontWeight = if (sessionsSelected) FontWeight.Bold else FontWeight.Normal,
+                        maxLines = 1,
+                    )
+                },
                 colors = railColors,
             )
+            val hostsSelected = uiState.currentTab == MainTab.HOSTS
             NavigationRailItem(
-                selected = uiState.currentTab == MainTab.HOSTS,
+                selected = hostsSelected,
                 onClick = { actions.onSelectTab(MainTab.HOSTS) },
-                icon = { Icon(Icons.Outlined.Dns, contentDescription = null) },
-                label = { Text(skeinString(SkeinStr.nav_hosts), fontSize = 11.sp, maxLines = 1) },
+                icon = {
+                    SkeinNavTabGlyph(
+                        kind = SkeinNavIconKind.HOSTS,
+                        selected = hostsSelected,
+                        tint = if (hostsSelected) railFocusedInk else railUnfocusedInk,
+                    )
+                },
+                label = {
+                    Text(
+                        text = skeinString(SkeinStr.nav_hosts),
+                        fontSize = 11.sp,
+                        fontWeight = if (hostsSelected) FontWeight.Bold else FontWeight.Normal,
+                        maxLines = 1,
+                    )
+                },
                 colors = railColors,
             )
+            val approvalsSelected = uiState.currentTab == MainTab.APPROVALS
             NavigationRailItem(
-                selected = uiState.currentTab == MainTab.APPROVALS,
+                selected = approvalsSelected,
                 onClick = { actions.onSelectTab(MainTab.APPROVALS) },
                 icon = {
                     BadgedBox(
@@ -501,17 +537,42 @@ private fun ExpandedSkeinShell(
                             }
                         },
                     ) {
-                        Icon(Icons.Outlined.CheckCircle, contentDescription = null)
+                        SkeinNavTabGlyph(
+                            kind = SkeinNavIconKind.APPROVALS,
+                            selected = approvalsSelected,
+                            tint = if (approvalsSelected) railFocusedInk else railUnfocusedInk,
+                        )
                     }
                 },
-                label = { Text(skeinString(SkeinStr.nav_approvals), fontSize = 11.sp, maxLines = 1) },
+                label = {
+                    Text(
+                        text = skeinString(SkeinStr.nav_approvals),
+                        fontSize = 11.sp,
+                        fontWeight = if (approvalsSelected) FontWeight.Bold else FontWeight.Normal,
+                        maxLines = 1,
+                    )
+                },
                 colors = railColors,
             )
+            val settingsSelected = uiState.currentTab == MainTab.SETTINGS
             NavigationRailItem(
-                selected = uiState.currentTab == MainTab.SETTINGS,
+                selected = settingsSelected,
                 onClick = { actions.onSelectTab(MainTab.SETTINGS) },
-                icon = { Icon(Icons.Outlined.Settings, contentDescription = null) },
-                label = { Text(skeinString(SkeinStr.nav_settings), fontSize = 11.sp, maxLines = 1) },
+                icon = {
+                    SkeinNavTabGlyph(
+                        kind = SkeinNavIconKind.SETTINGS,
+                        selected = settingsSelected,
+                        tint = if (settingsSelected) railFocusedInk else railUnfocusedInk,
+                    )
+                },
+                label = {
+                    Text(
+                        text = skeinString(SkeinStr.nav_settings),
+                        fontSize = 11.sp,
+                        fontWeight = if (settingsSelected) FontWeight.Bold else FontWeight.Normal,
+                        maxLines = 1,
+                    )
+                },
                 colors = railColors,
             )
 

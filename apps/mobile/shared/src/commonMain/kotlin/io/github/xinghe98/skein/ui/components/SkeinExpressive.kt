@@ -3,6 +3,7 @@ package io.github.xinghe98.skein.ui.components
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -10,6 +11,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -52,16 +54,21 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.lerp
@@ -986,17 +993,269 @@ fun SkeinSearchPillBar(
     }
 }
 
+enum class SkeinNavIconKind {
+    SESSIONS,
+    HOSTS,
+    APPROVALS,
+    SETTINGS,
+}
+
+/**
+ * Crisp minimalist vector tab glyph that renders with a delicate thin stroke (`1.3.dp`)
+ * when unfocused and smoothly thickens to a bold stroke (`2.35.dp`) when focused.
+ */
+@Composable
+fun SkeinNavTabGlyph(
+    kind: SkeinNavIconKind,
+    selected: Boolean,
+    tint: Color,
+    modifier: Modifier = Modifier,
+) {
+    val reducedMotion = rememberReducedMotion()
+    val strokeDp by animateFloatAsState(
+        targetValue = if (selected) 2.35f else 1.25f,
+        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+        label = "nav-glyph-stroke",
+    )
+    Canvas(modifier = modifier.size(21.dp)) {
+        val w = size.width
+        val h = size.height
+        val strokePx = strokeDp.dp.toPx()
+        val stroke = Stroke(
+            width = strokePx,
+            cap = StrokeCap.Round,
+            join = StrokeJoin.Round,
+        )
+        when (kind) {
+            SkeinNavIconKind.SESSIONS -> {
+                // Speech bubble with two clean message lines
+                val path = Path().apply {
+                    val left = w * 0.14f
+                    val top = h * 0.16f
+                    val right = w * 0.86f
+                    val bottom = h * 0.72f
+                    val r = w * 0.14f
+                    moveTo(left + r, top)
+                    lineTo(right - r, top)
+                    quadraticTo(right, top, right, top + r)
+                    lineTo(right, bottom - r)
+                    quadraticTo(right, bottom, right - r, bottom)
+                    lineTo(w * 0.44f, bottom)
+                    lineTo(w * 0.24f, h * 0.86f)
+                    lineTo(w * 0.26f, bottom)
+                    lineTo(left + r, bottom)
+                    quadraticTo(left, bottom, left, bottom - r)
+                    lineTo(left, top + r)
+                    quadraticTo(left, top, left + r, top)
+                    close()
+                }
+                drawPath(path = path, color = tint, style = stroke)
+                drawLine(
+                    color = tint,
+                    start = Offset(w * 0.32f, h * 0.38f),
+                    end = Offset(w * 0.68f, h * 0.38f),
+                    strokeWidth = strokePx * 0.92f,
+                    cap = StrokeCap.Round,
+                )
+                drawLine(
+                    color = tint,
+                    start = Offset(w * 0.32f, h * 0.54f),
+                    end = Offset(w * 0.56f, h * 0.54f),
+                    strokeWidth = strokePx * 0.92f,
+                    cap = StrokeCap.Round,
+                )
+            }
+
+            SkeinNavIconKind.HOSTS -> {
+                // Two stacked server racks with indicator dots
+                val padX = w * 0.14f
+                val boxW = w - padX * 2f
+                val boxH = h * 0.29f
+                val corner = CornerRadius(w * 0.11f, w * 0.11f)
+                val topY = h * 0.16f
+                val botY = h * 0.55f
+                drawRoundRect(
+                    color = tint,
+                    topLeft = Offset(padX, topY),
+                    size = Size(boxW, boxH),
+                    cornerRadius = corner,
+                    style = stroke,
+                )
+                drawRoundRect(
+                    color = tint,
+                    topLeft = Offset(padX, botY),
+                    size = Size(boxW, boxH),
+                    cornerRadius = corner,
+                    style = stroke,
+                )
+                val dotR = if (selected) w * 0.055f else w * 0.042f
+                drawCircle(color = tint, radius = dotR, center = Offset(w * 0.30f, topY + boxH * 0.5f))
+                drawCircle(color = tint, radius = dotR, center = Offset(w * 0.30f, botY + boxH * 0.5f))
+                drawLine(
+                    color = tint,
+                    start = Offset(w * 0.46f, topY + boxH * 0.5f),
+                    end = Offset(w * 0.72f, topY + boxH * 0.5f),
+                    strokeWidth = strokePx * 0.9f,
+                    cap = StrokeCap.Round,
+                )
+                drawLine(
+                    color = tint,
+                    start = Offset(w * 0.46f, botY + boxH * 0.5f),
+                    end = Offset(w * 0.72f, botY + boxH * 0.5f),
+                    strokeWidth = strokePx * 0.9f,
+                    cap = StrokeCap.Round,
+                )
+            }
+
+            SkeinNavIconKind.APPROVALS -> {
+                // Crisp circle with centered checkmark
+                val radius = w * 0.36f
+                drawCircle(
+                    color = tint,
+                    radius = radius,
+                    center = Offset(w * 0.5f, h * 0.5f),
+                    style = stroke,
+                )
+                val check = Path().apply {
+                    moveTo(w * 0.34f, h * 0.51f)
+                    lineTo(w * 0.46f, h * 0.63f)
+                    lineTo(w * 0.67f, h * 0.39f)
+                }
+                drawPath(path = check, color = tint, style = stroke)
+            }
+
+            SkeinNavIconKind.SETTINGS -> {
+                // Clean minimalist 3-slider control icon (crisp at thin & bold weights)
+                val rows = listOf(
+                    Triple(h * 0.25f, w * 0.36f, w * 0.085f),
+                    Triple(h * 0.50f, w * 0.64f, w * 0.085f),
+                    Triple(h * 0.75f, w * 0.42f, w * 0.085f),
+                )
+                val left = w * 0.14f
+                val right = w * 0.86f
+                rows.forEach { (y, knobX, knobR) ->
+                    if (knobX - knobR > left) {
+                        drawLine(
+                            color = tint,
+                            start = Offset(left, y),
+                            end = Offset(knobX - knobR, y),
+                            strokeWidth = strokePx,
+                            cap = StrokeCap.Round,
+                        )
+                    }
+                    if (knobX + knobR < right) {
+                        drawLine(
+                            color = tint,
+                            start = Offset(knobX + knobR, y),
+                            end = Offset(right, y),
+                            strokeWidth = strokePx,
+                            cap = StrokeCap.Round,
+                        )
+                    }
+                    drawCircle(
+                        color = tint,
+                        radius = knobR,
+                        center = Offset(knobX, y),
+                        style = stroke,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Slim, refined Cupertino-inspired toggle switch (`38.dp x 22.dp`, `18.dp` thumb),
+ * replacing Material 3's bulky `52.dp x 32.dp` switch across settings and sheets.
+ */
+@Composable
+fun SkeinSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    val colors = SkeinTheme.colors
+    val tokens = SkeinTheme.tokens
+    val reducedMotion = rememberReducedMotion()
+    val trackWidth = 38.dp
+    val trackHeight = 22.dp
+    val thumbSize = 18.dp
+    val thumbInset = 2.dp
+    val travelPx = with(LocalDensity.current) { (trackWidth - thumbSize - thumbInset * 2).toPx() }
+
+    val progress by animateFloatAsState(
+        targetValue = if (checked) 1f else 0f,
+        animationSpec = SkeinMotion.fastSpatialSpring(reducedMotion),
+        label = "skein-switch-pos",
+    )
+    val trackColor by animateColorAsState(
+        targetValue = if (checked) tokens.primaryBtnBg else tokens.sliderTrackBg,
+        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+        label = "skein-switch-track",
+    )
+    val thumbColor by animateColorAsState(
+        targetValue = if (checked) {
+            tokens.primaryBtnText
+        } else if (colors.isDark) {
+            colors.textMuted
+        } else {
+            colors.surface
+        },
+        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+        label = "skein-switch-thumb",
+    )
+    val interactionSource = remember { MutableInteractionSource() }
+
+    Box(
+        modifier = modifier
+            .alpha(if (enabled) 1f else 0.45f)
+            .size(width = trackWidth, height = trackHeight)
+            .clip(CircleShape)
+            .background(trackColor)
+            .then(
+                if (!checked) {
+                    Modifier.border(0.5.dp, tokens.hairlineBorder, CircleShape)
+                } else {
+                    Modifier
+                },
+            )
+            .toggleable(
+                value = checked,
+                enabled = enabled,
+                role = Role.Switch,
+                interactionSource = interactionSource,
+                indication = null,
+                onValueChange = onCheckedChange,
+            )
+            .padding(thumbInset),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Box(
+            modifier = Modifier
+                .offset { IntOffset((travelPx * progress).roundToInt(), 0) }
+                .size(thumbSize)
+                .shadow(elevation = 1.dp, shape = CircleShape, clip = false)
+                .clip(CircleShape)
+                .background(thumbColor),
+        )
+    }
+}
+
 data class SkeinFloatingNavItem(
     val label: String,
     val icon: ImageVector,
     val selected: Boolean,
     val badgeCount: Int = 0,
     val onClick: () -> Unit,
+    val selectedIcon: ImageVector = icon,
+    val iconKind: SkeinNavIconKind? = null,
 )
 
 /**
  * iOS Cupertino docked bottom tab bar (`UITabBar`) with `0.5.dp` top hairline border,
- * compact `48.dp` row height, zero pill blob, and edge-to-edge safe-area background extension.
+ * compact `48.dp` row height, pale thin-stroke icons when unfocused, and crisp bold-stroke
+ * monochrome icons when focused.
  */
 @Composable
 fun SkeinFloatingNavBar(
@@ -1008,6 +1267,8 @@ fun SkeinFloatingNavBar(
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
     val reducedMotion = rememberReducedMotion()
+    val focusedInk = tokens.primaryBtnBg
+    val unfocusedInk = colors.textMuted.copy(alpha = 0.48f)
 
     Column(
         modifier = modifier
@@ -1030,7 +1291,7 @@ fun SkeinFloatingNavBar(
         ) {
             items.forEach { item ->
                 val fg by animateColorAsState(
-                    targetValue = if (item.selected) colors.activeControlTint else colors.textMuted,
+                    targetValue = if (item.selected) focusedInk else unfocusedInk,
                     animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
                     label = "ios-tab-fg",
                 )
@@ -1049,6 +1310,22 @@ fun SkeinFloatingNavBar(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
                 ) {
+                    val renderIcon: @Composable () -> Unit = {
+                        if (item.iconKind != null) {
+                            SkeinNavTabGlyph(
+                                kind = item.iconKind,
+                                selected = item.selected,
+                                tint = fg,
+                            )
+                        } else {
+                            Icon(
+                                imageVector = if (item.selected) item.selectedIcon else item.icon,
+                                contentDescription = null,
+                                tint = fg,
+                                modifier = Modifier.size(if (item.selected) 21.dp else 19.dp),
+                            )
+                        }
+                    }
                     if (item.badgeCount > 0) {
                         BadgedBox(
                             badge = {
@@ -1060,20 +1337,10 @@ fun SkeinFloatingNavBar(
                                 }
                             },
                         ) {
-                            Icon(
-                                imageVector = item.icon,
-                                contentDescription = null,
-                                tint = fg,
-                                modifier = Modifier.size(20.dp),
-                            )
+                            renderIcon()
                         }
                     } else {
-                        Icon(
-                            imageVector = item.icon,
-                            contentDescription = null,
-                            tint = fg,
-                            modifier = Modifier.size(20.dp),
-                        )
+                        renderIcon()
                     }
                     Text(
                         text = item.label,
@@ -1082,7 +1349,7 @@ fun SkeinFloatingNavBar(
                             fontSize = 10.sp,
                             lineHeight = 12.sp,
                         ),
-                        fontWeight = if (item.selected) FontWeight.SemiBold else FontWeight.Normal,
+                        fontWeight = if (item.selected) FontWeight.Bold else FontWeight.Normal,
                         color = fg,
                         maxLines = 1,
                         softWrap = false,

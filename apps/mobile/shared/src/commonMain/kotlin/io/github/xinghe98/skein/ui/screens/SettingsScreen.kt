@@ -57,8 +57,6 @@ import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -105,6 +103,7 @@ import io.github.xinghe98.skein.ui.components.SkeinSegmentedGroup
 import io.github.xinghe98.skein.ui.components.SkeinSegmentedRow
 import io.github.xinghe98.skein.ui.components.SkeinSlidingPillBar
 import io.github.xinghe98.skein.ui.components.SkeinStatusBarScrim
+import io.github.xinghe98.skein.ui.components.SkeinSwitch
 import io.github.xinghe98.skein.ui.components.SkeinTonalCircleButton
 import io.github.xinghe98.skein.ui.components.harnessShortName
 import io.github.xinghe98.skein.ui.components.resolveHarnessBrand
@@ -457,12 +456,11 @@ fun SettingsScreen(
                                             color = colors.textMuted,
                                         )
                                     }
-                                    Switch(
+                                    SkeinSwitch(
                                         checked = uiState.soundPrefs.enabled,
                                         onCheckedChange = { checked ->
                                             actions.onSetSoundPrefs(uiState.soundPrefs.copy(enabled = checked))
                                         },
-                                        colors = skeinSwitchColors(),
                                     )
                                 }
 
@@ -706,7 +704,7 @@ fun SettingsScreen(
                                             color = colors.textMuted,
                                         )
                                     }
-                                    Switch(
+                                    SkeinSwitch(
                                         checked = ambientChecked,
                                         enabled = ambientEnabled,
                                         onCheckedChange = { enabled ->
@@ -723,7 +721,6 @@ fun SettingsScreen(
                                                 )
                                             }
                                         },
-                                        colors = skeinSwitchColors(),
                                     )
                                 }
                             }
@@ -858,10 +855,9 @@ fun SettingsScreen(
                                         color = colors.textMuted,
                                     )
                                 }
-                                Switch(
+                                SkeinSwitch(
                                     checked = uiState.insetCards,
                                     onCheckedChange = actions.onSetInsetCards,
-                                    colors = skeinSwitchColors(),
                                 )
                             }
                         }
@@ -1239,10 +1235,9 @@ fun SettingsScreen(
                                         color = colors.textMuted,
                                     )
                                 }
-                                Switch(
+                                SkeinSwitch(
                                     checked = uiState.demoMode,
                                     onCheckedChange = actions.onToggleDemoMode,
-                                    colors = skeinSwitchColors(),
                                 )
                             }
                         }
@@ -1461,15 +1456,6 @@ private fun themeDisplayName(themeId: SkeinThemeId): String =
     }
 
 @Composable
-private fun skeinSwitchColors() = SwitchDefaults.colors(
-    checkedThumbColor = SkeinTheme.tokens.primaryBtnText,
-    checkedTrackColor = SkeinTheme.tokens.primaryBtnBg,
-    uncheckedThumbColor = SkeinTheme.colors.surface,
-    uncheckedTrackColor = SkeinTheme.tokens.sliderTrackBg,
-    uncheckedBorderColor = SkeinTheme.tokens.hairlineBorder,
-)
-
-@Composable
 private fun SettingsActionPill(
     label: String,
     containerColor: Color,
@@ -1535,11 +1521,10 @@ private fun SoundCueToggleRow(
             containerColor = SkeinTheme.tokens.secondaryBtnBg,
             contentColor = if (enabled) colors.activeControlTint else colors.textMuted,
         )
-        Switch(
+        SkeinSwitch(
             checked = checked,
             enabled = enabled,
             onCheckedChange = onCheckedChange,
-            colors = skeinSwitchColors(),
         )
     }
 }
