@@ -96,7 +96,7 @@ func TestDesignTokensSingleSourceValidity(t *testing.T) {
 		t.Fatalf("buttons = %+v, want %+v", spec.Buttons, wantButtons)
 	}
 	wantTypography := TypographyTokens{
-		UIFontFamily:     "MiSans",
+		UIFontFamily:     "MiSans VF",
 		UIFontAsset:      "design/fonts/ttf/MiSansVF.ttf",
 		VFWeightRegular:  330,
 		VFWeightMedium:   380,

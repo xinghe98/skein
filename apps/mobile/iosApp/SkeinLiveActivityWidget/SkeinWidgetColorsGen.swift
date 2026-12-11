@@ -49,7 +49,7 @@ public enum SkeinWidgetTokens: Sendable {
     public static let primaryBtnLightActiveBg: Color = SkeinWidgetPalette.srgb(0x000000)
     public static let primaryBtnLightText: Color = SkeinWidgetPalette.srgb(0xFFFFFF)
 
-    public static let uiFontFamily: String = "MiSans"
+    public static let uiFontFamily: String = "MiSans VF"
     public static let uiFontAsset: String = "design/fonts/ttf/MiSansVF.ttf"
     public static let uiFontVfWeightRegular: Int = 330
     public static let uiFontVfWeightMedium: Int = 380

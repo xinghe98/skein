@@ -71,7 +71,7 @@ class SkeinTypographyTest {
         val expectedSemibold = typo.getValue("vf_weight_semibold").jsonPrimitive.int
         val expectedBold = typo.getValue("vf_weight_bold").jsonPrimitive.int
 
-        assertEquals("MiSans", expectedFamily)
+        assertEquals("MiSans VF", expectedFamily)
         assertEquals("design/fonts/ttf/MiSansVF.ttf", expectedAsset)
         assertEquals(330, expectedRegular)
         assertEquals(380, expectedMedium)

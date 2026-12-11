@@ -193,7 +193,7 @@ var generatedTokenMetrics = GeneratedTokenMetrics{
 		LightSecondaryActiveAlpha: 0.11,
 	},
 	Typography: GeneratedTypographyMetrics{
-		UIFontFamily:     "MiSans",
+		UIFontFamily:     "MiSans VF",
 		UIFontAsset:      "design/fonts/ttf/MiSansVF.ttf",
 		VFWeightRegular:  330,
 		VFWeightMedium:   380,

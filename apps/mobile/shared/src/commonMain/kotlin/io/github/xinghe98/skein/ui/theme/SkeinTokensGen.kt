@@ -102,7 +102,7 @@ object SkeinGeneratedTokens {
     const val SecondaryBtnLightActiveAlpha: Float = 0.11f
 
     // Bundled UI typeface tokens (single-source from design/tokens.json).
-    const val UiFontFamily: String = "MiSans"
+    const val UiFontFamily: String = "MiSans VF"
     const val UiFontAsset: String = "design/fonts/ttf/MiSansVF.ttf"
     const val UiFontVfWeightRegular: Int = 330
     const val UiFontVfWeightMedium: Int = 380

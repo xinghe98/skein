@@ -10,8 +10,12 @@ package fonts
 import _ "embed"
 
 const (
-	// FamilyMiSans is the canonical UI family name registered with desktop text engines.
-	FamilyMiSans = "MiSans"
+	// FamilyMiSans is the exact OpenType name[1] family name inside MiSansVF.ttf.
+	// Registering the variable font under its native family name (rather than an
+	// alias) keeps Windows DirectWrite on IDWriteFontSetBuilder1::AddFontFile
+	// instead of AddFontFaceReference, preventing mixed-weight CJK corruption on
+	// Semibold (600) glyphs.
+	FamilyMiSans = "MiSans VF"
 	// AssetFileName is the filename of the canonical bundled variable typeface.
 	AssetFileName = "MiSansVF.ttf"
 )

@@ -6,6 +6,7 @@ import (
 	"image/color"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -15,7 +16,7 @@ func TestWindowsPlatformRenderThemePreservesCanonicalAndDisablesClearType(t *tes
 		t.Fatal("BuiltinThemes() returned empty slice")
 	}
 
-	wantFont := "MiSans, Segoe UI Variable Text, Microsoft YaHei UI, Segoe UI"
+	wantFont := "MiSans VF, Segoe UI Variable Text, Microsoft YaHei UI, Segoe UI"
 	if got := platformDefaultUIFont(); got != wantFont {
 		t.Fatalf("platformDefaultUIFont() = %q, want %q", got, wantFont)
 	}
@@ -123,5 +124,65 @@ func TestWindowsRenderedShellHasOpaqueBackbufferAndZeroClearTypeFringing(t *test
 					worstX, worstY, worstPx, maxRBDelta)
 			}
 		})
+	}
+}
+
+// TestWindowsMiSansVFSemiboldGlyphWeightUniformity guards against the Windows
+// DirectWrite alias-rewriting bug (MyGo dwrite_windows.go givenFaces) where
+// registering MiSansVF.ttf under an alias ("MiSans" != OpenType name[1] "MiSans VF")
+// caused specific CJK glyphs and composite radicals at Semibold (600) — such as
+// 无/行/放/新/差/环/联/会/话/预 — to drop back to thin Regular weight or mix halves.
+func TestWindowsMiSansVFSemiboldGlyphWeightUniformity(t *testing.T) {
+	if err := EnsureBuiltinFontsRegistered(); err != nil {
+		t.Fatalf("EnsureBuiltinFontsRegistered() failed: %v", err)
+	}
+
+	measureInk := func(glyph string, weight style.Weight) int {
+		bg := style.RGB(255, 255, 255)
+		fg := style.RGB(0, 0, 0)
+		tt := ui.NewTesterWith(func() {
+			c := ui.Current()
+			th := *ui.LightTheme()
+			th.Background = bg.Alpha(windowsGrayscaleSurfaceAlpha)
+			th.Surface = bg.Alpha(windowsGrayscaleSurfaceAlpha)
+			th.Text = fg
+			th.Font = platformDefaultUIFont()
+			c.SetTheme(&th)
+			c.Root().Style(style.Background(style.Transparent))
+			ui.Box().Style(
+				style.Width(style.Fill),
+				style.Height(style.Fill),
+				style.Padding(6, 6),
+			).Draw(func(p *ui.Painter, r ui.Rect) {
+				p.Fill(r, bg, 0)
+			}).Children(func() {
+				ui.Text(glyph).Style(style.FontSize(16), style.FontWeight(weight), style.TextColor(fg))
+			})
+		}, 40, 40, ui.TesterOptions{Dark: false})
+		tt.SetScale(1)
+		tt.Frame()
+		img := tt.Image()
+		b := img.Bounds()
+		ink := 0
+		for y := b.Min.Y; y < b.Max.Y; y++ {
+			for x := b.Min.X; x < b.Max.X; x++ {
+				px := img.RGBAAt(x, y)
+				ink += 255 - int(px.G)
+			}
+		}
+		return ink
+	}
+
+	for _, ch := range []string{"无", "行", "放", "新", "差", "环", "联", "会", "话", "预"} {
+		regInk := measureInk(ch, 400)
+		semiInk := measureInk(ch, style.Semibold)
+		if regInk < 2000 {
+			t.Fatalf("glyph %q Regular(400) ink = %d, expected rendered glyph", ch, regInk)
+		}
+		ratio := float64(semiInk) / float64(regInk)
+		if ratio < 1.25 {
+			t.Errorf("glyph %q Semibold(600) ink ratio = %.2f (regular=%d semibold=%d), want >= 1.25 (suspected DirectWrite VF weight corruption)",
+				ch, ratio, regInk, semiInk)
+		}
 	}
 }
