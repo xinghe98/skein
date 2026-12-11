@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -106,6 +107,7 @@ type Session struct {
 	thoughtStarts     map[string]time.Time
 	msgBuffers        map[string]*strings.Builder
 	activeItems       map[string]*cachedItemMeta
+	tempUploadFiles   []string
 	exitRPCError      *protocol.RPCError
 
 	handshakeDone atomic.Bool
@@ -429,7 +431,7 @@ func (s *Session) StartTurn(ctx context.Context, req adapter.TurnRequest) error 
 
 	params := turnStartParams{
 		ThreadID:       threadID,
-		Input:          buildTurnInputs(worktreePath, req.Prompt, req.Attachments),
+		Input:          buildTurnInputsWithImageMaterializer(worktreePath, req.Prompt, req.Attachments, s.materializeUploadedImage),
 		Cwd:            worktreePath,
 		Model:          model,
 		Effort:         effort,
@@ -635,8 +637,45 @@ func (s *Session) Close() error {
 		s.closeErr = s.proc.Close(closeCtx)
 		<-s.readDone
 		s.wg.Wait()
+		s.cleanupTempUploadFiles()
 	})
 	return s.closeErr
+}
+
+func (s *Session) materializeUploadedImage(img adapter.ImageAttachmentData) (string, error) {
+	ext := adapter.CanonicalImageExtForMime(img.MimeType)
+	f, err := os.CreateTemp("", "skein-upload-*"+ext)
+	if err != nil {
+		return "", err
+	}
+	path := f.Name()
+	if err := f.Chmod(0o600); err != nil {
+		// Best-effort on Windows where chmod bits are limited.
+		_ = err
+	}
+	if _, err := f.Write(img.Raw); err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
+		return "", err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(path)
+		return "", err
+	}
+	s.mu.Lock()
+	s.tempUploadFiles = append(s.tempUploadFiles, path)
+	s.mu.Unlock()
+	return path, nil
+}
+
+func (s *Session) cleanupTempUploadFiles() {
+	s.mu.Lock()
+	paths := s.tempUploadFiles
+	s.tempUploadFiles = nil
+	s.mu.Unlock()
+	for _, p := range paths {
+		_ = os.Remove(p)
+	}
 }
 
 // --- Wire Transport, Reader Loop & Multiplexing ---

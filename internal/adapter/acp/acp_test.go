@@ -3010,3 +3010,44 @@ func TestACPSubprocessPropagatesPeerExtraEnv(t *testing.T) {
 		})
 	}
 }
+
+func TestACPBuildPromptBlocksUploadedImages(t *testing.T) {
+	workDir := t.TempDir()
+	pngBytes := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0x00, 0x00, 0x00, 0x0d}
+	jpgBytes := []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00}
+	pngB64 := base64.StdEncoding.EncodeToString(pngBytes)
+	jpgB64 := base64.StdEncoding.EncodeToString(jpgBytes)
+
+	blocks := buildPromptBlocks(workDir, acp.PromptCapabilities{
+		EmbeddedContext: true,
+		Image:           true,
+	}, adapter.TurnRequest{
+		TurnID: "turn-upload-img",
+		Prompt: "Inspect both uploaded screenshots",
+		Attachments: []protocol.ContextAttachment{
+			{
+				Kind:    "file",
+				Path:    "mobile_upload.png",
+				Content: "data:image/png;base64," + pngB64,
+			},
+			{
+				Kind:    "file",
+				Path:    "camera_photo.jpg",
+				Content: jpgB64,
+			},
+		},
+	})
+
+	if len(blocks) != 3 {
+		t.Fatalf("expected 3 content blocks (2 images + text), got %d: %+v", len(blocks), blocks)
+	}
+	if blocks[0].Image == nil || blocks[0].Image.MimeType != "image/png" || blocks[0].Image.Data != pngB64 {
+		t.Fatalf("block[0] Data URI image mismatch (must strip prefix without double-encoding): %+v", blocks[0])
+	}
+	if blocks[1].Image == nil || blocks[1].Image.MimeType != "image/jpeg" || blocks[1].Image.Data != jpgB64 {
+		t.Fatalf("block[1] raw base64 image mismatch: %+v", blocks[1])
+	}
+	if blocks[2].Text == nil || blocks[2].Text.Text != "Inspect both uploaded screenshots" {
+		t.Fatalf("block[2] prompt text mismatch: %+v", blocks[2])
+	}
+}

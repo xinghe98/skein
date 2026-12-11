@@ -4,10 +4,14 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.database.ContentObserver
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.OpenableColumns
@@ -207,9 +211,106 @@ actual fun playPcm16MonoAsync(pcm: ShortArray, sampleRate: Int) {
 
 actual fun createPlatformLiveClient(): SkeinMobileClient = GomobileBridgeClient()
 
+private data class NormalizedImagePayload(
+    val mimeType: String,
+    val bytes: ByteArray,
+)
+
+private fun computeScaledDimensions(width: Int, height: Int, maxDim: Int): Pair<Int, Int> {
+    if (width <= 0 || height <= 0) return width to height
+    val longest = max(width, height)
+    if (longest <= maxDim) return width to height
+    val scale = maxDim.toDouble() / longest.toDouble()
+    val targetW = (width * scale).toInt().coerceAtLeast(1)
+    val targetH = (height * scale).toInt().coerceAtLeast(1)
+    return targetW to targetH
+}
+
+private fun decodeScaledAndroidBitmap(context: Context, uri: Uri): Bitmap? {
+    val resolver = context.contentResolver
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        val source = ImageDecoder.createSource(resolver, uri)
+        return ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+            val size = info.size
+            val (targetW, targetH) = computeScaledDimensions(
+                width = size.width,
+                height = size.height,
+                maxDim = IMAGE_MAX_DIMENSION_PX,
+            )
+            if (targetW > 0 && targetH > 0 && (targetW != size.width || targetH != size.height)) {
+                decoder.setTargetSize(targetW, targetH)
+            }
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+        }
+    }
+
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    resolver.openInputStream(uri)?.use { stream ->
+        BitmapFactory.decodeStream(stream, null, bounds)
+    }
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+    var sampleSize = 1
+    var halfW = bounds.outWidth / 2
+    var halfH = bounds.outHeight / 2
+    while (halfW / sampleSize >= IMAGE_MAX_DIMENSION_PX || halfH / sampleSize >= IMAGE_MAX_DIMENSION_PX) {
+        sampleSize *= 2
+    }
+    val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+    val decoded = resolver.openInputStream(uri)?.use { stream ->
+        BitmapFactory.decodeStream(stream, null, decodeOpts)
+    } ?: return null
+
+    val (targetW, targetH) = computeScaledDimensions(
+        width = decoded.width,
+        height = decoded.height,
+        maxDim = IMAGE_MAX_DIMENSION_PX,
+    )
+    if (targetW == decoded.width && targetH == decoded.height) {
+        return decoded
+    }
+    val scaled = Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
+    if (scaled !== decoded) {
+        decoded.recycle()
+    }
+    return scaled
+}
+
+private fun encodeAndroidBitmap(bitmap: Bitmap): NormalizedImagePayload? {
+    if (bitmap.hasAlpha()) {
+        val pngOut = ByteArrayOutputStream()
+        if (bitmap.compress(Bitmap.CompressFormat.PNG, 100, pngOut)) {
+            val pngBytes = pngOut.toByteArray()
+            if (pngBytes.isNotEmpty() && pngBytes.size <= IMAGE_REENCODE_THRESHOLD_BYTES) {
+                return NormalizedImagePayload(mimeType = "image/png", bytes = pngBytes)
+            }
+        }
+    }
+    for (quality in intArrayOf(88, 75)) {
+        val jpgOut = ByteArrayOutputStream()
+        if (bitmap.compress(Bitmap.CompressFormat.JPEG, quality, jpgOut)) {
+            val jpgBytes = jpgOut.toByteArray()
+            if (jpgBytes.isNotEmpty() && (jpgBytes.size <= IMAGE_REENCODE_THRESHOLD_BYTES || quality == 75)) {
+                return NormalizedImagePayload(mimeType = "image/jpeg", bytes = jpgBytes)
+            }
+        }
+    }
+    return null
+}
+
+private fun transcodeAndroidImageFromUri(context: Context, uri: Uri): NormalizedImagePayload? {
+    val bitmap = runCatching { decodeScaledAndroidBitmap(context, uri) }.getOrNull() ?: return null
+    return try {
+        encodeAndroidBitmap(bitmap)
+    } finally {
+        bitmap.recycle()
+    }
+}
+
 private fun readAndroidAttachmentFromUri(
     context: Context,
     uri: Uri,
+    forceImage: Boolean = false,
 ): Result<ContextAttachment> {
     val resolver = context.contentResolver
     val displayName = runCatching {
@@ -218,8 +319,13 @@ private fun readAndroidAttachmentFromUri(
         }
     }.getOrNull()?.takeIf { it.isNotBlank() }
         ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
-        ?: "attachment"
+        ?: if (forceImage) "image" else "attachment"
     val mimeType = runCatching { resolver.getType(uri) }.getOrNull()
+    val safeExt = displayName.trim().replace('\\', '/').substringAfterLast('/')
+        .let { if (it.contains('.')) it.substringAfterLast('.', "").lowercase() else "" }
+    val likelyImage = forceImage ||
+        mimeType?.startsWith("image/", ignoreCase = true) == true ||
+        safeExt in IMAGE_INPUT_EXTENSIONS
 
     val bytes = try {
         resolver.openInputStream(uri)?.use { stream ->
@@ -243,11 +349,59 @@ private fun readAndroidAttachmentFromUri(
         return Result.failure(t)
     }
 
+    if (bytes.isEmpty()) {
+        return Result.failure(IllegalArgumentException("Attachment is empty"))
+    }
+
+    if (bytes.size > ATTACHMENT_MAX_BYTES) {
+        if (likelyImage) {
+            val transcoded = transcodeAndroidImageFromUri(context, uri)
+            if (transcoded != null && transcoded.bytes.size <= ATTACHMENT_MAX_BYTES) {
+                return buildUploadedContextAttachment(
+                    fileName = displayName,
+                    mimeType = transcoded.mimeType,
+                    bytes = transcoded.bytes,
+                    base64Encoder = { Base64.encodeToString(it, Base64.NO_WRAP) },
+                    forceImage = true,
+                )
+            }
+        }
+        return Result.failure(AttachmentTooLargeException(ATTACHMENT_MAX_MB))
+    }
+
+    if (isImageAttachmentCandidate(displayName, mimeType, bytes, forceImage = forceImage)) {
+        val detectedMime = detectSupportedImageMime(bytes)
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds) }
+        val maxDim = max(bounds.outWidth, bounds.outHeight)
+        val needsTranscode = detectedMime == null ||
+            bounds.outWidth <= 0 ||
+            bounds.outHeight <= 0 ||
+            maxDim > IMAGE_MAX_DIMENSION_PX ||
+            bytes.size > IMAGE_REENCODE_THRESHOLD_BYTES
+
+        val finalPayload = if (needsTranscode) {
+            transcodeAndroidImageFromUri(context, uri)
+                ?: return Result.failure(IllegalArgumentException("Unable to decode image attachment"))
+        } else {
+            NormalizedImagePayload(mimeType = detectedMime, bytes = bytes)
+        }
+
+        return buildUploadedContextAttachment(
+            fileName = displayName,
+            mimeType = finalPayload.mimeType,
+            bytes = finalPayload.bytes,
+            base64Encoder = { Base64.encodeToString(it, Base64.NO_WRAP) },
+            forceImage = true,
+        )
+    }
+
     return buildUploadedContextAttachment(
         fileName = displayName,
         mimeType = mimeType,
         bytes = bytes,
         base64Encoder = { Base64.encodeToString(it, Base64.NO_WRAP) },
+        forceImage = false,
     )
 }
 
@@ -262,14 +416,17 @@ actual fun rememberPlatformAttachmentPicker(
     val currentOnPicked by rememberUpdatedState(onPicked)
     val currentOnError by rememberUpdatedState(onError)
     val currentLocale by rememberUpdatedState(locale)
+    var pendingImagePick by remember { mutableStateOf(false) }
 
     val launcher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent(),
     ) { uri: Uri? ->
+        val forceImage = pendingImagePick
+        pendingImagePick = false
         if (uri == null) return@rememberLauncherForActivityResult
         coroutineScope.launch {
             val result = withContext(Dispatchers.IO) {
-                readAndroidAttachmentFromUri(context, uri)
+                readAndroidAttachmentFromUri(context, uri, forceImage = forceImage)
             }
             result.onSuccess { attachment ->
                 currentOnPicked(attachment)
@@ -287,12 +444,15 @@ actual fun rememberPlatformAttachmentPicker(
     return remember(launcher) {
         object : PlatformAttachmentPicker {
             override fun launchImagePicker() {
+                pendingImagePick = true
                 runCatching { launcher.launch("image/*") }.onFailure {
+                    pendingImagePick = false
                     currentOnError(skeinString(currentLocale, SkeinStr.composer_attachment_read_failed))
                 }
             }
 
             override fun launchFilePicker() {
+                pendingImagePick = false
                 runCatching { launcher.launch("*/*") }.onFailure {
                     currentOnError(skeinString(currentLocale, SkeinStr.composer_attachment_read_failed))
                 }

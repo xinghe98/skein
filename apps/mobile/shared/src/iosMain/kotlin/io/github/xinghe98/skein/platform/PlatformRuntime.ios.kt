@@ -52,6 +52,8 @@ import platform.UIKit.UIAccessibilityIsReduceMotionEnabled
 import platform.UIKit.UIApplication
 import platform.UIKit.UIDocumentPickerDelegateProtocol
 import platform.UIKit.UIDocumentPickerViewController
+import platform.UIKit.UIImage
+import platform.UIKit.UIImageJPEGRepresentation
 import platform.UIKit.UIPasteboard
 import platform.UIKit.UIViewController
 import platform.UIKit.UIWindow
@@ -251,6 +253,7 @@ private fun findTopIosViewController(): UIViewController? {
 }
 
 private class IosDocumentPickerDelegate(
+    private val isImagePick: Boolean,
     private val getLocale: () -> String,
     private val onPicked: (ContextAttachment) -> Unit,
     private val onError: (String) -> Unit,
@@ -272,27 +275,73 @@ private class IosDocumentPickerDelegate(
                     url.stopAccessingSecurityScopedResource()
                 }
             }
-            if (nsData == null) {
+            if (nsData == null || nsData.length == 0UL) {
                 onError(skeinString(locale, SkeinStr.composer_attachment_read_failed))
                 return
             }
-            if (nsData.length > ATTACHMENT_MAX_BYTES.toULong()) {
-                onError(skeinString(locale, SkeinStr.composer_attachment_too_large, ATTACHMENT_MAX_MB))
-                return
-            }
-            val fileName = url.lastPathComponent ?: "attachment"
-            val ext = fileName.substringAfterLast('.', "").lowercase()
+            val fileName = url.lastPathComponent ?: if (isImagePick) "image" else "attachment"
+            val ext = if (fileName.contains('.')) fileName.substringAfterLast('.', "").lowercase() else ""
             val mimeType = if (ext.isNotEmpty()) {
                 UTType.typeWithFilenameExtension(ext)?.preferredMIMEType
             } else {
                 null
             }
-            val bytes = nsData.toByteArray()
+            val likelyImage = isImagePick ||
+                mimeType?.startsWith("image/", ignoreCase = true) == true ||
+                ext in IMAGE_INPUT_EXTENSIONS
+            if (nsData.length > ATTACHMENT_MAX_BYTES.toULong() && !likelyImage) {
+                onError(skeinString(locale, SkeinStr.composer_attachment_too_large, ATTACHMENT_MAX_MB))
+                return
+            }
+
+            var finalNsData: NSData = nsData
+            var finalBytes: ByteArray = if (nsData.length <= ATTACHMENT_MAX_BYTES.toULong()) {
+                nsData.toByteArray()
+            } else {
+                ByteArray(0)
+            }
+            var finalMime: String? = mimeType
+            val isImage = likelyImage || isImageAttachmentCandidate(fileName, mimeType, finalBytes, forceImage = isImagePick)
+
+            if (isImage) {
+                val detectedMime = detectSupportedImageMime(finalBytes)
+                val needsTranscode = detectedMime == null ||
+                    nsData.length > IMAGE_REENCODE_THRESHOLD_BYTES.toULong()
+                if (needsTranscode) {
+                    val decoded = UIImage.imageWithData(nsData)
+                    if (decoded == null) {
+                        onError(skeinString(locale, SkeinStr.composer_attachment_read_failed))
+                        return
+                    }
+                    val encoded = UIImageJPEGRepresentation(decoded, 0.88)?.let { candidate ->
+                        if (candidate.length > IMAGE_REENCODE_THRESHOLD_BYTES.toULong()) {
+                            UIImageJPEGRepresentation(decoded, 0.75) ?: candidate
+                        } else {
+                            candidate
+                        }
+                    }
+                    if (encoded == null || encoded.length == 0UL) {
+                        onError(skeinString(locale, SkeinStr.composer_attachment_read_failed))
+                        return
+                    }
+                    if (encoded.length > ATTACHMENT_MAX_BYTES.toULong()) {
+                        onError(skeinString(locale, SkeinStr.composer_attachment_too_large, ATTACHMENT_MAX_MB))
+                        return
+                    }
+                    finalNsData = encoded
+                    finalBytes = encoded.toByteArray()
+                    finalMime = "image/jpeg"
+                } else {
+                    finalMime = detectedMime
+                }
+            }
+
             val result = buildUploadedContextAttachment(
                 fileName = fileName,
-                mimeType = mimeType,
-                bytes = bytes,
-                base64Encoder = { nsData.base64EncodedStringWithOptions(0UL) },
+                mimeType = finalMime,
+                bytes = finalBytes,
+                base64Encoder = { finalNsData.base64EncodedStringWithOptions(0UL) },
+                forceImage = isImage,
             )
             result.onSuccess(onPicked).onFailure { err ->
                 val msg = if (err is AttachmentTooLargeException) {
@@ -326,13 +375,14 @@ actual fun rememberPlatformAttachmentPicker(
         object : PlatformAttachmentPicker {
             var activeDelegate: IosDocumentPickerDelegate? = null
 
-            private fun present(contentTypes: List<UTType>) {
+            private fun present(contentTypes: List<UTType>, isImagePick: Boolean) {
                 val presenter = findTopIosViewController()
                 if (presenter == null) {
                     currentOnError(skeinString(currentLocale, SkeinStr.composer_attachment_read_failed))
                     return
                 }
                 val delegate = IosDocumentPickerDelegate(
+                    isImagePick = isImagePick,
                     getLocale = { currentLocale },
                     onPicked = { currentOnPicked(it) },
                     onError = { currentOnError(it) },
@@ -350,11 +400,11 @@ actual fun rememberPlatformAttachmentPicker(
             }
 
             override fun launchImagePicker() {
-                present(listOf(UTTypeImage))
+                present(listOf(UTTypeImage), isImagePick = true)
             }
 
             override fun launchFilePicker() {
-                present(listOf(UTTypeItem))
+                present(listOf(UTTypeItem), isImagePick = false)
             }
         }
     }

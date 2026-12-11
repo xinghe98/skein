@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1802,6 +1803,9 @@ func runMockCodexAppServer(args []string) int {
 	case "failed_turn_and_empty_item_id":
 		return runScenarioFailedTurnAndEmptyItemID(readFrameHandlingModels, sendRaw, activeThreadID, os.Getenv("MOCK_EXPECT_CWD"))
 
+	case "verify_uploaded_inline_images":
+		return runScenarioVerifyUploadedInlineImages(readFrameHandlingModels, sendRaw, activeThreadID, os.Getenv("MOCK_IMAGE_PATHS_OUT"))
+
 	case "ignore_stdin_eof":
 		for {
 			if _, ok := readFrameHandlingModels(); !ok {
@@ -2960,6 +2964,147 @@ func runScenarioFailedTurnAndEmptyItemID(
 		},
 	})
 
+	for {
+		if _, ok := readFrame(); !ok {
+			return 0
+		}
+	}
+}
+
+func TestCodexUploadedInlineImageMaterializationAndCleanup(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	workDir := t.TempDir()
+	recordedPathsFile := filepath.Join(t.TempDir(), "materialized-paths.txt")
+	sink := newRecordingSink()
+
+	pngBytes := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0x00, 0x00, 0x00, 0x0d}
+	jpgBytes := []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00}
+
+	drv := codex.NewDriver(testExecutable(t))
+	sess, err := drv.StartSession(ctx, adapter.SessionConfig{
+		SessionID:    "sess-codex-inline-img",
+		WorktreePath: workDir,
+		ExtraEnv: map[string]string{
+			"MOCK_CODEX_SCENARIO":  "verify_uploaded_inline_images",
+			"MOCK_IMAGE_PATHS_OUT": recordedPathsFile,
+		},
+		Sink: sink,
+	})
+	if err != nil {
+		t.Fatalf("StartSession failed: %v", err)
+	}
+
+	if err := sess.StartTurn(ctx, adapter.TurnRequest{
+		TurnID: "turn-codex-inline-img",
+		Prompt: "Analyze uploaded images",
+		Attachments: []protocol.ContextAttachment{
+			{
+				Kind:    "file",
+				Path:    "upload.png",
+				Content: base64.StdEncoding.EncodeToString(pngBytes),
+			},
+			{
+				Kind:    "file",
+				Path:    "camera_shot.jpg",
+				Content: "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(jpgBytes),
+			},
+		},
+	}); err != nil {
+		_ = sess.Close()
+		t.Fatalf("StartTurn with inline images failed: %v", err)
+	}
+
+	sink.waitFor(t, 5*time.Second, func(evs []recordedEvent) bool {
+		for _, ev := range evs {
+			if ev.Type == protocol.EventTurnCompleted && ev.TurnID == "turn-codex-inline-img" {
+				return true
+			}
+		}
+		return false
+	})
+
+	if err := sess.Close(); err != nil {
+		t.Fatalf("Close failed: %v", err)
+	}
+
+	rawPaths, err := os.ReadFile(recordedPathsFile)
+	if err != nil {
+		t.Fatalf("read recorded materialized paths: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(rawPaths)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 materialized temp image paths, got %d: %q", len(lines), string(rawPaths))
+	}
+	for _, p := range lines {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			t.Fatal("empty materialized temp path recorded")
+		}
+		if _, statErr := os.Stat(p); !os.IsNotExist(statErr) {
+			t.Fatalf("expected materialized temp image %q to be deleted on Close(), statErr=%v", p, statErr)
+		}
+	}
+}
+
+func runScenarioVerifyUploadedInlineImages(
+	readFrame func() (mockInFrame, bool),
+	sendRaw func(map[string]any),
+	threadID string,
+	outFile string,
+) int {
+	f, ok := readFrame()
+	if !ok || f.Method != "turn/start" {
+		return 2
+	}
+	var ts struct {
+		Input []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+			Path string `json:"path"`
+		} `json:"input"`
+	}
+	_ = json.Unmarshal(f.Params, &ts)
+	if len(ts.Input) != 3 {
+		_, _ = fmt.Fprintf(os.Stderr, "expected 3 inputs (text + 2 localImages), got %d: %+v\n", len(ts.Input), ts.Input)
+		return 2
+	}
+	if ts.Input[1].Type != "localImage" || !strings.HasSuffix(ts.Input[1].Path, ".png") {
+		_, _ = fmt.Fprintf(os.Stderr, "input[1] expected .png localImage, got %+v\n", ts.Input[1])
+		return 2
+	}
+	if ts.Input[2].Type != "localImage" || !strings.HasSuffix(ts.Input[2].Path, ".jpg") {
+		_, _ = fmt.Fprintf(os.Stderr, "input[2] expected .jpg localImage, got %+v\n", ts.Input[2])
+		return 2
+	}
+	raw1, err1 := os.ReadFile(ts.Input[1].Path)
+	raw2, err2 := os.ReadFile(ts.Input[2].Path)
+	if err1 != nil || len(raw1) < 8 || raw1[0] != 0x89 || raw1[1] != 'P' {
+		_, _ = fmt.Fprintf(os.Stderr, "materialized PNG invalid: err=%v raw=%x\n", err1, raw1)
+		return 2
+	}
+	if err2 != nil || len(raw2) < 3 || raw2[0] != 0xFF || raw2[1] != 0xD8 {
+		_, _ = fmt.Fprintf(os.Stderr, "materialized JPEG invalid: err=%v raw=%x\n", err2, raw2)
+		return 2
+	}
+	if outFile != "" {
+		_ = os.WriteFile(outFile, []byte(ts.Input[1].Path+"\n"+ts.Input[2].Path+"\n"), 0o600)
+	}
+
+	sendRaw(map[string]any{
+		"id": f.ID,
+		"result": map[string]any{
+			"turn": map[string]any{"id": "turn_inline_img_ok", "status": "inProgress"},
+		},
+	})
+	sendRaw(map[string]any{
+		"method": "turn/completed",
+		"params": map[string]any{
+			"threadId": threadID,
+			"turn":     map[string]any{"id": "turn_inline_img_ok", "status": "completed", "durationMs": 15},
+		},
+	})
 	for {
 		if _, ok := readFrame(); !ok {
 			return 0

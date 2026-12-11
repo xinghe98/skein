@@ -679,12 +679,31 @@ func isImageExtension(path string) bool {
 // buildTurnInputs maps a TurnRequest's Prompt and ContextAttachments into Codex v2 input items
 // per docs/harness-protocols.md Section 2.3.
 func buildTurnInputs(worktreePath, prompt string, attachments []protocol.ContextAttachment) []codexUserInput {
+	return buildTurnInputsWithImageMaterializer(worktreePath, prompt, attachments, nil)
+}
+
+func buildTurnInputsWithImageMaterializer(
+	worktreePath, prompt string,
+	attachments []protocol.ContextAttachment,
+	materializeImage func(adapter.ImageAttachmentData) (string, error),
+) []codexUserInput {
 	var contextBlocks []string
 	var structured []codexUserInput
 	trimmedWorktree := strings.TrimSpace(worktreePath)
 
 	for _, att := range attachments {
 		hasRange := att.StartLine > 0 || att.EndLine > 0
+		if !hasRange && strings.TrimSpace(att.Content) != "" && materializeImage != nil {
+			if img, ok := adapter.DecodeImageAttachment("", att); ok {
+				if localPath, err := materializeImage(img); err == nil && strings.TrimSpace(localPath) != "" {
+					structured = append(structured, codexUserInput{
+						Type: "localImage",
+						Path: localPath,
+					})
+					continue
+				}
+			}
+		}
 		if att.Kind == "file" && !hasRange && att.Path != "" {
 			resolvedPath := att.Path
 			if !filepath.IsAbs(resolvedPath) && trimmedWorktree != "" {

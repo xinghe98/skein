@@ -2,7 +2,6 @@ package acp
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1250,12 +1249,10 @@ func buildPromptBlocks(cwd string, caps acp.PromptCapabilities, req adapter.Turn
 	blocks := make([]acp.ContentBlock, 0, len(req.Attachments)+1)
 
 	for _, att := range req.Attachments {
-		if isImageAttachment(att) && caps.Image {
-			if mimeType, ok := imageMimeType(att.Path); ok {
-				if b64, ok := loadAttachmentBase64(cwd, att); ok {
-					blocks = append(blocks, acp.ImageBlock(b64, mimeType))
-					continue
-				}
+		if caps.Image {
+			if img, ok := adapter.DecodeImageAttachment(cwd, att); ok {
+				blocks = append(blocks, acp.ImageBlock(img.Base64, img.MimeType))
+				continue
 			}
 		}
 
@@ -1285,18 +1282,6 @@ func buildPromptBlocks(cwd string, caps acp.PromptCapabilities, req adapter.Turn
 	return blocks
 }
 
-func isImageAttachment(att protocol.ContextAttachment) bool {
-	if strings.TrimSpace(att.Path) == "" {
-		return false
-	}
-	switch strings.ToLower(strings.TrimSpace(att.Kind)) {
-	case "", "file", "image":
-		return true
-	default:
-		return false
-	}
-}
-
 func isEmbeddedResourceAttachment(att protocol.ContextAttachment) bool {
 	if strings.TrimSpace(att.Path) == "" {
 		return false
@@ -1307,42 +1292,6 @@ func isEmbeddedResourceAttachment(att protocol.ContextAttachment) bool {
 	default:
 		return false
 	}
-}
-
-func imageMimeType(path string) (string, bool) {
-	switch strings.ToLower(filepath.Ext(strings.TrimSpace(path))) {
-	case ".png":
-		return "image/png", true
-	case ".jpg", ".jpeg":
-		return "image/jpeg", true
-	case ".webp":
-		return "image/webp", true
-	case ".gif":
-		return "image/gif", true
-	default:
-		return "", false
-	}
-}
-
-func loadAttachmentBase64(cwd string, att protocol.ContextAttachment) (string, bool) {
-	if trimmed := strings.TrimSpace(att.Content); trimmed != "" {
-		if _, err := base64.StdEncoding.DecodeString(trimmed); err == nil {
-			return trimmed, true
-		}
-		return base64.StdEncoding.EncodeToString([]byte(att.Content)), true
-	}
-	if strings.TrimSpace(att.Path) == "" {
-		return "", false
-	}
-	target := att.Path
-	if !filepath.IsAbs(target) && cwd != "" {
-		target = filepath.Join(cwd, target)
-	}
-	raw, err := os.ReadFile(target)
-	if err != nil {
-		return "", false
-	}
-	return base64.StdEncoding.EncodeToString(raw), true
 }
 
 func resolveAttachmentText(cwd string, att protocol.ContextAttachment) string {

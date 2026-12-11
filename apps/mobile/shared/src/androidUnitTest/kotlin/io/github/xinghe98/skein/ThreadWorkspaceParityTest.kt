@@ -4,6 +4,8 @@ import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.platform.ATTACHMENT_MAX_BYTES
 import io.github.xinghe98.skein.platform.AttachmentTooLargeException
 import io.github.xinghe98.skein.platform.buildUploadedContextAttachment
+import io.github.xinghe98.skein.platform.detectSupportedImageMime
+import io.github.xinghe98.skein.platform.ensureCanonicalImageFileName
 import io.github.xinghe98.skein.protocol.ActivityItem
 import io.github.xinghe98.skein.protocol.ActivitySummary
 import io.github.xinghe98.skein.protocol.ContextAttachment
@@ -622,33 +624,89 @@ class ThreadWorkspaceParityTest {
     }
 
     @Test
-    fun `buildUploadedContextAttachment encodes images as base64 data URLs`() {
-        val sampleBytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47)
-        val encoded = "iVBORw=="
+    fun `buildUploadedContextAttachment encodes images as raw base64 with canonical extensions`() {
+        val pngBytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00)
+        val jpgBytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte())
+        val webpBytes = byteArrayOf(
+            'R'.code.toByte(), 'I'.code.toByte(), 'F'.code.toByte(), 'F'.code.toByte(),
+            0x10, 0x00, 0x00, 0x00,
+            'W'.code.toByte(), 'E'.code.toByte(), 'B'.code.toByte(), 'P'.code.toByte(),
+        )
+        val gifBytes = "GIF89a1234".encodeToByteArray()
+
+        assertEquals("image/png", detectSupportedImageMime(pngBytes))
+        assertEquals("image/jpeg", detectSupportedImageMime(jpgBytes))
+        assertEquals("image/webp", detectSupportedImageMime(webpBytes))
+        assertEquals("image/gif", detectSupportedImageMime(gifBytes))
+        assertEquals(null, detectSupportedImageMime("not-an-image".encodeToByteArray()))
 
         val pngRes = buildUploadedContextAttachment(
             fileName = "folder/screenshot.png",
             mimeType = "image/png",
-            bytes = sampleBytes,
-            base64Encoder = { encoded },
+            bytes = pngBytes,
+            base64Encoder = { "iVBORw0KGgoA" },
         )
         assertTrue(pngRes.isSuccess)
         val pngAtt = pngRes.getOrThrow()
         assertEquals("file", pngAtt.kind)
         assertEquals("screenshot.png", pngAtt.path)
-        assertEquals("data:image/png;base64,$encoded", pngAtt.content)
+        assertEquals("iVBORw0KGgoA", pngAtt.content)
 
-        // Extension-inferred image MIME when platform MIME is null
+        // Extension-inferred & magic-byte-verified image MIME when platform MIME is null
         val webpRes = buildUploadedContextAttachment(
             fileName = "photo.webp",
             mimeType = null,
-            bytes = sampleBytes,
-            base64Encoder = { encoded },
+            bytes = webpBytes,
+            base64Encoder = { "UklGRhAAAABXRUJQ" },
         )
         assertTrue(webpRes.isSuccess)
         val webpAtt = webpRes.getOrThrow()
         assertEquals("photo.webp", webpAtt.path)
-        assertEquals("data:image/webp;base64,$encoded", webpAtt.content)
+        assertEquals("UklGRhAAAABXRUJQ", webpAtt.content)
+
+        // Extensionless MediaStore name gets canonical extension matching magic bytes
+        val extensionlessRes = buildUploadedContextAttachment(
+            fileName = "1000012345",
+            mimeType = null,
+            bytes = jpgBytes,
+            base64Encoder = { "/9j/4A==" },
+            forceImage = true,
+        )
+        assertTrue(extensionlessRes.isSuccess)
+        assertEquals("1000012345.jpg", extensionlessRes.getOrThrow().path)
+        assertEquals("/9j/4A==", extensionlessRes.getOrThrow().content)
+
+        // Mismatched extension (.jpg containing PNG bytes) is canonicalized to .png
+        val mismatchRes = buildUploadedContextAttachment(
+            fileName = "camera.jpg",
+            mimeType = "image/jpeg",
+            bytes = pngBytes,
+            base64Encoder = { "iVBORw0KGgoA" },
+        )
+        assertTrue(mismatchRes.isSuccess)
+        assertEquals("camera.png", mismatchRes.getOrThrow().path)
+
+        // Transcoded HEIC filename switches cleanly to .jpg
+        assertEquals("IMG_001.jpg", ensureCanonicalImageFileName("IMG_001.HEIC", "image/jpeg"))
+
+        // Untranscoded HEIC bytes without supported magic bytes must be rejected
+        val heicFake = byteArrayOf(0x00, 0x00, 0x00, 0x18, 'f'.code.toByte(), 't'.code.toByte(), 'y'.code.toByte(), 'p'.code.toByte())
+        val heicRes = buildUploadedContextAttachment(
+            fileName = "IMG_001.heic",
+            mimeType = "image/heic",
+            bytes = heicFake,
+            base64Encoder = { "AAAA" },
+        )
+        assertTrue(heicRes.isFailure)
+
+        // Empty attachment must be rejected
+        val emptyRes = buildUploadedContextAttachment(
+            fileName = "empty.png",
+            mimeType = "image/png",
+            bytes = ByteArray(0),
+            base64Encoder = { "" },
+        )
+        assertTrue(emptyRes.isFailure)
     }
 
     @Test

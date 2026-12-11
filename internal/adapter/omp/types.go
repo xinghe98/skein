@@ -2,10 +2,8 @@ package omp
 
 import (
 	"bytes"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -514,21 +512,6 @@ func ompBaselineCapabilities() protocol.Capabilities {
 	}
 }
 
-func imageMimeTypeForPath(p string) (string, bool) {
-	switch strings.ToLower(filepath.Ext(p)) {
-	case ".png":
-		return "image/png", true
-	case ".jpg", ".jpeg":
-		return "image/jpeg", true
-	case ".webp":
-		return "image/webp", true
-	case ".gif":
-		return "image/gif", true
-	default:
-		return "", false
-	}
-}
-
 func formatPromptAndAttachments(worktreePath, prompt string, attachments []protocol.ContextAttachment) (string, []ompImage) {
 	if len(attachments) == 0 {
 		return prompt, nil
@@ -538,18 +521,13 @@ func formatPromptAndAttachments(worktreePath, prompt string, attachments []proto
 	var images []ompImage
 
 	for _, att := range attachments {
-		if (att.Kind == "file" || att.Kind == "image" || att.Kind == "") && att.Path != "" {
-			if mime, isImg := imageMimeTypeForPath(att.Path); isImg {
-				if img, ok := loadAttachmentImage(worktreePath, att, mime); ok {
-					images = append(images, img)
-					continue
-				}
-			}
-		} else if att.Kind == "image" && att.Content != "" {
-			if img, ok := loadAttachmentImage(worktreePath, att, "image/png"); ok {
-				images = append(images, img)
-				continue
-			}
+		if img, ok := adapter.DecodeImageAttachment(worktreePath, att); ok {
+			images = append(images, ompImage{
+				Type:     "image",
+				Data:     img.Base64,
+				MimeType: img.MimeType,
+			})
+			continue
 		}
 
 		var attrs []string
@@ -585,43 +563,6 @@ func formatPromptAndAttachments(worktreePath, prompt string, attachments []proto
 		return prefix, images
 	}
 	return prefix + "\n\n" + prompt, images
-}
-
-func loadAttachmentImage(worktreePath string, att protocol.ContextAttachment, defaultMime string) (ompImage, bool) {
-	if strings.HasPrefix(att.Content, "data:") {
-		if header, b64, ok := strings.Cut(att.Content, ";base64,"); ok && b64 != "" {
-			mime := strings.TrimPrefix(header, "data:")
-			if mime == "" {
-				mime = defaultMime
-			}
-			return ompImage{Type: "image", Data: strings.TrimSpace(b64), MimeType: mime}, true
-		}
-	}
-	if att.Path != "" {
-		full := att.Path
-		if !filepath.IsAbs(full) && worktreePath != "" {
-			full = filepath.Join(worktreePath, full)
-		}
-		if raw, err := os.ReadFile(full); err == nil {
-			return ompImage{
-				Type:     "image",
-				Data:     base64.StdEncoding.EncodeToString(raw),
-				MimeType: defaultMime,
-			}, true
-		}
-	}
-	if att.Content != "" {
-		trimmed := strings.TrimSpace(att.Content)
-		if _, err := base64.StdEncoding.DecodeString(trimmed); err == nil && len(trimmed)%4 == 0 {
-			return ompImage{Type: "image", Data: trimmed, MimeType: defaultMime}, true
-		}
-		return ompImage{
-			Type:     "image",
-			Data:     base64.StdEncoding.EncodeToString([]byte(att.Content)),
-			MimeType: defaultMime,
-		}, true
-	}
-	return ompImage{}, false
 }
 
 func formatSteerMessage(instruction string, annotations []protocol.InlineAnnotation) string {

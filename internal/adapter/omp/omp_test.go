@@ -2684,3 +2684,36 @@ func TestOMPMultiTurnEmptyMsgIDTextEndErrorAndOutOfOrderSettled(t *testing.T) {
 		t.Fatalf("expected single recoverable EventSessionError from message_end, got %+v", msgEndErrs)
 	}
 }
+
+func TestOMPFormatPromptUploadedImages(t *testing.T) {
+	workDir := t.TempDir()
+	pngBytes := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0x00, 0x00, 0x00, 0x0d}
+	jpgBytes := []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00}
+	pngB64 := base64.StdEncoding.EncodeToString(pngBytes)
+	jpgB64 := base64.StdEncoding.EncodeToString(jpgBytes)
+
+	msg, images := formatPromptAndAttachments(workDir, "Check mobile images", []protocol.ContextAttachment{
+		{
+			Kind:    "file",
+			Path:    "1000012345", // extensionless MediaStore name with Data URI
+			Content: "data:image/png;base64," + pngB64,
+		},
+		{
+			Kind:    "file",
+			Path:    "photo.jpg", // clean raw base64
+			Content: jpgB64,
+		},
+	})
+	if msg != "Check mobile images" {
+		t.Fatalf("formatted prompt = %q, want %q", msg, "Check mobile images")
+	}
+	if len(images) != 2 {
+		t.Fatalf("expected 2 OMP image payloads, got %d: %+v", len(images), images)
+	}
+	if images[0].MimeType != "image/png" || images[0].Data != pngB64 {
+		t.Fatalf("images[0] mismatch: %+v", images[0])
+	}
+	if images[1].MimeType != "image/jpeg" || images[1].Data != jpgB64 {
+		t.Fatalf("images[1] mismatch: %+v", images[1])
+	}
+}

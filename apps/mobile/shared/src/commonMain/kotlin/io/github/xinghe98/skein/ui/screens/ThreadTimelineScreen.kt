@@ -121,6 +121,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -1071,6 +1072,7 @@ fun ThreadWorkspaceScreen(
 ) {
     val colors = SkeinTheme.colors
     val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val reducedMotion = rememberReducedMotion()
 
     val session = remember(sessionId, uiState.sessions) {
@@ -1723,6 +1725,8 @@ fun ThreadWorkspaceScreen(
                                     onSendOrSteer = {
                                         val trimmed = composerText.trim()
                                         if (trimmed.isNotEmpty() || composerAttachments.isNotEmpty()) {
+                                            focusManager.clearFocus(force = true)
+                                            keyboardController?.hide()
                                             val atts = composerAttachments.toList()
                                             autoScrollController.onUserMessageSubmitted()
                                             if (isRunning && !session.capabilities.canSteer) {
@@ -1739,6 +1743,8 @@ fun ThreadWorkspaceScreen(
                                     onQueueTurn = {
                                         val trimmed = composerText.trim()
                                         if (trimmed.isNotEmpty() || composerAttachments.isNotEmpty()) {
+                                            focusManager.clearFocus(force = true)
+                                            keyboardController?.hide()
                                             autoScrollController.onUserMessageSubmitted()
                                             actions.onQueueTurn(sid, trimmed, composerAttachments.toList())
                                             composerText = ""
@@ -1839,6 +1845,8 @@ fun ThreadWorkspaceScreen(
                 onSubmitDraft = {
                     val trimmed = composerText.trim()
                     if (trimmed.isNotEmpty() || composerAttachments.isNotEmpty()) {
+                        focusManager.clearFocus(force = true)
+                        keyboardController?.hide()
                         val atts = composerAttachments.toList()
                         val effectivePrompt = trimmed.ifEmpty {
                             atts.joinToString(" ") { att ->
@@ -3524,9 +3532,10 @@ private enum class ComposerButtonVisual {
     SEND,
 }
 
-private val COMPOSER_IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp", "gif", "bmp", "heic")
+private val COMPOSER_IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "heif", "avif")
 
 private fun isImageContextAttachment(att: ContextAttachment): Boolean {
+    if (att.kind.equals("image", ignoreCase = true)) return true
     if (att.content.startsWith("data:image/", ignoreCase = true)) return true
     val ext = att.path.substringAfterLast('.', "").lowercase()
     return ext in COMPOSER_IMAGE_EXTENSIONS
@@ -3564,6 +3573,8 @@ private fun ExplicitFourVerbComposer(
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val reducedMotion = rememberReducedMotion()
     var inputFocused by remember { mutableStateOf(false) }
     var preferQueueWhileRunning by remember(isRunning, canSteer) { mutableStateOf(false) }
@@ -4103,10 +4114,14 @@ private fun ExplicitFourVerbComposer(
                                         ComposerButtonVisual.STARTING -> Unit
                                         ComposerButtonVisual.STOP -> onStopTurn()
                                         ComposerButtonVisual.QUEUE -> {
+                                            focusManager.clearFocus(force = true)
+                                            keyboardController?.hide()
                                             if (canSteer) onQueueTurn() else onSendOrSteer()
                                             preferQueueWhileRunning = false
                                         }
                                         ComposerButtonVisual.STEER, ComposerButtonVisual.SEND -> {
+                                            focusManager.clearFocus(force = true)
+                                            keyboardController?.hide()
                                             onSendOrSteer()
                                             preferQueueWhileRunning = false
                                         }
@@ -4279,6 +4294,8 @@ fun ThreadTimelineScreen(
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val reducedMotion = rememberReducedMotion()
     val density = LocalDensity.current
     val sessionKey = session?.id.orEmpty()
@@ -4531,6 +4548,8 @@ fun ThreadTimelineScreen(
                             onSendOrSteer = {
                                 val toSend = draftText.trim()
                                 if (toSend.isNotEmpty()) {
+                                    focusManager.clearFocus(force = true)
+                                    keyboardController?.hide()
                                     autoScrollController.onUserMessageSubmitted()
                                     if (isRunning && !session.capabilities.canSteer) {
                                         onQueueTurn(toSend)
@@ -4543,6 +4562,8 @@ fun ThreadTimelineScreen(
                             onQueueTurn = {
                                 val toSend = draftText.trim()
                                 if (toSend.isNotEmpty()) {
+                                    focusManager.clearFocus(force = true)
+                                    keyboardController?.hide()
                                     autoScrollController.onUserMessageSubmitted()
                                     onQueueTurn(toSend)
                                     draftText = ""

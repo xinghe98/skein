@@ -82,6 +82,8 @@ expect fun createPlatformLiveClient(): SkeinMobileClient
 
 internal const val ATTACHMENT_MAX_BYTES: Int = 10 * 1024 * 1024
 internal const val ATTACHMENT_MAX_MB: Int = 10
+internal const val IMAGE_MAX_DIMENSION_PX: Int = 2048
+internal const val IMAGE_REENCODE_THRESHOLD_BYTES: Int = 3 * 1024 * 1024
 private const val ATTACHMENT_TEXT_INLINE_LIMIT_BYTES: Int = 512 * 1024
 
 internal class AttachmentTooLargeException(val maxMb: Int) :
@@ -98,15 +100,102 @@ expect fun rememberPlatformAttachmentPicker(
     onError: (String) -> Unit,
 ): PlatformAttachmentPicker
 
-private val IMAGE_MIME_BY_EXT = mapOf(
+internal val IMAGE_INPUT_EXTENSIONS = setOf(
+    "png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "heif", "avif",
+)
+
+private val SUPPORTED_IMAGE_MIME_BY_EXT = mapOf(
     "png" to "image/png",
     "jpg" to "image/jpeg",
     "jpeg" to "image/jpeg",
     "webp" to "image/webp",
     "gif" to "image/gif",
-    "bmp" to "image/bmp",
-    "heic" to "image/heic",
 )
+
+private val SUPPORTED_IMAGE_EXT_BY_MIME = mapOf(
+    "image/png" to "png",
+    "image/jpeg" to "jpg",
+    "image/webp" to "webp",
+    "image/gif" to "gif",
+)
+
+internal fun detectSupportedImageMime(bytes: ByteArray): String? {
+    if (bytes.size >= 8 &&
+        bytes[0] == 0x89.toByte() &&
+        bytes[1] == 0x50.toByte() &&
+        bytes[2] == 0x4E.toByte() &&
+        bytes[3] == 0x47.toByte() &&
+        bytes[4] == 0x0D.toByte() &&
+        bytes[5] == 0x0A.toByte() &&
+        bytes[6] == 0x1A.toByte() &&
+        bytes[7] == 0x0A.toByte()
+    ) {
+        return "image/png"
+    }
+    if (bytes.size >= 3 &&
+        bytes[0] == 0xFF.toByte() &&
+        bytes[1] == 0xD8.toByte() &&
+        bytes[2] == 0xFF.toByte()
+    ) {
+        return "image/jpeg"
+    }
+    if (bytes.size >= 6 &&
+        bytes[0] == 'G'.code.toByte() &&
+        bytes[1] == 'I'.code.toByte() &&
+        bytes[2] == 'F'.code.toByte() &&
+        bytes[3] == '8'.code.toByte() &&
+        (bytes[4] == '7'.code.toByte() || bytes[4] == '9'.code.toByte()) &&
+        bytes[5] == 'a'.code.toByte()
+    ) {
+        return "image/gif"
+    }
+    if (bytes.size >= 12 &&
+        bytes[0] == 'R'.code.toByte() &&
+        bytes[1] == 'I'.code.toByte() &&
+        bytes[2] == 'F'.code.toByte() &&
+        bytes[3] == 'F'.code.toByte() &&
+        bytes[8] == 'W'.code.toByte() &&
+        bytes[9] == 'E'.code.toByte() &&
+        bytes[10] == 'B'.code.toByte() &&
+        bytes[11] == 'P'.code.toByte()
+    ) {
+        return "image/webp"
+    }
+    return null
+}
+
+internal fun ensureCanonicalImageFileName(safeName: String, mimeType: String): String {
+    val canonicalExt = SUPPORTED_IMAGE_EXT_BY_MIME[mimeType] ?: "jpg"
+    val hasDot = safeName.contains('.')
+    val ext = if (hasDot) safeName.substringAfterLast('.', "").lowercase() else ""
+    if (mimeType == "image/jpeg" && (ext == "jpg" || ext == "jpeg")) {
+        return safeName
+    }
+    if (ext == canonicalExt) {
+        return safeName
+    }
+    if (hasDot && ext in IMAGE_INPUT_EXTENSIONS) {
+        val stem = safeName.substringBeforeLast('.').ifBlank { "image" }
+        return "$stem.$canonicalExt"
+    }
+    val base = safeName.trimEnd('.').ifBlank { "image" }
+    return "$base.$canonicalExt"
+}
+
+internal fun isImageAttachmentCandidate(
+    fileName: String,
+    mimeType: String?,
+    bytes: ByteArray,
+    forceImage: Boolean = false,
+): Boolean {
+    if (forceImage) return true
+    if (detectSupportedImageMime(bytes) != null) return true
+    val normalizedMime = mimeType?.trim()?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+    if (normalizedMime.startsWith("image/")) return true
+    val safeName = fileName.trim().replace('\\', '/').substringAfterLast('/')
+    val ext = if (safeName.contains('.')) safeName.substringAfterLast('.', "").lowercase() else ""
+    return ext in IMAGE_INPUT_EXTENSIONS
+}
 
 private val TEXT_MIME_TYPES = setOf(
     "application/json",
@@ -128,7 +217,11 @@ internal fun buildUploadedContextAttachment(
     bytes: ByteArray,
     base64Encoder: (ByteArray) -> String,
     maxBytes: Int = ATTACHMENT_MAX_BYTES,
+    forceImage: Boolean = false,
 ): Result<ContextAttachment> {
+    if (bytes.isEmpty()) {
+        return Result.failure(IllegalArgumentException("Attachment is empty"))
+    }
     if (bytes.size > maxBytes) {
         val maxMb = (maxBytes / (1024 * 1024)).coerceAtLeast(1)
         return Result.failure(AttachmentTooLargeException(maxMb))
@@ -136,20 +229,30 @@ internal fun buildUploadedContextAttachment(
     val safeName = fileName.trim()
         .replace('\\', '/')
         .substringAfterLast('/')
-        .ifBlank { "attachment" }
-    val ext = safeName.substringAfterLast('.', "").lowercase()
+        .ifBlank { if (forceImage) "image" else "attachment" }
+    val ext = if (safeName.contains('.')) safeName.substringAfterLast('.', "").lowercase() else ""
     val normalizedMime = mimeType?.trim()?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+    val detectedImageMime = detectSupportedImageMime(bytes)
 
-    val isImage = normalizedMime.startsWith("image/") || ext in IMAGE_MIME_BY_EXT
+    val isImage = forceImage ||
+        detectedImageMime != null ||
+        normalizedMime.startsWith("image/") ||
+        ext in IMAGE_INPUT_EXTENSIONS
     if (isImage) {
-        val resolvedMime = normalizedMime.takeIf { it.startsWith("image/") }
-            ?: IMAGE_MIME_BY_EXT[ext]
-            ?: "image/png"
+        // Prefer magic-byte MIME over untrusted extension/platform MIME, and reject
+        // untranscoded/unsupported image types instead of sending unreadable payloads.
+        val resolvedMime = detectedImageMime
+            ?: normalizedMime.takeIf { it in SUPPORTED_IMAGE_EXT_BY_MIME }
+            ?: SUPPORTED_IMAGE_MIME_BY_EXT[ext]
+            ?: return Result.failure(IllegalArgumentException("Unsupported image format"))
+        val canonicalName = ensureCanonicalImageFileName(safeName, resolvedMime)
+        // Emit clean raw standard base64 with a canonical image extension so both updated
+        // and already-running skeind instances decode raw bytes without double-encoding.
         return Result.success(
             ContextAttachment(
                 kind = "file",
-                path = safeName,
-                content = "data:$resolvedMime;base64,${base64Encoder(bytes)}",
+                path = canonicalName,
+                content = base64Encoder(bytes),
             ),
         )
     }
