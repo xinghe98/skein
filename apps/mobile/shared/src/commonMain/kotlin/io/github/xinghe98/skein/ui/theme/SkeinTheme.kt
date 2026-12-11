@@ -99,10 +99,10 @@ data class SkeinColors(
     /** Alias for subtle decorative borders on cards and dividers. */
     val border: Color get() = borderSubtle
 
-    /** Monochrome primary action background (#1B1B1D in light themes, #ECECEE in dark themes). */
+    /** Monochrome primary action background (#171717 in light themes, #EDEDED in dark themes). */
     val primaryActionBg: Color get() = tokens.primaryBtnBg
 
-    /** Primary action foreground ink (#FFFFFF in light themes, #0B0B0C in dark themes). */
+    /** Primary action foreground ink (#FFFFFF in light themes, #0D0D0D in dark themes). */
     val primaryActionText: Color get() = tokens.primaryBtnText
 
     /** Active control tint: crisp near-black in light themes, theme accent in dark themes. */
@@ -635,19 +635,11 @@ fun SkeinThemeProvider(
     val animText by animateColorAsState(palette.text, themeAnimSpec, label = "theme-text")
     val animTextMuted by animateColorAsState(palette.textMuted, themeAnimSpec, label = "theme-muted")
 
-    val primaryContainer = if (palette.isDark) {
-        mixOklab(animSurface, animAccent, 0.22f)
-    } else {
-        mixOklab(animSurface, palette.tokens.primaryBtnBg, 0.06f)
-    }
+    val primaryContainer = mixOklab(animSurface, palette.tokens.primaryBtnBg, if (palette.isDark) 0.10f else 0.06f)
     val onPrimaryContainer = animText
-    val secondaryContainer = if (palette.isDark) {
-        mixOklab(animSurface, animAccent, 0.14f)
-    } else {
-        mixOklab(animSurface, palette.tokens.primaryBtnBg, 0.06f)
-    }
+    val secondaryContainer = mixOklab(animSurface, palette.tokens.primaryBtnBg, if (palette.isDark) 0.08f else 0.05f)
     val onSecondaryContainer = animText
-    val tertiaryContainer = mixOklab(animSurface, palette.statusRelay, if (palette.isDark) 0.18f else 0.12f)
+    val tertiaryContainer = animSurfaceHover
     val errorContainer = mixOklab(animSurface, palette.badgeDeletion, if (palette.isDark) 0.20f else 0.12f)
 
     // Complete tonal container ramp (eliminates stock Material 3 purple fallback containers).
@@ -679,7 +671,7 @@ fun SkeinThemeProvider(
             onSurface = animText,
             surfaceVariant = containerHigh,
             onSurfaceVariant = animTextMuted,
-            surfaceTint = animAccent,
+            surfaceTint = palette.tokens.primaryBtnBg,
             surfaceBright = surfaceBright,
             surfaceDim = surfaceDim,
             surfaceContainerLowest = containerLowest,

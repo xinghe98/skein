@@ -12,7 +12,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -22,22 +25,42 @@ import io.github.xinghe98.skein.IosNativeBridgeDelegate
 import io.github.xinghe98.skein.bridge.DemoPreviewBridgeClient
 import io.github.xinghe98.skein.bridge.IosBridgeClient
 import io.github.xinghe98.skein.bridge.SkeinMobileClient
+import io.github.xinghe98.skein.i18n.LocalSkeinLocale
 import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.skeinString
+import io.github.xinghe98.skein.protocol.ContextAttachment
 import io.github.xinghe98.skein.ui.components.SkeinOutlinedCard
 import io.github.xinghe98.skein.ui.components.skeinPrimaryButtonColors
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
+import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.addressOf
+import kotlinx.cinterop.usePinned
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import platform.Foundation.NSData
 import platform.Foundation.NSDate
 import platform.Foundation.NSLocale
 import platform.Foundation.NSLock
+import platform.Foundation.NSURL
 import platform.Foundation.NSUUID
+import platform.Foundation.base64EncodedStringWithOptions
 import platform.Foundation.currentLocale
+import platform.Foundation.dataWithContentsOfURL
 import platform.Foundation.languageCode
 import platform.Foundation.timeIntervalSince1970
 import platform.UIKit.UIAccessibilityIsReduceMotionEnabled
+import platform.UIKit.UIApplication
+import platform.UIKit.UIDocumentPickerDelegateProtocol
+import platform.UIKit.UIDocumentPickerViewController
 import platform.UIKit.UIPasteboard
+import platform.UIKit.UIViewController
+import platform.UIKit.UIWindow
+import platform.UIKit.UIWindowScene
+import platform.UniformTypeIdentifiers.UTType
+import platform.UniformTypeIdentifiers.UTTypeImage
+import platform.UniformTypeIdentifiers.UTTypeItem
+import platform.darwin.NSObject
+import platform.posix.memcpy
 
 internal object IosRuntimeBridgeHolder {
     var delegate: IosNativeBridgeDelegate? = null
@@ -197,4 +220,150 @@ actual fun createPlatformLiveClient(): SkeinMobileClient {
     } else {
         DemoPreviewBridgeClient()
     }
+}
+
+@OptIn(ExperimentalForeignApi::class)
+private fun NSData.toByteArray(): ByteArray {
+    val size = length.toInt()
+    if (size <= 0) return ByteArray(0)
+    val out = ByteArray(size)
+    val src = bytes ?: return ByteArray(0)
+    out.usePinned { pinned ->
+        memcpy(pinned.addressOf(0), src, length)
+    }
+    return out
+}
+
+@Suppress("DEPRECATION")
+private fun findTopIosViewController(): UIViewController? {
+    val app = UIApplication.sharedApplication
+    val sceneWindow = app.connectedScenes
+        .mapNotNull { it as? UIWindowScene }
+        .flatMap { scene -> scene.windows.mapNotNull { it as? UIWindow } }
+        .firstOrNull { it.isKeyWindow() }
+    val root = sceneWindow?.rootViewController ?: app.keyWindow?.rootViewController ?: return null
+    var top: UIViewController = root
+    while (true) {
+        val presented = top.presentedViewController ?: break
+        top = presented
+    }
+    return top
+}
+
+private class IosDocumentPickerDelegate(
+    private val getLocale: () -> String,
+    private val onPicked: (ContextAttachment) -> Unit,
+    private val onError: (String) -> Unit,
+    private val onComplete: () -> Unit,
+) : NSObject(), UIDocumentPickerDelegateProtocol {
+
+    override fun documentPicker(
+        controller: UIDocumentPickerViewController,
+        didPickDocumentsAtURLs: List<*>,
+    ) {
+        try {
+            val url = didPickDocumentsAtURLs.firstOrNull() as? NSURL ?: return
+            val locale = getLocale()
+            val secured = url.startAccessingSecurityScopedResource()
+            val nsData = try {
+                NSData.dataWithContentsOfURL(url)
+            } finally {
+                if (secured) {
+                    url.stopAccessingSecurityScopedResource()
+                }
+            }
+            if (nsData == null) {
+                onError(skeinString(locale, SkeinStr.composer_attachment_read_failed))
+                return
+            }
+            if (nsData.length > ATTACHMENT_MAX_BYTES.toULong()) {
+                onError(skeinString(locale, SkeinStr.composer_attachment_too_large, ATTACHMENT_MAX_MB))
+                return
+            }
+            val fileName = url.lastPathComponent ?: "attachment"
+            val ext = fileName.substringAfterLast('.', "").lowercase()
+            val mimeType = if (ext.isNotEmpty()) {
+                UTType.typeWithFilenameExtension(ext)?.preferredMIMEType
+            } else {
+                null
+            }
+            val bytes = nsData.toByteArray()
+            val result = buildUploadedContextAttachment(
+                fileName = fileName,
+                mimeType = mimeType,
+                bytes = bytes,
+                base64Encoder = { nsData.base64EncodedStringWithOptions(0UL) },
+            )
+            result.onSuccess(onPicked).onFailure { err ->
+                val msg = if (err is AttachmentTooLargeException) {
+                    skeinString(locale, SkeinStr.composer_attachment_too_large, err.maxMb)
+                } else {
+                    skeinString(locale, SkeinStr.composer_attachment_read_failed)
+                }
+                onError(msg)
+            }
+        } finally {
+            onComplete()
+        }
+    }
+
+    override fun documentPickerWasCancelled(controller: UIDocumentPickerViewController) {
+        onComplete()
+    }
+}
+
+@Composable
+actual fun rememberPlatformAttachmentPicker(
+    onPicked: (ContextAttachment) -> Unit,
+    onError: (String) -> Unit,
+): PlatformAttachmentPicker {
+    val locale = LocalSkeinLocale.current
+    val currentOnPicked by rememberUpdatedState(onPicked)
+    val currentOnError by rememberUpdatedState(onError)
+    val currentLocale by rememberUpdatedState(locale)
+
+    val holder = remember {
+        object : PlatformAttachmentPicker {
+            var activeDelegate: IosDocumentPickerDelegate? = null
+
+            private fun present(contentTypes: List<UTType>) {
+                val presenter = findTopIosViewController()
+                if (presenter == null) {
+                    currentOnError(skeinString(currentLocale, SkeinStr.composer_attachment_read_failed))
+                    return
+                }
+                val delegate = IosDocumentPickerDelegate(
+                    getLocale = { currentLocale },
+                    onPicked = { currentOnPicked(it) },
+                    onError = { currentOnError(it) },
+                    onComplete = { activeDelegate = null },
+                )
+                activeDelegate = delegate
+                val picker = UIDocumentPickerViewController(
+                    forOpeningContentTypes = contentTypes,
+                    asCopy = true,
+                ).apply {
+                    allowsMultipleSelection = false
+                    this.delegate = delegate
+                }
+                presenter.presentViewController(picker, animated = true, completion = null)
+            }
+
+            override fun launchImagePicker() {
+                present(listOf(UTTypeImage))
+            }
+
+            override fun launchFilePicker() {
+                present(listOf(UTTypeItem))
+            }
+        }
+    }
+
+    DisposableEffect(holder) {
+        onDispose {
+            holder.activeDelegate = null
+        }
+    }
+
+    return holder
 }

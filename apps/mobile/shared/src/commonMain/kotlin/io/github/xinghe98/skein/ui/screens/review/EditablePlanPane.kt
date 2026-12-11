@@ -2,8 +2,8 @@ package io.github.xinghe98.skein.ui.screens.review
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Add
@@ -35,12 +36,9 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.RemoveCircleOutline
-import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -55,6 +53,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -63,6 +62,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.skeinString
 import io.github.xinghe98.skein.platform.randomUuidString
@@ -74,18 +74,13 @@ import io.github.xinghe98.skein.ui.components.SkeinCompactSurface
 import io.github.xinghe98.skein.ui.components.SkeinEmptyState
 import io.github.xinghe98.skein.ui.components.SkeinIconTile
 import io.github.xinghe98.skein.ui.components.SkeinPill
-import io.github.xinghe98.skein.ui.components.SkeinSegmentedGap
 import io.github.xinghe98.skein.ui.components.SkeinSegmentedGroup
 import io.github.xinghe98.skein.ui.components.SkeinSegmentedRow
 import io.github.xinghe98.skein.ui.components.SkeinTonalCircleButton
-import io.github.xinghe98.skein.ui.components.skeinPrimaryButtonColors
-import io.github.xinghe98.skein.ui.components.skeinSegmentShape
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
-import io.github.xinghe98.skein.ui.theme.SkeinTokens
 import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
-import io.github.xinghe98.skein.ui.theme.skeinPressScale
 
 @Composable
 fun EditablePlanPane(
@@ -96,7 +91,6 @@ fun EditablePlanPane(
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
-    val scheme = MaterialTheme.colorScheme
     val reducedMotion = rememberReducedMotion()
     val haptics = LocalHapticFeedback.current
 
@@ -149,24 +143,25 @@ fun EditablePlanPane(
             .fillMaxSize()
             .background(colors.background),
     ) {
-        // Progress header card
+        // Compact progress header card
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            shape = RoundedCornerShape(22.dp),
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+            shape = RoundedCornerShape(10.dp),
             color = SkeinTheme.cardBg,
+            border = BorderStroke(0.5.dp, tokens.hairlineBorder),
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     val summaryText = if (totalCount > 0 && doneCount == totalCount) {
                         skeinString(SkeinStr.plan_tray_all_done, totalCount)
@@ -176,7 +171,11 @@ fun EditablePlanPane(
                     Text(
                         text = summaryText,
                         color = colors.text,
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontSize = 13.sp,
+                            lineHeight = 17.sp,
+                        ),
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
@@ -200,28 +199,32 @@ fun EditablePlanPane(
                                 isEditing = true
                             }
                         },
-                        shape = CircleShape,
-                        color = if (isEditing) scheme.surfaceContainerHigh else scheme.secondaryContainer,
-                        contentColor = if (isEditing) colors.text else colors.accent,
+                        shape = RoundedCornerShape(7.dp),
+                        color = tokens.secondaryBtnBg,
+                        contentColor = colors.text,
+                        border = BorderStroke(0.5.dp, tokens.hairlineBorder),
                         pressedScale = 0.95f,
                     ) {
                         Row(
                             modifier = Modifier
-                                .defaultMinSize(minHeight = 32.dp)
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                                .defaultMinSize(minHeight = 26.dp)
+                                .padding(horizontal = 9.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             if (!isEditing) {
                                 Icon(
                                     imageVector = Icons.Outlined.Edit,
                                     contentDescription = null,
-                                    modifier = Modifier.size(14.dp),
+                                    modifier = Modifier.size(13.dp),
                                 )
                             }
                             Text(
                                 text = skeinString(if (isEditing) SkeinStr.common_cancel else SkeinStr.plan_edit_btn),
-                                style = MaterialTheme.typography.labelMedium,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 14.sp,
+                                ),
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                                 softWrap = false,
@@ -234,7 +237,7 @@ fun EditablePlanPane(
                     progress = { animatedProgress },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(6.dp)
+                        .height(4.dp)
                         .clip(CircleShape),
                     color = progressColor,
                     trackColor = colors.surfaceInset,
@@ -259,25 +262,28 @@ fun EditablePlanPane(
                                 editedSteps = snapshotSteps
                                 isEditing = true
                             },
-                            shape = CircleShape,
-                            color = scheme.secondaryContainer,
-                            contentColor = colors.accent,
+                            shape = RoundedCornerShape(8.dp),
+                            color = tokens.primaryBtnBg,
+                            contentColor = tokens.primaryBtnText,
                         ) {
                             Row(
                                 modifier = Modifier
-                                    .defaultMinSize(minHeight = 38.dp)
-                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                                    .defaultMinSize(minHeight = 28.dp)
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.Add,
                                     contentDescription = null,
-                                    modifier = Modifier.size(15.dp),
+                                    modifier = Modifier.size(14.dp),
                                 )
                                 Text(
                                     text = skeinString(SkeinStr.plan_add_step_btn),
-                                    style = MaterialTheme.typography.labelLarge,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontSize = 12.sp,
+                                        lineHeight = 15.sp,
+                                    ),
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     softWrap = false,
@@ -292,15 +298,16 @@ fun EditablePlanPane(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
-                contentPadding = PaddingValues(top = 4.dp, bottom = 16.dp),
+                contentPadding = PaddingValues(top = 4.dp, bottom = 14.dp),
+                verticalArrangement = if (isEditing) Arrangement.spacedBy(6.dp) else Arrangement.Top,
             ) {
                 if (!isEditing) {
                     item(key = "plan-steps-read-group") {
                         SkeinSegmentedGroup(
                             count = snapshotSteps.size,
                             horizontalPadding = 12.dp,
-                            outerRadius = 22.dp,
-                            innerRadius = 6.dp,
+                            outerRadius = 10.dp,
+                            innerRadius = 0.dp,
                         ) { idx, shape ->
                             val step = snapshotSteps[idx]
                             PlanStepReadRow(
@@ -323,13 +330,7 @@ fun EditablePlanPane(
                         items = editedSteps,
                         key = { idx, step -> step.id.ifBlank { "edit-step-$idx" } },
                     ) { idx, step ->
-                        val shape = skeinSegmentShape(
-                            index = idx,
-                            count = editedSteps.size,
-                            outer = 22.dp,
-                            inner = 6.dp,
-                        )
-                        Column(
+                        Box(
                             modifier = Modifier
                                 .animateItem()
                                 .padding(horizontal = 12.dp),
@@ -338,7 +339,6 @@ fun EditablePlanPane(
                                 index = idx,
                                 total = editedSteps.size,
                                 step = step,
-                                shape = shape,
                                 onCycleStatus = {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     val nextStatus = nextPlanStatus(step.status)
@@ -378,51 +378,62 @@ fun EditablePlanPane(
                                     }
                                 },
                             )
-                            if (idx < editedSteps.lastIndex) {
-                                Spacer(Modifier.height(SkeinSegmentedGap))
-                            }
                         }
                     }
 
-                    // Clean inline add-step pill input
+                    // Clean inline add-step input row
                     item(key = "add-plan-step") {
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            shape = RoundedCornerShape(22.dp),
+                                .padding(horizontal = 12.dp, vertical = 2.dp),
+                            shape = RoundedCornerShape(10.dp),
                             color = SkeinTheme.cardBg,
+                            border = BorderStroke(0.5.dp, tokens.hairlineBorder),
                         ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(10.dp),
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                OutlinedTextField(
-                                    value = newStepTitle,
-                                    onValueChange = { newStepTitle = it },
-                                    modifier = Modifier.weight(1f),
-                                    singleLine = true,
-                                    placeholder = {
-                                        Text(
-                                            text = skeinString(SkeinStr.plan_add_step_placeholder),
-                                            color = colors.textMuted,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
+                                Surface(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(30.dp),
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = colors.surfaceHover,
+                                    border = BorderStroke(0.5.dp, tokens.hairlineBorder),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .padding(horizontal = 10.dp),
+                                        contentAlignment = Alignment.CenterStart,
+                                    ) {
+                                        if (newStepTitle.isEmpty()) {
+                                            Text(
+                                                text = skeinString(SkeinStr.plan_add_step_placeholder),
+                                                color = colors.textMuted,
+                                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        BasicTextField(
+                                            value = newStepTitle,
+                                            onValueChange = { newStepTitle = it },
+                                            singleLine = true,
+                                            textStyle = MaterialTheme.typography.bodySmall.copy(
+                                                fontSize = 12.5.sp,
+                                                color = colors.text,
+                                            ),
+                                            cursorBrush = SolidColor(colors.activeControlTint),
+                                            modifier = Modifier.fillMaxWidth(),
                                         )
-                                    },
-                                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.text),
-                                    shape = CircleShape,
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedBorderColor = colors.accent,
-                                        unfocusedBorderColor = Color.Transparent,
-                                        focusedContainerColor = colors.surfaceInset,
-                                        unfocusedContainerColor = colors.surfaceInset,
-                                    ),
-                                )
+                                    }
+                                }
                                 SkeinTonalCircleButton(
                                     icon = Icons.Outlined.Add,
                                     contentDescription = skeinString(SkeinStr.plan_add_step_btn),
@@ -435,10 +446,10 @@ fun EditablePlanPane(
                                         editedSteps = editedSteps + newStep
                                         newStepTitle = ""
                                     },
-                                    size = 38.dp,
-                                    iconSize = 18.dp,
-                                    containerColor = colors.accent,
-                                    contentColor = colors.accentText,
+                                    size = 28.dp,
+                                    iconSize = 15.dp,
+                                    containerColor = tokens.primaryBtnBg,
+                                    contentColor = tokens.primaryBtnText,
                                 )
                             }
                         }
@@ -448,22 +459,21 @@ fun EditablePlanPane(
         }
 
         if (isEditing) {
-            val saveInteraction = remember { MutableInteractionSource() }
-            val sendInteraction = remember { MutableInteractionSource() }
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+                shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp),
                 color = SkeinTheme.sheetBg,
+                border = BorderStroke(0.5.dp, tokens.hairlineBorder),
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .navigationBarsPadding()
                         .imePadding()
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Surface(
+                    SkeinCompactSurface(
                         onClick = {
                             val steps = buildSanitizedSteps()
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -471,22 +481,23 @@ fun EditablePlanPane(
                             newStepTitle = ""
                             isEditing = false
                         },
-                        interactionSource = saveInteraction,
-                        shape = CircleShape,
-                        color = scheme.surfaceContainerHigh,
+                        shape = RoundedCornerShape(8.dp),
+                        color = tokens.secondaryBtnBg,
                         contentColor = colors.text,
-                        modifier = Modifier
-                            .weight(1f)
-                            .defaultMinSize(minHeight = 48.dp)
-                            .skeinPressScale(saveInteraction, pressedScale = 0.96f),
+                        border = BorderStroke(0.5.dp, tokens.hairlineBorder),
+                        pressedScale = 0.96f,
+                        modifier = Modifier.weight(1f),
                     ) {
                         Box(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 28.dp)
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
                                 text = skeinString(SkeinStr.common_save),
-                                style = MaterialTheme.typography.labelLarge,
+                                style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                                 softWrap = false,
@@ -494,7 +505,7 @@ fun EditablePlanPane(
                             )
                         }
                     }
-                    Button(
+                    SkeinCompactSurface(
                         onClick = {
                             val steps = buildSanitizedSteps()
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -502,28 +513,35 @@ fun EditablePlanPane(
                             newStepTitle = ""
                             isEditing = false
                         },
-                        interactionSource = sendInteraction,
-                        modifier = Modifier
-                            .weight(1.4f)
-                            .defaultMinSize(minHeight = 48.dp)
-                            .skeinPressScale(sendInteraction, pressedScale = 0.96f),
-                        shape = CircleShape,
-                        colors = skeinPrimaryButtonColors(),
+                        shape = RoundedCornerShape(8.dp),
+                        color = tokens.primaryBtnBg,
+                        contentColor = tokens.primaryBtnText,
+                        pressedScale = 0.96f,
+                        modifier = Modifier.weight(1.4f),
                     ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.Send,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Spacer(modifier = Modifier.width(SkeinTokens.SpaceTight))
-                        Text(
-                            text = skeinString(SkeinStr.plan_send_revised_btn),
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 28.dp)
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.Send,
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = skeinString(SkeinStr.plan_send_revised_btn),
+                                style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }
@@ -551,28 +569,30 @@ private fun PlanStepReadRow(
     SkeinSegmentedRow(
         shape = shape,
         onClick = onToggleStatus,
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.Top,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             SkeinIconTile(
                 icon = meta.icon,
                 tint = animatedTint,
-                size = 36.dp,
-                iconSize = 18.dp,
-                cornerRadius = 12.dp,
+                size = 24.dp,
+                iconSize = 14.dp,
+                cornerRadius = 6.dp,
             )
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 Text(
                     text = "${index + 1}. ${step.title}",
                     color = if (step.status == ProtocolConstants.PLAN_SKIPPED) colors.textMuted else colors.text,
                     style = MaterialTheme.typography.bodyMedium.copy(
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
                         textDecoration = if (isDeemphasized) TextDecoration.LineThrough else TextDecoration.None,
                     ),
                 )
@@ -590,7 +610,6 @@ private fun PlanStepEditRow(
     index: Int,
     total: Int,
     step: PlanStep,
-    shape: Shape,
     onCycleStatus: () -> Unit,
     onTitleChanged: (String) -> Unit,
     onMoveUp: () -> Unit,
@@ -598,6 +617,7 @@ private fun PlanStepEditRow(
     onDelete: () -> Unit,
 ) {
     val colors = SkeinTheme.colors
+    val tokens = SkeinTheme.tokens
     val reducedMotion = rememberReducedMotion()
     val meta = planStatusVisuals(step.status)
     val animatedTint by animateColorAsState(
@@ -606,49 +626,56 @@ private fun PlanStepEditRow(
         label = "plan-edit-tint",
     )
 
-    SkeinSegmentedRow(
-        shape = shape,
-        contentPadding = PaddingValues(14.dp),
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(10.dp),
+        color = SkeinTheme.cardBg,
+        border = BorderStroke(0.5.dp, tokens.hairlineBorder),
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 Text(
                     text = "#${index + 1}",
                     color = colors.textMuted,
-                    style = SkeinTypographyTokens.monoSmall,
+                    style = SkeinTypographyTokens.monoSmall.copy(fontSize = 11.sp),
                     fontWeight = FontWeight.SemiBold,
                 )
 
                 // Status cycle pill (pending -> in_progress -> done -> skipped -> pending)
                 SkeinCompactSurface(
                     onClick = onCycleStatus,
-                    shape = CircleShape,
-                    color = lerp(colors.surfaceInset, animatedTint, 0.16f),
+                    shape = RoundedCornerShape(7.dp),
+                    color = lerp(colors.surfaceInset, animatedTint, 0.14f),
                     contentColor = animatedTint,
                     pressedScale = 0.95f,
                 ) {
                     Row(
                         modifier = Modifier
-                            .defaultMinSize(minHeight = 30.dp)
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                            .defaultMinSize(minHeight = 24.dp)
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         Icon(
                             imageVector = meta.icon,
                             contentDescription = null,
-                            modifier = Modifier.size(14.dp),
+                            modifier = Modifier.size(13.dp),
                         )
                         Text(
                             text = meta.label,
-                            style = MaterialTheme.typography.labelMedium,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 11.5.sp,
+                                lineHeight = 14.sp,
+                            ),
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             softWrap = false,
@@ -663,50 +690,61 @@ private fun PlanStepEditRow(
                     contentDescription = skeinString(SkeinStr.pty_key_up),
                     onClick = onMoveUp,
                     enabled = index > 0,
-                    size = 32.dp,
-                    iconSize = 15.dp,
+                    size = 26.dp,
+                    iconSize = 13.dp,
                 )
                 SkeinTonalCircleButton(
                     icon = Icons.Outlined.ArrowDownward,
                     contentDescription = skeinString(SkeinStr.pty_key_down),
                     onClick = onMoveDown,
                     enabled = index < total - 1,
-                    size = 32.dp,
-                    iconSize = 15.dp,
+                    size = 26.dp,
+                    iconSize = 13.dp,
                 )
                 SkeinTonalCircleButton(
                     icon = Icons.Outlined.Delete,
                     contentDescription = skeinString(SkeinStr.plan_delete_step_cd),
                     onClick = onDelete,
-                    size = 32.dp,
-                    iconSize = 15.dp,
+                    size = 26.dp,
+                    iconSize = 13.dp,
                     containerColor = lerp(colors.surfaceInset, colors.badgeDeletion, 0.14f),
                     contentColor = colors.badgeDeletion,
                 )
             }
 
-            OutlinedTextField(
-                value = step.title,
-                onValueChange = onTitleChanged,
+            Surface(
                 modifier = Modifier.fillMaxWidth(),
-                minLines = 1,
-                maxLines = 3,
-                placeholder = {
-                    Text(
-                        text = skeinString(SkeinStr.plan_add_step_placeholder),
-                        color = colors.textMuted,
-                        style = MaterialTheme.typography.bodySmall,
+                shape = RoundedCornerShape(8.dp),
+                color = colors.surfaceInset,
+                border = BorderStroke(0.5.dp, tokens.hairlineBorder),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                ) {
+                    if (step.title.isEmpty()) {
+                        Text(
+                            text = skeinString(SkeinStr.plan_add_step_placeholder),
+                            color = colors.textMuted,
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
+                        )
+                    }
+                    BasicTextField(
+                        value = step.title,
+                        onValueChange = onTitleChanged,
+                        modifier = Modifier.fillMaxWidth(),
+                        minLines = 1,
+                        maxLines = 3,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
+                            color = colors.text,
+                        ),
+                        cursorBrush = SolidColor(colors.activeControlTint),
                     )
-                },
-                textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.text),
-                shape = RoundedCornerShape(16.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = colors.accent,
-                    unfocusedBorderColor = Color.Transparent,
-                    focusedContainerColor = colors.surfaceInset,
-                    unfocusedContainerColor = colors.surfaceInset,
-                ),
-            )
+                }
+            }
         }
     }
 }

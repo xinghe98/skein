@@ -552,5 +552,20 @@
   "platform_camera_ios_denied": "相机权限已被拒绝。请在 iOS 设置中开启相机权限，或切换至粘贴 JSON 配对。",
   "settings_transport_kmp_aar_value": "KMP + Go Mobile AAR",
   "settings_transport_kmp_xcframework_value": "KMP + Go XCFramework",
-  "settings_transport_kmp_stub_value": "KMP 跨端占位桩"
+  "settings_transport_kmp_stub_value": "KMP 跨端占位桩",
+  "sessions_host_connecting": "正在连接…",
+  "sessions_host_connecting_named": "正在连接 · %1$s",
+  "sessions_host_online_named": "已连接 · %1$s",
+  "sessions_host_online_count": "%1$d/%2$d 台主机已连接",
+  "sessions_host_offline_named": "未连接 · %1$s",
+  "sessions_host_none": "未添加主机 · 点击配对",
+  "composer_attach_sheet_title": "添加到消息",
+  "composer_upload_image": "上传图片",
+  "composer_upload_image_hint": "从相册选择图片",
+  "composer_upload_file": "上传文件",
+  "composer_upload_file_hint": "选择本地文档或代码文件",
+  "composer_attach_file_hint": "引用当前工作区文件",
+  "composer_slash_commands_hint": "插入会话斜杠命令",
+  "composer_attachment_too_large": "文件超过 %1$d MB 附件大小限制。",
+  "composer_attachment_read_failed": "无法读取所选文件。"
 }

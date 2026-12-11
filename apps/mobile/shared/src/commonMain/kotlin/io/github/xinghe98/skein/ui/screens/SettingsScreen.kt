@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -76,6 +77,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import io.github.xinghe98.skein.audio.SkeinSoundCue
 import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.skeinString
@@ -170,7 +172,7 @@ fun SettingsScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.background),
+            .background(colors.surfaceInset),
     ) {
         LazyColumn(
             state = listState,
@@ -392,7 +394,7 @@ fun SettingsScreen(
                                             leadingContent = {
                                                 BrandLogo(
                                                     brand = resolveHarnessBrand(kind),
-                                                    size = 15.dp,
+                                                    size = 13.dp,
                                                 )
                                             },
                                         )
@@ -604,7 +606,7 @@ fun SettingsScreen(
                                             },
                                             enabled = targetPeerHostId.isNotBlank(),
                                             interactionSource = radioInteraction,
-                                            shape = RoundedCornerShape(10.dp),
+                                            shape = RoundedCornerShape(9.dp),
                                             color = radioBg,
                                             border = BorderStroke(
                                                 width = if (isSelected) 1.dp else 0.5.dp,
@@ -612,13 +614,13 @@ fun SettingsScreen(
                                             ),
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .defaultMinSize(minHeight = 48.dp)
+                                                .defaultMinSize(minHeight = 40.dp)
                                                 .skeinPressScale(radioInteraction, pressedScale = 0.99f),
                                         ) {
                                             Row(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                    .padding(horizontal = 12.dp, vertical = 8.dp),
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                             ) {
@@ -1085,8 +1087,8 @@ fun SettingsScreen(
                                             icon = Icons.Outlined.DeleteOutline,
                                             contentDescription = skeinString(SkeinStr.project_remove_action),
                                             onClick = { actions.onRemoveProject(proj.hostId, proj.id) },
-                                            size = 38.dp,
-                                            iconSize = 18.dp,
+                                            size = 30.dp,
+                                            iconSize = 15.dp,
                                             containerColor = lerp(colors.surfaceInset, tokens.statusFailed, 0.14f),
                                             contentColor = tokens.statusFailed,
                                         )
@@ -1427,7 +1429,7 @@ fun SettingsScreen(
             }
         }
 
-        SkeinStatusBarScrim(scrolled = scrolled)
+        SkeinStatusBarScrim(scrolled = scrolled, color = colors.surfaceInset)
     }
 }
 
@@ -1477,20 +1479,20 @@ private fun SettingsActionPill(
 ) {
     SkeinCompactSurface(
         onClick = onClick,
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(9.dp),
         color = containerColor,
         contentColor = contentColor,
         modifier = modifier,
     ) {
         Box(
             modifier = Modifier
-                .defaultMinSize(minHeight = 36.dp)
-                .padding(horizontal = 13.dp, vertical = 7.dp),
+                .heightIn(min = 34.dp)
+                .padding(horizontal = 12.dp, vertical = 6.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelLarge,
+                style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 softWrap = false,
@@ -1528,8 +1530,8 @@ private fun SoundCueToggleRow(
             contentDescription = skeinString(SkeinStr.settings_sound_test),
             onClick = onPreview,
             enabled = enabled,
-            size = 30.dp,
-            iconSize = 15.dp,
+            size = 28.dp,
+            iconSize = 14.dp,
             containerColor = SkeinTheme.tokens.secondaryBtnBg,
             contentColor = if (enabled) colors.activeControlTint else colors.textMuted,
         )

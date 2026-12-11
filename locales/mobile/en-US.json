@@ -552,5 +552,20 @@
   "platform_camera_ios_denied": "Camera access is denied. Enable Camera in iOS Settings or switch to Paste JSON.",
   "settings_transport_kmp_aar_value": "KMP + Go Mobile AAR",
   "settings_transport_kmp_xcframework_value": "KMP + Go XCFramework",
-  "settings_transport_kmp_stub_value": "KMP Multiplatform Stub"
+  "settings_transport_kmp_stub_value": "KMP Multiplatform Stub",
+  "sessions_host_connecting": "Connecting…",
+  "sessions_host_connecting_named": "Connecting · %1$s",
+  "sessions_host_online_named": "Connected · %1$s",
+  "sessions_host_online_count": "%1$d/%2$d hosts connected",
+  "sessions_host_offline_named": "Disconnected · %1$s",
+  "sessions_host_none": "No host paired · Tap to add",
+  "composer_attach_sheet_title": "Add to message",
+  "composer_upload_image": "Upload Image",
+  "composer_upload_image_hint": "Choose from photo library",
+  "composer_upload_file": "Upload File",
+  "composer_upload_file_hint": "Attach a local document or code file",
+  "composer_attach_file_hint": "Reference a file in this workspace",
+  "composer_slash_commands_hint": "Insert a session slash command",
+  "composer_attachment_too_large": "File exceeds the %1$d MB attachment limit.",
+  "composer_attachment_read_failed": "Could not read the selected file."
 }

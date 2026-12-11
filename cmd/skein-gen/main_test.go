@@ -75,16 +75,16 @@ func TestDesignTokensSingleSourceValidity(t *testing.T) {
 		t.Fatalf("qr = %+v, want %+v", spec.QR, wantQR)
 	}
 	wantButtons := ButtonTokens{
-		DarkPrimaryBg:             "#ECECEE",
+		DarkPrimaryBg:             "#EDEDED",
 		DarkPrimaryHoverBg:        "#FFFFFF",
-		DarkPrimaryActiveBg:       "#D2D2D7",
-		DarkPrimaryText:           "#0B0B0C",
+		DarkPrimaryActiveBg:       "#D4D4D4",
+		DarkPrimaryText:           "#0D0D0D",
 		DarkSecondaryTint:         "#FFFFFF",
 		DarkSecondaryAlpha:        0.08,
 		DarkSecondaryHoverAlpha:   0.12,
 		DarkSecondaryActiveAlpha:  0.16,
-		LightPrimaryBg:            "#1B1B1D",
-		LightPrimaryHoverBg:       "#2D2D31",
+		LightPrimaryBg:            "#171717",
+		LightPrimaryHoverBg:       "#2E2E2E",
 		LightPrimaryActiveBg:      "#000000",
 		LightPrimaryText:          "#FFFFFF",
 		LightSecondaryTint:        "#000000",
@@ -137,7 +137,7 @@ func TestDesignTokensSingleSourceValidity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read tokens.json: %v", err)
 	}
-	corrupted := bytes.Replace(raw, []byte("#0F1115"), []byte("#ZZZZZZ"), 1)
+	corrupted := bytes.Replace(raw, []byte("#121212"), []byte("#ZZZZZZ"), 1)
 	badPath := filepath.Join(badDir, "tokens.json")
 	if err := os.WriteFile(badPath, corrupted, 0o600); err != nil {
 		t.Fatalf("write bad tokens.json: %v", err)
@@ -561,8 +561,8 @@ func TestGeneratedArtifactsFormatAndContracts(t *testing.T) {
 		"object SkeinGeneratedTokens",
 		"val orderedThemeIds: List<String>",
 		"val palettesById: Map<String, GeneratedThemePalette>",
-		"Color(0xFF0F1115)",
-		"Color(0xFF101014)",
+		"Color(0xFF121212)",
+		"Color(0xFF141414)",
 	} {
 		if !strings.Contains(ktTokens, needle) {
 			t.Errorf("SkeinTokensGen.kt missing expected token %q", needle)

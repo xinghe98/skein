@@ -48,18 +48,22 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
 import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.AlternateEmail
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
+import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Forum
+import androidx.compose.material.icons.outlined.GppGood
+import androidx.compose.material.icons.outlined.GppMaybe
 import androidx.compose.material.icons.outlined.Groups
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Memory
@@ -126,10 +130,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import io.github.xinghe98.skein.bridge.DemoPreviewBridgeClient
 import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.skeinString
 import io.github.xinghe98.skein.platform.IsoTimeParser
+import io.github.xinghe98.skein.platform.rememberPlatformAttachmentPicker
 import io.github.xinghe98.skein.platform.rememberPlatformClipboard
 import io.github.xinghe98.skein.protocol.ActivitySummary
 import io.github.xinghe98.skein.protocol.ActivitySummaryFallback
@@ -155,6 +161,7 @@ import io.github.xinghe98.skein.ui.components.AccessAndPlanSheet
 import io.github.xinghe98.skein.ui.components.ActivitySummaryCard
 import io.github.xinghe98.skein.ui.components.AutocompleteKind
 import io.github.xinghe98.skein.ui.components.BrandLogo
+import io.github.xinghe98.skein.ui.components.ComposerAttachSheet
 import io.github.xinghe98.skein.ui.components.ComposerAutocompleteTray
 import io.github.xinghe98.skein.ui.components.DiffStatsText
 import io.github.xinghe98.skein.ui.components.MarkdownText
@@ -1034,6 +1041,7 @@ private enum class ThreadPane {
 
 private enum class ActiveComposerSheet {
     NONE,
+    ATTACH,
     ACCESS_PLAN,
     WHERE,
     MODEL_EFFORT,
@@ -1158,7 +1166,22 @@ fun ThreadWorkspaceScreen(
             if (isDraftMode && draft != null) addAll(draft.attachments)
         }
     }
+    var attachmentError by remember(session?.id ?: "draft") { mutableStateOf<String?>(null) }
     var dismissedAutocompleteText by remember { mutableStateOf<String?>(null) }
+    val attachmentPicker = rememberPlatformAttachmentPicker(
+        onPicked = { picked ->
+            attachmentError = null
+            if (composerAttachments.none { it.path == picked.path && it.content == picked.content }) {
+                composerAttachments.add(picked)
+                if (isDraftMode) {
+                    actions.onUpdateDraftSession { d -> d.copy(attachments = composerAttachments.toList()) }
+                }
+            }
+        },
+        onError = { message ->
+            attachmentError = message
+        },
+    )
 
     // Hydrate commands, worktrees, branches & worktree files once per session/worktree
     LaunchedEffect(session?.id, currentWorktreeId, resolvedHostId, resolvedProjectId) {
@@ -1228,6 +1251,7 @@ fun ThreadWorkspaceScreen(
         reducedMotion = reducedMotion,
     )
 
+    val chatCanvasBg = if (colors.isDark) colors.background else colors.surface
     val isHeaderScrolled by remember(listState, activePane) {
         derivedStateOf {
             activePane == ThreadPane.CHAT &&
@@ -1238,7 +1262,7 @@ fun ThreadWorkspaceScreen(
         targetValue = if (isHeaderScrolled) {
             colors.headerBg
         } else {
-            colors.background
+            chatCanvasBg
         },
         animationSpec = SkeinMotion.defaultEffectsSpec(reducedMotion),
         label = "thread-header-bg",
@@ -1267,7 +1291,7 @@ fun ThreadWorkspaceScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.background),
+            .background(chatCanvasBg),
     ) {
         // Scroll-reactive header
         ThreadDualLayerHeader(
@@ -1412,8 +1436,9 @@ fun ThreadWorkspaceScreen(
                     onSelect = { idx ->
                         activePane = ThreadPane.entries[idx.coerceIn(0, ThreadPane.entries.lastIndex)]
                     },
+                    height = 28.dp,
                     badgeCounts = listOf(0, diffBadge, diffFilesCount, planSteps.size),
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 3.dp),
                 )
             }
         }
@@ -1554,7 +1579,7 @@ fun ThreadWorkspaceScreen(
                             SkeinBottomGradientScrim(
                                 height = composerDockHeight,
                                 fadeHeight = 44.dp,
-                                color = colors.background,
+                                color = chatCanvasBg,
                             )
 
                             // Jump-to-latest circular FAB
@@ -1670,6 +1695,9 @@ fun ThreadWorkspaceScreen(
                                 ExplicitFourVerbComposer(
                                     text = composerText,
                                     attachments = composerAttachments,
+                                    attachmentError = attachmentError,
+                                    hostName = hostName,
+                                    hostPhase = resolvedHostState?.phase.orEmpty(),
                                     isRunning = isRunning,
                                     canSteer = session.capabilities.canSteer,
                                     supportsCancel = session.capabilities.supportsCancel,
@@ -1687,27 +1715,14 @@ fun ThreadWorkspaceScreen(
                                         dismissedAutocompleteText = null
                                     },
                                     onRemoveAttachment = { att -> composerAttachments.remove(att) },
-                                    onInsertAtMention = {
-                                        if (resolvedHostId.isNotBlank() && currentWorktreeId.isNotBlank()) {
-                                            actions.onRefreshWorktreeFiles(resolvedHostId, currentWorktreeId, "")
-                                        }
-                                        composerText = if (composerText.isEmpty() || composerText.last().isWhitespace()) {
-                                            "$composerText@"
-                                        } else {
-                                            "$composerText @"
-                                        }
-                                        dismissedAutocompleteText = null
-                                    },
-                                    onInsertSlashCommand = {
-                                        actions.onRefreshSessionCommands(sid)
-                                        if (!composerText.startsWith("/")) {
-                                            composerText = "/$composerText"
-                                        }
-                                        dismissedAutocompleteText = null
+                                    onDismissAttachmentError = { attachmentError = null },
+                                    onOpenAttachSheet = {
+                                        focusManager.clearFocus()
+                                        activeSheet = ActiveComposerSheet.ATTACH
                                     },
                                     onSendOrSteer = {
                                         val trimmed = composerText.trim()
-                                        if (trimmed.isNotEmpty()) {
+                                        if (trimmed.isNotEmpty() || composerAttachments.isNotEmpty()) {
                                             val atts = composerAttachments.toList()
                                             autoScrollController.onUserMessageSubmitted()
                                             if (isRunning && !session.capabilities.canSteer) {
@@ -1718,15 +1733,17 @@ fun ThreadWorkspaceScreen(
                                             }
                                             composerText = ""
                                             composerAttachments.clear()
+                                            attachmentError = null
                                         }
                                     },
                                     onQueueTurn = {
                                         val trimmed = composerText.trim()
-                                        if (trimmed.isNotEmpty()) {
+                                        if (trimmed.isNotEmpty() || composerAttachments.isNotEmpty()) {
                                             autoScrollController.onUserMessageSubmitted()
                                             actions.onQueueTurn(sid, trimmed, composerAttachments.toList())
                                             composerText = ""
                                             composerAttachments.clear()
+                                            attachmentError = null
                                         }
                                     },
                                     onStopTurn = { actions.onCancelTurn(sid) },
@@ -1789,10 +1806,12 @@ fun ThreadWorkspaceScreen(
                 draft = draft,
                 projectName = projectName,
                 hostName = hostName,
+                hostPhase = resolvedHostState?.phase.orEmpty(),
                 branchLabel = liveBranch.ifBlank { targetMergeBranch },
                 hasProjects = uiState.projects.isNotEmpty(),
                 composerText = composerText,
                 attachments = composerAttachments,
+                attachmentError = attachmentError,
                 worktreeFiles = uiState.worktreeFiles[currentWorktreeId].orEmpty(),
                 dismissedAutocompleteText = dismissedAutocompleteText,
                 onDismissAutocomplete = { dismissedAutocompleteText = composerText },
@@ -1812,26 +1831,28 @@ fun ThreadWorkspaceScreen(
                     composerAttachments.remove(att)
                     actions.onUpdateDraftSession { d -> d.copy(attachments = composerAttachments.toList()) }
                 },
-                onInsertAtMention = {
-                    if (resolvedHostId.isNotBlank() && currentWorktreeId.isNotBlank()) {
-                        actions.onRefreshWorktreeFiles(resolvedHostId, currentWorktreeId, "")
-                    }
-                    composerText = if (composerText.isEmpty() || composerText.last().isWhitespace()) {
-                        "$composerText@"
-                    } else {
-                        "$composerText @"
-                    }
-                    dismissedAutocompleteText = null
+                onDismissAttachmentError = { attachmentError = null },
+                onOpenAttachSheet = {
+                    focusManager.clearFocus()
+                    activeSheet = ActiveComposerSheet.ATTACH
                 },
                 onSubmitDraft = {
                     val trimmed = composerText.trim()
-                    if (trimmed.isNotEmpty()) {
+                    if (trimmed.isNotEmpty() || composerAttachments.isNotEmpty()) {
+                        val atts = composerAttachments.toList()
+                        val effectivePrompt = trimmed.ifEmpty {
+                            atts.joinToString(" ") { att ->
+                                val base = att.path.substringAfterLast('/').ifBlank { att.path }
+                                "@$base"
+                            }
+                        }
                         if (draft == null && resolvedProject != null) {
                             actions.onStartDraftSession(resolvedProject.hostId, resolvedProject.id, currentWorktreeId)
                         }
-                        actions.onSubmitDraftSession(trimmed, composerAttachments.toList())
+                        actions.onSubmitDraftSession(effectivePrompt, atts)
                         composerText = ""
                         composerAttachments.clear()
+                        attachmentError = null
                     }
                 },
                 onOpenProjectModal = actions.onOpenProjectModal,
@@ -1864,6 +1885,38 @@ fun ThreadWorkspaceScreen(
     // -------------------------------------------------------------------------
 
     when (activeSheet) {
+        ActiveComposerSheet.ATTACH -> {
+            ComposerAttachSheet(
+                isDraftMode = isDraftMode,
+                onUploadImage = { attachmentPicker.launchImagePicker() },
+                onUploadFile = { attachmentPicker.launchFilePicker() },
+                onInsertAtMention = {
+                    if (resolvedHostId.isNotBlank() && currentWorktreeId.isNotBlank()) {
+                        actions.onRefreshWorktreeFiles(resolvedHostId, currentWorktreeId, "")
+                    }
+                    composerText = if (composerText.isEmpty() || composerText.last().isWhitespace()) {
+                        "$composerText@"
+                    } else {
+                        "$composerText @"
+                    }
+                    dismissedAutocompleteText = null
+                    if (isDraftMode) {
+                        actions.onUpdateDraftSession { d -> d.copy(prompt = composerText) }
+                    }
+                },
+                onInsertSlashCommand = {
+                    if (session != null) {
+                        actions.onRefreshSessionCommands(session.id)
+                        if (!composerText.startsWith("/")) {
+                            composerText = "/$composerText"
+                        }
+                        dismissedAutocompleteText = null
+                    }
+                },
+                onDismiss = { activeSheet = ActiveComposerSheet.NONE },
+            )
+        }
+
         ActiveComposerSheet.ACCESS_PLAN -> {
             val currentMode = session?.accessMode ?: draft?.accessMode ?: uiState.defaultAccessMode
             val isPlan = currentMode == ProtocolConstants.ACCESS_PLAN
@@ -2192,7 +2245,7 @@ private fun ThreadDualLayerHeader(
                 modifier = Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
@@ -2200,6 +2253,8 @@ private fun ThreadDualLayerHeader(
                     SkeinBackButton(
                         onClick = onBack,
                         contentDescription = skeinString(SkeinStr.nav_back),
+                        size = 30.dp,
+                        iconSize = 18.dp,
                     )
                 }
 
@@ -2218,15 +2273,15 @@ private fun ThreadDualLayerHeader(
                             cursorBrush = SolidColor(controlInk),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
                         )
                     }
                     SkeinTonalCircleButton(
                         icon = Icons.Outlined.Check,
                         contentDescription = skeinString(SkeinStr.thread_rename_save),
                         onClick = onCommitRename,
-                        size = 34.dp,
-                        iconSize = 18.dp,
+                        size = 28.dp,
+                        iconSize = 15.dp,
                         containerColor = lerp(scheme.surfaceContainerHighest, tokens.statusDone, 0.2f),
                         contentColor = tokens.statusDone,
                     )
@@ -2234,8 +2289,8 @@ private fun ThreadDualLayerHeader(
                         icon = Icons.Outlined.Close,
                         contentDescription = skeinString(SkeinStr.common_cancel),
                         onClick = onCancelRename,
-                        size = 34.dp,
-                        iconSize = 18.dp,
+                        size = 28.dp,
+                        iconSize = 15.dp,
                         containerColor = Color.Transparent,
                         contentColor = colors.textMuted,
                     )
@@ -2312,15 +2367,15 @@ private fun ThreadDualLayerHeader(
                         ) {
                             Row(
                                 modifier = Modifier
-                                    .defaultMinSize(minHeight = 30.dp)
-                                    .padding(horizontal = 11.dp, vertical = 5.dp),
+                                    .defaultMinSize(minHeight = 24.dp)
+                                    .padding(horizontal = 8.dp, vertical = 3.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(SpaceTight),
                             ) {
                                 Text(
                                     text = skeinString(SkeinStr.thread_action_commit),
                                     color = if (hasCommitConflicts) tokens.statusFailed else tokens.primaryBtnText,
-                                    style = MaterialTheme.typography.labelMedium,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     softWrap = false,
@@ -2332,7 +2387,7 @@ private fun ThreadDualLayerHeader(
                                         Text(
                                             text = "+$totalAdditions -$totalDeletions",
                                             color = tokens.primaryBtnText.copy(alpha = 0.82f),
-                                            style = SkeinTypographyTokens.monoSmall,
+                                            style = SkeinTypographyTokens.monoSmall.copy(fontSize = 10.5.sp),
                                             maxLines = 1,
                                             softWrap = false,
                                         )
@@ -2347,8 +2402,8 @@ private fun ThreadDualLayerHeader(
                             icon = Icons.Outlined.Search,
                             contentDescription = skeinString(SkeinStr.thread_action_search),
                             onClick = onToggleSearch,
-                            size = 36.dp,
-                            iconSize = 20.dp,
+                            size = 28.dp,
+                            iconSize = 15.dp,
                             containerColor = if (searchOpen) {
                                 tokens.secondaryBtnBg
                             } else {
@@ -2362,8 +2417,8 @@ private fun ThreadDualLayerHeader(
                                 icon = Icons.Outlined.MoreVert,
                                 contentDescription = skeinString(SkeinStr.thread_action_more),
                                 onClick = { onToggleOverflow(true) },
-                                size = 36.dp,
-                                iconSize = 20.dp,
+                                size = 28.dp,
+                                iconSize = 15.dp,
                                 containerColor = Color.Transparent,
                                 contentColor = colors.text,
                             )
@@ -3182,17 +3237,20 @@ private fun DraftWorkspaceContent(
     draft: DraftSessionState?,
     projectName: String,
     hostName: String,
+    hostPhase: String,
     branchLabel: String,
     hasProjects: Boolean,
     composerText: String,
     attachments: List<ContextAttachment>,
+    attachmentError: String?,
     worktreeFiles: List<String>,
     dismissedAutocompleteText: String?,
     onDismissAutocomplete: () -> Unit,
     onTextChanged: (String) -> Unit,
     onAddAttachment: (String) -> Unit,
     onRemoveAttachment: (ContextAttachment) -> Unit,
-    onInsertAtMention: () -> Unit,
+    onDismissAttachmentError: () -> Unit,
+    onOpenAttachSheet: () -> Unit,
     onSubmitDraft: () -> Unit,
     onOpenProjectModal: () -> Unit,
     onOpenAccessSheet: () -> Unit,
@@ -3348,7 +3406,7 @@ private fun DraftWorkspaceContent(
         SkeinBottomGradientScrim(
             height = dockHeight,
             fadeHeight = 44.dp,
-            color = colors.background,
+            color = if (colors.isDark) colors.background else colors.surface,
         )
 
         val rawTrigger = remember(composerText) { detectAutocompleteTrigger(composerText) }
@@ -3383,6 +3441,9 @@ private fun DraftWorkspaceContent(
             ExplicitFourVerbComposer(
                 text = composerText,
                 attachments = attachments,
+                attachmentError = attachmentError,
+                hostName = hostName,
+                hostPhase = hostPhase,
                 isRunning = false,
                 canSteer = false,
                 supportsCancel = false,
@@ -3397,8 +3458,8 @@ private fun DraftWorkspaceContent(
                 effort = draft?.reasoningEffort.orEmpty(),
                 onTextChanged = onTextChanged,
                 onRemoveAttachment = onRemoveAttachment,
-                onInsertAtMention = onInsertAtMention,
-                onInsertSlashCommand = {},
+                onDismissAttachmentError = onDismissAttachmentError,
+                onOpenAttachSheet = onOpenAttachSheet,
                 onSendOrSteer = onSubmitDraft,
                 onQueueTurn = {},
                 onStopTurn = {},
@@ -3463,10 +3524,21 @@ private enum class ComposerButtonVisual {
     SEND,
 }
 
+private val COMPOSER_IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp", "gif", "bmp", "heic")
+
+private fun isImageContextAttachment(att: ContextAttachment): Boolean {
+    if (att.content.startsWith("data:image/", ignoreCase = true)) return true
+    val ext = att.path.substringAfterLast('.', "").lowercase()
+    return ext in COMPOSER_IMAGE_EXTENSIONS
+}
+
 @Composable
 private fun ExplicitFourVerbComposer(
     text: String,
     attachments: List<ContextAttachment>,
+    attachmentError: String?,
+    hostName: String,
+    hostPhase: String,
     isRunning: Boolean,
     canSteer: Boolean,
     supportsCancel: Boolean,
@@ -3481,8 +3553,8 @@ private fun ExplicitFourVerbComposer(
     effort: String,
     onTextChanged: (String) -> Unit,
     onRemoveAttachment: (ContextAttachment) -> Unit,
-    onInsertAtMention: () -> Unit,
-    onInsertSlashCommand: () -> Unit,
+    onDismissAttachmentError: () -> Unit,
+    onOpenAttachSheet: () -> Unit,
     onSendOrSteer: () -> Unit,
     onQueueTurn: () -> Unit,
     onStopTurn: () -> Unit,
@@ -3494,10 +3566,10 @@ private fun ExplicitFourVerbComposer(
     val tokens = SkeinTheme.tokens
     val reducedMotion = rememberReducedMotion()
     var inputFocused by remember { mutableStateOf(false) }
-    var quickMenuOpen by remember { mutableStateOf(false) }
     var preferQueueWhileRunning by remember(isRunning, canSteer) { mutableStateOf(false) }
 
-    val canSubmitText = text.isNotBlank() && !isSubmittingDraft
+    val hasPayload = text.isNotBlank() || attachments.isNotEmpty()
+    val canSubmitText = hasPayload && !isSubmittingDraft
     val presentation = resolveComposerActionPresentation(isRunning = isRunning, canSteer = canSteer)
     val effectiveQueueMode = isRunning && (!canSteer || preferQueueWhileRunning)
     val placeholder = if (isRunning && canSteer && preferQueueWhileRunning) {
@@ -3508,7 +3580,7 @@ private fun ExplicitFourVerbComposer(
 
     val buttonVisual = when {
         isSubmittingDraft -> ComposerButtonVisual.STARTING
-        isRunning && text.isBlank() -> ComposerButtonVisual.STOP
+        isRunning && !hasPayload -> ComposerButtonVisual.STOP
         isRunning && effectiveQueueMode -> ComposerButtonVisual.QUEUE
         isRunning -> ComposerButtonVisual.STEER
         else -> ComposerButtonVisual.SEND
@@ -3516,443 +3588,581 @@ private fun ExplicitFourVerbComposer(
     val maskColor = colors.text.copy(alpha = 1f)
     val focusAccent = if (colors.isDark) colors.accent else tokens.primaryBtnBg
 
-    // Floating iOS ComposerSurface (RoundedCornerShape(22.dp), crisp hairline border, BlendMode.DstIn chips fade)
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp),
-        shape = RoundedCornerShape(22.dp),
-        color = SkeinTheme.composerBg,
-        border = BorderStroke(
-            width = if (inputFocused) 1.dp else 0.5.dp,
-            color = if (inputFocused) {
-                focusAccent.copy(alpha = if (colors.isDark) 0.65f else 0.35f)
-            } else {
-                tokens.hairlineBorder
-            },
-        ),
-    ) {
-        Column(
+    val accessTitle = when (baseAccessMode) {
+        ProtocolConstants.ACCESS_ASK -> skeinString(SkeinStr.access_mode_ask)
+        ProtocolConstants.ACCESS_AUTO_EDIT -> skeinString(SkeinStr.access_mode_auto_edit)
+        else -> skeinString(SkeinStr.access_mode_full_auto)
+    }
+    val accessChipLabel = if (isPlanMode) {
+        "$accessTitle · ${skeinString(SkeinStr.access_plan_short)}"
+    } else {
+        accessTitle
+    }
+    val whereChipLabel = buildString {
+        append(branchLabel.ifBlank { "main" })
+        if (isNewWorktreeDraft) {
+            append(" · ")
+            append(skeinString(SkeinStr.where_branch_new_tag))
+        }
+    }
+    val modelChipLabel = buildString {
+        append(modelLabel.ifBlank { harnessShortName(harness) })
+        if (effort.isNotBlank()) {
+            append(" · ")
+            append(localizedEffortLabel(effort))
+        }
+    }
+    val hostStatusDotColor = when (hostPhase) {
+        ProtocolConstants.PHASE_LIVE -> tokens.statusDone
+        ProtocolConstants.PHASE_SYNCING_SEQ,
+        ProtocolConstants.PHASE_CONNECTING_LOCAL,
+        ProtocolConstants.PHASE_CONNECTING_SSH,
+        ProtocolConstants.PHASE_CONNECTING_WSS,
+        ProtocolConstants.PHASE_FALLBACK_RELAY,
+        -> tokens.statusApproval
+        else -> colors.textMuted
+    }
+    val accessStripTint = if (isPlanMode) tokens.statusPlan else colors.textMuted
+    val whereStripTint = if (isNewWorktreeDraft) {
+        if (colors.isDark) colors.accent else colors.text
+    } else {
+        colors.textMuted
+    }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        // 1. Sleek outside-above metadata strip: Host Name + Access Mode + Worktree Branch
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .animateContentSize(animationSpec = SkeinMotion.intSizeSpatialSpec(reducedMotion)),
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 4.dp)
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            AnimatedVisibility(
-                visible = attachments.isNotEmpty(),
-                enter = SkeinMotion.expandEnter(reducedMotion),
-                exit = SkeinMotion.collapseExit(reducedMotion),
+            if (hostName.isNotBlank()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(5.dp)
+                            .clip(CircleShape)
+                            .background(hostStatusDotColor),
+                    )
+                    Icon(
+                        imageVector = Icons.Outlined.Dns,
+                        contentDescription = null,
+                        tint = colors.textMuted,
+                        modifier = Modifier.size(11.5.dp),
+                    )
+                    Text(
+                        text = hostName,
+                        color = colors.textMuted,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+
+            SkeinCompactSurface(
+                onClick = onOpenAccessSheet,
+                shape = RoundedCornerShape(6.dp),
+                color = Color.Transparent,
+                contentColor = accessStripTint,
             ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Icon(
+                        imageVector = if (baseAccessMode == ProtocolConstants.ACCESS_FULL_AUTO) {
+                            Icons.Outlined.GppMaybe
+                        } else {
+                            Icons.Outlined.GppGood
+                        },
+                        contentDescription = null,
+                        tint = accessStripTint,
+                        modifier = Modifier.size(12.dp),
+                    )
+                    Text(
+                        text = accessChipLabel,
+                        color = accessStripTint,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                        ),
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                    Icon(
+                        imageVector = Icons.Outlined.KeyboardArrowDown,
+                        contentDescription = null,
+                        tint = accessStripTint,
+                        modifier = Modifier.size(13.dp),
+                    )
+                }
+            }
+
+            SkeinCompactSurface(
+                onClick = onOpenWhereSheet,
+                shape = RoundedCornerShape(6.dp),
+                color = Color.Transparent,
+                contentColor = whereStripTint,
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Text(
+                        text = "⎇",
+                        color = whereStripTint,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                    Text(
+                        text = whereChipLabel,
+                        color = whereStripTint,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                        ),
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                    Icon(
+                        imageVector = Icons.Outlined.KeyboardArrowDown,
+                        contentDescription = null,
+                        tint = whereStripTint,
+                        modifier = Modifier.size(13.dp),
+                    )
+                }
+            }
+        }
+
+        // 2. Sleek Composer Card (RoundedCornerShape(18.dp), crisp hairline border)
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp),
+            shape = RoundedCornerShape(18.dp),
+            color = SkeinTheme.composerBg,
+            border = BorderStroke(
+                width = if (inputFocused) 1.dp else 0.5.dp,
+                color = if (inputFocused) {
+                    focusAccent.copy(alpha = if (colors.isDark) 0.65f else 0.35f)
+                } else {
+                    tokens.hairlineBorder
+                },
+            ),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .animateContentSize(animationSpec = SkeinMotion.intSizeSpatialSpec(reducedMotion)),
+            ) {
+                AnimatedVisibility(
+                    visible = !attachmentError.isNullOrBlank(),
+                    enter = SkeinMotion.expandEnter(reducedMotion),
+                    exit = SkeinMotion.collapseExit(reducedMotion),
+                ) {
+                    val errMessage = attachmentError.orEmpty()
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 12.dp, top = 8.dp),
+                        shape = RoundedCornerShape(8.dp),
+                        color = tokens.statusFailed.copy(alpha = 0.12f),
+                        border = BorderStroke(0.5.dp, tokens.statusFailed.copy(alpha = 0.35f)),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = errMessage,
+                                color = tokens.statusFailed,
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            SkeinTonalCircleButton(
+                                icon = Icons.Outlined.Close,
+                                contentDescription = skeinString(SkeinStr.common_dismiss),
+                                onClick = onDismissAttachmentError,
+                                size = 22.dp,
+                                iconSize = 12.dp,
+                                containerColor = Color.Transparent,
+                                contentColor = tokens.statusFailed,
+                            )
+                        }
+                    }
+                }
+
+                AnimatedVisibility(
+                    visible = attachments.isNotEmpty(),
+                    enter = SkeinMotion.expandEnter(reducedMotion),
+                    exit = SkeinMotion.collapseExit(reducedMotion),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(start = 12.dp, end = 12.dp, top = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(SpaceTight),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        attachments.forEach { att ->
+                            val base = att.path.substringAfterLast('/').ifBlank { att.path }
+                            val isImg = isImageContextAttachment(att)
+                            val isUploadedFile = !isImg && att.content.isNotBlank()
+                            Surface(
+                                shape = RoundedCornerShape(7.dp),
+                                color = SkeinTheme.chipBg,
+                                border = BorderStroke(0.5.dp, tokens.hairlineBorder),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .height(22.dp)
+                                        .padding(start = 7.dp, end = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    if (isImg) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Image,
+                                            contentDescription = null,
+                                            tint = colors.activeControlTint,
+                                            modifier = Modifier.size(12.dp),
+                                        )
+                                    } else if (isUploadedFile) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.AttachFile,
+                                            contentDescription = null,
+                                            tint = colors.textMuted,
+                                            modifier = Modifier.size(12.dp),
+                                        )
+                                    }
+                                    Text(
+                                        text = if (isImg || isUploadedFile) base else "@$base",
+                                        color = colors.text,
+                                        style = SkeinTypographyTokens.monoSmall.copy(fontSize = 11.sp),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(18.dp)
+                                            .clip(CircleShape)
+                                            .clickable(role = Role.Button) { onRemoveAttachment(att) },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Close,
+                                            contentDescription = skeinString(SkeinStr.common_remove),
+                                            tint = colors.textMuted,
+                                            modifier = Modifier.size(11.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                AnimatedVisibility(
+                    visible = (presentation.showAutoSteerHint && hasPayload) || isSubmittingDraft,
+                    enter = SkeinMotion.expandEnter(reducedMotion),
+                    exit = SkeinMotion.collapseExit(reducedMotion),
+                ) {
+                    val hintText = if (isSubmittingDraft) {
+                        skeinString(SkeinStr.draft_starting_session, harnessShortName(harness))
+                    } else {
+                        skeinString(SkeinStr.queue_tray_auto_steer_hint)
+                    }
+                    Text(
+                        text = hintText,
+                        color = colors.textMuted,
+                        style = SkeinTypographyTokens.monoSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 8.dp),
+                    )
+                }
+
+                // Compact Text Input Area (14.5.sp bodyMedium)
+                val inputTextStyle = MaterialTheme.typography.bodyMedium.copy(
+                    fontSize = 14.5.sp,
+                    lineHeight = 20.sp,
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 40.dp)
+                        .padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 4.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    if (text.isEmpty()) {
+                        Text(
+                            text = placeholder,
+                            color = colors.textMuted,
+                            style = inputTextStyle,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    BasicTextField(
+                        value = text,
+                        onValueChange = onTextChanged,
+                        enabled = !isSubmittingDraft,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { inputFocused = it.isFocused },
+                        maxLines = 6,
+                        textStyle = inputTextStyle.copy(color = colors.text),
+                        cursorBrush = SolidColor(focusAccent),
+                    )
+                }
+
+                // Compact Bottom Controls Row: [28.dp +] + [Model/Effort (+ optional Steer/Queue)] + [30.dp Send/Stop]
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(start = 14.dp, end = 14.dp, top = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(SpaceTight),
+                        .padding(start = 6.dp, end = 6.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    attachments.forEach { att ->
-                        val base = att.path.substringAfterLast('/').ifBlank { att.path }
-                        Surface(
-                            shape = RoundedCornerShape(9.dp),
-                            color = SkeinTheme.chipBg,
-                            border = BorderStroke(0.5.dp, tokens.hairlineBorder),
+                    // Left 28.dp "+" button opening ComposerAttachSheet in BOTH active & draft modes
+                    SkeinTonalCircleButton(
+                        icon = Icons.Outlined.Add,
+                        contentDescription = skeinString(SkeinStr.composer_attach_sheet_title),
+                        onClick = onOpenAttachSheet,
+                        size = 28.dp,
+                        iconSize = 18.dp,
+                        containerColor = Color.Transparent,
+                        contentColor = colors.textMuted,
+                    )
+
+                    // Horizontal scrolling minimal controls with right-edge DstIn fade mask
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                            .drawWithContent {
+                                drawContent()
+                                val fade = 18.dp.toPx().coerceAtMost(size.width * 0.35f)
+                                if (fade > 0f) {
+                                    drawRect(
+                                        brush = Brush.horizontalGradient(
+                                            colors = listOf(maskColor, Color.Transparent),
+                                            startX = size.width - fade,
+                                            endX = size.width,
+                                        ),
+                                        topLeft = Offset(size.width - fade, 0f),
+                                        blendMode = BlendMode.DstIn,
+                                    )
+                                }
+                            }
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (isRunning && !isDraftMode) {
+                            val deliveryLabel = if (effectiveQueueMode) {
+                                skeinString(SkeinStr.composer_action_queue)
+                            } else {
+                                skeinString(SkeinStr.timeline_action_steer)
+                            }
+                            val chipHighlight = if (colors.isDark) colors.accent else colors.text
+                            SkeinContextChip(
+                                label = deliveryLabel,
+                                leadingGlyph = null,
+                                leadingIcon = Icons.AutoMirrored.Outlined.PlaylistAdd,
+                                tint = if (effectiveQueueMode) chipHighlight else colors.statusSteer,
+                                containerColor = if (effectiveQueueMode) {
+                                    tokens.secondaryBtnBg
+                                } else {
+                                    lerp(SkeinTheme.chipBg, colors.statusSteer, 0.14f)
+                                },
+                                onClick = {
+                                    if (canSteer) {
+                                        preferQueueWhileRunning = !preferQueueWhileRunning
+                                    }
+                                },
+                            )
+                        }
+                        SkeinCompactSurface(
+                            onClick = onOpenModelSheet,
+                            shape = CircleShape,
+                            color = Color.Transparent,
+                            contentColor = colors.text,
                         ) {
                             Row(
-                                modifier = Modifier.padding(start = 9.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 24.dp)
+                                    .padding(horizontal = 7.dp, vertical = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
-                                Text(
-                                    text = "@$base",
-                                    color = colors.text,
-                                    style = SkeinTypographyTokens.monoSmall,
-                                    maxLines = 1,
-                                )
-                                IconButton(
-                                    onClick = { onRemoveAttachment(att) },
-                                    modifier = Modifier.size(20.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Close,
-                                        contentDescription = skeinString(SkeinStr.common_remove),
-                                        tint = colors.textMuted,
-                                        modifier = Modifier.size(13.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            AnimatedVisibility(
-                visible = (presentation.showAutoSteerHint && text.isNotBlank()) || isSubmittingDraft,
-                enter = SkeinMotion.expandEnter(reducedMotion),
-                exit = SkeinMotion.collapseExit(reducedMotion),
-            ) {
-                val hintText = if (isSubmittingDraft) {
-                    skeinString(SkeinStr.draft_starting_session, harnessShortName(harness))
-                } else {
-                    skeinString(SkeinStr.queue_tray_auto_steer_hint)
-                }
-                Text(
-                    text = hintText,
-                    color = colors.textMuted,
-                    style = SkeinTypographyTokens.monoSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 10.dp),
-                )
-            }
-
-            // Text Input Area (airy bodyLarge)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 52.dp)
-                    .padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 6.dp),
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                if (text.isEmpty()) {
-                    Text(
-                        text = placeholder,
-                        color = colors.textMuted,
-                        style = MaterialTheme.typography.bodyLarge,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                BasicTextField(
-                    value = text,
-                    onValueChange = onTextChanged,
-                    enabled = !isSubmittingDraft,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .onFocusChanged { inputFocused = it.isFocused },
-                    maxLines = 6,
-                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.text),
-                    cursorBrush = SolidColor(focusAccent),
-                )
-            }
-
-            // Bottom Controls Row: [+ / @ / /] + Fading ContextChips + Animated 40.dp Monochrome Action
-            val accessTitle = when (baseAccessMode) {
-                ProtocolConstants.ACCESS_ASK -> skeinString(SkeinStr.access_mode_ask)
-                ProtocolConstants.ACCESS_AUTO_EDIT -> skeinString(SkeinStr.access_mode_auto_edit)
-                else -> skeinString(SkeinStr.access_mode_full_auto)
-            }
-            val accessChipLabel = if (isPlanMode) {
-                "$accessTitle · ${skeinString(SkeinStr.access_plan_short)}"
-            } else {
-                accessTitle
-            }
-            val whereChipLabel = buildString {
-                append(branchLabel.ifBlank { "main" })
-                if (isNewWorktreeDraft) {
-                    append(" · ")
-                    append(skeinString(SkeinStr.where_branch_new_tag))
-                }
-            }
-            val modelChipLabel = buildString {
-                append(modelLabel.ifBlank { harnessShortName(harness) })
-                if (effort.isNotBlank()) {
-                    append(" · ")
-                    append(localizedEffortLabel(effort))
-                }
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 6.dp, end = 8.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                // Left `+` / `@` / `/` quick trigger button
-                Box {
-                    val triggerInteraction = remember { MutableInteractionSource() }
-                    IconButton(
-                        onClick = {
-                            if (isDraftMode) {
-                                onInsertAtMention()
-                            } else {
-                                quickMenuOpen = true
-                            }
-                        },
-                        interactionSource = triggerInteraction,
-                        modifier = Modifier
-                            .size(38.dp)
-                            .skeinPressScale(triggerInteraction, pressedScale = 0.92f),
-                    ) {
-                        Icon(
-                            imageVector = if (isDraftMode) Icons.Outlined.AlternateEmail else Icons.Outlined.Add,
-                            contentDescription = skeinString(SkeinStr.composer_attach_file),
-                            tint = colors.textMuted,
-                            modifier = Modifier.size(21.dp),
-                        )
-                    }
-                    if (!isDraftMode) {
-                        DropdownMenu(
-                            expanded = quickMenuOpen,
-                            onDismissRequest = { quickMenuOpen = false },
-                            shape = RoundedCornerShape(14.dp),
-                            containerColor = SkeinTheme.sheetBg,
-                            border = BorderStroke(0.5.dp, tokens.hairlineBorder),
-                        ) {
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = skeinString(SkeinStr.composer_attach_file),
-                                        color = colors.text,
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Outlined.AlternateEmail,
-                                        contentDescription = null,
-                                        tint = colors.textMuted,
-                                    )
-                                },
-                                onClick = {
-                                    quickMenuOpen = false
-                                    onInsertAtMention()
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = skeinString(SkeinStr.composer_slash_commands),
-                                        color = colors.text,
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Terminal,
-                                        contentDescription = null,
-                                        tint = colors.textMuted,
-                                    )
-                                },
-                                onClick = {
-                                    quickMenuOpen = false
-                                    onInsertSlashCommand()
-                                },
-                            )
-                        }
-                    }
-                }
-
-                // Horizontal scrolling ContextChip strip with right-edge DstIn fade mask
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                        .drawWithContent {
-                            drawContent()
-                            val fade = 22.dp.toPx().coerceAtMost(size.width * 0.35f)
-                            if (fade > 0f) {
-                                drawRect(
-                                    brush = Brush.horizontalGradient(
-                                        colors = listOf(maskColor, Color.Transparent),
-                                        startX = size.width - fade,
-                                        endX = size.width,
+                                BrandLogo(
+                                    brand = resolveModelBrand(
+                                        modelId = modelLabel,
+                                        displayName = modelLabel,
+                                        provider = "",
+                                        harness = harness,
                                     ),
-                                    topLeft = Offset(size.width - fade, 0f),
-                                    blendMode = BlendMode.DstIn,
+                                    size = 12.dp,
+                                )
+                                Text(
+                                    text = modelChipLabel,
+                                    color = colors.text,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    ),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (isRunning && !isDraftMode) {
-                        val deliveryLabel = if (effectiveQueueMode) {
-                            skeinString(SkeinStr.composer_action_queue)
-                        } else {
-                            skeinString(SkeinStr.timeline_action_steer)
-                        }
-                        val chipHighlight = if (colors.isDark) colors.accent else colors.text
-                        SkeinContextChip(
-                            label = deliveryLabel,
-                            leadingGlyph = null,
-                            leadingIcon = Icons.AutoMirrored.Outlined.PlaylistAdd,
-                            tint = if (effectiveQueueMode) chipHighlight else colors.statusSteer,
-                            containerColor = if (effectiveQueueMode) {
-                                tokens.secondaryBtnBg
-                            } else {
-                                lerp(SkeinTheme.chipBg, colors.statusSteer, 0.14f)
-                            },
-                            onClick = {
-                                if (canSteer) {
-                                    preferQueueWhileRunning = !preferQueueWhileRunning
-                                }
-                            },
-                        )
+                        Spacer(modifier = Modifier.width(10.dp))
                     }
-                    SkeinContextChip(
-                        label = modelChipLabel,
-                        leadingGlyph = null,
-                        leadingContent = {
-                            BrandLogo(
-                                brand = resolveModelBrand(
-                                    modelId = modelLabel,
-                                    displayName = modelLabel,
-                                    provider = "",
-                                    harness = harness,
-                                ),
-                                size = 14.dp,
-                            )
-                        },
-                        tint = colors.text,
-                        onClick = onOpenModelSheet,
-                    )
-                    SkeinContextChip(
-                        label = accessChipLabel,
-                        leadingGlyph = if (isPlanMode) "◐" else null,
-                        tint = if (isPlanMode) tokens.statusPlan else colors.textMuted,
-                        containerColor = if (isPlanMode) {
-                            lerp(SkeinTheme.chipBg, tokens.statusPlan, 0.14f)
-                        } else {
-                            SkeinTheme.chipBg
-                        },
-                        onClick = onOpenAccessSheet,
-                    )
-                    SkeinContextChip(
-                        label = whereChipLabel,
-                        leadingGlyph = "⎇",
-                        tint = if (isNewWorktreeDraft) {
-                            if (colors.isDark) colors.accent else colors.text
-                        } else {
-                            colors.textMuted
-                        },
-                        onClick = onOpenWhereSheet,
-                    )
-                    Spacer(modifier = Modifier.width(12.dp))
-                }
 
-                // Quiet secondary Stop circle while running with a non-empty draft
-                AnimatedVisibility(
-                    visible = isRunning && text.isNotBlank() && supportsCancel && !isSubmittingDraft,
-                    enter = if (reducedMotion) fadeIn(snap()) else fadeIn(SkeinMotion.fastEffectsSpec(false)) + scaleIn(SkeinMotion.fastSpatialSpring(false), initialScale = 0.8f),
-                    exit = if (reducedMotion) fadeOut(snap()) else fadeOut(SkeinMotion.fastEffectsSpec(false)) + scaleOut(SkeinMotion.fastEffectsSpec(false), targetScale = 0.8f),
-                ) {
-                    val stopDesc = skeinString(SkeinStr.timeline_action_stop)
-                    val secStopInteraction = remember { MutableInteractionSource() }
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .skeinPressScale(secStopInteraction, pressedScale = 0.92f)
-                            .clip(CircleShape)
-                            .background(tokens.secondaryBtnBg)
-                            .clickable(
-                                interactionSource = secStopInteraction,
-                                indication = null,
-                                role = Role.Button,
-                                onClick = onStopTurn,
-                            )
-                            .semantics { contentDescription = stopDesc },
-                        contentAlignment = Alignment.Center,
+                    // Quiet secondary 26.dp Stop circle while running with non-empty text/attachments
+                    AnimatedVisibility(
+                        visible = isRunning && hasPayload && supportsCancel && !isSubmittingDraft,
+                        enter = if (reducedMotion) fadeIn(snap()) else fadeIn(SkeinMotion.fastEffectsSpec(false)) + scaleIn(SkeinMotion.fastSpatialSpring(false), initialScale = 0.8f),
+                        exit = if (reducedMotion) fadeOut(snap()) else fadeOut(SkeinMotion.fastEffectsSpec(false)) + scaleOut(SkeinMotion.fastEffectsSpec(false), targetScale = 0.8f),
                     ) {
+                        val stopDesc = skeinString(SkeinStr.timeline_action_stop)
+                        val secStopInteraction = remember { MutableInteractionSource() }
                         Box(
                             modifier = Modifier
-                                .size(11.dp)
-                                .clip(RoundedCornerShape(3.dp))
-                                .background(colors.text),
-                        )
+                                .size(26.dp)
+                                .skeinPressScale(secStopInteraction, pressedScale = 0.92f)
+                                .clip(CircleShape)
+                                .background(tokens.secondaryBtnBg)
+                                .clickable(
+                                    interactionSource = secStopInteraction,
+                                    indication = null,
+                                    role = Role.Button,
+                                    onClick = onStopTurn,
+                                )
+                                .semantics { contentDescription = stopDesc },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(9.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(colors.text),
+                            )
+                        }
                     }
-                }
 
-                // Animated Circular 40.dp Monochrome Action Button (Send / Queue / Steer / Interrupt Stop / Starting)
-                val actionInteraction = remember { MutableInteractionSource() }
-                val actionEnabled = when (buttonVisual) {
-                    ComposerButtonVisual.STARTING -> false
-                    ComposerButtonVisual.STOP -> supportsCancel
-                    ComposerButtonVisual.QUEUE, ComposerButtonVisual.STEER, ComposerButtonVisual.SEND -> canSubmitText
-                }
-                val actionDescription = when (buttonVisual) {
-                    ComposerButtonVisual.STARTING -> skeinString(SkeinStr.draft_starting_session, harnessShortName(harness))
-                    ComposerButtonVisual.STOP -> skeinString(SkeinStr.timeline_action_stop)
-                    ComposerButtonVisual.QUEUE -> skeinString(SkeinStr.composer_action_queue)
-                    ComposerButtonVisual.STEER -> skeinString(SkeinStr.timeline_action_steer)
-                    ComposerButtonVisual.SEND -> skeinString(SkeinStr.timeline_action_send)
-                }
+                    // Animated Circular 30.dp Monochrome Action Button (Send / Queue / Steer / Interrupt Stop / Starting)
+                    val actionInteraction = remember { MutableInteractionSource() }
+                    val actionEnabled = when (buttonVisual) {
+                        ComposerButtonVisual.STARTING -> false
+                        ComposerButtonVisual.STOP -> supportsCancel
+                        ComposerButtonVisual.QUEUE, ComposerButtonVisual.STEER, ComposerButtonVisual.SEND -> canSubmitText
+                    }
+                    val actionDescription = when (buttonVisual) {
+                        ComposerButtonVisual.STARTING -> skeinString(SkeinStr.draft_starting_session, harnessShortName(harness))
+                        ComposerButtonVisual.STOP -> skeinString(SkeinStr.timeline_action_stop)
+                        ComposerButtonVisual.QUEUE -> skeinString(SkeinStr.composer_action_queue)
+                        ComposerButtonVisual.STEER -> skeinString(SkeinStr.timeline_action_steer)
+                        ComposerButtonVisual.SEND -> skeinString(SkeinStr.timeline_action_send)
+                    }
 
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .skeinPressScale(actionInteraction, pressedScale = 0.92f)
-                        .alpha(if (actionEnabled) 1f else 0.4f)
-                        .clip(CircleShape)
-                        .background(tokens.primaryBtnBg)
-                        .clickable(
-                            enabled = actionEnabled,
-                            interactionSource = actionInteraction,
-                            indication = null,
-                            role = Role.Button,
-                            onClick = {
-                                when (buttonVisual) {
-                                    ComposerButtonVisual.STARTING -> Unit
-                                    ComposerButtonVisual.STOP -> onStopTurn()
-                                    ComposerButtonVisual.QUEUE -> {
-                                        if (canSteer) onQueueTurn() else onSendOrSteer()
-                                        preferQueueWhileRunning = false
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .skeinPressScale(actionInteraction, pressedScale = 0.92f)
+                            .alpha(if (actionEnabled) 1f else 0.4f)
+                            .clip(CircleShape)
+                            .background(tokens.primaryBtnBg)
+                            .clickable(
+                                enabled = actionEnabled,
+                                interactionSource = actionInteraction,
+                                indication = null,
+                                role = Role.Button,
+                                onClick = {
+                                    when (buttonVisual) {
+                                        ComposerButtonVisual.STARTING -> Unit
+                                        ComposerButtonVisual.STOP -> onStopTurn()
+                                        ComposerButtonVisual.QUEUE -> {
+                                            if (canSteer) onQueueTurn() else onSendOrSteer()
+                                            preferQueueWhileRunning = false
+                                        }
+                                        ComposerButtonVisual.STEER, ComposerButtonVisual.SEND -> {
+                                            onSendOrSteer()
+                                            preferQueueWhileRunning = false
+                                        }
                                     }
-                                    ComposerButtonVisual.STEER, ComposerButtonVisual.SEND -> {
-                                        onSendOrSteer()
-                                        preferQueueWhileRunning = false
-                                    }
+                                },
+                            )
+                            .semantics { contentDescription = actionDescription },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        AnimatedContent(
+                            targetState = buttonVisual,
+                            transitionSpec = {
+                                if (reducedMotion) {
+                                    fadeIn(snap()) togetherWith fadeOut(snap())
+                                } else {
+                                    (scaleIn(SkeinMotion.fastSpatialSpring(false), initialScale = 0.78f) +
+                                        fadeIn(SkeinMotion.fastEffectsSpec(false))) togetherWith
+                                        (scaleOut(SkeinMotion.fastEffectsSpec(false), targetScale = 0.78f) +
+                                            fadeOut(SkeinMotion.fastEffectsSpec(false)))
                                 }
                             },
-                        )
-                        .semantics { contentDescription = actionDescription },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    AnimatedContent(
-                        targetState = buttonVisual,
-                        transitionSpec = {
-                            if (reducedMotion) {
-                                fadeIn(snap()) togetherWith fadeOut(snap())
-                            } else {
-                                (scaleIn(SkeinMotion.fastSpatialSpring(false), initialScale = 0.78f) +
-                                    fadeIn(SkeinMotion.fastEffectsSpec(false))) togetherWith
-                                    (scaleOut(SkeinMotion.fastEffectsSpec(false), targetScale = 0.78f) +
-                                        fadeOut(SkeinMotion.fastEffectsSpec(false)))
-                            }
-                        },
-                        label = "composer-action-btn",
-                    ) { state ->
-                        when (state) {
-                            ComposerButtonVisual.STARTING -> {
-                                BraidedThinkingIndicator(
-                                    color = tokens.primaryBtnText,
-                                    mutedColor = tokens.primaryBtnText.copy(alpha = 0.55f),
-                                    strokeWidthDp = glyphStrokeWeight(!colors.isDark),
-                                    modifier = Modifier.size(width = 18.dp, height = 14.dp),
-                                )
-                            }
-                            ComposerButtonVisual.STOP -> {
-                                Box(
-                                    modifier = Modifier
-                                        .size(12.dp)
-                                        .clip(RoundedCornerShape(3.dp))
-                                        .background(tokens.primaryBtnText),
-                                )
-                            }
-                            ComposerButtonVisual.QUEUE -> {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Outlined.PlaylistAdd,
-                                    contentDescription = null,
-                                    tint = tokens.primaryBtnText,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            }
-                            ComposerButtonVisual.STEER, ComposerButtonVisual.SEND -> {
-                                Icon(
-                                    imageVector = Icons.Outlined.ArrowUpward,
-                                    contentDescription = null,
-                                    tint = tokens.primaryBtnText,
-                                    modifier = Modifier.size(20.dp),
-                                )
+                            label = "composer-action-btn",
+                        ) { state ->
+                            when (state) {
+                                ComposerButtonVisual.STARTING -> {
+                                    BraidedThinkingIndicator(
+                                        color = tokens.primaryBtnText,
+                                        mutedColor = tokens.primaryBtnText.copy(alpha = 0.55f),
+                                        strokeWidthDp = glyphStrokeWeight(!colors.isDark),
+                                        modifier = Modifier.size(width = 15.dp, height = 11.dp),
+                                    )
+                                }
+                                ComposerButtonVisual.STOP -> {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(10.dp)
+                                            .clip(RoundedCornerShape(2.5.dp))
+                                            .background(tokens.primaryBtnText),
+                                    )
+                                }
+                                ComposerButtonVisual.QUEUE -> {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Outlined.PlaylistAdd,
+                                        contentDescription = null,
+                                        tint = tokens.primaryBtnText,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                                ComposerButtonVisual.STEER, ComposerButtonVisual.SEND -> {
+                                    Icon(
+                                        imageVector = Icons.Outlined.ArrowUpward,
+                                        contentDescription = null,
+                                        tint = tokens.primaryBtnText,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -3980,10 +4190,10 @@ private fun SkeinContextChip(
     ) {
         Row(
             modifier = Modifier
-                .heightIn(min = 30.dp)
-                .padding(start = 10.dp, end = 11.dp, top = 5.dp, bottom = 5.dp),
+                .heightIn(min = 24.dp)
+                .padding(horizontal = 7.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             if (leadingContent != null) {
                 leadingContent()
@@ -3991,19 +4201,22 @@ private fun SkeinContextChip(
                 Icon(
                     imageVector = leadingIcon,
                     contentDescription = null,
-                    modifier = Modifier.size(14.dp),
+                    modifier = Modifier.size(12.dp),
                 )
             } else if (!leadingGlyph.isNullOrBlank()) {
                 Text(
                     text = leadingGlyph,
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
                     maxLines = 1,
                     softWrap = false,
                 )
             }
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                ),
                 maxLines = 1,
                 softWrap = false,
                 overflow = TextOverflow.Ellipsis,
@@ -4075,11 +4288,12 @@ fun ThreadTimelineScreen(
     var draftText by rememberSaveable(sessionKey) { mutableStateOf("") }
     var dockHeight by remember(sessionKey) { mutableStateOf(132.dp) }
     val listState = key(sessionKey) { rememberLazyListState() }
+    val chatCanvasBg = if (colors.isDark) colors.background else colors.surface
     val scrolled by remember(listState) {
         derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 4 }
     }
     val headerBg by animateColorAsState(
-        targetValue = if (scrolled) colors.headerBg else colors.background,
+        targetValue = if (scrolled) colors.headerBg else chatCanvasBg,
         animationSpec = SkeinMotion.defaultEffectsSpec(reducedMotion),
         label = "legacy-header-bg",
     )
@@ -4113,7 +4327,7 @@ fun ThreadTimelineScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.background),
+            .background(chatCanvasBg),
     ) {
         Surface(color = headerBg, modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.fillMaxWidth()) {
@@ -4121,13 +4335,15 @@ fun ThreadTimelineScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .statusBarsPadding()
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     SkeinBackButton(
                         onClick = onBack,
                         contentDescription = skeinString(SkeinStr.nav_back),
+                        size = 30.dp,
+                        iconSize = 18.dp,
                     )
                     Column(
                         modifier = Modifier.weight(1f),
@@ -4256,7 +4472,7 @@ fun ThreadTimelineScreen(
                 SkeinBottomGradientScrim(
                     height = dockHeight,
                     fadeHeight = 44.dp,
-                    color = colors.background,
+                    color = chatCanvasBg,
                 )
 
                 Column(
@@ -4293,6 +4509,9 @@ fun ThreadTimelineScreen(
                         ExplicitFourVerbComposer(
                             text = draftText,
                             attachments = emptyList(),
+                            attachmentError = null,
+                            hostName = hostLabel,
+                            hostPhase = ProtocolConstants.PHASE_LIVE,
                             isRunning = isRunning,
                             canSteer = session.capabilities.canSteer,
                             supportsCancel = session.capabilities.supportsCancel,
@@ -4307,8 +4526,8 @@ fun ThreadTimelineScreen(
                             effort = session.reasoningEffort,
                             onTextChanged = { draftText = it },
                             onRemoveAttachment = {},
-                            onInsertAtMention = {},
-                            onInsertSlashCommand = {},
+                            onDismissAttachmentError = {},
+                            onOpenAttachSheet = {},
                             onSendOrSteer = {
                                 val toSend = draftText.trim()
                                 if (toSend.isNotEmpty()) {

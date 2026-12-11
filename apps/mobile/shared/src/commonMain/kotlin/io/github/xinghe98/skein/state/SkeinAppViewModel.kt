@@ -77,8 +77,8 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
 enum class MainTab {
-    HOSTS,
     SESSIONS,
+    HOSTS,
     APPROVALS,
     SETTINGS,
 }
@@ -205,7 +205,7 @@ data class PairingDraftState(
 )
 
 data class SkeinUiState(
-    val currentTab: MainTab = MainTab.HOSTS,
+    val currentTab: MainTab = MainTab.SESSIONS,
     val detailRoute: DetailRoute? = null,
     val hosts: List<HostState> = emptyList(),
     val projects: List<Project> = emptyList(),
@@ -547,6 +547,7 @@ class SkeinAppViewModel(
     private var inviteCountdownJob: Job? = null
 
     private val mapLock = PlatformLock()
+    private val connectingHostIds = HashSet<String>()
     private val peerPolicySeq = HashMap<String, Long>()
     private val optimisticPeerPolicyKeys = HashSet<String>()
     private val lastPersistedSeqByHost = HashMap<String, Long>()
@@ -794,14 +795,39 @@ class SkeinAppViewModel(
 
     fun connectHost(hostId: String) {
         val client = activeClient ?: return
+        if (hostId.isNotBlank()) {
+            mapLock.withLock { connectingHostIds.add(hostId) }
+            _uiState.update { cur ->
+                val updatedHosts = cur.hosts.map { hs ->
+                    if (hs.host.id == hostId && !hs.isLive && !hs.isSyncing) {
+                        hs.copy(
+                            phase = connectingPhaseForMode(hs.activeMode.ifBlank { hs.host.mode }),
+                            lastError = null,
+                        )
+                    } else {
+                        hs
+                    }
+                }
+                cur.copy(hosts = updatedHosts)
+            }
+        }
         vmScope.launch {
-            client.connectHost(hostId).onFailure { err ->
-                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+            try {
+                client.connectHost(hostId).onFailure { err ->
+                    _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+                }
+            } finally {
+                if (hostId.isNotBlank()) {
+                    finishHostConnecting(client, hostId)
+                }
             }
         }
     }
 
     fun disconnectHost(hostId: String) {
+        if (hostId.isNotBlank()) {
+            mapLock.withLock { connectingHostIds.remove(hostId) }
+        }
         flushHostSeq(hostId, force = true)
         val client = activeClient ?: return
         vmScope.launch {
@@ -812,6 +838,9 @@ class SkeinAppViewModel(
     }
 
     fun removeHost(hostId: String) {
+        if (hostId.isNotBlank()) {
+            mapLock.withLock { connectingHostIds.remove(hostId) }
+        }
         val client = activeClient ?: return
         vmScope.launch {
             client.removeHost(hostId)
@@ -819,6 +848,7 @@ class SkeinAppViewModel(
                 tokenStore.removeHost(hostId)
             }
             mapLock.withLock {
+                connectingHostIds.remove(hostId)
                 lastPersistedSeqByHost.remove(hostId)
                 lastSeqFlushMsByHost.remove(hostId)
             }
@@ -2295,11 +2325,44 @@ class SkeinAppViewModel(
         prevSessionStatusById = emptyMap()
         prevSessionErrorKeyById = emptyMap()
         prevHostPhaseById = emptyMap()
+        mapLock.withLock {
+            connectingHostIds.clear()
+        }
 
         val client = if (demoMode) demoClientFactory() else liveClientFactory()
         activeClient = client
 
         client.setLocale(resolveEffectiveLocaleTag(_uiState.value.language.tag))
+
+        val savedRecords = if (restorePersisted && !demoMode) {
+            tokenStore.getAllHosts()
+        } else {
+            emptyList()
+        }
+        if (savedRecords.isNotEmpty()) {
+            mapLock.withLock {
+                savedRecords.forEach { rec ->
+                    if (rec.host.id.isNotBlank()) {
+                        connectingHostIds.add(rec.host.id)
+                    }
+                    if (rec.lastSeq > 0L) {
+                        lastPersistedSeqByHost[rec.host.id] = rec.lastSeq
+                    }
+                }
+            }
+            _uiState.update {
+                it.copy(
+                    hosts = savedRecords.map { rec ->
+                        HostState(
+                            host = rec.host,
+                            activeMode = rec.host.mode,
+                            phase = connectingPhaseForMode(rec.host.mode),
+                            syncLocalSeq = rec.lastSeq,
+                        )
+                    },
+                )
+            }
+        }
 
         val stateJob = vmScope.launch {
             client.state.collect { bridgeState ->
@@ -2357,27 +2420,42 @@ class SkeinAppViewModel(
         }
         collectorJobs = listOf(stateJob, tokenJob, securityJob, ptyOutJob, ptyClosedJob)
 
-        if (restorePersisted && !demoMode) {
-            val savedRecords = tokenStore.getAllHosts()
-            if (savedRecords.isNotEmpty()) {
-                mapLock.withLock {
-                    savedRecords.forEach { rec ->
-                        if (rec.lastSeq > 0L) {
-                            lastPersistedSeqByHost[rec.host.id] = rec.lastSeq
-                        }
-                    }
-                }
-                vmScope.launch {
-                    client.restoreHosts(savedRecords)
-                    savedRecords.forEach { rec ->
-                        if (rec.host.id.isNotBlank()) {
-                            launch {
-                                client.connectHost(rec.host.id)
+        if (savedRecords.isNotEmpty()) {
+            vmScope.launch {
+                runCatching { client.restoreHosts(savedRecords) }
+                savedRecords.forEach { rec ->
+                    val hid = rec.host.id
+                    if (hid.isNotBlank()) {
+                        launch {
+                            try {
+                                client.connectHost(hid)
+                            } finally {
+                                finishHostConnecting(client, hid)
                             }
                         }
                     }
                 }
             }
+        }
+    }
+
+    private fun finishHostConnecting(client: SkeinMobileClient, hostId: String) {
+        if (activeClient !== client) return
+        mapLock.withLock { connectingHostIds.remove(hostId) }
+        val snapHost = client.state.value.snapshot.hosts.firstOrNull { it.host.id == hostId }
+        _uiState.update { cur ->
+            val reconciled = cur.hosts.map { hs ->
+                if (hs.host.id != hostId) {
+                    hs
+                } else if (snapHost != null) {
+                    snapHost
+                } else if (isConnectingPhase(hs.phase)) {
+                    hs.copy(phase = ProtocolConstants.PHASE_DISCONNECTED)
+                } else {
+                    hs
+                }
+            }
+            cur.copy(hosts = reconciled)
         }
     }
 
@@ -2502,8 +2580,22 @@ class SkeinAppViewModel(
             activeClient?.groupedSessions(curMode, curSort, "")
         }.getOrNull() ?: SidebarGroupingFallback.groupSessions(snap, curMode, curSort, "")
 
+        val inFlightConnectingIds = mapLock.withLock { connectingHostIds.toSet() }
+        val effectiveSnapHosts = snap.hosts.map { hs ->
+            if (hs.phase == ProtocolConstants.PHASE_DISCONNECTED && hs.host.id in inFlightConnectingIds) {
+                hs.copy(phase = connectingPhaseForMode(hs.activeMode.ifBlank { hs.host.mode }))
+            } else {
+                hs
+            }
+        }
+
         val activeHostIds = snap.hosts.map { it.host.id }.filter { it.isNotBlank() }.toSet()
         _uiState.update { cur ->
+            val resolvedHosts = if (effectiveSnapHosts.isEmpty() && inFlightConnectingIds.isNotEmpty()) {
+                cur.hosts
+            } else {
+                effectiveSnapHosts
+            }
             val mergedPeerPolicies = snap.peerPolicies.toMutableMap()
             optKeys.forEach { key ->
                 cur.peerPolicies[key]?.let { mergedPeerPolicies[key] = it }
@@ -2539,7 +2631,7 @@ class SkeinAppViewModel(
                 }.getOrNull() ?: SidebarGroupingFallback.groupSessions(snap, cur.groupMode, cur.sortOrder, "")
             }
             cur.copy(
-                hosts = snap.hosts,
+                hosts = resolvedHosts,
                 projects = snap.projects,
                 worktrees = snap.worktrees,
                 branches = snap.branches,
@@ -2679,6 +2771,19 @@ class SkeinAppViewModel(
     companion object {
         private const val SEQ_FLUSH_INTERVAL_MS = 5_000L
         private const val MAX_PTY_CHUNKS = 512
+
+        internal fun connectingPhaseForMode(mode: String): String = when (mode.trim().lowercase()) {
+            ProtocolConstants.TRANSPORT_WSS -> ProtocolConstants.PHASE_CONNECTING_WSS
+            ProtocolConstants.TRANSPORT_SSH -> ProtocolConstants.PHASE_CONNECTING_SSH
+            ProtocolConstants.TRANSPORT_RELAY -> ProtocolConstants.PHASE_FALLBACK_RELAY
+            else -> ProtocolConstants.PHASE_CONNECTING_LOCAL
+        }
+
+        internal fun isConnectingPhase(phase: String): Boolean =
+            phase == ProtocolConstants.PHASE_CONNECTING_LOCAL ||
+                phase == ProtocolConstants.PHASE_CONNECTING_SSH ||
+                phase == ProtocolConstants.PHASE_CONNECTING_WSS ||
+                phase == ProtocolConstants.PHASE_FALLBACK_RELAY
 
         private fun SessionTimeline.hasConversationHistory(): Boolean =
             messages.isNotEmpty() || thoughts.isNotEmpty() || toolCalls.isNotEmpty() || workLog.isNotEmpty()

@@ -79,9 +79,18 @@ enum class SkeinStringKey(val id: String) {
     COMMON_SENDING("common_sending"),
     COMPOSER_ACTION_QUEUE("composer_action_queue"),
     COMPOSER_ATTACH_FILE("composer_attach_file"),
+    COMPOSER_ATTACH_FILE_HINT("composer_attach_file_hint"),
+    COMPOSER_ATTACH_SHEET_TITLE("composer_attach_sheet_title"),
+    COMPOSER_ATTACHMENT_READ_FAILED("composer_attachment_read_failed"),
+    COMPOSER_ATTACHMENT_TOO_LARGE("composer_attachment_too_large"),
     COMPOSER_PLACEHOLDER_AUTO_STEER("composer_placeholder_auto_steer"),
     COMPOSER_PLACEHOLDER_QUEUE("composer_placeholder_queue"),
     COMPOSER_SLASH_COMMANDS("composer_slash_commands"),
+    COMPOSER_SLASH_COMMANDS_HINT("composer_slash_commands_hint"),
+    COMPOSER_UPLOAD_FILE("composer_upload_file"),
+    COMPOSER_UPLOAD_FILE_HINT("composer_upload_file_hint"),
+    COMPOSER_UPLOAD_IMAGE("composer_upload_image"),
+    COMPOSER_UPLOAD_IMAGE_HINT("composer_upload_image_hint"),
     DIFF_ADD_ANNOTATION("diff_add_annotation"),
     DIFF_ANNOTATION_PLACEHOLDER("diff_annotation_placeholder"),
     DIFF_ANNOTATION_TITLE("diff_annotation_title"),
@@ -326,6 +335,12 @@ enum class SkeinStringKey(val id: String) {
     SESSIONS_FILTER_IDLE("sessions_filter_idle"),
     SESSIONS_FILTER_NEEDS_APPROVAL("sessions_filter_needs_approval"),
     SESSIONS_FILTER_RUNNING("sessions_filter_running"),
+    SESSIONS_HOST_CONNECTING("sessions_host_connecting"),
+    SESSIONS_HOST_CONNECTING_NAMED("sessions_host_connecting_named"),
+    SESSIONS_HOST_NONE("sessions_host_none"),
+    SESSIONS_HOST_OFFLINE_NAMED("sessions_host_offline_named"),
+    SESSIONS_HOST_ONLINE_COUNT("sessions_host_online_count"),
+    SESSIONS_HOST_ONLINE_NAMED("sessions_host_online_named"),
     SESSIONS_TITLE("sessions_title"),
     SESSIONS_UNREAD_APPROVALS("sessions_unread_approvals"),
     SETTINGS_ABOUT_APP_VERSION("settings_about_app_version"),
@@ -645,9 +660,18 @@ object SkeinStr {
     const val common_sending: String = "common_sending"
     const val composer_action_queue: String = "composer_action_queue"
     const val composer_attach_file: String = "composer_attach_file"
+    const val composer_attach_file_hint: String = "composer_attach_file_hint"
+    const val composer_attach_sheet_title: String = "composer_attach_sheet_title"
+    const val composer_attachment_read_failed: String = "composer_attachment_read_failed"
+    const val composer_attachment_too_large: String = "composer_attachment_too_large"
     const val composer_placeholder_auto_steer: String = "composer_placeholder_auto_steer"
     const val composer_placeholder_queue: String = "composer_placeholder_queue"
     const val composer_slash_commands: String = "composer_slash_commands"
+    const val composer_slash_commands_hint: String = "composer_slash_commands_hint"
+    const val composer_upload_file: String = "composer_upload_file"
+    const val composer_upload_file_hint: String = "composer_upload_file_hint"
+    const val composer_upload_image: String = "composer_upload_image"
+    const val composer_upload_image_hint: String = "composer_upload_image_hint"
     const val diff_add_annotation: String = "diff_add_annotation"
     const val diff_annotation_placeholder: String = "diff_annotation_placeholder"
     const val diff_annotation_title: String = "diff_annotation_title"
@@ -892,6 +916,12 @@ object SkeinStr {
     const val sessions_filter_idle: String = "sessions_filter_idle"
     const val sessions_filter_needs_approval: String = "sessions_filter_needs_approval"
     const val sessions_filter_running: String = "sessions_filter_running"
+    const val sessions_host_connecting: String = "sessions_host_connecting"
+    const val sessions_host_connecting_named: String = "sessions_host_connecting_named"
+    const val sessions_host_none: String = "sessions_host_none"
+    const val sessions_host_offline_named: String = "sessions_host_offline_named"
+    const val sessions_host_online_count: String = "sessions_host_online_count"
+    const val sessions_host_online_named: String = "sessions_host_online_named"
     const val sessions_title: String = "sessions_title"
     const val sessions_unread_approvals: String = "sessions_unread_approvals"
     const val settings_about_app_version: String = "settings_about_app_version"
@@ -1214,7 +1244,7 @@ object SkeinStringCatalog {
         return out.toString()
     }
 
-    private fun buildEnUs(): Map<String, String> = buildMap(554) {
+    private fun buildEnUs(): Map<String, String> = buildMap(569) {
         put("access_mode_ask", "Supervised")
         put("access_mode_ask_hint", "Ask before commands and file changes.")
         put("access_mode_auto_edit", "Auto-accept edits")
@@ -1290,9 +1320,18 @@ object SkeinStringCatalog {
         put("common_sending", "Sending…")
         put("composer_action_queue", "Queue")
         put("composer_attach_file", "Attach @file")
+        put("composer_attach_file_hint", "Reference a file in this workspace")
+        put("composer_attach_sheet_title", "Add to message")
+        put("composer_attachment_read_failed", "Could not read the selected file.")
+        put("composer_attachment_too_large", "File exceeds the %1\$d MB attachment limit.")
         put("composer_placeholder_auto_steer", "Send message (auto-steers after this turn)…")
         put("composer_placeholder_queue", "Queue follow-up prompt after this turn…")
         put("composer_slash_commands", "Slash commands")
+        put("composer_slash_commands_hint", "Insert a session slash command")
+        put("composer_upload_file", "Upload File")
+        put("composer_upload_file_hint", "Attach a local document or code file")
+        put("composer_upload_image", "Upload Image")
+        put("composer_upload_image_hint", "Choose from photo library")
         put("diff_add_annotation", "Add inline note")
         put("diff_annotation_placeholder", "Write review note for this line…")
         put("diff_annotation_title", "Inline Note · L%1\$d")
@@ -1537,6 +1576,12 @@ object SkeinStringCatalog {
         put("sessions_filter_idle", "Idle")
         put("sessions_filter_needs_approval", "Needs Approval")
         put("sessions_filter_running", "Running")
+        put("sessions_host_connecting", "Connecting…")
+        put("sessions_host_connecting_named", "Connecting · %1\$s")
+        put("sessions_host_none", "No host paired · Tap to add")
+        put("sessions_host_offline_named", "Disconnected · %1\$s")
+        put("sessions_host_online_count", "%1\$d/%2\$d hosts connected")
+        put("sessions_host_online_named", "Connected · %1\$s")
         put("sessions_title", "Sessions")
         put("sessions_unread_approvals", "%1\$d pending")
         put("settings_about_app_version", "App Version")
@@ -1771,7 +1816,7 @@ object SkeinStringCatalog {
         put("where_sheet_title", "Work in")
     }
 
-    private fun buildZhCn(): Map<String, String> = buildMap(554) {
+    private fun buildZhCn(): Map<String, String> = buildMap(569) {
         put("access_mode_ask", "需批准")
         put("access_mode_ask_hint", "运行命令和更改文件前先询问。")
         put("access_mode_auto_edit", "自动接受编辑")
@@ -1847,9 +1892,18 @@ object SkeinStringCatalog {
         put("common_sending", "发送中…")
         put("composer_action_queue", "排队")
         put("composer_attach_file", "引用 @文件")
+        put("composer_attach_file_hint", "引用当前工作区文件")
+        put("composer_attach_sheet_title", "添加到消息")
+        put("composer_attachment_read_failed", "无法读取所选文件。")
+        put("composer_attachment_too_large", "文件超过 %1\$d MB 附件大小限制。")
         put("composer_placeholder_auto_steer", "直接发送，本轮结束后自动引导…")
         put("composer_placeholder_queue", "排队，本轮结束后自动发送…")
         put("composer_slash_commands", "斜杠命令")
+        put("composer_slash_commands_hint", "插入会话斜杠命令")
+        put("composer_upload_file", "上传文件")
+        put("composer_upload_file_hint", "选择本地文档或代码文件")
+        put("composer_upload_image", "上传图片")
+        put("composer_upload_image_hint", "从相册选择图片")
         put("diff_add_annotation", "添加行内批注")
         put("diff_annotation_placeholder", "输入针对该行的审阅批注…")
         put("diff_annotation_title", "行内批注 · L%1\$d")
@@ -2094,6 +2148,12 @@ object SkeinStringCatalog {
         put("sessions_filter_idle", "空闲")
         put("sessions_filter_needs_approval", "待审批")
         put("sessions_filter_running", "运行中")
+        put("sessions_host_connecting", "正在连接…")
+        put("sessions_host_connecting_named", "正在连接 · %1\$s")
+        put("sessions_host_none", "未添加主机 · 点击配对")
+        put("sessions_host_offline_named", "未连接 · %1\$s")
+        put("sessions_host_online_count", "%1\$d/%2\$d 台主机已连接")
+        put("sessions_host_online_named", "已连接 · %1\$s")
         put("sessions_title", "会话")
         put("sessions_unread_approvals", "%1\$d 待审批")
         put("settings_about_app_version", "应用版本")

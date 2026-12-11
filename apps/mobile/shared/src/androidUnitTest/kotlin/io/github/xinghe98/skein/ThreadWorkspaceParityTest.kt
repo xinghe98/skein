@@ -1,6 +1,9 @@
 package io.github.xinghe98.skein
 
 import io.github.xinghe98.skein.i18n.SkeinStr
+import io.github.xinghe98.skein.platform.ATTACHMENT_MAX_BYTES
+import io.github.xinghe98.skein.platform.AttachmentTooLargeException
+import io.github.xinghe98.skein.platform.buildUploadedContextAttachment
 import io.github.xinghe98.skein.protocol.ActivityItem
 import io.github.xinghe98.skein.protocol.ActivitySummary
 import io.github.xinghe98.skein.protocol.ContextAttachment
@@ -616,5 +619,87 @@ class ThreadWorkspaceParityTest {
         assertEquals(2, s10.itemCount)
         assertTrue(s10.tailContentWeight > s9.tailContentWeight)
         assertNotEquals(s9, s10)
+    }
+
+    @Test
+    fun `buildUploadedContextAttachment encodes images as base64 data URLs`() {
+        val sampleBytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47)
+        val encoded = "iVBORw=="
+
+        val pngRes = buildUploadedContextAttachment(
+            fileName = "folder/screenshot.png",
+            mimeType = "image/png",
+            bytes = sampleBytes,
+            base64Encoder = { encoded },
+        )
+        assertTrue(pngRes.isSuccess)
+        val pngAtt = pngRes.getOrThrow()
+        assertEquals("file", pngAtt.kind)
+        assertEquals("screenshot.png", pngAtt.path)
+        assertEquals("data:image/png;base64,$encoded", pngAtt.content)
+
+        // Extension-inferred image MIME when platform MIME is null
+        val webpRes = buildUploadedContextAttachment(
+            fileName = "photo.webp",
+            mimeType = null,
+            bytes = sampleBytes,
+            base64Encoder = { encoded },
+        )
+        assertTrue(webpRes.isSuccess)
+        val webpAtt = webpRes.getOrThrow()
+        assertEquals("photo.webp", webpAtt.path)
+        assertEquals("data:image/webp;base64,$encoded", webpAtt.content)
+    }
+
+    @Test
+    fun `buildUploadedContextAttachment decodes text and code files as UTF-8 content and falls back to base64 for binary`() {
+        val codeText = "package demo\nfun hello() = \"world\""
+        val ktRes = buildUploadedContextAttachment(
+            fileName = "Main.kt",
+            mimeType = "application/octet-stream",
+            bytes = codeText.encodeToByteArray(),
+            base64Encoder = { error("base64Encoder should not be called for small text files") },
+        )
+        assertTrue(ktRes.isSuccess)
+        val ktAtt = ktRes.getOrThrow()
+        assertEquals("file", ktAtt.kind)
+        assertEquals("Main.kt", ktAtt.path)
+        assertEquals(codeText, ktAtt.content)
+
+        val jsonText = "{\"ok\":true}"
+        val jsonRes = buildUploadedContextAttachment(
+            fileName = "config.bin",
+            mimeType = "application/json; charset=utf-8",
+            bytes = jsonText.encodeToByteArray(),
+            base64Encoder = { error("base64Encoder should not be called for application/json") },
+        )
+        assertTrue(jsonRes.isSuccess)
+        assertEquals(jsonText, jsonRes.getOrThrow().content)
+
+        // Binary document falls back to base64 data URL
+        val pdfBytes = byteArrayOf(0x25, 0x50, 0x44, 0x46)
+        val pdfRes = buildUploadedContextAttachment(
+            fileName = "spec.pdf",
+            mimeType = "application/pdf",
+            bytes = pdfBytes,
+            base64Encoder = { "JVBERg==" },
+        )
+        assertTrue(pdfRes.isSuccess)
+        assertEquals("data:application/pdf;base64,JVBERg==", pdfRes.getOrThrow().content)
+    }
+
+    @Test
+    fun `buildUploadedContextAttachment rejects files exceeding 10 MB attachment limit`() {
+        val oversized = ByteArray(ATTACHMENT_MAX_BYTES + 1)
+        val res = buildUploadedContextAttachment(
+            fileName = "huge.png",
+            mimeType = "image/png",
+            bytes = oversized,
+            base64Encoder = { error("base64Encoder should not run on oversized files") },
+        )
+        assertTrue(res.isFailure)
+        val err = res.exceptionOrNull()
+        assertTrue(err is AttachmentTooLargeException)
+        assertEquals(10, (err as AttachmentTooLargeException).maxMb)
     }
 }

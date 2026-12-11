@@ -7,15 +7,22 @@ import android.database.ContentObserver
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.provider.OpenableColumns
 import android.provider.Settings
+import android.util.Base64
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import com.google.zxing.BarcodeFormat
@@ -24,10 +31,16 @@ import com.google.zxing.qrcode.QRCodeWriter
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import io.github.xinghe98.skein.bridge.GomobileBridgeClient
 import io.github.xinghe98.skein.bridge.SkeinMobileClient
+import io.github.xinghe98.skein.i18n.LocalSkeinLocale
 import io.github.xinghe98.skein.i18n.SkeinStr
+import io.github.xinghe98.skein.i18n.skeinString
+import io.github.xinghe98.skein.protocol.ContextAttachment
 import io.github.xinghe98.skein.shared.BuildConfig
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.time.Instant
 import java.util.Locale
 import java.util.UUID
@@ -193,3 +206,97 @@ actual fun playPcm16MonoAsync(pcm: ShortArray, sampleRate: Int) {
 }
 
 actual fun createPlatformLiveClient(): SkeinMobileClient = GomobileBridgeClient()
+
+private fun readAndroidAttachmentFromUri(
+    context: Context,
+    uri: Uri,
+): Result<ContextAttachment> {
+    val resolver = context.contentResolver
+    val displayName = runCatching {
+        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0) else null
+        }
+    }.getOrNull()?.takeIf { it.isNotBlank() }
+        ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+        ?: "attachment"
+    val mimeType = runCatching { resolver.getType(uri) }.getOrNull()
+
+    val bytes = try {
+        resolver.openInputStream(uri)?.use { stream ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            var total = 0
+            while (true) {
+                val read = stream.read(buf)
+                if (read <= 0) break
+                val remainingCap = (ATTACHMENT_MAX_BYTES + 1) - total
+                val toWrite = read.coerceAtMost(remainingCap)
+                if (toWrite > 0) {
+                    out.write(buf, 0, toWrite)
+                    total += toWrite
+                }
+                if (total > ATTACHMENT_MAX_BYTES) break
+            }
+            out.toByteArray()
+        } ?: return Result.failure(IllegalStateException("Unable to open input stream"))
+    } catch (t: Throwable) {
+        return Result.failure(t)
+    }
+
+    return buildUploadedContextAttachment(
+        fileName = displayName,
+        mimeType = mimeType,
+        bytes = bytes,
+        base64Encoder = { Base64.encodeToString(it, Base64.NO_WRAP) },
+    )
+}
+
+@Composable
+actual fun rememberPlatformAttachmentPicker(
+    onPicked: (ContextAttachment) -> Unit,
+    onError: (String) -> Unit,
+): PlatformAttachmentPicker {
+    val context = LocalContext.current.applicationContext
+    val locale = LocalSkeinLocale.current
+    val coroutineScope = rememberCoroutineScope()
+    val currentOnPicked by rememberUpdatedState(onPicked)
+    val currentOnError by rememberUpdatedState(onError)
+    val currentLocale by rememberUpdatedState(locale)
+
+    val launcher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent(),
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        coroutineScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                readAndroidAttachmentFromUri(context, uri)
+            }
+            result.onSuccess { attachment ->
+                currentOnPicked(attachment)
+            }.onFailure { err ->
+                val msg = if (err is AttachmentTooLargeException) {
+                    skeinString(currentLocale, SkeinStr.composer_attachment_too_large, err.maxMb)
+                } else {
+                    skeinString(currentLocale, SkeinStr.composer_attachment_read_failed)
+                }
+                currentOnError(msg)
+            }
+        }
+    }
+
+    return remember(launcher) {
+        object : PlatformAttachmentPicker {
+            override fun launchImagePicker() {
+                runCatching { launcher.launch("image/*") }.onFailure {
+                    currentOnError(skeinString(currentLocale, SkeinStr.composer_attachment_read_failed))
+                }
+            }
+
+            override fun launchFilePicker() {
+                runCatching { launcher.launch("*/*") }.onFailure {
+                    currentOnError(skeinString(currentLocale, SkeinStr.composer_attachment_read_failed))
+                }
+            }
+        }
+    }
+}

@@ -394,7 +394,7 @@ func finalizeThemeSpec(spec ThemeSpec) ThemeSpec {
 			if u.Surface.A > 0 && u.SurfaceHover.A > 0 {
 				tok.PopoverBg = u.Surface.MixOklab(u.SurfaceHover, 0.45).SRGB().Alpha(1.0)
 			} else {
-				tok.PopoverBg = style.Hex("#1c1c1f")
+				tok.PopoverBg = style.Hex("#1C1C1C")
 			}
 		} else {
 			if u.Surface.A > 0 {
@@ -408,7 +408,7 @@ func finalizeThemeSpec(spec ThemeSpec) ThemeSpec {
 		if spec.Dark {
 			tok.MenuSelectedBg = style.Hex("#ebebeb").Alpha(0.10)
 		} else {
-			tok.MenuSelectedBg = style.RGBA(15, 23, 42, 0.07)
+			tok.MenuSelectedBg = style.RGBA(0, 0, 0, 0.07)
 		}
 	}
 	if tok.SliderTrackBg.A == 0 {
@@ -416,13 +416,13 @@ func finalizeThemeSpec(spec ThemeSpec) ThemeSpec {
 			if u.Background.A > 0 {
 				tok.SliderTrackBg = u.Background.MixOklab(style.Hex("#000000"), 0.25).SRGB().Alpha(1.0)
 			} else {
-				tok.SliderTrackBg = style.Hex("#111114")
+				tok.SliderTrackBg = style.Hex("#121212")
 			}
 		} else {
 			if u.Surface.A > 0 && u.Border.A > 0 {
 				tok.SliderTrackBg = u.Surface.MixOklab(u.Border, 0.35).SRGB().Alpha(1.0)
 			} else {
-				tok.SliderTrackBg = style.Hex("#eaeaf0")
+				tok.SliderTrackBg = style.Hex("#EAEAEA")
 			}
 		}
 	}
@@ -436,28 +436,28 @@ func finalizeThemeSpec(spec ThemeSpec) ThemeSpec {
 		if spec.Dark {
 			tok.DropScrim = style.RGBA(0, 0, 0, 0.42)
 		} else {
-			tok.DropScrim = style.RGBA(15, 23, 42, 0.24)
+			tok.DropScrim = style.RGBA(0, 0, 0, 0.24)
 		}
 	}
 	if tok.BackdropScrim.A == 0 {
 		if spec.Dark {
 			tok.BackdropScrim = style.RGBA(0, 0, 0, 0.56)
 		} else {
-			tok.BackdropScrim = style.RGBA(15, 23, 42, 0.44)
+			tok.BackdropScrim = style.RGBA(0, 0, 0, 0.44)
 		}
 	}
 	if tok.ComposerShadow.A == 0 {
 		if spec.Dark {
 			tok.ComposerShadow = style.RGBA(0, 0, 0, 0.26)
 		} else {
-			tok.ComposerShadow = style.RGBA(15, 23, 42, 0.10)
+			tok.ComposerShadow = style.RGBA(0, 0, 0, 0.10)
 		}
 	}
 	if tok.ModalShadow.A == 0 {
 		if spec.Dark {
 			tok.ModalShadow = style.RGBA(0, 0, 0, 0.44)
 		} else {
-			tok.ModalShadow = style.RGBA(15, 23, 42, 0.18)
+			tok.ModalShadow = style.RGBA(0, 0, 0, 0.18)
 		}
 	}
 
@@ -751,7 +751,7 @@ func ensureContrastOnSurfacesWithPillAlpha(fg style.Color, surfaces []style.Colo
 	if meetsAll(base) {
 		return base
 	}
-	target := style.Hex("#0b0d11")
+	target := style.Hex("#0D0D0D")
 	if dark {
 		target = style.Hex("#ffffff")
 	}
@@ -782,10 +782,10 @@ func ContrastRatio(fg, bg style.Color) float64 {
 	return (hi + 0.05) / (lo + 0.05)
 }
 
-// ContrastInk returns either deep ink (#0b0d11) or pure white (#ffffff),
+// ContrastInk returns either deep neutral ink (#0D0D0D) or pure white (#ffffff),
 // selecting whichever achieves higher WCAG 2.1 contrast against bg.
 func ContrastInk(bg style.Color) style.Color {
-	dark := style.Hex("#0b0d11")
+	dark := style.Hex("#0D0D0D")
 	light := style.Hex("#ffffff")
 	if ContrastRatio(dark, bg) >= ContrastRatio(light, bg) {
 		return dark
@@ -978,7 +978,7 @@ func buildSkeinLight() ThemeSpec {
 		Tokens: SurfaceTokens{
 			InsetFrameBg:   style.Hex(p.InsetFrameBg),
 			PopoverBg:      style.Hex(p.PopoverBg),
-			MenuSelectedBg: style.RGBA(15, 23, 42, 0.07),
+			MenuSelectedBg: style.RGBA(0, 0, 0, 0.07),
 			SliderTrackBg:  style.Hex(p.SliderTrackBg),
 			EffortLow:      style.Hex(p.EffortLow),
 			EffortMedium:   style.Hex(p.EffortMedium),
@@ -1081,10 +1081,10 @@ func buildDuskLight() ThemeSpec {
 			SliderTrackBg:    style.Hex(p.SliderTrackBg),
 			HairlineBorder:   style.Hex(p.BorderSubtle),
 			ActiveBorder:     accent,
-			DropScrim:        style.RGBA(15, 23, 42, 0.24),
-			BackdropScrim:    style.RGBA(15, 23, 42, 0.44),
-			ComposerShadow:   style.RGBA(15, 23, 42, 0.10),
-			ModalShadow:      style.RGBA(15, 23, 42, 0.18),
+			DropScrim:        style.RGBA(0, 0, 0, 0.24),
+			BackdropScrim:    style.RGBA(0, 0, 0, 0.44),
+			ComposerShadow:   style.RGBA(0, 0, 0, 0.10),
+			ModalShadow:      style.RGBA(0, 0, 0, 0.18),
 			StatusWorking:    style.Hex(p.StatusInfo),
 			StatusNeedsInput: style.Hex(p.BadgeWarning),
 			StatusApproval:   style.Hex(p.BadgeWarning),

@@ -33,6 +33,8 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.AlternateEmail
+import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Description
@@ -40,6 +42,7 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.GppGood
 import androidx.compose.material.icons.outlined.GppMaybe
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.StarBorder
@@ -86,6 +89,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import io.github.xinghe98.skein.protocol.BranchRef
 import io.github.xinghe98.skein.protocol.HarnessInfo
 import io.github.xinghe98.skein.protocol.ModelInfo
@@ -115,7 +119,236 @@ private val STRUCTURED_HARNESSES = listOf(
 private const val TAB_STARRED = "starred"
 private val WHERE_LIST_HEIGHT = 260.dp
 private val MODEL_LIST_HEIGHT = 280.dp
-private val EFFORT_SECTION_HEIGHT = 74.dp
+private val EFFORT_SECTION_HEIGHT = 64.dp
+
+// -----------------------------------------------------------------------------
+// 0. Composer "+" Attachment & Upload Sheet
+// -----------------------------------------------------------------------------
+
+private data class AttachQuickAction(
+    val icon: ImageVector,
+    val titleKey: String,
+    val hintKey: String,
+    val onClick: () -> Unit,
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ComposerAttachSheet(
+    isDraftMode: Boolean,
+    onUploadImage: () -> Unit,
+    onUploadFile: () -> Unit,
+    onInsertAtMention: () -> Unit,
+    onInsertSlashCommand: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = SkeinTheme.colors
+    val tokens = SkeinTheme.tokens
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    val quickActions = buildList {
+        add(
+            AttachQuickAction(
+                icon = Icons.Outlined.AlternateEmail,
+                titleKey = SkeinStr.composer_attach_file,
+                hintKey = SkeinStr.composer_attach_file_hint,
+                onClick = {
+                    onDismiss()
+                    onInsertAtMention()
+                },
+            ),
+        )
+        if (!isDraftMode) {
+            add(
+                AttachQuickAction(
+                    icon = Icons.Outlined.Terminal,
+                    titleKey = SkeinStr.composer_slash_commands,
+                    hintKey = SkeinStr.composer_slash_commands_hint,
+                    onClick = {
+                        onDismiss()
+                        onInsertSlashCommand()
+                    },
+                ),
+            )
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+        containerColor = SkeinTheme.sheetBg,
+        contentColor = colors.text,
+        scrimColor = tokens.backdropScrim,
+        dragHandle = { BottomSheetDefaults.DragHandle(color = colors.borderControl.copy(alpha = 0.7f)) },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            // Sleek header
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = skeinString(SkeinStr.composer_attach_sheet_title),
+                    color = colors.text,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+                SkeinTonalCircleButton(
+                    icon = Icons.Outlined.Close,
+                    contentDescription = skeinString(SkeinStr.common_close),
+                    onClick = onDismiss,
+                    size = 28.dp,
+                    iconSize = 15.dp,
+                )
+            }
+
+            // Primary 2-column horizontal upload card grid
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                ComposerAttachUploadCard(
+                    icon = Icons.Outlined.Image,
+                    title = skeinString(SkeinStr.composer_upload_image),
+                    hint = skeinString(SkeinStr.composer_upload_image_hint),
+                    onClick = {
+                        onDismiss()
+                        onUploadImage()
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+                ComposerAttachUploadCard(
+                    icon = Icons.Outlined.AttachFile,
+                    title = skeinString(SkeinStr.composer_upload_file),
+                    hint = skeinString(SkeinStr.composer_upload_file_hint),
+                    onClick = {
+                        onDismiss()
+                        onUploadFile()
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            // Compact inset-grouped quick actions
+            SkeinSegmentedGroup(
+                count = quickActions.size,
+                horizontalPadding = 0.dp,
+                outerRadius = 12.dp,
+            ) { idx, shape ->
+                val action = quickActions[idx]
+                SkeinSegmentedRow(
+                    shape = shape,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                    onClick = action.onClick,
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        SkeinIconTile(
+                            icon = action.icon,
+                            tint = colors.textMuted,
+                            size = 30.dp,
+                            iconSize = 16.dp,
+                            cornerRadius = 8.dp,
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(1.dp),
+                        ) {
+                            Text(
+                                text = skeinString(action.titleKey),
+                                color = colors.text,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = skeinString(action.hintKey),
+                                color = colors.textMuted,
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+        }
+    }
+}
+
+@Composable
+private fun ComposerAttachUploadCard(
+    icon: ImageVector,
+    title: String,
+    hint: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = SkeinTheme.colors
+    val tokens = SkeinTheme.tokens
+    SkeinCompactSurface(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        color = SkeinTheme.cardBg,
+        contentColor = colors.text,
+        border = BorderStroke(0.5.dp, tokens.hairlineBorder),
+        pressedScale = 0.97f,
+        modifier = modifier.height(84.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+            horizontalAlignment = Alignment.Start,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = colors.activeControlTint,
+                modifier = Modifier.size(22.dp),
+            )
+            Text(
+                text = title,
+                color = colors.text,
+                style = MaterialTheme.typography.titleSmall.copy(
+                    fontSize = 13.5.sp,
+                    lineHeight = 17.sp,
+                ),
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = hint,
+                color = colors.textMuted,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontSize = 11.sp,
+                    lineHeight = 14.sp,
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
 
 // -----------------------------------------------------------------------------
 // 1. Access & Plan Mode Sheet
@@ -175,8 +408,8 @@ fun AccessAndPlanSheet(
                     icon = Icons.Outlined.Close,
                     contentDescription = skeinString(SkeinStr.common_close),
                     onClick = onDismiss,
-                    size = 32.dp,
-                    iconSize = 16.dp,
+                    size = 28.dp,
+                    iconSize = 15.dp,
                 )
             }
 
@@ -519,15 +752,15 @@ fun WhereWorktreeSheet(
                     icon = Icons.Outlined.Refresh,
                     contentDescription = skeinString(SkeinStr.common_refresh),
                     onClick = onRefresh,
-                    size = 32.dp,
-                    iconSize = 16.dp,
+                    size = 28.dp,
+                    iconSize = 15.dp,
                 )
                 SkeinTonalCircleButton(
                     icon = Icons.Outlined.Close,
                     contentDescription = skeinString(SkeinStr.common_close),
                     onClick = onDismiss,
-                    size = 32.dp,
-                    iconSize = 16.dp,
+                    size = 28.dp,
+                    iconSize = 15.dp,
                 )
             }
 
@@ -692,21 +925,21 @@ fun WhereWorktreeSheet(
                         interactionSource = namedInteraction,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .defaultMinSize(minHeight = 44.dp)
+                            .defaultMinSize(minHeight = 38.dp)
                             .skeinPressScale(namedInteraction, pressedScale = 0.985f),
                         shape = RoundedCornerShape(10.dp),
                         color = tokens.primaryBtnBg,
                         contentColor = tokens.primaryBtnText,
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.Center,
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.Add,
                                 contentDescription = null,
-                                modifier = Modifier.size(17.dp),
+                                modifier = Modifier.size(16.dp),
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
@@ -729,21 +962,21 @@ fun WhereWorktreeSheet(
                     interactionSource = autoInteraction,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .defaultMinSize(minHeight = 44.dp)
+                        .defaultMinSize(minHeight = 38.dp)
                         .skeinPressScale(autoInteraction, pressedScale = 0.985f),
                     shape = RoundedCornerShape(10.dp),
                     color = tokens.secondaryBtnBg,
                     contentColor = colors.text,
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center,
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Add,
                             contentDescription = null,
-                            modifier = Modifier.size(17.dp),
+                            modifier = Modifier.size(16.dp),
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
@@ -1076,13 +1309,13 @@ fun ModelEffortHarnessSheet(
                 if (expandedCatalog) {
                     if (isHeaderRefreshing) {
                         Surface(
-                            modifier = Modifier.size(32.dp),
+                            modifier = Modifier.size(28.dp),
                             shape = CircleShape,
                             color = tokens.secondaryBtnBg,
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 CircularProgressIndicator(
-                                    modifier = Modifier.size(15.dp),
+                                    modifier = Modifier.size(14.dp),
                                     strokeWidth = 2.dp,
                                     color = colors.activeControlTint,
                                 )
@@ -1097,8 +1330,8 @@ fun ModelEffortHarnessSheet(
                                 autoRefreshedKeys.remove("$hostId:$targetHarness")
                                 onRefreshModels(targetHarness, true)
                             },
-                            size = 32.dp,
-                            iconSize = 16.dp,
+                            size = 28.dp,
+                            iconSize = 15.dp,
                         )
                     }
                 }
@@ -1106,8 +1339,8 @@ fun ModelEffortHarnessSheet(
                     icon = Icons.Outlined.Close,
                     contentDescription = skeinString(SkeinStr.common_close),
                     onClick = onDismiss,
-                    size = 32.dp,
-                    iconSize = 16.dp,
+                    size = 28.dp,
+                    iconSize = 15.dp,
                 )
             }
 
@@ -1249,14 +1482,14 @@ fun ModelEffortHarnessSheet(
                         {
                             BrandLogo(
                                 brand = resolveHarnessBrand(hi.kind),
-                                size = 18.dp,
+                                size = 15.dp,
                                 alpha = if (isTabSelected || isInUse) 1f else 0.72f,
                             )
                         }
                     },
                     iconOnly = true,
                     inUseIndex = inUseHarnessIdx,
-                    height = 36.dp,
+                    height = 28.dp,
                     modifier = Modifier.alpha(if (selectedTab == TAB_STARRED) 0.55f else 1f),
                 )
 
@@ -1714,7 +1947,7 @@ private fun CatalogStatusPlaceholder(
             contentColor = colors.text,
         ) {
             Box(
-                modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -1767,8 +2000,8 @@ private fun EffortSliderSection(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(36.dp),
-            shape = RoundedCornerShape(9.dp),
+                .height(28.dp),
+            shape = RoundedCornerShape(8.dp),
             color = tokens.sliderTrackBg,
         ) {
             Row(
@@ -1854,7 +2087,7 @@ internal fun SheetSearchBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .defaultMinSize(minHeight = 38.dp)
+                .defaultMinSize(minHeight = 34.dp)
                 .padding(start = 12.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),

@@ -96,8 +96,8 @@ private sealed interface CompactRoute {
 
 private enum class ExpandedRoute {
     PAIRING,
-    HOSTS,
     SESSIONS,
+    HOSTS,
     APPROVALS,
     SETTINGS,
 }
@@ -203,8 +203,8 @@ fun SkeinAppScaffold(
                             icon = Icons.Outlined.Close,
                             contentDescription = skeinString(SkeinStr.common_dismiss),
                             onClick = actions.onDismissBanner,
-                            size = 36.dp,
-                            iconSize = 18.dp,
+                            size = 30.dp,
+                            iconSize = 15.dp,
                             containerColor = Color.Transparent,
                             contentColor = colors.textMuted,
                         )
@@ -373,16 +373,16 @@ private fun CompactPhoneShell(
             SkeinFloatingNavBar(
                 items = listOf(
                     SkeinFloatingNavItem(
-                        label = skeinString(SkeinStr.nav_hosts),
-                        icon = Icons.Outlined.Dns,
-                        selected = uiState.currentTab == MainTab.HOSTS,
-                        onClick = { actions.onSelectTab(MainTab.HOSTS) },
-                    ),
-                    SkeinFloatingNavItem(
                         label = skeinString(SkeinStr.nav_sessions),
                         icon = Icons.Outlined.Forum,
                         selected = uiState.currentTab == MainTab.SESSIONS,
                         onClick = { actions.onSelectTab(MainTab.SESSIONS) },
+                    ),
+                    SkeinFloatingNavItem(
+                        label = skeinString(SkeinStr.nav_hosts),
+                        icon = Icons.Outlined.Dns,
+                        selected = uiState.currentTab == MainTab.HOSTS,
+                        onClick = { actions.onSelectTab(MainTab.HOSTS) },
                     ),
                     SkeinFloatingNavItem(
                         label = skeinString(SkeinStr.nav_approvals),
@@ -472,17 +472,17 @@ private fun ExpandedSkeinShell(
                 .statusBarsPadding(),
         ) {
             NavigationRailItem(
-                selected = uiState.currentTab == MainTab.HOSTS,
-                onClick = { actions.onSelectTab(MainTab.HOSTS) },
-                icon = { Icon(Icons.Outlined.Dns, contentDescription = null) },
-                label = { Text(skeinString(SkeinStr.nav_hosts), fontSize = 11.sp, maxLines = 1) },
-                colors = railColors,
-            )
-            NavigationRailItem(
                 selected = uiState.currentTab == MainTab.SESSIONS,
                 onClick = { actions.onSelectTab(MainTab.SESSIONS) },
                 icon = { Icon(Icons.Outlined.Forum, contentDescription = null) },
                 label = { Text(skeinString(SkeinStr.nav_sessions), fontSize = 11.sp, maxLines = 1) },
+                colors = railColors,
+            )
+            NavigationRailItem(
+                selected = uiState.currentTab == MainTab.HOSTS,
+                onClick = { actions.onSelectTab(MainTab.HOSTS) },
+                icon = { Icon(Icons.Outlined.Dns, contentDescription = null) },
+                label = { Text(skeinString(SkeinStr.nav_hosts), fontSize = 11.sp, maxLines = 1) },
                 colors = railColors,
             )
             NavigationRailItem(
@@ -526,7 +526,8 @@ private fun ExpandedSkeinShell(
                     icon = Icons.Outlined.Search,
                     contentDescription = skeinString(SkeinStr.sidebar_picker_button),
                     onClick = actions.onOpenQuickPicker,
-                    size = 40.dp,
+                    size = 34.dp,
+                    iconSize = 16.dp,
                 )
 
                 if (canShowReviewPane) {
@@ -534,7 +535,8 @@ private fun ExpandedSkeinShell(
                         icon = Icons.AutoMirrored.Outlined.ViewSidebar,
                         contentDescription = skeinString(SkeinStr.thread_tab_diff),
                         onClick = onToggleReviewPanel,
-                        size = 40.dp,
+                        size = 34.dp,
+                        iconSize = 16.dp,
                         containerColor = if (reviewPanelOpen) {
                             tokens.primaryBtnBg
                         } else {
@@ -788,7 +790,7 @@ private fun ExpandedEmptyWorkspace(
             action = {
                 Button(
                     onClick = if (hasProjects) onStartDraft else onOpenProject,
-                    modifier = Modifier.defaultMinSize(minHeight = 44.dp),
+                    modifier = Modifier.defaultMinSize(minHeight = 38.dp),
                     shape = RoundedCornerShape(10.dp),
                     colors = skeinPrimaryButtonColors(),
                 ) {
@@ -796,7 +798,7 @@ private fun ExpandedEmptyWorkspace(
                         text = skeinString(
                             if (hasProjects) SkeinStr.sidebar_new_thread else SkeinStr.project_open_btn,
                         ),
-                        style = MaterialTheme.typography.titleSmall,
+                        style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.sp),
                         fontWeight = FontWeight.SemiBold,
                     )
                 }

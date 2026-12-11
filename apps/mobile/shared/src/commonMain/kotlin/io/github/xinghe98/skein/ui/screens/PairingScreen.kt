@@ -12,10 +12,10 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -48,6 +48,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.resolve
 import io.github.xinghe98.skein.i18n.skeinString
@@ -95,7 +96,7 @@ fun PairingScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.background)
+            .background(colors.surfaceInset)
             .statusBarsPadding(),
     ) {
         SkeinScreenHeader(
@@ -197,19 +198,19 @@ fun PairingScreen(
                                 ) {
                                     Row(
                                         modifier = Modifier
-                                            .defaultMinSize(minHeight = 32.dp)
-                                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                                            .heightIn(min = 28.dp)
+                                            .padding(horizontal = 9.dp, vertical = 4.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                                     ) {
                                         Icon(
                                             imageVector = Icons.Outlined.ContentPaste,
                                             contentDescription = null,
-                                            modifier = Modifier.size(14.dp),
+                                            modifier = Modifier.size(13.dp),
                                         )
                                         Text(
                                             text = skeinString(SkeinStr.pairing_paste_clipboard),
-                                            style = MaterialTheme.typography.labelMedium,
+                                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
                                             fontWeight = FontWeight.SemiBold,
                                             maxLines = 1,
                                             softWrap = false,
@@ -255,13 +256,13 @@ fun PairingScreen(
                                     ) {
                                         Box(
                                             modifier = Modifier
-                                                .defaultMinSize(minHeight = 32.dp)
-                                                .padding(horizontal = 12.dp, vertical = 5.dp),
+                                                .heightIn(min = 28.dp)
+                                                .padding(horizontal = 10.dp, vertical = 4.dp),
                                             contentAlignment = Alignment.Center,
                                         ) {
                                             Text(
                                                 text = skeinString(SkeinStr.pairing_clear_button),
-                                                style = MaterialTheme.typography.labelMedium,
+                                                style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
                                                 maxLines = 1,
                                                 softWrap = false,
                                             )
@@ -282,13 +283,14 @@ fun PairingScreen(
                                     interactionSource = disabledPairInteraction,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .defaultMinSize(minHeight = 44.dp),
+                                        .height(40.dp),
                                     shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                                     colors = skeinPrimaryButtonColors(),
                                 ) {
                                     Text(
                                         text = skeinString(SkeinStr.pairing_connect_button),
-                                        style = MaterialTheme.typography.titleSmall,
+                                        style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.5.sp),
                                         fontWeight = FontWeight.SemiBold,
                                     )
                                 }
@@ -480,17 +482,17 @@ fun PairingBundlePreviewCard(
                 interactionSource = submitInteraction,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .defaultMinSize(minHeight = 44.dp)
+                    .height(40.dp)
                     .skeinPressScale(submitInteraction, pressedScale = 0.98f),
                 shape = RoundedCornerShape(10.dp),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 11.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 colors = skeinPrimaryButtonColors(),
             ) {
                 Text(
                     text = skeinString(
                         if (isPairingInFlight) SkeinStr.pairing_connecting_button else SkeinStr.pairing_connect_button,
                     ),
-                    style = MaterialTheme.typography.titleSmall,
+                    style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.5.sp),
                     fontWeight = FontWeight.SemiBold,
                 )
             }
@@ -504,7 +506,7 @@ private fun PairingBundlePreviewCardPreview() {
     SkeinThemeProvider(themeId = SkeinThemeId.DUSK_DARK) {
         Box(
             modifier = Modifier
-                .background(SkeinTheme.colors.background)
+                .background(SkeinTheme.colors.surfaceInset)
                 .padding(16.dp),
         ) {
             PairingBundlePreviewCard(

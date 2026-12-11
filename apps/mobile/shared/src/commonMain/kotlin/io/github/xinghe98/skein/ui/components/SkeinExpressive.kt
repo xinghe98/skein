@@ -92,7 +92,7 @@ import kotlin.math.roundToInt
 val SkeinSegmentedGap: Dp = 0.dp
 
 /** Extra bottom content padding so lists scroll cleanly past the docked iOS bottom tab bar. */
-val SkeinFloatingChromeBottomPadding: Dp = 78.dp
+val SkeinFloatingChromeBottomPadding: Dp = 74.dp
 
 /**
  * iOS Cupertino inset-grouped corner geometry: outer group corners 12.dp, inner adjacent seams 0.dp.
@@ -238,7 +238,7 @@ fun SkeinScreenHeader(
 }
 
 /**
- * Clean, backgroundless back icon button (compact 36.dp footprint, crisp 20.dp arrow, zero filled circle).
+ * Clean, backgroundless back icon button (compact 30.dp footprint, crisp 18.dp arrow, zero filled circle).
  * Avoids Material 3 clickable Surface's 48.dp background inflation while keeping tactile press micro-scale.
  */
 @Composable
@@ -247,8 +247,8 @@ fun SkeinBackButton(
     contentDescription: String,
     modifier: Modifier = Modifier,
     tint: Color = SkeinTheme.colors.text,
-    size: Dp = 36.dp,
-    iconSize: Dp = 21.dp,
+    size: Dp = 30.dp,
+    iconSize: Dp = 18.dp,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     Box(
@@ -316,7 +316,7 @@ fun SkeinCompactSurface(
 }
 
 /**
- * Compact circular icon button (`36.dp` default), with tactile press scale and optional badge count.
+ * Compact circular icon button (`30.dp` default), with tactile press scale and optional badge count.
  * Uses a direct clipped Box instead of Material 3 clickable Surface so small icon buttons never
  * inflate their painted background circle to 48.dp.
  */
@@ -326,8 +326,8 @@ fun SkeinTonalCircleButton(
     contentDescription: String?,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    size: Dp = 36.dp,
-    iconSize: Dp = 18.dp,
+    size: Dp = 30.dp,
+    iconSize: Dp = 15.dp,
     enabled: Boolean = true,
     containerColor: Color = SkeinTheme.tokens.secondaryBtnBg,
     contentColor: Color = SkeinTheme.colors.text,
@@ -697,7 +697,7 @@ fun SkeinProjectTile(
 }
 
 /**
- * Compact iOS filter pill (`30.dp` height, monochrome primary fill when selected,
+ * Compact iOS filter pill (`26.dp` height, monochrome primary fill when selected,
  * `0.5.dp` hairline border on cardBg when unselected).
  */
 @Composable
@@ -733,10 +733,10 @@ fun SkeinActionPill(
     ) {
         Row(
             modifier = Modifier
-                .heightIn(min = 30.dp)
-                .padding(horizontal = 11.dp, vertical = 5.dp),
+                .heightIn(min = 26.dp)
+                .padding(horizontal = 9.dp, vertical = 3.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             if (leadingContent != null) {
                 leadingContent()
@@ -744,12 +744,12 @@ fun SkeinActionPill(
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    modifier = Modifier.size(14.dp),
+                    modifier = Modifier.size(12.dp),
                 )
             }
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp),
+                style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp),
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 1,
                 softWrap = false,
@@ -765,11 +765,11 @@ fun SkeinActionPill(
                                 colors.surfaceInset
                             },
                         )
-                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                        .padding(horizontal = 4.dp, vertical = 0.5.dp),
                 ) {
                     Text(
                         text = "$count",
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                         color = if (selected) fg else colors.textMuted,
                         maxLines = 1,
                         softWrap = false,
@@ -781,7 +781,7 @@ fun SkeinActionPill(
 }
 
 /**
- * iOS `UISegmentedControl` switcher (`34.dp` rounded-9 track + spring-animated rounded-7 thumb).
+ * iOS `UISegmentedControl` switcher (`28.dp` rounded-8 track + spring-animated rounded-6 thumb).
  */
 @Composable
 fun SkeinSlidingPillBar(
@@ -789,7 +789,7 @@ fun SkeinSlidingPillBar(
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
-    height: Dp = 34.dp,
+    height: Dp = 28.dp,
     badgeCounts: List<Int> = emptyList(),
     leadingGlyphs: List<String?> = emptyList(),
     leadingIcons: List<(@Composable () -> Unit)?> = emptyList(),
@@ -810,8 +810,8 @@ fun SkeinSlidingPillBar(
         label = "sliding-pill-pos",
     )
 
-    val trackShape = RoundedCornerShape(9.dp)
-    val thumbShape = RoundedCornerShape(7.dp)
+    val trackShape = RoundedCornerShape(8.dp)
+    val thumbShape = RoundedCornerShape(6.dp)
     val thumbFill = if (colors.isDark) colors.surfaceHover else colors.surface
 
     Box(
@@ -896,7 +896,7 @@ fun SkeinSlidingPillBar(
                     if (!iconOnly) {
                         Text(
                             text = label,
-                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 13.sp),
+                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp),
                             fontWeight = if (emphasis > 0.5f) FontWeight.SemiBold else FontWeight.Medium,
                             color = fg,
                             maxLines = 1,
@@ -919,11 +919,11 @@ fun SkeinSlidingPillBar(
                             modifier = Modifier
                                 .clip(CircleShape)
                                 .background(tokens.secondaryBtnBg)
-                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                                .padding(horizontal = 4.dp, vertical = 0.5.dp),
                         ) {
                             Text(
                                 text = "$badge",
-                                style = MaterialTheme.typography.labelSmall,
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                                 color = colors.activeControlTint,
                                 maxLines = 1,
                                 softWrap = false,
@@ -996,7 +996,7 @@ data class SkeinFloatingNavItem(
 
 /**
  * iOS Cupertino docked bottom tab bar (`UITabBar`) with `0.5.dp` top hairline border,
- * compact `50.dp` row height, zero pill blob, and edge-to-edge safe-area background extension.
+ * compact `48.dp` row height, zero pill blob, and edge-to-edge safe-area background extension.
  */
 @Composable
 fun SkeinFloatingNavBar(
@@ -1024,7 +1024,7 @@ fun SkeinFloatingNavBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .height(50.dp)
+                .height(48.dp)
                 .padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -1064,7 +1064,7 @@ fun SkeinFloatingNavBar(
                                 imageVector = item.icon,
                                 contentDescription = null,
                                 tint = fg,
-                                modifier = Modifier.size(22.dp),
+                                modifier = Modifier.size(20.dp),
                             )
                         }
                     } else {
@@ -1072,14 +1072,14 @@ fun SkeinFloatingNavBar(
                             imageVector = item.icon,
                             contentDescription = null,
                             tint = fg,
-                            modifier = Modifier.size(22.dp),
+                            modifier = Modifier.size(20.dp),
                         )
                     }
                     Text(
                         text = item.label,
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontFamily = MaterialTheme.typography.labelMedium.fontFamily,
-                            fontSize = 10.5.sp,
+                            fontSize = 10.sp,
                             lineHeight = 12.sp,
                         ),
                         fontWeight = if (item.selected) FontWeight.SemiBold else FontWeight.Normal,

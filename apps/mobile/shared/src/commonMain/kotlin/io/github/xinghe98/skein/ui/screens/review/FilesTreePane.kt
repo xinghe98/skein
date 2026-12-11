@@ -1,6 +1,7 @@
 package io.github.xinghe98.skein.ui.screens.review
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,8 +14,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Comment
@@ -44,7 +47,9 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.skeinString
 import io.github.xinghe98.skein.protocol.DiffFileStat
@@ -56,13 +61,12 @@ import io.github.xinghe98.skein.state.SkeinUiState
 import io.github.xinghe98.skein.ui.components.DiffStatsText
 import io.github.xinghe98.skein.ui.components.SkeinCompactSurface
 import io.github.xinghe98.skein.ui.components.SkeinEmptyState
-import io.github.xinghe98.skein.ui.components.SkeinIconTile
 import io.github.xinghe98.skein.ui.components.SkeinPill
 import io.github.xinghe98.skein.ui.components.SkeinSectionHeader
-import io.github.xinghe98.skein.ui.components.SkeinSegmentedGroup
 import io.github.xinghe98.skein.ui.components.SkeinSegmentedRow
 import io.github.xinghe98.skein.ui.components.SkeinSlidingPillBar
 import io.github.xinghe98.skein.ui.components.SkeinTonalCircleButton
+import io.github.xinghe98.skein.ui.components.skeinSegmentShape
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.SkeinTokens
@@ -158,73 +162,97 @@ fun FilesTreePane(
             .fillMaxSize()
             .background(colors.background),
     ) {
-        // CircleShape tonal search bar + Smart | A-Z sliding switcher + Refresh
+        // Compact iOS search bar + inline refresh & Smart | A-Z sliding switcher
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(44.dp),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Row(
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = colors.surfaceHover,
+                    border = BorderStroke(0.5.dp, tokens.hairlineBorder),
                     modifier = Modifier
-                        .fillMaxSize()
-                        .padding(start = 14.dp, end = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        .weight(1f)
+                        .height(30.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Search,
-                        contentDescription = null,
-                        tint = colors.textMuted,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Box(
-                        modifier = Modifier.weight(1f),
-                        contentAlignment = Alignment.CenterStart,
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(start = 8.dp, end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
-                        if (searchQuery.isEmpty()) {
-                            Text(
-                                text = skeinString(SkeinStr.common_search),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.textMuted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                        Icon(
+                            imageVector = Icons.Outlined.Search,
+                            contentDescription = null,
+                            tint = colors.textMuted,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Box(
+                            modifier = Modifier.weight(1f),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            if (searchQuery.isEmpty()) {
+                                Text(
+                                    text = skeinString(SkeinStr.common_search),
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontSize = 12.5.sp,
+                                        lineHeight = 16.sp,
+                                    ),
+                                    color = colors.textMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            BasicTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodySmall.copy(
+                                    fontSize = 12.5.sp,
+                                    lineHeight = 16.sp,
+                                    color = colors.text,
+                                ),
+                                cursorBrush = SolidColor(colors.activeControlTint),
+                                modifier = Modifier.fillMaxWidth(),
                             )
                         }
-                        BasicTextField(
-                            value = searchQuery,
-                            onValueChange = { searchQuery = it },
-                            singleLine = true,
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.text),
-                            cursorBrush = SolidColor(colors.accent),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+                        if (searchQuery.isNotEmpty()) {
+                            SkeinTonalCircleButton(
+                                icon = Icons.Outlined.Close,
+                                contentDescription = skeinString(SkeinStr.common_clear),
+                                onClick = { searchQuery = "" },
+                                size = 22.dp,
+                                iconSize = 13.dp,
+                                containerColor = Color.Transparent,
+                                contentColor = colors.textMuted,
+                            )
+                        }
                     }
-                    if (searchQuery.isNotEmpty()) {
-                        SkeinTonalCircleButton(
-                            icon = Icons.Outlined.Close,
-                            contentDescription = skeinString(SkeinStr.common_clear),
-                            onClick = { searchQuery = "" },
-                            size = 28.dp,
-                            iconSize = 15.dp,
-                            containerColor = Color.Transparent,
-                            contentColor = colors.textMuted,
-                        )
-                    }
+                }
+
+                if (canRefresh) {
+                    SkeinTonalCircleButton(
+                        icon = Icons.Outlined.Refresh,
+                        contentDescription = skeinString(SkeinStr.common_refresh),
+                        onClick = { actions.onRefreshDiff(hostId, worktreeId) },
+                        size = 28.dp,
+                        iconSize = 14.dp,
+                    )
                 }
             }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 val modes = listOf(DiffOrderMode.SMART, DiffOrderMode.ALPHA)
                 SkeinSlidingPillBar(
@@ -234,25 +262,20 @@ fun FilesTreePane(
                     ),
                     selectedIndex = modes.indexOf(uiState.diffOrder).coerceAtLeast(0),
                     onSelect = { idx -> actions.onSetDiffOrder(modes[idx]) },
-                    height = 38.dp,
-                    modifier = Modifier.weight(1f),
+                    height = 26.dp,
+                    modifier = Modifier.width(156.dp),
                 )
 
-                SkeinPill(
-                    label = filteredFiles.size.toString(),
-                    accentColor = colors.accent,
-                    monospace = true,
+                Text(
+                    text = filteredFiles.size.toString(),
+                    color = colors.textMuted,
+                    style = SkeinTypographyTokens.monoSmall.copy(
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp,
+                    ),
+                    maxLines = 1,
+                    softWrap = false,
                 )
-
-                if (canRefresh) {
-                    SkeinTonalCircleButton(
-                        icon = Icons.Outlined.Refresh,
-                        contentDescription = skeinString(SkeinStr.common_refresh),
-                        onClick = { actions.onRefreshDiff(hostId, worktreeId) },
-                        size = 34.dp,
-                        iconSize = 17.dp,
-                    )
-                }
             }
         }
 
@@ -271,25 +294,30 @@ fun FilesTreePane(
                         {
                             SkeinCompactSurface(
                                 onClick = { actions.onRefreshDiff(hostId, worktreeId) },
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                shape = RoundedCornerShape(8.dp),
+                                color = tokens.secondaryBtnBg,
                                 contentColor = colors.text,
+                                border = BorderStroke(0.5.dp, tokens.hairlineBorder),
                             ) {
                                 Row(
                                     modifier = Modifier
-                                        .defaultMinSize(minHeight = 36.dp)
-                                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                                        .defaultMinSize(minHeight = 28.dp)
+                                        .padding(horizontal = 10.dp, vertical = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                                 ) {
                                     Icon(
                                         imageVector = Icons.Outlined.Refresh,
                                         contentDescription = null,
-                                        modifier = Modifier.size(15.dp),
+                                        modifier = Modifier.size(13.dp),
                                     )
                                     Text(
                                         text = skeinString(SkeinStr.common_refresh),
-                                        style = MaterialTheme.typography.labelLarge,
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontSize = 12.sp,
+                                            lineHeight = 15.sp,
+                                        ),
+                                        fontWeight = FontWeight.Medium,
                                         maxLines = 1,
                                         softWrap = false,
                                     )
@@ -364,11 +392,10 @@ fun FilesTreePane(
                             enter = SkeinMotion.expandEnter(reducedMotion),
                             exit = SkeinMotion.collapseExit(reducedMotion),
                         ) {
-                            SkeinSegmentedGroup(
+                            FilesInsetGroup(
                                 count = entries.size,
                                 horizontalPadding = 12.dp,
-                                outerRadius = 22.dp,
-                                innerRadius = 6.dp,
+                                outerRadius = 10.dp,
                             ) { idx, shape ->
                                 val entry = entries[idx]
                                 DiffFileSegmentedRow(
@@ -378,6 +405,7 @@ fun FilesTreePane(
                                     mutedStyle = isMutedTier,
                                     annotationCount = notesCountByFile[entry.stat.path] ?: 0,
                                     hasOverlap = entry.stat.path in overlapPaths,
+                                    showBottomDivider = idx < entries.lastIndex,
                                     onClick = { onOpenFileInDiff(entry.stat.path) },
                                 )
                             }
@@ -390,14 +418,13 @@ fun FilesTreePane(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
-                contentPadding = PaddingValues(vertical = 8.dp),
+                contentPadding = PaddingValues(vertical = 6.dp),
             ) {
                 item(key = "alpha-files-group") {
-                    SkeinSegmentedGroup(
+                    FilesInsetGroup(
                         count = filteredFiles.size,
                         horizontalPadding = 12.dp,
-                        outerRadius = 22.dp,
-                        innerRadius = 6.dp,
+                        outerRadius = 10.dp,
                     ) { idx, shape ->
                         val entry = filteredFiles[idx]
                         DiffFileSegmentedRow(
@@ -407,10 +434,38 @@ fun FilesTreePane(
                             mutedStyle = entry.importance == ProtocolConstants.DIFF_IMPORTANCE_MUTED,
                             annotationCount = notesCountByFile[entry.stat.path] ?: 0,
                             hasOverlap = entry.stat.path in overlapPaths,
+                            showBottomDivider = idx < filteredFiles.lastIndex,
                             onClick = { onOpenFileInDiff(entry.stat.path) },
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FilesInsetGroup(
+    count: Int,
+    horizontalPadding: Dp = 12.dp,
+    outerRadius: Dp = 10.dp,
+    item: @Composable (index: Int, shape: Shape) -> Unit,
+) {
+    if (count <= 0) return
+    val tokens = SkeinTheme.tokens
+    val groupShape = RoundedCornerShape(outerRadius)
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = horizontalPadding)
+            .clip(groupShape),
+        shape = groupShape,
+        color = SkeinTheme.cardBg,
+        border = BorderStroke(0.5.dp, tokens.hairlineBorder),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            for (i in 0 until count) {
+                item(i, skeinSegmentShape(i, count, outer = outerRadius, inner = 0.dp))
             }
         }
     }
@@ -424,6 +479,7 @@ private fun DiffFileSegmentedRow(
     mutedStyle: Boolean,
     annotationCount: Int,
     hasOverlap: Boolean,
+    showBottomDivider: Boolean,
     onClick: () -> Unit,
 ) {
     val colors = SkeinTheme.colors
@@ -449,25 +505,30 @@ private fun DiffFileSegmentedRow(
         } else {
             SkeinTheme.cardBg
         },
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+        showBottomDivider = showBottomDivider,
+        dividerStartIndent = 38.dp,
         onClick = onClick,
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Box(contentAlignment = Alignment.BottomEnd) {
-                SkeinIconTile(
-                    icon = Icons.Outlined.Description,
-                    tint = statusTint,
-                    size = 38.dp,
-                    iconSize = 18.dp,
-                    cornerRadius = 12.dp,
+            Box(
+                modifier = Modifier.size(24.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Description,
+                    contentDescription = null,
+                    tint = secondaryTextColor,
+                    modifier = Modifier.size(15.dp),
                 )
                 Box(
                     modifier = Modifier
-                        .size(8.dp)
+                        .align(Alignment.BottomEnd)
+                        .size(6.dp)
                         .clip(CircleShape)
                         .background(statusTint),
                 )
@@ -484,7 +545,10 @@ private fun DiffFileSegmentedRow(
                     Text(
                         text = baseName,
                         color = primaryTextColor,
-                        style = MaterialTheme.typography.titleSmall,
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontSize = 13.sp,
+                            lineHeight = 17.sp,
+                        ),
                         fontWeight = if (mutedStyle) FontWeight.Medium else FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -495,7 +559,7 @@ private fun DiffFileSegmentedRow(
                             imageVector = Icons.Outlined.WarningAmber,
                             contentDescription = null,
                             tint = colors.badgeWarning,
-                            modifier = Modifier.size(14.dp),
+                            modifier = Modifier.size(13.dp),
                         )
                     }
                 }
@@ -503,7 +567,10 @@ private fun DiffFileSegmentedRow(
                     Text(
                         text = truncatePathMiddle(dirPath, maxChars = 44),
                         color = secondaryTextColor,
-                        style = SkeinTypographyTokens.monoSmall,
+                        style = SkeinTypographyTokens.monoSmall.copy(
+                            fontSize = 11.sp,
+                            lineHeight = 14.sp,
+                        ),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -527,23 +594,24 @@ private fun DiffFileSegmentedRow(
             if (annotationCount > 0) {
                 Surface(
                     shape = CircleShape,
-                    color = lerp(colors.surfaceInset, colors.accent, 0.16f),
+                    color = tokens.secondaryBtnBg,
+                    border = BorderStroke(0.5.dp, tokens.hairlineBorder),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Outlined.Comment,
                             contentDescription = null,
-                            tint = colors.accent,
-                            modifier = Modifier.size(11.dp),
+                            tint = colors.textMuted,
+                            modifier = Modifier.size(10.dp),
                         )
                         Text(
                             text = annotationCount.toString(),
-                            color = colors.accent,
-                            style = SkeinTypographyTokens.monoSmall,
+                            color = colors.text,
+                            style = SkeinTypographyTokens.monoSmall.copy(fontSize = 10.5.sp),
                         )
                     }
                 }

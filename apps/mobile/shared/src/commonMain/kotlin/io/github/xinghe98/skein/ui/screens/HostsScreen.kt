@@ -84,6 +84,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -157,7 +158,7 @@ fun HostsScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.background),
+            .background(colors.surfaceInset),
     ) {
         LazyColumn(
             state = listState,
@@ -176,8 +177,8 @@ fun HostsScreen(
                             icon = Icons.Outlined.Add,
                             contentDescription = skeinString(SkeinStr.hosts_add_manual),
                             onClick = { showManualDialog = true },
-                            size = 34.dp,
-                            iconSize = 18.dp,
+                            size = 30.dp,
+                            iconSize = 15.dp,
                             containerColor = tokens.secondaryBtnBg,
                             contentColor = colors.text,
                         )
@@ -185,8 +186,8 @@ fun HostsScreen(
                             icon = Icons.Outlined.QrCodeScanner,
                             contentDescription = skeinString(SkeinStr.hosts_pair_action),
                             onClick = actions.onOpenPairing,
-                            size = 34.dp,
-                            iconSize = 17.dp,
+                            size = 30.dp,
+                            iconSize = 15.dp,
                             containerColor = tokens.primaryBtnBg,
                             contentColor = tokens.primaryBtnText,
                         )
@@ -309,7 +310,7 @@ fun HostsScreen(
             }
         }
 
-        SkeinStatusBarScrim(scrolled = scrolled)
+        SkeinStatusBarScrim(scrolled = scrolled, color = colors.surfaceInset)
     }
 
     if (showManualDialog) {
@@ -613,13 +614,13 @@ private fun HostSegmentedRow(
                     ) {
                         Box(
                             modifier = Modifier
-                                .heightIn(min = 30.dp)
-                                .padding(horizontal = 11.dp, vertical = 5.dp),
+                                .heightIn(min = 26.dp)
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
                                 text = skeinString(SkeinStr.hosts_disconnect),
-                                style = MaterialTheme.typography.labelMedium,
+                                style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp),
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                                 softWrap = false,
@@ -635,14 +636,14 @@ private fun HostSegmentedRow(
                             contentColor = colors.textMuted,
                         ) {
                             Box(
-                                modifier = Modifier.size(30.dp),
+                                modifier = Modifier.size(28.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.MoreHoriz,
                                     contentDescription = skeinString(SkeinStr.thread_action_more),
                                     tint = colors.text,
-                                    modifier = Modifier.size(17.dp),
+                                    modifier = Modifier.size(15.dp),
                                 )
                             }
                         }
@@ -728,13 +729,13 @@ private fun HostSegmentedRow(
                 ) {
                     Box(
                         modifier = Modifier
-                            .heightIn(min = 30.dp)
-                            .padding(horizontal = 12.dp, vertical = 5.dp),
+                            .heightIn(min = 26.dp)
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             text = skeinString(SkeinStr.hosts_connect),
-                            style = MaterialTheme.typography.labelMedium,
+                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp),
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             softWrap = false,
@@ -833,15 +834,15 @@ private fun PairedDevicesDialog(
                             icon = Icons.Outlined.Refresh,
                             contentDescription = skeinString(SkeinStr.common_refresh),
                             onClick = onRefresh,
-                            size = 32.dp,
-                            iconSize = 16.dp,
+                            size = 30.dp,
+                            iconSize = 15.dp,
                         )
                         SkeinTonalCircleButton(
                             icon = Icons.Outlined.Close,
                             contentDescription = skeinString(SkeinStr.common_close),
                             onClick = onDismiss,
-                            size = 32.dp,
-                            iconSize = 16.dp,
+                            size = 30.dp,
+                            iconSize = 15.dp,
                         )
                     }
 
@@ -880,6 +881,7 @@ private fun HostPillActionButton(
     modifier: Modifier = Modifier,
     icon: ImageVector? = null,
     border: BorderStroke? = null,
+    minHeight: Dp = 38.dp,
 ) {
     SkeinCompactSurface(
         onClick = onClick,
@@ -891,8 +893,8 @@ private fun HostPillActionButton(
     ) {
         Row(
             modifier = Modifier
-                .defaultMinSize(minHeight = 38.dp)
-                .padding(horizontal = 13.dp, vertical = 8.dp),
+                .heightIn(min = minHeight)
+                .padding(horizontal = 12.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
         ) {
@@ -905,7 +907,7 @@ private fun HostPillActionButton(
             }
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelLarge,
+                style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 softWrap = false,
@@ -970,6 +972,7 @@ private fun PairedClientRow(
                     containerColor = lerp(SkeinTheme.cardBg, tokens.statusFailed, 0.14f),
                     contentColor = tokens.statusFailed,
                     onClick = onRevoke,
+                    minHeight = 30.dp,
                 )
             }
         }
@@ -1051,8 +1054,8 @@ private fun ManualHostDialog(
                             icon = Icons.Outlined.Close,
                             contentDescription = skeinString(SkeinStr.common_close),
                             onClick = onDismiss,
-                            size = 32.dp,
-                            iconSize = 16.dp,
+                            size = 30.dp,
+                            iconSize = 15.dp,
                         )
                     }
 
@@ -1130,9 +1133,8 @@ private fun ManualHostDialog(
                             containerColor = tokens.secondaryBtnBg,
                             contentColor = colors.text,
                             onClick = onDismiss,
-                            modifier = Modifier
-                                .weight(1f)
-                                .defaultMinSize(minHeight = 44.dp),
+                            minHeight = 36.dp,
+                            modifier = Modifier.weight(1f),
                         )
                         Button(
                             onClick = { onSubmit(name, mode, address, token) },
@@ -1140,14 +1142,15 @@ private fun ManualHostDialog(
                             interactionSource = submitInteraction,
                             modifier = Modifier
                                 .weight(1f)
-                                .defaultMinSize(minHeight = 44.dp)
+                                .heightIn(min = 36.dp)
                                 .skeinPressScale(submitInteraction, pressedScale = 0.97f),
                             shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
                             colors = skeinPrimaryButtonColors(),
                         ) {
                             Text(
                                 text = skeinString(SkeinStr.hosts_manual_submit),
-                                style = MaterialTheme.typography.labelLarge,
+                                style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
                                 fontWeight = FontWeight.SemiBold,
                             )
                         }
@@ -1282,8 +1285,8 @@ private fun PairInviteQrDialog(
                             icon = Icons.Outlined.Close,
                             contentDescription = skeinString(SkeinStr.common_close),
                             onClick = onDismiss,
-                            size = 32.dp,
-                            iconSize = 16.dp,
+                            size = 30.dp,
+                            iconSize = 15.dp,
                         )
                     }
 
@@ -1315,13 +1318,11 @@ private fun PairInviteQrDialog(
                                 val label = compactWssAddressLabel(candidate)
                                 if (label.isNotBlank()) {
                                     val isSelected = candidate == selectedWssUrl
-                                    val chipInteraction = remember(candidate) { MutableInteractionSource() }
-                                    Surface(
+                                    SkeinCompactSurface(
                                         onClick = {
                                             selectedWssUrl = candidate
                                             copiedJson = false
                                         },
-                                        interactionSource = chipInteraction,
                                         shape = RoundedCornerShape(8.dp),
                                         color = if (isSelected) tokens.primaryBtnBg else colors.surfaceInset,
                                         contentColor = if (isSelected) tokens.primaryBtnText else colors.textMuted,
@@ -1329,12 +1330,12 @@ private fun PairInviteQrDialog(
                                             width = 0.5.dp,
                                             color = if (isSelected) tokens.primaryBtnBg else tokens.hairlineBorder,
                                         ),
-                                        modifier = Modifier
-                                            .defaultMinSize(minHeight = 36.dp)
-                                            .skeinPressScale(chipInteraction, pressedScale = 0.97f),
+                                        pressedScale = 0.97f,
                                     ) {
                                         Box(
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                            modifier = Modifier
+                                                .heightIn(min = 28.dp)
+                                                .padding(horizontal = 10.dp, vertical = 5.dp),
                                             contentAlignment = Alignment.Center,
                                         ) {
                                             Text(
@@ -1403,8 +1404,8 @@ private fun PairInviteQrDialog(
                                     clipboard.copyText("skein-code", bundle.oneTimeCode)
                                     copiedCode = true
                                 },
-                                size = 34.dp,
-                                iconSize = 16.dp,
+                                size = 30.dp,
+                                iconSize = 15.dp,
                                 containerColor = tokens.secondaryBtnBg,
                                 contentColor = if (copiedCode) tokens.statusDone else colors.text,
                             )
@@ -1426,9 +1427,8 @@ private fun PairInviteQrDialog(
                                 clipboard.copyText("skein-pairing-bundle", bundleJson)
                                 copiedJson = true
                             },
-                            modifier = Modifier
-                                .weight(1f)
-                                .defaultMinSize(minHeight = 44.dp),
+                            minHeight = 36.dp,
+                            modifier = Modifier.weight(1f),
                         )
 
                         Button(
@@ -1436,21 +1436,21 @@ private fun PairInviteQrDialog(
                             interactionSource = regenInteraction,
                             modifier = Modifier
                                 .weight(1f)
-                                .defaultMinSize(minHeight = 44.dp)
+                                .heightIn(min = 36.dp)
                                 .skeinPressScale(regenInteraction, pressedScale = 0.97f),
                             shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
                             colors = skeinPrimaryButtonColors(),
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.Refresh,
                                 contentDescription = null,
-                                modifier = Modifier.size(16.dp),
+                                modifier = Modifier.size(15.dp),
                             )
                             Spacer(modifier = Modifier.size(6.dp))
                             Text(
                                 text = skeinString(SkeinStr.hosts_invite_regenerate),
-                                style = MaterialTheme.typography.labelLarge,
+                                style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                                 softWrap = false,

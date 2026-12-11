@@ -71,10 +71,15 @@ class SkeinThemeWcagTest {
         return Color(r / 255f, g / 255f, b / 255f, 1f)
     }
 
-    private fun toHex(color: Color): String {
+    private fun toRgb8(color: Color): Triple<Int, Int, Int> {
         val r = (color.red * 255f + 0.5f).toInt().coerceIn(0, 255)
         val g = (color.green * 255f + 0.5f).toInt().coerceIn(0, 255)
         val b = (color.blue * 255f + 0.5f).toInt().coerceIn(0, 255)
+        return Triple(r, g, b)
+    }
+
+    private fun toHex(color: Color): String {
+        val (r, g, b) = toRgb8(color)
         return String.format("#%02X%02X%02X", r, g, b)
     }
 
@@ -619,6 +624,61 @@ class SkeinThemeWcagTest {
                     "Desktop Go tokens_gen.go <-> KMP drift for ${themeId.id}.$goField",
                     toHex(kmpColor),
                     parsed[goField],
+                )
+            }
+        }
+    }
+
+    @Test
+    fun allBuiltinThemesUsePureAchromaticBaseSurfaces() {
+        SkeinThemeId.entries.forEach { themeId ->
+            val colors = skeinColorsFor(themeId)
+            val tok = colors.tokens
+            val directNeutralTokens = listOf(
+                "background" to colors.background,
+                "surface" to colors.surface,
+                "surfaceHover" to colors.surfaceHover,
+                "surfaceInset" to colors.surfaceInset,
+                "headerBg" to colors.headerBg,
+                "composerBg" to colors.composerBg,
+                "borderSubtle" to colors.borderSubtle,
+                "borderControl" to colors.borderControl,
+                "text" to colors.text,
+                "textMuted" to colors.textMuted,
+                "insetFrameBg" to tok.insetFrameBg,
+                "cardBg" to tok.cardBg,
+                "trayBg" to tok.trayBg,
+                "popoverBg" to tok.popoverBg,
+                "sliderTrackBg" to tok.sliderTrackBg,
+                "menuSelectedBg" to tok.menuSelectedBg,
+                "dropScrim" to tok.dropScrim,
+                "backdropScrim" to tok.backdropScrim,
+                "primaryBtnBg" to tok.primaryBtnBg,
+                "primaryBtnHoverBg" to tok.primaryBtnHoverBg,
+                "primaryBtnActiveBg" to tok.primaryBtnActiveBg,
+                "primaryBtnText" to tok.primaryBtnText,
+            )
+            directNeutralTokens.forEach { (label, color) ->
+                val (r, g, b) = toRgb8(color)
+                assertTrue(
+                    "${themeId.name}.$label must be pure achromatic (R==G==B), got ${toHex(color)} ($r,$g,$b)",
+                    r == g && g == b,
+                )
+            }
+
+            val oklabDerivedRamps = listOf(
+                "sidebarHoverBg" to tok.sidebarHoverBg,
+                "sidebarSelectedBg" to tok.sidebarSelectedBg,
+                "insetSidebarHoverBg" to tok.insetSidebarHoverBg,
+                "insetSidebarSelectedBg" to tok.insetSidebarSelectedBg,
+                "primaryContainer" to mixOklab(colors.surface, tok.primaryBtnBg, if (colors.isDark) 0.10f else 0.06f),
+                "secondaryContainer" to mixOklab(colors.surface, tok.primaryBtnBg, if (colors.isDark) 0.08f else 0.05f),
+            )
+            oklabDerivedRamps.forEach { (label, color) ->
+                val (r, g, b) = toRgb8(color)
+                assertTrue(
+                    "${themeId.name}.$label must stay achromatic within ±1 channel, got ${toHex(color)} ($r,$g,$b)",
+                    abs(r - g) <= 1 && abs(g - b) <= 1 && abs(r - b) <= 1,
                 )
             }
         }

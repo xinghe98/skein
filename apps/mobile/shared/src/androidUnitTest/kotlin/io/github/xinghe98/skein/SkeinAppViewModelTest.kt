@@ -99,6 +99,8 @@ class SkeinAppViewModelTest {
         var mergeResultOverride: Result<String>? = null
         var setPeerPolicyHandler: (suspend (String, String, PeerPolicy) -> Result<Unit>)? = null
         var refreshHarnessModelsHandler: (suspend (String, String, Boolean) -> Result<List<HarnessInfo>>)? = null
+        var restoreHostsHandler: (suspend (List<StoredHostRecord>) -> Unit)? = null
+        var connectHostHandler: (suspend (String) -> Result<Unit>)? = null
 
         fun updateState(block: (ClientBridgeState) -> ClientBridgeState) {
             _state.update(block)
@@ -110,6 +112,7 @@ class SkeinAppViewModelTest {
 
         override suspend fun restoreHosts(records: List<StoredHostRecord>) {
             restoredRecords += records
+            restoreHostsHandler?.invoke(records)
         }
 
         override suspend fun registerAndConnectPairing(bundleJson: String): Result<HostInfo> = runCatching {
@@ -132,6 +135,7 @@ class SkeinAppViewModelTest {
 
         override suspend fun connectHost(hostId: String): Result<Unit> {
             connectedHosts += hostId
+            connectHostHandler?.let { return it(hostId) }
             return Result.success(Unit)
         }
 
@@ -1439,6 +1443,134 @@ class SkeinAppViewModelTest {
                 vm.uiState.value.timelines[sess.id]?.messages?.map { it.content },
             )
             assertTrue(vm.uiState.value.timelines[sess.id]?.queuedTurns.orEmpty().isEmpty())
+
+            vm.close()
+        }
+
+    @Test
+    fun `first launch defaults to SESSIONS tab and displays connecting phase for persisted hosts without flashing disconnected`() =
+        runTest(UnconfinedTestDispatcher()) {
+            assertEquals(
+                listOf(MainTab.SESSIONS, MainTab.HOSTS, MainTab.APPROVALS, MainTab.SETTINGS),
+                MainTab.entries,
+            )
+
+            val wssHost = HostInfo(
+                id = "host-wss",
+                name = "lab-gpu",
+                mode = ProtocolConstants.TRANSPORT_WSS,
+                address = "wss://10.0.0.5:49280/ws",
+            )
+            val sshHost = HostInfo(
+                id = "host-ssh",
+                name = "build-box",
+                mode = ProtocolConstants.TRANSPORT_SSH,
+                address = "ssh://dev@10.0.0.6:22",
+            )
+            val tokenStore = InMemoryTokenStore(
+                listOf(
+                    StoredHostRecord(host = wssHost, token = "tok-wss", lastSeq = 15L),
+                    StoredHostRecord(host = sshHost, token = "tok-ssh", lastSeq = 7L),
+                ),
+            )
+            val restoreGate = CompletableDeferred<Unit>()
+            val wssConnectGate = CompletableDeferred<Result<Unit>>()
+            val sshConnectGate = CompletableDeferred<Result<Unit>>()
+            val client = FakeMobileClient().apply {
+                restoreHostsHandler = { restoreGate.await() }
+                connectHostHandler = { hostId ->
+                    if (hostId == wssHost.id) wssConnectGate.await() else sshConnectGate.await()
+                }
+            }
+
+            val vm = SkeinAppViewModel(
+                tokenStore = tokenStore,
+                preferences = InMemoryAppPreferences(),
+                liveClientFactory = { client },
+                scope = this,
+            )
+
+            // 1. Default tab is SESSIONS and seeded hosts immediately show connecting phases before restore completes
+            assertEquals(MainTab.SESSIONS, vm.uiState.value.currentTab)
+            assertEquals(2, vm.uiState.value.hosts.size)
+            assertEquals(
+                ProtocolConstants.PHASE_CONNECTING_WSS,
+                vm.uiState.value.hosts.first { it.host.id == wssHost.id }.phase,
+            )
+            assertEquals(
+                ProtocolConstants.PHASE_CONNECTING_SSH,
+                vm.uiState.value.hosts.first { it.host.id == sshHost.id }.phase,
+            )
+
+            // 2. Empty snapshot during initial startup preserves seeded hosts
+            client.updateState { ClientBridgeState() }
+            assertEquals(2, vm.uiState.value.hosts.size)
+            assertEquals(
+                ProtocolConstants.PHASE_CONNECTING_WSS,
+                vm.uiState.value.hosts.first { it.host.id == wssHost.id }.phase,
+            )
+
+            // 3. Intermediate restoreHosts snapshot reporting PHASE_DISCONNECTED never flashes disconnected while connecting
+            restoreGate.complete(Unit)
+            client.updateState { cur ->
+                cur.copy(
+                    snapshot = cur.snapshot.copy(
+                        hosts = listOf(
+                            HostState(host = wssHost, activeMode = wssHost.mode, phase = ProtocolConstants.PHASE_DISCONNECTED),
+                            HostState(host = sshHost, activeMode = sshHost.mode, phase = ProtocolConstants.PHASE_DISCONNECTED),
+                        ),
+                    ),
+                )
+            }
+            assertEquals(
+                ProtocolConstants.PHASE_CONNECTING_WSS,
+                vm.uiState.value.hosts.first { it.host.id == wssHost.id }.phase,
+            )
+            assertEquals(
+                ProtocolConstants.PHASE_CONNECTING_SSH,
+                vm.uiState.value.hosts.first { it.host.id == sshHost.id }.phase,
+            )
+
+            // 4. WSS host transitions to PHASE_LIVE when connect succeeds; SSH host reconciles to DISCONNECTED on failure
+            client.updateState { cur ->
+                cur.copy(
+                    snapshot = cur.snapshot.copy(
+                        hosts = listOf(
+                            HostState(host = wssHost.copy(connected = true), activeMode = wssHost.mode, phase = ProtocolConstants.PHASE_LIVE),
+                            HostState(host = sshHost, activeMode = sshHost.mode, phase = ProtocolConstants.PHASE_DISCONNECTED),
+                        ),
+                    ),
+                )
+            }
+            wssConnectGate.complete(Result.success(Unit))
+            assertEquals(
+                ProtocolConstants.PHASE_LIVE,
+                vm.uiState.value.hosts.first { it.host.id == wssHost.id }.phase,
+            )
+            assertEquals(
+                ProtocolConstants.PHASE_CONNECTING_SSH,
+                vm.uiState.value.hosts.first { it.host.id == sshHost.id }.phase,
+            )
+
+            sshConnectGate.complete(Result.failure(IllegalStateException("ERR_RELAY_UNREACHABLE")))
+            assertEquals(
+                ProtocolConstants.PHASE_DISCONNECTED,
+                vm.uiState.value.hosts.first { it.host.id == sshHost.id }.phase,
+            )
+
+            // 5. Manual reconnect shows optimistic connecting phase while dialing and reconciles in finally
+            val retryGate = CompletableDeferred<Result<Unit>>()
+            client.connectHostHandler = { retryGate.await() }
+            vm.connectHost(sshHost.id)
+            assertEquals(
+                ProtocolConstants.PHASE_CONNECTING_SSH,
+                vm.uiState.value.hosts.first { it.host.id == sshHost.id }.phase,
+            )
+            retryGate.complete(Result.failure(IllegalStateException("dial timeout")))
+            assertEquals(
+                ProtocolConstants.PHASE_DISCONNECTED,
+                vm.uiState.value.hosts.first { it.host.id == sshHost.id }.phase,
+            )
 
             vm.close()
         }

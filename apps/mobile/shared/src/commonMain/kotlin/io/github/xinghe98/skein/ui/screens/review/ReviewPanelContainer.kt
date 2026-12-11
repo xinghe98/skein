@@ -1,6 +1,7 @@
 package io.github.xinghe98.skein.ui.screens.review
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -40,6 +41,7 @@ fun ReviewPanelContainer(
     modifier: Modifier = Modifier,
 ) {
     val colors = SkeinTheme.colors
+    val tokens = SkeinTheme.tokens
     val reducedMotion = rememberReducedMotion()
 
     var activeTab by rememberSaveable(sessionId) { mutableStateOf(ReviewPanelTab.DIFF) }
@@ -61,7 +63,7 @@ fun ReviewPanelContainer(
     val pendingNotesCount = uiState.pendingAnnotationsBySession[sessionId].orEmpty().size
 
     val containerShape = if (uiState.insetCards) {
-        RoundedCornerShape(24.dp)
+        RoundedCornerShape(12.dp)
     } else {
         RoundedCornerShape(0.dp)
     }
@@ -81,6 +83,7 @@ fun ReviewPanelContainer(
             .clip(containerShape),
         shape = containerShape,
         color = if (uiState.insetCards) SkeinTheme.cardBg else colors.background,
+        border = if (uiState.insetCards) BorderStroke(0.5.dp, tokens.hairlineBorder) else null,
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             SkeinSlidingPillBar(
@@ -89,10 +92,11 @@ fun ReviewPanelContainer(
                 onSelect = { idx ->
                     activeTab = ReviewPanelTab.entries.getOrElse(idx) { ReviewPanelTab.DIFF }
                 },
+                height = 28.dp,
                 badgeCounts = listOf(pendingNotesCount, filesCount, 0),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
             )
 
             AnimatedContent(

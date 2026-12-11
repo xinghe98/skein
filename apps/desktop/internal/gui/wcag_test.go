@@ -434,3 +434,115 @@ search_highlight_bg = "#eab3083d"
 		}
 	}
 }
+
+func TestBuiltinThemesHaveAchromaticBaseSurfaces(t *testing.T) {
+	absDiff := func(a, b uint8) int {
+		if a >= b {
+			return int(a - b)
+		}
+		return int(b - a)
+	}
+	assertExactAchromatic := func(themeName, tokenName string, c style.Color) {
+		t.Helper()
+		srgb := c.SRGB()
+		if srgb.R != srgb.G || srgb.G != srgb.B {
+			t.Errorf("theme %q %s is not strictly achromatic (R==G==B): got R=%d G=%d B=%d A=%d",
+				themeName, tokenName, srgb.R, srgb.G, srgb.B, srgb.A)
+		}
+	}
+	assertRampAchromatic := func(themeName, tokenName string, c style.Color) {
+		t.Helper()
+		srgb := c.SRGB()
+		if absDiff(srgb.R, srgb.G) > 1 || absDiff(srgb.G, srgb.B) > 1 || absDiff(srgb.R, srgb.B) > 1 {
+			t.Errorf("theme %q %s exceeds achromatic ramp tolerance (|channel diff| <= 1): got R=%d G=%d B=%d A=%d",
+				themeName, tokenName, srgb.R, srgb.G, srgb.B, srgb.A)
+		}
+	}
+
+	genThemes := gui.GeneratedOrderedThemes()
+	builtins := gui.BuiltinThemes()
+	if len(genThemes) != 6 || len(builtins) != 6 {
+		t.Fatalf("expected 6 generated and 6 built-in themes, got %d and %d", len(genThemes), len(builtins))
+	}
+
+	for _, gp := range genThemes {
+		directGen := []struct {
+			name string
+			hex  string
+		}{
+			{"Generated.Background", gp.Background},
+			{"Generated.Surface", gp.Surface},
+			{"Generated.SurfaceHover", gp.SurfaceHover},
+			{"Generated.SurfaceInset", gp.SurfaceInset},
+			{"Generated.HeaderBg", gp.HeaderBg},
+			{"Generated.ComposerBg", gp.ComposerBg},
+			{"Generated.InsetFrameBg", gp.InsetFrameBg},
+			{"Generated.PopoverBg", gp.PopoverBg},
+			{"Generated.SliderTrackBg", gp.SliderTrackBg},
+			{"Generated.BorderSubtle", gp.BorderSubtle},
+			{"Generated.BorderControl", gp.BorderControl},
+			{"Generated.Text", gp.Text},
+			{"Generated.TextMuted", gp.TextMuted},
+			{"Generated.AccentText", gp.AccentText},
+		}
+		for _, item := range directGen {
+			assertExactAchromatic(gp.Name, item.name, style.Hex(item.hex))
+		}
+	}
+
+	for _, spec := range builtins {
+		u := spec.UI
+		tok := spec.Tokens
+
+		directTokens := []struct {
+			name string
+			col  style.Color
+		}{
+			{"UI.Background", u.Background},
+			{"UI.Surface", u.Surface},
+			{"UI.SurfaceHover", u.SurfaceHover},
+			{"UI.Border", u.Border},
+			{"UI.Text", u.Text},
+			{"UI.TextMuted", u.TextMuted},
+			{"SidebarBg", spec.SidebarBg},
+			{"HeaderBg", spec.HeaderBg},
+			{"ComposerBg", spec.ComposerBg},
+			{"Tokens.InsetFrameBg", tok.InsetFrameBg},
+			{"Tokens.CardBg", tok.CardBg},
+			{"Tokens.TrayBg", tok.TrayBg},
+			{"Tokens.PopoverBg", tok.PopoverBg},
+			{"Tokens.SliderTrackBg", tok.SliderTrackBg},
+			{"Tokens.HairlineBorder", tok.HairlineBorder},
+			{"Tokens.MenuSelectedBg", tok.MenuSelectedBg},
+			{"Tokens.DropScrim", tok.DropScrim},
+			{"Tokens.BackdropScrim", tok.BackdropScrim},
+			{"Tokens.ComposerShadow", tok.ComposerShadow},
+			{"Tokens.ModalShadow", tok.ModalShadow},
+			{"Tokens.PrimaryBtnBg", tok.PrimaryBtnBg},
+			{"Tokens.PrimaryBtnHoverBg", tok.PrimaryBtnHoverBg},
+			{"Tokens.PrimaryBtnActiveBg", tok.PrimaryBtnActiveBg},
+			{"Tokens.PrimaryBtnText", tok.PrimaryBtnText},
+			{"Tokens.SecondaryBtnBg", tok.SecondaryBtnBg},
+			{"Tokens.SecondaryBtnHover", tok.SecondaryBtnHover},
+			{"Tokens.SecondaryBtnActive", tok.SecondaryBtnActive},
+		}
+		for _, item := range directTokens {
+			assertExactAchromatic(spec.Name, item.name, item.col)
+		}
+
+		derivedRamps := []struct {
+			name string
+			col  style.Color
+		}{
+			{"Tokens.SidebarHoverBg", tok.SidebarHoverBg},
+			{"Tokens.SidebarSelectedBg", tok.SidebarSelectedBg},
+			{"Tokens.InsetSidebarHoverBg", tok.InsetSidebarHoverBg},
+			{"Tokens.InsetSidebarSelectedBg", tok.InsetSidebarSelectedBg},
+			{"Tokens.MutedFileText", tok.MutedFileText},
+			{"Tokens.StatusMuted", tok.StatusMuted},
+		}
+		for _, item := range derivedRamps {
+			assertRampAchromatic(spec.Name, item.name, item.col)
+		}
+	}
+}

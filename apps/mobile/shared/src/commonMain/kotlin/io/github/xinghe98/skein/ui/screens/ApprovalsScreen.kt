@@ -5,7 +5,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,6 +19,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -33,7 +33,6 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.GppGood
-import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -56,6 +55,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import io.github.xinghe98.skein.bridge.DemoPreviewBridgeClient
 import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.skeinString
@@ -75,7 +75,6 @@ import io.github.xinghe98.skein.ui.components.SkeinSegmentedRow
 import io.github.xinghe98.skein.ui.components.SkeinStatusBannerPill
 import io.github.xinghe98.skein.ui.components.SkeinStatusBarScrim
 import io.github.xinghe98.skein.ui.components.skeinInsetGroupBorder
-import io.github.xinghe98.skein.ui.components.skeinPrimaryButtonColors
 import io.github.xinghe98.skein.ui.components.skeinSegmentShape
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
@@ -83,7 +82,6 @@ import io.github.xinghe98.skein.ui.theme.SkeinThemeProvider
 import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
 import io.github.xinghe98.skein.ui.theme.Space2
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
-import io.github.xinghe98.skein.ui.theme.skeinPressScale
 import org.jetbrains.compose.ui.tooling.preview.Preview
 
 @Composable
@@ -112,7 +110,7 @@ fun ApprovalsScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.background),
+            .background(colors.surfaceInset),
     ) {
         LazyColumn(
             state = listState,
@@ -167,7 +165,7 @@ fun ApprovalsScreen(
                                     .height(4.dp)
                                     .clip(CircleShape),
                                 color = tokens.statusApproval,
-                                trackColor = colors.surfaceInset,
+                                trackColor = tokens.sliderTrackBg,
                             )
                         } else {
                             LinearProgressIndicator(
@@ -177,7 +175,7 @@ fun ApprovalsScreen(
                                     .height(4.dp)
                                     .clip(CircleShape),
                                 color = tokens.statusApproval,
-                                trackColor = colors.surfaceInset,
+                                trackColor = tokens.sliderTrackBg,
                             )
                         }
                     }
@@ -243,7 +241,7 @@ fun ApprovalsScreen(
             }
         }
 
-        SkeinStatusBarScrim(scrolled = scrolled)
+        SkeinStatusBarScrim(scrolled = scrolled, color = colors.surfaceInset)
     }
 }
 
@@ -262,7 +260,6 @@ private fun ApprovalQueueRow(
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
     val haptics = LocalHapticFeedback.current
-    val approveOnceInteraction = remember { MutableInteractionSource() }
 
     val kindLabel = when (approval.kind) {
         ProtocolConstants.APPROVAL_FILE_EDIT -> skeinString(SkeinStr.approvals_kind_file_edit)
@@ -427,30 +424,17 @@ private fun ApprovalQueueRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(Space2),
             ) {
-                Button(
+                ApprovalTonalPillButton(
+                    label = skeinString(SkeinStr.approvals_approve_once),
+                    enabled = !lockedForSync,
+                    containerColor = tokens.primaryBtnBg,
+                    contentColor = tokens.primaryBtnText,
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         onRespond(ProtocolConstants.DECISION_APPROVE_ONCE)
                     },
-                    enabled = !lockedForSync,
-                    interactionSource = approveOnceInteraction,
-                    modifier = Modifier
-                        .weight(1f)
-                        .defaultMinSize(minHeight = 40.dp)
-                        .skeinPressScale(approveOnceInteraction, pressedScale = 0.97f),
-                    shape = RoundedCornerShape(9.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                    colors = skeinPrimaryButtonColors(),
-                ) {
-                    Text(
-                        text = skeinString(SkeinStr.approvals_approve_once),
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                    modifier = Modifier.weight(1f),
+                )
 
                 ApprovalTonalPillButton(
                     label = skeinString(SkeinStr.approvals_approve_session),
@@ -499,13 +483,13 @@ private fun ApprovalTonalPillButton(
     ) {
         Box(
             modifier = Modifier
-                .defaultMinSize(minHeight = 40.dp)
-                .padding(horizontal = 8.dp, vertical = 8.dp),
+                .heightIn(min = 34.dp)
+                .padding(horizontal = 10.dp, vertical = 6.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp),
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 softWrap = false,
