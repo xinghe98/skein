@@ -186,6 +186,7 @@ import io.github.xinghe98.skein.ui.components.harnessShortName
 import io.github.xinghe98.skein.ui.components.localizedEffortLabel
 import io.github.xinghe98.skein.ui.components.resolveHarnessBrand
 import io.github.xinghe98.skein.ui.components.resolveModelBrand
+import io.github.xinghe98.skein.ui.components.skeinDisabledGrayscale
 import io.github.xinghe98.skein.ui.components.skeinPrimaryButtonColors
 import io.github.xinghe98.skein.ui.screens.review.DiffReviewPane
 import io.github.xinghe98.skein.ui.screens.review.EditablePlanPane
@@ -1290,12 +1291,14 @@ fun ThreadWorkspaceScreen(
             (liveBranch.isNotBlank() && liveBranch != targetMergeBranch)
         )
 
+    val lockWorkspaceForConnecting = uiState.isAppConnecting && showBackButton
+
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(chatCanvasBg),
     ) {
-        // Scroll-reactive header
+        // Scroll-reactive header (Back button remains active while connecting so user can return to tabs)
         ThreadDualLayerHeader(
             session = session,
             projectName = projectName,
@@ -1315,6 +1318,7 @@ fun ThreadWorkspaceScreen(
             renamingActive = renamingActive,
             renameDraft = renameDraft,
             overflowExpanded = overflowExpanded,
+            disableHeaderContent = lockWorkspaceForConnecting,
             onBack = {
                 focusManager.clearFocus(force = true)
                 onBack()
@@ -1382,6 +1386,12 @@ fun ThreadWorkspaceScreen(
             },
         )
 
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .skeinDisabledGrayscale(disabled = lockWorkspaceForConnecting),
+        ) {
         // Inline Timeline Search Bar
         AnimatedVisibility(
             visible = searchOpen && session != null,
@@ -1886,6 +1896,7 @@ fun ThreadWorkspaceScreen(
                     .fillMaxWidth(),
             )
         }
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -2206,6 +2217,7 @@ private fun ThreadDualLayerHeader(
     renamingActive: Boolean,
     renameDraft: String,
     overflowExpanded: Boolean,
+    disableHeaderContent: Boolean = false,
     onBack: () -> Unit,
     onStartRename: () -> Unit,
     onRenameDraftChange: (String) -> Unit,
@@ -2266,6 +2278,13 @@ private fun ThreadDualLayerHeader(
                     )
                 }
 
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .skeinDisabledGrayscale(disabled = disableHeaderContent),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                 if (session != null && renamingActive) {
                     Surface(
                         modifier = Modifier.weight(1f),
@@ -2529,6 +2548,7 @@ private fun ThreadDualLayerHeader(
                             }
                         }
                     }
+                }
                 }
             }
 

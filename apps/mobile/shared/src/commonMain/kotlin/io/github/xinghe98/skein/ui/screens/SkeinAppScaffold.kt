@@ -74,6 +74,8 @@ import io.github.xinghe98.skein.ui.components.SkeinFloatingNavItem
 import io.github.xinghe98.skein.ui.components.SkeinNavIconKind
 import io.github.xinghe98.skein.ui.components.SkeinNavTabGlyph
 import io.github.xinghe98.skein.ui.components.SkeinTonalCircleButton
+import io.github.xinghe98.skein.ui.components.skeinDisabledGrayscale
+import io.github.xinghe98.skein.ui.components.skeinNavTabStyle
 import io.github.xinghe98.skein.ui.components.skeinPrimaryButtonColors
 import io.github.xinghe98.skein.ui.screens.pty.RemotePtySheet
 import io.github.xinghe98.skein.ui.screens.review.ReviewPanelContainer
@@ -456,12 +458,13 @@ private fun ExpandedSkeinShell(
         lastReviewSessionId = activeSessionId
     }
 
-    val railFocusedInk = tokens.primaryBtnBg
-    val railUnfocusedInk = colors.textMuted.copy(alpha = 0.48f)
+    val navStyle = remember(colors) { skeinNavTabStyle(colors) }
+    val railFocusedInk = navStyle.focusedInk
+    val railUnfocusedInk = navStyle.unfocusedInk
     val railColors = NavigationRailItemDefaults.colors(
         selectedIconColor = railFocusedInk,
         selectedTextColor = railFocusedInk,
-        indicatorColor = tokens.menuSelectedBg,
+        indicatorColor = navStyle.activeCapsuleBg,
         unselectedIconColor = railUnfocusedInk,
         unselectedTextColor = railUnfocusedInk,
     )
@@ -493,7 +496,7 @@ private fun ExpandedSkeinShell(
                     Text(
                         text = skeinString(SkeinStr.nav_sessions),
                         fontSize = 11.sp,
-                        fontWeight = if (sessionsSelected) FontWeight.Bold else FontWeight.Normal,
+                        fontWeight = if (sessionsSelected) FontWeight.SemiBold else FontWeight.Normal,
                         maxLines = 1,
                     )
                 },
@@ -514,7 +517,7 @@ private fun ExpandedSkeinShell(
                     Text(
                         text = skeinString(SkeinStr.nav_hosts),
                         fontSize = 11.sp,
-                        fontWeight = if (hostsSelected) FontWeight.Bold else FontWeight.Normal,
+                        fontWeight = if (hostsSelected) FontWeight.SemiBold else FontWeight.Normal,
                         maxLines = 1,
                     )
                 },
@@ -548,7 +551,7 @@ private fun ExpandedSkeinShell(
                     Text(
                         text = skeinString(SkeinStr.nav_approvals),
                         fontSize = 11.sp,
-                        fontWeight = if (approvalsSelected) FontWeight.Bold else FontWeight.Normal,
+                        fontWeight = if (approvalsSelected) FontWeight.SemiBold else FontWeight.Normal,
                         maxLines = 1,
                     )
                 },
@@ -569,7 +572,7 @@ private fun ExpandedSkeinShell(
                     Text(
                         text = skeinString(SkeinStr.nav_settings),
                         fontSize = 11.sp,
-                        fontWeight = if (settingsSelected) FontWeight.Bold else FontWeight.Normal,
+                        fontWeight = if (settingsSelected) FontWeight.SemiBold else FontWeight.Normal,
                         maxLines = 1,
                     )
                 },
@@ -579,7 +582,9 @@ private fun ExpandedSkeinShell(
             Spacer(modifier = Modifier.weight(1f))
 
             Column(
-                modifier = Modifier.padding(bottom = 12.dp),
+                modifier = Modifier
+                    .padding(bottom = 12.dp)
+                    .skeinDisabledGrayscale(disabled = uiState.isAppConnecting),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
@@ -587,6 +592,7 @@ private fun ExpandedSkeinShell(
                     icon = Icons.Outlined.Search,
                     contentDescription = skeinString(SkeinStr.sidebar_picker_button),
                     onClick = actions.onOpenQuickPicker,
+                    enabled = !uiState.isAppConnecting,
                     size = 34.dp,
                     iconSize = 16.dp,
                 )
@@ -596,6 +602,7 @@ private fun ExpandedSkeinShell(
                         icon = Icons.AutoMirrored.Outlined.ViewSidebar,
                         contentDescription = skeinString(SkeinStr.thread_tab_diff),
                         onClick = onToggleReviewPanel,
+                        enabled = !uiState.isAppConnecting,
                         size = 34.dp,
                         iconSize = 16.dp,
                         containerColor = if (reviewPanelOpen) {
@@ -693,7 +700,8 @@ private fun ExpandedSkeinShell(
                             insetCards = inset,
                             modifier = Modifier
                                 .weight(1f)
-                                .fillMaxHeight(),
+                                .fillMaxHeight()
+                                .skeinDisabledGrayscale(disabled = uiState.isAppConnecting),
                         ) {
                             if (isDraftMode || activeSessionId != null) {
                                 ThreadWorkspaceScreen(
@@ -749,7 +757,8 @@ private fun ExpandedSkeinShell(
                                         insetCards = inset,
                                         modifier = Modifier
                                             .width(360.dp)
-                                            .fillMaxHeight(),
+                                            .fillMaxHeight()
+                                            .skeinDisabledGrayscale(disabled = uiState.isAppConnecting),
                                     ) {
                                         ReviewPanelContainer(
                                             sessionId = reviewSessionId,

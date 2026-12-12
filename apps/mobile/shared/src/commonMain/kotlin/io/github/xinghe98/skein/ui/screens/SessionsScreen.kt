@@ -113,6 +113,7 @@ import io.github.xinghe98.skein.ui.components.DiffStatsText
 import io.github.xinghe98.skein.ui.components.SkeinActionPill
 import io.github.xinghe98.skein.ui.components.SkeinCompactSurface
 import io.github.xinghe98.skein.ui.components.SkeinEmptyState
+import io.github.xinghe98.skein.ui.components.SkeinBottomNavBarHeight
 import io.github.xinghe98.skein.ui.components.SkeinFloatingChromeBottomPadding
 import io.github.xinghe98.skein.ui.components.SkeinOutlinedCard
 import io.github.xinghe98.skein.ui.components.SkeinPill
@@ -122,6 +123,7 @@ import io.github.xinghe98.skein.ui.components.SkeinSegmentedRow
 import io.github.xinghe98.skein.ui.components.SkeinStatusBarScrim
 import io.github.xinghe98.skein.ui.components.harnessShortName
 import io.github.xinghe98.skein.ui.components.resolveHarnessBrand
+import io.github.xinghe98.skein.ui.components.skeinDisabledGrayscale
 import io.github.xinghe98.skein.ui.components.skeinInsetGroupBorder
 import io.github.xinghe98.skein.ui.components.skeinOutlinedButtonColors
 import io.github.xinghe98.skein.ui.components.skeinPrimaryButtonColors
@@ -266,6 +268,7 @@ fun SessionsScreen(
         }
     }
 
+    val isAppConnecting = uiState.isAppConnecting
     val topContentPadding = statusBarTop + 6.dp
     val bottomContentPadding = if (compactPane) {
         60.dp
@@ -278,16 +281,13 @@ fun SessionsScreen(
             .fillMaxSize()
             .background(containerBg),
     ) {
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(
-                top = topContentPadding,
-                bottom = bottomContentPadding,
-            ),
-        ) {
-            // Unified single-line Host Connection Status Row
-            item(key = "host-connection-status") {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Host Connection Status Card stays vivid and interactive even while app is connecting
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = topContentPadding),
+            ) {
                 SessionsHostStatusRow(
                     hosts = uiState.hosts,
                     liveHostCount = liveHostCount,
@@ -304,8 +304,20 @@ fun SessionsScreen(
                 )
             }
 
-            // Compact single-row toolbar: Group/Sort dropdown pill + status filter pills
-            item(key = "toolbar-filters") {
+            LazyColumn(
+                state = listState,
+                userScrollEnabled = !isAppConnecting,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .skeinDisabledGrayscale(disabled = isAppConnecting),
+                contentPadding = PaddingValues(
+                    top = 0.dp,
+                    bottom = bottomContentPadding,
+                ),
+            ) {
+                // Compact single-row toolbar: Group/Sort dropdown pill + status filter pills
+                item(key = "toolbar-filters") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -829,6 +841,7 @@ fun SessionsScreen(
                 }
             }
         }
+        }
 
         // Status bar fade scrim as list scrolls cleanly under status bar
         SkeinStatusBarScrim(scrolled = scrolled, color = containerBg)
@@ -845,10 +858,11 @@ fun SessionsScreen(
                     } else {
                         Modifier
                             .navigationBarsPadding()
-                            .padding(bottom = 48.dp)
+                            .padding(bottom = SkeinBottomNavBarHeight)
                     },
                 )
-                .background(colors.headerBg.copy(alpha = 0.96f)),
+                .background(colors.headerBg.copy(alpha = 0.96f))
+                .skeinDisabledGrayscale(disabled = isAppConnecting),
         ) {
             Box(
                 modifier = Modifier
@@ -1039,12 +1053,6 @@ private fun LazyListScope.skeinSessionBucketItems(
     }
 }
 
-private fun isHostConnectingPhase(phase: String): Boolean =
-    phase == ProtocolConstants.PHASE_CONNECTING_LOCAL ||
-        phase == ProtocolConstants.PHASE_CONNECTING_SSH ||
-        phase == ProtocolConstants.PHASE_CONNECTING_WSS ||
-        phase == ProtocolConstants.PHASE_FALLBACK_RELAY
-
 @Composable
 private fun SessionsHostStatusRow(
     hosts: List<HostState>,
@@ -1056,7 +1064,7 @@ private fun SessionsHostStatusRow(
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
-    val activeConnectingHost = hosts.firstOrNull { isHostConnectingPhase(it.phase) || it.isSyncing }
+    val activeConnectingHost = hosts.firstOrNull { it.isConnectingOrSyncing }
     val isConnectingOrSyncing = activeConnectingHost != null
     val firstOfflineHost = if (!isConnectingOrSyncing && liveHostCount == 0) hosts.firstOrNull() else null
 

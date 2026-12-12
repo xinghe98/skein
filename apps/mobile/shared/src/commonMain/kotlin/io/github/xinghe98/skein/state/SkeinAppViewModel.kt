@@ -266,6 +266,19 @@ data class SkeinUiState(
     val isAnyHostSyncing: Boolean
         get() = syncingHosts.isNotEmpty()
 
+    val connectingHosts: List<HostState>
+        get() = hosts.filter { it.isConnectingOrSyncing }
+
+    val isAnyHostLive: Boolean
+        get() = hosts.any { it.isLive }
+
+    /**
+     * True while the app is actively attempting to connect/sync and has no live host yet.
+     * Non-host-card UI surfaces are grayed out and disabled while tabs and host cards stay active.
+     */
+    val isAppConnecting: Boolean
+        get() = !demoMode && connectingHosts.isNotEmpty() && !isAnyHostLive
+
     val syncProgressLabelArg: String
         get() {
             val host = syncingHosts.firstOrNull() ?: return ""
@@ -827,6 +840,19 @@ class SkeinAppViewModel(
     fun disconnectHost(hostId: String) {
         if (hostId.isNotBlank()) {
             mapLock.withLock { connectingHostIds.remove(hostId) }
+            _uiState.update { cur ->
+                val updatedHosts = cur.hosts.map { hs ->
+                    if (hs.host.id == hostId && hs.isConnectingOrSyncing) {
+                        hs.copy(
+                            host = hs.host.copy(connected = false),
+                            phase = ProtocolConstants.PHASE_DISCONNECTED,
+                        )
+                    } else {
+                        hs
+                    }
+                }
+                cur.copy(hosts = updatedHosts)
+            }
         }
         flushHostSeq(hostId, force = true)
         val client = activeClient ?: return

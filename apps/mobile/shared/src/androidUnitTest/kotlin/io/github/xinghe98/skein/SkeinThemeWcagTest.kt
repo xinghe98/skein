@@ -6,6 +6,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.unit.dp
 import io.github.xinghe98.skein.state.SkeinThemeId
 import io.github.xinghe98.skein.ui.components.SKEIN_PILL_TINT_ALPHA
+import io.github.xinghe98.skein.ui.components.skeinNavTabStyle
 import io.github.xinghe98.skein.ui.theme.ContentMs
 import io.github.xinghe98.skein.ui.theme.FastMs
 import io.github.xinghe98.skein.ui.theme.GlyphStrokeDark
@@ -678,6 +679,58 @@ class SkeinThemeWcagTest {
                 val (r, g, b) = toRgb8(color)
                 assertTrue(
                     "${themeId.name}.$label must stay achromatic within ±1 channel, got ${toHex(color)} ($r,$g,$b)",
+                    abs(r - g) <= 1 && abs(g - b) <= 1 && abs(r - b) <= 1,
+                )
+            }
+        }
+    }
+
+    @Test
+    fun bottomNavTabFocusAndUnfocusStylePassesWcagAndHierarchyAcrossAllThemes() {
+        SkeinThemeId.entries.forEach { themeId ->
+            val colors = skeinColorsFor(themeId)
+            val nav = skeinNavTabStyle(colors)
+
+            val focusedOnCapsule = contrastRatio(nav.focusedInk, nav.activeCapsuleBg)
+            val unfocusedOnBar = contrastRatio(nav.unfocusedInk, nav.barOpaqueSurface)
+            val capsuleVsBar = contrastRatio(nav.activeCapsuleBg, nav.barOpaqueSurface)
+
+            assertContrastAtLeast(
+                label = "${themeId.name} focused nav tab ink on active capsule",
+                fg = nav.focusedInk,
+                bg = nav.activeCapsuleBg,
+                minRatio = 7.0,
+            )
+            assertContrastAtLeast(
+                label = "${themeId.name} unfocused nav tab ink on bar surface",
+                fg = nav.unfocusedInk,
+                bg = nav.barOpaqueSurface,
+                minRatio = 4.5,
+            )
+            assertTrue(
+                "${themeId.name} focused contrast (${String.format("%.2f", focusedOnCapsule)}:1) must clearly exceed " +
+                    "unfocused contrast (${String.format("%.2f", unfocusedOnBar)}:1) by >= 4.0",
+                focusedOnCapsule - unfocusedOnBar >= 4.0,
+            )
+            assertNotEquals(
+                "${themeId.name} active capsule background must be distinct from bar surface",
+                toHex(nav.activeCapsuleBg),
+                toHex(nav.barOpaqueSurface),
+            )
+            assertTrue(
+                "${themeId.name} active capsule surface lift (${String.format("%.2f", capsuleVsBar)}:1) " +
+                    "must stay subtle yet distinct within [1.08, 1.65]",
+                capsuleVsBar in 1.08..1.65,
+            )
+
+            listOf(
+                "activeCapsuleBg" to nav.activeCapsuleBg,
+                "focusedInk" to nav.focusedInk,
+                "unfocusedInk" to nav.unfocusedInk,
+            ).forEach { (label, color) ->
+                val (r, g, b) = toRgb8(color)
+                assertTrue(
+                    "${themeId.name}.nav.$label must stay achromatic within ±1 channel, got ${toHex(color)} ($r,$g,$b)",
                     abs(r - g) <= 1 && abs(g - b) <= 1 && abs(r - b) <= 1,
                 )
             }

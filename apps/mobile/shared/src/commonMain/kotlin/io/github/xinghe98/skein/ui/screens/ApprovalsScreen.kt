@@ -74,6 +74,7 @@ import io.github.xinghe98.skein.ui.components.SkeinSectionHeader
 import io.github.xinghe98.skein.ui.components.SkeinSegmentedRow
 import io.github.xinghe98.skein.ui.components.SkeinStatusBannerPill
 import io.github.xinghe98.skein.ui.components.SkeinStatusBarScrim
+import io.github.xinghe98.skein.ui.components.skeinDisabledGrayscale
 import io.github.xinghe98.skein.ui.components.skeinInsetGroupBorder
 import io.github.xinghe98.skein.ui.components.skeinSegmentShape
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
@@ -106,6 +107,7 @@ fun ApprovalsScreen(
         derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0 }
     }
     val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val isAppConnecting = uiState.isAppConnecting
 
     Box(
         modifier = modifier
@@ -114,7 +116,10 @@ fun ApprovalsScreen(
     ) {
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize(),
+            userScrollEnabled = !isAppConnecting,
+            modifier = Modifier
+                .fillMaxSize()
+                .skeinDisabledGrayscale(disabled = isAppConnecting),
             contentPadding = PaddingValues(
                 top = topInset + 8.dp,
                 bottom = SkeinFloatingChromeBottomPadding,

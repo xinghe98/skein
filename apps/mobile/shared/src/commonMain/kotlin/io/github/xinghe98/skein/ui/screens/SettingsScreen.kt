@@ -107,6 +107,7 @@ import io.github.xinghe98.skein.ui.components.SkeinSwitch
 import io.github.xinghe98.skein.ui.components.SkeinTonalCircleButton
 import io.github.xinghe98.skein.ui.components.harnessShortName
 import io.github.xinghe98.skein.ui.components.resolveHarnessBrand
+import io.github.xinghe98.skein.ui.components.skeinDisabledGrayscale
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.SkeinThemeProvider
@@ -168,6 +169,8 @@ fun SettingsScreen(
             .distinct()
     }
 
+    val isAppConnecting = uiState.isAppConnecting
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -175,7 +178,10 @@ fun SettingsScreen(
     ) {
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize(),
+            userScrollEnabled = !isAppConnecting,
+            modifier = Modifier
+                .fillMaxSize()
+                .skeinDisabledGrayscale(disabled = isAppConnecting),
             contentPadding = PaddingValues(
                 top = topInset + 8.dp,
                 bottom = SkeinFloatingChromeBottomPadding,

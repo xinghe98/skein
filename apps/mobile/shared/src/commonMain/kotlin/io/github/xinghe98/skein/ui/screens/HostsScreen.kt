@@ -118,9 +118,11 @@ import io.github.xinghe98.skein.ui.components.SkeinSlidingPillBar
 import io.github.xinghe98.skein.ui.components.SkeinStatusBarScrim
 import io.github.xinghe98.skein.ui.components.SkeinTonalCircleButton
 import io.github.xinghe98.skein.ui.components.formatCountdownMmSs
+import io.github.xinghe98.skein.ui.components.skeinDisabledGrayscale
 import io.github.xinghe98.skein.ui.components.skeinInsetGroupBorder
 import io.github.xinghe98.skein.ui.components.skeinPrimaryButtonColors
 import io.github.xinghe98.skein.ui.components.skeinSegmentShape
+import io.github.xinghe98.skein.ui.theme.BraidedThinkingIndicator
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.SkeinThemeProvider
@@ -154,6 +156,7 @@ fun HostsScreen(
     val liveCount = remember(uiState.hosts) {
         uiState.hosts.count { it.isLive || it.host.connected }
     }
+    val isAppConnecting = uiState.isAppConnecting
 
     Box(
         modifier = modifier
@@ -169,30 +172,34 @@ fun HostsScreen(
             ),
         ) {
             item(key = "hosts-header") {
-                SkeinScreenHeader(
-                    title = skeinString(SkeinStr.hosts_title),
-                    subtitle = if (uiState.hosts.isNotEmpty()) "$liveCount / ${uiState.hosts.size}" else null,
-                    actions = {
-                        SkeinTonalCircleButton(
-                            icon = Icons.Outlined.Add,
-                            contentDescription = skeinString(SkeinStr.hosts_add_manual),
-                            onClick = { showManualDialog = true },
-                            size = 30.dp,
-                            iconSize = 15.dp,
-                            containerColor = tokens.secondaryBtnBg,
-                            contentColor = colors.text,
-                        )
-                        SkeinTonalCircleButton(
-                            icon = Icons.Outlined.QrCodeScanner,
-                            contentDescription = skeinString(SkeinStr.hosts_pair_action),
-                            onClick = actions.onOpenPairing,
-                            size = 30.dp,
-                            iconSize = 15.dp,
-                            containerColor = tokens.primaryBtnBg,
-                            contentColor = tokens.primaryBtnText,
-                        )
-                    },
-                )
+                Box(modifier = Modifier.skeinDisabledGrayscale(disabled = isAppConnecting)) {
+                    SkeinScreenHeader(
+                        title = skeinString(SkeinStr.hosts_title),
+                        subtitle = if (uiState.hosts.isNotEmpty()) "$liveCount / ${uiState.hosts.size}" else null,
+                        actions = {
+                            SkeinTonalCircleButton(
+                                icon = Icons.Outlined.Add,
+                                contentDescription = skeinString(SkeinStr.hosts_add_manual),
+                                onClick = { showManualDialog = true },
+                                enabled = !isAppConnecting,
+                                size = 30.dp,
+                                iconSize = 15.dp,
+                                containerColor = tokens.secondaryBtnBg,
+                                contentColor = colors.text,
+                            )
+                            SkeinTonalCircleButton(
+                                icon = Icons.Outlined.QrCodeScanner,
+                                contentDescription = skeinString(SkeinStr.hosts_pair_action),
+                                onClick = actions.onOpenPairing,
+                                enabled = !isAppConnecting,
+                                size = 30.dp,
+                                iconSize = 15.dp,
+                                containerColor = tokens.primaryBtnBg,
+                                contentColor = tokens.primaryBtnText,
+                            )
+                        },
+                    )
+                }
             }
 
             if (uiState.hosts.isEmpty()) {
@@ -245,6 +252,7 @@ fun HostsScreen(
                     SkeinSectionHeader(
                         title = skeinString(SkeinStr.hosts_title),
                         count = uiState.hosts.size,
+                        modifier = Modifier.skeinDisabledGrayscale(disabled = isAppConnecting),
                     )
                 }
 
@@ -500,17 +508,13 @@ private fun HostSegmentedRow(
     val tokens = SkeinTheme.tokens
     val reducedMotion = rememberReducedMotion()
     val host = hostState.host
-    val isConnected = hostState.isLive || host.connected
+    val isConnectingOrSyncing = hostState.isConnectingOrSyncing
+    val isConnected = hostState.isLive || (host.connected && !isConnectingOrSyncing)
     var overflowExpanded by remember { mutableStateOf(false) }
-
-    val isConnectingPhase = hostState.phase == ProtocolConstants.PHASE_CONNECTING_WSS ||
-        hostState.phase == ProtocolConstants.PHASE_FALLBACK_RELAY ||
-        hostState.phase == ProtocolConstants.PHASE_CONNECTING_SSH ||
-        hostState.phase == ProtocolConstants.PHASE_CONNECTING_LOCAL
 
     val statusDotColor by animateColorAsState(
         targetValue = when {
-            hostState.isSyncing || isConnectingPhase -> tokens.statusApproval
+            isConnectingOrSyncing -> tokens.statusApproval
             isConnected -> colors.badgeSuccess
             else -> colors.textMuted.copy(alpha = 0.35f)
         },
@@ -555,7 +559,7 @@ private fun HostSegmentedRow(
                     append(compactAddr)
                 }
             }
-            summary to colors.textMuted
+            summary to if (isConnectingOrSyncing) tokens.statusApproval else colors.textMuted
         }
     }
 
@@ -573,12 +577,19 @@ private fun HostSegmentedRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .background(statusDotColor),
-            )
+            if (isConnectingOrSyncing) {
+                BraidedThinkingIndicator(
+                    color = tokens.statusApproval,
+                    modifier = Modifier.size(width = 16.dp, height = 10.dp),
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(statusDotColor),
+                )
+            }
 
             Column(
                 modifier = Modifier.weight(1f),
@@ -718,6 +729,28 @@ private fun HostSegmentedRow(
                                 },
                             )
                         }
+                    }
+                }
+            } else if (isConnectingOrSyncing) {
+                SkeinCompactSurface(
+                    onClick = onDisconnect,
+                    shape = RoundedCornerShape(8.dp),
+                    color = tokens.secondaryBtnBg,
+                    contentColor = colors.text,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .heightIn(min = 26.dp)
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = skeinString(SkeinStr.hosts_disconnect),
+                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp),
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
                     }
                 }
             } else {

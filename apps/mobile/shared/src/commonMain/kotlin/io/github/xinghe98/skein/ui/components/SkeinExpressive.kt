@@ -15,12 +15,14 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -32,6 +34,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -49,11 +52,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
@@ -63,21 +68,32 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -88,8 +104,12 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.xinghe98.skein.ui.theme.SkeinColors
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
+import io.github.xinghe98.skein.ui.theme.WcagAaMinContrast
+import io.github.xinghe98.skein.ui.theme.ensureContrastOnSurfaces
+import io.github.xinghe98.skein.ui.theme.mixOklab
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
 import io.github.xinghe98.skein.ui.theme.skeinPressScale
 import kotlin.math.abs
@@ -98,8 +118,70 @@ import kotlin.math.roundToInt
 /** Vertical gap between adjacent inset-grouped rows (0.dp for iOS Cupertino grouped tables). */
 val SkeinSegmentedGap: Dp = 0.dp
 
-/** Extra bottom content padding so lists scroll cleanly past the docked iOS bottom tab bar. */
-val SkeinFloatingChromeBottomPadding: Dp = 74.dp
+/** Interactive row height of the docked bottom tab bar (above system navigation bar insets). */
+val SkeinBottomNavBarHeight: Dp = 54.dp
+
+/** Extra bottom content padding so lists scroll cleanly past the docked bottom tab bar. */
+val SkeinFloatingChromeBottomPadding: Dp = 78.dp
+
+/**
+ * Renders a UI subtree in a desaturated grayscale + muted opacity disabled visual state
+ * while intercepting all touch/pointer events at [PointerEventPass.Initial] and exposing
+ * disabled accessibility semantics.
+ *
+ * When [disabled] is false and settled, draws content directly with zero offscreen layer cost.
+ */
+fun Modifier.skeinDisabledGrayscale(
+    disabled: Boolean,
+    disabledAlpha: Float = 0.46f,
+): Modifier = composed {
+    val reducedMotion = rememberReducedMotion()
+    val progress by animateFloatAsState(
+        targetValue = if (disabled) 1f else 0f,
+        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+        label = "skein-disabled-grayscale",
+    )
+    val layerPaint = remember { Paint() }
+    val colorMatrix = remember { ColorMatrix() }
+
+    this
+        .drawWithContent {
+            if (progress <= 0.001f) {
+                drawContent()
+            } else {
+                colorMatrix.setToSaturation((1f - progress).coerceIn(0f, 1f))
+                layerPaint.colorFilter = ColorFilter.colorMatrix(colorMatrix)
+                layerPaint.alpha = 1f - (1f - disabledAlpha) * progress
+                drawIntoCanvas { canvas ->
+                    canvas.saveLayer(
+                        bounds = Rect(Offset.Zero, size),
+                        paint = layerPaint,
+                    )
+                    try {
+                        drawContent()
+                    } finally {
+                        canvas.restore()
+                    }
+                }
+            }
+        }
+        .pointerInput(disabled) {
+            if (!disabled) return@pointerInput
+            awaitPointerEventScope {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    event.changes.forEach { it.consume() }
+                }
+            }
+        }
+        .then(
+            if (disabled) {
+                Modifier.semantics { this.disabled() }
+            } else {
+                Modifier
+            },
+        )
+}
 
 /**
  * iOS Cupertino inset-grouped corner geometry: outer group corners 12.dp, inner adjacent seams 0.dp.
@@ -1001,8 +1083,63 @@ enum class SkeinNavIconKind {
 }
 
 /**
- * Crisp minimalist vector tab glyph that renders with a delicate thin stroke (`1.3.dp`)
- * when unfocused and smoothly thickens to a bold stroke (`2.35.dp`) when focused.
+ * Calibrated focused/unfocused chrome & ink tokens shared between the docked phone
+ * bottom tab bar (`SkeinFloatingNavBar`) and expanded tablet `NavigationRail`.
+ */
+@Immutable
+data class SkeinNavTabStyle(
+    val barSurface: Color,
+    val barOpaqueSurface: Color,
+    val activeCapsuleBg: Color,
+    val activeCapsuleBorder: Color,
+    val pressedUnfocusedBg: Color,
+    val focusedInk: Color,
+    val unfocusedInk: Color,
+)
+
+/**
+ * Derives WCAG-compliant focused and unfocused navigation tab tokens from [SkeinColors].
+ *
+ * - Focused tabs use high-contrast primary monochrome ink on a subtle Oklab tonal capsule.
+ * - Unfocused tabs use a calm, WCAG AA-legible muted neutral (never ghosted/disabled) so
+ *   labels remain readable while leaving strong visual headroom for the active state.
+ */
+fun skeinNavTabStyle(colors: SkeinColors): SkeinNavTabStyle {
+    val barOpaque = colors.headerBg.copy(alpha = 1f)
+    val activeCapsuleBg = mixOklab(
+        barOpaque,
+        colors.text,
+        if (colors.isDark) 0.115f else 0.065f,
+    ).copy(alpha = 1f)
+    val activeCapsuleBorder = colors.text.copy(alpha = if (colors.isDark) 0.095f else 0.055f)
+    val pressedUnfocusedBg = colors.text.copy(alpha = if (colors.isDark) 0.055f else 0.035f)
+    val rawUnfocused = mixOklab(
+        barOpaque,
+        colors.textMuted,
+        if (colors.isDark) 0.80f else 0.84f,
+    ).copy(alpha = 1f)
+    val unfocusedInk = ensureContrastOnSurfaces(
+        fg = rawUnfocused,
+        surfaces = listOf(barOpaque),
+        dark = colors.isDark,
+        minRatio = WcagAaMinContrast,
+        checkPill = false,
+    )
+    return SkeinNavTabStyle(
+        barSurface = barOpaque.copy(alpha = 0.98f),
+        barOpaqueSurface = barOpaque,
+        activeCapsuleBg = activeCapsuleBg,
+        activeCapsuleBorder = activeCapsuleBorder,
+        pressedUnfocusedBg = pressedUnfocusedBg,
+        focusedInk = colors.tokens.primaryBtnBg,
+        unfocusedInk = unfocusedInk,
+    )
+}
+
+/**
+ * Dual-state vector navigation glyph: crisp hollow outline (`1.55.dp`) when unfocused,
+ * morphing smoothly into a solid filled silhouette with true transparent (`BlendMode.DstOut`)
+ * negative-space interior cutouts when focused.
  */
 @Composable
 fun SkeinNavTabGlyph(
@@ -1012,152 +1149,280 @@ fun SkeinNavTabGlyph(
     modifier: Modifier = Modifier,
 ) {
     val reducedMotion = rememberReducedMotion()
-    val strokeDp by animateFloatAsState(
-        targetValue = if (selected) 2.35f else 1.25f,
+    val fillProgress by animateFloatAsState(
+        targetValue = if (selected) 1f else 0f,
         animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
-        label = "nav-glyph-stroke",
+        label = "nav-glyph-fill",
     )
-    Canvas(modifier = modifier.size(21.dp)) {
+    Canvas(
+        modifier = modifier
+            .size(21.dp)
+            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen },
+    ) {
         val w = size.width
         val h = size.height
-        val strokePx = strokeDp.dp.toPx()
-        val stroke = Stroke(
-            width = strokePx,
+        val outlineStrokePx = 1.55.dp.toPx()
+        val detailStrokePx = 1.4.dp.toPx()
+        val cutoutStrokePx = 1.65.dp.toPx()
+        val outlineStroke = Stroke(
+            width = outlineStrokePx,
             cap = StrokeCap.Round,
             join = StrokeJoin.Round,
         )
+        val fillAlpha = fillProgress.coerceIn(0f, 1f)
+        val outlineAlpha = (1f - fillAlpha).coerceIn(0f, 1f)
+
         when (kind) {
             SkeinNavIconKind.SESSIONS -> {
-                // Speech bubble with two clean message lines
-                val path = Path().apply {
-                    val left = w * 0.14f
-                    val top = h * 0.16f
-                    val right = w * 0.86f
+                val bubblePath = Path().apply {
+                    val left = w * 0.13f
+                    val top = h * 0.14f
+                    val right = w * 0.87f
                     val bottom = h * 0.72f
-                    val r = w * 0.14f
+                    val r = w * 0.16f
                     moveTo(left + r, top)
                     lineTo(right - r, top)
                     quadraticTo(right, top, right, top + r)
                     lineTo(right, bottom - r)
                     quadraticTo(right, bottom, right - r, bottom)
                     lineTo(w * 0.44f, bottom)
-                    lineTo(w * 0.24f, h * 0.86f)
-                    lineTo(w * 0.26f, bottom)
+                    lineTo(w * 0.22f, h * 0.87f)
+                    lineTo(w * 0.25f, bottom)
                     lineTo(left + r, bottom)
                     quadraticTo(left, bottom, left, bottom - r)
                     lineTo(left, top + r)
                     quadraticTo(left, top, left + r, top)
                     close()
                 }
-                drawPath(path = path, color = tint, style = stroke)
-                drawLine(
-                    color = tint,
-                    start = Offset(w * 0.32f, h * 0.38f),
-                    end = Offset(w * 0.68f, h * 0.38f),
-                    strokeWidth = strokePx * 0.92f,
-                    cap = StrokeCap.Round,
-                )
-                drawLine(
-                    color = tint,
-                    start = Offset(w * 0.32f, h * 0.54f),
-                    end = Offset(w * 0.56f, h * 0.54f),
-                    strokeWidth = strokePx * 0.92f,
-                    cap = StrokeCap.Round,
-                )
+                if (fillAlpha > 0.01f) {
+                    val fillTint = tint.copy(alpha = tint.alpha * fillAlpha)
+                    drawPath(path = bubblePath, color = fillTint, style = Fill)
+                    drawPath(
+                        path = bubblePath,
+                        color = fillTint,
+                        style = Stroke(width = 0.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                    )
+                    drawLine(
+                        color = fillTint,
+                        start = Offset(w * 0.31f, h * 0.36f),
+                        end = Offset(w * 0.69f, h * 0.36f),
+                        strokeWidth = cutoutStrokePx,
+                        cap = StrokeCap.Round,
+                        blendMode = BlendMode.DstOut,
+                    )
+                    drawLine(
+                        color = fillTint,
+                        start = Offset(w * 0.31f, h * 0.52f),
+                        end = Offset(w * 0.55f, h * 0.52f),
+                        strokeWidth = cutoutStrokePx,
+                        cap = StrokeCap.Round,
+                        blendMode = BlendMode.DstOut,
+                    )
+                }
+                if (outlineAlpha > 0.01f) {
+                    val lineTint = tint.copy(alpha = tint.alpha * outlineAlpha)
+                    drawPath(path = bubblePath, color = lineTint, style = outlineStroke)
+                    drawLine(
+                        color = lineTint,
+                        start = Offset(w * 0.32f, h * 0.37f),
+                        end = Offset(w * 0.68f, h * 0.37f),
+                        strokeWidth = detailStrokePx,
+                        cap = StrokeCap.Round,
+                    )
+                    drawLine(
+                        color = lineTint,
+                        start = Offset(w * 0.32f, h * 0.52f),
+                        end = Offset(w * 0.54f, h * 0.52f),
+                        strokeWidth = detailStrokePx,
+                        cap = StrokeCap.Round,
+                    )
+                }
             }
 
             SkeinNavIconKind.HOSTS -> {
-                // Two stacked server racks with indicator dots
-                val padX = w * 0.14f
+                val padX = w * 0.13f
                 val boxW = w - padX * 2f
-                val boxH = h * 0.29f
-                val corner = CornerRadius(w * 0.11f, w * 0.11f)
-                val topY = h * 0.16f
-                val botY = h * 0.55f
-                drawRoundRect(
-                    color = tint,
-                    topLeft = Offset(padX, topY),
-                    size = Size(boxW, boxH),
-                    cornerRadius = corner,
-                    style = stroke,
-                )
-                drawRoundRect(
-                    color = tint,
-                    topLeft = Offset(padX, botY),
-                    size = Size(boxW, boxH),
-                    cornerRadius = corner,
-                    style = stroke,
-                )
-                val dotR = if (selected) w * 0.055f else w * 0.042f
-                drawCircle(color = tint, radius = dotR, center = Offset(w * 0.30f, topY + boxH * 0.5f))
-                drawCircle(color = tint, radius = dotR, center = Offset(w * 0.30f, botY + boxH * 0.5f))
-                drawLine(
-                    color = tint,
-                    start = Offset(w * 0.46f, topY + boxH * 0.5f),
-                    end = Offset(w * 0.72f, topY + boxH * 0.5f),
-                    strokeWidth = strokePx * 0.9f,
-                    cap = StrokeCap.Round,
-                )
-                drawLine(
-                    color = tint,
-                    start = Offset(w * 0.46f, botY + boxH * 0.5f),
-                    end = Offset(w * 0.72f, botY + boxH * 0.5f),
-                    strokeWidth = strokePx * 0.9f,
-                    cap = StrokeCap.Round,
-                )
+                val boxH = h * 0.30f
+                val corner = CornerRadius(w * 0.12f, w * 0.12f)
+                val topY = h * 0.14f
+                val botY = h * 0.56f
+                val topMidY = topY + boxH * 0.5f
+                val botMidY = botY + boxH * 0.5f
+
+                if (fillAlpha > 0.01f) {
+                    val fillTint = tint.copy(alpha = tint.alpha * fillAlpha)
+                    val expand = 0.35.dp.toPx()
+                    val fillCorner = CornerRadius(w * 0.13f, w * 0.13f)
+                    drawRoundRect(
+                        color = fillTint,
+                        topLeft = Offset(padX - expand, topY - expand),
+                        size = Size(boxW + expand * 2f, boxH + expand * 2f),
+                        cornerRadius = fillCorner,
+                        style = Fill,
+                    )
+                    drawRoundRect(
+                        color = fillTint,
+                        topLeft = Offset(padX - expand, botY - expand),
+                        size = Size(boxW + expand * 2f, boxH + expand * 2f),
+                        cornerRadius = fillCorner,
+                        style = Fill,
+                    )
+                    val cutDotR = w * 0.062f
+                    drawCircle(
+                        color = fillTint,
+                        radius = cutDotR,
+                        center = Offset(w * 0.28f, topMidY),
+                        blendMode = BlendMode.DstOut,
+                    )
+                    drawCircle(
+                        color = fillTint,
+                        radius = cutDotR,
+                        center = Offset(w * 0.28f, botMidY),
+                        blendMode = BlendMode.DstOut,
+                    )
+                    drawLine(
+                        color = fillTint,
+                        start = Offset(w * 0.45f, topMidY),
+                        end = Offset(w * 0.73f, topMidY),
+                        strokeWidth = cutoutStrokePx,
+                        cap = StrokeCap.Round,
+                        blendMode = BlendMode.DstOut,
+                    )
+                    drawLine(
+                        color = fillTint,
+                        start = Offset(w * 0.45f, botMidY),
+                        end = Offset(w * 0.73f, botMidY),
+                        strokeWidth = cutoutStrokePx,
+                        cap = StrokeCap.Round,
+                        blendMode = BlendMode.DstOut,
+                    )
+                }
+                if (outlineAlpha > 0.01f) {
+                    val lineTint = tint.copy(alpha = tint.alpha * outlineAlpha)
+                    drawRoundRect(
+                        color = lineTint,
+                        topLeft = Offset(padX, topY),
+                        size = Size(boxW, boxH),
+                        cornerRadius = corner,
+                        style = outlineStroke,
+                    )
+                    drawRoundRect(
+                        color = lineTint,
+                        topLeft = Offset(padX, botY),
+                        size = Size(boxW, boxH),
+                        cornerRadius = corner,
+                        style = outlineStroke,
+                    )
+                    val dotR = w * 0.052f
+                    drawCircle(color = lineTint, radius = dotR, center = Offset(w * 0.28f, topMidY))
+                    drawCircle(color = lineTint, radius = dotR, center = Offset(w * 0.28f, botMidY))
+                    drawLine(
+                        color = lineTint,
+                        start = Offset(w * 0.46f, topMidY),
+                        end = Offset(w * 0.72f, topMidY),
+                        strokeWidth = detailStrokePx,
+                        cap = StrokeCap.Round,
+                    )
+                    drawLine(
+                        color = lineTint,
+                        start = Offset(w * 0.46f, botMidY),
+                        end = Offset(w * 0.72f, botMidY),
+                        strokeWidth = detailStrokePx,
+                        cap = StrokeCap.Round,
+                    )
+                }
             }
 
             SkeinNavIconKind.APPROVALS -> {
-                // Crisp circle with centered checkmark
-                val radius = w * 0.36f
-                drawCircle(
-                    color = tint,
-                    radius = radius,
-                    center = Offset(w * 0.5f, h * 0.5f),
-                    style = stroke,
-                )
+                val center = Offset(w * 0.5f, h * 0.5f)
                 val check = Path().apply {
-                    moveTo(w * 0.34f, h * 0.51f)
-                    lineTo(w * 0.46f, h * 0.63f)
-                    lineTo(w * 0.67f, h * 0.39f)
+                    moveTo(w * 0.33f, h * 0.51f)
+                    lineTo(w * 0.45f, h * 0.63f)
+                    lineTo(w * 0.68f, h * 0.38f)
                 }
-                drawPath(path = check, color = tint, style = stroke)
+                if (fillAlpha > 0.01f) {
+                    val fillTint = tint.copy(alpha = tint.alpha * fillAlpha)
+                    drawCircle(
+                        color = fillTint,
+                        radius = w * 0.405f,
+                        center = center,
+                        style = Fill,
+                    )
+                    drawPath(
+                        path = check,
+                        color = fillTint,
+                        style = Stroke(
+                            width = 1.85.dp.toPx(),
+                            cap = StrokeCap.Round,
+                            join = StrokeJoin.Round,
+                        ),
+                        blendMode = BlendMode.DstOut,
+                    )
+                }
+                if (outlineAlpha > 0.01f) {
+                    val lineTint = tint.copy(alpha = tint.alpha * outlineAlpha)
+                    drawCircle(
+                        color = lineTint,
+                        radius = w * 0.37f,
+                        center = center,
+                        style = outlineStroke,
+                    )
+                    drawPath(
+                        path = check,
+                        color = lineTint,
+                        style = outlineStroke,
+                    )
+                }
             }
 
             SkeinNavIconKind.SETTINGS -> {
-                // Clean minimalist 3-slider control icon (crisp at thin & bold weights)
                 val rows = listOf(
-                    Triple(h * 0.25f, w * 0.36f, w * 0.085f),
-                    Triple(h * 0.50f, w * 0.64f, w * 0.085f),
-                    Triple(h * 0.75f, w * 0.42f, w * 0.085f),
+                    h * 0.23f to w * 0.36f,
+                    h * 0.50f to w * 0.66f,
+                    h * 0.77f to w * 0.42f,
                 )
-                val left = w * 0.14f
-                val right = w * 0.86f
-                rows.forEach { (y, knobX, knobR) ->
+                val left = w * 0.13f
+                val right = w * 0.87f
+                val knobR = w * (0.095f + 0.023f * fillAlpha)
+                val leftTrackPx = (1.5f + 0.35f * fillAlpha).dp.toPx()
+                val rightTrackPx = (1.5f - 0.1f * fillAlpha).dp.toPx()
+                val rightTrackAlpha = 1f - 0.58f * fillAlpha
+
+                rows.forEach { (y, knobX) ->
                     if (knobX - knobR > left) {
                         drawLine(
                             color = tint,
                             start = Offset(left, y),
                             end = Offset(knobX - knobR, y),
-                            strokeWidth = strokePx,
+                            strokeWidth = leftTrackPx,
                             cap = StrokeCap.Round,
                         )
                     }
                     if (knobX + knobR < right) {
                         drawLine(
-                            color = tint,
+                            color = tint.copy(alpha = tint.alpha * rightTrackAlpha),
                             start = Offset(knobX + knobR, y),
                             end = Offset(right, y),
-                            strokeWidth = strokePx,
+                            strokeWidth = rightTrackPx,
                             cap = StrokeCap.Round,
                         )
                     }
-                    drawCircle(
-                        color = tint,
-                        radius = knobR,
-                        center = Offset(knobX, y),
-                        style = stroke,
-                    )
+                    if (fillAlpha > 0.01f) {
+                        drawCircle(
+                            color = tint.copy(alpha = tint.alpha * fillAlpha),
+                            radius = knobR,
+                            center = Offset(knobX, y),
+                            style = Fill,
+                        )
+                    }
+                    if (outlineAlpha > 0.01f) {
+                        drawCircle(
+                            color = tint.copy(alpha = tint.alpha * outlineAlpha),
+                            radius = knobR,
+                            center = Offset(knobX, y),
+                            style = Stroke(width = 1.5.dp.toPx()),
+                        )
+                    }
                 }
             }
         }
@@ -1253,9 +1518,8 @@ data class SkeinFloatingNavItem(
 )
 
 /**
- * iOS Cupertino docked bottom tab bar (`UITabBar`) with `0.5.dp` top hairline border,
- * compact `48.dp` row height, pale thin-stroke icons when unfocused, and crisp bold-stroke
- * monochrome icons when focused.
+ * Docked bottom tab bar with a `0.5.dp` top hairline border, spring-gliding tonal active capsule,
+ * dual-state Outlined -> Filled knockout glyphs, and WCAG-calibrated focused/unfocused contrast.
  */
 @Composable
 fun SkeinFloatingNavBar(
@@ -1266,14 +1530,23 @@ fun SkeinFloatingNavBar(
     if (items.isEmpty()) return
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
+    val navStyle = remember(colors) { skeinNavTabStyle(colors) }
     val reducedMotion = rememberReducedMotion()
-    val focusedInk = tokens.primaryBtnBg
-    val unfocusedInk = colors.textMuted.copy(alpha = 0.48f)
+    val density = LocalDensity.current
+
+    val selectedIndex = items.indexOfFirst { it.selected }.coerceIn(0, items.lastIndex)
+    val animatedIndex by animateFloatAsState(
+        targetValue = selectedIndex.toFloat(),
+        animationSpec = SkeinMotion.fastSpatialSpring(reducedMotion),
+        label = "nav-tab-capsule-pos",
+    )
+    val slotBounds = remember(items.size) { mutableStateMapOf<Int, Rect>() }
+    val capsuleShape = RoundedCornerShape(12.dp)
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(colors.headerBg.copy(alpha = 0.96f)),
+            .background(navStyle.barSurface),
     ) {
         Box(
             modifier = Modifier
@@ -1285,76 +1558,157 @@ fun SkeinFloatingNavBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .height(48.dp)
-                .padding(horizontal = 6.dp),
+                .height(SkeinBottomNavBarHeight)
+                .padding(horizontal = 8.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            items.forEach { item ->
-                val fg by animateColorAsState(
-                    targetValue = if (item.selected) focusedInk else unfocusedInk,
-                    animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
-                    label = "ios-tab-fg",
-                )
-                val interaction = remember { MutableInteractionSource() }
-                Column(
+            BoxWithConstraints(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
+            ) {
+                val lower = animatedIndex.toInt().coerceIn(0, items.lastIndex)
+                val upper = (lower + 1).coerceAtMost(items.lastIndex)
+                val frac = (animatedIndex - lower).coerceIn(0f, 1f)
+                val rectA = slotBounds[lower]
+                val rectB = slotBounds[upper] ?: rectA
+                val fallbackSlotPx = with(density) { (maxWidth / items.size).toPx() }
+                val capsuleInsetPx = with(density) { 2.dp.toPx() }
+                val capsuleLeftPx: Float
+                val capsuleWidthPx: Float
+                if (rectA != null && rectB != null) {
+                    capsuleLeftPx = rectA.left + (rectB.left - rectA.left) * frac + capsuleInsetPx
+                    capsuleWidthPx = (rectA.width + (rectB.width - rectA.width) * frac - capsuleInsetPx * 2f)
+                        .coerceAtLeast(0f)
+                } else {
+                    capsuleLeftPx = fallbackSlotPx * animatedIndex + capsuleInsetPx
+                    capsuleWidthPx = (fallbackSlotPx - capsuleInsetPx * 2f).coerceAtLeast(0f)
+                }
+
+                // Single spring-gliding tonal active capsule behind the focused tab.
+                Box(
                     modifier = Modifier
-                        .weight(1f)
+                        .offset { IntOffset(capsuleLeftPx.roundToInt(), 0) }
+                        .width(with(density) { capsuleWidthPx.toDp() })
                         .fillMaxHeight()
-                        .skeinPressScale(interaction, pressedScale = 0.96f)
-                        .clickable(
-                            interactionSource = interaction,
-                            indication = null,
-                            role = Role.Tab,
-                            onClick = item.onClick,
-                        ),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
+                        .clip(capsuleShape)
+                        .background(navStyle.activeCapsuleBg)
+                        .border(0.5.dp, navStyle.activeCapsuleBorder, capsuleShape),
+                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .fillMaxHeight(),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    val renderIcon: @Composable () -> Unit = {
-                        if (item.iconKind != null) {
-                            SkeinNavTabGlyph(
-                                kind = item.iconKind,
-                                selected = item.selected,
-                                tint = fg,
-                            )
-                        } else {
-                            Icon(
-                                imageVector = if (item.selected) item.selectedIcon else item.icon,
-                                contentDescription = null,
-                                tint = fg,
-                                modifier = Modifier.size(if (item.selected) 21.dp else 19.dp),
-                            )
-                        }
-                    }
-                    if (item.badgeCount > 0) {
-                        BadgedBox(
-                            badge = {
-                                Badge(
-                                    containerColor = tokens.statusApproval,
-                                    contentColor = colors.accentText,
-                                ) {
-                                    Text(if (item.badgeCount > 99) "99+" else "${item.badgeCount}")
-                                }
+                    items.forEachIndexed { idx, item ->
+                        val interaction = remember { MutableInteractionSource() }
+                        val pressed by interaction.collectIsPressedAsState()
+                        val fg by animateColorAsState(
+                            targetValue = if (item.selected) navStyle.focusedInk else navStyle.unfocusedInk,
+                            animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+                            label = "nav-tab-fg",
+                        )
+                        val pressWash by animateColorAsState(
+                            targetValue = if (pressed && !item.selected) {
+                                navStyle.pressedUnfocusedBg
+                            } else {
+                                Color.Transparent
                             },
+                            animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+                            label = "nav-tab-press-wash",
+                        )
+                        val badgeRingColor by animateColorAsState(
+                            targetValue = if (item.selected) {
+                                navStyle.activeCapsuleBg
+                            } else {
+                                navStyle.barOpaqueSurface
+                            },
+                            animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+                            label = "nav-tab-badge-ring",
+                        )
+
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .onGloballyPositioned { coords -> slotBounds[idx] = coords.boundsInParent() }
+                                .padding(horizontal = 2.dp)
+                                .skeinPressScale(
+                                    interactionSource = interaction,
+                                    pressedScale = if (item.selected) 0.97f else 0.95f,
+                                )
+                                .clip(capsuleShape)
+                                .background(pressWash)
+                                .semantics(mergeDescendants = true) {
+                                    role = Role.Tab
+                                    selected = item.selected
+                                }
+                                .clickable(
+                                    interactionSource = interaction,
+                                    indication = null,
+                                    role = Role.Tab,
+                                    onClick = item.onClick,
+                                ),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
                         ) {
-                            renderIcon()
+                            Box(contentAlignment = Alignment.Center) {
+                                if (item.iconKind != null) {
+                                    SkeinNavTabGlyph(
+                                        kind = item.iconKind,
+                                        selected = item.selected,
+                                        tint = fg,
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = if (item.selected) item.selectedIcon else item.icon,
+                                        contentDescription = null,
+                                        tint = fg,
+                                        modifier = Modifier.size(21.dp),
+                                    )
+                                }
+                                if (item.badgeCount > 0) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .offset(x = 8.dp, y = (-3).dp)
+                                            .defaultMinSize(minWidth = 15.dp, minHeight = 15.dp)
+                                            .widthIn(min = 15.dp)
+                                            .clip(CircleShape)
+                                            .background(tokens.statusApproval)
+                                            .border(1.2.dp, badgeRingColor, CircleShape)
+                                            .padding(horizontal = 3.5.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = if (item.badgeCount > 99) "99+" else "${item.badgeCount}",
+                                            color = colors.accentText,
+                                            fontSize = 9.sp,
+                                            lineHeight = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                }
+                            }
+                            Text(
+                                text = item.label,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = MaterialTheme.typography.labelMedium.fontFamily,
+                                    fontSize = 10.5.sp,
+                                    lineHeight = 12.sp,
+                                ),
+                                fontWeight = if (item.selected) FontWeight.SemiBold else FontWeight.Normal,
+                                color = fg,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
-                    } else {
-                        renderIcon()
                     }
-                    Text(
-                        text = item.label,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = MaterialTheme.typography.labelMedium.fontFamily,
-                            fontSize = 10.sp,
-                            lineHeight = 12.sp,
-                        ),
-                        fontWeight = if (item.selected) FontWeight.Bold else FontWeight.Normal,
-                        color = fg,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                    )
                 }
             }
             if (trailing != null) {

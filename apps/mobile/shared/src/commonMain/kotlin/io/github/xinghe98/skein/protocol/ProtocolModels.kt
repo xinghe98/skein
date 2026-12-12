@@ -313,6 +313,12 @@ data class HostState(
     val effectiveMode: String get() = activeMode.ifBlank { host.mode }
     val isLive: Boolean get() = phase == ProtocolConstants.PHASE_LIVE
     val isSyncing: Boolean get() = phase == ProtocolConstants.PHASE_SYNCING_SEQ
+    val isConnecting: Boolean
+        get() = phase == ProtocolConstants.PHASE_CONNECTING_LOCAL ||
+            phase == ProtocolConstants.PHASE_CONNECTING_SSH ||
+            phase == ProtocolConstants.PHASE_CONNECTING_WSS ||
+            phase == ProtocolConstants.PHASE_FALLBACK_RELAY
+    val isConnectingOrSyncing: Boolean get() = isConnecting || isSyncing
 }
 
 @Serializable

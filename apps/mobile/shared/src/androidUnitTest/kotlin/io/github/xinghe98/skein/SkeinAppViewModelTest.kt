@@ -1574,4 +1574,114 @@ class SkeinAppViewModelTest {
 
             vm.close()
         }
+
+    @Test
+    fun `isAppConnecting locks non-host surfaces during dial and sync while allowing tab switching and host disconnect`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val host = HostInfo(
+                id = "host-main",
+                name = "dev-box",
+                mode = ProtocolConstants.TRANSPORT_WSS,
+                address = "wss://10.0.0.8:49280/ws",
+            )
+            val tokenStore = InMemoryTokenStore(
+                listOf(StoredHostRecord(host = host, token = "tok-main", lastSeq = 12L)),
+            )
+            val connectGate = CompletableDeferred<Result<Unit>>()
+            val client = FakeMobileClient().apply {
+                connectHostHandler = { connectGate.await() }
+            }
+
+            val vm = SkeinAppViewModel(
+                tokenStore = tokenStore,
+                preferences = InMemoryAppPreferences(),
+                liveClientFactory = { client },
+                scope = this,
+            )
+
+            // 1. Cold start dialing sets isAppConnecting = true
+            assertTrue(vm.uiState.value.isAppConnecting)
+            assertEquals(1, vm.uiState.value.connectingHosts.size)
+            assertFalse(vm.uiState.value.isAnyHostLive)
+
+            // 2. Switching top-level tabs remains fully functional while connecting
+            vm.selectTab(MainTab.HOSTS)
+            assertEquals(MainTab.HOSTS, vm.uiState.value.currentTab)
+            assertTrue(vm.uiState.value.isAppConnecting)
+            vm.selectTab(MainTab.APPROVALS)
+            assertEquals(MainTab.APPROVALS, vm.uiState.value.currentTab)
+            assertTrue(vm.uiState.value.isAppConnecting)
+            vm.selectTab(MainTab.SETTINGS)
+            assertEquals(MainTab.SETTINGS, vm.uiState.value.currentTab)
+            assertTrue(vm.uiState.value.isAppConnecting)
+            vm.selectTab(MainTab.SESSIONS)
+            assertEquals(MainTab.SESSIONS, vm.uiState.value.currentTab)
+
+            // 3. PHASE_SYNCING_SEQ (even with host.connected = true) remains in app-connecting state
+            client.updateState { cur ->
+                cur.copy(
+                    snapshot = cur.snapshot.copy(
+                        hosts = listOf(
+                            HostState(
+                                host = host.copy(connected = true),
+                                activeMode = host.mode,
+                                phase = ProtocolConstants.PHASE_SYNCING_SEQ,
+                                syncLocalSeq = 12L,
+                                syncTargetSeq = 20L,
+                            ),
+                        ),
+                    ),
+                )
+            }
+            assertTrue(vm.uiState.value.isAppConnecting)
+
+            // 4. Transition to PHASE_LIVE unlocks the app
+            client.updateState { cur ->
+                cur.copy(
+                    snapshot = cur.snapshot.copy(
+                        hosts = listOf(
+                            HostState(
+                                host = host.copy(connected = true),
+                                activeMode = host.mode,
+                                phase = ProtocolConstants.PHASE_LIVE,
+                            ),
+                        ),
+                    ),
+                )
+            }
+            connectGate.complete(Result.success(Unit))
+            assertFalse(vm.uiState.value.isAppConnecting)
+            assertTrue(vm.uiState.value.isAnyHostLive)
+
+            // 5. Disconnected host is not connecting; manual reconnect re-enters isAppConnecting
+            client.updateState { cur ->
+                cur.copy(
+                    snapshot = cur.snapshot.copy(
+                        hosts = listOf(
+                            HostState(
+                                host = host.copy(connected = false),
+                                activeMode = host.mode,
+                                phase = ProtocolConstants.PHASE_DISCONNECTED,
+                            ),
+                        ),
+                    ),
+                )
+            }
+            assertFalse(vm.uiState.value.isAppConnecting)
+
+            val retryGate = CompletableDeferred<Result<Unit>>()
+            client.connectHostHandler = { retryGate.await() }
+            vm.connectHost(host.id)
+            assertTrue(vm.uiState.value.isAppConnecting)
+
+            // 6. Tapping Disconnect on the connecting host card immediately cancels connecting lockout
+            vm.disconnectHost(host.id)
+            assertFalse(vm.uiState.value.isAppConnecting)
+            assertEquals(ProtocolConstants.PHASE_DISCONNECTED, vm.uiState.value.hosts.first().phase)
+
+            retryGate.complete(Result.failure(IllegalStateException("cancelled")))
+            assertFalse(vm.uiState.value.isAppConnecting)
+
+            vm.close()
+        }
 }
