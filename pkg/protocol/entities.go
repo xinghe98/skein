@@ -122,6 +122,8 @@ type Session struct {
 	SourceContext   *SessionSourceContext `json:"source_context,omitempty"`
 	LastSeq         uint64                `json:"last_seq"`
 	UnreadApprovals int                   `json:"unread_approvals"`
+	Unread          bool                  `json:"unread,omitempty"`
+	Muted           bool                  `json:"muted,omitempty"`
 	Additions       int                   `json:"additions"`
 	Deletions       int                   `json:"deletions"`
 	CreatedAt       time.Time             `json:"created_at"`

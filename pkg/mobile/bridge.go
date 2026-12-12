@@ -786,6 +786,40 @@ func (b *Bridge) ArchiveSession(hostID, sessionID string, archived bool) error {
 	return b.pool.ArchiveSession(ctx, hostID, sessionID, archived)
 }
 
+// SleepSessionJSON hibernates sessionID's active harness subprocess on hostID and returns protocol.Session JSON.
+func (b *Bridge) SleepSessionJSON(hostID, sessionID string) (string, error) {
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	sess, err := b.pool.SleepSession(ctx, hostID, sessionID)
+	if err != nil {
+		return "", err
+	}
+	return marshalJSONString(sess)
+}
+
+// SetSessionStateParamsJSON unmarshals protocol.SetSessionStateParams JSON (`session_id`, `unread`, `muted`),
+// persists the preferences on hostID, and returns the updated protocol.Session JSON.
+func (b *Bridge) SetSessionStateParamsJSON(hostID, paramsJSON string) (string, error) {
+	var params protocol.SetSessionStateParams
+	if err := json.Unmarshal([]byte(paramsJSON), &params); err != nil {
+		return "", err
+	}
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	sess, err := b.pool.SetSessionState(ctx, hostID, params)
+	if err != nil {
+		return "", err
+	}
+	return marshalJSONString(sess)
+}
+
+// DeleteSession permanently deletes sessionID on hostID.
+func (b *Bridge) DeleteSession(hostID, sessionID string) error {
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	return b.pool.DeleteSession(ctx, hostID, sessionID)
+}
+
 // SetSessionModel switches the active model for sessionID on hostID.
 func (b *Bridge) SetSessionModel(hostID, sessionID, model string) error {
 	ctx, cancel := b.rpcContext()

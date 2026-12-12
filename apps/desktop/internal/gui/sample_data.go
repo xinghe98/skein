@@ -45,6 +45,8 @@ type threadItem struct {
 	ReasoningEffort     string
 	AccessMode          protocol.AccessMode
 	Status              protocol.SessionStatus
+	Unread              bool
+	Muted               bool
 	Capabilities        protocol.Capabilities
 	SourceContext       *protocol.SessionSourceContext
 	QueuedTurns         []client.QueuedTurn

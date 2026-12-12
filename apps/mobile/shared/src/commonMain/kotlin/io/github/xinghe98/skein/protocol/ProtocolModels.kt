@@ -174,6 +174,7 @@ object ProtocolConstants {
     // Event types (pkg/protocol/events.go)
     const val EVENT_SESSION_CREATED = "session.created"
     const val EVENT_SESSION_UPDATED = "session.updated"
+    const val EVENT_SESSION_DELETED = "session.deleted"
     const val EVENT_TURN_STARTED = "turn.started"
     const val EVENT_TURN_STEERED = "turn.steered"
     const val EVENT_TURN_QUEUED = "turn.queued"
@@ -390,6 +391,8 @@ data class Session(
     val capabilities: Capabilities = Capabilities(),
     @SerialName("last_seq") val lastSeq: Long = 0L,
     @SerialName("unread_approvals") val unreadApprovals: Int = 0,
+    val unread: Boolean = false,
+    val muted: Boolean = false,
     val additions: Int = 0,
     val deletions: Int = 0,
     @SerialName("created_at") val createdAt: String = "",

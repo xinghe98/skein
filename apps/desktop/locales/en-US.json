@@ -1658,5 +1658,18 @@
   "questionActionSubmit": "Submit",
   "questionActionCancel": "Cancel",
   "questionMultiHint": "Select one or more",
-  "questionOptionalBadge": "Optional"
+  "questionOptionalBadge": "Optional",
+  "sessionActionSleep": "Sleep",
+  "sessionActionMarkUnread": "Mark as Unread",
+  "sessionActionMarkRead": "Mark as Read",
+  "sessionActionMute": "Mute Notifications",
+  "sessionActionUnmute": "Unmute Notifications",
+  "sessionActionDelete": "Delete",
+  "sidebarBadgeSleeping": "Sleeping",
+  "sidebarBadgeUnread": "Unread",
+  "sidebarBadgeMuted": "Muted",
+  "actionDescSessionSleep": "Put active session to sleep",
+  "actionDescSessionToggleUnread": "Toggle session unread mark",
+  "actionDescSessionToggleMute": "Toggle session notification mute",
+  "actionDescSessionDelete": "Delete active session"
 }

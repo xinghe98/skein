@@ -10009,3 +10009,94 @@ func QuestionOptionalBadge() string {
 func (msgs Messages) QuestionOptionalBadge() string {
 	return Catalog.Format(msgs.locale, "questionOptionalBadge", nil)
 }
+
+func SessionActionSleep() string {
+	return i18n.Say(func(l string) string { return In(l).SessionActionSleep() })
+}
+func (msgs Messages) SessionActionSleep() string {
+	return Catalog.Format(msgs.locale, "sessionActionSleep", nil)
+}
+
+func SessionActionMarkUnread() string {
+	return i18n.Say(func(l string) string { return In(l).SessionActionMarkUnread() })
+}
+func (msgs Messages) SessionActionMarkUnread() string {
+	return Catalog.Format(msgs.locale, "sessionActionMarkUnread", nil)
+}
+
+func SessionActionMarkRead() string {
+	return i18n.Say(func(l string) string { return In(l).SessionActionMarkRead() })
+}
+func (msgs Messages) SessionActionMarkRead() string {
+	return Catalog.Format(msgs.locale, "sessionActionMarkRead", nil)
+}
+
+func SessionActionMute() string {
+	return i18n.Say(func(l string) string { return In(l).SessionActionMute() })
+}
+func (msgs Messages) SessionActionMute() string {
+	return Catalog.Format(msgs.locale, "sessionActionMute", nil)
+}
+
+func SessionActionUnmute() string {
+	return i18n.Say(func(l string) string { return In(l).SessionActionUnmute() })
+}
+func (msgs Messages) SessionActionUnmute() string {
+	return Catalog.Format(msgs.locale, "sessionActionUnmute", nil)
+}
+
+func SessionActionDelete() string {
+	return i18n.Say(func(l string) string { return In(l).SessionActionDelete() })
+}
+func (msgs Messages) SessionActionDelete() string {
+	return Catalog.Format(msgs.locale, "sessionActionDelete", nil)
+}
+
+func SidebarBadgeSleeping() string {
+	return i18n.Say(func(l string) string { return In(l).SidebarBadgeSleeping() })
+}
+func (msgs Messages) SidebarBadgeSleeping() string {
+	return Catalog.Format(msgs.locale, "sidebarBadgeSleeping", nil)
+}
+
+func SidebarBadgeUnread() string {
+	return i18n.Say(func(l string) string { return In(l).SidebarBadgeUnread() })
+}
+func (msgs Messages) SidebarBadgeUnread() string {
+	return Catalog.Format(msgs.locale, "sidebarBadgeUnread", nil)
+}
+
+func SidebarBadgeMuted() string {
+	return i18n.Say(func(l string) string { return In(l).SidebarBadgeMuted() })
+}
+func (msgs Messages) SidebarBadgeMuted() string {
+	return Catalog.Format(msgs.locale, "sidebarBadgeMuted", nil)
+}
+
+func ActionDescSessionSleep() string {
+	return i18n.Say(func(l string) string { return In(l).ActionDescSessionSleep() })
+}
+func (msgs Messages) ActionDescSessionSleep() string {
+	return Catalog.Format(msgs.locale, "actionDescSessionSleep", nil)
+}
+
+func ActionDescSessionToggleUnread() string {
+	return i18n.Say(func(l string) string { return In(l).ActionDescSessionToggleUnread() })
+}
+func (msgs Messages) ActionDescSessionToggleUnread() string {
+	return Catalog.Format(msgs.locale, "actionDescSessionToggleUnread", nil)
+}
+
+func ActionDescSessionToggleMute() string {
+	return i18n.Say(func(l string) string { return In(l).ActionDescSessionToggleMute() })
+}
+func (msgs Messages) ActionDescSessionToggleMute() string {
+	return Catalog.Format(msgs.locale, "actionDescSessionToggleMute", nil)
+}
+
+func ActionDescSessionDelete() string {
+	return i18n.Say(func(l string) string { return In(l).ActionDescSessionDelete() })
+}
+func (msgs Messages) ActionDescSessionDelete() string {
+	return Catalog.Format(msgs.locale, "actionDescSessionDelete", nil)
+}

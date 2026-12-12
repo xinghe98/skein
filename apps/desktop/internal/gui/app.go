@@ -1252,6 +1252,9 @@ func (app *App) selectActiveThread(th *threadItem) {
 		}
 	}
 	app.activeThreadID = th.ID
+	if th.Unread {
+		app.setThreadUnread(th, false)
+	}
 	if th.ProjectID != "" {
 		app.selectedProjectID = th.ProjectID
 		for pi, pg := range app.projects {
@@ -3395,6 +3398,30 @@ func (app *App) registerActions() {
 		return nil
 	})
 
+	reg.Register(vim.ActionSessionSleep, "Put active session to sleep", func(map[string]string) error {
+		app.sleepThread(app.activeThread())
+		return nil
+	})
+
+	reg.Register(vim.ActionSessionToggleUnread, "Toggle session unread mark", func(map[string]string) error {
+		if th := app.activeThread(); th != nil {
+			app.setThreadUnread(th, !th.Unread)
+		}
+		return nil
+	})
+
+	reg.Register(vim.ActionSessionToggleMute, "Toggle session notification mute", func(map[string]string) error {
+		if th := app.activeThread(); th != nil {
+			app.setThreadMuted(th, !th.Muted)
+		}
+		return nil
+	})
+
+	reg.Register(vim.ActionSessionDelete, "Delete active session", func(map[string]string) error {
+		app.deleteThread(app.activeThread())
+		return nil
+	})
+
 	reg.Register(vim.ActionRightTabNext, "Switch to next right-panel tab", func(args map[string]string) error {
 		app.stepRightTab(parseCountArg(args))
 		return nil
@@ -4052,6 +4079,142 @@ func (app *App) resolveApproval(decision protocol.ApprovalDecision) {
 	app.notifySidebar()
 	app.notifyTimeline()
 	app.notifyComposer()
+}
+
+func (app *App) sleepThread(th *threadItem) {
+	if th == nil || th.Status == protocol.SessionStopped {
+		return
+	}
+	sessionID := th.ID
+	hostID := app.resolvePoolHostID(th.HostID)
+	th.Status = protocol.SessionStopped
+	th.PendingApproval = nil
+	app.notifySidebar()
+	app.notifyTimeline()
+	app.notifyComposer()
+	if app.pool != nil && hostID != "" {
+		app.bgWG.Add(1)
+		go func() {
+			defer app.bgWG.Done()
+			ctx, cancel := context.WithTimeout(app.bgCtx, 5*time.Second)
+			defer cancel()
+			if _, err := app.pool.SleepSession(ctx, hostID, sessionID); err != nil {
+				app.enqueueActionError(err)
+			}
+			app.poolDirty.Store(true)
+			app.invalidateUI()
+		}()
+	}
+}
+
+func (app *App) setThreadUnread(th *threadItem, unread bool) {
+	if th == nil || th.Unread == unread {
+		return
+	}
+	sessionID := th.ID
+	hostID := app.resolvePoolHostID(th.HostID)
+	th.Unread = unread
+	app.notifySidebar()
+	if app.pool != nil && hostID != "" {
+		u := unread
+		app.bgWG.Add(1)
+		go func() {
+			defer app.bgWG.Done()
+			ctx, cancel := context.WithTimeout(app.bgCtx, 5*time.Second)
+			defer cancel()
+			if _, err := app.pool.SetSessionState(ctx, hostID, protocol.SetSessionStateParams{
+				SessionID: sessionID,
+				Unread:    &u,
+			}); err != nil {
+				app.enqueueActionError(err)
+			}
+			app.poolDirty.Store(true)
+			app.invalidateUI()
+		}()
+	}
+}
+
+func (app *App) setThreadMuted(th *threadItem, muted bool) {
+	if th == nil || th.Muted == muted {
+		return
+	}
+	sessionID := th.ID
+	hostID := app.resolvePoolHostID(th.HostID)
+	th.Muted = muted
+	app.notifySidebar()
+	if app.pool != nil && hostID != "" {
+		mu := muted
+		app.bgWG.Add(1)
+		go func() {
+			defer app.bgWG.Done()
+			ctx, cancel := context.WithTimeout(app.bgCtx, 5*time.Second)
+			defer cancel()
+			if _, err := app.pool.SetSessionState(ctx, hostID, protocol.SetSessionStateParams{
+				SessionID: sessionID,
+				Muted:     &mu,
+			}); err != nil {
+				app.enqueueActionError(err)
+			}
+			app.poolDirty.Store(true)
+			app.invalidateUI()
+		}()
+	}
+}
+
+func (app *App) deleteThread(th *threadItem) {
+	if th == nil {
+		return
+	}
+	sessionID := th.ID
+	hostID := app.resolvePoolHostID(th.HostID)
+	wasActive := app.activeThreadID == sessionID
+
+	for _, pg := range app.projects {
+		if pg == nil {
+			continue
+		}
+		for i, item := range pg.Threads {
+			if item != nil && item.ID == sessionID {
+				pg.Threads = append(pg.Threads[:i], pg.Threads[i+1:]...)
+				break
+			}
+		}
+	}
+	app.rebuildFlatThreads()
+	if wasActive {
+		if len(app.flatThreads) > 0 {
+			nextIdx := app.activeIdx
+			if nextIdx >= len(app.flatThreads) {
+				nextIdx = len(app.flatThreads) - 1
+			}
+			if nextIdx < 0 {
+				nextIdx = 0
+			}
+			app.selectActiveThread(app.flatThreads[nextIdx])
+		} else {
+			app.activeThreadID = ""
+			app.activeIdx = 0
+			app.draftProjectMode = true
+		}
+	}
+	app.notifySidebar()
+	app.notifyTimeline()
+	app.notifyComposer()
+	app.notifyShell()
+
+	if app.pool != nil && hostID != "" {
+		app.bgWG.Add(1)
+		go func() {
+			defer app.bgWG.Done()
+			ctx, cancel := context.WithTimeout(app.bgCtx, 5*time.Second)
+			defer cancel()
+			if err := app.pool.DeleteSession(ctx, hostID, sessionID); err != nil {
+				app.enqueueActionError(err)
+			}
+			app.poolDirty.Store(true)
+			app.invalidateUI()
+		}()
+	}
 }
 
 func (app *App) applyLinearMerge() {

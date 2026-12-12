@@ -11,6 +11,7 @@ type EventType string
 const (
 	EventSessionCreated    EventType = "session.created"
 	EventSessionUpdated    EventType = "session.updated"
+	EventSessionDeleted    EventType = "session.deleted"
 	EventTurnStarted       EventType = "turn.started"
 	EventTurnSteered       EventType = "turn.steered"
 	EventTurnQueued        EventType = "turn.queued"
@@ -213,6 +214,11 @@ type PlanUpdatedPayload struct {
 // CommandsUpdatedPayload is carried by EventCommandsUpdated.
 type CommandsUpdatedPayload struct {
 	Commands []SlashCommand `json:"commands"`
+}
+
+// SessionDeletedPayload is carried by EventSessionDeleted when a session is permanently removed.
+type SessionDeletedPayload struct {
+	SessionID string `json:"session_id"`
 }
 
 // ApprovalKind categorizes permission gates requested by a harness.

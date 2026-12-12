@@ -832,6 +832,44 @@ class IosBridgeClient(
             }
         }
 
+    override suspend fun sleepSession(hostId: String, sessionId: String): Result<Session> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = invokeString("SleepSessionJSON", arg(hostId), arg(sessionId))
+                val sess = ProtocolJson.decodeFromString<Session>(raw)
+                refreshSnapshotInternal()
+                sess
+            }
+        }
+
+    override suspend fun setSessionState(
+        hostId: String,
+        sessionId: String,
+        unread: Boolean?,
+        muted: Boolean?,
+    ): Result<Session> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val paramsJson = buildJsonObject {
+                    put("session_id", JsonPrimitive(sessionId))
+                    if (unread != null) put("unread", JsonPrimitive(unread))
+                    if (muted != null) put("muted", JsonPrimitive(muted))
+                }.toString()
+                val raw = invokeString("SetSessionStateParamsJSON", arg(hostId), arg(paramsJson))
+                val sess = ProtocolJson.decodeFromString<Session>(raw)
+                refreshSnapshotInternal()
+                sess
+            }
+        }
+
+    override suspend fun deleteSession(hostId: String, sessionId: String): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                invokeUnit("DeleteSession", arg(hostId), arg(sessionId))
+                refreshSnapshotInternal()
+            }
+        }
+
     override suspend fun setSessionModel(hostId: String, sessionId: String, model: String): Result<Unit> =
         withContext(ioDispatcher) {
             runCatching {

@@ -923,6 +923,14 @@ func (app *App) localizedActionDesc(actionID, fallback string) string {
 		return m.ActionDescSidebarRename()
 	case vim.ActionSidebarToggleFold:
 		return m.ActionDescSidebarToggleFold()
+	case vim.ActionSessionSleep:
+		return m.ActionDescSessionSleep()
+	case vim.ActionSessionToggleUnread:
+		return m.ActionDescSessionToggleUnread()
+	case vim.ActionSessionToggleMute:
+		return m.ActionDescSessionToggleMute()
+	case vim.ActionSessionDelete:
+		return m.ActionDescSessionDelete()
 	case vim.ActionRightTabNext:
 		return m.ActionDescRightTabNext()
 	case vim.ActionRightTabPrev:

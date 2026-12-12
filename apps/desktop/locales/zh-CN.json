@@ -832,5 +832,18 @@
   "questionActionSubmit": "提交回答",
   "questionActionCancel": "取消",
   "questionMultiHint": "可多选",
-  "questionOptionalBadge": "选填"
+  "questionOptionalBadge": "选填",
+  "sessionActionSleep": "休眠",
+  "sessionActionMarkUnread": "标记为未读",
+  "sessionActionMarkRead": "标记为已读",
+  "sessionActionMute": "静音通知",
+  "sessionActionUnmute": "取消静音",
+  "sessionActionDelete": "删除",
+  "sidebarBadgeSleeping": "已休眠",
+  "sidebarBadgeUnread": "未读",
+  "sidebarBadgeMuted": "已静音",
+  "actionDescSessionSleep": "休眠当前会话进程",
+  "actionDescSessionToggleUnread": "切换会话未读标记",
+  "actionDescSessionToggleMute": "切换会话通知静音",
+  "actionDescSessionDelete": "删除当前会话"
 }

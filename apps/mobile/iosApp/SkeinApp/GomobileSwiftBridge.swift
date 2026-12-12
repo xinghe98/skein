@@ -250,6 +250,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
         "CreateSessionJSON",
         "CreateSessionParamsJSON",
         "CreateWorktreeJSON",
+        "DeleteSession",
         "DequeueTurn",
         "DiffWorktreeJSON",
         "DisconnectHost",
@@ -317,9 +318,11 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
         "SetSessionHarnessParamsJSON",
         "SetSessionModel",
         "SetSessionModelParamsJSON",
+        "SetSessionStateParamsJSON",
         "SetSnapshotListener",
         "SetSyncProgressListener",
         "SetTokenListener",
+        "SleepSessionJSON",
         "SnapshotJSON",
         "StartTurn",
         "StartTurnParamsJSON",
@@ -515,6 +518,13 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                         baseBranch: stringArg(args, 3)
                     )
                 )
+
+            case "DeleteSession":
+                try bridge.deleteSession(
+                    stringArg(args, 0),
+                    sessionID: stringArg(args, 1)
+                )
+                return encodeVoid()
 
             case "DequeueTurn":
                 try bridge.dequeueTurn(
@@ -969,6 +979,14 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                 )
                 return encodeVoid()
 
+            case "SetSessionStateParamsJSON":
+                return encodeResult(
+                    try bridge.setSessionStateParamsJSON(
+                        stringArg(args, 0),
+                        paramsJSON: stringArg(args, 1)
+                    )
+                )
+
             case "SetSnapshotListener":
                 bridge.setSnapshotListener(listenerEnabledArg(args, 0) ? snapshotAdapter : nil)
                 return encodeVoid()
@@ -980,6 +998,14 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
             case "SetTokenListener":
                 bridge.setTokenListener(listenerEnabledArg(args, 0) ? tokenAdapter : nil)
                 return encodeVoid()
+
+            case "SleepSessionJSON":
+                return encodeResult(
+                    try bridge.sleepSessionJSON(
+                        stringArg(args, 0),
+                        sessionID: stringArg(args, 1)
+                    )
+                )
 
             case "SnapshotJSON":
                 return encodeResult(try bridge.snapshotJSON())

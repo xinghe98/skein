@@ -583,5 +583,14 @@
   "question_action_submit": "Submit",
   "question_action_cancel": "Cancel",
   "question_multi_hint": "Select one or more",
-  "question_optional_badge": "Optional"
+  "question_optional_badge": "Optional",
+  "session_action_sleep": "Sleep",
+  "session_action_mark_unread": "Mark as Unread",
+  "session_action_mark_read": "Mark as Read",
+  "session_action_mute": "Mute Notifications",
+  "session_action_unmute": "Unmute Notifications",
+  "session_action_delete": "Delete",
+  "sidebar_badge_sleeping": "Sleeping",
+  "sidebar_badge_unread": "Unread",
+  "sidebar_badge_muted": "Muted"
 }

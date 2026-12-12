@@ -2,7 +2,9 @@ package gui
 
 import (
 	"embed"
+	"sync"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -43,6 +45,10 @@ var iconFiles = []struct {
 	{"wrench.svg", &iconWrench},
 	{"terminal.svg", &iconTerminal},
 	{"file-pen.svg", &iconFilePen},
+	{"moon.svg", &iconMoon},
+	{"bell.svg", &iconBell},
+	{"bell-off.svg", &iconBellOff},
+	{"trash-2.svg", &iconTrash2},
 }
 
 var (
@@ -69,6 +75,13 @@ var (
 	iconWrench            *ui.SVG // activity summary bar & generic tool calls
 	iconTerminal          *ui.SVG // command / shell execution rows
 	iconFilePen           *ui.SVG // file edit rows
+	iconMoon              *ui.SVG // sleep / hibernate session
+	iconBell              *ui.SVG // mark session unread / read
+	iconBellOff           *ui.SVG // mute / unmute session notifications
+	iconTrash2            *ui.SVG // delete session
+
+	menuIconMu    sync.Mutex
+	menuIconCache = make(map[*ui.SVG]ui.MenuIcon)
 )
 
 func init() {
@@ -88,4 +101,23 @@ func worktreeIcon(isMain bool) *ui.SVG {
 		return iconFolderGit2
 	}
 	return iconGitFork
+}
+
+// menuIconFor rasterizes and caches an embedded Lucide SVG as a template MenuIcon
+// so native context menu items tint icons automatically (including Danger red).
+func menuIconFor(svg *ui.SVG) ui.MenuIcon {
+	if svg == nil {
+		return nil
+	}
+	menuIconMu.Lock()
+	defer menuIconMu.Unlock()
+	if cached, ok := menuIconCache[svg]; ok {
+		return cached
+	}
+	ic, err := mygo.NewMenuIconSVG(svg, true)
+	if err != nil {
+		return nil
+	}
+	menuIconCache[svg] = ic
+	return ic
 }

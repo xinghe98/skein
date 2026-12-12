@@ -703,6 +703,52 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
         }
     }
 
+    override suspend fun sleepSession(hostId: String, sessionId: String): Result<Session> = runCatching {
+        val existing = _state.value.snapshot.sessions[sessionId] ?: error("Unknown demo session $sessionId")
+        val updated = existing.copy(status = ProtocolConstants.SESSION_STOPPED, unreadApprovals = 0)
+        _state.update { cur ->
+            val nextSnap = cur.snapshot.copy(
+                sessions = cur.snapshot.sessions + (sessionId to updated),
+                approvals = cur.snapshot.approvals - sessionId,
+            )
+            cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
+        }
+        updated
+    }
+
+    override suspend fun setSessionState(
+        hostId: String,
+        sessionId: String,
+        unread: Boolean?,
+        muted: Boolean?,
+    ): Result<Session> = runCatching {
+        val existing = _state.value.snapshot.sessions[sessionId] ?: error("Unknown demo session $sessionId")
+        val updated = existing.copy(
+            unread = unread ?: existing.unread,
+            muted = muted ?: existing.muted,
+        )
+        _state.update { cur ->
+            val nextSnap = cur.snapshot.copy(
+                sessions = cur.snapshot.sessions + (sessionId to updated),
+            )
+            cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
+        }
+        updated
+    }
+
+    override suspend fun deleteSession(hostId: String, sessionId: String): Result<Unit> = runCatching {
+        stateLock.withLock { archivedSessionIds -= sessionId }
+        _state.update { cur ->
+            val nextSnap = cur.snapshot.copy(
+                sessions = cur.snapshot.sessions - sessionId,
+                timelines = cur.snapshot.timelines - sessionId,
+                plans = cur.snapshot.plans - sessionId,
+                approvals = cur.snapshot.approvals - sessionId,
+            )
+            cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
+        }
+    }
+
     override suspend fun setSessionModel(
         hostId: String,
         sessionId: String,

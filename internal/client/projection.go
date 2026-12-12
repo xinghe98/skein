@@ -674,6 +674,23 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 			ps.ensureTimeline(sess.ID)
 		}
 
+	case protocol.EventSessionDeleted:
+		targetID := sid
+		if targetID == "" {
+			var p protocol.SessionDeletedPayload
+			if json.Unmarshal(ev.Payload, &p) == nil {
+				targetID = strings.TrimSpace(p.SessionID)
+			}
+		}
+		if targetID != "" {
+			delete(ps.sessions, targetID)
+			delete(ps.timelines, targetID)
+			delete(ps.plans, targetID)
+			delete(ps.approvals, targetID)
+			delete(ps.sessionCommands, targetID)
+			ps.cleanupSessionPeerState(targetID)
+		}
+
 	case protocol.EventTurnStarted:
 		var p struct {
 			protocol.TurnStartedPayload
@@ -1820,11 +1837,19 @@ func mergeSessionUpdate(existing, incoming protocol.Session) protocol.Session {
 	}
 	if strings.TrimSpace(incoming.ProjectID) != "" {
 		merged.UnreadApprovals = incoming.UnreadApprovals
+		merged.Unread = incoming.Unread
+		merged.Muted = incoming.Muted
 		merged.Additions = incoming.Additions
 		merged.Deletions = incoming.Deletions
 	} else {
 		if incoming.UnreadApprovals != 0 {
 			merged.UnreadApprovals = incoming.UnreadApprovals
+		}
+		if incoming.Unread {
+			merged.Unread = true
+		}
+		if incoming.Muted {
+			merged.Muted = true
 		}
 		if incoming.Additions != 0 {
 			merged.Additions = incoming.Additions

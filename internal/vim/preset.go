@@ -179,6 +179,8 @@ func BuiltinPresetRules(p Preset) []BindingRule {
 		{Mode: ModeInsert, Context: CtxGlobal, Sequence: "<Cmd-n>", ActionID: ActionNewThread, Description: "New thread"},
 		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Cmd-p>", ActionID: ActionPickerOpen, Description: "Open picker"},
 		{Mode: ModeInsert, Context: CtxGlobal, Sequence: "<Cmd-p>", ActionID: ActionPickerOpen, Description: "Open picker"},
+		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Cmd-S-Backspace>", ActionID: ActionSessionDelete, Description: "Delete active session"},
+		{Mode: ModeInsert, Context: CtxGlobal, Sequence: "<Cmd-S-Backspace>", ActionID: ActionSessionDelete, Description: "Delete active session"},
 	}
 
 	if p == PresetColemakNEUI {

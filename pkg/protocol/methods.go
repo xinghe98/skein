@@ -29,6 +29,9 @@ const (
 	MethodSessionDigest         = "session.digest"
 	MethodSessionRename         = "session.rename"
 	MethodSessionArchive        = "session.archive"
+	MethodSessionSleep          = "session.sleep"
+	MethodSessionSetState       = "session.set_state"
+	MethodSessionDelete         = "session.delete"
 	MethodSessionSetModel       = "session.set_model"
 	MethodSessionSetAccessMode  = "session.set_access_mode"
 	MethodSessionSetHarness     = "session.set_harness"
@@ -113,6 +116,23 @@ type CreateSessionParams struct {
 	Model           string      `json:"model,omitempty"`
 	ReasoningEffort string      `json:"reasoning_effort,omitempty"`
 	AccessMode      AccessMode  `json:"access_mode,omitempty"`
+}
+
+// SetSessionStateParams updates per-session user preferences such as unread and muted flags.
+type SetSessionStateParams struct {
+	SessionID string `json:"session_id"`
+	Unread    *bool  `json:"unread,omitempty"`
+	Muted     *bool  `json:"muted,omitempty"`
+}
+
+// SessionSleepParams puts a session's active harness subprocess to sleep while keeping history.
+type SessionSleepParams struct {
+	SessionID string `json:"session_id"`
+}
+
+// SessionDeleteParams permanently deletes a session and its persisted history.
+type SessionDeleteParams struct {
+	SessionID string `json:"session_id"`
 }
 
 // SetSessionHarnessParams switches a thread's active harness in-place with portable

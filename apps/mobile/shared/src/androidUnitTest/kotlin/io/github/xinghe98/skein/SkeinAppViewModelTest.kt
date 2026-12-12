@@ -1703,4 +1703,48 @@ class SkeinAppViewModelTest {
 
             vm.close()
         }
+
+    @Test
+    fun `session context menu actions sleep, mark unread, mute sounds, and delete`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val soundPlayer = SkeinSoundPlayer(
+                initialPrefs = NotificationSoundPrefs(enabled = true, onDone = true, onInput = true, onAttention = true),
+                headlessMode = true,
+            )
+            val demoClient = DemoPreviewBridgeClient()
+            val vm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = InMemoryAppPreferences().apply { setDemoMode(true) },
+                liveClientFactory = { demoClient },
+                demoClientFactory = { demoClient },
+                soundPlayer = soundPlayer,
+                scope = this,
+            )
+
+            val target = vm.uiState.value.sessions.first()
+
+            // 1. Mark unread -> reflected in state; opening thread auto-clears unread.
+            vm.setSessionUnread(target.id, true)
+            assertTrue(vm.uiState.value.sessions.first { it.id == target.id }.unread)
+            vm.openThread(target.id)
+            assertFalse(vm.uiState.value.sessions.first { it.id == target.id }.unread)
+
+            // 2. Mute notifications -> reflected in state.
+            vm.setSessionMuted(target.id, true)
+            assertTrue(vm.uiState.value.sessions.first { it.id == target.id }.muted)
+
+            // 3. Sleep transitions status to SESSION_STOPPED.
+            vm.sleepSession(target.id)
+            assertEquals(
+                ProtocolConstants.SESSION_STOPPED,
+                vm.uiState.value.sessions.first { it.id == target.id }.status,
+            )
+
+            // 4. Delete removes session and closes detail route if it was open.
+            vm.deleteSession(target.id)
+            assertTrue(vm.uiState.value.sessions.none { it.id == target.id })
+            assertNull(vm.uiState.value.detailRoute)
+
+            vm.close()
+        }
 }

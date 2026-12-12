@@ -35,6 +35,7 @@ import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.Bedtime
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -45,6 +46,8 @@ import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.material.icons.outlined.NotificationsNone
+import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SwapVert
@@ -1029,6 +1032,10 @@ private fun LazyListScope.skeinSessionBucketItems(
                         onClick = { actions.onOpenThread(session.id) },
                         onRename = { onRequestRename(session) },
                         onToggleArchive = { actions.onArchiveSession(session.id, !session.archived) },
+                        onSleep = { actions.onSleepSession(session.id) },
+                        onToggleUnread = { actions.onSetSessionUnread(session.id, !session.unread) },
+                        onToggleMute = { actions.onSetSessionMuted(session.id, !session.muted) },
+                        onDelete = { actions.onDeleteSession(session.id) },
                     )
                 }
             } else {
@@ -1047,6 +1054,10 @@ private fun LazyListScope.skeinSessionBucketItems(
                     onClick = { actions.onOpenThread(session.id) },
                     onRename = { onRequestRename(session) },
                     onToggleArchive = { actions.onArchiveSession(session.id, !session.archived) },
+                    onSleep = { actions.onSleepSession(session.id) },
+                    onToggleUnread = { actions.onSetSessionUnread(session.id, !session.unread) },
+                    onToggleMute = { actions.onSetSessionMuted(session.id, !session.muted) },
+                    onDelete = { actions.onDeleteSession(session.id) },
                 )
             }
         }
@@ -1499,6 +1510,10 @@ private fun SkeinSessionRow(
     onClick: () -> Unit,
     onRename: () -> Unit,
     onToggleArchive: () -> Unit,
+    onSleep: () -> Unit = {},
+    onToggleUnread: () -> Unit = {},
+    onToggleMute: () -> Unit = {},
+    onDelete: () -> Unit = {},
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -1510,6 +1525,7 @@ private fun SkeinSessionRow(
         pendingApproval != null
     val isError = session.status == ProtocolConstants.SESSION_ERROR
     val isRunning = session.status == ProtocolConstants.SESSION_RUNNING
+    val isSleeping = session.status == ProtocolConstants.SESSION_STOPPED
 
     val additions = digest?.additions ?: session.additions
     val deletions = digest?.deletions ?: session.deletions
@@ -1546,23 +1562,39 @@ private fun SkeinSessionRow(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
+                        if (session.unread) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .background(colors.accent, CircleShape),
+                            )
+                        }
                         Text(
                             text = session.title.ifBlank { session.id },
                             style = MaterialTheme.typography.titleSmall.copy(
                                 fontSize = 13.5.sp,
                                 lineHeight = 18.sp,
                             ),
-                            fontWeight = if (isNeedsApproval || isError || selected) FontWeight.Bold else FontWeight.SemiBold,
+                            fontWeight = if (isNeedsApproval || isError || selected || session.unread) FontWeight.Bold else FontWeight.SemiBold,
                             color = colors.text,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
+                        if (session.muted) {
+                            Icon(
+                                imageVector = Icons.Outlined.NotificationsOff,
+                                contentDescription = skeinString(SkeinStr.sidebar_badge_muted),
+                                tint = colors.textMuted,
+                                modifier = Modifier.size(13.dp),
+                            )
+                        }
                         SessionStatusInline(
                             isNeedsApproval = isNeedsApproval,
                             pendingApprovalCount = pendingApprovalCount,
                             isError = isError,
                             isRunning = isRunning,
+                            isSleeping = isSleeping,
                             timestampLabel = timestampLabel,
                         )
                     }
@@ -1594,23 +1626,45 @@ private fun SkeinSessionRow(
                             pendingApprovalCount = pendingApprovalCount,
                             isError = isError,
                             isRunning = isRunning,
+                            isSleeping = isSleeping,
                             timestampLabel = timestampLabel,
                         )
                     }
 
                     // Line 2: Session Title
-                    Text(
-                        text = session.title.ifBlank { session.id },
-                        style = MaterialTheme.typography.titleSmall.copy(
-                            fontSize = 13.5.sp,
-                            lineHeight = 18.sp,
-                        ),
-                        fontWeight = if (isNeedsApproval || isError || selected) FontWeight.Bold else FontWeight.SemiBold,
-                        color = colors.text,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
-                    )
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (session.unread) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .background(colors.accent, CircleShape),
+                            )
+                        }
+                        Text(
+                            text = session.title.ifBlank { session.id },
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontSize = 13.5.sp,
+                                lineHeight = 18.sp,
+                            ),
+                            fontWeight = if (isNeedsApproval || isError || selected || session.unread) FontWeight.Bold else FontWeight.SemiBold,
+                            color = colors.text,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (session.muted) {
+                            Icon(
+                                imageVector = Icons.Outlined.NotificationsOff,
+                                contentDescription = skeinString(SkeinStr.sidebar_badge_muted),
+                                tint = colors.textMuted,
+                                modifier = Modifier.size(13.dp),
+                            )
+                        }
+                    }
                 }
 
                 // Bottom metadata line: 12.dp branch icon + branch + optional overlap/diff stats + right-aligned 13.dp harness logo
@@ -1679,6 +1733,72 @@ private fun SkeinSessionRow(
             shape = RoundedCornerShape(12.dp),
         ) {
             DropdownMenuItem(
+                enabled = !isSleeping,
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Outlined.Bedtime,
+                        contentDescription = null,
+                        tint = if (isSleeping) colors.textMuted else colors.text,
+                        modifier = Modifier.size(17.dp),
+                    )
+                },
+                text = {
+                    Text(
+                        text = skeinString(SkeinStr.session_action_sleep),
+                        color = if (isSleeping) colors.textMuted else colors.text,
+                    )
+                },
+                onClick = {
+                    menuExpanded = false
+                    onSleep()
+                },
+            )
+            DropdownMenuItem(
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Outlined.NotificationsNone,
+                        contentDescription = null,
+                        tint = colors.text,
+                        modifier = Modifier.size(17.dp),
+                    )
+                },
+                text = {
+                    Text(
+                        text = skeinString(
+                            if (session.unread) SkeinStr.session_action_mark_read else SkeinStr.session_action_mark_unread,
+                        ),
+                        color = colors.text,
+                    )
+                },
+                onClick = {
+                    menuExpanded = false
+                    onToggleUnread()
+                },
+            )
+            DropdownMenuItem(
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Outlined.NotificationsOff,
+                        contentDescription = null,
+                        tint = colors.text,
+                        modifier = Modifier.size(17.dp),
+                    )
+                },
+                text = {
+                    Text(
+                        text = skeinString(
+                            if (session.muted) SkeinStr.session_action_unmute else SkeinStr.session_action_mute,
+                        ),
+                        color = colors.text,
+                    )
+                },
+                onClick = {
+                    menuExpanded = false
+                    onToggleMute()
+                },
+            )
+            HorizontalDivider(thickness = 0.5.dp, color = tokens.hairlineBorder)
+            DropdownMenuItem(
                 leadingIcon = {
                     Icon(
                         imageVector = Icons.Outlined.Edit,
@@ -1720,6 +1840,27 @@ private fun SkeinSessionRow(
                     onToggleArchive()
                 },
             )
+            HorizontalDivider(thickness = 0.5.dp, color = tokens.hairlineBorder)
+            DropdownMenuItem(
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Outlined.DeleteOutline,
+                        contentDescription = null,
+                        tint = tokens.statusFailed,
+                        modifier = Modifier.size(17.dp),
+                    )
+                },
+                text = {
+                    Text(
+                        text = skeinString(SkeinStr.session_action_delete),
+                        color = tokens.statusFailed,
+                    )
+                },
+                onClick = {
+                    menuExpanded = false
+                    onDelete()
+                },
+            )
         }
     }
 }
@@ -1730,6 +1871,7 @@ private fun SessionStatusInline(
     pendingApprovalCount: Int,
     isError: Boolean,
     isRunning: Boolean,
+    isSleeping: Boolean = false,
     timestampLabel: String,
 ) {
     val colors = SkeinTheme.colors
@@ -1774,6 +1916,20 @@ private fun SessionStatusInline(
             BraidedThinkingIndicator(
                 color = tokens.statusWorking,
                 modifier = Modifier.size(width = 16.dp, height = 10.dp),
+            )
+        }
+
+        isSleeping -> {
+            Text(
+                text = "☾ ${skeinString(SkeinStr.sidebar_badge_sleeping)}",
+                color = colors.textMuted,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = MaterialTheme.typography.labelMedium.fontFamily,
+                    fontSize = 11.sp,
+                    lineHeight = 14.sp,
+                ),
+                maxLines = 1,
+                softWrap = false,
             )
         }
 

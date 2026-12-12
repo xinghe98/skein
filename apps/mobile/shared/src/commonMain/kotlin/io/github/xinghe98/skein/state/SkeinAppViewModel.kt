@@ -592,6 +592,9 @@ class SkeinAppViewModel(
         }
         val state = _uiState.value
         val sess = state.sessions.firstOrNull { it.id == sessionId }
+        if (sess != null && sess.unread) {
+            setSessionUnread(sessionId, false)
+        }
         val hostState = state.resolveHostState(sess?.hostId.orEmpty())
         if (hostState != null && hostState.host.id.isNotBlank()) {
             if (hostState.phase == ProtocolConstants.PHASE_DISCONNECTED) {
@@ -1551,6 +1554,54 @@ class SkeinAppViewModel(
                     _uiState.update { it.copy(detailRoute = null) }
                 }
             }.onFailure { err ->
+                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+            }
+        }
+    }
+
+    fun sleepSession(sessionId: String) {
+        val session = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
+        val client = activeClient ?: return
+        vmScope.launch {
+            client.sleepSession(session.hostId, sessionId).onFailure { err ->
+                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+            }
+        }
+    }
+
+    fun setSessionUnread(sessionId: String, unread: Boolean) {
+        val session = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
+        val client = activeClient ?: return
+        vmScope.launch {
+            client.setSessionState(session.hostId, sessionId, unread = unread).onFailure { err ->
+                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+            }
+        }
+    }
+
+    fun setSessionMuted(sessionId: String, muted: Boolean) {
+        val session = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
+        val client = activeClient ?: return
+        vmScope.launch {
+            client.setSessionState(session.hostId, sessionId, muted = muted).onFailure { err ->
+                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+            }
+        }
+    }
+
+    fun deleteSession(sessionId: String) {
+        val session = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
+        val client = activeClient ?: return
+        _uiState.update { cur ->
+            val nextRoute = if ((cur.detailRoute as? DetailRoute.ThreadTimeline)?.sessionId == sessionId) {
+                null
+            } else {
+                cur.detailRoute
+            }
+            cur.copy(detailRoute = nextRoute)
+        }
+        vmScope.launch {
+            client.deleteSession(session.hostId, sessionId).onFailure { err ->
                 _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
             }
         }
@@ -2532,7 +2583,10 @@ class SkeinAppViewModel(
 
         val hostsWithTurnCompletion = mutableSetOf<String>()
         if (hasBaselineSnapshot) {
-            if (currentApprovalIds.any { it !in prevApprovalIds }) {
+            val unmutedApprovalAdded = allApprovals.any { req ->
+                req.approvalId !in prevApprovalIds && snap.sessions[req.sessionId]?.muted != true
+            }
+            if (unmutedApprovalAdded) {
                 soundPlayer.play(SkeinSoundCue.NEEDS_INPUT)
             }
             var sawDone = false
@@ -2542,18 +2596,22 @@ class SkeinAppViewModel(
                 if (prevStatus == ProtocolConstants.SESSION_RUNNING &&
                     sess.status == ProtocolConstants.SESSION_IDLE
                 ) {
-                    sawDone = true
+                    if (!sess.muted) {
+                        sawDone = true
+                    }
                     hostsWithTurnCompletion += sess.hostId
                 }
                 if (prevStatus != ProtocolConstants.SESSION_ERROR &&
                     sess.status == ProtocolConstants.SESSION_ERROR
                 ) {
-                    sawAttention = true
+                    if (!sess.muted) {
+                        sawAttention = true
+                    }
                     hostsWithTurnCompletion += sess.hostId
                 }
                 val newErr = currentSessionErrors[sid].orEmpty()
                 val oldErr = prevSessionErrorKeyById[sid].orEmpty()
-                if (newErr.isNotEmpty() && newErr != oldErr) {
+                if (newErr.isNotEmpty() && newErr != oldErr && !sess.muted) {
                     sawAttention = true
                 }
             }

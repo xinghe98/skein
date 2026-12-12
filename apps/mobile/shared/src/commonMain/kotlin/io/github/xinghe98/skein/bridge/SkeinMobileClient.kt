@@ -241,6 +241,26 @@ interface SkeinMobileClient {
     ): Result<Unit> =
         Result.failure(UnsupportedOperationException("archiveSession is not implemented"))
 
+    suspend fun sleepSession(
+        hostId: String,
+        sessionId: String,
+    ): Result<Session> =
+        Result.failure(UnsupportedOperationException("sleepSession is not implemented"))
+
+    suspend fun setSessionState(
+        hostId: String,
+        sessionId: String,
+        unread: Boolean? = null,
+        muted: Boolean? = null,
+    ): Result<Session> =
+        Result.failure(UnsupportedOperationException("setSessionState is not implemented"))
+
+    suspend fun deleteSession(
+        hostId: String,
+        sessionId: String,
+    ): Result<Unit> =
+        Result.failure(UnsupportedOperationException("deleteSession is not implemented"))
+
     suspend fun setSessionModel(
         hostId: String,
         sessionId: String,

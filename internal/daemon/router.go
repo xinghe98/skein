@@ -757,6 +757,40 @@ func (s *Server) routeMethod(ctx context.Context, conn *rpcConn, method string, 
 		}
 		return map[string]bool{"ok": true}, nil
 
+	case protocol.MethodSessionSleep:
+		var params protocol.SessionSleepParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		return s.orch.SleepSession(ctx, params.SessionID)
+
+	case protocol.MethodSessionSetState:
+		var params protocol.SetSessionStateParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		return s.orch.SetSessionState(ctx, params)
+
+	case protocol.MethodSessionDelete:
+		var params protocol.SessionDeleteParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		if s.peerAuth != nil {
+			s.peerAuth.RevokeSession(params.SessionID)
+		}
+		s.closePeerConnsForSession(params.SessionID)
+		if s.peerCoord != nil {
+			s.peerCoord.ClearSessionState(params.SessionID)
+		}
+		if err := s.orch.DeleteSession(ctx, params.SessionID); err != nil {
+			return nil, err
+		}
+		if s.peerPresence != nil {
+			s.peerPresence.NotifySessionRemoved(params.SessionID)
+		}
+		return map[string]bool{"ok": true}, nil
+
 	case protocol.MethodSessionSetModel:
 		var params SessionSetModelParams
 		if err := decodeParams(rawParams, &params, true); err != nil {

@@ -233,9 +233,13 @@ const (
 	ActionBufOpenBelow       = "buf.open_below"
 	ActionBufOpenAbove       = "buf.open_above"
 
-	ActionSidebarSearch     = "sidebar.search_focus"
-	ActionSidebarRename     = "sidebar.rename_thread"
-	ActionSidebarToggleFold = "sidebar.toggle_fold"
+	ActionSidebarSearch       = "sidebar.search_focus"
+	ActionSidebarRename       = "sidebar.rename_thread"
+	ActionSidebarToggleFold   = "sidebar.toggle_fold"
+	ActionSessionSleep        = "session.sleep"
+	ActionSessionToggleUnread = "session.toggle_unread"
+	ActionSessionToggleMute   = "session.toggle_mute"
+	ActionSessionDelete       = "session.delete"
 
 	ActionRightTabNext  = "right.tab_next"
 	ActionRightTabPrev  = "right.tab_prev"

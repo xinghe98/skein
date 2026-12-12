@@ -2885,6 +2885,74 @@ func (o *Orchestrator) RenameSession(ctx context.Context, sessionID, title strin
 	return sess, nil
 }
 
+// SleepSession stops the active harness subprocess and pending approvals for sessionID
+// while preserving its transcript and resume token, transitioning status to SessionStopped.
+func (o *Orchestrator) SleepSession(ctx context.Context, sessionID string) (protocol.Session, error) {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return protocol.Session{}, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "session_id is required", nil)
+	}
+	sess, err := o.store.GetSession(ctx, sessionID)
+	if err != nil {
+		return protocol.Session{}, err
+	}
+	_ = o.CloseSession(sessionID)
+
+	sess, err = o.store.GetSession(ctx, sessionID)
+	if err != nil {
+		return protocol.Session{}, err
+	}
+	sess.Status = protocol.SessionStopped
+	sess.UnreadApprovals = 0
+	if err := o.store.UpdateSession(ctx, sess); err != nil {
+		return protocol.Session{}, err
+	}
+	if env, err := o.store.AppendEvent(ctx, sess.ID, "", protocol.EventSessionUpdated, sess); err == nil {
+		sess.LastSeq = env.Seq
+		o.hub.Publish(env)
+	}
+	return sess, nil
+}
+
+// SetSessionState persists per-session unread/muted flags and broadcasts EventSessionUpdated.
+func (o *Orchestrator) SetSessionState(ctx context.Context, params protocol.SetSessionStateParams) (protocol.Session, error) {
+	sessionID := strings.TrimSpace(params.SessionID)
+	if sessionID == "" {
+		return protocol.Session{}, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "session_id is required", nil)
+	}
+	sess, err := o.store.UpdateSessionPrefs(ctx, sessionID, params.Unread, params.Muted)
+	if err != nil {
+		return protocol.Session{}, err
+	}
+	if env, err := o.store.AppendEvent(ctx, sess.ID, "", protocol.EventSessionUpdated, sess); err == nil {
+		sess.LastSeq = env.Seq
+		o.hub.Publish(env)
+	}
+	return sess, nil
+}
+
+// DeleteSession closes any active harness subprocess, permanently deletes sessionID
+// from SQLite, and broadcasts EventSessionDeleted to connected clients.
+func (o *Orchestrator) DeleteSession(ctx context.Context, sessionID string) error {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "session_id is required", nil)
+	}
+	if _, err := o.store.GetSession(ctx, sessionID); err != nil {
+		return err
+	}
+	_ = o.CloseSession(sessionID)
+	if err := o.store.DeleteSession(ctx, sessionID); err != nil {
+		return err
+	}
+	if env, err := protocol.NewEventEnvelope(0, 0, sessionID, "", time.Now().UTC(), protocol.EventSessionDeleted, protocol.SessionDeletedPayload{
+		SessionID: sessionID,
+	}); err == nil && env != nil {
+		o.hub.Publish(*env)
+	}
+	return nil
+}
+
 // SetHarness switches an idle session's active harness in-place with a token-budgeted
 // portable context handoff (using delta handoff + native resume token restoration when
 // returning to a previously used harness on the same thread).

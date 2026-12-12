@@ -966,6 +966,8 @@ func (app *App) syncFromPool() {
 			ReasoningEffort:     sess.ReasoningEffort,
 			AccessMode:          sess.AccessMode,
 			Status:              sess.Status,
+			Unread:              sess.Unread,
+			Muted:               sess.Muted,
 			Capabilities:        sess.Capabilities,
 			SourceContext:       srcCtx,
 			QueuedTurns:         queuedTurns,
@@ -1182,7 +1184,7 @@ func (app *App) emitLifecycleHooksFromSnapshot(snap client.StateSnapshot) {
 				_ = app.vim.EmitHook(vim.HookTurnStarted, meta)
 			} else if prevRunning && !nowRunning && sess.Status != protocol.SessionWaitingApproval {
 				_ = app.vim.EmitHook(vim.HookTurnCompleted, meta)
-				if sess.Status != protocol.SessionError {
+				if sess.Status != protocol.SessionError && !sess.Muted {
 					app.sound.Play(SoundCueDone)
 				}
 			}
@@ -1190,7 +1192,7 @@ func (app *App) emitLifecycleHooksFromSnapshot(snap client.StateSnapshot) {
 
 		isErr := sess.Status == protocol.SessionError
 		nextErrors[sess.ID] = isErr
-		if initialized && isErr && !app.hookSessionError[sess.ID] {
+		if initialized && isErr && !app.hookSessionError[sess.ID] && !sess.Muted {
 			app.sound.Play(SoundCueAttention)
 		}
 
@@ -1201,7 +1203,9 @@ func (app *App) emitLifecycleHooksFromSnapshot(snap client.StateSnapshot) {
 		nextApprovals[sess.ID] = apprID
 		if initialized && apprID != "" && app.hookSeenApprovals[sess.ID] != apprID {
 			_ = app.vim.EmitHook(vim.HookApprovalRequested, meta)
-			app.sound.Play(SoundCueNeedsInput)
+			if !sess.Muted {
+				app.sound.Play(SoundCueNeedsInput)
+			}
 		}
 
 		var patch string

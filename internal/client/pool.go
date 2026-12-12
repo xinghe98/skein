@@ -2169,6 +2169,84 @@ func (p *Pool) ArchiveSession(ctx context.Context, hostID, sessionID string, arc
 	return nil
 }
 
+// SleepSession hibernates sessionID's active harness subprocess on hostID while preserving history.
+func (p *Pool) SleepSession(ctx context.Context, hostID, sessionID string) (protocol.Session, error) {
+	conn, err := p.activeConn(hostID)
+	if err != nil {
+		return protocol.Session{}, err
+	}
+	var raw json.RawMessage
+	if err := conn.Call(ctx, protocol.MethodSessionSleep, protocol.SessionSleepParams{
+		SessionID: sessionID,
+	}, &raw); err != nil {
+		return protocol.Session{}, err
+	}
+	var sess protocol.Session
+	if err := decodeSingleOrWrapped(raw, "session", &sess); err != nil {
+		return protocol.Session{}, err
+	}
+	if sess.ID != "" {
+		if trimmedHostID := strings.TrimSpace(hostID); trimmedHostID != "" {
+			sess.HostID = trimmedHostID
+		}
+		p.mu.Lock()
+		p.proj.sessions[sess.ID] = cloneSession(sess)
+		delete(p.proj.approvals, sess.ID)
+		p.mu.Unlock()
+		p.notifySubscribers()
+	}
+	return sess, nil
+}
+
+// SetSessionState updates per-session unread and/or muted preference flags on hostID.
+func (p *Pool) SetSessionState(ctx context.Context, hostID string, params protocol.SetSessionStateParams) (protocol.Session, error) {
+	conn, err := p.activeConn(hostID)
+	if err != nil {
+		return protocol.Session{}, err
+	}
+	var raw json.RawMessage
+	if err := conn.Call(ctx, protocol.MethodSessionSetState, params, &raw); err != nil {
+		return protocol.Session{}, err
+	}
+	var sess protocol.Session
+	if err := decodeSingleOrWrapped(raw, "session", &sess); err != nil {
+		return protocol.Session{}, err
+	}
+	if sess.ID != "" {
+		if trimmedHostID := strings.TrimSpace(hostID); trimmedHostID != "" {
+			sess.HostID = trimmedHostID
+		}
+		p.mu.Lock()
+		p.proj.sessions[sess.ID] = cloneSession(sess)
+		p.mu.Unlock()
+		p.notifySubscribers()
+	}
+	return sess, nil
+}
+
+// DeleteSession permanently deletes sessionID on hostID and removes it from local projection.
+func (p *Pool) DeleteSession(ctx context.Context, hostID, sessionID string) error {
+	conn, err := p.activeConn(hostID)
+	if err != nil {
+		return err
+	}
+	if err := conn.Call(ctx, protocol.MethodSessionDelete, protocol.SessionDeleteParams{
+		SessionID: sessionID,
+	}, nil); err != nil {
+		return err
+	}
+	p.mu.Lock()
+	delete(p.proj.sessions, sessionID)
+	delete(p.proj.timelines, sessionID)
+	delete(p.proj.plans, sessionID)
+	delete(p.proj.approvals, sessionID)
+	delete(p.proj.sessionCommands, sessionID)
+	p.proj.cleanupSessionPeerState(sessionID)
+	p.mu.Unlock()
+	p.notifySubscribers()
+	return nil
+}
+
 // ListSessionCommands fetches available agent-native slash commands and workspace skills
 // for sessionID on hostID, updates projected SessionCommands, and notifies subscribers.
 func (p *Pool) ListSessionCommands(

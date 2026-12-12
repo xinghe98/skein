@@ -345,6 +345,12 @@ enum class SkeinStringKey(val id: String) {
     SECURITY_MODAL_BODY_CERT("security_modal_body_cert"),
     SECURITY_MODAL_BODY_RELAY("security_modal_body_relay"),
     SECURITY_MODAL_TITLE("security_modal_title"),
+    SESSION_ACTION_DELETE("session_action_delete"),
+    SESSION_ACTION_MARK_READ("session_action_mark_read"),
+    SESSION_ACTION_MARK_UNREAD("session_action_mark_unread"),
+    SESSION_ACTION_MUTE("session_action_mute"),
+    SESSION_ACTION_SLEEP("session_action_sleep"),
+    SESSION_ACTION_UNMUTE("session_action_unmute"),
     SESSIONS_ACTIVE_TOOL("sessions_active_tool"),
     SESSIONS_EMPTY("sessions_empty"),
     SESSIONS_FILTER_ALL("sessions_filter_all"),
@@ -439,6 +445,9 @@ enum class SkeinStringKey(val id: String) {
     SIDEBAR_BADGE_APPROVAL("sidebar_badge_approval"),
     SIDEBAR_BADGE_DONE("sidebar_badge_done"),
     SIDEBAR_BADGE_ERROR("sidebar_badge_error"),
+    SIDEBAR_BADGE_MUTED("sidebar_badge_muted"),
+    SIDEBAR_BADGE_SLEEPING("sidebar_badge_sleeping"),
+    SIDEBAR_BADGE_UNREAD("sidebar_badge_unread"),
     SIDEBAR_BADGE_WORKING("sidebar_badge_working"),
     SIDEBAR_BUCKET_NEEDS_YOU("sidebar_bucket_needs_you"),
     SIDEBAR_BUCKET_READY("sidebar_bucket_ready"),
@@ -942,6 +951,12 @@ object SkeinStr {
     const val security_modal_body_cert: String = "security_modal_body_cert"
     const val security_modal_body_relay: String = "security_modal_body_relay"
     const val security_modal_title: String = "security_modal_title"
+    const val session_action_delete: String = "session_action_delete"
+    const val session_action_mark_read: String = "session_action_mark_read"
+    const val session_action_mark_unread: String = "session_action_mark_unread"
+    const val session_action_mute: String = "session_action_mute"
+    const val session_action_sleep: String = "session_action_sleep"
+    const val session_action_unmute: String = "session_action_unmute"
     const val sessions_active_tool: String = "sessions_active_tool"
     const val sessions_empty: String = "sessions_empty"
     const val sessions_filter_all: String = "sessions_filter_all"
@@ -1036,6 +1051,9 @@ object SkeinStr {
     const val sidebar_badge_approval: String = "sidebar_badge_approval"
     const val sidebar_badge_done: String = "sidebar_badge_done"
     const val sidebar_badge_error: String = "sidebar_badge_error"
+    const val sidebar_badge_muted: String = "sidebar_badge_muted"
+    const val sidebar_badge_sleeping: String = "sidebar_badge_sleeping"
+    const val sidebar_badge_unread: String = "sidebar_badge_unread"
     const val sidebar_badge_working: String = "sidebar_badge_working"
     const val sidebar_bucket_needs_you: String = "sidebar_bucket_needs_you"
     const val sidebar_bucket_ready: String = "sidebar_bucket_ready"
@@ -1276,7 +1294,7 @@ object SkeinStringCatalog {
         return out.toString()
     }
 
-    private fun buildEnUs(): Map<String, String> = buildMap(585) {
+    private fun buildEnUs(): Map<String, String> = buildMap(594) {
         put("access_mode_ask", "Supervised")
         put("access_mode_ask_hint", "Ask before commands and file changes.")
         put("access_mode_auto_edit", "Auto-accept edits")
@@ -1618,6 +1636,12 @@ object SkeinStringCatalog {
         put("security_modal_body_cert", "Refused connection to %1\$s. The TLS certificate SHA-256 fingerprint does not match your pinned record.")
         put("security_modal_body_relay", "Refused E2EE Relay connection to %1\$s. The host X25519 identity proof failed verification.")
         put("security_modal_title", "Security Alert: Peer Verification Failed")
+        put("session_action_delete", "Delete")
+        put("session_action_mark_read", "Mark as Read")
+        put("session_action_mark_unread", "Mark as Unread")
+        put("session_action_mute", "Mute Notifications")
+        put("session_action_sleep", "Sleep")
+        put("session_action_unmute", "Unmute Notifications")
         put("sessions_active_tool", "Tool: %1\$s")
         put("sessions_empty", "No sessions match this filter.")
         put("sessions_filter_all", "All")
@@ -1712,6 +1736,9 @@ object SkeinStringCatalog {
         put("sidebar_badge_approval", "Approval")
         put("sidebar_badge_done", "Done")
         put("sidebar_badge_error", "Error")
+        put("sidebar_badge_muted", "Muted")
+        put("sidebar_badge_sleeping", "Sleeping")
+        put("sidebar_badge_unread", "Unread")
         put("sidebar_badge_working", "Working")
         put("sidebar_bucket_needs_you", "Needs You (%1\$d)")
         put("sidebar_bucket_ready", "Ready (%1\$d)")
@@ -1864,7 +1891,7 @@ object SkeinStringCatalog {
         put("where_sheet_title", "Work in")
     }
 
-    private fun buildZhCn(): Map<String, String> = buildMap(585) {
+    private fun buildZhCn(): Map<String, String> = buildMap(594) {
         put("access_mode_ask", "需批准")
         put("access_mode_ask_hint", "运行命令和更改文件前先询问。")
         put("access_mode_auto_edit", "自动接受编辑")
@@ -2206,6 +2233,12 @@ object SkeinStringCatalog {
         put("security_modal_body_cert", "已阻断连接 %1\$s。远端 TLS 证书 SHA-256 指纹与本地钉扎记录不一致。")
         put("security_modal_body_relay", "已阻断经由 E2EE 中继连接 %1\$s。主机 X25519 身份密钥校验失败。")
         put("security_modal_title", "高危安全阻断：远端指纹校验失败")
+        put("session_action_delete", "删除")
+        put("session_action_mark_read", "标记为已读")
+        put("session_action_mark_unread", "标记为未读")
+        put("session_action_mute", "静音通知")
+        put("session_action_sleep", "休眠")
+        put("session_action_unmute", "取消静音")
         put("sessions_active_tool", "工具: %1\$s")
         put("sessions_empty", "当前筛选条件下暂无会话。")
         put("sessions_filter_all", "全部")
@@ -2300,6 +2333,9 @@ object SkeinStringCatalog {
         put("sidebar_badge_approval", "审批")
         put("sidebar_badge_done", "完成")
         put("sidebar_badge_error", "异常")
+        put("sidebar_badge_muted", "已静音")
+        put("sidebar_badge_sleeping", "已休眠")
+        put("sidebar_badge_unread", "未读")
         put("sidebar_badge_working", "运行中")
         put("sidebar_bucket_needs_you", "待你处理 (%1\$d)")
         put("sidebar_bucket_ready", "就绪 (%1\$d)")

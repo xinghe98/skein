@@ -700,6 +700,50 @@ class GomobileBridgeClient(
             }
         }
 
+    override suspend fun sleepSession(
+        hostId: String,
+        sessionId: String,
+    ): Result<Session> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = bridge.sleepSessionJSON(hostId, sessionId)
+                val sess = ProtocolJson.decodeFromString<Session>(raw)
+                refreshSnapshotInternal()
+                sess
+            }
+        }
+
+    override suspend fun setSessionState(
+        hostId: String,
+        sessionId: String,
+        unread: Boolean?,
+        muted: Boolean?,
+    ): Result<Session> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val paramsJson = buildJsonObject {
+                    put("session_id", JsonPrimitive(sessionId))
+                    if (unread != null) put("unread", JsonPrimitive(unread))
+                    if (muted != null) put("muted", JsonPrimitive(muted))
+                }.toString()
+                val raw = bridge.setSessionStateParamsJSON(hostId, paramsJson)
+                val sess = ProtocolJson.decodeFromString<Session>(raw)
+                refreshSnapshotInternal()
+                sess
+            }
+        }
+
+    override suspend fun deleteSession(
+        hostId: String,
+        sessionId: String,
+    ): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                bridge.deleteSession(hostId, sessionId)
+                refreshSnapshotInternal()
+            }
+        }
+
     override suspend fun setSessionModel(
         hostId: String,
         sessionId: String,

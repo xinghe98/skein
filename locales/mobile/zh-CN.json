@@ -583,5 +583,14 @@
   "question_action_submit": "提交回答",
   "question_action_cancel": "取消",
   "question_multi_hint": "可多选",
-  "question_optional_badge": "选填"
+  "question_optional_badge": "选填",
+  "session_action_sleep": "休眠",
+  "session_action_mark_unread": "标记为未读",
+  "session_action_mark_read": "标记为已读",
+  "session_action_mute": "静音通知",
+  "session_action_unmute": "取消静音",
+  "session_action_delete": "删除",
+  "sidebar_badge_sleeping": "已休眠",
+  "sidebar_badge_unread": "未读",
+  "sidebar_badge_muted": "已静音"
 }

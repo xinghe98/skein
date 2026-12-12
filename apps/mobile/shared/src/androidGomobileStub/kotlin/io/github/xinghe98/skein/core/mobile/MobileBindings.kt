@@ -130,6 +130,8 @@ class Bridge internal constructor(
         val reasoningEffort: String = "",
         val accessMode: String = "full_auto",
         val status: String = "idle",
+        val unread: Boolean = false,
+        val muted: Boolean = false,
         val createdAt: String = Instant.now().toString(),
         val updatedAt: String = Instant.now().toString(),
     )
@@ -916,6 +918,40 @@ class Bridge internal constructor(
             throw IllegalStateException("mobile: unknown session $sessionID")
         }
         archivedSessions[sessionID] = archived
+    }
+
+    @Throws(Exception::class)
+    fun sleepSessionJSON(hostID: String, sessionID: String): String {
+        requireConnectedHost(hostID)
+        val existing = sessions[sessionID] ?: throw IllegalStateException("mobile: unknown session $sessionID")
+        val updated = existing.copy(status = "stopped", updatedAt = Instant.now().toString())
+        sessions[sessionID] = updated
+        notifySnapshotUpdated(true)
+        return sessionToJson(updated).toString()
+    }
+
+    @Throws(Exception::class)
+    fun setSessionStateParamsJSON(hostID: String, paramsJSON: String): String {
+        requireConnectedHost(hostID)
+        val obj = json.parseToJsonElement(paramsJSON).jsonObject
+        val sessionID = obj["session_id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val existing = sessions[sessionID] ?: throw IllegalStateException("mobile: unknown session $sessionID")
+        val nextUnread = obj["unread"]?.jsonPrimitive?.booleanOrNull ?: existing.unread
+        val nextMuted = obj["muted"]?.jsonPrimitive?.booleanOrNull ?: existing.muted
+        val updated = existing.copy(unread = nextUnread, muted = nextMuted)
+        sessions[sessionID] = updated
+        notifySnapshotUpdated(true)
+        return sessionToJson(updated).toString()
+    }
+
+    @Throws(Exception::class)
+    fun deleteSession(hostID: String, sessionID: String) {
+        requireConnectedHost(hostID)
+        sessions.remove(sessionID) ?: throw IllegalStateException("mobile: unknown session $sessionID")
+        archivedSessions.remove(sessionID)
+        queuedTurns.remove(sessionID)
+        plans.remove(sessionID)
+        notifySnapshotUpdated(true)
     }
 
     @Throws(Exception::class)
@@ -1864,6 +1900,8 @@ class Bridge internal constructor(
             }
             put("access_mode", JsonPrimitive(entry.accessMode))
             put("status", JsonPrimitive(entry.status))
+            put("unread", JsonPrimitive(entry.unread))
+            put("muted", JsonPrimitive(entry.muted))
             put("archived", JsonPrimitive(archivedSessions[entry.id] == true))
             put("created_at", JsonPrimitive(entry.createdAt))
             put("updated_at", JsonPrimitive(entry.updatedAt))

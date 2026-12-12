@@ -1076,6 +1076,7 @@ func (app *App) renderThreadRow(
 		}
 		app.selectActiveThread(th)
 	})
+	app.attachThreadContextMenu(row, th)
 
 	renderThreadTitle := func(fillWidth bool) {
 		type threadFlashKey struct {
@@ -1126,7 +1127,17 @@ func (app *App) renderThreadRow(
 			// Clean 2-line thread card inside a Project folder:
 			// Line 1: Bold primary Thread Title (with Flash jump highlight) + right-aligned Status or Age
 			ui.Row().Style(s.Width(s.Fill), s.Gap(Space1), s.Align(s.Center)).Children(func() {
+				if th.Unread {
+					ui.Box().Key("thread-unread-dot-"+th.ID).
+						Tooltip(m.SidebarBadgeUnread()).
+						Style(s.Width(6), s.Height(6), s.Radius(RadiusPill), s.NoShrink(true), s.Background(s.Palette.Accent))
+				}
 				renderThreadTitle(false)
+				if th.Muted {
+					ui.Icon(iconBellOff).
+						Tooltip(m.SidebarBadgeMuted()).
+						Style(s.Width(11), s.Height(11), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
+				}
 				app.renderThreadLine1StatusOrAge(spec, th)
 			})
 		} else {
@@ -1153,7 +1164,19 @@ func (app *App) renderThreadRow(
 			})
 
 			// Line 2: Bold primary Thread Title (with Flash jump highlight support)
-			renderThreadTitle(true)
+			ui.Row().Style(s.Width(s.Fill), s.Gap(Space1), s.Align(s.Center)).Children(func() {
+				if th.Unread {
+					ui.Box().Key("thread-unread-dot-"+th.ID).
+						Tooltip(m.SidebarBadgeUnread()).
+						Style(s.Width(6), s.Height(6), s.Radius(RadiusPill), s.NoShrink(true), s.Background(s.Palette.Accent))
+				}
+				renderThreadTitle(false)
+				if th.Muted {
+					ui.Icon(iconBellOff).
+						Tooltip(m.SidebarBadgeMuted()).
+						Style(s.Width(11), s.Height(11), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
+				}
+			})
 		}
 
 		// Line 3: fixed 14px worktree icon slot + branch + optional +N -M + right-aligned harness mark.
@@ -1237,6 +1260,8 @@ func (app *App) renderThreadLine1StatusOrAge(spec ThemeSpec, th *threadItem) {
 		statusText("✕ "+m.SidebarBadgeError(), tip, spec.Tokens.StatusFailed)
 	case app.isThreadRunning(th):
 		statusText("◌ "+m.SidebarBadgeWorking(), "", spec.Tokens.StatusWorking)
+	case th.Status == protocol.SessionStopped:
+		statusText("☾ "+m.SidebarBadgeSleeping(), m.SidebarBadgeSleeping(), s.Palette.TextMuted)
 	case strings.TrimSpace(th.Age) != "":
 		ui.Text(th.Age).
 			Style(s.FontSize(11), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
@@ -1287,7 +1312,13 @@ func (app *App) renderSettledCompactRow(
 		}
 		app.selectActiveThread(th)
 	})
+	app.attachThreadContextMenu(row, th)
 	row.Children(func() {
+		if th.Unread {
+			ui.Box().Key("settled-unread-dot-"+th.ID).
+				Tooltip(app.msgs().SidebarBadgeUnread()).
+				Style(s.Width(6), s.Height(6), s.Radius(RadiusPill), s.NoShrink(true), s.Background(s.Palette.Accent))
+		}
 		projName := strings.TrimSpace(th.ProjectName)
 		if projName != "" {
 			code := projectBadgeCode(projName)
@@ -1302,6 +1333,65 @@ func (app *App) renderSettledCompactRow(
 		if strings.TrimSpace(th.Age) != "" {
 			ui.Text(th.Age).
 				Style(s.FontSize(10), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
+		}
+	})
+}
+
+func (app *App) attachThreadContextMenu(row ui.Element, th *threadItem) {
+	if th == nil {
+		return
+	}
+	target := th
+	row.ContextMenu(func(menu *ui.Menu) {
+		m := app.msgs()
+
+		sleepItem := menu.Item(m.SessionActionSleep()).
+			ID("ctx-session-sleep").
+			Disabled(target.Status == protocol.SessionStopped).
+			OnClick(func() {
+				app.sleepThread(target)
+			})
+		if ic := menuIconFor(iconMoon); ic != nil {
+			sleepItem.Icon(ic)
+		}
+
+		unreadLabel := m.SessionActionMarkUnread()
+		if target.Unread {
+			unreadLabel = m.SessionActionMarkRead()
+		}
+		unreadItem := menu.Item(unreadLabel).
+			ID("ctx-session-unread").
+			OnClick(func() {
+				app.setThreadUnread(target, !target.Unread)
+			})
+		if ic := menuIconFor(iconBell); ic != nil {
+			unreadItem.Icon(ic)
+		}
+
+		muteLabel := m.SessionActionMute()
+		if target.Muted {
+			muteLabel = m.SessionActionUnmute()
+		}
+		muteItem := menu.Item(muteLabel).
+			ID("ctx-session-mute").
+			OnClick(func() {
+				app.setThreadMuted(target, !target.Muted)
+			})
+		if ic := menuIconFor(iconBellOff); ic != nil {
+			muteItem.Icon(ic)
+		}
+
+		menu.Separator()
+
+		delItem := menu.Item(m.SessionActionDelete()).
+			ID("ctx-session-delete").
+			Danger().
+			Shortcut(ui.Cmd|ui.Shift, ui.KeyBackspace).
+			OnClick(func() {
+				app.deleteThread(target)
+			})
+		if ic := menuIconFor(iconTrash2); ic != nil {
+			delItem.Icon(ic)
 		}
 	})
 }
