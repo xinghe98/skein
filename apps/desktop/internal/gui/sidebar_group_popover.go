@@ -865,9 +865,10 @@ func (app *App) renderSidebarCollapsibleGroupByKey(
 						}
 						spec := app.currentTheme()
 						active := app.activeThread()
+						shortcutSlots := app.sidebarShortcutSlotMap()
 						for _, th := range g.Threads {
 							th := th
-							app.renderThreadRow(spec, th, active, false, false)
+							app.renderThreadRow(spec, th, active, false, false, shortcutSlots[th.ID])
 						}
 					})
 				})

@@ -636,6 +636,7 @@ func (app *App) persistPatchedKeymapTOML(patchFn func(raw, defaultHeader, leader
 		return false
 	}
 	app.notifyVim()
+	app.notifySidebar()
 	app.notifySettings()
 	app.notifyOverlay()
 	return true
@@ -685,6 +686,7 @@ func (app *App) saveKeymapEdit() bool {
 	}
 	app.closeKeymapRecorder()
 	app.notifyVim()
+	app.notifySidebar()
 	app.showToast(app.msgs().SettingsKeymapSavedToast(seq, actionID), false)
 	return true
 }
@@ -708,6 +710,7 @@ func (app *App) removeKeymapRowBinding(row keymapEditorRow) bool {
 			target = row.Target
 		}
 		app.notifySettings()
+		app.notifySidebar()
 		app.notifyVim()
 		app.showToast(app.msgs().SettingsKeymapRemovedToast(row.Binding.Sequence, target), false)
 	}
@@ -733,6 +736,7 @@ func (app *App) resetActionKeybindings(actionID string) bool {
 	})
 	if ok {
 		app.notifySettings()
+		app.notifySidebar()
 		app.notifyVim()
 		app.showToast(app.msgs().SettingsKeymapResetToast(actionID), false)
 	}
@@ -748,6 +752,7 @@ func (app *App) resetAllKeybindings() bool {
 	})
 	if ok {
 		app.notifySettings()
+		app.notifySidebar()
 		app.notifyVim()
 		app.showToast(app.msgs().SettingsKeymapResetAllToast(), false)
 	}

@@ -469,6 +469,14 @@
   "actionDescToggleLocale": "Toggle zh-CN and en-US locales",
   "actionDescTogglePreset": "Toggle qwerty-hjkl and colemak-neui presets",
   "actionDescNewThread": "Create a new thread in active project",
+  "actionDescSelectSessionSlot": "Switch to session #{slot}",
+  "@actionDescSelectSessionSlot": {
+    "placeholders": {
+      "slot": {
+        "type": "int"
+      }
+    }
+  },
   "actionDescRemoteHosts": "Open Hosts & Pairing",
   "actionDescOpenEditor": "Open active file in configured $EDITOR",
   "actionDescToggleFold": "Toggle thought fold in active timeline message",

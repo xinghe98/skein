@@ -2523,3 +2523,62 @@ func TestActiveBindingsInScopeFindConflictsAndHelpers(t *testing.T) {
 		t.Fatalf("NormalizeChordEvent(physical fallback) = %q, want j", got)
 	}
 }
+
+func TestSessionSelectSlotBindingsAndCtrlCmdFallback(t *testing.T) {
+	if got := vim.ActionSessionSelectForSlot(0); got != "" {
+		t.Fatalf("ActionSessionSelectForSlot(0) = %q, want empty", got)
+	}
+	if got := vim.ActionSessionSelectForSlot(10); got != "" {
+		t.Fatalf("ActionSessionSelectForSlot(10) = %q, want empty", got)
+	}
+	if slot, ok := vim.SessionSelectSlotForAction(vim.ActionNewThread); ok || slot != 0 {
+		t.Fatalf("SessionSelectSlotForAction(thread.new) = (%d, %v), want (0, false)", slot, ok)
+	}
+
+	reg := vim.NewActionRegistry()
+	selectedSlot := 0
+	for slot := 1; slot <= 9; slot++ {
+		s := slot
+		actID := vim.ActionSessionSelectForSlot(s)
+		if actID == "" {
+			t.Fatalf("ActionSessionSelectForSlot(%d) returned empty", s)
+		}
+		gotSlot, ok := vim.SessionSelectSlotForAction(actID)
+		if !ok || gotSlot != s {
+			t.Fatalf("SessionSelectSlotForAction(%q) = (%d, %v), want (%d, true)", actID, gotSlot, ok, s)
+		}
+		reg.Register(actID, "Select session slot", func(map[string]string) error {
+			selectedSlot = s
+			return nil
+		})
+	}
+
+	now := time.Now()
+	for _, preset := range []vim.Preset{vim.PresetQwertyHJKL, vim.PresetColemakNEUI} {
+		eng := vim.NewEngine(reg)
+		eng.SetPreset(preset)
+		eng.SetCtrlCmdFallback(true)
+
+		for _, mode := range []vim.Mode{vim.ModeNormal, vim.ModeInsert} {
+			eng.SetMode(mode)
+			eng.SetContext(vim.CtxTimeline)
+			for slot := 1; slot <= 9; slot++ {
+				selectedSlot = 0
+				wantAct := vim.ActionSessionSelectForSlot(slot)
+				// Windows/Linux Ctrl+1..9 falls back cleanly to <Cmd-1>..<Cmd-9>
+				act, ok := eng.Dispatch(now, vim.KeyChord("<C-"+string(rune('0'+slot))+">"))
+				if !ok || act != wantAct || selectedSlot != slot {
+					t.Fatalf("preset=%s mode=%s <C-%d>: act=%q ok=%v selected=%d, want %q/%d",
+						preset, mode, slot, act, ok, selectedSlot, wantAct, slot)
+				}
+				// macOS <Cmd-1>..<Cmd-9> matches directly
+				selectedSlot = 0
+				act, ok = eng.Dispatch(now, vim.KeyChord("<Cmd-"+string(rune('0'+slot))+">"))
+				if !ok || act != wantAct || selectedSlot != slot {
+					t.Fatalf("preset=%s mode=%s <Cmd-%d>: act=%q ok=%v selected=%d, want %q/%d",
+						preset, mode, slot, act, ok, selectedSlot, wantAct, slot)
+				}
+			}
+		}
+	}
+}

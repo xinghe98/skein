@@ -181,6 +181,26 @@ func BuiltinPresetRules(p Preset) []BindingRule {
 		{Mode: ModeInsert, Context: CtxGlobal, Sequence: "<Cmd-p>", ActionID: ActionPickerOpen, Description: "Open picker"},
 		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Cmd-S-Backspace>", ActionID: ActionSessionDelete, Description: "Delete active session"},
 		{Mode: ModeInsert, Context: CtxGlobal, Sequence: "<Cmd-S-Backspace>", ActionID: ActionSessionDelete, Description: "Delete active session"},
+
+		// Quick session switching by visible sidebar slot (Ctrl+1..9 on Windows/Linux, Cmd+1..9 on macOS)
+		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Cmd-1>", ActionID: ActionSessionSelect1, Description: "Switch to session #1"},
+		{Mode: ModeInsert, Context: CtxGlobal, Sequence: "<Cmd-1>", ActionID: ActionSessionSelect1, Description: "Switch to session #1"},
+		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Cmd-2>", ActionID: ActionSessionSelect2, Description: "Switch to session #2"},
+		{Mode: ModeInsert, Context: CtxGlobal, Sequence: "<Cmd-2>", ActionID: ActionSessionSelect2, Description: "Switch to session #2"},
+		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Cmd-3>", ActionID: ActionSessionSelect3, Description: "Switch to session #3"},
+		{Mode: ModeInsert, Context: CtxGlobal, Sequence: "<Cmd-3>", ActionID: ActionSessionSelect3, Description: "Switch to session #3"},
+		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Cmd-4>", ActionID: ActionSessionSelect4, Description: "Switch to session #4"},
+		{Mode: ModeInsert, Context: CtxGlobal, Sequence: "<Cmd-4>", ActionID: ActionSessionSelect4, Description: "Switch to session #4"},
+		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Cmd-5>", ActionID: ActionSessionSelect5, Description: "Switch to session #5"},
+		{Mode: ModeInsert, Context: CtxGlobal, Sequence: "<Cmd-5>", ActionID: ActionSessionSelect5, Description: "Switch to session #5"},
+		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Cmd-6>", ActionID: ActionSessionSelect6, Description: "Switch to session #6"},
+		{Mode: ModeInsert, Context: CtxGlobal, Sequence: "<Cmd-6>", ActionID: ActionSessionSelect6, Description: "Switch to session #6"},
+		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Cmd-7>", ActionID: ActionSessionSelect7, Description: "Switch to session #7"},
+		{Mode: ModeInsert, Context: CtxGlobal, Sequence: "<Cmd-7>", ActionID: ActionSessionSelect7, Description: "Switch to session #7"},
+		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Cmd-8>", ActionID: ActionSessionSelect8, Description: "Switch to session #8"},
+		{Mode: ModeInsert, Context: CtxGlobal, Sequence: "<Cmd-8>", ActionID: ActionSessionSelect8, Description: "Switch to session #8"},
+		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Cmd-9>", ActionID: ActionSessionSelect9, Description: "Switch to session #9"},
+		{Mode: ModeInsert, Context: CtxGlobal, Sequence: "<Cmd-9>", ActionID: ActionSessionSelect9, Description: "Switch to session #9"},
 	}
 
 	if p == PresetColemakNEUI {

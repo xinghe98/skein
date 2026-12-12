@@ -53,9 +53,15 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 		)
 	col = animatePanelSlideEnter(app.hasRenderedFrame, col, -10, 0)
 
-	// Persistent local UI state for bottom collapsible drawers (no App struct churn).
-	workingExpanded := ui.NewSignal(true)
-	settledExpanded := ui.NewSignal(false)
+	// Persistent drawer state on App so Ctrl+1..9 shortcut slots track visible drawers 1:1.
+	if app.sidebarWorkingExpanded == nil {
+		app.sidebarWorkingExpanded = ui.NewSignal(true)
+	}
+	if app.sidebarSettledExpanded == nil {
+		app.sidebarSettledExpanded = ui.NewSignal(false)
+	}
+	workingExpanded := app.sidebarWorkingExpanded
+	settledExpanded := app.sidebarSettledExpanded
 
 	rowHoverStyle := s.Dynamic(func() s.Attr {
 		app.themeRev.Get()
@@ -562,6 +568,7 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 								}
 								spec := app.currentTheme()
 								active := app.activeThread()
+								shortcutSlots := app.sidebarShortcutSlotMap()
 								_, mainThreads, _ := classifySidebarThreads(app, app.flatThreads)
 								list := mainThreads
 								if hasQuery {
@@ -569,7 +576,7 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 								}
 								for _, th := range list {
 									th := th
-									app.renderThreadRow(spec, th, active, false, false)
+									app.renderThreadRow(spec, th, active, false, false, shortcutSlots[th.ID])
 								}
 							})
 
@@ -585,9 +592,10 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 								}
 								spec := app.currentTheme()
 								active := app.activeThread()
+								shortcutSlots := app.sidebarShortcutSlotMap()
 								for _, th := range app.flatThreads {
 									th := th
-									app.renderThreadRow(spec, th, active, false, false)
+									app.renderThreadRow(spec, th, active, false, false, shortcutSlots[th.ID])
 								}
 							})
 						}
@@ -650,7 +658,10 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 							},
 							workingCountFn,
 							workingExpanded,
-							func() { workingExpanded.Set(!workingExpanded.Peek()) },
+							func() {
+								workingExpanded.Set(!workingExpanded.Peek())
+								app.notifySidebar()
+							},
 							func() { app.renderSidebarNeedsYouCount(rowHoverStyle, needsYouCountFn) },
 						)
 						ui.Show(workingExpanded, func() {
@@ -675,9 +686,10 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 												workingThreads, _, _ := classifySidebarThreads(app, app.flatThreads)
 												spec := app.currentTheme()
 												active := app.activeThread()
+												shortcutSlots := app.sidebarShortcutSlotMap()
 												for _, th := range workingThreads {
 													th := th
-													app.renderThreadRow(spec, th, active, true, false)
+													app.renderThreadRow(spec, th, active, true, false, shortcutSlots[th.ID])
 												}
 											})
 										})
@@ -703,7 +715,10 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 							},
 							settledCountFn,
 							settledExpanded,
-							func() { settledExpanded.Set(!settledExpanded.Peek()) },
+							func() {
+								settledExpanded.Set(!settledExpanded.Peek())
+								app.notifySidebar()
+							},
 							nil,
 						)
 						ui.Show(settledExpanded, func() {
@@ -728,9 +743,10 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 												_, _, settledThreads := classifySidebarThreads(app, app.flatThreads)
 												spec := app.currentTheme()
 												active := app.activeThread()
+												shortcutSlots := app.sidebarShortcutSlotMap()
 												for _, th := range settledThreads {
 													th := th
-													app.renderSettledCompactRow(spec, th, active)
+													app.renderSettledCompactRow(spec, th, active, shortcutSlots[th.ID])
 												}
 											})
 										})
@@ -1028,12 +1044,56 @@ func renderSidebarSectionHeader(
 	})
 }
 
+func (app *App) renderSidebarShortcutBadge(spec ThemeSpec, threadID string, slot int, isSelected bool) {
+	if slot < 1 || slot > maxSidebarShortcutSlots {
+		return
+	}
+	hint, bound := app.sessionSlotShortcutHint(slot)
+	if !bound {
+		return
+	}
+	bg := spec.Tokens.TrayBg
+	border := spec.Tokens.HairlineBorder
+	fg := s.Palette.TextMuted
+	if isSelected {
+		bg = spec.UI.Accent.Alpha(0.16)
+		border = spec.UI.Accent.Alpha(0.42)
+		fg = spec.UI.Accent
+	}
+	ui.Box().Key("thread-shortcut-badge-"+threadID).
+		Label(hint).
+		Tooltip(hint).
+		Style(
+			s.MinWidth(15),
+			s.Height(15),
+			s.Padding(0, 3),
+			s.NoShrink(true),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Radius(RadiusSM),
+			s.Background(bg),
+			s.BorderWidth(1),
+			s.BorderColor(border),
+		).
+		Children(func() {
+			ui.Textf("%d", slot).
+				Style(
+					s.FontSize(10),
+					s.FontWeight(600),
+					s.FontFeatures("tnum"),
+					s.SingleLine(true),
+					s.TextColor(fg),
+				)
+		})
+}
+
 func (app *App) renderThreadRow(
 	spec ThemeSpec,
 	th *threadItem,
 	active *threadItem,
 	highlightedCard bool,
 	omitProjectLine bool,
+	shortcutSlot int,
 ) {
 	m := app.msgs()
 	isSelected := active != nil && active.ID == th.ID
@@ -1125,8 +1185,9 @@ func (app *App) renderThreadRow(
 	row.Children(func() {
 		if omitProjectLine {
 			// Clean 2-line thread card inside a Project folder:
-			// Line 1: Bold primary Thread Title (with Flash jump highlight) + right-aligned Status or Age
+			// Line 1: [1-9 shortcut badge] [unread dot?] Bold primary Thread Title + right-aligned Status or Age
 			ui.Row().Style(s.Width(s.Fill), s.Gap(Space1), s.Align(s.Center)).Children(func() {
+				app.renderSidebarShortcutBadge(spec, th.ID, shortcutSlot, isSelected)
 				if th.Unread {
 					ui.Box().Key("thread-unread-dot-"+th.ID).
 						Tooltip(m.SidebarBadgeUnread()).
@@ -1163,8 +1224,9 @@ func (app *App) renderThreadRow(
 				app.renderThreadLine1StatusOrAge(spec, th)
 			})
 
-			// Line 2: Bold primary Thread Title (with Flash jump highlight support)
+			// Line 2: [1-9 shortcut badge] [unread dot?] Bold primary Thread Title (with Flash jump highlight support)
 			ui.Row().Style(s.Width(s.Fill), s.Gap(Space1), s.Align(s.Center)).Children(func() {
+				app.renderSidebarShortcutBadge(spec, th.ID, shortcutSlot, isSelected)
 				if th.Unread {
 					ui.Box().Key("thread-unread-dot-"+th.ID).
 						Tooltip(m.SidebarBadgeUnread()).
@@ -1274,6 +1336,7 @@ func (app *App) renderSettledCompactRow(
 	spec ThemeSpec,
 	th *threadItem,
 	active *threadItem,
+	shortcutSlot int,
 ) {
 	isSelected := active != nil && active.ID == th.ID
 	rowHover, rowSelected := app.effectiveSidebarRowStateBg(spec)
@@ -1314,6 +1377,7 @@ func (app *App) renderSettledCompactRow(
 	})
 	app.attachThreadContextMenu(row, th)
 	row.Children(func() {
+		app.renderSidebarShortcutBadge(spec, th.ID, shortcutSlot, isSelected)
 		if th.Unread {
 			ui.Box().Key("settled-unread-dot-"+th.ID).
 				Tooltip(app.msgs().SidebarBadgeUnread()).
@@ -1639,9 +1703,10 @@ func (app *App) renderProjectGroupByID(projID string) {
 								})
 							return
 						}
+						shortcutSlots := app.sidebarShortcutSlotMap()
 						for _, th := range visibleThreads {
 							th := th
-							app.renderThreadRow(spec, th, active, false, true)
+							app.renderThreadRow(spec, th, active, false, true, shortcutSlots[th.ID])
 						}
 					})
 				})

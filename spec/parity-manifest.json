@@ -295,7 +295,7 @@
     },
     {
       "id": "desktop_keyboard_shortcuts_editor",
-      "reason": "Physical keyboard shortcut binding, live key recorder, and ported/Lua plugin manager are desktop-only exemptions",
+      "reason": "Physical keyboard shortcut binding (including Ctrl+1..9 / Cmd+1..9 quick session switching and sidebar 1-9 keycap hints), live key recorder, and ported/Lua plugin manager are desktop-only exemptions",
       "paths": [
         "apps/desktop/internal/gui/keymap_editor.go"
       ]

@@ -837,6 +837,13 @@ func (app *App) localizedActionDesc(actionID, fallback string) string {
 		return m.ActionToggleVimModeDesc()
 	case vim.ActionNewThread:
 		return m.ActionDescNewThread()
+	case vim.ActionSessionSelect1, vim.ActionSessionSelect2, vim.ActionSessionSelect3,
+		vim.ActionSessionSelect4, vim.ActionSessionSelect5, vim.ActionSessionSelect6,
+		vim.ActionSessionSelect7, vim.ActionSessionSelect8, vim.ActionSessionSelect9:
+		if slot, ok := vim.SessionSelectSlotForAction(actionID); ok {
+			return m.ActionDescSelectSessionSlot(slot)
+		}
+		return fallback
 	case actionRemoteHostsOpen:
 		return m.ActionDescRemoteHosts()
 	case actionProjectOpenModal:

@@ -240,6 +240,15 @@ const (
 	ActionSessionToggleUnread = "session.toggle_unread"
 	ActionSessionToggleMute   = "session.toggle_mute"
 	ActionSessionDelete       = "session.delete"
+	ActionSessionSelect1      = "session.select_1"
+	ActionSessionSelect2      = "session.select_2"
+	ActionSessionSelect3      = "session.select_3"
+	ActionSessionSelect4      = "session.select_4"
+	ActionSessionSelect5      = "session.select_5"
+	ActionSessionSelect6      = "session.select_6"
+	ActionSessionSelect7      = "session.select_7"
+	ActionSessionSelect8      = "session.select_8"
+	ActionSessionSelect9      = "session.select_9"
 
 	ActionRightTabNext  = "right.tab_next"
 	ActionRightTabPrev  = "right.tab_prev"
@@ -247,3 +256,57 @@ const (
 	ActionRightTabFiles = "right.tab_files"
 	ActionRightTabPlan  = "right.tab_plan"
 )
+
+// ActionSessionSelectForSlot returns the canonical session.select_N action ID
+// for 1-based sidebar shortcut slot 1..9, or "" when slot is out of range.
+func ActionSessionSelectForSlot(slot int) string {
+	switch slot {
+	case 1:
+		return ActionSessionSelect1
+	case 2:
+		return ActionSessionSelect2
+	case 3:
+		return ActionSessionSelect3
+	case 4:
+		return ActionSessionSelect4
+	case 5:
+		return ActionSessionSelect5
+	case 6:
+		return ActionSessionSelect6
+	case 7:
+		return ActionSessionSelect7
+	case 8:
+		return ActionSessionSelect8
+	case 9:
+		return ActionSessionSelect9
+	default:
+		return ""
+	}
+}
+
+// SessionSelectSlotForAction returns the 1-based shortcut slot (1..9) for a
+// canonical session.select_N action ID.
+func SessionSelectSlotForAction(actionID string) (int, bool) {
+	switch actionID {
+	case ActionSessionSelect1:
+		return 1, true
+	case ActionSessionSelect2:
+		return 2, true
+	case ActionSessionSelect3:
+		return 3, true
+	case ActionSessionSelect4:
+		return 4, true
+	case ActionSessionSelect5:
+		return 5, true
+	case ActionSessionSelect6:
+		return 6, true
+	case ActionSessionSelect7:
+		return 7, true
+	case ActionSessionSelect8:
+		return 8, true
+	case ActionSessionSelect9:
+		return 9, true
+	default:
+		return 0, false
+	}
+}

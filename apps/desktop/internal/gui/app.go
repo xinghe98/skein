@@ -256,8 +256,10 @@ type App struct {
 	disabledPlugins       []string
 
 	// Fine-grained retained-signals layers (Layer A splits + Layer C persistent drafts + Layer D domain revisions)
-	sidebarWidthSig    *ui.Signal[float32]
-	rightPanelWidthSig *ui.Signal[float32]
+	sidebarWidthSig        *ui.Signal[float32]
+	rightPanelWidthSig     *ui.Signal[float32]
+	sidebarWorkingExpanded *ui.Signal[bool]
+	sidebarSettledExpanded *ui.Signal[bool]
 	titleEditDraft     *ui.Signal[string]
 	diffNoteDrafts     map[int]*ui.Signal[string]
 	planStepDrafts     map[int]*ui.Signal[string]
@@ -614,6 +616,8 @@ func New(opts Options) *App {
 		preferredSidebarWidth:      248,
 		sidebarView:                string(client.SidebarGroupProjects),
 		sidebarSort:                string(client.SidebarSortUpdated),
+		sidebarWorkingExpanded:     ui.NewSignal(true),
+		sidebarSettledExpanded:     ui.NewSignal(false),
 		insetCards:                 true,
 		diffOrderMode:              DiffOrderSmart,
 		rightPanelOpen:             false,
@@ -2206,6 +2210,85 @@ func (app *App) hasThreadInProjects(threadID string) bool {
 	return false
 }
 
+const maxSidebarShortcutSlots = 9
+
+// sidebarShortcutThreads returns up to 9 currently visible sidebar threads in
+// exact top-to-bottom visual display order across all 6 sidebar grouping modes.
+// Both Ctrl+1..9 / Cmd+1..9 execution and the sidebar 1-9 keycap badges derive
+// from this single helper so displayed numbers and shortcut targets never drift.
+func (app *App) sidebarShortcutThreads() []*threadItem {
+	if len(app.flatThreads) == 0 {
+		return nil
+	}
+	hasQuery := strings.TrimSpace(app.sidebarQuery.Peek()) != ""
+	mode := client.NormalizeSidebarGroupMode(app.sidebarView)
+
+	ordered := app.flatThreads
+	if mode == client.SidebarGroupAttention && !hasQuery {
+		working, main, settled := classifySidebarThreads(app, app.flatThreads)
+		ordered = make([]*threadItem, 0, len(main)+len(working)+len(settled))
+		ordered = append(ordered, main...)
+		if app.sidebarWorkingExpanded == nil || app.sidebarWorkingExpanded.Peek() {
+			ordered = append(ordered, working...)
+		}
+		if app.sidebarSettledExpanded != nil && app.sidebarSettledExpanded.Peek() {
+			ordered = append(ordered, settled...)
+		}
+	}
+	if len(ordered) > maxSidebarShortcutSlots {
+		ordered = ordered[:maxSidebarShortcutSlots]
+	}
+	out := make([]*threadItem, len(ordered))
+	copy(out, ordered)
+	return out
+}
+
+func (app *App) sidebarShortcutSlotMap() map[string]int {
+	threads := app.sidebarShortcutThreads()
+	if len(threads) == 0 {
+		return nil
+	}
+	slots := make(map[string]int, len(threads))
+	for i, th := range threads {
+		if th == nil || th.ID == "" {
+			continue
+		}
+		slots[th.ID] = i + 1
+	}
+	return slots
+}
+
+func (app *App) sessionSlotShortcutHint(slot int) (string, bool) {
+	actionID := vim.ActionSessionSelectForSlot(slot)
+	if actionID == "" || app.vim == nil {
+		return "", false
+	}
+	seqs := app.vim.BindingsForAction(actionID)
+	if len(seqs) == 0 {
+		return "", false
+	}
+	return formatChordKeycap(seqs[0], runtime.GOOS), true
+}
+
+func (app *App) selectThreadByShortcutSlot(slot int) bool {
+	if slot < 1 || slot > maxSidebarShortcutSlots {
+		return false
+	}
+	threads := app.sidebarShortcutThreads()
+	if slot > len(threads) {
+		return false
+	}
+	th := threads[slot-1]
+	if th == nil {
+		return false
+	}
+	if app.vim != nil && app.vimEnabled && app.vim.Mode() == vim.ModePicker {
+		app.returnToNormalFocus(vim.CtxTimeline)
+	}
+	app.selectActiveThread(th)
+	return true
+}
+
 func (app *App) initDiffView() {
 	app.diffState = &editor.DiffState{
 		Layout:      editor.DiffUnified,
@@ -3618,6 +3701,15 @@ func (app *App) registerActions() {
 		app.createNewThread(app.activeProjectIndex())
 		return nil
 	})
+
+	for slot := 1; slot <= maxSidebarShortcutSlots; slot++ {
+		s := slot
+		actID := vim.ActionSessionSelectForSlot(s)
+		reg.Register(actID, fmt.Sprintf("Switch to session #%d", s), func(map[string]string) error {
+			app.selectThreadByShortcutSlot(s)
+			return nil
+		})
+	}
 
 	reg.Register(actionRemoteHostsOpen, "Open Hosts & Pairing", func(map[string]string) error {
 		app.openSettings(settingsPageHosts)

@@ -194,6 +194,7 @@
   "actionDescToggleLocale": "切换中英文界面语言",
   "actionDescTogglePreset": "切换 qwerty-hjkl / colemak-neui 键位预设",
   "actionDescNewThread": "在当前项目中新建会话",
+  "actionDescSelectSessionSlot": "切换到第 {slot} 个会话",
   "actionDescRemoteHosts": "打开主机与配对",
   "actionDescOpenEditor": "在配置的外部编辑器中打开当前文件",
   "actionDescToggleFold": "展开或折叠当前消息思考过程",
